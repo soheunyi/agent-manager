@@ -55,6 +55,10 @@ Because of this, the manager must record the tree, the roles, and the messages i
    - Used by agents to start child agents.
    - Writes the parent edge and the role to the registry.
    - Given to agents as a skill.
+4. MCP server (`am-mcp`).
+   - Tools: `send`, `read`, `status`, `wait_result`.
+   - Installed in the Claude app, the ChatGPT app (Codex) and the Antigravity app, so UI agents in all three use one interface.
+   - Logs every send in the registry.
 
 ### 4.2 Registry data model
 
@@ -144,16 +148,23 @@ Claude app (Code tab):
 
 Codex (ChatGPT app):
 
-- A local app-server daemon runs with a control socket at `~/.codex/app-server-control/app-server-control.sock`. `codex app-server proxy` bridges stdio to it.
-- The JSON-RPC protocol has `thread/list`, `thread/loaded/list`, `thread/read`, `turn/start`, `turn/steer`, `turn/interrupt`, and `turn/started` / `turn/completed` notifications.
-- `codex app-server generate-ts` generates TypeScript types for the protocol.
-- So Codex app threads can be listed and messaged. The protocol is marked experimental.
+- Correction (2026-11-28): the ChatGPT app runs its own private `codex app-server` over stdio. The shared daemon at `~/.codex/app-server-control/app-server-control.sock` serves only terminal `codex` sessions. The manager cannot send prompts to Codex app threads from outside.
+- Listing: probably from rollout files in `~/.codex/sessions` (unconfirmed).
+- Open: `codex://threads/<id>` (not tested).
 
-Antigravity: not investigated yet.
+Antigravity app:
+
+- Conversations are in `~/.gemini/antigravity/conversations` (`.pb` files, private format).
+- No documented local API. The manager cannot send prompts to it from outside.
+
+Full findings and the test list: [docs/comms-research.md](docs/comms-research.md).
 
 Communication model for user-interface agents:
 
-- A user-interface agent is a caller. It sends work to herdr agents with `am send` (or `herdr agent prompt`) and reads results with `herdr agent read` / `agent wait`. These CLIs talk to the herdr server socket, so they work from an app session.
+- A user-interface agent is a caller. It sends work to herdr agents with the `am-mcp` tools or `am send` (both call `herdr agent prompt`). These talk to the herdr server socket, so they work from an app session (verified from the Claude app).
+- Return path, per app:
+  - Claude app (preferred UI host): background `herdr agent wait` wakes the idle session when the result is ready (verified with a shell pane). If the orchestrator is a Claude Code agent, it can also reply with cross-session messaging (SendMessage); the UI session must set `crossSessionInbound: accept`.
+  - Codex app and Antigravity app: no outside wake. The UI agent calls `am-mcp` `wait_result` and waits in the same turn. For Codex, a Stop hook that blocks with a mailbox result may extend the turn (not tested).
 - Default pattern: the user-interface agent talks to one orchestrator only. The orchestrator runs in a herdr pane (any agent kind) and passes the work to the other herdr agents. Results flow back the same way.
 
 ```
@@ -196,7 +207,7 @@ The web UI can type into agent terminals. Anyone who can reach it can run code a
 - Not tested yet: whether pane tokens survive an agent restart in the same pane.
 - `idle` and `done` do not guarantee that the agent is at its prompt. Check `agent.get` before sending input.
 - The Claude app session format is private. An app update can break the reader.
-- The Claude app has no known way to receive a prompt from outside. The manager cannot message Claude app agents.
+- The manager cannot start a new turn in a Codex or Antigravity app thread. Only the Claude app can be woken from outside, and only by a background wait it started itself or by a message from another Claude Code session.
 - "Live" for a Claude app session is a guess from `lastActivityAt`. The files do not show whether a turn is running.
 
 ## 7. Stack (proposed)
@@ -214,7 +225,7 @@ This choice can change before milestone 1 starts.
 1. Read-only overview. Connect to the herdr socket, list agents, subscribe to events, show agents grouped by project with live status. Also list Claude app sessions and Codex app threads. No registry yet.
 2. Registry and roles. SQLite, reconciliation, assign role and parent in the UI, mirror to herdr tokens.
 3. Communication. Send box and output panel in the UI, message log.
-4. Spawn helper. `am spawn` and `am send`, plus a skill file for agents.
+4. Spawn helper and UI bridge. `am spawn`, `am send`, `am-mcp`, plus skill files for orchestrators and UI agents. Run the tests in docs/comms-research.md section 5 first.
 5. Remote machines. Add agents from saved herdr machines (for example wright and babel) with `--machine`.
 
 ## 9. Open questions
@@ -223,4 +234,4 @@ This choice can change before milestone 1 starts.
 - Pane token persistence (section 6).
 - Whether roles should also be editable from inside herdr (read tokens back into the registry), or flow one way only.
 - Deep links: can `claude://` or `codex://` open one specific session? If not, Open only brings the app forward.
-- Antigravity: how to list its sessions, and whether it has a local API.
+- Antigravity: how to read its `.pb` conversation files for the overview.
