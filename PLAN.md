@@ -154,6 +154,20 @@ Antigravity: not investigated yet.
 Communication model for user-interface agents:
 
 - A user-interface agent is a caller. It sends work to herdr agents with `am send` (or `herdr agent prompt`) and reads results with `herdr agent read` / `agent wait`. These CLIs talk to the herdr server socket, so they work from an app session.
+- Default pattern: the user-interface agent talks to one orchestrator only. The orchestrator runs in a herdr pane (any agent kind) and passes the work to the other herdr agents. Results flow back the same way.
+
+```
+user <-> UI agent (desktop app)
+             |  am send / herdr agent read
+             v
+         orchestrator (herdr pane, any kind)
+             |  am spawn / am send
+             v
+         executors, reviewers (herdr panes)
+```
+
+- Benefits: the UI agent keeps a short context and needs to know only one agent name. Only one herdr agent receives prompts from outside herdr, so the message log has one entry point.
+- In the tree, the orchestrator's `parent_id` is the UI agent. This is the one edge that crosses from an app source to herdr. `am spawn --parent <ui-agent-id>` must accept a manager ID, because a Claude app session has no herdr pane ID.
 - The manager does not need to send prompts to a user-interface agent. The user talks to it in its app, through the Open button.
 - Exception: Codex app threads can receive prompts through `turn/start`, if this is needed later.
 
