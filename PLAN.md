@@ -76,6 +76,7 @@ agent
   role          enum (see 4.3)
   role_note     free text
   parent_id     agent.id of the directing agent, or null
+  parent_source declared | codex-spawn | claude-subagent | agy-parent (see 4.9)
   created_at
   ended_at      set when the pane closes or the agent exits
 
@@ -196,6 +197,35 @@ For herdr agents, on startup and on each event:
 - A registry row whose pane closed gets `ended_at`.
 - Match rows by `agent_session` first, then by pane ID. Pane IDs change after `pane.move`. Use `.result.move_result.pane.pane_id` from the move event.
 
+### 4.9 Tree
+
+The UI shows a "reports to" tree of agents. Each agent has at most one parent. Messages ("talks to") are a separate overlay, added later; they do not change the tree.
+
+Edge sources. Each edge records where it came from (`parent_source`):
+
+| `parent_source` | Where the edge comes from | Notes |
+|---|---|---|
+| `declared` | Registry: `am spawn`, or the user assigns a parent in the UI | The only source for herdr-to-herdr edges and for the UI agent -> orchestrator edge. Wins over all other sources. |
+| `codex-spawn` | `thread_spawn_edges` (parent_thread_id, child_thread_id, status) in `~/.codex/state_5.sqlite` | 491 rows on 2026-11-28. Child threads are in `threads` with a subagent `source`. |
+| `claude-subagent` | `~/.claude/projects/<cwd-slug>/<session-id>/subagents/agent-<id>.jsonl` and `.meta.json` | Works for Claude app sessions (`cliSessionId`) and for Claude agents in herdr (herdr `agent_session`). |
+| `agy-parent` | `parent_conversation_id` and `nesting_depth` in Antigravity `conversation_summaries` | Field exists; empty in all 75 rows on 2026-11-28. |
+
+herdr records no parent links.
+
+Rules:
+
+- A native child (Codex child thread, Claude subagent, Antigravity child conversation) is shown under its parent even when the child alone would be filtered out as old. It is hidden when its parent is hidden.
+- A `declared` edge can point across sources (Claude app session -> herdr orchestrator). An edge whose parent is not in the snapshot is ignored, and the child is shown at the top level.
+- Edges must not form a cycle. The registry rejects a declared edge that would create one.
+
+View:
+
+- Indented tree inside each project card. Children sit under the parent with a connector line; agents with no parent are top level.
+- Each row shows a role badge (4.3) next to the kind badge. Native children default to role `executor`.
+- Collapse and expand per node. A collapsed node shows its child count and the most urgent child status (`blocked` before `working` before others).
+- An agent and its children can be in different projects. The child is shown under its parent, in the parent's project card, with its own project path as a small label.
+- Later, if the indented tree gets too crowded: a node-and-arrow graph view of the same data.
+
 ## 5. Security
 
 The web UI can type into agent terminals. Anyone who can reach it can run code as the user.
@@ -227,7 +257,7 @@ This choice can change before milestone 1 starts.
 ## 8. Milestones
 
 1. Read-only overview. Connect to the herdr socket, list agents, subscribe to events, show agents grouped by project with live status. Also list Claude app sessions, Codex app threads and Antigravity app conversations. No registry yet.
-2. Registry and roles. SQLite, reconciliation, assign role and parent in the UI, mirror to herdr tokens.
+2. Registry, roles and tree. SQLite, reconciliation, assign role and parent in the UI, mirror to herdr tokens. Read the native edges (Codex spawn edges, Claude subagents, Antigravity parents) and show the indented tree view (4.9).
 3. Communication. Send box and output panel in the UI, message log.
 4. Spawn helper and UI bridge. `am spawn`, `am send`, `am-mcp`, plus skill files for orchestrators and UI agents. Run the tests in docs/comms-research.md section 5 first.
 5. UI host trial. Run the same task with Claude app, Codex app and Antigravity app as the main UI agent. Compare: send works, result return (wake, in-turn wait, or mailbox), image and visualization display, effort for the user.
