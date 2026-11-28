@@ -115,7 +115,23 @@ This shows the roles in the herdr TUI too. The registry stays the source of trut
 
 `am send <agent> "<text>"` calls `agent.prompt` and writes a `message` row.
 
-### 4.6 Reconciliation
+### 4.6 Open action
+
+Each agent in the UI has an "Open" button. The target depends on the role:
+
+- Role `user-interface`: open the agent in its dedicated desktop app (Claude app for `claude`, ChatGPT/Codex app for `codex`, Antigravity for `agy`). Reason: these agents show images and visualizations, which render better in the app.
+- All other roles: focus the agent's pane in the herdr TUI (`agent.focus`) and bring the terminal window to the front.
+
+The backend runs locally, so it can call `open` on macOS for both cases.
+
+Installed URL schemes (from each app's Info.plist): `claude://` (Claude.app), `codex://` (ChatGPT.app). Not verified yet: whether either scheme can open one specific session. If not, the fallback is to open the app only.
+
+Open design question: where does a user-interface agent run?
+
+- A. In the desktop app. herdr cannot see it, so it is not in `agent.list` and cannot receive `agent.prompt`. The manager needs a second source for these agents and a second way to message them.
+- B. In a herdr pane, with the app used as a viewer of the same session. Risk: two processes on one session can conflict. Needs testing per app.
+
+### 4.7 Reconciliation
 
 On startup and on each event:
 
