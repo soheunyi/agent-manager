@@ -163,8 +163,12 @@ Communication model for user-interface agents:
 
 - A user-interface agent is a caller. It sends work to herdr agents with the `am-mcp` tools or `am send` (both call `herdr agent prompt`). These talk to the herdr server socket, so they work from an app session (verified from the Claude app).
 - Return path, per app:
-  - Claude app (preferred UI host): background `herdr agent wait` wakes the idle session when the result is ready (verified with a shell pane). If the orchestrator is a Claude Code agent, it can also reply with cross-session messaging (SendMessage); the UI session must set `crossSessionInbound: accept`.
-  - Codex app and Antigravity app: no outside wake. The UI agent calls `am-mcp` `wait_result` and waits in the same turn. For Codex, a Stop hook that blocks with a mailbox result may extend the turn (not tested).
+  - Claude app: background `herdr agent wait` wakes the idle session when the result is ready (verified with a shell pane). If the orchestrator is a Claude Code agent, it can also reply with cross-session messaging (SendMessage); the UI session must set `crossSessionInbound: accept`.
+  - Codex app and Antigravity app: no known outside wake. The UI agent calls `am-mcp` `wait_result` and waits in the same turn. For Codex, a Stop hook that blocks with a mailbox result may extend the turn (not tested).
+- Main UI host is not decided. The goal is to try all three apps as the main UI agent and compare them. To make the comparison fair, give every app the same fallback for results that arrive while it is idle:
+  - Mailbox: the manager stores each finished result for its UI agent.
+  - Prompt hook: on the next user message, a hook adds the pending results to the prompt (Claude `UserPromptSubmit`, Codex `UserPromptSubmit`, Antigravity `PreInvocation` if it can add context; unconfirmed for Antigravity).
+  - Web UI notice: the manager shows "result ready" on the UI agent, with its Open button, so the user knows to go back to that app.
 - Default pattern: the user-interface agent talks to one orchestrator only. The orchestrator runs in a herdr pane (any agent kind) and passes the work to the other herdr agents. Results flow back the same way.
 
 ```
@@ -226,7 +230,8 @@ This choice can change before milestone 1 starts.
 2. Registry and roles. SQLite, reconciliation, assign role and parent in the UI, mirror to herdr tokens.
 3. Communication. Send box and output panel in the UI, message log.
 4. Spawn helper and UI bridge. `am spawn`, `am send`, `am-mcp`, plus skill files for orchestrators and UI agents. Run the tests in docs/comms-research.md section 5 first.
-5. Remote machines. Add agents from saved herdr machines (for example wright and babel) with `--machine`.
+5. UI host trial. Run the same task with Claude app, Codex app and Antigravity app as the main UI agent. Compare: send works, result return (wake, in-turn wait, or mailbox), image and visualization display, effort for the user.
+6. Remote machines. Add agents from saved herdr machines (for example wright and babel) with `--machine`.
 
 ## 9. Open questions
 

@@ -9,7 +9,7 @@ Labels: **verified** = tested on this Mac. **documented** = vendor docs say so, 
 - Sending work from a UI agent to herdr is easy in all three apps. Each app agent can run the `herdr` CLI in its shell tool, and each app is an MCP client.
 - Getting a result back into a UI agent is the hard direction. Only the Claude app can be woken from outside while it is idle.
 - Codex app and Antigravity app can only get results inside a turn that is still running (a blocking tool call). Codex also has a Stop hook that may extend a turn.
-- Recommendation: use the Claude app as the main UI agent host. Treat Codex and Antigravity apps as synchronous UI agents: they send work and wait for it in the same turn.
+- Decision (2026-11-28): do not pick a main UI host yet. Try all three. Codex and Antigravity get results in the same turn (blocking wait), and all three get a mailbox plus prompt-hook fallback for results that arrive while they are idle. See PLAN.md 4.7.
 
 ## 2. Send direction (UI agent -> herdr)
 
@@ -68,6 +68,7 @@ The herdr CLI talks to `~/.config/herdr/herdr.sock`. It does not need `HERDR_ENV
 - Codex: Stop hook with `decision: "block"` in the ChatGPT app.
 - Codex: `codex://threads/<id>` deep link.
 - Antigravity: whether any hook can continue a turn in the app.
+- All three: whether a prompt-submit hook (Claude and Codex `UserPromptSubmit`, Antigravity `PreInvocation`) can add mailbox results to the next user message.
 
 ## 6. Sources
 
