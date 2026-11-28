@@ -228,6 +228,30 @@ View:
 - An agent and its children can be in different projects. The child is shown under its parent, in the parent's project card, with its own project path as a small label.
 - Later, if the indented tree gets too crowded: a node-and-arrow graph view of the same data.
 
+### 4.10 Workstreams
+
+A project can have several user-interface agents, one per line of work (for example "theory" and "application" in a research project). Each is the root of a workstream.
+
+- A workstream is a user-interface agent plus every agent below it in the tree.
+- New table `workstreams`: `id`, `project`, `name`, `ui_agent_id`, `created_at`. The user names a workstream when setting an agent's role to `user-interface` (default name: the agent's title).
+- The project card groups trees by workstream, one lane per workstream. Agents outside every workstream go in an "unassigned" lane.
+- An agent belongs to one workstream (through its parent chain) but can receive messages from any agent. Messages do not change membership.
+
+### 4.11 Work across products
+
+Goal: one user-interface agent spreads work over Claude, Codex and agy workers, so the user can use every subscription.
+
+- The UI agent (or its orchestrator) chooses the worker kind for each task: `am spawn --kind <claude|codex|agy|...>` or `am send <existing worker>`.
+- No usage tracking. When a product runs out of usage, the UI agent or the user switches: start a worker of another kind with the same task. The manager makes that one call and keeps the new worker in the same workstream.
+- Each workstream can store a preferred kind order (for example codex, claude, agy) that `am spawn --kind any` uses.
+- The tree and timeline show the kind of every worker, so the split across products is visible.
+
+### 4.12 Status history and timeline
+
+- New table `status_events`: `agent_id`, `status`, `at`. The backend writes a row when an agent's status changes (herdr events and app rescans). Rows older than 30 days are deleted.
+- Timeline view per project: one lane per workstream, time left to right (default: last 24 hours). Each agent is a bar over its working periods, labeled with kind and role. Older activity fades.
+- The tree stays as the "now" view; the timeline is the "lately" view. A toggle switches between them.
+
 ## 5. Security
 
 The web UI can type into agent terminals. Anyone who can reach it can run code as the user.
@@ -261,9 +285,11 @@ This choice can change before milestone 1 starts.
 1. Read-only overview. Connect to the herdr socket, list agents, subscribe to events, show agents grouped by project with live status. Also list Claude app sessions, Codex app threads and Antigravity app conversations. No registry yet.
 2. Registry, roles and tree. SQLite, reconciliation, assign role and parent in the UI, mirror to herdr tokens. Read the native edges (Codex spawn edges, Claude subagents, Antigravity parents) and show the indented tree view (4.9).
 3. Communication. Send box and output panel in the UI, message log.
-4. Spawn helper and UI bridge. `am spawn`, `am send`, `am-mcp`, plus skill files for orchestrators and UI agents. Run the tests in docs/comms-research.md section 5 first.
-5. UI host trial. Run the same task with Claude app, Codex app and Antigravity app as the main UI agent. Compare: send works, result return (wake, in-turn wait, or mailbox), image and visualization display, effort for the user.
-6. Remote machines. Add agents from saved herdr machines (for example wright and babel) with `--machine`.
+4. Workstreams and status history (4.10, 4.12 data). Name workstreams, group project cards by workstream, record status changes.
+5. Timeline view (4.12).
+6. Spawn helper and UI bridge, across products (4.11). `am spawn --kind`, `am send`, `am-mcp`, plus skill files for orchestrators and UI agents. Run the tests in docs/comms-research.md section 5 first.
+7. UI host trial. Run the same task with Claude app, Codex app and Antigravity app as the main UI agent. Compare: send works, result return (wake, in-turn wait, or mailbox), image and visualization display, effort for the user.
+8. Remote machines. Add agents from saved herdr machines (for example wright and babel) with `--machine`.
 
 ## 9. Open questions
 
