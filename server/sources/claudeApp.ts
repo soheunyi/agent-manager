@@ -1,0 +1,79 @@
+// Reads Claude desktop app (Code tab) sessions from the app's local records.
+// The format is private and undocumented; keep all knowledge of it in this file.
+// Layout: ~/Library/Application Support/Claude/claude-code-sessions/<account>/<org>/local_<id>.json
+
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import type { AgentView } from "../../shared/types.ts";
+import { appStatus } from "./status.ts";
+
+export const CLAUDE_SESSIONS_DIR = path.join(
+  os.homedir(),
+  "Library",
+  "Application Support",
+  "Claude",
+  "claude-code-sessions",
+);
+
+/** Fields of a session record that the manager uses. All optional: the format can change. */
+export interface ClaudeSessionRecord {
+  sessionId?: string;
+  cliSessionId?: string;
+  cwd?: string;
+  title?: string;
+  model?: string;
+  isArchived?: boolean;
+  createdAt?: number;
+  lastActivityAt?: number;
+}
+
+export function claudeRecordToView(rec: ClaudeSessionRecord, now: number): AgentView | null {
+  if (!rec.sessionId || rec.isArchived) return null;
+  const last = rec.lastActivityAt ?? rec.createdAt ?? null;
+  return {
+    key: `claude-app:${rec.sessionId}`,
+    source: "claude-app",
+    kind: "claude",
+    title: rec.title || "(untitled)",
+    status: appStatus(last, now),
+    projects: rec.cwd ? [rec.cwd] : [],
+    lastActivityAt: last,
+    app: { id: rec.sessionId, model: rec.model ?? null },
+  };
+}
+
+async function listJsonFiles(dir: string, depth: number): Promise<string[]> {
+  let entries: import("node:fs").Dirent[];
+  try {
+    entries = await fs.readdir(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const out: string[] = [];
+  for (const e of entries) {
+    const p = path.join(dir, e.name);
+    if (e.isDirectory() && depth > 0) out.push(...(await listJsonFiles(p, depth - 1)));
+    else if (e.isFile() && e.name.startsWith("local_") && e.name.endsWith(".json")) out.push(p);
+  }
+  return out;
+}
+
+export async function readClaudeAppSessions(
+  now: number,
+  maxAgeMs: number,
+  dir = CLAUDE_SESSIONS_DIR,
+): Promise<AgentView[]> {
+  const files = await listJsonFiles(dir, 2);
+  const views: AgentView[] = [];
+  for (const file of files) {
+    try {
+      const rec = JSON.parse(await fs.readFile(file, "utf8")) as ClaudeSessionRecord;
+      const view = claudeRecordToView(rec, now);
+      if (view && view.lastActivityAt !== null && now - view.lastActivityAt <= maxAgeMs) views.push(view);
+    } catch {
+      // A file can be mid-write when we read it. Skip it; the next scan picks it up.
+    }
+  }
+  return views;
+}

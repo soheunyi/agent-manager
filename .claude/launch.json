@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "agent-manager",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": ["start"],
+      "port": 7777
+    }
+  ]
+}

@@ -1,0 +1,54 @@
+# Agent Manager
+
+A local web page that shows the coding agents running on this Mac, grouped by project:
+
+- Agents in herdr panes (live status from the herdr socket API).
+- Claude desktop app sessions (Code tab).
+- ChatGPT desktop app Codex threads.
+- Antigravity desktop app conversations.
+
+Milestone 1 (read-only overview). The design and later milestones are in [PLAN.md](PLAN.md).
+
+## Run
+
+Requires Node 24 or later (uses built-in TypeScript type stripping and `node:sqlite`) and a running herdr server.
+
+```bash
+npm install
+npm run build
+npm start
+```
+
+Open the URL that `npm start` prints. It contains the access token. The page keeps the token for the browser tab and removes it from the address bar.
+
+## Settings
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `AM_PORT` | `7777` | Port on 127.0.0.1 |
+| `AM_MAX_AGE_HOURS` | `24` | Hide app sessions with no activity for longer than this |
+
+## Security
+
+- The server binds to 127.0.0.1 only and rejects other `Host` headers.
+- Every `/api` request needs the token in `~/.config/agent-manager/token` (created at first start, mode 0600). Delete the file and restart to rotate it.
+
+## Status values
+
+- herdr agents: `idle`, `working`, `blocked` (shown as "needs input"), `done`, `unknown`, from herdr.
+- Antigravity app: `idle` or `working` from the app's run state. Idle for more than 10 minutes shows as `recent`.
+- Claude and Codex apps: no run state is available. `active` means activity in the last 10 minutes, `recent` means older. This is a guess from the last activity time.
+
+## Data sources
+
+The app readers use private, undocumented local files. An app update can break them. Each reader is one file in `server/sources/`. When one fails, the other sources still show, and the header chip for that source shows "error".
+
+## Develop
+
+```bash
+npm run typecheck
+npm test
+npm run dev:web
+```
+
+`dev:web` starts Vite with hot reload and proxies `/api` to the server on `AM_PORT`. Run `npm start` in another terminal.

@@ -1,0 +1,166 @@
+// Client for the herdr socket API.
+// Protocol (herdr 0.9.5, protocol 22): newline-delimited JSON over a Unix socket.
+// Request: {"id","method","params"}. Response: {"id","result"} or {"id","error"}.
+
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { EventEmitter } from "node:events";
+
+export const DEFAULT_SOCKET = path.join(os.homedir(), ".config", "herdr", "herdr.sock");
+
+/** Fields of herdr's AgentInfo that the manager uses. */
+export interface HerdrAgent {
+  pane_id: string;
+  workspace_id: string;
+  tab_id: string;
+  agent: string | null;
+  agent_status: "idle" | "working" | "blocked" | "done" | "unknown";
+  cwd?: string | null;
+  foreground_cwd?: string | null;
+  focused: boolean;
+  name?: string | null;
+  terminal_title_stripped?: string | null;
+  agent_session?: { value: string } | null;
+}
+
+export class HerdrError extends Error {
+  readonly code: string;
+  constructor(code: string, message: string) {
+    super(`${code}: ${message}`);
+    this.code = code;
+  }
+}
+
+/** Splits a byte stream into complete lines. Keeps a partial last line for the next chunk. */
+export class LineSplitter {
+  private buffer = "";
+  push(chunk: string): string[] {
+    this.buffer += chunk;
+    const parts = this.buffer.split("\n");
+    this.buffer = parts.pop() ?? "";
+    return parts.filter((line) => line.length > 0);
+  }
+}
+
+let nextId = 0;
+
+/** One request on a short-lived connection. */
+export function herdrRequest<T>(
+  method: string,
+  params: Record<string, unknown> = {},
+  socketPath = DEFAULT_SOCKET,
+  timeoutMs = 5000,
+): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const id = `am-${++nextId}`;
+    const sock = net.createConnection(socketPath);
+    const splitter = new LineSplitter();
+    const timer = setTimeout(() => {
+      sock.destroy();
+      reject(new HerdrError("timeout", `${method} took more than ${timeoutMs} ms`));
+    }, timeoutMs);
+    const finish = (fn: () => void) => {
+      clearTimeout(timer);
+      sock.destroy();
+      fn();
+    };
+    sock.setEncoding("utf8");
+    sock.on("connect", () => sock.write(JSON.stringify({ id, method, params }) + "\n"));
+    sock.on("data", (chunk: string) => {
+      for (const line of splitter.push(chunk)) {
+        const msg = JSON.parse(line) as { id?: string; result?: T; error?: { code: string; message: string } };
+        if (msg.id !== id) continue;
+        if (msg.error) finish(() => reject(new HerdrError(msg.error!.code, msg.error!.message)));
+        else finish(() => resolve(msg.result as T));
+      }
+    });
+    sock.on("error", (err) => finish(() => reject(err)));
+  });
+}
+
+export async function listAgents(socketPath = DEFAULT_SOCKET): Promise<HerdrAgent[]> {
+  const result = await herdrRequest<{ agents: HerdrAgent[] }>("agent.list", {}, socketPath);
+  return result.agents;
+}
+
+// Global pane events. pane.agent_status_changed needs a pane_id, so it is added per pane.
+const GLOBAL_SUBSCRIPTIONS = [
+  "pane.created",
+  "pane.closed",
+  "pane.updated",
+  "pane.exited",
+  "pane.moved",
+  "pane.agent_detected",
+] as const;
+
+/**
+ * Keeps one subscription connection open and emits "change" when herdr reports
+ * any pane event. Call setPanes() when the set of agent panes changes, so that
+ * per-pane status events are included. Reconnects with backoff.
+ */
+export class HerdrWatcher extends EventEmitter {
+  private sock: net.Socket | null = null;
+  private panes: string[] = [];
+  private retryMs = 500;
+  private stopped = false;
+  private readonly socketPath: string;
+
+  constructor(socketPath = DEFAULT_SOCKET) {
+    super();
+    this.socketPath = socketPath;
+  }
+
+  start(): void {
+    this.stopped = false;
+    this.connect();
+  }
+
+  stop(): void {
+    this.stopped = true;
+    this.sock?.destroy();
+    this.sock = null;
+  }
+
+  setPanes(paneIds: string[]): void {
+    const sorted = [...paneIds].sort();
+    if (sorted.join(",") === this.panes.join(",")) return;
+    this.panes = sorted;
+    // Resubscribe with the new pane list.
+    this.sock?.destroy();
+  }
+
+  private connect(): void {
+    if (this.stopped) return;
+    const sock = net.createConnection(this.socketPath);
+    this.sock = sock;
+    const splitter = new LineSplitter();
+    sock.setEncoding("utf8");
+    sock.on("connect", () => {
+      const subscriptions = [
+        ...GLOBAL_SUBSCRIPTIONS.map((type) => ({ type })),
+        ...this.panes.map((pane_id) => ({ type: "pane.agent_status_changed", pane_id })),
+      ];
+      sock.write(JSON.stringify({ id: "am-watch", method: "events.subscribe", params: { subscriptions } }) + "\n");
+    });
+    sock.on("data", (chunk: string) => {
+      for (const line of splitter.push(chunk)) {
+        const msg = JSON.parse(line) as { id?: string; result?: { type?: string }; error?: { message: string } };
+        if (msg.id === "am-watch") {
+          if (msg.error) this.emit("error", new Error(msg.error.message));
+          else this.retryMs = 500;
+          continue;
+        }
+        this.emit("change");
+      }
+    });
+    sock.on("error", (err) => this.emit("error", err));
+    sock.on("close", () => {
+      if (this.sock === sock) this.sock = null;
+      if (this.stopped) return;
+      const delay = this.retryMs;
+      this.retryMs = Math.min(this.retryMs * 2, 10_000);
+      setTimeout(() => this.connect(), delay);
+    });
+  }
+}

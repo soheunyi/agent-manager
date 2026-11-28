@@ -1,6 +1,6 @@
 # Agent Manager: Design Plan
 
-Status: approved design, no code yet. Date: 2026-11-28.
+Status: milestone 1 (read-only overview) done. Date: 2026-11-28.
 
 ## 1. Goal
 
@@ -226,7 +226,7 @@ This choice can change before milestone 1 starts.
 
 ## 8. Milestones
 
-1. Read-only overview. Connect to the herdr socket, list agents, subscribe to events, show agents grouped by project with live status. Also list Claude app sessions and Codex app threads. No registry yet.
+1. Read-only overview. Connect to the herdr socket, list agents, subscribe to events, show agents grouped by project with live status. Also list Claude app sessions, Codex app threads and Antigravity app conversations. No registry yet.
 2. Registry and roles. SQLite, reconciliation, assign role and parent in the UI, mirror to herdr tokens.
 3. Communication. Send box and output panel in the UI, message log.
 4. Spawn helper and UI bridge. `am spawn`, `am send`, `am-mcp`, plus skill files for orchestrators and UI agents. Run the tests in docs/comms-research.md section 5 first.
