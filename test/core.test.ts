@@ -7,12 +7,17 @@ import type { AgentView } from "../shared/types.ts";
 
 function agent(partial: Partial<AgentView> & Pick<AgentView, "key">): AgentView {
   return {
+    id: "",
     source: "claude-app",
     kind: "claude",
     title: partial.key,
     status: "idle",
     projects: [],
     lastActivityAt: null,
+    role: "unassigned",
+    roleNote: "",
+    parentKey: null,
+    parentSource: null,
     ...partial,
   };
 }
