@@ -1,0 +1,163 @@
+# Agent Manager: Design Plan
+
+Status: approved design, no code yet. Date: 2026-11-28.
+
+## 1. Goal
+
+A local web app that shows all running coding agents and lets the user talk to them.
+
+The app shows:
+
+- All live agents, grouped by project.
+- A tree of which agent directs which agent.
+- The role of each agent (for example: orchestrator, user interface, executor).
+- The live status of each agent.
+
+The app lets the user send a prompt to any agent and read its output. All agent control goes through herdr.
+
+## 2. What herdr provides
+
+Verified against herdr 0.9.5 (API protocol 22). The server socket on this Mac is `~/.config/herdr/herdr.sock`. The full schema is available from `herdr api schema --json`.
+
+| Need | herdr API |
+|---|---|
+| List agents | `agent.list`: pane ID, agent kind, status, cwd, workspace and tab IDs, title, session ID |
+| Live updates | `events.subscribe`: `pane_agent_status_changed`, `pane_created`, `pane_closed`, `agent_prompted`, `layout_updated` |
+| Send a message | `agent.prompt` (refuses with `agent_blocked` when the agent shows an approval dialog) |
+| Read output | `agent.read` |
+| Wait for state | `agent.wait` |
+| Start an agent | `pane.split` and then `agent.start` |
+| Labels on a pane | `pane.report_metadata`: title, display agent, up to 16 tokens (key/value strings) |
+| Remote servers | `--machine <label>` forwards API calls to a saved SSH machine |
+
+Agent status values: `idle`, `working`, `blocked`, `done`, `unknown`.
+
+## 3. What herdr does not provide
+
+1. Tree edges. herdr does not record which agent started or directs another agent. The `agent_prompted` event names the receiver only, not the sender.
+2. Roles. herdr has no role field.
+3. A message log. herdr does not keep a history of prompts.
+
+Because of this, the manager must record the tree, the roles, and the messages itself. Do not infer the tree from pane titles. Inferred edges will be wrong.
+
+## 4. Design
+
+### 4.1 Components
+
+1. Backend (one process).
+   - Keeps one connection to the herdr socket and subscribes to events.
+   - Owns the registry (SQLite).
+   - Serves the web UI and a small HTTP/WebSocket API.
+2. Web UI.
+   - Project groups, agent tree, status badges, role labels.
+   - Agent detail panel: recent output, send box.
+3. Spawn helper CLI (`am`).
+   - Used by agents to start child agents.
+   - Writes the parent edge and the role to the registry.
+   - Given to agents as a skill.
+
+### 4.2 Registry data model
+
+```
+agent
+  id            manager ID (stable)
+  machine       "local" or herdr machine label
+  pane_id       current herdr pane ID (changes when a pane moves)
+  agent_session herdr agent_session.value, if present
+  kind          claude | codex | agy | ...
+  name          herdr live agent name, if set
+  project       cwd at registration
+  role          enum (see 4.3)
+  role_note     free text
+  parent_id     agent.id of the directing agent, or null
+  created_at
+  ended_at      set when the pane closes or the agent exits
+
+message
+  id
+  from_agent_id null when the user sent it from the web UI
+  to_agent_id
+  text
+  sent_at
+  via           "web" | "am"
+```
+
+The tree is `parent_id` ("reports to"). The message log is a separate graph ("talks to"). An agent can receive messages from several agents and still has one parent.
+
+### 4.3 Roles
+
+Fixed list, plus free text in `role_note`:
+
+- `user-interface`: talks to the user directly.
+- `orchestrator`: splits work and directs other agents.
+- `executor`: does an assigned task.
+- `reviewer`: checks the work of other agents.
+- `unassigned`: default for agents that the manager did not start.
+
+### 4.4 Mirror to herdr
+
+When the manager sets a role or parent, it also writes herdr pane tokens with `pane.report_metadata` (source `agent-manager`):
+
+```
+am_role=<role>   am_parent=<parent pane ID>   am_id=<manager ID>
+```
+
+This shows the roles in the herdr TUI too. The registry stays the source of truth. The tokens are display-only, and they are attached to the pane, not the agent.
+
+### 4.5 Spawn flow (`am spawn`)
+
+1. Read the caller pane from `HERDR_PANE_ID`.
+2. `herdr pane split --current --direction <right|down> --cwd "$PWD" --no-focus`.
+3. `herdr agent start <name> --kind <kind> --pane <new pane>`.
+4. Write the new agent to the registry with `parent_id` = caller and the given role.
+5. Write the herdr tokens.
+6. Optionally send the first prompt with `am send` (logged).
+
+`am send <agent> "<text>"` calls `agent.prompt` and writes a `message` row.
+
+### 4.6 Reconciliation
+
+On startup and on each event:
+
+- A herdr agent with no registry row gets a new row with role `unassigned` and no parent.
+- A registry row whose pane closed gets `ended_at`.
+- Match rows by `agent_session` first, then by pane ID. Pane IDs change after `pane.move`. Use `.result.move_result.pane.pane_id` from the move event.
+
+## 5. Security
+
+The web UI can type into agent terminals. Anyone who can reach it can run code as the user.
+
+- Bind to `127.0.0.1` only.
+- Require a random token (written to a local file at first start) on every HTTP and WebSocket request.
+- Do not answer approval dialogs from the UI without an explicit user click.
+
+## 6. Known limitations
+
+- Prompts that agents send with `herdr agent prompt` directly (not with `am send`) are not attributed to a sender and do not appear in the message log.
+- Agents started outside `am spawn` have no parent until the user assigns one in the UI.
+- Not tested yet: whether pane tokens survive an agent restart in the same pane.
+- `idle` and `done` do not guarantee that the agent is at its prompt. Check `agent.get` before sending input.
+
+## 7. Stack (proposed)
+
+TypeScript for the backend, the CLI, and the UI, so all three share one set of types. Generate the herdr types from `herdr api schema --json`.
+
+- Backend: Node, a JSON client for the herdr unix socket, SQLite.
+- UI: Vite and React, with a tree view.
+- CLI: `am`, in the same package.
+
+This choice can change before milestone 1 starts.
+
+## 8. Milestones
+
+1. Read-only overview. Connect to the herdr socket, list agents, subscribe to events, show agents grouped by project with live status. No registry yet.
+2. Registry and roles. SQLite, reconciliation, assign role and parent in the UI, mirror to herdr tokens.
+3. Communication. Send box and output panel in the UI, message log.
+4. Spawn helper. `am spawn` and `am send`, plus a skill file for agents.
+5. Remote machines. Add agents from saved herdr machines (for example wright and babel) with `--machine`.
+
+## 9. Open questions
+
+- Socket protocol details: confirm the request framing on `herdr.sock` before writing the client. Fallback: call the `herdr` CLI, which returns JSON.
+- Pane token persistence (section 6).
+- Whether roles should also be editable from inside herdr (read tokens back into the registry), or flow one way only.
