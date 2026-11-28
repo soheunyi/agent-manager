@@ -84,6 +84,21 @@ export async function listAgents(socketPath = DEFAULT_SOCKET): Promise<HerdrAgen
   return result.agents;
 }
 
+/** Metadata source name for tokens the manager writes on herdr panes. */
+export const METADATA_SOURCE = "agent-manager";
+
+/**
+ * Writes display tokens on a pane (shown in the herdr TUI). A null value removes that token.
+ * Token names must match [A-Za-z0-9_-]{1,32}; at most 16 per report.
+ */
+export async function reportPaneTokens(
+  paneId: string,
+  tokens: Record<string, string | null>,
+  socketPath = DEFAULT_SOCKET,
+): Promise<void> {
+  await herdrRequest("pane.report_metadata", { pane_id: paneId, source: METADATA_SOURCE, tokens }, socketPath);
+}
+
 // Global pane events. pane.agent_status_changed needs a pane_id, so it is added per pane.
 const GLOBAL_SUBSCRIPTIONS = [
   "pane.created",

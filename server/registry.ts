@@ -1,0 +1,227 @@
+// Registry: the manager's own record of agents, roles and declared parents (SQLite).
+// herdr and the apps do not store roles, and herdr stores no parent links, so this is the source of truth.
+
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { ROLES, type AgentPatch, type AgentView, type Role } from "../shared/types.ts";
+
+export const REGISTRY_FILE = path.join(os.homedir(), ".config", "agent-manager", "registry.db");
+
+export interface RegistryRow {
+  id: string;
+  source: string;
+  external_id: string | null;
+  agent_session: string | null;
+  pane_id: string | null;
+  kind: string | null;
+  role: Role;
+  role_note: string;
+  parent_id: string | null;
+  created_at: number;
+  last_seen_at: number;
+  ended_at: number | null;
+}
+
+export class RegistryError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export class Registry {
+  private readonly db: DatabaseSync;
+
+  constructor(file = REGISTRY_FILE) {
+    if (file !== ":memory:") fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    this.db = new DatabaseSync(file);
+    this.db.exec(`
+      pragma journal_mode = wal;
+      create table if not exists agents (
+        id            text primary key,
+        source        text not null,
+        external_id   text,
+        agent_session text,
+        pane_id       text,
+        kind          text,
+        role          text not null default 'unassigned',
+        role_note     text not null default '',
+        parent_id     text references agents(id) on delete set null,
+        created_at    integer not null,
+        last_seen_at  integer not null,
+        ended_at      integer
+      );
+      create unique index if not exists agents_external on agents(source, external_id) where external_id is not null;
+      create index if not exists agents_session on agents(source, agent_session);
+      create index if not exists agents_pane on agents(source, pane_id) where ended_at is null;
+    `);
+  }
+
+  close(): void {
+    this.db.close();
+  }
+
+  get(id: string): RegistryRow | undefined {
+    return this.db.prepare("select * from agents where id = ?").get(id) as RegistryRow | undefined;
+  }
+
+  /**
+   * Matches every view to a registry row, inserting rows for new agents.
+   * herdr agents match by agent session first, then by live pane ID with the same kind
+   * (pane IDs change after a pane move; a different kind in the same pane is a new agent).
+   * When herdrOk is true, live herdr rows that were not seen get ended_at.
+   * Returns view key -> row.
+   */
+  reconcile(views: AgentView[], now: number, herdrOk: boolean): Map<string, RegistryRow> {
+    const out = new Map<string, RegistryRow>();
+    const seenHerdr = new Set<string>();
+    this.db.exec("begin");
+    try {
+      for (const v of views) {
+        const row = v.source === "herdr" ? this.matchHerdr(v, now) : this.matchExternal(v, now);
+        out.set(v.key, row);
+        if (v.source === "herdr") seenHerdr.add(row.id);
+      }
+      if (herdrOk) {
+        const live = this.db
+          .prepare("select id from agents where source = 'herdr' and ended_at is null")
+          .all() as { id: string }[];
+        const end = this.db.prepare("update agents set ended_at = ? where id = ?");
+        for (const { id } of live) if (!seenHerdr.has(id)) end.run(now, id);
+      }
+      this.db.exec("commit");
+    } catch (err) {
+      this.db.exec("rollback");
+      throw err;
+    }
+    return out;
+  }
+
+  private insert(v: AgentView, now: number, externalId: string | null, agentSession: string | null, paneId: string | null): RegistryRow {
+    const row: RegistryRow = {
+      id: crypto.randomUUID(),
+      source: v.source,
+      external_id: externalId,
+      agent_session: agentSession,
+      pane_id: paneId,
+      kind: v.kind,
+      // Native children (subagents) default to executor; everything else waits for the user.
+      role: v.parentSource ? "executor" : "unassigned",
+      role_note: "",
+      parent_id: null,
+      created_at: now,
+      last_seen_at: now,
+      ended_at: null,
+    };
+    this.db
+      .prepare(
+        `insert into agents (id, source, external_id, agent_session, pane_id, kind, role, role_note, parent_id, created_at, last_seen_at, ended_at)
+         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(row.id, row.source, externalId, agentSession, paneId, row.kind, row.role, "", null, now, now, null);
+    return row;
+  }
+
+  private matchExternal(v: AgentView, now: number): RegistryRow {
+    const externalId = v.key.slice(v.source.length + 1);
+    const found = this.db
+      .prepare("select * from agents where source = ? and external_id = ?")
+      .get(v.source, externalId) as RegistryRow | undefined;
+    if (!found) return this.insert(v, now, externalId, null, null);
+    this.db.prepare("update agents set last_seen_at = ? where id = ?").run(now, found.id);
+    return { ...found, last_seen_at: now };
+  }
+
+  private matchHerdr(v: AgentView, now: number): RegistryRow {
+    const h = v.herdr!;
+    let found: RegistryRow | undefined;
+    if (h.agentSession) {
+      found = this.db
+        .prepare("select * from agents where source = 'herdr' and agent_session = ? order by created_at desc limit 1")
+        .get(h.agentSession) as RegistryRow | undefined;
+    }
+    if (!found) {
+      const candidate = this.db
+        .prepare("select * from agents where source = 'herdr' and ended_at is null and pane_id = ? and kind = ? order by created_at desc limit 1")
+        .get(h.paneId, v.kind) as RegistryRow | undefined;
+      // A row with a different known session in this pane belongs to an earlier agent.
+      if (candidate && !(candidate.agent_session && h.agentSession && candidate.agent_session !== h.agentSession)) {
+        found = candidate;
+      }
+    }
+    if (!found) return this.insert(v, now, null, h.agentSession, h.paneId);
+    const session = h.agentSession ?? found.agent_session;
+    this.db
+      .prepare("update agents set pane_id = ?, agent_session = ?, last_seen_at = ?, ended_at = null where id = ?")
+      .run(h.paneId, session, now, found.id);
+    return { ...found, pane_id: h.paneId, agent_session: session, last_seen_at: now, ended_at: null };
+  }
+
+  /**
+   * Applies a patch. parentOf maps agent id -> effective parent id in the current snapshot
+   * (declared or native); it is used to reject cycles.
+   */
+  update(id: string, patch: AgentPatch, parentOf: Map<string, string | null>): RegistryRow {
+    const row = this.get(id);
+    if (!row) throw new RegistryError(404, "unknown agent");
+    if (patch.role !== undefined && !(ROLES as readonly string[]).includes(patch.role)) {
+      throw new RegistryError(400, `role must be one of: ${ROLES.join(", ")}`);
+    }
+    if (patch.roleNote !== undefined && (typeof patch.roleNote !== "string" || patch.roleNote.length > 200)) {
+      throw new RegistryError(400, "roleNote must be a string of at most 200 characters");
+    }
+    if (patch.parentId !== undefined && patch.parentId !== null) {
+      if (patch.parentId === id) throw new RegistryError(400, "an agent cannot be its own parent");
+      if (!this.get(patch.parentId)) throw new RegistryError(400, "unknown parent agent");
+      // Walk up from the new parent; reaching this agent means a cycle.
+      const seen = new Set<string>();
+      for (let cur: string | null | undefined = patch.parentId; cur; cur = parentOf.get(cur)) {
+        if (cur === id) throw new RegistryError(400, "this parent would create a cycle");
+        if (seen.has(cur)) break;
+        seen.add(cur);
+      }
+    }
+    const next: RegistryRow = {
+      ...row,
+      role: patch.role ?? row.role,
+      role_note: patch.roleNote ?? row.role_note,
+      parent_id: patch.parentId === undefined ? row.parent_id : patch.parentId,
+    };
+    this.db
+      .prepare("update agents set role = ?, role_note = ?, parent_id = ? where id = ?")
+      .run(next.role, next.role_note, next.parent_id, id);
+    return next;
+  }
+}
+
+/**
+ * Copies registry data into the views: id, role, note, and the declared parent.
+ * A declared parent wins over a native one. A parent that is not in the snapshot is dropped,
+ * so the agent shows at the top level.
+ */
+export function applyRegistry(views: AgentView[], rows: Map<string, RegistryRow>): AgentView[] {
+  const keyById = new Map<string, string>();
+  for (const v of views) {
+    const row = rows.get(v.key);
+    if (row) keyById.set(row.id, v.key);
+  }
+  const keys = new Set(views.map((v) => v.key));
+  return views.map((v) => {
+    const row = rows.get(v.key);
+    if (!row) return v;
+    const declared = row.parent_id ? keyById.get(row.parent_id) : undefined;
+    const out: AgentView = { ...v, id: row.id, role: row.role, roleNote: row.role_note };
+    if (declared) {
+      out.parentKey = declared;
+      out.parentSource = "declared";
+    } else if (v.parentKey && !keys.has(v.parentKey)) {
+      out.parentKey = null;
+      out.parentSource = null;
+    }
+    return out;
+  });
+}

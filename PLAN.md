@@ -1,6 +1,6 @@
 # Agent Manager: Design Plan
 
-Status: milestone 1 (read-only overview) done. Date: 2026-11-28.
+Status: milestones 1 (read-only overview) and 2 (registry, roles, tree) done. Date: 2026-11-28.
 
 ## 1. Goal
 
@@ -214,7 +214,9 @@ herdr records no parent links.
 
 Rules:
 
-- A native child (Codex child thread, Claude subagent, Antigravity child conversation) is shown under its parent even when the child alone would be filtered out as old. It is hidden when its parent is hidden.
+- A native child (Codex child thread, Claude subagent, Antigravity child conversation) is shown only when its parent is shown. Finished children older than the age window (`AM_MAX_AGE_HOURS`) are hidden; running children always show. Codex keeps many edges `open` after the subagent stops (68 under one thread on 2026-11-28), so an open Codex child shows as `recent` unless it was active in the last 10 minutes.
+- A top-level agent shows when it or any agent below it is live, so a live child keeps an old parent visible.
+- Nodes with more than 8 children start collapsed. The user's collapse choices are kept in browser storage.
 - A `declared` edge can point across sources (Claude app session -> herdr orchestrator). An edge whose parent is not in the snapshot is ignored, and the child is shown at the top level.
 - Edges must not form a cycle. The registry rejects a declared edge that would create one.
 

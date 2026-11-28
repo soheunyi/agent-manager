@@ -1,17 +1,22 @@
 // Reads ChatGPT desktop app (Codex) threads from Codex's local state database.
 // The schema is private; keep all knowledge of it in this file.
 // The app writes ~/.codex/state_5.sqlite; app threads have originator "Codex Desktop"
-// (or "codex_work_desktop") and thread_source "user". Guardian reviews and subagents are excluded.
+// (or "codex_work_desktop") and thread_source "user". Guardian reviews are excluded.
+// Subagent threads are linked to their parent in thread_spawn_edges (status "open" or "closed").
 
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { AgentView } from "../../shared/types.ts";
 import { appStatus } from "./status.ts";
+import { VIEW_DEFAULTS } from "../snapshot.ts";
 
 export const CODEX_STATE_DB = path.join(os.homedir(), ".codex", "state_5.sqlite");
 
 export const CODEX_APP_ORIGINATORS = ["Codex Desktop", "codex_work_desktop"] as const;
+
+/** Child threads below this depth are not read (guards against bad data). */
+const MAX_DEPTH = 6;
 
 export interface CodexThreadRow {
   id: string;
@@ -21,12 +26,24 @@ export interface CodexThreadRow {
   model: string | null;
   updated_at_ms: number | null;
   updated_at: number;
+  agent_nickname?: string | null;
+  source?: string | null;
+}
+
+export interface CodexChildRow extends CodexThreadRow {
+  parent_thread_id: string;
+  edge_status: string;
+}
+
+function lastActivity(row: CodexThreadRow): number {
+  // updated_at is in seconds; updated_at_ms is newer and can be null on old rows.
+  return row.updated_at_ms ?? row.updated_at * 1000;
 }
 
 export function codexRowToView(row: CodexThreadRow, now: number): AgentView {
-  // updated_at is in seconds; updated_at_ms is newer and can be null on old rows.
-  const last = row.updated_at_ms ?? row.updated_at * 1000;
+  const last = lastActivity(row);
   return {
+    ...VIEW_DEFAULTS,
     key: `codex-app:${row.id}`,
     source: "codex-app",
     kind: "codex",
@@ -38,22 +55,75 @@ export function codexRowToView(row: CodexThreadRow, now: number): AgentView {
   };
 }
 
+/** Reads agent_role from the subagent source JSON: {"subagent":{"thread_spawn":{"agent_role":...}}}. */
+export function codexNativeRole(source: string | null | undefined): string | null {
+  if (!source) return null;
+  try {
+    const parsed = JSON.parse(source) as { subagent?: { thread_spawn?: { agent_role?: unknown } } };
+    const role = parsed.subagent?.thread_spawn?.agent_role;
+    return typeof role === "string" ? role : null;
+  } catch {
+    return null;
+  }
+}
+
+export function codexChildToView(row: CodexChildRow, now: number): AgentView {
+  const base = codexRowToView(row, now);
+  const open = row.edge_status === "open";
+  return {
+    ...base,
+    title: row.agent_nickname ? `${row.agent_nickname} · ${base.title}` : base.title,
+    // A closed edge means the subagent finished. An open one is active or waiting.
+    status: open ? appStatus(base.lastActivityAt, now) : "done",
+    parentKey: `codex-app:${row.parent_thread_id}`,
+    parentSource: "codex-spawn",
+    nativeRole: codexNativeRole(row.source),
+  };
+}
+
+const THREAD_COLUMNS = "t.id, t.cwd, t.title, t.name, t.model, t.updated_at_ms, t.updated_at, t.agent_nickname, t.source";
+
 export function readCodexAppThreads(now: number, maxAgeMs: number, dbPath = CODEX_STATE_DB): AgentView[] {
   const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
     const placeholders = CODEX_APP_ORIGINATORS.map(() => "?").join(",");
-    const rows = db
+    const roots = db
       .prepare(
-        `select id, cwd, title, name, model, updated_at_ms, updated_at
-           from threads
-          where archived = 0
-            and thread_source = 'user'
-            and originator in (${placeholders})
-            and coalesce(updated_at_ms, updated_at * 1000) >= ?
-          order by coalesce(updated_at_ms, updated_at * 1000) desc`,
+        `select ${THREAD_COLUMNS}
+           from threads t
+          where t.archived = 0
+            and t.thread_source = 'user'
+            and t.originator in (${placeholders})
+            and coalesce(t.updated_at_ms, t.updated_at * 1000) >= ?
+          order by coalesce(t.updated_at_ms, t.updated_at * 1000) desc`,
       )
       .all(...CODEX_APP_ORIGINATORS, now - maxAgeMs) as unknown as CodexThreadRow[];
-    return rows.map((row) => codexRowToView(row, now));
+    const views = roots.map((row) => codexRowToView(row, now));
+
+    // Children of shown threads: open ones always, finished ones only inside the age window.
+    const childQuery = db.prepare(
+      `select ${THREAD_COLUMNS}, e.parent_thread_id, e.status as edge_status
+         from thread_spawn_edges e
+         join threads t on t.id = e.child_thread_id
+        where e.parent_thread_id = ?
+          and coalesce(t.thread_source, '') != 'guardian_review'
+          and (e.status = 'open' or coalesce(t.updated_at_ms, t.updated_at * 1000) >= ?)`,
+    );
+    let frontier = roots.map((r) => r.id);
+    const seen = new Set(frontier);
+    for (let depth = 0; depth < MAX_DEPTH && frontier.length > 0; depth++) {
+      const next: string[] = [];
+      for (const parentId of frontier) {
+        for (const row of childQuery.all(parentId, now - maxAgeMs) as unknown as CodexChildRow[]) {
+          if (seen.has(row.id)) continue;
+          seen.add(row.id);
+          views.push(codexChildToView(row, now));
+          next.push(row.id);
+        }
+      }
+      frontier = next;
+    }
+    return views;
   } finally {
     db.close();
   }

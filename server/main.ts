@@ -1,57 +1,92 @@
-// Agent manager backend: collects snapshots, serves the web UI, streams updates with SSE.
+// Agent manager backend: collects snapshots, keeps the registry, serves the web UI, streams updates with SSE.
 // Binds to 127.0.0.1 only. All /api routes need the access token.
 
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Snapshot } from "../shared/types.ts";
-import { HerdrWatcher, listAgents } from "./herdr.ts";
+import type { AgentPatch, AgentView, Snapshot } from "../shared/types.ts";
+import { DEFAULT_SOCKET, HerdrWatcher, listAgents, reportPaneTokens } from "./herdr.ts";
 import { collect, herdrAgentToView } from "./snapshot.ts";
 import { readClaudeAppSessions } from "./sources/claudeApp.ts";
 import { readCodexAppThreads } from "./sources/codexApp.ts";
 import { readAgyAppConversations } from "./sources/agyApp.ts";
+import { readClaudeSubagents } from "./sources/claudeSubagents.ts";
 import { loadOrCreateToken, tokenFromRequest, tokenMatches } from "./auth.ts";
+import { Registry, RegistryError, REGISTRY_FILE, applyRegistry } from "./registry.ts";
+import { mirrorPlan } from "./mirror.ts";
 
 const HOST = "127.0.0.1";
 const PORT = Number(process.env.AM_PORT ?? 7777);
 /** App sessions older than this are hidden. */
 const MAX_AGE_MS = Number(process.env.AM_MAX_AGE_HOURS ?? 24) * 3600 * 1000;
+const HERDR_SOCKET = process.env.AM_HERDR_SOCKET ?? DEFAULT_SOCKET;
 const POLL_MS = 5000;
 const DEBOUNCE_MS = 250;
+const MAX_BODY_BYTES = 10_000;
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const WEB_DIR = path.join(ROOT, "dist", "web");
 
 const token = loadOrCreateToken();
-const watcher = new HerdrWatcher();
+const watcher = new HerdrWatcher(HERDR_SOCKET);
+const registry = new Registry(process.env.AM_REGISTRY ?? REGISTRY_FILE);
 
 let snapshot: Snapshot = { generatedAt: Date.now(), agents: [], health: [] };
 let snapshotBody = "";
 const clients = new Set<http.ServerResponse>();
+/** pane ID -> JSON of the tokens last written there. */
+const writtenTokens = new Map<string, string>();
 
 async function refresh(): Promise<void> {
   const now = Date.now();
-  const next = await collect(
+  const raw = await collect(
     {
       herdr: async () => {
-        const agents = await listAgents();
+        const agents = await listAgents(HERDR_SOCKET);
         watcher.setPanes(agents.map((a) => a.pane_id));
         return agents.map(herdrAgentToView);
       },
       "claude-app": () => readClaudeAppSessions(now, MAX_AGE_MS),
       "codex-app": () => readCodexAppThreads(now, MAX_AGE_MS),
       "agy-app": () => readAgyAppConversations(now, MAX_AGE_MS),
+      // After herdr and claude-app: subagents attach to Claude sessions found there.
+      "claude-subagent": (sofar) => readClaudeSubagents(sofar, now, MAX_AGE_MS),
     },
     now,
   );
+
+  let agents: AgentView[] = raw.agents;
+  const health = [...raw.health];
+  try {
+    const herdrOk = raw.health.some((h) => h.source === "herdr" && h.ok);
+    agents = applyRegistry(raw.agents, registry.reconcile(raw.agents, now, herdrOk));
+    health.push({ source: "registry", ok: true, error: null, count: agents.length });
+  } catch (err) {
+    health.push({ source: "registry", ok: false, error: err instanceof Error ? err.message : String(err), count: 0 });
+  }
+  const next: Snapshot = { generatedAt: now, agents, health };
+  snapshot = next;
+  await mirrorToHerdr(agents);
+
   // Compare without the timestamp, so clients only get real changes.
   const body = JSON.stringify({ agents: next.agents, health: next.health });
-  snapshot = next;
   if (body === snapshotBody) return;
   snapshotBody = body;
   const event = `data: ${JSON.stringify(next)}\n\n`;
   for (const res of clients) res.write(event);
+}
+
+async function mirrorToHerdr(agents: AgentView[]): Promise<void> {
+  for (const [paneId, tokens] of mirrorPlan(agents, writtenTokens)) {
+    try {
+      await reportPaneTokens(paneId, tokens, HERDR_SOCKET);
+      if (Object.values(tokens).every((v) => v === null)) writtenTokens.delete(paneId);
+      else writtenTokens.set(paneId, JSON.stringify(tokens));
+    } catch (err) {
+      console.error(`herdr token write for ${paneId} failed:`, err instanceof Error ? err.message : err);
+    }
+  }
 }
 
 let pending: NodeJS.Timeout | null = null;
@@ -61,6 +96,38 @@ function scheduleRefresh(): void {
     pending = null;
     refresh().catch((err) => console.error("refresh failed:", err));
   }, DEBOUNCE_MS);
+}
+
+/** Agent id -> effective parent id (declared or native) in the current snapshot. */
+function parentMap(): Map<string, string | null> {
+  const idByKey = new Map(snapshot.agents.map((a) => [a.key, a.id]));
+  return new Map(snapshot.agents.map((a) => [a.id, a.parentKey ? (idByKey.get(a.parentKey) ?? null) : null]));
+}
+
+function readJson(req: http.IncomingMessage): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks: Buffer[] = [];
+    req.on("data", (c: Buffer) => {
+      size += c.length;
+      if (size > MAX_BODY_BYTES) {
+        reject(new RegistryError(413, "body too large"));
+        req.destroy();
+      } else chunks.push(c);
+    });
+    req.on("end", () => {
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}"));
+      } catch {
+        reject(new RegistryError(400, "body must be JSON"));
+      }
+    });
+    req.on("error", reject);
+  });
+}
+
+function sendJson(res: http.ServerResponse, status: number, body: unknown): void {
+  res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" }).end(JSON.stringify(body));
 }
 
 const MIME: Record<string, string> = {
@@ -91,6 +158,53 @@ function serveStatic(url: URL, res: http.ServerResponse): void {
 
 const ALLOWED_HOSTS = new Set([`${HOST}:${PORT}`, `localhost:${PORT}`]);
 
+async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, url: URL): Promise<void> {
+  const method = req.method ?? "GET";
+  // Changes need the token in the Authorization header. A cross-site page cannot set that header
+  // without a CORS preflight, which this server never approves.
+  const given = method === "GET" ? tokenFromRequest(req.headers.authorization, url) : tokenFromRequest(req.headers.authorization, new URL("http://x/"));
+  if (!tokenMatches(token, given)) {
+    sendJson(res, 401, { error: "unauthorized" });
+    return;
+  }
+  if (method === "GET" && url.pathname === "/api/snapshot") {
+    sendJson(res, 200, snapshot);
+    return;
+  }
+  if (method === "GET" && url.pathname === "/api/events") {
+    res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" });
+    res.write(`data: ${JSON.stringify(snapshot)}\n\n`);
+    clients.add(res);
+    req.on("close", () => clients.delete(res));
+    return;
+  }
+  const m = url.pathname.match(/^\/api\/agents\/([0-9a-f-]{36})$/);
+  if (method === "PATCH" && m) {
+    if (!req.headers["content-type"]?.startsWith("application/json")) {
+      sendJson(res, 415, { error: "content-type must be application/json" });
+      return;
+    }
+    try {
+      const body = (await readJson(req)) as AgentPatch;
+      const patch: AgentPatch = {};
+      if ("role" in body) patch.role = body.role;
+      if ("roleNote" in body) patch.roleNote = body.roleNote;
+      if ("parentId" in body) patch.parentId = body.parentId;
+      const row = registry.update(m[1]!, patch, parentMap());
+      await refresh();
+      sendJson(res, 200, { id: row.id, role: row.role, roleNote: row.role_note, parentId: row.parent_id });
+    } catch (err) {
+      if (err instanceof RegistryError) sendJson(res, err.status, { error: err.message });
+      else {
+        console.error("PATCH failed:", err);
+        sendJson(res, 500, { error: "internal error" });
+      }
+    }
+    return;
+  }
+  sendJson(res, 404, { error: "not found" });
+}
+
 const server = http.createServer((req, res) => {
   // Reject other Host headers, to block DNS-rebinding pages from reaching the API.
   if (!req.headers.host || !ALLOWED_HOSTS.has(req.headers.host)) {
@@ -98,32 +212,14 @@ const server = http.createServer((req, res) => {
     return;
   }
   const url = new URL(req.url ?? "/", `http://${req.headers.host}`);
-
-  if (!url.pathname.startsWith("/api/")) {
-    serveStatic(url, res);
-    return;
-  }
-  if (!tokenMatches(token, tokenFromRequest(req.headers.authorization, url))) {
-    res.writeHead(401, { "content-type": "application/json" }).end('{"error":"unauthorized"}');
-    return;
-  }
-  if (url.pathname === "/api/snapshot") {
-    res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
-    res.end(JSON.stringify(snapshot));
-    return;
-  }
-  if (url.pathname === "/api/events") {
-    res.writeHead(200, {
-      "content-type": "text/event-stream",
-      "cache-control": "no-store",
-      connection: "keep-alive",
+  if (url.pathname.startsWith("/api/")) {
+    handleApi(req, res, url).catch((err) => {
+      console.error("API error:", err);
+      if (!res.headersSent) sendJson(res, 500, { error: "internal error" });
     });
-    res.write(`data: ${JSON.stringify(snapshot)}\n\n`);
-    clients.add(res);
-    req.on("close", () => clients.delete(res));
     return;
   }
-  res.writeHead(404).end();
+  serveStatic(url, res);
 });
 
 watcher.on("change", scheduleRefresh);
@@ -148,6 +244,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.on(signal, () => {
     watcher.stop();
     server.close();
+    registry.close();
     process.exit(0);
   });
 }

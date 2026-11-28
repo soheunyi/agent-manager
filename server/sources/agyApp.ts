@@ -3,6 +3,7 @@
 // ~/.gemini/antigravity/conversation_summaries.db, table conversation_summaries.
 // Rows with source CORTEX_TRAJECTORY_SOURCE_CLI come from the agy CLI, not the app; they are excluded
 // (agy CLI agents that run in herdr already appear through herdr).
+// Child conversations have parent_conversation_id and nesting_depth > 0.
 
 import os from "node:os";
 import path from "node:path";
@@ -10,6 +11,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import type { AgentStatus, AgentView } from "../../shared/types.ts";
 import { ACTIVE_WINDOW_MS } from "./status.ts";
+import { VIEW_DEFAULTS } from "../snapshot.ts";
 
 export const AGY_SUMMARIES_DB = path.join(os.homedir(), ".gemini", "antigravity", "conversation_summaries.db");
 
@@ -21,6 +23,8 @@ export interface AgyRow {
   workspace_uris: string;
   last_modified_time: string;
   killed: number;
+  parent_conversation_id?: string;
+  agent_name?: string;
 }
 
 /** Maps Antigravity run states (for example CASCADE_RUN_STATUS_IDLE) to manager states. */
@@ -49,14 +53,18 @@ export function agyRowToView(row: AgyRow, now: number): AgentView {
   const raw = agyStatus(row.status);
   // An idle conversation is only "live" while recent, the same rule as the other app sources.
   const status = raw === "idle" && !Number.isNaN(last) && now - last > ACTIVE_WINDOW_MS ? "recent" : raw;
+  const parent = row.parent_conversation_id || null;
   return {
+    ...VIEW_DEFAULTS,
     key: `agy-app:${row.conversation_id}`,
     source: "agy-app",
     kind: "agy",
-    title: row.title || "(untitled)",
+    title: row.title || row.agent_name || "(untitled)",
     status,
     projects: parseWorkspaceUris(row.workspace_uris),
     lastActivityAt: Number.isNaN(last) ? null : last,
+    parentKey: parent ? `agy-app:${parent}` : null,
+    parentSource: parent ? "agy-parent" : null,
     app: { id: row.conversation_id, model: null },
   };
 }
@@ -69,18 +77,34 @@ export function readAgyAppConversations(now: number, maxAgeMs: number, dbPath = 
   try {
     const rows = db
       .prepare(
-        `select conversation_id, title, status, source, workspace_uris, last_modified_time, killed
+        `select conversation_id, title, status, source, workspace_uris, last_modified_time, killed,
+                parent_conversation_id, agent_name
            from conversation_summaries
           where source != 'CORTEX_TRAJECTORY_SOURCE_CLI'
             and killed = 0
-            and nesting_depth = 0
           order by last_modified_time desc
-          limit 200`,
+          limit 400`,
       )
       .all() as unknown as AgyRow[];
-    return rows
-      .map((row) => agyRowToView(row, now))
-      .filter((v) => v.lastActivityAt !== null && now - v.lastActivityAt <= maxAgeMs);
+    const views = rows.map((row) => agyRowToView(row, now));
+    const byKey = new Map(views.map((v) => [v.key, v]));
+    // Top-level conversations: inside the age window. Children: shown when their top-level
+    // ancestor is shown and they are running or inside the age window.
+    const fresh = (v: AgentView) => v.lastActivityAt !== null && now - v.lastActivityAt <= maxAgeMs;
+    const rootOf = (v: AgentView): AgentView => {
+      const seen = new Set<string>();
+      let cur = v;
+      while (cur.parentKey && byKey.has(cur.parentKey) && !seen.has(cur.key)) {
+        seen.add(cur.key);
+        cur = byKey.get(cur.parentKey)!;
+      }
+      return cur;
+    };
+    return views.filter((v) => {
+      if (!v.parentKey) return fresh(v);
+      const root = rootOf(v);
+      return fresh(root) && (fresh(v) || v.status === "working" || v.status === "blocked");
+    });
   } finally {
     db.close();
   }

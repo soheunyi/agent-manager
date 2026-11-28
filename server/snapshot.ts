@@ -3,9 +3,19 @@
 import type { AgentSource, AgentView, Snapshot, SourceHealth } from "../shared/types.ts";
 import type { HerdrAgent } from "./herdr.ts";
 
+/** Fields every reader fills the same way; the registry sets id and role later. */
+export const VIEW_DEFAULTS = {
+  id: "",
+  role: "unassigned",
+  roleNote: "",
+  parentKey: null,
+  parentSource: null,
+} as const satisfies Partial<AgentView>;
+
 export function herdrAgentToView(a: HerdrAgent): AgentView {
   const cwd = a.foreground_cwd || a.cwd || null;
   return {
+    ...VIEW_DEFAULTS,
     key: `herdr:${a.pane_id}`,
     source: "herdr",
     kind: a.agent ?? "unknown",
@@ -19,19 +29,24 @@ export function herdrAgentToView(a: HerdrAgent): AgentView {
       tabId: a.tab_id,
       name: a.name ?? null,
       focused: a.focused,
+      agentSession: a.agent_session?.value ?? null,
     },
   };
 }
 
-export type SourceReader = () => Promise<AgentView[]> | AgentView[];
+/** A reader gets the views collected so far, so that child readers can find their parents. */
+export type SourceReader = (sofar: AgentView[]) => Promise<AgentView[]> | AgentView[];
 
-/** Runs every reader. A failing reader does not block the others; its error goes to health. */
-export async function collect(readers: Record<AgentSource, SourceReader>, now: number): Promise<Snapshot> {
+/**
+ * Runs the readers in order. A failing reader does not block the others; its error goes to health.
+ * Readers that depend on others (for example Claude subagents) must come after them.
+ */
+export async function collect(readers: Partial<Record<AgentSource, SourceReader>>, now: number): Promise<Snapshot> {
   const agents: AgentView[] = [];
   const health: SourceHealth[] = [];
   for (const [source, read] of Object.entries(readers) as [AgentSource, SourceReader][]) {
     try {
-      const views = await read();
+      const views = await read(agents);
       agents.push(...views);
       health.push({ source, ok: true, error: null, count: views.length });
     } catch (err) {

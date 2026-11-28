@@ -1,15 +1,19 @@
 import { useEffect, useMemo, useState } from "react";
-import type { AgentSource, AgentStatus, AgentView, Snapshot } from "../../shared/types.ts";
-import { groupByProject } from "../../shared/grouping.ts";
+import type { AgentSource, AgentStatus, AgentView, ParentSource, Role, Snapshot, SourceHealth } from "../../shared/types.ts";
+import { ROLES } from "../../shared/types.ts";
+import { mostUrgentDescendant, projectTrees, subtreeAgents, type TreeNode } from "../../shared/tree.ts";
 import { takeToken } from "./token.ts";
+import { patchAgent, setToken } from "./api.ts";
 
 type Conn = "connecting" | "live" | "lost" | "no-token";
 
-const SOURCE_LABEL: Record<AgentSource, string> = {
+const SOURCE_LABEL: Record<AgentSource | "registry", string> = {
   herdr: "herdr",
   "claude-app": "Claude app",
   "codex-app": "Codex app",
   "agy-app": "Antigravity app",
+  "claude-subagent": "Claude subagents",
+  registry: "Registry",
 };
 
 const STATUS_LABEL: Record<AgentStatus, string> = {
@@ -22,13 +26,32 @@ const STATUS_LABEL: Record<AgentStatus, string> = {
   recent: "recent",
 };
 
+const ROLE_LABEL: Record<Role, string> = {
+  "user-interface": "UI",
+  orchestrator: "orchestrator",
+  executor: "executor",
+  reviewer: "reviewer",
+  unassigned: "unassigned",
+};
+
+const PARENT_SOURCE_LABEL: Record<ParentSource, string> = {
+  declared: "set by you",
+  "codex-spawn": "Codex subagent",
+  "claude-subagent": "Claude subagent",
+  "agy-parent": "Antigravity child",
+};
+
+/** Statuses that count as live. "recent" app sessions are hidden unless the toggle is on. */
 const LIVE: ReadonlySet<AgentStatus> = new Set(["working", "blocked", "done", "idle", "active", "unknown"]);
+
+const COLLAPSED_KEY = "am-collapsed";
 
 function useSnapshot(): { snapshot: Snapshot | null; conn: Conn } {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [conn, setConn] = useState<Conn>("connecting");
   useEffect(() => {
     const token = takeToken();
+    setToken(token);
     if (!token) {
       setConn("no-token");
       return;
@@ -44,6 +67,38 @@ function useSnapshot(): { snapshot: Snapshot | null; conn: Conn } {
     return () => es.close();
   }, []);
   return { snapshot, conn };
+}
+
+/** Nodes with more children than this start collapsed (Codex threads can have dozens). */
+const AUTO_COLLAPSE_CHILDREN = 8;
+
+/** Per-node collapse choices the user made; nodes without a choice use the default rule. */
+type CollapseOverrides = Record<string, boolean>;
+
+function isCollapsed(node: TreeNode, overrides: CollapseOverrides): boolean {
+  return overrides[node.agent.key] ?? node.children.length > AUTO_COLLAPSE_CHILDREN;
+}
+
+function useCollapsed(): [CollapseOverrides, (node: TreeNode) => void] {
+  const [overrides, setOverrides] = useState<CollapseOverrides>(() => {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(COLLAPSED_KEY) ?? "{}") as unknown;
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as CollapseOverrides) : {};
+    } catch {
+      return {};
+    }
+  });
+  const toggle = (node: TreeNode) =>
+    setOverrides((prev) => {
+      const next = { ...prev, [node.agent.key]: !isCollapsed(node, prev) };
+      try {
+        localStorage.setItem(COLLAPSED_KEY, JSON.stringify(next));
+      } catch {
+        // Storage can be blocked; collapse state then lasts for this page only.
+      }
+      return next;
+    });
+  return [overrides, toggle];
 }
 
 function shortPath(p: string): { name: string; parent: string } {
@@ -62,41 +117,196 @@ function ago(ms: number | null, now: number): string {
   return `${Math.round(s / 86400)}d ago`;
 }
 
-const SOURCE_ORDER: Record<AgentSource, number> = { herdr: 0, "claude-app": 1, "codex-app": 2, "agy-app": 3 };
+function whereLabel(a: AgentView): string {
+  return a.herdr ? a.herdr.paneId : SOURCE_LABEL[a.source];
+}
 
-function AgentRow({ agent, now }: { agent: AgentView; now: number }) {
-  const where = agent.herdr ? agent.herdr.paneId : SOURCE_LABEL[agent.source];
+interface EditorProps {
+  agent: AgentView;
+  candidates: AgentView[];
+  onClose: () => void;
+}
+
+function Editor({ agent, candidates, onClose }: EditorProps) {
+  const currentDeclared = agent.parentSource === "declared" ? agent.parentKey : null;
+  const [role, setRole] = useState<Role>(agent.role);
+  const [note, setNote] = useState(agent.roleNote);
+  const [parentKey, setParentKey] = useState<string>(currentDeclared ?? "");
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const byKey = useMemo(() => new Map(candidates.map((c) => [c.key, c])), [candidates]);
+
+  const save = async () => {
+    setSaving(true);
+    setError(null);
+    try {
+      const parentId = parentKey ? (byKey.get(parentKey)?.id ?? null) : null;
+      await patchAgent(agent.id, { role, roleNote: note.trim(), parentId });
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const native = agent.parentSource && agent.parentSource !== "declared" ? agent.parentSource : null;
   return (
-    <li className="agent">
-      <span className={`dot s-${agent.status}`} aria-hidden="true" />
-      <span className="title" title={agent.title}>
-        {agent.title}
-      </span>
-      <span className="meta">
-        <span className={`kind k-${agent.kind}`}>{agent.kind}</span>
-        <span className="where">{where}</span>
-        <span className={`status s-${agent.status}`}>{STATUS_LABEL[agent.status]}</span>
-        {agent.lastActivityAt !== null && <span className="ago">{ago(agent.lastActivityAt, now)}</span>}
-      </span>
+    <div className="editor" onClick={(e) => e.stopPropagation()}>
+      <label>
+        Role
+        <select value={role} onChange={(e) => setRole(e.target.value as Role)}>
+          {ROLES.map((r) => (
+            <option key={r} value={r}>
+              {r}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label>
+        Note
+        <input value={note} maxLength={200} placeholder="optional" onChange={(e) => setNote(e.target.value)} />
+      </label>
+      <label className="wide">
+        Reports to
+        <select value={parentKey} onChange={(e) => setParentKey(e.target.value)}>
+          <option value="">{native ? `(app link: ${PARENT_SOURCE_LABEL[native]})` : "(nobody, top level)"}</option>
+          {candidates.map((c) => (
+            <option key={c.key} value={c.key}>
+              {c.title.slice(0, 60)} · {c.kind} · {whereLabel(c)}
+            </option>
+          ))}
+        </select>
+      </label>
+      <div className="actions">
+        {error && <span className="error">{error}</span>}
+        <button type="button" onClick={onClose}>
+          Cancel
+        </button>
+        <button type="button" className="primary" disabled={saving || !agent.id} onClick={save}>
+          {saving ? "Saving" : "Save"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+interface RowProps {
+  node: TreeNode;
+  depth: number;
+  project: string;
+  now: number;
+  collapsed: CollapseOverrides;
+  toggle: (node: TreeNode) => void;
+  editing: string | null;
+  setEditing: (key: string | null) => void;
+  allAgents: AgentView[];
+}
+
+function TreeRow(props: RowProps) {
+  const { node, depth, project, now, collapsed, toggle, editing, setEditing, allAgents } = props;
+  const a = node.agent;
+  const hasChildren = node.children.length > 0;
+  const folded = hasChildren && isCollapsed(node, collapsed);
+  const urgent = folded ? mostUrgentDescendant(node) : null;
+  const otherProject = a.projects.length > 0 && !a.projects.includes(project) ? a.projects[0]! : null;
+  const isEditing = editing === a.key;
+
+  // An agent cannot report to itself or to anything below it.
+  const candidates = useMemo(() => {
+    if (!isEditing) return [];
+    const below = new Set(subtreeAgents(node).map((x) => x.key));
+    return allAgents.filter((x) => !below.has(x.key) && x.id);
+  }, [isEditing, node, allAgents]);
+
+  return (
+    <li className="node">
+      <div
+        className={`agent ${isEditing ? "editing" : ""}`}
+        style={{ paddingLeft: 14 + depth * 22 }}
+        onClick={() => setEditing(isEditing ? null : a.key)}
+      >
+        {depth > 0 && <span className="elbow" style={{ left: 14 + (depth - 1) * 22 + 4 }} aria-hidden="true" />}
+        <button
+          type="button"
+          className={`twisty ${hasChildren ? "" : "none"}`}
+          aria-label={folded ? "Expand" : "Collapse"}
+          aria-expanded={hasChildren ? !folded : undefined}
+          onClick={(e) => {
+            e.stopPropagation();
+            if (hasChildren) toggle(node);
+          }}
+        >
+          {hasChildren ? (folded ? "▸" : "▾") : ""}
+        </button>
+        <span className={`dot s-${a.status}`} aria-hidden="true" />
+        <span className="title" title={a.title}>
+          {a.title}
+          {otherProject && <span className="xproject">{shortPath(otherProject).name}</span>}
+        </span>
+        <span className="meta">
+          {folded && (
+            <span className={`kids ${urgent ? `s-${urgent}` : ""}`}>
+              +{subtreeAgents(node).length - 1}
+              {urgent && urgent !== "recent" ? ` · ${STATUS_LABEL[urgent]}` : ""}
+            </span>
+          )}
+          <span className={`role r-${a.role}`} title={a.roleNote || undefined}>
+            {ROLE_LABEL[a.role]}
+          </span>
+          {a.nativeRole && <span className="native">{a.nativeRole}</span>}
+          <span className="kind">{a.kind}</span>
+          <span className="where">{whereLabel(a)}</span>
+          <span className={`status s-${a.status}`}>{STATUS_LABEL[a.status]}</span>
+          <span className="ago">{ago(a.lastActivityAt, now)}</span>
+        </span>
+      </div>
+      {isEditing && <Editor agent={a} candidates={candidates} onClose={() => setEditing(null)} />}
+      {hasChildren && !folded && (
+        <ul>
+          {node.children.map((child) => (
+            <TreeRow key={child.agent.key} {...props} node={child} depth={depth + 1} />
+          ))}
+        </ul>
+      )}
     </li>
+  );
+}
+
+function HealthChips({ health }: { health: SourceHealth[] }) {
+  return (
+    <div className="health">
+      {health.map((h) => (
+        <span key={h.source} className={`chip ${h.ok ? "" : "bad"}`} title={h.error ?? ""}>
+          {SOURCE_LABEL[h.source]} {h.ok ? (h.source === "registry" ? "ok" : h.count) : "error"}
+        </span>
+      ))}
+    </div>
   );
 }
 
 export function App() {
   const { snapshot, conn } = useSnapshot();
   const [showRecent, setShowRecent] = useState(false);
+  const [editing, setEditing] = useState<string | null>(null);
+  const [collapsed, toggle] = useCollapsed();
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 15_000);
     return () => clearInterval(t);
   }, []);
 
-  const visible = useMemo(
-    () => (snapshot?.agents ?? []).filter((a) => showRecent || LIVE.has(a.status)),
-    [snapshot, showRecent],
+  const agents = snapshot?.agents ?? [];
+  // A root shows when it or anything below it is live, so a live subagent keeps its old parent visible.
+  const trees = useMemo(
+    () => projectTrees(agents, (root) => showRecent || subtreeAgents(root).some((a) => LIVE.has(a.status))),
+    [agents, showRecent],
   );
-  const groups = useMemo(() => groupByProject(visible), [visible]);
-  const hiddenCount = (snapshot?.agents.length ?? 0) - visible.length;
+  const shownCount = useMemo(
+    () => new Set(trees.flatMap((t) => t.roots.flatMap(subtreeAgents)).map((a) => a.key)).size,
+    [trees],
+  );
+  const hiddenCount = agents.length - shownCount;
 
   return (
     <div className="page">
@@ -113,43 +323,45 @@ export function App() {
 
       {snapshot && (
         <div className="bar">
-          <div className="health">
-            {snapshot.health.map((h) => (
-              <span key={h.source} className={`chip ${h.ok ? "" : "bad"}`} title={h.error ?? ""}>
-                {SOURCE_LABEL[h.source]} {h.ok ? h.count : "error"}
-              </span>
-            ))}
-          </div>
+          <HealthChips health={snapshot.health} />
           <label className="toggle">
             <input type="checkbox" checked={showRecent} onChange={(e) => setShowRecent(e.target.checked)} />
-            Show older app sessions{hiddenCount > 0 && !showRecent ? ` (${hiddenCount})` : ""}
+            Show older sessions{hiddenCount > 0 && !showRecent ? ` (${hiddenCount})` : ""}
           </label>
         </div>
       )}
 
       <main>
-        {groups.map((g) => {
-          const { name, parent } = shortPath(g.project);
-          const agents = [...g.agents].sort(
-            (a, b) =>
-              SOURCE_ORDER[a.source] - SOURCE_ORDER[b.source] || (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0),
-          );
+        {trees.map((t) => {
+          const { name, parent } = shortPath(t.project);
+          const count = new Set(t.roots.flatMap(subtreeAgents).map((a) => a.key)).size;
           return (
-            <section key={g.project} className="project">
-              <h2 title={g.project}>
+            <section key={t.project} className="project">
+              <h2 title={t.project}>
                 {name}
                 {parent && <span className="parent">{parent}</span>}
-                <span className="count">{agents.length}</span>
+                <span className="count">{count}</span>
               </h2>
-              <ul>
-                {agents.map((a) => (
-                  <AgentRow key={a.key} agent={a} now={now} />
+              <ul className="tree">
+                {t.roots.map((root) => (
+                  <TreeRow
+                    key={root.agent.key}
+                    node={root}
+                    depth={0}
+                    project={t.project}
+                    now={now}
+                    collapsed={collapsed}
+                    toggle={toggle}
+                    editing={editing}
+                    setEditing={setEditing}
+                    allAgents={agents}
+                  />
                 ))}
               </ul>
             </section>
           );
         })}
-        {snapshot && groups.length === 0 && <p className="empty">No live agents.</p>}
+        {snapshot && trees.length === 0 && <p className="empty">No live agents.</p>}
       </main>
     </div>
   );

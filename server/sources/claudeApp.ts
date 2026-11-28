@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import type { AgentView } from "../../shared/types.ts";
 import { appStatus } from "./status.ts";
+import { VIEW_DEFAULTS } from "../snapshot.ts";
 
 export const CLAUDE_SESSIONS_DIR = path.join(
   os.homedir(),
@@ -32,6 +33,7 @@ export function claudeRecordToView(rec: ClaudeSessionRecord, now: number): Agent
   if (!rec.sessionId || rec.isArchived) return null;
   const last = rec.lastActivityAt ?? rec.createdAt ?? null;
   return {
+    ...VIEW_DEFAULTS,
     key: `claude-app:${rec.sessionId}`,
     source: "claude-app",
     kind: "claude",
@@ -39,7 +41,7 @@ export function claudeRecordToView(rec: ClaudeSessionRecord, now: number): Agent
     status: appStatus(last, now),
     projects: rec.cwd ? [rec.cwd] : [],
     lastActivityAt: last,
-    app: { id: rec.sessionId, model: rec.model ?? null },
+    app: { id: rec.sessionId, model: rec.model ?? null, cliSessionId: rec.cliSessionId ?? null },
   };
 }
 

@@ -7,7 +7,9 @@ A local web page that shows the coding agents running on this Mac, grouped by pr
 - ChatGPT desktop app Codex threads.
 - Antigravity desktop app conversations.
 
-Milestone 1 (read-only overview). The design and later milestones are in [PLAN.md](PLAN.md).
+Each project card shows a "reports to" tree. Parent links come from the apps (Codex subagent threads, Claude subagents, Antigravity child conversations) and from you: click an agent to set its role (user-interface, orchestrator, executor, reviewer) and who it reports to. Roles and parents set by you are kept in `~/.config/agent-manager/registry.db`. For herdr agents they are also shown in the herdr TUI as pane tokens (`am_role`, `am_parent`, `am_id`); panes you have not touched get no tokens.
+
+Milestones 1 and 2 are done. The design and later milestones are in [PLAN.md](PLAN.md).
 
 ## Run
 
@@ -26,12 +28,15 @@ Open the URL that `npm start` prints. It contains the access token. The page kee
 | Variable | Default | Meaning |
 |---|---|---|
 | `AM_PORT` | `7777` | Port on 127.0.0.1 |
-| `AM_MAX_AGE_HOURS` | `24` | Hide app sessions with no activity for longer than this |
+| `AM_MAX_AGE_HOURS` | `24` | Hide app sessions and finished subagents with no activity for longer than this |
+| `AM_HERDR_SOCKET` | `~/.config/herdr/herdr.sock` | herdr server socket (for example a named test session) |
+| `AM_REGISTRY` | `~/.config/agent-manager/registry.db` | Registry database file |
 
 ## Security
 
 - The server binds to 127.0.0.1 only and rejects other `Host` headers.
 - Every `/api` request needs the token in `~/.config/agent-manager/token` (created at first start, mode 0600). Delete the file and restart to rotate it.
+- Changes (`PATCH /api/agents/:id`) accept the token only in the `Authorization` header, never in the URL.
 
 ## Status values
 

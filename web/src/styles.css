@@ -13,6 +13,11 @@
   --idle: #8a8a84;
   --active: #1f9a8a;
   --bad: #c0392b;
+  --hover: #f8f8f5;
+  --line-strong: #d3d3cc;
+  --role-ui: #8a4fd0;
+  --role-orch: #2f6fdb;
+  --role-review: #b5651d;
   --radius: 10px;
   font-family: ui-sans-serif, -apple-system, "Segoe UI", sans-serif;
   font-size: 14px;
@@ -33,6 +38,11 @@
     --idle: #8a8a84;
     --active: #45c2b1;
     --bad: #e06b5c;
+    --hover: #252523;
+    --line-strong: #3d3d39;
+    --role-ui: #b58ae8;
+    --role-orch: #6b9cf0;
+    --role-review: #e09a55;
   }
 }
 
@@ -172,21 +182,159 @@ ul {
 }
 
 .agent {
+  position: relative;
   display: grid;
-  grid-template-columns: 10px minmax(0, 1fr) auto;
+  grid-template-columns: 14px 10px minmax(0, 1fr) auto;
   align-items: center;
-  gap: 10px;
-  padding: 9px 14px;
+  gap: 8px;
+  padding: 8px 14px;
   border-top: 1px solid var(--line);
+  cursor: pointer;
 }
-.agent:first-child {
+.tree > .node:first-child > .agent {
   border-top: none;
+}
+.agent:hover {
+  background: var(--hover);
+}
+.agent.editing {
+  background: var(--hover);
+}
+
+/* Connector from a child to its parent's column. */
+.elbow {
+  position: absolute;
+  top: 0;
+  width: 12px;
+  height: 50%;
+  border-left: 1.5px solid var(--line-strong);
+  border-bottom: 1.5px solid var(--line-strong);
+  border-bottom-left-radius: 5px;
+}
+
+.twisty {
+  all: unset;
+  width: 14px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+.twisty.none {
+  cursor: default;
+}
+.twisty:focus-visible {
+  outline: 2px solid var(--working);
+  border-radius: 3px;
 }
 
 .title {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.xproject {
+  margin-left: 8px;
+  font-size: 11px;
+  color: var(--faint);
+}
+.xproject::before {
+  content: "↳ ";
+}
+
+.role {
+  padding: 1px 7px;
+  border-radius: 5px;
+  font-size: 11px;
+  border: 1px solid var(--line-strong);
+  color: var(--muted);
+}
+.r-user-interface {
+  border-color: var(--role-ui);
+  color: var(--role-ui);
+}
+.r-orchestrator {
+  border-color: var(--role-orch);
+  color: var(--role-orch);
+}
+.r-reviewer {
+  border-color: var(--role-review);
+  color: var(--role-review);
+}
+.r-unassigned {
+  border-style: dashed;
+  color: var(--faint);
+}
+
+.native {
+  font-size: 11px;
+  color: var(--faint);
+  font-style: italic;
+}
+
+.kids {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.editor {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 14px;
+  padding: 12px 14px 14px 46px;
+  background: var(--hover);
+  border-top: 1px dashed var(--line);
+  font-size: 12px;
+}
+.editor label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--muted);
+}
+.editor .wide {
+  grid-column: 1 / -1;
+}
+.editor select,
+.editor input {
+  font: inherit;
+  font-size: 13px;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  padding: 5px 7px;
+}
+.editor .actions {
+  grid-column: 1 / -1;
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+}
+.editor button {
+  font: inherit;
+  font-size: 12px;
+  padding: 5px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--line-strong);
+  background: var(--panel);
+  color: var(--text);
+  cursor: pointer;
+}
+.editor button.primary {
+  background: var(--text);
+  color: var(--panel);
+  border-color: var(--text);
+}
+.editor button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.editor .error {
+  color: var(--bad);
+  margin-right: auto;
 }
 
 .meta {
@@ -283,11 +431,15 @@ ul {
 
 @media (max-width: 640px) {
   .agent {
-    grid-template-columns: 10px minmax(0, 1fr);
+    grid-template-columns: 14px 10px minmax(0, 1fr);
   }
   .meta {
-    grid-column: 2;
+    grid-column: 3;
     flex-wrap: wrap;
+  }
+  .editor {
+    grid-template-columns: minmax(0, 1fr);
+    padding-left: 14px;
   }
   .where,
   .status,
