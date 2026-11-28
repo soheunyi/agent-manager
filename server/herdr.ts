@@ -84,6 +84,26 @@ export async function listAgents(socketPath = DEFAULT_SOCKET): Promise<HerdrAgen
   return result.agents;
 }
 
+/**
+ * Submits a prompt to the agent in a pane (text plus Enter as one ordered submission).
+ * herdr refuses with code "agent_blocked" when the agent shows an approval or question dialog.
+ * Success means the text was written, not that the agent started a turn.
+ */
+export async function promptAgent(paneId: string, text: string, socketPath = DEFAULT_SOCKET): Promise<void> {
+  await herdrRequest("agent.prompt", { target: paneId, text }, socketPath, 10_000);
+}
+
+/** Recent terminal output of an agent, with soft wraps joined and ANSI codes removed. */
+export async function readAgent(paneId: string, lines: number, socketPath = DEFAULT_SOCKET): Promise<string> {
+  const result = await herdrRequest<{ read?: { text?: string }; text?: string }>(
+    "agent.read",
+    // The socket API spells it recent_unwrapped; the CLI flag is --source recent-unwrapped.
+    { target: paneId, source: "recent_unwrapped", lines, strip_ansi: true },
+    socketPath,
+  );
+  return result.read?.text ?? result.text ?? "";
+}
+
 /** Metadata source name for tokens the manager writes on herdr panes. */
 export const METADATA_SOURCE = "agent-manager";
 

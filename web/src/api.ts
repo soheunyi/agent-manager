@@ -1,4 +1,4 @@
-import type { AgentPatch } from "../../shared/types.ts";
+import type { AgentPatch, MessageView, PromptRequest } from "../../shared/types.ts";
 
 let token: string | null = null;
 
@@ -6,14 +6,28 @@ export function setToken(t: string | null): void {
   token = t;
 }
 
-export async function patchAgent(id: string, patch: AgentPatch): Promise<void> {
-  const res = await fetch(`/api/agents/${id}`, {
-    method: "PATCH",
-    headers: { "content-type": "application/json", authorization: `Bearer ${token ?? ""}` },
-    body: JSON.stringify(patch),
-  });
-  if (!res.ok) {
-    const body = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new Error(body.error ?? `request failed (${res.status})`);
-  }
+async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const headers: Record<string, string> = { authorization: `Bearer ${token ?? ""}` };
+  if (body !== undefined) headers["content-type"] = "application/json";
+  const res = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  const data = (await res.json().catch(() => ({}))) as T & { error?: string };
+  if (!res.ok) throw new Error(data.error ?? `request failed (${res.status})`);
+  return data;
+}
+
+export function patchAgent(id: string, patch: AgentPatch): Promise<unknown> {
+  return request("PATCH", `/api/agents/${id}`, patch);
+}
+
+export function readOutput(id: string, lines = 150): Promise<{ text: string }> {
+  return request("GET", `/api/agents/${id}/output?lines=${lines}`);
+}
+
+export function listMessages(id: string): Promise<MessageView[]> {
+  return request("GET", `/api/agents/${id}/messages`);
+}
+
+export function sendPrompt(id: string, text: string): Promise<MessageView> {
+  const body: PromptRequest = { text };
+  return request("POST", `/api/agents/${id}/prompt`, body);
 }

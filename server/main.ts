@@ -5,15 +5,23 @@ import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { AgentPatch, AgentView, Snapshot } from "../shared/types.ts";
-import { DEFAULT_SOCKET, HerdrWatcher, listAgents, reportPaneTokens } from "./herdr.ts";
+import type { AgentPatch, AgentView, MessageView, PromptRequest, Snapshot } from "../shared/types.ts";
+import {
+  DEFAULT_SOCKET,
+  HerdrError,
+  HerdrWatcher,
+  listAgents,
+  promptAgent,
+  readAgent,
+  reportPaneTokens,
+} from "./herdr.ts";
 import { collect, herdrAgentToView } from "./snapshot.ts";
 import { readClaudeAppSessions } from "./sources/claudeApp.ts";
 import { readCodexAppThreads } from "./sources/codexApp.ts";
 import { readAgyAppConversations } from "./sources/agyApp.ts";
 import { readClaudeSubagents } from "./sources/claudeSubagents.ts";
 import { loadOrCreateToken, tokenFromRequest, tokenMatches } from "./auth.ts";
-import { Registry, RegistryError, REGISTRY_FILE, applyRegistry } from "./registry.ts";
+import { Registry, RegistryError, REGISTRY_FILE, applyRegistry, type MessageRow } from "./registry.ts";
 import { mirrorPlan } from "./mirror.ts";
 
 const HOST = "127.0.0.1";
@@ -23,7 +31,8 @@ const MAX_AGE_MS = Number(process.env.AM_MAX_AGE_HOURS ?? 24) * 3600 * 1000;
 const HERDR_SOCKET = process.env.AM_HERDR_SOCKET ?? DEFAULT_SOCKET;
 const POLL_MS = 5000;
 const DEBOUNCE_MS = 250;
-const MAX_BODY_BYTES = 10_000;
+const MAX_BODY_BYTES = 100_000;
+const MAX_PROMPT_CHARS = 20_000;
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const WEB_DIR = path.join(ROOT, "dist", "web");
@@ -178,6 +187,11 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
     req.on("close", () => clients.delete(res));
     return;
   }
+  const sub = url.pathname.match(/^\/api\/agents\/([0-9a-f-]{36})\/(output|messages|prompt)$/);
+  if (sub) {
+    await handleAgentSub(req, res, url, sub[1]!, sub[2] as "output" | "messages" | "prompt", method);
+    return;
+  }
   const m = url.pathname.match(/^\/api\/agents\/([0-9a-f-]{36})$/);
   if (method === "PATCH" && m) {
     if (!req.headers["content-type"]?.startsWith("application/json")) {
@@ -203,6 +217,95 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
     return;
   }
   sendJson(res, 404, { error: "not found" });
+}
+
+function toMessageView(m: MessageRow): MessageView {
+  return {
+    id: m.id,
+    fromAgentId: m.from_agent_id,
+    text: m.text,
+    sentAt: m.sent_at,
+    via: m.via,
+    outcome: m.outcome,
+    error: m.error,
+  };
+}
+
+/** Output, message log and prompt routes for one agent. Only herdr agents can be read or prompted. */
+async function handleAgentSub(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  url: URL,
+  id: string,
+  action: "output" | "messages" | "prompt",
+  method: string,
+): Promise<void> {
+  if (action === "messages" && method === "GET") {
+    sendJson(res, 200, registry.messagesTo(id, 20).map(toMessageView));
+    return;
+  }
+  const agent = snapshot.agents.find((a) => a.id === id);
+  if (!agent) {
+    sendJson(res, 404, { error: "agent is not in the current snapshot" });
+    return;
+  }
+  if (agent.source !== "herdr" || !agent.herdr) {
+    sendJson(res, 409, { error: "only herdr agents can be read or prompted from here; open the app instead" });
+    return;
+  }
+  const paneId = agent.herdr.paneId;
+
+  if (action === "output" && method === "GET") {
+    const lines = Math.min(Math.max(Number(url.searchParams.get("lines") ?? 120) || 120, 10), 1000);
+    try {
+      sendJson(res, 200, { text: await readAgent(paneId, lines, HERDR_SOCKET) });
+    } catch (err) {
+      sendJson(res, 502, { error: err instanceof Error ? err.message : String(err) });
+    }
+    return;
+  }
+
+  if (action === "prompt" && method === "POST") {
+    if (!req.headers["content-type"]?.startsWith("application/json")) {
+      sendJson(res, 415, { error: "content-type must be application/json" });
+      return;
+    }
+    let text: string;
+    try {
+      const body = (await readJson(req)) as Partial<PromptRequest>;
+      text = typeof body.text === "string" ? body.text.trim() : "";
+    } catch (err) {
+      const status = err instanceof RegistryError ? err.status : 400;
+      sendJson(res, status, { error: err instanceof Error ? err.message : "bad body" });
+      return;
+    }
+    if (!text || text.length > MAX_PROMPT_CHARS) {
+      sendJson(res, 400, { error: `text must be 1 to ${MAX_PROMPT_CHARS} characters` });
+      return;
+    }
+    const log = (outcome: MessageRow["outcome"], error: string | null) =>
+      registry.logMessage({ from_agent_id: null, to_agent_id: id, text, sent_at: Date.now(), via: "web", outcome, error });
+    try {
+      await promptAgent(paneId, text, HERDR_SOCKET);
+      const msg = log("submitted", null);
+      scheduleRefresh();
+      sendJson(res, 200, toMessageView(msg));
+    } catch (err) {
+      const code = err instanceof HerdrError ? err.code : "error";
+      const message =
+        code === "agent_blocked"
+          ? "the agent is waiting at an approval or question; answer it in its terminal"
+          : err instanceof Error
+            ? err.message
+            : String(err);
+      log("error", message);
+      // A timeout does not prove the text was not delivered; say so instead of inviting a blind retry.
+      const hint = code === "timeout" ? " (it may still have been delivered; check the output before resending)" : "";
+      sendJson(res, code === "agent_blocked" ? 409 : 502, { error: message + hint });
+    }
+    return;
+  }
+  sendJson(res, 405, { error: "method not allowed" });
 }
 
 const server = http.createServer((req, res) => {

@@ -18,6 +18,8 @@
   --role-ui: #8a4fd0;
   --role-orch: #2f6fdb;
   --role-review: #b5651d;
+  --term-bg: #1f1f1d;
+  --term-fg: #e6e6e1;
   --radius: 10px;
   font-family: ui-sans-serif, -apple-system, "Segoe UI", sans-serif;
   font-size: 14px;
@@ -43,6 +45,8 @@
     --role-ui: #b58ae8;
     --role-orch: #6b9cf0;
     --role-review: #e09a55;
+    --term-bg: #0f0f0e;
+    --term-fg: #e6e6e1;
   }
 }
 
@@ -278,13 +282,129 @@ ul {
   color: var(--muted);
 }
 
+.panel {
+  background: var(--hover);
+  border-top: 1px dashed var(--line);
+  cursor: default;
+}
+
+.convo {
+  padding: 12px 14px 4px 46px;
+  font-size: 12px;
+}
+.convo-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+.output {
+  margin: 0;
+  height: 260px;
+  overflow: auto;
+  padding: 10px 12px;
+  background: var(--term-bg);
+  color: var(--term-fg);
+  border-radius: 8px;
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: 11.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.send {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+  align-items: stretch;
+}
+.send textarea {
+  flex: 1;
+  min-width: 0;
+  resize: vertical;
+  font: inherit;
+  font-size: 13px;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  padding: 7px 9px;
+}
+.send button,
+.editor button {
+  font: inherit;
+  font-size: 12px;
+  padding: 5px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--line-strong);
+  background: var(--panel);
+  color: var(--text);
+  cursor: pointer;
+}
+.send button.primary,
+.editor button.primary {
+  background: var(--text);
+  color: var(--panel);
+  border-color: var(--text);
+}
+.send button:disabled,
+.editor button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.warn {
+  margin: 8px 0 0;
+  color: var(--blocked);
+}
+.convo .error,
+.panel .error {
+  color: var(--bad);
+}
+.convo p.error {
+  margin: 6px 0 0;
+}
+.log {
+  margin-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.log li {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr);
+  gap: 8px;
+  padding: 5px 0;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+}
+.log .text {
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.log .failed .text {
+  text-decoration: line-through;
+  color: var(--muted);
+}
+.log li .error {
+  grid-column: 3;
+}
+.log .when {
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: 11px;
+}
+.appnote {
+  margin: 0;
+  padding: 12px 14px 0 46px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
 .editor {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px 14px;
   padding: 12px 14px 14px 46px;
-  background: var(--hover);
-  border-top: 1px dashed var(--line);
   font-size: 12px;
 }
 .editor label {
@@ -312,25 +432,6 @@ ul {
   justify-content: flex-end;
   align-items: center;
   gap: 8px;
-}
-.editor button {
-  font: inherit;
-  font-size: 12px;
-  padding: 5px 12px;
-  border-radius: 6px;
-  border: 1px solid var(--line-strong);
-  background: var(--panel);
-  color: var(--text);
-  cursor: pointer;
-}
-.editor button.primary {
-  background: var(--text);
-  color: var(--panel);
-  border-color: var(--text);
-}
-.editor button:disabled {
-  opacity: 0.5;
-  cursor: default;
 }
 .editor .error {
   color: var(--bad);
@@ -439,6 +540,10 @@ ul {
   }
   .editor {
     grid-template-columns: minmax(0, 1fr);
+    padding-left: 14px;
+  }
+  .convo,
+  .appnote {
     padding-left: 14px;
   }
   .where,

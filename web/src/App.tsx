@@ -4,6 +4,7 @@ import { ROLES } from "../../shared/types.ts";
 import { mostUrgentDescendant, projectTrees, subtreeAgents, type TreeNode } from "../../shared/tree.ts";
 import { takeToken } from "./token.ts";
 import { patchAgent, setToken } from "./api.ts";
+import { AppNote, Conversation } from "./Conversation.tsx";
 
 type Conn = "connecting" | "live" | "lost" | "no-token";
 
@@ -181,10 +182,10 @@ function Editor({ agent, candidates, onClose }: EditorProps) {
       <div className="actions">
         {error && <span className="error">{error}</span>}
         <button type="button" onClick={onClose}>
-          Cancel
+          Close
         </button>
         <button type="button" className="primary" disabled={saving || !agent.id} onClick={save}>
-          {saving ? "Saving" : "Save"}
+          {saving ? "Saving" : "Save role"}
         </button>
       </div>
     </div>
@@ -261,7 +262,12 @@ function TreeRow(props: RowProps) {
           <span className="ago">{ago(a.lastActivityAt, now)}</span>
         </span>
       </div>
-      {isEditing && <Editor agent={a} candidates={candidates} onClose={() => setEditing(null)} />}
+      {isEditing && (
+        <div className="panel" onClick={(e) => e.stopPropagation()}>
+          {a.source === "herdr" && a.id ? <Conversation agent={a} /> : <AppNote agent={a} />}
+          <Editor agent={a} candidates={candidates} onClose={() => setEditing(null)} />
+        </div>
+      )}
       {hasChildren && !folded && (
         <ul>
           {node.children.map((child) => (

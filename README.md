@@ -9,7 +9,9 @@ A local web page that shows the coding agents running on this Mac, grouped by pr
 
 Each project card shows a "reports to" tree. Parent links come from the apps (Codex subagent threads, Claude subagents, Antigravity child conversations) and from you: click an agent to set its role (user-interface, orchestrator, executor, reviewer) and who it reports to. Roles and parents set by you are kept in `~/.config/agent-manager/registry.db`. For herdr agents they are also shown in the herdr TUI as pane tokens (`am_role`, `am_parent`, `am_id`); panes you have not touched get no tokens.
 
-Milestones 1 and 2 are done. The design and later milestones are in [PLAN.md](PLAN.md).
+Click a herdr agent to see its live output (refreshed every 2 s) and send it a prompt (Enter sends, Shift+Enter adds a line). Prompts are refused while the agent waits at an approval or question; answer those in its terminal. Every prompt is logged in the registry with its outcome. Agents in desktop apps cannot be read or prompted from here.
+
+Milestones 1 to 3 are done. The design and later milestones are in [PLAN.md](PLAN.md).
 
 ## Run
 

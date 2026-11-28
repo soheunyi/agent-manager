@@ -76,6 +76,22 @@ export interface ProjectGroup {
   agents: AgentView[];
 }
 
+/** A message in the log, as the API returns it. */
+export interface MessageView {
+  id: number;
+  fromAgentId: string | null;
+  text: string;
+  sentAt: number;
+  via: "web" | "am";
+  outcome: "submitted" | "error";
+  error: string | null;
+}
+
+/** Body of POST /api/agents/:id/prompt. */
+export interface PromptRequest {
+  text: string;
+}
+
 /** Body of PATCH /api/agents/:id. Omitted fields stay unchanged. parentId null clears the declared parent. */
 export interface AgentPatch {
   role?: Role;

@@ -1,6 +1,6 @@
 # Agent Manager: Design Plan
 
-Status: milestones 1 (read-only overview) and 2 (registry, roles, tree) done. Date: 2026-11-28.
+Status: milestones 1 (read-only overview), 2 (registry, roles, tree) and 3 (communication) done. Date: 2026-11-28.
 
 ## 1. Goal
 

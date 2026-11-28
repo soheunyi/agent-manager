@@ -25,6 +25,19 @@ export interface RegistryRow {
   ended_at: number | null;
 }
 
+export interface MessageRow {
+  id: number;
+  from_agent_id: string | null;
+  to_agent_id: string;
+  text: string;
+  sent_at: number;
+  /** "web" (the web UI) or "am" (the am CLI / am-mcp, milestone 4). */
+  via: "web" | "am";
+  /** "submitted": herdr accepted the text. "error": it did not; see error. */
+  outcome: "submitted" | "error";
+  error: string | null;
+}
+
 export class RegistryError extends Error {
   readonly status: number;
   constructor(status: number, message: string) {
@@ -55,6 +68,17 @@ export class Registry {
         last_seen_at  integer not null,
         ended_at      integer
       );
+      create table if not exists messages (
+        id            integer primary key autoincrement,
+        from_agent_id text,
+        to_agent_id   text not null,
+        text          text not null,
+        sent_at       integer not null,
+        via           text not null,
+        outcome       text not null,
+        error         text
+      );
+      create index if not exists messages_to on messages(to_agent_id, sent_at);
       create unique index if not exists agents_external on agents(source, external_id) where external_id is not null;
       create index if not exists agents_session on agents(source, agent_session);
       create index if not exists agents_pane on agents(source, pane_id) where ended_at is null;
@@ -63,6 +87,23 @@ export class Registry {
 
   close(): void {
     this.db.close();
+  }
+
+  /** Records a message. fromAgentId is null when the user sent it from the web UI. */
+  logMessage(msg: Omit<MessageRow, "id">): MessageRow {
+    const result = this.db
+      .prepare(
+        "insert into messages (from_agent_id, to_agent_id, text, sent_at, via, outcome, error) values (?, ?, ?, ?, ?, ?, ?)",
+      )
+      .run(msg.from_agent_id, msg.to_agent_id, msg.text, msg.sent_at, msg.via, msg.outcome, msg.error);
+    return { ...msg, id: Number(result.lastInsertRowid) };
+  }
+
+  /** Newest messages to an agent, newest first. */
+  messagesTo(agentId: string, limit = 20): MessageRow[] {
+    return this.db
+      .prepare("select * from messages where to_agent_id = ? order by sent_at desc, id desc limit ?")
+      .all(agentId, limit) as unknown as MessageRow[];
   }
 
   get(id: string): RegistryRow | undefined {
