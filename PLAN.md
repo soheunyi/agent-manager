@@ -13,7 +13,7 @@ The app shows:
 - The role of each agent (for example: orchestrator, user interface, executor).
 - The live status of each agent.
 
-The app lets the user send a prompt to any agent and read its output. All agent control goes through herdr.
+The app lets the user send a prompt to an agent and read its output. Terminal agents are controlled through herdr. User-interface agents run in their desktop apps (see 4.7).
 
 ## 2. What herdr provides
 
@@ -61,9 +61,11 @@ Because of this, the manager must record the tree, the roles, and the messages i
 ```
 agent
   id            manager ID (stable)
-  machine       "local" or herdr machine label
-  pane_id       current herdr pane ID (changes when a pane moves)
-  agent_session herdr agent_session.value, if present
+  source        herdr | claude-app | codex-app
+  external_id   claude-app: sessionId; codex-app: thread ID; herdr: null
+  machine       "local" or herdr machine label (herdr only)
+  pane_id       current herdr pane ID (herdr only; changes when a pane moves)
+  agent_session herdr agent_session.value, or the Claude CLI session ID
   kind          claude | codex | agy | ...
   name          herdr live agent name, if set
   project       cwd at registration
@@ -126,14 +128,40 @@ The backend runs locally, so it can call `open` on macOS for both cases.
 
 Installed URL schemes (from each app's Info.plist): `claude://` (Claude.app), `codex://` (ChatGPT.app). Not verified yet: whether either scheme can open one specific session. If not, the fallback is to open the app only.
 
-Open design question: where does a user-interface agent run?
+Decision (2026-11-28): user-interface agents run in their desktop apps, not in herdr panes. See 4.7.
 
-- A. In the desktop app. herdr cannot see it, so it is not in `agent.list` and cannot receive `agent.prompt`. The manager needs a second source for these agents and a second way to message them.
-- B. In a herdr pane, with the app used as a viewer of the same session. Risk: two processes on one session can conflict. Needs testing per app.
+### 4.7 App-based agents (user-interface role)
 
-### 4.7 Reconciliation
+herdr cannot see agents that run in a desktop app. The manager reads them from each app's local data instead. Findings from this Mac:
 
-On startup and on each event:
+Claude app (Code tab):
+
+- One JSON record per session in `~/Library/Application Support/Claude/claude-code-sessions/<account>/<org>/local_<id>.json`.
+- Useful fields: `sessionId`, `cliSessionId`, `cwd`, `title`, `createdAt`, `lastActivityAt`, `isArchived`, `model`.
+- The transcript is in `~/.claude/projects/<cwd-slug>/<cliSessionId>.jsonl`.
+- Listing works by reading these files (read-only). The format is private and undocumented, so it can change with any app update. Keep this reader in one small module.
+- Messaging: no local API was found. The `claude://` URL scheme exists, but its paths are not documented.
+
+Codex (ChatGPT app):
+
+- A local app-server daemon runs with a control socket at `~/.codex/app-server-control/app-server-control.sock`. `codex app-server proxy` bridges stdio to it.
+- The JSON-RPC protocol has `thread/list`, `thread/loaded/list`, `thread/read`, `turn/start`, `turn/steer`, `turn/interrupt`, and `turn/started` / `turn/completed` notifications.
+- `codex app-server generate-ts` generates TypeScript types for the protocol.
+- So Codex app threads can be listed and messaged. The protocol is marked experimental.
+
+Antigravity: not investigated yet.
+
+Communication model for user-interface agents:
+
+- A user-interface agent is a caller. It sends work to herdr agents with `am send` (or `herdr agent prompt`) and reads results with `herdr agent read` / `agent wait`. These CLIs talk to the herdr server socket, so they work from an app session.
+- The manager does not need to send prompts to a user-interface agent. The user talks to it in its app, through the Open button.
+- Exception: Codex app threads can receive prompts through `turn/start`, if this is needed later.
+
+### 4.8 Reconciliation
+
+For app-based agents, rescan the app data on a timer (for example every 5 s) or on file change. Treat a session as live when `isArchived` is false and `lastActivityAt` is recent.
+
+For herdr agents, on startup and on each event:
 
 - A herdr agent with no registry row gets a new row with role `unassigned` and no parent.
 - A registry row whose pane closed gets `ended_at`.
@@ -153,6 +181,9 @@ The web UI can type into agent terminals. Anyone who can reach it can run code a
 - Agents started outside `am spawn` have no parent until the user assigns one in the UI.
 - Not tested yet: whether pane tokens survive an agent restart in the same pane.
 - `idle` and `done` do not guarantee that the agent is at its prompt. Check `agent.get` before sending input.
+- The Claude app session format is private. An app update can break the reader.
+- The Claude app has no known way to receive a prompt from outside. The manager cannot message Claude app agents.
+- "Live" for a Claude app session is a guess from `lastActivityAt`. The files do not show whether a turn is running.
 
 ## 7. Stack (proposed)
 
@@ -166,7 +197,7 @@ This choice can change before milestone 1 starts.
 
 ## 8. Milestones
 
-1. Read-only overview. Connect to the herdr socket, list agents, subscribe to events, show agents grouped by project with live status. No registry yet.
+1. Read-only overview. Connect to the herdr socket, list agents, subscribe to events, show agents grouped by project with live status. Also list Claude app sessions and Codex app threads. No registry yet.
 2. Registry and roles. SQLite, reconciliation, assign role and parent in the UI, mirror to herdr tokens.
 3. Communication. Send box and output panel in the UI, message log.
 4. Spawn helper. `am spawn` and `am send`, plus a skill file for agents.
@@ -177,3 +208,5 @@ This choice can change before milestone 1 starts.
 - Socket protocol details: confirm the request framing on `herdr.sock` before writing the client. Fallback: call the `herdr` CLI, which returns JSON.
 - Pane token persistence (section 6).
 - Whether roles should also be editable from inside herdr (read tokens back into the registry), or flow one way only.
+- Deep links: can `claude://` or `codex://` open one specific session? If not, Open only brings the app forward.
+- Antigravity: how to list its sessions, and whether it has a local API.
