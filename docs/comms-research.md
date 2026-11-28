@@ -55,6 +55,8 @@ The herdr CLI talks to `~/.config/herdr/herdr.sock`. It does not need `HERDR_ENV
 
 ## 4. Design consequences
 
+Superseded on 2026-11-28 by the reuse-first plan (PLAN.md sections 2 and 4.7): no `am` CLI and no `am-mcp` server. UI agents use the `herdr` CLI in their shell tool, and Codex and Antigravity wait with a blocking `herdr agent wait`. The list below is kept as the original analysis.
+
 1. Build one MCP server, `am-mcp`, used by all three apps: `send`, `read`, `status`, `wait_result`. All sends go through it, so the manager logs them.
 2. Claude app UI agent: send with `am-mcp` or `am send`, receive by background wait or cross-session messaging.
 3. Codex and Antigravity app UI agents: send and `wait_result` in the same turn. For Codex, add a Stop-hook mailbox later if tests pass.
