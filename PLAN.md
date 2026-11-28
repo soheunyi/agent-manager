@@ -180,7 +180,7 @@ user <-> UI agent (desktop app)
 - Benefits: the UI agent keeps a short context and needs to know only one agent name. Only one herdr agent receives prompts from outside herdr, so the message log has one entry point.
 - In the tree, the orchestrator's `parent_id` is the UI agent. This is the one edge that crosses from an app source to herdr. `am spawn --parent <ui-agent-id>` must accept a manager ID, because a Claude app session has no herdr pane ID.
 - The manager does not need to send prompts to a user-interface agent. The user talks to it in its app, through the Open button.
-- Exception: Codex app threads can receive prompts through `turn/start`, if this is needed later.
+- No exception: Codex app threads cannot receive `turn/start` from outside (see the correction above).
 
 ### 4.8 Reconciliation
 
