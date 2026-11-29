@@ -1,4 +1,5 @@
 import type { AgentPatch, MessageView, PromptRequest } from "../../shared/types.ts";
+import type { TimelineResponse } from "../../shared/timeline.ts";
 
 let token: string | null = null;
 
@@ -35,4 +36,9 @@ export function openAgent(id: string): Promise<{ opened: string }> {
 export function sendPrompt(id: string, text: string): Promise<MessageView> {
   const body: PromptRequest = { text };
   return request("POST", `/api/agents/${id}/prompt`, body);
+}
+
+/** Status changes of the agents in the current snapshot over the last `hours` hours. */
+export function readTimeline(hours: number): Promise<TimelineResponse> {
+  return request("GET", `/api/timeline?hours=${hours}`);
 }

@@ -21,11 +21,11 @@ A project with one or more user-interface agents is split into workstream lanes:
 
 Each row has an Open button. herdr agents are focused in herdr (and the terminal that shows herdr comes to the front). Claude app sessions and Codex threads open in their app with the app's own link. Antigravity has no link to one conversation, so the app opens. Claude subagents open their parent session.
 
-Status changes are recorded in the registry (`status_events`, kept 30 days) for the timeline view (milestone 5).
+Status changes are recorded in the registry (`status_events`, kept 30 days). The Timeline toggle at the top shows them per project and workstream over the last 1 h, 6 h, 24 h or 7 days: solid bars for working, needs input and app activity, a faint line for idle or done. Recording happens only while the manager runs, and agents that are no longer in the snapshot (closed herdr panes, old app sessions) are not shown.
 
 Click a herdr agent to see its live output (refreshed every 2 s) and send it a prompt (Enter sends, Shift+Enter adds a line). Prompts are refused while the agent waits at an approval or question; answer those in its terminal. Every prompt is logged in the registry with its outcome. Agents in desktop apps cannot be read or prompted from here.
 
-Milestones 1 to 4 are done. The design and later milestones are in [PLAN.md](PLAN.md).
+Milestones 1 to 5 are done. The design and later milestones are in [PLAN.md](PLAN.md).
 
 ## Run
 

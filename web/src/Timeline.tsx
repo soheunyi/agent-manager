@@ -1,0 +1,168 @@
+import { useEffect, useMemo, useState } from "react";
+import type { AgentView, Role } from "../../shared/types.ts";
+import { projectTrees, subtreeAgents, workstreams, type TreeNode } from "../../shared/tree.ts";
+import { BUSY, busyMs, segments, type Segment, type TimelineResponse } from "../../shared/timeline.ts";
+import { readTimeline } from "./api.ts";
+
+/** Window choices in hours. */
+export const WINDOWS = [1, 6, 24, 168] as const;
+const REFRESH_MS = 30_000;
+
+const ROLE_SHORT: Record<Role, string> = {
+  "user-interface": "UI",
+  orchestrator: "orchestrator",
+  executor: "executor",
+  reviewer: "reviewer",
+  unassigned: "unassigned",
+};
+
+/** Tick spacing for a window, in ms. */
+function tickStep(hours: number): number {
+  if (hours <= 1) return 10 * 60_000;
+  if (hours <= 6) return 3600_000;
+  if (hours <= 24) return 3 * 3600_000;
+  return 24 * 3600_000;
+}
+
+function clock(ms: number, hours: number): string {
+  const d = new Date(ms);
+  if (hours > 24) return d.toLocaleDateString(undefined, { weekday: "short", day: "numeric" });
+  return d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+}
+
+function duration(ms: number): string {
+  const m = Math.round(ms / 60_000);
+  return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`;
+}
+
+interface Row {
+  agent: AgentView;
+  depth: number;
+  segs: Segment[];
+}
+
+/** Depth-first rows of a tree, keeping only agents that have something to draw. */
+function rowsOf(node: TreeNode, depth: number, segsOf: (a: AgentView) => Segment[]): Row[] {
+  const segs = segsOf(node.agent);
+  const own = segs.length > 0 ? [{ agent: node.agent, depth, segs }] : [];
+  return [...own, ...node.children.flatMap((c) => rowsOf(c, depth + 1, segsOf))];
+}
+
+function useTimeline(hours: number): { data: TimelineResponse | null; error: string | null } {
+  const [data, setData] = useState<TimelineResponse | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    const load = () =>
+      readTimeline(hours)
+        .then((d) => {
+          if (!live) return;
+          setData(d);
+          setError(null);
+        })
+        .catch((err: unknown) => live && setError(err instanceof Error ? err.message : String(err)));
+    void load();
+    const t = setInterval(load, REFRESH_MS);
+    return () => {
+      live = false;
+      clearInterval(t);
+    };
+  }, [hours]);
+  return { data, error };
+}
+
+export function Timeline({ agents, hours }: { agents: AgentView[]; hours: number }) {
+  const { data, error } = useTimeline(hours);
+
+  const view = useMemo(() => {
+    if (!data) return null;
+    const { since, until } = data;
+    const cache = new Map<string, Segment[]>();
+    const segsOf = (a: AgentView): Segment[] => {
+      let s = cache.get(a.key);
+      if (!s) {
+        s = segments(data.events[a.id] ?? [], since, until);
+        cache.set(a.key, s);
+      }
+      return s;
+    };
+    // A tree shows when anything in it has a segment in the window.
+    const trees = projectTrees(agents, (root) => subtreeAgents(root).some((a) => segsOf(a).length > 0));
+    return { since, until, segsOf, trees };
+  }, [data, agents]);
+
+  if (error) return <p className="notice">Timeline unavailable: {error}</p>;
+  if (!view) return <p className="empty">Loading timeline.</p>;
+  const { since, until, segsOf, trees } = view;
+  const span = until - since;
+  const pct = (t: number) => `${((t - since) / span) * 100}%`;
+  const step = tickStep(hours);
+  const ticks: number[] = [];
+  for (let t = Math.ceil(since / step) * step; t < until; t += step) ticks.push(t);
+
+  const axis = (
+    <div className="tl-axis" aria-hidden="true">
+      {ticks.map((t) => (
+        <span key={t} style={{ left: pct(t) }}>
+          {clock(t, hours)}
+        </span>
+      ))}
+    </div>
+  );
+
+  return (
+    <>
+      {trees.map((t) => {
+        const lanes = workstreams(t.roots);
+        const showLanes = lanes.some((l) => l.lead);
+        const name = t.project.split("/").pop() || t.project;
+        return (
+          <section key={t.project} className="project timeline">
+            <h2 title={t.project}>{name}</h2>
+            <div className="tl-row tl-head">
+              <span />
+              {axis}
+            </div>
+            {lanes.map((lane) => {
+              const rows = lane.roots.flatMap((r) => rowsOf(r, 0, segsOf));
+              if (rows.length === 0) return null;
+              return (
+                <div key={lane.lead?.key ?? "no-workstream"} className={`lane ${lane.lead ? "" : "rest"}`}>
+                  {showLanes && <h3>{lane.lead ? lane.name : "No workstream"}</h3>}
+                  {rows.map(({ agent: a, depth, segs }) => (
+                    <div key={a.key} className="tl-row" title={`${a.title}\nbusy ${duration(busyMs(segs))} in this window`}>
+                      <span className="tl-label" style={{ paddingLeft: 14 + depth * 14 }}>
+                        <span className="tl-title">{a.title}</span>
+                        <span className={`role r-${a.role}`}>{ROLE_SHORT[a.role]}</span>
+                        <span className="kind">{a.kind}</span>
+                      </span>
+                      <span className="tl-track">
+                        {ticks.map((tk) => (
+                          <span key={tk} className="tl-grid" style={{ left: pct(tk) }} />
+                        ))}
+                        {segs.map((s) => (
+                          <span
+                            key={s.from}
+                            className={`seg s-${s.status} ${BUSY.has(s.status) ? "busy" : "rest"}`}
+                            style={{ left: pct(s.from), width: `max(2px, ${((s.to - s.from) / span) * 100}%)` }}
+                            title={`${s.status} ${clock(s.from, 1)}–${clock(s.to, 1)} (${duration(s.to - s.from)})`}
+                          />
+                        ))}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              );
+            })}
+          </section>
+        );
+      })}
+      {trees.length === 0 && <p className="empty">No recorded activity in this window.</p>}
+      <p className="tl-legend">
+        <span className="seg-key s-working busy" /> working <span className="seg-key s-blocked busy" /> needs input{" "}
+        <span className="seg-key s-active busy" /> app active <span className="seg-key s-idle rest" /> idle or done. Recorded only
+        while the manager runs.
+      </p>
+    </>
+  );
+}

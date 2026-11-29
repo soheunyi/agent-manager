@@ -1,6 +1,6 @@
 # Agent Manager: Design Plan
 
-Status: milestones 1 (read-only overview), 2 (registry, roles, tree), 3 (communication) and 4 (workstreams, status history, token readback, Open button) done. Plan revised for reuse-first on 2026-11-28.
+Status: milestones 1 (read-only overview), 2 (registry, roles, tree), 3 (communication) 4 (workstreams, status history, token readback, Open button) and 5 (timeline) done. Plan revised for reuse-first on 2026-11-28.
 
 ## 1. Goal
 
@@ -188,6 +188,10 @@ A project can have several user-interface agents, one per line of work (for exam
 - `status_events` gets a row when an agent's status changes (herdr events and app rescans). Rows older than 30 days are deleted (built, milestone 4).
 - Timeline per project: one lane per workstream, last 24 hours by default. Each agent is a bar over its working periods, labeled with kind and role.
 - The tree is the "now" view; the timeline is the "lately" view. A toggle switches between them.
+- Built (milestone 5), with no chart library: `GET /api/timeline?hours=N` returns the status rows of the agents in the snapshot (plus each agent's status at the window start); `shared/timeline.ts` turns them into segments; the page draws them with plain positioned elements.
+  - Windows: 1 h, 6 h, 24 h (default), 7 days. The choice and the Tree/Timeline toggle are kept per browser.
+  - Solid bars: `working`, `blocked` (needs input), `active` (app session with activity in the last 10 min). Thin faint line: `idle` and `done`. Not drawn: `recent` and `unknown`.
+  - Rows follow the tree order inside each workstream lane. Agents with nothing to draw in the window are left out.
 
 ### 4.11 Reconciliation (built)
 
@@ -211,6 +215,8 @@ The web UI can type into agent terminals. Anyone who can reach it can run code a
 - The manager cannot start a turn in a Codex or Antigravity app thread. Only the Claude app can be woken, by its own background wait or by another Claude Code session.
 - "Live" for Claude and Codex app sessions is a guess from the last activity time.
 - herdr ties a reported agent to the reporting process and checks the foreground process name against the agent kind. (Found while testing with a fake agent.)
+- The timeline shows only agents in the current snapshot. A herdr agent that has closed, or an app session older than `AM_MAX_AGE_HOURS`, drops out of the timeline even if it worked inside the window.
+- Status is recorded only while the manager runs. A status lasts until the next recorded change, so a period when the manager was stopped shows as the last status before the stop.
 - herdr pane tokens stay on the pane. A new agent started in a pane inherits the old agent's `am_role` and `am_parent` until someone changes them.
 - herdr's own screen detection decides the status of known kinds (for example `claude`). A fake test agent cannot report `working`; status history was verified with a real Claude agent instead (see the milestone 4 verification notes in section 8).
 
@@ -231,7 +237,7 @@ TypeScript on Node 24+ (native type stripping, built-in `node:sqlite`), React an
    - Open, Claude app: link sent; the app logged no rejection. The target was the session already in front, so no visible change.
    - Open, Codex app: the server sent `codex://threads/<id>` and macOS `open` accepted it. Gap: this session has no screen access, so whether the right thread appeared was not seen.
    - Open, herdr: pane focus verified; raising the terminal app was not tested, because no herdr window was open.
-5. Timeline view (4.10).
+5. Done. Timeline view (4.10). Verified in headless Chrome against the live registry: 24 h and 1 h windows, workstream lane, bars matching the recorded status rows.
 6. Agent skill file (4.1 item 3), plus the communication tests in docs/comms-research.md section 5. No new code expected.
 7. UI host trial. Run the same task with the Claude app, Codex app and Antigravity app as the main UI agent. Compare: sending, result return, image and visualization display, effort for the user.
 8. Remote machines. Add agents from saved herdr machines (for example wright and babel) with `--machine`.

@@ -5,6 +5,7 @@ import { mostUrgentDescendant, projectTrees, subtreeAgents, workstreams, type Tr
 import { takeToken } from "./token.ts";
 import { openAgent, patchAgent, setToken } from "./api.ts";
 import { AppNote, Conversation } from "./Conversation.tsx";
+import { Timeline, WINDOWS } from "./Timeline.tsx";
 
 type Conn = "connecting" | "live" | "lost" | "no-token";
 
@@ -46,6 +47,31 @@ const PARENT_SOURCE_LABEL: Record<ParentSource, string> = {
 const LIVE: ReadonlySet<AgentStatus> = new Set(["working", "blocked", "done", "idle", "active", "unknown"]);
 
 const COLLAPSED_KEY = "am-collapsed";
+const VIEW_KEY = "am-view";
+
+type ViewMode = "tree" | "timeline";
+
+/** A per-browser preference kept in localStorage; storage can be blocked, so failures are ignored. */
+function useStored<T extends string | number>(key: string, initial: T, valid: (v: unknown) => v is T): [T, (v: T) => void] {
+  const [value, setValue] = useState<T>(() => {
+    try {
+      const raw = localStorage.getItem(key);
+      const parsed = raw === null ? null : (JSON.parse(raw) as unknown);
+      return valid(parsed) ? parsed : initial;
+    } catch {
+      return initial;
+    }
+  });
+  const set = (v: T) => {
+    setValue(v);
+    try {
+      localStorage.setItem(key, JSON.stringify(v));
+    } catch {
+      // Keep the choice for this page only.
+    }
+  };
+  return [value, set];
+}
 
 function useSnapshot(): { snapshot: Snapshot | null; conn: Conn } {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
@@ -332,6 +358,10 @@ function HealthChips({ health }: { health: SourceHealth[] }) {
 export function App() {
   const { snapshot, conn } = useSnapshot();
   const [showRecent, setShowRecent] = useState(false);
+  const [mode, setMode] = useStored<ViewMode>(VIEW_KEY, "tree", (v): v is ViewMode => v === "tree" || v === "timeline");
+  const [hours, setHours] = useStored<number>(`${VIEW_KEY}-hours`, 24, (v): v is number =>
+    (WINDOWS as readonly unknown[]).includes(v),
+  );
   const [editing, setEditing] = useState<string | null>(null);
   const [collapsed, toggle] = useCollapsed();
   const [toast, setToast] = useState<{ text: string; bad: boolean } | null>(null);
@@ -375,15 +405,44 @@ export function App() {
       {snapshot && (
         <div className="bar">
           <HealthChips health={snapshot.health} />
-          <label className="toggle">
-            <input type="checkbox" checked={showRecent} onChange={(e) => setShowRecent(e.target.checked)} />
-            Show older sessions{hiddenCount > 0 && !showRecent ? ` (${hiddenCount})` : ""}
-          </label>
+          <div className="controls">
+            <div className="segmented" role="group" aria-label="View">
+              <button type="button" aria-pressed={mode === "tree"} onClick={() => setMode("tree")} title="Now: who reports to whom">
+                Tree
+              </button>
+              <button
+                type="button"
+                aria-pressed={mode === "timeline"}
+                onClick={() => setMode("timeline")}
+                title="Lately: when each agent was busy"
+              >
+                Timeline
+              </button>
+            </div>
+            {mode === "tree" ? (
+              <label className="toggle">
+                <input type="checkbox" checked={showRecent} onChange={(e) => setShowRecent(e.target.checked)} />
+                Show older sessions{hiddenCount > 0 && !showRecent ? ` (${hiddenCount})` : ""}
+              </label>
+            ) : (
+              <label className="toggle">
+                Last
+                <select value={hours} onChange={(e) => setHours(Number(e.target.value))}>
+                  {WINDOWS.map((h) => (
+                    <option key={h} value={h}>
+                      {h < 24 ? `${h} h` : h === 24 ? "24 h" : "7 days"}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+          </div>
         </div>
       )}
 
       <main>
-        {trees.map((t) => {
+        {mode === "timeline" && snapshot && <Timeline agents={agents} hours={hours} />}
+        {mode === "tree" && trees.map((t) => {
           const { name, parent } = shortPath(t.project);
           const count = new Set(t.roots.flatMap(subtreeAgents).map((a) => a.key)).size;
           const lanes = workstreams(t.roots);
@@ -425,7 +484,7 @@ export function App() {
             </section>
           );
         })}
-        {snapshot && trees.length === 0 && <p className="empty">No live agents.</p>}
+        {mode === "tree" && snapshot && trees.length === 0 && <p className="empty">No live agents.</p>}
       </main>
       {toast && (
         <div className={`toast ${toast.bad ? "bad" : ""}`} role="status">

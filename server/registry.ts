@@ -160,6 +160,30 @@ export class Registry {
     return added;
   }
 
+  /**
+   * Status rows of the given agents in the window: every row at or after `since`, plus each agent's
+   * last row before `since` (its status when the window starts). Grouped by agent, oldest first.
+   */
+  statusEventsSince(agentIds: string[], since: number): Map<string, StatusEventRow[]> {
+    const wanted = new Set(agentIds);
+    const rows = this.db
+      .prepare(
+        `select agent_id, status, max(at) as at from status_events where at < ? group by agent_id
+         union all
+         select agent_id, status, at from status_events where at >= ?
+         order by agent_id, at`,
+      )
+      .all(since, since) as unknown as StatusEventRow[];
+    const out = new Map<string, StatusEventRow[]>();
+    for (const r of rows) {
+      if (!wanted.has(r.agent_id)) continue;
+      const list = out.get(r.agent_id) ?? [];
+      list.push(r);
+      out.set(r.agent_id, list);
+    }
+    return out;
+  }
+
   /** Status rows of one agent at or after `since`, oldest first. */
   statusHistory(agentId: string, since = 0): StatusEventRow[] {
     return this.db

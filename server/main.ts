@@ -5,7 +5,8 @@ import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { AgentPatch, AgentView, MessageView, PromptRequest, Snapshot } from "../shared/types.ts";
+import type { AgentPatch, AgentStatus, AgentView, MessageView, PromptRequest, Snapshot } from "../shared/types.ts";
+import type { TimelineResponse } from "../shared/timeline.ts";
 import {
   DEFAULT_SOCKET,
   focusAgent,
@@ -210,6 +211,20 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
     res.write(`data: ${JSON.stringify(snapshot)}\n\n`);
     clients.add(res);
     req.on("close", () => clients.delete(res));
+    return;
+  }
+  if (method === "GET" && url.pathname === "/api/timeline") {
+    // Window in hours, 1 to 720 (the 30-day retention of status_events).
+    const hours = Math.min(Math.max(Number(url.searchParams.get("hours") ?? 24) || 24, 1), 720);
+    const until = Date.now();
+    const since = until - hours * 3600 * 1000;
+    const ids = snapshot.agents.map((a) => a.id).filter(Boolean);
+    const events: TimelineResponse["events"] = {};
+    for (const [id, rows] of registry.statusEventsSince(ids, since)) {
+      events[id] = rows.map((r) => ({ status: r.status as AgentStatus, at: r.at }));
+    }
+    const body: TimelineResponse = { since, until, events };
+    sendJson(res, 200, body);
     return;
   }
   const sub = url.pathname.match(/^\/api\/agents\/([0-9a-f-]{36})\/(output|messages|prompt|open)$/);
