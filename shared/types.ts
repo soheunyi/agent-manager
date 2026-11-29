@@ -15,7 +15,7 @@ export type AgentStatus =
 export const ROLES = ["user-interface", "orchestrator", "executor", "reviewer", "unassigned"] as const;
 export type Role = (typeof ROLES)[number];
 
-/** Where an agent's parent link comes from. "declared" is set by the user or by `am spawn`. */
+/** Where an agent's parent link comes from. "declared" is set by the user or read from herdr pane tokens. */
 export type ParentSource = "declared" | "codex-spawn" | "claude-subagent" | "agy-parent";
 
 export interface AgentView {
@@ -47,6 +47,8 @@ export interface AgentView {
     focused: boolean;
     /** Agent session ID reported to herdr (for Claude: the Claude Code session ID). */
     agentSession: string | null;
+    /** Manager tokens found on the pane (am_role, am_parent, am_id), as herdr returned them. */
+    tokens?: Record<string, string>;
   };
   app?: {
     /** Native session/thread/conversation ID in the app. */

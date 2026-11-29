@@ -46,8 +46,21 @@ export class RegistryError extends Error {
   }
 }
 
+/** Status rows older than this are deleted. */
+export const STATUS_KEEP_MS = 30 * 24 * 3600 * 1000;
+const PRUNE_EVERY_MS = 3600 * 1000;
+
+export interface StatusEventRow {
+  agent_id: string;
+  status: string;
+  at: number;
+}
+
 export class Registry {
   private readonly db: DatabaseSync;
+  /** Agent id -> last recorded status. Loaded lazily from status_events. */
+  private lastStatus: Map<string, string> | null = null;
+  private lastPruneAt = 0;
 
   constructor(file = REGISTRY_FILE) {
     if (file !== ":memory:") fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
@@ -79,6 +92,12 @@ export class Registry {
         error         text
       );
       create index if not exists messages_to on messages(to_agent_id, sent_at);
+      create table if not exists status_events (
+        agent_id      text not null,
+        status        text not null,
+        at            integer not null
+      );
+      create index if not exists status_events_agent on status_events(agent_id, at);
       create unique index if not exists agents_external on agents(source, external_id) where external_id is not null;
       create index if not exists agents_session on agents(source, agent_session);
       create index if not exists agents_pane on agents(source, pane_id) where ended_at is null;
@@ -104,6 +123,48 @@ export class Registry {
     return this.db
       .prepare("select * from messages where to_agent_id = ? order by sent_at desc, id desc limit ?")
       .all(agentId, limit) as unknown as MessageRow[];
+  }
+
+  /**
+   * Adds a status_events row for every agent whose status differs from its last recorded one.
+   * Views without a registry id are skipped. Old rows are pruned about once an hour.
+   * Returns the number of rows added.
+   */
+  recordStatuses(views: Pick<AgentView, "id" | "status">[], now: number): number {
+    if (!this.lastStatus) {
+      // SQLite returns the status of the row that has max(at) for a bare column next to max().
+      const rows = this.db
+        .prepare("select agent_id, status, max(at) as at from status_events group by agent_id")
+        .all() as unknown as StatusEventRow[];
+      this.lastStatus = new Map(rows.map((r) => [r.agent_id, r.status]));
+    }
+    const insert = this.db.prepare("insert into status_events (agent_id, status, at) values (?, ?, ?)");
+    let added = 0;
+    this.db.exec("begin");
+    try {
+      for (const v of views) {
+        if (!v.id || this.lastStatus.get(v.id) === v.status) continue;
+        insert.run(v.id, v.status, now);
+        this.lastStatus.set(v.id, v.status);
+        added++;
+      }
+      if (now - this.lastPruneAt >= PRUNE_EVERY_MS) {
+        this.db.prepare("delete from status_events where at < ?").run(now - STATUS_KEEP_MS);
+        this.lastPruneAt = now;
+      }
+      this.db.exec("commit");
+    } catch (err) {
+      this.db.exec("rollback");
+      throw err;
+    }
+    return added;
+  }
+
+  /** Status rows of one agent at or after `since`, oldest first. */
+  statusHistory(agentId: string, since = 0): StatusEventRow[] {
+    return this.db
+      .prepare("select agent_id, status, at from status_events where agent_id = ? and at >= ? order by at, rowid")
+      .all(agentId, since) as unknown as StatusEventRow[];
   }
 
   get(id: string): RegistryRow | undefined {

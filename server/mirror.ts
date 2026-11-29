@@ -1,8 +1,12 @@
-// Mirrors roles and declared parents onto herdr panes as display tokens, so the herdr TUI shows them.
-// The registry stays the source of truth. Panes with no role and no declared parent get no tokens,
-// so the manager writes nothing to panes the user has not touched.
+// Two-way sync of roles and declared parents with herdr pane tokens.
+// Manager -> herdr: the herdr TUI shows the registry's roles and parents. Panes with no role and
+// no declared parent get no tokens, so the manager writes nothing to panes the user has not touched.
+// herdr -> manager: an agent that starts a worker can label it with
+// `herdr pane report-metadata <pane> --source agent-manager --token am_role=... --token am_parent=...`,
+// and the manager adopts those values (tokenAdoptions).
 
-import type { AgentView } from "../shared/types.ts";
+import { ROLES, type AgentPatch, type AgentView, type Role } from "../shared/types.ts";
+import type { RegistryRow } from "./registry.ts";
 
 export type PaneTokens = Record<string, string | null>;
 
@@ -43,4 +47,55 @@ export function mirrorPlan(agents: AgentView[], written: Map<string, string>): M
   // Closed panes: forget them; there is nothing to clear.
   for (const pane of written.keys()) if (!live.has(pane)) written.delete(pane);
   return plan;
+}
+
+export interface TokenAdoption {
+  /** Registry id of the agent whose pane carries the tokens. */
+  id: string;
+  patch: AgentPatch;
+}
+
+/**
+ * Finds the registry id that an am_parent value names. Accepted forms:
+ * a manager id (UUID), a snapshot key (for example `claude-app:local_...` or `codex-app:<thread id>`),
+ * or a herdr pane ID (for example `w1:p3`, as in $HERDR_PANE_ID).
+ */
+export function resolveParentToken(value: string, views: AgentView[], rows: Map<string, RegistryRow>): string | null {
+  for (const row of rows.values()) if (row.id === value) return row.id;
+  const byKey = rows.get(value);
+  if (byKey) return byKey.id;
+  const pane = views.find((v) => v.herdr?.paneId === value);
+  return pane ? (rows.get(pane.key)?.id ?? null) : null;
+}
+
+/**
+ * Registry changes to adopt from tokens that agents wrote on herdr panes.
+ * A token is adopted only when it differs from what the manager last wrote on that pane
+ * (so a stale token never undoes a change made in the web UI) and from the registry value.
+ * An am_parent that names no agent in the snapshot is skipped; it is tried again on the next refresh.
+ */
+export function tokenAdoptions(
+  views: AgentView[],
+  rows: Map<string, RegistryRow>,
+  written: Map<string, string>,
+): TokenAdoption[] {
+  const out: TokenAdoption[] = [];
+  for (const v of views) {
+    const tokens = v.herdr?.tokens;
+    const row = rows.get(v.key);
+    if (!tokens || !row || !v.herdr) continue;
+    const last = JSON.parse(written.get(v.herdr.paneId) ?? "{}") as PaneTokens;
+    const patch: AgentPatch = {};
+    const role = tokens.am_role;
+    if (role && role !== last.am_role && role !== row.role && (ROLES as readonly string[]).includes(role)) {
+      patch.role = role as Role;
+    }
+    const parent = tokens.am_parent;
+    if (parent && parent !== last.am_parent) {
+      const parentId = resolveParentToken(parent, views, rows);
+      if (parentId && parentId !== row.id && parentId !== row.parent_id) patch.parentId = parentId;
+    }
+    if (Object.keys(patch).length > 0) out.push({ id: row.id, patch });
+  }
+  return out;
 }

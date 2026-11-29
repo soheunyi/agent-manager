@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import type { AgentSource, AgentStatus, AgentView, ParentSource, Role, Snapshot, SourceHealth } from "../../shared/types.ts";
 import { ROLES } from "../../shared/types.ts";
-import { mostUrgentDescendant, projectTrees, subtreeAgents, type TreeNode } from "../../shared/tree.ts";
+import { mostUrgentDescendant, projectTrees, subtreeAgents, workstreams, type TreeNode } from "../../shared/tree.ts";
 import { takeToken } from "./token.ts";
-import { patchAgent, setToken } from "./api.ts";
+import { openAgent, patchAgent, setToken } from "./api.ts";
 import { AppNote, Conversation } from "./Conversation.tsx";
 
 type Conn = "connecting" | "live" | "lost" | "no-token";
@@ -122,6 +122,42 @@ function whereLabel(a: AgentView): string {
   return a.herdr ? a.herdr.paneId : SOURCE_LABEL[a.source];
 }
 
+const OPEN_HINT: Record<AgentSource, string> = {
+  herdr: "Focus this pane in herdr",
+  "claude-app": "Open this session in the Claude app",
+  "codex-app": "Open this thread in the ChatGPT app",
+  "agy-app": "Open the Antigravity app (it has no link to one conversation)",
+  "claude-subagent": "Open the parent session",
+};
+
+type Flash = (text: string, bad?: boolean) => void;
+
+function OpenButton({ agent, flash }: { agent: AgentView; flash: Flash }) {
+  const [busy, setBusy] = useState(false);
+  if (!agent.id || (agent.source === "claude-subagent" && !agent.parentKey)) return <span className="open-slot" />;
+  return (
+    <button
+      type="button"
+      className="open"
+      title={OPEN_HINT[agent.source]}
+      disabled={busy}
+      onClick={async (e) => {
+        e.stopPropagation();
+        setBusy(true);
+        try {
+          flash(`Opened: ${(await openAgent(agent.id)).opened}`);
+        } catch (err) {
+          flash(err instanceof Error ? err.message : String(err), true);
+        } finally {
+          setBusy(false);
+        }
+      }}
+    >
+      Open
+    </button>
+  );
+}
+
 interface EditorProps {
   agent: AgentView;
   candidates: AgentView[];
@@ -202,10 +238,11 @@ interface RowProps {
   editing: string | null;
   setEditing: (key: string | null) => void;
   allAgents: AgentView[];
+  flash: Flash;
 }
 
 function TreeRow(props: RowProps) {
-  const { node, depth, project, now, collapsed, toggle, editing, setEditing, allAgents } = props;
+  const { node, depth, project, now, collapsed, toggle, editing, setEditing, allAgents, flash } = props;
   const a = node.agent;
   const hasChildren = node.children.length > 0;
   const folded = hasChildren && isCollapsed(node, collapsed);
@@ -260,6 +297,7 @@ function TreeRow(props: RowProps) {
           <span className="where">{whereLabel(a)}</span>
           <span className={`status s-${a.status}`}>{STATUS_LABEL[a.status]}</span>
           <span className="ago">{ago(a.lastActivityAt, now)}</span>
+          <OpenButton agent={a} flash={flash} />
         </span>
       </div>
       {isEditing && (
@@ -296,6 +334,13 @@ export function App() {
   const [showRecent, setShowRecent] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
   const [collapsed, toggle] = useCollapsed();
+  const [toast, setToast] = useState<{ text: string; bad: boolean } | null>(null);
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(null), 5000);
+    return () => clearTimeout(t);
+  }, [toast]);
+  const flash: Flash = (text, bad = false) => setToast({ text, bad });
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 15_000);
@@ -341,6 +386,8 @@ export function App() {
         {trees.map((t) => {
           const { name, parent } = shortPath(t.project);
           const count = new Set(t.roots.flatMap(subtreeAgents).map((a) => a.key)).size;
+          const lanes = workstreams(t.roots);
+          const showLanes = lanes.some((l) => l.lead);
           return (
             <section key={t.project} className="project">
               <h2 title={t.project}>
@@ -348,27 +395,43 @@ export function App() {
                 {parent && <span className="parent">{parent}</span>}
                 <span className="count">{count}</span>
               </h2>
-              <ul className="tree">
-                {t.roots.map((root) => (
-                  <TreeRow
-                    key={root.agent.key}
-                    node={root}
-                    depth={0}
-                    project={t.project}
-                    now={now}
-                    collapsed={collapsed}
-                    toggle={toggle}
-                    editing={editing}
-                    setEditing={setEditing}
-                    allAgents={agents}
-                  />
-                ))}
-              </ul>
+              {lanes.map((lane) => (
+                <div key={lane.lead?.key ?? "no-workstream"} className={`lane ${lane.lead ? "" : "rest"}`}>
+                  {showLanes && (
+                    <h3 title={lane.lead ? "Workstream: a user-interface agent and everything that reports to it" : undefined}>
+                      {lane.lead ? lane.name : "No workstream"}
+                      <span className="count">{lane.roots.flatMap(subtreeAgents).length}</span>
+                    </h3>
+                  )}
+                  <ul className="tree">
+                    {lane.roots.map((root) => (
+                      <TreeRow
+                        key={root.agent.key}
+                        node={root}
+                        depth={0}
+                        project={t.project}
+                        now={now}
+                        collapsed={collapsed}
+                        toggle={toggle}
+                        editing={editing}
+                        setEditing={setEditing}
+                        allAgents={agents}
+                        flash={flash}
+                      />
+                    ))}
+                  </ul>
+                </div>
+              ))}
             </section>
           );
         })}
         {snapshot && trees.length === 0 && <p className="empty">No live agents.</p>}
       </main>
+      {toast && (
+        <div className={`toast ${toast.bad ? "bad" : ""}`} role="status">
+          {toast.text}
+        </div>
+      )}
     </div>
   );
 }

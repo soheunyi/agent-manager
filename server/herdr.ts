@@ -22,6 +22,8 @@ export interface HerdrAgent {
   name?: string | null;
   terminal_title_stripped?: string | null;
   agent_session?: { value: string } | null;
+  /** Display tokens on the pane, merged over all metadata sources (last write wins). */
+  tokens?: Record<string, string>;
 }
 
 export class HerdrError extends Error {
@@ -91,6 +93,11 @@ export async function listAgents(socketPath = DEFAULT_SOCKET): Promise<HerdrAgen
  */
 export async function promptAgent(paneId: string, text: string, socketPath = DEFAULT_SOCKET): Promise<void> {
   await herdrRequest("agent.prompt", { target: paneId, text }, socketPath, 10_000);
+}
+
+/** Makes the agent's pane the focused pane in herdr. */
+export async function focusAgent(paneId: string, socketPath = DEFAULT_SOCKET): Promise<void> {
+  await herdrRequest("agent.focus", { target: paneId }, socketPath);
 }
 
 /** Recent terminal output of an agent, with soft wraps joined and ANSI codes removed. */

@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import type { AgentPatch, AgentView, MessageView, PromptRequest, Snapshot } from "../shared/types.ts";
 import {
   DEFAULT_SOCKET,
+  focusAgent,
   HerdrError,
   HerdrWatcher,
   listAgents,
@@ -21,8 +22,9 @@ import { readCodexAppThreads } from "./sources/codexApp.ts";
 import { readAgyAppConversations } from "./sources/agyApp.ts";
 import { readClaudeSubagents } from "./sources/claudeSubagents.ts";
 import { loadOrCreateToken, tokenFromRequest, tokenMatches } from "./auth.ts";
-import { Registry, RegistryError, REGISTRY_FILE, applyRegistry, type MessageRow } from "./registry.ts";
-import { mirrorPlan } from "./mirror.ts";
+import { Registry, RegistryError, REGISTRY_FILE, applyRegistry, type MessageRow, type RegistryRow } from "./registry.ts";
+import { mirrorPlan, tokenAdoptions } from "./mirror.ts";
+import { openOnMac, openTarget, raiseHerdrTerminal } from "./open.ts";
 
 const HOST = "127.0.0.1";
 const PORT = Number(process.env.AM_PORT ?? 7777);
@@ -69,7 +71,10 @@ async function refresh(): Promise<void> {
   const health = [...raw.health];
   try {
     const herdrOk = raw.health.some((h) => h.source === "herdr" && h.ok);
-    agents = applyRegistry(raw.agents, registry.reconcile(raw.agents, now, herdrOk));
+    const rows = registry.reconcile(raw.agents, now, herdrOk);
+    adoptTokens(raw.agents, rows);
+    agents = applyRegistry(raw.agents, rows);
+    registry.recordStatuses(agents, now);
     health.push({ source: "registry", ok: true, error: null, count: agents.length });
   } catch (err) {
     health.push({ source: "registry", ok: false, error: err instanceof Error ? err.message : String(err), count: 0 });
@@ -84,6 +89,26 @@ async function refresh(): Promise<void> {
   snapshotBody = body;
   const event = `data: ${JSON.stringify(next)}\n\n`;
   for (const res of clients) res.write(event);
+}
+
+/** Adoptions that failed (for example a cycle), so each is logged once instead of every refresh. */
+const failedAdoptions = new Set<string>();
+
+/** Applies roles and parents that agents wrote on their herdr panes. Updates rows in place. */
+function adoptTokens(views: AgentView[], rows: Map<string, RegistryRow>): void {
+  for (const { id, patch } of tokenAdoptions(views, rows, writtenTokens)) {
+    const sig = `${id} ${JSON.stringify(patch)}`;
+    try {
+      const row = registry.update(id, patch, parentMap());
+      for (const [key, r] of rows) if (r.id === id) rows.set(key, row);
+      failedAdoptions.delete(sig);
+    } catch (err) {
+      if (!failedAdoptions.has(sig)) {
+        failedAdoptions.add(sig);
+        console.error(`herdr token for ${id} not adopted:`, err instanceof Error ? err.message : err);
+      }
+    }
+  }
 }
 
 async function mirrorToHerdr(agents: AgentView[]): Promise<void> {
@@ -187,9 +212,9 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
     req.on("close", () => clients.delete(res));
     return;
   }
-  const sub = url.pathname.match(/^\/api\/agents\/([0-9a-f-]{36})\/(output|messages|prompt)$/);
+  const sub = url.pathname.match(/^\/api\/agents\/([0-9a-f-]{36})\/(output|messages|prompt|open)$/);
   if (sub) {
-    await handleAgentSub(req, res, url, sub[1]!, sub[2] as "output" | "messages" | "prompt", method);
+    await handleAgentSub(req, res, url, sub[1]!, sub[2] as AgentAction, method);
     return;
   }
   const m = url.pathname.match(/^\/api\/agents\/([0-9a-f-]{36})$/);
@@ -231,13 +256,41 @@ function toMessageView(m: MessageRow): MessageView {
   };
 }
 
-/** Output, message log and prompt routes for one agent. Only herdr agents can be read or prompted. */
+type AgentAction = "output" | "messages" | "prompt" | "open";
+
+/**
+ * POST open: focuses a herdr agent's pane (and raises the terminal that shows herdr), or opens an
+ * app agent in its app. The response says what happened, so the UI can tell the user.
+ */
+async function handleOpen(res: http.ServerResponse, agent: AgentView): Promise<void> {
+  const target = openTarget(agent, new Map(snapshot.agents.map((a) => [a.key, a])));
+  if (!target) {
+    sendJson(res, 409, { error: "this agent has nothing to open" });
+    return;
+  }
+  try {
+    if (target.kind === "herdr") {
+      await focusAgent(target.paneId, HERDR_SOCKET);
+      const app = await raiseHerdrTerminal().catch(() => null);
+      sendJson(res, 200, {
+        opened: app ? `focused ${target.paneId} in herdr` : `focused ${target.paneId} in herdr; no herdr window is open, run herdr in a terminal to see it`,
+      });
+    } else {
+      await openOnMac(target);
+      sendJson(res, 200, { opened: target.kind === "url" ? target.url : target.app });
+    }
+  } catch (err) {
+    sendJson(res, 502, { error: err instanceof Error ? err.message : String(err) });
+  }
+}
+
+/** Output, message log, prompt and open routes for one agent. Only herdr agents can be read or prompted. */
 async function handleAgentSub(
   req: http.IncomingMessage,
   res: http.ServerResponse,
   url: URL,
   id: string,
-  action: "output" | "messages" | "prompt",
+  action: AgentAction,
   method: string,
 ): Promise<void> {
   if (action === "messages" && method === "GET") {
@@ -247,6 +300,11 @@ async function handleAgentSub(
   const agent = snapshot.agents.find((a) => a.id === id);
   if (!agent) {
     sendJson(res, 404, { error: "agent is not in the current snapshot" });
+    return;
+  }
+  if (action === "open") {
+    if (method !== "POST") sendJson(res, 405, { error: "method not allowed" });
+    else await handleOpen(res, agent);
     return;
   }
   if (agent.source !== "herdr" || !agent.herdr) {

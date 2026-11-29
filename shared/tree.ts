@@ -97,3 +97,27 @@ export function projectTrees(agents: AgentView[], keep: (root: TreeNode) => bool
   );
   return groups.map((g) => ({ project: g.project, roots: g.agents.map((a) => byKey.get(a.key)!) }));
 }
+
+export interface Workstream {
+  /** The user-interface agent that leads this workstream, or null for agents in no workstream. */
+  lead: AgentView | null;
+  /** The lead's role note, else its title. Empty for the no-workstream lane. */
+  name: string;
+  roots: TreeNode[];
+}
+
+/**
+ * Splits a project's roots into workstreams: one per top-level user-interface agent (with everything
+ * below it), then one lane with lead null for the other roots. Membership follows the parent chain only.
+ * A project with no user-interface agent gives one lane with lead null.
+ */
+export function workstreams(roots: TreeNode[]): Workstream[] {
+  const lanes: Workstream[] = [];
+  const rest: TreeNode[] = [];
+  for (const r of roots) {
+    if (r.agent.role === "user-interface") lanes.push({ lead: r.agent, name: r.agent.roleNote.trim() || r.agent.title, roots: [r] });
+    else rest.push(r);
+  }
+  if (rest.length > 0 || lanes.length === 0) lanes.push({ lead: null, name: "", roots: rest });
+  return lanes;
+}

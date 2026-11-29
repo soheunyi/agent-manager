@@ -1,6 +1,6 @@
 # Agent Manager: Design Plan
 
-Status: milestones 1 (read-only overview), 2 (registry, roles, tree) and 3 (communication) done. Plan revised for reuse-first on 2026-11-28.
+Status: milestones 1 (read-only overview), 2 (registry, roles, tree), 3 (communication) and 4 (workstreams, status history, token readback, Open button) done. Plan revised for reuse-first on 2026-11-28.
 
 ## 1. Goal
 
@@ -80,7 +80,7 @@ agents
 messages        prompts sent from the web UI
   id, from_agent_id (null = the user), to_agent_id, text, sent_at, via, outcome, error
 
-status_events   (milestone 4)
+status_events   one row per status change (built, milestone 4)
   agent_id, status, at
 ```
 
@@ -101,8 +101,9 @@ am_role=<role>   am_parent=<parent pane ID or manager ID>   am_id=<manager ID>
 ```
 
 - Manager to herdr (built): when the user sets a role or parent in the UI, the manager writes the tokens. Panes the user has not touched get none.
-- Agent to manager (milestone 4): an agent that starts a worker writes the worker's tokens with `herdr pane report-metadata <worker pane> --source agent-manager --token am_role=executor --token am_parent=$HERDR_PANE_ID`. The manager reads tokens on each rescan and adopts values that differ from what it last wrote.
-- To check in milestone 4: that `agent.list` or `pane.list` returns tokens, and whether tokens survive an agent restart in the same pane.
+- Agent to manager (built, milestone 4): an agent that starts a worker writes the worker's tokens with `herdr pane report-metadata <worker pane> --source agent-manager --token am_role=executor --token am_parent=$HERDR_PANE_ID`. The manager reads tokens from `agent.list` on each rescan. It adopts a value only when the value differs from what the manager last wrote on that pane and from the registry, so a stale token never undoes a change made in the web UI.
+- `am_parent` accepts a herdr pane ID (`w1:p3`), a manager ID, or a snapshot key (`claude-app:local_<id>`, `codex-app:<thread id>`). A Claude app session finds its own key from `CLAUDE_CODE_HOST_SESSION_ID` (verified), so a Claude UI agent can name itself as the parent of a worker it starts.
+- Verified 2026-11-28 (herdr 0.9.5): `agent.list` and `pane.get` return tokens, merged over all metadata sources (last write wins). Tokens belong to the pane, so they survive an agent restart, and a new agent in the same pane inherits them.
 
 ### 4.5 Spawn flow (herdr CLI only)
 
@@ -125,10 +126,13 @@ User-interface agents run in their desktop apps, not in herdr panes (decision 20
 
 All three formats are private and can change with an app update. Each reader is one file in `server/sources/`.
 
-Open button (milestone 4):
+Open button (built, milestone 4):
 
-- herdr agents: `herdr agent focus <pane>`.
-- App agents: the app's own link where one exists (`codex://threads/<id>`, not tested; `claude://` paths unknown), else `open -a <app>`.
+- herdr agents: `agent.focus` on the pane, then the terminal app that runs a herdr client window is raised. With no herdr window open, the pane is only focused inside herdr.
+- Claude app: `claude://code/continue?session=local_<id>` (route and ID format found in the app bundle).
+- Codex (ChatGPT app): `codex://threads/<thread id>` (route found in the app bundle).
+- Antigravity app: `open -a Antigravity`. Its per-conversation routes are not in the app bundle.
+- Claude subagents open their parent session.
 
 ### 4.7 Communication between UI agents and herdr agents
 
@@ -148,7 +152,7 @@ user <-> UI agent (desktop app)
          workers (herdr panes; claude, codex, agy)
 ```
 
-- The UI agent -> orchestrator link crosses from an app to herdr. The UI agent has no pane ID, so the user sets this link in the web UI. (If an app session can learn its own session ID, the UI agent could write `am_parent` itself; unconfirmed.)
+- The UI agent -> orchestrator link crosses from an app to herdr. A Claude app UI agent can write it itself: `--token am_parent=claude-app:$CLAUDE_CODE_HOST_SESSION_ID` on the orchestrator's pane (4.4). For Codex and Antigravity app sessions, whether the shell knows the thread or conversation ID is unconfirmed; until then the user sets the link in the web UI.
 - Optional later, only if the UI host trial shows the need: a prompt-submit hook that adds finished results to the next user message (Claude and Codex `UserPromptSubmit`).
 
 Full findings: [docs/comms-research.md](docs/comms-research.md).
@@ -176,12 +180,12 @@ Rules (built):
 A project can have several user-interface agents, one per line of work (for example "theory" and "application").
 
 - A workstream is a `user-interface` agent plus everything below it in the tree. Its name is the agent's role note (default: the agent's title). No new table.
-- The project card shows one lane per workstream, plus an "unassigned" lane.
-- Membership follows the parent chain. Messages do not change membership.
+- The project card shows one lane per workstream, plus a "No workstream" lane. A project with no user-interface agent shows no lanes (built, milestone 4).
+- Only a top-level user-interface agent starts a lane. Membership follows the parent chain. Messages do not change membership.
 
 ### 4.10 Status history and timeline
 
-- `status_events` gets a row when an agent's status changes (herdr events and app rescans). Rows older than 30 days are deleted.
+- `status_events` gets a row when an agent's status changes (herdr events and app rescans). Rows older than 30 days are deleted (built, milestone 4).
 - Timeline per project: one lane per workstream, last 24 hours by default. Each agent is a bar over its working periods, labeled with kind and role.
 - The tree is the "now" view; the timeline is the "lately" view. A toggle switches between them.
 
@@ -207,6 +211,8 @@ The web UI can type into agent terminals. Anyone who can reach it can run code a
 - The manager cannot start a turn in a Codex or Antigravity app thread. Only the Claude app can be woken, by its own background wait or by another Claude Code session.
 - "Live" for Claude and Codex app sessions is a guess from the last activity time.
 - herdr ties a reported agent to the reporting process and checks the foreground process name against the agent kind. (Found while testing with a fake agent.)
+- herdr pane tokens stay on the pane. A new agent started in a pane inherits the old agent's `am_role` and `am_parent` until someone changes them.
+- herdr's own screen detection decides the status of known kinds (for example `claude`). A fake test agent cannot report `working`; status history was verified with a real Claude agent instead (see the milestone 4 verification notes in section 8).
 
 ## 7. Stack
 
@@ -217,7 +223,14 @@ TypeScript on Node 24+ (native type stripping, built-in `node:sqlite`), React an
 1. Done. Read-only overview of herdr agents and Claude, Codex and Antigravity app sessions.
 2. Done. Registry, roles, native and declared parent links, tree view, herdr token mirror.
 3. Done. Agent panel: live output, send box, web-UI message log.
-4. Workstreams and status history. Group project cards by workstream (role-based, 4.9). Record status changes. Read herdr tokens back as parents and roles (4.4). Open button (4.6).
+4. Done. Workstreams and status history. Group project cards by workstream (role-based, 4.9). Record status changes. Read herdr tokens back as parents and roles (4.4). Open button (4.6).
+   Verification notes (2026-11-28):
+   - Token readback, UI-wins rule and `agent.focus`: verified in an isolated herdr session with the test manager on port 7778.
+   - Status history, herdr: verified live with a real Claude agent (Haiku) in an isolated session. Recorded `unknown -> idle -> working -> done`, and `blocked` for an agent stopped at the folder-trust prompt (the prompt was cancelled, not answered).
+   - Status history, apps: verified live in the real registry (a Codex thread `active -> recent -> active`, a Claude app session `active -> recent`).
+   - Open, Claude app: link sent; the app logged no rejection. The target was the session already in front, so no visible change.
+   - Open, Codex app: the server sent `codex://threads/<id>` and macOS `open` accepted it. Gap: this session has no screen access, so whether the right thread appeared was not seen.
+   - Open, herdr: pane focus verified; raising the terminal app was not tested, because no herdr window was open.
 5. Timeline view (4.10).
 6. Agent skill file (4.1 item 3), plus the communication tests in docs/comms-research.md section 5. No new code expected.
 7. UI host trial. Run the same task with the Claude app, Codex app and Antigravity app as the main UI agent. Compare: sending, result return, image and visualization display, effort for the user.
@@ -225,7 +238,6 @@ TypeScript on Node 24+ (native type stripping, built-in `node:sqlite`), React an
 
 ## 9. Open questions
 
-- Do `agent.list` / `pane.list` return pane tokens, and do tokens survive an agent restart?
-- Can an app session learn its own session ID, so a UI agent can write `am_parent` itself?
-- Deep links: can `claude://` or `codex://` open one specific session?
+- Can a Codex or Antigravity app session learn its own thread or conversation ID from its shell? (Claude: yes, `CLAUDE_CODE_HOST_SESSION_ID`.)
+- Does `codex://threads/<id>` show the right thread? The link is sent and accepted (milestone 4 notes), but no screen check was possible. Subagent threads are untested.
 - Is a prompt-submit hook needed after the UI host trial?

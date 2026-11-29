@@ -12,8 +12,16 @@ export const VIEW_DEFAULTS = {
   parentSource: null,
 } as const satisfies Partial<AgentView>;
 
+/** Keeps only the manager's tokens (am_*); other tools' tokens are not ours to read. */
+function managerTokens(tokens: Record<string, string> | undefined): Record<string, string> | undefined {
+  if (!tokens) return undefined;
+  const out = Object.fromEntries(Object.entries(tokens).filter(([k]) => k.startsWith("am_")));
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 export function herdrAgentToView(a: HerdrAgent): AgentView {
   const cwd = a.foreground_cwd || a.cwd || null;
+  const tokens = managerTokens(a.tokens);
   return {
     ...VIEW_DEFAULTS,
     key: `herdr:${a.pane_id}`,
@@ -30,6 +38,7 @@ export function herdrAgentToView(a: HerdrAgent): AgentView {
       name: a.name ?? null,
       focused: a.focused,
       agentSession: a.agent_session?.value ?? null,
+      ...(tokens ? { tokens } : {}),
     },
   };
 }

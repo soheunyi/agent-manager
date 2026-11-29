@@ -27,6 +27,11 @@ export function listMessages(id: string): Promise<MessageView[]> {
   return request("GET", `/api/agents/${id}/messages`);
 }
 
+/** Opens the agent in herdr or in its app. Returns a short description of what was opened. */
+export function openAgent(id: string): Promise<{ opened: string }> {
+  return request("POST", `/api/agents/${id}/open`);
+}
+
 export function sendPrompt(id: string, text: string): Promise<MessageView> {
   const body: PromptRequest = { text };
   return request("POST", `/api/agents/${id}/prompt`, body);
