@@ -38,6 +38,58 @@ export interface MessageRow {
   error: string | null;
 }
 
+export interface FollowedRow {
+  id: string;
+  /** Null when the follows row points at an agent the registry no longer has. */
+  source: string | null;
+  kind: string | null;
+  external_id: string | null;
+  ended_at: number | null;
+  title: string | null;
+}
+
+/** Who changed a parent and how. kind "reassign": web UI; "token": herdr pane token; "handoff": agent action. */
+export interface ParentChange {
+  actor: string;
+  kind: "reassign" | "token" | "handoff";
+  messageId?: number | null;
+}
+
+export interface ParentChangeRow {
+  id: number;
+  agent_id: string;
+  old_parent_id: string | null;
+  new_parent_id: string | null;
+  /** "user" for the web UI, else the acting agent's manager ID (or "herdr-token"). */
+  actor: string;
+  kind: ParentChange["kind"];
+  at: number;
+  /** "applied": the tree changed. "rejected" / "delivery_failed": it did not; see error. */
+  outcome: "applied" | "rejected" | "delivery_failed";
+  error: string | null;
+  /** The handoff message in the messages table, if one was sent. */
+  message_id: number | null;
+}
+
+export interface WorkstreamRow {
+  id: string;
+  name: string;
+  main_agent_id: string | null;
+  created_at: number;
+}
+
+export interface TaskRow {
+  agent_id: string;
+  task: string;
+  at: number;
+  /** Manager ID of the agent that wrote it, or "user". */
+  by: string;
+}
+
+/** Longest workstream name and task text. */
+export const MAX_WORKSTREAM_NAME = 80;
+export const MAX_TASK = 300;
+
 export class RegistryError extends Error {
   readonly status: number;
   constructor(status: number, message: string) {
@@ -98,10 +150,53 @@ export class Registry {
         at            integer not null
       );
       create index if not exists status_events_agent on status_events(agent_id, at);
+      create table if not exists workstreams (
+        id            text primary key,
+        name          text not null,
+        main_agent_id text,
+        created_at    integer not null
+      );
+      create table if not exists workstream_threads (
+        agent_id      text primary key,
+        workstream_id text not null,
+        added_at      integer not null
+      );
+      create table if not exists agent_tasks (
+        id            integer primary key autoincrement,
+        agent_id      text not null,
+        task          text not null,
+        at            integer not null,
+        by            text not null
+      );
+      create index if not exists agent_tasks_agent on agent_tasks(agent_id, at);
+      create table if not exists parent_changes (
+        id            integer primary key autoincrement,
+        agent_id      text not null,
+        old_parent_id text,
+        new_parent_id text,
+        actor         text not null,
+        kind          text not null,
+        at            integer not null,
+        outcome       text not null,
+        error         text,
+        message_id    integer
+      );
+      create index if not exists parent_changes_agent on parent_changes(agent_id, at);
+      create table if not exists follows (
+        agent_id      text primary key,
+        followed_at   integer not null
+      );
       create unique index if not exists agents_external on agents(source, external_id) where external_id is not null;
       create index if not exists agents_session on agents(source, agent_session);
       create index if not exists agents_pane on agents(source, pane_id) where ended_at is null;
     `);
+    this.ensureFollowTitle();
+  }
+
+  /** Adds follows.title (last known title) to a follows table created before it existed. No row changes. */
+  private ensureFollowTitle(): void {
+    const cols = this.db.prepare("pragma table_info(follows)").all() as { name: string }[];
+    if (!cols.some((c) => c.name === "title")) this.db.exec("alter table follows add column title text");
   }
 
   close(): void {
@@ -189,6 +284,54 @@ export class Registry {
     return this.db
       .prepare("select agent_id, status, at from status_events where agent_id = ? and at >= ? order by at, rowid")
       .all(agentId, since) as unknown as StatusEventRow[];
+  }
+
+  /** Ids of followed agents. */
+  followedIds(): Set<string> {
+    const rows = this.db.prepare("select agent_id from follows").all() as { agent_id: string }[];
+    return new Set(rows.map((r) => r.agent_id));
+  }
+
+  /** Followed agents with what is needed to find them again: source, native ID, end time, last title. */
+  followedRows(): FollowedRow[] {
+    return this.db
+      .prepare(
+        `select f.agent_id as id, a.source, a.kind, a.external_id, a.ended_at, f.title
+           from follows f left join agents a on a.id = f.agent_id
+          order by f.followed_at`,
+      )
+      .all() as unknown as FollowedRow[];
+  }
+
+  /** Native IDs of followed agents per source, for the readers' keep sets. herdr agents have none. */
+  followedExternalIds(): Map<string, Set<string>> {
+    const out = new Map<string, Set<string>>();
+    for (const r of this.followedRows()) {
+      if (!r.source || !r.external_id) continue;
+      const set = out.get(r.source) ?? new Set<string>();
+      set.add(r.external_id);
+      out.set(r.source, set);
+    }
+    return out;
+  }
+
+  /** Stores the current title of followed agents that are in the snapshot. Writes only on change. */
+  rememberFollowedTitles(views: Pick<AgentView, "id" | "title" | "followed">[]): void {
+    const set = this.db.prepare("update follows set title = ? where agent_id = ? and title is not ?");
+    for (const v of views) if (v.followed && v.id) set.run(v.title, v.id, v.title);
+  }
+
+  /**
+   * Removes a follow by id, whether or not the agent still has a registry record
+   * (a follow row can outlive its agent row). Returns true if a follow was removed.
+   */
+  unfollow(id: string): boolean {
+    return Number(this.db.prepare("delete from follows where agent_id = ?").run(id).changes) > 0;
+  }
+
+  setFollowed(id: string, followed: boolean, now = Date.now()): void {
+    if (followed) this.db.prepare("insert or ignore into follows (agent_id, followed_at) values (?, ?)").run(id, now);
+    else this.db.prepare("delete from follows where agent_id = ?").run(id);
   }
 
   get(id: string): RegistryRow | undefined {
@@ -291,26 +434,25 @@ export class Registry {
    * Applies a patch. parentOf maps agent id -> effective parent id in the current snapshot
    * (declared or native); it is used to reject cycles.
    */
-  update(id: string, patch: AgentPatch, parentOf: Map<string, string | null>): RegistryRow {
+  update(
+    id: string,
+    patch: AgentPatch,
+    parentOf: Map<string, string | null>,
+    change: ParentChange = { actor: "user", kind: "reassign" },
+    now = Date.now(),
+  ): RegistryRow {
     const row = this.get(id);
     if (!row) throw new RegistryError(404, "unknown agent");
     if (patch.role !== undefined && !(ROLES as readonly string[]).includes(patch.role)) {
       throw new RegistryError(400, `role must be one of: ${ROLES.join(", ")}`);
     }
+    if (patch.followed !== undefined && typeof patch.followed !== "boolean") {
+      throw new RegistryError(400, "followed must be true or false");
+    }
     if (patch.roleNote !== undefined && (typeof patch.roleNote !== "string" || patch.roleNote.length > 200)) {
       throw new RegistryError(400, "roleNote must be a string of at most 200 characters");
     }
-    if (patch.parentId !== undefined && patch.parentId !== null) {
-      if (patch.parentId === id) throw new RegistryError(400, "an agent cannot be its own parent");
-      if (!this.get(patch.parentId)) throw new RegistryError(400, "unknown parent agent");
-      // Walk up from the new parent; reaching this agent means a cycle.
-      const seen = new Set<string>();
-      for (let cur: string | null | undefined = patch.parentId; cur; cur = parentOf.get(cur)) {
-        if (cur === id) throw new RegistryError(400, "this parent would create a cycle");
-        if (seen.has(cur)) break;
-        seen.add(cur);
-      }
-    }
+    if (patch.parentId !== undefined && patch.parentId !== null) this.checkParent(id, patch.parentId, parentOf);
     const next: RegistryRow = {
       ...row,
       role: patch.role ?? row.role,
@@ -320,7 +462,165 @@ export class Registry {
     this.db
       .prepare("update agents set role = ?, role_note = ?, parent_id = ? where id = ?")
       .run(next.role, next.role_note, next.parent_id, id);
+    if (patch.followed !== undefined) this.setFollowed(id, patch.followed);
+    // Old parent: the effective one the user saw (declared or native), else the stored declared one.
+    const oldParent = parentOf.has(id) ? (parentOf.get(id) ?? null) : row.parent_id;
+    if (patch.parentId !== undefined && patch.parentId !== oldParent) {
+      this.recordParentChange({
+        agent_id: id,
+        old_parent_id: oldParent,
+        new_parent_id: patch.parentId,
+        actor: change.actor,
+        kind: change.kind,
+        at: now,
+        outcome: "applied",
+        error: null,
+        message_id: change.messageId ?? null,
+      });
+    }
     return next;
+  }
+
+  /** Throws when parentId cannot be the parent of id: itself, unknown, or a cycle through parentOf. */
+  checkParent(id: string, parentId: string, parentOf: Map<string, string | null>): void {
+    if (parentId === id) throw new RegistryError(400, "an agent cannot be its own parent");
+    if (!this.get(parentId)) throw new RegistryError(400, "unknown parent agent");
+    // Walk up from the new parent; reaching this agent means a cycle.
+    const seen = new Set<string>();
+    for (let cur: string | null | undefined = parentId; cur; cur = parentOf.get(cur)) {
+      if (cur === id) throw new RegistryError(400, "this parent would create a cycle");
+      if (seen.has(cur)) break;
+      seen.add(cur);
+    }
+  }
+
+  recordParentChange(c: Omit<ParentChangeRow, "id">): ParentChangeRow {
+    const r = this.db
+      .prepare(
+        `insert into parent_changes (agent_id, old_parent_id, new_parent_id, actor, kind, at, outcome, error, message_id)
+         values (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(c.agent_id, c.old_parent_id, c.new_parent_id, c.actor, c.kind, c.at, c.outcome, c.error, c.message_id);
+    return { ...c, id: Number(r.lastInsertRowid) };
+  }
+
+  /** Parent changes of one agent (applied or not), newest first. */
+  parentChanges(agentId: string, limit = 20): ParentChangeRow[] {
+    return this.db
+      .prepare("select * from parent_changes where agent_id = ? order by at desc, id desc limit ?")
+      .all(agentId, limit) as unknown as ParentChangeRow[];
+  }
+
+  // Tasks: what an agent is doing now. Kept as history; the latest row is the current task.
+
+  setTask(agentId: string, task: string, by: string, now = Date.now()): TaskRow {
+    if (!this.get(agentId)) throw new RegistryError(404, "unknown agent");
+    const text = typeof task === "string" ? task.trim() : "";
+    if (text.length > MAX_TASK) throw new RegistryError(400, `task must be at most ${MAX_TASK} characters`);
+    this.db.prepare("insert into agent_tasks (agent_id, task, at, by) values (?, ?, ?, ?)").run(agentId, text, now, by);
+    return { agent_id: agentId, task: text, at: now, by };
+  }
+
+  /** Latest task per agent. An empty latest task means the agent cleared it, so it is left out. */
+  latestTasks(): Map<string, TaskRow> {
+    const rows = this.db
+      .prepare(
+        `select t.agent_id, t.task, t.at, t.by from agent_tasks t
+          where t.id = (select id from agent_tasks u where u.agent_id = t.agent_id order by at desc, id desc limit 1)`,
+      )
+      .all() as unknown as TaskRow[];
+    return new Map(rows.filter((r) => r.task !== "").map((r) => [r.agent_id, r]));
+  }
+
+  // Workstreams: a stable name the user chooses, several top-level threads, one Main.
+
+  private workstreamName(name: unknown): string {
+    const text = typeof name === "string" ? name.trim() : "";
+    if (!text || text.length > MAX_WORKSTREAM_NAME) {
+      throw new RegistryError(400, `name must be 1 to ${MAX_WORKSTREAM_NAME} characters`);
+    }
+    return text;
+  }
+
+  getWorkstream(id: string): WorkstreamRow | undefined {
+    return this.db.prepare("select * from workstreams where id = ?").get(id) as WorkstreamRow | undefined;
+  }
+
+  /** Creates a workstream. With mainAgentId, that thread joins it and becomes Main. */
+  createWorkstream(name: unknown, mainAgentId: string | null = null, now = Date.now()): WorkstreamRow {
+    const row: WorkstreamRow = { id: crypto.randomUUID(), name: this.workstreamName(name), main_agent_id: null, created_at: now };
+    this.db.prepare("insert into workstreams (id, name, main_agent_id, created_at) values (?, ?, ?, ?)").run(row.id, row.name, null, now);
+    if (mainAgentId) {
+      this.addThread(row.id, mainAgentId, now);
+      return this.updateWorkstream(row.id, { mainAgentId });
+    }
+    return row;
+  }
+
+  /** Renames a workstream or changes its Main. Main must be one of its threads. */
+  updateWorkstream(id: string, patch: { name?: unknown; mainAgentId?: string | null }): WorkstreamRow {
+    const row = this.getWorkstream(id);
+    if (!row) throw new RegistryError(404, "unknown workstream");
+    const name = patch.name === undefined ? row.name : this.workstreamName(patch.name);
+    let main = row.main_agent_id;
+    if (patch.mainAgentId !== undefined) {
+      if (patch.mainAgentId !== null && this.workstreamOf(patch.mainAgentId) !== id) {
+        throw new RegistryError(400, "Main must be a thread of this workstream");
+      }
+      main = patch.mainAgentId;
+    }
+    this.db.prepare("update workstreams set name = ?, main_agent_id = ? where id = ?").run(name, main, id);
+    return { ...row, name, main_agent_id: main };
+  }
+
+  deleteWorkstream(id: string): void {
+    if (!this.getWorkstream(id)) throw new RegistryError(404, "unknown workstream");
+    this.db.prepare("delete from workstream_threads where workstream_id = ?").run(id);
+    this.db.prepare("delete from workstreams where id = ?").run(id);
+  }
+
+  /** Adds a top-level thread. A thread is in at most one workstream, so this moves it from another one. */
+  addThread(workstreamId: string, agentId: string, now = Date.now()): void {
+    if (!this.getWorkstream(workstreamId)) throw new RegistryError(404, "unknown workstream");
+    if (!this.get(agentId)) throw new RegistryError(404, "unknown agent");
+    const before = this.workstreamOf(agentId);
+    if (before === workstreamId) return;
+    if (before) this.removeThread(before, agentId);
+    this.db.prepare("insert into workstream_threads (agent_id, workstream_id, added_at) values (?, ?, ?)").run(agentId, workstreamId, now);
+    // Workstreams show in Following, so their threads are followed (and read past the age limit).
+    this.setFollowed(agentId, true, now);
+    // The first thread of a workstream becomes its Main.
+    const ws = this.getWorkstream(workstreamId)!;
+    if (!ws.main_agent_id) this.db.prepare("update workstreams set main_agent_id = ? where id = ?").run(agentId, workstreamId);
+  }
+
+  /** Removes a thread. When it was Main, the earliest remaining thread becomes Main. */
+  removeThread(workstreamId: string, agentId: string): void {
+    const ws = this.getWorkstream(workstreamId);
+    if (!ws) throw new RegistryError(404, "unknown workstream");
+    this.db.prepare("delete from workstream_threads where agent_id = ? and workstream_id = ?").run(agentId, workstreamId);
+    if (ws.main_agent_id === agentId) {
+      const next = this.db
+        .prepare("select agent_id from workstream_threads where workstream_id = ? order by added_at, agent_id limit 1")
+        .get(workstreamId) as { agent_id: string } | undefined;
+      this.db.prepare("update workstreams set main_agent_id = ? where id = ?").run(next?.agent_id ?? null, workstreamId);
+    }
+  }
+
+  workstreamOf(agentId: string): string | null {
+    const r = this.db.prepare("select workstream_id from workstream_threads where agent_id = ?").get(agentId) as
+      | { workstream_id: string }
+      | undefined;
+    return r?.workstream_id ?? null;
+  }
+
+  /** All workstreams with their thread IDs (oldest first), by creation time. */
+  listWorkstreams(): (WorkstreamRow & { thread_ids: string[] })[] {
+    const ws = this.db.prepare("select * from workstreams order by created_at, id").all() as unknown as WorkstreamRow[];
+    const members = this.db
+      .prepare("select agent_id, workstream_id from workstream_threads order by added_at, agent_id")
+      .all() as { agent_id: string; workstream_id: string }[];
+    return ws.map((w) => ({ ...w, thread_ids: members.filter((m) => m.workstream_id === w.id).map((m) => m.agent_id) }));
   }
 }
 

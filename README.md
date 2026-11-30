@@ -1,13 +1,19 @@
 # Agent Manager
 
-A local web page that shows the coding agents running on this Mac, grouped by project:
+A local web page that shows the coding agents running on this Mac, grouped by workstream:
 
 - Agents in herdr panes (live status from the herdr socket API).
 - Claude desktop app sessions (Code tab).
 - ChatGPT desktop app Codex threads.
 - Antigravity desktop app conversations.
 
-Each project card shows a "reports to" tree. Parent links come from the apps (Codex subagent threads, Claude subagents, Antigravity child conversations) and from you: click an agent to set its role (user-interface, orchestrator, executor, reviewer) and who it reports to. Roles and parents set by you are kept in `~/.config/agent-manager/registry.db`. For herdr agents they are also shown in the herdr TUI as pane tokens (`am_role`, `am_parent`, `am_id`); panes you have not touched get no tokens.
+The page opens on **Following**: one card per main thread you follow (a Claude Desktop session, a Codex Desktop thread, an Antigravity conversation or a herdr agent). Each card shows the thread title, where it runs, its activity, a summary of the workers below it (working, needs input, seen in the last 10 minutes) and an Open button. Expand a card to see its workers (the 12 most urgent first) and a timeline for that thread only. "Needs input" shows on the card even when it is collapsed. Follow state is kept per thread in the registry, so two threads in the same project are followed and shown separately; the project name is shown as context.
+
+Agents with the user-interface role that you do not follow are suggested below the cards. **All sessions** keeps the full project view below, with the search box covering every session (older ones included) and a Follow button on every row.
+
+Claude Desktop and Codex Desktop report no run state, so for them the page shows "last seen" with the time of the last activity, never "working". herdr and Antigravity report a real state.
+
+In All sessions, each project card shows a "reports to" tree. Parent links come from the apps (Codex subagent threads, Claude subagents, Antigravity child conversations) and from you: click an agent to set its role (user-interface, orchestrator, executor, reviewer) and who it reports to. Roles and parents set by you are kept in `~/.config/agent-manager/registry.db`. For herdr agents they are also shown in the herdr TUI as pane tokens (`am_role`, `am_parent`, `am_id`); panes you have not touched get no tokens.
 
 Agents can also set these links themselves. An agent that starts a worker in herdr labels it with herdr's own command, and the manager adopts the labels:
 
@@ -17,7 +23,7 @@ herdr pane report-metadata <worker pane> --source agent-manager --token am_role=
 
 `am_parent` can be a herdr pane ID, a manager ID, or a snapshot key such as `claude-app:local_<id>` (a Claude app session finds its own ID in `CLAUDE_CODE_HOST_SESSION_ID`). A change you make in the web page wins over an older label.
 
-A project with one or more user-interface agents is split into workstream lanes: each user-interface agent with everything that reports to it. The lane name is the agent's note, else its title.
+The page groups agents by workstream, not by folder: each top-level user-interface agent is a group with everything that reports to it. The group name is the agent's note, else its title. Agents that report to no user-interface agent go to one "Not linked" group; set "Reports to" on a row to move it. Each row shows its folder as a small label (a child row only when its folder differs from its parent's).
 
 Each row has an Open button. herdr agents are focused in herdr (and the terminal that shows herdr comes to the front). Claude app sessions and Codex threads open in their app with the app's own link. Antigravity has no link to one conversation, so the app opens. Claude subagents open their parent session.
 
@@ -44,7 +50,7 @@ Open the URL that `npm start` prints. It contains the access token. The page kee
 | Variable | Default | Meaning |
 |---|---|---|
 | `AM_PORT` | `7777` | Port on 127.0.0.1 |
-| `AM_MAX_AGE_HOURS` | `24` | Hide app sessions and finished subagents with no activity for longer than this |
+| `AM_MAX_AGE_HOURS` | `24` | Hide app sessions and finished subagents with no activity for longer than this. Followed sessions are always read, whatever their age. |
 | `AM_HERDR_SOCKET` | `~/.config/herdr/herdr.sock` | herdr server socket (for example a named test session) |
 | `AM_REGISTRY` | `~/.config/agent-manager/registry.db` | Registry database file |
 

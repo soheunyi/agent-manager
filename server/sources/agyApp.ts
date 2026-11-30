@@ -69,7 +69,13 @@ export function agyRowToView(row: AgyRow, now: number): AgentView {
   };
 }
 
-export function readAgyAppConversations(now: number, maxAgeMs: number, dbPath = AGY_SUMMARIES_DB): AgentView[] {
+export function readAgyAppConversations(
+  now: number,
+  maxAgeMs: number,
+  dbPath = AGY_SUMMARIES_DB,
+  /** Native IDs of followed agents. They are read even when older than maxAgeMs. Killed conversations stay hidden. */
+  keep: ReadonlySet<string> = new Set(),
+): AgentView[] {
   // A plain read-only open fails with SQLITE_CANTOPEN on this file. immutable=1 skips locking;
   // a read during an app write can fail, and the next scan retries.
   const uri = `${pathToFileURL(dbPath).href}?mode=ro&immutable=1`;
@@ -86,11 +92,29 @@ export function readAgyAppConversations(now: number, maxAgeMs: number, dbPath = 
           limit 400`,
       )
       .all() as unknown as AgyRow[];
+    // Followed conversations beyond the 400 newest rows: looked up by ID.
+    const listed = new Set(rows.map((r) => r.conversation_id));
+    const extra = [...keep].filter((id) => !listed.has(id));
+    if (extra.length > 0) {
+      rows.push(
+        ...(db
+          .prepare(
+            `select conversation_id, title, status, source, workspace_uris, last_modified_time, killed,
+                    parent_conversation_id, agent_name
+               from conversation_summaries
+              where source != 'CORTEX_TRAJECTORY_SOURCE_CLI'
+                and killed = 0
+                and conversation_id in (${extra.map(() => "?").join(",")})`,
+          )
+          .all(...extra) as unknown as AgyRow[]),
+      );
+    }
     const views = rows.map((row) => agyRowToView(row, now));
     const byKey = new Map(views.map((v) => [v.key, v]));
     // Top-level conversations: inside the age window. Children: shown when their top-level
     // ancestor is shown and they are running or inside the age window.
-    const fresh = (v: AgentView) => v.lastActivityAt !== null && now - v.lastActivityAt <= maxAgeMs;
+    const followed = (v: AgentView) => keep.has(v.app!.id);
+    const fresh = (v: AgentView) => followed(v) || (v.lastActivityAt !== null && now - v.lastActivityAt <= maxAgeMs);
     const rootOf = (v: AgentView): AgentView => {
       const seen = new Set<string>();
       let cur = v;
@@ -101,6 +125,7 @@ export function readAgyAppConversations(now: number, maxAgeMs: number, dbPath = 
       return cur;
     };
     return views.filter((v) => {
+      if (followed(v)) return true;
       if (!v.parentKey) return fresh(v);
       const root = rootOf(v);
       return fresh(root) && (fresh(v) || v.status === "working" || v.status === "blocked");

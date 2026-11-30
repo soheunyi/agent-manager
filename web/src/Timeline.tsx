@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import type { AgentView, Role } from "../../shared/types.ts";
-import { projectTrees, subtreeAgents, workstreams, type TreeNode } from "../../shared/tree.ts";
+import { subtreeAgents, workstreamGroups, type TreeNode } from "../../shared/tree.ts";
 import { BUSY, busyMs, segments, type Segment, type TimelineResponse } from "../../shared/timeline.ts";
 import { readTimeline } from "./api.ts";
 
@@ -87,7 +87,7 @@ export function Timeline({ agents, hours }: { agents: AgentView[]; hours: number
       return s;
     };
     // A tree shows when anything in it has a segment in the window.
-    const trees = projectTrees(agents, (root) => subtreeAgents(root).some((a) => segsOf(a).length > 0));
+    const trees = workstreamGroups(agents, (root) => subtreeAgents(root).some((a) => segsOf(a).length > 0));
     return { since, until, segsOf, trees };
   }, [data, agents]);
 
@@ -112,48 +112,38 @@ export function Timeline({ agents, hours }: { agents: AgentView[]; hours: number
 
   return (
     <>
-      {trees.map((t) => {
-        const lanes = workstreams(t.roots);
-        const showLanes = lanes.some((l) => l.lead);
-        const name = t.project.split("/").pop() || t.project;
+      {trees.map((g) => {
+        const rows = g.roots.flatMap((r) => rowsOf(r, 0, segsOf));
+        if (rows.length === 0) return null;
         return (
-          <section key={t.project} className="project timeline">
-            <h2 title={t.project}>{name}</h2>
+          <section key={g.lead?.key ?? "not-linked"} className={`project timeline ${g.lead ? "" : "rest"}`}>
+            <h2>{g.lead ? g.name : "Not linked"}</h2>
             <div className="tl-row tl-head">
               <span />
               {axis}
             </div>
-            {lanes.map((lane) => {
-              const rows = lane.roots.flatMap((r) => rowsOf(r, 0, segsOf));
-              if (rows.length === 0) return null;
-              return (
-                <div key={lane.lead?.key ?? "no-workstream"} className={`lane ${lane.lead ? "" : "rest"}`}>
-                  {showLanes && <h3>{lane.lead ? lane.name : "No workstream"}</h3>}
-                  {rows.map(({ agent: a, depth, segs }) => (
-                    <div key={a.key} className="tl-row" title={`${a.title}\nbusy ${duration(busyMs(segs))} in this window`}>
-                      <span className="tl-label" style={{ paddingLeft: 14 + depth * 14 }}>
-                        <span className="tl-title">{a.title}</span>
-                        <span className={`role r-${a.role}`}>{ROLE_SHORT[a.role]}</span>
-                        <span className="kind">{a.kind}</span>
-                      </span>
-                      <span className="tl-track">
-                        {ticks.map((tk) => (
-                          <span key={tk} className="tl-grid" style={{ left: pct(tk) }} />
-                        ))}
-                        {segs.map((s) => (
-                          <span
-                            key={s.from}
-                            className={`seg s-${s.status} ${BUSY.has(s.status) ? "busy" : "rest"}`}
-                            style={{ left: pct(s.from), width: `max(2px, ${((s.to - s.from) / span) * 100}%)` }}
-                            title={`${s.status} ${clock(s.from, 1)}–${clock(s.to, 1)} (${duration(s.to - s.from)})`}
-                          />
-                        ))}
-                      </span>
-                    </div>
+            {rows.map(({ agent: a, depth, segs }) => (
+              <div key={a.key} className="tl-row" title={`${a.title}\nbusy ${duration(busyMs(segs))} in this window`}>
+                <span className="tl-label" style={{ paddingLeft: 14 + depth * 14 }}>
+                  <span className="tl-title">{a.title}</span>
+                  <span className={`role r-${a.role}`}>{ROLE_SHORT[a.role]}</span>
+                  <span className="kind">{a.kind}</span>
+                </span>
+                <span className="tl-track">
+                  {ticks.map((tk) => (
+                    <span key={tk} className="tl-grid" style={{ left: pct(tk) }} />
                   ))}
-                </div>
-              );
-            })}
+                  {segs.map((s) => (
+                    <span
+                      key={s.from}
+                      className={`seg s-${s.status} ${BUSY.has(s.status) ? "busy" : "rest"}`}
+                      style={{ left: pct(s.from), width: `max(2px, ${((s.to - s.from) / span) * 100}%)` }}
+                      title={`${s.status} ${clock(s.from, 1)}–${clock(s.to, 1)} (${duration(s.to - s.from)})`}
+                    />
+                  ))}
+                </span>
+              </div>
+            ))}
           </section>
         );
       })}

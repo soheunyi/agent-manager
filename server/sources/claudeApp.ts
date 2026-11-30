@@ -65,6 +65,13 @@ export async function readClaudeAppSessions(
   now: number,
   maxAgeMs: number,
   dir = CLAUDE_SESSIONS_DIR,
+  /** Native IDs of followed agents. They are read even when older than maxAgeMs. Archived sessions stay hidden. */
+  keep: ReadonlySet<string> = new Set(),
+  /**
+   * Claude Code session IDs (cliSessionId) to keep past maxAgeMs: parents of followed subagents,
+   * so the subagent can be read and opened through its parent. Archived sessions stay hidden.
+   */
+  keepCliSessions: ReadonlySet<string> = new Set(),
 ): Promise<AgentView[]> {
   const files = await listJsonFiles(dir, 2);
   const views: AgentView[] = [];
@@ -72,7 +79,10 @@ export async function readClaudeAppSessions(
     try {
       const rec = JSON.parse(await fs.readFile(file, "utf8")) as ClaudeSessionRecord;
       const view = claudeRecordToView(rec, now);
-      if (view && view.lastActivityAt !== null && now - view.lastActivityAt <= maxAgeMs) views.push(view);
+      if (!view) continue;
+      const fresh = view.lastActivityAt !== null && now - view.lastActivityAt <= maxAgeMs;
+      const cli = view.app!.cliSessionId;
+      if (fresh || keep.has(view.app!.id) || (cli && keepCliSessions.has(cli))) views.push(view);
     } catch {
       // A file can be mid-write when we read it. Skip it; the next scan picks it up.
     }

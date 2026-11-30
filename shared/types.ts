@@ -37,6 +37,10 @@ export interface AgentView {
   /** Key of the parent agent in this snapshot, or null for a top-level agent. */
   parentKey: string | null;
   parentSource: ParentSource | null;
+  /** True when the user follows this agent as a main thread (Following tab). Set from the registry. */
+  followed?: boolean;
+  /** Latest task the agent (or the user) recorded. Separate from the workstream name. */
+  task?: TaskView;
   /** Role reported by the app itself (for example a Codex subagent's "architect"). Display only. */
   nativeRole?: string | null;
   herdr?: {
@@ -71,6 +75,80 @@ export interface Snapshot {
   generatedAt: number;
   agents: AgentView[];
   health: SourceHealth[];
+  /** Number of followed agents that are not in this snapshot. Equals followedUnavailable.length. */
+  followedMissing?: number;
+  /**
+   * Followed agents that could not be found (archived or deleted in the app, an exited herdr agent,
+   * or a source that failed to read). Followed app sessions past AM_MAX_AGE_HOURS are still read, so
+   * they are in `agents`, not here. Unfollow with PATCH /api/agents/:id {"followed": false}.
+   */
+  followedUnavailable?: FollowedUnavailable[];
+  workstreams?: WorkstreamView[];
+}
+
+export interface TaskView {
+  text: string;
+  at: number;
+  /** Manager ID of the agent that wrote it, or "user". */
+  by: string;
+}
+
+/**
+ * A named line of work. The name is chosen by the user and stays fixed. It holds several top-level
+ * threads (for example a Claude Desktop thread and a Codex Desktop thread); Main is the default Open target.
+ */
+export interface WorkstreamView {
+  id: string;
+  name: string;
+  /** Manager ID of the Main thread, or null when the workstream has no threads. */
+  mainId: string | null;
+  /** Manager IDs of its top-level threads, oldest first. Workers below them belong to it through the tree. */
+  threadIds: string[];
+}
+
+/** One parent change, as GET /api/agents/:id/parent-changes returns it. */
+export interface ParentChangeView {
+  at: number;
+  oldParentId: string | null;
+  newParentId: string | null;
+  actor: string;
+  kind: "reassign" | "token" | "handoff";
+  outcome: "applied" | "rejected" | "delivery_failed";
+  error: string | null;
+}
+
+/**
+ * Bodies of the agent actions (POST /api/act/...). Agents name agents by manager ID, snapshot key
+ * (for example `claude-app:local_<id>`) or herdr pane ID (for example $HERDR_PANE_ID).
+ */
+export interface TaskRequest {
+  agent: string;
+  task: string;
+}
+export interface SendRequest {
+  from: string;
+  to: string;
+  text: string;
+}
+export interface HandoffRequest {
+  /** The worker's current parent. */
+  actor: string;
+  worker: string;
+  /** The new parent. */
+  to: string;
+  /** Optional note added to the handoff message. */
+  note?: string;
+}
+
+export interface FollowedUnavailable {
+  /** Manager ID (use it to unfollow). */
+  id: string;
+  source: AgentSource | null;
+  kind: string | null;
+  /** Last title seen while the agent was in a snapshot, if any. */
+  title: string | null;
+  /** Plain-language reason, for display. */
+  reason: string;
 }
 
 export interface ProjectGroup {
@@ -99,4 +177,6 @@ export interface AgentPatch {
   role?: Role;
   roleNote?: string;
   parentId?: string | null;
+  /** Follow (true) or unfollow (false) this agent as a main thread. */
+  followed?: boolean;
 }

@@ -1,11 +1,23 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import type { AgentSource, AgentStatus, AgentView, ParentSource, Role, Snapshot, SourceHealth } from "../../shared/types.ts";
 import { ROLES } from "../../shared/types.ts";
-import { mostUrgentDescendant, projectTrees, subtreeAgents, workstreams, type TreeNode } from "../../shared/tree.ts";
+import { mostUrgentDescendant, subtreeAgents, workstreamGroups, type TreeNode } from "../../shared/tree.ts";
 import { takeToken } from "./token.ts";
-import { openAgent, patchAgent, setToken } from "./api.ts";
+import {
+  addWorkstreamThread,
+  createWorkstream,
+  deleteWorkstream,
+  openAgent,
+  patchAgent,
+  patchWorkstream,
+  removeWorkstreamThread,
+  setToken,
+} from "./api.ts";
 import { AppNote, Conversation } from "./Conversation.tsx";
 import { Timeline, WINDOWS } from "./Timeline.tsx";
+import { Following } from "./Following.tsx";
+import { ago } from "./format.ts";
+import { filterForest, hasReliableStatus, matchingAncestors, matchesQuery } from "../../shared/following.ts";
 
 type Conn = "connecting" | "live" | "lost" | "no-token";
 
@@ -50,6 +62,8 @@ const COLLAPSED_KEY = "am-collapsed";
 const VIEW_KEY = "am-view";
 
 type ViewMode = "tree" | "timeline";
+type Tab = "following" | "all";
+const TAB_KEY = "am-tab";
 
 /** A per-browser preference kept in localStorage; storage can be blocked, so failures are ignored. */
 function useStored<T extends string | number>(key: string, initial: T, valid: (v: unknown) => v is T): [T, (v: T) => void] {
@@ -133,15 +147,6 @@ function shortPath(p: string): { name: string; parent: string } {
   const display = home ? "~" + p.slice(home.length) : p;
   const i = display.lastIndexOf("/");
   return i <= 0 ? { name: display, parent: "" } : { name: display.slice(i + 1), parent: display.slice(0, i) };
-}
-
-function ago(ms: number | null, now: number): string {
-  if (ms === null) return "";
-  const s = Math.max(0, Math.round((now - ms) / 1000));
-  if (s < 60) return `${s}s ago`;
-  if (s < 3600) return `${Math.round(s / 60)}m ago`;
-  if (s < 86400) return `${Math.round(s / 3600)}h ago`;
-  return `${Math.round(s / 86400)}d ago`;
 }
 
 function whereLabel(a: AgentView): string {
@@ -257,23 +262,39 @@ function Editor({ agent, candidates, onClose }: EditorProps) {
 interface RowProps {
   node: TreeNode;
   depth: number;
+  /** Folder of the parent row, or "" for a top-level row. A row labels only folders that differ from it. */
   project: string;
   now: number;
   collapsed: CollapseOverrides;
   toggle: (node: TreeNode) => void;
+  expandedKeys?: ReadonlySet<string>;
   editing: string | null;
   setEditing: (key: string | null) => void;
   allAgents: AgentView[];
   flash: Flash;
+  setFollowed: (agent: AgentView, followed: boolean) => void;
+  /** Makes `parent` the current parent of `worker` (drag and drop). */
+  reassign: (worker: AgentView, parent: AgentView) => void;
+  /** Extra controls for a top-level row (for example Main / Make Main in a workstream). */
+  rowExtra?: (agent: AgentView) => ReactNode;
 }
 
+/** The row being dragged. Kept here because dataTransfer cannot be read during dragover. */
+let dragged: { key: string; below: ReadonlySet<string> } | null = null;
+
 function TreeRow(props: RowProps) {
-  const { node, depth, project, now, collapsed, toggle, editing, setEditing, allAgents, flash } = props;
+  const { node, depth, project, now, collapsed, toggle, expandedKeys, editing, setEditing, allAgents, flash, setFollowed, reassign, rowExtra } =
+    props;
+  const [dropOk, setDropOk] = useState(false);
   const a = node.agent;
   const hasChildren = node.children.length > 0;
-  const folded = hasChildren && isCollapsed(node, collapsed);
+  const forceExpanded = expandedKeys?.has(a.key) ?? false;
+  const folded = hasChildren && !forceExpanded && isCollapsed(node, collapsed);
   const urgent = folded ? mostUrgentDescendant(node) : null;
-  const otherProject = a.projects.length > 0 && !a.projects.includes(project) ? a.projects[0]! : null;
+  // Folder label: a root shows all its folders, a child only a folder that differs from its parent's.
+  const inParentFolder = project !== "" && a.projects.includes(project);
+  const folders = inParentFolder ? [] : depth === 0 ? a.projects : a.projects.slice(0, 1);
+  const childFolder = inParentFolder ? project : (a.projects[0] ?? project);
   const isEditing = editing === a.key;
 
   // An agent cannot report to itself or to anything below it.
@@ -286,16 +307,42 @@ function TreeRow(props: RowProps) {
   return (
     <li className="node">
       <div
-        className={`agent ${isEditing ? "editing" : ""}`}
+        className={`agent ${isEditing ? "editing" : ""} ${dropOk ? "drop-target" : ""}`}
         style={{ paddingLeft: 14 + depth * 22 }}
         onClick={() => setEditing(isEditing ? null : a.key)}
+        // Drag a row onto another row to make that row its current parent. The server checks cycles too.
+        draggable={!!a.id}
+        onDragStart={(e) => {
+          e.stopPropagation();
+          dragged = { key: a.key, below: new Set(subtreeAgents(node).map((x) => x.key)) };
+          e.dataTransfer.effectAllowed = "move";
+          e.dataTransfer.setData("text/plain", a.key);
+        }}
+        onDragEnd={() => {
+          dragged = null;
+        }}
+        onDragOver={(e) => {
+          if (!dragged || !a.id || dragged.below.has(a.key)) return;
+          e.preventDefault();
+          e.dataTransfer.dropEffect = "move";
+          if (!dropOk) setDropOk(true);
+        }}
+        onDragLeave={() => setDropOk(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setDropOk(false);
+          const from = dragged ? allAgents.find((x) => x.key === dragged!.key) : undefined;
+          dragged = null;
+          if (from && from.key !== a.key && from.parentKey !== a.key) reassign(from, a);
+        }}
       >
         {depth > 0 && <span className="elbow" style={{ left: 14 + (depth - 1) * 22 + 4 }} aria-hidden="true" />}
         <button
           type="button"
           className={`twisty ${hasChildren ? "" : "none"}`}
-          aria-label={folded ? "Expand" : "Collapse"}
+          aria-label={forceExpanded ? "Expanded to show relevant workers" : folded ? "Expand" : "Collapse"}
           aria-expanded={hasChildren ? !folded : undefined}
+          disabled={forceExpanded}
           onClick={(e) => {
             e.stopPropagation();
             if (hasChildren) toggle(node);
@@ -304,11 +351,23 @@ function TreeRow(props: RowProps) {
           {hasChildren ? (folded ? "▸" : "▾") : ""}
         </button>
         <span className={`dot s-${a.status}`} aria-hidden="true" />
-        <span className="title" title={a.title}>
-          {a.title}
-          {otherProject && <span className="xproject">{shortPath(otherProject).name}</span>}
+        <span className="title-cell">
+          <span className="title" title={a.title}>
+            {a.title}
+            {folders.map((f) => (
+              <span key={f} className="xproject" title={f}>
+                {shortPath(f).name}
+              </span>
+            ))}
+          </span>
+          {a.task && (
+            <span className="task" title={`Task, set ${ago(a.task.at, now)}${a.task.by === "user" ? " by you" : ""}: ${a.task.text}`}>
+              {a.task.text}
+            </span>
+          )}
         </span>
         <span className="meta">
+          {depth === 0 && rowExtra?.(a)}
           {folded && (
             <span className={`kids ${urgent ? `s-${urgent}` : ""}`}>
               +{subtreeAgents(node).length - 1}
@@ -321,8 +380,26 @@ function TreeRow(props: RowProps) {
           {a.nativeRole && <span className="native">{a.nativeRole}</span>}
           <span className="kind">{a.kind}</span>
           <span className="where">{whereLabel(a)}</span>
-          <span className={`status s-${a.status}`}>{STATUS_LABEL[a.status]}</span>
+          {/* Claude and Codex desktop sessions report no run state: show when they were last seen, not "working". */}
+          {!hasReliableStatus(a) && (a.status === "active" || a.status === "recent") ? (
+            <span className="status s-seen">last seen</span>
+          ) : (
+            <span className={`status s-${a.status}`}>{STATUS_LABEL[a.status]}</span>
+          )}
           <span className="ago">{ago(a.lastActivityAt, now)}</span>
+          {a.id && (
+            <button
+              type="button"
+              className={`follow ${a.followed ? "on" : ""}`}
+              title={a.followed ? "Unfollow this thread" : "Follow this thread in the Following tab"}
+              onClick={(e) => {
+                e.stopPropagation();
+                setFollowed(a, !a.followed);
+              }}
+            >
+              {a.followed ? "Following" : "Follow"}
+            </button>
+          )}
           <OpenButton agent={a} flash={flash} />
         </span>
       </div>
@@ -335,7 +412,7 @@ function TreeRow(props: RowProps) {
       {hasChildren && !folded && (
         <ul>
           {node.children.map((child) => (
-            <TreeRow key={child.agent.key} {...props} node={child} depth={depth + 1} />
+            <TreeRow key={child.agent.key} {...props} node={child} depth={depth + 1} project={childFolder} />
           ))}
         </ul>
       )}
@@ -358,6 +435,8 @@ function HealthChips({ health }: { health: SourceHealth[] }) {
 export function App() {
   const { snapshot, conn } = useSnapshot();
   const [showRecent, setShowRecent] = useState(false);
+  const [tab, setTab] = useStored<Tab>(TAB_KEY, "following", (v): v is Tab => v === "following" || v === "all");
+  const [query, setQuery] = useState("");
   const [mode, setMode] = useStored<ViewMode>(VIEW_KEY, "tree", (v): v is ViewMode => v === "tree" || v === "timeline");
   const [hours, setHours] = useStored<number>(`${VIEW_KEY}-hours`, 24, (v): v is number =>
     (WINDOWS as readonly unknown[]).includes(v),
@@ -378,11 +457,49 @@ export function App() {
   }, []);
 
   const agents = snapshot?.agents ?? [];
+  const q = query.trim();
+  const isMatch = (a: AgentView) => matchesQuery(a, q);
   // A root shows when it or anything below it is live, so a live subagent keeps its old parent visible.
+  // A search covers every session, older ones included.
   const trees = useMemo(
-    () => projectTrees(agents, (root) => showRecent || subtreeAgents(root).some((a) => LIVE.has(a.status))),
-    [agents, showRecent],
+    () =>
+      workstreamGroups(agents, (root) => q !== "" || showRecent || subtreeAgents(root).some((a) => LIVE.has(a.status)))
+        .map((t) => (q ? { ...t, roots: filterForest(t.roots, isMatch) } : t))
+        .filter((t) => t.roots.length > 0),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [agents, showRecent, q],
   );
+  const timelineAgents = useMemo(
+    () => (q ? trees.flatMap((t) => t.roots.flatMap(subtreeAgents)) : agents),
+    [q, trees, agents],
+  );
+  const searchExpandedKeys = useMemo(
+    () => q ? matchingAncestors(trees.flatMap((t) => t.roots), (a) => matchesQuery(a, q)) : undefined,
+    [q, trees],
+  );
+  const setFollowed = (agent: Pick<AgentView, "id" | "title">, followed: boolean) => {
+    patchAgent(agent.id, { followed })
+      .then(() => flash(followed ? `Following “${agent.title}”` : `Unfollowed “${agent.title}”`))
+      .catch((err: unknown) => flash(err instanceof Error ? err.message : String(err), true));
+  };
+  // Explicit reassignment by drag and drop. The server checks cycles and records the change as made by "user".
+  const reassign = (worker: AgentView, parent: AgentView) => {
+    patchAgent(worker.id, { parentId: parent.id })
+      .then(() => flash(`“${worker.title}” now reports to “${parent.title}”`))
+      .catch((err: unknown) => flash(err instanceof Error ? err.message : String(err), true));
+  };
+  // Workstream changes; each reports failures in the toast.
+  const wsAction = (p: Promise<unknown>, ok: string) =>
+    p.then(() => flash(ok)).catch((err: unknown) => flash(err instanceof Error ? err.message : String(err), true));
+  const workstreamActions = {
+    create: (name: string, main: AgentView) => wsAction(createWorkstream(name, main.id), `Workstream “${name}” created`),
+    rename: (id: string, name: string) => wsAction(patchWorkstream(id, { name }), `Renamed to “${name}”`),
+    setMain: (id: string, a: AgentView) => wsAction(patchWorkstream(id, { mainAgentId: a.id }), `Main is now “${a.title}”`),
+    addThread: (id: string, a: AgentView) => wsAction(addWorkstreamThread(id, a.id), `Added “${a.title}”`),
+    removeThread: (id: string, a: AgentView) => wsAction(removeWorkstreamThread(id, a.id), `Removed “${a.title}” from the workstream`),
+    remove: (id: string) => wsAction(deleteWorkstream(id), "Workstream deleted; its threads stay followed"),
+  };
+  const rowProps = { now, collapsed, toggle, editing, setEditing, allAgents: agents, flash, setFollowed, reassign };
   const shownCount = useMemo(
     () => new Set(trees.flatMap((t) => t.roots.flatMap(subtreeAgents)).map((a) => a.key)).size,
     [trees],
@@ -403,6 +520,55 @@ export function App() {
       )}
 
       {snapshot && (
+        <nav className="tabs">
+          <div className="tablist" role="tablist">
+            <button type="button" role="tab" aria-selected={tab === "following"} onClick={() => setTab("following")}>
+              Following
+            </button>
+            <button type="button" role="tab" aria-selected={tab === "all"} onClick={() => setTab("all")}>
+              All sessions
+            </button>
+          </div>
+          <input
+            className="search"
+            type="search"
+            placeholder={tab === "following" ? "Search threads" : "Search all sessions"}
+            aria-label="Search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        </nav>
+      )}
+
+      {snapshot && tab === "following" && (
+        <main>
+          <Following
+            agents={agents}
+            now={now}
+            query={q}
+            missing={snapshot.followedMissing ?? 0}
+            unavailable={snapshot.followedUnavailable ?? []}
+            setFollowed={setFollowed}
+            renderOpen={(a) => <OpenButton agent={a} flash={flash} />}
+            renderTimeline={(list) => <Timeline agents={list} hours={hours} />}
+            workstreams={snapshot.workstreams ?? []}
+            actions={workstreamActions}
+            renderWorker={(node, expandedKeys, rowExtra) => (
+              <TreeRow
+                key={node.agent.key}
+                node={node}
+                depth={0}
+                project={node.agent.projects[0] ?? ""}
+                expandedKeys={expandedKeys}
+                rowExtra={rowExtra}
+                {...rowProps}
+              />
+            )}
+          />
+        </main>
+      )}
+
+      {snapshot && tab === "all" && (
         <div className="bar">
           <HealthChips health={snapshot.health} />
           <div className="controls">
@@ -440,52 +606,43 @@ export function App() {
         </div>
       )}
 
+      {tab === "all" && (
       <main>
-        {mode === "timeline" && snapshot && <Timeline agents={agents} hours={hours} />}
-        {mode === "tree" && trees.map((t) => {
-          const { name, parent } = shortPath(t.project);
-          const count = new Set(t.roots.flatMap(subtreeAgents).map((a) => a.key)).size;
-          const lanes = workstreams(t.roots);
-          const showLanes = lanes.some((l) => l.lead);
+        {mode === "timeline" && snapshot && <Timeline agents={timelineAgents} hours={hours} />}
+        {mode === "tree" && trees.map((g) => {
+          const count = new Set(g.roots.flatMap(subtreeAgents).map((a) => a.key)).size;
           return (
-            <section key={t.project} className="project">
-              <h2 title={t.project}>
-                {name}
-                {parent && <span className="parent">{parent}</span>}
+            <section key={g.lead?.key ?? "not-linked"} className={`project ${g.lead ? "" : "rest"}`}>
+              <h2
+                title={
+                  g.lead
+                    ? "Workstream: a user-interface agent and everything that reports to it"
+                    : "Agents that report to no user-interface agent. Set “Reports to” on a row to move it."
+                }
+              >
+                {g.lead ? g.name : "Not linked"}
                 <span className="count">{count}</span>
               </h2>
-              {lanes.map((lane) => (
-                <div key={lane.lead?.key ?? "no-workstream"} className={`lane ${lane.lead ? "" : "rest"}`}>
-                  {showLanes && (
-                    <h3 title={lane.lead ? "Workstream: a user-interface agent and everything that reports to it" : undefined}>
-                      {lane.lead ? lane.name : "No workstream"}
-                      <span className="count">{lane.roots.flatMap(subtreeAgents).length}</span>
-                    </h3>
-                  )}
-                  <ul className="tree">
-                    {lane.roots.map((root) => (
-                      <TreeRow
-                        key={root.agent.key}
-                        node={root}
-                        depth={0}
-                        project={t.project}
-                        now={now}
-                        collapsed={collapsed}
-                        toggle={toggle}
-                        editing={editing}
-                        setEditing={setEditing}
-                        allAgents={agents}
-                        flash={flash}
-                      />
-                    ))}
-                  </ul>
-                </div>
-              ))}
+              <ul className="tree">
+                {g.roots.map((root) => (
+                  <TreeRow
+                    key={root.agent.key}
+                    node={root}
+                    depth={0}
+                    project=""
+                    expandedKeys={searchExpandedKeys}
+                    {...rowProps}
+                  />
+                ))}
+              </ul>
             </section>
           );
         })}
-        {mode === "tree" && snapshot && trees.length === 0 && <p className="empty">No live agents.</p>}
+        {mode === "tree" && snapshot && trees.length === 0 && (
+          <p className="empty">{q ? `No session matches “${q}”.` : "No live agents."}</p>
+        )}
       </main>
+      )}
       {toast && (
         <div className={`toast ${toast.bad ? "bad" : ""}`} role="status">
           {toast.text}

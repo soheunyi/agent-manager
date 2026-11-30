@@ -5,7 +5,19 @@ import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { AgentPatch, AgentStatus, AgentView, MessageView, PromptRequest, Snapshot } from "../shared/types.ts";
+import type {
+  HandoffRequest,
+  SendRequest,
+  TaskRequest,
+  WorkstreamView,
+  AgentPatch,
+  AgentStatus,
+  AgentView,
+  FollowedUnavailable,
+  MessageView,
+  PromptRequest,
+  Snapshot,
+} from "../shared/types.ts";
 import type { TimelineResponse } from "../shared/timeline.ts";
 import {
   DEFAULT_SOCKET,
@@ -21,11 +33,13 @@ import { collect, herdrAgentToView } from "./snapshot.ts";
 import { readClaudeAppSessions } from "./sources/claudeApp.ts";
 import { readCodexAppThreads } from "./sources/codexApp.ts";
 import { readAgyAppConversations } from "./sources/agyApp.ts";
-import { readClaudeSubagents } from "./sources/claudeSubagents.ts";
+import { readClaudeSubagents, subagentSessionIds } from "./sources/claudeSubagents.ts";
 import { loadOrCreateToken, tokenFromRequest, tokenMatches } from "./auth.ts";
 import { Registry, RegistryError, REGISTRY_FILE, applyRegistry, type MessageRow, type RegistryRow } from "./registry.ts";
 import { mirrorPlan, tokenAdoptions } from "./mirror.ts";
 import { openOnMac, openTarget, raiseHerdrTerminal } from "./open.ts";
+import { unavailableFollowed } from "./followed.ts";
+import { handoff, sendMessage, setTask, type ActionContext } from "./actions.ts";
 
 const HOST = "127.0.0.1";
 const PORT = Number(process.env.AM_PORT ?? 7777);
@@ -52,6 +66,14 @@ const writtenTokens = new Map<string, string>();
 
 async function refresh(): Promise<void> {
   const now = Date.now();
+  // Followed sessions are read even past the age limit; this is a short list of IDs per source.
+  let keep = new Map<string, Set<string>>();
+  try {
+    keep = registry.followedExternalIds();
+  } catch (err) {
+    console.error("follow lookup failed:", err instanceof Error ? err.message : err);
+  }
+  const keepOf = (source: string): ReadonlySet<string> => keep.get(source) ?? new Set();
   const raw = await collect(
     {
       herdr: async () => {
@@ -59,33 +81,49 @@ async function refresh(): Promise<void> {
         watcher.setPanes(agents.map((a) => a.pane_id));
         return agents.map(herdrAgentToView);
       },
-      "claude-app": () => readClaudeAppSessions(now, MAX_AGE_MS),
-      "codex-app": () => readCodexAppThreads(now, MAX_AGE_MS),
-      "agy-app": () => readAgyAppConversations(now, MAX_AGE_MS),
+      // Also keeps old parents of followed Claude subagents (matched by cliSessionId), and no others.
+      "claude-app": () =>
+        readClaudeAppSessions(now, MAX_AGE_MS, undefined, keepOf("claude-app"), subagentSessionIds(keepOf("claude-subagent"))),
+      "codex-app": () => readCodexAppThreads(now, MAX_AGE_MS, undefined, keepOf("codex-app")),
+      "agy-app": () => readAgyAppConversations(now, MAX_AGE_MS, undefined, keepOf("agy-app")),
       // After herdr and claude-app: subagents attach to Claude sessions found there.
-      "claude-subagent": (sofar) => readClaudeSubagents(sofar, now, MAX_AGE_MS),
+      "claude-subagent": (sofar) => readClaudeSubagents(sofar, now, MAX_AGE_MS, keepOf("claude-subagent")),
     },
     now,
   );
 
   let agents: AgentView[] = raw.agents;
+  let followedUnavailable: FollowedUnavailable[] = [];
+  let workstreams: WorkstreamView[] = [];
   const health = [...raw.health];
   try {
     const herdrOk = raw.health.some((h) => h.source === "herdr" && h.ok);
     const rows = registry.reconcile(raw.agents, now, herdrOk);
     adoptTokens(raw.agents, rows);
-    agents = applyRegistry(raw.agents, rows);
+    const followed = registry.followedIds();
+    agents = applyRegistry(raw.agents, rows).map((a) => (followed.has(a.id) ? { ...a, followed: true } : a));
+    const tasks = registry.latestTasks();
+    agents = agents.map((a) => {
+      const t = tasks.get(a.id);
+      return t ? { ...a, task: { text: t.task, at: t.at, by: t.by } } : a;
+    });
+    workstreams = registry
+      .listWorkstreams()
+      .map((w) => ({ id: w.id, name: w.name, mainId: w.main_agent_id, threadIds: w.thread_ids }));
+    registry.rememberFollowedTitles(agents);
+    followedUnavailable = unavailableFollowed(registry.followedRows(), new Set(agents.map((a) => a.id)), health);
     registry.recordStatuses(agents, now);
     health.push({ source: "registry", ok: true, error: null, count: agents.length });
   } catch (err) {
     health.push({ source: "registry", ok: false, error: err instanceof Error ? err.message : String(err), count: 0 });
   }
-  const next: Snapshot = { generatedAt: now, agents, health };
+  const followedMissing = followedUnavailable.length;
+  const next: Snapshot = { generatedAt: now, agents, health, followedMissing, followedUnavailable, workstreams };
   snapshot = next;
   await mirrorToHerdr(agents);
 
   // Compare without the timestamp, so clients only get real changes.
-  const body = JSON.stringify({ agents: next.agents, health: next.health });
+  const body = JSON.stringify({ agents: next.agents, health: next.health, followedUnavailable, workstreams });
   if (body === snapshotBody) return;
   snapshotBody = body;
   const event = `data: ${JSON.stringify(next)}\n\n`;
@@ -100,7 +138,7 @@ function adoptTokens(views: AgentView[], rows: Map<string, RegistryRow>): void {
   for (const { id, patch } of tokenAdoptions(views, rows, writtenTokens)) {
     const sig = `${id} ${JSON.stringify(patch)}`;
     try {
-      const row = registry.update(id, patch, parentMap());
+      const row = registry.update(id, patch, parentMap(), { actor: "herdr-token", kind: "token" });
       for (const [key, r] of rows) if (r.id === id) rows.set(key, row);
       failedAdoptions.delete(sig);
     } catch (err) {
@@ -227,6 +265,27 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
     sendJson(res, 200, body);
     return;
   }
+  if (url.pathname.startsWith("/api/act/") || url.pathname.startsWith("/api/workstreams")) {
+    await handleWrites(req, res, url, method);
+    return;
+  }
+  const changes = url.pathname.match(/^\/api\/agents\/([0-9a-f-]{36})\/parent-changes$/);
+  if (method === "GET" && changes) {
+    sendJson(
+      res,
+      200,
+      registry.parentChanges(changes[1]!).map((c) => ({
+        at: c.at,
+        oldParentId: c.old_parent_id,
+        newParentId: c.new_parent_id,
+        actor: c.actor,
+        kind: c.kind,
+        outcome: c.outcome,
+        error: c.error,
+      })),
+    );
+    return;
+  }
   const sub = url.pathname.match(/^\/api\/agents\/([0-9a-f-]{36})\/(output|messages|prompt|open)$/);
   if (sub) {
     await handleAgentSub(req, res, url, sub[1]!, sub[2] as AgentAction, method);
@@ -244,9 +303,23 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
       if ("role" in body) patch.role = body.role;
       if ("roleNote" in body) patch.roleNote = body.roleNote;
       if ("parentId" in body) patch.parentId = body.parentId;
+      if ("followed" in body) patch.followed = body.followed;
+      // A follow row can outlive its agent record. Unfollowing it must still work.
+      if (!registry.get(m[1]!) && Object.keys(patch).length === 1 && patch.followed === false) {
+        if (!registry.unfollow(m[1]!)) throw new RegistryError(404, "unknown agent");
+        await refresh();
+        sendJson(res, 200, { id: m[1]!, followed: false });
+        return;
+      }
       const row = registry.update(m[1]!, patch, parentMap());
       await refresh();
-      sendJson(res, 200, { id: row.id, role: row.role, roleNote: row.role_note, parentId: row.parent_id });
+      sendJson(res, 200, {
+        id: row.id,
+        role: row.role,
+        roleNote: row.role_note,
+        parentId: row.parent_id,
+        followed: registry.followedIds().has(row.id),
+      });
     } catch (err) {
       if (err instanceof RegistryError) sendJson(res, err.status, { error: err.message });
       else {
@@ -257,6 +330,102 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
     return;
   }
   sendJson(res, 404, { error: "not found" });
+}
+
+function actionContext(): ActionContext {
+  return {
+    registry,
+    agents: snapshot.agents,
+    parentOf: parentMap(),
+    prompt: (paneId, text) => promptAgent(paneId, text, HERDR_SOCKET),
+    now: () => Date.now(),
+  };
+}
+
+/**
+ * Agent actions (/api/act/task, /api/act/send, /api/act/handoff) and workstream changes
+ * (/api/workstreams...). All are POST, PATCH or DELETE, so the token must be in the Authorization header.
+ */
+async function handleWrites(req: http.IncomingMessage, res: http.ServerResponse, url: URL, method: string): Promise<void> {
+  try {
+    const hasBody = method === "POST" || method === "PATCH";
+    if (hasBody && !req.headers["content-type"]?.startsWith("application/json")) {
+      sendJson(res, 415, { error: "content-type must be application/json" });
+      return;
+    }
+    const body = (hasBody ? await readJson(req) : {}) as Record<string, unknown>;
+    const p = url.pathname;
+    if (method === "POST" && p === "/api/act/task") {
+      const t = setTask(actionContext(), body as Partial<TaskRequest>);
+      await refresh();
+      sendJson(res, 200, { agentId: t.agent_id, task: t.task, at: t.at });
+      return;
+    }
+    if (method === "POST" && p === "/api/act/send") {
+      const m = await sendMessage(actionContext(), body as Partial<SendRequest>);
+      sendJson(res, m.outcome === "submitted" ? 200 : 502, toMessageView(m));
+      return;
+    }
+    if (method === "POST" && p === "/api/act/handoff") {
+      const { change, message } = await handoff(actionContext(), body as Partial<HandoffRequest>);
+      await refresh();
+      const status = change.outcome === "applied" ? 200 : change.outcome === "rejected" ? 409 : 502;
+      sendJson(res, status, {
+        outcome: change.outcome,
+        error: change.error,
+        workerId: change.agent_id,
+        oldParentId: change.old_parent_id,
+        newParentId: change.new_parent_id,
+        message: message ? toMessageView(message) : null,
+      });
+      return;
+    }
+    if (method === "POST" && p === "/api/workstreams") {
+      const main = typeof body.mainAgentId === "string" ? body.mainAgentId : null;
+      const w = registry.createWorkstream(body.name, main);
+      await refresh();
+      sendJson(res, 200, { id: w.id, name: w.name });
+      return;
+    }
+    const ws = p.match(/^\/api\/workstreams\/([0-9a-f-]{36})$/);
+    if (ws && method === "PATCH") {
+      const patch: { name?: unknown; mainAgentId?: string | null } = {};
+      if ("name" in body) patch.name = body.name;
+      if ("mainAgentId" in body) patch.mainAgentId = body.mainAgentId as string | null;
+      const w = registry.updateWorkstream(ws[1]!, patch);
+      await refresh();
+      sendJson(res, 200, { id: w.id, name: w.name, mainId: w.main_agent_id });
+      return;
+    }
+    if (ws && method === "DELETE") {
+      registry.deleteWorkstream(ws[1]!);
+      await refresh();
+      sendJson(res, 200, { id: ws[1] });
+      return;
+    }
+    const add = p.match(/^\/api\/workstreams\/([0-9a-f-]{36})\/threads$/);
+    if (add && method === "POST") {
+      if (typeof body.agentId !== "string") throw new RegistryError(400, "agentId is required");
+      registry.addThread(add[1]!, body.agentId);
+      await refresh();
+      sendJson(res, 200, { workstreamId: add[1], agentId: body.agentId });
+      return;
+    }
+    const rm = p.match(/^\/api\/workstreams\/([0-9a-f-]{36})\/threads\/([0-9a-f-]{36})$/);
+    if (rm && method === "DELETE") {
+      registry.removeThread(rm[1]!, rm[2]!);
+      await refresh();
+      sendJson(res, 200, { workstreamId: rm[1], agentId: rm[2] });
+      return;
+    }
+    sendJson(res, 404, { error: "not found" });
+  } catch (err) {
+    if (err instanceof RegistryError) sendJson(res, err.status, { error: err.message });
+    else {
+      console.error("write failed:", err);
+      sendJson(res, 500, { error: "internal error" });
+    }
+  }
 }
 
 function toMessageView(m: MessageRow): MessageView {

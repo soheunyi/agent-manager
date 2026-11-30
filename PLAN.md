@@ -8,7 +8,7 @@ A local web app that shows all running coding agents and lets the user talk to t
 
 The app shows:
 
-- All live agents, grouped by project and by workstream.
+- All live agents, grouped by workstream (not by folder).
 - A tree of which agent directs which agent.
 - The role of each agent (for example: orchestrator, user interface, executor).
 - The live status of each agent, and recent activity over time.
@@ -180,18 +180,28 @@ Rules (built):
 A project can have several user-interface agents, one per line of work (for example "theory" and "application").
 
 - A workstream is a `user-interface` agent plus everything below it in the tree. Its name is the agent's role note (default: the agent's title). No new table.
-- The project card shows one lane per workstream, plus a "No workstream" lane. A project with no user-interface agent shows no lanes (built, milestone 4).
+- The page shows one group per workstream, plus a "Not linked" group last. Folders do not group agents; each row shows its folder as a label (built 2026-11-29; replaced the milestone 4 project cards with lanes).
+  - Why: one Antigravity thread can have several workspace folders, so it showed in several project cards. Agents started in `~` landed in a "~" card away from their real work.
+  - Order: workstreams with a herdr agent first, then by latest activity in the group.
 - Only a top-level user-interface agent starts a lane. Membership follows the parent chain. Messages do not change membership.
+
+### 4.9a Following view (built after milestone 5)
+
+- Default tab. One card per followed thread, keyed by registry agent id (table `follows`), never by project. Several followed threads in one project are independent cards.
+- Suggestions: unfollowed agents with the `user-interface` role.
+- Card: title, source, activity, worker summary, Open. Expanded: workers with the normal tree rows (panel, editor, Open), and the timeline scoped to the thread's subtree.
+- Activity: Claude Desktop, Codex Desktop and Claude subagents show "last seen" only; their `active` status is not counted as working.
+- All sessions: the earlier project view, plus search over all sessions and a Follow toggle per row. `PATCH /api/agents/:id` accepts an optional `followed` boolean.
 
 ### 4.10 Status history and timeline
 
 - `status_events` gets a row when an agent's status changes (herdr events and app rescans). Rows older than 30 days are deleted (built, milestone 4).
-- Timeline per project: one lane per workstream, last 24 hours by default. Each agent is a bar over its working periods, labeled with kind and role.
+- Timeline per workstream (same groups as the tree), last 24 hours by default. Each agent is a bar over its working periods, labeled with kind and role.
 - The tree is the "now" view; the timeline is the "lately" view. A toggle switches between them.
 - Built (milestone 5), with no chart library: `GET /api/timeline?hours=N` returns the status rows of the agents in the snapshot (plus each agent's status at the window start); `shared/timeline.ts` turns them into segments; the page draws them with plain positioned elements.
   - Windows: 1 h, 6 h, 24 h (default), 7 days. The choice and the Tree/Timeline toggle are kept per browser.
   - Solid bars: `working`, `blocked` (needs input), `active` (app session with activity in the last 10 min). Thin faint line: `idle` and `done`. Not drawn: `recent` and `unknown`.
-  - Rows follow the tree order inside each workstream lane. Agents with nothing to draw in the window are left out.
+  - Rows follow the tree order inside each workstream group. Agents with nothing to draw in the window are left out.
 
 ### 4.11 Reconciliation (built)
 
@@ -217,6 +227,10 @@ The web UI can type into agent terminals. Anyone who can reach it can run code a
 - herdr ties a reported agent to the reporting process and checks the foreground process name against the agent kind. (Found while testing with a fake agent.)
 - The timeline shows only agents in the current snapshot. A herdr agent that has closed, or an app session older than `AM_MAX_AGE_HOURS`, drops out of the timeline even if it worked inside the window.
 - Status is recorded only while the manager runs. A status lasts until the next recorded change, so a period when the manager was stopped shows as the last status before the stop.
+- Following: followed sessions are exempt from `AM_MAX_AGE_HOURS`. Each app reader gets the native IDs of followed agents and reads them by ID (for Codex and Antigravity, one extra query on a short ID list). Workers below an old followed thread still follow the normal rules (Codex: open spawn edges always, finished ones only inside the window).
+- Following: a followed agent that a reader cannot find is listed in the snapshot as `followedUnavailable` (id, source, kind, last known title, reason). The reason is an observation ("the Codex Desktop reader could not find this thread", or the reader's error); absence does not prove the session was archived, deleted or stopped. Archived Claude sessions, archived Codex threads and killed Antigravity conversations are not read, so they appear here. Every listed row can be unfollowed with `PATCH /api/agents/:id {"followed": false}`, including a follow row with no agent record.
+- Following: a followed Claude subagent is read through its parent session. When the parent is an unarchived Claude Desktop session past `AM_MAX_AGE_HOURS`, the Claude app reader keeps that one session, matched by `cliSessionId` (the first part of the subagent's native ID `<session id>:<agent id>`); other old sessions are not kept. Open on the subagent then opens the parent session. A subagent whose parent is archived, or is a Claude agent in a herdr pane that has closed, is not read and is listed in `followedUnavailable`.
+- Following: the thread timeline uses the window chosen in All sessions (default 24 h); there is no window control on the card.
 - herdr pane tokens stay on the pane. A new agent started in a pane inherits the old agent's `am_role` and `am_parent` until someone changes them.
 - herdr's own screen detection decides the status of known kinds (for example `claude`). A fake test agent cannot report `working`; status history was verified with a real Claude agent instead (see the milestone 4 verification notes in section 8).
 

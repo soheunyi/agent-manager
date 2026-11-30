@@ -56,9 +56,19 @@ export function subagentToView(
   };
 }
 
-async function findSessionDir(sessionId: string, cwd: string | undefined): Promise<string | null> {
+/** Claude Code session IDs of followed subagents (their native ID is `<session id>:<agent id>`). */
+export function subagentSessionIds(followed: ReadonlySet<string>): Set<string> {
+  const out = new Set<string>();
+  for (const id of followed) {
+    const i = id.indexOf(":");
+    if (i > 0) out.add(id.slice(0, i));
+  }
+  return out;
+}
+
+async function findSessionDir(sessionId: string, cwd: string | undefined, projectsDir: string): Promise<string | null> {
   const candidates: string[] = [];
-  if (cwd) candidates.push(path.join(CLAUDE_PROJECTS_DIR, projectSlug(cwd), sessionId));
+  if (cwd) candidates.push(path.join(projectsDir, projectSlug(cwd), sessionId));
   for (const dir of candidates) {
     try {
       await fs.access(dir);
@@ -69,8 +79,8 @@ async function findSessionDir(sessionId: string, cwd: string | undefined): Promi
   }
   // Fallback: the slug rule can differ (for example a worktree cwd). Scan project folders once.
   try {
-    for (const project of await fs.readdir(CLAUDE_PROJECTS_DIR)) {
-      const dir = path.join(CLAUDE_PROJECTS_DIR, project, sessionId);
+    for (const project of await fs.readdir(projectsDir)) {
+      const dir = path.join(projectsDir, project, sessionId);
       try {
         await fs.access(dir);
         return dir;
@@ -86,17 +96,25 @@ async function findSessionDir(sessionId: string, cwd: string | undefined): Promi
 
 const dirCache = new Map<string, string | null>();
 
-export async function readClaudeSubagents(parents: AgentView[], now: number, maxAgeMs: number): Promise<AgentView[]> {
+export async function readClaudeSubagents(
+  parents: AgentView[],
+  now: number,
+  maxAgeMs: number,
+  /** Followed subagents as `<session id>:<agent id>`. They are read even when older than maxAgeMs. */
+  keep: ReadonlySet<string> = new Set(),
+  projectsDir = CLAUDE_PROJECTS_DIR,
+): Promise<AgentView[]> {
   const views: AgentView[] = [];
   for (const parent of parents) {
     const sessionId = claudeSessionOf(parent);
     if (!sessionId) continue;
-    let dir = dirCache.get(sessionId);
+    const cacheKey = `${projectsDir}\0${sessionId}`;
+    let dir = dirCache.get(cacheKey);
     if (dir === undefined) {
-      dir = await findSessionDir(sessionId, parent.projects[0]);
+      dir = await findSessionDir(sessionId, parent.projects[0], projectsDir);
       // Cache misses too, but only briefly: a session gets its folder when it first writes.
-      dirCache.set(sessionId, dir);
-      if (dir === null) setTimeout(() => dirCache.delete(sessionId), 60_000).unref();
+      dirCache.set(cacheKey, dir);
+      if (dir === null) setTimeout(() => dirCache.delete(cacheKey), 60_000).unref();
     }
     if (!dir) continue;
     const subDir = path.join(dir, "subagents");
@@ -116,7 +134,7 @@ export async function readClaudeSubagents(parents: AgentView[], now: number, max
         const mtimeMs = (await fs.stat(transcript).catch(() => fs.stat(path.join(subDir, name)))).mtimeMs;
         // Older Claude Code versions do not write "finished", so a quiet transcript older than
         // the age window counts as stale whether or not it is marked finished.
-        if (now - mtimeMs > maxAgeMs) continue;
+        if (now - mtimeMs > maxAgeMs && !keep.has(`${sessionId}:${agentId}`)) continue;
         views.push(subagentToView(parent, sessionId, agentId, meta, mtimeMs, now));
       } catch {
         // Partly written files; the next scan picks them up.

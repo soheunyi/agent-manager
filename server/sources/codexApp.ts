@@ -83,7 +83,13 @@ export function codexChildToView(row: CodexChildRow, now: number): AgentView {
 
 const THREAD_COLUMNS = "t.id, t.cwd, t.title, t.name, t.model, t.updated_at_ms, t.updated_at, t.agent_nickname, t.source";
 
-export function readCodexAppThreads(now: number, maxAgeMs: number, dbPath = CODEX_STATE_DB): AgentView[] {
+export function readCodexAppThreads(
+  now: number,
+  maxAgeMs: number,
+  dbPath = CODEX_STATE_DB,
+  /** Native IDs of followed agents. They are read even when older than maxAgeMs. Archived threads stay hidden. */
+  keep: ReadonlySet<string> = new Set(),
+): AgentView[] {
   const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
     const placeholders = CODEX_APP_ORIGINATORS.map(() => "?").join(",");
@@ -99,6 +105,28 @@ export function readCodexAppThreads(now: number, maxAgeMs: number, dbPath = CODE
       )
       .all(...CODEX_APP_ORIGINATORS, now - maxAgeMs) as unknown as CodexThreadRow[];
     const views = roots.map((row) => codexRowToView(row, now));
+    const shown = new Set(roots.map((r) => r.id));
+
+    // Followed threads outside the age window: looked up by ID (a short list, so the scan stays cheap).
+    // A followed subagent thread keeps its parent link when it has one.
+    const extra = [...keep].filter((id) => !shown.has(id));
+    if (extra.length > 0) {
+      const rows = db
+        .prepare(
+          `select ${THREAD_COLUMNS}, e.parent_thread_id, e.status as edge_status
+             from threads t
+             left join thread_spawn_edges e on e.child_thread_id = t.id
+            where t.archived = 0
+              and t.id in (${extra.map(() => "?").join(",")})`,
+        )
+        .all(...extra) as unknown as (CodexThreadRow & Partial<CodexChildRow>)[];
+      for (const row of rows) {
+        if (shown.has(row.id)) continue;
+        shown.add(row.id);
+        views.push(row.parent_thread_id ? codexChildToView(row as CodexChildRow, now) : codexRowToView(row, now));
+        roots.push(row);
+      }
+    }
 
     // Children of shown threads: open ones always, finished ones only inside the age window.
     const childQuery = db.prepare(
@@ -111,10 +139,11 @@ export function readCodexAppThreads(now: number, maxAgeMs: number, dbPath = CODE
     );
     let frontier = roots.map((r) => r.id);
     const seen = new Set(frontier);
+    const minUpdated = now - maxAgeMs;
     for (let depth = 0; depth < MAX_DEPTH && frontier.length > 0; depth++) {
       const next: string[] = [];
       for (const parentId of frontier) {
-        for (const row of childQuery.all(parentId, now - maxAgeMs) as unknown as CodexChildRow[]) {
+        for (const row of childQuery.all(parentId, minUpdated) as unknown as CodexChildRow[]) {
           if (seen.has(row.id)) continue;
           seen.add(row.id);
           views.push(codexChildToView(row, now));

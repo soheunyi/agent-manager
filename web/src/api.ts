@@ -42,3 +42,26 @@ export function sendPrompt(id: string, text: string): Promise<MessageView> {
 export function readTimeline(hours: number): Promise<TimelineResponse> {
   return request("GET", `/api/timeline?hours=${hours}`);
 }
+
+/** Creates a named workstream; with mainAgentId that thread joins it as Main. */
+export function createWorkstream(name: string, mainAgentId: string | null): Promise<{ id: string; name: string }> {
+  return request("POST", "/api/workstreams", { name, mainAgentId });
+}
+
+/** Renames a workstream or sets its Main thread. */
+export function patchWorkstream(id: string, patch: { name?: string; mainAgentId?: string | null }): Promise<unknown> {
+  return request("PATCH", `/api/workstreams/${id}`, patch);
+}
+
+export function deleteWorkstream(id: string): Promise<unknown> {
+  return request("DELETE", `/api/workstreams/${id}`);
+}
+
+/** Adds a top-level thread to a workstream (moving it from another one). */
+export function addWorkstreamThread(id: string, agentId: string): Promise<unknown> {
+  return request("POST", `/api/workstreams/${id}/threads`, { agentId });
+}
+
+export function removeWorkstreamThread(id: string, agentId: string): Promise<unknown> {
+  return request("DELETE", `/api/workstreams/${id}/threads/${agentId}`);
+}
