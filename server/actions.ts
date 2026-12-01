@@ -54,7 +54,9 @@ async function deliver(ctx: ActionContext, from: AgentView | null, to: AgentView
       ...base,
       sent_at: ctx.now(),
       outcome: "error",
-      error: "no herdr route to this agent (it runs in a desktop app); other routes are not built",
+      error: to.stopped
+        ? "the recipient has stopped (herdr no longer lists it); resume it with Open first"
+        : "no herdr route to this agent (it runs in a desktop app); other routes are not built",
     });
   }
   try {

@@ -1,7 +1,7 @@
-// Following view: main threads the user follows, their workers, and search. Pure, so it is unit-tested.
+// Workstreams view: named workstreams, their threads and workers, grouping, and search. Pure, so it is unit-tested.
 
 import type { AgentSource, AgentView, WorkstreamView } from "./types.ts";
-import { subtreeAgents, type TreeNode } from "./tree.ts";
+import { buildForest, subtreeAgents, type TreeNode } from "./tree.ts";
 
 /**
  * Sources whose status is a guess from the last activity time (Claude app, Codex app, Claude subagents).
@@ -46,31 +46,10 @@ export function findNode(roots: TreeNode[], key: string): TreeNode | null {
   return null;
 }
 
-/**
- * Followed threads as tree nodes (with their workers), most urgent first:
- * needs input, then working, then most recent activity in the subtree.
- */
-export function followedThreads(roots: TreeNode[], agents: AgentView[]): TreeNode[] {
-  const nodes = agents
-    .filter((a) => a.followed)
-    .map((a) => findNode(roots, a.key))
-    .filter((n): n is TreeNode => n !== null);
-  const latest = (n: TreeNode) => Math.max(0, ...subtreeAgents(n).map((a) => a.lastActivityAt ?? 0));
-  const score = (n: TreeNode) => {
-    const s = workerSummary(n);
-    return [n.agent.status === "blocked" || s.needsInput > 0 ? 1 : 0, s.working > 0 ? 1 : 0, latest(n)] as const;
-  };
-  return nodes.sort((x, y) => {
-    const a = score(x);
-    const b = score(y);
-    return b[0] - a[0] || b[1] - a[1] || b[2] - a[2];
-  });
-}
-
-/** Unfollowed user-interface agents, newest first: candidates to follow. */
+/** User-interface agents with a registry ID, newest first. The page leaves out workstream threads. */
 export function suggestions(agents: AgentView[]): AgentView[] {
   return agents
-    .filter((a) => a.role === "user-interface" && !a.followed && a.id)
+    .filter((a) => a.role === "user-interface" && a.id)
     .sort((x, y) => (y.lastActivityAt ?? 0) - (x.lastActivityAt ?? 0));
 }
 
@@ -95,17 +74,6 @@ export function matchingAncestors(roots: TreeNode[], matches: (a: AgentView) => 
   }
   for (const root of roots) visit(root);
   return ancestors;
-}
-
-/** All branches containing blocked workers stay visible, even when they exceed the preview size. */
-export function previewWorkers(children: TreeNode[], blockedAncestors: ReadonlySet<string>, limit: number): TreeNode[] {
-  const blocked: TreeNode[] = [];
-  const rest: TreeNode[] = [];
-  for (const child of children) {
-    if (child.agent.status === "blocked" || blockedAncestors.has(child.agent.key)) blocked.push(child);
-    else rest.push(child);
-  }
-  return [...blocked, ...rest.slice(0, Math.max(0, limit - blocked.length))];
 }
 
 /** Keeps nodes that match, and the ancestors of matching nodes. A matching node keeps all its children. */
@@ -156,4 +124,36 @@ export function workstreamBranches(ws: WorkstreamView, roots: TreeNode[], agents
     ? { agent: head.agent, children: [...head.children, ...branches.slice(1)] }
     : null;
   return { main, branches, missing, summary };
+}
+
+export interface NamedGroup {
+  /** The named workstream, or null for the "Not linked" group. */
+  ws: WorkstreamView | null;
+  /** Top-level rows: the workstream's threads (Main first), or the roots in no workstream. */
+  roots: TreeNode[];
+}
+
+/**
+ * Groups the page by named workstream, never by folder. Each workstream lists its threads as sibling
+ * branches (workers below them through the tree); agents in no workstream go to one group with ws null,
+ * last. keep(root) filters only the "Not linked" roots: workstream threads were chosen by the user.
+ * Workstreams keep their creation order; one with no thread in the snapshot is left out.
+ */
+export function namedGroups(
+  agents: AgentView[],
+  workstreams: WorkstreamView[],
+  keep: (root: TreeNode) => boolean = () => true,
+): NamedGroup[] {
+  const forest = buildForest(agents);
+  const groups: NamedGroup[] = [];
+  const covered = new Set<string>();
+  for (const ws of workstreams) {
+    const { branches } = workstreamBranches(ws, forest, agents);
+    if (branches.length === 0) continue;
+    for (const b of branches) for (const a of subtreeAgents(b)) covered.add(a.key);
+    groups.push({ ws, roots: branches });
+  }
+  const rest = forest.filter((r) => !covered.has(r.agent.key) && keep(r));
+  if (rest.length > 0) groups.push({ ws: null, roots: rest });
+  return groups;
 }

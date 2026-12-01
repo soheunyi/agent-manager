@@ -1,10 +1,7 @@
 import { useMemo, useState, type ReactNode } from "react";
 import type { AgentView, FollowedUnavailable, WorkstreamView } from "../../shared/types.ts";
 import { buildForest, subtreeAgents, type TreeNode } from "../../shared/tree.ts";
-import {
-  filterForest, followedThreads, hasReliableStatus, matchingAncestors, matchesQuery,
-  previewWorkers, suggestions, workerSummary, workstreamBranches,
-} from "../../shared/following.ts";
+import { hasReliableStatus, matchingAncestors, matchesQuery, suggestions, workerSummary, workstreamBranches } from "../../shared/following.ts";
 import { ago, SOURCE_NAME } from "./format.ts";
 
 const OPEN_KEY = "am-following-open";
@@ -17,11 +14,9 @@ const STATUS_WORD: Record<string, string> = {
   unknown: "Status unknown",
   // Antigravity: "recent" is idle for more than 10 minutes.
   recent: "Idle",
+  stopped: "Stopped",
   active: "Active",
 };
-
-/** Default preview size. Branches with blocked workers can exceed this limit. */
-const WORKER_PREVIEW = 12;
 
 /**
  * What we know about a thread's own activity. Claude and Codex desktop sessions report no run state,
@@ -68,7 +63,7 @@ export interface FollowingProps {
   agents: AgentView[];
   now: number;
   query: string;
-  /** Agents followed in the registry but missing from the snapshot. */
+  /** Workstream threads missing from the snapshot (snapshot field names kept from the Follow feature). */
   missing: number;
   unavailable: FollowedUnavailable[];
   /** Renders a worker subtree with the normal tree row (panel, editor, Open). */
@@ -77,7 +72,6 @@ export interface FollowingProps {
   actions: WorkstreamActions;
   renderOpen: (agent: AgentView) => ReactNode;
   renderTimeline: (agents: AgentView[]) => ReactNode;
-  setFollowed: (agent: Pick<AgentView, "id" | "title">, followed: boolean) => void;
 }
 
 export interface WorkstreamActions {
@@ -85,11 +79,11 @@ export interface WorkstreamActions {
   rename: (id: string, name: string) => void;
   setMain: (id: string, thread: AgentView) => void;
   addThread: (id: string, thread: AgentView) => void;
-  removeThread: (id: string, thread: AgentView) => void;
+  removeThread: (id: string, thread: Pick<AgentView, "id" | "title">) => void;
   remove: (id: string) => void;
 }
 
-/** Puts a followed thread into a workstream: an existing one, or a new one with a name the user types. */
+/** Puts a thread into a workstream: an existing one, or a new one with a name the user types. */
 function WorkstreamPicker({ agent, workstreams, actions }: { agent: AgentView; workstreams: WorkstreamView[]; actions: WorkstreamActions }) {
   const [naming, setNaming] = useState(false);
   const [name, setName] = useState("");
@@ -144,7 +138,7 @@ function WorkstreamCard(props: { ws: WorkstreamView; roots: TreeNode[]; expanded
   const { main, branches, missing, summary } = useMemo(() => workstreamBranches(ws, roots, agents), [ws, roots, agents]);
   const inWs = new Set(ws.threadIds);
   const candidates = agents
-    .filter((a) => a.id && !inWs.has(a.id) && (!a.parentKey || a.followed || a.role === "user-interface"))
+    .filter((a) => a.id && !inWs.has(a.id) && (!a.parentKey || a.role === "user-interface"))
     .sort((x, y) => (y.lastActivityAt ?? 0) - (x.lastActivityAt ?? 0))
     .slice(0, 60);
   const blockedKeys = new Set(branches.flatMap((b) => [...matchingAncestors([b], (x) => x.status === "blocked" || (!!query && matchesQuery(x, query)))]));
@@ -261,106 +255,30 @@ function Chips({ node }: { node: TreeNode }) {
   return <span className="pills" title={`${s.total} worker${s.total === 1 ? "" : "s"} in total`}>{chips}</span>;
 }
 
-function ThreadCard(props: { node: TreeNode; expanded: boolean; onToggle: () => void } & FollowingProps) {
-  const { node, expanded, onToggle, now, query, renderWorker, renderOpen, renderTimeline, setFollowed } = props;
-  const [showTimeline, setShowTimeline] = useState(false);
-  const [showAll, setShowAll] = useState(false);
-  const matches = (agent: AgentView) => matchesQuery(agent, query);
-  const matchingWorkers = query ? filterForest(node.children, matches) : [];
-  const showMatches = matchingWorkers.length > 0;
-  const open = expanded || showMatches;
-  const workers = showMatches ? matchingWorkers : node.children;
-  const expandWorkers = matchingAncestors(workers, showMatches ? matches : (agent) => agent.status === "blocked");
-  const preview = showMatches ? workers : previewWorkers(workers, expandWorkers, WORKER_PREVIEW);
-  const shown = showAll && !showMatches ? previewWorkers(workers, expandWorkers, workers.length) : preview;
-  const a = node.agent;
-  const project = projectName(a);
-  const leadBlocked = a.status === "blocked";
-  return (
-    <section className={`thread ${open ? "expanded" : ""}`}>
-      <div className="thread-head" onClick={showMatches ? undefined : onToggle}>
-        <button
-          type="button"
-          className="chev"
-          aria-expanded={open}
-          aria-label={showMatches ? "Expanded to show search matches" : open ? "Collapse" : "Expand"}
-          disabled={showMatches}
-        >
-          {open ? "⌄" : "›"}
-        </button>
-        <div className="thread-title">
-          <div className="name" title={a.title}>
-            {a.title}
-          </div>
-          <div className="sub">
-            {SOURCE_NAME[a.source]} · <span className={leadBlocked ? "s-blocked" : ""}>{activityText(a, now)}</span>
-            {project && <span className="proj" title={a.projects.join("\n")}> · {project}</span>}
-            {a.roleNote && a.roleNote !== a.title && <span className="proj"> · {a.roleNote}</span>}
-          </div>
-        </div>
-        <Chips node={node} />
-        <span onClick={(e) => e.stopPropagation()}>{renderOpen(a)}</span>
-      </div>
-      {open && (
-        <div className="workers">
-          <div className="workers-head">
-            <span>Workers ({node.children.flatMap(subtreeAgents).length})</span>
-            <span className="links">
-              <button type="button" className="link" aria-pressed={showTimeline} onClick={() => setShowTimeline((v) => !v)}>
-                {showTimeline ? "Hide timeline" : "Timeline"}
-              </button>
-              <span onClick={(e) => e.stopPropagation()}>
-                <WorkstreamPicker agent={a} workstreams={props.workstreams} actions={props.actions} />
-              </span>
-              <button type="button" className="link" onClick={() => setFollowed(a, false)}>
-                Unfollow
-              </button>
-            </span>
-          </div>
-          {showTimeline && <div className="thread-timeline">{renderTimeline(subtreeAgents(node))}</div>}
-          {workers.length > 0 ? (
-            <>
-              <ul className="tree">{shown.map((c) => renderWorker(c, expandWorkers))}</ul>
-              {workers.length > preview.length && (
-                <button type="button" className="link more" onClick={() => setShowAll((v) => !v)}>
-                  {showAll ? "Show fewer" : `Show all ${workers.length} direct workers`}
-                </button>
-              )}
-            </>
-          ) : (
-            <p className="empty small">No workers report to this thread yet.</p>
-          )}
-        </div>
-      )}
-    </section>
-  );
-}
-
+/**
+ * First tab: the user's named workstreams. Adding a thread to a workstream is how the user follows it
+ * (this replaced per-thread Follow). User-interface threads in no workstream are suggested below.
+ */
 export function Following(props: FollowingProps) {
-  const { agents, now, query, missing, unavailable, setFollowed, renderOpen } = props;
+  const { agents, now, query, missing, unavailable, renderOpen, workstreams, actions } = props;
   const [open, toggle] = useOpenThreads();
   const forest = useMemo(() => buildForest(agents), [agents]);
-  // Threads that belong to a named workstream show in its card, not as separate cards.
-  const members = useMemo(() => new Set(props.workstreams.flatMap((w) => w.threadIds)), [props.workstreams]);
-  const threads = useMemo(
-    () =>
-      followedThreads(forest, agents).filter(
-        (n) => !members.has(n.agent.id) && subtreeAgents(n).some((a) => matchesQuery(a, query)),
-      ),
-    [forest, agents, query, members],
-  );
+  const members = useMemo(() => new Set(workstreams.flatMap((w) => w.threadIds)), [workstreams]);
   const shownWorkstreams = useMemo(
     () =>
-      props.workstreams.filter((w) => {
+      workstreams.filter((w) => {
         if (!query || w.name.toLowerCase().includes(query.toLowerCase())) return true;
         return workstreamBranches(w, forest, agents).branches.some((b) => subtreeAgents(b).some((a) => matchesQuery(a, query)));
       }),
-    [props.workstreams, forest, agents, query],
+    [workstreams, forest, agents, query],
   );
-  const suggested = useMemo(() => suggestions(agents).filter((a) => matchesQuery(a, query)), [agents, query]);
-  const followedCount = agents.filter((a) => a.followed).length + missing + props.workstreams.length;
+  const suggested = useMemo(
+    () => suggestions(agents).filter((a) => !members.has(a.id) && matchesQuery(a, query)),
+    [agents, members, query],
+  );
+  const wsOf = (id: string) => workstreams.find((w) => w.threadIds.includes(id)) ?? null;
   const unavailableRows = unavailable
-    .map((a) => ({ ...a, title: a.title || (a.source ? `${SOURCE_NAME[a.source]} session` : "Untitled session") }))
+    .map((a) => ({ ...a, title: a.title || (a.source ? `${SOURCE_NAME[a.source]} session` : "Untitled session"), ws: wsOf(a.id) }))
     .filter((a) => a.title.toLowerCase().includes(query.toLowerCase()));
 
   return (
@@ -375,28 +293,30 @@ export function Following(props: FollowingProps) {
           onToggle={() => toggle(`ws:${w.id}`)}
         />
       ))}
-      {threads.map((n) => (
-        <ThreadCard key={n.agent.key} {...props} node={n} expanded={open.has(n.agent.key)} onToggle={() => toggle(n.agent.key)} />
-      ))}
-      {followedCount === 0 && (
+      {workstreams.length === 0 && (
         <p className="notice">
-          You follow no threads yet. Follow a main thread below, or from any row in All sessions.
+          No workstreams yet. Pick a thread below (or any row in All sessions) and choose “New workstream…”.
         </p>
       )}
-      {followedCount > 0 && threads.length === 0 && unavailableRows.length === 0 && query && (
-        <p className="empty">No followed thread matches “{query}”.</p>
+      {workstreams.length > 0 && shownWorkstreams.length === 0 && query && (
+        <p className="empty">No workstream matches “{query}”.</p>
       )}
       {unavailableRows.length > 0 && (
         <section className="suggest">
-          <h3>Unavailable followed threads</h3>
+          <h3>Workstream threads not found now</h3>
           <ul>
             {unavailableRows.map((a) => (
               <li key={a.id}>
                 <span className="name" title={a.title}>{a.title}</span>
-                <span className="sub">{a.reason}</span>
-                <button type="button" className="follow" onClick={() => setFollowed(a, false)}>
-                  Unfollow
-                </button>
+                <span className="sub">
+                  {a.ws ? `${a.ws.name} · ` : ""}
+                  {a.reason}
+                </span>
+                {a.ws && (
+                  <button type="button" className="follow" onClick={() => actions.removeThread(a.ws!.id, a)}>
+                    Remove from workstream
+                  </button>
+                )}
               </li>
             ))}
           </ul>
@@ -404,12 +324,12 @@ export function Following(props: FollowingProps) {
       )}
       {missing > 0 && unavailable.length === 0 && (
         <p className="empty small">
-          {missing} followed thread{missing === 1 ? " is" : "s are"} unavailable.
+          {missing} workstream thread{missing === 1 ? " is" : "s are"} not found now.
         </p>
       )}
       {suggested.length > 0 && (
         <section className="suggest">
-          <h3>Suggested: agents with the user-interface role</h3>
+          <h3>Threads in no workstream (user-interface role)</h3>
           <ul>
             {suggested.map((a) => (
               <li key={a.key}>
@@ -421,9 +341,7 @@ export function Following(props: FollowingProps) {
                   {projectName(a) && ` · ${projectName(a)}`}
                 </span>
                 {renderOpen(a)}
-                <button type="button" className="follow" onClick={() => setFollowed(a, true)}>
-                  Follow
-                </button>
+                <WorkstreamPicker agent={a} workstreams={workstreams} actions={actions} />
               </li>
             ))}
           </ul>

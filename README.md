@@ -7,13 +7,22 @@ A local web page that shows the coding agents running on this Mac, grouped by wo
 - ChatGPT desktop app Codex threads.
 - Antigravity desktop app conversations.
 
-The page opens on **Following**: one card per main thread you follow (a Claude Desktop session, a Codex Desktop thread, an Antigravity conversation or a herdr agent). Each card shows the thread title, where it runs, its activity, a summary of the workers below it (working, needs input, seen in the last 10 minutes) and an Open button. Expand a card to see its workers (the 12 most urgent first) and a timeline for that thread only. "Needs input" shows on the card even when it is collapsed. Follow state is kept per thread in the registry, so two threads in the same project are followed and shown separately; the project name is shown as context.
+A **workstream** is a named line of work (for example "theory"). You name it and add its top-level threads: for example a Claude Desktop thread and a Codex Desktop thread. One thread is **Main** (marked ★); it is only where the workstream's Open button goes. Switching Main moves nothing. A thread is in at most one workstream, and it joins only when you add it. Workers belong to a workstream through the "reports to" tree, so a spawned subagent joins with its parent.
 
-Agents with the user-interface role that you do not follow are suggested below the cards. **All sessions** keeps the full project view below, with the search box covering every session (older ones included) and a Follow button on every row.
+The page opens on **Workstreams**: one card per workstream with Main's activity, a summary of the workers (working, needs input, seen in the last 10 minutes) and Open. Expand a card to see each thread with its workers, add or remove threads, make another thread Main, rename the workstream or show its timeline. User-interface threads in no workstream are suggested below the cards, with "Add to workstream…". Workstream threads are read even when they are older than `AM_MAX_AGE_HOURS`.
+
+**All sessions** shows every agent grouped the same way: one group per workstream, then "Not linked" for agents in no workstream. Folders never group agents; each row shows its folder as a small label (a child row only when its folder differs from its parent's). The search box covers every session, older ones included.
 
 Claude Desktop and Codex Desktop report no run state, so for them the page shows "last seen" with the time of the last activity, never "working". herdr and Antigravity report a real state.
 
-In All sessions, each project card shows a "reports to" tree. Parent links come from the apps (Codex subagent threads, Claude subagents, Antigravity child conversations) and from you: click an agent to set its role (user-interface, orchestrator, executor, reviewer) and who it reports to. Roles and parents set by you are kept in `~/.config/agent-manager/registry.db`. For herdr agents they are also shown in the herdr TUI as pane tokens (`am_role`, `am_parent`, `am_id`); panes you have not touched get no tokens.
+Each group shows a "reports to" tree. Parent links come from the apps (Codex subagent threads, Claude subagents, Antigravity child conversations) and from you:
+
+- Drag a row onto another row to make that row its parent. This works across workstreams; the worker and its own workers move with it. Drop a top-level thread on a workstream name to add it to that workstream. Drop a row on "Not linked" to clear the parent you set.
+- Click a row to set its role (user-interface, orchestrator, executor, reviewer), its task and who it reports to.
+
+Roles and parents set by you are kept in `~/.config/agent-manager/registry.db`. For herdr agents they are also shown in the herdr TUI as pane tokens (`am_role`, `am_parent`, `am_id`); panes you have not touched get no tokens.
+
+Each row shows the agent's latest **task** line. Agents post it themselves through the skill below; you can also edit it.
 
 Agents can also set these links themselves. An agent that starts a worker in herdr labels it with herdr's own command, and the manager adopts the labels:
 
@@ -23,15 +32,24 @@ herdr pane report-metadata <worker pane> --source agent-manager --token am_role=
 
 `am_parent` can be a herdr pane ID, a manager ID, or a snapshot key such as `claude-app:local_<id>` (a Claude app session finds its own ID in `CLAUDE_CODE_HOST_SESSION_ID`). A change you make in the web page wins over an older label.
 
-The page groups agents by workstream, not by folder: each top-level user-interface agent is a group with everything that reports to it. The group name is the agent's note, else its title. Agents that report to no user-interface agent go to one "Not linked" group; set "Reports to" on a row to move it. Each row shows its folder as a small label (a child row only when its folder differs from its parent's).
+Each row has an Open button. herdr agents are focused in herdr (and the terminal that shows herdr comes to the front). Claude app sessions and Codex threads open in their app with the app's own link. Antigravity has no link to one conversation, so Open shows the conversation's project in the app (`antigravity://open?project=<id>`) and the page names the chat to click. Claude subagents open their parent session.
 
-Each row has an Open button. herdr agents are focused in herdr (and the terminal that shows herdr comes to the front). Claude app sessions and Codex threads open in their app with the app's own link. Antigravity has no link to one conversation, so the app opens. Claude subagents open their parent session.
+Status changes are recorded in the registry (`status_events`, kept 30 days). The Timeline toggle at the top shows them per workstream over the last 1 h, 6 h, 24 h or 7 days: solid bars for working, needs input and app activity, a faint line for idle or done. Recording happens only while the manager runs, and agents that are no longer in the snapshot (closed herdr panes, old app sessions) are not shown.
 
-Status changes are recorded in the registry (`status_events`, kept 30 days). The Timeline toggle at the top shows them per project and workstream over the last 1 h, 6 h, 24 h or 7 days: solid bars for working, needs input and app activity, a faint line for idle or done. Recording happens only while the manager runs, and agents that are no longer in the snapshot (closed herdr panes, old app sessions) are not shown.
+A herdr agent that stops (for example after Ctrl+C) stays in the tree as a grey **stopped** row for `AM_MAX_AGE_HOURS` (a workstream thread: always), with its workers still below it. Open on a stopped row resumes its session in herdr (`claude --resume`, `codex resume`, `agy --conversation`) in its old pane, or in a new one if that pane is gone or busy. If herdr has no session ID for it, Open only focuses its old pane. Agents are remembered by their own session ID, not by their pane: labels that an earlier agent left on a reused pane are ignored and cleared.
 
 Click a herdr agent to see its live output (refreshed every 2 s) and send it a prompt (Enter sends, Shift+Enter adds a line). Prompts are refused while the agent waits at an approval or question; answer those in its terminal. Every prompt is logged in the registry with its outcome. Agents in desktop apps cannot be read or prompted from here.
 
-Milestones 1 to 5 are done. The design and later milestones are in [PLAN.md](PLAN.md).
+## Agent skill
+
+[skill/agent-manager/SKILL.md](skill/agent-manager/SKILL.md) tells agents how to use the manager with `curl`: report their task, label a herdr worker they started, send a message to a herdr agent, and hand off a worker to another agent. It is linked into `~/.agents/skills` (Codex) and `~/.claude/skills` (Claude Code).
+
+- An agent names itself with `$HERDR_PANE_ID` (herdr), `claude-app:$CLAUDE_CODE_HOST_SESSION_ID` (Claude desktop app) or `codex-app:$CODEX_THREAD_ID` (Codex). Antigravity threads cannot name themselves yet.
+- Messages and handoffs are delivered through herdr only, one attempt each. A handoff whose delivery fails keeps the old parent. A handoff to an agent in a desktop app always fails in this version; move that worker by drag.
+- Every message and parent change is logged in the registry with its outcome.
+- Risk: the skill reads the access token from `~/.config/agent-manager/token`. Any process that reads that file can use the whole API, including typing into herdr panes. Agents already run as you, so this adds little new exposure.
+
+Milestones 1 to 5 are done; Phase 1 (milestone 6) is built. The design and later milestones are in [PLAN.md](PLAN.md).
 
 ## Run
 
@@ -50,7 +68,7 @@ Open the URL that `npm start` prints. It contains the access token. The page kee
 | Variable | Default | Meaning |
 |---|---|---|
 | `AM_PORT` | `7777` | Port on 127.0.0.1 |
-| `AM_MAX_AGE_HOURS` | `24` | Hide app sessions and finished subagents with no activity for longer than this. Followed sessions are always read, whatever their age. |
+| `AM_MAX_AGE_HOURS` | `24` | Hide app sessions and finished subagents with no activity for longer than this. Workstream threads are always read, whatever their age. |
 | `AM_HERDR_SOCKET` | `~/.config/herdr/herdr.sock` | herdr server socket (for example a named test session) |
 | `AM_REGISTRY` | `~/.config/agent-manager/registry.db` | Registry database file |
 

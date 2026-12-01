@@ -139,6 +139,16 @@ const APP_NAME: Record<string, string> = {
 
 /** Shown for agents that live in a desktop app: the manager cannot read or prompt them. */
 export function AppNote({ agent }: { agent: AgentView }) {
+  if (agent.stopped) {
+    return (
+      <p className="appnote">
+        This herdr agent has stopped{agent.stopped.paneId ? ` (it ran in pane ${agent.stopped.paneId})` : ""}.{" "}
+        {agent.stopped.agentSession
+          ? "Open resumes its session in herdr."
+          : "herdr has no session ID for it, so Open can only focus its old pane."}
+      </p>
+    );
+  }
   return (
     <p className="appnote">
       This agent runs in {APP_NAME[agent.source] ?? "a desktop app"}. Talk to it there; the manager can only read and

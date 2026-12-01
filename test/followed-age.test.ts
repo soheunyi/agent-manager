@@ -1,4 +1,4 @@
-// Followed sessions stay visible past the age limit (AM_MAX_AGE_HOURS); unfollowed ones do not.
+// Workstream threads (the readers' keep sets) stay visible past the age limit (AM_MAX_AGE_HOURS); other sessions do not.
 // All fixtures are temporary files; no real app data is read.
 
 import fs from "node:fs";
@@ -11,7 +11,6 @@ import { readClaudeSubagents, subagentSessionIds } from "../server/sources/claud
 import { openTarget } from "../server/open.ts";
 import { readCodexAppThreads } from "../server/sources/codexApp.ts";
 import { readAgyAppConversations } from "../server/sources/agyApp.ts";
-import { Registry } from "../server/registry.ts";
 import { unavailableFollowed } from "../server/followed.ts";
 import { view } from "./helpers.ts";
 
@@ -107,42 +106,6 @@ describe("Antigravity reader", () => {
   });
 });
 
-describe("Registry follow rows", () => {
-  it("adds the title column to a follows table from before, keeping its rows", () => {
-    const file = path.join(tmp, "old-registry.db");
-    const reg0 = new Registry(file);
-    const id = reg0.reconcile([view({ key: "claude-app:local_a" })], NOW, true).get("claude-app:local_a")!.id;
-    reg0.close();
-    // Recreate follows without the title column, as the first Following build created it.
-    const raw = new DatabaseSync(file);
-    raw.exec("drop table follows; create table follows (agent_id text primary key, followed_at integer not null)");
-    raw.prepare("insert into follows values (?, ?)").run(id, NOW);
-    raw.close();
-
-    const reg = new Registry(file);
-    expect(reg.followedRows()).toEqual([
-      { id, source: "claude-app", kind: "claude", external_id: "local_a", ended_at: null, title: null },
-    ]);
-    expect(reg.followedExternalIds()).toEqual(new Map([["claude-app", new Set(["local_a"])]]));
-    reg.rememberFollowedTitles([{ id, title: "Theory thread", followed: true }]);
-    expect(reg.followedRows()[0]!.title).toBe("Theory thread");
-    reg.close();
-  });
-});
-
-describe("Registry.unfollow", () => {
-  it("removes a follow row that has no agent record", () => {
-    const reg = new Registry(":memory:");
-    reg.setFollowed("orphan-id", true, NOW);
-    expect(reg.followedRows()).toEqual([
-      { id: "orphan-id", source: null, kind: null, external_id: null, ended_at: null, title: null },
-    ]);
-    expect(reg.unfollow("orphan-id")).toBe(true);
-    expect(reg.followedRows()).toEqual([]);
-    expect(reg.unfollow("orphan-id")).toBe(false);
-  });
-});
-
 describe("unavailableFollowed", () => {
   const rows = [
     { id: "1", source: "claude-app", kind: "claude", external_id: "local_x", ended_at: null, title: "Shown" },
@@ -159,7 +122,7 @@ describe("unavailableFollowed", () => {
       ["2", "the Codex Desktop reader could not find this thread"],
       ["3", "herdr does not list this agent now"],
       ["4", "the agy-app reader failed: SQLITE_BUSY"],
-      ["5", "the registry has no agent record for this follow"],
+      ["5", "the registry has no agent record for this thread"],
     ]);
     expect(got[0]).toMatchObject({ source: "codex-app", title: "Archived" });
   });

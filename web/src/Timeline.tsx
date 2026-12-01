@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
-import type { AgentView, Role } from "../../shared/types.ts";
-import { subtreeAgents, workstreamGroups, type TreeNode } from "../../shared/tree.ts";
+import type { AgentView, Role, WorkstreamView } from "../../shared/types.ts";
+import { subtreeAgents, type TreeNode } from "../../shared/tree.ts";
+import { namedGroups } from "../../shared/following.ts";
 import { BUSY, busyMs, segments, type Segment, type TimelineResponse } from "../../shared/timeline.ts";
 import { readTimeline } from "./api.ts";
 
@@ -71,7 +72,8 @@ function useTimeline(hours: number): { data: TimelineResponse | null; error: str
   return { data, error };
 }
 
-export function Timeline({ agents, hours }: { agents: AgentView[]; hours: number }) {
+/** Groups rows by named workstream, like the tree; agents in no workstream go to "Not linked". */
+export function Timeline({ agents, hours, workstreams }: { agents: AgentView[]; hours: number; workstreams: WorkstreamView[] }) {
   const { data, error } = useTimeline(hours);
 
   const view = useMemo(() => {
@@ -87,9 +89,9 @@ export function Timeline({ agents, hours }: { agents: AgentView[]; hours: number
       return s;
     };
     // A tree shows when anything in it has a segment in the window.
-    const trees = workstreamGroups(agents, (root) => subtreeAgents(root).some((a) => segsOf(a).length > 0));
+    const trees = namedGroups(agents, workstreams, (root) => subtreeAgents(root).some((a) => segsOf(a).length > 0));
     return { since, until, segsOf, trees };
-  }, [data, agents]);
+  }, [data, agents, workstreams]);
 
   if (error) return <p className="notice">Timeline unavailable: {error}</p>;
   if (!view) return <p className="empty">Loading timeline.</p>;
@@ -116,8 +118,8 @@ export function Timeline({ agents, hours }: { agents: AgentView[]; hours: number
         const rows = g.roots.flatMap((r) => rowsOf(r, 0, segsOf));
         if (rows.length === 0) return null;
         return (
-          <section key={g.lead?.key ?? "not-linked"} className={`project timeline ${g.lead ? "" : "rest"}`}>
-            <h2>{g.lead ? g.name : "Not linked"}</h2>
+          <section key={g.ws?.id ?? "not-linked"} className={`project timeline ${g.ws ? "" : "rest"}`}>
+            <h2>{g.ws ? g.ws.name : "Not linked"}</h2>
             <div className="tl-row tl-head">
               <span />
               {axis}

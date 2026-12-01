@@ -1,7 +1,7 @@
-// Followed agents that the readers could not find, with an honest reason for each.
+// Workstream threads that the readers could not find, with an honest reason for each.
 
 import type { AgentSource, FollowedUnavailable, SourceHealth } from "../shared/types.ts";
-import type { FollowedRow } from "./registry.ts";
+import type { ThreadRow } from "./registry.ts";
 
 // Observations only: the reader did not find the agent. That does not prove it was archived,
 // deleted or stopped.
@@ -14,11 +14,11 @@ const NOT_FOUND: Record<AgentSource, string> = {
 };
 
 /**
- * Followed agents missing from the snapshot. A failing source is named as the reason, since the
+ * Workstream threads missing from the snapshot. A failing source is named as the reason, since the
  * agent may still exist. presentIds: manager IDs in the snapshot.
  */
 export function unavailableFollowed(
-  rows: FollowedRow[],
+  rows: ThreadRow[],
   presentIds: ReadonlySet<string>,
   health: SourceHealth[],
 ): FollowedUnavailable[] {
@@ -28,7 +28,7 @@ export function unavailableFollowed(
     .map((r) => {
       const source = (r.source as AgentSource | null) ?? null;
       let reason: string;
-      if (!source) reason = "the registry has no agent record for this follow";
+      if (!source) reason = "the registry has no agent record for this thread";
       else if (failed.has(source)) reason = `the ${source} reader failed: ${failed.get(source)}`;
       else reason = NOT_FOUND[source] ?? "not found";
       return { id: r.id, source, kind: r.kind, title: r.title, reason };

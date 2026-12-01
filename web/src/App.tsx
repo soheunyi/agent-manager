@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import type { AgentSource, AgentStatus, AgentView, ParentSource, Role, Snapshot, SourceHealth } from "../../shared/types.ts";
 import { ROLES } from "../../shared/types.ts";
-import { mostUrgentDescendant, subtreeAgents, workstreamGroups, type TreeNode } from "../../shared/tree.ts";
+import { mostUrgentDescendant, subtreeAgents, type TreeNode } from "../../shared/tree.ts";
 import { takeToken } from "./token.ts";
 import {
   addWorkstreamThread,
@@ -17,7 +17,7 @@ import { AppNote, Conversation } from "./Conversation.tsx";
 import { Timeline, WINDOWS } from "./Timeline.tsx";
 import { Following } from "./Following.tsx";
 import { ago } from "./format.ts";
-import { filterForest, hasReliableStatus, matchingAncestors, matchesQuery } from "../../shared/following.ts";
+import { filterForest, hasReliableStatus, matchingAncestors, matchesQuery, namedGroups } from "../../shared/following.ts";
 
 type Conn = "connecting" | "live" | "lost" | "no-token";
 
@@ -38,6 +38,7 @@ const STATUS_LABEL: Record<AgentStatus, string> = {
   unknown: "unknown",
   active: "active <10 min",
   recent: "recent",
+  stopped: "stopped",
 };
 
 const ROLE_LABEL: Record<Role, string> = {
@@ -56,7 +57,8 @@ const PARENT_SOURCE_LABEL: Record<ParentSource, string> = {
 };
 
 /** Statuses that count as live. "recent" app sessions are hidden unless the toggle is on. */
-const LIVE: ReadonlySet<AgentStatus> = new Set(["working", "blocked", "done", "idle", "active", "unknown"]);
+// "stopped": a herdr agent that exited in the last AM_MAX_AGE_HOURS stays visible (the server drops older ones).
+const LIVE: ReadonlySet<AgentStatus> = new Set(["working", "blocked", "done", "idle", "active", "unknown", "stopped"]);
 
 const COLLAPSED_KEY = "am-collapsed";
 const VIEW_KEY = "am-view";
@@ -150,14 +152,14 @@ function shortPath(p: string): { name: string; parent: string } {
 }
 
 function whereLabel(a: AgentView): string {
-  return a.herdr ? a.herdr.paneId : SOURCE_LABEL[a.source];
+  return a.herdr ? a.herdr.paneId : a.stopped?.paneId ?? SOURCE_LABEL[a.source];
 }
 
 const OPEN_HINT: Record<AgentSource, string> = {
   herdr: "Focus this pane in herdr",
   "claude-app": "Open this session in the Claude app",
   "codex-app": "Open this thread in the ChatGPT app",
-  "agy-app": "Open the Antigravity app (it has no link to one conversation)",
+  "agy-app": "Open this chat's project in Antigravity (it has no link to one chat); the page then names the chat to click",
   "claude-subagent": "Open the parent session",
 };
 
@@ -170,7 +172,13 @@ function OpenButton({ agent, flash }: { agent: AgentView; flash: Flash }) {
     <button
       type="button"
       className="open"
-      title={OPEN_HINT[agent.source]}
+      title={
+        agent.stopped
+          ? agent.stopped.agentSession
+            ? "Resume this session in herdr"
+            : "Focus its old pane in herdr (no session ID to resume)"
+          : OPEN_HINT[agent.source]
+      }
       disabled={busy}
       onClick={async (e) => {
         e.stopPropagation();
@@ -199,6 +207,7 @@ function Editor({ agent, candidates, onClose }: EditorProps) {
   const currentDeclared = agent.parentSource === "declared" ? agent.parentKey : null;
   const [role, setRole] = useState<Role>(agent.role);
   const [note, setNote] = useState(agent.roleNote);
+  const [task, setTask] = useState(agent.task?.text ?? "");
   const [parentKey, setParentKey] = useState<string>(currentDeclared ?? "");
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -209,7 +218,8 @@ function Editor({ agent, candidates, onClose }: EditorProps) {
     setError(null);
     try {
       const parentId = parentKey ? (byKey.get(parentKey)?.id ?? null) : null;
-      await patchAgent(agent.id, { role, roleNote: note.trim(), parentId });
+      const taskChanged = task.trim() !== (agent.task?.text ?? "");
+      await patchAgent(agent.id, { role, roleNote: note.trim(), parentId, ...(taskChanged ? { task: task.trim() } : {}) });
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -236,6 +246,10 @@ function Editor({ agent, candidates, onClose }: EditorProps) {
         <input value={note} maxLength={200} placeholder="optional" onChange={(e) => setNote(e.target.value)} />
       </label>
       <label className="wide">
+        Task
+        <input value={task} maxLength={300} placeholder="what this agent works on now (agents set it through the skill)" onChange={(e) => setTask(e.target.value)} />
+      </label>
+      <label className="wide">
         Reports to
         <select value={parentKey} onChange={(e) => setParentKey(e.target.value)}>
           <option value="">{native ? `(app link: ${PARENT_SOURCE_LABEL[native]})` : "(nobody, top level)"}</option>
@@ -252,7 +266,7 @@ function Editor({ agent, candidates, onClose }: EditorProps) {
           Close
         </button>
         <button type="button" className="primary" disabled={saving || !agent.id} onClick={save}>
-          {saving ? "Saving" : "Save role"}
+          {saving ? "Saving" : "Save"}
         </button>
       </div>
     </div>
@@ -272,7 +286,6 @@ interface RowProps {
   setEditing: (key: string | null) => void;
   allAgents: AgentView[];
   flash: Flash;
-  setFollowed: (agent: AgentView, followed: boolean) => void;
   /** Makes `parent` the current parent of `worker` (drag and drop). */
   reassign: (worker: AgentView, parent: AgentView) => void;
   /** Extra controls for a top-level row (for example Main / Make Main in a workstream). */
@@ -283,7 +296,7 @@ interface RowProps {
 let dragged: { key: string; below: ReadonlySet<string> } | null = null;
 
 function TreeRow(props: RowProps) {
-  const { node, depth, project, now, collapsed, toggle, expandedKeys, editing, setEditing, allAgents, flash, setFollowed, reassign, rowExtra } =
+  const { node, depth, project, now, collapsed, toggle, expandedKeys, editing, setEditing, allAgents, flash, reassign, rowExtra } =
     props;
   const [dropOk, setDropOk] = useState(false);
   const a = node.agent;
@@ -307,7 +320,7 @@ function TreeRow(props: RowProps) {
   return (
     <li className="node">
       <div
-        className={`agent ${isEditing ? "editing" : ""} ${dropOk ? "drop-target" : ""}`}
+        className={`agent ${isEditing ? "editing" : ""} ${dropOk ? "drop-target" : ""} ${a.stopped ? "stopped" : ""}`}
         style={{ paddingLeft: 14 + depth * 22 }}
         onClick={() => setEditing(isEditing ? null : a.key)}
         // Drag a row onto another row to make that row its current parent. The server checks cycles too.
@@ -387,25 +400,12 @@ function TreeRow(props: RowProps) {
             <span className={`status s-${a.status}`}>{STATUS_LABEL[a.status]}</span>
           )}
           <span className="ago">{ago(a.lastActivityAt, now)}</span>
-          {a.id && (
-            <button
-              type="button"
-              className={`follow ${a.followed ? "on" : ""}`}
-              title={a.followed ? "Unfollow this thread" : "Follow this thread in the Following tab"}
-              onClick={(e) => {
-                e.stopPropagation();
-                setFollowed(a, !a.followed);
-              }}
-            >
-              {a.followed ? "Following" : "Follow"}
-            </button>
-          )}
           <OpenButton agent={a} flash={flash} />
         </span>
       </div>
       {isEditing && (
         <div className="panel" onClick={(e) => e.stopPropagation()}>
-          {a.source === "herdr" && a.id ? <Conversation agent={a} /> : <AppNote agent={a} />}
+          {a.herdr && a.id ? <Conversation agent={a} /> : <AppNote agent={a} />}
           <Editor agent={a} candidates={candidates} onClose={() => setEditing(null)} />
         </div>
       )}
@@ -446,7 +446,8 @@ export function App() {
   const [toast, setToast] = useState<{ text: string; bad: boolean } | null>(null);
   useEffect(() => {
     if (!toast) return;
-    const t = setTimeout(() => setToast(null), 5000);
+    // Long messages (for example the Antigravity chat to click) stay longer.
+    const t = setTimeout(() => setToast(null), toast.text.length > 80 ? 10_000 : 5000);
     return () => clearTimeout(t);
   }, [toast]);
   const flash: Flash = (text, bad = false) => setToast({ text, bad });
@@ -457,17 +458,18 @@ export function App() {
   }, []);
 
   const agents = snapshot?.agents ?? [];
+  const workstreams = useMemo(() => snapshot?.workstreams ?? [], [snapshot]);
   const q = query.trim();
   const isMatch = (a: AgentView) => matchesQuery(a, q);
   // A root shows when it or anything below it is live, so a live subagent keeps its old parent visible.
   // A search covers every session, older ones included.
   const trees = useMemo(
     () =>
-      workstreamGroups(agents, (root) => q !== "" || showRecent || subtreeAgents(root).some((a) => LIVE.has(a.status)))
+      namedGroups(agents, workstreams, (root) => q !== "" || showRecent || subtreeAgents(root).some((a) => LIVE.has(a.status)))
         .map((t) => (q ? { ...t, roots: filterForest(t.roots, isMatch) } : t))
         .filter((t) => t.roots.length > 0),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [agents, showRecent, q],
+    [agents, workstreams, showRecent, q],
   );
   const timelineAgents = useMemo(
     () => (q ? trees.flatMap((t) => t.roots.flatMap(subtreeAgents)) : agents),
@@ -477,15 +479,22 @@ export function App() {
     () => q ? matchingAncestors(trees.flatMap((t) => t.roots), (a) => matchesQuery(a, q)) : undefined,
     [q, trees],
   );
-  const setFollowed = (agent: Pick<AgentView, "id" | "title">, followed: boolean) => {
-    patchAgent(agent.id, { followed })
-      .then(() => flash(followed ? `Following “${agent.title}”` : `Unfollowed “${agent.title}”`))
-      .catch((err: unknown) => flash(err instanceof Error ? err.message : String(err), true));
-  };
   // Explicit reassignment by drag and drop. The server checks cycles and records the change as made by "user".
   const reassign = (worker: AgentView, parent: AgentView) => {
     patchAgent(worker.id, { parentId: parent.id })
       .then(() => flash(`“${worker.title}” now reports to “${parent.title}”`))
+      .catch((err: unknown) => flash(err instanceof Error ? err.message : String(err), true));
+  };
+  // Drop on "Not linked": clears the declared parent. A parent link reported by the app itself stays.
+  const detach = (worker: AgentView) => {
+    patchAgent(worker.id, { parentId: null })
+      .then(() =>
+        flash(
+          worker.parentSource === "declared" || worker.parentSource === null
+            ? `“${worker.title}” reports to no one now`
+            : `Cleared the set parent of “${worker.title}”; its app still reports a parent`,
+        ),
+      )
       .catch((err: unknown) => flash(err instanceof Error ? err.message : String(err), true));
   };
   // Workstream changes; each reports failures in the toast.
@@ -496,10 +505,10 @@ export function App() {
     rename: (id: string, name: string) => wsAction(patchWorkstream(id, { name }), `Renamed to “${name}”`),
     setMain: (id: string, a: AgentView) => wsAction(patchWorkstream(id, { mainAgentId: a.id }), `Main is now “${a.title}”`),
     addThread: (id: string, a: AgentView) => wsAction(addWorkstreamThread(id, a.id), `Added “${a.title}”`),
-    removeThread: (id: string, a: AgentView) => wsAction(removeWorkstreamThread(id, a.id), `Removed “${a.title}” from the workstream`),
-    remove: (id: string) => wsAction(deleteWorkstream(id), "Workstream deleted; its threads stay followed"),
+    removeThread: (id: string, a: Pick<AgentView, "id" | "title">) => wsAction(removeWorkstreamThread(id, a.id), `Removed “${a.title}” from the workstream`),
+    remove: (id: string) => wsAction(deleteWorkstream(id), "Workstream deleted; its threads are in Not linked now"),
   };
-  const rowProps = { now, collapsed, toggle, editing, setEditing, allAgents: agents, flash, setFollowed, reassign };
+  const rowProps = { now, collapsed, toggle, editing, setEditing, allAgents: agents, flash, reassign };
   const shownCount = useMemo(
     () => new Set(trees.flatMap((t) => t.roots.flatMap(subtreeAgents)).map((a) => a.key)).size,
     [trees],
@@ -523,7 +532,7 @@ export function App() {
         <nav className="tabs">
           <div className="tablist" role="tablist">
             <button type="button" role="tab" aria-selected={tab === "following"} onClick={() => setTab("following")}>
-              Following
+              Workstreams
             </button>
             <button type="button" role="tab" aria-selected={tab === "all"} onClick={() => setTab("all")}>
               All sessions
@@ -532,7 +541,7 @@ export function App() {
           <input
             className="search"
             type="search"
-            placeholder={tab === "following" ? "Search threads" : "Search all sessions"}
+            placeholder={tab === "following" ? "Search workstreams" : "Search all sessions"}
             aria-label="Search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
@@ -548,10 +557,9 @@ export function App() {
             query={q}
             missing={snapshot.followedMissing ?? 0}
             unavailable={snapshot.followedUnavailable ?? []}
-            setFollowed={setFollowed}
             renderOpen={(a) => <OpenButton agent={a} flash={flash} />}
-            renderTimeline={(list) => <Timeline agents={list} hours={hours} />}
-            workstreams={snapshot.workstreams ?? []}
+            renderTimeline={(list) => <Timeline agents={list} hours={hours} workstreams={workstreams} />}
+            workstreams={workstreams}
             actions={workstreamActions}
             renderWorker={(node, expandedKeys, rowExtra) => (
               <TreeRow
@@ -608,19 +616,44 @@ export function App() {
 
       {tab === "all" && (
       <main>
-        {mode === "timeline" && snapshot && <Timeline agents={timelineAgents} hours={hours} />}
+        {mode === "timeline" && snapshot && <Timeline agents={timelineAgents} hours={hours} workstreams={workstreams} />}
         {mode === "tree" && trees.map((g) => {
           const count = new Set(g.roots.flatMap(subtreeAgents).map((a) => a.key)).size;
+          const ws = g.ws;
+          const mainMark = (a: AgentView) =>
+            ws && a.id === ws.mainId ? (
+              <span className="main-badge" title="Main: the default Open target of this workstream">★ Main</span>
+            ) : null;
           return (
-            <section key={g.lead?.key ?? "not-linked"} className={`project ${g.lead ? "" : "rest"}`}>
+            <section key={ws?.id ?? "not-linked"} className={`project ${ws ? "" : "rest"}`}>
               <h2
+                className={ws ? "" : "drop-detach"}
                 title={
-                  g.lead
-                    ? "Workstream: a user-interface agent and everything that reports to it"
-                    : "Agents that report to no user-interface agent. Set “Reports to” on a row to move it."
+                  ws
+                    ? "Workstream: its threads and everything that reports to them. Drop a top-level thread here to add it."
+                    : "Agents in no workstream. Drop a row here to clear its parent, or drag it onto a workstream thread."
                 }
+                onDragOver={(e) => {
+                  if (!dragged) return;
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = "move";
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  const from = dragged ? agents.find((x) => x.key === dragged!.key) : undefined;
+                  dragged = null;
+                  if (!from) return;
+                  // On "Not linked": clear the parent. On a workstream name: add a top-level thread to it.
+                  if (!ws) {
+                    if (from.parentKey) detach(from);
+                  } else if (from.parentKey) {
+                    flash("Only a top-level thread can join a workstream. Drop a worker on a thread row instead.", true);
+                  } else if (!ws.threadIds.includes(from.id)) {
+                    workstreamActions.addThread(ws.id, from);
+                  }
+                }}
               >
-                {g.lead ? g.name : "Not linked"}
+                {ws ? ws.name : "Not linked"}
                 <span className="count">{count}</span>
               </h2>
               <ul className="tree">
@@ -631,6 +664,7 @@ export function App() {
                     depth={0}
                     project=""
                     expandedKeys={searchExpandedKeys}
+                    rowExtra={ws ? mainMark : undefined}
                     {...rowProps}
                   />
                 ))}

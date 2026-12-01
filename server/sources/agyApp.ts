@@ -25,6 +25,8 @@ export interface AgyRow {
   killed: number;
   parent_conversation_id?: string;
   agent_name?: string;
+  /** Antigravity project of the conversation. The Open button opens this project (there is no link to one chat). */
+  project_id?: string | null;
 }
 
 /** Maps Antigravity run states (for example CASCADE_RUN_STATUS_IDLE) to manager states. */
@@ -65,7 +67,7 @@ export function agyRowToView(row: AgyRow, now: number): AgentView {
     lastActivityAt: Number.isNaN(last) ? null : last,
     parentKey: parent ? `agy-app:${parent}` : null,
     parentSource: parent ? "agy-parent" : null,
-    app: { id: row.conversation_id, model: null },
+    app: { id: row.conversation_id, model: null, ...(row.project_id ? { projectId: row.project_id } : {}) },
   };
 }
 
@@ -73,7 +75,7 @@ export function readAgyAppConversations(
   now: number,
   maxAgeMs: number,
   dbPath = AGY_SUMMARIES_DB,
-  /** Native IDs of followed agents. They are read even when older than maxAgeMs. Killed conversations stay hidden. */
+  /** Native IDs of workstream threads. They are read even when older than maxAgeMs. Killed conversations stay hidden. */
   keep: ReadonlySet<string> = new Set(),
 ): AgentView[] {
   // A plain read-only open fails with SQLITE_CANTOPEN on this file. immutable=1 skips locking;
@@ -81,10 +83,13 @@ export function readAgyAppConversations(
   const uri = `${pathToFileURL(dbPath).href}?mode=ro&immutable=1`;
   const db = new DatabaseSync(uri, { readOnly: true });
   try {
+    // project_id is missing in older Antigravity versions; select it only when the column exists.
+    const cols = db.prepare("pragma table_info(conversation_summaries)").all() as { name: string }[];
+    const projectCol = cols.some((c) => c.name === "project_id") ? ", project_id" : "";
     const rows = db
       .prepare(
         `select conversation_id, title, status, source, workspace_uris, last_modified_time, killed,
-                parent_conversation_id, agent_name
+                parent_conversation_id, agent_name${projectCol}
            from conversation_summaries
           where source != 'CORTEX_TRAJECTORY_SOURCE_CLI'
             and killed = 0
@@ -92,7 +97,7 @@ export function readAgyAppConversations(
           limit 400`,
       )
       .all() as unknown as AgyRow[];
-    // Followed conversations beyond the 400 newest rows: looked up by ID.
+    // Workstream conversations beyond the 400 newest rows: looked up by ID.
     const listed = new Set(rows.map((r) => r.conversation_id));
     const extra = [...keep].filter((id) => !listed.has(id));
     if (extra.length > 0) {
@@ -100,7 +105,7 @@ export function readAgyAppConversations(
         ...(db
           .prepare(
             `select conversation_id, title, status, source, workspace_uris, last_modified_time, killed,
-                    parent_conversation_id, agent_name
+                    parent_conversation_id, agent_name${projectCol}
                from conversation_summaries
               where source != 'CORTEX_TRAJECTORY_SOURCE_CLI'
                 and killed = 0

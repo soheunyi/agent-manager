@@ -56,7 +56,7 @@ export function subagentToView(
   };
 }
 
-/** Claude Code session IDs of followed subagents (their native ID is `<session id>:<agent id>`). */
+/** Claude Code session IDs of subagents that are workstream threads (their native ID is `<session id>:<agent id>`). */
 export function subagentSessionIds(followed: ReadonlySet<string>): Set<string> {
   const out = new Set<string>();
   for (const id of followed) {
@@ -100,7 +100,7 @@ export async function readClaudeSubagents(
   parents: AgentView[],
   now: number,
   maxAgeMs: number,
-  /** Followed subagents as `<session id>:<agent id>`. They are read even when older than maxAgeMs. */
+  /** Subagents that are workstream threads, as `<session id>:<agent id>`. They are read even when older than maxAgeMs. */
   keep: ReadonlySet<string> = new Set(),
   projectsDir = CLAUDE_PROJECTS_DIR,
 ): Promise<AgentView[]> {

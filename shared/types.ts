@@ -2,7 +2,7 @@
 
 export type AgentSource = "herdr" | "claude-app" | "codex-app" | "agy-app" | "claude-subagent";
 
-/** herdr lifecycle states, plus "active"/"recent" guesses for app sessions. */
+/** herdr lifecycle states, plus "active"/"recent" guesses for app sessions, and "stopped" for a herdr agent that exited. */
 export type AgentStatus =
   | "idle"
   | "working"
@@ -10,7 +10,8 @@ export type AgentStatus =
   | "done"
   | "unknown"
   | "active"
-  | "recent";
+  | "recent"
+  | "stopped";
 
 export const ROLES = ["user-interface", "orchestrator", "executor", "reviewer", "unassigned"] as const;
 export type Role = (typeof ROLES)[number];
@@ -37,8 +38,6 @@ export interface AgentView {
   /** Key of the parent agent in this snapshot, or null for a top-level agent. */
   parentKey: string | null;
   parentSource: ParentSource | null;
-  /** True when the user follows this agent as a main thread (Following tab). Set from the registry. */
-  followed?: boolean;
   /** Latest task the agent (or the user) recorded. Separate from the workstream name. */
   task?: TaskView;
   /** Role reported by the app itself (for example a Codex subagent's "architect"). Display only. */
@@ -54,10 +53,21 @@ export interface AgentView {
     /** Manager tokens found on the pane (am_role, am_parent, am_id), as herdr returned them. */
     tokens?: Record<string, string>;
   };
+  /**
+   * A herdr agent that exited recently (herdr no longer lists it). Shown from its registry record.
+   * Open resumes the session when its ID is known, else focuses the old pane.
+   */
+  stopped?: {
+    paneId: string | null;
+    agentSession: string | null;
+    stoppedAt: number;
+  };
   app?: {
     /** Native session/thread/conversation ID in the app. */
     id: string;
     model: string | null;
+    /** Antigravity only: the conversation's project ID. */
+    projectId?: string;
     /** Claude app only: the Claude Code session ID behind the app session. */
     cliSessionId?: string | null;
   };
@@ -75,12 +85,12 @@ export interface Snapshot {
   generatedAt: number;
   agents: AgentView[];
   health: SourceHealth[];
-  /** Number of followed agents that are not in this snapshot. Equals followedUnavailable.length. */
+  /** Number of workstream threads that are not in this snapshot. Equals followedUnavailable.length. */
   followedMissing?: number;
   /**
-   * Followed agents that could not be found (archived or deleted in the app, an exited herdr agent,
-   * or a source that failed to read). Followed app sessions past AM_MAX_AGE_HOURS are still read, so
-   * they are in `agents`, not here. Unfollow with PATCH /api/agents/:id {"followed": false}.
+   * Workstream threads that could not be found (archived or deleted in the app, an exited herdr agent,
+   * or a source that failed to read). Threads past AM_MAX_AGE_HOURS are still read, so they are in
+   * `agents`, not here. The field name is kept from the earlier Follow feature.
    */
   followedUnavailable?: FollowedUnavailable[];
   workstreams?: WorkstreamView[];
@@ -141,7 +151,7 @@ export interface HandoffRequest {
 }
 
 export interface FollowedUnavailable {
-  /** Manager ID (use it to unfollow). */
+  /** Manager ID (use it to remove the thread from its workstream). */
   id: string;
   source: AgentSource | null;
   kind: string | null;
@@ -177,6 +187,6 @@ export interface AgentPatch {
   role?: Role;
   roleNote?: string;
   parentId?: string | null;
-  /** Follow (true) or unfollow (false) this agent as a main thread. */
-  followed?: boolean;
+  /** Sets the agent's current task, recorded as written by "user". An empty string clears it. */
+  task?: string;
 }

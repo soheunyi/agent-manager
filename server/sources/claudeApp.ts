@@ -65,10 +65,10 @@ export async function readClaudeAppSessions(
   now: number,
   maxAgeMs: number,
   dir = CLAUDE_SESSIONS_DIR,
-  /** Native IDs of followed agents. They are read even when older than maxAgeMs. Archived sessions stay hidden. */
+  /** Native IDs of workstream threads. They are read even when older than maxAgeMs. Archived sessions stay hidden. */
   keep: ReadonlySet<string> = new Set(),
   /**
-   * Claude Code session IDs (cliSessionId) to keep past maxAgeMs: parents of followed subagents,
+   * Claude Code session IDs (cliSessionId) to keep past maxAgeMs: parents of subagents that are workstream threads,
    * so the subagent can be read and opened through its parent. Archived sessions stay hidden.
    */
   keepCliSessions: ReadonlySet<string> = new Set(),

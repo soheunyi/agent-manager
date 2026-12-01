@@ -2,6 +2,7 @@
 
 import type { AgentSource, AgentView, Snapshot, SourceHealth } from "../shared/types.ts";
 import type { HerdrAgent } from "./herdr.ts";
+import type { RegistryRow } from "./registry.ts";
 
 /** Fields every reader fills the same way; the registry sets id and role later. */
 export const VIEW_DEFAULTS = {
@@ -40,6 +41,24 @@ export function herdrAgentToView(a: HerdrAgent): AgentView {
       agentSession: a.agent_session?.value ?? null,
       ...(tokens ? { tokens } : {}),
     },
+  };
+}
+
+/** Key prefix of stopped herdr agents. The registry ID follows, since the pane may now hold another agent. */
+export const STOPPED_KEY = "herdr-stopped:";
+
+/** A herdr agent that exited, from its registry record. registry.ts applyRegistry fills role and parent. */
+export function stoppedHerdrView(row: RegistryRow): AgentView {
+  return {
+    ...VIEW_DEFAULTS,
+    key: `${STOPPED_KEY}${row.id}`,
+    source: "herdr",
+    kind: row.kind ?? "unknown",
+    title: row.title || row.pane_id || "stopped agent",
+    status: "stopped",
+    projects: row.cwd ? [row.cwd] : [],
+    lastActivityAt: row.ended_at,
+    stopped: { paneId: row.pane_id, agentSession: row.agent_session, stoppedAt: row.ended_at ?? row.last_seen_at },
   };
 }
 

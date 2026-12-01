@@ -3,7 +3,6 @@ import { Registry, STATUS_KEEP_MS } from "../server/registry.ts";
 import { resolveParentToken, tokenAdoptions } from "../server/mirror.ts";
 import { herdrAgentToView } from "../server/snapshot.ts";
 import { herdrTerminalApp, openTarget } from "../server/open.ts";
-import { buildForest, workstreams } from "../shared/tree.ts";
 import type { AgentView } from "../shared/types.ts";
 import { herdrView, view } from "./helpers.ts";
 
@@ -87,30 +86,6 @@ describe("herdr pane tokens", () => {
     expect(resolveParentToken("claude-app:local_abc", [app, pane], rows)).toBe(appId);
     expect(resolveParentToken("w1:p1", [app, pane], rows)).toBe(rows.get(pane.key)!.id);
     expect(resolveParentToken("nothing", [app, pane], rows)).toBeNull();
-  });
-});
-
-describe("workstreams", () => {
-  it("gives each top-level user-interface agent a lane, then the rest", () => {
-    const agents = [
-      view({ key: "ui1", role: "user-interface", roleNote: "theory" }),
-      view({ key: "w1", parentKey: "ui1" }),
-      view({ key: "ui2", role: "user-interface", title: "Application thread" }),
-      view({ key: "loose" }),
-    ];
-    const lanes = workstreams(buildForest(agents));
-    expect(lanes.map((l) => [l.name, l.roots.map((r) => r.agent.key)])).toEqual([
-      ["theory", ["ui1"]],
-      ["Application thread", ["ui2"]],
-      ["", ["loose"]],
-    ]);
-    expect(lanes[0]!.roots[0]!.children.map((c) => c.agent.key)).toEqual(["w1"]);
-  });
-
-  it("gives one lane with no lead when the project has no user-interface agent", () => {
-    const lanes = workstreams(buildForest([view({ key: "a" })]));
-    expect(lanes).toHaveLength(1);
-    expect(lanes[0]!.lead).toBeNull();
   });
 });
 

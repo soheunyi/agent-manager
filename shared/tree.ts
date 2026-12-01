@@ -22,6 +22,7 @@ export const STATUS_URGENCY: Record<AgentStatus, number> = {
   idle: 4,
   unknown: 5,
   recent: 6,
+  stopped: 7,
 };
 
 /**
@@ -96,50 +97,4 @@ export function projectTrees(agents: AgentView[], keep: (root: TreeNode) => bool
     }),
   );
   return groups.map((g) => ({ project: g.project, roots: g.agents.map((a) => byKey.get(a.key)!) }));
-}
-
-export interface Workstream {
-  /** The user-interface agent that leads this workstream, or null for agents in no workstream. */
-  lead: AgentView | null;
-  /** The lead's role note, else its title. Empty for the no-workstream lane. */
-  name: string;
-  roots: TreeNode[];
-}
-
-/**
- * Splits a project's roots into workstreams: one per top-level user-interface agent (with everything
- * below it), then one lane with lead null for the other roots. Membership follows the parent chain only.
- * A project with no user-interface agent gives one lane with lead null.
- */
-export function workstreams(roots: TreeNode[]): Workstream[] {
-  const lanes: Workstream[] = [];
-  const rest: TreeNode[] = [];
-  for (const r of roots) {
-    if (r.agent.role === "user-interface") lanes.push({ lead: r.agent, name: r.agent.roleNote.trim() || r.agent.title, roots: [r] });
-    else rest.push(r);
-  }
-  if (rest.length > 0 || lanes.length === 0) lanes.push({ lead: null, name: "", roots: rest });
-  return lanes;
-}
-
-/** Most recent activity anywhere in a subtree, or 0. */
-function lastActivity(node: TreeNode): number {
-  return Math.max(0, ...subtreeAgents(node).map((a) => a.lastActivityAt ?? 0));
-}
-
-/**
- * Top-level groups for the whole page, independent of folders: one per top-level user-interface agent
- * (with everything that reports to it), then one group with lead null for all other roots.
- * Folders are not used, because one thread can span several folders and agents often start in ~.
- * Lead groups with a herdr agent come first, then by latest activity in the group.
- * keep(root) decides which roots to show (for example: hide old sessions with no live child).
- */
-export function workstreamGroups(agents: AgentView[], keep: (root: TreeNode) => boolean = () => true): Workstream[] {
-  const lanes = workstreams(buildForest(agents).filter(keep));
-  const leads = lanes.filter((l) => l.lead);
-  const rest = lanes.filter((l) => !l.lead && l.roots.length > 0);
-  const hasHerdr = (l: Workstream) => (l.roots.some((r) => subtreeAgents(r).some((a) => a.source === "herdr")) ? 1 : 0);
-  const last = (l: Workstream) => Math.max(0, ...l.roots.map(lastActivity));
-  leads.sort((x, y) => hasHerdr(y) - hasHerdr(x) || last(y) - last(x) || x.name.localeCompare(y.name));
-  return [...leads, ...rest];
 }

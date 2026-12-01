@@ -4,6 +4,9 @@
 // herdr -> manager: an agent that starts a worker can label it with
 // `herdr pane report-metadata <pane> --source agent-manager --token am_role=... --token am_parent=...`,
 // and the manager adopts those values (tokenAdoptions).
+// Tokens stay on the pane, not on the agent. An agent is identified by its registry record (its own
+// session ID when herdr knows it), so labels whose am_id names another record belong to an earlier
+// agent in that pane: they are not adopted, and the mirror clears them.
 
 import { ROLES, type AgentPatch, type AgentView, type Role } from "../shared/types.ts";
 import type { RegistryRow } from "./registry.ts";
@@ -38,9 +41,10 @@ export function mirrorPlan(agents: AgentView[], written: Map<string, string>): M
     live.add(a.herdr.paneId);
     const want = desiredTokens(a, byKey);
     const had = written.get(a.herdr.paneId);
+    const stale = !!a.herdr.tokens?.am_id && a.herdr.tokens.am_id !== a.id;
     if (want) {
-      if (had !== JSON.stringify(want)) plan.set(a.herdr.paneId, want);
-    } else if (had !== undefined) {
+      if (had !== JSON.stringify(want) || stale) plan.set(a.herdr.paneId, want);
+    } else if (had !== undefined || stale) {
       plan.set(a.herdr.paneId, Object.fromEntries(TOKEN_NAMES.map((n) => [n, null])));
     }
   }
@@ -73,6 +77,7 @@ export function resolveParentToken(value: string, views: AgentView[], rows: Map<
  * A token is adopted only when it differs from what the manager last wrote on that pane
  * (so a stale token never undoes a change made in the web UI) and from the registry value.
  * An am_parent that names no agent in the snapshot is skipped; it is tried again on the next refresh.
+ * Tokens whose am_id names another registry record are skipped (an earlier agent in the same pane).
  */
 export function tokenAdoptions(
   views: AgentView[],
@@ -84,6 +89,8 @@ export function tokenAdoptions(
     const tokens = v.herdr?.tokens;
     const row = rows.get(v.key);
     if (!tokens || !row || !v.herdr) continue;
+    // Labels written for an earlier agent in this pane.
+    if (tokens.am_id && tokens.am_id !== row.id) continue;
     const last = JSON.parse(written.get(v.herdr.paneId) ?? "{}") as PaneTokens;
     const patch: AgentPatch = {};
     const role = tokens.am_role;

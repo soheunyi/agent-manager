@@ -95,6 +95,37 @@ export async function promptAgent(paneId: string, text: string, socketPath = DEF
   await herdrRequest("agent.prompt", { target: paneId, text }, socketPath, 10_000);
 }
 
+/** Pane IDs that exist now. */
+export async function listPaneIds(socketPath = DEFAULT_SOCKET): Promise<Set<string>> {
+  const result = await herdrRequest<{ panes: { pane_id: string }[] }>("pane.list", {}, socketPath);
+  return new Set(result.panes.map((p) => p.pane_id));
+}
+
+/** Makes a pane the focused pane in herdr (it need not run an agent). */
+export async function focusPane(paneId: string, socketPath = DEFAULT_SOCKET): Promise<void> {
+  await herdrRequest("pane.focus", { pane_id: paneId }, socketPath);
+}
+
+/** Creates a workspace in cwd and returns its first pane. */
+export async function createWorkspacePane(cwd: string | null, socketPath = DEFAULT_SOCKET): Promise<string> {
+  const result = await herdrRequest<{ root_pane: { pane_id: string } }>("workspace.create", { cwd, focus: true }, socketPath);
+  return result.root_pane.pane_id;
+}
+
+/**
+ * Starts a supported agent in a pane that is at its shell prompt (herdr agent.start), with extra
+ * agent arguments, and waits until herdr detects it ready.
+ */
+export async function startAgent(
+  paneId: string,
+  name: string,
+  kind: string,
+  args: string[],
+  socketPath = DEFAULT_SOCKET,
+): Promise<void> {
+  await herdrRequest("agent.start", { name, kind, pane_id: paneId, args, timeout_ms: 30_000 }, socketPath, 35_000);
+}
+
 /** Makes the agent's pane the focused pane in herdr. */
 export async function focusAgent(paneId: string, socketPath = DEFAULT_SOCKET): Promise<void> {
   await herdrRequest("agent.focus", { target: paneId }, socketPath);

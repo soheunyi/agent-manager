@@ -29,7 +29,7 @@ import {
   readAgent,
   reportPaneTokens,
 } from "./herdr.ts";
-import { collect, herdrAgentToView } from "./snapshot.ts";
+import { collect, herdrAgentToView, stoppedHerdrView } from "./snapshot.ts";
 import { readClaudeAppSessions } from "./sources/claudeApp.ts";
 import { readCodexAppThreads } from "./sources/codexApp.ts";
 import { readAgyAppConversations } from "./sources/agyApp.ts";
@@ -37,7 +37,7 @@ import { readClaudeSubagents, subagentSessionIds } from "./sources/claudeSubagen
 import { loadOrCreateToken, tokenFromRequest, tokenMatches } from "./auth.ts";
 import { Registry, RegistryError, REGISTRY_FILE, applyRegistry, type MessageRow, type RegistryRow } from "./registry.ts";
 import { mirrorPlan, tokenAdoptions } from "./mirror.ts";
-import { openOnMac, openTarget, raiseHerdrTerminal } from "./open.ts";
+import { openOnMac, openTarget, raiseHerdrTerminal, resumeStopped } from "./open.ts";
 import { unavailableFollowed } from "./followed.ts";
 import { handoff, sendMessage, setTask, type ActionContext } from "./actions.ts";
 
@@ -66,12 +66,12 @@ const writtenTokens = new Map<string, string>();
 
 async function refresh(): Promise<void> {
   const now = Date.now();
-  // Followed sessions are read even past the age limit; this is a short list of IDs per source.
+  // Workstream threads are read even past the age limit; this is a short list of IDs per source.
   let keep = new Map<string, Set<string>>();
   try {
-    keep = registry.followedExternalIds();
+    keep = registry.threadExternalIds();
   } catch (err) {
-    console.error("follow lookup failed:", err instanceof Error ? err.message : err);
+    console.error("workstream thread lookup failed:", err instanceof Error ? err.message : err);
   }
   const keepOf = (source: string): ReadonlySet<string> => keep.get(source) ?? new Set();
   const raw = await collect(
@@ -81,7 +81,7 @@ async function refresh(): Promise<void> {
         watcher.setPanes(agents.map((a) => a.pane_id));
         return agents.map(herdrAgentToView);
       },
-      // Also keeps old parents of followed Claude subagents (matched by cliSessionId), and no others.
+      // Also keeps old parents of Claude subagents that are workstream threads (matched by cliSessionId), and no others.
       "claude-app": () =>
         readClaudeAppSessions(now, MAX_AGE_MS, undefined, keepOf("claude-app"), subagentSessionIds(keepOf("claude-subagent"))),
       "codex-app": () => readCodexAppThreads(now, MAX_AGE_MS, undefined, keepOf("codex-app")),
@@ -100,8 +100,20 @@ async function refresh(): Promise<void> {
     const herdrOk = raw.health.some((h) => h.source === "herdr" && h.ok);
     const rows = registry.reconcile(raw.agents, now, herdrOk);
     adoptTokens(raw.agents, rows);
-    const followed = registry.followedIds();
-    agents = applyRegistry(raw.agents, rows).map((a) => (followed.has(a.id) ? { ...a, followed: true } : a));
+    // herdr agents that exited stay visible as "stopped" for AM_MAX_AGE_HOURS (workstream threads always),
+    // so their workers keep their place in the tree. They are not reconciled: herdr no longer lists them.
+    const threadIds = new Set(registry.threadRows().map((r) => r.id));
+    const stoppedRows = new Map(registry.recentlyStoppedHerdr(now - MAX_AGE_MS).map((r) => [r.id, r]));
+    for (const id of threadIds) {
+      const r = registry.get(id);
+      if (r && r.source === "herdr" && r.ended_at !== null) stoppedRows.set(r.id, r);
+    }
+    const stopped = [...stoppedRows.values()].map((r) => {
+      const v = stoppedHerdrView(r);
+      rows.set(v.key, r);
+      return v;
+    });
+    agents = applyRegistry([...raw.agents, ...stopped], rows);
     const tasks = registry.latestTasks();
     agents = agents.map((a) => {
       const t = tasks.get(a.id);
@@ -110,8 +122,9 @@ async function refresh(): Promise<void> {
     workstreams = registry
       .listWorkstreams()
       .map((w) => ({ id: w.id, name: w.name, mainId: w.main_agent_id, threadIds: w.thread_ids }));
-    registry.rememberFollowedTitles(agents);
-    followedUnavailable = unavailableFollowed(registry.followedRows(), new Set(agents.map((a) => a.id)), health);
+    // Workstream threads that the readers could not find.
+    registry.rememberThreadTitles(agents);
+    followedUnavailable = unavailableFollowed(registry.threadRows(), new Set(agents.map((a) => a.id)), health);
     registry.recordStatuses(agents, now);
     health.push({ source: "registry", ok: true, error: null, count: agents.length });
   } catch (err) {
@@ -303,14 +316,7 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
       if ("role" in body) patch.role = body.role;
       if ("roleNote" in body) patch.roleNote = body.roleNote;
       if ("parentId" in body) patch.parentId = body.parentId;
-      if ("followed" in body) patch.followed = body.followed;
-      // A follow row can outlive its agent record. Unfollowing it must still work.
-      if (!registry.get(m[1]!) && Object.keys(patch).length === 1 && patch.followed === false) {
-        if (!registry.unfollow(m[1]!)) throw new RegistryError(404, "unknown agent");
-        await refresh();
-        sendJson(res, 200, { id: m[1]!, followed: false });
-        return;
-      }
+      if ("task" in body) patch.task = body.task;
       const row = registry.update(m[1]!, patch, parentMap());
       await refresh();
       sendJson(res, 200, {
@@ -318,7 +324,6 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
         role: row.role,
         roleNote: row.role_note,
         parentId: row.parent_id,
-        followed: registry.followedIds().has(row.id),
       });
     } catch (err) {
       if (err instanceof RegistryError) sendJson(res, err.status, { error: err.message });
@@ -453,7 +458,12 @@ async function handleOpen(res: http.ServerResponse, agent: AgentView): Promise<v
     return;
   }
   try {
-    if (target.kind === "herdr") {
+    if (target.kind === "resume") {
+      const msg = await resumeStopped(target, HERDR_SOCKET);
+      const app = await raiseHerdrTerminal().catch(() => null);
+      await refresh();
+      sendJson(res, 200, { opened: app ? msg : `${msg}; no herdr window is open, run herdr in a terminal to see it` });
+    } else if (target.kind === "herdr") {
       await focusAgent(target.paneId, HERDR_SOCKET);
       const app = await raiseHerdrTerminal().catch(() => null);
       sendJson(res, 200, {
@@ -461,7 +471,14 @@ async function handleOpen(res: http.ServerResponse, agent: AgentView): Promise<v
       });
     } else {
       await openOnMac(target);
-      sendJson(res, 200, { opened: target.kind === "url" ? target.url : target.app });
+      // Antigravity cannot open one chat from outside, so name the chat to click.
+      const opened =
+        agent.source === "agy-app"
+          ? `Antigravity ${target.kind === "url" ? "at the chat's project" : "app"}. Click the chat “${agent.title}” there (Antigravity has no link to one chat).`
+          : target.kind === "url"
+            ? target.url
+            : target.app;
+      sendJson(res, 200, { opened });
     }
   } catch (err) {
     sendJson(res, 502, { error: err instanceof Error ? err.message : String(err) });

@@ -23,6 +23,9 @@ export interface RegistryRow {
   created_at: number;
   last_seen_at: number;
   ended_at: number | null;
+  /** herdr agents: last title and folder seen, so a stopped agent can still be shown. */
+  title?: string | null;
+  cwd?: string | null;
 }
 
 export interface MessageRow {
@@ -38,9 +41,10 @@ export interface MessageRow {
   error: string | null;
 }
 
-export interface FollowedRow {
+/** A workstream thread with what is needed to find it again. */
+export interface ThreadRow {
   id: string;
-  /** Null when the follows row points at an agent the registry no longer has. */
+  /** Null when the thread row points at an agent the registry no longer has. */
   source: string | null;
   kind: string | null;
   external_id: string | null;
@@ -159,7 +163,8 @@ export class Registry {
       create table if not exists workstream_threads (
         agent_id      text primary key,
         workstream_id text not null,
-        added_at      integer not null
+        added_at      integer not null,
+        title         text
       );
       create table if not exists agent_tasks (
         id            integer primary key autoincrement,
@@ -182,21 +187,25 @@ export class Registry {
         message_id    integer
       );
       create index if not exists parent_changes_agent on parent_changes(agent_id, at);
-      create table if not exists follows (
-        agent_id      text primary key,
-        followed_at   integer not null
-      );
       create unique index if not exists agents_external on agents(source, external_id) where external_id is not null;
       create index if not exists agents_session on agents(source, agent_session);
       create index if not exists agents_pane on agents(source, pane_id) where ended_at is null;
     `);
-    this.ensureFollowTitle();
+    this.ensureThreadTitle();
+    this.ensureAgentColumns();
   }
 
-  /** Adds follows.title (last known title) to a follows table created before it existed. No row changes. */
-  private ensureFollowTitle(): void {
-    const cols = this.db.prepare("pragma table_info(follows)").all() as { name: string }[];
-    if (!cols.some((c) => c.name === "title")) this.db.exec("alter table follows add column title text");
+  /** Adds agents.title and agents.cwd to a table created before they existed. No row changes. */
+  private ensureAgentColumns(): void {
+    const cols = new Set((this.db.prepare("pragma table_info(agents)").all() as { name: string }[]).map((c) => c.name));
+    if (!cols.has("title")) this.db.exec("alter table agents add column title text");
+    if (!cols.has("cwd")) this.db.exec("alter table agents add column cwd text");
+  }
+
+  /** Adds workstream_threads.title (last known title) to a table created before it existed. No row changes. */
+  private ensureThreadTitle(): void {
+    const cols = this.db.prepare("pragma table_info(workstream_threads)").all() as { name: string }[];
+    if (!cols.some((c) => c.name === "title")) this.db.exec("alter table workstream_threads add column title text");
   }
 
   close(): void {
@@ -286,54 +295,6 @@ export class Registry {
       .all(agentId, since) as unknown as StatusEventRow[];
   }
 
-  /** Ids of followed agents. */
-  followedIds(): Set<string> {
-    const rows = this.db.prepare("select agent_id from follows").all() as { agent_id: string }[];
-    return new Set(rows.map((r) => r.agent_id));
-  }
-
-  /** Followed agents with what is needed to find them again: source, native ID, end time, last title. */
-  followedRows(): FollowedRow[] {
-    return this.db
-      .prepare(
-        `select f.agent_id as id, a.source, a.kind, a.external_id, a.ended_at, f.title
-           from follows f left join agents a on a.id = f.agent_id
-          order by f.followed_at`,
-      )
-      .all() as unknown as FollowedRow[];
-  }
-
-  /** Native IDs of followed agents per source, for the readers' keep sets. herdr agents have none. */
-  followedExternalIds(): Map<string, Set<string>> {
-    const out = new Map<string, Set<string>>();
-    for (const r of this.followedRows()) {
-      if (!r.source || !r.external_id) continue;
-      const set = out.get(r.source) ?? new Set<string>();
-      set.add(r.external_id);
-      out.set(r.source, set);
-    }
-    return out;
-  }
-
-  /** Stores the current title of followed agents that are in the snapshot. Writes only on change. */
-  rememberFollowedTitles(views: Pick<AgentView, "id" | "title" | "followed">[]): void {
-    const set = this.db.prepare("update follows set title = ? where agent_id = ? and title is not ?");
-    for (const v of views) if (v.followed && v.id) set.run(v.title, v.id, v.title);
-  }
-
-  /**
-   * Removes a follow by id, whether or not the agent still has a registry record
-   * (a follow row can outlive its agent row). Returns true if a follow was removed.
-   */
-  unfollow(id: string): boolean {
-    return Number(this.db.prepare("delete from follows where agent_id = ?").run(id).changes) > 0;
-  }
-
-  setFollowed(id: string, followed: boolean, now = Date.now()): void {
-    if (followed) this.db.prepare("insert or ignore into follows (agent_id, followed_at) values (?, ?)").run(id, now);
-    else this.db.prepare("delete from follows where agent_id = ?").run(id);
-  }
-
   get(id: string): RegistryRow | undefined {
     return this.db.prepare("select * from agents where id = ?").get(id) as RegistryRow | undefined;
   }
@@ -353,7 +314,13 @@ export class Registry {
       for (const v of views) {
         const row = v.source === "herdr" ? this.matchHerdr(v, now) : this.matchExternal(v, now);
         out.set(v.key, row);
-        if (v.source === "herdr") seenHerdr.add(row.id);
+        if (v.source === "herdr") {
+          seenHerdr.add(row.id);
+          const cwd = v.projects[0] ?? null;
+          if (row.title !== v.title || row.cwd !== cwd) {
+            this.db.prepare("update agents set title = ?, cwd = ? where id = ?").run(v.title, cwd, row.id);
+          }
+        }
       }
       if (herdrOk) {
         const live = this.db
@@ -368,6 +335,13 @@ export class Registry {
       throw err;
     }
     return out;
+  }
+
+  /** herdr agents that stopped at or after `since`, newest first. They are shown as stopped rows. */
+  recentlyStoppedHerdr(since: number): RegistryRow[] {
+    return this.db
+      .prepare("select * from agents where source = 'herdr' and ended_at is not null and ended_at >= ? order by ended_at desc limit 100")
+      .all(since) as unknown as RegistryRow[];
   }
 
   private insert(v: AgentView, now: number, externalId: string | null, agentSession: string | null, paneId: string | null): RegistryRow {
@@ -446,8 +420,8 @@ export class Registry {
     if (patch.role !== undefined && !(ROLES as readonly string[]).includes(patch.role)) {
       throw new RegistryError(400, `role must be one of: ${ROLES.join(", ")}`);
     }
-    if (patch.followed !== undefined && typeof patch.followed !== "boolean") {
-      throw new RegistryError(400, "followed must be true or false");
+    if (patch.task !== undefined && (typeof patch.task !== "string" || patch.task.trim().length > MAX_TASK)) {
+      throw new RegistryError(400, `task must be a string of at most ${MAX_TASK} characters`);
     }
     if (patch.roleNote !== undefined && (typeof patch.roleNote !== "string" || patch.roleNote.length > 200)) {
       throw new RegistryError(400, "roleNote must be a string of at most 200 characters");
@@ -462,7 +436,7 @@ export class Registry {
     this.db
       .prepare("update agents set role = ?, role_note = ?, parent_id = ? where id = ?")
       .run(next.role, next.role_note, next.parent_id, id);
-    if (patch.followed !== undefined) this.setFollowed(id, patch.followed);
+    if (patch.task !== undefined) this.setTask(id, patch.task, "user", now);
     // Old parent: the effective one the user saw (declared or native), else the stored declared one.
     const oldParent = parentOf.has(id) ? (parentOf.get(id) ?? null) : row.parent_id;
     if (patch.parentId !== undefined && patch.parentId !== oldParent) {
@@ -587,8 +561,6 @@ export class Registry {
     if (before === workstreamId) return;
     if (before) this.removeThread(before, agentId);
     this.db.prepare("insert into workstream_threads (agent_id, workstream_id, added_at) values (?, ?, ?)").run(agentId, workstreamId, now);
-    // Workstreams show in Following, so their threads are followed (and read past the age limit).
-    this.setFollowed(agentId, true, now);
     // The first thread of a workstream becomes its Main.
     const ws = this.getWorkstream(workstreamId)!;
     if (!ws.main_agent_id) this.db.prepare("update workstreams set main_agent_id = ? where id = ?").run(agentId, workstreamId);
@@ -612,6 +584,35 @@ export class Registry {
       | { workstream_id: string }
       | undefined;
     return r?.workstream_id ?? null;
+  }
+
+  /** Workstream threads with what is needed to find them again: source, native ID, end time, last title. */
+  threadRows(): ThreadRow[] {
+    return this.db
+      .prepare(
+        `select t.agent_id as id, a.source, a.kind, a.external_id, a.ended_at, t.title
+           from workstream_threads t left join agents a on a.id = t.agent_id
+          order by t.added_at, t.agent_id`,
+      )
+      .all() as unknown as ThreadRow[];
+  }
+
+  /** Native IDs of workstream threads per source, for the readers' keep sets (read past the age limit). */
+  threadExternalIds(): Map<string, Set<string>> {
+    const out = new Map<string, Set<string>>();
+    for (const r of this.threadRows()) {
+      if (!r.source || !r.external_id) continue;
+      const set = out.get(r.source) ?? new Set<string>();
+      set.add(r.external_id);
+      out.set(r.source, set);
+    }
+    return out;
+  }
+
+  /** Stores the current title of workstream threads that are in the snapshot. Writes only on change. */
+  rememberThreadTitles(views: Pick<AgentView, "id" | "title">[]): void {
+    const set = this.db.prepare("update workstream_threads set title = ? where agent_id = ? and title is not ?");
+    for (const v of views) if (v.id) set.run(v.title, v.id, v.title);
   }
 
   /** All workstreams with their thread IDs (oldest first), by creation time. */

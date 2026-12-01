@@ -87,7 +87,7 @@ export function readCodexAppThreads(
   now: number,
   maxAgeMs: number,
   dbPath = CODEX_STATE_DB,
-  /** Native IDs of followed agents. They are read even when older than maxAgeMs. Archived threads stay hidden. */
+  /** Native IDs of workstream threads. They are read even when older than maxAgeMs. Archived threads stay hidden. */
   keep: ReadonlySet<string> = new Set(),
 ): AgentView[] {
   const db = new DatabaseSync(dbPath, { readOnly: true });
@@ -107,8 +107,8 @@ export function readCodexAppThreads(
     const views = roots.map((row) => codexRowToView(row, now));
     const shown = new Set(roots.map((r) => r.id));
 
-    // Followed threads outside the age window: looked up by ID (a short list, so the scan stays cheap).
-    // A followed subagent thread keeps its parent link when it has one.
+    // Workstream threads outside the age window: looked up by ID (a short list, so the scan stays cheap).
+    // A subagent thread in a workstream keeps its parent link when it has one.
     const extra = [...keep].filter((id) => !shown.has(id));
     if (extra.length > 0) {
       const rows = db

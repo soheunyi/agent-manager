@@ -26,7 +26,7 @@ export interface TimelineResponse {
 export const BUSY: ReadonlySet<AgentStatus> = new Set(["working", "blocked", "active"]);
 
 /** Statuses that mean the agent was not running; they are not drawn. */
-const HIDDEN: ReadonlySet<AgentStatus> = new Set(["recent", "unknown"]);
+const HIDDEN: ReadonlySet<AgentStatus> = new Set(["recent", "unknown", "stopped"]);
 
 /**
  * Builds segments in [start, end] from status points sorted by time. A point before start sets the

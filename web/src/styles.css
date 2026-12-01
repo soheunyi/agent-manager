@@ -517,6 +517,14 @@ ul {
   background: transparent;
   border: 1.5px solid var(--faint);
 }
+/* A herdr agent that exited: kept in the tree, greyed out. */
+.dot.s-stopped {
+  background: transparent;
+  border: 1.5px dashed var(--faint);
+}
+.agent.stopped .title {
+  color: var(--muted);
+}
 .dot.s-unknown {
   background: transparent;
   border: 1.5px dashed var(--idle);
