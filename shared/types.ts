@@ -14,6 +14,30 @@ export type AgentStatus =
   | "stopped";
 
 export const ROLES = ["user-interface", "orchestrator", "executor", "reviewer", "unassigned"] as const;
+
+/** Idea map (4.14): status of an idea, and a change that waits for the user's approval. */
+export const IDEA_STATUSES = ["open", "active", "done", "dropped"] as const;
+export type IdeaStatus = (typeof IDEA_STATUSES)[number];
+export type IdeaPending = "new" | "done" | "dropped";
+
+/** One idea, as the snapshot sends it. The workstream itself is the root idea (its ID is the workstream ID). */
+export interface IdeaView {
+  id: string;
+  workstreamId: string;
+  /** Parent idea ID, or null for a child of the root. */
+  parentId: string | null;
+  name: string;
+  description: string;
+  status: IdeaStatus;
+  pending: IdeaPending | null;
+  latestFinding: { text: string; at: number; by: string } | null;
+}
+
+export interface FindingView {
+  text: string;
+  at: number;
+  by: string;
+}
 export type Role = (typeof ROLES)[number];
 
 /** Where an agent's parent link comes from. "declared" is set by the user or read from herdr pane tokens. */
@@ -38,6 +62,8 @@ export interface AgentView {
   /** Key of the parent agent in this snapshot, or null for a top-level agent. */
   parentKey: string | null;
   parentSource: ParentSource | null;
+  /** Idea (or workstream root, by workstream ID) this agent works on (4.14). */
+  ideaId?: string;
   /** Latest task the agent (or the user) recorded. Separate from the workstream name. */
   task?: TaskView;
   /** Role reported by the app itself (for example a Codex subagent's "architect"). Display only. */
@@ -94,6 +120,9 @@ export interface Snapshot {
    */
   followedUnavailable?: FollowedUnavailable[];
   workstreams?: WorkstreamView[];
+  ideas?: IdeaView[];
+  /** Latest finding on each workstream root, by workstream ID. */
+  rootFindings?: Record<string, { text: string; at: number; by: string }>;
 }
 
 export interface TaskView {
@@ -189,4 +218,6 @@ export interface AgentPatch {
   parentId?: string | null;
   /** Sets the agent's current task, recorded as written by "user". An empty string clears it. */
   task?: string;
+  /** Sets the idea (or workstream root) this agent works on; null clears it. */
+  ideaId?: string | null;
 }

@@ -191,8 +191,8 @@ A workstream is a named line of work (for example "theory" and "application"). T
 - Task: each row shows the agent's latest task. Agents post it through the skill when they start or switch work (`POST /api/act/task`); the user can edit it on the row. A row with no posted task shows none.
 - Handoff: a worker's current parent can hand it to another agent through the skill (`POST /api/act/handoff`). The manager makes one herdr delivery attempt to the new parent. On success the parent changes; on failure the attempt is logged and the old parent stays. Delivery is herdr only in Phase 1: a handoff to a Claude, Codex or Antigravity app thread fails, and the user moves the worker by drag.
 - Messages: `POST /api/act/send` delivers through herdr only, one attempt, logged with outcome.
-- Agent self-ID: herdr agents use `$HERDR_PANE_ID`; Claude app threads use `claude-app:$CLAUDE_CODE_HOST_SESSION_ID`; Codex threads use `codex-app:$CODEX_THREAD_ID`; Antigravity threads are not supported in Phase 1 (the user acts for them in the page).
-- Skill: `skill/agent-manager/SKILL.md`, linked into `~/.agents/skills` and `~/.claude/skills`, with ready curl commands. The token is read from `~/.config/agent-manager/token`. Risk: any process that reads the token can use the whole API, including typing into herdr panes. Agents already run as the user, so this adds little new exposure.
+- Agent self-ID: herdr agents use `$HERDR_PANE_ID`; Claude app threads use `claude-app:$CLAUDE_CODE_HOST_SESSION_ID`; Codex threads use `codex-app:$CODEX_THREAD_ID`; Antigravity app threads use `agy-app:$ANTIGRAVITY_CONVERSATION_ID` (added 2026-12-01; verified the same day: an Antigravity app thread resolved `ME` to its own conversation ID through the skill).
+- Skill: `plugin/skills/agent-manager/SKILL.md`, with ready curl commands, plus a section for a UI agent in a desktop app that directs an orchestrator through the herdr CLI. `npm run skill:install` (scripts/skill.ts) links it into `~/.claude/skills` and `~/.agents/skills` and installs `plugin/` as an Antigravity plugin with `agy plugin install` (a copy; checked 2026-12-01: install from a local folder works, and installing again replaces the copy). The token is read from `~/.config/agent-manager/token`. Risk: any process that reads the token can use the whole API, including typing into herdr panes. Agents already run as the user, so this adds little new exposure.
 
 ### 4.10 Status history and timeline
 
@@ -204,11 +204,37 @@ A workstream is a named line of work (for example "theory" and "application"). T
   - Solid bars: `working`, `blocked` (needs input), `active` (app session with activity in the last 10 min). Thin faint line: `idle` and `done`. Not drawn: `recent` and `unknown`.
   - Rows follow the tree order inside each workstream group. Agents with nothing to draw in the window are left out.
 
+### 4.14 Idea map (agreed 2026-12-01)
+
+A per-workstream tree of research ideas. Private to the user; never shared or synced.
+
+- Nodes are ideas, not agents. The workstream is the root idea; sub-ideas refine their parent (a tree, one parent each).
+- Idea agents (revised 2026-12-01): one idea = one agent = one desktop-app thread (Claude, Codex or Antigravity). It thinks about the idea and is the user's chat for it, so the user sees only human <> agent talk. The user links a thread to an idea in the idea's panel; linking makes it the idea's only agent and adds it to the workstream as a thread (a thread of another workstream is refused). The root's agent is the workstream's Main. Idea agents talk only to the orchestrator (skill section 8 finds it: `GET /api/act/whoami`). Open on an idea goes to its thread.
+- "The" orchestrator: one per workstream. Start orchestrator is refused while a running herdr orchestrator exists, while one is starting, or when Main is not in the snapshot; the card warns when two have the role. Each agent counts for the workstream of its nearest thread, so a nested thread of another workstream does not leak its orchestrator.
+- Reviewed by a Codex agent (read only, 2026-12-01): fixed Accept deciding a proposal that changed since the page showed it, cross-workstream orchestrators and links, a refused patch that still saved other fields, a non-atomic workstream delete, double resume of a session already running, a stopped Main hidden as replaced, null JSON bodies, and the installer claiming another checkout's link. Not fixed: agents and the page share one access token, so an agent with the token could approve its own proposal (design limit, see 5); two workstreams with the same name and no live herdr agents share the herdr workspace with that label.
+- Roles. The orchestrator (one per workstream) takes care of all ideas: workers report to it, and it is the only agent that writes to the map (through the skill). The UI agent talks only to the orchestrator and reports to the user in plain language. Executors are not on the map.
+- Agents on ideas: mostly one idea per idea-owning agent (`agent_ideas`), set by the orchestrator or the user. The orchestrator itself shows on the root.
+- A node shows: status (open, active, done, dropped), the agents on it with live state, and the latest finding.
+- Approval on the map: an orchestrator's new idea, "done" and "dropped" stay pending (dashed, Accept / Reject) until the user decides. Findings need no approval. The user can add, rename and change ideas directly at any time.
+- Click a node: side panel with description, findings history, agents with Open, and actions (rename, set status, add sub-idea, "start an agent on this idea" = send the idea to the workstream's orchestrator through herdr, one attempt, logged).
+- No running orchestrator: the workstream card offers "Start orchestrator" (claude, codex or agy). It starts in the workstream's herdr window (4.12), is labelled orchestrator under Main, and gets a first prompt that names its workstream and the skill section.
+- Look: a mind-map canvas inside each workstream card, drawn with React Flow (`@xyflow/react` 12.12.1, MIT) and laid out left to right by dagre (`@dagrejs/dagre` 3.1.3, MIT). Nodes are our own React components (status, Accept / Reject, agents, latest finding); clicking one opens the side panel (right of the canvas when the page is wide). Zoom never goes below 0.75; a wider map starts at the root and pans by dragging. The libraries roughly double the page bundle (about 490 kB). Storage: registry tables `ideas`, `idea_findings`, `agent_ideas`.
+- Reuse: React Flow and dagre for drawing, `deliver()` for sending, `paneInPlace` and `startAgent` for starting, the skill's curl pattern for the orchestrator's writes.
+
+### 4.13 Default visibility (built 2026-12-01)
+
+- Always shown: agents that work or need input, every workstream thread, every live herdr agent.
+- Workers in a workstream: live ones, and stopped or finished ones for 24 hours. A stopped agent is hidden when a newer agent (live, or stopped later) has the same pane and the same parent, unless agents report to it (`dropSuperseded`).
+- "Not linked": a tree shows only when an agent in it is current (`isCurrent`): working or needing input, a live herdr agent, or an app session with activity in the last 3 hours (`NOT_LINKED_RECENT_MS`). Stopped herdr agents in no workstream do not count.
+- "Show older sessions" and search show everything in the snapshot. The Workstreams tab always hides replaced stopped agents.
+
 ### 4.12 Stopped herdr agents (built 2026-12-01)
 
 - When herdr stops listing an agent (it exited, for example after Ctrl+C), its registry record gets `ended_at`. For `AM_MAX_AGE_HOURS` (workstream threads: always) it stays in the snapshot as status `stopped`, built from the record: last title and folder (columns `agents.title` and `agents.cwd`, added 2026-12-01; no existing data changed), role, parent and task. Its workers stay below it.
 - Stopped rows show by default, greyed, with a dashed dot. They draw nothing on the timeline. Messages and handoffs to a stopped agent fail with "the recipient has stopped".
-- Open on a stopped agent: if its session ID is known and the agent kind has a known resume flag (`claude --resume <id>`, `codex resume <id>`, `agy --conversation <id>`), herdr `agent.start` runs it in the old pane when that pane exists and runs no agent, else in a new workspace in the agent's folder; then the pane is focused. One start only: a failed start is reported, not retried. Without a session ID: the old pane is focused, or Open fails when the pane is closed.
+- Open on a stopped agent: if its session ID is known and the agent kind has a known resume flag (`claude --resume <id>`, `codex resume <id>`, `agy --conversation <id>`), herdr `agent.start` runs it in the old pane when that pane exists and runs no agent, else in a new pane in the workstream's herdr workspace; then the pane is focused. One start only: a failed start is reported, not retried. Without a session ID: Open opens a shell (no agent) in a new pane in the workstream's workspace, in the agent's folder. It never focuses the old pane, which may now run another agent.
+- One herdr workspace ("window") per workstream: the workspace where most of the workstream's live herdr agents run, else one labelled with the workstream's name, else a new workspace with that label. An agent in no workstream gets a new unlabelled workspace. Checked in herdr session am-p3: the new pane opened in the workstream's workspace while another workspace was focused.
+- Codex session IDs: Codex screens in herdr share one Codex background process (app-server daemon), started from the first Codex pane and carrying its `HERDR_PANE_ID`. herdr's Codex hook runs in that process, so only the first Codex pane gets its session ID; later Codex panes get none. No process or log ties a pane to its thread (checked 2026-12-01), so the manager does not guess. This is a herdr / Codex integration issue.
 - When the same session runs again (in any pane), it matches the same record by session ID, and the stopped row becomes live again.
 
 ### 4.11 Reconciliation (built)
@@ -267,12 +293,12 @@ TypeScript on Node 24+ (native type stripping, built-in `node:sqlite`), React an
    - Open, herdr: pane focus verified; raising the terminal app was not tested, because no herdr window was open.
 5. Done. Timeline view (4.10). Verified in headless Chrome against the live registry: 24 h and 1 h windows, workstream lane, bars matching the recorded status rows.
 6. Phase 1 (built 2026-11-30): named workstreams in both tabs, replacing Follow (4.9); task line per row; drag to reparent; handoff and messages through herdr; agent skill file (4.1 item 3); tests and an end-to-end check in a test herdr session. Verified in herdr session am-p1 with three fake agents and a separate registry: workstream create and add, `am_parent` label adopted, task by pane ID, message delivered to the pane screen, handoff rejected for a wrong actor, applied after delivery (pane tokens updated), `delivery_failed` to a Claude app thread with the old parent kept, Main switch with workers unchanged, user task edit, and drag of a "Not linked" tree into a workstream in the browser.
+6b. Idea map (4.14): built 2026-12-01. Checked on a test server with its own registry: user idea, orchestrator proposal (pending), finding, proposed "done" (pending), refusal of a non-orchestrator, Accept in the page, side panel with findings history. Not run live: "Start orchestrator" (it would start a real agent and send it a prompt) and "Start work on this" through herdr (unit-tested with a fake delivery).
 7. UI host trial. Run the same task with the Claude app, Codex app and Antigravity app as the main UI agent. Compare: sending, result return, image and visualization display, effort for the user.
 8. Remote machines. Add agents from saved herdr machines (for example wright and babel) with `--machine`.
 
 ## 9. Open questions
 
-- Can an Antigravity conversation learn its own ID from its shell? (Claude: `CLAUDE_CODE_HOST_SESSION_ID`. Codex: `CODEX_THREAD_ID`, see section 6.)
 - Phase 2: a delivery route to app threads (Claude, Codex, Antigravity), so handoffs and messages can reach a Main thread in an app.
 - Does `codex://threads/<id>` show the right thread? The link is sent and accepted (milestone 4 notes), but no screen check was possible. Subagent threads are untested.
 - Is a prompt-submit hook needed after the UI host trial?

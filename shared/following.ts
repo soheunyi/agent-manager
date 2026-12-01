@@ -157,3 +157,71 @@ export function namedGroups(
   if (rest.length > 0) groups.push({ ws: null, roots: rest });
   return groups;
 }
+
+/** App sessions in no workstream stay in the default view for this long after their last activity. */
+export const NOT_LINKED_RECENT_MS = 3 * 3600 * 1000;
+
+const APP_SOURCES: ReadonlySet<AgentView["source"]> = new Set(["claude-app", "codex-app", "agy-app", "claude-subagent"]);
+
+/**
+ * Whether an agent keeps a "Not linked" tree in the default view: it works or needs input, it is a
+ * live herdr agent, or it is an app session with activity in the last NOT_LINKED_RECENT_MS.
+ * Stopped herdr agents do not (they show with "Show older sessions").
+ */
+export function isCurrent(a: AgentView, now: number): boolean {
+  if (a.status === "working" || a.status === "blocked") return true;
+  if (a.stopped) return false;
+  if (a.herdr) return true;
+  if (APP_SOURCES.has(a.source)) return a.lastActivityAt !== null && now - a.lastActivityAt <= NOT_LINKED_RECENT_MS;
+  return false;
+}
+
+/**
+ * Drops stopped herdr agents that a newer agent replaced: same pane and same parent, and the other one
+ * is live or stopped later. A stopped agent with agents below it is kept, so they keep their place.
+ */
+export function dropSuperseded(agents: AgentView[], keepIds: ReadonlySet<string> = new Set()): AgentView[] {
+  const hasChildren = new Set(agents.map((a) => a.parentKey).filter((k): k is string => k !== null));
+  const paneOf = (a: AgentView) => a.herdr?.paneId ?? a.stopped?.paneId ?? null;
+  const rank = (a: AgentView) => (a.stopped ? a.stopped.stoppedAt : Number.POSITIVE_INFINITY);
+  const newest = new Map<string, number>();
+  for (const a of agents) {
+    const pane = paneOf(a);
+    if (a.source !== "herdr" || !pane) continue;
+    const slot = `${pane}\0${a.parentKey ?? ""}`;
+    newest.set(slot, Math.max(newest.get(slot) ?? Number.NEGATIVE_INFINITY, rank(a)));
+  }
+  return agents.filter((a) => {
+    // keepIds: workstream threads (for example a stopped Main) always stay.
+    if (!a.stopped || hasChildren.has(a.key) || keepIds.has(a.id)) return true;
+    const pane = paneOf(a);
+    return !pane || rank(a) >= (newest.get(`${pane}\0${a.parentKey ?? ""}`) ?? 0);
+  });
+}
+
+/** All agents of a workstream: its threads and everything below them (one level of namedGroups). */
+export function workstreamMembers(agents: AgentView[], workstreams: WorkstreamView[], wsId: string): AgentView[] {
+  const group = namedGroups(agents, workstreams).find((g) => g.ws?.id === wsId);
+  if (!group) return [];
+  // A thread of another workstream nested below one of ours belongs to its own workstream, with
+  // everything below it: each agent counts for the workstream of its nearest thread.
+  return group.roots.flatMap(subtreeAgents).filter((a) => nearestWorkstream(a, agents, workstreams)?.id === wsId);
+}
+
+/** The workstream of the agent's nearest thread: itself or the closest ancestor that is a workstream thread. */
+export function nearestWorkstream(agent: AgentView, agents: AgentView[], workstreams: WorkstreamView[]): WorkstreamView | null {
+  const byKey = new Map(agents.map((a) => [a.key, a]));
+  const seen = new Set<string>();
+  for (let a: AgentView | undefined = agent; a && !seen.has(a.key); a = a.parentKey ? byKey.get(a.parentKey) : undefined) {
+    seen.add(a.key);
+    const ws = workstreams.find((w) => a!.id && w.threadIds.includes(a!.id));
+    if (ws) return ws;
+  }
+  return null;
+}
+
+/** The workstream's orchestrator: an agent with the orchestrator role in it, a running one first. */
+export function orchestratorOf(members: AgentView[]): AgentView | null {
+  const orchs = members.filter((a) => a.role === "orchestrator");
+  return orchs.find((a) => a.herdr && !a.stopped) ?? orchs.find((a) => !a.stopped) ?? orchs[0] ?? null;
+}

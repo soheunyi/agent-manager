@@ -17,7 +17,7 @@ import { AppNote, Conversation } from "./Conversation.tsx";
 import { Timeline, WINDOWS } from "./Timeline.tsx";
 import { Following } from "./Following.tsx";
 import { ago } from "./format.ts";
-import { filterForest, hasReliableStatus, matchingAncestors, matchesQuery, namedGroups } from "../../shared/following.ts";
+import { dropSuperseded, filterForest, hasReliableStatus, isCurrent, matchingAncestors, matchesQuery, namedGroups } from "../../shared/following.ts";
 
 type Conn = "connecting" | "live" | "lost" | "no-token";
 
@@ -57,8 +57,6 @@ const PARENT_SOURCE_LABEL: Record<ParentSource, string> = {
 };
 
 /** Statuses that count as live. "recent" app sessions are hidden unless the toggle is on. */
-// "stopped": a herdr agent that exited in the last AM_MAX_AGE_HOURS stays visible (the server drops older ones).
-const LIVE: ReadonlySet<AgentStatus> = new Set(["working", "blocked", "done", "idle", "active", "unknown", "stopped"]);
 
 const COLLAPSED_KEY = "am-collapsed";
 const VIEW_KEY = "am-view";
@@ -463,13 +461,19 @@ export function App() {
   const isMatch = (a: AgentView) => matchesQuery(a, q);
   // A root shows when it or anything below it is live, so a live subagent keeps its old parent visible.
   // A search covers every session, older ones included.
+  // Default view: workstream threads always; in "Not linked" only current trees (isCurrent); stopped
+  // agents that a newer agent replaced are hidden. "Show older sessions" and search show everything.
+  // Workstream threads (for example a stopped Main) are never hidden as superseded.
+  const threadIds = useMemo(() => new Set(workstreams.flatMap((w) => w.threadIds)), [workstreams]);
+  const visibleAgents = useMemo(() => (q || showRecent ? agents : dropSuperseded(agents, threadIds)), [agents, q, showRecent, threadIds]);
+  const workstreamAgents = useMemo(() => dropSuperseded(agents, threadIds), [agents, threadIds]);
   const trees = useMemo(
     () =>
-      namedGroups(agents, workstreams, (root) => q !== "" || showRecent || subtreeAgents(root).some((a) => LIVE.has(a.status)))
+      namedGroups(visibleAgents, workstreams, (root) => q !== "" || showRecent || subtreeAgents(root).some((a) => isCurrent(a, now)))
         .map((t) => (q ? { ...t, roots: filterForest(t.roots, isMatch) } : t))
         .filter((t) => t.roots.length > 0),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [agents, workstreams, showRecent, q],
+    [visibleAgents, workstreams, showRecent, q, now],
   );
   const timelineAgents = useMemo(
     () => (q ? trees.flatMap((t) => t.roots.flatMap(subtreeAgents)) : agents),
@@ -552,7 +556,7 @@ export function App() {
       {snapshot && tab === "following" && (
         <main>
           <Following
-            agents={agents}
+            agents={workstreamAgents}
             now={now}
             query={q}
             missing={snapshot.followedMissing ?? 0}
@@ -561,6 +565,9 @@ export function App() {
             renderTimeline={(list) => <Timeline agents={list} hours={hours} workstreams={workstreams} />}
             workstreams={workstreams}
             actions={workstreamActions}
+            ideas={snapshot.ideas ?? []}
+            rootFindings={snapshot.rootFindings ?? {}}
+            flash={flash}
             renderWorker={(node, expandedKeys, rowExtra) => (
               <TreeRow
                 key={node.agent.key}

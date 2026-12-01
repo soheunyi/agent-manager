@@ -6,7 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { ROLES, type AgentPatch, type AgentView, type Role } from "../shared/types.ts";
+import { IDEA_STATUSES, ROLES, type AgentPatch, type AgentView, type IdeaPending, type IdeaStatus, type Role } from "../shared/types.ts";
 
 export const REGISTRY_FILE = path.join(os.homedir(), ".config", "agent-manager", "registry.db");
 
@@ -89,6 +89,33 @@ export interface TaskRow {
   /** Manager ID of the agent that wrote it, or "user". */
   by: string;
 }
+
+/** One idea of a workstream's idea map (4.14). parent_id null: a child of the workstream root. */
+export interface IdeaRow {
+  id: string;
+  workstream_id: string;
+  parent_id: string | null;
+  name: string;
+  description: string;
+  status: IdeaStatus;
+  /** A change the orchestrator proposed that waits for the user: "new", "done" or "dropped". */
+  pending: IdeaPending | null;
+  proposed_by: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface FindingRow {
+  id: number;
+  /** An idea ID, or a workstream ID for the root idea. */
+  idea_id: string;
+  text: string;
+  by: string;
+  at: number;
+}
+
+export const MAX_IDEA_NAME = 120;
+export const MAX_FINDING = 500;
 
 /** Longest workstream name and task text. */
 export const MAX_WORKSTREAM_NAME = 80;
@@ -174,6 +201,33 @@ export class Registry {
         by            text not null
       );
       create index if not exists agent_tasks_agent on agent_tasks(agent_id, at);
+      create table if not exists ideas (
+        id            text primary key,
+        workstream_id text not null,
+        parent_id     text,
+        name          text not null,
+        description   text not null default '',
+        status        text not null default 'open',
+        pending       text,
+        proposed_by   text,
+        created_at    integer not null,
+        updated_at    integer not null
+      );
+      create index if not exists ideas_ws on ideas(workstream_id);
+      create table if not exists idea_findings (
+        id            integer primary key autoincrement,
+        idea_id       text not null,
+        text          text not null,
+        by            text not null,
+        at            integer not null
+      );
+      create index if not exists idea_findings_idea on idea_findings(idea_id, at);
+      create table if not exists agent_ideas (
+        agent_id      text primary key,
+        idea_id       text not null,
+        by            text not null,
+        at            integer not null
+      );
       create table if not exists parent_changes (
         id            integer primary key autoincrement,
         agent_id      text not null,
@@ -340,7 +394,11 @@ export class Registry {
   /** herdr agents that stopped at or after `since`, newest first. They are shown as stopped rows. */
   recentlyStoppedHerdr(since: number): RegistryRow[] {
     return this.db
-      .prepare("select * from agents where source = 'herdr' and ended_at is not null and ended_at >= ? order by ended_at desc limit 100")
+      // kind "unknown": herdr lists a pane briefly before it detects the agent kind (for example while an
+      // agent starts). Such records are not real agents to show.
+      .prepare(
+        "select * from agents where source = 'herdr' and ended_at is not null and ended_at >= ? and coalesce(kind, 'unknown') != 'unknown' order by ended_at desc limit 100",
+      )
       .all(since) as unknown as RegistryRow[];
   }
 
@@ -420,6 +478,8 @@ export class Registry {
     if (patch.role !== undefined && !(ROLES as readonly string[]).includes(patch.role)) {
       throw new RegistryError(400, `role must be one of: ${ROLES.join(", ")}`);
     }
+    // Checked before any write, so a refused link changes nothing else in this patch.
+    if (patch.ideaId !== undefined && patch.ideaId !== null) this.checkUserIdeaLink(id, patch.ideaId);
     if (patch.task !== undefined && (typeof patch.task !== "string" || patch.task.trim().length > MAX_TASK)) {
       throw new RegistryError(400, `task must be a string of at most ${MAX_TASK} characters`);
     }
@@ -437,6 +497,7 @@ export class Registry {
       .prepare("update agents set role = ?, role_note = ?, parent_id = ? where id = ?")
       .run(next.role, next.role_note, next.parent_id, id);
     if (patch.task !== undefined) this.setTask(id, patch.task, "user", now);
+    if (patch.ideaId !== undefined) this.setAgentIdea(id, patch.ideaId, "user", now);
     // Old parent: the effective one the user saw (declared or native), else the stored declared one.
     const oldParent = parentOf.has(id) ? (parentOf.get(id) ?? null) : row.parent_id;
     if (patch.parentId !== undefined && patch.parentId !== oldParent) {
@@ -549,8 +610,22 @@ export class Registry {
 
   deleteWorkstream(id: string): void {
     if (!this.getWorkstream(id)) throw new RegistryError(404, "unknown workstream");
-    this.db.prepare("delete from workstream_threads where workstream_id = ?").run(id);
-    this.db.prepare("delete from workstreams where id = ?").run(id);
+    // Its idea map goes with it (ideas, their findings, agents' links to them, root findings). All or nothing.
+    this.db.exec("begin");
+    try {
+      const ideaIds = (this.db.prepare("select id from ideas where workstream_id = ?").all(id) as { id: string }[]).map((r) => r.id);
+      for (const ideaId of [...ideaIds, id]) {
+        this.db.prepare("delete from idea_findings where idea_id = ?").run(ideaId);
+        this.db.prepare("delete from agent_ideas where idea_id = ?").run(ideaId);
+      }
+      this.db.prepare("delete from ideas where workstream_id = ?").run(id);
+      this.db.prepare("delete from workstream_threads where workstream_id = ?").run(id);
+      this.db.prepare("delete from workstreams where id = ?").run(id);
+      this.db.exec("commit");
+    } catch (err) {
+      this.db.exec("rollback");
+      throw err;
+    }
   }
 
   /** Adds a top-level thread. A thread is in at most one workstream, so this moves it from another one. */
@@ -584,6 +659,197 @@ export class Registry {
       | { workstream_id: string }
       | undefined;
     return r?.workstream_id ?? null;
+  }
+
+  // Idea map (4.14). A "node" is an idea ID, or a workstream ID for the workstream's root idea.
+
+  getIdea(id: string): IdeaRow | undefined {
+    return this.db.prepare("select * from ideas where id = ?").get(id) as IdeaRow | undefined;
+  }
+
+  listIdeas(): IdeaRow[] {
+    return this.db.prepare("select * from ideas order by created_at, id").all() as unknown as IdeaRow[];
+  }
+
+  /** The workstream a node belongs to, or throws 404. */
+  nodeWorkstream(nodeId: string): string {
+    if (this.getWorkstream(nodeId)) return nodeId;
+    const idea = this.getIdea(nodeId);
+    if (!idea) throw new RegistryError(404, "unknown idea");
+    return idea.workstream_id;
+  }
+
+  private ideaName(name: unknown): string {
+    const text = typeof name === "string" ? name.trim() : "";
+    if (!text || text.length > MAX_IDEA_NAME) throw new RegistryError(400, `name must be 1 to ${MAX_IDEA_NAME} characters`);
+    return text;
+  }
+
+  /**
+   * Adds an idea under `parent` (an idea ID or the workstream ID for the root). A proposal by an agent
+   * stays pending ("new") until the user accepts it; the user's own ideas count at once.
+   */
+  addIdea(
+    parent: string,
+    name: unknown,
+    description: unknown,
+    by: string,
+    proposal: boolean,
+    now = Date.now(),
+  ): IdeaRow {
+    const ws = this.nodeWorkstream(parent);
+    if (parent !== ws && this.getIdea(parent)?.pending === "new") {
+      throw new RegistryError(409, "the parent idea is still waiting for the user's approval");
+    }
+    const row: IdeaRow = {
+      id: crypto.randomUUID(),
+      workstream_id: ws,
+      parent_id: parent === ws ? null : parent,
+      name: this.ideaName(name),
+      description: typeof description === "string" ? description.trim().slice(0, 4000) : "",
+      status: "open",
+      pending: proposal ? "new" : null,
+      proposed_by: proposal ? by : null,
+      created_at: now,
+      updated_at: now,
+    };
+    this.db
+      .prepare(
+        `insert into ideas (id, workstream_id, parent_id, name, description, status, pending, proposed_by, created_at, updated_at)
+         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(row.id, row.workstream_id, row.parent_id, row.name, row.description, row.status, row.pending, row.proposed_by, now, now);
+    return row;
+  }
+
+  /** The user's direct change: name, description or status. Clears a pending change it overrides. */
+  updateIdea(id: string, patch: { name?: unknown; description?: unknown; status?: unknown }, now = Date.now()): IdeaRow {
+    const row = this.getIdea(id);
+    if (!row) throw new RegistryError(404, "unknown idea");
+    if (patch.status !== undefined && !(IDEA_STATUSES as readonly unknown[]).includes(patch.status)) {
+      throw new RegistryError(400, `status must be one of: ${IDEA_STATUSES.join(", ")}`);
+    }
+    const next: IdeaRow = {
+      ...row,
+      name: patch.name === undefined ? row.name : this.ideaName(patch.name),
+      description: typeof patch.description === "string" ? patch.description.trim().slice(0, 4000) : row.description,
+      status: (patch.status as IdeaStatus | undefined) ?? row.status,
+      pending: patch.status !== undefined && row.pending !== "new" ? null : row.pending,
+      updated_at: now,
+    };
+    this.db
+      .prepare("update ideas set name = ?, description = ?, status = ?, pending = ?, updated_at = ? where id = ?")
+      .run(next.name, next.description, next.status, next.pending, now, id);
+    return next;
+  }
+
+  /** An agent proposes "done" or "dropped"; it waits for the user. */
+  proposeIdeaStatus(id: string, status: unknown, by: string, now = Date.now()): IdeaRow {
+    const row = this.getIdea(id);
+    if (!row) throw new RegistryError(404, "unknown idea");
+    if (status === "active" || status === "open") {
+      // Starting or reopening work needs no approval.
+      return this.updateIdea(id, { status }, now);
+    }
+    if (status !== "done" && status !== "dropped") throw new RegistryError(400, "status must be open, active, done or dropped");
+    if (row.pending === "new") throw new RegistryError(409, "this idea is still waiting for the user's approval");
+    this.db.prepare("update ideas set pending = ?, proposed_by = ?, updated_at = ? where id = ?").run(status, by, now, id);
+    return { ...row, pending: status, proposed_by: by, updated_at: now };
+  }
+
+  /**
+   * The user accepts or rejects a pending change. Accepting "new" makes the idea count; rejecting it
+   * deletes the idea (it has no children yet, since sub-ideas of a pending idea are refused).
+   */
+  resolveIdea(id: string, accept: boolean, now = Date.now(), expected?: string): IdeaRow | null {
+    const row = this.getIdea(id);
+    if (!row) throw new RegistryError(404, "unknown idea");
+    if (!row.pending) throw new RegistryError(409, "nothing is pending on this idea");
+    // The user decides on what the page showed; a proposal that changed since then is not decided.
+    if (expected !== undefined && row.pending !== expected) {
+      throw new RegistryError(409, `the proposal changed to "${row.pending}" since the page showed it; look again`);
+    }
+    if (row.pending === "new" && !accept) {
+      this.deleteIdea(id);
+      return null;
+    }
+    const status = accept && row.pending !== "new" ? row.pending : row.status;
+    this.db.prepare("update ideas set status = ?, pending = null, updated_at = ? where id = ?").run(status, now, id);
+    return { ...row, status, pending: null, updated_at: now };
+  }
+
+  /** Deletes an idea with no sub-ideas, with its findings and agent links. */
+  deleteIdea(id: string): void {
+    if (!this.getIdea(id)) throw new RegistryError(404, "unknown idea");
+    const kids = this.db.prepare("select count(*) as n from ideas where parent_id = ?").get(id) as { n: number };
+    if (kids.n > 0) throw new RegistryError(409, "delete or move its sub-ideas first");
+    this.db.prepare("delete from idea_findings where idea_id = ?").run(id);
+    this.db.prepare("delete from agent_ideas where idea_id = ?").run(id);
+    this.db.prepare("delete from ideas where id = ?").run(id);
+  }
+
+  addFinding(nodeId: string, text: unknown, by: string, now = Date.now()): FindingRow {
+    this.nodeWorkstream(nodeId);
+    const t = typeof text === "string" ? text.trim() : "";
+    if (!t || t.length > MAX_FINDING) throw new RegistryError(400, `text must be 1 to ${MAX_FINDING} characters`);
+    const r = this.db.prepare("insert into idea_findings (idea_id, text, by, at) values (?, ?, ?, ?)").run(nodeId, t, by, now);
+    return { id: Number(r.lastInsertRowid), idea_id: nodeId, text: t, by, at: now };
+  }
+
+  /** Findings of one node, newest first. */
+  findings(nodeId: string, limit = 50): FindingRow[] {
+    return this.db
+      .prepare("select * from idea_findings where idea_id = ? order by at desc, id desc limit ?")
+      .all(nodeId, limit) as unknown as FindingRow[];
+  }
+
+  /** Latest finding per node. */
+  latestFindings(): Map<string, FindingRow> {
+    const rows = this.db
+      .prepare(
+        `select f.* from idea_findings f
+          where f.id = (select id from idea_findings g where g.idea_id = f.idea_id order by at desc, id desc limit 1)`,
+      )
+      .all() as unknown as FindingRow[];
+    return new Map(rows.map((r) => [r.idea_id, r]));
+  }
+
+  /**
+   * Sets (or with null clears) the node an agent works on. When the user links an agent (by "user"),
+   * it becomes the idea's one agent: other user-linked agents of that idea are unlinked, and the agent
+   * joins the idea's workstream as a thread if it is in no workstream yet. The root is not linked this
+   * way; its agent is the workstream's Main.
+   */
+  /** Throws when the user may not link this agent to this node (root, or a thread of another workstream). */
+  checkUserIdeaLink(agentId: string, nodeId: string): string {
+    const ws = this.nodeWorkstream(nodeId);
+    if (nodeId === ws) throw new RegistryError(400, "the root's agent is the workstream's Main; make the thread Main instead");
+    const other = this.workstreamOf(agentId);
+    if (other !== null && other !== ws) {
+      throw new RegistryError(409, `this thread belongs to the workstream "${this.getWorkstream(other)?.name ?? other}"; remove it there first`);
+    }
+    return ws;
+  }
+
+  setAgentIdea(agentId: string, nodeId: string | null, by: string, now = Date.now()): void {
+    if (!this.get(agentId)) throw new RegistryError(404, "unknown agent");
+    if (nodeId === null) {
+      this.db.prepare("delete from agent_ideas where agent_id = ?").run(agentId);
+      return;
+    }
+    const ws = by === "user" ? this.checkUserIdeaLink(agentId, nodeId) : this.nodeWorkstream(nodeId);
+    if (by === "user") {
+      this.db.prepare("delete from agent_ideas where idea_id = ? and by = 'user' and agent_id != ?").run(nodeId, agentId);
+      if (this.workstreamOf(agentId) === null) this.addThread(ws, agentId, now);
+    }
+    this.db
+      .prepare("insert into agent_ideas (agent_id, idea_id, by, at) values (?, ?, ?, ?) on conflict(agent_id) do update set idea_id = excluded.idea_id, by = excluded.by, at = excluded.at")
+      .run(agentId, nodeId, by, now);
+  }
+
+  agentIdeas(): Map<string, string> {
+    const rows = this.db.prepare("select agent_id, idea_id from agent_ideas").all() as { agent_id: string; idea_id: string }[];
+    return new Map(rows.map((r) => [r.agent_id, r.idea_id]));
   }
 
   /** Workstream threads with what is needed to find them again: source, native ID, end time, last title. */

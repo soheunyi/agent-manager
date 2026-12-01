@@ -1,5 +1,6 @@
 import { useMemo, useState, type ReactNode } from "react";
-import type { AgentView, FollowedUnavailable, WorkstreamView } from "../../shared/types.ts";
+import type { AgentView, FollowedUnavailable, IdeaView, WorkstreamView } from "../../shared/types.ts";
+import { IdeaMap } from "./IdeaMap.tsx";
 import { buildForest, subtreeAgents, type TreeNode } from "../../shared/tree.ts";
 import { hasReliableStatus, matchingAncestors, matchesQuery, suggestions, workerSummary, workstreamBranches } from "../../shared/following.ts";
 import { ago, SOURCE_NAME } from "./format.ts";
@@ -72,6 +73,10 @@ export interface FollowingProps {
   actions: WorkstreamActions;
   renderOpen: (agent: AgentView) => ReactNode;
   renderTimeline: (agents: AgentView[]) => ReactNode;
+  /** Idea map (4.14). */
+  ideas: IdeaView[];
+  rootFindings: Record<string, { text: string; at: number; by: string }>;
+  flash: (text: string, bad?: boolean) => void;
 }
 
 export interface WorkstreamActions {
@@ -136,6 +141,7 @@ function WorkstreamCard(props: { ws: WorkstreamView; roots: TreeNode[]; expanded
   const [renaming, setRenaming] = useState(false);
   const [name, setName] = useState(ws.name);
   const { main, branches, missing, summary } = useMemo(() => workstreamBranches(ws, roots, agents), [ws, roots, agents]);
+  const pendingIdeas = props.ideas.filter((i) => i.workstreamId === ws.id && i.pending).length;
   const inWs = new Set(ws.threadIds);
   const candidates = agents
     .filter((a) => a.id && !inWs.has(a.id) && (!a.parentKey || a.role === "user-interface"))
@@ -187,9 +193,15 @@ function WorkstreamCard(props: { ws: WorkstreamView; roots: TreeNode[]; expanded
               "No Main thread in the snapshot"
             )}
             {branches.length > 1 && <span className="proj"> · {branches.length} threads</span>}
+            {pendingIdeas > 0 && (
+              <span className="s-blocked" title="Idea-map changes from the orchestrator that wait for your approval">
+                {" "}· {pendingIdeas} idea{pendingIdeas === 1 ? "" : "s"} to approve
+              </span>
+            )}
           </div>
         </div>
         {summary ? <Chips node={summary} /> : <span className="pills"><span className="pill p-none">No threads</span></span>}
+
         <span onClick={(e) => e.stopPropagation()}>{main && renderOpen(main)}</span>
       </div>
       {expanded && (
@@ -209,6 +221,16 @@ function WorkstreamCard(props: { ws: WorkstreamView; roots: TreeNode[]; expanded
             </span>
           </div>
           {showTimeline && <div className="thread-timeline">{renderTimeline(branches.flatMap(subtreeAgents))}</div>}
+          <IdeaMap
+            ws={ws}
+            ideas={props.ideas.filter((i) => i.workstreamId === ws.id)}
+            rootFinding={props.rootFindings[ws.id] ?? null}
+            members={branches.flatMap(subtreeAgents)}
+            allAgents={agents}
+            now={now}
+            flash={props.flash}
+            renderOpen={renderOpen}
+          />
           <ul className="tree">{branches.map((b) => renderWorker(b, blockedKeys, branchExtra))}</ul>
           {missing > 0 && <p className="empty small">{missing} thread{missing === 1 ? " is" : "s are"} not in the snapshot now.</p>}
           <div className="ws-add">

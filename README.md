@@ -11,7 +11,7 @@ A **workstream** is a named line of work (for example "theory"). You name it and
 
 The page opens on **Workstreams**: one card per workstream with Main's activity, a summary of the workers (working, needs input, seen in the last 10 minutes) and Open. Expand a card to see each thread with its workers, add or remove threads, make another thread Main, rename the workstream or show its timeline. User-interface threads in no workstream are suggested below the cards, with "Add to workstream…". Workstream threads are read even when they are older than `AM_MAX_AGE_HOURS`.
 
-**All sessions** shows every agent grouped the same way: one group per workstream, then "Not linked" for agents in no workstream. Folders never group agents; each row shows its folder as a small label (a child row only when its folder differs from its parent's). The search box covers every session, older ones included.
+**All sessions** shows every agent grouped the same way: one group per workstream, then "Not linked" for agents in no workstream. By default it shows what you can act on: every workstream thread with its workers (stopped ones for 24 hours), and in "Not linked" only trees with an agent that works, needs input, runs in herdr, or is an app session active in the last 3 hours. A stopped agent that a newer agent replaced (same pane, same parent) is hidden. "Show older sessions" and the search box show everything. Folders never group agents; each row shows its folder as a small label (a child row only when its folder differs from its parent's). The search box covers every session, older ones included.
 
 Claude Desktop and Codex Desktop report no run state, so for them the page shows "last seen" with the time of the last activity, never "working". herdr and Antigravity report a real state.
 
@@ -36,15 +36,35 @@ Each row has an Open button. herdr agents are focused in herdr (and the terminal
 
 Status changes are recorded in the registry (`status_events`, kept 30 days). The Timeline toggle at the top shows them per workstream over the last 1 h, 6 h, 24 h or 7 days: solid bars for working, needs input and app activity, a faint line for idle or done. Recording happens only while the manager runs, and agents that are no longer in the snapshot (closed herdr panes, old app sessions) are not shown.
 
-A herdr agent that stops (for example after Ctrl+C) stays in the tree as a grey **stopped** row for `AM_MAX_AGE_HOURS` (a workstream thread: always), with its workers still below it. Open on a stopped row resumes its session in herdr (`claude --resume`, `codex resume`, `agy --conversation`) in its old pane, or in a new one if that pane is gone or busy. If herdr has no session ID for it, Open only focuses its old pane. Agents are remembered by their own session ID, not by their pane: labels that an earlier agent left on a reused pane are ignored and cleared.
+A herdr agent that stops (for example after Ctrl+C) stays in the tree as a grey **stopped** row for `AM_MAX_AGE_HOURS` (a workstream thread: always), with its workers still below it. Open on a stopped row resumes its session in herdr (`claude --resume`, `codex resume`, `agy --conversation`) in its old pane, or in a new pane in the workstream's herdr workspace if that pane is gone or busy. If herdr has no session ID for it, Open opens a shell in a new pane in the workstream's workspace, in the agent's folder. Each workstream uses one herdr workspace: the one where most of its live agents run. Agents are remembered by their own session ID, not by their pane: labels that an earlier agent left on a reused pane are ignored and cleared.
 
 Click a herdr agent to see its live output (refreshed every 2 s) and send it a prompt (Enter sends, Shift+Enter adds a line). Prompts are refused while the agent waits at an approval or question; answer those in its terminal. Every prompt is logged in the registry with its outcome. Agents in desktop apps cannot be read or prompted from here.
 
+## Idea map
+
+Each workstream card has an **Ideas** section: a mind-map of research ideas, drawn left to right with the workstream as the root (React Flow with an automatic layout). Drag the canvas to pan; click an idea for its side panel. Nothing here is shared or synced; it stays in your local registry.
+
+- The workstream's **orchestrator** keeps the map through the skill (section 7): it proposes ideas, posts findings, sets status and puts agents on ideas. It is the only agent that can write to the map. Executors are not shown.
+- An orchestrator's new idea, "done" and "dropped" wait for you: they show dashed with **Accept / Reject**, and the card says how many wait. Findings show at once.
+- Each idea has one **idea agent**: a Claude, Codex or Antigravity thread you link in the idea's panel. You talk to it about that idea; it talks only to the orchestrator behind the scenes (skill section 8). The root's agent is the workstream's Main. Open on an idea goes to its thread.
+- You can add, rename, change and delete ideas yourself at any time. Click an idea for its panel: description, findings history, agents on it with Open, "Add a sub-idea" and **Start work on this**, which sends the idea to the orchestrator through herdr.
+- A workstream with no orchestrator shows **Start orchestrator** (claude, codex or agy). It starts in the workstream's herdr window, labelled as orchestrator under Main, with a first prompt that names its job.
+
 ## Agent skill
 
-[skill/agent-manager/SKILL.md](skill/agent-manager/SKILL.md) tells agents how to use the manager with `curl`: report their task, label a herdr worker they started, send a message to a herdr agent, and hand off a worker to another agent. It is linked into `~/.agents/skills` (Codex) and `~/.claude/skills` (Claude Code).
+[plugin/skills/agent-manager/SKILL.md](plugin/skills/agent-manager/SKILL.md) tells agents how to use the manager with `curl`: report their task, label a herdr worker they started, send a message to a herdr agent, and hand off a worker to another agent. It also tells a UI agent in a desktop app how to direct an orchestrator in herdr (`herdr agent prompt … --wait`, `read`, `wait`); herdr's own skill does not apply outside a herdr pane.
 
-- An agent names itself with `$HERDR_PANE_ID` (herdr), `claude-app:$CLAUDE_CODE_HOST_SESSION_ID` (Claude desktop app) or `codex-app:$CODEX_THREAD_ID` (Codex). Antigravity threads cannot name themselves yet.
+Install it for every agent app found on this Mac:
+
+```bash
+npm run skill:install
+```
+
+- Claude Code (`~/.claude/skills`) and Codex (`~/.agents/skills`): a symlink to the skill in this repo, so edits reach them at once.
+- Antigravity: `agy plugin install plugin/` (the `plugin/` folder is an Antigravity plugin). This copies the plugin, so run `npm run skill:install` again after editing the skill.
+- Running it again changes nothing. It replaces or removes only its own links; a real folder at a target is left alone. `npm run skill:status` shows what is installed, and `npm run skill:uninstall` removes it.
+
+- An agent names itself with `$HERDR_PANE_ID` (herdr), `claude-app:$CLAUDE_CODE_HOST_SESSION_ID` (Claude desktop app) `codex-app:$CODEX_THREAD_ID` (Codex) or `agy-app:$ANTIGRAVITY_CONVERSATION_ID` (Antigravity app). An agent can also list the agents below it (read only, from `GET /api/snapshot`).
 - Messages and handoffs are delivered through herdr only, one attempt each. A handoff whose delivery fails keeps the old parent. A handoff to an agent in a desktop app always fails in this version; move that worker by drag.
 - Every message and parent change is logged in the registry with its outcome.
 - Risk: the skill reads the access token from `~/.config/agent-manager/token`. Any process that reads that file can use the whole API, including typing into herdr panes. Agents already run as you, so this adds little new exposure.

@@ -12,9 +12,14 @@
     "build": "vite build",
     "dev:web": "vite",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "skill:install": "node scripts/skill.ts install",
+    "skill:uninstall": "node scripts/skill.ts uninstall",
+    "skill:status": "node scripts/skill.ts status"
   },
   "dependencies": {
+    "@dagrejs/dagre": "3.1.3",
+    "@xyflow/react": "12.12.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },

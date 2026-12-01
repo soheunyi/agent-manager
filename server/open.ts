@@ -9,14 +9,14 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { AgentView } from "../shared/types.ts";
-import { createWorkspacePane, focusAgent, focusPane, listAgents, listPaneIds, startAgent } from "./herdr.ts";
+import { createWorkspacePane, focusAgent, focusPane, listAgents, listPaneIds, listWorkspaces, splitPaneIn, startAgent } from "./herdr.ts";
 
 const run = promisify(execFile);
 
 export type OpenTarget =
   | { kind: "herdr"; paneId: string }
   /** A stopped herdr agent: resume its session (args from resumeArgs), else focus its old pane. */
-  | { kind: "resume"; agentKind: string; args: string[] | null; paneId: string | null; cwd: string | null; name: string }
+  | { kind: "resume"; agentKind: string; args: string[] | null; session: string | null; paneId: string | null; cwd: string | null; name: string }
   | { kind: "url"; url: string }
   | { kind: "app"; app: string };
 
@@ -45,6 +45,7 @@ export function openTarget(agent: AgentView, byKey: Map<string, AgentView>): Ope
           kind: "resume",
           agentKind: a.kind,
           args: session ? resumeArgs(a.kind, session) : null,
+          session,
           paneId: a.stopped.paneId,
           cwd: a.projects[0] ?? null,
           name: `${a.kind}-${(session ?? a.id).slice(0, 8)}`,
@@ -117,27 +118,68 @@ export function herdrTerminalApp(ps: string): string | null {
 }
 
 /**
+ * The herdr workspace ("window") of a workstream: the one where most of its live herdr agents run,
+ * else one labelled with the workstream's name. Null fields: the agent is in no workstream.
+ */
+export interface WorkstreamPlace {
+  name: string | null;
+  workspaceId: string | null;
+}
+
+/** Most common workspace among live herdr agents, or null. */
+export function mainWorkspace(agents: AgentView[]): string | null {
+  const counts = new Map<string, number>();
+  for (const a of agents) if (a.herdr) counts.set(a.herdr.workspaceId, (counts.get(a.herdr.workspaceId) ?? 0) + 1);
+  let best: string | null = null;
+  for (const [id, n] of counts) if (best === null || n > counts.get(best)!) best = id;
+  return best;
+}
+
+/**
+ * A new pane for an agent: split into the workstream's workspace when it exists (found by ID, else by
+ * label), else a new workspace labelled with the workstream's name (no label when there is no workstream).
+ */
+export async function paneInPlace(place: WorkstreamPlace, cwd: string | null, socket: string): Promise<{ pane: string; where: string }> {
+  const spaces = await listWorkspaces(socket);
+  const found =
+    spaces.find((w) => place.workspaceId && w.workspace_id === place.workspaceId) ??
+    spaces.find((w) => place.name && w.label === place.name);
+  if (found) return { pane: await splitPaneIn(found.workspace_id, cwd, socket), where: `a new pane in workspace ${found.label || found.workspace_id}` };
+  const pane = await createWorkspacePane(cwd, place.name, socket);
+  return { pane, where: place.name ? `a new workspace "${place.name}"` : "a new workspace" };
+}
+
+/**
  * Opens a stopped herdr agent. With resume arguments: starts the agent again in its old pane when that pane
  * exists and runs no agent, else in a new workspace in the agent's folder, then focuses it. If the old pane
  * is not at a shell prompt, herdr refuses the start and the error is returned. Without them
  * (no session ID, or an agent whose resume flag is unknown): focuses the old pane. Returns a message;
  * throws when there is nothing to do.
  */
-export async function resumeStopped(t: Extract<OpenTarget, { kind: "resume" }>, socket: string): Promise<string> {
-  const panes = await listPaneIds(socket);
-  const oldPane = t.paneId && panes.has(t.paneId) ? t.paneId : null;
+export async function resumeStopped(t: Extract<OpenTarget, { kind: "resume" }>, place: WorkstreamPlace, socket: string): Promise<string> {
   if (!t.args) {
-    if (!oldPane) throw new Error("this agent cannot be resumed (herdr has no session ID for it) and its pane is closed");
-    await focusPane(oldPane, socket);
-    return `focused its old pane ${oldPane}; it cannot be resumed because herdr has no session ID for it`;
+    // No session ID: nothing to resume, and the old pane may now hold another agent. Open a shell in the
+    // agent's folder in the workstream's window instead; no agent is started.
+    const { pane, where } = await paneInPlace(place, t.cwd, socket);
+    await focusPane(pane, socket);
+    return `opened a shell in ${where} (${pane}) in its folder; this ${t.agentKind} agent cannot be resumed because herdr has no session ID for it`;
   }
-  const busy = new Set((await listAgents(socket)).map((a) => a.pane_id));
-  // The old pane when it still exists and runs no agent, else a new workspace in the agent's folder.
+  const panes = await listPaneIds(socket);
+  const live = await listAgents(socket);
+  // The session may already run again elsewhere (a stale stopped row): focus it, never start it twice.
+  const running = t.session ? live.find((a) => a.agent_session?.value === t.session) : undefined;
+  if (running) {
+    await focusAgent(running.pane_id, socket);
+    return `this ${t.agentKind} session already runs in ${running.pane_id}; focused it`;
+  }
+  const busy = new Set(live.map((a) => a.pane_id));
+  // The old pane when it still exists and runs no agent, else a new pane in the workstream's window.
   // One start only: a failed start is reported, not retried elsewhere, so a session never runs twice.
-  const pane = oldPane && !busy.has(oldPane) ? oldPane : await createWorkspacePane(t.cwd, socket);
+  const free = t.paneId && panes.has(t.paneId) && !busy.has(t.paneId) ? t.paneId : null;
+  const { pane, where } = free ? { pane: free, where: `its old pane` } : await paneInPlace(place, t.cwd, socket);
   await startAgent(pane, t.name, t.agentKind, t.args, socket);
   await focusAgent(pane, socket);
-  return `resumed the ${t.agentKind} session in ${pane}`;
+  return `resumed the ${t.agentKind} session in ${where} (${pane})`;
 }
 
 /** Raises the terminal app that shows herdr. Returns its bundle path, or null if no herdr window is open. */

@@ -88,3 +88,12 @@ describe("resumeArgs", () => {
     expect(resumeArgs("claude", "x; rm -rf ~")).toBeNull();
   });
 });
+
+describe("mainWorkspace", () => {
+  it("picks the workspace where most live herdr agents of the workstream run", async () => {
+    const { mainWorkspace } = await import("../server/open.ts");
+    const inWs = (pane: string, ws: string) => ({ ...herdrView(pane, "codex"), herdr: { ...herdrView(pane, "codex").herdr!, workspaceId: ws } });
+    expect(mainWorkspace([inWs("w6:p1", "w6"), inWs("w6:p2", "w6"), inWs("w7:p1", "w7")])).toBe("w6");
+    expect(mainWorkspace([])).toBeNull();
+  });
+});

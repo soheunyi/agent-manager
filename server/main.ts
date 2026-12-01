@@ -10,6 +10,7 @@ import type {
   SendRequest,
   TaskRequest,
   WorkstreamView,
+  IdeaView,
   AgentPatch,
   AgentStatus,
   AgentView,
@@ -28,6 +29,7 @@ import {
   promptAgent,
   readAgent,
   reportPaneTokens,
+  startAgent,
 } from "./herdr.ts";
 import { collect, herdrAgentToView, stoppedHerdrView } from "./snapshot.ts";
 import { readClaudeAppSessions } from "./sources/claudeApp.ts";
@@ -37,9 +39,11 @@ import { readClaudeSubagents, subagentSessionIds } from "./sources/claudeSubagen
 import { loadOrCreateToken, tokenFromRequest, tokenMatches } from "./auth.ts";
 import { Registry, RegistryError, REGISTRY_FILE, applyRegistry, type MessageRow, type RegistryRow } from "./registry.ts";
 import { mirrorPlan, tokenAdoptions } from "./mirror.ts";
-import { openOnMac, openTarget, raiseHerdrTerminal, resumeStopped } from "./open.ts";
+import { mainWorkspace, openOnMac, openTarget, paneInPlace, raiseHerdrTerminal, resumeStopped, type WorkstreamPlace } from "./open.ts";
+import { namedGroups, orchestratorOf, workstreamMembers } from "../shared/following.ts";
+import { subtreeAgents } from "../shared/tree.ts";
 import { unavailableFollowed } from "./followed.ts";
-import { handoff, sendMessage, setTask, type ActionContext } from "./actions.ts";
+import { handoff, ideaAction, sendIdeaToOrchestrator, sendMessage, setTask, whoAmI, type ActionContext } from "./actions.ts";
 
 const HOST = "127.0.0.1";
 const PORT = Number(process.env.AM_PORT ?? 7777);
@@ -95,6 +99,8 @@ async function refresh(): Promise<void> {
   let agents: AgentView[] = raw.agents;
   let followedUnavailable: FollowedUnavailable[] = [];
   let workstreams: WorkstreamView[] = [];
+  let ideas: IdeaView[] = [];
+  let rootFindings: Snapshot["rootFindings"] = {};
   const health = [...raw.health];
   try {
     const herdrOk = raw.health.some((h) => h.source === "herdr" && h.ok);
@@ -115,13 +121,29 @@ async function refresh(): Promise<void> {
     });
     agents = applyRegistry([...raw.agents, ...stopped], rows);
     const tasks = registry.latestTasks();
+    const agentIdeas = registry.agentIdeas();
     agents = agents.map((a) => {
       const t = tasks.get(a.id);
-      return t ? { ...a, task: { text: t.task, at: t.at, by: t.by } } : a;
+      const ideaId = agentIdeas.get(a.id);
+      return t || ideaId ? { ...a, ...(t ? { task: { text: t.task, at: t.at, by: t.by } } : {}), ...(ideaId ? { ideaId } : {}) } : a;
     });
+    // Idea map (4.14): every idea with its latest finding; root findings by workstream ID.
+    const finds = registry.latestFindings();
+    const findView = (f: { text: string; at: number; by: string } | undefined) => (f ? { text: f.text, at: f.at, by: f.by } : null);
+    ideas = registry.listIdeas().map((i) => ({
+      id: i.id,
+      workstreamId: i.workstream_id,
+      parentId: i.parent_id,
+      name: i.name,
+      description: i.description,
+      status: i.status,
+      pending: i.pending,
+      latestFinding: findView(finds.get(i.id)),
+    }));
     workstreams = registry
       .listWorkstreams()
       .map((w) => ({ id: w.id, name: w.name, mainId: w.main_agent_id, threadIds: w.thread_ids }));
+    rootFindings = Object.fromEntries(workstreams.flatMap((w) => (finds.has(w.id) ? [[w.id, findView(finds.get(w.id))!]] : [])));
     // Workstream threads that the readers could not find.
     registry.rememberThreadTitles(agents);
     followedUnavailable = unavailableFollowed(registry.threadRows(), new Set(agents.map((a) => a.id)), health);
@@ -131,12 +153,12 @@ async function refresh(): Promise<void> {
     health.push({ source: "registry", ok: false, error: err instanceof Error ? err.message : String(err), count: 0 });
   }
   const followedMissing = followedUnavailable.length;
-  const next: Snapshot = { generatedAt: now, agents, health, followedMissing, followedUnavailable, workstreams };
+  const next: Snapshot = { generatedAt: now, agents, health, followedMissing, followedUnavailable, workstreams, ideas, rootFindings };
   snapshot = next;
   await mirrorToHerdr(agents);
 
   // Compare without the timestamp, so clients only get real changes.
-  const body = JSON.stringify({ agents: next.agents, health: next.health, followedUnavailable, workstreams });
+  const body = JSON.stringify({ agents: next.agents, health: next.health, followedUnavailable, workstreams, ideas, rootFindings });
   if (body === snapshotBody) return;
   snapshotBody = body;
   const event = `data: ${JSON.stringify(next)}\n\n`;
@@ -278,7 +300,7 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
     sendJson(res, 200, body);
     return;
   }
-  if (url.pathname.startsWith("/api/act/") || url.pathname.startsWith("/api/workstreams")) {
+  if (url.pathname.startsWith("/api/act/") || url.pathname.startsWith("/api/workstreams") || url.pathname.startsWith("/api/ideas")) {
     await handleWrites(req, res, url, method);
     return;
   }
@@ -311,12 +333,15 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
       return;
     }
     try {
-      const body = (await readJson(req)) as AgentPatch;
+      const parsed = await readJson(req);
+      if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) throw new RegistryError(400, "the body must be a JSON object");
+      const body = parsed as AgentPatch;
       const patch: AgentPatch = {};
       if ("role" in body) patch.role = body.role;
       if ("roleNote" in body) patch.roleNote = body.roleNote;
       if ("parentId" in body) patch.parentId = body.parentId;
       if ("task" in body) patch.task = body.task;
+      if ("ideaId" in body) patch.ideaId = body.ideaId;
       const row = registry.update(m[1]!, patch, parentMap());
       await refresh();
       sendJson(res, 200, {
@@ -344,6 +369,7 @@ function actionContext(): ActionContext {
     parentOf: parentMap(),
     prompt: (paneId, text) => promptAgent(paneId, text, HERDR_SOCKET),
     now: () => Date.now(),
+    workstreams: snapshot.workstreams ?? [],
   };
 }
 
@@ -358,8 +384,66 @@ async function handleWrites(req: http.IncomingMessage, res: http.ServerResponse,
       sendJson(res, 415, { error: "content-type must be application/json" });
       return;
     }
-    const body = (hasBody ? await readJson(req) : {}) as Record<string, unknown>;
+    const parsed = hasBody ? await readJson(req) : {};
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+      sendJson(res, 400, { error: "the body must be a JSON object" });
+      return;
+    }
+    const body = parsed as Record<string, unknown>;
     const p = url.pathname;
+    if (method === "GET" && p === "/api/act/whoami") {
+      sendJson(res, 200, whoAmI(actionContext(), url.searchParams.get("agent")));
+      return;
+    }
+    // Idea map (4.14): the orchestrator's writes, and the user's.
+    if (method === "POST" && p === "/api/act/idea") {
+      const out = ideaAction(actionContext(), body);
+      await refresh();
+      sendJson(res, 200, out);
+      return;
+    }
+    if (method === "POST" && p === "/api/ideas") {
+      if (typeof body.parent !== "string") throw new RegistryError(400, "parent (an idea ID or a workstream ID) is required");
+      const idea = registry.addIdea(body.parent, body.name, body.description, "user", false);
+      await refresh();
+      sendJson(res, 200, { id: idea.id });
+      return;
+    }
+    const idea = p.match(/^\/api\/ideas\/([0-9a-f-]{36})(?:\/(resolve|send|findings))?$/);
+    if (idea && !idea[2] && method === "PATCH") {
+      const row = registry.updateIdea(idea[1]!, { name: body.name, description: body.description, status: body.status });
+      await refresh();
+      sendJson(res, 200, { id: row.id, status: row.status });
+      return;
+    }
+    if (idea && !idea[2] && method === "DELETE") {
+      registry.deleteIdea(idea[1]!);
+      await refresh();
+      sendJson(res, 200, { id: idea[1] });
+      return;
+    }
+    if (idea && idea[2] === "resolve" && method === "POST") {
+      if (typeof body.accept !== "boolean") throw new RegistryError(400, "accept must be true or false");
+      const row = registry.resolveIdea(idea[1]!, body.accept, Date.now(), typeof body.expect === "string" ? body.expect : undefined);
+      await refresh();
+      sendJson(res, 200, { id: idea[1], kept: row !== null, status: row?.status ?? null });
+      return;
+    }
+    if (idea && idea[2] === "send" && method === "POST") {
+      const m = await sendIdeaToOrchestrator(actionContext(), idea[1]!);
+      sendJson(res, m.outcome === "submitted" ? 200 : 502, toMessageView(m));
+      return;
+    }
+    if (idea && idea[2] === "findings" && method === "GET") {
+      registry.nodeWorkstream(idea[1]!);
+      sendJson(res, 200, registry.findings(idea[1]!).map((f) => ({ text: f.text, at: f.at, by: f.by })));
+      return;
+    }
+    const orch = p.match(/^\/api\/workstreams\/([0-9a-f-]{36})\/orchestrator$/);
+    if (orch && method === "POST") {
+      sendJson(res, 200, { opened: await startOrchestrator(orch[1]!, body.kind) });
+      return;
+    }
     if (method === "POST" && p === "/api/act/task") {
       const t = setTask(actionContext(), body as Partial<TaskRequest>);
       await refresh();
@@ -451,6 +535,72 @@ type AgentAction = "output" | "messages" | "prompt" | "open";
  * POST open: focuses a herdr agent's pane (and raises the terminal that shows herdr), or opens an
  * app agent in its app. The response says what happened, so the UI can tell the user.
  */
+const ORCHESTRATOR_KINDS = ["claude", "codex", "agy"] as const;
+
+/**
+ * Starts an orchestrator for a workstream (4.14): a new pane in the workstream's herdr window, in the
+ * Main thread's folder; labelled orchestrator under Main with herdr pane tokens (adopted like any agent's
+ * labels); then one first prompt that names its job. Reuses paneInPlace, startAgent and the token path.
+ */
+/** Workstreams whose orchestrator is being started now; a second start waits for the first. */
+const startingOrchestrators = new Set<string>();
+
+async function startOrchestrator(wsId: string, kind: unknown): Promise<string> {
+  if (!(ORCHESTRATOR_KINDS as readonly unknown[]).includes(kind)) throw new RegistryError(400, "kind must be claude, codex or agy");
+  const ws = (snapshot.workstreams ?? []).find((w) => w.id === wsId);
+  if (!ws) throw new RegistryError(404, "unknown workstream");
+  const members = snapshot.agents.filter((a) => workstreamPlaceMembers(wsId).has(a.key));
+  const main = snapshot.agents.find((a) => a.id === ws.mainId) ?? null;
+  // "The" orchestrator: one per workstream. A running herdr one blocks a new start; a stopped one or one
+  // in a desktop app (no herdr route) does not.
+  const running = orchestratorOf(members);
+  if (running?.herdr && !running.stopped) throw new RegistryError(409, `this workstream already has an orchestrator: ${running.title}`);
+  if (!main) throw new RegistryError(409, "this workstream's Main thread is not in the snapshot; open the Main thread first");
+  if (startingOrchestrators.has(wsId)) throw new RegistryError(409, "an orchestrator for this workstream is starting already");
+  startingOrchestrators.add(wsId);
+  try {
+    return await startOrchestratorIn(ws, kind as string, members, main);
+  } finally {
+    startingOrchestrators.delete(wsId);
+  }
+}
+
+async function startOrchestratorIn(ws: WorkstreamView, kind: string, members: AgentView[], main: AgentView): Promise<string> {
+  const cwd = main?.projects[0] ?? members.find((a) => a.projects[0])?.projects[0] ?? null;
+  const { pane, where } = await paneInPlace(
+    { name: ws.name, workspaceId: mainWorkspace(members) },
+    cwd,
+    HERDR_SOCKET,
+  );
+  await startAgent(pane, `orch-${ws.name.replace(/[^A-Za-z0-9]+/g, "-").slice(0, 24) || "ws"}`, kind as string, [], HERDR_SOCKET);
+  await reportPaneTokens(pane, { am_id: null, am_role: "orchestrator", am_parent: main ? main.key : null }, HERDR_SOCKET);
+  await promptAgent(
+    pane,
+    `You are the orchestrator of the workstream "${ws.name}" in the Agent Manager. You take care of all its ideas: ` +
+      `start and direct workers in herdr, collect their results, and keep the idea map with the agent-manager skill (section 7). ` +
+      `The user's UI agent talks only to you. Start with: list the idea map (section 7), then wait for instructions.`,
+    HERDR_SOCKET,
+  );
+  await focusAgent(pane, HERDR_SOCKET);
+  await raiseHerdrTerminal().catch(() => null);
+  await refresh();
+  return `started a ${kind as string} orchestrator in ${where} (${pane})`;
+}
+
+/** Keys of all agents in a workstream. */
+function workstreamPlaceMembers(wsId: string): Set<string> {
+  return new Set(workstreamMembers(snapshot.agents, snapshot.workstreams ?? [], wsId).map((a) => a.key));
+}
+
+/** The herdr workspace of the agent's workstream: where most of its live herdr agents run. */
+function workstreamPlace(agent: AgentView): WorkstreamPlace {
+  const group = namedGroups(snapshot.agents, snapshot.workstreams ?? []).find(
+    (g) => g.ws && g.roots.some((r) => subtreeAgents(r).some((a) => a.key === agent.key)),
+  );
+  if (!group?.ws) return { name: null, workspaceId: null };
+  return { name: group.ws.name, workspaceId: mainWorkspace(group.roots.flatMap(subtreeAgents)) };
+}
+
 async function handleOpen(res: http.ServerResponse, agent: AgentView): Promise<void> {
   const target = openTarget(agent, new Map(snapshot.agents.map((a) => [a.key, a])));
   if (!target) {
@@ -459,7 +609,7 @@ async function handleOpen(res: http.ServerResponse, agent: AgentView): Promise<v
   }
   try {
     if (target.kind === "resume") {
-      const msg = await resumeStopped(target, HERDR_SOCKET);
+      const msg = await resumeStopped(target, workstreamPlace(agent), HERDR_SOCKET);
       const app = await raiseHerdrTerminal().catch(() => null);
       await refresh();
       sendJson(res, 200, { opened: app ? msg : `${msg}; no herdr window is open, run herdr in a terminal to see it` });

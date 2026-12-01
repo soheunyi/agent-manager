@@ -106,10 +106,27 @@ export async function focusPane(paneId: string, socketPath = DEFAULT_SOCKET): Pr
   await herdrRequest("pane.focus", { pane_id: paneId }, socketPath);
 }
 
-/** Creates a workspace in cwd and returns its first pane. */
-export async function createWorkspacePane(cwd: string | null, socketPath = DEFAULT_SOCKET): Promise<string> {
-  const result = await herdrRequest<{ root_pane: { pane_id: string } }>("workspace.create", { cwd, focus: true }, socketPath);
+/** Creates a focused workspace in cwd (with an optional label) and returns its first pane. */
+export async function createWorkspacePane(cwd: string | null, label: string | null = null, socketPath = DEFAULT_SOCKET): Promise<string> {
+  const result = await herdrRequest<{ root_pane: { pane_id: string } }>("workspace.create", { cwd, label, focus: true }, socketPath);
   return result.root_pane.pane_id;
+}
+
+export async function listWorkspaces(socketPath = DEFAULT_SOCKET): Promise<{ workspace_id: string; label?: string | null }[]> {
+  const result = await herdrRequest<{ workspaces: { workspace_id: string; label?: string | null }[] }>("workspace.list", {}, socketPath);
+  return result.workspaces;
+}
+
+/** Splits a new focused pane in a workspace, in cwd, and returns its ID. */
+export async function splitPaneIn(workspaceId: string, cwd: string | null, socketPath = DEFAULT_SOCKET): Promise<string> {
+  const result = await herdrRequest<{ pane?: { pane_id: string }; pane_id?: string }>(
+    "pane.split",
+    { workspace_id: workspaceId, direction: "right", cwd, focus: true },
+    socketPath,
+  );
+  const id = result.pane?.pane_id ?? result.pane_id;
+  if (!id) throw new Error("herdr pane.split returned no pane ID");
+  return id;
 }
 
 /**

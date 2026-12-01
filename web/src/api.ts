@@ -1,4 +1,4 @@
-import type { AgentPatch, MessageView, PromptRequest } from "../../shared/types.ts";
+import type { AgentPatch, FindingView, MessageView, PromptRequest } from "../../shared/types.ts";
 import type { TimelineResponse } from "../../shared/timeline.ts";
 
 let token: string | null = null;
@@ -64,4 +64,36 @@ export function addWorkstreamThread(id: string, agentId: string): Promise<unknow
 
 export function removeWorkstreamThread(id: string, agentId: string): Promise<unknown> {
   return request("DELETE", `/api/workstreams/${id}/threads/${agentId}`);
+}
+
+// Idea map (4.14). `parent` and `id` may be a workstream ID for the workstream's root idea.
+
+export function createIdea(parent: string, name: string, description = ""): Promise<{ id: string }> {
+  return request("POST", "/api/ideas", { parent, name, description });
+}
+
+export function patchIdea(id: string, patch: { name?: string; description?: string; status?: string }): Promise<unknown> {
+  return request("PATCH", `/api/ideas/${id}`, patch);
+}
+
+export function deleteIdea(id: string): Promise<unknown> {
+  return request("DELETE", `/api/ideas/${id}`);
+}
+
+/** `expect`: the pending change the page showed; the server refuses if it changed since. */
+export function resolveIdea(id: string, accept: boolean, expect?: string): Promise<unknown> {
+  return request("POST", `/api/ideas/${id}/resolve`, { accept, expect });
+}
+
+/** Sends the idea to the workstream's orchestrator through herdr (one attempt, logged). */
+export function sendIdea(id: string): Promise<MessageView> {
+  return request("POST", `/api/ideas/${id}/send`, {});
+}
+
+export function ideaFindings(id: string): Promise<FindingView[]> {
+  return request("GET", `/api/ideas/${id}/findings`);
+}
+
+export function startOrchestrator(workstreamId: string, kind: string): Promise<{ opened: string }> {
+  return request("POST", `/api/workstreams/${workstreamId}/orchestrator`, { kind });
 }
