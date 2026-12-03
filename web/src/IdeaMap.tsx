@@ -8,7 +8,7 @@ import dagre from "@dagrejs/dagre";
 import { Background, Controls, Handle, Position, ReactFlow, type Edge, type Node as FlowNode, type NodeProps, type ReactFlowInstance } from "@xyflow/react";
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { IDEA_STATUSES, type AgentView, type FindingView, type IdeaDetail, type IdeaView, type WorkstreamView } from "../../shared/types.ts";
-import { addWorkstreamThread, createIdea, deleteIdea, getIdea, ideaFindings, patchAgent, patchIdea, patchWorkstream, resolveIdea, sendIdea, startOrchestrator } from "./api.ts";
+import { addWorkstreamThread, createIdea, deleteIdea, getIdea, ideaFindings, openAgent, patchAgent, patchIdea, patchWorkstream, resolveIdea, sendIdea, startOrchestrator } from "./api.ts";
 import { ago } from "./format.ts";
 
 type Flash = (text: string, bad?: boolean) => void;
@@ -274,10 +274,19 @@ export function IdeaMap(props: IdeaMapProps) {
         </span>
         <span className="links">
           {orch && orch.herdr && !orch.stopped ? (
-            <span className="sub" title="The orchestrator takes care of all ideas; only it writes to this map">
-              Orchestrator: {orch.title}
-              {orch.stopped ? " (stopped)" : ""}
-            </span>
+            <button
+              type="button"
+              className="link orch-open"
+              title="Open the orchestrator's session in herdr (it takes care of all ideas; only it writes to this map)"
+              onClick={(e) => {
+                e.stopPropagation();
+                openAgent(orch.id)
+                  .then((r) => flash(`Opened: ${r.opened}`))
+                  .catch((err: unknown) => flash(err instanceof Error ? err.message : String(err), true));
+              }}
+            >
+              Orchestrator: {orch.title} ↗
+            </button>
           ) : (
             <span className="no-orch" onClick={(e) => e.stopPropagation()}>
               {orch ? `Orchestrator ${orch.title} is ${orch.stopped ? "stopped" : "not in herdr"} ·` : "No orchestrator ·"}{" "}

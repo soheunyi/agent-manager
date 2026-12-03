@@ -1316,3 +1316,11 @@ ul {
   grid-column: 1 / -1;
   margin: 0;
 }
+
+.orch-open {
+  font-weight: 600;
+  color: inherit;
+}
+.orch-open:hover {
+  color: var(--role-ui);
+}
