@@ -60,10 +60,11 @@ body {
   color: var(--text);
 }
 
+/* Uses most of a wide screen: narrow side margins, a cap only for very wide displays. */
 .page {
-  max-width: 980px;
+  max-width: 1760px;
   margin: 0 auto;
-  padding: 24px 16px 48px;
+  padding: 20px clamp(16px, 2vw, 32px) 48px;
 }
 
 header {
@@ -1094,14 +1095,22 @@ ul {
 .idea-layout {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
+  align-items: stretch;
 }
 @media (min-width: 900px) {
   .idea-layout.with-panel {
-    grid-template-columns: minmax(0, 1fr) 340px;
+    grid-template-columns: minmax(0, 1fr) 380px;
+  }
+  /* The panel scrolls inside the map's height band instead of stretching the card. */
+  .idea-layout.with-panel .idea-panel {
+    max-height: 560px;
+    overflow-y: auto;
   }
 }
+/* The canvas fills its grid cell, so it is as tall as the open panel (no blank strip below it). */
 .idea-canvas {
   min-width: 0;
+  height: 100%;
   background: var(--bg);
   --xy-background-pattern-dots-color-default: var(--line);
   --xy-edge-stroke-default: var(--line-strong);
@@ -1118,15 +1127,16 @@ ul {
 }
 .idea-card {
   box-sizing: border-box;
-  padding: 8px 10px;
+  padding: 10px 12px;
   background: var(--panel);
   border: 1px solid var(--line-strong);
   border-radius: var(--radius);
-  font-size: 12px;
+  font-size: 13px;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
   cursor: pointer;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.06);
 }
 .idea-card.root {
   border-width: 2px;
@@ -1147,7 +1157,7 @@ ul {
 }
 .idea-name {
   font-weight: 600;
-  font-size: 13px;
+  font-size: 14px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1216,4 +1226,93 @@ ul {
 }
 .no-orch select {
   font-size: 12px;
+}
+
+.ideas-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.add-idea {
+  font-weight: 600;
+}
+
+.card-tools {
+  border-bottom: 1px solid var(--line);
+}
+.idea-badge {
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 5px;
+  border: 1px dashed var(--role-ui);
+  color: var(--role-ui);
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.idea-panel .editor {
+  padding: 4px 14px 10px;
+}
+.idea-panel .idea-section + .idea-section {
+  border-top: 1px solid var(--line);
+}
+
+/* Why a proposal was made (4.14): reason, detailed plan, Accept / Reject. */
+.task.why::before {
+  content: "Why: ";
+}
+.task.why.missing,
+.why-text.missing {
+  color: var(--blocked, #b45309);
+}
+.why-section {
+  flex-direction: column;
+  align-items: stretch !important;
+}
+.why-section.is-pending {
+  background: color-mix(in srgb, var(--hover) 60%, transparent);
+}
+.why-head {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  justify-content: space-between;
+}
+.why-text {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+}
+.plan summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+}
+.plan-text {
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  max-height: 320px;
+  overflow: auto;
+  white-space: pre-wrap;
+  font-size: 12px;
+  line-height: 1.45;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.why-actions {
+  display: flex;
+  gap: 8px;
+}
+.idea-badge.for {
+  border-style: dotted;
+  color: var(--muted);
+  border-color: var(--line-strong);
+}
+.editor .appnote.wide {
+  grid-column: 1 / -1;
+  margin: 0;
 }

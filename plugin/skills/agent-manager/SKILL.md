@@ -1,11 +1,11 @@
 ---
 name: agent-manager
-description: Report your current task to the local Agent Manager, send a message to another agent through herdr, label a herdr worker you started, hand off a worker to another agent, direct an orchestrator agent in herdr from a desktop app (Claude, Codex or Antigravity app), as a workstream's orchestrator, keep its idea map (propose ideas, post findings, put agents on ideas), or, as an idea's agent in a desktop app, find your idea and talk to your workstream's orchestrator. Use when you start or switch work, when you start a worker in a herdr pane, when the user tells you to give a worker to another agent, or when the user tells you to talk to, direct or wait for an agent in a herdr pane. Not for Claude Task subagents.
+description: Report your current task to the local Agent Manager, send a message to another agent through herdr, place a herdr worker you started (orchestrator), direct an orchestrator agent in herdr from a desktop app (Claude, Codex or Antigravity app), as a workstream's orchestrator, keep its idea map (propose ideas, post findings, put agents on ideas), or, as an idea's agent in a desktop app, find your idea and talk to your workstream's orchestrator. Use when you start or switch work, when you start a worker in a herdr pane, or when the user tells you to talk to, direct or wait for an agent in a herdr pane. Not for Claude Task subagents.
 ---
 
 # Agent Manager
 
-The Agent Manager is a local web page (http://127.0.0.1:7777) that shows the user's coding agents grouped by workstream. It shows a "reports to" tree and one task line per agent. Use the commands below to keep the page correct.
+The Agent Manager is a local web page (http://localhost:7777) that shows the user's coding agents grouped by workstream. It shows a "reports to" tree and one task line per agent. Use the commands below to keep the page correct.
 
 Rules:
 
@@ -19,7 +19,7 @@ Rules:
 Run this block one time in each shell before the other commands:
 
 ```sh
-AM="http://127.0.0.1:${AM_PORT:-7777}"
+AM="http://localhost:${AM_PORT:-7777}"
 AM_AUTH="Authorization: Bearer $(cat ~/.config/agent-manager/token)"
 if [ -n "$HERDR_PANE_ID" ]; then ME="$HERDR_PANE_ID"
 elif [ -n "$CLAUDE_CODE_HOST_SESSION_ID" ]; then ME="claude-app:$CLAUDE_CODE_HOST_SESSION_ID"
@@ -38,26 +38,30 @@ echo "me: ${ME:-unknown}"
 
 If `ME` is empty, do not use sections 2 to 5. Tell the user that the Agent Manager cannot identify this agent and that they can set the task in the page. Section 6 does not need `ME`.
 
-If `curl` cannot connect, the Agent Manager is not running or your sandbox blocks local network access. Tell the user. Do not start the server yourself.
+Use `localhost`, not `127.0.0.1`: some agent sandboxes refuse addresses written as a bare IP ("Direct IP access is not allowed").
 
-## 1b. See your workers and other agents (read only)
+If your terminal sandbox blocks a call to the Agent Manager or to `herdr` (the request is refused, cannot connect, or returns "Port 7777 not allowed for HTTP" / HTTP 403), run only that command again outside the sandbox. Your app then asks the user for approval.
 
-List the agents that report to you, at every level below you. Each line gives the herdr pane ID (or the agent key), status, role, title and task:
+Outside the sandbox, some apps (for example Antigravity) still set proxy variables in the shell, so `curl` still goes through the app's proxy and gets the same 403. Only in a command that the user approved to run outside the sandbox, add `--noproxy localhost` to each `curl` call to the Agent Manager:
 
 ```sh
-curl -sS "$AM/api/snapshot" -H "$AM_AUTH" | jq -r --arg me "$ME" '
-  .agents as $a
-  | ([$a[] | select(.key == $me or .id == $me or .herdr.paneId == $me)][0].key) as $root
-  | def below($k; $d): $a[] | select(.parentKey == $k) | ($d | tostring) + "\t" + ((.herdr.paneId // .stopped.paneId // .key) | tostring) + "\t" + .status + "\t" + .role + "\t" + .title + "\t" + (.task.text // ""), below(.key; $d + 1);
-  if $root == null then "This agent is not in the Agent Manager snapshot." else below($root; 1) end'
+curl --noproxy localhost -sS "$AM/api/act/whoami?agent=..." -H "$AM_AUTH"
 ```
 
-The first column is the level below you (1 = reports to you directly). A worker with status `stopped` has exited; the user can resume it with Open in the page. No output means that no agent reports to you.
+Do not use `--noproxy` inside the sandbox, for other hosts, or without the user's approval. Do not try other ways around the sandbox (for example a different address or changing proxy variables).
 
-To list all agents (for example to find a pane ID that the user names by title):
+If `curl` cannot connect outside the sandbox either, the Agent Manager is not running. Tell the user. Do not start the server yourself.
+
+## 1b. See the agents of your workstream (read only)
+
+There is no "reports to" tree. Each agent has a place: Main, an idea's thread, the orchestrator, a worker for an idea, or a subagent of a thread.
+
+- As the orchestrator: `op:"list"` in section 7 lists the ideas and every agent of your workstream with its place.
+- As an idea's thread or Main: section 8 (`whoami`) tells you your idea and your orchestrator.
+- Any agent, all agents with their pane IDs (for example to find a pane ID that the user names by title):
 
 ```sh
-curl -sS "$AM/api/snapshot" -H "$AM_AUTH" | jq -r '.agents[] | [(.herdr.paneId // .stopped.paneId // .key), .status, .role, .title, (.task.text // "")] | @tsv'
+curl -sS "$AM/api/snapshot" -H "$AM_AUTH" | jq -r '.agents[] | [(.herdr.paneId // .stopped.paneId // .key), .status, .title, (.task.text // "")] | @tsv'
 ```
 
 ## 2. Report your current task
@@ -71,19 +75,15 @@ curl -sS -X POST "$AM/api/act/task" -H "$AM_AUTH" -H "Content-Type: application/
 
 To clear your task, send an empty string as the task.
 
-## 3. Label a herdr worker that you started
+## 3. Place a herdr worker that you started (orchestrator only)
 
-Do this immediately after you start an agent in a new herdr pane. Without the label, the worker shows in "Not linked" and not under you.
+Immediately after you start a worker in a new herdr pane, assign it to the idea it works on (or to the whole workstream), with an optional short label for what it does. Without this, the worker shows in "Not linked". Use `op:"assign"` in section 7:
 
 ```sh
-herdr pane report-metadata <worker pane ID> --source agent-manager --clear-token am_id \
-  --token am_role=executor --token am_parent="$ME"
+am_idea "$(jq -n --arg a "$ME" --arg w "<worker pane ID>" --arg i "<idea ID, or omit for the whole workstream>" --arg l "reviewer" '{actor:$a, op:"assign", agent:$w, idea:$i, label:$l}')"
 ```
 
-`--clear-token am_id` removes a label that an earlier agent in the same pane left. Without it, the Agent Manager ignores your labels on a reused pane.
-
-- Use `am_role=reviewer` for a reviewer and `am_role=orchestrator` for a worker that starts its own workers.
-- Do not change the labels of a pane that you did not start.
+There are no roles and no "reports to" links. Do not use `herdr pane report-metadata` labels for the Agent Manager.
 
 ## 4. Send a message to another agent
 
@@ -98,23 +98,6 @@ The result has an `outcome` field:
 
 - `submitted`: herdr typed the message into the recipient's pane.
 - `error`: the message was not delivered. The `error` field gives the cause. Tell the user. Do not send it again by a different route.
-
-## 5. Hand off a worker to another agent
-
-Do this only when the user tells you to give one of your workers to another agent. You must be the worker's current parent.
-
-```sh
-curl -sS -X POST "$AM/api/act/handoff" -H "$AM_AUTH" -H "Content-Type: application/json" \
-  -d "$(jq -n --arg a "$ME" --arg w "<worker>" --arg to "<new parent>" --arg n "It owns the plotting code now." '{actor:$a, worker:$w, to:$to, note:$n}')"
-```
-
-The Agent Manager sends one message to the new parent through herdr. The result has an `outcome` field:
-
-- `applied`: the message was delivered and the worker now reports to the new parent.
-- `delivery_failed`: the message was not delivered. The worker stays with you. Tell the user the `error` text. The user can move the worker in the page.
-- `rejected`: you are not the worker's current parent, or the change would make a loop. Nothing changed.
-
-The new parent must run in a herdr pane. A handoff to an agent in the Claude, Codex or Antigravity app fails with `delivery_failed` in this version.
 
 ## 6. Direct an orchestrator in herdr from a desktop app
 
@@ -166,8 +149,18 @@ am_idea() { curl -sS -X POST "$AM/api/act/idea" -H "$AM_AUTH" -H "Content-Type: 
 
 - Propose a new idea. Omit `idea` to put it under the root, or give a parent idea ID. It stays pending until the user accepts it on the map. You cannot add sub-ideas to a pending idea.
 
+  Always give `why`: 1 to 3 sentences that tell the user why this idea is worth their time (what you saw that suggests it). Also give `plan`: a detailed plan in markdown (goal, steps, data and methods, how to tell if it worked, rough cost). The user reads both on the map before deciding. Write the plan to a file first and pass the file's contents:
+
   ```sh
-  am_idea "$(jq -n --arg a "$ME" --arg p "<parent idea ID>" --arg n "Entropic regularization of the OT cost" --arg d "Why: ..." '{actor:$a, op:"propose", idea:$p, name:$n, description:$d}')"
+  am_idea "$(jq -n --arg a "$ME" --arg p "<parent idea ID>" --arg n "Entropic regularization of the OT cost" \
+    --arg d "One-line summary of the idea" --arg w "Why: what you saw that suggests it" --rawfile plan /path/to/plan.md \
+    '{actor:$a, op:"propose", idea:$p, name:$n, description:$d, why:$w, plan:$plan}')"
+  ```
+
+- Add or replace the reason and plan of an idea you proposed (for example one you proposed without them; the map shows "No reason given" until you do):
+
+  ```sh
+  am_idea "$(jq -n --arg a "$ME" --arg i "<idea ID>" --arg w "Why: ..." --rawfile plan /path/to/plan.md '{actor:$a, op:"explain", idea:$i, why:$w, plan:$plan}')"
   ```
 
 - Post a finding (one line of 500 characters or fewer: a result or conclusion, not a status). Omit `idea` for the root. Findings show at once.
@@ -176,16 +169,16 @@ am_idea() { curl -sS -X POST "$AM/api/act/idea" -H "$AM_AUTH" -H "Content-Type: 
   am_idea "$(jq -n --arg a "$ME" --arg i "<idea ID>" --arg t "Lineage-aware cost lowers error by 12% on dataset X" '{actor:$a, op:"finding", idea:$i, text:$t}')"
   ```
 
-- Change an idea's status: `active` and `open` apply at once; `done` and `dropped` wait for the user's approval.
+- Change an idea's status: `active` and `open` apply at once; `done` and `dropped` wait for the user's approval. For `done` and `dropped`, always give `why` (what was found, or why to stop).
 
   ```sh
-  am_idea "$(jq -n --arg a "$ME" --arg i "<idea ID>" '{actor:$a, op:"status", idea:$i, status:"done"}')"
+  am_idea "$(jq -n --arg a "$ME" --arg i "<idea ID>" --arg w "The 3-dataset comparison is complete: lineage cost wins on 2 of 3" '{actor:$a, op:"status", idea:$i, status:"done", why:$w}')"
   ```
 
-- Put an agent on an idea (one idea per agent). Do this for agents that think about an idea, not for agents that only run tasks.
+- Put a worker on an idea (one idea per worker), with an optional short label for what it does (for example "reviewer", "runner"). Omit `idea` for work on the whole workstream. Do this for every worker you start (section 3). You cannot assign Main, an idea's thread or another workstream's agents.
 
   ```sh
-  am_idea "$(jq -n --arg a "$ME" --arg w "<agent pane ID>" --arg i "<idea ID>" '{actor:$a, op:"assign", agent:$w, idea:$i}')"
+  am_idea "$(jq -n --arg a "$ME" --arg w "<agent pane ID>" --arg i "<idea ID>" --arg l "reviewer" '{actor:$a, op:"assign", agent:$w, idea:$i, label:$l}')"
   ```
 
 Rules:

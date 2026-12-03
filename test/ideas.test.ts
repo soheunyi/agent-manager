@@ -132,3 +132,44 @@ describe("idea agents (one app thread per idea)", () => {
     expect(out.isMain).toBe(false);
   });
 });
+
+describe("why a proposal was made", () => {
+  it("stores the reason and plan with a proposed idea, and the reason with a proposed status", () => {
+    const { reg, ctx } = setup();
+    const out = ideaAction(ctx, { actor: "w1:p1", op: "propose", name: "Curl", why: "LSK shows 19.6% defect", plan: "# Plan\\n1. measure" }) as { id: string };
+    expect(reg.getIdea(out.id)).toMatchObject({ rationale: "LSK shows 19.6% defect", plan: "# Plan\\n1. measure", proposed_by: expect.any(String) });
+    reg.resolveIdea(out.id, true);
+    ideaAction(ctx, { actor: "w1:p1", op: "status", idea: out.id, status: "dropped", why: "superseded by v2" });
+    expect(reg.getIdea(out.id)).toMatchObject({ pending: "dropped", pending_reason: "superseded by v2" });
+  });
+});
+
+describe("explain an earlier proposal", () => {
+  it("adds a reason and plan to a proposal made without them", () => {
+    const { reg, ctx } = setup();
+    const out = ideaAction(ctx, { actor: "w1:p1", op: "propose", name: "Bare" }) as { id: string };
+    ideaAction(ctx, { actor: "w1:p1", op: "explain", idea: out.id, why: "because", plan: "1. do" });
+    expect(reg.getIdea(out.id)).toMatchObject({ rationale: "because", plan: "1. do", pending: "new" });
+  });
+});
+
+describe("threads follow their idea links", () => {
+  it("an unlinked or replaced idea thread leaves the workstream; Main stays", () => {
+    const { reg, ws, id } = setup();
+    const t1 = view({ key: "codex-app:t1", source: "codex-app", app: { id: "t1", model: null } });
+    const t2 = view({ key: "codex-app:t2", source: "codex-app", app: { id: "t2", model: null } });
+    const rows = reg.reconcile([t1, t2], T0, true);
+    const [a, b] = [rows.get(t1.key)!.id, rows.get(t2.key)!.id];
+    const idea = reg.addIdea(ws.id, "x", "", "user", false);
+    reg.setAgentIdea(a, idea.id, "user");
+    reg.setAgentIdea(b, idea.id, "user");
+    expect(reg.workstreamOf(a)).toBeNull();
+    expect(reg.workstreamOf(b)).toBe(ws.id);
+    reg.setAgentIdea(b, null, "user");
+    expect(reg.workstreamOf(b)).toBeNull();
+    const main = reg.getWorkstream(ws.id)!.main_agent_id!;
+    reg.setAgentIdea(main, null, "user");
+    expect(reg.workstreamOf(main)).toBe(ws.id);
+    expect(id).toBeTypeOf("function");
+  });
+});

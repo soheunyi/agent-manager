@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import type { AgentSource, AgentStatus, AgentView, ParentSource, Role, Snapshot, SourceHealth } from "../../shared/types.ts";
+import type { AgentSource, AgentStatus, AgentView, IdeaView, ParentSource, Role, Snapshot, SourceHealth, WorkstreamView } from "../../shared/types.ts";
 import { ROLES } from "../../shared/types.ts";
 import { mostUrgentDescendant, subtreeAgents, type TreeNode } from "../../shared/tree.ts";
 import { takeToken } from "./token.ts";
+import { placeIndex, placeRank, type Place } from "../../shared/places.ts";
 import {
   addWorkstreamThread,
   createWorkstream,
@@ -195,29 +196,50 @@ function OpenButton({ agent, flash }: { agent: AgentView; flash: Flash }) {
   );
 }
 
+/** An agent's place as a chip (4.15). Places replace roles: they come from the idea map and the workstream. */
+function placeChip(p: Place): ReactNode {
+  switch (p.kind) {
+    case "main":
+      return <span className="main-badge" title={`Main of the workstream "${p.ws.name}" (the root idea's thread)`}>★ Main</span>;
+    case "idea":
+      return p.idea ? (
+        <span className="idea-badge" title="This thread is the agent for this idea">idea: {p.idea}</span>
+      ) : (
+        <span className="idea-badge for" title="A thread of this workstream that is not linked to an idea yet">thread, no idea yet</span>
+      );
+    case "orchestrator":
+      return <span className="role r-orchestrator" title="The workstream's orchestrator: it handles all communication">orchestrator</span>;
+    case "worker":
+      return (
+        <span className="idea-badge for" title="The orchestrator put this worker on this idea">
+          {p.idea ? `for: ${p.idea}` : "for: the whole workstream"}
+          {p.label ? ` · ${p.label}` : ""}
+        </span>
+      );
+    case "subagent":
+      return <span className="native" title="A subagent its app started; it goes with its thread">subagent of {p.parent.title.slice(0, 30)}</span>;
+    default:
+      return null;
+  }
+}
+
 interface EditorProps {
   agent: AgentView;
-  candidates: AgentView[];
   onClose: () => void;
 }
 
-function Editor({ agent, candidates, onClose }: EditorProps) {
-  const currentDeclared = agent.parentSource === "declared" ? agent.parentKey : null;
-  const [role, setRole] = useState<Role>(agent.role);
+/** Note and task only: an agent's place is set by the idea map and the workstream, not here (4.15). */
+function Editor({ agent, onClose }: EditorProps) {
   const [note, setNote] = useState(agent.roleNote);
   const [task, setTask] = useState(agent.task?.text ?? "");
-  const [parentKey, setParentKey] = useState<string>(currentDeclared ?? "");
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const byKey = useMemo(() => new Map(candidates.map((c) => [c.key, c])), [candidates]);
-
   const save = async () => {
     setSaving(true);
     setError(null);
     try {
-      const parentId = parentKey ? (byKey.get(parentKey)?.id ?? null) : null;
       const taskChanged = task.trim() !== (agent.task?.text ?? "");
-      await patchAgent(agent.id, { role, roleNote: note.trim(), parentId, ...(taskChanged ? { task: task.trim() } : {}) });
+      await patchAgent(agent.id, { roleNote: note.trim(), ...(taskChanged ? { task: task.trim() } : {}) });
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -225,38 +247,15 @@ function Editor({ agent, candidates, onClose }: EditorProps) {
       setSaving(false);
     }
   };
-
-  const native = agent.parentSource && agent.parentSource !== "declared" ? agent.parentSource : null;
   return (
     <div className="editor" onClick={(e) => e.stopPropagation()}>
-      <label>
-        Role
-        <select value={role} onChange={(e) => setRole(e.target.value as Role)}>
-          {ROLES.map((r) => (
-            <option key={r} value={r}>
-              {r}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label>
-        Note
-        <input value={note} maxLength={200} placeholder="optional" onChange={(e) => setNote(e.target.value)} />
-      </label>
       <label className="wide">
         Task
         <input value={task} maxLength={300} placeholder="what this agent works on now (agents set it through the skill)" onChange={(e) => setTask(e.target.value)} />
       </label>
       <label className="wide">
-        Reports to
-        <select value={parentKey} onChange={(e) => setParentKey(e.target.value)}>
-          <option value="">{native ? `(app link: ${PARENT_SOURCE_LABEL[native]})` : "(nobody, top level)"}</option>
-          {candidates.map((c) => (
-            <option key={c.key} value={c.key}>
-              {c.title.slice(0, 60)} · {c.kind} · {whereLabel(c)}
-            </option>
-          ))}
-        </select>
+        Note
+        <input value={note} maxLength={200} placeholder="optional" onChange={(e) => setNote(e.target.value)} />
       </label>
       <div className="actions">
         {error && <span className="error">{error}</span>}
@@ -284,6 +283,8 @@ interface RowProps {
   setEditing: (key: string | null) => void;
   allAgents: AgentView[];
   flash: Flash;
+  /** The agent's place (4.15): Main, idea thread, orchestrator, worker, subagent or not linked. */
+  place: (a: AgentView) => Place;
   /** Makes `parent` the current parent of `worker` (drag and drop). */
   reassign: (worker: AgentView, parent: AgentView) => void;
   /** Extra controls for a top-level row (for example Main / Make Main in a workstream). */
@@ -322,7 +323,8 @@ function TreeRow(props: RowProps) {
         style={{ paddingLeft: 14 + depth * 22 }}
         onClick={() => setEditing(isEditing ? null : a.key)}
         // Drag a row onto another row to make that row its current parent. The server checks cycles too.
-        draggable={!!a.id}
+        // No drag: there is no agent tree to rearrange (4.15).
+        draggable={false}
         onDragStart={(e) => {
           e.stopPropagation();
           dragged = { key: a.key, below: new Set(subtreeAgents(node).map((x) => x.key)) };
@@ -385,9 +387,8 @@ function TreeRow(props: RowProps) {
               {urgent && urgent !== "recent" ? ` · ${STATUS_LABEL[urgent]}` : ""}
             </span>
           )}
-          <span className={`role r-${a.role}`} title={a.roleNote || undefined}>
-            {ROLE_LABEL[a.role]}
-          </span>
+          {/* The agent's place replaces the old role chip (4.15). */}
+          {placeChip(props.place(a))}
           {a.nativeRole && <span className="native">{a.nativeRole}</span>}
           <span className="kind">{a.kind}</span>
           <span className="where">{whereLabel(a)}</span>
@@ -404,7 +405,7 @@ function TreeRow(props: RowProps) {
       {isEditing && (
         <div className="panel" onClick={(e) => e.stopPropagation()}>
           {a.herdr && a.id ? <Conversation agent={a} /> : <AppNote agent={a} />}
-          <Editor agent={a} candidates={candidates} onClose={() => setEditing(null)} />
+          <Editor agent={a} onClose={() => setEditing(null)} />
         </div>
       )}
       {hasChildren && !folded && (
@@ -467,21 +468,32 @@ export function App() {
   const threadIds = useMemo(() => new Set(workstreams.flatMap((w) => w.threadIds)), [workstreams]);
   const visibleAgents = useMemo(() => (q || showRecent ? agents : dropSuperseded(agents, threadIds)), [agents, q, showRecent, threadIds]);
   const workstreamAgents = useMemo(() => dropSuperseded(agents, threadIds), [agents, threadIds]);
-  const trees = useMemo(
-    () =>
-      namedGroups(visibleAgents, workstreams, (root) => q !== "" || showRecent || subtreeAgents(root).some((a) => isCurrent(a, now)))
-        .map((t) => (q ? { ...t, roots: filterForest(t.roots, isMatch) } : t))
-        .filter((t) => t.roots.length > 0),
+  // All sessions (4.15): a flat list per workstream, each agent labelled by its place, then "Not linked".
+  // No agent tree: the only tree is the idea tree.
+  const ideasForGroups = useMemo(() => snapshot?.ideas ?? [], [snapshot]);
+  const groups = useMemo(() => {
+    const idx = placeIndex(visibleAgents, workstreams, ideasForGroups);
+    const ideaOrder = new Map(ideasForGroups.map((i, n) => [i.id, n]));
+    const recent = (x: AgentView, y: AgentView) => (y.lastActivityAt ?? 0) - (x.lastActivityAt ?? 0);
+    const out: { ws: WorkstreamView | null; agents: AgentView[] }[] = workstreams
+      .map((ws) => ({
+        ws,
+        agents: idx
+          .members(ws.id)
+          .filter(isMatch)
+          .sort((x, y) => placeRank(idx.of(x), ideaOrder, x) - placeRank(idx.of(y), ideaOrder, y) || recent(x, y)),
+      }))
+      .filter((g) => g.agents.length > 0);
+    const rest = visibleAgents
+      .filter((a) => idx.of(a).kind === "unlinked" && isMatch(a) && (q !== "" || showRecent || isCurrent(a, now)))
+      .sort(recent);
+    if (rest.length > 0) out.push({ ws: null, agents: rest });
+    return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [visibleAgents, workstreams, showRecent, q, now],
-  );
+  }, [visibleAgents, workstreams, ideasForGroups, showRecent, q, now]);
   const timelineAgents = useMemo(
-    () => (q ? trees.flatMap((t) => t.roots.flatMap(subtreeAgents)) : agents),
-    [q, trees, agents],
-  );
-  const searchExpandedKeys = useMemo(
-    () => q ? matchingAncestors(trees.flatMap((t) => t.roots), (a) => matchesQuery(a, q)) : undefined,
-    [q, trees],
+    () => (q ? groups.flatMap((g) => g.agents) : agents),
+    [q, groups, agents],
   );
   // Explicit reassignment by drag and drop. The server checks cycles and records the change as made by "user".
   const reassign = (worker: AgentView, parent: AgentView) => {
@@ -512,10 +524,12 @@ export function App() {
     removeThread: (id: string, a: Pick<AgentView, "id" | "title">) => wsAction(removeWorkstreamThread(id, a.id), `Removed “${a.title}” from the workstream`),
     remove: (id: string) => wsAction(deleteWorkstream(id), "Workstream deleted; its threads are in Not linked now"),
   };
-  const rowProps = { now, collapsed, toggle, editing, setEditing, allAgents: agents, flash, reassign };
+  const ideas = useMemo(() => snapshot?.ideas ?? [], [snapshot]);
+  const places = useMemo(() => placeIndex(agents, workstreams, ideas), [agents, workstreams, ideas]);
+  const rowProps = { now, collapsed, toggle, editing, setEditing, allAgents: agents, flash, reassign, place: places.of };
   const shownCount = useMemo(
-    () => new Set(trees.flatMap((t) => t.roots.flatMap(subtreeAgents)).map((a) => a.key)).size,
-    [trees],
+    () => new Set(groups.flatMap((g) => g.agents).map((a) => a.key)).size,
+    [groups],
   );
   const hiddenCount = agents.length - shownCount;
 
@@ -562,7 +576,7 @@ export function App() {
             missing={snapshot.followedMissing ?? 0}
             unavailable={snapshot.followedUnavailable ?? []}
             renderOpen={(a) => <OpenButton agent={a} flash={flash} />}
-            renderTimeline={(list) => <Timeline agents={list} hours={hours} workstreams={workstreams} />}
+            renderTimeline={(list) => <Timeline agents={list} hours={hours} workstreams={workstreams} ideas={ideas} />}
             workstreams={workstreams}
             actions={workstreamActions}
             ideas={snapshot.ideas ?? []}
@@ -588,8 +602,8 @@ export function App() {
           <HealthChips health={snapshot.health} />
           <div className="controls">
             <div className="segmented" role="group" aria-label="View">
-              <button type="button" aria-pressed={mode === "tree"} onClick={() => setMode("tree")} title="Now: who reports to whom">
-                Tree
+              <button type="button" aria-pressed={mode === "tree"} onClick={() => setMode("tree")} title="Now: every agent, by workstream and place">
+                List
               </button>
               <button
                 type="button"
@@ -623,63 +637,30 @@ export function App() {
 
       {tab === "all" && (
       <main>
-        {mode === "timeline" && snapshot && <Timeline agents={timelineAgents} hours={hours} workstreams={workstreams} />}
-        {mode === "tree" && trees.map((g) => {
-          const count = new Set(g.roots.flatMap(subtreeAgents).map((a) => a.key)).size;
+        {mode === "timeline" && snapshot && <Timeline agents={timelineAgents} hours={hours} workstreams={workstreams} ideas={ideas} />}
+        {mode === "tree" && groups.map((g) => {
           const ws = g.ws;
-          const mainMark = (a: AgentView) =>
-            ws && a.id === ws.mainId ? (
-              <span className="main-badge" title="Main: the default Open target of this workstream">★ Main</span>
-            ) : null;
           return (
             <section key={ws?.id ?? "not-linked"} className={`project ${ws ? "" : "rest"}`}>
               <h2
-                className={ws ? "" : "drop-detach"}
                 title={
                   ws
-                    ? "Workstream: its threads and everything that reports to them. Drop a top-level thread here to add it."
-                    : "Agents in no workstream. Drop a row here to clear its parent, or drag it onto a workstream thread."
+                    ? "Workstream: Main, the idea threads, the orchestrator, its workers and their subagents."
+                    : "Agents in no workstream. Link a thread to an idea on the map, or let an orchestrator assign a worker."
                 }
-                onDragOver={(e) => {
-                  if (!dragged) return;
-                  e.preventDefault();
-                  e.dataTransfer.dropEffect = "move";
-                }}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  const from = dragged ? agents.find((x) => x.key === dragged!.key) : undefined;
-                  dragged = null;
-                  if (!from) return;
-                  // On "Not linked": clear the parent. On a workstream name: add a top-level thread to it.
-                  if (!ws) {
-                    if (from.parentKey) detach(from);
-                  } else if (from.parentKey) {
-                    flash("Only a top-level thread can join a workstream. Drop a worker on a thread row instead.", true);
-                  } else if (!ws.threadIds.includes(from.id)) {
-                    workstreamActions.addThread(ws.id, from);
-                  }
-                }}
               >
                 {ws ? ws.name : "Not linked"}
-                <span className="count">{count}</span>
+                <span className="count">{g.agents.length}</span>
               </h2>
-              <ul className="tree">
-                {g.roots.map((root) => (
-                  <TreeRow
-                    key={root.agent.key}
-                    node={root}
-                    depth={0}
-                    project=""
-                    expandedKeys={searchExpandedKeys}
-                    rowExtra={ws ? mainMark : undefined}
-                    {...rowProps}
-                  />
+              <ul className="tree flat">
+                {g.agents.map((a) => (
+                  <TreeRow key={a.key} node={{ agent: a, children: [] }} depth={0} project="" {...rowProps} />
                 ))}
               </ul>
             </section>
           );
         })}
-        {mode === "tree" && snapshot && trees.length === 0 && (
+        {mode === "tree" && snapshot && groups.length === 0 && (
           <p className="empty">{q ? `No session matches “${q}”.` : "No live agents."}</p>
         )}
       </main>

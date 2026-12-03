@@ -4,6 +4,8 @@
 
 import type { AgentView, HandoffRequest, SendRequest, TaskRequest, WorkstreamView } from "../shared/types.ts";
 import { nearestWorkstream, orchestratorOf, workstreamMembers } from "../shared/following.ts";
+import { placeIndex } from "../shared/places.ts";
+import type { IdeaView } from "../shared/types.ts";
 import { HerdrError } from "./herdr.ts";
 import { MAX_TASK, RegistryError, type MessageRow, type ParentChangeRow, type Registry, type TaskRow } from "./registry.ts";
 
@@ -133,23 +135,51 @@ export async function handoff(ctx: ActionContext, body: Partial<HandoffRequest>)
 
 export interface IdeaRequest {
   actor: string;
-  op: "list" | "propose" | "finding" | "status" | "assign";
+  op: "list" | "propose" | "finding" | "status" | "assign" | "explain";
   /** propose: parent node; finding, status, assign: the node. An idea ID; omitted = the workstream root. */
   idea?: string;
   name?: string;
   description?: string;
   text?: string;
   status?: string;
+  /** propose and status (done, dropped): why, in 1 to 3 sentences. The skill requires it; the page flags a proposal without it. */
+  why?: string;
+  /** propose: a detailed plan (markdown). Optional but expected for real proposals. */
+  plan?: string;
   /** assign: the agent to put on the idea (manager ID, snapshot key or herdr pane ID). */
   agent?: string;
+  /** assign: a short label for what the worker does (for example "reviewer"), shown on the page. */
+  label?: string;
 }
 
 /** The workstream whose orchestrator `actor` is, or throws 403. */
+/**
+ * The workstream whose orchestrator `actor` is: the one that stores it (4.15). Legacy rule, only for a
+ * workstream with no stored orchestrator: an agent with the orchestrator role in its old tree. After the
+ * 2026-12-03 reset no agent has that role, so in practice only the stored orchestrator counts.
+ */
 function orchestratorWorkstream(ctx: ActionContext, actor: AgentView): WorkstreamView {
-  if (actor.role !== "orchestrator") throw new RegistryError(403, "only a workstream's orchestrator writes to its idea map");
-  const ws = nearestWorkstream(actor, ctx.agents, ctx.workstreams ?? []);
-  if (!ws) throw new RegistryError(403, "this orchestrator is in no workstream; the user links it in the page");
-  return ws;
+  const all = ctx.workstreams ?? [];
+  const stored = all.find((w) => w.orchestratorId && w.orchestratorId === actor.id);
+  if (stored) return stored;
+  if (actor.role === "orchestrator") {
+    const ws = nearestWorkstream(actor, ctx.agents, all);
+    if (ws && !ws.orchestratorId) return ws;
+    throw new RegistryError(403, "this orchestrator is in no workstream; the user sets it on a workstream (root idea's panel)");
+  }
+  throw new RegistryError(403, "only a workstream's orchestrator writes to its idea map");
+}
+
+/** A workstream's orchestrator: the stored one, else (no stored one) the legacy role rule. */
+function orchestratorFor(ctx: ActionContext, ws: WorkstreamView): AgentView | null {
+  if (ws.orchestratorId) return ctx.agents.find((a) => a.id === ws.orchestratorId) ?? null;
+  return orchestratorOf(workstreamMembers(ctx.agents, ctx.workstreams ?? [], ws.id));
+}
+
+/** Places for the action context (ideas read from the registry). */
+function contextPlaces(ctx: ActionContext) {
+  const ideas = ctx.registry.listIdeas().map((i) => ({ id: i.id, workstreamId: i.workstream_id, name: i.name }) as IdeaView);
+  return placeIndex(ctx.agents, ctx.workstreams ?? [], ideas);
 }
 
 /** The orchestrator's idea-map operations. Returns a plain object for the JSON reply. */
@@ -162,13 +192,27 @@ export function ideaAction(ctx: ActionContext, body: Partial<IdeaRequest>): unkn
   switch (body.op) {
     case "list": {
       const ideas = ctx.registry.listIdeas().filter((i) => i.workstream_id === ws.id);
+      const idx = contextPlaces(ctx);
       return {
         workstream: { id: ws.id, name: ws.name },
         ideas: ideas.map((i) => ({ id: i.id, parent: i.parent_id ?? "root", name: i.name, status: i.status, pending: i.pending })),
+        // Every agent of the workstream with its place (4.15); workers show the idea and label you gave them.
+        agents: idx.members(ws.id).map((a) => {
+          const p = idx.of(a);
+          return {
+            pane: a.herdr?.paneId ?? a.stopped?.paneId ?? null,
+            key: a.key,
+            title: a.title,
+            status: a.status,
+            place: p.kind,
+            idea: a.ideaId && a.ideaId !== ws.id ? a.ideaId : null,
+            label: a.ideaLabel ?? null,
+          };
+        }),
       };
     }
     case "propose": {
-      const idea = ctx.registry.addIdea(node, body.name, body.description, actor.id, true, now);
+      const idea = ctx.registry.addIdea(node, body.name, body.description, actor.id, true, now, { rationale: body.why, plan: body.plan });
       return { id: idea.id, pending: idea.pending, note: "waits for the user's approval on the map" };
     }
     case "finding": {
@@ -177,19 +221,27 @@ export function ideaAction(ctx: ActionContext, body: Partial<IdeaRequest>): unkn
     }
     case "status": {
       if (node === ws.id) throw new RegistryError(400, "the workstream root has no status");
-      const idea = ctx.registry.proposeIdeaStatus(node, body.status, actor.id, now);
+      const idea = ctx.registry.proposeIdeaStatus(node, body.status, actor.id, now, body.why);
       return { id: idea.id, status: idea.status, pending: idea.pending };
     }
     case "assign": {
       const agent = need(body.agent, ctx.agents, "agent");
-      if (nearestWorkstream(agent, ctx.agents, ctx.workstreams ?? [])?.id !== ws.id) {
-        throw new RegistryError(403, "that agent is not in your workstream");
+      // Workers only: not Main, an idea's thread or an orchestrator, and not a worker of another workstream.
+      const place = contextPlaces(ctx).of(agent);
+      if (place.kind === "main" || place.kind === "idea" || place.kind === "orchestrator") {
+        throw new RegistryError(403, "that agent is a thread or an orchestrator, not a worker");
       }
-      ctx.registry.setAgentIdea(agent.id, node, actor.id, now);
+      if (place.kind === "worker" && place.ws.id !== ws.id) throw new RegistryError(403, "that agent works for another workstream");
+      ctx.registry.setAgentIdea(agent.id, node, actor.id, now, typeof body.label === "string" ? body.label : null);
       return { agent: agent.id, idea: node };
     }
+    case "explain": {
+      if (node === ws.id) throw new RegistryError(400, "give the idea ID to explain");
+      const idea = ctx.registry.explainIdea(node, body.why, body.plan, now);
+      return { id: idea.id, hasPlan: !!idea.plan };
+    }
     default:
-      throw new RegistryError(400, "op must be list, propose, finding, status or assign");
+      throw new RegistryError(400, "op must be list, propose, finding, status, assign or explain");
   }
 }
 
@@ -200,7 +252,7 @@ export function ideaAction(ctx: ActionContext, body: Partial<IdeaRequest>): unkn
 export async function sendIdeaToOrchestrator(ctx: ActionContext, nodeId: string): Promise<MessageRow> {
   const wsId = ctx.registry.nodeWorkstream(nodeId);
   const ws = (ctx.workstreams ?? []).find((w) => w.id === wsId);
-  const orch = orchestratorOf(workstreamMembers(ctx.agents, ctx.workstreams ?? [], wsId));
+  const orch = ws ? orchestratorFor(ctx, ws) : null;
   if (!ws || !orch) throw new RegistryError(409, "this workstream has no orchestrator; start one on the workstream card");
   const idea = ctx.registry.getIdea(nodeId);
   const what = idea ? `the idea "${idea.name}" (id ${idea.id})` : `the workstream's main question (root)`;
@@ -219,12 +271,13 @@ export async function sendIdeaToOrchestrator(ctx: ActionContext, nodeId: string)
 export function whoAmI(ctx: ActionContext, ref: unknown): unknown {
   const me = need(ref, ctx.agents, "agent");
   const all = ctx.workstreams ?? [];
-  const ws = nearestWorkstream(me, ctx.agents, all);
+  const place = contextPlaces(ctx).of(me);
+  const ws = place.kind === "unlinked" ? nearestWorkstream(me, ctx.agents, all) : place.ws;
   const ideaRow = me.ideaId ? ctx.registry.getIdea(me.ideaId) : undefined;
   const isMain = !!ws && ws.mainId === me.id;
-  const orch = ws ? orchestratorOf(workstreamMembers(ctx.agents, all, ws.id)) : null;
+  const orch = ws ? orchestratorFor(ctx, ws) : null;
   return {
-    agent: { id: me.id, title: me.title, role: me.role },
+    agent: { id: me.id, title: me.title, place: place.kind },
     workstream: ws ? { id: ws.id, name: ws.name } : null,
     idea: ideaRow
       ? { id: ideaRow.id, name: ideaRow.name, status: ideaRow.status, description: ideaRow.description }

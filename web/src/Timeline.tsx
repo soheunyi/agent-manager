@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
-import type { AgentView, Role, WorkstreamView } from "../../shared/types.ts";
+import type { AgentView, IdeaView, Role, WorkstreamView } from "../../shared/types.ts";
 import { subtreeAgents, type TreeNode } from "../../shared/tree.ts";
-import { namedGroups } from "../../shared/following.ts";
+import { placeIndex } from "../../shared/places.ts";
 import { BUSY, busyMs, segments, type Segment, type TimelineResponse } from "../../shared/timeline.ts";
 import { readTimeline } from "./api.ts";
 
@@ -73,7 +73,17 @@ function useTimeline(hours: number): { data: TimelineResponse | null; error: str
 }
 
 /** Groups rows by named workstream, like the tree; agents in no workstream go to "Not linked". */
-export function Timeline({ agents, hours, workstreams }: { agents: AgentView[]; hours: number; workstreams: WorkstreamView[] }) {
+export function Timeline({
+  agents,
+  hours,
+  workstreams,
+  ideas = [],
+}: {
+  agents: AgentView[];
+  hours: number;
+  workstreams: WorkstreamView[];
+  ideas?: IdeaView[];
+}) {
   const { data, error } = useTimeline(hours);
 
   const view = useMemo(() => {
@@ -88,10 +98,15 @@ export function Timeline({ agents, hours, workstreams }: { agents: AgentView[]; 
       }
       return s;
     };
-    // A tree shows when anything in it has a segment in the window.
-    const trees = namedGroups(agents, workstreams, (root) => subtreeAgents(root).some((a) => segsOf(a).length > 0));
+    // Flat groups by workstream membership (4.15); "Not linked" last. Only agents with something to draw.
+    const idx = placeIndex(agents, workstreams, ideas);
+    const flat = (list: AgentView[]): TreeNode[] => list.filter((a) => segsOf(a).length > 0).map((agent) => ({ agent, children: [] }));
+    const trees: { ws: WorkstreamView | null; roots: TreeNode[] }[] = [
+      ...workstreams.map((ws) => ({ ws, roots: flat(idx.members(ws.id)) })),
+      { ws: null, roots: flat(agents.filter((a) => idx.of(a).kind === "unlinked")) },
+    ].filter((g) => g.roots.length > 0);
     return { since, until, segsOf, trees };
-  }, [data, agents, workstreams]);
+  }, [data, agents, workstreams, ideas]);
 
   if (error) return <p className="notice">Timeline unavailable: {error}</p>;
   if (!view) return <p className="empty">Loading timeline.</p>;

@@ -1,4 +1,4 @@
-import type { AgentPatch, FindingView, MessageView, PromptRequest } from "../../shared/types.ts";
+import type { AgentPatch, FindingView, IdeaDetail, MessageView, PromptRequest } from "../../shared/types.ts";
 import type { TimelineResponse } from "../../shared/timeline.ts";
 
 let token: string | null = null;
@@ -49,7 +49,7 @@ export function createWorkstream(name: string, mainAgentId: string | null): Prom
 }
 
 /** Renames a workstream or sets its Main thread. */
-export function patchWorkstream(id: string, patch: { name?: string; mainAgentId?: string | null }): Promise<unknown> {
+export function patchWorkstream(id: string, patch: { name?: string; mainAgentId?: string | null; orchestratorId?: string | null }): Promise<unknown> {
   return request("PATCH", `/api/workstreams/${id}`, patch);
 }
 
@@ -96,4 +96,9 @@ export function ideaFindings(id: string): Promise<FindingView[]> {
 
 export function startOrchestrator(workstreamId: string, kind: string): Promise<{ opened: string }> {
   return request("POST", `/api/workstreams/${workstreamId}/orchestrator`, { kind });
+}
+
+/** One idea's details, with the orchestrator's reason and plan. */
+export function getIdea(id: string): Promise<IdeaDetail> {
+  return request("GET", `/api/ideas/${id}`);
 }

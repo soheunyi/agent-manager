@@ -31,6 +31,26 @@ export interface IdeaView {
   status: IdeaStatus;
   pending: IdeaPending | null;
   latestFinding: { text: string; at: number; by: string } | null;
+  /** Why the orchestrator proposed this idea; why the pending done/dropped was proposed. */
+  rationale: string | null;
+  pendingReason: string | null;
+  /** Manager ID of the proposer, and when. Null for the user's own ideas. */
+  proposedBy: string | null;
+  proposedAt: number | null;
+  /** True when a detailed plan is stored; fetch it with GET /api/ideas/:id. */
+  hasPlan: boolean;
+}
+
+/** One idea's details (GET /api/ideas/:id). */
+export interface IdeaDetail {
+  id: string;
+  name: string;
+  description: string;
+  rationale: string | null;
+  plan: string | null;
+  pendingReason: string | null;
+  proposedBy: string | null;
+  proposedAt: number | null;
 }
 
 export interface FindingView {
@@ -64,6 +84,8 @@ export interface AgentView {
   parentSource: ParentSource | null;
   /** Idea (or workstream root, by workstream ID) this agent works on (4.14). */
   ideaId?: string;
+  /** A worker's short label from the orchestrator (for example "reviewer"); 4.15. */
+  ideaLabel?: string;
   /** Latest task the agent (or the user) recorded. Separate from the workstream name. */
   task?: TaskView;
   /** Role reported by the app itself (for example a Codex subagent's "architect"). Display only. */
@@ -141,8 +163,10 @@ export interface WorkstreamView {
   name: string;
   /** Manager ID of the Main thread, or null when the workstream has no threads. */
   mainId: string | null;
-  /** Manager IDs of its top-level threads, oldest first. Workers below them belong to it through the tree. */
+  /** Manager IDs of its threads (Main and idea threads), oldest first. */
   threadIds: string[];
+  /** Manager ID of the workstream's one orchestrator (4.15), or null/absent when it has none. */
+  orchestratorId?: string | null;
 }
 
 /** One parent change, as GET /api/agents/:id/parent-changes returns it. */

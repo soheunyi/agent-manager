@@ -2,7 +2,8 @@ import { useMemo, useState, type ReactNode } from "react";
 import type { AgentView, FollowedUnavailable, IdeaView, WorkstreamView } from "../../shared/types.ts";
 import { IdeaMap } from "./IdeaMap.tsx";
 import { buildForest, subtreeAgents, type TreeNode } from "../../shared/tree.ts";
-import { hasReliableStatus, matchingAncestors, matchesQuery, suggestions, workerSummary, workstreamBranches } from "../../shared/following.ts";
+import { hasReliableStatus, matchesQuery, suggestions, workerSummary, workstreamBranches } from "../../shared/following.ts";
+import { placeIndex } from "../../shared/places.ts";
 import { ago, SOURCE_NAME } from "./format.ts";
 
 const OPEN_KEY = "am-following-open";
@@ -136,27 +137,18 @@ function WorkstreamPicker({ agent, workstreams, actions }: { agent: AgentView; w
  * Open goes to Main. Workers stay under the thread that owns them; changing Main moves nothing.
  */
 function WorkstreamCard(props: { ws: WorkstreamView; roots: TreeNode[]; expanded: boolean; onToggle: () => void } & FollowingProps) {
-  const { ws, roots, expanded, onToggle, agents, now, query, renderWorker, renderOpen, renderTimeline, actions } = props;
+  const { ws, roots, expanded, onToggle, agents, now, renderOpen, renderTimeline, actions } = props;
   const [showTimeline, setShowTimeline] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [name, setName] = useState(ws.name);
-  const { main, branches, missing, summary } = useMemo(() => workstreamBranches(ws, roots, agents), [ws, roots, agents]);
+  const { main, missing } = useMemo(() => workstreamBranches(ws, roots, agents), [ws, roots, agents]);
+  // Membership by place (4.15): Main, idea threads, orchestrator, assigned workers and their subagents.
+  const members = useMemo(() => placeIndex(agents, props.workstreams, props.ideas).members(ws.id), [agents, props.workstreams, props.ideas, ws.id]);
+  const threads = members.filter((a) => a.id && ws.threadIds.includes(a.id));
+  const hidden = members.filter((a) => !(a.id && ws.threadIds.includes(a.id)));
+  const summary = main ? { agent: main, children: members.filter((a) => a !== main).map((agent) => ({ agent, children: [] })) } : null;
   const pendingIdeas = props.ideas.filter((i) => i.workstreamId === ws.id && i.pending).length;
-  const inWs = new Set(ws.threadIds);
-  const candidates = agents
-    .filter((a) => a.id && !inWs.has(a.id) && (!a.parentKey || a.role === "user-interface"))
-    .sort((x, y) => (y.lastActivityAt ?? 0) - (x.lastActivityAt ?? 0))
-    .slice(0, 60);
-  const blockedKeys = new Set(branches.flatMap((b) => [...matchingAncestors([b], (x) => x.status === "blocked" || (!!query && matchesQuery(x, query)))]));
-  const branchExtra = (a: AgentView) =>
-    a.id === ws.mainId ? (
-      <span className="main-badge" title="Default Open target of this workstream">Main</span>
-    ) : (
-      <span className="branch-actions" onClick={(e) => e.stopPropagation()}>
-        <button type="button" className="link" onClick={() => actions.setMain(ws.id, a)}>Make Main</button>
-        <button type="button" className="link" onClick={() => actions.removeThread(ws.id, a)}>Remove</button>
-      </span>
-    );
+  const behind = hidden.filter((a) => !a.stopped).length;
   return (
     <section className={`thread workstream ${expanded ? "expanded" : ""}`}>
       <div className="thread-head" onClick={onToggle}>
@@ -192,7 +184,7 @@ function WorkstreamCard(props: { ws: WorkstreamView; roots: TreeNode[]; expanded
             ) : (
               "No Main thread in the snapshot"
             )}
-            {branches.length > 1 && <span className="proj"> · {branches.length} threads</span>}
+            {threads.length > 1 && <span className="proj"> · {threads.length} threads</span>}
             {pendingIdeas > 0 && (
               <span className="s-blocked" title="Idea-map changes from the orchestrator that wait for your approval">
                 {" "}· {pendingIdeas} idea{pendingIdeas === 1 ? "" : "s"} to approve
@@ -206,8 +198,8 @@ function WorkstreamCard(props: { ws: WorkstreamView; roots: TreeNode[]; expanded
       </div>
       {expanded && (
         <div className="workers">
-          <div className="workers-head">
-            <span>Threads ({branches.length})</span>
+          <div className="workers-head card-tools">
+            <span />
             <span className="links">
               <button type="button" className="link" aria-pressed={showTimeline} onClick={() => setShowTimeline((v) => !v)}>
                 {showTimeline ? "Hide timeline" : "Timeline"}
@@ -215,42 +207,43 @@ function WorkstreamCard(props: { ws: WorkstreamView; roots: TreeNode[]; expanded
               <button type="button" className="link" onClick={() => { setName(ws.name); setRenaming(true); }}>
                 Rename
               </button>
-              <button type="button" className="link" onClick={() => actions.remove(ws.id)}>
+              <button
+                type="button"
+                className="link"
+                onClick={() => {
+                  // Deleting a workstream cannot be undone: ask first, naming what goes with it.
+                  const ideas = props.ideas.filter((i) => i.workstreamId === ws.id).length;
+                  const ok = window.confirm(
+                    `Delete the workstream "${ws.name}"?\n\n` +
+                      `Its idea map (${ideas} idea${ideas === 1 ? "" : "s"}, with their findings, reasons and plans) is deleted. ` +
+                      `Its ${ws.threadIds.length} thread${ws.threadIds.length === 1 ? "" : "s"} stay${ws.threadIds.length === 1 ? "s" : ""} and move${ws.threadIds.length === 1 ? "s" : ""} to "Not linked"; no agent is stopped. This cannot be undone.`,
+                  );
+                  if (ok) actions.remove(ws.id);
+                }}
+              >
                 Delete workstream
               </button>
             </span>
           </div>
-          {showTimeline && <div className="thread-timeline">{renderTimeline(branches.flatMap(subtreeAgents))}</div>}
+          {showTimeline && <div className="thread-timeline">{renderTimeline(members)}</div>}
           <IdeaMap
             ws={ws}
             ideas={props.ideas.filter((i) => i.workstreamId === ws.id)}
             rootFinding={props.rootFindings[ws.id] ?? null}
-            members={branches.flatMap(subtreeAgents)}
+            members={members}
             allAgents={agents}
             now={now}
             flash={props.flash}
             renderOpen={renderOpen}
           />
-          <ul className="tree">{branches.map((b) => renderWorker(b, blockedKeys, branchExtra))}</ul>
+          {/* No thread list: the map shows every thread you talk to (Main on the root, one thread per idea)
+              with its Open button. The orchestrator and its workers work behind the scenes (All sessions). */}
+          {behind > 0 && (
+            <p className="empty small">
+              {behind} agent{behind === 1 ? "" : "s"} working behind the scenes (orchestrator and workers); see All sessions.
+            </p>
+          )}
           {missing > 0 && <p className="empty small">{missing} thread{missing === 1 ? " is" : "s are"} not in the snapshot now.</p>}
-          <div className="ws-add">
-            <select
-              aria-label="Add a thread to this workstream"
-              value=""
-              onChange={(e) => {
-                const a = candidates.find((c) => c.id === e.target.value);
-                if (a) actions.addThread(ws.id, a);
-              }}
-            >
-              <option value="">Add a thread…</option>
-              {candidates.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.title.slice(0, 60)} · {SOURCE_NAME[c.source]}
-                </option>
-              ))}
-            </select>
-            <span className="hint">Drag a worker onto a thread to move it there.</span>
-          </div>
         </div>
       )}
     </section>
@@ -290,7 +283,7 @@ export function Following(props: FollowingProps) {
     () =>
       workstreams.filter((w) => {
         if (!query || w.name.toLowerCase().includes(query.toLowerCase())) return true;
-        return workstreamBranches(w, forest, agents).branches.some((b) => subtreeAgents(b).some((a) => matchesQuery(a, query)));
+        return placeIndex(agents, props.workstreams, props.ideas).members(w.id).some((a) => matchesQuery(a, query));
       }),
     [workstreams, forest, agents, query],
   );

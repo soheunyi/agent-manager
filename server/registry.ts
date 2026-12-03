@@ -80,6 +80,8 @@ export interface WorkstreamRow {
   name: string;
   main_agent_id: string | null;
   created_at: number;
+  /** The workstream's one orchestrator (4.15). */
+  orchestrator_id?: string | null;
 }
 
 export interface TaskRow {
@@ -103,6 +105,12 @@ export interface IdeaRow {
   proposed_by: string | null;
   created_at: number;
   updated_at: number;
+  /** Why the orchestrator proposed it (a new idea), and its detailed plan (markdown). Null for the user's ideas. */
+  rationale?: string | null;
+  plan?: string | null;
+  /** Why the pending "done" or "dropped" was proposed. */
+  pending_reason?: string | null;
+  proposed_at?: number | null;
 }
 
 export interface FindingRow {
@@ -116,6 +124,8 @@ export interface FindingRow {
 
 export const MAX_IDEA_NAME = 120;
 export const MAX_FINDING = 500;
+export const MAX_RATIONALE = 2000;
+export const MAX_PLAN = 20000;
 
 /** Longest workstream name and task text. */
 export const MAX_WORKSTREAM_NAME = 80;
@@ -247,6 +257,41 @@ export class Registry {
     `);
     this.ensureThreadTitle();
     this.ensureAgentColumns();
+    this.ensureIdeaColumns();
+    this.ensurePlaceColumns();
+  }
+
+  /** Places (4.15): the workstream's orchestrator and a worker's label. Columns added; no rows changed. */
+  private ensurePlaceColumns(): void {
+    const has = (table: string, col: string) =>
+      (this.db.prepare(`pragma table_info(${table})`).all() as { name: string }[]).some((c) => c.name === col);
+    if (!has("workstreams", "orchestrator_id")) this.db.exec("alter table workstreams add column orchestrator_id text");
+    if (!has("agent_ideas", "label")) this.db.exec("alter table agent_ideas add column label text");
+  }
+
+  /**
+   * Sets (or with null clears) a workstream's one orchestrator. An agent orchestrates at most one
+   * workstream, and Main or an idea's thread cannot be the orchestrator.
+   */
+  setOrchestrator(wsId: string, agentId: string | null): void {
+    if (!this.getWorkstream(wsId)) throw new RegistryError(404, "unknown workstream");
+    if (agentId !== null) {
+      if (!this.get(agentId)) throw new RegistryError(404, "unknown agent");
+      if (this.workstreamOf(agentId) !== null) throw new RegistryError(409, "Main or an idea's thread cannot be the orchestrator");
+      const other = this.db.prepare("select id, name from workstreams where orchestrator_id = ? and id != ?").get(agentId, wsId) as
+        | { id: string; name: string }
+        | undefined;
+      if (other) throw new RegistryError(409, `this agent already orchestrates the workstream "${other.name}"`);
+    }
+    this.db.prepare("update workstreams set orchestrator_id = ? where id = ?").run(agentId, wsId);
+  }
+
+  /** Adds the proposal columns to an ideas table created before they existed. No row changes. */
+  private ensureIdeaColumns(): void {
+    const cols = new Set((this.db.prepare("pragma table_info(ideas)").all() as { name: string }[]).map((c) => c.name));
+    for (const [name, type] of [["rationale", "text"], ["plan", "text"], ["pending_reason", "text"], ["proposed_at", "integer"]]) {
+      if (!cols.has(name!)) this.db.exec(`alter table ideas add column ${name} ${type}`);
+    }
   }
 
   /** Adds agents.title and agents.cwd to a table created before they existed. No row changes. */
@@ -696,7 +741,12 @@ export class Registry {
     by: string,
     proposal: boolean,
     now = Date.now(),
+    why: { rationale?: unknown; plan?: unknown } = {},
   ): IdeaRow {
+    const rationale = typeof why.rationale === "string" ? why.rationale.trim() : "";
+    const plan = typeof why.plan === "string" ? why.plan.trim() : "";
+    if (rationale.length > MAX_RATIONALE) throw new RegistryError(400, `why must be at most ${MAX_RATIONALE} characters`);
+    if (plan.length > MAX_PLAN) throw new RegistryError(400, `plan must be at most ${MAX_PLAN} characters`);
     const ws = this.nodeWorkstream(parent);
     if (parent !== ws && this.getIdea(parent)?.pending === "new") {
       throw new RegistryError(409, "the parent idea is still waiting for the user's approval");
@@ -712,13 +762,17 @@ export class Registry {
       proposed_by: proposal ? by : null,
       created_at: now,
       updated_at: now,
+      rationale: rationale || null,
+      plan: plan || null,
+      pending_reason: null,
+      proposed_at: proposal ? now : null,
     };
     this.db
       .prepare(
-        `insert into ideas (id, workstream_id, parent_id, name, description, status, pending, proposed_by, created_at, updated_at)
-         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `insert into ideas (id, workstream_id, parent_id, name, description, status, pending, proposed_by, created_at, updated_at, rationale, plan, proposed_at)
+         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(row.id, row.workstream_id, row.parent_id, row.name, row.description, row.status, row.pending, row.proposed_by, now, now);
+      .run(row.id, row.workstream_id, row.parent_id, row.name, row.description, row.status, row.pending, row.proposed_by, now, now, row.rationale ?? null, row.plan ?? null, row.proposed_at ?? null);
     return row;
   }
 
@@ -744,7 +798,7 @@ export class Registry {
   }
 
   /** An agent proposes "done" or "dropped"; it waits for the user. */
-  proposeIdeaStatus(id: string, status: unknown, by: string, now = Date.now()): IdeaRow {
+  proposeIdeaStatus(id: string, status: unknown, by: string, now = Date.now(), reason: unknown = ""): IdeaRow {
     const row = this.getIdea(id);
     if (!row) throw new RegistryError(404, "unknown idea");
     if (status === "active" || status === "open") {
@@ -753,8 +807,11 @@ export class Registry {
     }
     if (status !== "done" && status !== "dropped") throw new RegistryError(400, "status must be open, active, done or dropped");
     if (row.pending === "new") throw new RegistryError(409, "this idea is still waiting for the user's approval");
-    this.db.prepare("update ideas set pending = ?, proposed_by = ?, updated_at = ? where id = ?").run(status, by, now, id);
-    return { ...row, pending: status, proposed_by: by, updated_at: now };
+    const why = typeof reason === "string" ? reason.trim().slice(0, MAX_RATIONALE) : "";
+    this.db
+      .prepare("update ideas set pending = ?, proposed_by = ?, pending_reason = ?, proposed_at = ?, updated_at = ? where id = ?")
+      .run(status, by, why || null, now, now, id);
+    return { ...row, pending: status, proposed_by: by, pending_reason: why || null, proposed_at: now, updated_at: now };
   }
 
   /**
@@ -776,6 +833,28 @@ export class Registry {
     const status = accept && row.pending !== "new" ? row.pending : row.status;
     this.db.prepare("update ideas set status = ?, pending = null, updated_at = ? where id = ?").run(status, now, id);
     return { ...row, status, pending: null, updated_at: now };
+  }
+
+  /** Sets the reason and plan of an idea (for a proposal made without them). Empty values leave a field as it is. */
+  explainIdea(id: string, why: unknown, plan: unknown, now = Date.now()): IdeaRow {
+    const row = this.getIdea(id);
+    if (!row) throw new RegistryError(404, "unknown idea");
+    const w = typeof why === "string" ? why.trim() : "";
+    const p = typeof plan === "string" ? plan.trim() : "";
+    if (w.length > MAX_RATIONALE) throw new RegistryError(400, `why must be at most ${MAX_RATIONALE} characters`);
+    if (p.length > MAX_PLAN) throw new RegistryError(400, `plan must be at most ${MAX_PLAN} characters`);
+    if (!w && !p) throw new RegistryError(400, "give why, plan or both");
+    // A pending done/dropped keeps its own reason; otherwise the reason is the idea's rationale.
+    const pendingStatus = row.pending === "done" || row.pending === "dropped";
+    const next = {
+      rationale: !pendingStatus && w ? w : (row.rationale ?? null),
+      pending_reason: pendingStatus && w ? w : (row.pending_reason ?? null),
+      plan: p || (row.plan ?? null),
+    };
+    this.db
+      .prepare("update ideas set rationale = ?, pending_reason = ?, plan = ?, updated_at = ? where id = ?")
+      .run(next.rationale, next.pending_reason, next.plan, now, id);
+    return { ...row, ...next, updated_at: now };
   }
 
   /** Deletes an idea with no sub-ideas, with its findings and agent links. */
@@ -831,20 +910,40 @@ export class Registry {
     return ws;
   }
 
-  setAgentIdea(agentId: string, nodeId: string | null, by: string, now = Date.now()): void {
+  setAgentIdea(agentId: string, nodeId: string | null, by: string, now = Date.now(), label: string | null = null): void {
     if (!this.get(agentId)) throw new RegistryError(404, "unknown agent");
     if (nodeId === null) {
       this.db.prepare("delete from agent_ideas where agent_id = ?").run(agentId);
+      // Unlinked by the user: the thread leaves its workstream too (there is no thread list any more), unless it is Main.
+      if (by === "user") this.leaveWorkstreamUnlessMain(agentId);
       return;
     }
     const ws = by === "user" ? this.checkUserIdeaLink(agentId, nodeId) : this.nodeWorkstream(nodeId);
     if (by === "user") {
+      const replaced = (
+        this.db.prepare("select agent_id from agent_ideas where idea_id = ? and by = 'user' and agent_id != ?").all(nodeId, agentId) as { agent_id: string }[]
+      ).map((r) => r.agent_id);
       this.db.prepare("delete from agent_ideas where idea_id = ? and by = 'user' and agent_id != ?").run(nodeId, agentId);
+      for (const old of replaced) this.leaveWorkstreamUnlessMain(old);
       if (this.workstreamOf(agentId) === null) this.addThread(ws, agentId, now);
     }
     this.db
-      .prepare("insert into agent_ideas (agent_id, idea_id, by, at) values (?, ?, ?, ?) on conflict(agent_id) do update set idea_id = excluded.idea_id, by = excluded.by, at = excluded.at")
-      .run(agentId, nodeId, by, now);
+      .prepare(
+        "insert into agent_ideas (agent_id, idea_id, by, at, label) values (?, ?, ?, ?, ?) on conflict(agent_id) do update set idea_id = excluded.idea_id, by = excluded.by, at = excluded.at, label = excluded.label",
+      )
+      .run(agentId, nodeId, by, now, label ? label.trim().slice(0, 40) : null);
+  }
+
+  /** Takes a thread out of its workstream, unless it is that workstream's Main. */
+  private leaveWorkstreamUnlessMain(agentId: string): void {
+    const ws = this.workstreamOf(agentId);
+    if (ws && this.getWorkstream(ws)?.main_agent_id !== agentId) this.removeThread(ws, agentId);
+  }
+
+  /** Workers' labels from the orchestrator, by agent ID. */
+  agentIdeaLabels(): Map<string, string> {
+    const rows = this.db.prepare("select agent_id, label from agent_ideas where label is not null").all() as { agent_id: string; label: string }[];
+    return new Map(rows.map((r) => [r.agent_id, r.label]));
   }
 
   agentIdeas(): Map<string, string> {

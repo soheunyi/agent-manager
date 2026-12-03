@@ -45,10 +45,15 @@ Click a herdr agent to see its live output (refreshed every 2 s) and send it a p
 Each workstream card has an **Ideas** section: a mind-map of research ideas, drawn left to right with the workstream as the root (React Flow with an automatic layout). Drag the canvas to pan; click an idea for its side panel. Nothing here is shared or synced; it stays in your local registry.
 
 - The workstream's **orchestrator** keeps the map through the skill (section 7): it proposes ideas, posts findings, sets status and puts agents on ideas. It is the only agent that can write to the map. Executors are not shown.
+- Click a proposal to see **why it was suggested**: who proposed it and when, the reason, and the detailed plan the orchestrator saved with it, with Accept / Reject right there. A proposal without a reason is flagged.
 - An orchestrator's new idea, "done" and "dropped" wait for you: they show dashed with **Accept / Reject**, and the card says how many wait. Findings show at once.
-- Each idea has one **idea agent**: a Claude, Codex or Antigravity thread you link in the idea's panel. You talk to it about that idea; it talks only to the orchestrator behind the scenes (skill section 8). The root's agent is the workstream's Main. Open on an idea goes to its thread.
+- Each idea has one **idea agent**: a Claude, Codex or Antigravity thread you link in the idea's panel. You talk to it about that idea; it talks only to the orchestrator behind the scenes (skill section 8). The root's agent is the workstream's Main. Open on an idea goes to its thread. The card has no separate thread list: the map shows each thread with its Open button. Change Main in the root idea's panel. In All sessions, Main and idea threads show "★ Main" / "idea: …" (their role and place are set by the map, so the editor locks them), and workers show "for: …" with the idea the orchestrator put them on. Unlinking an idea's thread also takes it out of the workstream. The orchestrator and workers stay behind the scenes (one line counts them; All sessions shows them).
 - You can add, rename, change and delete ideas yourself at any time. Click an idea for its panel: description, findings history, agents on it with Open, "Add a sub-idea" and **Start work on this**, which sends the idea to the orchestrator through herdr.
 - A workstream with no orchestrator shows **Start orchestrator** (claude, codex or agy). It starts in the workstream's herdr window, labelled as orchestrator under Main, with a first prompt that names its job.
+
+## Places, not roles
+
+There are no roles and no "reports to" tree. Each agent has a **place**: ★ Main, an idea's thread, the workstream's **orchestrator** (stored on the workstream; set by Start orchestrator or "Set orchestrator…" in the root idea's panel), a **worker for an idea** (the orchestrator assigns it, with an optional label such as "reviewer"), a subagent of a thread, or not linked. All sessions is a flat list per workstream, labelled by place; the only tree is the idea tree. The orchestrator handles all communication between agents.
 
 ## Agent skill
 
