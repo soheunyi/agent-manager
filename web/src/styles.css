@@ -1329,3 +1329,37 @@ ul {
 .orch-open:hover {
   color: var(--role-ui);
 }
+
+/* Approval alerts: an agent waits for the user, or an orchestrator stopped. Stays in view on scroll. */
+.alerts {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  margin-top: 12px;
+  padding: 8px 14px;
+  border: 1px solid var(--blocked);
+  border-left-width: 4px;
+  border-radius: var(--radius);
+  background: var(--panel);
+  color: var(--text);
+}
+.alert-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 0;
+}
+.alert-line + .alert-line {
+  border-top: 1px solid var(--line);
+}
+.alert-line > span::before {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 8px;
+  border-radius: 50%;
+  background: var(--blocked);
+  vertical-align: middle;
+}

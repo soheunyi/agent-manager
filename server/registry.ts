@@ -289,6 +289,26 @@ export class Registry {
     return new Map(rows.map((r) => [r.to_agent_id, r.n]));
   }
 
+  /** Agent id -> sent_at of its oldest unread queued message (for the orchestrator's health check). */
+  oldestQueued(): Map<string, number> {
+    const rows = this.db
+      .prepare("select to_agent_id, min(sent_at) as at from messages where outcome = 'queued' and read_at is null group by to_agent_id")
+      .all() as { to_agent_id: string; at: number }[];
+    return new Map(rows.map((r) => [r.to_agent_id, r.at]));
+  }
+
+  /** Messages with outcome "error" since `since` that were sent by or to one of `ids`, newest first. */
+  messageErrors(ids: string[], since: number, limit = 20): MessageRow[] {
+    if (!ids.length) return [];
+    const marks = ids.map(() => "?").join(",");
+    return this.db
+      .prepare(
+        `select * from messages where outcome = 'error' and sent_at >= ? and (from_agent_id in (${marks}) or to_agent_id in (${marks}))
+         order by sent_at desc, id desc limit ?`,
+      )
+      .all(since, ...ids, ...ids, limit) as unknown as MessageRow[];
+  }
+
   /** Places (4.15): the workstream's orchestrator and a worker's label. Columns added; no rows changed. */
   private ensurePlaceColumns(): void {
     const has = (table: string, col: string) =>

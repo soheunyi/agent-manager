@@ -150,6 +150,14 @@ function WorkstreamCard(props: { ws: WorkstreamView; roots: TreeNode[]; expanded
   const pendingIdeas = props.ideas.filter((i) => i.workstreamId === ws.id && i.pending).length;
   const behind = hidden.filter((a) => !a.stopped).length;
   const waiting = members.reduce((n, a) => n + (a.queued ?? 0), 0);
+  const orch = ws.orchestratorId ? (agents.find((a) => a.id === ws.orchestratorId) ?? null) : null;
+  const orchWarn = !orch
+    ? null
+    : orch.stopped || orch.status === "stopped"
+      ? { label: "stopped", title: "The workstream's orchestrator stopped. Expand to resume or replace it." }
+      : orch.status === "blocked"
+        ? { label: "needs input", title: "The workstream's orchestrator needs input. Expand to open it." }
+        : null;
   return (
     <section className={`thread workstream ${expanded ? "expanded" : ""}`}>
       <div className="thread-head" onClick={onToggle}>
@@ -189,6 +197,11 @@ function WorkstreamCard(props: { ws: WorkstreamView; roots: TreeNode[]; expanded
             {pendingIdeas > 0 && (
               <span className="s-blocked" title="Idea-map changes from the orchestrator that wait for your approval">
                 {" "}· {pendingIdeas} idea{pendingIdeas === 1 ? "" : "s"} to approve
+              </span>
+            )}
+            {orchWarn && (
+              <span className="s-blocked" title={orchWarn.title}>
+                {" "}· Orchestrator {orchWarn.label}
               </span>
             )}
             {waiting > 0 && (

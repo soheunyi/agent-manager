@@ -34,17 +34,18 @@ import {
 import { collect, herdrAgentToView, stoppedHerdrView } from "./snapshot.ts";
 import { readClaudeAppSessions } from "./sources/claudeApp.ts";
 import { confirmClaudeNotice, queueCodexNotice, sendClaudeNotice } from "./desktopNotice.ts";
+import { batchEvents, noticeText, orchestratorChanges, safeResumeSession, TAIL_LINES, userAlertText, workerChanges, type Batch, type OrchMemo, type WorkerEvent, type WorkerMemo } from "./health.ts";
 import { readCodexAppThreads } from "./sources/codexApp.ts";
 import { readAgyAppConversations } from "./sources/agyApp.ts";
 import { readClaudeSubagents, subagentSessionIds } from "./sources/claudeSubagents.ts";
 import { loadOrCreateToken, tokenFromRequest, tokenMatches } from "./auth.ts";
 import { Registry, RegistryError, REGISTRY_FILE, applyRegistry, type MessageRow, type RegistryRow } from "./registry.ts";
 import { mirrorPlan, tokenAdoptions } from "./mirror.ts";
-import { mainWorkspace, openAgyChat, openOnMac, openTarget, paneInPlace, raiseHerdrTerminal, resumeStopped, type WorkstreamPlace } from "./open.ts";
+import { mainWorkspace, openAgyChat, openOnMac, openTarget, paneInPlace, raiseHerdrTerminal, resumeArgs, resumeStopped, type WorkstreamPlace } from "./open.ts";
 import { placeIndex, type PlaceIndex } from "../shared/places.ts";
 import { subtreeAgents } from "../shared/tree.ts";
 import { unavailableFollowed } from "./followed.ts";
-import { handoff, ideaAction, resolveAgentRef, sendIdeaToOrchestrator, sendMessage, setTask, whoAmI, type ActionContext } from "./actions.ts";
+import { handoff, ideaAction, managerMessage, resolveAgentRef, sendIdeaToOrchestrator, sendMessage, setTask, whoAmI, type ActionContext } from "./actions.ts";
 
 const HOST = "127.0.0.1";
 const PORT = Number(process.env.AM_PORT ?? 7777);
@@ -174,7 +175,7 @@ async function refresh(): Promise<void> {
   const followedMissing = followedUnavailable.length;
   const next: Snapshot = { generatedAt: now, agents, health, followedMissing, followedUnavailable, workstreams, ideas, rootFindings };
   snapshot = next;
-
+  notifyOrchestrators(next, now);
 
   // Compare without the timestamp, so clients only get real changes.
   const body = JSON.stringify({ agents: next.agents, health: next.health, followedUnavailable, workstreams, ideas, rootFindings });
@@ -182,6 +183,84 @@ async function refresh(): Promise<void> {
   snapshotBody = body;
   const event = `data: ${JSON.stringify(next)}\n\n`;
   for (const res of clients) res.write(event);
+}
+
+/** Push side of the health check (server/health.ts). State carried between refreshes. */
+let workerMemo = new Map<string, WorkerMemo>();
+let orchMemo = new Map<string, OrchMemo>();
+let workerBatch: Batch = new Map();
+
+/**
+ * Agreed with the user (2026-12-03): the server's notice is the orchestrator's main signal that a
+ * worker's turn ended (workers cannot always report: Antigravity's sandbox blocks all outbound
+ * connections). Turn ends are batched for 30 s and carry the pane's last lines; blocked and stopped
+ * workers go at once. Only the user answers approvals, so a blocked worker or orchestrator also alerts
+ * the workstream's Main thread directly. A crashed worker is revived by the orchestrator; a crashed
+ * orchestrator is resumed once by the server.
+ */
+function notifyOrchestrators(s: Snapshot, now: number): void {
+  const wsList = s.workstreams ?? [];
+  const w = workerChanges(workerMemo, s.agents, wsList, s.ideas ?? [], now);
+  workerMemo = w.memo;
+  const b = batchEvents(workerBatch, w.events, now);
+  workerBatch = b.batch;
+  for (const [wsId, evs] of b.ready) void sendWorkerNotice(s, wsId, evs, now);
+  for (const [wsId, evs] of w.events) {
+    const ws = wsList.find((x) => x.id === wsId);
+    for (const e of evs) if (e.kind === "blocked" && ws) void alertMain(s, ws, userAlertText(ws.name, e.ref, `worker${e.label ? ` "${e.label}"` : ""}`));
+  }
+  const o = orchestratorChanges(orchMemo, s.agents, wsList, now);
+  orchMemo = o.memo;
+  for (const e of o.events) {
+    const ref = e.orchestrator.herdr?.paneId ?? e.orchestrator.stopped?.paneId ?? e.orchestrator.key;
+    if (e.kind === "blocked") void alertMain(s, e.ws, userAlertText(e.ws.name, ref, "the orchestrator"));
+    else void reviveOrchestrator(s, e.ws, e.orchestrator, e.revive, ref);
+  }
+}
+
+async function sendWorkerNotice(s: Snapshot, wsId: string, events: WorkerEvent[], now: number): Promise<void> {
+  const ws = (s.workstreams ?? []).find((x) => x.id === wsId);
+  const orch = ws?.orchestratorId ? s.agents.find((a) => a.id === ws.orchestratorId) : undefined;
+  if (!orch || !orch.herdr || orch.stopped) return; // orchestratorChanges handles a stopped orchestrator.
+  const tails = new Map<string, string>();
+  for (const e of events) {
+    if (e.kind !== "finished") continue;
+    const tail = await readAgent(e.ref, TAIL_LINES, HERDR_SOCKET).catch(() => null);
+    if (tail) tails.set(e.ref, tail);
+  }
+  const text = noticeText(events, tails);
+  const log = (outcome: "submitted" | "error", error: string | null) =>
+    registry.logMessage({ from_agent_id: null, to_agent_id: orch.id, text, sent_at: now, via: "am", outcome, error });
+  if (orch.status === "blocked") return void log("error", "the orchestrator is blocked at an approval or a question; worker notice not typed");
+  await promptAgent(orch.herdr.paneId, text, HERDR_SOCKET)
+    .then(() => log("submitted", null))
+    .catch((err) => log("error", err instanceof Error ? err.message : String(err)));
+}
+
+/** Queues an alert for the workstream's Main thread (woken like any message). Logged either way. */
+async function alertMain(s: Snapshot, ws: WorkstreamView, text: string): Promise<void> {
+  const main = ws.mainId ? s.agents.find((a) => a.id === ws.mainId) : undefined;
+  if (!main) {
+    console.error(`alert for ${ws.name} has no Main thread: ${text}`);
+    return;
+  }
+  await managerMessage(actionContext(), main, text).catch((err) => console.error("alert failed:", err));
+}
+
+/** Resumes a stopped orchestrator once, in its old pane when free, without moving the user's focus. */
+async function reviveOrchestrator(s: Snapshot, ws: WorkstreamView, orch: AgentView, first: boolean, ref: string): Promise<void> {
+  const fail = (why: string) =>
+    alertMain(s, ws, `[Agent Manager] ${ws.name}: the orchestrator ${ref} stopped and ${why}. Tell the user to start it again on the workstream card (Start orchestrator) or with Open.`);
+  if (!first) return void fail("stopped again after the server resumed it once");
+  const target = openTarget(orch, new Map(s.agents.map((a) => [a.key, a])));
+  const sid = safeResumeSession(orch);
+  if (!target || target.kind !== "resume" || !sid) return void fail("cannot be resumed automatically (no verified session ID)");
+  try {
+    const msg = await resumeStopped({ ...target, session: sid, args: resumeArgs(orch.kind, sid) }, workstreamPlace(orch), HERDR_SOCKET, false);
+    console.log(`orchestrator of ${ws.name}: ${msg}`);
+  } catch (err) {
+    await fail(`the server could not resume it (${err instanceof Error ? err.message : String(err)})`);
+  }
 }
 
 /** Adoptions that failed (for example a cycle), so each is logged once instead of every refresh. */
@@ -433,7 +512,7 @@ async function handleWrites(req: http.IncomingMessage, res: http.ServerResponse,
       if (url.searchParams.get("peek") !== "1") registry.markRead(rows.map((r) => r.id));
       const messages = rows.map((r) => {
         const s = r.from_agent_id ? snapshot.agents.find((a) => a.id === r.from_agent_id) : undefined;
-        const from = r.from_agent_id ? (s?.title ?? r.from_agent_id.slice(0, 8)) : "the user";
+        const from = r.from_agent_id ? (s?.title ?? r.from_agent_id.slice(0, 8)) : r.via === "web" ? "the user" : "the Agent Manager";
         return { from, fromRef: s ? (s.herdr?.paneId ?? s.key) : null, text: r.text, sentAt: r.sent_at };
       });
       const text = messages.length

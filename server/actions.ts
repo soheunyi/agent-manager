@@ -7,6 +7,7 @@ import { dropSuperseded, nearestWorkstream, orchestratorOf, workstreamMembers } 
 import { placeIndex } from "../shared/places.ts";
 import type { IdeaView } from "../shared/types.ts";
 import { CODEX_THREAD_PREFIX, resolveCodexThread } from "./codexThreads.ts";
+import { healthReport } from "./health.ts";
 import { HerdrError } from "./herdr.ts";
 import { MAX_TASK, RegistryError, type MessageRow, type ParentChangeRow, type Registry, type TaskRow } from "./registry.ts";
 
@@ -123,6 +124,19 @@ export async function sendMessage(ctx: ActionContext, body: Partial<SendRequest>
   const text = typeof body.text === "string" ? body.text.trim() : "";
   if (!text || text.length > MAX_MESSAGE) throw new RegistryError(400, `text must be 1 to ${MAX_MESSAGE} characters`);
   const message = await deliver(ctx, from, to, text);
+  return wakeAfterQueue(ctx, to, message);
+}
+
+/**
+ * A message from the Agent Manager itself (from = null, via "am"), for alerts to a workstream's Main
+ * thread: a worker or the orchestrator needs the user. Queued and woken like any message to a thread.
+ */
+export async function managerMessage(ctx: ActionContext, to: AgentView, text: string): Promise<SendResult> {
+  return wakeAfterQueue(ctx, to, await deliver(ctx, null, to, text));
+}
+
+/** After a message is queued for a desktop-app thread, sends the app's wake notice (pointer only). */
+async function wakeAfterQueue(ctx: ActionContext, to: AgentView, message: MessageRow): Promise<SendResult> {
   if (message.outcome !== "queued" || !to.app) return message;
   if (to.source === "claude-app" && ctx.sendClaudeNotice) {
     try {
@@ -200,7 +214,7 @@ export async function handoff(ctx: ActionContext, body: Partial<HandoffRequest>)
 
 export interface IdeaRequest {
   actor: string;
-  op: "list" | "propose" | "finding" | "status" | "assign" | "unassign" | "explain";
+  op: "list" | "propose" | "finding" | "status" | "assign" | "unassign" | "explain" | "health";
   /** propose: parent node; finding, status, assign: the node. An idea ID; omitted = the workstream root. */
   idea?: string;
   name?: string;
@@ -334,8 +348,26 @@ export function ideaAction(ctx: ActionContext, body: Partial<IdeaRequest>): unkn
       const idea = ctx.registry.explainIdea(node, body.why, body.plan, now);
       return { id: idea.id, hasPlan: !!idea.plan };
     }
+    case "health": {
+      // Workers, threads and problems of the orchestrator's workstream (server/health.ts).
+      const wsView = (ctx.workstreams ?? []).find((w) => w.id === ws.id);
+      if (!wsView) throw new RegistryError(404, "workstream not in the snapshot");
+      const ideas = ctx.registry.listIdeas().map((i) => ({ id: i.id, workstreamId: i.workstream_id, name: i.name }) as IdeaView);
+      const ids = placeIndex(ctx.agents, ctx.workstreams ?? [], ideas).members(ws.id).flatMap((a) => (a.id ? [a.id] : []));
+      return healthReport({
+        ws: wsView,
+        agents: ctx.agents,
+        workstreams: ctx.workstreams ?? [],
+        ideas,
+        now,
+        oldestQueued: ctx.registry.oldestQueued(),
+        errors: ctx.registry
+          .messageErrors(ids, now - 2 * 3600_000)
+          .map((m) => ({ from: m.from_agent_id, to: m.to_agent_id, error: m.error, sentAt: m.sent_at })),
+      });
+    }
     default:
-      throw new RegistryError(400, "op must be list, propose, finding, status, assign, unassign or explain");
+      throw new RegistryError(400, "op must be list, propose, finding, status, assign, unassign, explain or health");
   }
 }
 

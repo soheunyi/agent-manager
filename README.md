@@ -59,6 +59,8 @@ There are no roles and no "reports to" tree. Each agent has a **place**: ★ Mai
 
 [plugin/skills/agent-manager/SKILL.md](plugin/skills/agent-manager/SKILL.md) tells agents how to use the manager with `curl`: report their task, label a herdr worker they started, send a message to a herdr agent, and hand off a worker to another agent. It also tells a UI agent in a desktop app how to direct an orchestrator in herdr (`herdr agent prompt … --wait`, `read`, `wait`); herdr's own skill does not apply outside a herdr pane.
 
+**Worker notices and alerts.** Workers do not report; each brief ends by asking for a short summary of what changed and what is not done. The server types a `[Agent Manager] worker status:` notice into the orchestrator's pane when a worker's turn ends. The notice includes the last 40 lines of the worker's pane. Turn ends are batched per workstream for 30 s; blocked and stopped workers go at once. When a worker is blocked at an approval, the orchestrator must not answer it. The server alerts you instead: a queued, woken message to the workstream's Main thread and a page banner with "Go to pane". The orchestrator revives a stopped worker once (`op:"health"` gives a resume command when a verified session ID exists). If the orchestrator is blocked, the server alerts you. If it stops, the server resumes it once in its pane; if that fails or it stops again, you get an alert via Main.
+
 Install it for every agent app found on this Mac:
 
 ```bash
@@ -77,6 +79,18 @@ npm run skill:install
 - Risk: the skill reads the access token from `~/.config/agent-manager/token`. Any process that reads that file can use the whole API, including typing into herdr panes. Agents already run as you, so this adds little new exposure.
 
 Milestones 1 to 5 are done; Phase 1 (milestone 6) is built. The design and later milestones are in [PLAN.md](PLAN.md).
+
+## Prompt hooks
+
+Desktop-app threads cannot be typed into through herdr, so messages sent to them wait in the local inbox until the thread picks them up:
+
+- **Claude Code and Codex (`UserPromptSubmit` via `scripts/inbox-hook.ts`)**: `npm run skill:install` adds a `UserPromptSubmit` hook to `~/.claude/settings.json` and `~/.codex/hooks.json`. When a prompt is submitted (yours, or the notice that a wake delivers), the hook looks up the session by `session_id` via `GET /api/act/inbox?session=...` and writes `hookSpecificOutput.additionalContext` so the queued text arrives with your prompt.
+- **Antigravity (`PreInvocation` via `plugin/hooks/inbox-hook.mjs`)**: Installed with `plugin/` (`plugin/hooks.json`). Before each model call (so several times in one turn; only the first call finds messages, because the inbox call marks them read), the hook reads `conversationId`, calls `GET /api/act/inbox?agent=agy-app:...`, and returns `{ injectSteps: [{ userMessage }] }` when messages are waiting (threads can also check `GET /api/act/inbox` via skill section 8).
+- **Fail-open and token safety**: Both hooks use a 2-second timeout and fail open on any error, timeout, missing ID/token, or empty inbox (`scripts/inbox-hook.ts` prints nothing and exits `0`; `plugin/hooks/inbox-hook.mjs` prints `{}` and exits `0`), so they never block prompts. Both read `~/.config/agent-manager/token` only for the local `Authorization` header and never print or log the token.
+- **Storage vs. wake notice vs. pickup**:
+  1. **Inbox storage**: `POST /api/act/send` persists the message payload in the registry with outcome `queued` (HTTP 202), and the page displays the waiting count.
+  2. **Optional native wake notices**: For Codex (`codex queue`) and live Claude sessions (local messaging socket), the server also sends a short notice: the message number plus pickup instructions (read the message from the prompt hook, else once from the inbox with skill section 8). It never contains the message text. In live tests both apps started a turn in an idle thread. For Claude, the send reports `claudeNotice: "delivered"` only when the notice shows up in the receiver's transcript, else `"unconfirmed"`. An `unconfirmed` or missed notice leaves the payload untouched in the inbox.
+  3. **Actual pickup**: A queued message is delivered and marked read only when a prompt hook or an explicit `GET /api/act/inbox` call (without `peek=1`) fetches it.
 
 ## Run
 

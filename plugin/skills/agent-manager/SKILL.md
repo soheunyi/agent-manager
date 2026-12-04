@@ -36,7 +36,7 @@ echo "me: ${ME:-unknown}"
 - In the Claude desktop app: `claude-app:<session id>`.
 - In the Antigravity app: `agy-app:<conversation id>`.
 
-If `ME` is empty, do not use sections 2 to 5. Tell the user that the Agent Manager cannot identify this agent and that they can set the task in the page. Section 6 does not need `ME`.
+If `ME` is empty, do not use sections 2 to 4. Tell the user that the Agent Manager cannot identify this agent and that they can set the task in the page. Section 6 does not need `ME`.
 
 Use `localhost`, not `127.0.0.1`: some agent sandboxes refuse addresses written as a bare IP ("Direct IP access is not allowed").
 
@@ -87,17 +87,25 @@ There are no roles and no "reports to" links. Do not use `herdr pane report-meta
 
 Dispatch work. Do not wait for it:
 
-1. Send the task without `--wait`, and end the brief with the report instruction. `<your ref>` is your herdr pane ID (if you are Codex, the pane ID that your first prompt gave you, else `$ME`):
+1. Send the task without `--wait`. End the brief with this sentence:
 
    ```sh
    herdr agent prompt <worker pane ID> "<task>
 
-   When you finish, or when you are blocked, report to the orchestrator <your ref> with section 5 of the agent-manager skill. Do not wait for a reply."
+   Finish with a short summary of what you changed and what is not done."
    ```
 
-2. End your turn. Do not run `herdr agent wait` on a worker, and do not poll its pane. The worker's report arrives in your pane as a new prompt that starts with `[report from <worker ref>]`, and it starts your next turn.
-3. When a report arrives: post the result as a finding on the worker's idea (section 7), then send the result to the idea's thread with section 4 (a desktop-app thread gets it queued and is woken).
-4. If a worker sends no report for much longer than its task needs, read its pane once (`herdr agent read <pane ID> --lines 80`) to see why.
+2. End your turn. Do not run `herdr agent wait` on a worker. Do not poll its pane. The workers do not report. The Agent Manager server tells you when a worker's turn ends.
+3. The server notice is your main signal. It is a prompt that starts with `[Agent Manager] worker status:`. It includes the last 40 lines of the worker's pane. The server batches the turn ends of one workstream for 30 seconds, so one notice can name several workers. A blocked worker or a stopped worker is sent at once, and it flushes the batch.
+4. When a notice shows a finished turn: read the tail. If you need more, run `herdr agent read <pane ID> --lines 60`. Post the result as a finding on the worker's idea (section 7). Send the result to the idea's thread with section 4.
+5. When a notice shows a blocked worker: do not answer the approval. The server already alerted the user. Only the user answers approvals.
+6. When a notice shows a stopped worker, revive it one time:
+   - Run `op:"health"` (section 7). If the stopped worker has a `resume` command (for example `claude --resume <id>`), run it in a new pane. Assign the new pane (section 3).
+   - If there is no `resume` command, start the worker fresh and send the brief again.
+   - Revive each task only one time. If the worker stops again, do not revive it. Tell the workstream's Main thread (the user) with section 4.
+7. Each time you wake, run `op:"health"` first. Handle the other problems: an idle worker with no result, messages to a thread that stay unread, and send errors.
+
+UI threads (Main and idea threads in a desktop app) never start a worker, never prompt a worker, and never wait for a worker. They talk only to the orchestrator (section 6).
 
 ## 4. Send a message to another agent
 
@@ -113,19 +121,6 @@ The Agent Manager first checks that the recipient still runs; if herdr lists no 
 - `submitted`: herdr typed the message into the recipient's pane.
 - `queued`: the manager stored the message for the desktop thread. For Codex, `codexNotice: "queued"` means the native CLI accepted an inbox notice. For Claude, `claudeNotice: "written"` means the manager wrote the notice to the session socket. The receiving session decides when it can process the notice. If the notice is `unconfirmed`, the inbox still holds the message for pickup. Send only once. The page shows the number awaiting pickup.
 - `error`: the message was not delivered. The `error` field gives the cause. Tell the user. Do not send it again by a different route.
-
-## 5. Worker: report back to your orchestrator
-
-Use this section when your task came from an orchestrator and asks you to report. Send one short report when you finish or when you are blocked, then end your turn. Do not wait for a reply; the orchestrator sends you the next task when it has one.
-
-```sh
-curl -sS -X POST "$AM/api/act/send" -H "$AM_AUTH" -H "Content-Type: application/json" \
-  -d "$(jq -n --arg f "$ME" --arg to "<orchestrator ref>" --arg t "[report from $ME] <done | blocked>: <result in 1-5 lines; file paths; what you need>" '{from:$f, to:$to, text:$t}')"
-```
-
-- Start the text with `[report from <your ref>]`.
-- Report facts: what you changed, the test result, and what is not done. Do not paste long logs; give a file path.
-- If the outcome is `error`, the orchestrator is not reachable. Stop and tell the user in your pane.
 
 ## 6. Direct an orchestrator in herdr from a desktop app
 
@@ -208,6 +203,12 @@ am_idea() { curl -sS -X POST "$AM/api/act/idea" -H "$AM_AUTH" -H "Content-Type: 
 
   ```sh
   am_idea "$(jq -n --arg a "$ME" --arg w "<agent pane ID>" --arg i "<idea ID>" --arg l "reviewer" '{actor:$a, op:"assign", agent:$w, idea:$i, label:$l}')"
+  ```
+
+- Check the health of your workstream: every worker and thread with its state, and a list of problems (`worker-blocked`, `worker-stopped`, `worker-idle`, `thread-waiting`, `thread-stopped`, `send-error`). Run it each time you wake:
+
+  ```sh
+  am_idea "$(jq -n --arg a "$ME" '{actor:$a, op:"health"}')" | jq '.problems'
   ```
 
 - Take a worker off the map (for example one that stopped or crashed):

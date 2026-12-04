@@ -46,7 +46,7 @@ export function codexThreadNames(file = INDEX_FILE): Map<string, string> {
 }
 
 /** The pane title without the " | <folder>" suffix that Codex adds. */
-function titleName(title: string): string {
+export function titleName(title: string): string {
   const cut = title.lastIndexOf(" | ");
   return cut >= 0 ? title.slice(0, cut) : title;
 }
