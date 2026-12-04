@@ -40,6 +40,7 @@ import { confirmClaudeNotice, queueCodexNotice, sendClaudeNotice } from "./deskt
 import { idleNoticeEvents, noticeText, orchestratorChanges, safeResumeSession, TAIL_LINES, userAlertText, workerChanges, type Batch, type OrchMemo, type WorkerEvent, type WorkerMemo } from "./health.ts";
 import { readCodexAppThreads } from "./sources/codexApp.ts";
 import { readAgyAppConversations } from "./sources/agyApp.ts";
+import { createAgyCliReader, enrichAgyCliViews } from "./sources/agyCli.ts";
 import { readClaudeSubagents, subagentSessionIds } from "./sources/claudeSubagents.ts";
 import { loadOrCreateToken, tokenFromRequest, tokenMatches } from "./auth.ts";
 import { Registry, RegistryError, REGISTRY_FILE, applyRegistry, type MessageRow, type RegistryRow } from "./registry.ts";
@@ -158,6 +159,7 @@ async function refresh(): Promise<void> {
       return v;
     });
     agents = applyRegistry([...raw.agents, ...stopped], rows);
+    agents = enrichAgyCliViews(agents, rows, (ids) => agyCliReader.read(ids, now));
     const tasks = registry.latestTasks();
     const agentIdeas = registry.agentIdeas();
     const ideaLabels = registry.agentIdeaLabels();
@@ -257,6 +259,7 @@ async function refresh(): Promise<void> {
 let workerMemo = new Map<string, WorkerMemo>();
 let orchMemo = new Map<string, OrchMemo>();
 let workerBatch: Batch = new Map();
+const agyCliReader = createAgyCliReader();
 
 /**
  * Agreed with the user (2026-12-03, updated 2026-12-04): the server's notice is the orchestrator's main
