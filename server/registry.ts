@@ -749,6 +749,12 @@ export class Registry {
   addThread(workstreamId: string, agentId: string, now = Date.now()): void {
     if (!this.getWorkstream(workstreamId)) throw new RegistryError(404, "unknown workstream");
     if (!this.get(agentId)) throw new RegistryError(404, "unknown agent");
+    if (this.db.prepare("select id from workstreams where orchestrator_id = ?").get(agentId)) {
+      throw new RegistryError(409, "an orchestrator cannot be Main or an idea's thread");
+    }
+    if (this.boards.findSeatByAgentId(agentId)) {
+      throw new RegistryError(409, "an advisory board seat cannot be Main or an idea's thread");
+    }
     const before = this.workstreamOf(agentId);
     if (before === workstreamId) return;
     if (before) this.removeThread(before, agentId);
@@ -1078,7 +1084,7 @@ export function applyRegistry(views: AgentView[], rows: Map<string, RegistryRow>
     const row = rows.get(v.key);
     if (!row) return v;
     const declared = row.parent_id ? keyById.get(row.parent_id) : undefined;
-    const out: AgentView = { ...v, id: row.id, role: row.role, roleNote: row.role_note };
+    const out: AgentView = { ...v, id: row.id, role: row.role, roleNote: row.role_note, firstSeenAt: row.created_at };
     if (declared) {
       out.parentKey = declared;
       out.parentSource = "declared";

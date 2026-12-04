@@ -37,7 +37,7 @@ import {
 import { collect, herdrAgentToView, stoppedHerdrView } from "./snapshot.ts";
 import { readClaudeAppSessions } from "./sources/claudeApp.ts";
 import { confirmClaudeNotice, queueCodexNotice, sendClaudeNotice } from "./desktopNotice.ts";
-import { batchEvents, noticeText, orchestratorChanges, safeResumeSession, TAIL_LINES, userAlertText, workerChanges, type Batch, type OrchMemo, type WorkerEvent, type WorkerMemo } from "./health.ts";
+import { idleNoticeEvents, noticeText, orchestratorChanges, safeResumeSession, TAIL_LINES, userAlertText, workerChanges, type Batch, type OrchMemo, type WorkerEvent, type WorkerMemo } from "./health.ts";
 import { readCodexAppThreads } from "./sources/codexApp.ts";
 import { readAgyAppConversations } from "./sources/agyApp.ts";
 import { readClaudeSubagents, subagentSessionIds } from "./sources/claudeSubagents.ts";
@@ -259,19 +259,29 @@ let orchMemo = new Map<string, OrchMemo>();
 let workerBatch: Batch = new Map();
 
 /**
- * Agreed with the user (2026-12-03): the server's notice is the orchestrator's main signal that a
- * worker's turn ended (workers cannot always report: Antigravity's sandbox blocks all outbound
- * connections). Turn ends are batched for 30 s and carry the pane's last lines; blocked and stopped
- * workers go at once. Only the user answers approvals, so a blocked worker or orchestrator also alerts
- * the workstream's Main thread directly. A crashed worker is revived by the orchestrator; a crashed
- * orchestrator is resumed once by the server.
+ * Agreed with the user (2026-12-03, updated 2026-12-04): the server's notice is the orchestrator's main
+ * signal that a worker's turn ended (workers cannot always report: Antigravity's sandbox blocks all
+ * outbound connections). After the 4s settle, ordinary turn ends are sent immediately when the
+ * orchestrator is idle/done, or held per workstream while it is working and flushed together as soon as
+ * it leaves working; blocked and stopped workers go at once. Only the user answers approvals, so a
+ * blocked worker or orchestrator also alerts the workstream's Main thread directly. A crashed worker is
+ * revived by the orchestrator; a crashed orchestrator is resumed once by the server.
  */
 function notifyOrchestrators(s: Snapshot, now: number): void {
   const wsList = s.workstreams ?? [];
+  const places = placeIndex(s.agents, wsList, s.ideas ?? [], s.boardSeats ?? []);
+  const threadRefs = new Set(
+    s.agents
+      .filter((a) => {
+        const k = places.of(a).kind;
+        return k === "main" || k === "idea";
+      })
+      .map((a) => a.herdr?.paneId ?? a.stopped?.paneId ?? a.key),
+  );
   const w = workerChanges(workerMemo, s.agents, wsList, s.ideas ?? [], now);
   workerMemo = w.memo;
-  const b = batchEvents(workerBatch, w.events, now);
-  workerBatch = b.batch;
+  const b = idleNoticeEvents(workerBatch, w.events, s.agents, wsList, now, threadRefs);
+  workerBatch = b.held;
   for (const [wsId, evs] of b.ready) void sendWorkerNotice(s, wsId, evs, now);
   for (const [wsId, evs] of w.events) {
     const ws = wsList.find((x) => x.id === wsId);

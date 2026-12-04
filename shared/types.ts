@@ -77,6 +77,8 @@ export interface AgentView {
   projects: string[];
   /** Epoch ms of the last known activity, if the source reports it. */
   lastActivityAt: number | null;
+  /** Epoch ms when the Agent Manager first saw this agent. herdr reports no activity time, so pickers sort by this instead. */
+  firstSeenAt?: number;
   role: Role;
   roleNote: string;
   /** Key of the parent agent in this snapshot, or null for a top-level agent. */

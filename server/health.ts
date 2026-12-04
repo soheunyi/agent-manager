@@ -137,9 +137,10 @@ export function workerChanges(
     }
     memo.set(a.id, m);
   }
+  const threadIds = new Set(workstreams.flatMap((w) => [w.mainId, ...w.threadIds].filter((x): x is string => Boolean(x))));
   // A worker that left the snapshot (its pane closed) without a stopped record.
   for (const [id, old] of prev) {
-    if (memo.has(id) || byId.has(id)) continue;
+    if (memo.has(id) || byId.has(id) || threadIds.has(id)) continue;
     if (old.status !== "stopped") add(old.wsId, { ref: old.ref, label: old.label, idea: old.idea, kind: "stopped", status: "gone" });
   }
 
@@ -287,11 +288,24 @@ export const BATCH_MS = 30_000;
  * Adds new events to the per-workstream batch. Returns the events to send now: a workstream's whole
  * batch goes when it holds a blocked or stopped event, or when its oldest event is `windowMs` old.
  */
-export function batchEvents(batch: Batch, fresh: Map<string, WorkerEvent[]>, now: number, windowMs = BATCH_MS): { batch: Batch; ready: Map<string, WorkerEvent[]> } {
-  const next: Batch = new Map([...batch].map(([k, v]) => [k, { since: v.since, events: [...v.events] }]));
+export function batchEvents(
+  batch: Batch,
+  fresh: Map<string, WorkerEvent[]>,
+  now: number,
+  windowMs = BATCH_MS,
+  excludeRefs?: ReadonlySet<string>,
+): { batch: Batch; ready: Map<string, WorkerEvent[]> } {
+  const keep = (evs: WorkerEvent[]) => (excludeRefs?.size ? evs.filter((e) => !excludeRefs.has(e.ref)) : [...evs]);
+  const next: Batch = new Map();
+  for (const [k, v] of batch) {
+    const events = keep(v.events);
+    if (events.length > 0) next.set(k, { since: v.since, events });
+  }
   for (const [wsId, evs] of fresh) {
+    const events = keep(evs);
+    if (events.length === 0) continue;
     const cur = next.get(wsId) ?? { since: now, events: [] };
-    cur.events.push(...evs);
+    cur.events.push(...events);
     next.set(wsId, cur);
   }
   const ready = new Map<string, WorkerEvent[]>();
@@ -302,6 +316,55 @@ export function batchEvents(batch: Batch, fresh: Map<string, WorkerEvent[]>, now
     }
   }
   return { batch: next, ready };
+}
+
+/**
+ * Send-when-idle worker notice scheduler:
+ * - Urgent events (blocked/stopped) flush the workstream's held + fresh events at once.
+ * - Ordinary ("finished") events flush at once when the orchestrator is not working (e.g. idle, done, blocked).
+ * - While the orchestrator is working, ordinary events are held per workstream and flushed together
+ *   as soon as the orchestrator leaves working, even when there are no fresh worker events.
+ */
+export function idleNoticeEvents(
+  held: Batch,
+  fresh: Map<string, WorkerEvent[]>,
+  agents: AgentView[],
+  workstreams: WorkstreamView[],
+  now: number,
+  excludeRefs?: ReadonlySet<string>,
+): { held: Batch; ready: Map<string, WorkerEvent[]> } {
+  const byId = new Map(agents.filter((a) => a.id).map((a) => [a.id, a]));
+  const wsById = new Map(workstreams.map((w) => [w.id, w]));
+  const wsIds = new Set([...held.keys(), ...fresh.keys()]);
+  const nextHeld: Batch = new Map();
+  const ready = new Map<string, WorkerEvent[]>();
+
+  for (const wsId of wsIds) {
+    const ws = wsById.get(wsId);
+    if (!ws) continue;
+    const events: WorkerEvent[] = [];
+    const seen = new Set<string>();
+    for (const src of [held.get(wsId)?.events ?? [], fresh.get(wsId) ?? []]) {
+      for (const e of src) {
+        if (excludeRefs?.has(e.ref)) continue;
+        const key = `${e.ref}\0${e.kind}\0${e.status}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        events.push(e);
+      }
+    }
+    if (events.length === 0) continue;
+
+    const orch = ws.orchestratorId ? byId.get(ws.orchestratorId) : undefined;
+    const hasUrgent = events.some((e) => e.kind !== "finished");
+    const orchWorking = !!orch && !orch.stopped && orch.status === "working";
+    if (hasUrgent || !orchWorking) {
+      ready.set(wsId, events);
+    } else {
+      nextHeld.set(wsId, { since: held.get(wsId)?.since ?? now, events });
+    }
+  }
+  return { held: nextHeld, ready };
 }
 
 /** The user-facing alert text for a blocked worker or orchestrator (sent to the workstream's Main). */

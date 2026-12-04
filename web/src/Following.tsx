@@ -384,6 +384,8 @@ function WorkstreamCard(
             rootFinding={props.rootFindings[ws.id] ?? null}
             members={members}
             allAgents={agents}
+            boardSeats={boardSeats}
+            workstreams={props.workstreams}
             now={now}
             flash={props.flash}
             renderOpen={renderOpen}
