@@ -34,7 +34,7 @@ import {
   reportPaneTokens,
   startAgent,
 } from "./herdr.ts";
-import { collect, finalizeKeys, herdrAgentToView, stoppedHerdrView } from "./snapshot.ts";
+import { collect, finalizeKeys, herdrAgentToView, livePaneOf, stoppedHerdrView } from "./snapshot.ts";
 import { readClaudeAppSessions } from "./sources/claudeApp.ts";
 import { confirmClaudeNotice, queueCodexNotice, sendClaudeNotice } from "./desktopNotice.ts";
 import { idleNoticeEvents, noticeText, orchestratorChanges, safeResumeSession, TAIL_LINES, userAlertText, workerChanges, type Batch, type OrchMemo, type WorkerEvent, type WorkerMemo } from "./health.ts";
@@ -276,13 +276,14 @@ const agyCliReader = createAgyCliReader();
 function notifyOrchestrators(s: Snapshot, now: number): void {
   const wsList = s.workstreams ?? [];
   const places = placeIndex(s.agents, wsList, s.ideas ?? [], s.boardSeats ?? []);
+  const refOf = (a: AgentView): string => livePaneOf(a) ?? a.stopped?.paneId ?? a.key;
   const threadRefs = new Set(
     s.agents
       .filter((a) => {
         const k = places.of(a).kind;
         return k === "main" || k === "idea";
       })
-      .map((a) => a.herdr?.paneId ?? a.stopped?.paneId ?? a.key),
+      .map(refOf),
   );
   const w = workerChanges(workerMemo, s.agents, wsList, s.ideas ?? [], now);
   workerMemo = w.memo;
@@ -296,7 +297,7 @@ function notifyOrchestrators(s: Snapshot, now: number): void {
   const o = orchestratorChanges(orchMemo, s.agents, wsList, now);
   orchMemo = o.memo;
   for (const e of o.events) {
-    const ref = e.orchestrator.herdr?.paneId ?? e.orchestrator.stopped?.paneId ?? e.orchestrator.key;
+    const ref = refOf(e.orchestrator);
     if (e.kind === "blocked") void alertMain(s, e.ws, userAlertText(e.ws.name, ref, "the orchestrator"));
     else void reviveOrchestrator(s, e.ws, e.orchestrator, e.revive, ref);
   }
@@ -323,7 +324,8 @@ function notifyAuth(s: Snapshot): void {
 async function sendWorkerNotice(s: Snapshot, wsId: string, events: WorkerEvent[], now: number): Promise<void> {
   const ws = (s.workstreams ?? []).find((x) => x.id === wsId);
   const orch = ws?.orchestratorId ? s.agents.find((a) => a.id === ws.orchestratorId) : undefined;
-  if (!orch || !orch.herdr || orch.stopped) return; // orchestratorChanges handles a stopped orchestrator.
+  const orchPane = orch ? livePaneOf(orch) : null;
+  if (!orch || !orchPane || orch.stopped) return; // orchestratorChanges handles a stopped orchestrator.
   const tails = new Map<string, string>();
   const auth = new Map<string, { provider: string; reason: string }>();
   for (const e of events) {
@@ -331,7 +333,7 @@ async function sendWorkerNotice(s: Snapshot, wsId: string, events: WorkerEvent[]
     if (!tail) continue;
     if (e.kind === "finished") tails.set(e.ref, tail);
     const reason = authErrorIn(tail);
-    const provider = providerOfKind(s.agents.find((a) => a.herdr?.paneId === e.ref)?.kind ?? "");
+    const provider = providerOfKind(s.agents.find((a) => livePaneOf(a) === e.ref)?.kind ?? "");
     if (reason && provider) {
       auth.set(e.ref, { provider, reason });
       paneAuth.set(provider, { reason, at: now });
@@ -341,7 +343,7 @@ async function sendWorkerNotice(s: Snapshot, wsId: string, events: WorkerEvent[]
   const log = (outcome: "submitted" | "error", error: string | null) =>
     registry.logMessage({ from_agent_id: null, to_agent_id: orch.id, text, sent_at: now, via: "am", outcome, error });
   if (orch.status === "blocked") return void log("error", "the orchestrator is blocked at an approval or a question; worker notice not typed");
-  await promptAgent(orch.herdr.paneId, text, HERDR_SOCKET)
+  await promptAgent(orchPane, text, HERDR_SOCKET)
     .then(() => log("submitted", null))
     .catch((err) => log("error", err instanceof Error ? err.message : String(err)));
 }
@@ -669,7 +671,7 @@ async function handleWrites(req: http.IncomingMessage, res: http.ServerResponse,
         ? resolveAgentRef(ref, snapshot.agents)
         : session
           ? snapshot.agents.find((a) => a.app?.id === session || a.app?.cliSessionId === session)
-            ?? snapshot.agents.find((a) => a.herdr?.agentSession === session)
+            ?? snapshot.agents.find((a) => a.herdr?.agentSession === session || a.session?.id === session)
           : undefined;
       if (!me || !me.id) {
         sendJson(res, 200, { agent: null, messages: [], text: "" });
@@ -680,7 +682,7 @@ async function handleWrites(req: http.IncomingMessage, res: http.ServerResponse,
       const messages = rows.map((r) => {
         const s = r.from_agent_id ? snapshot.agents.find((a) => a.id === r.from_agent_id) : undefined;
         const from = r.from_agent_id ? (s?.title ?? r.from_agent_id.slice(0, 8)) : r.via === "web" ? "the user" : "the Agent Manager";
-        return { from, fromRef: s ? (s.herdr?.paneId ?? s.key) : null, text: r.text, sentAt: r.sent_at };
+        return { from, fromRef: s ? (livePaneOf(s) ?? s.key) : null, text: r.text, sentAt: r.sent_at };
       });
       const text = messages.length
         ? `[Agent Manager] ${messages.length} message${messages.length === 1 ? "" : "s"} queued for you while you were idle. ` +
@@ -881,7 +883,7 @@ async function startOrchestrator(wsId: string, kind: unknown): Promise<string> {
   // "The" orchestrator: one per workstream. A running herdr one blocks a new start; a stopped one or one
   // in a desktop app (no herdr route) is replaced.
   const current = snapshot.agents.find((a) => a.id && a.id === ws.orchestratorId);
-  if (current?.herdr && !current.stopped) throw new RegistryError(409, `this workstream already has an orchestrator: ${current.title}`);
+  if (current && livePaneOf(current) && !current.stopped) throw new RegistryError(409, `this workstream already has an orchestrator: ${current.title}`);
   if (startingOrchestrators.has(wsId)) throw new RegistryError(409, "an orchestrator for this workstream is starting already");
   startingOrchestrators.add(wsId);
   try {
@@ -899,7 +901,7 @@ async function startOrchestratorIn(ws: WorkstreamView, kind: string, members: Ag
   let stored = false;
   for (let i = 0; i < 10 && !stored; i++) {
     await refresh();
-    const agent = snapshot.agents.find((a) => a.herdr?.paneId === pane && a.id);
+    const agent = snapshot.agents.find((a) => livePaneOf(a) === pane && a.id);
     if (agent) {
       registry.setOrchestrator(ws.id, agent.id);
       stored = true;
@@ -990,11 +992,11 @@ async function handleAgentSub(
     else await handleOpen(res, agent);
     return;
   }
-  if (agent.source !== "herdr" || !agent.herdr) {
+  const paneId = livePaneOf(agent);
+  if (!paneId) {
     sendJson(res, 409, { error: "only herdr agents can be read or prompted from here; open the app instead" });
     return;
   }
-  const paneId = agent.herdr.paneId;
 
   if (action === "output" && method === "GET") {
     const lines = Math.min(Math.max(Number(url.searchParams.get("lines") ?? 120) || 120, 10), 1000);

@@ -474,6 +474,15 @@ export class Registry {
     return this.db.prepare("select * from agents where id = ?").get(id) as RegistryRow | undefined;
   }
 
+  /** Finds the current live herdr agent row whose location is `paneId` (excluding transient unknown-kind placeholders). */
+  liveByPane(paneId: string): RegistryRow | undefined {
+    return this.db
+      .prepare(
+        "select * from agents where source = 'herdr' and ended_at is null and pane_id = ? and coalesce(kind, 'unknown') != 'unknown' order by created_at desc, rowid desc limit 1",
+      )
+      .get(paneId) as RegistryRow | undefined;
+  }
+
   /**
    * Matches every view to a registry row, inserting rows for new agents.
    * Rules 1-4:
@@ -495,12 +504,7 @@ export class Registry {
         if (v.source !== "herdr") out.set(v.key, this.matchExternal(v, now));
       }
 
-      const findLivePaneRow = (paneId: string): RegistryRow | undefined =>
-        this.db
-          .prepare(
-            "select * from agents where source = 'herdr' and ended_at is null and pane_id = ? and coalesce(kind, 'unknown') != 'unknown' order by created_at desc, rowid desc limit 1",
-          )
-          .get(paneId) as RegistryRow | undefined;
+      const findLivePaneRow = (paneId: string): RegistryRow | undefined => this.liveByPane(paneId);
 
       const findLiveUnknownRow = (paneId: string): RegistryRow | undefined =>
         this.db

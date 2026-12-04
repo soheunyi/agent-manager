@@ -69,6 +69,21 @@ export interface AgentSessionRef {
   id: string;
 }
 
+export type AppLocationSource = "claude-app" | "codex-app" | "agy-app";
+
+/** Where an agent session currently lives (Step 3). */
+export type AgentLocation =
+  | { kind: "herdr"; paneId: string }
+  | { kind: "app"; source: AppLocationSource }
+  | { kind: "none" };
+
+/** Provenance for server-dispatched workers (Step 6; unset until dispatch ships). */
+export interface AgentDispatch {
+  by: "server";
+  at: number;
+  task?: string;
+}
+
 export interface AgentView {
   /**
    * Unique within one snapshot: `<product>:<session>` (or `pane:<paneId>` for a session-less live herdr
@@ -79,6 +94,10 @@ export interface AgentView {
   session?: AgentSessionRef | null;
   /** True for live herdr panes whose session is unknown or unverified. */
   sessionUnknown?: boolean;
+  /** Current reachable location of this session (Step 3). Set on finalized views. */
+  location?: AgentLocation;
+  /** Server dispatch provenance (Step 6; unset until dispatch ships). */
+  dispatch?: AgentDispatch;
   /** Stable manager ID from the registry. Empty only if the registry is unavailable. */
   id: string;
   source: AgentSource;

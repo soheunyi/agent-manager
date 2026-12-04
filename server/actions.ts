@@ -9,6 +9,7 @@ import { CODEX_THREAD_PREFIX, resolveCodexThread } from "./codexThreads.ts";
 import { healthReport } from "./health.ts";
 import { HerdrError } from "./herdr.ts";
 import { MAX_TASK, RegistryError, type MessageRow, type ParentChangeRow, type Registry, type TaskRow } from "./registry.ts";
+import { livePaneOf, locationOf } from "./snapshot.ts";
 
 export const MAX_MESSAGE = 20_000;
 
@@ -49,8 +50,8 @@ export function resolveAgentRef(ref: unknown, agents: AgentView[]): AgentView | 
   return (
     agents.find((a) => a.id === ref) ??
     agents.find((a) => a.key === ref) ??
-    agents.find((a) => a.herdr?.paneId === ref) ??
-    (ref.startsWith("pane:") ? agents.find((a) => a.herdr?.paneId === ref.slice("pane:".length)) : undefined) ??
+    agents.find((a) => livePaneOf(a) === ref) ??
+    (ref.startsWith("pane:") ? agents.find((a) => livePaneOf(a) === ref.slice("pane:".length)) : undefined) ??
     null
   );
 }
@@ -82,22 +83,33 @@ export function setTask(ctx: ActionContext, body: Partial<TaskRequest>): TaskRow
   return ctx.registry.setTask(agent.id, body.task, agent.id, ctx.now());
 }
 
-/** One delivery attempt through herdr, logged with sender, recipient, time, text and outcome. */
+/** One delivery attempt routed by location, logged with sender, recipient, time, text and outcome. */
 async function deliver(ctx: ActionContext, from: AgentView | null, to: AgentView, text: string): Promise<MessageRow> {
   const base = { from_agent_id: from?.id ?? null, to_agent_id: to.id, text, via: "am" as const };
-  if (to.source !== "herdr" || !to.herdr) {
+  const loc = locationOf(to);
+  if (loc.kind === "app") {
     // Desktop-app threads: queue it. The thread picks it up the next time it runs (its prompt hook adds
-    // it to the agent's context, or the skill's inbox call). Nothing reaches a stopped herdr agent.
-    const app = to.source === "claude-app" || to.source === "codex-app" || to.source === "agy-app";
+    // it to the agent's context, or the skill's inbox call).
     return ctx.registry.logMessage({
       ...base,
       sent_at: ctx.now(),
-      outcome: app && !to.stopped ? "queued" : "error",
-      error: app && !to.stopped ? null : to.stopped ? "the recipient has stopped (herdr no longer lists it); resume it with Open first" : "no herdr route to this agent",
+      outcome: "queued",
+      error: null,
     });
   }
+  if (loc.kind !== "herdr") {
+    return ctx.registry.logMessage({
+      ...base,
+      sent_at: ctx.now(),
+      outcome: "error",
+      error: to.stopped
+        ? "the recipient has stopped (herdr no longer lists it); resume it with Open first"
+        : "no herdr route to this agent",
+    });
+  }
+  const paneId = loc.paneId;
   if (ctx.liveAgentKind) {
-    const kind = await ctx.liveAgentKind(to.herdr.paneId).catch(() => null);
+    const kind = await ctx.liveAgentKind(paneId).catch(() => null);
     if (kind === null || kind === "unknown" || kind !== to.kind) {
       return ctx.registry.logMessage({
         ...base,
@@ -105,13 +117,13 @@ async function deliver(ctx: ActionContext, from: AgentView | null, to: AgentView
         outcome: "error",
         error:
           kind === null || kind === "unknown"
-            ? `no running agent in ${to.herdr.paneId} (herdr lists none; it may have crashed to a shell); nothing was sent`
-            : `${to.herdr.paneId} now runs a different agent (${kind}); nothing was sent`,
+            ? `no running agent in ${paneId} (herdr lists none; it may have crashed to a shell); nothing was sent`
+            : `${paneId} now runs a different agent (${kind}); nothing was sent`,
       });
     }
   }
   try {
-    await ctx.prompt(to.herdr.paneId, text);
+    await ctx.prompt(paneId, text);
     return ctx.registry.logMessage({ ...base, sent_at: ctx.now(), outcome: "submitted", error: null });
   } catch (err) {
     return ctx.registry.logMessage({ ...base, sent_at: ctx.now(), outcome: "error", error: deliveryError(err) });
@@ -160,8 +172,9 @@ export async function managerMessage(ctx: ActionContext, to: AgentView, text: st
 
 /** After a message is queued for a desktop-app thread, sends the app's wake notice (pointer only). */
 async function wakeAfterQueue(ctx: ActionContext, to: AgentView, message: MessageRow): Promise<SendResult> {
-  if (message.outcome !== "queued" || !to.app) return message;
-  if (to.source === "claude-app" && ctx.sendClaudeNotice) {
+  const loc = locationOf(to);
+  if (message.outcome !== "queued" || loc.kind !== "app" || !to.app) return message;
+  if (loc.source === "claude-app" && ctx.sendClaudeNotice) {
     try {
       const sid = await ctx.sendClaudeNotice(to.app.id, to.app.cliSessionId ?? null, message.id);
       if (!ctx.confirmClaudeNotice || !sid) return { ...message, claudeNotice: "written" };
@@ -172,7 +185,7 @@ async function wakeAfterQueue(ctx: ActionContext, to: AgentView, message: Messag
       return { ...message, claudeNotice: "unconfirmed", noticeError: deliveryError(err) };
     }
   }
-  if (to.source !== "codex-app" || !ctx.queueCodexNotice) return message;
+  if (loc.source !== "codex-app" || !ctx.queueCodexNotice) return message;
   try {
     await ctx.queueCodexNotice(to.app.id, message.id);
     return { ...message, codexNotice: "queued" };
@@ -220,9 +233,10 @@ export async function handoff(ctx: ActionContext, body: Partial<HandoffRequest>)
     return { change: record("rejected", err instanceof Error ? err.message : String(err), null), message: null };
   }
 
-  if (!to.herdr) return { change: record("delivery_failed", "handoffs require a running herdr recipient", null), message: null };
+  if (locationOf(to).kind !== "herdr") return { change: record("delivery_failed", "handoffs require a running herdr recipient", null), message: null };
 
-  const where = worker.herdr ? `herdr pane ${worker.herdr.paneId}` : worker.key;
+  const workerPane = livePaneOf(worker);
+  const where = workerPane ? `herdr pane ${workerPane}` : worker.key;
   const text =
     `[agent-manager] Handoff from "${actor.title}": the worker "${worker.title}" (${where}) now reports to you.` +
     (note ? ` Note: ${note}` : "");
@@ -285,12 +299,17 @@ export type Reach =
   | { via: "none"; why: string };
 
 export function reachOf(a: AgentView): Reach {
-  if (a.stopped) return { via: "none", why: "stopped" };
-  if (a.herdr) return { via: "herdr", pane: a.herdr.paneId };
-  if (a.source === "claude-app") return { via: "queue", to: a.key, pickup: "next-prompt", claudeSession: a.title, notice: "claude-socket" };
-  if (a.source === "codex-app") return { via: "queue", to: a.key, pickup: "next-prompt", notice: "codex-queue" };
-  if (a.source === "agy-app") return { via: "queue", to: a.key, pickup: "inbox-check" };
-  return { via: "none", why: "no route" };
+  const loc = locationOf(a);
+  if (loc.kind === "none") return { via: "none", why: a.stopped ? "stopped" : "no route" };
+  if (loc.kind === "herdr") return { via: "herdr", pane: loc.paneId };
+  switch (loc.source) {
+    case "claude-app":
+      return { via: "queue", to: a.key, pickup: "next-prompt", claudeSession: a.title, notice: "claude-socket" };
+    case "codex-app":
+      return { via: "queue", to: a.key, pickup: "next-prompt", notice: "codex-queue" };
+    case "agy-app":
+      return { via: "queue", to: a.key, pickup: "inbox-check" };
+  }
 }
 
 /** Places for the action context (ideas read from the registry). */
@@ -323,7 +342,7 @@ export function ideaAction(ctx: ActionContext, body: Partial<IdeaRequest>): unkn
           .map((a) => {
             const p = idx.of(a);
             return {
-              pane: a.herdr?.paneId ?? a.stopped?.paneId ?? null,
+              pane: livePaneOf(a) ?? a.stopped?.paneId ?? null,
               key: a.key,
               title: a.title,
               status: a.status,
@@ -440,7 +459,7 @@ export function whoAmI(ctx: ActionContext, ref: unknown): unknown {
         : null,
     isMain,
     orchestrator: orch
-      ? { pane: orch.herdr?.paneId ?? null, key: orch.key, title: orch.title, status: orch.status }
+      ? { pane: livePaneOf(orch), key: orch.key, title: orch.title, status: orch.status }
       : null,
   };
 }

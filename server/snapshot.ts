@@ -1,8 +1,34 @@
 // Builds one snapshot of all agents from herdr and the desktop apps.
 
-import type { AgentSessionRef, AgentSource, AgentView, Snapshot, SourceHealth } from "../shared/types.ts";
+import type { AgentLocation, AgentSessionRef, AgentSource, AgentView, Snapshot, SourceHealth } from "../shared/types.ts";
 import type { HerdrAgent } from "./herdr.ts";
 import type { RegistryRow } from "./registry.ts";
+
+/** Effective location of a view: uses explicit `v.location` when finalized, else derives from raw view fields. */
+export function locationOf(v: AgentView): AgentLocation {
+  if (v.location) return v.location;
+  if (v.stopped) return { kind: "none" };
+  if (v.source === "herdr" && v.herdr) return { kind: "herdr", paneId: v.herdr.paneId };
+  if (v.source === "claude-app" || v.source === "codex-app" || v.source === "agy-app") {
+    return { kind: "app", source: v.source };
+  }
+  return { kind: "none" };
+}
+
+/** Live herdr pane ID for a view, routed through its location. */
+export function livePaneOf(v: AgentView): string | null {
+  const loc = locationOf(v);
+  return loc.kind === "herdr" ? loc.paneId : null;
+}
+
+function finalizedLocationOf(v: AgentView): AgentLocation {
+  if (v.stopped) return { kind: "none" };
+  if (v.source === "herdr" && v.herdr) return { kind: "herdr", paneId: v.herdr.paneId };
+  if (v.source === "claude-app" || v.source === "codex-app" || v.source === "agy-app") {
+    return { kind: "app", source: v.source };
+  }
+  return { kind: "none" };
+}
 
 /** Canonical product name for a herdr agent kind, or null when kind is unknown. */
 export function herdrProduct(kind: string | null | undefined): string | null {
@@ -108,7 +134,7 @@ export function finalizeKeys(
   // Pass 1: non-stopped views (external apps/subagents and live herdr panes) claim canonical keys first.
   for (let i = 0; i < views.length; i++) {
     const v = views[i]!;
-    if (v.stopped) continue;
+    if (v.source === "herdr" && v.stopped) continue;
     const row = rows.get(v.key);
     if (v.source !== "herdr") {
       const prefix = `${v.source}:`;
@@ -153,7 +179,7 @@ export function finalizeKeys(
   // Pass 2: stopped herdr views use `<product>:<session>` only when unique in this snapshot (D3).
   for (let i = 0; i < views.length; i++) {
     const v = views[i]!;
-    if (!v.stopped) continue;
+    if (v.source !== "herdr" || !v.stopped) continue;
     const row = rows.get(v.key);
     const product = row?.product ?? herdrProduct(v.kind);
     const effectiveSession = row ? row.agent_session : (v.stopped.agentSession ?? null);
@@ -190,6 +216,7 @@ export function finalizeKeys(
       key: meta.key,
       session: meta.session,
       ...(meta.sessionUnknown !== undefined ? { sessionUnknown: meta.sessionUnknown } : {}),
+      location: finalizedLocationOf(v),
       parentKey: nextParentKey,
     };
   });

@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { AgentView } from "../shared/types.ts";
 import { createWorkspacePane, focusAgent, focusPane, listAgents, listPaneIds, listWorkspaces, splitPaneIn, startAgent } from "./herdr.ts";
+import { locationOf } from "./snapshot.ts";
 
 const run = promisify(execFile);
 
@@ -34,10 +35,12 @@ export function openTarget(agent: AgentView, byKey: Map<string, AgentView>): Ope
     a = a.parentKey ? byKey.get(a.parentKey) : undefined;
   }
   if (!a) return null;
-  switch (a.source) {
+  const loc = locationOf(a);
+  switch (loc.kind) {
     case "herdr":
-      if (a.herdr) return { kind: "herdr", paneId: a.herdr.paneId };
-      if (a.stopped) {
+      return { kind: "herdr", paneId: loc.paneId };
+    case "none":
+      if (a.source === "herdr" && a.stopped) {
         const session = a.stopped.agentSession;
         return {
           kind: "resume",
@@ -50,20 +53,21 @@ export function openTarget(agent: AgentView, byKey: Map<string, AgentView>): Ope
         };
       }
       return null;
-    case "claude-app":
-      return a.app && CLAUDE_SESSION.test(a.app.id)
-        ? { kind: "url", url: `claude://code/continue?session=${a.app.id}` }
-        : { kind: "app", app: "Claude" };
-    case "codex-app":
-      return a.app && UUID.test(a.app.id) ? { kind: "url", url: `codex://threads/${a.app.id}` } : { kind: "app", app: "ChatGPT" };
-    case "agy-app": {
-      const project = a.app?.projectId;
-      const projectUrl = project && AGY_PROJECT.test(project) ? `antigravity://open?project=${project}` : undefined;
-      if (a.app && UUID.test(a.app.id)) return { kind: "agy-chat", id: a.app.id, projectUrl };
-      return projectUrl ? { kind: "url", url: projectUrl } : { kind: "app", app: "Antigravity" };
-    }
-    default:
-      return null;
+    case "app":
+      switch (loc.source) {
+        case "claude-app":
+          return a.app && CLAUDE_SESSION.test(a.app.id)
+            ? { kind: "url", url: `claude://code/continue?session=${a.app.id}` }
+            : { kind: "app", app: "Claude" };
+        case "codex-app":
+          return a.app && UUID.test(a.app.id) ? { kind: "url", url: `codex://threads/${a.app.id}` } : { kind: "app", app: "ChatGPT" };
+        case "agy-app": {
+          const project = a.app?.projectId;
+          const projectUrl = project && AGY_PROJECT.test(project) ? `antigravity://open?project=${project}` : undefined;
+          if (a.app && UUID.test(a.app.id)) return { kind: "agy-chat", id: a.app.id, projectUrl };
+          return projectUrl ? { kind: "url", url: projectUrl } : { kind: "app", app: "Antigravity" };
+        }
+      }
   }
 }
 
@@ -152,7 +156,7 @@ export interface WorkstreamPlace {
 /** Most common workspace among live herdr agents, or null. */
 export function mainWorkspace(agents: AgentView[]): string | null {
   const counts = new Map<string, number>();
-  for (const a of agents) if (a.herdr) counts.set(a.herdr.workspaceId, (counts.get(a.herdr.workspaceId) ?? 0) + 1);
+  for (const a of agents) if (locationOf(a).kind === "herdr" && a.herdr) counts.set(a.herdr.workspaceId, (counts.get(a.herdr.workspaceId) ?? 0) + 1);
   let best: string | null = null;
   for (const [id, n] of counts) if (best === null || n > counts.get(best)!) best = id;
   return best;
