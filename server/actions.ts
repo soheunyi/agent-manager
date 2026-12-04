@@ -2,7 +2,7 @@
 // Delivery reuses herdr (agent.prompt), one attempt, no other route. The tree changes only on an
 // explicit, delivered handoff; a failed delivery is logged and the old parent stays.
 
-import type { AgentView, HandoffRequest, SendRequest, TaskRequest, WorkstreamView } from "../shared/types.ts";
+import type { AgentView, HandoffRequest, ProviderUsage, SendRequest, TaskRequest, WorkstreamView } from "../shared/types.ts";
 import { dropSuperseded, nearestWorkstream, orchestratorOf, workstreamMembers } from "../shared/following.ts";
 import { placeIndex } from "../shared/places.ts";
 import type { IdeaView } from "../shared/types.ts";
@@ -27,6 +27,8 @@ export interface ActionContext {
   /** True when the notice shows up in the receiver's transcript (see desktopNotice.ts). */
   confirmClaudeNotice?: (cliSessionId: string, messageId: number) => Promise<boolean>;
   now: () => number;
+  /** Subscription usage per provider (server/usage.ts); passed through by op:"health". */
+  usage?: ProviderUsage[];
   /**
    * The agent kind herdr lists in a pane right now, or null when it lists none (for example an agent that
    * crashed to a bare shell). Checked just before typing, so text never lands in a shell. Optional in tests.
@@ -371,7 +373,7 @@ export function ideaAction(ctx: ActionContext, body: Partial<IdeaRequest>): unkn
       if (!wsView) throw new RegistryError(404, "workstream not in the snapshot");
       const ideas = ctx.registry.listIdeas().map((i) => ({ id: i.id, workstreamId: i.workstream_id, name: i.name }) as IdeaView);
       const ids = placeIndex(ctx.agents, ctx.workstreams ?? [], ideas).members(ws.id).flatMap((a) => (a.id ? [a.id] : []));
-      return healthReport({
+      const report = healthReport({
         ws: wsView,
         agents: ctx.agents,
         workstreams: ctx.workstreams ?? [],
@@ -382,6 +384,7 @@ export function ideaAction(ctx: ActionContext, body: Partial<IdeaRequest>): unkn
           .messageErrors(ids, now - 2 * 3600_000)
           .map((m) => ({ from: m.from_agent_id, to: m.to_agent_id, error: m.error, sentAt: m.sent_at })),
       });
+      return { ...report, usage: ctx.usage ?? [] };
     }
     default:
       throw new RegistryError(400, "op must be list, propose, finding, status, assign, unassign, explain or health");

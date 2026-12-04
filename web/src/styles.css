@@ -9,6 +9,7 @@
   --chip: #efefea;
   --working: #2f6fdb;
   --blocked: #c77700;
+  --yellow: #d4a900;
   --done: #2e8b57;
   --idle: #8a8a84;
   --active: #1f9a8a;
@@ -36,6 +37,7 @@
     --chip: #2a2a27;
     --working: #6b9cf0;
     --blocked: #e9a23b;
+    --yellow: #e8c547;
     --done: #57b882;
     --idle: #8a8a84;
     --active: #45c2b1;
@@ -1362,4 +1364,62 @@ ul {
   border-radius: 50%;
   background: var(--blocked);
   vertical-align: middle;
+}
+
+/* Subscription usage: one chip per provider, with a ring per window that fills as it is used. */
+.usage-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+.usage-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 3px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+  font-size: 12px;
+}
+.usage-chip b {
+  font-weight: 600;
+}
+.usage-window {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.usage-ring {
+  flex: none;
+}
+.usage-ring circle {
+  fill: none;
+  stroke-width: 3;
+}
+.ring-track {
+  stroke: var(--line);
+}
+.ring-fill {
+  stroke-linecap: round;
+}
+.ring-ok .ring-fill {
+  stroke: var(--done);
+}
+.ring-warn .ring-fill {
+  stroke: var(--yellow);
+}
+.ring-low .ring-fill {
+  stroke: var(--bad);
+}
+.ring-unknown .ring-fill {
+  stroke: var(--faint);
+}
+.usage-unknown {
+  color: var(--faint);
+}
+.usage-auth {
+  border-color: var(--bad);
+  color: var(--bad);
 }

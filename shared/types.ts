@@ -147,6 +147,41 @@ export interface Snapshot {
   ideas?: IdeaView[];
   /** Latest finding on each workstream root, by workstream ID. */
   rootFindings?: Record<string, { text: string; at: number; by: string }>;
+  /** Subscription usage per provider (server/usage.ts). */
+  usage?: ProviderUsage[];
+}
+
+/** One rate-limit window of a subscription, as the provider reports it. */
+export interface UsageWindow {
+  /** For example "five_hour" or "seven_day" (Claude), "primary" or "secondary" (Codex). */
+  name: string;
+  /** 0 to 100. */
+  usedPercent: number;
+  /** Epoch ms, or null when unknown. */
+  resetsAt: number | null;
+  /** Window length in minutes, or null when unknown. */
+  windowMinutes: number | null;
+}
+
+/** Usage of one subscription. Agent kinds map to providers: claude -> claude, codex -> codex, agy -> agy. */
+export interface ProviderUsage {
+  provider: "claude" | "codex" | "agy";
+  /** Plan name when the provider reports it (for example "pro"). */
+  plan: string | null;
+  windows: UsageWindow[];
+  /** Epoch ms of the reading, or null when there is none. */
+  updatedAt: number | null;
+  /** True when the reading is older than 2 hours: treat it as unknown. */
+  stale: boolean;
+  /** 100 minus the highest usedPercent of a window that has not reset yet; null when unknown or stale. */
+  headroom: number | null;
+  /** Why the data is missing or partial, for the page and the orchestrator. */
+  note: string | null;
+  /**
+   * Set when the provider needs the user to sign in again (seen in its usage reading or in a worker's
+   * pane). Only the user can fix it, so the server alerts the user and the orchestrator avoids the provider.
+   */
+  authError?: string | null;
 }
 
 export interface TaskView {

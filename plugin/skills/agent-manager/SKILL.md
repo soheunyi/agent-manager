@@ -85,6 +85,8 @@ am_idea "$(jq -n --arg a "$ME" --arg w "<worker pane ID>" --arg i "<idea ID, or 
 
 There are no roles and no "reports to" links. Do not use `herdr pane report-metadata` labels for the Agent Manager.
 
+Choose the worker kind with the usage data. Before you choose a worker kind for a brief, read `usage` from `op:"health"` (section 7). Prefer the kind whose provider has the most headroom among the kinds that fit the task. Do not start a worker on a provider with headroom under 10 unless no other kind fits. If you must, tell Main with section 4. Treat a null headroom (unknown or stale) as middle. The kinds map to providers: claude to claude, codex to codex, agy to agy. If a provider has `authError`, do not start workers on it. The server has alerted the user. Only the user signs in.
+
 Dispatch work. Do not wait for it:
 
 1. Send the task without `--wait`. End the brief with this sentence:
@@ -105,6 +107,7 @@ Dispatch work. Do not wait for it:
    - If there is no `resume` command, start the worker fresh in the same pane and send the brief again.
    - Assign the revived agent with the same idea and the same label (section 3). This takes the stopped record off the map. Do not leave two workers with one label.
    - Revive each task only one time. If the worker stops again, do not revive it. Tell the workstream's Main thread (the user) with section 4.
+   - If a worker notice says a worker cannot sign in, do not revive it until the user has signed in.
 7. Each time you wake, run `op:"health"` first. Handle the other problems: an idle worker with no result, messages to a thread that stay unread, and send errors.
 
 UI threads (Main and idea threads in a desktop app) never start a worker, never prompt a worker, and never wait for a worker. They talk only to the orchestrator (section 6).

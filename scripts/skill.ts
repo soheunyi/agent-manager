@@ -12,6 +12,9 @@
 // ~/.codex/hooks.json, so a desktop-app thread gets the messages queued for it with the user's next
 // prompt. Only the entry that runs inbox-hook.ts is added or removed; other hooks stay as they are.
 // Codex may ask the user to trust the new hook once.
+// Install also sets the statusLine of ~/.claude/settings.json to scripts/statusline.ts (it saves the Claude
+// subscription usage for the Agent Manager) when the user has no statusLine. A statusLine that is not ours
+// stays; install prints the command for the user to call from it. Uninstall removes only ours.
 
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -172,6 +175,54 @@ export function withoutHook(cfg: HookConfig): { cfg: HookConfig; result: "remove
   return { cfg: { ...cfg, hooks }, result: "removed" };
 }
 
+export const STATUS_SCRIPT = path.join(REPO, "scripts", "statusline.ts");
+
+/** The statusLine command. Absolute node path, as for the hook. */
+export function statusLineCommand(node = nodeOnPath()): string {
+  return `'${node}' '${STATUS_SCRIPT}'`;
+}
+
+type StatusLine = { type?: string; command?: string; [key: string]: unknown };
+const isOurStatus = (s: unknown): boolean =>
+  typeof s === "object" && s !== null && typeof (s as StatusLine).command === "string" && (s as StatusLine).command!.includes("statusline.ts");
+
+/** Sets our statusLine when none exists. A foreign statusLine stays. */
+export function withStatusLine(cfg: HookConfig, command: string): { cfg: HookConfig; result: "added" | "unchanged" | "updated" | "foreign" } {
+  const cur = cfg.statusLine;
+  if (cur === undefined || cur === null) return { cfg: { ...cfg, statusLine: { type: "command", command } }, result: "added" };
+  if (!isOurStatus(cur)) return { cfg, result: "foreign" };
+  if ((cur as StatusLine).command === command) return { cfg, result: "unchanged" };
+  return { cfg: { ...cfg, statusLine: { ...(cur as StatusLine), type: "command", command } }, result: "updated" };
+}
+
+/** Removes only our statusLine. */
+export function withoutStatusLine(cfg: HookConfig): { cfg: HookConfig; result: "removed" | "absent" } {
+  if (!isOurStatus(cfg.statusLine)) return { cfg, result: "absent" };
+  const next = { ...cfg };
+  delete next.statusLine;
+  return { cfg: next, result: "removed" };
+}
+
+function statusLine(cmd: string): string {
+  const t = hookTargets().find((x) => x.app === "claude")!;
+  if (!fs.existsSync(t.appDir)) return `Claude status line: not found (${t.appDir}), skipped`;
+  const cfg = readConfig(t.file);
+  const mine = statusLineCommand();
+  if (cmd === "status") {
+    if (isOurStatus(cfg.statusLine)) return `Claude status line: installed ${t.file}`;
+    return `Claude status line: ${cfg.statusLine ? "not ours (usage tracking needs it to call ours)" : "not installed"} ${t.file}`;
+  }
+  const out = cmd === "install" ? withStatusLine(cfg, mine) : withoutStatusLine(cfg);
+  if (out.result === "foreign") {
+    return `Claude status line: kept your own. Usage tracking for Claude needs your status line to call ours: ${mine} (pipe the same stdin to it)`;
+  }
+  if (out.result !== "unchanged" && out.result !== "absent") {
+    if (fs.existsSync(t.file)) fs.copyFileSync(t.file, `${t.file}.bak-agent-manager`);
+    fs.writeFileSync(t.file, JSON.stringify(out.cfg, null, 2) + "\n");
+  }
+  return `Claude status line: ${out.result} ${t.file}`;
+}
+
 function readConfig(file: string): HookConfig {
   try {
     return JSON.parse(fs.readFileSync(file, "utf8")) as HookConfig;
@@ -227,6 +278,11 @@ function main(cmd: string | undefined): void {
     } catch (err) {
       lines.push(`${t.label} hook: error: ${err instanceof Error ? err.message : err}`);
     }
+  }
+  try {
+    lines.push(statusLine(cmd ?? "status"));
+  } catch (err) {
+    lines.push(`Claude status line: error: ${err instanceof Error ? err.message : err}`);
   }
   if (!hasAgy()) {
     lines.push("Antigravity: agy not found, skipped");

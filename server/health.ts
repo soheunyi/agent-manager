@@ -5,10 +5,11 @@
 // the orchestrator was never woken. The server already sees each worker's herdr state, so it tells the
 // orchestrator itself (push), and the orchestrator can ask for the whole picture at any time (pull).
 
-import type { AgentView, IdeaView, WorkstreamView } from "../shared/types.ts";
+import type { AgentView, IdeaView, ProviderUsage, WorkstreamView } from "../shared/types.ts";
 import { placeIndex } from "../shared/places.ts";
 import { codexThreadNames, titleName } from "./codexThreads.ts";
 import { resumeArgs } from "./open.ts";
+import { AUTH_PATTERN } from "./usage.ts";
 
 /** The command line that resumes a stopped worker's session in a fresh pane, or null (start it fresh and resend the brief). */
 export function resumeCommand(a: AgentView, names = codexThreadNames()): string | null {
@@ -188,8 +189,19 @@ export function cleanTail(tail: string): string {
  * The orchestrator's notice. `tails` maps a worker ref to the last lines of its pane, read by the caller
  * (a finished worker's brief ends with a short summary, so the tail usually holds its result).
  */
-export function noticeText(events: WorkerEvent[], tails: Map<string, string> = new Map()): string {
-  const blocks = events.map((e) => {
+export function noticeText(
+  events: WorkerEvent[],
+  tails: Map<string, string> = new Map(),
+  auth: Map<string, { provider: string; reason: string }> = new Map(),
+): string {
+  const blocks = events.flatMap((e) => {
+    const a = auth.get(e.ref);
+    const extra = a ? [authNoticeLine(e.ref, a.provider, a.reason)] : [];
+    return [noticeBlock(e), ...extra];
+  });
+  return `[Agent Manager] worker status:\n${blocks.join("\n")}\nRun op:"health" for the full picture.`;
+
+  function noticeBlock(e: WorkerEvent): string {
     if (e.kind === "blocked")
       return `- ${who(e)} is blocked at an approval or a question in its pane. Only the user answers approvals; the Agent Manager has alerted the user. Do not answer it.`;
     if (e.kind === "stopped")
@@ -199,8 +211,70 @@ export function noticeText(events: WorkerEvent[], tails: Map<string, string> = n
     return tail
       ? `- ${who(e)} finished a turn (now ${e.status}). Last ${TAIL_LINES} lines of its pane (screen chrome removed):\n${tail}`
       : `- ${who(e)} finished a turn (now ${e.status}). Read its result: herdr agent read ${e.ref} --lines 60`;
+  }
+}
+
+/** Line of the orchestrator's notice for a worker that cannot sign in. */
+export function authNoticeLine(ref: string, provider: string, reason: string): string {
+  return `- ${ref} cannot sign in to ${provider}: ${reason}. Only the user can sign in; the Agent Manager has alerted the user. Do not start new workers on ${provider}.`;
+}
+
+/**
+ * A short reason when pane text says the agent must sign in again; otherwise null. Matches single lines
+ * and skips prompt lines (those that start with "> " or "› "), which hold the briefs we sent.
+ */
+export function authErrorIn(text: string): string | null {
+  for (const raw of text.split("\n").reverse()) {
+    const line = raw.trim();
+    if (!line || /^[>›]\s/.test(line) || line === ">" || line === "›") continue;
+    if (AUTH_PATTERN.test(line)) return line.slice(0, 120);
+  }
+  return null;
+}
+
+/** Agent kind (herdr kind) -> usage provider, or null for other kinds. */
+export function providerOfKind(kind: string): "claude" | "codex" | "agy" | null {
+  return kind === "claude" || kind === "codex" || kind === "agy" ? kind : null;
+}
+
+export type PaneAuth = Map<string, { reason: string; at: number }>;
+
+/**
+ * Merges pane-detected auth errors into usage entries. A pane error clears when a later reading for that
+ * provider has windows, no authError, and an updatedAt after the pane error. Returns usage and the kept map.
+ */
+export function mergeAuth(usage: ProviderUsage[], pane: PaneAuth): { usage: ProviderUsage[]; pane: PaneAuth } {
+  const kept: PaneAuth = new Map();
+  const merged = usage.map((u) => {
+    const p = pane.get(u.provider);
+    if (!p) return u;
+    if (!u.authError && u.windows.length > 0 && u.updatedAt !== null && u.updatedAt > p.at) return u;
+    kept.set(u.provider, p);
+    return { ...u, authError: u.authError ?? `${u.provider}: ${p.reason}` };
   });
-  return `[Agent Manager] worker status:\n${blocks.join("\n")}\nRun op:"health" for the full picture.`;
+  return { usage: merged, pane: kept };
+}
+
+/**
+ * Once per episode: alerts for providers whose authError is new since the last call. `alerted` is the set of
+ * providers already alerted; a provider leaves it when its authError clears, so a later error alerts again.
+ */
+export function authAlerts(alerted: Set<string>, usage: ProviderUsage[]): { alerts: { provider: string; reason: string }[]; alerted: Set<string> } {
+  const now = usage.filter((u) => u.authError);
+  return {
+    alerts: now.filter((u) => !alerted.has(u.provider)).map((u) => ({ provider: u.provider, reason: u.authError! })),
+    alerted: new Set(now.map((u) => u.provider)),
+  };
+}
+
+const SIGN_IN_HOW: Record<string, string> = {
+  claude: "claude: `claude` then /login",
+  codex: "codex: `codex login`",
+  agy: "agy: run `agy` and follow the sign-in prompt",
+};
+
+export function authAlertText(provider: string, reason: string): string {
+  return `[Agent Manager] ${provider} needs you to sign in again (${reason}). Open a terminal and sign in (${SIGN_IN_HOW[provider] ?? provider}). Workers on ${provider} will fail until then.`;
 }
 
 /** Pending turn-end events per workstream, waiting for the batch window. */

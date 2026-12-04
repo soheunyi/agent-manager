@@ -45,6 +45,8 @@ import { mainWorkspace, openAgyChat, openOnMac, openTarget, paneInPlace, raiseHe
 import { placeIndex, type PlaceIndex } from "../shared/places.ts";
 import { subtreeAgents } from "../shared/tree.ts";
 import { unavailableFollowed } from "./followed.ts";
+import { readUsage } from "./usage.ts";
+import { authAlertText, authAlerts, authErrorIn, mergeAuth, providerOfKind, type PaneAuth } from "./health.ts";
 import { handoff, ideaAction, managerMessage, resolveAgentRef, sendIdeaToOrchestrator, sendMessage, setTask, whoAmI, type ActionContext } from "./actions.ts";
 
 const HOST = "127.0.0.1";
@@ -172,9 +174,13 @@ async function refresh(): Promise<void> {
   } catch (err) {
     health.push({ source: "registry", ok: false, error: err instanceof Error ? err.message : String(err), count: 0 });
   }
+  const merged = mergeAuth(readUsage(now), paneAuth);
+  paneAuth = merged.pane;
+  const usage = merged.usage;
   const followedMissing = followedUnavailable.length;
-  const next: Snapshot = { generatedAt: now, agents, health, followedMissing, followedUnavailable, workstreams, ideas, rootFindings };
+  const next: Snapshot = { generatedAt: now, agents, health, followedMissing, followedUnavailable, workstreams, ideas, rootFindings, usage };
   snapshot = next;
+  notifyAuth(next);
   notifyOrchestrators(next, now);
 
   // Compare without the timestamp, so clients only get real changes.
@@ -218,17 +224,42 @@ function notifyOrchestrators(s: Snapshot, now: number): void {
   }
 }
 
+/** Provider -> sign-in problem seen in a worker pane (cleared by a later good usage reading). */
+let paneAuth: PaneAuth = new Map();
+let authAlerted = new Set<string>();
+
+/** Alerts the user once per provider and episode: Main of every workstream whose orchestrator has a worker on it. */
+function notifyAuth(s: Snapshot): void {
+  const r = authAlerts(authAlerted, s.usage ?? []);
+  authAlerted = r.alerted;
+  const wsList = s.workstreams ?? [];
+  const places = placeIndex(s.agents, wsList, s.ideas ?? []);
+  for (const { provider, reason } of r.alerts) {
+    const text = authAlertText(provider, reason);
+    const targets = wsList.filter((ws) => places.members(ws.id).some((a) => a.id !== ws.orchestratorId && providerOfKind(a.kind) === provider));
+    if (targets.length === 0) console.error(`sign-in needed, no workstream to tell: ${text}`);
+    for (const ws of targets) void alertMain(s, ws, text);
+  }
+}
+
 async function sendWorkerNotice(s: Snapshot, wsId: string, events: WorkerEvent[], now: number): Promise<void> {
   const ws = (s.workstreams ?? []).find((x) => x.id === wsId);
   const orch = ws?.orchestratorId ? s.agents.find((a) => a.id === ws.orchestratorId) : undefined;
   if (!orch || !orch.herdr || orch.stopped) return; // orchestratorChanges handles a stopped orchestrator.
   const tails = new Map<string, string>();
+  const auth = new Map<string, { provider: string; reason: string }>();
   for (const e of events) {
-    if (e.kind !== "finished") continue;
     const tail = await readAgent(e.ref, TAIL_LINES, HERDR_SOCKET).catch(() => null);
-    if (tail) tails.set(e.ref, tail);
+    if (!tail) continue;
+    if (e.kind === "finished") tails.set(e.ref, tail);
+    const reason = authErrorIn(tail);
+    const provider = providerOfKind(s.agents.find((a) => a.herdr?.paneId === e.ref)?.kind ?? "");
+    if (reason && provider) {
+      auth.set(e.ref, { provider, reason });
+      paneAuth.set(provider, { reason, at: now });
+    }
   }
-  const text = noticeText(events, tails);
+  const text = noticeText(events, tails, auth);
   const log = (outcome: "submitted" | "error", error: string | null) =>
     registry.logMessage({ from_agent_id: null, to_agent_id: orch.id, text, sent_at: now, via: "am", outcome, error });
   if (orch.status === "blocked") return void log("error", "the orchestrator is blocked at an approval or a question; worker notice not typed");
@@ -472,6 +503,7 @@ function actionContext(): ActionContext {
     liveAgentKind: async (paneId) => (await listAgents(HERDR_SOCKET)).find((a) => a.pane_id === paneId)?.agent ?? null,
     now: () => Date.now(),
     workstreams: snapshot.workstreams ?? [],
+    usage: snapshot.usage,
   };
 }
 

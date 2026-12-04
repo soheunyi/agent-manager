@@ -125,6 +125,10 @@ Open the URL that `npm start` prints. It contains the access token. The page kee
 - Antigravity app: `idle` or `working` from the app's run state. Idle for more than 10 minutes shows as `recent`.
 - Claude and Codex apps: no run state is available. `active` means activity in the last 10 minutes, `recent` means older. This is a guess from the last activity time.
 
+## Usage tracking
+
+The server puts `usage` (one entry per provider) on each snapshot and in the `op:"health"` reply, so an orchestrator can prefer the worker whose plan has the most left. Sources: Codex reads the last `rate_limits` event in the newest rollout file under `~/.codex/sessions`; Claude reads `~/.config/agent-manager/usage/claude.json`, which the Claude status line script writes while a Claude Code session runs (`npm run skill:install`); Antigravity runs `agy -p "/usage" --output-format json` in the background at most every 5 minutes (`command.data.groups`; headroom uses the Gemini group only, because workers run Gemini models, and the note gives the Claude/GPT pool). When a provider needs a new sign-in (seen in its usage output or in a worker pane tail), `authError` is set on its usage entry, the orchestrator's notice says so, and the Main thread of each workstream with a worker on that provider gets one alert per episode. A reading older than 2 hours is stale and counts as unknown. Headroom is 100 minus the highest used percent of a window that has not reset yet (100 when all windows reset, null when unknown or stale).
+
 ## Data sources
 
 The app readers use private, undocumented local files. An app update can break them. Each reader is one file in `server/sources/`. When one fails, the other sources still show, and the header chip for that source shows "error".

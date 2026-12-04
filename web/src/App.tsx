@@ -18,6 +18,7 @@ import { AppNote, Conversation } from "./Conversation.tsx";
 import { Timeline, WINDOWS } from "./Timeline.tsx";
 import { Following } from "./Following.tsx";
 import { Alerts } from "./Alerts.tsx";
+import { Usage } from "./Usage.tsx";
 import { ago } from "./format.ts";
 import { dropSuperseded, filterForest, hasReliableStatus, isCurrent, matchingAncestors, matchesQuery, namedGroups } from "../../shared/following.ts";
 
@@ -548,7 +549,9 @@ export function App() {
         </span>
       </header>
 
-      {snapshot && <Alerts agents={agents} workstreams={workstreams} places={places} flash={flash} />}
+      {snapshot && <Usage usage={snapshot.usage} now={now} />}
+
+      {snapshot && <Alerts agents={agents} workstreams={workstreams} places={places} flash={flash} usage={snapshot.usage} />}
 
       {conn === "no-token" && (
         <p className="notice">Open the link that the server printed at startup. It contains the access token.</p>

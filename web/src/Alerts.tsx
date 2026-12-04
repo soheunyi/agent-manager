@@ -2,7 +2,7 @@
 // stopped orchestrator, show at the top of the page at once.
 
 import { useState } from "react";
-import type { AgentView, WorkstreamView } from "../../shared/types.ts";
+import type { AgentView, ProviderUsage, WorkstreamView } from "../../shared/types.ts";
 import type { PlaceIndex } from "../../shared/places.ts";
 import { openAgent } from "./api.ts";
 
@@ -40,6 +40,26 @@ export function alertLines(agents: AgentView[], workstreams: WorkstreamView[], p
   return out;
 }
 
+const SIGN_IN: Record<string, string> = {
+  claude: "run `claude`, then /login",
+  codex: "run `codex login`",
+  agy: "run `agy` and follow the sign-in prompt",
+};
+
+/** One line per provider whose sign-in failed. */
+export function authLines(usage: ProviderUsage[] | undefined): AlertLine[] {
+  return (usage ?? [])
+    .filter((u) => u.authError)
+    .map((u) => {
+      const name = u.provider.charAt(0).toUpperCase() + u.provider.slice(1);
+      return {
+        key: `auth-${u.provider}`,
+        text: `${name} needs you to sign in again: ${u.authError}. To sign in, ${SIGN_IN[u.provider] ?? "sign in"}.`,
+        agent: null,
+      };
+    });
+}
+
 function GoButton({ agent, flash }: { agent: AgentView; flash: Flash }) {
   const [busy, setBusy] = useState(false);
   return (
@@ -68,13 +88,15 @@ export function Alerts({
   workstreams,
   places,
   flash,
+  usage,
 }: {
   agents: AgentView[];
   workstreams: WorkstreamView[];
   places: PlaceIndex;
   flash: Flash;
+  usage?: ProviderUsage[];
 }) {
-  const lines = alertLines(agents, workstreams, places);
+  const lines = [...alertLines(agents, workstreams, places), ...authLines(usage)];
   if (lines.length === 0) return null;
   return (
     <div className="alerts" role="alert">
