@@ -6,6 +6,7 @@ import type { AgentStatus, AgentView, IdeaView, ProviderUsage, Snapshot, Workstr
 import { placeIndex } from "../shared/places.ts";
 import { cleanTail, TAIL_LINES, type WorkerEvent } from "./health.ts";
 import {
+  HerdrError,
   READY_POLL_MS,
   READY_TIMEOUT_MS,
   resetPaneToShell,
@@ -828,8 +829,9 @@ export function workerNameForLabel(label: string, paneId: string): string {
     .replace(/[^a-z0-9_-]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .slice(0, 20) || "worker";
-  const paneSlug = paneId.replace(/[^a-zA-Z0-9]+/g, "").slice(-6) || "pane";
-  return `wrk-${slug}-${paneSlug}`;
+  // herdr accepts only lowercase names of 1-32 characters, and pane IDs such as "w8:pK" carry capitals.
+  const paneSlug = paneId.toLowerCase().replace(/[^a-z0-9]+/g, "").slice(-6) || "pane";
+  return `wrk-${slug}-${paneSlug}`.slice(0, 32);
 }
 
 export interface DispatchRunInput {
@@ -2138,6 +2140,10 @@ export class DispatchRuntime {
         warmWindowMs: this.deps.warmWindowMs,
         now,
       });
+    } catch (err) {
+      // A herdr refusal is not a server bug: give the caller its code and text, not "internal error".
+      if (err instanceof HerdrError) throw new DispatchError(502, `herdr_${err.code}`, `herdr refused: ${err.message}`);
+      throw err;
     } finally {
       for (const r of this.coordinator.reservations(wsId)) {
         this.inFlightPanes.delete(r.pane);

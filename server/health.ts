@@ -241,7 +241,10 @@ function reviveDetail(
   const what = cmd
     ? `revive it once with: ${cmd}${start ? ` (in its old pane: ${start})` : ""}`
     : "no verified session to resume, so start it fresh and resend the brief";
-  return `herdr no longer lists it; ${what}. ${where} Then assign the revived agent with the same idea and label${label ? ` ("${label}")` : ""}; that takes this stopped record off the map.`;
+  const labelText = label ? ` ("${label}")` : "";
+  // Dispatch-only: the orchestrator does not start or split panes. The manual revive stays as a user-requested fallback.
+  const dispatchFirst = `herdr no longer lists it. Do not run herdr pane split or herdr agent start yourself: to continue its task, call op:"dispatch" with the same idea and label${labelText} and followUp:true; if no continuation is needed, op:"unassign" it.`;
+  return `${dispatchFirst} Only if the user asks for a manual revive: ${what}. ${where} Then assign the revived agent with the same idea and label${labelText}; that takes this stopped record off the map.`;
 }
 
 /**
@@ -416,7 +419,7 @@ export function noticeText(
     if (e.kind === "blocked")
       return `- ${who(e)} is blocked at an approval or a question in its pane. Only the user answers approvals; the Agent Manager has alerted the user. Do not answer it.`;
     if (e.kind === "stopped")
-      return `- ${who(e)} stopped (${e.status === "gone" ? "its pane closed" : "herdr no longer lists it"}). Revive it once (skill section 3); run op:"health" for its resume command.`;
+      return `- ${who(e)} stopped (${e.status === "gone" ? "its pane closed" : "herdr no longer lists it"}). To continue its task, call op:"dispatch" with the same idea and label and followUp:true, or op:"unassign" it. Do not start or split panes yourself.`;
     const raw = tails.get(e.ref);
     const tail = raw ? cleanTail(raw) : "";
     return tail
