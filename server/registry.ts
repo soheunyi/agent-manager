@@ -530,12 +530,174 @@ export class Registry {
   }
 
   /**
+   * Detects incompatible uniqueness or role-exclusivity conflicts between `fromId` and `toId`
+   * before any links are moved. Returns human-readable conflict reasons (empty when safe to merge).
+   */
+  static agentLinkConflicts(db: DatabaseSync, fromId: string, toId: string, caps: AgentLinkSchemaCaps = {}): string[] {
+    if (fromId === toId) return [];
+    const hasSeats = caps.hasSeats ?? true;
+    const hasDispatchWorkers = caps.hasDispatchWorkers ?? true;
+    const hasOrchestratorId = caps.hasOrchestratorId ?? true;
+    const hasIdeaLabel = caps.hasIdeaLabel ?? true;
+
+    const conflicts: string[] = [];
+
+    const fromIdea = db
+      .prepare(`select idea_id, ${hasIdeaLabel ? "label" : "null as label"} from agent_ideas where agent_id = ?`)
+      .get(fromId) as { idea_id: string; label: string | null } | undefined;
+    const toIdea = db
+      .prepare(`select idea_id, ${hasIdeaLabel ? "label" : "null as label"} from agent_ideas where agent_id = ?`)
+      .get(toId) as { idea_id: string; label: string | null } | undefined;
+    if (fromIdea && toIdea) {
+      if (fromIdea.idea_id !== toIdea.idea_id) {
+        conflicts.push(`conflicting agent_ideas: ${toIdea.idea_id}, ${fromIdea.idea_id}`);
+      }
+      const fromLabel = fromIdea.label?.trim() || null;
+      const toLabel = toIdea.label?.trim() || null;
+      if (fromLabel && toLabel && fromLabel !== toLabel) {
+        conflicts.push(`conflicting idea labels: ${toLabel}, ${fromLabel}`);
+      }
+    }
+
+    const fromThread = db
+      .prepare("select workstream_id from workstream_threads where agent_id = ?")
+      .get(fromId) as { workstream_id: string } | undefined;
+    const toThread = db
+      .prepare("select workstream_id from workstream_threads where agent_id = ?")
+      .get(toId) as { workstream_id: string } | undefined;
+    if (fromThread && toThread && fromThread.workstream_id !== toThread.workstream_id) {
+      conflicts.push(`conflicting workstream_threads: ${toThread.workstream_id}, ${fromThread.workstream_id}`);
+    }
+
+    const mainWs = db
+      .prepare("select id from workstreams where main_agent_id in (?, ?)")
+      .all(fromId, toId) as { id: string }[];
+    const distinctMainWs = new Set(mainWs.map((w) => w.id));
+    if (distinctMainWs.size > 1) {
+      conflicts.push(`conflicting workstream main roles: ${[...distinctMainWs].join(", ")}`);
+    }
+    const threadWs = toThread?.workstream_id ?? fromThread?.workstream_id ?? null;
+    if (threadWs && distinctMainWs.size === 1 && !distinctMainWs.has(threadWs)) {
+      conflicts.push(`workstream main role (${[...distinctMainWs][0]}) conflicts with workstream_threads (${threadWs})`);
+    }
+
+    const orchWs = hasOrchestratorId
+      ? (db.prepare("select id from workstreams where orchestrator_id in (?, ?)").all(fromId, toId) as { id: string }[])
+      : [];
+    const distinctOrchWs = new Set(orchWs.map((w) => w.id));
+    if (distinctOrchWs.size > 1) {
+      conflicts.push(`conflicting workstream orchestrator roles: ${[...distinctOrchWs].join(", ")}`);
+    }
+
+    const activeSeats = hasSeats
+      ? (db
+          .prepare("select id, board_id, name from seats where agent_id in (?, ?) and active = 1")
+          .all(fromId, toId) as { id: string; board_id: string; name: string }[])
+      : [];
+    if (activeSeats.length > 1) {
+      conflicts.push(`multiple active board seats: ${activeSeats.map((s) => `${s.board_id}:${s.name}`).join(", ")}`);
+    }
+
+    const fromDispatch = hasDispatchWorkers
+      ? (db
+          .prepare("select workstream_id, label, task, closed_at from dispatch_workers where agent_id = ?")
+          .get(fromId) as
+          | { workstream_id: string; label: string | null; task: string | null; closed_at: number | null }
+          | undefined)
+      : undefined;
+    const toDispatch = hasDispatchWorkers
+      ? (db
+          .prepare("select workstream_id, label, task, closed_at from dispatch_workers where agent_id = ?")
+          .get(toId) as
+          | { workstream_id: string; label: string | null; task: string | null; closed_at: number | null }
+          | undefined)
+      : undefined;
+    if (fromDispatch && toDispatch) {
+      if (fromDispatch.workstream_id !== toDispatch.workstream_id) {
+        conflicts.push(`conflicting dispatch_workers workstreams: ${toDispatch.workstream_id}, ${fromDispatch.workstream_id}`);
+      }
+      const fromDLabel = fromDispatch.label?.trim() || null;
+      const toDLabel = toDispatch.label?.trim() || null;
+      if (fromDLabel && toDLabel && fromDLabel !== toDLabel) {
+        conflicts.push(`conflicting dispatch_workers labels: ${toDLabel}, ${fromDLabel}`);
+      }
+      const fromTask = fromDispatch.task?.trim() || null;
+      const toTask = toDispatch.task?.trim() || null;
+      if (fromDispatch.closed_at === null && toDispatch.closed_at === null && fromTask && toTask && fromTask !== toTask) {
+        conflicts.push(`conflicting active dispatch_workers tasks`);
+      }
+    }
+
+    const hasOrch = orchWs.length > 0;
+    const hasThreadOrMain = Boolean(fromThread || toThread || mainWs.length > 0);
+    const hasActiveSeat = activeSeats.length > 0;
+    const hasActiveDispatch = Boolean(
+      (fromDispatch && fromDispatch.closed_at === null) || (toDispatch && toDispatch.closed_at === null),
+    );
+
+    if (hasOrch && hasThreadOrMain) {
+      conflicts.push("cannot combine workstream orchestrator role with workstream_threads or main role");
+    }
+    if (hasOrch && hasActiveSeat) {
+      conflicts.push("cannot combine workstream orchestrator role with active board seat");
+    }
+    if (hasOrch && hasActiveDispatch) {
+      conflicts.push("cannot combine workstream orchestrator role with active dispatch worker");
+    }
+    if (hasThreadOrMain && hasActiveSeat) {
+      conflicts.push("cannot combine workstream_threads or main role with active board seat");
+    }
+    if (hasThreadOrMain && hasActiveDispatch) {
+      conflicts.push("cannot combine workstream_threads or main role with active dispatch worker");
+    }
+    if (hasActiveSeat && hasActiveDispatch) {
+      conflicts.push("cannot combine active board seat with active dispatch worker");
+    }
+
+    const ideaRow = toIdea ?? fromIdea;
+    if (ideaRow) {
+      if (hasOrch) conflicts.push("cannot combine workstream orchestrator role with agent_ideas link");
+      if (hasActiveSeat) conflicts.push("cannot combine active board seat with agent_ideas link");
+      const ideaWsRow = db.prepare("select workstream_id from ideas where id = ?").get(ideaRow.idea_id) as
+        | { workstream_id: string }
+        | undefined;
+      const ideaWs =
+        ideaWsRow?.workstream_id ??
+        (db.prepare("select id from workstreams where id = ?").get(ideaRow.idea_id) as { id: string } | undefined)?.id ??
+        null;
+      if (ideaWs) {
+        if (threadWs && threadWs !== ideaWs) {
+          conflicts.push(`agent_ideas workstream (${ideaWs}) conflicts with workstream_threads (${threadWs})`);
+        }
+        if (distinctMainWs.size === 1 && !distinctMainWs.has(ideaWs)) {
+          conflicts.push(`agent_ideas workstream (${ideaWs}) conflicts with workstream main role (${[...distinctMainWs][0]})`);
+        }
+        const activeDispatchWs =
+          toDispatch?.closed_at === null
+            ? toDispatch.workstream_id
+            : fromDispatch?.closed_at === null
+              ? fromDispatch.workstream_id
+              : null;
+        if (activeDispatchWs && activeDispatchWs !== ideaWs) {
+          conflicts.push(`agent_ideas workstream (${ideaWs}) conflicts with active dispatch worker (${activeDispatchWs})`);
+        }
+      }
+    }
+
+    return conflicts;
+  }
+
+  /**
    * Moves all relational references from `fromId` to `toId` inside the caller's transaction.
-   * For 1:1 unique links (`agent_ideas`, `workstream_threads`, `dispatch_workers`), keeps one row
-   * when both agents already hold one.
+   * For 1:1 unique links (`agent_ideas`, `workstream_threads`, `dispatch_workers`), collapses only
+   * equivalent/compatible links; throws `RegistryError(409)` before any writes on conflict.
    */
   static moveAgentLinks(db: DatabaseSync, fromId: string, toId: string, caps: AgentLinkSchemaCaps = {}): void {
     if (fromId === toId) return;
+    const conflicts = Registry.agentLinkConflicts(db, fromId, toId, caps);
+    if (conflicts.length > 0) {
+      throw new RegistryError(409, `cannot merge agent links (${fromId} -> ${toId}): ${conflicts.join("; ")}`);
+    }
     const hasSeats = caps.hasSeats ?? true;
     const hasParentChanges = caps.hasParentChanges ?? true;
     const hasDispatchWorkers = caps.hasDispatchWorkers ?? true;
@@ -723,6 +885,19 @@ export class Registry {
 
       const hasUnknownSession = (r: RegistryRow): boolean => !r.agent_session || (r.session_unknown ?? 0) === 1;
 
+      const adoptionConflicts = (fromRow: RegistryRow, toRow: RegistryRow): string[] => {
+        const conflicts = Registry.agentLinkConflicts(this.db, fromRow.id, toRow.id);
+        if (fromRow.role !== "unassigned" && toRow.role !== "unassigned" && fromRow.role !== toRow.role) {
+          conflicts.push(`conflicting roles: ${toRow.role}, ${fromRow.role}`);
+        }
+        const fromParent = fromRow.parent_id && fromRow.parent_id !== toRow.id ? fromRow.parent_id : null;
+        const toParent = toRow.parent_id && toRow.parent_id !== fromRow.id ? toRow.parent_id : null;
+        if (fromParent && toParent && fromParent !== toParent) {
+          conflicts.push(`conflicting parent_id values: ${toParent}, ${fromParent}`);
+        }
+        return conflicts;
+      };
+
       // Pass 0: resolve cross-pane claims for `(product, reportedSession)` deterministically.
       const codexNames = options.codexNames ?? codexThreadNames();
       const codexMatches = new Map<number, CodexPaneSessionMatch>();
@@ -848,22 +1023,39 @@ export class Registry {
 
         let row: RegistryRow;
         if (bySession) {
-          const nextProduct = bySession.product ?? safeProductFor(bySession.id, product, reportedSession);
-          this.db
-            .prepare("update agents set pane_id = ?, kind = ?, product = ?, last_seen_at = ?, ended_at = null, session_unknown = 0 where id = ?")
-            .run(h.paneId, v.kind, nextProduct, now, bySession.id);
-          row = { ...bySession, pane_id: h.paneId, kind: v.kind, product: nextProduct, last_seen_at: now, ended_at: null, session_unknown: 0 };
-          if (livePaneRow && livePaneRow.id !== bySession.id) {
-            if (herdrProduct(livePaneRow.kind) === product && hasUnknownSession(livePaneRow)) {
-              row = adoptRowInto(livePaneRow, row);
-            }
-            // Rule 4 / D4: superseded live or transient pane row ends; never deleted.
-            endRow(livePaneRow.id);
-          } else if (!livePaneRow) {
-            const liveUnknown = findLiveUnknownRow(h.paneId);
-            if (liveUnknown && liveUnknown.id !== bySession.id) {
-              row = adoptRowInto(liveUnknown, row);
-              endRow(liveUnknown.id);
+          const sourceToAdopt =
+            livePaneRow && livePaneRow.id !== bySession.id && herdrProduct(livePaneRow.kind) === product && hasUnknownSession(livePaneRow)
+              ? livePaneRow
+              : !livePaneRow
+                ? (() => {
+                    const unk = findLiveUnknownRow(h.paneId);
+                    return unk && unk.id !== bySession.id ? unk : null;
+                  })()
+                : null;
+
+          if (sourceToAdopt && adoptionConflicts(sourceToAdopt, bySession).length > 0) {
+            // Incompatible uniqueness/exclusivity conflict: defer adoption, keep L live and leave R untouched.
+            const sessionUnknown = sourceToAdopt.agent_session ? (sourceToAdopt.session_unknown ?? 0) : 1;
+            const nextProduct =
+              sourceToAdopt.kind === "unknown"
+                ? null
+                : (sourceToAdopt.product ?? safeProductFor(sourceToAdopt.id, product, sourceToAdopt.agent_session));
+            this.db
+              .prepare("update agents set product = ?, last_seen_at = ?, ended_at = null, session_unknown = ? where id = ?")
+              .run(nextProduct, now, sessionUnknown, sourceToAdopt.id);
+            row = { ...sourceToAdopt, product: nextProduct, last_seen_at: now, ended_at: null, session_unknown: sessionUnknown };
+          } else {
+            const nextProduct = bySession.product ?? safeProductFor(bySession.id, product, reportedSession);
+            this.db
+              .prepare("update agents set pane_id = ?, kind = ?, product = ?, last_seen_at = ?, ended_at = null, session_unknown = 0 where id = ?")
+              .run(h.paneId, v.kind, nextProduct, now, bySession.id);
+            row = { ...bySession, pane_id: h.paneId, kind: v.kind, product: nextProduct, last_seen_at: now, ended_at: null, session_unknown: 0 };
+            if (sourceToAdopt) {
+              row = adoptRowInto(sourceToAdopt, row);
+              endRow(sourceToAdopt.id);
+            } else if (livePaneRow && livePaneRow.id !== bySession.id) {
+              // Rule 4 / D4: superseded row with its own known session or different product ends; never move links.
+              endRow(livePaneRow.id);
             }
           }
         } else if (livePaneRow && herdrProduct(livePaneRow.kind) === product && livePaneRow.agent_session === null) {

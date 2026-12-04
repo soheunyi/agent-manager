@@ -86,9 +86,18 @@ export interface WorkstreamRoleInfo {
   name: string;
 }
 
+export interface DispatchWorkerInfo {
+  agent_id: string;
+  workstream_id: string;
+  label: string | null;
+  task: string | null;
+  closed_at: number | null;
+}
+
 export interface RowReferences {
   ideaLink: IdeaLinkInfo | null;
   thread: ThreadLinkInfo | null;
+  dispatch: DispatchWorkerInfo | null;
   label: string | null;
   messagesIn: MessageInfo[];
   messagesOut: MessageInfo[];
@@ -378,9 +387,16 @@ function loadReferences(db: DatabaseSync, row: AgentDbRow, caps: SchemaCaps): Ro
         .all(row.id) as unknown as WorkstreamRoleInfo[])
     : [];
 
+  const dispatch = caps.hasDispatchWorkers
+    ? ((db
+        .prepare("select agent_id, workstream_id, label, task, closed_at from dispatch_workers where agent_id = ?")
+        .get(row.id) as DispatchWorkerInfo | undefined) ?? null)
+    : null;
+
   return {
     ideaLink,
     thread,
+    dispatch,
     label: ideaLink?.label ?? null,
     messagesIn,
     messagesOut,
@@ -394,48 +410,30 @@ function loadReferences(db: DatabaseSync, row: AgentDbRow, caps: SchemaCaps): Ro
   };
 }
 
-function detectGroupConflicts(members: DuplicateMember[]): string[] {
+function detectGroupConflicts(db: DatabaseSync, members: DuplicateMember[], caps: SchemaCaps): string[] {
+  const seen = new Set<string>();
   const conflicts: string[] = [];
+  const addConflict = (reason: string): void => {
+    if (!seen.has(reason)) {
+      seen.add(reason);
+      conflicts.push(reason);
+    }
+  };
   const memberIds = new Set(members.map((m) => m.row.id));
 
-  // Idea links & labels
-  const ideaLinks = members.map((m) => m.refs.ideaLink).filter((x): x is IdeaLinkInfo => x !== null);
-  const distinctIdeas = new Set(ideaLinks.map((x) => x.idea_id));
-  if (distinctIdeas.size > 1) {
-    conflicts.push(`conflicting agent_ideas: ${[...distinctIdeas].join(", ")}`);
-  }
-  const distinctLabels = new Set(ideaLinks.map((x) => x.label).filter((l): l is string => l !== null && l !== ""));
-  if (distinctLabels.size > 1) {
-    conflicts.push(`conflicting labels: ${[...distinctLabels].join(", ")}`);
+  // Align link-level uniqueness and exclusivity checks across every pair with Registry.moveAgentLinks.
+  for (let i = 0; i < members.length; i++) {
+    for (let j = i + 1; j < members.length; j++) {
+      for (const reason of Registry.agentLinkConflicts(db, members[j]!.row.id, members[i]!.row.id, caps)) {
+        addConflict(reason);
+      }
+    }
   }
 
-  // Workstream threads
-  const threads = members.map((m) => m.refs.thread).filter((x): x is ThreadLinkInfo => x !== null);
-  const distinctWs = new Set(threads.map((x) => x.workstream_id));
-  if (distinctWs.size > 1) {
-    conflicts.push(`conflicting workstream_threads: ${[...distinctWs].join(", ")}`);
-  }
-
-  // Active board seats
+  // Group-wide checks that span >2 members or agent-row attributes.
   const activeSeats = members.flatMap((m) => m.refs.seats.filter((s) => s.active === 1));
   if (activeSeats.length > 1) {
-    conflicts.push(`multiple active board seats: ${activeSeats.map((s) => `${s.board_id}:${s.name}`).join(", ")}`);
-  }
-
-  // Workstream orchestrator role (an agent can orchestrate at most one workstream, and cannot also be a thread or seat)
-  const orchWs = members.flatMap((m) => m.refs.orchestratorOfWorkstreams);
-  const distinctOrchWs = new Set(orchWs.map((w) => w.id));
-  if (distinctOrchWs.size > 1) {
-    conflicts.push(`conflicting workstream orchestrator roles: ${[...distinctOrchWs].join(", ")}`);
-  }
-  if (orchWs.length > 0 && threads.length > 0) {
-    conflicts.push("cannot combine workstream orchestrator role with workstream_threads membership");
-  }
-  if (orchWs.length > 0 && activeSeats.length > 0) {
-    conflicts.push("cannot combine workstream orchestrator role with active board seat");
-  }
-  if (threads.length > 0 && activeSeats.length > 0) {
-    conflicts.push("cannot combine workstream_threads membership with active board seat");
+    addConflict(`multiple active board seats: ${activeSeats.map((s) => `${s.board_id}:${s.name}`).join(", ")}`);
   }
 
   // External parent links (ignore intra-group parent pointers)
@@ -445,7 +443,7 @@ function detectGroupConflicts(members: DuplicateMember[]): string[] {
       .filter((p): p is string => p !== null && p !== "" && !memberIds.has(p)),
   );
   if (externalParents.size > 1) {
-    conflicts.push(`conflicting parent_id values: ${[...externalParents].join(", ")}`);
+    addConflict(`conflicting parent_id values: ${[...externalParents].join(", ")}`);
   }
 
   // Multiple live panes
@@ -453,13 +451,13 @@ function detectGroupConflicts(members: DuplicateMember[]): string[] {
     members.filter((m) => m.row.ended_at === null).map((m) => m.row.pane_id ?? "(none)"),
   );
   if (livePanes.size > 1) {
-    conflicts.push(`multiple live panes for one session: ${[...livePanes].join(", ")}`);
+    addConflict(`multiple live panes for one session: ${[...livePanes].join(", ")}`);
   }
 
   // Conflicting non-unassigned roles
   const roles = new Set(members.map((m) => m.row.role).filter((r) => r && r !== "unassigned"));
   if (roles.size > 1) {
-    conflicts.push(`conflicting roles: ${[...roles].join(", ")}`);
+    addConflict(`conflicting roles: ${[...roles].join(", ")}`);
   }
 
   return conflicts;
@@ -469,6 +467,7 @@ function hasAnyNonStatusReference(refs: RowReferences): boolean {
   return (
     refs.ideaLink !== null ||
     refs.thread !== null ||
+    refs.dispatch !== null ||
     refs.messagesIn.length > 0 ||
     refs.messagesOut.length > 0 ||
     refs.tasks.length > 0 ||
@@ -537,7 +536,7 @@ function buildPlanFromDb(db: DatabaseSync, dbPath: string): { plan: MigrationPla
     const members = sorted.map((row) => ({ row, refs: loadReferences(db, row, caps) }));
     const [survivor, ...duplicates] = members;
     if (!survivor) continue;
-    const conflicts = detectGroupConflicts(members);
+    const conflicts = detectGroupConflicts(db, members, caps);
     groups.push({
       product: entry.product,
       agentSession: entry.session,
@@ -733,6 +732,11 @@ function formatRefs(refs: RowReferences): string[] {
   }
   if (refs.thread) {
     parts.push(`thread=${refs.thread.workstream_id}${refs.thread.title ? ` (${JSON.stringify(refs.thread.title)})` : ""}`);
+  }
+  if (refs.dispatch) {
+    parts.push(
+      `dispatch=${refs.dispatch.workstream_id}${refs.dispatch.label ? `(${refs.dispatch.label})` : ""}${refs.dispatch.closed_at === null ? "[active]" : "[closed]"}`,
+    );
   }
   if (refs.messagesIn.length > 0) parts.push(`messages_in=${refs.messagesIn.length}`);
   if (refs.messagesOut.length > 0) parts.push(`messages_out=${refs.messagesOut.length}`);
