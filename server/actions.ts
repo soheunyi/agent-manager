@@ -6,6 +6,13 @@ import type { AgentView, BoardSeatView, HandoffRequest, IdeaView, ProviderUsage,
 import { dropSuperseded, nearestWorkstream, orchestratorOf, workstreamMembers } from "../shared/following.ts";
 import { placeIndex } from "../shared/places.ts";
 import { CODEX_THREAD_PREFIX, resolveCodexThread } from "./codexThreads.ts";
+import {
+  DispatchError,
+  dispatchRegistryOf,
+  type DispatchActionOutput,
+  type DispatchFollowUp,
+  type DispatchRequest,
+} from "./dispatch.ts";
 import { healthReport } from "./health.ts";
 import { HerdrError } from "./herdr.ts";
 import { MAX_TASK, RegistryError, type MessageRow, type ParentChangeRow, type Registry, type TaskRow } from "./registry.ts";
@@ -38,6 +45,26 @@ export interface ActionContext {
   workstreams?: WorkstreamView[];
   /** Advisory board seats in the current snapshot (for advisor place checks). */
   boardSeats?: BoardSeatView[];
+  /** Live-snapshot-scoped pane ID -> launch argv/command map for op:"health" resume matching. */
+  launchArgsByPane?: ReadonlyMap<string, string | readonly string[]>;
+  /** Server dispatch handler for `ideaAction(..., { op: "dispatch" })`. */
+  dispatchWorker?: (input: {
+    actor: AgentView;
+    workstream: WorkstreamView;
+    nodeId: string;
+    request: DispatchRequest;
+  }) => Promise<DispatchActionOutput>;
+  /** True when `agentId` is an active server-dispatched worker. */
+  isDispatchedWorker?: (agentId: string) => boolean;
+  /** Called when `op:"assign"` links a worker that server dispatch did not start (to alert Main once). */
+  onHandStartedAssign?: (input: {
+    ws: WorkstreamView;
+    actor: AgentView;
+    agent: AgentView;
+    ideaId: string;
+    label: string | null;
+    now: number;
+  }) => void;
 }
 
 /** Finds an agent by manager ID, snapshot key (`<product>:<session>`, `pane:<id>`, app key), herdr pane ID, or `codex-thread:<Codex thread ID>`. */
@@ -251,8 +278,8 @@ export async function handoff(ctx: ActionContext, body: Partial<HandoffRequest>)
 
 export interface IdeaRequest {
   actor: string;
-  op: "list" | "propose" | "finding" | "status" | "assign" | "unassign" | "explain" | "health";
-  /** propose: parent node; finding, status, assign: the node. An idea ID; omitted = the workstream root. */
+  op: "list" | "propose" | "finding" | "status" | "assign" | "unassign" | "explain" | "health" | "dispatch";
+  /** propose: parent node; finding, status, assign, dispatch: the node. An idea ID; omitted = the workstream root. */
   idea?: string;
   name?: string;
   description?: string;
@@ -264,8 +291,16 @@ export interface IdeaRequest {
   plan?: string;
   /** assign: the agent to put on the idea (manager ID, snapshot key or herdr pane ID). */
   agent?: string;
-  /** assign: a short label for what the worker does (for example "reviewer"), shown on the page. */
+  /** assign, dispatch: a short label for what the worker does (for example "reviewer"), shown on the page. */
   label?: string;
+  /** dispatch: task brief for the worker. */
+  brief?: string;
+  /** dispatch: earlier task, label, session, or pane this continues. */
+  followUp?: string | DispatchFollowUp | null;
+  /** dispatch: requested worker kind (claude, codex, agy). */
+  kind?: string | null;
+  /** dispatch: requested model name. */
+  model?: string | null;
 }
 
 /** The workstream whose orchestrator `actor` is, or throws 403. */
@@ -319,8 +354,64 @@ function contextPlaces(ctx: ActionContext) {
   return placeIndex(ctx.agents, ctx.workstreams ?? [], ideas, seats);
 }
 
-/** The orchestrator's idea-map operations. Returns a plain object for the JSON reply. */
+async function dispatchIdeaOp(ctx: ActionContext, body: Partial<IdeaRequest>): Promise<DispatchActionOutput> {
+  const actor = need(body.actor, ctx.agents, "actor");
+  const ws = orchestratorWorkstream(ctx, actor);
+  const node = body.idea || ws.id;
+  if (ctx.registry.nodeWorkstream(node) !== ws.id) {
+    throw new RegistryError(403, "that idea belongs to another workstream");
+  }
+  if (!ctx.dispatchWorker) {
+    throw new RegistryError(501, "dispatch is not configured");
+  }
+  const brief = typeof body.brief === "string" ? body.brief.trim() : "";
+  if (!brief) throw new RegistryError(400, "brief is required");
+  if (brief.length > MAX_MESSAGE) throw new RegistryError(400, `brief must be at most ${MAX_MESSAGE} characters`);
+  const label = typeof body.label === "string" ? body.label.trim() : "";
+  if (!label) throw new RegistryError(400, "label is required");
+
+  if (
+    body.followUp !== undefined &&
+    body.followUp !== null &&
+    typeof body.followUp !== "string" &&
+    (typeof body.followUp !== "object" || Array.isArray(body.followUp))
+  ) {
+    throw new RegistryError(400, "followUp must be a string or object");
+  }
+  if (body.kind !== undefined && body.kind !== null && typeof body.kind !== "string") {
+    throw new RegistryError(400, "kind must be a string or null");
+  }
+  if (body.model !== undefined && body.model !== null && typeof body.model !== "string") {
+    throw new RegistryError(400, "model must be a string or null");
+  }
+
+  try {
+    return await ctx.dispatchWorker({
+      actor,
+      workstream: ws,
+      nodeId: node,
+      request: {
+        brief,
+        idea: node,
+        label,
+        followUp: body.followUp ?? null,
+        kind: body.kind ?? null,
+        model: body.model ?? null,
+      },
+    });
+  } catch (err) {
+    if (err instanceof DispatchError) {
+      throw new RegistryError(err.status, err.message);
+    }
+    throw err;
+  }
+}
+
+/** The orchestrator's idea-map operations. Returns a plain object (or Promise for op:"dispatch") for the JSON reply. */
 export function ideaAction(ctx: ActionContext, body: Partial<IdeaRequest>): unknown {
+  if (body.op === "dispatch") {
+    return dispatchIdeaOp(ctx, body);
+  }
   const actor = need(body.actor, ctx.agents, "actor");
   const ws = orchestratorWorkstream(ctx, actor);
   const node = body.idea || ws.id;
@@ -379,6 +470,13 @@ export function ideaAction(ctx: ActionContext, body: Partial<IdeaRequest>): unkn
       ctx.registry.setAgentIdea(agent.id, node, actor.id, now, label);
       // A revived worker takes over its stopped record: same idea and label (live test 2026-12-03).
       const replaced = label ? retireStoppedTwins(ctx, ws.id, node, label, agent.id, actor.id, now) : [];
+      const isDispatched =
+        Boolean(agent.dispatch) ||
+        (ctx.isDispatchedWorker?.(agent.id) ?? false) ||
+        Boolean(dispatchRegistryOf(ctx.registry)?.dispatchedWorkers(ws.id).some((r) => r.agent_id === agent.id && r.closed_at == null));
+      if (!isDispatched) {
+        ctx.onHandStartedAssign?.({ ws, actor, agent, ideaId: node, label, now });
+      }
       return replaced.length ? { agent: agent.id, idea: node, replaced } : { agent: agent.id, idea: node };
     }
     case "unassign": {
@@ -387,6 +485,7 @@ export function ideaAction(ctx: ActionContext, body: Partial<IdeaRequest>): unkn
       const place = contextPlaces(ctx).of(agent);
       if (place.kind !== "worker" || place.ws.id !== ws.id) throw new RegistryError(403, "that agent is not a worker of your workstream");
       ctx.registry.setAgentIdea(agent.id, null, actor.id, now);
+      dispatchRegistryOf(ctx.registry)?.closeDispatched(agent.id, now);
       return { agent: agent.id, idea: null };
     }
     case "explain": {
@@ -410,11 +509,12 @@ export function ideaAction(ctx: ActionContext, body: Partial<IdeaRequest>): unkn
         errors: ctx.registry
           .messageErrors(ids, now - 2 * 3600_000)
           .map((m) => ({ from: m.from_agent_id, to: m.to_agent_id, error: m.error, sentAt: m.sent_at })),
+        launchArgsByPane: ctx.launchArgsByPane,
       });
       return { ...report, usage: ctx.usage ?? [] };
     }
     default:
-      throw new RegistryError(400, "op must be list, propose, finding, status, assign, unassign, explain or health");
+      throw new RegistryError(400, "op must be list, propose, finding, status, assign, unassign, explain, health or dispatch");
   }
 }
 

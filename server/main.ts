@@ -24,14 +24,23 @@ import type {
 } from "../shared/types.ts";
 import type { TimelineResponse } from "../shared/timeline.ts";
 import {
+  createTab,
+  createWorkspace,
   DEFAULT_SOCKET,
   focusAgent,
+  getAgent,
+  getPane,
+  getPaneProcessInfo,
   HerdrError,
   HerdrWatcher,
   listAgents,
+  listPanes,
+  listTabs,
+  listWorkspaces,
   promptAgent,
   readAgent,
   reportPaneTokens,
+  splitTargetPane,
   startAgent,
 } from "./herdr.ts";
 import { collect, finalizeKeys, herdrAgentToView, livePaneOf, stoppedHerdrView } from "./snapshot.ts";
@@ -52,6 +61,7 @@ import { unavailableFollowed } from "./followed.ts";
 import { readUsage } from "./usage.ts";
 import { authAlertText, authAlerts, authErrorIn, mergeAuth, providerOfKind, type PaneAuth } from "./health.ts";
 import { handoff, ideaAction, managerMessage, resolveAgentRef, sendIdeaToOrchestrator, sendMessage, setTask, whoAmI, type ActionContext } from "./actions.ts";
+import { createDispatchRuntime, DispatchError } from "./dispatch.ts";
 import type { BoardActionContext } from "./boardActions.ts";
 import type { BoardFlowContext } from "./boardStore.ts";
 import { handleBoardRoute, type BoardRouteContext } from "./boardRoutes.ts";
@@ -102,6 +112,33 @@ let snapshotBody = "";
 const clients = new Set<http.ServerResponse>();
 /** pane ID -> JSON of the tokens last written there. */
 const writtenTokens = new Map<string, string>();
+/** pane ID -> latest raw terminal_title_stripped from herdr agent.list (for launch args). */
+let herdrTerminalTitles = new Map<string, string>();
+
+const dispatchRuntime = createDispatchRuntime({
+  registry,
+  socketPath: HERDR_SOCKET,
+  herdr: {
+    listWorkspaces: (sock) => listWorkspaces(sock ?? HERDR_SOCKET),
+    createWorkspace: (cwd, label, focus, sock) => createWorkspace(cwd, label, focus, sock ?? HERDR_SOCKET),
+    listTabs: (wsId, sock) => listTabs(wsId, sock ?? HERDR_SOCKET),
+    createTab: (wsId, label, cwd, focus, sock) => createTab(wsId, label, cwd, focus, sock ?? HERDR_SOCKET),
+    listPanes: (wsId, sock) => listPanes(wsId, sock ?? HERDR_SOCKET),
+    splitTargetPane: (paneId, cwd, dir, focus, sock) => splitTargetPane(paneId, cwd, dir, focus, sock ?? HERDR_SOCKET),
+    getPane: (paneId, sock, timeout) => getPane(paneId, sock ?? HERDR_SOCKET, timeout),
+    getAgent: (target, sock, timeout) => getAgent(target, sock ?? HERDR_SOCKET, timeout),
+    getPaneProcessInfo: (paneId, sock, timeout) => getPaneProcessInfo(paneId, sock ?? HERDR_SOCKET, timeout),
+    startAgent: (paneId, name, kind, args, sock) => startAgent(paneId, name, kind, args, sock ?? HERDR_SOCKET),
+    promptAgent: (paneId, text, sock) => promptAgent(paneId, text, sock ?? HERDR_SOCKET),
+    readAgent: (paneId, lines, sock) => readAgent(paneId, lines, sock ?? HERDR_SOCKET),
+  },
+  getSnapshot: () => snapshot,
+  getTerminalTitles: () => herdrTerminalTitles,
+  refresh,
+  scheduleRefresh,
+  alertMain,
+  now: () => Date.now(),
+});
 
 async function refresh(): Promise<void> {
   const now = Date.now();
@@ -113,11 +150,16 @@ async function refresh(): Promise<void> {
     console.error("workstream thread lookup failed:", err instanceof Error ? err.message : err);
   }
   const keepOf = (source: string): ReadonlySet<string> => keep.get(source) ?? new Set();
+  let rawHerdrAgents: Awaited<ReturnType<typeof listAgents>> = [];
   const raw = await collect(
     {
       herdr: async () => {
         const agents = await listAgents(HERDR_SOCKET);
+        rawHerdrAgents = agents;
         watcher.setPanes(agents.map((a) => a.pane_id));
+        herdrTerminalTitles = new Map(
+          agents.flatMap((a) => (a.terminal_title_stripped ? [[a.pane_id, a.terminal_title_stripped] as const] : [])),
+        );
         return agents.map(herdrAgentToView);
       },
       // Also keeps old parents of Claude subagents that are workstream threads (matched by cliSessionId), and no others.
@@ -235,8 +277,16 @@ async function refresh(): Promise<void> {
     boardTopics,
   };
   snapshot = next;
+  await dispatchRuntime.syncLiveLaunchArgs(next, rawHerdrAgents).catch(() => undefined);
   notifyAuth(next);
   notifyOrchestrators(next, now);
+  if (raw.health.some((h) => h.source === "herdr" && h.ok)) {
+    const tabs = await listTabs(null, HERDR_SOCKET).catch(() => []);
+    if (tabs.some((t) => t.label === "workers")) {
+      const spaces = await listWorkspaces(HERDR_SOCKET).catch(() => []);
+      dispatchRuntime.checkHandStartedWorkers(next, tabs, spaces);
+    }
+  }
   runBoardSnapshot(next);
   await syncOutboxWatchers(next);
 
@@ -291,6 +341,11 @@ function notifyOrchestrators(s: Snapshot, now: number): void {
   workerBatch = b.held;
   for (const [wsId, evs] of b.ready) void sendWorkerNotice(s, wsId, evs, now);
   for (const [wsId, evs] of w.events) {
+    if (!b.ready.has(wsId)) {
+      void dispatchRuntime
+        .onWorkerTurnEvents(s, wsId, evs, now)
+        .catch((err) => console.error("dispatch drain failed:", err));
+    }
     const ws = wsList.find((x) => x.id === wsId);
     for (const e of evs) if (e.kind === "blocked" && ws) void alertMain(s, ws, userAlertText(ws.name, e.ref, `worker${e.label ? ` "${e.label}"` : ""}`));
   }
@@ -339,6 +394,11 @@ async function sendWorkerNotice(s: Snapshot, wsId: string, events: WorkerEvent[]
       paneAuth.set(provider, { reason, at: now });
     }
   }
+  const freshUsage = mergeAuth(s.usage ?? [], paneAuth);
+  paneAuth = freshUsage.pane;
+  void dispatchRuntime
+    .onWorkerTurnEvents({ ...s, usage: freshUsage.usage }, wsId, events, now, tails)
+    .catch((err) => console.error("dispatch drain failed:", err));
   const text = noticeText(events, tails, auth);
   const log = (outcome: "submitted" | "error", error: string | null) =>
     registry.logMessage({ from_agent_id: null, to_agent_id: orch.id, text, sent_at: now, via: "am", outcome, error });
@@ -587,6 +647,11 @@ function actionContext(): BoardActionContext {
     workstreams: snapshot.workstreams ?? [],
     boardSeats: snapshot.boardSeats ?? [],
     usage: snapshot.usage,
+    launchArgsByPane: dispatchRuntime.liveLaunchArgs(),
+    dispatchWorker: (input) => dispatchRuntime.dispatchFromAction(input),
+    isDispatchedWorker: (agentId) => dispatchRuntime.isDispatchedWorker(agentId),
+    onHandStartedAssign: ({ ws, agent, label }) =>
+      dispatchRuntime.alertHandStartedAssign({ snapshot, ws, agent, label }),
   };
 }
 
@@ -701,7 +766,7 @@ async function handleWrites(req: http.IncomingMessage, res: http.ServerResponse,
     }
     // Idea map (4.14): the orchestrator's writes, and the user's.
     if (method === "POST" && p === "/api/act/idea") {
-      const out = ideaAction(actionContext(), body);
+      const out = await ideaAction(actionContext(), body);
       await refresh();
       sendJson(res, 200, out);
       return;
@@ -837,7 +902,7 @@ async function handleWrites(req: http.IncomingMessage, res: http.ServerResponse,
     }
     sendJson(res, 404, { error: "not found" });
   } catch (err) {
-    if (err instanceof RegistryError) sendJson(res, err.status, { error: err.message });
+    if (err instanceof RegistryError || err instanceof DispatchError) sendJson(res, err.status, { error: err.message });
     else {
       console.error("write failed:", err);
       sendJson(res, 500, { error: "internal error" });

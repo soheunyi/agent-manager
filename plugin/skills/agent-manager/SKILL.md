@@ -75,39 +75,32 @@ curl -sS -X POST "$AM/api/act/task" -H "$AM_AUTH" -H "Content-Type: application/
 
 To clear your task, send an empty string as the task.
 
-## 3. Place a herdr worker that you started (orchestrator only)
+## 3. Dispatch and manage workers (orchestrator only)
 
-Immediately after you start a worker in a new herdr pane, assign it to the idea it works on (or to the whole workstream), with an optional short label for what it does. Without this, the worker shows in "Not linked". Use `op:"assign"` in section 7:
+Never run `herdr pane split` or `herdr agent start` to start workers. The Agent Manager server starts, places (in the workstream's `"workers"` tab), reuses, and restarts every worker through `op:"dispatch"` (section 7). The server alerts Main if a hand-started agent pane appears in the `"workers"` tab or if `op:"assign"` links a worker that dispatch did not start.
 
-```sh
-am_idea "$(jq -n --arg a "$ME" --arg w "<worker pane ID>" --arg i "<idea ID, or omit for the whole workstream>" --arg l "reviewer" '{actor:$a, op:"assign", agent:$w, idea:$i, label:$l}')"
-```
+State intent only when calling `op:"dispatch"`:
 
-There are no roles and no "reports to" links. Do not use `herdr pane report-metadata` labels for the Agent Manager.
-
-Choose the worker kind with the usage data. Before you choose a worker kind for a brief, read `usage` from `op:"health"` (section 7). Prefer the kind whose provider has the most headroom among the kinds that fit the task. Do not start a worker on a provider with headroom under 10 unless no other kind fits. If you must, tell Main with section 4. Treat a null headroom (unknown or stale) as middle. The kinds map to providers: claude to claude, codex to codex, agy to agy. If a provider has `authError`, do not start workers on it. The server has alerted the user. Only the user signs in.
+- Give `brief` (end it with `Finish with a short summary of what you changed and what is not done.`), `label` (a short task tag), optional `idea` (omit for the workstream root), optional `followUp` (earlier pane ID, session ID, or task/label when continuing prior work), and optional `kind` / `model`.
+- New tasks (no `followUp`) always get a fresh session in an available dispatch slot (never a new pane while a slot is free).
+- `followUp` reuses the same chat when the earlier worker is available and idle for under 15 minutes; otherwise (`>= 15` minutes or busy/stopped) the server starts a fresh session with a handoff (final summary and `git diff --stat`).
+- If a free slot runs another model or kind, the server restarts it in place with the asked model.
+- Usage rule: prefer healthy providers with headroom. If the asked provider has under 10% headroom or an `authError`, the server overrides to the healthy provider with the most headroom and never selects a provider with `authError`.
+- Cap is 6 workers per workstream. At the cap with no free slot, `op:"dispatch"` returns `{"queued":true,"position":...}` and drains automatically in FIFO order as dispatched workers finish turns.
 
 Dispatch work. Do not wait for it:
 
-1. Send the task without `--wait`. End the brief with this sentence:
+1. Call `op:"dispatch"` (section 7) with your `brief` ending in:
 
-   ```sh
-   herdr agent prompt <worker pane ID> "<task>
-
-   Finish with a short summary of what you changed and what is not done."
+   ```text
+   Finish with a short summary of what you changed and what is not done.
    ```
 
 2. End your turn. Do not run `herdr agent wait` on a worker. Do not poll its pane. The workers do not report. The Agent Manager server tells you when a worker's turn ends.
-3. The server notice is your main signal. It is a prompt that starts with `[Agent Manager] worker status:`. It includes the last 40 lines of the worker's pane. The server batches the turn ends of one workstream for 30 seconds, so one notice can name several workers. A blocked worker or a stopped worker is sent at once, and it flushes the batch.
-4. When a notice shows a finished turn: read the tail. If you need more, run `herdr agent read <pane ID> --lines 60`. Post the result as a finding on the worker's idea (section 7). Send the result to the idea's thread with section 4.
+3. The server notice is your main signal. It is a prompt that starts with `[Agent Manager] worker status:`. It includes the last 40 lines of the worker's pane. The server holds ordinary turn ends while you are working and sends them together when you finish (or sends at once when you are idle). A blocked worker or a stopped worker is sent at once, and it flushes the batch.
+4. When a notice shows a finished turn: read the tail. If you need more, run `herdr agent read <pane ID> --lines 60`. Post the result as a finding on the worker's idea (section 7). Send the result to the idea's thread with section 4. To continue that worker's work, call `op:"dispatch"` with `followUp`.
 5. When a notice shows a blocked worker: do not answer the approval. The server already alerted the user. Only the user answers approvals.
-6. When a notice shows a stopped worker, revive it one time:
-   - Run `op:"health"` (section 7). Read the stopped worker's `resume` command (for example `claude --resume <id>`) and its old `pane`.
-   - Reuse the old pane if it is still open. Check with `herdr pane get <old pane>`. If it is open, start the agent in it: `herdr agent start <label> --kind <kind> --pane <old pane> -- <resume arguments>`. If it is closed, split a new pane and start the agent there.
-   - If there is no `resume` command, start the worker fresh in the same pane and send the brief again.
-   - Assign the revived agent with the same idea and the same label (section 3). This takes the stopped record off the map. Do not leave two workers with one label.
-   - Revive each task only one time. If the worker stops again, do not revive it. Tell the workstream's Main thread (the user) with section 4.
-   - If a worker notice says a worker cannot sign in, do not revive it until the user has signed in.
+6. When a notice shows a stopped worker: do not run `herdr pane split` or `herdr agent start`. To continue the task, call `op:"dispatch"` with `followUp` (carrying a fresh-session handoff), or take the dead worker off the map with `op:"unassign"` if no continuation is needed. If a worker stops twice or has a sign-in error, tell the workstream's Main thread (the user) with section 4 and do not dispatch onto that provider until the user signs in.
 7. Each time you wake, run `op:"health"` first. Handle the other problems: an idle worker with no result, messages to a thread that stay unread, and send errors.
 
 UI threads (Main and idea threads in a desktop app) never start a worker, never prompt a worker, and never wait for a worker. They talk only to the orchestrator (section 6).
@@ -204,7 +197,23 @@ am_idea() { curl -sS -X POST "$AM/api/act/idea" -H "$AM_AUTH" -H "Content-Type: 
   am_idea "$(jq -n --arg a "$ME" --arg i "<idea ID>" --arg w "The 3-dataset comparison is complete: lineage cost wins on 2 of 3" '{actor:$a, op:"status", idea:$i, status:"done", why:$w}')"
   ```
 
-- Put a worker on an idea (one idea per worker), with an optional short label for what it does (for example "reviewer", "runner"). Omit `idea` for work on the whole workstream. Do this for every worker you start (section 3). You cannot assign Main, an idea's thread or another workstream's agents.
+- Dispatch a worker (the only supported way to start, reuse, or restart workers; never run `herdr pane split` or `herdr agent start` for workers). Omit `idea` for the workstream root; pass `followUp` (earlier pane ID, session ID, or task/label) when continuing prior work, and optional `kind` / `model`:
+
+  ```sh
+  am_idea "$(jq -n --arg a "$ME" --arg i "<idea ID>" --arg l "reviewer" --arg b "Check the diff for regressions. Finish with a short summary of what you changed and what is not done." \
+    '{actor:$a, op:"dispatch", idea:$i, label:$l, brief:$b}')"
+  ```
+
+  With continuation (`followUp`) and optional `kind` / `model`:
+
+  ```sh
+  am_idea "$(jq -n --arg a "$ME" --arg i "<idea ID>" --arg l "reviewer" --arg f "reviewer" --arg k "claude" --arg m "sonnet" --arg b "Address the remaining edge case." \
+    '{actor:$a, op:"dispatch", idea:$i, label:$l, followUp:$f, kind:$k, model:$m, brief:$b}')"
+  ```
+
+  Returns `{decision, pane, kind, model, ...}` (`reuse-chat`, `fresh-session`, or `new-slot`) or `{queued:true, position, id, reason}` when all 6 workstream slots are busy.
+
+- Put an existing worker on an idea (one idea per worker), with an optional short label for what it does (for example "reviewer", "runner"). Omit `idea` for work on the whole workstream. Do not manually start workers to assign them: `op:"dispatch"` assigns dispatched workers automatically, and the server alerts Main if `op:"assign"` links a worker that dispatch did not start. You cannot assign Main, an idea's thread or another workstream's agents.
 
   ```sh
   am_idea "$(jq -n --arg a "$ME" --arg w "<agent pane ID>" --arg i "<idea ID>" --arg l "reviewer" '{actor:$a, op:"assign", agent:$w, idea:$i, label:$l}')"
@@ -231,7 +240,7 @@ Reporting to the user's threads (Main and idea threads). `op:"list"` gives each 
 Rules:
 
 - Coordinate routing, dependencies, handoffs, and blockers. Leave execution with the agent responsible for each task, including while it waits for pickup.
-- Before dispatching idea work, run `op:"list"` again. Match the idea ID to its linked thread (`place:"idea"`) and check its assigned workers (`place:"worker"`). Use the current recipient’s `reach`. Delegate to the linked thread or an appropriate assigned worker. Start a worker only for work that needs an owner. Set the idea to `active` when work begins.
+- Before dispatching idea work, run `op:"list"` again. Match the idea ID to its linked thread (`place:"idea"`) and check its assigned workers (`place:"worker"`). Use the current recipient’s `reach`. Delegate to the linked thread or an appropriate assigned worker, or use `op:"dispatch"` when work needs a server-managed worker. Set the idea to `active` when work begins.
 - If the same task is queued for or underway with a different recipient, flag the discrepancy to Main before prompting either agent. Identify the idea, the linked agent, the other recipient, and the outstanding request. To inspect a desktop inbox without marking messages read, use `GET /api/act/inbox?agent=<recipient-ref>&peek=1`. Match the request by sender, text, and time. A queued request is awaiting pickup. If it is absent, check for a reply or work product and report any uncertainty about whether execution began.
 - Agree on one owner before a handoff. Follow an explicit ownership decision from the user. If the previous recipient can still act on a stale request, coordinate its withdrawal or stand-down before dispatching the same task elsewhere. Carry any existing results forward. Keep the orchestrator out of the execution role and avoid parallel copies.
 - Collect the owner's result, record the finding on the idea, and send Main a synthesis with any unresolved blocker or decision.
