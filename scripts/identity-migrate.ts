@@ -11,7 +11,7 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { REGISTRY_FILE } from "../server/registry.ts";
+import { Registry, REGISTRY_FILE, type AgentLinkSchemaCaps } from "../server/registry.ts";
 import { herdrProduct } from "../server/snapshot.ts";
 
 export interface AgentDbRow {
@@ -161,10 +161,11 @@ export interface AnalyzeOptions {
   _onSnapshotRead?: () => void;
 }
 
-interface SchemaCaps {
+interface SchemaCaps extends AgentLinkSchemaCaps {
   agentCols: Set<string>;
   hasSeats: boolean;
   hasParentChanges: boolean;
+  hasDispatchWorkers: boolean;
   hasOrchestratorId: boolean;
   hasIdeaLabel: boolean;
   hasThreadTitle: boolean;
@@ -321,6 +322,7 @@ function inspectSchema(db: DatabaseSync): SchemaCaps {
     agentCols,
     hasSeats: tableSet.has("seats"),
     hasParentChanges: tableSet.has("parent_changes"),
+    hasDispatchWorkers: tableSet.has("dispatch_workers"),
     hasOrchestratorId: wsCols.has("orchestrator_id"),
     hasIdeaLabel: ideaCols.has("label"),
     hasThreadTitle: threadCols.has("title"),
@@ -620,75 +622,7 @@ function mergeGroupInTx(db: DatabaseSync, group: DuplicateGroup, caps: SchemaCap
 
   for (const dup of group.duplicates) {
     const dupId = dup.row.id;
-
-    // 1. agent_ideas (1:1 primary key on agent_id)
-    if (dup.refs.ideaLink) {
-      const survivorIdea = db.prepare("select agent_id from agent_ideas where agent_id = ?").get(survivorId);
-      if (!survivorIdea) {
-        db.prepare("update agent_ideas set agent_id = ? where agent_id = ?").run(survivorId, dupId);
-      } else {
-        if (caps.hasIdeaLabel && dup.refs.label) {
-          db.prepare("update agent_ideas set label = ? where agent_id = ? and (label is null or label = '')").run(
-            dup.refs.label,
-            survivorId,
-          );
-        }
-        db.prepare("delete from agent_ideas where agent_id = ?").run(dupId);
-      }
-    }
-
-    // 2. workstream_threads (1:1 primary key on agent_id)
-    if (dup.refs.thread) {
-      const survivorThread = db.prepare("select agent_id from workstream_threads where agent_id = ?").get(survivorId);
-      if (!survivorThread) {
-        db.prepare("update workstream_threads set agent_id = ? where agent_id = ?").run(survivorId, dupId);
-      } else {
-        if (caps.hasThreadTitle && dup.refs.thread.title) {
-          db.prepare("update workstream_threads set title = ? where agent_id = ? and (title is null or title = '')").run(
-            dup.refs.thread.title,
-            survivorId,
-          );
-        }
-        db.prepare("update workstream_threads set added_at = min(added_at, ?) where agent_id = ?").run(
-          dup.refs.thread.added_at,
-          survivorId,
-        );
-        db.prepare("delete from workstream_threads where agent_id = ?").run(dupId);
-      }
-    }
-
-    // 3. messages (both directions)
-    db.prepare("update messages set to_agent_id = ? where to_agent_id = ?").run(survivorId, dupId);
-    db.prepare("update messages set from_agent_id = ? where from_agent_id = ?").run(survivorId, dupId);
-
-    // 4. agent_tasks
-    db.prepare("update agent_tasks set agent_id = ? where agent_id = ?").run(survivorId, dupId);
-
-    // 5. status_events
-    db.prepare("update status_events set agent_id = ? where agent_id = ?").run(survivorId, dupId);
-
-    // 6. board seats
-    if (caps.hasSeats) {
-      db.prepare("update seats set agent_id = ? where agent_id = ?").run(survivorId, dupId);
-    }
-
-    // 7. children (agents.parent_id)
-    db.prepare("update agents set parent_id = ? where parent_id = ?").run(survivorId, dupId);
-
-    // 8. workstream main & orchestrator roles
-    db.prepare("update workstreams set main_agent_id = ? where main_agent_id = ?").run(survivorId, dupId);
-    if (caps.hasOrchestratorId) {
-      db.prepare("update workstreams set orchestrator_id = ? where orchestrator_id = ?").run(survivorId, dupId);
-    }
-
-    // 9. parent_changes audit log
-    if (caps.hasParentChanges) {
-      db.prepare("update parent_changes set agent_id = ? where agent_id = ?").run(survivorId, dupId);
-      db.prepare("update parent_changes set old_parent_id = ? where old_parent_id = ?").run(survivorId, dupId);
-      db.prepare("update parent_changes set new_parent_id = ? where new_parent_id = ?").run(survivorId, dupId);
-    }
-
-    // 10. Remove duplicate agent row
+    Registry.moveAgentLinks(db, dupId, survivorId, caps);
     db.prepare("delete from agents where id = ?").run(dupId);
   }
 
