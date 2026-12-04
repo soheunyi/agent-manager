@@ -8,6 +8,7 @@ import dagre from "@dagrejs/dagre";
 import { Background, Controls, Handle, Position, ReactFlow, type Edge, type Node as FlowNode, type NodeProps, type ReactFlowInstance } from "@xyflow/react";
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { IDEA_STATUSES, type AgentView, type BoardSeatView, type FindingView, type IdeaDetail, type IdeaView, type MessageView, type WorkstreamView } from "../../shared/types.ts";
+import { isHiddenHelper } from "../../shared/following.ts";
 import { addWorkstreamThread, createIdea, deleteIdea, getIdea, ideaFindings, listMessages, openAgent, patchAgent, patchIdea, patchWorkstream, resolveIdea, sendIdea, startOrchestrator } from "./api.ts";
 import { ago } from "./format.ts";
 import { APP_SOURCES, eligibleThreadCandidates, formatThreadOption } from "./threadCandidates.ts";
@@ -93,7 +94,9 @@ function layout(nodes: MapNode[], rootFinding: boolean): Map<string, { x: number
  */
 function ideaAgent(node: MapNode, ws: WorkstreamView, agents: AgentView[]): AgentView | null {
   if (!node.idea) return agents.find((a) => a.id === ws.mainId) ?? null;
-  const linked = agents.filter((a) => a.ideaId === node.id && a.role !== "executor" && a.role !== "orchestrator");
+  const linked = agents.filter(
+    (a) => a.ideaId === node.id && a.role !== "executor" && a.role !== "orchestrator" && !isHiddenHelper(a),
+  );
   return (
     linked.find((a) => a.id && ws.threadIds.includes(a.id)) ??
     linked.find((a) => APP_SOURCES.has(a.source)) ??
@@ -554,11 +557,15 @@ function IdeaPanel({ node, onClose }: { node: MapNode; onClose: () => void }) {
           <p className="empty small">No findings yet. The orchestrator posts them through the skill.</p>
         ) : (
           <ul className="findings">
-            {findings.map((f) => (
-              <li key={`${f.at}-${f.text.slice(0, 20)}`}>
-                {f.text} <span className="sub">· {byName(f.by, allAgents)} · {ago(f.at, now)}</span>
-              </li>
-            ))}
+            {findings.map((f) => {
+              const author = f.by !== "user" ? allAgents.find((a) => a.id === f.by) : undefined;
+              return (
+                <li key={`${f.at}-${f.text.slice(0, 20)}`}>
+                  {f.text} <span className="sub">· {byName(f.by, allAgents)} · {ago(f.at, now)}</span>
+                  {author && <span className="finding-open"> {renderOpen(author)}</span>}
+                </li>
+              );
+            })}
           </ul>
         )}
       </div>
@@ -625,7 +632,7 @@ function OrchestratorSection() {
   const { ws, allAgents, renderOpen } = props;
   const orch = allAgents.find((a) => a.id && a.id === ws.orchestratorId) ?? null;
   const choices = allAgents
-    .filter((a) => a.id && a.herdr && !a.stopped && a.id !== ws.orchestratorId && !ws.threadIds.includes(a.id))
+    .filter((a) => a.id && a.herdr && !a.stopped && a.id !== ws.orchestratorId && !ws.threadIds.includes(a.id) && !isHiddenHelper(a))
     .sort((x, y) => (y.lastActivityAt ?? 0) - (x.lastActivityAt ?? 0));
   return (
     <div className="idea-section">

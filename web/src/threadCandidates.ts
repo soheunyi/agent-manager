@@ -1,4 +1,5 @@
 import type { AgentView, BoardSeatView, WorkstreamView } from "../../shared/types.ts";
+import { isHiddenHelper } from "../../shared/following.ts";
 
 export const APP_SOURCES = new Set(["claude-app", "codex-app", "agy-app"]);
 export const THREAD_HERDR_KINDS = new Set(["claude", "codex", "agy"]);
@@ -22,6 +23,7 @@ export function eligibleThreadCandidates(
   const candidates = agents
     .filter((a) => {
       if (!a.id) return false;
+      if (isHiddenHelper(a)) return false;
       const isApp = APP_SOURCES.has(a.source);
       const isEligibleHerdr =
         a.source === "herdr" && !!a.herdr && !a.stopped && THREAD_HERDR_KINDS.has(a.kind);

@@ -4,26 +4,25 @@ import { IdeaMap } from "./IdeaMap.tsx";
 import { AdvisoryBoard } from "./AdvisoryBoard.tsx";
 import { buildForest } from "../../shared/tree.ts";
 import type { TreeNode } from "../../shared/tree.ts";
-import { findNode, hasReliableStatus, matchesQuery, suggestions, workerSummary, workstreamBranches } from "../../shared/following.ts";
+import {
+  filterVisibleHelpers,
+  findNode,
+  hasReliableStatus,
+  matchesQuery,
+  suggestions,
+  workstreamBranches,
+  workstreamWorkerStatus,
+} from "../../shared/following.ts";
 import { placeIndex } from "../../shared/places.ts";
 import { ago, SOURCE_NAME } from "./format.ts";
 import { partitionSubagents, SHOW_SUBAGENTS_KEY, SUBAGENT_FOLD_KEY, subagentFoldLabel } from "./subagentFold.ts";
+import { WORKER_STATUS_WORD, WorkstreamWorkerList } from "./WorkerVisibility.tsx";
 
 const OPEN_KEY = "am-following-open";
 const EMPTY_SEATS: BoardSeatView[] = [];
 const EMPTY_KEYS: ReadonlySet<string> = new Set();
 
-const STATUS_WORD: Record<string, string> = {
-  idle: "Idle",
-  working: "Working",
-  blocked: "Needs input",
-  done: "Done",
-  unknown: "Status unknown",
-  // Antigravity: "recent" is idle for more than 10 minutes.
-  recent: "Idle",
-  stopped: "Stopped",
-  active: "Active",
-};
+const STATUS_WORD = WORKER_STATUS_WORD;
 
 /**
  * What we know about a thread's own activity. Claude and Codex desktop sessions report no run state,
@@ -104,6 +103,11 @@ export interface FollowingProps {
   boardSeats?: BoardSeatView[];
   rootFindings: Record<string, { text: string; at: number; by: string }>;
   flash: (text: string, bad?: boolean) => void;
+  /** Controlled Show subagents toggle (shared with All sessions when hosted in App). */
+  showSubagents?: boolean;
+  onShowSubagentsChange?: (next: boolean) => void;
+  /** Optional per-workstream dispatch queue backlog counts (omitted when unavailable). */
+  dispatchQueued?: Record<string, number>;
 }
 
 export interface WorkstreamActions {
@@ -248,7 +252,7 @@ function SubagentTree({
  * A named workstream: a stable name, several top-level threads as sibling branches, one Main.
  * Open goes to Main. Workers stay under the thread that owns them; changing Main moves nothing.
  */
-function WorkstreamCard(
+export function WorkstreamCard(
   props: {
     ws: WorkstreamView;
     roots: TreeNode[];
@@ -262,20 +266,31 @@ function WorkstreamCard(
   const { ws, roots, expanded, onToggle, agents, now, renderOpen, renderTimeline, actions } = props;
   const [showTimeline, setShowTimeline] = useState(false);
   const [showBoard, setShowBoard] = useState(false);
+  const [showWorkers, setShowWorkers] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [name, setName] = useState(ws.name);
   const { main, missing } = useMemo(() => workstreamBranches(ws, roots, agents), [ws, roots, agents]);
   // Membership by place (4.15): Main, idea threads, orchestrator, advisors, assigned workers and their subagents.
   const boardSeats = props.boardSeats ?? EMPTY_SEATS;
-  const members = useMemo(
-    () => placeIndex(agents, props.workstreams, props.ideas, boardSeats).members(ws.id),
-    [agents, props.workstreams, props.ideas, boardSeats, ws.id],
+  const places = useMemo(
+    () => placeIndex(agents, props.workstreams, props.ideas, boardSeats),
+    [agents, props.workstreams, props.ideas, boardSeats],
+  );
+  const members = useMemo(() => places.members(ws.id), [places, ws.id]);
+  const visibleMembers = useMemo(
+    () => filterVisibleHelpers(members, props.showAllSubagents),
+    [members, props.showAllSubagents],
   );
   const hasAdvisors = boardSeats.some((s) => s.workstreamId === ws.id && s.active);
-  const memberForest = useMemo(() => buildForest(members), [members]);
-  const threads = members.filter((a) => a.id && ws.threadIds.includes(a.id));
-  const hidden = members.filter((a) => !(a.id && ws.threadIds.includes(a.id)));
-  const summary = main ? { agent: main, children: members.filter((a) => a !== main).map((agent) => ({ agent, children: [] })) } : null;
+  const memberForest = useMemo(() => buildForest(visibleMembers), [visibleMembers]);
+  const threads = visibleMembers.filter((a) => a.id && ws.threadIds.includes(a.id));
+  const hidden = visibleMembers.filter((a) => !(a.id && ws.threadIds.includes(a.id)));
+  const dispatchQueueCount =
+    props.dispatchQueued?.[ws.id] ?? (ws as WorkstreamView & { dispatchQueued?: number }).dispatchQueued ?? null;
+  const workerStatus = useMemo(
+    () => workstreamWorkerStatus(ws.id, agents, places, dispatchQueueCount),
+    [ws.id, agents, places, dispatchQueueCount],
+  );
   const pendingIdeas = props.ideas.filter((i) => i.workstreamId === ws.id && i.pending).length;
   const behind = hidden.filter((a) => !a.stopped).length;
   const waiting = members.reduce((n, a) => n + (a.queued ?? 0), 0);
@@ -340,10 +355,25 @@ function WorkstreamCard(
             )}
           </div>
         </div>
-        {summary ? <Chips node={summary} /> : <span className="pills"><span className="pill p-none">No threads</span></span>}
+        <button
+          type="button"
+          className={`worker-status-line ${showWorkers ? "open" : ""} ${workerStatus.blocked > 0 ? "has-blocked" : workerStatus.working > 0 ? "has-working" : ""}`}
+          aria-expanded={showWorkers}
+          aria-label={`Workers for ${ws.name}: ${workerStatus.text}`}
+          title="Click to show or hide the read-only worker list"
+          onClick={(e) => {
+            e.stopPropagation();
+            setShowWorkers((v) => !v);
+          }}
+        >
+          {workerStatus.text}
+        </button>
 
         <span onClick={(e) => e.stopPropagation()}>{main && renderOpen(main)}</span>
       </div>
+      {showWorkers && (
+        <WorkstreamWorkerList workers={workerStatus.workers} ideas={props.ideas} now={now} />
+      )}
       {expanded && (
         <div className="workers">
           <div className="workers-head card-tools">
@@ -377,7 +407,7 @@ function WorkstreamCard(
             </span>
           </div>
           {showBoard && <AdvisoryBoard ws={ws} agents={agents} now={now} flash={props.flash} renderOpen={renderOpen} />}
-          {showTimeline && <div className="thread-timeline">{renderTimeline(members)}</div>}
+          {showTimeline && <div className="thread-timeline">{renderTimeline(visibleMembers)}</div>}
           <IdeaMap
             ws={ws}
             ideas={props.ideas.filter((i) => i.workstreamId === ws.id)}
@@ -415,26 +445,6 @@ function WorkstreamCard(
   );
 }
 
-function Chips({ node }: { node: TreeNode }) {
-  const s = workerSummary(node);
-  const chips: ReactNode[] = [];
-  if (s.working > 0) chips.push(<span key="w" className="pill p-working">{s.working} working</span>);
-  if (s.needsInput > 0) chips.push(<span key="n" className="pill p-blocked">{s.needsInput} needs input</span>);
-  if (s.seenRecently > 0)
-    chips.push(
-      <span key="s" className="pill p-seen" title="Desktop-app workers with activity in the last 10 minutes; they report no run state">
-        {s.seenRecently} seen &lt;10 min
-      </span>,
-    );
-  if (chips.length === 0)
-    chips.push(
-      <span key="none" className="pill p-none">
-        {s.total === 0 ? "No workers" : "No active workers"}
-      </span>,
-    );
-  return <span className="pills" title={`${s.total} worker${s.total === 1 ? "" : "s"} in total`}>{chips}</span>;
-}
-
 /**
  * First tab: the user's named workstreams. Adding a thread to a workstream is how the user follows it
  * (this replaced per-thread Follow). User-interface threads in no workstream are suggested below.
@@ -443,21 +453,25 @@ export function Following(props: FollowingProps) {
   const { agents, now, query, missing, unavailable, renderOpen, workstreams, actions } = props;
   const [open, toggle] = useStoredSet(OPEN_KEY);
   const [expandedParents, toggleParentSubagents] = useStoredSet(SUBAGENT_FOLD_KEY);
-  const [showSubagents, setShowSubagents] = useStoredBool(SHOW_SUBAGENTS_KEY);
-  const forest = useMemo(() => buildForest(agents), [agents]);
+  const [storedShowSubagents, setStoredShowSubagents] = useStoredBool(SHOW_SUBAGENTS_KEY);
+  const showSubagents = props.showSubagents ?? storedShowSubagents;
+  const setShowSubagents = props.onShowSubagentsChange ?? setStoredShowSubagents;
+  const visibleAgents = useMemo(() => filterVisibleHelpers(agents, showSubagents), [agents, showSubagents]);
+  const forest = useMemo(() => buildForest(visibleAgents), [visibleAgents]);
   const members = useMemo(() => new Set(workstreams.flatMap((w) => w.threadIds)), [workstreams]);
   const boardSeats = props.boardSeats ?? EMPTY_SEATS;
   const shownWorkstreams = useMemo(
     () =>
       workstreams.filter((w) => {
         if (!query || w.name.toLowerCase().includes(query.toLowerCase())) return true;
-        return placeIndex(agents, props.workstreams, props.ideas, boardSeats).members(w.id).some((a) => matchesQuery(a, query));
+        const wsMembers = placeIndex(agents, props.workstreams, props.ideas, boardSeats).members(w.id);
+        return filterVisibleHelpers(wsMembers, showSubagents).some((a) => matchesQuery(a, query));
       }),
-    [workstreams, props.ideas, boardSeats, agents, query],
+    [workstreams, props.ideas, boardSeats, agents, query, showSubagents],
   );
   const suggested = useMemo(
-    () => suggestions(agents).filter((a) => !members.has(a.id) && matchesQuery(a, query)),
-    [agents, members, query],
+    () => suggestions(visibleAgents).filter((a) => !members.has(a.id) && matchesQuery(a, query)),
+    [visibleAgents, members, query],
   );
   const wsOf = (id: string) => workstreams.find((w) => w.threadIds.includes(id)) ?? null;
   const unavailableRows = unavailable

@@ -2,13 +2,12 @@
 
 import type { AgentView } from "../../shared/types.ts";
 import type { TreeNode } from "../../shared/tree.ts";
+import { isNativeSubagent } from "../../shared/following.ts";
+
+export { isNativeSubagent };
 
 export const SUBAGENT_FOLD_KEY = "am-following-subagents";
 export const SHOW_SUBAGENTS_KEY = "am-following-show-subagents";
-
-export function isNativeSubagent(a: AgentView): boolean {
-  return a.parentSource === "codex-spawn" || a.parentSource === "claude-subagent";
-}
 
 export function isWorkingSubagent(a: AgentView): boolean {
   return a.status === "working";

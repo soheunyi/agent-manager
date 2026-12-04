@@ -1,7 +1,8 @@
 // Workstreams view: named workstreams, their threads and workers, grouping, and search. Pure, so it is unit-tested.
 
-import type { AgentSource, AgentView, WorkstreamView } from "./types.ts";
-import { buildForest, subtreeAgents, type TreeNode } from "./tree.ts";
+import type { AgentSource, AgentView, BoardSeatView, IdeaView, WorkstreamView } from "./types.ts";
+import { placeIndex, placeRank, type PlaceIndex } from "./places.ts";
+import { buildForest, STATUS_URGENCY, subtreeAgents, type TreeNode } from "./tree.ts";
 
 /**
  * Sources whose status is a guess from the last activity time (Claude app, Codex app, Claude subagents).
@@ -46,10 +47,32 @@ export function findNode(roots: TreeNode[], key: string): TreeNode | null {
   return null;
 }
 
-/** User-interface agents with a registry ID, newest first. The page leaves out workstream threads. */
+/**
+ * Whether an agent is a native subagent (Claude subagent or Codex child thread).
+ * Checks `parentSource` (`codex-spawn`, `claude-subagent`) and `source === "claude-subagent"`
+ * (so orphaned Claude subagents stay classified even if a missing parent cleared `parentSource`).
+ */
+export function isNativeSubagent(a: Pick<AgentView, "parentSource" | "source">): boolean {
+  return a.parentSource === "codex-spawn" || a.parentSource === "claude-subagent" || a.source === "claude-subagent";
+}
+
+/**
+ * Whether an agent is a background helper hidden by default in Following and All sessions:
+ * either a server-dispatched worker (`a.dispatch`) or a native subagent.
+ */
+export function isHiddenHelper(a: Pick<AgentView, "dispatch" | "parentSource" | "source">): boolean {
+  return Boolean(a.dispatch) || isNativeSubagent(a);
+}
+
+/** Filters out hidden helpers unless `showHelpers` is enabled. */
+export function filterVisibleHelpers(agents: readonly AgentView[], showHelpers: boolean): AgentView[] {
+  return showHelpers ? [...agents] : agents.filter((a) => !isHiddenHelper(a));
+}
+
+/** User-interface agents with a registry ID, newest first. Excludes helpers; the page leaves out workstream threads. */
 export function suggestions(agents: AgentView[]): AgentView[] {
   return agents
-    .filter((a) => a.role === "user-interface" && a.id)
+    .filter((a) => a.role === "user-interface" && a.id && !isHiddenHelper(a))
     .sort((x, y) => (y.lastActivityAt ?? 0) - (x.lastActivityAt ?? 0));
 }
 
@@ -224,4 +247,149 @@ export function nearestWorkstream(agent: AgentView, agents: AgentView[], workstr
 export function orchestratorOf(members: AgentView[]): AgentView | null {
   const orchs = members.filter((a) => a.role === "orchestrator");
   return orchs.find((a) => a.herdr && !a.stopped) ?? orchs.find((a) => !a.stopped) ?? orchs[0] ?? null;
+}
+
+export interface WorkstreamWorkerStatus {
+  workers: AgentView[];
+  working: number;
+  blocked: number;
+  idle: number;
+  stopped: number;
+  /** Dispatch queue backlog for this workstream, or null when unavailable. Never conflates AgentView.queued (inbox). */
+  queued: number | null;
+  text: string;
+}
+
+/**
+ * Workers belonging to a workstream: agents placed as `worker` in it, plus any unlinked
+ * server-dispatched worker whose parent chain reaches a member of this workstream.
+ */
+export function workstreamWorkers(wsId: string, agents: readonly AgentView[], places: PlaceIndex): AgentView[] {
+  const byKey = new Map(agents.map((a) => [a.key, a]));
+  const belongsToWs = (a: AgentView): boolean => {
+    const p = places.of(a);
+    if (p.kind === "worker") return p.ws.id === wsId;
+    if (!a.dispatch || p.kind !== "unlinked") return false;
+    const seen = new Set<string>([a.key]);
+    let cur = a.parentKey ? byKey.get(a.parentKey) : undefined;
+    while (cur && !seen.has(cur.key)) {
+      seen.add(cur.key);
+      const cp = places.of(cur);
+      if (cp.kind !== "unlinked") return cp.ws?.id === wsId;
+      cur = cur.parentKey ? byKey.get(cur.parentKey) : undefined;
+    }
+    return false;
+  };
+  return agents
+    .filter(belongsToWs)
+    .sort(
+      (x, y) =>
+        STATUS_URGENCY[x.status] - STATUS_URGENCY[y.status] ||
+        (y.lastActivityAt ?? y.dispatch?.at ?? 0) - (x.lastActivityAt ?? x.dispatch?.at ?? 0),
+    );
+}
+
+/**
+ * Summarizes a workstream's workers into one compact status line (for example "2 working, 1 queued").
+ * Omits the queue count when `dispatchQueued` is unavailable; never reads `AgentView.queued` (inbox count).
+ */
+export function workstreamWorkerStatus(
+  wsId: string,
+  agents: readonly AgentView[],
+  places: PlaceIndex,
+  dispatchQueued?: number | null,
+): WorkstreamWorkerStatus {
+  const workers = workstreamWorkers(wsId, agents, places);
+  let working = 0;
+  let blocked = 0;
+  let idle = 0;
+  let stopped = 0;
+  for (const w of workers) {
+    if (w.stopped || w.status === "stopped") stopped++;
+    else if (w.status === "blocked") blocked++;
+    else if (w.status === "working" && hasReliableStatus(w)) working++;
+    else idle++;
+  }
+  const queued =
+    typeof dispatchQueued === "number" && Number.isFinite(dispatchQueued) && dispatchQueued > 0
+      ? Math.floor(dispatchQueued)
+      : null;
+  const parts: string[] = [];
+  if (working > 0) parts.push(`${working} working`);
+  if (blocked > 0) parts.push(`${blocked} needs input`);
+  if (queued !== null) parts.push(`${queued} queued`);
+  if (idle > 0) parts.push(`${idle} idle`);
+  if (parts.length === 0 && stopped > 0) parts.push(`${stopped} stopped`);
+  return {
+    workers,
+    working,
+    blocked,
+    idle,
+    stopped,
+    queued,
+    text: parts.length > 0 ? parts.join(", ") : "No workers",
+  };
+}
+
+export interface AllSessionsGroup {
+  ws: WorkstreamView | null;
+  agents: AgentView[];
+}
+
+export interface AllSessionsGroupOptions {
+  agents: readonly AgentView[];
+  workstreams: readonly WorkstreamView[];
+  ideas: readonly IdeaView[];
+  boardSeats?: readonly BoardSeatView[];
+  query: string;
+  showRecent: boolean;
+  showHelpers: boolean;
+  now: number;
+}
+
+/**
+ * Computes the workstream and "Not linked" groups for All sessions (List mode),
+ * hiding `a.dispatch` workers and native subagents unless `showHelpers` is true.
+ */
+export function allSessionsGroups(opts: AllSessionsGroupOptions): { groups: AllSessionsGroup[]; hiddenCount: number } {
+  const { agents, workstreams, ideas, boardSeats = [], query, showRecent, showHelpers, now } = opts;
+  const q = query.trim();
+  const threadIds = new Set(workstreams.flatMap((w) => w.threadIds));
+  const helperPool = filterVisibleHelpers(agents, showHelpers);
+  const visibleAgents = q || showRecent ? helperPool : dropSuperseded(helperPool, threadIds);
+  const placeAgents = q || showRecent ? [...agents] : dropSuperseded([...agents], threadIds);
+  const idx = placeIndex(placeAgents, [...workstreams], [...ideas], [...boardSeats]);
+  const isMatch = (a: AgentView) => matchesQuery(a, q);
+  const ideaOrder = new Map(ideas.map((i, n) => [i.id, n]));
+  const recent = (x: AgentView, y: AgentView) => (y.lastActivityAt ?? 0) - (x.lastActivityAt ?? 0);
+
+  const groups: AllSessionsGroup[] = workstreams
+    .map((ws) => ({
+      ws,
+      agents: idx
+        .members(ws.id)
+        .filter((a) => (showHelpers || !isHiddenHelper(a)) && isMatch(a))
+        .sort((x, y) => placeRank(idx.of(x), ideaOrder, x) - placeRank(idx.of(y), ideaOrder, y) || recent(x, y)),
+    }))
+    .filter((g) => g.agents.length > 0);
+
+  const rest = visibleAgents
+    .filter((a) => idx.of(a).kind === "unlinked" && isMatch(a) && (q !== "" || showRecent || isCurrent(a, now)))
+    .sort(recent);
+  if (rest.length > 0) groups.push({ ws: null, agents: rest });
+
+  const shownCount = new Set(groups.flatMap((g) => g.agents).map((a) => a.key)).size;
+  return { groups, hiddenCount: Math.max(0, helperPool.length - shownCount) };
+}
+
+/**
+ * Blocked server-dispatched workers in herdr panes that `Alerts.alertLines` would skip because
+ * they are not placed as a workstream `worker` or `orchestrator` (for example, unlinked workers).
+ */
+export function extraBlockedDispatchAlerts(agents: readonly AgentView[], places: PlaceIndex): AgentView[] {
+  return agents.filter((a) => {
+    if (!a.dispatch || a.status !== "blocked" || !a.herdr) return false;
+    const p = places.of(a);
+    return p.kind !== "worker" && p.kind !== "orchestrator";
+  });
 }

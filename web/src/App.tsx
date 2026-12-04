@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import type { AgentSource, AgentStatus, AgentView, IdeaView, ParentSource, Role, Snapshot, SourceHealth, WorkstreamView } from "../../shared/types.ts";
+import type { AgentSource, AgentStatus, AgentView, ParentSource, Role, Snapshot, SourceHealth } from "../../shared/types.ts";
 import { ROLES } from "../../shared/types.ts";
 import { mostUrgentDescendant, subtreeAgents, type TreeNode } from "../../shared/tree.ts";
 import { takeToken } from "./token.ts";
-import { placeIndex, placeRank, type Place } from "../../shared/places.ts";
+import { placeIndex, type Place } from "../../shared/places.ts";
 import {
   addWorkstreamThread,
   createWorkstream,
@@ -21,7 +21,9 @@ import { Alerts } from "./Alerts.tsx";
 import { Usage } from "./Usage.tsx";
 import { advisorPlaceText, advisorPlaceTitle } from "./advisoryBoardModel.ts";
 import { ago } from "./format.ts";
-import { dropSuperseded, filterForest, hasReliableStatus, isCurrent, matchingAncestors, matchesQuery, namedGroups } from "../../shared/following.ts";
+import { allSessionsGroups, dropSuperseded, filterVisibleHelpers, hasReliableStatus } from "../../shared/following.ts";
+import { SHOW_SUBAGENTS_KEY } from "./subagentFold.ts";
+import { BlockedDispatchAlerts } from "./WorkerVisibility.tsx";
 
 type Conn = "connecting" | "live" | "lost" | "no-token";
 
@@ -454,6 +456,21 @@ function HealthChips({ health }: { health: SourceHealth[] }) {
 export function App() {
   const { snapshot, conn } = useSnapshot();
   const [showRecent, setShowRecent] = useState(false);
+  const [showSubagents, setShowSubagents] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(SHOW_SUBAGENTS_KEY) === "true";
+    } catch {
+      return false;
+    }
+  });
+  const updateShowSubagents = (next: boolean) => {
+    setShowSubagents(next);
+    try {
+      localStorage.setItem(SHOW_SUBAGENTS_KEY, String(next));
+    } catch {
+      // Keep the choice for this page only.
+    }
+  };
   const [tab, setTab] = useStored<Tab>(TAB_KEY, "following", (v): v is Tab => v === "following" || v === "all");
   const [query, setQuery] = useState("");
   const [mode, setMode] = useStored<ViewMode>(VIEW_KEY, "tree", (v): v is ViewMode => v === "tree" || v === "timeline");
@@ -480,41 +497,28 @@ export function App() {
   const workstreams = useMemo(() => snapshot?.workstreams ?? [], [snapshot]);
   const boardSeats = useMemo(() => snapshot?.boardSeats ?? [], [snapshot]);
   const q = query.trim();
-  const isMatch = (a: AgentView) => matchesQuery(a, q);
-  // A root shows when it or anything below it is live, so a live subagent keeps its old parent visible.
-  // A search covers every session, older ones included.
-  // Default view: workstream threads always; in "Not linked" only current trees (isCurrent); stopped
-  // agents that a newer agent replaced are hidden. "Show older sessions" and search show everything.
-  // Workstream threads (for example a stopped Main) are never hidden as superseded.
   const threadIds = useMemo(() => new Set(workstreams.flatMap((w) => w.threadIds)), [workstreams]);
-  const visibleAgents = useMemo(() => (q || showRecent ? agents : dropSuperseded(agents, threadIds)), [agents, q, showRecent, threadIds]);
   const workstreamAgents = useMemo(() => dropSuperseded(agents, threadIds), [agents, threadIds]);
   // All sessions (4.15): a flat list per workstream, each agent labelled by its place, then "Not linked".
   // No agent tree: the only tree is the idea tree.
   const ideasForGroups = useMemo(() => snapshot?.ideas ?? [], [snapshot]);
-  const groups = useMemo(() => {
-    const idx = placeIndex(visibleAgents, workstreams, ideasForGroups, boardSeats);
-    const ideaOrder = new Map(ideasForGroups.map((i, n) => [i.id, n]));
-    const recent = (x: AgentView, y: AgentView) => (y.lastActivityAt ?? 0) - (x.lastActivityAt ?? 0);
-    const out: { ws: WorkstreamView | null; agents: AgentView[] }[] = workstreams
-      .map((ws) => ({
-        ws,
-        agents: idx
-          .members(ws.id)
-          .filter(isMatch)
-          .sort((x, y) => placeRank(idx.of(x), ideaOrder, x) - placeRank(idx.of(y), ideaOrder, y) || recent(x, y)),
-      }))
-      .filter((g) => g.agents.length > 0);
-    const rest = visibleAgents
-      .filter((a) => idx.of(a).kind === "unlinked" && isMatch(a) && (q !== "" || showRecent || isCurrent(a, now)))
-      .sort(recent);
-    if (rest.length > 0) out.push({ ws: null, agents: rest });
-    return out;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visibleAgents, workstreams, ideasForGroups, boardSeats, showRecent, q, now]);
+  const { groups, hiddenCount } = useMemo(
+    () =>
+      allSessionsGroups({
+        agents,
+        workstreams,
+        ideas: ideasForGroups,
+        boardSeats,
+        query: q,
+        showRecent,
+        showHelpers: showSubagents,
+        now,
+      }),
+    [agents, workstreams, ideasForGroups, boardSeats, q, showRecent, showSubagents, now],
+  );
   const timelineAgents = useMemo(
-    () => (q ? groups.flatMap((g) => g.agents) : agents),
-    [q, groups, agents],
+    () => (q ? groups.flatMap((g) => g.agents) : filterVisibleHelpers(agents, showSubagents)),
+    [q, groups, agents, showSubagents],
   );
   // Explicit reassignment by drag and drop. The server checks cycles and records the change as made by "user".
   const reassign = (worker: AgentView, parent: AgentView) => {
@@ -548,11 +552,6 @@ export function App() {
   const ideas = useMemo(() => snapshot?.ideas ?? [], [snapshot]);
   const places = useMemo(() => placeIndex(agents, workstreams, ideas, boardSeats), [agents, workstreams, ideas, boardSeats]);
   const rowProps = { now, collapsed, toggle, editing, setEditing, allAgents: agents, flash, reassign, place: places.of };
-  const shownCount = useMemo(
-    () => new Set(groups.flatMap((g) => g.agents).map((a) => a.key)).size,
-    [groups],
-  );
-  const hiddenCount = agents.length - shownCount;
 
   return (
     <div className="page">
@@ -566,6 +565,7 @@ export function App() {
       {snapshot && <Usage usage={snapshot.usage} now={now} />}
 
       {snapshot && <Alerts agents={agents} workstreams={workstreams} places={places} flash={flash} usage={snapshot.usage} />}
+      {snapshot && <BlockedDispatchAlerts agents={agents} places={places} flash={flash} />}
 
       {conn === "no-token" && (
         <p className="notice">Open the link that the server printed at startup. It contains the access token.</p>
@@ -608,6 +608,9 @@ export function App() {
             boardSeats={boardSeats}
             rootFindings={snapshot.rootFindings ?? {}}
             flash={flash}
+            showSubagents={showSubagents}
+            onShowSubagentsChange={updateShowSubagents}
+            dispatchQueued={(snapshot as Snapshot & { dispatchQueue?: Record<string, number> }).dispatchQueue}
             renderWorker={(node, expandedKeys, rowExtra) => (
               <TreeRow
                 key={node.agent.key}
@@ -640,6 +643,10 @@ export function App() {
                 Timeline
               </button>
             </div>
+            <label className="toggle">
+              <input type="checkbox" checked={showSubagents} onChange={(e) => updateShowSubagents(e.target.checked)} />
+              Show subagents
+            </label>
             {mode === "tree" ? (
               <label className="toggle">
                 <input type="checkbox" checked={showRecent} onChange={(e) => setShowRecent(e.target.checked)} />
