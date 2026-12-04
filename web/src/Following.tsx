@@ -2,13 +2,16 @@ import { useMemo, useState, type ReactNode } from "react";
 import type { AgentView, BoardSeatView, FollowedUnavailable, IdeaView, WorkstreamView } from "../../shared/types.ts";
 import { IdeaMap } from "./IdeaMap.tsx";
 import { AdvisoryBoard } from "./AdvisoryBoard.tsx";
-import { buildForest, subtreeAgents, type TreeNode } from "../../shared/tree.ts";
-import { hasReliableStatus, matchesQuery, suggestions, workerSummary, workstreamBranches } from "../../shared/following.ts";
+import { buildForest } from "../../shared/tree.ts";
+import type { TreeNode } from "../../shared/tree.ts";
+import { findNode, hasReliableStatus, matchesQuery, suggestions, workerSummary, workstreamBranches } from "../../shared/following.ts";
 import { placeIndex } from "../../shared/places.ts";
 import { ago, SOURCE_NAME } from "./format.ts";
+import { partitionSubagents, SHOW_SUBAGENTS_KEY, SUBAGENT_FOLD_KEY, subagentFoldLabel } from "./subagentFold.ts";
 
 const OPEN_KEY = "am-following-open";
 const EMPTY_SEATS: BoardSeatView[] = [];
+const EMPTY_KEYS: ReadonlySet<string> = new Set();
 
 const STATUS_WORD: Record<string, string> = {
   idle: "Idle",
@@ -38,11 +41,11 @@ function projectName(a: AgentView): string | null {
   return names.length > 0 ? names.join(", ") : null;
 }
 
-/** Expanded threads, kept per browser by thread key. */
-function useOpenThreads(): [Set<string>, (key: string) => void] {
+/** Persisted string-key set in localStorage (used for expanded workstreams and per-parent subagent folds). */
+function useStoredSet(storageKey: string): [Set<string>, (key: string) => void] {
   const [open, setOpen] = useState<Set<string>>(() => {
     try {
-      const v = JSON.parse(localStorage.getItem(OPEN_KEY) ?? "[]") as unknown;
+      const v = JSON.parse(localStorage.getItem(storageKey) ?? "[]") as unknown;
       return new Set(Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
     } catch {
       return new Set();
@@ -54,13 +57,33 @@ function useOpenThreads(): [Set<string>, (key: string) => void] {
       if (next.has(key)) next.delete(key);
       else next.add(key);
       try {
-        localStorage.setItem(OPEN_KEY, JSON.stringify([...next]));
+        localStorage.setItem(storageKey, JSON.stringify([...next]));
       } catch {
         // Expansion then lasts for this page only.
       }
       return next;
     });
   return [open, toggle];
+}
+
+function useStoredBool(storageKey: string, fallback = false): [boolean, (next: boolean) => void] {
+  const [val, setVal] = useState<boolean>(() => {
+    try {
+      const raw = localStorage.getItem(storageKey);
+      return raw === null ? fallback : raw === "true";
+    } catch {
+      return fallback;
+    }
+  });
+  const set = (next: boolean) => {
+    setVal(next);
+    try {
+      localStorage.setItem(storageKey, String(next));
+    } catch {
+      // Setting then lasts for this page only.
+    }
+  };
+  return [val, set];
 }
 
 export interface FollowingProps {
@@ -135,11 +158,107 @@ function WorkstreamPicker({ agent, workstreams, actions }: { agent: AgentView; w
   );
 }
 
+/** Renders a parent's visible children plus one collapsed "▸ N subagents" fold for non-working native subagents. */
+function SubagentBranchChildren({
+  node,
+  renderWorker,
+  expandedParents,
+  showAllSubagents,
+  onToggleParent,
+}: {
+  node: TreeNode;
+  renderWorker: FollowingProps["renderWorker"];
+  expandedParents: ReadonlySet<string>;
+  showAllSubagents: boolean;
+  onToggleParent: (parentKey: string) => void;
+}) {
+  const { visible, folded } = partitionSubagents(node);
+  if (visible.length === 0 && folded.length === 0) return null;
+  const expanded = showAllSubagents || expandedParents.has(node.agent.key);
+  return (
+    <li className="node subagent-branch">
+      {visible.length > 0 && (
+        <SubagentTree
+          nodes={visible}
+          renderWorker={renderWorker}
+          expandedParents={expandedParents}
+          showAllSubagents={showAllSubagents}
+          onToggleParent={onToggleParent}
+        />
+      )}
+      {folded.length > 0 && (
+        <div className="subagent-fold-wrap">
+          <button
+            type="button"
+            className="subagent-fold"
+            aria-expanded={expanded}
+            disabled={showAllSubagents}
+            title={showAllSubagents ? "Expanded by Show subagents" : expanded ? "Collapse subagents" : "Expand subagents"}
+            onClick={() => onToggleParent(node.agent.key)}
+          >
+            {subagentFoldLabel(folded.length, expanded)}
+          </button>
+          {expanded && (
+            <SubagentTree
+              nodes={folded}
+              renderWorker={renderWorker}
+              expandedParents={expandedParents}
+              showAllSubagents={showAllSubagents}
+              onToggleParent={onToggleParent}
+            />
+          )}
+        </div>
+      )}
+    </li>
+  );
+}
+
+function SubagentTree({
+  nodes,
+  renderWorker,
+  expandedParents,
+  showAllSubagents,
+  onToggleParent,
+}: {
+  nodes: TreeNode[];
+  renderWorker: FollowingProps["renderWorker"];
+  expandedParents: ReadonlySet<string>;
+  showAllSubagents: boolean;
+  onToggleParent: (parentKey: string) => void;
+}) {
+  return (
+    <ul className="tree">
+      {nodes.map((node) => (
+        <span key={node.agent.key} className="subagent-node-group">
+          {renderWorker({ agent: node.agent, children: [] }, EMPTY_KEYS)}
+          <SubagentBranchChildren
+            node={node}
+            renderWorker={renderWorker}
+            expandedParents={expandedParents}
+            showAllSubagents={showAllSubagents}
+            onToggleParent={onToggleParent}
+          />
+        </span>
+      ))}
+    </ul>
+  );
+}
+
 /**
  * A named workstream: a stable name, several top-level threads as sibling branches, one Main.
  * Open goes to Main. Workers stay under the thread that owns them; changing Main moves nothing.
  */
-function WorkstreamCard(props: { ws: WorkstreamView; roots: TreeNode[]; expanded: boolean; onToggle: () => void } & FollowingProps) {
+function WorkstreamCard(
+  props: {
+    ws: WorkstreamView;
+    roots: TreeNode[];
+    expanded: boolean;
+    onToggle: () => void;
+    expandedParents: ReadonlySet<string>;
+    showAllSubagents: boolean;
+    onToggleParent: (parentKey: string) => void;
+  } & FollowingProps,
+) {
   const { ws, roots, expanded, onToggle, agents, now, renderOpen, renderTimeline, actions } = props;
   const [showTimeline, setShowTimeline] = useState(false);
   const [showBoard, setShowBoard] = useState(false);
@@ -153,6 +272,7 @@ function WorkstreamCard(props: { ws: WorkstreamView; roots: TreeNode[]; expanded
     [agents, props.workstreams, props.ideas, boardSeats, ws.id],
   );
   const hasAdvisors = boardSeats.some((s) => s.workstreamId === ws.id && s.active);
+  const memberForest = useMemo(() => buildForest(members), [members]);
   const threads = members.filter((a) => a.id && ws.threadIds.includes(a.id));
   const hidden = members.filter((a) => !(a.id && ws.threadIds.includes(a.id)));
   const summary = main ? { agent: main, children: members.filter((a) => a !== main).map((agent) => ({ agent, children: [] })) } : null;
@@ -270,6 +390,17 @@ function WorkstreamCard(props: { ws: WorkstreamView; roots: TreeNode[]; expanded
           />
           {/* No thread list: the map shows every thread you talk to (Main on the root, one thread per idea)
               with its Open button. The orchestrator and its workers work behind the scenes (All sessions). */}
+          {memberForest.length > 0 && (
+            <div className="ws-agents">
+              <SubagentTree
+                nodes={memberForest}
+                renderWorker={props.renderWorker}
+                expandedParents={props.expandedParents}
+                showAllSubagents={props.showAllSubagents}
+                onToggleParent={props.onToggleParent}
+              />
+            </div>
+          )}
           {behind > 0 && (
             <p className="empty small">
               {behind} agent{behind === 1 ? "" : "s"} working behind the scenes ({hasAdvisors ? "orchestrator, advisors and workers" : "orchestrator and workers"}); see All sessions.
@@ -308,7 +439,9 @@ function Chips({ node }: { node: TreeNode }) {
  */
 export function Following(props: FollowingProps) {
   const { agents, now, query, missing, unavailable, renderOpen, workstreams, actions } = props;
-  const [open, toggle] = useOpenThreads();
+  const [open, toggle] = useStoredSet(OPEN_KEY);
+  const [expandedParents, toggleParentSubagents] = useStoredSet(SUBAGENT_FOLD_KEY);
+  const [showSubagents, setShowSubagents] = useStoredBool(SHOW_SUBAGENTS_KEY);
   const forest = useMemo(() => buildForest(agents), [agents]);
   const members = useMemo(() => new Set(workstreams.flatMap((w) => w.threadIds)), [workstreams]);
   const boardSeats = props.boardSeats ?? EMPTY_SEATS;
@@ -331,6 +464,16 @@ export function Following(props: FollowingProps) {
 
   return (
     <>
+      <div className="ws-toolbar">
+        <label className="toggle">
+          <input
+            type="checkbox"
+            checked={showSubagents}
+            onChange={(e) => setShowSubagents(e.target.checked)}
+          />
+          Show subagents
+        </label>
+      </div>
       {shownWorkstreams.map((w) => (
         <WorkstreamCard
           key={`ws:${w.id}`}
@@ -339,6 +482,9 @@ export function Following(props: FollowingProps) {
           roots={forest}
           expanded={open.has(`ws:${w.id}`)}
           onToggle={() => toggle(`ws:${w.id}`)}
+          expandedParents={expandedParents}
+          showAllSubagents={showSubagents}
+          onToggleParent={toggleParentSubagents}
         />
       ))}
       {workstreams.length === 0 && (
@@ -379,19 +525,33 @@ export function Following(props: FollowingProps) {
         <section className="suggest">
           <h3>Threads in no workstream (user-interface role)</h3>
           <ul>
-            {suggested.map((a) => (
-              <li key={a.key}>
-                <span className="name" title={a.title}>
-                  {a.title}
-                </span>
-                <span className="sub">
-                  {SOURCE_NAME[a.source]} · {activityText(a, now)}
-                  {projectName(a) && ` · ${projectName(a)}`}
-                </span>
-                {renderOpen(a)}
-                <WorkstreamPicker agent={a} workstreams={workstreams} actions={actions} />
-              </li>
-            ))}
+            {suggested.map((a) => {
+              const node = findNode(forest, a.key);
+              return (
+                <li key={a.key} className={node && node.children.length > 0 ? "suggest-with-subagents" : undefined}>
+                  <span className="name" title={a.title}>
+                    {a.title}
+                  </span>
+                  <span className="sub">
+                    {SOURCE_NAME[a.source]} · {activityText(a, now)}
+                    {projectName(a) && ` · ${projectName(a)}`}
+                  </span>
+                  {renderOpen(a)}
+                  <WorkstreamPicker agent={a} workstreams={workstreams} actions={actions} />
+                  {node && node.children.length > 0 && (
+                    <ul className="tree suggest-subagents">
+                      <SubagentBranchChildren
+                        node={node}
+                        renderWorker={props.renderWorker}
+                        expandedParents={expandedParents}
+                        showAllSubagents={showSubagents}
+                        onToggleParent={toggleParentSubagents}
+                      />
+                    </ul>
+                  )}
+                </li>
+              );
+            })}
           </ul>
         </section>
       )}
