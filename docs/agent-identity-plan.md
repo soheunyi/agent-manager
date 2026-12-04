@@ -18,7 +18,11 @@ Today the manager treats a herdr pane as the agent in several places. This cause
    no session ID for w8:pE, and nothing else compared sessions.
 3. Wrong title: the agy CLI pane w6:pK showed as "agy". Its chat is "Paper Framing Project Discussion"
    in the agy CLI's own store. The manager takes a herdr agent's title from the pane title.
-4. Two ways to name one kind of thing: a desktop chat is keyed by its session ID
+4. Idle workers ignored: on 2026-12-04 the orchestrator split 3 new panes (w8:pG, pH, pJ) while 4
+   assigned workers were idle (w8:p4, p6, p8, pE). Its reason: the idle panes ran another model tier.
+   A worker keeps its old label ("step0", "board-seat-start") after its task ends, and the manager has
+   no "free for new work" state, so an idle worker looks taken.
+5. Two ways to name one kind of thing: a desktop chat is keyed by its session ID
    (`codex-app:<thread>`), but a herdr agent is keyed by its pane (`herdr:w6:pK`).
 
 ## Current state (facts from the code)
@@ -54,6 +58,60 @@ Today the manager treats a herdr pane as the agent in several places. This cause
 | codex | thread ID | Codex thread store (already read by `codexApp.ts`) |
 | agy-app | conversation ID | `~/.gemini/antigravity/conversation_summaries.db` (already read) |
 | agy-cli | conversation ID | `~/.gemini/antigravity-cli/conversation_summaries.db` (new, read only) |
+
+## Server dispatch
+
+Decided with the user on 2026-12-04 (after the incident in problem 4). The server, not the orchestrator,
+starts and places workers. Starting a new worker pane is allowed only when no worker slot is free.
+
+1. New op `op:"dispatch"` (a new op; existing ops keep their names and parameters). Input: brief, idea
+   (or the whole workstream), label, optional `followUp` (the earlier task or worker this continues),
+   optional kind and model.
+2. Orchestrator states intent only: `followUp` or a new task. The server cannot judge whether a brief
+   continues earlier work, so the orchestrator says so.
+3. Reuse or fresh, decided by the server:
+   - Follow-up and the earlier worker is available and idle for less than 15 minutes (likely warm prompt
+     cache): type the brief into the same chat.
+   - Follow-up and the worker is cold (15 minutes or more) or busy: a fresh session in a slot. The server
+     adds a handoff to the brief: the earlier worker's final summary and the files it changed
+     (`git diff --stat`).
+   - New task: always a fresh session in an available slot.
+   - The 15-minute window is a guess at the prompt-cache life. Tune it with the usage rings.
+4. Slot choice: an available slot of the asked kind. If the slot runs another model, restart the agent in
+   that slot with the asked model. The usage rule overrides the asked provider when it has under 10%
+   left (prefer the provider with the most headroom; never a provider with a sign-in error).
+5. Available slot: a worker that dispatch started, idle or done, whose last turn ended and with no message
+   waiting. The old label is history, not "taken".
+6. Cap: 6 workers per workstream. No slot free and at the cap: queue the task and send it to the first
+   slot that frees up. The orchestrator sees it as queued. Below the cap with no free slot: open a new
+   slot.
+7. Dispatch only: the skill forbids the orchestrator to run `herdr pane split` or `herdr agent start` for
+   workers. The server alerts Main once about any agent pane in the workstream's workers tab, or any
+   worker assign, that dispatch did not start.
+8. Worker panes live in a "workers" herdr tab per workstream (like the advisory-board tab).
+9. The server marks each session it starts as a worker session (provenance). This is what lets the page
+   hide workers (next section).
+10. Existing hand-started workers (w8:p4, w8:p6, w8:p8, w8:pE): close them when dispatch ships. Dispatch
+    opens new slots as needed.
+11. Main's briefs name what to do, not which panes; until dispatch ships, they name the idle panes and
+    never allow fresh ones.
+
+## Worker visibility
+
+The user does not pick worker chats, so the page hides them. Workers show only where the user must act.
+
+1. Default: dispatch workers and native subagents (Codex or Claude helpers) are not in the Following list
+   and not in any thread picker.
+2. One status line per workstream card, for example "2 working, 1 queued". A click opens a read-only list
+   of the workers.
+3. Exceptions surface at once: a blocked worker (approval or question) alerts Main, as today, and shows a
+   page banner with a "Go to pane" button. Sign-in errors and a worker that stops twice also alert Main.
+4. History: each finding links the worker chat that produced it. Open shows or resumes it.
+5. Workers can never be Main or an idea thread. The pickers refuse them and the server refuses
+   `addThread` for a dispatch worker (HTTP 409).
+6. Headless runs that the manager starts (for example `agy -p` for usage reads or board inner thoughts)
+   are tagged at creation and never listed.
+7. Hiding the user's own old chats is a separate topic, not in this plan.
 
 ## Matching rules
 
@@ -104,6 +162,10 @@ The registry already has stable row IDs, so the migration only merges and cleans
 3. Location as its own field; the page and `reach` use it. Pane ID lookup goes through it.
 4. Migration script (dry run, then the approved run).
 5. Revive check compares sessions, pane titles and launch arguments.
+6. Server dispatch (section "Server dispatch"): op:dispatch, slots, warm reuse, handoff, cap and queue,
+   workers tab, provenance tag, skill text, alert on hand-started workers.
+7. Worker visibility (section "Worker visibility"): hide workers and subagents, workstream status line,
+   blocked banner, finding links, picker and addThread refusal, headless tag.
 
 ## Tests (new files only)
 
@@ -113,6 +175,13 @@ The registry already has stable row IDs, so the migration only merges and cleans
 - The same Codex thread in the Codex app and in a herdr pane is one row.
 - agy-cli title shows for a herdr agy pane; no row in the store keeps the pane title.
 - Migration dry run lists merges and changes nothing.
+- Dispatch: a new task goes to an available slot, never a new pane while one is free.
+- Dispatch: a follow-up within 15 minutes reuses the chat; after 15 minutes it gets a fresh session and the
+  handoff.
+- Dispatch: at the cap of 6 with no free slot, the task is queued and sent when a slot frees up.
+- Dispatch: a slot with another model is restarted with the asked model, in the same pane.
+- Visibility: dispatch workers and subagents are absent from the Following list and the pickers; addThread
+  refuses a dispatch worker.
 
 ## Risks
 
@@ -137,6 +206,12 @@ The registry already has stable row IDs, so the migration only merges and cleans
 | Q8 | Builders | agy Hydrogen High workers through the orchestrator for matching and migration; Hydrogen Medium for titles. Main reviews every diff. |
 | Q9/Q10 | Checkout | The main checkout, on `agent-identity`. The live server keeps the advisory board. The user restarts only when Main says a step is ready. |
 | Q11 | Delivery | One build step per round: build, review, the user restarts and tries it, then the next step. |
+| Q12 | Who starts workers | The server, through op:dispatch only. The orchestrator states intent (new task or follow-up). |
+| Q13 | Full slots | Queue at the cap. Cap: 6 workers per workstream. |
+| Q14 | Warm reuse | 15 minutes. Cold follow-ups get a fresh session plus a summary and changed-file handoff. |
+| Q15 | Model | The orchestrator may ask for a kind and model; the server fits it to a slot (restart in place). |
+| Q16 | Visibility | Workers and subagents hidden; one status line per workstream; blocked banner with Go to pane; findings link worker chats; workers can never be threads. |
+| Q17 | Panes | A workers tab per workstream. Close the current hand-started workers when dispatch ships. |
 
 Effects on the sections above:
 
