@@ -533,6 +533,19 @@ export class Registry {
   private matchHerdr(v: AgentView, now: number): RegistryRow {
     const h = v.herdr!;
     let found: RegistryRow | undefined;
+    // herdr's session ID for agy is not reliable: it can change every few seconds while the same agent
+    // runs (apparently the newest Antigravity conversation, which `agy -p` calls create), and two panes
+    // can get the same one. So for agy, a live row in the same pane wins, and its first session is kept.
+    if (v.kind === "agy") {
+      const live = this.db
+        .prepare("select * from agents where source = 'herdr' and ended_at is null and pane_id = ? and kind = ? order by created_at desc limit 1")
+        .get(h.paneId, v.kind) as RegistryRow | undefined;
+      if (live) {
+        const session = live.agent_session ?? h.agentSession;
+        this.db.prepare("update agents set agent_session = ?, last_seen_at = ? where id = ?").run(session, now, live.id);
+        return { ...live, agent_session: session, last_seen_at: now };
+      }
+    }
     if (h.agentSession) {
       found = this.db
         .prepare("select * from agents where source = 'herdr' and agent_session = ? order by created_at desc limit 1")
