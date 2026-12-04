@@ -100,8 +100,10 @@ Dispatch work. Do not wait for it:
 4. When a notice shows a finished turn: read the tail. If you need more, run `herdr agent read <pane ID> --lines 60`. Post the result as a finding on the worker's idea (section 7). Send the result to the idea's thread with section 4.
 5. When a notice shows a blocked worker: do not answer the approval. The server already alerted the user. Only the user answers approvals.
 6. When a notice shows a stopped worker, revive it one time:
-   - Run `op:"health"` (section 7). If the stopped worker has a `resume` command (for example `claude --resume <id>`), run it in a new pane. Assign the new pane (section 3).
-   - If there is no `resume` command, start the worker fresh and send the brief again.
+   - Run `op:"health"` (section 7). Read the stopped worker's `resume` command (for example `claude --resume <id>`) and its old `pane`.
+   - Reuse the old pane if it is still open. Check with `herdr pane get <old pane>`. If it is open, start the agent in it: `herdr agent start <label> --kind <kind> --pane <old pane> -- <resume arguments>`. If it is closed, split a new pane and start the agent there.
+   - If there is no `resume` command, start the worker fresh in the same pane and send the brief again.
+   - Assign the revived agent with the same idea and the same label (section 3). This takes the stopped record off the map. Do not leave two workers with one label.
    - Revive each task only one time. If the worker stops again, do not revive it. Tell the workstream's Main thread (the user) with section 4.
 7. Each time you wake, run `op:"health"` first. Handle the other problems: an idle worker with no result, messages to a thread that stay unread, and send errors.
 

@@ -131,6 +131,20 @@ export async function sendMessage(ctx: ActionContext, body: Partial<SendRequest>
  * A message from the Agent Manager itself (from = null, via "am"), for alerts to a workstream's Main
  * thread: a worker or the orchestrator needs the user. Queued and woken like any message to a thread.
  */
+/** Takes stopped workers with this idea and label off the map; returns their IDs. */
+function retireStoppedTwins(ctx: ActionContext, wsId: string, idea: string, label: string, keep: string, by: string, now: number): string[] {
+  const places = contextPlaces(ctx);
+  const out: string[] = [];
+  for (const a of ctx.agents) {
+    if (!a.stopped || !a.id || a.id === keep || a.ideaLabel !== label) continue;
+    const p = places.of(a);
+    if (p.kind !== "worker" || p.ws.id !== wsId || (a.ideaId ?? wsId) !== idea) continue;
+    ctx.registry.setAgentIdea(a.id, null, by, now);
+    out.push(a.id);
+  }
+  return out;
+}
+
 export async function managerMessage(ctx: ActionContext, to: AgentView, text: string): Promise<SendResult> {
   return wakeAfterQueue(ctx, to, await deliver(ctx, null, to, text));
 }
@@ -332,8 +346,11 @@ export function ideaAction(ctx: ActionContext, body: Partial<IdeaRequest>): unkn
         throw new RegistryError(403, "that agent is a thread or an orchestrator, not a worker");
       }
       if (place.kind === "worker" && place.ws.id !== ws.id) throw new RegistryError(403, "that agent works for another workstream");
-      ctx.registry.setAgentIdea(agent.id, node, actor.id, now, typeof body.label === "string" ? body.label : null);
-      return { agent: agent.id, idea: node };
+      const label = typeof body.label === "string" ? body.label : null;
+      ctx.registry.setAgentIdea(agent.id, node, actor.id, now, label);
+      // A revived worker takes over its stopped record: same idea and label (live test 2026-12-03).
+      const replaced = label ? retireStoppedTwins(ctx, ws.id, node, label, agent.id, actor.id, now) : [];
+      return replaced.length ? { agent: agent.id, idea: node, replaced } : { agent: agent.id, idea: node };
     }
     case "unassign": {
       // Take a worker off the map (for example one that stopped or crashed).

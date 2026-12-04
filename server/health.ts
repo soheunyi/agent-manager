@@ -18,6 +18,24 @@ export function resumeCommand(a: AgentView, names = codexThreadNames()): string 
 }
 
 /**
+ * How to revive a stopped worker (live test 2026-12-03: the orchestrator resumed a worker in a new pane,
+ * which left the old pane empty and two records with the same label). Reuse the old pane when it is open;
+ * assigning the revived agent the same idea and label takes the stopped record off the map.
+ */
+function reviveDetail(a: AgentView, label: string | null, cmd: string | null): string {
+  const pane = a.stopped?.paneId;
+  const args = cmd ? cmd.slice(a.kind.length + 1) : null;
+  const start = args && pane ? `herdr agent start ${label ?? "worker"} --kind ${a.kind} --pane ${pane} -- ${args}` : null;
+  const where = pane
+    ? `Reuse its old pane ${pane} if it is still open (herdr pane get ${pane}); else split a new pane and use that pane ID.`
+    : "Split a new pane for it.";
+  const what = cmd
+    ? `revive it once with: ${cmd}${start ? ` (in its old pane: ${start})` : ""}`
+    : "no verified session to resume, so start it fresh and resend the brief";
+  return `herdr no longer lists it; ${what}. ${where} Then assign the revived agent with the same idea and label${label ? ` ("${label}")` : ""}; that takes this stopped record off the map.`;
+}
+
+/**
  * The session ID to resume a stopped herdr agent with, or null. For Codex, herdr's session ID can name
  * another thread (all Codex agents share one daemon; see codexThreads.ts), so it is used only when that
  * thread's name matches the agent's last pane title.
@@ -314,6 +332,8 @@ export function healthReport(input: HealthInput, names = codexThreadNames()) {
         status,
         lastActivityAt: a.lastActivityAt ?? null,
         resume: status === "stopped" ? resumeCommand(a, names) : null,
+        /** For a stopped worker: its old pane. Reuse it when it is still open, so no empty pane is left behind. */
+        pane: status === "stopped" ? (a.stopped?.paneId ?? null) : null,
       });
       if (status === "blocked") problems.push({ kind: "worker-blocked", agent: refOf(a), detail: "waits at an approval or a question in its pane" });
       else if (status === "stopped") {
@@ -321,9 +341,7 @@ export function healthReport(input: HealthInput, names = codexThreadNames()) {
         problems.push({
           kind: "worker-stopped",
           agent: refOf(a),
-          detail: cmd
-            ? `herdr no longer lists it; revive it once with: ${cmd}`
-            : "herdr no longer lists it; no verified session to resume, so start it fresh and resend the brief",
+          detail: reviveDetail(a, p.label, cmd),
         });
       }
       else if (status === "idle" || status === "done") problems.push({ kind: "worker-idle", agent: refOf(a), detail: "not working; if you gave it a task, read its pane for the result" });
