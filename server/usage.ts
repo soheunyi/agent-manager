@@ -1,5 +1,6 @@
 // Subscription usage per provider. Codex: the rate_limits object in the newest rollout file.
-// Claude: a file the Claude status line script writes. Antigravity: no signal.
+// Claude: `claude -p "/usage"` (both windows), else the file the Claude status line script writes.
+// Antigravity: `agy -p "/usage"`.
 // Every reader fails open: an error becomes a note, never a throw.
 
 import { execFile } from "node:child_process";
@@ -191,6 +192,144 @@ export function readClaudeUsage(file: string = CLAUDE_USAGE_FILE, now: number = 
   }
 }
 
+// ---------- Claude, live: `claude -p "/usage"` ----------
+
+export const CLAUDE_USAGE_MS = 5 * 60_000;
+const CLAUDE_TIMEOUT_MS = 30_000;
+const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+
+/** Offset of `tz` from UTC at `at`, in ms. */
+function zoneOffset(at: number, tz: string): number {
+  const parts = new Intl.DateTimeFormat("en-US", { timeZone: tz, hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", second: "numeric" }).formatToParts(new Date(at));
+  const get = (t: string) => Number(parts.find((p) => p.type === t)?.value);
+  return Date.UTC(get("year"), get("month") - 1, get("day"), get("hour"), get("minute"), get("second")) - (at - (at % 1000));
+}
+
+/**
+ * Parses a reset phrase such as "Dec 4 at 4pm (America/New_York)" or "Dec 8 at 10:30pm (America/New_York)".
+ * Returns epoch ms, or null when the phrase has another shape. The year is the one that puts the time
+ * nearest after `now`.
+ */
+export function parseResetPhrase(phrase: string, now: number): number | null {
+  const m = /^([A-Za-z]{3})[a-z]*\s+(\d{1,2})(?:\s+at\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm))?\s*(?:\(([^)]+)\))?$/i.exec(phrase.trim());
+  if (!m) return null;
+  const month = MONTHS.indexOf(m[1]!.toLowerCase());
+  if (month < 0) return null;
+  let hour = m[3] ? Number(m[3]) % 12 : 0;
+  if (m[5]?.toLowerCase() === "pm") hour += 12;
+  const minute = m[4] ? Number(m[4]) : 0;
+  const tz = m[6] ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const year = new Date(now).getUTCFullYear();
+  for (const y of [year - 1, year, year + 1]) {
+    const guess = Date.UTC(y, month, Number(m[2]), hour, minute);
+    let at: number;
+    try {
+      at = guess - zoneOffset(guess, tz);
+    } catch {
+      return null; // unknown time zone
+    }
+    if (at > now - 86_400_000) return at;
+  }
+  return null;
+}
+
+interface ClaudeReading {
+  windows: UsageWindow[];
+  updatedAt: number | null;
+  note: string | null;
+  authError: string | null;
+}
+
+/**
+ * Parses the JSON of `claude -p "/usage" --output-format json`. Its `result` text has lines such as
+ * "Current session: 5% used · resets Dec 4 at 4pm (America/New_York)" (the 5-hour window) and
+ * "Current week (all models): 44% used · resets Dec 8 at 10pm (America/New_York)". Throws when no line is found.
+ */
+export function parseClaudeUsage(text: string, now: number): ClaudeReading {
+  const data: unknown = JSON.parse(text);
+  const result = isObj(data) && typeof data.result === "string" ? data.result : "";
+  const windows: UsageWindow[] = [];
+  const lines: [RegExp, string, number][] = [
+    [/^Current session:\s*([\d.]+)% used(?:\s*·\s*resets\s+(.+))?$/m, "five_hour", 300],
+    [/^Current week \(all models\):\s*([\d.]+)% used(?:\s*·\s*resets\s+(.+))?$/m, "seven_day", 10080],
+  ];
+  for (const [re, name, minutes] of lines) {
+    const m = re.exec(result);
+    if (!m) continue;
+    windows.push({ name, usedPercent: Number(m[1]), resetsAt: m[2] ? parseResetPhrase(m[2], now) : null, windowMinutes: minutes });
+  }
+  if (windows.length === 0) throw new Error(`no usage lines in the /usage output: ${result.slice(0, 160)}`);
+  return { windows, updatedAt: now, note: null, authError: null };
+}
+
+/** Runs the real command: no shell, cwd = temp dir, no MCP servers, no settings (so no hooks or status line), nothing saved. */
+export function runClaudeUsage(): Promise<string> {
+  const args = ["-p", "/usage", "--output-format", "json", "--no-session-persistence", "--strict-mcp-config", "--setting-sources", ""];
+  return new Promise((resolve, reject) => {
+    execFile("claude", args, { cwd: os.tmpdir(), timeout: CLAUDE_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
+      if (!err) return resolve(stdout);
+      const code = (err as NodeJS.ErrnoException).code;
+      const why = code === "ENOENT" ? "the claude binary was not found" : err.message;
+      reject(new Error(`${why}\n${String(stdout ?? "")}\n${String(stderr ?? "")}`.trim()));
+    });
+  });
+}
+
+export class ClaudeUsageCache {
+  private reading: ClaudeReading | null = null;
+  private lastStart: number | null = null;
+  private running = false;
+  private run: () => Promise<string>;
+  private every: number;
+  constructor(run: () => Promise<string> = runClaudeUsage, every: number = CLAUDE_USAGE_MS) {
+    this.run = run;
+    this.every = every;
+  }
+
+  /** Starts a background run when due and none is in flight. Never blocks. Returns the run, or null. */
+  refreshIfDue(now: number): Promise<void> | null {
+    if (this.running || (this.lastStart !== null && now - this.lastStart < this.every)) return null;
+    this.running = true;
+    this.lastStart = now;
+    return this.run()
+      .then((out) => {
+        try {
+          this.reading = parseClaudeUsage(out, Date.now());
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          this.reading = { windows: [], updatedAt: null, note: `Claude /usage unreadable: ${msg.slice(0, 200)}`, authError: authErrorOf("claude", out) };
+        }
+      })
+      .catch((err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.reading = { windows: [], updatedAt: null, note: `Claude /usage unavailable: ${msg.split("\n")[0]!.slice(0, 200)}`, authError: authErrorOf("claude", msg) };
+      })
+      .finally(() => {
+        this.running = false;
+      });
+  }
+
+  /** The cached reading (null before the first run ends); starts a refresh when due. */
+  get(now: number): ClaudeReading | null {
+    void this.refreshIfDue(now);
+    return this.reading;
+  }
+}
+
+const claudeCache = new ClaudeUsageCache();
+
+/**
+ * Claude usage: the `/usage` reading when it has windows, else the status-line file. A sign-in error
+ * from `/usage` is kept on either one.
+ */
+export function claudeUsage(now: number = Date.now(), cache: ClaudeUsageCache = claudeCache, file: string = CLAUDE_USAGE_FILE): ProviderUsage {
+  const live = cache.get(now);
+  if (live && live.windows.length > 0) return build("claude", null, live.windows, live.updatedAt, now, null);
+  const fromFile = readClaudeUsage(file, now);
+  if (!live) return fromFile;
+  return { ...fromFile, authError: live.authError ?? fromFile.authError, note: fromFile.windows.length > 0 ? fromFile.note : live.note ?? fromFile.note };
+}
+
 // ---------- Antigravity ----------
 
 export const AGY_USAGE_MS = 5 * 60_000;
@@ -320,5 +459,5 @@ export function readAgyUsage(now: number = Date.now(), cache: AgyUsageCache = ag
 }
 
 export function readUsage(now: number = Date.now()): ProviderUsage[] {
-  return [readClaudeUsage(CLAUDE_USAGE_FILE, now), readCodexUsage(CODEX_SESSIONS_DIR, now), readAgyUsage(now)];
+  return [claudeUsage(now), readCodexUsage(CODEX_SESSIONS_DIR, now), readAgyUsage(now)];
 }

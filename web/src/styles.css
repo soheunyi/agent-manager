@@ -1366,7 +1366,7 @@ ul {
   vertical-align: middle;
 }
 
-/* Subscription usage: one chip per provider, with a ring per window that fills as it is used. */
+/* Subscription usage: one chip per provider, with a ring per window whose colored arc is the share left. */
 .usage-bar {
   display: flex;
   flex-wrap: wrap;
@@ -1390,6 +1390,41 @@ ul {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+}
+.usage-window,
+.usage-provider {
+  position: relative;
+  cursor: default;
+  outline: none;
+}
+/* Hover card, in the style of the Claude app's usage tooltip. */
+.usage-tip {
+  display: none;
+  position: absolute;
+  top: calc(100% + 8px);
+  left: -8px;
+  z-index: 50;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: #1b1b1a;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 400;
+  white-space: nowrap;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
+  pointer-events: none;
+}
+.usage-tip small {
+  color: #a3a39c;
+  font-size: 12px;
+}
+.usage-window:hover .usage-tip,
+.usage-window:focus-visible .usage-tip,
+.usage-provider:hover .usage-tip,
+.usage-provider:focus-visible .usage-tip {
+  display: flex;
 }
 .usage-ring {
   flex: none;
