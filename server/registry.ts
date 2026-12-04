@@ -8,6 +8,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { IDEA_STATUSES, ROLES, type AgentPatch, type AgentView, type IdeaPending, type IdeaStatus, type Role } from "../shared/types.ts";
 import { BoardStore, deleteWorkstreamBoards, migrateBoardTables } from "./boardStore.ts";
+import { codexPaneSession, codexThreadNames, titleName, type CodexPaneSessionMatch } from "./codexThreads.ts";
 import { herdrProduct } from "./snapshot.ts";
 import type { AgySessionCheckInput, AgySessionVerdict } from "./sources/agyCli.ts";
 
@@ -35,6 +36,7 @@ export interface RegistryRow {
 
 export interface ReconcileOptions {
   verifyAgySession?: (input: AgySessionCheckInput) => AgySessionVerdict;
+  codexNames?: ReadonlyMap<string, string>;
 }
 
 export interface MessageRow {
@@ -163,6 +165,18 @@ export interface StatusEventRow {
   at: number;
 }
 
+export interface DispatchWorkerRow {
+  agent_id: string;
+  workstream_id: string;
+  task: string | null;
+  label: string | null;
+  started_at: number;
+  last_task_at: number;
+  closed_at: number | null;
+}
+
+const rowRegistry = new WeakMap<RegistryRow, Registry>();
+
 export class Registry {
   private readonly db: DatabaseSync;
   readonly boards: BoardStore;
@@ -269,6 +283,16 @@ export class Registry {
       create unique index if not exists agents_external on agents(source, external_id) where external_id is not null;
       create index if not exists agents_session on agents(source, agent_session);
       create index if not exists agents_pane on agents(source, pane_id) where ended_at is null;
+      create table if not exists dispatch_workers (
+        agent_id      text primary key,
+        workstream_id text not null,
+        task          text,
+        label         text,
+        started_at    integer not null,
+        last_task_at  integer not null,
+        closed_at     integer
+      );
+      create index if not exists dispatch_workers_ws on dispatch_workers(workstream_id, closed_at);
     `);
     this.ensureThreadTitle();
     this.ensureAgentColumns();
@@ -470,17 +494,29 @@ export class Registry {
       .all(agentId, since) as unknown as StatusEventRow[];
   }
 
+  private track(row: RegistryRow): RegistryRow {
+    rowRegistry.set(row, this);
+    return row;
+  }
+
+  private trackAll(rows: RegistryRow[]): RegistryRow[] {
+    for (const r of rows) rowRegistry.set(r, this);
+    return rows;
+  }
+
   get(id: string): RegistryRow | undefined {
-    return this.db.prepare("select * from agents where id = ?").get(id) as RegistryRow | undefined;
+    const row = this.db.prepare("select * from agents where id = ?").get(id) as RegistryRow | undefined;
+    return row ? this.track(row) : undefined;
   }
 
   /** Finds the current live herdr agent row whose location is `paneId` (excluding transient unknown-kind placeholders). */
   liveByPane(paneId: string): RegistryRow | undefined {
-    return this.db
+    const row = this.db
       .prepare(
         "select * from agents where source = 'herdr' and ended_at is null and pane_id = ? and coalesce(kind, 'unknown') != 'unknown' order by created_at desc, rowid desc limit 1",
       )
       .get(paneId) as RegistryRow | undefined;
+    return row ? this.track(row) : undefined;
   }
 
   /**
@@ -501,7 +537,7 @@ export class Registry {
     this.db.exec("begin");
     try {
       for (const v of views) {
-        if (v.source !== "herdr") out.set(v.key, this.matchExternal(v, now));
+        if (v.source !== "herdr") out.set(v.key, this.track(this.matchExternal(v, now)));
       }
 
       const findLivePaneRow = (paneId: string): RegistryRow | undefined => this.liveByPane(paneId);
@@ -538,6 +574,17 @@ export class Registry {
       };
 
       // Pass 0: resolve cross-pane claims for `(product, reportedSession)` deterministically.
+      const codexNames = options.codexNames ?? codexThreadNames();
+      const codexMatches = new Map<number, CodexPaneSessionMatch>();
+      const getCodexMatch = (idx: number, view: AgentView): CodexPaneSessionMatch => {
+        let m = codexMatches.get(idx);
+        if (!m) {
+          m = codexPaneSession(view, views, codexNames);
+          codexMatches.set(idx, m);
+        }
+        return m;
+      };
+
       interface Claim {
         idx: number;
         paneId: string;
@@ -546,14 +593,21 @@ export class Registry {
         rank: number;
       }
       const claimsByKey = new Map<string, Claim[]>();
-      const viewClaims = new Map<number, { claimKey: string; rank: number }>();
+      const viewClaims = new Map<number, { claimKey: string; session: string; rank: number }>();
 
       for (let i = 0; i < views.length; i++) {
         const v = views[i]!;
         if (v.source !== "herdr" || !v.herdr) continue;
         const product = herdrProduct(v.kind);
-        const reportedSession = v.herdr.agentSession || null;
-        if (!product || !reportedSession) continue;
+        if (!product) continue;
+
+        let reportedSession = v.herdr.agentSession || null;
+        if (product === "codex") {
+          const cm = getCodexMatch(i, v);
+          if (cm.status === "matched") reportedSession = cm.sessionId;
+          else if (cm.status === "ambiguous" || cm.status === "mismatch") reportedSession = null;
+        }
+        if (!reportedSession) continue;
 
         const paneId = v.herdr.paneId;
         const paneCwd = v.projects[0] ?? null;
@@ -582,7 +636,7 @@ export class Registry {
 
         if (rank > 0) {
           const claimKey = `${product}\0${reportedSession}`;
-          viewClaims.set(i, { claimKey, rank });
+          viewClaims.set(i, { claimKey, session: reportedSession, rank });
           const list = claimsByKey.get(claimKey) ?? [];
           list.push({ idx: i, paneId, product, session: reportedSession, rank });
           claimsByKey.set(claimKey, list);
@@ -630,7 +684,7 @@ export class Registry {
           this.db.prepare("update agents set title = ?, cwd = ? where id = ?").run(v.title, cwd, row.id);
           row = { ...row, title: v.title, cwd };
         }
-        out.set(v.key, row);
+        out.set(v.key, this.track(row));
         return row;
       };
 
@@ -638,7 +692,7 @@ export class Registry {
         const v = views[i]!;
         const h = v.herdr!;
         const product = herdrProduct(v.kind)!;
-        const reportedSession = h.agentSession!;
+        const reportedSession = viewClaims.get(i)!.session;
         const livePaneRow = findLivePaneRow(h.paneId);
         const bySession = findByProductSession(product, v.kind, reportedSession);
 
@@ -672,8 +726,16 @@ export class Registry {
         const h = v.herdr!;
         const product = herdrProduct(v.kind)!;
         const livePaneRow = findLivePaneRow(h.paneId);
+        const codexContradicted = (() => {
+          if (product !== "codex" || !livePaneRow?.agent_session) return false;
+          const paneTitle = titleName(v.title).trim();
+          const isPlaceholder = !paneTitle || v.title === h.paneId || v.title === `herdr:${h.paneId}`;
+          if (isPlaceholder) return false;
+          const knownName = codexNames.get(livePaneRow.agent_session);
+          return knownName !== undefined && knownName.trim() !== paneTitle;
+        })();
         let row: RegistryRow;
-        if (livePaneRow && herdrProduct(livePaneRow.kind) === product) {
+        if (livePaneRow && herdrProduct(livePaneRow.kind) === product && !codexContradicted) {
           // Rule 3 / flicker rejection / conflict fallback: keep pane's existing row and retained session.
           const sessionUnknown = livePaneRow.agent_session ? 0 : 1;
           const nextProduct = livePaneRow.product ?? safeProductFor(livePaneRow.id, product, livePaneRow.agent_session);
@@ -723,13 +785,14 @@ export class Registry {
 
   /** herdr agents that stopped at or after `since`, newest first. They are shown as stopped rows. */
   recentlyStoppedHerdr(since: number): RegistryRow[] {
-    return this.db
+    const rows = this.db
       // kind "unknown": herdr lists a pane briefly before it detects the agent kind (for example while an
       // agent starts). Such records are not real agents to show.
       .prepare(
         "select * from agents where source = 'herdr' and ended_at is not null and ended_at >= ? and coalesce(kind, 'unknown') != 'unknown' order by ended_at desc limit 100",
       )
       .all(since) as unknown as RegistryRow[];
+    return this.trackAll(rows);
   }
 
   private insert(
@@ -954,6 +1017,9 @@ export class Registry {
     }
     if (this.boards.findSeatByAgentId(agentId)) {
       throw new RegistryError(409, "an advisory board seat cannot be Main or an idea's thread");
+    }
+    if (this.db.prepare("select 1 from dispatch_workers where agent_id = ? and closed_at is null").get(agentId)) {
+      throw new RegistryError(409, "a dispatched worker cannot be Main or an idea's thread");
     }
     const before = this.workstreamOf(agentId);
     if (before === workstreamId) return;
@@ -1258,6 +1324,55 @@ export class Registry {
     for (const v of views) if (v.id) set.run(v.title, v.id, v.title);
   }
 
+  /** Records or refreshes a server-dispatched worker row, keeping original started_at while active on the same workstream. */
+  markDispatched(
+    agentId: string,
+    workstreamId: string,
+    label: string | null,
+    task: string | null,
+    now = Date.now(),
+  ): DispatchWorkerRow {
+    const cleanLabel = typeof label === "string" ? (label.trim() || null) : null;
+    const cleanTask = typeof task === "string" ? (task.trim() || null) : null;
+    this.db
+      .prepare(
+        `insert into dispatch_workers (agent_id, workstream_id, task, label, started_at, last_task_at, closed_at)
+         values (?, ?, ?, ?, ?, ?, null)
+         on conflict(agent_id) do update set
+           workstream_id = excluded.workstream_id,
+           task = excluded.task,
+           label = excluded.label,
+           started_at = case
+             when dispatch_workers.closed_at is not null or dispatch_workers.workstream_id != excluded.workstream_id
+               then excluded.started_at
+             else dispatch_workers.started_at
+           end,
+           last_task_at = excluded.last_task_at,
+           closed_at = null`,
+      )
+      .run(agentId, workstreamId, cleanTask, cleanLabel, now, now);
+    return this.db.prepare("select * from dispatch_workers where agent_id = ?").get(agentId) as unknown as DispatchWorkerRow;
+  }
+
+  /** Lists active server-dispatched worker rows (closed_at is null), optionally filtered by workstreamId. */
+  dispatchedWorkers(workstreamId?: string, includeClosed = false): DispatchWorkerRow[] {
+    if (workstreamId !== undefined) {
+      const sql = includeClosed
+        ? "select * from dispatch_workers where workstream_id = ? order by started_at asc, agent_id asc"
+        : "select * from dispatch_workers where workstream_id = ? and closed_at is null order by started_at asc, agent_id asc";
+      return this.db.prepare(sql).all(workstreamId) as unknown as DispatchWorkerRow[];
+    }
+    const sql = includeClosed
+      ? "select * from dispatch_workers order by started_at asc, agent_id asc"
+      : "select * from dispatch_workers where closed_at is null order by started_at asc, agent_id asc";
+    return this.db.prepare(sql).all() as unknown as DispatchWorkerRow[];
+  }
+
+  /** Closes an active dispatched-worker record at `now` (idempotent if already closed or absent). */
+  closeDispatched(agentId: string, now = Date.now()): void {
+    this.db.prepare("update dispatch_workers set closed_at = ? where agent_id = ? and closed_at is null").run(now, agentId);
+  }
+
   /** All workstreams with their thread IDs (oldest first), by creation time. */
   listWorkstreams(): (WorkstreamRow & { thread_ids: string[] })[] {
     const ws = this.db.prepare("select * from workstreams order by created_at, id").all() as unknown as WorkstreamRow[];
@@ -1268,23 +1383,74 @@ export class Registry {
   }
 }
 
+function resolveDispatchMap(
+  rows: Map<string, RegistryRow>,
+  dispatched?: Registry | ReadonlyMap<string, DispatchWorkerRow> | readonly DispatchWorkerRow[],
+): { hasSource: boolean; active: Map<string, DispatchWorkerRow> } {
+  const active = new Map<string, DispatchWorkerRow>();
+  const add = (list: Iterable<DispatchWorkerRow>) => {
+    for (const d of list) if (d.closed_at === null) active.set(d.agent_id, d);
+  };
+  if (dispatched instanceof Registry) {
+    add(dispatched.dispatchedWorkers());
+    return { hasSource: true, active };
+  }
+  if (dispatched instanceof Map) {
+    add((dispatched as ReadonlyMap<string, DispatchWorkerRow>).values());
+    return { hasSource: true, active };
+  }
+  if (Array.isArray(dispatched)) {
+    add(dispatched);
+    return { hasSource: true, active };
+  }
+  for (const row of rows.values()) {
+    const owner = rowRegistry.get(row);
+    if (owner) {
+      add(owner.dispatchedWorkers());
+      return { hasSource: true, active };
+    }
+  }
+  return { hasSource: false, active };
+}
+
 /**
- * Copies registry data into the views: id, role, note, and the declared parent.
+ * Copies registry data into the views: id, role, note, declared parent, and active dispatch provenance.
  * A declared parent wins over a native one. A parent that is not in the snapshot is dropped,
  * so the agent shows at the top level.
  */
-export function applyRegistry(views: AgentView[], rows: Map<string, RegistryRow>): AgentView[] {
+export function applyRegistry(
+  views: AgentView[],
+  rows: Map<string, RegistryRow>,
+  dispatched?: Registry | ReadonlyMap<string, DispatchWorkerRow> | readonly DispatchWorkerRow[],
+): AgentView[] {
   const keyById = new Map<string, string>();
   for (const v of views) {
     const row = rows.get(v.key);
     if (row) keyById.set(row.id, v.key);
   }
+  const { hasSource: hasDispatchSource, active: dispatchById } = resolveDispatchMap(rows, dispatched);
   const keys = new Set(views.map((v) => v.key));
   return views.map((v) => {
     const row = rows.get(v.key);
     if (!row) return v;
     const declared = row.parent_id ? keyById.get(row.parent_id) : undefined;
-    const out: AgentView = { ...v, id: row.id, role: row.role, roleNote: row.role_note, firstSeenAt: row.created_at };
+    const activeDispatch = dispatchById.get(row.id);
+    const out: AgentView = {
+      ...v,
+      id: row.id,
+      role: row.role,
+      roleNote: row.role_note,
+      firstSeenAt: row.created_at,
+    };
+    if (activeDispatch) {
+      out.dispatch = {
+        by: "server",
+        at: activeDispatch.started_at,
+        ...(activeDispatch.task !== null ? { task: activeDispatch.task } : {}),
+      };
+    } else if (hasDispatchSource) {
+      delete out.dispatch;
+    }
     if (declared) {
       out.parentKey = declared;
       out.parentSource = "declared";
