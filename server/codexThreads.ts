@@ -1,0 +1,72 @@
+// Finds the agent behind a Codex thread ID (`codex-thread:<id>`).
+//
+// Why: Codex CLI agents in herdr run their shell commands in one shared Codex app-server daemon. That
+// daemon keeps the environment of the pane that started it, so `$HERDR_PANE_ID` in every Codex shell
+// names that first pane, not the agent's own pane (seen 2026-12-03: w8:p1 sent as w6:p2). herdr's own
+// Codex hook has the same problem, so herdr's agent_session for Codex panes cannot be trusted either.
+// `$CODEX_THREAD_ID` is correct per thread. Codex writes each thread's name to session_index.jsonl and
+// shows it as the pane's terminal title ("<thread name> | <folder>"), so the name links the two.
+
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import type { AgentView } from "../shared/types.ts";
+
+export const CODEX_THREAD_PREFIX = "codex-thread:";
+const INDEX_FILE = path.join(os.homedir(), ".codex", "session_index.jsonl");
+
+interface IndexLine {
+  id?: string;
+  thread_name?: string;
+}
+
+let cache: { file: string; mtimeMs: number; names: Map<string, string> } | null = null;
+
+/** Thread ID -> latest thread name, from Codex's session index (re-read only when the file changes). */
+export function codexThreadNames(file = INDEX_FILE): Map<string, string> {
+  let mtimeMs: number;
+  try {
+    mtimeMs = fs.statSync(file).mtimeMs;
+  } catch {
+    return new Map();
+  }
+  if (cache && cache.file === file && cache.mtimeMs === mtimeMs) return cache.names;
+  const names = new Map<string, string>();
+  for (const line of fs.readFileSync(file, "utf8").split("\n")) {
+    if (!line.trim()) continue;
+    try {
+      const row = JSON.parse(line) as IndexLine;
+      if (row.id && row.thread_name) names.set(row.id, row.thread_name); // Later lines are renames.
+    } catch {
+      // A line being written right now; skip it.
+    }
+  }
+  cache = { file, mtimeMs, names };
+  return names;
+}
+
+/** The pane title without the " | <folder>" suffix that Codex adds. */
+function titleName(title: string): string {
+  const cut = title.lastIndexOf(" | ");
+  return cut >= 0 ? title.slice(0, cut) : title;
+}
+
+export type CodexThreadMatch = { agent: AgentView } | { error: string };
+
+/**
+ * A Codex desktop thread with that ID, else the one running herdr Codex pane whose title is the
+ * thread's name. Two panes with the same name, or none, is an error: guessing would send as someone else.
+ */
+export function resolveCodexThread(threadId: string, agents: AgentView[], names = codexThreadNames()): CodexThreadMatch {
+  const app = agents.find((a) => a.source === "codex-app" && a.app?.id === threadId);
+  if (app) return { agent: app };
+  const name = names.get(threadId);
+  if (!name) return { error: `Codex thread ${threadId} has no name in ${INDEX_FILE} yet; use your herdr pane ID from your first prompt as ME` };
+  const panes = agents.filter((a) => a.herdr && !a.stopped && a.kind === "codex" && titleName(a.title) === name);
+  if (panes.length === 1) return { agent: panes[0]! };
+  return {
+    error: panes.length
+      ? `${panes.length} herdr Codex panes are named "${name}" (${panes.map((p) => p.herdr!.paneId).join(", ")}); use your herdr pane ID from your first prompt as ME`
+      : `no running herdr Codex pane is named "${name}" (Codex thread ${threadId}); use your herdr pane ID from your first prompt as ME`,
+  };
+}

@@ -1,4 +1,4 @@
-// Antigravity has no link to one chat; Open uses the conversation's project instead.
+// Open a linked Antigravity conversation by ID, with a project or app fallback.
 
 import fs from "node:fs";
 import os from "node:os";
@@ -16,6 +16,16 @@ afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
 describe("Antigravity Open target", () => {
   const agy = (projectId?: string) =>
     view({ key: "agy-app:c", source: "agy-app", app: { id: "c", model: null, ...(projectId ? { projectId } : {}) } });
+
+  it("selects the linked conversation by ID, with or without a project", () => {
+    const id = "da74453f-6455-4ced-a74d-06070115a14a";
+    for (const projectId of ["transport", undefined, "x&prompt=oops"]) {
+      const a = view({ key: `agy-app:${id}`, source: "agy-app", app: { id, model: null, projectId } });
+      expect(openTarget(a, new Map())).toEqual({
+        kind: "agy-chat", id, projectUrl: projectId === "transport" ? "antigravity://open?project=transport" : undefined,
+      });
+    }
+  });
 
   it("opens the conversation's project with the app's own link", () => {
     const a = agy("170eca30-352f-4a45-8437-1d06cddc18be");

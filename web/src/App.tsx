@@ -380,6 +380,11 @@ function TreeRow(props: RowProps) {
           )}
         </span>
         <span className="meta">
+          {a.queued ? (
+            <span className="pill p-queued" title="Messages waiting for this thread to read its inbox.">
+              {a.queued} waiting
+            </span>
+          ) : null}
           {depth === 0 && rowExtra?.(a)}
           {folded && (
             <span className={`kids ${urgent ? `s-${urgent}` : ""}`}>

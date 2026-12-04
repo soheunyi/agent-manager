@@ -86,6 +86,8 @@ export interface AgentView {
   ideaId?: string;
   /** A worker's short label from the orchestrator (for example "reviewer"); 4.15. */
   ideaLabel?: string;
+  /** Messages queued for this desktop-app thread that it has not picked up yet. */
+  queued?: number;
   /** Latest task the agent (or the user) recorded. Separate from the workstream name. */
   task?: TaskView;
   /** Role reported by the app itself (for example a Codex subagent's "architect"). Display only. */
@@ -226,8 +228,11 @@ export interface MessageView {
   text: string;
   sentAt: number;
   via: "web" | "am";
-  outcome: "submitted" | "error";
+  /** "queued": waiting for a desktop-app thread to pick it up. */
+  outcome: "submitted" | "error" | "queued";
   error: string | null;
+  /** When the thread picked up a queued message; null while it waits. */
+  readAt: number | null;
 }
 
 /** Body of POST /api/agents/:id/prompt. */

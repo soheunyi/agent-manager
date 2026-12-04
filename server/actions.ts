@@ -3,9 +3,10 @@
 // explicit, delivered handoff; a failed delivery is logged and the old parent stays.
 
 import type { AgentView, HandoffRequest, SendRequest, TaskRequest, WorkstreamView } from "../shared/types.ts";
-import { nearestWorkstream, orchestratorOf, workstreamMembers } from "../shared/following.ts";
+import { dropSuperseded, nearestWorkstream, orchestratorOf, workstreamMembers } from "../shared/following.ts";
 import { placeIndex } from "../shared/places.ts";
 import type { IdeaView } from "../shared/types.ts";
+import { CODEX_THREAD_PREFIX, resolveCodexThread } from "./codexThreads.ts";
 import { HerdrError } from "./herdr.ts";
 import { MAX_TASK, RegistryError, type MessageRow, type ParentChangeRow, type Registry, type TaskRow } from "./registry.ts";
 
@@ -19,20 +20,40 @@ export interface ActionContext {
   parentOf: Map<string, string | null>;
   /** Sends text to a herdr pane (herdr agent.prompt). */
   prompt: (paneId: string, text: string) => Promise<void>;
+  queueCodexNotice?: (threadId: string, messageId: number) => Promise<void>;
+  /** Resolves with the receiving Claude CLI session ID when it knows it. */
+  sendClaudeNotice?: (hostId: string, cliId: string | null, messageId: number) => Promise<string | void>;
+  /** True when the notice shows up in the receiver's transcript (see desktopNotice.ts). */
+  confirmClaudeNotice?: (cliSessionId: string, messageId: number) => Promise<boolean>;
   now: () => number;
+  /**
+   * The agent kind herdr lists in a pane right now, or null when it lists none (for example an agent that
+   * crashed to a bare shell). Checked just before typing, so text never lands in a shell. Optional in tests.
+   */
+  liveAgentKind?: (paneId: string) => Promise<string | null>;
   /** Workstreams in the current snapshot (for the idea map). */
   workstreams?: WorkstreamView[];
 }
 
-/** Finds an agent by manager ID, snapshot key, or herdr pane ID. */
+/** Finds an agent by manager ID, snapshot key, herdr pane ID, or `codex-thread:<Codex thread ID>`. */
 export function resolveAgentRef(ref: unknown, agents: AgentView[]): AgentView | null {
   if (typeof ref !== "string" || !ref) return null;
+  if (ref.startsWith(CODEX_THREAD_PREFIX)) {
+    const m = resolveCodexThread(ref.slice(CODEX_THREAD_PREFIX.length), agents);
+    return "agent" in m ? m.agent : null;
+  }
   return agents.find((a) => a.id === ref) ?? agents.find((a) => a.key === ref) ?? agents.find((a) => a.herdr?.paneId === ref) ?? null;
 }
 
 function need(ref: unknown, agents: AgentView[], what: string): AgentView {
   const a = resolveAgentRef(ref, agents);
-  if (!a || !a.id) throw new RegistryError(404, `${what} is not in the current snapshot: ${String(ref)}`);
+  if (!a || !a.id) {
+    if (typeof ref === "string" && ref.startsWith(CODEX_THREAD_PREFIX)) {
+      const m = resolveCodexThread(ref.slice(CODEX_THREAD_PREFIX.length), agents);
+      if ("error" in m) throw new RegistryError(404, `${what}: ${m.error}`);
+    }
+    throw new RegistryError(404, `${what} is not in the current snapshot: ${String(ref)}`);
+  }
   return a;
 }
 
@@ -55,14 +76,29 @@ export function setTask(ctx: ActionContext, body: Partial<TaskRequest>): TaskRow
 async function deliver(ctx: ActionContext, from: AgentView | null, to: AgentView, text: string): Promise<MessageRow> {
   const base = { from_agent_id: from?.id ?? null, to_agent_id: to.id, text, via: "am" as const };
   if (to.source !== "herdr" || !to.herdr) {
+    // Desktop-app threads: queue it. The thread picks it up the next time it runs (its prompt hook adds
+    // it to the agent's context, or the skill's inbox call). Nothing reaches a stopped herdr agent.
+    const app = to.source === "claude-app" || to.source === "codex-app" || to.source === "agy-app";
     return ctx.registry.logMessage({
       ...base,
       sent_at: ctx.now(),
-      outcome: "error",
-      error: to.stopped
-        ? "the recipient has stopped (herdr no longer lists it); resume it with Open first"
-        : "no herdr route to this agent (it runs in a desktop app); other routes are not built",
+      outcome: app && !to.stopped ? "queued" : "error",
+      error: app && !to.stopped ? null : to.stopped ? "the recipient has stopped (herdr no longer lists it); resume it with Open first" : "no herdr route to this agent",
     });
+  }
+  if (ctx.liveAgentKind) {
+    const kind = await ctx.liveAgentKind(to.herdr.paneId).catch(() => null);
+    if (kind === null || kind === "unknown" || kind !== to.kind) {
+      return ctx.registry.logMessage({
+        ...base,
+        sent_at: ctx.now(),
+        outcome: "error",
+        error:
+          kind === null || kind === "unknown"
+            ? `no running agent in ${to.herdr.paneId} (herdr lists none; it may have crashed to a shell); nothing was sent`
+            : `${to.herdr.paneId} now runs a different agent (${kind}); nothing was sent`,
+      });
+    }
   }
   try {
     await ctx.prompt(to.herdr.paneId, text);
@@ -72,13 +108,40 @@ async function deliver(ctx: ActionContext, from: AgentView | null, to: AgentView
   }
 }
 
-/** Sends a message from one agent to another through herdr, and logs it. */
-export async function sendMessage(ctx: ActionContext, body: Partial<SendRequest>): Promise<MessageRow> {
+type SendResult = MessageRow & {
+  codexNotice?: "queued" | "unconfirmed";
+  /** "delivered": seen in the receiver's transcript; "written": sent, no check made; "unconfirmed": not seen. */
+  claudeNotice?: "written" | "delivered" | "unconfirmed";
+  noticeError?: string;
+};
+
+/** Persist the payload before notifying the app. Only the manager inbox contains the payload,
+ * so a delayed notice and a user prompt cannot deliver the same message twice. */
+export async function sendMessage(ctx: ActionContext, body: Partial<SendRequest>): Promise<SendResult> {
   const from = need(body.from, ctx.agents, "sender");
   const to = need(body.to, ctx.agents, "recipient");
   const text = typeof body.text === "string" ? body.text.trim() : "";
   if (!text || text.length > MAX_MESSAGE) throw new RegistryError(400, `text must be 1 to ${MAX_MESSAGE} characters`);
-  return deliver(ctx, from, to, text);
+  const message = await deliver(ctx, from, to, text);
+  if (message.outcome !== "queued" || !to.app) return message;
+  if (to.source === "claude-app" && ctx.sendClaudeNotice) {
+    try {
+      const sid = await ctx.sendClaudeNotice(to.app.id, to.app.cliSessionId ?? null, message.id);
+      if (!ctx.confirmClaudeNotice || !sid) return { ...message, claudeNotice: "written" };
+      return (await ctx.confirmClaudeNotice(sid, message.id))
+        ? { ...message, claudeNotice: "delivered" }
+        : { ...message, claudeNotice: "unconfirmed", noticeError: "the notice did not show up in the receiving session within 5 s; the message waits in its inbox" };
+    } catch (err) {
+      return { ...message, claudeNotice: "unconfirmed", noticeError: deliveryError(err) };
+    }
+  }
+  if (to.source !== "codex-app" || !ctx.queueCodexNotice) return message;
+  try {
+    await ctx.queueCodexNotice(to.app.id, message.id);
+    return { ...message, codexNotice: "queued" };
+  } catch (err) {
+    return { ...message, codexNotice: "unconfirmed", noticeError: deliveryError(err) };
+  }
 }
 
 export interface HandoffResult {
@@ -120,6 +183,8 @@ export async function handoff(ctx: ActionContext, body: Partial<HandoffRequest>)
     return { change: record("rejected", err instanceof Error ? err.message : String(err), null), message: null };
   }
 
+  if (!to.herdr) return { change: record("delivery_failed", "handoffs require a running herdr recipient", null), message: null };
+
   const where = worker.herdr ? `herdr pane ${worker.herdr.paneId}` : worker.key;
   const text =
     `[agent-manager] Handoff from "${actor.title}": the worker "${worker.title}" (${where}) now reports to you.` +
@@ -135,7 +200,7 @@ export async function handoff(ctx: ActionContext, body: Partial<HandoffRequest>)
 
 export interface IdeaRequest {
   actor: string;
-  op: "list" | "propose" | "finding" | "status" | "assign" | "explain";
+  op: "list" | "propose" | "finding" | "status" | "assign" | "unassign" | "explain";
   /** propose: parent node; finding, status, assign: the node. An idea ID; omitted = the workstream root. */
   idea?: string;
   name?: string;
@@ -176,6 +241,21 @@ function orchestratorFor(ctx: ActionContext, ws: WorkstreamView): AgentView | nu
   return orchestratorOf(workstreamMembers(ctx.agents, ctx.workstreams ?? [], ws.id));
 }
 
+/** Desktop receivers have a durable inbox. A native notice can start a turn in a loaded chat. */
+export type Reach =
+  | { via: "herdr"; pane: string }
+  | { via: "queue"; to: string; pickup: "next-prompt" | "inbox-check"; claudeSession?: string; notice?: "codex-queue" | "claude-socket" }
+  | { via: "none"; why: string };
+
+export function reachOf(a: AgentView): Reach {
+  if (a.stopped) return { via: "none", why: "stopped" };
+  if (a.herdr) return { via: "herdr", pane: a.herdr.paneId };
+  if (a.source === "claude-app") return { via: "queue", to: a.key, pickup: "next-prompt", claudeSession: a.title, notice: "claude-socket" };
+  if (a.source === "codex-app") return { via: "queue", to: a.key, pickup: "next-prompt", notice: "codex-queue" };
+  if (a.source === "agy-app") return { via: "queue", to: a.key, pickup: "inbox-check" };
+  return { via: "none", why: "no route" };
+}
+
 /** Places for the action context (ideas read from the registry). */
 function contextPlaces(ctx: ActionContext) {
   const ideas = ctx.registry.listIdeas().map((i) => ({ id: i.id, workstreamId: i.workstream_id, name: i.name }) as IdeaView);
@@ -193,22 +273,28 @@ export function ideaAction(ctx: ActionContext, body: Partial<IdeaRequest>): unkn
     case "list": {
       const ideas = ctx.registry.listIdeas().filter((i) => i.workstream_id === ws.id);
       const idx = contextPlaces(ctx);
+      // Hide stopped rows that a newer agent replaced (same pane), as the page does.
+      const shown = new Set(dropSuperseded(ctx.agents, new Set(ws.threadIds)).map((a) => a.key));
       return {
         workstream: { id: ws.id, name: ws.name },
         ideas: ideas.map((i) => ({ id: i.id, parent: i.parent_id ?? "root", name: i.name, status: i.status, pending: i.pending })),
         // Every agent of the workstream with its place (4.15); workers show the idea and label you gave them.
-        agents: idx.members(ws.id).map((a) => {
-          const p = idx.of(a);
-          return {
-            pane: a.herdr?.paneId ?? a.stopped?.paneId ?? null,
-            key: a.key,
-            title: a.title,
-            status: a.status,
-            place: p.kind,
-            idea: a.ideaId && a.ideaId !== ws.id ? a.ideaId : null,
-            label: a.ideaLabel ?? null,
-          };
-        }),
+        agents: idx
+          .members(ws.id)
+          .filter((a) => shown.has(a.key))
+          .map((a) => {
+            const p = idx.of(a);
+            return {
+              pane: a.herdr?.paneId ?? a.stopped?.paneId ?? null,
+              key: a.key,
+              title: a.title,
+              status: a.status,
+              place: p.kind,
+              idea: a.ideaId && a.ideaId !== ws.id ? a.ideaId : null,
+              label: a.ideaLabel ?? null,
+              reach: reachOf(a),
+            };
+          }),
       };
     }
     case "propose": {
@@ -235,13 +321,21 @@ export function ideaAction(ctx: ActionContext, body: Partial<IdeaRequest>): unkn
       ctx.registry.setAgentIdea(agent.id, node, actor.id, now, typeof body.label === "string" ? body.label : null);
       return { agent: agent.id, idea: node };
     }
+    case "unassign": {
+      // Take a worker off the map (for example one that stopped or crashed).
+      const agent = need(body.agent, ctx.agents, "agent");
+      const place = contextPlaces(ctx).of(agent);
+      if (place.kind !== "worker" || place.ws.id !== ws.id) throw new RegistryError(403, "that agent is not a worker of your workstream");
+      ctx.registry.setAgentIdea(agent.id, null, actor.id, now);
+      return { agent: agent.id, idea: null };
+    }
     case "explain": {
       if (node === ws.id) throw new RegistryError(400, "give the idea ID to explain");
       const idea = ctx.registry.explainIdea(node, body.why, body.plan, now);
       return { id: idea.id, hasPlan: !!idea.plan };
     }
     default:
-      throw new RegistryError(400, "op must be list, propose, finding, status, assign or explain");
+      throw new RegistryError(400, "op must be list, propose, finding, status, assign, unassign or explain");
   }
 }
 
@@ -259,7 +353,7 @@ export async function sendIdeaToOrchestrator(ctx: ActionContext, nodeId: string)
   const desc = idea?.description ? ` Description: ${idea.description}` : "";
   const text =
     `[agent-manager] The user asks you to start work on ${what} in workstream "${ws.name}".${desc} ` +
-    `Decide which agent works on it, then record that and later findings with the agent-manager skill, section 7.`;
+    `Use agent-manager skill section 7 to resolve the current idea link and check for conflicting assignments before dispatch. Delegate to one owner and report the result to Main.`;
   return deliver(ctx, null, orch, text);
 }
 

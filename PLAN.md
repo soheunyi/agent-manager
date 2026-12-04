@@ -78,7 +78,7 @@ ideas             id, workstream_id, parent_id (null = under the root), name, de
 idea_findings     idea_id (an idea or a workstream ID for the root), text, by, at
 agent_ideas       agent_id, idea_id, by ("user" or an agent ID), at, label
 agent_tasks       agent_id, task, at, by
-messages          from_agent_id (null = the user), to_agent_id, text, sent_at, via, outcome, error
+messages          from_agent_id (null = the user), to_agent_id, text, sent_at, via, outcome (submitted|queued|error), error, read_at
 status_events     agent_id, status, at   (kept 30 days)
 parent_changes    history of old parent changes (kept, no longer written)
 follows           old Follow feature (no longer created or read; rows left untouched)
@@ -99,7 +99,7 @@ Open:
 - herdr agents: `agent.focus`, then the terminal app that runs a herdr window is raised.
 - Claude app: `claude://code/continue?session=local_<id>`.
 - Codex: `codex://threads/<thread id>`.
-- Antigravity: `antigravity://open?project=<project_id>`, and the page names the chat to click. Antigravity v2.36 has no outside link to one chat (its chat page `/c/<id>` is reachable only inside the app).
+- Antigravity opens the project, selects its native sidebar link matching `/c/<conversation_id>` through macOS Accessibility, and checks the displayed URL. If selection is unavailable, the page names the chat to select manually.
 - Claude subagents open their parent session.
 - Stopped herdr agents: see 4.8.
 
@@ -159,10 +159,41 @@ Built 2026-12-03. There are no roles and no agent-to-agent tree. Each agent has 
 
 ### 4.9 Communication
 
-- Idea threads and Main (desktop apps) talk only to their workstream's orchestrator, with the herdr CLI (skill sections 6 and 8: `herdr agent prompt … --wait`, `herdr agent read`, `herdr agent wait`). Nothing wakes an app thread from outside, so it waits and reads in the same turn.
-- The orchestrator starts and directs workers with the herdr CLI and assigns them on the map. It reports results as findings.
+- Idea threads and Main (desktop apps) talk only to their workstream's orchestrator, with the herdr CLI (skill sections 6 and 8: `herdr agent prompt … --wait`, `herdr agent read`, `herdr agent wait`). The app can wait and read in the same turn. Incoming messages to Claude Code and Codex also trigger a native notice (4.9).
+- The orchestrator resolves the current idea link before dispatch, delegates execution to the linked agent or an assigned worker, manages dependencies and handoffs, and relays the findings to Main. If another recipient already has the task, flag the mismatch before prompting either agent, check pickup, and agree on one owner.
+- Routing example (2026-12-03): the paper-ideas card linked to Antigravity’s “Attractive Writing Paper Ideas” while message #54 was queued for the unlinked Claude chat “Search for attractive ideas for writing paper.” The orchestrator prompted Claude before flagging the mismatch. Soheun subsequently assigned the literature follow-up to the linked Antigravity chat.
 - "Start work on this" in an idea's panel sends the idea to the orchestrator (one herdr delivery, logged).
-- `POST /api/act/send` delivers a message to a herdr agent (one attempt, logged). Delivery to app threads is not built.
+- `POST /api/act/send` delivers a message to a herdr agent (one attempt, logged). Before typing, the manager checks that herdr still lists the same agent kind in that pane; otherwise nothing is typed (an agent that crashed to a bare shell must never receive text as shell commands). The page's own send box does the same check. A message to a desktop-app thread (Claude, Codex, Antigravity) is queued instead (outcome `queued`, HTTP 202); a stopped thread gets an error.
+- Reaching the user's threads (field report from the orchestrator `w6:p1`, 2026-12-03): `op:"list"` gives each agent a `reach`: herdr; a Claude desktop thread via Claude Code's own cross-session messaging, addressed by the session name (the manager cannot do this itself; a Claude Code orchestrator can); or none. Superseded the same day by the queue below: app threads are now `{via:"queue", to, pickup}` (`next-prompt` for Claude and Codex, `inbox-check` for Antigravity), and a Claude thread also gives `claudeSession` for an immediate wake by a Claude Code orchestrator; `none` is left for stopped agents.
+- Queue for app threads (user request 2026-12-03, "queue + hooks"): queued messages stay in `messages` until picked up. `GET /api/act/inbox?agent=REF|session=ID[&peek=1]` returns them with a ready text block and marks them read. A `UserPromptSubmit` hook (`scripts/inbox-hook.ts`, installed by `npm run skill:install` into `~/.claude/settings.json` and `~/.codex/hooks.json`) calls it with the hook's `session_id` (the Claude Code session ID or the Codex thread ID) and adds the messages to the prompt as `additionalContext`. It never blocks a prompt (2 s timeout, exit 0). Antigravity has no verified hook output yet, so its thread calls the inbox from the skill (section 8). The page shows "N waiting" on the thread's card and row. Codex and Claude now receive a separate native notice after the message is stored.
+- Claude delivery check (2026-12-03): the send reports `claudeNotice: "delivered"` only when the notice shows up in the receiver's transcript (`~/.claude/projects/*/<session id>.jsonl`; about 0.3 s in the live test on an idle session), else `"unconfirmed"`; the message then waits for the prompt hook. `"written"` is left for a context without the check.
+- Orchestrators dispatch and get woken (user decision 2026-12-03): they send briefs without `--wait` and end their turn; workers report with skill section 5 (`[report from <ref>]` via `/api/act/send`), which herdr types into the orchestrator's pane, also while it works (herdr refuses only a blocked agent).
+- The orchestrator can take a worker off the map (`op:"unassign"`), and `op:"list"` hides stopped rows that a newer agent replaced.
+
+#### Message routes within a workstream
+
+To reach another idea chat, the sender prompts its workstream’s orchestrator in herdr. The orchestrator then sends to the destination chat through Agent Manager.
+
+```mermaid
+flowchart LR
+    C["Codex desktop idea chat"]
+    L["Claude Code desktop idea chat"]
+    A["Antigravity desktop idea chat"]
+    O["Orchestrator in herdr"]
+    W["Worker in herdr"]
+
+    C -->|"Prompt the pane"| O
+    L -->|"Prompt the pane"| O
+    A -->|"Prompt the pane"| O
+
+    O -->|"Manager inbox + codex queue notice"| C
+    O -->|"Manager inbox + Claude socket notice"| L
+    O -->|"Manager inbox for later pickup"| A
+
+    O <-->|"herdr pane prompts"| W
+```
+
+The native notice can wake a loaded Codex chat or a live Claude Code session whose inbound settings accept it. Both routes work without a dedicated relay thread. Antigravity reads its inbox when it checks in. Waking an independent Antigravity desktop chat remains unverified.
 
 ### 4.10 Status history and timeline
 
@@ -172,7 +203,7 @@ Built 2026-12-03. There are no roles and no agent-to-agent tree. Each agent has 
 ### 4.11 Agent skill
 
 - `plugin/skills/agent-manager/SKILL.md` with ready curl commands to `http://localhost:7777`. `plugin/` is also an Antigravity plugin. `npm run skill:install` links the skill into `~/.claude/skills` and `~/.agents/skills` and installs the plugin with `agy plugin install` (a copy: run it again after editing). It replaces or removes only its own links.
-- Self-ID: herdr agents `$HERDR_PANE_ID`; Claude app threads `claude-app:$CLAUDE_CODE_HOST_SESSION_ID`; Codex threads `codex-app:$CODEX_THREAD_ID`; Antigravity app threads `agy-app:$ANTIGRAVITY_CONVERSATION_ID` (verified 2026-12-01).
+- Self-ID: Codex agents (herdr or app) `codex-thread:$CODEX_THREAD_ID`; other herdr agents `$HERDR_PANE_ID`; Claude app threads `claude-app:$CLAUDE_CODE_HOST_SESSION_ID`; Antigravity app threads `agy-app:$ANTIGRAVITY_CONVERSATION_ID` (verified 2026-12-01). Fixed 2026-12-03: Codex CLI agents in herdr run their shells in one shared Codex daemon, which keeps the env of the pane that started it, so `$HERDR_PANE_ID` named another pane (w8:p1 sent as w6:p2; herdr's own Codex hook has the same fault, so its Codex `agent_session` is unreliable). The server resolves `codex-thread:<id>` to a Codex desktop thread, else to the one running herdr Codex pane whose title is the thread's name from `~/.codex/session_index.jsonl` (`server/codexThreads.ts`); none or several is an error, never a guess.
 - Sections: 1 variables; 1b agents of your workstream; 2 task line; 3 place a worker you started (orchestrator); 4 send a message; 6 direct an orchestrator from a desktop app; 7 orchestrator: keep the idea map (`list`, `propose`, `explain`, `finding`, `status`, `assign`); 8 idea agent: your idea and orchestrator (`GET /api/act/whoami`).
 - Sandboxes: use `localhost`, not `127.0.0.1` (Antigravity's proxy refuses bare IPs). If a sandbox blocks a call ("Port 7777 not allowed for HTTP"), rerun only that command outside the sandbox with the user's approval; in that approved run only, add `--noproxy localhost` (the user's decision, 2026-12-01). No other workaround.
 
@@ -195,7 +226,7 @@ The page can type into agent terminals. Anyone who can reach it can run code as 
 - Agent-to-agent prompts are not logged (section 2).
 - `idle` and `done` do not guarantee that the agent is at its prompt. "Live" for Claude and Codex app sessions is a guess from the last activity time.
 - App data formats are private; an app update can break a reader.
-- The manager cannot start a turn in a Codex or Antigravity app thread.
+- A loaded Codex client can consume a native queue notice. Claude Code needs a live matching session socket and inbound settings that allow the notice. Antigravity requires inbox pickup.
 - The timeline shows only agents in the current snapshot, and status is recorded only while the manager runs.
 - Codex session IDs: Codex screens in herdr share one Codex background process, started from the first Codex pane and carrying its `HERDR_PANE_ID`. herdr's Codex hook runs there, so only the first Codex pane gets its session ID; later Codex agents in herdr cannot be resumed and get a new record when restarted. No process or log ties a pane to its thread, so the manager does not guess. This is a herdr / Codex integration issue. A herdr agent cannot report its own session ID from a shell (`resume_argv requires the reporter to hold the pane`).
 - Two workstreams with the same name and no live herdr agents share the herdr workspace with that label.
@@ -219,7 +250,8 @@ TypeScript on Node 24+ (native type stripping, built-in `node:sqlite`), React an
 ## 9. Open questions
 
 - Not run live yet: "Start orchestrator" (it starts a real agent). Done live on 2026-12-03: the orchestrator `w6:p1` re-read the skill, listed its workstream and assigned its three workers to the CloneCast idea with labels (reviewer, scorer, data builder + probe) through `op:"assign"`.
-- A delivery route to app threads, so the orchestrator can reach Main or an idea thread without the thread waiting.
+- Waking an app thread when a message arrives (user request 2026-12-03). The queue (4.9) delivers only at the next prompt. Codex now gets a separate notice via `codex queue`; the original payload stays in the manager inbox for one-time pickup. For Claude Code the manager writes a notice to its live inbox socket. Waking an independent Antigravity desktop conversation remains open.
+- Antigravity `PreInvocation` hook output format (to add context like the Claude and Codex hooks): unverified.
 - Does `codex://threads/<id>` show the right thread?
 - Is a prompt-submit hook needed after the UI host trial?
 

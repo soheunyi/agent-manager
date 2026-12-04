@@ -879,6 +879,11 @@ ul {
   color: var(--blocked);
   font-weight: 600;
 }
+.p-queued {
+  background: color-mix(in srgb, var(--active) 14%, transparent);
+  color: var(--active);
+  font-weight: 600;
+}
 .p-seen {
   background: color-mix(in srgb, var(--active) 14%, transparent);
   color: var(--active);

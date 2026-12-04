@@ -1,0 +1,11 @@
+{
+  "agent-manager-inbox": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\" node ./hooks/inbox-hook.mjs || printf '{}'",
+        "timeout": 5
+      }
+    ]
+  }
+}

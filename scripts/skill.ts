@@ -7,6 +7,11 @@
 // Antigravity: `agy plugin install <repo>/plugin`, which copies the plugin. Run install again after
 // editing the skill. Running install twice changes nothing else.
 // Only links that point into this repo are replaced or removed; a real folder at a target is left alone.
+//
+// Install also adds a UserPromptSubmit hook (scripts/inbox-hook.ts) to ~/.claude/settings.json and
+// ~/.codex/hooks.json, so a desktop-app thread gets the messages queued for it with the user's next
+// prompt. Only the entry that runs inbox-hook.ts is added or removed; other hooks stay as they are.
+// Codex may ask the user to trust the new hook once.
 
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -91,6 +96,107 @@ export function removeLink(link: string, repo = REPO): "removed" | "absent" | "s
   return "removed";
 }
 
+interface HookCommand {
+  type: "command";
+  command: string;
+  timeout?: number;
+}
+interface HookGroup {
+  matcher?: string;
+  hooks: HookCommand[];
+}
+interface HookConfig {
+  hooks?: Record<string, HookGroup[] | undefined>;
+  [key: string]: unknown;
+}
+
+export const HOOK_SCRIPT = path.join(REPO, "scripts", "inbox-hook.ts");
+const HOOK_EVENT = "UserPromptSubmit";
+
+export interface HookTarget {
+  app: "claude" | "codex";
+  label: string;
+  appDir: string;
+  file: string;
+}
+
+export function hookTargets(home = os.homedir()): HookTarget[] {
+  return [
+    { app: "claude", label: "Claude Code", appDir: path.join(home, ".claude"), file: path.join(home, ".claude", "settings.json") },
+    { app: "codex", label: "Codex", appDir: path.join(home, ".codex"), file: path.join(home, ".codex", "hooks.json") },
+  ];
+}
+
+/**
+ * The node on PATH, not process.execPath: Homebrew's execPath is a versioned Cellar folder that an
+ * upgrade deletes, while the PATH entry (for example /opt/homebrew/bin/node) keeps working.
+ */
+export function nodeOnPath(): string {
+  for (const dir of (process.env.PATH ?? "").split(path.delimiter)) {
+    const p = path.join(dir, "node");
+    try {
+      fs.accessSync(p, fs.constants.X_OK);
+      return p;
+    } catch {
+      // Not here.
+    }
+  }
+  return process.execPath;
+}
+
+/** The hook command. Absolute node path: an app can start hooks with a short PATH. */
+export function hookCommand(app: "claude" | "codex", node = nodeOnPath()): string {
+  return `'${node}' '${HOOK_SCRIPT}' ${app}`;
+}
+
+const isOurs = (h: HookCommand): boolean => h.command.includes("inbox-hook.ts");
+
+/** Adds our UserPromptSubmit entry (or updates its command). Returns the new config and what happened. */
+export function withHook(cfg: HookConfig, command: string): { cfg: HookConfig; result: "added" | "unchanged" | "updated" } {
+  const groups = cfg.hooks?.[HOOK_EVENT] ?? [];
+  const found = groups.flatMap((g) => g.hooks).find(isOurs);
+  if (found?.command === command) return { cfg, result: "unchanged" };
+  const kept = groups.map((g) => ({ ...g, hooks: g.hooks.filter((h) => !isOurs(h)) })).filter((g) => g.hooks.length > 0);
+  const next = [...kept, { hooks: [{ type: "command" as const, command, timeout: 5 }] }];
+  return { cfg: { ...cfg, hooks: { ...cfg.hooks, [HOOK_EVENT]: next } }, result: found ? "updated" : "added" };
+}
+
+/** Removes only our entry. Drops the event key when nothing else is left in it. */
+export function withoutHook(cfg: HookConfig): { cfg: HookConfig; result: "removed" | "absent" } {
+  const groups = cfg.hooks?.[HOOK_EVENT];
+  if (!groups?.some((g) => g.hooks.some(isOurs))) return { cfg, result: "absent" };
+  const kept = groups.map((g) => ({ ...g, hooks: g.hooks.filter((h) => !isOurs(h)) })).filter((g) => g.hooks.length > 0);
+  const hooks = { ...cfg.hooks };
+  if (kept.length) hooks[HOOK_EVENT] = kept;
+  else delete hooks[HOOK_EVENT];
+  return { cfg: { ...cfg, hooks }, result: "removed" };
+}
+
+function readConfig(file: string): HookConfig {
+  try {
+    return JSON.parse(fs.readFileSync(file, "utf8")) as HookConfig;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return {};
+    throw new Error(`${file} is not valid JSON; fix it first (${err instanceof Error ? err.message : err})`);
+  }
+}
+
+function hookLine(t: HookTarget, cmd: string): string {
+  if (!fs.existsSync(t.appDir)) return `${t.label} hook: not found (${t.appDir}), skipped`;
+  const cfg = readConfig(t.file);
+  if (cmd === "status") {
+    const on = cfg.hooks?.[HOOK_EVENT]?.some((g) => g.hooks.some(isOurs));
+    return `${t.label} hook: ${on ? "installed" : "not installed"} ${t.file}`;
+  }
+  const out = cmd === "install" ? withHook(cfg, hookCommand(t.app)) : withoutHook(cfg);
+  if (out.result !== "unchanged" && out.result !== "absent") {
+    if (fs.existsSync(t.file)) fs.copyFileSync(t.file, `${t.file}.bak-agent-manager`);
+    fs.writeFileSync(t.file, JSON.stringify(out.cfg, null, 2) + "\n");
+  }
+  const trust = t.app === "codex" && out.result === "added" ? " (Codex may ask you to trust it once)" : "";
+  return `${t.label} hook: ${out.result} ${t.file}${trust}`;
+}
+
 function agy(args: string[]): string {
   return execFileSync("agy", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 }
@@ -114,6 +220,13 @@ function main(cmd: string | undefined): void {
     if (cmd === "install") lines.push(`${t.app}: ${ensureLink(t.link, SKILL_DIR)} ${t.link}`);
     else if (cmd === "uninstall") lines.push(`${t.app}: ${removeLink(t.link)} ${t.link}`);
     else lines.push(`${t.app}: ${isOurLink(t.link, REPO) && fs.existsSync(t.link) ? "installed" : "not installed"} ${t.link}`);
+  }
+  for (const t of hookTargets()) {
+    try {
+      lines.push(hookLine(t, cmd ?? "status"));
+    } catch (err) {
+      lines.push(`${t.label} hook: error: ${err instanceof Error ? err.message : err}`);
+    }
   }
   if (!hasAgy()) {
     lines.push("Antigravity: agy not found, skipped");

@@ -32,7 +32,7 @@ herdr pane report-metadata <worker pane> --source agent-manager --token am_role=
 
 `am_parent` can be a herdr pane ID, a manager ID, or a snapshot key such as `claude-app:local_<id>` (a Claude app session finds its own ID in `CLAUDE_CODE_HOST_SESSION_ID`). A change you make in the web page wins over an older label.
 
-Each row has an Open button. herdr agents are focused in herdr (and the terminal that shows herdr comes to the front). Claude app sessions and Codex threads open in their app with the app's own link. Antigravity has no link to one conversation, so Open shows the conversation's project in the app (`antigravity://open?project=<id>`) and the page names the chat to click. Claude subagents open their parent session.
+Each row has an Open button. herdr agents are focused in herdr (and the terminal that shows herdr comes to the front). Claude app sessions and Codex threads open in their app with the app's own link. Antigravity Open selects the sidebar link matching the conversation ID and verifies the displayed chat. This uses Swift and macOS Accessibility permission for the terminal running Agent Manager. If the link is hidden or selection is unavailable, Open brings up the project and names the chat. Claude subagents open their parent session.
 
 Status changes are recorded in the registry (`status_events`, kept 30 days). The Timeline toggle at the top shows them per workstream over the last 1 h, 6 h, 24 h or 7 days: solid bars for working, needs input and app activity, a faint line for idle or done. Recording happens only while the manager runs, and agents that are no longer in the snapshot (closed herdr panes, old app sessions) are not shown.
 
@@ -67,10 +67,12 @@ npm run skill:install
 
 - Claude Code (`~/.claude/skills`) and Codex (`~/.agents/skills`): a symlink to the skill in this repo, so edits reach them at once.
 - Antigravity: `agy plugin install plugin/` (the `plugin/` folder is an Antigravity plugin). This copies the plugin, so run `npm run skill:install` again after editing the skill.
+- Claude Code and Codex hooks: a `UserPromptSubmit` entry in `~/.claude/settings.json` and `~/.codex/hooks.json` that runs `scripts/inbox-hook.ts`. When you send a prompt in a desktop-app thread, it adds the messages that agents queued for that thread. Only this one entry is added or removed; the old file is kept as `*.bak-agent-manager`. Codex may ask you to trust the new hook once.
 - Running it again changes nothing. It replaces or removes only its own links; a real folder at a target is left alone. `npm run skill:status` shows what is installed, and `npm run skill:uninstall` removes it.
 
-- An agent names itself with `$HERDR_PANE_ID` (herdr), `claude-app:$CLAUDE_CODE_HOST_SESSION_ID` (Claude desktop app) `codex-app:$CODEX_THREAD_ID` (Codex) or `agy-app:$ANTIGRAVITY_CONVERSATION_ID` (Antigravity app). An agent can also list the agents below it (read only, from `GET /api/snapshot`).
-- Messages and handoffs are delivered through herdr only, one attempt each. A handoff whose delivery fails keeps the old parent. A handoff to an agent in a desktop app always fails in this version; move that worker by drag.
+- An agent names itself with `codex-thread:$CODEX_THREAD_ID` (Codex, in herdr or the app; `$HERDR_PANE_ID` is wrong in Codex shells because Codex agents share one daemon), `$HERDR_PANE_ID` (other herdr agents), `claude-app:$CLAUDE_CODE_HOST_SESSION_ID` (Claude desktop app) or `agy-app:$ANTIGRAVITY_CONVERSATION_ID` (Antigravity app). An agent can also list the agents below it (read only, from `GET /api/snapshot`).
+- Agent messages go to the named herdr pane or desktop inbox. An open Codex chat gets an inbox notice through `codex queue`. For a live Claude Code chat, the manager looks up its session IDs and writes a notice to its local inbox socket. Claude's inbound messaging settings govern whether that notice starts a turn. The HTTP 202 receipt confirms storage. `codexNotice: "queued"` and `claudeNotice: "written"` report the notification attempt. An `unconfirmed` notice leaves the message available for normal pickup. The page shows the unread count until the prompt hook or the agent reads the inbox.
+- Antigravity reads its inbox per skill section 8. Worker handoffs require a herdr recipient and a successful delivery before the parent changes.
 - Every message and parent change is logged in the registry with its outcome.
 - Risk: the skill reads the access token from `~/.config/agent-manager/token`. Any process that reads that file can use the whole API, including typing into herdr panes. Agents already run as you, so this adds little new exposure.
 

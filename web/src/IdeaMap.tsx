@@ -7,8 +7,8 @@ import "@xyflow/react/dist/style.css";
 import dagre from "@dagrejs/dagre";
 import { Background, Controls, Handle, Position, ReactFlow, type Edge, type Node as FlowNode, type NodeProps, type ReactFlowInstance } from "@xyflow/react";
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { IDEA_STATUSES, type AgentView, type FindingView, type IdeaDetail, type IdeaView, type WorkstreamView } from "../../shared/types.ts";
-import { addWorkstreamThread, createIdea, deleteIdea, getIdea, ideaFindings, openAgent, patchAgent, patchIdea, patchWorkstream, resolveIdea, sendIdea, startOrchestrator } from "./api.ts";
+import { IDEA_STATUSES, type AgentView, type FindingView, type IdeaDetail, type IdeaView, type MessageView, type WorkstreamView } from "../../shared/types.ts";
+import { addWorkstreamThread, createIdea, deleteIdea, getIdea, ideaFindings, listMessages, openAgent, patchAgent, patchIdea, patchWorkstream, resolveIdea, sendIdea, startOrchestrator } from "./api.ts";
 import { ago } from "./format.ts";
 
 type Flash = (text: string, bad?: boolean) => void;
@@ -161,6 +161,11 @@ function IdeaCard({ data }: NodeProps<FlowNode<IdeaNodeData>>) {
               {node.idea ? "" : "Main · "}
               {agent.kind} · {agent.status}
             </span>
+            {agent.queued ? (
+              <span className="pill p-queued" title="Messages waiting for this thread to read its inbox.">
+                {agent.queued} waiting
+              </span>
+            ) : null}
             <span className="nodrag" onClick={(e) => e.stopPropagation()}>
               {ctx.props.renderOpen(agent)}
             </span>
@@ -378,6 +383,29 @@ function IdeaPanel({ node, onClose }: { node: MapNode; onClose: () => void }) {
       .then(setFindings)
       .catch(() => setFindings([]));
   }, [node.id, idea?.latestFinding?.at, props.rootFinding?.at]);
+  const [waiting, setWaiting] = useState<MessageView[]>([]);
+  useEffect(() => {
+    if (!agent?.id || (agent.queued ?? 0) <= 0) {
+      setWaiting([]);
+      return;
+    }
+    let cancelled = false;
+    listMessages(agent.id)
+      .then((msgs) => {
+        if (cancelled) return;
+        setWaiting(
+          msgs
+            .filter((m) => m.outcome === "queued" && m.readAt === null)
+            .sort((a, b) => a.sentAt - b.sentAt),
+        );
+      })
+      .catch(() => {
+        if (!cancelled) setWaiting([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [agent?.id, agent?.queued]);
   return (
     <div className="panel idea-panel" onClick={(e) => e.stopPropagation()}>
       <div className="idea-section idea-panel-head">
@@ -388,6 +416,24 @@ function IdeaPanel({ node, onClose }: { node: MapNode; onClose: () => void }) {
       </div>
       {idea && (idea.proposedBy || idea.pending) && (
         <WhySection idea={idea} detail={detail} allAgents={allAgents} now={now} />
+      )}
+      {waiting.length > 0 && (
+        <div className="idea-section">
+          <strong>Waiting for this thread ({waiting.length})</strong>
+          <span className="sub">The thread gets these with the next prompt you send there.</span>
+          <ul className="findings">
+            {waiting.map((m) => {
+              const sender = m.fromAgentId
+                ? (allAgents.find((a) => a.id === m.fromAgentId)?.title ?? "unknown agent")
+                : "you";
+              return (
+                <li key={m.id}>
+                  <span className="sub">{sender} · {ago(m.sentAt, now)}:</span> {m.text}
+                </li>
+              );
+            })}
+          </ul>
+        </div>
       )}
       {idea && (
         <div className="editor">

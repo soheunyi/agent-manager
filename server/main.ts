@@ -33,17 +33,18 @@ import {
 } from "./herdr.ts";
 import { collect, herdrAgentToView, stoppedHerdrView } from "./snapshot.ts";
 import { readClaudeAppSessions } from "./sources/claudeApp.ts";
+import { confirmClaudeNotice, queueCodexNotice, sendClaudeNotice } from "./desktopNotice.ts";
 import { readCodexAppThreads } from "./sources/codexApp.ts";
 import { readAgyAppConversations } from "./sources/agyApp.ts";
 import { readClaudeSubagents, subagentSessionIds } from "./sources/claudeSubagents.ts";
 import { loadOrCreateToken, tokenFromRequest, tokenMatches } from "./auth.ts";
 import { Registry, RegistryError, REGISTRY_FILE, applyRegistry, type MessageRow, type RegistryRow } from "./registry.ts";
 import { mirrorPlan, tokenAdoptions } from "./mirror.ts";
-import { mainWorkspace, openOnMac, openTarget, paneInPlace, raiseHerdrTerminal, resumeStopped, type WorkstreamPlace } from "./open.ts";
+import { mainWorkspace, openAgyChat, openOnMac, openTarget, paneInPlace, raiseHerdrTerminal, resumeStopped, type WorkstreamPlace } from "./open.ts";
 import { placeIndex, type PlaceIndex } from "../shared/places.ts";
 import { subtreeAgents } from "../shared/tree.ts";
 import { unavailableFollowed } from "./followed.ts";
-import { handoff, ideaAction, sendIdeaToOrchestrator, sendMessage, setTask, whoAmI, type ActionContext } from "./actions.ts";
+import { handoff, ideaAction, resolveAgentRef, sendIdeaToOrchestrator, sendMessage, setTask, whoAmI, type ActionContext } from "./actions.ts";
 
 const HOST = "127.0.0.1";
 const PORT = Number(process.env.AM_PORT ?? 7777);
@@ -124,12 +125,20 @@ async function refresh(): Promise<void> {
     const tasks = registry.latestTasks();
     const agentIdeas = registry.agentIdeas();
     const ideaLabels = registry.agentIdeaLabels();
+    const queued = registry.inboxCounts();
     agents = agents.map((a) => {
       const t = tasks.get(a.id);
       const ideaId = agentIdeas.get(a.id);
       const ideaLabel = ideaLabels.get(a.id);
-      return t || ideaId
-        ? { ...a, ...(t ? { task: { text: t.task, at: t.at, by: t.by } } : {}), ...(ideaId ? { ideaId } : {}), ...(ideaLabel ? { ideaLabel } : {}) }
+      const q = queued.get(a.id);
+      return t || ideaId || q
+        ? {
+            ...a,
+            ...(t ? { task: { text: t.task, at: t.at, by: t.by } } : {}),
+            ...(ideaId ? { ideaId } : {}),
+            ...(ideaLabel ? { ideaLabel } : {}),
+            ...(q ? { queued: q } : {}),
+          }
         : a;
     });
     // Idea map (4.14): every idea with its latest finding; root findings by workstream ID.
@@ -378,6 +387,10 @@ function actionContext(): ActionContext {
     agents: snapshot.agents,
     parentOf: parentMap(),
     prompt: (paneId, text) => promptAgent(paneId, text, HERDR_SOCKET),
+    queueCodexNotice,
+    sendClaudeNotice,
+    confirmClaudeNotice,
+    liveAgentKind: async (paneId) => (await listAgents(HERDR_SOCKET)).find((a) => a.pane_id === paneId)?.agent ?? null,
     now: () => Date.now(),
     workstreams: snapshot.workstreams ?? [],
   };
@@ -401,6 +414,39 @@ async function handleWrites(req: http.IncomingMessage, res: http.ServerResponse,
     }
     const body = parsed as Record<string, unknown>;
     const p = url.pathname;
+    // Inbox of a desktop-app thread: its queued messages, marked as picked up (peek=1 leaves them).
+    // The prompt hooks call it with the app's own session ID; the skill calls it with agent=$ME.
+    if (method === "GET" && p === "/api/act/inbox") {
+      const ref = url.searchParams.get("agent");
+      const session = url.searchParams.get("session");
+      const me = ref
+        ? resolveAgentRef(ref, snapshot.agents)
+        : session
+          ? snapshot.agents.find((a) => a.app?.id === session || a.app?.cliSessionId === session)
+            ?? snapshot.agents.find((a) => a.herdr?.agentSession === session)
+          : undefined;
+      if (!me || !me.id) {
+        sendJson(res, 200, { agent: null, messages: [], text: "" });
+        return;
+      }
+      const rows = registry.inbox(me.id);
+      if (url.searchParams.get("peek") !== "1") registry.markRead(rows.map((r) => r.id));
+      const messages = rows.map((r) => {
+        const s = r.from_agent_id ? snapshot.agents.find((a) => a.id === r.from_agent_id) : undefined;
+        const from = r.from_agent_id ? (s?.title ?? r.from_agent_id.slice(0, 8)) : "the user";
+        return { from, fromRef: s ? (s.herdr?.paneId ?? s.key) : null, text: r.text, sentAt: r.sent_at };
+      });
+      const text = messages.length
+        ? `[Agent Manager] ${messages.length} message${messages.length === 1 ? "" : "s"} queued for you while you were idle. ` +
+          "To reply, use the agent-manager skill (send) with the sender's ref.\n" +
+          messages
+            .map((m) => `- from ${m.from}${m.fromRef ? ` (ref ${m.fromRef})` : ""}, ${new Date(m.sentAt).toLocaleString()}: ${m.text}`)
+            .join("\n")
+        : "";
+      if (rows.length) scheduleRefresh();
+      sendJson(res, 200, { agent: me.key, messages, text });
+      return;
+    }
     if (method === "GET" && p === "/api/act/whoami") {
       sendJson(res, 200, whoAmI(actionContext(), url.searchParams.get("agent")));
       return;
@@ -477,7 +523,12 @@ async function handleWrites(req: http.IncomingMessage, res: http.ServerResponse,
     }
     if (method === "POST" && p === "/api/act/send") {
       const m = await sendMessage(actionContext(), body as Partial<SendRequest>);
-      sendJson(res, m.outcome === "submitted" ? 200 : 502, toMessageView(m));
+      sendJson(res, m.outcome === "submitted" ? 200 : m.outcome === "queued" ? 202 : 502, {
+        ...toMessageView(m),
+        codexNotice: m.codexNotice,
+        claudeNotice: m.claudeNotice,
+        noticeError: m.noticeError,
+      });
       return;
     }
     if (method === "POST" && p === "/api/act/handoff") {
@@ -555,6 +606,7 @@ function toMessageView(m: MessageRow): MessageView {
     via: m.via,
     outcome: m.outcome,
     error: m.error,
+    readAt: m.read_at ?? null,
   };
 }
 
@@ -609,9 +661,9 @@ async function startOrchestratorIn(ws: WorkstreamView, kind: string, members: Ag
   }
   await promptAgent(
     pane,
-    `You are the orchestrator of the workstream "${ws.name}" in the Agent Manager. You take care of all its ideas and handle ` +
-      `all communication: start and direct workers in herdr, assign each worker to an idea, collect results, and keep the idea map ` +
-      `with the agent-manager skill (section 7). The user's idea threads talk only to you. Start with: list the idea map, then wait for instructions.`,
+    `You are the orchestrator of the workstream "${ws.name}" in the Agent Manager. Coordinate its agents using the agent-manager skill, section 7. ` +
+      `Resolve the current idea link before dispatch, delegate execution to the linked agent or an assigned worker, ` +
+      `manage dependencies and blockers, and relay results to Main. First list the idea map, then wait for instructions.`,
     HERDR_SOCKET,
   );
   await focusAgent(pane, HERDR_SOCKET);
@@ -652,12 +704,13 @@ async function handleOpen(res: http.ServerResponse, agent: AgentView): Promise<v
       sendJson(res, 200, {
         opened: app ? `focused ${target.paneId} in herdr` : `focused ${target.paneId} in herdr; no herdr window is open, run herdr in a terminal to see it`,
       });
+    } else if (target.kind === "agy-chat") {
+      sendJson(res, 200, { opened: await openAgyChat(target, agent.title) });
     } else {
       await openOnMac(target);
-      // Antigravity cannot open one chat from outside, so name the chat to click.
       const opened =
         agent.source === "agy-app"
-          ? `Antigravity ${target.kind === "url" ? "at the chat's project" : "app"}. Click the chat “${agent.title}” there (Antigravity has no link to one chat).`
+          ? `Antigravity ${target.kind === "url" ? "at the chat's project" : "app"}. Click the chat “${agent.title}” there.`
           : target.kind === "url"
             ? target.url
             : target.app;
@@ -727,6 +780,13 @@ async function handleAgentSub(
     }
     const log = (outcome: MessageRow["outcome"], error: string | null) =>
       registry.logMessage({ from_agent_id: null, to_agent_id: id, text, sent_at: Date.now(), via: "web", outcome, error });
+    // Never type into a pane whose agent has gone (it may have crashed to a bare shell).
+    const live = (await listAgents(HERDR_SOCKET).catch(() => [])).find((a) => a.pane_id === paneId);
+    if (!live || !live.agent || live.agent === "unknown") {
+      const msg = log("error", `no running agent in ${paneId} (herdr lists none; it may have crashed to a shell); nothing was sent`);
+      sendJson(res, 409, toMessageView(msg));
+      return;
+    }
     try {
       await promptAgent(paneId, text, HERDR_SOCKET);
       const msg = log("submitted", null);
@@ -781,7 +841,15 @@ setInterval(() => {
 server.listen(PORT, HOST, () => {
   console.log(`agent-manager on http://${HOST}:${PORT}/?token=${token}`);
   for (const h of snapshot.health) {
-    console.log(`  ${h.source}: ${h.ok ? `${h.count} agents` : `error: ${h.error}`}`);
+    let detail = `error: ${h.error}`;
+    if (h.ok && h.source === "codex-app") {
+      const children = snapshot.agents.filter(a => a.source === "codex-app" && a.parentSource === "codex-spawn");
+      const older = children.filter(a => a.lastActivityAt !== null && a.lastActivityAt < snapshot.generatedAt - MAX_AGE_MS);
+      detail = `${h.count - children.length} top-level chats, ${children.length} child threads (${older.length} outside the activity window)`;
+    } else if (h.ok) {
+      detail = h.source === "registry" ? `${h.count} total snapshot entries` : `${h.count} sessions`;
+    }
+    console.log(`  ${h.source}: ${detail}`);
   }
 });
 

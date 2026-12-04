@@ -1,0 +1,45 @@
+// Prompt-submit hook for Claude Code and Codex (desktop app or CLI).
+//   node scripts/inbox-hook.ts claude|codex   (stdin: the hook's JSON input)
+//
+// When the user sends a prompt in a thread, this asks the Agent Manager for messages queued for that
+// thread and adds them to the prompt as extra context. The thread is found by the hook's session_id.
+// It never blocks the prompt: on any error (server down, timeout, no token) it prints nothing and exits 0.
+
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+interface HookInput {
+  session_id?: string;
+}
+
+interface InboxReply {
+  text?: string;
+}
+
+const TIMEOUT_MS = 2000;
+
+async function readStdin(): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const c of process.stdin) chunks.push(c as Buffer);
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+async function main(): Promise<void> {
+  const app = process.argv[2];
+  if (app !== "claude" && app !== "codex") return;
+  const input = JSON.parse(await readStdin()) as HookInput;
+  if (!input.session_id) return;
+  const token = fs.readFileSync(path.join(os.homedir(), ".config", "agent-manager", "token"), "utf8").trim();
+  const port = process.env.AM_PORT ?? "7777";
+  const res = await fetch(`http://127.0.0.1:${port}/api/act/inbox?session=${encodeURIComponent(input.session_id)}`, {
+    headers: { Authorization: `Bearer ${token}` },
+    signal: AbortSignal.timeout(TIMEOUT_MS),
+  });
+  if (!res.ok) return;
+  const reply = (await res.json()) as InboxReply;
+  if (!reply.text) return;
+  process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: reply.text } }));
+}
+
+main().catch(() => undefined).finally(() => process.exit(0));

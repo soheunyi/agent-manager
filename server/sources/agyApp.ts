@@ -25,7 +25,7 @@ export interface AgyRow {
   killed: number;
   parent_conversation_id?: string;
   agent_name?: string;
-  /** Antigravity project of the conversation. The Open button opens this project (there is no link to one chat). */
+  /** Antigravity project containing the conversation’s sidebar link. */
   project_id?: string | null;
 }
 

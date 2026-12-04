@@ -1,12 +1,9 @@
 // Open action: brings an agent to the front in the tool that runs it.
 // herdr agents: focus the pane in herdr, then raise the terminal app that shows herdr (if one is open).
-// App agents: each app's own link scheme where one opens a single session, else the app itself.
-// Links were found in the app bundles (2026-11-28): Claude app `claude://code/continue?session=local_<id>`,
-// ChatGPT app `codex://threads/<uuid>`. Antigravity (v2.36) has no link to one conversation: its link
-// handler accepts only `antigravity://open?project=<id>` (and prompts, sign-in, plugins), so Open shows
-// the conversation's project and the page tells the user which chat to click.
+// Desktop chats use native links or the Antigravity sidebar conversation link.
 
 import { execFile } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { AgentView } from "../shared/types.ts";
 import { createWorkspacePane, focusAgent, focusPane, listAgents, listPaneIds, listWorkspaces, splitPaneIn, startAgent } from "./herdr.ts";
@@ -17,6 +14,7 @@ export type OpenTarget =
   | { kind: "herdr"; paneId: string }
   /** A stopped herdr agent: resume its session (args from resumeArgs), else focus its old pane. */
   | { kind: "resume"; agentKind: string; args: string[] | null; session: string | null; paneId: string | null; cwd: string | null; name: string }
+  | { kind: "agy-chat"; id: string; projectUrl?: string }
   | { kind: "url"; url: string }
   | { kind: "app"; app: string };
 
@@ -58,10 +56,12 @@ export function openTarget(agent: AgentView, byKey: Map<string, AgentView>): Ope
         : { kind: "app", app: "Claude" };
     case "codex-app":
       return a.app && UUID.test(a.app.id) ? { kind: "url", url: `codex://threads/${a.app.id}` } : { kind: "app", app: "ChatGPT" };
-    case "agy-app":
-      return a.app?.projectId && AGY_PROJECT.test(a.app.projectId)
-        ? { kind: "url", url: `antigravity://open?project=${a.app.projectId}` }
-        : { kind: "app", app: "Antigravity" };
+    case "agy-app": {
+      const project = a.app?.projectId;
+      const projectUrl = project && AGY_PROJECT.test(project) ? `antigravity://open?project=${project}` : undefined;
+      if (a.app && UUID.test(a.app.id)) return { kind: "agy-chat", id: a.app.id, projectUrl };
+      return projectUrl ? { kind: "url", url: projectUrl } : { kind: "app", app: "Antigravity" };
+    }
     default:
       return null;
   }
@@ -87,6 +87,29 @@ export function resumeArgs(kind: string, session: string): string[] | null {
 /** Opens a link or an app with macOS `open`. Arguments go to execFile, never through a shell. */
 export async function openOnMac(target: Extract<OpenTarget, { kind: "url" | "app" }>): Promise<void> {
   await run("open", target.kind === "url" ? [target.url] : ["-a", target.app]);
+}
+
+/** A chat's native /c/<id> link may already be visible, even in a different project's sidebar. */
+export async function openAgyChat(target: Extract<OpenTarget, { kind: "agy-chat" }>, title: string): Promise<string> {
+  const script = fileURLToPath(new URL("../scripts/open-agy-chat.swift", import.meta.url));
+  const select = async () => {
+    try {
+      const { stdout } = await run("/usr/bin/swift", [script, target.id], { timeout: 30000 });
+      return stdout.trim();
+    } catch {
+      return "unavailable";
+    }
+  };
+  await openOnMac({ kind: "app", app: "Antigravity" });
+  let result = await select();
+  if (result !== "opened" && target.projectUrl) {
+    await openOnMac({ kind: "url", url: target.projectUrl });
+    if (result === "missing") result = await select();
+  }
+  if (result === "opened") return `Antigravity chat “${title}”`;
+  const fallback = `Antigravity ${target.projectUrl ? "project" : "app"}. Select “${title}” in the sidebar.`;
+  if (result === "permission") return fallback + " For direct opening, enable Accessibility for the terminal running Agent Manager in System Settings.";
+  return fallback;
 }
 
 interface Proc {

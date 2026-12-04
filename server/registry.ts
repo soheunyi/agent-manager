@@ -36,9 +36,14 @@ export interface MessageRow {
   sent_at: number;
   /** "web" (the web UI) or "am" (the am CLI / am-mcp, milestone 4). */
   via: "web" | "am";
-  /** "submitted": herdr accepted the text. "error": it did not; see error. */
-  outcome: "submitted" | "error";
+  /**
+   * "submitted": herdr accepted the text. "error": it did not; see error. "queued": waiting for a desktop-app
+   * thread to pick it up (its prompt hook or the skill's inbox call; read_at is then set).
+   */
+  outcome: "submitted" | "error" | "queued";
   error: string | null;
+  /** When a queued message was picked up by its recipient. */
+  read_at?: number | null;
 }
 
 /** A workstream thread with what is needed to find it again. */
@@ -259,6 +264,29 @@ export class Registry {
     this.ensureAgentColumns();
     this.ensureIdeaColumns();
     this.ensurePlaceColumns();
+    const msgCols = (this.db.prepare("pragma table_info(messages)").all() as { name: string }[]).map((c) => c.name);
+    if (!msgCols.includes("read_at")) this.db.exec("alter table messages add column read_at integer");
+  }
+
+  /** Queued messages a desktop-app thread has not picked up yet, oldest first. */
+  inbox(agentId: string): MessageRow[] {
+    return this.db
+      .prepare("select * from messages where to_agent_id = ? and outcome = 'queued' and read_at is null order by sent_at, id")
+      .all(agentId) as unknown as MessageRow[];
+  }
+
+  /** Marks queued messages as picked up. */
+  markRead(ids: number[], now = Date.now()): void {
+    const set = this.db.prepare("update messages set read_at = ? where id = ? and read_at is null");
+    for (const id of ids) set.run(now, id);
+  }
+
+  /** Unread queued messages per recipient. */
+  inboxCounts(): Map<string, number> {
+    const rows = this.db
+      .prepare("select to_agent_id, count(*) as n from messages where outcome = 'queued' and read_at is null group by to_agent_id")
+      .all() as { to_agent_id: string; n: number }[];
+    return new Map(rows.map((r) => [r.to_agent_id, r.n]));
   }
 
   /** Places (4.15): the workstream's orchestrator and a worker's label. Columns added; no rows changed. */

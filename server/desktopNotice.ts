@@ -1,0 +1,104 @@
+import { execFile } from "node:child_process";
+import fs from "node:fs/promises";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
+
+const run = promisify(execFile);
+
+function inboxNotice(messageId: number): string {
+  return `[Agent Manager] Inbox message #${messageId} is waiting. If the prompt hook attached the message, read it there. Otherwise read your inbox once using section 8 of the agent-manager skill. An empty inbox means the message was already picked up.`;
+}
+
+export async function queueCodexNotice(threadId: string, messageId: number): Promise<void> {
+  await run("codex", ["queue", "--thread", threadId, "--message", inboxNotice(messageId)], { timeout: 8000 });
+}
+
+interface ClaudePeer {
+  sessionId?: string;
+  hostSessionId?: string;
+  messagingSocketPath?: string;
+}
+
+/** Claude publishes one JSON record per process. Resolve the address on every send because it changes
+ * on restart. A resumed session can share a title with another running process.
+ * Resolves with the receiving CLI session ID, for confirmClaudeNotice. A finished write does not prove
+ * that Claude accepted the frame. */
+export async function sendClaudeNotice(
+  hostId: string,
+  cliId: string | null,
+  messageId: number,
+  directory = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude"), "sessions"),
+): Promise<string> {
+  const peers: ClaudePeer[] = [];
+  for (const name of await fs.readdir(directory)) {
+    if (!/^\d+\.json$/.test(name)) continue;
+    let peer: ClaudePeer;
+    try {
+      peer = JSON.parse(await fs.readFile(path.join(directory, name), "utf8"));
+    } catch {
+      continue; // A session can be starting or exiting while we enumerate it.
+    }
+    if (typeof peer?.sessionId !== "string" || typeof peer.messagingSocketPath !== "string" || !path.isAbsolute(peer.messagingSocketPath)) continue;
+    if (peer.hostSessionId ? peer.hostSessionId !== hostId : peer.sessionId !== cliId) continue;
+    if (cliId && peer.sessionId !== cliId) continue;
+    const stat = await fs.lstat(peer.messagingSocketPath).catch(() => null);
+    if (stat?.isSocket() && stat.uid === process.getuid?.()) peers.push(peer);
+  }
+  if (peers.length !== 1) throw new Error(peers.length ? "multiple Claude sessions match this chat" : "no live Claude inbox for this chat");
+  const peer = peers[0]!;
+  // Include the receiver's session ID so Claude can reject a notice if the socket path is reused.
+  const frame = { type: "user", session_id: peer.sessionId, from: "Agent Manager", message: { role: "user", content: inboxNotice(messageId) } };
+  await new Promise<void>((resolve, reject) => {
+    const socket = net.createConnection(peer.messagingSocketPath!);
+    socket.setTimeout(2000, () => socket.destroy(new Error("Claude inbox write timed out")));
+    socket.once("error", reject);
+    socket.once("connect", () => socket.end(JSON.stringify(frame) + "\n"));
+    socket.once("finish", () => { socket.destroy(); resolve(); });
+  });
+  return peer.sessionId!;
+}
+
+/**
+ * Confirms a notice by its trace in the receiver's transcript. Claude records an accepted cross-session
+ * message as a line in ~/.claude/projects/<project>/<session id>.jsonl within about a second (seen
+ * 2026-12-03: a `queue-operation` line, then the user turn). Polls until `timeoutMs`; reads only new bytes.
+ * Returns false when the line does not appear: the message still waits in the inbox for the prompt hook.
+ */
+export async function confirmClaudeNotice(
+  cliSessionId: string,
+  messageId: number,
+  timeoutMs = 5000,
+  projects = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude"), "projects"),
+): Promise<boolean> {
+  let file: string | null = null;
+  for (const dir of await fs.readdir(projects).catch(() => [] as string[])) {
+    const candidate = path.join(projects, dir, `${cliSessionId}.jsonl`);
+    if (await fs.stat(candidate).then((s) => s.isFile()).catch(() => false)) {
+      file = candidate;
+      break;
+    }
+  }
+  if (!file) return false;
+  const needle = `Inbox message #${messageId} is waiting`;
+  const deadline = Date.now() + timeoutMs;
+  // Start a little before the current end: the line can land between the socket write and this read.
+  let offset = Math.max(0, (await fs.stat(file)).size - 64 * 1024);
+  for (;;) {
+    const handle = await fs.open(file, "r");
+    try {
+      const { size } = await handle.stat();
+      if (size > offset) {
+        const buf = Buffer.alloc(size - offset);
+        await handle.read(buf, 0, buf.length, offset);
+        if (buf.toString("utf8").includes(needle)) return true;
+        offset = Math.max(offset, size - needle.length);
+      }
+    } finally {
+      await handle.close();
+    }
+    if (Date.now() >= deadline) return false;
+    await new Promise((r) => setTimeout(r, 250));
+  }
+}

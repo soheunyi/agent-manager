@@ -96,3 +96,33 @@ describe("assigning workers", () => {
     expect(() => ideaAction(ctx, { actor: "w1:p1", op: "assign", agent: "w1:p1" })).toThrow(/not a worker/);
   });
 });
+
+describe("field report fixes (2026-12-03)", () => {
+  it("types nothing when the recipient's pane has no running agent, or a different one", async () => {
+    const { ctx, sent } = setup();
+    const { sendMessage } = await import("../server/actions.ts");
+    const crashed = await sendMessage({ ...ctx, liveAgentKind: async () => null }, { from: "w1:p1", to: "w1:p2", text: "hi" });
+    expect(crashed).toMatchObject({ outcome: "error", error: expect.stringMatching(/no running agent in w1:p2/) });
+    const swapped = await sendMessage({ ...ctx, liveAgentKind: async () => "claude" }, { from: "w1:p1", to: "w1:p2", text: "hi" });
+    expect(swapped.error).toMatch(/different agent \(claude\)/);
+    const ok = await sendMessage({ ...ctx, liveAgentKind: async () => "codex" }, { from: "w1:p1", to: "w1:p2", text: "hi" });
+    expect(ok.outcome).toBe("submitted");
+    expect(sent).toEqual(["w1:p2: hi"]);
+  });
+
+  it("lets the orchestrator unassign a worker, and says how to reach each agent", () => {
+    const { reg, ws, ctx, id, worker } = setup();
+    const i = reg.addIdea(ws.id, "OT cost", "", "user", false);
+    ideaAction(ctx, { actor: "w1:p1", op: "assign", agent: "w1:p2", idea: i.id });
+    const withWorker = { ...ctx, agents: ctx.agents.map((a) => (a.id === id(worker) ? { ...a, ideaId: i.id } : a)) };
+    const listed = ideaAction(withWorker, { actor: "w1:p1", op: "list" }) as { agents: { key: string; reach: { via: string } }[] };
+    expect(Object.fromEntries(listed.agents.map((a) => [a.key, a.reach.via]))).toEqual({
+      "codex-app:main": "queue",
+      "herdr:w1:p1": "herdr",
+      "herdr:w1:p2": "herdr",
+    });
+    ideaAction(withWorker, { actor: "w1:p1", op: "unassign", agent: "w1:p2" });
+    expect(reg.agentIdeas().has(id(worker))).toBe(false);
+    expect(() => ideaAction(ctx, { actor: "w1:p1", op: "unassign", agent: "codex-app:main" })).toThrow(/not a worker/);
+  });
+});

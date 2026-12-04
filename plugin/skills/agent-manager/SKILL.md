@@ -5,7 +5,7 @@ description: Report your current task to the local Agent Manager, send a message
 
 # Agent Manager
 
-The Agent Manager is a local web page (http://localhost:7777) that shows the user's coding agents grouped by workstream. It shows a "reports to" tree and one task line per agent. Use the commands below to keep the page correct.
+The Agent Manager is a local web page (http://localhost:7777) that shows the user's coding agents grouped by workstream. It shows the idea map of each workstream, the place of each agent, and one task line per agent. Use the commands below to keep the page correct.
 
 Rules:
 
@@ -21,9 +21,9 @@ Run this block one time in each shell before the other commands:
 ```sh
 AM="http://localhost:${AM_PORT:-7777}"
 AM_AUTH="Authorization: Bearer $(cat ~/.config/agent-manager/token)"
-if [ -n "$HERDR_PANE_ID" ]; then ME="$HERDR_PANE_ID"
+if [ -n "$CODEX_THREAD_ID" ]; then ME="codex-thread:$CODEX_THREAD_ID"
+elif [ -n "$HERDR_PANE_ID" ]; then ME="$HERDR_PANE_ID"
 elif [ -n "$CLAUDE_CODE_HOST_SESSION_ID" ]; then ME="claude-app:$CLAUDE_CODE_HOST_SESSION_ID"
-elif [ -n "$CODEX_THREAD_ID" ]; then ME="codex-app:$CODEX_THREAD_ID"
 elif [ -n "$ANTIGRAVITY_CONVERSATION_ID" ]; then ME="agy-app:$ANTIGRAVITY_CONVERSATION_ID"
 else ME=""; fi
 echo "me: ${ME:-unknown}"
@@ -31,9 +31,9 @@ echo "me: ${ME:-unknown}"
 
 `ME` is your own name for the Agent Manager:
 
-- In a herdr pane: your herdr pane ID.
+- Codex (in a herdr pane or in the Codex desktop app): `codex-thread:<thread id>`. Do not use `$HERDR_PANE_ID` in Codex: all Codex agents in herdr share one Codex background process, so `$HERDR_PANE_ID` in a Codex shell can name another agent's pane. The Agent Manager finds your pane from your thread's name. If it cannot (the reply says to use your pane ID), set `ME` to the herdr pane ID given in your first prompt.
+- Other agents in a herdr pane: your herdr pane ID.
 - In the Claude desktop app: `claude-app:<session id>`.
-- In the Codex desktop app: `codex-app:<thread id>`.
 - In the Antigravity app: `agy-app:<conversation id>`.
 
 If `ME` is empty, do not use sections 2 to 5. Tell the user that the Agent Manager cannot identify this agent and that they can set the task in the page. Section 6 does not need `ME`.
@@ -85,19 +85,47 @@ am_idea "$(jq -n --arg a "$ME" --arg w "<worker pane ID>" --arg i "<idea ID, or 
 
 There are no roles and no "reports to" links. Do not use `herdr pane report-metadata` labels for the Agent Manager.
 
+Dispatch work. Do not wait for it:
+
+1. Send the task without `--wait`, and end the brief with the report instruction. `<your ref>` is your herdr pane ID (if you are Codex, the pane ID that your first prompt gave you, else `$ME`):
+
+   ```sh
+   herdr agent prompt <worker pane ID> "<task>
+
+   When you finish, or when you are blocked, report to the orchestrator <your ref> with section 5 of the agent-manager skill. Do not wait for a reply."
+   ```
+
+2. End your turn. Do not run `herdr agent wait` on a worker, and do not poll its pane. The worker's report arrives in your pane as a new prompt that starts with `[report from <worker ref>]`, and it starts your next turn.
+3. When a report arrives: post the result as a finding on the worker's idea (section 7), then send the result to the idea's thread with section 4 (a desktop-app thread gets it queued and is woken).
+4. If a worker sends no report for much longer than its task needs, read its pane once (`herdr agent read <pane ID> --lines 80`) to see why.
+
 ## 4. Send a message to another agent
 
-The recipient must run in a herdr pane. Messages to an agent in the Claude, Codex or Antigravity app fail in this version. `<to>` is the recipient's herdr pane ID (for example `w1:p3`), its snapshot key, or its manager ID.
+`<to>` is the recipient's herdr pane ID (for example `w1:p3`), its snapshot key, or its manager ID. The recipient can run in a herdr pane or in the Claude, Codex or Antigravity app.
 
 ```sh
 curl -sS -X POST "$AM/api/act/send" -H "$AM_AUTH" -H "Content-Type: application/json" \
   -d "$(jq -n --arg f "$ME" --arg to "<to>" --arg t "The tests in test/parser pass. Review the diff." '{from:$f, to:$to, text:$t}')"
 ```
 
-The result has an `outcome` field:
+The Agent Manager first checks that the recipient still runs; if herdr lists no agent in its pane (for example it crashed to a bare shell), nothing is typed and you get an error. The result has an `outcome` field:
 
 - `submitted`: herdr typed the message into the recipient's pane.
+- `queued`: the manager stored the message for the desktop thread. For Codex, `codexNotice: "queued"` means the native CLI accepted an inbox notice. For Claude, `claudeNotice: "written"` means the manager wrote the notice to the session socket. The receiving session decides when it can process the notice. If the notice is `unconfirmed`, the inbox still holds the message for pickup. Send only once. The page shows the number awaiting pickup.
 - `error`: the message was not delivered. The `error` field gives the cause. Tell the user. Do not send it again by a different route.
+
+## 5. Worker: report back to your orchestrator
+
+Use this section when your task came from an orchestrator and asks you to report. Send one short report when you finish or when you are blocked, then end your turn. Do not wait for a reply; the orchestrator sends you the next task when it has one.
+
+```sh
+curl -sS -X POST "$AM/api/act/send" -H "$AM_AUTH" -H "Content-Type: application/json" \
+  -d "$(jq -n --arg f "$ME" --arg to "<orchestrator ref>" --arg t "[report from $ME] <done | blocked>: <result in 1-5 lines; file paths; what you need>" '{from:$f, to:$to, text:$t}')"
+```
+
+- Start the text with `[report from <your ref>]`.
+- Report facts: what you changed, the test result, and what is not done. Do not paste long logs; give a file path.
+- If the outcome is `error`, the orchestrator is not reachable. Stop and tell the user in your pane.
 
 ## 6. Direct an orchestrator in herdr from a desktop app
 
@@ -127,7 +155,8 @@ Rules:
 - Nothing wakes you when the agent finishes. Wait and read in the same turn before you answer the user.
 - If herdr reports that the agent is blocked, the agent waits at an approval or a question in its pane. Tell the user. Do not answer it with `herdr agent send-keys`.
 - If your command time limit stops a wait, tell the user and wait again when the user asks.
-- Send work only to the agent that the user named. That agent starts and directs its own workers.
+- Send work only to your workstream's orchestrator (or to the agent that the user named, if it is an orchestrator). That agent starts and directs its own workers.
+- You are a UI thread: you talk with the user, and the orchestrator handles all work between agents. Do not start, split, prompt, wait on or close worker agents yourself (`herdr agent start`, `herdr pane split`, `herdr agent prompt` or `herdr agent wait` to a worker, `herdr pane close`). This applies also when the user asks you to "spawn", "start" or "use" workers: send that request to your workstream's orchestrator, then report its result to the user. If the workstream has no orchestrator, tell the user and do not act as one.
 
 ## 7. Orchestrator: keep the idea map
 
@@ -181,10 +210,25 @@ am_idea() { curl -sS -X POST "$AM/api/act/idea" -H "$AM_AUTH" -H "Content-Type: 
   am_idea "$(jq -n --arg a "$ME" --arg w "<agent pane ID>" --arg i "<idea ID>" --arg l "reviewer" '{actor:$a, op:"assign", agent:$w, idea:$i, label:$l}')"
   ```
 
+- Take a worker off the map (for example one that stopped or crashed):
+
+  ```sh
+  am_idea "$(jq -n --arg a "$ME" --arg w "<agent pane ID or key>" '{actor:$a, op:"unassign", agent:$w}')"
+  ```
+
+Reporting to the user's threads (Main and idea threads). `op:"list"` gives each agent a `reach`:
+
+- `{"via":"herdr"}`: send with section 4 (or `herdr agent prompt`).
+- `{"via":"queue","to":...}`: a desktop-app thread. Send with section 4 to `to`; the outcome is `queued`. `pickup` says when the thread gets it: `next-prompt` (with the user's next prompt there) or `inbox-check` (when the thread checks its inbox). The manager sends the native notice automatically when `notice` is `codex-queue` or `claude-socket`.
+- `{"via":"none"}`: a stopped agent. Post your result as a finding on its idea; the user sees it on the map.
+
 Rules:
 
-- When the user (through the UI agent) or a message from the Agent Manager asks you to start work on an idea, decide which agent works on it, start or reuse that agent, assign it to the idea, and set the idea to `active`.
-- When a worker reports a result, post it as a finding on its idea.
+- Coordinate routing, dependencies, handoffs, and blockers. Leave execution with the agent responsible for each task, including while it waits for pickup.
+- Before dispatching idea work, run `op:"list"` again. Match the idea ID to its linked thread (`place:"idea"`) and check its assigned workers (`place:"worker"`). Use the current recipient’s `reach`. Delegate to the linked thread or an appropriate assigned worker. Start a worker only for work that needs an owner. Set the idea to `active` when work begins.
+- If the same task is queued for or underway with a different recipient, flag the discrepancy to Main before prompting either agent. Identify the idea, the linked agent, the other recipient, and the outstanding request. To inspect a desktop inbox without marking messages read, use `GET /api/act/inbox?agent=<recipient-ref>&peek=1`. Match the request by sender, text, and time. A queued request is awaiting pickup. If it is absent, check for a reply or work product and report any uncertainty about whether execution began.
+- Agree on one owner before a handoff. Follow an explicit ownership decision from the user. If the previous recipient can still act on a stale request, coordinate its withdrawal or stand-down before dispatching the same task elsewhere. Carry any existing results forward. Keep the orchestrator out of the execution role and avoid parallel copies.
+- Collect the owner's result, record the finding on the idea, and send Main a synthesis with any unresolved blocker or decision.
 - Propose a new idea only for a real new direction, not for each task.
 
 ## 8. Idea agent: your idea and your orchestrator
@@ -199,9 +243,18 @@ curl -sS "$AM/api/act/whoami?agent=$(jq -rn --arg m "$ME" '$m|@uri')" -H "$AM_AU
 
 The reply gives your `workstream`, your `idea` (name, status, description), `isMain`, and the `orchestrator` with its herdr `pane`.
 
+Read the messages that the orchestrator queued for you. Claude Code and Codex threads get them added to the user's prompt automatically (a block that starts with `[Agent Manager]`). In Claude Code or Codex, if a native Agent Manager notice arrives without the inbox context, run the command below once. In Antigravity, run this at the start of each turn about your idea. The call marks the messages as read:
+
+```sh
+curl -sS "$AM/api/act/inbox?agent=$(jq -rn --arg m "$ME" '$m|@uri')" -H "$AM_AUTH" | jq -r .text
+```
+
+Each message names its sender's ref. To reply, send to that ref with section 4.
+
 Rules:
 
-- Talk only to your workstream's orchestrator, with the commands in section 6 and its `pane`. Do not message other idea agents or workers directly.
+- Talk only to your workstream's orchestrator, with the commands in section 6 and its `pane`, or with section 4. Do not message other idea agents or workers directly.
+- You are a UI thread: you talk with the user, and the orchestrator handles all work between agents. Do not start, split, prompt, wait on or close worker agents yourself (`herdr agent start`, `herdr pane split`, `herdr agent prompt` or `herdr agent wait` to a worker, `herdr pane close`). This applies also when the user asks you to "spawn", "start" or "use" workers: send that request to your workstream's orchestrator, then report its result to the user. If the workstream has no orchestrator, tell the user and do not act as one.
 - Ask the orchestrator for work that needs agents (runs, experiments, reviews). It starts and directs the workers and records results on the map.
 - Report to the user in plain language: what you found and what you need from them. Do not paste the messages between agents.
 - Do not write to the idea map yourself. To propose a new idea or a status change, ask the orchestrator; the user approves it on the map.

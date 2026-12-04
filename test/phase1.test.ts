@@ -121,7 +121,7 @@ describe("sendMessage", () => {
     expect(sent).toEqual(["w1:p2 hi"]);
   });
 
-  it("logs an error for an app agent and for a herdr failure, without a second attempt", async () => {
+  it("queues a desktop message and logs a blocked herdr send after one attempt", async () => {
     let calls = 0;
     const { reg, agents } = setup([herdrView("w1:p1", "claude"), view({ key: "claude-app:local_a" })]);
     const failing = ctx(reg, agents, async () => {
@@ -129,8 +129,7 @@ describe("sendMessage", () => {
       throw new HerdrError("agent_blocked", "waiting");
     });
     const toApp = await sendMessage(failing, { from: "w1:p1", to: "claude-app:local_a", text: "hi" });
-    expect(toApp.outcome).toBe("error");
-    expect(toApp.error).toMatch(/no herdr route/);
+    expect(toApp).toMatchObject({ outcome: "queued", error: null });
     const toPane = await sendMessage(failing, { from: "claude-app:local_a", to: "w1:p1", text: "hi" });
     expect(toPane).toMatchObject({ outcome: "error", error: "the recipient is waiting at an approval or question" });
     expect(calls).toBe(1);
@@ -170,5 +169,6 @@ describe("handoff", () => {
     expect(wrong.change.outcome).toBe("rejected");
     const toApp = await handoff(ctx(reg, agents), { actor: "w1:p1", worker: "w1:p3", to: "claude-app:local_a" });
     expect(toApp.change.outcome).toBe("delivery_failed");
+    expect(reg.inbox(agents[3]!.id)).toEqual([]);
   });
 });
