@@ -47,8 +47,15 @@ export const MAX_SEAT_MODEL = 120;
 export const MAX_TOPIC_TITLE = 160;
 export const MAX_BOARD_MESSAGE = 20_000;
 export const MAX_THOUGHT = 2000;
+export const MAX_STARTUP_ERROR = 1000;
 
 const SEAT_NAME_RE = /^[a-z][a-z0-9-]{0,31}$/;
+
+function normalizeStartupError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : typeof err === "string" ? err : String(err ?? "");
+  const clean = raw.replace(/\s+/g, " ").trim();
+  return (clean || "Seat failed to start.").slice(0, MAX_STARTUP_ERROR);
+}
 
 /** Context passed by server/main.ts to W2's flow runner helpers in server/boardFlow.ts. */
 export interface BoardFlowContext {
@@ -92,6 +99,9 @@ export interface BoardSeatRow {
   agent_id: string | null;
   position: number;
   active: number;
+  startup_state?: "starting" | "failed" | null;
+  startup_error?: string | null;
+  startup_at?: number | null;
   last_seen_message_id: string | null;
   last_replied_at: number | null;
   created_at: number;
@@ -137,8 +147,10 @@ interface BoardRequestRow {
   status: BoardRequestStatus;
   reply_message_id: string | null;
   prompted_at: number;
+  late_at?: number | null;
   expires_at: number | null;
   closed_at: number | null;
+  error?: string | null;
 }
 
 interface BoardMessageRow {
@@ -174,7 +186,7 @@ interface BoardThoughtRow {
   created_at: number;
 }
 
-const BOARD_MIGRATION_V1 = `
+const BOARD_TABLES_DDL = `
   create table if not exists schema_migrations (
     version    integer primary key,
     name       text not null,
@@ -198,15 +210,14 @@ const BOARD_MIGRATION_V1 = `
     agent_id             text,
     position             integer not null default 0,
     active               integer not null default 1,
+    startup_state        text,
+    startup_error        text,
+    startup_at           integer,
     last_seen_message_id text,
     last_replied_at      integer,
     created_at           integer not null,
     updated_at           integer not null
   );
-  create unique index if not exists seats_board_name on seats(board_id, name);
-  create index if not exists seats_agent on seats(agent_id) where agent_id is not null;
-  create index if not exists seats_pane on seats(pane_id) where pane_id is not null;
-
   create table if not exists topics (
     id              text primary key,
     board_id        text not null references boards(id) on delete cascade,
@@ -220,8 +231,6 @@ const BOARD_MIGRATION_V1 = `
     created_at      integer not null,
     updated_at      integer not null
   );
-  create index if not exists topics_board on topics(board_id, created_at);
-
   create table if not exists board_rounds (
     id                 text primary key,
     board_id           text not null references boards(id) on delete cascade,
@@ -233,8 +242,6 @@ const BOARD_MIGRATION_V1 = `
     created_at         integer not null,
     completed_at       integer
   );
-  create index if not exists board_rounds_topic on board_rounds(topic_id, created_at);
-
   create table if not exists board_requests (
     id                text primary key,
     board_id          text not null references boards(id) on delete cascade,
@@ -246,13 +253,11 @@ const BOARD_MIGRATION_V1 = `
     status            text not null default 'open',
     reply_message_id  text,
     prompted_at       integer not null,
+    late_at           integer,
     expires_at        integer,
-    closed_at         integer
+    closed_at         integer,
+    error             text
   );
-  create unique index if not exists board_requests_one_open_per_seat on board_requests(seat_id) where status = 'open';
-  create index if not exists board_requests_topic_status on board_requests(topic_id, status);
-  create index if not exists board_requests_round on board_requests(round_id);
-
   create table if not exists board_messages (
     id                  text primary key,
     board_id            text not null references boards(id) on delete cascade,
@@ -268,9 +273,6 @@ const BOARD_MIGRATION_V1 = `
     asked_seat_ids      text not null default '[]',
     created_at          integer not null
   );
-  create unique index if not exists board_messages_request on board_messages(request_id) where request_id is not null;
-  create index if not exists board_messages_topic on board_messages(topic_id, created_at);
-
   create table if not exists thoughts (
     id               text primary key,
     board_id         text not null references boards(id) on delete cascade,
@@ -283,13 +285,33 @@ const BOARD_MIGRATION_V1 = `
     selected         integer not null default 0,
     created_at       integer not null
   );
+  create table if not exists board_outbox_receipts (
+    board_id     text not null references boards(id) on delete cascade,
+    filename     text not null,
+    kind         text not null,
+    message_id   text not null,
+    processed_at integer not null,
+    primary key (board_id, filename)
+  );
+`;
+
+const BOARD_INDEXES_DDL = `
+  create unique index if not exists seats_board_name on seats(board_id, name);
+  create index if not exists seats_agent on seats(agent_id) where agent_id is not null;
+  create index if not exists seats_pane on seats(pane_id) where pane_id is not null;
+  create index if not exists topics_board on topics(board_id, created_at);
+  create index if not exists board_rounds_topic on board_rounds(topic_id, created_at);
+  create index if not exists board_requests_topic_status on board_requests(topic_id, status);
+  create index if not exists board_requests_round on board_requests(round_id);
+  create unique index if not exists board_messages_request on board_messages(request_id) where request_id is not null;
+  create index if not exists board_messages_topic on board_messages(topic_id, created_at);
   create index if not exists thoughts_topic on thoughts(topic_id, created_at);
   create index if not exists thoughts_message on thoughts(after_message_id);
 `;
 
 /** Creates and migrates all advisory-board SQLite tables idempotently. */
 export function migrateBoardTables(db: DatabaseSync, now = Date.now()): void {
-  db.exec(BOARD_MIGRATION_V1);
+  db.exec(BOARD_TABLES_DDL);
   ensureColumns(db, "seats", [
     ["label", "text not null default ''"],
     ["role_text", "text not null default ''"],
@@ -298,6 +320,9 @@ export function migrateBoardTables(db: DatabaseSync, now = Date.now()): void {
     ["agent_id", "text"],
     ["position", "integer not null default 0"],
     ["active", "integer not null default 1"],
+    ["startup_state", "text"],
+    ["startup_error", "text"],
+    ["startup_at", "integer"],
     ["last_seen_message_id", "text"],
     ["last_replied_at", "integer"],
   ]);
@@ -309,8 +334,22 @@ export function migrateBoardTables(db: DatabaseSync, now = Date.now()): void {
     ["chain_count", "integer not null default 0"],
     ["archived", "integer not null default 0"],
   ]);
-  const existing = db.prepare("select version from schema_migrations where version = 1").get() as { version: number } | undefined;
-  if (!existing) {
+  ensureColumns(db, "board_requests", [
+    ["late_at", "integer"],
+    ["error", "text"],
+  ]);
+  db.exec(BOARD_INDEXES_DDL);
+  const openIdx = db
+    .prepare("select sql from sqlite_master where type = 'index' and name = 'board_requests_one_open_per_seat'")
+    .get() as { sql: string | null } | undefined;
+  if (!openIdx) {
+    db.exec("create unique index board_requests_one_open_per_seat on board_requests(seat_id) where status in ('open', 'late')");
+  } else if (openIdx.sql && !openIdx.sql.toLowerCase().includes("'late'")) {
+    db.exec("drop index if exists board_requests_one_open_per_seat");
+    db.exec("create unique index board_requests_one_open_per_seat on board_requests(seat_id) where status in ('open', 'late')");
+  }
+  const existingV1 = db.prepare("select version from schema_migrations where version = 1").get() as { version: number } | undefined;
+  if (!existingV1) {
     db.prepare("insert into schema_migrations (version, name, applied_at) values (?, ?, ?)").run(1, "advisory_board_v1", now);
   }
 }
@@ -326,6 +365,7 @@ function ensureColumns(db: DatabaseSync, table: string, cols: [string, string][]
 export function deleteWorkstreamBoards(db: DatabaseSync, workstreamId: string): void {
   const boardIds = (db.prepare("select id from boards where workstream_id = ?").all(workstreamId) as { id: string }[]).map((r) => r.id);
   for (const boardId of boardIds) {
+    db.prepare("delete from board_outbox_receipts where board_id = ?").run(boardId);
     db.prepare("delete from thoughts where board_id = ?").run(boardId);
     db.prepare("delete from board_messages where board_id = ?").run(boardId);
     db.prepare("delete from board_requests where board_id = ?").run(boardId);
@@ -355,20 +395,22 @@ export function extractAskedSeatIds(
   return out;
 }
 
-/** Derives display runtime state for a seat from snapshot agents, open requests, and topic flow state. */
+/** Derives display runtime state for a seat from startup state, snapshot agents, open requests, and topic flow state. */
 export function deriveSeatState(
-  seat: Pick<BoardSeatRow, "id" | "agent_id" | "pane_id">,
+  seat: Pick<BoardSeatRow, "id" | "agent_id" | "pane_id"> & { startup_state?: "starting" | "failed" | null },
   agents: AgentView[],
-  openRequests: Pick<BoardRequestView, "seatId">[],
+  openRequests: Array<Pick<BoardRequestView, "seatId"> & { status?: BoardRequestStatus }>,
   scoringTopic: boolean,
 ): BoardSeatRuntimeState {
+  if (seat.startup_state === "starting") return "starting";
+  if (seat.startup_state === "failed") return "failed";
   const agent =
     (seat.agent_id ? agents.find((a) => a.id === seat.agent_id) : undefined) ??
     (seat.pane_id ? agents.find((a) => a.herdr?.paneId === seat.pane_id) : undefined);
   if (!agent) return seat.pane_id || seat.agent_id ? "stopped" : "unstarted";
   if (agent.stopped || agent.status === "stopped") return "stopped";
   if (agent.status === "blocked") return "blocked";
-  if (openRequests.some((r) => r.seatId === seat.id) || agent.status === "working") return "speaking";
+  if (openRequests.some((r) => r.seatId === seat.id && r.status !== "late") || agent.status === "working") return "speaking";
   if (scoringTopic) return "thinking";
   return "idle";
 }
@@ -432,7 +474,12 @@ export class BoardStore {
     return { id: row.id, workstreamId: row.workstream_id, createdAt: row.created_at, updatedAt: row.updated_at };
   }
 
-  private toSeatView(row: BoardSeatRow, agents: AgentView[], openRequests: Pick<BoardRequestView, "seatId">[], scoringTopic: boolean): BoardSeatView {
+  private toSeatView(
+    row: BoardSeatRow,
+    agents: AgentView[],
+    openRequests: Array<Pick<BoardRequestView, "seatId"> & { status?: BoardRequestStatus }>,
+    scoringTopic: boolean,
+  ): BoardSeatView {
     return {
       id: row.id,
       boardId: row.board_id,
@@ -447,6 +494,8 @@ export class BoardStore {
       position: row.position,
       active: row.active !== 0,
       state: deriveSeatState(row, agents, openRequests, scoringTopic),
+      startupError: row.startup_state === "failed" ? (row.startup_error ?? "Seat failed to start.") : null,
+      startupAt: row.startup_at ?? null,
       lastSeenMessageId: row.last_seen_message_id,
       lastRepliedAt: row.last_replied_at,
       createdAt: row.created_at,
@@ -503,8 +552,10 @@ export class BoardStore {
       status: row.status,
       replyMessageId: row.reply_message_id,
       promptedAt: row.prompted_at,
+      lateAt: row.late_at ?? null,
       expiresAt: row.expires_at,
       closedAt: row.closed_at,
+      error: row.error ?? null,
     };
   }
 
@@ -775,7 +826,9 @@ export class BoardStore {
       const hasThoughts = !!this.db.prepare("select 1 from thoughts where seat_id = ? limit 1").get(seatId);
       if (hasMsgs || hasThoughts) {
         this.db
-          .prepare("update seats set active = 0, pane_id = null, agent_id = null, updated_at = ? where id = ?")
+          .prepare(
+            "update seats set active = 0, pane_id = null, agent_id = null, startup_state = null, startup_error = null, updated_at = ? where id = ?",
+          )
           .run(now, seatId);
         this.db.exec("commit");
         return { id: seatId, deleted: false, active: false };
@@ -792,6 +845,46 @@ export class BoardStore {
 
   bindSeatAgent(seatId: string, agentId: string | null, paneId: string | null, now = Date.now()): BoardSeatRow {
     return this.updateSeat(seatId, { agentId, paneId }, now);
+  }
+
+  /** Marks an active seat as currently starting up so UI cards surface `starting`. */
+  markSeatStarting(seatId: string, now = Date.now()): BoardSeatRow {
+    const row = this.getSeat(seatId);
+    if (!row || row.active === 0) throw new RegistryError(404, "unknown or inactive seat");
+    this.db
+      .prepare("update seats set startup_state = 'starting', startup_error = null, startup_at = ?, updated_at = ? where id = ?")
+      .run(now, now, seatId);
+    return this.getSeat(seatId)!;
+  }
+
+  /** Clears seat startup state/error and optionally binds the spawned agent/pane after startup succeeds. */
+  markSeatStartupSucceeded(
+    seatId: string,
+    binding?: { agentId?: string | null; paneId?: string | null },
+    now = Date.now(),
+  ): BoardSeatRow {
+    const row = this.getSeat(seatId);
+    if (!row) throw new RegistryError(404, "unknown seat");
+    const agentId = binding?.agentId === undefined ? row.agent_id : binding.agentId ? String(binding.agentId).trim() || null : null;
+    const paneId = binding?.paneId === undefined ? row.pane_id : binding.paneId ? String(binding.paneId).trim() || null : null;
+    if (agentId && agentId !== row.agent_id) this.checkAgentSeatBinding(agentId, seatId);
+    this.db
+      .prepare(
+        "update seats set agent_id = ?, pane_id = ?, startup_state = null, startup_error = null, startup_at = ?, updated_at = ? where id = ?",
+      )
+      .run(agentId, paneId, now, now, seatId);
+    return this.getSeat(seatId)!;
+  }
+
+  /** Persists a concrete seat startup failure so UI cards and round entries can surface it. */
+  markSeatStartupFailed(seatId: string, error: unknown, now = Date.now()): BoardSeatRow {
+    const row = this.getSeat(seatId);
+    if (!row) throw new RegistryError(404, "unknown seat");
+    const msg = normalizeStartupError(error);
+    this.db
+      .prepare("update seats set startup_state = 'failed', startup_error = ?, startup_at = ?, updated_at = ? where id = ?")
+      .run(msg, now, now, seatId);
+    return this.getSeat(seatId)!;
   }
 
   markSeatSeenMessage(seatId: string, messageId: string, now = Date.now()): void {
@@ -975,7 +1068,7 @@ export class BoardStore {
     this.db.exec("begin");
     try {
       this.db
-        .prepare("update board_requests set status = 'cancelled', closed_at = ? where round_id = ? and status = 'open'")
+        .prepare("update board_requests set status = 'cancelled', closed_at = ? where round_id = ? and status in ('open', 'late')")
         .run(now, roundId);
       this.db
         .prepare("update board_rounds set status = ?, completed_at = ? where id = ?")
@@ -1043,7 +1136,7 @@ export class BoardStore {
       .prepare(
         `select r.*, s.name as seat_name
            from board_requests r join seats s on s.id = r.seat_id
-          where r.seat_id = ? and r.status = 'open'`,
+          where r.seat_id = ? and r.status in ('open', 'late')`,
       )
       .get(seatId) as BoardRequestRow | undefined;
     return row ? this.toRequestView(row) : undefined;
@@ -1056,7 +1149,7 @@ export class BoardStore {
             .prepare(
               `select r.*, s.name as seat_name
                  from board_requests r join seats s on s.id = r.seat_id
-                where r.topic_id = ? and r.status = 'open'
+                where r.topic_id = ? and r.status in ('open', 'late')
                 order by r.prompted_at asc, r.rowid asc`,
             )
             .all(topicId)
@@ -1064,7 +1157,7 @@ export class BoardStore {
             .prepare(
               `select r.*, s.name as seat_name
                  from board_requests r join seats s on s.id = r.seat_id
-                where r.status = 'open'
+                where r.status in ('open', 'late')
                 order by r.prompted_at asc, r.rowid asc`,
             )
             .all()
@@ -1077,11 +1170,46 @@ export class BoardStore {
       .prepare(
         `select r.*, s.name as seat_name
            from board_requests r join seats s on s.id = r.seat_id
-          where r.board_id = ? and r.status = 'open'
+          where r.board_id = ? and r.status in ('open', 'late')
           order by r.prompted_at asc, r.rowid asc`,
       )
       .all(boardId) as unknown as BoardRequestRow[];
     return rows.map((r) => this.toRequestView(r));
+  }
+
+  /** True while a round still has any reply-eligible (`open` or `late`) request. */
+  hasOutstandingRequests(roundId: string): boolean {
+    return !!this.db
+      .prepare("select 1 from board_requests where round_id = ? and status in ('open', 'late') limit 1")
+      .get(roundId);
+  }
+
+  /**
+   * Idempotently marks an open request as `late` (no answer yet) while keeping it
+   * outstanding and reply-eligible until the original round deadline (`expiresAt`).
+   */
+  markRequestLate(requestId: string, now = Date.now()): BoardRequestView | null {
+    const req = this.getRequest(requestId);
+    if (!req) return null;
+    if (req.status === "late") return req;
+    if (req.status !== "open") return null;
+    if (req.expiresAt !== null && now >= req.expiresAt) return null;
+
+    this.db.exec("begin");
+    try {
+      const res = this.db
+        .prepare("update board_requests set status = 'late', late_at = coalesce(late_at, ?) where id = ? and status = 'open'")
+        .run(now, requestId);
+      if (res.changes > 0) {
+        this.db.prepare("update topics set updated_at = ? where id = ?").run(now, req.topicId);
+      }
+      this.db.exec("commit");
+    } catch (err) {
+      this.db.exec("rollback");
+      throw err;
+    }
+    const updated = this.getRequest(requestId);
+    return updated && (updated.status === "late" || updated.status === "open") ? updated : null;
   }
 
   listRoundRequests(roundId: string): BoardRequestView[] {
@@ -1096,9 +1224,108 @@ export class BoardStore {
     return rows.map((r) => this.toRequestView(r));
   }
 
+  listTopicRequests(topicId: string): BoardRequestView[] {
+    const rows = this.db
+      .prepare(
+        `select r.*, s.name as seat_name
+           from board_requests r join seats s on s.id = r.seat_id
+          where r.topic_id = ?
+          order by r.prompted_at asc, r.rowid asc`,
+      )
+      .all(topicId) as unknown as BoardRequestRow[];
+    return rows.map((r) => this.toRequestView(r));
+  }
+
+  /** Transitions an open or late request to `start_failed` with a concrete error message. */
+  markRequestStartFailed(requestId: string, error: unknown, now = Date.now()): BoardRequestView | null {
+    const req = this.getRequest(requestId);
+    if (!req) return null;
+    const msg = normalizeStartupError(error);
+    if (req.status === "start_failed") return req;
+    if (req.status !== "open" && req.status !== "late") return null;
+
+    this.db.exec("begin");
+    try {
+      const res = this.db
+        .prepare("update board_requests set status = 'start_failed', error = ?, closed_at = ? where id = ? and status in ('open', 'late')")
+        .run(msg, now, requestId);
+      if (res.changes > 0) {
+        this.db.prepare("update topics set updated_at = ? where id = ?").run(now, req.topicId);
+      }
+      this.db.exec("commit");
+    } catch (err) {
+      this.db.exec("rollback");
+      throw err;
+    }
+    const updated = this.getRequest(requestId);
+    return updated?.status === "start_failed" ? updated : null;
+  }
+
+  /** Persists a concrete `start_failed` entry on a round even when startup failed before openRequest. */
+  recordRequestStartFailed(input: {
+    boardId: string;
+    topicId: string;
+    roundId: string;
+    seatId: string;
+    mode: BoardTopicMode;
+    promptMessageId: string | null;
+    error: unknown;
+    now?: number;
+  }): BoardRequestView {
+    const seat = this.getSeat(input.seatId);
+    if (!seat || seat.active === 0) throw new RegistryError(404, "unknown or inactive seat");
+    if (seat.board_id !== input.boardId) throw new RegistryError(409, "seat belongs to another board");
+    const topic = this.getTopic(input.topicId);
+    if (!topic || topic.board_id !== input.boardId) throw new RegistryError(409, "topic belongs to another board");
+    const round = this.getRound(input.roundId);
+    if (!round || round.topicId !== input.topicId) {
+      throw new RegistryError(409, "round does not belong to this topic");
+    }
+
+    const now = input.now ?? Date.now();
+    const msg = normalizeStartupError(input.error);
+    const existingOpen = this.getOpenRequestForSeat(input.seatId);
+    if (existingOpen) {
+      if (existingOpen.roundId === input.roundId) {
+        return this.markRequestStartFailed(existingOpen.id, msg, now)!;
+      }
+      throw new RegistryError(409, `seat "${seat.name}" already has an open reply request`);
+    }
+
+    const existingForRound = this.db
+      .prepare(
+        `select r.*, s.name as seat_name
+           from board_requests r join seats s on s.id = r.seat_id
+          where r.round_id = ? and r.seat_id = ?
+          order by r.rowid desc limit 1`,
+      )
+      .get(input.roundId, input.seatId) as BoardRequestRow | undefined;
+    if (existingForRound?.status === "start_failed") {
+      this.db.prepare("update board_requests set error = ?, closed_at = ? where id = ?").run(msg, now, existingForRound.id);
+      return this.getRequest(existingForRound.id)!;
+    }
+
+    const id = crypto.randomUUID();
+    this.db.exec("begin");
+    try {
+      this.db
+        .prepare(
+          `insert into board_requests (id, board_id, topic_id, round_id, seat_id, mode, prompt_message_id, status, reply_message_id, prompted_at, late_at, expires_at, closed_at, error)
+           values (?, ?, ?, ?, ?, ?, ?, 'start_failed', null, ?, null, null, ?, ?)`,
+        )
+        .run(id, input.boardId, input.topicId, input.roundId, input.seatId, input.mode, input.promptMessageId, now, now, msg);
+      this.db.prepare("update topics set updated_at = ? where id = ?").run(now, input.topicId);
+      this.db.exec("commit");
+    } catch (err) {
+      this.db.exec("rollback");
+      throw err;
+    }
+    return this.getRequest(id)!;
+  }
+
   private closeRequestInTx(requestId: string, status: "no_answer" | "timed_out" | "cancelled", now: number): BoardRequestView | null {
     const res = this.db
-      .prepare("update board_requests set status = ?, closed_at = ? where id = ? and status = 'open'")
+      .prepare("update board_requests set status = ?, closed_at = ? where id = ? and status in ('open', 'late')")
       .run(status, now, requestId);
     if (res.changes === 0) return null;
     return this.getRequest(requestId) ?? null;
@@ -1106,7 +1333,13 @@ export class BoardStore {
 
   closeRequest(requestId: string, status: "no_answer" | "timed_out" | "cancelled", now = Date.now()): BoardRequestView | null {
     const rawStatus: unknown = status;
-    if (!(BOARD_REQUEST_STATUSES as readonly unknown[]).includes(rawStatus) || rawStatus === "open" || rawStatus === "answered") {
+    if (
+      !(BOARD_REQUEST_STATUSES as readonly unknown[]).includes(rawStatus) ||
+      rawStatus === "open" ||
+      rawStatus === "late" ||
+      rawStatus === "answered" ||
+      rawStatus === "start_failed"
+    ) {
       throw new RegistryError(400, "invalid close status");
     }
     return this.closeRequestInTx(requestId, status, now);
@@ -1128,7 +1361,7 @@ export class BoardStore {
 
   private cancelTopicOpenStateInTx(topicId: string, now: number): void {
     this.db
-      .prepare("update board_requests set status = 'cancelled', closed_at = ? where topic_id = ? and status = 'open'")
+      .prepare("update board_requests set status = 'cancelled', closed_at = ? where topic_id = ? and status in ('open', 'late')")
       .run(now, topicId);
     this.db
       .prepare("update board_rounds set status = 'cancelled', completed_at = ? where topic_id = ? and status = 'open'")
@@ -1237,6 +1470,17 @@ export class BoardStore {
     return this.getMessage(id)!;
   }
 
+  getOutboxReceipt(
+    boardId: string,
+    filename: string,
+  ): { board_id: string; filename: string; kind: string; message_id: string; processed_at: number } | undefined {
+    return this.db
+      .prepare("select * from board_outbox_receipts where board_id = ? and filename = ?")
+      .get(boardId, filename) as
+      | { board_id: string; filename: string; kind: string; message_id: string; processed_at: number }
+      | undefined;
+  }
+
   /**
    * Atomically validates an open seat request, prevents duplicate or cross-topic replies,
    * records the seat's reply message, and updates durable round & topic state.
@@ -1249,6 +1493,7 @@ export class BoardStore {
       text: unknown;
       stance?: unknown;
       replyToMessageId?: string | null;
+      outboxFilename?: string | null;
     },
     now = Date.now(),
   ): { message: BoardMessageView; request: BoardRequestView; topic: BoardTopicView; roundCompleted: boolean } {
@@ -1278,7 +1523,7 @@ export class BoardStore {
       if (req.status === "answered") {
         throw new RegistryError(409, "duplicate reply rejected: this request has already been answered");
       }
-      if (req.status !== "open") {
+      if (req.status !== "open" && req.status !== "late") {
         throw new RegistryError(409, `board request is closed (${req.status})`);
       }
     } else {
@@ -1316,8 +1561,14 @@ export class BoardStore {
 
     this.db.exec("begin immediate");
     try {
+      if (input.outboxFilename) {
+        const dupReceipt = this.getOutboxReceipt(seat.board_id, input.outboxFilename);
+        if (dupReceipt) {
+          throw new RegistryError(409, "duplicate outbox reply rejected: file already processed");
+        }
+      }
       const closed = this.db
-        .prepare("update board_requests set status = 'answered', reply_message_id = ?, closed_at = ? where id = ? and status = 'open'")
+        .prepare("update board_requests set status = 'answered', reply_message_id = ?, closed_at = ? where id = ? and status in ('open', 'late')")
         .run(msgId, now, req.id);
       if (closed.changes === 0) {
         throw new RegistryError(409, "duplicate reply rejected: request is no longer open");
@@ -1330,6 +1581,14 @@ export class BoardStore {
            values (?, ?, ?, ?, ?, 'seat', ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(msgId, seat.board_id, req.topicId, req.roundId, req.id, seat.id, text, kind, stance, replyTo, JSON.stringify(askedIds), now);
+
+      if (input.outboxFilename) {
+        this.db
+          .prepare(
+            "insert into board_outbox_receipts (board_id, filename, kind, message_id, processed_at) values (?, ?, 'reply', ?, ?)",
+          )
+          .run(seat.board_id, input.outboxFilename, msgId, now);
+      }
 
       this.db
         .prepare("update seats set last_seen_message_id = ?, last_replied_at = ?, updated_at = ? where id = ?")
@@ -1349,7 +1608,7 @@ export class BoardStore {
 
       if (req.mode === "around") {
         const remaining = this.db
-          .prepare("select count(*) as n from board_requests where round_id = ? and status = 'open'")
+          .prepare("select count(*) as n from board_requests where round_id = ? and status in ('open', 'late')")
           .get(req.roundId) as { n: number };
         if (remaining.n === 0) {
           this.db
@@ -1380,7 +1639,7 @@ export class BoardStore {
 
   /** Records a side-chat summary posted by a seat on user request (does not require an open floor request). */
   submitSeatSummary(
-    input: { seatId: string; topicId: string; text: unknown; replyToMessageId?: string | null },
+    input: { seatId: string; topicId: string; text: unknown; replyToMessageId?: string | null; outboxFilename?: string | null },
     now = Date.now(),
   ): { message: BoardMessageView; topic: BoardTopicView } {
     const seat = this.getSeat(input.seatId);
@@ -1397,8 +1656,14 @@ export class BoardStore {
     const askedIds = extractAskedSeatIds(text, seats, seat.id);
     const msgId = crypto.randomUUID();
 
-    this.db.exec("begin");
+    this.db.exec("begin immediate");
     try {
+      if (input.outboxFilename) {
+        const dupReceipt = this.getOutboxReceipt(seat.board_id, input.outboxFilename);
+        if (dupReceipt) {
+          throw new RegistryError(409, "duplicate outbox summary rejected: file already processed");
+        }
+      }
       this.db
         .prepare(
           `insert into board_messages
@@ -1406,6 +1671,13 @@ export class BoardStore {
            values (?, ?, ?, null, null, 'seat', ?, ?, 'summary', null, ?, ?, ?)`,
         )
         .run(msgId, seat.board_id, input.topicId, seat.id, text, replyTo, JSON.stringify(askedIds), now);
+      if (input.outboxFilename) {
+        this.db
+          .prepare(
+            "insert into board_outbox_receipts (board_id, filename, kind, message_id, processed_at) values (?, ?, 'summary', ?, ?)",
+          )
+          .run(seat.board_id, input.outboxFilename, msgId, now);
+      }
       this.db.prepare("update seats set last_seen_message_id = ?, updated_at = ? where id = ?").run(msgId, now, seat.id);
       this.db.prepare("update topics set updated_at = ? where id = ?").run(now, input.topicId);
       this.db.exec("commit");
@@ -1575,6 +1847,7 @@ export class BoardStore {
         thoughts: [],
         activeRound: null,
         openRequests: [],
+        roundRequests: [],
       };
     }
     return this.buildReadView(board, workstreamId, topicId ?? null, agents);
@@ -1593,6 +1866,7 @@ export class BoardStore {
     const thoughts = activeTopic ? this.listThoughts(activeTopic.id) : [];
     const activeRound = activeTopic?.activeRoundId ? (this.getRound(activeTopic.activeRoundId) ?? null) : null;
     const openRequests = activeTopic ? this.listOpenRequests(activeTopic.id) : [];
+    const roundRequests = activeTopic ? this.listTopicRequests(activeTopic.id) : [];
     return {
       board,
       workstreamId,
@@ -1604,6 +1878,7 @@ export class BoardStore {
       thoughts,
       activeRound,
       openRequests,
+      roundRequests,
     };
   }
 
@@ -1616,7 +1891,8 @@ export class BoardStore {
     const thoughts = this.listThoughts(topicId);
     const activeRound = topic.activeRoundId ? (this.getRound(topic.activeRoundId) ?? null) : null;
     const openRequests = this.listOpenRequests(topicId);
+    const roundRequests = this.listTopicRequests(topicId);
     const rounds = this.listRounds(topicId);
-    return { board, topic, seats, messages, thoughts, activeRound, openRequests, rounds };
+    return { board, topic, seats, messages, thoughts, activeRound, openRequests, roundRequests, rounds };
   }
 }

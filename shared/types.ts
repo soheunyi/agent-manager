@@ -312,10 +312,10 @@ export type BoardFlowState = (typeof BOARD_FLOW_STATES)[number];
 export const BOARD_ROUND_STATUSES = ["open", "completed", "timed_out", "cancelled"] as const;
 export type BoardRoundStatus = (typeof BOARD_ROUND_STATUSES)[number];
 
-export const BOARD_REQUEST_STATUSES = ["open", "answered", "no_answer", "timed_out", "cancelled"] as const;
+export const BOARD_REQUEST_STATUSES = ["open", "late", "answered", "no_answer", "timed_out", "start_failed", "cancelled"] as const;
 export type BoardRequestStatus = (typeof BOARD_REQUEST_STATUSES)[number];
 
-export const BOARD_SEAT_STATES = ["unstarted", "idle", "thinking", "speaking", "blocked", "stopped"] as const;
+export const BOARD_SEAT_STATES = ["unstarted", "starting", "idle", "thinking", "speaking", "blocked", "stopped", "failed"] as const;
 export type BoardSeatRuntimeState = (typeof BOARD_SEAT_STATES)[number];
 
 /** Maximum consecutive advisor turns after a single user message in open conversation. */
@@ -373,6 +373,8 @@ export interface BoardSeatView {
   position: number;
   active: boolean;
   state: BoardSeatRuntimeState;
+  startupError?: string | null;
+  startupAt?: number | null;
   lastSeenMessageId: string | null;
   lastRepliedAt: number | null;
   createdAt: number;
@@ -454,8 +456,10 @@ export interface BoardRequestView {
   status: BoardRequestStatus;
   replyMessageId: string | null;
   promptedAt: number;
+  lateAt?: number | null;
   expiresAt: number | null;
   closedAt: number | null;
+  error?: string | null;
 }
 
 export interface BoardReadView {
@@ -469,6 +473,7 @@ export interface BoardReadView {
   thoughts: BoardThoughtView[];
   activeRound: BoardRoundView | null;
   openRequests: BoardRequestView[];
+  roundRequests?: BoardRequestView[];
 }
 
 export interface BoardTopicDetailView {
@@ -479,6 +484,7 @@ export interface BoardTopicDetailView {
   thoughts: BoardThoughtView[];
   activeRound: BoardRoundView | null;
   openRequests: BoardRequestView[];
+  roundRequests?: BoardRequestView[];
   rounds: BoardRoundView[];
 }
 

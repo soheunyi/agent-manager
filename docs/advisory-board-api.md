@@ -45,7 +45,7 @@ All `/api/...` routes follow the existing Agent Manager auth rules:
 | `GET /api/boards/:boardId/topics` | List topics on a board (`?includeArchived=1` to include archived). | — | `BoardTopicView[]` |
 | `POST /api/boards/:boardId/topics` | Create a new topic on a board. | `BoardTopicCreateRequest` | `BoardTopicView` |
 | `POST /api/workstreams/:wsId/board/topics` | Auto-ensure board and create a topic. | `BoardTopicCreateRequest` | `BoardTopicView` |
-| `GET /api/board/topics/:topicId` | Full topic read view (topic, seats, messages with nested `thoughts`, flat `thoughts`, `activeRound`, `openRequests`, `rounds`). | — | `BoardTopicDetailView` |
+| `GET /api/board/topics/:topicId` | Full topic read view (topic, seats, messages with nested `thoughts`, flat `thoughts`, `activeRound`, `openRequests`, `roundRequests`, `rounds`). | — | `BoardTopicDetailView` |
 | `PATCH /api/board/topics/:topicId` | Update topic (`title`, `mode`, `archived`). | `BoardTopicPatch` | `BoardTopicView` |
 | `GET /api/board/topics/:topicId/messages` | List messages for a topic (each message includes `thoughts` triggered after it). | — | `BoardMessageView[]` |
 | `POST /api/board/topics/:topicId/messages` | Post a user message to the topic (`mode: "open"` default, or `mode: "around"` for Around the Table). Interrupts any active chain on the topic, persists message, and invokes W2 `onUserBoardMessage`. | `BoardUserMessageRequest` | `{ message: BoardMessageView, topic: BoardTopicView }` |
@@ -70,8 +70,8 @@ All `/api/...` routes follow the existing Agent Manager auth rules:
 **Reply & Summary Validation Rules:**
 1. **Seat identity**: `actor` (manager ID, snapshot key, herdr pane ID, or `codex-thread:<id>`) must resolve to an active seat (by `seat.agentId` or `seat.paneId`). If `seat` is also provided, it must resolve to the exact same seat (`403` on mismatch).
 2. **Open request (`board reply`)**:
-   - If `requestId` is supplied: must exist (`404`), belong to the resolved seat (`403`), match `topicId` if supplied (`409` cross-topic error), have `status === "open"` (`409` duplicate/closed error), and not be expired (`expiresAt !== null && now > expiresAt` -> `409`).
-   - If `requestId` is omitted: resolves the seat's single `status = "open"` request (`409` if none open; `409` if `topicId` differs from the open request's topic).
+   - If `requestId` is supplied: must exist (`404`), belong to the resolved seat (`403`), match `topicId` if supplied (`409` cross-topic error), have `status === "open"` or `status === "late"` (`409` duplicate/closed error), and not be expired (`expiresAt !== null && now > expiresAt` -> `409`).
+   - If `requestId` is omitted: resolves the seat's single outstanding (`"open"` or `"late"`) request (`409` if none outstanding; `409` if `topicId` differs from the outstanding request's topic).
    - If `replyToMessageId` is supplied: must belong to the same topic (`409` if cross-topic).
    - `stance`: explicit `"held" | "refined" | "changed"`, or automatically parsed from a trailing `Stance: held|refined|changed` line in `text`.
    - Atomic SQLite update marks `board_requests.status = 'answered'`, enforces `unique(request_id)` on `board_messages`, and increments `round.turnCount` and `topic.chainCount`. In `around` mode, closing the last open request in the round automatically marks the round `"completed"` and sets `topic.flowState = "waiting_user"`.
@@ -89,26 +89,54 @@ All `/api/...` routes follow the existing Agent Manager auth rules:
   - `Place` adds `{ kind: "advisor"; ws: WorkstreamView; seatId: string; seatName: string; seatLabel: string }`.
   - `placeIndex(agents, workstreams, ideas, boardSeats = [])` places active seats with `kind: "advisor"`, so `workerChanges` in `server/health.ts` never treats advisors as orchestrator workers, and `ideaAction(..., op: "assign")` refuses to reassign an advisor as a worker.
 
+### F. File Outbox Ingestion (`<cwd>/.agent-manager/board/outbox/`)
+
+Advisors that cannot reach `localhost` HTTP (such as Antigravity `agy` inside its sandbox) write directly to `<cwd>/.agent-manager/board/outbox/`, and `claude`/`codex` seats may fall back to the same outbox if HTTP is blocked (`server/boardOutbox.ts`).
+
+- **Discovery & watching**: `server/main.ts` watches `<cwd>/.agent-manager/board/outbox` per workstream via `fs.watch` (debounced) plus a 15s fallback poll (`BoardOutboxWatcher`), including files already present on attach. Workstreams sharing a `cwd` share one watcher scoped to those workstream IDs.
+- **Symlink & path safety**: Symlinks are rejected on every directory segment under `<cwd>` (`.agent-manager`, `board`, `outbox`, `done`) and on outbox files (`lstat` + `realpath` containment + `O_NOFOLLOW`). Hidden files and `.tmp`/`.part`/`.swp`/`~` files are ignored.
+- **Reply file (`<requestId>.md`)**:
+  - Filename must be `<uuid>.md`.
+  - Headers (`key: value`), followed by a blank line (`\n\n`), then non-empty answer text:
+    - `request: <requestId>` (required; must match filename UUID)
+    - `seat: <name>` (required; lowercase seat handle matching the request's seat)
+    - `stance: held|refined|changed` (optional)
+    - Optional validated headers: `topic: <topicId>`, `workstream: <workstreamId>`, `actor: <agentRef>`, `reply_to: <messageId>`
+  - Validates workstream ownership against the watched `cwd`, validates seat & open request, and delegates to the same `submitAuthorizedSeatReply` / `submitSeatReply` application logic as `POST /api/act/board/reply` (and triggers `onSeatBoardReply` + `scheduleRefresh`).
+- **Summary file (`summary-<topicId>-<ts>.md`)**:
+  - Filename must match `summary-<uuid>-<digits>.md`.
+  - Headers (`key: value`), followed by a blank line (`\n\n`), then non-empty summary text:
+    - `topic: <topicId>` (required; must match filename UUID)
+    - `seat: <name>` (required; lowercase seat handle on the topic's board)
+    - Optional validated headers: `workstream: <workstreamId>`, `actor: <agentRef>`, `reply_to: <messageId>`, `ts` / `timestamp`
+  - Validates workstream ownership against the watched `cwd`, validates seat, and delegates to the same `submitAuthorizedSeatSummary` / `submitSeatSummary` application logic as `POST /api/act/board/summary`.
+- **Archiving & retries**: Accepted files are atomically archived (`rename`) to `<cwd>/.agent-manager/board/outbox/done/`. Incomplete writes (empty file, missing blank line, empty body) wait for subsequent `fs.watch` events / fallback poll without rejecting; duplicate events and crash-recovery retries are deduplicated via `board_outbox_receipts` and `board_requests` without duplicate posts.
+
 ---
 
 ## 3. SQLite Storage Contract (`server/boardStore.ts`)
 
 Migrations run automatically inside `Registry` constructor (`migrateBoardTables(db)`) and record versions in `schema_migrations`:
 - `boards` (`id`, `workstream_id` unique, `created_at`, `updated_at`)
-- `seats` (`id`, `board_id`, `name`, `label`, `role_text`, `kind`, `model`, `pane_id`, `agent_id`, `position`, `active`, `last_seen_message_id`, `last_replied_at`, `created_at`, `updated_at`; unique `(board_id, name)`)
+- `seats` (`id`, `board_id`, `name`, `label`, `role_text`, `kind`, `model`, `pane_id`, `agent_id`, `position`, `active`, `startup_state`, `startup_error`, `startup_at`, `last_seen_message_id`, `last_replied_at`, `created_at`, `updated_at`; unique `(board_id, name)`). `BoardSeatView.state` includes `"starting"` and `"failed"`, with `startupError` and `startupAt`.
 - `topics` (`id`, `board_id`, `title`, `mode`, `flow_state`, `active_round_id`, `active_seat_id`, `chain_count`, `archived`, `created_at`, `updated_at`)
 - `board_rounds` (`id`, `board_id`, `topic_id`, `mode`, `trigger_message_id`, `status`, `turn_count`, `created_at`, `completed_at`)
-- `board_requests` (`id`, `board_id`, `topic_id`, `round_id`, `seat_id`, `mode`, `prompt_message_id`, `status`, `reply_message_id`, `prompted_at`, `expires_at`, `closed_at`; partial unique index `unique(seat_id) where status = 'open'`)
+- `board_requests` (`id`, `board_id`, `topic_id`, `round_id`, `seat_id`, `mode`, `prompt_message_id`, `status`, `reply_message_id`, `prompted_at`, `late_at`, `expires_at`, `closed_at`, `error`; partial unique index `unique(seat_id) where status in ('open', 'late')`; `status` includes `'start_failed'` with concrete `error`)
 - `board_messages` (`id`, `board_id`, `topic_id`, `round_id`, `request_id`, `speaker_type`, `seat_id`, `text`, `kind`, `stance`, `reply_to_message_id`, `asked_seat_ids`, `created_at`; partial unique index `unique(request_id) where request_id is not null`)
 - `thoughts` (`id`, `board_id`, `topic_id`, `round_id`, `after_message_id`, `seat_id`, `thought`, `urge`, `selected`, `created_at`)
+- `board_outbox_receipts` (`board_id`, `filename`, `kind`, `message_id`, `processed_at`; primary key `(board_id, filename)`)
 
 Deleting a workstream (`registry.deleteWorkstream(id)`) deletes all associated board data inside its SQLite transaction.
 
 ### Key `BoardStore` Methods for W2
 
 - **Boards & Seats**: `getBoard`, `getBoardByWorkstream`, `listBoards`, `listSeats(boardId)`, `listSeatViews(boardId, agents)`, `getSeat`, `getSeatByName`, `findSeatByAgentId`, `findSeatByPaneId`, `bindSeatAgent(seatId, agentId, paneId, now)`, `markSeatSeenMessage(seatId, messageId, now)`
+- **Seat Startup Lifecycle**:
+  - `markSeatStarting(seatId, now?)` -> sets `startup_state = 'starting'`, clears `startup_error`, sets `startup_at = now` so seat cards show `"starting"` while herdr/readiness runs (preserved across mid-startup `bindSeatAgent`).
+  - `markSeatStartupSucceeded(seatId, binding?: { agentId?: string | null; paneId?: string | null }, now?)` -> clears `startup_state` and `startup_error` and optionally binds `agentId`/`paneId`.
+  - `markSeatStartupFailed(seatId, error, now?)` -> sets `startup_state = 'failed'` and persists normalized concrete `startup_error` + `startup_at = now`.
 - **Topics & Flow State**: `getTopic`, `getTopicView`, `listTopics`, `setTopicFlowState(topicId, { flowState, activeRoundId?, activeSeatId?, chainCount? }, now)`, `cancelTopicOpenState(topicId, now)`
-- **Rounds & Requests**: `createRound({ boardId, topicId, mode, triggerMessageId, now })`, `getRound`, `listRounds`, `completeRound(roundId, status, now)`, `openRequest({ boardId, topicId, roundId, seatId, mode, promptMessageId, expiresAt?, now })` (enforces one open request per seat, `409` if already open), `getRequest`, `getOpenRequestForSeat`, `listOpenRequests(topicId?)`, `listRoundRequests(roundId)`, `closeRequest(requestId, status, now)`
+- **Rounds & Requests**: `createRound({ boardId, topicId, mode, triggerMessageId, now })`, `getRound`, `listRounds`, `completeRound(roundId, status, now)`, `openRequest({ boardId, topicId, roundId, seatId, mode, promptMessageId, expiresAt?, now })` (enforces one outstanding `'open' | 'late'` request per seat, `409` if already open/late), `markRequestLate(requestId, now)` (idempotently marks `'open'` as `'late'` while `now < expiresAt`, keeping request outstanding and reply-eligible until original round deadline), `markRequestStartFailed(requestId, error, now?)` (transitions `'open' | 'late'` to `'start_failed'` with concrete `error`), `recordRequestStartFailed({ boardId, topicId, roundId, seatId, mode, promptMessageId, error, now? })` (persists a `'start_failed'` round entry even when startup failed before `openRequest`), `hasOutstandingRequests(roundId)`, `getRequest`, `getOpenRequestForSeat`, `listOpenRequests(topicId?)`, `listRoundRequests(roundId)`, `listTopicRequests(topicId)`, `closeRequest(requestId, status, now)` (returns `400` for `'open' | 'late' | 'answered' | 'start_failed'`).
 - **Messages & Thoughts**: `getMessage`, `listMessages(topicId, opts?)`, `listMessagesSince(topicId, afterMessageId)`, `postSystemMessage(topicId, { text, kind, speakerType?, seatId?, roundId?, requestId?, replyToMessageId? }, now)` (defaults `speakerType: "system"` for `"no-answer"` and `"synthesis"` while keeping `seatId`/`seatName`/`seatLabel` for attribution), `recordThoughts(items, now)`, `listThoughts(topicId)`
 
 ---

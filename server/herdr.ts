@@ -16,6 +16,10 @@ export interface HerdrAgent {
   tab_id: string;
   agent: string | null;
   agent_status: "idle" | "working" | "blocked" | "done" | "unknown";
+  interactive_ready?: boolean;
+  launch_pending?: boolean;
+  completion_seq?: number | null;
+  state_change_seq?: number;
   cwd?: string | null;
   foreground_cwd?: string | null;
   focused: boolean;
@@ -23,6 +27,34 @@ export interface HerdrAgent {
   terminal_title_stripped?: string | null;
   agent_session?: { value: string } | null;
   /** Display tokens on the pane, merged over all metadata sources (last write wins). */
+  tokens?: Record<string, string>;
+}
+
+/** Fields of herdr's TabInfo (protocol 22). */
+export interface HerdrTab {
+  tab_id: string;
+  workspace_id: string;
+  number: number;
+  label: string;
+  focused: boolean;
+  pane_count: number;
+  agent_status: "idle" | "working" | "blocked" | "done" | "unknown";
+}
+
+/** Fields of herdr's PaneInfo (protocol 22). */
+export interface HerdrPane {
+  pane_id: string;
+  terminal_id: string;
+  workspace_id: string;
+  tab_id: string;
+  focused: boolean;
+  agent: string | null;
+  agent_status: "idle" | "working" | "blocked" | "done" | "unknown";
+  cwd?: string | null;
+  foreground_cwd?: string | null;
+  label?: string | null;
+  title?: string | null;
+  agent_session?: { value: string } | null;
   tokens?: Record<string, string>;
 }
 
@@ -87,6 +119,26 @@ export async function listAgents(socketPath = DEFAULT_SOCKET): Promise<HerdrAgen
 }
 
 /**
+ * Fetches one agent by pane ID or unique agent name (herdr agent.get).
+ * Returns null when herdr reports the agent target is not found yet.
+ */
+export async function getAgent(
+  target: string,
+  socketPath = DEFAULT_SOCKET,
+  timeoutMs = 5000,
+): Promise<HerdrAgent | null> {
+  try {
+    const result = await herdrRequest<{ agent?: HerdrAgent }>("agent.get", { target }, socketPath, timeoutMs);
+    return result.agent ?? null;
+  } catch (err) {
+    if (err instanceof HerdrError && (err.code === "agent_not_found" || err.code === "pane_not_found" || err.code === "not_found")) {
+      return null;
+    }
+    throw err;
+  }
+}
+
+/**
  * Submits a prompt to the agent in a pane (text plus Enter as one ordered submission).
  * herdr refuses with code "agent_blocked" when the agent shows an approval or question dialog.
  * Success means the text was written, not that the agent started a turn.
@@ -101,9 +153,52 @@ export async function listPaneIds(socketPath = DEFAULT_SOCKET): Promise<Set<stri
   return new Set(result.panes.map((p) => p.pane_id));
 }
 
+/** Full pane info list, optionally scoped to one workspace (herdr pane.list). */
+export async function listPanes(workspaceId: string | null = null, socketPath = DEFAULT_SOCKET): Promise<HerdrPane[]> {
+  const params = workspaceId ? { workspace_id: workspaceId } : {};
+  const result = await herdrRequest<{ panes: HerdrPane[] }>("pane.list", params, socketPath);
+  return result.panes;
+}
+
+/** Lists tabs, optionally scoped to one workspace (herdr tab.list). */
+export async function listTabs(workspaceId: string | null = null, socketPath = DEFAULT_SOCKET): Promise<HerdrTab[]> {
+  const params = workspaceId ? { workspace_id: workspaceId } : {};
+  const result = await herdrRequest<{ tabs: HerdrTab[] }>("tab.list", params, socketPath);
+  return result.tabs;
+}
+
+/** Creates a tab in a workspace without stealing focus by default (herdr tab.create). */
+export async function createTab(
+  workspaceId: string | null,
+  label: string | null = null,
+  cwd: string | null = null,
+  focus = false,
+  socketPath = DEFAULT_SOCKET,
+): Promise<{ tab: HerdrTab; root_pane: HerdrPane }> {
+  return await herdrRequest<{ tab: HerdrTab; root_pane: HerdrPane }>(
+    "tab.create",
+    { workspace_id: workspaceId, label, cwd, focus },
+    socketPath,
+  );
+}
+
 /** Makes a pane the focused pane in herdr (it need not run an agent). */
 export async function focusPane(paneId: string, socketPath = DEFAULT_SOCKET): Promise<void> {
   await herdrRequest("pane.focus", { pane_id: paneId }, socketPath);
+}
+
+/** Creates a workspace (returning workspace, tab, and root_pane), optionally unfocused (herdr workspace.create). */
+export async function createWorkspace(
+  cwd: string | null,
+  label: string | null = null,
+  focus = false,
+  socketPath = DEFAULT_SOCKET,
+): Promise<{ workspace: { workspace_id: string; label?: string | null }; tab: HerdrTab; root_pane: HerdrPane }> {
+  return await herdrRequest<{ workspace: { workspace_id: string; label?: string | null }; tab: HerdrTab; root_pane: HerdrPane }>(
+    "workspace.create",
+    { cwd, label, focus },
+    socketPath,
+  );
 }
 
 /** Creates a focused workspace in cwd (with an optional label) and returns its first pane. */
@@ -117,6 +212,24 @@ export async function listWorkspaces(socketPath = DEFAULT_SOCKET): Promise<{ wor
   return result.workspaces;
 }
 
+/** Splits a specific target pane (preserving focus when focus=false) and returns the new pane (herdr pane.split). */
+export async function splitTargetPane(
+  paneId: string,
+  cwd: string | null = null,
+  direction: "right" | "down" = "right",
+  focus = false,
+  socketPath = DEFAULT_SOCKET,
+): Promise<HerdrPane> {
+  const result = await herdrRequest<{ pane?: HerdrPane; pane_id?: string }>(
+    "pane.split",
+    { target_pane_id: paneId, direction, cwd, focus },
+    socketPath,
+  );
+  const pane = result.pane ?? (result.pane_id ? ({ pane_id: result.pane_id } as HerdrPane) : undefined);
+  if (!pane?.pane_id) throw new Error("herdr pane.split returned no pane ID");
+  return pane;
+}
+
 /** Splits a new focused pane in a workspace, in cwd, and returns its ID. */
 export async function splitPaneIn(workspaceId: string, cwd: string | null, socketPath = DEFAULT_SOCKET): Promise<string> {
   const result = await herdrRequest<{ pane?: { pane_id: string }; pane_id?: string }>(
@@ -127,6 +240,70 @@ export async function splitPaneIn(workspaceId: string, cwd: string | null, socke
   const id = result.pane?.pane_id ?? result.pane_id;
   if (!id) throw new Error("herdr pane.split returned no pane ID");
   return id;
+}
+
+export const READY_TIMEOUT_MS = 60_000;
+export const READY_POLL_MS = 250;
+
+export interface WaitReadyOptions {
+  expectedKind: string;
+  expectedName?: string;
+  socketPath?: string;
+  timeoutMs?: number;
+  pollMs?: number;
+  now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
+  getAgent?: (target: string, socketPath: string, timeoutMs?: number) => Promise<HerdrAgent | null>;
+}
+
+/**
+ * Polls `herdr agent.get` until the intended pane/agent reports `interactive_ready: true`
+ * (and is not `launch_pending`), or throws a clear HerdrError on mismatch or timeout.
+ */
+export async function waitForAgentReady(paneId: string, opts: WaitReadyOptions): Promise<HerdrAgent> {
+  const timeoutMs = opts.timeoutMs ?? READY_TIMEOUT_MS;
+  const pollMs = opts.pollMs ?? READY_POLL_MS;
+  const now = opts.now ?? Date.now;
+  const wait = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const fetchAgent = opts.getAgent ?? getAgent;
+  const socket = opts.socketPath ?? DEFAULT_SOCKET;
+  const deadline = now() + timeoutMs;
+
+  while (true) {
+    const remaining = Math.max(1, deadline - now());
+    let agent: HerdrAgent | null = null;
+    try {
+      agent = await fetchAgent(paneId, socket, Math.min(5000, remaining));
+    } catch (err) {
+      if (!(err instanceof HerdrError && err.code === "timeout") || now() >= deadline) {
+        throw err;
+      }
+    }
+
+    if (agent && agent.pane_id === paneId) {
+      if (agent.launch_pending !== true && agent.agent && agent.agent !== opts.expectedKind) {
+        throw new HerdrError("unexpected_agent", `pane ${paneId} runs ${agent.agent} instead of ${opts.expectedKind}`);
+      }
+      if (agent.launch_pending !== true && opts.expectedName && agent.name && agent.name !== opts.expectedName) {
+        throw new HerdrError("unexpected_agent", `pane ${paneId} runs agent "${agent.name}" instead of "${opts.expectedName}"`);
+      }
+      if (agent.agent === opts.expectedKind && agent.interactive_ready === true && agent.launch_pending !== true) {
+        return agent;
+      }
+    }
+
+    if (now() >= deadline) {
+      const state = agent
+        ? `agent=${agent.agent ?? "none"}, status=${agent.agent_status}, interactive_ready=${String(agent.interactive_ready)}, launch_pending=${String(agent.launch_pending)}`
+        : "no agent found";
+      throw new HerdrError(
+        "timeout",
+        `agent ${opts.expectedName ?? opts.expectedKind} in ${paneId} did not become interactive_ready within ${timeoutMs} ms (${state})`,
+      );
+    }
+
+    await wait(Math.min(pollMs, Math.max(1, deadline - now())));
+  }
 }
 
 /**

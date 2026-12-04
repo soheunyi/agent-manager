@@ -55,6 +55,7 @@ import type { BoardActionContext } from "./boardActions.ts";
 import type { BoardFlowContext } from "./boardStore.ts";
 import { handleBoardRoute, type BoardRouteContext } from "./boardRoutes.ts";
 import { interruptTopic, onBoardSnapshot, onSeatBoardReply, onUserBoardMessage, reviveBoardSeat, startBoardSeat, synthesizeTopic } from "./boardFlow.ts";
+import { BoardOutboxWatcher, collectOutboxTargets } from "./boardOutbox.ts";
 
 const HOST = "127.0.0.1";
 const PORT = Number(process.env.AM_PORT ?? 7777);
@@ -72,6 +73,28 @@ const WEB_DIR = path.join(ROOT, "dist", "web");
 const token = loadOrCreateToken();
 const watcher = new HerdrWatcher(HERDR_SOCKET);
 const registry = new Registry(process.env.AM_REGISTRY ?? REGISTRY_FILE);
+const outboxWatcher = new BoardOutboxWatcher({
+  registry,
+  getActionContext: actionContext,
+  onReplyAccepted: (out) => {
+    scheduleRefresh();
+    void onSeatBoardReply(boardFlowContext(), out.topic.id, out.message, out.request).catch((err) =>
+      console.error("board outbox onSeatBoardReply failed:", err),
+    );
+  },
+  onSummaryAccepted: () => {
+    scheduleRefresh();
+  },
+});
+let outboxSyncLock: Promise<void> = Promise.resolve();
+function syncOutboxWatchers(s: Snapshot): Promise<void> {
+  const targets = collectOutboxTargets(s, registry);
+  outboxSyncLock = outboxSyncLock
+    .catch(() => undefined)
+    .then(() => outboxWatcher.syncTargets(targets))
+    .catch((err) => console.error("board outbox sync failed:", err instanceof Error ? err.message : err));
+  return outboxSyncLock;
+}
 
 let snapshot: Snapshot = { generatedAt: Date.now(), agents: [], health: [] };
 let snapshotBody = "";
@@ -210,6 +233,7 @@ async function refresh(): Promise<void> {
   notifyAuth(next);
   notifyOrchestrators(next, now);
   runBoardSnapshot(next);
+  await syncOutboxWatchers(next);
 
   // Compare without the timestamp, so clients only get real changes.
   const body = JSON.stringify({
@@ -1038,6 +1062,7 @@ watcher.on("error", (err: Error) => console.error("herdr watcher:", err.message)
 
 await refresh();
 watcher.start();
+outboxWatcher.start();
 setInterval(scheduleRefresh, POLL_MS);
 // Keep SSE connections open through idle proxies and browsers.
 setInterval(() => {
@@ -1062,6 +1087,7 @@ server.listen(PORT, HOST, () => {
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.on(signal, () => {
     watcher.stop();
+    outboxWatcher.stop();
     server.close();
     registry.close();
     process.exit(0);

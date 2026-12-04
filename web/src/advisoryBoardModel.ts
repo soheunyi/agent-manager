@@ -18,6 +18,7 @@ export interface RoundSeatCell {
   model: string | null;
   text: string | null;
   stance: BoardStance | null;
+  startupError?: string | null;
 }
 
 export type TimelineBlock =
@@ -68,6 +69,99 @@ export function advisorPlaceTitle(seatLabel: string, seatName: string, workstrea
     : `Advisory board seat "${who}"${handle}`;
 }
 
+export type OpenRoundSeatState = "waiting" | "late" | "answered" | "no_answer" | "start_failed";
+
+export interface OpenRoundSeatStatus {
+  seatId: string;
+  seatName: string;
+  seatLabel: string;
+  kind: BoardSeatKind;
+  model: string | null;
+  status: OpenRoundSeatState;
+  placeholder: string;
+}
+
+/**
+ * Builds per-seat progress placeholders for an open blind round without leaking any answer text or stance.
+ * Seats with `late` requests display "no answer yet"; `start_failed` displays the concrete startup error;
+ * answered seats display a redacted placeholder until completion.
+ */
+export function buildOpenRoundSeats(
+  seats: readonly BoardSeatView[],
+  roundId: string,
+  messages: readonly BoardMessageView[],
+  openRequests: readonly BoardRequestView[] = [],
+  roundRequests: readonly BoardRequestView[] = [],
+): OpenRoundSeatStatus[] {
+  const activeSeats = seats
+    .filter((s) => s.active)
+    .slice()
+    .sort((a, b) => a.position - b.position || a.createdAt - b.createdAt);
+
+  const allReqs = [...roundRequests, ...openRequests];
+  const roundSeatIds = new Set(activeSeats.map((s) => s.id));
+  for (const m of messages) {
+    if (m.roundId === roundId && m.seatId) roundSeatIds.add(m.seatId);
+  }
+  for (const r of allReqs) {
+    if (r.roundId === roundId) roundSeatIds.add(r.seatId);
+  }
+
+  const roundSeats = seats
+    .filter((s) => roundSeatIds.has(s.id))
+    .slice()
+    .sort((a, b) => a.position - b.position || a.createdAt - b.createdAt);
+
+  const reqBySeat = new Map<string, BoardRequestView>();
+  for (const r of allReqs) {
+    if (r.roundId === roundId) {
+      reqBySeat.set(r.seatId, r);
+    }
+  }
+  const msgBySeat = new Map<string, BoardMessageView>();
+  for (const m of messages) {
+    if (m.roundId === roundId && m.seatId) {
+      msgBySeat.set(m.seatId, m);
+    }
+  }
+
+  return roundSeats.map((seat) => {
+    const req = reqBySeat.get(seat.id);
+    const msg = msgBySeat.get(seat.id);
+    let status: OpenRoundSeatState = "waiting";
+    let placeholder = "waiting…";
+    if (req?.status === "late") {
+      status = "late";
+      placeholder = "no answer yet";
+    } else if (req?.status === "open") {
+      status = "waiting";
+      placeholder = "waiting…";
+    } else if (msg && msg.kind !== "no-answer" && msg.speakerType === "seat" && msg.text.trim() !== "") {
+      status = "answered";
+      placeholder = "answered (hidden until round completes)";
+    } else if (req?.status === "start_failed" || (!req && !msg && seat.state === "failed")) {
+      status = "start_failed";
+      placeholder = req?.error || seat.startupError || "Seat failed to start.";
+    } else if (
+      (msg && msg.kind === "no-answer") ||
+      req?.status === "no_answer" ||
+      req?.status === "timed_out"
+    ) {
+      status = "no_answer";
+      placeholder = "no answer";
+    }
+    return {
+      seatId: seat.id,
+      seatName: seat.name,
+      seatLabel: seat.label || seat.name,
+      kind: seat.kind,
+      model: seat.model,
+      status,
+      placeholder,
+    };
+  });
+}
+
 /**
  * Builds the chronological timeline for a topic, pairing blind around-the-table rounds with seats.
  * Partial answers in an open or cancelled round are withheld to prevent premature disclosure.
@@ -77,6 +171,7 @@ export function buildBoardTimeline(
   messages: readonly BoardMessageView[],
   rounds: readonly BoardRoundView[],
   openRequests: readonly BoardRequestView[] = [],
+  roundRequests: readonly BoardRequestView[] = [],
 ): TimelineBlock[] {
   const items: Array<{ sortAt: number; order: number; block: TimelineBlock }> = [];
   const roundById = new Map(rounds.map((r) => [r.id, r]));
@@ -133,11 +228,24 @@ export function buildBoardTimeline(
   for (const r of rounds) {
     if (r.mode !== "around") continue;
     const disclosed = isRoundDisclosed(r);
-    const pendingCount = openRequests.filter((req) => req.roundId === r.id && req.status === "open").length;
+    const pendingCount = openRequests.filter(
+      (req) => req.roundId === r.id && (req.status === "open" || req.status === "late"),
+    ).length;
 
     const roundSeatIds = new Set(activeSeats.map((s) => s.id));
     for (const m of messages) {
       if (m.roundId === r.id && m.seatId) roundSeatIds.add(m.seatId);
+    }
+    const allReqs = [...roundRequests, ...openRequests];
+    const failedBySeat = new Map<string, string>();
+    for (const req of allReqs) {
+      if (req.roundId !== r.id) continue;
+      roundSeatIds.add(req.seatId);
+      if (req.status === "start_failed") {
+        failedBySeat.set(req.seatId, req.error || seatById.get(req.seatId)?.startupError || "Seat failed to start.");
+      } else {
+        failedBySeat.delete(req.seatId);
+      }
     }
     const roundSeats = seats
       .filter((s) => roundSeatIds.has(s.id))
@@ -148,7 +256,8 @@ export function buildBoardTimeline(
       ? roundSeats.map((seat) => {
           const reply = msgByRoundSeat.get(`${r.id}:${seat.id}`);
           const answered = reply && reply.kind !== "no-answer" && reply.speakerType === "seat" && reply.text.trim() !== "";
-          return {
+          const startupError = !answered ? failedBySeat.get(seat.id) : undefined;
+          const cell: RoundSeatCell = {
             seatId: seat.id,
             seatName: seat.name,
             seatLabel: seat.label || seat.name,
@@ -157,6 +266,8 @@ export function buildBoardTimeline(
             text: answered ? reply.text : null,
             stance: answered ? reply.stance : null,
           };
+          if (startupError) cell.startupError = startupError;
+          return cell;
         })
       : [];
 

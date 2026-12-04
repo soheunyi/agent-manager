@@ -53,6 +53,35 @@ export interface ReplyCommandInput {
   requestId?: string;
 }
 
+export interface OutboxReplyInstructionInput {
+  seatName: string;
+  requestId: string;
+  cwd?: string | null;
+}
+
+/** Returns `<cwd>/.agent-manager/board/outbox` (or `.agent-manager/board/outbox` when cwd is omitted). */
+export function outboxDirPath(cwd?: string | null): string {
+  const clean = cwd?.trim().replace(/\/+$/, "");
+  return clean ? `${clean}/.agent-manager/board/outbox` : ".agent-manager/board/outbox";
+}
+
+/** Formats exact outbox file instructions (`<requestId>.md`) for direct `agy` or HTTP-fallback replies. */
+export function buildBoardOutboxReplyInstructions(input: OutboxReplyInstructionInput): string {
+  const dir = outboxDirPath(input.cwd);
+  const filePath = `${dir}/${input.requestId}.md`;
+  return [
+    `Write a regular file (no symlinks; prefer writing \`.tmp-${input.requestId}.md\` then \`mv\` to \`${filePath}\`):`,
+    "```markdown",
+    `request: ${input.requestId}`,
+    `seat: ${input.seatName}`,
+    "stance: held",
+    "",
+    "<your final answer text>",
+    "```",
+    "- `stance:` is optional (`held`, `refined`, or `changed`); omit it if not responding to another advisor. Keep the blank line between headers and answer.",
+  ].join("\n");
+}
+
 /**
  * Formats the shell command an advisor runs inside its herdr pane to post via `board reply`.
  * Follows the Agent Manager skill conventions (`localhost`, bearer token, Codex thread ID priority).
@@ -92,6 +121,7 @@ export interface SeatBriefInput {
   workstreamId: string;
   workstreamName: string;
   peerSeats: readonly { name: string; label: string; roleText: string; kind: BoardSeatKind }[];
+  cwd?: string | null;
 }
 
 /**
@@ -109,6 +139,22 @@ export function buildSeatBrief(input: SeatBriefInput): string {
 
   const presetFallback = getPresetRole(input.seatName)?.roleText ?? "";
   const effectiveRole = input.roleText.trim() || presetFallback || "Provide independent advisory review.";
+  const outboxDir = outboxDirPath(input.cwd);
+
+  const deliveryRules =
+    input.kind === "agy"
+      ? [
+          `- Explicit board reply: write every board answer directly to \`${outboxDir}/<requestId>.md\` (the exact filename and \`requestId\` are included in each board turn prompt; Antigravity does not call localhost HTTP). Use headers \`request: <requestId>\`, \`seat: ${input.seatName}\`, optional \`stance: held|refined|changed\`, a blank line, then your final answer. If your turn ends without posting, the board marks your turn as "no answer".`,
+          "- Final answers only: other advisors only ever see your posted final answer, never your tool calls or internal reasoning.",
+          `- Private 1:1 chats: if the user chats with you directly in this pane outside a board round, keep it private. Only when the user explicitly asks, post a summary by writing \`${outboxDir}/summary-<topicId>-<ts>.md\` with headers \`topic: <topicId>\`, \`seat: ${input.seatName}\`, a blank line, then the summary.`,
+          "- Do not attempt `curl` to `localhost:7777`; write only regular files (no symlinks) inside the outbox directory above.",
+        ]
+      : [
+          `- Explicit board reply: every board answer MUST be posted via \`POST /api/act/board/reply\` (the exact command and \`requestId\` are included in each board turn prompt). Fallback ONLY if localhost HTTP is unreachable or blocked: write \`${outboxDir}/<requestId>.md\` with headers \`request: <requestId>\`, \`seat: ${input.seatName}\`, optional \`stance: held|refined|changed\`, a blank line, then your answer. If your turn ends without posting, the board marks your turn as "no answer".`,
+          "- Final answers only: other advisors only ever see your posted final answer, never your tool calls or internal reasoning.",
+          `- Private 1:1 chats: if the user chats with you directly in this pane outside a board round, keep it private. Only post a summary (\`POST /api/act/board/summary\`, or file fallback \`${outboxDir}/summary-<topicId>-<ts>.md\` with headers \`topic: <topicId>\`, \`seat: ${input.seatName}\`, a blank line, then the summary) when the user explicitly asks.`,
+          "- Sandbox note: use `localhost` (not `127.0.0.1`); if your sandbox blocks `localhost:7777`, re-run outside the sandbox with `--noproxy localhost` only after user approval, or use the outbox file fallback.",
+        ];
 
   return [
     `You are "${input.seatLabel}" (@${input.seatName}, running on ${input.kind}), an advisor on the Advisory Board for workstream "${input.workstreamName}" (id: ${input.workstreamId}).`,
@@ -120,16 +166,13 @@ export function buildSeatBrief(input: SeatBriefInput): string {
     peers,
     "",
     "Powers and rules:",
-    "- Read only: you may inspect code, papers, the web, the workstream's idea map (`GET /api/snapshot` or `GET /api/act/board/context`), and run read-only checks. Do not edit files, run mutating scripts, or spawn workers.",
+    `- Read only: you may inspect code, papers, the web, the workstream's idea map (\`GET /api/snapshot\` or \`GET /api/act/board/context\`), and run read-only checks. Do not edit code or project files, run mutating scripts, or spawn workers; the ONLY writable directory is \`${outboxDir}/\` for board outbox files.`,
     "- Idea proposals: you may propose a new idea for the workstream's idea map (pending the user's approval, always include a concise reason).",
-    "- Explicit board reply: every board answer MUST be posted via `POST /api/act/board/reply` (the exact command and `requestId` are included in each board turn prompt). If your turn ends without posting, the board marks your turn as \"no answer\".",
-    "- Final answers only: other advisors only ever see your posted final answer, never your tool calls or internal reasoning.",
-    "- Private 1:1 chats: if the user chats with you directly in this pane outside a board round, keep it private. Only post a summary (`POST /api/act/board/summary`) when the user explicitly asks.",
-    "- Sandbox note: use `localhost` (not `127.0.0.1`); if your sandbox blocks `localhost:7777`, re-run outside the sandbox with `--noproxy localhost` only after user approval.",
+    ...deliveryRules,
     "",
     "Rebuttal & stance guards:",
     "- Hold your position unless another advisor brings a new fact, measurement, or argument. If you update your view, explicitly state what changed your mind.",
-    "- Whenever your reply responds to another advisor, include `stance` (`\"held\"`, `\"refined\"`, or `\"changed\"`) in the payload or end your text with `Stance: held`, `Stance: refined`, or `Stance: changed`.",
+    "- Whenever your reply responds to another advisor, include `stance` (`\"held\"`, `\"refined\"`, or `\"changed\"`) in the payload/headers or end your text with `Stance: held`, `Stance: refined`, or `Stance: changed`.",
     "- To direct a question to another advisor, mention `@<seat-name>` (for example `@skeptic`).",
     "",
     "Acknowledge this brief concisely in your pane and wait for the first board turn prompt (do not post to `board reply` yet).",
@@ -251,12 +294,16 @@ export interface BlindTurnPromptInput {
   recentMessages: readonly BlindHistoryItem[];
   /** The user prompt that triggered this blind around-the-table round. */
   userPrompt: string;
+  /** Advisor kind; determines whether outbox file is primary (`agy`) or HTTP + fallback (`claude`/`codex`). */
+  kind?: BoardSeatKind;
+  /** Workstream workspace directory used to render the exact outbox path. */
+  cwd?: string | null;
 }
 
 /**
  * Builds the blind around-the-table turn prompt for one seat.
  * Includes topic title, unseen final-text messages from earlier rounds/turns only,
- * and the exact `board reply` submission instructions for `requestId`.
+ * and the exact `board reply` / outbox submission instructions for `requestId`.
  */
 export function buildBlindTurnPrompt(input: BlindTurnPromptInput): string {
   const historyLines =
@@ -266,6 +313,41 @@ export function buildBlindTurnPrompt(input: BlindTurnPromptInput): string {
           return `[${m.speaker}${stanceTag}]: ${m.text}`;
         })
       : ["(No new board messages since your last turn on this topic.)"];
+
+  const outboxDir = outboxDirPath(input.cwd);
+  const outboxBlock = buildBoardOutboxReplyInstructions({
+    seatName: input.seatName,
+    requestId: input.requestId,
+    cwd: input.cwd,
+  });
+
+  const submitLines =
+    input.kind === "agy"
+      ? [
+          `- Post your answer by writing the outbox file directly (Antigravity writes \`${outboxDir}/${input.requestId}.md\` instead of HTTP):`,
+          outboxBlock,
+        ]
+      : input.kind === "claude" || input.kind === "codex"
+        ? [
+            "- Post your answer with `board reply` via HTTP before finishing your turn:",
+            buildBoardReplyCommand({
+              seatName: input.seatName,
+              topicId: input.topicId,
+              requestId: input.requestId,
+            }),
+            "- File fallback ONLY if localhost HTTP fails or is blocked:",
+            outboxBlock,
+          ]
+        : [
+            "- Post your answer via HTTP `board reply` (Claude/Codex):",
+            buildBoardReplyCommand({
+              seatName: input.seatName,
+              topicId: input.topicId,
+              requestId: input.requestId,
+            }),
+            "- If you are `agy` (write outbox directly) or if HTTP fails/is blocked (Claude/Codex fallback), write the outbox file:",
+            outboxBlock,
+          ];
 
   return [
     `[Advisory Board — Blind Around-the-Table Round]`,
@@ -282,12 +364,8 @@ export function buildBlindTurnPrompt(input: BlindTurnPromptInput): string {
     "",
     "Instructions:",
     "- Answer blind and independently from your role's perspective. Do not read, wait for, or coordinate with other seats on this round.",
+    `- Read only except outbox: do not edit files or run mutating commands; only \`${outboxDir}/\` may be written for your board submission.`,
     "- Include only your final answer text in `text` (never tool logs or scratch reasoning).",
-    "- Post your answer with `board reply` before finishing your turn:",
-    buildBoardReplyCommand({
-      seatName: input.seatName,
-      topicId: input.topicId,
-      requestId: input.requestId,
-    }),
+    ...submitLines,
   ].join("\n");
 }

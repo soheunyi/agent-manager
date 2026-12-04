@@ -68,10 +68,59 @@ export function resolveSeatActor(
   return seat;
 }
 
+/** Shared application logic for submitting an authorized seat reply (HTTP and outbox). */
+export function submitAuthorizedSeatReply(
+  ctx: BoardActionContext,
+  seat: BoardSeatRow,
+  input: {
+    topicId?: string | null;
+    requestId?: string | null;
+    text: unknown;
+    stance?: unknown;
+    replyToMessageId?: string | null;
+    outboxFilename?: string | null;
+  },
+): BoardReplyResponse {
+  return getStore(ctx).submitSeatReply(
+    {
+      seatId: seat.id,
+      topicId: input.topicId ?? null,
+      requestId: input.requestId ?? null,
+      text: input.text,
+      stance: input.stance,
+      replyToMessageId: input.replyToMessageId ?? null,
+      outboxFilename: input.outboxFilename ?? null,
+    },
+    ctx.now(),
+  );
+}
+
+/** Shared application logic for submitting an authorized seat summary (HTTP and outbox). */
+export function submitAuthorizedSeatSummary(
+  ctx: BoardActionContext,
+  seat: BoardSeatRow,
+  input: {
+    topicId: string;
+    text: unknown;
+    replyToMessageId?: string | null;
+    outboxFilename?: string | null;
+  },
+): { message: BoardMessageView; topic: BoardTopicView } {
+  return getStore(ctx).submitSeatSummary(
+    {
+      seatId: seat.id,
+      topicId: input.topicId,
+      text: input.text,
+      replyToMessageId: input.replyToMessageId ?? null,
+      outboxFilename: input.outboxFilename ?? null,
+    },
+    ctx.now(),
+  );
+}
+
 /** Seat action: POST /api/act/board/reply */
 export function boardReply(ctx: BoardActionContext, body: Partial<BoardReplyRequest>): BoardReplyResponse {
   const seat = resolveSeatActor(ctx, body.actor, body.seat);
-  const store = getStore(ctx);
   if (body.topicId !== undefined && typeof body.topicId !== "string") {
     throw new RegistryError(400, "topicId must be a string");
   }
@@ -81,17 +130,13 @@ export function boardReply(ctx: BoardActionContext, body: Partial<BoardReplyRequ
   if (body.replyToMessageId !== undefined && body.replyToMessageId !== null && typeof body.replyToMessageId !== "string") {
     throw new RegistryError(400, "replyToMessageId must be a string or null");
   }
-  return store.submitSeatReply(
-    {
-      seatId: seat.id,
-      topicId: body.topicId ?? null,
-      requestId: body.requestId ?? null,
-      text: body.text,
-      stance: body.stance,
-      replyToMessageId: body.replyToMessageId ?? null,
-    },
-    ctx.now(),
-  );
+  return submitAuthorizedSeatReply(ctx, seat, {
+    topicId: body.topicId ?? null,
+    requestId: body.requestId ?? null,
+    text: body.text,
+    stance: body.stance,
+    replyToMessageId: body.replyToMessageId ?? null,
+  });
 }
 
 /** Seat action: POST /api/act/board/summary */
@@ -106,15 +151,102 @@ export function boardSummary(
   if (body.replyToMessageId !== undefined && body.replyToMessageId !== null && typeof body.replyToMessageId !== "string") {
     throw new RegistryError(400, "replyToMessageId must be a string or null");
   }
-  return getStore(ctx).submitSeatSummary(
-    {
-      seatId: seat.id,
-      topicId: body.topicId.trim(),
-      text: body.text,
-      replyToMessageId: body.replyToMessageId ?? null,
-    },
-    ctx.now(),
-  );
+  return submitAuthorizedSeatSummary(ctx, seat, {
+    topicId: body.topicId.trim(),
+    text: body.text,
+    replyToMessageId: body.replyToMessageId ?? null,
+  });
+}
+
+export interface OutboxReplyInput {
+  allowedWorkstreamIds: ReadonlySet<string>;
+  filename: string;
+  requestId: string;
+  seatName: string;
+  text: string;
+  stance?: string | null;
+  topicId?: string | null;
+  workstreamId?: string | null;
+  actor?: string | null;
+  replyToMessageId?: string | null;
+}
+
+/** Validates scoped outbox reply file metadata and delegates to submitAuthorizedSeatReply. */
+export function boardOutboxReply(ctx: BoardActionContext, input: OutboxReplyInput): BoardReplyResponse {
+  const store = getStore(ctx);
+  const req = store.getRequest(input.requestId);
+  if (!req) throw new RegistryError(404, "unknown board request");
+  const board = store.getBoard(req.boardId);
+  if (!board) throw new RegistryError(404, "unknown board");
+  if (!input.allowedWorkstreamIds.has(board.workstreamId)) {
+    throw new RegistryError(403, `outbox workstream mismatch: request belongs to workstream ${board.workstreamId}`);
+  }
+  if (input.workstreamId && input.workstreamId !== board.workstreamId) {
+    throw new RegistryError(403, `workstream header mismatch: expected ${board.workstreamId}`);
+  }
+  if (input.topicId && input.topicId !== req.topicId) {
+    throw new RegistryError(409, `cross-topic reply rejected: request belongs to topic ${req.topicId}`);
+  }
+  const seat = store.getSeatByName(board.id, input.seatName);
+  if (!seat || seat.active === 0) {
+    throw new RegistryError(403, `unknown or inactive seat "${input.seatName}" on board ${board.id}`);
+  }
+  if (seat.id !== req.seatId) {
+    throw new RegistryError(403, `seat mismatch: request ${req.id} belongs to seat "${req.seatName}", not "${seat.name}"`);
+  }
+  if (input.actor) {
+    resolveSeatActor(ctx, input.actor, seat.id);
+  }
+  return submitAuthorizedSeatReply(ctx, seat, {
+    topicId: req.topicId,
+    requestId: req.id,
+    text: input.text,
+    stance: input.stance ?? null,
+    replyToMessageId: input.replyToMessageId ?? null,
+    outboxFilename: input.filename,
+  });
+}
+
+export interface OutboxSummaryInput {
+  allowedWorkstreamIds: ReadonlySet<string>;
+  filename: string;
+  topicId: string;
+  seatName: string;
+  text: string;
+  workstreamId?: string | null;
+  actor?: string | null;
+  replyToMessageId?: string | null;
+}
+
+/** Validates scoped outbox summary file metadata and delegates to submitAuthorizedSeatSummary. */
+export function boardOutboxSummary(
+  ctx: BoardActionContext,
+  input: OutboxSummaryInput,
+): { message: BoardMessageView; topic: BoardTopicView } {
+  const store = getStore(ctx);
+  const topic = store.getTopic(input.topicId);
+  if (!topic) throw new RegistryError(404, "unknown topic");
+  const board = store.getBoard(topic.board_id);
+  if (!board) throw new RegistryError(404, "unknown board");
+  if (!input.allowedWorkstreamIds.has(board.workstreamId)) {
+    throw new RegistryError(403, `outbox workstream mismatch: topic belongs to workstream ${board.workstreamId}`);
+  }
+  if (input.workstreamId && input.workstreamId !== board.workstreamId) {
+    throw new RegistryError(403, `workstream header mismatch: expected ${board.workstreamId}`);
+  }
+  const seat = store.getSeatByName(board.id, input.seatName);
+  if (!seat || seat.active === 0) {
+    throw new RegistryError(403, `unknown or inactive seat "${input.seatName}" on board ${board.id}`);
+  }
+  if (input.actor) {
+    resolveSeatActor(ctx, input.actor, seat.id);
+  }
+  return submitAuthorizedSeatSummary(ctx, seat, {
+    topicId: topic.id,
+    text: input.text,
+    replyToMessageId: input.replyToMessageId ?? null,
+    outboxFilename: input.filename,
+  });
 }
 
 /** Read-only context for an advisor seat (GET /api/act/board/context). Keeps blind around-rounds blind. */

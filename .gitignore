@@ -5,3 +5,4 @@ dist/
 .env
 .am-token
 .DS_Store
+.agent-manager/
