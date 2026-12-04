@@ -149,6 +149,12 @@ export interface Snapshot {
   rootFindings?: Record<string, { text: string; at: number; by: string }>;
   /** Subscription usage per provider (server/usage.ts). */
   usage?: ProviderUsage[];
+  /** Advisory boards (one per workstream when initialized). */
+  boards?: BoardView[];
+  /** Advisory board seats across all boards. */
+  boardSeats?: BoardSeatView[];
+  /** Advisory board topics across all boards (summary metadata for live status updates). */
+  boardTopics?: BoardTopicView[];
 }
 
 /** One rate-limit window of a subscription, as the provider reports it. */
@@ -284,4 +290,283 @@ export interface AgentPatch {
   task?: string;
   /** Sets the idea (or workstream root) this agent works on; null clears it. */
   ideaId?: string | null;
+}
+
+// Advisory board (docs/advisory-board-plan.md).
+
+export const BOARD_SEAT_KINDS = ["claude", "codex", "agy"] as const;
+export type BoardSeatKind = (typeof BOARD_SEAT_KINDS)[number];
+
+export const BOARD_STANCES = ["held", "refined", "changed"] as const;
+export type BoardStance = (typeof BOARD_STANCES)[number];
+
+export const BOARD_MESSAGE_KINDS = ["say", "around", "summary", "synthesis", "no-answer"] as const;
+export type BoardMessageKind = (typeof BOARD_MESSAGE_KINDS)[number];
+
+export const BOARD_TOPIC_MODES = ["open", "around"] as const;
+export type BoardTopicMode = (typeof BOARD_TOPIC_MODES)[number];
+
+export const BOARD_FLOW_STATES = ["waiting_user", "scoring", "waiting_seat", "around_table"] as const;
+export type BoardFlowState = (typeof BOARD_FLOW_STATES)[number];
+
+export const BOARD_ROUND_STATUSES = ["open", "completed", "timed_out", "cancelled"] as const;
+export type BoardRoundStatus = (typeof BOARD_ROUND_STATUSES)[number];
+
+export const BOARD_REQUEST_STATUSES = ["open", "answered", "no_answer", "timed_out", "cancelled"] as const;
+export type BoardRequestStatus = (typeof BOARD_REQUEST_STATUSES)[number];
+
+export const BOARD_SEAT_STATES = ["unstarted", "idle", "thinking", "speaking", "blocked", "stopped"] as const;
+export type BoardSeatRuntimeState = (typeof BOARD_SEAT_STATES)[number];
+
+/** Maximum consecutive advisor turns after a single user message in open conversation. */
+export const BOARD_MAX_CHAIN = 6;
+
+export interface BoardSeatPreset {
+  name: string;
+  label: string;
+  roleText: string;
+  defaultKind: BoardSeatKind;
+}
+
+export const BOARD_PRESET_ROLES: readonly BoardSeatPreset[] = [
+  {
+    name: "skeptic",
+    label: "Skeptic",
+    roleText: "Finds holes, asks for evidence, checks feasibility and cost (including practical questions).",
+    defaultKind: "claude",
+  },
+  {
+    name: "theorist",
+    label: "Theorist",
+    roleText: "Checks rigor, assumptions, related work, and whether the argument holds.",
+    defaultKind: "codex",
+  },
+  {
+    name: "big-picture",
+    label: "Big Picture",
+    roleText:
+      "Evaluates significance: does this matter, who in the field would care and how many, how it fits current trends and open problems, and what would make it more interesting to a wider audience.",
+    defaultKind: "agy",
+  },
+];
+
+export interface BoardView {
+  id: string;
+  workstreamId: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface BoardSeatView {
+  id: string;
+  boardId: string;
+  workstreamId: string;
+  /** Lowercase handle used for @name / @ask addressing (unique within a board). */
+  name: string;
+  /** Display title (e.g. "Skeptic", "Big Picture"). */
+  label: string;
+  roleText: string;
+  kind: BoardSeatKind;
+  model: string | null;
+  paneId: string | null;
+  agentId: string | null;
+  position: number;
+  active: boolean;
+  state: BoardSeatRuntimeState;
+  lastSeenMessageId: string | null;
+  lastRepliedAt: number | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface BoardTopicView {
+  id: string;
+  boardId: string;
+  workstreamId: string;
+  title: string;
+  mode: BoardTopicMode;
+  flowState: BoardFlowState;
+  activeRoundId: string | null;
+  activeSeatId: string | null;
+  chainCount: number;
+  archived: boolean;
+  createdAt: number;
+  updatedAt: number;
+  lastMessageAt: number | null;
+  messageCount: number;
+}
+
+export interface BoardThoughtView {
+  id: string;
+  boardId: string;
+  topicId: string;
+  roundId: string | null;
+  afterMessageId: string | null;
+  seatId: string;
+  seatName: string;
+  seatLabel: string;
+  thought: string;
+  urge: number;
+  selected: boolean;
+  createdAt: number;
+}
+
+export interface BoardMessageView {
+  id: string;
+  boardId: string;
+  topicId: string;
+  roundId: string | null;
+  requestId: string | null;
+  speakerType: "user" | "seat" | "system";
+  seatId: string | null;
+  seatName: string | null;
+  seatLabel: string | null;
+  text: string;
+  kind: BoardMessageKind;
+  stance: BoardStance | null;
+  replyToMessageId: string | null;
+  askedSeatIds: string[];
+  thoughts?: BoardThoughtView[];
+  createdAt: number;
+}
+
+export interface BoardRoundView {
+  id: string;
+  boardId: string;
+  topicId: string;
+  mode: BoardTopicMode;
+  triggerMessageId: string | null;
+  status: BoardRoundStatus;
+  turnCount: number;
+  createdAt: number;
+  completedAt: number | null;
+}
+
+export interface BoardRequestView {
+  id: string;
+  boardId: string;
+  topicId: string;
+  roundId: string;
+  seatId: string;
+  seatName: string;
+  mode: BoardTopicMode;
+  promptMessageId: string | null;
+  status: BoardRequestStatus;
+  replyMessageId: string | null;
+  promptedAt: number;
+  expiresAt: number | null;
+  closedAt: number | null;
+}
+
+export interface BoardReadView {
+  board: BoardView | null;
+  workstreamId: string;
+  presets: readonly BoardSeatPreset[];
+  seats: BoardSeatView[];
+  topics: BoardTopicView[];
+  activeTopic: BoardTopicView | null;
+  messages: BoardMessageView[];
+  thoughts: BoardThoughtView[];
+  activeRound: BoardRoundView | null;
+  openRequests: BoardRequestView[];
+}
+
+export interface BoardTopicDetailView {
+  board: BoardView;
+  topic: BoardTopicView;
+  seats: BoardSeatView[];
+  messages: BoardMessageView[];
+  thoughts: BoardThoughtView[];
+  activeRound: BoardRoundView | null;
+  openRequests: BoardRequestView[];
+  rounds: BoardRoundView[];
+}
+
+export interface BoardSeatInput {
+  name: string;
+  label?: string;
+  roleText?: string;
+  kind: BoardSeatKind;
+  model?: string | null;
+  paneId?: string | null;
+  agentId?: string | null;
+  position?: number;
+}
+
+export interface BoardSeatPatch {
+  name?: string;
+  label?: string;
+  roleText?: string;
+  kind?: BoardSeatKind;
+  model?: string | null;
+  paneId?: string | null;
+  agentId?: string | null;
+  position?: number;
+  active?: boolean;
+}
+
+export interface BoardEnsureRequest {
+  seedPresets?: boolean;
+  seats?: BoardSeatInput[];
+}
+
+export interface BoardTopicCreateRequest {
+  title: string;
+  mode?: BoardTopicMode;
+}
+
+export interface BoardTopicPatch {
+  title?: string;
+  mode?: BoardTopicMode;
+  archived?: boolean;
+}
+
+export interface BoardUserMessageRequest {
+  text: string;
+  mode?: BoardTopicMode;
+  replyToMessageId?: string | null;
+}
+
+export interface BoardReplyRequest {
+  /** Agent identity of the caller (manager ID, snapshot key, herdr pane ID, or codex-thread:<id>). */
+  actor: string;
+  /** Optional seat ID or name; if supplied, must resolve to the same seat as actor. */
+  seat?: string;
+  /** Optional topic ID; if supplied, must match the open request's topic. */
+  topicId?: string;
+  /** Optional explicit open request ID; defaults to the seat's single open request. */
+  requestId?: string;
+  text: string;
+  stance?: BoardStance | null;
+  replyToMessageId?: string | null;
+}
+
+export interface BoardSummaryRequest {
+  /** Agent identity of the caller (manager ID, snapshot key, herdr pane ID, or codex-thread:<id>). */
+  actor: string;
+  /** Optional seat ID or name; if supplied, must match actor. */
+  seat?: string;
+  topicId: string;
+  text: string;
+  replyToMessageId?: string | null;
+}
+
+export interface BoardReplyResponse {
+  message: BoardMessageView;
+  request: BoardRequestView;
+  topic: BoardTopicView;
+  roundCompleted: boolean;
+}
+
+export interface BoardSaveFindingRequest {
+  ideaId: string;
+  text?: string;
+}
+
+export interface BoardContextResponse {
+  seat: BoardSeatView;
+  board: BoardView;
+  openRequest: BoardRequestView | null;
+  topics: BoardTopicView[];
+  recentMessages: BoardMessageView[];
 }

@@ -1,12 +1,14 @@
 import { useMemo, useState, type ReactNode } from "react";
-import type { AgentView, FollowedUnavailable, IdeaView, WorkstreamView } from "../../shared/types.ts";
+import type { AgentView, BoardSeatView, FollowedUnavailable, IdeaView, WorkstreamView } from "../../shared/types.ts";
 import { IdeaMap } from "./IdeaMap.tsx";
+import { AdvisoryBoard } from "./AdvisoryBoard.tsx";
 import { buildForest, subtreeAgents, type TreeNode } from "../../shared/tree.ts";
 import { hasReliableStatus, matchesQuery, suggestions, workerSummary, workstreamBranches } from "../../shared/following.ts";
 import { placeIndex } from "../../shared/places.ts";
 import { ago, SOURCE_NAME } from "./format.ts";
 
 const OPEN_KEY = "am-following-open";
+const EMPTY_SEATS: BoardSeatView[] = [];
 
 const STATUS_WORD: Record<string, string> = {
   idle: "Idle",
@@ -76,6 +78,7 @@ export interface FollowingProps {
   renderTimeline: (agents: AgentView[]) => ReactNode;
   /** Idea map (4.14). */
   ideas: IdeaView[];
+  boardSeats?: BoardSeatView[];
   rootFindings: Record<string, { text: string; at: number; by: string }>;
   flash: (text: string, bad?: boolean) => void;
 }
@@ -139,11 +142,17 @@ function WorkstreamPicker({ agent, workstreams, actions }: { agent: AgentView; w
 function WorkstreamCard(props: { ws: WorkstreamView; roots: TreeNode[]; expanded: boolean; onToggle: () => void } & FollowingProps) {
   const { ws, roots, expanded, onToggle, agents, now, renderOpen, renderTimeline, actions } = props;
   const [showTimeline, setShowTimeline] = useState(false);
+  const [showBoard, setShowBoard] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [name, setName] = useState(ws.name);
   const { main, missing } = useMemo(() => workstreamBranches(ws, roots, agents), [ws, roots, agents]);
-  // Membership by place (4.15): Main, idea threads, orchestrator, assigned workers and their subagents.
-  const members = useMemo(() => placeIndex(agents, props.workstreams, props.ideas).members(ws.id), [agents, props.workstreams, props.ideas, ws.id]);
+  // Membership by place (4.15): Main, idea threads, orchestrator, advisors, assigned workers and their subagents.
+  const boardSeats = props.boardSeats ?? EMPTY_SEATS;
+  const members = useMemo(
+    () => placeIndex(agents, props.workstreams, props.ideas, boardSeats).members(ws.id),
+    [agents, props.workstreams, props.ideas, boardSeats, ws.id],
+  );
+  const hasAdvisors = boardSeats.some((s) => s.workstreamId === ws.id && s.active);
   const threads = members.filter((a) => a.id && ws.threadIds.includes(a.id));
   const hidden = members.filter((a) => !(a.id && ws.threadIds.includes(a.id)));
   const summary = main ? { agent: main, children: members.filter((a) => a !== main).map((agent) => ({ agent, children: [] })) } : null;
@@ -220,6 +229,9 @@ function WorkstreamCard(props: { ws: WorkstreamView; roots: TreeNode[]; expanded
           <div className="workers-head card-tools">
             <span />
             <span className="links">
+              <button type="button" className="link" aria-pressed={showBoard} onClick={() => setShowBoard((v) => !v)}>
+                {showBoard ? "Hide board" : "Advisory board"}
+              </button>
               <button type="button" className="link" aria-pressed={showTimeline} onClick={() => setShowTimeline((v) => !v)}>
                 {showTimeline ? "Hide timeline" : "Timeline"}
               </button>
@@ -244,6 +256,7 @@ function WorkstreamCard(props: { ws: WorkstreamView; roots: TreeNode[]; expanded
               </button>
             </span>
           </div>
+          {showBoard && <AdvisoryBoard ws={ws} agents={agents} now={now} flash={props.flash} renderOpen={renderOpen} />}
           {showTimeline && <div className="thread-timeline">{renderTimeline(members)}</div>}
           <IdeaMap
             ws={ws}
@@ -259,7 +272,7 @@ function WorkstreamCard(props: { ws: WorkstreamView; roots: TreeNode[]; expanded
               with its Open button. The orchestrator and its workers work behind the scenes (All sessions). */}
           {behind > 0 && (
             <p className="empty small">
-              {behind} agent{behind === 1 ? "" : "s"} working behind the scenes (orchestrator and workers); see All sessions.
+              {behind} agent{behind === 1 ? "" : "s"} working behind the scenes ({hasAdvisors ? "orchestrator, advisors and workers" : "orchestrator and workers"}); see All sessions.
             </p>
           )}
           {missing > 0 && <p className="empty small">{missing} thread{missing === 1 ? " is" : "s are"} not in the snapshot now.</p>}
@@ -298,13 +311,14 @@ export function Following(props: FollowingProps) {
   const [open, toggle] = useOpenThreads();
   const forest = useMemo(() => buildForest(agents), [agents]);
   const members = useMemo(() => new Set(workstreams.flatMap((w) => w.threadIds)), [workstreams]);
+  const boardSeats = props.boardSeats ?? EMPTY_SEATS;
   const shownWorkstreams = useMemo(
     () =>
       workstreams.filter((w) => {
         if (!query || w.name.toLowerCase().includes(query.toLowerCase())) return true;
-        return placeIndex(agents, props.workstreams, props.ideas).members(w.id).some((a) => matchesQuery(a, query));
+        return placeIndex(agents, props.workstreams, props.ideas, boardSeats).members(w.id).some((a) => matchesQuery(a, query));
       }),
-    [workstreams, forest, agents, query],
+    [workstreams, props.ideas, boardSeats, agents, query],
   );
   const suggested = useMemo(
     () => suggestions(agents).filter((a) => !members.has(a.id) && matchesQuery(a, query)),

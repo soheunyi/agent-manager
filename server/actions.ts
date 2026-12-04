@@ -2,10 +2,9 @@
 // Delivery reuses herdr (agent.prompt), one attempt, no other route. The tree changes only on an
 // explicit, delivered handoff; a failed delivery is logged and the old parent stays.
 
-import type { AgentView, HandoffRequest, ProviderUsage, SendRequest, TaskRequest, WorkstreamView } from "../shared/types.ts";
+import type { AgentView, BoardSeatView, HandoffRequest, IdeaView, ProviderUsage, SendRequest, TaskRequest, WorkstreamView } from "../shared/types.ts";
 import { dropSuperseded, nearestWorkstream, orchestratorOf, workstreamMembers } from "../shared/following.ts";
 import { placeIndex } from "../shared/places.ts";
-import type { IdeaView } from "../shared/types.ts";
 import { CODEX_THREAD_PREFIX, resolveCodexThread } from "./codexThreads.ts";
 import { healthReport } from "./health.ts";
 import { HerdrError } from "./herdr.ts";
@@ -36,6 +35,8 @@ export interface ActionContext {
   liveAgentKind?: (paneId: string) => Promise<string | null>;
   /** Workstreams in the current snapshot (for the idea map). */
   workstreams?: WorkstreamView[];
+  /** Advisory board seats in the current snapshot (for advisor place checks). */
+  boardSeats?: BoardSeatView[];
 }
 
 /** Finds an agent by manager ID, snapshot key, herdr pane ID, or `codex-thread:<Codex thread ID>`. */
@@ -289,7 +290,8 @@ export function reachOf(a: AgentView): Reach {
 /** Places for the action context (ideas read from the registry). */
 function contextPlaces(ctx: ActionContext) {
   const ideas = ctx.registry.listIdeas().map((i) => ({ id: i.id, workstreamId: i.workstream_id, name: i.name }) as IdeaView);
-  return placeIndex(ctx.agents, ctx.workstreams ?? [], ideas);
+  const seats = ctx.boardSeats ?? ctx.registry.boards.listAllSeatViews(ctx.agents);
+  return placeIndex(ctx.agents, ctx.workstreams ?? [], ideas, seats);
 }
 
 /** The orchestrator's idea-map operations. Returns a plain object for the JSON reply. */
@@ -344,8 +346,8 @@ export function ideaAction(ctx: ActionContext, body: Partial<IdeaRequest>): unkn
       const agent = need(body.agent, ctx.agents, "agent");
       // Workers only: not Main, an idea's thread or an orchestrator, and not a worker of another workstream.
       const place = contextPlaces(ctx).of(agent);
-      if (place.kind === "main" || place.kind === "idea" || place.kind === "orchestrator") {
-        throw new RegistryError(403, "that agent is a thread or an orchestrator, not a worker");
+      if (place.kind === "main" || place.kind === "idea" || place.kind === "orchestrator" || place.kind === "advisor") {
+        throw new RegistryError(403, "that agent is a thread, advisor or orchestrator, not a worker");
       }
       if (place.kind === "worker" && place.ws.id !== ws.id) throw new RegistryError(403, "that agent works for another workstream");
       const label = typeof body.label === "string" ? body.label : null;
@@ -372,7 +374,7 @@ export function ideaAction(ctx: ActionContext, body: Partial<IdeaRequest>): unkn
       const wsView = (ctx.workstreams ?? []).find((w) => w.id === ws.id);
       if (!wsView) throw new RegistryError(404, "workstream not in the snapshot");
       const ideas = ctx.registry.listIdeas().map((i) => ({ id: i.id, workstreamId: i.workstream_id, name: i.name }) as IdeaView);
-      const ids = placeIndex(ctx.agents, ctx.workstreams ?? [], ideas).members(ws.id).flatMap((a) => (a.id ? [a.id] : []));
+      const ids = contextPlaces(ctx).members(ws.id).flatMap((a) => (a.id ? [a.id] : []));
       const report = healthReport({
         ws: wsView,
         agents: ctx.agents,

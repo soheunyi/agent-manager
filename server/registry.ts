@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { IDEA_STATUSES, ROLES, type AgentPatch, type AgentView, type IdeaPending, type IdeaStatus, type Role } from "../shared/types.ts";
+import { BoardStore, deleteWorkstreamBoards, migrateBoardTables } from "./boardStore.ts";
 
 export const REGISTRY_FILE = path.join(os.homedir(), ".config", "agent-manager", "registry.db");
 
@@ -156,6 +157,7 @@ export interface StatusEventRow {
 
 export class Registry {
   private readonly db: DatabaseSync;
+  readonly boards: BoardStore;
   /** Agent id -> last recorded status. Loaded lazily from status_events. */
   private lastStatus: Map<string, string> | null = null;
   private lastPruneAt = 0;
@@ -266,6 +268,13 @@ export class Registry {
     this.ensurePlaceColumns();
     const msgCols = (this.db.prepare("pragma table_info(messages)").all() as { name: string }[]).map((c) => c.name);
     if (!msgCols.includes("read_at")) this.db.exec("alter table messages add column read_at integer");
+    migrateBoardTables(this.db);
+    this.boards = new BoardStore(this.db);
+  }
+
+  /** Underlying SQLite handle (shared with BoardStore and migrations). */
+  getDatabase(): DatabaseSync {
+    return this.db;
   }
 
   /** Queued messages a desktop-app thread has not picked up yet, oldest first. */
@@ -326,6 +335,7 @@ export class Registry {
     if (agentId !== null) {
       if (!this.get(agentId)) throw new RegistryError(404, "unknown agent");
       if (this.workstreamOf(agentId) !== null) throw new RegistryError(409, "Main or an idea's thread cannot be the orchestrator");
+      if (this.boards.findSeatByAgentId(agentId)) throw new RegistryError(409, "an advisory board seat cannot be the orchestrator");
       const other = this.db.prepare("select id, name from workstreams where orchestrator_id = ? and id != ?").get(agentId, wsId) as
         | { id: string; name: string }
         | undefined;
@@ -533,6 +543,19 @@ export class Registry {
   private matchHerdr(v: AgentView, now: number): RegistryRow {
     const h = v.herdr!;
     let found: RegistryRow | undefined;
+    // herdr's session ID for agy is not reliable: it can change every few seconds while the same agent
+    // runs (apparently the newest Antigravity conversation, which `agy -p` calls create), and two panes
+    // can get the same one. So for agy, a live row in the same pane wins, and its first session is kept.
+    if (v.kind === "agy") {
+      const live = this.db
+        .prepare("select * from agents where source = 'herdr' and ended_at is null and pane_id = ? and kind = ? order by created_at desc limit 1")
+        .get(h.paneId, v.kind) as RegistryRow | undefined;
+      if (live) {
+        const session = live.agent_session ?? h.agentSession;
+        this.db.prepare("update agents set agent_session = ?, last_seen_at = ? where id = ?").run(session, now, live.id);
+        return { ...live, agent_session: session, last_seen_at: now };
+      }
+    }
     if (h.agentSession) {
       found = this.db
         .prepare("select * from agents where source = 'herdr' and agent_session = ? order by created_at desc limit 1")
@@ -712,6 +735,7 @@ export class Registry {
         this.db.prepare("delete from agent_ideas where idea_id = ?").run(ideaId);
       }
       this.db.prepare("delete from ideas where workstream_id = ?").run(id);
+      deleteWorkstreamBoards(this.db, id);
       this.db.prepare("delete from workstream_threads where workstream_id = ?").run(id);
       this.db.prepare("delete from workstreams where id = ?").run(id);
       this.db.exec("commit");

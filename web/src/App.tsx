@@ -19,6 +19,7 @@ import { Timeline, WINDOWS } from "./Timeline.tsx";
 import { Following } from "./Following.tsx";
 import { Alerts } from "./Alerts.tsx";
 import { Usage } from "./Usage.tsx";
+import { advisorPlaceText, advisorPlaceTitle } from "./advisoryBoardModel.ts";
 import { ago } from "./format.ts";
 import { dropSuperseded, filterForest, hasReliableStatus, isCurrent, matchingAncestors, matchesQuery, namedGroups } from "../../shared/following.ts";
 
@@ -211,6 +212,12 @@ function placeChip(p: Place): ReactNode {
       );
     case "orchestrator":
       return <span className="role r-orchestrator" title="The workstream's orchestrator: it handles all communication">orchestrator</span>;
+    case "advisor":
+      return (
+        <span className="role r-advisor" title={advisorPlaceTitle(p.seatLabel, p.seatName, p.ws.name)}>
+          {advisorPlaceText(p.seatLabel, p.seatName)}
+        </span>
+      );
     case "worker":
       return (
         <span className="idea-badge for" title="The orchestrator put this worker on this idea">
@@ -465,6 +472,7 @@ export function App() {
 
   const agents = snapshot?.agents ?? [];
   const workstreams = useMemo(() => snapshot?.workstreams ?? [], [snapshot]);
+  const boardSeats = useMemo(() => snapshot?.boardSeats ?? [], [snapshot]);
   const q = query.trim();
   const isMatch = (a: AgentView) => matchesQuery(a, q);
   // A root shows when it or anything below it is live, so a live subagent keeps its old parent visible.
@@ -479,7 +487,7 @@ export function App() {
   // No agent tree: the only tree is the idea tree.
   const ideasForGroups = useMemo(() => snapshot?.ideas ?? [], [snapshot]);
   const groups = useMemo(() => {
-    const idx = placeIndex(visibleAgents, workstreams, ideasForGroups);
+    const idx = placeIndex(visibleAgents, workstreams, ideasForGroups, boardSeats);
     const ideaOrder = new Map(ideasForGroups.map((i, n) => [i.id, n]));
     const recent = (x: AgentView, y: AgentView) => (y.lastActivityAt ?? 0) - (x.lastActivityAt ?? 0);
     const out: { ws: WorkstreamView | null; agents: AgentView[] }[] = workstreams
@@ -497,7 +505,7 @@ export function App() {
     if (rest.length > 0) out.push({ ws: null, agents: rest });
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visibleAgents, workstreams, ideasForGroups, showRecent, q, now]);
+  }, [visibleAgents, workstreams, ideasForGroups, boardSeats, showRecent, q, now]);
   const timelineAgents = useMemo(
     () => (q ? groups.flatMap((g) => g.agents) : agents),
     [q, groups, agents],
@@ -532,7 +540,7 @@ export function App() {
     remove: (id: string) => wsAction(deleteWorkstream(id), "Workstream deleted; its threads are in Not linked now"),
   };
   const ideas = useMemo(() => snapshot?.ideas ?? [], [snapshot]);
-  const places = useMemo(() => placeIndex(agents, workstreams, ideas), [agents, workstreams, ideas]);
+  const places = useMemo(() => placeIndex(agents, workstreams, ideas, boardSeats), [agents, workstreams, ideas, boardSeats]);
   const rowProps = { now, collapsed, toggle, editing, setEditing, allAgents: agents, flash, reassign, place: places.of };
   const shownCount = useMemo(
     () => new Set(groups.flatMap((g) => g.agents).map((a) => a.key)).size,
@@ -587,10 +595,11 @@ export function App() {
             missing={snapshot.followedMissing ?? 0}
             unavailable={snapshot.followedUnavailable ?? []}
             renderOpen={(a) => <OpenButton agent={a} flash={flash} />}
-            renderTimeline={(list) => <Timeline agents={list} hours={hours} workstreams={workstreams} ideas={ideas} />}
+            renderTimeline={(list) => <Timeline agents={list} hours={hours} workstreams={workstreams} ideas={ideas} boardSeats={boardSeats} />}
             workstreams={workstreams}
             actions={workstreamActions}
             ideas={snapshot.ideas ?? []}
+            boardSeats={boardSeats}
             rootFindings={snapshot.rootFindings ?? {}}
             flash={flash}
             renderWorker={(node, expandedKeys, rowExtra) => (
@@ -648,7 +657,9 @@ export function App() {
 
       {tab === "all" && (
       <main>
-        {mode === "timeline" && snapshot && <Timeline agents={timelineAgents} hours={hours} workstreams={workstreams} ideas={ideas} />}
+        {mode === "timeline" && snapshot && (
+          <Timeline agents={timelineAgents} hours={hours} workstreams={workstreams} ideas={ideas} boardSeats={boardSeats} />
+        )}
         {mode === "tree" && groups.map((g) => {
           const ws = g.ws;
           return (
@@ -656,7 +667,7 @@ export function App() {
               <h2
                 title={
                   ws
-                    ? "Workstream: Main, the idea threads, the orchestrator, its workers and their subagents."
+                    ? "Workstream: Main, the idea threads, the orchestrator, advisors, its workers and their subagents."
                     : "Agents in no workstream. Link a thread to an idea on the map, or let an orchestrator assign a worker."
                 }
               >

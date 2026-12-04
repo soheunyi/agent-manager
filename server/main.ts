@@ -18,6 +18,9 @@ import type {
   MessageView,
   PromptRequest,
   Snapshot,
+  BoardView,
+  BoardSeatView,
+  BoardTopicView,
 } from "../shared/types.ts";
 import type { TimelineResponse } from "../shared/timeline.ts";
 import {
@@ -48,6 +51,10 @@ import { unavailableFollowed } from "./followed.ts";
 import { readUsage } from "./usage.ts";
 import { authAlertText, authAlerts, authErrorIn, mergeAuth, providerOfKind, type PaneAuth } from "./health.ts";
 import { handoff, ideaAction, managerMessage, resolveAgentRef, sendIdeaToOrchestrator, sendMessage, setTask, whoAmI, type ActionContext } from "./actions.ts";
+import type { BoardActionContext } from "./boardActions.ts";
+import type { BoardFlowContext } from "./boardStore.ts";
+import { handleBoardRoute, type BoardRouteContext } from "./boardRoutes.ts";
+import { interruptTopic, onBoardSnapshot, onSeatBoardReply, onUserBoardMessage, reviveBoardSeat, startBoardSeat, synthesizeTopic } from "./boardFlow.ts";
 
 const HOST = "127.0.0.1";
 const PORT = Number(process.env.AM_PORT ?? 7777);
@@ -105,6 +112,9 @@ async function refresh(): Promise<void> {
   let workstreams: WorkstreamView[] = [];
   let ideas: IdeaView[] = [];
   let rootFindings: Snapshot["rootFindings"] = {};
+  let boards: BoardView[] = [];
+  let boardSeats: BoardSeatView[] = [];
+  let boardTopics: BoardTopicView[] = [];
   const health = [...raw.health];
   try {
     const herdrOk = raw.health.some((h) => h.source === "herdr" && h.ok);
@@ -170,6 +180,10 @@ async function refresh(): Promise<void> {
     registry.rememberThreadTitles(agents);
     followedUnavailable = unavailableFollowed(registry.threadRows(), new Set(agents.map((a) => a.id)), health);
     registry.recordStatuses(agents, now);
+    registry.boards.reconcileSeatAgents(agents, now);
+    boards = registry.boards.listBoards();
+    boardSeats = registry.boards.listAllSeatViews(agents);
+    boardTopics = registry.boards.listAllTopics();
     health.push({ source: "registry", ok: true, error: null, count: agents.length });
   } catch (err) {
     health.push({ source: "registry", ok: false, error: err instanceof Error ? err.message : String(err), count: 0 });
@@ -178,13 +192,37 @@ async function refresh(): Promise<void> {
   paneAuth = merged.pane;
   const usage = merged.usage;
   const followedMissing = followedUnavailable.length;
-  const next: Snapshot = { generatedAt: now, agents, health, followedMissing, followedUnavailable, workstreams, ideas, rootFindings, usage };
+  const next: Snapshot = {
+    generatedAt: now,
+    agents,
+    health,
+    followedMissing,
+    followedUnavailable,
+    workstreams,
+    ideas,
+    rootFindings,
+    usage,
+    boards,
+    boardSeats,
+    boardTopics,
+  };
   snapshot = next;
   notifyAuth(next);
   notifyOrchestrators(next, now);
+  runBoardSnapshot(next);
 
   // Compare without the timestamp, so clients only get real changes.
-  const body = JSON.stringify({ agents: next.agents, health: next.health, followedUnavailable, workstreams, ideas, rootFindings });
+  const body = JSON.stringify({
+    agents: next.agents,
+    health: next.health,
+    followedUnavailable,
+    workstreams,
+    ideas,
+    rootFindings,
+    boards,
+    boardSeats,
+    boardTopics,
+  });
   if (body === snapshotBody) return;
   snapshotBody = body;
   const event = `data: ${JSON.stringify(next)}\n\n`;
@@ -233,7 +271,7 @@ function notifyAuth(s: Snapshot): void {
   const r = authAlerts(authAlerted, s.usage ?? []);
   authAlerted = r.alerted;
   const wsList = s.workstreams ?? [];
-  const places = placeIndex(s.agents, wsList, s.ideas ?? []);
+  const places = placeIndex(s.agents, wsList, s.ideas ?? [], s.boardSeats ?? []);
   for (const { provider, reason } of r.alerts) {
     const text = authAlertText(provider, reason);
     const targets = wsList.filter((ws) => places.members(ws.id).some((a) => a.id !== ws.orchestratorId && providerOfKind(a.kind) === provider));
@@ -429,6 +467,7 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
     sendJson(res, 200, body);
     return;
   }
+  if (await handleBoardRoute(boardRouteContext(), req, res, url, method)) return;
   if (url.pathname.startsWith("/api/act/") || url.pathname.startsWith("/api/workstreams") || url.pathname.startsWith("/api/ideas")) {
     await handleWrites(req, res, url, method);
     return;
@@ -491,9 +530,10 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
   sendJson(res, 404, { error: "not found" });
 }
 
-function actionContext(): ActionContext {
+function actionContext(): BoardActionContext {
   return {
     registry,
+    boardStore: registry.boards,
     agents: snapshot.agents,
     parentOf: parentMap(),
     prompt: (paneId, text) => promptAgent(paneId, text, HERDR_SOCKET),
@@ -503,8 +543,63 @@ function actionContext(): ActionContext {
     liveAgentKind: async (paneId) => (await listAgents(HERDR_SOCKET)).find((a) => a.pane_id === paneId)?.agent ?? null,
     now: () => Date.now(),
     workstreams: snapshot.workstreams ?? [],
+    boardSeats: snapshot.boardSeats ?? [],
     usage: snapshot.usage,
   };
+}
+
+function boardFlowContext(): BoardFlowContext {
+  return {
+    registry,
+    store: registry.boards,
+    snapshot,
+    herdrSocket: HERDR_SOCKET,
+    promptAgent: (paneId, text) => promptAgent(paneId, text, HERDR_SOCKET),
+    readAgent: (paneId, lines) => readAgent(paneId, lines, HERDR_SOCKET),
+    listAgents: () => listAgents(HERDR_SOCKET),
+    startAgent: (paneId, name, kind, args) => startAgent(paneId, name, kind, args, HERDR_SOCKET),
+    refresh,
+    scheduleRefresh,
+    now: () => Date.now(),
+  };
+}
+
+function boardRouteContext(): BoardRouteContext {
+  return {
+    actionContext,
+    flowContext: boardFlowContext,
+    flow: {
+      onUserBoardMessage,
+      onSeatBoardReply,
+      synthesizeTopic,
+      startBoardSeat,
+      reviveBoardSeat,
+      interruptTopic,
+    },
+    refresh,
+    scheduleRefresh,
+    sendJson,
+    readJson,
+  };
+}
+
+let boardSnapshotRunning = false;
+let boardSnapshotQueued: Snapshot | null = null;
+
+function runBoardSnapshot(s: Snapshot): void {
+  if (boardSnapshotRunning) {
+    boardSnapshotQueued = s;
+    return;
+  }
+  boardSnapshotRunning = true;
+  void onBoardSnapshot(boardFlowContext(), s)
+    .catch((err) => console.error("board onBoardSnapshot failed:", err))
+    .finally(() => {
+      boardSnapshotRunning = false;
+      const next = boardSnapshotQueued;
+      boardSnapshotQueued = null;
+      if (next) runBoardSnapshot(next);
+    });
 }
 
 /**
@@ -785,7 +880,7 @@ async function startOrchestratorIn(ws: WorkstreamView, kind: string, members: Ag
 
 /** Places of the current snapshot (4.15). */
 function places(): PlaceIndex {
-  return placeIndex(snapshot.agents, snapshot.workstreams ?? [], snapshot.ideas ?? []);
+  return placeIndex(snapshot.agents, snapshot.workstreams ?? [], snapshot.ideas ?? [], snapshot.boardSeats ?? []);
 }
 
 /** The herdr workspace of the agent's workstream: where most of its live herdr agents run. */
