@@ -8,6 +8,8 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { IDEA_STATUSES, ROLES, type AgentPatch, type AgentView, type IdeaPending, type IdeaStatus, type Role } from "../shared/types.ts";
 import { BoardStore, deleteWorkstreamBoards, migrateBoardTables } from "./boardStore.ts";
+import { herdrProduct } from "./snapshot.ts";
+import type { AgySessionCheckInput, AgySessionVerdict } from "./sources/agyCli.ts";
 
 export const REGISTRY_FILE = path.join(os.homedir(), ".config", "agent-manager", "registry.db");
 
@@ -18,6 +20,8 @@ export interface RegistryRow {
   agent_session: string | null;
   pane_id: string | null;
   kind: string | null;
+  product?: string | null;
+  session_unknown?: number;
   role: Role;
   role_note: string;
   parent_id: string | null;
@@ -27,6 +31,10 @@ export interface RegistryRow {
   /** herdr agents: last title and folder seen, so a stopped agent can still be shown. */
   title?: string | null;
   cwd?: string | null;
+}
+
+export interface ReconcileOptions {
+  verifyAgySession?: (input: AgySessionCheckInput) => AgySessionVerdict;
 }
 
 export interface MessageRow {
@@ -264,6 +272,14 @@ export class Registry {
     `);
     this.ensureThreadTitle();
     this.ensureAgentColumns();
+    this.db.exec(`
+      create unique index if not exists agents_product_session
+        on agents(product, agent_session)
+        where product is not null and agent_session is not null;
+      create index if not exists agents_legacy_session
+        on agents(source, kind, agent_session)
+        where agent_session is not null;
+    `);
     this.ensureIdeaColumns();
     this.ensurePlaceColumns();
     const msgCols = (this.db.prepare("pragma table_info(messages)").all() as { name: string }[]).map((c) => c.name);
@@ -352,11 +368,13 @@ export class Registry {
     }
   }
 
-  /** Adds agents.title and agents.cwd to a table created before they existed. No row changes. */
+  /** Adds agents.title, agents.cwd, agents.product and agents.session_unknown to older tables. No row changes. */
   private ensureAgentColumns(): void {
     const cols = new Set((this.db.prepare("pragma table_info(agents)").all() as { name: string }[]).map((c) => c.name));
     if (!cols.has("title")) this.db.exec("alter table agents add column title text");
     if (!cols.has("cwd")) this.db.exec("alter table agents add column cwd text");
+    if (!cols.has("product")) this.db.exec("alter table agents add column product text");
+    if (!cols.has("session_unknown")) this.db.exec("alter table agents add column session_unknown integer not null default 0");
   }
 
   /** Adds workstream_threads.title (last known title) to a table created before it existed. No row changes. */
@@ -458,33 +476,238 @@ export class Registry {
 
   /**
    * Matches every view to a registry row, inserting rows for new agents.
-   * herdr agents match by agent session first, then by live pane ID with the same kind
-   * (pane IDs change after a pane move; a different kind in the same pane is a new agent).
-   * When herdrOk is true, live herdr rows that were not seen get ended_at.
-   * Returns view key -> row.
+   * Rules 1-4:
+   * 1. Non-agy-cli with session: match `(product, session)` across panes (subject to Pass 0 uniqueness).
+   * 2. agy-cli with session: retain pane's first session; accept a new/resumed session only when verified
+   *    against the agy-cli store (or optimistically on an unverified temporary `pane:<id>` row per D2).
+   * 3. No session (or conflict/flicker fallback): retain live pane row of same product, else create temporary row.
+   * 4. Replaced or unseen herdr rows (when herdrOk is true, excluding panes with transient `unknown` kind per D6)
+   *    get `ended_at`.
+   * Returns INPUT view key -> row (D1).
    */
-  reconcile(views: AgentView[], now: number, herdrOk: boolean): Map<string, RegistryRow> {
+  reconcile(views: AgentView[], now: number, herdrOk: boolean, options: ReconcileOptions = {}): Map<string, RegistryRow> {
     const out = new Map<string, RegistryRow>();
     const seenHerdr = new Set<string>();
+    const unknownPanes = new Set<string>();
     this.db.exec("begin");
     try {
       for (const v of views) {
-        const row = v.source === "herdr" ? this.matchHerdr(v, now) : this.matchExternal(v, now);
-        out.set(v.key, row);
-        if (v.source === "herdr") {
-          seenHerdr.add(row.id);
-          const cwd = v.projects[0] ?? null;
-          if (row.title !== v.title || row.cwd !== cwd) {
-            this.db.prepare("update agents set title = ?, cwd = ? where id = ?").run(v.title, cwd, row.id);
+        if (v.source !== "herdr") out.set(v.key, this.matchExternal(v, now));
+      }
+
+      const findLivePaneRow = (paneId: string): RegistryRow | undefined =>
+        this.db
+          .prepare(
+            "select * from agents where source = 'herdr' and ended_at is null and pane_id = ? and coalesce(kind, 'unknown') != 'unknown' order by created_at desc, rowid desc limit 1",
+          )
+          .get(paneId) as RegistryRow | undefined;
+
+      const findLiveUnknownRow = (paneId: string): RegistryRow | undefined =>
+        this.db
+          .prepare(
+            "select * from agents where source = 'herdr' and ended_at is null and pane_id = ? and coalesce(kind, 'unknown') = 'unknown' order by created_at desc, rowid desc limit 1",
+          )
+          .get(paneId) as RegistryRow | undefined;
+
+      const findByProductSession = (product: string, kind: string, session: string): RegistryRow | undefined =>
+        this.db
+          .prepare(
+            `select * from agents
+              where (product = ? or (product is null and source = 'herdr' and kind = ?))
+                and agent_session = ?
+              order by (product is not null) desc, (ended_at is null) desc, created_at asc, id asc
+              limit 1`,
+          )
+          .get(product, kind, session) as RegistryRow | undefined;
+
+      const safeProductFor = (rowId: string, product: string | null, agentSession: string | null): string | null => {
+        if (!product) return null;
+        if (!agentSession) return product;
+        const conflict = this.db
+          .prepare("select id from agents where product = ? and agent_session = ? and id != ? limit 1")
+          .get(product, agentSession, rowId);
+        return conflict ? null : product;
+      };
+
+      const endRow = (id: string): void => {
+        this.db.prepare("update agents set ended_at = ? where id = ?").run(now, id);
+      };
+
+      // Pass 0: resolve cross-pane claims for `(product, reportedSession)` deterministically.
+      interface Claim {
+        idx: number;
+        paneId: string;
+        product: string;
+        session: string;
+        rank: number;
+      }
+      const claimsByKey = new Map<string, Claim[]>();
+      const viewClaims = new Map<number, { claimKey: string; rank: number }>();
+
+      for (let i = 0; i < views.length; i++) {
+        const v = views[i]!;
+        if (v.source !== "herdr" || !v.herdr) continue;
+        const product = herdrProduct(v.kind);
+        const reportedSession = v.herdr.agentSession || null;
+        if (!product || !reportedSession) continue;
+
+        const paneId = v.herdr.paneId;
+        const paneCwd = v.projects[0] ?? null;
+        const livePaneRow = findLivePaneRow(paneId);
+        const sameProduct = livePaneRow ? herdrProduct(livePaneRow.kind) === product : false;
+
+        let rank = 0;
+        if (livePaneRow && sameProduct && livePaneRow.agent_session === reportedSession) {
+          rank = 3;
+        } else if (product === "agy-cli") {
+          const verdict: AgySessionVerdict = options.verifyAgySession
+            ? options.verifyAgySession({ candidateSession: reportedSession, currentRow: livePaneRow ?? null, paneCwd })
+            : livePaneRow?.agent_session
+              ? "rejected"
+              : "unverified";
+          if (verdict !== "rejected") {
+            if (!livePaneRow || !sameProduct || livePaneRow.agent_session === null) {
+              rank = verdict === "verified" ? 2.5 : 2;
+            } else if (verdict === "verified") {
+              rank = 1;
+            }
           }
+        } else {
+          rank = !livePaneRow || !sameProduct || livePaneRow.agent_session === null ? 2 : 1;
+        }
+
+        if (rank > 0) {
+          const claimKey = `${product}\0${reportedSession}`;
+          viewClaims.set(i, { claimKey, rank });
+          const list = claimsByKey.get(claimKey) ?? [];
+          list.push({ idx: i, paneId, product, session: reportedSession, rank });
+          claimsByKey.set(claimKey, list);
         }
       }
+
+      const winners = new Map<string, number>();
+      for (const [claimKey, list] of claimsByKey) {
+        const maxRank = Math.max(...list.map((c) => c.rank));
+        const top = list.filter((c) => c.rank === maxRank);
+        if (top.length === 1) {
+          winners.set(claimKey, top[0]!.idx);
+        } else if (top[0]!.product === "agy-cli" && maxRank === 1) {
+          // Ambiguous competing existing agy panes: neither switches.
+          continue;
+        } else {
+          top.sort((a, b) => a.paneId.localeCompare(b.paneId) || a.idx - b.idx);
+          winners.set(claimKey, top[0]!.idx);
+        }
+      }
+
+      // Pass 1: process winners (highest rank first), then losers/session-less (Rule 3), then unknown-kind (D6).
+      const winnerIdx: number[] = [];
+      const fallbackIdx: number[] = [];
+      const unknownIdx: number[] = [];
+      for (let i = 0; i < views.length; i++) {
+        const v = views[i]!;
+        if (v.source !== "herdr" || !v.herdr) continue;
+        const product = herdrProduct(v.kind);
+        if (!product) {
+          unknownIdx.push(i);
+          unknownPanes.add(v.herdr.paneId);
+        } else {
+          const claim = viewClaims.get(i);
+          if (claim && winners.get(claim.claimKey) === i) winnerIdx.push(i);
+          else fallbackIdx.push(i);
+        }
+      }
+      winnerIdx.sort((a, b) => viewClaims.get(b)!.rank - viewClaims.get(a)!.rank || a - b);
+
+      const finishHerdrView = (v: AgentView, row: RegistryRow): RegistryRow => {
+        seenHerdr.add(row.id);
+        const cwd = v.projects[0] ?? null;
+        if (row.title !== v.title || row.cwd !== cwd) {
+          this.db.prepare("update agents set title = ?, cwd = ? where id = ?").run(v.title, cwd, row.id);
+          row = { ...row, title: v.title, cwd };
+        }
+        out.set(v.key, row);
+        return row;
+      };
+
+      for (const i of winnerIdx) {
+        const v = views[i]!;
+        const h = v.herdr!;
+        const product = herdrProduct(v.kind)!;
+        const reportedSession = h.agentSession!;
+        const livePaneRow = findLivePaneRow(h.paneId);
+        const bySession = findByProductSession(product, v.kind, reportedSession);
+
+        let row: RegistryRow;
+        if (bySession) {
+          if (livePaneRow && livePaneRow.id !== bySession.id) {
+            // Rule 4 / D4: superseded live or transient pane row ends; never deleted.
+            endRow(livePaneRow.id);
+          }
+          const nextProduct = bySession.product ?? safeProductFor(bySession.id, product, reportedSession);
+          this.db
+            .prepare("update agents set pane_id = ?, kind = ?, product = ?, last_seen_at = ?, ended_at = null, session_unknown = 0 where id = ?")
+            .run(h.paneId, v.kind, nextProduct, now, bySession.id);
+          row = { ...bySession, pane_id: h.paneId, kind: v.kind, product: nextProduct, last_seen_at: now, ended_at: null, session_unknown: 0 };
+        } else if (livePaneRow && herdrProduct(livePaneRow.kind) === product && livePaneRow.agent_session === null) {
+          // Q5: re-key live temporary pane row in-place while retaining agents.id and all links.
+          const nextProduct = livePaneRow.product ?? safeProductFor(livePaneRow.id, product, reportedSession);
+          this.db
+            .prepare("update agents set agent_session = ?, product = ?, last_seen_at = ?, ended_at = null, session_unknown = 0 where id = ?")
+            .run(reportedSession, nextProduct, now, livePaneRow.id);
+          row = { ...livePaneRow, agent_session: reportedSession, product: nextProduct, last_seen_at: now, ended_at: null, session_unknown: 0 };
+        } else {
+          if (livePaneRow) endRow(livePaneRow.id);
+          row = this.insert(v, now, null, reportedSession, h.paneId, product, 0);
+        }
+        finishHerdrView(v, row);
+      }
+
+      for (const i of fallbackIdx) {
+        const v = views[i]!;
+        const h = v.herdr!;
+        const product = herdrProduct(v.kind)!;
+        const livePaneRow = findLivePaneRow(h.paneId);
+        let row: RegistryRow;
+        if (livePaneRow && herdrProduct(livePaneRow.kind) === product) {
+          // Rule 3 / flicker rejection / conflict fallback: keep pane's existing row and retained session.
+          const sessionUnknown = livePaneRow.agent_session ? 0 : 1;
+          const nextProduct = livePaneRow.product ?? safeProductFor(livePaneRow.id, product, livePaneRow.agent_session);
+          this.db
+            .prepare("update agents set product = ?, last_seen_at = ?, ended_at = null, session_unknown = ? where id = ?")
+            .run(nextProduct, now, sessionUnknown, livePaneRow.id);
+          row = { ...livePaneRow, product: nextProduct, last_seen_at: now, ended_at: null, session_unknown: sessionUnknown };
+        } else {
+          if (livePaneRow) endRow(livePaneRow.id);
+          row = this.insert(v, now, null, null, h.paneId, product, 1);
+        }
+        finishHerdrView(v, row);
+      }
+
+      for (const i of unknownIdx) {
+        const v = views[i]!;
+        const h = v.herdr!;
+        // D6: unknown-kind views must never end or replace an existing live pane row that scan.
+        const liveUnknown = findLiveUnknownRow(h.paneId);
+        let row: RegistryRow;
+        if (liveUnknown) {
+          this.db.prepare("update agents set last_seen_at = ?, ended_at = null, session_unknown = 1 where id = ?").run(now, liveUnknown.id);
+          row = { ...liveUnknown, last_seen_at: now, ended_at: null, session_unknown: 1 };
+        } else {
+          row = this.insert(v, now, null, null, h.paneId, null, 1);
+        }
+        finishHerdrView(v, row);
+      }
+
       if (herdrOk) {
         const live = this.db
-          .prepare("select id from agents where source = 'herdr' and ended_at is null")
-          .all() as { id: string }[];
-        const end = this.db.prepare("update agents set ended_at = ? where id = ?");
-        for (const { id } of live) if (!seenHerdr.has(id)) end.run(now, id);
+          .prepare("select id, pane_id, kind from agents where source = 'herdr' and ended_at is null")
+          .all() as { id: string; pane_id: string | null; kind: string | null }[];
+        for (const r of live) {
+          if (seenHerdr.has(r.id)) continue;
+          if (r.pane_id && unknownPanes.has(r.pane_id) && r.kind !== "unknown") continue;
+          endRow(r.id);
+        }
       }
       this.db.exec("commit");
     } catch (err) {
@@ -505,7 +728,15 @@ export class Registry {
       .all(since) as unknown as RegistryRow[];
   }
 
-  private insert(v: AgentView, now: number, externalId: string | null, agentSession: string | null, paneId: string | null): RegistryRow {
+  private insert(
+    v: AgentView,
+    now: number,
+    externalId: string | null,
+    agentSession: string | null,
+    paneId: string | null,
+    product: string | null = null,
+    sessionUnknown = 0,
+  ): RegistryRow {
     const row: RegistryRow = {
       id: crypto.randomUUID(),
       source: v.source,
@@ -513,6 +744,8 @@ export class Registry {
       agent_session: agentSession,
       pane_id: paneId,
       kind: v.kind,
+      product,
+      session_unknown: sessionUnknown,
       // Native children (subagents) default to executor; everything else waits for the user.
       role: v.parentSource ? "executor" : "unassigned",
       role_note: "",
@@ -523,10 +756,10 @@ export class Registry {
     };
     this.db
       .prepare(
-        `insert into agents (id, source, external_id, agent_session, pane_id, kind, role, role_note, parent_id, created_at, last_seen_at, ended_at)
-         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `insert into agents (id, source, external_id, agent_session, pane_id, kind, product, session_unknown, role, role_note, parent_id, created_at, last_seen_at, ended_at)
+         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(row.id, row.source, externalId, agentSession, paneId, row.kind, row.role, "", null, now, now, null);
+      .run(row.id, row.source, externalId, agentSession, paneId, row.kind, product, sessionUnknown, row.role, "", null, now, now, null);
     return row;
   }
 
@@ -535,47 +768,10 @@ export class Registry {
     const found = this.db
       .prepare("select * from agents where source = ? and external_id = ?")
       .get(v.source, externalId) as RegistryRow | undefined;
-    if (!found) return this.insert(v, now, externalId, null, null);
-    this.db.prepare("update agents set last_seen_at = ? where id = ?").run(now, found.id);
-    return { ...found, last_seen_at: now };
-  }
-
-  private matchHerdr(v: AgentView, now: number): RegistryRow {
-    const h = v.herdr!;
-    let found: RegistryRow | undefined;
-    // herdr's session ID for agy is not reliable: it can change every few seconds while the same agent
-    // runs (apparently the newest Antigravity conversation, which `agy -p` calls create), and two panes
-    // can get the same one. So for agy, a live row in the same pane wins, and its first session is kept.
-    if (v.kind === "agy") {
-      const live = this.db
-        .prepare("select * from agents where source = 'herdr' and ended_at is null and pane_id = ? and kind = ? order by created_at desc limit 1")
-        .get(h.paneId, v.kind) as RegistryRow | undefined;
-      if (live) {
-        const session = live.agent_session ?? h.agentSession;
-        this.db.prepare("update agents set agent_session = ?, last_seen_at = ? where id = ?").run(session, now, live.id);
-        return { ...live, agent_session: session, last_seen_at: now };
-      }
-    }
-    if (h.agentSession) {
-      found = this.db
-        .prepare("select * from agents where source = 'herdr' and agent_session = ? order by created_at desc limit 1")
-        .get(h.agentSession) as RegistryRow | undefined;
-    }
-    if (!found) {
-      const candidate = this.db
-        .prepare("select * from agents where source = 'herdr' and ended_at is null and pane_id = ? and kind = ? order by created_at desc limit 1")
-        .get(h.paneId, v.kind) as RegistryRow | undefined;
-      // A row with a different known session in this pane belongs to an earlier agent.
-      if (candidate && !(candidate.agent_session && h.agentSession && candidate.agent_session !== h.agentSession)) {
-        found = candidate;
-      }
-    }
-    if (!found) return this.insert(v, now, null, h.agentSession, h.paneId);
-    const session = h.agentSession ?? found.agent_session;
-    this.db
-      .prepare("update agents set pane_id = ?, agent_session = ?, last_seen_at = ?, ended_at = null where id = ?")
-      .run(h.paneId, session, now, found.id);
-    return { ...found, pane_id: h.paneId, agent_session: session, last_seen_at: now, ended_at: null };
+    if (!found) return this.insert(v, now, externalId, null, null, v.source, 0);
+    const product = found.product ?? v.source;
+    this.db.prepare("update agents set product = ?, last_seen_at = ? where id = ?").run(product, now, found.id);
+    return { ...found, product, last_seen_at: now };
   }
 
   /**

@@ -39,14 +39,20 @@ export interface ActionContext {
   boardSeats?: BoardSeatView[];
 }
 
-/** Finds an agent by manager ID, snapshot key, herdr pane ID, or `codex-thread:<Codex thread ID>`. */
+/** Finds an agent by manager ID, snapshot key (`<product>:<session>`, `pane:<id>`, app key), herdr pane ID, or `codex-thread:<Codex thread ID>`. */
 export function resolveAgentRef(ref: unknown, agents: AgentView[]): AgentView | null {
   if (typeof ref !== "string" || !ref) return null;
   if (ref.startsWith(CODEX_THREAD_PREFIX)) {
     const m = resolveCodexThread(ref.slice(CODEX_THREAD_PREFIX.length), agents);
     return "agent" in m ? m.agent : null;
   }
-  return agents.find((a) => a.id === ref) ?? agents.find((a) => a.key === ref) ?? agents.find((a) => a.herdr?.paneId === ref) ?? null;
+  return (
+    agents.find((a) => a.id === ref) ??
+    agents.find((a) => a.key === ref) ??
+    agents.find((a) => a.herdr?.paneId === ref) ??
+    (ref.startsWith("pane:") ? agents.find((a) => a.herdr?.paneId === ref.slice("pane:".length)) : undefined) ??
+    null
+  );
 }
 
 function need(ref: unknown, agents: AgentView[], what: string): AgentView {

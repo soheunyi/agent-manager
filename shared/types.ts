@@ -63,9 +63,22 @@ export type Role = (typeof ROLES)[number];
 /** Where an agent's parent link comes from. "declared" is set by the user or read from herdr pane tokens. */
 export type ParentSource = "declared" | "codex-spawn" | "claude-subagent" | "agy-parent";
 
+/** Canonical product + native session identity for an agent view. */
+export interface AgentSessionRef {
+  product: string;
+  id: string;
+}
+
 export interface AgentView {
-  /** Unique within one snapshot: `<source>:<native id>`. */
+  /**
+   * Unique within one snapshot: `<product>:<session>` (or `pane:<paneId>` for a session-less live herdr
+   * pane, `herdr-stopped:<id>` when stopped without a unique session, or `<source>:<native id>` for apps).
+   */
   key: string;
+  /** Canonical product + session identity when known, else null. */
+  session?: AgentSessionRef | null;
+  /** True for live herdr panes whose session is unknown or unverified. */
+  sessionUnknown?: boolean;
   /** Stable manager ID from the registry. Empty only if the registry is unavailable. */
   id: string;
   source: AgentSource;

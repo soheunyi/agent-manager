@@ -303,6 +303,11 @@ interface RowProps {
 /** The row being dragged. Kept here because dataTransfer cannot be read during dragover. */
 let dragged: { key: string; below: ReadonlySet<string> } | null = null;
 
+/** Key the open editor panel by stable registry ID when present so rekeying keeps the panel open. */
+function editKey(a: Pick<AgentView, "id" | "key">): string {
+  return a.id || a.key;
+}
+
 function TreeRow(props: RowProps) {
   const { node, depth, project, now, collapsed, toggle, expandedKeys, editing, setEditing, allAgents, flash, reassign, rowExtra } =
     props;
@@ -316,7 +321,8 @@ function TreeRow(props: RowProps) {
   const inParentFolder = project !== "" && a.projects.includes(project);
   const folders = inParentFolder ? [] : depth === 0 ? a.projects : a.projects.slice(0, 1);
   const childFolder = inParentFolder ? project : (a.projects[0] ?? project);
-  const isEditing = editing === a.key;
+  const panelKey = editKey(a);
+  const isEditing = editing === panelKey;
 
   // An agent cannot report to itself or to anything below it.
   const candidates = useMemo(() => {
@@ -330,7 +336,7 @@ function TreeRow(props: RowProps) {
       <div
         className={`agent ${isEditing ? "editing" : ""} ${dropOk ? "drop-target" : ""} ${a.stopped ? "stopped" : ""}`}
         style={{ paddingLeft: 14 + depth * 22 }}
-        onClick={() => setEditing(isEditing ? null : a.key)}
+        onClick={() => setEditing(isEditing ? null : panelKey)}
         // Drag a row onto another row to make that row its current parent. The server checks cycles too.
         // No drag: there is no agent tree to rearrange (4.15).
         draggable={false}

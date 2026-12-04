@@ -1,8 +1,25 @@
 // Builds one snapshot of all agents from herdr and the desktop apps.
 
-import type { AgentSource, AgentView, Snapshot, SourceHealth } from "../shared/types.ts";
+import type { AgentSessionRef, AgentSource, AgentView, Snapshot, SourceHealth } from "../shared/types.ts";
 import type { HerdrAgent } from "./herdr.ts";
 import type { RegistryRow } from "./registry.ts";
+
+/** Canonical product name for a herdr agent kind, or null when kind is unknown. */
+export function herdrProduct(kind: string | null | undefined): string | null {
+  if (!kind || kind === "unknown") return null;
+  if (kind === "agy") return "agy-cli";
+  return kind;
+}
+
+/** Canonical session view key `<product>:<session>`. */
+export function sessionKeyOf(product: string, sessionId: string): string {
+  return `${product}:${sessionId}`;
+}
+
+/** Temporary view key `pane:<paneId>` when a live herdr pane has no verified session yet. */
+export function tempPaneKey(paneId: string): string {
+  return `pane:${paneId}`;
+}
 
 /** Fields every reader fills the same way; the registry sets id and role later. */
 export const VIEW_DEFAULTS = {
@@ -60,6 +77,124 @@ export function stoppedHerdrView(row: RegistryRow): AgentView {
     lastActivityAt: row.ended_at,
     stopped: { paneId: row.pane_id, agentSession: row.agent_session, stoppedAt: row.ended_at ?? row.last_seen_at },
   };
+}
+
+/**
+ * Post-reconcile key finalization (Step 2):
+ * - Live herdr views with a retained/verified session get `<product>:<session>`.
+ * - Live herdr views with no verified session get `pane:<paneId>` and `sessionUnknown: true`.
+ * - Stopped herdr views with a session get `<product>:<session>` only when unique in the snapshot,
+ *   falling back to `herdr-stopped:<id>` on collision or missing session (D3).
+ * - External app/subagent views keep their `<source>:<native id>` keys and gain `session`.
+ * - Remaps `parentKey` (including Claude subagents) and returns a re-keyed `rows` map.
+ */
+export function finalizeKeys(
+  views: readonly AgentView[],
+  rows: ReadonlyMap<string, RegistryRow>,
+): { views: AgentView[]; rows: Map<string, RegistryRow> } {
+  const usedKeys = new Set<string>();
+  const keyMap = new Map<string, string>();
+  const resolved = new Map<number, { key: string; session: AgentSessionRef | null; sessionUnknown?: boolean }>();
+
+  const claimUnique = (candidate: string, fallback: string, original: string): string => {
+    if (!usedKeys.has(candidate)) return candidate;
+    if (!usedKeys.has(fallback)) return fallback;
+    if (!usedKeys.has(original)) return original;
+    let n = 2;
+    while (usedKeys.has(`${fallback}#${n}`)) n++;
+    return `${fallback}#${n}`;
+  };
+
+  // Pass 1: non-stopped views (external apps/subagents and live herdr panes) claim canonical keys first.
+  for (let i = 0; i < views.length; i++) {
+    const v = views[i]!;
+    if (v.stopped) continue;
+    const row = rows.get(v.key);
+    if (v.source !== "herdr") {
+      const prefix = `${v.source}:`;
+      const nativeId = v.key.startsWith(prefix) ? v.key.slice(prefix.length) : (v.app?.id ?? v.key);
+      const session: AgentSessionRef | null = v.session ?? (nativeId ? { product: v.source, id: nativeId } : null);
+      const finalKey = claimUnique(v.key, v.key, v.key);
+      usedKeys.add(finalKey);
+      keyMap.set(v.key, finalKey);
+      resolved.set(i, { key: finalKey, session });
+      continue;
+    }
+
+    const product = row?.product ?? herdrProduct(v.kind);
+    const effectiveSession = row ? row.agent_session : (v.herdr?.agentSession ?? null);
+    const paneId = v.herdr?.paneId ?? row?.pane_id ?? null;
+    const paneKey = paneId ? tempPaneKey(paneId) : v.key;
+
+    if (product && effectiveSession) {
+      const candidate = sessionKeyOf(product, effectiveSession);
+      const finalKey = claimUnique(candidate, paneKey, v.key);
+      const collided = finalKey !== candidate;
+      const sessionUnknown = row ? Boolean(row.session_unknown) || collided : collided;
+      usedKeys.add(finalKey);
+      keyMap.set(v.key, finalKey);
+      resolved.set(i, {
+        key: finalKey,
+        session: collided ? null : { product, id: effectiveSession },
+        sessionUnknown,
+      });
+    } else {
+      const finalKey = claimUnique(paneKey, v.key, v.key);
+      usedKeys.add(finalKey);
+      keyMap.set(v.key, finalKey);
+      resolved.set(i, {
+        key: finalKey,
+        session: null,
+        sessionUnknown: true,
+      });
+    }
+  }
+
+  // Pass 2: stopped herdr views use `<product>:<session>` only when unique in this snapshot (D3).
+  for (let i = 0; i < views.length; i++) {
+    const v = views[i]!;
+    if (!v.stopped) continue;
+    const row = rows.get(v.key);
+    const product = row?.product ?? herdrProduct(v.kind);
+    const effectiveSession = row ? row.agent_session : (v.stopped.agentSession ?? null);
+    const fallback = row ? `${STOPPED_KEY}${row.id}` : v.key;
+
+    if (product && effectiveSession) {
+      const candidate = sessionKeyOf(product, effectiveSession);
+      const finalKey = !usedKeys.has(candidate) ? candidate : claimUnique(fallback, fallback, v.key);
+      usedKeys.add(finalKey);
+      keyMap.set(v.key, finalKey);
+      resolved.set(i, {
+        key: finalKey,
+        session: { product, id: effectiveSession },
+      });
+    } else {
+      const finalKey = claimUnique(fallback, fallback, v.key);
+      usedKeys.add(finalKey);
+      keyMap.set(v.key, finalKey);
+      resolved.set(i, {
+        key: finalKey,
+        session: null,
+      });
+    }
+  }
+
+  const finalRows = new Map<string, RegistryRow>();
+  const finalViews = views.map((v, i) => {
+    const meta = resolved.get(i)!;
+    const row = rows.get(v.key);
+    if (row) finalRows.set(meta.key, row);
+    const nextParentKey = v.parentKey ? (keyMap.get(v.parentKey) ?? v.parentKey) : null;
+    return {
+      ...v,
+      key: meta.key,
+      session: meta.session,
+      ...(meta.sessionUnknown !== undefined ? { sessionUnknown: meta.sessionUnknown } : {}),
+      parentKey: nextParentKey,
+    };
+  });
+
+  return { views: finalViews, rows: finalRows };
 }
 
 /** A reader gets the views collected so far, so that child readers can find their parents. */

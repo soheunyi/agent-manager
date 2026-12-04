@@ -34,7 +34,7 @@ import {
   reportPaneTokens,
   startAgent,
 } from "./herdr.ts";
-import { collect, herdrAgentToView, stoppedHerdrView } from "./snapshot.ts";
+import { collect, finalizeKeys, herdrAgentToView, stoppedHerdrView } from "./snapshot.ts";
 import { readClaudeAppSessions } from "./sources/claudeApp.ts";
 import { confirmClaudeNotice, queueCodexNotice, sendClaudeNotice } from "./desktopNotice.ts";
 import { idleNoticeEvents, noticeText, orchestratorChanges, safeResumeSession, TAIL_LINES, userAlertText, workerChanges, type Batch, type OrchMemo, type WorkerEvent, type WorkerMemo } from "./health.ts";
@@ -142,7 +142,9 @@ async function refresh(): Promise<void> {
   const health = [...raw.health];
   try {
     const herdrOk = raw.health.some((h) => h.source === "herdr" && h.ok);
-    const rows = registry.reconcile(raw.agents, now, herdrOk);
+    const rows = registry.reconcile(raw.agents, now, herdrOk, {
+      verifyAgySession: (input) => agyCliReader.verify(input, now),
+    });
     // Places (4.15): no herdr pane labels are read or written any more; the idea map and the
     // workstream's stored orchestrator place every agent.
     // herdr agents that exited stay visible as "stopped" for AM_MAX_AGE_HOURS (workstream threads always),
@@ -158,8 +160,9 @@ async function refresh(): Promise<void> {
       rows.set(v.key, r);
       return v;
     });
-    agents = applyRegistry([...raw.agents, ...stopped], rows);
-    agents = enrichAgyCliViews(agents, rows, (ids) => agyCliReader.read(ids, now));
+    const finalized = finalizeKeys([...raw.agents, ...stopped], rows);
+    agents = applyRegistry(finalized.views, finalized.rows);
+    agents = enrichAgyCliViews(agents, finalized.rows, (ids) => agyCliReader.read(ids, now));
     const tasks = registry.latestTasks();
     const agentIdeas = registry.agentIdeas();
     const ideaLabels = registry.agentIdeaLabels();

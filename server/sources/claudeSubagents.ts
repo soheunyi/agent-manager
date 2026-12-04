@@ -43,6 +43,7 @@ export function subagentToView(
   return {
     ...VIEW_DEFAULTS,
     key: `claude-subagent:${sessionId}:${agentId}`,
+    session: { product: "claude-subagent", id: `${sessionId}:${agentId}` },
     source: "claude-subagent",
     kind: "claude",
     title: meta.description || meta.agentType || agentId,
