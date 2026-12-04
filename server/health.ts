@@ -144,6 +144,29 @@ function who(e: WorkerEvent): string {
 export const TAIL_LINES = 40;
 
 /**
+ * Agent TUI chrome that carries no result: divider rules, the empty input prompt, and the
+ * shortcut and status bars of Claude Code, Codex and Antigravity (seen in the 2026-12-03 live test).
+ */
+const TAIL_NOISE: RegExp[] = [
+  /^\s*[─━═╌┄-]{8,}\s*$/, // divider rule
+  /^\s*[>›]\s*$/, // empty input prompt
+  /^\s*›\s+Ask Codex to do anything\s*$/,
+  /\?\s+for shortcuts/,
+  /←\s+for agents/,
+];
+
+/** The pane tail without TUI chrome; runs of blank lines become one. */
+export function cleanTail(tail: string): string {
+  const out: string[] = [];
+  for (const line of tail.split("\n")) {
+    if (TAIL_NOISE.some((re) => re.test(line))) continue;
+    if (!line.trim() && (out.length === 0 || !out[out.length - 1]!.trim())) continue;
+    out.push(line.trimEnd());
+  }
+  return out.join("\n").trim();
+}
+
+/**
  * The orchestrator's notice. `tails` maps a worker ref to the last lines of its pane, read by the caller
  * (a finished worker's brief ends with a short summary, so the tail usually holds its result).
  */
@@ -153,9 +176,10 @@ export function noticeText(events: WorkerEvent[], tails: Map<string, string> = n
       return `- ${who(e)} is blocked at an approval or a question in its pane. Only the user answers approvals; the Agent Manager has alerted the user. Do not answer it.`;
     if (e.kind === "stopped")
       return `- ${who(e)} stopped (${e.status === "gone" ? "its pane closed" : "herdr no longer lists it"}). Revive it once (skill section 3); run op:"health" for its resume command.`;
-    const tail = tails.get(e.ref)?.trimEnd();
+    const raw = tails.get(e.ref);
+    const tail = raw ? cleanTail(raw) : "";
     return tail
-      ? `- ${who(e)} finished a turn (now ${e.status}). Last ${TAIL_LINES} lines of its pane:\n${tail}`
+      ? `- ${who(e)} finished a turn (now ${e.status}). Last ${TAIL_LINES} lines of its pane (screen chrome removed):\n${tail}`
       : `- ${who(e)} finished a turn (now ${e.status}). Read its result: herdr agent read ${e.ref} --lines 60`;
   });
   return `[Agent Manager] worker status:\n${blocks.join("\n")}\nRun op:"health" for the full picture.`;
