@@ -240,7 +240,8 @@ export function IdeaMap(props: IdeaMapProps) {
     const done = node.idea?.status === "done" || node.idea?.status === "dropped";
     return [{
       id: `${node.parentId}->${node.id}`, source: node.parentId, target: node.id,
-      type: "smoothstep", className: node.idea?.pending ? "pending" : "",
+      // The vertical segment stays 28px before the child column, including for narrow parents.
+      type: "smoothstep", pathOptions: { offset: 28, stepPosition: 1 }, className: node.idea?.pending ? "pending" : "",
       style: { stroke: done ? `color-mix(in srgb, ${color} 48%, var(--map-bg))` : color, strokeWidth: 1.75 },
     }];
   }), [nodes, branches]);

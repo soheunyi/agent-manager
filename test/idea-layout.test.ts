@@ -12,9 +12,11 @@ describe("compact idea tree", () => {
     const positions = treeLayout(nodes);
     for (const child of nodes.slice(1)) {
       const parent = nodes.find(n => n.id === child.parentId)!;
-      expect(positions.get(child.id)!.x - child.width / 2).toBeGreaterThan(positions.get(parent.id)!.x + parent.width / 2);
+      const childLeft = positions.get(child.id)!.x - child.width / 2;
+      const parentRight = positions.get(parent.id)!.x + parent.width / 2;
+      expect(childLeft - parentRight).toBeGreaterThanOrEqual(64);
     }
-    expect(positions.get("a")!.x).toEqual(positions.get("b")!.x);
+    expect(positions.get("a")!.x - 180 / 2).toEqual(positions.get("b")!.x - 235 / 2);
     expect(Math.abs(positions.get("a")!.y - positions.get("b")!.y)).toBeGreaterThan((70 + 52) / 2);
     expect(treeLayout(nodes)).toEqual(positions);
   });

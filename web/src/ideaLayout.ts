@@ -177,20 +177,24 @@ export function measureNodeBox(name: string, depth: number, extraRight = 0): Nod
   return { width, height };
 }
 
-/** Build a rooted hierarchy from flat nodes while preserving input sibling order and guarding against cycles. */
-/** Place measured cards in the original left-to-right ranks. Dagre returns their centers. */
+/** Align card entrances within each Dagre rank to leave a clear routing channel between columns. */
 export function treeLayout(nodes: readonly TreeNodeBox[]): Map<string, Center> {
   const graph = new dagre.graphlib.Graph();
-  graph.setGraph({ rankdir: "LR", nodesep: 18, ranksep: 44 });
+  graph.setGraph({ rankdir: "LR", nodesep: 18, ranksep: 64 });
   graph.setDefaultEdgeLabel(() => ({}));
   for (const node of nodes) graph.setNode(node.id, { width: node.width, height: node.height });
   for (const node of nodes) {
     if (node.parentId !== null) graph.setEdge(node.parentId, node.id);
   }
   dagre.layout(graph);
-  return new Map(nodes.map(({ id }) => {
+  const columnLeft = new Map<number, number>();
+  for (const { id, width } of nodes) {
+    const { x } = graph.node(id);
+    columnLeft.set(x, Math.min(columnLeft.get(x) ?? Infinity, x - width / 2));
+  }
+  return new Map(nodes.map(({ id, width }) => {
     const { x, y } = graph.node(id);
-    return [id, { x, y }];
+    return [id, { x: columnLeft.get(x)! + width / 2, y }];
   }));
 }
 
