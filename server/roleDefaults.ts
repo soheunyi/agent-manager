@@ -16,6 +16,8 @@ export const DEFAULT_HEAVY_MIN_HEADROOM = 30;
 export interface KindDefaults {
   model?: string;
   effort?: string;
+  /** Context size (tokens) at which the CLI compacts its history. Only Codex orchestrators use it today. */
+  compactAt?: number;
 }
 
 export type KindDefaultsMap = Partial<Record<RoleKind, KindDefaults>>;
@@ -34,6 +36,10 @@ function text(v: unknown): string | undefined {
   return typeof v === "string" && v.trim() !== "" ? v.trim() : undefined;
 }
 
+function tokenCount(v: unknown): number | undefined {
+  return typeof v === "number" && Number.isInteger(v) && v > 0 ? v : undefined;
+}
+
 export function emptyRoleDefaults(): RoleDefaults {
   return { orchestrator: {}, executor: { light: {}, heavy: {} }, heavyMinHeadroom: DEFAULT_HEAVY_MIN_HEADROOM };
 }
@@ -46,7 +52,10 @@ function parseKindMap(byKind: unknown): KindDefaultsMap {
     if (!entry || typeof entry !== "object") continue;
     const model = text((entry as Record<string, unknown>).model);
     const effort = text((entry as Record<string, unknown>).effort);
-    if (model || effort) out[kind] = { ...(model ? { model } : {}), ...(effort ? { effort } : {}) };
+    const compactAt = tokenCount((entry as Record<string, unknown>).compactAt);
+    if (model || effort || compactAt) {
+      out[kind] = { ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(compactAt ? { compactAt } : {}) };
+    }
   }
   return out;
 }
@@ -90,9 +99,19 @@ export function orchestratorHerdrKind(product: unknown): RoleKind | null {
   return product === "claude" || product === "codex" ? product : null;
 }
 
-/** Launch arguments for an orchestrator of `kind`: the default model, then the effort flag. */
+/** CLI arguments that make a long-lived agent compact its history early. Only Codex has a flag for it. */
+export function compactArgs(kind: string, compactAt: number | null | undefined): string[] {
+  if (kind !== "codex" || !tokenCount(compactAt)) return [];
+  return ["-c", `model_auto_compact_token_limit=${compactAt}`];
+}
+
+/**
+ * Launch arguments for an orchestrator of `kind`: the default model, the effort flag, then the compact limit.
+ * An orchestrator wakes for every worker notice and re-reads its whole history on each step, so a small
+ * compact limit keeps its usage down. Its state lives in the server (op:list, op:health), so little is lost.
+ */
 export function orchestratorLaunchArgs(defaults: RoleDefaults, kind: string): string[] {
   const d = defaults.orchestrator[kind as RoleKind];
   if (!d) return [];
-  return [...(d.model ? ["--model", d.model] : []), ...effortArgs(kind, d.effort)];
+  return [...(d.model ? ["--model", d.model] : []), ...effortArgs(kind, d.effort), ...compactArgs(kind, d.compactAt)];
 }
