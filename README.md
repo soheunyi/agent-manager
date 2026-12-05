@@ -7,6 +7,61 @@ A local web page that shows the coding agents running on this Mac, grouped by wo
 - ChatGPT desktop app Codex threads.
 - Antigravity desktop app conversations.
 
+## Getting started
+
+Requirements:
+
+- macOS.
+- Node 24 or later (`node --version`).
+- herdr installed, with its server running. Workers and orchestrators run in herdr panes.
+- `curl` and `jq` on your PATH. The agent skill uses them.
+- One or more agent apps: Claude Code or the Claude desktop app, Codex (CLI or ChatGPT desktop app), Antigravity (app or `agy` CLI).
+
+Steps:
+
+1. Install the dependencies and build the page:
+
+   ```bash
+   npm install
+   npm run build
+   ```
+
+2. Start the server. Keep this terminal open.
+
+   ```bash
+   npm start
+   ```
+
+3. Open the URL that `npm start` prints. It contains the access token, so open this link and not a bare `http://localhost:7777`. The page shows "live" next to the title when it is connected.
+
+4. In a second terminal, install the agent skill and the prompt hooks for every agent app that is on this Mac:
+
+   ```bash
+   npm run skill:install
+   ```
+
+5. Check the install. Each app that you use must show `installed`:
+
+   ```bash
+   npm run skill:status
+   ```
+
+6. Restart your agent apps, or open new chats, so that they load the skill.
+
+What to expect in each app:
+
+- Claude Code and Codex get a link to the skill in this repo, so a skill edit reaches them at once.
+- Codex can ask you one time to trust the new prompt hook. Accept it, or queued messages do not reach Codex threads.
+- Antigravity gets a copy of `plugin/`. Run `npm run skill:install` again after each skill edit. Its proxy refuses `localhost:7777`, so the skill tells Antigravity agents to add `--noproxy localhost` to their Agent Manager calls.
+
+Try it:
+
+1. In an agent app, open a new chat and ask: "Report your current task to the Agent Manager." The task line shows on that chat's row in **All sessions**.
+2. On the **Workstreams** tab, click **New workstream**, give it a name, and attach that chat as Main.
+3. On the workstream's idea map, click **Start orchestrator**. Then ask your Main chat for work that needs workers; the orchestrator starts them in the workstream's herdr window.
+
+If a chat says that it cannot reach the Agent Manager, make sure that `npm start` still runs. To remove everything that the installer added, run `npm run skill:uninstall`. The sections below give the details.
+
 A **workstream** is a named line of work (for example "theory"). You name it and add its top-level threads: for example a Claude Desktop thread and a Codex Desktop thread. One thread is **Main** (marked ★); it is only where the workstream's Open button goes. Switching Main moves nothing. A thread is in at most one workstream, and it joins only when you add it. Workers belong to a workstream through the "reports to" tree, so a spawned subagent joins with its parent.
 
 The page opens on **Workstreams**: one card per workstream with Main's activity, a summary of the workers (working, needs input, seen in the last 10 minutes) and Open. Expand a card to see each thread with its workers, add or remove threads, make another thread Main, rename the workstream or show its timeline. User-interface threads in no workstream are suggested below the cards, with "Add to workstream…". Workstream threads are read even when they are older than `AM_MAX_AGE_HOURS`.
