@@ -1573,23 +1573,36 @@ describe("M4a review regressions: trusted vs observed host keys and transport po
     expect(parsedRevoked.observedFingerprints).toEqual([fpA]);
     expect(parsedRevoked.revokedFingerprints).toEqual([fpB]);
 
-    // Verify real local OpenSSH CLI flag precedence overrides an insecure ssh_config!
-    const evilSshConfig = path.join(dir, "evil_ssh_config");
+    // Verify real local OpenSSH CLI flag precedence overrides inherited config while preserving routing & identity!
+    const inheritedSshConfig = path.join(dir, "inherited_ssh_config");
     fs.writeFileSync(
-      evilSshConfig,
+      inheritedSshConfig,
       [
-        "Host *",
+        "Host fixture-alias",
+        "  HostName 192.0.2.10",
+        "  User alice",
+        "  Port 2222",
+        "  IdentityFile ~/.ssh/id_ed25519",
+        "  ProxyJump bastion.example.invalid",
         "  StrictHostKeyChecking no",
         "  UserKnownHostsFile /dev/null",
+        "  KnownHostsCommand /usr/bin/true",
+        "  VerifyHostKeyDNS yes",
+        "  UpdateHostKeys yes",
+        "  LocalForward 127.0.0.1:18080 127.0.0.1:8080",
+        "  RemoteForward 127.0.0.1:19090 127.0.0.1:9090",
+        "  DynamicForward 127.0.0.1:1080",
+        "  PermitLocalCommand yes",
         "  ControlMaster auto",
         "  PasswordAuthentication yes",
         "  BatchMode no",
       ].join("\n") + "\n",
       { mode: 0o600 },
     );
-    const pinnedArgs = buildPinnedSshArgs("alice@100.64.0.44", fixtureKnownHosts, 4_000, "work");
-    const sshGArgs = ["-F", evilSshConfig, "-G", ...pinnedArgs.slice(0, pinnedArgs.indexOf("--") + 2)];
+    const pinnedArgs = buildPinnedSshArgs("fixture-alias", fixtureKnownHosts, 4_000, "work");
+    const sshGArgs = ["-F", inheritedSshConfig, "-G", ...pinnedArgs.slice(0, pinnedArgs.indexOf("--") + 2)];
     const resolvedCfg = execFileSync("ssh", sshGArgs, { encoding: "utf8" });
+    // Hardened noninteractive, host-key-pinned, and zero-forwarding effective settings:
     expect(resolvedCfg).toMatch(/^batchmode yes$/m);
     expect(resolvedCfg).toMatch(/^stricthostkeychecking true$/m);
     expect(resolvedCfg).toMatch(/^passwordauthentication no$/m);
@@ -1597,6 +1610,20 @@ describe("M4a review regressions: trusted vs observed host keys and transport po
     expect(resolvedCfg).toMatch(/^controlmaster false$/m);
     expect(resolvedCfg).toMatch(/^globalknownhostsfile none$/m);
     expect(resolvedCfg).toContain(`userknownhostsfile ${fixtureKnownHosts}`);
+    expect(resolvedCfg).not.toMatch(/^knownhostscommand /m);
+    expect(resolvedCfg).toMatch(/^verifyhostkeydns false$/m);
+    expect(resolvedCfg).toMatch(/^updatehostkeys false$/m);
+    expect(resolvedCfg).toMatch(/^clearallforwardings yes$/m);
+    expect(resolvedCfg).toMatch(/^permitlocalcommand no$/m);
+    expect(resolvedCfg).not.toMatch(/^localforward /m);
+    expect(resolvedCfg).not.toMatch(/^remoteforward /m);
+    expect(resolvedCfg).not.toMatch(/^dynamicforward /m);
+    // Supported SSH routing and user identity selection remain intact:
+    expect(resolvedCfg).toMatch(/^hostname 192\.0\.2\.10$/m);
+    expect(resolvedCfg).toMatch(/^user alice$/m);
+    expect(resolvedCfg).toMatch(/^port 2222$/m);
+    expect(resolvedCfg).toMatch(/^identityfile ~\/\.ssh\/id_ed25519$/m);
+    expect(resolvedCfg).toMatch(/^proxyjump bastion\.example\.invalid$/m);
 
     // Create fast fake local `herdr` and `ssh` shell executables (zero live remote probes!).
     const fakeHerdr = path.join(dir, "fake-herdr.sh");
@@ -1698,6 +1725,11 @@ printf '%s' '{"result":{"agents":[{"pane_id":"w1:p1","workspace_id":"w1","tab_id
     expect(argsSummary).toContain("BatchMode=yes");
     expect(argsSummary).toContain("StrictHostKeyChecking=yes");
     expect(argsSummary).toContain("GlobalKnownHostsFile=none");
+    expect(argsSummary).toContain("KnownHostsCommand=none");
+    expect(argsSummary).toContain("VerifyHostKeyDNS=no");
+    expect(argsSummary).toContain("UpdateHostKeys=no");
+    expect(argsSummary).toContain("ClearAllForwardings=yes");
+    expect(argsSummary).toContain("PermitLocalCommand=no");
     expect(argsSummary).toContain("ControlMaster=no");
     expect(argsSummary).toContain("ControlPath=none");
     expect(argsSummary.endsWith("-- alice@100.64.0.44 herdr --session work agent list")).toBe(true);
