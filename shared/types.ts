@@ -58,6 +58,83 @@ export interface FindingView {
   at: number;
   by: string;
 }
+
+/** Canonical undirected collab link states between two ideas in the same workstream (M5a). */
+export const IDEA_LINK_STATUSES = ["proposed", "approved", "revoked"] as const;
+export type IdeaLinkStatus = (typeof IDEA_LINK_STATUSES)[number];
+
+/** One canonical undirected collab link between two ideas (ideaAId < ideaBId). */
+export interface IdeaLinkView {
+  id: string;
+  workstreamId: string;
+  ideaAId: string;
+  ideaBId: string;
+  status: IdeaLinkStatus;
+  rationale: string | null;
+  proposedBy: string | null;
+  proposedAt: number | null;
+  approvedBy: string | null;
+  approvedAt: number | null;
+  revokedBy: string | null;
+  revokedAt: number | null;
+  revision: number;
+}
+
+/** How an actor is authorized to read a target idea's read-only context (M5a). */
+export type IdeaContextRelationship = "self" | "parent" | "child" | "collab" | "orchestrator";
+
+/** Bounded read-only context returned by GET /api/act/idea-context (M5a, zero-wake). */
+export interface IdeaContextResponse {
+  actor: {
+    id: string;
+    place: "main" | "idea" | "worker" | "orchestrator";
+    workstreamId: string;
+    ideaId: string | null;
+  };
+  relationship: IdeaContextRelationship;
+  /** Present when relationship === "collab". */
+  link: { id: string; revision: number; rationale: string | null } | null;
+  target: {
+    id: string;
+    workstreamId: string;
+    isRoot: boolean;
+    parentId: string | null;
+    name: string;
+    status: IdeaStatus | "root";
+    pending: IdeaPending | null;
+    description: string;
+    descriptionTruncated: boolean;
+    rationale: string | null;
+    rationaleTruncated: boolean;
+    plan: string | null;
+    planTruncated: boolean;
+    hasPlan: boolean;
+    findings: FindingView[];
+    findingsTotal: number;
+    findingsTruncated: boolean;
+    linkedIdeas: Array<{ id: string; name: string; relationship: "parent" | "child" | "collab" }>;
+  };
+  bounds: {
+    findingsLimit: number;
+    maxFindingChars: number;
+    maxPlanChars: number;
+    maxDescriptionChars: number;
+    maxRationaleChars: number;
+    maxLinkedIdeas: number;
+  };
+}
+
+/** Body of POST /api/act/idea-links (agent proposes an undirected collab link; requires user approval). */
+export interface ProposeIdeaLinkRequest {
+  actor: string;
+  ideaA?: string;
+  ideaB?: string;
+  fromIdea?: string;
+  toIdea?: string;
+  rationale?: string;
+  why?: string;
+}
+
 export type Role = (typeof ROLES)[number];
 
 /** Where an agent's parent link comes from. "declared" is set by the user or read from herdr pane tokens. */
@@ -181,6 +258,8 @@ export interface Snapshot {
   followedUnavailable?: FollowedUnavailable[];
   workstreams?: WorkstreamView[];
   ideas?: IdeaView[];
+  /** Canonical undirected collab links between ideas (M5a). */
+  ideaLinks?: IdeaLinkView[];
   /** Latest finding on each workstream root, by workstream ID. */
   rootFindings?: Record<string, { text: string; at: number; by: string }>;
   /** Subscription usage per provider (server/usage.ts). */

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import type { AgentView, BoardSeatView, FollowedUnavailable, IdeaView, WorkstreamView } from "../../shared/types.ts";
+import type { AgentView, BoardSeatView, FollowedUnavailable, IdeaLinkView, IdeaView, WorkstreamView } from "../../shared/types.ts";
 import { IdeaMap } from "./IdeaMap.tsx";
 import { eligibleThreadCandidates, formatThreadOption } from "./threadCandidates.ts";
 import { AdvisoryBoard } from "./AdvisoryBoard.tsx";
@@ -112,6 +112,8 @@ export interface FollowingProps {
   renderTimeline: (agents: AgentView[]) => ReactNode;
   /** Idea map (4.14). */
   ideas: IdeaView[];
+  /** Canonical undirected collab links (M5a). */
+  ideaLinks?: IdeaLinkView[];
   boardSeats?: BoardSeatView[];
   rootFindings: Record<string, { text: string; at: number; by: string }>;
   flash: (text: string, bad?: boolean) => void;
@@ -454,6 +456,7 @@ export function WorkstreamCard(
           <IdeaMap
             ws={ws}
             ideas={props.ideas.filter((i) => i.workstreamId === ws.id)}
+            ideaLinks={(props.ideaLinks ?? []).filter((l) => l.workstreamId === ws.id)}
             rootFinding={props.rootFindings[ws.id] ?? null}
             members={members}
             allAgents={agents}

@@ -11,6 +11,7 @@ import type {
   BoardUserMessageRequest,
   FindingView,
   IdeaDetail,
+  IdeaLinkView,
   MessageView,
   PromptRequest,
 } from "../../shared/types.ts";
@@ -124,6 +125,33 @@ export function startOrchestrator(workstreamId: string, kind: string): Promise<{
 /** One idea's details, with the orchestrator's reason and plan. */
 export function getIdea(id: string): Promise<IdeaDetail> {
   return request("GET", `/api/ideas/${id}`);
+}
+
+// Canonical undirected collab links (M5a).
+
+export function listIdeaLinks(workstreamId?: string): Promise<IdeaLinkView[]> {
+  const qs = workstreamId ? `?workstreamId=${encodeURIComponent(workstreamId)}` : "";
+  return request("GET", `/api/idea-links${qs}`);
+}
+
+export function createIdeaLink(
+  ideaA: string,
+  ideaB: string,
+  rationale?: string,
+): Promise<{ link: IdeaLinkView; created: boolean }> {
+  return request("POST", "/api/idea-links", { ideaA, ideaB, ...(rationale ? { rationale } : {}) });
+}
+
+export function approveIdeaLink(id: string, expectedRevision?: number): Promise<IdeaLinkView> {
+  return request("POST", `/api/idea-links/${id}/approve`, expectedRevision === undefined ? {} : { expectedRevision });
+}
+
+export function revokeIdeaLink(id: string, expectedRevision?: number): Promise<IdeaLinkView> {
+  return request("POST", `/api/idea-links/${id}/revoke`, expectedRevision === undefined ? {} : { expectedRevision });
+}
+
+export function deleteIdeaLink(id: string): Promise<{ id: string }> {
+  return request("DELETE", `/api/idea-links/${id}`);
 }
 
 // Advisory board (Step 1, docs/advisory-board-api.md).

@@ -1236,6 +1236,83 @@ ul {
 .idea-canvas .react-flow__edge.pending path {
   stroke-dasharray: 4 5;
 }
+.idea-canvas .collab-edge path {
+  fill: none;
+  pointer-events: none;
+}
+.idea-canvas .collab-badge-bg {
+  fill: var(--blocked, #c47a1a);
+  stroke: var(--map-card-bg, #fff);
+  stroke-width: 1.5;
+}
+.idea-canvas .collab-badge-text {
+  fill: #fff;
+  font-size: 11px;
+  font-weight: 700;
+}
+.collab-link-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.collab-link-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--map-border);
+  border-radius: 8px;
+  background: var(--map-bg);
+}
+.collab-link-item.is-proposed {
+  border-style: dashed;
+  border-color: var(--blocked, #c47a1a);
+}
+.collab-link-item.is-revoked {
+  opacity: 0.72;
+}
+.collab-link-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.collab-peer-btn {
+  text-align: left;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.collab-link-rationale {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--map-text);
+  overflow-wrap: anywhere;
+}
+.collab-link-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+.collab-chip-approved {
+  color: var(--accent, #2e7d6b);
+  border-color: color-mix(in srgb, var(--accent, #2e7d6b) 35%, transparent);
+}
+.collab-chip-proposed {
+  color: var(--blocked, #c47a1a);
+  border-color: color-mix(in srgb, var(--blocked, #c47a1a) 40%, transparent);
+}
+.collab-chip-revoked {
+  color: var(--map-muted);
+}
+.collab-link-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
 /* Connect the right edge of each parent to the left edge of each child. */
 .idea-canvas .react-flow__handle {
   top: 50%;

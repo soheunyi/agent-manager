@@ -2,11 +2,12 @@
 
 import "@xyflow/react/dist/style.css";
 import { TREE_COLUMN_GAP, branchOffsets, badgeRightPadding, computeMapBounds, fitMinZoom, revealNode, measureNodeBox, treeLayout, visibleIdeas, type NodeBox } from "./ideaLayout.ts";
+import { collabArcPath, eligibleCollabTargets, visibleCollabLinks } from "./ideaLinksLayout.ts";
 import { BaseEdge, Controls, Handle, Position, ReactFlow, type Edge, type EdgeProps, type Node as FlowNode, type NodeProps, type ReactFlowInstance } from "@xyflow/react";
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { IDEA_STATUSES, type AgentView, type BoardSeatView, type FindingView, type IdeaDetail, type IdeaView, type MessageView, type WorkstreamView } from "../../shared/types.ts";
+import { IDEA_STATUSES, type AgentView, type BoardSeatView, type FindingView, type IdeaDetail, type IdeaLinkStatus, type IdeaLinkView, type IdeaView, type MessageView, type WorkstreamView } from "../../shared/types.ts";
 import { isHiddenHelper } from "../../shared/following.ts";
-import { addWorkstreamThread, createIdea, deleteIdea, getIdea, ideaFindings, listMessages, openAgent, patchAgent, patchIdea, patchWorkstream, resolveIdea, sendIdea, startOrchestrator } from "./api.ts";
+import { addWorkstreamThread, approveIdeaLink, createIdea, createIdeaLink, deleteIdea, deleteIdeaLink, getIdea, ideaFindings, listMessages, openAgent, patchAgent, patchIdea, patchWorkstream, resolveIdea, revokeIdeaLink, sendIdea, startOrchestrator } from "./api.ts";
 import { ago } from "./format.ts";
 import { APP_SOURCES, eligibleThreadCandidates, formatThreadOption } from "./threadCandidates.ts";
 import { useStored } from "./useStored.ts";
@@ -39,6 +40,8 @@ function confirmReject(idea: IdeaView): boolean {
 export interface IdeaMapProps {
   ws: WorkstreamView;
   ideas: IdeaView[];
+  /** Canonical undirected collab links for this workstream (rendered as overlays outside Dagre's parent tree). */
+  ideaLinks?: IdeaLinkView[];
   rootFinding: { text: string; at: number; by: string } | null;
   /** Agents of this workstream (threads and everything below them). */
   members: AgentView[];
@@ -90,6 +93,7 @@ interface MapContext {
   props: IdeaMapProps;
   open: string | null;
   toggleNode: (id: string) => void;
+  selectNode: (id: string | null) => void;
   run: (p: Promise<unknown>, ok: string) => void;
 }
 const Ctx = createContext<MapContext | null>(null);
@@ -197,7 +201,29 @@ function TreeEdge({ id, sourceX, sourceY, targetX, targetY, data, style }: EdgeP
   return <BaseEdge id={id} path={path} style={style} />;
 }
 
-const EDGE_TYPES = { tree: TreeEdge };
+type CollabEdgeData = {
+  path: string;
+  labelX: number;
+  labelY: number;
+  status: IdeaLinkStatus;
+};
+
+function CollabEdge({ id, data, style }: EdgeProps<Edge<CollabEdgeData>>) {
+  if (!data?.path) return null;
+  return (
+    <g className={`collab-edge collab-${data.status}`} data-collab-status={data.status}>
+      <BaseEdge id={id} path={data.path} style={style} />
+      {data.status === "proposed" && (
+        <g transform={`translate(${data.labelX}, ${data.labelY})`} aria-label="Proposed collab link">
+          <circle r={9} className="collab-badge-bg" />
+          <text textAnchor="middle" dominantBaseline="central" className="collab-badge-text">?</text>
+        </g>
+      )}
+    </g>
+  );
+}
+
+const EDGE_TYPES = { tree: TreeEdge, collab: CollabEdge };
 const NODE_TYPES = { idea: IdeaBox };
 
 export function IdeaMap(props: IdeaMapProps) {
@@ -257,7 +283,7 @@ export function IdeaMap(props: IdeaMapProps) {
     };
   }), [nodes, positions, boxes, branches, depths]);
   const offsets = useMemo(() => branchOffsets(nodes, positions, boxes), [nodes, positions, boxes]);
-  const edges: Edge[] = useMemo(() => nodes.flatMap((node) => {
+  const treeEdges: Edge[] = useMemo(() => nodes.flatMap((node) => {
     if (node.parentId === null) return [];
     const color = `var(--branch-${branches.get(node.id) ?? 0})`;
     const done = node.idea?.status === "done" || node.idea?.status === "dropped";
@@ -267,6 +293,32 @@ export function IdeaMap(props: IdeaMapProps) {
       style: { stroke: done ? `color-mix(in srgb, ${color} 48%, var(--map-bg))` : color, strokeWidth: 1.75 },
     }];
   }), [nodes, branches, offsets]);
+  const wsLinks = useMemo(() => (props.ideaLinks ?? []).filter((l) => l.workstreamId === ws.id), [props.ideaLinks, ws.id]);
+  const collabEdges: Edge[] = useMemo(() => {
+    const visibleIds = new Set(nodes.map((n) => n.id));
+    const shownLinks = visibleCollabLinks(wsLinks, ws.id, visibleIds);
+    return shownLinks.flatMap((link, idx) => {
+      const posA = positions.get(link.ideaAId);
+      const boxA = boxes.get(link.ideaAId);
+      const posB = positions.get(link.ideaBId);
+      const boxB = boxes.get(link.ideaBId);
+      if (!posA || !boxA || !posB || !boxB) return [];
+      const arc = collabArcPath(posA, boxA, posB, boxB, idx);
+      const isProposed = link.status === "proposed";
+      return [{
+        id: `collab:${link.id}`,
+        source: link.ideaAId,
+        target: link.ideaBId,
+        type: "collab",
+        className: `collab-overlay collab-${link.status}`,
+        data: { path: arc.path, labelX: arc.labelX, labelY: arc.labelY, status: link.status },
+        style: isProposed
+          ? { stroke: "var(--blocked, #c47a1a)", strokeWidth: 1.6, strokeDasharray: "3 4" }
+          : { stroke: "var(--accent, #2e7d6b)", strokeWidth: 1.75, strokeDasharray: "6 4" },
+      }];
+    });
+  }, [nodes, wsLinks, ws.id, positions, boxes]);
+  const edges: Edge[] = useMemo(() => [...treeEdges, ...collabEdges], [treeEdges, collabEdges]);
   const height = useMemo(() => Math.min(760, Math.max(180, bounds.height * 0.8 + 48)), [bounds]);
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const [canvasSize, setCanvasSize] = useState<{ width: number; height: number }>({ width: 900, height });
@@ -296,6 +348,7 @@ export function IdeaMap(props: IdeaMapProps) {
   // "The" orchestrator is stored on the workstream (4.15).
   const orch = props.allAgents.find((a) => a.id && a.id === ws.orchestratorId) ?? null;
   const pending = ideas.filter((i) => i.pending).length;
+  const pendingLinks = wsLinks.filter((l) => l.status === "proposed").length;
   const [internalOpen, setInternalOpen] = useState<string | null>(null);
   const controlled = props.selectedNodeId !== undefined && props.onSelectNode !== undefined;
   const open = controlled ? (props.selectedNodeId ?? null) : internalOpen;
@@ -389,6 +442,11 @@ export function IdeaMap(props: IdeaMapProps) {
       <div className="workers-head">
         <span className="ideas-title" onClick={(e) => e.stopPropagation()}>
           Ideas ({ideas.length}){pending > 0 && <span className="pill p-blocked"> {pending} to approve</span>}
+          {pendingLinks > 0 && (
+            <span className="pill p-blocked" title="Collab link proposals waiting for your approval">
+              {" "}{pendingLinks} link{pendingLinks === 1 ? "" : "s"} to approve
+            </span>
+          )}
           {(hiddenDone > 0 || showDone) && (
             <button type="button" className="link" aria-pressed={showDone} onClick={() => setShowDone(!showDone)}>
               {showDone ? "Hide done" : `Show done (${hiddenDone})`}
@@ -463,7 +521,15 @@ export function IdeaMap(props: IdeaMapProps) {
           )}
         </span>
       </div>
-      <Ctx.Provider value={{ props, open, toggleNode: (id) => setOpen((current) => current === id ? null : id), run }}>
+      <Ctx.Provider
+        value={{
+          props,
+          open,
+          toggleNode: (id) => setOpen((current) => current === id ? null : id),
+          selectNode: (id) => setOpen(id),
+          run,
+        }}
+      >
         <div
           ref={layoutRef}
           className={`idea-layout ${openNode ? "with-panel" : ""} inspector-${inspectorMode}`}
@@ -723,6 +789,7 @@ function IdeaPanel({ node, inspectorMode, onClose }: { node: MapNode; inspectorM
         )}
       </div>
       {!idea && <OrchestratorSection />}
+      {idea && <CollabLinksSection idea={idea} />}
       <div className="idea-section">
         <span className="idea-section-label">Findings</span>
         {findings === null ? (
@@ -848,6 +915,159 @@ function OrchestratorSection() {
           </option>
         ))}
       </select>
+    </div>
+  );
+}
+
+const LINK_STATUS_LABEL: Record<IdeaLinkStatus, string> = {
+  proposed: "Proposed",
+  approved: "Approved",
+  revoked: "Revoked",
+};
+
+/** Same-workstream undirected collab links for one idea, with user approval/revocation controls. */
+function CollabLinksSection({ idea }: { idea: IdeaView }) {
+  const { props, selectNode, run } = useContext(Ctx)!;
+  const { ws, ideas, allAgents, now } = props;
+  const wsLinks = (props.ideaLinks ?? []).filter((l) => l.workstreamId === ws.id);
+  const myLinks = wsLinks.filter((l) => l.ideaAId === idea.id || l.ideaBId === idea.id);
+  const targets = eligibleCollabTargets(idea, ideas, wsLinks);
+  const ideaById = new Map(ideas.map((i) => [i.id, i]));
+  const [targetId, setTargetId] = useState("");
+  const [rationale, setRationale] = useState("");
+
+  return (
+    <div className="idea-section collab-links-section">
+      <span className="idea-section-label">Collab links</span>
+      <span className="sub">Parent and direct sub-ideas share read-only context automatically.</span>
+      {myLinks.length > 0 && (
+        <ul className="collab-link-list">
+          {myLinks.map((link) => {
+            const peerId = link.ideaAId === idea.id ? link.ideaBId : link.ideaAId;
+            const peer = ideaById.get(peerId);
+            const peerName = peer?.name ?? peerId.slice(0, 8);
+            const actorLabel =
+              link.status === "proposed" && link.proposedBy
+                ? `proposed by ${byName(link.proposedBy, allAgents)}${link.proposedAt ? ` · ${ago(link.proposedAt, now)}` : ""}`
+                : link.status === "approved" && link.approvedAt
+                  ? `approved ${ago(link.approvedAt, now)}`
+                  : link.status === "revoked" && link.revokedAt
+                    ? `revoked ${ago(link.revokedAt, now)}`
+                    : null;
+            return (
+              <li key={link.id} className={`collab-link-item is-${link.status}`}>
+                <div className="collab-link-head">
+                  <button
+                    type="button"
+                    className="link collab-peer-btn"
+                    title={`Inspect "${peerName}"`}
+                    onClick={() => selectNode(peerId)}
+                  >
+                    {peerName}
+                  </button>
+                  <span className={`idea-status-chip collab-chip-${link.status}`}>
+                    {LINK_STATUS_LABEL[link.status]}
+                  </span>
+                </div>
+                {link.rationale && <div className="collab-link-rationale">{link.rationale}</div>}
+                {actorLabel && <div className="finding-meta">{actorLabel}</div>}
+                <div className="collab-link-actions">
+                  {link.status === "proposed" && (
+                    <>
+                      <button
+                        type="button"
+                        className="primary"
+                        onClick={() => run(approveIdeaLink(link.id, link.revision), `Approved link with "${peerName}"`)}
+                      >
+                        Approve
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => run(revokeIdeaLink(link.id, link.revision), `Rejected link with "${peerName}"`)}
+                      >
+                        Reject
+                      </button>
+                    </>
+                  )}
+                  {link.status === "approved" && (
+                    <button
+                      type="button"
+                      className="link"
+                      onClick={() => run(revokeIdeaLink(link.id, link.revision), `Revoked link with "${peerName}"`)}
+                    >
+                      Revoke
+                    </button>
+                  )}
+                  {link.status === "revoked" && (
+                    <>
+                      <button
+                        type="button"
+                        className="link"
+                        onClick={() => run(approveIdeaLink(link.id, link.revision), `Re-approved link with "${peerName}"`)}
+                      >
+                        Re-approve
+                      </button>
+                      <button
+                        type="button"
+                        className="link"
+                        onClick={() => run(deleteIdeaLink(link.id), `Removed link with "${peerName}"`)}
+                      >
+                        Remove
+                      </button>
+                    </>
+                  )}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {idea.pending !== "new" && targets.length > 0 && (
+        <form
+          className="collab-link-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!targetId) return;
+            const peerName = ideaById.get(targetId)?.name ?? targetId.slice(0, 8);
+            void createIdeaLink(idea.id, targetId, rationale.trim() || undefined).then(
+              () => {
+                props.flash(`Linked with "${peerName}"`);
+                setTargetId("");
+                setRationale("");
+              },
+              (err: unknown) => props.flash(err instanceof Error ? err.message : String(err), true),
+            );
+          }}
+        >
+          <select
+            className="idea-select"
+            aria-label="Link with another idea"
+            value={targetId}
+            onChange={(e) => setTargetId(e.target.value)}
+          >
+            <option value="">Link with another idea…</option>
+            {targets.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.name}
+              </option>
+            ))}
+          </select>
+          {targetId && (
+            <div className="ws-new">
+              <input
+                value={rationale}
+                maxLength={500}
+                placeholder="Optional note (why linked)"
+                aria-label="Collab link rationale"
+                onChange={(e) => setRationale(e.target.value)}
+              />
+              <button type="submit" className="idea-btn">
+                Link
+              </button>
+            </div>
+          )}
+        </form>
+      )}
     </div>
   );
 }
