@@ -2,14 +2,21 @@
 // Delivery reuses herdr (agent.prompt), one attempt, no other route. The tree changes only on an
 // explicit, delivered handoff; a failed delivery is logged and the old parent stays.
 
-import type { AgentView, HandoffRequest, ProviderUsage, SendRequest, TaskRequest, WorkstreamView } from "../shared/types.ts";
+import type { AgentView, BoardSeatView, HandoffRequest, IdeaView, ProviderUsage, SendRequest, TaskRequest, WorkstreamView } from "../shared/types.ts";
 import { dropSuperseded, nearestWorkstream, orchestratorOf, workstreamMembers } from "../shared/following.ts";
 import { placeIndex } from "../shared/places.ts";
-import type { IdeaView } from "../shared/types.ts";
 import { CODEX_THREAD_PREFIX, resolveCodexThread } from "./codexThreads.ts";
+import {
+  DispatchError,
+  dispatchRegistryOf,
+  type DispatchActionOutput,
+  type DispatchFollowUp,
+  type DispatchRequest,
+} from "./dispatch.ts";
 import { healthReport } from "./health.ts";
 import { HerdrError } from "./herdr.ts";
 import { MAX_TASK, RegistryError, type MessageRow, type ParentChangeRow, type Registry, type TaskRow } from "./registry.ts";
+import { livePaneOf, locationOf } from "./snapshot.ts";
 
 export const MAX_MESSAGE = 20_000;
 
@@ -36,16 +43,44 @@ export interface ActionContext {
   liveAgentKind?: (paneId: string) => Promise<string | null>;
   /** Workstreams in the current snapshot (for the idea map). */
   workstreams?: WorkstreamView[];
+  /** Advisory board seats in the current snapshot (for advisor place checks). */
+  boardSeats?: BoardSeatView[];
+  /** Live-snapshot-scoped pane ID -> launch argv/command map for op:"health" resume matching. */
+  launchArgsByPane?: ReadonlyMap<string, string | readonly string[]>;
+  /** Server dispatch handler for `ideaAction(..., { op: "dispatch" })`. */
+  dispatchWorker?: (input: {
+    actor: AgentView;
+    workstream: WorkstreamView;
+    nodeId: string;
+    request: DispatchRequest;
+  }) => Promise<DispatchActionOutput>;
+  /** True when `agentId` is an active server-dispatched worker. */
+  isDispatchedWorker?: (agentId: string) => boolean;
+  /** Called when `op:"assign"` links a worker that server dispatch did not start (to alert Main once). */
+  onHandStartedAssign?: (input: {
+    ws: WorkstreamView;
+    actor: AgentView;
+    agent: AgentView;
+    ideaId: string;
+    label: string | null;
+    now: number;
+  }) => void;
 }
 
-/** Finds an agent by manager ID, snapshot key, herdr pane ID, or `codex-thread:<Codex thread ID>`. */
+/** Finds an agent by manager ID, snapshot key (`<product>:<session>`, `pane:<id>`, app key), herdr pane ID, or `codex-thread:<Codex thread ID>`. */
 export function resolveAgentRef(ref: unknown, agents: AgentView[]): AgentView | null {
   if (typeof ref !== "string" || !ref) return null;
   if (ref.startsWith(CODEX_THREAD_PREFIX)) {
     const m = resolveCodexThread(ref.slice(CODEX_THREAD_PREFIX.length), agents);
     return "agent" in m ? m.agent : null;
   }
-  return agents.find((a) => a.id === ref) ?? agents.find((a) => a.key === ref) ?? agents.find((a) => a.herdr?.paneId === ref) ?? null;
+  return (
+    agents.find((a) => a.id === ref) ??
+    agents.find((a) => a.key === ref) ??
+    agents.find((a) => livePaneOf(a) === ref) ??
+    (ref.startsWith("pane:") ? agents.find((a) => livePaneOf(a) === ref.slice("pane:".length)) : undefined) ??
+    null
+  );
 }
 
 function need(ref: unknown, agents: AgentView[], what: string): AgentView {
@@ -75,22 +110,33 @@ export function setTask(ctx: ActionContext, body: Partial<TaskRequest>): TaskRow
   return ctx.registry.setTask(agent.id, body.task, agent.id, ctx.now());
 }
 
-/** One delivery attempt through herdr, logged with sender, recipient, time, text and outcome. */
+/** One delivery attempt routed by location, logged with sender, recipient, time, text and outcome. */
 async function deliver(ctx: ActionContext, from: AgentView | null, to: AgentView, text: string): Promise<MessageRow> {
   const base = { from_agent_id: from?.id ?? null, to_agent_id: to.id, text, via: "am" as const };
-  if (to.source !== "herdr" || !to.herdr) {
+  const loc = locationOf(to);
+  if (loc.kind === "app") {
     // Desktop-app threads: queue it. The thread picks it up the next time it runs (its prompt hook adds
-    // it to the agent's context, or the skill's inbox call). Nothing reaches a stopped herdr agent.
-    const app = to.source === "claude-app" || to.source === "codex-app" || to.source === "agy-app";
+    // it to the agent's context, or the skill's inbox call).
     return ctx.registry.logMessage({
       ...base,
       sent_at: ctx.now(),
-      outcome: app && !to.stopped ? "queued" : "error",
-      error: app && !to.stopped ? null : to.stopped ? "the recipient has stopped (herdr no longer lists it); resume it with Open first" : "no herdr route to this agent",
+      outcome: "queued",
+      error: null,
     });
   }
+  if (loc.kind !== "herdr") {
+    return ctx.registry.logMessage({
+      ...base,
+      sent_at: ctx.now(),
+      outcome: "error",
+      error: to.stopped
+        ? "the recipient has stopped (herdr no longer lists it); resume it with Open first"
+        : "no herdr route to this agent",
+    });
+  }
+  const paneId = loc.paneId;
   if (ctx.liveAgentKind) {
-    const kind = await ctx.liveAgentKind(to.herdr.paneId).catch(() => null);
+    const kind = await ctx.liveAgentKind(paneId).catch(() => null);
     if (kind === null || kind === "unknown" || kind !== to.kind) {
       return ctx.registry.logMessage({
         ...base,
@@ -98,13 +144,13 @@ async function deliver(ctx: ActionContext, from: AgentView | null, to: AgentView
         outcome: "error",
         error:
           kind === null || kind === "unknown"
-            ? `no running agent in ${to.herdr.paneId} (herdr lists none; it may have crashed to a shell); nothing was sent`
-            : `${to.herdr.paneId} now runs a different agent (${kind}); nothing was sent`,
+            ? `no running agent in ${paneId} (herdr lists none; it may have crashed to a shell); nothing was sent`
+            : `${paneId} now runs a different agent (${kind}); nothing was sent`,
       });
     }
   }
   try {
-    await ctx.prompt(to.herdr.paneId, text);
+    await ctx.prompt(paneId, text);
     return ctx.registry.logMessage({ ...base, sent_at: ctx.now(), outcome: "submitted", error: null });
   } catch (err) {
     return ctx.registry.logMessage({ ...base, sent_at: ctx.now(), outcome: "error", error: deliveryError(err) });
@@ -153,8 +199,9 @@ export async function managerMessage(ctx: ActionContext, to: AgentView, text: st
 
 /** After a message is queued for a desktop-app thread, sends the app's wake notice (pointer only). */
 async function wakeAfterQueue(ctx: ActionContext, to: AgentView, message: MessageRow): Promise<SendResult> {
-  if (message.outcome !== "queued" || !to.app) return message;
-  if (to.source === "claude-app" && ctx.sendClaudeNotice) {
+  const loc = locationOf(to);
+  if (message.outcome !== "queued" || loc.kind !== "app" || !to.app) return message;
+  if (loc.source === "claude-app" && ctx.sendClaudeNotice) {
     try {
       const sid = await ctx.sendClaudeNotice(to.app.id, to.app.cliSessionId ?? null, message.id);
       if (!ctx.confirmClaudeNotice || !sid) return { ...message, claudeNotice: "written" };
@@ -165,7 +212,7 @@ async function wakeAfterQueue(ctx: ActionContext, to: AgentView, message: Messag
       return { ...message, claudeNotice: "unconfirmed", noticeError: deliveryError(err) };
     }
   }
-  if (to.source !== "codex-app" || !ctx.queueCodexNotice) return message;
+  if (loc.source !== "codex-app" || !ctx.queueCodexNotice) return message;
   try {
     await ctx.queueCodexNotice(to.app.id, message.id);
     return { ...message, codexNotice: "queued" };
@@ -213,9 +260,10 @@ export async function handoff(ctx: ActionContext, body: Partial<HandoffRequest>)
     return { change: record("rejected", err instanceof Error ? err.message : String(err), null), message: null };
   }
 
-  if (!to.herdr) return { change: record("delivery_failed", "handoffs require a running herdr recipient", null), message: null };
+  if (locationOf(to).kind !== "herdr") return { change: record("delivery_failed", "handoffs require a running herdr recipient", null), message: null };
 
-  const where = worker.herdr ? `herdr pane ${worker.herdr.paneId}` : worker.key;
+  const workerPane = livePaneOf(worker);
+  const where = workerPane ? `herdr pane ${workerPane}` : worker.key;
   const text =
     `[agent-manager] Handoff from "${actor.title}": the worker "${worker.title}" (${where}) now reports to you.` +
     (note ? ` Note: ${note}` : "");
@@ -230,8 +278,8 @@ export async function handoff(ctx: ActionContext, body: Partial<HandoffRequest>)
 
 export interface IdeaRequest {
   actor: string;
-  op: "list" | "propose" | "finding" | "status" | "assign" | "unassign" | "explain" | "health";
-  /** propose: parent node; finding, status, assign: the node. An idea ID; omitted = the workstream root. */
+  op: "list" | "propose" | "finding" | "status" | "assign" | "unassign" | "explain" | "health" | "dispatch";
+  /** propose: parent node; finding, status, assign, dispatch: the node. An idea ID; omitted = the workstream root. */
   idea?: string;
   name?: string;
   description?: string;
@@ -243,8 +291,16 @@ export interface IdeaRequest {
   plan?: string;
   /** assign: the agent to put on the idea (manager ID, snapshot key or herdr pane ID). */
   agent?: string;
-  /** assign: a short label for what the worker does (for example "reviewer"), shown on the page. */
+  /** assign, dispatch: a short label for what the worker does (for example "reviewer"), shown on the page. */
   label?: string;
+  /** dispatch: task brief for the worker. */
+  brief?: string;
+  /** dispatch: earlier task, label, session, or pane this continues. */
+  followUp?: string | DispatchFollowUp | null;
+  /** dispatch: requested worker kind (claude, codex, agy). */
+  kind?: string | null;
+  /** dispatch: requested model name. */
+  model?: string | null;
 }
 
 /** The workstream whose orchestrator `actor` is, or throws 403. */
@@ -278,22 +334,84 @@ export type Reach =
   | { via: "none"; why: string };
 
 export function reachOf(a: AgentView): Reach {
-  if (a.stopped) return { via: "none", why: "stopped" };
-  if (a.herdr) return { via: "herdr", pane: a.herdr.paneId };
-  if (a.source === "claude-app") return { via: "queue", to: a.key, pickup: "next-prompt", claudeSession: a.title, notice: "claude-socket" };
-  if (a.source === "codex-app") return { via: "queue", to: a.key, pickup: "next-prompt", notice: "codex-queue" };
-  if (a.source === "agy-app") return { via: "queue", to: a.key, pickup: "inbox-check" };
-  return { via: "none", why: "no route" };
+  const loc = locationOf(a);
+  if (loc.kind === "none") return { via: "none", why: a.stopped ? "stopped" : "no route" };
+  if (loc.kind === "herdr") return { via: "herdr", pane: loc.paneId };
+  switch (loc.source) {
+    case "claude-app":
+      return { via: "queue", to: a.key, pickup: "next-prompt", claudeSession: a.title, notice: "claude-socket" };
+    case "codex-app":
+      return { via: "queue", to: a.key, pickup: "next-prompt", notice: "codex-queue" };
+    case "agy-app":
+      return { via: "queue", to: a.key, pickup: "inbox-check" };
+  }
 }
 
 /** Places for the action context (ideas read from the registry). */
 function contextPlaces(ctx: ActionContext) {
   const ideas = ctx.registry.listIdeas().map((i) => ({ id: i.id, workstreamId: i.workstream_id, name: i.name }) as IdeaView);
-  return placeIndex(ctx.agents, ctx.workstreams ?? [], ideas);
+  const seats = ctx.boardSeats ?? ctx.registry.boards.listAllSeatViews(ctx.agents);
+  return placeIndex(ctx.agents, ctx.workstreams ?? [], ideas, seats);
 }
 
-/** The orchestrator's idea-map operations. Returns a plain object for the JSON reply. */
+async function dispatchIdeaOp(ctx: ActionContext, body: Partial<IdeaRequest>): Promise<DispatchActionOutput> {
+  const actor = need(body.actor, ctx.agents, "actor");
+  const ws = orchestratorWorkstream(ctx, actor);
+  const node = body.idea || ws.id;
+  if (ctx.registry.nodeWorkstream(node) !== ws.id) {
+    throw new RegistryError(403, "that idea belongs to another workstream");
+  }
+  if (!ctx.dispatchWorker) {
+    throw new RegistryError(501, "dispatch is not configured");
+  }
+  const brief = typeof body.brief === "string" ? body.brief.trim() : "";
+  if (!brief) throw new RegistryError(400, "brief is required");
+  if (brief.length > MAX_MESSAGE) throw new RegistryError(400, `brief must be at most ${MAX_MESSAGE} characters`);
+  const label = typeof body.label === "string" ? body.label.trim() : "";
+  if (!label) throw new RegistryError(400, "label is required");
+
+  if (
+    body.followUp !== undefined &&
+    body.followUp !== null &&
+    typeof body.followUp !== "string" &&
+    (typeof body.followUp !== "object" || Array.isArray(body.followUp))
+  ) {
+    throw new RegistryError(400, "followUp must be a string or object");
+  }
+  if (body.kind !== undefined && body.kind !== null && typeof body.kind !== "string") {
+    throw new RegistryError(400, "kind must be a string or null");
+  }
+  if (body.model !== undefined && body.model !== null && typeof body.model !== "string") {
+    throw new RegistryError(400, "model must be a string or null");
+  }
+
+  try {
+    return await ctx.dispatchWorker({
+      actor,
+      workstream: ws,
+      nodeId: node,
+      request: {
+        brief,
+        idea: node,
+        label,
+        followUp: body.followUp ?? null,
+        kind: body.kind ?? null,
+        model: body.model ?? null,
+      },
+    });
+  } catch (err) {
+    if (err instanceof DispatchError) {
+      throw new RegistryError(err.status, err.message);
+    }
+    throw err;
+  }
+}
+
+/** The orchestrator's idea-map operations. Returns a plain object (or Promise for op:"dispatch") for the JSON reply. */
 export function ideaAction(ctx: ActionContext, body: Partial<IdeaRequest>): unknown {
+  if (body.op === "dispatch") {
+    return dispatchIdeaOp(ctx, body);
+  }
   const actor = need(body.actor, ctx.agents, "actor");
   const ws = orchestratorWorkstream(ctx, actor);
   const node = body.idea || ws.id;
@@ -315,7 +433,7 @@ export function ideaAction(ctx: ActionContext, body: Partial<IdeaRequest>): unkn
           .map((a) => {
             const p = idx.of(a);
             return {
-              pane: a.herdr?.paneId ?? a.stopped?.paneId ?? null,
+              pane: livePaneOf(a) ?? a.stopped?.paneId ?? null,
               key: a.key,
               title: a.title,
               status: a.status,
@@ -344,14 +462,21 @@ export function ideaAction(ctx: ActionContext, body: Partial<IdeaRequest>): unkn
       const agent = need(body.agent, ctx.agents, "agent");
       // Workers only: not Main, an idea's thread or an orchestrator, and not a worker of another workstream.
       const place = contextPlaces(ctx).of(agent);
-      if (place.kind === "main" || place.kind === "idea" || place.kind === "orchestrator") {
-        throw new RegistryError(403, "that agent is a thread or an orchestrator, not a worker");
+      if (place.kind === "main" || place.kind === "idea" || place.kind === "orchestrator" || place.kind === "advisor") {
+        throw new RegistryError(403, "that agent is a thread, advisor or orchestrator, not a worker");
       }
       if (place.kind === "worker" && place.ws.id !== ws.id) throw new RegistryError(403, "that agent works for another workstream");
       const label = typeof body.label === "string" ? body.label : null;
       ctx.registry.setAgentIdea(agent.id, node, actor.id, now, label);
       // A revived worker takes over its stopped record: same idea and label (live test 2026-12-03).
       const replaced = label ? retireStoppedTwins(ctx, ws.id, node, label, agent.id, actor.id, now) : [];
+      const isDispatched =
+        Boolean(agent.dispatch) ||
+        (ctx.isDispatchedWorker?.(agent.id) ?? false) ||
+        Boolean(dispatchRegistryOf(ctx.registry)?.dispatchedWorkers(ws.id).some((r) => r.agent_id === agent.id && r.closed_at == null));
+      if (!isDispatched) {
+        ctx.onHandStartedAssign?.({ ws, actor, agent, ideaId: node, label, now });
+      }
       return replaced.length ? { agent: agent.id, idea: node, replaced } : { agent: agent.id, idea: node };
     }
     case "unassign": {
@@ -360,6 +485,7 @@ export function ideaAction(ctx: ActionContext, body: Partial<IdeaRequest>): unkn
       const place = contextPlaces(ctx).of(agent);
       if (place.kind !== "worker" || place.ws.id !== ws.id) throw new RegistryError(403, "that agent is not a worker of your workstream");
       ctx.registry.setAgentIdea(agent.id, null, actor.id, now);
+      dispatchRegistryOf(ctx.registry)?.closeDispatched(agent.id, now);
       return { agent: agent.id, idea: null };
     }
     case "explain": {
@@ -372,7 +498,7 @@ export function ideaAction(ctx: ActionContext, body: Partial<IdeaRequest>): unkn
       const wsView = (ctx.workstreams ?? []).find((w) => w.id === ws.id);
       if (!wsView) throw new RegistryError(404, "workstream not in the snapshot");
       const ideas = ctx.registry.listIdeas().map((i) => ({ id: i.id, workstreamId: i.workstream_id, name: i.name }) as IdeaView);
-      const ids = placeIndex(ctx.agents, ctx.workstreams ?? [], ideas).members(ws.id).flatMap((a) => (a.id ? [a.id] : []));
+      const ids = contextPlaces(ctx).members(ws.id).flatMap((a) => (a.id ? [a.id] : []));
       const report = healthReport({
         ws: wsView,
         agents: ctx.agents,
@@ -383,11 +509,12 @@ export function ideaAction(ctx: ActionContext, body: Partial<IdeaRequest>): unkn
         errors: ctx.registry
           .messageErrors(ids, now - 2 * 3600_000)
           .map((m) => ({ from: m.from_agent_id, to: m.to_agent_id, error: m.error, sentAt: m.sent_at })),
+        launchArgsByPane: ctx.launchArgsByPane,
       });
       return { ...report, usage: ctx.usage ?? [] };
     }
     default:
-      throw new RegistryError(400, "op must be list, propose, finding, status, assign, unassign, explain or health");
+      throw new RegistryError(400, "op must be list, propose, finding, status, assign, unassign, explain, health or dispatch");
   }
 }
 
@@ -432,7 +559,7 @@ export function whoAmI(ctx: ActionContext, ref: unknown): unknown {
         : null,
     isMain,
     orchestrator: orch
-      ? { pane: orch.herdr?.paneId ?? null, key: orch.key, title: orch.title, status: orch.status }
+      ? { pane: livePaneOf(orch), key: orch.key, title: orch.title, status: orch.status }
       : null,
   };
 }

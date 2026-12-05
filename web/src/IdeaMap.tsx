@@ -7,9 +7,11 @@ import "@xyflow/react/dist/style.css";
 import dagre from "@dagrejs/dagre";
 import { Background, Controls, Handle, Position, ReactFlow, type Edge, type Node as FlowNode, type NodeProps, type ReactFlowInstance } from "@xyflow/react";
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { IDEA_STATUSES, type AgentView, type FindingView, type IdeaDetail, type IdeaView, type MessageView, type WorkstreamView } from "../../shared/types.ts";
+import { IDEA_STATUSES, type AgentView, type BoardSeatView, type FindingView, type IdeaDetail, type IdeaView, type MessageView, type WorkstreamView } from "../../shared/types.ts";
+import { isHiddenHelper } from "../../shared/following.ts";
 import { addWorkstreamThread, createIdea, deleteIdea, getIdea, ideaFindings, listMessages, openAgent, patchAgent, patchIdea, patchWorkstream, resolveIdea, sendIdea, startOrchestrator } from "./api.ts";
 import { ago } from "./format.ts";
+import { APP_SOURCES, eligibleThreadCandidates, formatThreadOption } from "./threadCandidates.ts";
 
 type Flash = (text: string, bad?: boolean) => void;
 
@@ -53,6 +55,9 @@ export interface IdeaMapProps {
   /** Agents of this workstream (threads and everything below them). */
   members: AgentView[];
   allAgents: AgentView[];
+  boardSeats?: BoardSeatView[];
+  /** All workstreams, so no workstream's orchestrator is offered as a thread. */
+  workstreams?: WorkstreamView[];
   now: number;
   flash: Flash;
   renderOpen: (agent: AgentView) => ReactNode;
@@ -83,16 +88,21 @@ function layout(nodes: MapNode[], rootFinding: boolean): Map<string, { x: number
   }));
 }
 
-const APP_SOURCES = new Set(["claude-app", "codex-app", "agy-app"]);
-
 /**
- * The idea's one agent: the app thread you talk to about it. The root's agent is the workstream's Main.
- * Executors and the orchestrator are never idea agents (they work behind the scenes).
+ * The idea's one agent: the thread you talk to about it (desktop app or user-linked herdr agent).
+ * The root's agent is the workstream's Main. Executors and the orchestrator are never idea agents.
  */
 function ideaAgent(node: MapNode, ws: WorkstreamView, agents: AgentView[]): AgentView | null {
   if (!node.idea) return agents.find((a) => a.id === ws.mainId) ?? null;
-  const linked = agents.filter((a) => a.ideaId === node.id && a.role !== "executor" && a.role !== "orchestrator");
-  return linked.find((a) => APP_SOURCES.has(a.source)) ?? linked[0] ?? null;
+  const linked = agents.filter(
+    (a) => a.ideaId === node.id && a.role !== "executor" && a.role !== "orchestrator" && !isHiddenHelper(a),
+  );
+  return (
+    linked.find((a) => a.id && ws.threadIds.includes(a.id)) ??
+    linked.find((a) => APP_SOURCES.has(a.source)) ??
+    linked[0] ??
+    null
+  );
 }
 
 /** Who wrote a finding: "you", an agent's title, or the raw ID. */
@@ -350,23 +360,10 @@ export function IdeaMap(props: IdeaMapProps) {
 
 function IdeaPanel({ node, onClose }: { node: MapNode; onClose: () => void }) {
   const { props, run } = useContext(Ctx)!;
-  const { allAgents, now, renderOpen, ws } = props;
+  const { allAgents, boardSeats, now, renderOpen, workstreams, ws } = props;
   const idea = node.idea;
   const agent = ideaAgent(node, ws, allAgents);
-  const threads = allAgents
-    // One role per thread: Main is not offered for an idea, and an idea's agent is not offered as Main.
-    .filter(
-      (a) =>
-        a.id &&
-        APP_SOURCES.has(a.source) &&
-        a.id !== agent?.id &&
-        a.role !== "executor" &&
-        a.role !== "orchestrator" &&
-        a.id !== ws.mainId &&
-        !(node.idea === null && a.ideaId),
-    )
-    .sort((x, y) => (y.lastActivityAt ?? 0) - (x.lastActivityAt ?? 0))
-    .slice(0, 60);
+  const threads = eligibleThreadCandidates(idea?.id ?? null, agent?.id ?? null, ws, allAgents, boardSeats, workstreams);
   const [findings, setFindings] = useState<FindingView[] | null>(null);
   const [detail, setDetail] = useState<IdeaDetail | null>(null);
   useEffect(() => {
@@ -528,7 +525,7 @@ function IdeaPanel({ node, onClose }: { node: MapNode; onClose: () => void }) {
             <option value="">{agent ? "Replace with another thread…" : "Set idea agent…"}</option>
             {threads.map((t) => (
               <option key={t.id} value={t.id}>
-                {t.title.slice(0, 60)} · {t.kind}
+                {formatThreadOption(t)}
               </option>
             ))}
           </select>
@@ -545,7 +542,7 @@ function IdeaPanel({ node, onClose }: { node: MapNode; onClose: () => void }) {
             <option value="">{agent ? "Change Main to another thread…" : "Set Main…"}</option>
             {threads.map((t) => (
               <option key={t.id} value={t.id}>
-                {t.title.slice(0, 60)} · {t.kind}
+                {formatThreadOption(t)}
               </option>
             ))}
           </select>
@@ -560,11 +557,15 @@ function IdeaPanel({ node, onClose }: { node: MapNode; onClose: () => void }) {
           <p className="empty small">No findings yet. The orchestrator posts them through the skill.</p>
         ) : (
           <ul className="findings">
-            {findings.map((f) => (
-              <li key={`${f.at}-${f.text.slice(0, 20)}`}>
-                {f.text} <span className="sub">· {byName(f.by, allAgents)} · {ago(f.at, now)}</span>
-              </li>
-            ))}
+            {findings.map((f) => {
+              const author = f.by !== "user" ? allAgents.find((a) => a.id === f.by) : undefined;
+              return (
+                <li key={`${f.at}-${f.text.slice(0, 20)}`}>
+                  {f.text} <span className="sub">· {byName(f.by, allAgents)} · {ago(f.at, now)}</span>
+                  {author && <span className="finding-open"> {renderOpen(author)}</span>}
+                </li>
+              );
+            })}
           </ul>
         )}
       </div>
@@ -631,7 +632,7 @@ function OrchestratorSection() {
   const { ws, allAgents, renderOpen } = props;
   const orch = allAgents.find((a) => a.id && a.id === ws.orchestratorId) ?? null;
   const choices = allAgents
-    .filter((a) => a.id && a.herdr && !a.stopped && a.id !== ws.orchestratorId && !ws.threadIds.includes(a.id))
+    .filter((a) => a.id && a.herdr && !a.stopped && a.id !== ws.orchestratorId && !ws.threadIds.includes(a.id) && !isHiddenHelper(a))
     .sort((x, y) => (y.lastActivityAt ?? 0) - (x.lastActivityAt ?? 0));
   return (
     <div className="idea-section">

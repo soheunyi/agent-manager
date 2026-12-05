@@ -1,4 +1,19 @@
-import type { AgentPatch, FindingView, IdeaDetail, MessageView, PromptRequest } from "../../shared/types.ts";
+import type {
+  AgentPatch,
+  BoardEnsureRequest,
+  BoardMessageView,
+  BoardReadView,
+  BoardSeatInput,
+  BoardSeatView,
+  BoardTopicCreateRequest,
+  BoardTopicDetailView,
+  BoardTopicView,
+  BoardUserMessageRequest,
+  FindingView,
+  IdeaDetail,
+  MessageView,
+  PromptRequest,
+} from "../../shared/types.ts";
 import type { TimelineResponse } from "../../shared/timeline.ts";
 
 let token: string | null = null;
@@ -101,4 +116,40 @@ export function startOrchestrator(workstreamId: string, kind: string): Promise<{
 /** One idea's details, with the orchestrator's reason and plan. */
 export function getIdea(id: string): Promise<IdeaDetail> {
   return request("GET", `/api/ideas/${id}`);
+}
+
+// Advisory board (Step 1, docs/advisory-board-api.md).
+
+export function getAdvisoryBoard(workstreamId: string, topicId?: string): Promise<BoardReadView> {
+  const qs = topicId ? `?topicId=${encodeURIComponent(topicId)}` : "";
+  return request("GET", `/api/workstreams/${workstreamId}/board${qs}`);
+}
+
+export function setupAdvisoryBoard(workstreamId: string, body: BoardEnsureRequest = {}): Promise<BoardReadView> {
+  return request("POST", `/api/workstreams/${workstreamId}/board`, body);
+}
+
+export function addAdvisorySeat(workstreamId: string, seat: BoardSeatInput): Promise<BoardSeatView> {
+  return request("POST", `/api/workstreams/${workstreamId}/board/seats`, seat);
+}
+
+export function startAdvisorySeat(
+  seatId: string,
+): Promise<{ seat: BoardSeatView; paneId: string; agentId: string | null; message: string }> {
+  return request("POST", `/api/board/seats/${seatId}/start`, {});
+}
+
+export function createAdvisoryTopic(workstreamId: string, body: BoardTopicCreateRequest): Promise<BoardTopicView> {
+  return request("POST", `/api/workstreams/${workstreamId}/board/topics`, body);
+}
+
+export function getAdvisoryTopic(topicId: string): Promise<BoardTopicDetailView> {
+  return request("GET", `/api/board/topics/${topicId}`);
+}
+
+export function postAdvisoryUserMessage(
+  topicId: string,
+  body: BoardUserMessageRequest,
+): Promise<{ message: BoardMessageView; topic: BoardTopicView }> {
+  return request("POST", `/api/board/topics/${topicId}/messages`, body);
 }

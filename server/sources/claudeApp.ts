@@ -35,6 +35,7 @@ export function claudeRecordToView(rec: ClaudeSessionRecord, now: number): Agent
   return {
     ...VIEW_DEFAULTS,
     key: `claude-app:${rec.sessionId}`,
+    session: { product: "claude-app", id: rec.sessionId },
     source: "claude-app",
     kind: "claude",
     title: rec.title || "(untitled)",

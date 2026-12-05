@@ -7,23 +7,231 @@
 
 import type { AgentView, IdeaView, ProviderUsage, WorkstreamView } from "../shared/types.ts";
 import { placeIndex } from "../shared/places.ts";
-import { codexThreadNames, titleName } from "./codexThreads.ts";
+import { codexPaneSession, codexThreadIdsByName, codexThreadNames, titleName } from "./codexThreads.ts";
 import { resumeArgs } from "./open.ts";
+import { herdrProduct, livePaneOf } from "./snapshot.ts";
 import { AUTH_PATTERN } from "./usage.ts";
 
 /** The command line that resumes a stopped worker's session in a fresh pane, or null (start it fresh and resend the brief). */
-export function resumeCommand(a: AgentView, names = codexThreadNames()): string | null {
+export function resumeCommand(a: AgentView, names: ReadonlyMap<string, string> = codexThreadNames()): string | null {
   const sid = safeResumeSession(a, names);
   const args = sid ? resumeArgs(a.kind, sid) : null;
   return args ? [a.kind, ...args].join(" ") : null;
 }
 
+export type ResumeMatchVia = "session" | "title" | "launchArgs";
+
+export interface ResumeMatchCandidate {
+  pane: string;
+  via: ResumeMatchVia[];
+  conflictedWith: string | null;
+}
+
+export type ResumeMatchResult =
+  | { kind: "none" }
+  | { kind: "unique"; pane: string; via: ResumeMatchVia[] }
+  | { kind: "ambiguous"; panes: string[]; candidates: ResumeMatchCandidate[]; detail: string };
+
+const NON_SESSION_FLAGS = new Set(["--model", "-m", "--cwd", "--name", "--title", "--mode", "--pane", "--workspace", "--tab"]);
+
+function tokenizeArgsText(raw: string): string[] {
+  const tokens: string[] = [];
+  let cur = "";
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i]!;
+    if (quote) {
+      if (ch === quote) quote = null;
+      else cur += ch;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (cur.length > 0) {
+        tokens.push(cur);
+        cur = "";
+      }
+      continue;
+    }
+    cur += ch;
+  }
+  if (cur.length > 0) tokens.push(cur);
+  return tokens;
+}
+
+function unwrapEdge(tok: string): string {
+  let out = tok;
+  while (out.length > 0 && /^["'()[\]{},;]/.test(out)) out = out.slice(1);
+  while (out.length > 0 && /["'()[\]{},;]$/.test(out)) out = out.slice(0, -1);
+  return out;
+}
+
+/** True when `raw` (a pane title or launch argv) contains `sid` as an exact token or `--flag=<sid>` value. */
+export function hasSessionToken(raw: string | readonly string[] | null | undefined, sid: string): boolean {
+  if (!raw || !sid) return false;
+  const parts = typeof raw === "string" ? tokenizeArgsText(raw) : [...raw];
+  for (const part of parts) {
+    for (const seg of part.split("|")) {
+      const clean = unwrapEdge(seg);
+      if (!clean) continue;
+      if (clean === sid) return true;
+      const eq = clean.indexOf("=");
+      if (eq > 0) {
+        const flag = clean.slice(0, eq);
+        const val = unwrapEdge(clean.slice(eq + 1));
+        if (/^--?[A-Za-z0-9][A-Za-z0-9_-]*$/.test(flag) && !NON_SESSION_FLAGS.has(flag.toLowerCase()) && val === sid) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+function commandKindHint(raw: string | readonly string[] | null | undefined): string | null {
+  if (!raw) return null;
+  const tokens = typeof raw === "string" ? tokenizeArgsText(raw) : [...raw];
+  const first = tokens.find((t) => t.trim().length > 0);
+  if (!first || first.startsWith("-")) return null;
+  const base = (first.split("/").pop() ?? first).trim().toLowerCase();
+  return base === "claude" || base === "codex" || base === "agy" || base === "agy-cli" ? base : null;
+}
+
+function isCompatibleLivePane(
+  stoppedKind: string,
+  live: AgentView,
+  launchArgs?: string | readonly string[],
+): boolean {
+  const stoppedProd = herdrProduct(stoppedKind);
+  const liveProd = herdrProduct(live.kind);
+  if (stoppedProd && liveProd) return stoppedProd === liveProd;
+  // Unknown-kind panes still match if launch args / title don't clearly name a different agent binary.
+  const hint = commandKindHint(launchArgs) ?? commandKindHint(live.title);
+  const hintProd = hint ? herdrProduct(hint) : null;
+  if (stoppedProd && hintProd && hintProd !== stoppedProd) return false;
+  return true;
+}
+
+function activeSessionOf(
+  live: AgentView,
+  agents: readonly AgentView[],
+  names: ReadonlyMap<string, string>,
+): string | null {
+  if (live.session?.id) return live.session.id;
+  if (live.kind === "codex") {
+    const m = codexPaneSession(live, agents, names);
+    if (m.status === "matched") return m.sessionId;
+    const rawSid = live.herdr?.agentSession ?? null;
+    if (rawSid && names.get(rawSid)?.trim() === titleName(live.title).trim()) return rawSid;
+    return null;
+  }
+  if (live.session !== undefined) return null;
+  return live.herdr?.agentSession ?? null;
+}
+
 /**
- * How to revive a stopped worker (live test 2026-12-03: the orchestrator resumed a worker in a new pane,
- * which left the old pane empty and two records with the same label). Reuse the old pane when it is open;
- * assigning the revived agent the same idea and label takes the stopped record off the map.
+ * Checks live herdr panes for an already-running instance of a stopped worker's resume session
+ * via live session ID, exact session token in pane title/name, or exact token in launch args.
  */
-function reviveDetail(a: AgentView, label: string | null, cmd: string | null): string {
+export function matchLiveResumeSession(
+  stoppedWorker: AgentView,
+  agents: readonly AgentView[],
+  names: ReadonlyMap<string, string> = codexThreadNames(),
+  launchArgsByPane?: ReadonlyMap<string, string | readonly string[]>,
+  label: string | null = stoppedWorker.ideaLabel ?? null,
+): ResumeMatchResult {
+  const sid = safeResumeSession(stoppedWorker, names);
+  if (!sid) return { kind: "none" };
+  const codexByName = stoppedWorker.kind === "codex" ? codexThreadIdsByName(names) : null;
+
+  const byPane = new Map<string, { candidate: ResumeMatchCandidate; ambiguousReason?: string }>();
+  for (const x of agents) {
+    if (x === stoppedWorker || (stoppedWorker.id && x.id === stoppedWorker.id)) continue;
+    if (x.stopped) continue;
+    const pane = livePaneOf(x);
+    if (!pane) continue;
+    const launchArgs = launchArgsByPane?.get(pane);
+    if (!isCompatibleLivePane(stoppedWorker.kind, x, launchArgs)) continue;
+
+    const active = activeSessionOf(x, agents, names);
+    const via: ResumeMatchVia[] = [];
+    let ambiguousReason: string | undefined;
+    if (active === sid) via.push("session");
+    if (hasSessionToken(x.title, sid) || (x.herdr?.name ? hasSessionToken(x.herdr.name, sid) : false)) {
+      via.push("title");
+    }
+    if (launchArgs && hasSessionToken(launchArgs, sid)) via.push("launchArgs");
+    if (codexByName && !x.session?.id && x.kind === "codex") {
+      const cm = codexPaneSession(x, agents, names);
+      if (cm.status === "ambiguous") {
+        const ids = codexByName.get(titleName(x.title).trim()) ?? [];
+        if (ids.includes(sid)) {
+          if (!via.includes("title")) via.push("title");
+          ambiguousReason = cm.reason;
+        }
+      }
+    }
+    if (via.length === 0) continue;
+
+    const existing = byPane.get(pane);
+    const mergedVia = existing ? [...new Set([...existing.candidate.via, ...via])] : via;
+    const conflictedWith = active && active !== sid ? active : (existing?.candidate.conflictedWith ?? null);
+    byPane.set(pane, {
+      candidate: { pane, via: mergedVia, conflictedWith },
+      ambiguousReason: ambiguousReason ?? existing?.ambiguousReason,
+    });
+  }
+
+  const entries = [...byPane.values()];
+  if (entries.length === 0) return { kind: "none" };
+  const candidates = entries.map((e) => e.candidate);
+
+  const labelHint = label ? ` with the same idea and label ("${label}")` : "";
+  if (entries.length === 1) {
+    const entry = entries[0]!;
+    const c = entry.candidate;
+    if (!c.conflictedWith && !entry.ambiguousReason) return { kind: "unique", pane: c.pane, via: c.via };
+    const reasonText = c.conflictedWith
+      ? `mentions session ${sid} (${c.via.join("/")}), but currently reports active session ${c.conflictedWith}`
+      : `matches ${sid} ambiguously (${entry.ambiguousReason})`;
+    return {
+      kind: "ambiguous",
+      panes: [c.pane],
+      candidates,
+      detail: `ambiguous: live pane ${c.pane} ${reasonText}. Do not revive blindly or open a new pane; inspect ${c.pane} (herdr agent get ${c.pane}) and reassign it${labelHint} if it still owns ${sid}.`,
+    };
+  }
+
+  const described = candidates
+    .map((c) => `${c.pane} (${c.via.join("/")}${c.conflictedWith ? `; active session=${c.conflictedWith}` : ""})`)
+    .join(", ");
+  return {
+    kind: "ambiguous",
+    panes: candidates.map((c) => c.pane),
+    candidates,
+    detail: `ambiguous: multiple live panes match session ${sid} (${described}). Do not revive or start a duplicate pane; inspect those panes (herdr agent get / read) and reassign (op:"assign"${labelHint}) the pane running ${sid}.`,
+  };
+}
+
+/**
+ * How to revive or reassign a stopped worker (live test 2026-12-03: the orchestrator resumed a worker in a new pane,
+ * which left the old pane empty and two records with the same label; 2026-12-04 pE/pF: opening a duplicate pane when
+ * the session already runs live elsewhere).
+ */
+function reviveDetail(
+  a: AgentView,
+  label: string | null,
+  cmd: string | null,
+  sid: string | null,
+  match: ResumeMatchResult,
+): string {
+  if (match.kind === "unique" && sid) {
+    return `session ${sid} appears to be running already in live pane ${match.pane} (matched via ${match.via.join("/")}); do not revive or start a new pane. Reassign ${match.pane} instead (op:"assign" with the same idea and label${label ? ` ("${label}")` : ""}) to take this stopped record off the map.`;
+  }
+  if (match.kind === "ambiguous") return match.detail;
   const pane = a.stopped?.paneId;
   const args = cmd ? cmd.slice(a.kind.length + 1) : null;
   const start = args && pane ? `herdr agent start ${label ?? "worker"} --kind ${a.kind} --pane ${pane} -- ${args}` : null;
@@ -33,7 +241,10 @@ function reviveDetail(a: AgentView, label: string | null, cmd: string | null): s
   const what = cmd
     ? `revive it once with: ${cmd}${start ? ` (in its old pane: ${start})` : ""}`
     : "no verified session to resume, so start it fresh and resend the brief";
-  return `herdr no longer lists it; ${what}. ${where} Then assign the revived agent with the same idea and label${label ? ` ("${label}")` : ""}; that takes this stopped record off the map.`;
+  const labelText = label ? ` ("${label}")` : "";
+  // Dispatch-only: the orchestrator does not start or split panes. The manual revive stays as a user-requested fallback.
+  const dispatchFirst = `herdr no longer lists it. Do not run herdr pane split or herdr agent start yourself: to continue its task, call op:"dispatch" with the same idea and label${labelText} and followUp:true; if no continuation is needed, op:"unassign" it.`;
+  return `${dispatchFirst} Only if the user asks for a manual revive: ${what}. ${where} Then assign the revived agent with the same idea and label${labelText}; that takes this stopped record off the map.`;
 }
 
 /**
@@ -41,11 +252,13 @@ function reviveDetail(a: AgentView, label: string | null, cmd: string | null): s
  * another thread (all Codex agents share one daemon; see codexThreads.ts), so it is used only when that
  * thread's name matches the agent's last pane title.
  */
-export function safeResumeSession(a: AgentView, names = codexThreadNames()): string | null {
+export function safeResumeSession(a: AgentView, names: ReadonlyMap<string, string> = codexThreadNames()): string | null {
   const sid = a.stopped?.agentSession ?? null;
   if (!sid) return null;
   if (a.kind !== "codex") return sid;
-  return names.get(sid) === titleName(a.title) ? sid : null;
+  const expected = names.get(sid)?.trim();
+  const actual = titleName(a.title).trim();
+  return expected && expected === actual ? sid : null;
 }
 
 /** A state must hold this long before a notice, so a flicker inside one turn does not count. */
@@ -81,7 +294,7 @@ export interface OrchestratorNotice {
   text: string;
 }
 
-const refOf = (a: AgentView): string => a.herdr?.paneId ?? a.stopped?.paneId ?? a.key;
+const refOf = (a: AgentView): string => livePaneOf(a) ?? a.stopped?.paneId ?? a.key;
 
 /**
  * Compares the workers of every workstream that has an orchestrator with what was seen before.
@@ -103,7 +316,7 @@ export function workerChanges(
   const add = (wsId: string, e: WorkerEvent) => events.set(wsId, [...(events.get(wsId) ?? []), e]);
 
   for (const a of agents) {
-    if (!a.id || !(a.herdr || a.stopped)) continue;
+    if (!a.id || !(livePaneOf(a) || a.stopped)) continue;
     const place = places.of(a);
     if (place.kind !== "worker" || !place.ws.orchestratorId) continue;
     const status = a.stopped ? "stopped" : a.status;
@@ -137,9 +350,10 @@ export function workerChanges(
     }
     memo.set(a.id, m);
   }
+  const threadIds = new Set(workstreams.flatMap((w) => [w.mainId, ...w.threadIds].filter((x): x is string => Boolean(x))));
   // A worker that left the snapshot (its pane closed) without a stopped record.
   for (const [id, old] of prev) {
-    if (memo.has(id) || byId.has(id)) continue;
+    if (memo.has(id) || byId.has(id) || threadIds.has(id)) continue;
     if (old.status !== "stopped") add(old.wsId, { ref: old.ref, label: old.label, idea: old.idea, kind: "stopped", status: "gone" });
   }
 
@@ -148,7 +362,7 @@ export function workerChanges(
     if (!evs.length) continue;
     const ws = workstreams.find((w) => w.id === wsId);
     const orch = ws?.orchestratorId ? byId.get(ws.orchestratorId) : undefined;
-    if (!orch || !orch.herdr || orch.stopped) continue;
+    if (!orch || !livePaneOf(orch) || orch.stopped) continue;
     notices.push({ orchestrator: orch, wsId, events: evs, text: noticeText(evs) });
   }
   return { memo, notices, events };
@@ -205,7 +419,7 @@ export function noticeText(
     if (e.kind === "blocked")
       return `- ${who(e)} is blocked at an approval or a question in its pane. Only the user answers approvals; the Agent Manager has alerted the user. Do not answer it.`;
     if (e.kind === "stopped")
-      return `- ${who(e)} stopped (${e.status === "gone" ? "its pane closed" : "herdr no longer lists it"}). Revive it once (skill section 3); run op:"health" for its resume command.`;
+      return `- ${who(e)} stopped (${e.status === "gone" ? "its pane closed" : "herdr no longer lists it"}). To continue its task, call op:"dispatch" with the same idea and label and followUp:true, or op:"unassign" it. Do not start or split panes yourself.`;
     const raw = tails.get(e.ref);
     const tail = raw ? cleanTail(raw) : "";
     return tail
@@ -287,11 +501,24 @@ export const BATCH_MS = 30_000;
  * Adds new events to the per-workstream batch. Returns the events to send now: a workstream's whole
  * batch goes when it holds a blocked or stopped event, or when its oldest event is `windowMs` old.
  */
-export function batchEvents(batch: Batch, fresh: Map<string, WorkerEvent[]>, now: number, windowMs = BATCH_MS): { batch: Batch; ready: Map<string, WorkerEvent[]> } {
-  const next: Batch = new Map([...batch].map(([k, v]) => [k, { since: v.since, events: [...v.events] }]));
+export function batchEvents(
+  batch: Batch,
+  fresh: Map<string, WorkerEvent[]>,
+  now: number,
+  windowMs = BATCH_MS,
+  excludeRefs?: ReadonlySet<string>,
+): { batch: Batch; ready: Map<string, WorkerEvent[]> } {
+  const keep = (evs: WorkerEvent[]) => (excludeRefs?.size ? evs.filter((e) => !excludeRefs.has(e.ref)) : [...evs]);
+  const next: Batch = new Map();
+  for (const [k, v] of batch) {
+    const events = keep(v.events);
+    if (events.length > 0) next.set(k, { since: v.since, events });
+  }
   for (const [wsId, evs] of fresh) {
+    const events = keep(evs);
+    if (events.length === 0) continue;
     const cur = next.get(wsId) ?? { since: now, events: [] };
-    cur.events.push(...evs);
+    cur.events.push(...events);
     next.set(wsId, cur);
   }
   const ready = new Map<string, WorkerEvent[]>();
@@ -302,6 +529,55 @@ export function batchEvents(batch: Batch, fresh: Map<string, WorkerEvent[]>, now
     }
   }
   return { batch: next, ready };
+}
+
+/**
+ * Send-when-idle worker notice scheduler:
+ * - Urgent events (blocked/stopped) flush the workstream's held + fresh events at once.
+ * - Ordinary ("finished") events flush at once when the orchestrator is not working (e.g. idle, done, blocked).
+ * - While the orchestrator is working, ordinary events are held per workstream and flushed together
+ *   as soon as the orchestrator leaves working, even when there are no fresh worker events.
+ */
+export function idleNoticeEvents(
+  held: Batch,
+  fresh: Map<string, WorkerEvent[]>,
+  agents: AgentView[],
+  workstreams: WorkstreamView[],
+  now: number,
+  excludeRefs?: ReadonlySet<string>,
+): { held: Batch; ready: Map<string, WorkerEvent[]> } {
+  const byId = new Map(agents.filter((a) => a.id).map((a) => [a.id, a]));
+  const wsById = new Map(workstreams.map((w) => [w.id, w]));
+  const wsIds = new Set([...held.keys(), ...fresh.keys()]);
+  const nextHeld: Batch = new Map();
+  const ready = new Map<string, WorkerEvent[]>();
+
+  for (const wsId of wsIds) {
+    const ws = wsById.get(wsId);
+    if (!ws) continue;
+    const events: WorkerEvent[] = [];
+    const seen = new Set<string>();
+    for (const src of [held.get(wsId)?.events ?? [], fresh.get(wsId) ?? []]) {
+      for (const e of src) {
+        if (excludeRefs?.has(e.ref)) continue;
+        const key = `${e.ref}\0${e.kind}\0${e.status}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        events.push(e);
+      }
+    }
+    if (events.length === 0) continue;
+
+    const orch = ws.orchestratorId ? byId.get(ws.orchestratorId) : undefined;
+    const hasUrgent = events.some((e) => e.kind !== "finished");
+    const orchWorking = !!orch && !orch.stopped && orch.status === "working";
+    if (hasUrgent || !orchWorking) {
+      ready.set(wsId, events);
+    } else {
+      nextHeld.set(wsId, { since: held.get(wsId)?.since ?? now, events });
+    }
+  }
+  return { held: nextHeld, ready };
 }
 
 /** The user-facing alert text for a blocked worker or orchestrator (sent to the workstream's Main). */
@@ -338,7 +614,7 @@ export function orchestratorChanges(
   for (const ws of workstreams) {
     if (!ws.orchestratorId) continue;
     const o = agents.find((a) => a.id === ws.orchestratorId);
-    if (!o || !(o.herdr || o.stopped)) continue;
+    if (!o || !(livePaneOf(o) || o.stopped)) continue;
     const status = o.stopped ? "stopped" : o.status;
     const old = prev.get(o.id);
     if (!old) {
@@ -379,6 +655,8 @@ export interface HealthInput {
   errors: { from: string | null; to: string | null; error: string | null; sentAt: number }[];
   /** A queued message older than this is a problem. */
   staleMs?: number;
+  /** Optional launch command/args per live pane ID for stopped-worker duplicate detection. */
+  launchArgsByPane?: ReadonlyMap<string, string | readonly string[]>;
 }
 
 /**
@@ -398,6 +676,10 @@ export function healthReport(input: HealthInput, names = codexThreadNames()) {
     const p = places.of(a);
     const status = a.stopped ? "stopped" : a.status;
     if (p.kind === "worker") {
+      const sid = status === "stopped" ? safeResumeSession(a, names) : null;
+      const cmd = status === "stopped" ? resumeCommand(a, names) : null;
+      const resumeMatch =
+        status === "stopped" ? matchLiveResumeSession(a, agents, names, input.launchArgsByPane, p.label) : ({ kind: "none" } as const);
       workers.push({
         ref: refOf(a),
         kind: a.kind,
@@ -405,17 +687,18 @@ export function healthReport(input: HealthInput, names = codexThreadNames()) {
         idea: p.idea,
         status,
         lastActivityAt: a.lastActivityAt ?? null,
-        resume: status === "stopped" ? resumeCommand(a, names) : null,
+        resume: status === "stopped" && resumeMatch.kind === "none" ? cmd : null,
+        ...(resumeMatch.kind === "unique" ? { existingPane: resumeMatch.pane } : {}),
+        ...(resumeMatch.kind === "ambiguous" ? { candidatePanes: resumeMatch.panes } : {}),
         /** For a stopped worker: its old pane. Reuse it when it is still open, so no empty pane is left behind. */
         pane: status === "stopped" ? (a.stopped?.paneId ?? null) : null,
       });
       if (status === "blocked") problems.push({ kind: "worker-blocked", agent: refOf(a), detail: "waits at an approval or a question in its pane" });
       else if (status === "stopped") {
-        const cmd = resumeCommand(a, names);
         problems.push({
           kind: "worker-stopped",
           agent: refOf(a),
-          detail: reviveDetail(a, p.label, cmd),
+          detail: reviveDetail(a, p.label, cmd, sid, resumeMatch),
         });
       }
       else if (status === "idle" || status === "done") problems.push({ kind: "worker-idle", agent: refOf(a), detail: "not working; if you gave it a task, read its pane for the result" });

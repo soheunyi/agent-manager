@@ -18,25 +18,38 @@ import type {
   MessageView,
   PromptRequest,
   Snapshot,
+  BoardView,
+  BoardSeatView,
+  BoardTopicView,
 } from "../shared/types.ts";
 import type { TimelineResponse } from "../shared/timeline.ts";
 import {
+  createTab,
+  createWorkspace,
   DEFAULT_SOCKET,
   focusAgent,
+  getAgent,
+  getPane,
+  getPaneProcessInfo,
   HerdrError,
   HerdrWatcher,
   listAgents,
+  listPanes,
+  listTabs,
+  listWorkspaces,
   promptAgent,
   readAgent,
   reportPaneTokens,
+  splitTargetPane,
   startAgent,
 } from "./herdr.ts";
-import { collect, herdrAgentToView, stoppedHerdrView } from "./snapshot.ts";
+import { collect, finalizeKeys, herdrAgentToView, livePaneOf, stoppedHerdrView } from "./snapshot.ts";
 import { readClaudeAppSessions } from "./sources/claudeApp.ts";
 import { confirmClaudeNotice, queueCodexNotice, sendClaudeNotice } from "./desktopNotice.ts";
-import { batchEvents, noticeText, orchestratorChanges, safeResumeSession, TAIL_LINES, userAlertText, workerChanges, type Batch, type OrchMemo, type WorkerEvent, type WorkerMemo } from "./health.ts";
+import { idleNoticeEvents, noticeText, orchestratorChanges, safeResumeSession, TAIL_LINES, userAlertText, workerChanges, type Batch, type OrchMemo, type WorkerEvent, type WorkerMemo } from "./health.ts";
 import { readCodexAppThreads } from "./sources/codexApp.ts";
 import { readAgyAppConversations } from "./sources/agyApp.ts";
+import { createAgyCliReader, enrichAgyCliViews } from "./sources/agyCli.ts";
 import { readClaudeSubagents, subagentSessionIds } from "./sources/claudeSubagents.ts";
 import { loadOrCreateToken, tokenFromRequest, tokenMatches } from "./auth.ts";
 import { Registry, RegistryError, REGISTRY_FILE, applyRegistry, type MessageRow, type RegistryRow } from "./registry.ts";
@@ -48,6 +61,12 @@ import { unavailableFollowed } from "./followed.ts";
 import { readUsage } from "./usage.ts";
 import { authAlertText, authAlerts, authErrorIn, mergeAuth, providerOfKind, type PaneAuth } from "./health.ts";
 import { handoff, ideaAction, managerMessage, resolveAgentRef, sendIdeaToOrchestrator, sendMessage, setTask, whoAmI, type ActionContext } from "./actions.ts";
+import { createDispatchRuntime, DispatchError } from "./dispatch.ts";
+import type { BoardActionContext } from "./boardActions.ts";
+import type { BoardFlowContext } from "./boardStore.ts";
+import { handleBoardRoute, type BoardRouteContext } from "./boardRoutes.ts";
+import { interruptTopic, onBoardSnapshot, onSeatBoardReply, onUserBoardMessage, reviveBoardSeat, startBoardSeat, synthesizeTopic } from "./boardFlow.ts";
+import { BoardOutboxWatcher, collectOutboxTargets } from "./boardOutbox.ts";
 
 const HOST = "127.0.0.1";
 const PORT = Number(process.env.AM_PORT ?? 7777);
@@ -65,12 +84,61 @@ const WEB_DIR = path.join(ROOT, "dist", "web");
 const token = loadOrCreateToken();
 const watcher = new HerdrWatcher(HERDR_SOCKET);
 const registry = new Registry(process.env.AM_REGISTRY ?? REGISTRY_FILE);
+const outboxWatcher = new BoardOutboxWatcher({
+  registry,
+  getActionContext: actionContext,
+  onReplyAccepted: (out) => {
+    scheduleRefresh();
+    void onSeatBoardReply(boardFlowContext(), out.topic.id, out.message, out.request).catch((err) =>
+      console.error("board outbox onSeatBoardReply failed:", err),
+    );
+  },
+  onSummaryAccepted: () => {
+    scheduleRefresh();
+  },
+});
+let outboxSyncLock: Promise<void> = Promise.resolve();
+function syncOutboxWatchers(s: Snapshot): Promise<void> {
+  const targets = collectOutboxTargets(s, registry);
+  outboxSyncLock = outboxSyncLock
+    .catch(() => undefined)
+    .then(() => outboxWatcher.syncTargets(targets))
+    .catch((err) => console.error("board outbox sync failed:", err instanceof Error ? err.message : err));
+  return outboxSyncLock;
+}
 
 let snapshot: Snapshot = { generatedAt: Date.now(), agents: [], health: [] };
 let snapshotBody = "";
 const clients = new Set<http.ServerResponse>();
 /** pane ID -> JSON of the tokens last written there. */
 const writtenTokens = new Map<string, string>();
+/** pane ID -> latest raw terminal_title_stripped from herdr agent.list (for launch args). */
+let herdrTerminalTitles = new Map<string, string>();
+
+const dispatchRuntime = createDispatchRuntime({
+  registry,
+  socketPath: HERDR_SOCKET,
+  herdr: {
+    listWorkspaces: (sock) => listWorkspaces(sock ?? HERDR_SOCKET),
+    createWorkspace: (cwd, label, focus, sock) => createWorkspace(cwd, label, focus, sock ?? HERDR_SOCKET),
+    listTabs: (wsId, sock) => listTabs(wsId, sock ?? HERDR_SOCKET),
+    createTab: (wsId, label, cwd, focus, sock) => createTab(wsId, label, cwd, focus, sock ?? HERDR_SOCKET),
+    listPanes: (wsId, sock) => listPanes(wsId, sock ?? HERDR_SOCKET),
+    splitTargetPane: (paneId, cwd, dir, focus, sock) => splitTargetPane(paneId, cwd, dir, focus, sock ?? HERDR_SOCKET),
+    getPane: (paneId, sock, timeout) => getPane(paneId, sock ?? HERDR_SOCKET, timeout),
+    getAgent: (target, sock, timeout) => getAgent(target, sock ?? HERDR_SOCKET, timeout),
+    getPaneProcessInfo: (paneId, sock, timeout) => getPaneProcessInfo(paneId, sock ?? HERDR_SOCKET, timeout),
+    startAgent: (paneId, name, kind, args, sock) => startAgent(paneId, name, kind, args, sock ?? HERDR_SOCKET),
+    promptAgent: (paneId, text, sock) => promptAgent(paneId, text, sock ?? HERDR_SOCKET),
+    readAgent: (paneId, lines, sock) => readAgent(paneId, lines, sock ?? HERDR_SOCKET),
+  },
+  getSnapshot: () => snapshot,
+  getTerminalTitles: () => herdrTerminalTitles,
+  refresh,
+  scheduleRefresh,
+  alertMain,
+  now: () => Date.now(),
+});
 
 async function refresh(): Promise<void> {
   const now = Date.now();
@@ -82,11 +150,16 @@ async function refresh(): Promise<void> {
     console.error("workstream thread lookup failed:", err instanceof Error ? err.message : err);
   }
   const keepOf = (source: string): ReadonlySet<string> => keep.get(source) ?? new Set();
+  let rawHerdrAgents: Awaited<ReturnType<typeof listAgents>> = [];
   const raw = await collect(
     {
       herdr: async () => {
         const agents = await listAgents(HERDR_SOCKET);
+        rawHerdrAgents = agents;
         watcher.setPanes(agents.map((a) => a.pane_id));
+        herdrTerminalTitles = new Map(
+          agents.flatMap((a) => (a.terminal_title_stripped ? [[a.pane_id, a.terminal_title_stripped] as const] : [])),
+        );
         return agents.map(herdrAgentToView);
       },
       // Also keeps old parents of Claude subagents that are workstream threads (matched by cliSessionId), and no others.
@@ -105,10 +178,15 @@ async function refresh(): Promise<void> {
   let workstreams: WorkstreamView[] = [];
   let ideas: IdeaView[] = [];
   let rootFindings: Snapshot["rootFindings"] = {};
+  let boards: BoardView[] = [];
+  let boardSeats: BoardSeatView[] = [];
+  let boardTopics: BoardTopicView[] = [];
   const health = [...raw.health];
   try {
     const herdrOk = raw.health.some((h) => h.source === "herdr" && h.ok);
-    const rows = registry.reconcile(raw.agents, now, herdrOk);
+    const rows = registry.reconcile(raw.agents, now, herdrOk, {
+      verifyAgySession: (input) => agyCliReader.verify(input, now),
+    });
     // Places (4.15): no herdr pane labels are read or written any more; the idea map and the
     // workstream's stored orchestrator place every agent.
     // herdr agents that exited stay visible as "stopped" for AM_MAX_AGE_HOURS (workstream threads always),
@@ -124,7 +202,9 @@ async function refresh(): Promise<void> {
       rows.set(v.key, r);
       return v;
     });
-    agents = applyRegistry([...raw.agents, ...stopped], rows);
+    const finalized = finalizeKeys([...raw.agents, ...stopped], rows);
+    agents = applyRegistry(finalized.views, finalized.rows);
+    agents = enrichAgyCliViews(agents, finalized.rows, (ids) => agyCliReader.read(ids, now));
     const tasks = registry.latestTasks();
     const agentIdeas = registry.agentIdeas();
     const ideaLabels = registry.agentIdeaLabels();
@@ -170,6 +250,10 @@ async function refresh(): Promise<void> {
     registry.rememberThreadTitles(agents);
     followedUnavailable = unavailableFollowed(registry.threadRows(), new Set(agents.map((a) => a.id)), health);
     registry.recordStatuses(agents, now);
+    registry.boards.reconcileSeatAgents(agents, now);
+    boards = registry.boards.listBoards();
+    boardSeats = registry.boards.listAllSeatViews(agents);
+    boardTopics = registry.boards.listAllTopics();
     health.push({ source: "registry", ok: true, error: null, count: agents.length });
   } catch (err) {
     health.push({ source: "registry", ok: false, error: err instanceof Error ? err.message : String(err), count: 0 });
@@ -178,13 +262,46 @@ async function refresh(): Promise<void> {
   paneAuth = merged.pane;
   const usage = merged.usage;
   const followedMissing = followedUnavailable.length;
-  const next: Snapshot = { generatedAt: now, agents, health, followedMissing, followedUnavailable, workstreams, ideas, rootFindings, usage };
+  const next: Snapshot = {
+    generatedAt: now,
+    agents,
+    health,
+    followedMissing,
+    followedUnavailable,
+    workstreams,
+    ideas,
+    rootFindings,
+    usage,
+    boards,
+    boardSeats,
+    boardTopics,
+  };
   snapshot = next;
+  await dispatchRuntime.syncLiveLaunchArgs(next, rawHerdrAgents).catch(() => undefined);
   notifyAuth(next);
   notifyOrchestrators(next, now);
+  if (raw.health.some((h) => h.source === "herdr" && h.ok)) {
+    const tabs = await listTabs(null, HERDR_SOCKET).catch(() => []);
+    if (tabs.some((t) => t.label === "workers")) {
+      const spaces = await listWorkspaces(HERDR_SOCKET).catch(() => []);
+      dispatchRuntime.checkHandStartedWorkers(next, tabs, spaces);
+    }
+  }
+  runBoardSnapshot(next);
+  await syncOutboxWatchers(next);
 
   // Compare without the timestamp, so clients only get real changes.
-  const body = JSON.stringify({ agents: next.agents, health: next.health, followedUnavailable, workstreams, ideas, rootFindings });
+  const body = JSON.stringify({
+    agents: next.agents,
+    health: next.health,
+    followedUnavailable,
+    workstreams,
+    ideas,
+    rootFindings,
+    boards,
+    boardSeats,
+    boardTopics,
+  });
   if (body === snapshotBody) return;
   snapshotBody = body;
   const event = `data: ${JSON.stringify(next)}\n\n`;
@@ -195,30 +312,47 @@ async function refresh(): Promise<void> {
 let workerMemo = new Map<string, WorkerMemo>();
 let orchMemo = new Map<string, OrchMemo>();
 let workerBatch: Batch = new Map();
+const agyCliReader = createAgyCliReader();
 
 /**
- * Agreed with the user (2026-12-03): the server's notice is the orchestrator's main signal that a
- * worker's turn ended (workers cannot always report: Antigravity's sandbox blocks all outbound
- * connections). Turn ends are batched for 30 s and carry the pane's last lines; blocked and stopped
- * workers go at once. Only the user answers approvals, so a blocked worker or orchestrator also alerts
- * the workstream's Main thread directly. A crashed worker is revived by the orchestrator; a crashed
- * orchestrator is resumed once by the server.
+ * Agreed with the user (2026-12-03, updated 2026-12-04): the server's notice is the orchestrator's main
+ * signal that a worker's turn ended (workers cannot always report: Antigravity's sandbox blocks all
+ * outbound connections). After the 4s settle, ordinary turn ends are sent immediately when the
+ * orchestrator is idle/done, or held per workstream while it is working and flushed together as soon as
+ * it leaves working; blocked and stopped workers go at once. Only the user answers approvals, so a
+ * blocked worker or orchestrator also alerts the workstream's Main thread directly. A crashed worker is
+ * revived by the orchestrator; a crashed orchestrator is resumed once by the server.
  */
 function notifyOrchestrators(s: Snapshot, now: number): void {
   const wsList = s.workstreams ?? [];
+  const places = placeIndex(s.agents, wsList, s.ideas ?? [], s.boardSeats ?? []);
+  const refOf = (a: AgentView): string => livePaneOf(a) ?? a.stopped?.paneId ?? a.key;
+  const threadRefs = new Set(
+    s.agents
+      .filter((a) => {
+        const k = places.of(a).kind;
+        return k === "main" || k === "idea";
+      })
+      .map(refOf),
+  );
   const w = workerChanges(workerMemo, s.agents, wsList, s.ideas ?? [], now);
   workerMemo = w.memo;
-  const b = batchEvents(workerBatch, w.events, now);
-  workerBatch = b.batch;
+  const b = idleNoticeEvents(workerBatch, w.events, s.agents, wsList, now, threadRefs);
+  workerBatch = b.held;
   for (const [wsId, evs] of b.ready) void sendWorkerNotice(s, wsId, evs, now);
   for (const [wsId, evs] of w.events) {
+    if (!b.ready.has(wsId)) {
+      void dispatchRuntime
+        .onWorkerTurnEvents(s, wsId, evs, now)
+        .catch((err) => console.error("dispatch drain failed:", err));
+    }
     const ws = wsList.find((x) => x.id === wsId);
     for (const e of evs) if (e.kind === "blocked" && ws) void alertMain(s, ws, userAlertText(ws.name, e.ref, `worker${e.label ? ` "${e.label}"` : ""}`));
   }
   const o = orchestratorChanges(orchMemo, s.agents, wsList, now);
   orchMemo = o.memo;
   for (const e of o.events) {
-    const ref = e.orchestrator.herdr?.paneId ?? e.orchestrator.stopped?.paneId ?? e.orchestrator.key;
+    const ref = refOf(e.orchestrator);
     if (e.kind === "blocked") void alertMain(s, e.ws, userAlertText(e.ws.name, ref, "the orchestrator"));
     else void reviveOrchestrator(s, e.ws, e.orchestrator, e.revive, ref);
   }
@@ -233,7 +367,7 @@ function notifyAuth(s: Snapshot): void {
   const r = authAlerts(authAlerted, s.usage ?? []);
   authAlerted = r.alerted;
   const wsList = s.workstreams ?? [];
-  const places = placeIndex(s.agents, wsList, s.ideas ?? []);
+  const places = placeIndex(s.agents, wsList, s.ideas ?? [], s.boardSeats ?? []);
   for (const { provider, reason } of r.alerts) {
     const text = authAlertText(provider, reason);
     const targets = wsList.filter((ws) => places.members(ws.id).some((a) => a.id !== ws.orchestratorId && providerOfKind(a.kind) === provider));
@@ -245,7 +379,8 @@ function notifyAuth(s: Snapshot): void {
 async function sendWorkerNotice(s: Snapshot, wsId: string, events: WorkerEvent[], now: number): Promise<void> {
   const ws = (s.workstreams ?? []).find((x) => x.id === wsId);
   const orch = ws?.orchestratorId ? s.agents.find((a) => a.id === ws.orchestratorId) : undefined;
-  if (!orch || !orch.herdr || orch.stopped) return; // orchestratorChanges handles a stopped orchestrator.
+  const orchPane = orch ? livePaneOf(orch) : null;
+  if (!orch || !orchPane || orch.stopped) return; // orchestratorChanges handles a stopped orchestrator.
   const tails = new Map<string, string>();
   const auth = new Map<string, { provider: string; reason: string }>();
   for (const e of events) {
@@ -253,17 +388,22 @@ async function sendWorkerNotice(s: Snapshot, wsId: string, events: WorkerEvent[]
     if (!tail) continue;
     if (e.kind === "finished") tails.set(e.ref, tail);
     const reason = authErrorIn(tail);
-    const provider = providerOfKind(s.agents.find((a) => a.herdr?.paneId === e.ref)?.kind ?? "");
+    const provider = providerOfKind(s.agents.find((a) => livePaneOf(a) === e.ref)?.kind ?? "");
     if (reason && provider) {
       auth.set(e.ref, { provider, reason });
       paneAuth.set(provider, { reason, at: now });
     }
   }
+  const freshUsage = mergeAuth(s.usage ?? [], paneAuth);
+  paneAuth = freshUsage.pane;
+  void dispatchRuntime
+    .onWorkerTurnEvents({ ...s, usage: freshUsage.usage }, wsId, events, now, tails)
+    .catch((err) => console.error("dispatch drain failed:", err));
   const text = noticeText(events, tails, auth);
   const log = (outcome: "submitted" | "error", error: string | null) =>
     registry.logMessage({ from_agent_id: null, to_agent_id: orch.id, text, sent_at: now, via: "am", outcome, error });
   if (orch.status === "blocked") return void log("error", "the orchestrator is blocked at an approval or a question; worker notice not typed");
-  await promptAgent(orch.herdr.paneId, text, HERDR_SOCKET)
+  await promptAgent(orchPane, text, HERDR_SOCKET)
     .then(() => log("submitted", null))
     .catch((err) => log("error", err instanceof Error ? err.message : String(err)));
 }
@@ -429,6 +569,7 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
     sendJson(res, 200, body);
     return;
   }
+  if (await handleBoardRoute(boardRouteContext(), req, res, url, method)) return;
   if (url.pathname.startsWith("/api/act/") || url.pathname.startsWith("/api/workstreams") || url.pathname.startsWith("/api/ideas")) {
     await handleWrites(req, res, url, method);
     return;
@@ -491,9 +632,10 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
   sendJson(res, 404, { error: "not found" });
 }
 
-function actionContext(): ActionContext {
+function actionContext(): BoardActionContext {
   return {
     registry,
+    boardStore: registry.boards,
     agents: snapshot.agents,
     parentOf: parentMap(),
     prompt: (paneId, text) => promptAgent(paneId, text, HERDR_SOCKET),
@@ -503,8 +645,68 @@ function actionContext(): ActionContext {
     liveAgentKind: async (paneId) => (await listAgents(HERDR_SOCKET)).find((a) => a.pane_id === paneId)?.agent ?? null,
     now: () => Date.now(),
     workstreams: snapshot.workstreams ?? [],
+    boardSeats: snapshot.boardSeats ?? [],
     usage: snapshot.usage,
+    launchArgsByPane: dispatchRuntime.liveLaunchArgs(),
+    dispatchWorker: (input) => dispatchRuntime.dispatchFromAction(input),
+    isDispatchedWorker: (agentId) => dispatchRuntime.isDispatchedWorker(agentId),
+    onHandStartedAssign: ({ ws, agent, label }) =>
+      dispatchRuntime.alertHandStartedAssign({ snapshot, ws, agent, label }),
   };
+}
+
+function boardFlowContext(): BoardFlowContext {
+  return {
+    registry,
+    store: registry.boards,
+    snapshot,
+    herdrSocket: HERDR_SOCKET,
+    promptAgent: (paneId, text) => promptAgent(paneId, text, HERDR_SOCKET),
+    readAgent: (paneId, lines) => readAgent(paneId, lines, HERDR_SOCKET),
+    listAgents: () => listAgents(HERDR_SOCKET),
+    startAgent: (paneId, name, kind, args) => startAgent(paneId, name, kind, args, HERDR_SOCKET),
+    refresh,
+    scheduleRefresh,
+    now: () => Date.now(),
+  };
+}
+
+function boardRouteContext(): BoardRouteContext {
+  return {
+    actionContext,
+    flowContext: boardFlowContext,
+    flow: {
+      onUserBoardMessage,
+      onSeatBoardReply,
+      synthesizeTopic,
+      startBoardSeat,
+      reviveBoardSeat,
+      interruptTopic,
+    },
+    refresh,
+    scheduleRefresh,
+    sendJson,
+    readJson,
+  };
+}
+
+let boardSnapshotRunning = false;
+let boardSnapshotQueued: Snapshot | null = null;
+
+function runBoardSnapshot(s: Snapshot): void {
+  if (boardSnapshotRunning) {
+    boardSnapshotQueued = s;
+    return;
+  }
+  boardSnapshotRunning = true;
+  void onBoardSnapshot(boardFlowContext(), s)
+    .catch((err) => console.error("board onBoardSnapshot failed:", err))
+    .finally(() => {
+      boardSnapshotRunning = false;
+      const next = boardSnapshotQueued;
+      boardSnapshotQueued = null;
+      if (next) runBoardSnapshot(next);
+    });
 }
 
 /**
@@ -534,7 +736,7 @@ async function handleWrites(req: http.IncomingMessage, res: http.ServerResponse,
         ? resolveAgentRef(ref, snapshot.agents)
         : session
           ? snapshot.agents.find((a) => a.app?.id === session || a.app?.cliSessionId === session)
-            ?? snapshot.agents.find((a) => a.herdr?.agentSession === session)
+            ?? snapshot.agents.find((a) => a.herdr?.agentSession === session || a.session?.id === session)
           : undefined;
       if (!me || !me.id) {
         sendJson(res, 200, { agent: null, messages: [], text: "" });
@@ -545,7 +747,7 @@ async function handleWrites(req: http.IncomingMessage, res: http.ServerResponse,
       const messages = rows.map((r) => {
         const s = r.from_agent_id ? snapshot.agents.find((a) => a.id === r.from_agent_id) : undefined;
         const from = r.from_agent_id ? (s?.title ?? r.from_agent_id.slice(0, 8)) : r.via === "web" ? "the user" : "the Agent Manager";
-        return { from, fromRef: s ? (s.herdr?.paneId ?? s.key) : null, text: r.text, sentAt: r.sent_at };
+        return { from, fromRef: s ? (livePaneOf(s) ?? s.key) : null, text: r.text, sentAt: r.sent_at };
       });
       const text = messages.length
         ? `[Agent Manager] ${messages.length} message${messages.length === 1 ? "" : "s"} queued for you while you were idle. ` +
@@ -564,7 +766,7 @@ async function handleWrites(req: http.IncomingMessage, res: http.ServerResponse,
     }
     // Idea map (4.14): the orchestrator's writes, and the user's.
     if (method === "POST" && p === "/api/act/idea") {
-      const out = ideaAction(actionContext(), body);
+      const out = await ideaAction(actionContext(), body);
       await refresh();
       sendJson(res, 200, out);
       return;
@@ -700,7 +902,7 @@ async function handleWrites(req: http.IncomingMessage, res: http.ServerResponse,
     }
     sendJson(res, 404, { error: "not found" });
   } catch (err) {
-    if (err instanceof RegistryError) sendJson(res, err.status, { error: err.message });
+    if (err instanceof RegistryError || err instanceof DispatchError) sendJson(res, err.status, { error: err.message });
     else {
       console.error("write failed:", err);
       sendJson(res, 500, { error: "internal error" });
@@ -746,7 +948,7 @@ async function startOrchestrator(wsId: string, kind: unknown): Promise<string> {
   // "The" orchestrator: one per workstream. A running herdr one blocks a new start; a stopped one or one
   // in a desktop app (no herdr route) is replaced.
   const current = snapshot.agents.find((a) => a.id && a.id === ws.orchestratorId);
-  if (current?.herdr && !current.stopped) throw new RegistryError(409, `this workstream already has an orchestrator: ${current.title}`);
+  if (current && livePaneOf(current) && !current.stopped) throw new RegistryError(409, `this workstream already has an orchestrator: ${current.title}`);
   if (startingOrchestrators.has(wsId)) throw new RegistryError(409, "an orchestrator for this workstream is starting already");
   startingOrchestrators.add(wsId);
   try {
@@ -764,7 +966,7 @@ async function startOrchestratorIn(ws: WorkstreamView, kind: string, members: Ag
   let stored = false;
   for (let i = 0; i < 10 && !stored; i++) {
     await refresh();
-    const agent = snapshot.agents.find((a) => a.herdr?.paneId === pane && a.id);
+    const agent = snapshot.agents.find((a) => livePaneOf(a) === pane && a.id);
     if (agent) {
       registry.setOrchestrator(ws.id, agent.id);
       stored = true;
@@ -785,7 +987,7 @@ async function startOrchestratorIn(ws: WorkstreamView, kind: string, members: Ag
 
 /** Places of the current snapshot (4.15). */
 function places(): PlaceIndex {
-  return placeIndex(snapshot.agents, snapshot.workstreams ?? [], snapshot.ideas ?? []);
+  return placeIndex(snapshot.agents, snapshot.workstreams ?? [], snapshot.ideas ?? [], snapshot.boardSeats ?? []);
 }
 
 /** The herdr workspace of the agent's workstream: where most of its live herdr agents run. */
@@ -855,11 +1057,11 @@ async function handleAgentSub(
     else await handleOpen(res, agent);
     return;
   }
-  if (agent.source !== "herdr" || !agent.herdr) {
+  const paneId = livePaneOf(agent);
+  if (!paneId) {
     sendJson(res, 409, { error: "only herdr agents can be read or prompted from here; open the app instead" });
     return;
   }
-  const paneId = agent.herdr.paneId;
 
   if (action === "output" && method === "GET") {
     const lines = Math.min(Math.max(Number(url.searchParams.get("lines") ?? 120) || 120, 10), 1000);
@@ -943,6 +1145,7 @@ watcher.on("error", (err: Error) => console.error("herdr watcher:", err.message)
 
 await refresh();
 watcher.start();
+outboxWatcher.start();
 setInterval(scheduleRefresh, POLL_MS);
 // Keep SSE connections open through idle proxies and browsers.
 setInterval(() => {
@@ -967,6 +1170,7 @@ server.listen(PORT, HOST, () => {
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.on(signal, () => {
     watcher.stop();
+    outboxWatcher.stop();
     server.close();
     registry.close();
     process.exit(0);

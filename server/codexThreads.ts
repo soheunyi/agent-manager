@@ -70,3 +70,69 @@ export function resolveCodexThread(threadId: string, agents: AgentView[], names 
       : `no running herdr Codex pane is named "${name}" (Codex thread ${threadId}); use your herdr pane ID from your first prompt as ME`,
   };
 }
+
+export type CodexPaneSessionMatch =
+  | { status: "matched"; sessionId: string; title: string }
+  | { status: "ambiguous"; reason: string }
+  | { status: "mismatch"; reportedId: string; reportedName: string }
+  | { status: "none" };
+
+/** Groups Codex thread IDs by their trimmed thread_name in session_index.jsonl. */
+export function codexThreadIdsByName(names: ReadonlyMap<string, string>): Map<string, string[]> {
+  const byName = new Map<string, string[]>();
+  for (const [id, rawName] of names) {
+    const clean = rawName.trim();
+    if (!clean) continue;
+    const list = byName.get(clean);
+    if (list) list.push(id);
+    else byName.set(clean, [id]);
+  }
+  return byName;
+}
+
+/**
+ * Matches a live herdr Codex pane to a session_index.jsonl thread ID via its pane title
+ * when unique and unambiguous across both the index and live Codex panes.
+ */
+export function codexPaneSession(
+  agent: AgentView,
+  agents: readonly AgentView[],
+  names: ReadonlyMap<string, string> = codexThreadNames(),
+): CodexPaneSessionMatch {
+  if (agent.source !== "herdr" || agent.stopped || agent.kind !== "codex" || !agent.herdr) {
+    return { status: "none" };
+  }
+  const paneId = agent.herdr.paneId;
+  const reported = agent.herdr.agentSession || null;
+  const name = titleName(agent.title).trim();
+  const isPlaceholder = !name || agent.title === paneId || agent.title === `herdr:${paneId}`;
+
+  if (!isPlaceholder) {
+    const ids = codexThreadIdsByName(names).get(name) ?? [];
+    if (ids.length > 1) {
+      return { status: "ambiguous", reason: `${ids.length} Codex threads share title "${name}"` };
+    }
+    if (ids.length === 1) {
+      const matchingPanes = agents.filter(
+        (a) =>
+          a.source === "herdr" &&
+          !a.stopped &&
+          a.kind === "codex" &&
+          a.herdr &&
+          titleName(a.title).trim() === name,
+      );
+      if (matchingPanes.length > 1) {
+        return {
+          status: "ambiguous",
+          reason: `${matchingPanes.length} live herdr Codex panes share title "${name}"`,
+        };
+      }
+      return { status: "matched", sessionId: ids[0]!, title: name };
+    }
+  }
+
+  if (reported && names.has(reported)) {
+    return { status: "mismatch", reportedId: reported, reportedName: names.get(reported)! };
+  }
+  return { status: "none" };
+}

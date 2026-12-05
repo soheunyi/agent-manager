@@ -16,6 +16,10 @@ export interface HerdrAgent {
   tab_id: string;
   agent: string | null;
   agent_status: "idle" | "working" | "blocked" | "done" | "unknown";
+  interactive_ready?: boolean;
+  launch_pending?: boolean;
+  completion_seq?: number | null;
+  state_change_seq?: number;
   cwd?: string | null;
   foreground_cwd?: string | null;
   focused: boolean;
@@ -24,6 +28,51 @@ export interface HerdrAgent {
   agent_session?: { value: string } | null;
   /** Display tokens on the pane, merged over all metadata sources (last write wins). */
   tokens?: Record<string, string>;
+}
+
+/** Fields of herdr's TabInfo (protocol 22). */
+export interface HerdrTab {
+  tab_id: string;
+  workspace_id: string;
+  number: number;
+  label: string;
+  focused: boolean;
+  pane_count: number;
+  agent_status: "idle" | "working" | "blocked" | "done" | "unknown";
+}
+
+/** Fields of herdr's PaneInfo (protocol 22). */
+export interface HerdrPane {
+  pane_id: string;
+  terminal_id: string;
+  workspace_id: string;
+  tab_id: string;
+  focused: boolean;
+  agent: string | null;
+  agent_status: "idle" | "working" | "blocked" | "done" | "unknown";
+  cwd?: string | null;
+  foreground_cwd?: string | null;
+  label?: string | null;
+  title?: string | null;
+  terminal_title_stripped?: string | null;
+  agent_session?: { value: string } | null;
+  tokens?: Record<string, string>;
+}
+
+/** Foreground process entry returned by `herdr pane.process_info`. */
+export interface HerdrForegroundProcess {
+  pid: number;
+  name: string;
+  argv?: string[];
+  cmdline?: string;
+  cwd?: string;
+}
+
+/** Fields of herdr's `pane.process_info` result. */
+export interface HerdrProcessInfo {
+  pane_id: string;
+  shell_pid?: number;
+  foreground_processes?: HerdrForegroundProcess[];
 }
 
 export class HerdrError extends Error {
@@ -87,6 +136,26 @@ export async function listAgents(socketPath = DEFAULT_SOCKET): Promise<HerdrAgen
 }
 
 /**
+ * Fetches one agent by pane ID or unique agent name (herdr agent.get).
+ * Returns null when herdr reports the agent target is not found yet.
+ */
+export async function getAgent(
+  target: string,
+  socketPath = DEFAULT_SOCKET,
+  timeoutMs = 5000,
+): Promise<HerdrAgent | null> {
+  try {
+    const result = await herdrRequest<{ agent?: HerdrAgent }>("agent.get", { target }, socketPath, timeoutMs);
+    return result.agent ?? null;
+  } catch (err) {
+    if (err instanceof HerdrError && (err.code === "agent_not_found" || err.code === "pane_not_found" || err.code === "not_found")) {
+      return null;
+    }
+    throw err;
+  }
+}
+
+/**
  * Submits a prompt to the agent in a pane (text plus Enter as one ordered submission).
  * herdr refuses with code "agent_blocked" when the agent shows an approval or question dialog.
  * Success means the text was written, not that the agent started a turn.
@@ -101,9 +170,97 @@ export async function listPaneIds(socketPath = DEFAULT_SOCKET): Promise<Set<stri
   return new Set(result.panes.map((p) => p.pane_id));
 }
 
+/** Full pane info list, optionally scoped to one workspace (herdr pane.list). */
+export async function listPanes(workspaceId: string | null = null, socketPath = DEFAULT_SOCKET): Promise<HerdrPane[]> {
+  const params = workspaceId ? { workspace_id: workspaceId } : {};
+  const result = await herdrRequest<{ panes: HerdrPane[] }>("pane.list", params, socketPath);
+  return result.panes;
+}
+
+/** Fetches one pane by ID (herdr pane.get). Returns null when not found. */
+export async function getPane(paneId: string, socketPath = DEFAULT_SOCKET, timeoutMs = 5000): Promise<HerdrPane | null> {
+  try {
+    const result = await herdrRequest<{ pane?: HerdrPane }>("pane.get", { pane_id: paneId }, socketPath, timeoutMs);
+    return result.pane ?? null;
+  } catch (err) {
+    if (err instanceof HerdrError && (err.code === "pane_not_found" || err.code === "not_found")) {
+      return null;
+    }
+    throw err;
+  }
+}
+
+/** Fetches foreground process argv/cmdline for a pane (herdr pane.process_info). Returns null when unavailable. */
+export async function getPaneProcessInfo(
+  paneId: string,
+  socketPath = DEFAULT_SOCKET,
+  timeoutMs = 5000,
+): Promise<HerdrProcessInfo | null> {
+  try {
+    const result = await herdrRequest<{ process_info?: HerdrProcessInfo }>(
+      "pane.process_info",
+      { pane_id: paneId },
+      socketPath,
+      timeoutMs,
+    );
+    return result.process_info ?? null;
+  } catch (err) {
+    if (err instanceof HerdrError && (err.code === "pane_not_found" || err.code === "not_found")) {
+      return null;
+    }
+    throw err;
+  }
+}
+
+/** Sends literal text to a pane (herdr pane.send_text). */
+export async function sendPaneText(paneId: string, text: string, socketPath = DEFAULT_SOCKET): Promise<void> {
+  await herdrRequest("pane.send_text", { pane_id: paneId, text }, socketPath);
+}
+
+/** Sends key presses to a pane (herdr pane.send_keys). */
+export async function sendPaneKeys(paneId: string, keys: string[], socketPath = DEFAULT_SOCKET): Promise<void> {
+  await herdrRequest("pane.send_keys", { pane_id: paneId, keys }, socketPath);
+}
+
+/** Lists tabs, optionally scoped to one workspace (herdr tab.list). */
+export async function listTabs(workspaceId: string | null = null, socketPath = DEFAULT_SOCKET): Promise<HerdrTab[]> {
+  const params = workspaceId ? { workspace_id: workspaceId } : {};
+  const result = await herdrRequest<{ tabs: HerdrTab[] }>("tab.list", params, socketPath);
+  return result.tabs;
+}
+
+/** Creates a tab in a workspace without stealing focus by default (herdr tab.create). */
+export async function createTab(
+  workspaceId: string | null,
+  label: string | null = null,
+  cwd: string | null = null,
+  focus = false,
+  socketPath = DEFAULT_SOCKET,
+): Promise<{ tab: HerdrTab; root_pane: HerdrPane }> {
+  return await herdrRequest<{ tab: HerdrTab; root_pane: HerdrPane }>(
+    "tab.create",
+    { workspace_id: workspaceId, label, cwd, focus },
+    socketPath,
+  );
+}
+
 /** Makes a pane the focused pane in herdr (it need not run an agent). */
 export async function focusPane(paneId: string, socketPath = DEFAULT_SOCKET): Promise<void> {
   await herdrRequest("pane.focus", { pane_id: paneId }, socketPath);
+}
+
+/** Creates a workspace (returning workspace, tab, and root_pane), optionally unfocused (herdr workspace.create). */
+export async function createWorkspace(
+  cwd: string | null,
+  label: string | null = null,
+  focus = false,
+  socketPath = DEFAULT_SOCKET,
+): Promise<{ workspace: { workspace_id: string; label?: string | null }; tab: HerdrTab; root_pane: HerdrPane }> {
+  return await herdrRequest<{ workspace: { workspace_id: string; label?: string | null }; tab: HerdrTab; root_pane: HerdrPane }>(
+    "workspace.create",
+    { cwd, label, focus },
+    socketPath,
+  );
 }
 
 /** Creates a focused workspace in cwd (with an optional label) and returns its first pane. */
@@ -115,6 +272,24 @@ export async function createWorkspacePane(cwd: string | null, label: string | nu
 export async function listWorkspaces(socketPath = DEFAULT_SOCKET): Promise<{ workspace_id: string; label?: string | null }[]> {
   const result = await herdrRequest<{ workspaces: { workspace_id: string; label?: string | null }[] }>("workspace.list", {}, socketPath);
   return result.workspaces;
+}
+
+/** Splits a specific target pane (preserving focus when focus=false) and returns the new pane (herdr pane.split). */
+export async function splitTargetPane(
+  paneId: string,
+  cwd: string | null = null,
+  direction: "right" | "down" = "right",
+  focus = false,
+  socketPath = DEFAULT_SOCKET,
+): Promise<HerdrPane> {
+  const result = await herdrRequest<{ pane?: HerdrPane; pane_id?: string }>(
+    "pane.split",
+    { target_pane_id: paneId, direction, cwd, focus },
+    socketPath,
+  );
+  const pane = result.pane ?? (result.pane_id ? ({ pane_id: result.pane_id } as HerdrPane) : undefined);
+  if (!pane?.pane_id) throw new Error("herdr pane.split returned no pane ID");
+  return pane;
 }
 
 /** Splits a new focused pane in a workspace, in cwd, and returns its ID. */
@@ -129,6 +304,70 @@ export async function splitPaneIn(workspaceId: string, cwd: string | null, socke
   return id;
 }
 
+export const READY_TIMEOUT_MS = 60_000;
+export const READY_POLL_MS = 250;
+
+export interface WaitReadyOptions {
+  expectedKind: string;
+  expectedName?: string;
+  socketPath?: string;
+  timeoutMs?: number;
+  pollMs?: number;
+  now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
+  getAgent?: (target: string, socketPath: string, timeoutMs?: number) => Promise<HerdrAgent | null>;
+}
+
+/**
+ * Polls `herdr agent.get` until the intended pane/agent reports `interactive_ready: true`
+ * (and is not `launch_pending`), or throws a clear HerdrError on mismatch or timeout.
+ */
+export async function waitForAgentReady(paneId: string, opts: WaitReadyOptions): Promise<HerdrAgent> {
+  const timeoutMs = opts.timeoutMs ?? READY_TIMEOUT_MS;
+  const pollMs = opts.pollMs ?? READY_POLL_MS;
+  const now = opts.now ?? Date.now;
+  const wait = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const fetchAgent = opts.getAgent ?? getAgent;
+  const socket = opts.socketPath ?? DEFAULT_SOCKET;
+  const deadline = now() + timeoutMs;
+
+  while (true) {
+    const remaining = Math.max(1, deadline - now());
+    let agent: HerdrAgent | null = null;
+    try {
+      agent = await fetchAgent(paneId, socket, Math.min(5000, remaining));
+    } catch (err) {
+      if (!(err instanceof HerdrError && err.code === "timeout") || now() >= deadline) {
+        throw err;
+      }
+    }
+
+    if (agent && agent.pane_id === paneId) {
+      if (agent.launch_pending !== true && agent.agent && agent.agent !== opts.expectedKind) {
+        throw new HerdrError("unexpected_agent", `pane ${paneId} runs ${agent.agent} instead of ${opts.expectedKind}`);
+      }
+      if (agent.launch_pending !== true && opts.expectedName && agent.name && agent.name !== opts.expectedName) {
+        throw new HerdrError("unexpected_agent", `pane ${paneId} runs agent "${agent.name}" instead of "${opts.expectedName}"`);
+      }
+      if (agent.agent === opts.expectedKind && agent.interactive_ready === true && agent.launch_pending !== true) {
+        return agent;
+      }
+    }
+
+    if (now() >= deadline) {
+      const state = agent
+        ? `agent=${agent.agent ?? "none"}, status=${agent.agent_status}, interactive_ready=${String(agent.interactive_ready)}, launch_pending=${String(agent.launch_pending)}`
+        : "no agent found";
+      throw new HerdrError(
+        "timeout",
+        `agent ${opts.expectedName ?? opts.expectedKind} in ${paneId} did not become interactive_ready within ${timeoutMs} ms (${state})`,
+      );
+    }
+
+    await wait(Math.min(pollMs, Math.max(1, deadline - now())));
+  }
+}
+
 /**
  * Starts a supported agent in a pane that is at its shell prompt (herdr agent.start), with extra
  * agent arguments, and waits until herdr detects it ready.
@@ -141,6 +380,144 @@ export async function startAgent(
   socketPath = DEFAULT_SOCKET,
 ): Promise<void> {
   await herdrRequest("agent.start", { name, kind, pane_id: paneId, args, timeout_ms: 30_000 }, socketPath, 35_000);
+}
+
+export interface ResetPaneOptions {
+  socketPath?: string;
+  timeoutMs?: number;
+  pollMs?: number;
+  expectedKind?: string | null;
+  expectedSessionId?: string | null;
+  expectedName?: string | null;
+  now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
+  getPane?: (paneId: string, socketPath: string, timeoutMs?: number) => Promise<HerdrPane | null>;
+  getAgent?: (target: string, socketPath: string, timeoutMs?: number) => Promise<HerdrAgent | null>;
+  getPaneProcessInfo?: (paneId: string, socketPath: string, timeoutMs?: number) => Promise<HerdrProcessInfo | null>;
+  sendPaneText?: (paneId: string, text: string, socketPath: string) => Promise<void>;
+  sendPaneKeys?: (paneId: string, keys: string[], socketPath: string) => Promise<void>;
+}
+
+/**
+ * Exits any running agent in `paneId` back to its interactive shell prompt before restarting
+ * a fresh session in place. Refuses blocked/busy panes and aborts without typing keys if the
+ * pane becomes blocked or its occupant changes at any point (including during escalation).
+ */
+export async function resetPaneToShell(paneId: string, opts: ResetPaneOptions = {}): Promise<void> {
+  const timeoutMs = opts.timeoutMs ?? 12_000;
+  const pollMs = opts.pollMs ?? 200;
+  const now = opts.now ?? Date.now;
+  const wait = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const fetchPane = opts.getPane ?? getPane;
+  const fetchAgent = opts.getAgent;
+  const fetchProc = opts.getPaneProcessInfo;
+  const sendText = opts.sendPaneText ?? sendPaneText;
+  const sendKeys = opts.sendPaneKeys ?? sendPaneKeys;
+  const socket = opts.socketPath ?? DEFAULT_SOCKET;
+
+  let lockedKind = opts.expectedKind ?? null;
+  let lockedSession = opts.expectedSessionId ?? null;
+  let lockedName = opts.expectedName ?? null;
+  let lockedPids: Set<number> | null = null;
+
+  const inspectAndVerify = async (isInitial: boolean): Promise<{ done: boolean; pane: HerdrPane }> => {
+    const pane = await fetchPane(paneId, socket, 5000);
+    if (!pane) throw new HerdrError("pane_not_found", `pane ${paneId} ${isInitial ? "does not exist" : "closed while resetting"}`);
+
+    const liveAgent = fetchAgent ? await fetchAgent(paneId, socket, 5000).catch(() => null) : null;
+    const activeKind = liveAgent?.agent ?? pane.agent;
+
+    if (!activeKind) {
+      if (fetchProc) {
+        const info = await fetchProc(paneId, socket, 5000).catch(() => null);
+        const stillAgent = (info?.foreground_processes ?? []).some((p) => {
+          const base = (p.argv?.[0]?.split("/").pop() ?? p.name ?? "").toLowerCase();
+          return base === "claude" || base === "codex" || base === "agy" || base === "antigravity";
+        });
+        if (stillAgent) {
+          return { done: false, pane };
+        }
+      }
+      return { done: true, pane };
+    }
+
+    const status = liveAgent?.agent_status ?? pane.agent_status;
+    if (status === "blocked") {
+      throw new HerdrError("agent_blocked", `pane ${paneId} is blocked at an approval or question; refusing to type keys`);
+    }
+    if (isInitial && status !== "idle" && status !== "done") {
+      throw new HerdrError("agent_busy", `pane ${paneId} is ${status}, not available to reset`);
+    }
+
+    if (lockedKind && activeKind !== lockedKind) {
+      throw new HerdrError("occupant_changed", `pane ${paneId} occupant changed from ${lockedKind} to ${activeKind}`);
+    }
+    const liveSession = liveAgent?.agent_session?.value ?? pane.agent_session?.value ?? null;
+    if (lockedSession && liveSession && liveSession !== lockedSession) {
+      throw new HerdrError("occupant_changed", `pane ${paneId} session changed from ${lockedSession} to ${liveSession}`);
+    }
+    const liveName = liveAgent?.name ?? null;
+    if (lockedName && liveName && liveName !== lockedName) {
+      throw new HerdrError("occupant_changed", `pane ${paneId} agent name changed from ${lockedName} to ${liveName}`);
+    }
+
+    if (fetchProc) {
+      const info = await fetchProc(paneId, socket, 5000).catch(() => null);
+      const pids = new Set((info?.foreground_processes ?? []).map((p) => p.pid));
+      if (isInitial && pids.size > 0) {
+        lockedPids = pids;
+      } else if (!isInitial && lockedPids && lockedPids.size > 0 && pids.size > 0) {
+        const overlaps = [...pids].some((pid) => lockedPids!.has(pid));
+        if (!overlaps) {
+          throw new HerdrError("occupant_changed", `pane ${paneId} foreground process changed during reset`);
+        }
+      }
+    }
+
+    if (isInitial) {
+      lockedKind = lockedKind ?? activeKind;
+      lockedSession = lockedSession ?? liveSession;
+      lockedName = lockedName ?? liveName;
+    }
+
+    return { done: false, pane };
+  };
+
+  const initial = await inspectAndVerify(true);
+  if (initial.done) return;
+
+  await sendText(paneId, "/exit", socket);
+  const afterText = await inspectAndVerify(false);
+  if (afterText.done) return;
+  await sendKeys(paneId, ["enter"], socket);
+
+  const deadline = now() + timeoutMs;
+  let sentCtrlC = false;
+  let sentCtrlD = false;
+  const startedAt = now();
+
+  while (true) {
+    const check = await inspectAndVerify(false);
+    if (check.done) return;
+
+    const elapsed = now() - startedAt;
+    if (!sentCtrlC && elapsed >= Math.min(3000, timeoutMs / 3)) {
+      sentCtrlC = true;
+      await sendKeys(paneId, ["ctrl+c", "ctrl+c"], socket).catch(() => undefined);
+    } else if (!sentCtrlD && elapsed >= Math.min(6000, (timeoutMs * 2) / 3)) {
+      sentCtrlD = true;
+      await sendKeys(paneId, ["ctrl+d"], socket).catch(() => undefined);
+    }
+
+    if (now() >= deadline) {
+      throw new HerdrError(
+        "timeout",
+        `pane ${paneId} still runs ${check.pane.agent} after ${timeoutMs} ms; could not reset to shell`,
+      );
+    }
+
+    await wait(Math.min(pollMs, Math.max(1, deadline - now())));
+  }
 }
 
 /** Makes the agent's pane the focused pane in herdr. */

@@ -45,6 +45,7 @@ export function codexRowToView(row: CodexThreadRow, now: number): AgentView {
   return {
     ...VIEW_DEFAULTS,
     key: `codex-app:${row.id}`,
+    session: { product: "codex-app", id: row.id },
     source: "codex-app",
     kind: "codex",
     title: row.name || row.title || "(untitled)",

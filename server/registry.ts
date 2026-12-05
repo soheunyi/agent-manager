@@ -7,6 +7,10 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { IDEA_STATUSES, ROLES, type AgentPatch, type AgentView, type IdeaPending, type IdeaStatus, type Role } from "../shared/types.ts";
+import { BoardStore, deleteWorkstreamBoards, migrateBoardTables } from "./boardStore.ts";
+import { codexPaneSession, codexThreadNames, titleName, type CodexPaneSessionMatch } from "./codexThreads.ts";
+import { herdrProduct } from "./snapshot.ts";
+import type { AgySessionCheckInput, AgySessionVerdict } from "./sources/agyCli.ts";
 
 export const REGISTRY_FILE = path.join(os.homedir(), ".config", "agent-manager", "registry.db");
 
@@ -17,6 +21,8 @@ export interface RegistryRow {
   agent_session: string | null;
   pane_id: string | null;
   kind: string | null;
+  product?: string | null;
+  session_unknown?: number;
   role: Role;
   role_note: string;
   parent_id: string | null;
@@ -26,6 +32,21 @@ export interface RegistryRow {
   /** herdr agents: last title and folder seen, so a stopped agent can still be shown. */
   title?: string | null;
   cwd?: string | null;
+}
+
+export interface ReconcileOptions {
+  verifyAgySession?: (input: AgySessionCheckInput) => AgySessionVerdict;
+  codexNames?: ReadonlyMap<string, string>;
+}
+
+/** Optional schema capabilities for moving agent links across older registry.db schemas. */
+export interface AgentLinkSchemaCaps {
+  hasSeats?: boolean;
+  hasParentChanges?: boolean;
+  hasDispatchWorkers?: boolean;
+  hasOrchestratorId?: boolean;
+  hasIdeaLabel?: boolean;
+  hasThreadTitle?: boolean;
 }
 
 export interface MessageRow {
@@ -154,8 +175,21 @@ export interface StatusEventRow {
   at: number;
 }
 
+export interface DispatchWorkerRow {
+  agent_id: string;
+  workstream_id: string;
+  task: string | null;
+  label: string | null;
+  started_at: number;
+  last_task_at: number;
+  closed_at: number | null;
+}
+
+const rowRegistry = new WeakMap<RegistryRow, Registry>();
+
 export class Registry {
   private readonly db: DatabaseSync;
+  readonly boards: BoardStore;
   /** Agent id -> last recorded status. Loaded lazily from status_events. */
   private lastStatus: Map<string, string> | null = null;
   private lastPruneAt = 0;
@@ -259,13 +293,38 @@ export class Registry {
       create unique index if not exists agents_external on agents(source, external_id) where external_id is not null;
       create index if not exists agents_session on agents(source, agent_session);
       create index if not exists agents_pane on agents(source, pane_id) where ended_at is null;
+      create table if not exists dispatch_workers (
+        agent_id      text primary key,
+        workstream_id text not null,
+        task          text,
+        label         text,
+        started_at    integer not null,
+        last_task_at  integer not null,
+        closed_at     integer
+      );
+      create index if not exists dispatch_workers_ws on dispatch_workers(workstream_id, closed_at);
     `);
     this.ensureThreadTitle();
     this.ensureAgentColumns();
+    this.db.exec(`
+      create unique index if not exists agents_product_session
+        on agents(product, agent_session)
+        where product is not null and agent_session is not null;
+      create index if not exists agents_legacy_session
+        on agents(source, kind, agent_session)
+        where agent_session is not null;
+    `);
     this.ensureIdeaColumns();
     this.ensurePlaceColumns();
     const msgCols = (this.db.prepare("pragma table_info(messages)").all() as { name: string }[]).map((c) => c.name);
     if (!msgCols.includes("read_at")) this.db.exec("alter table messages add column read_at integer");
+    migrateBoardTables(this.db);
+    this.boards = new BoardStore(this.db);
+  }
+
+  /** Underlying SQLite handle (shared with BoardStore and migrations). */
+  getDatabase(): DatabaseSync {
+    return this.db;
   }
 
   /** Queued messages a desktop-app thread has not picked up yet, oldest first. */
@@ -326,6 +385,7 @@ export class Registry {
     if (agentId !== null) {
       if (!this.get(agentId)) throw new RegistryError(404, "unknown agent");
       if (this.workstreamOf(agentId) !== null) throw new RegistryError(409, "Main or an idea's thread cannot be the orchestrator");
+      if (this.boards.findSeatByAgentId(agentId)) throw new RegistryError(409, "an advisory board seat cannot be the orchestrator");
       const other = this.db.prepare("select id, name from workstreams where orchestrator_id = ? and id != ?").get(agentId, wsId) as
         | { id: string; name: string }
         | undefined;
@@ -342,11 +402,13 @@ export class Registry {
     }
   }
 
-  /** Adds agents.title and agents.cwd to a table created before they existed. No row changes. */
+  /** Adds agents.title, agents.cwd, agents.product and agents.session_unknown to older tables. No row changes. */
   private ensureAgentColumns(): void {
     const cols = new Set((this.db.prepare("pragma table_info(agents)").all() as { name: string }[]).map((c) => c.name));
     if (!cols.has("title")) this.db.exec("alter table agents add column title text");
     if (!cols.has("cwd")) this.db.exec("alter table agents add column cwd text");
+    if (!cols.has("product")) this.db.exec("alter table agents add column product text");
+    if (!cols.has("session_unknown")) this.db.exec("alter table agents add column session_unknown integer not null default 0");
   }
 
   /** Adds workstream_threads.title (last known title) to a table created before it existed. No row changes. */
@@ -442,39 +504,646 @@ export class Registry {
       .all(agentId, since) as unknown as StatusEventRow[];
   }
 
+  private track(row: RegistryRow): RegistryRow {
+    rowRegistry.set(row, this);
+    return row;
+  }
+
+  private trackAll(rows: RegistryRow[]): RegistryRow[] {
+    for (const r of rows) rowRegistry.set(r, this);
+    return rows;
+  }
+
   get(id: string): RegistryRow | undefined {
-    return this.db.prepare("select * from agents where id = ?").get(id) as RegistryRow | undefined;
+    const row = this.db.prepare("select * from agents where id = ?").get(id) as RegistryRow | undefined;
+    return row ? this.track(row) : undefined;
+  }
+
+  /** Finds the current live herdr agent row whose location is `paneId` (excluding transient unknown-kind placeholders). */
+  liveByPane(paneId: string): RegistryRow | undefined {
+    const row = this.db
+      .prepare(
+        "select * from agents where source = 'herdr' and ended_at is null and pane_id = ? and coalesce(kind, 'unknown') != 'unknown' order by created_at desc, rowid desc limit 1",
+      )
+      .get(paneId) as RegistryRow | undefined;
+    return row ? this.track(row) : undefined;
+  }
+
+  /**
+   * Detects incompatible uniqueness or role-exclusivity conflicts between `fromId` and `toId`
+   * before any links are moved. Returns human-readable conflict reasons (empty when safe to merge).
+   */
+  static agentLinkConflicts(db: DatabaseSync, fromId: string, toId: string, caps: AgentLinkSchemaCaps = {}): string[] {
+    if (fromId === toId) return [];
+    const hasSeats = caps.hasSeats ?? true;
+    const hasDispatchWorkers = caps.hasDispatchWorkers ?? true;
+    const hasOrchestratorId = caps.hasOrchestratorId ?? true;
+    const hasIdeaLabel = caps.hasIdeaLabel ?? true;
+
+    const conflicts: string[] = [];
+
+    const fromIdea = db
+      .prepare(`select idea_id, ${hasIdeaLabel ? "label" : "null as label"} from agent_ideas where agent_id = ?`)
+      .get(fromId) as { idea_id: string; label: string | null } | undefined;
+    const toIdea = db
+      .prepare(`select idea_id, ${hasIdeaLabel ? "label" : "null as label"} from agent_ideas where agent_id = ?`)
+      .get(toId) as { idea_id: string; label: string | null } | undefined;
+    if (fromIdea && toIdea) {
+      if (fromIdea.idea_id !== toIdea.idea_id) {
+        conflicts.push(`conflicting agent_ideas: ${toIdea.idea_id}, ${fromIdea.idea_id}`);
+      }
+      const fromLabel = fromIdea.label?.trim() || null;
+      const toLabel = toIdea.label?.trim() || null;
+      if (fromLabel && toLabel && fromLabel !== toLabel) {
+        conflicts.push(`conflicting idea labels: ${toLabel}, ${fromLabel}`);
+      }
+    }
+
+    const fromThread = db
+      .prepare("select workstream_id from workstream_threads where agent_id = ?")
+      .get(fromId) as { workstream_id: string } | undefined;
+    const toThread = db
+      .prepare("select workstream_id from workstream_threads where agent_id = ?")
+      .get(toId) as { workstream_id: string } | undefined;
+    if (fromThread && toThread && fromThread.workstream_id !== toThread.workstream_id) {
+      conflicts.push(`conflicting workstream_threads: ${toThread.workstream_id}, ${fromThread.workstream_id}`);
+    }
+
+    const mainWs = db
+      .prepare("select id from workstreams where main_agent_id in (?, ?)")
+      .all(fromId, toId) as { id: string }[];
+    const distinctMainWs = new Set(mainWs.map((w) => w.id));
+    if (distinctMainWs.size > 1) {
+      conflicts.push(`conflicting workstream main roles: ${[...distinctMainWs].join(", ")}`);
+    }
+    const threadWs = toThread?.workstream_id ?? fromThread?.workstream_id ?? null;
+    if (threadWs && distinctMainWs.size === 1 && !distinctMainWs.has(threadWs)) {
+      conflicts.push(`workstream main role (${[...distinctMainWs][0]}) conflicts with workstream_threads (${threadWs})`);
+    }
+
+    const orchWs = hasOrchestratorId
+      ? (db.prepare("select id from workstreams where orchestrator_id in (?, ?)").all(fromId, toId) as { id: string }[])
+      : [];
+    const distinctOrchWs = new Set(orchWs.map((w) => w.id));
+    if (distinctOrchWs.size > 1) {
+      conflicts.push(`conflicting workstream orchestrator roles: ${[...distinctOrchWs].join(", ")}`);
+    }
+
+    const activeSeats = hasSeats
+      ? (db
+          .prepare("select id, board_id, name from seats where agent_id in (?, ?) and active = 1")
+          .all(fromId, toId) as { id: string; board_id: string; name: string }[])
+      : [];
+    if (activeSeats.length > 1) {
+      conflicts.push(`multiple active board seats: ${activeSeats.map((s) => `${s.board_id}:${s.name}`).join(", ")}`);
+    }
+
+    const fromDispatch = hasDispatchWorkers
+      ? (db
+          .prepare("select workstream_id, label, task, closed_at from dispatch_workers where agent_id = ?")
+          .get(fromId) as
+          | { workstream_id: string; label: string | null; task: string | null; closed_at: number | null }
+          | undefined)
+      : undefined;
+    const toDispatch = hasDispatchWorkers
+      ? (db
+          .prepare("select workstream_id, label, task, closed_at from dispatch_workers where agent_id = ?")
+          .get(toId) as
+          | { workstream_id: string; label: string | null; task: string | null; closed_at: number | null }
+          | undefined)
+      : undefined;
+    if (fromDispatch && toDispatch) {
+      if (fromDispatch.workstream_id !== toDispatch.workstream_id) {
+        conflicts.push(`conflicting dispatch_workers workstreams: ${toDispatch.workstream_id}, ${fromDispatch.workstream_id}`);
+      }
+      const fromDLabel = fromDispatch.label?.trim() || null;
+      const toDLabel = toDispatch.label?.trim() || null;
+      if (fromDLabel && toDLabel && fromDLabel !== toDLabel) {
+        conflicts.push(`conflicting dispatch_workers labels: ${toDLabel}, ${fromDLabel}`);
+      }
+      const fromTask = fromDispatch.task?.trim() || null;
+      const toTask = toDispatch.task?.trim() || null;
+      if (fromDispatch.closed_at === null && toDispatch.closed_at === null && fromTask && toTask && fromTask !== toTask) {
+        conflicts.push(`conflicting active dispatch_workers tasks`);
+      }
+    }
+
+    const hasOrch = orchWs.length > 0;
+    const hasThreadOrMain = Boolean(fromThread || toThread || mainWs.length > 0);
+    const hasActiveSeat = activeSeats.length > 0;
+    const hasActiveDispatch = Boolean(
+      (fromDispatch && fromDispatch.closed_at === null) || (toDispatch && toDispatch.closed_at === null),
+    );
+
+    if (hasOrch && hasThreadOrMain) {
+      conflicts.push("cannot combine workstream orchestrator role with workstream_threads or main role");
+    }
+    if (hasOrch && hasActiveSeat) {
+      conflicts.push("cannot combine workstream orchestrator role with active board seat");
+    }
+    if (hasOrch && hasActiveDispatch) {
+      conflicts.push("cannot combine workstream orchestrator role with active dispatch worker");
+    }
+    if (hasThreadOrMain && hasActiveSeat) {
+      conflicts.push("cannot combine workstream_threads or main role with active board seat");
+    }
+    if (hasThreadOrMain && hasActiveDispatch) {
+      conflicts.push("cannot combine workstream_threads or main role with active dispatch worker");
+    }
+    if (hasActiveSeat && hasActiveDispatch) {
+      conflicts.push("cannot combine active board seat with active dispatch worker");
+    }
+
+    const ideaRow = toIdea ?? fromIdea;
+    if (ideaRow) {
+      if (hasOrch) conflicts.push("cannot combine workstream orchestrator role with agent_ideas link");
+      if (hasActiveSeat) conflicts.push("cannot combine active board seat with agent_ideas link");
+      const ideaWsRow = db.prepare("select workstream_id from ideas where id = ?").get(ideaRow.idea_id) as
+        | { workstream_id: string }
+        | undefined;
+      const ideaWs =
+        ideaWsRow?.workstream_id ??
+        (db.prepare("select id from workstreams where id = ?").get(ideaRow.idea_id) as { id: string } | undefined)?.id ??
+        null;
+      if (ideaWs) {
+        if (threadWs && threadWs !== ideaWs) {
+          conflicts.push(`agent_ideas workstream (${ideaWs}) conflicts with workstream_threads (${threadWs})`);
+        }
+        if (distinctMainWs.size === 1 && !distinctMainWs.has(ideaWs)) {
+          conflicts.push(`agent_ideas workstream (${ideaWs}) conflicts with workstream main role (${[...distinctMainWs][0]})`);
+        }
+        const activeDispatchWs =
+          toDispatch?.closed_at === null
+            ? toDispatch.workstream_id
+            : fromDispatch?.closed_at === null
+              ? fromDispatch.workstream_id
+              : null;
+        if (activeDispatchWs && activeDispatchWs !== ideaWs) {
+          conflicts.push(`agent_ideas workstream (${ideaWs}) conflicts with active dispatch worker (${activeDispatchWs})`);
+        }
+      }
+    }
+
+    return conflicts;
+  }
+
+  /**
+   * Moves all relational references from `fromId` to `toId` inside the caller's transaction.
+   * For 1:1 unique links (`agent_ideas`, `workstream_threads`, `dispatch_workers`), collapses only
+   * equivalent/compatible links; throws `RegistryError(409)` before any writes on conflict.
+   */
+  static moveAgentLinks(db: DatabaseSync, fromId: string, toId: string, caps: AgentLinkSchemaCaps = {}): void {
+    if (fromId === toId) return;
+    const conflicts = Registry.agentLinkConflicts(db, fromId, toId, caps);
+    if (conflicts.length > 0) {
+      throw new RegistryError(409, `cannot merge agent links (${fromId} -> ${toId}): ${conflicts.join("; ")}`);
+    }
+    const hasSeats = caps.hasSeats ?? true;
+    const hasParentChanges = caps.hasParentChanges ?? true;
+    const hasDispatchWorkers = caps.hasDispatchWorkers ?? true;
+    const hasOrchestratorId = caps.hasOrchestratorId ?? true;
+    const hasIdeaLabel = caps.hasIdeaLabel ?? true;
+    const hasThreadTitle = caps.hasThreadTitle ?? true;
+
+    // 1. agent_ideas (1:1 primary key on agent_id)
+    const fromIdea = db
+      .prepare(`select ${hasIdeaLabel ? "label" : "null as label"} from agent_ideas where agent_id = ?`)
+      .get(fromId) as { label: string | null } | undefined;
+    if (fromIdea) {
+      const toIdea = db.prepare("select agent_id from agent_ideas where agent_id = ?").get(toId);
+      if (!toIdea) {
+        db.prepare("update agent_ideas set agent_id = ? where agent_id = ?").run(toId, fromId);
+      } else {
+        if (hasIdeaLabel && fromIdea.label) {
+          db.prepare("update agent_ideas set label = ? where agent_id = ? and (label is null or label = '')").run(
+            fromIdea.label,
+            toId,
+          );
+        }
+        db.prepare("delete from agent_ideas where agent_id = ?").run(fromId);
+      }
+    }
+
+    // 2. workstream_threads (1:1 primary key on agent_id)
+    const fromThread = db
+      .prepare(`select added_at, ${hasThreadTitle ? "title" : "null as title"} from workstream_threads where agent_id = ?`)
+      .get(fromId) as { added_at: number; title: string | null } | undefined;
+    if (fromThread) {
+      const toThread = db.prepare("select agent_id from workstream_threads where agent_id = ?").get(toId);
+      if (!toThread) {
+        db.prepare("update workstream_threads set agent_id = ? where agent_id = ?").run(toId, fromId);
+      } else {
+        if (hasThreadTitle && fromThread.title) {
+          db.prepare("update workstream_threads set title = ? where agent_id = ? and (title is null or title = '')").run(
+            fromThread.title,
+            toId,
+          );
+        }
+        db.prepare("update workstream_threads set added_at = min(added_at, ?) where agent_id = ?").run(
+          fromThread.added_at,
+          toId,
+        );
+        db.prepare("delete from workstream_threads where agent_id = ?").run(fromId);
+      }
+    }
+
+    // 3. messages (both directions)
+    db.prepare("update messages set to_agent_id = ? where to_agent_id = ?").run(toId, fromId);
+    db.prepare("update messages set from_agent_id = ? where from_agent_id = ?").run(toId, fromId);
+
+    // 4. agent_tasks
+    db.prepare("update agent_tasks set agent_id = ? where agent_id = ?").run(toId, fromId);
+
+    // 5. status_events
+    db.prepare("update status_events set agent_id = ? where agent_id = ?").run(toId, fromId);
+
+    // 6. board seats (seats table)
+    if (hasSeats) {
+      db.prepare("update seats set agent_id = ? where agent_id = ?").run(toId, fromId);
+    }
+
+    // 7. dispatch_workers (1:1 primary key on agent_id)
+    if (hasDispatchWorkers) {
+      const fromDispatch = db
+        .prepare("select task, label, started_at, last_task_at, closed_at from dispatch_workers where agent_id = ?")
+        .get(fromId) as
+        | { task: string | null; label: string | null; started_at: number; last_task_at: number; closed_at: number | null }
+        | undefined;
+      if (fromDispatch) {
+        const toDispatch = db
+          .prepare("select closed_at from dispatch_workers where agent_id = ?")
+          .get(toId) as { closed_at: number | null } | undefined;
+        if (!toDispatch) {
+          db.prepare("update dispatch_workers set agent_id = ? where agent_id = ?").run(toId, fromId);
+        } else if (fromDispatch.closed_at === null && toDispatch.closed_at !== null) {
+          db.prepare("delete from dispatch_workers where agent_id = ?").run(toId);
+          db.prepare("update dispatch_workers set agent_id = ? where agent_id = ?").run(toId, fromId);
+        } else {
+          db.prepare(
+            `update dispatch_workers
+                set started_at = min(started_at, ?),
+                    last_task_at = max(last_task_at, ?),
+                    task = coalesce(nullif(task, ''), ?),
+                    label = coalesce(nullif(label, ''), ?)
+              where agent_id = ?`,
+          ).run(fromDispatch.started_at, fromDispatch.last_task_at, fromDispatch.task, fromDispatch.label, toId);
+          db.prepare("delete from dispatch_workers where agent_id = ?").run(fromId);
+        }
+      }
+    }
+
+    // 8. children (agents.parent_id) without introducing a self-loop
+    db.prepare("update agents set parent_id = ? where parent_id = ? and id != ?").run(toId, fromId, toId);
+    db.prepare("update agents set parent_id = null where id = ? and parent_id = ?").run(toId, fromId);
+
+    // 9. workstream main & orchestrator roles
+    db.prepare("update workstreams set main_agent_id = ? where main_agent_id = ?").run(toId, fromId);
+    if (hasOrchestratorId) {
+      db.prepare("update workstreams set orchestrator_id = ? where orchestrator_id = ?").run(toId, fromId);
+    }
+
+    // 10. parent_changes audit log
+    if (hasParentChanges) {
+      db.prepare("update parent_changes set agent_id = ? where agent_id = ?").run(toId, fromId);
+      db.prepare("update parent_changes set old_parent_id = ? where old_parent_id = ?").run(toId, fromId);
+      db.prepare("update parent_changes set new_parent_id = ? where new_parent_id = ?").run(toId, fromId);
+    }
+  }
+
+  /** Moves all relational references from `fromId` to `toId` on this registry's database. */
+  moveAgentLinks(fromId: string, toId: string): void {
+    Registry.moveAgentLinks(this.db, fromId, toId);
+    this.lastStatus = null;
   }
 
   /**
    * Matches every view to a registry row, inserting rows for new agents.
-   * herdr agents match by agent session first, then by live pane ID with the same kind
-   * (pane IDs change after a pane move; a different kind in the same pane is a new agent).
-   * When herdrOk is true, live herdr rows that were not seen get ended_at.
-   * Returns view key -> row.
+   * Rules 1-4:
+   * 1. Non-agy-cli with session: match `(product, session)` across panes (subject to Pass 0 uniqueness).
+   * 2. agy-cli with session: retain pane's first session; accept a new/resumed session only when verified
+   *    against the agy-cli store (or optimistically on an unverified temporary `pane:<id>` row per D2).
+   * 3. No session (or conflict/flicker fallback): retain live pane row of same product, else create temporary row.
+   * 4. Replaced or unseen herdr rows (when herdrOk is true, excluding panes with transient `unknown` kind per D6)
+   *    get `ended_at`.
+   * Returns INPUT view key -> row (D1).
    */
-  reconcile(views: AgentView[], now: number, herdrOk: boolean): Map<string, RegistryRow> {
+  reconcile(views: AgentView[], now: number, herdrOk: boolean, options: ReconcileOptions = {}): Map<string, RegistryRow> {
     const out = new Map<string, RegistryRow>();
     const seenHerdr = new Set<string>();
+    const unknownPanes = new Set<string>();
     this.db.exec("begin");
     try {
       for (const v of views) {
-        const row = v.source === "herdr" ? this.matchHerdr(v, now) : this.matchExternal(v, now);
-        out.set(v.key, row);
-        if (v.source === "herdr") {
-          seenHerdr.add(row.id);
-          const cwd = v.projects[0] ?? null;
-          if (row.title !== v.title || row.cwd !== cwd) {
-            this.db.prepare("update agents set title = ?, cwd = ? where id = ?").run(v.title, cwd, row.id);
+        if (v.source !== "herdr") out.set(v.key, this.track(this.matchExternal(v, now)));
+      }
+
+      const findLivePaneRow = (paneId: string): RegistryRow | undefined => this.liveByPane(paneId);
+
+      const findLiveUnknownRow = (paneId: string): RegistryRow | undefined =>
+        this.db
+          .prepare(
+            "select * from agents where source = 'herdr' and ended_at is null and pane_id = ? and coalesce(kind, 'unknown') = 'unknown' order by created_at desc, rowid desc limit 1",
+          )
+          .get(paneId) as RegistryRow | undefined;
+
+      const findByProductSession = (product: string, kind: string, session: string): RegistryRow | undefined =>
+        this.db
+          .prepare(
+            `select * from agents
+              where (product = ? or (product is null and source = 'herdr' and kind = ?))
+                and agent_session = ?
+              order by (product is not null) desc, (ended_at is null) desc, created_at asc, id asc
+              limit 1`,
+          )
+          .get(product, kind, session) as RegistryRow | undefined;
+
+      const safeProductFor = (rowId: string, product: string | null, agentSession: string | null): string | null => {
+        if (!product) return null;
+        if (!agentSession) return product;
+        const conflict = this.db
+          .prepare("select id from agents where product = ? and agent_session = ? and id != ? limit 1")
+          .get(product, agentSession, rowId);
+        return conflict ? null : product;
+      };
+
+      const endRow = (id: string): void => {
+        this.db.prepare("update agents set ended_at = ? where id = ?").run(now, id);
+      };
+
+      const adoptRowInto = (fromRow: RegistryRow, toRow: RegistryRow): RegistryRow => {
+        this.moveAgentLinks(fromRow.id, toRow.id);
+        const role = toRow.role === "unassigned" && fromRow.role !== "unassigned" ? fromRow.role : toRow.role;
+        const role_note = !toRow.role_note && fromRow.role_note ? fromRow.role_note : toRow.role_note;
+        let parent_id = !toRow.parent_id && fromRow.parent_id && fromRow.parent_id !== toRow.id ? fromRow.parent_id : toRow.parent_id;
+        if (parent_id === fromRow.id) parent_id = null;
+        if (role !== toRow.role || role_note !== toRow.role_note || parent_id !== toRow.parent_id) {
+          this.db.prepare("update agents set role = ?, role_note = ?, parent_id = ? where id = ?").run(role, role_note, parent_id, toRow.id);
+          return { ...toRow, role, role_note, parent_id };
+        }
+        return toRow;
+      };
+
+      const hasUnknownSession = (r: RegistryRow): boolean => !r.agent_session || (r.session_unknown ?? 0) === 1;
+
+      const adoptionConflicts = (fromRow: RegistryRow, toRow: RegistryRow): string[] => {
+        const conflicts = Registry.agentLinkConflicts(this.db, fromRow.id, toRow.id);
+        if (fromRow.role !== "unassigned" && toRow.role !== "unassigned" && fromRow.role !== toRow.role) {
+          conflicts.push(`conflicting roles: ${toRow.role}, ${fromRow.role}`);
+        }
+        const fromParent = fromRow.parent_id && fromRow.parent_id !== toRow.id ? fromRow.parent_id : null;
+        const toParent = toRow.parent_id && toRow.parent_id !== fromRow.id ? toRow.parent_id : null;
+        if (fromParent && toParent && fromParent !== toParent) {
+          conflicts.push(`conflicting parent_id values: ${toParent}, ${fromParent}`);
+        }
+        return conflicts;
+      };
+
+      // Pass 0: resolve cross-pane claims for `(product, reportedSession)` deterministically.
+      const codexNames = options.codexNames ?? codexThreadNames();
+      const codexMatches = new Map<number, CodexPaneSessionMatch>();
+      const getCodexMatch = (idx: number, view: AgentView): CodexPaneSessionMatch => {
+        let m = codexMatches.get(idx);
+        if (!m) {
+          m = codexPaneSession(view, views, codexNames);
+          codexMatches.set(idx, m);
+        }
+        return m;
+      };
+
+      interface Claim {
+        idx: number;
+        paneId: string;
+        product: string;
+        session: string;
+        rank: number;
+      }
+      const claimsByKey = new Map<string, Claim[]>();
+      const viewClaims = new Map<number, { claimKey: string; session: string; rank: number }>();
+
+      for (let i = 0; i < views.length; i++) {
+        const v = views[i]!;
+        if (v.source !== "herdr" || !v.herdr) continue;
+        const product = herdrProduct(v.kind);
+        if (!product) continue;
+
+        let reportedSession = v.herdr.agentSession || null;
+        if (product === "codex") {
+          const cm = getCodexMatch(i, v);
+          if (cm.status === "matched") reportedSession = cm.sessionId;
+          else if (cm.status === "ambiguous" || cm.status === "mismatch") reportedSession = null;
+        }
+        if (!reportedSession) continue;
+
+        const paneId = v.herdr.paneId;
+        const paneCwd = v.projects[0] ?? null;
+        const livePaneRow = findLivePaneRow(paneId);
+        const sameProduct = livePaneRow ? herdrProduct(livePaneRow.kind) === product : false;
+
+        let rank = 0;
+        if (livePaneRow && sameProduct && livePaneRow.agent_session === reportedSession) {
+          rank = 3;
+        } else if (product === "agy-cli") {
+          const verdict: AgySessionVerdict = options.verifyAgySession
+            ? options.verifyAgySession({ candidateSession: reportedSession, currentRow: livePaneRow ?? null, paneCwd })
+            : livePaneRow?.agent_session
+              ? "rejected"
+              : "unverified";
+          if (verdict !== "rejected") {
+            if (!livePaneRow || !sameProduct || livePaneRow.agent_session === null) {
+              rank = verdict === "verified" ? 2.5 : 2;
+            } else if (verdict === "verified") {
+              rank = 1;
+            }
           }
+        } else {
+          rank = !livePaneRow || !sameProduct || livePaneRow.agent_session === null ? 2 : 1;
+        }
+
+        if (rank > 0) {
+          const claimKey = `${product}\0${reportedSession}`;
+          viewClaims.set(i, { claimKey, session: reportedSession, rank });
+          const list = claimsByKey.get(claimKey) ?? [];
+          list.push({ idx: i, paneId, product, session: reportedSession, rank });
+          claimsByKey.set(claimKey, list);
         }
       }
+
+      const winners = new Map<string, number>();
+      for (const [claimKey, list] of claimsByKey) {
+        const maxRank = Math.max(...list.map((c) => c.rank));
+        const top = list.filter((c) => c.rank === maxRank);
+        if (top.length === 1) {
+          winners.set(claimKey, top[0]!.idx);
+        } else if (top[0]!.product === "agy-cli" && maxRank === 1) {
+          // Ambiguous competing existing agy panes: neither switches.
+          continue;
+        } else {
+          top.sort((a, b) => a.paneId.localeCompare(b.paneId) || a.idx - b.idx);
+          winners.set(claimKey, top[0]!.idx);
+        }
+      }
+
+      // Pass 1: process winners (highest rank first), then losers/session-less (Rule 3), then unknown-kind (D6).
+      const winnerIdx: number[] = [];
+      const fallbackIdx: number[] = [];
+      const unknownIdx: number[] = [];
+      for (let i = 0; i < views.length; i++) {
+        const v = views[i]!;
+        if (v.source !== "herdr" || !v.herdr) continue;
+        const product = herdrProduct(v.kind);
+        if (!product) {
+          unknownIdx.push(i);
+          unknownPanes.add(v.herdr.paneId);
+        } else {
+          const claim = viewClaims.get(i);
+          if (claim && winners.get(claim.claimKey) === i) winnerIdx.push(i);
+          else fallbackIdx.push(i);
+        }
+      }
+      winnerIdx.sort((a, b) => viewClaims.get(b)!.rank - viewClaims.get(a)!.rank || a - b);
+
+      const finishHerdrView = (v: AgentView, row: RegistryRow): RegistryRow => {
+        seenHerdr.add(row.id);
+        const cwd = v.projects[0] ?? null;
+        if (row.title !== v.title || row.cwd !== cwd) {
+          this.db.prepare("update agents set title = ?, cwd = ? where id = ?").run(v.title, cwd, row.id);
+          row = { ...row, title: v.title, cwd };
+        }
+        out.set(v.key, this.track(row));
+        return row;
+      };
+
+      for (const i of winnerIdx) {
+        const v = views[i]!;
+        const h = v.herdr!;
+        const product = herdrProduct(v.kind)!;
+        const reportedSession = viewClaims.get(i)!.session;
+        const livePaneRow = findLivePaneRow(h.paneId);
+        const bySession = findByProductSession(product, v.kind, reportedSession);
+
+        let row: RegistryRow;
+        if (bySession) {
+          const sourceToAdopt =
+            livePaneRow && livePaneRow.id !== bySession.id && herdrProduct(livePaneRow.kind) === product && hasUnknownSession(livePaneRow)
+              ? livePaneRow
+              : !livePaneRow
+                ? (() => {
+                    const unk = findLiveUnknownRow(h.paneId);
+                    return unk && unk.id !== bySession.id ? unk : null;
+                  })()
+                : null;
+
+          if (sourceToAdopt && adoptionConflicts(sourceToAdopt, bySession).length > 0) {
+            // Incompatible uniqueness/exclusivity conflict: defer adoption, keep L live and leave R untouched.
+            const sessionUnknown = sourceToAdopt.agent_session ? (sourceToAdopt.session_unknown ?? 0) : 1;
+            const nextProduct =
+              sourceToAdopt.kind === "unknown"
+                ? null
+                : (sourceToAdopt.product ?? safeProductFor(sourceToAdopt.id, product, sourceToAdopt.agent_session));
+            this.db
+              .prepare("update agents set product = ?, last_seen_at = ?, ended_at = null, session_unknown = ? where id = ?")
+              .run(nextProduct, now, sessionUnknown, sourceToAdopt.id);
+            row = { ...sourceToAdopt, product: nextProduct, last_seen_at: now, ended_at: null, session_unknown: sessionUnknown };
+          } else {
+            const nextProduct = bySession.product ?? safeProductFor(bySession.id, product, reportedSession);
+            this.db
+              .prepare("update agents set pane_id = ?, kind = ?, product = ?, last_seen_at = ?, ended_at = null, session_unknown = 0 where id = ?")
+              .run(h.paneId, v.kind, nextProduct, now, bySession.id);
+            row = { ...bySession, pane_id: h.paneId, kind: v.kind, product: nextProduct, last_seen_at: now, ended_at: null, session_unknown: 0 };
+            if (sourceToAdopt) {
+              row = adoptRowInto(sourceToAdopt, row);
+              endRow(sourceToAdopt.id);
+            } else if (livePaneRow && livePaneRow.id !== bySession.id) {
+              // Rule 4 / D4: superseded row with its own known session or different product ends; never move links.
+              endRow(livePaneRow.id);
+            }
+          }
+        } else if (livePaneRow && herdrProduct(livePaneRow.kind) === product && livePaneRow.agent_session === null) {
+          // Q5: re-key live temporary pane row in-place while retaining agents.id and all links.
+          const nextProduct = livePaneRow.product ?? safeProductFor(livePaneRow.id, product, reportedSession);
+          this.db
+            .prepare("update agents set agent_session = ?, product = ?, last_seen_at = ?, ended_at = null, session_unknown = 0 where id = ?")
+            .run(reportedSession, nextProduct, now, livePaneRow.id);
+          row = { ...livePaneRow, agent_session: reportedSession, product: nextProduct, last_seen_at: now, ended_at: null, session_unknown: 0 };
+        } else {
+          row = this.insert(v, now, null, reportedSession, h.paneId, product, 0);
+          if (livePaneRow) {
+            if (herdrProduct(livePaneRow.kind) === product && hasUnknownSession(livePaneRow)) {
+              row = adoptRowInto(livePaneRow, row);
+            }
+            endRow(livePaneRow.id);
+          } else {
+            const liveUnknown = findLiveUnknownRow(h.paneId);
+            if (liveUnknown) {
+              row = adoptRowInto(liveUnknown, row);
+              endRow(liveUnknown.id);
+            }
+          }
+        }
+        finishHerdrView(v, row);
+      }
+
+      for (const i of fallbackIdx) {
+        const v = views[i]!;
+        const h = v.herdr!;
+        const product = herdrProduct(v.kind)!;
+        const livePaneRow = findLivePaneRow(h.paneId);
+        const codexContradicted = (() => {
+          if (product !== "codex" || !livePaneRow?.agent_session) return false;
+          const paneTitle = titleName(v.title).trim();
+          const isPlaceholder = !paneTitle || v.title === h.paneId || v.title === `herdr:${h.paneId}`;
+          if (isPlaceholder) return false;
+          const knownName = codexNames.get(livePaneRow.agent_session);
+          return knownName !== undefined && knownName.trim() !== paneTitle;
+        })();
+        let row: RegistryRow;
+        if (livePaneRow && herdrProduct(livePaneRow.kind) === product && !codexContradicted) {
+          // Rule 3 / flicker rejection / conflict fallback: keep pane's existing row and retained session.
+          const sessionUnknown = livePaneRow.agent_session ? 0 : 1;
+          const nextProduct = livePaneRow.product ?? safeProductFor(livePaneRow.id, product, livePaneRow.agent_session);
+          this.db
+            .prepare("update agents set product = ?, last_seen_at = ?, ended_at = null, session_unknown = ? where id = ?")
+            .run(nextProduct, now, sessionUnknown, livePaneRow.id);
+          row = { ...livePaneRow, product: nextProduct, last_seen_at: now, ended_at: null, session_unknown: sessionUnknown };
+        } else {
+          row = this.insert(v, now, null, null, h.paneId, product, 1);
+          if (livePaneRow) {
+            endRow(livePaneRow.id);
+          } else {
+            const liveUnknown = findLiveUnknownRow(h.paneId);
+            if (liveUnknown) {
+              row = adoptRowInto(liveUnknown, row);
+              endRow(liveUnknown.id);
+            }
+          }
+        }
+        finishHerdrView(v, row);
+      }
+
+      for (const i of unknownIdx) {
+        const v = views[i]!;
+        const h = v.herdr!;
+        // D6: unknown-kind views must never end or replace an existing live pane row that scan.
+        const liveUnknown = findLiveUnknownRow(h.paneId);
+        let row: RegistryRow;
+        if (liveUnknown) {
+          this.db.prepare("update agents set last_seen_at = ?, ended_at = null, session_unknown = 1 where id = ?").run(now, liveUnknown.id);
+          row = { ...liveUnknown, last_seen_at: now, ended_at: null, session_unknown: 1 };
+        } else {
+          row = this.insert(v, now, null, null, h.paneId, null, 1);
+        }
+        finishHerdrView(v, row);
+      }
+
       if (herdrOk) {
         const live = this.db
-          .prepare("select id from agents where source = 'herdr' and ended_at is null")
-          .all() as { id: string }[];
-        const end = this.db.prepare("update agents set ended_at = ? where id = ?");
-        for (const { id } of live) if (!seenHerdr.has(id)) end.run(now, id);
+          .prepare("select id, pane_id, kind from agents where source = 'herdr' and ended_at is null")
+          .all() as { id: string; pane_id: string | null; kind: string | null }[];
+        for (const r of live) {
+          if (seenHerdr.has(r.id)) continue;
+          if (r.pane_id && unknownPanes.has(r.pane_id) && r.kind !== "unknown") continue;
+          endRow(r.id);
+        }
       }
       this.db.exec("commit");
     } catch (err) {
@@ -486,16 +1155,25 @@ export class Registry {
 
   /** herdr agents that stopped at or after `since`, newest first. They are shown as stopped rows. */
   recentlyStoppedHerdr(since: number): RegistryRow[] {
-    return this.db
+    const rows = this.db
       // kind "unknown": herdr lists a pane briefly before it detects the agent kind (for example while an
       // agent starts). Such records are not real agents to show.
       .prepare(
         "select * from agents where source = 'herdr' and ended_at is not null and ended_at >= ? and coalesce(kind, 'unknown') != 'unknown' order by ended_at desc limit 100",
       )
       .all(since) as unknown as RegistryRow[];
+    return this.trackAll(rows);
   }
 
-  private insert(v: AgentView, now: number, externalId: string | null, agentSession: string | null, paneId: string | null): RegistryRow {
+  private insert(
+    v: AgentView,
+    now: number,
+    externalId: string | null,
+    agentSession: string | null,
+    paneId: string | null,
+    product: string | null = null,
+    sessionUnknown = 0,
+  ): RegistryRow {
     const row: RegistryRow = {
       id: crypto.randomUUID(),
       source: v.source,
@@ -503,6 +1181,8 @@ export class Registry {
       agent_session: agentSession,
       pane_id: paneId,
       kind: v.kind,
+      product,
+      session_unknown: sessionUnknown,
       // Native children (subagents) default to executor; everything else waits for the user.
       role: v.parentSource ? "executor" : "unassigned",
       role_note: "",
@@ -513,10 +1193,10 @@ export class Registry {
     };
     this.db
       .prepare(
-        `insert into agents (id, source, external_id, agent_session, pane_id, kind, role, role_note, parent_id, created_at, last_seen_at, ended_at)
-         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `insert into agents (id, source, external_id, agent_session, pane_id, kind, product, session_unknown, role, role_note, parent_id, created_at, last_seen_at, ended_at)
+         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(row.id, row.source, externalId, agentSession, paneId, row.kind, row.role, "", null, now, now, null);
+      .run(row.id, row.source, externalId, agentSession, paneId, row.kind, product, sessionUnknown, row.role, "", null, now, now, null);
     return row;
   }
 
@@ -525,47 +1205,10 @@ export class Registry {
     const found = this.db
       .prepare("select * from agents where source = ? and external_id = ?")
       .get(v.source, externalId) as RegistryRow | undefined;
-    if (!found) return this.insert(v, now, externalId, null, null);
-    this.db.prepare("update agents set last_seen_at = ? where id = ?").run(now, found.id);
-    return { ...found, last_seen_at: now };
-  }
-
-  private matchHerdr(v: AgentView, now: number): RegistryRow {
-    const h = v.herdr!;
-    let found: RegistryRow | undefined;
-    // herdr's session ID for agy is not reliable: it can change every few seconds while the same agent
-    // runs (apparently the newest Antigravity conversation, which `agy -p` calls create), and two panes
-    // can get the same one. So for agy, a live row in the same pane wins, and its first session is kept.
-    if (v.kind === "agy") {
-      const live = this.db
-        .prepare("select * from agents where source = 'herdr' and ended_at is null and pane_id = ? and kind = ? order by created_at desc limit 1")
-        .get(h.paneId, v.kind) as RegistryRow | undefined;
-      if (live) {
-        const session = live.agent_session ?? h.agentSession;
-        this.db.prepare("update agents set agent_session = ?, last_seen_at = ? where id = ?").run(session, now, live.id);
-        return { ...live, agent_session: session, last_seen_at: now };
-      }
-    }
-    if (h.agentSession) {
-      found = this.db
-        .prepare("select * from agents where source = 'herdr' and agent_session = ? order by created_at desc limit 1")
-        .get(h.agentSession) as RegistryRow | undefined;
-    }
-    if (!found) {
-      const candidate = this.db
-        .prepare("select * from agents where source = 'herdr' and ended_at is null and pane_id = ? and kind = ? order by created_at desc limit 1")
-        .get(h.paneId, v.kind) as RegistryRow | undefined;
-      // A row with a different known session in this pane belongs to an earlier agent.
-      if (candidate && !(candidate.agent_session && h.agentSession && candidate.agent_session !== h.agentSession)) {
-        found = candidate;
-      }
-    }
-    if (!found) return this.insert(v, now, null, h.agentSession, h.paneId);
-    const session = h.agentSession ?? found.agent_session;
-    this.db
-      .prepare("update agents set pane_id = ?, agent_session = ?, last_seen_at = ?, ended_at = null where id = ?")
-      .run(h.paneId, session, now, found.id);
-    return { ...found, pane_id: h.paneId, agent_session: session, last_seen_at: now, ended_at: null };
+    if (!found) return this.insert(v, now, externalId, null, null, v.source, 0);
+    const product = found.product ?? v.source;
+    this.db.prepare("update agents set product = ?, last_seen_at = ? where id = ?").run(product, now, found.id);
+    return { ...found, product, last_seen_at: now };
   }
 
   /**
@@ -725,6 +1368,7 @@ export class Registry {
         this.db.prepare("delete from agent_ideas where idea_id = ?").run(ideaId);
       }
       this.db.prepare("delete from ideas where workstream_id = ?").run(id);
+      deleteWorkstreamBoards(this.db, id);
       this.db.prepare("delete from workstream_threads where workstream_id = ?").run(id);
       this.db.prepare("delete from workstreams where id = ?").run(id);
       this.db.exec("commit");
@@ -738,6 +1382,15 @@ export class Registry {
   addThread(workstreamId: string, agentId: string, now = Date.now()): void {
     if (!this.getWorkstream(workstreamId)) throw new RegistryError(404, "unknown workstream");
     if (!this.get(agentId)) throw new RegistryError(404, "unknown agent");
+    if (this.db.prepare("select id from workstreams where orchestrator_id = ?").get(agentId)) {
+      throw new RegistryError(409, "an orchestrator cannot be Main or an idea's thread");
+    }
+    if (this.boards.findSeatByAgentId(agentId)) {
+      throw new RegistryError(409, "an advisory board seat cannot be Main or an idea's thread");
+    }
+    if (this.db.prepare("select 1 from dispatch_workers where agent_id = ? and closed_at is null").get(agentId)) {
+      throw new RegistryError(409, "a dispatched worker cannot be Main or an idea's thread");
+    }
     const before = this.workstreamOf(agentId);
     if (before === workstreamId) return;
     if (before) this.removeThread(before, agentId);
@@ -1041,6 +1694,55 @@ export class Registry {
     for (const v of views) if (v.id) set.run(v.title, v.id, v.title);
   }
 
+  /** Records or refreshes a server-dispatched worker row, keeping original started_at while active on the same workstream. */
+  markDispatched(
+    agentId: string,
+    workstreamId: string,
+    label: string | null,
+    task: string | null,
+    now = Date.now(),
+  ): DispatchWorkerRow {
+    const cleanLabel = typeof label === "string" ? (label.trim() || null) : null;
+    const cleanTask = typeof task === "string" ? (task.trim() || null) : null;
+    this.db
+      .prepare(
+        `insert into dispatch_workers (agent_id, workstream_id, task, label, started_at, last_task_at, closed_at)
+         values (?, ?, ?, ?, ?, ?, null)
+         on conflict(agent_id) do update set
+           workstream_id = excluded.workstream_id,
+           task = excluded.task,
+           label = excluded.label,
+           started_at = case
+             when dispatch_workers.closed_at is not null or dispatch_workers.workstream_id != excluded.workstream_id
+               then excluded.started_at
+             else dispatch_workers.started_at
+           end,
+           last_task_at = excluded.last_task_at,
+           closed_at = null`,
+      )
+      .run(agentId, workstreamId, cleanTask, cleanLabel, now, now);
+    return this.db.prepare("select * from dispatch_workers where agent_id = ?").get(agentId) as unknown as DispatchWorkerRow;
+  }
+
+  /** Lists active server-dispatched worker rows (closed_at is null), optionally filtered by workstreamId. */
+  dispatchedWorkers(workstreamId?: string, includeClosed = false): DispatchWorkerRow[] {
+    if (workstreamId !== undefined) {
+      const sql = includeClosed
+        ? "select * from dispatch_workers where workstream_id = ? order by started_at asc, agent_id asc"
+        : "select * from dispatch_workers where workstream_id = ? and closed_at is null order by started_at asc, agent_id asc";
+      return this.db.prepare(sql).all(workstreamId) as unknown as DispatchWorkerRow[];
+    }
+    const sql = includeClosed
+      ? "select * from dispatch_workers order by started_at asc, agent_id asc"
+      : "select * from dispatch_workers where closed_at is null order by started_at asc, agent_id asc";
+    return this.db.prepare(sql).all() as unknown as DispatchWorkerRow[];
+  }
+
+  /** Closes an active dispatched-worker record at `now` (idempotent if already closed or absent). */
+  closeDispatched(agentId: string, now = Date.now()): void {
+    this.db.prepare("update dispatch_workers set closed_at = ? where agent_id = ? and closed_at is null").run(now, agentId);
+  }
+
   /** All workstreams with their thread IDs (oldest first), by creation time. */
   listWorkstreams(): (WorkstreamRow & { thread_ids: string[] })[] {
     const ws = this.db.prepare("select * from workstreams order by created_at, id").all() as unknown as WorkstreamRow[];
@@ -1051,23 +1753,74 @@ export class Registry {
   }
 }
 
+function resolveDispatchMap(
+  rows: Map<string, RegistryRow>,
+  dispatched?: Registry | ReadonlyMap<string, DispatchWorkerRow> | readonly DispatchWorkerRow[],
+): { hasSource: boolean; active: Map<string, DispatchWorkerRow> } {
+  const active = new Map<string, DispatchWorkerRow>();
+  const add = (list: Iterable<DispatchWorkerRow>) => {
+    for (const d of list) if (d.closed_at === null) active.set(d.agent_id, d);
+  };
+  if (dispatched instanceof Registry) {
+    add(dispatched.dispatchedWorkers());
+    return { hasSource: true, active };
+  }
+  if (dispatched instanceof Map) {
+    add((dispatched as ReadonlyMap<string, DispatchWorkerRow>).values());
+    return { hasSource: true, active };
+  }
+  if (Array.isArray(dispatched)) {
+    add(dispatched);
+    return { hasSource: true, active };
+  }
+  for (const row of rows.values()) {
+    const owner = rowRegistry.get(row);
+    if (owner) {
+      add(owner.dispatchedWorkers());
+      return { hasSource: true, active };
+    }
+  }
+  return { hasSource: false, active };
+}
+
 /**
- * Copies registry data into the views: id, role, note, and the declared parent.
+ * Copies registry data into the views: id, role, note, declared parent, and active dispatch provenance.
  * A declared parent wins over a native one. A parent that is not in the snapshot is dropped,
  * so the agent shows at the top level.
  */
-export function applyRegistry(views: AgentView[], rows: Map<string, RegistryRow>): AgentView[] {
+export function applyRegistry(
+  views: AgentView[],
+  rows: Map<string, RegistryRow>,
+  dispatched?: Registry | ReadonlyMap<string, DispatchWorkerRow> | readonly DispatchWorkerRow[],
+): AgentView[] {
   const keyById = new Map<string, string>();
   for (const v of views) {
     const row = rows.get(v.key);
     if (row) keyById.set(row.id, v.key);
   }
+  const { hasSource: hasDispatchSource, active: dispatchById } = resolveDispatchMap(rows, dispatched);
   const keys = new Set(views.map((v) => v.key));
   return views.map((v) => {
     const row = rows.get(v.key);
     if (!row) return v;
     const declared = row.parent_id ? keyById.get(row.parent_id) : undefined;
-    const out: AgentView = { ...v, id: row.id, role: row.role, roleNote: row.role_note };
+    const activeDispatch = dispatchById.get(row.id);
+    const out: AgentView = {
+      ...v,
+      id: row.id,
+      role: row.role,
+      roleNote: row.role_note,
+      firstSeenAt: row.created_at,
+    };
+    if (activeDispatch) {
+      out.dispatch = {
+        by: "server",
+        at: activeDispatch.started_at,
+        ...(activeDispatch.task !== null ? { task: activeDispatch.task } : {}),
+      };
+    } else if (hasDispatchSource) {
+      delete out.dispatch;
+    }
     if (declared) {
       out.parentKey = declared;
       out.parentSource = "declared";

@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
-import type { AgentView, IdeaView, Role, WorkstreamView } from "../../shared/types.ts";
+import type { AgentView, BoardSeatView, IdeaView, Role, WorkstreamView } from "../../shared/types.ts";
 import { subtreeAgents, type TreeNode } from "../../shared/tree.ts";
 import { placeIndex } from "../../shared/places.ts";
+import { advisorPlaceText, advisorPlaceTitle } from "./advisoryBoardModel.ts";
 import { BUSY, busyMs, segments, type Segment, type TimelineResponse } from "../../shared/timeline.ts";
 import { readTimeline } from "./api.ts";
 
 /** Window choices in hours. */
+const WINDOWS_EMPTY_SEATS: BoardSeatView[] = [];
 export const WINDOWS = [1, 6, 24, 168] as const;
 const REFRESH_MS = 30_000;
 
@@ -78,11 +80,13 @@ export function Timeline({
   hours,
   workstreams,
   ideas = [],
+  boardSeats = WINDOWS_EMPTY_SEATS,
 }: {
   agents: AgentView[];
   hours: number;
   workstreams: WorkstreamView[];
   ideas?: IdeaView[];
+  boardSeats?: BoardSeatView[];
 }) {
   const { data, error } = useTimeline(hours);
 
@@ -99,18 +103,18 @@ export function Timeline({
       return s;
     };
     // Flat groups by workstream membership (4.15); "Not linked" last. Only agents with something to draw.
-    const idx = placeIndex(agents, workstreams, ideas);
+    const idx = placeIndex(agents, workstreams, ideas, boardSeats);
     const flat = (list: AgentView[]): TreeNode[] => list.filter((a) => segsOf(a).length > 0).map((agent) => ({ agent, children: [] }));
     const trees: { ws: WorkstreamView | null; roots: TreeNode[] }[] = [
       ...workstreams.map((ws) => ({ ws, roots: flat(idx.members(ws.id)) })),
       { ws: null, roots: flat(agents.filter((a) => idx.of(a).kind === "unlinked")) },
     ].filter((g) => g.roots.length > 0);
-    return { since, until, segsOf, trees };
-  }, [data, agents, workstreams, ideas]);
+    return { since, until, segsOf, trees, idx };
+  }, [data, agents, workstreams, ideas, boardSeats]);
 
   if (error) return <p className="notice">Timeline unavailable: {error}</p>;
   if (!view) return <p className="empty">Loading timeline.</p>;
-  const { since, until, segsOf, trees } = view;
+  const { since, until, segsOf, trees, idx } = view;
   const span = until - since;
   const pct = (t: number) => `${((t - since) / span) * 100}%`;
   const step = tickStep(hours);
@@ -139,28 +143,41 @@ export function Timeline({
               <span />
               {axis}
             </div>
-            {rows.map(({ agent: a, depth, segs }) => (
-              <div key={a.key} className="tl-row" title={`${a.title}\nbusy ${duration(busyMs(segs))} in this window`}>
-                <span className="tl-label" style={{ paddingLeft: 14 + depth * 14 }}>
-                  <span className="tl-title">{a.title}</span>
-                  <span className={`role r-${a.role}`}>{ROLE_SHORT[a.role]}</span>
-                  <span className="kind">{a.kind}</span>
-                </span>
-                <span className="tl-track">
-                  {ticks.map((tk) => (
-                    <span key={tk} className="tl-grid" style={{ left: pct(tk) }} />
-                  ))}
-                  {segs.map((s) => (
-                    <span
-                      key={s.from}
-                      className={`seg s-${s.status} ${BUSY.has(s.status) ? "busy" : "rest"}`}
-                      style={{ left: pct(s.from), width: `max(2px, ${((s.to - s.from) / span) * 100}%)` }}
-                      title={`${s.status} ${clock(s.from, 1)}–${clock(s.to, 1)} (${duration(s.to - s.from)})`}
-                    />
-                  ))}
-                </span>
-              </div>
-            ))}
+            {rows.map(({ agent: a, depth, segs }) => {
+              const place = idx.of(a);
+              const badge =
+                place.kind === "advisor"
+                  ? {
+                      cls: "role r-advisor",
+                      text: advisorPlaceText(place.seatLabel, place.seatName),
+                      title: advisorPlaceTitle(place.seatLabel, place.seatName, place.ws.name),
+                    }
+                  : { cls: `role r-${a.role}`, text: ROLE_SHORT[a.role], title: undefined };
+              return (
+                <div key={a.key} className="tl-row" title={`${a.title}\nbusy ${duration(busyMs(segs))} in this window`}>
+                  <span className="tl-label" style={{ paddingLeft: 14 + depth * 14 }}>
+                    <span className="tl-title">{a.title}</span>
+                    <span className={badge.cls} title={badge.title}>
+                      {badge.text}
+                    </span>
+                    <span className="kind">{a.kind}</span>
+                  </span>
+                  <span className="tl-track">
+                    {ticks.map((tk) => (
+                      <span key={tk} className="tl-grid" style={{ left: pct(tk) }} />
+                    ))}
+                    {segs.map((s) => (
+                      <span
+                        key={s.from}
+                        className={`seg s-${s.status} ${BUSY.has(s.status) ? "busy" : "rest"}`}
+                        style={{ left: pct(s.from), width: `max(2px, ${((s.to - s.from) / span) * 100}%)` }}
+                        title={`${s.status} ${clock(s.from, 1)}–${clock(s.to, 1)} (${duration(s.to - s.from)})`}
+                      />
+                    ))}
+                  </span>
+                </div>
+              );
+            })}
           </section>
         );
       })}

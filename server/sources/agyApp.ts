@@ -59,6 +59,7 @@ export function agyRowToView(row: AgyRow, now: number): AgentView {
   return {
     ...VIEW_DEFAULTS,
     key: `agy-app:${row.conversation_id}`,
+    session: { product: "agy-app", id: row.conversation_id },
     source: "agy-app",
     kind: "agy",
     title: row.title || row.agent_name || "(untitled)",
