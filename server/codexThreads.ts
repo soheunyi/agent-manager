@@ -51,6 +51,10 @@ export function titleName(title: string): string {
   return cut >= 0 ? title.slice(0, cut) : title;
 }
 
+function paneThreadName(agent: AgentView): string {
+  return titleName(agent.herdr?.terminalTitle || agent.title).trim();
+}
+
 export type CodexThreadMatch = { agent: AgentView } | { error: string };
 
 /**
@@ -62,7 +66,7 @@ export function resolveCodexThread(threadId: string, agents: AgentView[], names 
   if (app) return { agent: app };
   const name = names.get(threadId);
   if (!name) return { error: `Codex thread ${threadId} has no name in ${INDEX_FILE} yet; use your herdr pane ID from your first prompt as ME` };
-  const panes = agents.filter((a) => a.herdr && !a.stopped && a.kind === "codex" && titleName(a.title) === name);
+  const panes = agents.filter((a) => a.herdr && !a.stopped && a.kind === "codex" && paneThreadName(a) === name);
   if (panes.length === 1) return { agent: panes[0]! };
   return {
     error: panes.length
@@ -104,7 +108,7 @@ export function codexPaneSession(
   }
   const paneId = agent.herdr.paneId;
   const reported = agent.herdr.agentSession || null;
-  const name = titleName(agent.title).trim();
+  const name = paneThreadName(agent);
   const isPlaceholder = !name || agent.title === paneId || agent.title === `herdr:${paneId}`;
 
   if (!isPlaceholder) {
@@ -119,7 +123,7 @@ export function codexPaneSession(
           !a.stopped &&
           a.kind === "codex" &&
           a.herdr &&
-          titleName(a.title).trim() === name,
+          paneThreadName(a) === name,
       );
       if (matchingPanes.length > 1) {
         return {

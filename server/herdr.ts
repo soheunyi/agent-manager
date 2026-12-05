@@ -368,6 +368,12 @@ export async function waitForAgentReady(paneId: string, opts: WaitReadyOptions):
   }
 }
 
+/** A herdr launch name is lowercase ASCII; the workstream and seat keep their display names. */
+export function roleAgentName(role: "orch" | "adv", label: string): string {
+  const slug = label.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 24);
+  return `${role}-${slug || (role === "orch" ? "ws" : "seat")}`;
+}
+
 /**
  * Starts a supported agent in a pane that is at its shell prompt (herdr agent.start), with extra
  * agent arguments, and waits until herdr detects it ready.
@@ -380,6 +386,21 @@ export async function startAgent(
   socketPath = DEFAULT_SOCKET,
 ): Promise<void> {
   await herdrRequest("agent.start", { name, kind, pane_id: paneId, args, timeout_ms: 30_000 }, socketPath, 35_000);
+}
+
+/** A newly allocated pane can still be initializing its shell. Herdr rejects agent.start before
+ * launching in that case. Any other failure, including a timeout after launch, must propagate. */
+export async function startInFreshShell(launch: () => Promise<void>): Promise<void> {
+  const deadline = Date.now() + 5000;
+  for (;;) {
+    try {
+      await launch();
+      return;
+    } catch (err) {
+      if (!(err instanceof HerdrError) || err.code !== "agent_pane_busy" || Date.now() >= deadline) throw err;
+      await new Promise(resolve => setTimeout(resolve, 250));
+    }
+  }
 }
 
 export interface ResetPaneOptions {

@@ -23,6 +23,7 @@ import {
   createWorkspace,
   getAgent,
   HerdrError,
+  roleAgentName,
   listPanes,
   listTabs,
   listWorkspaces,
@@ -227,11 +228,6 @@ function formatHerdrError(err: unknown): string {
   if (code === "agent_blocked") return "advisor is waiting at an approval or question";
   if (code === "timeout") return "herdr timed out while delivering prompt";
   return err instanceof Error ? err.message : String(err);
-}
-
-function slugSeatAgentName(seatName: string): string {
-  const cleaned = seatName.replace(/[^A-Za-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "");
-  return `adv-${cleaned.slice(0, 24) || "seat"}`;
 }
 
 /**
@@ -1001,7 +997,7 @@ async function startBoardSeatInternal(
   const wsInfo = resolveWorkstreamContext(ctx, board.workstreamId, boardSeats);
   const wsName = wsInfo.name ?? board.workstreamId;
   const herdr = resolveHerdrOps(opts);
-  const expectedName = slugSeatAgentName(seat.name);
+  const expectedName = roleAgentName("adv", seat.name);
 
   // Check if the seat already has a live or launching agent in herdr.
   let liveSnapshotAgent = findLiveAgentForSeat(seat, ctx.snapshot.agents);

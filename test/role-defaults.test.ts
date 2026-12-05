@@ -1,7 +1,7 @@
 // Role defaults (config/worker-defaults.json): default model and effort per role and provider.
 // Executors get them through dispatch; orchestrators get them when the server starts one.
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   decideDispatch,
   DispatchCoordinator,
@@ -9,7 +9,8 @@ import {
   type ExecutorDefaults,
   type StartInPaneInput,
 } from "../server/dispatch.ts";
-import { effortArgs, loadRoleDefaults, orchestratorLaunchArgs, parseRoleDefaults } from "../server/roleDefaults.ts";
+import { HerdrError, roleAgentName, startInFreshShell } from "../server/herdr.ts";
+import { orchestratorHerdrKind, effortArgs, loadRoleDefaults, orchestratorLaunchArgs, parseRoleDefaults } from "../server/roleDefaults.ts";
 import type { ProviderUsage } from "../shared/types.ts";
 
 const NOW = 1_800_000_000_000;
@@ -75,6 +76,29 @@ describe("role defaults file", () => {
 });
 
 describe("effort and orchestrator launch args", () => {
+  it("makes legal launch names from display names including 705 TA", () => {
+    expect(roleAgentName("orch", "705 TA")).toBe("orch-705-ta");
+    expect(roleAgentName("adv", "ML Review")).toBe("adv-ml-review");
+    for (const label of ["???", "한글", "CAPS & spaces!".repeat(8)]) {
+      expect(roleAgentName("orch", label)).toMatch(/^[a-z][a-z0-9_-]{0,31}$/);
+    }
+  });
+
+  it("launches the CLI provider for agy-cli and accepts the previous client spelling", () => {
+    expect(orchestratorHerdrKind("agy-cli")).toBe("agy");
+    expect(orchestratorHerdrKind("agy")).toBe("agy");
+    expect(orchestratorHerdrKind("agy-app")).toBeNull();
+  });
+
+  it("retries an explicit shell-readiness refusal and never retries an ambiguous launch timeout", async () => {
+    const launch = vi.fn().mockRejectedValueOnce(new HerdrError("agent_pane_busy", "starting shell")).mockResolvedValueOnce(undefined);
+    await startInFreshShell(launch);
+    expect(launch).toHaveBeenCalledTimes(2);
+    const timeout = vi.fn().mockRejectedValue(new HerdrError("timeout", "launch status unknown"));
+    await expect(startInFreshShell(timeout)).rejects.toThrow("timeout");
+    expect(timeout).toHaveBeenCalledTimes(1);
+  });
+
   it("maps effort to each CLI's flag; agy carries effort in its model name", () => {
     expect(effortArgs("codex", "high")).toEqual(["-c", 'model_reasoning_effort="high"']);
     expect(effortArgs("claude", "high")).toEqual(["--effort", "high"]);

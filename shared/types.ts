@@ -131,6 +131,8 @@ export interface AgentView {
     workspaceId: string;
     tabId: string;
     name: string | null;
+    /** Native terminal title, independent of a herdr launch alias. */
+    terminalTitle?: string;
     focused: boolean;
     /** Agent session ID reported to herdr (for Claude: the Claude Code session ID). */
     agentSession: string | null;

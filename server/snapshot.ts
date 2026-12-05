@@ -80,6 +80,7 @@ export function herdrAgentToView(a: HerdrAgent): AgentView {
       workspaceId: a.workspace_id,
       tabId: a.tab_id,
       name: a.name ?? null,
+      ...(a.agent === "codex" && a.terminal_title_stripped ? { terminalTitle: a.terminal_title_stripped } : {}),
       focused: a.focused,
       agentSession: a.agent_session?.value ?? null,
       ...(tokens ? { tokens } : {}),

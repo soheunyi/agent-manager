@@ -132,6 +132,15 @@ describe("identity Step 5: Codex session identification via session_index.jsonl"
     expect(fin1.views[0]?.session).toEqual({ product: "codex", id: "thread-real-1" });
     expect(fin1.views[0]?.sessionUnknown).toBe(false);
 
+    // A named orchestrator keeps its herdr alias for display after Codex publishes its own chat title.
+    const named = { ...missing, title: "orch-705-ta", herdr: { ...missing.herdr!, name: "orch-705-ta", terminalTitle: missing.title } };
+    const wsWithAlias = reg.createWorkstream("705 TA", null, T0);
+    reg.setOrchestrator(wsWithAlias.id, row1.id);
+    expect(reg.reconcile([named], T0 + 1, true, { codexNames: names }).get(named.key)?.id).toBe(row1.id);
+    expect(reg.getWorkstream(wsWithAlias.id)?.orchestrator_id).toBe(row1.id);
+    expect(reg.get(row1.id)?.ended_at).toBeNull();
+    reg.setOrchestrator(wsWithAlias.id, null);
+
     // Wrong herdr session ID from shared daemon is overridden by unique title match and survives pane move.
     const ws = reg.createWorkstream("Core", null, T0);
     const idea = reg.addIdea(ws.id, "Idea C", "", "user", false, T0);

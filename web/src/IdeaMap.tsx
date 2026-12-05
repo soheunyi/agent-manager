@@ -389,7 +389,7 @@ export function IdeaMap(props: IdeaMapProps) {
               <select aria-label="Orchestrator kind" value={kind} onChange={(e) => setKind(e.target.value)}>
                 <option value="claude">claude</option>
                 <option value="codex">codex</option>
-                <option value="agy">agy</option>
+                <option value="agy-cli">agy-cli</option>
               </select>{" "}
               <button
                 type="button"
