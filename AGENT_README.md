@@ -1,0 +1,144 @@
+# Agent Manager: README for agents
+
+This file is for AI agents. People should read [README.md](README.md).
+
+Read the part that matches your job:
+
+- You are an agent that **uses** the Agent Manager (a Main thread, an idea thread, an orchestrator, a worker or an advisor): read "Use the Agent Manager".
+- You are an agent that **changes this repository**: read all of this file.
+
+## Use the Agent Manager
+
+Use only the installed `agent-manager` skill:
+
+- [plugin/skills/agent-manager/SKILL.md](plugin/skills/agent-manager/SKILL.md): every agent. Report your task, send messages, find your workstream and orchestrator, direct an orchestrator from a desktop app.
+- [plugin/skills/agent-manager/orchestrator.md](plugin/skills/agent-manager/orchestrator.md): orchestrators only. Dispatch workers, keep the idea map, write incident reports.
+
+Rules that apply to every agent:
+
+- Call only the commands in the skill. Do not call other Agent Manager URLs.
+- Never print the token from `~/.config/agent-manager/token`, never write it to a file and never put it in a URL.
+- A desktop thread (Main or idea thread) never starts, prompts, waits on or closes workers. It asks its orchestrator.
+- Only the orchestrator writes to the idea map. Only the user approves "done", "dropped" and new ideas.
+- Only the user answers approval prompts in worker panes.
+
+## Places
+
+Each agent has one place. The server derives it from the registry (`shared/places.ts`).
+
+| Place | Runs in | Set by | Talks to |
+|---|---|---|---|
+| Main (★) | Desktop app thread (Claude, Codex or Antigravity) | User attaches it to the workstream | User, own orchestrator |
+| Idea thread | Desktop app thread | User links it to an idea | User, own orchestrator |
+| Orchestrator | herdr pane, tab `orchestrator` | Start orchestrator, or "Set orchestrator…" | Main, idea threads, workers |
+| Worker | herdr pane, tab `workers` | `op:"dispatch"` only | Nobody. The server reports its turn ends to the orchestrator |
+| Advisor (board seat) | herdr pane, tab `advisory-board` | User, on the advisory board page | The board (server-run flow) |
+| Subagent | Inside its parent app | The app | Its parent |
+
+A thread is in at most one workstream. An agent with no place is "not linked".
+
+## Communication
+
+herdr is the transport for every agent that runs in a pane. The server reaches desktop threads through an inbox.
+
+| From → to | Path |
+|---|---|
+| Desktop thread → orchestrator | `herdr agent prompt <pane> --wait`, then `herdr agent read`; or `POST /api/act/send` (the server types it into the pane) |
+| Orchestrator → desktop thread | `POST /api/act/send`. The message is queued in the inbox. The prompt hook adds it to the thread's next prompt. A wake notice can start that prompt |
+| Orchestrator → worker | `op:"dispatch"` (start, reuse or restart a worker with a brief) |
+| Worker → orchestrator | None. When a worker's turn ends, the server types `[Agent Manager] worker status:` into the orchestrator's pane, with the last 40 lines of the worker's pane |
+| Server → Main | Alerts (blocked worker, stopped orchestrator, sign-in error, hand-started pane): queued like any message |
+
+### Inbox delivery to desktop threads
+
+1. **Storage.** `POST /api/act/send` stores the message with outcome `queued` (HTTP 202). The page shows the waiting count.
+2. **Wake notice (optional).** Codex gets a short notice through `codex queue`. A live Claude Code session gets a notice on its local messaging socket. The notice has the message number, never the text. `codexNotice` and `claudeNotice` in the reply report the attempt. An `unconfirmed` notice leaves the message in the inbox.
+3. **Pickup.** The message is marked read only when a prompt hook or a `GET /api/act/inbox` call (without `peek=1`) fetches it.
+
+Prompt hooks:
+
+- Claude Code and Codex: `UserPromptSubmit` runs `scripts/inbox-hook.ts`. It looks up the session by `session_id` (`GET /api/act/inbox?session=...`) and returns the messages as `hookSpecificOutput.additionalContext`.
+- Antigravity: `PreInvocation` runs `plugin/hooks/inbox-hook.mjs` before each model call. It calls `GET /api/act/inbox?agent=agy-app:<conversationId>` and returns `{ injectSteps: [{ userMessage }] }`. Only the first call in a turn finds messages, because the call marks them read.
+- Both hooks time out after 2 s and fail open: on any error they print nothing (or `{}`) and exit 0. They read the token only for the local `Authorization` header.
+
+### Agent identity
+
+An agent names itself (`ME` in skill section 1):
+
+- Codex, in herdr or the app: `codex-thread:$CODEX_THREAD_ID`. Never `$HERDR_PANE_ID`: Codex agents share one daemon, so that variable can name another pane.
+- Other herdr agents: `$HERDR_PANE_ID`.
+- Claude desktop app: `claude-app:$CLAUDE_CODE_HOST_SESSION_ID`.
+- Antigravity app: `agy-app:$ANTIGRAVITY_CONVERSATION_ID`.
+
+The registry tracks herdr agents by their own session ID, not by pane. When a pane gets a new session, reconcile (`server/registry.ts`) usually makes a new row and ends the old one.
+
+## Skill install
+
+`npm run skill:install` (`scripts/skill.ts`):
+
+- Claude Code (`~/.claude/skills`) and Codex (`~/.agents/skills`): a symlink to `plugin/skills/agent-manager`.
+- Antigravity: `agy plugin install plugin/` (a copy).
+- Hooks: one `UserPromptSubmit` entry in `~/.claude/settings.json` and `~/.codex/hooks.json`, and the Claude status line. The previous file is kept as `*.bak-agent-manager`. Hook commands use the absolute path of the `node` on PATH, because apps can start hooks with a short PATH.
+- Running it again changes nothing. It replaces or removes only its own entries. `skill:status` and `skill:uninstall` exist.
+
+## API notes
+
+- The server binds to 127.0.0.1 and checks the `Host` header.
+- Every `/api` call needs `Authorization: Bearer <token>`. Some `GET` routes also accept `?token=`, but writes accept the header only.
+- Every message and parent change is logged in the registry with its outcome.
+
+## Workers and dispatch
+
+- `op:"dispatch"` (`server/dispatch.ts`) decides `reuse-chat` (warm chat, idle under 15 min), `fresh-session` (restart in the same pane, with a handoff block for a follow-up), `new-slot` (new pane) or `queue`.
+- Cap: 6 workers per workstream. More dispatches queue and drain first in, first out.
+- Panes in the `workers` tab fill a grid: 1x1, then 1x2, 2x2, 2x3. Bare shells left by stopped workers are reused.
+- Tiers: `light` by default, `heavy` with a `tierReason`. The server picks the provider by usage headroom.
+- A pane in the `workers` tab without a dispatch record gets a "hand-started" alert to Main, at most once per 24 h for the same text.
+
+## Usage tracking
+
+Each snapshot and the `op:"health"` reply carry `usage`, one entry per provider:
+
+- Codex: the newest `rate_limits` event in `~/.codex/sessions/YYYY/MM/DD/*.jsonl`, chosen by file modification time (a resumed thread writes to the folder of its first day).
+- Claude: `claude -p "/usage" --output-format json` in the background, at most every 5 min. It falls back to `~/.config/agent-manager/usage/claude.json`, which the status line script writes.
+- Antigravity: `agy -p "/usage" --output-format json`, at most every 5 min. Headroom uses the Gemini group only.
+- A reading older than 2 h is stale. Headroom is 100 minus the highest used percent of a window that has not reset (null when unknown or stale).
+- A sign-in problem sets `authError`, the orchestrator's notice says so, and Main gets one alert per episode.
+
+## Status values
+
+- herdr agents: `idle`, `working`, `blocked` (shown as "needs input"), `done`, `unknown`, from herdr.
+- Antigravity app: `idle` or `working` from its run state; idle for more than 10 min shows as `recent`.
+- Claude and Codex apps report no run state: `active` means activity in the last 10 min, `recent` means older.
+
+## Change this repository
+
+Layout:
+
+- `server/`: the server. `main.ts` (refresh loop, routes), `registry.ts` (SQLite registry, reconcile), `dispatch.ts` (workers), `actions.ts` (the `/api/act/*` endpoints that the skill uses), `health.ts` (worker events, notices), `herdr.ts` (herdr socket client), `usage.ts`, `board*.ts` (advisory board), `sources/` (one reader per desktop app).
+- `web/`: the page (React, Vite).
+- `shared/`: types and place logic used by both.
+- `plugin/`: the skill and the Antigravity plugin (`plugin.json`, `hooks.json`, `hooks/`).
+- `scripts/`: `skill.ts` (installer), `inbox-hook.ts`, `statusline.ts`.
+- `test/`: Vitest tests. `docs/`: design notes and plans ([PLAN.md](PLAN.md) has the milestones).
+
+The desktop-app readers use private, undocumented local files. An app update can break one. Each reader is one file in `server/sources/`; when one fails, the others still show.
+
+Commands:
+
+```bash
+npm run typecheck
+npm test
+npm run dev:web   # Vite with hot reload; run npm start in another terminal
+```
+
+Rules:
+
+- Node 24 or later (TypeScript type stripping, `node:sqlite`).
+- Do not modify existing tests without the user's permission. Put new tests in new files.
+- Do not change API names or parameters, and do not migrate registry data without the user's permission.
+- Work on a branch and open a pull request. Do not merge. If another agent may use the main checkout, work in your own git worktree.
+- The server runs from the main checkout's files. A restart loads whatever branch that checkout is on.
+- After you edit the skill, run `npm run skill:install` so that the Antigravity copy updates. Antigravity refuses a skill file over 24,000 bytes.
+- If you renumber skill sections, update the references in `server/` (for example `desktopNotice.ts`) in the same change.
+- `test/board-outbox.test.ts` and `test/board-unstarted-round.test.ts` can time out under full-suite load. Rerun them alone before you report a failure.
