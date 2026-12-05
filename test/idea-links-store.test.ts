@@ -141,6 +141,8 @@ describe("idea_links canonical undirected store", () => {
     const rev4 = reg.ideaLinks.revokeLink(created.id, { expectedRevision: 3, now: T0 + 40 });
     expect(rev4).toMatchObject({ status: "revoked", revision: 4 });
     expect(() => reg.ideaLinks.deleteLink(created.id, { expectedRevision: 2 })).toThrow(/changed/);
+    expect(() => reg.ideaLinks.deleteLink(created.id, {} as { expectedRevision: number })).toThrow(/positive integer/);
+    expect(() => reg.ideaLinks.deleteLink(created.id, { expectedRevision: null as unknown as number })).toThrow(/positive integer/);
     expect(reg.ideaLinks.getLink(created.id)).toMatchObject({ status: "revoked", revision: 4 });
 
     // Current revoked removal succeeds with matching expectedRevision 4.

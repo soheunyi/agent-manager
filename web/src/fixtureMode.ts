@@ -613,11 +613,17 @@ export class FixtureStore {
       const op = linkMatch[2];
       const links = this.snapshot.ideaLinks ?? [];
       const link = links.find((l) => l.id === id);
-      if (!link) throw new Error(`Fixture idea link not found: ${id}`);
       const now = Date.now();
       if (!op && method === "DELETE") {
+        if (body && typeof body === "object" && !Array.isArray(body) && (body as Record<string, unknown>).expectedRevision === null) {
+          throw new Error("expectedRevision must be a positive integer");
+        }
         const expectedRevision = parseFixtureExpectedRevision(body, url.searchParams);
-        if (expectedRevision !== undefined && link.revision !== expectedRevision) {
+        if (expectedRevision === undefined) {
+          throw new Error("expectedRevision is required");
+        }
+        if (!link) throw new Error(`Fixture idea link not found: ${id}`);
+        if (link.revision !== expectedRevision) {
           throw new Error("idea link changed since the page showed it; look again");
         }
         if (link.status !== "revoked") {
@@ -628,6 +634,7 @@ export class FixtureStore {
         this.emit();
         return { id } as T;
       }
+      if (!link) throw new Error(`Fixture idea link not found: ${id}`);
       if (op === "approve" && method === "POST") {
         const expectedRevision = parseFixtureExpectedRevision(body, url.searchParams);
         if (expectedRevision !== undefined && link.revision !== expectedRevision) {

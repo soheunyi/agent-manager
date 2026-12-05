@@ -150,8 +150,8 @@ export function revokeIdeaLink(id: string, expectedRevision?: number): Promise<I
   return request("POST", `/api/idea-links/${id}/revoke`, expectedRevision === undefined ? {} : { expectedRevision });
 }
 
-export function deleteIdeaLink(id: string, expectedRevision?: number): Promise<{ id: string }> {
-  return request("DELETE", `/api/idea-links/${id}`, expectedRevision === undefined ? undefined : { expectedRevision });
+export function deleteIdeaLink(id: string, expectedRevision: number): Promise<{ id: string }> {
+  return request("DELETE", `/api/idea-links/${id}`, { expectedRevision });
 }
 
 // Advisory board (Step 1, docs/advisory-board-api.md).

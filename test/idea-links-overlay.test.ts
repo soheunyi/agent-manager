@@ -199,6 +199,12 @@ describe("M5a collab overlay layout & filtering", () => {
       const rev4 = await revokeIdeaLink(created.link.id, 3);
       expect(rev4).toMatchObject({ status: "revoked", revision: 4 });
       await expect(deleteIdeaLink(created.link.id, 2)).rejects.toThrow(/changed/);
+      // Omitted or null expectedRevision is rejected before any mutation; newer rev-4 revoked row survives.
+      await expect(store.request("DELETE", `/api/idea-links/${created.link.id}`)).rejects.toThrow(/required/);
+      await expect(store.request("DELETE", `/api/idea-links/${created.link.id}`, {})).rejects.toThrow(/required/);
+      await expect(
+        store.request("DELETE", `/api/idea-links/${created.link.id}`, { expectedRevision: null }),
+      ).rejects.toThrow(/positive integer/);
       expect((await listIdeaLinks(a.workstreamId)).find((l) => l.id === created.link.id)).toMatchObject({
         status: "revoked",
         revision: 4,

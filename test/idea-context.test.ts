@@ -642,9 +642,18 @@ describe("GET /api/act/idea-context eligibility & access rules", () => {
     expect(staleDeleteQuery.status).toBe(409);
     expect(f.reg.ideaLinks.getLink(link.id)).toMatchObject({ status: "revoked", revision: 4 });
 
-    // Malformed expectedRevision rejected with 400.
+    // Omitted or null expectedRevision rejected with 400 before any mutation; newer rev-4 revoked row survives.
+    const omittedRev = await reqJson(base, "DELETE", `/api/idea-links/${link.id}`);
+    expect(omittedRev.status).toBe(400);
+    const emptyBodyRev = await reqJson(base, "DELETE", `/api/idea-links/${link.id}`, {});
+    expect(emptyBodyRev.status).toBe(400);
+    const nullRev = await reqJson(base, "DELETE", `/api/idea-links/${link.id}`, { expectedRevision: null });
+    expect(nullRev.status).toBe(400);
+    const nullPlusQueryRev = await reqJson(base, "DELETE", `/api/idea-links/${link.id}?expectedRevision=4`, { expectedRevision: null });
+    expect(nullPlusQueryRev.status).toBe(400);
     const badRev = await reqJson(base, "DELETE", `/api/idea-links/${link.id}`, { expectedRevision: 0 });
     expect(badRev.status).toBe(400);
+    expect(f.reg.ideaLinks.getLink(link.id)).toMatchObject({ status: "revoked", revision: 4 });
 
     // 3. Successful current removal at rev 4.
     const removed = await reqJson(base, "DELETE", `/api/idea-links/${link.id}`, { expectedRevision: 4 });
