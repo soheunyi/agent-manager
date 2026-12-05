@@ -1,6 +1,24 @@
 import dagre from "@dagrejs/dagre";
+import type { IdeaView } from "../../shared/types.ts";
 
 export const TREE_COLUMN_GAP = 64;
+
+/** Return ideas visible on the map: all ideas when showDone is true, else hiding finished branches unless pending or needed to keep a visible descendant connected. */
+export function visibleIdeas(ideas: readonly IdeaView[], showDone: boolean): IdeaView[] {
+  if (showDone) return [...ideas];
+  const byId = new Map(ideas.map((idea) => [idea.id, idea]));
+  const keep = new Set<string>();
+  for (const idea of ideas) {
+    if ((idea.status !== "done" && idea.status !== "dropped") || idea.pending !== null) {
+      let cur: IdeaView | undefined = idea;
+      while (cur && !keep.has(cur.id)) {
+        keep.add(cur.id);
+        cur = cur.parentId ? byId.get(cur.parentId) : undefined;
+      }
+    }
+  }
+  return ideas.filter((idea) => keep.has(idea.id));
+}
 
 export interface TreeNodeBox {
   id: string;

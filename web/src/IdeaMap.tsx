@@ -1,7 +1,7 @@
 // The workstream is the root of its idea map. Each node opens its details and actions in IdeaPanel.
 
 import "@xyflow/react/dist/style.css";
-import { TREE_COLUMN_GAP, branchOffsets, badgeRightPadding, computeMapBounds, fitMinZoom, revealNode, measureNodeBox, treeLayout, type NodeBox } from "./ideaLayout.ts";
+import { TREE_COLUMN_GAP, branchOffsets, badgeRightPadding, computeMapBounds, fitMinZoom, revealNode, measureNodeBox, treeLayout, visibleIdeas, type NodeBox } from "./ideaLayout.ts";
 import { BaseEdge, Controls, Handle, Position, ReactFlow, type Edge, type EdgeProps, type Node as FlowNode, type NodeProps, type ReactFlowInstance } from "@xyflow/react";
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { IDEA_STATUSES, type AgentView, type BoardSeatView, type FindingView, type IdeaDetail, type IdeaView, type MessageView, type WorkstreamView } from "../../shared/types.ts";
@@ -9,6 +9,9 @@ import { isHiddenHelper } from "../../shared/following.ts";
 import { addWorkstreamThread, createIdea, deleteIdea, getIdea, ideaFindings, listMessages, openAgent, patchAgent, patchIdea, patchWorkstream, resolveIdea, sendIdea, startOrchestrator } from "./api.ts";
 import { ago } from "./format.ts";
 import { APP_SOURCES, eligibleThreadCandidates, formatThreadOption } from "./threadCandidates.ts";
+import { useStored } from "./useStored.ts";
+
+const SHOW_DONE_KEY = "am-ideas-show-done";
 
 type Flash = (text: string, bad?: boolean) => void;
 
@@ -204,9 +207,12 @@ export function IdeaMap(props: IdeaMapProps) {
     });
     return () => { active = false; };
   }, []);
-  // Live updates arrive every few seconds with new arrays; rebuild the map only when the ideas change.
-  const ideasKey = JSON.stringify([ws.id, ws.name, ideas]);
-  const nodes = useMemo(() => mapNodes(ws, ideas), [ideasKey]);
+  const [showDone, setShowDone] = useStored<boolean>(SHOW_DONE_KEY, false, (v): v is boolean => typeof v === "boolean");
+  const shownIdeas = useMemo(() => visibleIdeas(ideas, showDone), [ideas, showDone]);
+  const hiddenDone = showDone ? 0 : ideas.length - shownIdeas.length;
+  // Live updates arrive every few seconds with new arrays; rebuild the map only when the visible ideas change.
+  const ideasKey = JSON.stringify([ws.id, ws.name, shownIdeas]);
+  const nodes = useMemo(() => mapNodes(ws, shownIdeas), [ideasKey]);
   const { depths, branches } = useMemo(() => computeTreeMeta(nodes), [nodes]);
   const layoutKey = JSON.stringify([
     fontsReady,
@@ -294,6 +300,9 @@ export function IdeaMap(props: IdeaMapProps) {
   const run = (p: Promise<unknown>, ok: string) =>
     p.then(() => flash(ok)).catch((err: unknown) => flash(err instanceof Error ? err.message : String(err), true));
   const openNode = nodes.find((n) => n.id === open) ?? null;
+  useEffect(() => {
+    if (open !== null && !openNode) setOpen(null);
+  }, [open, openNode]);
   const flow = useRef<ReactFlowInstance<FlowNode<IdeaNodeData>, Edge> | null>(null);
   const userMovedRef = useRef(false);
   const lastWsRef = useRef(ws.id);
@@ -340,6 +349,11 @@ export function IdeaMap(props: IdeaMapProps) {
       <div className="workers-head">
         <span className="ideas-title" onClick={(e) => e.stopPropagation()}>
           Ideas ({ideas.length}){pending > 0 && <span className="pill p-blocked"> {pending} to approve</span>}
+          {(hiddenDone > 0 || showDone) && (
+            <button type="button" className="link" aria-pressed={showDone} onClick={() => setShowDone(!showDone)}>
+              {showDone ? "Hide done" : `Show done (${hiddenDone})`}
+            </button>
+          )}
           {adding ? (
             <form
               className="ws-new"
