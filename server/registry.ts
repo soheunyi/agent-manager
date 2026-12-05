@@ -438,6 +438,15 @@ export class Registry {
       .all(agentId, limit) as unknown as MessageRow[];
   }
 
+  /** True when the messages table already holds a message with exact `text` to `toAgentId` at or after `since`. */
+  hasRecentMessage(toAgentId: string, text: string, since: number): boolean {
+    return Boolean(
+      this.db
+        .prepare("select 1 from messages where to_agent_id = ? and sent_at >= ? and text = ? limit 1")
+        .get(toAgentId, since, text),
+    );
+  }
+
   /**
    * Adds a status_events row for every agent whose status differs from its last recorded one.
    * Views without a registry id are skipped. Old rows are pruned about once an hour.
@@ -527,6 +536,16 @@ export class Registry {
       )
       .get(paneId) as RegistryRow | undefined;
     return row ? this.track(row) : undefined;
+  }
+
+  /** Lists all live herdr agent rows currently in `paneId` (excluding transient unknown-kind placeholders). */
+  liveRowsInPane(paneId: string): RegistryRow[] {
+    const rows = this.db
+      .prepare(
+        "select * from agents where source = 'herdr' and ended_at is null and pane_id = ? and coalesce(kind, 'unknown') != 'unknown' order by created_at desc, rowid desc",
+      )
+      .all(paneId) as unknown as RegistryRow[];
+    return this.trackAll(rows);
   }
 
   /**
