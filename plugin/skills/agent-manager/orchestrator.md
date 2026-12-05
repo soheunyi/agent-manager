@@ -70,7 +70,7 @@ am_idea() { curl -sS -X POST "$AM/api/act/idea" -H "$AM_AUTH" -H "Content-Type: 
 - Dispatch a worker (omit `idea` for root; see section 3 for `followUp`, `tier`, and defaults):
 
   ```sh
-  am_idea "$(jq -n --arg a "$ME" --arg i "<idea ID>" --arg l "reviewer" --arg b "Check the diff for regressions. (End with the summary line from section 3.)" \
+  am_idea "$(jq -n --arg a "$ME" --arg i "<idea ID>" --arg l "reviewer" --arg b "Check the diff for regressions. Finish with a short summary of what you changed and what is not done." \
     '{actor:$a, op:"dispatch", idea:$i, label:$l, brief:$b}')"
   ```
 
