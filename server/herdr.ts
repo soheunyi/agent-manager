@@ -403,6 +403,12 @@ export interface ResetPaneOptions {
  * a fresh session in place. Refuses blocked/busy panes and aborts without typing keys if the
  * pane becomes blocked or its occupant changes at any point (including during escalation).
  */
+/** True for a foreground process that is one of the agent programs (not the shell). */
+function isAgentProcess(p: { name?: string | null; argv?: readonly string[] | null }): boolean {
+  const base = (p.argv?.[0]?.split("/").pop() ?? p.name ?? "").toLowerCase();
+  return base === "claude" || base === "codex" || base === "agy" || base === "antigravity";
+}
+
 export async function resetPaneToShell(paneId: string, opts: ResetPaneOptions = {}): Promise<void> {
   const timeoutMs = opts.timeoutMs ?? 12_000;
   const pollMs = opts.pollMs ?? 200;
@@ -430,10 +436,7 @@ export async function resetPaneToShell(paneId: string, opts: ResetPaneOptions = 
     if (!activeKind) {
       if (fetchProc) {
         const info = await fetchProc(paneId, socket, 5000).catch(() => null);
-        const stillAgent = (info?.foreground_processes ?? []).some((p) => {
-          const base = (p.argv?.[0]?.split("/").pop() ?? p.name ?? "").toLowerCase();
-          return base === "claude" || base === "codex" || base === "agy" || base === "antigravity";
-        });
+        const stillAgent = (info?.foreground_processes ?? []).some(isAgentProcess);
         if (stillAgent) {
           return { done: false, pane };
         }
@@ -463,7 +466,13 @@ export async function resetPaneToShell(paneId: string, opts: ResetPaneOptions = 
 
     if (fetchProc) {
       const info = await fetchProc(paneId, socket, 5000).catch(() => null);
-      const pids = new Set((info?.foreground_processes ?? []).map((p) => p.pid));
+      const procs = info?.foreground_processes ?? [];
+      // After /exit the agent quits to the shell while herdr may still report the agent for a moment.
+      // A foreground with only non-agent processes (the shell) means the reset worked, not a new occupant.
+      if (!isInitial && procs.length > 0 && !procs.some(isAgentProcess)) {
+        return { done: true, pane };
+      }
+      const pids = new Set(procs.map((p) => p.pid));
       if (isInitial && pids.size > 0) {
         lockedPids = pids;
       } else if (!isInitial && lockedPids && lockedPids.size > 0 && pids.size > 0) {
