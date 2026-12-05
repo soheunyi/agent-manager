@@ -1,7 +1,7 @@
 // The workstream is the root of its idea map. Each node opens its details and actions in IdeaPanel.
 
 import "@xyflow/react/dist/style.css";
-import { TREE_COLUMN_GAP, branchOffsets, badgeRightPadding, computeMapBounds, fitMinZoom, focusViewportForNode, measureNodeBox, treeLayout, type NodeBox } from "./ideaLayout.ts";
+import { TREE_COLUMN_GAP, branchOffsets, badgeRightPadding, computeMapBounds, fitMinZoom, revealNode, measureNodeBox, treeLayout, type NodeBox } from "./ideaLayout.ts";
 import { BaseEdge, Controls, Handle, Position, ReactFlow, type Edge, type EdgeProps, type Node as FlowNode, type NodeProps, type ReactFlowInstance } from "@xyflow/react";
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { IDEA_STATUSES, type AgentView, type BoardSeatView, type FindingView, type IdeaDetail, type IdeaView, type MessageView, type WorkstreamView } from "../../shared/types.ts";
@@ -304,15 +304,14 @@ export function IdeaMap(props: IdeaMapProps) {
     userMovedRef.current = false;
   }
 
-  // Focus the selected card at a readable scale when opening a node, and refit overview on close or structural edits,
-  // while preserving any manual pan or zoom the user performed.
+  // Selection can reveal a card behind the pane without changing the current zoom.
   useEffect(() => {
     const openChanged = prevOpenRef.current !== open;
     const positionsChanged = prevPositionsRef.current !== positions;
     prevOpenRef.current = open;
     prevPositionsRef.current = positions;
-    if (!openChanged && !positionsChanged && !openNode) return;
-    if (userMovedRef.current) return;
+    if (!openNode && (openChanged || !positionsChanged)) return;
+    if (userMovedRef.current && !openChanged) return;
 
     const frame = requestAnimationFrame(() => {
       const rf = flow.current;
@@ -326,13 +325,9 @@ export function IdeaMap(props: IdeaMapProps) {
         const rect = canvasRef.current?.getBoundingClientRect();
         const cw = rect && rect.width > 0 ? rect.width : canvasSize.width;
         const ch = rect && rect.height > 0 ? rect.height : Math.max(height, canvasSize.height);
-        const parentPos = openNode.parentId ? positions.get(openNode.parentId) : undefined;
-        const target = focusViewportForNode(pos, box, parentPos, { width: cw, height: ch });
-        // Compute x/y directly against the live canvas rect so grid reflow never leaves the card behind the side panel.
-        void rf.setViewport(
-          { x: cw / 2 - target.x * target.zoom, y: ch / 2 - target.y * target.zoom, zoom: target.zoom },
-          { duration },
-        );
+        const current = rf.getViewport();
+        const next = revealNode(pos, box, { width: cw, height: ch }, current);
+        if (next.x !== current.x || next.y !== current.y) void rf.setViewport(next);
       } else {
         void rf.fitView({ ...fitOptions, duration });
       }

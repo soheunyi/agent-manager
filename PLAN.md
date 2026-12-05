@@ -146,7 +146,7 @@ Built 2026-12-03. There are no roles and no agent-to-agent tree. Each agent has 
 
 ### 4.7 All sessions and default visibility
 
-- A flat list per workstream, each agent labelled by its place, ordered Main, idea threads (map order), orchestrator, workers, subagents. Then "Not linked". No tree and no drag; the row editor has Task and Note only. Open, live output and the send box (herdr agents) stay. The toggle is List / Timeline.
+- A flat list per workstream, each agent labelled by its place, ordered Main, orchestrator, linked idea threads, then other agents, newest last-seen time first within each group. Then "Not linked". No tree and no drag; the row editor has Task and Note only. Open, live output and the send box (herdr agents) stay. The toggle is List / Timeline.
 - Default view: every workstream member; in "Not linked" only current agents (`isCurrent`: working or needing input, a live herdr agent, or an app session active in the last 3 hours). A stopped agent that a newer agent replaced (same pane, same parent) is hidden, unless it is a workstream thread. "Show older sessions" and search show everything.
 - Health chips show whether each source can be read.
 

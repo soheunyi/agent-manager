@@ -90,22 +90,15 @@ export function placeIndex(
   };
 }
 
-/** Sort key inside a workstream: Main, idea threads (map order), orchestrator, workers, subagents. */
-export function placeRank(p: Place, ideaOrder: Map<string, number>, a: AgentView): number {
-  switch (p.kind) {
-    case "main":
-      return 0;
-    case "idea":
-      return 1 + (a.ideaId ? (ideaOrder.get(a.ideaId) ?? 500) : 500) / 1000;
-    case "orchestrator":
-      return 2;
-    case "advisor":
-      return 2.5;
-    case "worker":
-      return 3 + (a.ideaId ? (ideaOrder.get(a.ideaId) ?? 500) : 0) / 1000;
-    case "subagent":
-      return 4;
-    default:
-      return 5;
-  }
+function workstreamRank(place: Place): number {
+  if (place.kind === "main") return 0;
+  if (place.kind === "orchestrator") return 1;
+  if (place.kind === "idea" && place.idea !== null) return 2;
+  return 3;
+}
+
+export function workstreamOrder(places: PlaceIndex): (a: AgentView, b: AgentView) => number {
+  return (a, b) => workstreamRank(places.of(a)) - workstreamRank(places.of(b))
+    || (b.lastActivityAt ?? -Infinity) - (a.lastActivityAt ?? -Infinity)
+    || a.key.localeCompare(b.key);
 }

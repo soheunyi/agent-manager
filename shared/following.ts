@@ -1,7 +1,7 @@
 // Workstreams view: named workstreams, their threads and workers, grouping, and search. Pure, so it is unit-tested.
 
 import type { AgentSource, AgentView, BoardSeatView, IdeaView, WorkstreamView } from "./types.ts";
-import { placeIndex, placeRank, type PlaceIndex } from "./places.ts";
+import { placeIndex, workstreamOrder, type PlaceIndex } from "./places.ts";
 import { buildForest, STATUS_URGENCY, subtreeAgents, type TreeNode } from "./tree.ts";
 
 /**
@@ -360,7 +360,7 @@ export function allSessionsGroups(opts: AllSessionsGroupOptions): { groups: AllS
   const placeAgents = q || showRecent ? [...agents] : dropSuperseded([...agents], threadIds);
   const idx = placeIndex(placeAgents, [...workstreams], [...ideas], [...boardSeats]);
   const isMatch = (a: AgentView) => matchesQuery(a, q);
-  const ideaOrder = new Map(ideas.map((i, n) => [i.id, n]));
+  const compare = workstreamOrder(idx);
   const recent = (x: AgentView, y: AgentView) => (y.lastActivityAt ?? 0) - (x.lastActivityAt ?? 0);
 
   const groups: AllSessionsGroup[] = workstreams
@@ -369,7 +369,7 @@ export function allSessionsGroups(opts: AllSessionsGroupOptions): { groups: AllS
       agents: idx
         .members(ws.id)
         .filter((a) => (showHelpers || !isHiddenHelper(a)) && isMatch(a))
-        .sort((x, y) => placeRank(idx.of(x), ideaOrder, x) - placeRank(idx.of(y), ideaOrder, y) || recent(x, y)),
+        .sort(compare),
     }))
     .filter((g) => g.agents.length > 0);
 

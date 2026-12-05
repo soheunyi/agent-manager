@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 import { Registry } from "../server/registry.ts";
 import { ideaAction, sendIdeaToOrchestrator, whoAmI, type ActionContext } from "../server/actions.ts";
-import { placeIndex } from "../shared/places.ts";
+import { placeIndex, workstreamOrder } from "../shared/places.ts";
 import type { AgentView, IdeaView, WorkstreamView } from "../shared/types.ts";
 import { herdrView, view } from "./helpers.ts";
 
@@ -32,6 +32,16 @@ describe("placeIndex", () => {
     expect(agents.map((a) => idx.of(a).kind)).toEqual(["main", "idea", "orchestrator", "worker", "worker", "subagent", "unlinked"]);
     expect(idx.of(agents[3]!)).toMatchObject({ idea: "OT cost", label: "reviewer" });
     expect(idx.of(agents[4]!)).toMatchObject({ idea: null });
+  });
+
+  it("sorts Main, orchestrator, linked ideas, and others, then by newest known activity", () => {
+    const extra = [
+      app("other", { id: "A", lastActivityAt: 999, status: "working" }),
+      app("recent", { id: "B", ideaId: "I1", lastActivityAt: 90 }),
+    ];
+    const rows = [...extra, ...agents.slice(0, 4)];
+    const index = placeIndex(rows, [{ ...ws, threadIds: [...ws.threadIds, "A", "B"] }], [idea("I1", "W")]);
+    expect(rows.sort(workstreamOrder(index)).map(a => a.id)).toEqual(["M", "O", "B", "T", "A", "X"]);
   });
 
   it("counts members by place; an old 'reports to' link does not make a member", () => {
