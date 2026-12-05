@@ -102,4 +102,46 @@ describe("radial box layout and fit zoom", () => {
     expect(fitZoomForBounds(bounds, { width: 900, height: 760 }, 0.1)).toBe(1);
     expect(fitMinZoom(bounds, { width: 900, height: 760 }, 0.1)).toBe(0.3);
   });
+
+  it("keeps a single idea's 30 leaves within 90 degrees of their parent and farther from the root", () => {
+    const nodes: RadialNode[] = [
+      { id: "ws", parentId: null, ...measureNodeBox("Workstream", 0) },
+      { id: "idea-0", parentId: "ws", ...measureNodeBox("Solo branch", 1) },
+    ];
+    for (let i = 0; i < 30; i++) {
+      nodes.push({ id: `leaf-${i}`, parentId: "idea-0", ...measureNodeBox(`Leaf ${i}`, 2) });
+    }
+    const positions = radialLayout(nodes);
+    const parent = positions.get("idea-0")!;
+    const parentDist = Math.hypot(parent.x, parent.y);
+    for (let i = 0; i < 30; i++) {
+      const leaf = positions.get(`leaf-${i}`)!;
+      const leafDist = Math.hypot(leaf.x, leaf.y);
+      expect(leafDist).toBeGreaterThan(parentDist);
+      const cosAngle = (parent.x * leaf.x + parent.y * leaf.y) / (parentDist * leafDist);
+      const angleDiff = Math.acos(Math.min(1, Math.max(-1, cosAngle)));
+      expect(angleDiff).toBeLessThan(Math.PI / 2);
+    }
+  });
+
+  it("fits 1,000 leaves on a 900x760 canvas without hitting a fixed zoom floor", () => {
+    const nodes: RadialNode[] = [{ id: "ws", parentId: null, ...measureNodeBox("WS", 0) }];
+    const boxes = new Map<string, NodeBox>([["ws", { width: nodes[0]!.width!, height: nodes[0]!.height! }]]);
+    for (let i = 0; i < 1000; i++) {
+      const id = `leaf-${i}`;
+      const box = measureNodeBox(`L${i}`, 1);
+      nodes.push({ id, parentId: "ws", ...box });
+      boxes.set(id, box);
+    }
+    const positions = radialLayout(nodes);
+    const bounds = computeMapBounds(positions, boxes);
+    const canvas = { width: 900, height: 760 };
+    const zoom = fitZoomForBounds(bounds, canvas, 0.1);
+    const floor = fitMinZoom(bounds, canvas, 0.1);
+    expect(floor).toBeLessThan(0.02);
+    expect(floor).toBeLessThanOrEqual(zoom);
+    expect(zoom).toBeLessThanOrEqual(1);
+    expect(bounds.width * zoom).toBeLessThanOrEqual(canvas.width * 0.8 + 1e-6);
+    expect(bounds.height * zoom).toBeLessThanOrEqual(canvas.height * 0.8 + 1e-6);
+  });
 });

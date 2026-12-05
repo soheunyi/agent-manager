@@ -47,6 +47,7 @@ interface PlacedNode {
 }
 
 const TURN = 2 * Math.PI;
+const MAX_SUBTREE_SECTOR = Math.PI * 0.9; // Keep every non-root subtree strictly under 180 deg.
 const RING_GAP = 42;
 const NODE_GAP = 20;
 
@@ -144,7 +145,16 @@ function separation(a: HierarchyPointNode<TreeDatum>, b: HierarchyPointNode<Tree
   return (a.parent === b.parent ? 1 : 2) / depth;
 }
 
-/** Lay out a rooted tree radially using d3-hierarchy, expanding rings to prevent box or circle overlaps. */
+/** Widen the angular sector for crowded subtrees while staying strictly under 180 degrees. */
+function subtreeSector(leaves: number, maxSpan: number): number {
+  const target = Math.min(
+    MAX_SUBTREE_SECTOR,
+    Math.PI * 0.35 + Math.max(0, leaves - 2) * (Math.PI * 0.055),
+  );
+  return Math.min(maxSpan, target);
+}
+
+/** Lay out a rooted tree radially using d3-hierarchy, keeping subtrees in outward <180° sectors. */
 export function radialLayout(nodes: readonly RadialNode[]): Map<string, RadialPosition> {
   const positions = new Map<string, RadialPosition>();
   const rootDatum = buildHierarchy(nodes);
@@ -152,6 +162,84 @@ export function radialLayout(nodes: readonly RadialNode[]): Map<string, RadialPo
 
   const layout = cluster<TreeDatum>().size([TURN, 1]).separation(separation);
   const laidOut = layout(hierarchy(rootDatum, (d) => d.children));
+
+  // Record each subtree's leaf count and d3-cluster leaf x-extent in post-order.
+  const leafCount = new Map<HierarchyPointNode<TreeDatum>, number>();
+  const leafExtent = new Map<HierarchyPointNode<TreeDatum>, [number, number]>();
+  laidOut.eachAfter((entry) => {
+    const children = entry.children;
+    if (!children || children.length === 0) {
+      leafCount.set(entry, 1);
+      const x = entry.x ?? 0;
+      leafExtent.set(entry, [x, x]);
+      return;
+    }
+    let count = 0;
+    let minX = Infinity;
+    let maxX = -Infinity;
+    for (const child of children) {
+      count += leafCount.get(child)!;
+      const [cMin, cMax] = leafExtent.get(child)!;
+      minX = Math.min(minX, cMin);
+      maxX = Math.max(maxX, cMax);
+    }
+    leafCount.set(entry, count);
+    leafExtent.set(entry, [minX, maxX]);
+  });
+
+  // Assign angles top-down: root spans 360°, while every non-root subtree stays < 180° centered on its parent.
+  const angles = new Map<HierarchyPointNode<TreeDatum>, number>();
+  const assignAngles = (entry: HierarchyPointNode<TreeDatum>, angle: number, maxSpan: number): void => {
+    angles.set(entry, angle);
+    const children = entry.children;
+    if (!children || children.length === 0) return;
+
+    if (entry.depth === 0) {
+      if (children.length === 1) {
+        const only = children[0]!;
+        assignAngles(only, 0, subtreeSector(leafCount.get(only)!, MAX_SUBTREE_SECTOR));
+        return;
+      }
+      let start = 0;
+      for (let i = 0; i < children.length; i++) {
+        const child = children[i]!;
+        const next = children[i + 1];
+        const end = next ? (leafExtent.get(child)![1] + leafExtent.get(next)![0]) / 2 : TURN;
+        const slotSpan = end - start;
+        const childAngle = (start + end) / 2 - Math.PI;
+        assignAngles(child, childAngle, subtreeSector(leafCount.get(child)!, Math.min(slotSpan, MAX_SUBTREE_SECTOR)));
+        start = end;
+      }
+      return;
+    }
+
+    if (children.length === 1) {
+      const only = children[0]!;
+      assignAngles(only, angle, subtreeSector(leafCount.get(only)!, maxSpan));
+      return;
+    }
+
+    const fan = subtreeSector(leafCount.get(entry)!, maxSpan);
+    const [minX, maxX] = leafExtent.get(entry)!;
+    const totalLeaves = leafCount.get(entry)!;
+    const avgStep = totalLeaves > 1 && maxX > minX ? (maxX - minX) / (totalLeaves - 1) : 1;
+    const lo = minX - avgStep / 2;
+    const hi = maxX + avgStep / 2;
+    const spanX = Math.max(1e-9, hi - lo);
+    const sectorStart = angle - fan / 2;
+
+    let startX = lo;
+    for (let i = 0; i < children.length; i++) {
+      const child = children[i]!;
+      const next = children[i + 1];
+      const endX = next ? (leafExtent.get(child)![1] + leafExtent.get(next)![0]) / 2 : hi;
+      const slotSpan = ((endX - startX) / spanX) * fan;
+      const centerRatio = ((startX + endX) / 2 - lo) / spanX;
+      assignAngles(child, sectorStart + centerRatio * fan, slotSpan);
+      startX = endX;
+    }
+  };
+  assignAngles(laidOut, 0, TURN);
 
   const rings = new Map<number, PlacedNode[]>();
   let maxDepth = 0;
@@ -164,8 +252,7 @@ export function radialLayout(nodes: readonly RadialNode[]): Map<string, RadialPo
     const width = explicitBox ? node.width! : 2 * fallback;
     const height = explicitBox ? node.height! : 2 * fallback;
     const radius = explicitBox ? Math.hypot(width / 2, height / 2) : fallback;
-    // Shift by -pi so a lone branch extends cleanly to the right (+x).
-    const angle = (entry.x ?? 0) - Math.PI;
+    const angle = angles.get(entry) ?? 0;
     const list = rings.get(depth) ?? [];
     list.push({ id: node.id, angle, width, height, radius, explicitBox });
     rings.set(depth, list);
@@ -257,5 +344,5 @@ export function fitZoomForBounds(bounds: Bounds, canvas: Bounds, padding = 0.1):
 /** Derive the React Flow minZoom floor so crowded maps are never clipped at a fixed zoom floor. */
 export function fitMinZoom(bounds: Bounds, canvas: Bounds, padding = 0.1, defaultFloor = 0.3): number {
   const fit = fitZoomForBounds(bounds, canvas, padding);
-  return Math.max(0.02, Math.min(defaultFloor, fit * 0.95));
+  return Math.min(1, defaultFloor, fit * 0.95);
 }

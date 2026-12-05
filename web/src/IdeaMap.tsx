@@ -138,7 +138,8 @@ function mindMapEdgePath(sx: number, sy: number, tx: number, ty: number, depth: 
   if (r1 < 1e-3 || r2 < 1e-3 || dist < 1e-3) {
     return `M ${sx} ${sy} L ${tx} ${ty}`;
   }
-  const pull = dist * 0.45;
+  // Keep control points outside the parent's radius so curves never swing back toward an ancestor box.
+  const pull = Math.min(dist * 0.45, Math.max(0, r2 - r1) * 0.85);
   const c1x = sx + (sx / r1) * pull;
   const c1y = sy + (sy / r1) * pull;
   const c2x = tx - (tx / r2) * pull;
