@@ -542,7 +542,17 @@ export function App() {
   const wsAction = (p: Promise<unknown>, ok: string) =>
     p.then(() => flash(ok)).catch((err: unknown) => flash(err instanceof Error ? err.message : String(err), true));
   const workstreamActions = {
-    create: (name: string, main: AgentView) => wsAction(createWorkstream(name, main.id), `Workstream “${name}” created`),
+    create: async (name: string, main: AgentView | null) => {
+      try {
+        await createWorkstream(name, main?.id ?? null);
+        setQuery("");
+        flash(`Workstream “${name}” created`);
+        return true;
+      } catch (err) {
+        flash(err instanceof Error ? err.message : String(err), true);
+        return false;
+      }
+    },
     rename: (id: string, name: string) => wsAction(patchWorkstream(id, { name }), `Renamed to “${name}”`),
     setMain: (id: string, a: AgentView) => wsAction(patchWorkstream(id, { mainAgentId: a.id }), `Main is now “${a.title}”`),
     addThread: (id: string, a: AgentView) => wsAction(addWorkstreamThread(id, a.id), `Added “${a.title}”`),

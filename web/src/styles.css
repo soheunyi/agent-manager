@@ -398,6 +398,8 @@ ul {
   border-radius: 6px;
   padding: 7px 9px;
 }
+.ws-toolbar > .primary,
+.ws-new .primary,
 .send button,
 .editor button {
   font: inherit;
@@ -409,12 +411,15 @@ ul {
   color: var(--text);
   cursor: pointer;
 }
+.ws-toolbar > .primary,
+.ws-new .primary,
 .send button.primary,
 .editor button.primary {
   background: var(--text);
   color: var(--panel);
   border-color: var(--text);
 }
+.ws-new button:disabled,
 .send button:disabled,
 .editor button:disabled {
   opacity: 0.5;
@@ -2214,9 +2219,15 @@ ul {
 }
 
 /* Workstreams page: page-level Show subagents toggle and per-parent subagent fold. */
+.card-tools .delete-workstream { color: var(--bad); }
+.attach-main { max-width: 100%; }
+.ws-toolbar .ws-new { flex-wrap: wrap; max-width: 100%; }
 .ws-toolbar {
   display: flex;
-  justify-content: flex-end;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
   margin-bottom: 10px;
 }
 .ws-agents {
