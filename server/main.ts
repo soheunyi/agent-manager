@@ -764,8 +764,7 @@ async function handleWrites(req: http.IncomingMessage, res: http.ServerResponse,
         return { from, fromRef: s ? (livePaneOf(s) ?? s.key) : null, text: r.text, sentAt: r.sent_at };
       });
       const text = messages.length
-        ? `[Agent Manager] ${messages.length} message${messages.length === 1 ? "" : "s"} queued for you while you were idle. ` +
-          "To reply, use the agent-manager skill (send) with the sender's ref.\n" +
+        ? `[Agent Manager] ${messages.length} message${messages.length === 1 ? "" : "s"} (reply: agent-manager skill, send to the ref)\n` +
           messages
             .map((m) => `- from ${m.from}${m.fromRef ? ` (ref ${m.fromRef})` : ""}, ${new Date(m.sentAt).toLocaleString()}: ${m.text}`)
             .join("\n")

@@ -101,7 +101,7 @@ Dispatch work. Do not wait for it:
 
 2. End your turn. Do not run `herdr agent wait` on a worker. Do not poll its pane. The workers do not report. The Agent Manager server tells you when a worker's turn ends.
 3. The server notice is your main signal. It is a prompt that starts with `[Agent Manager] worker status:`. It includes the last 40 lines of the worker's pane. The server holds ordinary turn ends while you are working and sends them together when you finish (or sends at once when you are idle). A blocked worker or a stopped worker is sent at once, and it flushes the batch.
-4. When a notice shows a finished turn: read the tail. If you need more, run `herdr agent read <pane ID> --lines 60`. Post the result as a finding on the worker's idea (section 7). Send the result to the idea's thread with section 4. To continue that worker's work, call `op:"dispatch"` with `followUp`.
+4. When a notice shows a finished turn: read the tail. If you need more, run `herdr agent read <pane ID> --lines 60`. Post the result as a finding on the worker's idea (section 7). Send the idea's thread a short note with section 4 only if the user needs to know or decide something (see "Messages to the user's threads" in section 7). To continue that worker's work, call `op:"dispatch"` with `followUp`.
 5. When a notice shows a blocked worker: do not answer the approval. The server already alerted the user. Only the user answers approvals.
 6. When a notice shows a stopped worker: do not run `herdr pane split` or `herdr agent start`. To continue the task, call `op:"dispatch"` with `followUp` (carrying a fresh-session handoff), or take the dead worker off the map with `op:"unassign"` if no continuation is needed. If a worker stops twice or has a sign-in error, tell the workstream's Main thread (the user) with section 4 and do not dispatch onto that provider until the user signs in.
 7. Each time you wake, run `op:"health"` first. Handle the other problems: an idle worker with no result, messages to a thread that stay unread, and send errors.
@@ -243,8 +243,15 @@ am_idea() { curl -sS -X POST "$AM/api/act/idea" -H "$AM_AUTH" -H "Content-Type: 
 Reporting to the user's threads (Main and idea threads). `op:"list"` gives each agent a `reach`:
 
 - `{"via":"herdr"}`: send with section 4 (or `herdr agent prompt`).
-- `{"via":"queue","to":...}`: a desktop-app thread. Send with section 4 to `to`; the outcome is `queued`. `pickup` says when the thread gets it: `next-prompt` (with the user's next prompt there) or `inbox-check` (when the thread checks its inbox). The manager sends the native notice automatically when `notice` is `codex-queue` or `claude-socket`.
+- `{"via":"queue","to":...}`: a desktop-app thread. Send with section 4 to `to`; the outcome is `queued`. `pickup` says when the thread gets it: `next-prompt` (with the user's next prompt there) or `inbox-check` (an Antigravity thread; its inbox hook also adds the message with the user's next prompt there). The manager sends the native notice automatically when `notice` is `codex-queue` or `claude-socket`.
 - `{"via":"none"}`: a stopped agent. Post your result as a finding on its idea; the user sees it on the map.
+
+Messages to the user's threads. The user reads Main and idea threads in their own chat app and wants them to stay clean:
+
+- Put the details (numbers, CIs, file paths, logs) in a finding on the idea (section 7), not in the message.
+- Write 1 or 2 plain sentences: the result or the decision you need, then "Details are on the map." No tables, no lists of files.
+- Send only when the user needs to know or decide something. Do not send acknowledgments, routine status or "started" notes.
+- Combine results that arrive together into one message.
 
 Rules:
 
@@ -267,7 +274,7 @@ curl -sS "$AM/api/act/whoami?agent=$(jq -rn --arg m "$ME" '$m|@uri')" -H "$AM_AU
 
 The reply gives your `workstream`, your `idea` (name, status, description), `isMain`, and the `orchestrator` with its herdr `pane`.
 
-Read the messages that the orchestrator queued for you. Claude Code and Codex threads get them added to the user's prompt automatically (a block that starts with `[Agent Manager]`). In Claude Code or Codex, if a native Agent Manager notice arrives without the inbox context, run the command below once. In Antigravity, run this at the start of each turn about your idea. The call marks the messages as read:
+Read the messages that the orchestrator queued for you. Claude Code, Codex and Antigravity threads get them added to the user's prompt automatically (a block that starts with `[Agent Manager]`). Do not check the inbox at the start of each turn. If a one-line notice (`[Agent Manager] Inbox message #N is waiting.`) arrives without the messages, run the command below once. Also run it if the user asks you to check. An empty inbox means the messages were already picked up. The call marks the messages as read:
 
 ```sh
 curl -sS "$AM/api/act/inbox?agent=$(jq -rn --arg m "$ME" '$m|@uri')" -H "$AM_AUTH" | jq -r .text
