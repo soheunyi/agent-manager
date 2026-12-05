@@ -18,6 +18,7 @@ import {
   type ResetPaneOptions,
 } from "./herdr.ts";
 import { mainWorkspace } from "./open.ts";
+import { effortArgs } from "./roleDefaults.ts";
 import type { Registry } from "./registry.ts";
 import { livePaneOf } from "./snapshot.ts";
 
@@ -101,7 +102,12 @@ export interface DecideDispatchInput {
   cap?: number;
   warmWindowMs?: number;
   now: number;
+  /** Executor defaults per kind (config/worker-defaults.json). The model fills in when the request names none. */
+  defaults?: ExecutorDefaults;
 }
+
+/** Default model and effort per worker kind for executors. */
+export type ExecutorDefaults = Partial<Record<WorkerKind, { model?: string; effort?: string }>>;
 
 export type DispatchDecision =
   | {
@@ -519,7 +525,8 @@ export function decideDispatch(input: DecideDispatchInput): DispatchDecision {
   const targetKind = selectProvider(askedKind, input.usage, preferredTieKinds);
   // Do not carry an asked model across a provider override (e.g. Claude model name onto Codex).
   const providerOverridden = askedKind !== null && targetKind !== askedKind;
-  const targetModel = providerOverridden ? null : askedModel;
+  const defaultModel = normalizeModel(input.defaults?.[targetKind]?.model);
+  const targetModel = providerOverridden ? defaultModel : (askedModel ?? defaultModel);
 
   let handoff: string | undefined;
   if (followUp) {
@@ -929,9 +936,17 @@ export class DispatchCoordinator {
   private readonly workstreamReservations = new Map<string, Map<string, SlotReservation>>();
   private readonly locks = new Map<string, Promise<void>>();
 
-  constructor(executor: DispatchExecutor, queue: DispatchQueue = new DispatchQueue()) {
+  readonly defaults: ExecutorDefaults;
+
+  constructor(executor: DispatchExecutor, queue: DispatchQueue = new DispatchQueue(), defaults: ExecutorDefaults = {}) {
     this.executor = executor;
     this.queue = queue;
+    this.defaults = defaults;
+  }
+
+  /** Launch args for a worker: model args plus the kind's default effort flag. */
+  private launchArgsFor(kind: WorkerKind, model: string | null): string[] {
+    return [...workerLaunchArgs(kind, model), ...effortArgs(kind, this.defaults[kind]?.effort)];
   }
 
   private async withWorkstreamLock<T>(workstreamId: string, fn: () => Promise<T>): Promise<T> {
@@ -1100,7 +1115,7 @@ export class DispatchCoordinator {
         ? Array.isArray(raw.launchArgs)
           ? [...raw.launchArgs]
           : [raw.launchArgs]
-        : workerLaunchArgs(decision.kind, decision.model);
+        : this.launchArgsFor(decision.kind, decision.model);
 
       const recordReuseFailure = () => {
         this.recordReservation({
@@ -1211,7 +1226,7 @@ export class DispatchCoordinator {
     const baseline = raw
       ? { state: raw.state, idleSince: raw.idleSince, sessionId: raw.sessionId ?? null }
       : null;
-    const args = workerLaunchArgs(decision.kind, decision.model);
+    const args = this.launchArgsFor(decision.kind, decision.model);
     let started: StartInPaneResult | void = undefined;
 
     try {
@@ -1317,6 +1332,7 @@ export class DispatchCoordinator {
         cap: input.cap,
         warmWindowMs: input.warmWindowMs,
         now: input.now,
+        defaults: this.defaults,
       });
 
       if (decision.action === "queue") break;
@@ -1377,6 +1393,7 @@ export class DispatchCoordinator {
         cap: input.cap,
         warmWindowMs: input.warmWindowMs,
         now: input.now,
+        defaults: this.defaults,
       });
 
       // Keep strict FIFO order if prior queued items are still waiting ahead of this arrival.
@@ -1595,6 +1612,8 @@ export interface DispatchRuntimeDeps {
   bindDelayMs?: number;
   cap?: number;
   warmWindowMs?: number;
+  /** Executor defaults per kind (config/worker-defaults.json). */
+  executorDefaults?: ExecutorDefaults;
 }
 
 export interface DispatchFromActionInput {
@@ -1643,7 +1662,7 @@ export class DispatchRuntime {
     this.deps = deps;
     this.now = deps.now ?? Date.now;
     this.readDiffStat = deps.readDiffStat ?? ((cwd) => readGitDiffStat(cwd));
-    this.coordinator = new DispatchCoordinator(this.createExecutor(), this.queue);
+    this.coordinator = new DispatchCoordinator(this.createExecutor(), this.queue, this.deps.executorDefaults ?? {});
   }
 
   private findDispatchReg(): DispatchRegistry | null {

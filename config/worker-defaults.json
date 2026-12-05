@@ -1,0 +1,12 @@
+{
+  "orchestrator": {
+    "codex": { "model": "gpt-6.2-astra", "effort": "high" },
+    "claude": { "model": "opus", "effort": "high" },
+    "agy": { "model": "gemini-4-neon-xhigh" }
+  },
+  "executor": {
+    "codex": { "model": "gpt-6.2-sol", "effort": "high" },
+    "claude": { "model": "sonnet", "effort": "high" },
+    "agy": { "model": "gemini-4-hydrogen-xhigh" }
+  }
+}

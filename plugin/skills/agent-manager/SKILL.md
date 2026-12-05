@@ -84,7 +84,8 @@ State intent only when calling `op:"dispatch"`:
 - Give `brief` (end it with `Finish with a short summary of what you changed and what is not done.`), `label` (a short task tag), optional `idea` (omit for the workstream root), optional `followUp` (earlier pane ID, session ID, or task/label when continuing prior work), and optional `kind` / `model`.
 - New tasks (no `followUp`) always get a fresh session in an available dispatch slot (never a new pane while a slot is free).
 - `followUp` reuses the same chat when the earlier worker is available and idle for under 15 minutes; otherwise (`>= 15` minutes or busy/stopped) the server starts a fresh session with a handoff (final summary and `git diff --stat`).
-- If a free slot runs another model or kind, the server restarts it in place with the asked model.
+- Defaults: without `kind`, the server picks the provider by usage (next rule). Without `model`, it uses that provider's executor default model and effort from `config/worker-defaults.json` in the Agent Manager repository (read it with `cat`). Give `kind` or `model` only to override a default for a task that needs it. The same file holds the orchestrator defaults, which the server uses when it starts an orchestrator.
+- If a free slot runs another model or kind, the server restarts it in place with the asked or default model.
 - Usage rule: prefer healthy providers with headroom. If the asked provider has under 10% headroom or an `authError`, the server overrides to the healthy provider with the most headroom and never selects a provider with `authError`.
 - Cap is 6 workers per workstream. At the cap with no free slot, `op:"dispatch"` returns `{"queued":true,"position":...}` and drains automatically in FIFO order as dispatched workers finish turns.
 

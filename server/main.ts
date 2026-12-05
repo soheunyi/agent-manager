@@ -62,6 +62,7 @@ import { readUsage } from "./usage.ts";
 import { authAlertText, authAlerts, authErrorIn, mergeAuth, providerOfKind, type PaneAuth } from "./health.ts";
 import { handoff, ideaAction, managerMessage, resolveAgentRef, sendIdeaToOrchestrator, sendMessage, setTask, whoAmI, type ActionContext } from "./actions.ts";
 import { createDispatchRuntime, DispatchError } from "./dispatch.ts";
+import { loadRoleDefaults, orchestratorLaunchArgs } from "./roleDefaults.ts";
 import type { BoardActionContext } from "./boardActions.ts";
 import type { BoardFlowContext } from "./boardStore.ts";
 import { handleBoardRoute, type BoardRouteContext } from "./boardRoutes.ts";
@@ -115,8 +116,12 @@ const writtenTokens = new Map<string, string>();
 /** pane ID -> latest raw terminal_title_stripped from herdr agent.list (for launch args). */
 let herdrTerminalTitles = new Map<string, string>();
 
+/** Default model and effort per role and provider (config/worker-defaults.json), read once at start. */
+const roleDefaults = loadRoleDefaults();
+
 const dispatchRuntime = createDispatchRuntime({
   registry,
+  executorDefaults: roleDefaults.executor,
   socketPath: HERDR_SOCKET,
   herdr: {
     listWorkspaces: (sock) => listWorkspaces(sock ?? HERDR_SOCKET),
@@ -961,7 +966,7 @@ async function startOrchestrator(wsId: string, kind: unknown): Promise<string> {
 async function startOrchestratorIn(ws: WorkstreamView, kind: string, members: AgentView[], main: AgentView | null): Promise<string> {
   const cwd = main?.projects[0] ?? members.find((a) => a.projects[0])?.projects[0] ?? null;
   const { pane, where } = await paneInPlace({ name: ws.name, workspaceId: mainWorkspace(members) }, cwd, HERDR_SOCKET);
-  await startAgent(pane, `orch-${ws.name.replace(/[^A-Za-z0-9]+/g, "-").slice(0, 24) || "ws"}`, kind, [], HERDR_SOCKET);
+  await startAgent(pane, `orch-${ws.name.replace(/[^A-Za-z0-9]+/g, "-").slice(0, 24) || "ws"}`, kind, orchestratorLaunchArgs(roleDefaults, kind), HERDR_SOCKET);
   // Store it on the workstream once the registry knows the new agent (it appears on the next scan).
   let stored = false;
   for (let i = 0; i < 10 && !stored; i++) {
