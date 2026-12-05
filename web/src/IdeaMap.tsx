@@ -1,10 +1,7 @@
-// Idea map (PLAN 4.14): a workstream's tree of research ideas. The workstream is the root.
-// The orchestrator writes to it through the skill; the user approves its proposals here and can add
-// and change ideas directly. Drawing: React Flow (@xyflow/react) with dagre for the left-to-right layout;
-// each node is our own component, so approval buttons and the side panel are plain React.
+// The workstream is the center of its idea map. Each circle opens its details and actions in IdeaPanel.
 
 import "@xyflow/react/dist/style.css";
-import dagre from "@dagrejs/dagre";
+import { radialLayout } from "./radialLayout.ts";
 import { Background, Controls, Handle, Position, ReactFlow, type Edge, type Node as FlowNode, type NodeProps, type ReactFlowInstance } from "@xyflow/react";
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { IDEA_STATUSES, type AgentView, type BoardSeatView, type FindingView, type IdeaDetail, type IdeaView, type MessageView, type WorkstreamView } from "../../shared/types.ts";
@@ -35,19 +32,6 @@ function confirmReject(idea: IdeaView): boolean {
     `Reject the proposed idea "${idea.name}"?\n\nIt is deleted with the reason and plan the orchestrator saved for it. This cannot be undone.`,
   );
 }
-const NODE_W = 270;
-/**
- * A card's height from what it shows (head, pending row, agent row, two-line reason or finding), so the
- * layout leaves room for each card and cards never overlap.
- */
-function nodeHeight(n: MapNode, rootFinding: boolean): number {
-  const i = n.idea;
-  let h = 22 + 20 + 24; // padding, head, agent row
-  if (i?.pending) h += 24 + 38; // pending row + reason (two lines)
-  else if (i ? i.latestFinding : rootFinding) h += 38; // finding (two lines)
-  return h;
-}
-
 export interface IdeaMapProps {
   ws: WorkstreamView;
   ideas: IdeaView[];
@@ -70,22 +54,6 @@ function mapNodes(ws: WorkstreamView, ideas: IdeaView[]): MapNode[] {
     { id: ws.id, name: ws.name, idea: null, parentId: null },
     ...ideas.map((i) => ({ id: i.id, name: i.name, idea: i, parentId: i.parentId && ids.has(i.parentId) ? i.parentId : ws.id })),
   ];
-}
-
-/** Left-to-right tree positions from dagre. */
-function layout(nodes: MapNode[], rootFinding: boolean): Map<string, { x: number; y: number; h: number }> {
-  const g = new dagre.graphlib.Graph();
-  g.setGraph({ rankdir: "LR", nodesep: 18, ranksep: 44 });
-  g.setDefaultEdgeLabel(() => ({}));
-  const heights = new Map(nodes.map((n) => [n.id, nodeHeight(n, rootFinding)]));
-  for (const n of nodes) g.setNode(n.id, { width: NODE_W, height: heights.get(n.id)! });
-  for (const n of nodes) if (n.parentId) g.setEdge(n.parentId, n.id);
-  dagre.layout(g);
-  return new Map(nodes.map((n) => {
-    const p = g.node(n.id);
-    const h = heights.get(n.id)!;
-    return [n.id, { x: p.x - NODE_W / 2, y: p.y - h / 2, h }];
-  }));
 }
 
 /**
@@ -114,117 +82,78 @@ function byName(by: string, agents: AgentView[]): string {
 interface MapContext {
   props: IdeaMapProps;
   open: string | null;
+  toggleNode: (id: string) => void;
   run: (p: Promise<unknown>, ok: string) => void;
 }
 const Ctx = createContext<MapContext | null>(null);
 
-type IdeaNodeData = { node: MapNode };
+type IdeaNodeData = { node: MapNode; depth: number };
 
-/** One node on the canvas: name, status, pending approval, agents, latest finding. */
-function IdeaCard({ data }: NodeProps<FlowNode<IdeaNodeData>>) {
-  const ctx = useContext(Ctx)!;
-  const { node } = data;
+function IdeaCircle({ data: { node, depth } }: NodeProps<FlowNode<IdeaNodeData>>) {
+  const { props, open, toggleNode } = useContext(Ctx)!;
   const idea = node.idea;
-  const finding = idea ? idea.latestFinding : ctx.props.rootFinding;
-  const agent = ideaAgent(node, ctx.props.ws, ctx.props.allAgents);
+  const agent = ideaAgent(node, props.ws, props.allAgents);
+  const selected = open === node.id;
+  const classes = [
+    "idea-circle nodrag nopan", `depth-${Math.min(depth, 2)}`, `i-${idea?.status ?? "root"}`,
+    idea?.pending && "pending", selected && "selected",
+  ].filter(Boolean).join(" ");
+  const label = [
+    node.name, idea?.status, idea?.pending && `Pending: ${PENDING_LABEL[idea.pending]}`,
+    agent ? `${agent.title}, ${agent.status}` : "no thread yet",
+    agent?.queued ? `${agent.queued} queued` : null,
+  ].filter(Boolean).join(", ");
+
   return (
-    <div
-      className={`idea-card ${idea ? `i-${idea.status}` : "root"} ${idea?.pending === "new" ? "pending" : ""} ${ctx.open === node.id ? "selected" : ""}`}
-      style={{ width: NODE_W }}
-      title={idea?.description || node.name}
-    >
+    <>
       <Handle type="target" position={Position.Left} isConnectable={false} />
-      <div className="idea-card-head">
+      <button
+        type="button"
+        className={classes}
+        aria-label={label}
+        aria-expanded={selected}
+        title={idea?.description ? `${node.name}\n${idea.description}` : node.name}
+        onClick={() => toggleNode(node.id)}
+      >
         <span className="idea-name">{node.name}</span>
-        {idea && <span className={`istatus s-${idea.status}`}>{idea.status}</span>}
-      </div>
-      {idea?.pending && (
-        <div className="pending-actions">
-          <span className="pill p-blocked">{PENDING_LABEL[idea.pending]}?</span>
-          <button
-            type="button"
-            className="link nodrag"
-            onClick={(e) => {
-              e.stopPropagation();
-              ctx.run(resolveIdea(idea.id, true, idea.pending!), `Accepted: ${node.name}`);
-            }}
-          >
-            Accept
-          </button>
-          <button
-            type="button"
-            className="link nodrag"
-            onClick={(e) => {
-              e.stopPropagation();
-              if (confirmReject(idea)) ctx.run(resolveIdea(idea.id, false, idea.pending!), `Rejected: ${node.name}`);
-            }}
-          >
-            Reject
-          </button>
-        </div>
-      )}
-      {/* Only the Open button keeps its click; the rest of the row opens the panel like the card. */}
-      <div className="idea-agents">
-        {agent ? (
-          <>
-            <span className={`kind s-${agent.status}`} title={`${agent.title} · ${agent.status}`}>
-              {node.idea ? "" : "Main · "}
-              {agent.kind} · {agent.status}
-            </span>
-            {agent.queued ? (
-              <span className="pill p-queued" title="Messages waiting for this thread to read its inbox.">
-                {agent.queued} waiting
-              </span>
-            ) : null}
-            <span className="nodrag" onClick={(e) => e.stopPropagation()}>
-              {ctx.props.renderOpen(agent)}
-            </span>
-          </>
-        ) : (
-          <span className="sub">no thread yet</span>
-        )}
-      </div>
-      {idea?.pending && (
-        <div className={`task why ${idea.pending === "new" ? (idea.rationale ? "" : "missing") : idea.pendingReason ? "" : "missing"}`}>
-          {(idea.pending === "new" ? idea.rationale : idea.pendingReason) ?? "No reason given"}
-        </div>
-      )}
-      {finding && !idea?.pending && (
-        <div className="task finding" title={`Finding, ${ago(finding.at, ctx.props.now)}`}>
-          {finding.text}
-        </div>
-      )}
+        {idea?.pending && <span className="idea-pending pill p-blocked" title={`Pending: ${PENDING_LABEL[idea.pending]}`}>?</span>}
+        {agent && <span className={`idea-thread dot s-${agent.status}`} title={`${agent.title} · ${agent.status}`} />}
+        {!!agent?.queued && <span className="idea-queued pill p-queued" title={`${agent.queued} messages waiting`}>{agent.queued}</span>}
+      </button>
       <Handle type="source" position={Position.Right} isConnectable={false} />
-    </div>
+    </>
   );
 }
 
-const NODE_TYPES = { idea: IdeaCard };
+const NODE_TYPES = { idea: IdeaCircle };
 
 export function IdeaMap(props: IdeaMapProps) {
-  const { ws, ideas, members, flash } = props;
+  const { ws, ideas, flash } = props;
   // Live updates arrive every few seconds with new arrays; rebuild the map only when the ideas change.
-  const ideasKey = JSON.stringify([ws.id, ws.name, ideas.map((i) => [i.id, i.parentId, i.name, i.description, i.status, i.pending, i.latestFinding?.at, i.rationale, i.pendingReason, i.hasPlan])]);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const ideasKey = JSON.stringify([ws.id, ws.name, ideas]);
   const nodes = useMemo(() => mapNodes(ws, ideas), [ideasKey]);
-  const { flowNodes, edges, height } = useMemo(() => {
-    const pos = layout(nodes, !!props.rootFinding);
-    const flowNodes: FlowNode<IdeaNodeData>[] = nodes.map((n) => ({
-      id: n.id,
-      type: "idea",
-      position: pos.get(n.id)!,
-      data: { node: n },
-      draggable: false,
-      connectable: false,
-    }));
-    const edges: Edge[] = nodes
-      .filter((n) => n.parentId)
-      .map((n) => ({ id: `${n.parentId}->${n.id}`, source: n.parentId!, target: n.id, type: "smoothstep", className: n.idea?.pending === "new" ? "pending" : "" }));
-    const bottom = Math.max(...[...pos.values()].map((p) => p.y + p.h));
-    // Tall enough to show the whole map at the readable zoom (0.75), up to most of a screen.
-    return { flowNodes, edges, height: Math.min(760, Math.max(180, bottom * 0.8 + 48)) };
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [nodes, !!props.rootFinding]);
+  const hierarchyKey = JSON.stringify(nodes.map(({ id, parentId }) => [id, parentId]));
+  const positions = useMemo(() => radialLayout(nodes), [hierarchyKey]);
+  const flowNodes: FlowNode<IdeaNodeData>[] = useMemo(() => nodes.map((node) => {
+    const { x, y, radius, depth } = positions.get(node.id)!;
+    return {
+      id: node.id, type: "idea", position: { x: x - radius, y: y - radius },
+      width: 2 * radius, height: 2 * radius, data: { node, depth },
+    };
+  }), [nodes, positions]);
+  const edges: Edge[] = useMemo(() => nodes.flatMap((node) => node.parentId === null ? [] : [{
+    id: `${node.parentId}->${node.id}`, source: node.parentId, target: node.id,
+    type: "straight", className: node.idea?.pending ? "pending" : "",
+  }]), [nodes]);
+  const height = useMemo(() => {
+    let top = 0;
+    let bottom = 0;
+    for (const { y, radius } of positions.values()) {
+      top = Math.min(top, y - radius);
+      bottom = Math.max(bottom, y + radius);
+    }
+    return Math.min(760, Math.max(180, (bottom - top) * 0.8 + 48));
+  }, [positions]);
   // "The" orchestrator is stored on the workstream (4.15).
   const orch = props.allAgents.find((a) => a.id && a.id === ws.orchestratorId) ?? null;
   const pending = ideas.filter((i) => i.pending).length;
@@ -237,22 +166,12 @@ export function IdeaMap(props: IdeaMapProps) {
     p.then(() => flash(ok)).catch((err: unknown) => flash(err instanceof Error ? err.message : String(err), true));
   const openNode = nodes.find((n) => n.id === open) ?? null;
   const flow = useRef<ReactFlowInstance<FlowNode<IdeaNodeData>, Edge> | null>(null);
-  // Fit the map to the canvas, never below a readable zoom; a wider map starts at the root (left edge).
-  const fit = () =>
-    requestAnimationFrame(() => {
-      const rf = flow.current;
-      if (!rf) return;
-      void rf.fitView({ padding: 0.1, maxZoom: 1, minZoom: 0.75 }).then(() => {
-        const vp = rf.getViewport();
-        // Start right of the zoom buttons (bottom left), so they never cover the root.
-        if (vp.x < 56) void rf.setViewport({ ...vp, x: 56 });
-      });
-    });
-  // The canvas changes size when the panel opens or closes, and the map changes with the ideas: refit.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const panelOpen = openNode !== null;
+  // Refit when branching or panel width changes. Live status updates preserve pan and zoom.
   useEffect(() => {
-    fit();
-  }, [openNode?.id, flowNodes.length]);
+    const frame = requestAnimationFrame(() => { void flow.current?.fitView({ padding: 0.1, maxZoom: 1 }); });
+    return () => cancelAnimationFrame(frame);
+  }, [positions, panelOpen]);
 
   return (
     <div className="ideas">
@@ -328,19 +247,20 @@ export function IdeaMap(props: IdeaMapProps) {
           )}
         </span>
       </div>
-      <Ctx.Provider value={{ props, open, run }}>
+      <Ctx.Provider value={{ props, open, toggleNode: (id) => setOpen((current) => current === id ? null : id), run }}>
         <div className={`idea-layout ${openNode ? "with-panel" : ""}`}>
           <div className="idea-canvas" style={{ minHeight: height }}>
             <ReactFlow
               nodes={flowNodes}
               edges={edges}
               nodeTypes={NODE_TYPES}
-              onNodeClick={(_e, n) => setOpen(open === n.id ? null : n.id)}
               onPaneClick={() => setOpen(null)}
-              onInit={(rf) => {
-                flow.current = rf;
-                fit();
-              }}
+              fitView
+              fitViewOptions={{ padding: 0.1, maxZoom: 1 }}
+              onInit={(rf) => { flow.current = rf; }}
+              nodesFocusable={false}
+              edgesFocusable={false}
+              elementsSelectable={false}
               nodesDraggable={false}
               nodesConnectable={false}
               zoomOnScroll={false}

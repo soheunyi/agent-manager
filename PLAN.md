@@ -19,7 +19,7 @@ Write as little code as possible. Use what herdr, Claude, Codex and Antigravity 
 - Agents start, prompt, read and wait for other agents with the `herdr` CLI. The manager adds no CLI and no MCP server for this.
 - Within one product, agents use that product's own subagents (Claude Task subagents, Codex spawned threads). herdr crosses products, for example a Claude orchestrator directing a Codex worker.
 - Each desktop app opens its own threads through its own link scheme (4.9).
-- The map is drawn with existing libraries (React Flow and dagre).
+- React Flow draws the map with a radial tree layout.
 - The manager's own code is limited to what no tool provides: the registry, the idea map, places, the overview page and the timeline.
 
 Trade-off: prompts that agents send to each other with `herdr agent prompt` are not logged by the manager. herdr keeps no message history. Only messages sent through the manager (the page, `POST /api/act/send`, "Start work on this") are logged.
@@ -116,12 +116,12 @@ Open:
 A per-workstream tree of research ideas. Private to the user; never shared or synced.
 
 - Nodes are ideas. The workstream is the root; sub-ideas refine their parent (one parent each).
-- One idea = one app thread (its "idea agent"). It thinks about the idea and is the user's chat for it. The root's agent is Main. Open on a node goes to its thread.
+- One idea = one app thread (its "idea agent"). It thinks about the idea and is the user's chat for it. The root's agent is Main. Open in a node’s side panel goes to its thread.
 - The orchestrator is the only agent that writes to the map (skill section 7): it proposes ideas, posts findings, sets status and assigns workers. A proposal carries `why` (1 to 3 sentences) and a detailed `plan` (markdown, up to 20,000 characters); the skill requires both, the page flags a proposal without a reason. `explain` adds them to an earlier proposal.
 - Approval on the map: an orchestrator's new idea, "done" and "dropped" stay pending (dashed, Accept / Reject) until the user decides. Accept refuses a proposal that changed since the page showed it. Findings need no approval.
 - The user adds ideas ("+ Add idea", "Add a sub-idea"), renames, changes status and deletes them directly. Deleting an idea, deleting a workstream and rejecting a proposed new idea ask for confirmation first.
-- A node shows its status, its thread with Open, a pending reason or the latest finding. Clicking it opens the side panel: "Why it was suggested" (proposer, time, reason, plan, Accept / Reject), name, status, description, add sub-idea, "Start work on this" (sends the idea to the orchestrator through herdr, one attempt, logged), the idea's thread ("Set idea agent…", Unlink), and findings history. The root's panel also has "Change Main…" and the orchestrator section (4.6).
-- Look: a mind-map canvas in each workstream card, drawn with React Flow (`@xyflow/react` 12.12.1, MIT) and laid out left to right by dagre (`@dagrejs/dagre` 3.1.3, MIT). Card heights follow their content. Zoom never goes below 0.75; a wide map starts at the root and pans by dragging. The map re-fits when the panel opens or closes.
+- A circle shows the idea name, with edge badges for pending approval, linked thread status and queued messages. Clicking it opens the side panel: "Why it was suggested" (proposer, time, reason, plan, Accept / Reject), name, status, description, add sub-idea, "Start work on this" (sends the idea to the orchestrator through herdr, one attempt, logged), the idea's thread (Open, "Set idea agent…", Unlink), and findings history. The root's panel also has "Change Main…" and the orchestrator section (4.6).
+- React Flow draws straight edges from the center of each parent to its children. The workstream sits at the origin. Each branch gets angular space proportional to its leaf count, and crowded rings expand to keep circles apart. The map re-fits when the panel opens or closes.
 - The workstream card shows no thread list: the map shows every thread you talk to. One line counts the agents behind the scenes (orchestrator, workers).
 
 ### 4.6 Places instead of roles and "reports to"
@@ -236,7 +236,7 @@ The page can type into agent terminals. Anyone who can reach it can run code as 
 
 ## 7. Stack
 
-TypeScript on Node 24+ (native type stripping, built-in `node:sqlite`), React and Vite for the page, React Flow and dagre for the map, Vitest for tests. No CLI package.
+TypeScript on Node 24+ (native type stripping, built-in `node:sqlite`), React and Vite for the page, React Flow for the map, Vitest for tests. No CLI package.
 
 ## 8. Milestones
 
