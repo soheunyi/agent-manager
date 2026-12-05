@@ -2,6 +2,8 @@
 
 Agent Manager is a local web page for running a team of coding agents on your Mac. You talk with one or two chats in your usual apps (Claude, Codex, Antigravity). An orchestrator agent starts and directs worker agents for you, and the page shows every agent, its task and its state, grouped by line of work.
 
+![Agent Manager walkthrough showing a user linking two workshop ideas to chats and an orchestrator routing work to three workers](docs/demo/agent-manager-loop.gif)
+
 > AI agents: read [AGENT_README.md](AGENT_README.md) instead of this file.
 
 ## Getting started
