@@ -145,3 +145,7 @@ Desktop chats from Claude and Codex report no run state, so the page shows when 
 ## Develop
 
 See "Change this repository" in [AGENT_README.md](AGENT_README.md) for the layout, commands and rules. The design and milestones are in [PLAN.md](PLAN.md).
+
+## License
+
+[MIT](LICENSE). The bundled Atkinson Hyperlegible fonts are under the SIL Open Font License (see `web/public/fonts/`).
