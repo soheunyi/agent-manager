@@ -292,6 +292,35 @@ export async function splitTargetPane(
   return pane;
 }
 
+export interface HerdrRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface HerdrPaneLayout {
+  area: HerdrRect;
+  panes: { pane_id: string; rect: HerdrRect }[];
+  splits: { id: string; direction: "right" | "down"; ratio: number; rect: HerdrRect }[];
+}
+
+/** Returns the split layout of the tab that holds paneId (herdr pane.layout). */
+export async function paneLayout(paneId: string, socketPath = DEFAULT_SOCKET): Promise<HerdrPaneLayout> {
+  const result = await herdrRequest<{ layout: HerdrPaneLayout }>("pane.layout", { pane_id: paneId }, socketPath);
+  return result.layout;
+}
+
+/** Moves the split edge next to paneId by amount (a ratio delta) in direction (herdr pane.resize). */
+export async function resizePane(
+  paneId: string,
+  direction: "left" | "right" | "up" | "down",
+  amount: number,
+  socketPath = DEFAULT_SOCKET,
+): Promise<void> {
+  await herdrRequest("pane.resize", { pane_id: paneId, direction, amount }, socketPath);
+}
+
 /** Splits a new focused pane in a workspace, in cwd, and returns its ID. */
 export async function splitPaneIn(workspaceId: string, cwd: string | null, socketPath = DEFAULT_SOCKET): Promise<string> {
   const result = await herdrRequest<{ pane?: { pane_id: string }; pane_id?: string }>(
