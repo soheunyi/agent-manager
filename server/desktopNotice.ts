@@ -8,7 +8,9 @@ import { promisify } from "node:util";
 const run = promisify(execFile);
 
 function inboxNotice(messageId: number): string {
-  return `[Agent Manager] Inbox message #${messageId} is waiting. If the prompt hook attached the message, read it there. Otherwise read your inbox once using section 8 of the agent-manager skill. An empty inbox means the message was already picked up.`;
+  // Kept to one short line because it shows in the user's chat. Section 8 of the skill says what to do.
+  // "Inbox message #N is waiting" must stay: confirmClaudeNotice looks for it in the transcript.
+  return `[Agent Manager] Inbox message #${messageId} is waiting. See the agent-manager skill.`;
 }
 
 export async function queueCodexNotice(threadId: string, messageId: number): Promise<void> {
