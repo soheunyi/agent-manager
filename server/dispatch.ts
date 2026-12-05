@@ -2045,6 +2045,8 @@ export class DispatchRuntime {
         this.inFlightPanes.add(input.paneId);
         const dr = this.getDispatchReg();
         const replacedAgentIds: string[] = [];
+        // Every agent that lived in the pane before this start; the new worker must not bind to one.
+        const previousIds = new Set<string>();
 
         if (input.replaceExisting) {
           const prevSnapIds = this.deps
@@ -2052,6 +2054,8 @@ export class DispatchRuntime {
             .agents.filter((a) => !a.stopped && livePaneOf(a) === input.paneId && a.id)
             .map((a) => a.id);
           const liveRowId = this.deps.registry.liveByPane(input.paneId)?.id;
+          for (const id of prevSnapIds) previousIds.add(id);
+          if (liveRowId) previousIds.add(liveRowId);
           const activeDispatchIds = new Set(
             dr.dispatchedWorkers(input.workstreamId).filter((r) => r.closed_at == null).map((r) => r.agent_id),
           );
@@ -2102,15 +2106,21 @@ export class DispatchRuntime {
 
         const attempts = this.deps.bindAttempts ?? 10;
         const delayMs = this.deps.bindDelayMs ?? 250;
+        const liveInPane = (a: AgentView) => !a.stopped && livePaneOf(a) === input.paneId && Boolean(a.id) && a.kind === input.kind;
         let bound: AgentView | undefined;
-        for (let i = 0; i < attempts; i++) {
+        // After a restart in place, herdr can report the old session for a moment, so the snapshot
+        // still shows the previous agent in the pane. Binding to it put the dispatch record on the
+        // stopped session and made the real worker look hand-started. Wait longer for a new agent.
+        const newAttempts = previousIds.size > 0 ? attempts * 4 : attempts;
+        for (let i = 0; i < newAttempts; i++) {
           await this.deps.refresh();
-          const snap = this.deps.getSnapshot();
-          bound = snap.agents.find(
-            (a) => !a.stopped && livePaneOf(a) === input.paneId && a.id && a.kind === input.kind,
-          );
+          bound = this.deps.getSnapshot().agents.find((a) => liveInPane(a) && !previousIds.has(a.id));
           if (bound) break;
-          if (i + 1 < attempts) await sleep(delayMs);
+          if (i + 1 < newAttempts) await sleep(delayMs);
+        }
+        // Some agents keep their registry row across a restart (same ID): then the old row is the new worker.
+        if (!bound && previousIds.size > 0) {
+          bound = this.deps.getSnapshot().agents.find(liveInPane);
         }
 
         return {
