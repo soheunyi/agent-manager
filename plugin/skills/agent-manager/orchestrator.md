@@ -75,6 +75,7 @@ Messages to user threads (keep user chat threads clean):
 - Put details (numbers, CIs, file paths, logs) in a `finding` on the idea, not in the message.
 - Write 1 or 2 plain sentences: the result or decision needed, then `"Details are on the map."` No tables, no lists of files.
 - Send only when the user needs to know or decide; no acknowledgments, routine status, or `"started"` notes. Combine results that arrive together into one message.
+- Collect every open question for the user into one message, then wait for the answer before asking again. Do not ask the next approval while an earlier one is unanswered.
 
 Rules:
 
