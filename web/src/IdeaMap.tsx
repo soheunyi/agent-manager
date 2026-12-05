@@ -2,7 +2,7 @@
 
 import "@xyflow/react/dist/style.css";
 import { computeMapBounds, fitMinZoom, measureNodeBox, radialLayout, type NodeBox } from "./radialLayout.ts";
-import { Background, BaseEdge, Controls, Handle, Position, ReactFlow, type Edge, type EdgeProps, type Node as FlowNode, type NodeProps, type ReactFlowInstance } from "@xyflow/react";
+import { BaseEdge, Controls, Handle, Position, ReactFlow, type Edge, type EdgeProps, type Node as FlowNode, type NodeProps, type ReactFlowInstance } from "@xyflow/react";
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { IDEA_STATUSES, type AgentView, type BoardSeatView, type FindingView, type IdeaDetail, type IdeaView, type MessageView, type WorkstreamView } from "../../shared/types.ts";
 import { isHiddenHelper } from "../../shared/following.ts";
@@ -123,7 +123,7 @@ function computeTreeMeta(nodes: readonly MapNode[]): {
 }
 
 type IdeaNodeData = { node: MapNode; depth: number; branchIndex: number | null };
-type IdeaEdgeData = { depth: number; branchIndex: number };
+type IdeaEdgeData = { depth: number };
 
 /** Smooth radial cubic bezier connecting parent box center to child box center. */
 function mindMapEdgePath(sx: number, sy: number, tx: number, ty: number, depth: number): string {
@@ -149,8 +149,6 @@ function mindMapEdgePath(sx: number, sy: number, tx: number, ty: number, depth: 
 
 function MindMapEdge({ id, sourceX, sourceY, targetX, targetY, data, style }: EdgeProps<Edge<IdeaEdgeData>>) {
   const depth = data?.depth ?? 1;
-  const branchIndex = data?.branchIndex ?? 0;
-  const strokeWidth = depth <= 1 ? 5 : depth === 2 ? 3.25 : 2;
   const path = mindMapEdgePath(sourceX, sourceY, targetX, targetY, depth);
   return (
     <BaseEdge
@@ -158,8 +156,8 @@ function MindMapEdge({ id, sourceX, sourceY, targetX, targetY, data, style }: Ed
       path={path}
       style={{
         ...style,
-        stroke: `var(--branch-${branchIndex})`,
-        strokeWidth,
+        stroke: "var(--map-edge)",
+        strokeWidth: 1.25,
         strokeLinecap: "round",
       }}
     />
@@ -196,10 +194,15 @@ function IdeaBox({ data: { node, depth, branchIndex } }: NodeProps<FlowNode<Idea
         title={idea?.description ? `${node.name}\n${idea.description}` : node.name}
         onClick={() => toggleNode(node.id)}
       >
+        {branchIndex !== null && <span className="idea-branch-dot" aria-hidden="true" />}
         <span className="idea-name">{node.name}</span>
-        {idea?.pending && <span className="idea-pending pill p-blocked" title={`Pending: ${PENDING_LABEL[idea.pending]}`}>?</span>}
-        {agent && <span className={`idea-thread dot s-${agent.status}`} title={`${agent.title} · ${agent.status}`} />}
-        {!!agent?.queued && <span className="idea-queued pill p-queued" title={`${agent.queued} messages waiting`}>{agent.queued}</span>}
+        {(idea?.pending || agent) && (
+          <span className="idea-badges">
+            {idea?.pending && <span className="idea-pending pill p-blocked" title={`Pending: ${PENDING_LABEL[idea.pending]}`}>?</span>}
+            {!!agent?.queued && <span className="idea-queued pill p-queued" title={`${agent.queued} messages waiting`}>{agent.queued}</span>}
+            {agent && <span className={`idea-thread dot s-${agent.status}`} title={`${agent.title} · ${agent.status}`} />}
+          </span>
+        )}
       </button>
       <Handle type="source" position={Position.Right} isConnectable={false} />
     </>
@@ -236,8 +239,8 @@ export function IdeaMap(props: IdeaMapProps) {
   const edges: Edge<IdeaEdgeData>[] = useMemo(() => nodes.flatMap((node) => node.parentId === null ? [] : [{
     id: `${node.parentId}->${node.id}`, source: node.parentId, target: node.id,
     type: "mindmap", className: node.idea?.pending ? "pending" : "",
-    data: { depth: depths.get(node.id) ?? 1, branchIndex: branches.get(node.id) ?? 0 },
-  }]), [nodes, depths, branches]);
+    data: { depth: depths.get(node.id) ?? 1 },
+  }]), [nodes, depths]);
   const height = useMemo(() => Math.min(760, Math.max(180, bounds.height * 0.8 + 48)), [bounds]);
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const [canvasSize, setCanvasSize] = useState<{ width: number; height: number }>({ width: 900, height });
@@ -378,7 +381,6 @@ export function IdeaMap(props: IdeaMapProps) {
               preventScrolling={false}
               minZoom={minZoom}
             >
-              <Background gap={20} size={1} />
               <Controls showInteractive={false} fitViewOptions={fitOptions} />
             </ReactFlow>
           </div>
