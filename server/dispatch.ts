@@ -10,6 +10,7 @@ import {
   READY_POLL_MS,
   READY_TIMEOUT_MS,
   resetPaneToShell,
+  startInFreshShell,
   waitForAgentReady,
   type HerdrAgent,
   type HerdrPane,
@@ -973,6 +974,29 @@ export interface DispatchExecutor {
 
 /** How many numbered names a restart tries when its own pane still holds the old name. */
 const STALE_NAME_RETRIES = 3;
+
+/**
+ * Starts a worker agent and returns the name it got. A pane that was just split can still be
+ * loading its shell, so herdr refuses with agent_pane_busy: wait that out (startInFreshShell, up
+ * to 5 s). A name left on the terminal by an exited agent in this same pane: retry with -r1..-r3.
+ */
+export async function startWorkerWithRetries(
+  start: (name: string) => Promise<void>,
+  baseName: string,
+  paneId: string,
+  waitForShell: (launch: () => Promise<void>) => Promise<void> = startInFreshShell,
+): Promise<string> {
+  let name = baseName;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await waitForShell(() => start(name));
+      return name;
+    } catch (err) {
+      if (attempt > STALE_NAME_RETRIES || !nameTakenOnlyByPane(err, paneId)) throw err;
+      name = retryWorkerName(baseName, attempt);
+    }
+  }
+}
 
 /**
  * The slot that describes a pane's current occupant. A reused pane also keeps stopped records of earlier
@@ -2046,16 +2070,11 @@ export class DispatchRuntime {
           this.launchArgsCache.delete(input.paneId);
         }
 
-        let name = input.name;
-        for (let attempt = 1; ; attempt++) {
-          try {
-            await this.deps.herdr.startAgent(input.paneId, name, input.kind, input.args, this.deps.socketPath);
-            break;
-          } catch (err) {
-            if (attempt > STALE_NAME_RETRIES || !nameTakenOnlyByPane(err, input.paneId)) throw err;
-            name = retryWorkerName(input.name, attempt);
-          }
-        }
+        const name = await startWorkerWithRetries(
+          (n) => this.deps.herdr.startAgent(input.paneId, n, input.kind, input.args, this.deps.socketPath),
+          input.name,
+          input.paneId,
+        );
         this.launchArgsByPane.set(input.paneId, [...input.args]);
 
         if (this.deps.herdr.waitForAgentReady) {
