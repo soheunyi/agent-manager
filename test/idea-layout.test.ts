@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { badgeRightPadding, computeMapBounds, fitMinZoom, fitZoomForBounds, focusViewportForNode, measureNodeBox, treeLayout, type NodeBox, type TreeNodeBox } from "../web/src/ideaLayout.ts";
+import { branchOffsets, badgeRightPadding, computeMapBounds, fitMinZoom, fitZoomForBounds, focusViewportForNode, measureNodeBox, treeLayout, type NodeBox, type TreeNodeBox } from "../web/src/ideaLayout.ts";
 
 describe("compact idea tree", () => {
   it("places each generation to the right and stacks siblings without overlapping", () => {
@@ -19,6 +19,19 @@ describe("compact idea tree", () => {
     expect(positions.get("a")!.x - 180 / 2).toEqual(positions.get("b")!.x - 235 / 2);
     expect(Math.abs(positions.get("a")!.y - positions.get("b")!.y)).toBeGreaterThan((70 + 52) / 2);
     expect(treeLayout(nodes)).toEqual(positions);
+  });
+
+  it("fans out in visual order even when sibling insertion order differs", () => {
+    const nodes = [
+      { id: "root", parentId: null, width: 200, height: 50 },
+      ...["a", "b", "c"].map(id => ({ id, parentId: "root", width: 150, height: 40 })),
+      { id: "leaf", parentId: "b", width: 100, height: 40 },
+    ];
+    const positions = treeLayout(nodes);
+    const offsets = branchOffsets(nodes, positions, new Map(nodes.map(n => [n.id, n])));
+    const ordered = nodes.filter(n => n.parentId === "root").sort((a,b) => positions.get(a.id)!.y - positions.get(b.id)!.y);
+    expect(ordered.map(n => offsets.get(n.id))).toEqual([-12, 0, 12]);
+    expect(offsets.get("leaf")).toBe(0);
   });
 
   it("sizes root larger than level 1 and level 1 larger than level 2+ while capping at 3 lines", () => {

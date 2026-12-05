@@ -1,5 +1,7 @@
 import dagre from "@dagrejs/dagre";
 
+export const TREE_COLUMN_GAP = 64;
+
 export interface TreeNodeBox {
   id: string;
   parentId: string | null;
@@ -180,7 +182,7 @@ export function measureNodeBox(name: string, depth: number, extraRight = 0): Nod
 /** Align card entrances within each Dagre rank to leave a clear routing channel between columns. */
 export function treeLayout(nodes: readonly TreeNodeBox[]): Map<string, Center> {
   const graph = new dagre.graphlib.Graph();
-  graph.setGraph({ rankdir: "LR", nodesep: 18, ranksep: 64 });
+  graph.setGraph({ rankdir: "LR", nodesep: 18, ranksep: TREE_COLUMN_GAP });
   graph.setDefaultEdgeLabel(() => ({}));
   for (const node of nodes) graph.setNode(node.id, { width: node.width, height: node.height });
   for (const node of nodes) {
@@ -196,6 +198,28 @@ export function treeLayout(nodes: readonly TreeNodeBox[]): Map<string, Center> {
     const { x, y } = graph.node(id);
     return [id, { x: columnLeft.get(x)! + width / 2, y }];
   }));
+}
+
+/** Give each child its own exit on the parent's right edge, ordered as the children appear on screen. */
+export function branchOffsets(
+  nodes: readonly { id: string; parentId: string | null }[],
+  positions: ReadonlyMap<string, Center>,
+  boxes: ReadonlyMap<string, NodeBox>,
+): Map<string, number> {
+  const children = new Map<string, string[]>();
+  for (const { id, parentId } of nodes) {
+    if (parentId === null) continue;
+    const group = children.get(parentId);
+    if (group) group.push(id);
+    else children.set(parentId, [id]);
+  }
+  const offsets = new Map<string, number>();
+  for (const [parent, ids] of children) {
+    ids.sort((a, b) => positions.get(a)!.y - positions.get(b)!.y);
+    const spread = Math.min(12 * (ids.length - 1), Math.max(0, boxes.get(parent)!.height - 16));
+    ids.forEach((id, index) => offsets.set(id, ids.length === 1 ? 0 : spread * (index / (ids.length - 1) - 0.5)));
+  }
+  return offsets;
 }
 
 /** Compute the axis-aligned bounding box enclosing all laid-out nodes. */

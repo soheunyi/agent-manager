@@ -1,8 +1,8 @@
 // The workstream is the root of its idea map. Each node opens its details and actions in IdeaPanel.
 
 import "@xyflow/react/dist/style.css";
-import { badgeRightPadding, computeMapBounds, fitMinZoom, focusViewportForNode, measureNodeBox, treeLayout, type NodeBox } from "./ideaLayout.ts";
-import { Controls, Handle, Position, ReactFlow, type Edge, type Node as FlowNode, type NodeProps, type ReactFlowInstance } from "@xyflow/react";
+import { TREE_COLUMN_GAP, branchOffsets, badgeRightPadding, computeMapBounds, fitMinZoom, focusViewportForNode, measureNodeBox, treeLayout, type NodeBox } from "./ideaLayout.ts";
+import { BaseEdge, Controls, Handle, Position, ReactFlow, type Edge, type EdgeProps, type Node as FlowNode, type NodeProps, type ReactFlowInstance } from "@xyflow/react";
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { IDEA_STATUSES, type AgentView, type BoardSeatView, type FindingView, type IdeaDetail, type IdeaView, type MessageView, type WorkstreamView } from "../../shared/types.ts";
 import { isHiddenHelper } from "../../shared/following.ts";
@@ -179,6 +179,18 @@ function IdeaBox({ data: { node, depth, branchIndex } }: NodeProps<FlowNode<Idea
   );
 }
 
+function TreeEdge({ id, sourceX, sourceY, targetX, targetY, data, style }: EdgeProps<Edge<{ offsetY: number }>>) {
+  const y = sourceY + (data?.offsetY ?? 0);
+  // Bend only inside the clear column gap. All siblings use the same control x coordinates,
+  // so their top-to-bottom order is preserved across the entire curve.
+  const start = Math.max(sourceX, targetX - TREE_COLUMN_GAP) + 6;
+  const end = targetX - 18;
+  const mid = (start + end) / 2;
+  const path = `M ${sourceX} ${y} H ${start} C ${mid} ${y}, ${mid} ${targetY}, ${end} ${targetY} H ${targetX}`;
+  return <BaseEdge id={id} path={path} style={style} />;
+}
+
+const EDGE_TYPES = { tree: TreeEdge };
 const NODE_TYPES = { idea: IdeaBox };
 
 export function IdeaMap(props: IdeaMapProps) {
@@ -234,17 +246,17 @@ export function IdeaMap(props: IdeaMapProps) {
       width, height, data: { node, depth, branchIndex: branches.get(node.id) ?? null },
     };
   }), [nodes, positions, boxes, branches, depths]);
+  const offsets = useMemo(() => branchOffsets(nodes, positions, boxes), [nodes, positions, boxes]);
   const edges: Edge[] = useMemo(() => nodes.flatMap((node) => {
     if (node.parentId === null) return [];
     const color = `var(--branch-${branches.get(node.id) ?? 0})`;
     const done = node.idea?.status === "done" || node.idea?.status === "dropped";
     return [{
       id: `${node.parentId}->${node.id}`, source: node.parentId, target: node.id,
-      // The vertical segment stays 28px before the child column, including for narrow parents.
-      type: "smoothstep", pathOptions: { offset: 28, stepPosition: 1 }, className: node.idea?.pending ? "pending" : "",
+      type: "tree", data: { offsetY: offsets.get(node.id) }, className: node.idea?.pending ? "pending" : "",
       style: { stroke: done ? `color-mix(in srgb, ${color} 48%, var(--map-bg))` : color, strokeWidth: 1.75 },
     }];
-  }), [nodes, branches]);
+  }), [nodes, branches, offsets]);
   const height = useMemo(() => Math.min(760, Math.max(180, bounds.height * 0.8 + 48)), [bounds]);
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const [canvasSize, setCanvasSize] = useState<{ width: number; height: number }>({ width: 900, height });
@@ -409,6 +421,7 @@ export function IdeaMap(props: IdeaMapProps) {
               nodes={flowNodes}
               edges={edges}
               nodeTypes={NODE_TYPES}
+              edgeTypes={EDGE_TYPES}
               onPaneClick={() => setOpen(null)}
               fitView
               fitViewOptions={fitOptions}
