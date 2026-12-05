@@ -18,6 +18,7 @@ import {
   type ResetPaneOptions,
 } from "./herdr.ts";
 import { mainWorkspace } from "./open.ts";
+import { effortArgs } from "./roleDefaults.ts";
 import type { Registry } from "./registry.ts";
 import { livePaneOf } from "./snapshot.ts";
 
@@ -90,6 +91,10 @@ export interface DispatchRequest {
   followUp?: string | DispatchFollowUp | null;
   kind?: WorkerKind | string | null;
   model?: string | null;
+  /** Executor tier: "light" (default, cheaper) or "heavy" (hard tasks). Picks the default model when `model` is absent. */
+  tier?: ExecutorTier | string | null;
+  /** One line on why the task needs the heavy tier. */
+  tierReason?: string | null;
   /** Requesting actor's manager ID (carried explicitly across queue/drain/assign). */
   actorId?: string | null;
 }
@@ -101,9 +106,48 @@ export interface DecideDispatchInput {
   cap?: number;
   warmWindowMs?: number;
   now: number;
+  /** Executor defaults per kind (config/worker-defaults.json). The model fills in when the request names none. */
+  defaults?: ExecutorDefaults;
 }
 
-export type DispatchDecision =
+export type ExecutorTier = "light" | "heavy";
+type KindDefaultsMap = Partial<Record<WorkerKind, { model?: string; effort?: string }>>;
+
+/** Default model and effort per tier and worker kind for executors (config/worker-defaults.json). */
+export interface ExecutorDefaults {
+  light?: KindDefaultsMap;
+  heavy?: KindDefaultsMap;
+  /** Below this headroom (percent) of the chosen provider, a heavy request runs on the light tier. */
+  heavyMinHeadroom?: number;
+}
+
+const DEFAULT_HEAVY_MIN_HEADROOM = 30;
+
+/** Set on decisions when executor defaults are in use: the tier applied, and whether low usage forced light. */
+export interface DecisionTier {
+  tier?: ExecutorTier;
+  tierDowngraded?: boolean;
+}
+
+/** The tier to apply on `kind`: heavy runs light when that provider's headroom is known and under the floor. */
+function resolveTier(
+  askedTier: ExecutorTier | null,
+  kind: WorkerKind,
+  input: Pick<DecideDispatchInput, "usage" | "defaults">,
+): Required<DecisionTier> {
+  if (askedTier !== "heavy") return { tier: "light", tierDowngraded: false };
+  const headroom = effectiveHeadroom(input.usage.find((u) => u.provider === kind));
+  const floor = input.defaults?.heavyMinHeadroom ?? DEFAULT_HEAVY_MIN_HEADROOM;
+  return headroom !== null && headroom < floor ? { tier: "light", tierDowngraded: true } : { tier: "heavy", tierDowngraded: false };
+}
+
+function normalizeTier(tier: unknown): ExecutorTier | null {
+  if (tier === undefined || tier === null || tier === "") return null;
+  if (tier === "light" || tier === "heavy") return tier;
+  throw new DispatchError(400, "invalid_tier", `tier must be "light" or "heavy", not ${JSON.stringify(tier)}`);
+}
+
+export type DispatchDecision = DecisionTier & (
   | {
       action: "reuse-chat";
       pane: string;
@@ -127,7 +171,7 @@ export type DispatchDecision =
       action: "queue";
       reason: string;
       handoff?: string;
-    };
+    });
 
 export interface HandoffInput {
   summary?: string | null;
@@ -448,6 +492,13 @@ function chooseAvailableSlot(
  * auth-error exclusion, and workstream cap=6 queueing.
  */
 export function decideDispatch(input: DecideDispatchInput): DispatchDecision {
+  const tierOut: { value?: Required<DecisionTier> } = {};
+  const decision = decideDispatchCore(input, tierOut);
+  if (!input.defaults || !tierOut.value || decision.action === "reuse-chat") return decision;
+  return { ...decision, tier: tierOut.value.tier, ...(tierOut.value.tierDowngraded ? { tierDowngraded: true } : {}) };
+}
+
+function decideDispatchCore(input: DecideDispatchInput, tierOut: { value?: Required<DecisionTier> }): DispatchDecision {
   const cap = input.cap ?? DEFAULT_DISPATCH_CAP;
   const warmWindowMs = input.warmWindowMs ?? DEFAULT_WARM_WINDOW_MS;
   if (!Number.isFinite(cap) || cap < 1) {
@@ -468,6 +519,7 @@ export function decideDispatch(input: DecideDispatchInput): DispatchDecision {
   }
 
   const askedKind = normalizeWorkerKind(input.request.kind);
+  const askedTier = normalizeTier(input.request.tier);
   const askedModel = normalizeModel(input.request.model);
 
   const dispatchSlots = input.slots.filter((s) => s.dispatchStarted !== false);
@@ -493,7 +545,13 @@ export function decideDispatch(input: DecideDispatchInput): DispatchDecision {
       const effectiveAskedKind = askedKind ?? slotKind;
       const selectedKind = selectProvider(effectiveAskedKind, input.usage, [slotKind]);
       const kindMatches = selectedKind === slotKind;
-      const modelMatches = askedModel === null || followUpIdentity.model === askedModel;
+      // An asked tier counts like an asked model: escalating to heavy must not land back in a light chat.
+      const tierModel =
+        askedModel === null && askedTier !== null && input.defaults
+          ? normalizeModel(input.defaults[resolveTier(askedTier, slotKind, input).tier]?.[slotKind]?.model)
+          : null;
+      const wantedModel = askedModel ?? tierModel;
+      const modelMatches = wantedModel === null || followUpIdentity.model === wantedModel;
 
       // Keep warm chat only when provider is usable (no authError, and if under 10% no better override won).
       if (!slotAuthError && !(slotUnderTen && selectedKind !== slotKind) && kindMatches && modelMatches) {
@@ -519,7 +577,10 @@ export function decideDispatch(input: DecideDispatchInput): DispatchDecision {
   const targetKind = selectProvider(askedKind, input.usage, preferredTieKinds);
   // Do not carry an asked model across a provider override (e.g. Claude model name onto Codex).
   const providerOverridden = askedKind !== null && targetKind !== askedKind;
-  const targetModel = providerOverridden ? null : askedModel;
+  const { tier, tierDowngraded } = resolveTier(askedTier, targetKind, input);
+  tierOut.value = { tier, tierDowngraded };
+  const defaultModel = normalizeModel(input.defaults?.[tier]?.[targetKind]?.model);
+  const targetModel = providerOverridden ? defaultModel : (askedModel ?? defaultModel);
 
   let handoff: string | undefined;
   if (followUp) {
@@ -929,9 +990,17 @@ export class DispatchCoordinator {
   private readonly workstreamReservations = new Map<string, Map<string, SlotReservation>>();
   private readonly locks = new Map<string, Promise<void>>();
 
-  constructor(executor: DispatchExecutor, queue: DispatchQueue = new DispatchQueue()) {
+  readonly defaults: ExecutorDefaults;
+
+  constructor(executor: DispatchExecutor, queue: DispatchQueue = new DispatchQueue(), defaults: ExecutorDefaults = {}) {
     this.executor = executor;
     this.queue = queue;
+    this.defaults = defaults;
+  }
+
+  /** Launch args for a worker: model args plus the tier's default effort flag for the kind. */
+  private launchArgsFor(kind: WorkerKind, model: string | null, tier: ExecutorTier | undefined): string[] {
+    return [...workerLaunchArgs(kind, model), ...effortArgs(kind, this.defaults[tier ?? "light"]?.[kind]?.effort)];
   }
 
   private async withWorkstreamLock<T>(workstreamId: string, fn: () => Promise<T>): Promise<T> {
@@ -1100,7 +1169,7 @@ export class DispatchCoordinator {
         ? Array.isArray(raw.launchArgs)
           ? [...raw.launchArgs]
           : [raw.launchArgs]
-        : workerLaunchArgs(decision.kind, decision.model);
+        : this.launchArgsFor(decision.kind, decision.model, decision.tier);
 
       const recordReuseFailure = () => {
         this.recordReservation({
@@ -1211,7 +1280,7 @@ export class DispatchCoordinator {
     const baseline = raw
       ? { state: raw.state, idleSince: raw.idleSince, sessionId: raw.sessionId ?? null }
       : null;
-    const args = workerLaunchArgs(decision.kind, decision.model);
+    const args = this.launchArgsFor(decision.kind, decision.model, decision.tier);
     let started: StartInPaneResult | void = undefined;
 
     try {
@@ -1317,6 +1386,7 @@ export class DispatchCoordinator {
         cap: input.cap,
         warmWindowMs: input.warmWindowMs,
         now: input.now,
+        defaults: this.defaults,
       });
 
       if (decision.action === "queue") break;
@@ -1377,6 +1447,7 @@ export class DispatchCoordinator {
         cap: input.cap,
         warmWindowMs: input.warmWindowMs,
         now: input.now,
+        defaults: this.defaults,
       });
 
       // Keep strict FIFO order if prior queued items are still waiting ahead of this arrival.
@@ -1595,6 +1666,8 @@ export interface DispatchRuntimeDeps {
   bindDelayMs?: number;
   cap?: number;
   warmWindowMs?: number;
+  /** Executor defaults per kind (config/worker-defaults.json). */
+  executorDefaults?: ExecutorDefaults;
 }
 
 export interface DispatchFromActionInput {
@@ -1614,6 +1687,11 @@ export type DispatchActionOutput =
       label: string;
       agent?: string;
       handoff?: string;
+      /** Executor tier applied (present when defaults are configured). */
+      tier?: ExecutorTier;
+      /** True when a heavy request ran on the light tier because the provider's usage was low. */
+      tierDowngraded?: boolean;
+      tierReason?: string;
     }
   | {
       queued: true;
@@ -1643,7 +1721,7 @@ export class DispatchRuntime {
     this.deps = deps;
     this.now = deps.now ?? Date.now;
     this.readDiffStat = deps.readDiffStat ?? ((cwd) => readGitDiffStat(cwd));
-    this.coordinator = new DispatchCoordinator(this.createExecutor(), this.queue);
+    this.coordinator = new DispatchCoordinator(this.createExecutor(), this.queue, this.deps.executorDefaults ?? {});
   }
 
   private findDispatchReg(): DispatchRegistry | null {
@@ -2172,6 +2250,9 @@ export class DispatchRuntime {
       label: input.request.label,
       ...(bound?.id ? { agent: bound.id } : {}),
       ...("handoff" in result.decision && result.decision.handoff ? { handoff: result.decision.handoff } : {}),
+      ...(result.decision.tier ? { tier: result.decision.tier } : {}),
+      ...(result.decision.tierDowngraded ? { tierDowngraded: true } : {}),
+      ...(input.request.tierReason ? { tierReason: input.request.tierReason } : {}),
     };
   }
 
