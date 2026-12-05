@@ -10,6 +10,7 @@ import { addWorkstreamThread, createIdea, deleteIdea, getIdea, ideaFindings, lis
 import { ago } from "./format.ts";
 import { APP_SOURCES, eligibleThreadCandidates, formatThreadOption } from "./threadCandidates.ts";
 import { useStored } from "./useStored.ts";
+import { resolveInspectorMode, type InspectorMode } from "./shellLayout.ts";
 
 const SHOW_DONE_KEY = "am-ideas-show-done";
 
@@ -48,6 +49,9 @@ export interface IdeaMapProps {
   now: number;
   flash: Flash;
   renderOpen: (agent: AgentView) => ReactNode;
+  /** Optional controlled selection (used by Atlas 3-column shell left rail & narrow-screen surface manager). */
+  selectedNodeId?: string | null;
+  onSelectNode?: (id: string | null) => void;
 }
 
 /** Map nodes: the root, then every idea (an idea whose parent is unknown hangs under the root). */
@@ -292,7 +296,35 @@ export function IdeaMap(props: IdeaMapProps) {
   // "The" orchestrator is stored on the workstream (4.15).
   const orch = props.allAgents.find((a) => a.id && a.id === ws.orchestratorId) ?? null;
   const pending = ideas.filter((i) => i.pending).length;
-  const [open, setOpen] = useState<string | null>(null);
+  const [internalOpen, setInternalOpen] = useState<string | null>(null);
+  const controlled = props.selectedNodeId !== undefined && props.onSelectNode !== undefined;
+  const open = controlled ? (props.selectedNodeId ?? null) : internalOpen;
+  const setOpen = (next: string | null | ((current: string | null) => string | null)) => {
+    const resolved = typeof next === "function" ? next(open) : next;
+    if (controlled) props.onSelectNode!(resolved);
+    else setInternalOpen(resolved);
+  };
+  const layoutRef = useRef<HTMLDivElement | null>(null);
+  const [layoutWidth, setLayoutWidth] = useState<number>(960);
+  const [viewportWidth, setViewportWidth] = useState<number>(() => (typeof window !== "undefined" ? window.innerWidth : 1280));
+  useEffect(() => {
+    const el = layoutRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const measure = () => {
+      const w = el.getBoundingClientRect().width;
+      if (w > 0) setLayoutWidth((prev) => (Math.abs(prev - w) < 1 ? prev : w));
+      if (typeof window !== "undefined") setViewportWidth(window.innerWidth);
+    };
+    measure();
+    const obs = new ResizeObserver(measure);
+    obs.observe(el);
+    window.addEventListener("resize", measure);
+    return () => {
+      obs.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, []);
+  const inspectorMode: InspectorMode = resolveInspectorMode(layoutWidth, viewportWidth);
   const [kind, setKind] = useState("claude");
   const [adding, setAdding] = useState(false);
   const [draft, setDraft] = useState("");
@@ -303,6 +335,14 @@ export function IdeaMap(props: IdeaMapProps) {
   useEffect(() => {
     if (open !== null && !openNode) setOpen(null);
   }, [open, openNode]);
+  useEffect(() => {
+    if (!openNode) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [openNode]);
   const flow = useRef<ReactFlowInstance<FlowNode<IdeaNodeData>, Edge> | null>(null);
   const userMovedRef = useRef(false);
   const lastWsRef = useRef(ws.id);
@@ -424,7 +464,11 @@ export function IdeaMap(props: IdeaMapProps) {
         </span>
       </div>
       <Ctx.Provider value={{ props, open, toggleNode: (id) => setOpen((current) => current === id ? null : id), run }}>
-        <div className={`idea-layout ${openNode ? "with-panel" : ""}`}>
+        <div
+          ref={layoutRef}
+          className={`idea-layout ${openNode ? "with-panel" : ""} inspector-${inspectorMode}`}
+          data-inspector-mode={inspectorMode}
+        >
           <div ref={canvasRef} className="idea-canvas" style={{ minHeight: height }}>
             <ReactFlow
               nodes={flowNodes}
@@ -454,14 +498,17 @@ export function IdeaMap(props: IdeaMapProps) {
               />
             </ReactFlow>
           </div>
-          {openNode && <IdeaPanel key={openNode.id} node={openNode} onClose={() => setOpen(null)} />}
+          {openNode && inspectorMode === "overlay" && (
+            <div className="idea-overlay-scrim" aria-hidden="true" onClick={() => setOpen(null)} />
+          )}
+          {openNode && <IdeaPanel key={openNode.id} node={openNode} inspectorMode={inspectorMode} onClose={() => setOpen(null)} />}
         </div>
       </Ctx.Provider>
     </div>
   );
 }
 
-function IdeaPanel({ node, onClose }: { node: MapNode; onClose: () => void }) {
+function IdeaPanel({ node, inspectorMode, onClose }: { node: MapNode; inspectorMode: InspectorMode; onClose: () => void }) {
   const { props, run } = useContext(Ctx)!;
   const { allAgents, boardSeats, now, renderOpen, workstreams, ws } = props;
   const idea = node.idea;
@@ -510,14 +557,19 @@ function IdeaPanel({ node, onClose }: { node: MapNode; onClose: () => void }) {
   const statusChipClass = idea ? (idea.pending ? "s-pending" : `s-${idea.status}`) : "s-root";
 
   return (
-    <div className="panel idea-panel" onClick={(e) => e.stopPropagation()}>
+    <div
+      className={`panel idea-panel mode-${inspectorMode}`}
+      role="region"
+      aria-label={`Inspector for ${node.name}`}
+      onClick={(e) => e.stopPropagation()}
+    >
       <div className="idea-section idea-panel-head">
         <div className="idea-panel-title-wrap">
           <span className={`idea-status-chip ${statusChipClass}`}>{statusChip}</span>
           <strong className="idea-panel-title">{node.name}</strong>
         </div>
         <button type="button" className="idea-close" onClick={onClose}>
-          Close
+          {inspectorMode === "sheet" ? "← Back to map" : "Close"}
         </button>
       </div>
       {idea && (idea.proposedBy || idea.pending) && (

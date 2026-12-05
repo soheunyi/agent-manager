@@ -1,0 +1,457 @@
+#!/usr/bin/env node
+// Automated headless Chrome verification for M1a fixture-only preview.
+// Serves ONLY dist-fixture/web on an ephemeral loopback port with NO /api route and asserts:
+// - Fail-closed behavior on missing fixture dataset
+// - Zero live network requests (no /api/*, no port 7777) and zero page/console errors
+// - 360px / 540px / 840px / 900px / 1120px / 1440px responsive layout & zero horizontal overflow
+// - Center-width-aware inspector modes (sheet / overlay / docked / docked-wide)
+// - Single active detail surface on narrow viewports + Escape handling
+// - All 4 fixture scenarios (ordinary, pending approval, done-with-open-descendant, 30-leaf wide map)
+// - All views (Workstreams, IdeaMap, AdvisoryBoard, Timeline, All sessions, Usage, Classic fallback)
+// - Selection, keyboard focus, and unsent draft preservation across simulated SSE refreshes
+
+import http from "node:http";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { spawn } from "node:child_process";
+
+const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
+const DIST_FIXTURE = path.join(ROOT, "dist-fixture", "web");
+const CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+const SCREENSHOT_DIR = process.env.M1A_SCREENSHOT_DIR || "";
+
+const MIME = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".woff2": "font/woff2",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".json": "application/json",
+};
+
+function assert(cond, msg) {
+  if (!cond) throw new Error(`ASSERTION FAILED: ${msg}`);
+}
+
+function startStaticServer(dir) {
+  assert(fs.existsSync(path.join(dir, "index.html")), `Missing fixture build at ${dir}. Run npm run build:fixture first.`);
+  return new Promise((resolve) => {
+    const server = http.createServer((req, res) => {
+      const reqUrl = new URL(req.url || "/", "http://127.0.0.1");
+      if (reqUrl.pathname.startsWith("/api")) {
+        res.writeHead(404, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "Fixture server has no /api routes" }));
+        return;
+      }
+      const rel = reqUrl.pathname === "/" ? "index.html" : reqUrl.pathname.replace(/^\/+/, "");
+      const filePath = path.resolve(dir, rel);
+      if (!filePath.startsWith(dir + path.sep) && filePath !== path.join(dir, "index.html")) {
+        res.writeHead(403);
+        res.end("Forbidden");
+        return;
+      }
+      if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+        res.writeHead(404);
+        res.end("Not found");
+        return;
+      }
+      const ext = path.extname(filePath);
+      res.writeHead(200, { "content-type": MIME[ext] || "application/octet-stream", "cache-control": "no-store" });
+      fs.createReadStream(filePath).pipe(res);
+    });
+    server.listen(0, "127.0.0.1", () => {
+      const addr = server.address();
+      resolve({ server, port: addr.port, origin: `http://127.0.0.1:${addr.port}` });
+    });
+  });
+}
+
+async function launchChrome(userDataDir) {
+  const proc = spawn(
+    CHROME,
+    [
+      "--headless=new",
+      "--disable-gpu",
+      "--no-first-run",
+      "--no-default-browser-check",
+      "--remote-debugging-port=0",
+      `--user-data-dir=${userDataDir}`,
+      "about:blank",
+    ],
+    { stdio: ["ignore", "pipe", "pipe"] },
+  );
+  const wsUrl = await new Promise((resolve, reject) => {
+    let stderr = "";
+    const timer = setTimeout(() => reject(new Error(`Chrome startup timed out:\n${stderr}`)), 15_000);
+    proc.stderr.on("data", (chunk) => {
+      stderr += chunk.toString();
+      const match = stderr.match(/DevTools listening on (ws:\/\/\S+)/);
+      if (match) {
+        clearTimeout(timer);
+        resolve(match[1]);
+      }
+    });
+    proc.once("exit", (code) => {
+      clearTimeout(timer);
+      reject(new Error(`Chrome exited early (${code}):\n${stderr}`));
+    });
+  });
+  return { proc, wsUrl };
+}
+
+async function connectPage(browserWsUrl) {
+  const port = new URL(browserWsUrl).port;
+  const targets = await fetch(`http://127.0.0.1:${port}/json/list`).then((r) => r.json());
+  const page = targets.find((t) => t.type === "page");
+  assert(page?.webSocketDebuggerUrl, "Could not find Chrome page target");
+  const ws = new WebSocket(page.webSocketDebuggerUrl);
+  await new Promise((resolve, reject) => {
+    ws.addEventListener("open", resolve, { once: true });
+    ws.addEventListener("error", reject, { once: true });
+  });
+  let seq = 1;
+  const pending = new Map();
+  const listeners = new Map();
+  ws.addEventListener("message", (evt) => {
+    const msg = JSON.parse(String(evt.data));
+    if (msg.id && pending.has(msg.id)) {
+      const { resolve, reject } = pending.get(msg.id);
+      pending.delete(msg.id);
+      if (msg.error) reject(new Error(msg.error.message || JSON.stringify(msg.error)));
+      else resolve(msg.result);
+    } else if (msg.method) {
+      for (const fn of listeners.get(msg.method) || []) fn(msg.params);
+    }
+  });
+  const send = (method, params = {}) =>
+    new Promise((resolve, reject) => {
+      const id = seq++;
+      pending.set(id, { resolve, reject });
+      ws.send(JSON.stringify({ id, method, params }));
+    });
+  const on = (method, fn) => {
+    const set = listeners.get(method) || new Set();
+    set.add(fn);
+    listeners.set(method, set);
+  };
+  const evalJs = async (expression) => {
+    const res = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
+    if (res.exceptionDetails) {
+      throw new Error(`Page eval error: ${res.exceptionDetails.text} ${res.exceptionDetails.exception?.description || ""}`);
+    }
+    return res.result?.value;
+  };
+  return { ws, send, on, evalJs };
+}
+
+async function waitFor(fn, label, timeoutMs = 8000) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    const v = await fn();
+    if (v) return v;
+    await new Promise((r) => setTimeout(r, 80));
+  }
+  throw new Error(`Timed out waiting for: ${label}`);
+}
+
+async function setViewport(cdp, width, height) {
+  await cdp.send("Emulation.setDeviceMetricsOverride", {
+    width,
+    height,
+    deviceScaleFactor: 1,
+    mobile: width <= 640,
+  });
+  await cdp.evalJs(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+  await new Promise((r) => setTimeout(r, 120));
+}
+
+async function saveShot(cdp, name) {
+  if (!SCREENSHOT_DIR) return;
+  fs.mkdirSync(SCREENSHOT_DIR, { recursive: true });
+  const { data } = await cdp.send("Page.captureScreenshot", { format: "png" });
+  fs.writeFileSync(path.join(SCREENSHOT_DIR, `${name}.png`), Buffer.from(data, "base64"));
+}
+
+async function main() {
+  const { server, origin } = await startStaticServer(DIST_FIXTURE);
+  const tmpProfile = fs.mkdtempSync(path.join(os.tmpdir(), "am-m1a-chrome-"));
+  const { proc, wsUrl } = await launchChrome(tmpProfile);
+  const requests = [];
+  const consoleErrors = [];
+  const pageErrors = [];
+
+  try {
+    const cdp = await connectPage(wsUrl);
+    await cdp.send("Page.enable");
+    await cdp.send("Runtime.enable");
+    await cdp.send("Network.enable");
+
+    cdp.on("Network.requestWillBeSent", (p) => {
+      requests.push(p.request.url);
+    });
+    cdp.on("Runtime.exceptionThrown", (p) => {
+      pageErrors.push(p.exceptionDetails?.text || JSON.stringify(p));
+    });
+    cdp.on("Runtime.consoleAPICalled", (p) => {
+      if (p.type === "error") consoleErrors.push(p.args.map((a) => a.value ?? a.description).join(" "));
+    });
+
+    // 1. Fail-closed check (?fixture=missing)
+    await setViewport(cdp, 1280, 860);
+    await cdp.send("Page.navigate", { url: `${origin}/?fixture=missing` });
+    await waitFor(
+      () => cdp.evalJs(`document.querySelector('[role="alert"]')?.textContent?.includes("Fixture Preview Failed Closed")`),
+      "fail-closed alert",
+    );
+    const failClosedText = await cdp.evalJs(`document.querySelector('[role="alert"]').textContent`);
+    assert(failClosedText.includes('dataset "missing"'), `Unexpected fail-closed message: ${failClosedText}`);
+    console.log("PASS [1/6] Fail-closed missing fixture check");
+
+    // 2. Load default fixture and verify zero live requests
+    await setViewport(cdp, 1440, 900);
+    await cdp.send("Page.navigate", { url: `${origin}/?fixture=default` });
+    await waitFor(() => cdp.evalJs(`Boolean(document.querySelector('.page.shell-atlas'))`), "Atlas shell mount");
+    await waitFor(() => cdp.evalJs(`document.querySelectorAll('.idea-node').length >= 3`), "IdeaMap nodes rendered");
+
+    // 3. Verify center-width-aware inspector modes across viewports + zero horizontal overflow
+    const viewportResults = [];
+    // Open idea-ord-inspector first via left rail
+    await cdp.evalJs(`(() => {
+      const btn = [...document.querySelectorAll('.atlas-rail-idea-btn')].find(b => b.textContent.includes('Center-Width-Aware Inspector'));
+      if (!btn) throw new Error('Inspector idea rail button not found');
+      btn.click();
+    })()`);
+    await waitFor(() => cdp.evalJs(`Boolean(document.querySelector('.idea-panel'))`), "IdeaPanel open");
+    await saveShot(cdp, "m1a-1440-atlas");
+
+    for (const [w, h] of [
+      [1440, 900],
+      [1120, 900],
+      [900, 900],
+      [840, 900],
+      [540, 820],
+      [360, 780],
+    ]) {
+      await setViewport(cdp, w, h);
+      const metrics = await cdp.evalJs(`(() => {
+        const layout = document.querySelector('#ws-card-ws-ordinary .idea-layout');
+        const mode = layout?.getAttribute('data-inspector-mode') || null;
+        const layoutWidth = layout ? Math.round(layout.getBoundingClientRect().width) : 0;
+        const overflow = document.documentElement.scrollWidth - window.innerWidth;
+        const panelVisible = Boolean(document.querySelector('#ws-card-ws-ordinary .idea-panel'));
+        return { mode, layoutWidth, overflow, panelVisible };
+      })()`);
+      assert(metrics.overflow <= 1, `Horizontal overflow at ${w}px: +${metrics.overflow}px`);
+      assert(metrics.panelVisible, `Inspector vanished at ${w}px`);
+      if (w === 1120) await saveShot(cdp, "m1a-1120-overlay");
+      if (w === 360) {
+        assert(metrics.mode === "sheet", `Expected sheet at 360px, got ${metrics.mode}`);
+        await saveShot(cdp, "m1a-360-sheet");
+      }
+      if (w === 1120 || w === 900) {
+        // With both rails open at 900-1120px, center width is <780px, so inspector MUST overlay (not dock!).
+        assert(
+          metrics.layoutWidth < 780 ? metrics.mode === "overlay" || metrics.mode === "sheet" : true,
+          `Center width ${metrics.layoutWidth}px at ${w}px should not dock inspector (got ${metrics.mode})`,
+        );
+      }
+      viewportResults.push(`${w}px: mode=${metrics.mode} (center=${metrics.layoutWidth}px, overflow=${metrics.overflow})`);
+    }
+    console.log("PASS [2/6] Multi-viewport overflow & center-width inspector:", viewportResults.join(" | "));
+
+    // 4. Narrow-screen single active detail surface + Escape + Pending approval + 30-leaf at 360px
+    await setViewport(cdp, 360, 780);
+    // Clicking Menu drawer at 360px must close the open inspector so only ONE detail surface is active.
+    await cdp.evalJs(`document.querySelector('button[aria-label="Open navigation"]').click()`);
+    await waitFor(() => cdp.evalJs(`Boolean(document.querySelector('.atlas-drawer.drawer-nav'))`), "Mobile nav drawer open");
+    const inspectorClosedWhenNavOpen = await cdp.evalJs(`document.querySelectorAll('.idea-panel').length === 0`);
+    assert(inspectorClosedWhenNavOpen, "Inspector stayed open when mobile nav drawer opened (violates 1-surface rule)");
+
+    // Select pending approval idea from nav drawer -> closes nav drawer and opens inspector with Accept/Reject!
+    await cdp.evalJs(`(() => {
+      const btn = [...document.querySelectorAll('.atlas-drawer .atlas-rail-idea-btn')].find(b => b.textContent.includes('Add Keyboard Focus Trap Guard'));
+      if (!btn) throw new Error('Pending idea button not found in mobile nav drawer');
+      btn.click();
+    })()`);
+    await waitFor(
+      () => cdp.evalJs(`document.querySelectorAll('.atlas-drawer').length === 0 && Boolean(document.querySelector('#ws-card-ws-pending .idea-panel'))`),
+      "Pending inspector opened & mobile nav closed",
+    );
+    const pendingCheck = await cdp.evalJs(`(() => {
+      const panel = document.querySelector('#ws-card-ws-pending .idea-panel');
+      const acceptBtn = [...panel.querySelectorAll('button')].find(b => b.textContent.trim() === 'Accept');
+      const rejectBtn = [...panel.querySelectorAll('button')].find(b => b.textContent.trim() === 'Reject');
+      const overflow = document.documentElement.scrollWidth - window.innerWidth;
+      return { hasAccept: Boolean(acceptBtn), hasReject: Boolean(rejectBtn), overflow };
+    })()`);
+    assert(pendingCheck.hasAccept && pendingCheck.hasReject, "Missing Accept/Reject controls at 360px");
+    assert(pendingCheck.overflow <= 1, `Pending approval overflow at 360px: +${pendingCheck.overflow}px`);
+
+    // Click Accept in fixture mode and verify in-memory capture
+    await cdp.evalJs(`(() => {
+      const panel = document.querySelector('#ws-card-ws-pending .idea-panel');
+      const acceptBtn = [...panel.querySelectorAll('button')].find(b => b.textContent.trim() === 'Accept');
+      acceptBtn.click();
+    })()`);
+    await waitFor(
+      () => cdp.evalJs(`window.__AM_FIXTURE__.capturedWrites().some(w => w.path.includes('idea-pend-new/resolve'))`),
+      "Accept write captured in memory",
+    );
+
+    // Verify 30-leaf wide map at 360px (open Leaf 5.6 via nav drawer -> zero overflow + Accept/Reject visible)
+    await cdp.evalJs(`document.querySelector('button[aria-label="Open navigation"]').click()`);
+    await waitFor(() => cdp.evalJs(`Boolean(document.querySelector('.atlas-drawer.drawer-nav'))`), "Mobile nav reopened");
+    await cdp.evalJs(`(() => {
+      const btn = [...document.querySelectorAll('.atlas-drawer .atlas-rail-idea-btn')].find(b => b.textContent.includes('Leaf 5.6: Check case 30'));
+      if (!btn) throw new Error('Leaf 5.6 not found in mobile nav');
+      btn.click();
+    })()`);
+    await waitFor(
+      () => cdp.evalJs(`Boolean(document.querySelector('#ws-card-ws-wide-30 .idea-panel'))`),
+      "30-leaf inspector open at 360px",
+    );
+    const wideCheck = await cdp.evalJs(`({
+      nodeCount: document.querySelectorAll('#ws-card-ws-wide-30 .idea-node').length,
+      overflow: document.documentElement.scrollWidth - window.innerWidth,
+      hasAccept: [...document.querySelectorAll('#ws-card-ws-wide-30 .idea-panel button')].some(b => b.textContent.trim() === 'Accept')
+    })`);
+    assert(wideCheck.nodeCount >= 30, `Expected >=30 nodes in wide map, saw ${wideCheck.nodeCount}`);
+    assert(wideCheck.overflow <= 1, `30-leaf overflow at 360px: +${wideCheck.overflow}px`);
+    assert(wideCheck.hasAccept, "Leaf 5.6 Accept button missing at 360px");
+
+    // Verify Escape closes inspector
+    await cdp.evalJs(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+    await waitFor(() => cdp.evalJs(`document.querySelectorAll('.idea-panel').length === 0`), "Escape closed inspector");
+    console.log("PASS [3/6] Narrow-screen single-surface, pending approvals, 30-leaf map, and Escape checks");
+
+    // 5. Done-with-open-descendant + Advisory Board + Timeline + All sessions + Classic fallback
+    await setViewport(cdp, 1440, 900);
+    await cdp.evalJs(`(() => {
+      const btn = [...document.querySelectorAll('.atlas-rail-ws-btn')].find(b => b.textContent.includes('Done Parent With Open Child'));
+      btn.click();
+    })()`);
+    await waitFor(() => cdp.evalJs(`document.querySelectorAll('#ws-card-ws-done-desc .idea-node').length >= 3`), "Done-descendant map expanded");
+    const ddCheck = await cdp.evalJs(`(() => {
+      const names = [...document.querySelectorAll('#ws-card-ws-done-desc .idea-name')].map(e => e.textContent);
+      return {
+        hasDoneParent: names.some(n => n.includes('Done Parent')),
+        hasOpenChild: names.some(n => n.includes('Open Child')),
+        hasDoneLeaf: names.some(n => n.includes('Done Leaf')),
+      };
+    })()`);
+    assert(ddCheck.hasDoneParent && ddCheck.hasOpenChild && !ddCheck.hasDoneLeaf, `Unexpected done-descendant visibility: ${JSON.stringify(ddCheck)}`);
+
+    // Open Advisory Board and Timeline inside Ordinary workstream
+    await cdp.evalJs(`(() => {
+      const card = document.querySelector('#ws-card-ws-ordinary');
+      const boardBtn = [...card.querySelectorAll('button')].find(b => b.textContent.trim() === 'Advisory board');
+      const tlBtn = [...card.querySelectorAll('button')].find(b => b.textContent.trim() === 'Timeline');
+      boardBtn.click();
+      tlBtn.click();
+    })()`);
+    await waitFor(
+      () => cdp.evalJs(`Boolean(document.querySelector('#ws-card-ws-ordinary .board-seat')) && Boolean(document.querySelector('#ws-card-ws-ordinary .timeline'))`),
+      "Advisory board & Timeline rendered",
+    );
+
+    // Check All sessions (List & Timeline) at 360px and Classic fallback
+    await setViewport(cdp, 360, 780);
+    await cdp.evalJs(`document.querySelector('button[aria-label="Open navigation"]').click()`);
+    await waitFor(() => cdp.evalJs(`Boolean(document.querySelector('.atlas-drawer.drawer-nav'))`), "Mobile nav for All sessions");
+    await cdp.evalJs(`[...document.querySelectorAll('.atlas-drawer .atlas-nav-btn')].find(b => b.textContent.includes('All sessions')).click()`);
+    await waitFor(() => cdp.evalJs(`document.querySelectorAll('.project').length >= 2`), "All sessions list rendered");
+    const allOverflow = await cdp.evalJs(`document.documentElement.scrollWidth - window.innerWidth`);
+    assert(allOverflow <= 1, `All sessions overflow at 360px: +${allOverflow}px`);
+
+    // Classic fallback toggle
+    await setViewport(cdp, 1280, 860);
+    await cdp.evalJs(`document.querySelector('.shell-toggle-btn').click()`);
+    await waitFor(() => cdp.evalJs(`document.querySelector('.page')?.getAttribute('data-shell-mode') === 'classic'`), "Classic full-width fallback active");
+    await cdp.evalJs(`document.querySelector('.shell-toggle-btn').click()`);
+    await waitFor(() => cdp.evalJs(`document.querySelector('.page')?.getAttribute('data-shell-mode') === 'atlas'`), "Atlas 3-column restored");
+    console.log("PASS [4/6] Done-with-open-descendant, Advisory Board, Timeline, All sessions, and Classic fallback");
+
+    // 6. Selection, focus, and unsent draft preservation across simulated SSE snapshot refreshes
+    await setViewport(cdp, 1440, 900);
+    await cdp.evalJs(`(() => {
+      const wsBtn = [...document.querySelectorAll('.atlas-rail-ws-btn')].find(b => b.textContent.includes('Atlas Shell Workspace'));
+      if (wsBtn) wsBtn.click();
+    })()`);
+    await waitFor(
+      () => cdp.evalJs(`[...document.querySelectorAll('.atlas-rail-idea-btn')].some(b => b.textContent.includes('Center-Width-Aware Inspector'))`),
+      "Ordinary workstream ideas visible in rail",
+    );
+    await cdp.evalJs(`(() => {
+      const btn = [...document.querySelectorAll('.atlas-rail-idea-btn')].find(b => b.textContent.includes('Center-Width-Aware Inspector'));
+      btn.click();
+    })()`);
+    await waitFor(() => cdp.evalJs(`Boolean(document.querySelector('#ws-card-ws-ordinary .idea-panel input'))`), "Inspector input mounted");
+    await cdp.evalJs(`(() => {
+      const setNative = (el, val) => {
+        const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, val);
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      };
+      const routerDraft = document.querySelector('#atlas-router-draft');
+      setNative(routerDraft, 'unsent router draft 456');
+      const panel = document.querySelector('#ws-card-ws-ordinary .idea-panel');
+      const descInput = [...panel.querySelectorAll('input')].find(i => i.placeholder.includes('what this idea is about'));
+      descInput.focus();
+      setNative(descInput, 'unsent inspector draft 123');
+    })()`);
+
+    // Trigger simulated live SSE snapshot refresh
+    await cdp.evalJs(`window.__AM_FIXTURE__.pushRefresh((snap) => {
+      const w = snap.agents.find(a => a.id === 'ag-ord-worker-1');
+      if (w) w.lastActivityAt = Date.now();
+    })`);
+    await new Promise((r) => setTimeout(r, 150));
+
+    const preserved = await cdp.evalJs(`(() => {
+      const panel = document.querySelector('#ws-card-ws-ordinary .idea-panel');
+      const descInput = panel ? [...panel.querySelectorAll('input')].find(i => i.placeholder.includes('what this idea is about')) : null;
+      const routerDraft = document.querySelector('#atlas-router-draft');
+      return {
+        panelOpen: Boolean(panel),
+        descValue: descInput?.value ?? null,
+        focusPreserved: document.activeElement === descInput,
+        routerValue: routerDraft?.value ?? null,
+      };
+    })()`);
+    assert(preserved.panelOpen, "Inspector closed during snapshot refresh");
+    assert(preserved.descValue === "unsent inspector draft 123", `Inspector draft lost: ${preserved.descValue}`);
+    assert(preserved.focusPreserved, "Keyboard focus lost during snapshot refresh");
+    assert(preserved.routerValue === "unsent router draft 456", `Router draft lost: ${preserved.routerValue}`);
+    console.log("PASS [5/6] Selection, focus, and unsent drafts preserved across live refresh");
+
+    // 7. Strict zero live side effects check
+    const liveLeaks = requests.filter((u) => {
+      if (u.startsWith("data:") || u.startsWith("blob:")) return false;
+      const parsed = new URL(u);
+      return parsed.origin !== origin || parsed.pathname.startsWith("/api") || parsed.port === "7777";
+    });
+    assert(liveLeaks.length === 0, `Live network leaks detected: ${JSON.stringify(liveLeaks)}`);
+    assert(pageErrors.length === 0, `Uncaught page errors: ${JSON.stringify(pageErrors)}`);
+    assert(consoleErrors.length === 0, `Console errors: ${JSON.stringify(consoleErrors)}`);
+    console.log(`PASS [6/6] Zero live side effects (${requests.length} static fixture requests only, 0 /api calls, 0 errors)`);
+  } finally {
+    proc.kill("SIGTERM");
+    await new Promise((r) => {
+      const t = setTimeout(r, 1500);
+      proc.once("exit", () => { clearTimeout(t); r(); });
+    });
+    server.close();
+    try {
+      fs.rmSync(tmpProfile, { recursive: true, force: true });
+    } catch {
+      // Best-effort cleanup of temp Chrome profile.
+    }
+  }
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

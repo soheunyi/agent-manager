@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import type { AgentView, BoardSeatView, FollowedUnavailable, IdeaView, WorkstreamView } from "../../shared/types.ts";
 import { IdeaMap } from "./IdeaMap.tsx";
 import { eligibleThreadCandidates, formatThreadOption } from "./threadCandidates.ts";
@@ -42,7 +42,7 @@ function projectName(a: AgentView): string | null {
 }
 
 /** Persisted string-key set in localStorage (used for expanded workstreams and per-parent subagent folds). */
-function useStoredSet(storageKey: string): [Set<string>, (key: string) => void] {
+function useStoredSet(storageKey: string): [Set<string>, (key: string) => void, (key: string) => void] {
   const [open, setOpen] = useState<Set<string>>(() => {
     try {
       const v = JSON.parse(localStorage.getItem(storageKey) ?? "[]") as unknown;
@@ -51,19 +51,30 @@ function useStoredSet(storageKey: string): [Set<string>, (key: string) => void] 
       return new Set();
     }
   });
+  const persist = (next: Set<string>) => {
+    try {
+      localStorage.setItem(storageKey, JSON.stringify([...next]));
+    } catch {
+      // Expansion then lasts for this page only.
+    }
+  };
   const toggle = (key: string) =>
     setOpen((prev) => {
       const next = new Set(prev);
       if (next.has(key)) next.delete(key);
       else next.add(key);
-      try {
-        localStorage.setItem(storageKey, JSON.stringify([...next]));
-      } catch {
-        // Expansion then lasts for this page only.
-      }
+      persist(next);
       return next;
     });
-  return [open, toggle];
+  const ensureOpen = (key: string) =>
+    setOpen((prev) => {
+      if (prev.has(key)) return prev;
+      const next = new Set(prev);
+      next.add(key);
+      persist(next);
+      return next;
+    });
+  return [open, toggle, ensureOpen];
 }
 
 function useStoredBool(storageKey: string, fallback = false): [boolean, (next: boolean) => void] {
@@ -109,6 +120,10 @@ export interface FollowingProps {
   onShowSubagentsChange?: (next: boolean) => void;
   /** Optional per-workstream dispatch queue backlog counts (omitted when unavailable). */
   dispatchQueued?: Record<string, number>;
+  /** Optional controlled map selection and workstream expansion from the Atlas shell. */
+  selectedIdeaByWs?: Record<string, string | null>;
+  onSelectIdea?: (wsId: string, ideaId: string | null) => void;
+  expandWsRequest?: { id: string; seq: number } | null;
 }
 
 export interface WorkstreamActions {
@@ -317,7 +332,10 @@ export function WorkstreamCard(
         ? { label: "needs input", title: "The workstream's orchestrator needs input. Expand to open it." }
         : null;
   return (
-    <section className={`thread workstream ${expanded ? "expanded" : ""}`}>
+    <section
+      id={`ws-card-${ws.id}`}
+      className={`thread workstream ${expanded ? "expanded" : ""} ${pendingIdeas > 0 || workerStatus.blocked > 0 ? "has-attention" : ""}`}
+    >
       <div className="thread-head" onClick={onToggle}>
         <button type="button" className="chev" aria-expanded={expanded} aria-label={expanded ? "Collapse" : "Expand"}>
           {expanded ? "⌄" : "›"}
@@ -444,6 +462,8 @@ export function WorkstreamCard(
             now={now}
             flash={props.flash}
             renderOpen={renderOpen}
+            selectedNodeId={props.selectedIdeaByWs ? (props.selectedIdeaByWs[ws.id] ?? null) : undefined}
+            onSelectNode={props.onSelectIdea ? (id) => props.onSelectIdea!(ws.id, id) : undefined}
           />
           {/* No thread list: the map shows every thread you talk to (Main on the root, one thread per idea)
               with its Open button. The orchestrator and its workers work behind the scenes (All sessions). */}
@@ -477,7 +497,11 @@ export function WorkstreamCard(
 export function Following(props: FollowingProps) {
   const { agents, now, query, missing, unavailable, renderOpen, workstreams, actions } = props;
   const [creating, setCreating] = useState(false);
-  const [open, toggle] = useStoredSet(OPEN_KEY);
+  const [open, toggle, ensureOpen] = useStoredSet(OPEN_KEY);
+  useEffect(() => {
+    if (!props.expandWsRequest) return;
+    ensureOpen(`ws:${props.expandWsRequest.id}`);
+  }, [props.expandWsRequest?.id, props.expandWsRequest?.seq]);
   const [expandedParents, toggleParentSubagents] = useStoredSet(SUBAGENT_FOLD_KEY);
   const [storedShowSubagents, setStoredShowSubagents] = useStoredBool(SHOW_SUBAGENTS_KEY);
   const showSubagents = props.showSubagents ?? storedShowSubagents;
