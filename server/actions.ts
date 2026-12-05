@@ -47,6 +47,11 @@ export interface ActionContext {
   boardSeats?: BoardSeatView[];
   /** Live-snapshot-scoped pane ID -> launch argv/command map for op:"health" resume matching. */
   launchArgsByPane?: ReadonlyMap<string, string | readonly string[]>;
+  /**
+   * True when config/worker-defaults.json sets executor models. An orchestrator's named `model` is then ignored
+   * and the tier's model is used, so a long-running orchestrator cannot pin workers to an old model choice.
+   */
+  tierDefaultsConfigured?: boolean;
   /** Server dispatch handler for `ideaAction(..., { op: "dispatch" })`. */
   dispatchWorker?: (input: {
     actor: AgentView;
@@ -358,6 +363,15 @@ function contextPlaces(ctx: ActionContext) {
   return placeIndex(ctx.agents, ctx.workstreams ?? [], ideas, seats);
 }
 
+/**
+ * The model an orchestrator named that the server ignores: any non-empty name while worker defaults are
+ * configured (the tier's model is used instead), else null.
+ */
+export function ignoredOrchestratorModel(model: unknown, tierDefaultsConfigured: boolean): string | null {
+  const name = typeof model === "string" ? model.trim() : "";
+  return tierDefaultsConfigured && name ? name : null;
+}
+
 async function dispatchIdeaOp(ctx: ActionContext, body: Partial<IdeaRequest>): Promise<DispatchActionOutput> {
   const actor = need(body.actor, ctx.agents, "actor");
   const ws = orchestratorWorkstream(ctx, actor);
@@ -397,8 +411,10 @@ async function dispatchIdeaOp(ctx: ActionContext, body: Partial<IdeaRequest>): P
     throw new RegistryError(400, "tierReason is required with tier \"heavy\": say in one line why the task needs it");
   }
 
+  const ignoredModel = ignoredOrchestratorModel(body.model, ctx.tierDefaultsConfigured === true);
+
   try {
-    return await ctx.dispatchWorker({
+    const result = await ctx.dispatchWorker({
       actor,
       workstream: ws,
       nodeId: node,
@@ -408,11 +424,12 @@ async function dispatchIdeaOp(ctx: ActionContext, body: Partial<IdeaRequest>): P
         label,
         followUp: body.followUp ?? null,
         kind: body.kind ?? null,
-        model: body.model ?? null,
+        model: ignoredModel ? null : (body.model ?? null),
         ...(tier ? { tier } : {}),
         ...(tierReason ? { tierReason } : {}),
       },
     });
+    return ignoredModel ? { ...result, modelIgnored: ignoredModel } : result;
   } catch (err) {
     if (err instanceof DispatchError) {
       throw new RegistryError(err.status, err.message);

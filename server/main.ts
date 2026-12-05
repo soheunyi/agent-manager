@@ -657,6 +657,7 @@ function actionContext(): BoardActionContext {
     boardSeats: snapshot.boardSeats ?? [],
     usage: snapshot.usage,
     launchArgsByPane: dispatchRuntime.liveLaunchArgs(),
+    tierDefaultsConfigured: Object.values(roleDefaults.executor).some((byKind) => Object.keys(byKind).length > 0),
     dispatchWorker: (input) => dispatchRuntime.dispatchFromAction(input),
     isDispatchedWorker: (agentId) => dispatchRuntime.isDispatchedWorker(agentId),
     onHandStartedAssign: ({ ws, agent, label }) =>

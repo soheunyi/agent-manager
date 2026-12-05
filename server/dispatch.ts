@@ -28,7 +28,8 @@ export type WorkerKind = (typeof WORKER_KINDS)[number];
 export const DEFAULT_DISPATCH_CAP = 6;
 export const DEFAULT_WARM_WINDOW_MS = 15 * 60_000;
 export const WORKERS_TAB_LABEL = "workers";
-export const DEFAULT_AGY_MODEL = "gemini-4-hydrogen-medium";
+// Used only when no model is asked for and config/worker-defaults.json gives none; matches the light tier there.
+export const DEFAULT_AGY_MODEL = "gemini-4-hydrogen-high";
 const NULL_HEADROOM_SCORE = 50;
 const LOW_HEADROOM_THRESHOLD = 10;
 
@@ -1728,12 +1729,15 @@ export type DispatchActionOutput =
       /** True when a heavy request ran on the light tier because the provider's usage was low. */
       tierDowngraded?: boolean;
       tierReason?: string;
+      /** The orchestrator's named model, ignored because worker defaults set the tier's model. */
+      modelIgnored?: string;
     }
   | {
       queued: true;
       position: number;
       id: string;
       reason: string;
+      modelIgnored?: string;
     };
 
 export class DispatchRuntime {
