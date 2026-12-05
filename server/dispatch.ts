@@ -883,6 +883,9 @@ export interface DispatchExecutor {
   assign(input: AssignWorkerInput): Promise<void>;
 }
 
+/** How many numbered names a restart tries when its own pane still holds the old name. */
+const STALE_NAME_RETRIES = 3;
+
 /**
  * The slot that describes a pane's current occupant. A reused pane also keeps stopped records of earlier
  * workers (for example an agy worker before the codex one now running there); those must not decide the
@@ -891,6 +894,23 @@ export interface DispatchExecutor {
 export function slotForPane(slots: readonly DispatchSlot[], pane: string): DispatchSlot | undefined {
   const inPane = slots.filter((s) => s.pane === pane);
   return inPane.find((s) => s.state !== "stopped") ?? inPane[0];
+}
+
+/**
+ * True when herdr refused a start with agent_name_taken and every holder of the name is `paneId`
+ * itself. herdr keeps a worker's name on its pane's terminal after the agent exits, so a restart
+ * in place hits its own stale name.
+ */
+export function nameTakenOnlyByPane(err: unknown, paneId: string): boolean {
+  if (!(err instanceof HerdrError) || err.code !== "agent_name_taken") return false;
+  const panes = [...err.message.matchAll(/pane_id=(\S+)/g)].map((m) => m[1]);
+  return panes.length > 0 && panes.every((p) => p === paneId);
+}
+
+/** The name for restart attempt `attempt` (1, 2, ...): the base name with a numbered suffix, at most 32 characters. */
+export function retryWorkerName(name: string, attempt: number): string {
+  const suffix = `-r${attempt}`;
+  return name.slice(0, 32 - suffix.length) + suffix;
 }
 
 export function workerNameForLabel(label: string, paneId: string): string {
@@ -1935,15 +1955,24 @@ export class DispatchRuntime {
           this.launchArgsCache.delete(input.paneId);
         }
 
-        await this.deps.herdr.startAgent(input.paneId, input.name, input.kind, input.args, this.deps.socketPath);
+        let name = input.name;
+        for (let attempt = 1; ; attempt++) {
+          try {
+            await this.deps.herdr.startAgent(input.paneId, name, input.kind, input.args, this.deps.socketPath);
+            break;
+          } catch (err) {
+            if (attempt > STALE_NAME_RETRIES || !nameTakenOnlyByPane(err, input.paneId)) throw err;
+            name = retryWorkerName(input.name, attempt);
+          }
+        }
         this.launchArgsByPane.set(input.paneId, [...input.args]);
 
         if (this.deps.herdr.waitForAgentReady) {
-          await this.deps.herdr.waitForAgentReady(input.paneId, input.kind, input.name);
+          await this.deps.herdr.waitForAgentReady(input.paneId, input.kind, name);
         } else {
           await waitForAgentReady(input.paneId, {
             expectedKind: input.kind,
-            expectedName: input.name,
+            expectedName: name,
             socketPath: this.deps.socketPath,
             timeoutMs: READY_TIMEOUT_MS,
             pollMs: READY_POLL_MS,
