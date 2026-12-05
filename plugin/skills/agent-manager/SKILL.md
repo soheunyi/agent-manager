@@ -243,7 +243,7 @@ am_idea() { curl -sS -X POST "$AM/api/act/idea" -H "$AM_AUTH" -H "Content-Type: 
 Reporting to the user's threads (Main and idea threads). `op:"list"` gives each agent a `reach`:
 
 - `{"via":"herdr"}`: send with section 4 (or `herdr agent prompt`).
-- `{"via":"queue","to":...}`: a desktop-app thread. Send with section 4 to `to`; the outcome is `queued`. `pickup` says when the thread gets it: `next-prompt` (with the user's next prompt there) or `inbox-check` (when the thread checks its inbox). The manager sends the native notice automatically when `notice` is `codex-queue` or `claude-socket`.
+- `{"via":"queue","to":...}`: a desktop-app thread. Send with section 4 to `to`; the outcome is `queued`. `pickup` says when the thread gets it: `next-prompt` (with the user's next prompt there) or `inbox-check` (an Antigravity thread; its inbox hook also adds the message with the user's next prompt there). The manager sends the native notice automatically when `notice` is `codex-queue` or `claude-socket`.
 - `{"via":"none"}`: a stopped agent. Post your result as a finding on its idea; the user sees it on the map.
 
 Rules:
@@ -267,7 +267,7 @@ curl -sS "$AM/api/act/whoami?agent=$(jq -rn --arg m "$ME" '$m|@uri')" -H "$AM_AU
 
 The reply gives your `workstream`, your `idea` (name, status, description), `isMain`, and the `orchestrator` with its herdr `pane`.
 
-Read the messages that the orchestrator queued for you. Claude Code and Codex threads get them added to the user's prompt automatically (a block that starts with `[Agent Manager]`). In Claude Code or Codex, if a native Agent Manager notice arrives without the inbox context, run the command below once. In Antigravity, run this at the start of each turn about your idea. The call marks the messages as read:
+Read the messages that the orchestrator queued for you. Claude Code, Codex and Antigravity threads get them added to the user's prompt automatically (a block that starts with `[Agent Manager]`). Do not check the inbox at the start of each turn. Run the command below once only if a native Agent Manager notice arrives without the inbox context, or if the user asks you to check. The call marks the messages as read:
 
 ```sh
 curl -sS "$AM/api/act/inbox?agent=$(jq -rn --arg m "$ME" '$m|@uri')" -H "$AM_AUTH" | jq -r .text
