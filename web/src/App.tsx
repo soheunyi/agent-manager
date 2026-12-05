@@ -25,8 +25,20 @@ import { allSessionsGroups, dropSuperseded, filterVisibleHelpers, hasReliableSta
 import { SHOW_SUBAGENTS_KEY } from "./subagentFold.ts";
 import { BlockedDispatchAlerts } from "./WorkerVisibility.tsx";
 import { useStored } from "./useStored.ts";
+import { getRuntimeFixture } from "./fixtureMode.ts";
+import { AtlasActivityRail, AtlasLeftRail } from "./AtlasShell.tsx";
+import {
+  isNarrowViewport,
+  isShellMode,
+  nextNarrowSurface,
+  resolveEffectiveShellMode,
+  RIGHT_RAIL_KEY,
+  SHELL_MODE_KEY,
+  type NarrowSurface,
+  type ShellMode,
+} from "./shellLayout.ts";
 
-type Conn = "connecting" | "live" | "lost" | "no-token";
+type Conn = "connecting" | "live" | "lost" | "no-token" | "fixture" | "fixture-error";
 
 const SOURCE_LABEL: Record<AgentSource | "registry", string> = {
   herdr: "herdr",
@@ -72,10 +84,28 @@ type ViewMode = "tree" | "timeline";
 type Tab = "following" | "all";
 const TAB_KEY = "am-tab";
 
-function useSnapshot(): { snapshot: Snapshot | null; conn: Conn } {
+function useSnapshot(): { snapshot: Snapshot | null; conn: Conn; fixtureError: string | null; fixtureName: string | null } {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [conn, setConn] = useState<Conn>("connecting");
+  const [fixtureError, setFixtureError] = useState<string | null>(null);
+  const [fixtureName, setFixtureName] = useState<string | null>(null);
   useEffect(() => {
+    const fixture = getRuntimeFixture();
+    if (fixture.active) {
+      setToken(null);
+      if (!fixture.store) {
+        setFixtureError(fixture.error ?? "Fixture mode failed closed.");
+        setConn("fixture-error");
+        return;
+      }
+      setFixtureError(null);
+      setFixtureName(fixture.store.datasetName);
+      setConn("fixture");
+      return fixture.store.subscribe((next) => {
+        setSnapshot(next);
+        setConn("fixture");
+      });
+    }
     const token = takeToken();
     setToken(token);
     if (!token) {
@@ -92,7 +122,7 @@ function useSnapshot(): { snapshot: Snapshot | null; conn: Conn } {
     es.onerror = () => setConn("lost");
     return () => es.close();
   }, []);
-  return { snapshot, conn };
+  return { snapshot, conn, fixtureError, fixtureName };
 }
 
 /** Nodes with more children than this start collapsed (Codex threads can have dozens). */
@@ -433,7 +463,23 @@ function HealthChips({ health }: { health: SourceHealth[] }) {
 }
 
 export function App() {
-  const { snapshot, conn } = useSnapshot();
+  const { snapshot, conn, fixtureError, fixtureName } = useSnapshot();
+  const [shellMode, setShellMode] = useStored<ShellMode>(SHELL_MODE_KEY, "atlas", isShellMode);
+  const [rightRailOpen, setRightRailOpen] = useStored<boolean>(RIGHT_RAIL_KEY, true, (v): v is boolean => typeof v === "boolean");
+  const [viewportWidth, setViewportWidth] = useState<number>(() => (typeof window !== "undefined" ? window.innerWidth : 1280));
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onResize = () => setViewportWidth(window.innerWidth);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+  const narrow = isNarrowViewport(viewportWidth);
+  const [narrowSurface, setNarrowSurface] = useState<NarrowSurface>("none");
+  const [selectedIdeaByWs, setSelectedIdeaByWs] = useState<Record<string, string | null>>({});
+  const [expandedRailWs, setExpandedRailWs] = useState<Record<string, boolean>>({});
+  const [activeWorkstreamId, setActiveWorkstreamId] = useState<string | null>(null);
+  const [expandWsRequest, setExpandWsRequest] = useState<{ id: string; seq: number } | null>(null);
+  const [routerDraft, setRouterDraft] = useState("");
   const [showRecent, setShowRecent] = useState(false);
   const [showSubagents, setShowSubagents] = useState<boolean>(() => {
     try {
@@ -542,15 +588,109 @@ export function App() {
   const places = useMemo(() => placeIndex(agents, workstreams, ideas, boardSeats), [agents, workstreams, ideas, boardSeats]);
   const rowProps = { now, collapsed, toggle, editing, setEditing, allAgents: agents, flash, reassign, place: places.of };
 
-  return (
-    <div className="page">
-      <header>
-        <h1>Agent Manager</h1>
-        <span className={`conn c-${conn}`}>
-          {conn === "live" ? "live" : conn === "lost" ? "reconnecting" : conn === "no-token" ? "no token" : "connecting"}
-        </span>
-      </header>
+  useEffect(() => {
+    if (!activeWorkstreamId && workstreams.length > 0) {
+      const firstId = workstreams[0]!.id;
+      setActiveWorkstreamId(firstId);
+      if (conn === "fixture") {
+        setExpandWsRequest((prev) => ({ id: firstId, seq: (prev?.seq ?? 0) + 1 }));
+      }
+    }
+  }, [activeWorkstreamId, workstreams, conn]);
 
+  useEffect(() => {
+    if (narrowSurface === "none") return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && (narrowSurface === "nav" || narrowSurface === "activity")) {
+        setNarrowSurface("none");
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [narrowSurface]);
+
+  const clearSelectedIdeas = () => setSelectedIdeaByWs({});
+
+  const toggleNarrowDrawer = (target: "nav" | "activity") => {
+    const next = nextNarrowSurface(narrowSurface, target);
+    if (next !== "none") clearSelectedIdeas();
+    setNarrowSurface(next);
+  };
+
+  const handleSelectTab = (nextTab: Tab, nextMode?: ViewMode) => {
+    setTab(nextTab);
+    if (nextMode) setMode(nextMode);
+    if (narrow) setNarrowSurface("none");
+  };
+
+  const handleToggleRailWs = (wsId: string, nextOpen: boolean) => {
+    setExpandedRailWs((prev) => ({ ...prev, [wsId]: nextOpen }));
+  };
+
+  const handleSelectWorkstream = (wsId: string) => {
+    setTab("following");
+    setActiveWorkstreamId(wsId);
+    setExpandedRailWs((prev) => ({ ...prev, [wsId]: true }));
+    setExpandWsRequest((prev) => ({ id: wsId, seq: (prev?.seq ?? 0) + 1 }));
+    if (narrow) setNarrowSurface("none");
+    requestAnimationFrame(() => {
+      document.getElementById(`ws-card-${wsId}`)?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    });
+  };
+
+  const handleSelectIdea = (wsId: string, ideaId: string | null) => {
+    setActiveWorkstreamId(wsId);
+    setSelectedIdeaByWs((prev) => ({ ...prev, [wsId]: ideaId }));
+    if (ideaId !== null) {
+      setTab("following");
+      setExpandWsRequest((prev) => ({ id: wsId, seq: (prev?.seq ?? 0) + 1 }));
+      if (narrow) setNarrowSurface("inspector");
+    } else if (narrow) {
+      setNarrowSurface("none");
+    }
+  };
+
+  const connLabel =
+    conn === "live"
+      ? "live"
+      : conn === "fixture"
+        ? "fixture"
+        : conn === "fixture-error"
+          ? "fixture error"
+          : conn === "lost"
+            ? "reconnecting"
+            : conn === "no-token"
+              ? "no token"
+              : "connecting";
+  const connClass = `c-${conn}`;
+  const fixtureActive = conn === "fixture";
+  const effectiveShellMode = resolveEffectiveShellMode(shellMode, fixtureActive);
+  const toggleShellMode = () => {
+    if (!fixtureActive) return;
+    setShellMode(shellMode === "atlas" ? "classic" : "atlas");
+    setNarrowSurface("none");
+  };
+
+  if (conn === "fixture-error") {
+    return (
+      <div className="page shell-classic">
+        <header>
+          <h1>Agent Manager</h1>
+          <span className="conn c-fixture-error">fixture error</span>
+        </header>
+        <div className="fixture-fail-closed" role="alert">
+          <h2>Fixture Preview Failed Closed</h2>
+          <p>{fixtureError ?? "Missing or invalid fixture configuration."}</p>
+          <p className="sub">
+            Live server fallback, tokens, personal home directories, provider CLIs, and writes are disabled in fixture mode.
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  const centerContent = (
+    <>
       {snapshot && <Usage usage={snapshot.usage} now={now} />}
 
       {snapshot && <Alerts agents={agents} workstreams={workstreams} places={places} flash={flash} usage={snapshot.usage} />}
@@ -600,6 +740,9 @@ export function App() {
             showSubagents={showSubagents}
             onShowSubagentsChange={updateShowSubagents}
             dispatchQueued={(snapshot as Snapshot & { dispatchQueue?: Record<string, number> }).dispatchQueue}
+            selectedIdeaByWs={selectedIdeaByWs}
+            onSelectIdea={handleSelectIdea}
+            expandWsRequest={expandWsRequest}
             renderWorker={(node, expandedKeys, rowExtra) => (
               <TreeRow
                 key={node.agent.key}
@@ -689,6 +832,192 @@ export function App() {
         )}
       </main>
       )}
+    </>
+  );
+
+  if (effectiveShellMode === "classic") {
+    return (
+      <div className="page shell-classic" data-shell-mode="classic">
+        <header className="classic-header">
+          <div className="header-left">
+            <h1>Agent Manager</h1>
+            <span className={`conn ${connClass}`}>{connLabel}</span>
+            {fixtureActive && <span className="atlas-badge badge-muted">Fixture · {fixtureName}</span>}
+          </div>
+          {fixtureActive && (
+            <button
+              type="button"
+              className="shell-toggle-btn"
+              onClick={toggleShellMode}
+              title="Switch to the Thread Atlas 3-column workspace shell"
+            >
+              Atlas 3-column
+            </button>
+          )}
+        </header>
+        {centerContent}
+        {toast && (
+          <div className={`toast ${toast.bad ? "bad" : ""}`} role="status">
+            {toast.text}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  const showDesktopSide = !narrow && rightRailOpen;
+  return (
+    <div
+      className={`page shell-atlas ${showDesktopSide ? "with-side" : "no-side"} ${narrow ? "is-narrow" : ""}`}
+      data-shell-mode="atlas"
+      data-narrow-surface={narrowSurface}
+    >
+      {!narrow && (
+        <AtlasLeftRail
+          connLabel={connLabel}
+          connClass={connClass}
+          fixtureActive={conn === "fixture"}
+          fixtureName={fixtureName}
+          tab={tab}
+          allMode={mode}
+          shellMode={shellMode}
+          workstreams={workstreams}
+          ideas={ideas}
+          agents={agents}
+          places={places}
+          activeWorkstreamId={activeWorkstreamId}
+          selectedIdeaByWs={selectedIdeaByWs}
+          expandedRailWs={expandedRailWs}
+          onToggleRailWs={handleToggleRailWs}
+          onSelectTab={handleSelectTab}
+          onToggleShellMode={toggleShellMode}
+          onSelectWorkstream={handleSelectWorkstream}
+          onSelectIdea={(wsId, ideaId) => handleSelectIdea(wsId, ideaId)}
+        />
+      )}
+
+      <div className="atlas-center">
+        <header className="atlas-topbar">
+          <div className="atlas-topbar-left">
+            {narrow && (
+              <button
+                type="button"
+                className="atlas-icon-btn"
+                aria-expanded={narrowSurface === "nav"}
+                aria-label="Open navigation"
+                onClick={() => toggleNarrowDrawer("nav")}
+              >
+                ☰ Menu
+              </button>
+            )}
+            <h1 className="atlas-page-title">
+              {tab === "following" ? "Workstreams" : mode === "timeline" ? "Timeline" : "All sessions"}
+            </h1>
+            {narrow && <span className={`conn ${connClass}`}>{connLabel}</span>}
+          </div>
+          <div className="atlas-topbar-actions">
+            <button
+              type="button"
+              className="shell-toggle-btn"
+              onClick={toggleShellMode}
+              title="Switch to Agent Manager's classic full-width view"
+            >
+              Classic view
+            </button>
+            {narrow ? (
+              <button
+                type="button"
+                className="atlas-icon-btn"
+                aria-expanded={narrowSurface === "activity"}
+                aria-label="Open activity panel"
+                onClick={() => toggleNarrowDrawer("activity")}
+              >
+                Activity
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="atlas-icon-btn"
+                aria-pressed={rightRailOpen}
+                onClick={() => setRightRailOpen(!rightRailOpen)}
+              >
+                {rightRailOpen ? "Hide activity" : "Show activity"}
+              </button>
+            )}
+          </div>
+        </header>
+
+        <div className="atlas-center-body">{centerContent}</div>
+      </div>
+
+      {showDesktopSide && (
+        <AtlasActivityRail
+          workstreams={workstreams}
+          ideas={ideas}
+          agents={agents}
+          places={places}
+          now={now}
+          draft={routerDraft}
+          onDraftChange={setRouterDraft}
+          onInspectIdea={(wsId, ideaId) => handleSelectIdea(wsId, ideaId)}
+          onFocusSessions={() => handleSelectTab("all", "tree")}
+        />
+      )}
+
+      {narrow && (narrowSurface === "nav" || narrowSurface === "activity") && (
+        <div
+          className="atlas-drawer-backdrop"
+          role="presentation"
+          onClick={() => setNarrowSurface("none")}
+        >
+          <div
+            className={`atlas-drawer drawer-${narrowSurface}`}
+            role="dialog"
+            aria-modal="true"
+            aria-label={narrowSurface === "nav" ? "Workspace navigation" : "Activity panel"}
+            onClick={(e) => e.stopPropagation()}
+          >
+            {narrowSurface === "nav" ? (
+              <AtlasLeftRail
+                connLabel={connLabel}
+                connClass={connClass}
+                fixtureActive={conn === "fixture"}
+                fixtureName={fixtureName}
+                tab={tab}
+                allMode={mode}
+                shellMode={shellMode}
+                workstreams={workstreams}
+                ideas={ideas}
+                agents={agents}
+                places={places}
+                activeWorkstreamId={activeWorkstreamId}
+                selectedIdeaByWs={selectedIdeaByWs}
+                expandedRailWs={expandedRailWs}
+                onToggleRailWs={handleToggleRailWs}
+                onSelectTab={handleSelectTab}
+                onToggleShellMode={toggleShellMode}
+                onSelectWorkstream={handleSelectWorkstream}
+                onSelectIdea={(wsId, ideaId) => handleSelectIdea(wsId, ideaId)}
+                onCloseDrawer={() => setNarrowSurface("none")}
+              />
+            ) : (
+              <AtlasActivityRail
+                workstreams={workstreams}
+                ideas={ideas}
+                agents={agents}
+                places={places}
+                now={now}
+                draft={routerDraft}
+                onDraftChange={setRouterDraft}
+                onInspectIdea={(wsId, ideaId) => handleSelectIdea(wsId, ideaId)}
+                onFocusSessions={() => handleSelectTab("all", "tree")}
+                onClose={() => setNarrowSurface("none")}
+              />
+            )}
+          </div>
+        </div>
+      )}
+
       {toast && (
         <div className={`toast ${toast.bad ? "bad" : ""}`} role="status">
           {toast.text}

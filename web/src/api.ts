@@ -15,6 +15,7 @@ import type {
   PromptRequest,
 } from "../../shared/types.ts";
 import type { TimelineResponse } from "../../shared/timeline.ts";
+import { getRuntimeFixture } from "./fixtureMode.ts";
 
 let token: string | null = null;
 
@@ -23,6 +24,13 @@ export function setToken(t: string | null): void {
 }
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const fixture = getRuntimeFixture();
+  if (fixture.active) {
+    if (!fixture.store) {
+      throw new Error(fixture.error ?? "Fixture mode failed closed: live API calls are disabled.");
+    }
+    return fixture.store.request<T>(method, path, body);
+  }
   const headers: Record<string, string> = { authorization: `Bearer ${token ?? ""}` };
   if (body !== undefined) headers["content-type"] = "application/json";
   const res = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
