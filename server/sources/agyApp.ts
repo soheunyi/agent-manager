@@ -72,6 +72,21 @@ export function agyRowToView(row: AgyRow, now: number): AgentView {
   };
 }
 
+/**
+ * Opens the summaries file read only. The app writes new and changed chats to the -wal file first and copies
+ * them into the main file only at a checkpoint, so only a plain open sees them (a fork made a minute ago, for
+ * example). A plain read-only open fails with SQLITE_CANTOPEN when the -shm file is missing (it cannot create
+ * it); then immutable=1, which skips locking and ignores the -wal file, is the fallback. A read during an app
+ * write can fail, and the next scan retries.
+ */
+export function openSummariesReadOnly(dbPath: string): DatabaseSync {
+  try {
+    return new DatabaseSync(dbPath, { readOnly: true });
+  } catch {
+    return new DatabaseSync(`${pathToFileURL(dbPath).href}?mode=ro&immutable=1`, { readOnly: true });
+  }
+}
+
 export function readAgyAppConversations(
   now: number,
   maxAgeMs: number,
@@ -79,10 +94,7 @@ export function readAgyAppConversations(
   /** Native IDs of workstream threads. They are read even when older than maxAgeMs. Killed conversations stay hidden. */
   keep: ReadonlySet<string> = new Set(),
 ): AgentView[] {
-  // A plain read-only open fails with SQLITE_CANTOPEN on this file. immutable=1 skips locking;
-  // a read during an app write can fail, and the next scan retries.
-  const uri = `${pathToFileURL(dbPath).href}?mode=ro&immutable=1`;
-  const db = new DatabaseSync(uri, { readOnly: true });
+  const db = openSummariesReadOnly(dbPath);
   try {
     // project_id is missing in older Antigravity versions; select it only when the column exists.
     const cols = db.prepare("pragma table_info(conversation_summaries)").all() as { name: string }[];
