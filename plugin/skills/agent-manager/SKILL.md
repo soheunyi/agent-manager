@@ -44,7 +44,12 @@ curl -sS "$AM/api/snapshot" -H "$AM_AUTH" | jq -r '.agents[] | [(.herdr.paneId /
 
 ## 3. Report your current task
 
-Run on task start or switch (one line, <=300 chars describing what you work on, not status; send `""` to clear):
+One line, <=300 chars, saying what you work on (not status, not each step). When to set it:
+
+- Main or idea thread: when the user gives this chat a new goal or switches topic.
+- Orchestrator: the workstream's current focus; change it only when the focus changes. Never copy a worker's task.
+- Worker: once per new brief, as a one-line summary of it.
+- Everyone: when you finish and have no next task, send `""` to clear it. If the page shows a task that is not yours, set your real one at once.
 
 ```sh
 curl -sS -X POST "$AM/api/act/task" -H "$AM_AUTH" -H "Content-Type: application/json" \
