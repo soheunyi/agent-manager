@@ -11,7 +11,6 @@ import type { ProviderUsage, UsageWindow } from "../shared/types.ts";
 
 export const USAGE_STALE_MS = 2 * 3600_000;
 const TAIL_BYTES = 256 * 1024;
-const DAY_FOLDERS = 3;
 const MAX_FILES = 5;
 
 export const CODEX_SESSIONS_DIR = path.join(os.homedir(), ".codex", "sessions");
@@ -76,24 +75,21 @@ function sortedNames(dir: string, pattern: RegExp): string[] {
   }
 }
 
-/** Newest .jsonl files (by mtime) in the newest few day folders. */
+/** Newest .jsonl files (by mtime) across all YYYY/MM/DD day folders. */
 function newestRollouts(dir: string): { file: string; mtime: number }[] {
-  const days: string[] = [];
-  outer: for (const y of sortedNames(dir, /^\d{4}$/)) {
+  const files: { file: string; mtime: number }[] = [];
+  for (const y of sortedNames(dir, /^\d{4}$/)) {
     for (const m of sortedNames(path.join(dir, y), /^\d{2}$/)) {
       for (const d of sortedNames(path.join(dir, y, m), /^\d{2}$/)) {
-        days.push(path.join(dir, y, m, d));
-        if (days.length >= DAY_FOLDERS) break outer;
-      }
-    }
-  }
-  const files: { file: string; mtime: number }[] = [];
-  for (const day of days) {
-    for (const n of sortedNames(day, /\.jsonl$/)) {
-      try {
-        files.push({ file: path.join(day, n), mtime: fs.statSync(path.join(day, n)).mtimeMs });
-      } catch {
-        // file vanished
+        const day = path.join(dir, y, m, d);
+        for (const n of sortedNames(day, /\.jsonl$/)) {
+          const file = path.join(day, n);
+          try {
+            files.push({ file, mtime: fs.statSync(file).mtimeMs });
+          } catch {
+            // file vanished
+          }
+        }
       }
     }
   }
