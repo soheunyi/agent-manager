@@ -3,7 +3,7 @@
 // (stopped) instead of "mindmap-view" (the codex worker still in the pane).
 
 import { describe, expect, it } from "vitest";
-import { decideDispatch, type DispatchSlot } from "../server/dispatch.ts";
+import { decideDispatch, type DispatchDecision, type DispatchSlot } from "../server/dispatch.ts";
 import type { ProviderUsage } from "../shared/types.ts";
 
 const NOW = 1_800_000_000_000;
@@ -34,6 +34,11 @@ const liveWorker: DispatchSlot = {
 };
 const usage = [usageOf("agy", 80), usageOf("codex", 60)];
 
+// Only the start-fresh decisions carry a handoff, so narrow before reading it.
+function handoffOf(d: DispatchDecision): string | undefined {
+  return "handoff" in d ? d.handoff : undefined;
+}
+
 describe("follow-up to a reused pane", () => {
   it("hands off from the live worker when followUp names the pane", () => {
     const d = decideDispatch({
@@ -42,9 +47,9 @@ describe("follow-up to a reused pane", () => {
       usage,
       now: NOW,
     });
-    expect(d.handoff).toContain('label "mindmap-view"');
-    expect(d.handoff).toContain("built the radial map");
-    expect(d.handoff).not.toContain("identity-link-fix");
+    expect(handoffOf(d)).toContain('label "mindmap-view"');
+    expect(handoffOf(d)).toContain("built the radial map");
+    expect(handoffOf(d)).not.toContain("identity-link-fix");
   });
 
   it("still hands off from a stopped worker when it is the only one in the pane", () => {
@@ -54,6 +59,6 @@ describe("follow-up to a reused pane", () => {
       usage,
       now: NOW,
     });
-    expect(d.handoff).toContain('label "identity-link-fix"');
+    expect(handoffOf(d)).toContain('label "identity-link-fix"');
   });
 });
