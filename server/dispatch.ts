@@ -13,6 +13,7 @@ import {
   waitForAgentReady,
   type HerdrAgent,
   type HerdrPane,
+  type HerdrPaneLayout,
   type HerdrProcessInfo,
   type HerdrTab,
   type ResetPaneOptions,
@@ -759,6 +760,87 @@ export interface HerdrTabOps {
     focus: boolean,
     socketPath?: string,
   ) => Promise<{ pane_id: string }>;
+  /** Optional: without it (and resizePane) a full workers tab grows by splitting its last pane to the right. */
+  paneLayout?: (paneId: string, socketPath?: string) => Promise<HerdrPaneLayout>;
+  resizePane?: (
+    paneId: string,
+    direction: "left" | "right" | "up" | "down",
+    amount: number,
+    socketPath?: string,
+  ) => Promise<void>;
+}
+
+export interface WorkerGridSplit {
+  paneId: string;
+  direction: "right" | "down";
+  /** After the split, move the root vertical edge so the left column is one third wide (2x2 -> 2x3). */
+  leftColumnToThird: boolean;
+}
+
+/**
+ * Chooses the next split so the workers tab grows 1x1 -> 1x2 -> 2x2 -> 2x3 using only splits:
+ * 1 pane: split it right. 2: split the left pane down. 3: split the tall right pane down.
+ * 4: split the top-right pane right, then narrow the left column to 1/3. 5: split the wide
+ * bottom-right pane right. 6 or more (or an unexpected shape): split the largest pane along its
+ * longer side (terminal cells are about twice as tall as wide).
+ */
+export function planWorkerGridSplit(layout: HerdrPaneLayout): WorkerGridSplit | null {
+  const panes = layout.panes;
+  if (panes.length === 0) return null;
+  const area = (p: (typeof panes)[number]) => p.rect.width * p.rect.height;
+  const largest = [...panes].sort((a, b) => area(b) - area(a) || a.rect.y - b.rect.y || a.rect.x - b.rect.x)[0]!;
+  const fallback: WorkerGridSplit = {
+    paneId: largest.pane_id,
+    direction: largest.rect.width / 2 >= largest.rect.height ? "right" : "down",
+    leftColumnToThird: false,
+  };
+  switch (panes.length) {
+    case 1:
+      return { paneId: panes[0]!.pane_id, direction: "right", leftColumnToThird: false };
+    case 2: {
+      const left = [...panes].sort((a, b) => a.rect.x - b.rect.x)[0]!;
+      return { paneId: left.pane_id, direction: "down", leftColumnToThird: false };
+    }
+    case 3:
+      return { paneId: largest.pane_id, direction: "down", leftColumnToThird: false };
+    case 4: {
+      const topRight = [...panes].sort((a, b) => a.rect.y - b.rect.y || b.rect.x - a.rect.x)[0]!;
+      return { paneId: topRight.pane_id, direction: "right", leftColumnToThird: true };
+    }
+    case 5:
+      return { paneId: largest.pane_id, direction: "right", leftColumnToThird: false };
+    default:
+      return fallback;
+  }
+}
+
+async function splitWorkersTabGrid(
+  herdr: HerdrTabOps,
+  tabPanes: { pane_id: string }[],
+  cwd: string | null,
+  socketPath: string | undefined,
+): Promise<{ pane_id: string }> {
+  const anchor = tabPanes[tabPanes.length - 1]!;
+  if (!herdr.paneLayout || !herdr.resizePane) {
+    return herdr.splitTargetPane(anchor.pane_id, cwd, "right", false, socketPath);
+  }
+  const plan = planWorkerGridSplit(await herdr.paneLayout(anchor.pane_id, socketPath));
+  if (!plan) return herdr.splitTargetPane(anchor.pane_id, cwd, "right", false, socketPath);
+  const split = await herdr.splitTargetPane(plan.paneId, cwd, plan.direction, false, socketPath);
+  if (plan.leftColumnToThird) {
+    try {
+      const after = await herdr.paneLayout(split.pane_id, socketPath);
+      const root = after.splits.find(
+        (s) => s.direction === "right" && s.rect.x === after.area.x && s.rect.width === after.area.width,
+      );
+      const leftPane = after.panes.find((p) => p.rect.x === after.area.x);
+      const delta = root ? root.ratio - 1 / 3 : 0;
+      if (leftPane && delta > 0.01) await herdr.resizePane(leftPane.pane_id, "left", delta, socketPath);
+    } catch {
+      // Layout is cosmetic: the new pane exists, so a failed resize must not fail the dispatch.
+    }
+  }
+  return split;
 }
 
 export interface SplitWorkersTabInput {
@@ -813,8 +895,7 @@ export async function splitWorkerPaneInTab(
   }
 
   if (tabPanes.length > 0) {
-    const anchor = tabPanes[tabPanes.length - 1]!;
-    const split = await herdr.splitTargetPane(anchor.pane_id, cwd, "right", false, input.socketPath);
+    const split = await splitWorkersTabGrid(herdr, tabPanes, cwd, input.socketPath);
     claimed?.add(split.pane_id);
     return { paneId: split.pane_id, tabId: workersTab.tab_id, workspaceId, createdTab: false };
   }
