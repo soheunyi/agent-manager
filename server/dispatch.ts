@@ -140,9 +140,11 @@ function resolveTier(
   askedTier: ExecutorTier | null,
   kind: WorkerKind,
   input: Pick<DecideDispatchInput, "usage" | "defaults">,
+  askedModel?: string | null,
 ): Required<DecisionTier> {
   if (askedTier !== "heavy") return { tier: "light", tierDowngraded: false };
-  const headroom = effectiveHeadroom(input.usage.find((u) => u.provider === kind));
+  const targetModel = normalizeModel(askedModel) ?? normalizeModel(input.defaults?.heavy?.[kind]?.model);
+  const headroom = effectiveHeadroom(input.usage.find((u) => u.provider === kind), targetModel);
   const floor = input.defaults?.heavyMinHeadroom ?? DEFAULT_HEAVY_MIN_HEADROOM;
   return headroom !== null && headroom < floor ? { tier: "light", tierDowngraded: true } : { tier: "heavy", tierDowngraded: false };
 }
@@ -329,13 +331,23 @@ export function buildDispatchPrompt(brief: string, handoff?: string | null): str
   return h ? `${b}\n\n${h}` : b;
 }
 
-function effectiveHeadroom(u: ProviderUsage | undefined): number | null {
+function isGeminiModel(model: string | null | undefined): boolean {
+  const m = normalizeModel(model);
+  return !m || m.toLowerCase().startsWith("gemini");
+}
+
+function effectiveHeadroom(u: ProviderUsage | undefined, model?: string | null): number | null {
   if (!u || u.stale) return null;
+  if (u.provider === "agy" && !isGeminiModel(model)) {
+    const other = u.windows.filter((w) => w.name.startsWith("other:") && typeof w.usedPercent === "number" && Number.isFinite(w.usedPercent));
+    if (other.length === 0) return null;
+    return 100 - Math.max(...other.map((w) => w.usedPercent));
+  }
   return typeof u.headroom === "number" && Number.isFinite(u.headroom) ? u.headroom : null;
 }
 
-function usageScore(u: ProviderUsage | undefined): number {
-  const h = effectiveHeadroom(u);
+function usageScore(u: ProviderUsage | undefined, model?: string | null): number {
+  const h = effectiveHeadroom(u, model);
   return h ?? NULL_HEADROOM_SCORE;
 }
 
@@ -343,6 +355,7 @@ function selectProvider(
   askedKind: WorkerKind | null,
   usage: readonly ProviderUsage[],
   preferredTieKinds: readonly WorkerKind[],
+  askedModel?: string | null,
 ): WorkerKind {
   const byProvider = new Map<WorkerKind, ProviderUsage>();
   for (const u of usage) byProvider.set(u.provider, u);
@@ -359,7 +372,9 @@ function selectProvider(
 
   const bestAlternative = (preferred: readonly WorkerKind[]): WorkerKind => {
     const sorted = [...eligible].sort((a, b) => {
-      const diff = usageScore(byProvider.get(b)) - usageScore(byProvider.get(a));
+      const aScore = usageScore(byProvider.get(a), a === askedKind ? askedModel : null);
+      const bScore = usageScore(byProvider.get(b), b === askedKind ? askedModel : null);
+      const diff = bScore - aScore;
       if (diff !== 0) return diff;
       const aPref = preferred.indexOf(a);
       const bPref = preferred.indexOf(b);
@@ -376,7 +391,7 @@ function selectProvider(
   if (askedKind) {
     const askedUsage = byProvider.get(askedKind);
     const askedAuth = Boolean(askedUsage?.authError);
-    const askedHeadroom = effectiveHeadroom(askedUsage);
+    const askedHeadroom = effectiveHeadroom(askedUsage, askedModel);
     const underTen = askedHeadroom !== null && askedHeadroom < LOW_HEADROOM_THRESHOLD;
     if (!askedAuth && !underTen) {
       return askedKind;
@@ -559,13 +574,9 @@ function decideDispatchCore(input: DecideDispatchInput, tierOut: { value?: Requi
       const byProvider = new Map(input.usage.map((u) => [u.provider, u]));
       const slotUsage = byProvider.get(slotKind);
       const slotAuthError = Boolean(slotUsage?.authError);
-      const slotHeadroom = effectiveHeadroom(slotUsage);
-      const slotUnderTen = slotHeadroom !== null && slotHeadroom < LOW_HEADROOM_THRESHOLD;
 
       // If no kind was asked and the warm slot's provider is healthy, keep its kind (preserve warm cache).
       const effectiveAskedKind = askedKind ?? slotKind;
-      const selectedKind = selectProvider(effectiveAskedKind, input.usage, [slotKind]);
-      const kindMatches = selectedKind === slotKind;
       // An asked tier counts like an asked model: escalating to heavy must not land back in a light chat.
       const tierModel =
         askedModel === null && askedTier !== null && input.defaults
@@ -573,6 +584,13 @@ function decideDispatchCore(input: DecideDispatchInput, tierOut: { value?: Requi
           : null;
       const wantedModel = askedModel ?? tierModel;
       const modelMatches = wantedModel === null || followUpIdentity.model === wantedModel;
+
+      const askedPoolModel = effectiveAskedKind === slotKind ? (wantedModel ?? followUpIdentity.model) : askedModel;
+      const slotPoolModel = wantedModel ?? followUpIdentity.model;
+      const slotHeadroom = effectiveHeadroom(slotUsage, slotPoolModel);
+      const slotUnderTen = slotHeadroom !== null && slotHeadroom < LOW_HEADROOM_THRESHOLD;
+      const selectedKind = selectProvider(effectiveAskedKind, input.usage, [slotKind], askedPoolModel);
+      const kindMatches = selectedKind === slotKind;
 
       // Keep warm chat only when provider is usable (no authError, and if under 10% no better override won).
       if (!slotAuthError && !(slotUnderTen && selectedKind !== slotKind) && kindMatches && modelMatches) {
@@ -595,10 +613,11 @@ function decideDispatchCore(input: DecideDispatchInput, tierOut: { value?: Requi
     ...availableKinds,
   ];
 
-  const targetKind = selectProvider(askedKind, input.usage, preferredTieKinds);
+  const targetKind = selectProvider(askedKind, input.usage, preferredTieKinds, askedModel);
   // Do not carry an asked model across a provider override (e.g. Claude model name onto Codex).
   const providerOverridden = askedKind !== null && targetKind !== askedKind;
-  const { tier, tierDowngraded } = resolveTier(askedTier, targetKind, input);
+  const effectiveAskedModel = providerOverridden ? null : askedModel;
+  const { tier, tierDowngraded } = resolveTier(askedTier, targetKind, input, effectiveAskedModel);
   tierOut.value = { tier, tierDowngraded };
   const defaultModel = normalizeModel(input.defaults?.[tier]?.[targetKind]?.model);
   const targetModel = providerOverridden ? defaultModel : (askedModel ?? defaultModel);
