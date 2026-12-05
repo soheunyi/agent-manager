@@ -4,7 +4,8 @@
 import { execFile } from "node:child_process";
 import type { AgentStatus, AgentView, IdeaView, ProviderUsage, Snapshot, WorkstreamView } from "../shared/types.ts";
 import { placeIndex } from "../shared/places.ts";
-import { cleanTail, TAIL_LINES, type WorkerEvent } from "./health.ts";
+import { cleanTail, finalReplyFromTail, TAIL_LINES, type WorkerEvent } from "./health.ts";
+export { finalReplyFromTail } from "./health.ts";
 import {
   HerdrError,
   READY_POLL_MS,
@@ -307,7 +308,16 @@ export function buildHandoff(input: HandoffInput): string {
   const diffStat = typeof input.diffStat === "string" ? input.diffStat.trim() : "";
 
   const sections: string[] = [`[Handoff from previous worker${who}${reasonNote}]`];
-  sections.push(`Final summary:\n${summary || "(no final summary recorded)"}`);
+  if (!summary) {
+    sections.push("Final summary:\n(no final summary recorded)");
+  } else {
+    const reply = finalReplyFromTail(summary);
+    sections.push(
+      reply
+        ? `Previous worker's final reply:\n${reply}`
+        : `Last lines of the previous worker's pane (may include unrelated screen text):\n${summary}`,
+    );
+  }
   sections.push(`Changed files (git diff --stat):\n${diffStat || "(no changed files reported)"}`);
   return sections.join("\n\n");
 }
@@ -1775,15 +1785,33 @@ export function buildSlotsFromDispatched(input: BuildSlotsInput): DispatchSlot[]
   return slots;
 }
 
-/** Runs `git diff --stat` in `cwd` (non-throwing, returns `""` when unavailable). */
-export function readGitDiffStat(cwd: string | null | undefined, timeoutMs = 5000): Promise<string> {
-  if (!cwd) return Promise.resolve("");
+function gitStdout(cwd: string, args: string[], timeoutMs: number): Promise<string | null> {
   return new Promise((resolve) => {
-    execFile("git", ["diff", "--stat"], { cwd, timeout: timeoutMs, maxBuffer: 1024 * 1024 }, (err, stdout) => {
-      if (err) return resolve("");
+    execFile("git", args, { cwd, timeout: timeoutMs, maxBuffer: 1024 * 1024 }, (err, stdout) => {
+      if (err) return resolve(null);
       resolve(stdout.trim());
     });
   });
+}
+
+/**
+ * Runs `git diff --stat` in `cwd` (non-throwing, returns `""` when unavailable).
+ * On a branch other than `main`, diffs the working tree against `git merge-base HEAD origin/main`
+ * (falling back to `main`, then plain `git diff --stat`) so committed and uncommitted branch
+ * changes are shown. When `HEAD` is `main` itself, runs plain `git diff --stat`.
+ */
+export async function readGitDiffStat(cwd: string | null | undefined, timeoutMs = 5000): Promise<string> {
+  if (!cwd) return "";
+  const branch = await gitStdout(cwd, ["rev-parse", "--abbrev-ref", "HEAD"], timeoutMs);
+  if (branch !== null && branch !== "main") {
+    const base =
+      (await gitStdout(cwd, ["merge-base", "HEAD", "origin/main"], timeoutMs)) ||
+      (await gitStdout(cwd, ["merge-base", "HEAD", "main"], timeoutMs));
+    if (base) {
+      return (await gitStdout(cwd, ["diff", "--stat", base], timeoutMs)) ?? "";
+    }
+  }
+  return (await gitStdout(cwd, ["diff", "--stat"], timeoutMs)) ?? "";
 }
 
 export interface DispatchRuntimeHerdr extends HerdrTabOps {
