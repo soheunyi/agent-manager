@@ -99,6 +99,7 @@ curl -sS "$AM/api/act/inbox?agent=$(jq -rn --arg m "$ME" '$m|@uri')" -H "$AM_AUT
 Rules:
 
 - Talk only to your workstream's orchestrator (via `herdr` above with its `pane`, or section 4; or a user-named agent if it is an orchestrator). Do not message other idea agents or workers directly.
+- Each message wakes the orchestrator and costs a full turn. Message it only to request agent work, answer its question, or give a decision it waits for; put several in one message. Do not send progress reports, summaries of your own work, thanks, or "done/merged/restarted" notes.
 - Ask the orchestrator for work that needs agents (runs, experiments, reviews). Do not start, split, prompt, wait on, or close worker agents yourself (`herdr agent start`, `herdr pane split`, `herdr agent prompt` or `herdr agent wait` to a worker, `herdr pane close`), even when the user asks you to "spawn", "start", or "use" workers: forward that request to your orchestrator and report its result. If `orchestrator` is null, tell the user to start one on the workstream card and do not act as one.
 - Nothing wakes you when `herdr` finishes: wait and read in the same turn before answering the user. If `herdr` reports the agent is blocked at an approval or question, tell the user; do not answer with `herdr agent send-keys`. If your command time limit stops a wait, tell the user and wait again when asked.
 - Report to the user in plain language (what you found and need); do not paste messages between agents.
