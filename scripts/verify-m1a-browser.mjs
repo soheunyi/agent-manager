@@ -18,6 +18,7 @@ import { spawn } from "node:child_process";
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
 const DIST_FIXTURE = path.join(ROOT, "dist-fixture", "web");
+const DIST_NORMAL = path.join(ROOT, "dist", "web");
 const CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const SCREENSHOT_DIR = process.env.M1A_SCREENSHOT_DIR || "";
 
@@ -174,8 +175,90 @@ async function saveShot(cdp, name) {
   fs.writeFileSync(path.join(SCREENSHOT_DIR, `${name}.png`), Buffer.from(data, "base64"));
 }
 
+function startNormalSyntheticServer(dir) {
+  assert(fs.existsSync(path.join(dir, "index.html")), `Missing normal build at ${dir}. Run npm run build first.`);
+  const syntheticToken = "synthetic-m1a-normal-check";
+  const syntheticSnapshot = {
+    generatedAt: Date.UTC(2026, 11, 5, 16, 15, 0),
+    agents: [
+      {
+        id: "ag-synth-main",
+        key: "codex-app:synth-main",
+        source: "codex-app",
+        kind: "codex",
+        title: "Synthetic Normal Build Main",
+        status: "active",
+        projects: ["/workspace/synthetic"],
+        lastActivityAt: Date.UTC(2026, 11, 5, 16, 14, 0),
+        role: "unassigned",
+        roleNote: "",
+        parentKey: null,
+        parentSource: null,
+        app: { id: "synth-main", model: "gpt-6.2-sol" },
+      },
+    ],
+    health: [{ source: "registry", ok: true, error: null, count: 1 }],
+    workstreams: [
+      { id: "ws-synth", name: "Synthetic Classic Workstream", mainId: "ag-synth-main", threadIds: ["ag-synth-main"], orchestratorId: null },
+    ],
+    ideas: [],
+    rootFindings: {},
+    usage: [],
+  };
+  return new Promise((resolve) => {
+    const sseClients = new Set();
+    const server = http.createServer((req, res) => {
+      const reqUrl = new URL(req.url || "/", "http://127.0.0.1");
+      if (reqUrl.pathname === "/api/events") {
+        if (reqUrl.searchParams.get("token") !== syntheticToken) {
+          res.writeHead(401);
+          res.end("Unauthorized");
+          return;
+        }
+        res.writeHead(200, {
+          "content-type": "text/event-stream",
+          "cache-control": "no-store",
+          connection: "keep-alive",
+        });
+        res.write(`data: ${JSON.stringify(syntheticSnapshot)}\n\n`);
+        sseClients.add(res);
+        req.on("close", () => sseClients.delete(res));
+        return;
+      }
+      const rel = reqUrl.pathname === "/" ? "index.html" : reqUrl.pathname.replace(/^\/+/, "");
+      const filePath = path.resolve(dir, rel);
+      if (!filePath.startsWith(dir + path.sep) && filePath !== path.join(dir, "index.html")) {
+        res.writeHead(403);
+        res.end("Forbidden");
+        return;
+      }
+      if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+        res.writeHead(404);
+        res.end("Not found");
+        return;
+      }
+      const ext = path.extname(filePath);
+      res.writeHead(200, { "content-type": MIME[ext] || "application/octet-stream", "cache-control": "no-store" });
+      fs.createReadStream(filePath).pipe(res);
+    });
+    server.listen(0, "127.0.0.1", () => {
+      const addr = server.address();
+      resolve({
+        server,
+        close: () => {
+          for (const res of sseClients) res.end();
+          server.close();
+        },
+        origin: `http://127.0.0.1:${addr.port}`,
+        token: syntheticToken,
+      });
+    });
+  });
+}
+
 async function main() {
   const { server, origin } = await startStaticServer(DIST_FIXTURE);
+  const normalSrv = await startNormalSyntheticServer(DIST_NORMAL);
   const tmpProfile = fs.mkdtempSync(path.join(os.tmpdir(), "am-m1a-chrome-"));
   const { proc, wsUrl } = await launchChrome(tmpProfile);
   const requests = [];
@@ -207,7 +290,7 @@ async function main() {
     );
     const failClosedText = await cdp.evalJs(`document.querySelector('[role="alert"]').textContent`);
     assert(failClosedText.includes('dataset "missing"'), `Unexpected fail-closed message: ${failClosedText}`);
-    console.log("PASS [1/6] Fail-closed missing fixture check");
+    console.log("PASS [1/7] Fail-closed missing fixture check");
 
     // 2. Load default fixture and verify zero live requests
     await setViewport(cdp, 1440, 900);
@@ -259,7 +342,7 @@ async function main() {
       }
       viewportResults.push(`${w}px: mode=${metrics.mode} (center=${metrics.layoutWidth}px, overflow=${metrics.overflow})`);
     }
-    console.log("PASS [2/6] Multi-viewport overflow & center-width inspector:", viewportResults.join(" | "));
+    console.log("PASS [2/7] Multi-viewport overflow & center-width inspector:", viewportResults.join(" | "));
 
     // 4. Narrow-screen single active detail surface + Escape + Pending approval + 30-leaf at 360px
     await setViewport(cdp, 360, 780);
@@ -324,7 +407,7 @@ async function main() {
     // Verify Escape closes inspector
     await cdp.evalJs(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
     await waitFor(() => cdp.evalJs(`document.querySelectorAll('.idea-panel').length === 0`), "Escape closed inspector");
-    console.log("PASS [3/6] Narrow-screen single-surface, pending approvals, 30-leaf map, and Escape checks");
+    console.log("PASS [3/7] Narrow-screen single-surface, pending approvals, 30-leaf map, and Escape checks");
 
     // 5. Done-with-open-descendant + Advisory Board + Timeline + All sessions + Classic fallback
     await setViewport(cdp, 1440, 900);
@@ -371,7 +454,7 @@ async function main() {
     await waitFor(() => cdp.evalJs(`document.querySelector('.page')?.getAttribute('data-shell-mode') === 'classic'`), "Classic full-width fallback active");
     await cdp.evalJs(`document.querySelector('.shell-toggle-btn').click()`);
     await waitFor(() => cdp.evalJs(`document.querySelector('.page')?.getAttribute('data-shell-mode') === 'atlas'`), "Atlas 3-column restored");
-    console.log("PASS [4/6] Done-with-open-descendant, Advisory Board, Timeline, All sessions, and Classic fallback");
+    console.log("PASS [4/7] Done-with-open-descendant, Advisory Board, Timeline, All sessions, and Classic fallback");
 
     // 6. Selection, focus, and unsent draft preservation across simulated SSE snapshot refreshes
     await setViewport(cdp, 1440, 900);
@@ -424,7 +507,7 @@ async function main() {
     assert(preserved.descValue === "unsent inspector draft 123", `Inspector draft lost: ${preserved.descValue}`);
     assert(preserved.focusPreserved, "Keyboard focus lost during snapshot refresh");
     assert(preserved.routerValue === "unsent router draft 456", `Router draft lost: ${preserved.routerValue}`);
-    console.log("PASS [5/6] Selection, focus, and unsent drafts preserved across live refresh");
+    console.log("PASS [5/7] Selection, focus, and unsent drafts preserved across live refresh");
 
     // 7. Strict zero live side effects check
     const liveLeaks = requests.filter((u) => {
@@ -435,7 +518,41 @@ async function main() {
     assert(liveLeaks.length === 0, `Live network leaks detected: ${JSON.stringify(liveLeaks)}`);
     assert(pageErrors.length === 0, `Uncaught page errors: ${JSON.stringify(pageErrors)}`);
     assert(consoleErrors.length === 0, `Console errors: ${JSON.stringify(consoleErrors)}`);
-    console.log(`PASS [6/6] Zero live side effects (${requests.length} static fixture requests only, 0 /api calls, 0 errors)`);
+    console.log(`PASS [6/7] Zero live side effects (${requests.length} static fixture requests only, 0 /api calls, 0 errors)`);
+
+    // 7. Normal dist/web build regression: stays strictly Classic even with saved am-shell-mode="atlas"
+    const normalRequests = [];
+    cdp.on("Network.requestWillBeSent", (p) => {
+      normalRequests.push(p.request.url);
+    });
+    await setViewport(cdp, 1280, 860);
+    await cdp.send("Page.navigate", { url: `${normalSrv.origin}/` });
+    await waitFor(() => cdp.evalJs(`Boolean(document.querySelector('.page'))`), "Normal build initial mount");
+    await cdp.evalJs(`localStorage.setItem('am-shell-mode', JSON.stringify('atlas'))`);
+    await cdp.send("Page.navigate", { url: `${normalSrv.origin}/?token=${normalSrv.token}` });
+    await waitFor(
+      () => cdp.evalJs(`document.body.textContent.includes('Synthetic Classic Workstream')`),
+      "Normal build rendered synthetic Classic workstream",
+    );
+    const normalCheck = await cdp.evalJs(`({
+      shellMode: document.querySelector('.page')?.getAttribute('data-shell-mode') || null,
+      atlasRails: document.querySelectorAll('.atlas-rail, .atlas-side').length,
+      toggleBtns: document.querySelectorAll('.shell-toggle-btn').length,
+      connText: document.querySelector('.conn')?.textContent?.trim() || null,
+    })`);
+    assert(normalCheck.shellMode === "classic", `Normal build must stay classic even with saved atlas pref, got: ${JSON.stringify(normalCheck)}`);
+    assert(normalCheck.atlasRails === 0, `Normal build rendered Atlas rails: ${normalCheck.atlasRails}`);
+    assert(normalCheck.toggleBtns === 0, `Normal build exposed Atlas toggle button: ${normalCheck.toggleBtns}`);
+    assert(normalCheck.connText === "live", `Expected synthetic SSE live state, got: ${normalCheck.connText}`);
+    const normalLeaks = normalRequests.filter((u) => {
+      if (u.startsWith("data:") || u.startsWith("blob:")) return false;
+      const parsed = new URL(u);
+      return parsed.origin !== normalSrv.origin || parsed.port === "7777";
+    });
+    assert(normalLeaks.length === 0, `Normal-build regression leaked requests outside synthetic server: ${JSON.stringify(normalLeaks)}`);
+    assert(pageErrors.length === 0, `Uncaught page errors after normal build check: ${JSON.stringify(pageErrors)}`);
+    assert(consoleErrors.length === 0, `Console errors after normal build check: ${JSON.stringify(consoleErrors)}`);
+    console.log("PASS [7/7] Normal dist/web build stays Classic (saved atlas pref ignored, Atlas toggle hidden, synthetic SSE verified)");
   } finally {
     proc.kill("SIGTERM");
     await new Promise((r) => {
@@ -443,6 +560,7 @@ async function main() {
       proc.once("exit", () => { clearTimeout(t); r(); });
     });
     server.close();
+    normalSrv.close();
     try {
       fs.rmSync(tmpProfile, { recursive: true, force: true });
     } catch {

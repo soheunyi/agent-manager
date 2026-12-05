@@ -537,11 +537,10 @@ export interface FixtureEnvConfig {
  * with a missing, unknown, or invalid dataset. Never falls back to live API routes.
  */
 export function resolveFixtureConfig(cfg: FixtureEnvConfig): FixtureInitResult {
+  const envEnabled = cfg.envFixtureMode === "1" || cfg.envFixtureMode === "true";
+  if (!envEnabled) return { active: false, error: null, store: null };
   const params = new URLSearchParams(cfg.search ?? "");
   const queryDataset = params.get("fixture");
-  const envEnabled = cfg.envFixtureMode === "1" || cfg.envFixtureMode === "true";
-  const active = envEnabled || queryDataset !== null;
-  if (!active) return { active: false, error: null, store: null };
 
   const requestedName = queryDataset !== null ? queryDataset : (cfg.envDataset ?? "");
   if (!requestedName.trim()) {

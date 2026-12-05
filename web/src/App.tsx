@@ -31,6 +31,7 @@ import {
   isNarrowViewport,
   isShellMode,
   nextNarrowSurface,
+  resolveEffectiveShellMode,
   RIGHT_RAIL_KEY,
   SHELL_MODE_KEY,
   type NarrowSurface,
@@ -662,7 +663,10 @@ export function App() {
               ? "no token"
               : "connecting";
   const connClass = `c-${conn}`;
+  const fixtureActive = conn === "fixture";
+  const effectiveShellMode = resolveEffectiveShellMode(shellMode, fixtureActive);
   const toggleShellMode = () => {
+    if (!fixtureActive) return;
     setShellMode(shellMode === "atlas" ? "classic" : "atlas");
     setNarrowSurface("none");
   };
@@ -831,23 +835,25 @@ export function App() {
     </>
   );
 
-  if (shellMode === "classic") {
+  if (effectiveShellMode === "classic") {
     return (
       <div className="page shell-classic" data-shell-mode="classic">
         <header className="classic-header">
           <div className="header-left">
             <h1>Agent Manager</h1>
             <span className={`conn ${connClass}`}>{connLabel}</span>
-            {conn === "fixture" && <span className="atlas-badge badge-muted">Fixture · {fixtureName}</span>}
+            {fixtureActive && <span className="atlas-badge badge-muted">Fixture · {fixtureName}</span>}
           </div>
-          <button
-            type="button"
-            className="shell-toggle-btn"
-            onClick={toggleShellMode}
-            title="Switch to the Thread Atlas 3-column workspace shell"
-          >
-            Atlas 3-column
-          </button>
+          {fixtureActive && (
+            <button
+              type="button"
+              className="shell-toggle-btn"
+              onClick={toggleShellMode}
+              title="Switch to the Thread Atlas 3-column workspace shell"
+            >
+              Atlas 3-column
+            </button>
+          )}
         </header>
         {centerContent}
         {toast && (

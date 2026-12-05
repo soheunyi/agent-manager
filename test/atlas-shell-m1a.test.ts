@@ -11,6 +11,7 @@ import {
   isNarrowViewport,
   isShellMode,
   nextNarrowSurface,
+  resolveEffectiveShellMode,
   resolveInspectorMode,
 } from "../web/src/shellLayout.ts";
 import {
@@ -50,19 +51,29 @@ describe("M1a center-width-aware inspector & narrow surface layout", () => {
     expect(nextNarrowSurface("inspector", "nav")).toBe("nav");
   });
 
-  it("validates shell mode values", () => {
+  it("validates shell mode values and forces Classic outside fixture mode", () => {
     expect(isShellMode("atlas")).toBe(true);
     expect(isShellMode("classic")).toBe(true);
     expect(isShellMode("other")).toBe(false);
+    // Normal build must stay Classic even when localStorage previously saved "atlas".
+    expect(resolveEffectiveShellMode("atlas", false)).toBe("classic");
+    expect(resolveEffectiveShellMode("classic", false)).toBe("classic");
+    // Fixture mode respects the stored Atlas/Classic preference.
+    expect(resolveEffectiveShellMode("atlas", true)).toBe("atlas");
+    expect(resolveEffectiveShellMode("classic", true)).toBe("classic");
   });
 });
 
 describe("M1a fixture-only fail-closed isolation", () => {
-  it("stays inactive when neither env nor query enables fixture mode", () => {
+  it("stays inactive in normal builds even if a fixture query string is present", () => {
     const res = resolveFixtureConfig({});
     expect(res.active).toBe(false);
     expect(res.error).toBeNull();
     expect(res.store).toBeNull();
+
+    const withQuery = resolveFixtureConfig({ search: "?fixture=default" });
+    expect(withQuery.active).toBe(false);
+    expect(withQuery.store).toBeNull();
   });
 
   it("fails closed when fixture mode is requested with missing or unknown dataset", () => {
@@ -71,12 +82,12 @@ describe("M1a fixture-only fail-closed isolation", () => {
     expect(missingEnv.store).toBeNull();
     expect(missingEnv.error).toMatch(/failed closed/i);
 
-    const unknownQuery = resolveFixtureConfig({ search: "?fixture=does-not-exist" });
+    const unknownQuery = resolveFixtureConfig({ envFixtureMode: "1", envDataset: "default", search: "?fixture=does-not-exist" });
     expect(unknownQuery.active).toBe(true);
     expect(unknownQuery.store).toBeNull();
     expect(unknownQuery.error).toMatch(/failed closed/i);
 
-    const emptyQuery = resolveFixtureConfig({ search: "?fixture=" });
+    const emptyQuery = resolveFixtureConfig({ envFixtureMode: "1", envDataset: "default", search: "?fixture=" });
     expect(emptyQuery.active).toBe(true);
     expect(emptyQuery.store).toBeNull();
     expect(emptyQuery.error).toMatch(/failed closed/i);

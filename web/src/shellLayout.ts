@@ -18,6 +18,14 @@ export function isShellMode(v: unknown): v is ShellMode {
 }
 
 /**
+ * Normal (non-fixture) builds must stay on the Classic full-width shell during M1a,
+ * even if a user previously saved `am-shell-mode = "atlas"` in localStorage.
+ */
+export function resolveEffectiveShellMode(storedMode: ShellMode, fixtureActive: boolean): ShellMode {
+  return fixtureActive ? storedMode : "classic";
+}
+
+/**
  * Decides how the Idea Map inspector renders based on the *available center container width*
  * (and viewport width on small phones), so a 3-column laptop never squeezes the map canvas
  * behind a docked 390px panel.
