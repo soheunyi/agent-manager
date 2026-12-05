@@ -883,6 +883,16 @@ export interface DispatchExecutor {
   assign(input: AssignWorkerInput): Promise<void>;
 }
 
+/**
+ * The slot that describes a pane's current occupant. A reused pane also keeps stopped records of earlier
+ * workers (for example an agy worker before the codex one now running there); those must not decide the
+ * expected occupant, or the restart refuses the live agent as a mismatch.
+ */
+export function slotForPane(slots: readonly DispatchSlot[], pane: string): DispatchSlot | undefined {
+  const inPane = slots.filter((s) => s.pane === pane);
+  return inPane.find((s) => s.state !== "stopped") ?? inPane[0];
+}
+
 export function workerNameForLabel(label: string, paneId: string): string {
   const slug = label
     .trim()
@@ -1160,7 +1170,7 @@ export class DispatchCoordinator {
     },
   ): Promise<string> {
     if (decision.action === "reuse-chat") {
-      const raw = ctx.rawSlots.find((s) => s.pane === decision.pane);
+      const raw = slotForPane(ctx.rawSlots, decision.pane);
       const rawId = raw ? slotIdentity(raw) : null;
       const baseline = raw
         ? { state: raw.state, idleSince: raw.idleSince, sessionId: raw.sessionId ?? null }
@@ -1267,7 +1277,7 @@ export class DispatchCoordinator {
       isNewSlot = false;
     }
 
-    const raw = ctx.rawSlots.find((s) => s.pane === paneId);
+    const raw = slotForPane(ctx.rawSlots, paneId);
     const rawId = raw ? slotIdentity(raw) : null;
     const expectedOccupant = replaceExisting
       ? {
