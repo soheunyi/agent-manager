@@ -1,0 +1,679 @@
+// Noninteractive command runner, payload parsers, host-key verifier, and error classifier
+// for M4a read-only remote `herdr --machine` inventory probing.
+// Never uses shell interpolation, never prompts interactively, and never disables StrictHostKeyChecking.
+
+import { execFile } from "node:child_process";
+import os from "node:os";
+import type {
+  AgentStatus,
+  RemoteFailureCategory,
+  RemoteHostReachability,
+  SavedHerdrMachine,
+} from "../shared/types.ts";
+import { validateKnownHostsFile, validateMachineId, validateSshTarget } from "./remoteHostsConfig.ts";
+
+const MAX_BUFFER_BYTES = 4 * 1024 * 1024;
+const ALLOWED_STATUSES = new Set<AgentStatus>(["idle", "working", "blocked", "done", "unknown", "active", "recent", "stopped"]);
+
+/** Raw agent record parsed from a complete `herdr --machine <id> agent list` response. */
+export interface RemoteRawAgent {
+  pane_id: string;
+  workspace_id: string;
+  tab_id: string;
+  terminal_id?: string | null;
+  agent: string | null;
+  agent_status: AgentStatus;
+  cwd?: string | null;
+  foreground_cwd?: string | null;
+  focused: boolean;
+  name?: string | null;
+  title?: string | null;
+  terminal_title_stripped?: string | null;
+  agent_session?: { value: string } | null;
+}
+
+export interface HostKeyCheckResult {
+  status: "verified" | "unverified" | "changed" | "error";
+  fingerprints: string[];
+  error: string | null;
+}
+
+export type RemoteAgentListResult =
+  | {
+      ok: true;
+      complete: true;
+      agents: RemoteRawAgent[];
+    }
+  | {
+      ok: false;
+      complete: false;
+      failureCategory: RemoteFailureCategory;
+      reachability: RemoteHostReachability;
+      error: string;
+      /** True when the local herdr client reports the machine ID is no longer saved. */
+      machineUnknown?: boolean;
+      /** True when the error is ambiguous and `herdr machine status` can refine SSH vs herdr reachability. */
+      needsStatusCheck?: boolean;
+    };
+
+export interface MachineStatusCheckResult {
+  ok: boolean;
+  reachability: RemoteHostReachability | null;
+  failureCategory: RemoteFailureCategory | null;
+  error: string | null;
+  machineUnknown?: boolean;
+}
+
+/** Pluggable transport interface so tests use deterministic fake runners without real SSH hosts. */
+export interface RemoteProbeRunner {
+  listSavedMachines(opts?: { timeoutMs?: number; signal?: AbortSignal }): Promise<SavedHerdrMachine[]>;
+  verifyHostKey(
+    machine: SavedHerdrMachine,
+    opts: { knownHostsFile?: string | null; timeoutMs: number; signal?: AbortSignal },
+  ): Promise<HostKeyCheckResult>;
+  listRemoteAgents(
+    machine: SavedHerdrMachine,
+    opts: { timeoutMs: number; signal?: AbortSignal },
+  ): Promise<RemoteAgentListResult>;
+  checkMachineStatus?(
+    machine: SavedHerdrMachine,
+    opts: { timeoutMs: number; signal?: AbortSignal },
+  ): Promise<MachineStatusCheckResult>;
+}
+
+/** Builds a strictly noninteractive environment so SSH/herdr never blocks on interactive prompts. */
+export function noninteractiveSshEnv(baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...baseEnv };
+  delete env.SSH_ASKPASS;
+  env.SSH_ASKPASS_REQUIRE = "never";
+  env.DISPLAY = "";
+  env.GIT_TERMINAL_PROMPT = "0";
+  return env;
+}
+
+/** Command arguments for `herdr machine list --json`. */
+export function buildMachineListArgs(): string[] {
+  return ["machine", "list", "--json"];
+}
+
+/** Command arguments for `herdr --machine <id> agent list` (always selects by stable machine ID). */
+export function buildRemoteAgentListArgs(machineId: string): string[] {
+  const valid = validateMachineId(machineId);
+  if (!valid.ok) throw new Error(valid.reason);
+  return ["--machine", valid.value, "agent", "list"];
+}
+
+/** Command arguments for `herdr machine status <id> --json`. */
+export function buildMachineStatusArgs(machineId: string): string[] {
+  const valid = validateMachineId(machineId);
+  if (!valid.ok) throw new Error(valid.reason);
+  return ["machine", "status", valid.value, "--json"];
+}
+
+/** Command arguments for local read-only `ssh-keygen -F <host> -l [-f <knownHostsFile>]`. */
+export function buildHostKeyLookupArgs(hostLookup: string, knownHostsFile?: string | null): string[] {
+  const args = ["-F", hostLookup, "-l"];
+  if (knownHostsFile) {
+    const check = validateKnownHostsFile(knownHostsFile);
+    if (!check.ok) throw new Error(check.reason);
+    args.push("-f", check.value);
+  }
+  return args;
+}
+
+/** Command arguments for local-only `ssh -G` config resolution (never opens a network socket). */
+export function buildSshResolveArgs(target: string): string[] {
+  const valid = validateSshTarget(target);
+  if (!valid.ok) throw new Error(valid.reason);
+  return ["-G", "--", valid.value];
+}
+
+export interface ParsedSshTarget {
+  user: string | null;
+  host: string;
+  port: number | null;
+}
+
+/** Parses `user@host`, `host`, `[host]:port`, `user@[host]:port`, or `ssh://user@host:port`. */
+export function parseSshTarget(target: string): ParsedSshTarget | null {
+  const valid = validateSshTarget(target);
+  if (!valid.ok) return null;
+  let rest = valid.value;
+  if (rest.startsWith("ssh://")) {
+    rest = rest.slice("ssh://".length);
+    const slash = rest.indexOf("/");
+    if (slash !== -1) rest = rest.slice(0, slash);
+  }
+  let user: string | null = null;
+  const at = rest.lastIndexOf("@");
+  if (at !== -1) {
+    user = rest.slice(0, at) || null;
+    rest = rest.slice(at + 1);
+  }
+  if (!rest) return null;
+  const bracketed = /^\[([^\]]+)\](?::(\d+))?$/.exec(rest);
+  if (bracketed) {
+    const port = bracketed[2] ? Number(bracketed[2]) : null;
+    if (port !== null && (!Number.isInteger(port) || port < 1 || port > 65535)) return null;
+    return { user, host: bracketed[1]!, port };
+  }
+  const colonIdx = rest.lastIndexOf(":");
+  if (colonIdx !== -1 && rest.indexOf(":") === colonIdx) {
+    const host = rest.slice(0, colonIdx);
+    const port = Number(rest.slice(colonIdx + 1));
+    if (!host || !Number.isInteger(port) || port < 1 || port > 65535) return null;
+    return { user, host, port };
+  }
+  return { user, host: rest, port: null };
+}
+
+/** Formats a host + optional port as expected by `ssh-keygen -F` (`[host]:port` for non-22 ports). */
+export function formatKnownHostsLookup(host: string, port: number | null): string {
+  return port !== null && port !== 22 ? `[${host}]:${port}` : host;
+}
+
+/** Extracts unique `SHA256:...` / `MD5:...` fingerprints from `ssh-keygen -F <host> -l` output. */
+export function parseKnownHostsFingerprints(stdout: string): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const rawLine of stdout.split("\n")) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const match = /\b((?:SHA256|MD5):[A-Za-z0-9+/=:_-]+)\b/.exec(line);
+    if (match && !seen.has(match[1]!)) {
+      seen.add(match[1]!);
+      out.push(match[1]!);
+    }
+  }
+  return out;
+}
+
+const isObj = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
+
+/** Parses `herdr machine list --json` output into normalized `SavedHerdrMachine` rows. */
+export function parseSavedMachinesJson(rawStdout: string): SavedHerdrMachine[] {
+  const parsed: unknown = JSON.parse(rawStdout);
+  const list = Array.isArray(parsed)
+    ? parsed
+    : isObj(parsed) && Array.isArray(parsed.machines)
+      ? parsed.machines
+      : isObj(parsed) && isObj(parsed.result) && Array.isArray(parsed.result.machines)
+        ? parsed.result.machines
+        : null;
+  if (!list) throw new Error("herdr machine list returned an unexpected JSON shape");
+
+  const out: SavedHerdrMachine[] = [];
+  const seen = new Set<string>();
+  for (const entry of list) {
+    if (!isObj(entry)) continue;
+    const id = typeof entry.id === "string" ? entry.id.trim() : "";
+    const target = typeof entry.target === "string" ? entry.target.trim() : "";
+    if (!id || !target || seen.has(id)) continue;
+    seen.add(id);
+    const label = typeof entry.label === "string" && entry.label.trim() ? entry.label.trim() : target;
+    const session = typeof entry.session === "string" && entry.session.trim() ? entry.session.trim() : "default";
+    const enabled = entry.enabled !== false;
+    const selected = entry.selected === true;
+    out.push({ id, label, target, session, enabled, selected });
+  }
+  return out;
+}
+
+function normalizeStatus(raw: unknown): AgentStatus {
+  if (typeof raw === "string" && ALLOWED_STATUSES.has(raw as AgentStatus)) return raw as AgentStatus;
+  return "unknown";
+}
+
+function parseRawAgent(item: unknown): RemoteRawAgent | null {
+  if (!isObj(item)) return null;
+  if (typeof item.pane_id !== "string" || item.pane_id.trim() === "") return null;
+  const workspaceId = typeof item.workspace_id === "string" ? item.workspace_id : "";
+  const tabId = typeof item.tab_id === "string" ? item.tab_id : "";
+  const sessionObj = isObj(item.agent_session) && typeof item.agent_session.value === "string"
+    ? { value: item.agent_session.value }
+    : null;
+  return {
+    pane_id: item.pane_id,
+    workspace_id: workspaceId,
+    tab_id: tabId,
+    terminal_id: typeof item.terminal_id === "string" ? item.terminal_id : null,
+    agent: typeof item.agent === "string" ? item.agent : null,
+    agent_status: normalizeStatus(item.agent_status),
+    cwd: typeof item.cwd === "string" ? item.cwd : null,
+    foreground_cwd: typeof item.foreground_cwd === "string" ? item.foreground_cwd : null,
+    focused: item.focused === true,
+    name: typeof item.name === "string" ? item.name : null,
+    title: typeof item.title === "string" ? item.title : null,
+    terminal_title_stripped: typeof item.terminal_title_stripped === "string" ? item.terminal_title_stripped : null,
+    agent_session: sessionObj,
+  };
+}
+
+/**
+ * Strictly parses `herdr --machine <id> agent list` output.
+ * Any truncated JSON, explicit partial flag, missing `agents` array, or malformed item
+ * fails as `partial_enumeration` / `parse_error` so cached stale rows are retained.
+ */
+export function parseRemoteAgentListPayload(rawStdout: string): RemoteAgentListResult {
+  const text = rawStdout.trim();
+  if (!text) {
+    return {
+      ok: false,
+      complete: false,
+      failureCategory: "partial_enumeration",
+      reachability: "ssh_reachable_herdr_unavailable",
+      error: "remote herdr agent list returned empty output",
+    };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (err) {
+    return {
+      ok: false,
+      complete: false,
+      failureCategory: "partial_enumeration",
+      reachability: "ssh_reachable_herdr_unavailable",
+      error: `incomplete or malformed JSON from remote herdr: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+
+  if (isObj(parsed) && parsed.error) {
+    const errObj = isObj(parsed.error) ? parsed.error : null;
+    const msg = errObj
+      ? `${typeof errObj.code === "string" ? `${errObj.code}: ` : ""}${typeof errObj.message === "string" ? errObj.message : JSON.stringify(errObj)}`
+      : String(parsed.error);
+    const classified = classifyRemoteError(msg);
+    return {
+      ok: false,
+      complete: false,
+      failureCategory: classified.failureCategory,
+      reachability: classified.reachability,
+      error: msg,
+      machineUnknown: classified.machineUnknown,
+    };
+  }
+
+  if (isObj(parsed) && (parsed.partial === true || parsed.truncated === true || parsed.complete === false)) {
+    return {
+      ok: false,
+      complete: false,
+      failureCategory: "partial_enumeration",
+      reachability: "ssh_reachable_herdr_unavailable",
+      error: "remote herdr reported an incomplete enumeration",
+    };
+  }
+
+  let rawList: unknown[] | null = null;
+  if (Array.isArray(parsed)) {
+    rawList = parsed;
+  } else if (isObj(parsed) && Array.isArray(parsed.agents)) {
+    rawList = parsed.agents;
+  } else if (isObj(parsed) && isObj(parsed.result)) {
+    if (parsed.result.partial === true || parsed.result.truncated === true || parsed.result.complete === false) {
+      return {
+        ok: false,
+        complete: false,
+        failureCategory: "partial_enumeration",
+        reachability: "ssh_reachable_herdr_unavailable",
+        error: "remote herdr result reported an incomplete enumeration",
+      };
+    }
+    if (Array.isArray(parsed.result.agents)) rawList = parsed.result.agents;
+  }
+
+  if (!rawList) {
+    return {
+      ok: false,
+      complete: false,
+      failureCategory: "parse_error",
+      reachability: "ssh_reachable_herdr_unavailable",
+      error: "remote herdr response is missing an agents array",
+    };
+  }
+
+  const agents: RemoteRawAgent[] = [];
+  for (let i = 0; i < rawList.length; i++) {
+    const parsedItem = parseRawAgent(rawList[i]);
+    if (!parsedItem) {
+      return {
+        ok: false,
+        complete: false,
+        failureCategory: "partial_enumeration",
+        reachability: "ssh_reachable_herdr_unavailable",
+        error: `malformed agent record at index ${i} (missing pane_id)`,
+      };
+    }
+    agents.push(parsedItem);
+  }
+
+  return { ok: true, complete: true, agents };
+}
+
+export interface ClassifiedRemoteError {
+  failureCategory: RemoteFailureCategory;
+  reachability: RemoteHostReachability;
+  machineUnknown: boolean;
+  ambiguous: boolean;
+}
+
+/** Classifies SSH / herdr error text into honest M4a reachability and failure categories (never `down_confirmed`). */
+export function classifyRemoteError(errorText: string): ClassifiedRemoteError {
+  const text = errorText.trim();
+  const machineUnknown = /unknown machine\b/i.test(text);
+
+  if (
+    /REMOTE HOST IDENTIFICATION HAS CHANGED|Offending .* key in|POSSIBLE DNS SPOOFING|host key (?:has )?changed|host key mismatch/i.test(
+      text,
+    )
+  ) {
+    return { failureCategory: "host_key_changed", reachability: "host_key_error", machineUnknown, ambiguous: false };
+  }
+  if (
+    /Host key verification failed|authenticity of host .* can't be established|Are you sure you want to continue connecting|not found in known_hosts|host key unverified/i.test(
+      text,
+    )
+  ) {
+    return { failureCategory: "host_key_unverified", reachability: "host_key_error", machineUnknown, ambiguous: false };
+  }
+  if (
+    /Permission denied|authentication failed|publickey|password|passphrase|BatchMode|herdr machine reconnect|auth(?:entication)? required|needs? reconnect/i.test(
+      text,
+    )
+  ) {
+    return { failureCategory: "auth_required", reachability: "auth_failed", machineUnknown, ambiguous: false };
+  }
+  if (
+    /incompatible|protocol (?:mismatch|version)|unsupported (?:protocol|api)|machine api forwarding/i.test(text)
+  ) {
+    return {
+      failureCategory: "herdr_incompatible",
+      reachability: "ssh_reachable_herdr_unavailable",
+      machineUnknown,
+      ambiguous: false,
+    };
+  }
+  if (
+    /ssh_reachable_herdr_unavailable|herdr.*(?:not running|unavailable|not found|command not found|socket)|remote (?:herdr )?server.*(?:not running|unavailable|not ready|stopped)|herdr\.sock|server_unavailable|socket_not_found|session_not_found|no running (?:herdr )?server/i.test(
+      text,
+    )
+  ) {
+    return {
+      failureCategory: "ssh_reachable_herdr_unavailable",
+      reachability: "ssh_reachable_herdr_unavailable",
+      machineUnknown,
+      ambiguous: false,
+    };
+  }
+  if (/timed? ?out|ETIMEDOUT|operation timed out|AbortError|probe aborted/i.test(text)) {
+    return { failureCategory: "timeout", reachability: "transport_unreachable", machineUnknown, ambiguous: false };
+  }
+  if (
+    /Could not resolve hostname|No route to host|Network is unreachable|Connection refused|Connection reset|Connection closed|Broken pipe|kex_exchange_identification|Host is down|EHOSTUNREACH|ENETUNREACH|ECONNREFUSED|ECONNRESET|transport_unreachable/i.test(
+      text,
+    )
+  ) {
+    return {
+      failureCategory: "transport_unreachable",
+      reachability: "transport_unreachable",
+      machineUnknown,
+      ambiguous: false,
+    };
+  }
+
+  return {
+    failureCategory: "probe_error",
+    reachability: "transport_unreachable",
+    machineUnknown,
+    ambiguous: true,
+  };
+}
+
+/** Parses `herdr machine status <id> --json` output into a refined reachability classification. */
+export function parseMachineStatusJson(rawStdout: string, machineId: string): MachineStatusCheckResult {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawStdout);
+  } catch (err) {
+    return {
+      ok: false,
+      reachability: null,
+      failureCategory: "parse_error",
+      error: `could not parse herdr machine status: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+  const entry = Array.isArray(parsed)
+    ? (parsed.find((x) => isObj(x) && x.id === machineId) ?? parsed[0])
+    : parsed;
+  if (!isObj(entry)) {
+    return { ok: false, reachability: null, failureCategory: null, error: "empty machine status response" };
+  }
+  const detailParts = [
+    typeof entry.status === "string" ? entry.status : "",
+    typeof entry.state === "string" ? entry.state : "",
+    typeof entry.code === "string" ? entry.code : "",
+    typeof entry.reason === "string" ? entry.reason : "",
+    typeof entry.error === "string" ? entry.error : "",
+    typeof entry.detail === "string" ? entry.detail : "",
+    typeof entry.message === "string" ? entry.message : "",
+  ].filter(Boolean);
+  const combined = detailParts.join(" — ");
+
+  const sshReachable = entry.ssh_reachable === true || entry.ssh_ok === true || entry.transport_ok === true;
+  const serverReachable = entry.server_reachable === true || entry.server_ok === true || entry.herdr_ok === true || entry.ok === true;
+  if (sshReachable && !serverReachable) {
+    return {
+      ok: false,
+      reachability: "ssh_reachable_herdr_unavailable",
+      failureCategory: /incompatible|protocol/i.test(combined) ? "herdr_incompatible" : "ssh_reachable_herdr_unavailable",
+      error: combined || "SSH reachable, but remote herdr server is unavailable",
+    };
+  }
+  if (combined) {
+    const classified = classifyRemoteError(combined);
+    if (!classified.ambiguous || entry.ok === false || entry.reachable === false) {
+      return {
+        ok: false,
+        reachability: classified.reachability,
+        failureCategory: classified.failureCategory,
+        error: combined,
+        machineUnknown: classified.machineUnknown,
+      };
+    }
+  }
+  return { ok: serverReachable, reachability: serverReachable ? "online" : null, failureCategory: null, error: combined || null };
+}
+
+interface ExecResult {
+  ok: boolean;
+  stdout: string;
+  stderr: string;
+  timedOut: boolean;
+  errorMessage: string;
+}
+
+function execCommand(
+  command: string,
+  args: string[],
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<ExecResult> {
+  return new Promise((resolve) => {
+    const child = execFile(
+      command,
+      args,
+      {
+        cwd: os.tmpdir(),
+        env: noninteractiveSshEnv(),
+        timeout: timeoutMs,
+        maxBuffer: MAX_BUFFER_BYTES,
+        signal,
+      },
+      (err, stdout, stderr) => {
+        const outStr = String(stdout ?? "");
+        const errStr = String(stderr ?? "");
+        if (!err) {
+          resolve({ ok: true, stdout: outStr, stderr: errStr, timedOut: false, errorMessage: "" });
+          return;
+        }
+        const e = err as NodeJS.ErrnoException & { killed?: boolean; signal?: string };
+        const timedOut = e.code === "ABORT_ERR" || e.code === "ETIMEDOUT" || Boolean(e.killed && e.signal === "SIGTERM");
+        const msg = [e.code === "ENOENT" ? `${command} binary not found` : e.message, errStr.trim(), outStr.trim()]
+          .filter(Boolean)
+          .join("\n");
+        resolve({ ok: false, stdout: outStr, stderr: errStr, timedOut, errorMessage: msg });
+      },
+    );
+    child.stdin?.end();
+  });
+}
+
+/** Real noninteractive runner backed by local `herdr`, `ssh -G`, and `ssh-keygen -F`. */
+export function createHerdrRemoteRunner(herdrBin = "herdr"): RemoteProbeRunner {
+  return {
+    async listSavedMachines(opts = {}): Promise<SavedHerdrMachine[]> {
+      const res = await execCommand(herdrBin, buildMachineListArgs(), opts.timeoutMs ?? 5_000, opts.signal);
+      if (!res.ok) {
+        throw new Error(res.errorMessage || "herdr machine list failed");
+      }
+      return parseSavedMachinesJson(res.stdout);
+    },
+
+    async verifyHostKey(machine, opts): Promise<HostKeyCheckResult> {
+      const targetCheck = validateSshTarget(machine.target);
+      if (!targetCheck.ok) {
+        return { status: "error", fingerprints: [], error: targetCheck.reason };
+      }
+      const parsed = parseSshTarget(targetCheck.value);
+      if (!parsed) {
+        return { status: "error", fingerprints: [], error: `could not parse SSH target "${machine.target}"` };
+      }
+
+      // Resolve effective hostname/port locally via `ssh -G` (never connects over the network).
+      let host = parsed.host;
+      let port = parsed.port;
+      const resolved = await execCommand("ssh", buildSshResolveArgs(targetCheck.value), Math.min(opts.timeoutMs, 3_000), opts.signal);
+      if (resolved.ok) {
+        for (const line of resolved.stdout.split("\n")) {
+          const trimmed = line.trim();
+          if (trimmed.startsWith("hostname ")) host = trimmed.slice("hostname ".length).trim() || host;
+          else if (trimmed.startsWith("port ")) {
+            const p = Number(trimmed.slice("port ".length).trim());
+            if (Number.isInteger(p) && p >= 1 && p <= 65535) port = p;
+          }
+        }
+      }
+
+      const lookups = new Set<string>([
+        formatKnownHostsLookup(host, port),
+        formatKnownHostsLookup(parsed.host, parsed.port),
+      ]);
+      const fingerprints: string[] = [];
+      const seen = new Set<string>();
+      for (const lookup of lookups) {
+        let args: string[];
+        try {
+          args = buildHostKeyLookupArgs(lookup, opts.knownHostsFile);
+        } catch (err) {
+          return { status: "error", fingerprints: [], error: err instanceof Error ? err.message : String(err) };
+        }
+        const check = await execCommand("ssh-keygen", args, Math.min(opts.timeoutMs, 3_000), opts.signal);
+        if (check.ok) {
+          for (const fp of parseKnownHostsFingerprints(check.stdout)) {
+            if (!seen.has(fp)) {
+              seen.add(fp);
+              fingerprints.push(fp);
+            }
+          }
+        }
+      }
+
+      if (fingerprints.length === 0) {
+        return {
+          status: "unverified",
+          fingerprints: [],
+          error: `no verified SSH host key found in known_hosts for ${formatKnownHostsLookup(host, port)}`,
+        };
+      }
+      return { status: "verified", fingerprints, error: null };
+    },
+
+    async listRemoteAgents(machine, opts): Promise<RemoteAgentListResult> {
+      const idCheck = validateMachineId(machine.id);
+      if (!idCheck.ok) {
+        return {
+          ok: false,
+          complete: false,
+          failureCategory: "invalid_target",
+          reachability: "transport_unreachable",
+          error: idCheck.reason,
+        };
+      }
+      const targetCheck = validateSshTarget(machine.target);
+      if (!targetCheck.ok) {
+        return {
+          ok: false,
+          complete: false,
+          failureCategory: "invalid_target",
+          reachability: "transport_unreachable",
+          error: targetCheck.reason,
+        };
+      }
+
+      const res = await execCommand(herdrBin, buildRemoteAgentListArgs(idCheck.value), opts.timeoutMs, opts.signal);
+      if (res.timedOut) {
+        return {
+          ok: false,
+          complete: false,
+          failureCategory: "timeout",
+          reachability: "transport_unreachable",
+          error: `remote probe timed out after ${opts.timeoutMs} ms`,
+        };
+      }
+      if (!res.ok) {
+        const combined = [res.stderr.trim(), res.stdout.trim(), res.errorMessage].filter(Boolean).join("\n");
+        const classified = classifyRemoteError(combined);
+        return {
+          ok: false,
+          complete: false,
+          failureCategory: classified.failureCategory,
+          reachability: classified.reachability,
+          error: (res.stderr.trim() || res.errorMessage || "remote herdr probe failed").slice(0, 300),
+          machineUnknown: classified.machineUnknown,
+          needsStatusCheck: classified.ambiguous,
+        };
+      }
+
+      return parseRemoteAgentListPayload(res.stdout);
+    },
+
+    async checkMachineStatus(machine, opts): Promise<MachineStatusCheckResult> {
+      const idCheck = validateMachineId(machine.id);
+      if (!idCheck.ok) {
+        return { ok: false, reachability: "transport_unreachable", failureCategory: "invalid_target", error: idCheck.reason };
+      }
+      const res = await execCommand(herdrBin, buildMachineStatusArgs(idCheck.value), opts.timeoutMs, opts.signal);
+      if (res.timedOut) {
+        return {
+          ok: false,
+          reachability: "transport_unreachable",
+          failureCategory: "timeout",
+          error: `herdr machine status timed out after ${opts.timeoutMs} ms`,
+        };
+      }
+      if (res.stdout.trim()) {
+        const parsed = parseMachineStatusJson(res.stdout, idCheck.value);
+        if (parsed.reachability || parsed.failureCategory) return parsed;
+      }
+      const combined = [res.stderr.trim(), res.errorMessage].filter(Boolean).join("\n");
+      const classified = classifyRemoteError(combined);
+      return {
+        ok: false,
+        reachability: classified.reachability,
+        failureCategory: classified.failureCategory,
+        error: combined.slice(0, 300) || "herdr machine status failed",
+        machineUnknown: classified.machineUnknown,
+      };
+    },
+  };
+}

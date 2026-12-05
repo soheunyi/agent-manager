@@ -1,5 +1,26 @@
 // Types shared by the server and the web UI.
 
+import type { RemoteInventorySnapshot } from "./remoteHosts.ts";
+
+export type {
+  RemoteAgentKey,
+  RemoteAgentView,
+  RemoteCheckType,
+  RemoteFailureCategory,
+  RemoteHostAssociation,
+  RemoteHostHistoryState,
+  RemoteHostKeyStatus,
+  RemoteHostReachability,
+  RemoteHostsConfig,
+  RemoteHostView,
+  RemoteHubRole,
+  RemoteHubStatus,
+  RemoteInventorySnapshot,
+  RemoteMachineLifecycleState,
+  RemoteProbeTuning,
+  SavedHerdrMachine,
+} from "./remoteHosts.ts";
+
 export type AgentSource = "herdr" | "claude-app" | "codex-app" | "agy-app" | "claude-subagent";
 
 /** herdr lifecycle states, plus "active"/"recent" guesses for app sessions, and "stopped" for a herdr agent that exited. */
@@ -191,6 +212,8 @@ export interface Snapshot {
   boardSeats?: BoardSeatView[];
   /** Advisory board topics across all boards (summary metadata for live status updates). */
   boardTopics?: BoardTopicView[];
+  /** Isolated read-only M4a remote herdr host inventory and reachability (kept separate from local agents). */
+  remoteInventory?: RemoteInventorySnapshot;
 }
 
 /** One rate-limit window of a subscription, as the provider reports it. */

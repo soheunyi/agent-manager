@@ -3133,3 +3133,148 @@ ul {
     max-width: 100%;
   }
 }
+
+/* ===== M4a: Read-only remote herdr host inventory & reachability ===== */
+.remote-hosts {
+  margin: 10px 0 14px;
+  padding: 12px 14px;
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  background: var(--panel);
+}
+.remote-hosts-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.remote-hosts-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.remote-hosts-title-row h2 {
+  margin: 0;
+  font-size: 14px;
+}
+.remote-hosts-summary {
+  font-size: 12px;
+  color: var(--muted);
+}
+.remote-hosts-note,
+.remote-hosts-error,
+.remote-host-err {
+  margin: 8px 0 0;
+  font-size: 12px;
+}
+.remote-hosts-note {
+  color: var(--muted);
+}
+.remote-hosts-error,
+.remote-host-err {
+  color: var(--bad);
+}
+.remote-host-list {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.remote-host-card {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+}
+.remote-host-card.is-stale {
+  border-style: dashed;
+}
+.remote-host-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.remote-host-ident,
+.remote-host-badges,
+.remote-host-meta,
+.remote-host-workstreams {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.remote-host-meta,
+.remote-host-workstreams {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.remote-target {
+  font-size: 12px;
+  color: var(--muted);
+}
+.remote-meta {
+  font-size: 12px;
+  color: var(--muted);
+}
+.remote-failure {
+  color: var(--bad);
+  font-weight: 500;
+}
+.remote-badge {
+  display: inline-block;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.remote-badge.rh-ok {
+  color: var(--done);
+  border-color: color-mix(in srgb, var(--done) 40%, var(--line));
+}
+.remote-badge.rh-warn {
+  color: var(--blocked);
+  border-color: color-mix(in srgb, var(--blocked) 45%, var(--line));
+}
+.remote-badge.rh-bad {
+  color: var(--bad);
+  border-color: color-mix(in srgb, var(--bad) 45%, var(--line));
+}
+.remote-badge.rh-muted {
+  color: var(--muted);
+  background: var(--chip);
+}
+.remote-agent-list {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 6px 0 0;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.remote-agent-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+}
+.remote-agent-row.is-stale {
+  color: var(--muted);
+}
+.remote-agent-title {
+  font-weight: 500;
+}
+.remote-agent-meta {
+  font-size: 12px;
+  color: var(--muted);
+}
