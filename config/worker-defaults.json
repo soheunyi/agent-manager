@@ -1,6 +1,6 @@
 {
   "orchestrator": {
-    "codex": { "model": "gpt-6.2-astra", "effort": "high" },
+    "codex": { "model": "gpt-6.2-astra", "effort": "high", "compactAt": 150000 },
     "claude": { "model": "opus", "effort": "high" },
     "agy": { "model": "gemini-4-neon-high" }
   },
