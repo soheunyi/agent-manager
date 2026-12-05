@@ -1,9 +1,9 @@
-// The workstream is the center of its idea map. Each circle opens its details and actions in IdeaPanel.
+// The workstream is the center of its idea map. Each node opens its details and actions in IdeaPanel.
 
 import "@xyflow/react/dist/style.css";
-import { radialLayout } from "./radialLayout.ts";
-import { Background, Controls, Handle, Position, ReactFlow, type Edge, type Node as FlowNode, type NodeProps, type ReactFlowInstance } from "@xyflow/react";
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { computeMapBounds, fitMinZoom, measureNodeBox, radialLayout, type NodeBox } from "./radialLayout.ts";
+import { Background, BaseEdge, Controls, Handle, Position, ReactFlow, type Edge, type EdgeProps, type Node as FlowNode, type NodeProps, type ReactFlowInstance } from "@xyflow/react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { IDEA_STATUSES, type AgentView, type BoardSeatView, type FindingView, type IdeaDetail, type IdeaView, type MessageView, type WorkstreamView } from "../../shared/types.ts";
 import { isHiddenHelper } from "../../shared/following.ts";
 import { addWorkstreamThread, createIdea, deleteIdea, getIdea, ideaFindings, listMessages, openAgent, patchAgent, patchIdea, patchWorkstream, resolveIdea, sendIdea, startOrchestrator } from "./api.ts";
@@ -87,15 +87,91 @@ interface MapContext {
 }
 const Ctx = createContext<MapContext | null>(null);
 
-type IdeaNodeData = { node: MapNode; depth: number };
+const BRANCH_COLOR_COUNT = 8;
 
-function IdeaCircle({ data: { node, depth } }: NodeProps<FlowNode<IdeaNodeData>>) {
+/** Compute each node's tree depth and inherited level-1 branch color index in BFS order. */
+function computeTreeMeta(nodes: readonly MapNode[]): {
+  depths: Map<string, number>;
+  branches: Map<string, number>;
+} {
+  const depths = new Map<string, number>();
+  const branches = new Map<string, number>();
+  const root = nodes.find((n) => n.parentId === null);
+  if (!root) return { depths, branches };
+
+  const children = new Map<string, string[]>();
+  for (const node of nodes) {
+    if (node.parentId === null) continue;
+    const list = children.get(node.parentId) ?? [];
+    list.push(node.id);
+    children.set(node.parentId, list);
+  }
+
+  depths.set(root.id, 0);
+  const queue = [root.id];
+  let level1Index = 0;
+  for (const id of queue) {
+    const depth = depths.get(id)!;
+    for (const childId of children.get(id) ?? []) {
+      if (depths.has(childId)) continue;
+      depths.set(childId, depth + 1);
+      branches.set(childId, depth === 0 ? level1Index++ % BRANCH_COLOR_COUNT : branches.get(id)!);
+      queue.push(childId);
+    }
+  }
+  return { depths, branches };
+}
+
+type IdeaNodeData = { node: MapNode; depth: number; branchIndex: number | null };
+type IdeaEdgeData = { depth: number; branchIndex: number };
+
+/** Smooth radial cubic bezier connecting parent box center to child box center. */
+function mindMapEdgePath(sx: number, sy: number, tx: number, ty: number, depth: number): string {
+  if (depth <= 1) {
+    const dx = tx - sx;
+    const dy = ty - sy;
+    return `M ${sx} ${sy} C ${sx + dx * 0.45} ${sy + dy * 0.12}, ${sx + dx * 0.55} ${sy + dy * 0.88}, ${tx} ${ty}`;
+  }
+  const r1 = Math.hypot(sx, sy);
+  const r2 = Math.hypot(tx, ty);
+  const dist = Math.hypot(tx - sx, ty - sy);
+  if (r1 < 1e-3 || r2 < 1e-3 || dist < 1e-3) {
+    return `M ${sx} ${sy} L ${tx} ${ty}`;
+  }
+  const pull = dist * 0.45;
+  const c1x = sx + (sx / r1) * pull;
+  const c1y = sy + (sy / r1) * pull;
+  const c2x = tx - (tx / r2) * pull;
+  const c2y = ty - (ty / r2) * pull;
+  return `M ${sx} ${sy} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${tx} ${ty}`;
+}
+
+function MindMapEdge({ id, sourceX, sourceY, targetX, targetY, data, style }: EdgeProps<Edge<IdeaEdgeData>>) {
+  const depth = data?.depth ?? 1;
+  const branchIndex = data?.branchIndex ?? 0;
+  const strokeWidth = depth <= 1 ? 5 : depth === 2 ? 3.25 : 2;
+  const path = mindMapEdgePath(sourceX, sourceY, targetX, targetY, depth);
+  return (
+    <BaseEdge
+      id={id}
+      path={path}
+      style={{
+        ...style,
+        stroke: `var(--branch-${branchIndex})`,
+        strokeWidth,
+        strokeLinecap: "round",
+      }}
+    />
+  );
+}
+
+function IdeaBox({ data: { node, depth, branchIndex } }: NodeProps<FlowNode<IdeaNodeData>>) {
   const { props, open, toggleNode } = useContext(Ctx)!;
   const idea = node.idea;
   const agent = ideaAgent(node, props.ws, props.allAgents);
   const selected = open === node.id;
   const classes = [
-    "idea-circle nodrag nopan", `depth-${Math.min(depth, 2)}`, `i-${idea?.status ?? "root"}`,
+    "idea-node nodrag nopan", `depth-${Math.min(depth, 2)}`, `i-${idea?.status ?? "root"}`,
     idea?.pending && "pending", selected && "selected",
   ].filter(Boolean).join(" ");
   const label = [
@@ -103,6 +179,9 @@ function IdeaCircle({ data: { node, depth } }: NodeProps<FlowNode<IdeaNodeData>>
     agent ? `${agent.title}, ${agent.status}` : "no thread yet",
     agent?.queued ? `${agent.queued} queued` : null,
   ].filter(Boolean).join(", ");
+  const branchStyle = branchIndex !== null
+    ? ({ "--branch-color": `var(--branch-${branchIndex})` } as CSSProperties)
+    : undefined;
 
   return (
     <>
@@ -110,6 +189,7 @@ function IdeaCircle({ data: { node, depth } }: NodeProps<FlowNode<IdeaNodeData>>
       <button
         type="button"
         className={classes}
+        style={branchStyle}
         aria-label={label}
         aria-expanded={selected}
         title={idea?.description ? `${node.name}\n${idea.description}` : node.name}
@@ -125,35 +205,64 @@ function IdeaCircle({ data: { node, depth } }: NodeProps<FlowNode<IdeaNodeData>>
   );
 }
 
-const NODE_TYPES = { idea: IdeaCircle };
+const NODE_TYPES = { idea: IdeaBox };
+const EDGE_TYPES = { mindmap: MindMapEdge };
 
 export function IdeaMap(props: IdeaMapProps) {
   const { ws, ideas, flash } = props;
   // Live updates arrive every few seconds with new arrays; rebuild the map only when the ideas change.
   const ideasKey = JSON.stringify([ws.id, ws.name, ideas]);
   const nodes = useMemo(() => mapNodes(ws, ideas), [ideasKey]);
-  const hierarchyKey = JSON.stringify(nodes.map(({ id, parentId }) => [id, parentId]));
-  const positions = useMemo(() => radialLayout(nodes), [hierarchyKey]);
-  const flowNodes: FlowNode<IdeaNodeData>[] = useMemo(() => nodes.map((node) => {
-    const { x, y, radius, depth } = positions.get(node.id)!;
-    return {
-      id: node.id, type: "idea", position: { x: x - radius, y: y - radius },
-      width: 2 * radius, height: 2 * radius, data: { node, depth },
-    };
-  }), [nodes, positions]);
-  const edges: Edge[] = useMemo(() => nodes.flatMap((node) => node.parentId === null ? [] : [{
-    id: `${node.parentId}->${node.id}`, source: node.parentId, target: node.id,
-    type: "straight", className: node.idea?.pending ? "pending" : "",
-  }]), [nodes]);
-  const height = useMemo(() => {
-    let top = 0;
-    let bottom = 0;
-    for (const { y, radius } of positions.values()) {
-      top = Math.min(top, y - radius);
-      bottom = Math.max(bottom, y + radius);
+  const layoutKey = JSON.stringify(nodes.map(({ id, parentId, name }) => [id, parentId, name]));
+  const { depths, branches, boxes, positions, bounds } = useMemo(() => {
+    const { depths, branches } = computeTreeMeta(nodes);
+    const boxes = new Map<string, NodeBox>();
+    for (const node of nodes) {
+      boxes.set(node.id, measureNodeBox(node.name, depths.get(node.id) ?? 0));
     }
-    return Math.min(760, Math.max(180, (bottom - top) * 0.8 + 48));
-  }, [positions]);
+    const positions = radialLayout(nodes.map((node) => ({ id: node.id, parentId: node.parentId, ...boxes.get(node.id)! })));
+    const bounds = computeMapBounds(positions, boxes);
+    return { depths, branches, boxes, positions, bounds };
+  }, [layoutKey]);
+  const flowNodes: FlowNode<IdeaNodeData>[] = useMemo(() => nodes.map((node) => {
+    const { x, y, depth } = positions.get(node.id)!;
+    const { width, height } = boxes.get(node.id)!;
+    return {
+      id: node.id, type: "idea", position: { x: x - width / 2, y: y - height / 2 },
+      width, height, data: { node, depth, branchIndex: branches.get(node.id) ?? null },
+    };
+  }), [nodes, positions, boxes, branches]);
+  const edges: Edge<IdeaEdgeData>[] = useMemo(() => nodes.flatMap((node) => node.parentId === null ? [] : [{
+    id: `${node.parentId}->${node.id}`, source: node.parentId, target: node.id,
+    type: "mindmap", className: node.idea?.pending ? "pending" : "",
+    data: { depth: depths.get(node.id) ?? 1, branchIndex: branches.get(node.id) ?? 0 },
+  }]), [nodes, depths, branches]);
+  const height = useMemo(() => Math.min(760, Math.max(180, bounds.height * 0.8 + 48)), [bounds]);
+  const canvasRef = useRef<HTMLDivElement | null>(null);
+  const [canvasSize, setCanvasSize] = useState<{ width: number; height: number }>({ width: 900, height });
+  useEffect(() => {
+    const el = canvasRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const update = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        setCanvasSize((prev) =>
+          Math.abs(prev.width - rect.width) < 1 && Math.abs(prev.height - rect.height) < 1
+            ? prev
+            : { width: rect.width, height: rect.height },
+        );
+      }
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+  const minZoom = useMemo(
+    () => fitMinZoom(bounds, { width: canvasSize.width, height: Math.max(height, canvasSize.height) }, 0.1),
+    [bounds, canvasSize.width, canvasSize.height, height],
+  );
+  const fitOptions = useMemo(() => ({ padding: 0.1, minZoom, maxZoom: 1 }), [minZoom]);
   // "The" orchestrator is stored on the workstream (4.15).
   const orch = props.allAgents.find((a) => a.id && a.id === ws.orchestratorId) ?? null;
   const pending = ideas.filter((i) => i.pending).length;
@@ -165,13 +274,13 @@ export function IdeaMap(props: IdeaMapProps) {
   const run = (p: Promise<unknown>, ok: string) =>
     p.then(() => flash(ok)).catch((err: unknown) => flash(err instanceof Error ? err.message : String(err), true));
   const openNode = nodes.find((n) => n.id === open) ?? null;
-  const flow = useRef<ReactFlowInstance<FlowNode<IdeaNodeData>, Edge> | null>(null);
+  const flow = useRef<ReactFlowInstance<FlowNode<IdeaNodeData>, Edge<IdeaEdgeData>> | null>(null);
   const panelOpen = openNode !== null;
   // Refit when branching or panel width changes. Live status updates preserve pan and zoom.
   useEffect(() => {
-    const frame = requestAnimationFrame(() => { void flow.current?.fitView({ padding: 0.1, maxZoom: 1 }); });
+    const frame = requestAnimationFrame(() => { void flow.current?.fitView(fitOptions); });
     return () => cancelAnimationFrame(frame);
-  }, [positions, panelOpen]);
+  }, [positions, panelOpen, fitOptions]);
 
   return (
     <div className="ideas">
@@ -249,14 +358,15 @@ export function IdeaMap(props: IdeaMapProps) {
       </div>
       <Ctx.Provider value={{ props, open, toggleNode: (id) => setOpen((current) => current === id ? null : id), run }}>
         <div className={`idea-layout ${openNode ? "with-panel" : ""}`}>
-          <div className="idea-canvas" style={{ minHeight: height }}>
+          <div ref={canvasRef} className="idea-canvas" style={{ minHeight: height }}>
             <ReactFlow
               nodes={flowNodes}
               edges={edges}
               nodeTypes={NODE_TYPES}
+              edgeTypes={EDGE_TYPES}
               onPaneClick={() => setOpen(null)}
               fitView
-              fitViewOptions={{ padding: 0.1, maxZoom: 1 }}
+              fitViewOptions={fitOptions}
               onInit={(rf) => { flow.current = rf; }}
               nodesFocusable={false}
               edgesFocusable={false}
@@ -265,10 +375,10 @@ export function IdeaMap(props: IdeaMapProps) {
               nodesConnectable={false}
               zoomOnScroll={false}
               preventScrolling={false}
-              minZoom={0.3}
+              minZoom={minZoom}
             >
               <Background gap={20} size={1} />
-              <Controls showInteractive={false} />
+              <Controls showInteractive={false} fitViewOptions={fitOptions} />
             </ReactFlow>
           </div>
           {openNode && <IdeaPanel key={openNode.id} node={openNode} onClose={() => setOpen(null)} />}

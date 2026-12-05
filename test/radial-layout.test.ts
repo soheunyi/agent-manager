@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { radialLayout, type RadialNode } from "../web/src/radialLayout.ts";
+import { computeMapBounds, fitMinZoom, fitZoomForBounds, measureNodeBox, radialLayout, type NodeBox, type RadialNode } from "../web/src/radialLayout.ts";
 
 const root = { id: "workstream", parentId: null };
 const tree: RadialNode[] = [root];
@@ -37,5 +37,69 @@ describe("radial idea layout", () => {
 
   it("gives the same positions on repeated layouts", () => {
     expect(radialLayout(tree)).toEqual(radialLayout(tree.map((node) => ({ ...node }))));
+  });
+});
+
+describe("radial box layout and fit zoom", () => {
+  it("sizes root larger than level 1 and level 1 larger than level 2+ while capping at 3 lines", () => {
+    const r = measureNodeBox("Workstream planning", 0);
+    const l1 = measureNodeBox("Workstream planning", 1);
+    const l2 = measureNodeBox("Workstream planning", 2);
+    expect(r.width).toBeGreaterThan(l1.width);
+    expect(r.height).toBeGreaterThan(l1.height);
+    expect(l1.width).toBeGreaterThan(l2.width);
+    expect(l1.height).toBeGreaterThan(l2.height);
+
+    const long3 = measureNodeBox("word ".repeat(30), 2);
+    const long6 = measureNodeBox("word ".repeat(60), 2);
+    expect(long3).toEqual(long6);
+  });
+
+  it("keeps rectangular boxes disjoint and fits a 30-leaf branch on a 900x760 canvas", () => {
+    const crowdedNodes: RadialNode[] = [
+      { id: "ws", parentId: null, ...measureNodeBox("Workstream", 0) },
+      { id: "idea-0", parentId: "ws", ...measureNodeBox("Crowded branch with long name", 1) },
+    ];
+    const boxes = new Map<string, NodeBox>([
+      ["ws", { width: crowdedNodes[0]!.width!, height: crowdedNodes[0]!.height! }],
+      ["idea-0", { width: crowdedNodes[1]!.width!, height: crowdedNodes[1]!.height! }],
+    ]);
+    for (let i = 0; i < 30; i++) {
+      const id = `leaf-${i}`;
+      const box = measureNodeBox(`Leaf idea number ${i} with descriptive title`, 2);
+      crowdedNodes.push({ id, parentId: "idea-0", ...box });
+      boxes.set(id, box);
+    }
+
+    const positions = radialLayout(crowdedNodes);
+    const placed = crowdedNodes.map((n) => ({
+      pos: positions.get(n.id)!,
+      box: boxes.get(n.id)!,
+    }));
+    for (let i = 0; i < placed.length; i++) {
+      const a = placed[i]!;
+      for (let j = i + 1; j < placed.length; j++) {
+        const b = placed[j]!;
+        const sepX = Math.abs(a.pos.x - b.pos.x) >= (a.box.width + b.box.width) / 2;
+        const sepY = Math.abs(a.pos.y - b.pos.y) >= (a.box.height + b.box.height) / 2;
+        expect(sepX || sepY).toBe(true);
+      }
+    }
+
+    const bounds = computeMapBounds(positions, boxes);
+    const canvas = { width: 900, height: 760 };
+    const zoom = fitZoomForBounds(bounds, canvas, 0.1);
+    const floor = fitMinZoom(bounds, canvas, 0.1);
+    expect(floor).toBeLessThan(0.3);
+    expect(floor).toBeLessThanOrEqual(zoom);
+    expect(bounds.width * zoom).toBeLessThanOrEqual(canvas.width * 0.8 + 1e-6);
+    expect(bounds.height * zoom).toBeLessThanOrEqual(canvas.height * 0.8 + 1e-6);
+  });
+
+  it("never zooms in past 1 on small maps", () => {
+    const small = radialLayout([{ id: "ws", parentId: null, width: 160, height: 64 }]);
+    const bounds = computeMapBounds(small, new Map([["ws", { width: 160, height: 64 }]]));
+    expect(fitZoomForBounds(bounds, { width: 900, height: 760 }, 0.1)).toBe(1);
+    expect(fitMinZoom(bounds, { width: 900, height: 760 }, 0.1)).toBe(0.3);
   });
 });

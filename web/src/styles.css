@@ -19,6 +19,14 @@
   --role-ui: #8a4fd0;
   --role-orch: #2f6fdb;
   --role-review: #b5651d;
+  --branch-0: #2563eb;
+  --branch-1: #0d9488;
+  --branch-2: #7c3aed;
+  --branch-3: #d97706;
+  --branch-4: #e11d48;
+  --branch-5: #16a34a;
+  --branch-6: #0284c7;
+  --branch-7: #c026d3;
   --term-bg: #1f1f1d;
   --term-fg: #e6e6e1;
   --radius: 10px;
@@ -47,6 +55,14 @@
     --role-ui: #b58ae8;
     --role-orch: #6b9cf0;
     --role-review: #e09a55;
+    --branch-0: #60a5fa;
+    --branch-1: #2dd4bf;
+    --branch-2: #a78bfa;
+    --branch-3: #fbbf24;
+    --branch-4: #fb7185;
+    --branch-5: #4ade80;
+    --branch-6: #38bdf8;
+    --branch-7: #e879f9;
     --term-bg: #0f0f0e;
     --term-fg: #e6e6e1;
   }
@@ -1099,7 +1115,7 @@ ul {
   color: var(--faint);
 }
 
-/* Idea map (4.14): React Flow canvas with radial idea circles; side panel on the right when wide. */
+/* Idea map (4.14): React Flow canvas with radial rounded-rectangle nodes; side panel on the right when wide. */
 .ideas {
   border-top: 1px solid var(--line);
 }
@@ -1131,15 +1147,19 @@ ul {
   --xy-controls-button-color: var(--text);
   --xy-controls-button-color-hover: var(--text);
   --xy-controls-button-border-color: var(--line);
-  --circle-light: light-dark(var(--panel), var(--text));
-  --circle-dark: var(--term-bg);
+  --node-light: light-dark(var(--panel), var(--text));
+  --node-dark: var(--term-bg);
+}
+.idea-canvas .react-flow__node {
+  transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .idea-canvas .react-flow__edge.pending path {
-  stroke-dasharray: 5 4;
+  stroke-dasharray: 6 5;
 }
-/* A zero-size handle puts both ends of a straight edge exactly at the node centers. */
+/* A zero-size handle puts both ends of each edge exactly at the node centers. */
 .idea-canvas .react-flow__handle {
   inset: 50% auto auto 50%;
+  transform: none;
   width: 0;
   height: 0;
   min-width: 0;
@@ -1148,58 +1168,74 @@ ul {
   opacity: 0;
   pointer-events: none;
 }
-.idea-circle {
+.idea-node {
   position: relative;
   display: grid;
   place-items: center;
   width: 100%;
   height: 100%;
-  padding: 0;
-  border-radius: 50%;
-  border: 2px solid var(--circle-dark);
-  background: var(--circle-light) padding-box;
-  color: var(--circle-dark);
+  padding: 9px 14px;
+  border-radius: 12px;
+  border: 2px solid color-mix(in srgb, var(--branch-color, var(--node-dark)) 72%, var(--node-dark));
+  background: var(--node-light) padding-box;
+  color: var(--node-dark);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08), 0 1px 2px rgba(0, 0, 0, 0.05);
   font-family: inherit;
   font-size: 13px;
   font-weight: 600;
-  line-height: 1.2;
+  line-height: 16px;
   text-align: center;
   pointer-events: auto;
   cursor: pointer;
+  transition: box-shadow 150ms ease, border-color 150ms ease;
 }
-.idea-circle.depth-0 {
-  background-color: var(--working);
-  color: light-dark(var(--panel), var(--circle-dark));
-  font-size: 20px;
+.idea-node.depth-0 {
+  padding: 16px 24px;
+  border-radius: 14px;
+  border-color: color-mix(in srgb, var(--working) 78%, #1d4ed8);
+  background: linear-gradient(135deg, #3b82f6, #2563eb);
+  color: #ffffff;
+  box-shadow: 0 6px 20px rgba(37, 99, 235, 0.28), 0 2px 6px rgba(0, 0, 0, 0.12);
+  font-size: 19px;
   font-weight: 700;
+  line-height: 24px;
 }
-.idea-circle.depth-1 {
-  background-color: color-mix(in srgb, var(--working) 55%, var(--circle-dark));
-  color: var(--circle-light);
+.idea-node.depth-1 {
+  padding: 12px 18px;
+  border-color: var(--branch-color, var(--working));
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--branch-color, var(--working)) 18%, #272932),
+    color-mix(in srgb, var(--branch-color, var(--working)) 10%, #191b22)
+  );
+  color: #ffffff;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.14), 0 1px 3px rgba(0, 0, 0, 0.08);
   font-size: 15px;
+  line-height: 18px;
 }
-.idea-circle.i-done,
-.idea-circle.i-dropped {
-  background-color: color-mix(in srgb, var(--idle) 67%, var(--circle-dark));
-  color: var(--circle-light);
+.idea-node.i-done,
+.idea-node.i-dropped {
+  background: color-mix(in srgb, var(--idle) 67%, var(--node-dark));
+  border-color: var(--idle);
+  color: var(--node-light);
 }
-.idea-circle.i-active {
-  box-shadow: 0 0 0 2px var(--done);
+.idea-node.i-active {
+  box-shadow: 0 0 0 2px var(--done), 0 3px 10px rgba(0, 0, 0, 0.1);
 }
-.idea-circle.pending {
+.idea-node.pending {
   border-style: dashed;
   border-color: var(--blocked);
 }
-.idea-circle.selected {
-  border-width: 5px;
+.idea-node.selected {
   border-color: var(--role-ui);
+  box-shadow: 0 0 0 3px var(--role-ui), 0 6px 18px rgba(0, 0, 0, 0.16);
 }
-.idea-circle:focus-visible {
+.idea-node:focus-visible {
   outline: 3px solid var(--role-ui);
   outline-offset: 3px;
 }
 .idea-name {
-  max-width: 84%;
+  max-width: 100%;
   display: -webkit-box;
   -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
@@ -1208,34 +1244,41 @@ ul {
 }
 .idea-pending, .idea-queued, .idea-thread {
   position: absolute;
-  /* At 45 degrees the rim is about 85% from the left and 15% from the top. */
-  transform: translate(-50%, -50%);
 }
-.idea-circle .pill {
+.idea-node .pill {
   min-width: 19px;
   padding: 1px 4px;
   border: 1px solid currentColor;
   line-height: 15px;
 }
-/* The usual pill tints need an opaque base where they straddle a circle. */
-.idea-circle .p-blocked {
+/* The usual pill tints need an opaque base where they straddle a box corner. */
+.idea-node .p-blocked {
   background-color: color-mix(in srgb, var(--blocked) 18%, var(--panel));
 }
-.idea-circle .p-queued {
+.idea-node .p-queued {
   background-color: color-mix(in srgb, var(--active) 14%, var(--panel));
 }
 .idea-pending {
-  left: 15%;
-  top: 15%;
+  left: 4px;
+  top: 4px;
+  transform: translate(-50%, -50%);
 }
 .idea-thread {
-  left: 85%;
-  top: 15%;
+  right: 4px;
+  top: 4px;
+  transform: translate(50%, -50%);
   box-shadow: 0 0 0 2px var(--panel);
 }
 .idea-queued {
-  left: 85%;
-  top: 85%;
+  right: 4px;
+  bottom: 4px;
+  transform: translate(50%, 50%);
+}
+@media (prefers-reduced-motion: reduce) {
+  .idea-canvas .react-flow__node,
+  .idea-node {
+    transition: none;
+  }
 }
 .idea-panel {
   border-left: 1px solid var(--line);
