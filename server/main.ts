@@ -993,7 +993,7 @@ async function startOrchestratorIn(ws: WorkstreamView, kind: string, members: Ag
   await waitForAgentReady(pane, { expectedKind: kind, expectedName: name, socketPath: HERDR_SOCKET });
   await promptAgent(
     pane,
-    `You are the orchestrator of the workstream "${ws.name}" in the Agent Manager, in herdr pane ${pane}. Coordinate its agents using the agent-manager skill, section 7. ` +
+    `You are the orchestrator of the workstream "${ws.name}" in the Agent Manager, in herdr pane ${pane}. Coordinate its agents using the agent-manager skill: read its orchestrator.md (sections 3 and 7). ` +
       `Resolve the current idea link before dispatch, delegate execution to the linked agent or an assigned worker, ` +
       `manage dependencies and blockers, and relay results to Main. First list the idea map, then wait for instructions.`,
     HERDR_SOCKET,

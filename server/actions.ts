@@ -563,7 +563,7 @@ export async function sendIdeaToOrchestrator(ctx: ActionContext, nodeId: string)
   const desc = idea?.description ? ` Description: ${idea.description}` : "";
   const text =
     `[agent-manager] The user asks you to start work on ${what} in workstream "${ws.name}".${desc} ` +
-    `Use agent-manager skill section 7 to resolve the current idea link and check for conflicting assignments before dispatch. Delegate to one owner and report the result to Main.`;
+    `Use section 7 of the agent-manager skill's orchestrator.md to resolve the current idea link and check for conflicting assignments before dispatch. Delegate to one owner and report the result to Main.`;
   return deliver(ctx, null, orch, text);
 }
 
