@@ -1856,6 +1856,16 @@ export class DispatchRuntime {
   private readonly summariesByAgent = new Map<string, { summary?: string | null; diffStat?: string | null }>();
   private readonly claimedPanes = new Set<string>();
   private readonly inFlightPanes = new Set<string>();
+
+  /**
+   * Ends a pane's dispatch reservation. claimedPanes only guards the gap between choosing a pane and
+   * the agent showing in herdr; kept forever it made a stopped worker's bare shell look taken, so the
+   * workers tab split a 7th pane instead of reusing it.
+   */
+  private releasePane(paneId: string): void {
+    this.inFlightPanes.delete(paneId);
+    this.claimedPanes.delete(paneId);
+  }
   private readonly wsWorkspaceIds = new Map<string, string>();
   private readonly handStartedTabAlerted = new Set<string>();
   private readonly handStartedAssignAlerted = new Set<string>();
@@ -2143,7 +2153,7 @@ export class DispatchRuntime {
           }
         }
         this.agentIdByPane.set(input.paneId, agent.id);
-        this.inFlightPanes.delete(input.paneId);
+        this.releasePane(input.paneId);
       },
 
       prompt: async (paneId, text) => {
@@ -2373,7 +2383,7 @@ export class DispatchRuntime {
       throw err;
     } finally {
       for (const r of this.coordinator.reservations(wsId)) {
-        this.inFlightPanes.delete(r.pane);
+        this.releasePane(r.pane);
       }
     }
 
@@ -2432,7 +2442,7 @@ export class DispatchRuntime {
       now,
     });
     for (const d of res.dispatched) {
-      this.inFlightPanes.delete(d.paneId);
+      this.releasePane(d.paneId);
     }
     if (res.dispatched.length > 0) {
       this.deps.scheduleRefresh();
