@@ -18,13 +18,12 @@
     "skill:status": "node scripts/skill.ts status"
   },
   "dependencies": {
+    "@dagrejs/dagre": "3.1.3",
     "@xyflow/react": "12.12.1",
-    "d3-hierarchy": "^3.1.3",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
-    "@types/d3-hierarchy": "^3.1.7",
     "@types/node": "^26.6.11",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",

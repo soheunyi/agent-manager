@@ -19,7 +19,7 @@ Write as little code as possible. Use what herdr, Claude, Codex and Antigravity 
 - Agents start, prompt, read and wait for other agents with the `herdr` CLI. The manager adds no CLI and no MCP server for this.
 - Within one product, agents use that product's own subagents (Claude Task subagents, Codex spawned threads). herdr crosses products, for example a Claude orchestrator directing a Codex worker.
 - Each desktop app opens its own threads through its own link scheme (4.9).
-- React Flow draws the map with a radial tree layout.
+- React Flow draws the map as a compact left-to-right tree using Dagre.
 - The manager's own code is limited to what no tool provides: the registry, the idea map, places, the overview page and the timeline.
 
 Trade-off: prompts that agents send to each other with `herdr agent prompt` are not logged by the manager. herdr keeps no message history. Only messages sent through the manager (the page, `POST /api/act/send`, "Start work on this") are logged.

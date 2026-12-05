@@ -1,7 +1,7 @@
-// The workstream is the center of its idea map. Each node opens its details and actions in IdeaPanel.
+// The workstream is the root of its idea map. Each node opens its details and actions in IdeaPanel.
 
 import "@xyflow/react/dist/style.css";
-import { badgeRightPadding, computeMapBounds, fitMinZoom, measureNodeBox, radialLayout, type NodeBox } from "./radialLayout.ts";
+import { TREE_COLUMN_GAP, branchOffsets, badgeRightPadding, computeMapBounds, fitMinZoom, focusViewportForNode, measureNodeBox, treeLayout, type NodeBox } from "./ideaLayout.ts";
 import { BaseEdge, Controls, Handle, Position, ReactFlow, type Edge, type EdgeProps, type Node as FlowNode, type NodeProps, type ReactFlowInstance } from "@xyflow/react";
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { IDEA_STATUSES, type AgentView, type BoardSeatView, type FindingView, type IdeaDetail, type IdeaView, type MessageView, type WorkstreamView } from "../../shared/types.ts";
@@ -123,52 +123,9 @@ function computeTreeMeta(nodes: readonly MapNode[]): {
 }
 
 type IdeaNodeData = { node: MapNode; depth: number; branchIndex: number | null };
-type IdeaEdgeData = { depth: number; branchIndex: number; done: boolean };
 
 function basePaddingRight(depth: number): number {
   return depth === 0 ? 20 : depth === 1 ? 14 : 12;
-}
-
-/** Smooth radial cubic bezier connecting parent box center to child box center. */
-function mindMapEdgePath(sx: number, sy: number, tx: number, ty: number, depth: number): string {
-  if (depth <= 1) {
-    const dx = tx - sx;
-    const dy = ty - sy;
-    return `M ${sx} ${sy} C ${sx + dx * 0.45} ${sy + dy * 0.12}, ${sx + dx * 0.55} ${sy + dy * 0.88}, ${tx} ${ty}`;
-  }
-  const r1 = Math.hypot(sx, sy);
-  const r2 = Math.hypot(tx, ty);
-  const dist = Math.hypot(tx - sx, ty - sy);
-  if (r1 < 1e-3 || r2 < 1e-3 || dist < 1e-3) {
-    return `M ${sx} ${sy} L ${tx} ${ty}`;
-  }
-  // Keep control points outside the parent's radius so curves never swing back toward an ancestor box.
-  const pull = Math.min(dist * 0.45, Math.max(0, r2 - r1) * 0.85);
-  const c1x = sx + (sx / r1) * pull;
-  const c1y = sy + (sy / r1) * pull;
-  const c2x = tx - (tx / r2) * pull;
-  const c2y = ty - (ty / r2) * pull;
-  return `M ${sx} ${sy} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${tx} ${ty}`;
-}
-
-function MindMapEdge({ id, sourceX, sourceY, targetX, targetY, data, style }: EdgeProps<Edge<IdeaEdgeData>>) {
-  const depth = data?.depth ?? 1;
-  const branchIndex = data?.branchIndex ?? 0;
-  const color = `var(--branch-${branchIndex})`;
-  const stroke = data?.done ? `color-mix(in srgb, ${color} 48%, var(--map-bg))` : color;
-  const path = mindMapEdgePath(sourceX, sourceY, targetX, targetY, depth);
-  return (
-    <BaseEdge
-      id={id}
-      path={path}
-      style={{
-        ...style,
-        stroke,
-        strokeWidth: 1.75,
-        strokeLinecap: "round",
-      }}
-    />
-  );
 }
 
 function IdeaBox({ data: { node, depth, branchIndex } }: NodeProps<FlowNode<IdeaNodeData>>) {
@@ -222,8 +179,19 @@ function IdeaBox({ data: { node, depth, branchIndex } }: NodeProps<FlowNode<Idea
   );
 }
 
+function TreeEdge({ id, sourceX, sourceY, targetX, targetY, data, style }: EdgeProps<Edge<{ offsetY: number }>>) {
+  const y = sourceY + (data?.offsetY ?? 0);
+  // Bend only inside the clear column gap. All siblings use the same control x coordinates,
+  // so their top-to-bottom order is preserved across the entire curve.
+  const start = Math.max(sourceX, targetX - TREE_COLUMN_GAP) + 6;
+  const end = targetX - 18;
+  const mid = (start + end) / 2;
+  const path = `M ${sourceX} ${y} H ${start} C ${mid} ${y}, ${mid} ${targetY}, ${end} ${targetY} H ${targetX}`;
+  return <BaseEdge id={id} path={path} style={style} />;
+}
+
+const EDGE_TYPES = { tree: TreeEdge };
 const NODE_TYPES = { idea: IdeaBox };
-const EDGE_TYPES = { mindmap: MindMapEdge };
 
 export function IdeaMap(props: IdeaMapProps) {
   const { ws, ideas, flash } = props;
@@ -265,27 +233,30 @@ export function IdeaMap(props: IdeaMapProps) {
       );
       boxes.set(node.id, measureNodeBox(node.name, depth, Math.max(0, rightPad - baseRight)));
     }
-    const positions = radialLayout(nodes.map((node) => ({ id: node.id, parentId: node.parentId, ...boxes.get(node.id)! })));
+    const positions = treeLayout(nodes.map((node) => ({ id: node.id, parentId: node.parentId, ...boxes.get(node.id)! })));
     const bounds = computeMapBounds(positions, boxes);
     return { boxes, positions, bounds };
   }, [layoutKey]);
   const flowNodes: FlowNode<IdeaNodeData>[] = useMemo(() => nodes.map((node) => {
-    const { x, y, depth } = positions.get(node.id)!;
+    const { x, y } = positions.get(node.id)!;
+    const depth = depths.get(node.id) ?? 0;
     const { width, height } = boxes.get(node.id)!;
     return {
       id: node.id, type: "idea", position: { x: x - width / 2, y: y - height / 2 },
       width, height, data: { node, depth, branchIndex: branches.get(node.id) ?? null },
     };
-  }), [nodes, positions, boxes, branches]);
-  const edges: Edge<IdeaEdgeData>[] = useMemo(() => nodes.flatMap((node) => node.parentId === null ? [] : [{
-    id: `${node.parentId}->${node.id}`, source: node.parentId, target: node.id,
-    type: "mindmap", className: node.idea?.pending ? "pending" : "",
-    data: {
-      depth: depths.get(node.id) ?? 1,
-      branchIndex: branches.get(node.id) ?? 0,
-      done: node.idea?.status === "done" || node.idea?.status === "dropped",
-    },
-  }]), [nodes, depths, branches]);
+  }), [nodes, positions, boxes, branches, depths]);
+  const offsets = useMemo(() => branchOffsets(nodes, positions, boxes), [nodes, positions, boxes]);
+  const edges: Edge[] = useMemo(() => nodes.flatMap((node) => {
+    if (node.parentId === null) return [];
+    const color = `var(--branch-${branches.get(node.id) ?? 0})`;
+    const done = node.idea?.status === "done" || node.idea?.status === "dropped";
+    return [{
+      id: `${node.parentId}->${node.id}`, source: node.parentId, target: node.id,
+      type: "tree", data: { offsetY: offsets.get(node.id) }, className: node.idea?.pending ? "pending" : "",
+      style: { stroke: done ? `color-mix(in srgb, ${color} 48%, var(--map-bg))` : color, strokeWidth: 1.75 },
+    }];
+  }), [nodes, branches, offsets]);
   const height = useMemo(() => Math.min(760, Math.max(180, bounds.height * 0.8 + 48)), [bounds]);
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const [canvasSize, setCanvasSize] = useState<{ width: number; height: number }>({ width: 900, height });
@@ -323,13 +294,51 @@ export function IdeaMap(props: IdeaMapProps) {
   const run = (p: Promise<unknown>, ok: string) =>
     p.then(() => flash(ok)).catch((err: unknown) => flash(err instanceof Error ? err.message : String(err), true));
   const openNode = nodes.find((n) => n.id === open) ?? null;
-  const flow = useRef<ReactFlowInstance<FlowNode<IdeaNodeData>, Edge<IdeaEdgeData>> | null>(null);
-  const panelOpen = openNode !== null;
-  // Refit when branching or panel width changes. Live status updates preserve pan and zoom.
+  const flow = useRef<ReactFlowInstance<FlowNode<IdeaNodeData>, Edge> | null>(null);
+  const userMovedRef = useRef(false);
+  const lastWsRef = useRef(ws.id);
+  const prevOpenRef = useRef<string | null>(null);
+  const prevPositionsRef = useRef(positions);
+  if (lastWsRef.current !== ws.id) {
+    lastWsRef.current = ws.id;
+    userMovedRef.current = false;
+  }
+
+  // Focus the selected card at a readable scale when opening a node, and refit overview on close or structural edits,
+  // while preserving any manual pan or zoom the user performed.
   useEffect(() => {
-    const frame = requestAnimationFrame(() => { void flow.current?.fitView(fitOptions); });
+    const openChanged = prevOpenRef.current !== open;
+    const positionsChanged = prevPositionsRef.current !== positions;
+    prevOpenRef.current = open;
+    prevPositionsRef.current = positions;
+    if (!openChanged && !positionsChanged && !openNode) return;
+    if (userMovedRef.current) return;
+
+    const frame = requestAnimationFrame(() => {
+      const rf = flow.current;
+      if (!rf) return;
+      const reducedMotion = typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+      const duration = reducedMotion ? 0 : 200;
+      if (openNode) {
+        const pos = positions.get(openNode.id);
+        const box = boxes.get(openNode.id);
+        if (!pos || !box) return;
+        const rect = canvasRef.current?.getBoundingClientRect();
+        const cw = rect && rect.width > 0 ? rect.width : canvasSize.width;
+        const ch = rect && rect.height > 0 ? rect.height : Math.max(height, canvasSize.height);
+        const parentPos = openNode.parentId ? positions.get(openNode.parentId) : undefined;
+        const target = focusViewportForNode(pos, box, parentPos, { width: cw, height: ch });
+        // Compute x/y directly against the live canvas rect so grid reflow never leaves the card behind the side panel.
+        void rf.setViewport(
+          { x: cw / 2 - target.x * target.zoom, y: ch / 2 - target.y * target.zoom, zoom: target.zoom },
+          { duration },
+        );
+      } else {
+        void rf.fitView({ ...fitOptions, duration });
+      }
+    });
     return () => cancelAnimationFrame(frame);
-  }, [positions, panelOpen, fitOptions]);
+  }, [open, openNode, positions, boxes, fitOptions, canvasSize.width, canvasSize.height, height]);
 
   return (
     <div className="ideas">
@@ -417,6 +426,7 @@ export function IdeaMap(props: IdeaMapProps) {
               fitView
               fitViewOptions={fitOptions}
               onInit={(rf) => { flow.current = rf; }}
+              onMoveEnd={(event) => { if (event) userMovedRef.current = true; }}
               nodesFocusable={false}
               edgesFocusable={false}
               elementsSelectable={false}
@@ -426,7 +436,13 @@ export function IdeaMap(props: IdeaMapProps) {
               preventScrolling={false}
               minZoom={minZoom}
             >
-              <Controls showInteractive={false} fitViewOptions={fitOptions} />
+              <Controls
+                showInteractive={false}
+                fitViewOptions={fitOptions}
+                onZoomIn={() => { userMovedRef.current = true; }}
+                onZoomOut={() => { userMovedRef.current = true; }}
+                onFitView={() => { userMovedRef.current = false; }}
+              />
             </ReactFlow>
           </div>
           {openNode && <IdeaPanel key={openNode.id} node={openNode} onClose={() => setOpen(null)} />}
@@ -481,11 +497,17 @@ function IdeaPanel({ node, onClose }: { node: MapNode; onClose: () => void }) {
       cancelled = true;
     };
   }, [agent?.id, agent?.queued]);
+  const statusChip = idea ? (idea.pending ? "Pending" : idea.status) : "Workstream";
+  const statusChipClass = idea ? (idea.pending ? "s-pending" : `s-${idea.status}`) : "s-root";
+
   return (
     <div className="panel idea-panel" onClick={(e) => e.stopPropagation()}>
       <div className="idea-section idea-panel-head">
-        <strong>{node.name}</strong>
-        <button type="button" className="link" onClick={onClose}>
+        <div className="idea-panel-title-wrap">
+          <span className={`idea-status-chip ${statusChipClass}`}>{statusChip}</span>
+          <strong className="idea-panel-title">{node.name}</strong>
+        </div>
+        <button type="button" className="idea-close" onClick={onClose}>
           Close
         </button>
       </div>
@@ -494,20 +516,25 @@ function IdeaPanel({ node, onClose }: { node: MapNode; onClose: () => void }) {
       )}
       {waiting.length > 0 && (
         <div className="idea-section">
-          <strong>Waiting for this thread ({waiting.length})</strong>
+          <span className="idea-section-label">Waiting for this thread ({waiting.length})</span>
           <span className="sub">The thread gets these with the next prompt you send there.</span>
-          <ul className="findings">
-            {waiting.map((m) => {
-              const sender = m.fromAgentId
-                ? (allAgents.find((a) => a.id === m.fromAgentId)?.title ?? "unknown agent")
-                : "you";
-              return (
-                <li key={m.id}>
-                  <span className="sub">{sender} · {ago(m.sentAt, now)}:</span> {m.text}
-                </li>
-              );
-            })}
-          </ul>
+          <div className="findings-scroll" tabIndex={0} aria-label="Queued messages list">
+            <ul className="findings">
+              {waiting.map((m) => {
+                const sender = m.fromAgentId
+                  ? (allAgents.find((a) => a.id === m.fromAgentId)?.title ?? "unknown agent")
+                  : "you";
+                return (
+                  <li key={m.id}>
+                    {m.text}
+                    <div className="finding-meta">
+                      <span>{sender} · {ago(m.sentAt, now)}</span>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
         </div>
       )}
       {idea && (
@@ -561,13 +588,13 @@ function IdeaPanel({ node, onClose }: { node: MapNode; onClose: () => void }) {
           }}
         >
           <input value={sub} maxLength={120} placeholder={idea ? "Add a sub-idea" : "Add an idea"} onChange={(e) => setSub(e.target.value)} />
-          <button type="submit" className="link">
+          <button type="submit" className="idea-btn">
             Add
           </button>
         </form>
         <button
           type="button"
-          className="link"
+          className="idea-btn wide"
           title="Sends this idea to the workstream's orchestrator through herdr; it decides who works on it"
           onClick={() => run(sendIdea(node.id), "Sent to the orchestrator")}
         >
@@ -575,24 +602,31 @@ function IdeaPanel({ node, onClose }: { node: MapNode; onClose: () => void }) {
         </button>
       </div>
       <div className="idea-section">
-        <strong>{idea ? "Idea agent" : "Main (the root's agent)"}</strong>
+        <span className="idea-section-label">{idea ? "Idea agent" : "Main (the root's agent)"}</span>
         {agent ? (
-          <span className="idea-agent">
-            <span>
-              {agent.title} · {agent.kind} · {agent.status}
-            </span>
-            {renderOpen(agent)}
-            {idea && (
-              <button type="button" className="link" onClick={() => run(patchAgent(agent.id, { ideaId: null }), `Unlinked: ${agent.title}`)}>
-                Unlink
-              </button>
-            )}
-          </span>
+          <div className="idea-agent">
+            <div className="idea-agent-main">
+              <span className={`dot s-${agent.status}`} aria-hidden="true" />
+              <div className="idea-agent-text">
+                <span className="idea-agent-title">{agent.title}</span>
+                <span className="idea-agent-meta">{agent.kind} · {agent.status}</span>
+              </div>
+            </div>
+            <div className="idea-agent-actions">
+              {renderOpen(agent)}
+              {idea && (
+                <button type="button" className="link" onClick={() => run(patchAgent(agent.id, { ideaId: null }), `Unlinked: ${agent.title}`)}>
+                  Unlink
+                </button>
+              )}
+            </div>
+          </div>
         ) : (
           <span className="sub">No thread yet. Start one in Claude, Codex or Antigravity, then link it here.</span>
         )}
         {idea ? (
           <select
+            className="idea-select"
             aria-label="Set idea agent"
             value=""
             onChange={(e) => {
@@ -609,6 +643,7 @@ function IdeaPanel({ node, onClose }: { node: MapNode; onClose: () => void }) {
           </select>
         ) : (
           <select
+            className="idea-select"
             aria-label="Change Main"
             value=""
             onChange={(e) => {
@@ -628,23 +663,28 @@ function IdeaPanel({ node, onClose }: { node: MapNode; onClose: () => void }) {
       </div>
       {!idea && <OrchestratorSection />}
       <div className="idea-section">
-        <strong>Findings</strong>
+        <span className="idea-section-label">Findings</span>
         {findings === null ? (
           <p className="empty small">Loading.</p>
         ) : findings.length === 0 ? (
           <p className="empty small">No findings yet. The orchestrator posts them through the skill.</p>
         ) : (
-          <ul className="findings">
-            {findings.map((f) => {
-              const author = f.by !== "user" ? allAgents.find((a) => a.id === f.by) : undefined;
-              return (
-                <li key={`${f.at}-${f.text.slice(0, 20)}`}>
-                  {f.text} <span className="sub">· {byName(f.by, allAgents)} · {ago(f.at, now)}</span>
-                  {author && <span className="finding-open"> {renderOpen(author)}</span>}
-                </li>
-              );
-            })}
-          </ul>
+          <div className="findings-scroll" tabIndex={0} aria-label="Findings list">
+            <ul className="findings">
+              {findings.map((f) => {
+                const author = f.by !== "user" ? allAgents.find((a) => a.id === f.by) : undefined;
+                return (
+                  <li key={`${f.at}-${f.text.slice(0, 20)}`}>
+                    {f.text}
+                    <div className="finding-meta">
+                      <span>{byName(f.by, allAgents)} · {ago(f.at, now)}</span>
+                      {author && <span className="finding-open">{renderOpen(author)}</span>}
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
         )}
       </div>
     </div>
@@ -714,18 +754,25 @@ function OrchestratorSection() {
     .sort((x, y) => (y.lastActivityAt ?? 0) - (x.lastActivityAt ?? 0));
   return (
     <div className="idea-section">
-      <strong>Orchestrator</strong>
+      <span className="idea-section-label">Orchestrator</span>
       {orch ? (
-        <span className="idea-agent">
-          <span>
-            {orch.title} · {orch.kind} · {orch.stopped ? "stopped" : orch.status}
-          </span>
-          {renderOpen(orch)}
-        </span>
+        <div className="idea-agent">
+          <div className="idea-agent-main">
+            <span className={`dot s-${orch.stopped ? "stopped" : orch.status}`} aria-hidden="true" />
+            <div className="idea-agent-text">
+              <span className="idea-agent-title">{orch.title}</span>
+              <span className="idea-agent-meta">{orch.kind} · {orch.stopped ? "stopped" : orch.status}</span>
+            </div>
+          </div>
+          <div className="idea-agent-actions">
+            {renderOpen(orch)}
+          </div>
+        </div>
       ) : (
         <span className="sub">None yet. Start one from the map header, or pick a running herdr agent.</span>
       )}
       <select
+        className="idea-select"
         aria-label="Set orchestrator"
         value=""
         onChange={(e) => {
