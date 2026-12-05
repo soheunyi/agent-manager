@@ -43,8 +43,18 @@
   --term-bg: #1f1f1d;
   --term-fg: #e6e6e1;
   --radius: 10px;
-  font-family: ui-sans-serif, -apple-system, "Segoe UI", sans-serif;
+  --font-ui: "Atkinson Hyperlegible Next", -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", system-ui, sans-serif;
+  --font-mono: "Atkinson Hyperlegible Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  font-family: var(--font-ui);
   font-size: 14px;
+}
+
+button, input, select, textarea, optgroup {
+  font-family: inherit;
+}
+
+pre, code, kbd, samp {
+  font-family: var(--font-mono);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -364,7 +374,7 @@ ul {
   background: var(--term-bg);
   color: var(--term-fg);
   border-radius: 8px;
-  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-family: var(--font-mono);
   font-size: 11.5px;
   line-height: 1.45;
   white-space: pre-wrap;
@@ -447,7 +457,7 @@ ul {
   grid-column: 3;
 }
 .log .when {
-  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-family: var(--font-mono);
   font-size: 11px;
 }
 .appnote {
@@ -508,12 +518,12 @@ ul {
   padding: 1px 7px;
   border-radius: 5px;
   background: var(--chip);
-  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-family: var(--font-mono);
   font-size: 11px;
 }
 
 .where {
-  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-family: var(--font-mono);
   font-size: 11px;
   color: var(--faint);
   min-width: 52px;
@@ -1141,7 +1151,7 @@ ul {
   color: var(--faint);
 }
 
-/* Idea map (4.14): React Flow canvas with radial rounded-rectangle nodes; side panel on the right when wide. */
+/* Idea map (4.14): React Flow canvas with left-to-right idea cards; side panel on the right when wide. */
 .ideas {
   border-top: 1px solid var(--line);
 }
@@ -1152,7 +1162,7 @@ ul {
 }
 @media (min-width: 900px) {
   .idea-layout.with-panel {
-    grid-template-columns: minmax(0, 1fr) 380px;
+    grid-template-columns: minmax(0, 1fr) 360px;
   }
   /* The panel scrolls inside the map's height band instead of stretching the card. */
   .idea-layout.with-panel .idea-panel {
@@ -1160,12 +1170,17 @@ ul {
     overflow-y: auto;
   }
 }
+@media (min-width: 1120px) {
+  .idea-layout.with-panel {
+    grid-template-columns: minmax(0, 1fr) 390px;
+  }
+}
 /* The canvas fills its grid cell, so it is as tall as the open panel (no blank strip below it). */
 .idea-canvas {
   min-width: 0;
   height: 100%;
   background: var(--map-bg);
-  font-family: "Geist", Inter, system-ui, sans-serif;
+  font-family: inherit;
   --xy-background-color: var(--map-bg);
   --xy-controls-button-background-color: var(--map-card-bg);
   --xy-controls-button-background-color-hover: var(--hover);
@@ -1189,9 +1204,9 @@ ul {
 .idea-canvas .react-flow__edge.pending path {
   stroke-dasharray: 4 5;
 }
-/* A zero-size handle puts both ends of each edge exactly at the node centers. */
+/* Connect the right edge of each parent to the left edge of each child. */
 .idea-canvas .react-flow__handle {
-  inset: 50% auto auto 50%;
+  top: 50%;
   transform: none;
   width: 0;
   height: 0;
@@ -1201,6 +1216,8 @@ ul {
   opacity: 0;
   pointer-events: none;
 }
+.idea-canvas .react-flow__handle-left { left: 0; }
+.idea-canvas .react-flow__handle-right { right: 0; }
 .idea-node {
   position: relative;
   display: flex;
@@ -1215,9 +1232,9 @@ ul {
   background: var(--map-card-bg);
   color: var(--map-text);
   font-family: inherit;
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 400;
-  line-height: 18px;
+  line-height: 20px;
   text-align: left;
   pointer-events: auto;
   cursor: pointer;
@@ -1233,7 +1250,7 @@ ul {
   border: 1.5px solid var(--map-text);
   background: var(--map-card-bg);
   color: var(--map-text);
-  font-size: 18px;
+  font-size: 19px;
   font-weight: 600;
   line-height: 24px;
   letter-spacing: -0.02em;
@@ -1242,8 +1259,8 @@ ul {
 .idea-node.depth-1 {
   gap: 10px;
   padding: 10px 14px;
-  font-size: 14px;
-  line-height: 20px;
+  font-size: 15.5px;
+  line-height: 22px;
 }
 .idea-node.i-done,
 .idea-node.i-dropped {
@@ -1325,30 +1342,254 @@ ul {
     transition: none;
   }
 }
+.ideas .workers-head {
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  background: var(--map-card-bg);
+  border-bottom: 1px solid var(--map-border);
+}
+.ideas .links {
+  min-width: 0;
+  max-width: 100%;
+  flex-wrap: wrap;
+}
 .idea-panel {
-  border-left: 1px solid var(--line);
+  min-width: 0;
+  overflow-x: hidden;
+  border-top: 1px solid var(--map-border);
+  background: var(--map-card-bg);
+  color: var(--map-text);
+  font-family: inherit;
+}
+@media (min-width: 900px) {
+  .idea-panel {
+    border-top: none;
+    border-left: 1px solid var(--map-border);
+  }
 }
 .idea-panel-head {
   justify-content: space-between;
+  align-items: flex-start !important;
+  gap: 10px;
+}
+.idea-panel-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.idea-panel-title {
+  margin: 0;
+  font-size: 16px;
+  line-height: 1.35;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--map-text);
+  overflow-wrap: anywhere;
+}
+.idea-status-chip {
+  align-self: flex-start;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 500;
+  background: var(--map-queued-bg);
+  color: var(--map-queued-fg);
+}
+.idea-status-chip.s-active {
+  background: color-mix(in srgb, var(--done) 15%, var(--map-card-bg));
+  color: var(--done);
+}
+.idea-status-chip.s-pending {
+  background: var(--map-pending-bg);
+  color: var(--map-pending-fg);
+}
+.idea-status-chip.s-done,
+.idea-status-chip.s-dropped {
+  background: var(--map-queued-bg);
+  color: var(--map-muted);
+}
+.idea-close {
+  flex: none;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  padding: 4px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--map-border);
+  background: var(--map-card-bg);
+  color: var(--map-muted);
+  cursor: pointer;
+}
+.idea-close:hover {
+  background: var(--map-bg);
+  color: var(--map-text);
+}
+.idea-close:focus-visible,
+.idea-panel button:focus-visible,
+.idea-panel input:focus-visible,
+.idea-panel select:focus-visible,
+.findings-scroll:focus-visible {
+  outline: 2px solid var(--map-selected);
+  outline-offset: 2px;
 }
 .idea-panel .idea-section {
-  padding: 8px 14px;
+  padding: 12px 16px;
   display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  align-items: center;
+  flex-direction: column;
+  gap: 8px;
+  align-items: stretch;
+  min-width: 0;
+}
+.idea-panel .idea-section.idea-panel-head {
+  flex-direction: row;
+}
+.idea-section-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--map-muted);
+}
+.idea-panel .sub {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--map-muted);
+  overflow-wrap: anywhere;
 }
 .idea-agent {
   display: flex;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 8px 10px;
   align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--map-border);
+  border-radius: 8px;
+  background: var(--map-bg);
   font-size: 13px;
 }
-.findings {
-  margin: 4px 0 0;
-  padding-left: 18px;
-  width: 100%;
+.idea-agent-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 160px;
+}
+.idea-agent-main .dot {
+  flex: none;
+}
+.idea-agent-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+.idea-agent-title {
   font-size: 13px;
+  font-weight: 500;
+  line-height: 1.35;
+  color: var(--map-text);
+  overflow-wrap: anywhere;
+}
+.idea-agent-meta {
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--map-muted);
+}
+.idea-agent-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+.idea-select {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  font: inherit;
+  font-size: 12.5px;
+  padding: 6px 8px;
+  border: 1px solid var(--map-border);
+  border-radius: 7px;
+  background: var(--map-bg);
+  color: var(--map-text);
+  text-overflow: ellipsis;
+}
+.idea-panel .ws-new {
+  display: flex;
+  width: 100%;
+  gap: 8px;
+  align-items: center;
+}
+.idea-panel .ws-new input {
+  flex: 1 1 auto;
+  min-width: 0;
+  font: inherit;
+  font-size: 13px;
+  padding: 6px 9px;
+  border: 1px solid var(--map-border);
+  border-radius: 7px;
+  background: var(--map-bg);
+  color: var(--map-text);
+}
+.idea-btn {
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  padding: 6px 12px;
+  border-radius: 7px;
+  border: 1px solid var(--map-border);
+  background: var(--map-card-bg);
+  color: var(--map-text);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.idea-btn:hover {
+  background: var(--map-bg);
+}
+.idea-btn.wide {
+  width: 100%;
+  text-align: center;
+}
+.findings-scroll {
+  width: 100%;
+  min-width: 0;
+  max-height: 240px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding-right: 2px;
+}
+.findings {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.findings li {
+  padding: 8px 10px;
+  border: 1px solid var(--map-border);
+  border-radius: 8px;
+  background: var(--map-bg);
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.finding-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: var(--map-muted);
 }
 .no-orch select {
   font-size: 12px;
@@ -1379,10 +1620,36 @@ ul {
   white-space: nowrap;
 }
 .idea-panel .editor {
-  padding: 4px 14px 10px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--map-border);
+  grid-template-columns: minmax(0, 1fr) minmax(100px, 0.7fr);
+  gap: 10px;
 }
-.idea-panel .idea-section + .idea-section {
-  border-top: 1px solid var(--line);
+.idea-panel .editor label {
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--map-muted);
+}
+.idea-panel .editor input,
+.idea-panel .editor select {
+  width: 100%;
+  min-width: 0;
+  padding: 6px 9px;
+  border-radius: 7px;
+  border-color: var(--map-border);
+  background: var(--map-bg);
+  color: var(--map-text);
+  font-size: 13px;
+}
+.idea-panel .editor button {
+  padding: 6px 12px;
+  border-radius: 7px;
+  border-color: var(--map-border);
+}
+.idea-panel .idea-section + .idea-section,
+.idea-panel .editor + .idea-section {
+  border-top: 1px solid var(--map-border);
 }
 
 /* Why a proposal was made (4.14): reason, detailed plan, Accept / Reject. */
@@ -1398,7 +1665,7 @@ ul {
   align-items: stretch !important;
 }
 .why-section.is-pending {
-  background: color-mix(in srgb, var(--hover) 60%, transparent);
+  background: color-mix(in srgb, var(--map-pending-bg) 42%, var(--map-card-bg));
 }
 .why-head {
   display: flex;
@@ -1409,29 +1676,48 @@ ul {
 .why-text {
   margin: 0;
   font-size: 13px;
-  line-height: 1.45;
+  line-height: 1.5;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .plan summary {
   cursor: pointer;
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 600;
 }
 .plan-text {
   margin: 6px 0 0;
   padding: 8px 10px;
-  max-height: 320px;
+  max-height: 240px;
   overflow: auto;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
   font-size: 12px;
   line-height: 1.45;
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: 6px;
+  background: var(--map-bg);
+  border: 1px solid var(--map-border);
+  border-radius: 7px;
 }
 .why-actions {
   display: flex;
   gap: 8px;
+}
+.why-actions button {
+  flex: 1;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  padding: 7px 12px;
+  border-radius: 7px;
+  border: 1px solid var(--map-border);
+  background: var(--map-card-bg);
+  color: var(--map-text);
+  cursor: pointer;
+}
+.why-actions button.primary {
+  background: var(--map-text);
+  color: var(--map-card-bg);
+  border-color: var(--map-text);
 }
 .idea-badge.for {
   border-style: dotted;
@@ -1446,9 +1732,14 @@ ul {
 .orch-open {
   font-weight: 600;
   color: inherit;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .orch-open:hover {
-  color: var(--role-ui);
+  color: var(--map-selected);
 }
 
 /* Approval alerts: an agent waits for the user, or an orchestrator stopped. Stays in view on scroll. */

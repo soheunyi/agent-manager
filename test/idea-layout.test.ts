@@ -1,46 +1,24 @@
 import { describe, expect, it } from "vitest";
-import { badgeRightPadding, computeMapBounds, fitMinZoom, fitZoomForBounds, measureNodeBox, radialLayout, type NodeBox, type RadialNode } from "../web/src/radialLayout.ts";
+import { badgeRightPadding, computeMapBounds, fitMinZoom, fitZoomForBounds, focusViewportForNode, measureNodeBox, treeLayout, type NodeBox, type TreeNodeBox } from "../web/src/ideaLayout.ts";
 
-const root = { id: "workstream", parentId: null };
-const tree: RadialNode[] = [root];
-for (let i = 0; i < 6; i++) {
-  const id = `idea-${i}`;
-  tree.push({ id, parentId: root.id });
-  for (let j = 0; j < 3 + i % 3; j++) tree.push({ id: `${id}-${j}`, parentId: id });
-}
-
-describe("radial idea layout", () => {
-  it("places an empty workstream at the origin", () => {
-    expect([...radialLayout([root])]).toEqual([[root.id, { x: 0, y: 0, radius: 85, depth: 0 }]]);
-  });
-
-  it("places each child farther from the origin than its parent", () => {
-    const nodes = [...tree, { id: "tip", parentId: "idea-1-0" }];
-    const positions = radialLayout(nodes);
-    for (const { id, parentId } of nodes) {
-      if (parentId === null) continue;
-      const child = positions.get(id)!;
-      const parent = positions.get(parentId)!;
-      expect(Math.hypot(child.x, child.y)).toBeGreaterThan(Math.hypot(parent.x, parent.y));
+describe("compact idea tree", () => {
+  it("places each generation to the right and stacks siblings without overlapping", () => {
+    const nodes = [
+      { id: "root", parentId: null, width: 210, height: 50 },
+      { id: "a", parentId: "root", width: 180, height: 70 },
+      { id: "b", parentId: "root", width: 235, height: 52 },
+      { id: "c", parentId: "a", width: 140, height: 46 },
+    ];
+    const positions = treeLayout(nodes);
+    for (const child of nodes.slice(1)) {
+      const parent = nodes.find(n => n.id === child.parentId)!;
+      expect(positions.get(child.id)!.x - child.width / 2).toBeGreaterThan(positions.get(parent.id)!.x + parent.width / 2);
     }
+    expect(positions.get("a")!.x).toEqual(positions.get("b")!.x);
+    expect(Math.abs(positions.get("a")!.y - positions.get("b")!.y)).toBeGreaterThan((70 + 52) / 2);
+    expect(treeLayout(nodes)).toEqual(positions);
   });
 
-  it("keeps every pair of circles disjoint on crowded rings", () => {
-    const positions = [...radialLayout(tree).values()];
-    expect(positions).toHaveLength(tree.length);
-    for (const [i, a] of positions.entries()) {
-      for (const b of positions.slice(i + 1)) {
-        expect(Math.hypot(a.x - b.x, a.y - b.y)).toBeGreaterThan(a.radius + b.radius);
-      }
-    }
-  });
-
-  it("gives the same positions on repeated layouts", () => {
-    expect(radialLayout(tree)).toEqual(radialLayout(tree.map((node) => ({ ...node }))));
-  });
-});
-
-describe("radial box layout and fit zoom", () => {
   it("sizes root larger than level 1 and level 1 larger than level 2+ while capping at 3 lines", () => {
     const r = measureNodeBox("Workstream planning", 0);
     const l1 = measureNodeBox("Workstream planning", 1);
@@ -56,7 +34,7 @@ describe("radial box layout and fit zoom", () => {
   });
 
   it("keeps rectangular boxes disjoint and fits a 30-leaf branch on a 900x760 canvas", () => {
-    const crowdedNodes: RadialNode[] = [
+    const crowdedNodes: TreeNodeBox[] = [
       { id: "ws", parentId: null, ...measureNodeBox("Workstream", 0) },
       { id: "idea-0", parentId: "ws", ...measureNodeBox("Crowded branch with long name", 1) },
     ];
@@ -71,7 +49,7 @@ describe("radial box layout and fit zoom", () => {
       boxes.set(id, box);
     }
 
-    const positions = radialLayout(crowdedNodes);
+    const positions = treeLayout(crowdedNodes);
     const placed = crowdedNodes.map((n) => ({
       pos: positions.get(n.id)!,
       box: boxes.get(n.id)!,
@@ -90,42 +68,21 @@ describe("radial box layout and fit zoom", () => {
     const canvas = { width: 900, height: 760 };
     const zoom = fitZoomForBounds(bounds, canvas, 0.1);
     const floor = fitMinZoom(bounds, canvas, 0.1);
-    expect(floor).toBeLessThan(0.3);
+    expect(floor).toBeLessThanOrEqual(0.3);
     expect(floor).toBeLessThanOrEqual(zoom);
     expect(bounds.width * zoom).toBeLessThanOrEqual(canvas.width * 0.8 + 1e-6);
     expect(bounds.height * zoom).toBeLessThanOrEqual(canvas.height * 0.8 + 1e-6);
   });
 
   it("never zooms in past 1 on small maps", () => {
-    const small = radialLayout([{ id: "ws", parentId: null, width: 160, height: 64 }]);
+    const small = treeLayout([{ id: "ws", parentId: null, width: 160, height: 64 }]);
     const bounds = computeMapBounds(small, new Map([["ws", { width: 160, height: 64 }]]));
     expect(fitZoomForBounds(bounds, { width: 900, height: 760 }, 0.1)).toBe(1);
     expect(fitMinZoom(bounds, { width: 900, height: 760 }, 0.1)).toBe(0.3);
   });
 
-  it("keeps a single idea's 30 leaves within 90 degrees of their parent and farther from the root", () => {
-    const nodes: RadialNode[] = [
-      { id: "ws", parentId: null, ...measureNodeBox("Workstream", 0) },
-      { id: "idea-0", parentId: "ws", ...measureNodeBox("Solo branch", 1) },
-    ];
-    for (let i = 0; i < 30; i++) {
-      nodes.push({ id: `leaf-${i}`, parentId: "idea-0", ...measureNodeBox(`Leaf ${i}`, 2) });
-    }
-    const positions = radialLayout(nodes);
-    const parent = positions.get("idea-0")!;
-    const parentDist = Math.hypot(parent.x, parent.y);
-    for (let i = 0; i < 30; i++) {
-      const leaf = positions.get(`leaf-${i}`)!;
-      const leafDist = Math.hypot(leaf.x, leaf.y);
-      expect(leafDist).toBeGreaterThan(parentDist);
-      const cosAngle = (parent.x * leaf.x + parent.y * leaf.y) / (parentDist * leafDist);
-      const angleDiff = Math.acos(Math.min(1, Math.max(-1, cosAngle)));
-      expect(angleDiff).toBeLessThan(Math.PI / 2);
-    }
-  });
-
   it("fits 1,000 leaves on a 900x760 canvas without hitting a fixed zoom floor", () => {
-    const nodes: RadialNode[] = [{ id: "ws", parentId: null, ...measureNodeBox("WS", 0) }];
+    const nodes: TreeNodeBox[] = [{ id: "ws", parentId: null, ...measureNodeBox("WS", 0) }];
     const boxes = new Map<string, NodeBox>([["ws", { width: nodes[0]!.width!, height: nodes[0]!.height! }]]);
     for (let i = 0; i < 1000; i++) {
       const id = `leaf-${i}`;
@@ -133,7 +90,7 @@ describe("radial box layout and fit zoom", () => {
       nodes.push({ id, parentId: "ws", ...box });
       boxes.set(id, box);
     }
-    const positions = radialLayout(nodes);
+    const positions = treeLayout(nodes);
     const bounds = computeMapBounds(positions, boxes);
     const canvas = { width: 900, height: 760 };
     const zoom = fitZoomForBounds(bounds, canvas, 0.1);
@@ -168,5 +125,17 @@ describe("radial box layout and fit zoom", () => {
     // 6 Hangul syllables at 14px + 2 spaces need at least ~92px of text width plus ~48px card padding/dot.
     expect(koreanBox.width).toBeGreaterThanOrEqual(140);
     expect(koreanBox.width).toBeLessThan(260);
+  });
+
+  it("focuses a selected card at readable zoom when the panel narrows the canvas", () => {
+    const box = measureNodeBox("Search for attractive ideas for writing paper", 1, 12);
+    const target = focusViewportForNode({ x: 320, y: 0 }, box, { x: 0, y: 0 }, { width: 530, height: 560 });
+    expect(target.zoom).toBe(1);
+    expect(target.x).toBeLessThan(320);
+    expect(target.x).toBeGreaterThan(200);
+
+    const narrow = focusViewportForNode({ x: 320, y: 0 }, box, { x: 0, y: 0 }, { width: 280, height: 320 });
+    expect(narrow.zoom).toBeLessThan(1);
+    expect(narrow.zoom).toBeGreaterThan(0.7);
   });
 });
