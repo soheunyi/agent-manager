@@ -51,7 +51,7 @@ The **Ideas** map places the workstream in the center, with ideas branching outw
 - An orchestrator's new idea, "done" and "dropped" wait for you: their circles show a dashed outline and a question mark. The header counts pending proposals. Findings show at once.
 - Each idea has one **idea agent**: a Claude, Codex or Antigravity thread you link in the idea's panel. You talk to it about that idea; it talks only to the orchestrator behind the scenes (skill section 8). The root's agent is the workstream's Main. A dot on the circle shows the linked thread’s status. **Open** in the side panel takes you to that thread. Change Main in the root idea's panel. In All sessions, Main and idea threads show "★ Main" / "idea: …" (their role and place are set by the map, so the editor locks them), and workers show "for: …" with the idea the orchestrator put them on. Unlinking an idea's thread also takes it out of the workstream. The orchestrator and workers stay behind the scenes (one line counts them; All sessions shows them).
 - You can add, rename, change and delete ideas yourself at any time. Click an idea for its panel: description, findings history, agents on it with Open, "Add a sub-idea" and **Start work on this**, which sends the idea to the orchestrator through herdr.
-- A workstream with no orchestrator shows **Start orchestrator** (claude, codex or agy). It starts in the workstream's herdr window, labelled as orchestrator under Main, with a first prompt that names its job.
+- A workstream with no orchestrator shows **Start orchestrator** (claude, codex or agy-cli). It starts in the workstream's herdr window, labelled as orchestrator under Main, with a first prompt that names its job.
 
 ## Places, not roles
 

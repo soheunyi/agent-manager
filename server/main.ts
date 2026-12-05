@@ -32,6 +32,7 @@ import {
   getPane,
   getPaneProcessInfo,
   HerdrError,
+  roleAgentName,
   HerdrWatcher,
   listAgents,
   listPanes,
@@ -41,6 +42,8 @@ import {
   readAgent,
   reportPaneTokens,
   splitTargetPane,
+  startInFreshShell,
+  waitForAgentReady,
   startAgent,
 } from "./herdr.ts";
 import { collect, finalizeKeys, herdrAgentToView, livePaneOf, stoppedHerdrView } from "./snapshot.ts";
@@ -62,7 +65,7 @@ import { readUsage } from "./usage.ts";
 import { authAlertText, authAlerts, authErrorIn, mergeAuth, providerOfKind, type PaneAuth } from "./health.ts";
 import { handoff, ideaAction, managerMessage, resolveAgentRef, sendIdeaToOrchestrator, sendMessage, setTask, whoAmI, type ActionContext } from "./actions.ts";
 import { createDispatchRuntime, DispatchError } from "./dispatch.ts";
-import { loadRoleDefaults, orchestratorLaunchArgs } from "./roleDefaults.ts";
+import { loadRoleDefaults, orchestratorHerdrKind, orchestratorLaunchArgs } from "./roleDefaults.ts";
 import type { BoardActionContext } from "./boardActions.ts";
 import type { BoardFlowContext } from "./boardStore.ts";
 import { handleBoardRoute, type BoardRouteContext } from "./boardRoutes.ts";
@@ -935,7 +938,6 @@ type AgentAction = "output" | "messages" | "prompt" | "open";
  * POST open: focuses a herdr agent's pane (and raises the terminal that shows herdr), or opens an
  * app agent in its app. The response says what happened, so the UI can tell the user.
  */
-const ORCHESTRATOR_KINDS = ["claude", "codex", "agy"] as const;
 
 /**
  * Starts an orchestrator for a workstream (4.14): a new pane in the workstream's herdr window, in the
@@ -945,8 +947,9 @@ const ORCHESTRATOR_KINDS = ["claude", "codex", "agy"] as const;
 /** Workstreams whose orchestrator is being started now; a second start waits for the first. */
 const startingOrchestrators = new Set<string>();
 
-async function startOrchestrator(wsId: string, kind: unknown): Promise<string> {
-  if (!(ORCHESTRATOR_KINDS as readonly unknown[]).includes(kind)) throw new RegistryError(400, "kind must be claude, codex or agy");
+async function startOrchestrator(wsId: string, product: unknown): Promise<string> {
+  const kind = orchestratorHerdrKind(product);
+  if (!kind) throw new RegistryError(400, "kind must be claude, codex or agy-cli");
   const ws = (snapshot.workstreams ?? []).find((w) => w.id === wsId);
   if (!ws) throw new RegistryError(404, "unknown workstream");
   const members = places().members(wsId);
@@ -958,7 +961,10 @@ async function startOrchestrator(wsId: string, kind: unknown): Promise<string> {
   if (startingOrchestrators.has(wsId)) throw new RegistryError(409, "an orchestrator for this workstream is starting already");
   startingOrchestrators.add(wsId);
   try {
-    return await startOrchestratorIn(ws, kind as string, members, main);
+    return await startOrchestratorIn(ws, kind, members, main);
+  } catch (err) {
+    if (err instanceof HerdrError) throw new RegistryError(502, `herdr could not finish orchestrator setup: ${err.message}`);
+    throw err;
   } finally {
     startingOrchestrators.delete(wsId);
   }
@@ -967,7 +973,8 @@ async function startOrchestrator(wsId: string, kind: unknown): Promise<string> {
 async function startOrchestratorIn(ws: WorkstreamView, kind: string, members: AgentView[], main: AgentView | null): Promise<string> {
   const cwd = main?.projects[0] ?? members.find((a) => a.projects[0])?.projects[0] ?? null;
   const { pane, where } = await paneInPlace({ name: ws.name, workspaceId: mainWorkspace(members) }, cwd, HERDR_SOCKET);
-  await startAgent(pane, `orch-${ws.name.replace(/[^A-Za-z0-9]+/g, "-").slice(0, 24) || "ws"}`, kind, orchestratorLaunchArgs(roleDefaults, kind), HERDR_SOCKET);
+  const name = roleAgentName("orch", ws.name);
+  await startInFreshShell(() => startAgent(pane, name, kind, orchestratorLaunchArgs(roleDefaults, kind), HERDR_SOCKET));
   // Store it on the workstream once the registry knows the new agent (it appears on the next scan).
   let stored = false;
   for (let i = 0; i < 10 && !stored; i++) {
@@ -978,9 +985,11 @@ async function startOrchestratorIn(ws: WorkstreamView, kind: string, members: Ag
       stored = true;
     } else await new Promise((r) => setTimeout(r, 500));
   }
+  // agent.start may return while the named agent is still launching. Keep its binding during this wait.
+  await waitForAgentReady(pane, { expectedKind: kind, expectedName: name, socketPath: HERDR_SOCKET });
   await promptAgent(
     pane,
-    `You are the orchestrator of the workstream "${ws.name}" in the Agent Manager. Coordinate its agents using the agent-manager skill, section 7. ` +
+    `You are the orchestrator of the workstream "${ws.name}" in the Agent Manager, in herdr pane ${pane}. Coordinate its agents using the agent-manager skill, section 7. ` +
       `Resolve the current idea link before dispatch, delegate execution to the linked agent or an assigned worker, ` +
       `manage dependencies and blockers, and relay results to Main. First list the idea map, then wait for instructions.`,
     HERDR_SOCKET,
@@ -988,7 +997,7 @@ async function startOrchestratorIn(ws: WorkstreamView, kind: string, members: Ag
   await focusAgent(pane, HERDR_SOCKET);
   await raiseHerdrTerminal().catch(() => null);
   await refresh();
-  return `started a ${kind} orchestrator in ${where} (${pane})${stored ? "" : "; it is not stored on the workstream yet: set it in the root idea's panel"}`;
+  return `started a ${kind === "agy" ? "agy-cli" : kind} orchestrator in ${where} (${pane})${stored ? "" : "; it is not stored on the workstream yet: set it in the root idea's panel"}`;
 }
 
 /** Places of the current snapshot (4.15). */

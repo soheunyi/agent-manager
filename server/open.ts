@@ -49,7 +49,7 @@ export function openTarget(agent: AgentView, byKey: Map<string, AgentView>): Ope
           session,
           paneId: a.stopped.paneId,
           cwd: a.projects[0] ?? null,
-          name: `${a.kind}-${(session ?? a.id).slice(0, 8)}`,
+          name: `${a.kind}-${(session ?? a.id).slice(0, 8)}`.toLowerCase(),
         };
       }
       return null;

@@ -84,6 +84,12 @@ export function effortArgs(kind: string, effort: string | null | undefined): str
   return [];
 }
 
+/** herdr calls the Antigravity CLI launcher "agy". Older clients also send that wire name. */
+export function orchestratorHerdrKind(product: unknown): RoleKind | null {
+  if (product === "agy-cli" || product === "agy") return "agy";
+  return product === "claude" || product === "codex" ? product : null;
+}
+
 /** Launch arguments for an orchestrator of `kind`: the default model, then the effort flag. */
 export function orchestratorLaunchArgs(defaults: RoleDefaults, kind: string): string[] {
   const d = defaults.orchestrator[kind as RoleKind];
