@@ -411,7 +411,8 @@ async function dispatchIdeaOp(ctx: ActionContext, body: Partial<IdeaRequest>): P
     throw new RegistryError(400, "tierReason is required with tier \"heavy\": say in one line why the task needs it");
   }
 
-  const ignoredModel = ignoredOrchestratorModel(body.model, ctx.tierDefaultsConfigured === true);
+  const hasKind = typeof body.kind === "string" && body.kind.trim().length > 0;
+  const ignoredModel = hasKind ? null : ignoredOrchestratorModel(body.model, ctx.tierDefaultsConfigured === true);
 
   try {
     const result = await ctx.dispatchWorker({

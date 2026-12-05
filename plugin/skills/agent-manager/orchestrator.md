@@ -8,7 +8,7 @@ Never run `herdr pane split` or `herdr agent start` to start workers. Start, reu
 
 Policy:
 
-- Defaults: omit `model` (the server uses tier defaults and returns `modelIgnored` if set; it picks healthy providers by headroom, overriding `<10%` headroom or `authError`). Pass `kind` only when the user requests a provider.
+- Defaults: omit `model` normally; to get a specific model, pass it together with `kind` (for example `kind:"agy", model:"claude-opus-5-5-high"` when Claude headroom is low). The server uses tier defaults and picks healthy providers by headroom, overriding `<10%` headroom or `authError`. Pass `kind` only when the user requests a provider.
 - Tier: `"light"` (default, cheaper) for precise briefs, mechanical edits, tests, docs, small fixes, review follow-ups, and UI work against a clear spec. Use `"heavy"` (stronger; one-line `tierReason` required) only for a design decision, a multi-module change, a bug with unknown root cause, concurrency/data-safety/migration or security-sensitive code, or a task you cannot specify precisely.
 - Escalate, do not start heavy: if a light worker fails review, dispatch the fix with `followUp` and `tier: "heavy"`.
 - Cap: 6 workers per workstream; beyond 6, `op:"dispatch"` returns `{"queued":true,"position":...}` and drains FIFO.
