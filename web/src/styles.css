@@ -1193,7 +1193,7 @@ ul {
   gap: 8px;
   width: 100%;
   height: 100%;
-  padding: 8px 13px;
+  padding: 8px 14px;
   border-radius: 8px;
   border: 1px solid var(--line-strong);
   background: var(--map-card-bg);
@@ -1227,6 +1227,15 @@ ul {
   font-size: 14px;
   line-height: 1.4;
 }
+.idea-node.has-badges {
+  padding-right: 28px;
+}
+.idea-node.depth-0.has-badges {
+  padding-right: 36px;
+}
+.idea-node.has-pill {
+  padding-right: 42px;
+}
 .idea-node.i-done,
 .idea-node.i-dropped {
   border-color: var(--line);
@@ -1244,7 +1253,8 @@ ul {
   border-color: color-mix(in srgb, var(--blocked) 70%, var(--line-strong));
 }
 .idea-node.selected {
-  border: 2px solid var(--working);
+  border-width: 2px;
+  border-color: var(--working);
   box-shadow: none;
 }
 .idea-node:focus-visible {
@@ -1268,8 +1278,8 @@ ul {
 }
 .idea-badges {
   position: absolute;
-  top: -7px;
-  right: 8px;
+  top: 6px;
+  right: 6px;
   display: inline-flex;
   align-items: center;
   gap: 4px;

@@ -169,8 +169,11 @@ function IdeaBox({ data: { node, depth, branchIndex } }: NodeProps<FlowNode<Idea
   const idea = node.idea;
   const agent = ideaAgent(node, props.ws, props.allAgents);
   const selected = open === node.id;
+  const hasPill = Boolean(idea?.pending || agent?.queued);
+  const hasBadges = Boolean(hasPill || agent);
   const classes = [
     "idea-node nodrag nopan", `depth-${Math.min(depth, 2)}`, `i-${idea?.status ?? "root"}`,
+    hasBadges && "has-badges", hasPill && "has-pill",
     idea?.pending && "pending", selected && "selected",
   ].filter(Boolean).join(" ");
   const label = [
@@ -217,12 +220,20 @@ export function IdeaMap(props: IdeaMapProps) {
   // Live updates arrive every few seconds with new arrays; rebuild the map only when the ideas change.
   const ideasKey = JSON.stringify([ws.id, ws.name, ideas]);
   const nodes = useMemo(() => mapNodes(ws, ideas), [ideasKey]);
-  const layoutKey = JSON.stringify(nodes.map(({ id, parentId, name }) => [id, parentId, name]));
+  const layoutKey = JSON.stringify(
+    nodes.map((n) => {
+      const agent = ideaAgent(n, ws, props.allAgents);
+      const badgePad = n.idea?.pending || agent?.queued ? 28 : agent ? 14 : 0;
+      return [n.id, n.parentId, n.name, badgePad] as const;
+    }),
+  );
   const { depths, branches, boxes, positions, bounds } = useMemo(() => {
     const { depths, branches } = computeTreeMeta(nodes);
     const boxes = new Map<string, NodeBox>();
     for (const node of nodes) {
-      boxes.set(node.id, measureNodeBox(node.name, depths.get(node.id) ?? 0));
+      const agent = ideaAgent(node, ws, props.allAgents);
+      const badgePad = node.idea?.pending || agent?.queued ? 28 : agent ? 14 : 0;
+      boxes.set(node.id, measureNodeBox(node.name, depths.get(node.id) ?? 0, badgePad));
     }
     const positions = radialLayout(nodes.map((node) => ({ id: node.id, parentId: node.parentId, ...boxes.get(node.id)! })));
     const bounds = computeMapBounds(positions, boxes);

@@ -52,9 +52,9 @@ const RING_GAP = 42;
 const NODE_GAP = 20;
 
 const DEPTH_BOX_SPECS = [
-  { minWidth: 160, maxWidth: 280, paddingX: 24, paddingY: 16, lineHeight: 24, minHeight: 64, avgChar: 10.5 },
-  { minWidth: 120, maxWidth: 230, paddingX: 18, paddingY: 12, lineHeight: 18, minHeight: 48, avgChar: 8.2 },
-  { minWidth: 96, maxWidth: 190, paddingX: 14, paddingY: 9, lineHeight: 16, minHeight: 36, avgChar: 7.1 },
+  { minWidth: 160, maxWidth: 300, overheadX: 48, paddingY: 14, lineHeight: 22, minHeight: 54, avgChar: 10.8 },
+  { minWidth: 120, maxWidth: 260, overheadX: 54, paddingY: 10, lineHeight: 20, minHeight: 42, avgChar: 8.6 },
+  { minWidth: 96, maxWidth: 220, overheadX: 48, paddingY: 8, lineHeight: 18, minHeight: 34, avgChar: 7.8 },
 ] as const;
 
 function defaultRadius(depth: number): number {
@@ -74,13 +74,23 @@ function estimateTextWidth(text: string, avgChar: number): number {
   return width;
 }
 
-/** Measure a node's rounded-rectangle box for its label and depth (wraps to at most 3 lines). */
-export function measureNodeBox(name: string, depth: number): NodeBox {
+/** Measure a node's rounded-rectangle box for its label and depth (single line up to maxWidth, else wraps to at most 3 lines). */
+export function measureNodeBox(name: string, depth: number, extraRight = 0): NodeBox {
   const spec = DEPTH_BOX_SPECS[Math.min(depth, DEPTH_BOX_SPECS.length - 1)]!;
   const text = name.trim() || "Untitled";
-  const innerMax = spec.maxWidth - 2 * spec.paddingX;
-  const spaceW = 0.52 * spec.avgChar;
+  const overheadX = spec.overheadX + extraRight;
+  const maxWidth = spec.maxWidth + extraRight;
+  const singleLineW = estimateTextWidth(text, spec.avgChar);
 
+  if (singleLineW + overheadX <= maxWidth) {
+    return {
+      width: Math.max(spec.minWidth, Math.ceil(singleLineW + overheadX)),
+      height: Math.max(spec.minHeight, spec.lineHeight + 2 * spec.paddingY),
+    };
+  }
+
+  const innerMax = Math.max(40, maxWidth - overheadX);
+  const spaceW = 0.52 * spec.avgChar;
   let lines = 1;
   let lineW = 0;
   for (const word of text.split(/\s+/)) {
@@ -106,10 +116,7 @@ export function measureNodeBox(name: string, depth: number): NodeBox {
     lineW = Math.min(wordW, innerMax);
   }
 
-  const width =
-    lines === 1
-      ? Math.min(spec.maxWidth, Math.max(spec.minWidth, Math.ceil(lineW + 2 * spec.paddingX)))
-      : spec.maxWidth;
+  const width = maxWidth;
   const height = Math.max(spec.minHeight, lines * spec.lineHeight + 2 * spec.paddingY);
   return { width, height };
 }
