@@ -21,8 +21,8 @@ import {
 } from "./herdr.ts";
 import { mainWorkspace } from "./open.ts";
 import { effortArgs } from "./roleDefaults.ts";
-import type { Registry } from "./registry.ts";
-import { livePaneOf } from "./snapshot.ts";
+import { RegistryError, type Registry } from "./registry.ts";
+import { herdrProduct, livePaneOf } from "./snapshot.ts";
 
 export const WORKER_KINDS = ["claude", "codex", "agy"] as const;
 export type WorkerKind = (typeof WORKER_KINDS)[number];
@@ -34,6 +34,8 @@ export const WORKERS_TAB_LABEL = "workers";
 export const DEFAULT_AGY_MODEL = "gemini-4-hydrogen-high";
 const NULL_HEADROOM_SCORE = 50;
 const LOW_HEADROOM_THRESHOLD = 10;
+const SESSION_ROTATE_SKEW_MS = 5_000;
+const HAND_STARTED_ALERT_DEDUPE_MS = 24 * 60 * 60 * 1000;
 
 export class DispatchError extends Error {
   readonly status: number;
@@ -1192,6 +1194,17 @@ export class DispatchCoordinator {
     const deleted = map.delete(paneId);
     if (map.size === 0) this.workstreamReservations.delete(workstreamId);
     return deleted;
+  }
+
+  /** Updates a busy reservation's tracked agent/session when its worker rotates session in place. */
+  rebindReservationAgent(paneId: string, fromAgentId: string, toAgentId: string, toSessionId: string | null): void {
+    for (const map of this.workstreamReservations.values()) {
+      const res = map.get(paneId);
+      if (res && res.status === "busy" && res.agentId === fromAgentId) {
+        res.agentId = toAgentId;
+        res.sessionId = toSessionId;
+      }
+    }
   }
 
   /**
@@ -2518,6 +2531,85 @@ export class DispatchRuntime {
   }
 
   /**
+   * Moves open `dispatch_workers` records (and linked idea assignment via `moveAgentLinks`)
+   * when a dispatched worker's session rotates mid-run in the same pane and reconcile ends the
+   * old row and inserts a replacement row of the same kind.
+   */
+  followRotatedSessions(): { fromId: string; toId: string; paneId: string }[] {
+    const dr = this.findDispatchReg();
+    if (!dr) return [];
+    const openDispatches = dr.dispatchedWorkers().filter((r) => r.closed_at == null);
+    if (openDispatches.length === 0) return [];
+
+    const openDispatchAgentIds = new Set(openDispatches.map((r) => r.agent_id));
+    const reservationsByPane = new Map<string, SlotReservation[]>();
+    for (const res of this.coordinator.reservations()) {
+      const list = reservationsByPane.get(res.pane);
+      if (list) list.push(res);
+      else reservationsByPane.set(res.pane, [res]);
+    }
+    const moved: { fromId: string; toId: string; paneId: string }[] = [];
+
+    for (const rec of openDispatches) {
+      const oldRow = this.deps.registry.get(rec.agent_id);
+      if (!oldRow || oldRow.ended_at === null || oldRow.source !== "herdr") continue;
+      const paneId = oldRow.pane_id;
+      const oldProduct = herdrProduct(oldRow.kind);
+      if (!paneId || !oldProduct) continue;
+      if (this.inFlightPanes.has(paneId)) continue;
+      const paneReservations = reservationsByPane.get(paneId) ?? [];
+      // Skip panes held by a failed or different dispatch reservation; allow the worker's own
+      // active "busy" turn reservation so mid-run session rotations follow in place.
+      if (paneReservations.some((r) => r.status !== "busy" || r.agentId !== oldRow.id)) continue;
+
+      const minCreatedAt = oldRow.ended_at - SESSION_ROTATE_SKEW_MS;
+      const candidates = this.deps.registry
+        .liveRowsInPane(paneId)
+        .filter(
+          (c) =>
+            c.id !== oldRow.id &&
+            herdrProduct(c.kind) === oldProduct &&
+            c.created_at >= minCreatedAt &&
+            !openDispatchAgentIds.has(c.id),
+        );
+      if (candidates.length !== 1) continue;
+
+      const target = candidates[0]!;
+      const db = this.deps.registry.getDatabase();
+      db.exec("savepoint follow_rotated_session");
+      try {
+        this.deps.registry.moveAgentLinks(oldRow.id, target.id);
+        db.exec("release savepoint follow_rotated_session");
+      } catch (err) {
+        db.exec("rollback to savepoint follow_rotated_session");
+        db.exec("release savepoint follow_rotated_session");
+        if (err instanceof RegistryError) continue;
+        throw err;
+      }
+
+      openDispatchAgentIds.delete(oldRow.id);
+      openDispatchAgentIds.add(target.id);
+      this.coordinator.rebindReservationAgent(paneId, oldRow.id, target.id, target.agent_session ?? null);
+      if (this.agentIdByPane.get(paneId) === oldRow.id) {
+        this.agentIdByPane.set(paneId, target.id);
+      }
+      const prevSummary = this.summariesByAgent.get(oldRow.id);
+      if (prevSummary && !this.summariesByAgent.has(target.id)) {
+        this.summariesByAgent.set(target.id, prevSummary);
+        this.summariesByAgent.delete(oldRow.id);
+      }
+      moved.push({ fromId: oldRow.id, toId: target.id, paneId });
+    }
+
+    return moved;
+  }
+
+  private wasRecentlyAlerted(ws: WorkstreamView, text: string, now: number): boolean {
+    if (!ws.mainId) return false;
+    return this.deps.registry.hasRecentMessage(ws.mainId, text, now - HAND_STARTED_ALERT_DEDUPE_MS);
+  }
+
+  /**
    * Detects hand-started agent panes inside any workstream's `"workers"` tab and alerts Main once
    * per episode, skipping active dispatched workers, reservations, and in-flight dispatch launches.
    */
@@ -2526,12 +2618,14 @@ export class DispatchRuntime {
     tabs: readonly HerdrTab[],
     workspaces: readonly { workspace_id: string; label?: string | null }[] = [],
   ): { workstreamId: string; paneId: string; text: string }[] {
+    this.followRotatedSessions();
     const dr = this.findDispatchReg();
     const dispatchedIds = new Set(dr ? dr.dispatchedWorkers().filter((r) => r.closed_at == null).map((r) => r.agent_id) : []);
     const wsList = s.workstreams ?? [];
     const places = placeIndex(s.agents, wsList, s.ideas ?? [], s.boardSeats ?? []);
     const workerTabs = tabs.filter((t) => t.label === WORKERS_TAB_LABEL);
     if (workerTabs.length === 0) return [];
+    const now = this.now();
 
     const wsForWorkspace = new Map<string, WorkstreamView>();
     for (const ws of wsList) {
@@ -2563,9 +2657,10 @@ export class DispatchRuntime {
 
         const alertKey = `${ws.id}:${a.id || paneId}`;
         if (this.handStartedTabAlerted.has(alertKey)) continue;
-        this.handStartedTabAlerted.add(alertKey);
 
         const text = `[Agent Manager] ${ws.name}: hand-started ${a.kind} pane ${paneId} (${a.title}) appeared in the "${WORKERS_TAB_LABEL}" tab without op:"dispatch". Close it and start workers only through op:"dispatch".`;
+        this.handStartedTabAlerted.add(alertKey);
+        if (this.wasRecentlyAlerted(ws, text, now)) continue;
         alerts.push({ workstreamId: ws.id, paneId, text });
         void this.deps.alertMain(s, ws, text);
       }
@@ -2583,9 +2678,10 @@ export class DispatchRuntime {
   }): boolean {
     const alertKey = `${input.ws.id}:${input.agent.id || input.agent.key}`;
     if (this.handStartedAssignAlerted.has(alertKey)) return false;
-    this.handStartedAssignAlerted.add(alertKey);
     const ref = livePaneOf(input.agent) ?? input.agent.key;
     const text = `[Agent Manager] ${input.ws.name}: worker ${ref} (${input.agent.title}) was assigned via op:"assign"${input.label ? ` as "${input.label}"` : ""}, but dispatch did not start it. Start workers only through op:"dispatch".`;
+    this.handStartedAssignAlerted.add(alertKey);
+    if (this.wasRecentlyAlerted(input.ws, text, this.now())) return false;
     void this.deps.alertMain(input.snapshot, input.ws, text);
     return true;
   }

@@ -199,6 +199,7 @@ async function refresh(): Promise<void> {
     const rows = registry.reconcile(raw.agents, now, herdrOk, {
       verifyAgySession: (input) => agyCliReader.verify(input, now),
     });
+    dispatchRuntime.followRotatedSessions();
     // Places (4.15): no herdr pane labels are read or written any more; the idea map and the
     // workstream's stored orchestrator place every agent.
     // herdr agents that exited stay visible as "stopped" for AM_MAX_AGE_HOURS (workstream threads always),
