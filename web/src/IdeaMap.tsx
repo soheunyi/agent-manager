@@ -1,7 +1,7 @@
 // The workstream is the center of its idea map. Each node opens its details and actions in IdeaPanel.
 
 import "@xyflow/react/dist/style.css";
-import { computeMapBounds, fitMinZoom, measureNodeBox, radialLayout, type NodeBox } from "./radialLayout.ts";
+import { badgeRightPadding, computeMapBounds, fitMinZoom, measureNodeBox, radialLayout, type NodeBox } from "./radialLayout.ts";
 import { BaseEdge, Controls, Handle, Position, ReactFlow, type Edge, type EdgeProps, type Node as FlowNode, type NodeProps, type ReactFlowInstance } from "@xyflow/react";
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { IDEA_STATUSES, type AgentView, type BoardSeatView, type FindingView, type IdeaDetail, type IdeaView, type MessageView, type WorkstreamView } from "../../shared/types.ts";
@@ -123,7 +123,11 @@ function computeTreeMeta(nodes: readonly MapNode[]): {
 }
 
 type IdeaNodeData = { node: MapNode; depth: number; branchIndex: number | null };
-type IdeaEdgeData = { depth: number };
+type IdeaEdgeData = { depth: number; branchIndex: number; done: boolean };
+
+function basePaddingRight(depth: number): number {
+  return depth === 0 ? 20 : depth === 1 ? 14 : 12;
+}
 
 /** Smooth radial cubic bezier connecting parent box center to child box center. */
 function mindMapEdgePath(sx: number, sy: number, tx: number, ty: number, depth: number): string {
@@ -149,6 +153,9 @@ function mindMapEdgePath(sx: number, sy: number, tx: number, ty: number, depth: 
 
 function MindMapEdge({ id, sourceX, sourceY, targetX, targetY, data, style }: EdgeProps<Edge<IdeaEdgeData>>) {
   const depth = data?.depth ?? 1;
+  const branchIndex = data?.branchIndex ?? 0;
+  const color = `var(--branch-${branchIndex})`;
+  const stroke = data?.done ? `color-mix(in srgb, ${color} 48%, var(--map-bg))` : color;
   const path = mindMapEdgePath(sourceX, sourceY, targetX, targetY, depth);
   return (
     <BaseEdge
@@ -156,8 +163,8 @@ function MindMapEdge({ id, sourceX, sourceY, targetX, targetY, data, style }: Ed
       path={path}
       style={{
         ...style,
-        stroke: "var(--map-edge)",
-        strokeWidth: 1.25,
+        stroke,
+        strokeWidth: 1.75,
         strokeLinecap: "round",
       }}
     />
@@ -169,11 +176,8 @@ function IdeaBox({ data: { node, depth, branchIndex } }: NodeProps<FlowNode<Idea
   const idea = node.idea;
   const agent = ideaAgent(node, props.ws, props.allAgents);
   const selected = open === node.id;
-  const hasPill = Boolean(idea?.pending || agent?.queued);
-  const hasBadges = Boolean(hasPill || agent);
   const classes = [
     "idea-node nodrag nopan", `depth-${Math.min(depth, 2)}`, `i-${idea?.status ?? "root"}`,
-    hasBadges && "has-badges", hasPill && "has-pill",
     idea?.pending && "pending", selected && "selected",
   ].filter(Boolean).join(" ");
   const label = [
@@ -181,9 +185,15 @@ function IdeaBox({ data: { node, depth, branchIndex } }: NodeProps<FlowNode<Idea
     agent ? `${agent.title}, ${agent.status}` : "no thread yet",
     agent?.queued ? `${agent.queued} queued` : null,
   ].filter(Boolean).join(", ");
-  const branchStyle = branchIndex !== null
-    ? ({ "--branch-color": `var(--branch-${branchIndex})` } as CSSProperties)
-    : undefined;
+  const baseRight = basePaddingRight(depth);
+  const rightPad = badgeRightPadding(
+    { pending: Boolean(idea?.pending), hasThread: Boolean(agent), queued: agent?.queued },
+    baseRight,
+  );
+  const buttonStyle: CSSProperties = {
+    ...(branchIndex !== null ? { "--branch-color": `var(--branch-${branchIndex})` } : {}),
+    ...(rightPad > baseRight ? { paddingRight: rightPad } : {}),
+  };
 
   return (
     <>
@@ -191,7 +201,7 @@ function IdeaBox({ data: { node, depth, branchIndex } }: NodeProps<FlowNode<Idea
       <button
         type="button"
         className={classes}
-        style={branchStyle}
+        style={buttonStyle}
         aria-label={label}
         aria-expanded={selected}
         title={idea?.description ? `${node.name}\n${idea.description}` : node.name}
@@ -217,27 +227,47 @@ const EDGE_TYPES = { mindmap: MindMapEdge };
 
 export function IdeaMap(props: IdeaMapProps) {
   const { ws, ideas, flash } = props;
+  const [fontsReady, setFontsReady] = useState(0);
+  useEffect(() => {
+    if (typeof document === "undefined" || !("fonts" in document)) return;
+    let active = true;
+    void document.fonts.ready.then(() => {
+      if (active) setFontsReady((n) => n + 1);
+    });
+    return () => { active = false; };
+  }, []);
   // Live updates arrive every few seconds with new arrays; rebuild the map only when the ideas change.
   const ideasKey = JSON.stringify([ws.id, ws.name, ideas]);
   const nodes = useMemo(() => mapNodes(ws, ideas), [ideasKey]);
-  const layoutKey = JSON.stringify(
+  const { depths, branches } = useMemo(() => computeTreeMeta(nodes), [nodes]);
+  const layoutKey = JSON.stringify([
+    fontsReady,
     nodes.map((n) => {
+      const depth = depths.get(n.id) ?? 0;
+      const baseRight = basePaddingRight(depth);
       const agent = ideaAgent(n, ws, props.allAgents);
-      const badgePad = n.idea?.pending || agent?.queued ? 28 : agent ? 14 : 0;
-      return [n.id, n.parentId, n.name, badgePad] as const;
+      const rightPad = badgeRightPadding(
+        { pending: Boolean(n.idea?.pending), hasThread: Boolean(agent), queued: agent?.queued },
+        baseRight,
+      );
+      return [n.id, n.parentId, n.name, Math.max(0, rightPad - baseRight)] as const;
     }),
-  );
-  const { depths, branches, boxes, positions, bounds } = useMemo(() => {
-    const { depths, branches } = computeTreeMeta(nodes);
+  ]);
+  const { boxes, positions, bounds } = useMemo(() => {
     const boxes = new Map<string, NodeBox>();
     for (const node of nodes) {
+      const depth = depths.get(node.id) ?? 0;
+      const baseRight = basePaddingRight(depth);
       const agent = ideaAgent(node, ws, props.allAgents);
-      const badgePad = node.idea?.pending || agent?.queued ? 28 : agent ? 14 : 0;
-      boxes.set(node.id, measureNodeBox(node.name, depths.get(node.id) ?? 0, badgePad));
+      const rightPad = badgeRightPadding(
+        { pending: Boolean(node.idea?.pending), hasThread: Boolean(agent), queued: agent?.queued },
+        baseRight,
+      );
+      boxes.set(node.id, measureNodeBox(node.name, depth, Math.max(0, rightPad - baseRight)));
     }
     const positions = radialLayout(nodes.map((node) => ({ id: node.id, parentId: node.parentId, ...boxes.get(node.id)! })));
     const bounds = computeMapBounds(positions, boxes);
-    return { depths, branches, boxes, positions, bounds };
+    return { boxes, positions, bounds };
   }, [layoutKey]);
   const flowNodes: FlowNode<IdeaNodeData>[] = useMemo(() => nodes.map((node) => {
     const { x, y, depth } = positions.get(node.id)!;
@@ -250,8 +280,12 @@ export function IdeaMap(props: IdeaMapProps) {
   const edges: Edge<IdeaEdgeData>[] = useMemo(() => nodes.flatMap((node) => node.parentId === null ? [] : [{
     id: `${node.parentId}->${node.id}`, source: node.parentId, target: node.id,
     type: "mindmap", className: node.idea?.pending ? "pending" : "",
-    data: { depth: depths.get(node.id) ?? 1 },
-  }]), [nodes, depths]);
+    data: {
+      depth: depths.get(node.id) ?? 1,
+      branchIndex: branches.get(node.id) ?? 0,
+      done: node.idea?.status === "done" || node.idea?.status === "dropped",
+    },
+  }]), [nodes, depths, branches]);
   const height = useMemo(() => Math.min(760, Math.max(180, bounds.height * 0.8 + 48)), [bounds]);
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const [canvasSize, setCanvasSize] = useState<{ width: number; height: number }>({ width: 900, height });

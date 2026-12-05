@@ -52,23 +52,103 @@ const RING_GAP = 42;
 const NODE_GAP = 20;
 
 const DEPTH_BOX_SPECS = [
-  { minWidth: 160, maxWidth: 300, overheadX: 48, paddingY: 14, lineHeight: 22, minHeight: 54, avgChar: 10.8 },
-  { minWidth: 120, maxWidth: 260, overheadX: 54, paddingY: 10, lineHeight: 20, minHeight: 42, avgChar: 8.6 },
-  { minWidth: 96, maxWidth: 220, overheadX: 48, paddingY: 8, lineHeight: 18, minHeight: 34, avgChar: 7.8 },
+  {
+    minWidth: 160,
+    maxWidth: 300,
+    overheadX: 44,
+    paddingY: 12,
+    lineHeight: 24,
+    minHeight: 52,
+    avgChar: 10.8,
+    font: '600 18px "Geist", Inter, system-ui, sans-serif',
+  },
+  {
+    minWidth: 120,
+    maxWidth: 260,
+    overheadX: 48,
+    paddingY: 10,
+    lineHeight: 20,
+    minHeight: 42,
+    avgChar: 8.6,
+    font: '400 14px "Geist", Inter, system-ui, sans-serif',
+  },
+  {
+    minWidth: 96,
+    maxWidth: 220,
+    overheadX: 44,
+    paddingY: 8,
+    lineHeight: 18,
+    minHeight: 36,
+    avgChar: 7.8,
+    font: '400 13px "Geist", Inter, system-ui, sans-serif',
+  },
 ] as const;
+
+export interface BadgeMetricsInput {
+  pending?: boolean;
+  hasThread?: boolean;
+  queued?: number;
+}
+
+/** Compute exact CSS padding-right (in px) needed so card text never overlaps top-right badges. */
+export function badgeRightPadding({ pending, hasThread, queued }: BadgeMetricsInput, baseRight = 14): number {
+  const parts: number[] = [];
+  if (pending) parts.push(18);
+  if (queued && queued > 0) {
+    parts.push(Math.max(18, Math.ceil(String(queued).length * 7.2 + 10)));
+  }
+  if (hasThread) parts.push(8);
+  if (parts.length === 0) return baseRight;
+  const badgesWidth = parts.reduce((sum, w) => sum + w, 0) + (parts.length - 1) * 4;
+  return 8 + badgesWidth + 8;
+}
 
 function defaultRadius(depth: number): number {
   return depth === 0 ? 85 : depth === 1 ? 60 : 46;
 }
 
+function isWideGlyph(ch: string): boolean {
+  const code = ch.codePointAt(0) ?? 0;
+  return (
+    (code >= 0x1100 && code <= 0x11ff) ||
+    (code >= 0x3000 && code <= 0x30ff) ||
+    (code >= 0x3130 && code <= 0x318f) ||
+    (code >= 0x3400 && code <= 0x4dbf) ||
+    (code >= 0x4e00 && code <= 0x9fff) ||
+    (code >= 0xac00 && code <= 0xd7af) ||
+    (code >= 0xf900 && code <= 0xfaff) ||
+    (code >= 0xff00 && code <= 0xffef)
+  );
+}
+
 function charWidthFactor(ch: string): number {
+  if (isWideGlyph(ch)) return 1.75;
   if ("ilI1.,:;|!'` ".includes(ch)) return 0.52;
-  if ("MWmw@%".includes(ch)) return 1.32;
-  if (ch >= "A" && ch <= "Z") return 1.12;
+  if ("MWmw@%".includes(ch)) return 1.48;
+  if (ch >= "A" && ch <= "Z") return 1.15;
   return 1;
 }
 
-function estimateTextWidth(text: string, avgChar: number): number {
+let measureCtx: CanvasRenderingContext2D | null | undefined;
+
+function getMeasureContext(): CanvasRenderingContext2D | null {
+  if (measureCtx !== undefined) return measureCtx;
+  if (typeof document === "undefined") {
+    measureCtx = null;
+    return null;
+  }
+  const canvas = document.createElement("canvas");
+  measureCtx = canvas.getContext("2d");
+  return measureCtx;
+}
+
+function measureTextWidth(text: string, font: string, avgChar: number): number {
+  const ctx = getMeasureContext();
+  if (ctx) {
+    ctx.font = font;
+    const measured = ctx.measureText(text).width;
+    if (measured > 0) return Math.ceil(measured) + 2;
+  }
   let width = 0;
   for (const ch of text) width += charWidthFactor(ch) * avgChar;
   return width;
@@ -80,21 +160,21 @@ export function measureNodeBox(name: string, depth: number, extraRight = 0): Nod
   const text = name.trim() || "Untitled";
   const overheadX = spec.overheadX + extraRight;
   const maxWidth = spec.maxWidth + extraRight;
-  const singleLineW = estimateTextWidth(text, spec.avgChar);
+  const singleLineW = measureTextWidth(text, spec.font, spec.avgChar);
 
   if (singleLineW + overheadX <= maxWidth) {
     return {
-      width: Math.max(spec.minWidth, Math.ceil(singleLineW + overheadX)),
+      width: Math.max(spec.minWidth + extraRight, Math.ceil(singleLineW + overheadX)),
       height: Math.max(spec.minHeight, spec.lineHeight + 2 * spec.paddingY),
     };
   }
 
   const innerMax = Math.max(40, maxWidth - overheadX);
-  const spaceW = 0.52 * spec.avgChar;
+  const spaceW = measureTextWidth(" ", spec.font, spec.avgChar);
   let lines = 1;
   let lineW = 0;
   for (const word of text.split(/\s+/)) {
-    let wordW = estimateTextWidth(word, spec.avgChar);
+    let wordW = measureTextWidth(word, spec.font, spec.avgChar);
     if (lineW === 0) {
       while (wordW > innerMax && lines < 3) {
         lines++;

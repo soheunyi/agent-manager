@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { computeMapBounds, fitMinZoom, fitZoomForBounds, measureNodeBox, radialLayout, type NodeBox, type RadialNode } from "../web/src/radialLayout.ts";
+import { badgeRightPadding, computeMapBounds, fitMinZoom, fitZoomForBounds, measureNodeBox, radialLayout, type NodeBox, type RadialNode } from "../web/src/radialLayout.ts";
 
 const root = { id: "workstream", parentId: null };
 const tree: RadialNode[] = [root];
@@ -143,5 +143,30 @@ describe("radial box layout and fit zoom", () => {
     expect(zoom).toBeLessThanOrEqual(1);
     expect(bounds.width * zoom).toBeLessThanOrEqual(canvas.width * 0.8 + 1e-6);
     expect(bounds.height * zoom).toBeLessThanOrEqual(canvas.height * 0.8 + 1e-6);
+  });
+
+  it("reserves dynamic right padding for multi-badge cards like pending + thread + 123 queued", () => {
+    const baseRight = 12;
+    const unbadged = badgeRightPadding({}, baseRight);
+    const dotOnly = badgeRightPadding({ hasThread: true }, baseRight);
+    const full = badgeRightPadding({ pending: true, hasThread: true, queued: 123 }, baseRight);
+    expect(unbadged).toBe(baseRight);
+    expect(dotOnly).toBeGreaterThan(unbadged);
+    // ?, 123 pill, dot, gaps, and clearance must exceed the old 42 px cap.
+    expect(full).toBeGreaterThan(60);
+
+    const plainBox = measureNodeBox("mmmmmm", 2);
+    const badgedBox = measureNodeBox("mmmmmm", 2, full - baseRight);
+    expect(badgedBox.height).toBe(plainBox.height);
+    expect(badgedBox.width).toBeGreaterThanOrEqual(plainBox.width + (full - baseRight));
+  });
+
+  it("keeps short Korean names on one line below max width on level-1 cards", () => {
+    const shortBox = measureNodeBox("A", 1);
+    const koreanBox = measureNodeBox("논문 연구 계획", 1);
+    expect(koreanBox.height).toBe(shortBox.height);
+    // 6 Hangul syllables at 14px + 2 spaces need at least ~92px of text width plus ~48px card padding/dot.
+    expect(koreanBox.width).toBeGreaterThanOrEqual(140);
+    expect(koreanBox.width).toBeLessThan(260);
   });
 });

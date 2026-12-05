@@ -19,19 +19,27 @@
   --role-ui: #8a4fd0;
   --role-orch: #2f6fdb;
   --role-review: #b5651d;
-  --branch-0: #6278a8;
-  --branch-1: #4e8c7e;
-  --branch-2: #846aa8;
-  --branch-3: #b07d4f;
-  --branch-4: #b56576;
-  --branch-5: #5e8c61;
-  --branch-6: #51869e;
-  --branch-7: #9a6c8e;
-  --map-root-bg: #18181b;
-  --map-root-fg: #fafafa;
+  --branch-0: #6b7fd7;
+  --branch-1: #4f9d8a;
+  --branch-2: #a07cc5;
+  --branch-3: #c78355;
+  --branch-4: #c96b84;
+  --branch-5: #5e9c6a;
+  --branch-6: #5390b8;
+  --branch-7: #b37ba4;
+  --map-bg: #fafafa;
   --map-card-bg: #ffffff;
-  --map-edge: #b4b4ac;
-  --map-hover-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+  --map-text: #18181b;
+  --map-muted: #71717a;
+  --map-border: #e4e4e7;
+  --map-border-done: #ececee;
+  --map-pending-border: #a1a1aa;
+  --map-pending-bg: #fef3c7;
+  --map-pending-fg: #92400e;
+  --map-queued-bg: #f4f4f5;
+  --map-queued-fg: #52525b;
+  --map-selected: #2563eb;
+  --map-hover-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
   --term-bg: #1f1f1d;
   --term-fg: #e6e6e1;
   --radius: 10px;
@@ -60,18 +68,26 @@
     --role-ui: #b58ae8;
     --role-orch: #6b9cf0;
     --role-review: #e09a55;
-    --branch-0: #7f97c4;
-    --branch-1: #6ea89b;
-    --branch-2: #a38bc4;
-    --branch-3: #c9996b;
-    --branch-4: #cb8292;
-    --branch-5: #7ea881;
-    --branch-6: #71a2b8;
-    --branch-7: #b58aa9;
-    --map-root-bg: #f4f4f2;
-    --map-root-fg: #18181b;
-    --map-card-bg: #242422;
-    --map-edge: #52524c;
+    --branch-0: #8598e6;
+    --branch-1: #63b5a1;
+    --branch-2: #b492d6;
+    --branch-3: #d9996d;
+    --branch-4: #db8299;
+    --branch-5: #74b380;
+    --branch-6: #6da7cf;
+    --branch-7: #c792b9;
+    --map-bg: #161615;
+    --map-card-bg: #222220;
+    --map-text: #ecece8;
+    --map-muted: #989892;
+    --map-border: #353532;
+    --map-border-done: #2c2c29;
+    --map-pending-border: #6b6b66;
+    --map-pending-bg: #3b2a12;
+    --map-pending-fg: #fde68a;
+    --map-queued-bg: #2e2e2b;
+    --map-queued-fg: #c2c2bc;
+    --map-selected: #60a5fa;
     --map-hover-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
     --term-bg: #0f0f0e;
     --term-fg: #e6e6e1;
@@ -1148,30 +1164,30 @@ ul {
 .idea-canvas {
   min-width: 0;
   height: 100%;
-  background: var(--bg);
-  --xy-background-color: var(--bg);
-  --xy-edge-stroke: var(--map-edge);
+  background: var(--map-bg);
+  font-family: "Geist", Inter, system-ui, sans-serif;
+  --xy-background-color: var(--map-bg);
   --xy-controls-button-background-color: var(--map-card-bg);
   --xy-controls-button-background-color-hover: var(--hover);
-  --xy-controls-button-color: var(--muted);
-  --xy-controls-button-color-hover: var(--text);
-  --xy-controls-button-border-color: var(--line);
+  --xy-controls-button-color: var(--map-muted);
+  --xy-controls-button-color-hover: var(--map-text);
+  --xy-controls-button-border-color: var(--map-border);
 }
 .idea-canvas .react-flow__controls {
   box-shadow: none;
-  border: 1px solid var(--line);
+  border: 1px solid var(--map-border);
   border-radius: 8px;
   overflow: hidden;
   background: var(--map-card-bg);
 }
 .idea-canvas .react-flow__controls-button {
-  border-bottom-color: var(--line);
+  border-bottom-color: var(--map-border);
 }
 .idea-canvas .react-flow__node {
   transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .idea-canvas .react-flow__edge.pending path {
-  stroke-dasharray: 5 4;
+  stroke-dasharray: 4 5;
 }
 /* A zero-size handle puts both ends of each edge exactly at the node centers. */
 .idea-canvas .react-flow__handle {
@@ -1193,15 +1209,15 @@ ul {
   gap: 8px;
   width: 100%;
   height: 100%;
-  padding: 8px 14px;
-  border-radius: 8px;
-  border: 1px solid var(--line-strong);
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--map-border);
   background: var(--map-card-bg);
-  color: var(--text);
+  color: var(--map-text);
   font-family: inherit;
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 400;
-  line-height: 1.4;
+  line-height: 18px;
   text-align: left;
   pointer-events: auto;
   cursor: pointer;
@@ -1212,53 +1228,46 @@ ul {
 }
 .idea-node.depth-0 {
   justify-content: center;
-  padding: 14px 22px;
-  border-radius: 10px;
-  border-color: var(--map-root-bg);
-  background: var(--map-root-bg);
-  color: var(--map-root-fg);
-  font-size: 17px;
+  padding: 12px 20px;
+  border-radius: 12px;
+  border: 1.5px solid var(--map-text);
+  background: var(--map-card-bg);
+  color: var(--map-text);
+  font-size: 18px;
   font-weight: 600;
-  line-height: 1.3;
+  line-height: 24px;
+  letter-spacing: -0.02em;
   text-align: center;
 }
 .idea-node.depth-1 {
-  padding: 10px 16px;
+  gap: 10px;
+  padding: 10px 14px;
   font-size: 14px;
-  line-height: 1.4;
-}
-.idea-node.has-badges {
-  padding-right: 28px;
-}
-.idea-node.depth-0.has-badges {
-  padding-right: 36px;
-}
-.idea-node.has-pill {
-  padding-right: 42px;
+  line-height: 20px;
 }
 .idea-node.i-done,
 .idea-node.i-dropped {
-  border-color: var(--line);
-  color: var(--muted);
+  border-color: var(--map-border-done);
+  color: var(--map-muted);
 }
 .idea-node.i-done .idea-branch-dot,
 .idea-node.i-dropped .idea-branch-dot {
-  opacity: 0.45;
+  background: color-mix(in srgb, var(--branch-color) 48%, var(--map-card-bg));
 }
 .idea-node.i-active {
-  border-color: color-mix(in srgb, var(--done) 55%, var(--line-strong));
+  border-color: color-mix(in srgb, var(--done) 55%, var(--map-border));
 }
 .idea-node.pending {
   border-style: dashed;
-  border-color: color-mix(in srgb, var(--blocked) 70%, var(--line-strong));
+  border-color: var(--map-pending-border);
 }
 .idea-node.selected {
   border-width: 2px;
-  border-color: var(--working);
+  border-color: var(--map-selected);
   box-shadow: none;
 }
 .idea-node:focus-visible {
-  outline: 2px solid var(--working);
+  outline: 2px solid var(--map-selected);
   outline-offset: 2px;
 }
 .idea-branch-dot {
@@ -1278,31 +1287,36 @@ ul {
 }
 .idea-badges {
   position: absolute;
-  top: 6px;
-  right: 6px;
+  top: 7px;
+  right: 8px;
   display: inline-flex;
   align-items: center;
   gap: 4px;
   pointer-events: none;
 }
 .idea-node .pill {
-  min-width: 14px;
-  height: 14px;
-  padding: 0 4px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
   border: none;
-  font-size: 10px;
-  line-height: 14px;
-  font-weight: 600;
+  border-radius: 9px;
+  font-size: 11px;
+  line-height: 18px;
+  font-weight: 500;
+  text-align: center;
 }
 .idea-node .p-blocked {
-  background-color: color-mix(in srgb, var(--blocked) 16%, var(--map-card-bg));
+  background-color: var(--map-pending-bg);
+  color: var(--map-pending-fg);
+  font-weight: 600;
 }
 .idea-node .p-queued {
-  background-color: color-mix(in srgb, var(--active) 16%, var(--map-card-bg));
+  background-color: var(--map-queued-bg);
+  color: var(--map-queued-fg);
 }
 .idea-thread {
-  width: 7px;
-  height: 7px;
+  width: 8px;
+  height: 8px;
   box-shadow: none;
 }
 @media (prefers-reduced-motion: reduce) {
