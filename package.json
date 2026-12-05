@@ -2,6 +2,7 @@
   "name": "agent-manager",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "description": "Local web overview of coding agents running in herdr and in desktop apps",
   "engines": {
