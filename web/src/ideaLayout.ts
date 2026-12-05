@@ -262,38 +262,21 @@ export function fitMinZoom(bounds: Bounds, canvas: Bounds, padding = 0.1, defaul
   return Math.min(1, defaultFloor, fit * 0.95);
 }
 
-export interface FocusTarget {
-  x: number;
-  y: number;
-  zoom: number;
-}
-
-/**
- * Compute a readable center & zoom for a selected node on the given canvas.
- * Ensures the card fits inside the canvas while keeping projected label text legible.
- */
-export function focusViewportForNode(
-  nodePos: { x: number; y: number },
-  nodeBox: NodeBox,
-  parentPos: { x: number; y: number } | undefined,
-  canvas: Bounds,
-): FocusTarget {
-  const cw = Math.max(1, canvas.width);
-  const ch = Math.max(1, canvas.height);
-  const zoom = Math.min(1, (cw * 0.82) / Math.max(1, nodeBox.width), (ch * 0.72) / Math.max(1, nodeBox.height));
-  let cx = nodePos.x;
-  let cy = nodePos.y;
-  if (parentPos) {
-    const visibleW = cw / zoom;
-    const maxShift = Math.max(0, visibleW / 2 - nodeBox.width / 2 - 32);
-    const dx = parentPos.x - nodePos.x;
-    const dy = parentPos.y - nodePos.y;
-    const dist = Math.hypot(dx, dy);
-    if (dist > 1 && maxShift > 0) {
-      const shift = Math.min(dist * 0.12, maxShift);
-      cx += (dx / dist) * shift;
-      cy += (dy / dist) * shift * 0.5;
-    }
+/** Pan only far enough to keep a selected card visible at the user's current zoom. */
+export function revealNode(
+  center: Center, box: NodeBox, canvas: Bounds, viewport: Center & { zoom: number },
+) {
+  const { zoom } = viewport;
+  function offset(current: number, coordinate: number, size: number, available: number) {
+    const half = size * zoom / 2;
+    const lower = 12 + half - coordinate * zoom;
+    const upper = available - 12 - half - coordinate * zoom;
+    if (lower > upper) return available / 2 - coordinate * zoom;
+    return Math.max(lower, Math.min(upper, current));
   }
-  return { x: cx, y: cy, zoom };
+  return {
+    x: offset(viewport.x, center.x, box.width, canvas.width),
+    y: offset(viewport.y, center.y, box.height, canvas.height),
+    zoom,
+  };
 }

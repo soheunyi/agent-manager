@@ -13,7 +13,7 @@ import {
   workstreamBranches,
   workstreamWorkerStatus,
 } from "../../shared/following.ts";
-import { placeIndex } from "../../shared/places.ts";
+import { placeIndex, workstreamOrder } from "../../shared/places.ts";
 import { ago, SOURCE_NAME } from "./format.ts";
 import { partitionSubagents, SHOW_SUBAGENTS_KEY, SUBAGENT_FOLD_KEY, subagentFoldLabel } from "./subagentFold.ts";
 import { WORKER_STATUS_WORD, WorkstreamWorkerList } from "./WorkerVisibility.tsx";
@@ -282,7 +282,11 @@ export function WorkstreamCard(
     [members, props.showAllSubagents],
   );
   const hasAdvisors = boardSeats.some((s) => s.workstreamId === ws.id && s.active);
-  const memberForest = useMemo(() => buildForest(visibleMembers), [visibleMembers]);
+  const memberForest = useMemo(() => buildForest(visibleMembers, {
+    compare: workstreamOrder(places),
+    // Native subagents retain their folds. Named workstream rows sort independently of legacy parent links.
+    parentKey: a => places.of(a).kind === "subagent" ? a.parentKey : null,
+  }), [visibleMembers, places]);
   const threads = visibleMembers.filter((a) => a.id && ws.threadIds.includes(a.id));
   const hidden = visibleMembers.filter((a) => !(a.id && ws.threadIds.includes(a.id)));
   const dispatchQueueCount =

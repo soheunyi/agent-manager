@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { branchOffsets, badgeRightPadding, computeMapBounds, fitMinZoom, fitZoomForBounds, focusViewportForNode, measureNodeBox, treeLayout, type NodeBox, type TreeNodeBox } from "../web/src/ideaLayout.ts";
+import { branchOffsets, badgeRightPadding, computeMapBounds, fitMinZoom, fitZoomForBounds, revealNode, measureNodeBox, treeLayout, type NodeBox, type TreeNodeBox } from "../web/src/ideaLayout.ts";
 
 describe("compact idea tree", () => {
   it("places each generation to the right and stacks siblings without overlapping", () => {
@@ -142,15 +142,11 @@ describe("compact idea tree", () => {
     expect(koreanBox.width).toBeLessThan(260);
   });
 
-  it("focuses a selected card at readable zoom when the panel narrows the canvas", () => {
-    const box = measureNodeBox("Search for attractive ideas for writing paper", 1, 12);
-    const target = focusViewportForNode({ x: 320, y: 0 }, box, { x: 0, y: 0 }, { width: 530, height: 560 });
-    expect(target.zoom).toBe(1);
-    expect(target.x).toBeLessThan(320);
-    expect(target.x).toBeGreaterThan(200);
-
-    const narrow = focusViewportForNode({ x: 320, y: 0 }, box, { x: 0, y: 0 }, { width: 280, height: 320 });
-    expect(narrow.zoom).toBeLessThan(1);
-    expect(narrow.zoom).toBeGreaterThan(0.7);
+  it("preserves zoom and pans only axes on which the card is clipped", () => {
+    const box = { width: 200, height: 50 };
+    const viewport = { x: 20, y: 10, zoom: 0.75 };
+    const canvas = { width: 320, height: 400 };
+    expect(revealNode({ x: 200, y: 200 }, box, canvas, viewport)).toEqual(viewport);
+    expect(revealNode({ x: 400, y: 200 }, box, canvas, viewport)).toEqual({ x: -67, y: 10, zoom: 0.75 });
   });
 });

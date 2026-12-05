@@ -29,13 +29,17 @@ export const STATUS_URGENCY: Record<AgentStatus, number> = {
  * Turns parent links into a forest. A link to a missing parent, or a link that is part of a
  * cycle, is ignored and the agent becomes a root. Each agent appears once.
  */
-export function buildForest(agents: AgentView[]): TreeNode[] {
+export function buildForest(
+  agents: AgentView[],
+  options: { compare?: (a: AgentView, b: AgentView) => number; parentKey?: (a: AgentView) => string | null } = {},
+): TreeNode[] {
   const nodes = new Map<string, TreeNode>();
   for (const a of agents) nodes.set(a.key, { agent: a, children: [] });
 
   // An agent is a root when its parent is missing or when its parent chain loops.
   const parentOf = (key: string): string | null => {
-    const p = nodes.get(key)?.agent.parentKey ?? null;
+    const agent = nodes.get(key)!.agent;
+    const p = options.parentKey ? options.parentKey(agent) : agent.parentKey;
     return p && nodes.has(p) ? p : null;
   };
   const inCycle = (key: string): boolean => {
@@ -53,12 +57,10 @@ export function buildForest(agents: AgentView[]): TreeNode[] {
     if (parent && !inCycle(node.agent.key)) nodes.get(parent)!.children.push(node);
     else roots.push(node);
   }
+  const compare = options.compare ?? ((a: AgentView, b: AgentView) =>
+    STATUS_URGENCY[a.status] - STATUS_URGENCY[b.status] || (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0));
   const sortRec = (list: TreeNode[]) => {
-    list.sort(
-      (x, y) =>
-        STATUS_URGENCY[x.agent.status] - STATUS_URGENCY[y.agent.status] ||
-        (y.agent.lastActivityAt ?? 0) - (x.agent.lastActivityAt ?? 0),
-    );
+    list.sort((x, y) => compare(x.agent, y.agent));
     for (const n of list) sortRec(n.children);
   };
   sortRec(roots);
