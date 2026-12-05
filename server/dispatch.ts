@@ -2508,6 +2508,10 @@ export class DispatchRuntime {
         }
       } else if (ev.kind === "stopped") {
         sawDispatchedTurnEnd = true;
+        // The event names a pane, not an agent. After a restart in place, the pane already holds the
+        // new worker, so the lookup above can return it. Never close the record of an agent that is live.
+        const row = this.deps.registry.get(mappedId);
+        if (row && row.ended_at === null) continue;
         dr.closeDispatched(mappedId, now);
         if (this.agentIdByPane.get(ev.ref) === mappedId) {
           this.agentIdByPane.delete(ev.ref);
