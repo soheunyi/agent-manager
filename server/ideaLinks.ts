@@ -323,10 +323,26 @@ export class IdeaLinkStore {
     return toIdeaLinkView(this.getLink(id)!);
   }
 
-  /** Permanently deletes a link record. */
-  deleteLink(id: string): { id: string } {
-    if (!this.getLink(id)) throw new RegistryError(404, "unknown idea link");
-    this.db.prepare("delete from idea_links where id = ?").run(id);
+  /** Permanently deletes a currently revoked link record when it matches the page's expected revision. */
+  deleteLink(id: string, opts: { expectedRevision?: number } = {}): { id: string } {
+    const row = this.getLink(id);
+    if (!row) throw new RegistryError(404, "unknown idea link");
+    if (opts.expectedRevision !== undefined && row.revision !== opts.expectedRevision) {
+      throw new RegistryError(409, "idea link changed since the page showed it; look again");
+    }
+    if (row.status !== "revoked") {
+      throw new RegistryError(409, "only revoked idea links can be removed");
+    }
+    const info =
+      opts.expectedRevision !== undefined
+        ? this.db
+            .prepare("delete from idea_links where id = ? and status = 'revoked' and revision = ?")
+            .run(id, opts.expectedRevision)
+        : this.db.prepare("delete from idea_links where id = ? and status = 'revoked'").run(id);
+    if (info.changes === 0) {
+      if (!this.getLink(id)) throw new RegistryError(404, "unknown idea link");
+      throw new RegistryError(409, "idea link changed since the page showed it; look again");
+    }
     return { id };
   }
 }

@@ -591,6 +591,79 @@ describe("GET /api/act/idea-context eligibility & access rules", () => {
     expect(afterRevoke.status).toBe(403);
   });
 
+  it("rejects stale DELETE after re-approval or revoke/approve/revoke and preserves current revoked removal with zero wakes", async () => {
+    const f = buildFixture();
+    const base = await startHttpServer(f.makeCtx, f.spies.refresh);
+
+    // Create approved link (rev 1) and revoke it (rev 2), as shown in Tab A and Tab B.
+    const created = await reqJson(base, "POST", "/api/idea-links", {
+      actor: "user",
+      ideaA: f.ideas.ideaA.id,
+      ideaB: f.ideas.ideaB.id,
+      rationale: "two-tab test",
+    });
+    expect(created.status).toBe(200);
+    const link = created.data.link as { id: string; status: string; revision: number };
+    expect(link).toMatchObject({ status: "approved", revision: 1 });
+
+    // Deleting an approved link fails with 409.
+    const delWhileApproved = await reqJson(base, "DELETE", `/api/idea-links/${link.id}`, { expectedRevision: 1 });
+    expect(delWhileApproved.status).toBe(409);
+
+    const rev2 = await reqJson(base, "POST", `/api/idea-links/${link.id}/revoke`, { expectedRevision: 1 });
+    expect(rev2.status).toBe(200);
+    expect(rev2.data).toMatchObject({ status: "revoked", revision: 2 });
+
+    // 1. Stale re-approval: Tab B re-approves -> rev 3; Tab A deletes at stale rev 2 -> 409, link stays approved.
+    const rev3 = await reqJson(base, "POST", `/api/idea-links/${link.id}/approve`, { expectedRevision: 2 });
+    expect(rev3.status).toBe(200);
+    expect(rev3.data).toMatchObject({ status: "approved", revision: 3 });
+
+    const staleDeleteAfterReapprove = await reqJson(base, "DELETE", `/api/idea-links/${link.id}`, { expectedRevision: 2 });
+    expect(staleDeleteAfterReapprove.status).toBe(409);
+    expect(f.reg.ideaLinks.getLink(link.id)).toMatchObject({ status: "approved", revision: 3 });
+
+    // Read-only idea-context still works for the re-approved link with zero wakes.
+    const ctxAfterConflict = await reqJson(
+      base,
+      "GET",
+      `/api/act/idea-context?actor=${encodeURIComponent(f.agents.threadA.key)}&idea=${f.ideas.ideaB.id}`,
+    );
+    expect(ctxAfterConflict.status).toBe(200);
+
+    // 2. Revoke -> approve -> revoke sequence with stale revision: Tab B revokes to rev 4; Tab A deletes at rev 2 -> 409.
+    const rev4 = await reqJson(base, "POST", `/api/idea-links/${link.id}/revoke`, { expectedRevision: 3 });
+    expect(rev4.status).toBe(200);
+    expect(rev4.data).toMatchObject({ status: "revoked", revision: 4 });
+
+    const staleDeleteBody = await reqJson(base, "DELETE", `/api/idea-links/${link.id}`, { expectedRevision: 2 });
+    expect(staleDeleteBody.status).toBe(409);
+    const staleDeleteQuery = await reqJson(base, "DELETE", `/api/idea-links/${link.id}?expectedRevision=2`);
+    expect(staleDeleteQuery.status).toBe(409);
+    expect(f.reg.ideaLinks.getLink(link.id)).toMatchObject({ status: "revoked", revision: 4 });
+
+    // Malformed expectedRevision rejected with 400.
+    const badRev = await reqJson(base, "DELETE", `/api/idea-links/${link.id}`, { expectedRevision: 0 });
+    expect(badRev.status).toBe(400);
+
+    // 3. Successful current removal at rev 4.
+    const removed = await reqJson(base, "DELETE", `/api/idea-links/${link.id}`, { expectedRevision: 4 });
+    expect(removed.status).toBe(200);
+    expect(removed.data).toEqual({ id: link.id });
+    expect(f.reg.ideaLinks.getLink(link.id)).toBeUndefined();
+
+    // Deleting again returns 404.
+    const afterDelete = await reqJson(base, "DELETE", `/api/idea-links/${link.id}`, { expectedRevision: 4 });
+    expect(afterDelete.status).toBe(404);
+
+    // Zero wakes/dispatches throughout.
+    expect(f.spies.prompt).not.toHaveBeenCalled();
+    expect(f.spies.queueCodexNotice).not.toHaveBeenCalled();
+    expect(f.spies.sendClaudeNotice).not.toHaveBeenCalled();
+    expect(f.spies.confirmClaudeNotice).not.toHaveBeenCalled();
+    expect(f.spies.dispatchWorker).not.toHaveBeenCalled();
+  });
+
   it("denies stale-snapshot detached thread immediately and excludes proposed/revoked/pending-new entries from linkedIdeas", () => {
     const f = buildFixture();
     const extraC = f.reg.addIdea(f.ws1.id, "Idea C", "", "user", false, T0 + 25);

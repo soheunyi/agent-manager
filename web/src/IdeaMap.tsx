@@ -1010,7 +1010,7 @@ function CollabLinksSection({ idea }: { idea: IdeaView }) {
                       <button
                         type="button"
                         className="link"
-                        onClick={() => run(deleteIdeaLink(link.id), `Removed link with "${peerName}"`)}
+                        onClick={() => run(deleteIdeaLink(link.id, link.revision), `Removed link with "${peerName}"`)}
                       >
                         Remove
                       </button>

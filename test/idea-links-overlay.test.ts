@@ -3,7 +3,8 @@
 
 import { describe, expect, it } from "vitest";
 import type { IdeaLinkView, IdeaView } from "../shared/types.ts";
-import { FixtureStore } from "../web/src/fixtureMode.ts";
+import { approveIdeaLink, createIdeaLink, deleteIdeaLink, listIdeaLinks, revokeIdeaLink } from "../web/src/api.ts";
+import { FixtureStore, setRuntimeFixtureForTest } from "../web/src/fixtureMode.ts";
 import { loadFixtureDataset } from "../web/src/fixtures/m1aFixtures.ts";
 import { measureNodeBox, treeLayout, visibleIdeas, type TreeNodeBox } from "../web/src/ideaLayout.ts";
 import { collabArcPath, eligibleCollabTargets, visibleCollabLinks } from "../web/src/ideaLinksLayout.ts";
@@ -162,5 +163,56 @@ describe("M5a collab overlay layout & filtering", () => {
 
     const listed = await store.request<IdeaLinkView[]>("GET", `/api/idea-links?workstreamId=${a.workstreamId}`);
     expect(listed).toHaveLength(1);
+  });
+
+  it("wires expectedRevision through web/src/api.ts and mirrors stale-delete guards in FixtureStore", async () => {
+    const dataset = loadFixtureDataset("ordinary");
+    expect(dataset).not.toBeNull();
+    const store = new FixtureStore(dataset!);
+    setRuntimeFixtureForTest({ active: true, error: null, store });
+    try {
+      const ws1Ideas = (store.getSnapshot().ideas ?? []).filter(
+        (i) => i.workstreamId === store.getSnapshot().workstreams![0]!.id,
+      );
+      const a = ws1Ideas[0]!;
+      const b = ws1Ideas.find((i) => i.id !== a.id && i.parentId !== a.id && a.parentId !== i.id)!;
+      expect(b).toBeDefined();
+
+      // Create (rev 1, approved) -> revoke (rev 2, revoked).
+      const created = await createIdeaLink(a.id, b.id, "ui/api revision test");
+      expect(created.link).toMatchObject({ status: "approved", revision: 1 });
+      await expect(deleteIdeaLink(created.link.id, 1)).rejects.toThrow(/only revoked/);
+
+      const rev2 = await revokeIdeaLink(created.link.id, 1);
+      expect(rev2).toMatchObject({ status: "revoked", revision: 2 });
+
+      // Stale re-approval: Tab B re-approves -> rev 3; Tab A deletes at stale rev 2 -> rejected, link stays approved.
+      const rev3 = await approveIdeaLink(created.link.id, 2);
+      expect(rev3).toMatchObject({ status: "approved", revision: 3 });
+      await expect(deleteIdeaLink(created.link.id, 2)).rejects.toThrow(/changed/);
+      expect((await listIdeaLinks(a.workstreamId)).find((l) => l.id === created.link.id)).toMatchObject({
+        status: "approved",
+        revision: 3,
+      });
+
+      // Revoke / approve / revoke sequence with stale revision: rev 3 -> rev 4 revoked; stale rev 2 still rejected.
+      const rev4 = await revokeIdeaLink(created.link.id, 3);
+      expect(rev4).toMatchObject({ status: "revoked", revision: 4 });
+      await expect(deleteIdeaLink(created.link.id, 2)).rejects.toThrow(/changed/);
+      expect((await listIdeaLinks(a.workstreamId)).find((l) => l.id === created.link.id)).toMatchObject({
+        status: "revoked",
+        revision: 4,
+      });
+
+      // Current removal succeeds and passes { expectedRevision: 4 } through api.ts.
+      const removed = await deleteIdeaLink(created.link.id, 4);
+      expect(removed).toEqual({ id: created.link.id });
+      expect((await listIdeaLinks(a.workstreamId)).find((l) => l.id === created.link.id)).toBeUndefined();
+
+      const deleteWrites = store.capturedWrites.filter((w) => w.method === "DELETE");
+      expect(deleteWrites.at(-1)?.body).toEqual({ expectedRevision: 4 });
+    } finally {
+      setRuntimeFixtureForTest(null);
+    }
   });
 });

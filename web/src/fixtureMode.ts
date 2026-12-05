@@ -55,6 +55,35 @@ export function validateFixtureDataset(raw: unknown): raw is FixtureDataset {
   return true;
 }
 
+function parseFixtureExpectedRevision(body: unknown, searchParams: URLSearchParams): number | undefined {
+  let bodyRev: number | undefined;
+  if (body && typeof body === "object" && !Array.isArray(body)) {
+    const raw = (body as Record<string, unknown>).expectedRevision;
+    if (raw !== undefined && raw !== null) {
+      if (typeof raw !== "number" || !Number.isInteger(raw) || raw < 1) {
+        throw new Error("expectedRevision must be a positive integer");
+      }
+      bodyRev = raw;
+    }
+  }
+  let queryRev: number | undefined;
+  const qRaw = searchParams.get("expectedRevision");
+  if (qRaw !== null) {
+    if (!/^[1-9]\d*$/.test(qRaw)) {
+      throw new Error("expectedRevision must be a positive integer");
+    }
+    const n = Number(qRaw);
+    if (!Number.isSafeInteger(n) || n < 1) {
+      throw new Error("expectedRevision must be a positive integer");
+    }
+    queryRev = n;
+  }
+  if (bodyRev !== undefined && queryRev !== undefined && bodyRev !== queryRev) {
+    throw new Error("conflicting expectedRevision values");
+  }
+  return bodyRev ?? queryRev;
+}
+
 export class FixtureStore {
   readonly datasetName: string;
   readonly capturedWrites: CapturedWrite[] = [];
@@ -587,12 +616,23 @@ export class FixtureStore {
       if (!link) throw new Error(`Fixture idea link not found: ${id}`);
       const now = Date.now();
       if (!op && method === "DELETE") {
+        const expectedRevision = parseFixtureExpectedRevision(body, url.searchParams);
+        if (expectedRevision !== undefined && link.revision !== expectedRevision) {
+          throw new Error("idea link changed since the page showed it; look again");
+        }
+        if (link.status !== "revoked") {
+          throw new Error("only revoked idea links can be removed");
+        }
         this.snapshot.ideaLinks = links.filter((l) => l.id !== id);
         this.snapshot.generatedAt = now;
         this.emit();
         return { id } as T;
       }
       if (op === "approve" && method === "POST") {
+        const expectedRevision = parseFixtureExpectedRevision(body, url.searchParams);
+        if (expectedRevision !== undefined && link.revision !== expectedRevision) {
+          throw new Error("idea link changed since the page showed it; look again");
+        }
         if (link.status !== "approved") {
           link.status = "approved";
           link.approvedBy = "user";
@@ -606,6 +646,10 @@ export class FixtureStore {
         return structuredClone(link) as T;
       }
       if (op === "revoke" && method === "POST") {
+        const expectedRevision = parseFixtureExpectedRevision(body, url.searchParams);
+        if (expectedRevision !== undefined && link.revision !== expectedRevision) {
+          throw new Error("idea link changed since the page showed it; look again");
+        }
         if (link.status !== "revoked") {
           link.status = "revoked";
           link.revokedBy = "user";

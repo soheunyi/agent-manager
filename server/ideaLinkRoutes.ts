@@ -47,6 +47,18 @@ function parseExpectedRevision(raw: unknown): number | undefined {
   return raw;
 }
 
+function parseQueryExpectedRevision(raw: string | null): number | undefined {
+  if (raw === null) return undefined;
+  if (!/^[1-9]\d*$/.test(raw)) {
+    throw new RegistryError(400, "expectedRevision must be a positive integer");
+  }
+  const n = Number(raw);
+  if (!Number.isSafeInteger(n) || n < 1) {
+    throw new RegistryError(400, "expectedRevision must be a positive integer");
+  }
+  return n;
+}
+
 /**
  * Handles M5a idea-link and idea-context routes. Returns true if the URL matched
  * (and a response was sent), or false to pass through to existing routes.
@@ -131,7 +143,14 @@ export async function handleIdeaLinkRoute(
       const linkId = byId[1]!;
       const op = byId[2];
       if (!op && method === "DELETE") {
-        const out = act.registry.ideaLinks.deleteLink(linkId);
+        const body = await readJsonBody(req, ctx, false);
+        const bodyRev = parseExpectedRevision(body.expectedRevision);
+        const queryRev = parseQueryExpectedRevision(url.searchParams.get("expectedRevision"));
+        if (bodyRev !== undefined && queryRev !== undefined && bodyRev !== queryRev) {
+          throw new RegistryError(400, "conflicting expectedRevision values");
+        }
+        const expectedRevision = bodyRev ?? queryRev;
+        const out = act.registry.ideaLinks.deleteLink(linkId, { expectedRevision });
         await ctx.refresh();
         ctx.sendJson(res, 200, out);
         return true;

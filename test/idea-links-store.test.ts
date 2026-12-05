@@ -117,6 +117,38 @@ describe("idea_links canonical undirected store", () => {
     expect(reg.ideaLinks.listLinks()).toHaveLength(1);
   });
 
+  it("guards deleteLink against stale re-approval, revoke/approve/revoke sequences, and non-revoked rows while preserving current removal", () => {
+    const { reg, a, b } = setupWorkstreams();
+
+    // Create approved link at rev 1, revoke at rev 2.
+    const created = reg.ideaLinks.createApprovedLink(a.id, b.id, { now: T0 + 10 }).link;
+    expect(created).toMatchObject({ status: "approved", revision: 1 });
+
+    // Refuses deleting an approved link even if expectedRevision matches rev 1.
+    expect(() => reg.ideaLinks.deleteLink(created.id, { expectedRevision: 1 })).toThrow(/only revoked/);
+    expect(reg.ideaLinks.getLink(created.id)?.status).toBe("approved");
+
+    const rev2 = reg.ideaLinks.revokeLink(created.id, { expectedRevision: 1, now: T0 + 20 });
+    expect(rev2).toMatchObject({ status: "revoked", revision: 2 });
+
+    // Stale re-approval: Tab B re-approves to rev 3; Tab A tries deleting at stale rev 2 -> 409 conflict, link preserved.
+    const rev3 = reg.ideaLinks.approveLink(created.id, { expectedRevision: 2, now: T0 + 30 });
+    expect(rev3).toMatchObject({ status: "approved", revision: 3 });
+    expect(() => reg.ideaLinks.deleteLink(created.id, { expectedRevision: 2 })).toThrow(/changed/);
+    expect(reg.ideaLinks.getLink(created.id)).toMatchObject({ status: "approved", revision: 3 });
+
+    // Revoke / approve / revoke sequence with stale revision: rev 3 -> revoked rev 4; stale rev 2 still rejected.
+    const rev4 = reg.ideaLinks.revokeLink(created.id, { expectedRevision: 3, now: T0 + 40 });
+    expect(rev4).toMatchObject({ status: "revoked", revision: 4 });
+    expect(() => reg.ideaLinks.deleteLink(created.id, { expectedRevision: 2 })).toThrow(/changed/);
+    expect(reg.ideaLinks.getLink(created.id)).toMatchObject({ status: "revoked", revision: 4 });
+
+    // Current revoked removal succeeds with matching expectedRevision 4.
+    expect(reg.ideaLinks.deleteLink(created.id, { expectedRevision: 4 })).toEqual({ id: created.id });
+    expect(reg.ideaLinks.getLink(created.id)).toBeUndefined();
+    expect(() => reg.ideaLinks.deleteLink(created.id, { expectedRevision: 4 })).toThrow(/unknown idea link/);
+  });
+
   it("rejects self-links, workstream roots, unknown ideas, cross-workstream pairs, pending-new ideas, and canonical parent-child pairs", () => {
     const { reg, ws1, a, b, c, pendingNew, otherWsIdea } = setupWorkstreams();
 
