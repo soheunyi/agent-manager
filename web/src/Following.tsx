@@ -1,6 +1,7 @@
 import { useMemo, useState, type ReactNode } from "react";
 import type { AgentView, BoardSeatView, FollowedUnavailable, IdeaView, WorkstreamView } from "../../shared/types.ts";
 import { IdeaMap } from "./IdeaMap.tsx";
+import { eligibleThreadCandidates, formatThreadOption } from "./threadCandidates.ts";
 import { AdvisoryBoard } from "./AdvisoryBoard.tsx";
 import { buildForest } from "../../shared/tree.ts";
 import type { TreeNode } from "../../shared/tree.ts";
@@ -111,7 +112,7 @@ export interface FollowingProps {
 }
 
 export interface WorkstreamActions {
-  create: (name: string, main: AgentView) => void;
+  create: (name: string, main: AgentView | null) => Promise<boolean>;
   rename: (id: string, name: string) => void;
   setMain: (id: string, thread: AgentView) => void;
   addThread: (id: string, thread: AgentView) => void;
@@ -119,27 +120,31 @@ export interface WorkstreamActions {
   remove: (id: string) => void;
 }
 
+function CreateWorkstreamForm({ create, main, close }: {
+  create: WorkstreamActions["create"]; main: AgentView | null; close: () => void;
+}) {
+  const [name, setName] = useState("");
+  const [saving, setSaving] = useState(false);
+  return (
+    <form className="ws-new" onSubmit={async (event) => {
+      event.preventDefault();
+      if (!name.trim() || saving) return;
+      setSaving(true);
+      if (await create(name.trim(), main)) close();
+      else setSaving(false);
+    }}>
+      <input autoFocus aria-label="Workstream name" placeholder="Workstream name" maxLength={80}
+        value={name} onChange={event => setName(event.target.value)} disabled={saving} />
+      <button className="primary" type="submit" disabled={!name.trim() || saving}>Create</button>
+      <button className="link" type="button" disabled={saving} onClick={close}>Cancel</button>
+    </form>
+  );
+}
+
 /** Puts a thread into a workstream: an existing one, or a new one with a name the user types. */
 function WorkstreamPicker({ agent, workstreams, actions }: { agent: AgentView; workstreams: WorkstreamView[]; actions: WorkstreamActions }) {
   const [naming, setNaming] = useState(false);
-  const [name, setName] = useState("");
-  if (naming) {
-    return (
-      <form
-        className="ws-new"
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (name.trim()) actions.create(name.trim(), agent);
-          setNaming(false);
-          setName("");
-        }}
-      >
-        <input autoFocus value={name} maxLength={80} placeholder="Workstream name" aria-label="Workstream name" onChange={(e) => setName(e.target.value)} />
-        <button type="submit" className="link">Create</button>
-        <button type="button" className="link" onClick={() => setNaming(false)}>Cancel</button>
-      </form>
-    );
-  }
+  if (naming) return <CreateWorkstreamForm create={actions.create} main={agent} close={() => setNaming(false)} />;
   return (
     <select
       className="ws-pick"
@@ -281,6 +286,11 @@ export function WorkstreamCard(
     () => filterVisibleHelpers(members, props.showAllSubagents),
     [members, props.showAllSubagents],
   );
+  const mainCandidates = useMemo(() => {
+    if (ws.mainId) return [];
+    const linked = new Set(props.workstreams.flatMap(w => w.threadIds));
+    return eligibleThreadCandidates(null, null, ws, agents.filter(a => !linked.has(a.id)), boardSeats, props.workstreams);
+  }, [ws, agents, boardSeats, props.workstreams]);
   const hasAdvisors = boardSeats.some((s) => s.workstreamId === ws.id && s.active);
   const memberForest = useMemo(() => buildForest(visibleMembers, {
     compare: workstreamOrder(places),
@@ -339,7 +349,18 @@ export function WorkstreamCard(
                 {main.task && <span className="proj"> · Task: {main.task.text}</span>}
               </>
             ) : (
-              "No Main thread in the snapshot"
+              ws.mainId ? "Main thread currently unavailable" : (
+                <select className="ws-pick attach-main" value="" aria-label={`Attach Main chat to ${ws.name}`}
+                  onClick={event => event.stopPropagation()}
+                  onChange={event => {
+                    const thread = mainCandidates.find(a => a.id === event.target.value);
+                    if (thread) actions.addThread(ws.id, thread);
+                  }}>
+                  <option value="">Attach Main chat…</option>
+                  {mainCandidates.map(a => <option key={a.id} value={a.id}>{formatThreadOption(a)}</option>)}
+                  {!mainCandidates.length && <option disabled>Open a new chat to attach it here</option>}
+                </select>
+              )
             )}
             {threads.length > 1 && <span className="proj"> · {threads.length} threads</span>}
             {pendingIdeas > 0 && (
@@ -394,7 +415,7 @@ export function WorkstreamCard(
               </button>
               <button
                 type="button"
-                className="link"
+                className="link delete-workstream"
                 onClick={() => {
                   // Deleting a workstream cannot be undone: ask first, naming what goes with it.
                   const ideas = props.ideas.filter((i) => i.workstreamId === ws.id).length;
@@ -455,6 +476,7 @@ export function WorkstreamCard(
  */
 export function Following(props: FollowingProps) {
   const { agents, now, query, missing, unavailable, renderOpen, workstreams, actions } = props;
+  const [creating, setCreating] = useState(false);
   const [open, toggle] = useStoredSet(OPEN_KEY);
   const [expandedParents, toggleParentSubagents] = useStoredSet(SUBAGENT_FOLD_KEY);
   const [storedShowSubagents, setStoredShowSubagents] = useStoredBool(SHOW_SUBAGENTS_KEY);
@@ -485,6 +507,11 @@ export function Following(props: FollowingProps) {
   return (
     <>
       <div className="ws-toolbar">
+        {creating ? (
+          <CreateWorkstreamForm create={actions.create} main={null} close={() => setCreating(false)} />
+        ) : (
+          <button className="primary" type="button" onClick={() => setCreating(true)}>New workstream</button>
+        )}
         <label className="toggle">
           <input
             type="checkbox"
@@ -509,7 +536,7 @@ export function Following(props: FollowingProps) {
       ))}
       {workstreams.length === 0 && (
         <p className="notice">
-          No workstreams yet. Pick a thread below (or any row in All sessions) and choose “New workstream…”.
+          No workstreams yet. Create one above, then attach a chat as Main.
         </p>
       )}
       {workstreams.length > 0 && shownWorkstreams.length === 0 && query && (

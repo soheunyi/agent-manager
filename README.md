@@ -11,6 +11,8 @@ A **workstream** is a named line of work (for example "theory"). You name it and
 
 The page opens on **Workstreams**: one card per workstream with Main's activity, a summary of the workers (working, needs input, seen in the last 10 minutes) and Open. Expand a card to see each thread with its workers, add or remove threads, make another thread Main, rename the workstream or show its timeline. User-interface threads in no workstream are suggested below the cards, with "Add to workstream…". Workstream threads are read even when they are older than `AM_MAX_AGE_HOURS`.
 
+To start with an empty workstream, click **New workstream** at the top of the Workstreams tab, enter a name, and click **Create**. Open a chat in your agent app, then select it from **Attach Main chat…** on the new workstream card. The picker updates as Agent Manager discovers sessions.
+
 **All sessions** shows every agent grouped the same way: one group per workstream, then "Not linked" for agents in no workstream. By default it shows what you can act on: every workstream thread with its workers (stopped ones for 24 hours), and in "Not linked" only trees with an agent that works, needs input, runs in herdr, or is an app session active in the last 3 hours. A stopped agent that a newer agent replaced (same pane, same parent) is hidden. "Show older sessions" and the search box show everything. Folders never group agents; each row shows its folder as a small label (a child row only when its folder differs from its parent's). The search box covers every session, older ones included.
 
 Claude Desktop and Codex Desktop report no run state, so for them the page shows "last seen" with the time of the last activity, never "working". herdr and Antigravity report a real state.

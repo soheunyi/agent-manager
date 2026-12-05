@@ -30,7 +30,7 @@ import { herdrView, view } from "./helpers.ts";
 const T0 = 1_800_000_000_000;
 
 const NOOP_ACTIONS: WorkstreamActions = {
-  create: () => {},
+  create: async () => true,
   rename: () => {},
   setMain: () => {},
   addThread: () => {},
@@ -304,6 +304,17 @@ describe("worker visibility: defaults and Show subagents reveal", () => {
       renderWorker: (node: { agent: AgentView; children: unknown[] }) =>
         createElement("li", { key: node.agent.key }, node.agent.title),
     };
+
+    const emptyPage = renderToStaticMarkup(createElement(Following, { ...baseProps, agents: [], workstreams: [] }));
+    expect(emptyPage).toContain(">New workstream</button>");
+    const unassigned = view({ id: "available", key: "codex-app:new", source: "codex-app", title: "My new chat" });
+    const created = { ...f.ws, id: "empty", name: "New project", mainId: null, orchestratorId: null, threadIds: [] };
+    const pageWithNewChat = renderToStaticMarkup(createElement(Following, {
+      ...baseProps, agents: [...all, unassigned], workstreams: [f.ws, created],
+    }));
+    const picker = pageWithNewChat.match(/<select[^>]*aria-label="Attach Main chat to New project"[^>]*>(.*?)<\/select>/s)?.[1];
+    expect(picker).toContain("My new chat");
+    expect(picker).not.toContain(f.main.title);
 
     const htmlDefault = renderToStaticMarkup(createElement(Following, { ...baseProps, showSubagents: false }));
     expect(htmlDefault).toContain("Show subagents");
