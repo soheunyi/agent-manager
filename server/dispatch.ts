@@ -403,15 +403,21 @@ function slotLastTaskMeta(slot: DispatchSlot): { id: string | null; label: strin
 }
 
 function findFollowUpSlot(slots: readonly DispatchSlot[], f: DispatchFollowUp): DispatchSlot | null {
+  // A pane, session or label can match stopped records of earlier workers too (a reused pane keeps them),
+  // so every lookup prefers a live slot and falls back to the first stopped one.
+  const find = (pred: (s: DispatchSlot) => boolean): DispatchSlot | undefined => {
+    const all = slots.filter(pred);
+    return all.find((s) => s.state !== "stopped") ?? all[0];
+  };
   const byExact = (needle: string | null | undefined): DispatchSlot | null => {
     if (!needle) return null;
     const t = needle.trim();
     if (!t) return null;
     return (
-      slots.find((s) => s.pane === t) ??
-      slots.find((s) => s.sessionId && s.sessionId === t) ??
-      slots.find((s) => s.agentId && s.agentId === t) ??
-      slots.find((s) => {
+      slotForPane(slots, t) ??
+      find((s) => Boolean(s.sessionId) && s.sessionId === t) ??
+      find((s) => Boolean(s.agentId) && s.agentId === t) ??
+      find((s) => {
         const meta = slotLastTaskMeta(s);
         return meta.id === t || meta.label === t;
       }) ??
@@ -420,22 +426,22 @@ function findFollowUpSlot(slots: readonly DispatchSlot[], f: DispatchFollowUp): 
   };
 
   if (f.pane) {
-    const m = slots.find((s) => s.pane === f.pane);
+    const m = slotForPane(slots, f.pane);
     if (m) return m;
   }
   if (f.sessionId) {
-    const m = slots.find((s) => s.sessionId === f.sessionId);
+    const m = find((s) => s.sessionId === f.sessionId);
     if (m) return m;
   }
   if (f.task) {
-    const m = slots.find((s) => {
+    const m = find((s) => {
       const meta = slotLastTaskMeta(s);
       return meta.id === f.task || meta.label === f.task;
     });
     if (m) return m;
   }
   if (f.label) {
-    const m = slots.find((s) => slotLastTaskMeta(s).label === f.label);
+    const m = find((s) => slotLastTaskMeta(s).label === f.label);
     if (m) return m;
   }
   return byExact(f.target);
