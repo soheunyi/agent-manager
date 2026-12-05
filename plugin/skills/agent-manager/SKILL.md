@@ -105,6 +105,12 @@ Dispatch work. Do not wait for it:
 5. When a notice shows a blocked worker: do not answer the approval. The server already alerted the user. Only the user answers approvals.
 6. When a notice shows a stopped worker: do not run `herdr pane split` or `herdr agent start`. To continue the task, call `op:"dispatch"` with `followUp` (carrying a fresh-session handoff), or take the dead worker off the map with `op:"unassign"` if no continuation is needed. If a worker stops twice or has a sign-in error, tell the workstream's Main thread (the user) with section 4 and do not dispatch onto that provider until the user signs in.
 7. Each time you wake, run `op:"health"` first. Handle the other problems: an idle worker with no result, messages to a thread that stay unread, and send errors.
+8. When something unexpected happens, write a short incident report. Examples: a worker stops without a reason, `op:"dispatch"` or another command returns an error you do not understand, the server does something this file does not describe, or a message is lost. Do this before you continue or retry.
+   - Write one Markdown file to `~/.config/agent-manager/incidents/<YYYY-MM-DD-HHMM>-<short-slug>.md` (make the folder if it is missing).
+   - Write 20 lines or fewer, with these headings: **What happened** (one or two sentences), **Expected**, **Evidence** (pane ID, idea ID, the exact command, the exact error text, and up to 15 relevant lines from `herdr agent read`), **What you did next**.
+   - Do not put the token, a URL with the token, or other secrets in the report.
+   - Send the file path to the workstream's Main thread in one line with section 4.
+   - Do not try to fix the Agent Manager yourself. The report is for the user to look at.
 
 UI threads (Main and idea threads in a desktop app) never start a worker, never prompt a worker, and never wait for a worker. They talk only to the orchestrator (section 6).
 
