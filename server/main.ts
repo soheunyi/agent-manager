@@ -121,7 +121,7 @@ const roleDefaults = loadRoleDefaults();
 
 const dispatchRuntime = createDispatchRuntime({
   registry,
-  executorDefaults: roleDefaults.executor,
+  executorDefaults: { ...roleDefaults.executor, heavyMinHeadroom: roleDefaults.heavyMinHeadroom },
   socketPath: HERDR_SOCKET,
   herdr: {
     listWorkspaces: (sock) => listWorkspaces(sock ?? HERDR_SOCKET),

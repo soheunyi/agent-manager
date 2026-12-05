@@ -84,7 +84,9 @@ State intent only when calling `op:"dispatch"`:
 - Give `brief` (end it with `Finish with a short summary of what you changed and what is not done.`), `label` (a short task tag), optional `idea` (omit for the workstream root), optional `followUp` (earlier pane ID, session ID, or task/label when continuing prior work), and optional `kind` / `model`.
 - New tasks (no `followUp`) always get a fresh session in an available dispatch slot (never a new pane while a slot is free).
 - `followUp` reuses the same chat when the earlier worker is available and idle for under 15 minutes; otherwise (`>= 15` minutes or busy/stopped) the server starts a fresh session with a handoff (final summary and `git diff --stat`).
-- Defaults: without `kind`, the server picks the provider by usage (next rule). Without `model`, it uses that provider's executor default model and effort from `config/worker-defaults.json` in the Agent Manager repository (read it with `cat`). Give `kind` or `model` only to override a default for a task that needs it. The same file holds the orchestrator defaults, which the server uses when it starts an orchestrator.
+- Defaults: without `kind`, the server picks the provider by usage (next rule). Without `model`, it uses that provider's default model and effort for the task's tier from `config/worker-defaults.json` in the Agent Manager repository (read it with `cat`). Do not name models; choose a tier. Give `kind` or `model` only when the user asks for a specific one. The same file holds the orchestrator defaults, which the server uses when it starts an orchestrator.
+- Tier: `tier` is `"light"` (the default; cheaper models) or `"heavy"` (stronger, more expensive models). Light is the normal choice. Use `"heavy"` only for: a design decision or a change across several modules; a bug with an unknown root cause; concurrency, data-safety or migration code; security-sensitive code; or a task you cannot specify precisely in the brief. Use light for: a precise brief, mechanical edits, tests, docs, small fixes, review follow-ups, and UI work against a clear spec. With `"heavy"`, `tierReason` (one line on why) is required. The result shows the `tier` applied. If the result has `tierDowngraded: true`, the provider's usage was low and the worker runs light.
+- Escalate, do not start heavy: if a light worker's result fails your review, dispatch the fix with `followUp` and `tier: "heavy"`.
 - If a free slot runs another model or kind, the server restarts it in place with the asked or default model.
 - Usage rule: prefer healthy providers with headroom. If the asked provider has under 10% headroom or an `authError`, the server overrides to the healthy provider with the most headroom and never selects a provider with `authError`.
 - Cap is 6 workers per workstream. At the cap with no free slot, `op:"dispatch"` returns `{"queued":true,"position":...}` and drains automatically in FIFO order as dispatched workers finish turns.
@@ -198,21 +200,21 @@ am_idea() { curl -sS -X POST "$AM/api/act/idea" -H "$AM_AUTH" -H "Content-Type: 
   am_idea "$(jq -n --arg a "$ME" --arg i "<idea ID>" --arg w "The 3-dataset comparison is complete: lineage cost wins on 2 of 3" '{actor:$a, op:"status", idea:$i, status:"done", why:$w}')"
   ```
 
-- Dispatch a worker (the only supported way to start, reuse, or restart workers; never run `herdr pane split` or `herdr agent start` for workers). Omit `idea` for the workstream root; pass `followUp` (earlier pane ID, session ID, or task/label) when continuing prior work, and optional `kind` / `model`:
+- Dispatch a worker (the only supported way to start, reuse, or restart workers; never run `herdr pane split` or `herdr agent start` for workers). Omit `idea` for the workstream root; pass `followUp` (earlier pane ID, session ID, or task/label) when continuing prior work. Choose `tier` with the rule in section 3 (light is the default):
 
   ```sh
   am_idea "$(jq -n --arg a "$ME" --arg i "<idea ID>" --arg l "reviewer" --arg b "Check the diff for regressions. Finish with a short summary of what you changed and what is not done." \
     '{actor:$a, op:"dispatch", idea:$i, label:$l, brief:$b}')"
   ```
 
-  With continuation (`followUp`) and optional `kind` / `model`:
+  Escalating a continuation to the heavy tier (`tierReason` is required with `"heavy"`):
 
   ```sh
-  am_idea "$(jq -n --arg a "$ME" --arg i "<idea ID>" --arg l "reviewer" --arg f "reviewer" --arg k "claude" --arg m "sonnet" --arg b "Address the remaining edge case." \
-    '{actor:$a, op:"dispatch", idea:$i, label:$l, followUp:$f, kind:$k, model:$m, brief:$b}')"
+  am_idea "$(jq -n --arg a "$ME" --arg i "<idea ID>" --arg l "reviewer" --arg f "reviewer" --arg r "light result missed the race in reconcile" --arg b "Address the remaining edge case." \
+    '{actor:$a, op:"dispatch", idea:$i, label:$l, followUp:$f, tier:"heavy", tierReason:$r, brief:$b}')"
   ```
 
-  Returns `{decision, pane, kind, model, ...}` (`reuse-chat`, `fresh-session`, or `new-slot`) or `{queued:true, position, id, reason}` when all 6 workstream slots are busy.
+  Returns `{decision, pane, kind, model, tier, ...}` (`reuse-chat`, `fresh-session`, or `new-slot`; `tierDowngraded: true` when low usage forced light) or `{queued:true, position, id, reason}` when all 6 workstream slots are busy.
 
 - Put an existing worker on an idea (one idea per worker), with an optional short label for what it does (for example "reviewer", "runner"). Omit `idea` for work on the whole workstream. Do not manually start workers to assign them: `op:"dispatch"` assigns dispatched workers automatically, and the server alerts Main if `op:"assign"` links a worker that dispatch did not start. You cannot assign Main, an idea's thread or another workstream's agents.
 

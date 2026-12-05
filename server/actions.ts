@@ -301,6 +301,10 @@ export interface IdeaRequest {
   kind?: string | null;
   /** dispatch: requested model name. */
   model?: string | null;
+  /** dispatch: executor tier, "light" (default) or "heavy". */
+  tier?: string | null;
+  /** dispatch: one line on why the task needs the heavy tier (required with tier "heavy"). */
+  tierReason?: string | null;
 }
 
 /** The workstream whose orchestrator `actor` is, or throws 403. */
@@ -384,6 +388,14 @@ async function dispatchIdeaOp(ctx: ActionContext, body: Partial<IdeaRequest>): P
   if (body.model !== undefined && body.model !== null && typeof body.model !== "string") {
     throw new RegistryError(400, "model must be a string or null");
   }
+  const tier = body.tier === undefined || body.tier === null || body.tier === "" ? null : body.tier;
+  if (tier !== null && tier !== "light" && tier !== "heavy") {
+    throw new RegistryError(400, 'tier must be "light" or "heavy"');
+  }
+  const tierReason = typeof body.tierReason === "string" ? body.tierReason.trim().slice(0, 300) : "";
+  if (tier === "heavy" && !tierReason) {
+    throw new RegistryError(400, "tierReason is required with tier \"heavy\": say in one line why the task needs it");
+  }
 
   try {
     return await ctx.dispatchWorker({
@@ -397,6 +409,8 @@ async function dispatchIdeaOp(ctx: ActionContext, body: Partial<IdeaRequest>): P
         followUp: body.followUp ?? null,
         kind: body.kind ?? null,
         model: body.model ?? null,
+        ...(tier ? { tier } : {}),
+        ...(tierReason ? { tierReason } : {}),
       },
     });
   } catch (err) {
