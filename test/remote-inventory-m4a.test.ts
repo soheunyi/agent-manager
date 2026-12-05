@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -20,6 +21,7 @@ import {
   emptyRemoteHostsConfig,
   loadRemoteHostsConfig,
   parseRemoteHostsConfig,
+  validateHerdrSession,
   validateKnownHostsFile,
   validateMachineId,
   validateSshTarget,
@@ -28,15 +30,20 @@ import {
   buildHostKeyLookupArgs,
   buildMachineListArgs,
   buildMachineStatusArgs,
+  buildPinnedSshArgs,
   buildRemoteAgentListArgs,
   buildSshResolveArgs,
   classifyRemoteError,
+  computeSshKeySha256Fingerprint,
+  createHerdrRemoteRunner,
   noninteractiveSshEnv,
+  parseKnownHostsEntries,
   parseKnownHostsFingerprints,
   parseMachineStatusJson,
   parseRemoteAgentListPayload,
   parseSavedMachinesJson,
   parseSshTarget,
+  selectPinnedKnownHostsEntries,
   type HostKeyCheckResult,
   type MachineStatusCheckResult,
   type RemoteAgentListResult,
@@ -759,15 +766,26 @@ describe("M4a saved machine lifecycle (rename, disable, remove, re-add) and sing
     expect(snap.machines[0]!.reachability).toBe("online");
     expect(snap.agents).toHaveLength(1);
 
-    // 6. Target destination changes for the same machineId: invalidates old host-key baseline until re-verified.
+    // 6. Target destination changes for the same machineId: invalidates old host-key baseline, observation, age, and agents.
     clock += 10_000;
     saved = [{ id: "m-life", label: "lab-east", target: "user@100.64.0.99", session: "default", enabled: true }];
     await monitor.syncSavedMachines();
-    expect(monitor.getSnapshot(clock).machines[0]).toMatchObject({
+    const afterRetarget = monitor.getSnapshot(clock);
+    expect(afterRetarget.machines[0]).toMatchObject({
       target: "user@100.64.0.99",
+      reachability: "never_probed",
+      historyState: "never_probed",
+      lastOkAt: null,
+      lastAttemptAt: null,
+      inventoryAge: null,
+      enumerationComplete: false,
+      agentCount: 0,
       hostKeyFingerprint: null,
+      trustedHostKeyFingerprint: null,
+      observedHostKeyFingerprint: null,
       hostKeyStatus: "unverified",
     });
+    expect(afterRetarget.agents).toEqual([]);
   });
 
   it("enforces single operating hub designation (standby hub executes zero remote probes)", async () => {
@@ -1080,4 +1098,687 @@ describe("M4a read-only HTTP route, SSE signature stability, and read-only UI co
     expect(formatInventoryAge(null)).toBe("no successful scan yet");
     expect(formatInventoryAge(125_000)).toBe("2m old");
   });
+});
+
+describe("M4a review regressions: destination retargeting, session change, remove/re-add, and stale in-flight rejection", () => {
+  it("invalidates observation/age/agents on retarget (A -> B) and does not let B inherit A on first failure, while preserving stale rows on same-host transient failure", async () => {
+    let clock = 1_700_000_000_000;
+    let saved: SavedHerdrMachine[] = [
+      { id: "m-swap", label: "box", target: "alice@100.64.0.10", session: "default", enabled: true },
+    ];
+    let failNext = false;
+
+    const runner: RemoteProbeRunner = {
+      async listSavedMachines() {
+        return saved.map((m) => ({ ...m }));
+      },
+      async verifyHostKey(m) {
+        return { status: "verified", fingerprints: [`SHA256:fp-${m.target}`], error: null, policyEnforceable: true };
+      },
+      async listRemoteAgents(m) {
+        if (failNext) {
+          return {
+            ok: false,
+            complete: false,
+            failureCategory: "timeout",
+            reachability: "transport_unreachable",
+            error: `timeout probing ${m.target}`,
+            policyEnforced: true,
+          };
+        }
+        return {
+          ok: true,
+          complete: true,
+          agents: [makeRawAgent({ pane_id: "w1:p1", name: `pane-on-${m.target}` })],
+          policyEnforced: true,
+        };
+      },
+    };
+
+    const monitor = trackMonitor(
+      new RemoteHostMonitor({
+        configured: true,
+        observer: "hub-main",
+        config: makeConfig({ hosts: [{ machineId: "m-swap", workstreamIds: ["ws-1"] }] }),
+        runner,
+        now: () => clock,
+      }),
+    );
+
+    // 1. Host A comes online with one A-only pane.
+    let snap = await monitor.probeNow();
+    expect(snap.machines[0]).toMatchObject({
+      target: "alice@100.64.0.10",
+      reachability: "online",
+      historyState: "online",
+      lastOkAt: clock,
+      agentCount: 1,
+      stale: false,
+    });
+    expect(snap.agents.map((a) => a.title)).toEqual(["pane-on-alice@100.64.0.10"]);
+
+    // 2. Transient error on the SAME destination A preserves A's stale inventory.
+    clock += 15_000;
+    failNext = true;
+    snap = await monitor.probeNow();
+    expect(snap.machines[0]).toMatchObject({
+      reachability: "transport_unreachable",
+      historyState: "previously_online",
+      stale: true,
+      agentCount: 1,
+      inventoryAge: 15_000,
+    });
+    expect(snap.agents.map((a) => a.title)).toEqual(["pane-on-alice@100.64.0.10"]);
+
+    // Recover A before retargeting to B.
+    clock += 15_000;
+    failNext = false;
+    snap = await monitor.probeNow();
+    expect(snap.machines[0]!.reachability).toBe("online");
+    expect(snap.agents.map((a) => a.title)).toEqual(["pane-on-alice@100.64.0.10"]);
+
+    // 3. Retarget saved profile from A -> B: syncSavedMachines ALONE must NOT report B online or carry A's pane!
+    clock += 5_000;
+    saved = [{ id: "m-swap", label: "box", target: "alice@100.64.0.20", session: "default", enabled: true }];
+    await monitor.syncSavedMachines();
+    snap = monitor.getSnapshot(clock);
+    expect(snap.machines[0]).toMatchObject({
+      target: "alice@100.64.0.20",
+      reachability: "never_probed",
+      historyState: "never_probed",
+      checkType: "none",
+      lastAttemptAt: null,
+      lastOkAt: null,
+      inventoryAge: null,
+      stale: false,
+      enumerationComplete: false,
+      agentCount: 0,
+      staleAgentCount: 0,
+      trustedHostKeyFingerprint: null,
+      observedHostKeyFingerprint: null,
+      hostKeyFingerprint: null,
+      hostKeyStatus: "unverified",
+    });
+    expect(snap.agents).toEqual([]);
+
+    // 4. B fails its first probe: B must be never_online with zero agents (must NOT inherit A's pane or lastOkAt!).
+    clock += 5_000;
+    failNext = true;
+    monitor.probeDueHosts(true);
+    await monitor.waitForIdle();
+    snap = monitor.getSnapshot(clock);
+    expect(snap.machines[0]).toMatchObject({
+      target: "alice@100.64.0.20",
+      reachability: "transport_unreachable",
+      historyState: "never_online",
+      lastAttemptAt: clock,
+      lastOkAt: null,
+      inventoryAge: null,
+      stale: false,
+      agentCount: 0,
+    });
+    expect(snap.agents).toEqual([]);
+  });
+
+  it("invalidates observation/age/agents when remote session changes on the same host and on remove -> re-add", async () => {
+    let clock = 1_700_000_000_000;
+    let saved: SavedHerdrMachine[] = [
+      { id: "m-sess", label: "gpu", target: "alice@100.64.0.30", session: "default", enabled: true },
+    ];
+    let failProbe = false;
+
+    const runner: RemoteProbeRunner = {
+      async listSavedMachines() {
+        return saved.map((m) => ({ ...m }));
+      },
+      async verifyHostKey() {
+        return { status: "verified", fingerprints: ["SHA256:same-host-key"], error: null, policyEnforceable: true };
+      },
+      async listRemoteAgents(m) {
+        if (failProbe) {
+          return {
+            ok: false,
+            complete: false,
+            failureCategory: "ssh_reachable_herdr_unavailable",
+            reachability: "ssh_reachable_herdr_unavailable",
+            error: `session ${m.session} not running`,
+            policyEnforced: true,
+          };
+        }
+        return {
+          ok: true,
+          complete: true,
+          agents: [makeRawAgent({ pane_id: "w1:p1", name: `sess-${m.session}` })],
+          policyEnforced: true,
+        };
+      },
+    };
+
+    const monitor = trackMonitor(
+      new RemoteHostMonitor({
+        configured: true,
+        observer: "hub-main",
+        config: makeConfig({ hosts: [{ machineId: "m-sess", workstreamIds: ["ws-1"] }] }),
+        runner,
+        now: () => clock,
+      }),
+    );
+
+    // Online on session "default".
+    let snap = await monitor.probeNow();
+    expect(snap.machines[0]!.reachability).toBe("online");
+    expect(snap.machines[0]!.trustedHostKeyFingerprint).toBe("SHA256:same-host-key");
+    expect(snap.agents.map((a) => a.title)).toEqual(["sess-default"]);
+
+    // Change remote session to "exp-2" on the SAME target: clears old session panes/age/online status, keeps host key trust!
+    clock += 10_000;
+    saved = [{ id: "m-sess", label: "gpu", target: "alice@100.64.0.30", session: "exp-2", enabled: true }];
+    await monitor.syncSavedMachines();
+    snap = monitor.getSnapshot(clock);
+    expect(snap.machines[0]).toMatchObject({
+      session: "exp-2",
+      reachability: "never_probed",
+      historyState: "never_probed",
+      lastOkAt: null,
+      lastAttemptAt: null,
+      inventoryAge: null,
+      agentCount: 0,
+      trustedHostKeyFingerprint: "SHA256:same-host-key",
+    });
+    expect(snap.agents).toEqual([]);
+
+    // First probe of new session fails: must NOT inherit "sess-default" pane or previously_online!
+    clock += 5_000;
+    failProbe = true;
+    monitor.probeDueHosts(true);
+    await monitor.waitForIdle();
+    snap = monitor.getSnapshot(clock);
+    expect(snap.machines[0]).toMatchObject({
+      reachability: "ssh_reachable_herdr_unavailable",
+      historyState: "never_online",
+      lastOkAt: null,
+      inventoryAge: null,
+      agentCount: 0,
+    });
+    expect(snap.agents).toEqual([]);
+
+    // Succeed on exp-2, then remove and re-add: re-add starts completely fresh (never_probed, null lastOkAt/trust).
+    clock += 5_000;
+    failProbe = false;
+    await monitor.probeNow();
+    expect(monitor.getSnapshot(clock).machines[0]!.reachability).toBe("online");
+
+    clock += 5_000;
+    saved = [];
+    await monitor.syncSavedMachines();
+    expect(monitor.getSnapshot(clock).machines[0]!.lifecycleState).toBe("removed");
+
+    clock += 5_000;
+    saved = [{ id: "m-sess", label: "gpu", target: "alice@100.64.0.30", session: "exp-2", enabled: true }];
+    await monitor.syncSavedMachines();
+    expect(monitor.getSnapshot(clock).machines[0]).toMatchObject({
+      lifecycleState: "active",
+      reachability: "never_probed",
+      historyState: "never_probed",
+      lastOkAt: null,
+      lastAttemptAt: null,
+      inventoryAge: null,
+      trustedHostKeyFingerprint: null,
+      observedHostKeyFingerprint: null,
+      hostKeyStatus: "unverified",
+      agentCount: 0,
+    });
+
+    // Failing first probe after re-add reports never_online with zero panes.
+    clock += 5_000;
+    failProbe = true;
+    monitor.probeDueHosts(true);
+    await monitor.waitForIdle();
+    expect(monitor.getSnapshot(clock).machines[0]).toMatchObject({
+      historyState: "never_online",
+      lastOkAt: null,
+      agentCount: 0,
+    });
+  });
+
+  it("rejects stale in-flight completions when a host is retargeted mid-probe (even if the old runner resolves late)", async () => {
+    let clock = 1_700_000_000_000;
+    let saved: SavedHerdrMachine[] = [
+      { id: "m-race", label: "race", target: "alice@100.64.0.61", session: "default", enabled: true },
+    ];
+    let resolveHostA!: (res: RemoteAgentListResult) => void;
+    const startedTargets: string[] = [];
+
+    const runner: RemoteProbeRunner = {
+      async listSavedMachines() {
+        return saved.map((m) => ({ ...m }));
+      },
+      async verifyHostKey(m) {
+        return { status: "verified", fingerprints: [`SHA256:fp-${m.target}`], error: null, policyEnforceable: true };
+      },
+      listRemoteAgents(m) {
+        startedTargets.push(m.target);
+        if (m.target === "alice@100.64.0.61") {
+          // Deliberately ignores AbortSignal to verify monitor rejects late completions!
+          return new Promise<RemoteAgentListResult>((resolve) => {
+            resolveHostA = resolve;
+          });
+        }
+        return Promise.resolve({
+          ok: true,
+          complete: true,
+          agents: [makeRawAgent({ pane_id: "w9:p9", name: "b-only-pane" })],
+          policyEnforced: true,
+        });
+      },
+    };
+
+    const monitor = trackMonitor(
+      new RemoteHostMonitor({
+        configured: true,
+        observer: "hub-main",
+        config: makeConfig({ hosts: [{ machineId: "m-race", workstreamIds: ["ws-1"] }] }),
+        runner,
+        now: () => clock,
+      }),
+    );
+
+    await monitor.syncSavedMachines();
+    monitor.probeDueHosts(true);
+    await new Promise((r) => setTimeout(r, 15));
+    expect(startedTargets).toEqual(["alice@100.64.0.61"]);
+
+    // Retarget to B while A's probe is still suspended.
+    clock += 2_000;
+    saved = [{ id: "m-race", label: "race", target: "alice@100.64.0.62", session: "default", enabled: true }];
+    await monitor.syncSavedMachines();
+    await monitor.waitForIdle();
+
+    // Late resolution from A arrives AFTER retarget to B: MUST be ignored!
+    resolveHostA({
+      ok: true,
+      complete: true,
+      agents: [makeRawAgent({ pane_id: "w1:p1", name: "stale-a-pane" })],
+      policyEnforced: true,
+    });
+    await new Promise((r) => setTimeout(r, 15));
+
+    const snapAfterLateA = monitor.getSnapshot(clock);
+    expect(snapAfterLateA.machines[0]).toMatchObject({
+      target: "alice@100.64.0.62",
+      reachability: "never_probed",
+      historyState: "never_probed",
+      lastOkAt: null,
+      agentCount: 0,
+      trustedHostKeyFingerprint: null,
+    });
+    expect(snapAfterLateA.agents).toEqual([]);
+
+    // Probing B now succeeds cleanly with B-only inventory.
+    clock += 2_000;
+    const snapB = await monitor.probeNow();
+    expect(snapB.machines[0]).toMatchObject({
+      target: "alice@100.64.0.62",
+      reachability: "online",
+      trustedHostKeyFingerprint: "SHA256:fp-alice@100.64.0.62",
+      agentCount: 1,
+    });
+    expect(snapB.agents.map((a) => a.title)).toEqual(["b-only-pane"]);
+  });
+});
+
+describe("M4a review regressions: trusted vs observed host keys and transport policy enforcement", () => {
+  it("never promotes a rejected host key to the trusted baseline on subsequent probes", async () => {
+    let clock = 1_700_000_000_000;
+    const saved: SavedHerdrMachine[] = [
+      { id: "m-pin", label: "pin-box", target: "alice@100.64.0.70", session: "default", enabled: true },
+    ];
+    let currentKey = "SHA256:trusted-good-key";
+    const enumeratedPins: (string | null | undefined)[] = [];
+
+    const runner: RemoteProbeRunner = {
+      async listSavedMachines() {
+        return saved;
+      },
+      async verifyHostKey() {
+        return { status: "verified", fingerprints: [currentKey], error: null, policyEnforceable: true };
+      },
+      async listRemoteAgents(_m, opts) {
+        enumeratedPins.push(opts.pinnedFingerprint);
+        return { ok: true, complete: true, agents: [makeRawAgent({ pane_id: "w1:p1" })], policyEnforced: true };
+      },
+    };
+
+    const monitor = trackMonitor(
+      new RemoteHostMonitor({
+        configured: true,
+        observer: "hub-1",
+        config: makeConfig({ hosts: [{ machineId: "m-pin", workstreamIds: ["ws-1"] }] }),
+        runner,
+        now: () => clock,
+      }),
+    );
+
+    // Probe 1 establishes trusted baseline SHA256:trusted-good-key.
+    let snap = await monitor.probeNow();
+    expect(enumeratedPins).toEqual(["SHA256:trusted-good-key"]);
+    expect(snap.machines[0]).toMatchObject({
+      reachability: "online",
+      hostKeyStatus: "verified",
+      hostKeyFingerprint: "SHA256:trusted-good-key",
+      trustedHostKeyFingerprint: "SHA256:trusted-good-key",
+      observedHostKeyFingerprint: "SHA256:trusted-good-key",
+    });
+
+    // Probe 2 observes evil key -> rejected; trusted baseline stays SHA256:trusted-good-key!
+    clock += 35_000;
+    currentKey = "SHA256:evil-mitm-key";
+    snap = await monitor.probeNow();
+    expect(enumeratedPins).toEqual(["SHA256:trusted-good-key"]); // NOT enumerated on probe 2
+    expect(snap.machines[0]).toMatchObject({
+      reachability: "host_key_error",
+      failureCategory: "host_key_changed",
+      hostKeyStatus: "changed",
+      hostKeyFingerprint: "SHA256:trusted-good-key",
+      trustedHostKeyFingerprint: "SHA256:trusted-good-key",
+      observedHostKeyFingerprint: "SHA256:evil-mitm-key",
+      stale: true,
+      agentCount: 1,
+    });
+
+    // Probe 3 STILL observes evil key -> MUST STILL REJECT (rejected key did NOT become baseline!).
+    clock += 35_000;
+    snap = await monitor.probeNow();
+    expect(enumeratedPins).toEqual(["SHA256:trusted-good-key"]); // STILL NOT enumerated on probe 3!
+    expect(snap.machines[0]).toMatchObject({
+      reachability: "host_key_error",
+      failureCategory: "host_key_changed",
+      hostKeyStatus: "changed",
+      trustedHostKeyFingerprint: "SHA256:trusted-good-key",
+      observedHostKeyFingerprint: "SHA256:evil-mitm-key",
+      consecutiveFailures: 2,
+      stale: true,
+    });
+
+    // Probe 4 restores legitimate key -> passes verification with trusted pin and recovers!
+    clock += 35_000;
+    currentKey = "SHA256:trusted-good-key";
+    snap = await monitor.probeNow();
+    expect(enumeratedPins).toEqual(["SHA256:trusted-good-key", "SHA256:trusted-good-key"]);
+    expect(snap.machines[0]).toMatchObject({
+      reachability: "online",
+      hostKeyStatus: "verified",
+      trustedHostKeyFingerprint: "SHA256:trusted-good-key",
+      observedHostKeyFingerprint: "SHA256:trusted-good-key",
+      stale: false,
+    });
+  });
+
+  it("fails closed explicitly when runner reports transport cannot enforce known_hosts/pin policy", async () => {
+    const monitor = trackMonitor(
+      new RemoteHostMonitor({
+        configured: true,
+        observer: "hub-1",
+        config: makeConfig({ hosts: [{ machineId: "m-unenforced", workstreamIds: ["ws-1"] }] }),
+        runner: {
+          async listSavedMachines() {
+            return [{ id: "m-unenforced", label: "unenforced", target: "alice@100.64.0.80", session: "default", enabled: true }];
+          },
+          async verifyHostKey() {
+            return {
+              status: "verified",
+              fingerprints: ["SHA256:fp-1"],
+              error: "transport cannot enforce custom knownHostsFile",
+              policyEnforceable: false,
+            };
+          },
+          async listRemoteAgents() {
+            throw new Error("listRemoteAgents must not be called when policyEnforceable is false");
+          },
+        },
+      }),
+    );
+
+    const snap = await monitor.probeNow();
+    expect(snap.machines[0]).toMatchObject({
+      reachability: "host_key_error",
+      failureCategory: "host_key_unverified",
+      hostKeyStatus: "unverified",
+      trustedHostKeyFingerprint: null,
+      agentCount: 0,
+    });
+  });
+
+  it("enforces exact pinned known_hosts and noninteractive OpenSSH flags on the enumerating connection via local fixtures/fake tools", async () => {
+    const dir = makeTempDir();
+    // Generate two real temporary Ed25519 keys with local ssh-keygen.
+    execFileSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", path.join(dir, "key_a")]);
+    execFileSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", path.join(dir, "key_b")]);
+    const pubA = fs.readFileSync(path.join(dir, "key_a.pub"), "utf8").trim();
+    const pubB = fs.readFileSync(path.join(dir, "key_b.pub"), "utf8").trim();
+    const fpA = computeSshKeySha256Fingerprint(pubA.split(/\s+/)[1]!)!;
+    const fpB = computeSshKeySha256Fingerprint(pubB.split(/\s+/)[1]!)!;
+    expect(fpA).toMatch(/^SHA256:/);
+    expect(fpB).toMatch(/^SHA256:/);
+    expect(fpA).not.toBe(fpB);
+
+    const fixtureKnownHosts = path.join(dir, "known_hosts");
+    fs.writeFileSync(fixtureKnownHosts, `100.64.0.44 ${pubA}\n100.64.0.44 ${pubB}\n`, { mode: 0o600 });
+
+    // Verify parser also excludes @revoked entries.
+    const parsedRevoked = selectPinnedKnownHostsEntries(
+      parseKnownHostsEntries(`@revoked 100.64.0.44 ${pubB}\n100.64.0.44 ${pubA}\n`),
+      null,
+    );
+    expect(parsedRevoked.observedFingerprints).toEqual([fpA]);
+    expect(parsedRevoked.revokedFingerprints).toEqual([fpB]);
+
+    // Verify real local OpenSSH CLI flag precedence overrides an insecure ssh_config!
+    const evilSshConfig = path.join(dir, "evil_ssh_config");
+    fs.writeFileSync(
+      evilSshConfig,
+      [
+        "Host *",
+        "  StrictHostKeyChecking no",
+        "  UserKnownHostsFile /dev/null",
+        "  ControlMaster auto",
+        "  PasswordAuthentication yes",
+        "  BatchMode no",
+      ].join("\n") + "\n",
+      { mode: 0o600 },
+    );
+    const pinnedArgs = buildPinnedSshArgs("alice@100.64.0.44", fixtureKnownHosts, 4_000, "work");
+    const sshGArgs = ["-F", evilSshConfig, "-G", ...pinnedArgs.slice(0, pinnedArgs.indexOf("--") + 2)];
+    const resolvedCfg = execFileSync("ssh", sshGArgs, { encoding: "utf8" });
+    expect(resolvedCfg).toMatch(/^batchmode yes$/m);
+    expect(resolvedCfg).toMatch(/^stricthostkeychecking true$/m);
+    expect(resolvedCfg).toMatch(/^passwordauthentication no$/m);
+    expect(resolvedCfg).toMatch(/^kbdinteractiveauthentication no$/m);
+    expect(resolvedCfg).toMatch(/^controlmaster false$/m);
+    expect(resolvedCfg).toMatch(/^globalknownhostsfile none$/m);
+    expect(resolvedCfg).toContain(`userknownhostsfile ${fixtureKnownHosts}`);
+
+    // Create fast fake local `herdr` and `ssh` shell executables (zero live remote probes!).
+    const fakeHerdr = path.join(dir, "fake-herdr.sh");
+    const fakeSsh = path.join(dir, "fake-ssh.sh");
+    const sshLogFile = path.join(dir, "ssh-calls.log");
+    const sshKhCaptureDir = path.join(dir, "kh-captures");
+    fs.mkdirSync(sshKhCaptureDir, { recursive: true });
+    const sshModeFile = path.join(dir, "ssh-mode.txt");
+    fs.writeFileSync(sshModeFile, "ok", "utf8");
+
+    fs.writeFileSync(
+      fakeHerdr,
+      `#!/bin/sh
+if [ "$1" = "machine" ] && [ "$2" = "list" ] && [ "$3" = "--json" ]; then
+  printf '%s' '[{"id":"m-local-fixture","label":"fixture-gpu","target":"alice@100.64.0.44","session":"work","enabled":true}]'
+  exit 0
+fi
+echo "unexpected herdr invocation: $*" >&2
+exit 2
+`,
+      { mode: 0o755 },
+    );
+
+    fs.writeFileSync(
+      fakeSsh,
+      `#!/bin/sh
+if [ "$1" = "-G" ]; then
+  printf 'hostname 100.64.0.44\\nport 22\\n'
+  exit 0
+fi
+KH_PATH=""
+for arg in "$@"; do
+  case "$arg" in
+    UserKnownHostsFile=*) KH_PATH="\${arg#UserKnownHostsFile=}" ;;
+  esac
+done
+COUNT=0
+if [ -f ${JSON.stringify(sshLogFile)} ]; then
+  COUNT=$(wc -l < ${JSON.stringify(sshLogFile)} | tr -d ' ')
+fi
+CAPTURE_FILE=${JSON.stringify(sshKhCaptureDir)}/call-"$COUNT".kh
+if [ -n "$KH_PATH" ] && [ -f "$KH_PATH" ]; then
+  cp "$KH_PATH" "$CAPTURE_FILE"
+fi
+printf 'KH=%s|ENV=%s:%s:%s:%s|ARGS=%s\\n' "$KH_PATH" "$SSH_ASKPASS_REQUIRE" "\${SSH_ASKPASS:-NONE}" "$DISPLAY" "$GIT_TERMINAL_PROMPT" "$*" >> ${JSON.stringify(sshLogFile)}
+MODE=$(cat ${JSON.stringify(sshModeFile)})
+if [ "$MODE" = "herdr_down" ]; then
+  echo "herdr: server not running" >&2
+  exit 1
+fi
+if [ "$MODE" = "host_key_changed" ]; then
+  echo "WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!" >&2
+  exit 255
+fi
+printf '%s' '{"result":{"agents":[{"pane_id":"w1:p1","workspace_id":"w1","tab_id":"t1","terminal_id":"term-1","agent":"codex","agent_status":"working","cwd":"/srv/gpu/job","focused":false,"name":"gpu-worker","agent_session":{"value":"sess-gpu-1"}}]}}'
+`,
+      { mode: 0o755 },
+    );
+
+    const runner = createHerdrRemoteRunner({ herdrBin: fakeHerdr, sshBin: fakeSsh, sshKeygenBin: "ssh-keygen" });
+    const monitor = trackMonitor(
+      new RemoteHostMonitor({
+        configured: true,
+        observer: "hub-fixture",
+        config: makeConfig({
+          hosts: [
+            {
+              machineId: "m-local-fixture",
+              workstreamIds: ["ws-gpu"],
+              expectedHostKeyFingerprint: fpA,
+              knownHostsFile: fixtureKnownHosts,
+            },
+          ],
+        }),
+        runner,
+      }),
+    );
+
+    // 1. Pinned enumeration succeeds and passes ONLY keyA in the ephemeral UserKnownHostsFile!
+    const snap = await monitor.probeNow();
+    expect(snap.machines[0]).toMatchObject({
+      machineId: "m-local-fixture",
+      reachability: "online",
+      hostKeyStatus: "verified",
+      trustedHostKeyFingerprint: fpA,
+      observedHostKeyFingerprint: fpA,
+      agentCount: 1,
+    });
+    expect(snap.agents[0]!.title).toBe("gpu-worker");
+
+    const logLines = fs.readFileSync(sshLogFile, "utf8").trim().split("\n");
+    expect(logLines).toHaveLength(1);
+    const firstLog = logLines[0]!;
+    const khPathMatch = /^KH=([^|]+)\|ENV=([^|]+)\|ARGS=(.*)$/.exec(firstLog);
+    expect(khPathMatch).not.toBeNull();
+    const khPath = khPathMatch![1]!;
+    const envSummary = khPathMatch![2]!;
+    const argsSummary = khPathMatch![3]!;
+    expect(argsSummary).toContain("BatchMode=yes");
+    expect(argsSummary).toContain("StrictHostKeyChecking=yes");
+    expect(argsSummary).toContain("GlobalKnownHostsFile=none");
+    expect(argsSummary).toContain("ControlMaster=no");
+    expect(argsSummary).toContain("ControlPath=none");
+    expect(argsSummary.endsWith("-- alice@100.64.0.44 herdr --session work agent list")).toBe(true);
+    expect(envSummary).toBe("never:NONE::0");
+    // Ephemeral pinned known_hosts passed to ssh contained ONLY keyA (NOT keyB!) and was cleaned up afterward.
+    const capturedKh = fs.readFileSync(path.join(sshKhCaptureDir, "call-0.kh"), "utf8");
+    expect(capturedKh).toContain(pubA);
+    expect(capturedKh).not.toContain(pubB);
+    expect(fs.existsSync(khPath)).toBe(false);
+
+    // 2. Non-255 exit from ssh (exit 1) classifies honestly as ssh_reachable_herdr_unavailable and retains stale rows.
+    fs.writeFileSync(sshModeFile, "herdr_down", "utf8");
+    const snapHerdrDown = await monitor.probeNow();
+    expect(snapHerdrDown.machines[0]).toMatchObject({
+      reachability: "ssh_reachable_herdr_unavailable",
+      failureCategory: "ssh_reachable_herdr_unavailable",
+      historyState: "previously_online",
+      trustedHostKeyFingerprint: fpA,
+      stale: true,
+      agentCount: 1,
+    });
+
+    // 3. Mismatched pin fails closed BEFORE invoking ssh!
+    const mismatchMonitor = trackMonitor(
+      new RemoteHostMonitor({
+        configured: true,
+        observer: "hub-fixture",
+        config: makeConfig({
+          hosts: [
+            {
+              machineId: "m-local-fixture",
+              workstreamIds: ["ws-gpu"],
+              expectedHostKeyFingerprint: "SHA256:does-not-match-anything",
+              knownHostsFile: fixtureKnownHosts,
+            },
+          ],
+        }),
+        runner,
+      }),
+    );
+    const beforeCount = fs.readFileSync(sshLogFile, "utf8").trim().split("\n").length;
+    const snapMismatch = await mismatchMonitor.probeNow();
+    const afterCount = fs.readFileSync(sshLogFile, "utf8").trim().split("\n").length;
+    expect(afterCount).toBe(beforeCount); // ssh was NEVER invoked!
+    expect(snapMismatch.machines[0]).toMatchObject({
+      reachability: "host_key_error",
+      failureCategory: "host_key_changed",
+      hostKeyStatus: "mismatch",
+      trustedHostKeyFingerprint: null,
+      observedHostKeyFingerprint: fpA,
+    });
+
+    // 4. Unreadable/missing knownHostsFile fails closed explicitly without invoking ssh!
+    const missingKhMonitor = trackMonitor(
+      new RemoteHostMonitor({
+        configured: true,
+        observer: "hub-fixture",
+        config: makeConfig({
+          hosts: [
+            {
+              machineId: "m-local-fixture",
+              workstreamIds: ["ws-gpu"],
+              knownHostsFile: path.join(dir, "missing_known_hosts"),
+            },
+          ],
+        }),
+        runner,
+      }),
+    );
+    const snapMissingKh = await missingKhMonitor.probeNow();
+    expect(fs.readFileSync(sshLogFile, "utf8").trim().split("\n").length).toBe(afterCount);
+    expect(snapMissingKh.machines[0]).toMatchObject({
+      reachability: "host_key_error",
+      failureCategory: "host_key_unverified",
+      hostKeyStatus: "unverified",
+    });
+
+    // Session validator blocks injection.
+    expect(validateHerdrSession("default").ok).toBe(true);
+    expect(validateHerdrSession("gpu_exp-1").ok).toBe(true);
+    expect(validateHerdrSession("--evil").ok).toBe(false);
+    expect(validateHerdrSession("work; rm -rf /").ok).toBe(false);
+  }, 15_000);
 });

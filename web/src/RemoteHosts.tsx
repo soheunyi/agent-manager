@@ -156,7 +156,14 @@ function RemoteHostCard({
       <div className="remote-host-meta">
         <span>observer: {host.observer}</span>
         <span>check: {host.checkType}</span>
-        <span>host key: {host.hostKeyStatus}</span>
+        <span>
+          host key: {host.hostKeyStatus}
+          {host.observedHostKeyFingerprint &&
+          host.trustedHostKeyFingerprint &&
+          host.observedHostKeyFingerprint !== host.trustedHostKeyFingerprint
+            ? ` (trusted ${host.trustedHostKeyFingerprint}, observed ${host.observedHostKeyFingerprint})`
+            : ""}
+        </span>
         <span>last ok: {host.lastOkAt !== null ? ago(host.lastOkAt, now) : "never"}</span>
         <span>last attempt: {host.lastAttemptAt !== null ? ago(host.lastAttemptAt, now) : "never"}</span>
         {host.failureCategory && <span className="remote-failure">category: {host.failureCategory}</span>}

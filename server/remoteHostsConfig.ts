@@ -70,6 +70,18 @@ export function validateMachineId(id: string): { ok: true; value: string } | { o
   return { ok: true, value: trimmed };
 }
 
+/** Validates a remote herdr session name before passing it to `herdr --session <name> agent list`. */
+export function validateHerdrSession(session: string): { ok: true; value: string } | { ok: false; reason: string } {
+  const trimmed = session.trim();
+  if (!trimmed) return { ok: false, reason: "remote herdr session name is empty" };
+  if (trimmed.length > 64) return { ok: false, reason: "remote herdr session name exceeds 64 characters" };
+  if (trimmed.startsWith("-")) return { ok: false, reason: "remote herdr session name must not start with '-'" };
+  if (!/^[A-Za-z0-9._-]+$/.test(trimmed)) {
+    return { ok: false, reason: "remote herdr session name contains disallowed characters" };
+  }
+  return { ok: true, value: trimmed };
+}
+
 /** Validates an explicit known_hosts path and blocks insecure bypass paths such as /dev/null. */
 export function validateKnownHostsFile(filePath: string): { ok: true; value: string } | { ok: false; reason: string } {
   const trimmed = filePath.trim();

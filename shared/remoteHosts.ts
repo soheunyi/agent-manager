@@ -216,7 +216,12 @@ export interface RemoteHostView {
   /** True only when the most recent attempt completed a full enumeration cleanly. */
   enumerationComplete: boolean;
   hostKeyStatus: RemoteHostKeyStatus;
+  /** Currently trusted/verified SSH host-key fingerprint (alias of trustedHostKeyFingerprint; never set to a rejected key). */
   hostKeyFingerprint: string | null;
+  /** Last verified and trusted SSH host-key fingerprint for the current destination. */
+  trustedHostKeyFingerprint: string | null;
+  /** Most recently observed SSH host-key fingerprint (may differ from trusted on mismatch/change). */
+  observedHostKeyFingerprint: string | null;
   expectedHostKeyFingerprint: string | null;
   consecutiveFailures: number;
   nextProbeAt: number | null;

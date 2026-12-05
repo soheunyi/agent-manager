@@ -1,21 +1,30 @@
 // Noninteractive command runner, payload parsers, host-key verifier, and error classifier
-// for M4a read-only remote `herdr --machine` inventory probing.
-// Never uses shell interpolation, never prompts interactively, and never disables StrictHostKeyChecking.
+// for M4a read-only remote herdr inventory probing.
+// Never uses shell interpolation, never prompts interactively, and enforces strict
+// noninteractive known_hosts + host-key pinning on the exact SSH connection that enumerates.
 
 import { execFile } from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
 import os from "node:os";
+import path from "node:path";
 import type {
   AgentStatus,
   RemoteFailureCategory,
   RemoteHostReachability,
   SavedHerdrMachine,
 } from "../shared/types.ts";
-import { validateKnownHostsFile, validateMachineId, validateSshTarget } from "./remoteHostsConfig.ts";
+import {
+  validateHerdrSession,
+  validateKnownHostsFile,
+  validateMachineId,
+  validateSshTarget,
+} from "./remoteHostsConfig.ts";
 
 const MAX_BUFFER_BYTES = 4 * 1024 * 1024;
 const ALLOWED_STATUSES = new Set<AgentStatus>(["idle", "working", "blocked", "done", "unknown", "active", "recent", "stopped"]);
 
-/** Raw agent record parsed from a complete `herdr --machine <id> agent list` response. */
+/** Raw agent record parsed from a complete remote `herdr agent list` response. */
 export interface RemoteRawAgent {
   pane_id: string;
   workspace_id: string;
@@ -36,6 +45,8 @@ export interface HostKeyCheckResult {
   status: "verified" | "unverified" | "changed" | "error";
   fingerprints: string[];
   error: string | null;
+  /** False when the transport cannot enforce the requested noninteractive known_hosts/pin policy. */
+  policyEnforceable?: boolean;
 }
 
 export type RemoteAgentListResult =
@@ -43,6 +54,8 @@ export type RemoteAgentListResult =
       ok: true;
       complete: true;
       agents: RemoteRawAgent[];
+      /** Explicitly false only when a runner reports policy enforcement could not be guaranteed. */
+      policyEnforced?: boolean;
     }
   | {
       ok: false;
@@ -52,8 +65,10 @@ export type RemoteAgentListResult =
       error: string;
       /** True when the local herdr client reports the machine ID is no longer saved. */
       machineUnknown?: boolean;
-      /** True when the error is ambiguous and `herdr machine status` can refine SSH vs herdr reachability. */
+      /** True when the error is ambiguous and a policy-enforcing status check may refine it. */
       needsStatusCheck?: boolean;
+      /** Explicitly false when the runner could not enforce host-key/known_hosts policy. */
+      policyEnforced?: boolean;
     };
 
 export interface MachineStatusCheckResult {
@@ -62,6 +77,7 @@ export interface MachineStatusCheckResult {
   failureCategory: RemoteFailureCategory | null;
   error: string | null;
   machineUnknown?: boolean;
+  policyEnforced?: boolean;
 }
 
 /** Pluggable transport interface so tests use deterministic fake runners without real SSH hosts. */
@@ -69,16 +85,47 @@ export interface RemoteProbeRunner {
   listSavedMachines(opts?: { timeoutMs?: number; signal?: AbortSignal }): Promise<SavedHerdrMachine[]>;
   verifyHostKey(
     machine: SavedHerdrMachine,
-    opts: { knownHostsFile?: string | null; timeoutMs: number; signal?: AbortSignal },
+    opts: {
+      knownHostsFile?: string | null;
+      pinnedFingerprint?: string | null;
+      timeoutMs: number;
+      signal?: AbortSignal;
+    },
   ): Promise<HostKeyCheckResult>;
   listRemoteAgents(
     machine: SavedHerdrMachine,
-    opts: { timeoutMs: number; signal?: AbortSignal },
+    opts: {
+      knownHostsFile?: string | null;
+      pinnedFingerprint?: string | null;
+      timeoutMs: number;
+      signal?: AbortSignal;
+    },
   ): Promise<RemoteAgentListResult>;
   checkMachineStatus?(
     machine: SavedHerdrMachine,
-    opts: { timeoutMs: number; signal?: AbortSignal },
+    opts: {
+      knownHostsFile?: string | null;
+      pinnedFingerprint?: string | null;
+      timeoutMs: number;
+      signal?: AbortSignal;
+    },
   ): Promise<MachineStatusCheckResult>;
+}
+
+export interface HerdrRemoteRunnerOptions {
+  herdrBin?: string;
+  sshBin?: string;
+  sshKeygenBin?: string;
+}
+
+/** Parsed key line from `ssh-keygen -F <host> [-f <knownHostsFile>]`. */
+export interface KnownHostsKeyEntry {
+  rawLine: string;
+  marker: "@revoked" | "@cert-authority" | null;
+  hostPattern: string;
+  keyType: string;
+  keyBlob: string;
+  fingerprint: string;
 }
 
 /** Builds a strictly noninteractive environment so SSH/herdr never blocks on interactive prompts. */
@@ -96,7 +143,7 @@ export function buildMachineListArgs(): string[] {
   return ["machine", "list", "--json"];
 }
 
-/** Command arguments for `herdr --machine <id> agent list` (always selects by stable machine ID). */
+/** Command arguments for `herdr --machine <id> agent list` (reference helper). */
 export function buildRemoteAgentListArgs(machineId: string): string[] {
   const valid = validateMachineId(machineId);
   if (!valid.ok) throw new Error(valid.reason);
@@ -121,11 +168,77 @@ export function buildHostKeyLookupArgs(hostLookup: string, knownHostsFile?: stri
   return args;
 }
 
+/** Command arguments for local read-only `ssh-keygen -F <host> [-f <knownHostsFile>]` returning raw key lines. */
+export function buildKnownHostsRawLookupArgs(hostLookup: string, knownHostsFile?: string | null): string[] {
+  const args = ["-F", hostLookup];
+  if (knownHostsFile) {
+    const check = validateKnownHostsFile(knownHostsFile);
+    if (!check.ok) throw new Error(check.reason);
+    args.push("-f", check.value);
+  }
+  return args;
+}
+
 /** Command arguments for local-only `ssh -G` config resolution (never opens a network socket). */
 export function buildSshResolveArgs(target: string): string[] {
   const valid = validateSshTarget(target);
   if (!valid.ok) throw new Error(valid.reason);
   return ["-G", "--", valid.value];
+}
+
+/**
+ * Builds strict noninteractive OpenSSH arguments for read-only `herdr agent list` enumeration.
+ * CLI `-o` options take highest precedence in OpenSSH, overriding any lax `~/.ssh/config` directives
+ * (`StrictHostKeyChecking no`, `UserKnownHostsFile /dev/null`, `ControlMaster auto`, etc.).
+ */
+export function buildPinnedSshArgs(
+  target: string,
+  pinnedKnownHostsFile: string,
+  timeoutMs: number,
+  remoteSession = "default",
+): string[] {
+  const targetCheck = validateSshTarget(target);
+  if (!targetCheck.ok) throw new Error(targetCheck.reason);
+  const khCheck = validateKnownHostsFile(pinnedKnownHostsFile);
+  if (!khCheck.ok) throw new Error(khCheck.reason);
+  const sessionCheck = validateHerdrSession(remoteSession || "default");
+  if (!sessionCheck.ok) throw new Error(sessionCheck.reason);
+
+  const connectTimeoutSec = Math.max(1, Math.min(30, Math.ceil(timeoutMs / 1000)));
+  const remoteCmd =
+    sessionCheck.value === "default"
+      ? ["herdr", "agent", "list"]
+      : ["herdr", "--session", sessionCheck.value, "agent", "list"];
+
+  return [
+    "-o",
+    "BatchMode=yes",
+    "-o",
+    "StrictHostKeyChecking=yes",
+    "-o",
+    "PasswordAuthentication=no",
+    "-o",
+    "KbdInteractiveAuthentication=no",
+    "-o",
+    `UserKnownHostsFile=${khCheck.value}`,
+    "-o",
+    "GlobalKnownHostsFile=none",
+    "-o",
+    "ControlMaster=no",
+    "-o",
+    "ControlPath=none",
+    "-o",
+    "ForwardAgent=no",
+    "-o",
+    "ForwardX11=no",
+    "-o",
+    "RequestTTY=no",
+    "-o",
+    `ConnectTimeout=${connectTimeoutSec}`,
+    "--",
+    targetCheck.value,
+    ...remoteCmd,
+  ];
 }
 
 export interface ParsedSshTarget {
@@ -170,6 +283,67 @@ export function parseSshTarget(target: string): ParsedSshTarget | null {
 /** Formats a host + optional port as expected by `ssh-keygen -F` (`[host]:port` for non-22 ports). */
 export function formatKnownHostsLookup(host: string, port: number | null): string {
   return port !== null && port !== 22 ? `[${host}]:${port}` : host;
+}
+
+/** Computes an OpenSSH `SHA256:...` fingerprint from a base64-encoded public key blob. */
+export function computeSshKeySha256Fingerprint(base64KeyBlob: string): string | null {
+  const trimmed = base64KeyBlob.trim();
+  if (!trimmed || !/^[A-Za-z0-9+/]+=*$/.test(trimmed)) return null;
+  const raw = Buffer.from(trimmed, "base64");
+  if (raw.length < 16) return null;
+  const digest = crypto.createHash("sha256").update(raw).digest("base64").replace(/=+$/, "");
+  return `SHA256:${digest}`;
+}
+
+/** Parses raw `ssh-keygen -F <host>` output into normalized key entries with exact SHA256 fingerprints. */
+export function parseKnownHostsEntries(stdout: string): KnownHostsKeyEntry[] {
+  const entries: KnownHostsKeyEntry[] = [];
+  const seen = new Set<string>();
+  for (const rawLine of stdout.split("\n")) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const parts = line.split(/\s+/);
+    let idx = 0;
+    let marker: KnownHostsKeyEntry["marker"] = null;
+    if (parts[0] === "@revoked" || parts[0] === "@cert-authority") {
+      marker = parts[0];
+      idx = 1;
+    }
+    const hostPattern = parts[idx];
+    const keyType = parts[idx + 1];
+    const keyBlob = parts[idx + 2];
+    if (!hostPattern || !keyType || !keyBlob) continue;
+    const fingerprint = computeSshKeySha256Fingerprint(keyBlob);
+    if (!fingerprint) continue;
+    const dedupeKey = `${marker ?? ""}|${hostPattern}|${keyType}|${fingerprint}`;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+    entries.push({ rawLine: line, marker, hostPattern, keyType, keyBlob, fingerprint });
+  }
+  return entries;
+}
+
+/**
+ * Selects only non-revoked, non-CA host-key lines matching `pinnedFingerprint` (or all valid host-key
+ * lines when `pinnedFingerprint` is null). Revoked keys are always excluded and flagged.
+ */
+export function selectPinnedKnownHostsEntries(
+  entries: readonly KnownHostsKeyEntry[],
+  pinnedFingerprint: string | null,
+): {
+  validEntries: KnownHostsKeyEntry[];
+  matchedEntries: KnownHostsKeyEntry[];
+  observedFingerprints: string[];
+  revokedFingerprints: string[];
+} {
+  const revokedFingerprints = [...new Set(entries.filter((e) => e.marker === "@revoked").map((e) => e.fingerprint))];
+  const revokedSet = new Set(revokedFingerprints);
+  const validEntries = entries.filter((e) => e.marker === null && !revokedSet.has(e.fingerprint));
+  const observedFingerprints = [...new Set(validEntries.map((e) => e.fingerprint))];
+  const matchedEntries = pinnedFingerprint
+    ? validEntries.filter((e) => e.fingerprint === pinnedFingerprint)
+    : validEntries;
+  return { validEntries, matchedEntries, observedFingerprints, revokedFingerprints };
 }
 
 /** Extracts unique `SHA256:...` / `MD5:...` fingerprints from `ssh-keygen -F <host> -l` output. */
@@ -250,7 +424,7 @@ function parseRawAgent(item: unknown): RemoteRawAgent | null {
 }
 
 /**
- * Strictly parses `herdr --machine <id> agent list` output.
+ * Strictly parses remote `herdr agent list` JSON output.
  * Any truncated JSON, explicit partial flag, missing `agents` array, or malformed item
  * fails as `partial_enumeration` / `parse_error` so cached stale rows are retained.
  */
@@ -486,6 +660,7 @@ export function parseMachineStatusJson(rawStdout: string, machineId: string): Ma
 
 interface ExecResult {
   ok: boolean;
+  exitCode: number | null;
   stdout: string;
   stderr: string;
   timedOut: boolean;
@@ -513,26 +688,121 @@ function execCommand(
         const outStr = String(stdout ?? "");
         const errStr = String(stderr ?? "");
         if (!err) {
-          resolve({ ok: true, stdout: outStr, stderr: errStr, timedOut: false, errorMessage: "" });
+          resolve({ ok: true, exitCode: 0, stdout: outStr, stderr: errStr, timedOut: false, errorMessage: "" });
           return;
         }
-        const e = err as NodeJS.ErrnoException & { killed?: boolean; signal?: string };
+        const e = err as NodeJS.ErrnoException & { killed?: boolean; signal?: string; code?: string | number };
+        const exitCode = typeof e.code === "number" ? e.code : null;
         const timedOut = e.code === "ABORT_ERR" || e.code === "ETIMEDOUT" || Boolean(e.killed && e.signal === "SIGTERM");
         const msg = [e.code === "ENOENT" ? `${command} binary not found` : e.message, errStr.trim(), outStr.trim()]
           .filter(Boolean)
           .join("\n");
-        resolve({ ok: false, stdout: outStr, stderr: errStr, timedOut, errorMessage: msg });
+        resolve({ ok: false, exitCode, stdout: outStr, stderr: errStr, timedOut, errorMessage: msg });
       },
     );
     child.stdin?.end();
   });
 }
 
-/** Real noninteractive runner backed by local `herdr`, `ssh -G`, and `ssh-keygen -F`. */
-export function createHerdrRemoteRunner(herdrBin = "herdr"): RemoteProbeRunner {
+async function resolveKnownHostsForMachine(
+  machine: SavedHerdrMachine,
+  opts: { knownHostsFile?: string | null; timeoutMs: number; signal?: AbortSignal },
+  bins: { sshBin: string; sshKeygenBin: string },
+): Promise<
+  | { ok: true; lookupLabel: string; entries: KnownHostsKeyEntry[] }
+  | { ok: false; status: "unverified" | "error"; error: string }
+> {
+  const targetCheck = validateSshTarget(machine.target);
+  if (!targetCheck.ok) {
+    return { ok: false, status: "error", error: targetCheck.reason };
+  }
+  const parsed = parseSshTarget(targetCheck.value);
+  if (!parsed) {
+    return { ok: false, status: "error", error: `could not parse SSH target "${machine.target}"` };
+  }
+
+  let effectiveKnownHosts: string | null = null;
+  if (opts.knownHostsFile) {
+    const khCheck = validateKnownHostsFile(opts.knownHostsFile);
+    if (!khCheck.ok) return { ok: false, status: "error", error: khCheck.reason };
+    try {
+      const st = fs.statSync(khCheck.value);
+      if (!st.isFile()) {
+        return { ok: false, status: "error", error: `knownHostsFile is not a regular file: ${khCheck.value}` };
+      }
+      fs.accessSync(khCheck.value, fs.constants.R_OK);
+    } catch (err) {
+      return {
+        ok: false,
+        status: "unverified",
+        error: `knownHostsFile unreadable (${khCheck.value}): ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+    effectiveKnownHosts = khCheck.value;
+  }
+
+  // Resolve effective hostname/port locally via `ssh -G` (never connects over the network).
+  let host = parsed.host;
+  let port = parsed.port;
+  const resolved = await execCommand(bins.sshBin, buildSshResolveArgs(targetCheck.value), Math.min(opts.timeoutMs, 3_000), opts.signal);
+  if (resolved.ok) {
+    for (const line of resolved.stdout.split("\n")) {
+      const trimmed = line.trim();
+      if (trimmed.startsWith("hostname ")) host = trimmed.slice("hostname ".length).trim() || host;
+      else if (trimmed.startsWith("port ")) {
+        const p = Number(trimmed.slice("port ".length).trim());
+        if (Number.isInteger(p) && p >= 1 && p <= 65535) port = p;
+      }
+    }
+  }
+
+  const lookupLabel = formatKnownHostsLookup(host, port);
+  const lookups = new Set<string>([lookupLabel, formatKnownHostsLookup(parsed.host, parsed.port)]);
+  const entries: KnownHostsKeyEntry[] = [];
+  const seen = new Set<string>();
+  for (const lookup of lookups) {
+    let args: string[];
+    try {
+      args = buildKnownHostsRawLookupArgs(lookup, effectiveKnownHosts);
+    } catch (err) {
+      return { ok: false, status: "error", error: err instanceof Error ? err.message : String(err) };
+    }
+    const check = await execCommand(bins.sshKeygenBin, args, Math.min(opts.timeoutMs, 3_000), opts.signal);
+    if (check.ok) {
+      for (const entry of parseKnownHostsEntries(check.stdout)) {
+        const key = `${entry.marker ?? ""}|${entry.rawLine}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          entries.push(entry);
+        }
+      }
+    }
+  }
+
+  return { ok: true, lookupLabel, entries };
+}
+
+/**
+ * Real noninteractive runner:
+ * - Reads saved profiles via local `herdr machine list --json`.
+ * - Verifies host keys against `knownHostsFile` (or `~/.ssh/known_hosts`) via local `ssh -G` + `ssh-keygen -F`.
+ * - Enforces the exact verified/pinned host key(s) on the actual enumerating SSH connection via an ephemeral
+ *   `0600` `UserKnownHostsFile` + `GlobalKnownHostsFile=none` + `StrictHostKeyChecking=yes` + `BatchMode=yes`
+ *   + `ControlMaster=no`, running the supported read-only `herdr [--session <session>] agent list` over SSH.
+ */
+export function createHerdrRemoteRunner(optsOrBin: string | HerdrRemoteRunnerOptions = "herdr"): RemoteProbeRunner {
+  const bins =
+    typeof optsOrBin === "string"
+      ? { herdrBin: optsOrBin, sshBin: "ssh", sshKeygenBin: "ssh-keygen" }
+      : {
+          herdrBin: optsOrBin.herdrBin ?? "herdr",
+          sshBin: optsOrBin.sshBin ?? "ssh",
+          sshKeygenBin: optsOrBin.sshKeygenBin ?? "ssh-keygen",
+        };
+
   return {
     async listSavedMachines(opts = {}): Promise<SavedHerdrMachine[]> {
-      const res = await execCommand(herdrBin, buildMachineListArgs(), opts.timeoutMs ?? 5_000, opts.signal);
+      const res = await execCommand(bins.herdrBin, buildMachineListArgs(), opts.timeoutMs ?? 5_000, opts.signal);
       if (!res.ok) {
         throw new Error(res.errorMessage || "herdr machine list failed");
       }
@@ -540,62 +810,32 @@ export function createHerdrRemoteRunner(herdrBin = "herdr"): RemoteProbeRunner {
     },
 
     async verifyHostKey(machine, opts): Promise<HostKeyCheckResult> {
-      const targetCheck = validateSshTarget(machine.target);
-      if (!targetCheck.ok) {
-        return { status: "error", fingerprints: [], error: targetCheck.reason };
+      const resolved = await resolveKnownHostsForMachine(machine, opts, bins);
+      if (!resolved.ok) {
+        return {
+          status: resolved.status,
+          fingerprints: [],
+          error: resolved.error,
+          policyEnforceable: true,
+        };
       }
-      const parsed = parseSshTarget(targetCheck.value);
-      if (!parsed) {
-        return { status: "error", fingerprints: [], error: `could not parse SSH target "${machine.target}"` };
-      }
-
-      // Resolve effective hostname/port locally via `ssh -G` (never connects over the network).
-      let host = parsed.host;
-      let port = parsed.port;
-      const resolved = await execCommand("ssh", buildSshResolveArgs(targetCheck.value), Math.min(opts.timeoutMs, 3_000), opts.signal);
-      if (resolved.ok) {
-        for (const line of resolved.stdout.split("\n")) {
-          const trimmed = line.trim();
-          if (trimmed.startsWith("hostname ")) host = trimmed.slice("hostname ".length).trim() || host;
-          else if (trimmed.startsWith("port ")) {
-            const p = Number(trimmed.slice("port ".length).trim());
-            if (Number.isInteger(p) && p >= 1 && p <= 65535) port = p;
-          }
-        }
-      }
-
-      const lookups = new Set<string>([
-        formatKnownHostsLookup(host, port),
-        formatKnownHostsLookup(parsed.host, parsed.port),
-      ]);
-      const fingerprints: string[] = [];
-      const seen = new Set<string>();
-      for (const lookup of lookups) {
-        let args: string[];
-        try {
-          args = buildHostKeyLookupArgs(lookup, opts.knownHostsFile);
-        } catch (err) {
-          return { status: "error", fingerprints: [], error: err instanceof Error ? err.message : String(err) };
-        }
-        const check = await execCommand("ssh-keygen", args, Math.min(opts.timeoutMs, 3_000), opts.signal);
-        if (check.ok) {
-          for (const fp of parseKnownHostsFingerprints(check.stdout)) {
-            if (!seen.has(fp)) {
-              seen.add(fp);
-              fingerprints.push(fp);
-            }
-          }
-        }
-      }
-
-      if (fingerprints.length === 0) {
+      const { observedFingerprints, revokedFingerprints } = selectPinnedKnownHostsEntries(resolved.entries, null);
+      if (observedFingerprints.length === 0) {
+        const revokedNote =
+          revokedFingerprints.length > 0 ? ` (revoked key present: ${revokedFingerprints.join(", ")})` : "";
         return {
           status: "unverified",
           fingerprints: [],
-          error: `no verified SSH host key found in known_hosts for ${formatKnownHostsLookup(host, port)}`,
+          error: `no verified non-revoked SSH host key found in known_hosts for ${resolved.lookupLabel}${revokedNote}`,
+          policyEnforceable: true,
         };
       }
-      return { status: "verified", fingerprints, error: null };
+      return {
+        status: "verified",
+        fingerprints: observedFingerprints,
+        error: null,
+        policyEnforceable: true,
+      };
     },
 
     async listRemoteAgents(machine, opts): Promise<RemoteAgentListResult> {
@@ -607,6 +847,7 @@ export function createHerdrRemoteRunner(herdrBin = "herdr"): RemoteProbeRunner {
           failureCategory: "invalid_target",
           reachability: "transport_unreachable",
           error: idCheck.reason,
+          policyEnforced: true,
         };
       }
       const targetCheck = validateSshTarget(machine.target);
@@ -617,63 +858,108 @@ export function createHerdrRemoteRunner(herdrBin = "herdr"): RemoteProbeRunner {
           failureCategory: "invalid_target",
           reachability: "transport_unreachable",
           error: targetCheck.reason,
+          policyEnforced: true,
         };
       }
-
-      const res = await execCommand(herdrBin, buildRemoteAgentListArgs(idCheck.value), opts.timeoutMs, opts.signal);
-      if (res.timedOut) {
+      const sessionCheck = validateHerdrSession(machine.session || "default");
+      if (!sessionCheck.ok) {
         return {
           ok: false,
           complete: false,
-          failureCategory: "timeout",
+          failureCategory: "invalid_target",
           reachability: "transport_unreachable",
-          error: `remote probe timed out after ${opts.timeoutMs} ms`,
+          error: sessionCheck.reason,
+          policyEnforced: true,
         };
       }
-      if (!res.ok) {
-        const combined = [res.stderr.trim(), res.stdout.trim(), res.errorMessage].filter(Boolean).join("\n");
-        const classified = classifyRemoteError(combined);
+      if (!opts.pinnedFingerprint) {
         return {
           ok: false,
           complete: false,
-          failureCategory: classified.failureCategory,
-          reachability: classified.reachability,
-          error: (res.stderr.trim() || res.errorMessage || "remote herdr probe failed").slice(0, 300),
-          machineUnknown: classified.machineUnknown,
-          needsStatusCheck: classified.ambiguous,
+          failureCategory: "host_key_unverified",
+          reachability: "host_key_error",
+          error: "refusing to enumerate without a verified pinned SSH host-key fingerprint",
+          policyEnforced: false,
         };
       }
 
-      return parseRemoteAgentListPayload(res.stdout);
-    },
-
-    async checkMachineStatus(machine, opts): Promise<MachineStatusCheckResult> {
-      const idCheck = validateMachineId(machine.id);
-      if (!idCheck.ok) {
-        return { ok: false, reachability: "transport_unreachable", failureCategory: "invalid_target", error: idCheck.reason };
-      }
-      const res = await execCommand(herdrBin, buildMachineStatusArgs(idCheck.value), opts.timeoutMs, opts.signal);
-      if (res.timedOut) {
+      const resolved = await resolveKnownHostsForMachine(machine, opts, bins);
+      if (!resolved.ok) {
         return {
           ok: false,
-          reachability: "transport_unreachable",
-          failureCategory: "timeout",
-          error: `herdr machine status timed out after ${opts.timeoutMs} ms`,
+          complete: false,
+          failureCategory: "host_key_unverified",
+          reachability: "host_key_error",
+          error: resolved.error,
+          policyEnforced: true,
         };
       }
-      if (res.stdout.trim()) {
-        const parsed = parseMachineStatusJson(res.stdout, idCheck.value);
-        if (parsed.reachability || parsed.failureCategory) return parsed;
+      const selected = selectPinnedKnownHostsEntries(resolved.entries, opts.pinnedFingerprint);
+      if (selected.matchedEntries.length === 0) {
+        return {
+          ok: false,
+          complete: false,
+          failureCategory: selected.observedFingerprints.length > 0 ? "host_key_changed" : "host_key_unverified",
+          reachability: "host_key_error",
+          error:
+            selected.observedFingerprints.length > 0
+              ? `pinned SSH host key ${opts.pinnedFingerprint} is not present in known_hosts (found ${selected.observedFingerprints.join(", ")})`
+              : `no verified SSH host key found in known_hosts for ${resolved.lookupLabel}`,
+          policyEnforced: true,
+        };
       }
-      const combined = [res.stderr.trim(), res.errorMessage].filter(Boolean).join("\n");
-      const classified = classifyRemoteError(combined);
-      return {
-        ok: false,
-        reachability: classified.reachability,
-        failureCategory: classified.failureCategory,
-        error: combined.slice(0, 300) || "herdr machine status failed",
-        machineUnknown: classified.machineUnknown,
-      };
+
+      const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "am-m4a-kh-"), { encoding: "utf8" });
+      try {
+        fs.chmodSync(tempDir, 0o700);
+        const ephemeralKnownHosts = path.join(tempDir, "known_hosts");
+        const content = selected.matchedEntries.map((e) => e.rawLine).join("\n") + "\n";
+        fs.writeFileSync(ephemeralKnownHosts, content, { mode: 0o600 });
+
+        const sshArgs = buildPinnedSshArgs(targetCheck.value, ephemeralKnownHosts, opts.timeoutMs, sessionCheck.value);
+        const res = await execCommand(bins.sshBin, sshArgs, opts.timeoutMs, opts.signal);
+        if (res.timedOut) {
+          return {
+            ok: false,
+            complete: false,
+            failureCategory: "timeout",
+            reachability: "transport_unreachable",
+            error: `remote probe timed out after ${opts.timeoutMs} ms`,
+            policyEnforced: true,
+          };
+        }
+        if (!res.ok) {
+          const combined = [res.stderr.trim(), res.stdout.trim(), res.errorMessage].filter(Boolean).join("\n");
+          // OpenSSH exits 255 for SSH-layer errors; exit 1..254 means SSH connected and verified the pinned
+          // host key, and the remote read-only `herdr agent list` command failed.
+          if (res.exitCode !== null && res.exitCode !== 255) {
+            const isIncompatible = /incompatible|protocol (?:mismatch|version)|unsupported (?:protocol|api)/i.test(combined);
+            return {
+              ok: false,
+              complete: false,
+              failureCategory: isIncompatible ? "herdr_incompatible" : "ssh_reachable_herdr_unavailable",
+              reachability: "ssh_reachable_herdr_unavailable",
+              error: (res.stderr.trim() || res.errorMessage || `remote herdr exited with status ${res.exitCode}`).slice(0, 300),
+              policyEnforced: true,
+            };
+          }
+          const classified = classifyRemoteError(combined);
+          return {
+            ok: false,
+            complete: false,
+            failureCategory: classified.failureCategory,
+            reachability: classified.reachability,
+            error: (res.stderr.trim() || res.errorMessage || "remote SSH probe failed").slice(0, 300),
+            machineUnknown: classified.machineUnknown,
+            policyEnforced: true,
+          };
+        }
+
+        const parsed = parseRemoteAgentListPayload(res.stdout);
+        return { ...parsed, policyEnforced: true };
+      } finally {
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      }
     },
   };
 }

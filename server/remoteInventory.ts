@@ -26,7 +26,12 @@ import {
   type RemoteProbeRunner,
   type RemoteRawAgent,
 } from "./remoteHerdrRunner.ts";
-import { emptyRemoteHostsConfig, validateMachineId, validateSshTarget } from "./remoteHostsConfig.ts";
+import {
+  emptyRemoteHostsConfig,
+  validateHerdrSession,
+  validateMachineId,
+  validateSshTarget,
+} from "./remoteHostsConfig.ts";
 
 interface CachedRemoteAgent {
   hostLocalId: string;
@@ -46,6 +51,8 @@ interface CachedRemoteAgent {
 
 interface HostState {
   machineId: string;
+  /** Monotonic epoch incremented on retarget, session change, remove/re-add, disable, or policy change. */
+  generation: number;
   label: string;
   previousLabel: string | null;
   renamedAt: number | null;
@@ -66,7 +73,10 @@ interface HostState {
   lastError: string | null;
   enumerationComplete: boolean;
   hostKeyStatus: RemoteHostKeyStatus;
-  hostKeyFingerprint: string | null;
+  /** Only updated after verified trust; never overwritten by a rejected/mismatched observation. */
+  trustedHostKeyFingerprint: string | null;
+  /** Most recently observed SSH host-key fingerprint (for diagnostics on mismatch/change). */
+  observedHostKeyFingerprint: string | null;
   consecutiveFailures: number;
   nextProbeAt: number | null;
   /** Keyed by hostLocalId (`pane_id`) so remote IDs are isolated per machineId. */
@@ -118,22 +128,33 @@ class ProbeTimeoutError extends Error {
   }
 }
 
+class ProbeAbortedError extends Error {
+  constructor() {
+    super("remote probe superseded or aborted");
+    this.name = "ProbeAbortedError";
+  }
+}
+
 async function runWithTimeout<T>(
   fn: (signal: AbortSignal) => Promise<T>,
   timeoutMs: number,
   parentSignal?: AbortSignal,
 ): Promise<T> {
+  if (parentSignal?.aborted) throw new ProbeAbortedError();
   const controller = new AbortController();
-  const onParentAbort = () => controller.abort();
-  if (parentSignal) {
-    if (parentSignal.aborted) controller.abort();
-    else parentSignal.addEventListener("abort", onParentAbort, { once: true });
-  }
   let timer: NodeJS.Timeout | null = null;
+  let onParentAbort: (() => void) | null = null;
   try {
     return await Promise.race([
       fn(controller.signal),
       new Promise<never>((_, reject) => {
+        onParentAbort = () => {
+          controller.abort();
+          reject(new ProbeAbortedError());
+        };
+        if (parentSignal) {
+          parentSignal.addEventListener("abort", onParentAbort, { once: true });
+        }
         timer = setTimeout(() => {
           controller.abort();
           reject(new ProbeTimeoutError(timeoutMs));
@@ -142,7 +163,7 @@ async function runWithTimeout<T>(
     ]);
   } finally {
     if (timer) clearTimeout(timer);
-    if (parentSignal) parentSignal.removeEventListener("abort", onParentAbort);
+    if (parentSignal && onParentAbort) parentSignal.removeEventListener("abort", onParentAbort);
   }
 }
 
@@ -248,6 +269,7 @@ export class RemoteHostMonitor {
     this.queuedSet.clear();
     for (const ctrl of this.activeControllers.values()) ctrl.abort();
     this.activeControllers.clear();
+    this.inFlight.clear();
     this.resolveIdleWaitersIfIdle();
   }
 
@@ -263,7 +285,7 @@ export class RemoteHostMonitor {
 
   /**
    * Synchronizes saved `herdr machine list --json` profiles with explicit M4a associations.
-   * Handles newly saved machines, renames, target changes, disables, removals, and re-additions explicitly.
+   * Handles newly saved machines, renames, target/session changes, disables, removals, and re-additions explicitly.
    */
   async syncSavedMachines(): Promise<void> {
     if (this.stopped || this.syncingMachines) return;
@@ -387,7 +409,9 @@ export class RemoteHostMonitor {
         stale: hostStale,
         enumerationComplete: host.enumerationComplete,
         hostKeyStatus: host.hostKeyStatus,
-        hostKeyFingerprint: host.hostKeyFingerprint,
+        hostKeyFingerprint: host.trustedHostKeyFingerprint,
+        trustedHostKeyFingerprint: host.trustedHostKeyFingerprint,
+        observedHostKeyFingerprint: host.observedHostKeyFingerprint,
         expectedHostKeyFingerprint: host.expectedHostKeyFingerprint,
         consecutiveFailures: host.consecutiveFailures,
         nextProbeAt: host.nextProbeAt,
@@ -415,6 +439,39 @@ export class RemoteHostMonitor {
     return "never_online";
   }
 
+  /**
+   * Invalidates cached observations, timestamps, and agent rows when the destination identity
+   * changes (retarget, remote session change, or remove -> re-add), and supersedes any in-flight probe.
+   */
+  private resetHostObservation(host: HostState, opts: { isEnabled: boolean; resetHostKey: boolean }): void {
+    host.generation += 1;
+    this.abortInFlight(host.machineId);
+    host.agents.clear();
+    host.checkType = "none";
+    host.reachability = opts.isEnabled ? "never_probed" : "disabled";
+    host.lastAttemptAt = null;
+    host.lastOkAt = null;
+    host.failureCategory = null;
+    host.lastError = null;
+    host.enumerationComplete = false;
+    host.consecutiveFailures = 0;
+    host.nextProbeAt = null;
+    if (opts.resetHostKey) {
+      host.trustedHostKeyFingerprint = null;
+      host.observedHostKeyFingerprint = null;
+      host.hostKeyStatus = "unverified";
+    }
+  }
+
+  private abortInFlight(machineId: string): void {
+    const ctrl = this.activeControllers.get(machineId);
+    if (ctrl) {
+      this.activeControllers.delete(machineId);
+      this.inFlight.delete(machineId);
+      ctrl.abort();
+    }
+  }
+
   private reconcileSavedMachines(saved: SavedHerdrMachine[], now: number): void {
     const assocById = new Map<string, RemoteHostAssociation>(this.config.hosts.map((h) => [h.machineId, h]));
     const savedById = new Map<string, SavedHerdrMachine>(saved.map((m) => [m.id, m]));
@@ -435,6 +492,7 @@ export class RemoteHostMonitor {
       if (!existing) {
         this.hosts.set(m.id, {
           machineId: m.id,
+          generation: 1,
           label: m.label,
           previousLabel: null,
           renamedAt: null,
@@ -455,7 +513,8 @@ export class RemoteHostMonitor {
           lastError: null,
           enumerationComplete: false,
           hostKeyStatus: "unverified",
-          hostKeyFingerprint: null,
+          trustedHostKeyFingerprint: null,
+          observedHostKeyFingerprint: null,
           consecutiveFailures: 0,
           nextProbeAt: null,
           agents: new Map(),
@@ -464,17 +523,12 @@ export class RemoteHostMonitor {
         continue;
       }
 
-      // Existing machine: handle re-add, rename, target/session change, association change, enable/disable.
-      if (existing.lifecycleState === "removed") {
-        existing.lifecycleState = isEnabled ? "active" : "disabled";
-        existing.removedAt = null;
-        existing.reachability = isEnabled ? "never_probed" : "disabled";
-        existing.failureCategory = null;
-        existing.lastError = null;
-        existing.consecutiveFailures = 0;
-        existing.nextProbeAt = null;
-        changed = true;
-      }
+      // Track destination/lifecycle transitions before mutating fields so old observations never leak across them.
+      const wasRemoved = existing.lifecycleState === "removed";
+      const targetChanged = existing.target !== m.target;
+      const sessionChanged = existing.session !== m.session;
+      const pinChanged = existing.expectedHostKeyFingerprint !== desiredFp;
+      const knownHostsChanged = existing.knownHostsFile !== desiredKnownHosts;
 
       if (existing.label !== m.label) {
         existing.previousLabel = existing.label;
@@ -483,45 +537,53 @@ export class RemoteHostMonitor {
         changed = true;
       }
 
-      if (existing.target !== m.target) {
-        existing.target = m.target;
-        // Target destination changed: abort any stale probe and require fresh host-key verification.
-        this.activeControllers.get(m.id)?.abort();
-        existing.hostKeyFingerprint = null;
-        existing.hostKeyStatus = "unverified";
-        existing.nextProbeAt = null;
-        changed = true;
-      }
-
-      if (existing.session !== m.session) {
-        existing.session = m.session;
-        this.activeControllers.get(m.id)?.abort();
-        existing.nextProbeAt = null;
-        changed = true;
-      }
-
       if (JSON.stringify(existing.workstreamIds) !== JSON.stringify(desiredWs)) {
         existing.workstreamIds = desiredWs;
         changed = true;
       }
 
-      if (existing.expectedHostKeyFingerprint !== desiredFp) {
-        existing.expectedHostKeyFingerprint = desiredFp;
-        existing.hostKeyFingerprint = null;
-        existing.hostKeyStatus = "unverified";
-        changed = true;
-      }
-
-      if (existing.knownHostsFile !== desiredKnownHosts) {
-        existing.knownHostsFile = desiredKnownHosts;
-        changed = true;
-      }
-
+      existing.target = m.target;
+      existing.session = m.session;
+      existing.expectedHostKeyFingerprint = desiredFp;
+      existing.knownHostsFile = desiredKnownHosts;
       existing.monitor = desiredMonitor;
+
+      if (wasRemoved) {
+        // Fresh lifecycle after removal: clear old observation, age, agents, and trust baseline.
+        existing.lifecycleState = isEnabled ? "active" : "disabled";
+        existing.enabled = isEnabled;
+        existing.removedAt = null;
+        this.resetHostObservation(existing, { isEnabled, resetHostKey: true });
+        changed = true;
+        continue;
+      }
+
+      if (targetChanged || sessionChanged) {
+        // Retargeting (A -> B) or switching remote session changes the remote inventory scope:
+        // drop previous destination's agents, online state, lastOkAt/inventoryAge, and reject in-flight probes.
+        // Retargeting also clears the SSH host-key trust baseline; session change on the same host keeps it.
+        existing.enabled = isEnabled;
+        existing.lifecycleState = isEnabled ? "active" : "disabled";
+        this.resetHostObservation(existing, { isEnabled, resetHostKey: targetChanged });
+        changed = true;
+        continue;
+      }
+
+      if (pinChanged || knownHostsChanged) {
+        existing.generation += 1;
+        this.abortInFlight(existing.machineId);
+        existing.trustedHostKeyFingerprint = null;
+        existing.observedHostKeyFingerprint = null;
+        existing.hostKeyStatus = "unverified";
+        existing.nextProbeAt = null;
+        changed = true;
+      }
+
       if (existing.enabled !== isEnabled) {
         existing.enabled = isEnabled;
+        existing.generation += 1;
+        this.abortInFlight(existing.machineId);
         if (!isEnabled) {
-          this.activeControllers.get(m.id)?.abort();
           existing.lifecycleState = "disabled";
           existing.reachability = "disabled";
           existing.nextProbeAt = null;
@@ -545,6 +607,7 @@ export class RemoteHostMonitor {
       if (!existing) {
         this.hosts.set(assoc.machineId, {
           machineId: assoc.machineId,
+          generation: 1,
           label: assoc.labelHint ?? assoc.machineId,
           previousLabel: null,
           renamedAt: null,
@@ -565,7 +628,8 @@ export class RemoteHostMonitor {
           lastError: "saved herdr machine not found in herdr machine list",
           enumerationComplete: false,
           hostKeyStatus: "unknown",
-          hostKeyFingerprint: null,
+          trustedHostKeyFingerprint: null,
+          observedHostKeyFingerprint: null,
           consecutiveFailures: 0,
           nextProbeAt: null,
           agents: new Map(),
@@ -578,7 +642,8 @@ export class RemoteHostMonitor {
     for (const host of this.hosts.values()) {
       if (savedById.has(host.machineId)) continue;
       if (host.lifecycleState !== "removed") {
-        this.activeControllers.get(host.machineId)?.abort();
+        host.generation += 1;
+        this.abortInFlight(host.machineId);
         host.lifecycleState = "removed";
         host.reachability = "removed";
         host.enabled = false;
@@ -625,10 +690,11 @@ export class RemoteHostMonitor {
     const attemptAt = this.now();
     const host = this.hosts.get(machineId);
     if (!host || host.lifecycleState !== "active" || !host.enabled) {
-      this.finishHostProbe(machineId);
+      this.finishHostProbe(machineId, controller);
       return;
     }
 
+    const attemptGeneration = host.generation;
     const machineSnapshot: SavedHerdrMachine = {
       id: host.machineId,
       label: host.label,
@@ -638,14 +704,19 @@ export class RemoteHostMonitor {
     };
     const knownHostsFile = host.knownHostsFile;
     const expectedFp = host.expectedHostKeyFingerprint;
-    const prevVerifiedFp = host.hostKeyFingerprint;
+    // Always compare against the trusted baseline only (never an observed/rejected fingerprint).
+    const trustedFp = host.trustedHostKeyFingerprint;
 
     const isStaleAttempt = (): boolean =>
       this.stopped ||
+      controller.signal.aborted ||
+      host.generation !== attemptGeneration ||
       host.lifecycleState !== "active" ||
       !host.enabled ||
       host.target !== machineSnapshot.target ||
-      host.session !== machineSnapshot.session;
+      host.session !== machineSnapshot.session ||
+      host.knownHostsFile !== knownHostsFile ||
+      host.expectedHostKeyFingerprint !== expectedFp;
 
     host.lastAttemptAt = attemptAt;
     this.bumpRevision();
@@ -653,8 +724,16 @@ export class RemoteHostMonitor {
     try {
       const idCheck = validateMachineId(machineSnapshot.id);
       const targetCheck = validateSshTarget(machineSnapshot.target);
-      if (!idCheck.ok || !targetCheck.ok) {
-        const reason = !idCheck.ok ? idCheck.reason : (!targetCheck.ok ? targetCheck.reason : "invalid target");
+      const sessionCheck = validateHerdrSession(machineSnapshot.session || "default");
+      if (!idCheck.ok || !targetCheck.ok || !sessionCheck.ok) {
+        const reason = !idCheck.ok
+          ? idCheck.reason
+          : !targetCheck.ok
+            ? targetCheck.reason
+            : !sessionCheck.ok
+              ? sessionCheck.reason
+              : "invalid target";
+        if (isStaleAttempt()) return;
         this.recordFailure(host, {
           at: this.now(),
           checkType: "host_key_verify",
@@ -665,16 +744,23 @@ export class RemoteHostMonitor {
         return;
       }
 
-      // Step 1: Strict noninteractive host-key verification before touching remote herdr.
+      // Step 1: Strict noninteractive host-key verification before touching remote SSH/herdr.
+      const requiredPin = expectedFp ?? trustedFp;
       let hk: HostKeyCheckResult;
       try {
         hk = await runWithTimeout(
-          (signal) => this.runner.verifyHostKey(machineSnapshot, { knownHostsFile, timeoutMs, signal }),
+          (signal) =>
+            this.runner.verifyHostKey(machineSnapshot, {
+              knownHostsFile,
+              pinnedFingerprint: requiredPin,
+              timeoutMs,
+              signal,
+            }),
           timeoutMs,
           controller.signal,
         );
       } catch (err) {
-        if (isStaleAttempt()) return;
+        if (err instanceof ProbeAbortedError || isStaleAttempt()) return;
         const isTimeout = err instanceof ProbeTimeoutError;
         this.recordFailure(host, {
           at: this.now(),
@@ -688,7 +774,20 @@ export class RemoteHostMonitor {
       }
       if (isStaleAttempt()) return;
 
-      const hkDecision = this.evaluateHostKey(hk, expectedFp, prevVerifiedFp);
+      if (hk.policyEnforceable === false) {
+        this.recordFailure(host, {
+          at: this.now(),
+          checkType: "host_key_verify",
+          reachability: "host_key_error",
+          failureCategory: "host_key_unverified",
+          error: hk.error ?? "transport cannot enforce noninteractive known_hosts/host-key pin policy",
+          hostKeyStatus: "unverified",
+          observedHostKeyFingerprint: hk.fingerprints[0] ?? null,
+        });
+        return;
+      }
+
+      const hkDecision = this.evaluateHostKey(hk, expectedFp, trustedFp);
       if (!hkDecision.ok) {
         this.recordFailure(host, {
           at: this.now(),
@@ -697,24 +796,29 @@ export class RemoteHostMonitor {
           failureCategory: hkDecision.failureCategory,
           error: hkDecision.error,
           hostKeyStatus: hkDecision.hostKeyStatus,
-          hostKeyFingerprint: hkDecision.observedFingerprint,
+          observedHostKeyFingerprint: hkDecision.observedFingerprint,
         });
         return;
       }
 
-      host.hostKeyStatus = "verified";
-      host.hostKeyFingerprint = hkDecision.verifiedFingerprint;
+      host.observedHostKeyFingerprint = hkDecision.verifiedFingerprint;
 
-      // Step 2: Noninteractive remote agent enumeration via `herdr --machine <id> agent list`.
+      // Step 2: Noninteractive remote agent enumeration over a transport pinned to the verified host key.
       let listRes: RemoteAgentListResult;
       try {
         listRes = await runWithTimeout(
-          (signal) => this.runner.listRemoteAgents(machineSnapshot, { timeoutMs, signal }),
+          (signal) =>
+            this.runner.listRemoteAgents(machineSnapshot, {
+              knownHostsFile,
+              pinnedFingerprint: hkDecision.verifiedFingerprint,
+              timeoutMs,
+              signal,
+            }),
           timeoutMs,
           controller.signal,
         );
       } catch (err) {
-        if (isStaleAttempt()) return;
+        if (err instanceof ProbeAbortedError || isStaleAttempt()) return;
         const isTimeout = err instanceof ProbeTimeoutError;
         this.recordFailure(host, {
           at: this.now(),
@@ -727,12 +831,29 @@ export class RemoteHostMonitor {
       }
       if (isStaleAttempt()) return;
 
+      if (listRes.policyEnforced === false) {
+        this.recordFailure(host, {
+          at: this.now(),
+          checkType: "ssh_host_key_and_herdr_agent_list",
+          reachability: "host_key_error",
+          failureCategory: "host_key_unverified",
+          error: listRes.ok
+            ? "enumerating transport did not enforce noninteractive known_hosts/host-key pin policy"
+            : listRes.error,
+          hostKeyStatus: "unverified",
+        });
+        return;
+      }
+
       if (listRes.ok && listRes.complete) {
+        host.hostKeyStatus = "verified";
+        host.trustedHostKeyFingerprint = hkDecision.verifiedFingerprint;
+        host.observedHostKeyFingerprint = hkDecision.verifiedFingerprint;
         this.recordCompleteSuccess(host, listRes.agents, this.now(), "ssh_host_key_and_herdr_agent_list");
         return;
       }
 
-      // Step 3: If failure was ambiguous, consult `herdr machine status <id> --json` to separate SSH vs herdr failures.
+      // Step 3: If failure was ambiguous and runner supports a policy-enforcing status check, refine it.
       let finalReachability = listRes.reachability;
       let finalCategory = listRes.failureCategory;
       let finalError = listRes.error;
@@ -742,16 +863,25 @@ export class RemoteHostMonitor {
       if (listRes.needsStatusCheck && this.runner.checkMachineStatus) {
         try {
           const statusRes = await runWithTimeout(
-            (signal) => this.runner.checkMachineStatus!(machineSnapshot, { timeoutMs: Math.min(timeoutMs, 5_000), signal }),
+            (signal) =>
+              this.runner.checkMachineStatus!(machineSnapshot, {
+                knownHostsFile,
+                pinnedFingerprint: hkDecision.verifiedFingerprint,
+                timeoutMs: Math.min(timeoutMs, 5_000),
+                signal,
+              }),
             Math.min(timeoutMs, 5_000),
             controller.signal,
           );
-          finalCheckType = "herdr_machine_status";
-          if (statusRes.reachability && statusRes.reachability !== "online") finalReachability = statusRes.reachability;
-          if (statusRes.failureCategory) finalCategory = statusRes.failureCategory;
-          if (statusRes.error) finalError = statusRes.error;
-          if (statusRes.machineUnknown) machineUnknown = true;
-        } catch {
+          if (statusRes.policyEnforced !== false) {
+            finalCheckType = "herdr_machine_status";
+            if (statusRes.reachability && statusRes.reachability !== "online") finalReachability = statusRes.reachability;
+            if (statusRes.failureCategory) finalCategory = statusRes.failureCategory;
+            if (statusRes.error) finalError = statusRes.error;
+            if (statusRes.machineUnknown) machineUnknown = true;
+          }
+        } catch (err) {
+          if (err instanceof ProbeAbortedError || isStaleAttempt()) return;
           // Keep the original classification from agent list when status refinement itself fails.
         }
       }
@@ -774,20 +904,19 @@ export class RemoteHostMonitor {
       });
 
       if (machineUnknown) {
-        // Trigger a machine-list resync so removed saved machines transition cleanly to `removed`.
         this.lastMachineSyncAt = null;
       }
     } finally {
-      this.finishHostProbe(machineId);
+      this.finishHostProbe(machineId, controller);
     }
   }
 
   private evaluateHostKey(
     hk: HostKeyCheckResult,
     expectedFp: string | null,
-    prevVerifiedFp: string | null,
+    trustedFp: string | null,
   ):
-    | { ok: true; verifiedFingerprint: string | null }
+    | { ok: true; verifiedFingerprint: string }
     | {
         ok: false;
         failureCategory: "host_key_changed" | "host_key_unverified";
@@ -805,7 +934,7 @@ export class RemoteHostMonitor {
         error: hk.error ?? "SSH host key changed",
       };
     }
-    if (hk.status === "unverified" || hk.status === "error" || hk.fingerprints.length === 0) {
+    if (hk.status === "unverified" || hk.status === "error" || hk.fingerprints.length === 0 || !observed) {
       return {
         ok: false,
         failureCategory: "host_key_unverified",
@@ -826,16 +955,16 @@ export class RemoteHostMonitor {
       }
       return { ok: true, verifiedFingerprint: expectedFp };
     }
-    if (prevVerifiedFp && !hk.fingerprints.includes(prevVerifiedFp)) {
+    if (trustedFp && !hk.fingerprints.includes(trustedFp)) {
       return {
         ok: false,
         failureCategory: "host_key_changed",
         hostKeyStatus: "changed",
         observedFingerprint: observed,
-        error: `SSH host key changed from ${prevVerifiedFp} to ${hk.fingerprints.join(", ")}`,
+        error: `SSH host key changed from ${trustedFp} to ${hk.fingerprints.join(", ")}`,
       };
     }
-    return { ok: true, verifiedFingerprint: observed };
+    return { ok: true, verifiedFingerprint: trustedFp ?? observed };
   }
 
   /** Reconciles disappeared remote agents ONLY after a complete successful enumeration. */
@@ -873,7 +1002,10 @@ export class RemoteHostMonitor {
     this.bumpRevision();
   }
 
-  /** Records a probe failure while retaining previously cached agents as stale with their original timestamps. */
+  /**
+   * Records a probe failure while retaining previously cached agents as stale with their original timestamps
+   * (for the SAME destination) and preserving `trustedHostKeyFingerprint` untouched.
+   */
   private recordFailure(
     host: HostState,
     info: {
@@ -883,7 +1015,7 @@ export class RemoteHostMonitor {
       failureCategory: RemoteFailureCategory;
       error: string;
       hostKeyStatus?: RemoteHostKeyStatus;
-      hostKeyFingerprint?: string | null;
+      observedHostKeyFingerprint?: string | null;
     },
   ): void {
     host.checkType = info.checkType;
@@ -892,7 +1024,10 @@ export class RemoteHostMonitor {
     host.lastError = info.error.slice(0, 300);
     host.enumerationComplete = false;
     if (info.hostKeyStatus !== undefined) host.hostKeyStatus = info.hostKeyStatus;
-    if (info.hostKeyFingerprint !== undefined) host.hostKeyFingerprint = info.hostKeyFingerprint;
+    if (info.observedHostKeyFingerprint !== undefined) {
+      host.observedHostKeyFingerprint = info.observedHostKeyFingerprint;
+    }
+    // Never overwrite host.trustedHostKeyFingerprint on a failed or rejected probe.
     host.consecutiveFailures += 1;
     const delay = computeBackoffDelayMs(
       host.consecutiveFailures,
@@ -906,10 +1041,12 @@ export class RemoteHostMonitor {
     this.bumpRevision();
   }
 
-  private finishHostProbe(machineId: string): void {
-    this.inFlight.delete(machineId);
-    this.activeControllers.delete(machineId);
-    this.bumpRevision();
+  private finishHostProbe(machineId: string, controller: AbortController): void {
+    if (this.activeControllers.get(machineId) === controller) {
+      this.activeControllers.delete(machineId);
+      this.inFlight.delete(machineId);
+      this.bumpRevision();
+    }
     this.drainQueue();
     this.resolveIdleWaitersIfIdle();
   }
