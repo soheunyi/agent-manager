@@ -24,6 +24,7 @@ import { ago } from "./format.ts";
 import { allSessionsGroups, dropSuperseded, filterVisibleHelpers, hasReliableStatus } from "../../shared/following.ts";
 import { SHOW_SUBAGENTS_KEY } from "./subagentFold.ts";
 import { BlockedDispatchAlerts } from "./WorkerVisibility.tsx";
+import { useStored } from "./useStored.ts";
 
 type Conn = "connecting" | "live" | "lost" | "no-token";
 
@@ -70,28 +71,6 @@ const VIEW_KEY = "am-view";
 type ViewMode = "tree" | "timeline";
 type Tab = "following" | "all";
 const TAB_KEY = "am-tab";
-
-/** A per-browser preference kept in localStorage; storage can be blocked, so failures are ignored. */
-function useStored<T extends string | number>(key: string, initial: T, valid: (v: unknown) => v is T): [T, (v: T) => void] {
-  const [value, setValue] = useState<T>(() => {
-    try {
-      const raw = localStorage.getItem(key);
-      const parsed = raw === null ? null : (JSON.parse(raw) as unknown);
-      return valid(parsed) ? parsed : initial;
-    } catch {
-      return initial;
-    }
-  });
-  const set = (v: T) => {
-    setValue(v);
-    try {
-      localStorage.setItem(key, JSON.stringify(v));
-    } catch {
-      // Keep the choice for this page only.
-    }
-  };
-  return [value, set];
-}
 
 function useSnapshot(): { snapshot: Snapshot | null; conn: Conn } {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
