@@ -399,6 +399,276 @@ export function cleanTail(tail: string): string {
   return out.join("\n").trim();
 }
 
+const BLOCK_ART_RE = /[\u2580-\u259F]/;
+const TAIL_DIVIDER_RE = /^\s*(?:[─━═╌┄]{2,}|-{8,})\s*$/;
+const EMPTY_PROMPT_RE = /^\s*[>›❯]\s*$/;
+const CODEX_PLACEHOLDER_RE = /^\s*›\s+Ask Codex to do anything\s*$/;
+const USER_PROMPT_RE = /^[>›❯]\s+\S/;
+const SHORTCUT_CHROME_RE = /\?\s+for shortcuts|←\s+for agents/;
+
+const AGY_TOKEN_STATUS_RE =
+  /^\s*\d+(?:\.\d+)?k?\s+in\s*\|\s*\d+(?:\.\d+)?k?\s+out(?:\s*\|\s*\d+(?:\.\d+)?k?\s+thinking)?\s*$/i;
+const AGY_TOOL_RE = /^\s*●\s+(?:[A-Za-z_][A-Za-z0-9_.:-]*\(|.*\(ctrl\+o to expand\)\s*$)/;
+const AGY_FOOTER_RE = /^\s*(?:accept-edits|auto|plan|default)\s+·\s+Gemini\b/i;
+
+const CLAUDE_TOOL_RE = /^⏺\s+[A-Za-z_][A-Za-z0-9_.:-]*\(/;
+const CLAUDE_COLLAPSED_TOOL_RE =
+  /^\s{1,4}(?:Ran|Read|Edited|Updated|Created|Wrote|Searched|Listed|Checked|Fetched|Deleted|Moved)\s+\d+\s+(?:shell command|bash command|command|file|pattern|director|line|item|match|search)/i;
+const CLAUDE_DURATION_RE = /^\s*[✻✽✶✳✢*]\s+[A-Za-z]+\s+for\s+\d+[smhd]\b/i;
+const CLAUDE_USAGE_RE = /^\s*(?:(?:5h|7d)\s+\d+%(?:\s*·\s*)?)+$/i;
+const CLAUDE_MODE_RE = /^\s*[⏵⏸▶]{1,2}\s+.*(?:shift\+tab|mode on|bypass permissions|accept edits)/i;
+
+const CODEX_WORKED_RE = /^\s*[▸▹•]?\s*Worked for\s+\d+[smhd]\b/i;
+const CODEX_TOOL_PREFIX_RE =
+  /^•\s+(?:Ran\s|Explored\b|Used computer\b|Called\s|Searched\s|Listed\s|Waited\s|::[\w-]+[{:])/;
+const TOOL_TREE_LINE_RE = /^\s+(?:[└├│](?!──)\s|⎿\s|\+\s+Show details\b|\+\s+\d+\s+lines?\s*\()/;
+const CODEX_MODEL_FOOTER_RE =
+  /^\s*(?:gpt-[\w.-]+|o[1-9][\w.-]*|codex[\w.-]*)\s+(?:(?:low|medium|high|xhigh)\s+)?·\s+(?:~\/|\/)/i;
+const CODEX_RECAP_RE = /^\s*↳\s+Recap:/i;
+const CODEX_WARNING_RE = /^\s*⚠\s+\d+\s+warning\b/i;
+
+function isBottomChromeLine(line: string): boolean {
+  return (
+    !line.trim() ||
+    TAIL_DIVIDER_RE.test(line) ||
+    EMPTY_PROMPT_RE.test(line) ||
+    CODEX_PLACEHOLDER_RE.test(line) ||
+    SHORTCUT_CHROME_RE.test(line) ||
+    AGY_FOOTER_RE.test(line) ||
+    CLAUDE_USAGE_RE.test(line) ||
+    CLAUDE_MODE_RE.test(line) ||
+    CODEX_MODEL_FOOTER_RE.test(line) ||
+    CODEX_WARNING_RE.test(line)
+  );
+}
+
+function stripTrailingPromptChrome(lines: string[]): string[] {
+  const limit = Math.max(0, lines.length - 10);
+  for (let i = lines.length - 1; i >= limit; i--) {
+    const line = lines[i]!;
+    if (!EMPTY_PROMPT_RE.test(line) && !CODEX_PLACEHOLDER_RE.test(line)) continue;
+    const below = lines.slice(i + 1);
+    let sawModelFooter = false;
+    let sawKnownChrome = below.every((l) => !l.trim());
+    let allChromeBelow = true;
+    for (const b of below) {
+      if (isBottomChromeLine(b)) {
+        if (b.trim()) sawKnownChrome = true;
+        if (CODEX_MODEL_FOOTER_RE.test(b)) sawModelFooter = true;
+        continue;
+      }
+      // Allow short wrapped workspace/title continuation lines immediately below the Codex model footer.
+      if (sawModelFooter && !/^\s*[•●⏺>›❯]/.test(b) && !SHORTCUT_CHROME_RE.test(b)) {
+        continue;
+      }
+      allChromeBelow = false;
+      break;
+    }
+    if (allChromeBelow && (sawKnownChrome || below.length === 0)) {
+      return lines.slice(0, i);
+    }
+  }
+  return lines;
+}
+
+function stripTrailingStatusAndFooters(rawLines: string[]): string[] {
+  const lines = rawLines.filter(
+    (l) =>
+      !TAIL_DIVIDER_RE.test(l) &&
+      !EMPTY_PROMPT_RE.test(l) &&
+      !CODEX_PLACEHOLDER_RE.test(l) &&
+      !SHORTCUT_CHROME_RE.test(l) &&
+      !AGY_FOOTER_RE.test(l) &&
+      !CLAUDE_USAGE_RE.test(l) &&
+      !CLAUDE_MODE_RE.test(l) &&
+      !CODEX_WARNING_RE.test(l),
+  );
+
+  const trimTrailingBlanks = () => {
+    while (lines.length > 0 && !lines[lines.length - 1]!.trim()) lines.pop();
+  };
+
+  trimTrailingBlanks();
+
+  // Drop trailing Codex model/cwd footer (+ up to 2 wrapped title lines) when cleanTail already removed `› Ask Codex`.
+  const nonEmptyTailStart = Math.max(0, lines.length - 3);
+  for (let i = lines.length - 1; i >= nonEmptyTailStart; i--) {
+    if (!CODEX_MODEL_FOOTER_RE.test(lines[i]!)) continue;
+    const after = lines.slice(i + 1);
+    if (after.every((l) => !/^\s*[•●⏺>›❯\-*#]/.test(l))) {
+      lines.splice(i);
+      trimTrailingBlanks();
+    }
+    break;
+  }
+
+  // Drop trailing Codex `↳ Recap:` block.
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const l = lines[i]!;
+    if (!l.trim() || /^[•●⏺>›❯]/.test(l)) break;
+    if (CODEX_RECAP_RE.test(l)) {
+      lines.splice(i);
+      trimTrailingBlanks();
+      break;
+    }
+  }
+
+  // Drop trailing turn duration lines (`Worked for 7s • 10:51 PM`, `✻ Baked for 12s · done 4:19 PM`).
+  while (lines.length > 0) {
+    const last = lines[lines.length - 1]!;
+    if (CODEX_WORKED_RE.test(last) || CLAUDE_DURATION_RE.test(last)) {
+      lines.pop();
+      trimTrailingBlanks();
+      continue;
+    }
+    break;
+  }
+
+  return lines;
+}
+
+function hasTreeChildInBlock(lines: readonly string[], startIdx: number): boolean {
+  for (let k = startIdx + 1; k < lines.length; k++) {
+    const l = lines[k]!;
+    if (!l.trim() || /^[•●⏺>›❯]/.test(l)) return false;
+    if (TOOL_TREE_LINE_RE.test(l)) return true;
+  }
+  return false;
+}
+
+function findLastBannerIndex(lines: readonly string[]): number {
+  let last = -1;
+  let codexBoxStart = -1;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    if (BLOCK_ART_RE.test(line)) last = i;
+    if (/^\s*╭─+.*OpenAI Codex\b/i.test(line)) codexBoxStart = i;
+    if (codexBoxStart >= 0 && /^\s*╰─+╯?\s*$/.test(line)) {
+      last = Math.max(last, i);
+      codexBoxStart = -1;
+    }
+  }
+  return last;
+}
+
+function dedentAndFormat(lines: readonly string[]): string | null {
+  let start = 0;
+  let end = lines.length;
+  while (start < end && !lines[start]!.trim()) start++;
+  while (end > start && !lines[end - 1]!.trim()) end--;
+  if (start >= end) return null;
+
+  const slice = lines.slice(start, end);
+  let minIndent = Infinity;
+  for (const l of slice) {
+    if (!l.trim()) continue;
+    const indent = l.match(/^ */)![0].length;
+    if (indent < minIndent) minIndent = indent;
+  }
+  const strip = Number.isFinite(minIndent) ? minIndent : 0;
+
+  const out: string[] = [];
+  for (const l of slice) {
+    if (!l.trim()) {
+      if (out.length > 0 && out[out.length - 1]!.trim()) out.push("");
+      continue;
+    }
+    out.push(l.slice(strip).trimEnd());
+  }
+  const joined = out.join("\n").trim();
+  return joined.length > 0 ? joined : null;
+}
+
+/**
+ * Extracts only the worker's last reply from a raw or cleaned pane tail:
+ * the text after the worker's last tool-call/status line, without the user's brief,
+ * banner art, prompt lines, or TUI chrome. Returns `null` when no reply can be isolated.
+ */
+export function finalReplyFromTail(tail: string): string | null {
+  if (!tail || !tail.trim()) return null;
+  const normalized = tail.replace(/\r\n/g, "\n").split("\n").map((l) => l.trimEnd());
+  const withoutBottom = stripTrailingPromptChrome(normalized);
+  const lines = stripTrailingStatusAndFooters(withoutBottom);
+  if (lines.length === 0) return null;
+
+  const lastBannerIdx = findLastBannerIndex(lines);
+  let lastPromptIdx = -1;
+  let lastToolEnd = -1;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    if (USER_PROMPT_RE.test(line)) {
+      lastPromptIdx = i;
+      continue;
+    }
+    if (AGY_TOKEN_STATUS_RE.test(line) || CODEX_WORKED_RE.test(line) || CLAUDE_COLLAPSED_TOOL_RE.test(line)) {
+      lastToolEnd = i;
+      continue;
+    }
+    if (AGY_TOOL_RE.test(line)) {
+      let j = i;
+      while (j + 1 < lines.length) {
+        const next = lines[j + 1]!;
+        if (TOOL_TREE_LINE_RE.test(next) || /\(ctrl\+o to expand\)\s*$/.test(next)) {
+          j++;
+          continue;
+        }
+        break;
+      }
+      lastToolEnd = j;
+      i = j;
+      continue;
+    }
+    if (CLAUDE_TOOL_RE.test(line)) {
+      let j = i;
+      while (j + 1 < lines.length) {
+        const next = lines[j + 1]!;
+        if (!next.trim() || /^[⏺>›❯]/.test(next)) break;
+        j++;
+      }
+      lastToolEnd = j;
+      i = j;
+      continue;
+    }
+    if (/^•\s+\S/.test(line) && (CODEX_TOOL_PREFIX_RE.test(line) || hasTreeChildInBlock(lines, i))) {
+      let j = i;
+      while (j + 1 < lines.length) {
+        const next = lines[j + 1]!;
+        if (!next.trim() || /^[•>›❯]/.test(next) || CODEX_WORKED_RE.test(next)) break;
+        j++;
+      }
+      lastToolEnd = j;
+      i = j;
+      continue;
+    }
+    if (TOOL_TREE_LINE_RE.test(line)) {
+      let j = i;
+      while (j + 1 < lines.length) {
+        const next = lines[j + 1]!;
+        if (!next.trim() || /^[•●⏺>›❯]/.test(next) || CODEX_WORKED_RE.test(next)) break;
+        j++;
+      }
+      lastToolEnd = j;
+      i = j;
+    }
+  }
+
+  let replyLines: string[] | null = null;
+  if (lastToolEnd >= 0 && lastToolEnd >= lastPromptIdx && lastToolEnd >= lastBannerIdx) {
+    replyLines = lines.slice(lastToolEnd + 1);
+  } else if (lastPromptIdx > lastToolEnd && lastPromptIdx >= lastBannerIdx) {
+    const replyStart = lines.findIndex((l, idx) => idx > lastPromptIdx && /^[•⏺]\s+\S/.test(l));
+    if (replyStart >= 0) replyLines = lines.slice(replyStart);
+  } else if (lastBannerIdx >= 0) {
+    const replyStart = lines.findIndex((l, idx) => idx > lastBannerIdx && /^[•⏺]\s+\S/.test(l));
+    if (replyStart >= 0) replyLines = lines.slice(replyStart);
+  } else {
+    replyLines = lines;
+  }
+
+  return replyLines ? dedentAndFormat(replyLines) : null;
+}
+
 /**
  * The orchestrator's notice. `tails` maps a worker ref to the last lines of its pane, read by the caller
  * (a finished worker's brief ends with a short summary, so the tail usually holds its result).
