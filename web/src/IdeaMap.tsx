@@ -7,7 +7,7 @@ import { BaseEdge, Controls, EdgeLabelRenderer, Handle, Position, ReactFlow, typ
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { IDEA_STATUSES, type AgentView, type BoardSeatView, type FindingView, type IdeaDetail, type IdeaLinkStatus, type IdeaLinkView, type IdeaView, type MessageView, type PeerEdgeCountSummary, type PeerHeldSummaryView, type WorkstreamView } from "../../shared/types.ts";
 import { isHiddenHelper } from "../../shared/following.ts";
-import { addWorkstreamThread, approveIdeaLink, continueHeldPeerRow, createIdea, createIdeaLink, deleteIdea, deleteIdeaLink, getIdea, ideaFindings, listMessages, openAgent, patchAgent, patchIdea, patchWorkstream, resolveIdea, revokeIdeaLink, sendIdea, startOrchestrator } from "./api.ts";
+import { addWorkstreamThread, approveIdeaLink, continueHeldPeerRow, createIdea, createIdeaLink, deleteIdea, deleteIdeaLink, getIdea, ideaFindings, listMessages, openAgent, patchAgent, patchIdea, patchWorkstream, resolveIdea, revokeIdeaLink, rotateOrchestrator, sendIdea, startOrchestrator } from "./api.ts";
 import { ago } from "./format.ts";
 import { APP_SOURCES, eligibleThreadCandidates, formatThreadOption } from "./threadCandidates.ts";
 import { useStored } from "./useStored.ts";
@@ -483,6 +483,7 @@ export function IdeaMap(props: IdeaMapProps) {
   const [adding, setAdding] = useState(false);
   const [draft, setDraft] = useState("");
   const [starting, setStarting] = useState(false);
+  const [rotating, setRotating] = useState(false);
   const [edgeDrawer, setEdgeDrawer] = useState<{ open: boolean; edgeKey: string | null }>({ open: false, edgeKey: null });
   const [continuingHeldId, setContinuingHeldId] = useState<string | null>(null);
   const peerCount = props.peerEdgeCount ?? null;
@@ -616,19 +617,41 @@ export function IdeaMap(props: IdeaMapProps) {
         </span>
         <span className="links">
           {orch && orch.herdr && !orch.stopped ? (
-            <button
-              type="button"
-              className="link orch-open"
-              title="Open the orchestrator's session in herdr (it takes care of all ideas; only it writes to this map)"
-              onClick={(e) => {
-                e.stopPropagation();
-                openAgent(orch.id)
-                  .then((r) => flash(`Opened: ${r.opened}`))
-                  .catch((err: unknown) => flash(err instanceof Error ? err.message : String(err), true));
-              }}
-            >
-              Orchestrator: {orch.title} ↗
-            </button>
+            <>
+              <button
+                type="button"
+                className="link orch-open"
+                title="Open the orchestrator's session in herdr (it takes care of all ideas; only it writes to this map)"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  openAgent(orch.id)
+                    .then((r) => flash(`Opened: ${r.opened}`))
+                    .catch((err: unknown) => flash(err instanceof Error ? err.message : String(err), true));
+                }}
+              >
+                Orchestrator: {orch.title} ↗
+              </button>
+              <button
+                type="button"
+                className="link orch-rotate"
+                disabled={rotating || orch.status === "working" || orch.status === "blocked"}
+                title={
+                  orch.status === "working" || orch.status === "blocked"
+                    ? `Wait until the coordinator is idle before rotating (currently ${orch.status})`
+                    : "Start a fresh coordinator session in the same pane with a server-built handoff (reduces token usage)"
+                }
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setRotating(true);
+                  rotateOrchestrator(ws.id)
+                    .then((r) => flash(`Rotated: ${r.rotated}`))
+                    .catch((err: unknown) => flash(err instanceof Error ? err.message : String(err), true))
+                    .finally(() => setRotating(false));
+                }}
+              >
+                {rotating ? "Rotating…" : "Rotate coordinator"}
+              </button>
+            </>
           ) : (
             <span className="no-orch" onClick={(e) => e.stopPropagation()}>
               {orch ? `Orchestrator ${orch.title} is ${orch.stopped ? "stopped" : "not in herdr"} ·` : "No orchestrator ·"}{" "}

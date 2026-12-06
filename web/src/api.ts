@@ -160,6 +160,26 @@ export function startOrchestrator(workstreamId: string, kind: string): Promise<{
   return request("POST", `/api/workstreams/${workstreamId}/orchestrator`, { kind });
 }
 
+export function rotateOrchestrator(
+  workstreamId: string,
+  reason?: string,
+): Promise<{ rotated: string; pane: string; reason: string; handoffLines: number }> {
+  return request("POST", `/api/workstreams/${workstreamId}/orchestrator/rotate`, reason ? { reason } : {});
+}
+
+export interface MainHandoffResponse {
+  workstreamId: string;
+  workstreamName: string;
+  mainTitle: string | null;
+  handoff: string;
+  turnCount: number;
+  generatedAt: number;
+}
+
+export function getMainHandoff(workstreamId: string): Promise<MainHandoffResponse> {
+  return request("GET", `/api/workstreams/${workstreamId}/main-handoff`);
+}
+
 /** One idea's details, with the orchestrator's reason and plan. */
 export function getIdea(id: string): Promise<IdeaDetail> {
   return request("GET", `/api/ideas/${id}`);
