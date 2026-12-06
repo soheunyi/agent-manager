@@ -81,6 +81,7 @@ import {
   OrchestratorRotationTracker,
   type OrchestratorHandoffWorker,
 } from "./orchestratorRotation.ts";
+import { finishRotation, RotationPanes } from "./rotationHandoff.ts";
 import { buildMainHandoff, type MainHandoffResult } from "./mainHandoff.ts";
 import type { BoardActionContext } from "./boardActions.ts";
 import type { BoardFlowContext } from "./boardStore.ts";
@@ -229,7 +230,7 @@ const dispatchRuntime = createDispatchRuntime({
     getAgent: (target, sock, timeout) => getAgent(target, sock ?? HERDR_SOCKET, timeout),
     getPaneProcessInfo: (paneId, sock, timeout) => getPaneProcessInfo(paneId, sock ?? HERDR_SOCKET, timeout),
     startAgent: (paneId, name, kind, args, sock) => startAgent(paneId, name, kind, args, sock ?? HERDR_SOCKET),
-    promptAgent: (paneId, text, sock) => promptAgent(paneId, text, sock ?? HERDR_SOCKET),
+    promptAgent: (paneId, text, sock) => submitPanePrompt(paneId, text, sock ?? HERDR_SOCKET),
     readAgent: (paneId, lines, sock) => readAgent(paneId, lines, sock ?? HERDR_SOCKET),
   },
   getSnapshot: () => snapshot,
@@ -446,6 +447,11 @@ async function refresh(): Promise<void> {
 let workerMemo = new Map<string, WorkerMemo>();
 let orchMemo = new Map<string, OrchMemo>();
 let workerBatch: Batch = new Map();
+const rotationPanes = new RotationPanes();
+const deliveringNotices = new Set<string>();
+function submitPanePrompt(pane: string, text: string, socket = HERDR_SOCKET): Promise<void> {
+  return rotationPanes.send(pane, () => promptAgent(pane, text, socket));
+}
 const rotationTracker = new OrchestratorRotationTracker(loadOrchestratorRotationConfig());
 const agyCliReader = createAgyCliReader();
 
@@ -474,7 +480,16 @@ function notifyOrchestrators(s: Snapshot, now: number): void {
   workerMemo = w.memo;
   const b = idleNoticeEvents(workerBatch, w.events, s.agents, wsList, now, threadRefs);
   workerBatch = b.held;
-  for (const [wsId, evs] of b.ready) void sendWorkerNotice(s, wsId, evs, now);
+  for (const [wsId, events] of b.ready) {
+    if (rotationTracker.isRotating(wsId) || deliveringNotices.has(wsId)) {
+      workerBatch.set(wsId, { since: now, events });
+      continue;
+    }
+    deliveringNotices.add(wsId);
+    void sendWorkerNotice(s, wsId, events, now)
+      .catch((err) => console.error("worker notice failed:", err))
+      .finally(() => deliveringNotices.delete(wsId));
+  }
   for (const [wsId, evs] of w.events) {
     if (!b.ready.has(wsId)) {
       void dispatchRuntime
@@ -487,6 +502,7 @@ function notifyOrchestrators(s: Snapshot, now: number): void {
   const o = orchestratorChanges(orchMemo, s.agents, wsList, now);
   orchMemo = o.memo;
   for (const e of o.events) {
+    if (rotationTracker.isRotating(e.ws.id)) continue;
     const ref = refOf(e.orchestrator);
     if (e.kind === "blocked") void alertMain(s, e.ws, userAlertText(e.ws.name, ref, "the orchestrator"));
     else void reviveOrchestrator(s, e.ws, e.orchestrator, e.revive, ref);
@@ -498,10 +514,10 @@ function notifyOrchestrators(s: Snapshot, now: number): void {
 function checkOrchestratorRotations(s: Snapshot, now: number): void {
   const wsList = s.workstreams ?? [];
   for (const ws of wsList) {
-    if (!ws.orchestratorId) continue;
+    if (!ws.orchestratorId || !rotationTracker.getConfig().enabled || deliveringNotices.has(ws.id)) continue;
     if (startingOrchestrators.has(ws.id) || rotationTracker.isRotating(ws.id)) continue;
     const orch = s.agents.find((a) => a.id === ws.orchestratorId);
-    if (!orch || !livePaneOf(orch) || orch.stopped) continue;
+    if (!orch || !livePaneOf(orch) || orch.stopped || orch.status !== "idle") continue;
     const row = registry.get(orch.id);
     const check = rotationTracker.evaluate({
       wsId: ws.id,
@@ -825,7 +841,7 @@ function actionContext(): BoardActionContext {
     boardStore: registry.boards,
     agents: snapshot.agents,
     parentOf: parentMap(),
-    prompt: (paneId, text) => promptAgent(paneId, text, HERDR_SOCKET),
+    prompt: (paneId, text) => submitPanePrompt(paneId, text, HERDR_SOCKET),
     queueCodexNotice,
     sendClaudeNotice,
     confirmClaudeNotice,
@@ -853,7 +869,7 @@ function boardFlowContext(): BoardFlowContext {
     store: registry.boards,
     snapshot,
     herdrSocket: HERDR_SOCKET,
-    promptAgent: (paneId, text) => promptAgent(paneId, text, HERDR_SOCKET),
+    promptAgent: (paneId, text) => submitPanePrompt(paneId, text, HERDR_SOCKET),
     readAgent: (paneId, lines) => readAgent(paneId, lines, HERDR_SOCKET),
     listAgents: () => listAgents(HERDR_SOCKET),
     startAgent: (paneId, name, kind, args) => startAgent(paneId, name, kind, args, HERDR_SOCKET),
@@ -1146,6 +1162,7 @@ async function handleWrites(req: http.IncomingMessage, res: http.ServerResponse,
       if ("name" in body) patch.name = body.name;
       if ("mainAgentId" in body) patch.mainAgentId = body.mainAgentId as string | null;
       if ("orchestratorId" in body) {
+        if (rotationTracker.isRotating(ws[1]!)) throw new RegistryError(409, "coordinator handoff is in progress");
         if (body.orchestratorId !== null && typeof body.orchestratorId !== "string") throw new RegistryError(400, "orchestratorId must be an agent ID or null");
         registry.setOrchestrator(ws[1]!, body.orchestratorId as string | null);
       }
@@ -1224,7 +1241,7 @@ async function startOrchestrator(wsId: string, product: unknown): Promise<string
   // in a desktop app (no herdr route) is replaced.
   const current = snapshot.agents.find((a) => a.id && a.id === ws.orchestratorId);
   if (current && livePaneOf(current) && !current.stopped) throw new RegistryError(409, `this workstream already has an orchestrator: ${current.title}`);
-  if (startingOrchestrators.has(wsId)) throw new RegistryError(409, "an orchestrator for this workstream is starting already");
+  if (rotationTracker.isRotating(wsId) || startingOrchestrators.has(wsId)) throw new RegistryError(409, "an orchestrator for this workstream is starting already");
   startingOrchestrators.add(wsId);
   try {
     return await startOrchestratorIn(ws, kind, members, main);
@@ -1304,15 +1321,19 @@ async function rotateOrchestrator(
   if (!current || !pane || current.stopped) {
     throw new RegistryError(409, "no live herdr coordinator to rotate");
   }
-  if (current.status === "working" || current.status === "blocked") {
+  if (current.status !== "idle" && current.status !== "done") {
     throw new RegistryError(409, `coordinator is currently ${current.status}; wait until idle before rotating`);
   }
   const kind = orchestratorHerdrKind(current.kind);
   if (!kind) throw new RegistryError(400, `unsupported coordinator kind: ${current.kind}`);
-  if (startingOrchestrators.has(wsId) || !rotationTracker.beginRotation(wsId)) {
+  if (registry.getWorkstream(wsId)?.orchestrator_id !== current.id) throw new RegistryError(409, "coordinator binding changed");
+  if (workerBatch.has(wsId) || deliveringNotices.has(wsId)) throw new RegistryError(409, "worker notice pending");
+  if (startingOrchestrators.has(wsId) || rotationTracker.isRotating(wsId)) {
     throw new RegistryError(409, "coordinator start or rotation already in flight");
   }
 
+  rotationPanes.begin(pane);
+  rotationTracker.beginRotation(wsId);
   let newAgentId: string | null = null;
   const reason = opts.reason?.trim() || (opts.automatic ? "automatic rotation" : "manual rotation");
   try {
@@ -1338,50 +1359,55 @@ async function rotateOrchestrator(
     await resetPaneToShell(pane, {
       expectedKind: kind,
       expectedSessionId: current.herdr?.agentSession ?? undefined,
+      expectedName: current.herdr?.name ?? undefined,
+      getAgent,
+      getPaneProcessInfo,
       socketPath: HERDR_SOCKET,
     });
 
+    await refresh(); // Observe the shell before the next launch can reuse its pane.
     const name = roleAgentName("orch", ws.name);
     await startInFreshShell(() => startAgent(pane, name, kind, orchestratorLaunchArgs(roleDefaults, kind), HERDR_SOCKET));
 
-    let stored = false;
-    for (let i = 0; i < 12 && !stored; i++) {
-      await refresh();
-      const agent = snapshot.agents.find((a) => livePaneOf(a) === pane && a.id && a.id !== current.id);
-      if (agent) {
-        registry.setOrchestrator(ws.id, agent.id);
-        newAgentId = agent.id;
-        stored = true;
-      } else {
-        await new Promise((r) => setTimeout(r, 500));
-      }
-    }
-    if (!stored) {
-      await refresh();
-      const fallback = snapshot.agents.find((a) => livePaneOf(a) === pane && a.id);
-      if (fallback) {
-        registry.setOrchestrator(ws.id, fallback.id);
-        newAgentId = fallback.id;
-      }
-    }
-
-    await waitForAgentReady(pane, { expectedKind: kind, expectedName: name, socketPath: HERDR_SOCKET });
     const bootPrompt =
       `You are the orchestrator of the workstream "${ws.name}" in the Agent Manager, in herdr pane ${pane}. ` +
       `Coordinate its agents using the agent-manager skill: read its orchestrator.md (dispatch and idea map). ` +
       `First run op:list and op:health, then wait for instructions.\n\n${handoffText}`;
-    await promptAgent(pane, bootPrompt, HERDR_SOCKET);
-    if (newAgentId) {
-      registry.logMessage({
-        from_agent_id: null,
-        to_agent_id: newAgentId,
-        text: `[Agent Manager] Rotated coordinator in ${pane} (${reason})`,
-        sent_at: Date.now(),
-        via: "am",
-        outcome: "submitted",
-        error: null,
-      });
-    }
+    await finishRotation({
+      previousId: current.id,
+      ready: async () => { await waitForAgentReady(pane, { expectedKind: kind, expectedName: name, socketPath: HERDR_SOCKET }); },
+      findReplacement: async () => {
+        await refresh();
+        const agent = snapshot.agents.find((a) => livePaneOf(a) === pane && a.kind === current.kind && a.herdr?.name === name);
+        if (!agent || agent.id === current.id || registry.get(agent.id)?.ended_at !== null) return null;
+        const live = await getAgent(pane, HERDR_SOCKET);
+        if (live?.name !== name || live.agent !== kind || !live.interactive_ready || live.launch_pending ||
+            (live.agent_status !== "idle" && live.agent_status !== "done")) return null;
+        const sid = live.agent_session?.value;
+        if (sid && (sid === current.herdr?.agentSession || sid !== agent.herdr?.agentSession)) return null;
+        return agent.id;
+      },
+      bind: (id) => {
+        if (registry.getWorkstream(ws.id)?.orchestrator_id !== current.id) throw new RegistryError(409, "coordinator binding changed");
+        registry.setOrchestrator(ws.id, id);
+        newAgentId = id;
+      },
+      boot: async (id) => {
+        // The boot prompt can immediately call whoami. Publish the new binding before submission.
+        const entry = snapshot.workstreams?.find((w) => w.id === ws.id);
+        if (entry) entry.orchestratorId = id;
+        const log = (outcome: "submitted" | "error", error: string | null) =>
+          registry.logMessage({ from_agent_id: null, to_agent_id: id, text: bootPrompt, sent_at: Date.now(), via: "am", outcome, error });
+        try {
+          await promptAgent(pane, bootPrompt, HERDR_SOCKET);
+        } catch (err) {
+          log("error", err instanceof Error ? err.message : String(err));
+          throw err;
+        }
+        log("submitted", null);
+      },
+      pause: () => new Promise((resolve) => setTimeout(resolve, 500)),
+    });
     await refresh();
     return {
       rotated: `rotated ${kind === "agy" ? "agy-cli" : kind} coordinator in ${pane} (${reason})`,
@@ -1390,9 +1416,14 @@ async function rotateOrchestrator(
       handoffLines: handoffText.split("\n").length,
     };
   } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    if (opts.automatic || newAgentId) {
+      void alertMain(snapshot, ws, `[Agent Manager] Coordinator rotation in ${pane} failed: ${detail}. Inspect the pane before retrying.`);
+    }
     if (err instanceof HerdrError) throw new RegistryError(502, `herdr could not finish coordinator rotation: ${err.message}`);
     throw err;
   } finally {
+    rotationPanes.end(pane);
     rotationTracker.endRotation(wsId, newAgentId, Date.now());
   }
 }
@@ -1556,7 +1587,7 @@ async function handleAgentSub(
       return;
     }
     try {
-      await promptAgent(paneId, text, HERDR_SOCKET);
+      await submitPanePrompt(paneId, text, HERDR_SOCKET);
       const msg = log("submitted", null);
       scheduleRefresh();
       sendJson(res, 200, toMessageView(msg));
