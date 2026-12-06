@@ -3657,6 +3657,142 @@ ul {
   }
 }
 
+/* ===== M3: Read-only push notifications status & delivery log ===== */
+.notif-section {
+  margin: 8px 0 12px;
+  max-width: 100%;
+}
+.notif-focus-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line-strong);
+  background: var(--panel);
+  font-size: 12.5px;
+}
+.notif-panel {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  font-size: 12.5px;
+}
+.notif-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 7px 12px;
+  cursor: pointer;
+  list-style: none;
+}
+.notif-summary-title {
+  font-weight: 600;
+}
+.notif-summary-meta,
+.notif-muted {
+  color: var(--muted);
+  font-size: 12px;
+}
+.notif-body {
+  padding: 8px 12px 12px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.notif-channels {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.notif-channel-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.notif-channel-name {
+  font-weight: 600;
+  min-width: 72px;
+}
+.notif-counts {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.notif-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  font-size: 11px;
+  font-weight: 500;
+}
+.notif-badge.nb-on,
+.notif-badge.nb-delivered,
+.notif-badge.nb-recovered {
+  background: #e4ebe0;
+  color: #274a31;
+  border-color: #c5d4be;
+}
+.notif-badge.nb-off,
+.notif-badge.nb-muted,
+.notif-badge.nb-suppressed {
+  background: var(--hover);
+  color: var(--muted);
+}
+.notif-badge.nb-pending {
+  background: #fef4e0;
+  color: #8a4f00;
+  border-color: #e6cfa0;
+}
+.notif-badge.nb-failed {
+  background: #fdecea;
+  color: #9e2a1c;
+  border-color: #e6b4ad;
+}
+.notif-err {
+  color: var(--bad);
+  font-size: 12px;
+  margin: 0;
+}
+.notif-delivery-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.notif-delivery-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+}
+.notif-delivery-row.is-focused {
+  border-color: var(--map-selected, #274a31);
+  background: var(--hover);
+}
+.notif-ref {
+  font-size: 11.5px;
+}
+.notif-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 
 /* ===== M4b: Bounded read-only Experiment Logs & structured metrics ===== */
 .exp-logs {

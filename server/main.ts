@@ -84,6 +84,8 @@ import { remoteInventorySignature } from "../shared/remoteHosts.ts";
 import { loadRemoteHostsConfig } from "./remoteHostsConfig.ts";
 import { RemoteHostMonitor } from "./remoteInventory.ts";
 import { handleRemoteInventoryRoute } from "./remoteInventoryRoutes.ts";
+import { NotificationDispatcher } from "./notificationDispatcher.ts";
+import { handleNotificationRoute } from "./notificationRoutes.ts";
 
 const HOST = "127.0.0.1";
 const PORT = Number(process.env.AM_PORT ?? 7777);
@@ -152,6 +154,13 @@ const experimentLogReader = new ExperimentLogReader({
   getRemoteHostsConfig: () => remoteConfig.config,
   remoteEnabled: isRemoteExperimentLogsEnabled(),
   remoteTransport: null,
+});
+
+/** Isolated M3 push notification dispatcher (disabled by default; runs off the 5 s refresh/inbox loop). */
+const notificationDispatcher = new NotificationDispatcher({
+  store: registry.notifications,
+  env: process.env,
+  uiBaseUrl: `http://${HOST}:${PORT}`,
 });
 
 const dispatchRuntime = createDispatchRuntime({
@@ -332,6 +341,7 @@ async function refresh(): Promise<void> {
   await dispatchRuntime.syncLiveLaunchArgs(next, rawHerdrAgents).catch(() => undefined);
   notifyAuth(next);
   notifyOrchestrators(next, now);
+  notificationDispatcher.scheduleSync(next);
   if (raw.health.some((h) => h.source === "herdr" && h.ok)) {
     const tabs = await listTabs(null, HERDR_SOCKET).catch(() => []);
     if (tabs.some((t) => t.label === "workers")) {
@@ -605,6 +615,21 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
     return;
   }
   if (handleRemoteInventoryRoute({ getInventory: () => remoteMonitor.getSnapshot(Date.now()), sendJson }, req, res, url, method)) return;
+  if (
+    handleNotificationRoute(
+      {
+        getStatus: () => notificationDispatcher.getStatus(Date.now()),
+        listDeliveries: (opts) => notificationDispatcher.listDeliveries(opts),
+        sendJson,
+      },
+      req,
+      res,
+      url,
+      method,
+    )
+  ) {
+    return;
+  }
   if (method === "GET" && url.pathname === "/api/events") {
     res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" });
     res.write(`data: ${JSON.stringify(snapshot)}\n\n`);
@@ -1248,6 +1273,7 @@ await refresh();
 watcher.start();
 outboxWatcher.start();
 remoteMonitor.start();
+notificationDispatcher.start();
 setInterval(scheduleRefresh, POLL_MS);
 // Keep SSE connections open through idle proxies and browsers.
 setInterval(() => {
@@ -1274,6 +1300,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
     watcher.stop();
     outboxWatcher.stop();
     remoteMonitor.stop();
+    notificationDispatcher.stop();
     server.close();
     registry.close();
     process.exit(0);

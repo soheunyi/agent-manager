@@ -15,6 +15,7 @@ import {
   migrateExperimentLogTables,
 } from "./experimentLogs.ts";
 import { IdeaLinkStore, deleteIdeaLinksForIdea, deleteWorkstreamIdeaLinks, migrateIdeaLinkTables } from "./ideaLinks.ts";
+import { NotificationStore, migrateNotificationTables } from "./notificationStore.ts";
 import { TodoStore, deleteIdeaTodos, deleteWorkstreamTodos, migrateTodoTables } from "./todoStore.ts";
 import { codexPaneSession, codexThreadNames, titleName, type CodexPaneSessionMatch } from "./codexThreads.ts";
 import { herdrProduct } from "./snapshot.ts";
@@ -201,6 +202,7 @@ export class Registry {
   readonly ideaLinks: IdeaLinkStore;
   readonly todos: TodoStore;
   readonly experimentLogs: ExperimentLogStore;
+  readonly notifications: NotificationStore;
   /** Agent id -> last recorded status. Loaded lazily from status_events. */
   private lastStatus: Map<string, string> | null = null;
   private lastPruneAt = 0;
@@ -337,6 +339,8 @@ export class Registry {
     this.todos = new TodoStore(this.db);
     migrateExperimentLogTables(this.db);
     this.experimentLogs = new ExperimentLogStore(this.db);
+    migrateNotificationTables(this.db);
+    this.notifications = new NotificationStore(this.db);
     if (file !== ":memory:") {
       for (const p of [file, `${file}-wal`, `${file}-shm`]) {
         try {

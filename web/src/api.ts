@@ -16,6 +16,10 @@ import type {
   IdeaDetail,
   IdeaLinkView,
   MessageView,
+  NotificationChannel,
+  NotificationDeliveriesResponse,
+  NotificationDeliveryStatus,
+  NotificationStatusView,
   PromptRequest,
   RegisterExperimentLogRequest,
   RemoteInventorySnapshot,
@@ -273,4 +277,23 @@ export function readExperimentMetrics(
   if (opts.bytes !== undefined) params.set("bytes", String(opts.bytes));
   const qs = params.toString();
   return request("GET", `/api/experiment-logs/${sourceId}/metrics${qs ? `?${qs}` : ""}`);
+}
+
+// M3: Read-only push notification status and durable delivery log.
+
+export function readNotificationStatus(): Promise<NotificationStatusView> {
+  return request("GET", "/api/notifications/status");
+}
+
+export function readNotificationDeliveries(opts?: {
+  limit?: number;
+  channel?: NotificationChannel;
+  status?: NotificationDeliveryStatus;
+}): Promise<NotificationDeliveriesResponse> {
+  const params = new URLSearchParams();
+  if (opts?.limit !== undefined) params.set("limit", String(opts.limit));
+  if (opts?.channel) params.set("channel", opts.channel);
+  if (opts?.status) params.set("status", opts.status);
+  const qs = params.toString();
+  return request("GET", `/api/notifications/deliveries${qs ? `?${qs}` : ""}`);
 }

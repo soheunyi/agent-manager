@@ -24,6 +24,11 @@ import type {
   IdeaView,
   MessageView,
   RegisterExperimentLogRequest,
+  NotificationChannel,
+  NotificationDeliveriesResponse,
+  NotificationDeliveryStatus,
+  NotificationDeliveryView,
+  NotificationStatusView,
   Snapshot,
   TodoCreateRequest,
   TodoDeleteRequest,
@@ -41,6 +46,8 @@ import {
   BOARD_PRESET_ROLES,
   EXPERIMENT_LOG_BOUNDS,
   EXPERIMENT_LOG_KINDS,
+  NOTIFICATION_CHANNELS,
+  NOTIFICATION_DELIVERY_STATUSES,
   TODO_UNDO_LIMIT,
 } from "../../shared/types.ts";
 import { parseMetricsJsonl } from "../../shared/experimentMetrics.ts";
@@ -137,6 +144,7 @@ export class FixtureStore {
   private boards: Record<string, BoardReadView>;
   private boardTopics: Record<string, BoardTopicDetailView>;
   private todos: TodoView[];
+  private notificationDeliveries: NotificationDeliveryView[] = [];
   private undoStack: FixtureUndoEntry[] = [];
   private nextUndoSeq = 1;
   private experimentRoots: ExperimentRunRootView[] = [];
@@ -386,6 +394,98 @@ export class FixtureStore {
       const until = this.snapshot.generatedAt;
       const since = until - hours * 3600 * 1000;
       return structuredClone({ ...this.timeline, since, until }) as T;
+    }
+
+    // M3: Read-only push notification status & delivery log (all channels disabled by default in fixture mode)
+    if (pathname === "/api/notifications/status" || pathname === "/api/notifications/deliveries") {
+      if (method !== "GET") {
+        throw new Error("notification endpoints are read-only");
+      }
+      if (pathname === "/api/notifications/status") {
+        const counts = {
+          pending: 0,
+          delivered: 0,
+          failed: 0,
+          suppressed: 0,
+          recovered: 0,
+          total: this.notificationDeliveries.length,
+        };
+        for (const d of this.notificationDeliveries) counts[d.status] += 1;
+        const status: NotificationStatusView = {
+          enabled: false,
+          privacy: {
+            pushEnabled: false,
+            includeTitles: false,
+            redactedByDefault: true,
+            clickAction: "navigate_only",
+          },
+          channels: [
+            {
+              channel: "telegram",
+              enabled: false,
+              configured: false,
+              outbound: true,
+              cooldownMs: 60_000,
+              lastAttemptAt: null,
+              lastDeliveredAt: null,
+              lastError: null,
+              reason: "disabled by default (fixture mode never sends outbound notifications)",
+            },
+            {
+              channel: "webhook",
+              enabled: false,
+              configured: false,
+              outbound: true,
+              cooldownMs: 60_000,
+              lastAttemptAt: null,
+              lastDeliveredAt: null,
+              lastError: null,
+              reason: "disabled by default (fixture mode never sends outbound notifications)",
+            },
+            {
+              channel: "macos",
+              enabled: false,
+              configured: false,
+              outbound: false,
+              cooldownMs: 60_000,
+              lastAttemptAt: null,
+              lastDeliveredAt: null,
+              lastError: null,
+              reason: "disabled by default (set AM_MACOS_NOTIFICATIONS=1)",
+            },
+          ],
+          counts,
+          activeEpisodes: this.notificationDeliveries.filter((d) => d.active).length,
+          updatedAt: this.snapshot.generatedAt,
+        };
+        return structuredClone(status) as T;
+      }
+      const rawLimit = url.searchParams.get("limit");
+      let limit = 50;
+      if (rawLimit !== null && rawLimit.trim() !== "") {
+        const n = Number(rawLimit);
+        if (!Number.isInteger(n) || n < 1 || n > 200) {
+          throw new Error("limit must be an integer between 1 and 200");
+        }
+        limit = n;
+      }
+      const rawChannel = url.searchParams.get("channel")?.trim();
+      if (rawChannel && !(NOTIFICATION_CHANNELS as readonly string[]).includes(rawChannel)) {
+        throw new Error("channel must be telegram, webhook, or macos");
+      }
+      const rawStatus = url.searchParams.get("status")?.trim();
+      if (rawStatus && !(NOTIFICATION_DELIVERY_STATUSES as readonly string[]).includes(rawStatus)) {
+        throw new Error("status must be pending, delivered, failed, suppressed, or recovered");
+      }
+      const filtered = this.notificationDeliveries
+        .filter((d) => (!rawChannel || d.channel === (rawChannel as NotificationChannel)))
+        .filter((d) => (!rawStatus || d.status === (rawStatus as NotificationDeliveryStatus)))
+        .sort((a, b) => b.updatedAt - a.updatedAt || b.id - a.id);
+      const out: NotificationDeliveriesResponse = {
+        deliveries: filtered.slice(0, limit),
+        total: filtered.length,
+      };
+      return structuredClone(out) as T;
     }
 
     // Agents
