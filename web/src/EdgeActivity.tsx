@@ -1,17 +1,19 @@
-// Dedicated human-readable Edge Activity drawer for M5b passive peer mailbox.
+// Dedicated human-readable Edge Activity drawer for M5b passive peer mailbox & M5c auto-wake breaker.
 // Displays message-time endpoint/link snapshots, explicit `noReply` disposition badges,
-// and a dedicated human Mark-read cursor completely independent of agent `messages.read_at`.
+// held 6-wake breaker status + authenticated human Continue controls, and a dedicated human
+// Mark-read cursor completely independent of agent `messages.read_at`.
 
 import { useEffect, useMemo, useState } from "react";
-import type {
-  AgentView,
-  EdgeActivityResponse,
-  PeerEdgeCursorView,
-  PeerExchangeView,
-  WorkstreamPeerEdgesResponse,
-  WorkstreamView,
+import {
+  PEER_WAKE_LIMIT,
+  type AgentView,
+  type EdgeActivityResponse,
+  type PeerEdgeCursorView,
+  type PeerExchangeView,
+  type WorkstreamPeerEdgesResponse,
+  type WorkstreamView,
 } from "../../shared/types.ts";
-import { getPeerEdgeActivity, listWorkstreamPeerEdges, markPeerEdgeRead } from "./api.ts";
+import { continuePeerExchange, getPeerEdgeActivity, listWorkstreamPeerEdges, markPeerEdgeRead } from "./api.ts";
 import { ago } from "./format.ts";
 
 export interface EdgeActivityProps {
@@ -19,7 +21,7 @@ export interface EdgeActivityProps {
   initialEdgeKey?: string | null;
   allAgents: AgentView[];
   now: number;
-  /** Changes when snapshot peer counts update, triggering a fresh load while open. */
+  /** Changes when snapshot peer counts/held state update, triggering a fresh load while open. */
   refreshKey?: string;
   flash: (text: string, bad?: boolean) => void;
   onClose: () => void;
@@ -31,6 +33,17 @@ const EDGE_STATUS_LABEL: Record<string, string> = {
   proposed: "Collab proposed",
   revoked: "Collab revoked",
   detached: "Historical",
+};
+
+const WAKE_OUTCOME_LABEL: Record<string, string> = {
+  queued: "auto-wake queued",
+  codex_queued: "Codex wake queued",
+  claude_delivered: "Claude wake delivered",
+  claude_written: "Claude wake sent",
+  pane_submitted: "pane prompted",
+  unconfirmed: "wake unconfirmed",
+  failed: "wake failed",
+  held: "held before wake",
 };
 
 function agentName(agentId: string, allAgents: readonly AgentView[]): string {
@@ -61,6 +74,7 @@ export function EdgeActivity(props: EdgeActivityProps) {
   const [loadingList, setLoadingList] = useState(true);
   const [loadingEdge, setLoadingEdge] = useState(false);
   const [marking, setMarking] = useState(false);
+  const [continuingId, setContinuingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -130,6 +144,15 @@ export function EdgeActivity(props: EdgeActivityProps) {
     [activity],
   );
 
+  const reloadOpenViews = async () => {
+    const [refreshedList, refreshedActivity] = await Promise.all([
+      listWorkstreamPeerEdges(ws.id).catch(() => null),
+      selectedEdgeKey ? getPeerEdgeActivity(selectedEdgeKey, ws.id).catch(() => null) : Promise.resolve(null),
+    ]);
+    if (refreshedList) setSummary(refreshedList);
+    if (refreshedActivity) setActivity(refreshedActivity);
+  };
+
   const handleMarkRead = async () => {
     if (!selectedEdgeKey || marking) return;
     setMarking(true);
@@ -146,6 +169,21 @@ export function EdgeActivity(props: EdgeActivityProps) {
       flash(err instanceof Error ? err.message : String(err), true);
     } finally {
       setMarking(false);
+    }
+  };
+
+  const handleContinueHeld = async (exchangeId: string, expectedPausedRevision: number, destinationName: string) => {
+    if (continuingId) return;
+    setContinuingId(exchangeId);
+    try {
+      await continuePeerExchange(exchangeId, expectedPausedRevision);
+      await reloadOpenViews();
+      flash(`Continued held exchange to "${destinationName}"`);
+    } catch (err) {
+      await reloadOpenViews();
+      flash(err instanceof Error ? err.message : String(err), true);
+    } finally {
+      setContinuingId(null);
     }
   };
 
@@ -189,12 +227,13 @@ export function EdgeActivity(props: EdgeActivityProps) {
             {summary && summary.edges.length > 0 ? (
               summary.edges.map((edge) => {
                 const active = selectedEdgeKey === edge.edgeKey;
+                const hasHeld = (edge.heldCount ?? 0) > 0;
                 return (
                   <button
                     key={edge.edgeKey}
                     type="button"
                     role="listitem"
-                    className={`edge-activity-tab ${active ? "active" : ""} ${edge.unreadCount > 0 ? "has-unread" : ""}`}
+                    className={`edge-activity-tab ${active ? "active" : ""} ${hasHeld ? "has-held" : edge.unreadCount > 0 ? "has-unread" : ""}`}
                     aria-pressed={active}
                     onClick={() => setSelectedEdgeKey(edge.edgeKey)}
                   >
@@ -205,6 +244,9 @@ export function EdgeActivity(props: EdgeActivityProps) {
                       <span className={`edge-status-chip st-${edge.currentLinkStatus}`}>
                         {EDGE_STATUS_LABEL[edge.currentLinkStatus] ?? edge.currentLinkStatus}
                       </span>
+                      {hasHeld && (
+                        <span className="edge-held-pill">Paused · {edge.heldCount} held</span>
+                      )}
                       {edge.unreadCount > 0 ? (
                         <span className="edge-unread-pill">{edge.unreadCount} unread</span>
                       ) : (
@@ -264,7 +306,7 @@ export function EdgeActivity(props: EdgeActivityProps) {
                     Human read cursor is separate from agent inbox pickup. Marking read here never consumes a thread&apos;s queued message.
                   </p>
                   {activity.exchanges.length === 0 ? (
-                    <p className="empty small">No passive peer messages recorded on this edge yet.</p>
+                    <p className="empty small">No peer messages recorded on this edge yet.</p>
                   ) : (
                     <ul className="edge-exchange-list">
                       {activity.exchanges.map((ex, idx) => {
@@ -273,8 +315,41 @@ export function EdgeActivity(props: EdgeActivityProps) {
                         const liveTo = currentNameFor(ex.toIdeaId);
                         const fromRenamed = liveFrom && liveFrom !== ex.fromIdeaName;
                         const toRenamed = liveTo && liveTo !== ex.toIdeaName;
+                        const isHeld = ex.status === "held";
+                        const isReleased = ex.status === "released";
+                        const wakeLimit = ex.wakeLimit ?? PEER_WAKE_LIMIT;
+                        const targetLabel = `${liveTo ?? ex.toIdeaName} (${agentName(ex.toAgentId, allAgents)})`;
+                        const busy = continuingId === ex.exchangeId;
                         return (
-                          <li key={ex.id} className={`edge-exchange-item ${unread ? "is-unread" : ""}`}>
+                          <li
+                            key={ex.id}
+                            className={`edge-exchange-item ${isHeld ? "is-held" : unread ? "is-unread" : ""}`}
+                          >
+                            {isHeld && ex.exchangeId && ex.pausedRevision !== null && ex.pausedRevision !== undefined && (
+                              <div className="edge-held-banner" role="status">
+                                <div className="edge-held-info">
+                                  <span className="edge-held-pill">
+                                    Paused · {wakeLimit}-wake limit reached
+                                  </span>
+                                  <span className="edge-held-dest">
+                                    Destination: <strong>{targetLabel}</strong> · rev {ex.pausedRevision}
+                                  </span>
+                                  <span className="edge-held-note">
+                                    Held before activation (hidden from recipient inbox until you continue).
+                                  </span>
+                                </div>
+                                <button
+                                  type="button"
+                                  className="edge-continue-btn primary"
+                                  disabled={Boolean(continuingId)}
+                                  onClick={() =>
+                                    void handleContinueHeld(ex.exchangeId!, ex.pausedRevision!, liveTo ?? ex.toIdeaName)
+                                  }
+                                >
+                                  {busy ? "Continuing…" : "Continue"}
+                                </button>
+                              </div>
+                            )}
                             <div className="edge-exchange-meta">
                               <span className="edge-exchange-route">
                                 <strong>{ex.fromIdeaName}</strong>
@@ -284,7 +359,9 @@ export function EdgeActivity(props: EdgeActivityProps) {
                                 {toRenamed ? <span className="edge-renamed"> (now: {liveTo})</span> : null}
                               </span>
                               <span className="edge-exchange-badges">
-                                {unread && <span className="edge-unread-pill">Unread</span>}
+                                {isHeld && <span className="edge-held-pill">Held</span>}
+                                {isReleased && <span className="edge-released-pill">Continued by you</span>}
+                                {unread && !isHeld && <span className="edge-unread-pill">Unread</span>}
                                 {ex.noReply && (
                                   <span className="edge-noreply-badge" title="Terminal FYI: recipient is not invited to reply">
                                     No reply requested
@@ -296,14 +373,20 @@ export function EdgeActivity(props: EdgeActivityProps) {
                                     : ex.relationship}
                                 </span>
                                 <span className="edge-mode-chip">
-                                  {ex.deliveryMode === "inbox_queued" ? "inbox queued" : "pane mailbox"} · passive
+                                  {ex.wake
+                                    ? WAKE_OUTCOME_LABEL[ex.wakeOutcome ?? "queued"] ?? "auto-wake"
+                                    : `${ex.deliveryMode === "inbox_queued" ? "inbox queued" : "pane mailbox"} · passive`}
                                 </span>
                               </span>
                             </div>
                             <div className="edge-exchange-text">{ex.text}</div>
+                            {ex.wakeError && (
+                              <div className="edge-wake-error">Wake notice note: {ex.wakeError}</div>
+                            )}
                             <div className="edge-exchange-foot">
                               <span>
                                 {agentName(ex.fromAgentId, allAgents)} → {agentName(ex.toAgentId, allAgents)}
+                                {ex.exchangeId ? ` · chain ${ex.exchangeId.slice(0, 8)}` : ""}
                               </span>
                               <span>{ago(ex.createdAt, now)}</span>
                             </div>

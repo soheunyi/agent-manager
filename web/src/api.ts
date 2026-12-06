@@ -19,6 +19,7 @@ import type {
   MessageView,
   PeerEdgeMarkReadRequest,
   PeerEdgeMarkReadResponse,
+  PeerExchangeContinueResponse,
   PhoneCredentialCreateRequest,
   PhoneCredentialCreateResponse,
   PhoneCredentialRevokeResponse,
@@ -203,6 +204,16 @@ export function markPeerEdgeRead(
   body: PeerEdgeMarkReadRequest = {},
 ): Promise<PeerEdgeMarkReadResponse> {
   return request("POST", `/api/peer-edges/${encodeURIComponent(edgeKey)}/mark-read`, body);
+}
+
+/** M5c: Authenticated human Continue for a held auto-wake peer exchange (requires expectedPausedRevision). */
+export function continuePeerExchange(
+  exchangeId: string,
+  expectedPausedRevision: number,
+): Promise<PeerExchangeContinueResponse> {
+  return request("POST", `/api/peer-exchanges/${encodeURIComponent(exchangeId)}/continue`, {
+    expectedPausedRevision,
+  });
 }
 
 // Advisory board (Step 1, docs/advisory-board-api.md).

@@ -32,9 +32,13 @@ import type {
   PeerEdgeMarkReadResponse,
   PeerEdgeRelationship,
   PeerEdgeSummaryView,
+  PeerExchangeContinueRequest,
+  PeerExchangeContinueResponse,
   PeerExchangeView,
+  PeerHeldSummaryView,
   PeerSendRequest,
   PeerSendResponse,
+  PeerWakeOutcome,
   PhoneCredentialCreateRequest,
   PhoneCredentialCreateResponse,
   PhoneCredentialRevokeResponse,
@@ -67,6 +71,7 @@ import {
   EXPERIMENT_LOG_KINDS,
   NOTIFICATION_CHANNELS,
   NOTIFICATION_DELIVERY_STATUSES,
+  PEER_WAKE_LIMIT,
   TODO_UNDO_LIMIT,
 } from "../../shared/types.ts";
 import { parseMetricsJsonl } from "../../shared/experimentMetrics.ts";
@@ -140,6 +145,17 @@ interface FixtureUndoEntry {
   removeIds: string[];
 }
 
+interface FixtureWakeChain {
+  exchangeId: string;
+  workstreamId: string;
+  wakeCount: number;
+  totalWakes: number;
+  wakeLimit: number;
+  pausedRevision: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
 function stableHash(input: string): string {
   let h1 = 0x811c9dc5;
   let h2 = 0x9e3779b9;
@@ -206,6 +222,7 @@ export class FixtureStore {
   private peerExchanges: PeerExchangeView[];
   private peerEdgeCursors: Record<string, PeerEdgeCursorView>;
   private notificationDeliveries: NotificationDeliveryView[] = [];
+  private peerWakeChains: Record<string, FixtureWakeChain> = {};
   private undoStack: FixtureUndoEntry[] = [];
   private nextUndoSeq = 1;
   private phoneCredentials: PhoneCredentialView[] = [];
@@ -378,14 +395,63 @@ export class FixtureStore {
     for (const [wsId, edgeMap] of byWsEdge) {
       let total = 0;
       let unread = 0;
+      let held = 0;
       for (const [edgeKey, list] of edgeMap) {
         const sorted = [...list].sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
         total += sorted.length;
         unread += countFixtureUnread(sorted, this.peerEdgeCursors[edgeKey] ?? null);
+        for (const item of sorted) if (item.status === "held") held++;
       }
-      counts[wsId] = { total, unread, edges: edgeMap.size };
+      counts[wsId] = held > 0 ? { total, unread, edges: edgeMap.size, held } : { total, unread, edges: edgeMap.size };
     }
     this.snapshot.peerEdgeCounts = counts;
+    const heldSummaries = this.listFixtureHeldExchanges();
+    if (heldSummaries.length > 0) {
+      this.snapshot.peerHeldExchanges = heldSummaries;
+    } else {
+      delete this.snapshot.peerHeldExchanges;
+    }
+  }
+
+  private listFixtureHeldExchanges(workstreamId?: string, edgeKey?: string): PeerHeldSummaryView[] {
+    return this.peerExchanges
+      .filter(
+        (ex) =>
+          ex.status === "held" &&
+          Boolean(ex.exchangeId) &&
+          (!workstreamId || ex.workstreamId === workstreamId) &&
+          (!edgeKey || ex.edgeKey === edgeKey),
+      )
+      .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))
+      .map((ex) => {
+        const chain = ex.exchangeId ? this.peerWakeChains[ex.exchangeId] : undefined;
+        return {
+          id: ex.id,
+          exchangeId: ex.exchangeId!,
+          workstreamId: ex.workstreamId,
+          edgeKey: ex.edgeKey,
+          fromIdeaId: ex.fromIdeaId,
+          toIdeaId: ex.toIdeaId,
+          fromIdeaName: ex.fromIdeaName,
+          toIdeaName: ex.toIdeaName,
+          toAgentId: ex.toAgentId,
+          wakeCount: chain?.wakeCount ?? ex.wakeCount ?? PEER_WAKE_LIMIT,
+          wakeLimit: chain?.wakeLimit ?? ex.wakeLimit ?? PEER_WAKE_LIMIT,
+          pausedRevision: chain?.pausedRevision ?? ex.pausedRevision ?? 1,
+          createdAt: ex.createdAt,
+        };
+      });
+  }
+
+  private hydrateFixtureExchange(ex: PeerExchangeView): PeerExchangeView {
+    const chain = ex.exchangeId ? this.peerWakeChains[ex.exchangeId] : undefined;
+    if (!chain) return ex;
+    return {
+      ...ex,
+      wakeCount: chain.wakeCount,
+      wakeLimit: chain.wakeLimit,
+      pausedRevision: ex.status === "held" ? chain.pausedRevision : (ex.pausedRevision ?? null),
+    };
   }
 
   private inspectFixtureEdge(aId: string, bId: string): {
@@ -462,8 +528,13 @@ export class FixtureStore {
   private fixturePeerDigest(wsId: string): string {
     const rows = this.peerExchanges.filter((e) => e.workstreamId === wsId);
     const edges = new Set(rows.map((e) => e.edgeKey)).size;
-    const wakes = rows.filter((e) => e.wake).length;
-    return `${rows.length} passive peer ${rows.length === 1 ? "update" : "updates"} across ${edges} ${edges === 1 ? "edge" : "edges"} (${wakes} ${wakes === 1 ? "wake" : "wakes"})`;
+    const wakes = rows.filter((e) => e.wake && e.status !== "held").length;
+    const held = rows.filter((e) => e.status === "held").length;
+    if (wakes === 0 && held === 0) {
+      return `${rows.length} passive peer ${rows.length === 1 ? "update" : "updates"} across ${edges} ${edges === 1 ? "edge" : "edges"} (0 wakes)`;
+    }
+    const heldSuffix = held > 0 ? `, ${held} held` : "";
+    return `${rows.length} peer ${rows.length === 1 ? "update" : "updates"} across ${edges} ${edges === 1 ? "edge" : "edges"} (${wakes} ${wakes === 1 ? "wake" : "wakes"}${heldSuffix})`;
   }
 
   private pushUndoEntry(wsId: string, restore: TodoView[], removeIds: string[]): void {
@@ -755,6 +826,9 @@ export class FixtureStore {
         for (const s of removedSources) delete this.experimentLogContents[s.sourceId];
         this.experimentLogSources = this.experimentLogSources.filter((s) => s.workstreamId !== wsId);
         this.experimentRoots = this.experimentRoots.filter((r) => r.workstreamId !== wsId);
+        for (const [k, ch] of Object.entries(this.peerWakeChains)) {
+          if (ch.workstreamId === wsId) delete this.peerWakeChains[k];
+        }
         this.syncTodoCounts();
         this.syncPeerEdgeCounts();
         this.snapshot.generatedAt = Date.now();
@@ -1185,12 +1259,20 @@ export class FixtureStore {
       }
     }
 
-    // M5b Passive peer mailbox & Edge Activity
+    // M5b Passive peer mailbox & M5c Auto-wake with durable 6-wake breaker
     if (method === "POST" && pathname === "/api/act/peer-send") {
       const req = (body ?? {}) as Partial<PeerSendRequest>;
-      if (req.wake === true) {
-        throw new Error("wake: true is not supported in M5b passive peer mailbox; auto-wake is deferred to M5c");
+      const isWake = req.wake === true;
+      let idempotencyKey: string | null = null;
+      if (isWake) {
+        if (typeof req.idempotencyKey !== "string" || !req.idempotencyKey.trim()) {
+          throw new Error("wake: true is not supported without a per-send idempotencyKey");
+        }
+        idempotencyKey = req.idempotencyKey.trim();
+      } else if (req.idempotencyKey !== undefined && req.idempotencyKey !== null) {
+        idempotencyKey = String(req.idempotencyKey).trim() || null;
       }
+
       const senderRef = String(req.actor ?? req.from ?? "").trim();
       const toNodeId = String(req.toIdea ?? req.idea ?? "").trim();
       const text = String(req.text ?? "").trim();
@@ -1248,20 +1330,227 @@ export class FixtureStore {
       if (targetCandidates.length > 1) throw new Error("target idea has multiple user-linked threads (ambiguous target)");
       const targetAgent = targetCandidates[0]!;
       const isApp = targetAgent.source === "claude-app" || targetAgent.source === "codex-app" || targetAgent.source === "agy-app";
-      let deliveryMode: PeerDeliveryMode;
-      if (isApp) {
-        deliveryMode = "inbox_queued";
-      } else if (targetAgent.herdr) {
-        if (req.allowPaneMailbox !== true) {
-          throw new Error("target thread runs in a herdr pane; passive peer-send never prompts panes");
+
+      // Per-send idempotency replay check
+      if (idempotencyKey) {
+        const existing = this.peerExchanges.find((e) => e.workstreamId === ws.id && e.idempotencyKey === idempotencyKey);
+        if (existing) {
+          if (
+            existing.wake !== isWake ||
+            existing.fromIdeaId !== fromNodeId ||
+            existing.toIdeaId !== toNodeId ||
+            existing.text !== text
+          ) {
+            throw new Error("idempotencyKey was already used with a different peer-send payload");
+          }
+          const chain = existing.exchangeId ? this.peerWakeChains[existing.exchangeId] : undefined;
+          const existingMsg =
+            existing.messageId !== null
+              ? ((this.messages[existing.toAgentId] ?? []).find((m) => m.id === existing.messageId) ?? null)
+              : null;
+          const replay: PeerSendResponse = {
+            exchange: this.hydrateFixtureExchange(existing),
+            message: existingMsg,
+            wake: isWake,
+            ...(isWake
+              ? {
+                  held: existing.status === "held",
+                  exchangeId: existing.exchangeId ?? null,
+                  wakeCount: chain?.wakeCount ?? existing.wakeCount ?? 0,
+                  wakeLimit: chain?.wakeLimit ?? PEER_WAKE_LIMIT,
+                  pausedRevision: chain?.pausedRevision ?? existing.pausedRevision ?? 0,
+                  wakeOutcome: existing.wakeOutcome ?? "queued",
+                  noticeError: existing.wakeError ?? null,
+                  idempotentReplay: true,
+                }
+              : {}),
+          };
+          return structuredClone(replay) as T;
         }
-        deliveryMode = "pane_mailbox";
-      } else {
-        throw new Error("target thread has no reachable location");
       }
 
       const now = Date.now();
+
+      if (!isWake) {
+        let deliveryMode: PeerDeliveryMode;
+        if (isApp) {
+          deliveryMode = "inbox_queued";
+        } else if (targetAgent.herdr) {
+          if (req.allowPaneMailbox !== true) {
+            throw new Error("target thread runs in a herdr pane; passive peer-send never prompts panes");
+          }
+          deliveryMode = "pane_mailbox";
+        } else {
+          throw new Error("target thread has no reachable location");
+        }
+
+        let msg: MessageView | null = null;
+        if (deliveryMode === "inbox_queued") {
+          msg = {
+            id: 7100 + this.nextId++,
+            fromAgentId: actor.id,
+            text,
+            sentAt: now,
+            via: "peer-mailbox",
+            outcome: "queued",
+            error: null,
+            readAt: null,
+          };
+          this.messages[targetAgent.id] = [...(this.messages[targetAgent.id] ?? []), msg];
+          targetAgent.queued = (targetAgent.queued ?? 0) + 1;
+        }
+        const exchange: PeerExchangeView = {
+          id: this.uid("peer"),
+          workstreamId: ws.id,
+          edgeKey: canonicalFixtureEdgeKey(fromNodeId, toNodeId),
+          relationship,
+          linkId,
+          linkRevision,
+          fromIdeaId: fromNodeId,
+          toIdeaId: toNodeId,
+          fromAgentId: actor.id,
+          toAgentId: targetAgent.id,
+          fromIdeaName: fromIdea ? fromIdea.name : ws.name,
+          toIdeaName: targetIdea ? targetIdea.name : ws.name,
+          text,
+          noReply: req.noReply === true,
+          wake: false,
+          deliveryMode,
+          messageId: msg?.id ?? null,
+          createdAt: now,
+          exchangeId: null,
+          idempotencyKey,
+          status: "delivered",
+          pausedRevision: null,
+          wakeOutcome: "none",
+          wakeError: null,
+          releasedAt: null,
+          releasedBy: null,
+        };
+        this.peerExchanges.push(exchange);
+        this.syncPeerEdgeCounts();
+        this.snapshot.generatedAt = now;
+        this.emit();
+        const out: PeerSendResponse = { exchange, message: msg, wake: false };
+        return structuredClone(out) as T;
+      }
+
+      // M5c auto-wake path (`wake: true` + `idempotencyKey`)
+      const deliveryMode: "inbox_queued" | "pane_prompt" = isApp
+        ? "inbox_queued"
+        : targetAgent.herdr
+          ? "pane_prompt"
+          : (() => {
+              throw new Error("target thread has no reachable location");
+            })();
+
+      let chain: FixtureWakeChain | undefined;
+      if (req.exchangeId) {
+        const candidate = this.peerWakeChains[req.exchangeId.trim()];
+        if (!candidate || candidate.workstreamId !== ws.id) {
+          throw new Error("unknown exchangeId; exchangeId is server-issued within this workstream");
+        }
+        chain = candidate;
+      } else {
+        const activeWake = [...this.peerExchanges]
+          .filter(
+            (e) =>
+              e.workstreamId === ws.id &&
+              e.wake &&
+              Boolean(e.exchangeId) &&
+              (e.status === "delivered" || e.status === "released") &&
+              (e.toIdeaId === fromNodeId || e.toAgentId === actor.id),
+          )
+          .sort((a, b) => (b.releasedAt ?? b.createdAt) - (a.releasedAt ?? a.createdAt));
+        let inheritedId = activeWake[0]?.exchangeId ?? null;
+        if (!inheritedId) {
+          const outbound = [...this.peerExchanges]
+            .filter(
+              (e) =>
+                e.workstreamId === ws.id &&
+                e.wake &&
+                Boolean(e.exchangeId) &&
+                e.fromIdeaId === fromNodeId &&
+                e.toIdeaId === toNodeId,
+            )
+            .sort((a, b) => b.createdAt - a.createdAt);
+          inheritedId = outbound[0]?.exchangeId ?? null;
+        }
+        if (inheritedId) chain = this.peerWakeChains[inheritedId];
+        if (!chain) {
+          const exchangeId = this.uid("exch");
+          chain = {
+            exchangeId,
+            workstreamId: ws.id,
+            wakeCount: 0,
+            totalWakes: 0,
+            wakeLimit: PEER_WAKE_LIMIT,
+            pausedRevision: 0,
+            createdAt: now,
+            updatedAt: now,
+          };
+          this.peerWakeChains[exchangeId] = chain;
+        }
+      }
+
+      if (chain.wakeCount >= chain.wakeLimit) {
+        chain.pausedRevision += 1;
+        chain.updatedAt = now;
+        const exchange: PeerExchangeView = {
+          id: this.uid("peer"),
+          workstreamId: ws.id,
+          edgeKey: canonicalFixtureEdgeKey(fromNodeId, toNodeId),
+          relationship,
+          linkId,
+          linkRevision,
+          fromIdeaId: fromNodeId,
+          toIdeaId: toNodeId,
+          fromAgentId: actor.id,
+          toAgentId: targetAgent.id,
+          fromIdeaName: fromIdea ? fromIdea.name : ws.name,
+          toIdeaName: targetIdea ? targetIdea.name : ws.name,
+          text,
+          noReply: req.noReply === true,
+          wake: true,
+          deliveryMode,
+          messageId: null,
+          createdAt: now,
+          exchangeId: chain.exchangeId,
+          idempotencyKey,
+          status: "held",
+          pausedRevision: chain.pausedRevision,
+          wakeCount: chain.wakeCount,
+          wakeLimit: chain.wakeLimit,
+          wakeOutcome: "held",
+          wakeError: null,
+          releasedAt: null,
+          releasedBy: null,
+        };
+        this.peerExchanges.push(exchange);
+        this.syncPeerEdgeCounts();
+        this.snapshot.generatedAt = now;
+        this.emit();
+        const out: PeerSendResponse = {
+          exchange,
+          message: null,
+          wake: true,
+          held: true,
+          exchangeId: chain.exchangeId,
+          wakeCount: chain.wakeCount,
+          wakeLimit: chain.wakeLimit,
+          pausedRevision: chain.pausedRevision,
+          wakeOutcome: "held",
+          noticeError: null,
+        };
+        return structuredClone(out) as T;
+      }
+
+      chain.wakeCount += 1;
+      chain.totalWakes += 1;
+      chain.updatedAt = now;
+
       let msg: MessageView | null = null;
+      let wakeOutcome: PeerWakeOutcome;
       if (deliveryMode === "inbox_queued") {
         msg = {
           id: 7100 + this.nextId++,
@@ -1275,7 +1564,27 @@ export class FixtureStore {
         };
         this.messages[targetAgent.id] = [...(this.messages[targetAgent.id] ?? []), msg];
         targetAgent.queued = (targetAgent.queued ?? 0) + 1;
+        wakeOutcome =
+          targetAgent.source === "codex-app"
+            ? "codex_queued"
+            : targetAgent.source === "claude-app"
+              ? "claude_delivered"
+              : "queued";
+      } else {
+        msg = {
+          id: 7100 + this.nextId++,
+          fromAgentId: actor.id,
+          text,
+          sentAt: now,
+          via: "peer-mailbox",
+          outcome: "submitted",
+          error: null,
+          readAt: null,
+        };
+        this.messages[targetAgent.id] = [...(this.messages[targetAgent.id] ?? []), msg];
+        wakeOutcome = "pane_submitted";
       }
+
       const exchange: PeerExchangeView = {
         id: this.uid("peer"),
         workstreamId: ws.id,
@@ -1291,16 +1600,181 @@ export class FixtureStore {
         toIdeaName: targetIdea ? targetIdea.name : ws.name,
         text,
         noReply: req.noReply === true,
-        wake: false,
+        wake: true,
         deliveryMode,
         messageId: msg?.id ?? null,
         createdAt: now,
+        exchangeId: chain.exchangeId,
+        idempotencyKey,
+        status: "delivered",
+        pausedRevision: null,
+        wakeCount: chain.wakeCount,
+        wakeLimit: chain.wakeLimit,
+        wakeOutcome,
+        wakeError: null,
+        releasedAt: null,
+        releasedBy: null,
       };
       this.peerExchanges.push(exchange);
       this.syncPeerEdgeCounts();
       this.snapshot.generatedAt = now;
       this.emit();
-      const out: PeerSendResponse = { exchange, message: msg, wake: false };
+      const out: PeerSendResponse = {
+        exchange,
+        message: msg,
+        wake: true,
+        held: false,
+        exchangeId: chain.exchangeId,
+        wakeCount: chain.wakeCount,
+        wakeLimit: chain.wakeLimit,
+        pausedRevision: chain.pausedRevision,
+        wakeOutcome,
+        noticeError: null,
+      };
+      return structuredClone(out) as T;
+    }
+
+    // M5c Authenticated human Continue (`POST /api/peer-exchanges/:exchangeId/continue`)
+    const continueMatch = pathname.match(/^\/api\/peer-exchanges\/([^/]+)\/continue$/);
+    if (continueMatch && method === "POST") {
+      const param = decodeURIComponent(continueMatch[1]!);
+      const req = (body ?? {}) as Partial<PeerExchangeContinueRequest>;
+      if (
+        typeof req.expectedPausedRevision !== "number" ||
+        !Number.isInteger(req.expectedPausedRevision) ||
+        req.expectedPausedRevision < 1
+      ) {
+        throw new Error("expectedPausedRevision must be a positive integer");
+      }
+
+      let chain = this.peerWakeChains[param];
+      let targetedRowId: string | null = null;
+      if (!chain) {
+        const row = this.peerExchanges.find((e) => e.id === param);
+        if (row?.exchangeId) {
+          chain = this.peerWakeChains[row.exchangeId];
+          targetedRowId = row.id;
+        }
+      }
+      if (!chain) throw new Error("unknown peer exchange");
+      if (chain.pausedRevision !== req.expectedPausedRevision) {
+        throw new Error(
+          `paused revision changed (expected ${req.expectedPausedRevision}, current ${chain.pausedRevision}); refresh and inspect before continuing`,
+        );
+      }
+
+      const held = targetedRowId
+        ? this.peerExchanges.find((e) => e.id === targetedRowId && e.exchangeId === chain!.exchangeId && e.status === "held")
+        : this.peerExchanges
+            .filter((e) => e.exchangeId === chain!.exchangeId && e.status === "held")
+            .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))[0];
+      if (!held) throw new Error("no held peer exchange to continue");
+
+      // Revalidate live approved edge & live target user-linked thread
+      const ws = (this.snapshot.workstreams ?? []).find((w) => w.id === held.workstreamId);
+      if (!ws) throw new Error("workstream no longer exists");
+      const allIdeas = this.snapshot.ideas ?? [];
+      const fromIdea = held.fromIdeaId === ws.id ? null : allIdeas.find((i) => i.id === held.fromIdeaId) ?? null;
+      if (held.fromIdeaId !== ws.id && (!fromIdea || fromIdea.workstreamId !== ws.id)) {
+        throw new Error("source idea no longer exists in this workstream");
+      }
+      const targetIdea = held.toIdeaId === ws.id ? null : allIdeas.find((i) => i.id === held.toIdeaId) ?? null;
+      if (held.toIdeaId !== ws.id && (!targetIdea || targetIdea.workstreamId !== ws.id)) {
+        throw new Error("unknown target idea");
+      }
+      if (targetIdea && targetIdea.pending === "new") {
+        throw new Error("cannot peer-send to an idea that is still waiting for the user's approval");
+      }
+      const isParentChild =
+        (!fromIdea && targetIdea && targetIdea.parentId === null) ||
+        (fromIdea && ((fromIdea.parentId === null && held.toIdeaId === ws.id) || fromIdea.parentId === held.toIdeaId)) ||
+        (fromIdea && targetIdea && targetIdea.parentId === fromIdea.id);
+      if (!isParentChild) {
+        if (!fromIdea || !targetIdea) throw new Error("ideas are no longer linked");
+        const [ca, cb] = fromIdea.id < targetIdea.id ? [fromIdea.id, targetIdea.id] : [targetIdea.id, fromIdea.id];
+        const link = (this.snapshot.ideaLinks ?? []).find((l) => l.ideaAId === ca && l.ideaBId === cb && l.workstreamId === ws.id);
+        if (!link) throw new Error("ideas are not linked by a canonical parent-child relationship or an approved collab link");
+        if (link.status === "proposed") throw new Error("collab link is pending user approval");
+        if (link.status === "revoked") throw new Error("collab link has been revoked");
+      }
+
+      const targetCandidates =
+        held.toIdeaId === ws.id
+          ? this.snapshot.agents.filter((a) => a.id === ws.mainId && !a.stopped)
+          : this.snapshot.agents.filter((a) => a.ideaId === held.toIdeaId && ws.threadIds.includes(a.id) && !a.stopped);
+      if (targetCandidates.length === 0) throw new Error("target idea has no user-linked thread");
+      if (targetCandidates.length > 1) throw new Error("target idea has multiple user-linked threads (ambiguous target)");
+      const targetAgent = targetCandidates[0]!;
+      if (targetAgent.id !== held.toAgentId) {
+        throw new Error("target thread changed while the exchange was held; inspect before continuing");
+      }
+
+      const now = Date.now();
+      chain.pausedRevision += 1;
+      chain.totalWakes += 1;
+      chain.updatedAt = now;
+
+      const isApp = targetAgent.source === "claude-app" || targetAgent.source === "codex-app" || targetAgent.source === "agy-app";
+      let msg: MessageView | null = null;
+      let wakeOutcome: PeerWakeOutcome;
+      if (isApp) {
+        msg = {
+          id: 7100 + this.nextId++,
+          fromAgentId: held.fromAgentId,
+          text: held.text,
+          sentAt: now,
+          via: "peer-mailbox",
+          outcome: "queued",
+          error: null,
+          readAt: null,
+        };
+        this.messages[targetAgent.id] = [...(this.messages[targetAgent.id] ?? []), msg];
+        targetAgent.queued = (targetAgent.queued ?? 0) + 1;
+        wakeOutcome =
+          targetAgent.source === "codex-app"
+            ? "codex_queued"
+            : targetAgent.source === "claude-app"
+              ? "claude_delivered"
+              : "queued";
+        held.deliveryMode = "inbox_queued";
+      } else {
+        msg = {
+          id: 7100 + this.nextId++,
+          fromAgentId: held.fromAgentId,
+          text: held.text,
+          sentAt: now,
+          via: "peer-mailbox",
+          outcome: "submitted",
+          error: null,
+          readAt: null,
+        };
+        this.messages[targetAgent.id] = [...(this.messages[targetAgent.id] ?? []), msg];
+        wakeOutcome = "pane_submitted";
+        held.deliveryMode = "pane_prompt";
+      }
+
+      held.status = "released";
+      held.messageId = msg.id;
+      held.releasedAt = now;
+      held.releasedBy = "user";
+      held.wakeOutcome = wakeOutcome;
+      held.wakeError = null;
+
+      this.syncPeerEdgeCounts();
+      this.snapshot.generatedAt = now;
+      this.emit();
+
+      const out: PeerExchangeContinueResponse = {
+        exchange: this.hydrateFixtureExchange(held),
+        message: msg,
+        exchangeId: chain.exchangeId,
+        pausedRevision: chain.pausedRevision,
+        wakeCount: chain.wakeCount,
+        totalWakes: chain.totalWakes,
+        wakeLimit: chain.wakeLimit,
+        wakeOutcome,
+        noticeError: null,
+      };
       return structuredClone(out) as T;
     }
 
@@ -1321,13 +1795,16 @@ export class FixtureStore {
       }
       const edges: PeerEdgeSummaryView[] = [];
       let totalUnread = 0;
+      let totalHeld = 0;
       for (const [edgeKey, list] of byEdge) {
         const { aId, bId } = parseFixtureEdgeKey(edgeKey);
         const latest = list[list.length - 1]!;
         const live = this.inspectFixtureEdge(aId, bId);
         const cursor = this.peerEdgeCursors[edgeKey] ?? null;
         const unreadCount = countFixtureUnread(list, cursor);
+        const heldCount = list.filter((e) => e.status === "held").length;
         totalUnread += unreadCount;
+        totalHeld += heldCount;
         const fallbackName = (id: string) => {
           for (let i = list.length - 1; i >= 0; i--) {
             const ex = list[i]!;
@@ -1352,6 +1829,7 @@ export class FixtureStore {
           lastExchangePreview: latest.text.length > 120 ? `${latest.text.slice(0, 120)}…` : latest.text,
           lastNoReply: latest.noReply,
           cursor,
+          ...(heldCount > 0 ? { heldCount } : {}),
         });
       }
       edges.sort((a, b) => (b.lastExchangeAt ?? 0) - (a.lastExchangeAt ?? 0) || a.edgeKey.localeCompare(b.edgeKey));
@@ -1360,6 +1838,7 @@ export class FixtureStore {
         digest: this.fixturePeerDigest(wsId),
         totalExchanges: rows.length,
         totalUnread,
+        ...(totalHeld > 0 ? { heldCount: totalHeld } : {}),
         edges,
       };
       return structuredClone(out) as T;
@@ -1387,6 +1866,7 @@ export class FixtureStore {
         const cursor = this.peerEdgeCursors[edgeKey] ?? null;
         const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit") ?? 100) || 100));
         const sliced = allAsc.length > limit ? allAsc.slice(allAsc.length - limit) : allAsc;
+        const heldExchanges = this.listFixtureHeldExchanges(workstreamId ?? undefined, edgeKey);
         const out: EdgeActivityResponse = {
           edgeKey,
           workstreamId,
@@ -1402,7 +1882,8 @@ export class FixtureStore {
           cursor,
           unreadCount: countFixtureUnread(allAsc, cursor),
           totalCount: allAsc.length,
-          exchanges: sliced,
+          exchanges: sliced.map((e) => this.hydrateFixtureExchange(e)),
+          ...(heldExchanges.length > 0 ? { heldExchanges } : {}),
         };
         return structuredClone(out) as T;
       }

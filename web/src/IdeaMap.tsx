@@ -3,11 +3,11 @@
 import "@xyflow/react/dist/style.css";
 import { TREE_COLUMN_GAP, branchOffsets, badgeRightPadding, computeMapBounds, fitMinZoom, revealNode, measureNodeBox, treeLayout, visibleIdeas, type NodeBox } from "./ideaLayout.ts";
 import { collabArcPath, eligibleCollabTargets, visibleCollabLinks } from "./ideaLinksLayout.ts";
-import { BaseEdge, Controls, Handle, Position, ReactFlow, type Edge, type EdgeProps, type Node as FlowNode, type NodeProps, type ReactFlowInstance } from "@xyflow/react";
+import { BaseEdge, Controls, EdgeLabelRenderer, Handle, Position, ReactFlow, type Edge, type EdgeProps, type Node as FlowNode, type NodeProps, type ReactFlowInstance } from "@xyflow/react";
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { IDEA_STATUSES, type AgentView, type BoardSeatView, type FindingView, type IdeaDetail, type IdeaLinkStatus, type IdeaLinkView, type IdeaView, type MessageView, type PeerEdgeCountSummary, type WorkstreamView } from "../../shared/types.ts";
+import { IDEA_STATUSES, type AgentView, type BoardSeatView, type FindingView, type IdeaDetail, type IdeaLinkStatus, type IdeaLinkView, type IdeaView, type MessageView, type PeerEdgeCountSummary, type PeerHeldSummaryView, type WorkstreamView } from "../../shared/types.ts";
 import { isHiddenHelper } from "../../shared/following.ts";
-import { addWorkstreamThread, approveIdeaLink, createIdea, createIdeaLink, deleteIdea, deleteIdeaLink, getIdea, ideaFindings, listMessages, openAgent, patchAgent, patchIdea, patchWorkstream, resolveIdea, revokeIdeaLink, sendIdea, startOrchestrator } from "./api.ts";
+import { addWorkstreamThread, approveIdeaLink, continuePeerExchange, createIdea, createIdeaLink, deleteIdea, deleteIdeaLink, getIdea, ideaFindings, listMessages, openAgent, patchAgent, patchIdea, patchWorkstream, resolveIdea, revokeIdeaLink, sendIdea, startOrchestrator } from "./api.ts";
 import { ago } from "./format.ts";
 import { APP_SOURCES, eligibleThreadCandidates, formatThreadOption } from "./threadCandidates.ts";
 import { useStored } from "./useStored.ts";
@@ -59,8 +59,10 @@ export interface IdeaMapProps {
   onSelectNode?: (id: string | null) => void;
   /** Workstream todo revision for live cross-tab refresh of the panel sticky note. */
   todoRevision?: string | null;
-  /** Lightweight per-workstream M5b passive peer mailbox counts (never includes message bodies). */
+  /** Lightweight per-workstream M5b/M5c peer mailbox counts (never includes message bodies). */
   peerEdgeCount?: PeerEdgeCountSummary | null;
+  /** Currently held M5c auto-wake exchanges for this workstream (metadata only, no message bodies). */
+  peerHeldExchanges?: PeerHeldSummaryView[];
 }
 
 /** Map nodes: the root, then every idea (an idea whose parent is unknown hangs under the root). */
@@ -101,6 +103,8 @@ interface MapContext {
   toggleNode: (id: string) => void;
   selectNode: (id: string | null) => void;
   openEdgeActivity: (edgeKey?: string | null) => void;
+  continuingExchangeId: string | null;
+  continueHeld: (held: PeerHeldSummaryView) => void;
   run: (p: Promise<unknown>, ok: string) => void;
 }
 const Ctx = createContext<MapContext | null>(null);
@@ -197,7 +201,63 @@ function IdeaBox({ data: { node, depth, branchIndex } }: NodeProps<FlowNode<Idea
   );
 }
 
-function TreeEdge({ id, sourceX, sourceY, targetX, targetY, data, style }: EdgeProps<Edge<{ offsetY: number }>>) {
+function EdgeHeldControl({ x, y, held }: { x: number; y: number; held: readonly PeerHeldSummaryView[] }) {
+  const ctx = useContext(Ctx);
+  if (!ctx || held.length === 0) return null;
+  const first = held[0]!;
+  const targetAgentTitle = ctx.props.allAgents.find((a) => a.id === first.toAgentId)?.title ?? null;
+  const destLabel = targetAgentTitle ? `${first.toIdeaName} (${targetAgentTitle})` : first.toIdeaName;
+  const busy = ctx.continuingExchangeId === first.exchangeId;
+  return (
+    <EdgeLabelRenderer>
+      <div
+        className="edge-held-pill-card nodrag nopan"
+        style={{
+          position: "absolute",
+          transform: `translate(-50%, -50%) translate(${x}px, ${y}px)`,
+          pointerEvents: "all",
+        }}
+        role="group"
+        aria-label={`Paused peer auto-wake to ${first.toIdeaName}`}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <span className="edge-held-card-status">
+          Paused · {first.wakeLimit}-wake limit reached
+        </span>
+        <span className="edge-held-card-dest" title={`Held destination: ${destLabel} · rev ${first.pausedRevision}`}>
+          → {first.toIdeaName}
+          {held.length > 1 ? ` (+${held.length - 1})` : ""}
+        </span>
+        <span className="edge-held-card-actions">
+          <button
+            type="button"
+            className="edge-held-continue-btn"
+            disabled={Boolean(ctx.continuingExchangeId)}
+            title={`Release this held exchange to ${destLabel} once (rev ${first.pausedRevision})`}
+            onClick={() => ctx.continueHeld(first)}
+          >
+            {busy ? "Continuing…" : "Continue"}
+          </button>
+          <button
+            type="button"
+            className="edge-held-inspect-btn"
+            title="Inspect held peer exchange in Edge Activity"
+            onClick={() => ctx.openEdgeActivity(first.edgeKey)}
+          >
+            Inspect
+          </button>
+        </span>
+      </div>
+    </EdgeLabelRenderer>
+  );
+}
+
+type TreeEdgeData = {
+  offsetY?: number;
+  held?: PeerHeldSummaryView[];
+};
+
+function TreeEdge({ id, sourceX, sourceY, targetX, targetY, data, style }: EdgeProps<Edge<TreeEdgeData>>) {
   const y = sourceY + (data?.offsetY ?? 0);
   // Bend only inside the clear column gap. All siblings use the same control x coordinates,
   // so their top-to-bottom order is preserved across the entire curve.
@@ -205,7 +265,16 @@ function TreeEdge({ id, sourceX, sourceY, targetX, targetY, data, style }: EdgeP
   const end = targetX - 18;
   const mid = (start + end) / 2;
   const path = `M ${sourceX} ${y} H ${start} C ${mid} ${y}, ${mid} ${targetY}, ${end} ${targetY} H ${targetX}`;
-  return <BaseEdge id={id} path={path} style={style} />;
+  const held = data?.held ?? [];
+  const edgeStyle = held.length > 0
+    ? { ...style, stroke: "var(--blocked, #c47a1a)", strokeWidth: 2.25, strokeDasharray: "5 3" }
+    : style;
+  return (
+    <>
+      <BaseEdge id={id} path={path} style={edgeStyle} />
+      {held.length > 0 && <EdgeHeldControl x={mid} y={(y + targetY) / 2} held={held} />}
+    </>
+  );
 }
 
 type CollabEdgeData = {
@@ -213,20 +282,28 @@ type CollabEdgeData = {
   labelX: number;
   labelY: number;
   status: IdeaLinkStatus;
+  held?: PeerHeldSummaryView[];
 };
 
 function CollabEdge({ id, data, style }: EdgeProps<Edge<CollabEdgeData>>) {
   if (!data?.path) return null;
+  const held = data.held ?? [];
+  const edgeStyle = held.length > 0
+    ? { ...style, stroke: "var(--blocked, #c47a1a)", strokeWidth: 2.25, strokeDasharray: "5 3" }
+    : style;
   return (
-    <g className={`collab-edge collab-${data.status}`} data-collab-status={data.status}>
-      <BaseEdge id={id} path={data.path} style={style} />
-      {data.status === "proposed" && (
-        <g transform={`translate(${data.labelX}, ${data.labelY})`} aria-label="Proposed collab link">
-          <circle r={9} className="collab-badge-bg" />
-          <text textAnchor="middle" dominantBaseline="central" className="collab-badge-text">?</text>
-        </g>
-      )}
-    </g>
+    <>
+      <g className={`collab-edge collab-${data.status} ${held.length > 0 ? "is-held" : ""}`} data-collab-status={data.status}>
+        <BaseEdge id={id} path={data.path} style={edgeStyle} />
+        {data.status === "proposed" && held.length === 0 && (
+          <g transform={`translate(${data.labelX}, ${data.labelY})`} aria-label="Proposed collab link">
+            <circle r={9} className="collab-badge-bg" />
+            <text textAnchor="middle" dominantBaseline="central" className="collab-badge-text">?</text>
+          </g>
+        )}
+      </g>
+      {held.length > 0 && <EdgeHeldControl x={data.labelX} y={data.labelY} held={held} />}
+    </>
   );
 }
 
@@ -289,17 +366,32 @@ export function IdeaMap(props: IdeaMapProps) {
       width, height, data: { node, depth, branchIndex: branches.get(node.id) ?? null },
     };
   }), [nodes, positions, boxes, branches, depths]);
+  const wsHeld = useMemo(
+    () => (props.peerHeldExchanges ?? []).filter((h) => h.workstreamId === ws.id),
+    [props.peerHeldExchanges, ws.id],
+  );
+  const heldByEdge = useMemo(() => {
+    const map = new Map<string, PeerHeldSummaryView[]>();
+    for (const h of wsHeld) {
+      const list = map.get(h.edgeKey) ?? [];
+      list.push(h);
+      map.set(h.edgeKey, list);
+    }
+    return map;
+  }, [wsHeld]);
   const offsets = useMemo(() => branchOffsets(nodes, positions, boxes), [nodes, positions, boxes]);
   const treeEdges: Edge[] = useMemo(() => nodes.flatMap((node) => {
     if (node.parentId === null) return [];
     const color = `var(--branch-${branches.get(node.id) ?? 0})`;
     const done = node.idea?.status === "done" || node.idea?.status === "dropped";
+    const edgeKey = canonicalEdgeKeyClient(node.parentId, node.id);
+    const held = heldByEdge.get(edgeKey);
     return [{
       id: `${node.parentId}->${node.id}`, source: node.parentId, target: node.id,
-      type: "tree", data: { offsetY: offsets.get(node.id) }, className: node.idea?.pending ? "pending" : "",
+      type: "tree", data: { offsetY: offsets.get(node.id), ...(held ? { held } : {}) }, className: node.idea?.pending ? "pending" : "",
       style: { stroke: done ? `color-mix(in srgb, ${color} 48%, var(--map-bg))` : color, strokeWidth: 1.75 },
     }];
-  }), [nodes, branches, offsets]);
+  }), [nodes, branches, offsets, heldByEdge]);
   const wsLinks = useMemo(() => (props.ideaLinks ?? []).filter((l) => l.workstreamId === ws.id), [props.ideaLinks, ws.id]);
   const collabEdges: Edge[] = useMemo(() => {
     const visibleIds = new Set(nodes.map((n) => n.id));
@@ -312,19 +404,21 @@ export function IdeaMap(props: IdeaMapProps) {
       if (!posA || !boxA || !posB || !boxB) return [];
       const arc = collabArcPath(posA, boxA, posB, boxB, idx);
       const isProposed = link.status === "proposed";
+      const edgeKey = canonicalEdgeKeyClient(link.ideaAId, link.ideaBId);
+      const held = heldByEdge.get(edgeKey);
       return [{
         id: `collab:${link.id}`,
         source: link.ideaAId,
         target: link.ideaBId,
         type: "collab",
         className: `collab-overlay collab-${link.status}`,
-        data: { path: arc.path, labelX: arc.labelX, labelY: arc.labelY, status: link.status },
+        data: { path: arc.path, labelX: arc.labelX, labelY: arc.labelY, status: link.status, ...(held ? { held } : {}) },
         style: isProposed
           ? { stroke: "var(--blocked, #c47a1a)", strokeWidth: 1.6, strokeDasharray: "3 4" }
           : { stroke: "var(--accent, #2e7d6b)", strokeWidth: 1.75, strokeDasharray: "6 4" },
       }];
     });
-  }, [nodes, wsLinks, ws.id, positions, boxes]);
+  }, [nodes, wsLinks, ws.id, positions, boxes, heldByEdge]);
   const edges: Edge[] = useMemo(() => [...treeEdges, ...collabEdges], [treeEdges, collabEdges]);
   const height = useMemo(() => Math.min(760, Math.max(180, bounds.height * 0.8 + 48)), [bounds]);
   const canvasRef = useRef<HTMLDivElement | null>(null);
@@ -390,10 +484,20 @@ export function IdeaMap(props: IdeaMapProps) {
   const [draft, setDraft] = useState("");
   const [starting, setStarting] = useState(false);
   const [edgeDrawer, setEdgeDrawer] = useState<{ open: boolean; edgeKey: string | null }>({ open: false, edgeKey: null });
+  const [continuingExchangeId, setContinuingExchangeId] = useState<string | null>(null);
   const peerCount = props.peerEdgeCount ?? null;
-  const peerRefreshKey = peerCount ? `${peerCount.total}:${peerCount.unread}:${peerCount.edges}` : "0:0:0";
+  const heldSig = wsHeld.map((h) => `${h.id}:${h.pausedRevision}`).join(",");
+  const peerRefreshKey = `${peerCount ? `${peerCount.total}:${peerCount.unread}:${peerCount.edges}:${peerCount.held ?? 0}` : "0:0:0:0"}|${heldSig}`;
   const openEdgeActivity = (edgeKey?: string | null) => {
     setEdgeDrawer({ open: true, edgeKey: edgeKey ?? null });
+  };
+  const continueHeld = (held: PeerHeldSummaryView) => {
+    if (continuingExchangeId) return;
+    setContinuingExchangeId(held.exchangeId);
+    void continuePeerExchange(held.exchangeId, held.pausedRevision)
+      .then(() => flash(`Continued held exchange to "${held.toIdeaName}"`))
+      .catch((err: unknown) => flash(err instanceof Error ? err.message : String(err), true))
+      .finally(() => setContinuingExchangeId(null));
   };
   const run = (p: Promise<unknown>, ok: string) =>
     p.then(() => flash(ok)).catch((err: unknown) => flash(err instanceof Error ? err.message : String(err), true));
@@ -500,6 +604,9 @@ export function IdeaMap(props: IdeaMapProps) {
             onClick={() => setEdgeDrawer((prev) => ({ open: !prev.open, edgeKey: prev.open ? null : prev.edgeKey }))}
           >
             Edge activity
+            {wsHeld.length > 0 && (
+              <span className="pill p-blocked edge-trigger-badge"> Paused ({wsHeld.length})</span>
+            )}
             {peerCount && peerCount.unread > 0 ? (
               <span className="pill p-queued edge-trigger-badge"> {peerCount.unread} unread</span>
             ) : peerCount && peerCount.total > 0 ? (
@@ -555,6 +662,8 @@ export function IdeaMap(props: IdeaMapProps) {
           toggleNode: (id) => setOpen((current) => current === id ? null : id),
           selectNode: (id) => setOpen(id),
           openEdgeActivity,
+          continuingExchangeId,
+          continueHeld,
           run,
         }}
       >

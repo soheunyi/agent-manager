@@ -23,6 +23,7 @@ import type {
   BoardSeatView,
   BoardTopicView,
   PeerEdgeCountSummary,
+  PeerHeldSummaryView,
   TodoSummaryView,
 } from "../shared/types.ts";
 import type { TimelineResponse } from "../shared/timeline.ts";
@@ -248,6 +249,7 @@ async function refresh(): Promise<void> {
   let boardTopics: BoardTopicView[] = [];
   let todoCounts: Record<string, TodoSummaryView> = {};
   let peerEdgeCounts: Record<string, PeerEdgeCountSummary> = {};
+  let peerHeldExchanges: PeerHeldSummaryView[] = [];
   const health = [...raw.health];
   try {
     const herdrOk = raw.health.some((h) => h.source === "herdr" && h.ok);
@@ -325,6 +327,7 @@ async function refresh(): Promise<void> {
     boardTopics = registry.boards.listAllTopics();
     todoCounts = registry.todos.workstreamSummaries();
     peerEdgeCounts = registry.peerMailbox.workstreamCounts();
+    peerHeldExchanges = registry.peerMailbox.listHeldExchanges();
     health.push({ source: "registry", ok: true, error: null, count: agents.length });
   } catch (err) {
     health.push({ source: "registry", ok: false, error: err instanceof Error ? err.message : String(err), count: 0 });
@@ -352,6 +355,7 @@ async function refresh(): Promise<void> {
     ...(remoteInventory ? { remoteInventory } : {}),
     todoCounts,
     peerEdgeCounts,
+    ...(peerHeldExchanges.length > 0 ? { peerHeldExchanges } : {}),
   };
   snapshot = next;
   await dispatchRuntime.syncLiveLaunchArgs(next, rawHerdrAgents).catch(() => undefined);
@@ -384,6 +388,7 @@ async function refresh(): Promise<void> {
     remoteInventory: remoteInventorySignature(remoteInventory),
     todoCounts,
     peerEdgeCounts,
+    peerHeldExchanges,
   });
   if (body === snapshotBody) return;
   snapshotBody = body;

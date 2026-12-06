@@ -202,17 +202,36 @@ export interface ProposeIdeaLinkRequest {
   why?: string;
 }
 
-// M5b: Passive peer mailbox (`wake: false`), Edge Activity, and pull-only health digest.
+// M5b/M5c: Peer mailbox (`wake: false` passive & `wake: true` auto-wake with durable 6-wake breaker),
+// Edge Activity, human Continue, and pull-only health digest.
 // Security/auth note: while same-user agents share Agent Manager's global bearer token,
 // peer-send link & membership checks act as workflow guards until sender-bound peer tokens are issued.
+
+export const PEER_WAKE_LIMIT = 6;
 
 export const PEER_EDGE_RELATIONSHIPS = ["parent", "child", "collab"] as const;
 export type PeerEdgeRelationship = (typeof PEER_EDGE_RELATIONSHIPS)[number];
 
-export const PEER_DELIVERY_MODES = ["inbox_queued", "pane_mailbox"] as const;
+export const PEER_DELIVERY_MODES = ["inbox_queued", "pane_mailbox", "pane_prompt"] as const;
 export type PeerDeliveryMode = (typeof PEER_DELIVERY_MODES)[number];
 
-/** One durable passive peer exchange with message-time endpoint and link snapshots for historical inspection. */
+export const PEER_EXCHANGE_STATUSES = ["delivered", "held", "released"] as const;
+export type PeerExchangeStatus = (typeof PEER_EXCHANGE_STATUSES)[number];
+
+export const PEER_WAKE_OUTCOMES = [
+  "none",
+  "queued",
+  "codex_queued",
+  "claude_delivered",
+  "claude_written",
+  "pane_submitted",
+  "unconfirmed",
+  "failed",
+  "held",
+] as const;
+export type PeerWakeOutcome = (typeof PEER_WAKE_OUTCOMES)[number];
+
+/** One durable peer exchange with message-time endpoint/link snapshots and optional M5c auto-wake/breaker state. */
 export interface PeerExchangeView {
   id: string;
   workstreamId: string;
@@ -234,11 +253,48 @@ export interface PeerExchangeView {
   text: string;
   /** Explicit terminal disposition: true means FYI only, recipients are not invited to reply. */
   noReply: boolean;
-  /** Always false in M5b (passive peer mailbox only; auto-wake is deferred to M5c). */
+  /** False for passive pickup-only sends (M5b); true for circuit-breaker-guarded auto-wake sends (M5c). */
   wake: boolean;
   deliveryMode: PeerDeliveryMode;
-  /** Foreign reference to `messages.id` when queued in AM's desktop inbox; null for pane_mailbox. */
+  /** Foreign reference to `messages.id` when delivered to AM inbox/log; null while held or in pane_mailbox. */
   messageId: number | null;
+  createdAt: number;
+  /** Server-issued causal exchange chain ID inherited across edges (M5c); null for passive sends. */
+  exchangeId?: string | null;
+  /** Per-send idempotency key supplied for auto-wake sends (M5c). */
+  idempotencyKey?: string | null;
+  /** Delivery/breaker lifecycle state (M5c). */
+  status?: PeerExchangeStatus;
+  /** Paused revision of the chain when held/released (M5c). */
+  pausedRevision?: number | null;
+  /** Wake count on the chain (0..6) for M5c auto-wake exchanges. */
+  wakeCount?: number | null;
+  /** Wake limit on the chain (6) for M5c auto-wake exchanges. */
+  wakeLimit?: number | null;
+  /** Delivery/wake notice outcome (M5c). */
+  wakeOutcome?: PeerWakeOutcome;
+  /** Error detail when wake notice or pane prompt failed or was unconfirmed. */
+  wakeError?: string | null;
+  /** Epoch ms when an authenticated human Continue released this held exchange. */
+  releasedAt?: number | null;
+  /** Actor that released this held exchange ("user"). */
+  releasedBy?: string | null;
+}
+
+/** Lightweight summary of a held peer exchange broadcast on Snapshot/SSE (never includes full message body). */
+export interface PeerHeldSummaryView {
+  id: string;
+  exchangeId: string;
+  workstreamId: string;
+  edgeKey: string;
+  fromIdeaId: string;
+  toIdeaId: string;
+  fromIdeaName: string;
+  toIdeaName: string;
+  toAgentId: string;
+  wakeCount: number;
+  wakeLimit: number;
+  pausedRevision: number;
   createdAt: number;
 }
 
@@ -268,6 +324,8 @@ export interface PeerEdgeSummaryView {
   lastExchangePreview: string | null;
   lastNoReply: boolean;
   cursor: PeerEdgeCursorView | null;
+  /** Number of currently held auto-wake exchanges awaiting human Continue on this edge (M5c). */
+  heldCount?: number;
 }
 
 /** Lightweight per-workstream peer activity counters broadcast on Snapshot (never includes message bodies). */
@@ -275,6 +333,8 @@ export interface PeerEdgeCountSummary {
   total: number;
   unread: number;
   edges: number;
+  /** Present only when at least one auto-wake exchange is currently held awaiting human Continue (M5c). */
+  held?: number;
 }
 
 /** Response of GET /api/peer-edges/:edgeKey/activity. */
@@ -294,6 +354,8 @@ export interface EdgeActivityResponse {
   unreadCount: number;
   totalCount: number;
   exchanges: PeerExchangeView[];
+  /** Currently held exchanges on this edge with live chain pausedRevision for human Continue (M5c). */
+  heldExchanges?: PeerHeldSummaryView[];
 }
 
 /** Response of GET /api/workstreams/:id/peer-edges. */
@@ -302,11 +364,12 @@ export interface WorkstreamPeerEdgesResponse {
   digest: string;
   totalExchanges: number;
   totalUnread: number;
+  heldCount?: number;
   edges: PeerEdgeSummaryView[];
 }
 
 /**
- * Body of POST /api/act/peer-send (M5b passive peer mailbox).
+ * Body of POST /api/act/peer-send (M5b passive peer mailbox & M5c auto-wake with 6-wake breaker).
  * Note: while same-user agents share the global bearer token, link & membership revalidation
  * serves as a workflow guard until sender-bound peer tokens are issued.
  */
@@ -322,13 +385,17 @@ export interface PeerSendRequest {
   /** Alias for `toIdea`. */
   idea?: string;
   text: string;
-  /** Strictly passive in M5b (`false` or omitted). Passing `true` is rejected until M5c. */
+  /** False/omitted for passive pickup-only mailbox (M5b); true for circuit-breaker-guarded auto-wake (M5c, requires idempotencyKey). */
   wake?: boolean;
+  /** Per-send idempotency key (required when wake: true; deduplicates retries without double-counting or double-waking). */
+  idempotencyKey?: string;
+  /** Optional server-issued causal exchange_id to continue explicitly; auto-inherited across edges when omitted on wake: true. */
+  exchangeId?: string;
   /** Explicit terminal FYI disposition carried into inbox pickup formatting so recipients are not invited to reply. */
   noReply?: boolean;
   /**
-   * For pane-only target threads, M5b never prompts herdr panes. Set `true` to store in the
-   * passive peer mailbox (`delivery_mode = 'pane_mailbox'`) instead of rejecting.
+   * For pane-only target threads in passive mode (wake: false), M5b never prompts herdr panes.
+   * Set `true` to store in the passive peer mailbox (`delivery_mode = 'pane_mailbox'`) instead of rejecting.
    */
   allowPaneMailbox?: boolean;
 }
@@ -337,7 +404,41 @@ export interface PeerSendRequest {
 export interface PeerSendResponse {
   exchange: PeerExchangeView;
   message: MessageView | null;
-  wake: false;
+  wake: boolean;
+  /** True when the 6-wake breaker held this send before any activation (invisible to inbox pickup until human Continue). */
+  held?: boolean;
+  /** Server-issued causal exchange_id for M5c auto-wake chains. */
+  exchangeId?: string | null;
+  /** Current chain wake_count (0..6) after this send. */
+  wakeCount?: number;
+  /** Chain wake limit (6). */
+  wakeLimit?: number;
+  /** Current chain paused_revision when held (or current chain revision). */
+  pausedRevision?: number | null;
+  /** Recorded wake/delivery outcome. */
+  wakeOutcome?: PeerWakeOutcome;
+  /** Notice/prompt error detail if unconfirmed or failed. */
+  noticeError?: string | null;
+  /** True when returned from an idempotent retry of an existing idempotencyKey. */
+  idempotentReplay?: boolean;
+}
+
+/** Body of POST /api/peer-exchanges/:exchangeId/continue (authenticated human Continue). */
+export interface PeerExchangeContinueRequest {
+  expectedPausedRevision: number;
+}
+
+/** Response of POST /api/peer-exchanges/:exchangeId/continue. */
+export interface PeerExchangeContinueResponse {
+  exchange: PeerExchangeView;
+  message: MessageView | null;
+  exchangeId: string;
+  pausedRevision: number;
+  wakeCount: number;
+  totalWakes: number;
+  wakeLimit: number;
+  wakeOutcome: PeerWakeOutcome;
+  noticeError?: string | null;
 }
 
 /** Body of POST /api/peer-edges/:edgeKey/mark-read. */
@@ -492,8 +593,10 @@ export interface Snapshot {
   remoteInventory?: RemoteInventorySnapshot;
   /** Per-workstream M1b sticky-note to-do counts and optimistic state revision. */
   todoCounts?: Record<string, TodoSummaryView>;
-  /** Per-workstream M5b passive peer mailbox counters (never includes message bodies). */
+  /** Per-workstream M5b/M5c peer mailbox counters (never includes message bodies). */
   peerEdgeCounts?: Record<string, PeerEdgeCountSummary>;
+  /** Currently held M5c auto-wake exchanges awaiting human Continue (metadata only, no message bodies). */
+  peerHeldExchanges?: PeerHeldSummaryView[];
 }
 
 /** One rate-limit window of a subscription, as the provider reports it. */

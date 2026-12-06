@@ -216,6 +216,7 @@ export class Registry {
     this.db = new DatabaseSync(file);
     this.db.exec(`
       pragma journal_mode = wal;
+      pragma busy_timeout = 5000;
       create table if not exists agents (
         id            text primary key,
         source        text not null,
