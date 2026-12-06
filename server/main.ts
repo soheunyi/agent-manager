@@ -75,6 +75,9 @@ import type { BoardFlowContext } from "./boardStore.ts";
 import { handleBoardRoute, type BoardRouteContext } from "./boardRoutes.ts";
 import { handleIdeaLinkRoute, type IdeaLinkRouteContext } from "./ideaLinkRoutes.ts";
 import { handleTodoRoute, type TodoRouteContext } from "./todoRoutes.ts";
+import { ExperimentLogReader } from "./experimentLogReader.ts";
+import { handleExperimentLogRoute, type ExperimentLogRouteContext } from "./experimentLogRoutes.ts";
+import { isRemoteExperimentLogsEnabled, loadExperimentRootsConfig } from "./experimentRootsConfig.ts";
 import { interruptTopic, onBoardSnapshot, onSeatBoardReply, onUserBoardMessage, reviveBoardSeat, startBoardSeat, synthesizeTopic } from "./boardFlow.ts";
 import { BoardOutboxWatcher, collectOutboxTargets } from "./boardOutbox.ts";
 import { remoteInventorySignature } from "../shared/remoteHosts.ts";
@@ -141,6 +144,18 @@ const remoteMonitor = new RemoteHostMonitor({
   configError: remoteConfig.error,
   onChange: scheduleRefresh,
 });
+/** M4b bounded experiment log reader: local-first, remote gated disabled by default (AM_REMOTE_LOGS_ENABLED=1). */
+const experimentRootsConfig = loadExperimentRootsConfig();
+if (experimentRootsConfig.error) {
+  console.error("experiment roots config:", experimentRootsConfig.error);
+}
+const experimentLogReader = new ExperimentLogReader({
+  getRootsConfig: () => experimentRootsConfig.config,
+  getRemoteHostsConfig: () => remoteConfig.config,
+  remoteEnabled: isRemoteExperimentLogsEnabled(),
+  remoteTransport: null,
+});
+
 /** Isolated M3 push notification dispatcher (disabled by default; runs off the 5 s refresh/inbox loop). */
 const notificationDispatcher = new NotificationDispatcher({
   store: registry.notifications,
@@ -639,6 +654,7 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
   if (await handleBoardRoute(boardRouteContext(), req, res, url, method)) return;
   if (await handleIdeaLinkRoute(ideaLinkRouteContext(), req, res, url, method)) return;
   if (await handleTodoRoute(todoRouteContext(), req, res, url, method)) return;
+  if (await handleExperimentLogRoute(experimentLogRouteContext(), req, res, url, method)) return;
   if (url.pathname.startsWith("/api/act/") || url.pathname.startsWith("/api/workstreams") || url.pathname.startsWith("/api/ideas")) {
     await handleWrites(req, res, url, method);
     return;
@@ -745,6 +761,23 @@ function todoRouteContext(): TodoRouteContext {
   return {
     store: registry.todos,
     refresh,
+    sendJson,
+    readJson,
+  };
+}
+
+function experimentLogRouteContext(): ExperimentLogRouteContext {
+  return {
+    registry,
+    reader: experimentLogReader,
+    getRootsConfig: () => experimentRootsConfig.config,
+    getRemoteHostsConfig: () => remoteConfig.config,
+    getActorsContext: () => ({
+      agents: snapshot.agents,
+      workstreams: snapshot.workstreams ?? [],
+      ideas: snapshot.ideas,
+      boardSeats: snapshot.boardSeats,
+    }),
     sendJson,
     readJson,
   };

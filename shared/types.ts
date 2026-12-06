@@ -21,6 +21,31 @@ export type {
   SavedHerdrMachine,
 } from "./remoteHosts.ts";
 
+export {
+  EXPERIMENT_LOG_BOUNDS,
+  EXPERIMENT_LOG_KINDS,
+  EXPERIMENT_TERMINAL_EVENTS,
+} from "./experimentMetrics.ts";
+export type {
+  ExperimentLogKind,
+  ExperimentLogMetricsOk,
+  ExperimentLogMetricsResponse,
+  ExperimentLogSourceView,
+  ExperimentLogTailOk,
+  ExperimentLogTailResponse,
+  ExperimentLogUnavailable,
+  ExperimentMetricPoint,
+  ExperimentRunRootView,
+  ExperimentRunStatus,
+  ExperimentRunSummary,
+  ExperimentTerminalEvent,
+  ExperimentTerminalRecord,
+  ParsedExperimentMetrics,
+  ParseMetricsOptions,
+  RegisterExperimentLogRequest,
+  WorkstreamExperimentLogsResponse,
+} from "./experimentMetrics.ts";
+
 export type AgentSource = "herdr" | "claude-app" | "codex-app" | "agy-app" | "claude-subagent";
 
 /** herdr lifecycle states, plus "active"/"recent" guesses for app sessions, and "stopped" for a herdr agent that exited. */
