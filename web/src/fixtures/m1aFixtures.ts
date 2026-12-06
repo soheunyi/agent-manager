@@ -13,6 +13,8 @@ import {
   type IdeaDetail,
   type IdeaView,
   type MessageView,
+  type PeerEdgeCursorView,
+  type PeerExchangeView,
   type ProviderUsage,
   type Snapshot,
   type TodoView,
@@ -31,6 +33,8 @@ export interface FixtureDataset {
   boards: Record<string, BoardReadView>;
   boardTopics: Record<string, BoardTopicDetailView>;
   todos?: TodoView[];
+  peerExchanges?: PeerExchangeView[];
+  peerEdgeCursors?: PeerEdgeCursorView[];
 }
 
 const BASE_TIME = Date.UTC(2026, 11, 5, 16, 0, 0);
@@ -844,6 +848,49 @@ export function buildDefaultM1aDataset(name = "default"): FixtureDataset {
     },
   ];
 
+  const peerExchanges: PeerExchangeView[] = [
+    {
+      id: "peer-ord-1",
+      workstreamId: wsOrdinary.id,
+      edgeKey: "idea-ord-inspector::ws-ordinary",
+      relationship: "child",
+      linkId: null,
+      linkRevision: null,
+      fromIdeaId: wsOrdinary.id,
+      toIdeaId: "idea-ord-inspector",
+      fromAgentId: "ag-ord-main",
+      toAgentId: "ag-ord-idea-ui",
+      fromIdeaName: wsOrdinary.name,
+      toIdeaName: "Center-Width-Aware Inspector",
+      text: "Passive handoff note: keep docked threshold at 780px center width.",
+      noReply: false,
+      wake: false,
+      deliveryMode: "inbox_queued",
+      messageId: 7001,
+      createdAt: BASE_TIME - 14 * MIN,
+    },
+    {
+      id: "peer-ord-2",
+      workstreamId: wsOrdinary.id,
+      edgeKey: "idea-ord-inspector::ws-ordinary",
+      relationship: "parent",
+      linkId: null,
+      linkRevision: null,
+      fromIdeaId: "idea-ord-inspector",
+      toIdeaId: wsOrdinary.id,
+      fromAgentId: "ag-ord-idea-ui",
+      toAgentId: "ag-ord-main",
+      fromIdeaName: "Center-Width-Aware Inspector",
+      toIdeaName: wsOrdinary.name,
+      text: "ResizeObserver docked/overlay/sheet states verified across all six breakpoints.",
+      noReply: true,
+      wake: false,
+      deliveryMode: "inbox_queued",
+      messageId: 7002,
+      createdAt: BASE_TIME - 6 * MIN,
+    },
+  ];
+
   return {
     name,
     snapshot,
@@ -855,6 +902,8 @@ export function buildDefaultM1aDataset(name = "default"): FixtureDataset {
     boards: { [wsOrdinary.id]: boardRead },
     boardTopics: { [topic1.id]: boardTopicDetail },
     todos,
+    peerExchanges,
+    peerEdgeCursors: [],
   };
 }
 
@@ -891,5 +940,7 @@ export function loadFixtureDataset(datasetName: string): FixtureDataset | null {
       agents,
     },
     todos: (full.todos ?? []).filter((t) => t.workstreamId === targetWsId),
+    peerExchanges: (full.peerExchanges ?? []).filter((e) => e.workstreamId === targetWsId),
+    peerEdgeCursors: (full.peerEdgeCursors ?? []).filter((c) => c.workstreamId === targetWsId),
   };
 }

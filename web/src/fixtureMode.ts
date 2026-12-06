@@ -12,12 +12,24 @@ import type {
   BoardTopicDetailView,
   BoardTopicView,
   BoardUserMessageRequest,
+  EdgeActivityResponse,
   FindingView,
   IdeaDetail,
+  IdeaLinkStatus,
   IdeaLinkView,
   IdeaStatus,
   IdeaView,
   MessageView,
+  PeerDeliveryMode,
+  PeerEdgeCountSummary,
+  PeerEdgeCursorView,
+  PeerEdgeMarkReadRequest,
+  PeerEdgeMarkReadResponse,
+  PeerEdgeRelationship,
+  PeerEdgeSummaryView,
+  PeerExchangeView,
+  PeerSendRequest,
+  PeerSendResponse,
   Snapshot,
   TodoCreateRequest,
   TodoDeleteRequest,
@@ -28,6 +40,7 @@ import type {
   TodoUndoRequest,
   TodoUndoResult,
   TodoView,
+  WorkstreamPeerEdgesResponse,
   WorkstreamTodosView,
 } from "../../shared/types.ts";
 import { BOARD_PRESET_ROLES, TODO_UNDO_LIMIT } from "../../shared/types.ts";
@@ -112,6 +125,46 @@ function stableHash(input: string): string {
   return `v1:${(h1 >>> 0).toString(16).padStart(8, "0")}${(h2 >>> 0).toString(16).padStart(8, "0")}`;
 }
 
+function canonicalFixtureEdgeKey(a: string, b: string): string {
+  const ca = a.trim();
+  const cb = b.trim();
+  if (!ca || !cb || ca === cb || ca.includes("::") || cb.includes("::")) {
+    throw new Error("two distinct endpoint IDs are required for a peer edge");
+  }
+  return ca < cb ? `${ca}::${cb}` : `${cb}::${ca}`;
+}
+
+function parseFixtureEdgeKey(raw: string): { edgeKey: string; aId: string; bId: string } {
+  const parts = raw.trim().split("::");
+  if (parts.length !== 2 || !parts[0] || !parts[1] || parts[0] === parts[1]) {
+    throw new Error("edgeKey must be two distinct IDs separated by '::'");
+  }
+  const [aId, bId] = parts[0] < parts[1] ? [parts[0], parts[1]] : [parts[1], parts[0]];
+  return { edgeKey: `${aId}::${bId}`, aId, bId };
+}
+
+function countFixtureUnread(
+  exchangesAsc: readonly PeerExchangeView[],
+  cursor: PeerEdgeCursorView | null,
+): number {
+  if (exchangesAsc.length === 0) return 0;
+  if (!cursor) return exchangesAsc.length;
+  const cursorIdx = cursor.lastExchangeId
+    ? exchangesAsc.findIndex((e) => e.id === cursor.lastExchangeId)
+    : -1;
+  let unread = 0;
+  for (let i = 0; i < exchangesAsc.length; i++) {
+    const ex = exchangesAsc[i]!;
+    if (cursorIdx >= 0) {
+      if (i > cursorIdx && ex.createdAt >= cursor.lastReadAt) unread++;
+      else if (ex.createdAt > cursor.lastReadAt) unread++;
+    } else if (ex.createdAt > cursor.lastReadAt) {
+      unread++;
+    }
+  }
+  return unread;
+}
+
 export class FixtureStore {
   readonly datasetName: string;
   readonly capturedWrites: CapturedWrite[] = [];
@@ -124,6 +177,8 @@ export class FixtureStore {
   private boards: Record<string, BoardReadView>;
   private boardTopics: Record<string, BoardTopicDetailView>;
   private todos: TodoView[];
+  private peerExchanges: PeerExchangeView[];
+  private peerEdgeCursors: Record<string, PeerEdgeCursorView>;
   private undoStack: FixtureUndoEntry[] = [];
   private nextUndoSeq = 1;
   private listeners = new Set<(snapshot: Snapshot) => void>();
@@ -144,7 +199,10 @@ export class FixtureStore {
     this.boards = cloned.boards;
     this.boardTopics = cloned.boardTopics;
     this.todos = cloned.todos ?? [];
+    this.peerExchanges = cloned.peerExchanges ?? [];
+    this.peerEdgeCursors = Object.fromEntries((cloned.peerEdgeCursors ?? []).map((c) => [c.edgeKey, c]));
     this.syncTodoCounts();
+    this.syncPeerEdgeCounts();
   }
 
   private ownerExistsInWorkstream(wsId: string, ownerId: string, ownerKind: TodoOwnerKind): boolean {
@@ -199,6 +257,110 @@ export class FixtureStore {
       };
     }
     this.snapshot.todoCounts = counts;
+  }
+
+  private syncPeerEdgeCounts(): void {
+    const byWsEdge = new Map<string, Map<string, PeerExchangeView[]>>();
+    for (const ex of this.peerExchanges) {
+      let wsMap = byWsEdge.get(ex.workstreamId);
+      if (!wsMap) {
+        wsMap = new Map();
+        byWsEdge.set(ex.workstreamId, wsMap);
+      }
+      const list = wsMap.get(ex.edgeKey) ?? [];
+      list.push(ex);
+      wsMap.set(ex.edgeKey, list);
+    }
+    const counts: Record<string, PeerEdgeCountSummary> = {};
+    for (const [wsId, edgeMap] of byWsEdge) {
+      let total = 0;
+      let unread = 0;
+      for (const [edgeKey, list] of edgeMap) {
+        const sorted = [...list].sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+        total += sorted.length;
+        unread += countFixtureUnread(sorted, this.peerEdgeCursors[edgeKey] ?? null);
+      }
+      counts[wsId] = { total, unread, edges: edgeMap.size };
+    }
+    this.snapshot.peerEdgeCounts = counts;
+  }
+
+  private inspectFixtureEdge(aId: string, bId: string): {
+    workstreamId: string | null;
+    aCurrentName: string | null;
+    bCurrentName: string | null;
+    currentRelationship: PeerEdgeRelationship | null;
+    currentLinkStatus: IdeaLinkStatus | "canonical" | "detached" | null;
+    currentLinkRevision: number | null;
+    linkId: string | null;
+  } {
+    const resolveNode = (id: string) => {
+      const idea = (this.snapshot.ideas ?? []).find((i) => i.id === id);
+      if (idea) return { workstreamId: idea.workstreamId, name: idea.name, idea };
+      const ws = (this.snapshot.workstreams ?? []).find((w) => w.id === id);
+      if (ws) return { workstreamId: ws.id, name: ws.name, idea: null };
+      return null;
+    };
+    const nodeA = resolveNode(aId);
+    const nodeB = resolveNode(bId);
+    const aCurrentName = nodeA?.name ?? null;
+    const bCurrentName = nodeB?.name ?? null;
+    if (!nodeA || !nodeB || nodeA.workstreamId !== nodeB.workstreamId) {
+      return {
+        workstreamId: nodeA?.workstreamId ?? nodeB?.workstreamId ?? null,
+        aCurrentName,
+        bCurrentName,
+        currentRelationship: null,
+        currentLinkStatus: "detached",
+        currentLinkRevision: null,
+        linkId: null,
+      };
+    }
+    const wsId = nodeA.workstreamId;
+    const isParentChild =
+      (nodeA.idea === null && nodeB.idea !== null && nodeB.idea.parentId === null) ||
+      (nodeB.idea === null && nodeA.idea !== null && nodeA.idea.parentId === null) ||
+      (nodeA.idea !== null && nodeB.idea !== null && (nodeA.idea.parentId === bId || nodeB.idea.parentId === aId));
+    if (isParentChild) {
+      return {
+        workstreamId: wsId,
+        aCurrentName,
+        bCurrentName,
+        currentRelationship: nodeA.idea === null || nodeB.idea?.parentId === aId ? "child" : "parent",
+        currentLinkStatus: "canonical",
+        currentLinkRevision: null,
+        linkId: null,
+      };
+    }
+    const [ca, cb] = aId < bId ? [aId, bId] : [bId, aId];
+    const link = (this.snapshot.ideaLinks ?? []).find((l) => l.ideaAId === ca && l.ideaBId === cb);
+    if (link) {
+      return {
+        workstreamId: wsId,
+        aCurrentName,
+        bCurrentName,
+        currentRelationship: "collab",
+        currentLinkStatus: link.status,
+        currentLinkRevision: link.revision,
+        linkId: link.id,
+      };
+    }
+    return {
+      workstreamId: wsId,
+      aCurrentName,
+      bCurrentName,
+      currentRelationship: null,
+      currentLinkStatus: "detached",
+      currentLinkRevision: null,
+      linkId: null,
+    };
+  }
+
+  private fixturePeerDigest(wsId: string): string {
+    const rows = this.peerExchanges.filter((e) => e.workstreamId === wsId);
+    const edges = new Set(rows.map((e) => e.edgeKey)).size;
+    const wakes = rows.filter((e) => e.wake).length;
+    return `${rows.length} passive peer ${rows.length === 1 ? "update" : "updates"} across ${edges} ${edges === 1 ? "edge" : "edges"} (${wakes} ${wakes === 1 ? "wake" : "wakes"})`;
   }
 
   private pushUndoEntry(wsId: string, restore: TodoView[], removeIds: string[]): void {
@@ -387,9 +549,15 @@ export class FixtureStore {
       if (!sub && method === "DELETE") {
         this.snapshot.workstreams = (this.snapshot.workstreams ?? []).filter((w) => w.id !== wsId);
         this.snapshot.ideas = (this.snapshot.ideas ?? []).filter((i) => i.workstreamId !== wsId);
+        this.snapshot.ideaLinks = (this.snapshot.ideaLinks ?? []).filter((l) => l.workstreamId !== wsId);
         this.todos = this.todos.filter((t) => t.workstreamId !== wsId);
         this.undoStack = this.undoStack.filter((u) => u.workstreamId !== wsId);
+        this.peerExchanges = this.peerExchanges.filter((e) => e.workstreamId !== wsId);
+        for (const [k, c] of Object.entries(this.peerEdgeCursors)) {
+          if (c.workstreamId === wsId) delete this.peerEdgeCursors[k];
+        }
         this.syncTodoCounts();
+        this.syncPeerEdgeCounts();
         this.snapshot.generatedAt = Date.now();
         this.emit();
         return { ok: true } as T;
@@ -809,6 +977,274 @@ export class FixtureStore {
         this.snapshot.generatedAt = now;
         this.emit();
         return structuredClone(link) as T;
+      }
+    }
+
+    // M5b Passive peer mailbox & Edge Activity
+    if (method === "POST" && pathname === "/api/act/peer-send") {
+      const req = (body ?? {}) as Partial<PeerSendRequest>;
+      if (req.wake === true) {
+        throw new Error("wake: true is not supported in M5b passive peer mailbox; auto-wake is deferred to M5c");
+      }
+      const senderRef = String(req.actor ?? req.from ?? "").trim();
+      const toNodeId = String(req.toIdea ?? req.idea ?? "").trim();
+      const text = String(req.text ?? "").trim();
+      if (!senderRef) throw new Error("actor (sender agent ref) is required");
+      if (!toNodeId) throw new Error("toIdea (target idea ID) is required");
+      if (!text) throw new Error("text must be 1 to 20000 characters");
+
+      const actor = this.snapshot.agents.find((a) => a.id === senderRef || a.key === senderRef || a.herdr?.paneId === senderRef);
+      if (!actor || actor.stopped) throw new Error(`actor is not in the current snapshot: ${senderRef}`);
+      const ws = (this.snapshot.workstreams ?? []).find((w) => w.threadIds.includes(actor.id) || w.mainId === actor.id);
+      if (!ws) throw new Error("sender thread is detached or not in a workstream");
+      const fromNodeId = ws.mainId === actor.id ? ws.id : (actor.ideaId ?? "");
+      if (!fromNodeId) throw new Error("sender thread is detached from its idea");
+      if (req.fromIdea && req.fromIdea.trim() !== fromNodeId) {
+        throw new Error("fromIdea does not match sender's live linked idea");
+      }
+      if (fromNodeId === toNodeId) throw new Error("cannot peer-send to the same idea");
+
+      const allIdeas = this.snapshot.ideas ?? [];
+      const fromIdea = fromNodeId === ws.id ? null : allIdeas.find((i) => i.id === fromNodeId) ?? null;
+      if (fromIdea && fromIdea.pending === "new") throw new Error("sender idea is still waiting for the user's approval");
+      const targetIdea = toNodeId === ws.id ? null : allIdeas.find((i) => i.id === toNodeId) ?? null;
+      if (toNodeId !== ws.id && !targetIdea) throw new Error("unknown target idea");
+      if (targetIdea && targetIdea.workstreamId !== ws.id) throw new Error("cross-workstream peer-send is not allowed");
+      if (targetIdea && targetIdea.pending === "new") throw new Error("cannot peer-send to an idea that is still waiting for the user's approval");
+
+      let relationship: PeerEdgeRelationship;
+      let linkId: string | null = null;
+      let linkRevision: number | null = null;
+      if (!fromIdea) {
+        if (targetIdea && targetIdea.parentId === null) relationship = "child";
+        else throw new Error("target idea is not a direct canonical child of the workstream root");
+      } else if ((fromIdea.parentId === null && toNodeId === ws.id) || fromIdea.parentId === toNodeId) {
+        relationship = "parent";
+      } else if (targetIdea && targetIdea.parentId === fromIdea.id) {
+        relationship = "child";
+      } else if (!targetIdea) {
+        throw new Error("workstream root is not the canonical parent of this idea");
+      } else {
+        const [ca, cb] = fromIdea.id < targetIdea.id ? [fromIdea.id, targetIdea.id] : [targetIdea.id, fromIdea.id];
+        const link = (this.snapshot.ideaLinks ?? []).find((l) => l.ideaAId === ca && l.ideaBId === cb && l.workstreamId === ws.id);
+        if (!link) throw new Error("ideas are not linked by a canonical parent-child relationship or an approved collab link");
+        if (link.status === "proposed") throw new Error("collab link is pending user approval");
+        if (link.status === "revoked") throw new Error("collab link has been revoked");
+        relationship = "collab";
+        linkId = link.id;
+        linkRevision = link.revision;
+      }
+
+      const targetCandidates =
+        toNodeId === ws.id
+          ? this.snapshot.agents.filter((a) => a.id === ws.mainId && !a.stopped)
+          : this.snapshot.agents.filter((a) => a.ideaId === toNodeId && ws.threadIds.includes(a.id) && !a.stopped);
+      if (targetCandidates.length === 0) throw new Error("target idea has no user-linked thread");
+      if (targetCandidates.length > 1) throw new Error("target idea has multiple user-linked threads (ambiguous target)");
+      const targetAgent = targetCandidates[0]!;
+      const isApp = targetAgent.source === "claude-app" || targetAgent.source === "codex-app" || targetAgent.source === "agy-app";
+      let deliveryMode: PeerDeliveryMode;
+      if (isApp) {
+        deliveryMode = "inbox_queued";
+      } else if (targetAgent.herdr) {
+        if (req.allowPaneMailbox !== true) {
+          throw new Error("target thread runs in a herdr pane; passive peer-send never prompts panes");
+        }
+        deliveryMode = "pane_mailbox";
+      } else {
+        throw new Error("target thread has no reachable location");
+      }
+
+      const now = Date.now();
+      let msg: MessageView | null = null;
+      if (deliveryMode === "inbox_queued") {
+        msg = {
+          id: 7100 + this.nextId++,
+          fromAgentId: actor.id,
+          text,
+          sentAt: now,
+          via: "peer-mailbox",
+          outcome: "queued",
+          error: null,
+          readAt: null,
+        };
+        this.messages[targetAgent.id] = [...(this.messages[targetAgent.id] ?? []), msg];
+        targetAgent.queued = (targetAgent.queued ?? 0) + 1;
+      }
+      const exchange: PeerExchangeView = {
+        id: this.uid("peer"),
+        workstreamId: ws.id,
+        edgeKey: canonicalFixtureEdgeKey(fromNodeId, toNodeId),
+        relationship,
+        linkId,
+        linkRevision,
+        fromIdeaId: fromNodeId,
+        toIdeaId: toNodeId,
+        fromAgentId: actor.id,
+        toAgentId: targetAgent.id,
+        fromIdeaName: fromIdea ? fromIdea.name : ws.name,
+        toIdeaName: targetIdea ? targetIdea.name : ws.name,
+        text,
+        noReply: req.noReply === true,
+        wake: false,
+        deliveryMode,
+        messageId: msg?.id ?? null,
+        createdAt: now,
+      };
+      this.peerExchanges.push(exchange);
+      this.syncPeerEdgeCounts();
+      this.snapshot.generatedAt = now;
+      this.emit();
+      const out: PeerSendResponse = { exchange, message: msg, wake: false };
+      return structuredClone(out) as T;
+    }
+
+    const wsPeerEdgesMatch = pathname.match(/^\/api\/workstreams\/([^/]+)\/peer-edges$/);
+    if (wsPeerEdgesMatch && method === "GET") {
+      const wsId = decodeURIComponent(wsPeerEdgesMatch[1]!);
+      if (!(this.snapshot.workstreams ?? []).some((w) => w.id === wsId)) {
+        throw new Error(`Fixture workstream not found: ${wsId}`);
+      }
+      const rows = this.peerExchanges
+        .filter((e) => e.workstreamId === wsId)
+        .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+      const byEdge = new Map<string, PeerExchangeView[]>();
+      for (const r of rows) {
+        const list = byEdge.get(r.edgeKey) ?? [];
+        list.push(r);
+        byEdge.set(r.edgeKey, list);
+      }
+      const edges: PeerEdgeSummaryView[] = [];
+      let totalUnread = 0;
+      for (const [edgeKey, list] of byEdge) {
+        const { aId, bId } = parseFixtureEdgeKey(edgeKey);
+        const latest = list[list.length - 1]!;
+        const live = this.inspectFixtureEdge(aId, bId);
+        const cursor = this.peerEdgeCursors[edgeKey] ?? null;
+        const unreadCount = countFixtureUnread(list, cursor);
+        totalUnread += unreadCount;
+        const fallbackName = (id: string) => {
+          for (let i = list.length - 1; i >= 0; i--) {
+            const ex = list[i]!;
+            if (ex.fromIdeaId === id) return ex.fromIdeaName;
+            if (ex.toIdeaId === id) return ex.toIdeaName;
+          }
+          return id.slice(0, 8);
+        };
+        edges.push({
+          edgeKey,
+          workstreamId: wsId,
+          ideaAId: aId,
+          ideaBId: bId,
+          ideaAName: live.aCurrentName ?? fallbackName(aId),
+          ideaBName: live.bCurrentName ?? fallbackName(bId),
+          relationship: latest.relationship,
+          linkId: live.linkId ?? latest.linkId,
+          currentLinkStatus: live.currentLinkStatus ?? "detached",
+          totalCount: list.length,
+          unreadCount,
+          lastExchangeAt: latest.createdAt,
+          lastExchangePreview: latest.text.length > 120 ? `${latest.text.slice(0, 120)}…` : latest.text,
+          lastNoReply: latest.noReply,
+          cursor,
+        });
+      }
+      edges.sort((a, b) => (b.lastExchangeAt ?? 0) - (a.lastExchangeAt ?? 0) || a.edgeKey.localeCompare(b.edgeKey));
+      const out: WorkstreamPeerEdgesResponse = {
+        workstreamId: wsId,
+        digest: this.fixturePeerDigest(wsId),
+        totalExchanges: rows.length,
+        totalUnread,
+        edges,
+      };
+      return structuredClone(out) as T;
+    }
+
+    const peerEdgeMatch = pathname.match(/^\/api\/peer-edges\/([^/]+)\/(activity|mark-read)$/);
+    if (peerEdgeMatch) {
+      const rawKey = decodeURIComponent(peerEdgeMatch[1]!);
+      const op = peerEdgeMatch[2]!;
+      const { edgeKey, aId, bId } = parseFixtureEdgeKey(rawKey);
+      const allAsc = this.peerExchanges
+        .filter((e) => e.edgeKey === edgeKey)
+        .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+      const live = this.inspectFixtureEdge(aId, bId);
+      const workstreamId = allAsc[0]?.workstreamId ?? live.workstreamId;
+
+      if (op === "activity" && method === "GET") {
+        const wsFilter = url.searchParams.get("workstreamId");
+        if (wsFilter && workstreamId && workstreamId !== wsFilter) {
+          throw new Error("edge does not belong to this workstream");
+        }
+        if (!workstreamId && allAsc.length === 0) {
+          throw new Error("unknown peer edge");
+        }
+        const cursor = this.peerEdgeCursors[edgeKey] ?? null;
+        const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit") ?? 100) || 100));
+        const sliced = allAsc.length > limit ? allAsc.slice(allAsc.length - limit) : allAsc;
+        const out: EdgeActivityResponse = {
+          edgeKey,
+          workstreamId,
+          endpoints: {
+            aId,
+            bId,
+            aCurrentName: live.aCurrentName,
+            bCurrentName: live.bCurrentName,
+          },
+          currentRelationship: live.currentRelationship,
+          currentLinkStatus: live.currentLinkStatus,
+          currentLinkRevision: live.currentLinkRevision,
+          cursor,
+          unreadCount: countFixtureUnread(allAsc, cursor),
+          totalCount: allAsc.length,
+          exchanges: sliced,
+        };
+        return structuredClone(out) as T;
+      }
+
+      if (op === "mark-read" && method === "POST") {
+        if (!workstreamId) throw new Error("unknown peer edge");
+        const req = (body ?? {}) as PeerEdgeMarkReadRequest;
+        const now = Date.now();
+        const existing = this.peerEdgeCursors[edgeKey] ?? null;
+        let targetReadAt: number;
+        let targetExchangeId: string | null;
+        if (req.upToExchangeId !== undefined) {
+          const match = allAsc.find((e) => e.id === req.upToExchangeId);
+          if (!match) throw new Error("exchange not found on this edge");
+          targetReadAt = match.createdAt;
+          targetExchangeId = match.id;
+        } else if (req.upToTimestamp !== undefined) {
+          let latestMatch: PeerExchangeView | null = null;
+          for (const e of allAsc) if (e.createdAt <= req.upToTimestamp) latestMatch = e;
+          targetReadAt = req.upToTimestamp;
+          targetExchangeId = latestMatch?.id ?? existing?.lastExchangeId ?? null;
+        } else {
+          const latest = allAsc.length > 0 ? allAsc[allAsc.length - 1]! : null;
+          targetReadAt = latest ? latest.createdAt : now;
+          targetExchangeId = latest ? latest.id : (existing?.lastExchangeId ?? null);
+        }
+        if (existing && existing.lastReadAt > targetReadAt) {
+          targetReadAt = existing.lastReadAt;
+          targetExchangeId = existing.lastExchangeId;
+        }
+        const saved: PeerEdgeCursorView = {
+          edgeKey,
+          workstreamId,
+          lastReadAt: targetReadAt,
+          lastExchangeId: targetExchangeId,
+          updatedAt: now,
+        };
+        this.peerEdgeCursors[edgeKey] = saved;
+        this.syncPeerEdgeCounts();
+        this.snapshot.generatedAt = now;
+        this.emit();
+        const out: PeerEdgeMarkReadResponse = {
+          edgeKey,
+          cursor: saved,
+          unreadCount: countFixtureUnread(allAsc, saved),
+        };
+        return structuredClone(out) as T;
       }
     }
 

@@ -156,6 +156,157 @@ export interface ProposeIdeaLinkRequest {
   why?: string;
 }
 
+// M5b: Passive peer mailbox (`wake: false`), Edge Activity, and pull-only health digest.
+// Security/auth note: while same-user agents share Agent Manager's global bearer token,
+// peer-send link & membership checks act as workflow guards until sender-bound peer tokens are issued.
+
+export const PEER_EDGE_RELATIONSHIPS = ["parent", "child", "collab"] as const;
+export type PeerEdgeRelationship = (typeof PEER_EDGE_RELATIONSHIPS)[number];
+
+export const PEER_DELIVERY_MODES = ["inbox_queued", "pane_mailbox"] as const;
+export type PeerDeliveryMode = (typeof PEER_DELIVERY_MODES)[number];
+
+/** One durable passive peer exchange with message-time endpoint and link snapshots for historical inspection. */
+export interface PeerExchangeView {
+  id: string;
+  workstreamId: string;
+  /** Canonical undirected edge key (`min(from, to)::max(from, to)`). */
+  edgeKey: string;
+  relationship: PeerEdgeRelationship;
+  /** Collab link ID when relationship === "collab", else null for canonical parent/child edges. */
+  linkId: string | null;
+  /** Message-time collab link revision when relationship === "collab", else null. */
+  linkRevision: number | null;
+  fromIdeaId: string;
+  toIdeaId: string;
+  fromAgentId: string;
+  toAgentId: string;
+  /** Message-time snapshot of sender idea (or root workstream) name. */
+  fromIdeaName: string;
+  /** Message-time snapshot of recipient idea (or root workstream) name. */
+  toIdeaName: string;
+  text: string;
+  /** Explicit terminal disposition: true means FYI only, recipients are not invited to reply. */
+  noReply: boolean;
+  /** Always false in M5b (passive peer mailbox only; auto-wake is deferred to M5c). */
+  wake: boolean;
+  deliveryMode: PeerDeliveryMode;
+  /** Foreign reference to `messages.id` when queued in AM's desktop inbox; null for pane_mailbox. */
+  messageId: number | null;
+  createdAt: number;
+}
+
+/** Dedicated human Edge Activity read cursor for one undirected edge, independent of agent `messages.read_at`. */
+export interface PeerEdgeCursorView {
+  edgeKey: string;
+  workstreamId: string;
+  lastReadAt: number;
+  lastExchangeId: string | null;
+  updatedAt: number;
+}
+
+/** Summary of one peer edge within a workstream for the Edge Activity drawer. */
+export interface PeerEdgeSummaryView {
+  edgeKey: string;
+  workstreamId: string;
+  ideaAId: string;
+  ideaBId: string;
+  ideaAName: string;
+  ideaBName: string;
+  relationship: PeerEdgeRelationship;
+  linkId: string | null;
+  currentLinkStatus: IdeaLinkStatus | "canonical" | "detached";
+  totalCount: number;
+  unreadCount: number;
+  lastExchangeAt: number | null;
+  lastExchangePreview: string | null;
+  lastNoReply: boolean;
+  cursor: PeerEdgeCursorView | null;
+}
+
+/** Lightweight per-workstream peer activity counters broadcast on Snapshot (never includes message bodies). */
+export interface PeerEdgeCountSummary {
+  total: number;
+  unread: number;
+  edges: number;
+}
+
+/** Response of GET /api/peer-edges/:edgeKey/activity. */
+export interface EdgeActivityResponse {
+  edgeKey: string;
+  workstreamId: string | null;
+  endpoints: {
+    aId: string;
+    bId: string;
+    aCurrentName: string | null;
+    bCurrentName: string | null;
+  };
+  currentRelationship: PeerEdgeRelationship | null;
+  currentLinkStatus: IdeaLinkStatus | "canonical" | "detached" | null;
+  currentLinkRevision: number | null;
+  cursor: PeerEdgeCursorView | null;
+  unreadCount: number;
+  totalCount: number;
+  exchanges: PeerExchangeView[];
+}
+
+/** Response of GET /api/workstreams/:id/peer-edges. */
+export interface WorkstreamPeerEdgesResponse {
+  workstreamId: string;
+  digest: string;
+  totalExchanges: number;
+  totalUnread: number;
+  edges: PeerEdgeSummaryView[];
+}
+
+/**
+ * Body of POST /api/act/peer-send (M5b passive peer mailbox).
+ * Note: while same-user agents share the global bearer token, link & membership revalidation
+ * serves as a workflow guard until sender-bound peer tokens are issued.
+ */
+export interface PeerSendRequest {
+  /** Sender agent ref (manager ID, snapshot key, herdr pane ID, or codex-thread:<id>). */
+  actor?: string;
+  /** Alias for `actor`. */
+  from?: string;
+  /** Optional explicit source idea ID (or workstream root ID); must match actor's live linked node. */
+  fromIdea?: string;
+  /** Target idea ID (or workstream root ID for Main). */
+  toIdea?: string;
+  /** Alias for `toIdea`. */
+  idea?: string;
+  text: string;
+  /** Strictly passive in M5b (`false` or omitted). Passing `true` is rejected until M5c. */
+  wake?: boolean;
+  /** Explicit terminal FYI disposition carried into inbox pickup formatting so recipients are not invited to reply. */
+  noReply?: boolean;
+  /**
+   * For pane-only target threads, M5b never prompts herdr panes. Set `true` to store in the
+   * passive peer mailbox (`delivery_mode = 'pane_mailbox'`) instead of rejecting.
+   */
+  allowPaneMailbox?: boolean;
+}
+
+/** Response of POST /api/act/peer-send. */
+export interface PeerSendResponse {
+  exchange: PeerExchangeView;
+  message: MessageView | null;
+  wake: false;
+}
+
+/** Body of POST /api/peer-edges/:edgeKey/mark-read. */
+export interface PeerEdgeMarkReadRequest {
+  upToExchangeId?: string;
+  upToTimestamp?: number;
+}
+
+/** Response of POST /api/peer-edges/:edgeKey/mark-read. */
+export interface PeerEdgeMarkReadResponse {
+  edgeKey: string;
+  cursor: PeerEdgeCursorView;
+  unreadCount: number;
+}
+
 export type Role = (typeof ROLES)[number];
 
 /** Where an agent's parent link comes from. "declared" is set by the user or read from herdr pane tokens. */
@@ -295,6 +446,8 @@ export interface Snapshot {
   remoteInventory?: RemoteInventorySnapshot;
   /** Per-workstream M1b sticky-note to-do counts and optimistic state revision. */
   todoCounts?: Record<string, TodoSummaryView>;
+  /** Per-workstream M5b passive peer mailbox counters (never includes message bodies). */
+  peerEdgeCounts?: Record<string, PeerEdgeCountSummary>;
 }
 
 /** One rate-limit window of a subscription, as the provider reports it. */
@@ -408,7 +561,7 @@ export interface MessageView {
   fromAgentId: string | null;
   text: string;
   sentAt: number;
-  via: "web" | "am";
+  via: "web" | "am" | "peer-mailbox";
   /** "queued": waiting for a desktop-app thread to pick it up. */
   outcome: "submitted" | "error" | "queued";
   error: string | null;

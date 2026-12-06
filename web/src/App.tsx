@@ -757,6 +757,7 @@ export function App() {
             onSelectIdea={handleSelectIdea}
             expandWsRequest={expandWsRequest}
             todoCounts={snapshot.todoCounts}
+            peerEdgeCounts={snapshot.peerEdgeCounts}
             renderWorker={(node, expandedKeys, rowExtra) => (
               <TreeRow
                 key={node.agent.key}
