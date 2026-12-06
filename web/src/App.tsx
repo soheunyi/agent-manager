@@ -27,7 +27,8 @@ import { SHOW_SUBAGENTS_KEY } from "./subagentFold.ts";
 import { BlockedDispatchAlerts } from "./WorkerVisibility.tsx";
 import { useStored } from "./useStored.ts";
 import { getRuntimeFixture } from "./fixtureMode.ts";
-import { AtlasActivityRail, AtlasLeftRail } from "./AtlasShell.tsx";
+import { AtlasActivityRail, AtlasLeftRail, type PrimaryTab } from "./AtlasShell.tsx";
+import { AllTodosView } from "./TodoMemo.tsx";
 import {
   isNarrowViewport,
   isShellMode,
@@ -498,6 +499,7 @@ export function App() {
     }
   };
   const [tab, setTab] = useStored<Tab>(TAB_KEY, "following", (v): v is Tab => v === "following" || v === "all");
+  const [showAllTodos, setShowAllTodos] = useState(false);
   const [query, setQuery] = useState("");
   const [mode, setMode] = useStored<ViewMode>(VIEW_KEY, "tree", (v): v is ViewMode => v === "tree" || v === "timeline");
   const [hours, setHours] = useStored<number>(`${VIEW_KEY}-hours`, 24, (v): v is number =>
@@ -618,7 +620,13 @@ export function App() {
     setNarrowSurface(next);
   };
 
-  const handleSelectTab = (nextTab: Tab, nextMode?: ViewMode) => {
+  const handleSelectTab = (nextTab: PrimaryTab, nextMode?: ViewMode) => {
+    if (nextTab === "todos") {
+      setShowAllTodos(true);
+      if (narrow) setNarrowSurface("none");
+      return;
+    }
+    setShowAllTodos(false);
     setTab(nextTab);
     if (nextMode) setMode(nextMode);
     if (narrow) setNarrowSurface("none");
@@ -629,6 +637,7 @@ export function App() {
   };
 
   const handleSelectWorkstream = (wsId: string) => {
+    setShowAllTodos(false);
     setTab("following");
     setActiveWorkstreamId(wsId);
     setExpandedRailWs((prev) => ({ ...prev, [wsId]: true }));
@@ -643,6 +652,7 @@ export function App() {
     setActiveWorkstreamId(wsId);
     setSelectedIdeaByWs((prev) => ({ ...prev, [wsId]: ideaId }));
     if (ideaId !== null) {
+      setShowAllTodos(false);
       setTab("following");
       setExpandWsRequest((prev) => ({ id: wsId, seq: (prev?.seq ?? 0) + 1 }));
       if (narrow) setNarrowSurface("inspector");
@@ -746,6 +756,7 @@ export function App() {
             selectedIdeaByWs={selectedIdeaByWs}
             onSelectIdea={handleSelectIdea}
             expandWsRequest={expandWsRequest}
+            todoCounts={snapshot.todoCounts}
             renderWorker={(node, expandedKeys, rowExtra) => (
               <TreeRow
                 key={node.agent.key}
@@ -881,13 +892,14 @@ export function App() {
           connClass={connClass}
           fixtureActive={conn === "fixture"}
           fixtureName={fixtureName}
-          tab={tab}
+          tab={showAllTodos ? "todos" : tab}
           allMode={mode}
           shellMode={shellMode}
           workstreams={workstreams}
           ideas={ideas}
           agents={agents}
           places={places}
+          todoCounts={snapshot?.todoCounts}
           activeWorkstreamId={activeWorkstreamId}
           selectedIdeaByWs={selectedIdeaByWs}
           expandedRailWs={expandedRailWs}
@@ -914,7 +926,7 @@ export function App() {
               </button>
             )}
             <h1 className="atlas-page-title">
-              {tab === "following" ? "Workstreams" : mode === "timeline" ? "Timeline" : "All sessions"}
+              {showAllTodos ? "To-dos" : tab === "following" ? "Workstreams" : mode === "timeline" ? "Timeline" : "All sessions"}
             </h1>
             {narrow && <span className={`conn ${connClass}`}>{connLabel}</span>}
           </div>
@@ -950,7 +962,13 @@ export function App() {
           </div>
         </header>
 
-        <div className="atlas-center-body">{centerContent}</div>
+        <div className="atlas-center-body">
+          {showAllTodos && snapshot ? (
+            <AllTodosView workstreams={workstreams} ideas={ideas} todoCounts={snapshot.todoCounts} flash={flash} />
+          ) : (
+            centerContent
+          )}
+        </div>
       </div>
 
       {showDesktopSide && (
@@ -986,13 +1004,14 @@ export function App() {
                 connClass={connClass}
                 fixtureActive={conn === "fixture"}
                 fixtureName={fixtureName}
-                tab={tab}
+                tab={showAllTodos ? "todos" : tab}
                 allMode={mode}
                 shellMode={shellMode}
                 workstreams={workstreams}
                 ideas={ideas}
                 agents={agents}
                 places={places}
+                todoCounts={snapshot?.todoCounts}
                 activeWorkstreamId={activeWorkstreamId}
                 selectedIdeaByWs={selectedIdeaByWs}
                 expandedRailWs={expandedRailWs}

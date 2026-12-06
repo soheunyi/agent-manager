@@ -293,6 +293,8 @@ export interface Snapshot {
   boardTopics?: BoardTopicView[];
   /** Isolated read-only M4a remote herdr host inventory and reachability (kept separate from local agents). */
   remoteInventory?: RemoteInventorySnapshot;
+  /** Per-workstream M1b sticky-note to-do counts and optimistic state revision. */
+  todoCounts?: Record<string, TodoSummaryView>;
 }
 
 /** One rate-limit window of a subscription, as the provider reports it. */
@@ -713,4 +715,75 @@ export interface BoardContextResponse {
   openRequest: BoardRequestView | null;
   topics: BoardTopicView[];
   recentMessages: BoardMessageView[];
+}
+
+// M1b: Single-owner sticky-note To-dos and scoped ten-step undo (registry.db: todos, workspace_undo).
+
+export const TODO_OWNER_KINDS = ["workstream", "idea"] as const;
+export type TodoOwnerKind = (typeof TODO_OWNER_KINDS)[number];
+export const TODO_UNDO_LIMIT = 10;
+
+export interface TodoSummaryView {
+  open: number;
+  total: number;
+  revision: string;
+}
+
+export interface TodoView {
+  id: string;
+  workstreamId: string;
+  ownerId: string;
+  ownerKind: TodoOwnerKind;
+  body: string;
+  completed: boolean;
+  position: number;
+  revision: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface WorkstreamTodosView {
+  workstreamId: string;
+  /** Optimistic concurrency token covering all todos and the undo head for this workstream. */
+  revision: string;
+  /** Latest undo sequence number for this workstream, or null when the stack is empty. */
+  undoHeadSeq: number | null;
+  /** Number of undo entries currently available for this workstream (0..10). */
+  undoCount: number;
+  todos: TodoView[];
+}
+
+export interface TodoCreateRequest {
+  ownerId: string;
+  ownerKind: TodoOwnerKind;
+  body: string;
+  expectedRevision?: string;
+}
+
+export interface TodoPatchRequest {
+  body?: string;
+  completed?: boolean;
+  expectedRevision: string;
+}
+
+export interface TodoMoveRequest {
+  ownerId: string;
+  ownerKind: TodoOwnerKind;
+  neighborId?: string | null;
+  side?: "before" | "after";
+  expectedRevision: string;
+}
+
+export interface TodoDeleteRequest {
+  expectedRevision: string;
+}
+
+export type TodoUndoRequest =
+  | { expectedRevision: string; expectedUndoSeq?: number | null }
+  | { expectedRevision?: string; expectedUndoSeq: number };
+
+export interface TodoUndoResult extends WorkstreamTodosView {
+  undone: boolean;
+  skippedOrphaned: number;
+  note: string | null;
 }

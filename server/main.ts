@@ -22,6 +22,7 @@ import type {
   BoardView,
   BoardSeatView,
   BoardTopicView,
+  TodoSummaryView,
 } from "../shared/types.ts";
 import type { TimelineResponse } from "../shared/timeline.ts";
 import {
@@ -73,6 +74,7 @@ import type { BoardActionContext } from "./boardActions.ts";
 import type { BoardFlowContext } from "./boardStore.ts";
 import { handleBoardRoute, type BoardRouteContext } from "./boardRoutes.ts";
 import { handleIdeaLinkRoute, type IdeaLinkRouteContext } from "./ideaLinkRoutes.ts";
+import { handleTodoRoute, type TodoRouteContext } from "./todoRoutes.ts";
 import { interruptTopic, onBoardSnapshot, onSeatBoardReply, onUserBoardMessage, reviveBoardSeat, startBoardSeat, synthesizeTopic } from "./boardFlow.ts";
 import { BoardOutboxWatcher, collectOutboxTargets } from "./boardOutbox.ts";
 import { remoteInventorySignature } from "../shared/remoteHosts.ts";
@@ -208,6 +210,7 @@ async function refresh(): Promise<void> {
   let boards: BoardView[] = [];
   let boardSeats: BoardSeatView[] = [];
   let boardTopics: BoardTopicView[] = [];
+  let todoCounts: Record<string, TodoSummaryView> = {};
   const health = [...raw.health];
   try {
     const herdrOk = raw.health.some((h) => h.source === "herdr" && h.ok);
@@ -283,6 +286,7 @@ async function refresh(): Promise<void> {
     boards = registry.boards.listBoards();
     boardSeats = registry.boards.listAllSeatViews(agents);
     boardTopics = registry.boards.listAllTopics();
+    todoCounts = registry.todos.workstreamSummaries();
     health.push({ source: "registry", ok: true, error: null, count: agents.length });
   } catch (err) {
     health.push({ source: "registry", ok: false, error: err instanceof Error ? err.message : String(err), count: 0 });
@@ -308,6 +312,7 @@ async function refresh(): Promise<void> {
     boardSeats,
     boardTopics,
     ...(remoteInventory ? { remoteInventory } : {}),
+    todoCounts,
   };
   snapshot = next;
   await dispatchRuntime.syncLiveLaunchArgs(next, rawHerdrAgents).catch(() => undefined);
@@ -336,6 +341,7 @@ async function refresh(): Promise<void> {
     boardSeats,
     boardTopics,
     remoteInventory: remoteInventorySignature(remoteInventory),
+    todoCounts,
   });
   if (body === snapshotBody) return;
   snapshotBody = body;
@@ -608,6 +614,7 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
   }
   if (await handleBoardRoute(boardRouteContext(), req, res, url, method)) return;
   if (await handleIdeaLinkRoute(ideaLinkRouteContext(), req, res, url, method)) return;
+  if (await handleTodoRoute(todoRouteContext(), req, res, url, method)) return;
   if (url.pathname.startsWith("/api/act/") || url.pathname.startsWith("/api/workstreams") || url.pathname.startsWith("/api/ideas")) {
     await handleWrites(req, res, url, method);
     return;
@@ -707,6 +714,15 @@ function boardFlowContext(): BoardFlowContext {
     refresh,
     scheduleRefresh,
     now: () => Date.now(),
+  };
+}
+
+function todoRouteContext(): TodoRouteContext {
+  return {
+    store: registry.todos,
+    refresh,
+    sendJson,
+    readJson,
   };
 }
 

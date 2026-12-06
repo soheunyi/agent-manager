@@ -15,6 +15,14 @@ import type {
   MessageView,
   PromptRequest,
   RemoteInventorySnapshot,
+  TodoCreateRequest,
+  TodoDeleteRequest,
+  TodoMoveRequest,
+  TodoPatchRequest,
+  TodoUndoRequest,
+  TodoUndoResult,
+  TodoView,
+  WorkstreamTodosView,
 } from "../../shared/types.ts";
 import type { TimelineResponse } from "../../shared/timeline.ts";
 import { getRuntimeFixture } from "./fixtureMode.ts";
@@ -195,4 +203,36 @@ export function postAdvisoryUserMessage(
 export function readRemoteInventory(workstreamId?: string): Promise<RemoteInventorySnapshot> {
   const qs = workstreamId ? `?workstreamId=${encodeURIComponent(workstreamId)}` : "";
   return request("GET", `/api/remote-inventory${qs}`);
+}
+
+// M1b: Single-owner sticky-note To-dos and scoped 10-step undo.
+
+export function listWorkstreamTodos(workstreamId: string): Promise<WorkstreamTodosView> {
+  return request("GET", `/api/workstreams/${workstreamId}/todos`);
+}
+
+export function createTodo(
+  workstreamId: string,
+  body: TodoCreateRequest,
+): Promise<WorkstreamTodosView & { todo: TodoView }> {
+  return request("POST", `/api/workstreams/${workstreamId}/todos`, body);
+}
+
+export function updateTodo(
+  todoId: string,
+  body: TodoPatchRequest,
+): Promise<WorkstreamTodosView & { todo: TodoView }> {
+  return request("PATCH", `/api/todos/${todoId}`, body);
+}
+
+export function moveTodo(todoId: string, body: TodoMoveRequest): Promise<WorkstreamTodosView> {
+  return request("POST", `/api/todos/${todoId}/move`, body);
+}
+
+export function deleteTodo(todoId: string, body: TodoDeleteRequest): Promise<WorkstreamTodosView> {
+  return request("DELETE", `/api/todos/${todoId}`, body);
+}
+
+export function undoWorkstreamTodo(workstreamId: string, body: TodoUndoRequest): Promise<TodoUndoResult> {
+  return request("POST", `/api/workstreams/${workstreamId}/todos/undo`, body);
 }

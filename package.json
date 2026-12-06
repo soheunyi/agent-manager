@@ -16,6 +16,7 @@
     "build:fixture": "vite build --config vite.fixture.config.ts",
     "preview:fixture": "vite preview --config vite.fixture.config.ts",
     "test:fixture-browser": "node scripts/verify-m1a-browser.mjs",
+    "test:todos-browser": "node scripts/verify-m1b-browser.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "skill:install": "node scripts/skill.ts install",

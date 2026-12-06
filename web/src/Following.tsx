@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import type { AgentView, BoardSeatView, FollowedUnavailable, IdeaLinkView, IdeaView, WorkstreamView } from "../../shared/types.ts";
+import type { AgentView, BoardSeatView, FollowedUnavailable, IdeaLinkView, IdeaView, TodoSummaryView, WorkstreamView } from "../../shared/types.ts";
 import { IdeaMap } from "./IdeaMap.tsx";
+import { TodoMemo } from "./TodoMemo.tsx";
 import { eligibleThreadCandidates, formatThreadOption } from "./threadCandidates.ts";
 import { AdvisoryBoard } from "./AdvisoryBoard.tsx";
 import { buildForest } from "../../shared/tree.ts";
@@ -126,6 +127,8 @@ export interface FollowingProps {
   selectedIdeaByWs?: Record<string, string | null>;
   onSelectIdea?: (wsId: string, ideaId: string | null) => void;
   expandWsRequest?: { id: string; seq: number } | null;
+  /** Per-workstream M1b sticky-note to-do counts and revisions. */
+  todoCounts?: Record<string, TodoSummaryView>;
 }
 
 export interface WorkstreamActions {
@@ -289,7 +292,9 @@ export function WorkstreamCard(
   const [showTimeline, setShowTimeline] = useState(false);
   const [showBoard, setShowBoard] = useState(false);
   const [showWorkers, setShowWorkers] = useState(false);
+  const [showTodos, setShowTodos] = useState(false);
   const [renaming, setRenaming] = useState(false);
+  const todoSummary = props.todoCounts?.[ws.id];
   const [name, setName] = useState(ws.name);
   const { main, missing } = useMemo(() => workstreamBranches(ws, roots, agents), [ws, roots, agents]);
   // Membership by place (4.15): Main, idea threads, orchestrator, advisors, assigned workers and their subagents.
@@ -414,8 +419,33 @@ export function WorkstreamCard(
           {workerStatus.text}
         </button>
 
+        <button
+          type="button"
+          className={`todo-trigger ${showTodos ? "open" : ""}`}
+          aria-expanded={showTodos}
+          aria-label={`To-dos for ${ws.name}${todoSummary ? ` (${todoSummary.open} open)` : ""}`}
+          title="Open sticky-note to-do memo for this workstream"
+          onClick={(e) => {
+            e.stopPropagation();
+            setShowTodos((v) => !v);
+          }}
+        >
+          ☑ {todoSummary ? todoSummary.open : 0}
+        </button>
+
         <span onClick={(e) => e.stopPropagation()}>{main && renderOpen(main)}</span>
       </div>
+      {showTodos && (
+        <div className="ws-todo-wrap">
+          <TodoMemo
+            ws={ws}
+            ideas={props.ideas.filter((i) => i.workstreamId === ws.id)}
+            externalRevision={todoSummary?.revision ?? null}
+            flash={props.flash}
+            onClose={() => setShowTodos(false)}
+          />
+        </div>
+      )}
       {showWorkers && (
         <WorkstreamWorkerList workers={workerStatus.workers} ideas={props.ideas} now={now} />
       )}
@@ -467,6 +497,7 @@ export function WorkstreamCard(
             renderOpen={renderOpen}
             selectedNodeId={props.selectedIdeaByWs ? (props.selectedIdeaByWs[ws.id] ?? null) : undefined}
             onSelectNode={props.onSelectIdea ? (id) => props.onSelectIdea!(ws.id, id) : undefined}
+            todoRevision={todoSummary?.revision ?? null}
           />
           {/* No thread list: the map shows every thread you talk to (Main on the root, one thread per idea)
               with its Open button. The orchestrator and its workers work behind the scenes (All sessions). */}

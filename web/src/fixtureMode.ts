@@ -19,8 +19,18 @@ import type {
   IdeaView,
   MessageView,
   Snapshot,
+  TodoCreateRequest,
+  TodoDeleteRequest,
+  TodoMoveRequest,
+  TodoOwnerKind,
+  TodoPatchRequest,
+  TodoSummaryView,
+  TodoUndoRequest,
+  TodoUndoResult,
+  TodoView,
+  WorkstreamTodosView,
 } from "../../shared/types.ts";
-import { BOARD_PRESET_ROLES } from "../../shared/types.ts";
+import { BOARD_PRESET_ROLES, TODO_UNDO_LIMIT } from "../../shared/types.ts";
 import type { TimelineResponse } from "../../shared/timeline.ts";
 import { loadFixtureDataset, type FixtureDataset } from "./fixtures/m1aFixtures.ts";
 
@@ -84,6 +94,24 @@ function parseFixtureExpectedRevision(body: unknown, searchParams: URLSearchPara
   return bodyRev ?? queryRev;
 }
 
+interface FixtureUndoEntry {
+  seq: number;
+  workstreamId: string;
+  restore: TodoView[];
+  removeIds: string[];
+}
+
+function stableHash(input: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < input.length; i++) {
+    const c = input.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193);
+    h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b);
+  }
+  return `v1:${(h1 >>> 0).toString(16).padStart(8, "0")}${(h2 >>> 0).toString(16).padStart(8, "0")}`;
+}
+
 export class FixtureStore {
   readonly datasetName: string;
   readonly capturedWrites: CapturedWrite[] = [];
@@ -95,6 +123,9 @@ export class FixtureStore {
   private timeline: TimelineResponse;
   private boards: Record<string, BoardReadView>;
   private boardTopics: Record<string, BoardTopicDetailView>;
+  private todos: TodoView[];
+  private undoStack: FixtureUndoEntry[] = [];
+  private nextUndoSeq = 1;
   private listeners = new Set<(snapshot: Snapshot) => void>();
   private nextId = 1;
 
@@ -112,6 +143,113 @@ export class FixtureStore {
     this.timeline = cloned.timeline;
     this.boards = cloned.boards;
     this.boardTopics = cloned.boardTopics;
+    this.todos = cloned.todos ?? [];
+    this.syncTodoCounts();
+  }
+
+  private ownerExistsInWorkstream(wsId: string, ownerId: string, ownerKind: TodoOwnerKind): boolean {
+    if (ownerKind === "workstream") {
+      return ownerId === wsId && (this.snapshot.workstreams ?? []).some((w) => w.id === wsId);
+    }
+    return (this.snapshot.ideas ?? []).some((i) => i.id === ownerId && i.workstreamId === wsId);
+  }
+
+  private liveWorkstreamTodos(wsId: string): TodoView[] {
+    return this.todos
+      .filter((t) => t.workstreamId === wsId && this.ownerExistsInWorkstream(wsId, t.ownerId, t.ownerKind))
+      .sort(
+        (a, b) =>
+          a.ownerKind.localeCompare(b.ownerKind) ||
+          a.ownerId.localeCompare(b.ownerId) ||
+          Number(a.completed) - Number(b.completed) ||
+          a.position - b.position ||
+          a.createdAt - b.createdAt ||
+          a.id.localeCompare(b.id),
+      );
+  }
+
+  private workstreamTodoState(wsId: string): WorkstreamTodosView {
+    const rows = this.liveWorkstreamTodos(wsId);
+    const stack = this.undoStack.filter((u) => u.workstreamId === wsId);
+    const undoHeadSeq = stack.length > 0 ? stack[stack.length - 1]!.seq : null;
+    const revision = stableHash(
+      JSON.stringify({
+        ws: wsId,
+        head: undoHeadSeq,
+        rows: rows.map((r) => [r.id, r.ownerKind, r.ownerId, r.completed ? 1 : 0, r.position, r.revision, r.body]),
+      }),
+    );
+    return {
+      workstreamId: wsId,
+      revision,
+      undoHeadSeq,
+      undoCount: stack.length,
+      todos: structuredClone(rows),
+    };
+  }
+
+  private syncTodoCounts(): void {
+    const counts: Record<string, TodoSummaryView> = {};
+    for (const ws of this.snapshot.workstreams ?? []) {
+      const state = this.workstreamTodoState(ws.id);
+      counts[ws.id] = {
+        open: state.todos.filter((t) => !t.completed).length,
+        total: state.todos.length,
+        revision: state.revision,
+      };
+    }
+    this.snapshot.todoCounts = counts;
+  }
+
+  private pushUndoEntry(wsId: string, restore: TodoView[], removeIds: string[]): void {
+    if (restore.length === 0 && removeIds.length === 0) return;
+    this.undoStack.push({
+      seq: this.nextUndoSeq++,
+      workstreamId: wsId,
+      restore: structuredClone(restore),
+      removeIds: [...removeIds],
+    });
+    const wsEntries = this.undoStack.filter((u) => u.workstreamId === wsId);
+    if (wsEntries.length > TODO_UNDO_LIMIT) {
+      const dropSeqs = new Set(wsEntries.slice(0, wsEntries.length - TODO_UNDO_LIMIT).map((u) => u.seq));
+      this.undoStack = this.undoStack.filter((u) => !dropSeqs.has(u.seq));
+    }
+  }
+
+  private cleanupIdeaTodos(ideaId: string): void {
+    const removedIds = new Set(
+      this.todos.filter((t) => t.ownerKind === "idea" && t.ownerId === ideaId).map((t) => t.id),
+    );
+    this.todos = this.todos.filter((t) => !(t.ownerKind === "idea" && t.ownerId === ideaId));
+    this.undoStack = this.undoStack
+      .map((u) => ({
+        ...u,
+        restore: u.restore.filter((r) => !(r.ownerKind === "idea" && r.ownerId === ideaId)),
+        removeIds: u.removeIds.filter((id) => !removedIds.has(id)),
+      }))
+      .filter((u) => u.restore.length > 0 || u.removeIds.length > 0);
+    this.syncTodoCounts();
+  }
+
+  /** Simulates another tab editing a workstream's to-dos without pushing a reload (for stale-tab 409 browser tests). */
+  simulateExternalTodoEdit(wsId: string, body = "External tab edit"): WorkstreamTodosView {
+    const now = Date.now();
+    const openRoot = this.todos.filter((t) => t.workstreamId === wsId && t.ownerKind === "workstream" && !t.completed);
+    const created: TodoView = {
+      id: this.uid("todo-ext"),
+      workstreamId: wsId,
+      ownerId: wsId,
+      ownerKind: "workstream",
+      body,
+      completed: false,
+      position: openRoot.reduce((m, t) => Math.max(m, t.position), 0) + 1,
+      revision: 1,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.todos.push(created);
+    this.pushUndoEntry(wsId, [], [created.id]);
+    return this.workstreamTodoState(wsId);
   }
 
   getSnapshot(): Snapshot {
@@ -249,6 +387,9 @@ export class FixtureStore {
       if (!sub && method === "DELETE") {
         this.snapshot.workstreams = (this.snapshot.workstreams ?? []).filter((w) => w.id !== wsId);
         this.snapshot.ideas = (this.snapshot.ideas ?? []).filter((i) => i.workstreamId !== wsId);
+        this.todos = this.todos.filter((t) => t.workstreamId !== wsId);
+        this.undoStack = this.undoStack.filter((u) => u.workstreamId !== wsId);
+        this.syncTodoCounts();
         this.snapshot.generatedAt = Date.now();
         this.emit();
         return { ok: true } as T;
@@ -527,6 +668,7 @@ export class FixtureStore {
         }
         this.snapshot.ideas = allIdeas.filter((i) => i.id !== id);
         this.snapshot.ideaLinks = (this.snapshot.ideaLinks ?? []).filter((l) => l.ideaAId !== id && l.ideaBId !== id);
+        this.cleanupIdeaTodos(id);
         this.snapshot.generatedAt = Date.now();
         this.emit();
         return { ok: true } as T;
@@ -544,6 +686,7 @@ export class FixtureStore {
         } else if (idea.pending === "new") {
           this.snapshot.ideas = allIdeas.filter((i) => i.id !== id);
           this.snapshot.ideaLinks = (this.snapshot.ideaLinks ?? []).filter((l) => l.ideaAId !== id && l.ideaBId !== id);
+          this.cleanupIdeaTodos(id);
         } else {
           idea.pending = null;
           idea.pendingReason = null;
@@ -669,6 +812,239 @@ export class FixtureStore {
       }
     }
 
+    // M1b To-dos & scoped 10-step undo
+    const wsTodoMatch = pathname.match(/^\/api\/workstreams\/([^/]+)\/todos(?:\/(undo))?$/);
+    if (wsTodoMatch) {
+      const wsId = decodeURIComponent(wsTodoMatch[1]!);
+      const sub = wsTodoMatch[2];
+      if (!(this.snapshot.workstreams ?? []).some((w) => w.id === wsId)) {
+        throw new Error(`Fixture workstream not found: ${wsId}`);
+      }
+      if (!sub && method === "GET") {
+        return this.workstreamTodoState(wsId) as T;
+      }
+      if (!sub && method === "POST") {
+        const req = (body ?? {}) as Partial<TodoCreateRequest>;
+        const stateBefore = this.workstreamTodoState(wsId);
+        if (req.expectedRevision && req.expectedRevision !== stateBefore.revision) {
+          throw new Error("to-dos changed in another tab; reload and try again");
+        }
+        const ownerKind = req.ownerKind === "idea" ? "idea" : "workstream";
+        const ownerId = String(req.ownerId ?? wsId);
+        if (!this.ownerExistsInWorkstream(wsId, ownerId, ownerKind)) {
+          throw new Error("unknown owner in this workstream");
+        }
+        const text = String(req.body ?? "").trim();
+        if (!text) throw new Error("body must be 1 to 500 characters");
+        const now = Date.now();
+        const same = this.todos.filter((t) => t.workstreamId === wsId && t.ownerId === ownerId && t.ownerKind === ownerKind && !t.completed);
+        const created: TodoView = {
+          id: this.uid("todo"),
+          workstreamId: wsId,
+          ownerId,
+          ownerKind,
+          body: text,
+          completed: false,
+          position: same.reduce((m, t) => Math.max(m, t.position), 0) + 1,
+          revision: 1,
+          createdAt: now,
+          updatedAt: now,
+        };
+        this.todos.push(created);
+        this.pushUndoEntry(wsId, [], [created.id]);
+        this.syncTodoCounts();
+        this.snapshot.generatedAt = now;
+        this.emit();
+        return { ...this.workstreamTodoState(wsId), todo: structuredClone(created) } as T;
+      }
+      if (sub === "undo" && method === "POST") {
+        const req = (body ?? {}) as { expectedRevision?: unknown; expectedUndoSeq?: unknown };
+        const hasRevision = req.expectedRevision !== undefined;
+        if (hasRevision && (typeof req.expectedRevision !== "string" || !req.expectedRevision.trim())) {
+          throw new Error("expectedRevision must be a non-empty string");
+        }
+        const hasSeqField = req.expectedUndoSeq !== undefined;
+        let hasValidUndoSeq = false;
+        if (hasSeqField && req.expectedUndoSeq !== null) {
+          if (typeof req.expectedUndoSeq !== "number" || !Number.isSafeInteger(req.expectedUndoSeq) || req.expectedUndoSeq <= 0) {
+            throw new Error("expectedUndoSeq must be a positive integer");
+          }
+          hasValidUndoSeq = true;
+        }
+        if (!hasRevision && !hasValidUndoSeq) {
+          throw new Error("undo requires expectedRevision or a positive integer expectedUndoSeq");
+        }
+        const stateBefore = this.workstreamTodoState(wsId);
+        if (hasRevision && req.expectedRevision !== stateBefore.revision) {
+          throw new Error("to-dos changed in another tab; reload and try again");
+        }
+        if (hasSeqField && req.expectedUndoSeq !== stateBefore.undoHeadSeq) {
+          throw new Error("undo stack changed in another tab; reload and try again");
+        }
+        let idx = -1;
+        for (let i = this.undoStack.length - 1; i >= 0; i--) {
+          if (this.undoStack[i]!.workstreamId === wsId) {
+            idx = i;
+            break;
+          }
+        }
+        if (idx < 0) throw new Error("nothing to undo for this workstream");
+        const entry = this.undoStack.splice(idx, 1)[0]!;
+        let applied = 0;
+        let skippedOrphaned = 0;
+        const now = Date.now();
+        for (const id of entry.removeIds) {
+          const prevLen = this.todos.length;
+          this.todos = this.todos.filter((t) => t.id !== id);
+          if (this.todos.length < prevLen) applied++;
+        }
+        for (const row of entry.restore) {
+          if (!this.ownerExistsInWorkstream(wsId, row.ownerId, row.ownerKind)) {
+            skippedOrphaned++;
+            continue;
+          }
+          const existingIdx = this.todos.findIndex((t) => t.id === row.id);
+          const curRev = existingIdx >= 0 ? this.todos[existingIdx]!.revision : 0;
+          const restored: TodoView = {
+            ...structuredClone(row),
+            revision: Math.max(row.revision, curRev) + 1,
+            updatedAt: now,
+          };
+          if (existingIdx >= 0) this.todos[existingIdx] = restored;
+          else this.todos.push(restored);
+          applied++;
+        }
+        this.syncTodoCounts();
+        this.snapshot.generatedAt = now;
+        this.emit();
+        const out: TodoUndoResult = {
+          ...this.workstreamTodoState(wsId),
+          undone: applied > 0,
+          skippedOrphaned,
+          note:
+            skippedOrphaned > 0
+              ? `Skipped ${skippedOrphaned} orphaned to-do item${skippedOrphaned === 1 ? "" : "s"} whose owning idea no longer exists.`
+              : null,
+        };
+        return out as T;
+      }
+    }
+
+    const todoMatch = pathname.match(/^\/api\/todos\/([^/]+)(?:\/(move))?$/);
+    if (todoMatch) {
+      const todoId = decodeURIComponent(todoMatch[1]!);
+      const sub = todoMatch[2];
+      const existingIdx = this.todos.findIndex((t) => t.id === todoId);
+      if (existingIdx < 0) throw new Error(`Fixture to-do not found: ${todoId}`);
+      const existing = this.todos[existingIdx]!;
+      const wsId = existing.workstreamId;
+      const stateBefore = this.workstreamTodoState(wsId);
+
+      if (!sub && method === "PATCH") {
+        const req = (body ?? {}) as Partial<TodoPatchRequest>;
+        if (!req.expectedRevision || req.expectedRevision !== stateBefore.revision) {
+          throw new Error("to-dos changed in another tab; reload and try again");
+        }
+        const before = structuredClone(existing);
+        const now = Date.now();
+        if (req.body !== undefined) {
+          const trimmed = req.body.trim();
+          if (!trimmed) throw new Error("body must be 1 to 500 characters");
+          existing.body = trimmed;
+        }
+        if (req.completed !== undefined && req.completed !== existing.completed) {
+          existing.completed = req.completed;
+          const same = this.todos.filter(
+            (t) =>
+              t.id !== todoId &&
+              t.workstreamId === wsId &&
+              t.ownerId === existing.ownerId &&
+              t.ownerKind === existing.ownerKind &&
+              t.completed === existing.completed,
+          );
+          existing.position = same.reduce((m, t) => Math.max(m, t.position), 0) + 1;
+        }
+        existing.revision += 1;
+        existing.updatedAt = now;
+        this.pushUndoEntry(wsId, [before], []);
+        this.syncTodoCounts();
+        this.snapshot.generatedAt = now;
+        this.emit();
+        return { ...this.workstreamTodoState(wsId), todo: structuredClone(existing) } as T;
+      }
+      if (!sub && method === "DELETE") {
+        const req = (body ?? {}) as Partial<TodoDeleteRequest>;
+        if (!req.expectedRevision || req.expectedRevision !== stateBefore.revision) {
+          throw new Error("to-dos changed in another tab; reload and try again");
+        }
+        const before = structuredClone(existing);
+        this.todos.splice(existingIdx, 1);
+        this.pushUndoEntry(wsId, [before], []);
+        this.syncTodoCounts();
+        this.snapshot.generatedAt = Date.now();
+        this.emit();
+        return this.workstreamTodoState(wsId) as T;
+      }
+      if (sub === "move" && method === "POST") {
+        const req = (body ?? {}) as Partial<TodoMoveRequest>;
+        if (!req.expectedRevision || req.expectedRevision !== stateBefore.revision) {
+          throw new Error("to-dos changed in another tab; reload and try again");
+        }
+        const targetOwnerKind: TodoOwnerKind = req.ownerKind === "idea" ? "idea" : "workstream";
+        const targetOwnerId = String(req.ownerId ?? existing.ownerId);
+        if (!this.ownerExistsInWorkstream(wsId, targetOwnerId, targetOwnerKind)) {
+          throw new Error("unknown target owner in this workstream");
+        }
+        const side = req.side ?? "before";
+        const neighborId = req.neighborId ?? null;
+        const touched = new Map<string, TodoView>();
+        touched.set(existing.id, structuredClone(existing));
+        const siblings = this.liveWorkstreamTodos(wsId).filter(
+          (t) => t.id !== todoId && t.ownerId === targetOwnerId && t.ownerKind === targetOwnerKind && t.completed === existing.completed,
+        );
+        let insertAt = siblings.length;
+        if (neighborId !== null) {
+          const idx = siblings.findIndex((t) => t.id === neighborId);
+          if (idx < 0) throw new Error("neighbor to-do must belong to the target owner with the same completion state");
+          insertAt = side === "before" ? idx : idx + 1;
+        }
+        const origOwnerId = existing.ownerId;
+        const origOwnerKind = existing.ownerKind;
+        const now = Date.now();
+        const orderedIds = [...siblings.slice(0, insertAt).map((t) => t.id), existing.id, ...siblings.slice(insertAt).map((t) => t.id)];
+        for (let i = 0; i < orderedIds.length; i++) {
+          const item = this.todos.find((t) => t.id === orderedIds[i]!)!;
+          if (item.ownerId !== targetOwnerId || item.ownerKind !== targetOwnerKind || item.position !== i + 1) {
+            if (!touched.has(item.id)) touched.set(item.id, structuredClone(item));
+            item.ownerId = targetOwnerId;
+            item.ownerKind = targetOwnerKind;
+            item.position = i + 1;
+            item.revision += 1;
+            item.updatedAt = now;
+          }
+        }
+        if (origOwnerId !== targetOwnerId || origOwnerKind !== targetOwnerKind) {
+          const rest = this.liveWorkstreamTodos(wsId).filter(
+            (t) => t.ownerId === origOwnerId && t.ownerKind === origOwnerKind && t.completed === existing.completed,
+          );
+          for (let i = 0; i < rest.length; i++) {
+            const item = this.todos.find((t) => t.id === rest[i]!.id)!;
+            if (item.position !== i + 1) {
+              if (!touched.has(item.id)) touched.set(item.id, structuredClone(item));
+              item.position = i + 1;
+              item.revision += 1;
+              item.updatedAt = now;
+            }
+          }
+        }
+        this.pushUndoEntry(wsId, [...touched.values()], []);
+        this.syncTodoCounts();
+        this.snapshot.generatedAt = now;
+        this.emit();
+        return this.workstreamTodoState(wsId) as T;
+      }
+    }
+
     throw new Error(`Fixture mode blocked unsupported route: ${method} ${rawPath}`);
   }
 }
@@ -730,6 +1106,7 @@ export function getRuntimeFixture(): FixtureInitResult {
       store: activeFixture.store,
       pushRefresh: (mutator?: (snap: Snapshot) => void) => activeFixture?.store?.pushRefresh(mutator),
       capturedWrites: () => activeFixture?.store?.capturedWrites ?? [],
+      simulateExternalTodoEdit: (wsId: string, body?: string) => activeFixture?.store?.simulateExternalTodoEdit(wsId, body),
     };
   }
   return activeFixture;
