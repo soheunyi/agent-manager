@@ -492,6 +492,8 @@ export interface Snapshot {
   remoteInventory?: RemoteInventorySnapshot;
   /** Per-workstream M1b sticky-note to-do counts and optimistic state revision. */
   todoCounts?: Record<string, TodoSummaryView>;
+  /** M2a three-state attention triage summary & revision (no full message bodies). */
+  triage?: AttentionTriageSnapshot;
   /** Per-workstream M5b passive peer mailbox counters (never includes message bodies). */
   peerEdgeCounts?: Record<string, PeerEdgeCountSummary>;
 }
@@ -985,6 +987,127 @@ export interface TodoUndoResult extends WorkstreamTodosView {
   undone: boolean;
   skippedOrphaned: number;
   note: string | null;
+}
+
+// M2a: Separate-cache transcript indexer, full-message search & three-state attention triage.
+
+export type TranscriptProvider = "codex" | "claude";
+
+/** Explicit transcript coverage state for an agent/session (never inferred by fuzzy title). */
+export type TranscriptCoverage = "indexed" | "metadata_only" | "unmatched" | "ambiguous";
+
+/** Three-state attention level (red > blue > clear). */
+export type AttentionState = "unread" | "new" | "clear";
+
+export interface SessionAttentionView {
+  /** Explicit join key (e.g. "codex:<threadId>", "claude:<cliSessionId>", or agent key for metadata_only). */
+  sessionId: string;
+  /** Agent manager key when joined to a known AgentView (null if orphan indexed session). */
+  agentKey: string | null;
+  /** Explicit join/coverage status. */
+  coverage: TranscriptCoverage;
+  /** Number of human-attention assistant messages with seq > humanSeenSeq. */
+  unreadCount: number;
+  /** True when the session was newly discovered after initial seeding and not yet acknowledged by human. */
+  hasNew: boolean;
+  /** Computed three-state triage level: "unread" (red) > "new" (blue) > "clear". */
+  state: AttentionState;
+  /** Highest assistant message seq currently indexed for this session. */
+  latestAssistantSeq: number;
+  /** Durable message_uid of the latest assistant message (survives rebuild seq shifts). */
+  latestAssistantUid?: string | null;
+  /** Last message seq acknowledged by the human (independent of agent messages.read_at). */
+  humanSeenSeq: number;
+  /** Last indexed message timestamp or metadata freshness timestamp (epoch ms). */
+  freshnessAt: number | null;
+}
+
+export interface AttentionTriageSnapshot {
+  /** Monotonic revision token for SSE change detection. */
+  revision: string;
+  /** Epoch ms of last completed indexer pass (null before first pass). */
+  lastIndexedAt: number | null;
+  /** True while background backfill is actively indexing. */
+  indexing: boolean;
+  /** Per-agent attention summaries keyed by AgentView.key (no full message bodies). */
+  byAgentKey: Record<string, SessionAttentionView>;
+  /** Per-session summaries keyed by explicit sessionId (covers indexed sessions even if agent is offline). */
+  bySessionId: Record<string, SessionAttentionView>;
+  /** Aggregate unread assistant message count across visible sessions. */
+  totalUnread: number;
+  /** Aggregate count of newly discovered sessions awaiting human acknowledgement. */
+  totalNew: number;
+}
+
+export interface TranscriptMessageView {
+  seq: number;
+  sessionId: string;
+  provider: TranscriptProvider;
+  sourceSessionId: string;
+  role: "user" | "assistant";
+  body: string;
+  at: number;
+}
+
+export interface TranscriptSearchHit {
+  seq: number;
+  sessionId: string;
+  provider: TranscriptProvider;
+  role: "user" | "assistant";
+  snippet: string;
+  body: string;
+  at: number;
+  agentKey: string | null;
+  agentTitle: string | null;
+  workstreamId: string | null;
+  ideaId: string | null;
+}
+
+export interface TranscriptSearchResponse {
+  query: string;
+  hits: TranscriptSearchHit[];
+  total: number;
+}
+
+export interface TranscriptSessionMetaView {
+  sessionId: string;
+  provider: TranscriptProvider;
+  sourceSessionId: string;
+  title: string;
+  firstAt: number | null;
+  lastAt: number | null;
+  totalMessages: number;
+  retainedMessages: number;
+}
+
+export interface TranscriptHistoryResponse {
+  sessionId: string;
+  coverage: TranscriptCoverage;
+  messages: TranscriptMessageView[];
+  hasMore: boolean;
+  latestAssistantSeq: number;
+  latestAssistantUid?: string | null;
+  humanSeenSeq: number;
+  sessionMeta?: TranscriptSessionMetaView | null;
+}
+
+export interface MarkReadItem {
+  sessionId: string;
+  /** Exact high-water seq displayed to the human so newer messages arriving mid-click are never erased. */
+  displayedHighWaterSeq: number;
+  /** Optional stable message_uid for the displayed high-water message (resolves safely even across index rebuilds). */
+  displayedHighWaterUid?: string | null;
+  /** Defaults to true: acknowledges newly discovered sessions (clears blue border). */
+  markSeenNew?: boolean;
+}
+
+export interface MarkReadRequest {
+  items: MarkReadItem[];
+}
+
+export interface MarkReadResponse {
+  updated: number;
+  triage: AttentionTriageSnapshot;
 }
 
 // M3: Durable Push Notifications & Privacy Boundary (registry.db: notification_deliveries).

@@ -18,6 +18,7 @@ import {
   type ProviderUsage,
   type Snapshot,
   type TodoView,
+  type TranscriptMessageView,
   type WorkstreamView,
 } from "../../../shared/types.ts";
 import type { TimelineResponse } from "../../../shared/timeline.ts";
@@ -33,6 +34,8 @@ export interface FixtureDataset {
   boards: Record<string, BoardReadView>;
   boardTopics: Record<string, BoardTopicDetailView>;
   todos?: TodoView[];
+  transcripts?: TranscriptMessageView[];
+  readCursors?: Record<string, { humanSeenNew: boolean; humanSeenSeq: number }>;
   peerExchanges?: PeerExchangeView[];
   peerEdgeCursors?: PeerEdgeCursorView[];
 }
@@ -848,6 +851,49 @@ export function buildDefaultM1aDataset(name = "default"): FixtureDataset {
     },
   ];
 
+  const transcripts: TranscriptMessageView[] = [
+    {
+      seq: 1,
+      sessionId: "claude:cli-fixture-ui",
+      provider: "claude",
+      sourceSessionId: "cli-fixture-ui",
+      role: "user",
+      body: "Verify responsive inspector docking and 한국어 검색 테스트 at 360px and 1120px.",
+      at: BASE_TIME - 18 * MIN,
+    },
+    {
+      seq: 2,
+      sessionId: "claude:cli-fixture-ui",
+      provider: "claude",
+      sourceSessionId: "cli-fixture-ui",
+      role: "assistant",
+      body: "Confirmed docked/overlay/sheet transitions with zero overflow and 배포했습니다 in fixture preview.",
+      at: BASE_TIME - 5 * MIN,
+    },
+    {
+      seq: 3,
+      sessionId: "codex:fixture-ord-orch",
+      provider: "codex",
+      sourceSessionId: "fixture-ord-orch",
+      role: "user",
+      body: "Summarize M2a single-store indexing readiness.",
+      at: BASE_TIME - 10 * MIN,
+    },
+    {
+      seq: 4,
+      sessionId: "codex:fixture-ord-orch",
+      provider: "codex",
+      sourceSessionId: "fixture-ord-orch",
+      role: "assistant",
+      body: "Incremental FTS5 indexing runs off the 5 s loop without stalling snapshots.",
+      at: BASE_TIME - 3 * MIN,
+    },
+  ];
+  const readCursors: Record<string, { humanSeenNew: boolean; humanSeenSeq: number }> = {
+    "claude:cli-fixture-ui": { humanSeenNew: true, humanSeenSeq: 1 }, // seq 2 is unread (red)
+    "codex:fixture-ord-orch": { humanSeenNew: false, humanSeenSeq: 4 }, // newly discovered (blue)
+  };
+
   const peerExchanges: PeerExchangeView[] = [
     {
       id: "peer-ord-1",
@@ -902,6 +948,8 @@ export function buildDefaultM1aDataset(name = "default"): FixtureDataset {
     boards: { [wsOrdinary.id]: boardRead },
     boardTopics: { [topic1.id]: boardTopicDetail },
     todos,
+    transcripts,
+    readCursors,
     peerExchanges,
     peerEdgeCursors: [],
   };
