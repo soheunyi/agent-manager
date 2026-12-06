@@ -13,6 +13,10 @@ import type {
   IdeaDetail,
   IdeaLinkView,
   MessageView,
+  NotificationChannel,
+  NotificationDeliveriesResponse,
+  NotificationDeliveryStatus,
+  NotificationStatusView,
   PromptRequest,
   RemoteInventorySnapshot,
   TodoCreateRequest,
@@ -235,4 +239,23 @@ export function deleteTodo(todoId: string, body: TodoDeleteRequest): Promise<Wor
 
 export function undoWorkstreamTodo(workstreamId: string, body: TodoUndoRequest): Promise<TodoUndoResult> {
   return request("POST", `/api/workstreams/${workstreamId}/todos/undo`, body);
+}
+
+// M3: Read-only push notification status and durable delivery log.
+
+export function readNotificationStatus(): Promise<NotificationStatusView> {
+  return request("GET", "/api/notifications/status");
+}
+
+export function readNotificationDeliveries(opts?: {
+  limit?: number;
+  channel?: NotificationChannel;
+  status?: NotificationDeliveryStatus;
+}): Promise<NotificationDeliveriesResponse> {
+  const params = new URLSearchParams();
+  if (opts?.limit !== undefined) params.set("limit", String(opts.limit));
+  if (opts?.channel) params.set("channel", opts.channel);
+  if (opts?.status) params.set("status", opts.status);
+  const qs = params.toString();
+  return request("GET", `/api/notifications/deliveries${qs ? `?${qs}` : ""}`);
 }
