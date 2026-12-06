@@ -9,6 +9,9 @@ import type {
   BoardTopicDetailView,
   BoardTopicView,
   BoardUserMessageRequest,
+  ExperimentLogMetricsResponse,
+  ExperimentLogSourceView,
+  ExperimentLogTailResponse,
   FindingView,
   IdeaDetail,
   IdeaLinkView,
@@ -17,7 +20,12 @@ import type {
   PhoneCredentialCreateResponse,
   PhoneCredentialRevokeResponse,
   PhoneStatusView,
+  NotificationChannel,
+  NotificationDeliveriesResponse,
+  NotificationDeliveryStatus,
+  NotificationStatusView,
   PromptRequest,
+  RegisterExperimentLogRequest,
   RemoteInventorySnapshot,
   TodoCreateRequest,
   TodoDeleteRequest,
@@ -26,6 +34,7 @@ import type {
   TodoUndoRequest,
   TodoUndoResult,
   TodoView,
+  WorkstreamExperimentLogsResponse,
   WorkstreamTodosView,
 } from "../../shared/types.ts";
 import type { TimelineResponse } from "../../shared/timeline.ts";
@@ -253,4 +262,56 @@ export function issuePhoneCredential(body: PhoneCredentialCreateRequest): Promis
 
 export function revokePhoneCredential(id: string): Promise<PhoneCredentialRevokeResponse> {
   return request("DELETE", `/api/phone/credentials/${id}`);
+}
+
+// M4b: Bounded registered experiment logs & structured metrics (never placed in Snapshot/SSE).
+
+export function listExperimentLogs(workstreamId: string): Promise<WorkstreamExperimentLogsResponse> {
+  return request("GET", `/api/workstreams/${workstreamId}/experiment-logs`);
+}
+
+export function registerExperimentLog(
+  workstreamId: string,
+  body: RegisterExperimentLogRequest,
+): Promise<{ source: ExperimentLogSourceView }> {
+  return request("POST", `/api/workstreams/${workstreamId}/experiment-logs`, body);
+}
+
+export function deleteExperimentLog(sourceId: string): Promise<{ sourceId: string; deleted: true }> {
+  return request("DELETE", `/api/experiment-logs/${sourceId}`);
+}
+
+export function tailExperimentLog(sourceId: string, bytes?: number): Promise<ExperimentLogTailResponse> {
+  const qs = bytes !== undefined ? `?bytes=${encodeURIComponent(String(bytes))}` : "";
+  return request("GET", `/api/experiment-logs/${sourceId}/tail${qs}`);
+}
+
+export function readExperimentMetrics(
+  sourceId: string,
+  opts: { runId?: string; bytes?: number } = {},
+): Promise<ExperimentLogMetricsResponse> {
+  const params = new URLSearchParams();
+  if (opts.runId) params.set("runId", opts.runId);
+  if (opts.bytes !== undefined) params.set("bytes", String(opts.bytes));
+  const qs = params.toString();
+  return request("GET", `/api/experiment-logs/${sourceId}/metrics${qs ? `?${qs}` : ""}`);
+}
+
+// M3: Read-only push notification status and durable delivery log.
+
+export function readNotificationStatus(): Promise<NotificationStatusView> {
+  return request("GET", "/api/notifications/status");
+}
+
+export function readNotificationDeliveries(opts?: {
+  limit?: number;
+  channel?: NotificationChannel;
+  status?: NotificationDeliveryStatus;
+}): Promise<NotificationDeliveriesResponse> {
+  const params = new URLSearchParams();
+  if (opts?.limit !== undefined) params.set("limit", String(opts.limit));
+  if (opts?.channel) params.set("channel", opts.channel);
+  if (opts?.status) params.set("status", opts.status);
+  const qs = params.toString();
+  return request("GET", `/api/notifications/deliveries${qs ? `?${qs}` : ""}`);
 }

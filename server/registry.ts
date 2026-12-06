@@ -8,7 +8,14 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { IDEA_STATUSES, ROLES, type AgentPatch, type AgentView, type IdeaPending, type IdeaStatus, type Role } from "../shared/types.ts";
 import { BoardStore, deleteWorkstreamBoards, migrateBoardTables } from "./boardStore.ts";
+import {
+  ExperimentLogStore,
+  deleteWorkstreamExperimentLogs,
+  detachIdeaExperimentLogs,
+  migrateExperimentLogTables,
+} from "./experimentLogs.ts";
 import { IdeaLinkStore, deleteIdeaLinksForIdea, deleteWorkstreamIdeaLinks, migrateIdeaLinkTables } from "./ideaLinks.ts";
+import { NotificationStore, migrateNotificationTables } from "./notificationStore.ts";
 import { TodoStore, deleteIdeaTodos, deleteWorkstreamTodos, migrateTodoTables } from "./todoStore.ts";
 import { PhoneCredentialStore, migratePhoneCredentialTables } from "./phoneCredentials.ts";
 import { codexPaneSession, codexThreadNames, titleName, type CodexPaneSessionMatch } from "./codexThreads.ts";
@@ -196,6 +203,8 @@ export class Registry {
   readonly ideaLinks: IdeaLinkStore;
   readonly todos: TodoStore;
   readonly phoneCredentials: PhoneCredentialStore;
+  readonly experimentLogs: ExperimentLogStore;
+  readonly notifications: NotificationStore;
   /** Agent id -> last recorded status. Loaded lazily from status_events. */
   private lastStatus: Map<string, string> | null = null;
   private lastPruneAt = 0;
@@ -332,6 +341,10 @@ export class Registry {
     this.todos = new TodoStore(this.db);
     migratePhoneCredentialTables(this.db);
     this.phoneCredentials = new PhoneCredentialStore(this.db);
+    migrateExperimentLogTables(this.db);
+    this.experimentLogs = new ExperimentLogStore(this.db);
+    migrateNotificationTables(this.db);
+    this.notifications = new NotificationStore(this.db);
     if (file !== ":memory:") {
       for (const p of [file, `${file}-wal`, `${file}-shm`]) {
         try {
@@ -1411,6 +1424,7 @@ export class Registry {
       deleteWorkstreamIdeaLinks(this.db, id);
       deleteWorkstreamBoards(this.db, id);
       deleteWorkstreamTodos(this.db, id);
+      deleteWorkstreamExperimentLogs(this.db, id);
       this.db.prepare("delete from workstream_threads where workstream_id = ?").run(id);
       this.db.prepare("delete from workstreams where id = ?").run(id);
       this.db.exec("commit");
@@ -1624,6 +1638,7 @@ export class Registry {
       this.db.prepare("delete from agent_ideas where idea_id = ?").run(id);
       deleteIdeaLinksForIdea(this.db, id);
       deleteIdeaTodos(this.db, id);
+      detachIdeaExperimentLogs(this.db, id);
       this.db.prepare("delete from ideas where id = ?").run(id);
       this.db.exec("commit");
     } catch (err) {

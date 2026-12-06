@@ -12,6 +12,11 @@ import type {
   BoardTopicDetailView,
   BoardTopicView,
   BoardUserMessageRequest,
+  ExperimentLogKind,
+  ExperimentLogMetricsResponse,
+  ExperimentLogSourceView,
+  ExperimentLogTailResponse,
+  ExperimentRunRootView,
   FindingView,
   IdeaDetail,
   IdeaLinkView,
@@ -23,6 +28,12 @@ import type {
   PhoneCredentialRevokeResponse,
   PhoneCredentialView,
   PhoneStatusView,
+  RegisterExperimentLogRequest,
+  NotificationChannel,
+  NotificationDeliveriesResponse,
+  NotificationDeliveryStatus,
+  NotificationDeliveryView,
+  NotificationStatusView,
   Snapshot,
   TodoCreateRequest,
   TodoDeleteRequest,
@@ -33,10 +44,19 @@ import type {
   TodoUndoRequest,
   TodoUndoResult,
   TodoView,
+  WorkstreamExperimentLogsResponse,
   WorkstreamTodosView,
 } from "../../shared/types.ts";
-import { BOARD_PRESET_ROLES, TODO_UNDO_LIMIT } from "../../shared/types.ts";
 import { buildPhoneHandoffGuide, buildPhoneSetupInstructions } from "../../shared/phoneProjection.ts";
+import {
+  BOARD_PRESET_ROLES,
+  EXPERIMENT_LOG_BOUNDS,
+  EXPERIMENT_LOG_KINDS,
+  NOTIFICATION_CHANNELS,
+  NOTIFICATION_DELIVERY_STATUSES,
+  TODO_UNDO_LIMIT,
+} from "../../shared/types.ts";
+import { parseMetricsJsonl } from "../../shared/experimentMetrics.ts";
 import type { TimelineResponse } from "../../shared/timeline.ts";
 import { loadFixtureDataset, type FixtureDataset } from "./fixtures/m1aFixtures.ts";
 
@@ -130,9 +150,13 @@ export class FixtureStore {
   private boards: Record<string, BoardReadView>;
   private boardTopics: Record<string, BoardTopicDetailView>;
   private todos: TodoView[];
+  private notificationDeliveries: NotificationDeliveryView[] = [];
   private undoStack: FixtureUndoEntry[] = [];
   private nextUndoSeq = 1;
   private phoneCredentials: PhoneCredentialView[] = [];
+  private experimentRoots: ExperimentRunRootView[] = [];
+  private experimentLogSources: ExperimentLogSourceView[] = [];
+  private experimentLogContents: Record<string, string> = {};
   private listeners = new Set<(snapshot: Snapshot) => void>();
   private nextId = 1;
 
@@ -151,7 +175,79 @@ export class FixtureStore {
     this.boards = cloned.boards;
     this.boardTopics = cloned.boardTopics;
     this.todos = cloned.todos ?? [];
+    this.seedExperimentLogs();
     this.syncTodoCounts();
+  }
+
+  private seedExperimentLogs(): void {
+    const now = this.snapshot.generatedAt || Date.now();
+    const workstreams = this.snapshot.workstreams ?? [];
+    for (let i = 0; i < workstreams.length; i++) {
+      const ws = workstreams[i]!;
+      this.experimentRoots.push({
+        rootId: "local-runs",
+        workstreamId: ws.id,
+        hostId: "local",
+        label: "Local runs",
+        enabled: true,
+      });
+      if (i === 0) {
+        const wsIdea = (this.snapshot.ideas ?? []).find((idea) => idea.workstreamId === ws.id);
+        const textId = `11111111-1111-4111-8111-${String(i + 1).padStart(12, "0")}`;
+        const metricsId = `22222222-2222-4222-8222-${String(i + 1).padStart(12, "0")}`;
+        this.experimentLogSources.push(
+          {
+            sourceId: textId,
+            workstreamId: ws.id,
+            ideaId: wsIdea?.id ?? null,
+            hostId: "local",
+            rootId: "local-runs",
+            relPath: "exp-01/train.log",
+            kind: "text",
+            label: "exp-01 train.log",
+            createdAt: now - 600_000,
+            updatedAt: now - 600_000,
+            createdBy: "user",
+          },
+          {
+            sourceId: metricsId,
+            workstreamId: ws.id,
+            ideaId: wsIdea?.id ?? null,
+            hostId: "local",
+            rootId: "local-runs",
+            relPath: "exp-01/metrics.jsonl",
+            kind: "metrics_jsonl",
+            label: "exp-01 metrics.jsonl",
+            createdAt: now - 590_000,
+            updatedAt: now - 590_000,
+            createdBy: "user",
+          },
+        );
+        this.experimentLogContents[textId] =
+          "[00:00:01] init seed=42 batch_size=32\n" +
+          "[00:00:12] step=10 loss=1.4210 acc=0.58\n" +
+          "[00:00:24] step=20 loss=0.8920 acc=0.79\n";
+        this.experimentLogContents[metricsId] =
+          JSON.stringify({
+            runId: "exp-01",
+            attempt: 1,
+            step: 10,
+            timestamp: now - 120_000,
+            metrics: { loss: 1.421, acc: 0.58 },
+            units: { loss: "nll", acc: "ratio" },
+          }) +
+          "\n" +
+          JSON.stringify({
+            runId: "exp-01",
+            attempt: 1,
+            step: 20,
+            timestamp: now - 60_000,
+            metrics: { loss: 0.892, acc: 0.79 },
+            units: { loss: "nll", acc: "ratio" },
+          }) +
+          "\n";
+      }
+    }
   }
 
   private ownerExistsInWorkstream(wsId: string, ownerId: string, ownerKind: TodoOwnerKind): boolean {
@@ -307,6 +403,98 @@ export class FixtureStore {
       return structuredClone({ ...this.timeline, since, until }) as T;
     }
 
+    // M3: Read-only push notification status & delivery log (all channels disabled by default in fixture mode)
+    if (pathname === "/api/notifications/status" || pathname === "/api/notifications/deliveries") {
+      if (method !== "GET") {
+        throw new Error("notification endpoints are read-only");
+      }
+      if (pathname === "/api/notifications/status") {
+        const counts = {
+          pending: 0,
+          delivered: 0,
+          failed: 0,
+          suppressed: 0,
+          recovered: 0,
+          total: this.notificationDeliveries.length,
+        };
+        for (const d of this.notificationDeliveries) counts[d.status] += 1;
+        const status: NotificationStatusView = {
+          enabled: false,
+          privacy: {
+            pushEnabled: false,
+            includeTitles: false,
+            redactedByDefault: true,
+            clickAction: "navigate_only",
+          },
+          channels: [
+            {
+              channel: "telegram",
+              enabled: false,
+              configured: false,
+              outbound: true,
+              cooldownMs: 60_000,
+              lastAttemptAt: null,
+              lastDeliveredAt: null,
+              lastError: null,
+              reason: "disabled by default (fixture mode never sends outbound notifications)",
+            },
+            {
+              channel: "webhook",
+              enabled: false,
+              configured: false,
+              outbound: true,
+              cooldownMs: 60_000,
+              lastAttemptAt: null,
+              lastDeliveredAt: null,
+              lastError: null,
+              reason: "disabled by default (fixture mode never sends outbound notifications)",
+            },
+            {
+              channel: "macos",
+              enabled: false,
+              configured: false,
+              outbound: false,
+              cooldownMs: 60_000,
+              lastAttemptAt: null,
+              lastDeliveredAt: null,
+              lastError: null,
+              reason: "disabled by default (set AM_MACOS_NOTIFICATIONS=1)",
+            },
+          ],
+          counts,
+          activeEpisodes: this.notificationDeliveries.filter((d) => d.active).length,
+          updatedAt: this.snapshot.generatedAt,
+        };
+        return structuredClone(status) as T;
+      }
+      const rawLimit = url.searchParams.get("limit");
+      let limit = 50;
+      if (rawLimit !== null && rawLimit.trim() !== "") {
+        const n = Number(rawLimit);
+        if (!Number.isInteger(n) || n < 1 || n > 200) {
+          throw new Error("limit must be an integer between 1 and 200");
+        }
+        limit = n;
+      }
+      const rawChannel = url.searchParams.get("channel")?.trim();
+      if (rawChannel && !(NOTIFICATION_CHANNELS as readonly string[]).includes(rawChannel)) {
+        throw new Error("channel must be telegram, webhook, or macos");
+      }
+      const rawStatus = url.searchParams.get("status")?.trim();
+      if (rawStatus && !(NOTIFICATION_DELIVERY_STATUSES as readonly string[]).includes(rawStatus)) {
+        throw new Error("status must be pending, delivered, failed, suppressed, or recovered");
+      }
+      const filtered = this.notificationDeliveries
+        .filter((d) => (!rawChannel || d.channel === (rawChannel as NotificationChannel)))
+        .filter((d) => (!rawStatus || d.status === (rawStatus as NotificationDeliveryStatus)))
+        .sort((a, b) => b.updatedAt - a.updatedAt || b.id - a.id);
+      const out: NotificationDeliveriesResponse = {
+        deliveries: filtered.slice(0, limit),
+        total: filtered.length,
+      };
+      return structuredClone(out) as T;
+    }
+
     // Agents
     const agentMatch = pathname.match(/^\/api\/agents\/([^/]+)(?:\/(output|messages|open|prompt))?$/);
     if (agentMatch) {
@@ -396,6 +584,10 @@ export class FixtureStore {
         this.snapshot.ideas = (this.snapshot.ideas ?? []).filter((i) => i.workstreamId !== wsId);
         this.todos = this.todos.filter((t) => t.workstreamId !== wsId);
         this.undoStack = this.undoStack.filter((u) => u.workstreamId !== wsId);
+        const removedSources = this.experimentLogSources.filter((s) => s.workstreamId === wsId);
+        for (const s of removedSources) delete this.experimentLogContents[s.sourceId];
+        this.experimentLogSources = this.experimentLogSources.filter((s) => s.workstreamId !== wsId);
+        this.experimentRoots = this.experimentRoots.filter((r) => r.workstreamId !== wsId);
         this.syncTodoCounts();
         this.snapshot.generatedAt = Date.now();
         this.emit();
@@ -675,6 +867,9 @@ export class FixtureStore {
         }
         this.snapshot.ideas = allIdeas.filter((i) => i.id !== id);
         this.snapshot.ideaLinks = (this.snapshot.ideaLinks ?? []).filter((l) => l.ideaAId !== id && l.ideaBId !== id);
+        for (const src of this.experimentLogSources) {
+          if (src.ideaId === id) src.ideaId = null;
+        }
         this.cleanupIdeaTodos(id);
         this.snapshot.generatedAt = Date.now();
         this.emit();
@@ -693,6 +888,9 @@ export class FixtureStore {
         } else if (idea.pending === "new") {
           this.snapshot.ideas = allIdeas.filter((i) => i.id !== id);
           this.snapshot.ideaLinks = (this.snapshot.ideaLinks ?? []).filter((l) => l.ideaAId !== id && l.ideaBId !== id);
+          for (const src of this.experimentLogSources) {
+            if (src.ideaId === id) src.ideaId = null;
+          }
           this.cleanupIdeaTodos(id);
         } else {
           idea.pending = null;
@@ -1119,6 +1317,184 @@ export class FixtureStore {
         disconnectedStreams: 0,
       };
       return out as T;
+    }
+
+    // M4b: Bounded registered experiment logs & structured metrics
+    const wsExpLogsMatch = pathname.match(/^\/api\/workstreams\/([^/]+)\/experiment-logs$/);
+    if (wsExpLogsMatch) {
+      const wsId = decodeURIComponent(wsExpLogsMatch[1]!);
+      if (!(this.snapshot.workstreams ?? []).some((w) => w.id === wsId)) {
+        throw new Error(`Fixture workstream not found: ${wsId}`);
+      }
+      if (method === "GET") {
+        const out: WorkstreamExperimentLogsResponse = {
+          workstreamId: wsId,
+          remoteLogsEnabled: false,
+          roots: structuredClone(this.experimentRoots.filter((r) => r.workstreamId === wsId)),
+          sources: structuredClone(this.experimentLogSources.filter((s) => s.workstreamId === wsId)),
+        };
+        return out as T;
+      }
+      if (method === "POST") {
+        const req = (body ?? {}) as Partial<RegisterExperimentLogRequest>;
+        const hostId = String(req.hostId ?? "").trim();
+        const rootId = String(req.rootId ?? "").trim();
+        const relPath = String(req.relPath ?? "").trim();
+        const kind = req.kind as ExperimentLogKind;
+        if (!hostId) throw new Error("hostId is required");
+        if (!rootId) throw new Error("rootId is required");
+        if (
+          !relPath ||
+          relPath.includes("\0") ||
+          relPath.includes("\\") ||
+          relPath.startsWith("/") ||
+          /^[A-Za-z]:/.test(relPath) ||
+          relPath.split("/").some((seg) => !seg || seg === "." || seg === "..")
+        ) {
+          throw new Error("relPath must be a safe relative path without traversal");
+        }
+        if (!(EXPERIMENT_LOG_KINDS as readonly string[]).includes(kind)) {
+          throw new Error("kind must be text or metrics_jsonl");
+        }
+        const root = this.experimentRoots.find(
+          (r) => r.workstreamId === wsId && r.rootId === rootId && r.hostId === hostId && r.enabled,
+        );
+        if (!root) {
+          throw new Error(`run root "${rootId}" is not configured for workstream "${wsId}" and host "${hostId}"`);
+        }
+        let ideaId: string | null = null;
+        if (req.ideaId) {
+          const idea = (this.snapshot.ideas ?? []).find((i) => i.id === req.ideaId && i.workstreamId === wsId);
+          if (!idea) throw new Error("idea does not belong to this workstream");
+          ideaId = idea.id;
+        }
+        if (
+          this.experimentLogSources.some(
+            (s) =>
+              s.workstreamId === wsId &&
+              s.hostId === hostId &&
+              s.rootId === rootId &&
+              s.relPath === relPath &&
+              s.kind === kind,
+          )
+        ) {
+          throw new Error("this experiment log source is already registered");
+        }
+        const now = Date.now();
+        const sourceId = `33333333-3333-4333-8333-${String(this.nextId++).padStart(12, "0")}`;
+        const label =
+          typeof req.label === "string" && req.label.trim()
+            ? req.label.trim().slice(0, EXPERIMENT_LOG_BOUNDS.maxLabelLength)
+            : relPath.split("/").pop() ?? relPath;
+        const created: ExperimentLogSourceView = {
+          sourceId,
+          workstreamId: wsId,
+          ideaId,
+          hostId,
+          rootId,
+          relPath,
+          kind,
+          label,
+          createdAt: now,
+          updatedAt: now,
+          createdBy: "user",
+        };
+        this.experimentLogSources.push(created);
+        this.experimentLogContents[sourceId] =
+          kind === "metrics_jsonl"
+            ? `${JSON.stringify({ runId: "fixture-run", attempt: 1, step: 1, timestamp: now, metrics: { loss: 1.0 } })}\n`
+            : `[fixture] registered log ${relPath}\n`;
+        return { source: structuredClone(created) } as T;
+      }
+    }
+
+    const expLogMatch = pathname.match(/^\/api\/experiment-logs\/([^/]+)(?:\/(tail|metrics))?$/);
+    if (expLogMatch) {
+      const sourceId = decodeURIComponent(expLogMatch[1]!);
+      const sub = expLogMatch[2];
+      const idx = this.experimentLogSources.findIndex((s) => s.sourceId === sourceId);
+      if (idx < 0) throw new Error("unknown experiment log source");
+      const source = this.experimentLogSources[idx]!;
+      const now = Date.now();
+
+      if (!sub && method === "DELETE") {
+        this.experimentLogSources.splice(idx, 1);
+        delete this.experimentLogContents[sourceId];
+        return { sourceId, deleted: true } as T;
+      }
+      if (sub === "tail" && method === "GET") {
+        if (source.hostId !== "local") {
+          const out: ExperimentLogTailResponse = {
+            status: "unavailable",
+            source: structuredClone(source),
+            reason: "remote experiment log reads are disabled by default (set AM_REMOTE_LOGS_ENABLED=1 to opt in)",
+            remoteLogsEnabled: false,
+            readAt: now,
+          };
+          return out as T;
+        }
+        const rawBytesParam = url.searchParams.get("bytes");
+        const maxBytes = rawBytesParam
+          ? Math.min(EXPERIMENT_LOG_BOUNDS.maxReadBytes, Math.max(1, Number(rawBytesParam) || EXPERIMENT_LOG_BOUNDS.maxReadBytes))
+          : EXPERIMENT_LOG_BOUNDS.maxReadBytes;
+        const full = this.experimentLogContents[sourceId] ?? "";
+        const enc = new TextEncoder().encode(full);
+        const truncatedStart = enc.length > maxBytes;
+        const slice = truncatedStart ? enc.subarray(enc.length - maxBytes) : enc;
+        let decoded = new TextDecoder().decode(slice);
+        if (truncatedStart) {
+          const nl = decoded.indexOf("\n");
+          if (nl >= 0) decoded = decoded.slice(nl + 1);
+        }
+        const rawLines = decoded.length ? decoded.split("\n") : [];
+        if (rawLines.length > 0 && rawLines[rawLines.length - 1] === "") rawLines.pop();
+        const out: ExperimentLogTailResponse = {
+          status: "ok",
+          source: structuredClone(source),
+          contentType: "text/plain",
+          text: rawLines.join("\n"),
+          lines: rawLines,
+          bytesRead: slice.length,
+          fileSize: enc.length,
+          truncatedStart,
+          truncatedLines: 0,
+          maxBytes,
+          maxLineBytes: EXPERIMENT_LOG_BOUNDS.maxLineBytes,
+          inode: `fixture-${sourceId.slice(0, 8)}`,
+          mtimeMs: source.updatedAt,
+          readAt: now,
+        };
+        return out as T;
+      }
+      if (sub === "metrics" && method === "GET") {
+        if (source.hostId !== "local") {
+          const out: ExperimentLogMetricsResponse = {
+            status: "unavailable",
+            source: structuredClone(source),
+            reason: "remote experiment log reads are disabled by default (set AM_REMOTE_LOGS_ENABLED=1 to opt in)",
+            remoteLogsEnabled: false,
+            readAt: now,
+          };
+          return out as T;
+        }
+        const runId = url.searchParams.get("runId");
+        const full = this.experimentLogContents[sourceId] ?? "";
+        const enc = new TextEncoder().encode(full);
+        const parsed = parseMetricsJsonl(full, { runId });
+        const out: ExperimentLogMetricsResponse = {
+          status: "ok",
+          source: structuredClone(source),
+          parsed,
+          bytesRead: enc.length,
+          fileSize: enc.length,
+          truncatedStart: false,
+          maxBytes: EXPERIMENT_LOG_BOUNDS.maxReadBytes,
+          inode: `fixture-${sourceId.slice(0, 8)}`,
+          mtimeMs: source.updatedAt,
+          readAt: now,
+        };
+        return out as T;
+      }
     }
 
     throw new Error(`Fixture mode blocked unsupported route: ${method} ${rawPath}`);

@@ -20,6 +20,7 @@ import { Following } from "./Following.tsx";
 import { Alerts } from "./Alerts.tsx";
 import { Usage } from "./Usage.tsx";
 import { RemoteHosts } from "./RemoteHosts.tsx";
+import { NotificationStatus } from "./NotificationStatus.tsx";
 import { advisorPlaceText, advisorPlaceTitle } from "./advisoryBoardModel.ts";
 import { ago } from "./format.ts";
 import { allSessionsGroups, dropSuperseded, filterVisibleHelpers, hasReliableStatus } from "../../shared/following.ts";
@@ -500,6 +501,20 @@ export function App() {
     }
   };
   const [tab, setTab] = useStored<Tab>(TAB_KEY, "following", (v): v is Tab => v === "following" || v === "all");
+  const [focusEvent, setFocusEvent] = useState<string | null>(() => {
+    if (typeof window === "undefined") return null;
+    const raw = new URLSearchParams(window.location.search).get("focusEvent")?.trim() ?? "";
+    return /^[A-Za-z0-9_-]{3,64}$/.test(raw) ? raw : null;
+  });
+  const dismissFocusEvent = () => {
+    setFocusEvent(null);
+    if (typeof window === "undefined") return;
+    const u = new URL(window.location.href);
+    if (u.searchParams.has("focusEvent")) {
+      u.searchParams.delete("focusEvent");
+      window.history.replaceState(null, "", u.pathname + u.search + u.hash);
+    }
+  };
   const [showAllTodos, setShowAllTodos] = useState(false);
   const [showPhoneAccess, setShowPhoneAccess] = useState(false);
   const [query, setQuery] = useState("");
@@ -719,6 +734,7 @@ export function App() {
       {snapshot && <Alerts agents={agents} workstreams={workstreams} places={places} flash={flash} usage={snapshot.usage} />}
       {snapshot && <BlockedDispatchAlerts agents={agents} places={places} flash={flash} />}
       {snapshot && <RemoteHosts inventory={snapshot.remoteInventory} workstreams={workstreams} now={now} />}
+      {snapshot && <NotificationStatus now={now} focusEvent={focusEvent} onDismissFocusEvent={dismissFocusEvent} />}
 
       {conn === "no-token" && (
         <p className="notice">Open the link that the server printed at startup. It contains the access token.</p>
