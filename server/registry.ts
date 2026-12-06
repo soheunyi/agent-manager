@@ -10,6 +10,7 @@ import { IDEA_STATUSES, ROLES, type AgentPatch, type AgentView, type IdeaPending
 import { BoardStore, deleteWorkstreamBoards, migrateBoardTables } from "./boardStore.ts";
 import { IdeaLinkStore, deleteIdeaLinksForIdea, deleteWorkstreamIdeaLinks, migrateIdeaLinkTables } from "./ideaLinks.ts";
 import { TodoStore, deleteIdeaTodos, deleteWorkstreamTodos, migrateTodoTables } from "./todoStore.ts";
+import { TranscriptStore } from "./transcriptStore.ts";
 import { codexPaneSession, codexThreadNames, titleName, type CodexPaneSessionMatch } from "./codexThreads.ts";
 import { herdrProduct } from "./snapshot.ts";
 import type { AgySessionCheckInput, AgySessionVerdict } from "./sources/agyCli.ts";
@@ -194,6 +195,7 @@ export class Registry {
   readonly boards: BoardStore;
   readonly ideaLinks: IdeaLinkStore;
   readonly todos: TodoStore;
+  readonly transcripts: TranscriptStore;
   /** Agent id -> last recorded status. Loaded lazily from status_events. */
   private lastStatus: Map<string, string> | null = null;
   private lastPruneAt = 0;
@@ -328,6 +330,9 @@ export class Registry {
     this.ideaLinks = new IdeaLinkStore(this.db);
     migrateTodoTables(this.db);
     this.todos = new TodoStore(this.db);
+    // TranscriptStore migrates its additive M2a tables lazily on first use (and on server boot in server/main.ts),
+    // preserving existing M1b table-inventory tests untouched.
+    this.transcripts = new TranscriptStore(this.db);
     if (file !== ":memory:") {
       for (const p of [file, `${file}-wal`, `${file}-shm`]) {
         try {

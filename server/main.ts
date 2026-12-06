@@ -23,6 +23,7 @@ import type {
   BoardSeatView,
   BoardTopicView,
   TodoSummaryView,
+  AttentionTriageSnapshot,
 } from "../shared/types.ts";
 import type { TimelineResponse } from "../shared/timeline.ts";
 import {
@@ -75,6 +76,8 @@ import type { BoardFlowContext } from "./boardStore.ts";
 import { handleBoardRoute, type BoardRouteContext } from "./boardRoutes.ts";
 import { handleIdeaLinkRoute, type IdeaLinkRouteContext } from "./ideaLinkRoutes.ts";
 import { handleTodoRoute, type TodoRouteContext } from "./todoRoutes.ts";
+import { TranscriptIndexer } from "./transcriptIndexer.ts";
+import { handleTranscriptRoute, type TranscriptRouteContext } from "./transcriptRoutes.ts";
 import { interruptTopic, onBoardSnapshot, onSeatBoardReply, onUserBoardMessage, reviveBoardSeat, startBoardSeat, synthesizeTopic } from "./boardFlow.ts";
 import { BoardOutboxWatcher, collectOutboxTargets } from "./boardOutbox.ts";
 import { remoteInventorySignature } from "../shared/remoteHosts.ts";
@@ -98,6 +101,11 @@ const WEB_DIR = path.join(ROOT, "dist", "web");
 const token = loadOrCreateToken();
 const watcher = new HerdrWatcher(HERDR_SOCKET);
 const registry = new Registry(process.env.AM_REGISTRY ?? REGISTRY_FILE);
+registry.transcripts.ensureMigrated();
+const transcriptIndexer = new TranscriptIndexer(registry.transcripts, {
+  codexDir: process.env.AM_CODEX_SESSIONS_DIR || undefined,
+  claudeDir: process.env.AM_CLAUDE_PROJECTS_DIR || undefined,
+});
 const outboxWatcher = new BoardOutboxWatcher({
   registry,
   getActionContext: actionContext,
@@ -211,6 +219,7 @@ async function refresh(): Promise<void> {
   let boardSeats: BoardSeatView[] = [];
   let boardTopics: BoardTopicView[] = [];
   let todoCounts: Record<string, TodoSummaryView> = {};
+  let triage: AttentionTriageSnapshot | undefined;
   const health = [...raw.health];
   try {
     const herdrOk = raw.health.some((h) => h.source === "herdr" && h.ok);
@@ -287,6 +296,7 @@ async function refresh(): Promise<void> {
     boardSeats = registry.boards.listAllSeatViews(agents);
     boardTopics = registry.boards.listAllTopics();
     todoCounts = registry.todos.workstreamSummaries();
+    triage = registry.transcripts.triageSnapshot(agents);
     health.push({ source: "registry", ok: true, error: null, count: agents.length });
   } catch (err) {
     health.push({ source: "registry", ok: false, error: err instanceof Error ? err.message : String(err), count: 0 });
@@ -313,6 +323,7 @@ async function refresh(): Promise<void> {
     boardTopics,
     ...(remoteInventory ? { remoteInventory } : {}),
     todoCounts,
+    ...(triage ? { triage } : {}),
   };
   snapshot = next;
   await dispatchRuntime.syncLiveLaunchArgs(next, rawHerdrAgents).catch(() => undefined);
@@ -342,6 +353,7 @@ async function refresh(): Promise<void> {
     boardTopics,
     remoteInventory: remoteInventorySignature(remoteInventory),
     todoCounts,
+    triage: triage ? { revision: triage.revision, totalUnread: triage.totalUnread, totalNew: triage.totalNew } : null,
   });
   if (body === snapshotBody) return;
   snapshotBody = body;
@@ -615,6 +627,7 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
   if (await handleBoardRoute(boardRouteContext(), req, res, url, method)) return;
   if (await handleIdeaLinkRoute(ideaLinkRouteContext(), req, res, url, method)) return;
   if (await handleTodoRoute(todoRouteContext(), req, res, url, method)) return;
+  if (await handleTranscriptRoute(transcriptRouteContext(), req, res, url, method)) return;
   if (url.pathname.startsWith("/api/act/") || url.pathname.startsWith("/api/workstreams") || url.pathname.startsWith("/api/ideas")) {
     await handleWrites(req, res, url, method);
     return;
@@ -748,6 +761,19 @@ function boardRouteContext(): BoardRouteContext {
 function ideaLinkRouteContext(): IdeaLinkRouteContext {
   return {
     actionContext,
+    refresh,
+    sendJson,
+    readJson,
+  };
+}
+
+function transcriptRouteContext(): TranscriptRouteContext {
+  return {
+    store: registry.transcripts,
+    indexer: transcriptIndexer,
+    getAgents: () => snapshot.agents,
+    getWorkstreams: () => snapshot.workstreams ?? [],
+    getIdeas: () => snapshot.ideas ?? [],
     refresh,
     sendJson,
     readJson,
@@ -1216,6 +1242,7 @@ await refresh();
 watcher.start();
 outboxWatcher.start();
 remoteMonitor.start();
+transcriptIndexer.start(4000, scheduleRefresh);
 setInterval(scheduleRefresh, POLL_MS);
 // Keep SSE connections open through idle proxies and browsers.
 setInterval(() => {
@@ -1242,6 +1269,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
     watcher.stop();
     outboxWatcher.stop();
     remoteMonitor.stop();
+    transcriptIndexer.stop();
     server.close();
     registry.close();
     process.exit(0);

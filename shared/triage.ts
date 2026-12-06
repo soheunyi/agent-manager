@@ -1,0 +1,231 @@
+// Pure M2a identity join and canonical parent attention rollup logic.
+// Explicit identity joins only (never fuzzy title joins); canonical descendants only (never M5 collab edges).
+
+import type {
+  AgentView,
+  AttentionState,
+  AttentionTriageSnapshot,
+  IdeaView,
+  MarkReadItem,
+  SessionAttentionView,
+  TranscriptCoverage,
+  WorkstreamView,
+} from "./types.ts";
+
+export interface ExplicitSessionJoin {
+  sessionId: string | null;
+  provider: "codex" | "claude" | "agy" | "other";
+  coverageHint: "eligible" | "metadata_only" | "unmatched";
+}
+
+/**
+ * Resolves an agent's explicit transcript session join key.
+ * - Codex: verified thread ID (`app.id` on codex-app, or `herdr.sessionId` on herdr codex)
+ * - Claude: verified `cliSessionId` (`app.cliSessionId` on claude-app, or `herdr.sessionId` on herdr claude)
+ * - Antigravity: metadata-only (no transcript body source)
+ * Never uses title or fuzzy matching.
+ */
+export function resolveExplicitTranscriptSession(agent: AgentView): ExplicitSessionJoin {
+  if (agent.source === "agy-app" || agent.kind === "agy") {
+    const id = agent.app?.id ?? agent.herdr?.agentSession ?? agent.key;
+    return { sessionId: `agy:${id}`, provider: "agy", coverageHint: "metadata_only" };
+  }
+  if (agent.source === "codex-app") {
+    const id = agent.app?.id?.trim();
+    return id
+      ? { sessionId: `codex:${id}`, provider: "codex", coverageHint: "eligible" }
+      : { sessionId: null, provider: "codex", coverageHint: "unmatched" };
+  }
+  if (agent.source === "claude-app") {
+    const cliId = agent.app?.cliSessionId?.trim();
+    return cliId
+      ? { sessionId: `claude:${cliId}`, provider: "claude", coverageHint: "eligible" }
+      : { sessionId: null, provider: "claude", coverageHint: "unmatched" };
+  }
+  if (agent.source === "herdr") {
+    const sid = agent.herdr?.agentSession?.trim();
+    if (agent.kind === "codex") {
+      return sid
+        ? { sessionId: `codex:${sid}`, provider: "codex", coverageHint: "eligible" }
+        : { sessionId: null, provider: "codex", coverageHint: "unmatched" };
+    }
+    if (agent.kind === "claude") {
+      return sid
+        ? { sessionId: `claude:${sid}`, provider: "claude", coverageHint: "eligible" }
+        : { sessionId: null, provider: "claude", coverageHint: "unmatched" };
+    }
+  }
+  return { sessionId: null, provider: "other", coverageHint: "unmatched" };
+}
+
+/**
+ * Resolves explicit session joins across all agents, marking any duplicate sessionId claims
+ * across distinct non-stopped agents as `ambiguous` instead of silently picking one.
+ */
+export function resolveAgentSessionJoins(
+  agents: readonly AgentView[],
+): Map<string, { sessionId: string | null; coverage: Exclude<TranscriptCoverage, "indexed"> | "eligible" }> {
+  const counts = new Map<string, number>();
+  const raw = new Map<string, ExplicitSessionJoin>();
+  for (const agent of agents) {
+    const j = resolveExplicitTranscriptSession(agent);
+    raw.set(agent.key, j);
+    if (j.coverageHint === "eligible" && j.sessionId && !agent.stopped) {
+      counts.set(j.sessionId, (counts.get(j.sessionId) ?? 0) + 1);
+    }
+  }
+  const out = new Map<string, { sessionId: string | null; coverage: Exclude<TranscriptCoverage, "indexed"> | "eligible" }>();
+  for (const agent of agents) {
+    const j = raw.get(agent.key)!;
+    if (j.coverageHint === "metadata_only") {
+      out.set(agent.key, { sessionId: j.sessionId, coverage: "metadata_only" });
+    } else if (j.coverageHint === "unmatched" || !j.sessionId) {
+      out.set(agent.key, { sessionId: null, coverage: "unmatched" });
+    } else if (!agent.stopped && (counts.get(j.sessionId) ?? 0) > 1) {
+      out.set(agent.key, { sessionId: j.sessionId, coverage: "ambiguous" });
+    } else {
+      out.set(agent.key, { sessionId: j.sessionId, coverage: "eligible" });
+    }
+  }
+  return out;
+}
+
+export interface RollupAttention {
+  state: AttentionState;
+  unreadCount: number;
+  newCount: number;
+  /** Displayed (sessionId, displayedHighWaterSeq) pairs for safe bulk Mark-as-read. */
+  markReadItems: MarkReadItem[];
+}
+
+function mergeState(unreadCount: number, newCount: number): AttentionState {
+  if (unreadCount > 0) return "unread";
+  if (newCount > 0) return "new";
+  return "clear";
+}
+
+function collectMarkItems(sessions: Iterable<SessionAttentionView>): RollupAttention {
+  let unreadCount = 0;
+  let newCount = 0;
+  const bySid = new Map<string, MarkReadItem>();
+  for (const s of sessions) {
+    if (s.coverage !== "indexed") continue;
+    unreadCount += s.unreadCount;
+    if (s.hasNew) newCount += 1;
+    if (s.unreadCount > 0 || s.hasNew) {
+      const prev = bySid.get(s.sessionId);
+      if (!prev || s.latestAssistantSeq > prev.displayedHighWaterSeq) {
+        bySid.set(s.sessionId, {
+          sessionId: s.sessionId,
+          displayedHighWaterSeq: s.latestAssistantSeq,
+          markSeenNew: true,
+        });
+      }
+    }
+  }
+  return {
+    state: mergeState(unreadCount, newCount),
+    unreadCount,
+    newCount,
+    markReadItems: [...bySid.values()],
+  };
+}
+
+/**
+ * Computes canonical red-before-blue attention rollup for every idea and workstream.
+ * Strictly walks visible canonical parent->child idea descendants and linked agents;
+ * NEVER walks M5 `ideaLinks` collab edges.
+ */
+export function computeCanonicalAttentionRollups(
+  workstreams: readonly WorkstreamView[],
+  ideas: readonly IdeaView[],
+  agents: readonly AgentView[],
+  triage: AttentionTriageSnapshot | undefined,
+): {
+  byIdeaId: Map<string, RollupAttention>;
+  byWorkstreamId: Map<string, RollupAttention>;
+  allMarkReadItems: MarkReadItem[];
+} {
+  const byIdeaId = new Map<string, RollupAttention>();
+  const byWorkstreamId = new Map<string, RollupAttention>();
+  if (!triage) {
+    return { byIdeaId, byWorkstreamId, allMarkReadItems: [] };
+  }
+
+  const wsIds = new Set(workstreams.map((w) => w.id));
+  const ideaById = new Map<string, IdeaView>();
+  const childrenByParent = new Map<string, string[]>();
+  for (const idea of ideas) {
+    if (!wsIds.has(idea.workstreamId)) continue;
+    ideaById.set(idea.id, idea);
+  }
+  for (const idea of ideaById.values()) {
+    const parent = idea.parentId && ideaById.has(idea.parentId) && idea.parentId !== idea.id ? idea.parentId : idea.workstreamId;
+    const list = childrenByParent.get(parent) ?? [];
+    list.push(idea.id);
+    childrenByParent.set(parent, list);
+  }
+
+  // Direct sessions attached to each node (workstream id or idea id).
+  const directSessionsByNode = new Map<string, Map<string, SessionAttentionView>>();
+  const addDirect = (nodeId: string, view: SessionAttentionView) => {
+    let m = directSessionsByNode.get(nodeId);
+    if (!m) {
+      m = new Map();
+      directSessionsByNode.set(nodeId, m);
+    }
+    m.set(view.sessionId, view);
+  };
+
+  const agentById = new Map<string, AgentView>();
+  for (const a of agents) {
+    if (a.id) agentById.set(a.id, a);
+    const att = triage.byAgentKey[a.key];
+    if (!att) continue;
+    if (a.ideaId && (ideaById.has(a.ideaId) || wsIds.has(a.ideaId))) {
+      addDirect(a.ideaId, att);
+    }
+  }
+  // Workstream top-level threads & orchestrator attach to the workstream root.
+  for (const ws of workstreams) {
+    const rootAgentIds = new Set<string>(ws.threadIds ?? []);
+    if (ws.mainId) rootAgentIds.add(ws.mainId);
+    if (ws.orchestratorId) rootAgentIds.add(ws.orchestratorId);
+    for (const aid of rootAgentIds) {
+      const a = agentById.get(aid);
+      if (!a) continue;
+      const att = triage.byAgentKey[a.key];
+      if (att) addDirect(ws.id, att);
+    }
+  }
+
+  // Recursive canonical subtree gather (cycle-safe, never touches ideaLinks).
+  const subtreeCache = new Map<string, Map<string, SessionAttentionView>>();
+  const gatherSubtree = (nodeId: string, visiting = new Set<string>()): Map<string, SessionAttentionView> => {
+    const cached = subtreeCache.get(nodeId);
+    if (cached) return cached;
+    const merged = new Map<string, SessionAttentionView>();
+    if (visiting.has(nodeId)) return merged;
+    visiting.add(nodeId);
+    const direct = directSessionsByNode.get(nodeId);
+    if (direct) {
+      for (const [sid, s] of direct) merged.set(sid, s);
+    }
+    for (const childId of childrenByParent.get(nodeId) ?? []) {
+      for (const [sid, s] of gatherSubtree(childId, visiting)) merged.set(sid, s);
+    }
+    visiting.delete(nodeId);
+    subtreeCache.set(nodeId, merged);
+    return merged;
+  };
+
+  for (const idea of ideaById.values()) {
+    byIdeaId.set(idea.id, collectMarkItems(gatherSubtree(idea.id).values()));
+  }
+  for (const ws of workstreams) {
+    byWorkstreamId.set(ws.id, collectMarkItems(gatherSubtree(ws.id).values()));
+  }
+
+  const allMarkReadItems = collectMarkItems(Object.values(triage.bySessionId)).markReadItems;
+  return { byIdeaId, byWorkstreamId, allMarkReadItems };
+}
