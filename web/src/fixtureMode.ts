@@ -858,12 +858,27 @@ export class FixtureStore {
         return { ...this.workstreamTodoState(wsId), todo: structuredClone(created) } as T;
       }
       if (sub === "undo" && method === "POST") {
-        const req = (body ?? {}) as Partial<TodoUndoRequest>;
+        const req = (body ?? {}) as { expectedRevision?: unknown; expectedUndoSeq?: unknown };
+        const hasRevision = req.expectedRevision !== undefined;
+        if (hasRevision && (typeof req.expectedRevision !== "string" || !req.expectedRevision.trim())) {
+          throw new Error("expectedRevision must be a non-empty string");
+        }
+        const hasSeqField = req.expectedUndoSeq !== undefined;
+        let hasValidUndoSeq = false;
+        if (hasSeqField && req.expectedUndoSeq !== null) {
+          if (typeof req.expectedUndoSeq !== "number" || !Number.isSafeInteger(req.expectedUndoSeq) || req.expectedUndoSeq <= 0) {
+            throw new Error("expectedUndoSeq must be a positive integer");
+          }
+          hasValidUndoSeq = true;
+        }
+        if (!hasRevision && !hasValidUndoSeq) {
+          throw new Error("undo requires expectedRevision or a positive integer expectedUndoSeq");
+        }
         const stateBefore = this.workstreamTodoState(wsId);
-        if (req.expectedRevision !== undefined && req.expectedRevision !== stateBefore.revision) {
+        if (hasRevision && req.expectedRevision !== stateBefore.revision) {
           throw new Error("to-dos changed in another tab; reload and try again");
         }
-        if (req.expectedUndoSeq !== undefined && req.expectedUndoSeq !== stateBefore.undoHeadSeq) {
+        if (hasSeqField && req.expectedUndoSeq !== stateBefore.undoHeadSeq) {
           throw new Error("undo stack changed in another tab; reload and try again");
         }
         let idx = -1;

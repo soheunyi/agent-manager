@@ -778,10 +778,9 @@ export interface TodoDeleteRequest {
   expectedRevision: string;
 }
 
-export interface TodoUndoRequest {
-  expectedRevision?: string;
-  expectedUndoSeq?: number | null;
-}
+export type TodoUndoRequest =
+  | { expectedRevision: string; expectedUndoSeq?: number | null }
+  | { expectedRevision?: string; expectedUndoSeq: number };
 
 export interface TodoUndoResult extends WorkstreamTodosView {
   undone: boolean;

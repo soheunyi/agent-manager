@@ -244,7 +244,11 @@ export class TodoStore {
   }
 
   private assertFreshRevision(workstreamId: string, expectedRevision: unknown, require = true): void {
-    if (expectedRevision === undefined || expectedRevision === null || expectedRevision === "") {
+    if (
+      expectedRevision === undefined ||
+      expectedRevision === null ||
+      (typeof expectedRevision === "string" && !expectedRevision.trim())
+    ) {
       if (require) throw new RegistryError(400, "expectedRevision is required");
       return;
     }
@@ -458,15 +462,32 @@ export class TodoStore {
   undo(workstreamId: string, input: Partial<TodoUndoRequest> = {}, now = Date.now()): TodoUndoResult {
     return this.inTx(() => {
       if (!this.workstreamExists(workstreamId)) throw new RegistryError(404, "unknown workstream");
-      if (input.expectedRevision !== undefined) {
-        this.assertFreshRevision(workstreamId, input.expectedRevision, true);
+      const raw = (input ?? {}) as { expectedRevision?: unknown; expectedUndoSeq?: unknown };
+      const hasRevision = raw.expectedRevision !== undefined;
+      if (hasRevision && (typeof raw.expectedRevision !== "string" || !raw.expectedRevision.trim())) {
+        throw new RegistryError(400, "expectedRevision must be a non-empty string");
+      }
+      const hasSeqField = raw.expectedUndoSeq !== undefined;
+      let hasValidUndoSeq = false;
+      if (hasSeqField && raw.expectedUndoSeq !== null) {
+        if (typeof raw.expectedUndoSeq !== "number" || !Number.isSafeInteger(raw.expectedUndoSeq) || raw.expectedUndoSeq <= 0) {
+          throw new RegistryError(400, "expectedUndoSeq must be a positive integer");
+        }
+        hasValidUndoSeq = true;
+      }
+      if (!hasRevision && !hasValidUndoSeq) {
+        throw new RegistryError(400, "undo requires expectedRevision or a positive integer expectedUndoSeq");
+      }
+
+      if (hasRevision) {
+        this.assertFreshRevision(workstreamId, raw.expectedRevision, true);
       }
       const head = this.db
         .prepare("select * from workspace_undo where workstream_id = ? order by seq desc limit 1")
         .get(workstreamId) as UndoRow | undefined;
-      if (input.expectedUndoSeq !== undefined) {
+      if (hasSeqField) {
         const actualHead = head?.seq ?? null;
-        if (actualHead !== input.expectedUndoSeq) {
+        if (actualHead !== raw.expectedUndoSeq) {
           throw new RegistryError(409, "undo stack changed in another tab; reload and try again");
         }
       }

@@ -295,7 +295,11 @@ describe("M1b single-owner TodoStore in registry.db", () => {
         }),
         Date.now(),
       );
-    const ghostUndo = reg.todos.undo(ws.id);
+    const beforeGhost = reg.todos.listWorkstreamTodos(ws.id);
+    const ghostUndo = reg.todos.undo(ws.id, {
+      expectedRevision: beforeGhost.revision,
+      expectedUndoSeq: beforeGhost.undoHeadSeq,
+    });
     expect(ghostUndo.undone).toBe(false);
     expect(ghostUndo.skippedOrphaned).toBe(1);
     expect(reg.getIdea(ownedIdea.id)).toBeUndefined();
@@ -308,6 +312,77 @@ describe("M1b single-owner TodoStore in registry.db", () => {
     const leftoverUndo = reg.getDatabase().prepare("select count(*) as n from workspace_undo where workstream_id = ?").get(ws.id) as { n: number };
     expect(leftoverTodos.n).toBe(0);
     expect(leftoverUndo.n).toBe(0);
+    reg.close();
+  });
+
+  it("rejects unguarded undo calls and identical stale undo retries without consuming stack entries or items", () => {
+    const reg = new Registry(":memory:");
+    const ws = reg.createWorkstream("Guarded Undo WS", null);
+    reg.todos.createTodo(ws.id, { ownerId: ws.id, ownerKind: "workstream", body: "first" });
+    const afterSecond = reg.todos.createTodo(ws.id, { ownerId: ws.id, ownerKind: "workstream", body: "second" });
+    expect(afterSecond.todos.map((t) => t.body)).toEqual(["first", "second"]);
+    expect(afterSecond.undoCount).toBe(2);
+
+    // Missing or invalid preconditions must fail with 400 and leave both stack and items untouched.
+    const invalidInputs: Array<Record<string, unknown> | undefined> = [
+      undefined,
+      {},
+      { expectedRevision: "" },
+      { expectedRevision: "   " },
+      { expectedUndoSeq: null },
+      { expectedUndoSeq: 0 },
+      { expectedUndoSeq: -1 },
+      { expectedUndoSeq: 1.5 },
+      { expectedUndoSeq: "2" },
+    ];
+    for (const bad of invalidInputs) {
+      try {
+        reg.todos.undo(ws.id, bad as Parameters<typeof reg.todos.undo>[1]);
+        expect.unreachable(`Expected 400 for invalid undo input: ${JSON.stringify(bad)}`);
+      } catch (err) {
+        expect(err).toBeInstanceOf(RegistryError);
+        expect((err as RegistryError).status).toBe(400);
+      }
+      const unchanged = reg.todos.listWorkstreamTodos(ws.id);
+      expect(unchanged.todos.map((t) => t.body)).toEqual(["first", "second"]);
+      expect(unchanged.undoCount).toBe(2);
+      expect(unchanged.undoHeadSeq).toBe(afterSecond.undoHeadSeq);
+    }
+
+    // Retrying the exact same expectedRevision payload must fail with 409 and NOT consume the next stack entry.
+    const firstUndo = reg.todos.undo(ws.id, { expectedRevision: afterSecond.revision });
+    expect(firstUndo.todos.map((t) => t.body)).toEqual(["first"]);
+    expect(firstUndo.undoCount).toBe(1);
+    try {
+      reg.todos.undo(ws.id, { expectedRevision: afterSecond.revision });
+      expect.unreachable("Expected 409 on stale expectedRevision retry");
+    } catch (err) {
+      expect(err).toBeInstanceOf(RegistryError);
+      expect((err as RegistryError).status).toBe(409);
+    }
+    const afterRetry1 = reg.todos.listWorkstreamTodos(ws.id);
+    expect(afterRetry1.todos.map((t) => t.body)).toEqual(["first"]);
+    expect(afterRetry1.undoCount).toBe(1);
+    expect(afterRetry1.undoHeadSeq).toBe(firstUndo.undoHeadSeq);
+
+    // Same invariant when guarding with expectedUndoSeq alone.
+    const afterThird = reg.todos.createTodo(ws.id, { ownerId: ws.id, ownerKind: "workstream", body: "third" });
+    expect(afterThird.undoCount).toBe(2);
+    const seqUndo = reg.todos.undo(ws.id, { expectedUndoSeq: afterThird.undoHeadSeq! });
+    expect(seqUndo.todos.map((t) => t.body)).toEqual(["first"]);
+    expect(seqUndo.undoCount).toBe(1);
+    try {
+      reg.todos.undo(ws.id, { expectedUndoSeq: afterThird.undoHeadSeq! });
+      expect.unreachable("Expected 409 on stale expectedUndoSeq retry");
+    } catch (err) {
+      expect(err).toBeInstanceOf(RegistryError);
+      expect((err as RegistryError).status).toBe(409);
+    }
+    const afterRetry2 = reg.todos.listWorkstreamTodos(ws.id);
+    expect(afterRetry2.todos.map((t) => t.body)).toEqual(["first"]);
+    expect(afterRetry2.undoCount).toBe(1);
+    expect(afterRetry2.undoHeadSeq).toBe(seqUndo.undoHeadSeq);
+
     reg.close();
   });
 });
@@ -384,14 +459,36 @@ describe("M1b HTTP routes & FixtureStore parity", () => {
       expect(patchOk.status).toBe(200);
       const state2 = (await patchOk.json()) as { revision: string; undoHeadSeq: number };
 
+      const undoMissing = await fetch(`${base}/api/workstreams/${ws.id}/todos/undo`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      expect(undoMissing.status).toBe(400);
+
       const undoOk = await fetch(`${base}/api/workstreams/${ws.id}/todos/undo`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ expectedRevision: state2.revision, expectedUndoSeq: state2.undoHeadSeq }),
       });
       expect(undoOk.status).toBe(200);
-      const state3 = (await undoOk.json()) as { revision: string; todos: { completed: boolean }[] };
+      const state3 = (await undoOk.json()) as { revision: string; undoCount: number; todos: { completed: boolean }[] };
       expect(state3.todos[0]!.completed).toBe(false);
+      expect(state3.undoCount).toBe(1);
+
+      // Identical stale retry must return 409 and preserve the remaining item and undo entry.
+      const undoRetry = await fetch(`${base}/api/workstreams/${ws.id}/todos/undo`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ expectedRevision: state2.revision, expectedUndoSeq: state2.undoHeadSeq }),
+      });
+      expect(undoRetry.status).toBe(409);
+      const afterRetry = (await (await fetch(`${base}/api/workstreams/${ws.id}/todos`)).json()) as {
+        undoCount: number;
+        todos: { id: string }[];
+      };
+      expect(afterRetry.undoCount).toBe(1);
+      expect(afterRetry.todos).toHaveLength(1);
 
       const delOk = await fetch(`${base}/api/todos/${state1.todo.id}`, {
         method: "DELETE",
@@ -442,13 +539,39 @@ describe("M1b HTTP routes & FixtureStore parity", () => {
 
     const deleted = await deleteTodo(added.todo.id, { expectedRevision: moved.revision });
     expect(deleted.todos.some((t) => t.id === added.todo.id)).toBe(false);
+    const undoCountBefore = deleted.undoCount;
+    expect(undoCountBefore).toBeGreaterThanOrEqual(2);
+
+    // Unguarded / invalid undo payloads rejected without touching stack or items.
+    for (const bad of [{}, { expectedRevision: "" }, { expectedUndoSeq: null }, { expectedUndoSeq: 0 }]) {
+      await expect(store.request("POST", "/api/workstreams/ws-ordinary/todos/undo", bad)).rejects.toThrow(
+        /expectedRevision|expectedUndoSeq/i,
+      );
+      const still = await listWorkstreamTodos("ws-ordinary");
+      expect(still.undoCount).toBe(undoCountBefore);
+      expect(still.undoHeadSeq).toBe(deleted.undoHeadSeq);
+      expect(still.todos.some((t) => t.id === added.todo.id)).toBe(false);
+    }
 
     const restored = await undoWorkstreamTodo("ws-ordinary", {
       expectedRevision: deleted.revision,
       expectedUndoSeq: deleted.undoHeadSeq,
     });
     expect(restored.undone).toBe(true);
+    expect(restored.undoCount).toBe(undoCountBefore - 1);
     expect(restored.todos.some((t) => t.id === added.todo.id)).toBe(true);
+
+    // Identical stale retry rejected without consuming the next undo entry or mutating items.
+    await expect(
+      undoWorkstreamTodo("ws-ordinary", {
+        expectedRevision: deleted.revision,
+        expectedUndoSeq: deleted.undoHeadSeq,
+      }),
+    ).rejects.toThrow(/changed in another tab/i);
+    const afterStaleRetry = await listWorkstreamTodos("ws-ordinary");
+    expect(afterStaleRetry.undoCount).toBe(restored.undoCount);
+    expect(afterStaleRetry.undoHeadSeq).toBe(restored.undoHeadSeq);
+    expect(afterStaleRetry.todos.some((t) => t.id === added.todo.id)).toBe(true);
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 });
