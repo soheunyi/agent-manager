@@ -3834,6 +3834,19 @@ ul {
   border: 1px solid var(--line);
   background: var(--bg);
 }
+/* Agent turns sit on the plain panel; user turns get a tinted, offset bubble so the two read apart at a glance. */
+.history-msg.role-assistant {
+  background: var(--panel);
+}
+.history-msg.role-user {
+  margin-left: 12%;
+  background: var(--sage-soft, #e2ebe0);
+  border-color: transparent;
+  border-left: 3px solid var(--sage-ink, #274831);
+}
+.history-msg.role-user .history-msg-meta strong {
+  color: var(--sage-ink, #274831);
+}
 .history-msg.is-unread {
   border-left: 3px solid var(--bad);
 }
