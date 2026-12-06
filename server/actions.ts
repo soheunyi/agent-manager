@@ -3,7 +3,7 @@
 // explicit, delivered handoff; a failed delivery is logged and the old parent stays.
 
 import type { AgentView, BoardSeatView, HandoffRequest, IdeaView, ProviderUsage, SendRequest, TaskRequest, WorkstreamView } from "../shared/types.ts";
-import { dropSuperseded, nearestWorkstream, orchestratorOf, workstreamMembers } from "../shared/following.ts";
+import { dropSuperseded, nearestWorkstream, coordinatorOf, workstreamMembers } from "../shared/following.ts";
 import { placeIndex } from "../shared/places.ts";
 import { CODEX_THREAD_PREFIX, resolveCodexThread } from "./codexThreads.ts";
 import {
@@ -54,8 +54,8 @@ export interface ActionContext {
   /** Live-snapshot-scoped pane ID -> launch argv/command map for op:"health" resume matching. */
   launchArgsByPane?: ReadonlyMap<string, string | readonly string[]>;
   /**
-   * True when config/worker-defaults.json sets executor models. An orchestrator's named `model` is then ignored
-   * and the tier's model is used, so a long-running orchestrator cannot pin workers to an old model choice.
+   * True when config/worker-defaults.json sets executor models. A coordinator's named `model` is then ignored
+   * and the tier's model is used, so a long-running coordinator cannot pin workers to an old model choice.
    */
   tierDefaultsConfigured?: boolean;
   /** Server dispatch handler for `ideaAction(..., { op: "dispatch" })`. */
@@ -188,7 +188,7 @@ export async function sendMessage(ctx: ActionContext, body: Partial<SendRequest>
 
 /**
  * A message from the Agent Manager itself (from = null, via "am"), for alerts to a workstream's Main
- * thread: a worker or the orchestrator needs the user. Queued and woken like any message to a thread.
+ * thread: a worker or the coordinator needs the user. Queued and woken like any message to a thread.
  */
 /** Takes stopped workers with this idea and label off the map; returns their IDs. */
 function retireStoppedTwins(ctx: ActionContext, wsId: string, idea: string, label: string, keep: string, by: string, now: number): string[] {
@@ -285,7 +285,7 @@ export async function handoff(ctx: ActionContext, body: Partial<HandoffRequest>)
   return { change: ctx.registry.parentChanges(worker.id, 1)[0]!, message };
 }
 
-// Idea map (4.14). Only the workstream's orchestrator writes through these; the user uses /api/ideas.
+// Idea map (4.14). Only the workstream's coordinator writes through these; the user uses /api/ideas.
 
 export interface IdeaRequest {
   actor: string;
@@ -318,28 +318,28 @@ export interface IdeaRequest {
   tierReason?: string | null;
 }
 
-/** The workstream whose orchestrator `actor` is, or throws 403. */
+/** The workstream whose coordinator `actor` is, or throws 403. */
 /**
- * The workstream whose orchestrator `actor` is: the one that stores it (4.15). Legacy rule, only for a
- * workstream with no stored orchestrator: an agent with the orchestrator role in its old tree. After the
- * 2026-12-03 reset no agent has that role, so in practice only the stored orchestrator counts.
+ * The workstream whose coordinator `actor` is: the one that stores it (4.15). Legacy rule, only for a
+ * workstream with no stored coordinator: an agent with the coordinator role in its old tree. After the
+ * 2026-12-03 reset no agent has that role, so in practice only the stored coordinator counts.
  */
-function orchestratorWorkstream(ctx: ActionContext, actor: AgentView): WorkstreamView {
+function coordinatorWorkstream(ctx: ActionContext, actor: AgentView): WorkstreamView {
   const all = ctx.workstreams ?? [];
-  const stored = all.find((w) => w.orchestratorId && w.orchestratorId === actor.id);
+  const stored = all.find((w) => w.coordinatorId && w.coordinatorId === actor.id);
   if (stored) return stored;
-  if (actor.role === "orchestrator") {
+  if (actor.role === "coordinator") {
     const ws = nearestWorkstream(actor, ctx.agents, all);
-    if (ws && !ws.orchestratorId) return ws;
-    throw new RegistryError(403, "this orchestrator is in no workstream; the user sets it on a workstream (root idea's panel)");
+    if (ws && !ws.coordinatorId) return ws;
+    throw new RegistryError(403, "this coordinator is in no workstream; the user sets it on a workstream (root idea's panel)");
   }
-  throw new RegistryError(403, "only a workstream's orchestrator writes to its idea map");
+  throw new RegistryError(403, "only a workstream's coordinator writes to its idea map");
 }
 
-/** A workstream's orchestrator: the stored one, else (no stored one) the legacy role rule. */
-function orchestratorFor(ctx: ActionContext, ws: WorkstreamView): AgentView | null {
-  if (ws.orchestratorId) return ctx.agents.find((a) => a.id === ws.orchestratorId) ?? null;
-  return orchestratorOf(workstreamMembers(ctx.agents, ctx.workstreams ?? [], ws.id));
+/** A workstream's coordinator: the stored one, else (no stored one) the legacy role rule. */
+function coordinatorFor(ctx: ActionContext, ws: WorkstreamView): AgentView | null {
+  if (ws.coordinatorId) return ctx.agents.find((a) => a.id === ws.coordinatorId) ?? null;
+  return coordinatorOf(workstreamMembers(ctx.agents, ctx.workstreams ?? [], ws.id));
 }
 
 /** Desktop receivers have a durable inbox. A native notice can start a turn in a loaded chat. */
@@ -370,17 +370,17 @@ function contextPlaces(ctx: ActionContext) {
 }
 
 /**
- * The model an orchestrator named that the server ignores: any non-empty name while worker defaults are
+ * The model a coordinator named that the server ignores: any non-empty name while worker defaults are
  * configured (the tier's model is used instead), else null.
  */
-export function ignoredOrchestratorModel(model: unknown, tierDefaultsConfigured: boolean): string | null {
+export function ignoredCoordinatorModel(model: unknown, tierDefaultsConfigured: boolean): string | null {
   const name = typeof model === "string" ? model.trim() : "";
   return tierDefaultsConfigured && name ? name : null;
 }
 
 async function dispatchIdeaOp(ctx: ActionContext, body: Partial<IdeaRequest>): Promise<DispatchActionOutput> {
   const actor = need(body.actor, ctx.agents, "actor");
-  const ws = orchestratorWorkstream(ctx, actor);
+  const ws = coordinatorWorkstream(ctx, actor);
   const node = body.idea || ws.id;
   if (ctx.registry.nodeWorkstream(node) !== ws.id) {
     throw new RegistryError(403, "that idea belongs to another workstream");
@@ -418,7 +418,7 @@ async function dispatchIdeaOp(ctx: ActionContext, body: Partial<IdeaRequest>): P
   }
 
   const hasKind = typeof body.kind === "string" && body.kind.trim().length > 0;
-  const ignoredModel = hasKind ? null : ignoredOrchestratorModel(body.model, ctx.tierDefaultsConfigured === true);
+  const ignoredModel = hasKind ? null : ignoredCoordinatorModel(body.model, ctx.tierDefaultsConfigured === true);
 
   try {
     const result = await ctx.dispatchWorker({
@@ -445,13 +445,13 @@ async function dispatchIdeaOp(ctx: ActionContext, body: Partial<IdeaRequest>): P
   }
 }
 
-/** The orchestrator's idea-map operations. Returns a plain object (or Promise for op:"dispatch") for the JSON reply. */
+/** The coordinator's idea-map operations. Returns a plain object (or Promise for op:"dispatch") for the JSON reply. */
 export function ideaAction(ctx: ActionContext, body: Partial<IdeaRequest>): unknown {
   if (body.op === "dispatch") {
     return dispatchIdeaOp(ctx, body);
   }
   const actor = need(body.actor, ctx.agents, "actor");
-  const ws = orchestratorWorkstream(ctx, actor);
+  const ws = coordinatorWorkstream(ctx, actor);
   const node = body.idea || ws.id;
   if (ctx.registry.nodeWorkstream(node) !== ws.id) throw new RegistryError(403, "that idea belongs to another workstream");
   const now = ctx.now();
@@ -498,10 +498,10 @@ export function ideaAction(ctx: ActionContext, body: Partial<IdeaRequest>): unkn
     }
     case "assign": {
       const agent = need(body.agent, ctx.agents, "agent");
-      // Workers only: not Main, an idea's thread or an orchestrator, and not a worker of another workstream.
+      // Workers only: not Main, an idea's thread or a coordinator, and not a worker of another workstream.
       const place = contextPlaces(ctx).of(agent);
-      if (place.kind === "main" || place.kind === "idea" || place.kind === "orchestrator" || place.kind === "advisor") {
-        throw new RegistryError(403, "that agent is a thread, advisor or orchestrator, not a worker");
+      if (place.kind === "main" || place.kind === "idea" || place.kind === "coordinator" || place.kind === "advisor") {
+        throw new RegistryError(403, "that agent is a thread, advisor or coordinator, not a worker");
       }
       if (place.kind === "worker" && place.ws.id !== ws.id) throw new RegistryError(403, "that agent works for another workstream");
       const label = typeof body.label === "string" ? body.label : null;
@@ -532,7 +532,7 @@ export function ideaAction(ctx: ActionContext, body: Partial<IdeaRequest>): unkn
       return { id: idea.id, hasPlan: !!idea.plan };
     }
     case "health": {
-      // Workers, threads and problems of the orchestrator's workstream (server/health.ts).
+      // Workers, threads and problems of the coordinator's workstream (server/health.ts).
       const wsView = (ctx.workstreams ?? []).find((w) => w.id === ws.id);
       if (!wsView) throw new RegistryError(404, "workstream not in the snapshot");
       const ideas = ctx.registry.listIdeas().map((i) => ({ id: i.id, workstreamId: i.workstream_id, name: i.name }) as IdeaView);
@@ -558,25 +558,25 @@ export function ideaAction(ctx: ActionContext, body: Partial<IdeaRequest>): unkn
 
 /**
  * The user's "start an agent on this idea": one herdr delivery of the idea to the workstream's
- * orchestrator, logged like any message. Throws 409 when the workstream has no orchestrator.
+ * coordinator, logged like any message. Throws 409 when the workstream has no coordinator.
  */
-export async function sendIdeaToOrchestrator(ctx: ActionContext, nodeId: string): Promise<MessageRow> {
+export async function sendIdeaToCoordinator(ctx: ActionContext, nodeId: string): Promise<MessageRow> {
   const wsId = ctx.registry.nodeWorkstream(nodeId);
   const ws = (ctx.workstreams ?? []).find((w) => w.id === wsId);
-  const orch = ws ? orchestratorFor(ctx, ws) : null;
-  if (!ws || !orch) throw new RegistryError(409, "this workstream has no orchestrator; start one on the workstream card");
+  const orch = ws ? coordinatorFor(ctx, ws) : null;
+  if (!ws || !orch) throw new RegistryError(409, "this workstream has no coordinator; start one on the workstream card");
   const idea = ctx.registry.getIdea(nodeId);
   const what = idea ? `the idea "${idea.name}" (id ${idea.id})` : `the workstream's main question (root)`;
   const desc = idea?.description ? ` Description: ${idea.description}` : "";
   const text =
     `[agent-manager] The user asks you to start work on ${what} in workstream "${ws.name}".${desc} ` +
-    `Use the idea-map section of the agent-manager skill's orchestrator.md to resolve the current idea link and check for conflicting assignments before dispatch. Delegate to one owner and report the result to Main.`;
+    `Use the idea-map section of the agent-manager skill's coordinator.md to resolve the current idea link and check for conflicting assignments before dispatch. Delegate to one owner and report the result to Main.`;
   return deliver(ctx, null, orch, text);
 }
 
 /**
  * Read only: what an agent is in the idea map. Its workstream (as a member), its idea (the one the user
- * linked; Main is the root), and the workstream's orchestrator with its herdr pane, so an idea agent
+ * linked; Main is the root), and the workstream's coordinator with its herdr pane, so an idea agent
  * knows whom to talk to.
  */
 export function whoAmI(ctx: ActionContext, ref: unknown): unknown {
@@ -586,7 +586,8 @@ export function whoAmI(ctx: ActionContext, ref: unknown): unknown {
   const ws = place.kind === "unlinked" ? nearestWorkstream(me, ctx.agents, all) : place.ws;
   const ideaRow = me.ideaId ? ctx.registry.getIdea(me.ideaId) : undefined;
   const isMain = !!ws && ws.mainId === me.id;
-  const orch = ws ? orchestratorFor(ctx, ws) : null;
+  const orch = ws ? coordinatorFor(ctx, ws) : null;
+  const coordinator = orch ? { pane: livePaneOf(orch), key: orch.key, title: orch.title, status: orch.status } : null;
   return {
     agent: { id: me.id, title: me.title, place: place.kind },
     workstream: ws ? { id: ws.id, name: ws.name } : null,
@@ -596,8 +597,7 @@ export function whoAmI(ctx: ActionContext, ref: unknown): unknown {
         ? { id: ws.id, name: `${ws.name} (root: the whole workstream)`, status: "root", description: "" }
         : null,
     isMain,
-    orchestrator: orch
-      ? { pane: livePaneOf(orch), key: orch.key, title: orch.title, status: orch.status }
-      : null,
+    coordinator,
+    orchestrator: coordinator,
   };
 }

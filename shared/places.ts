@@ -1,5 +1,5 @@
 // Places (PLAN 4.15): what an agent is in a workstream, from the idea map and the workstream's stored
-// orchestrator. Replaces roles and "reports to" for display and membership; there is no agent tree.
+// coordinator. Replaces roles and "reports to" for display and membership; there is no agent tree.
 // Pure, so it is unit-tested.
 
 import type { AgentView, BoardSeatView, IdeaView, ParentSource, WorkstreamView } from "./types.ts";
@@ -7,7 +7,7 @@ import type { AgentView, BoardSeatView, IdeaView, ParentSource, WorkstreamView }
 export type Place =
   | { kind: "main"; ws: WorkstreamView }
   | { kind: "idea"; ws: WorkstreamView; idea: string | null }
-  | { kind: "orchestrator"; ws: WorkstreamView }
+  | { kind: "coordinator"; ws: WorkstreamView }
   | { kind: "advisor"; ws: WorkstreamView; seatId: string; seatName: string; seatLabel: string }
   | { kind: "worker"; ws: WorkstreamView; idea: string | null; label: string | null }
   | { kind: "subagent"; ws: WorkstreamView | null; parent: AgentView }
@@ -18,7 +18,7 @@ const NATIVE: ReadonlySet<ParentSource> = new Set(["claude-subagent", "codex-spa
 
 export interface PlaceIndex {
   of: (a: AgentView) => Place;
-  /** Agents of a workstream: Main, idea threads, orchestrator, advisors, assigned workers, their native subagents. */
+  /** Agents of a workstream: Main, idea threads, coordinator, advisors, assigned workers, their native subagents. */
   members: (wsId: string) => AgentView[];
 }
 
@@ -39,7 +39,7 @@ export function placeIndex(
     if (!a.id) return null;
     for (const ws of workstreams) {
       if (ws.mainId === a.id) return { kind: "main", ws };
-      if (ws.orchestratorId === a.id) return { kind: "orchestrator", ws };
+      if (ws.coordinatorId === a.id) return { kind: "coordinator", ws };
     }
     for (const ws of workstreams) {
       if (ws.threadIds.includes(a.id)) return { kind: "idea", ws, idea: a.ideaId ? (ideaById.get(a.ideaId)?.name ?? null) : null };
@@ -92,7 +92,7 @@ export function placeIndex(
 
 function workstreamRank(place: Place): number {
   if (place.kind === "main") return 0;
-  if (place.kind === "orchestrator") return 1;
+  if (place.kind === "coordinator") return 1;
   if (place.kind === "idea" && place.idea !== null) return 2;
   return 3;
 }

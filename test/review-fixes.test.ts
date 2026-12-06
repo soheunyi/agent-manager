@@ -23,7 +23,7 @@ describe("review fixes", () => {
   it("2: a thread of workstream B nested under A's Main counts for B, with what is below it", () => {
     const mainA = { ...app("a"), id: "A" };
     const mainB = { ...app("b"), id: "B", parentKey: mainA.key };
-    const orchB = { ...herdrView("w1:p1", "claude"), id: "OB", role: "orchestrator" as const, parentKey: mainB.key };
+    const orchB = { ...herdrView("w1:p1", "claude"), id: "OB", role: "coordinator" as const, parentKey: mainB.key };
     const agents: AgentView[] = [mainA, mainB, orchB];
     const wss: WorkstreamView[] = [
       { id: "wa", name: "A", mainId: "A", threadIds: ["A"] },

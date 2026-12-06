@@ -731,8 +731,8 @@ export class BoardStore {
       | { workstream_id: string }
       | undefined;
     if (wsThread) throw new RegistryError(409, "Main or an idea thread cannot be an advisory board seat");
-    const orch = this.db.prepare("select name from workstreams where orchestrator_id = ?").get(agentId) as { name: string } | undefined;
-    if (orch) throw new RegistryError(409, `an orchestrator ("${orch.name}") cannot be an advisory board seat`);
+    const orch = this.db.prepare("select name from workstreams where coordinator_id = ?").get(agentId) as { name: string } | undefined;
+    if (orch) throw new RegistryError(409, `a coordinator ("${orch.name}") cannot be an advisory board seat`);
   }
 
   private insertSeat(boardId: string, input: BoardSeatInput, now: number): BoardSeatRow {
@@ -920,7 +920,7 @@ export class BoardStore {
       );
       if (candidate) {
         const wsThread = this.db.prepare("select 1 from workstream_threads where agent_id = ?").get(candidate.id);
-        const orch = this.db.prepare("select 1 from workstreams where orchestrator_id = ?").get(candidate.id);
+        const orch = this.db.prepare("select 1 from workstreams where coordinator_id = ?").get(candidate.id);
         if (!wsThread && !orch) {
           this.db.prepare("update seats set agent_id = ?, updated_at = ? where id = ?").run(candidate.id, now, s.id);
           takenAgents.add(candidate.id);

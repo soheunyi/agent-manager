@@ -1,6 +1,6 @@
 // Default model and reasoning effort per agent role and provider, read from config/worker-defaults.json.
-// Executors have two tiers: "light" (the default, cheaper) and "heavy" (for hard tasks; the orchestrator asks
-// for it with a reason). The server applies these when it starts a worker (dispatch) or an orchestrator.
+// Executors have two tiers: "light" (the default, cheaper) and "heavy" (for hard tasks; the coordinator asks
+// for it with a reason). The server applies these when it starts a worker (dispatch) or a coordinator.
 // A request's own kind or model still wins. agy has no effort flag: its effort is part of the model name.
 
 import fs from "node:fs";
@@ -16,14 +16,14 @@ export const DEFAULT_HEAVY_MIN_HEADROOM = 30;
 export interface KindDefaults {
   model?: string;
   effort?: string;
-  /** Context size (tokens) at which the CLI compacts its history. Only Codex orchestrators use it today. */
+  /** Context size (tokens) at which the CLI compacts its history. Only Codex coordinators use it today. */
   compactAt?: number;
 }
 
 export type KindDefaultsMap = Partial<Record<RoleKind, KindDefaults>>;
 
 export interface RoleDefaults {
-  orchestrator: KindDefaultsMap;
+  coordinator: KindDefaultsMap;
   executor: Record<ExecutorTier, KindDefaultsMap>;
   heavyMinHeadroom: number;
 }
@@ -41,7 +41,7 @@ function tokenCount(v: unknown): number | undefined {
 }
 
 export function emptyRoleDefaults(): RoleDefaults {
-  return { orchestrator: {}, executor: { light: {}, heavy: {} }, heavyMinHeadroom: DEFAULT_HEAVY_MIN_HEADROOM };
+  return { coordinator: {}, executor: { light: {}, heavy: {} }, heavyMinHeadroom: DEFAULT_HEAVY_MIN_HEADROOM };
 }
 
 function parseKindMap(byKind: unknown): KindDefaultsMap {
@@ -65,7 +65,7 @@ export function parseRoleDefaults(raw: unknown): RoleDefaults {
   const out = emptyRoleDefaults();
   if (!raw || typeof raw !== "object") return out;
   const r = raw as Record<string, unknown>;
-  out.orchestrator = parseKindMap(r.orchestrator);
+  out.coordinator = parseKindMap(r.coordinator ?? r.orchestrator);
   const executor = r.executor && typeof r.executor === "object" ? (r.executor as Record<string, unknown>) : {};
   for (const tier of EXECUTOR_TIERS) out.executor[tier] = parseKindMap(executor[tier]);
   if (typeof r.heavyMinHeadroom === "number" && Number.isFinite(r.heavyMinHeadroom)) {
@@ -94,7 +94,7 @@ export function effortArgs(kind: string, effort: string | null | undefined): str
 }
 
 /** herdr calls the Antigravity CLI launcher "agy". Older clients also send that wire name. */
-export function orchestratorHerdrKind(product: unknown): RoleKind | null {
+export function coordinatorHerdrKind(product: unknown): RoleKind | null {
   if (product === "agy-cli" || product === "agy") return "agy";
   return product === "claude" || product === "codex" ? product : null;
 }
@@ -106,12 +106,12 @@ export function compactArgs(kind: string, compactAt: number | null | undefined):
 }
 
 /**
- * Launch arguments for an orchestrator of `kind`: the default model, the effort flag, then the compact limit.
- * An orchestrator wakes for every worker notice and re-reads its whole history on each step, so a small
+ * Launch arguments for a coordinator of `kind`: the default model, the effort flag, then the compact limit.
+ * A coordinator wakes for every worker notice and re-reads its whole history on each step, so a small
  * compact limit keeps its usage down. Its state lives in the server (op:list, op:health), so little is lost.
  */
-export function orchestratorLaunchArgs(defaults: RoleDefaults, kind: string): string[] {
-  const d = defaults.orchestrator[kind as RoleKind];
+export function coordinatorLaunchArgs(defaults: RoleDefaults, kind: string): string[] {
+  const d = defaults.coordinator[kind as RoleKind];
   if (!d) return [];
   return [...(d.model ? ["--model", d.model] : []), ...effortArgs(kind, d.effort), ...compactArgs(kind, d.compactAt)];
 }

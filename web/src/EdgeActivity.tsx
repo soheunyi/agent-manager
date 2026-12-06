@@ -258,7 +258,7 @@ export function EdgeActivity(props: EdgeActivityProps) {
               })
             ) : !selectedEdgeKey ? (
               <p className="empty small">
-                No passive peer exchanges yet. Linked idea threads can share passive updates without waking the orchestrator.
+                No passive peer exchanges yet. Linked idea threads can share passive updates without waking the coordinator.
               </p>
             ) : null}
           </div>

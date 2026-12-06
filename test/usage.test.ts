@@ -139,9 +139,9 @@ describe('op:"health"', () => {
     const o = herdrView("w1:p1", "claude", "s");
     const rows = reg.reconcile([o], 0, true);
     const wsRow = reg.createWorkstream("t", null, 0);
-    reg.setOrchestrator(wsRow.id, rows.get(o.key)!.id);
+    reg.setCoordinator(wsRow.id, rows.get(o.key)!.id);
     const agents = [{ ...o, id: rows.get(o.key)!.id }];
-    const wsv: WorkstreamView = { id: wsRow.id, name: "t", mainId: null, threadIds: [], orchestratorId: rows.get(o.key)!.id };
+    const wsv: WorkstreamView = { id: wsRow.id, name: "t", mainId: null, threadIds: [], coordinatorId: rows.get(o.key)!.id };
     const usage: ProviderUsage[] = [{ provider: "codex", plan: "pro", windows: [], updatedAt: 1, stale: false, headroom: 80, note: null }];
     const ctx: ActionContext = { registry: reg, agents, parentOf: new Map(), prompt: async () => undefined, now: () => 0, workstreams: [wsv], usage };
     expect(ideaAction(ctx, { actor: "w1:p1", op: "health" })).toMatchObject({ workstream: { name: "t" }, usage });
@@ -270,7 +270,7 @@ describe("sign-in detection", () => {
     expect(b.pane.size).toBe(0);
   });
 
-  it("adds the sign-in line to the orchestrator notice", () => {
+  it("adds the sign-in line to the coordinator notice", () => {
     const ev = { ref: "w1:p2", label: null, idea: null, kind: "stopped" as const, status: "gone" };
     const t = noticeText([ev], new Map(), new Map([["w1:p2", { provider: "agy", reason: "not logged in" }]]));
     expect(t).toContain("w1:p2 cannot sign in to agy: not logged in. Only the user can sign in; the Agent Manager has alerted the user. Do not start new workers on agy.");

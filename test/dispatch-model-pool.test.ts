@@ -76,9 +76,9 @@ function makeActionCtx(
   const rows = reg.reconcile([orch], NOW, true);
   const wsRow = reg.createWorkstream("am", null, NOW);
   const orchId = rows.get(orch.key)!.id;
-  reg.setOrchestrator(wsRow.id, orchId);
+  reg.setCoordinator(wsRow.id, orchId);
   const agents = [{ ...orch, id: orchId }];
-  const wsv: WorkstreamView = { id: wsRow.id, name: "am", mainId: null, threadIds: [], orchestratorId: orchId };
+  const wsv: WorkstreamView = { id: wsRow.id, name: "am", mainId: null, threadIds: [], coordinatorId: orchId };
   const captured: DispatchRequest[] = [];
   const ctx: ActionContext = {
     registry: reg,

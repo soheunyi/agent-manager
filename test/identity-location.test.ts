@@ -24,7 +24,7 @@ function makeCtx(reg: Registry, agents: AgentView[], nowMs = T0): { ctx: ActionC
       name: w.name,
       mainId: w.main_agent_id,
       threadIds: w.thread_ids,
-      orchestratorId: w.orchestrator_id ?? null,
+      coordinatorId: w.coordinator_id ?? null,
     })),
   };
   return { ctx, prompts };
@@ -196,7 +196,7 @@ describe("identity Step 3: location field and routing", () => {
     const reviewerBase2 = applied.find((a) => a.key === "claude:rev-s1")!;
 
     const ws = reg.createWorkstream("Loc", mainAgent.id, T0);
-    reg.setOrchestrator(ws.id, orchBase2.id);
+    reg.setCoordinator(ws.id, orchBase2.id);
     const idea = reg.addIdea(ws.id, "Idea A", "", "user", false, T0);
     reg.setAgentIdea(workerBase2.id, idea.id, orchBase2.id, T0, "step3");
     reg.update(workerBase2.id, { parentId: orchBase2.id }, new Map());
@@ -245,7 +245,7 @@ describe("identity Step 3: location field and routing", () => {
     // whoAmI & ideaAction & handoff emit relocated pane from location.
     expect(whoAmI(ctx, mainAgent.id)).toMatchObject({
       isMain: true,
-      orchestrator: { pane: "w9:p2", key: "claude:orch-s1" },
+      coordinator: { pane: "w9:p2", key: "claude:orch-s1" },
     });
     expect(ideaAction(ctx, { actor: "w9:p2", op: "list" })).toMatchObject({
       agents: expect.arrayContaining([expect.objectContaining({ key: "codex:work-s1", pane: "w9:p5" })]),

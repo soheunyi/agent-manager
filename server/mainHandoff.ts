@@ -22,7 +22,7 @@ export interface MainHandoffWorker {
 export interface MainHandoffInput {
   workstream: Pick<WorkstreamView, "id" | "name">;
   main: Pick<AgentView, "title" | "source" | "task"> | null;
-  orchestrator: { title: string; paneId: string | null; status: string } | null;
+  coordinator: { title: string; paneId: string | null; status: string } | null;
   rootFinding: FindingView | null;
   ideas: readonly IdeaView[];
   todos: readonly TodoView[];
@@ -53,9 +53,9 @@ export function buildMainHandoff(input: MainHandoffInput): MainHandoffResult {
     headerLines.push(`- Previous Main: ${input.main.title} (${input.main.source})`);
     if (input.main.task?.text) headerLines.push(`- Current focus: ${clip(input.main.task.text, 220)}`);
   }
-  if (input.orchestrator) {
-    const pane = input.orchestrator.paneId ? ` (${input.orchestrator.paneId})` : "";
-    headerLines.push(`- Coordinator: ${input.orchestrator.title}${pane} [${input.orchestrator.status}]`);
+  if (input.coordinator) {
+    const pane = input.coordinator.paneId ? ` (${input.coordinator.paneId})` : "";
+    headerLines.push(`- Coordinator: ${input.coordinator.title}${pane} [${input.coordinator.status}]`);
   }
   if (input.rootFinding?.text) {
     headerLines.push(`- Latest root finding: ${clip(input.rootFinding.text, 240)}`);

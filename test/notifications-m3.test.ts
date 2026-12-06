@@ -115,16 +115,16 @@ function makeSnapshot(opts: {
     name: opts.wsName ?? "Secret Project Phoenix",
     mainId: null,
     threadIds: [],
-    orchestratorId: orchId,
+    coordinatorId: orchId,
   };
 
   const orchStopped = opts.orchStatus === "stopped";
   const orch = makeAgent({
     id: orchId,
     key: "claude:orch-sess-1",
-    title: "Phoenix Orchestrator",
+    title: "Phoenix Coordinator",
     status: orchStopped ? "stopped" : (opts.orchStatus ?? "idle"),
-    role: "orchestrator",
+    role: "coordinator",
     ...(orchStopped
       ? { stopped: { paneId: "w1:p0", agentSession: "orch-sess-1", stoppedAt: 1_700_000_000_000 } }
       : {
@@ -740,7 +740,7 @@ describe("M3 deduplication, restart persistence, bounded retry/backoff, cooldown
     expect(deliveries.some((x) => x.status === "suppressed")).toBe(true);
     expect(deliveries.some((x) => x.status === "delivered")).toBe(true);
 
-    // Episode 3 (stopped orchestrator) arrives at t=75_000 (after 60s cooldown) -> delivered!
+    // Episode 3 (stopped coordinator) arrives at t=75_000 (after 60s cooldown) -> delivered!
     await d.syncNow(
       makeSnapshot({ workerStatus: "blocked", worker2Blocked: true, orchStatus: "stopped" }),
       undefined,

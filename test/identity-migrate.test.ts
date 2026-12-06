@@ -248,7 +248,7 @@ describe("identity Step 4: migration CLI and library", () => {
         created_at: T0 + 12,
       });
 
-      // Group 2: orchestrator duplicate
+      // Group 2: coordinator duplicate
       insertRawAgent(db, {
         id: "orch-oldest",
         source: "herdr",
@@ -289,7 +289,7 @@ describe("identity Step 4: migration CLI and library", () => {
       });
 
       const ws = reg.createWorkstream("Core", "w-dup-1", T0);
-      reg.setOrchestrator(ws.id, "orch-dup");
+      reg.setCoordinator(ws.id, "orch-dup");
       reg.addThread(ws.id, "w-dup-2", T0 + 21);
       reg.rememberThreadTitles([{ id: "w-dup-2", title: "Worker Thread Title" }]);
 
@@ -315,7 +315,7 @@ describe("identity Step 4: migration CLI and library", () => {
         error: null,
       });
 
-      reg.setTask("w-dup-1", "Migrate DB", "orchestrator", T0 + 13);
+      reg.setTask("w-dup-1", "Migrate DB", "coordinator", T0 + 13);
       db.prepare("insert into status_events (agent_id, status, at) values (?, ?, ?)").run("w-dup-1", "working", T0 + 11);
       db.prepare("insert into status_events (agent_id, status, at) values (?, ?, ?)").run("w-dup-2", "idle", T0 + 25);
 
@@ -337,7 +337,7 @@ describe("identity Step 4: migration CLI and library", () => {
     expect(report).toContain("tasks=1");
     expect(report).toContain("children=child-1");
     expect(report).toContain("main_of=");
-    expect(report).toContain("orchestrator_of=");
+    expect(report).toContain("coordinator_of=");
     expect(report).toContain("seats=critic(active=1)");
 
     const res = applyMigration(dbPath);
@@ -380,12 +380,12 @@ describe("identity Step 4: migration CLI and library", () => {
       const child = verifyDb.prepare("select parent_id from agents where id = ?").get("child-1") as { parent_id: string };
       expect(child.parent_id).toBe("w-oldest");
 
-      const wsRow = verifyDb.prepare("select main_agent_id, orchestrator_id from workstreams").get() as {
+      const wsRow = verifyDb.prepare("select main_agent_id, coordinator_id from workstreams").get() as {
         main_agent_id: string;
-        orchestrator_id: string;
+        coordinator_id: string;
       };
       expect(wsRow.main_agent_id).toBe("w-oldest");
-      expect(wsRow.orchestrator_id).toBe("orch-oldest");
+      expect(wsRow.coordinator_id).toBe("orch-oldest");
     } finally {
       verifyDb.close();
     }
@@ -609,7 +609,7 @@ describe("identity Step 4: migration CLI and library", () => {
       db.exec("pragma busy_timeout = 5000; begin immediate;");
       process.stdout.write("LOCKED\\n");
       setTimeout(() => {
-        db.prepare("insert into agent_tasks (agent_id, task, at, by) values (?, ?, ?, ?)").run("junk-saved", "late task", ${T0 + 50}, "orchestrator");
+        db.prepare("insert into agent_tasks (agent_id, task, at, by) values (?, ?, ?, ?)").run("junk-saved", "late task", ${T0 + 50}, "coordinator");
         db.exec("commit");
         db.close();
       }, 150);

@@ -61,7 +61,7 @@ function createLateHarness(opts: { startSeats?: boolean; initialTime?: number } 
     name: wsRow.name,
     mainId,
     threadIds: [mainId],
-    orchestratorId: null,
+    coordinatorId: null,
   };
   const { board } = reg.boards.ensureBoard(ws.id, { seedPresets: true, now: nowRef.t });
   const seats = reg.boards.listSeats(board.id);

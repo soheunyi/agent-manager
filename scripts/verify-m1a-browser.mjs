@@ -199,7 +199,7 @@ function startNormalSyntheticServer(dir) {
     ],
     health: [{ source: "registry", ok: true, error: null, count: 1 }],
     workstreams: [
-      { id: "ws-synth", name: "Synthetic Classic Workstream", mainId: "ag-synth-main", threadIds: ["ag-synth-main"], orchestratorId: null },
+      { id: "ws-synth", name: "Synthetic Classic Workstream", mainId: "ag-synth-main", threadIds: ["ag-synth-main"], coordinatorId: null },
     ],
     ideas: [],
     rootFindings: {},

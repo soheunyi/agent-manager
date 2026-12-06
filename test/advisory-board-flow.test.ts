@@ -93,7 +93,7 @@ function createHarness(opts: { startSeats?: boolean; initialTime?: number } = {}
     name: wsRow.name,
     mainId,
     threadIds: [mainId],
-    orchestratorId: null,
+    coordinatorId: null,
   };
 
   const { board } = registry.boards.ensureBoard(ws.id, { seedPresets: true, now: nowRef.t });

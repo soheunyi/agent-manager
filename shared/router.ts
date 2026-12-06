@@ -148,7 +148,7 @@ export interface EligibleDestination {
  * Collects ONLY eligible linked AM destinations:
  * - Workstream Main thread, top-level workstream threads, and idea-linked user threads.
  * - Explicitly EXCLUDES workers (`role === "executor"` or `place.kind === "worker"`),
- *   orchestrators, advisory board seats, unlinked/hidden agents, and stopped agents.
+ *   coordinators, advisory board seats, unlinked/hidden agents, and stopped agents.
  */
 export function listEligibleRouterDestinations(
   agents: readonly AgentView[],
@@ -163,7 +163,7 @@ export function listEligibleRouterDestinations(
 
   for (const agent of agents) {
     if (!agent.id || agent.stopped) continue;
-    if (agent.role === "executor" || agent.role === "orchestrator") continue;
+    if (agent.role === "executor" || agent.role === "coordinator") continue;
     const place = places.of(agent);
     if (place.kind !== "main" && place.kind !== "idea") continue;
     if (workstreamFilter && place.ws.id !== workstreamFilter) continue;

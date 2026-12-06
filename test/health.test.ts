@@ -1,4 +1,4 @@
-// Orchestrator health: worker notices (push) and op:"health" (pull).
+// Coordinator health: worker notices (push) and op:"health" (pull).
 
 import { describe, expect, it } from "vitest";
 import { healthReport, noticeText, workerChanges, type WorkerMemo } from "../server/health.ts";
@@ -7,7 +7,7 @@ import { ideaAction, type ActionContext } from "../server/actions.ts";
 import type { AgentStatus, AgentView, WorkstreamView } from "../shared/types.ts";
 import { herdrView, view } from "./helpers.ts";
 
-const ws: WorkstreamView = { id: "W", name: "am", mainId: "M", threadIds: ["M"], orchestratorId: "O" };
+const ws: WorkstreamView = { id: "W", name: "am", mainId: "M", threadIds: ["M"], coordinatorId: "O" };
 const orch = { ...herdrView("w8:p1", "codex"), id: "O" };
 const main = view({ key: "claude-app:m", source: "claude-app", id: "M", app: { id: "m", model: null } });
 const worker = (status: AgentStatus, extra: Partial<AgentView> = {}): AgentView => ({
@@ -25,12 +25,12 @@ function run(steps: [number, AgentView[]][]) {
   return steps.map(([t, ws_]) => {
     const r = workerChanges(memo, [orch, main, ...ws_], [ws], [], t, 4000);
     memo = r.memo;
-    return r.notices.flatMap((n) => n.events.map((e) => `${n.orchestrator.herdr!.paneId}:${e.kind}`));
+    return r.notices.flatMap((n) => n.events.map((e) => `${n.coordinator.herdr!.paneId}:${e.kind}`));
   });
 }
 
 describe("worker notices", () => {
-  it("tells the orchestrator once when a worker settles after working", () => {
+  it("tells the coordinator once when a worker settles after working", () => {
     expect(run([[0, [worker("idle")]], [5, [worker("working")]], [10, [worker("idle")]], [5000, [worker("idle")]], [9000, [worker("idle")]]])).toEqual([
       [],
       [],
@@ -50,9 +50,9 @@ describe("worker notices", () => {
     expect(gone[1]).toEqual(["w8:p1:stopped"]);
   });
 
-  it("sends nothing on the first sight, or without an orchestrator", () => {
+  it("sends nothing on the first sight, or without a coordinator", () => {
     expect(run([[0, [worker("blocked")]], [9000, [worker("blocked")]]]).flat()).toEqual([]);
-    const r = workerChanges(new Map(), [main, worker("idle")], [{ ...ws, orchestratorId: null }], [], 0);
+    const r = workerChanges(new Map(), [main, worker("idle")], [{ ...ws, coordinatorId: null }], [], 0);
     expect(r.notices).toEqual([]);
   });
 
@@ -78,17 +78,17 @@ describe("health report", () => {
     expect(r.problems.map((p) => p.kind).sort()).toEqual(["send-error", "thread-waiting", "worker-blocked"]);
   });
 
-  it("is an orchestrator-only op", () => {
+  it("is a coordinator-only op", () => {
     const reg = new Registry(":memory:");
     const o = herdrView("w1:p1", "claude", "s");
     const w = herdrView("w1:p2", "codex", "s2");
     const rows = reg.reconcile([o, w], 0, true);
     const wsRow = reg.createWorkstream("t", null, 0);
-    reg.setOrchestrator(wsRow.id, rows.get(o.key)!.id);
+    reg.setCoordinator(wsRow.id, rows.get(o.key)!.id);
     const agents = [o, w].map((v) => ({ ...v, id: rows.get(v.key)!.id }));
-    const wsv: WorkstreamView = { id: wsRow.id, name: "t", mainId: null, threadIds: [], orchestratorId: rows.get(o.key)!.id };
+    const wsv: WorkstreamView = { id: wsRow.id, name: "t", mainId: null, threadIds: [], coordinatorId: rows.get(o.key)!.id };
     const ctx: ActionContext = { registry: reg, agents, parentOf: new Map(), prompt: async () => undefined, now: () => 0, workstreams: [wsv] };
     expect(ideaAction(ctx, { actor: "w1:p1", op: "health" })).toMatchObject({ workstream: { name: "t" }, problems: [] });
-    expect(() => ideaAction(ctx, { actor: "w1:p2", op: "health" })).toThrow(/only a workstream's orchestrator/);
+    expect(() => ideaAction(ctx, { actor: "w1:p2", op: "health" })).toThrow(/only a workstream's coordinator/);
   });
 });

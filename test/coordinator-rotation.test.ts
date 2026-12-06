@@ -1,4 +1,4 @@
-// Unit tests for automatic/manual orchestrator rotation:
+// Unit tests for automatic/manual coordinator rotation:
 // tail token parsing (Codex & Claude), idle/cooldown/pending-notice gating, wake/age/token triggers,
 // tracker lifecycle, and zero-LLM-cost SQLite handoff formatting.
 
@@ -7,27 +7,27 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
-  buildOrchestratorHandoff,
+  buildCoordinatorHandoff,
   DEFAULT_ROTATE_AGE_MS,
   DEFAULT_ROTATE_CONTEXT_TOKENS,
   DEFAULT_ROTATE_COOLDOWN_MS,
   DEFAULT_ROTATE_MIN_WAKES_FOR_AGE,
   DEFAULT_ROTATE_WAKES,
-  loadOrchestratorRotationConfig,
-  OrchestratorRotationTracker,
+  loadCoordinatorRotationConfig,
+  CoordinatorRotationTracker,
   parseClaudeTailTokens,
   parseCodexTailTokens,
   readClaudeContextTokens,
   readCodexContextTokens,
-  readOrchestratorContextTokens,
-  shouldRotateOrchestrator,
-  type OrchestratorRotationConfig,
-} from "../server/orchestratorRotation.ts";
+  readCoordinatorContextTokens,
+  shouldRotateCoordinator,
+  type CoordinatorRotationConfig,
+} from "../server/coordinatorRotation.ts";
 import type { IdeaView } from "../shared/types.ts";
 
 const tmpDirs: string[] = [];
 function makeTmpDir(): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "am-orch-rotate-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "am-coord-rotate-"));
   tmpDirs.push(dir);
   return dir;
 }
@@ -39,7 +39,7 @@ afterEach(() => {
   }
 });
 
-const DEFAULT_CFG: OrchestratorRotationConfig = {
+const DEFAULT_CFG: CoordinatorRotationConfig = {
   enabled: true,
   maxContextTokens: DEFAULT_ROTATE_CONTEXT_TOKENS,
   maxWakes: DEFAULT_ROTATE_WAKES,
@@ -48,19 +48,19 @@ const DEFAULT_CFG: OrchestratorRotationConfig = {
   cooldownMs: DEFAULT_ROTATE_COOLDOWN_MS,
 };
 
-describe("loadOrchestratorRotationConfig", () => {
+describe("loadCoordinatorRotationConfig", () => {
   it("uses sensible defaults when env vars are unset", () => {
-    expect(loadOrchestratorRotationConfig({})).toEqual(DEFAULT_CFG);
+    expect(loadCoordinatorRotationConfig({})).toEqual(DEFAULT_CFG);
   });
 
   it("respects env overrides and disable flag", () => {
-    const cfg = loadOrchestratorRotationConfig({
-      AM_ORCH_AUTO_ROTATE: "0",
-      AM_ORCH_ROTATE_TOKENS: "120000",
-      AM_ORCH_ROTATE_WAKES: "35",
-      AM_ORCH_ROTATE_AGE_HOURS: "12",
-      AM_ORCH_ROTATE_MIN_WAKES_FOR_AGE: "5",
-      AM_ORCH_ROTATE_COOLDOWN_MIN: "15",
+    const cfg = loadCoordinatorRotationConfig({
+      AM_COORD_AUTO_ROTATE: "0",
+      AM_COORD_ROTATE_TOKENS: "120000",
+      AM_COORD_ROTATE_WAKES: "35",
+      AM_COORD_ROTATE_AGE_HOURS: "12",
+      AM_COORD_ROTATE_MIN_WAKES_FOR_AGE: "5",
+      AM_COORD_ROTATE_COOLDOWN_MIN: "15",
     });
     expect(cfg).toEqual({
       enabled: false,
@@ -91,7 +91,7 @@ describe("context token tail readers", () => {
     expect(parseClaudeTailTokens(tail)).toBe(162_545);
   });
 
-  it("finds Codex and Claude session files on disk and reads them via readOrchestratorContextTokens", () => {
+  it("finds Codex and Claude session files on disk and reads them via readCoordinatorContextTokens", () => {
     const root = makeTmpDir();
     const codexDir = path.join(root, "codex");
     const dayDir = path.join(codexDir, "2026", "12", "06");
@@ -114,19 +114,19 @@ describe("context token tail readers", () => {
     expect(readCodexContextTokens(codexSid, codexDir)).toBe(210_000);
     expect(readClaudeContextTokens(claudeSid, claudeDir)).toBe(178_010);
     expect(
-      readOrchestratorContextTokens(
+      readCoordinatorContextTokens(
         { kind: "codex", herdr: { paneId: "w1:p1", agentSession: codexSid } },
         { codexSessionsDir: codexDir, claudeProjectsDir: claudeDir },
       ),
     ).toBe(210_000);
     expect(
-      readOrchestratorContextTokens(
+      readCoordinatorContextTokens(
         { kind: "claude", herdr: { paneId: "w1:p2", agentSession: claudeSid } },
         { codexSessionsDir: codexDir, claudeProjectsDir: claudeDir },
       ),
     ).toBe(178_010);
     expect(
-      readOrchestratorContextTokens(
+      readCoordinatorContextTokens(
         { kind: "agy", herdr: { paneId: "w1:p3", agentSession: "agy-sid" } },
         { codexSessionsDir: codexDir, claudeProjectsDir: claudeDir },
       ),
@@ -134,7 +134,7 @@ describe("context token tail readers", () => {
   });
 });
 
-describe("shouldRotateOrchestrator", () => {
+describe("shouldRotateCoordinator", () => {
   const base = {
     enabled: true,
     hasPane: true,
@@ -150,43 +150,43 @@ describe("shouldRotateOrchestrator", () => {
   };
 
   it("stays quiet when below all thresholds", () => {
-    expect(shouldRotateOrchestrator(base).rotate).toBe(false);
+    expect(shouldRotateCoordinator(base).rotate).toBe(false);
   });
 
   it("triggers when context tokens hit the threshold", () => {
-    const res = shouldRotateOrchestrator({ ...base, contextTokens: 150_000 });
+    const res = shouldRotateCoordinator({ ...base, contextTokens: 150_000 });
     expect(res.rotate).toBe(true);
     expect(res.reason).toContain("150K");
   });
 
   it("triggers on wake count even when contextTokens is null (agy fallback)", () => {
-    const res = shouldRotateOrchestrator({ ...base, contextTokens: null, wakeCount: 50 });
+    const res = shouldRotateCoordinator({ ...base, contextTokens: null, wakeCount: 50 });
     expect(res.rotate).toBe(true);
     expect(res.reason).toContain("50 wakes");
   });
 
   it("triggers on age only when minimum wakes are met (no churning idle workstreams)", () => {
-    expect(shouldRotateOrchestrator({ ...base, ageMs: 30 * 3600_000, wakeCount: 3 }).rotate).toBe(false);
-    const res = shouldRotateOrchestrator({ ...base, ageMs: 30 * 3600_000, wakeCount: 12 });
+    expect(shouldRotateCoordinator({ ...base, ageMs: 30 * 3600_000, wakeCount: 3 }).rotate).toBe(false);
+    const res = shouldRotateCoordinator({ ...base, ageMs: 30 * 3600_000, wakeCount: 12 });
     expect(res.rotate).toBe(true);
     expect(res.reason).toContain("30h");
   });
 
   it("refuses to rotate when working, blocked, pending notice, in flight, disabled, or in cooldown", () => {
     const hot = { ...base, contextTokens: 300_000 };
-    expect(shouldRotateOrchestrator({ ...hot, status: "working" }).rotate).toBe(false);
-    expect(shouldRotateOrchestrator({ ...hot, status: "blocked" }).rotate).toBe(false);
-    expect(shouldRotateOrchestrator({ ...hot, hasPendingNotice: true }).rotate).toBe(false);
-    expect(shouldRotateOrchestrator({ ...hot, inFlight: true }).rotate).toBe(false);
-    expect(shouldRotateOrchestrator({ ...hot, enabled: false }).rotate).toBe(false);
-    expect(shouldRotateOrchestrator({ ...hot, msSinceLastRotate: 10 * 60_000 }).rotate).toBe(false);
-    expect(shouldRotateOrchestrator({ ...hot, msSinceLastRotate: 31 * 60_000 }).rotate).toBe(true);
+    expect(shouldRotateCoordinator({ ...hot, status: "working" }).rotate).toBe(false);
+    expect(shouldRotateCoordinator({ ...hot, status: "blocked" }).rotate).toBe(false);
+    expect(shouldRotateCoordinator({ ...hot, hasPendingNotice: true }).rotate).toBe(false);
+    expect(shouldRotateCoordinator({ ...hot, inFlight: true }).rotate).toBe(false);
+    expect(shouldRotateCoordinator({ ...hot, enabled: false }).rotate).toBe(false);
+    expect(shouldRotateCoordinator({ ...hot, msSinceLastRotate: 10 * 60_000 }).rotate).toBe(false);
+    expect(shouldRotateCoordinator({ ...hot, msSinceLastRotate: 31 * 60_000 }).rotate).toBe(true);
   });
 });
 
-describe("OrchestratorRotationTracker", () => {
-  it("counts wakes per orchestrator, enforces cooldown after rotation, and resets on new orchestrator ID", () => {
-    const tracker = new OrchestratorRotationTracker({ ...DEFAULT_CFG, maxWakes: 3, cooldownMs: 30 * 60_000 });
+describe("CoordinatorRotationTracker", () => {
+  it("counts wakes per coordinator, enforces cooldown after rotation, and resets on new coordinator ID", () => {
+    const tracker = new CoordinatorRotationTracker({ ...DEFAULT_CFG, maxWakes: 3, cooldownMs: 30 * 60_000 });
     const t0 = 1_800_000_000_000;
     const orch1 = { id: "orch-1", kind: "agy", herdr: { paneId: "w1:p1" }, status: "idle" as const, stopped: undefined };
 
@@ -209,7 +209,7 @@ describe("OrchestratorRotationTracker", () => {
   });
 });
 
-describe("buildOrchestratorHandoff", () => {
+describe("buildCoordinatorHandoff", () => {
   it("renders active/pending ideas, live workers, and recent messages while skipping done/dropped ideas", () => {
     const ideas: IdeaView[] = [
       {
@@ -243,7 +243,7 @@ describe("buildOrchestratorHandoff", () => {
         hasPlan: false,
       },
     ];
-    const handoff = buildOrchestratorHandoff({
+    const handoff = buildCoordinatorHandoff({
       workstreamName: "Agent Manager",
       reason: "context reached 160K tokens (limit 150K)",
       rootFinding: { text: "All tests green on main.", at: 100, by: "orch" },

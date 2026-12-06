@@ -170,7 +170,7 @@ describe("dispatch_workers registry contract", () => {
     expect(() => reg.createWorkstream("Other", workerId, T0 + 3)).toThrowError("a dispatched worker cannot be Main or an idea's thread");
     expect(() => reg.setAgentIdea(workerId, idea.id, "user", T0 + 4)).toThrowError("a dispatched worker cannot be Main or an idea's thread");
 
-    // Orchestrator linking via by !== "user" remains allowed (and addThread succeeds only after closeDispatched).
+    // Coordinator linking via by !== "user" remains allowed (and addThread succeeds only after closeDispatched).
     reg.setAgentIdea(workerId, idea.id, mainId, T0 + 5, "impl");
     reg.closeDispatched(workerId, T0 + 10);
     expect(() => reg.addThread(ws.id, workerId, T0 + 11)).not.toThrow();

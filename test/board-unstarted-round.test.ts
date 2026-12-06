@@ -87,7 +87,7 @@ function createUnstartedHarness(opts: UnstartedHarnessOpts = {}) {
     name: wsRow.name,
     mainId,
     threadIds: [mainId],
-    orchestratorId: null,
+    coordinatorId: null,
   };
 
   const { board } = reg.boards.ensureBoard(ws.id, { seedPresets: true, now: nowRef.t });

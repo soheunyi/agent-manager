@@ -1894,7 +1894,7 @@ export type DispatchActionOutput =
       /** True when a heavy request ran on the light tier because the provider's usage was low. */
       tierDowngraded?: boolean;
       tierReason?: string;
-      /** The orchestrator's named model, ignored because worker defaults set the tier's model. */
+      /** The coordinator's named model, ignored because worker defaults set the tier's model. */
       modelIgnored?: string;
     }
   | {
@@ -2202,7 +2202,7 @@ export class DispatchRuntime {
         }
 
         const now = this.now();
-        const actorId = input.actorId || "orchestrator";
+        const actorId = input.actorId || "coordinator";
         this.deps.registry.setAgentIdea(agent.id, input.ideaId, actorId, now, input.label);
 
         // Retire stopped twins with the same (workstream, idea, label).
@@ -2702,7 +2702,7 @@ export class DispatchRuntime {
         const paneId = a.herdr.paneId;
         if (a.dispatch || (a.id && dispatchedIds.has(a.id))) continue;
         if (this.inFlightPanes.has(paneId) || reservedPanes.has(paneId)) continue;
-        if (ws.orchestratorId === a.id) continue;
+        if (ws.coordinatorId === a.id) continue;
         const pKind = places.of(a).kind;
         if (pKind === "main" || pKind === "idea" || pKind === "advisor") continue;
 

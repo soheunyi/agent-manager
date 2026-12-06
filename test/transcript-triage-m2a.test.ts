@@ -420,7 +420,7 @@ describe("M2a TranscriptStore & TranscriptIndexer", () => {
     // - ideaA inherits RED from canonical child ideaChildA
     // - ideaB has ONLY BLUE (does NOT inherit RED across the approved M5 collab link ideaA <-> ideaB!)
     // - workstream WS Main gets RED (red-before-blue)
-    const wsView: WorkstreamView = { id: ws.id, name: ws.name, mainId: null, threadIds: [], orchestratorId: null };
+    const wsView: WorkstreamView = { id: ws.id, name: ws.name, mainId: null, threadIds: [], coordinatorId: null };
     const ideaViews: IdeaView[] = [ideaA, ideaB, ideaChildA].map((i) => ({
       id: i.id,
       workstreamId: i.workstream_id,

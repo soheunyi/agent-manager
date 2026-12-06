@@ -40,6 +40,7 @@ import type {
   RouterSendRequest,
   RouterSendResponse,
   RouterStatusResponse,
+  Snapshot,
   TodoCreateRequest,
   TodoDeleteRequest,
   TodoMoveRequest,
@@ -57,6 +58,24 @@ import type { TimelineResponse } from "../../shared/timeline.ts";
 import { getRuntimeFixture } from "./fixtureMode.ts";
 
 let token: string | null = null;
+
+let coordinatorRoute = "coordinator";
+
+/** A rebuilt UI can connect to the previous server until its next restart. */
+export function readWireSnapshot(data: string): Snapshot {
+  const snapshot = JSON.parse(data) as Snapshot;
+  const legacy = snapshot.workstreams?.some((ws) => "orchestratorId" in ws && !("coordinatorId" in ws));
+  coordinatorRoute = legacy ? "orchestrator" : "coordinator";
+  if (legacy) {
+    for (const ws of snapshot.workstreams ?? []) {
+      if (!("coordinatorId" in ws)) ws.coordinatorId = ws.orchestratorId;
+    }
+  }
+  for (const agent of snapshot.agents) {
+    if ((agent.role as unknown) === "orchestrator") agent.role = "coordinator";
+  }
+  return snapshot;
+}
 
 export function setToken(t: string | null): void {
   token = t;
@@ -79,7 +98,8 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 }
 
 export function patchAgent(id: string, patch: AgentPatch): Promise<unknown> {
-  return request("PATCH", `/api/agents/${id}`, patch);
+  const body = coordinatorRoute === "orchestrator" && patch.role === "coordinator" ? { ...patch, role: "orchestrator" } : patch;
+  return request("PATCH", `/api/agents/${id}`, body);
 }
 
 export function readOutput(id: string, lines = 150): Promise<{ text: string }> {
@@ -111,7 +131,11 @@ export function createWorkstream(name: string, mainAgentId: string | null): Prom
 }
 
 /** Renames a workstream or sets its Main thread. */
-export function patchWorkstream(id: string, patch: { name?: string; mainAgentId?: string | null; orchestratorId?: string | null }): Promise<unknown> {
+export function patchWorkstream(id: string, patch: { name?: string; mainAgentId?: string | null; coordinatorId?: string | null }): Promise<unknown> {
+  if (coordinatorRoute === "orchestrator" && "coordinatorId" in patch) {
+    const { coordinatorId, ...rest } = patch;
+    return request("PATCH", `/api/workstreams/${id}`, { ...rest, orchestratorId: coordinatorId });
+  }
   return request("PATCH", `/api/workstreams/${id}`, patch);
 }
 
@@ -147,7 +171,7 @@ export function resolveIdea(id: string, accept: boolean, expect?: string): Promi
   return request("POST", `/api/ideas/${id}/resolve`, { accept, expect });
 }
 
-/** Sends the idea to the workstream's orchestrator through herdr (one attempt, logged). */
+/** Sends the idea to the workstream's coordinator through herdr (one attempt, logged). */
 export function sendIdea(id: string): Promise<MessageView> {
   return request("POST", `/api/ideas/${id}/send`, {});
 }
@@ -156,15 +180,15 @@ export function ideaFindings(id: string): Promise<FindingView[]> {
   return request("GET", `/api/ideas/${id}/findings`);
 }
 
-export function startOrchestrator(workstreamId: string, kind: string): Promise<{ opened: string }> {
-  return request("POST", `/api/workstreams/${workstreamId}/orchestrator`, { kind });
+export function startCoordinator(workstreamId: string, kind: string): Promise<{ opened: string }> {
+  return request("POST", `/api/workstreams/${workstreamId}/${coordinatorRoute}`, { kind });
 }
 
-export function rotateOrchestrator(
+export function rotateCoordinator(
   workstreamId: string,
   reason?: string,
 ): Promise<{ rotated: string; pane: string; reason: string; handoffLines: number }> {
-  return request("POST", `/api/workstreams/${workstreamId}/orchestrator/rotate`, reason ? { reason } : {});
+  return request("POST", `/api/workstreams/${workstreamId}/${coordinatorRoute}/rotate`, reason ? { reason } : {});
 }
 
 export interface MainHandoffResponse {
@@ -180,7 +204,7 @@ export function getMainHandoff(workstreamId: string): Promise<MainHandoffRespons
   return request("GET", `/api/workstreams/${workstreamId}/main-handoff`);
 }
 
-/** One idea's details, with the orchestrator's reason and plan. */
+/** One idea's details, with the coordinator's reason and plan. */
 export function getIdea(id: string): Promise<IdeaDetail> {
   return request("GET", `/api/ideas/${id}`);
 }

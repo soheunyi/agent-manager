@@ -878,14 +878,14 @@ export class FixtureStore {
         name: trimmed,
         mainId: mainAgentId ?? null,
         threadIds: mainAgentId ? [mainAgentId] : [],
-        orchestratorId: null,
+        coordinatorId: null,
       };
       this.snapshot.workstreams = [...(this.snapshot.workstreams ?? []), ws];
       this.snapshot.generatedAt = Date.now();
       this.emit();
       return { id, name: trimmed } as T;
     }
-    const wsMatch = pathname.match(/^\/api\/workstreams\/([^/]+)(?:\/(threads|orchestrator|main-handoff|board)(?:\/([^/]+))?)?$/);
+    const wsMatch = pathname.match(/^\/api\/workstreams\/([^/]+)(?:\/(threads|coordinator|main-handoff|board)(?:\/([^/]+))?)?$/);
     if (wsMatch) {
       const wsId = decodeURIComponent(wsMatch[1]!);
       const sub = wsMatch[2];
@@ -894,13 +894,13 @@ export class FixtureStore {
       if (!ws) throw new Error(`Fixture workstream not found: ${wsId}`);
 
       if (!sub && method === "PATCH") {
-        const patch = (body ?? {}) as { name?: string; mainAgentId?: string | null; orchestratorId?: string | null };
+        const patch = (body ?? {}) as { name?: string; mainAgentId?: string | null; coordinatorId?: string | null };
         if (patch.name !== undefined) ws.name = patch.name;
         if (patch.mainAgentId !== undefined) {
           ws.mainId = patch.mainAgentId;
           if (patch.mainAgentId && !ws.threadIds.includes(patch.mainAgentId)) ws.threadIds.push(patch.mainAgentId);
         }
-        if (patch.orchestratorId !== undefined) ws.orchestratorId = patch.orchestratorId;
+        if (patch.coordinatorId !== undefined) ws.coordinatorId = patch.coordinatorId;
         this.snapshot.generatedAt = Date.now();
         this.emit();
         return { ok: true } as T;
@@ -943,7 +943,7 @@ export class FixtureStore {
         this.emit();
         return { ok: true } as T;
       }
-      if (sub === "orchestrator" && sub2 === "rotate" && method === "POST") {
+      if (sub === "coordinator" && sub2 === "rotate" && method === "POST") {
         const reason = String((body as { reason?: unknown } | undefined)?.reason ?? "manual rotation");
         return {
           rotated: `[fixture] simulated coordinator rotation for ${ws.name} (${reason})`,
@@ -952,9 +952,9 @@ export class FixtureStore {
           handoffLines: 6,
         } as T;
       }
-      if (sub === "orchestrator" && method === "POST") {
+      if (sub === "coordinator" && method === "POST") {
         const kind = String((body as { kind?: unknown } | undefined)?.kind ?? "claude");
-        return { opened: `[fixture] simulated ${kind} orchestrator for ${ws.name}` } as T;
+        return { opened: `[fixture] simulated ${kind} coordinator for ${ws.name}` } as T;
       }
       if (sub === "main-handoff" && method === "GET") {
         const main = ws.mainId ? this.snapshot.agents.find((a) => a.id === ws.mainId) : null;
@@ -1182,7 +1182,7 @@ export class FixtureStore {
         const msg: MessageView = {
           id: 2000 + this.nextId++,
           fromAgentId: null,
-          text: `[fixture] Sent idea ${id} to orchestrator`,
+          text: `[fixture] Sent idea ${id} to coordinator`,
           sentAt: Date.now(),
           via: "web",
           outcome: "submitted",
@@ -2415,7 +2415,7 @@ export class FixtureStore {
       const wsByAgent = new Map<string, string>();
       for (const w of this.snapshot.workstreams ?? []) {
         if (w.mainId) wsByAgent.set(w.mainId, w.id);
-        if (w.orchestratorId) wsByAgent.set(w.orchestratorId, w.id);
+        if (w.coordinatorId) wsByAgent.set(w.coordinatorId, w.id);
         for (const tid of w.threadIds) wsByAgent.set(tid, w.id);
       }
       const hits: TranscriptSearchHit[] = [];

@@ -7,10 +7,10 @@ import {
   hasSessionToken,
   healthReport,
   matchLiveResumeSession,
-  orchestratorChanges,
+  coordinatorChanges,
   safeResumeSession,
   workerChanges,
-  type OrchMemo,
+  type CoordMemo,
   type WorkerMemo,
 } from "../server/health.ts";
 import { applyRegistry, Registry } from "../server/registry.ts";
@@ -28,7 +28,7 @@ afterEach(() => {
 });
 
 describe("identity Step 5: explicit location in health.ts", () => {
-  const ws: WorkstreamView = { id: "W", name: "am", mainId: "M", threadIds: ["M"], orchestratorId: "O" };
+  const ws: WorkstreamView = { id: "W", name: "am", mainId: "M", threadIds: ["M"], coordinatorId: "O" };
   const main = view({
     key: "claude-app:m",
     source: "claude-app",
@@ -37,7 +37,7 @@ describe("identity Step 5: explicit location in health.ts", () => {
     location: { kind: "app", source: "claude-app" },
   });
 
-  it("uses locationOf / livePaneOf for refOf, workerChanges, orchestratorChanges, and healthReport", () => {
+  it("uses locationOf / livePaneOf for refOf, workerChanges, coordinatorChanges, and healthReport", () => {
     // Relocated pane: location says w9:p2 even though raw herdr says w1:p1.
     const orch: AgentView = {
       ...herdrView("w1:p1", "claude", "so"),
@@ -74,20 +74,20 @@ describe("identity Step 5: explicit location in health.ts", () => {
     expect(step.notices).toHaveLength(1);
     expect(step.notices[0]!.events[0]!.ref).toBe("w9:p4");
 
-    // Suppressing orchestrator's herdr location omits worker notices and stops orchestrator tracking.
+    // Suppressing coordinator's herdr location omits worker notices and stops coordinator tracking.
     const orchNoLoc: AgentView = { ...orch, location: { kind: "none" } };
     const noNotice = workerChanges(memo, [orchNoLoc, main, { ...wMoved, status: "blocked" }], [ws], [], 10_000, 4000);
     expect(noNotice.notices).toEqual([]);
 
-    let orchMemo = new Map<string, OrchMemo>();
-    const o1 = orchestratorChanges(orchMemo, [orch], [ws], 0, 4000);
-    orchMemo = o1.memo;
-    expect(orchMemo.has("O")).toBe(true);
-    const oBlocked = orchestratorChanges(orchMemo, [{ ...orch, status: "blocked" }], [ws], 10, 4000);
-    orchMemo = oBlocked.memo;
-    const oEmit = orchestratorChanges(orchMemo, [{ ...orch, status: "blocked" }], [ws], 5000, 4000);
+    let coordMemo = new Map<string, CoordMemo>();
+    const o1 = coordinatorChanges(coordMemo, [orch], [ws], 0, 4000);
+    coordMemo = o1.memo;
+    expect(coordMemo.has("O")).toBe(true);
+    const oBlocked = coordinatorChanges(coordMemo, [{ ...orch, status: "blocked" }], [ws], 10, 4000);
+    coordMemo = oBlocked.memo;
+    const oEmit = coordinatorChanges(coordMemo, [{ ...orch, status: "blocked" }], [ws], 5000, 4000);
     expect(oEmit.events).toHaveLength(1);
-    const oCleared = orchestratorChanges(oEmit.memo, [orchNoLoc], [ws], 6000, 4000);
+    const oCleared = coordinatorChanges(oEmit.memo, [orchNoLoc], [ws], 6000, 4000);
     expect(oCleared.memo.size).toBe(0);
 
     const report = healthReport({
@@ -132,14 +132,14 @@ describe("identity Step 5: Codex session identification via session_index.jsonl"
     expect(fin1.views[0]?.session).toEqual({ product: "codex", id: "thread-real-1" });
     expect(fin1.views[0]?.sessionUnknown).toBe(false);
 
-    // A named orchestrator keeps its herdr alias for display after Codex publishes its own chat title.
+    // A named coordinator keeps its herdr alias for display after Codex publishes its own chat title.
     const named = { ...missing, title: "orch-705-ta", herdr: { ...missing.herdr!, name: "orch-705-ta", terminalTitle: missing.title } };
     const wsWithAlias = reg.createWorkstream("705 TA", null, T0);
-    reg.setOrchestrator(wsWithAlias.id, row1.id);
+    reg.setCoordinator(wsWithAlias.id, row1.id);
     expect(reg.reconcile([named], T0 + 1, true, { codexNames: names }).get(named.key)?.id).toBe(row1.id);
-    expect(reg.getWorkstream(wsWithAlias.id)?.orchestrator_id).toBe(row1.id);
+    expect(reg.getWorkstream(wsWithAlias.id)?.coordinator_id).toBe(row1.id);
     expect(reg.get(row1.id)?.ended_at).toBeNull();
-    reg.setOrchestrator(wsWithAlias.id, null);
+    reg.setCoordinator(wsWithAlias.id, null);
 
     // Wrong herdr session ID from shared daemon is overridden by unique title match and survives pane move.
     const ws = reg.createWorkstream("Core", null, T0);
@@ -204,7 +204,7 @@ describe("identity Step 5: Codex session identification via session_index.jsonl"
 
 describe("identity Step 5: stopped worker live-pane duplicate check (pE/pF & stale/negative)", () => {
   const UUID_PE = "2bea1abd-864c-486c-87a5-37ae15f0560b";
-  const ws: WorkstreamView = { id: "W", name: "am", mainId: "M", threadIds: ["M"], orchestratorId: "O" };
+  const ws: WorkstreamView = { id: "W", name: "am", mainId: "M", threadIds: ["M"], coordinatorId: "O" };
   const orch = { ...herdrView("w8:p1", "claude", "so"), id: "O", location: { kind: "herdr" as const, paneId: "w8:p1" } };
 
   const stoppedAgy = (pane: string | null, session: string | null, label = "builder-p4", extra: Partial<AgentView> = {}): AgentView => {

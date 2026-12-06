@@ -1195,7 +1195,7 @@ export class PeerMailboxStore {
   }
 
   /**
-   * Compact pull-only 1-line digest for `op: "health"` (zero orchestrator wake cost).
+   * Compact pull-only 1-line digest for `op: "health"` (zero coordinator wake cost).
    * Preserves exact M5b passive format when 0 wakes and 0 held:
    * `"2 passive peer updates across 1 edge (0 wakes)"`.
    */

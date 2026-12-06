@@ -146,7 +146,7 @@ function createSeatHarness(opts: {
     name: wsRow.name,
     mainId,
     threadIds: [mainId],
-    orchestratorId: null,
+    coordinatorId: null,
   };
 
   const { board } = reg.boards.ensureBoard(ws.id, { seedPresets: false, now });

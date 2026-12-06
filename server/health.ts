@@ -1,9 +1,9 @@
-// Workstream health for orchestrators (user request 2026-12-03).
+// Workstream health for coordinators (user request 2026-12-03).
 //
 // Why: a worker cannot always report back. Antigravity's terminal sandbox denies every outbound
 // connection (HTTP and the herdr socket), so a worker's own report (skill section 5) never arrived and
-// the orchestrator was never woken. The server already sees each worker's herdr state, so it tells the
-// orchestrator itself (push), and the orchestrator can ask for the whole picture at any time (pull).
+// the coordinator was never woken. The server already sees each worker's herdr state, so it tells the
+// coordinator itself (push), and the coordinator can ask for the whole picture at any time (pull).
 
 import type { AgentView, IdeaView, ProviderUsage, WorkstreamView } from "../shared/types.ts";
 import { placeIndex } from "../shared/places.ts";
@@ -217,7 +217,7 @@ export function matchLiveResumeSession(
 }
 
 /**
- * How to revive or reassign a stopped worker (live test 2026-12-03: the orchestrator resumed a worker in a new pane,
+ * How to revive or reassign a stopped worker (live test 2026-12-03: the coordinator resumed a worker in a new pane,
  * which left the old pane empty and two records with the same label; 2026-12-04 pE/pF: opening a duplicate pane when
  * the session already runs live elsewhere).
  */
@@ -242,7 +242,7 @@ function reviveDetail(
     ? `revive it once with: ${cmd}${start ? ` (in its old pane: ${start})` : ""}`
     : "no verified session to resume, so start it fresh and resend the brief";
   const labelText = label ? ` ("${label}")` : "";
-  // Dispatch-only: the orchestrator does not start or split panes. The manual revive stays as a user-requested fallback.
+  // Dispatch-only: the coordinator does not start or split panes. The manual revive stays as a user-requested fallback.
   const dispatchFirst = `herdr no longer lists it. Do not run herdr pane split or herdr agent start yourself: to continue its task, call op:"dispatch" with the same idea and label${labelText} and followUp:true; if no continuation is needed, op:"unassign" it.`;
   return `${dispatchFirst} Only if the user asks for a manual revive: ${what}. ${where} Then assign the revived agent with the same idea and label${labelText}; that takes this stopped record off the map.`;
 }
@@ -287,8 +287,8 @@ export interface WorkerEvent {
   status: string;
 }
 
-export interface OrchestratorNotice {
-  orchestrator: AgentView;
+export interface CoordinatorNotice {
+  coordinator: AgentView;
   wsId: string;
   events: WorkerEvent[];
   text: string;
@@ -297,8 +297,8 @@ export interface OrchestratorNotice {
 const refOf = (a: AgentView): string => livePaneOf(a) ?? a.stopped?.paneId ?? a.key;
 
 /**
- * Compares the workers of every workstream that has an orchestrator with what was seen before.
- * Returns the new memory and one notice per orchestrator. The first sight of a worker sends nothing.
+ * Compares the workers of every workstream that has a coordinator with what was seen before.
+ * Returns the new memory and one notice per coordinator. The first sight of a worker sends nothing.
  * A worker that left the snapshot, or shows as stopped, is reported once as stopped.
  */
 export function workerChanges(
@@ -308,7 +308,7 @@ export function workerChanges(
   ideas: IdeaView[],
   now: number,
   settleMs = SETTLE_MS,
-): { memo: Map<string, WorkerMemo>; notices: OrchestratorNotice[]; events: Map<string, WorkerEvent[]> } {
+): { memo: Map<string, WorkerMemo>; notices: CoordinatorNotice[]; events: Map<string, WorkerEvent[]> } {
   const places = placeIndex(agents, workstreams, ideas);
   const byId = new Map(agents.filter((a) => a.id).map((a) => [a.id, a]));
   const memo = new Map<string, WorkerMemo>();
@@ -318,7 +318,7 @@ export function workerChanges(
   for (const a of agents) {
     if (!a.id || !(livePaneOf(a) || a.stopped)) continue;
     const place = places.of(a);
-    if (place.kind !== "worker" || !place.ws.orchestratorId) continue;
+    if (place.kind !== "worker" || !place.ws.coordinatorId) continue;
     const status = a.stopped ? "stopped" : a.status;
     const old = prev.get(a.id);
     const base = { ref: refOf(a), label: place.label, idea: place.idea, wsId: place.ws.id };
@@ -357,13 +357,13 @@ export function workerChanges(
     if (old.status !== "stopped") add(old.wsId, { ref: old.ref, label: old.label, idea: old.idea, kind: "stopped", status: "gone" });
   }
 
-  const notices: OrchestratorNotice[] = [];
+  const notices: CoordinatorNotice[] = [];
   for (const [wsId, evs] of events) {
     if (!evs.length) continue;
     const ws = workstreams.find((w) => w.id === wsId);
-    const orch = ws?.orchestratorId ? byId.get(ws.orchestratorId) : undefined;
+    const orch = ws?.coordinatorId ? byId.get(ws.coordinatorId) : undefined;
     if (!orch || !livePaneOf(orch) || orch.stopped) continue;
-    notices.push({ orchestrator: orch, wsId, events: evs, text: noticeText(evs) });
+    notices.push({ coordinator: orch, wsId, events: evs, text: noticeText(evs) });
   }
   return { memo, notices, events };
 }
@@ -670,7 +670,7 @@ export function finalReplyFromTail(tail: string): string | null {
 }
 
 /**
- * The orchestrator's notice. `tails` maps a worker ref to the last lines of its pane, read by the caller
+ * The coordinator's notice. `tails` maps a worker ref to the last lines of its pane, read by the caller
  * (a finished worker's brief ends with a short summary, so the tail usually holds its result).
  */
 export function noticeText(
@@ -698,7 +698,7 @@ export function noticeText(
   }
 }
 
-/** Line of the orchestrator's notice for a worker that cannot sign in. */
+/** Line of the coordinator's notice for a worker that cannot sign in. */
 export function authNoticeLine(ref: string, provider: string, reason: string): string {
   return `- ${ref} cannot sign in to ${provider}: ${reason}. Only the user can sign in; the Agent Manager has alerted the user. Do not start new workers on ${provider}.`;
 }
@@ -804,9 +804,9 @@ export function batchEvents(
 /**
  * Send-when-idle worker notice scheduler:
  * - Urgent events (blocked/stopped) flush the workstream's held + fresh events at once.
- * - Ordinary ("finished") events flush at once when the orchestrator is not working (e.g. idle, done, blocked).
- * - While the orchestrator is working, ordinary events are held per workstream and flushed together
- *   as soon as the orchestrator leaves working, even when there are no fresh worker events.
+ * - Ordinary ("finished") events flush at once when the coordinator is not working (e.g. idle, done, blocked).
+ * - While the coordinator is working, ordinary events are held per workstream and flushed together
+ *   as soon as the coordinator leaves working, even when there are no fresh worker events.
  */
 export function idleNoticeEvents(
   held: Batch,
@@ -838,7 +838,7 @@ export function idleNoticeEvents(
     }
     if (events.length === 0) continue;
 
-    const orch = ws.orchestratorId ? byId.get(ws.orchestratorId) : undefined;
+    const orch = ws.coordinatorId ? byId.get(ws.coordinatorId) : undefined;
     const hasUrgent = events.some((e) => e.kind !== "finished");
     const orchWorking = !!orch && !orch.stopped && orch.status === "working";
     if (hasUrgent || !orchWorking) {
@@ -850,13 +850,13 @@ export function idleNoticeEvents(
   return { held: nextHeld, ready };
 }
 
-/** The user-facing alert text for a blocked worker or orchestrator (sent to the workstream's Main). */
+/** The user-facing alert text for a blocked worker or coordinator (sent to the workstream's Main). */
 export function userAlertText(wsName: string, ref: string, what: string): string {
   return `[Agent Manager] ${wsName}: ${what} ${ref} waits at an approval or a question in its herdr pane. Only the user answers it. Tell the user to answer it in pane ${ref} (the page's "Go to pane" button focuses it).`;
 }
 
-/** Remembered orchestrator state, for "blocked" and "stopped" alerts and the one server revive. */
-export interface OrchMemo {
+/** Remembered coordinator state, for "blocked" and "stopped" alerts and the one server revive. */
+export interface CoordMemo {
   status: string;
   since: number;
   told: boolean;
@@ -865,25 +865,25 @@ export interface OrchMemo {
 
 export interface OrchEvent {
   ws: WorkstreamView;
-  orchestrator: AgentView;
+  coordinator: AgentView;
   kind: "blocked" | "stopped";
   /** For "stopped": true when this is the first stop since the server last revived it. */
   revive: boolean;
 }
 
-/** Watches each workstream's orchestrator. A state must hold `settleMs`; each episode is told once. */
-export function orchestratorChanges(
-  prev: Map<string, OrchMemo>,
+/** Watches each workstream's coordinator. A state must hold `settleMs`; each episode is told once. */
+export function coordinatorChanges(
+  prev: Map<string, CoordMemo>,
   agents: AgentView[],
   workstreams: WorkstreamView[],
   now: number,
   settleMs = SETTLE_MS,
-): { memo: Map<string, OrchMemo>; events: OrchEvent[] } {
-  const memo = new Map<string, OrchMemo>();
+): { memo: Map<string, CoordMemo>; events: OrchEvent[] } {
+  const memo = new Map<string, CoordMemo>();
   const events: OrchEvent[] = [];
   for (const ws of workstreams) {
-    if (!ws.orchestratorId) continue;
-    const o = agents.find((a) => a.id === ws.orchestratorId);
+    if (!ws.coordinatorId) continue;
+    const o = agents.find((a) => a.id === ws.coordinatorId);
     if (!o || !(livePaneOf(o) || o.stopped)) continue;
     const status = o.stopped ? "stopped" : o.status;
     const old = prev.get(o.id);
@@ -892,12 +892,12 @@ export function orchestratorChanges(
       continue;
     }
     const changed = old.status !== status;
-    // A revive counts until the orchestrator has worked again for a while (then a new crash gets a new revive).
+    // A revive counts until the coordinator has worked again for a while (then a new crash gets a new revive).
     const since = changed ? now : old.since;
     // Measured from when the current status began, so a long stop does not count as working time.
-    const m: OrchMemo = { status, since, told: changed ? false : old.told, revived: old.revived && !(status === "working" && now - since > 60_000) };
+    const m: CoordMemo = { status, since, told: changed ? false : old.told, revived: old.revived && !(status === "working" && now - since > 60_000) };
     if (!m.told && now - m.since >= settleMs && (status === "blocked" || status === "stopped")) {
-      events.push({ ws, orchestrator: o, kind: status, revive: status === "stopped" && !m.revived });
+      events.push({ ws, coordinator: o, kind: status, revive: status === "stopped" && !m.revived });
       m.told = true;
       if (status === "stopped") m.revived = true;
     }
@@ -906,7 +906,7 @@ export function orchestratorChanges(
   return { memo, events };
 }
 
-/** One problem the orchestrator should look at. */
+/** One problem the coordinator should look at. */
 export interface HealthProblem {
   kind: "worker-blocked" | "worker-stopped" | "worker-idle" | "thread-waiting" | "thread-stopped" | "send-error";
   agent: string;
