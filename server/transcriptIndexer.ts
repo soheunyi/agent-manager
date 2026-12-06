@@ -11,7 +11,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { TranscriptProvider } from "../shared/types.ts";
-import type { InsertTranscriptMessage, TranscriptStore } from "./transcriptStore.ts";
+import type { IndexScanMode, InsertTranscriptMessage, TranscriptStore } from "./transcriptStore.ts";
 
 export const DEFAULT_CODEX_SESSIONS_DIR = path.join(os.homedir(), ".codex", "sessions");
 export const DEFAULT_CLAUDE_PROJECTS_DIR = path.join(os.homedir(), ".claude", "projects");
@@ -20,6 +20,10 @@ const HEAD_HASH_BYTES = 256;
 const DEFAULT_MAX_CHUNK_BYTES = 512 * 1024; // 512 KiB per yielded batch
 const DEFAULT_MAX_LINE_BYTES = 1024 * 1024; // 1 MiB cap per single JSONL record
 const DEFAULT_MAX_BODY_CHARS = 64_000;
+const DEFAULT_YIELD_EVERY_FILES = 8;
+const DEFAULT_YIELD_EVERY_DIRS = 8;
+export const DEFAULT_BACKFILL_DAYS = 30;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 interface FileMeta {
   sessionId?: string;
@@ -33,15 +37,29 @@ export interface IndexerOptions {
   claudeDir?: string;
   maxChunkBytes?: number;
   maxLineBytes?: number;
+  yieldEveryFiles?: number;
+  yieldEveryDirs?: number;
+  /**
+   * Bounded historical backfill window in days (default: 30).
+   * Only files with mtime >= now - backfillDays * 86400s are eligible on first boot and ordinary polls.
+   * When an older skipped session later resumes (new write updates its mtime into the window), it is picked up automatically.
+   * Pass `0` or `null` to disable the age window explicitly.
+   */
+  backfillDays?: number | null;
   yieldBetweenChunks?: () => Promise<void>;
   now?: () => number;
 }
 
 export interface ScanReport {
+  filesDiscovered: number;
+  filesEligible: number;
+  filesSkippedOld: number;
+  includedBytes: number;
   filesScanned: number;
   messagesInserted: number;
   quietSeed: boolean;
   chunksProcessed: number;
+  backfillDays: number | null;
 }
 
 const IGNORED_PREFIXES = [
@@ -227,25 +245,38 @@ function readPrefixHash(fd: number, len: number): string {
   return sha256Hex(buf.subarray(0, n));
 }
 
-function listJsonlFiles(root: string, maxDepth: number): string[] {
+async function listJsonlFilesAsync(
+  root: string,
+  maxDepth: number,
+  yieldEveryDirs: number,
+  yieldFn: () => Promise<void>,
+  shouldAbort: () => boolean,
+): Promise<string[]> {
   const out: string[] = [];
-  const walk = (dir: string, depth: number) => {
+  let dirsVisited = 0;
+  const walk = async (dir: string, depth: number): Promise<void> => {
+    if (shouldAbort()) return;
     let entries: fs.Dirent[];
     try {
-      entries = fs.readdirSync(dir, { withFileTypes: true });
+      entries = await fs.promises.readdir(dir, { withFileTypes: true });
     } catch {
       return;
+    }
+    dirsVisited++;
+    if (dirsVisited % yieldEveryDirs === 0) {
+      await yieldFn();
+      if (shouldAbort()) return;
     }
     for (const e of entries) {
       const full = path.join(dir, e.name);
       if (e.isDirectory() && depth > 0) {
-        walk(full, depth - 1);
+        await walk(full, depth - 1);
       } else if (e.isFile() && e.name.endsWith(".jsonl")) {
         out.push(full);
       }
     }
   };
-  walk(root, maxDepth);
+  await walk(root, maxDepth);
   return out.sort().reverse();
 }
 
@@ -255,9 +286,17 @@ export class TranscriptIndexer {
   private readonly claudeDir: string;
   private readonly maxChunkBytes: number;
   private readonly maxLineBytes: number;
+  private readonly yieldEveryFiles: number;
+  private readonly yieldEveryDirs: number;
+  private readonly backfillDays: number | null;
   private readonly yieldFn: () => Promise<void>;
   private readonly nowFn: () => number;
   private running = false;
+  private activeScan: Promise<ScanReport> | null = null;
+  private queuedScan: Promise<ScanReport> | null = null;
+  private queuedScanOpts: { forceQuietSeed?: boolean; mode?: IndexScanMode } | null = null;
+  private rebuildPending = false;
+  private activeRebuild: Promise<ScanReport> | null = null;
   private timer: NodeJS.Timeout | null = null;
   private initialized = false;
 
@@ -267,8 +306,21 @@ export class TranscriptIndexer {
     this.claudeDir = opts.claudeDir ?? DEFAULT_CLAUDE_PROJECTS_DIR;
     this.maxChunkBytes = Math.max(4096, opts.maxChunkBytes ?? DEFAULT_MAX_CHUNK_BYTES);
     this.maxLineBytes = Math.max(4096, opts.maxLineBytes ?? DEFAULT_MAX_LINE_BYTES);
+    this.yieldEveryFiles = Math.max(1, opts.yieldEveryFiles ?? DEFAULT_YIELD_EVERY_FILES);
+    this.yieldEveryDirs = Math.max(1, opts.yieldEveryDirs ?? DEFAULT_YIELD_EVERY_DIRS);
+    if (opts.backfillDays === null || opts.backfillDays === 0) {
+      this.backfillDays = null;
+    } else if (typeof opts.backfillDays === "number" && Number.isFinite(opts.backfillDays) && opts.backfillDays > 0) {
+      this.backfillDays = opts.backfillDays;
+    } else {
+      this.backfillDays = DEFAULT_BACKFILL_DAYS;
+    }
     this.yieldFn = opts.yieldBetweenChunks ?? (() => new Promise<void>((resolve) => setImmediate(resolve)));
     this.nowFn = opts.now ?? (() => Date.now());
+  }
+
+  getBackfillDays(): number | null {
+    return this.backfillDays;
   }
 
   /**
@@ -277,7 +329,7 @@ export class TranscriptIndexer {
   start(intervalMs = 4000, onUpdate?: () => void): void {
     if (this.timer) return;
     const run = async () => {
-      if (this.running) return;
+      if (this.running || this.rebuildPending) return;
       try {
         const report = await this.scanOnce();
         if (report.messagesInserted > 0 && onUpdate) onUpdate();
@@ -298,41 +350,176 @@ export class TranscriptIndexer {
   }
 
   /**
-   * Runs one full incremental pass over discovered Codex & Claude JSONL files with bounded chunks + yields.
-   * First pass on an empty `transcript_files` table seeds `human_read_cursors` quietly.
+   * Coordinates an atomic index reset + full replay with any active scan so earlier chunks can
+   * NEVER be lost and stale pre-reset offsets can NEVER be committed after reset.
+   * Preserves durable `human_read_cursors` (both `human_seen_new` and unread boundaries).
    */
-  async scanOnce(opts: { forceQuietSeed?: boolean } = {}): Promise<ScanReport> {
-    if (this.running) {
-      return { filesScanned: 0, messagesInserted: 0, quietSeed: false, chunksProcessed: 0 };
+  async rebuildAndScan(): Promise<ScanReport> {
+    if (this.activeRebuild) return this.activeRebuild;
+    const run = (async () => {
+      this.rebuildPending = true;
+      try {
+        // Wait for any active scan (and any queued scan) to see rebuildPending and exit cleanly BEFORE reset.
+        while (this.activeScan) {
+          await this.activeScan.catch(() => undefined);
+        }
+        this.store.rebuildIndex(this.nowFn());
+        this.rebuildPending = false;
+        const report = await this.executeScanOnce({ mode: "rebuild" });
+        this.store.finalizeRebuildAnchors(this.nowFn());
+        return report;
+      } finally {
+        this.rebuildPending = false;
+        this.activeRebuild = null;
+      }
+    })();
+    this.activeRebuild = run;
+    return run;
+  }
+
+  /**
+   * Runs one full incremental pass over discovered Codex & Claude JSONL files with bounded chunks +
+   * yields across discovery, short/unchanged files, and multi-chunk files.
+   * Callers arriving during an active scan or rebuild are NEVER dropped: they coalesce into one
+   * guaranteed follow-up scan after the active work completes.
+   */
+  scanOnce(opts: { forceQuietSeed?: boolean; mode?: IndexScanMode } = {}): Promise<ScanReport> {
+    if (this.running || this.activeRebuild || this.rebuildPending) {
+      // Coalesce concurrent callers into one follow-up pass after active scan/rebuild completes.
+      this.queuedScanOpts = opts;
+      if (!this.queuedScan) {
+        this.queuedScan = (async () => {
+          try {
+            while (this.activeRebuild || this.activeScan || this.rebuildPending) {
+              if (this.activeRebuild) await this.activeRebuild.catch(() => undefined);
+              if (this.activeScan) await this.activeScan.catch(() => undefined);
+            }
+            const nextOpts = this.queuedScanOpts ?? {};
+            this.queuedScanOpts = null;
+            return await this.executeScanOnce(nextOpts);
+          } finally {
+            this.queuedScan = null;
+          }
+        })();
+      }
+      return this.queuedScan;
     }
+    return this.executeScanOnce(opts);
+  }
+
+  private async executeScanOnce(opts: { forceQuietSeed?: boolean; mode?: IndexScanMode }): Promise<ScanReport> {
+    const task = this.runScanOnce(opts);
+    this.activeScan = task;
+    try {
+      return await task;
+    } finally {
+      if (this.activeScan === task) this.activeScan = null;
+    }
+  }
+
+  private async runScanOnce(opts: { forceQuietSeed?: boolean; mode?: IndexScanMode }): Promise<ScanReport> {
     this.running = true;
     this.store.setIndexerStatus(true);
-    const quietSeed = opts.forceQuietSeed ?? (!this.initialized && !this.store.hasIndexedFiles());
+    const epoch = this.store.getIndexEpoch();
+    const shouldAbort = () => this.rebuildPending || this.store.getIndexEpoch() !== epoch;
+    const mode: IndexScanMode =
+      opts.mode ??
+      (opts.forceQuietSeed === true
+        ? "initial_seed"
+        : opts.forceQuietSeed === false
+          ? "incremental"
+          : !this.initialized && !this.store.hasIndexedFiles()
+            ? "initial_seed"
+            : "incremental");
+    const quietSeed = mode === "initial_seed";
+    const cutoffMs = this.backfillDays !== null ? this.nowFn() - this.backfillDays * DAY_MS : null;
+    let filesDiscovered = 0;
+    let filesEligible = 0;
+    let filesSkippedOld = 0;
+    let includedBytes = 0;
     let filesScanned = 0;
     let messagesInserted = 0;
     let chunksProcessed = 0;
 
     try {
+      const codexFiles = await listJsonlFilesAsync(this.codexDir, 4, this.yieldEveryDirs, this.yieldFn, shouldAbort);
+      if (shouldAbort()) {
+        return {
+          filesDiscovered,
+          filesEligible,
+          filesSkippedOld,
+          includedBytes,
+          filesScanned,
+          messagesInserted,
+          quietSeed,
+          chunksProcessed,
+          backfillDays: this.backfillDays,
+        };
+      }
+      const claudeFiles = await listJsonlFilesAsync(this.claudeDir, 2, this.yieldEveryDirs, this.yieldFn, shouldAbort);
+      if (shouldAbort()) {
+        return {
+          filesDiscovered,
+          filesEligible,
+          filesSkippedOld,
+          includedBytes,
+          filesScanned,
+          messagesInserted,
+          quietSeed,
+          chunksProcessed,
+          backfillDays: this.backfillDays,
+        };
+      }
       const files: Array<{ filePath: string; provider: TranscriptProvider }> = [
-        ...listJsonlFiles(this.codexDir, 4).map((filePath) => ({ filePath, provider: "codex" as const })),
-        ...listJsonlFiles(this.claudeDir, 2).map((filePath) => ({ filePath, provider: "claude" as const })),
+        ...codexFiles.map((filePath) => ({ filePath, provider: "codex" as const })),
+        ...claudeFiles.map((filePath) => ({ filePath, provider: "claude" as const })),
       ];
+      filesDiscovered = files.length;
 
+      let filesSinceYield = 0;
       for (const { filePath, provider } of files) {
+        if (shouldAbort()) break;
         try {
-          const res = await this.scanFile(filePath, provider, quietSeed);
-          if (res.scanned) filesScanned++;
-          messagesInserted += res.inserted;
-          chunksProcessed += res.chunks;
+          const st = fs.statSync(filePath);
+          const alreadyTracked = Boolean(this.store.getFileState(filePath));
+          // Eligibility rule: file must have mtime inside the configured backfill window (or already be tracked).
+          // Skipped old files stay skipped on ordinary later polls until a new write updates their mtime!
+          if (cutoffMs !== null && st.mtimeMs < cutoffMs && !alreadyTracked) {
+            filesSkippedOld++;
+          } else {
+            filesEligible++;
+            includedBytes += st.size;
+            const res = await this.scanFile(filePath, provider, mode, epoch, shouldAbort);
+            if (res.scanned) filesScanned++;
+            messagesInserted += res.inserted;
+            chunksProcessed += res.chunks;
+          }
         } catch {
           // One unreadable/disappeared file never stalls other transcripts.
-          continue;
+        }
+        filesSinceYield++;
+        // Enforce yields across short, skipped-old, and unchanged files as well as multi-chunk files.
+        if (filesSinceYield >= this.yieldEveryFiles) {
+          filesSinceYield = 0;
+          await this.yieldFn();
         }
       }
 
-      this.initialized = true;
-      this.store.setIndexerStatus(false, this.nowFn());
-      return { filesScanned, messagesInserted, quietSeed, chunksProcessed };
+      if (!shouldAbort()) {
+        this.initialized = true;
+        this.store.setIndexerStatus(false, this.nowFn());
+      }
+      return {
+        filesDiscovered,
+        filesEligible,
+        filesSkippedOld,
+        includedBytes,
+        filesScanned,
+        messagesInserted,
+        quietSeed,
+        chunksProcessed,
+        backfillDays: this.backfillDays,
+      };
     } finally {
       this.running = false;
       this.store.setIndexerStatus(false);
@@ -342,8 +529,14 @@ export class TranscriptIndexer {
   async scanFile(
     filePath: string,
     provider: TranscriptProvider,
-    quietSeed: boolean,
+    quietSeedOrMode: boolean | IndexScanMode,
+    expectedEpoch = this.store.getIndexEpoch(),
+    shouldAbort: () => boolean = () => this.rebuildPending || this.store.getIndexEpoch() !== expectedEpoch,
   ): Promise<{ scanned: boolean; inserted: number; chunks: number }> {
+    if (shouldAbort()) return { scanned: false, inserted: 0, chunks: 0 };
+    const mode: IndexScanMode =
+      typeof quietSeedOrMode === "boolean" ? (quietSeedOrMode ? "initial_seed" : "incremental") : quietSeedOrMode;
+
     let fd: number;
     try {
       fd = fs.openSync(filePath, "r");
@@ -400,6 +593,7 @@ export class TranscriptIndexer {
       let skippingOversized = false;
 
       while (offset < fileSize) {
+        if (shouldAbort()) break;
         const toRead = Math.min(readBuf.length, fileSize - offset);
         const bytesRead = fs.readSync(fd, readBuf, 0, toRead, offset);
         if (bytesRead <= 0) break;
@@ -412,12 +606,10 @@ export class TranscriptIndexer {
         while (cursor < chunk.length) {
           const nlIdx = chunk.indexOf(0x0a, cursor);
           if (nlIdx === -1) {
-            // Trailing partial line (may split a multi-byte UTF-8 sequence) -> carry into next chunk or leave unconsumed!
             const tail = chunk.subarray(cursor);
             if (skippingOversized) {
               // Keep skipping until newline arrives.
             } else if (carry.length + tail.length > this.maxLineBytes) {
-              // Single line exceeds cap: discard buffer and wait for its terminating newline.
               skippingOversized = true;
               carry = Buffer.alloc(0);
             } else {
@@ -457,7 +649,6 @@ export class TranscriptIndexer {
               }
             }
           } else {
-            // Line exceeds maxLineBytes cap -> skip safely.
             carry = Buffer.alloc(0);
           }
 
@@ -468,26 +659,25 @@ export class TranscriptIndexer {
 
         offset += bytesRead;
 
-        // Commit only up to `committedOffset` (the byte strictly after the last complete '\n').
-        // Any partial UTF-8 trailing line remains unconsumed until completed on a later pass.
-        if (committedOffset > (existing?.byte_offset ?? 0) || batch.length > 0 || committedOffset > 0) {
-          if (committedOffset > 0) {
-            const res = this.store.commitFileBatch(
-              {
-                path: filePath,
-                provider,
-                inode,
-                byte_offset: committedOffset,
-                file_size: fileSize,
-                source_session_id: meta.sessionId ?? null,
-                meta_json: JSON.stringify(meta),
-              },
-              batch,
-              quietSeed,
-              this.nowFn(),
-            );
-            totalInserted += res.inserted;
-          }
+        if (committedOffset > 0) {
+          if (shouldAbort()) break;
+          const res = this.store.commitFileBatch(
+            {
+              path: filePath,
+              provider,
+              inode,
+              byte_offset: committedOffset,
+              file_size: fileSize,
+              source_session_id: meta.sessionId ?? null,
+              meta_json: JSON.stringify(meta),
+            },
+            batch,
+            mode,
+            this.nowFn(),
+            expectedEpoch,
+          );
+          if (res.staleEpoch) break;
+          totalInserted += res.inserted;
         }
 
         chunks++;

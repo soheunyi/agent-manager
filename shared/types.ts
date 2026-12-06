@@ -815,6 +815,8 @@ export interface SessionAttentionView {
   state: AttentionState;
   /** Highest assistant message seq currently indexed for this session. */
   latestAssistantSeq: number;
+  /** Durable message_uid of the latest assistant message (survives rebuild seq shifts). */
+  latestAssistantUid?: string | null;
   /** Last message seq acknowledged by the human (independent of agent messages.read_at). */
   humanSeenSeq: number;
   /** Last indexed message timestamp or metadata freshness timestamp (epoch ms). */
@@ -874,6 +876,7 @@ export interface TranscriptHistoryResponse {
   messages: TranscriptMessageView[];
   hasMore: boolean;
   latestAssistantSeq: number;
+  latestAssistantUid?: string | null;
   humanSeenSeq: number;
 }
 
@@ -881,6 +884,8 @@ export interface MarkReadItem {
   sessionId: string;
   /** Exact high-water seq displayed to the human so newer messages arriving mid-click are never erased. */
   displayedHighWaterSeq: number;
+  /** Optional stable message_uid for the displayed high-water message (resolves safely even across index rebuilds). */
+  displayedHighWaterUid?: string | null;
   /** Defaults to true: acknowledges newly discovered sessions (clears blue border). */
   markSeenNew?: boolean;
 }

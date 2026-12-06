@@ -113,12 +113,19 @@ export function SearchTriageView({ workstreams, ideas, agents, triage, now, flas
     }
   };
 
-  const handleMarkSessionRead = async (sessionId: string, highWaterSeq: number) => {
+  const handleMarkSessionRead = async (sessionId: string, highWaterSeq: number, highWaterUid?: string | null) => {
     if (marking) return;
     setMarking(true);
     try {
       await markTriageRead({
-        items: [{ sessionId, displayedHighWaterSeq: highWaterSeq, markSeenNew: true }],
+        items: [
+          {
+            sessionId,
+            displayedHighWaterSeq: highWaterSeq,
+            ...(highWaterUid ? { displayedHighWaterUid: highWaterUid } : {}),
+            markSeenNew: true,
+          },
+        ],
       });
       flash("Marked session read");
     } catch (err) {
@@ -260,7 +267,13 @@ export function SearchTriageView({ workstreams, ideas, agents, triage, now, flas
                 type="button"
                 className="triage-mark-btn"
                 disabled={marking}
-                onClick={() => void handleMarkSessionRead(history.sessionId, history.latestAssistantSeq)}
+                onClick={() =>
+                  void handleMarkSessionRead(
+                    history.sessionId,
+                    history.latestAssistantSeq,
+                    history.latestAssistantUid,
+                  )
+                }
               >
                 Mark read (seq ≤ {history.latestAssistantSeq})
               </button>

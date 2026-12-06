@@ -55,8 +55,12 @@ interface CursorRow {
   session_id: string;
   human_seen_new: number;
   human_seen_seq: number;
+  human_seen_uid: string | null;
+  human_seen_at: number | null;
   updated_at: number;
 }
+
+export type IndexScanMode = "initial_seed" | "incremental" | "rebuild";
 
 interface SessionAggRow {
   session_id: string;
@@ -78,6 +82,8 @@ export function migrateTranscriptTables(db: DatabaseSync): void {
       session_id     text primary key,
       human_seen_new integer not null default 0,
       human_seen_seq integer not null default 0,
+      human_seen_uid text,
+      human_seen_at  integer,
       updated_at     integer not null
     );
 
@@ -112,6 +118,9 @@ export function migrateTranscriptTables(db: DatabaseSync): void {
   `);
 
   createFtsTableAndTriggers(db);
+  const cursorCols = (db.prepare("pragma table_info(human_read_cursors)").all() as { name: string }[]).map((c) => c.name);
+  if (!cursorCols.includes("human_seen_uid")) db.exec("alter table human_read_cursors add column human_seen_uid text");
+  if (!cursorCols.includes("human_seen_at")) db.exec("alter table human_read_cursors add column human_seen_at integer");
 }
 
 function createFtsTableAndTriggers(db: DatabaseSync): void {
@@ -174,11 +183,17 @@ function makePlainSnippet(body: string, query: string): string {
 export class TranscriptStore {
   private readonly db: DatabaseSync;
   private migrated = false;
+  private indexEpoch = 0;
   private lastIndexedAt: number | null = null;
   private indexing = false;
 
   constructor(db: DatabaseSync) {
     this.db = db;
+  }
+
+  /** Monotonic epoch bumped on every rebuildIndex() so in-flight chunks from stale scans cannot commit. */
+  getIndexEpoch(): number {
+    return this.indexEpoch;
   }
 
   /** Idempotently ensures the M2a tables (`human_read_cursors`, `transcript_files`, `transcript_messages`, `transcript_messages_fts`) exist. */
@@ -226,17 +241,29 @@ export class TranscriptStore {
 
   /**
    * Atomically commits one bounded batch of parsed messages and the file's new byte offset + inode.
-   * When `quietSeed` is true (initial import or index rebuild), existing history is seeded into
-   * `human_read_cursors` quietly so it never floods unread alerts.
+   * - `mode = "initial_seed"`: quiet initial backfill (seeds unseen history as read).
+   * - `mode = "incremental"`: post-seed incremental discovery (new sessions start with human_seen_new=0).
+   * - `mode = "rebuild"`: preserves existing `human_read_cursors` (both `human_seen_new` and exact unread
+   *   boundary via durable `human_seen_uid`), re-anchoring `human_seen_seq` to the replayed seq.
+   * When `expectedEpoch` is provided and no longer matches `indexEpoch`, aborts without writing so a
+   * pre-rebuild in-flight chunk can never clobber a freshly reset index.
    */
   commitFileBatch(
     file: Omit<TranscriptFileRow, "updated_at">,
     messages: readonly InsertTranscriptMessage[],
-    quietSeed: boolean,
+    quietSeedOrMode: boolean | IndexScanMode,
     now = Date.now(),
-  ): { inserted: number; touchedSessions: string[] } {
+    expectedEpoch?: number,
+  ): { inserted: number; touchedSessions: string[]; staleEpoch?: boolean } {
     this.ensureMigrated();
+    const mode: IndexScanMode =
+      typeof quietSeedOrMode === "boolean" ? (quietSeedOrMode ? "initial_seed" : "incremental") : quietSeedOrMode;
+
     return this.inTx(() => {
+      if (expectedEpoch !== undefined && expectedEpoch !== this.indexEpoch) {
+        return { inserted: 0, touchedSessions: [], staleEpoch: true };
+      }
+
       const insertMsg = this.db.prepare(
         `insert or ignore into transcript_messages
            (session_id, provider, source_session_id, message_uid, role, body, at, source_path, source_offset)
@@ -289,27 +316,78 @@ export class TranscriptStore {
         );
 
       for (const sid of touched) {
-        const maxRow = this.db
-          .prepare("select coalesce(max(seq), 0) as max_seq from transcript_messages where session_id = ? and role = 'assistant'")
-          .get(sid) as { max_seq: number };
-        const maxAssistantSeq = Number(maxRow.max_seq);
-        if (quietSeed) {
+        const existingCursor = this.db
+          .prepare("select * from human_read_cursors where session_id = ?")
+          .get(sid) as CursorRow | undefined;
+
+        if (mode === "rebuild") {
+          if (existingCursor) {
+            // Preserve human_seen_new strictly; re-anchor human_seen_seq via durable human_seen_uid!
+            if (existingCursor.human_seen_uid) {
+              const anchor = this.db
+                .prepare("select seq from transcript_messages where session_id = ? and message_uid = ?")
+                .get(sid, existingCursor.human_seen_uid) as { seq: number } | undefined;
+              if (anchor) {
+                this.db
+                  .prepare("update human_read_cursors set human_seen_seq = ?, updated_at = ? where session_id = ?")
+                  .run(Number(anchor.seq), now, sid);
+              }
+            }
+          } else {
+            // Truly unseen session discovered during rebuild: seed quietly so rebuild does not flood.
+            const latest = this.db
+              .prepare(
+                `select seq, message_uid, at from transcript_messages
+                  where session_id = ? and role = 'assistant'
+                  order by seq desc limit 1`,
+              )
+              .get(sid) as { seq: number; message_uid: string; at: number } | undefined;
+            this.db
+              .prepare(
+                `insert into human_read_cursors (session_id, human_seen_new, human_seen_seq, human_seen_uid, human_seen_at, updated_at)
+                 values (?, 1, ?, ?, ?, ?)`,
+              )
+              .run(sid, latest ? Number(latest.seq) : 0, latest?.message_uid ?? null, latest ? Number(latest.at) : null, now);
+          }
+          continue;
+        }
+
+        if (mode === "initial_seed") {
+          const latest = this.db
+            .prepare(
+              `select seq, message_uid, at from transcript_messages
+                where session_id = ? and role = 'assistant'
+                order by seq desc limit 1`,
+            )
+            .get(sid) as { seq: number; message_uid: string; at: number } | undefined;
+          const maxAssistantSeq = latest ? Number(latest.seq) : 0;
           this.db
             .prepare(
-              `insert into human_read_cursors (session_id, human_seen_new, human_seen_seq, updated_at)
-               values (?, 1, ?, ?)
+              `insert into human_read_cursors (session_id, human_seen_new, human_seen_seq, human_seen_uid, human_seen_at, updated_at)
+               values (?, 1, ?, ?, ?, ?)
                on conflict(session_id) do update set
                  human_seen_new = max(human_read_cursors.human_seen_new, 1),
-                 human_seen_seq = max(human_read_cursors.human_seen_seq, excluded.human_seen_seq),
+                 human_seen_seq = case
+                   when excluded.human_seen_seq > human_read_cursors.human_seen_seq then excluded.human_seen_seq
+                   else human_read_cursors.human_seen_seq
+                 end,
+                 human_seen_uid = case
+                   when excluded.human_seen_seq > human_read_cursors.human_seen_seq then excluded.human_seen_uid
+                   else human_read_cursors.human_seen_uid
+                 end,
+                 human_seen_at = case
+                   when excluded.human_seen_seq > human_read_cursors.human_seen_seq then excluded.human_seen_at
+                   else human_read_cursors.human_seen_at
+                 end,
                  updated_at = excluded.updated_at`,
             )
-            .run(sid, maxAssistantSeq, now);
+            .run(sid, maxAssistantSeq, latest?.message_uid ?? null, latest ? Number(latest.at) : null, now);
         } else {
           // Newly discovered post-seed session starts unseen (blue border until acknowledged).
           this.db
             .prepare(
-              `insert or ignore into human_read_cursors (session_id, human_seen_new, human_seen_seq, updated_at)
-               values (?, 0, 0, ?)`,
+              `insert or ignore into human_read_cursors (session_id, human_seen_new, human_seen_seq, human_seen_uid, human_seen_at, updated_at)
+               values (?, 0, 0, null, null, ?)`,
             )
             .run(sid, now);
         }
@@ -321,11 +399,40 @@ export class TranscriptStore {
 
   /**
    * Drops and recreates ONLY rebuildable search index tables (`transcript_files`, `transcript_messages`,
-   * `transcript_messages_fts`). Durable `human_read_cursors` and all existing AM tables are untouched.
+   * `transcript_messages_fts`), bumping `indexEpoch` so stale in-flight chunks cannot commit.
+   * Before wiping `transcript_messages`, backfills durable `human_seen_uid` / `human_seen_at` anchors
+   * on `human_read_cursors` so human seen/new and unread boundaries survive even when replay seqs shift.
    */
-  rebuildIndex(): void {
+  rebuildIndex(now = Date.now()): number {
     this.ensureMigrated();
-    this.inTx(() => {
+    return this.inTx(() => {
+      // Backfill durable message_uid/timestamp anchors before clearing transcript_messages.
+      const cursors = this.db.prepare("select * from human_read_cursors").all() as unknown as CursorRow[];
+      const findAnchor = this.db.prepare(
+        `select message_uid, at from transcript_messages
+          where session_id = ? and role = 'assistant' and seq <= ?
+          order by seq desc limit 1`,
+      );
+      const saveAnchor = this.db.prepare(
+        `update human_read_cursors
+            set human_seen_uid = ?, human_seen_at = ?, human_seen_seq = 0, updated_at = ?
+          where session_id = ?`,
+      );
+      for (const c of cursors) {
+        let uid = c.human_seen_uid;
+        let seenAt = c.human_seen_at;
+        if (!uid && Number(c.human_seen_seq) > 0) {
+          const hit = findAnchor.get(c.session_id, Number(c.human_seen_seq)) as { message_uid: string; at: number } | undefined;
+          if (hit) {
+            uid = hit.message_uid;
+            seenAt = Number(hit.at);
+          }
+        }
+        // Reset seq to 0 until the replayed anchor message re-establishes its new seq.
+        // human_seen_new is preserved untouched!
+        saveAnchor.run(uid ?? null, seenAt ?? null, now, c.session_id);
+      }
+
       this.db.exec(`
         drop trigger if exists trg_tm_ai;
         drop trigger if exists trg_tm_ad;
@@ -335,6 +442,48 @@ export class TranscriptStore {
         delete from transcript_files;
       `);
       createFtsTableAndTriggers(this.db);
+      this.indexEpoch += 1;
+      return this.indexEpoch;
+    });
+  }
+
+  /**
+   * Re-anchors any cursors whose exact `human_seen_uid` disappeared (e.g. rotated/deleted file)
+   * using their durable `human_seen_at` fallback, without ever altering `human_seen_new`.
+   */
+  finalizeRebuildAnchors(now = Date.now()): void {
+    this.ensureMigrated();
+    this.inTx(() => {
+      const cursors = this.db
+        .prepare("select * from human_read_cursors where human_seen_seq = 0 and (human_seen_uid is not null or human_seen_at is not null)")
+        .all() as unknown as CursorRow[];
+      for (const c of cursors) {
+        if (c.human_seen_uid) {
+          const exact = this.db
+            .prepare("select seq from transcript_messages where session_id = ? and message_uid = ?")
+            .get(c.session_id, c.human_seen_uid) as { seq: number } | undefined;
+          if (exact) {
+            this.db
+              .prepare("update human_read_cursors set human_seen_seq = ?, updated_at = ? where session_id = ?")
+              .run(Number(exact.seq), now, c.session_id);
+            continue;
+          }
+        }
+        if (c.human_seen_at !== null) {
+          const byAt = this.db
+            .prepare(
+              `select seq, message_uid from transcript_messages
+                where session_id = ? and role = 'assistant' and at <= ?
+                order by seq desc limit 1`,
+            )
+            .get(c.session_id, Number(c.human_seen_at)) as { seq: number; message_uid: string } | undefined;
+          if (byAt) {
+            this.db
+              .prepare("update human_read_cursors set human_seen_seq = ?, human_seen_uid = ?, updated_at = ? where session_id = ?")
+              .run(Number(byAt.seq), byAt.message_uid, now, c.session_id);
+          }
+        }
+      }
     });
   }
 
@@ -356,7 +505,7 @@ export class TranscriptStore {
     if (items.length > MAX_MARK_READ_BATCH) {
       throw new RegistryError(400, `items cannot exceed ${MAX_MARK_READ_BATCH} entries`);
     }
-    const validated: Array<{ sessionId: string; seq: number; seenNew: number }> = [];
+    const validated: Array<{ sessionId: string; seq: number; uid: string | null; seenNew: number }> = [];
     for (const raw of items) {
       if (!raw || typeof raw !== "object") {
         throw new RegistryError(400, "each mark-read item must be an object");
@@ -367,22 +516,66 @@ export class TranscriptStore {
       if (typeof seq !== "number" || !Number.isSafeInteger(seq) || seq < 0) {
         throw new RegistryError(400, "displayedHighWaterSeq must be a non-negative integer");
       }
+      const uid =
+        typeof raw.displayedHighWaterUid === "string" && raw.displayedHighWaterUid.trim()
+          ? raw.displayedHighWaterUid.trim()
+          : null;
       const seenNew = raw.markSeenNew === false ? 0 : 1;
-      validated.push({ sessionId: sid, seq, seenNew });
+      validated.push({ sessionId: sid, seq, uid, seenNew });
     }
 
     return this.inTx(() => {
+      const findByUid = this.db.prepare(
+        `select seq, message_uid, at from transcript_messages
+          where session_id = ? and message_uid = ?
+          limit 1`,
+      );
+      const findAnchor = this.db.prepare(
+        `select seq, message_uid, at from transcript_messages
+          where session_id = ? and role = 'assistant' and seq <= ?
+          order by seq desc limit 1`,
+      );
       const stmt = this.db.prepare(
-        `insert into human_read_cursors (session_id, human_seen_new, human_seen_seq, updated_at)
-         values (?, ?, ?, ?)
+        `insert into human_read_cursors (session_id, human_seen_new, human_seen_seq, human_seen_uid, human_seen_at, updated_at)
+         values (?, ?, ?, ?, ?, ?)
          on conflict(session_id) do update set
            human_seen_new = case when excluded.human_seen_new = 1 then 1 else human_read_cursors.human_seen_new end,
            human_seen_seq = max(human_read_cursors.human_seen_seq, excluded.human_seen_seq),
+           human_seen_uid = case
+             when excluded.human_seen_seq >= human_read_cursors.human_seen_seq and excluded.human_seen_uid is not null
+               then excluded.human_seen_uid
+             else human_read_cursors.human_seen_uid
+           end,
+           human_seen_at = case
+             when excluded.human_seen_seq >= human_read_cursors.human_seen_seq and excluded.human_seen_at is not null
+               then excluded.human_seen_at
+             else human_read_cursors.human_seen_at
+           end,
            updated_at = excluded.updated_at`,
       );
       let updated = 0;
       for (const item of validated) {
-        stmt.run(item.sessionId, item.seenNew, item.seq, now);
+        // If caller supplied a stable message_uid (surviving rebuild seq shifts), resolve its current seq first!
+        let resolvedSeq = item.seq;
+        let anchor: { seq: number; message_uid: string; at: number } | undefined;
+        if (item.uid) {
+          const byUid = findByUid.get(item.sessionId, item.uid) as { seq: number; message_uid: string; at: number } | undefined;
+          if (byUid) {
+            resolvedSeq = Number(byUid.seq);
+            anchor = byUid;
+          }
+        }
+        if (!anchor && resolvedSeq > 0) {
+          anchor = findAnchor.get(item.sessionId, resolvedSeq) as { seq: number; message_uid: string; at: number } | undefined;
+        }
+        stmt.run(
+          item.sessionId,
+          item.seenNew,
+          resolvedSeq,
+          anchor?.message_uid ?? item.uid,
+          anchor ? Number(anchor.at) : null,
+          now,
+        );
         updated++;
       }
       return updated;
@@ -413,6 +606,21 @@ export class TranscriptStore {
     const aggBySession = new Map<string, SessionAggRow>();
     for (const r of aggRows) aggBySession.set(r.session_id, r);
 
+    const latestUidBySession = new Map<string, string>();
+    const uidRows = this.db
+      .prepare(
+        `select m.session_id, m.message_uid
+           from transcript_messages m
+           join (
+             select session_id, max(seq) as max_seq
+               from transcript_messages
+              where role = 'assistant'
+              group by session_id
+           ) latest on latest.session_id = m.session_id and latest.max_seq = m.seq`,
+      )
+      .all() as Array<{ session_id: string; message_uid: string }>;
+    for (const u of uidRows) latestUidBySession.set(u.session_id, u.message_uid);
+
     const bySessionId: Record<string, SessionAttentionView> = {};
     for (const r of aggRows) {
       const unreadCount = Number(r.unread_count ?? 0);
@@ -426,6 +634,7 @@ export class TranscriptStore {
         hasNew,
         state,
         latestAssistantSeq: Number(r.latest_assistant_seq ?? 0),
+        latestAssistantUid: latestUidBySession.get(r.session_id) ?? null,
         humanSeenSeq: Number(r.human_seen_seq ?? 0),
         freshnessAt: r.latest_at ? Number(r.latest_at) : null,
       };
@@ -553,13 +762,18 @@ export class TranscriptStore {
       at: Number(r.at),
     }));
 
-    const maxRow = this.db
-      .prepare("select coalesce(max(seq), 0) as max_seq from transcript_messages where session_id = ? and role = 'assistant'")
-      .get(sid) as { max_seq: number };
+    const latestRow = this.db
+      .prepare(
+        `select seq, message_uid from transcript_messages
+          where session_id = ? and role = 'assistant'
+          order by seq desc limit 1`,
+      )
+      .get(sid) as { seq: number; message_uid: string } | undefined;
+    const latestAssistantSeq = latestRow ? Number(latestRow.seq) : 0;
     const cursor = this.getCursor(sid);
     const coverage: TranscriptCoverage = sid.startsWith("agy:")
       ? "metadata_only"
-      : messages.length > 0 || Number(maxRow.max_seq) > 0
+      : messages.length > 0 || latestAssistantSeq > 0
         ? "indexed"
         : "unmatched";
 
@@ -568,7 +782,8 @@ export class TranscriptStore {
       coverage,
       messages,
       hasMore,
-      latestAssistantSeq: Number(maxRow.max_seq),
+      latestAssistantSeq,
+      latestAssistantUid: latestRow?.message_uid ?? null,
       humanSeenSeq: cursor ? Number(cursor.human_seen_seq) : 0,
     };
   }

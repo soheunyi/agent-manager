@@ -118,6 +118,7 @@ function collectMarkItems(sessions: Iterable<SessionAttentionView>): RollupAtten
         bySid.set(s.sessionId, {
           sessionId: s.sessionId,
           displayedHighWaterSeq: s.latestAssistantSeq,
+          ...(s.latestAssistantUid ? { displayedHighWaterUid: s.latestAssistantUid } : {}),
           markSeenNew: true,
         });
       }

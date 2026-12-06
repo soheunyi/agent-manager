@@ -102,12 +102,13 @@ export async function handleTranscriptRoute(
     }
 
     if (p === "/api/triage/rebuild" && method === "POST") {
-      ctx.store.rebuildIndex();
       if (ctx.indexer) {
-        // Trigger quiet re-index off the request path so rebuild never stalls HTTP/SSE.
-        void ctx.indexer.scanOnce({ forceQuietSeed: true }).then(() => ctx.refresh());
+        // Coordinate reset + full replay safely with any active scan off the request path.
+        void ctx.indexer.rebuildAndScan().then(() => ctx.refresh());
+      } else {
+        ctx.store.rebuildIndex(now());
+        await ctx.refresh();
       }
-      await ctx.refresh();
       ctx.sendJson(res, 200, { rebuilt: true, triage: ctx.store.triageSnapshot(ctx.getAgents()) });
       return true;
     }

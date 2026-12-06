@@ -102,9 +102,13 @@ const token = loadOrCreateToken();
 const watcher = new HerdrWatcher(HERDR_SOCKET);
 const registry = new Registry(process.env.AM_REGISTRY ?? REGISTRY_FILE);
 registry.transcripts.ensureMigrated();
+const backfillDaysEnv = process.env.AM_TRANSCRIPT_BACKFILL_DAYS;
 const transcriptIndexer = new TranscriptIndexer(registry.transcripts, {
   codexDir: process.env.AM_CODEX_SESSIONS_DIR || undefined,
   claudeDir: process.env.AM_CLAUDE_PROJECTS_DIR || undefined,
+  ...(backfillDaysEnv !== undefined && backfillDaysEnv.trim() !== ""
+    ? { backfillDays: Number(backfillDaysEnv) }
+    : {}),
 });
 const outboxWatcher = new BoardOutboxWatcher({
   registry,
