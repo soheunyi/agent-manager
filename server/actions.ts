@@ -76,6 +76,12 @@ export interface ActionContext {
     label: string | null;
     now: number;
   }) => void;
+  /**
+   * When set, a message to a desktop thread sends no wake notice if an earlier wake to that thread, sent at
+   * most this many ms ago, succeeded and its message is still unread: that wake's inbox read also delivers
+   * this message. The live server sets it; unset (as in most tests), every message sends its own wake.
+   */
+  wakeCoalesceMs?: number;
 }
 
 /** Finds an agent by manager ID, snapshot key (`<product>:<session>`, `pane:<id>`, app key), herdr pane ID, or `codex-thread:<Codex thread ID>`. */
@@ -173,7 +179,27 @@ type SendResult = MessageRow & {
   /** "delivered": seen in the receiver's transcript; "written": sent, no check made; "unconfirmed": not seen. */
   claudeNotice?: "written" | "delivered" | "unconfirmed";
   noticeError?: string;
+  /** No wake notice was sent: the wake for this earlier message ID is still pending and also delivers this one. */
+  wakeCoalescedWith?: number;
 };
+
+/** Recipient agent ID -> the last successful wake notice (message ID, time), per registry. */
+const pendingWakes = new WeakMap<Registry, Map<string, { messageId: number; at: number }>>();
+
+function wakesOf(registry: Registry): Map<string, { messageId: number; at: number }> {
+  let m = pendingWakes.get(registry);
+  if (!m) pendingWakes.set(registry, (m = new Map()));
+  return m;
+}
+
+/** The message ID whose wake notice is still pending for `toId`, or null (see ActionContext.wakeCoalesceMs). */
+function pendingWakeFor(ctx: ActionContext, toId: string, now: number): number | null {
+  if (!ctx.wakeCoalesceMs) return null;
+  const w = wakesOf(ctx.registry).get(toId);
+  if (!w || now - w.at > ctx.wakeCoalesceMs) return null;
+  // Read means the woken turn already took its inbox; a new message then needs its own wake.
+  return ctx.registry.inbox(toId).some((m) => m.id === w.messageId) ? w.messageId : null;
+}
 
 /** Persist the payload before notifying the app. Only the manager inbox contains the payload,
  * so a delayed notice and a user prompt cannot deliver the same message twice. */
@@ -212,9 +238,26 @@ export async function managerMessage(ctx: ActionContext, to: AgentView, text: st
 async function wakeAfterQueue(ctx: ActionContext, to: AgentView, message: MessageRow): Promise<SendResult> {
   const loc = locationOf(to);
   if (message.outcome !== "queued" || loc.kind !== "app" || !to.app) return message;
-  if (loc.source === "claude-app" && ctx.sendClaudeNotice) {
+  const claude = loc.source === "claude-app" && ctx.sendClaudeNotice;
+  const codex = loc.source === "codex-app" && ctx.queueCodexNotice;
+  if (!claude && !codex) return message;
+  const now = ctx.now();
+  const pending = pendingWakeFor(ctx, message.to_agent_id, now);
+  if (pending !== null) return { ...message, wakeCoalescedWith: pending };
+  // Claim the wake before the await, so a message sent meanwhile coalesces into it; release it on failure.
+  const wakes = wakesOf(ctx.registry);
+  const claim = { messageId: message.id, at: now };
+  if (ctx.wakeCoalesceMs) wakes.set(message.to_agent_id, claim);
+  const result = await sendWake(ctx, to.app, claude ? "claude" : "codex", message);
+  const failed = result.claudeNotice === "unconfirmed" || result.codexNotice === "unconfirmed";
+  if (failed && wakes.get(message.to_agent_id) === claim) wakes.delete(message.to_agent_id);
+  return result;
+}
+
+async function sendWake(ctx: ActionContext, app: NonNullable<AgentView["app"]>, kind: "claude" | "codex", message: MessageRow): Promise<SendResult> {
+  if (kind === "claude") {
     try {
-      const sid = await ctx.sendClaudeNotice(to.app.id, to.app.cliSessionId ?? null, message.id);
+      const sid = await ctx.sendClaudeNotice!(app.id, app.cliSessionId ?? null, message.id);
       if (!ctx.confirmClaudeNotice || !sid) return { ...message, claudeNotice: "written" };
       return (await ctx.confirmClaudeNotice(sid, message.id))
         ? { ...message, claudeNotice: "delivered" }
@@ -223,9 +266,8 @@ async function wakeAfterQueue(ctx: ActionContext, to: AgentView, message: Messag
       return { ...message, claudeNotice: "unconfirmed", noticeError: deliveryError(err) };
     }
   }
-  if (loc.source !== "codex-app" || !ctx.queueCodexNotice) return message;
   try {
-    await ctx.queueCodexNotice(to.app.id, message.id);
+    await ctx.queueCodexNotice!(app.id, message.id);
     return { ...message, codexNotice: "queued" };
   } catch (err) {
     return { ...message, codexNotice: "unconfirmed", noticeError: deliveryError(err) };

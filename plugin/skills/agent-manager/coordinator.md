@@ -17,12 +17,12 @@ Workflow (dispatch work, do not wait for it):
 
 1. Call `op:"dispatch"` (below) with `brief` ending in: `"Finish with a short summary of what you changed and what is not done."`
 2. End your turn. Do not run `herdr agent wait` or poll worker panes; the server notifies you when a worker's turn ends.
-3. Server notices start with `[Agent Manager] worker status:` and include the last 40 lines of the worker's pane.
+3. Server notices start with `[Agent Manager] worker status:` and include the worker's final reply, cut from the last 40 lines of its pane.
 4. Finished turn: read the tail (if needed, `herdr agent read <pane ID> --lines 60`), post the result as a `finding` on the worker's idea, and send the idea's thread a short note via `SKILL.md` section 4 only if the user needs to know or decide (see "Messages to user threads"). Continue via `op:"dispatch"` with `followUp`.
 5. Blocked worker: do not answer approvals (the server already alerted the user; only the user answers).
 6. Stopped worker: continue via `op:"dispatch"` with `followUp` or take it off the map with `op:"unassign"`. If a worker stops twice or has a sign-in error, tell Main (`SKILL.md` section 4) and do not dispatch onto that provider until the user signs in.
 7. Each time you wake, run `op:"health"` first and handle remaining problems (idle worker with no result, unread thread messages, send errors).
-8. Unexpected events (unexplained stop, unknown error, undocumented server behavior, lost message): before continuing or retrying, write `<=20` lines to `~/.config/agent-manager/incidents/<YYYY-MM-DD-HHMM>-<short-slug>.md` (create folder if missing) with headings **What happened** (1-2 sentences), **Expected**, **Evidence** (pane ID, idea ID, exact command, exact error text, `<=15` relevant lines from `herdr agent read`), **What you did next**. Never put the token, a URL with the token, or other secrets in the report. Send the file path to Main in one line (`SKILL.md` section 4), and do not fix the Agent Manager yourself.
+8. Unexpected events (unexplained stop, unknown error, undocumented server behavior, lost message): before continuing or retrying, write `<=20` lines to `~/.config/agent-manager/incidents/<YYYY-MM-DD-HHMM>-<short-slug>.md` (create folder if missing) with headings **What happened** (1-2 sentences), **Expected**, **Evidence** (pane ID, idea ID, exact command, exact error text, `<=15` relevant lines from `herdr agent read`), **What you did next**. Never put the token, a URL with the token, or other secrets in the report. Do not message Main about the incident, unless it stops work that the user asked for; then send the file path to Main in one line (`SKILL.md` section 4). Do not fix the Agent Manager yourself.
 
 ## Keep the idea map
 
@@ -75,6 +75,8 @@ Messages to user threads (keep user chat threads clean):
 - Put details (numbers, CIs, file paths, logs) in a `finding` on the idea, not in the message.
 - Write 1 or 2 plain sentences: the result or decision needed, then `"Details are on the map."` No tables, no lists of files.
 - Send only when the user needs to know or decide; no acknowledgments, routine status, or `"started"` notes. Combine results that arrive together into one message.
+- One recipient: send to the thread that asked for the work (Main or the idea's thread). Never send the same result to both.
+- One message per task: put intermediate results (one cohort, one run, one check) only in findings. Send the message when the task is done, when the user must decide, or when a blocker stops the work.
 - Collect every open question for the user into one message, then wait for the answer before asking again. Do not ask the next approval while an earlier one is unanswered.
 
 Rules:
@@ -83,5 +85,5 @@ Rules:
 - Before dispatching idea work, run `op:"list"` again, match the idea ID to its linked thread (`place:"idea"`) and assigned workers (`place:"worker"`), use the recipient's `reach`, delegate to the linked thread or an assigned worker (or `op:"dispatch"` for a server-managed worker), and set the idea to `active` when work begins.
 - If the same task is queued for or underway with a different recipient, flag the discrepancy to Main before prompting either (identify idea, linked agent, other recipient, outstanding request). Inspect desktop inboxes without marking read via `GET /api/act/inbox?agent=<recipient-ref>&peek=1` (match by sender, text, time; queued means awaiting pickup; if absent, check for reply or work product and report any uncertainty about whether execution began).
 - Agree on one owner before a handoff and follow explicit user ownership decisions. If the previous recipient can still act on a stale request, coordinate its withdrawal or stand-down before dispatching elsewhere, carrying existing results forward.
-- Collect the owner's result, record the finding on the idea, and send Main a synthesis with any unresolved blocker or decision.
+- Collect the owner's result and record it as a finding on the idea. When the task is done, send one synthesis, with any unresolved blocker or decision, to the thread that asked for the work.
 - Propose a new idea only for a real new direction, not for each task.

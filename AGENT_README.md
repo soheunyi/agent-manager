@@ -46,13 +46,13 @@ herdr is the transport for every agent that runs in a pane. The server reaches d
 | Desktop thread → coordinator | `herdr agent prompt <pane> --wait`, then `herdr agent read`; or `POST /api/act/send` (the server types it into the pane) |
 | Coordinator → desktop thread | `POST /api/act/send`. The message is queued in the inbox. The prompt hook adds it to the thread's next prompt. A wake notice can start that prompt |
 | Coordinator → worker | `op:"dispatch"` (start, reuse or restart a worker with a brief) |
-| Worker → coordinator | None. When a worker's turn ends, the server types `[Agent Manager] worker status:` into the coordinator's pane, with the last 40 lines of the worker's pane |
+| Worker → coordinator | None. When a worker's turn ends, the server types `[Agent Manager] worker status:` into the coordinator's pane, with the worker's final reply (cut from the last 40 lines of its pane; the cleaned tail when no reply can be isolated) |
 | Server → Main | Alerts (blocked worker, stopped coordinator, sign-in error, hand-started pane): queued like any message |
 
 ### Inbox delivery to desktop threads
 
 1. **Storage.** `POST /api/act/send` stores the message with outcome `queued` (HTTP 202). The page shows the waiting count.
-2. **Wake notice (optional).** Codex gets a short notice through `codex queue`. A live Claude Code session gets a notice on its local messaging socket. The notice has the message number, never the text. `codexNotice` and `claudeNotice` in the reply report the attempt. An `unconfirmed` notice leaves the message in the inbox.
+2. **Wake notice (optional).** Codex gets a short notice through `codex queue`. A live Claude Code session gets a notice on its local messaging socket. The notice has the message number, never the text. `codexNotice` and `claudeNotice` in the reply report the attempt. An `unconfirmed` notice leaves the message in the inbox. If an earlier wake to the same thread succeeded less than 10 min ago and its message is still unread, no new wake is sent: that wake's inbox read also delivers the new message. The reply then has `wakeCoalescedWith` (the earlier message ID) instead of a notice field.
 3. **Pickup.** The message is marked read only when a prompt hook or a `GET /api/act/inbox` call (without `peek=1`) fetches it.
 
 Prompt hooks:

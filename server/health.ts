@@ -386,6 +386,8 @@ const TAIL_NOISE: RegExp[] = [
   /^\s*›\s+Ask Codex to do anything\s*$/,
   /\?\s+for shortcuts/,
   /←\s+for agents/,
+  /^\s*(?:(?:5h|7d)\s+\d+%(?:\s*·\s*)?)+$/i, // Claude Code usage line ("5h 37% · 7d 6%")
+  /^\s*[⏵⏸▶]{1,2}\s+.*(?:shift\+tab|mode on|bypass permissions|accept edits)/i, // Claude Code mode line
 ];
 
 /** The pane tail without TUI chrome; runs of blank lines become one. */
@@ -414,7 +416,7 @@ const AGY_FOOTER_RE = /^\s*(?:accept-edits|auto|plan|default)\s+·\s+Gemini\b/i;
 const CLAUDE_TOOL_RE = /^⏺\s+[A-Za-z_][A-Za-z0-9_.:-]*\(/;
 const CLAUDE_COLLAPSED_TOOL_RE =
   /^\s{1,4}(?:Ran|Read|Edited|Updated|Created|Wrote|Searched|Listed|Checked|Fetched|Deleted|Moved)\s+\d+\s+(?:shell command|bash command|command|file|pattern|director|line|item|match|search)/i;
-const CLAUDE_DURATION_RE = /^\s*[✻✽✶✳✢*]\s+[A-Za-z]+\s+for\s+\d+[smhd]\b/i;
+const CLAUDE_DURATION_RE = /^\s*[✻✽✶✳✢*]\s+\p{L}+\s+for\s+\d+[smhd]\b/iu; // \p{L}: verbs like "Sautéed"
 const CLAUDE_USAGE_RE = /^\s*(?:(?:5h|7d)\s+\d+%(?:\s*·\s*)?)+$/i;
 const CLAUDE_MODE_RE = /^\s*[⏵⏸▶]{1,2}\s+.*(?:shift\+tab|mode on|bypass permissions|accept edits)/i;
 
@@ -670,6 +672,31 @@ export function finalReplyFromTail(tail: string): string | null {
 }
 
 /**
+ * Removes a filled input box at the bottom of the pane: a prompt line ("❯ commit the run folder")
+ * with only screen chrome below it. When a turn ends, Claude Code shows a suggested next prompt there.
+ * It is not the worker's reply, and in a notice it reads like a user instruction.
+ */
+function dropTrailingInputLine(lines: string[]): string[] {
+  for (let i = lines.length - 1; i >= Math.max(0, lines.length - 6); i--) {
+    if (!USER_PROMPT_RE.test(lines[i]!)) continue;
+    return lines.slice(i + 1).every(isBottomChromeLine) ? lines.slice(0, i) : lines;
+  }
+  return lines;
+}
+
+/**
+ * What a notice carries from a finished worker's pane tail. `reply` is the worker's last reply when it can
+ * be isolated (no brief echo, tool calls, token counters or footers); else `text` is the tail without
+ * screen chrome. On 253 live notices (2026-12-06) the reply was 43% shorter than the cleaned tail.
+ */
+export function noticeReply(rawTail: string): { text: string; reply: boolean } {
+  const lines = dropTrailingInputLine(rawTail.replace(/\r\n/g, "\n").split("\n").map((l) => l.trimEnd()));
+  const cleaned = cleanTail(lines.join("\n"));
+  const reply = cleaned ? finalReplyFromTail(cleaned) : null;
+  return reply ? { text: reply, reply: true } : { text: cleaned, reply: false };
+}
+
+/**
  * The coordinator's notice. `tails` maps a worker ref to the last lines of its pane, read by the caller
  * (a finished worker's brief ends with a short summary, so the tail usually holds its result).
  */
@@ -691,10 +718,10 @@ export function noticeText(
     if (e.kind === "stopped")
       return `- ${who(e)} stopped (${e.status === "gone" ? "its pane closed" : "herdr no longer lists it"}). To continue its task, call op:"dispatch" with the same idea and label and followUp:true, or op:"unassign" it. Do not start or split panes yourself.`;
     const raw = tails.get(e.ref);
-    const tail = raw ? cleanTail(raw) : "";
-    return tail
-      ? `- ${who(e)} finished a turn (now ${e.status}). Last ${TAIL_LINES} lines of its pane (screen chrome removed):\n${tail}`
-      : `- ${who(e)} finished a turn (now ${e.status}). Read its result: herdr agent read ${e.ref} --lines 60`;
+    const tail = raw ? noticeReply(raw) : { text: "", reply: false };
+    if (!tail.text) return `- ${who(e)} finished a turn (now ${e.status}). Read its result: herdr agent read ${e.ref} --lines 60`;
+    const what = tail.reply ? "cut to its final reply" : "screen chrome removed";
+    return `- ${who(e)} finished a turn (now ${e.status}). Last ${TAIL_LINES} lines of its pane, ${what}:\n${tail.text}`;
   }
 }
 
