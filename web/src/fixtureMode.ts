@@ -1637,7 +1637,8 @@ export class FixtureStore {
     // M5c Authenticated human Continue (`POST /api/peer-exchanges/:exchangeId/continue`)
     const continueMatch = pathname.match(/^\/api\/peer-exchanges\/([^/]+)\/continue$/);
     if (continueMatch && method === "POST") {
-      const param = decodeURIComponent(continueMatch[1]!);
+      const param = decodeURIComponent(continueMatch[1]!).trim();
+      if (!param) throw new Error("exchangeId is required");
       const req = (body ?? {}) as Partial<PeerExchangeContinueRequest>;
       if (
         typeof req.expectedPausedRevision !== "number" ||
@@ -1647,28 +1648,93 @@ export class FixtureStore {
         throw new Error("expectedPausedRevision must be a positive integer");
       }
 
-      let chain = this.peerWakeChains[param];
+      let bodyRowId: string | null = null;
+      if (req.peerExchangeId !== undefined && req.peerExchangeId !== null) {
+        if (typeof req.peerExchangeId !== "string" || !req.peerExchangeId.trim()) {
+          throw new Error("peerExchangeId must be a non-empty string when supplied");
+        }
+        bodyRowId = req.peerExchangeId.trim();
+      }
+      let bodyChainId: string | null = null;
+      if (req.exchangeId !== undefined && req.exchangeId !== null) {
+        if (typeof req.exchangeId !== "string" || !req.exchangeId.trim()) {
+          throw new Error("exchangeId must be a non-empty string when supplied");
+        }
+        bodyChainId = req.exchangeId.trim();
+      }
+
+      const rowByParam = this.peerExchanges.find((e) => e.id === param);
+      let chain: FixtureWakeChain | undefined;
       let targetedRowId: string | null = null;
-      if (!chain) {
-        const row = this.peerExchanges.find((e) => e.id === param);
-        if (row?.exchangeId) {
-          chain = this.peerWakeChains[row.exchangeId];
-          targetedRowId = row.id;
+
+      if (rowByParam) {
+        if (!rowByParam.exchangeId) {
+          throw new Error("peer exchange is not a held auto-wake exchange");
+        }
+        chain = this.peerWakeChains[rowByParam.exchangeId];
+        if (!chain) throw new Error("unknown peer exchange");
+        if (rowByParam.workstreamId !== chain.workstreamId) {
+          throw new Error("held peer exchange does not belong to this workstream chain");
+        }
+        if (bodyRowId && bodyRowId !== rowByParam.id) {
+          throw new Error("conflicting peerExchangeId in path and body");
+        }
+        if (bodyChainId && bodyChainId !== chain.exchangeId) {
+          throw new Error("held peer exchange does not belong to the specified exchange chain");
+        }
+        targetedRowId = rowByParam.id;
+      } else {
+        chain = this.peerWakeChains[param];
+        if (!chain) throw new Error("unknown peer exchange");
+        if (bodyChainId && bodyChainId !== chain.exchangeId) {
+          throw new Error("conflicting exchangeId in path and body");
+        }
+        if (bodyRowId) {
+          const targetRow = this.peerExchanges.find((e) => e.id === bodyRowId);
+          if (!targetRow) throw new Error("unknown peer exchange");
+          if (targetRow.exchangeId !== chain.exchangeId || targetRow.workstreamId !== chain.workstreamId) {
+            throw new Error("held peer exchange does not belong to the specified exchange chain");
+          }
+          targetedRowId = targetRow.id;
         }
       }
-      if (!chain) throw new Error("unknown peer exchange");
+
       if (chain.pausedRevision !== req.expectedPausedRevision) {
         throw new Error(
           `paused revision changed (expected ${req.expectedPausedRevision}, current ${chain.pausedRevision}); refresh and inspect before continuing`,
         );
       }
 
-      const held = targetedRowId
-        ? this.peerExchanges.find((e) => e.id === targetedRowId && e.exchangeId === chain!.exchangeId && e.status === "held")
-        : this.peerExchanges
-            .filter((e) => e.exchangeId === chain!.exchangeId && e.status === "held")
-            .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))[0];
-      if (!held) throw new Error("no held peer exchange to continue");
+      let held: PeerExchangeView | undefined;
+      if (targetedRowId) {
+        held = this.peerExchanges.find(
+          (e) =>
+            e.id === targetedRowId &&
+            e.exchangeId === chain!.exchangeId &&
+            e.workstreamId === chain!.workstreamId &&
+            e.status === "held",
+        );
+        if (!held) {
+          const existing = this.peerExchanges.find((e) => e.id === targetedRowId);
+          if (existing && existing.status === "released") {
+            throw new Error("held peer exchange was already released");
+          }
+          throw new Error("no held peer exchange to continue");
+        }
+      } else {
+        const heldRows = this.peerExchanges
+          .filter((e) => e.exchangeId === chain!.exchangeId && e.workstreamId === chain!.workstreamId && e.status === "held")
+          .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+        if (heldRows.length === 0) {
+          throw new Error("no held peer exchange to continue");
+        }
+        if (heldRows.length > 1) {
+          throw new Error(
+            `ambiguous continue: ${heldRows.length} held peer exchanges exist on this chain; specify the held exchange row ID to continue`,
+          );
+        }
+        held = heldRows[0]!;
+      }
 
       // Revalidate live approved edge & live target user-linked thread
       const ws = (this.snapshot.workstreams ?? []).find((w) => w.id === held.workstreamId);
@@ -1677,6 +1743,9 @@ export class FixtureStore {
       const fromIdea = held.fromIdeaId === ws.id ? null : allIdeas.find((i) => i.id === held.fromIdeaId) ?? null;
       if (held.fromIdeaId !== ws.id && (!fromIdea || fromIdea.workstreamId !== ws.id)) {
         throw new Error("source idea no longer exists in this workstream");
+      }
+      if (fromIdea && fromIdea.pending === "new") {
+        throw new Error("source idea is waiting for the user's approval");
       }
       const targetIdea = held.toIdeaId === ws.id ? null : allIdeas.find((i) => i.id === held.toIdeaId) ?? null;
       if (held.toIdeaId !== ws.id && (!targetIdea || targetIdea.workstreamId !== ws.id)) {
@@ -1708,13 +1777,15 @@ export class FixtureStore {
       if (targetAgent.id !== held.toAgentId) {
         throw new Error("target thread changed while the exchange was held; inspect before continuing");
       }
+      const isApp = targetAgent.source === "claude-app" || targetAgent.source === "codex-app" || targetAgent.source === "agy-app";
+      if (!isApp && !targetAgent.herdr) {
+        throw new Error("target thread has no reachable location");
+      }
 
       const now = Date.now();
       chain.pausedRevision += 1;
       chain.totalWakes += 1;
       chain.updatedAt = now;
-
-      const isApp = targetAgent.source === "claude-app" || targetAgent.source === "codex-app" || targetAgent.source === "agy-app";
       let msg: MessageView | null = null;
       let wakeOutcome: PeerWakeOutcome;
       if (isApp) {

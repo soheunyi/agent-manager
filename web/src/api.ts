@@ -19,6 +19,7 @@ import type {
   MessageView,
   PeerEdgeMarkReadRequest,
   PeerEdgeMarkReadResponse,
+  PeerExchangeContinueRequest,
   PeerExchangeContinueResponse,
   PhoneCredentialCreateRequest,
   PhoneCredentialCreateResponse,
@@ -206,14 +207,39 @@ export function markPeerEdgeRead(
   return request("POST", `/api/peer-edges/${encodeURIComponent(edgeKey)}/mark-read`, body);
 }
 
-/** M5c: Authenticated human Continue for a held auto-wake peer exchange (requires expectedPausedRevision). */
+/** Minimal displayed held row shape shared by Idea Map (`PeerHeldSummaryView`) and Edge Activity (`PeerExchangeView`). */
+export interface HeldContinueTarget {
+  id: string;
+  exchangeId?: string | null;
+  pausedRevision?: number | null;
+}
+
+/**
+ * M5c: Authenticated human Continue bound to a specific held auto-wake peer exchange row
+ * (`held.id` / `ex.id`) with optimistic `expectedPausedRevision` and optional causal chain cross-check.
+ */
 export function continuePeerExchange(
-  exchangeId: string,
+  heldRowId: string,
   expectedPausedRevision: number,
+  chainExchangeId?: string | null,
 ): Promise<PeerExchangeContinueResponse> {
-  return request("POST", `/api/peer-exchanges/${encodeURIComponent(exchangeId)}/continue`, {
+  const body: PeerExchangeContinueRequest = {
     expectedPausedRevision,
-  });
+    ...(chainExchangeId ? { exchangeId: chainExchangeId } : {}),
+  };
+  return request("POST", `/api/peer-exchanges/${encodeURIComponent(heldRowId)}/continue`, body);
+}
+
+/** Binds Continue directly to the displayed held row (`held.id` / `ex.id`) in Idea Map and Edge Activity. */
+export function continueHeldPeerRow(row: HeldContinueTarget): Promise<PeerExchangeContinueResponse> {
+  if (
+    typeof row.pausedRevision !== "number" ||
+    !Number.isInteger(row.pausedRevision) ||
+    row.pausedRevision < 1
+  ) {
+    return Promise.reject(new Error("held peer exchange is missing a valid pausedRevision"));
+  }
+  return continuePeerExchange(row.id, row.pausedRevision, row.exchangeId);
 }
 
 // Advisory board (Step 1, docs/advisory-board-api.md).

@@ -814,6 +814,22 @@ export async function continuePeerExchangeAction(
     throw new RegistryError(400, "expectedPausedRevision must be a positive integer");
   }
 
+  let peerExchangeId: string | null = null;
+  if (body.peerExchangeId !== undefined && body.peerExchangeId !== null) {
+    if (typeof body.peerExchangeId !== "string" || !body.peerExchangeId.trim()) {
+      throw new RegistryError(400, "peerExchangeId must be a non-empty string when supplied");
+    }
+    peerExchangeId = body.peerExchangeId.trim();
+  }
+
+  let expectedChainId: string | null = null;
+  if (body.exchangeId !== undefined && body.exchangeId !== null) {
+    if (typeof body.exchangeId !== "string" || !body.exchangeId.trim()) {
+      throw new RegistryError(400, "exchangeId must be a non-empty string when supplied");
+    }
+    expectedChainId = body.exchangeId.trim();
+  }
+
   let resolvedTarget: AgentView | null = null;
   let resolvedSenderRef: string | null = null;
   const now = ctx.now();
@@ -821,6 +837,8 @@ export async function continuePeerExchangeAction(
   const released = ctx.registry.peerMailbox.releaseHeldExchangeOnce({
     exchangeOrRowId,
     expectedPausedRevision: body.expectedPausedRevision,
+    peerExchangeId,
+    expectedChainId,
     releasedBy: "user",
     now,
     validateLive: (heldRow) => {

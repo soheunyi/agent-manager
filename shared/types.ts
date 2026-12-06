@@ -426,6 +426,10 @@ export interface PeerSendResponse {
 /** Body of POST /api/peer-exchanges/:exchangeId/continue (authenticated human Continue). */
 export interface PeerExchangeContinueRequest {
   expectedPausedRevision: number;
+  /** Optional explicit held peer_exchanges.id when continuing by chain ID or cross-checking the targeted row. */
+  peerExchangeId?: string;
+  /** Optional causal chain exchange_id to cross-check against the targeted held row. */
+  exchangeId?: string;
 }
 
 /** Response of POST /api/peer-exchanges/:exchangeId/continue. */

@@ -13,7 +13,7 @@ import {
   type WorkstreamPeerEdgesResponse,
   type WorkstreamView,
 } from "../../shared/types.ts";
-import { continuePeerExchange, getPeerEdgeActivity, listWorkstreamPeerEdges, markPeerEdgeRead } from "./api.ts";
+import { continueHeldPeerRow, getPeerEdgeActivity, listWorkstreamPeerEdges, markPeerEdgeRead } from "./api.ts";
 import { ago } from "./format.ts";
 
 export interface EdgeActivityProps {
@@ -172,11 +172,11 @@ export function EdgeActivity(props: EdgeActivityProps) {
     }
   };
 
-  const handleContinueHeld = async (exchangeId: string, expectedPausedRevision: number, destinationName: string) => {
+  const handleContinueHeld = async (ex: PeerExchangeView, destinationName: string) => {
     if (continuingId) return;
-    setContinuingId(exchangeId);
+    setContinuingId(ex.id);
     try {
-      await continuePeerExchange(exchangeId, expectedPausedRevision);
+      await continueHeldPeerRow(ex);
       await reloadOpenViews();
       flash(`Continued held exchange to "${destinationName}"`);
     } catch (err) {
@@ -319,7 +319,7 @@ export function EdgeActivity(props: EdgeActivityProps) {
                         const isReleased = ex.status === "released";
                         const wakeLimit = ex.wakeLimit ?? PEER_WAKE_LIMIT;
                         const targetLabel = `${liveTo ?? ex.toIdeaName} (${agentName(ex.toAgentId, allAgents)})`;
-                        const busy = continuingId === ex.exchangeId;
+                        const busy = continuingId === ex.id;
                         return (
                           <li
                             key={ex.id}
@@ -342,9 +342,7 @@ export function EdgeActivity(props: EdgeActivityProps) {
                                   type="button"
                                   className="edge-continue-btn primary"
                                   disabled={Boolean(continuingId)}
-                                  onClick={() =>
-                                    void handleContinueHeld(ex.exchangeId!, ex.pausedRevision!, liveTo ?? ex.toIdeaName)
-                                  }
+                                  onClick={() => void handleContinueHeld(ex, liveTo ?? ex.toIdeaName)}
                                 >
                                   {busy ? "Continuing…" : "Continue"}
                                 </button>

@@ -7,7 +7,7 @@ import { BaseEdge, Controls, EdgeLabelRenderer, Handle, Position, ReactFlow, typ
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { IDEA_STATUSES, type AgentView, type BoardSeatView, type FindingView, type IdeaDetail, type IdeaLinkStatus, type IdeaLinkView, type IdeaView, type MessageView, type PeerEdgeCountSummary, type PeerHeldSummaryView, type WorkstreamView } from "../../shared/types.ts";
 import { isHiddenHelper } from "../../shared/following.ts";
-import { addWorkstreamThread, approveIdeaLink, continuePeerExchange, createIdea, createIdeaLink, deleteIdea, deleteIdeaLink, getIdea, ideaFindings, listMessages, openAgent, patchAgent, patchIdea, patchWorkstream, resolveIdea, revokeIdeaLink, sendIdea, startOrchestrator } from "./api.ts";
+import { addWorkstreamThread, approveIdeaLink, continueHeldPeerRow, createIdea, createIdeaLink, deleteIdea, deleteIdeaLink, getIdea, ideaFindings, listMessages, openAgent, patchAgent, patchIdea, patchWorkstream, resolveIdea, revokeIdeaLink, sendIdea, startOrchestrator } from "./api.ts";
 import { ago } from "./format.ts";
 import { APP_SOURCES, eligibleThreadCandidates, formatThreadOption } from "./threadCandidates.ts";
 import { useStored } from "./useStored.ts";
@@ -103,7 +103,7 @@ interface MapContext {
   toggleNode: (id: string) => void;
   selectNode: (id: string | null) => void;
   openEdgeActivity: (edgeKey?: string | null) => void;
-  continuingExchangeId: string | null;
+  continuingHeldId: string | null;
   continueHeld: (held: PeerHeldSummaryView) => void;
   run: (p: Promise<unknown>, ok: string) => void;
 }
@@ -207,7 +207,7 @@ function EdgeHeldControl({ x, y, held }: { x: number; y: number; held: readonly 
   const first = held[0]!;
   const targetAgentTitle = ctx.props.allAgents.find((a) => a.id === first.toAgentId)?.title ?? null;
   const destLabel = targetAgentTitle ? `${first.toIdeaName} (${targetAgentTitle})` : first.toIdeaName;
-  const busy = ctx.continuingExchangeId === first.exchangeId;
+  const busy = ctx.continuingHeldId === first.id;
   return (
     <EdgeLabelRenderer>
       <div
@@ -232,7 +232,7 @@ function EdgeHeldControl({ x, y, held }: { x: number; y: number; held: readonly 
           <button
             type="button"
             className="edge-held-continue-btn"
-            disabled={Boolean(ctx.continuingExchangeId)}
+            disabled={Boolean(ctx.continuingHeldId)}
             title={`Release this held exchange to ${destLabel} once (rev ${first.pausedRevision})`}
             onClick={() => ctx.continueHeld(first)}
           >
@@ -484,7 +484,7 @@ export function IdeaMap(props: IdeaMapProps) {
   const [draft, setDraft] = useState("");
   const [starting, setStarting] = useState(false);
   const [edgeDrawer, setEdgeDrawer] = useState<{ open: boolean; edgeKey: string | null }>({ open: false, edgeKey: null });
-  const [continuingExchangeId, setContinuingExchangeId] = useState<string | null>(null);
+  const [continuingHeldId, setContinuingHeldId] = useState<string | null>(null);
   const peerCount = props.peerEdgeCount ?? null;
   const heldSig = wsHeld.map((h) => `${h.id}:${h.pausedRevision}`).join(",");
   const peerRefreshKey = `${peerCount ? `${peerCount.total}:${peerCount.unread}:${peerCount.edges}:${peerCount.held ?? 0}` : "0:0:0:0"}|${heldSig}`;
@@ -492,12 +492,12 @@ export function IdeaMap(props: IdeaMapProps) {
     setEdgeDrawer({ open: true, edgeKey: edgeKey ?? null });
   };
   const continueHeld = (held: PeerHeldSummaryView) => {
-    if (continuingExchangeId) return;
-    setContinuingExchangeId(held.exchangeId);
-    void continuePeerExchange(held.exchangeId, held.pausedRevision)
+    if (continuingHeldId) return;
+    setContinuingHeldId(held.id);
+    void continueHeldPeerRow(held)
       .then(() => flash(`Continued held exchange to "${held.toIdeaName}"`))
       .catch((err: unknown) => flash(err instanceof Error ? err.message : String(err), true))
-      .finally(() => setContinuingExchangeId(null));
+      .finally(() => setContinuingHeldId(null));
   };
   const run = (p: Promise<unknown>, ok: string) =>
     p.then(() => flash(ok)).catch((err: unknown) => flash(err instanceof Error ? err.message : String(err), true));
@@ -662,7 +662,7 @@ export function IdeaMap(props: IdeaMapProps) {
           toggleNode: (id) => setOpen((current) => current === id ? null : id),
           selectNode: (id) => setOpen(id),
           openEdgeActivity,
-          continuingExchangeId,
+          continuingHeldId,
           continueHeld,
           run,
         }}

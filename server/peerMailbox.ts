@@ -314,6 +314,10 @@ export interface ReserveAutoWakeResult {
 export interface ReleaseHeldExchangeInput {
   exchangeOrRowId: string;
   expectedPausedRevision: number;
+  /** Optional explicit held peer_exchanges.id (required when continuing a chain with multiple held rows). */
+  peerExchangeId?: string | null;
+  /** Optional causal chain exchange_id to cross-check against the targeted held row. */
+  expectedChainId?: string | null;
   releasedBy: string;
   now: number;
   /**
@@ -730,28 +734,62 @@ export class PeerMailboxStore {
 
   /**
    * Authenticated human Continue (`POST /api/peer-exchanges/:exchangeId/continue`).
-   * Runs inside `BEGIN IMMEDIATE`, enforces `expectedPausedRevision` (`409 Conflict` on stale or duplicate),
-   * invokes `validateLive` to revalidate live approved link/membership and target thread,
-   * and releases the held exchange ONCE (incrementing `paused_revision` and `total_wakes`).
+   * Runs inside `BEGIN IMMEDIATE`, binds to the specific held row when supplied (and rejects
+   * ambiguous chain-only Continue when multiple held rows exist on the chain), enforces
+   * `expectedPausedRevision` (`409 Conflict` on stale or duplicate), invokes `validateLive` to
+   * revalidate live approved link/membership and target thread, and releases the targeted held
+   * exchange ONCE (incrementing `paused_revision` and `total_wakes`).
    */
   releaseHeldExchangeOnce(input: ReleaseHeldExchangeInput): ReleaseHeldExchangeResult {
     const key = input.exchangeOrRowId.trim();
     if (!key) throw new RegistryError(400, "exchangeId is required");
+    const bodyRowId = input.peerExchangeId ? input.peerExchangeId.trim() : null;
+    const bodyChainId = input.expectedChainId ? input.expectedChainId.trim() : null;
 
     this.db.exec("begin immediate");
     try {
-      let chain = this.getChain(key);
+      const rowByParam = this.getExchange(key);
+      let chain: PeerWakeChainRow | undefined;
       let targetedRowId: string | null = null;
-      if (!chain) {
-        const row = this.getExchange(key);
-        if (row?.exchange_id) {
-          chain = this.getChain(row.exchange_id);
-          targetedRowId = row.id;
+
+      if (rowByParam) {
+        if (!rowByParam.exchange_id) {
+          throw new RegistryError(409, "peer exchange is not a held auto-wake exchange");
+        }
+        chain = this.getChain(rowByParam.exchange_id);
+        if (!chain) {
+          throw new RegistryError(404, "unknown peer exchange");
+        }
+        if (rowByParam.workstream_id !== chain.workstream_id) {
+          throw new RegistryError(409, "held peer exchange does not belong to this workstream chain");
+        }
+        if (bodyRowId && bodyRowId !== rowByParam.id) {
+          throw new RegistryError(400, "conflicting peerExchangeId in path and body");
+        }
+        if (bodyChainId && bodyChainId !== chain.exchange_id) {
+          throw new RegistryError(409, "held peer exchange does not belong to the specified exchange chain");
+        }
+        targetedRowId = rowByParam.id;
+      } else {
+        chain = this.getChain(key);
+        if (!chain) {
+          throw new RegistryError(404, "unknown peer exchange");
+        }
+        if (bodyChainId && bodyChainId !== chain.exchange_id) {
+          throw new RegistryError(400, "conflicting exchangeId in path and body");
+        }
+        if (bodyRowId) {
+          const targetRow = this.getExchange(bodyRowId);
+          if (!targetRow) {
+            throw new RegistryError(404, "unknown peer exchange");
+          }
+          if (targetRow.exchange_id !== chain.exchange_id || targetRow.workstream_id !== chain.workstream_id) {
+            throw new RegistryError(409, "held peer exchange does not belong to the specified exchange chain");
+          }
+          targetedRowId = targetRow.id;
         }
       }
-      if (!chain) {
-        throw new RegistryError(404, "unknown peer exchange");
-      }
+
       if (chain.paused_revision !== input.expectedPausedRevision) {
         throw new RegistryError(
           409,
@@ -759,18 +797,34 @@ export class PeerMailboxStore {
         );
       }
 
-      const heldRow = targetedRowId
-        ? (this.db
-            .prepare("select * from peer_exchanges where id = ? and exchange_id = ? and status = 'held'")
-            .get(targetedRowId, chain.exchange_id) as PeerExchangeRow | undefined)
-        : (this.db
-            .prepare(
-              "select * from peer_exchanges where exchange_id = ? and status = 'held' order by created_at asc, rowid asc limit 1",
-            )
-            .get(chain.exchange_id) as PeerExchangeRow | undefined);
-
-      if (!heldRow) {
-        throw new RegistryError(409, "no held peer exchange to continue");
+      let heldRow: PeerExchangeRow | undefined;
+      if (targetedRowId) {
+        heldRow = this.db
+          .prepare("select * from peer_exchanges where id = ? and exchange_id = ? and workstream_id = ? and status = 'held'")
+          .get(targetedRowId, chain.exchange_id, chain.workstream_id) as PeerExchangeRow | undefined;
+        if (!heldRow) {
+          const existing = this.getExchange(targetedRowId);
+          if (existing && existing.status === "released") {
+            throw new RegistryError(409, "held peer exchange was already released");
+          }
+          throw new RegistryError(409, "no held peer exchange to continue");
+        }
+      } else {
+        const heldRows = this.db
+          .prepare(
+            "select * from peer_exchanges where exchange_id = ? and workstream_id = ? and status = 'held' order by created_at asc, rowid asc",
+          )
+          .all(chain.exchange_id, chain.workstream_id) as unknown as PeerExchangeRow[];
+        if (heldRows.length === 0) {
+          throw new RegistryError(409, "no held peer exchange to continue");
+        }
+        if (heldRows.length > 1) {
+          throw new RegistryError(
+            409,
+            `ambiguous continue: ${heldRows.length} held peer exchanges exist on this chain; specify the held exchange row ID to continue`,
+          );
+        }
+        heldRow = heldRows[0]!;
       }
 
       const { deliveryMode } = input.validateLive(heldRow, chain);
