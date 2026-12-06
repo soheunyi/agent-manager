@@ -27,6 +27,11 @@ import {
   validateSshTarget,
 } from "../server/remoteHostsConfig.ts";
 import {
+  DEFAULT_SSH_CONTROL_DIR,
+  MAX_UNIX_SOCKET_PATH_BYTES,
+  OPENSSH_CONTROL_TMP_RESERVE_BYTES,
+  SSH_CONTROL_PERSIST,
+  buildControlSocketPath,
   buildHostKeyLookupArgs,
   buildMachineListArgs,
   buildMachineStatusArgs,
@@ -36,6 +41,7 @@ import {
   classifyRemoteError,
   computeSshKeySha256Fingerprint,
   createHerdrRemoteRunner,
+  ensurePrivateSshControlDir,
   noninteractiveSshEnv,
   parseKnownHostsEntries,
   parseKnownHostsFingerprints,
@@ -44,6 +50,7 @@ import {
   parseSavedMachinesJson,
   parseSshTarget,
   selectPinnedKnownHostsEntries,
+  validateSshControlPath,
   type HostKeyCheckResult,
   type MachineStatusCheckResult,
   type RemoteAgentListResult,
@@ -241,11 +248,25 @@ describe("M4a host-qualified IDs, parsers, validators, and noninteractive guards
     });
   });
 
-  it("loads remote-hosts.json from disposable temp path and stays unconfigured when missing", () => {
+  it("loads remote-hosts.json from disposable temp path, defaults intervalMs to 180000, and retains the 5000 ms floor", () => {
     const dir = makeTempDir();
+    expect(DEFAULT_REMOTE_PROBE_TUNING.intervalMs).toBe(180_000);
+
     const missing = loadRemoteHostsConfig(path.join(dir, "does-not-exist.json"));
     expect(missing.configured).toBe(false);
     expect(missing.error).toBeNull();
+    expect(missing.config.polling.intervalMs).toBe(180_000);
+    expect(parseRemoteHostsConfig({}).config.polling.intervalMs).toBe(180_000);
+
+    const defaultIntervalCfgPath = path.join(dir, "default-interval.json");
+    fs.writeFileSync(defaultIntervalCfgPath, JSON.stringify({ hosts: [{ machineId: "m-default" }] }));
+    const loadedDefault = loadRemoteHostsConfig(defaultIntervalCfgPath);
+    expect(loadedDefault.configured).toBe(true);
+    expect(loadedDefault.config.polling.intervalMs).toBe(180_000);
+
+    const customIntervalCfgPath = path.join(dir, "custom-interval.json");
+    fs.writeFileSync(customIntervalCfgPath, JSON.stringify({ hosts: [{ machineId: "m-custom" }], polling: { intervalMs: 15_000 } }));
+    expect(loadRemoteHostsConfig(customIntervalCfgPath).config.polling.intervalMs).toBe(15_000);
 
     const cfgPath = path.join(dir, "remote-hosts.json");
     fs.writeFileSync(
@@ -1593,7 +1614,9 @@ describe("M4a review regressions: trusted vs observed host keys and transport po
         "  RemoteForward 127.0.0.1:19090 127.0.0.1:9090",
         "  DynamicForward 127.0.0.1:1080",
         "  PermitLocalCommand yes",
-        "  ControlMaster auto",
+        "  ControlMaster no",
+        "  ControlPersist no",
+        "  ControlPath ~/.ssh/hijack-%C",
         "  PasswordAuthentication yes",
         "  BatchMode no",
       ].join("\n") + "\n",
@@ -1602,12 +1625,15 @@ describe("M4a review regressions: trusted vs observed host keys and transport po
     const pinnedArgs = buildPinnedSshArgs("fixture-alias", fixtureKnownHosts, 4_000, "work");
     const sshGArgs = ["-F", inheritedSshConfig, "-G", ...pinnedArgs.slice(0, pinnedArgs.indexOf("--") + 2)];
     const resolvedCfg = execFileSync("ssh", sshGArgs, { encoding: "utf8" });
-    // Hardened noninteractive, host-key-pinned, and zero-forwarding effective settings:
+    // Hardened noninteractive, host-key-pinned, private-multiplexed, and zero-forwarding effective settings:
     expect(resolvedCfg).toMatch(/^batchmode yes$/m);
     expect(resolvedCfg).toMatch(/^stricthostkeychecking true$/m);
     expect(resolvedCfg).toMatch(/^passwordauthentication no$/m);
     expect(resolvedCfg).toMatch(/^kbdinteractiveauthentication no$/m);
-    expect(resolvedCfg).toMatch(/^controlmaster false$/m);
+    expect(resolvedCfg).toMatch(/^controlmaster auto$/m);
+    expect(resolvedCfg).toMatch(/^controlpersist 600$/m);
+    expect(resolvedCfg).toContain(`controlpath ${DEFAULT_SSH_CONTROL_DIR}/cm-`);
+    expect(resolvedCfg).not.toContain("hijack-");
     expect(resolvedCfg).toMatch(/^globalknownhostsfile none$/m);
     expect(resolvedCfg).toContain(`userknownhostsfile ${fixtureKnownHosts}`);
     expect(resolvedCfg).not.toMatch(/^knownhostscommand /m);
@@ -1630,6 +1656,7 @@ describe("M4a review regressions: trusted vs observed host keys and transport po
     const fakeSsh = path.join(dir, "fake-ssh.sh");
     const sshLogFile = path.join(dir, "ssh-calls.log");
     const sshKhCaptureDir = path.join(dir, "kh-captures");
+    const sshControlDir = path.join(dir, "am-ssh");
     fs.mkdirSync(sshKhCaptureDir, { recursive: true });
     const sshModeFile = path.join(dir, "ssh-mode.txt");
     fs.writeFileSync(sshModeFile, "ok", "utf8");
@@ -1683,7 +1710,12 @@ printf '%s' '{"result":{"agents":[{"pane_id":"w1:p1","workspace_id":"w1","tab_id
       { mode: 0o755 },
     );
 
-    const runner = createHerdrRemoteRunner({ herdrBin: fakeHerdr, sshBin: fakeSsh, sshKeygenBin: "ssh-keygen" });
+    const runner = createHerdrRemoteRunner({
+      herdrBin: fakeHerdr,
+      sshBin: fakeSsh,
+      sshKeygenBin: "ssh-keygen",
+      sshControlDir,
+    });
     const monitor = trackMonitor(
       new RemoteHostMonitor({
         configured: true,
@@ -1702,7 +1734,7 @@ printf '%s' '{"result":{"agents":[{"pane_id":"w1:p1","workspace_id":"w1","tab_id
       }),
     );
 
-    // 1. Pinned enumeration succeeds and passes ONLY keyA in the ephemeral UserKnownHostsFile!
+    // 1. Pinned enumeration succeeds, creates private 0700 ControlPath dir, and passes ONLY keyA!
     const snap = await monitor.probeNow();
     expect(snap.machines[0]).toMatchObject({
       machineId: "m-local-fixture",
@@ -1713,6 +1745,7 @@ printf '%s' '{"result":{"agents":[{"pane_id":"w1:p1","workspace_id":"w1","tab_id
       agentCount: 1,
     });
     expect(snap.agents[0]!.title).toBe("gpu-worker");
+    expect(fs.lstatSync(sshControlDir).mode & 0o777).toBe(0o700);
 
     const logLines = fs.readFileSync(sshLogFile, "utf8").trim().split("\n");
     expect(logLines).toHaveLength(1);
@@ -1730,8 +1763,11 @@ printf '%s' '{"result":{"agents":[{"pane_id":"w1:p1","workspace_id":"w1","tab_id
     expect(argsSummary).toContain("UpdateHostKeys=no");
     expect(argsSummary).toContain("ClearAllForwardings=yes");
     expect(argsSummary).toContain("PermitLocalCommand=no");
-    expect(argsSummary).toContain("ControlMaster=no");
-    expect(argsSummary).toContain("ControlPath=none");
+    expect(argsSummary).toContain("ControlMaster=auto");
+    expect(argsSummary).toContain(`ControlPersist=${SSH_CONTROL_PERSIST}`);
+    expect(argsSummary).toContain(`ControlPath=${sshControlDir}/cm-`);
+    expect(argsSummary).not.toContain("ControlMaster=no");
+    expect(argsSummary).not.toContain("ControlPath=none");
     expect(argsSummary.endsWith("-- alice@100.64.0.44 herdr --session work agent list")).toBe(true);
     expect(envSummary).toBe("never:NONE::0");
     // Ephemeral pinned known_hosts passed to ssh contained ONLY keyA (NOT keyB!) and was cleaned up afterward.
@@ -1812,5 +1848,197 @@ printf '%s' '{"result":{"agents":[{"pane_id":"w1:p1","workspace_id":"w1","tab_id
     expect(validateHerdrSession("gpu_exp-1").ok).toBe(true);
     expect(validateHerdrSession("--evil").ok).toBe(false);
     expect(validateHerdrSession("work; rm -rf /").ok).toBe(false);
+  }, 15_000);
+
+  it("enforces private 0700 ControlPath dir, stable per-host/trust-scoped socket reuse, pin/destination isolation, and macOS socket length limits", async () => {
+    const dir = makeTempDir();
+    execFileSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", path.join(dir, "key_wright_a")]);
+    execFileSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", path.join(dir, "key_wright_b")]);
+    execFileSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", path.join(dir, "key_babel")]);
+    const pubWrightA = fs.readFileSync(path.join(dir, "key_wright_a.pub"), "utf8").trim();
+    const pubWrightB = fs.readFileSync(path.join(dir, "key_wright_b.pub"), "utf8").trim();
+    const pubBabel = fs.readFileSync(path.join(dir, "key_babel.pub"), "utf8").trim();
+    const fpWrightA = computeSshKeySha256Fingerprint(pubWrightA.split(/\s+/)[1]!)!;
+    const fpWrightB = computeSshKeySha256Fingerprint(pubWrightB.split(/\s+/)[1]!)!;
+    const fpBabel = computeSshKeySha256Fingerprint(pubBabel.split(/\s+/)[1]!)!;
+
+    const knownHosts = path.join(dir, "known_hosts");
+    fs.writeFileSync(
+      knownHosts,
+      [
+        `192.0.2.10 ${pubWrightA}`,
+        `192.0.2.10 ${pubWrightB}`,
+        `192.0.2.11 ${pubWrightA}`,
+        `192.0.2.20 ${pubBabel}`,
+      ].join("\n") + "\n",
+      { mode: 0o600 },
+    );
+
+    // 1. macOS Unix socket path length safety under ~/.config/agent-manager/ssh/
+    const defaultSock = buildControlSocketPath({
+      controlDir: DEFAULT_SSH_CONTROL_DIR,
+      destination: {
+        target: "wright",
+        hostname: "192.0.2.10",
+        port: 22,
+        user: "soheun",
+        proxyJump: "bastion.example.invalid",
+        proxyCommand: null,
+        identityFiles: ["~/.ssh/id_ed25519"],
+      },
+      pinnedFingerprint: fpWrightA,
+      matchedKeyMaterial: [pubWrightA],
+    });
+    expect(defaultSock.startsWith(`${DEFAULT_SSH_CONTROL_DIR}${path.sep}cm-`)).toBe(true);
+    expect(Buffer.byteLength(defaultSock, "utf8") + OPENSSH_CONTROL_TMP_RESERVE_BYTES).toBeLessThanOrEqual(
+      MAX_UNIX_SOCKET_PATH_BYTES,
+    );
+    expect(validateSshControlPath(`${dir}/${"x".repeat(110)}`).ok).toBe(false);
+
+    // 2. Private directory permissions: pre-existing 0755 dir is tightened to 0700; symlink dir fails closed.
+    const looseDir = path.join(dir, "ssh");
+    fs.mkdirSync(looseDir, { mode: 0o755 });
+    fs.chmodSync(looseDir, 0o755);
+    expect(fs.lstatSync(looseDir).mode & 0o777).toBe(0o755);
+
+    const wrightIpFile = path.join(dir, "wright-ip.txt");
+    fs.writeFileSync(wrightIpFile, "192.0.2.10", "utf8");
+    const sshControlLog = path.join(dir, "control-paths.log");
+    const fakeHerdr = path.join(dir, "fake-herdr.sh");
+    const fakeSsh = path.join(dir, "fake-ssh.sh");
+
+    fs.writeFileSync(
+      fakeHerdr,
+      `#!/bin/sh
+if [ "$1" = "machine" ] && [ "$2" = "list" ] && [ "$3" = "--json" ]; then
+  printf '%s' '[{"id":"m-wright","label":"wright","target":"wright","session":"default","enabled":true},{"id":"m-babel","label":"babel","target":"babel","session":"default","enabled":true}]'
+  exit 0
+fi
+exit 2
+`,
+      { mode: 0o755 },
+    );
+
+    fs.writeFileSync(
+      fakeSsh,
+      `#!/bin/sh
+if [ "$1" = "-G" ]; then
+  TARGET=""
+  for a in "$@"; do
+    TARGET="$a"
+  done
+  if [ "$TARGET" = "wright" ]; then
+    HOST_IP=$(cat ${JSON.stringify(wrightIpFile)})
+    printf 'hostname %s\\nport 22\\nuser alice\\n' "$HOST_IP"
+  else
+    printf 'hostname 192.0.2.20\\nport 22\\nuser alice\\n'
+  fi
+  exit 0
+fi
+CM="" CP="" PERSIST="" TARGET=""
+PREV=""
+for a in "$@"; do
+  case "$a" in
+    ControlMaster=*) CM="\${a#ControlMaster=}" ;;
+    ControlPersist=*) PERSIST="\${a#ControlPersist=}" ;;
+    ControlPath=*) CP="\${a#ControlPath=}" ;;
+  esac
+  if [ "$PREV" = "--" ]; then
+    TARGET="$a"
+  fi
+  PREV="$a"
+done
+printf '%s|%s|%s|%s\\n' "$TARGET" "$CM" "$PERSIST" "$CP" >> ${JSON.stringify(sshControlLog)}
+printf '%s' '{"result":{"agents":[{"pane_id":"w1:p1","workspace_id":"w1","tab_id":"t1","terminal_id":"term-1","agent":"codex","agent_status":"idle","focused":false,"name":"cluster-agent"}]}}'
+`,
+      { mode: 0o755 },
+    );
+
+    const runner = createHerdrRemoteRunner({
+      herdrBin: fakeHerdr,
+      sshBin: fakeSsh,
+      sshKeygenBin: "ssh-keygen",
+      sshControlDir: looseDir,
+    });
+    const wrightMachine: SavedHerdrMachine = { id: "m-wright", label: "wright", target: "wright", session: "default", enabled: true };
+    const babelMachine: SavedHerdrMachine = { id: "m-babel", label: "babel", target: "babel", session: "default", enabled: true };
+
+    // Probe 1 & 2 for wright (same pin, same destination) + Probe 3 for babel:
+    const wrightProbe1 = await runner.listRemoteAgents(wrightMachine, {
+      knownHostsFile: knownHosts,
+      pinnedFingerprint: fpWrightA,
+      timeoutMs: 4_000,
+    });
+    const wrightProbe2 = await runner.listRemoteAgents(wrightMachine, {
+      knownHostsFile: knownHosts,
+      pinnedFingerprint: fpWrightA,
+      timeoutMs: 4_000,
+    });
+    const babelProbe = await runner.listRemoteAgents(babelMachine, {
+      knownHostsFile: knownHosts,
+      pinnedFingerprint: fpBabel,
+      timeoutMs: 4_000,
+    });
+    // Probe 4: changed pin on wright (fpWrightA -> fpWrightB) must NOT reuse fpWrightA's socket!
+    const wrightRotatedPin = await runner.listRemoteAgents(wrightMachine, {
+      knownHostsFile: knownHosts,
+      pinnedFingerprint: fpWrightB,
+      timeoutMs: 4_000,
+    });
+    // Probe 5: changed destination for alias wright (192.0.2.10 -> 192.0.2.11) with same pin fpWrightA must NOT reuse!
+    fs.writeFileSync(wrightIpFile, "192.0.2.11", "utf8");
+    const wrightChangedDest = await runner.listRemoteAgents(wrightMachine, {
+      knownHostsFile: knownHosts,
+      pinnedFingerprint: fpWrightA,
+      timeoutMs: 4_000,
+    });
+
+    expect(wrightProbe1.ok && wrightProbe2.ok && babelProbe.ok && wrightRotatedPin.ok && wrightChangedDest.ok).toBe(true);
+    expect(fs.lstatSync(looseDir).mode & 0o777).toBe(0o700);
+
+    const records = fs
+      .readFileSync(sshControlLog, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => {
+        const [target, cm, persist, cp] = line.split("|");
+        return { target, cm, persist, cp: cp! };
+      });
+    expect(records).toHaveLength(5);
+    for (const r of records) {
+      expect(r.cm).toBe("auto");
+      expect(r.persist).toBe("10m");
+      expect(r.cp.startsWith(`${looseDir}${path.sep}cm-`)).toBe(true);
+    }
+    const [rWright1, rWright2, rBabel, rWrightPinB, rWrightNewIp] = records;
+    // Stable socket reuse across ordinary probes for the same host & trust identity:
+    expect(rWright1!.cp).toBe(rWright2!.cp);
+    // Separate host gets its own socket:
+    expect(rBabel!.cp).not.toBe(rWright1!.cp);
+    // Changed pin gets a new pin-scoped socket (same dest suffix, different pin prefix):
+    expect(rWrightPinB!.cp).not.toBe(rWright1!.cp);
+    // Changed destination gets a new socket (same pin prefix, different dest suffix):
+    expect(rWrightNewIp!.cp).not.toBe(rWright1!.cp);
+    expect(path.basename(rWrightNewIp!.cp).split("-")[1]).toBe(path.basename(rWright1!.cp).split("-")[1]);
+    expect(path.basename(rWrightPinB!.cp).split("-")[2]).toBe(path.basename(rWright1!.cp).split("-")[2]);
+
+    // Symlink ControlPath directory fails closed without invoking ssh.
+    const symlinkDir = path.join(dir, "am-ssh-symlink");
+    fs.symlinkSync(looseDir, symlinkDir);
+    expect(() => ensurePrivateSshControlDir(symlinkDir)).toThrow(/symlink/i);
+    const symlinkRunner = createHerdrRemoteRunner({
+      herdrBin: fakeHerdr,
+      sshBin: fakeSsh,
+      sshKeygenBin: "ssh-keygen",
+      sshControlDir: symlinkDir,
+    });
+    const beforeSymlinkCount = fs.readFileSync(sshControlLog, "utf8").trim().split("\n").length;
+    const symlinkRes = await symlinkRunner.listRemoteAgents(wrightMachine, {
+      knownHostsFile: knownHosts,
+      pinnedFingerprint: fpWrightA,
+      timeoutMs: 4_000,
+    });
+    expect(symlinkRes.ok).toBe(false);
+    expect(fs.readFileSync(sshControlLog, "utf8").trim().split("\n")).toHaveLength(beforeSymlinkCount);
   }, 15_000);
 });

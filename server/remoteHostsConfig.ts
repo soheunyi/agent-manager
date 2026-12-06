@@ -9,13 +9,13 @@ import type { RemoteHostAssociation, RemoteHostsConfig, RemoteProbeTuning } from
 export const DEFAULT_REMOTE_HOSTS_CONFIG_FILE = path.join(os.homedir(), ".config", "agent-manager", "remote-hosts.json");
 
 export const DEFAULT_REMOTE_PROBE_TUNING: Readonly<RemoteProbeTuning> = {
-  intervalMs: 30_000,
+  intervalMs: 180_000,
   timeoutMs: 8_000,
   maxConcurrency: 3,
   baseBackoffMs: 10_000,
   maxBackoffMs: 300_000,
   jitterRatio: 0.2,
-  staleAfterMs: 90_000,
+  staleAfterMs: 360_000,
 };
 
 const HARD_LIMITS = {

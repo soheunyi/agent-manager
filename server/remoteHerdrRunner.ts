@@ -116,7 +116,15 @@ export interface HerdrRemoteRunnerOptions {
   herdrBin?: string;
   sshBin?: string;
   sshKeygenBin?: string;
+  sshControlDir?: string;
 }
+
+export const DEFAULT_SSH_CONTROL_DIR = path.join(os.homedir(), ".config", "agent-manager", "ssh");
+export const SSH_CONTROL_PERSIST = "10m";
+/** `sockaddr_un.sun_path` is 104 bytes on macOS (103 + NUL) and 108 on Linux (107 + NUL). */
+export const MAX_UNIX_SOCKET_PATH_BYTES = process.platform === "darwin" ? 103 : 107;
+/** OpenSSH `muxserver_listen` creates a temporary socket (`%s.XXXXXXXXXXX` / `%s.%016llx`) before renaming. */
+export const OPENSSH_CONTROL_TMP_RESERVE_BYTES = 17;
 
 /** Parsed key line from `ssh-keygen -F <host> [-f <knownHostsFile>]`. */
 export interface KnownHostsKeyEntry {
@@ -186,16 +194,141 @@ export function buildSshResolveArgs(target: string): string[] {
   return ["-G", "--", valid.value];
 }
 
+export interface ResolvedSshDestination {
+  target: string;
+  hostname: string;
+  port: number | null;
+  user: string | null;
+  proxyJump: string | null;
+  proxyCommand: string | null;
+  identityFiles: string[];
+}
+
+export interface ControlSocketPathInput {
+  controlDir?: string;
+  destination: ResolvedSshDestination | string;
+  pinnedFingerprint: string;
+  matchedKeyMaterial?: string[];
+}
+
+/** Validates an explicit SSH ControlPath (non-empty, safe characters, within Unix `sun_path` limit). */
+export function validateSshControlPath(controlPath: string): { ok: true; value: string } | { ok: false; reason: string } {
+  const trimmed = controlPath.trim();
+  if (!trimmed) return { ok: false, reason: "SSH ControlPath is empty" };
+  if (/[\x00\r\n]/.test(trimmed)) return { ok: false, reason: "SSH ControlPath contains control characters" };
+  const lowered = trimmed.toLowerCase();
+  if (lowered === "none" || lowered === "/dev/null") {
+    return { ok: false, reason: "SSH ControlPath cannot be disabled or /dev/null" };
+  }
+  const bytes = Buffer.byteLength(trimmed, "utf8");
+  if (bytes > MAX_UNIX_SOCKET_PATH_BYTES) {
+    return {
+      ok: false,
+      reason: `SSH ControlPath exceeds Unix socket limit (${bytes} > ${MAX_UNIX_SOCKET_PATH_BYTES} bytes): ${trimmed}`,
+    };
+  }
+  return { ok: true, value: trimmed };
+}
+
+/**
+ * Ensures the Agent Manager private SSH ControlPath directory exists, is owned by the current user,
+ * is not a symlink, and has strict `0700` permissions.
+ */
+export function ensurePrivateSshControlDir(controlDir: string = DEFAULT_SSH_CONTROL_DIR): string {
+  const trimmed = controlDir.trim();
+  if (!trimmed || /[\x00\r\n]/.test(trimmed)) {
+    throw new Error("invalid SSH ControlPath directory");
+  }
+  const resolved = path.resolve(trimmed);
+  fs.mkdirSync(resolved, { recursive: true, mode: 0o700 });
+  const st = fs.lstatSync(resolved);
+  if (st.isSymbolicLink()) {
+    throw new Error(`refusing symlink SSH ControlPath directory: ${resolved}`);
+  }
+  if (!st.isDirectory()) {
+    throw new Error(`SSH ControlPath path is not a directory: ${resolved}`);
+  }
+  if (typeof process.getuid === "function" && st.uid !== process.getuid()) {
+    throw new Error(`refusing SSH ControlPath directory not owned by current user: ${resolved}`);
+  }
+  if ((st.mode & 0o777) !== 0o700) {
+    fs.chmodSync(resolved, 0o700);
+    const verified = fs.lstatSync(resolved);
+    if ((verified.mode & 0o777) !== 0o700) {
+      throw new Error(`failed to enforce 0700 permissions on SSH ControlPath directory: ${resolved}`);
+    }
+  }
+  return resolved;
+}
+
+const BASE32_LOWER_ALPHABET = "abcdefghijklmnopqrstuvwxyz234567";
+
+function digestLowerBase32(input: string, length: number): string {
+  const bytes = crypto.createHash("sha256").update(input).digest();
+  let out = "";
+  let buffer = 0;
+  let bits = 0;
+  for (const byte of bytes) {
+    buffer = (buffer << 8) | byte;
+    bits += 8;
+    while (bits >= 5 && out.length < length) {
+      bits -= 5;
+      out += BASE32_LOWER_ALPHABET[(buffer >>> bits) & 0x1f]!;
+    }
+    if (out.length >= length) break;
+  }
+  return out;
+}
+
+/**
+ * Computes a compact, Agent Manager-exclusive ControlPath (`cm-<pin>-<dest>`) scoped to both
+ * the pinned host-key trust identity and the resolved SSH destination/route.
+ * Using fixed-length lowercase base32 digests (22-char filename: 40-bit pin + 50-bit route) keeps
+ * the path well under macOS's 104-byte `sun_path` limit (including OpenSSH's temp bind suffix)
+ * while avoiding APFS case-folding collisions.
+ */
+export function buildControlSocketPath(input: ControlSocketPathInput): string {
+  const dir = (input.controlDir ?? DEFAULT_SSH_CONTROL_DIR).trim();
+  if (!dir || /[\x00\r\n]/.test(dir)) {
+    throw new Error("invalid SSH ControlPath directory");
+  }
+  const pinSeed = JSON.stringify({
+    fp: input.pinnedFingerprint,
+    keys: [...(input.matchedKeyMaterial ?? [])].sort(),
+  });
+  const destSeed =
+    typeof input.destination === "string"
+      ? JSON.stringify({ target: input.destination })
+      : JSON.stringify({
+          target: input.destination.target,
+          hostname: input.destination.hostname,
+          port: input.destination.port,
+          user: input.destination.user,
+          proxyJump: input.destination.proxyJump,
+          proxyCommand: input.destination.proxyCommand,
+          identityFiles: input.destination.identityFiles,
+        });
+  const pinHash = digestLowerBase32(pinSeed, 8);
+  const destHash = digestLowerBase32(destSeed, 10);
+  const socketPath = path.join(dir, `cm-${pinHash}-${destHash}`);
+  const check = validateSshControlPath(socketPath);
+  if (!check.ok) throw new Error(check.reason);
+  return check.value;
+}
+
 /**
  * Builds strict noninteractive OpenSSH arguments for read-only `herdr agent list` enumeration.
  * CLI `-o` options take highest precedence in OpenSSH, overriding any lax `~/.ssh/config` directives
- * (`StrictHostKeyChecking no`, `UserKnownHostsFile /dev/null`, `ControlMaster auto`, etc.).
+ * (`StrictHostKeyChecking no`, `UserKnownHostsFile /dev/null`, `ControlMaster no`, `ControlPath`, etc.)
+ * while enabling private, pin-and-destination-scoped connection multiplexing (`ControlMaster=auto`,
+ * `ControlPersist=10m`) exclusive to Agent Manager.
  */
 export function buildPinnedSshArgs(
   target: string,
   pinnedKnownHostsFile: string,
   timeoutMs: number,
   remoteSession = "default",
+  controlPath?: string,
 ): string[] {
   const targetCheck = validateSshTarget(target);
   if (!targetCheck.ok) throw new Error(targetCheck.reason);
@@ -203,6 +336,17 @@ export function buildPinnedSshArgs(
   if (!khCheck.ok) throw new Error(khCheck.reason);
   const sessionCheck = validateHerdrSession(remoteSession || "default");
   if (!sessionCheck.ok) throw new Error(sessionCheck.reason);
+  const effectiveControlPath =
+    controlPath !== undefined
+      ? validateSshControlPath(controlPath)
+      : {
+          ok: true as const,
+          value: buildControlSocketPath({
+            destination: targetCheck.value,
+            pinnedFingerprint: khCheck.value,
+          }),
+        };
+  if (!effectiveControlPath.ok) throw new Error(effectiveControlPath.reason);
 
   const connectTimeoutSec = Math.max(1, Math.min(30, Math.ceil(timeoutMs / 1000)));
   const remoteCmd =
@@ -234,9 +378,11 @@ export function buildPinnedSshArgs(
     "-o",
     "PermitLocalCommand=no",
     "-o",
-    "ControlMaster=no",
+    "ControlMaster=auto",
     "-o",
-    "ControlPath=none",
+    `ControlPersist=${SSH_CONTROL_PERSIST}`,
+    "-o",
+    `ControlPath=${effectiveControlPath.value}`,
     "-o",
     "ForwardAgent=no",
     "-o",
@@ -719,7 +865,7 @@ async function resolveKnownHostsForMachine(
   opts: { knownHostsFile?: string | null; timeoutMs: number; signal?: AbortSignal },
   bins: { sshBin: string; sshKeygenBin: string },
 ): Promise<
-  | { ok: true; lookupLabel: string; entries: KnownHostsKeyEntry[] }
+  | { ok: true; lookupLabel: string; entries: KnownHostsKeyEntry[]; destination: ResolvedSshDestination }
   | { ok: false; status: "unverified" | "error"; error: string }
 > {
   const targetCheck = validateSshTarget(machine.target);
@@ -751,9 +897,13 @@ async function resolveKnownHostsForMachine(
     effectiveKnownHosts = khCheck.value;
   }
 
-  // Resolve effective hostname/port locally via `ssh -G` (never connects over the network).
+  // Resolve effective destination/route locally via `ssh -G` (never connects over the network).
   let host = parsed.host;
   let port = parsed.port;
+  let user = parsed.user;
+  let proxyJump: string | null = null;
+  let proxyCommand: string | null = null;
+  const identityFiles: string[] = [];
   const resolved = await execCommand(bins.sshBin, buildSshResolveArgs(targetCheck.value), Math.min(opts.timeoutMs, 3_000), opts.signal);
   if (resolved.ok) {
     for (const line of resolved.stdout.split("\n")) {
@@ -762,9 +912,30 @@ async function resolveKnownHostsForMachine(
       else if (trimmed.startsWith("port ")) {
         const p = Number(trimmed.slice("port ".length).trim());
         if (Number.isInteger(p) && p >= 1 && p <= 65535) port = p;
+      } else if (trimmed.startsWith("user ")) {
+        user = trimmed.slice("user ".length).trim() || user;
+      } else if (trimmed.startsWith("proxyjump ")) {
+        const pj = trimmed.slice("proxyjump ".length).trim();
+        proxyJump = pj && pj.toLowerCase() !== "none" ? pj : null;
+      } else if (trimmed.startsWith("proxycommand ")) {
+        const pc = trimmed.slice("proxycommand ".length).trim();
+        proxyCommand = pc && pc.toLowerCase() !== "none" ? pc : null;
+      } else if (trimmed.startsWith("identityfile ")) {
+        const idf = trimmed.slice("identityfile ".length).trim();
+        if (idf) identityFiles.push(idf);
       }
     }
   }
+
+  const destination: ResolvedSshDestination = {
+    target: targetCheck.value,
+    hostname: host,
+    port,
+    user,
+    proxyJump,
+    proxyCommand,
+    identityFiles,
+  };
 
   const lookupLabel = formatKnownHostsLookup(host, port);
   const lookups = new Set<string>([lookupLabel, formatKnownHostsLookup(parsed.host, parsed.port)]);
@@ -789,7 +960,7 @@ async function resolveKnownHostsForMachine(
     }
   }
 
-  return { ok: true, lookupLabel, entries };
+  return { ok: true, lookupLabel, entries, destination };
 }
 
 /**
@@ -798,16 +969,18 @@ async function resolveKnownHostsForMachine(
  * - Verifies host keys against `knownHostsFile` (or `~/.ssh/known_hosts`) via local `ssh -G` + `ssh-keygen -F`.
  * - Enforces the exact verified/pinned host key(s) on the actual enumerating SSH connection via an ephemeral
  *   `0600` `UserKnownHostsFile` + `GlobalKnownHostsFile=none` + `StrictHostKeyChecking=yes` + `BatchMode=yes`
- *   + `ControlMaster=no`, running the supported read-only `herdr [--session <session>] agent list` over SSH.
+ *   + private `0700` `ControlMaster=auto` (`ControlPersist=10m`, pin-and-destination-scoped `ControlPath`),
+ *   running the supported read-only `herdr [--session <session>] agent list` over SSH.
  */
 export function createHerdrRemoteRunner(optsOrBin: string | HerdrRemoteRunnerOptions = "herdr"): RemoteProbeRunner {
   const bins =
     typeof optsOrBin === "string"
-      ? { herdrBin: optsOrBin, sshBin: "ssh", sshKeygenBin: "ssh-keygen" }
+      ? { herdrBin: optsOrBin, sshBin: "ssh", sshKeygenBin: "ssh-keygen", sshControlDir: DEFAULT_SSH_CONTROL_DIR }
       : {
           herdrBin: optsOrBin.herdrBin ?? "herdr",
           sshBin: optsOrBin.sshBin ?? "ssh",
           sshKeygenBin: optsOrBin.sshKeygenBin ?? "ssh-keygen",
+          sshControlDir: optsOrBin.sshControlDir ?? DEFAULT_SSH_CONTROL_DIR,
         };
 
   return {
@@ -919,6 +1092,26 @@ export function createHerdrRemoteRunner(optsOrBin: string | HerdrRemoteRunnerOpt
         };
       }
 
+      let controlPath: string;
+      try {
+        const resolvedControlDir = ensurePrivateSshControlDir(bins.sshControlDir);
+        controlPath = buildControlSocketPath({
+          controlDir: resolvedControlDir,
+          destination: resolved.destination,
+          pinnedFingerprint: opts.pinnedFingerprint,
+          matchedKeyMaterial: selected.matchedEntries.map((e) => `${e.keyType}:${e.keyBlob}`),
+        });
+      } catch (err) {
+        return {
+          ok: false,
+          complete: false,
+          failureCategory: "probe_error",
+          reachability: "transport_unreachable",
+          error: err instanceof Error ? err.message : String(err),
+          policyEnforced: true,
+        };
+      }
+
       const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "am-m4a-kh-"), { encoding: "utf8" });
       try {
         fs.chmodSync(tempDir, 0o700);
@@ -926,7 +1119,13 @@ export function createHerdrRemoteRunner(optsOrBin: string | HerdrRemoteRunnerOpt
         const content = selected.matchedEntries.map((e) => e.rawLine).join("\n") + "\n";
         fs.writeFileSync(ephemeralKnownHosts, content, { mode: 0o600 });
 
-        const sshArgs = buildPinnedSshArgs(targetCheck.value, ephemeralKnownHosts, opts.timeoutMs, sessionCheck.value);
+        const sshArgs = buildPinnedSshArgs(
+          targetCheck.value,
+          ephemeralKnownHosts,
+          opts.timeoutMs,
+          sessionCheck.value,
+          controlPath,
+        );
         const res = await execCommand(bins.sshBin, sshArgs, opts.timeoutMs, opts.signal);
         if (res.timedOut) {
           return {
