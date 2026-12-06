@@ -19,6 +19,7 @@ import { Timeline, WINDOWS } from "./Timeline.tsx";
 import { Following } from "./Following.tsx";
 import { Alerts } from "./Alerts.tsx";
 import { Usage } from "./Usage.tsx";
+import { RemoteHosts } from "./RemoteHosts.tsx";
 import { advisorPlaceText, advisorPlaceTitle } from "./advisoryBoardModel.ts";
 import { ago } from "./format.ts";
 import { allSessionsGroups, dropSuperseded, filterVisibleHelpers, hasReliableStatus } from "../../shared/following.ts";
@@ -695,6 +696,7 @@ export function App() {
 
       {snapshot && <Alerts agents={agents} workstreams={workstreams} places={places} flash={flash} usage={snapshot.usage} />}
       {snapshot && <BlockedDispatchAlerts agents={agents} places={places} flash={flash} />}
+      {snapshot && <RemoteHosts inventory={snapshot.remoteInventory} workstreams={workstreams} now={now} />}
 
       {conn === "no-token" && (
         <p className="notice">Open the link that the server printed at startup. It contains the access token.</p>

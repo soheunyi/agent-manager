@@ -75,6 +75,10 @@ import { handleBoardRoute, type BoardRouteContext } from "./boardRoutes.ts";
 import { handleIdeaLinkRoute, type IdeaLinkRouteContext } from "./ideaLinkRoutes.ts";
 import { interruptTopic, onBoardSnapshot, onSeatBoardReply, onUserBoardMessage, reviveBoardSeat, startBoardSeat, synthesizeTopic } from "./boardFlow.ts";
 import { BoardOutboxWatcher, collectOutboxTargets } from "./boardOutbox.ts";
+import { remoteInventorySignature } from "../shared/remoteHosts.ts";
+import { loadRemoteHostsConfig } from "./remoteHostsConfig.ts";
+import { RemoteHostMonitor } from "./remoteInventory.ts";
+import { handleRemoteInventoryRoute } from "./remoteInventoryRoutes.ts";
 
 const HOST = "127.0.0.1";
 const PORT = Number(process.env.AM_PORT ?? 7777);
@@ -125,6 +129,14 @@ let herdrTerminalTitles = new Map<string, string>();
 
 /** Default model and effort per role and provider (config/worker-defaults.json), read once at start. */
 const roleDefaults = loadRoleDefaults();
+/** Isolated read-only M4a remote herdr host monitor (runs off the 5 s refresh loop; no-op when unconfigured). */
+const remoteConfig = loadRemoteHostsConfig();
+const remoteMonitor = new RemoteHostMonitor({
+  configured: remoteConfig.configured,
+  config: remoteConfig.config,
+  configError: remoteConfig.error,
+  onChange: scheduleRefresh,
+});
 
 const dispatchRuntime = createDispatchRuntime({
   registry,
@@ -279,6 +291,8 @@ async function refresh(): Promise<void> {
   paneAuth = merged.pane;
   const usage = merged.usage;
   const followedMissing = followedUnavailable.length;
+  // Synchronous read of cached remote host state (probes run asynchronously off this 5 s loop).
+  const remoteInventory = remoteMonitor.isConfigured ? remoteMonitor.getSnapshot(now) : undefined;
   const next: Snapshot = {
     generatedAt: now,
     agents,
@@ -293,6 +307,7 @@ async function refresh(): Promise<void> {
     boards,
     boardSeats,
     boardTopics,
+    ...(remoteInventory ? { remoteInventory } : {}),
   };
   snapshot = next;
   await dispatchRuntime.syncLiveLaunchArgs(next, rawHerdrAgents).catch(() => undefined);
@@ -320,6 +335,7 @@ async function refresh(): Promise<void> {
     boards,
     boardSeats,
     boardTopics,
+    remoteInventory: remoteInventorySignature(remoteInventory),
   });
   if (body === snapshotBody) return;
   snapshotBody = body;
@@ -568,6 +584,7 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
     sendJson(res, 200, snapshot);
     return;
   }
+  if (handleRemoteInventoryRoute({ getInventory: () => remoteMonitor.getSnapshot(Date.now()), sendJson }, req, res, url, method)) return;
   if (method === "GET" && url.pathname === "/api/events") {
     res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" });
     res.write(`data: ${JSON.stringify(snapshot)}\n\n`);
@@ -1182,6 +1199,7 @@ watcher.on("error", (err: Error) => console.error("herdr watcher:", err.message)
 await refresh();
 watcher.start();
 outboxWatcher.start();
+remoteMonitor.start();
 setInterval(scheduleRefresh, POLL_MS);
 // Keep SSE connections open through idle proxies and browsers.
 setInterval(() => {
@@ -1207,6 +1225,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.on(signal, () => {
     watcher.stop();
     outboxWatcher.stop();
+    remoteMonitor.stop();
     server.close();
     registry.close();
     process.exit(0);

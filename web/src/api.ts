@@ -14,6 +14,7 @@ import type {
   IdeaLinkView,
   MessageView,
   PromptRequest,
+  RemoteInventorySnapshot,
 } from "../../shared/types.ts";
 import type { TimelineResponse } from "../../shared/timeline.ts";
 import { getRuntimeFixture } from "./fixtureMode.ts";
@@ -188,4 +189,10 @@ export function postAdvisoryUserMessage(
   body: BoardUserMessageRequest,
 ): Promise<{ message: BoardMessageView; topic: BoardTopicView }> {
   return request("POST", `/api/board/topics/${topicId}/messages`, body);
+}
+
+/** Read-only M4a remote herdr host inventory and reachability snapshot. */
+export function readRemoteInventory(workstreamId?: string): Promise<RemoteInventorySnapshot> {
+  const qs = workstreamId ? `?workstreamId=${encodeURIComponent(workstreamId)}` : "";
+  return request("GET", `/api/remote-inventory${qs}`);
 }
