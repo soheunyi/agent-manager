@@ -835,6 +835,12 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
   sendJson(res, 404, { error: "not found" });
 }
 
+/**
+ * A message to a desktop thread whose earlier wake (at most this old) is still unread sends no new wake:
+ * one inbox read takes all waiting messages. 26 of 270 live wakes (10%) found an empty inbox (2026-12-06).
+ */
+const WAKE_COALESCE_MS = 10 * 60_000;
+
 function actionContext(): BoardActionContext {
   return {
     registry,
@@ -851,6 +857,7 @@ function actionContext(): BoardActionContext {
       return resolveLiveHerdrPaneSession(paneId, live).sessionId;
     },
     now: () => Date.now(),
+    wakeCoalesceMs: WAKE_COALESCE_MS,
     workstreams: snapshot.workstreams ?? [],
     boardSeats: snapshot.boardSeats ?? [],
     usage: snapshot.usage,
