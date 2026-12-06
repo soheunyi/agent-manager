@@ -1,8 +1,8 @@
 // Thread Atlas-inspired 3-column React shell components (left workstream/idea rail + right activity rail).
 // Authoritative hierarchy comes solely from Agent Manager's workstreams and canonical idea parent links.
-// M1a scope: read-only activity & draft scratchpad (no M1b To-dos/undo, no M2 transcript sends).
+// Right rail: live Activity feed (approvals, needs-input, running agents with an Open button) and the M2b router.
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import type {
   AgentView,
   AttentionTriageSnapshot,
@@ -164,7 +164,11 @@ export function AtlasLeftRail(props: AtlasRailProps) {
 
   const pendingTotal = useMemo(() => ideas.filter((i) => Boolean(i.pending)).length, [ideas]);
   const blockedTotal = useMemo(() => agents.filter((a) => a.status === "blocked" && !a.stopped).length, [agents]);
-  const workingTotal = useMemo(() => agents.filter((a) => a.status === "working" && !a.stopped).length, [agents]);
+  // Desktop chats never report "working"; the server marks a busy one "active" (inferred from file activity).
+  const workingTotal = useMemo(
+    () => agents.filter((a) => (a.status === "working" || a.status === "active") && !a.stopped).length,
+    [agents],
+  );
   const openTodosTotal = useMemo(
     () => Object.values(todoCounts ?? {}).reduce((n, s) => n + s.open, 0),
     [todoCounts],
@@ -366,6 +370,8 @@ export interface AtlasActivityRailProps {
   onFocusSessions: () => void;
   flash?: (msg: string, bad?: boolean) => void;
   onClose?: () => void;
+  /** Renders the button that opens an agent's chat (herdr pane or desktop app). */
+  renderOpen?: (agent: AgentView) => ReactNode;
 }
 
 type ActivityFilter = "all" | "pending" | "blocked" | "active";
@@ -389,6 +395,7 @@ export function AtlasActivityRail({
   onFocusSessions,
   flash,
   onClose,
+  renderOpen,
 }: AtlasActivityRailProps) {
   const [wsFilter, setWsFilter] = useState<string>("all");
   const [kindFilter, setKindFilter] = useState<ActivityFilter>("all");
@@ -490,6 +497,7 @@ export function AtlasActivityRail({
       body: string;
       at: number | null;
       ideaId?: string;
+      agent?: AgentView;
     }
     const out: FeedItem[] = [];
 
@@ -525,18 +533,20 @@ export function AtlasActivityRail({
           body: a.task?.text ?? `${SOURCE_NAME[a.source]} · waiting for approval`,
           at: a.lastActivityAt,
           ideaId: a.ideaId,
+          agent: a,
         });
-      } else if (a.status === "working" || (a.queued ?? 0) > 0) {
+      } else if (a.status === "working" || a.status === "active" || (a.queued ?? 0) > 0) {
         out.push({
           id: `active:${a.key}`,
           kind: "active",
-          badge: a.queued ? `${a.queued} queued` : "Working",
+          badge: a.queued ? `${a.queued} queued` : a.status === "active" ? "Active" : "Working",
           wsId,
           wsName: wsId ? (wsNameById.get(wsId) ?? "Workstream") : "Not linked",
           title: a.title,
           body: a.task?.text ?? `${SOURCE_NAME[a.source]} · ${a.kind}`,
           at: a.lastActivityAt,
           ideaId: a.ideaId,
+          agent: a,
         });
       }
     }
@@ -582,7 +592,7 @@ export function AtlasActivityRail({
             <option value="all">All updates</option>
             <option value="pending">Pending approvals</option>
             <option value="blocked">Needs input</option>
-            <option value="active">Working &amp; queued</option>
+            <option value="active">Running (working, active, queued)</option>
           </select>
         </label>
       </div>
@@ -603,6 +613,7 @@ export function AtlasActivityRail({
               <div className="atlas-feed-title">{item.title}</div>
               {item.body && <p className="atlas-feed-body">{item.body}</p>}
               <div className="atlas-feed-actions">
+                {item.agent && renderOpen?.(item.agent)}
                 {item.wsId && item.ideaId ? (
                   <button
                     type="button"

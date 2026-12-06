@@ -3052,6 +3052,10 @@ ul {
 }
 .atlas-feed-actions {
   margin-top: 2px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
 }
 .atlas-composer {
   padding: 12px 14px;
