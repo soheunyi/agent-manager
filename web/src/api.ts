@@ -35,6 +35,11 @@ import type {
   PromptRequest,
   RegisterExperimentLogRequest,
   RemoteInventorySnapshot,
+  RouterFindRequest,
+  RouterFindResponse,
+  RouterSendRequest,
+  RouterSendResponse,
+  RouterStatusResponse,
   TodoCreateRequest,
   TodoDeleteRequest,
   TodoMoveRequest,
@@ -420,4 +425,18 @@ export function readNotificationDeliveries(opts?: {
   if (opts?.status) params.set("status", opts.status);
   const qs = params.toString();
   return request("GET", `/api/notifications/deliveries${qs ? `?${qs}` : ""}`);
+}
+
+// M2b: Right-side Activity & Router panel (Find -> Send -> Gated Auto).
+
+export function findRouterTargets(body: RouterFindRequest): Promise<RouterFindResponse> {
+  return request("POST", "/api/router/find", body);
+}
+
+export function sendRouterMessage(body: RouterSendRequest): Promise<RouterSendResponse> {
+  return request("POST", "/api/router/send", body);
+}
+
+export function readRouterStatus(draftId: string): Promise<RouterStatusResponse> {
+  return request("GET", `/api/router/status?draftId=${encodeURIComponent(draftId)}`);
 }

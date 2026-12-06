@@ -85,6 +85,8 @@ import { handleTranscriptRoute, type TranscriptRouteContext } from "./transcript
 import { ExperimentLogReader } from "./experimentLogReader.ts";
 import { handleExperimentLogRoute, type ExperimentLogRouteContext } from "./experimentLogRoutes.ts";
 import { isRemoteExperimentLogsEnabled, loadExperimentRootsConfig } from "./experimentRootsConfig.ts";
+import { handleRouterRoute, type RouterRouteContext } from "./routerRoutes.ts";
+import { resolveLiveHerdrPaneSession } from "./routerActions.ts";
 import { interruptTopic, onBoardSnapshot, onSeatBoardReply, onUserBoardMessage, reviveBoardSeat, startBoardSeat, synthesizeTopic } from "./boardFlow.ts";
 import { BoardOutboxWatcher, collectOutboxTargets } from "./boardOutbox.ts";
 import { remoteInventorySignature } from "../shared/remoteHosts.ts";
@@ -716,6 +718,7 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
   if (await handleTranscriptRoute(transcriptRouteContext(), req, res, url, method)) return;
   if (await handlePhoneAdminRoute(phoneAdminRouteContext(), req, res, url, method)) return;
   if (await handleExperimentLogRoute(experimentLogRouteContext(), req, res, url, method)) return;
+  if (await handleRouterRoute(routerRouteContext(), req, res, url, method)) return;
   if (url.pathname.startsWith("/api/act/") || url.pathname.startsWith("/api/workstreams") || url.pathname.startsWith("/api/ideas")) {
     await handleWrites(req, res, url, method);
     return;
@@ -789,6 +792,10 @@ function actionContext(): BoardActionContext {
     sendClaudeNotice,
     confirmClaudeNotice,
     liveAgentKind: async (paneId) => (await listAgents(HERDR_SOCKET)).find((a) => a.pane_id === paneId)?.agent ?? null,
+    liveAgentSession: async (paneId) => {
+      const live = await listAgents(HERDR_SOCKET);
+      return resolveLiveHerdrPaneSession(paneId, live).sessionId;
+    },
     now: () => Date.now(),
     workstreams: snapshot.workstreams ?? [],
     boardSeats: snapshot.boardSeats ?? [],
@@ -902,6 +909,18 @@ function transcriptRouteContext(): TranscriptRouteContext {
 function peerMailboxRouteContext(): PeerMailboxRouteContext {
   return {
     actionContext,
+    refresh,
+    sendJson,
+    readJson,
+  };
+}
+
+function routerRouteContext(): RouterRouteContext {
+  return {
+    actionContext: () => ({
+      ...actionContext(),
+      ideas: snapshot.ideas ?? [],
+    }),
     refresh,
     sendJson,
     readJson,

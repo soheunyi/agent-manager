@@ -4868,3 +4868,110 @@ ul {
 .edge-held-inspect-btn:hover {
   background: var(--hover);
 }
+
+/* ===== M2b: Activity & Router Panel (Find -> Send -> Gated Auto) ===== */
+.router-mode-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.router-mode-pills {
+  display: inline-flex;
+  gap: 4px;
+}
+.router-mode-btn {
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--line-strong);
+  background: var(--bg);
+  color: var(--ink);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.router-mode-btn.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+.router-error {
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--bad);
+  background: color-mix(in srgb, var(--bad) 10%, var(--panel));
+  color: var(--bad);
+  font-size: 12px;
+}
+.router-candidates {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.router-ambiguity-note {
+  font-size: 11.5px;
+  color: var(--blocked);
+}
+.router-cand-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 150px;
+  overflow-y: auto;
+}
+.router-cand-btn {
+  width: 100%;
+  text-align: left;
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--ink);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.router-cand-btn.selected {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, var(--bg));
+}
+.router-cand-top,
+.router-cand-meta {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+}
+.router-cand-meta {
+  color: var(--muted);
+}
+.router-confirm-box {
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--line-strong);
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 11.5px;
+}
+.router-confirm-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.router-delivery-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: var(--muted);
+}
