@@ -22,6 +22,7 @@ import type {
   BoardView,
   BoardSeatView,
   BoardTopicView,
+  PeerEdgeCountSummary,
   TodoSummaryView,
 } from "../shared/types.ts";
 import type { TimelineResponse } from "../shared/timeline.ts";
@@ -74,6 +75,8 @@ import type { BoardActionContext } from "./boardActions.ts";
 import type { BoardFlowContext } from "./boardStore.ts";
 import { handleBoardRoute, type BoardRouteContext } from "./boardRoutes.ts";
 import { handleIdeaLinkRoute, type IdeaLinkRouteContext } from "./ideaLinkRoutes.ts";
+import { formatInboxPickup } from "./peerMailbox.ts";
+import { handlePeerMailboxRoute, type PeerMailboxRouteContext } from "./peerMailboxRoutes.ts";
 import { handleTodoRoute, type TodoRouteContext } from "./todoRoutes.ts";
 import { ExperimentLogReader } from "./experimentLogReader.ts";
 import { handleExperimentLogRoute, type ExperimentLogRouteContext } from "./experimentLogRoutes.ts";
@@ -244,6 +247,7 @@ async function refresh(): Promise<void> {
   let boardSeats: BoardSeatView[] = [];
   let boardTopics: BoardTopicView[] = [];
   let todoCounts: Record<string, TodoSummaryView> = {};
+  let peerEdgeCounts: Record<string, PeerEdgeCountSummary> = {};
   const health = [...raw.health];
   try {
     const herdrOk = raw.health.some((h) => h.source === "herdr" && h.ok);
@@ -320,6 +324,7 @@ async function refresh(): Promise<void> {
     boardSeats = registry.boards.listAllSeatViews(agents);
     boardTopics = registry.boards.listAllTopics();
     todoCounts = registry.todos.workstreamSummaries();
+    peerEdgeCounts = registry.peerMailbox.workstreamCounts();
     health.push({ source: "registry", ok: true, error: null, count: agents.length });
   } catch (err) {
     health.push({ source: "registry", ok: false, error: err instanceof Error ? err.message : String(err), count: 0 });
@@ -346,6 +351,7 @@ async function refresh(): Promise<void> {
     boardTopics,
     ...(remoteInventory ? { remoteInventory } : {}),
     todoCounts,
+    peerEdgeCounts,
   };
   snapshot = next;
   await dispatchRuntime.syncLiveLaunchArgs(next, rawHerdrAgents).catch(() => undefined);
@@ -377,6 +383,7 @@ async function refresh(): Promise<void> {
     boardTopics,
     remoteInventory: remoteInventorySignature(remoteInventory),
     todoCounts,
+    peerEdgeCounts,
   });
   if (body === snapshotBody) return;
   snapshotBody = body;
@@ -664,6 +671,7 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
   }
   if (await handleBoardRoute(boardRouteContext(), req, res, url, method)) return;
   if (await handleIdeaLinkRoute(ideaLinkRouteContext(), req, res, url, method)) return;
+  if (await handlePeerMailboxRoute(peerMailboxRouteContext(), req, res, url, method)) return;
   if (await handleTodoRoute(todoRouteContext(), req, res, url, method)) return;
   if (await handlePhoneAdminRoute(phoneAdminRouteContext(), req, res, url, method)) return;
   if (await handleExperimentLogRoute(experimentLogRouteContext(), req, res, url, method)) return;
@@ -837,6 +845,15 @@ function ideaLinkRouteContext(): IdeaLinkRouteContext {
   };
 }
 
+function peerMailboxRouteContext(): PeerMailboxRouteContext {
+  return {
+    actionContext,
+    refresh,
+    sendJson,
+    readJson,
+  };
+}
+
 let boardSnapshotRunning = false;
 let boardSnapshotQueued: Snapshot | null = null;
 
@@ -891,17 +908,7 @@ async function handleWrites(req: http.IncomingMessage, res: http.ServerResponse,
       }
       const rows = registry.inbox(me.id);
       if (url.searchParams.get("peek") !== "1") registry.markRead(rows.map((r) => r.id));
-      const messages = rows.map((r) => {
-        const s = r.from_agent_id ? snapshot.agents.find((a) => a.id === r.from_agent_id) : undefined;
-        const from = r.from_agent_id ? (s?.title ?? r.from_agent_id.slice(0, 8)) : r.via === "web" ? "the user" : "the Agent Manager";
-        return { from, fromRef: s ? (livePaneOf(s) ?? s.key) : null, text: r.text, sentAt: r.sent_at };
-      });
-      const text = messages.length
-        ? `[Agent Manager] ${messages.length} message${messages.length === 1 ? "" : "s"} (reply: agent-manager skill, send to the ref)\n` +
-          messages
-            .map((m) => `- from ${m.from}${m.fromRef ? ` (ref ${m.fromRef})` : ""}, ${new Date(m.sentAt).toLocaleString()}: ${m.text}`)
-            .join("\n")
-        : "";
+      const { messages, text } = formatInboxPickup(rows, snapshot.agents, registry.peerMailbox);
       if (rows.length) scheduleRefresh();
       sendJson(res, 200, { agent: me.key, messages, text });
       return;

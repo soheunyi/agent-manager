@@ -15,6 +15,7 @@ import {
   migrateExperimentLogTables,
 } from "./experimentLogs.ts";
 import { IdeaLinkStore, deleteIdeaLinksForIdea, deleteWorkstreamIdeaLinks, migrateIdeaLinkTables } from "./ideaLinks.ts";
+import { PeerMailboxStore, deleteWorkstreamPeerMailbox, migratePeerMailboxTables } from "./peerMailbox.ts";
 import { NotificationStore, migrateNotificationTables } from "./notificationStore.ts";
 import { TodoStore, deleteIdeaTodos, deleteWorkstreamTodos, migrateTodoTables } from "./todoStore.ts";
 import { PhoneCredentialStore, migratePhoneCredentialTables } from "./phoneCredentials.ts";
@@ -65,8 +66,8 @@ export interface MessageRow {
   to_agent_id: string;
   text: string;
   sent_at: number;
-  /** "web" (the web UI) or "am" (the am CLI / am-mcp, milestone 4). */
-  via: "web" | "am";
+  /** "web" (the web UI), "am" (the am CLI / am-mcp, milestone 4), or "peer-mailbox" (M5b passive peer mailbox). */
+  via: "web" | "am" | "peer-mailbox";
   /**
    * "submitted": herdr accepted the text. "error": it did not; see error. "queued": waiting for a desktop-app
    * thread to pick it up (its prompt hook or the skill's inbox call; read_at is then set).
@@ -201,6 +202,7 @@ export class Registry {
   private readonly db: DatabaseSync;
   readonly boards: BoardStore;
   readonly ideaLinks: IdeaLinkStore;
+  readonly peerMailbox: PeerMailboxStore;
   readonly todos: TodoStore;
   readonly phoneCredentials: PhoneCredentialStore;
   readonly experimentLogs: ExperimentLogStore;
@@ -337,6 +339,8 @@ export class Registry {
     this.boards = new BoardStore(this.db);
     migrateIdeaLinkTables(this.db);
     this.ideaLinks = new IdeaLinkStore(this.db);
+    migratePeerMailboxTables(this.db);
+    this.peerMailbox = new PeerMailboxStore(this.db);
     migrateTodoTables(this.db);
     this.todos = new TodoStore(this.db);
     migratePhoneCredentialTables(this.db);
@@ -382,10 +386,10 @@ export class Registry {
     return new Map(rows.map((r) => [r.to_agent_id, r.n]));
   }
 
-  /** Agent id -> sent_at of its oldest unread queued message (for the orchestrator's health check). */
+  /** Agent id -> sent_at of its oldest unread wakeable queued message (excludes passive M5b peer-mailbox rows). */
   oldestQueued(): Map<string, number> {
     const rows = this.db
-      .prepare("select to_agent_id, min(sent_at) as at from messages where outcome = 'queued' and read_at is null group by to_agent_id")
+      .prepare("select to_agent_id, min(sent_at) as at from messages where outcome = 'queued' and read_at is null and via != 'peer-mailbox' group by to_agent_id")
       .all() as { to_agent_id: string; at: number }[];
     return new Map(rows.map((r) => [r.to_agent_id, r.at]));
   }
@@ -1422,6 +1426,7 @@ export class Registry {
       }
       this.db.prepare("delete from ideas where workstream_id = ?").run(id);
       deleteWorkstreamIdeaLinks(this.db, id);
+      deleteWorkstreamPeerMailbox(this.db, id);
       deleteWorkstreamBoards(this.db, id);
       deleteWorkstreamTodos(this.db, id);
       deleteWorkstreamExperimentLogs(this.db, id);

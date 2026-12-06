@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import type { AgentView, BoardSeatView, FollowedUnavailable, IdeaLinkView, IdeaView, TodoSummaryView, WorkstreamView } from "../../shared/types.ts";
+import type { AgentView, BoardSeatView, FollowedUnavailable, IdeaLinkView, IdeaView, PeerEdgeCountSummary, TodoSummaryView, WorkstreamView } from "../../shared/types.ts";
 import { IdeaMap } from "./IdeaMap.tsx";
 import { TodoMemo } from "./TodoMemo.tsx";
 import { ExperimentLogs } from "./ExperimentLogs.tsx";
@@ -130,6 +130,8 @@ export interface FollowingProps {
   expandWsRequest?: { id: string; seq: number } | null;
   /** Per-workstream M1b sticky-note to-do counts and revisions. */
   todoCounts?: Record<string, TodoSummaryView>;
+  /** Per-workstream M5b passive peer mailbox counts (no message bodies). */
+  peerEdgeCounts?: Record<string, PeerEdgeCountSummary>;
 }
 
 export interface WorkstreamActions {
@@ -510,6 +512,7 @@ export function WorkstreamCard(
             selectedNodeId={props.selectedIdeaByWs ? (props.selectedIdeaByWs[ws.id] ?? null) : undefined}
             onSelectNode={props.onSelectIdea ? (id) => props.onSelectIdea!(ws.id, id) : undefined}
             todoRevision={todoSummary?.revision ?? null}
+            peerEdgeCount={props.peerEdgeCounts?.[ws.id] ?? null}
           />
           {/* No thread list: the map shows every thread you talk to (Main on the root, one thread per idea)
               with its Open button. The orchestrator and its workers work behind the scenes (All sessions). */}
