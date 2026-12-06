@@ -78,12 +78,19 @@ import { handleIdeaLinkRoute, type IdeaLinkRouteContext } from "./ideaLinkRoutes
 import { formatInboxPickup } from "./peerMailbox.ts";
 import { handlePeerMailboxRoute, type PeerMailboxRouteContext } from "./peerMailboxRoutes.ts";
 import { handleTodoRoute, type TodoRouteContext } from "./todoRoutes.ts";
+import { ExperimentLogReader } from "./experimentLogReader.ts";
+import { handleExperimentLogRoute, type ExperimentLogRouteContext } from "./experimentLogRoutes.ts";
+import { isRemoteExperimentLogsEnabled, loadExperimentRootsConfig } from "./experimentRootsConfig.ts";
 import { interruptTopic, onBoardSnapshot, onSeatBoardReply, onUserBoardMessage, reviveBoardSeat, startBoardSeat, synthesizeTopic } from "./boardFlow.ts";
 import { BoardOutboxWatcher, collectOutboxTargets } from "./boardOutbox.ts";
 import { remoteInventorySignature } from "../shared/remoteHosts.ts";
 import { loadRemoteHostsConfig } from "./remoteHostsConfig.ts";
 import { RemoteHostMonitor } from "./remoteInventory.ts";
 import { handleRemoteInventoryRoute } from "./remoteInventoryRoutes.ts";
+import { createPhoneProjectionServer, loadPhoneProjectionConfig } from "./phoneServer.ts";
+import { handlePhoneAdminRoute, type PhoneAdminRouteContext } from "./phoneAdminRoutes.ts";
+import { NotificationDispatcher } from "./notificationDispatcher.ts";
+import { handleNotificationRoute } from "./notificationRoutes.ts";
 
 const HOST = "127.0.0.1";
 const PORT = Number(process.env.AM_PORT ?? 7777);
@@ -141,6 +148,32 @@ const remoteMonitor = new RemoteHostMonitor({
   config: remoteConfig.config,
   configError: remoteConfig.error,
   onChange: scheduleRefresh,
+});
+/** Dedicated read-only M4c phone projection listener (strictly disabled by default). */
+const phoneConfig = loadPhoneProjectionConfig(process.env, PORT);
+const phoneServer = createPhoneProjectionServer({
+  config: phoneConfig,
+  credentials: registry.phoneCredentials,
+  getSnapshot: () => snapshot,
+});
+
+/** M4b bounded experiment log reader: local-first, remote gated disabled by default (AM_REMOTE_LOGS_ENABLED=1). */
+const experimentRootsConfig = loadExperimentRootsConfig();
+if (experimentRootsConfig.error) {
+  console.error("experiment roots config:", experimentRootsConfig.error);
+}
+const experimentLogReader = new ExperimentLogReader({
+  getRootsConfig: () => experimentRootsConfig.config,
+  getRemoteHostsConfig: () => remoteConfig.config,
+  remoteEnabled: isRemoteExperimentLogsEnabled(),
+  remoteTransport: null,
+});
+
+/** Isolated M3 push notification dispatcher (disabled by default; runs off the 5 s refresh/inbox loop). */
+const notificationDispatcher = new NotificationDispatcher({
+  store: registry.notifications,
+  env: process.env,
+  uiBaseUrl: `http://${HOST}:${PORT}`,
 });
 
 const dispatchRuntime = createDispatchRuntime({
@@ -324,6 +357,7 @@ async function refresh(): Promise<void> {
   await dispatchRuntime.syncLiveLaunchArgs(next, rawHerdrAgents).catch(() => undefined);
   notifyAuth(next);
   notifyOrchestrators(next, now);
+  notificationDispatcher.scheduleSync(next);
   if (raw.health.some((h) => h.source === "herdr" && h.ok)) {
     const tabs = await listTabs(null, HERDR_SOCKET).catch(() => []);
     if (tabs.some((t) => t.label === "workers")) {
@@ -333,6 +367,7 @@ async function refresh(): Promise<void> {
   }
   runBoardSnapshot(next);
   await syncOutboxWatchers(next);
+  phoneServer?.broadcast(next);
 
   // Compare without the timestamp, so clients only get real changes.
   const body = JSON.stringify({
@@ -598,6 +633,21 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
     return;
   }
   if (handleRemoteInventoryRoute({ getInventory: () => remoteMonitor.getSnapshot(Date.now()), sendJson }, req, res, url, method)) return;
+  if (
+    handleNotificationRoute(
+      {
+        getStatus: () => notificationDispatcher.getStatus(Date.now()),
+        listDeliveries: (opts) => notificationDispatcher.listDeliveries(opts),
+        sendJson,
+      },
+      req,
+      res,
+      url,
+      method,
+    )
+  ) {
+    return;
+  }
   if (method === "GET" && url.pathname === "/api/events") {
     res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" });
     res.write(`data: ${JSON.stringify(snapshot)}\n\n`);
@@ -623,6 +673,8 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
   if (await handleIdeaLinkRoute(ideaLinkRouteContext(), req, res, url, method)) return;
   if (await handlePeerMailboxRoute(peerMailboxRouteContext(), req, res, url, method)) return;
   if (await handleTodoRoute(todoRouteContext(), req, res, url, method)) return;
+  if (await handlePhoneAdminRoute(phoneAdminRouteContext(), req, res, url, method)) return;
+  if (await handleExperimentLogRoute(experimentLogRouteContext(), req, res, url, method)) return;
   if (url.pathname.startsWith("/api/act/") || url.pathname.startsWith("/api/workstreams") || url.pathname.startsWith("/api/ideas")) {
     await handleWrites(req, res, url, method);
     return;
@@ -729,6 +781,37 @@ function todoRouteContext(): TodoRouteContext {
   return {
     store: registry.todos,
     refresh,
+    sendJson,
+    readJson,
+  };
+}
+
+function phoneAdminRouteContext(): PhoneAdminRouteContext {
+  return {
+    credentials: registry.phoneCredentials,
+    config: phoneConfig,
+    isListening: () => Boolean(phoneServer?.isListening),
+    getBoundHost: () => phoneServer?.host ?? null,
+    getBoundPort: () => phoneServer?.port ?? null,
+    activeStreamCount: () => phoneServer?.activeStreamCount() ?? 0,
+    onRevoke: (credentialId) => phoneServer?.disconnectCredential(credentialId) ?? 0,
+    sendJson,
+    readJson,
+  };
+}
+
+function experimentLogRouteContext(): ExperimentLogRouteContext {
+  return {
+    registry,
+    reader: experimentLogReader,
+    getRootsConfig: () => experimentRootsConfig.config,
+    getRemoteHostsConfig: () => remoteConfig.config,
+    getActorsContext: () => ({
+      agents: snapshot.agents,
+      workstreams: snapshot.workstreams ?? [],
+      ideas: snapshot.ideas,
+      boardSeats: snapshot.boardSeats,
+    }),
     sendJson,
     readJson,
   };
@@ -1223,6 +1306,7 @@ await refresh();
 watcher.start();
 outboxWatcher.start();
 remoteMonitor.start();
+notificationDispatcher.start();
 setInterval(scheduleRefresh, POLL_MS);
 // Keep SSE connections open through idle proxies and browsers.
 setInterval(() => {
@@ -1244,11 +1328,28 @@ server.listen(PORT, HOST, () => {
   }
 });
 
+if (phoneServer) {
+  phoneServer
+    .listen()
+    .then(({ host, port }) => {
+      console.log(
+        `phone projection (read-only) on http://${host}:${port}/phone (allowed hosts: ${phoneConfig.allowedHosts.join(", ")})`,
+      );
+    })
+    .catch((err) => {
+      console.error("phone projection listener failed to start:", err instanceof Error ? err.message : err);
+    });
+} else if (phoneConfig.enabled && phoneConfig.configError) {
+  console.error("phone projection listener disabled:", phoneConfig.configError);
+}
+
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.on(signal, () => {
     watcher.stop();
     outboxWatcher.stop();
     remoteMonitor.stop();
+    void phoneServer?.close();
+    notificationDispatcher.stop();
     server.close();
     registry.close();
     process.exit(0);

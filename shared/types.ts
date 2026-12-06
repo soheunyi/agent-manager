@@ -21,6 +21,52 @@ export type {
   SavedHerdrMachine,
 } from "./remoteHosts.ts";
 
+export type {
+  PhoneCredentialCreateRequest,
+  PhoneCredentialCreateResponse,
+  PhoneCredentialRevokeResponse,
+  PhoneCredentialView,
+  PhoneHandoffGuide,
+  PhoneHandoffTarget,
+  PhoneIdeaSummary,
+  PhoneProjectionOptions,
+  PhoneRemoteHostItem,
+  PhoneRemoteHostsSummary,
+  PhoneSetupInstructions,
+  PhoneSnapshot,
+  PhoneSnapshotSummary,
+  PhoneSourceHealthSummary,
+  PhoneStatusView,
+  PhoneUsageSummary,
+  PhoneWorkerCounts,
+  PhoneWorkstreamCounts,
+  PhoneWorkstreamSummary,
+} from "./phoneProjection.ts";
+export {
+  EXPERIMENT_LOG_BOUNDS,
+  EXPERIMENT_LOG_KINDS,
+  EXPERIMENT_TERMINAL_EVENTS,
+} from "./experimentMetrics.ts";
+export type {
+  ExperimentLogKind,
+  ExperimentLogMetricsOk,
+  ExperimentLogMetricsResponse,
+  ExperimentLogSourceView,
+  ExperimentLogTailOk,
+  ExperimentLogTailResponse,
+  ExperimentLogUnavailable,
+  ExperimentMetricPoint,
+  ExperimentRunRootView,
+  ExperimentRunStatus,
+  ExperimentRunSummary,
+  ExperimentTerminalEvent,
+  ExperimentTerminalRecord,
+  ParsedExperimentMetrics,
+  ParseMetricsOptions,
+  RegisterExperimentLogRequest,
+  WorkstreamExperimentLogsResponse,
+} from "./experimentMetrics.ts";
+
 export type AgentSource = "herdr" | "claude-app" | "codex-app" | "agy-app" | "claude-subagent";
 
 /** herdr lifecycle states, plus "active"/"recent" guesses for app sessions, and "stopped" for a herdr agent that exited. */
@@ -939,4 +985,89 @@ export interface TodoUndoResult extends WorkstreamTodosView {
   undone: boolean;
   skippedOrphaned: number;
   note: string | null;
+}
+
+// M3: Durable Push Notifications & Privacy Boundary (registry.db: notification_deliveries).
+
+export const NOTIFICATION_CHANNELS = ["telegram", "webhook", "macos"] as const;
+export type NotificationChannel = (typeof NOTIFICATION_CHANNELS)[number];
+
+export const NOTIFICATION_DELIVERY_STATUSES = ["pending", "delivered", "failed", "suppressed", "recovered"] as const;
+export type NotificationDeliveryStatus = (typeof NOTIFICATION_DELIVERY_STATUSES)[number];
+
+export const NOTIFICATION_EVENT_KINDS = [
+  "worker_blocked",
+  "orchestrator_blocked",
+  "orchestrator_stopped",
+  "provider_auth_error",
+  "unread_reply",
+  "host_event",
+] as const;
+export type NotificationEventKind = (typeof NOTIFICATION_EVENT_KINDS)[number];
+
+export interface NotificationDeliveryView {
+  id: number;
+  episodeId: string;
+  eventRef: string;
+  kind: NotificationEventKind;
+  channel: NotificationChannel;
+  status: NotificationDeliveryStatus;
+  attempts: number;
+  nextRetryAt: number | null;
+  lastError: string | null;
+  /** Sanitized, privacy-bounded summary sent (or suppressed). Never contains tokens or raw pane bodies. */
+  summary: string;
+  /** Navigation-only local UI link (`?focusEvent=...`). Never approves, prompts, or consumes a mailbox. */
+  navigateUrl: string;
+  active: boolean;
+  createdAt: number;
+  updatedAt: number;
+  deliveredAt: number | null;
+  recoveredAt: number | null;
+}
+
+export interface NotificationChannelStatusView {
+  channel: NotificationChannel;
+  /** Always false unless explicitly opted in. */
+  enabled: boolean;
+  /** True when required destination config is present (credentials themselves are never returned). */
+  configured: boolean;
+  /** True for channels that send data off this Mac (Telegram, outbound webhooks). */
+  outbound: boolean;
+  cooldownMs: number;
+  lastAttemptAt: number | null;
+  lastDeliveredAt: number | null;
+  lastError: string | null;
+  /** Human-readable reason when disabled or degraded (e.g. disabled by default, headless, unsupported OS). */
+  reason: string | null;
+}
+
+export interface NotificationPrivacyPolicyView {
+  pushEnabled: boolean;
+  includeTitles: boolean;
+  redactedByDefault: true;
+  clickAction: "navigate_only";
+}
+
+export interface NotificationDeliveryCounts {
+  pending: number;
+  delivered: number;
+  failed: number;
+  suppressed: number;
+  recovered: number;
+  total: number;
+}
+
+export interface NotificationStatusView {
+  enabled: boolean;
+  privacy: NotificationPrivacyPolicyView;
+  channels: NotificationChannelStatusView[];
+  counts: NotificationDeliveryCounts;
+  activeEpisodes: number;
+  updatedAt: number;
+}
+
+export interface NotificationDeliveriesResponse {
+  deliveries: NotificationDeliveryView[];
+  total: number;
 }

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import type { AgentView, BoardSeatView, FollowedUnavailable, IdeaLinkView, IdeaView, PeerEdgeCountSummary, TodoSummaryView, WorkstreamView } from "../../shared/types.ts";
 import { IdeaMap } from "./IdeaMap.tsx";
 import { TodoMemo } from "./TodoMemo.tsx";
+import { ExperimentLogs } from "./ExperimentLogs.tsx";
 import { eligibleThreadCandidates, formatThreadOption } from "./threadCandidates.ts";
 import { AdvisoryBoard } from "./AdvisoryBoard.tsx";
 import { buildForest } from "../../shared/tree.ts";
@@ -295,6 +296,7 @@ export function WorkstreamCard(
   const [showBoard, setShowBoard] = useState(false);
   const [showWorkers, setShowWorkers] = useState(false);
   const [showTodos, setShowTodos] = useState(false);
+  const [showLogs, setShowLogs] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const todoSummary = props.todoCounts?.[ws.id];
   const [name, setName] = useState(ws.name);
@@ -459,6 +461,9 @@ export function WorkstreamCard(
               <button type="button" className="link" aria-pressed={showBoard} onClick={() => setShowBoard((v) => !v)}>
                 {showBoard ? "Hide board" : "Advisory board"}
               </button>
+              <button type="button" className="link" aria-pressed={showLogs} onClick={() => setShowLogs((v) => !v)}>
+                {showLogs ? "Hide logs" : "Experiment logs"}
+              </button>
               <button type="button" className="link" aria-pressed={showTimeline} onClick={() => setShowTimeline((v) => !v)}>
                 {showTimeline ? "Hide timeline" : "Timeline"}
               </button>
@@ -484,6 +489,13 @@ export function WorkstreamCard(
             </span>
           </div>
           {showBoard && <AdvisoryBoard ws={ws} agents={agents} now={now} flash={props.flash} renderOpen={renderOpen} />}
+          {showLogs && (
+            <ExperimentLogs
+              ws={ws}
+              ideas={props.ideas.filter((i) => i.workstreamId === ws.id)}
+              flash={props.flash}
+            />
+          )}
           {showTimeline && <div className="thread-timeline">{renderTimeline(visibleMembers)}</div>}
           <IdeaMap
             ws={ws}

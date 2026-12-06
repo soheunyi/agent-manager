@@ -20,6 +20,7 @@ import { Following } from "./Following.tsx";
 import { Alerts } from "./Alerts.tsx";
 import { Usage } from "./Usage.tsx";
 import { RemoteHosts } from "./RemoteHosts.tsx";
+import { NotificationStatus } from "./NotificationStatus.tsx";
 import { advisorPlaceText, advisorPlaceTitle } from "./advisoryBoardModel.ts";
 import { ago } from "./format.ts";
 import { allSessionsGroups, dropSuperseded, filterVisibleHelpers, hasReliableStatus } from "../../shared/following.ts";
@@ -29,6 +30,7 @@ import { useStored } from "./useStored.ts";
 import { getRuntimeFixture } from "./fixtureMode.ts";
 import { AtlasActivityRail, AtlasLeftRail, type PrimaryTab } from "./AtlasShell.tsx";
 import { AllTodosView } from "./TodoMemo.tsx";
+import { PhoneAccess } from "./PhoneAccess.tsx";
 import {
   isNarrowViewport,
   isShellMode,
@@ -499,7 +501,22 @@ export function App() {
     }
   };
   const [tab, setTab] = useStored<Tab>(TAB_KEY, "following", (v): v is Tab => v === "following" || v === "all");
+  const [focusEvent, setFocusEvent] = useState<string | null>(() => {
+    if (typeof window === "undefined") return null;
+    const raw = new URLSearchParams(window.location.search).get("focusEvent")?.trim() ?? "";
+    return /^[A-Za-z0-9_-]{3,64}$/.test(raw) ? raw : null;
+  });
+  const dismissFocusEvent = () => {
+    setFocusEvent(null);
+    if (typeof window === "undefined") return;
+    const u = new URL(window.location.href);
+    if (u.searchParams.has("focusEvent")) {
+      u.searchParams.delete("focusEvent");
+      window.history.replaceState(null, "", u.pathname + u.search + u.hash);
+    }
+  };
   const [showAllTodos, setShowAllTodos] = useState(false);
+  const [showPhoneAccess, setShowPhoneAccess] = useState(false);
   const [query, setQuery] = useState("");
   const [mode, setMode] = useStored<ViewMode>(VIEW_KEY, "tree", (v): v is ViewMode => v === "tree" || v === "timeline");
   const [hours, setHours] = useStored<number>(`${VIEW_KEY}-hours`, 24, (v): v is number =>
@@ -623,10 +640,18 @@ export function App() {
   const handleSelectTab = (nextTab: PrimaryTab, nextMode?: ViewMode) => {
     if (nextTab === "todos") {
       setShowAllTodos(true);
+      setShowPhoneAccess(false);
+      if (narrow) setNarrowSurface("none");
+      return;
+    }
+    if (nextTab === "phone") {
+      setShowPhoneAccess(true);
+      setShowAllTodos(false);
       if (narrow) setNarrowSurface("none");
       return;
     }
     setShowAllTodos(false);
+    setShowPhoneAccess(false);
     setTab(nextTab);
     if (nextMode) setMode(nextMode);
     if (narrow) setNarrowSurface("none");
@@ -638,6 +663,7 @@ export function App() {
 
   const handleSelectWorkstream = (wsId: string) => {
     setShowAllTodos(false);
+    setShowPhoneAccess(false);
     setTab("following");
     setActiveWorkstreamId(wsId);
     setExpandedRailWs((prev) => ({ ...prev, [wsId]: true }));
@@ -653,6 +679,7 @@ export function App() {
     setSelectedIdeaByWs((prev) => ({ ...prev, [wsId]: ideaId }));
     if (ideaId !== null) {
       setShowAllTodos(false);
+      setShowPhoneAccess(false);
       setTab("following");
       setExpandWsRequest((prev) => ({ id: wsId, seq: (prev?.seq ?? 0) + 1 }));
       if (narrow) setNarrowSurface("inspector");
@@ -707,6 +734,7 @@ export function App() {
       {snapshot && <Alerts agents={agents} workstreams={workstreams} places={places} flash={flash} usage={snapshot.usage} />}
       {snapshot && <BlockedDispatchAlerts agents={agents} places={places} flash={flash} />}
       {snapshot && <RemoteHosts inventory={snapshot.remoteInventory} workstreams={workstreams} now={now} />}
+      {snapshot && <NotificationStatus now={now} focusEvent={focusEvent} onDismissFocusEvent={dismissFocusEvent} />}
 
       {conn === "no-token" && (
         <p className="notice">Open the link that the server printed at startup. It contains the access token.</p>
@@ -715,25 +743,60 @@ export function App() {
       {snapshot && (
         <nav className="tabs">
           <div className="tablist" role="tablist">
-            <button type="button" role="tab" aria-selected={tab === "following"} onClick={() => setTab("following")}>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={!showPhoneAccess && tab === "following"}
+              onClick={() => {
+                setShowPhoneAccess(false);
+                setTab("following");
+              }}
+            >
               Workstreams
             </button>
-            <button type="button" role="tab" aria-selected={tab === "all"} onClick={() => setTab("all")}>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={!showPhoneAccess && tab === "all"}
+              onClick={() => {
+                setShowPhoneAccess(false);
+                setTab("all");
+              }}
+            >
               All sessions
             </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={showPhoneAccess}
+              onClick={() => {
+                setShowPhoneAccess(true);
+                setShowAllTodos(false);
+              }}
+            >
+              Phone access
+            </button>
           </div>
-          <input
-            className="search"
-            type="search"
-            placeholder={tab === "following" ? "Search workstreams" : "Search all sessions"}
-            aria-label="Search"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
+          {!showPhoneAccess && (
+            <input
+              className="search"
+              type="search"
+              placeholder={tab === "following" ? "Search workstreams" : "Search all sessions"}
+              aria-label="Search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          )}
         </nav>
       )}
 
-      {snapshot && tab === "following" && (
+      {snapshot && showPhoneAccess && (
+        <main>
+          <PhoneAccess snapshot={snapshot} now={now} flash={flash} />
+        </main>
+      )}
+
+      {snapshot && !showPhoneAccess && tab === "following" && (
         <main>
           <Following
             agents={workstreamAgents}
@@ -773,7 +836,7 @@ export function App() {
         </main>
       )}
 
-      {snapshot && tab === "all" && (
+      {snapshot && !showPhoneAccess && tab === "all" && (
         <div className="bar">
           <HealthChips health={snapshot.health} />
           <div className="controls">
@@ -815,7 +878,7 @@ export function App() {
         </div>
       )}
 
-      {tab === "all" && (
+      {!showPhoneAccess && tab === "all" && (
       <main>
         {mode === "timeline" && snapshot && (
           <Timeline agents={timelineAgents} hours={hours} workstreams={workstreams} ideas={ideas} boardSeats={boardSeats} />
@@ -893,7 +956,7 @@ export function App() {
           connClass={connClass}
           fixtureActive={conn === "fixture"}
           fixtureName={fixtureName}
-          tab={showAllTodos ? "todos" : tab}
+          tab={showPhoneAccess ? "phone" : showAllTodos ? "todos" : tab}
           allMode={mode}
           shellMode={shellMode}
           workstreams={workstreams}
@@ -927,7 +990,15 @@ export function App() {
               </button>
             )}
             <h1 className="atlas-page-title">
-              {showAllTodos ? "To-dos" : tab === "following" ? "Workstreams" : mode === "timeline" ? "Timeline" : "All sessions"}
+              {showPhoneAccess
+                ? "Phone access"
+                : showAllTodos
+                  ? "To-dos"
+                  : tab === "following"
+                    ? "Workstreams"
+                    : mode === "timeline"
+                      ? "Timeline"
+                      : "All sessions"}
             </h1>
             {narrow && <span className={`conn ${connClass}`}>{connLabel}</span>}
           </div>
@@ -964,7 +1035,9 @@ export function App() {
         </header>
 
         <div className="atlas-center-body">
-          {showAllTodos && snapshot ? (
+          {showPhoneAccess && snapshot ? (
+            <PhoneAccess snapshot={snapshot} now={now} flash={flash} />
+          ) : showAllTodos && snapshot ? (
             <AllTodosView workstreams={workstreams} ideas={ideas} todoCounts={snapshot.todoCounts} flash={flash} />
           ) : (
             centerContent
@@ -1005,7 +1078,7 @@ export function App() {
                 connClass={connClass}
                 fixtureActive={conn === "fixture"}
                 fixtureName={fixtureName}
-                tab={showAllTodos ? "todos" : tab}
+                tab={showPhoneAccess ? "phone" : showAllTodos ? "todos" : tab}
                 allMode={mode}
                 shellMode={shellMode}
                 workstreams={workstreams}
