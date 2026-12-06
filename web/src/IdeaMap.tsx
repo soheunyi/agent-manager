@@ -5,13 +5,14 @@ import { TREE_COLUMN_GAP, branchOffsets, badgeRightPadding, computeMapBounds, fi
 import { collabArcPath, eligibleCollabTargets, visibleCollabLinks } from "./ideaLinksLayout.ts";
 import { BaseEdge, Controls, Handle, Position, ReactFlow, type Edge, type EdgeProps, type Node as FlowNode, type NodeProps, type ReactFlowInstance } from "@xyflow/react";
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { IDEA_STATUSES, type AgentView, type BoardSeatView, type FindingView, type IdeaDetail, type IdeaLinkStatus, type IdeaLinkView, type IdeaView, type MessageView, type WorkstreamView } from "../../shared/types.ts";
+import { IDEA_STATUSES, type AgentView, type BoardSeatView, type FindingView, type IdeaDetail, type IdeaLinkStatus, type IdeaLinkView, type IdeaView, type MessageView, type PeerEdgeCountSummary, type WorkstreamView } from "../../shared/types.ts";
 import { isHiddenHelper } from "../../shared/following.ts";
 import { addWorkstreamThread, approveIdeaLink, createIdea, createIdeaLink, deleteIdea, deleteIdeaLink, getIdea, ideaFindings, listMessages, openAgent, patchAgent, patchIdea, patchWorkstream, resolveIdea, revokeIdeaLink, sendIdea, startOrchestrator } from "./api.ts";
 import { ago } from "./format.ts";
 import { APP_SOURCES, eligibleThreadCandidates, formatThreadOption } from "./threadCandidates.ts";
 import { useStored } from "./useStored.ts";
 import { resolveInspectorMode, type InspectorMode } from "./shellLayout.ts";
+import { EdgeActivity } from "./EdgeActivity.tsx";
 import { TodoMemo } from "./TodoMemo.tsx";
 
 const SHOW_DONE_KEY = "am-ideas-show-done";
@@ -58,6 +59,8 @@ export interface IdeaMapProps {
   onSelectNode?: (id: string | null) => void;
   /** Workstream todo revision for live cross-tab refresh of the panel sticky note. */
   todoRevision?: string | null;
+  /** Lightweight per-workstream M5b passive peer mailbox counts (never includes message bodies). */
+  peerEdgeCount?: PeerEdgeCountSummary | null;
 }
 
 /** Map nodes: the root, then every idea (an idea whose parent is unknown hangs under the root). */
@@ -97,6 +100,7 @@ interface MapContext {
   open: string | null;
   toggleNode: (id: string) => void;
   selectNode: (id: string | null) => void;
+  openEdgeActivity: (edgeKey?: string | null) => void;
   run: (p: Promise<unknown>, ok: string) => void;
 }
 const Ctx = createContext<MapContext | null>(null);
@@ -385,6 +389,12 @@ export function IdeaMap(props: IdeaMapProps) {
   const [adding, setAdding] = useState(false);
   const [draft, setDraft] = useState("");
   const [starting, setStarting] = useState(false);
+  const [edgeDrawer, setEdgeDrawer] = useState<{ open: boolean; edgeKey: string | null }>({ open: false, edgeKey: null });
+  const peerCount = props.peerEdgeCount ?? null;
+  const peerRefreshKey = peerCount ? `${peerCount.total}:${peerCount.unread}:${peerCount.edges}` : "0:0:0";
+  const openEdgeActivity = (edgeKey?: string | null) => {
+    setEdgeDrawer({ open: true, edgeKey: edgeKey ?? null });
+  };
   const run = (p: Promise<unknown>, ok: string) =>
     p.then(() => flash(ok)).catch((err: unknown) => flash(err instanceof Error ? err.message : String(err), true));
   const openNode = nodes.find((n) => n.id === open) ?? null;
@@ -482,6 +492,20 @@ export function IdeaMap(props: IdeaMapProps) {
               + Add idea
             </button>
           )}
+          <button
+            type="button"
+            className={`link edge-activity-trigger ${edgeDrawer.open ? "open" : ""}`}
+            aria-expanded={edgeDrawer.open}
+            title="Inspect passive peer mailbox exchanges across linked ideas (dedicated human read cursor)"
+            onClick={() => setEdgeDrawer((prev) => ({ open: !prev.open, edgeKey: prev.open ? null : prev.edgeKey }))}
+          >
+            Edge activity
+            {peerCount && peerCount.unread > 0 ? (
+              <span className="pill p-queued edge-trigger-badge"> {peerCount.unread} unread</span>
+            ) : peerCount && peerCount.total > 0 ? (
+              <span className="edge-trigger-count"> ({peerCount.total})</span>
+            ) : null}
+          </button>
         </span>
         <span className="links">
           {orch && orch.herdr && !orch.stopped ? (
@@ -530,9 +554,21 @@ export function IdeaMap(props: IdeaMapProps) {
           open,
           toggleNode: (id) => setOpen((current) => current === id ? null : id),
           selectNode: (id) => setOpen(id),
+          openEdgeActivity,
           run,
         }}
       >
+        {edgeDrawer.open && (
+          <EdgeActivity
+            ws={ws}
+            initialEdgeKey={edgeDrawer.edgeKey}
+            allAgents={props.allAgents}
+            now={props.now}
+            refreshKey={peerRefreshKey}
+            flash={flash}
+            onClose={() => setEdgeDrawer({ open: false, edgeKey: null })}
+          />
+        )}
         <div
           ref={layoutRef}
           className={`idea-layout ${openNode ? "with-panel" : ""} inspector-${inspectorMode}`}
@@ -938,9 +974,13 @@ const LINK_STATUS_LABEL: Record<IdeaLinkStatus, string> = {
   revoked: "Revoked",
 };
 
+function canonicalEdgeKeyClient(a: string, b: string): string {
+  return a < b ? `${a}::${b}` : `${b}::${a}`;
+}
+
 /** Same-workstream undirected collab links for one idea, with user approval/revocation controls. */
 function CollabLinksSection({ idea }: { idea: IdeaView }) {
-  const { props, selectNode, run } = useContext(Ctx)!;
+  const { props, selectNode, openEdgeActivity, run } = useContext(Ctx)!;
   const { ws, ideas, allAgents, now } = props;
   const wsLinks = (props.ideaLinks ?? []).filter((l) => l.workstreamId === ws.id);
   const myLinks = wsLinks.filter((l) => l.ideaAId === idea.id || l.ideaBId === idea.id);
@@ -948,11 +988,21 @@ function CollabLinksSection({ idea }: { idea: IdeaView }) {
   const ideaById = new Map(ideas.map((i) => [i.id, i]));
   const [targetId, setTargetId] = useState("");
   const [rationale, setRationale] = useState("");
+  const parentEdgeKey = canonicalEdgeKeyClient(idea.id, idea.parentId ?? ws.id);
 
   return (
     <div className="idea-section collab-links-section">
       <span className="idea-section-label">Collab links</span>
-      <span className="sub">Parent and direct sub-ideas share read-only context automatically.</span>
+      <span className="sub">
+        Parent and direct sub-ideas share read-only context and passive peer mailbox automatically.{" "}
+        <button
+          type="button"
+          className="link"
+          onClick={() => openEdgeActivity(parentEdgeKey)}
+        >
+          Parent edge activity
+        </button>
+      </span>
       {myLinks.length > 0 && (
         <ul className="collab-link-list">
           {myLinks.map((link) => {
@@ -985,6 +1035,13 @@ function CollabLinksSection({ idea }: { idea: IdeaView }) {
                 {link.rationale && <div className="collab-link-rationale">{link.rationale}</div>}
                 {actorLabel && <div className="finding-meta">{actorLabel}</div>}
                 <div className="collab-link-actions">
+                  <button
+                    type="button"
+                    className="link"
+                    onClick={() => openEdgeActivity(canonicalEdgeKeyClient(link.ideaAId, link.ideaBId))}
+                  >
+                    Activity
+                  </button>
                   {link.status === "proposed" && (
                     <>
                       <button

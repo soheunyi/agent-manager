@@ -21,6 +21,52 @@ export type {
   SavedHerdrMachine,
 } from "./remoteHosts.ts";
 
+export type {
+  PhoneCredentialCreateRequest,
+  PhoneCredentialCreateResponse,
+  PhoneCredentialRevokeResponse,
+  PhoneCredentialView,
+  PhoneHandoffGuide,
+  PhoneHandoffTarget,
+  PhoneIdeaSummary,
+  PhoneProjectionOptions,
+  PhoneRemoteHostItem,
+  PhoneRemoteHostsSummary,
+  PhoneSetupInstructions,
+  PhoneSnapshot,
+  PhoneSnapshotSummary,
+  PhoneSourceHealthSummary,
+  PhoneStatusView,
+  PhoneUsageSummary,
+  PhoneWorkerCounts,
+  PhoneWorkstreamCounts,
+  PhoneWorkstreamSummary,
+} from "./phoneProjection.ts";
+export {
+  EXPERIMENT_LOG_BOUNDS,
+  EXPERIMENT_LOG_KINDS,
+  EXPERIMENT_TERMINAL_EVENTS,
+} from "./experimentMetrics.ts";
+export type {
+  ExperimentLogKind,
+  ExperimentLogMetricsOk,
+  ExperimentLogMetricsResponse,
+  ExperimentLogSourceView,
+  ExperimentLogTailOk,
+  ExperimentLogTailResponse,
+  ExperimentLogUnavailable,
+  ExperimentMetricPoint,
+  ExperimentRunRootView,
+  ExperimentRunStatus,
+  ExperimentRunSummary,
+  ExperimentTerminalEvent,
+  ExperimentTerminalRecord,
+  ParsedExperimentMetrics,
+  ParseMetricsOptions,
+  RegisterExperimentLogRequest,
+  WorkstreamExperimentLogsResponse,
+} from "./experimentMetrics.ts";
+
 export type AgentSource = "herdr" | "claude-app" | "codex-app" | "agy-app" | "claude-subagent";
 
 /** herdr lifecycle states, plus "active"/"recent" guesses for app sessions, and "stopped" for a herdr agent that exited. */
@@ -154,6 +200,157 @@ export interface ProposeIdeaLinkRequest {
   toIdea?: string;
   rationale?: string;
   why?: string;
+}
+
+// M5b: Passive peer mailbox (`wake: false`), Edge Activity, and pull-only health digest.
+// Security/auth note: while same-user agents share Agent Manager's global bearer token,
+// peer-send link & membership checks act as workflow guards until sender-bound peer tokens are issued.
+
+export const PEER_EDGE_RELATIONSHIPS = ["parent", "child", "collab"] as const;
+export type PeerEdgeRelationship = (typeof PEER_EDGE_RELATIONSHIPS)[number];
+
+export const PEER_DELIVERY_MODES = ["inbox_queued", "pane_mailbox"] as const;
+export type PeerDeliveryMode = (typeof PEER_DELIVERY_MODES)[number];
+
+/** One durable passive peer exchange with message-time endpoint and link snapshots for historical inspection. */
+export interface PeerExchangeView {
+  id: string;
+  workstreamId: string;
+  /** Canonical undirected edge key (`min(from, to)::max(from, to)`). */
+  edgeKey: string;
+  relationship: PeerEdgeRelationship;
+  /** Collab link ID when relationship === "collab", else null for canonical parent/child edges. */
+  linkId: string | null;
+  /** Message-time collab link revision when relationship === "collab", else null. */
+  linkRevision: number | null;
+  fromIdeaId: string;
+  toIdeaId: string;
+  fromAgentId: string;
+  toAgentId: string;
+  /** Message-time snapshot of sender idea (or root workstream) name. */
+  fromIdeaName: string;
+  /** Message-time snapshot of recipient idea (or root workstream) name. */
+  toIdeaName: string;
+  text: string;
+  /** Explicit terminal disposition: true means FYI only, recipients are not invited to reply. */
+  noReply: boolean;
+  /** Always false in M5b (passive peer mailbox only; auto-wake is deferred to M5c). */
+  wake: boolean;
+  deliveryMode: PeerDeliveryMode;
+  /** Foreign reference to `messages.id` when queued in AM's desktop inbox; null for pane_mailbox. */
+  messageId: number | null;
+  createdAt: number;
+}
+
+/** Dedicated human Edge Activity read cursor for one undirected edge, independent of agent `messages.read_at`. */
+export interface PeerEdgeCursorView {
+  edgeKey: string;
+  workstreamId: string;
+  lastReadAt: number;
+  lastExchangeId: string | null;
+  updatedAt: number;
+}
+
+/** Summary of one peer edge within a workstream for the Edge Activity drawer. */
+export interface PeerEdgeSummaryView {
+  edgeKey: string;
+  workstreamId: string;
+  ideaAId: string;
+  ideaBId: string;
+  ideaAName: string;
+  ideaBName: string;
+  relationship: PeerEdgeRelationship;
+  linkId: string | null;
+  currentLinkStatus: IdeaLinkStatus | "canonical" | "detached";
+  totalCount: number;
+  unreadCount: number;
+  lastExchangeAt: number | null;
+  lastExchangePreview: string | null;
+  lastNoReply: boolean;
+  cursor: PeerEdgeCursorView | null;
+}
+
+/** Lightweight per-workstream peer activity counters broadcast on Snapshot (never includes message bodies). */
+export interface PeerEdgeCountSummary {
+  total: number;
+  unread: number;
+  edges: number;
+}
+
+/** Response of GET /api/peer-edges/:edgeKey/activity. */
+export interface EdgeActivityResponse {
+  edgeKey: string;
+  workstreamId: string | null;
+  endpoints: {
+    aId: string;
+    bId: string;
+    aCurrentName: string | null;
+    bCurrentName: string | null;
+  };
+  currentRelationship: PeerEdgeRelationship | null;
+  currentLinkStatus: IdeaLinkStatus | "canonical" | "detached" | null;
+  currentLinkRevision: number | null;
+  cursor: PeerEdgeCursorView | null;
+  unreadCount: number;
+  totalCount: number;
+  exchanges: PeerExchangeView[];
+}
+
+/** Response of GET /api/workstreams/:id/peer-edges. */
+export interface WorkstreamPeerEdgesResponse {
+  workstreamId: string;
+  digest: string;
+  totalExchanges: number;
+  totalUnread: number;
+  edges: PeerEdgeSummaryView[];
+}
+
+/**
+ * Body of POST /api/act/peer-send (M5b passive peer mailbox).
+ * Note: while same-user agents share the global bearer token, link & membership revalidation
+ * serves as a workflow guard until sender-bound peer tokens are issued.
+ */
+export interface PeerSendRequest {
+  /** Sender agent ref (manager ID, snapshot key, herdr pane ID, or codex-thread:<id>). */
+  actor?: string;
+  /** Alias for `actor`. */
+  from?: string;
+  /** Optional explicit source idea ID (or workstream root ID); must match actor's live linked node. */
+  fromIdea?: string;
+  /** Target idea ID (or workstream root ID for Main). */
+  toIdea?: string;
+  /** Alias for `toIdea`. */
+  idea?: string;
+  text: string;
+  /** Strictly passive in M5b (`false` or omitted). Passing `true` is rejected until M5c. */
+  wake?: boolean;
+  /** Explicit terminal FYI disposition carried into inbox pickup formatting so recipients are not invited to reply. */
+  noReply?: boolean;
+  /**
+   * For pane-only target threads, M5b never prompts herdr panes. Set `true` to store in the
+   * passive peer mailbox (`delivery_mode = 'pane_mailbox'`) instead of rejecting.
+   */
+  allowPaneMailbox?: boolean;
+}
+
+/** Response of POST /api/act/peer-send. */
+export interface PeerSendResponse {
+  exchange: PeerExchangeView;
+  message: MessageView | null;
+  wake: false;
+}
+
+/** Body of POST /api/peer-edges/:edgeKey/mark-read. */
+export interface PeerEdgeMarkReadRequest {
+  upToExchangeId?: string;
+  upToTimestamp?: number;
+}
+
+/** Response of POST /api/peer-edges/:edgeKey/mark-read. */
+export interface PeerEdgeMarkReadResponse {
+  edgeKey: string;
+  cursor: PeerEdgeCursorView;
+  unreadCount: number;
 }
 
 export type Role = (typeof ROLES)[number];
@@ -297,6 +494,8 @@ export interface Snapshot {
   todoCounts?: Record<string, TodoSummaryView>;
   /** M2a three-state attention triage summary & revision (no full message bodies). */
   triage?: AttentionTriageSnapshot;
+  /** Per-workstream M5b passive peer mailbox counters (never includes message bodies). */
+  peerEdgeCounts?: Record<string, PeerEdgeCountSummary>;
 }
 
 /** One rate-limit window of a subscription, as the provider reports it. */
@@ -410,7 +609,7 @@ export interface MessageView {
   fromAgentId: string | null;
   text: string;
   sentAt: number;
-  via: "web" | "am";
+  via: "web" | "am" | "peer-mailbox";
   /** "queued": waiting for a desktop-app thread to pick it up. */
   outcome: "submitted" | "error" | "queued";
   error: string | null;
@@ -790,7 +989,7 @@ export interface TodoUndoResult extends WorkstreamTodosView {
   note: string | null;
 }
 
-// M2a: Single-store transcript indexer, full-message search & three-state attention triage.
+// M2a: Separate-cache transcript indexer, full-message search & three-state attention triage.
 
 export type TranscriptProvider = "codex" | "claude";
 
@@ -909,4 +1108,89 @@ export interface MarkReadRequest {
 export interface MarkReadResponse {
   updated: number;
   triage: AttentionTriageSnapshot;
+}
+
+// M3: Durable Push Notifications & Privacy Boundary (registry.db: notification_deliveries).
+
+export const NOTIFICATION_CHANNELS = ["telegram", "webhook", "macos"] as const;
+export type NotificationChannel = (typeof NOTIFICATION_CHANNELS)[number];
+
+export const NOTIFICATION_DELIVERY_STATUSES = ["pending", "delivered", "failed", "suppressed", "recovered"] as const;
+export type NotificationDeliveryStatus = (typeof NOTIFICATION_DELIVERY_STATUSES)[number];
+
+export const NOTIFICATION_EVENT_KINDS = [
+  "worker_blocked",
+  "orchestrator_blocked",
+  "orchestrator_stopped",
+  "provider_auth_error",
+  "unread_reply",
+  "host_event",
+] as const;
+export type NotificationEventKind = (typeof NOTIFICATION_EVENT_KINDS)[number];
+
+export interface NotificationDeliveryView {
+  id: number;
+  episodeId: string;
+  eventRef: string;
+  kind: NotificationEventKind;
+  channel: NotificationChannel;
+  status: NotificationDeliveryStatus;
+  attempts: number;
+  nextRetryAt: number | null;
+  lastError: string | null;
+  /** Sanitized, privacy-bounded summary sent (or suppressed). Never contains tokens or raw pane bodies. */
+  summary: string;
+  /** Navigation-only local UI link (`?focusEvent=...`). Never approves, prompts, or consumes a mailbox. */
+  navigateUrl: string;
+  active: boolean;
+  createdAt: number;
+  updatedAt: number;
+  deliveredAt: number | null;
+  recoveredAt: number | null;
+}
+
+export interface NotificationChannelStatusView {
+  channel: NotificationChannel;
+  /** Always false unless explicitly opted in. */
+  enabled: boolean;
+  /** True when required destination config is present (credentials themselves are never returned). */
+  configured: boolean;
+  /** True for channels that send data off this Mac (Telegram, outbound webhooks). */
+  outbound: boolean;
+  cooldownMs: number;
+  lastAttemptAt: number | null;
+  lastDeliveredAt: number | null;
+  lastError: string | null;
+  /** Human-readable reason when disabled or degraded (e.g. disabled by default, headless, unsupported OS). */
+  reason: string | null;
+}
+
+export interface NotificationPrivacyPolicyView {
+  pushEnabled: boolean;
+  includeTitles: boolean;
+  redactedByDefault: true;
+  clickAction: "navigate_only";
+}
+
+export interface NotificationDeliveryCounts {
+  pending: number;
+  delivered: number;
+  failed: number;
+  suppressed: number;
+  recovered: number;
+  total: number;
+}
+
+export interface NotificationStatusView {
+  enabled: boolean;
+  privacy: NotificationPrivacyPolicyView;
+  channels: NotificationChannelStatusView[];
+  counts: NotificationDeliveryCounts;
+  activeEpisodes: number;
+  updatedAt: number;
+}
+
+export interface NotificationDeliveriesResponse {
+  deliveries: NotificationDeliveryView[];
+  total: number;
 }

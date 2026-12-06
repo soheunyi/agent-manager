@@ -20,6 +20,7 @@ import { Following } from "./Following.tsx";
 import { Alerts } from "./Alerts.tsx";
 import { Usage } from "./Usage.tsx";
 import { RemoteHosts } from "./RemoteHosts.tsx";
+import { NotificationStatus } from "./NotificationStatus.tsx";
 import { advisorPlaceText, advisorPlaceTitle } from "./advisoryBoardModel.ts";
 import { ago } from "./format.ts";
 import { allSessionsGroups, dropSuperseded, filterVisibleHelpers, hasReliableStatus } from "../../shared/following.ts";
@@ -30,6 +31,7 @@ import { getRuntimeFixture } from "./fixtureMode.ts";
 import { AtlasActivityRail, AtlasLeftRail, type PrimaryTab } from "./AtlasShell.tsx";
 import { AllTodosView } from "./TodoMemo.tsx";
 import { SearchTriageView } from "./SearchTriage.tsx";
+import { PhoneAccess } from "./PhoneAccess.tsx";
 import {
   isNarrowViewport,
   isShellMode,
@@ -500,7 +502,22 @@ export function App() {
     }
   };
   const [tab, setTab] = useStored<Tab>(TAB_KEY, "following", (v): v is Tab => v === "following" || v === "all");
-  const [atlasSection, setAtlasSection] = useState<"main" | "todos" | "search">("main");
+  const [atlasSection, setAtlasSection] = useState<"main" | "todos" | "search" | "phone">("main");
+  const showPhoneAccess = atlasSection === "phone";
+  const [focusEvent, setFocusEvent] = useState<string | null>(() => {
+    if (typeof window === "undefined") return null;
+    const raw = new URLSearchParams(window.location.search).get("focusEvent")?.trim() ?? "";
+    return /^[A-Za-z0-9_-]{3,64}$/.test(raw) ? raw : null;
+  });
+  const dismissFocusEvent = () => {
+    setFocusEvent(null);
+    if (typeof window === "undefined") return;
+    const u = new URL(window.location.href);
+    if (u.searchParams.has("focusEvent")) {
+      u.searchParams.delete("focusEvent");
+      window.history.replaceState(null, "", u.pathname + u.search + u.hash);
+    }
+  };
   const [query, setQuery] = useState("");
   const [mode, setMode] = useStored<ViewMode>(VIEW_KEY, "tree", (v): v is ViewMode => v === "tree" || v === "timeline");
   const [hours, setHours] = useStored<number>(`${VIEW_KEY}-hours`, 24, (v): v is number =>
@@ -622,7 +639,7 @@ export function App() {
   };
 
   const handleSelectTab = (nextTab: PrimaryTab, nextMode?: ViewMode) => {
-    if (nextTab === "todos" || nextTab === "search") {
+    if (nextTab === "todos" || nextTab === "search" || nextTab === "phone") {
       setAtlasSection(nextTab);
       if (narrow) setNarrowSurface("none");
       return;
@@ -708,6 +725,7 @@ export function App() {
       {snapshot && <Alerts agents={agents} workstreams={workstreams} places={places} flash={flash} usage={snapshot.usage} />}
       {snapshot && <BlockedDispatchAlerts agents={agents} places={places} flash={flash} />}
       {snapshot && <RemoteHosts inventory={snapshot.remoteInventory} workstreams={workstreams} now={now} />}
+      {snapshot && <NotificationStatus now={now} focusEvent={focusEvent} onDismissFocusEvent={dismissFocusEvent} />}
 
       {conn === "no-token" && (
         <p className="notice">Open the link that the server printed at startup. It contains the access token.</p>
@@ -716,25 +734,59 @@ export function App() {
       {snapshot && (
         <nav className="tabs">
           <div className="tablist" role="tablist">
-            <button type="button" role="tab" aria-selected={tab === "following"} onClick={() => setTab("following")}>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={!showPhoneAccess && tab === "following"}
+              onClick={() => {
+                setAtlasSection("main");
+                setTab("following");
+              }}
+            >
               Workstreams
             </button>
-            <button type="button" role="tab" aria-selected={tab === "all"} onClick={() => setTab("all")}>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={!showPhoneAccess && tab === "all"}
+              onClick={() => {
+                setAtlasSection("main");
+                setTab("all");
+              }}
+            >
               All sessions
             </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={showPhoneAccess}
+              onClick={() => {
+                setAtlasSection("phone");
+              }}
+            >
+              Phone access
+            </button>
           </div>
-          <input
-            className="search"
-            type="search"
-            placeholder={tab === "following" ? "Search workstreams" : "Search all sessions"}
-            aria-label="Search"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
+          {!showPhoneAccess && (
+            <input
+              className="search"
+              type="search"
+              placeholder={tab === "following" ? "Search workstreams" : "Search all sessions"}
+              aria-label="Search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          )}
         </nav>
       )}
 
-      {snapshot && tab === "following" && (
+      {snapshot && showPhoneAccess && (
+        <main>
+          <PhoneAccess snapshot={snapshot} now={now} flash={flash} />
+        </main>
+      )}
+
+      {snapshot && !showPhoneAccess && tab === "following" && (
         <main>
           <Following
             agents={workstreamAgents}
@@ -758,6 +810,7 @@ export function App() {
             onSelectIdea={handleSelectIdea}
             expandWsRequest={expandWsRequest}
             todoCounts={snapshot.todoCounts}
+            peerEdgeCounts={snapshot.peerEdgeCounts}
             renderWorker={(node, expandedKeys, rowExtra) => (
               <TreeRow
                 key={node.agent.key}
@@ -773,7 +826,7 @@ export function App() {
         </main>
       )}
 
-      {snapshot && tab === "all" && (
+      {snapshot && !showPhoneAccess && tab === "all" && (
         <div className="bar">
           <HealthChips health={snapshot.health} />
           <div className="controls">
@@ -815,7 +868,7 @@ export function App() {
         </div>
       )}
 
-      {tab === "all" && (
+      {!showPhoneAccess && tab === "all" && (
       <main>
         {mode === "timeline" && snapshot && (
           <Timeline agents={timelineAgents} hours={hours} workstreams={workstreams} ideas={ideas} boardSeats={boardSeats} />
@@ -928,10 +981,12 @@ export function App() {
               </button>
             )}
             <h1 className="atlas-page-title">
-              {atlasSection === "todos"
-                ? "To-dos"
-                : atlasSection === "search"
-                  ? "Search & Triage"
+              {atlasSection === "phone"
+                ? "Phone access"
+                : atlasSection === "todos"
+                  ? "To-dos"
+                  : atlasSection === "search"
+                    ? "Search & Triage"
                   : tab === "following"
                     ? "Workstreams"
                     : mode === "timeline"
@@ -973,7 +1028,9 @@ export function App() {
         </header>
 
         <div className="atlas-center-body">
-          {atlasSection === "todos" && snapshot ? (
+          {atlasSection === "phone" && snapshot ? (
+            <PhoneAccess snapshot={snapshot} now={now} flash={flash} />
+          ) : atlasSection === "todos" && snapshot ? (
             <AllTodosView workstreams={workstreams} ideas={ideas} todoCounts={snapshot.todoCounts} flash={flash} />
           ) : atlasSection === "search" && snapshot ? (
             <SearchTriageView

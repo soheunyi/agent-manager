@@ -14,14 +14,42 @@ import type {
   BoardTopicDetailView,
   BoardTopicView,
   BoardUserMessageRequest,
+  EdgeActivityResponse,
+  ExperimentLogKind,
+  ExperimentLogMetricsResponse,
+  ExperimentLogSourceView,
+  ExperimentLogTailResponse,
+  ExperimentRunRootView,
   FindingView,
   IdeaDetail,
+  IdeaLinkStatus,
   IdeaLinkView,
   IdeaStatus,
   IdeaView,
   MarkReadRequest,
   MessageView,
   SessionAttentionView,
+  PeerDeliveryMode,
+  PeerEdgeCountSummary,
+  PeerEdgeCursorView,
+  PeerEdgeMarkReadRequest,
+  PeerEdgeMarkReadResponse,
+  PeerEdgeRelationship,
+  PeerEdgeSummaryView,
+  PeerExchangeView,
+  PeerSendRequest,
+  PeerSendResponse,
+  PhoneCredentialCreateRequest,
+  PhoneCredentialCreateResponse,
+  PhoneCredentialRevokeResponse,
+  PhoneCredentialView,
+  PhoneStatusView,
+  RegisterExperimentLogRequest,
+  NotificationChannel,
+  NotificationDeliveriesResponse,
+  NotificationDeliveryStatus,
+  NotificationDeliveryView,
+  NotificationStatusView,
   Snapshot,
   TodoCreateRequest,
   TodoDeleteRequest,
@@ -36,9 +64,20 @@ import type {
   TranscriptMessageView,
   TranscriptSearchHit,
   TranscriptSearchResponse,
+  WorkstreamPeerEdgesResponse,
+  WorkstreamExperimentLogsResponse,
   WorkstreamTodosView,
 } from "../../shared/types.ts";
-import { BOARD_PRESET_ROLES, TODO_UNDO_LIMIT } from "../../shared/types.ts";
+import { buildPhoneHandoffGuide, buildPhoneSetupInstructions } from "../../shared/phoneProjection.ts";
+import {
+  BOARD_PRESET_ROLES,
+  EXPERIMENT_LOG_BOUNDS,
+  EXPERIMENT_LOG_KINDS,
+  NOTIFICATION_CHANNELS,
+  NOTIFICATION_DELIVERY_STATUSES,
+  TODO_UNDO_LIMIT,
+} from "../../shared/types.ts";
+import { parseMetricsJsonl } from "../../shared/experimentMetrics.ts";
 import { resolveAgentSessionJoins } from "../../shared/triage.ts";
 import type { TimelineResponse } from "../../shared/timeline.ts";
 import { loadFixtureDataset, type FixtureDataset } from "./fixtures/m1aFixtures.ts";
@@ -121,6 +160,46 @@ function stableHash(input: string): string {
   return `v1:${(h1 >>> 0).toString(16).padStart(8, "0")}${(h2 >>> 0).toString(16).padStart(8, "0")}`;
 }
 
+function canonicalFixtureEdgeKey(a: string, b: string): string {
+  const ca = a.trim();
+  const cb = b.trim();
+  if (!ca || !cb || ca === cb || ca.includes("::") || cb.includes("::")) {
+    throw new Error("two distinct endpoint IDs are required for a peer edge");
+  }
+  return ca < cb ? `${ca}::${cb}` : `${cb}::${ca}`;
+}
+
+function parseFixtureEdgeKey(raw: string): { edgeKey: string; aId: string; bId: string } {
+  const parts = raw.trim().split("::");
+  if (parts.length !== 2 || !parts[0] || !parts[1] || parts[0] === parts[1]) {
+    throw new Error("edgeKey must be two distinct IDs separated by '::'");
+  }
+  const [aId, bId] = parts[0] < parts[1] ? [parts[0], parts[1]] : [parts[1], parts[0]];
+  return { edgeKey: `${aId}::${bId}`, aId, bId };
+}
+
+function countFixtureUnread(
+  exchangesAsc: readonly PeerExchangeView[],
+  cursor: PeerEdgeCursorView | null,
+): number {
+  if (exchangesAsc.length === 0) return 0;
+  if (!cursor) return exchangesAsc.length;
+  const cursorIdx = cursor.lastExchangeId
+    ? exchangesAsc.findIndex((e) => e.id === cursor.lastExchangeId)
+    : -1;
+  let unread = 0;
+  for (let i = 0; i < exchangesAsc.length; i++) {
+    const ex = exchangesAsc[i]!;
+    if (cursorIdx >= 0) {
+      if (i > cursorIdx && ex.createdAt >= cursor.lastReadAt) unread++;
+      else if (ex.createdAt > cursor.lastReadAt) unread++;
+    } else if (ex.createdAt > cursor.lastReadAt) {
+      unread++;
+    }
+  }
+  return unread;
+}
+
 export class FixtureStore {
   readonly datasetName: string;
   readonly capturedWrites: CapturedWrite[] = [];
@@ -135,8 +214,15 @@ export class FixtureStore {
   private todos: TodoView[];
   private transcripts: TranscriptMessageView[];
   private readCursors: Map<string, { humanSeenNew: boolean; humanSeenSeq: number }>;
+  private peerExchanges: PeerExchangeView[];
+  private peerEdgeCursors: Record<string, PeerEdgeCursorView>;
+  private notificationDeliveries: NotificationDeliveryView[] = [];
   private undoStack: FixtureUndoEntry[] = [];
   private nextUndoSeq = 1;
+  private phoneCredentials: PhoneCredentialView[] = [];
+  private experimentRoots: ExperimentRunRootView[] = [];
+  private experimentLogSources: ExperimentLogSourceView[] = [];
+  private experimentLogContents: Record<string, string> = {};
   private listeners = new Set<(snapshot: Snapshot) => void>();
   private nextId = 1;
 
@@ -157,7 +243,11 @@ export class FixtureStore {
     this.todos = cloned.todos ?? [];
     this.transcripts = cloned.transcripts ?? [];
     this.readCursors = new Map(Object.entries(cloned.readCursors ?? {}));
+    this.peerExchanges = cloned.peerExchanges ?? [];
+    this.peerEdgeCursors = Object.fromEntries((cloned.peerEdgeCursors ?? []).map((c) => [c.edgeKey, c]));
+    this.seedExperimentLogs();
     this.syncTodoCounts();
+    this.syncPeerEdgeCounts();
     this.syncTriage();
   }
 
@@ -232,6 +322,77 @@ export class FixtureStore {
     this.snapshot.triage = this.buildTriageSnapshot();
   }
 
+  private seedExperimentLogs(): void {
+    const now = this.snapshot.generatedAt || Date.now();
+    const workstreams = this.snapshot.workstreams ?? [];
+    for (let i = 0; i < workstreams.length; i++) {
+      const ws = workstreams[i]!;
+      this.experimentRoots.push({
+        rootId: "local-runs",
+        workstreamId: ws.id,
+        hostId: "local",
+        label: "Local runs",
+        enabled: true,
+      });
+      if (i === 0) {
+        const wsIdea = (this.snapshot.ideas ?? []).find((idea) => idea.workstreamId === ws.id);
+        const textId = `11111111-1111-4111-8111-${String(i + 1).padStart(12, "0")}`;
+        const metricsId = `22222222-2222-4222-8222-${String(i + 1).padStart(12, "0")}`;
+        this.experimentLogSources.push(
+          {
+            sourceId: textId,
+            workstreamId: ws.id,
+            ideaId: wsIdea?.id ?? null,
+            hostId: "local",
+            rootId: "local-runs",
+            relPath: "exp-01/train.log",
+            kind: "text",
+            label: "exp-01 train.log",
+            createdAt: now - 600_000,
+            updatedAt: now - 600_000,
+            createdBy: "user",
+          },
+          {
+            sourceId: metricsId,
+            workstreamId: ws.id,
+            ideaId: wsIdea?.id ?? null,
+            hostId: "local",
+            rootId: "local-runs",
+            relPath: "exp-01/metrics.jsonl",
+            kind: "metrics_jsonl",
+            label: "exp-01 metrics.jsonl",
+            createdAt: now - 590_000,
+            updatedAt: now - 590_000,
+            createdBy: "user",
+          },
+        );
+        this.experimentLogContents[textId] =
+          "[00:00:01] init seed=42 batch_size=32\n" +
+          "[00:00:12] step=10 loss=1.4210 acc=0.58\n" +
+          "[00:00:24] step=20 loss=0.8920 acc=0.79\n";
+        this.experimentLogContents[metricsId] =
+          JSON.stringify({
+            runId: "exp-01",
+            attempt: 1,
+            step: 10,
+            timestamp: now - 120_000,
+            metrics: { loss: 1.421, acc: 0.58 },
+            units: { loss: "nll", acc: "ratio" },
+          }) +
+          "\n" +
+          JSON.stringify({
+            runId: "exp-01",
+            attempt: 1,
+            step: 20,
+            timestamp: now - 60_000,
+            metrics: { loss: 0.892, acc: 0.79 },
+            units: { loss: "nll", acc: "ratio" },
+          }) +
+          "\n";
+      }
+    }
+  }
+
   private ownerExistsInWorkstream(wsId: string, ownerId: string, ownerKind: TodoOwnerKind): boolean {
     if (ownerKind === "workstream") {
       return ownerId === wsId && (this.snapshot.workstreams ?? []).some((w) => w.id === wsId);
@@ -284,6 +445,110 @@ export class FixtureStore {
       };
     }
     this.snapshot.todoCounts = counts;
+  }
+
+  private syncPeerEdgeCounts(): void {
+    const byWsEdge = new Map<string, Map<string, PeerExchangeView[]>>();
+    for (const ex of this.peerExchanges) {
+      let wsMap = byWsEdge.get(ex.workstreamId);
+      if (!wsMap) {
+        wsMap = new Map();
+        byWsEdge.set(ex.workstreamId, wsMap);
+      }
+      const list = wsMap.get(ex.edgeKey) ?? [];
+      list.push(ex);
+      wsMap.set(ex.edgeKey, list);
+    }
+    const counts: Record<string, PeerEdgeCountSummary> = {};
+    for (const [wsId, edgeMap] of byWsEdge) {
+      let total = 0;
+      let unread = 0;
+      for (const [edgeKey, list] of edgeMap) {
+        const sorted = [...list].sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+        total += sorted.length;
+        unread += countFixtureUnread(sorted, this.peerEdgeCursors[edgeKey] ?? null);
+      }
+      counts[wsId] = { total, unread, edges: edgeMap.size };
+    }
+    this.snapshot.peerEdgeCounts = counts;
+  }
+
+  private inspectFixtureEdge(aId: string, bId: string): {
+    workstreamId: string | null;
+    aCurrentName: string | null;
+    bCurrentName: string | null;
+    currentRelationship: PeerEdgeRelationship | null;
+    currentLinkStatus: IdeaLinkStatus | "canonical" | "detached" | null;
+    currentLinkRevision: number | null;
+    linkId: string | null;
+  } {
+    const resolveNode = (id: string) => {
+      const idea = (this.snapshot.ideas ?? []).find((i) => i.id === id);
+      if (idea) return { workstreamId: idea.workstreamId, name: idea.name, idea };
+      const ws = (this.snapshot.workstreams ?? []).find((w) => w.id === id);
+      if (ws) return { workstreamId: ws.id, name: ws.name, idea: null };
+      return null;
+    };
+    const nodeA = resolveNode(aId);
+    const nodeB = resolveNode(bId);
+    const aCurrentName = nodeA?.name ?? null;
+    const bCurrentName = nodeB?.name ?? null;
+    if (!nodeA || !nodeB || nodeA.workstreamId !== nodeB.workstreamId) {
+      return {
+        workstreamId: nodeA?.workstreamId ?? nodeB?.workstreamId ?? null,
+        aCurrentName,
+        bCurrentName,
+        currentRelationship: null,
+        currentLinkStatus: "detached",
+        currentLinkRevision: null,
+        linkId: null,
+      };
+    }
+    const wsId = nodeA.workstreamId;
+    const isParentChild =
+      (nodeA.idea === null && nodeB.idea !== null && nodeB.idea.parentId === null) ||
+      (nodeB.idea === null && nodeA.idea !== null && nodeA.idea.parentId === null) ||
+      (nodeA.idea !== null && nodeB.idea !== null && (nodeA.idea.parentId === bId || nodeB.idea.parentId === aId));
+    if (isParentChild) {
+      return {
+        workstreamId: wsId,
+        aCurrentName,
+        bCurrentName,
+        currentRelationship: nodeA.idea === null || nodeB.idea?.parentId === aId ? "child" : "parent",
+        currentLinkStatus: "canonical",
+        currentLinkRevision: null,
+        linkId: null,
+      };
+    }
+    const [ca, cb] = aId < bId ? [aId, bId] : [bId, aId];
+    const link = (this.snapshot.ideaLinks ?? []).find((l) => l.ideaAId === ca && l.ideaBId === cb);
+    if (link) {
+      return {
+        workstreamId: wsId,
+        aCurrentName,
+        bCurrentName,
+        currentRelationship: "collab",
+        currentLinkStatus: link.status,
+        currentLinkRevision: link.revision,
+        linkId: link.id,
+      };
+    }
+    return {
+      workstreamId: wsId,
+      aCurrentName,
+      bCurrentName,
+      currentRelationship: null,
+      currentLinkStatus: "detached",
+      currentLinkRevision: null,
+      linkId: null,
+    };
+  }
+
+  private fixturePeerDigest(wsId: string): string {
+    const rows = this.peerExchanges.filter((e) => e.workstreamId === wsId);
+    const edges = new Set(rows.map((e) => e.edgeKey)).size;
+    const wakes = rows.filter((e) => e.wake).length;
+    return `${rows.length} passive peer ${rows.length === 1 ? "update" : "updates"} across ${edges} ${edges === 1 ? "edge" : "edges"} (${wakes} ${wakes === 1 ? "wake" : "wakes"})`;
   }
 
   private pushUndoEntry(wsId: string, restore: TodoView[], removeIds: string[]): void {
@@ -385,6 +650,98 @@ export class FixtureStore {
       return structuredClone({ ...this.timeline, since, until }) as T;
     }
 
+    // M3: Read-only push notification status & delivery log (all channels disabled by default in fixture mode)
+    if (pathname === "/api/notifications/status" || pathname === "/api/notifications/deliveries") {
+      if (method !== "GET") {
+        throw new Error("notification endpoints are read-only");
+      }
+      if (pathname === "/api/notifications/status") {
+        const counts = {
+          pending: 0,
+          delivered: 0,
+          failed: 0,
+          suppressed: 0,
+          recovered: 0,
+          total: this.notificationDeliveries.length,
+        };
+        for (const d of this.notificationDeliveries) counts[d.status] += 1;
+        const status: NotificationStatusView = {
+          enabled: false,
+          privacy: {
+            pushEnabled: false,
+            includeTitles: false,
+            redactedByDefault: true,
+            clickAction: "navigate_only",
+          },
+          channels: [
+            {
+              channel: "telegram",
+              enabled: false,
+              configured: false,
+              outbound: true,
+              cooldownMs: 60_000,
+              lastAttemptAt: null,
+              lastDeliveredAt: null,
+              lastError: null,
+              reason: "disabled by default (fixture mode never sends outbound notifications)",
+            },
+            {
+              channel: "webhook",
+              enabled: false,
+              configured: false,
+              outbound: true,
+              cooldownMs: 60_000,
+              lastAttemptAt: null,
+              lastDeliveredAt: null,
+              lastError: null,
+              reason: "disabled by default (fixture mode never sends outbound notifications)",
+            },
+            {
+              channel: "macos",
+              enabled: false,
+              configured: false,
+              outbound: false,
+              cooldownMs: 60_000,
+              lastAttemptAt: null,
+              lastDeliveredAt: null,
+              lastError: null,
+              reason: "disabled by default (set AM_MACOS_NOTIFICATIONS=1)",
+            },
+          ],
+          counts,
+          activeEpisodes: this.notificationDeliveries.filter((d) => d.active).length,
+          updatedAt: this.snapshot.generatedAt,
+        };
+        return structuredClone(status) as T;
+      }
+      const rawLimit = url.searchParams.get("limit");
+      let limit = 50;
+      if (rawLimit !== null && rawLimit.trim() !== "") {
+        const n = Number(rawLimit);
+        if (!Number.isInteger(n) || n < 1 || n > 200) {
+          throw new Error("limit must be an integer between 1 and 200");
+        }
+        limit = n;
+      }
+      const rawChannel = url.searchParams.get("channel")?.trim();
+      if (rawChannel && !(NOTIFICATION_CHANNELS as readonly string[]).includes(rawChannel)) {
+        throw new Error("channel must be telegram, webhook, or macos");
+      }
+      const rawStatus = url.searchParams.get("status")?.trim();
+      if (rawStatus && !(NOTIFICATION_DELIVERY_STATUSES as readonly string[]).includes(rawStatus)) {
+        throw new Error("status must be pending, delivered, failed, suppressed, or recovered");
+      }
+      const filtered = this.notificationDeliveries
+        .filter((d) => (!rawChannel || d.channel === (rawChannel as NotificationChannel)))
+        .filter((d) => (!rawStatus || d.status === (rawStatus as NotificationDeliveryStatus)))
+        .sort((a, b) => b.updatedAt - a.updatedAt || b.id - a.id);
+      const out: NotificationDeliveriesResponse = {
+        deliveries: filtered.slice(0, limit),
+        total: filtered.length,
+      };
+      return structuredClone(out) as T;
+    }
+
     // Agents
     const agentMatch = pathname.match(/^\/api\/agents\/([^/]+)(?:\/(output|messages|open|prompt))?$/);
     if (agentMatch) {
@@ -472,9 +829,19 @@ export class FixtureStore {
       if (!sub && method === "DELETE") {
         this.snapshot.workstreams = (this.snapshot.workstreams ?? []).filter((w) => w.id !== wsId);
         this.snapshot.ideas = (this.snapshot.ideas ?? []).filter((i) => i.workstreamId !== wsId);
+        this.snapshot.ideaLinks = (this.snapshot.ideaLinks ?? []).filter((l) => l.workstreamId !== wsId);
         this.todos = this.todos.filter((t) => t.workstreamId !== wsId);
         this.undoStack = this.undoStack.filter((u) => u.workstreamId !== wsId);
+        this.peerExchanges = this.peerExchanges.filter((e) => e.workstreamId !== wsId);
+        for (const [k, c] of Object.entries(this.peerEdgeCursors)) {
+          if (c.workstreamId === wsId) delete this.peerEdgeCursors[k];
+        }
+        const removedSources = this.experimentLogSources.filter((s) => s.workstreamId === wsId);
+        for (const s of removedSources) delete this.experimentLogContents[s.sourceId];
+        this.experimentLogSources = this.experimentLogSources.filter((s) => s.workstreamId !== wsId);
+        this.experimentRoots = this.experimentRoots.filter((r) => r.workstreamId !== wsId);
         this.syncTodoCounts();
+        this.syncPeerEdgeCounts();
         this.snapshot.generatedAt = Date.now();
         this.emit();
         return { ok: true } as T;
@@ -753,6 +1120,9 @@ export class FixtureStore {
         }
         this.snapshot.ideas = allIdeas.filter((i) => i.id !== id);
         this.snapshot.ideaLinks = (this.snapshot.ideaLinks ?? []).filter((l) => l.ideaAId !== id && l.ideaBId !== id);
+        for (const src of this.experimentLogSources) {
+          if (src.ideaId === id) src.ideaId = null;
+        }
         this.cleanupIdeaTodos(id);
         this.snapshot.generatedAt = Date.now();
         this.emit();
@@ -771,6 +1141,9 @@ export class FixtureStore {
         } else if (idea.pending === "new") {
           this.snapshot.ideas = allIdeas.filter((i) => i.id !== id);
           this.snapshot.ideaLinks = (this.snapshot.ideaLinks ?? []).filter((l) => l.ideaAId !== id && l.ideaBId !== id);
+          for (const src of this.experimentLogSources) {
+            if (src.ideaId === id) src.ideaId = null;
+          }
           this.cleanupIdeaTodos(id);
         } else {
           idea.pending = null;
@@ -894,6 +1267,274 @@ export class FixtureStore {
         this.snapshot.generatedAt = now;
         this.emit();
         return structuredClone(link) as T;
+      }
+    }
+
+    // M5b Passive peer mailbox & Edge Activity
+    if (method === "POST" && pathname === "/api/act/peer-send") {
+      const req = (body ?? {}) as Partial<PeerSendRequest>;
+      if (req.wake === true) {
+        throw new Error("wake: true is not supported in M5b passive peer mailbox; auto-wake is deferred to M5c");
+      }
+      const senderRef = String(req.actor ?? req.from ?? "").trim();
+      const toNodeId = String(req.toIdea ?? req.idea ?? "").trim();
+      const text = String(req.text ?? "").trim();
+      if (!senderRef) throw new Error("actor (sender agent ref) is required");
+      if (!toNodeId) throw new Error("toIdea (target idea ID) is required");
+      if (!text) throw new Error("text must be 1 to 20000 characters");
+
+      const actor = this.snapshot.agents.find((a) => a.id === senderRef || a.key === senderRef || a.herdr?.paneId === senderRef);
+      if (!actor || actor.stopped) throw new Error(`actor is not in the current snapshot: ${senderRef}`);
+      const ws = (this.snapshot.workstreams ?? []).find((w) => w.threadIds.includes(actor.id) || w.mainId === actor.id);
+      if (!ws) throw new Error("sender thread is detached or not in a workstream");
+      const fromNodeId = ws.mainId === actor.id ? ws.id : (actor.ideaId ?? "");
+      if (!fromNodeId) throw new Error("sender thread is detached from its idea");
+      if (req.fromIdea && req.fromIdea.trim() !== fromNodeId) {
+        throw new Error("fromIdea does not match sender's live linked idea");
+      }
+      if (fromNodeId === toNodeId) throw new Error("cannot peer-send to the same idea");
+
+      const allIdeas = this.snapshot.ideas ?? [];
+      const fromIdea = fromNodeId === ws.id ? null : allIdeas.find((i) => i.id === fromNodeId) ?? null;
+      if (fromIdea && fromIdea.pending === "new") throw new Error("sender idea is still waiting for the user's approval");
+      const targetIdea = toNodeId === ws.id ? null : allIdeas.find((i) => i.id === toNodeId) ?? null;
+      if (toNodeId !== ws.id && !targetIdea) throw new Error("unknown target idea");
+      if (targetIdea && targetIdea.workstreamId !== ws.id) throw new Error("cross-workstream peer-send is not allowed");
+      if (targetIdea && targetIdea.pending === "new") throw new Error("cannot peer-send to an idea that is still waiting for the user's approval");
+
+      let relationship: PeerEdgeRelationship;
+      let linkId: string | null = null;
+      let linkRevision: number | null = null;
+      if (!fromIdea) {
+        if (targetIdea && targetIdea.parentId === null) relationship = "child";
+        else throw new Error("target idea is not a direct canonical child of the workstream root");
+      } else if ((fromIdea.parentId === null && toNodeId === ws.id) || fromIdea.parentId === toNodeId) {
+        relationship = "parent";
+      } else if (targetIdea && targetIdea.parentId === fromIdea.id) {
+        relationship = "child";
+      } else if (!targetIdea) {
+        throw new Error("workstream root is not the canonical parent of this idea");
+      } else {
+        const [ca, cb] = fromIdea.id < targetIdea.id ? [fromIdea.id, targetIdea.id] : [targetIdea.id, fromIdea.id];
+        const link = (this.snapshot.ideaLinks ?? []).find((l) => l.ideaAId === ca && l.ideaBId === cb && l.workstreamId === ws.id);
+        if (!link) throw new Error("ideas are not linked by a canonical parent-child relationship or an approved collab link");
+        if (link.status === "proposed") throw new Error("collab link is pending user approval");
+        if (link.status === "revoked") throw new Error("collab link has been revoked");
+        relationship = "collab";
+        linkId = link.id;
+        linkRevision = link.revision;
+      }
+
+      const targetCandidates =
+        toNodeId === ws.id
+          ? this.snapshot.agents.filter((a) => a.id === ws.mainId && !a.stopped)
+          : this.snapshot.agents.filter((a) => a.ideaId === toNodeId && ws.threadIds.includes(a.id) && !a.stopped);
+      if (targetCandidates.length === 0) throw new Error("target idea has no user-linked thread");
+      if (targetCandidates.length > 1) throw new Error("target idea has multiple user-linked threads (ambiguous target)");
+      const targetAgent = targetCandidates[0]!;
+      const isApp = targetAgent.source === "claude-app" || targetAgent.source === "codex-app" || targetAgent.source === "agy-app";
+      let deliveryMode: PeerDeliveryMode;
+      if (isApp) {
+        deliveryMode = "inbox_queued";
+      } else if (targetAgent.herdr) {
+        if (req.allowPaneMailbox !== true) {
+          throw new Error("target thread runs in a herdr pane; passive peer-send never prompts panes");
+        }
+        deliveryMode = "pane_mailbox";
+      } else {
+        throw new Error("target thread has no reachable location");
+      }
+
+      const now = Date.now();
+      let msg: MessageView | null = null;
+      if (deliveryMode === "inbox_queued") {
+        msg = {
+          id: 7100 + this.nextId++,
+          fromAgentId: actor.id,
+          text,
+          sentAt: now,
+          via: "peer-mailbox",
+          outcome: "queued",
+          error: null,
+          readAt: null,
+        };
+        this.messages[targetAgent.id] = [...(this.messages[targetAgent.id] ?? []), msg];
+        targetAgent.queued = (targetAgent.queued ?? 0) + 1;
+      }
+      const exchange: PeerExchangeView = {
+        id: this.uid("peer"),
+        workstreamId: ws.id,
+        edgeKey: canonicalFixtureEdgeKey(fromNodeId, toNodeId),
+        relationship,
+        linkId,
+        linkRevision,
+        fromIdeaId: fromNodeId,
+        toIdeaId: toNodeId,
+        fromAgentId: actor.id,
+        toAgentId: targetAgent.id,
+        fromIdeaName: fromIdea ? fromIdea.name : ws.name,
+        toIdeaName: targetIdea ? targetIdea.name : ws.name,
+        text,
+        noReply: req.noReply === true,
+        wake: false,
+        deliveryMode,
+        messageId: msg?.id ?? null,
+        createdAt: now,
+      };
+      this.peerExchanges.push(exchange);
+      this.syncPeerEdgeCounts();
+      this.snapshot.generatedAt = now;
+      this.emit();
+      const out: PeerSendResponse = { exchange, message: msg, wake: false };
+      return structuredClone(out) as T;
+    }
+
+    const wsPeerEdgesMatch = pathname.match(/^\/api\/workstreams\/([^/]+)\/peer-edges$/);
+    if (wsPeerEdgesMatch && method === "GET") {
+      const wsId = decodeURIComponent(wsPeerEdgesMatch[1]!);
+      if (!(this.snapshot.workstreams ?? []).some((w) => w.id === wsId)) {
+        throw new Error(`Fixture workstream not found: ${wsId}`);
+      }
+      const rows = this.peerExchanges
+        .filter((e) => e.workstreamId === wsId)
+        .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+      const byEdge = new Map<string, PeerExchangeView[]>();
+      for (const r of rows) {
+        const list = byEdge.get(r.edgeKey) ?? [];
+        list.push(r);
+        byEdge.set(r.edgeKey, list);
+      }
+      const edges: PeerEdgeSummaryView[] = [];
+      let totalUnread = 0;
+      for (const [edgeKey, list] of byEdge) {
+        const { aId, bId } = parseFixtureEdgeKey(edgeKey);
+        const latest = list[list.length - 1]!;
+        const live = this.inspectFixtureEdge(aId, bId);
+        const cursor = this.peerEdgeCursors[edgeKey] ?? null;
+        const unreadCount = countFixtureUnread(list, cursor);
+        totalUnread += unreadCount;
+        const fallbackName = (id: string) => {
+          for (let i = list.length - 1; i >= 0; i--) {
+            const ex = list[i]!;
+            if (ex.fromIdeaId === id) return ex.fromIdeaName;
+            if (ex.toIdeaId === id) return ex.toIdeaName;
+          }
+          return id.slice(0, 8);
+        };
+        edges.push({
+          edgeKey,
+          workstreamId: wsId,
+          ideaAId: aId,
+          ideaBId: bId,
+          ideaAName: live.aCurrentName ?? fallbackName(aId),
+          ideaBName: live.bCurrentName ?? fallbackName(bId),
+          relationship: latest.relationship,
+          linkId: live.linkId ?? latest.linkId,
+          currentLinkStatus: live.currentLinkStatus ?? "detached",
+          totalCount: list.length,
+          unreadCount,
+          lastExchangeAt: latest.createdAt,
+          lastExchangePreview: latest.text.length > 120 ? `${latest.text.slice(0, 120)}…` : latest.text,
+          lastNoReply: latest.noReply,
+          cursor,
+        });
+      }
+      edges.sort((a, b) => (b.lastExchangeAt ?? 0) - (a.lastExchangeAt ?? 0) || a.edgeKey.localeCompare(b.edgeKey));
+      const out: WorkstreamPeerEdgesResponse = {
+        workstreamId: wsId,
+        digest: this.fixturePeerDigest(wsId),
+        totalExchanges: rows.length,
+        totalUnread,
+        edges,
+      };
+      return structuredClone(out) as T;
+    }
+
+    const peerEdgeMatch = pathname.match(/^\/api\/peer-edges\/([^/]+)\/(activity|mark-read)$/);
+    if (peerEdgeMatch) {
+      const rawKey = decodeURIComponent(peerEdgeMatch[1]!);
+      const op = peerEdgeMatch[2]!;
+      const { edgeKey, aId, bId } = parseFixtureEdgeKey(rawKey);
+      const allAsc = this.peerExchanges
+        .filter((e) => e.edgeKey === edgeKey)
+        .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+      const live = this.inspectFixtureEdge(aId, bId);
+      const workstreamId = allAsc[0]?.workstreamId ?? live.workstreamId;
+
+      if (op === "activity" && method === "GET") {
+        const wsFilter = url.searchParams.get("workstreamId");
+        if (wsFilter && workstreamId && workstreamId !== wsFilter) {
+          throw new Error("edge does not belong to this workstream");
+        }
+        if (!workstreamId && allAsc.length === 0) {
+          throw new Error("unknown peer edge");
+        }
+        const cursor = this.peerEdgeCursors[edgeKey] ?? null;
+        const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit") ?? 100) || 100));
+        const sliced = allAsc.length > limit ? allAsc.slice(allAsc.length - limit) : allAsc;
+        const out: EdgeActivityResponse = {
+          edgeKey,
+          workstreamId,
+          endpoints: {
+            aId,
+            bId,
+            aCurrentName: live.aCurrentName,
+            bCurrentName: live.bCurrentName,
+          },
+          currentRelationship: live.currentRelationship,
+          currentLinkStatus: live.currentLinkStatus,
+          currentLinkRevision: live.currentLinkRevision,
+          cursor,
+          unreadCount: countFixtureUnread(allAsc, cursor),
+          totalCount: allAsc.length,
+          exchanges: sliced,
+        };
+        return structuredClone(out) as T;
+      }
+
+      if (op === "mark-read" && method === "POST") {
+        if (!workstreamId) throw new Error("unknown peer edge");
+        const req = (body ?? {}) as PeerEdgeMarkReadRequest;
+        const now = Date.now();
+        const existing = this.peerEdgeCursors[edgeKey] ?? null;
+        let targetReadAt: number;
+        let targetExchangeId: string | null;
+        if (req.upToExchangeId !== undefined) {
+          const match = allAsc.find((e) => e.id === req.upToExchangeId);
+          if (!match) throw new Error("exchange not found on this edge");
+          targetReadAt = match.createdAt;
+          targetExchangeId = match.id;
+        } else if (req.upToTimestamp !== undefined) {
+          let latestMatch: PeerExchangeView | null = null;
+          for (const e of allAsc) if (e.createdAt <= req.upToTimestamp) latestMatch = e;
+          targetReadAt = req.upToTimestamp;
+          targetExchangeId = latestMatch?.id ?? existing?.lastExchangeId ?? null;
+        } else {
+          const latest = allAsc.length > 0 ? allAsc[allAsc.length - 1]! : null;
+          targetReadAt = latest ? latest.createdAt : now;
+          targetExchangeId = latest ? latest.id : (existing?.lastExchangeId ?? null);
+        }
+        if (existing && existing.lastReadAt > targetReadAt) {
+          targetReadAt = existing.lastReadAt;
+          targetExchangeId = existing.lastExchangeId;
+        }
+        const saved: PeerEdgeCursorView = {
+          edgeKey,
+          workstreamId,
+          lastReadAt: targetReadAt,
+          lastExchangeId: targetExchangeId,
+          updatedAt: now,
+        };
+        this.peerEdgeCursors[edgeKey] = saved;
+        this.syncPeerEdgeCounts();
+        this.snapshot.generatedAt = now;
+        this.emit();
+        const out: PeerEdgeMarkReadResponse = {
+          edgeKey,
+          cursor: saved,
+          unreadCount: countFixtureUnread(allAsc, saved),
+        };
+        return structuredClone(out) as T;
       }
     }
 
@@ -1219,6 +1860,253 @@ export class FixtureStore {
       }
       const resp: TranscriptSearchResponse = { query: url.searchParams.get("q") ?? "", hits: hits.slice(0, limit), total: hits.length };
       return resp as T;
+    }
+
+    // M4c: Desktop-only phone projection status and revocable credentials (disabled by default).
+    if (pathname === "/api/phone/status" && method === "GET") {
+      const out: PhoneStatusView = {
+        enabled: false,
+        listening: false,
+        host: null,
+        port: null,
+        allowedHosts: [],
+        requireTailscaleIdentity: false,
+        trustedTailscaleUsers: [],
+        allowSensitiveDetailsDefault: false,
+        configError: null,
+        activeStreamCount: 0,
+        credentials: structuredClone(this.phoneCredentials),
+        setupInstructions: buildPhoneSetupInstructions(7778),
+        handoff: buildPhoneHandoffGuide(),
+      };
+      return out as T;
+    }
+
+    if (pathname === "/api/phone/credentials" && method === "POST") {
+      const req = (body ?? {}) as Partial<PhoneCredentialCreateRequest>;
+      if (typeof req.label !== "string") {
+        throw new Error("label must be a non-empty string");
+      }
+      const label = req.label.trim();
+      if (!label || label.length > 80) {
+        throw new Error("label must be 1 to 80 characters");
+      }
+      if (req.allowSensitiveDetails !== undefined && typeof req.allowSensitiveDetails !== "boolean") {
+        throw new Error("allowSensitiveDetails must be a boolean");
+      }
+      const now = Date.now();
+      const seq = String(this.nextId++).padStart(12, "0");
+      const id = `00000000-0000-4000-8000-${seq}`;
+      const credential: PhoneCredentialView = {
+        id,
+        label,
+        createdAt: now,
+        revokedAt: null,
+        lastUsedAt: null,
+        allowSensitiveDetails: Boolean(req.allowSensitiveDetails),
+      };
+      this.phoneCredentials.unshift(credential);
+      const token = `amp_fixture_${stableHash(`${id}:${label}:${now}`).slice(3)}_${seq}`;
+      const out: PhoneCredentialCreateResponse = {
+        credential: structuredClone(credential),
+        token,
+        warning:
+          "Fixture mode preview token (in-memory only). In live mode this token is stored only as a SHA-256 hash and never shown again.",
+      };
+      return out as T;
+    }
+
+    const phoneCredMatch = pathname.match(/^\/api\/phone\/credentials\/([^/]+)$/);
+    if (phoneCredMatch && method === "DELETE") {
+      const id = decodeURIComponent(phoneCredMatch[1]!);
+      const existing = this.phoneCredentials.find((c) => c.id === id);
+      if (!existing) throw new Error("unknown phone credential");
+      const alreadyRevoked = existing.revokedAt !== null;
+      if (!alreadyRevoked) existing.revokedAt = Date.now();
+      const out: PhoneCredentialRevokeResponse = {
+        credential: structuredClone(existing),
+        alreadyRevoked,
+        disconnectedStreams: 0,
+      };
+      return out as T;
+    }
+
+    // M4b: Bounded registered experiment logs & structured metrics
+    const wsExpLogsMatch = pathname.match(/^\/api\/workstreams\/([^/]+)\/experiment-logs$/);
+    if (wsExpLogsMatch) {
+      const wsId = decodeURIComponent(wsExpLogsMatch[1]!);
+      if (!(this.snapshot.workstreams ?? []).some((w) => w.id === wsId)) {
+        throw new Error(`Fixture workstream not found: ${wsId}`);
+      }
+      if (method === "GET") {
+        const out: WorkstreamExperimentLogsResponse = {
+          workstreamId: wsId,
+          remoteLogsEnabled: false,
+          roots: structuredClone(this.experimentRoots.filter((r) => r.workstreamId === wsId)),
+          sources: structuredClone(this.experimentLogSources.filter((s) => s.workstreamId === wsId)),
+        };
+        return out as T;
+      }
+      if (method === "POST") {
+        const req = (body ?? {}) as Partial<RegisterExperimentLogRequest>;
+        const hostId = String(req.hostId ?? "").trim();
+        const rootId = String(req.rootId ?? "").trim();
+        const relPath = String(req.relPath ?? "").trim();
+        const kind = req.kind as ExperimentLogKind;
+        if (!hostId) throw new Error("hostId is required");
+        if (!rootId) throw new Error("rootId is required");
+        if (
+          !relPath ||
+          relPath.includes("\0") ||
+          relPath.includes("\\") ||
+          relPath.startsWith("/") ||
+          /^[A-Za-z]:/.test(relPath) ||
+          relPath.split("/").some((seg) => !seg || seg === "." || seg === "..")
+        ) {
+          throw new Error("relPath must be a safe relative path without traversal");
+        }
+        if (!(EXPERIMENT_LOG_KINDS as readonly string[]).includes(kind)) {
+          throw new Error("kind must be text or metrics_jsonl");
+        }
+        const root = this.experimentRoots.find(
+          (r) => r.workstreamId === wsId && r.rootId === rootId && r.hostId === hostId && r.enabled,
+        );
+        if (!root) {
+          throw new Error(`run root "${rootId}" is not configured for workstream "${wsId}" and host "${hostId}"`);
+        }
+        let ideaId: string | null = null;
+        if (req.ideaId) {
+          const idea = (this.snapshot.ideas ?? []).find((i) => i.id === req.ideaId && i.workstreamId === wsId);
+          if (!idea) throw new Error("idea does not belong to this workstream");
+          ideaId = idea.id;
+        }
+        if (
+          this.experimentLogSources.some(
+            (s) =>
+              s.workstreamId === wsId &&
+              s.hostId === hostId &&
+              s.rootId === rootId &&
+              s.relPath === relPath &&
+              s.kind === kind,
+          )
+        ) {
+          throw new Error("this experiment log source is already registered");
+        }
+        const now = Date.now();
+        const sourceId = `33333333-3333-4333-8333-${String(this.nextId++).padStart(12, "0")}`;
+        const label =
+          typeof req.label === "string" && req.label.trim()
+            ? req.label.trim().slice(0, EXPERIMENT_LOG_BOUNDS.maxLabelLength)
+            : relPath.split("/").pop() ?? relPath;
+        const created: ExperimentLogSourceView = {
+          sourceId,
+          workstreamId: wsId,
+          ideaId,
+          hostId,
+          rootId,
+          relPath,
+          kind,
+          label,
+          createdAt: now,
+          updatedAt: now,
+          createdBy: "user",
+        };
+        this.experimentLogSources.push(created);
+        this.experimentLogContents[sourceId] =
+          kind === "metrics_jsonl"
+            ? `${JSON.stringify({ runId: "fixture-run", attempt: 1, step: 1, timestamp: now, metrics: { loss: 1.0 } })}\n`
+            : `[fixture] registered log ${relPath}\n`;
+        return { source: structuredClone(created) } as T;
+      }
+    }
+
+    const expLogMatch = pathname.match(/^\/api\/experiment-logs\/([^/]+)(?:\/(tail|metrics))?$/);
+    if (expLogMatch) {
+      const sourceId = decodeURIComponent(expLogMatch[1]!);
+      const sub = expLogMatch[2];
+      const idx = this.experimentLogSources.findIndex((s) => s.sourceId === sourceId);
+      if (idx < 0) throw new Error("unknown experiment log source");
+      const source = this.experimentLogSources[idx]!;
+      const now = Date.now();
+
+      if (!sub && method === "DELETE") {
+        this.experimentLogSources.splice(idx, 1);
+        delete this.experimentLogContents[sourceId];
+        return { sourceId, deleted: true } as T;
+      }
+      if (sub === "tail" && method === "GET") {
+        if (source.hostId !== "local") {
+          const out: ExperimentLogTailResponse = {
+            status: "unavailable",
+            source: structuredClone(source),
+            reason: "remote experiment log reads are disabled by default (set AM_REMOTE_LOGS_ENABLED=1 to opt in)",
+            remoteLogsEnabled: false,
+            readAt: now,
+          };
+          return out as T;
+        }
+        const rawBytesParam = url.searchParams.get("bytes");
+        const maxBytes = rawBytesParam
+          ? Math.min(EXPERIMENT_LOG_BOUNDS.maxReadBytes, Math.max(1, Number(rawBytesParam) || EXPERIMENT_LOG_BOUNDS.maxReadBytes))
+          : EXPERIMENT_LOG_BOUNDS.maxReadBytes;
+        const full = this.experimentLogContents[sourceId] ?? "";
+        const enc = new TextEncoder().encode(full);
+        const truncatedStart = enc.length > maxBytes;
+        const slice = truncatedStart ? enc.subarray(enc.length - maxBytes) : enc;
+        let decoded = new TextDecoder().decode(slice);
+        if (truncatedStart) {
+          const nl = decoded.indexOf("\n");
+          if (nl >= 0) decoded = decoded.slice(nl + 1);
+        }
+        const rawLines = decoded.length ? decoded.split("\n") : [];
+        if (rawLines.length > 0 && rawLines[rawLines.length - 1] === "") rawLines.pop();
+        const out: ExperimentLogTailResponse = {
+          status: "ok",
+          source: structuredClone(source),
+          contentType: "text/plain",
+          text: rawLines.join("\n"),
+          lines: rawLines,
+          bytesRead: slice.length,
+          fileSize: enc.length,
+          truncatedStart,
+          truncatedLines: 0,
+          maxBytes,
+          maxLineBytes: EXPERIMENT_LOG_BOUNDS.maxLineBytes,
+          inode: `fixture-${sourceId.slice(0, 8)}`,
+          mtimeMs: source.updatedAt,
+          readAt: now,
+        };
+        return out as T;
+      }
+      if (sub === "metrics" && method === "GET") {
+        if (source.hostId !== "local") {
+          const out: ExperimentLogMetricsResponse = {
+            status: "unavailable",
+            source: structuredClone(source),
+            reason: "remote experiment log reads are disabled by default (set AM_REMOTE_LOGS_ENABLED=1 to opt in)",
+            remoteLogsEnabled: false,
+            readAt: now,
+          };
+          return out as T;
+        }
+        const runId = url.searchParams.get("runId");
+        const full = this.experimentLogContents[sourceId] ?? "";
+        const enc = new TextEncoder().encode(full);
+        const parsed = parseMetricsJsonl(full, { runId });
+        const out: ExperimentLogMetricsResponse = {
+          status: "ok",
+          source: structuredClone(source),
+          parsed,
+          bytesRead: enc.length,
+          fileSize: enc.length,
+          truncatedStart: false,
+          maxBytes: EXPERIMENT_LOG_BOUNDS.maxReadBytes,
+          inode: `fixture-${sourceId.slice(0, 8)}`,
+          mtimeMs: source.updatedAt,
+          readAt: now,
+        };
+        return out as T;
+      }
     }
 
     throw new Error(`Fixture mode blocked unsupported route: ${method} ${rawPath}`);

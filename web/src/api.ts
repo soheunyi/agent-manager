@@ -10,13 +10,28 @@ import type {
   BoardTopicDetailView,
   BoardTopicView,
   BoardUserMessageRequest,
+  EdgeActivityResponse,
+  ExperimentLogMetricsResponse,
+  ExperimentLogSourceView,
+  ExperimentLogTailResponse,
   FindingView,
   IdeaDetail,
   IdeaLinkView,
   MarkReadRequest,
   MarkReadResponse,
   MessageView,
+  PeerEdgeMarkReadRequest,
+  PeerEdgeMarkReadResponse,
+  PhoneCredentialCreateRequest,
+  PhoneCredentialCreateResponse,
+  PhoneCredentialRevokeResponse,
+  PhoneStatusView,
+  NotificationChannel,
+  NotificationDeliveriesResponse,
+  NotificationDeliveryStatus,
+  NotificationStatusView,
   PromptRequest,
+  RegisterExperimentLogRequest,
   RemoteInventorySnapshot,
   TodoCreateRequest,
   TodoDeleteRequest,
@@ -27,6 +42,8 @@ import type {
   TodoView,
   TranscriptHistoryResponse,
   TranscriptSearchResponse,
+  WorkstreamPeerEdgesResponse,
+  WorkstreamExperimentLogsResponse,
   WorkstreamTodosView,
 } from "../../shared/types.ts";
 import type { TimelineResponse } from "../../shared/timeline.ts";
@@ -168,6 +185,31 @@ export function deleteIdeaLink(id: string, expectedRevision: number): Promise<{ 
   return request("DELETE", `/api/idea-links/${id}`, { expectedRevision });
 }
 
+// M5b: Passive peer mailbox & Edge Activity (human read cursor independent of agent inbox).
+
+export function listWorkstreamPeerEdges(workstreamId: string): Promise<WorkstreamPeerEdgesResponse> {
+  return request("GET", `/api/workstreams/${encodeURIComponent(workstreamId)}/peer-edges`);
+}
+
+export function getPeerEdgeActivity(
+  edgeKey: string,
+  workstreamId?: string,
+  limit?: number,
+): Promise<EdgeActivityResponse> {
+  const params = new URLSearchParams();
+  if (workstreamId) params.set("workstreamId", workstreamId);
+  if (limit !== undefined) params.set("limit", String(limit));
+  const qs = params.toString();
+  return request("GET", `/api/peer-edges/${encodeURIComponent(edgeKey)}/activity${qs ? `?${qs}` : ""}`);
+}
+
+export function markPeerEdgeRead(
+  edgeKey: string,
+  body: PeerEdgeMarkReadRequest = {},
+): Promise<PeerEdgeMarkReadResponse> {
+  return request("POST", `/api/peer-edges/${encodeURIComponent(edgeKey)}/mark-read`, body);
+}
+
 // Advisory board (Step 1, docs/advisory-board-api.md).
 
 export function getAdvisoryBoard(workstreamId: string, topicId?: string): Promise<BoardReadView> {
@@ -242,7 +284,7 @@ export function undoWorkstreamTodo(workstreamId: string, body: TodoUndoRequest):
   return request("POST", `/api/workstreams/${workstreamId}/todos/undo`, body);
 }
 
-// M2a: Single-store transcript search, on-demand history, and three-state attention triage.
+// M2a: Separate-cache transcript search, on-demand history, and three-state attention triage.
 
 export function searchTranscripts(
   q: string,
@@ -275,4 +317,70 @@ export function markTriageRead(body: MarkReadRequest): Promise<MarkReadResponse>
 
 export function rebuildTranscriptIndex(): Promise<{ rebuilt: boolean; triage: AttentionTriageSnapshot }> {
   return request("POST", "/api/triage/rebuild");
+}
+
+// M4c: Dedicated read-only phone projection management (desktop 127.0.0.1 control API only).
+
+export function getPhoneStatus(): Promise<PhoneStatusView> {
+  return request("GET", "/api/phone/status");
+}
+
+export function issuePhoneCredential(body: PhoneCredentialCreateRequest): Promise<PhoneCredentialCreateResponse> {
+  return request("POST", "/api/phone/credentials", body);
+}
+
+export function revokePhoneCredential(id: string): Promise<PhoneCredentialRevokeResponse> {
+  return request("DELETE", `/api/phone/credentials/${id}`);
+}
+
+// M4b: Bounded registered experiment logs & structured metrics (never placed in Snapshot/SSE).
+
+export function listExperimentLogs(workstreamId: string): Promise<WorkstreamExperimentLogsResponse> {
+  return request("GET", `/api/workstreams/${workstreamId}/experiment-logs`);
+}
+
+export function registerExperimentLog(
+  workstreamId: string,
+  body: RegisterExperimentLogRequest,
+): Promise<{ source: ExperimentLogSourceView }> {
+  return request("POST", `/api/workstreams/${workstreamId}/experiment-logs`, body);
+}
+
+export function deleteExperimentLog(sourceId: string): Promise<{ sourceId: string; deleted: true }> {
+  return request("DELETE", `/api/experiment-logs/${sourceId}`);
+}
+
+export function tailExperimentLog(sourceId: string, bytes?: number): Promise<ExperimentLogTailResponse> {
+  const qs = bytes !== undefined ? `?bytes=${encodeURIComponent(String(bytes))}` : "";
+  return request("GET", `/api/experiment-logs/${sourceId}/tail${qs}`);
+}
+
+export function readExperimentMetrics(
+  sourceId: string,
+  opts: { runId?: string; bytes?: number } = {},
+): Promise<ExperimentLogMetricsResponse> {
+  const params = new URLSearchParams();
+  if (opts.runId) params.set("runId", opts.runId);
+  if (opts.bytes !== undefined) params.set("bytes", String(opts.bytes));
+  const qs = params.toString();
+  return request("GET", `/api/experiment-logs/${sourceId}/metrics${qs ? `?${qs}` : ""}`);
+}
+
+// M3: Read-only push notification status and durable delivery log.
+
+export function readNotificationStatus(): Promise<NotificationStatusView> {
+  return request("GET", "/api/notifications/status");
+}
+
+export function readNotificationDeliveries(opts?: {
+  limit?: number;
+  channel?: NotificationChannel;
+  status?: NotificationDeliveryStatus;
+}): Promise<NotificationDeliveriesResponse> {
+  const params = new URLSearchParams();
+  if (opts?.limit !== undefined) params.set("limit", String(opts.limit));
+  if (opts?.channel) params.set("channel", opts.channel);
+  if (opts?.status) params.set("status", opts.status);
+  const qs = params.toString();
+  return request("GET", `/api/notifications/deliveries${qs ? `?${qs}` : ""}`);
 }

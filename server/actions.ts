@@ -543,7 +543,7 @@ export function ideaAction(ctx: ActionContext, body: Partial<IdeaRequest>): unkn
           .map((m) => ({ from: m.from_agent_id, to: m.to_agent_id, error: m.error, sentAt: m.sent_at })),
         launchArgsByPane: ctx.launchArgsByPane,
       });
-      return { ...report, usage: ctx.usage ?? [] };
+      return { ...report, usage: ctx.usage ?? [], peerDigest: ctx.registry.peerMailbox.workstreamDigest(ws.id) };
     }
     default:
       throw new RegistryError(400, "op must be list, propose, finding, status, assign, unassign, explain, health or dispatch");

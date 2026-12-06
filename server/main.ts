@@ -22,6 +22,7 @@ import type {
   BoardView,
   BoardSeatView,
   BoardTopicView,
+  PeerEdgeCountSummary,
   TodoSummaryView,
   AttentionTriageSnapshot,
 } from "../shared/types.ts";
@@ -75,15 +76,24 @@ import type { BoardActionContext } from "./boardActions.ts";
 import type { BoardFlowContext } from "./boardStore.ts";
 import { handleBoardRoute, type BoardRouteContext } from "./boardRoutes.ts";
 import { handleIdeaLinkRoute, type IdeaLinkRouteContext } from "./ideaLinkRoutes.ts";
+import { formatInboxPickup } from "./peerMailbox.ts";
+import { handlePeerMailboxRoute, type PeerMailboxRouteContext } from "./peerMailboxRoutes.ts";
 import { handleTodoRoute, type TodoRouteContext } from "./todoRoutes.ts";
 import { TranscriptIndexer } from "./transcriptIndexer.ts";
 import { handleTranscriptRoute, type TranscriptRouteContext } from "./transcriptRoutes.ts";
+import { ExperimentLogReader } from "./experimentLogReader.ts";
+import { handleExperimentLogRoute, type ExperimentLogRouteContext } from "./experimentLogRoutes.ts";
+import { isRemoteExperimentLogsEnabled, loadExperimentRootsConfig } from "./experimentRootsConfig.ts";
 import { interruptTopic, onBoardSnapshot, onSeatBoardReply, onUserBoardMessage, reviveBoardSeat, startBoardSeat, synthesizeTopic } from "./boardFlow.ts";
 import { BoardOutboxWatcher, collectOutboxTargets } from "./boardOutbox.ts";
 import { remoteInventorySignature } from "../shared/remoteHosts.ts";
 import { loadRemoteHostsConfig } from "./remoteHostsConfig.ts";
 import { RemoteHostMonitor } from "./remoteInventory.ts";
 import { handleRemoteInventoryRoute } from "./remoteInventoryRoutes.ts";
+import { createPhoneProjectionServer, loadPhoneProjectionConfig } from "./phoneServer.ts";
+import { handlePhoneAdminRoute, type PhoneAdminRouteContext } from "./phoneAdminRoutes.ts";
+import { NotificationDispatcher } from "./notificationDispatcher.ts";
+import { handleNotificationRoute } from "./notificationRoutes.ts";
 
 const HOST = "127.0.0.1";
 const PORT = Number(process.env.AM_PORT ?? 7777);
@@ -163,6 +173,32 @@ const remoteMonitor = new RemoteHostMonitor({
   configError: remoteConfig.error,
   onChange: scheduleRefresh,
 });
+/** Dedicated read-only M4c phone projection listener (strictly disabled by default). */
+const phoneConfig = loadPhoneProjectionConfig(process.env, PORT);
+const phoneServer = createPhoneProjectionServer({
+  config: phoneConfig,
+  credentials: registry.phoneCredentials,
+  getSnapshot: () => snapshot,
+});
+
+/** M4b bounded experiment log reader: local-first, remote gated disabled by default (AM_REMOTE_LOGS_ENABLED=1). */
+const experimentRootsConfig = loadExperimentRootsConfig();
+if (experimentRootsConfig.error) {
+  console.error("experiment roots config:", experimentRootsConfig.error);
+}
+const experimentLogReader = new ExperimentLogReader({
+  getRootsConfig: () => experimentRootsConfig.config,
+  getRemoteHostsConfig: () => remoteConfig.config,
+  remoteEnabled: isRemoteExperimentLogsEnabled(),
+  remoteTransport: null,
+});
+
+/** Isolated M3 push notification dispatcher (disabled by default; runs off the 5 s refresh/inbox loop). */
+const notificationDispatcher = new NotificationDispatcher({
+  store: registry.notifications,
+  env: process.env,
+  uiBaseUrl: `http://${HOST}:${PORT}`,
+});
 
 const dispatchRuntime = createDispatchRuntime({
   registry,
@@ -236,6 +272,7 @@ async function refresh(): Promise<void> {
   let boardTopics: BoardTopicView[] = [];
   let todoCounts: Record<string, TodoSummaryView> = {};
   let triage: AttentionTriageSnapshot | undefined;
+  let peerEdgeCounts: Record<string, PeerEdgeCountSummary> = {};
   const health = [...raw.health];
   try {
     const herdrOk = raw.health.some((h) => h.source === "herdr" && h.ok);
@@ -320,6 +357,7 @@ async function refresh(): Promise<void> {
         err instanceof Error ? err.message : err,
       );
     }
+    peerEdgeCounts = registry.peerMailbox.workstreamCounts();
     health.push({ source: "registry", ok: true, error: null, count: agents.length });
   } catch (err) {
     health.push({ source: "registry", ok: false, error: err instanceof Error ? err.message : String(err), count: 0 });
@@ -347,11 +385,13 @@ async function refresh(): Promise<void> {
     ...(remoteInventory ? { remoteInventory } : {}),
     todoCounts,
     ...(triage ? { triage } : {}),
+    peerEdgeCounts,
   };
   snapshot = next;
   await dispatchRuntime.syncLiveLaunchArgs(next, rawHerdrAgents).catch(() => undefined);
   notifyAuth(next);
   notifyOrchestrators(next, now);
+  notificationDispatcher.scheduleSync(next);
   if (raw.health.some((h) => h.source === "herdr" && h.ok)) {
     const tabs = await listTabs(null, HERDR_SOCKET).catch(() => []);
     if (tabs.some((t) => t.label === "workers")) {
@@ -361,6 +401,7 @@ async function refresh(): Promise<void> {
   }
   runBoardSnapshot(next);
   await syncOutboxWatchers(next);
+  phoneServer?.broadcast(next);
 
   // Compare without the timestamp, so clients only get real changes.
   const body = JSON.stringify({
@@ -377,6 +418,7 @@ async function refresh(): Promise<void> {
     remoteInventory: remoteInventorySignature(remoteInventory),
     todoCounts,
     triage: triage ? { revision: triage.revision, totalUnread: triage.totalUnread, totalNew: triage.totalNew } : null,
+    peerEdgeCounts,
   });
   if (body === snapshotBody) return;
   snapshotBody = body;
@@ -626,6 +668,21 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
     return;
   }
   if (handleRemoteInventoryRoute({ getInventory: () => remoteMonitor.getSnapshot(Date.now()), sendJson }, req, res, url, method)) return;
+  if (
+    handleNotificationRoute(
+      {
+        getStatus: () => notificationDispatcher.getStatus(Date.now()),
+        listDeliveries: (opts) => notificationDispatcher.listDeliveries(opts),
+        sendJson,
+      },
+      req,
+      res,
+      url,
+      method,
+    )
+  ) {
+    return;
+  }
   if (method === "GET" && url.pathname === "/api/events") {
     res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" });
     res.write(`data: ${JSON.stringify(snapshot)}\n\n`);
@@ -649,8 +706,11 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
   }
   if (await handleBoardRoute(boardRouteContext(), req, res, url, method)) return;
   if (await handleIdeaLinkRoute(ideaLinkRouteContext(), req, res, url, method)) return;
+  if (await handlePeerMailboxRoute(peerMailboxRouteContext(), req, res, url, method)) return;
   if (await handleTodoRoute(todoRouteContext(), req, res, url, method)) return;
   if (await handleTranscriptRoute(transcriptRouteContext(), req, res, url, method)) return;
+  if (await handlePhoneAdminRoute(phoneAdminRouteContext(), req, res, url, method)) return;
+  if (await handleExperimentLogRoute(experimentLogRouteContext(), req, res, url, method)) return;
   if (url.pathname.startsWith("/api/act/") || url.pathname.startsWith("/api/workstreams") || url.pathname.startsWith("/api/ideas")) {
     await handleWrites(req, res, url, method);
     return;
@@ -762,6 +822,37 @@ function todoRouteContext(): TodoRouteContext {
   };
 }
 
+function phoneAdminRouteContext(): PhoneAdminRouteContext {
+  return {
+    credentials: registry.phoneCredentials,
+    config: phoneConfig,
+    isListening: () => Boolean(phoneServer?.isListening),
+    getBoundHost: () => phoneServer?.host ?? null,
+    getBoundPort: () => phoneServer?.port ?? null,
+    activeStreamCount: () => phoneServer?.activeStreamCount() ?? 0,
+    onRevoke: (credentialId) => phoneServer?.disconnectCredential(credentialId) ?? 0,
+    sendJson,
+    readJson,
+  };
+}
+
+function experimentLogRouteContext(): ExperimentLogRouteContext {
+  return {
+    registry,
+    reader: experimentLogReader,
+    getRootsConfig: () => experimentRootsConfig.config,
+    getRemoteHostsConfig: () => remoteConfig.config,
+    getActorsContext: () => ({
+      agents: snapshot.agents,
+      workstreams: snapshot.workstreams ?? [],
+      ideas: snapshot.ideas,
+      boardSeats: snapshot.boardSeats,
+    }),
+    sendJson,
+    readJson,
+  };
+}
+
 function boardRouteContext(): BoardRouteContext {
   return {
     actionContext,
@@ -797,6 +888,15 @@ function transcriptRouteContext(): TranscriptRouteContext {
     getAgents: () => snapshot.agents,
     getWorkstreams: () => snapshot.workstreams ?? [],
     getIdeas: () => snapshot.ideas ?? [],
+    refresh,
+    sendJson,
+    readJson,
+  };
+}
+
+function peerMailboxRouteContext(): PeerMailboxRouteContext {
+  return {
+    actionContext,
     refresh,
     sendJson,
     readJson,
@@ -857,17 +957,7 @@ async function handleWrites(req: http.IncomingMessage, res: http.ServerResponse,
       }
       const rows = registry.inbox(me.id);
       if (url.searchParams.get("peek") !== "1") registry.markRead(rows.map((r) => r.id));
-      const messages = rows.map((r) => {
-        const s = r.from_agent_id ? snapshot.agents.find((a) => a.id === r.from_agent_id) : undefined;
-        const from = r.from_agent_id ? (s?.title ?? r.from_agent_id.slice(0, 8)) : r.via === "web" ? "the user" : "the Agent Manager";
-        return { from, fromRef: s ? (livePaneOf(s) ?? s.key) : null, text: r.text, sentAt: r.sent_at };
-      });
-      const text = messages.length
-        ? `[Agent Manager] ${messages.length} message${messages.length === 1 ? "" : "s"} (reply: agent-manager skill, send to the ref)\n` +
-          messages
-            .map((m) => `- from ${m.from}${m.fromRef ? ` (ref ${m.fromRef})` : ""}, ${new Date(m.sentAt).toLocaleString()}: ${m.text}`)
-            .join("\n")
-        : "";
+      const { messages, text } = formatInboxPickup(rows, snapshot.agents, registry.peerMailbox);
       if (rows.length) scheduleRefresh();
       sendJson(res, 200, { agent: me.key, messages, text });
       return;
@@ -1266,6 +1356,7 @@ watcher.start();
 outboxWatcher.start();
 remoteMonitor.start();
 transcriptIndexer.start(4000, scheduleRefresh);
+notificationDispatcher.start();
 setInterval(scheduleRefresh, POLL_MS);
 // Keep SSE connections open through idle proxies and browsers.
 setInterval(() => {
@@ -1287,12 +1378,29 @@ server.listen(PORT, HOST, () => {
   }
 });
 
+if (phoneServer) {
+  phoneServer
+    .listen()
+    .then(({ host, port }) => {
+      console.log(
+        `phone projection (read-only) on http://${host}:${port}/phone (allowed hosts: ${phoneConfig.allowedHosts.join(", ")})`,
+      );
+    })
+    .catch((err) => {
+      console.error("phone projection listener failed to start:", err instanceof Error ? err.message : err);
+    });
+} else if (phoneConfig.enabled && phoneConfig.configError) {
+  console.error("phone projection listener disabled:", phoneConfig.configError);
+}
+
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.on(signal, () => {
     watcher.stop();
     outboxWatcher.stop();
     remoteMonitor.stop();
     transcriptIndexer.stop();
+    void phoneServer?.close();
+    notificationDispatcher.stop();
     server.close();
     registry.close();
     process.exit(0);
