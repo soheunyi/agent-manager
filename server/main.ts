@@ -11,6 +11,7 @@ import type {
   TaskRequest,
   WorkstreamView,
   IdeaView,
+  IdeaLinkView,
   AgentPatch,
   AgentStatus,
   AgentView,
@@ -71,6 +72,7 @@ import { loadRoleDefaults, orchestratorHerdrKind, orchestratorLaunchArgs } from 
 import type { BoardActionContext } from "./boardActions.ts";
 import type { BoardFlowContext } from "./boardStore.ts";
 import { handleBoardRoute, type BoardRouteContext } from "./boardRoutes.ts";
+import { handleIdeaLinkRoute, type IdeaLinkRouteContext } from "./ideaLinkRoutes.ts";
 import { interruptTopic, onBoardSnapshot, onSeatBoardReply, onUserBoardMessage, reviveBoardSeat, startBoardSeat, synthesizeTopic } from "./boardFlow.ts";
 import { BoardOutboxWatcher, collectOutboxTargets } from "./boardOutbox.ts";
 
@@ -189,6 +191,7 @@ async function refresh(): Promise<void> {
   let followedUnavailable: FollowedUnavailable[] = [];
   let workstreams: WorkstreamView[] = [];
   let ideas: IdeaView[] = [];
+  let ideaLinks: IdeaLinkView[] = [];
   let rootFindings: Snapshot["rootFindings"] = {};
   let boards: BoardView[] = [];
   let boardSeats: BoardSeatView[] = [];
@@ -258,6 +261,7 @@ async function refresh(): Promise<void> {
     workstreams = registry
       .listWorkstreams()
       .map((w) => ({ id: w.id, name: w.name, mainId: w.main_agent_id, threadIds: w.thread_ids, orchestratorId: w.orchestrator_id ?? null }));
+    ideaLinks = registry.ideaLinks.listLinks();
     rootFindings = Object.fromEntries(workstreams.flatMap((w) => (finds.has(w.id) ? [[w.id, findView(finds.get(w.id))!]] : [])));
     // Workstream threads that the readers could not find.
     registry.rememberThreadTitles(agents);
@@ -283,6 +287,7 @@ async function refresh(): Promise<void> {
     followedUnavailable,
     workstreams,
     ideas,
+    ideaLinks,
     rootFindings,
     usage,
     boards,
@@ -310,6 +315,7 @@ async function refresh(): Promise<void> {
     followedUnavailable,
     workstreams,
     ideas,
+    ideaLinks,
     rootFindings,
     boards,
     boardSeats,
@@ -584,6 +590,7 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
     return;
   }
   if (await handleBoardRoute(boardRouteContext(), req, res, url, method)) return;
+  if (await handleIdeaLinkRoute(ideaLinkRouteContext(), req, res, url, method)) return;
   if (url.pathname.startsWith("/api/act/") || url.pathname.startsWith("/api/workstreams") || url.pathname.startsWith("/api/ideas")) {
     await handleWrites(req, res, url, method);
     return;
@@ -700,6 +707,15 @@ function boardRouteContext(): BoardRouteContext {
     },
     refresh,
     scheduleRefresh,
+    sendJson,
+    readJson,
+  };
+}
+
+function ideaLinkRouteContext(): IdeaLinkRouteContext {
+  return {
+    actionContext,
+    refresh,
     sendJson,
     readJson,
   };

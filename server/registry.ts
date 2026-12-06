@@ -8,6 +8,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { IDEA_STATUSES, ROLES, type AgentPatch, type AgentView, type IdeaPending, type IdeaStatus, type Role } from "../shared/types.ts";
 import { BoardStore, deleteWorkstreamBoards, migrateBoardTables } from "./boardStore.ts";
+import { IdeaLinkStore, deleteIdeaLinksForIdea, deleteWorkstreamIdeaLinks, migrateIdeaLinkTables } from "./ideaLinks.ts";
 import { codexPaneSession, codexThreadNames, titleName, type CodexPaneSessionMatch } from "./codexThreads.ts";
 import { herdrProduct } from "./snapshot.ts";
 import type { AgySessionCheckInput, AgySessionVerdict } from "./sources/agyCli.ts";
@@ -190,6 +191,7 @@ const rowRegistry = new WeakMap<RegistryRow, Registry>();
 export class Registry {
   private readonly db: DatabaseSync;
   readonly boards: BoardStore;
+  readonly ideaLinks: IdeaLinkStore;
   /** Agent id -> last recorded status. Loaded lazily from status_events. */
   private lastStatus: Map<string, string> | null = null;
   private lastPruneAt = 0;
@@ -320,6 +322,17 @@ export class Registry {
     if (!msgCols.includes("read_at")) this.db.exec("alter table messages add column read_at integer");
     migrateBoardTables(this.db);
     this.boards = new BoardStore(this.db);
+    migrateIdeaLinkTables(this.db);
+    this.ideaLinks = new IdeaLinkStore(this.db);
+    if (file !== ":memory:") {
+      for (const p of [file, `${file}-wal`, `${file}-shm`]) {
+        try {
+          fs.chmodSync(p, 0o600);
+        } catch {
+          // WAL/SHM may not exist yet; ignore missing files.
+        }
+      }
+    }
   }
 
   /** Underlying SQLite handle (shared with BoardStore and migrations). */
@@ -1387,6 +1400,7 @@ export class Registry {
         this.db.prepare("delete from agent_ideas where idea_id = ?").run(ideaId);
       }
       this.db.prepare("delete from ideas where workstream_id = ?").run(id);
+      deleteWorkstreamIdeaLinks(this.db, id);
       deleteWorkstreamBoards(this.db, id);
       this.db.prepare("delete from workstream_threads where workstream_id = ?").run(id);
       this.db.prepare("delete from workstreams where id = ?").run(id);
@@ -1590,14 +1604,22 @@ export class Registry {
     return { ...row, ...next, updated_at: now };
   }
 
-  /** Deletes an idea with no sub-ideas, with its findings and agent links. */
+  /** Deletes an idea with no sub-ideas, with its findings, collab links and agent links. */
   deleteIdea(id: string): void {
     if (!this.getIdea(id)) throw new RegistryError(404, "unknown idea");
     const kids = this.db.prepare("select count(*) as n from ideas where parent_id = ?").get(id) as { n: number };
     if (kids.n > 0) throw new RegistryError(409, "delete or move its sub-ideas first");
-    this.db.prepare("delete from idea_findings where idea_id = ?").run(id);
-    this.db.prepare("delete from agent_ideas where idea_id = ?").run(id);
-    this.db.prepare("delete from ideas where id = ?").run(id);
+    this.db.exec("begin");
+    try {
+      this.db.prepare("delete from idea_findings where idea_id = ?").run(id);
+      this.db.prepare("delete from agent_ideas where idea_id = ?").run(id);
+      deleteIdeaLinksForIdea(this.db, id);
+      this.db.prepare("delete from ideas where id = ?").run(id);
+      this.db.exec("commit");
+    } catch (err) {
+      this.db.exec("rollback");
+      throw err;
+    }
   }
 
   addFinding(nodeId: string, text: unknown, by: string, now = Date.now()): FindingRow {

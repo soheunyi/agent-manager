@@ -14,6 +14,7 @@ import type {
   BoardUserMessageRequest,
   FindingView,
   IdeaDetail,
+  IdeaLinkView,
   IdeaStatus,
   IdeaView,
   MessageView,
@@ -52,6 +53,35 @@ export function validateFixtureDataset(raw: unknown): raw is FixtureDataset {
   if (!d.boards || typeof d.boards !== "object") return false;
   if (!d.boardTopics || typeof d.boardTopics !== "object") return false;
   return true;
+}
+
+function parseFixtureExpectedRevision(body: unknown, searchParams: URLSearchParams): number | undefined {
+  let bodyRev: number | undefined;
+  if (body && typeof body === "object" && !Array.isArray(body)) {
+    const raw = (body as Record<string, unknown>).expectedRevision;
+    if (raw !== undefined && raw !== null) {
+      if (typeof raw !== "number" || !Number.isInteger(raw) || raw < 1) {
+        throw new Error("expectedRevision must be a positive integer");
+      }
+      bodyRev = raw;
+    }
+  }
+  let queryRev: number | undefined;
+  const qRaw = searchParams.get("expectedRevision");
+  if (qRaw !== null) {
+    if (!/^[1-9]\d*$/.test(qRaw)) {
+      throw new Error("expectedRevision must be a positive integer");
+    }
+    const n = Number(qRaw);
+    if (!Number.isSafeInteger(n) || n < 1) {
+      throw new Error("expectedRevision must be a positive integer");
+    }
+    queryRev = n;
+  }
+  if (bodyRev !== undefined && queryRev !== undefined && bodyRev !== queryRev) {
+    throw new Error("conflicting expectedRevision values");
+  }
+  return bodyRev ?? queryRev;
 }
 
 export class FixtureStore {
@@ -496,6 +526,7 @@ export class FixtureStore {
           throw new Error("Delete or move sub-ideas before deleting this idea");
         }
         this.snapshot.ideas = allIdeas.filter((i) => i.id !== id);
+        this.snapshot.ideaLinks = (this.snapshot.ideaLinks ?? []).filter((l) => l.ideaAId !== id && l.ideaBId !== id);
         this.snapshot.generatedAt = Date.now();
         this.emit();
         return { ok: true } as T;
@@ -512,6 +543,7 @@ export class FixtureStore {
           idea.pendingReason = null;
         } else if (idea.pending === "new") {
           this.snapshot.ideas = allIdeas.filter((i) => i.id !== id);
+          this.snapshot.ideaLinks = (this.snapshot.ideaLinks ?? []).filter((l) => l.ideaAId !== id && l.ideaBId !== id);
         } else {
           idea.pending = null;
           idea.pendingReason = null;
@@ -519,6 +551,121 @@ export class FixtureStore {
         this.snapshot.generatedAt = Date.now();
         this.emit();
         return { ok: true } as T;
+      }
+    }
+
+    // Idea collab links (M5a)
+    if (pathname === "/api/idea-links") {
+      const links = this.snapshot.ideaLinks ?? [];
+      if (method === "GET") {
+        const wsId = url.searchParams.get("workstreamId");
+        return structuredClone(wsId ? links.filter((l) => l.workstreamId === wsId) : links) as T;
+      }
+      if (method === "POST") {
+        const { ideaA, ideaB, rationale } = (body ?? {}) as { ideaA?: string; ideaB?: string; rationale?: string };
+        if (!ideaA || !ideaB || ideaA === ideaB) throw new Error("Two distinct ideas are required");
+        const allIdeas = this.snapshot.ideas ?? [];
+        const aRow = allIdeas.find((i) => i.id === ideaA);
+        const bRow = allIdeas.find((i) => i.id === ideaB);
+        if (!aRow || !bRow) throw new Error("Unknown idea");
+        if (aRow.workstreamId !== bRow.workstreamId) throw new Error("Collab links must connect ideas in the same workstream");
+        const [ca, cb] = ideaA < ideaB ? [ideaA, ideaB] : [ideaB, ideaA];
+        const existing = links.find((l) => l.ideaAId === ca && l.ideaBId === cb);
+        const now = Date.now();
+        if (existing) {
+          if (existing.status !== "approved") {
+            existing.status = "approved";
+            existing.approvedBy = "user";
+            existing.approvedAt = now;
+            existing.revokedBy = null;
+            existing.revokedAt = null;
+            if (rationale?.trim()) existing.rationale = rationale.trim();
+            existing.revision += 1;
+          }
+          this.snapshot.generatedAt = now;
+          this.emit();
+          return structuredClone({ link: existing, created: false }) as T;
+        }
+        const created: IdeaLinkView = {
+          id: this.uid("link"),
+          workstreamId: aRow.workstreamId,
+          ideaAId: ca,
+          ideaBId: cb,
+          status: "approved",
+          rationale: rationale?.trim() || null,
+          proposedBy: null,
+          proposedAt: null,
+          approvedBy: "user",
+          approvedAt: now,
+          revokedBy: null,
+          revokedAt: null,
+          revision: 1,
+        };
+        this.snapshot.ideaLinks = [...links, created];
+        this.snapshot.generatedAt = now;
+        this.emit();
+        return structuredClone({ link: created, created: true }) as T;
+      }
+    }
+    const linkMatch = pathname.match(/^\/api\/idea-links\/([^/]+)(?:\/(approve|revoke))?$/);
+    if (linkMatch) {
+      const id = decodeURIComponent(linkMatch[1]!);
+      const op = linkMatch[2];
+      const links = this.snapshot.ideaLinks ?? [];
+      const link = links.find((l) => l.id === id);
+      const now = Date.now();
+      if (!op && method === "DELETE") {
+        if (body && typeof body === "object" && !Array.isArray(body) && (body as Record<string, unknown>).expectedRevision === null) {
+          throw new Error("expectedRevision must be a positive integer");
+        }
+        const expectedRevision = parseFixtureExpectedRevision(body, url.searchParams);
+        if (expectedRevision === undefined) {
+          throw new Error("expectedRevision is required");
+        }
+        if (!link) throw new Error(`Fixture idea link not found: ${id}`);
+        if (link.revision !== expectedRevision) {
+          throw new Error("idea link changed since the page showed it; look again");
+        }
+        if (link.status !== "revoked") {
+          throw new Error("only revoked idea links can be removed");
+        }
+        this.snapshot.ideaLinks = links.filter((l) => l.id !== id);
+        this.snapshot.generatedAt = now;
+        this.emit();
+        return { id } as T;
+      }
+      if (!link) throw new Error(`Fixture idea link not found: ${id}`);
+      if (op === "approve" && method === "POST") {
+        const expectedRevision = parseFixtureExpectedRevision(body, url.searchParams);
+        if (expectedRevision !== undefined && link.revision !== expectedRevision) {
+          throw new Error("idea link changed since the page showed it; look again");
+        }
+        if (link.status !== "approved") {
+          link.status = "approved";
+          link.approvedBy = "user";
+          link.approvedAt = now;
+          link.revokedBy = null;
+          link.revokedAt = null;
+          link.revision += 1;
+        }
+        this.snapshot.generatedAt = now;
+        this.emit();
+        return structuredClone(link) as T;
+      }
+      if (op === "revoke" && method === "POST") {
+        const expectedRevision = parseFixtureExpectedRevision(body, url.searchParams);
+        if (expectedRevision !== undefined && link.revision !== expectedRevision) {
+          throw new Error("idea link changed since the page showed it; look again");
+        }
+        if (link.status !== "revoked") {
+          link.status = "revoked";
+          link.revokedBy = "user";
+          link.revokedAt = now;
+          link.revision += 1;
+        }
+        this.snapshot.generatedAt = now;
+        this.emit();
+        return structuredClone(link) as T;
       }
     }
 

@@ -734,6 +734,7 @@ export function App() {
             workstreams={workstreams}
             actions={workstreamActions}
             ideas={snapshot.ideas ?? []}
+            ideaLinks={snapshot.ideaLinks ?? []}
             boardSeats={boardSeats}
             rootFindings={snapshot.rootFindings ?? {}}
             flash={flash}
