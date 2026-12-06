@@ -870,6 +870,17 @@ export interface TranscriptSearchResponse {
   total: number;
 }
 
+export interface TranscriptSessionMetaView {
+  sessionId: string;
+  provider: TranscriptProvider;
+  sourceSessionId: string;
+  title: string;
+  firstAt: number | null;
+  lastAt: number | null;
+  totalMessages: number;
+  retainedMessages: number;
+}
+
 export interface TranscriptHistoryResponse {
   sessionId: string;
   coverage: TranscriptCoverage;
@@ -878,6 +889,7 @@ export interface TranscriptHistoryResponse {
   latestAssistantSeq: number;
   latestAssistantUid?: string | null;
   humanSeenSeq: number;
+  sessionMeta?: TranscriptSessionMetaView | null;
 }
 
 export interface MarkReadItem {

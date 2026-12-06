@@ -11,7 +11,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { TranscriptProvider } from "../shared/types.ts";
-import type { IndexScanMode, InsertTranscriptMessage, TranscriptStore } from "./transcriptStore.ts";
+import type { CacheMaintenanceReport, IndexScanMode, InsertTranscriptMessage, TranscriptStore } from "./transcriptStore.ts";
 
 export const DEFAULT_CODEX_SESSIONS_DIR = path.join(os.homedir(), ".codex", "sessions");
 export const DEFAULT_CLAUDE_PROJECTS_DIR = path.join(os.homedir(), ".claude", "projects");
@@ -22,12 +22,11 @@ const DEFAULT_MAX_LINE_BYTES = 1024 * 1024; // 1 MiB cap per single JSONL record
 const DEFAULT_MAX_BODY_CHARS = 64_000;
 const DEFAULT_YIELD_EVERY_FILES = 8;
 const DEFAULT_YIELD_EVERY_DIRS = 8;
-export const DEFAULT_BACKFILL_DAYS = 30;
-const DAY_MS = 24 * 60 * 60 * 1000;
 
 interface FileMeta {
   sessionId?: string;
   modern?: boolean;
+  title?: string;
   headHash?: string;
   headLen?: number;
 }
@@ -39,27 +38,21 @@ export interface IndexerOptions {
   maxLineBytes?: number;
   yieldEveryFiles?: number;
   yieldEveryDirs?: number;
-  /**
-   * Bounded historical backfill window in days (default: 30).
-   * Only files with mtime >= now - backfillDays * 86400s are eligible on first boot and ordinary polls.
-   * When an older skipped session later resumes (new write updates its mtime into the window), it is picked up automatically.
-   * Pass `0` or `null` to disable the age window explicitly.
-   */
-  backfillDays?: number | null;
   yieldBetweenChunks?: () => Promise<void>;
   now?: () => number;
 }
 
 export interface ScanReport {
   filesDiscovered: number;
-  filesEligible: number;
-  filesSkippedOld: number;
-  includedBytes: number;
   filesScanned: number;
+  includedBytes: number;
   messagesInserted: number;
+  messagesSkippedOld: number;
   quietSeed: boolean;
   chunksProcessed: number;
-  backfillDays: number | null;
+  retentionDays: number | null;
+  maxCacheBytes: number | null;
+  maintenance: CacheMaintenanceReport | null;
 }
 
 const IGNORED_PREFIXES = [
@@ -197,6 +190,12 @@ export function parseTranscriptRecord(
 
   // Claude Code JSONL
   if (record.isSidechain === true || record.isMeta === true) return null;
+  if (typ === "custom-title") {
+    if (typeof record.customTitle === "string" && record.customTitle.trim()) {
+      meta.title = record.customTitle.trim().slice(0, 240);
+    }
+    return null;
+  }
   if (typ !== "user" && typ !== "assistant") return null;
 
   if (!meta.sessionId) {
@@ -235,6 +234,7 @@ export function parseTranscriptRecord(
     at,
     sourcePath: filePath,
     sourceOffset: lineOffset,
+    ...(meta.title ? { titleHint: meta.title } : {}),
   };
 }
 
@@ -288,7 +288,6 @@ export class TranscriptIndexer {
   private readonly maxLineBytes: number;
   private readonly yieldEveryFiles: number;
   private readonly yieldEveryDirs: number;
-  private readonly backfillDays: number | null;
   private readonly yieldFn: () => Promise<void>;
   private readonly nowFn: () => number;
   private running = false;
@@ -297,6 +296,7 @@ export class TranscriptIndexer {
   private queuedScanOpts: { forceQuietSeed?: boolean; mode?: IndexScanMode } | null = null;
   private rebuildPending = false;
   private activeRebuild: Promise<ScanReport> | null = null;
+  private lastCacheRecreatedCount = 0;
   private timer: NodeJS.Timeout | null = null;
   private initialized = false;
 
@@ -308,19 +308,8 @@ export class TranscriptIndexer {
     this.maxLineBytes = Math.max(4096, opts.maxLineBytes ?? DEFAULT_MAX_LINE_BYTES);
     this.yieldEveryFiles = Math.max(1, opts.yieldEveryFiles ?? DEFAULT_YIELD_EVERY_FILES);
     this.yieldEveryDirs = Math.max(1, opts.yieldEveryDirs ?? DEFAULT_YIELD_EVERY_DIRS);
-    if (opts.backfillDays === null || opts.backfillDays === 0) {
-      this.backfillDays = null;
-    } else if (typeof opts.backfillDays === "number" && Number.isFinite(opts.backfillDays) && opts.backfillDays > 0) {
-      this.backfillDays = opts.backfillDays;
-    } else {
-      this.backfillDays = DEFAULT_BACKFILL_DAYS;
-    }
     this.yieldFn = opts.yieldBetweenChunks ?? (() => new Promise<void>((resolve) => setImmediate(resolve)));
     this.nowFn = opts.now ?? (() => Date.now());
-  }
-
-  getBackfillDays(): number | null {
-    return this.backfillDays;
   }
 
   /**
@@ -363,10 +352,9 @@ export class TranscriptIndexer {
         while (this.activeScan) {
           await this.activeScan.catch(() => undefined);
         }
-        this.store.rebuildIndex(this.nowFn());
+        this.store.rebuildIndex();
         this.rebuildPending = false;
         const report = await this.executeScanOnce({ mode: "rebuild" });
-        this.store.finalizeRebuildAnchors(this.nowFn());
         return report;
       } finally {
         this.rebuildPending = false;
@@ -420,56 +408,53 @@ export class TranscriptIndexer {
   private async runScanOnce(opts: { forceQuietSeed?: boolean; mode?: IndexScanMode }): Promise<ScanReport> {
     this.running = true;
     this.store.setIndexerStatus(true);
+    // Ensure disposable transcripts.db is open & healthy (recreates automatically if missing/corrupt!).
+    this.store.ensureMigrated();
+    const recreated = this.store.getCacheRecreatedCount() > this.lastCacheRecreatedCount;
+    this.lastCacheRecreatedCount = this.store.getCacheRecreatedCount();
+
     const epoch = this.store.getIndexEpoch();
     const shouldAbort = () => this.rebuildPending || this.store.getIndexEpoch() !== epoch;
+    const cacheEmpty = !this.store.hasIndexedFiles();
+    const hasExistingCursors = this.store.hasDurableCursors();
     const mode: IndexScanMode =
       opts.mode ??
-      (opts.forceQuietSeed === true
-        ? "initial_seed"
-        : opts.forceQuietSeed === false
-          ? "incremental"
-          : !this.initialized && !this.store.hasIndexedFiles()
-            ? "initial_seed"
-            : "incremental");
+      (recreated || (cacheEmpty && hasExistingCursors)
+        ? "rebuild"
+        : opts.forceQuietSeed === true
+          ? "initial_seed"
+          : opts.forceQuietSeed === false
+            ? "incremental"
+            : !this.initialized && cacheEmpty
+              ? "initial_seed"
+              : "incremental");
     const quietSeed = mode === "initial_seed";
-    const cutoffMs = this.backfillDays !== null ? this.nowFn() - this.backfillDays * DAY_MS : null;
     let filesDiscovered = 0;
-    let filesEligible = 0;
-    let filesSkippedOld = 0;
     let includedBytes = 0;
     let filesScanned = 0;
     let messagesInserted = 0;
+    let messagesSkippedOld = 0;
     let chunksProcessed = 0;
+    let maintenance: CacheMaintenanceReport | null = null;
+
+    const emptyReport = (): ScanReport => ({
+      filesDiscovered,
+      filesScanned,
+      includedBytes,
+      messagesInserted,
+      messagesSkippedOld,
+      quietSeed,
+      chunksProcessed,
+      retentionDays: this.store.getRetentionDays(),
+      maxCacheBytes: this.store.getMaxCacheBytes(),
+      maintenance,
+    });
 
     try {
       const codexFiles = await listJsonlFilesAsync(this.codexDir, 4, this.yieldEveryDirs, this.yieldFn, shouldAbort);
-      if (shouldAbort()) {
-        return {
-          filesDiscovered,
-          filesEligible,
-          filesSkippedOld,
-          includedBytes,
-          filesScanned,
-          messagesInserted,
-          quietSeed,
-          chunksProcessed,
-          backfillDays: this.backfillDays,
-        };
-      }
+      if (shouldAbort()) return emptyReport();
       const claudeFiles = await listJsonlFilesAsync(this.claudeDir, 2, this.yieldEveryDirs, this.yieldFn, shouldAbort);
-      if (shouldAbort()) {
-        return {
-          filesDiscovered,
-          filesEligible,
-          filesSkippedOld,
-          includedBytes,
-          filesScanned,
-          messagesInserted,
-          quietSeed,
-          chunksProcessed,
-          backfillDays: this.backfillDays,
-        };
-      }
+      if (shouldAbort()) return emptyReport();
       const files: Array<{ filePath: string; provider: TranscriptProvider }> = [
         ...codexFiles.map((filePath) => ({ filePath, provider: "codex" as const })),
         ...claudeFiles.map((filePath) => ({ filePath, provider: "claude" as const })),
@@ -481,24 +466,17 @@ export class TranscriptIndexer {
         if (shouldAbort()) break;
         try {
           const st = fs.statSync(filePath);
-          const alreadyTracked = Boolean(this.store.getFileState(filePath));
-          // Eligibility rule: file must have mtime inside the configured backfill window (or already be tracked).
-          // Skipped old files stay skipped on ordinary later polls until a new write updates their mtime!
-          if (cutoffMs !== null && st.mtimeMs < cutoffMs && !alreadyTracked) {
-            filesSkippedOld++;
-          } else {
-            filesEligible++;
-            includedBytes += st.size;
-            const res = await this.scanFile(filePath, provider, mode, epoch, shouldAbort);
-            if (res.scanned) filesScanned++;
-            messagesInserted += res.inserted;
-            chunksProcessed += res.chunks;
-          }
+          includedBytes += st.size;
+          const res = await this.scanFile(filePath, provider, mode, epoch, shouldAbort);
+          if (res.scanned) filesScanned++;
+          messagesInserted += res.inserted;
+          messagesSkippedOld += res.skippedOld;
+          chunksProcessed += res.chunks;
         } catch {
           // One unreadable/disappeared file never stalls other transcripts.
         }
         filesSinceYield++;
-        // Enforce yields across short, skipped-old, and unchanged files as well as multi-chunk files.
+        // Enforce yields across short and unchanged files as well as multi-chunk files.
         if (filesSinceYield >= this.yieldEveryFiles) {
           filesSinceYield = 0;
           await this.yieldFn();
@@ -506,20 +484,12 @@ export class TranscriptIndexer {
       }
 
       if (!shouldAbort()) {
+        // Enforce message-age retention and cache size cap (with FTS optimize + VACUUM) outside the 5 s refresh path.
+        maintenance = this.store.enforceRetentionAndCap(this.nowFn());
         this.initialized = true;
         this.store.setIndexerStatus(false, this.nowFn());
       }
-      return {
-        filesDiscovered,
-        filesEligible,
-        filesSkippedOld,
-        includedBytes,
-        filesScanned,
-        messagesInserted,
-        quietSeed,
-        chunksProcessed,
-        backfillDays: this.backfillDays,
-      };
+      return emptyReport();
     } finally {
       this.running = false;
       this.store.setIndexerStatus(false);
@@ -532,8 +502,8 @@ export class TranscriptIndexer {
     quietSeedOrMode: boolean | IndexScanMode,
     expectedEpoch = this.store.getIndexEpoch(),
     shouldAbort: () => boolean = () => this.rebuildPending || this.store.getIndexEpoch() !== expectedEpoch,
-  ): Promise<{ scanned: boolean; inserted: number; chunks: number }> {
-    if (shouldAbort()) return { scanned: false, inserted: 0, chunks: 0 };
+  ): Promise<{ scanned: boolean; inserted: number; skippedOld: number; chunks: number }> {
+    if (shouldAbort()) return { scanned: false, inserted: 0, skippedOld: 0, chunks: 0 };
     const mode: IndexScanMode =
       typeof quietSeedOrMode === "boolean" ? (quietSeedOrMode ? "initial_seed" : "incremental") : quietSeedOrMode;
 
@@ -541,10 +511,11 @@ export class TranscriptIndexer {
     try {
       fd = fs.openSync(filePath, "r");
     } catch {
-      return { scanned: false, inserted: 0, chunks: 0 };
+      return { scanned: false, inserted: 0, skippedOld: 0, chunks: 0 };
     }
 
     let totalInserted = 0;
+    let totalSkippedOld = 0;
     let chunks = 0;
 
     try {
@@ -584,7 +555,7 @@ export class TranscriptIndexer {
       }
 
       if (offset >= fileSize) {
-        return { scanned: false, inserted: 0, chunks: 0 };
+        return { scanned: false, inserted: 0, skippedOld: 0, chunks: 0 };
       }
 
       const readBuf = Buffer.allocUnsafe(Math.min(this.maxChunkBytes, Math.max(4096, fileSize - offset)));
@@ -678,6 +649,7 @@ export class TranscriptIndexer {
           );
           if (res.staleEpoch) break;
           totalInserted += res.inserted;
+          totalSkippedOld += res.skippedOldMessages;
         }
 
         chunks++;
@@ -686,7 +658,7 @@ export class TranscriptIndexer {
         }
       }
 
-      return { scanned: true, inserted: totalInserted, chunks };
+      return { scanned: true, inserted: totalInserted, skippedOld: totalSkippedOld, chunks };
     } finally {
       try {
         fs.closeSync(fd);

@@ -100,15 +100,20 @@ const WEB_DIR = path.join(ROOT, "dist", "web");
 
 const token = loadOrCreateToken();
 const watcher = new HerdrWatcher(HERDR_SOCKET);
-const registry = new Registry(process.env.AM_REGISTRY ?? REGISTRY_FILE);
+const retentionDaysEnv = process.env.AM_TRANSCRIPT_RETENTION_DAYS;
+const maxCacheBytesEnv = process.env.AM_TRANSCRIPT_MAX_CACHE_BYTES;
+const registry = new Registry(process.env.AM_REGISTRY ?? REGISTRY_FILE, {
+  ...(retentionDaysEnv !== undefined && retentionDaysEnv.trim() !== ""
+    ? { retentionDays: Number(retentionDaysEnv) }
+    : {}),
+  ...(maxCacheBytesEnv !== undefined && maxCacheBytesEnv.trim() !== ""
+    ? { maxCacheBytes: Number(maxCacheBytesEnv) }
+    : {}),
+});
 registry.transcripts.ensureMigrated();
-const backfillDaysEnv = process.env.AM_TRANSCRIPT_BACKFILL_DAYS;
 const transcriptIndexer = new TranscriptIndexer(registry.transcripts, {
   codexDir: process.env.AM_CODEX_SESSIONS_DIR || undefined,
   claudeDir: process.env.AM_CLAUDE_PROJECTS_DIR || undefined,
-  ...(backfillDaysEnv !== undefined && backfillDaysEnv.trim() !== ""
-    ? { backfillDays: Number(backfillDaysEnv) }
-    : {}),
 });
 const outboxWatcher = new BoardOutboxWatcher({
   registry,

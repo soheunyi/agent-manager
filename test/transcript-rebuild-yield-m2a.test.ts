@@ -9,7 +9,8 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { Registry } from "../server/registry.ts";
-import { DEFAULT_BACKFILL_DAYS, TranscriptIndexer } from "../server/transcriptIndexer.ts";
+import { TranscriptIndexer } from "../server/transcriptIndexer.ts";
+import { DEFAULT_RETENTION_DAYS } from "../server/transcriptStore.ts";
 
 const tmpDirs: string[] = [];
 function makeTmpDir(): string {
@@ -259,7 +260,7 @@ describe("M2a PR #42 regressions", () => {
     reg.close();
   });
 
-  it("4. bounds first-boot backfill to configurable window (default 30d), keeps old files skipped on later polls, and picks up resumed old sessions", async () => {
+  it("4. retains message text by message age (default 30d) across mixed-age and resumed files while keeping older session metadata", async () => {
     const dir = makeTmpDir();
     const codexDir = path.join(dir, "codex");
     const claudeDir = path.join(dir, "claude");
@@ -268,69 +269,58 @@ describe("M2a PR #42 regressions", () => {
     fs.mkdirSync(claudeDir, { recursive: true });
 
     const now = Date.UTC(2026, 11, 5, 18, 0, 0);
-    const DAY = 24 * 60 * 60 * 1000;
 
-    const recentFile = path.join(leaf, "recent.jsonl");
+    const oldOnlyFile = path.join(leaf, "old-only.jsonl");
     fs.writeFileSync(
-      recentFile,
-      [codexMeta("recent-1"), codexItem("rec-1", "agentMessage", "Recent message", "2026-12-04T10:00:00Z")].join("\n") + "\n",
+      oldOnlyFile,
+      [
+        codexMeta("old-only"),
+        codexItem("oo-1", "userMessage", "Ancient prompt", "2026-09-01T10:00:00Z"),
+        codexItem("oo-2", "agentMessage", "Ancient secret needle", "2026-09-01T10:05:00Z"),
+      ].join("\n") + "\n",
     );
-    fs.utimesSync(recentFile, new Date(now - 2 * DAY), new Date(now - 2 * DAY));
 
-    const oldSkippedFile = path.join(leaf, "old-stays-old.jsonl");
+    const mixedFile = path.join(leaf, "mixed-age.jsonl");
     fs.writeFileSync(
-      oldSkippedFile,
-      [codexMeta("old-static"), codexItem("os-1", "agentMessage", "Ancient untouched history", "2026-09-01T10:00:00Z")].join("\n") + "\n",
+      mixedFile,
+      [
+        codexMeta("mixed-1"),
+        codexItem("mx-old", "agentMessage", "Old out-of-window reply", "2026-09-10T10:00:00Z"),
+        codexItem("mx-new", "agentMessage", "Recent in-window reply", "2026-12-04T10:00:00Z"),
+      ].join("\n") + "\n",
     );
-    fs.utimesSync(oldSkippedFile, new Date(now - 60 * DAY), new Date(now - 60 * DAY));
-
-    const oldResumedFile = path.join(leaf, "old-resumes-later.jsonl");
-    fs.writeFileSync(
-      oldResumedFile,
-      [codexMeta("old-resume"), codexItem("or-1", "agentMessage", "Older session part 1", "2026-09-10T10:00:00Z")].join("\n") + "\n",
-    );
-    fs.utimesSync(oldResumedFile, new Date(now - 45 * DAY), new Date(now - 45 * DAY));
 
     const reg = new Registry(":memory:");
+    expect(reg.transcripts.getRetentionDays()).toBe(DEFAULT_RETENTION_DAYS);
     const indexer = new TranscriptIndexer(reg.transcripts, {
       codexDir,
       claudeDir,
       now: () => now,
     });
-    expect(indexer.getBackfillDays()).toBe(DEFAULT_BACKFILL_DAYS);
 
-    // First boot: only recentFile is eligible; both 45d/60d old files are skipped.
     const first = await indexer.scanOnce();
-    expect(first.filesDiscovered).toBe(3);
-    expect(first.filesEligible).toBe(1);
-    expect(first.filesSkippedOld).toBe(2);
-    expect(reg.transcripts.getHistory("codex:recent-1").messages).toHaveLength(1);
-    expect(reg.transcripts.getHistory("codex:old-static").messages).toHaveLength(0);
-    expect(reg.transcripts.getHistory("codex:old-resume").messages).toHaveLength(0);
+    expect(first.filesDiscovered).toBe(2);
+    expect(first.messagesInserted).toBe(1); // Only mx-new text retained
+    expect(first.messagesSkippedOld).toBe(3); // oo-1, oo-2, mx-old skipped from text index
 
-    // Ordinary later poll MUST NOT import skipped old history!
-    const second = await indexer.scanOnce();
-    expect(second.filesSkippedOld).toBe(2);
-    expect(second.messagesInserted).toBe(0);
-    expect(reg.transcripts.getHistory("codex:old-static").messages).toHaveLength(0);
-    expect(reg.transcripts.getHistory("codex:old-resume").messages).toHaveLength(0);
+    // Older session metadata is still listed in history/sessions while search excludes out-of-window text.
+    const oldHist = reg.transcripts.getHistory("codex:old-only");
+    expect(oldHist.messages).toHaveLength(0);
+    expect(oldHist.sessionMeta?.totalMessages).toBe(2);
+    expect(oldHist.sessionMeta?.retainedMessages).toBe(0);
+    expect(reg.transcripts.searchMessages("Ancient secret needle", []).hits).toHaveLength(0);
+    expect(reg.transcripts.searchMessages("Recent in-window reply", []).hits).toHaveLength(1);
 
-    // Now older session resumes (new write updates its mtime into the active window)!
+    // Resuming old-only with a fresh in-window message indexes ONLY the new message text!
     fs.appendFileSync(
-      oldResumedFile,
-      codexItem("or-2", "agentMessage", "Resumed reply today", "2026-12-05T17:55:00Z") + "\n",
+      oldOnlyFile,
+      codexItem("oo-3", "agentMessage", "Resumed reply today", "2026-12-05T17:55:00Z") + "\n",
     );
-    fs.utimesSync(oldResumedFile, new Date(now - 60_000), new Date(now - 60_000));
-
-    const third = await indexer.scanOnce();
-    expect(third.filesEligible).toBe(2);
-    expect(third.filesSkippedOld).toBe(1);
-    expect(reg.transcripts.getHistory("codex:old-resume").messages.map((m) => m.body)).toEqual([
-      "Older session part 1",
-      "Resumed reply today",
-    ]);
-    // Meanwhile untouched old-static STILL stays skipped!
-    expect(reg.transcripts.getHistory("codex:old-static").messages).toHaveLength(0);
+    const second = await indexer.scanOnce();
+    expect(second.messagesInserted).toBe(1);
+    expect(reg.transcripts.getHistory("codex:old-only").messages.map((m) => m.body)).toEqual(["Resumed reply today"]);
+    expect(reg.transcripts.searchMessages("Resumed reply today", []).hits).toHaveLength(1);
+    expect(reg.transcripts.searchMessages("Ancient secret needle", []).hits).toHaveLength(0);
     reg.close();
   });
 });

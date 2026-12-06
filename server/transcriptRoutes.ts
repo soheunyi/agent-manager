@@ -106,7 +106,7 @@ export async function handleTranscriptRoute(
         // Coordinate reset + full replay safely with any active scan off the request path.
         void ctx.indexer.rebuildAndScan().then(() => ctx.refresh());
       } else {
-        ctx.store.rebuildIndex(now());
+        ctx.store.rebuildIndex();
         await ctx.refresh();
       }
       ctx.sendJson(res, 200, { rebuilt: true, triage: ctx.store.triageSnapshot(ctx.getAgents()) });
