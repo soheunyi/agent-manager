@@ -1,17 +1,23 @@
-// M5b passive peer-send action (POST /api/act/peer-send).
+// M5b passive peer-send & M5c auto-wake with durable 6-wake circuit breaker + human Continue.
 //
 // Security/auth boundary (documented honestly per integration plan):
 // While same-user agents share Agent Manager's global bearer token, the link, workstream,
 // and live user-linked thread checks below act as workflow guards until sender-bound peer
 // tokens are issued.
 //
-// Explicit M5b root/Main & passive-transport rules:
+// Rules:
 // - Eligible edges match M5a: stored canonical parent <-> child edges (including workstream root/Main
 //   <-> direct top-level children where stored `ideas.parent_id IS NULL`) plus user-approved
 //   same-workstream collab links (`idea_links.status = 'approved'`).
-// - Strictly passive (`wake: false` ONLY): `wake: true` is rejected until M5c.
-// - Never calls desktop wake notices (`codex queue`, Claude socket), never calls `herdr` prompt,
-//   never wakes the orchestrator, never calls worker dispatch, and never alters assignments.
+// - Passive mode (`wake: false`, default): queues desktop-app recipients with ZERO wake notices,
+//   stores pane-only recipients in `pane_mailbox` only when `allowPaneMailbox: true` (else rejects).
+// - Auto-wake mode (`wake: true`, M5c): requires a per-send `idempotencyKey`. Uses a single SQLite
+//   `BEGIN IMMEDIATE` transaction to reserve wake budget (cap = 6 per server-issued causal `exchange_id`
+//   inherited across edges), holding the 7th BEFORE any activation (invisible to normal inbox pickup).
+// - Authenticated human Continue (`POST /api/peer-exchanges/:exchangeId/continue`) requires
+//   `expectedPausedRevision` (`409` on stale/duplicate), revalidates live link & target thread,
+//   and releases the held exchange ONCE.
+// - Never wakes the orchestrator, never calls worker dispatch, and never alters assignments.
 
 import type {
   AgentView,
@@ -19,17 +25,23 @@ import type {
   MessageView,
   PeerDeliveryMode,
   PeerEdgeRelationship,
+  PeerExchangeContinueRequest,
+  PeerExchangeContinueResponse,
   PeerSendRequest,
   PeerSendResponse,
+  PeerWakeOutcome,
   WorkstreamView,
 } from "../shared/types.ts";
 import { nearestWorkstream } from "../shared/following.ts";
 import { placeIndex, type Place } from "../shared/places.ts";
 import { MAX_MESSAGE, resolveAgentRef, type ActionContext } from "./actions.ts";
 import { CODEX_THREAD_PREFIX, resolveCodexThread } from "./codexThreads.ts";
-import { toPeerExchangeView } from "./peerMailbox.ts";
+import { HerdrError } from "./herdr.ts";
+import { toPeerExchangeView, type PeerExchangeRow, type PeerWakeChainRow } from "./peerMailbox.ts";
 import { RegistryError, type IdeaRow, type MessageRow } from "./registry.ts";
-import { locationOf } from "./snapshot.ts";
+import { livePaneOf, locationOf } from "./snapshot.ts";
+
+const MAX_IDEMPOTENCY_KEY = 128;
 
 function needActor(ctx: ActionContext, ref: unknown): AgentView {
   if (typeof ref !== "string" || !ref.trim()) {
@@ -72,6 +84,13 @@ function toMessageView(m: MessageRow): MessageView {
     error: m.error,
     readAt: m.read_at ?? null,
   };
+}
+
+function wakeDeliveryError(err: unknown): string {
+  const code = err instanceof HerdrError ? err.code : "";
+  if (code === "agent_blocked") return "the recipient is waiting at an approval or question";
+  if (code === "timeout") return "herdr timed out; the text may still have been delivered";
+  return err instanceof Error ? err.message : String(err);
 }
 
 interface ResolvedSenderNode {
@@ -167,6 +186,94 @@ function revalidateSender(ctx: ActionContext, actor: AgentView, requestedFromIde
     fromNodeId: ideaRow.id,
     fromIdeaName: ideaRow.name,
     fromIdea: ideaRow,
+  };
+}
+
+/**
+ * Revalidates that `fromNodeId` and `toNodeId` are currently connected by a canonical parent-child edge
+ * or a live user-approved same-workstream collab link.
+ */
+function revalidateEdge(
+  ctx: ActionContext,
+  wsId: string,
+  fromNodeId: string,
+  fromIdea: IdeaRow | null,
+  toNodeId: string,
+): {
+  targetIdea: IdeaRow | undefined;
+  toIdeaName: string;
+  relationship: PeerEdgeRelationship;
+  linkId: string | null;
+  linkRevision: number | null;
+} {
+  const targetIdea = ctx.registry.getIdea(toNodeId);
+  const targetWs = targetIdea ? undefined : ctx.registry.getWorkstream(toNodeId);
+  if (!targetIdea && !targetWs) {
+    throw new RegistryError(404, "unknown target idea");
+  }
+  const targetWsId = targetIdea ? targetIdea.workstream_id : targetWs!.id;
+  if (targetWsId !== wsId) {
+    throw new RegistryError(403, "cross-workstream peer-send is not allowed");
+  }
+  if (targetIdea && targetIdea.pending === "new") {
+    throw new RegistryError(403, "cannot peer-send to an idea that is still waiting for the user's approval");
+  }
+
+  let relationship: PeerEdgeRelationship;
+  let linkId: string | null = null;
+  let linkRevision: number | null = null;
+
+  if (fromNodeId === wsId) {
+    // Sender is Main on root: only direct stored top-level children (`parent_id === null`) qualify.
+    if (targetIdea && targetIdea.parent_id === null) {
+      relationship = "child";
+    } else {
+      throw new RegistryError(403, "target idea is not a direct canonical child of the workstream root");
+    }
+  } else {
+    if (!fromIdea) {
+      throw new RegistryError(403, "source idea no longer exists");
+    }
+    const isStoredParent =
+      (fromIdea.parent_id === null && toNodeId === wsId) ||
+      (fromIdea.parent_id !== null && fromIdea.parent_id === toNodeId);
+    const isStoredChild = targetIdea !== undefined && targetIdea.parent_id === fromIdea.id;
+
+    if (isStoredParent) {
+      relationship = "parent";
+    } else if (isStoredChild) {
+      relationship = "child";
+    } else if (!targetIdea) {
+      throw new RegistryError(403, "workstream root is not the canonical parent of this idea");
+    } else {
+      const pair = ctx.registry.ideaLinks.findPair(fromIdea.id, targetIdea.id);
+      if (!pair) {
+        throw new RegistryError(
+          403,
+          "ideas are not linked by a canonical parent-child relationship or an approved collab link",
+        );
+      }
+      if (pair.workstream_id !== wsId) {
+        throw new RegistryError(403, "cross-workstream idea link is not allowed");
+      }
+      if (pair.status === "proposed") {
+        throw new RegistryError(403, "collab link is pending user approval");
+      }
+      if (pair.status === "revoked") {
+        throw new RegistryError(403, "collab link has been revoked");
+      }
+      relationship = "collab";
+      linkId = pair.id;
+      linkRevision = pair.revision;
+    }
+  }
+
+  return {
+    targetIdea,
+    toIdeaName: targetIdea ? targetIdea.name : targetWs!.name,
+    relationship,
+    linkId,
+    linkRevision,
   };
 }
 
@@ -267,20 +374,22 @@ function resolveTargetThread(
   return targetAgent;
 }
 
-/**
- * Passive peer-to-peer delivery (`POST /api/act/peer-send`, M5b).
- * Strictly `wake: false`: queues desktop-app recipients in AM's inbox with ZERO wake notices,
- * stores pane-only recipients in `pane_mailbox` only when `allowPaneMailbox: true` (else rejects),
- * never prompts `herdr`, never wakes the orchestrator, and never dispatches or reassigns workers.
- */
-export function peerSendAction(ctx: ActionContext, body: Partial<PeerSendRequest>): PeerSendResponse {
-  // 1. Validate flags and strict M5b passive contract.
-  if (body.wake !== undefined && typeof body.wake !== "boolean") {
-    throw new RegistryError(400, "wake must be a boolean");
-  }
-  if (body.wake === true) {
-    throw new RegistryError(400, "wake: true is not supported in M5b passive peer mailbox; auto-wake is deferred to M5c");
-  }
+interface ParsedPeerSendCommon {
+  actor: AgentView;
+  sender: ResolvedSenderNode;
+  toNodeId: string;
+  targetIdea: IdeaRow | undefined;
+  toIdeaName: string;
+  relationship: PeerEdgeRelationship;
+  linkId: string | null;
+  linkRevision: number | null;
+  targetAgent: AgentView;
+  text: string;
+  noReply: boolean;
+  allowPaneMailbox: boolean;
+}
+
+function parseAndValidatePeerSend(ctx: ActionContext, body: Partial<PeerSendRequest>): ParsedPeerSendCommon {
   if (body.noReply !== undefined && typeof body.noReply !== "boolean") {
     throw new RegistryError(400, "noReply must be a boolean");
   }
@@ -291,7 +400,6 @@ export function peerSendAction(ctx: ActionContext, body: Partial<PeerSendRequest
   const noReply = body.noReply === true;
   const allowPaneMailbox = body.allowPaneMailbox === true;
 
-  // 2. Validate sender ref, target idea, optional fromIdea, and message body.
   const actorRef = typeof body.actor === "string" ? body.actor.trim() : "";
   const fromRef = typeof body.from === "string" ? body.from.trim() : "";
   if (actorRef && fromRef && actorRef !== fromRef) {
@@ -325,88 +433,68 @@ export function peerSendAction(ctx: ActionContext, body: Partial<PeerSendRequest
     throw new RegistryError(400, `text must be 1 to ${MAX_MESSAGE} characters`);
   }
 
-  // 3. Revalidate live sender membership.
   const actor = needActor(ctx, senderRef);
   const sender = revalidateSender(ctx, actor, requestedFromIdea);
-
   if (toNodeId === sender.fromNodeId) {
     throw new RegistryError(400, "cannot peer-send to the same idea");
   }
 
-  // 4. Revalidate target node & live canonical/approved-collab edge membership.
-  const targetIdea = ctx.registry.getIdea(toNodeId);
-  const targetWs = targetIdea ? undefined : ctx.registry.getWorkstream(toNodeId);
-  if (!targetIdea && !targetWs) {
-    throw new RegistryError(404, "unknown target idea");
+  const edge = revalidateEdge(ctx, sender.ws.id, sender.fromNodeId, sender.fromIdea, toNodeId);
+  const targetAgent = resolveTargetThread(ctx, sender.ws, toNodeId, edge.targetIdea, actor.id);
+
+  return {
+    actor,
+    sender,
+    toNodeId,
+    targetIdea: edge.targetIdea,
+    toIdeaName: edge.toIdeaName,
+    relationship: edge.relationship,
+    linkId: edge.linkId,
+    linkRevision: edge.linkRevision,
+    targetAgent,
+    text,
+    noReply,
+    allowPaneMailbox,
+  };
+}
+
+/**
+ * Passive peer-to-peer delivery (`POST /api/act/peer-send` with `wake: false` / omitted, M5b).
+ * Strictly synchronous & passive: queues desktop-app recipients in AM's inbox with ZERO wake notices,
+ * stores pane-only recipients in `pane_mailbox` only when `allowPaneMailbox: true` (else rejects),
+ * never prompts `herdr`, never wakes the orchestrator, and never dispatches or reassigns workers.
+ */
+export function peerSendAction(ctx: ActionContext, body: Partial<PeerSendRequest>): PeerSendResponse {
+  if (body.wake !== undefined && typeof body.wake !== "boolean") {
+    throw new RegistryError(400, "wake must be a boolean");
   }
-  const targetWsId = targetIdea ? targetIdea.workstream_id : targetWs!.id;
-  if (targetWsId !== sender.ws.id) {
-    throw new RegistryError(403, "cross-workstream peer-send is not allowed");
-  }
-  if (targetIdea && targetIdea.pending === "new") {
-    throw new RegistryError(403, "cannot peer-send to an idea that is still waiting for the user's approval");
+  if (body.wake === true) {
+    throw new RegistryError(
+      400,
+      "wake: true is not supported without a per-send idempotencyKey (use async peerSendWithWakeAction for auto-wake)",
+    );
   }
 
-  let relationship: PeerEdgeRelationship;
-  let linkId: string | null = null;
-  let linkRevision: number | null = null;
-
-  if (sender.fromNodeId === sender.ws.id) {
-    // Sender is Main on root: only direct stored top-level children (`parent_id === null`) qualify.
-    if (targetIdea && targetIdea.parent_id === null) {
-      relationship = "child";
-    } else {
-      throw new RegistryError(403, "target idea is not a direct canonical child of the workstream root");
+  let idempotencyKey: string | null = null;
+  if (body.idempotencyKey !== undefined && body.idempotencyKey !== null) {
+    if (typeof body.idempotencyKey !== "string" || !body.idempotencyKey.trim()) {
+      throw new RegistryError(400, "idempotencyKey must be a non-empty string when supplied");
     }
-  } else {
-    const fromIdea = sender.fromIdea!;
-    const isStoredParent =
-      (fromIdea.parent_id === null && toNodeId === sender.ws.id) ||
-      (fromIdea.parent_id !== null && fromIdea.parent_id === toNodeId);
-    const isStoredChild = targetIdea !== undefined && targetIdea.parent_id === fromIdea.id;
-
-    if (isStoredParent) {
-      relationship = "parent";
-    } else if (isStoredChild) {
-      relationship = "child";
-    } else if (!targetIdea) {
-      throw new RegistryError(403, "workstream root is not the canonical parent of this idea");
-    } else {
-      const pair = ctx.registry.ideaLinks.findPair(fromIdea.id, targetIdea.id);
-      if (!pair) {
-        throw new RegistryError(
-          403,
-          "ideas are not linked by a canonical parent-child relationship or an approved collab link",
-        );
-      }
-      if (pair.workstream_id !== sender.ws.id) {
-        throw new RegistryError(403, "cross-workstream idea link is not allowed");
-      }
-      if (pair.status === "proposed") {
-        throw new RegistryError(403, "collab link is pending user approval");
-      }
-      if (pair.status === "revoked") {
-        throw new RegistryError(403, "collab link has been revoked");
-      }
-      relationship = "collab";
-      linkId = pair.id;
-      linkRevision = pair.revision;
+    if (body.idempotencyKey.trim().length > MAX_IDEMPOTENCY_KEY) {
+      throw new RegistryError(400, `idempotencyKey must be at most ${MAX_IDEMPOTENCY_KEY} characters`);
     }
+    idempotencyKey = body.idempotencyKey.trim();
   }
 
-  // 5. Revalidate and resolve actual user-linked target thread.
-  const targetAgent = resolveTargetThread(ctx, sender.ws, toNodeId, targetIdea, actor.id);
+  const parsed = parseAndValidatePeerSend(ctx, body);
 
-  // 6. Enforce hard passive `wake: false` transport semantics.
-  const loc = locationOf(targetAgent);
+  // Enforce hard passive `wake: false` transport semantics.
+  const loc = locationOf(parsed.targetAgent);
   let deliveryMode: PeerDeliveryMode;
   if (loc.kind === "app") {
-    // Desktop-app thread: queue ONLY in AM's inbox (`via = 'peer-mailbox'`, `outcome = 'queued'`).
-    // ZERO wake notices (no codex queue, no Claude socket, no herdr prompts).
     deliveryMode = "inbox_queued";
   } else if (loc.kind === "herdr") {
-    // Pane-only thread: NEVER call herdr prompt/send-keys in passive mode!
-    if (!allowPaneMailbox) {
+    if (!parsed.allowPaneMailbox) {
       throw new RegistryError(
         409,
         "target thread runs in a herdr pane; passive peer-send never prompts panes (pass allowPaneMailbox: true to store in the passive peer mailbox only)",
@@ -417,28 +505,406 @@ export function peerSendAction(ctx: ActionContext, body: Partial<PeerSendRequest
     throw new RegistryError(409, "target thread has no reachable location");
   }
 
-  const toIdeaName = targetIdea ? targetIdea.name : targetWs!.name;
   const now = ctx.now();
   const { exchange, message } = ctx.registry.peerMailbox.recordPassiveExchange({
-    workstreamId: sender.ws.id,
-    relationship,
-    linkId,
-    linkRevision,
-    fromIdeaId: sender.fromNodeId,
-    toIdeaId: toNodeId,
-    fromAgentId: actor.id,
-    toAgentId: targetAgent.id,
-    fromIdeaName: sender.fromIdeaName,
-    toIdeaName,
-    text,
-    noReply,
+    workstreamId: parsed.sender.ws.id,
+    relationship: parsed.relationship,
+    linkId: parsed.linkId,
+    linkRevision: parsed.linkRevision,
+    fromIdeaId: parsed.sender.fromNodeId,
+    toIdeaId: parsed.toNodeId,
+    fromAgentId: parsed.actor.id,
+    toAgentId: parsed.targetAgent.id,
+    fromIdeaName: parsed.sender.fromIdeaName,
+    toIdeaName: parsed.toIdeaName,
+    text: parsed.text,
+    noReply: parsed.noReply,
     deliveryMode,
     createdAt: now,
+    idempotencyKey,
   });
 
   return {
     exchange: toPeerExchangeView(exchange),
     message: message ? toMessageView(message) : null,
     wake: false,
+  };
+}
+
+/**
+ * Fires the actual desktop wake notice or herdr pane prompt AFTER the wake slot has already been
+ * durably reserved (or released by human Continue) in SQLite. Any failure or uncertain outcome is
+ * recorded on `peer_exchanges` without EVER decrementing `peer_wake_chains.wake_count`.
+ */
+async function deliverPeerWake(
+  ctx: ActionContext,
+  opts: {
+    exchange: PeerExchangeRow;
+    chain: PeerWakeChainRow;
+    message: MessageRow | null;
+    deliveryMode: "inbox_queued" | "pane_prompt";
+    targetAgent: AgentView;
+    senderRef: string | null;
+  },
+): Promise<{
+  exchange: PeerExchangeRow;
+  message: MessageRow | null;
+  wakeOutcome: PeerWakeOutcome;
+  noticeError: string | null;
+}> {
+  const { exchange, chain, targetAgent, deliveryMode, senderRef } = opts;
+  let message = opts.message;
+  const loc = locationOf(targetAgent);
+
+  if (deliveryMode === "inbox_queued") {
+    let wakeOutcome: PeerWakeOutcome = "queued";
+    let noticeError: string | null = null;
+
+    if (message && loc.kind === "app" && targetAgent.app) {
+      if (loc.source === "claude-app" && ctx.sendClaudeNotice) {
+        try {
+          const sid = await ctx.sendClaudeNotice(targetAgent.app.id, targetAgent.app.cliSessionId ?? null, message.id);
+          if (!ctx.confirmClaudeNotice || !sid) {
+            wakeOutcome = "claude_written";
+          } else {
+            const confirmed = await ctx.confirmClaudeNotice(sid, message.id);
+            if (confirmed) {
+              wakeOutcome = "claude_delivered";
+            } else {
+              wakeOutcome = "unconfirmed";
+              noticeError =
+                "the notice did not show up in the receiving session within 5 s; the message waits in its inbox";
+            }
+          }
+        } catch (err) {
+          wakeOutcome = "unconfirmed";
+          noticeError = wakeDeliveryError(err);
+        }
+      } else if (loc.source === "codex-app" && ctx.queueCodexNotice) {
+        try {
+          await ctx.queueCodexNotice(targetAgent.app.id, message.id);
+          wakeOutcome = "codex_queued";
+        } catch (err) {
+          wakeOutcome = "unconfirmed";
+          noticeError = wakeDeliveryError(err);
+        }
+      }
+    }
+
+    const updated = ctx.registry.peerMailbox.updateWakeOutcome(exchange.id, { wakeOutcome, wakeError: noticeError });
+    return { exchange: updated, message, wakeOutcome, noticeError };
+  }
+
+  // deliveryMode === "pane_prompt": target is a live user-linked herdr pane.
+  if (loc.kind !== "herdr") {
+    const noticeError = "target thread is no longer in a live herdr pane";
+    const updated = ctx.registry.peerMailbox.updateWakeOutcome(exchange.id, {
+      wakeOutcome: "failed",
+      wakeError: noticeError,
+    });
+    return { exchange: updated, message: null, wakeOutcome: "failed", noticeError };
+  }
+
+  const paneId = loc.paneId;
+  if (ctx.liveAgentKind) {
+    const kind = await ctx.liveAgentKind(paneId).catch(() => null);
+    if (kind === null || kind === "unknown" || kind !== targetAgent.kind) {
+      const noticeError =
+        kind === null || kind === "unknown"
+          ? `no running agent in ${paneId} (herdr lists none; it may have crashed to a shell); nothing was sent`
+          : `${paneId} now runs a different agent (${kind}); nothing was sent`;
+      message = ctx.registry.logMessage({
+        from_agent_id: exchange.from_agent_id,
+        to_agent_id: targetAgent.id,
+        text: exchange.text,
+        sent_at: ctx.now(),
+        via: "peer-mailbox",
+        outcome: "error",
+        error: noticeError,
+      });
+      const updated = ctx.registry.peerMailbox.updateWakeOutcome(exchange.id, {
+        wakeOutcome: "failed",
+        wakeError: noticeError,
+        messageId: message.id,
+      });
+      return { exchange: updated, message, wakeOutcome: "failed", noticeError };
+    }
+  }
+
+  const promptText =
+    exchange.no_reply === 1
+      ? `[Peer FYI · no reply requested] from "${exchange.from_idea_name}": ${exchange.text}`
+      : `[Peer message · idea "${exchange.from_idea_name}"] (exchange ${chain.exchange_id}${senderRef ? `, ref ${senderRef}` : ""}): ${exchange.text}`;
+
+  try {
+    await ctx.prompt(paneId, promptText);
+    message = ctx.registry.logMessage({
+      from_agent_id: exchange.from_agent_id,
+      to_agent_id: targetAgent.id,
+      text: exchange.text,
+      sent_at: ctx.now(),
+      via: "peer-mailbox",
+      outcome: "submitted",
+      error: null,
+    });
+    const updated = ctx.registry.peerMailbox.updateWakeOutcome(exchange.id, {
+      wakeOutcome: "pane_submitted",
+      wakeError: null,
+      messageId: message.id,
+    });
+    return { exchange: updated, message, wakeOutcome: "pane_submitted", noticeError: null };
+  } catch (err) {
+    const noticeError = wakeDeliveryError(err);
+    message = ctx.registry.logMessage({
+      from_agent_id: exchange.from_agent_id,
+      to_agent_id: targetAgent.id,
+      text: exchange.text,
+      sent_at: ctx.now(),
+      via: "peer-mailbox",
+      outcome: "error",
+      error: noticeError,
+    });
+    const updated = ctx.registry.peerMailbox.updateWakeOutcome(exchange.id, {
+      wakeOutcome: "unconfirmed",
+      wakeError: noticeError,
+      messageId: message.id,
+    });
+    return { exchange: updated, message, wakeOutcome: "unconfirmed", noticeError };
+  }
+}
+
+/**
+ * Full M5b + M5c peer-send handler (`POST /api/act/peer-send`).
+ * - When `wake` is false/omitted: delegates to strictly passive `peerSendAction`.
+ * - When `wake: true`: requires a per-send `idempotencyKey`, runs a single `BEGIN IMMEDIATE` transaction
+ *   to reserve wake budget (cap = 6 per server-issued causal `exchange_id` inherited across edges) or
+ *   hold the 7th BEFORE any activation, and fires the wake notice / pane prompt only when reserved.
+ */
+export async function peerSendWithWakeAction(
+  ctx: ActionContext,
+  body: Partial<PeerSendRequest>,
+): Promise<PeerSendResponse> {
+  if (body.wake !== undefined && typeof body.wake !== "boolean") {
+    throw new RegistryError(400, "wake must be a boolean");
+  }
+  if (body.wake !== true) {
+    return peerSendAction(ctx, body);
+  }
+
+  // Per-send idempotencyKey is mandatory for wake: true (also satisfies M5b's 400 check when omitted).
+  if (typeof body.idempotencyKey !== "string" || !body.idempotencyKey.trim()) {
+    throw new RegistryError(400, "wake: true is not supported without a per-send idempotencyKey");
+  }
+  const idempotencyKey = body.idempotencyKey.trim();
+  if (idempotencyKey.length > MAX_IDEMPOTENCY_KEY) {
+    throw new RegistryError(400, `idempotencyKey must be at most ${MAX_IDEMPOTENCY_KEY} characters`);
+  }
+
+  let requestedExchangeId: string | null = null;
+  if (body.exchangeId !== undefined && body.exchangeId !== null) {
+    if (typeof body.exchangeId !== "string" || !body.exchangeId.trim()) {
+      throw new RegistryError(400, "exchangeId must be a non-empty string when supplied");
+    }
+    requestedExchangeId = body.exchangeId.trim();
+  }
+
+  const parsed = parseAndValidatePeerSend(ctx, body);
+  const loc = locationOf(parsed.targetAgent);
+  let deliveryMode: "inbox_queued" | "pane_prompt";
+  if (loc.kind === "app") {
+    deliveryMode = "inbox_queued";
+  } else if (loc.kind === "herdr") {
+    deliveryMode = "pane_prompt";
+  } else {
+    throw new RegistryError(409, "target thread has no reachable location");
+  }
+
+  const now = ctx.now();
+  const reserved = ctx.registry.peerMailbox.reserveAutoWakeOrHold({
+    workstreamId: parsed.sender.ws.id,
+    relationship: parsed.relationship,
+    linkId: parsed.linkId,
+    linkRevision: parsed.linkRevision,
+    fromIdeaId: parsed.sender.fromNodeId,
+    toIdeaId: parsed.toNodeId,
+    fromAgentId: parsed.actor.id,
+    toAgentId: parsed.targetAgent.id,
+    fromIdeaName: parsed.sender.fromIdeaName,
+    toIdeaName: parsed.toIdeaName,
+    text: parsed.text,
+    noReply: parsed.noReply,
+    deliveryMode,
+    idempotencyKey,
+    requestedExchangeId,
+    createdAt: now,
+  });
+
+  if (reserved.idempotentReplay) {
+    return {
+      exchange: toPeerExchangeView(reserved.exchange, reserved.chain),
+      message: reserved.message ? toMessageView(reserved.message) : null,
+      wake: true,
+      held: reserved.held,
+      exchangeId: reserved.chain.exchange_id,
+      wakeCount: reserved.chain.wake_count,
+      wakeLimit: reserved.chain.wake_limit,
+      pausedRevision: reserved.chain.paused_revision,
+      wakeOutcome: reserved.exchange.wake_outcome,
+      noticeError: reserved.exchange.wake_error ?? null,
+      idempotentReplay: true,
+    };
+  }
+
+  if (reserved.held) {
+    // Held BEFORE activation: ZERO messages row, ZERO wake notices, ZERO herdr prompts.
+    return {
+      exchange: toPeerExchangeView(reserved.exchange, reserved.chain),
+      message: null,
+      wake: true,
+      held: true,
+      exchangeId: reserved.chain.exchange_id,
+      wakeCount: reserved.chain.wake_count,
+      wakeLimit: reserved.chain.wake_limit,
+      pausedRevision: reserved.chain.paused_revision,
+      wakeOutcome: "held",
+      noticeError: null,
+    };
+  }
+
+  const delivered = await deliverPeerWake(ctx, {
+    exchange: reserved.exchange,
+    chain: reserved.chain,
+    message: reserved.message,
+    deliveryMode,
+    targetAgent: parsed.targetAgent,
+    senderRef: livePaneOf(parsed.actor) ?? parsed.actor.key,
+  });
+
+  return {
+    exchange: toPeerExchangeView(delivered.exchange, reserved.chain),
+    message: delivered.message ? toMessageView(delivered.message) : null,
+    wake: true,
+    held: false,
+    exchangeId: reserved.chain.exchange_id,
+    wakeCount: reserved.chain.wake_count,
+    wakeLimit: reserved.chain.wake_limit,
+    pausedRevision: reserved.chain.paused_revision,
+    wakeOutcome: delivered.wakeOutcome,
+    noticeError: delivered.noticeError,
+  };
+}
+
+/**
+ * Authenticated human Continue (`POST /api/peer-exchanges/:exchangeId/continue`, M5c).
+ * - Requires `expectedPausedRevision` (`409 Conflict` on stale or duplicate Continue).
+ * - Revalidates live approved link/membership and target user-linked thread inside `BEGIN IMMEDIATE`.
+ * - Releases the held exchange ONCE (incrementing `paused_revision` and `total_wakes`), delivers the
+ *   message/wake ONCE, and never triggers an orchestrator wake.
+ */
+export async function continuePeerExchangeAction(
+  ctx: ActionContext,
+  exchangeOrRowId: string,
+  body: Partial<PeerExchangeContinueRequest>,
+): Promise<PeerExchangeContinueResponse> {
+  if (
+    typeof body.expectedPausedRevision !== "number" ||
+    !Number.isInteger(body.expectedPausedRevision) ||
+    body.expectedPausedRevision < 1
+  ) {
+    throw new RegistryError(400, "expectedPausedRevision must be a positive integer");
+  }
+
+  let peerExchangeId: string | null = null;
+  if (body.peerExchangeId !== undefined && body.peerExchangeId !== null) {
+    if (typeof body.peerExchangeId !== "string" || !body.peerExchangeId.trim()) {
+      throw new RegistryError(400, "peerExchangeId must be a non-empty string when supplied");
+    }
+    peerExchangeId = body.peerExchangeId.trim();
+  }
+
+  let expectedChainId: string | null = null;
+  if (body.exchangeId !== undefined && body.exchangeId !== null) {
+    if (typeof body.exchangeId !== "string" || !body.exchangeId.trim()) {
+      throw new RegistryError(400, "exchangeId must be a non-empty string when supplied");
+    }
+    expectedChainId = body.exchangeId.trim();
+  }
+
+  let resolvedTarget: AgentView | null = null;
+  let resolvedSenderRef: string | null = null;
+  const now = ctx.now();
+
+  const released = ctx.registry.peerMailbox.releaseHeldExchangeOnce({
+    exchangeOrRowId,
+    expectedPausedRevision: body.expectedPausedRevision,
+    peerExchangeId,
+    expectedChainId,
+    releasedBy: "user",
+    now,
+    validateLive: (heldRow) => {
+      const liveWs = ctx.registry.listWorkstreams().find((w) => w.id === heldRow.workstream_id);
+      if (!liveWs) {
+        throw new RegistryError(409, "workstream no longer exists");
+      }
+      const wsView: WorkstreamView = (ctx.workstreams ?? []).find((w) => w.id === liveWs.id) ?? {
+        id: liveWs.id,
+        name: liveWs.name,
+        mainId: liveWs.main_agent_id,
+        threadIds: liveWs.thread_ids,
+        orchestratorId: liveWs.orchestrator_id ?? null,
+      };
+
+      const fromIdea = heldRow.from_idea_id === liveWs.id ? null : (ctx.registry.getIdea(heldRow.from_idea_id) ?? null);
+      if (heldRow.from_idea_id !== liveWs.id) {
+        if (!fromIdea || fromIdea.workstream_id !== liveWs.id) {
+          throw new RegistryError(409, "source idea no longer exists in this workstream");
+        }
+        if (fromIdea.pending === "new") {
+          throw new RegistryError(403, "source idea is waiting for the user's approval");
+        }
+      }
+
+      const edge = revalidateEdge(ctx, liveWs.id, heldRow.from_idea_id, fromIdea, heldRow.to_idea_id);
+      const targetAgent = resolveTargetThread(ctx, wsView, heldRow.to_idea_id, edge.targetIdea, heldRow.from_agent_id);
+      if (targetAgent.id !== heldRow.to_agent_id) {
+        throw new RegistryError(409, "target thread changed while the exchange was held; inspect before continuing");
+      }
+
+      const loc = locationOf(targetAgent);
+      let deliveryMode: "inbox_queued" | "pane_prompt";
+      if (loc.kind === "app") {
+        deliveryMode = "inbox_queued";
+      } else if (loc.kind === "herdr") {
+        deliveryMode = "pane_prompt";
+      } else {
+        throw new RegistryError(409, "target thread has no reachable location");
+      }
+
+      resolvedTarget = targetAgent;
+      const senderAgent = ctx.agents.find((a) => a.id === heldRow.from_agent_id);
+      resolvedSenderRef = senderAgent ? (livePaneOf(senderAgent) ?? senderAgent.key) : null;
+      return { deliveryMode };
+    },
+  });
+
+  const delivered = await deliverPeerWake(ctx, {
+    exchange: released.exchange,
+    chain: released.chain,
+    message: released.message,
+    deliveryMode: released.deliveryMode,
+    targetAgent: resolvedTarget!,
+    senderRef: resolvedSenderRef,
+  });
+
+  return {
+    exchange: toPeerExchangeView(delivered.exchange, released.chain),
+    message: delivered.message ? toMessageView(delivered.message) : null,
+    exchangeId: released.chain.exchange_id,
+    pausedRevision: released.chain.paused_revision,
+    wakeCount: released.chain.wake_count,
+    totalWakes: released.chain.total_wakes,
+    wakeLimit: released.chain.wake_limit,
+    wakeOutcome: delivered.wakeOutcome,
+    noticeError: delivered.noticeError,
   };
 }

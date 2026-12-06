@@ -23,6 +23,7 @@ import type {
   BoardSeatView,
   BoardTopicView,
   PeerEdgeCountSummary,
+  PeerHeldSummaryView,
   TodoSummaryView,
   AttentionTriageSnapshot,
 } from "../shared/types.ts";
@@ -273,6 +274,7 @@ async function refresh(): Promise<void> {
   let todoCounts: Record<string, TodoSummaryView> = {};
   let triage: AttentionTriageSnapshot | undefined;
   let peerEdgeCounts: Record<string, PeerEdgeCountSummary> = {};
+  let peerHeldExchanges: PeerHeldSummaryView[] = [];
   const health = [...raw.health];
   try {
     const herdrOk = raw.health.some((h) => h.source === "herdr" && h.ok);
@@ -358,6 +360,7 @@ async function refresh(): Promise<void> {
       );
     }
     peerEdgeCounts = registry.peerMailbox.workstreamCounts();
+    peerHeldExchanges = registry.peerMailbox.listHeldExchanges();
     health.push({ source: "registry", ok: true, error: null, count: agents.length });
   } catch (err) {
     health.push({ source: "registry", ok: false, error: err instanceof Error ? err.message : String(err), count: 0 });
@@ -386,6 +389,7 @@ async function refresh(): Promise<void> {
     todoCounts,
     ...(triage ? { triage } : {}),
     peerEdgeCounts,
+    ...(peerHeldExchanges.length > 0 ? { peerHeldExchanges } : {}),
   };
   snapshot = next;
   await dispatchRuntime.syncLiveLaunchArgs(next, rawHerdrAgents).catch(() => undefined);
@@ -419,6 +423,7 @@ async function refresh(): Promise<void> {
     todoCounts,
     triage: triage ? { revision: triage.revision, totalUnread: triage.totalUnread, totalNew: triage.totalNew } : null,
     peerEdgeCounts,
+    peerHeldExchanges,
   });
   if (body === snapshotBody) return;
   snapshotBody = body;

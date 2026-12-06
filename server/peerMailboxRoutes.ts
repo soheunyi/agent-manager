@@ -1,16 +1,17 @@
-// Authenticated HTTP route handlers for M5b passive peer mailbox & Edge Activity:
+// Authenticated HTTP route handlers for M5b/M5c peer mailbox, auto-wake breaker, Edge Activity, and human Continue:
 // - POST /api/act/peer-send
+// - POST /api/peer-exchanges/:exchangeId/continue
 // - GET  /api/peer-edges/:edgeKey/activity
 // - POST /api/peer-edges/:edgeKey/mark-read
 // - GET  /api/workstreams/:id/peer-edges
 //
 // Security/auth note: while same-user agents share the global bearer token, link & membership
-// checks in `peerSendAction` act as workflow guards until sender-bound peer tokens are issued.
+// checks in `peerSendAction` / `peerSendWithWakeAction` act as workflow guards until sender-bound peer tokens are issued.
 
 import type http from "node:http";
-import type { PeerEdgeMarkReadRequest, PeerSendRequest } from "../shared/types.ts";
+import type { PeerEdgeMarkReadRequest, PeerExchangeContinueRequest, PeerSendRequest } from "../shared/types.ts";
 import type { ActionContext } from "./actions.ts";
-import { peerSendAction } from "./peerMailboxActions.ts";
+import { continuePeerExchangeAction, peerSendWithWakeAction } from "./peerMailboxActions.ts";
 import { RegistryError } from "./registry.ts";
 
 const UUID = "[0-9a-f-]{36}";
@@ -45,16 +46,16 @@ async function readJsonBody(
   return parsed as Record<string, unknown>;
 }
 
-function decodeEdgeKeyParam(raw: string): string {
+function decodeParam(raw: string, name: string): string {
   try {
     return decodeURIComponent(raw);
   } catch {
-    throw new RegistryError(400, "invalid edgeKey encoding");
+    throw new RegistryError(400, `invalid ${name} encoding`);
   }
 }
 
 /**
- * Handles M5b peer mailbox and Edge Activity routes. Returns true if the URL matched
+ * Handles M5b/M5c peer mailbox, auto-wake Continue, and Edge Activity routes. Returns true if the URL matched
  * (and a response was sent), or false to pass through to existing routes.
  */
 export async function handlePeerMailboxRoute(
@@ -67,27 +68,42 @@ export async function handlePeerMailboxRoute(
   const p = url.pathname;
   const edgeMatch = p.match(/^\/api\/peer-edges\/([^/]+)\/(activity|mark-read)$/);
   const wsEdgesMatch = p.match(new RegExp(`^/api/workstreams/(${UUID})/peer-edges$`));
+  const continueMatch = p.match(/^\/api\/peer-exchanges\/([^/]+)\/continue$/);
   const isPeerSend = p === "/api/act/peer-send";
 
-  if (!isPeerSend && !edgeMatch && !wsEdgesMatch) return false;
+  if (!isPeerSend && !edgeMatch && !wsEdgesMatch && !continueMatch) return false;
 
   try {
     const act = ctx.actionContext();
 
-    // --- Passive peer-send (strictly wake: false in M5b) ---
+    // --- Peer-send (M5b passive wake:false & M5c auto-wake wake:true with 6-wake breaker) ---
     if (isPeerSend) {
       if (method !== "POST") {
         ctx.sendJson(res, 405, { error: "method not allowed" });
         return true;
       }
       const body = (await readJsonBody(req, ctx, true)) as Partial<PeerSendRequest>;
-      const out = peerSendAction(act, body);
+      const out = await peerSendWithWakeAction(act, body);
       await ctx.refresh();
       ctx.sendJson(res, 202, out);
       return true;
     }
 
-    // --- Workstream peer edge summaries & unread counts ---
+    // --- Authenticated human Continue for a held M5c auto-wake exchange ---
+    if (continueMatch) {
+      if (method !== "POST") {
+        ctx.sendJson(res, 405, { error: "method not allowed" });
+        return true;
+      }
+      const exchangeId = decodeParam(continueMatch[1]!, "exchangeId");
+      const body = (await readJsonBody(req, ctx, true)) as Partial<PeerExchangeContinueRequest>;
+      const out = await continuePeerExchangeAction(act, exchangeId, body);
+      await ctx.refresh();
+      ctx.sendJson(res, 200, out);
+      return true;
+    }
+
+    // --- Workstream peer edge summaries & unread/held counts ---
     if (wsEdgesMatch) {
       if (method !== "GET") {
         ctx.sendJson(res, 405, { error: "method not allowed" });
@@ -101,7 +117,7 @@ export async function handlePeerMailboxRoute(
 
     // --- Edge Activity history & dedicated human Mark-read cursor ---
     if (edgeMatch) {
-      const edgeKey = decodeEdgeKeyParam(edgeMatch[1]!);
+      const edgeKey = decodeParam(edgeMatch[1]!, "edgeKey");
       const op = edgeMatch[2]!;
       if (op === "activity") {
         if (method !== "GET") {

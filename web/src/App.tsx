@@ -811,6 +811,7 @@ export function App() {
             expandWsRequest={expandWsRequest}
             todoCounts={snapshot.todoCounts}
             peerEdgeCounts={snapshot.peerEdgeCounts}
+            peerHeldExchanges={snapshot.peerHeldExchanges}
             renderWorker={(node, expandedKeys, rowExtra) => (
               <TreeRow
                 key={node.agent.key}
