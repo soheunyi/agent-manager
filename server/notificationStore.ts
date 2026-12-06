@@ -83,6 +83,12 @@ export function migrateNotificationTables(db: DatabaseSync): void {
       on notification_deliveries(channel, updated_at desc, id desc);
     create index if not exists notification_deliveries_event_ref
       on notification_deliveries(event_ref);
+    update notification_deliveries
+       set kind = replace(kind, 'orchestrator_', 'coordinator_'),
+           episode_key = case when instr(episode_key, kind || ':') = 1
+             then replace(kind, 'orchestrator_', 'coordinator_') || substr(episode_key, length(kind) + 1)
+             else episode_key end
+     where kind in ('orchestrator_blocked', 'orchestrator_stopped');
   `);
 }
 

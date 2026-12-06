@@ -80,6 +80,8 @@ export interface PhoneWorkstreamSummary {
   name: string;
   hasMain: boolean;
   hasCoordinator: boolean;
+  hasOrchestrator: boolean;
+  orchestratorStatus: AgentStatus | null;
   coordinatorStatus: AgentStatus | null;
   counts: PhoneWorkstreamCounts;
   ideas: PhoneIdeaSummary[];
@@ -364,6 +366,8 @@ export function projectSnapshotForPhone(
       name: ws.name,
       hasMain: Boolean(ws.mainId),
       hasCoordinator: Boolean(ws.coordinatorId),
+      hasOrchestrator: Boolean(ws.coordinatorId),
+      orchestratorStatus: orch ? (orch.stopped ? "stopped" : orch.status) : null,
       coordinatorStatus: orch ? (orch.stopped ? "stopped" : orch.status) : null,
       counts,
       ideas: projectedIdeas,

@@ -81,6 +81,8 @@ Find your workstream, idea (`name`, `status`, `description`), `isMain`, and coor
 curl -sS "$AM/api/act/whoami?agent=$(jq -rn --arg m "$ME" '$m|@uri')" -H "$AM_AUTH" | jq .
 ```
 
+Older servers return the coordinator in the `orchestrator` field of `whoami`.
+
 Direct the coordinator in herdr (get `<pane ID>`, for example `w6:p1`, from `whoami`, the user, or section 2):
 
 ```sh

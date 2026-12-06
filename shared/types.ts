@@ -658,6 +658,8 @@ export interface WorkstreamView {
   threadIds: string[];
   /** Manager ID of the workstream's one coordinator (4.15), or null/absent when it has none. */
   coordinatorId?: string | null;
+  /** Alias for clients connected before the coordinator rename. */
+  orchestratorId?: string | null;
 }
 
 /** One parent change, as GET /api/agents/:id/parent-changes returns it. */

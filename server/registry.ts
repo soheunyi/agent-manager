@@ -60,7 +60,7 @@ export interface AgentLinkSchemaCaps {
   hasSeats?: boolean;
   hasParentChanges?: boolean;
   hasDispatchWorkers?: boolean;
-  hasCoordinatorId?: boolean;
+  coordinatorColumn?: "coordinator_id" | "orchestrator_id" | null;
   hasIdeaLabel?: boolean;
   hasThreadTitle?: boolean;
 }
@@ -424,15 +424,28 @@ export class Registry {
   private ensurePlaceColumns(): void {
     const has = (table: string, col: string) =>
       (this.db.prepare(`pragma table_info(${table})`).all() as { name: string }[]).some((c) => c.name === col);
-    if (!has("workstreams", "coordinator_id")) {
-      if (has("workstreams", "orchestrator_id")) {
+    this.db.exec("begin immediate");
+    try {
+      const legacy = has("workstreams", "orchestrator_id");
+      const current = has("workstreams", "coordinator_id");
+      if (legacy && current) {
+        const conflict = this.db.prepare(`select id from workstreams where coordinator_id is not null
+          and orchestrator_id is not null and coordinator_id != orchestrator_id limit 1`).get();
+        if (conflict) throw new Error(`Conflicting coordinator bindings for workstream ${conflict.id}`);
+        this.db.exec("update workstreams set coordinator_id = orchestrator_id where coordinator_id is null");
+        this.db.exec("alter table workstreams drop column orchestrator_id");
+      } else if (legacy) {
         this.db.exec("alter table workstreams rename column orchestrator_id to coordinator_id");
-      } else {
+      } else if (!current) {
         this.db.exec("alter table workstreams add column coordinator_id text");
       }
+      if (!has("agent_ideas", "label")) this.db.exec("alter table agent_ideas add column label text");
+      this.db.exec("update agents set role = 'coordinator' where role = 'orchestrator'");
+      this.db.exec("commit");
+    } catch (err) {
+      this.db.exec("rollback");
+      throw err;
     }
-    if (!has("agent_ideas", "label")) this.db.exec("alter table agent_ideas add column label text");
-    this.db.exec("update agents set role = 'coordinator' where role = 'orchestrator'");
   }
 
   /**
@@ -616,7 +629,7 @@ export class Registry {
     if (fromId === toId) return [];
     const hasSeats = caps.hasSeats ?? true;
     const hasDispatchWorkers = caps.hasDispatchWorkers ?? true;
-    const hasCoordinatorId = caps.hasCoordinatorId ?? true;
+    const { coordinatorColumn = "coordinator_id" } = caps;
     const hasIdeaLabel = caps.hasIdeaLabel ?? true;
 
     const conflicts: string[] = [];
@@ -660,8 +673,8 @@ export class Registry {
       conflicts.push(`workstream main role (${[...distinctMainWs][0]}) conflicts with workstream_threads (${threadWs})`);
     }
 
-    const orchWs = hasCoordinatorId
-      ? (db.prepare("select id from workstreams where coordinator_id in (?, ?)").all(fromId, toId) as { id: string }[])
+    const orchWs = coordinatorColumn
+      ? (db.prepare(`select id from workstreams where ${coordinatorColumn} in (?, ?)`).all(fromId, toId) as { id: string }[])
       : [];
     const distinctOrchWs = new Set(orchWs.map((w) => w.id));
     if (distinctOrchWs.size > 1) {
@@ -780,7 +793,7 @@ export class Registry {
     const hasSeats = caps.hasSeats ?? true;
     const hasParentChanges = caps.hasParentChanges ?? true;
     const hasDispatchWorkers = caps.hasDispatchWorkers ?? true;
-    const hasCoordinatorId = caps.hasCoordinatorId ?? true;
+    const { coordinatorColumn = "coordinator_id" } = caps;
     const hasIdeaLabel = caps.hasIdeaLabel ?? true;
     const hasThreadTitle = caps.hasThreadTitle ?? true;
 
@@ -877,8 +890,8 @@ export class Registry {
 
     // 9. workstream main & coordinator roles
     db.prepare("update workstreams set main_agent_id = ? where main_agent_id = ?").run(toId, fromId);
-    if (hasCoordinatorId) {
-      db.prepare("update workstreams set coordinator_id = ? where coordinator_id = ?").run(toId, fromId);
+    if (coordinatorColumn) {
+      db.prepare(`update workstreams set ${coordinatorColumn} = ? where ${coordinatorColumn} = ?`).run(toId, fromId);
     }
 
     // 10. parent_changes audit log

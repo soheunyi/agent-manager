@@ -30,14 +30,14 @@ export interface CoordinatorRotationConfig {
 }
 
 function positiveIntEnv(env: NodeJS.ProcessEnv, name: string, fallback: number): number {
-  const raw = env[name];
+  const raw = env[name] ?? env[name.replace("AM_COORD_", "AM_ORCH_")];
   if (!raw) return fallback;
   const n = Number(raw);
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback;
 }
 
 export function loadCoordinatorRotationConfig(env: NodeJS.ProcessEnv = process.env): CoordinatorRotationConfig {
-  const rawEnabled = env.AM_COORD_AUTO_ROTATE?.trim().toLowerCase();
+  const rawEnabled = (env.AM_COORD_AUTO_ROTATE ?? env.AM_ORCH_AUTO_ROTATE)?.trim().toLowerCase();
   const enabled = rawEnabled === undefined || rawEnabled === "" ? true : !["0", "false", "no", "off"].includes(rawEnabled);
   return {
     enabled,

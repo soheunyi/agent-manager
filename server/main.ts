@@ -351,7 +351,7 @@ async function refresh(): Promise<void> {
     }));
     workstreams = registry
       .listWorkstreams()
-      .map((w) => ({ id: w.id, name: w.name, mainId: w.main_agent_id, threadIds: w.thread_ids, coordinatorId: w.coordinator_id ?? null }));
+      .map((w) => ({ id: w.id, name: w.name, mainId: w.main_agent_id, threadIds: w.thread_ids, coordinatorId: w.coordinator_id ?? null, orchestratorId: w.coordinator_id ?? null }));
     ideaLinks = registry.ideaLinks.listLinks();
     rootFindings = Object.fromEntries(workstreams.flatMap((w) => (finds.has(w.id) ? [[w.id, findView(finds.get(w.id))!]] : [])));
     // Workstream threads that the readers could not find.
@@ -810,7 +810,7 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
       if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) throw new RegistryError(400, "the body must be a JSON object");
       const body = parsed as AgentPatch;
       const patch: AgentPatch = {};
-      if ("role" in body) patch.role = body.role;
+      if ("role" in body) patch.role = (body.role as unknown) === "orchestrator" ? "coordinator" : body.role;
       if ("roleNote" in body) patch.roleNote = body.roleNote;
       if ("parentId" in body) patch.parentId = body.parentId;
       if ("task" in body) patch.task = body.task;
@@ -1103,7 +1103,7 @@ async function handleWrites(req: http.IncomingMessage, res: http.ServerResponse,
       sendJson(res, 200, registry.findings(idea[1]!).map((f) => ({ text: f.text, at: f.at, by: f.by })));
       return;
     }
-    const orchRotate = p.match(/^\/api\/workstreams\/([0-9a-f-]{36})\/coordinator\/rotate$/);
+    const orchRotate = p.match(/^\/api\/workstreams\/([0-9a-f-]{36})\/(?:coordinator|orchestrator)\/rotate$/);
     if (orchRotate && method === "POST") {
       const reason = typeof body.reason === "string" && body.reason.trim() ? body.reason.trim() : "manual rotation";
       sendJson(res, 200, await rotateCoordinator(orchRotate[1]!, { reason, automatic: false }));
@@ -1114,7 +1114,7 @@ async function handleWrites(req: http.IncomingMessage, res: http.ServerResponse,
       sendJson(res, 200, mainHandoffForWorkstream(mainHandoff[1]!));
       return;
     }
-    const orch = p.match(/^\/api\/workstreams\/([0-9a-f-]{36})\/coordinator$/);
+    const orch = p.match(/^\/api\/workstreams\/([0-9a-f-]{36})\/(?:coordinator|orchestrator)$/);
     if (orch && method === "POST") {
       sendJson(res, 200, { opened: await startCoordinator(orch[1]!, body.kind) });
       return;
@@ -1161,10 +1161,14 @@ async function handleWrites(req: http.IncomingMessage, res: http.ServerResponse,
       const patch: { name?: unknown; mainAgentId?: string | null } = {};
       if ("name" in body) patch.name = body.name;
       if ("mainAgentId" in body) patch.mainAgentId = body.mainAgentId as string | null;
-      if ("coordinatorId" in body) {
+      if ("coordinatorId" in body || "orchestratorId" in body) {
+        if ("coordinatorId" in body && "orchestratorId" in body && body.coordinatorId !== body.orchestratorId) {
+          throw new RegistryError(400, "conflicting coordinator IDs");
+        }
+        const id = "coordinatorId" in body ? body.coordinatorId : body.orchestratorId;
         if (rotationTracker.isRotating(ws[1]!)) throw new RegistryError(409, "coordinator handoff is in progress");
-        if (body.coordinatorId !== null && typeof body.coordinatorId !== "string") throw new RegistryError(400, "coordinatorId must be an agent ID or null");
-        registry.setCoordinator(ws[1]!, body.coordinatorId as string | null);
+        if (id !== null && typeof id !== "string") throw new RegistryError(400, "coordinatorId must be an agent ID or null");
+        registry.setCoordinator(ws[1]!, id);
       }
       const w = registry.updateWorkstream(ws[1]!, patch);
       await refresh();
@@ -1395,7 +1399,7 @@ async function rotateCoordinator(
       boot: async (id) => {
         // The boot prompt can immediately call whoami. Publish the new binding before submission.
         const entry = snapshot.workstreams?.find((w) => w.id === ws.id);
-        if (entry) entry.coordinatorId = id;
+        if (entry) entry.coordinatorId = entry.orchestratorId = id;
         const log = (outcome: "submitted" | "error", error: string | null) =>
           registry.logMessage({ from_agent_id: null, to_agent_id: id, text: bootPrompt, sent_at: Date.now(), via: "am", outcome, error });
         try {

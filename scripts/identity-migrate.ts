@@ -175,7 +175,7 @@ interface SchemaCaps extends AgentLinkSchemaCaps {
   hasSeats: boolean;
   hasParentChanges: boolean;
   hasDispatchWorkers: boolean;
-  hasCoordinatorId: boolean;
+  coordinatorColumn: "coordinator_id" | "orchestrator_id" | null;
   hasIdeaLabel: boolean;
   hasThreadTitle: boolean;
 }
@@ -325,6 +325,9 @@ function inspectSchema(db: DatabaseSync): SchemaCaps {
   };
   const agentCols = colsOf("agents");
   const wsCols = colsOf("workstreams");
+  if (wsCols.has("coordinator_id") && wsCols.has("orchestrator_id")) {
+    throw new Error("The workstreams table has both coordinator columns. Open the registry to reconcile them before identity migration.");
+  }
   const ideaCols = colsOf("agent_ideas");
   const threadCols = colsOf("workstream_threads");
   return {
@@ -332,7 +335,7 @@ function inspectSchema(db: DatabaseSync): SchemaCaps {
     hasSeats: tableSet.has("seats"),
     hasParentChanges: tableSet.has("parent_changes"),
     hasDispatchWorkers: tableSet.has("dispatch_workers"),
-    hasCoordinatorId: wsCols.has("coordinator_id"),
+    coordinatorColumn: wsCols.has("coordinator_id") ? "coordinator_id" : wsCols.has("orchestrator_id") ? "orchestrator_id" : null,
     hasIdeaLabel: ideaCols.has("label"),
     hasThreadTitle: threadCols.has("title"),
   };
@@ -381,9 +384,9 @@ function loadReferences(db: DatabaseSync, row: AgentDbRow, caps: SchemaCaps): Ro
     .prepare("select id, name from workstreams where main_agent_id = ? order by created_at, id")
     .all(row.id) as unknown as WorkstreamRoleInfo[];
 
-  const coordinatorOfWorkstreams = caps.hasCoordinatorId
+  const coordinatorOfWorkstreams = caps.coordinatorColumn
     ? (db
-        .prepare("select id, name from workstreams where coordinator_id = ? order by created_at, id")
+        .prepare(`select id, name from workstreams where ${caps.coordinatorColumn} = ? order by created_at, id`)
         .all(row.id) as unknown as WorkstreamRoleInfo[])
     : [];
 

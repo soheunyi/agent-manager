@@ -587,6 +587,7 @@ export function whoAmI(ctx: ActionContext, ref: unknown): unknown {
   const ideaRow = me.ideaId ? ctx.registry.getIdea(me.ideaId) : undefined;
   const isMain = !!ws && ws.mainId === me.id;
   const orch = ws ? coordinatorFor(ctx, ws) : null;
+  const coordinator = orch ? { pane: livePaneOf(orch), key: orch.key, title: orch.title, status: orch.status } : null;
   return {
     agent: { id: me.id, title: me.title, place: place.kind },
     workstream: ws ? { id: ws.id, name: ws.name } : null,
@@ -596,8 +597,7 @@ export function whoAmI(ctx: ActionContext, ref: unknown): unknown {
         ? { id: ws.id, name: `${ws.name} (root: the whole workstream)`, status: "root", description: "" }
         : null,
     isMain,
-    coordinator: orch
-      ? { pane: livePaneOf(orch), key: orch.key, title: orch.title, status: orch.status }
-      : null,
+    coordinator,
+    orchestrator: coordinator,
   };
 }

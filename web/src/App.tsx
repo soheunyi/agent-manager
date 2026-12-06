@@ -12,6 +12,7 @@ import {
   patchAgent,
   patchWorkstream,
   removeWorkstreamThread,
+  readWireSnapshot,
   setToken,
 } from "./api.ts";
 import { AppNote, Conversation } from "./Conversation.tsx";
@@ -120,7 +121,7 @@ function useSnapshot(): { snapshot: Snapshot | null; conn: Conn; fixtureError: s
     const es = new EventSource(`/api/events?token=${encodeURIComponent(token)}`);
     es.onopen = () => setConn("live");
     es.onmessage = (e: MessageEvent<string>) => {
-      setSnapshot(JSON.parse(e.data) as Snapshot);
+      setSnapshot(readWireSnapshot(e.data));
       setConn("live");
     };
     es.onerror = () => setConn("lost");
