@@ -89,7 +89,7 @@ import {
   TODO_UNDO_LIMIT,
 } from "../../shared/types.ts";
 import { parseMetricsJsonl } from "../../shared/experimentMetrics.ts";
-import { resolveAgentSessionJoins } from "../../shared/triage.ts";
+import { ideaChatAgentIds, resolveAgentSessionJoins } from "../../shared/triage.ts";
 import { listEligibleRouterDestinations, scoreRouterCandidates } from "../../shared/router.ts";
 import type { TimelineResponse } from "../../shared/timeline.ts";
 import { loadFixtureDataset, type FixtureDataset } from "./fixtures/m1aFixtures.ts";
@@ -2382,6 +2382,7 @@ export class FixtureStore {
       const q = (url.searchParams.get("q") ?? "").trim().toLowerCase();
       const wsFilter = url.searchParams.get("workstreamId");
       const sidFilter = url.searchParams.get("sessionId");
+      const ideaIds = url.searchParams.get("scope") === "ideas" ? ideaChatAgentIds(this.snapshot.workstreams ?? []) : null;
       const limit = Math.max(1, Math.min(100, Number(url.searchParams.get("limit") ?? 30) || 30));
       if (!q) return { query: "", hits: [], total: 0 } as T;
       const joins = resolveAgentSessionJoins(this.snapshot.agents);
@@ -2404,6 +2405,7 @@ export class FixtureStore {
         const agent = agentBySid.get(m.sessionId);
         const workstreamId = (agent?.ideaId ? wsByIdea.get(agent.ideaId) : null) ?? (agent ? wsByAgent.get(agent.id) ?? null : null);
         if (wsFilter && workstreamId !== wsFilter) continue;
+        if (ideaIds && !(agent?.id && ideaIds.has(agent.id))) continue;
         hits.push({
           seq: m.seq,
           sessionId: m.sessionId,

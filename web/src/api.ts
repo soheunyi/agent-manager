@@ -330,10 +330,11 @@ export function undoWorkstreamTodo(workstreamId: string, body: TodoUndoRequest):
 
 export function searchTranscripts(
   q: string,
-  opts: { workstreamId?: string; sessionId?: string; limit?: number } = {},
+  opts: { workstreamId?: string; sessionId?: string; limit?: number; scope?: "ideas" | "all" } = {},
 ): Promise<TranscriptSearchResponse> {
   const params = new URLSearchParams({ q });
   if (opts.workstreamId) params.set("workstreamId", opts.workstreamId);
+  if (opts.scope === "ideas") params.set("scope", "ideas");
   if (opts.sessionId) params.set("sessionId", opts.sessionId);
   if (opts.limit !== undefined) params.set("limit", String(opts.limit));
   return request("GET", `/api/search?${params.toString()}`);
