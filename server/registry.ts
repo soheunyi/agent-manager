@@ -18,6 +18,11 @@ import { IdeaLinkStore, deleteIdeaLinksForIdea, deleteWorkstreamIdeaLinks, migra
 import { PeerMailboxStore, deleteWorkstreamPeerMailbox, migratePeerMailboxTables } from "./peerMailbox.ts";
 import { NotificationStore, migrateNotificationTables } from "./notificationStore.ts";
 import { TodoStore, deleteIdeaTodos, deleteWorkstreamTodos, migrateTodoTables } from "./todoStore.ts";
+import {
+  TranscriptStore,
+  defaultTranscriptsDbPath,
+  type TranscriptStoreOptions,
+} from "./transcriptStore.ts";
 import { PhoneCredentialStore, migratePhoneCredentialTables } from "./phoneCredentials.ts";
 import { codexPaneSession, codexThreadNames, titleName, type CodexPaneSessionMatch } from "./codexThreads.ts";
 import { herdrProduct } from "./snapshot.ts";
@@ -204,6 +209,7 @@ export class Registry {
   readonly ideaLinks: IdeaLinkStore;
   readonly peerMailbox: PeerMailboxStore;
   readonly todos: TodoStore;
+  readonly transcripts: TranscriptStore;
   readonly phoneCredentials: PhoneCredentialStore;
   readonly experimentLogs: ExperimentLogStore;
   readonly notifications: NotificationStore;
@@ -211,7 +217,7 @@ export class Registry {
   private lastStatus: Map<string, string> | null = null;
   private lastPruneAt = 0;
 
-  constructor(file = REGISTRY_FILE) {
+  constructor(file = REGISTRY_FILE, transcriptOpts: TranscriptStoreOptions = {}) {
     if (file !== ":memory:") fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
     this.db = new DatabaseSync(file);
     this.db.exec(`
@@ -344,6 +350,13 @@ export class Registry {
     this.peerMailbox = new PeerMailboxStore(this.db);
     migrateTodoTables(this.db);
     this.todos = new TodoStore(this.db);
+    // TranscriptStore stores durable human_read_cursors in registry.db and disposable search cache
+    // in a separate mode-0600 transcripts.db next to registry.db.
+    this.transcripts = new TranscriptStore(this.db, {
+      cacheFile: defaultTranscriptsDbPath(file),
+      registryFile: file,
+      ...transcriptOpts,
+    });
     migratePhoneCredentialTables(this.db);
     this.phoneCredentials = new PhoneCredentialStore(this.db);
     migrateExperimentLogTables(this.db);
@@ -457,6 +470,7 @@ export class Registry {
   }
 
   close(): void {
+    this.transcripts.close();
     this.db.close();
   }
 

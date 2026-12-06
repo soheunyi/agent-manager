@@ -3,6 +3,8 @@
 
 import type {
   AgentPatch,
+  AttentionState,
+  AttentionTriageSnapshot,
   BoardEnsureRequest,
   BoardMessageView,
   BoardReadView,
@@ -24,7 +26,9 @@ import type {
   IdeaLinkView,
   IdeaStatus,
   IdeaView,
+  MarkReadRequest,
   MessageView,
+  SessionAttentionView,
   PeerDeliveryMode,
   PeerEdgeCountSummary,
   PeerEdgeCursorView,
@@ -60,6 +64,10 @@ import type {
   TodoUndoRequest,
   TodoUndoResult,
   TodoView,
+  TranscriptHistoryResponse,
+  TranscriptMessageView,
+  TranscriptSearchHit,
+  TranscriptSearchResponse,
   WorkstreamPeerEdgesResponse,
   WorkstreamExperimentLogsResponse,
   WorkstreamTodosView,
@@ -75,6 +83,7 @@ import {
   TODO_UNDO_LIMIT,
 } from "../../shared/types.ts";
 import { parseMetricsJsonl } from "../../shared/experimentMetrics.ts";
+import { resolveAgentSessionJoins } from "../../shared/triage.ts";
 import type { TimelineResponse } from "../../shared/timeline.ts";
 import { loadFixtureDataset, type FixtureDataset } from "./fixtures/m1aFixtures.ts";
 
@@ -219,6 +228,8 @@ export class FixtureStore {
   private boards: Record<string, BoardReadView>;
   private boardTopics: Record<string, BoardTopicDetailView>;
   private todos: TodoView[];
+  private transcripts: TranscriptMessageView[];
+  private readCursors: Map<string, { humanSeenNew: boolean; humanSeenSeq: number }>;
   private peerExchanges: PeerExchangeView[];
   private peerEdgeCursors: Record<string, PeerEdgeCursorView>;
   private notificationDeliveries: NotificationDeliveryView[] = [];
@@ -247,11 +258,85 @@ export class FixtureStore {
     this.boards = cloned.boards;
     this.boardTopics = cloned.boardTopics;
     this.todos = cloned.todos ?? [];
+    this.transcripts = cloned.transcripts ?? [];
+    this.readCursors = new Map(Object.entries(cloned.readCursors ?? {}));
     this.peerExchanges = cloned.peerExchanges ?? [];
     this.peerEdgeCursors = Object.fromEntries((cloned.peerEdgeCursors ?? []).map((c) => [c.edgeKey, c]));
     this.seedExperimentLogs();
     this.syncTodoCounts();
     this.syncPeerEdgeCounts();
+    this.syncTriage();
+  }
+
+  private buildTriageSnapshot(): AttentionTriageSnapshot {
+    const bySessionId: Record<string, SessionAttentionView> = {};
+    for (const m of this.transcripts) {
+      const cur = bySessionId[m.sessionId] ?? {
+        sessionId: m.sessionId,
+        agentKey: null,
+        coverage: "indexed" as const,
+        unreadCount: 0,
+        hasNew: false,
+        state: "clear" as AttentionState,
+        latestAssistantSeq: 0,
+        humanSeenSeq: this.readCursors.get(m.sessionId)?.humanSeenSeq ?? 0,
+        freshnessAt: null,
+      };
+      if (m.role === "assistant") {
+        if (m.seq > cur.latestAssistantSeq) cur.latestAssistantSeq = m.seq;
+        if (m.seq > cur.humanSeenSeq) cur.unreadCount += 1;
+      }
+      if (!cur.freshnessAt || m.at > cur.freshnessAt) cur.freshnessAt = m.at;
+      const cursor = this.readCursors.get(m.sessionId);
+      cur.hasNew = cursor ? !cursor.humanSeenNew : true;
+      cur.state = cur.unreadCount > 0 ? "unread" : cur.hasNew ? "new" : "clear";
+      bySessionId[m.sessionId] = cur;
+    }
+
+    const joins = resolveAgentSessionJoins(this.snapshot.agents);
+    const byAgentKey: Record<string, SessionAttentionView> = {};
+    for (const a of this.snapshot.agents) {
+      const j = joins.get(a.key)!;
+      if (j.coverage === "eligible" && j.sessionId && bySessionId[j.sessionId]) {
+        bySessionId[j.sessionId]!.agentKey = a.key;
+        byAgentKey[a.key] = bySessionId[j.sessionId]!;
+      } else {
+        byAgentKey[a.key] = {
+          sessionId: j.sessionId ?? `unmatched:${a.key}`,
+          agentKey: a.key,
+          coverage: j.coverage === "eligible" ? "unmatched" : j.coverage,
+          unreadCount: 0,
+          hasNew: false,
+          state: "clear",
+          latestAssistantSeq: 0,
+          humanSeenSeq: 0,
+          freshnessAt: a.lastActivityAt,
+        };
+      }
+    }
+
+    let totalUnread = 0;
+    let totalNew = 0;
+    const parts: string[] = [];
+    for (const sid of Object.keys(bySessionId).sort()) {
+      const s = bySessionId[sid]!;
+      totalUnread += s.unreadCount;
+      if (s.hasNew) totalNew += 1;
+      parts.push(`${sid}:${s.latestAssistantSeq}:${s.humanSeenSeq}:${s.hasNew ? 1 : 0}:${s.unreadCount}`);
+    }
+    return {
+      revision: stableHash(parts.join("|")),
+      lastIndexedAt: this.snapshot.generatedAt,
+      indexing: false,
+      byAgentKey,
+      bySessionId,
+      totalUnread,
+      totalNew,
+    };
+  }
+
+  private syncTriage(): void {
+    this.snapshot.triage = this.buildTriageSnapshot();
   }
 
   private seedExperimentLogs(): void {
@@ -2236,6 +2321,97 @@ export class FixtureStore {
         this.emit();
         return this.workstreamTodoState(wsId) as T;
       }
+    }
+
+    // M2a Transcript search, on-demand history, and attention triage (zero live fetches).
+    if (pathname === "/api/triage" && method === "GET") {
+      return structuredClone(this.buildTriageSnapshot()) as T;
+    }
+    if (pathname === "/api/triage/mark-read" && method === "POST") {
+      const req = (body ?? {}) as Partial<MarkReadRequest>;
+      const items = req.items ?? [];
+      if (!Array.isArray(items) || items.length === 0) throw new Error("items must be a non-empty array");
+      let updated = 0;
+      for (const item of items) {
+        if (!item?.sessionId || typeof item.displayedHighWaterSeq !== "number" || item.displayedHighWaterSeq < 0) {
+          throw new Error("invalid mark-read item");
+        }
+        const prev = this.readCursors.get(item.sessionId) ?? { humanSeenNew: false, humanSeenSeq: 0 };
+        this.readCursors.set(item.sessionId, {
+          humanSeenNew: item.markSeenNew === false ? prev.humanSeenNew : true,
+          humanSeenSeq: Math.max(prev.humanSeenSeq, item.displayedHighWaterSeq),
+        });
+        updated++;
+      }
+      this.syncTriage();
+      this.snapshot.generatedAt = Date.now();
+      this.emit();
+      return { updated, triage: structuredClone(this.snapshot.triage!) } as T;
+    }
+    if (pathname === "/api/history" && method === "GET") {
+      const sessionId = url.searchParams.get("sessionId") ?? "";
+      const beforeSeq = Number(url.searchParams.get("beforeSeq") ?? 0);
+      const limit = Math.max(1, Math.min(200, Number(url.searchParams.get("limit") ?? 50) || 50));
+      const all = this.transcripts
+        .filter((m) => m.sessionId === sessionId && (beforeSeq > 0 ? m.seq < beforeSeq : true))
+        .sort((a, b) => a.seq - b.seq);
+      const page = all.slice(-limit);
+      const cursor = this.readCursors.get(sessionId);
+      const latestAssistantSeq = this.transcripts
+        .filter((m) => m.sessionId === sessionId && m.role === "assistant")
+        .reduce((max, m) => Math.max(max, m.seq), 0);
+      const resp: TranscriptHistoryResponse = {
+        sessionId,
+        coverage: sessionId.startsWith("agy:") ? "metadata_only" : all.length > 0 ? "indexed" : "unmatched",
+        messages: structuredClone(page),
+        hasMore: all.length > limit,
+        latestAssistantSeq,
+        humanSeenSeq: cursor?.humanSeenSeq ?? 0,
+      };
+      return resp as T;
+    }
+    if (pathname === "/api/search" && method === "GET") {
+      const q = (url.searchParams.get("q") ?? "").trim().toLowerCase();
+      const wsFilter = url.searchParams.get("workstreamId");
+      const sidFilter = url.searchParams.get("sessionId");
+      const limit = Math.max(1, Math.min(100, Number(url.searchParams.get("limit") ?? 30) || 30));
+      if (!q) return { query: "", hits: [], total: 0 } as T;
+      const joins = resolveAgentSessionJoins(this.snapshot.agents);
+      const agentBySid = new Map<string, (typeof this.snapshot.agents)[number]>();
+      for (const a of this.snapshot.agents) {
+        const j = joins.get(a.key);
+        if (j?.coverage === "eligible" && j.sessionId) agentBySid.set(j.sessionId, a);
+      }
+      const wsByIdea = new Map((this.snapshot.ideas ?? []).map((i) => [i.id, i.workstreamId]));
+      const wsByAgent = new Map<string, string>();
+      for (const w of this.snapshot.workstreams ?? []) {
+        if (w.mainId) wsByAgent.set(w.mainId, w.id);
+        if (w.orchestratorId) wsByAgent.set(w.orchestratorId, w.id);
+        for (const tid of w.threadIds) wsByAgent.set(tid, w.id);
+      }
+      const hits: TranscriptSearchHit[] = [];
+      for (const m of this.transcripts) {
+        if (sidFilter && m.sessionId !== sidFilter) continue;
+        if (!m.body.toLowerCase().includes(q)) continue;
+        const agent = agentBySid.get(m.sessionId);
+        const workstreamId = (agent?.ideaId ? wsByIdea.get(agent.ideaId) : null) ?? (agent ? wsByAgent.get(agent.id) ?? null : null);
+        if (wsFilter && workstreamId !== wsFilter) continue;
+        hits.push({
+          seq: m.seq,
+          sessionId: m.sessionId,
+          provider: m.provider,
+          role: m.role,
+          snippet: m.body.length > 180 ? `${m.body.slice(0, 177)}...` : m.body,
+          body: m.body,
+          at: m.at,
+          agentKey: agent?.key ?? null,
+          agentTitle: agent?.title ?? null,
+          workstreamId,
+          ideaId: agent?.ideaId ?? null,
+        });
+      }
+      const resp: TranscriptSearchResponse = { query: url.searchParams.get("q") ?? "", hits: hits.slice(0, limit), total: hits.length };
+      return resp as T;
     }
 
     // M4c: Desktop-only phone projection status and revocable credentials (disabled by default).

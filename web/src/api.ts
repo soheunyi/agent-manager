@@ -1,5 +1,6 @@
 import type {
   AgentPatch,
+  AttentionTriageSnapshot,
   BoardEnsureRequest,
   BoardMessageView,
   BoardReadView,
@@ -16,6 +17,8 @@ import type {
   FindingView,
   IdeaDetail,
   IdeaLinkView,
+  MarkReadRequest,
+  MarkReadResponse,
   MessageView,
   PeerEdgeMarkReadRequest,
   PeerEdgeMarkReadResponse,
@@ -39,6 +42,8 @@ import type {
   TodoUndoRequest,
   TodoUndoResult,
   TodoView,
+  TranscriptHistoryResponse,
+  TranscriptSearchResponse,
   WorkstreamPeerEdgesResponse,
   WorkstreamExperimentLogsResponse,
   WorkstreamTodosView,
@@ -314,6 +319,41 @@ export function deleteTodo(todoId: string, body: TodoDeleteRequest): Promise<Wor
 
 export function undoWorkstreamTodo(workstreamId: string, body: TodoUndoRequest): Promise<TodoUndoResult> {
   return request("POST", `/api/workstreams/${workstreamId}/todos/undo`, body);
+}
+
+// M2a: Separate-cache transcript search, on-demand history, and three-state attention triage.
+
+export function searchTranscripts(
+  q: string,
+  opts: { workstreamId?: string; sessionId?: string; limit?: number } = {},
+): Promise<TranscriptSearchResponse> {
+  const params = new URLSearchParams({ q });
+  if (opts.workstreamId) params.set("workstreamId", opts.workstreamId);
+  if (opts.sessionId) params.set("sessionId", opts.sessionId);
+  if (opts.limit !== undefined) params.set("limit", String(opts.limit));
+  return request("GET", `/api/search?${params.toString()}`);
+}
+
+export function readTranscriptHistory(
+  sessionId: string,
+  opts: { beforeSeq?: number; limit?: number } = {},
+): Promise<TranscriptHistoryResponse> {
+  const params = new URLSearchParams({ sessionId });
+  if (opts.beforeSeq !== undefined) params.set("beforeSeq", String(opts.beforeSeq));
+  if (opts.limit !== undefined) params.set("limit", String(opts.limit));
+  return request("GET", `/api/history?${params.toString()}`);
+}
+
+export function readTriage(): Promise<AttentionTriageSnapshot> {
+  return request("GET", "/api/triage");
+}
+
+export function markTriageRead(body: MarkReadRequest): Promise<MarkReadResponse> {
+  return request("POST", "/api/triage/mark-read", body);
+}
+
+export function rebuildTranscriptIndex(): Promise<{ rebuilt: boolean; triage: AttentionTriageSnapshot }> {
+  return request("POST", "/api/triage/rebuild");
 }
 
 // M4c: Dedicated read-only phone projection management (desktop 127.0.0.1 control API only).

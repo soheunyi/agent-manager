@@ -25,6 +25,7 @@ import type {
   PeerEdgeCountSummary,
   PeerHeldSummaryView,
   TodoSummaryView,
+  AttentionTriageSnapshot,
 } from "../shared/types.ts";
 import type { TimelineResponse } from "../shared/timeline.ts";
 import {
@@ -79,6 +80,8 @@ import { handleIdeaLinkRoute, type IdeaLinkRouteContext } from "./ideaLinkRoutes
 import { formatInboxPickup } from "./peerMailbox.ts";
 import { handlePeerMailboxRoute, type PeerMailboxRouteContext } from "./peerMailboxRoutes.ts";
 import { handleTodoRoute, type TodoRouteContext } from "./todoRoutes.ts";
+import { TranscriptIndexer } from "./transcriptIndexer.ts";
+import { handleTranscriptRoute, type TranscriptRouteContext } from "./transcriptRoutes.ts";
 import { ExperimentLogReader } from "./experimentLogReader.ts";
 import { handleExperimentLogRoute, type ExperimentLogRouteContext } from "./experimentLogRoutes.ts";
 import { isRemoteExperimentLogsEnabled, loadExperimentRootsConfig } from "./experimentRootsConfig.ts";
@@ -108,7 +111,28 @@ const WEB_DIR = path.join(ROOT, "dist", "web");
 
 const token = loadOrCreateToken();
 const watcher = new HerdrWatcher(HERDR_SOCKET);
-const registry = new Registry(process.env.AM_REGISTRY ?? REGISTRY_FILE);
+const retentionDaysEnv = process.env.AM_TRANSCRIPT_RETENTION_DAYS;
+const maxCacheBytesEnv = process.env.AM_TRANSCRIPT_MAX_CACHE_BYTES;
+const registry = new Registry(process.env.AM_REGISTRY ?? REGISTRY_FILE, {
+  ...(retentionDaysEnv !== undefined && retentionDaysEnv.trim() !== ""
+    ? { retentionDays: Number(retentionDaysEnv) }
+    : {}),
+  ...(maxCacheBytesEnv !== undefined && maxCacheBytesEnv.trim() !== ""
+    ? { maxCacheBytes: Number(maxCacheBytesEnv) }
+    : {}),
+});
+try {
+  registry.transcripts.ensureMigrated();
+} catch (err) {
+  console.error(
+    "transcript cache unavailable at startup (will retry on background ticks):",
+    err instanceof Error ? err.message : err,
+  );
+}
+const transcriptIndexer = new TranscriptIndexer(registry.transcripts, {
+  codexDir: process.env.AM_CODEX_SESSIONS_DIR || undefined,
+  claudeDir: process.env.AM_CLAUDE_PROJECTS_DIR || undefined,
+});
 const outboxWatcher = new BoardOutboxWatcher({
   registry,
   getActionContext: actionContext,
@@ -248,6 +272,7 @@ async function refresh(): Promise<void> {
   let boardSeats: BoardSeatView[] = [];
   let boardTopics: BoardTopicView[] = [];
   let todoCounts: Record<string, TodoSummaryView> = {};
+  let triage: AttentionTriageSnapshot | undefined;
   let peerEdgeCounts: Record<string, PeerEdgeCountSummary> = {};
   let peerHeldExchanges: PeerHeldSummaryView[] = [];
   const health = [...raw.health];
@@ -326,6 +351,14 @@ async function refresh(): Promise<void> {
     boardSeats = registry.boards.listAllSeatViews(agents);
     boardTopics = registry.boards.listAllTopics();
     todoCounts = registry.todos.workstreamSummaries();
+    try {
+      triage = registry.transcripts.triageSnapshot(agents);
+    } catch (err) {
+      console.error(
+        "transcript triage skipped (cache temporarily busy):",
+        err instanceof Error ? err.message : err,
+      );
+    }
     peerEdgeCounts = registry.peerMailbox.workstreamCounts();
     peerHeldExchanges = registry.peerMailbox.listHeldExchanges();
     health.push({ source: "registry", ok: true, error: null, count: agents.length });
@@ -354,6 +387,7 @@ async function refresh(): Promise<void> {
     boardTopics,
     ...(remoteInventory ? { remoteInventory } : {}),
     todoCounts,
+    ...(triage ? { triage } : {}),
     peerEdgeCounts,
     ...(peerHeldExchanges.length > 0 ? { peerHeldExchanges } : {}),
   };
@@ -387,6 +421,7 @@ async function refresh(): Promise<void> {
     boardTopics,
     remoteInventory: remoteInventorySignature(remoteInventory),
     todoCounts,
+    triage: triage ? { revision: triage.revision, totalUnread: triage.totalUnread, totalNew: triage.totalNew } : null,
     peerEdgeCounts,
     peerHeldExchanges,
   });
@@ -678,6 +713,7 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
   if (await handleIdeaLinkRoute(ideaLinkRouteContext(), req, res, url, method)) return;
   if (await handlePeerMailboxRoute(peerMailboxRouteContext(), req, res, url, method)) return;
   if (await handleTodoRoute(todoRouteContext(), req, res, url, method)) return;
+  if (await handleTranscriptRoute(transcriptRouteContext(), req, res, url, method)) return;
   if (await handlePhoneAdminRoute(phoneAdminRouteContext(), req, res, url, method)) return;
   if (await handleExperimentLogRoute(experimentLogRouteContext(), req, res, url, method)) return;
   if (url.pathname.startsWith("/api/act/") || url.pathname.startsWith("/api/workstreams") || url.pathname.startsWith("/api/ideas")) {
@@ -844,6 +880,19 @@ function boardRouteContext(): BoardRouteContext {
 function ideaLinkRouteContext(): IdeaLinkRouteContext {
   return {
     actionContext,
+    refresh,
+    sendJson,
+    readJson,
+  };
+}
+
+function transcriptRouteContext(): TranscriptRouteContext {
+  return {
+    store: registry.transcripts,
+    indexer: transcriptIndexer,
+    getAgents: () => snapshot.agents,
+    getWorkstreams: () => snapshot.workstreams ?? [],
+    getIdeas: () => snapshot.ideas ?? [],
     refresh,
     sendJson,
     readJson,
@@ -1311,6 +1360,7 @@ await refresh();
 watcher.start();
 outboxWatcher.start();
 remoteMonitor.start();
+transcriptIndexer.start(4000, scheduleRefresh);
 notificationDispatcher.start();
 setInterval(scheduleRefresh, POLL_MS);
 // Keep SSE connections open through idle proxies and browsers.
@@ -1353,6 +1403,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
     watcher.stop();
     outboxWatcher.stop();
     remoteMonitor.stop();
+    transcriptIndexer.stop();
     void phoneServer?.close();
     notificationDispatcher.stop();
     server.close();

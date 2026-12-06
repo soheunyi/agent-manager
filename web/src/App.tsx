@@ -30,6 +30,7 @@ import { useStored } from "./useStored.ts";
 import { getRuntimeFixture } from "./fixtureMode.ts";
 import { AtlasActivityRail, AtlasLeftRail, type PrimaryTab } from "./AtlasShell.tsx";
 import { AllTodosView } from "./TodoMemo.tsx";
+import { SearchTriageView } from "./SearchTriage.tsx";
 import { PhoneAccess } from "./PhoneAccess.tsx";
 import {
   isNarrowViewport,
@@ -501,6 +502,8 @@ export function App() {
     }
   };
   const [tab, setTab] = useStored<Tab>(TAB_KEY, "following", (v): v is Tab => v === "following" || v === "all");
+  const [atlasSection, setAtlasSection] = useState<"main" | "todos" | "search" | "phone">("main");
+  const showPhoneAccess = atlasSection === "phone";
   const [focusEvent, setFocusEvent] = useState<string | null>(() => {
     if (typeof window === "undefined") return null;
     const raw = new URLSearchParams(window.location.search).get("focusEvent")?.trim() ?? "";
@@ -515,8 +518,6 @@ export function App() {
       window.history.replaceState(null, "", u.pathname + u.search + u.hash);
     }
   };
-  const [showAllTodos, setShowAllTodos] = useState(false);
-  const [showPhoneAccess, setShowPhoneAccess] = useState(false);
   const [query, setQuery] = useState("");
   const [mode, setMode] = useStored<ViewMode>(VIEW_KEY, "tree", (v): v is ViewMode => v === "tree" || v === "timeline");
   const [hours, setHours] = useStored<number>(`${VIEW_KEY}-hours`, 24, (v): v is number =>
@@ -638,20 +639,12 @@ export function App() {
   };
 
   const handleSelectTab = (nextTab: PrimaryTab, nextMode?: ViewMode) => {
-    if (nextTab === "todos") {
-      setShowAllTodos(true);
-      setShowPhoneAccess(false);
+    if (nextTab === "todos" || nextTab === "search" || nextTab === "phone") {
+      setAtlasSection(nextTab);
       if (narrow) setNarrowSurface("none");
       return;
     }
-    if (nextTab === "phone") {
-      setShowPhoneAccess(true);
-      setShowAllTodos(false);
-      if (narrow) setNarrowSurface("none");
-      return;
-    }
-    setShowAllTodos(false);
-    setShowPhoneAccess(false);
+    setAtlasSection("main");
     setTab(nextTab);
     if (nextMode) setMode(nextMode);
     if (narrow) setNarrowSurface("none");
@@ -662,8 +655,7 @@ export function App() {
   };
 
   const handleSelectWorkstream = (wsId: string) => {
-    setShowAllTodos(false);
-    setShowPhoneAccess(false);
+    setAtlasSection("main");
     setTab("following");
     setActiveWorkstreamId(wsId);
     setExpandedRailWs((prev) => ({ ...prev, [wsId]: true }));
@@ -678,8 +670,7 @@ export function App() {
     setActiveWorkstreamId(wsId);
     setSelectedIdeaByWs((prev) => ({ ...prev, [wsId]: ideaId }));
     if (ideaId !== null) {
-      setShowAllTodos(false);
-      setShowPhoneAccess(false);
+      setAtlasSection("main");
       setTab("following");
       setExpandWsRequest((prev) => ({ id: wsId, seq: (prev?.seq ?? 0) + 1 }));
       if (narrow) setNarrowSurface("inspector");
@@ -748,7 +739,7 @@ export function App() {
               role="tab"
               aria-selected={!showPhoneAccess && tab === "following"}
               onClick={() => {
-                setShowPhoneAccess(false);
+                setAtlasSection("main");
                 setTab("following");
               }}
             >
@@ -759,7 +750,7 @@ export function App() {
               role="tab"
               aria-selected={!showPhoneAccess && tab === "all"}
               onClick={() => {
-                setShowPhoneAccess(false);
+                setAtlasSection("main");
                 setTab("all");
               }}
             >
@@ -770,8 +761,7 @@ export function App() {
               role="tab"
               aria-selected={showPhoneAccess}
               onClick={() => {
-                setShowPhoneAccess(true);
-                setShowAllTodos(false);
+                setAtlasSection("phone");
               }}
             >
               Phone access
@@ -957,7 +947,7 @@ export function App() {
           connClass={connClass}
           fixtureActive={conn === "fixture"}
           fixtureName={fixtureName}
-          tab={showPhoneAccess ? "phone" : showAllTodos ? "todos" : tab}
+          tab={atlasSection === "main" ? tab : atlasSection}
           allMode={mode}
           shellMode={shellMode}
           workstreams={workstreams}
@@ -965,6 +955,7 @@ export function App() {
           agents={agents}
           places={places}
           todoCounts={snapshot?.todoCounts}
+          triage={snapshot?.triage}
           activeWorkstreamId={activeWorkstreamId}
           selectedIdeaByWs={selectedIdeaByWs}
           expandedRailWs={expandedRailWs}
@@ -991,10 +982,12 @@ export function App() {
               </button>
             )}
             <h1 className="atlas-page-title">
-              {showPhoneAccess
+              {atlasSection === "phone"
                 ? "Phone access"
-                : showAllTodos
+                : atlasSection === "todos"
                   ? "To-dos"
+                  : atlasSection === "search"
+                    ? "Search & Triage"
                   : tab === "following"
                     ? "Workstreams"
                     : mode === "timeline"
@@ -1036,10 +1029,19 @@ export function App() {
         </header>
 
         <div className="atlas-center-body">
-          {showPhoneAccess && snapshot ? (
+          {atlasSection === "phone" && snapshot ? (
             <PhoneAccess snapshot={snapshot} now={now} flash={flash} />
-          ) : showAllTodos && snapshot ? (
+          ) : atlasSection === "todos" && snapshot ? (
             <AllTodosView workstreams={workstreams} ideas={ideas} todoCounts={snapshot.todoCounts} flash={flash} />
+          ) : atlasSection === "search" && snapshot ? (
+            <SearchTriageView
+              workstreams={workstreams}
+              ideas={ideas}
+              agents={agents}
+              triage={snapshot.triage}
+              now={now}
+              flash={flash}
+            />
           ) : (
             centerContent
           )}
@@ -1079,7 +1081,7 @@ export function App() {
                 connClass={connClass}
                 fixtureActive={conn === "fixture"}
                 fixtureName={fixtureName}
-                tab={showPhoneAccess ? "phone" : showAllTodos ? "todos" : tab}
+                tab={atlasSection === "main" ? tab : atlasSection}
                 allMode={mode}
                 shellMode={shellMode}
                 workstreams={workstreams}
@@ -1087,6 +1089,7 @@ export function App() {
                 agents={agents}
                 places={places}
                 todoCounts={snapshot?.todoCounts}
+                triage={snapshot?.triage}
                 activeWorkstreamId={activeWorkstreamId}
                 selectedIdeaByWs={selectedIdeaByWs}
                 expandedRailWs={expandedRailWs}

@@ -3,12 +3,19 @@
 // M1a scope: read-only activity & draft scratchpad (no M1b To-dos/undo, no M2 transcript sends).
 
 import { useMemo, useState } from "react";
-import type { AgentView, IdeaView, TodoSummaryView, WorkstreamView } from "../../shared/types.ts";
+import type {
+  AgentView,
+  AttentionTriageSnapshot,
+  IdeaView,
+  TodoSummaryView,
+  WorkstreamView,
+} from "../../shared/types.ts";
 import type { PlaceIndex } from "../../shared/places.ts";
+import { computeCanonicalAttentionRollups, type RollupAttention } from "../../shared/triage.ts";
 import { ago, SOURCE_NAME } from "./format.ts";
 import type { ShellMode } from "./shellLayout.ts";
 
-export type PrimaryTab = "following" | "all" | "todos" | "phone";
+export type PrimaryTab = "following" | "all" | "todos" | "search" | "phone";
 export type AllMode = "tree" | "timeline";
 
 export interface AtlasRailProps {
@@ -24,6 +31,7 @@ export interface AtlasRailProps {
   agents: AgentView[];
   places: PlaceIndex;
   todoCounts?: Record<string, TodoSummaryView>;
+  triage?: AttentionTriageSnapshot;
   activeWorkstreamId: string | null;
   selectedIdeaByWs: Record<string, string | null>;
   expandedRailWs: Record<string, boolean>;
@@ -60,28 +68,42 @@ function RailIdeaBranch({
   wsId,
   depth,
   selectedIdeaId,
+  ideaRollups,
   onSelectIdea,
 }: {
   node: CanonicalIdeaNode;
   wsId: string;
   depth: number;
   selectedIdeaId: string | null;
+  ideaRollups: Map<string, RollupAttention>;
   onSelectIdea: (wsId: string, ideaId: string) => void;
 }) {
   const { idea, children } = node;
   const selected = selectedIdeaId === idea.id;
   const isDone = idea.status === "done" || idea.status === "dropped";
+  const att = ideaRollups.get(idea.id);
+  const attClass = att?.state === "unread" ? "triage-unread" : att?.state === "new" ? "triage-new" : "";
   return (
     <li className="atlas-rail-idea-item">
       <button
         type="button"
-        className={`atlas-rail-idea-btn ${selected ? "selected" : ""} ${idea.pending ? "has-pending" : ""} ${isDone ? "is-done" : ""}`}
+        className={`atlas-rail-idea-btn ${selected ? "selected" : ""} ${idea.pending ? "has-pending" : ""} ${isDone ? "is-done" : ""} ${attClass}`}
         style={{ paddingLeft: 10 + Math.min(depth, 3) * 12 }}
         aria-current={selected ? "true" : undefined}
         onClick={() => onSelectIdea(wsId, idea.id)}
         title={`${idea.name} (${idea.pending ? `pending ${idea.pending}` : idea.status})`}
       >
         <span className="atlas-rail-idea-name">{idea.name}</span>
+        {att && att.unreadCount > 0 && (
+          <span className="atlas-badge badge-urgent" aria-label={`${att.unreadCount} unread replies`}>
+            ● {att.unreadCount}
+          </span>
+        )}
+        {att && att.unreadCount === 0 && att.newCount > 0 && (
+          <span className="atlas-badge badge-new" aria-label={`${att.newCount} new threads`}>
+            ★ new
+          </span>
+        )}
         {idea.pending && (
           <span className="atlas-badge badge-urgent" aria-label={`Pending ${idea.pending}`}>
             ? {idea.pending}
@@ -100,6 +122,7 @@ function RailIdeaBranch({
               wsId={wsId}
               depth={depth + 1}
               selectedIdeaId={selectedIdeaId}
+              ideaRollups={ideaRollups}
               onSelectIdea={onSelectIdea}
             />
           ))}
@@ -122,6 +145,7 @@ export function AtlasLeftRail(props: AtlasRailProps) {
     agents,
     places,
     todoCounts,
+    triage,
     activeWorkstreamId,
     selectedIdeaByWs,
     expandedRailWs,
@@ -139,6 +163,10 @@ export function AtlasLeftRail(props: AtlasRailProps) {
   const openTodosTotal = useMemo(
     () => Object.values(todoCounts ?? {}).reduce((n, s) => n + s.open, 0),
     [todoCounts],
+  );
+  const rollups = useMemo(
+    () => computeCanonicalAttentionRollups(workstreams, ideas, agents, triage),
+    [workstreams, ideas, agents, triage],
   );
 
   return (
@@ -176,6 +204,19 @@ export function AtlasLeftRail(props: AtlasRailProps) {
         >
           <span>To-dos</span>
           <span className="atlas-badge badge-todo">{openTodosTotal}</span>
+        </button>
+        <button
+          type="button"
+          className={`atlas-nav-btn ${tab === "search" ? "active" : ""}`}
+          aria-current={tab === "search" ? "page" : undefined}
+          onClick={() => onSelectTab("search")}
+        >
+          <span>Search &amp; Triage</span>
+          {(triage?.totalUnread ?? 0) > 0 ? (
+            <span className="atlas-badge badge-urgent">● {triage!.totalUnread}</span>
+          ) : (triage?.totalNew ?? 0) > 0 ? (
+            <span className="atlas-badge badge-new">★ {triage!.totalNew}</span>
+          ) : null}
         </button>
         <button
           type="button"
@@ -232,9 +273,11 @@ export function AtlasLeftRail(props: AtlasRailProps) {
                 expandedRailWs[ws.id] ??
                 (activeWorkstreamId === ws.id || wsPending > 0 || Boolean(selectedIdeaByWs[ws.id]));
               const tree = buildCanonicalIdeaTree(wsIdeas);
-              const urgentBorder = wsPending > 0 || wsBlocked > 0;
+              const wsAtt = rollups.byWorkstreamId.get(ws.id);
+              const urgentBorder = wsPending > 0 || wsBlocked > 0 || wsAtt?.state === "unread";
+              const newBorder = !urgentBorder && wsAtt?.state === "new";
               return (
-                <li key={ws.id} className={`atlas-rail-ws-item ${urgentBorder ? "urgent" : ""}`}>
+                <li key={ws.id} className={`atlas-rail-ws-item ${urgentBorder ? "urgent" : ""} ${newBorder ? "triage-new" : ""}`}>
                   <div className="atlas-rail-ws-row">
                     <button
                       type="button"
@@ -253,6 +296,12 @@ export function AtlasLeftRail(props: AtlasRailProps) {
                     >
                       <span className="atlas-rail-ws-name">{ws.name}</span>
                       <span className="atlas-rail-ws-meta">
+                        {wsAtt && wsAtt.unreadCount > 0 && (
+                          <span className="atlas-badge badge-urgent">● {wsAtt.unreadCount}</span>
+                        )}
+                        {wsAtt && wsAtt.unreadCount === 0 && wsAtt.newCount > 0 && (
+                          <span className="atlas-badge badge-new">★ new</span>
+                        )}
                         {wsPending > 0 && <span className="atlas-badge badge-urgent">! {wsPending}</span>}
                         {wsBlocked > 0 && <span className="atlas-badge badge-warn">⚠ {wsBlocked}</span>}
                         <span className="atlas-nav-count">{wsIdeas.length}</span>
@@ -268,6 +317,7 @@ export function AtlasLeftRail(props: AtlasRailProps) {
                           wsId={ws.id}
                           depth={0}
                           selectedIdeaId={selectedIdeaByWs[ws.id] ?? null}
+                          ideaRollups={rollups.byIdeaId}
                           onSelectIdea={onSelectIdea}
                         />
                       ))}
