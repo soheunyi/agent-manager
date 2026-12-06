@@ -1089,6 +1089,7 @@ export function App() {
           onInspectIdea={(wsId, ideaId) => handleSelectIdea(wsId, ideaId, true)}
           onFocusSessions={() => handleSelectTab("all", "tree")}
           flash={flash}
+          renderOpen={(a) => <OpenButton agent={a} flash={flash} />}
         />
       )}
 
@@ -1142,6 +1143,7 @@ export function App() {
                 onInspectIdea={(wsId, ideaId) => handleSelectIdea(wsId, ideaId, true)}
                 onFocusSessions={() => handleSelectTab("all", "tree")}
                 flash={flash}
+                renderOpen={(a) => <OpenButton agent={a} flash={flash} />}
                 onClose={() => setNarrowSurface("none")}
               />
             )}

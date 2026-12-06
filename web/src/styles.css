@@ -1209,7 +1209,9 @@ ul {
 }
 /* The canvas fills its grid cell, so it is as tall as the open panel (no blank strip below it). */
 .idea-canvas {
+  position: relative;
   min-width: 0;
+  min-height: 260px;
   height: 100%;
   background: var(--map-bg);
   font-family: inherit;
@@ -3052,6 +3054,10 @@ ul {
 }
 .atlas-feed-actions {
   margin-top: 2px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
 }
 .atlas-composer {
   padding: 12px 14px;

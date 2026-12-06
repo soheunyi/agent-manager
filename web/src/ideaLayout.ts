@@ -2,6 +2,10 @@ import dagre from "@dagrejs/dagre";
 import type { IdeaView } from "../../shared/types.ts";
 
 export const TREE_COLUMN_GAP = 64;
+export const IDEA_MAP_MIN_HEIGHT = 260;
+export const READABLE_MIN_ZOOM = 0.75;
+export const CONTROLS_CLEARANCE_LEFT = 56;
+export const CONTROLS_CLEARANCE_BOTTOM = 104;
 
 /** Return ideas visible on the map: all ideas when showDone is true, else hiding finished branches unless pending or needed to keep a visible descendant connected. */
 export function visibleIdeas(ideas: readonly IdeaView[], showDone: boolean): IdeaView[] {
@@ -297,4 +301,183 @@ export function revealNode(
     y: offset(viewport.y, center.y, box.height, canvas.height),
     zoom,
   };
+}
+
+export interface ViewportRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface Viewport {
+  x: number;
+  y: number;
+  zoom: number;
+}
+
+export function controlsClearance(canvas: Bounds, controlsBox?: ViewportRect | null) {
+  const right = controlsBox
+    ? Math.max(CONTROLS_CLEARANCE_LEFT, Math.ceil(controlsBox.x + controlsBox.width + 12))
+    : CONTROLS_CLEARANCE_LEFT;
+  const top = controlsBox
+    ? Math.max(20, Math.floor(controlsBox.y - 12))
+    : Math.max(20, canvas.height - CONTROLS_CLEARANCE_BOTTOM);
+  return { right, top };
+}
+
+/** Shift viewport x or y just enough so a node box clears the bottom-left controls when possible. */
+export function nudgeClearOfControls(
+  viewport: Viewport,
+  center: Center,
+  box: NodeBox,
+  canvasWidth: number,
+  edgePad: number,
+  clear: { right: number; top: number },
+): Viewport {
+  const { zoom } = viewport;
+  const selLeft = center.x - box.width / 2;
+  const selRight = center.x + box.width / 2;
+  const selTop = center.y - box.height / 2;
+  const selBottom = center.y + box.height / 2;
+  const screenLeft = selLeft * zoom + viewport.x;
+  const screenBottom = selBottom * zoom + viewport.y;
+  if (screenLeft >= clear.right || screenBottom <= clear.top) return viewport;
+
+  const nudgedX = clear.right - selLeft * zoom;
+  if (selRight * zoom + nudgedX <= canvasWidth - edgePad) {
+    return { ...viewport, x: nudgedX };
+  }
+  const nudgedY = clear.top - selBottom * zoom;
+  if (selTop * zoom + nudgedY >= edgePad) {
+    return { ...viewport, y: nudgedY };
+  }
+  return viewport;
+}
+
+/**
+ * Compute the readable (>=0.75) opening viewport for any map. When the full map fits, centers it
+ * clear of bottom-left controls; otherwise opens at 0.75 anchored on the root at the left.
+ */
+export function computeReadableOpenViewport(
+  bounds: MapBounds,
+  canvas: Bounds,
+  root?: { center: Center; box: NodeBox } | null,
+  controlsBox?: ViewportRect | null,
+): Viewport {
+  const clear = controlsClearance(canvas, controlsBox);
+  const rightPad = 24;
+  const topPad = 20;
+  const availW = Math.max(40, canvas.width - clear.right - rightPad);
+  const availH = Math.max(40, canvas.height - 2 * topPad);
+  const fitZoom = Math.min(1, availW / Math.max(1, bounds.width), availH / Math.max(1, bounds.height));
+
+  if (fitZoom >= READABLE_MIN_ZOOM) {
+    return {
+      x: clear.right + (availW - bounds.width * fitZoom) / 2 - bounds.minX * fitZoom,
+      y: topPad + (availH - bounds.height * fitZoom) / 2 - bounds.minY * fitZoom,
+      zoom: fitZoom,
+    };
+  }
+
+  const zoom = READABLE_MIN_ZOOM;
+  const rootCenter = root?.center ?? { x: bounds.minX + 80, y: (bounds.minY + bounds.maxY) / 2 };
+  const rootBox = root?.box ?? { width: 160, height: 52 };
+  const rootLeft = rootCenter.x - rootBox.width / 2;
+  const x = clear.right - rootLeft * zoom;
+  const y = canvas.height / 2 - rootCenter.y * zoom;
+  return nudgeClearOfControls({ x, y, zoom }, rootCenter, rootBox, canvas.width, 16, clear);
+}
+
+/** Compute a viewport that keeps the selected node (and neighbors when possible) readable and clear of controls. */
+export function computeSelectionViewport(
+  selectedId: string,
+  nodes: readonly { id: string; parentId: string | null }[],
+  positions: ReadonlyMap<string, Center>,
+  boxes: ReadonlyMap<string, NodeBox>,
+  bounds: MapBounds,
+  canvas: Bounds,
+  currentViewport: Viewport,
+  controlsBox?: ViewportRect | null,
+): Viewport {
+  const center = positions.get(selectedId);
+  const box = boxes.get(selectedId);
+  const rootNode = nodes.find((n) => n.parentId === null);
+  const rootPos = rootNode ? positions.get(rootNode.id) : undefined;
+  const rootBox = rootNode ? boxes.get(rootNode.id) : undefined;
+  const root = rootPos && rootBox ? { center: rootPos, box: rootBox } : null;
+  if (!center || !box) {
+    return computeReadableOpenViewport(bounds, canvas, root, controlsBox);
+  }
+
+  const clear = controlsClearance(canvas, controlsBox);
+  const edgePad = 16;
+  const availFullW = Math.max(40, canvas.width - clear.right - 24);
+  const availFullH = Math.max(40, canvas.height - 40);
+  const fullFitZoom = Math.min(1, availFullW / Math.max(1, bounds.width), availFullH / Math.max(1, bounds.height));
+  if (fullFitZoom >= READABLE_MIN_ZOOM) {
+    return {
+      x: clear.right + (availFullW - bounds.width * fullFitZoom) / 2 - bounds.minX * fullFitZoom,
+      y: 20 + (availFullH - bounds.height * fullFitZoom) / 2 - bounds.minY * fullFitZoom,
+      zoom: fullFitZoom,
+    };
+  }
+
+  const zoom = Math.min(2, Math.max(READABLE_MIN_ZOOM, currentViewport.zoom > 1 ? currentViewport.zoom : READABLE_MIN_ZOOM));
+
+  const selectedNode = nodes.find((n) => n.id === selectedId);
+  const neighborIds = new Set<string>([selectedId]);
+  if (selectedNode?.parentId) neighborIds.add(selectedNode.parentId);
+  const hasChildren = nodes.some((n) => n.parentId === selectedId);
+  for (const n of nodes) {
+    if (n.parentId === selectedId) neighborIds.add(n.id);
+  }
+  const neighborPos = new Map<string, Center>();
+  for (const id of neighborIds) {
+    const p = positions.get(id);
+    if (p) neighborPos.set(id, p);
+  }
+  const nBounds = computeMapBounds(neighborPos, boxes);
+
+  const selLeft = center.x - box.width / 2;
+  const selRight = center.x + box.width / 2;
+  const selTop = center.y - box.height / 2;
+  const selBottom = center.y + box.height / 2;
+
+  let x: number;
+  const safeLeft = selectedNode?.parentId === null ? clear.right : edgePad;
+  const availW = Math.max(40, canvas.width - safeLeft - edgePad);
+  if (nBounds.width * zoom <= availW) {
+    x = safeLeft + (availW - nBounds.width * zoom) / 2 - nBounds.minX * zoom;
+  } else if (selectedNode?.parentId === null) {
+    x = clear.right - selLeft * zoom;
+  } else if (!hasChildren) {
+    x = Math.min(edgePad - nBounds.minX * zoom, canvas.width - edgePad - selRight * zoom);
+    x = Math.max(x, edgePad - selLeft * zoom);
+    if (selRight * zoom + x > canvas.width - edgePad) {
+      x = canvas.width - edgePad - selRight * zoom;
+    }
+  } else {
+    x = canvas.width / 2 - center.x * zoom;
+  }
+
+  let y: number;
+  const availH = Math.max(40, canvas.height - 2 * edgePad);
+  if (nBounds.height * zoom <= availH) {
+    y = edgePad + (availH - nBounds.height * zoom) / 2 - nBounds.minY * zoom;
+  } else {
+    y = canvas.height / 2 - center.y * zoom;
+  }
+
+  const minX = edgePad - selLeft * zoom;
+  const maxX = canvas.width - edgePad - selRight * zoom;
+  if (minX <= maxX) x = Math.max(minX, Math.min(maxX, x));
+  else x = canvas.width / 2 - center.x * zoom;
+
+  const minY = edgePad - selTop * zoom;
+  const maxY = canvas.height - edgePad - selBottom * zoom;
+  if (minY <= maxY) y = Math.max(minY, Math.min(maxY, y));
+  else y = canvas.height / 2 - center.y * zoom;
+
+  return nudgeClearOfControls({ x, y, zoom }, center, box, canvas.width, edgePad, clear);
 }
