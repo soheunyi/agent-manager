@@ -514,6 +514,11 @@ export function AtlasActivityRail({
       const place = places.of(a);
       const wsId = "ws" in place && place.ws ? place.ws.id : null;
       if (wsFilter !== "all" && wsId !== wsFilter) continue;
+      // Only agents drawn on the map get a map link: Main is the root node (its id is the workstream id),
+      // an idea thread is its idea. Orchestrators, workers and advisors are not on the map, so their cards
+      // fall back to All sessions.
+      const mapNodeId =
+        place.kind === "main" && wsId ? wsId : place.kind === "idea" ? (a.ideaId ?? undefined) : undefined;
       if (a.status === "blocked") {
         out.push({
           id: `blocked:${a.key}`,
@@ -524,7 +529,7 @@ export function AtlasActivityRail({
           title: a.title,
           body: a.task?.text ?? `${SOURCE_NAME[a.source]} · waiting for approval`,
           at: a.lastActivityAt,
-          ideaId: a.ideaId,
+          ideaId: mapNodeId,
         });
       } else if (a.status === "working" || (a.queued ?? 0) > 0) {
         out.push({
@@ -536,7 +541,7 @@ export function AtlasActivityRail({
           title: a.title,
           body: a.task?.text ?? `${SOURCE_NAME[a.source]} · ${a.kind}`,
           at: a.lastActivityAt,
-          ideaId: a.ideaId,
+          ideaId: mapNodeId,
         });
       }
     }

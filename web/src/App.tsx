@@ -665,7 +665,35 @@ export function App() {
     });
   };
 
-  const handleSelectIdea = (wsId: string, ideaId: string | null) => {
+  // Rail clicks and "Open on map" select an idea that may sit in a card far down the page.
+  // Wait three frames: a collapsed card renders its map after the expand request lands, the map pans
+  // to the selected node one frame after that, and a hidden done idea appears only after "Show done" flips.
+  const scrollToIdeaNode = (wsId: string, ideaId: string) => {
+    const afterFrames = (n: number, fn: () => void) => (n === 0 ? fn() : requestAnimationFrame(() => afterFrames(n - 1, fn)));
+    afterFrames(3, () => {
+      const card = document.getElementById(`ws-card-${wsId}`);
+      const map = card?.querySelector<HTMLElement>(".ideas") ?? card;
+      if (!map) return;
+      // The sticky approval banner covers the top of the page; treat only the area below it as visible.
+      const banner = document.querySelector<HTMLElement>(".alerts");
+      const visibleTop = (banner?.offsetHeight ?? 0) + 12;
+      const visibleHeight = window.innerHeight - visibleTop;
+      const mapRect = map.getBoundingClientRect();
+      const node = map.querySelector<HTMLElement>(`.react-flow__node[data-id="${CSS.escape(ideaId)}"]`);
+      // Whole map fits: show all of it. Tall map: center the selected node instead.
+      let delta = mapRect.top - visibleTop;
+      if (node && mapRect.height > visibleHeight) {
+        const nodeRect = node.getBoundingClientRect();
+        delta = nodeRect.top + nodeRect.height / 2 - (visibleTop + visibleHeight / 2);
+      }
+      const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+      window.scrollTo({ top: Math.max(0, window.scrollY + delta), behavior: reducedMotion ? "auto" : "smooth" });
+    });
+  };
+
+  // reveal: the click came from outside the map (rail, activity feed), so bring the map into view.
+  // A click on the map itself must not move the page.
+  const handleSelectIdea = (wsId: string, ideaId: string | null, reveal = false) => {
     setActiveWorkstreamId(wsId);
     setSelectedIdeaByWs((prev) => ({ ...prev, [wsId]: ideaId }));
     if (ideaId !== null) {
@@ -673,6 +701,7 @@ export function App() {
       setTab("following");
       setExpandWsRequest((prev) => ({ id: wsId, seq: (prev?.seq ?? 0) + 1 }));
       if (narrow) setNarrowSurface("inspector");
+      else if (reveal) scrollToIdeaNode(wsId, ideaId);
     } else if (narrow) {
       setNarrowSurface("none");
     }
@@ -963,7 +992,7 @@ export function App() {
           onSelectTab={handleSelectTab}
           onToggleShellMode={toggleShellMode}
           onSelectWorkstream={handleSelectWorkstream}
-          onSelectIdea={(wsId, ideaId) => handleSelectIdea(wsId, ideaId)}
+          onSelectIdea={(wsId, ideaId) => handleSelectIdea(wsId, ideaId, true)}
         />
       )}
 
@@ -1057,7 +1086,7 @@ export function App() {
           now={now}
           draft={routerDraft}
           onDraftChange={setRouterDraft}
-          onInspectIdea={(wsId, ideaId) => handleSelectIdea(wsId, ideaId)}
+          onInspectIdea={(wsId, ideaId) => handleSelectIdea(wsId, ideaId, true)}
           onFocusSessions={() => handleSelectTab("all", "tree")}
           flash={flash}
         />
@@ -1098,7 +1127,7 @@ export function App() {
                 onSelectTab={handleSelectTab}
                 onToggleShellMode={toggleShellMode}
                 onSelectWorkstream={handleSelectWorkstream}
-                onSelectIdea={(wsId, ideaId) => handleSelectIdea(wsId, ideaId)}
+                onSelectIdea={(wsId, ideaId) => handleSelectIdea(wsId, ideaId, true)}
                 onCloseDrawer={() => setNarrowSurface("none")}
               />
             ) : (
@@ -1110,7 +1139,7 @@ export function App() {
                 now={now}
                 draft={routerDraft}
                 onDraftChange={setRouterDraft}
-                onInspectIdea={(wsId, ideaId) => handleSelectIdea(wsId, ideaId)}
+                onInspectIdea={(wsId, ideaId) => handleSelectIdea(wsId, ideaId, true)}
                 onFocusSessions={() => handleSelectTab("all", "tree")}
                 flash={flash}
                 onClose={() => setNarrowSurface("none")}

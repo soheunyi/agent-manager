@@ -503,8 +503,15 @@ export function IdeaMap(props: IdeaMapProps) {
     p.then(() => flash(ok)).catch((err: unknown) => flash(err instanceof Error ? err.message : String(err), true));
   const openNode = nodes.find((n) => n.id === open) ?? null;
   useEffect(() => {
-    if (open !== null && !openNode) setOpen(null);
-  }, [open, openNode]);
+    if (open === null || openNode) return;
+    // A done or dropped idea selected from the rail or the activity feed is hidden by "Show done";
+    // reveal done ideas instead of dropping the selection.
+    if (!showDone && ideas.some((idea) => idea.id === open)) {
+      setShowDone(true);
+      return;
+    }
+    setOpen(null);
+  }, [open, openNode, showDone, ideas]);
   useEffect(() => {
     if (!openNode) return;
     const onKeyDown = (e: KeyboardEvent) => {
