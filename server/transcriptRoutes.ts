@@ -118,6 +118,8 @@ export async function handleTranscriptRoute(
   } catch (err) {
     if (err instanceof RegistryError) {
       ctx.sendJson(res, err.status, { error: err.message });
+    } else if (/locked|busy/i.test(err instanceof Error ? err.message : String(err))) {
+      ctx.sendJson(res, 503, { error: "transcript cache temporarily busy; retry shortly" });
     } else {
       console.error("transcript route failed:", err);
       ctx.sendJson(res, 500, { error: "internal error" });

@@ -297,6 +297,7 @@ export class TranscriptIndexer {
   private rebuildPending = false;
   private activeRebuild: Promise<ScanReport> | null = null;
   private lastCacheRecreatedCount = 0;
+  private startDelayTimer: NodeJS.Timeout | null = null;
   private timer: NodeJS.Timeout | null = null;
   private initialized = false;
 
@@ -315,8 +316,8 @@ export class TranscriptIndexer {
   /**
    * Starts periodic background indexing off the 5 s snapshot loop.
    */
-  start(intervalMs = 4000, onUpdate?: () => void): void {
-    if (this.timer) return;
+  start(intervalMs = 4000, onUpdate?: () => void, initialDelayMs = 250): void {
+    if (this.timer || this.startDelayTimer) return;
     const run = async () => {
       if (this.running || this.rebuildPending) return;
       try {
@@ -327,11 +328,18 @@ export class TranscriptIndexer {
       }
     };
     // Kick off first pass asynchronously so startup never blocks.
-    setTimeout(() => void run(), 250);
+    this.startDelayTimer = setTimeout(() => {
+      this.startDelayTimer = null;
+      void run();
+    }, initialDelayMs);
     this.timer = setInterval(() => void run(), intervalMs);
   }
 
   stop(): void {
+    if (this.startDelayTimer) {
+      clearTimeout(this.startDelayTimer);
+      this.startDelayTimer = null;
+    }
     if (this.timer) {
       clearInterval(this.timer);
       this.timer = null;
@@ -408,33 +416,13 @@ export class TranscriptIndexer {
   private async runScanOnce(opts: { forceQuietSeed?: boolean; mode?: IndexScanMode }): Promise<ScanReport> {
     this.running = true;
     this.store.setIndexerStatus(true);
-    // Ensure disposable transcripts.db is open & healthy (recreates automatically if missing/corrupt!).
-    this.store.ensureMigrated();
-    const recreated = this.store.getCacheRecreatedCount() > this.lastCacheRecreatedCount;
-    this.lastCacheRecreatedCount = this.store.getCacheRecreatedCount();
-
-    const epoch = this.store.getIndexEpoch();
-    const shouldAbort = () => this.rebuildPending || this.store.getIndexEpoch() !== epoch;
-    const cacheEmpty = !this.store.hasIndexedFiles();
-    const hasExistingCursors = this.store.hasDurableCursors();
-    const mode: IndexScanMode =
-      opts.mode ??
-      (recreated || (cacheEmpty && hasExistingCursors)
-        ? "rebuild"
-        : opts.forceQuietSeed === true
-          ? "initial_seed"
-          : opts.forceQuietSeed === false
-            ? "incremental"
-            : !this.initialized && cacheEmpty
-              ? "initial_seed"
-              : "incremental");
-    const quietSeed = mode === "initial_seed";
     let filesDiscovered = 0;
     let includedBytes = 0;
     let filesScanned = 0;
     let messagesInserted = 0;
     let messagesSkippedOld = 0;
     let chunksProcessed = 0;
+    let quietSeed = false;
     let maintenance: CacheMaintenanceReport | null = null;
 
     const emptyReport = (): ScanReport => ({
@@ -451,6 +439,29 @@ export class TranscriptIndexer {
     });
 
     try {
+      // Ensure disposable transcripts.db is open & healthy INSIDE try/finally so transient
+      // SQLITE_BUSY/LOCKED errors always clear `running` and retry cleanly on the next tick.
+      this.store.ensureMigrated();
+      const recreated = this.store.getCacheRecreatedCount() > this.lastCacheRecreatedCount;
+      this.lastCacheRecreatedCount = this.store.getCacheRecreatedCount();
+
+      const epoch = this.store.getIndexEpoch();
+      const shouldAbort = () => this.rebuildPending || this.store.getIndexEpoch() !== epoch;
+      const cacheEmpty = !this.store.hasIndexedFiles();
+      const hasExistingCursors = this.store.hasDurableCursors();
+      const mode: IndexScanMode =
+        opts.mode ??
+        (recreated || (cacheEmpty && hasExistingCursors)
+          ? "rebuild"
+          : opts.forceQuietSeed === true
+            ? "initial_seed"
+            : opts.forceQuietSeed === false
+              ? "incremental"
+              : !this.initialized && cacheEmpty
+                ? "initial_seed"
+                : "incremental");
+      quietSeed = mode === "initial_seed";
+
       const codexFiles = await listJsonlFilesAsync(this.codexDir, 4, this.yieldEveryDirs, this.yieldFn, shouldAbort);
       if (shouldAbort()) return emptyReport();
       const claudeFiles = await listJsonlFilesAsync(this.claudeDir, 2, this.yieldEveryDirs, this.yieldFn, shouldAbort);

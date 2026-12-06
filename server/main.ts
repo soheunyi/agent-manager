@@ -110,7 +110,14 @@ const registry = new Registry(process.env.AM_REGISTRY ?? REGISTRY_FILE, {
     ? { maxCacheBytes: Number(maxCacheBytesEnv) }
     : {}),
 });
-registry.transcripts.ensureMigrated();
+try {
+  registry.transcripts.ensureMigrated();
+} catch (err) {
+  console.error(
+    "transcript cache unavailable at startup (will retry on background ticks):",
+    err instanceof Error ? err.message : err,
+  );
+}
 const transcriptIndexer = new TranscriptIndexer(registry.transcripts, {
   codexDir: process.env.AM_CODEX_SESSIONS_DIR || undefined,
   claudeDir: process.env.AM_CLAUDE_PROJECTS_DIR || undefined,
@@ -305,7 +312,14 @@ async function refresh(): Promise<void> {
     boardSeats = registry.boards.listAllSeatViews(agents);
     boardTopics = registry.boards.listAllTopics();
     todoCounts = registry.todos.workstreamSummaries();
-    triage = registry.transcripts.triageSnapshot(agents);
+    try {
+      triage = registry.transcripts.triageSnapshot(agents);
+    } catch (err) {
+      console.error(
+        "transcript triage skipped (cache temporarily busy):",
+        err instanceof Error ? err.message : err,
+      );
+    }
     health.push({ source: "registry", ok: true, error: null, count: agents.length });
   } catch (err) {
     health.push({ source: "registry", ok: false, error: err instanceof Error ? err.message : String(err), count: 0 });
