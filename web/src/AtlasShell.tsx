@@ -15,7 +15,7 @@ import type {
   WorkstreamView,
 } from "../../shared/types.ts";
 import type { PlaceIndex } from "../../shared/places.ts";
-import { computeCanonicalAttentionRollups, type RollupAttention } from "../../shared/triage.ts";
+import { computeCanonicalAttentionRollups, scopeTriageSessions, type RollupAttention } from "../../shared/triage.ts";
 import { findRouterTargets, sendRouterMessage } from "./api.ts";
 import { ago, SOURCE_NAME } from "./format.ts";
 import type { ShellMode } from "./shellLayout.ts";
@@ -177,6 +177,11 @@ export function AtlasLeftRail(props: AtlasRailProps) {
     () => computeCanonicalAttentionRollups(workstreams, ideas, agents, triage),
     [workstreams, ideas, agents, triage],
   );
+  // The Search & Triage badge counts idea chats only, matching that page's default scope.
+  const ideaTriage = useMemo(
+    () => scopeTriageSessions(triage, agents, workstreams, "ideas"),
+    [triage, agents, workstreams],
+  );
 
   return (
     <aside className="atlas-rail" aria-label="Workspace navigation">
@@ -221,10 +226,10 @@ export function AtlasLeftRail(props: AtlasRailProps) {
           onClick={() => onSelectTab("search")}
         >
           <span>Search &amp; Triage</span>
-          {(triage?.totalUnread ?? 0) > 0 ? (
-            <span className="atlas-badge badge-urgent">● {triage!.totalUnread}</span>
-          ) : (triage?.totalNew ?? 0) > 0 ? (
-            <span className="atlas-badge badge-new">★ {triage!.totalNew}</span>
+          {ideaTriage.unreadCount > 0 ? (
+            <span className="atlas-badge badge-urgent">● {ideaTriage.unreadCount}</span>
+          ) : ideaTriage.newCount > 0 ? (
+            <span className="atlas-badge badge-new">★ {ideaTriage.newCount}</span>
           ) : null}
         </button>
         <button
