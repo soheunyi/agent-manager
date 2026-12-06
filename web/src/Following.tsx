@@ -17,6 +17,7 @@ import {
   workstreamWorkerStatus,
 } from "../../shared/following.ts";
 import { placeIndex, workstreamOrder } from "../../shared/places.ts";
+import { getMainHandoff } from "./api.ts";
 import { ago, SOURCE_NAME } from "./format.ts";
 import { partitionSubagents, SHOW_SUBAGENTS_KEY, SUBAGENT_FOLD_KEY, subagentFoldLabel } from "./subagentFold.ts";
 import { WORKER_STATUS_WORD, WorkstreamWorkerList } from "./WorkerVisibility.tsx";
@@ -299,6 +300,7 @@ export function WorkstreamCard(
   const [showWorkers, setShowWorkers] = useState(false);
   const [showTodos, setShowTodos] = useState(false);
   const [showLogs, setShowLogs] = useState(false);
+  const [copyingHandoff, setCopyingHandoff] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const todoSummary = props.todoCounts?.[ws.id];
   const [name, setName] = useState(ws.name);
@@ -460,6 +462,28 @@ export function WorkstreamCard(
           <div className="workers-head card-tools">
             <span />
             <span className="links">
+              <button
+                type="button"
+                className="link"
+                disabled={copyingHandoff}
+                title="Copy a concise markdown handoff (active ideas, findings, to-dos, live workers, and recent Main turns) to paste into a fresh Main chat"
+                onClick={() => {
+                  setCopyingHandoff(true);
+                  void getMainHandoff(ws.id)
+                    .then(async (res) => {
+                      if (navigator.clipboard?.writeText) {
+                        await navigator.clipboard.writeText(res.handoff);
+                        props.flash(`Copied Main handoff for "${ws.name}" (${res.turnCount} recent turn${res.turnCount === 1 ? "" : "s"}). Paste it into a fresh chat and set it as Main.`);
+                      } else {
+                        window.prompt(`Main handoff for "${ws.name}" (copy to clipboard):`, res.handoff);
+                      }
+                    })
+                    .catch((err: unknown) => props.flash(err instanceof Error ? err.message : String(err), true))
+                    .finally(() => setCopyingHandoff(false));
+                }}
+              >
+                {copyingHandoff ? "Copying…" : "Copy Main handoff"}
+              </button>
               <button type="button" className="link" aria-pressed={showBoard} onClick={() => setShowBoard((v) => !v)}>
                 {showBoard ? "Hide board" : "Advisory board"}
               </button>

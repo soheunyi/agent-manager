@@ -885,7 +885,7 @@ export class FixtureStore {
       this.emit();
       return { id, name: trimmed } as T;
     }
-    const wsMatch = pathname.match(/^\/api\/workstreams\/([^/]+)(?:\/(threads|orchestrator|board)(?:\/([^/]+))?)?$/);
+    const wsMatch = pathname.match(/^\/api\/workstreams\/([^/]+)(?:\/(threads|orchestrator|main-handoff|board)(?:\/([^/]+))?)?$/);
     if (wsMatch) {
       const wsId = decodeURIComponent(wsMatch[1]!);
       const sub = wsMatch[2];
@@ -943,9 +943,29 @@ export class FixtureStore {
         this.emit();
         return { ok: true } as T;
       }
+      if (sub === "orchestrator" && sub2 === "rotate" && method === "POST") {
+        const reason = String((body as { reason?: unknown } | undefined)?.reason ?? "manual rotation");
+        return {
+          rotated: `[fixture] simulated coordinator rotation for ${ws.name} (${reason})`,
+          pane: "w1:p1",
+          reason,
+          handoffLines: 6,
+        } as T;
+      }
       if (sub === "orchestrator" && method === "POST") {
         const kind = String((body as { kind?: unknown } | undefined)?.kind ?? "claude");
         return { opened: `[fixture] simulated ${kind} orchestrator for ${ws.name}` } as T;
+      }
+      if (sub === "main-handoff" && method === "GET") {
+        const main = ws.mainId ? this.snapshot.agents.find((a) => a.id === ws.mainId) : null;
+        return {
+          workstreamId: ws.id,
+          workstreamName: ws.name,
+          mainTitle: main?.title ?? null,
+          handoff: `# Main Handoff: ${ws.name}\n\n[fixture] Ready to paste into a new Main chat.`,
+          turnCount: 0,
+          generatedAt: Date.now(),
+        } as T;
       }
       if (sub === "board" && !sub2 && method === "GET") {
         const existing = this.boards[wsId];
