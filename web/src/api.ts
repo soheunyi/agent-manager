@@ -13,6 +13,10 @@ import type {
   IdeaDetail,
   IdeaLinkView,
   MessageView,
+  PhoneCredentialCreateRequest,
+  PhoneCredentialCreateResponse,
+  PhoneCredentialRevokeResponse,
+  PhoneStatusView,
   PromptRequest,
   RemoteInventorySnapshot,
   TodoCreateRequest,
@@ -235,4 +239,18 @@ export function deleteTodo(todoId: string, body: TodoDeleteRequest): Promise<Wor
 
 export function undoWorkstreamTodo(workstreamId: string, body: TodoUndoRequest): Promise<TodoUndoResult> {
   return request("POST", `/api/workstreams/${workstreamId}/todos/undo`, body);
+}
+
+// M4c: Dedicated read-only phone projection management (desktop 127.0.0.1 control API only).
+
+export function getPhoneStatus(): Promise<PhoneStatusView> {
+  return request("GET", "/api/phone/status");
+}
+
+export function issuePhoneCredential(body: PhoneCredentialCreateRequest): Promise<PhoneCredentialCreateResponse> {
+  return request("POST", "/api/phone/credentials", body);
+}
+
+export function revokePhoneCredential(id: string): Promise<PhoneCredentialRevokeResponse> {
+  return request("DELETE", `/api/phone/credentials/${id}`);
 }

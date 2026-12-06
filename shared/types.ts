@@ -21,6 +21,28 @@ export type {
   SavedHerdrMachine,
 } from "./remoteHosts.ts";
 
+export type {
+  PhoneCredentialCreateRequest,
+  PhoneCredentialCreateResponse,
+  PhoneCredentialRevokeResponse,
+  PhoneCredentialView,
+  PhoneHandoffGuide,
+  PhoneHandoffTarget,
+  PhoneIdeaSummary,
+  PhoneProjectionOptions,
+  PhoneRemoteHostItem,
+  PhoneRemoteHostsSummary,
+  PhoneSetupInstructions,
+  PhoneSnapshot,
+  PhoneSnapshotSummary,
+  PhoneSourceHealthSummary,
+  PhoneStatusView,
+  PhoneUsageSummary,
+  PhoneWorkerCounts,
+  PhoneWorkstreamCounts,
+  PhoneWorkstreamSummary,
+} from "./phoneProjection.ts";
+
 export type AgentSource = "herdr" | "claude-app" | "codex-app" | "agy-app" | "claude-subagent";
 
 /** herdr lifecycle states, plus "active"/"recent" guesses for app sessions, and "stopped" for a herdr agent that exited. */

@@ -18,6 +18,11 @@ import type {
   IdeaStatus,
   IdeaView,
   MessageView,
+  PhoneCredentialCreateRequest,
+  PhoneCredentialCreateResponse,
+  PhoneCredentialRevokeResponse,
+  PhoneCredentialView,
+  PhoneStatusView,
   Snapshot,
   TodoCreateRequest,
   TodoDeleteRequest,
@@ -31,6 +36,7 @@ import type {
   WorkstreamTodosView,
 } from "../../shared/types.ts";
 import { BOARD_PRESET_ROLES, TODO_UNDO_LIMIT } from "../../shared/types.ts";
+import { buildPhoneHandoffGuide, buildPhoneSetupInstructions } from "../../shared/phoneProjection.ts";
 import type { TimelineResponse } from "../../shared/timeline.ts";
 import { loadFixtureDataset, type FixtureDataset } from "./fixtures/m1aFixtures.ts";
 
@@ -126,6 +132,7 @@ export class FixtureStore {
   private todos: TodoView[];
   private undoStack: FixtureUndoEntry[] = [];
   private nextUndoSeq = 1;
+  private phoneCredentials: PhoneCredentialView[] = [];
   private listeners = new Set<(snapshot: Snapshot) => void>();
   private nextId = 1;
 
@@ -1043,6 +1050,75 @@ export class FixtureStore {
         this.emit();
         return this.workstreamTodoState(wsId) as T;
       }
+    }
+
+    // M4c: Desktop-only phone projection status and revocable credentials (disabled by default).
+    if (pathname === "/api/phone/status" && method === "GET") {
+      const out: PhoneStatusView = {
+        enabled: false,
+        listening: false,
+        host: null,
+        port: null,
+        allowedHosts: [],
+        requireTailscaleIdentity: false,
+        trustedTailscaleUsers: [],
+        allowSensitiveDetailsDefault: false,
+        configError: null,
+        activeStreamCount: 0,
+        credentials: structuredClone(this.phoneCredentials),
+        setupInstructions: buildPhoneSetupInstructions(7778),
+        handoff: buildPhoneHandoffGuide(),
+      };
+      return out as T;
+    }
+
+    if (pathname === "/api/phone/credentials" && method === "POST") {
+      const req = (body ?? {}) as Partial<PhoneCredentialCreateRequest>;
+      if (typeof req.label !== "string") {
+        throw new Error("label must be a non-empty string");
+      }
+      const label = req.label.trim();
+      if (!label || label.length > 80) {
+        throw new Error("label must be 1 to 80 characters");
+      }
+      if (req.allowSensitiveDetails !== undefined && typeof req.allowSensitiveDetails !== "boolean") {
+        throw new Error("allowSensitiveDetails must be a boolean");
+      }
+      const now = Date.now();
+      const seq = String(this.nextId++).padStart(12, "0");
+      const id = `00000000-0000-4000-8000-${seq}`;
+      const credential: PhoneCredentialView = {
+        id,
+        label,
+        createdAt: now,
+        revokedAt: null,
+        lastUsedAt: null,
+        allowSensitiveDetails: Boolean(req.allowSensitiveDetails),
+      };
+      this.phoneCredentials.unshift(credential);
+      const token = `amp_fixture_${stableHash(`${id}:${label}:${now}`).slice(3)}_${seq}`;
+      const out: PhoneCredentialCreateResponse = {
+        credential: structuredClone(credential),
+        token,
+        warning:
+          "Fixture mode preview token (in-memory only). In live mode this token is stored only as a SHA-256 hash and never shown again.",
+      };
+      return out as T;
+    }
+
+    const phoneCredMatch = pathname.match(/^\/api\/phone\/credentials\/([^/]+)$/);
+    if (phoneCredMatch && method === "DELETE") {
+      const id = decodeURIComponent(phoneCredMatch[1]!);
+      const existing = this.phoneCredentials.find((c) => c.id === id);
+      if (!existing) throw new Error("unknown phone credential");
+      const alreadyRevoked = existing.revokedAt !== null;
+      if (!alreadyRevoked) existing.revokedAt = Date.now();
+      const out: PhoneCredentialRevokeResponse = {
+        credential: structuredClone(existing),
+        alreadyRevoked,
+        disconnectedStreams: 0,
+      };
+      return out as T;
     }
 
     throw new Error(`Fixture mode blocked unsupported route: ${method} ${rawPath}`);
