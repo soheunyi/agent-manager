@@ -3,12 +3,12 @@
 // M1a scope: read-only activity & draft scratchpad (no M1b To-dos/undo, no M2 transcript sends).
 
 import { useMemo, useState } from "react";
-import type { AgentView, IdeaView, WorkstreamView } from "../../shared/types.ts";
+import type { AgentView, IdeaView, TodoSummaryView, WorkstreamView } from "../../shared/types.ts";
 import type { PlaceIndex } from "../../shared/places.ts";
 import { ago, SOURCE_NAME } from "./format.ts";
 import type { ShellMode } from "./shellLayout.ts";
 
-export type PrimaryTab = "following" | "all";
+export type PrimaryTab = "following" | "all" | "todos";
 export type AllMode = "tree" | "timeline";
 
 export interface AtlasRailProps {
@@ -23,6 +23,7 @@ export interface AtlasRailProps {
   ideas: IdeaView[];
   agents: AgentView[];
   places: PlaceIndex;
+  todoCounts?: Record<string, TodoSummaryView>;
   activeWorkstreamId: string | null;
   selectedIdeaByWs: Record<string, string | null>;
   expandedRailWs: Record<string, boolean>;
@@ -120,6 +121,7 @@ export function AtlasLeftRail(props: AtlasRailProps) {
     ideas,
     agents,
     places,
+    todoCounts,
     activeWorkstreamId,
     selectedIdeaByWs,
     expandedRailWs,
@@ -134,6 +136,10 @@ export function AtlasLeftRail(props: AtlasRailProps) {
   const pendingTotal = useMemo(() => ideas.filter((i) => Boolean(i.pending)).length, [ideas]);
   const blockedTotal = useMemo(() => agents.filter((a) => a.status === "blocked" && !a.stopped).length, [agents]);
   const workingTotal = useMemo(() => agents.filter((a) => a.status === "working" && !a.stopped).length, [agents]);
+  const openTodosTotal = useMemo(
+    () => Object.values(todoCounts ?? {}).reduce((n, s) => n + s.open, 0),
+    [todoCounts],
+  );
 
   return (
     <aside className="atlas-rail" aria-label="Workspace navigation">
@@ -161,6 +167,15 @@ export function AtlasLeftRail(props: AtlasRailProps) {
         >
           <span>Workstreams</span>
           <span className="atlas-nav-count">{workstreams.length}</span>
+        </button>
+        <button
+          type="button"
+          className={`atlas-nav-btn ${tab === "todos" ? "active" : ""}`}
+          aria-current={tab === "todos" ? "page" : undefined}
+          onClick={() => onSelectTab("todos")}
+        >
+          <span>To-dos</span>
+          <span className="atlas-badge badge-todo">{openTodosTotal}</span>
         </button>
         <button
           type="button"

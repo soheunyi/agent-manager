@@ -12,6 +12,7 @@ import { ago } from "./format.ts";
 import { APP_SOURCES, eligibleThreadCandidates, formatThreadOption } from "./threadCandidates.ts";
 import { useStored } from "./useStored.ts";
 import { resolveInspectorMode, type InspectorMode } from "./shellLayout.ts";
+import { TodoMemo } from "./TodoMemo.tsx";
 
 const SHOW_DONE_KEY = "am-ideas-show-done";
 
@@ -55,6 +56,8 @@ export interface IdeaMapProps {
   /** Optional controlled selection (used by Atlas 3-column shell left rail & narrow-screen surface manager). */
   selectedNodeId?: string | null;
   onSelectNode?: (id: string | null) => void;
+  /** Workstream todo revision for live cross-tab refresh of the panel sticky note. */
+  todoRevision?: string | null;
 }
 
 /** Map nodes: the root, then every idea (an idea whose parent is unknown hangs under the root). */
@@ -790,6 +793,16 @@ function IdeaPanel({ node, inspectorMode, onClose }: { node: MapNode; inspectorM
       </div>
       {!idea && <OrchestratorSection />}
       {idea && <CollabLinksSection idea={idea} />}
+      <div className="idea-section">
+        <TodoMemo
+          ws={ws}
+          ideas={props.ideas}
+          focusOwnerId={idea ? idea.id : null}
+          externalRevision={props.todoRevision ?? null}
+          compact
+          flash={props.flash}
+        />
+      </div>
       <div className="idea-section">
         <span className="idea-section-label">Findings</span>
         {findings === null ? (

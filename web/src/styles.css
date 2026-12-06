@@ -882,9 +882,9 @@ ul {
 }
 .thread-head {
   display: grid;
-  grid-template-columns: 22px minmax(0, 1fr) auto auto;
+  grid-template-columns: 22px minmax(0, 1fr) auto auto auto;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   padding: 12px 14px;
   cursor: pointer;
 }
@@ -3354,4 +3354,305 @@ ul {
 .remote-agent-meta {
   font-size: 12px;
   color: var(--muted);
+}
+
+/* ===== M1b: Yellow Sticky-Note To-do Memos & Scoped Undo ===== */
+.atlas-badge.badge-todo {
+  background: #f9ebc0;
+  color: #6a4d0e;
+  border: 1px solid #e1c676;
+}
+.todo-trigger {
+  padding: 3px 8px;
+  border-radius: 7px;
+  border: 1px solid #dec77b;
+  background: #fdf3c4;
+  color: #5e440c;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.todo-trigger:hover,
+.todo-trigger.open {
+  background: #f7e69b;
+  border-color: #c8ab4d;
+}
+.ws-todo-wrap {
+  padding: 0 14px 12px;
+}
+.todo-memo {
+  --memo-bg: #fdf5cc;
+  --memo-border: #e1ca79;
+  --memo-line: #ead896;
+  --memo-ink: #382c0e;
+  --memo-muted: #6e5a26;
+  --memo-btn-bg: #f8e8a4;
+  --memo-input-bg: #fffdf2;
+  background: var(--memo-bg);
+  border: 1px solid var(--memo-border);
+  border-radius: 10px;
+  color: var(--memo-ink);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.todo-memo.compact {
+  padding: 10px 11px;
+  gap: 8px;
+}
+@media (prefers-color-scheme: dark) {
+  .atlas-badge.badge-todo,
+  .todo-trigger {
+    background: #3b3218;
+    color: #f4df9a;
+    border-color: #6b5826;
+  }
+  .todo-trigger:hover,
+  .todo-trigger.open {
+    background: #4b3f1e;
+  }
+  .todo-memo {
+    --memo-bg: #2e2817;
+    --memo-border: #665526;
+    --memo-line: #4d401e;
+    --memo-ink: #f4e8c1;
+    --memo-muted: #c8b683;
+    --memo-btn-bg: #3e351c;
+    --memo-input-bg: #231e11;
+  }
+}
+.todo-memo-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--memo-line);
+  padding-bottom: 7px;
+}
+.todo-memo-title-wrap {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.todo-memo-title {
+  font-size: 14px;
+  font-weight: 700;
+}
+.todo-memo-count {
+  font-size: 11.5px;
+  color: var(--memo-muted);
+}
+.todo-memo-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.todo-undo-btn,
+.todo-close-btn,
+.todo-reload-btn,
+.todo-add-btn {
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--memo-border);
+  background: var(--memo-btn-bg);
+  color: var(--memo-ink);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.todo-undo-btn:disabled,
+.todo-add-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.todo-conflict {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 7px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--bad);
+  background: color-mix(in srgb, var(--bad) 12%, var(--memo-input-bg));
+  color: var(--bad);
+  font-size: 12px;
+  font-weight: 600;
+}
+.todo-memo-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 360px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  min-width: 0;
+}
+.todo-empty {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--memo-muted);
+}
+.todo-section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.todo-section.depth-1,
+.todo-section.depth-2,
+.todo-section.depth-3 {
+  padding-left: 9px;
+  border-left: 2px solid var(--memo-border);
+}
+.todo-section-title {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--memo-muted);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+.todo-owner-tag {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid var(--memo-border);
+}
+.todo-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.todo-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 5px 0;
+  border-top: 1px solid var(--memo-line);
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.todo-row:first-child {
+  border-top: none;
+}
+.todo-row.dragging {
+  opacity: 0.45;
+}
+.todo-handle {
+  color: var(--memo-muted);
+  font-size: 15px;
+  line-height: 1.3;
+  cursor: grab;
+  user-select: none;
+  flex: none;
+}
+.todo-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  flex: 1 1 150px;
+  min-width: 0;
+  cursor: pointer;
+  font-size: 13px;
+}
+.todo-item input[type="checkbox"] {
+  margin-top: 3px;
+  accent-color: #7d5d14;
+  flex: none;
+}
+.todo-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.todo-row.done .todo-text {
+  text-decoration: line-through;
+  color: var(--memo-muted);
+}
+.todo-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+.todo-mini-btn {
+  padding: 1px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--memo-border);
+  background: var(--memo-input-bg);
+  color: var(--memo-ink);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.todo-mini-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+.todo-mini-btn.danger:hover {
+  border-color: var(--bad);
+  color: var(--bad);
+}
+.todo-move-select,
+.todo-owner-select {
+  max-width: 170px;
+  min-width: 0;
+  padding: 2px 5px;
+  border-radius: 5px;
+  border: 1px solid var(--memo-border);
+  background: var(--memo-input-bg);
+  color: var(--memo-ink);
+  font-size: 11.5px;
+}
+.todo-add-form {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding-top: 6px;
+  border-top: 1px solid var(--memo-line);
+}
+.todo-add-input {
+  flex: 1 1 160px;
+  min-width: 0;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--memo-border);
+  background: var(--memo-input-bg);
+  color: var(--memo-ink);
+  font-size: 13px;
+}
+.all-todos-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr));
+  gap: 14px;
+}
+.all-todos-card {
+  min-width: 0;
+}
+@media (max-width: 640px) {
+  .thread-head {
+    grid-template-columns: 22px minmax(0, 1fr);
+    align-items: start;
+  }
+  .thread-head .worker-status-line,
+  .thread-head .todo-trigger,
+  .thread-head > span:last-child {
+    grid-column: 2;
+    justify-self: start;
+  }
+  .todo-move-select,
+  .todo-owner-select {
+    max-width: 100%;
+  }
 }

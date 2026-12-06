@@ -9,6 +9,7 @@ import { DatabaseSync } from "node:sqlite";
 import { IDEA_STATUSES, ROLES, type AgentPatch, type AgentView, type IdeaPending, type IdeaStatus, type Role } from "../shared/types.ts";
 import { BoardStore, deleteWorkstreamBoards, migrateBoardTables } from "./boardStore.ts";
 import { IdeaLinkStore, deleteIdeaLinksForIdea, deleteWorkstreamIdeaLinks, migrateIdeaLinkTables } from "./ideaLinks.ts";
+import { TodoStore, deleteIdeaTodos, deleteWorkstreamTodos, migrateTodoTables } from "./todoStore.ts";
 import { codexPaneSession, codexThreadNames, titleName, type CodexPaneSessionMatch } from "./codexThreads.ts";
 import { herdrProduct } from "./snapshot.ts";
 import type { AgySessionCheckInput, AgySessionVerdict } from "./sources/agyCli.ts";
@@ -192,6 +193,7 @@ export class Registry {
   private readonly db: DatabaseSync;
   readonly boards: BoardStore;
   readonly ideaLinks: IdeaLinkStore;
+  readonly todos: TodoStore;
   /** Agent id -> last recorded status. Loaded lazily from status_events. */
   private lastStatus: Map<string, string> | null = null;
   private lastPruneAt = 0;
@@ -324,6 +326,8 @@ export class Registry {
     this.boards = new BoardStore(this.db);
     migrateIdeaLinkTables(this.db);
     this.ideaLinks = new IdeaLinkStore(this.db);
+    migrateTodoTables(this.db);
+    this.todos = new TodoStore(this.db);
     if (file !== ":memory:") {
       for (const p of [file, `${file}-wal`, `${file}-shm`]) {
         try {
@@ -1402,6 +1406,7 @@ export class Registry {
       this.db.prepare("delete from ideas where workstream_id = ?").run(id);
       deleteWorkstreamIdeaLinks(this.db, id);
       deleteWorkstreamBoards(this.db, id);
+      deleteWorkstreamTodos(this.db, id);
       this.db.prepare("delete from workstream_threads where workstream_id = ?").run(id);
       this.db.prepare("delete from workstreams where id = ?").run(id);
       this.db.exec("commit");
@@ -1604,7 +1609,7 @@ export class Registry {
     return { ...row, ...next, updated_at: now };
   }
 
-  /** Deletes an idea with no sub-ideas, with its findings, collab links and agent links. */
+  /** Deletes an idea with no sub-ideas, with its findings, collab links, agent links, and bound to-dos (atomically). */
   deleteIdea(id: string): void {
     if (!this.getIdea(id)) throw new RegistryError(404, "unknown idea");
     const kids = this.db.prepare("select count(*) as n from ideas where parent_id = ?").get(id) as { n: number };
@@ -1614,6 +1619,7 @@ export class Registry {
       this.db.prepare("delete from idea_findings where idea_id = ?").run(id);
       this.db.prepare("delete from agent_ideas where idea_id = ?").run(id);
       deleteIdeaLinksForIdea(this.db, id);
+      deleteIdeaTodos(this.db, id);
       this.db.prepare("delete from ideas where id = ?").run(id);
       this.db.exec("commit");
     } catch (err) {
