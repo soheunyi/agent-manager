@@ -18,9 +18,10 @@ import type {
   RouterStatusResponse,
 } from "../shared/types.ts";
 import { MAX_MESSAGE, type ActionContext } from "./actions.ts";
-import { HerdrError } from "./herdr.ts";
+import { codexPaneSession, codexThreadNames } from "./codexThreads.ts";
+import { HerdrError, type HerdrAgent } from "./herdr.ts";
 import { RegistryError } from "./registry.ts";
-import { locationOf } from "./snapshot.ts";
+import { herdrAgentToView, locationOf } from "./snapshot.ts";
 
 type RouterSendStatus = "in_flight" | "completed";
 
@@ -81,6 +82,56 @@ export function ensureRouterSendTable(db: DatabaseSync): void {
 
 export interface RouterActionContext extends ActionContext {
   ideas: IdeaView[];
+}
+
+export interface LiveHerdrPaneResolution {
+  kind: string | null;
+  sessionId: string | null;
+  reason?: string;
+}
+
+/**
+ * Resolves a live herdr pane's identity from freshly observed `herdr` agent data.
+ * For Codex panes (where raw `herdr` `agent_session` is often absent or shared across panes),
+ * uses `codexPaneSession` unique title/thread matching against `session_index.jsonl`, and
+ * refuses ambiguous or mismatched titles by returning `sessionId: null`.
+ */
+export function resolveLiveHerdrPaneSession(
+  paneId: string,
+  liveAgents: readonly HerdrAgent[],
+  codexNames: ReadonlyMap<string, string> = codexThreadNames(),
+): LiveHerdrPaneResolution {
+  const raw = liveAgents.find((a) => a.pane_id === paneId);
+  if (!raw) return { kind: null, sessionId: null, reason: `pane ${paneId} is not running` };
+  const kind = raw.agent ?? null;
+  if (!kind || kind === "unknown") {
+    return { kind, sessionId: null, reason: `no running agent in ${paneId}` };
+  }
+  const rawSession =
+    typeof raw.agent_session?.value === "string" && raw.agent_session.value.trim()
+      ? raw.agent_session.value.trim()
+      : null;
+  if (kind === "codex") {
+    const views = liveAgents.map(herdrAgentToView);
+    const target = views.find((v) => v.herdr?.paneId === paneId);
+    if (!target) return { kind, sessionId: null, reason: `pane ${paneId} is not running` };
+    const match = codexPaneSession(target, views, codexNames);
+    if (match.status === "matched") {
+      return { kind, sessionId: match.sessionId };
+    }
+    if (match.status === "ambiguous") {
+      return { kind, sessionId: null, reason: match.reason };
+    }
+    if (match.status === "mismatch") {
+      return {
+        kind,
+        sessionId: null,
+        reason: `Codex pane ${paneId} title does not match reported thread ${match.reportedId} ("${match.reportedName}")`,
+      };
+    }
+    return { kind, sessionId: rawSession };
+  }
+  return { kind, sessionId: rawSession };
 }
 
 function deliveryErrorText(err: unknown): { text: string; isTimeout: boolean; isPreDeliveryRejection: boolean } {
@@ -343,6 +394,20 @@ export async function sendRouterMessage(
     if (req.expectedPaneId && paneId !== req.expectedPaneId) {
       throw new RegistryError(409, "target pane changed before delivery; draft preserved");
     }
+    const snapshotSession = to.sessionUnknown ? null : (to.session?.id ?? to.herdr?.agentSession ?? null);
+    const reqExpectedSession =
+      typeof req.expectedSessionId === "string" && req.expectedSessionId.trim()
+        ? req.expectedSessionId.trim()
+        : null;
+    const expectedSession = reqExpectedSession ?? snapshotSession;
+    // Refuse unresolved identity BEFORE claiming or typing: a pane with sessionUnknown=true or no verified
+    // session ID cannot safely identify the linked thread after a pane slot is reused.
+    if (to.sessionUnknown || !expectedSession) {
+      throw new RegistryError(
+        409,
+        `${paneId} has unresolved session identity; reload after its thread identity is verified before sending; nothing was sent; draft preserved`,
+      );
+    }
     if (ctx.liveAgentKind) {
       const liveKind = await ctx.liveAgentKind(paneId).catch(() => null);
       if (liveKind === null || liveKind === "unknown" || liveKind !== to.kind) {
@@ -356,20 +421,16 @@ export async function sendRouterMessage(
     }
     if (ctx.liveAgentSession) {
       const liveSession = await ctx.liveAgentSession(paneId).catch(() => null);
-      const expectedSession = req.expectedSessionId ?? dest.liveSessionId ?? to.herdr?.agentSession ?? to.session?.id ?? null;
-      if (expectedSession) {
-        if (!liveSession || liveSession !== expectedSession) {
-          throw new RegistryError(
-            409,
-            !liveSession
-              ? `${paneId} no longer reports expected session (${expectedSession}); nothing was sent; draft preserved`
-              : `${paneId} now runs a different session (${liveSession}, expected ${expectedSession}); nothing was sent; draft preserved`,
-          );
-        }
-      } else if (liveSession) {
+      if (!liveSession) {
         throw new RegistryError(
           409,
-          `${paneId} now reports a different session (${liveSession}); reload and confirm; draft preserved`,
+          `${paneId} has unresolved or ambiguous live session identity (expected ${expectedSession}); nothing was sent; draft preserved`,
+        );
+      }
+      if (liveSession !== expectedSession) {
+        throw new RegistryError(
+          409,
+          `${paneId} now runs a different session (${liveSession}, expected ${expectedSession}); nothing was sent; draft preserved`,
         );
       }
     }

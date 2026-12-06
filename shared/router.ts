@@ -178,9 +178,7 @@ export function listEligibleRouterDestinations(
     const liveSessionId =
       agent.app?.cliSessionId ??
       agent.app?.id ??
-      agent.herdr?.agentSession ??
-      agent.session?.id ??
-      null;
+      (agent.sessionUnknown ? null : (agent.session?.id ?? agent.herdr?.agentSession ?? null));
     const targetRef = livePaneId ?? agent.key;
 
     out.push({

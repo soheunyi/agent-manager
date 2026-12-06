@@ -2728,6 +2728,9 @@ export class FixtureStore {
       if (req.expectedPaneId && dest.livePaneId !== req.expectedPaneId) {
         throw new Error("target pane changed before delivery; draft preserved");
       }
+      if (dest.agent.source === "herdr" && (dest.agent.sessionUnknown || !dest.liveSessionId)) {
+        throw new Error("target pane has unresolved session identity; reload after identity is verified; draft preserved");
+      }
       if (req.mode === "auto" && !req.confirmed) {
         const check = await this.request<RouterFindResponse>("POST", "/api/router/find", {
           query: req.query ?? text,

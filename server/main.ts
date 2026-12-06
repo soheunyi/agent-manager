@@ -86,6 +86,7 @@ import { ExperimentLogReader } from "./experimentLogReader.ts";
 import { handleExperimentLogRoute, type ExperimentLogRouteContext } from "./experimentLogRoutes.ts";
 import { isRemoteExperimentLogsEnabled, loadExperimentRootsConfig } from "./experimentRootsConfig.ts";
 import { handleRouterRoute, type RouterRouteContext } from "./routerRoutes.ts";
+import { resolveLiveHerdrPaneSession } from "./routerActions.ts";
 import { interruptTopic, onBoardSnapshot, onSeatBoardReply, onUserBoardMessage, reviveBoardSeat, startBoardSeat, synthesizeTopic } from "./boardFlow.ts";
 import { BoardOutboxWatcher, collectOutboxTargets } from "./boardOutbox.ts";
 import { remoteInventorySignature } from "../shared/remoteHosts.ts";
@@ -792,8 +793,8 @@ function actionContext(): BoardActionContext {
     confirmClaudeNotice,
     liveAgentKind: async (paneId) => (await listAgents(HERDR_SOCKET)).find((a) => a.pane_id === paneId)?.agent ?? null,
     liveAgentSession: async (paneId) => {
-      const value = (await listAgents(HERDR_SOCKET)).find((a) => a.pane_id === paneId)?.agent_session?.value;
-      return typeof value === "string" && value.trim() ? value.trim() : null;
+      const live = await listAgents(HERDR_SOCKET);
+      return resolveLiveHerdrPaneSession(paneId, live).sessionId;
     },
     now: () => Date.now(),
     workstreams: snapshot.workstreams ?? [],
