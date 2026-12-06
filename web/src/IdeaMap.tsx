@@ -3,22 +3,18 @@
 import "@xyflow/react/dist/style.css";
 import {
   IDEA_MAP_MIN_HEIGHT,
-  SMALL_MAP_MIN_FIT_ZOOM,
   TREE_COLUMN_GAP,
   badgeRightPadding,
   branchOffsets,
-  computeFitViewport,
   computeMapBounds,
+  computeReadableOpenViewport,
   computeSelectionViewport,
-  controlsClearance,
   fitMinZoom,
-  isSmallIdeaMap,
   measureNodeBox,
-  nudgeClearOfControls,
-  revealNode,
   treeLayout,
   visibleIdeas,
   type NodeBox,
+  type Viewport,
   type ViewportRect,
 } from "./ideaLayout.ts";
 import { collabArcPath, eligibleCollabTargets, visibleCollabLinks } from "./ideaLinksLayout.ts";
@@ -39,6 +35,10 @@ const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffec
 function motionDuration(): number {
   const reduced = typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
   return reduced ? 0 : 200;
+}
+
+function viewportMoved(a: Viewport | null, b: Viewport): boolean {
+  return !a || Math.abs(b.x - a.x) > 1 || Math.abs(b.y - a.y) > 1 || Math.abs(b.zoom - a.zoom) > 0.002;
 }
 
 const SHOW_DONE_KEY = "am-ideas-show-done";
@@ -501,21 +501,23 @@ export function IdeaMap(props: IdeaMapProps) {
     () => fitMinZoom(bounds, { width: canvasSize.width, height: Math.max(height, canvasSize.height) }, 0.1),
     [bounds, canvasSize.width, canvasSize.height, height],
   );
-  const fitMinFloor = useMemo(
-    () => (isSmallIdeaMap(nodes.length, bounds) ? SMALL_MAP_MIN_FIT_ZOOM : minZoom),
-    [nodes.length, bounds, minZoom],
-  );
   const fitOptions = useMemo(
     () => ({
       padding: { left: "56px" as const, right: "24px" as const, top: "20px" as const, bottom: "20px" as const },
-      minZoom: fitMinFloor,
+      minZoom,
       maxZoom: 1,
     }),
-    [fitMinFloor],
+    [minZoom],
   );
+  const rootMeta = useMemo(() => {
+    const rootNode = nodes.find((n) => n.parentId === null);
+    const center = rootNode ? positions.get(rootNode.id) : undefined;
+    const box = rootNode ? boxes.get(rootNode.id) : undefined;
+    return center && box ? { center, box } : null;
+  }, [nodes, positions, boxes]);
   const defaultViewport = useMemo(
-    () => computeFitViewport(bounds, { width: canvasSize.width, height: Math.max(height, canvasSize.height) }, { nodeCount: nodes.length, minZoom }),
-    [bounds, canvasSize.width, canvasSize.height, height, nodes.length, minZoom],
+    () => computeReadableOpenViewport(bounds, { width: canvasSize.width, height: Math.max(height, canvasSize.height) }, rootMeta),
+    [bounds, canvasSize.width, canvasSize.height, height, rootMeta],
   );
   // "The" orchestrator is stored on the workstream (4.15).
   const orch = props.allAgents.find((a) => a.id && a.id === ws.orchestratorId) ?? null;
@@ -585,6 +587,8 @@ export function IdeaMap(props: IdeaMapProps) {
   }, [openNode]);
   const flow = useRef<ReactFlowInstance<FlowNode<IdeaNodeData>, Edge> | null>(null);
   const userMovedRef = useRef(false);
+  const overviewFitRef = useRef(false);
+  const moveStartViewportRef = useRef<Viewport | null>(null);
   const initialFitAppliedRef = useRef(false);
   const lastWsRef = useRef(ws.id);
   const prevOpenRef = useRef<string | null>(null);
@@ -593,6 +597,7 @@ export function IdeaMap(props: IdeaMapProps) {
   if (lastWsRef.current !== ws.id) {
     lastWsRef.current = ws.id;
     userMovedRef.current = false;
+    overviewFitRef.current = false;
     initialFitAppliedRef.current = false;
   }
 
@@ -626,45 +631,20 @@ export function IdeaMap(props: IdeaMapProps) {
   }, [openNode, inspectorMode]);
 
   const applyViewport = useCallback(
-    (mode: "auto" | "fit", duration: number, forceSelectionFrame = false) => {
+    (duration: number) => {
       const rf = flow.current;
       if (!rf) return;
+      if (overviewFitRef.current && !openNode) {
+        void rf.fitView({ ...fitOptions, duration });
+        return;
+      }
       const geom = readCanvasGeometry();
       if (!geom) return;
       const canvas = { width: geom.visibleWidth, height: geom.ch };
       const current = rf.getViewport();
-
-      let target;
-      if (mode === "fit" || !openNode) {
-        target = computeFitViewport(bounds, canvas, {
-          nodeCount: nodes.length,
-          minZoom,
-          controlsBox: geom.controlsBox,
-        });
-      } else if (userMovedRef.current && !forceSelectionFrame) {
-        const pos = positions.get(openNode.id);
-        const box = boxes.get(openNode.id);
-        if (!pos || !box) return;
-        const small = isSmallIdeaMap(nodes.length, bounds);
-        const zoomed = small
-          ? { ...current, zoom: Math.max(SMALL_MAP_MIN_FIT_ZOOM, current.zoom) }
-          : current;
-        target = revealNode(pos, box, canvas, zoomed);
-        if (geom.controlsBox) {
-          target = nudgeClearOfControls(target, pos, box, canvas.width, 16, controlsClearance(canvas, geom.controlsBox));
-        }
-      } else {
-        target = computeSelectionViewport(
-          openNode.id,
-          nodes,
-          positions,
-          boxes,
-          bounds,
-          canvas,
-          current,
-          { preserveUserZoom: false, controlsBox: geom.controlsBox },
-        );
-      }
+      const target = openNode
+        ? computeSelectionViewport(openNode.id, nodes, positions, boxes, bounds, canvas, current, geom.controlsBox)
+        : computeReadableOpenViewport(bounds, canvas, rootMeta, geom.controlsBox);
 
       if (
         Math.abs(target.x - current.x) > 0.5 ||
@@ -674,10 +654,10 @@ export function IdeaMap(props: IdeaMapProps) {
         void rf.setViewport(target, duration > 0 ? { duration } : undefined);
       }
     },
-    [readCanvasGeometry, openNode, bounds, nodes, positions, boxes, minZoom],
+    [readCanvasGeometry, openNode, nodes, positions, boxes, bounds, rootMeta, fitOptions],
   );
 
-  // Re-fit or reveal against the actual clipped/unoccluded canvas whenever selection, layout, or panel size changes.
+  // Re-fit or reveal only when selection, workstream, or unmoved layout changes; preserve manual user pan/zoom across resizes, font loads, and live refreshes.
   useEffect(() => {
     if (!layoutMeasured) return;
     const openChanged = prevOpenRef.current !== open;
@@ -687,21 +667,23 @@ export function IdeaMap(props: IdeaMapProps) {
     prevModeRef.current = inspectorMode;
     prevPositionsRef.current = positions;
 
-    if (openChanged) userMovedRef.current = false;
+    if (openChanged) {
+      userMovedRef.current = false;
+      overviewFitRef.current = false;
+    }
+    if (userMovedRef.current) return;
 
     const isInitial = !initialFitAppliedRef.current;
     const duration = isInitial || !openChanged ? 0 : motionDuration();
 
     let settleTimer: ReturnType<typeof setTimeout> | undefined;
     const frame = requestAnimationFrame(() => {
-      if (!flow.current) return;
+      if (!flow.current || userMovedRef.current) return;
       initialFitAppliedRef.current = true;
-      applyViewport("auto", duration, openChanged);
+      applyViewport(duration);
       if (openChanged || modeChanged || positionsChanged) {
         settleTimer = setTimeout(() => {
-          if (!userMovedRef.current || openNode) {
-            applyViewport("auto", 0, false);
-          }
+          if (!userMovedRef.current) applyViewport(0);
         }, 320);
       }
     });
@@ -867,10 +849,28 @@ export function IdeaMap(props: IdeaMapProps) {
                 flow.current = rf;
                 if (layoutMeasured) {
                   initialFitAppliedRef.current = true;
-                  applyViewport("auto", 0, true);
+                  applyViewport(0);
                 }
               }}
-              onMoveEnd={(event) => { if (event) userMovedRef.current = true; }}
+              onMoveStart={(event, viewport) => {
+                if (event) moveStartViewportRef.current = viewport;
+              }}
+              onMove={(event, viewport) => {
+                if (!event || !moveStartViewportRef.current) return;
+                if (viewportMoved(moveStartViewportRef.current, viewport)) {
+                  userMovedRef.current = true;
+                  overviewFitRef.current = false;
+                }
+              }}
+              onMoveEnd={(event, viewport) => {
+                const start = moveStartViewportRef.current;
+                moveStartViewportRef.current = null;
+                if (!event) return;
+                if (viewportMoved(start, viewport)) {
+                  userMovedRef.current = true;
+                  overviewFitRef.current = false;
+                }
+              }}
               nodesFocusable={false}
               edgesFocusable={false}
               elementsSelectable={false}
@@ -883,11 +883,17 @@ export function IdeaMap(props: IdeaMapProps) {
               <Controls
                 showInteractive={false}
                 fitViewOptions={fitOptions}
-                onZoomIn={() => { userMovedRef.current = true; }}
-                onZoomOut={() => { userMovedRef.current = true; }}
+                onZoomIn={() => {
+                  userMovedRef.current = true;
+                  overviewFitRef.current = false;
+                }}
+                onZoomOut={() => {
+                  userMovedRef.current = true;
+                  overviewFitRef.current = false;
+                }}
                 onFitView={() => {
                   userMovedRef.current = false;
-                  requestAnimationFrame(() => applyViewport("fit", motionDuration()));
+                  overviewFitRef.current = true;
                 }}
               />
             </ReactFlow>

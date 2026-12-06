@@ -3,9 +3,7 @@ import type { IdeaView } from "../../shared/types.ts";
 
 export const TREE_COLUMN_GAP = 64;
 export const IDEA_MAP_MIN_HEIGHT = 260;
-export const SMALL_MAP_MAX_NODES = 12;
-export const SMALL_MAP_MAX_HEIGHT = 480;
-export const SMALL_MAP_MIN_FIT_ZOOM = 0.75;
+export const READABLE_MIN_ZOOM = 0.75;
 export const CONTROLS_CLEARANCE_LEFT = 56;
 export const CONTROLS_CLEARANCE_BOTTOM = 104;
 
@@ -312,22 +310,10 @@ export interface ViewportRect {
   height: number;
 }
 
-export interface CanvasPadding {
-  top: number;
-  right: number;
-  bottom: number;
-  left: number;
-}
-
 export interface Viewport {
   x: number;
   y: number;
   zoom: number;
-}
-
-/** Return true for compact idea maps that should hold a readable >=0.75 fit/open scale. */
-export function isSmallIdeaMap(nodeCount: number, bounds: Bounds): boolean {
-  return nodeCount <= SMALL_MAP_MAX_NODES && bounds.height <= SMALL_MAP_MAX_HEIGHT;
 }
 
 export function controlsClearance(canvas: Bounds, controlsBox?: ViewportRect | null) {
@@ -369,37 +355,38 @@ export function nudgeClearOfControls(
   return viewport;
 }
 
-/** Compute a readable fit viewport that keeps the root and all nodes clear of the bottom-left controls. */
-export function computeFitViewport(
+/**
+ * Compute the readable (>=0.75) opening viewport for any map. When the full map fits, centers it
+ * clear of bottom-left controls; otherwise opens at 0.75 anchored on the root at the left.
+ */
+export function computeReadableOpenViewport(
   bounds: MapBounds,
   canvas: Bounds,
-  options?: {
-    nodeCount?: number;
-    minZoom?: number;
-    padding?: Partial<CanvasPadding>;
-    controlsBox?: ViewportRect | null;
-  },
+  root?: { center: Center; box: NodeBox } | null,
+  controlsBox?: ViewportRect | null,
 ): Viewport {
-  const clear = controlsClearance(canvas, options?.controlsBox);
-  const left = Math.max(options?.padding?.left ?? 20, clear.right);
-  const right = options?.padding?.right ?? 24;
-  const top = options?.padding?.top ?? 20;
-  const bottom = options?.padding?.bottom ?? 20;
-  const availW = Math.max(40, canvas.width - left - right);
-  const availH = Math.max(40, canvas.height - top - bottom);
-  const rawZoom = Math.min(1, availW / Math.max(1, bounds.width), availH / Math.max(1, bounds.height));
-  const small = options?.nodeCount !== undefined && isSmallIdeaMap(options.nodeCount, bounds);
-  const floor = small ? SMALL_MAP_MIN_FIT_ZOOM : (options?.minZoom ?? fitMinZoom(bounds, canvas, 0.1));
-  const zoom = Math.min(1, Math.max(floor, rawZoom));
-  const scaledW = bounds.width * zoom;
-  const scaledH = bounds.height * zoom;
-  const x = scaledW <= availW
-    ? left + (availW - scaledW) / 2 - bounds.minX * zoom
-    : left - bounds.minX * zoom;
-  const y = scaledH <= availH
-    ? top + (availH - scaledH) / 2 - bounds.minY * zoom
-    : top - bounds.minY * zoom;
-  return { x, y, zoom };
+  const clear = controlsClearance(canvas, controlsBox);
+  const rightPad = 24;
+  const topPad = 20;
+  const availW = Math.max(40, canvas.width - clear.right - rightPad);
+  const availH = Math.max(40, canvas.height - 2 * topPad);
+  const fitZoom = Math.min(1, availW / Math.max(1, bounds.width), availH / Math.max(1, bounds.height));
+
+  if (fitZoom >= READABLE_MIN_ZOOM) {
+    return {
+      x: clear.right + (availW - bounds.width * fitZoom) / 2 - bounds.minX * fitZoom,
+      y: topPad + (availH - bounds.height * fitZoom) / 2 - bounds.minY * fitZoom,
+      zoom: fitZoom,
+    };
+  }
+
+  const zoom = READABLE_MIN_ZOOM;
+  const rootCenter = root?.center ?? { x: bounds.minX + 80, y: (bounds.minY + bounds.maxY) / 2 };
+  const rootBox = root?.box ?? { width: 160, height: 52 };
+  const rootLeft = rootCenter.x - rootBox.width / 2;
+  const x = clear.right - rootLeft * zoom;
+  const y = canvas.height / 2 - rootCenter.y * zoom;
+  return nudgeClearOfControls({ x, y, zoom }, rootCenter, rootBox, canvas.width, 16, clear);
 }
 
 /** Compute a viewport that keeps the selected node (and neighbors when possible) readable and clear of controls. */
@@ -411,34 +398,32 @@ export function computeSelectionViewport(
   bounds: MapBounds,
   canvas: Bounds,
   currentViewport: Viewport,
-  options?: { preserveUserZoom?: boolean; controlsBox?: ViewportRect | null },
+  controlsBox?: ViewportRect | null,
 ): Viewport {
   const center = positions.get(selectedId);
   const box = boxes.get(selectedId);
+  const rootNode = nodes.find((n) => n.parentId === null);
+  const rootPos = rootNode ? positions.get(rootNode.id) : undefined;
+  const rootBox = rootNode ? boxes.get(rootNode.id) : undefined;
+  const root = rootPos && rootBox ? { center: rootPos, box: rootBox } : null;
   if (!center || !box) {
-    return computeFitViewport(bounds, canvas, { nodeCount: nodes.length, controlsBox: options?.controlsBox });
+    return computeReadableOpenViewport(bounds, canvas, root, controlsBox);
   }
 
-  const small = isSmallIdeaMap(nodes.length, bounds);
-  const fitVp = computeFitViewport(bounds, canvas, { nodeCount: nodes.length, controlsBox: options?.controlsBox });
-  const readableTargetZoom = Math.min(1, Math.max(SMALL_MAP_MIN_FIT_ZOOM, fitVp.zoom));
-  const zoom = options?.preserveUserZoom
-    ? Math.max(small ? SMALL_MAP_MIN_FIT_ZOOM : fitVp.zoom, currentViewport.zoom)
-    : (small
-      ? fitVp.zoom
-      : Math.min(2, Math.max(readableTargetZoom, currentViewport.zoom)));
-
-  const clear = controlsClearance(canvas, options?.controlsBox);
+  const clear = controlsClearance(canvas, controlsBox);
   const edgePad = 16;
   const availFullW = Math.max(40, canvas.width - clear.right - 24);
   const availFullH = Math.max(40, canvas.height - 40);
-  if (bounds.width * zoom <= availFullW && bounds.height * zoom <= availFullH) {
+  const fullFitZoom = Math.min(1, availFullW / Math.max(1, bounds.width), availFullH / Math.max(1, bounds.height));
+  if (fullFitZoom >= READABLE_MIN_ZOOM) {
     return {
-      x: clear.right + (availFullW - bounds.width * zoom) / 2 - bounds.minX * zoom,
-      y: 20 + (availFullH - bounds.height * zoom) / 2 - bounds.minY * zoom,
-      zoom,
+      x: clear.right + (availFullW - bounds.width * fullFitZoom) / 2 - bounds.minX * fullFitZoom,
+      y: 20 + (availFullH - bounds.height * fullFitZoom) / 2 - bounds.minY * fullFitZoom,
+      zoom: fullFitZoom,
     };
   }
+
+  const zoom = Math.min(2, Math.max(READABLE_MIN_ZOOM, currentViewport.zoom > 1 ? currentViewport.zoom : READABLE_MIN_ZOOM));
 
   const selectedNode = nodes.find((n) => n.id === selectedId);
   const neighborIds = new Set<string>([selectedId]);
@@ -484,7 +469,6 @@ export function computeSelectionViewport(
     y = canvas.height / 2 - center.y * zoom;
   }
 
-  // Keep the selected node itself inside the visible canvas and clear of bottom-left controls.
   const minX = edgePad - selLeft * zoom;
   const maxX = canvas.width - edgePad - selRight * zoom;
   if (minX <= maxX) x = Math.max(minX, Math.min(maxX, x));
