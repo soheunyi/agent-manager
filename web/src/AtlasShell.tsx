@@ -2,16 +2,21 @@
 // Authoritative hierarchy comes solely from Agent Manager's workstreams and canonical idea parent links.
 // M1a scope: read-only activity & draft scratchpad (no M1b To-dos/undo, no M2 transcript sends).
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type {
   AgentView,
   AttentionTriageSnapshot,
   IdeaView,
+  RouterCandidateView,
+  RouterFindResponse,
+  RouterMode,
+  RouterSendResponse,
   TodoSummaryView,
   WorkstreamView,
 } from "../../shared/types.ts";
 import type { PlaceIndex } from "../../shared/places.ts";
 import { computeCanonicalAttentionRollups, type RollupAttention } from "../../shared/triage.ts";
+import { findRouterTargets, sendRouterMessage } from "./api.ts";
 import { ago, SOURCE_NAME } from "./format.ts";
 import type { ShellMode } from "./shellLayout.ts";
 
@@ -359,10 +364,18 @@ export interface AtlasActivityRailProps {
   onDraftChange: (next: string) => void;
   onInspectIdea: (wsId: string, ideaId: string) => void;
   onFocusSessions: () => void;
+  flash?: (msg: string, bad?: boolean) => void;
   onClose?: () => void;
 }
 
 type ActivityFilter = "all" | "pending" | "blocked" | "active";
+
+function newDraftId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return `draft-${crypto.randomUUID()}`;
+  }
+  return `draft-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`;
+}
 
 export function AtlasActivityRail({
   workstreams,
@@ -374,10 +387,95 @@ export function AtlasActivityRail({
   onDraftChange,
   onInspectIdea,
   onFocusSessions,
+  flash,
   onClose,
 }: AtlasActivityRailProps) {
   const [wsFilter, setWsFilter] = useState<string>("all");
   const [kindFilter, setKindFilter] = useState<ActivityFilter>("all");
+  const [routerMode, setRouterMode] = useState<RouterMode>("find");
+  const [findResult, setFindResult] = useState<RouterFindResponse | null>(null);
+  const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null);
+  const [confirmed, setConfirmed] = useState(false);
+  const [draftId, setDraftId] = useState<string>(() => newDraftId());
+  const [routingBusy, setRoutingBusy] = useState(false);
+  const [lastDelivery, setLastDelivery] = useState<RouterSendResponse | null>(null);
+  const [routerError, setRouterError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setConfirmed(false);
+    setRouterError(null);
+  }, [selectedAgentId, routerMode]);
+
+  const selectedCandidate: RouterCandidateView | null = useMemo(() => {
+    if (!findResult || findResult.candidates.length === 0) return null;
+    return findResult.candidates.find((c) => c.agentId === selectedAgentId) ?? findResult.candidates[0] ?? null;
+  }, [findResult, selectedAgentId]);
+
+  const handleFind = async () => {
+    const q = draft.trim();
+    if (!q || routingBusy) return;
+    setRoutingBusy(true);
+    setRouterError(null);
+    try {
+      const res = await findRouterTargets({
+        query: q,
+        workstreamId: wsFilter === "all" ? undefined : wsFilter,
+        limit: 6,
+      });
+      setFindResult(res);
+      setSelectedAgentId(res.candidates[0]?.agentId ?? null);
+      setConfirmed(false);
+      if (routerMode === "auto" && res.autoEligible && res.candidates[0]) {
+        await executeSend(res.candidates[0], "auto", true, q);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setRouterError(msg);
+      flash?.(msg, true);
+    } finally {
+      setRoutingBusy(false);
+    }
+  };
+
+  const executeSend = async (
+    target: RouterCandidateView,
+    mode: "send" | "auto",
+    alreadyBusy = false,
+    originalQuery?: string,
+  ) => {
+    const text = draft.trim();
+    if (!text) return;
+    if (!alreadyBusy) setRoutingBusy(true);
+    setRouterError(null);
+    try {
+      const res = await sendRouterMessage({
+        draftId,
+        targetAgentId: target.agentId,
+        expectedWorkstreamId: target.workstreamId,
+        expectedIdeaId: target.ideaId,
+        expectedProvider: target.provider,
+        expectedKind: target.kind,
+        expectedSessionId: target.liveSessionId,
+        expectedPaneId: target.livePaneId,
+        text,
+        mode,
+        confirmed: mode === "send" ? (!target.requiresConfirmation || confirmed) : confirmed,
+        query: originalQuery ?? text,
+      });
+      setLastDelivery(res);
+      onDraftChange("");
+      setDraftId(newDraftId());
+      setConfirmed(false);
+      flash?.(`Router: ${res.deliveryState} -> ${res.targetTitle}`);
+    } catch (err) {
+      // Preserve draft verbatim on any validation or delivery failure!
+      const msg = err instanceof Error ? err.message : String(err);
+      setRouterError(msg);
+      flash?.(msg, true);
+    } finally {
+      if (!alreadyBusy) setRoutingBusy(false);
+    }
+  };
 
   const wsNameById = useMemo(() => new Map(workstreams.map((w) => [w.id, w.name])), [workstreams]);
 
@@ -449,11 +547,11 @@ export function AtlasActivityRail({
   }, [ideas, agents, places, wsFilter, kindFilter, wsNameById]);
 
   return (
-    <aside className="atlas-side" aria-label="Activity and router preview">
+    <aside className="atlas-side" aria-label="Activity and router panel">
       <div className="atlas-side-head">
         <div>
-          <h2>Activity</h2>
-          <span className="atlas-side-sub">M1a shell · read-only preview</span>
+          <h2>Activity &amp; Router</h2>
+          <span className="atlas-side-sub">Find · Send · Gated Auto</span>
         </div>
         {onClose && (
           <button type="button" className="atlas-icon-btn" onClick={onClose} aria-label="Close activity panel">
@@ -525,21 +623,126 @@ export function AtlasActivityRail({
       </div>
 
       <div className="atlas-composer">
-        <label htmlFor="atlas-router-draft" className="atlas-composer-label">
-          Router draft scratchpad <span className="atlas-badge badge-muted">M2b send</span>
-        </label>
+        <div className="router-mode-bar" role="group" aria-label="Router mode">
+          <label htmlFor="atlas-router-draft" className="atlas-composer-label">
+            Router
+          </label>
+          <div className="router-mode-pills">
+            {(["find", "send", "auto"] as const).map((m) => (
+              <button
+                key={m}
+                type="button"
+                className={`router-mode-btn ${routerMode === m ? "active" : ""}`}
+                aria-pressed={routerMode === m}
+                onClick={() => setRouterMode(m)}
+              >
+                {m === "find" ? "Find" : m === "send" ? "Send" : "Auto"}
+              </button>
+            ))}
+          </div>
+        </div>
         <textarea
           id="atlas-router-draft"
           aria-label="Router draft"
           rows={3}
-          placeholder="Notes or follow-up draft (preserved across live refreshes; direct routing unlocks in M2b)…"
+          placeholder="Ask or route a message (EN / 한국어; draft preserved across refreshes and errors)…"
           value={draft}
-          onChange={(e) => onDraftChange(e.target.value)}
+          onChange={(e) => {
+            onDraftChange(e.target.value);
+            setRouterError(null);
+          }}
         />
+        {routerError && (
+          <div className="router-error" role="alert">
+            {routerError}
+          </div>
+        )}
+        {findResult && (
+          <div className="router-candidates" aria-label="Matched destinations">
+            {findResult.ambiguityReason && (
+              <div className="router-ambiguity-note">{findResult.ambiguityReason}</div>
+            )}
+            {findResult.candidates.length > 0 && (
+              <ul className="router-cand-list">
+                {findResult.candidates.map((c) => {
+                  const chosen = selectedCandidate?.agentId === c.agentId;
+                  return (
+                    <li key={c.agentId}>
+                      <button
+                        type="button"
+                        className={`router-cand-btn ${chosen ? "selected" : ""}`}
+                        onClick={() => setSelectedAgentId(c.agentId)}
+                      >
+                        <div className="router-cand-top">
+                          <strong>{c.title}</strong>
+                          <span className="atlas-badge badge-info">{c.provider}</span>
+                          <span className="atlas-badge badge-muted">{c.score}</span>
+                        </div>
+                        <div className="router-cand-meta">
+                          <span>{c.workstreamName}</span>
+                          {c.ideaName && <span>· {c.ideaName}</span>}
+                          <span>· {c.targetRef}</span>
+                          <span>· {c.matchSource}</span>
+                        </div>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+            {selectedCandidate && (routerMode === "send" || (routerMode === "auto" && !findResult.autoEligible)) && (
+              <div className="router-confirm-box">
+                <div className="router-target-summary">
+                  Target: <strong>{selectedCandidate.workstreamName}</strong>
+                  {selectedCandidate.ideaName ? ` / ${selectedCandidate.ideaName}` : " / Main"} ·{" "}
+                  {selectedCandidate.provider} ({selectedCandidate.kind}) · {selectedCandidate.targetRef}
+                </div>
+                {selectedCandidate.requiresConfirmation && (
+                  <label className="router-confirm-check">
+                    <input
+                      type="checkbox"
+                      checked={confirmed}
+                      onChange={(e) => setConfirmed(e.target.checked)}
+                    />
+                    Confirm inferred/older destination before sending
+                  </label>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+        {lastDelivery && (
+          <div className="router-delivery-status" role="status">
+            <span className={`atlas-badge ${lastDelivery.deliveryState === "uncertain" ? "badge-warn" : "badge-info"}`}>
+              {lastDelivery.deliveryState}
+            </span>
+            <span>
+              {lastDelivery.targetTitle}: {lastDelivery.deliveryNote}
+            </span>
+          </div>
+        )}
         <div className="atlas-composer-foot">
-          <span className="atlas-composer-hint">Read-only in M1a — zero messages sent.</span>
-          <button type="button" className="atlas-send-btn" disabled title="Direct routing unlocks in M2b">
-            Send (M2b)
+          <button
+            type="button"
+            className="atlas-icon-btn"
+            disabled={routingBusy || !draft.trim()}
+            onClick={() => void handleFind()}
+          >
+            {routingBusy ? "Working…" : routerMode === "auto" ? "Find & Auto-send" : "Find targets"}
+          </button>
+          <button
+            type="button"
+            className="atlas-send-btn"
+            disabled={
+              routingBusy ||
+              !draft.trim() ||
+              !selectedCandidate ||
+              routerMode === "find" ||
+              (selectedCandidate.requiresConfirmation && !confirmed)
+            }
+            onClick={() => selectedCandidate && void executeSend(selectedCandidate, "send")}
+          >
+            Send
           </button>
         </div>
       </div>

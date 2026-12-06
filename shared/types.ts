@@ -1301,3 +1301,93 @@ export interface NotificationDeliveriesResponse {
   deliveries: NotificationDeliveryView[];
   total: number;
 }
+
+// M2b: Right-Side Activity & Router Panel (Find -> Send -> Gated Auto).
+
+export type RouterMode = "find" | "send" | "auto";
+
+export type RouterMatchSource = "exact" | "title" | "idea" | "recent_transcript" | "older_transcript";
+
+/** Distinct delivery outcomes (never inferring an answer from pickup). */
+export type RouterDeliveryState = "queued" | "notice_attempted" | "picked_up" | "submitted" | "uncertain";
+
+export interface RouterCandidateView {
+  agentId: string;
+  agentKey: string;
+  title: string;
+  provider: AgentSource;
+  kind: string;
+  placeKind: "main" | "idea" | "thread";
+  workstreamId: string;
+  workstreamName: string;
+  ideaId: string | null;
+  ideaName: string | null;
+  targetRef: string;
+  liveSessionId: string | null;
+  livePaneId: string | null;
+  score: number;
+  matchSource: RouterMatchSource;
+  matchedTerms: string[];
+  /** True when the target was inferred or matched via older transcript history (requires human confirmation). */
+  requiresConfirmation: boolean;
+  /** Optional matched transcript excerpt (plain text) when transcript scoring contributed. */
+  snippet?: string | null;
+}
+
+export interface RouterFindRequest {
+  query: string;
+  workstreamId?: string;
+  limit?: number;
+}
+
+export interface RouterFindResponse {
+  query: string;
+  candidates: RouterCandidateView[];
+  /** True ONLY when top candidate is live, unambiguous (meets score + margin gates), and not an older-transcript match. */
+  autoEligible: boolean;
+  ambiguityReason: string | null;
+}
+
+export interface RouterSendRequest {
+  /** Client-generated idempotency key so retries never deliver duplicates. */
+  draftId: string;
+  targetAgentId: string;
+  expectedWorkstreamId: string;
+  expectedIdeaId?: string | null;
+  expectedProvider: AgentSource;
+  expectedKind: string;
+  expectedSessionId?: string | null;
+  expectedPaneId?: string | null;
+  text: string;
+  mode: "send" | "auto";
+  /** Explicit human confirmation for inferred/older/ambiguous matches. */
+  confirmed?: boolean;
+  /** Original query (required when mode === "auto" for server-side ambiguity re-check). */
+  query?: string;
+}
+
+export interface RouterSendResponse {
+  draftId: string;
+  deduplicated: boolean;
+  messageId: number;
+  targetAgentId: string;
+  targetTitle: string;
+  workstreamId: string;
+  workstreamName: string;
+  ideaId: string | null;
+  ideaName: string | null;
+  provider: AgentSource;
+  kind: string;
+  deliveryState: RouterDeliveryState;
+  deliveryNote: string;
+  sentAt: number;
+}
+
+export interface RouterStatusResponse {
+  draftId: string;
+  messageId: number;
+  targetAgentId: string;
+  deliveryState: RouterDeliveryState;
+  deliveryNote: string;
+  pickedUpAt: number | null;
+}

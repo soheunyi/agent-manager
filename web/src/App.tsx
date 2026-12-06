@@ -1059,6 +1059,7 @@ export function App() {
           onDraftChange={setRouterDraft}
           onInspectIdea={(wsId, ideaId) => handleSelectIdea(wsId, ideaId)}
           onFocusSessions={() => handleSelectTab("all", "tree")}
+          flash={flash}
         />
       )}
 
@@ -1111,6 +1112,7 @@ export function App() {
                 onDraftChange={setRouterDraft}
                 onInspectIdea={(wsId, ideaId) => handleSelectIdea(wsId, ideaId)}
                 onFocusSessions={() => handleSelectTab("all", "tree")}
+                flash={flash}
                 onClose={() => setNarrowSurface("none")}
               />
             )}

@@ -28,6 +28,12 @@ import type {
   IdeaView,
   MarkReadRequest,
   MessageView,
+  RouterDeliveryState,
+  RouterFindRequest,
+  RouterFindResponse,
+  RouterSendRequest,
+  RouterSendResponse,
+  RouterStatusResponse,
   SessionAttentionView,
   PeerDeliveryMode,
   PeerEdgeCountSummary,
@@ -84,6 +90,7 @@ import {
 } from "../../shared/types.ts";
 import { parseMetricsJsonl } from "../../shared/experimentMetrics.ts";
 import { resolveAgentSessionJoins } from "../../shared/triage.ts";
+import { listEligibleRouterDestinations, scoreRouterCandidates } from "../../shared/router.ts";
 import type { TimelineResponse } from "../../shared/timeline.ts";
 import { loadFixtureDataset, type FixtureDataset } from "./fixtures/m1aFixtures.ts";
 
@@ -234,6 +241,7 @@ export class FixtureStore {
   private peerEdgeCursors: Record<string, PeerEdgeCursorView>;
   private notificationDeliveries: NotificationDeliveryView[] = [];
   private peerWakeChains: Record<string, FixtureWakeChain> = {};
+  private routerSends = new Map<string, RouterSendResponse>();
   private undoStack: FixtureUndoEntry[] = [];
   private nextUndoSeq = 1;
   private phoneCredentials: PhoneCredentialView[] = [];
@@ -2659,6 +2667,141 @@ export class FixtureStore {
         };
         return out as T;
       }
+    }
+
+    // M2b Activity & Router (Find -> Send -> Gated Auto) in-memory fixture parity.
+    if (pathname === "/api/router/find" && method === "POST") {
+      const req = (body ?? {}) as Partial<RouterFindRequest>;
+      const query = String(req.query ?? "").trim();
+      const hitsResp = query
+        ? await this.request<TranscriptSearchResponse>(
+            "GET",
+            `/api/search?q=${encodeURIComponent(query)}${req.workstreamId ? `&workstreamId=${encodeURIComponent(req.workstreamId)}` : ""}`,
+          )
+        : { query: "", hits: [], total: 0 };
+      const res: RouterFindResponse = scoreRouterCandidates({
+        query,
+        agents: this.snapshot.agents,
+        workstreams: this.snapshot.workstreams ?? [],
+        ideas: this.snapshot.ideas ?? [],
+        boardSeats: this.snapshot.boardSeats ?? [],
+        workstreamId: req.workstreamId,
+        transcriptHits: hitsResp.hits,
+        now: this.snapshot.generatedAt,
+        limit: req.limit,
+      });
+      return structuredClone(res) as T;
+    }
+    if (pathname === "/api/router/send" && method === "POST") {
+      const req = (body ?? {}) as Partial<RouterSendRequest>;
+      const draftId = String(req.draftId ?? "").trim();
+      if (!draftId) throw new Error("draftId must be a non-empty string");
+      const existing = this.routerSends.get(draftId);
+      if (existing) {
+        return structuredClone({ ...existing, deduplicated: true }) as T;
+      }
+      const text = String(req.text ?? "").trim();
+      if (!text) throw new Error("text must be 1 to 20000 characters");
+      const eligible = listEligibleRouterDestinations(
+        this.snapshot.agents,
+        this.snapshot.workstreams ?? [],
+        this.snapshot.ideas ?? [],
+        this.snapshot.boardSeats ?? [],
+      );
+      const dest = eligible.find((d) => d.agent.id === req.targetAgentId);
+      if (!dest) throw new Error("target is no longer an eligible linked thread; draft preserved");
+      if (dest.workstreamId !== req.expectedWorkstreamId) {
+        throw new Error("target moved to a different workstream before delivery; draft preserved");
+      }
+      if (dest.ideaId !== (req.expectedIdeaId ?? null)) {
+        throw new Error("target idea link changed before delivery; draft preserved");
+      }
+      if (req.expectedProvider && dest.agent.source !== req.expectedProvider) {
+        throw new Error("target provider changed before delivery; draft preserved");
+      }
+      if (req.expectedKind && dest.agent.kind !== req.expectedKind) {
+        throw new Error("target agent kind changed before delivery; draft preserved");
+      }
+      if (req.expectedSessionId && dest.liveSessionId !== req.expectedSessionId) {
+        throw new Error("target session was replaced by another session before delivery; draft preserved");
+      }
+      if (req.expectedPaneId && dest.livePaneId !== req.expectedPaneId) {
+        throw new Error("target pane changed before delivery; draft preserved");
+      }
+      if (req.mode === "auto" && !req.confirmed) {
+        const check = await this.request<RouterFindResponse>("POST", "/api/router/find", {
+          query: req.query ?? text,
+          workstreamId: req.expectedWorkstreamId,
+        });
+        if (!check.autoEligible || check.candidates[0]?.agentId !== dest.agent.id) {
+          throw new Error(check.ambiguityReason ?? "Auto send requires explicit confirmation; draft preserved");
+        }
+      }
+      const now = Date.now();
+      const messageId = 5000 + this.nextId++;
+      const deliveryState: RouterDeliveryState =
+        dest.agent.source === "herdr"
+          ? "submitted"
+          : dest.agent.source === "agy-app"
+            ? "queued"
+            : "notice_attempted";
+      const msg: MessageView = {
+        id: messageId,
+        fromAgentId: null,
+        text,
+        sentAt: now,
+        via: "web",
+        outcome: deliveryState === "submitted" ? "submitted" : "queued",
+        error: null,
+        readAt: null,
+      };
+      this.messages[dest.agent.id] = [...(this.messages[dest.agent.id] ?? []), msg];
+      const out: RouterSendResponse = {
+        draftId,
+        deduplicated: false,
+        messageId,
+        targetAgentId: dest.agent.id,
+        targetTitle: dest.agent.title,
+        workstreamId: dest.workstreamId,
+        workstreamName: dest.workstreamName,
+        ideaId: dest.ideaId,
+        ideaName: dest.ideaName,
+        provider: dest.agent.source,
+        kind: dest.agent.kind,
+        deliveryState,
+        deliveryNote:
+          deliveryState === "submitted"
+            ? `Submitted to fixture pane ${dest.livePaneId ?? dest.targetRef}.`
+            : deliveryState === "notice_attempted"
+              ? "Queued in fixture inbox and wake notice simulated (awaiting pickup)."
+              : "Queued in fixture inbox for pickup.",
+        sentAt: now,
+      };
+      this.routerSends.set(draftId, out);
+      this.snapshot.generatedAt = now;
+      this.emit();
+      return structuredClone(out) as T;
+    }
+    if (pathname === "/api/router/status" && method === "GET") {
+      const draftId = url.searchParams.get("draftId") ?? "";
+      const existing = this.routerSends.get(draftId);
+      if (!existing) throw new Error(`unknown router draftId: ${draftId}`);
+      const msgs = this.messages[existing.targetAgentId] ?? [];
+      const row = msgs.find((m) => m.id === existing.messageId);
+      const pickedUpAt = row?.readAt ?? null;
+      const state: RouterDeliveryState =
+        pickedUpAt !== null && (existing.deliveryState === "queued" || existing.deliveryState === "notice_attempted")
+          ? "picked_up"
+          : existing.deliveryState;
+      const status: RouterStatusResponse = {
+        draftId: existing.draftId,
+        messageId: existing.messageId,
+        targetAgentId: existing.targetAgentId,
+        deliveryState: state,
+        deliveryNote: state === "picked_up" ? "Picked up by agent inbox (does not imply a reply yet)." : existing.deliveryNote,
+        pickedUpAt,
+      };
+      return status as T;
     }
 
     throw new Error(`Fixture mode blocked unsupported route: ${method} ${rawPath}`);
