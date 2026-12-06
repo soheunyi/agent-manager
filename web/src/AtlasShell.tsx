@@ -8,7 +8,7 @@ import type { PlaceIndex } from "../../shared/places.ts";
 import { ago, SOURCE_NAME } from "./format.ts";
 import type { ShellMode } from "./shellLayout.ts";
 
-export type PrimaryTab = "following" | "all" | "todos";
+export type PrimaryTab = "following" | "all" | "todos" | "phone";
 export type AllMode = "tree" | "timeline";
 
 export interface AtlasRailProps {
@@ -194,6 +194,15 @@ export function AtlasLeftRail(props: AtlasRailProps) {
         >
           <span>Timeline</span>
           {workingTotal > 0 && <span className="atlas-badge badge-info">{workingTotal} active</span>}
+        </button>
+        <button
+          type="button"
+          className={`atlas-nav-btn ${tab === "phone" ? "active" : ""}`}
+          aria-current={tab === "phone" ? "page" : undefined}
+          onClick={() => onSelectTab("phone")}
+        >
+          <span>Phone access</span>
+          <span className="atlas-badge badge-muted">read-only</span>
         </button>
       </nav>
 

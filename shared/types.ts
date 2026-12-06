@@ -21,6 +21,27 @@ export type {
   SavedHerdrMachine,
 } from "./remoteHosts.ts";
 
+export type {
+  PhoneCredentialCreateRequest,
+  PhoneCredentialCreateResponse,
+  PhoneCredentialRevokeResponse,
+  PhoneCredentialView,
+  PhoneHandoffGuide,
+  PhoneHandoffTarget,
+  PhoneIdeaSummary,
+  PhoneProjectionOptions,
+  PhoneRemoteHostItem,
+  PhoneRemoteHostsSummary,
+  PhoneSetupInstructions,
+  PhoneSnapshot,
+  PhoneSnapshotSummary,
+  PhoneSourceHealthSummary,
+  PhoneStatusView,
+  PhoneUsageSummary,
+  PhoneWorkerCounts,
+  PhoneWorkstreamCounts,
+  PhoneWorkstreamSummary,
+} from "./phoneProjection.ts";
 export {
   EXPERIMENT_LOG_BOUNDS,
   EXPERIMENT_LOG_KINDS,

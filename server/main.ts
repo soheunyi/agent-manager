@@ -84,6 +84,8 @@ import { remoteInventorySignature } from "../shared/remoteHosts.ts";
 import { loadRemoteHostsConfig } from "./remoteHostsConfig.ts";
 import { RemoteHostMonitor } from "./remoteInventory.ts";
 import { handleRemoteInventoryRoute } from "./remoteInventoryRoutes.ts";
+import { createPhoneProjectionServer, loadPhoneProjectionConfig } from "./phoneServer.ts";
+import { handlePhoneAdminRoute, type PhoneAdminRouteContext } from "./phoneAdminRoutes.ts";
 import { NotificationDispatcher } from "./notificationDispatcher.ts";
 import { handleNotificationRoute } from "./notificationRoutes.ts";
 
@@ -144,6 +146,14 @@ const remoteMonitor = new RemoteHostMonitor({
   configError: remoteConfig.error,
   onChange: scheduleRefresh,
 });
+/** Dedicated read-only M4c phone projection listener (strictly disabled by default). */
+const phoneConfig = loadPhoneProjectionConfig(process.env, PORT);
+const phoneServer = createPhoneProjectionServer({
+  config: phoneConfig,
+  credentials: registry.phoneCredentials,
+  getSnapshot: () => snapshot,
+});
+
 /** M4b bounded experiment log reader: local-first, remote gated disabled by default (AM_REMOTE_LOGS_ENABLED=1). */
 const experimentRootsConfig = loadExperimentRootsConfig();
 if (experimentRootsConfig.error) {
@@ -351,6 +361,7 @@ async function refresh(): Promise<void> {
   }
   runBoardSnapshot(next);
   await syncOutboxWatchers(next);
+  phoneServer?.broadcast(next);
 
   // Compare without the timestamp, so clients only get real changes.
   const body = JSON.stringify({
@@ -654,6 +665,7 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
   if (await handleBoardRoute(boardRouteContext(), req, res, url, method)) return;
   if (await handleIdeaLinkRoute(ideaLinkRouteContext(), req, res, url, method)) return;
   if (await handleTodoRoute(todoRouteContext(), req, res, url, method)) return;
+  if (await handlePhoneAdminRoute(phoneAdminRouteContext(), req, res, url, method)) return;
   if (await handleExperimentLogRoute(experimentLogRouteContext(), req, res, url, method)) return;
   if (url.pathname.startsWith("/api/act/") || url.pathname.startsWith("/api/workstreams") || url.pathname.startsWith("/api/ideas")) {
     await handleWrites(req, res, url, method);
@@ -761,6 +773,20 @@ function todoRouteContext(): TodoRouteContext {
   return {
     store: registry.todos,
     refresh,
+    sendJson,
+    readJson,
+  };
+}
+
+function phoneAdminRouteContext(): PhoneAdminRouteContext {
+  return {
+    credentials: registry.phoneCredentials,
+    config: phoneConfig,
+    isListening: () => Boolean(phoneServer?.isListening),
+    getBoundHost: () => phoneServer?.host ?? null,
+    getBoundPort: () => phoneServer?.port ?? null,
+    activeStreamCount: () => phoneServer?.activeStreamCount() ?? 0,
+    onRevoke: (credentialId) => phoneServer?.disconnectCredential(credentialId) ?? 0,
     sendJson,
     readJson,
   };
@@ -1295,11 +1321,27 @@ server.listen(PORT, HOST, () => {
   }
 });
 
+if (phoneServer) {
+  phoneServer
+    .listen()
+    .then(({ host, port }) => {
+      console.log(
+        `phone projection (read-only) on http://${host}:${port}/phone (allowed hosts: ${phoneConfig.allowedHosts.join(", ")})`,
+      );
+    })
+    .catch((err) => {
+      console.error("phone projection listener failed to start:", err instanceof Error ? err.message : err);
+    });
+} else if (phoneConfig.enabled && phoneConfig.configError) {
+  console.error("phone projection listener disabled:", phoneConfig.configError);
+}
+
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.on(signal, () => {
     watcher.stop();
     outboxWatcher.stop();
     remoteMonitor.stop();
+    void phoneServer?.close();
     notificationDispatcher.stop();
     server.close();
     registry.close();
