@@ -99,6 +99,10 @@ export type IndexScanMode = "initial_seed" | "incremental" | "rebuild";
 export interface TranscriptStoreOptions {
   /** Path to separate transcripts.db (":memory:" for in-memory tests). */
   cacheFile?: string;
+  /** Path to registry.db (guarded so destructive cache recovery can NEVER touch registry.db). */
+  registryFile?: string;
+  /** SQLite busy_timeout in ms for transcripts.db (default 1000). */
+  busyTimeoutMs?: number;
   /** Retain message text for N days based on message timestamp (default 30; 0/null disables). */
   retentionDays?: number | null;
   /** Max transcripts.db size in bytes before evicting oldest text + vacuum (default 200 MiB; 0/null disables). */
@@ -140,9 +144,32 @@ function unlinkCacheSidecars(file: string): void {
   }
 }
 
-function isCorruptionError(err: unknown): boolean {
+function isConfirmedCorruptionError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
-  return /malformed|not a database|corrupt|disk image|file is encrypted/i.test(msg);
+  if (/locked|busy|permission|eacces|eperm|emfile|enospc/i.test(msg)) return false;
+  return /database disk image is malformed|file is not a database|malformed database schema|sqlite_corrupt|sqlite_notadb|not a database/i.test(
+    msg,
+  );
+}
+
+function pathsReferToSameFile(a: string, b: string): boolean {
+  if (!a || !b || a === ":memory:" || b === ":memory:") return false;
+  const resolvedA = path.resolve(a);
+  const resolvedB = path.resolve(b);
+  if (resolvedA === resolvedB) return true;
+  try {
+    if (fs.realpathSync(resolvedA) === fs.realpathSync(resolvedB)) return true;
+  } catch {
+    // One or both paths may not exist yet.
+  }
+  try {
+    const stA = fs.statSync(resolvedA, { bigint: true });
+    const stB = fs.statSync(resolvedB, { bigint: true });
+    if (stA.dev === stB.dev && stA.ino === stB.ino) return true;
+  } catch {
+    // Ignore missing files.
+  }
+  return false;
 }
 
 /**
@@ -208,6 +235,17 @@ export function migrateTranscriptCacheTables(cacheDb: DatabaseSync): void {
       latest_assistant_uid    text,
       updated_at              integer not null
     );
+
+    -- Body-free assistant turn ledger so exact unread counts survive retention trimming and size-cap eviction
+    -- while keeping expired/evicted message text completely out of transcript_messages & FTS5.
+    create table if not exists transcript_assistant_events (
+      session_id    text not null,
+      message_uid   text not null,
+      at            integer not null,
+      source_offset integer not null,
+      primary key (session_id, message_uid)
+    );
+    create index if not exists idx_tae_session_order on transcript_assistant_events(session_id, at, source_offset, message_uid);
 
     create table if not exists transcript_messages (
       seq               integer primary key autoincrement,
@@ -310,10 +348,13 @@ function makePlainSnippet(body: string, query: string): string {
 export class TranscriptStore {
   private readonly registryDb: DatabaseSync;
   private readonly cacheFile: string;
+  private readonly registryFile: string | null;
+  private readonly busyTimeoutMs: number;
   private cacheDb: DatabaseSync | null = null;
   private cursorMigrated = false;
   private indexEpoch = 0;
   private cacheRecreatedCount = 0;
+  private lastCacheError: string | null = null;
   private lastIndexedAt: number | null = null;
   private indexing = false;
   private readonly retentionDays: number | null;
@@ -322,6 +363,11 @@ export class TranscriptStore {
   constructor(registryDb: DatabaseSync, opts: TranscriptStoreOptions = {}) {
     this.registryDb = registryDb;
     this.cacheFile = opts.cacheFile ?? ":memory:";
+    this.registryFile = opts.registryFile ?? null;
+    this.busyTimeoutMs =
+      typeof opts.busyTimeoutMs === "number" && Number.isFinite(opts.busyTimeoutMs) && opts.busyTimeoutMs >= 0
+        ? Math.floor(opts.busyTimeoutMs)
+        : 1000;
     if (opts.retentionDays === null || opts.retentionDays === 0) {
       this.retentionDays = null;
     } else if (typeof opts.retentionDays === "number" && Number.isFinite(opts.retentionDays) && opts.retentionDays > 0) {
@@ -358,6 +404,10 @@ export class TranscriptStore {
     return this.cacheRecreatedCount;
   }
 
+  getLastCacheError(): string | null {
+    return this.lastCacheError;
+  }
+
   /** Ensures durable `human_read_cursors` exists in `registry.db` AND disposable `transcripts.db` is open & healthy. */
   ensureMigrated(): void {
     if (!this.cursorMigrated) {
@@ -365,6 +415,19 @@ export class TranscriptStore {
       this.cursorMigrated = true;
     }
     this.ensureCacheDb();
+  }
+
+  private assertSafeCacheTarget(): void {
+    if (this.cacheFile === ":memory:" || !this.registryFile || this.registryFile === ":memory:") return;
+    const forbidden = [this.registryFile, `${this.registryFile}-wal`, `${this.registryFile}-shm`];
+    const targets = [this.cacheFile, `${this.cacheFile}-wal`, `${this.cacheFile}-shm`];
+    for (const t of targets) {
+      for (const f of forbidden) {
+        if (pathsReferToSameFile(t, f)) {
+          throw new Error("Refusing destructive cache operation: transcripts.db resolves to registry.db");
+        }
+      }
+    }
   }
 
   private ensureCacheDb(): DatabaseSync {
@@ -380,30 +443,44 @@ export class TranscriptStore {
     if (this.cacheFile !== ":memory:") {
       fs.mkdirSync(path.dirname(this.cacheFile), { recursive: true, mode: 0o700 });
     }
+    let candidate: DatabaseSync | null = null;
     try {
-      const db = new DatabaseSync(this.cacheFile);
-      migrateTranscriptCacheTables(db);
+      candidate = new DatabaseSync(this.cacheFile);
+      candidate.exec(`pragma busy_timeout = ${this.busyTimeoutMs}`);
+      migrateTranscriptCacheTables(candidate);
       // Verify schema/integrity quickly on open so corrupt files trigger automatic recreation immediately.
-      db.prepare("select count(*) from transcript_files").get();
-      db.prepare("select count(*) from transcript_sessions").get();
-      db.prepare("select count(*) from transcript_messages").get();
+      candidate.prepare("select count(*) from transcript_files").get();
+      candidate.prepare("select count(*) from transcript_sessions").get();
+      candidate.prepare("select count(*) from transcript_assistant_events").get();
+      candidate.prepare("select count(*) from transcript_messages").get();
       chmod0600(this.cacheFile);
-      this.cacheDb = db;
-      return db;
+      this.cacheDb = candidate;
+      this.lastCacheError = null;
+      return candidate;
     } catch (err) {
-      if (this.cacheFile === ":memory:" || !isCorruptionError(err)) {
-        // If a non-empty file fails to open as SQLite for any corruption/format reason, recreate it cleanly.
-        if (this.cacheFile === ":memory:") throw err;
+      // Always close the failed candidate handle so no fd/lock leaks.
+      if (candidate) {
+        try {
+          candidate.close();
+        } catch {
+          // Ignore close error on failed candidate.
+        }
       }
-      return this.recreateCacheDb();
+      // ONLY unlink and recreate on confirmed database corruption — NEVER on SQLITE_BUSY/LOCKED or other operational errors!
+      if (this.cacheFile !== ":memory:" && isConfirmedCorruptionError(err)) {
+        return this.recreateCacheDb();
+      }
+      this.lastCacheError = err instanceof Error ? err.message : String(err);
+      throw err;
     }
   }
 
   /**
-   * Automatically recreates a missing or corrupt `transcripts.db` (and its own WAL/SHM sidecars)
+   * Automatically recreates a missing or confirmed-corrupt `transcripts.db` (and its own WAL/SHM sidecars)
    * with mode 0600 without ever touching `registry.db`.
    */
   recreateCacheDb(): DatabaseSync {
+    this.assertSafeCacheTarget();
     if (this.cacheDb) {
       try {
         this.cacheDb.close();
@@ -417,9 +494,11 @@ export class TranscriptStore {
       fs.mkdirSync(path.dirname(this.cacheFile), { recursive: true, mode: 0o700 });
     }
     const db = new DatabaseSync(this.cacheFile);
+    db.exec(`pragma busy_timeout = ${this.busyTimeoutMs}`);
     migrateTranscriptCacheTables(db);
     chmod0600(this.cacheFile);
     this.cacheDb = db;
+    this.lastCacheError = null;
     this.indexEpoch += 1;
     this.cacheRecreatedCount += 1;
     return db;
@@ -439,12 +518,15 @@ export class TranscriptStore {
   private withCache<T>(fn: (db: DatabaseSync) => T): T {
     this.ensureMigrated();
     try {
-      return fn(this.ensureCacheDb());
+      const result = fn(this.ensureCacheDb());
+      this.lastCacheError = null;
+      return result;
     } catch (err) {
-      if (this.cacheFile !== ":memory:" && isCorruptionError(err)) {
+      if (this.cacheFile !== ":memory:" && isConfirmedCorruptionError(err)) {
         const fresh = this.recreateCacheDb();
         return fn(fresh);
       }
+      this.lastCacheError = err instanceof Error ? err.message : String(err);
       throw err;
     }
   }
@@ -586,6 +668,12 @@ export class TranscriptStore {
            values (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         );
 
+        const insertAssistantEvent = cacheDb.prepare(
+          `insert or ignore into transcript_assistant_events
+             (session_id, message_uid, at, source_offset)
+           values (?, ?, ?, ?)`,
+        );
+
         const upsertSession = cacheDb.prepare(
           `insert into transcript_sessions
              (session_id, provider, source_session_id, title, first_at, last_at,
@@ -635,6 +723,10 @@ export class TranscriptStore {
           const titleCandidate = m.titleHint?.trim() || (m.role === "user" ? m.body.replace(/\s+/g, " ").trim().slice(0, 120) : "");
           const isAssistant = m.role === "assistant";
           const withinRetention = retentionCutoffMs === null || m.at >= retentionCutoffMs;
+
+          if (isAssistant) {
+            insertAssistantEvent.run(m.sessionId, m.messageUid, m.at, m.sourceOffset);
+          }
 
           let countedAsNewMsg = false;
           if (withinRetention) {
@@ -853,6 +945,7 @@ export class TranscriptStore {
           drop trigger if exists trg_tm_au;
           drop table if exists transcript_messages_fts;
           delete from transcript_messages;
+          delete from transcript_assistant_events;
           delete from transcript_sessions;
           delete from transcript_files;
         `);
@@ -1002,6 +1095,13 @@ export class TranscriptStore {
             )
             .get(item.sessionId, item.uid) as { seq: number; message_uid: string; at: number; source_offset: number } | undefined;
           if (byUid) return byUid;
+          const byEvent = db
+            .prepare(
+              `select message_uid, at, source_offset from transcript_assistant_events
+                where session_id = ? and message_uid = ? limit 1`,
+            )
+            .get(item.sessionId, item.uid) as { message_uid: string; at: number; source_offset: number } | undefined;
+          if (byEvent) return { seq: item.seq, ...byEvent };
           const bySess = db
             .prepare(
               `select latest_assistant_uid as message_uid, latest_assistant_at as at, latest_assistant_offset as source_offset
@@ -1105,11 +1205,12 @@ export class TranscriptStore {
     const bySessionId: Record<string, SessionAttentionView> = {};
 
     this.withCache((db) => {
+      // Count exact unread assistant turns from body-free `transcript_assistant_events` so age trimming
+      // and size-cap eviction NEVER collapse exact unread counts (e.g. 3 stays 3, never drops to 1!).
       const countAfterStmt = db.prepare(
         `select count(*) as n
-           from transcript_messages
+           from transcript_assistant_events
           where session_id = ?
-            and role = 'assistant'
             and (
               at > ?
               or (at = ? and source_offset > ?)
@@ -1117,7 +1218,7 @@ export class TranscriptStore {
             )`,
       );
       const countAllAssistantStmt = db.prepare(
-        `select count(*) as n from transcript_messages where session_id = ? and role = 'assistant'`,
+        `select count(*) as n from transcript_assistant_events where session_id = ?`,
       );
       const latestMsgStmt = db.prepare(
         `select seq, message_uid, at, source_offset from transcript_messages

@@ -338,6 +338,7 @@ export class Registry {
     // in a separate mode-0600 transcripts.db next to registry.db.
     this.transcripts = new TranscriptStore(this.db, {
       cacheFile: defaultTranscriptsDbPath(file),
+      registryFile: file,
       ...transcriptOpts,
     });
     if (file !== ":memory:") {
