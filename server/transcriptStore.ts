@@ -1511,7 +1511,7 @@ export class TranscriptStore {
     const wsByAgentId = new Map<string, string>();
     for (const w of opts.workstreams ?? []) {
       if (w.mainId) wsByAgentId.set(w.mainId, w.id);
-      if (w.orchestratorId) wsByAgentId.set(w.orchestratorId, w.id);
+      if (w.coordinatorId) wsByAgentId.set(w.coordinatorId, w.id);
       for (const tid of w.threadIds ?? []) wsByAgentId.set(tid, w.id);
     }
     const resolveAgentWs = (a: AgentView | undefined): string | null => {

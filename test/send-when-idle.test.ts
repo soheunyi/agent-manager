@@ -3,7 +3,7 @@ import { idleNoticeEvents, SETTLE_MS, workerChanges, type Batch, type WorkerEven
 import type { AgentStatus, AgentView, IdeaView, WorkstreamView } from "../shared/types.ts";
 import { herdrView } from "./helpers.ts";
 
-const ws: WorkstreamView = { id: "W", name: "am", mainId: null, threadIds: [], orchestratorId: "O" };
+const ws: WorkstreamView = { id: "W", name: "am", mainId: null, threadIds: [], coordinatorId: "O" };
 const idea: IdeaView = {
   id: "I1",
   workstreamId: "W",
@@ -37,7 +37,7 @@ const ev = (ref: string, kind: WorkerEvent["kind"]): WorkerEvent => ({
 });
 
 describe("send-when-idle worker notices", () => {
-  it("sends ordinary worker events immediately after 4s settle when orchestrator is idle or done", () => {
+  it("sends ordinary worker events immediately after 4s settle when coordinator is idle or done", () => {
     for (const orchStatus of ["idle", "done"] as const) {
       let memo = new Map<string, WorkerMemo>();
       let held: Batch = new Map();
@@ -73,11 +73,11 @@ describe("send-when-idle worker notices", () => {
     }
   });
 
-  it("holds ordinary events across refreshes while orchestrator is working and flushes all together on leaving working with no fresh events", () => {
+  it("holds ordinary events across refreshes while coordinator is working and flushes all together on leaving working with no fresh events", () => {
     let memo = new Map<string, WorkerMemo>();
     let held: Batch = new Map();
 
-    // Two workers start working at t=0 while orchestrator is working.
+    // Two workers start working at t=0 while coordinator is working.
     let r = workerChanges(
       memo,
       [orch("working"), worker("w1", "w1:p2", "working"), worker("w2", "w1:p3", "working")],
@@ -88,7 +88,7 @@ describe("send-when-idle worker notices", () => {
     memo = r.memo;
     held = idleNoticeEvents(held, r.events, [orch("working")], [ws], 0).held;
 
-    // w1 finishes at t=1000, settles at t=5000 while orchestrator is still working -> held.
+    // w1 finishes at t=1000, settles at t=5000 while coordinator is still working -> held.
     r = workerChanges(memo, [orch("working"), worker("w1", "w1:p2", "idle"), worker("w2", "w1:p3", "working")], [ws], [idea], 1000);
     memo = r.memo;
     let sched = idleNoticeEvents(held, r.events, [orch("working")], [ws], 1000);
@@ -102,7 +102,7 @@ describe("send-when-idle worker notices", () => {
     expect(sched.ready.size).toBe(0);
     expect(held.get("W")?.events.map((e) => e.ref)).toEqual(["w1:p2"]);
 
-    // w2 finishes at t=6000, settles at t=10000 while orchestrator is still working -> both held.
+    // w2 finishes at t=6000, settles at t=10000 while coordinator is still working -> both held.
     r = workerChanges(memo, [orch("working"), worker("w1", "w1:p2", "idle"), worker("w2", "w1:p3", "idle")], [ws], [idea], 6000);
     memo = r.memo;
     held = idleNoticeEvents(held, r.events, [orch("working")], [ws], 6000).held;
@@ -114,14 +114,14 @@ describe("send-when-idle worker notices", () => {
     expect(sched.ready.size).toBe(0);
     expect(held.get("W")?.events.map((e) => e.ref)).toEqual(["w1:p2", "w1:p3"]);
 
-    // Even 60s later, while orchestrator is working, events stay held.
+    // Even 60s later, while coordinator is working, events stay held.
     r = workerChanges(memo, [orch("working"), worker("w1", "w1:p2", "idle"), worker("w2", "w1:p3", "idle")], [ws], [idea], 70_000);
     memo = r.memo;
     sched = idleNoticeEvents(held, r.events, [orch("working")], [ws], 70_000);
     held = sched.held;
     expect(sched.ready.size).toBe(0);
 
-    // Orchestrator leaves working -> idle at t=72_000 with NO fresh worker events -> both flush together.
+    // Coordinator leaves working -> idle at t=72_000 with NO fresh worker events -> both flush together.
     r = workerChanges(memo, [orch("idle"), worker("w1", "w1:p2", "idle"), worker("w2", "w1:p3", "idle")], [ws], [idea], 72_000);
     memo = r.memo;
     expect(r.events.size).toBe(0);
@@ -135,8 +135,8 @@ describe("send-when-idle worker notices", () => {
     expect(sched.ready.size).toBe(0);
   });
 
-  it("flushes urgent blocked/stopped events immediately with held events even while orchestrator is working, and flushes blocked orchestrators without holding forever", () => {
-    // Urgent worker event flushes held ordinary event while orchestrator is working.
+  it("flushes urgent blocked/stopped events immediately with held events even while coordinator is working, and flushes blocked coordinators without holding forever", () => {
+    // Urgent worker event flushes held ordinary event while coordinator is working.
     const heldInit: Batch = new Map([["W", { since: 1000, events: [ev("w1:p2", "finished")] }]]);
     const urgentFresh = new Map([["W", [ev("w1:p3", "blocked")]]]);
     const urgentRes = idleNoticeEvents(heldInit, urgentFresh, [orch("working")], [ws], 2000);
@@ -148,7 +148,7 @@ describe("send-when-idle worker notices", () => {
     expect(stoppedRes.ready.get("W")?.map((e) => `${e.ref}:${e.kind}`)).toEqual(["w1:p2:finished", "w1:p4:stopped"]);
     expect(stoppedRes.held.size).toBe(0);
 
-    // Blocked orchestrator: flushes to sendWorkerNotice (which logs error and does not type), leaving held empty.
+    // Blocked coordinator: flushes to sendWorkerNotice (which logs error and does not type), leaving held empty.
     const blockedOrchRes = idleNoticeEvents(heldInit, new Map(), [orch("blocked")], [ws], 2000);
     expect(blockedOrchRes.ready.get("W")?.map((e) => e.ref)).toEqual(["w1:p2"]);
     expect(blockedOrchRes.held.size).toBe(0);

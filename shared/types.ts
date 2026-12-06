@@ -80,7 +80,7 @@ export type AgentStatus =
   | "recent"
   | "stopped";
 
-export const ROLES = ["user-interface", "orchestrator", "executor", "reviewer", "unassigned"] as const;
+export const ROLES = ["user-interface", "coordinator", "executor", "reviewer", "unassigned"] as const;
 
 /** Idea map (4.14): status of an idea, and a change that waits for the user's approval. */
 export const IDEA_STATUSES = ["open", "active", "done", "dropped"] as const;
@@ -98,7 +98,7 @@ export interface IdeaView {
   status: IdeaStatus;
   pending: IdeaPending | null;
   latestFinding: { text: string; at: number; by: string } | null;
-  /** Why the orchestrator proposed this idea; why the pending done/dropped was proposed. */
+  /** Why the coordinator proposed this idea; why the pending done/dropped was proposed. */
   rationale: string | null;
   pendingReason: string | null;
   /** Manager ID of the proposer, and when. Null for the user's own ideas. */
@@ -148,13 +148,13 @@ export interface IdeaLinkView {
 }
 
 /** How an actor is authorized to read a target idea's read-only context (M5a). */
-export type IdeaContextRelationship = "self" | "parent" | "child" | "collab" | "orchestrator";
+export type IdeaContextRelationship = "self" | "parent" | "child" | "collab" | "coordinator";
 
 /** Bounded read-only context returned by GET /api/act/idea-context (M5a, zero-wake). */
 export interface IdeaContextResponse {
   actor: {
     id: string;
-    place: "main" | "idea" | "worker" | "orchestrator";
+    place: "main" | "idea" | "worker" | "coordinator";
     workstreamId: string;
     ideaId: string | null;
   };
@@ -518,7 +518,7 @@ export interface AgentView {
   parentSource: ParentSource | null;
   /** Idea (or workstream root, by workstream ID) this agent works on (4.14). */
   ideaId?: string;
-  /** A worker's short label from the orchestrator (for example "reviewer"); 4.15. */
+  /** A worker's short label from the coordinator (for example "reviewer"); 4.15. */
   ideaLabel?: string;
   /** Messages queued for this desktop-app thread that it has not picked up yet. */
   queued?: number;
@@ -629,11 +629,11 @@ export interface ProviderUsage {
   stale: boolean;
   /** 100 minus the highest usedPercent of a window that has not reset yet; null when unknown or stale. */
   headroom: number | null;
-  /** Why the data is missing or partial, for the page and the orchestrator. */
+  /** Why the data is missing or partial, for the page and the coordinator. */
   note: string | null;
   /**
    * Set when the provider needs the user to sign in again (seen in its usage reading or in a worker's
-   * pane). Only the user can fix it, so the server alerts the user and the orchestrator avoids the provider.
+   * pane). Only the user can fix it, so the server alerts the user and the coordinator avoids the provider.
    */
   authError?: string | null;
 }
@@ -656,8 +656,8 @@ export interface WorkstreamView {
   mainId: string | null;
   /** Manager IDs of its threads (Main and idea threads), oldest first. */
   threadIds: string[];
-  /** Manager ID of the workstream's one orchestrator (4.15), or null/absent when it has none. */
-  orchestratorId?: string | null;
+  /** Manager ID of the workstream's one coordinator (4.15), or null/absent when it has none. */
+  coordinatorId?: string | null;
 }
 
 /** One parent change, as GET /api/agents/:id/parent-changes returns it. */
@@ -1227,8 +1227,8 @@ export type NotificationDeliveryStatus = (typeof NOTIFICATION_DELIVERY_STATUSES)
 
 export const NOTIFICATION_EVENT_KINDS = [
   "worker_blocked",
-  "orchestrator_blocked",
-  "orchestrator_stopped",
+  "coordinator_blocked",
+  "coordinator_stopped",
   "provider_auth_error",
   "unread_reply",
   "host_event",

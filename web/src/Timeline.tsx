@@ -13,7 +13,7 @@ const REFRESH_MS = 30_000;
 
 const ROLE_SHORT: Record<Role, string> = {
   "user-interface": "UI",
-  orchestrator: "orchestrator",
+  coordinator: "coordinator",
   executor: "executor",
   reviewer: "reviewer",
   unassigned: "unassigned",

@@ -87,14 +87,14 @@ function parseOptionalPositiveInt(raw: string | null, name: string): number | nu
 
 /**
  * Verifies that an optional acting agent ref belongs to `workstreamId` (main, idea thread,
- * orchestrator, or worker of that exact workstream). Rejects unlinked, advisor, subagent,
+ * coordinator, or worker of that exact workstream). Rejects unlinked, advisor, subagent,
  * and cross-workstream actors with 403.
  */
 export function verifyActorWorkstreamMembership(
   ctx: ExperimentLogRouteContext,
   actorRef: string,
   workstreamId: string,
-): { agentId: string; place: "main" | "idea" | "orchestrator" | "worker" } {
+): { agentId: string; place: "main" | "idea" | "coordinator" | "worker" } {
   const clean = actorRef.trim();
   if (!clean) throw new RegistryError(400, "actor must be a non-empty string");
 
@@ -115,9 +115,9 @@ export function verifyActorWorkstreamMembership(
     );
   const seats = snap.boardSeats ?? ctx.registry.boards.listAllSeatViews(snap.agents);
   let place: Place = placeIndex(snap.agents, snap.workstreams, ideas, seats).of(agent);
-  if (place.kind === "unlinked" && agent.role === "orchestrator") {
+  if (place.kind === "unlinked" && agent.role === "coordinator") {
     const ws = nearestWorkstream(agent, snap.agents, snap.workstreams);
-    if (ws && !ws.orchestratorId) place = { kind: "orchestrator", ws };
+    if (ws && !ws.coordinatorId) place = { kind: "coordinator", ws };
   }
 
   if (place.kind === "unlinked") {

@@ -61,8 +61,8 @@ function buildFixture() {
   // Workstreams
   const ws1 = reg.createWorkstream("research", id(main1), T0);
   const ws2 = reg.createWorkstream("other-project", id(main2), T0);
-  reg.setOrchestrator(ws1.id, id(orch1));
-  reg.setOrchestrator(ws2.id, id(orch2));
+  reg.setCoordinator(ws1.id, id(orch1));
+  reg.setCoordinator(ws2.id, id(orch2));
   reg.addThread(ws1.id, id(threadDetached), T0);
 
   // Advisory board seat for advisor1
@@ -136,7 +136,7 @@ function buildFixture() {
       name: w.name,
       mainId: w.main_agent_id,
       threadIds: w.thread_ids,
-      orchestratorId: w.orchestrator_id ?? null,
+      coordinatorId: w.coordinator_id ?? null,
     }));
 
   const spies = {
@@ -301,7 +301,7 @@ describe("GET /api/act/idea-context eligibility & access rules", () => {
         name: w.name,
         mainId: w.main_agent_id,
         threadIds: w.thread_ids,
-        orchestratorId: w.orchestrator_id ?? null,
+        coordinatorId: w.coordinator_id ?? null,
       })),
     };
     // Can read its stored done parent:
@@ -358,9 +358,9 @@ describe("GET /api/act/idea-context eligibility & access rules", () => {
     expect(() => readIdeaContext(ctx, { actor: f.agents.workerA.key, idea: f.ideas.ideaWs2.id })).toThrow(/cross-workstream/);
     expect(() => readIdeaContext(ctx, { actor: f.agents.orch1.key, idea: f.ideas.ideaWs2.id })).toThrow(/cross-workstream/);
 
-    // Same-workstream orchestrator allowed on approved idea, denied on pending-new idea
+    // Same-workstream coordinator allowed on approved idea, denied on pending-new idea
     const orchRead = readIdeaContext(ctx, { actor: f.agents.orch1.key, idea: f.ideas.ideaB.id });
-    expect(orchRead.relationship).toBe("orchestrator");
+    expect(orchRead.relationship).toBe("coordinator");
     expect(() => readIdeaContext(ctx, { actor: f.agents.orch1.key, idea: f.ideas.ideaPendingNew.id })).toThrow(/waiting for the user's approval/);
     expect(() => readIdeaContext(ctx, { actor: f.agents.main1.key, idea: f.ideas.ideaPendingNew.id })).toThrow(/waiting for the user's approval/);
 
@@ -379,7 +379,7 @@ describe("GET /api/act/idea-context eligibility & access rules", () => {
     // Link proposal rules: worker, advisor, unlinked, cross-ws, and non-endpoint idea thread are denied
     expect(() =>
       proposeIdeaLinkAction(f.makeCtx(), { actor: f.agents.workerA.key, ideaA: f.ideas.ideaB.id, ideaB: f.ideas.ideaChild.id }),
-    ).toThrow(/only a workstream's orchestrator or a linked idea thread/);
+    ).toThrow(/only a workstream's coordinator or a linked idea thread/);
     expect(() =>
       proposeIdeaLinkAction(f.makeCtx(), { actor: f.agents.advisor1.key, ideaA: f.ideas.ideaB.id, ideaB: f.ideas.ideaChild.id }),
     ).toThrow(/advisory board/);

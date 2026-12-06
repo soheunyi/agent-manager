@@ -57,7 +57,7 @@ import {
 import { collect, finalizeKeys, herdrAgentToView, livePaneOf, stoppedHerdrView } from "./snapshot.ts";
 import { readClaudeAppSessions } from "./sources/claudeApp.ts";
 import { confirmClaudeNotice, queueCodexNotice, sendClaudeNotice } from "./desktopNotice.ts";
-import { idleNoticeEvents, noticeText, orchestratorChanges, safeResumeSession, TAIL_LINES, userAlertText, workerChanges, type Batch, type OrchMemo, type WorkerEvent, type WorkerMemo } from "./health.ts";
+import { idleNoticeEvents, noticeText, coordinatorChanges, safeResumeSession, TAIL_LINES, userAlertText, workerChanges, type Batch, type CoordMemo, type WorkerEvent, type WorkerMemo } from "./health.ts";
 import { readCodexAppThreads } from "./sources/codexApp.ts";
 import { readAgyAppConversations } from "./sources/agyApp.ts";
 import { createAgyCliReader, enrichAgyCliViews } from "./sources/agyCli.ts";
@@ -72,15 +72,15 @@ import { subtreeAgents } from "../shared/tree.ts";
 import { unavailableFollowed } from "./followed.ts";
 import { readUsage } from "./usage.ts";
 import { authAlertText, authAlerts, authErrorIn, mergeAuth, providerOfKind, type PaneAuth } from "./health.ts";
-import { handoff, ideaAction, managerMessage, resolveAgentRef, sendIdeaToOrchestrator, sendMessage, setTask, whoAmI, type ActionContext } from "./actions.ts";
+import { handoff, ideaAction, managerMessage, resolveAgentRef, sendIdeaToCoordinator, sendMessage, setTask, whoAmI, type ActionContext } from "./actions.ts";
 import { createDispatchRuntime, DispatchError } from "./dispatch.ts";
-import { loadRoleDefaults, orchestratorHerdrKind, orchestratorLaunchArgs } from "./roleDefaults.ts";
+import { loadRoleDefaults, coordinatorHerdrKind, coordinatorLaunchArgs } from "./roleDefaults.ts";
 import {
-  buildOrchestratorHandoff,
-  loadOrchestratorRotationConfig,
-  OrchestratorRotationTracker,
-  type OrchestratorHandoffWorker,
-} from "./orchestratorRotation.ts";
+  buildCoordinatorHandoff,
+  loadCoordinatorRotationConfig,
+  CoordinatorRotationTracker,
+  type CoordinatorHandoffWorker,
+} from "./coordinatorRotation.ts";
 import { finishRotation, RotationPanes } from "./rotationHandoff.ts";
 import { buildMainHandoff, type MainHandoffResult } from "./mainHandoff.ts";
 import type { BoardActionContext } from "./boardActions.ts";
@@ -295,7 +295,7 @@ async function refresh(): Promise<void> {
     });
     dispatchRuntime.followRotatedSessions();
     // Places (4.15): no herdr pane labels are read or written any more; the idea map and the
-    // workstream's stored orchestrator place every agent.
+    // workstream's stored coordinator place every agent.
     // herdr agents that exited stay visible as "stopped" for AM_MAX_AGE_HOURS (workstream threads always),
     // so their workers keep their place in the tree. They are not reconciled: herdr no longer lists them.
     const threadIds = new Set(registry.threadRows().map((r) => r.id));
@@ -351,7 +351,7 @@ async function refresh(): Promise<void> {
     }));
     workstreams = registry
       .listWorkstreams()
-      .map((w) => ({ id: w.id, name: w.name, mainId: w.main_agent_id, threadIds: w.thread_ids, orchestratorId: w.orchestrator_id ?? null }));
+      .map((w) => ({ id: w.id, name: w.name, mainId: w.main_agent_id, threadIds: w.thread_ids, coordinatorId: w.coordinator_id ?? null }));
     ideaLinks = registry.ideaLinks.listLinks();
     rootFindings = Object.fromEntries(workstreams.flatMap((w) => (finds.has(w.id) ? [[w.id, findView(finds.get(w.id))!]] : [])));
     // Workstream threads that the readers could not find.
@@ -406,7 +406,7 @@ async function refresh(): Promise<void> {
   snapshot = next;
   await dispatchRuntime.syncLiveLaunchArgs(next, rawHerdrAgents).catch(() => undefined);
   notifyAuth(next);
-  notifyOrchestrators(next, now);
+  notifyCoordinators(next, now);
   notificationDispatcher.scheduleSync(next);
   if (raw.health.some((h) => h.source === "herdr" && h.ok)) {
     const tabs = await listTabs(null, HERDR_SOCKET).catch(() => []);
@@ -445,26 +445,26 @@ async function refresh(): Promise<void> {
 
 /** Push side of the health check (server/health.ts). State carried between refreshes. */
 let workerMemo = new Map<string, WorkerMemo>();
-let orchMemo = new Map<string, OrchMemo>();
+let coordMemo = new Map<string, CoordMemo>();
 let workerBatch: Batch = new Map();
 const rotationPanes = new RotationPanes();
 const deliveringNotices = new Set<string>();
 function submitPanePrompt(pane: string, text: string, socket = HERDR_SOCKET): Promise<void> {
   return rotationPanes.send(pane, () => promptAgent(pane, text, socket));
 }
-const rotationTracker = new OrchestratorRotationTracker(loadOrchestratorRotationConfig());
+const rotationTracker = new CoordinatorRotationTracker(loadCoordinatorRotationConfig());
 const agyCliReader = createAgyCliReader();
 
 /**
- * Agreed with the user (2026-12-03, updated 2026-12-04): the server's notice is the orchestrator's main
+ * Agreed with the user (2026-12-03, updated 2026-12-04): the server's notice is the coordinator's main
  * signal that a worker's turn ended (workers cannot always report: Antigravity's sandbox blocks all
  * outbound connections). After the 4s settle, ordinary turn ends are sent immediately when the
- * orchestrator is idle/done, or held per workstream while it is working and flushed together as soon as
+ * coordinator is idle/done, or held per workstream while it is working and flushed together as soon as
  * it leaves working; blocked and stopped workers go at once. Only the user answers approvals, so a
- * blocked worker or orchestrator also alerts the workstream's Main thread directly. A crashed worker is
- * revived by the orchestrator; a crashed orchestrator is resumed once by the server.
+ * blocked worker or coordinator also alerts the workstream's Main thread directly. A crashed worker is
+ * revived by the coordinator; a crashed coordinator is resumed once by the server.
  */
-function notifyOrchestrators(s: Snapshot, now: number): void {
+function notifyCoordinators(s: Snapshot, now: number): void {
   const wsList = s.workstreams ?? [];
   const places = placeIndex(s.agents, wsList, s.ideas ?? [], s.boardSeats ?? []);
   const refOf = (a: AgentView): string => livePaneOf(a) ?? a.stopped?.paneId ?? a.key;
@@ -499,24 +499,24 @@ function notifyOrchestrators(s: Snapshot, now: number): void {
     const ws = wsList.find((x) => x.id === wsId);
     for (const e of evs) if (e.kind === "blocked" && ws) void alertMain(s, ws, userAlertText(ws.name, e.ref, `worker${e.label ? ` "${e.label}"` : ""}`));
   }
-  const o = orchestratorChanges(orchMemo, s.agents, wsList, now);
-  orchMemo = o.memo;
+  const o = coordinatorChanges(coordMemo, s.agents, wsList, now);
+  coordMemo = o.memo;
   for (const e of o.events) {
     if (rotationTracker.isRotating(e.ws.id)) continue;
-    const ref = refOf(e.orchestrator);
-    if (e.kind === "blocked") void alertMain(s, e.ws, userAlertText(e.ws.name, ref, "the orchestrator"));
-    else void reviveOrchestrator(s, e.ws, e.orchestrator, e.revive, ref);
+    const ref = refOf(e.coordinator);
+    if (e.kind === "blocked") void alertMain(s, e.ws, userAlertText(e.ws.name, ref, "the coordinator"));
+    else void reviveCoordinator(s, e.ws, e.coordinator, e.revive, ref);
   }
-  checkOrchestratorRotations(s, now);
+  checkCoordinatorRotations(s, now);
 }
 
-/** Auto-rotates idle orchestrators that cross context-token, wake, or age thresholds. */
-function checkOrchestratorRotations(s: Snapshot, now: number): void {
+/** Auto-rotates idle coordinators that cross context-token, wake, or age thresholds. */
+function checkCoordinatorRotations(s: Snapshot, now: number): void {
   const wsList = s.workstreams ?? [];
   for (const ws of wsList) {
-    if (!ws.orchestratorId || !rotationTracker.getConfig().enabled || deliveringNotices.has(ws.id)) continue;
-    if (startingOrchestrators.has(ws.id) || rotationTracker.isRotating(ws.id)) continue;
-    const orch = s.agents.find((a) => a.id === ws.orchestratorId);
+    if (!ws.coordinatorId || !rotationTracker.getConfig().enabled || deliveringNotices.has(ws.id)) continue;
+    if (startingCoordinators.has(ws.id) || rotationTracker.isRotating(ws.id)) continue;
+    const orch = s.agents.find((a) => a.id === ws.coordinatorId);
     if (!orch || !livePaneOf(orch) || orch.stopped || orch.status !== "idle") continue;
     const row = registry.get(orch.id);
     const check = rotationTracker.evaluate({
@@ -527,9 +527,9 @@ function checkOrchestratorRotations(s: Snapshot, now: number): void {
       hasPendingNotice: workerBatch.has(ws.id),
     });
     if (!check.rotate) continue;
-    console.log(`auto-rotating orchestrator of "${ws.name}" (${livePaneOf(orch)}): ${check.reason}`);
-    void rotateOrchestrator(ws.id, { reason: check.reason, automatic: true }).catch((err) =>
-      console.error(`auto-rotate orchestrator for "${ws.name}" failed:`, err instanceof Error ? err.message : err),
+    console.log(`auto-rotating coordinator of "${ws.name}" (${livePaneOf(orch)}): ${check.reason}`);
+    void rotateCoordinator(ws.id, { reason: check.reason, automatic: true }).catch((err) =>
+      console.error(`auto-rotate coordinator for "${ws.name}" failed:`, err instanceof Error ? err.message : err),
     );
   }
 }
@@ -538,7 +538,7 @@ function checkOrchestratorRotations(s: Snapshot, now: number): void {
 let paneAuth: PaneAuth = new Map();
 let authAlerted = new Set<string>();
 
-/** Alerts the user once per provider and episode: Main of every workstream whose orchestrator has a worker on it. */
+/** Alerts the user once per provider and episode: Main of every workstream whose coordinator has a worker on it. */
 function notifyAuth(s: Snapshot): void {
   const r = authAlerts(authAlerted, s.usage ?? []);
   authAlerted = r.alerted;
@@ -546,7 +546,7 @@ function notifyAuth(s: Snapshot): void {
   const places = placeIndex(s.agents, wsList, s.ideas ?? [], s.boardSeats ?? []);
   for (const { provider, reason } of r.alerts) {
     const text = authAlertText(provider, reason);
-    const targets = wsList.filter((ws) => places.members(ws.id).some((a) => a.id !== ws.orchestratorId && providerOfKind(a.kind) === provider));
+    const targets = wsList.filter((ws) => places.members(ws.id).some((a) => a.id !== ws.coordinatorId && providerOfKind(a.kind) === provider));
     if (targets.length === 0) console.error(`sign-in needed, no workstream to tell: ${text}`);
     for (const ws of targets) void alertMain(s, ws, text);
   }
@@ -554,9 +554,9 @@ function notifyAuth(s: Snapshot): void {
 
 async function sendWorkerNotice(s: Snapshot, wsId: string, events: WorkerEvent[], now: number): Promise<void> {
   const ws = (s.workstreams ?? []).find((x) => x.id === wsId);
-  const orch = ws?.orchestratorId ? s.agents.find((a) => a.id === ws.orchestratorId) : undefined;
+  const orch = ws?.coordinatorId ? s.agents.find((a) => a.id === ws.coordinatorId) : undefined;
   const orchPane = orch ? livePaneOf(orch) : null;
-  if (!orch || !orchPane || orch.stopped) return; // orchestratorChanges handles a stopped orchestrator.
+  if (!orch || !orchPane || orch.stopped) return; // coordinatorChanges handles a stopped coordinator.
   const tails = new Map<string, string>();
   const auth = new Map<string, { provider: string; reason: string }>();
   for (const e of events) {
@@ -578,7 +578,7 @@ async function sendWorkerNotice(s: Snapshot, wsId: string, events: WorkerEvent[]
   const text = noticeText(events, tails, auth);
   const log = (outcome: "submitted" | "error", error: string | null) =>
     registry.logMessage({ from_agent_id: null, to_agent_id: orch.id, text, sent_at: now, via: "am", outcome, error });
-  if (orch.status === "blocked") return void log("error", "the orchestrator is blocked at an approval or a question; worker notice not typed");
+  if (orch.status === "blocked") return void log("error", "the coordinator is blocked at an approval or a question; worker notice not typed");
   await promptAgent(orchPane, text, HERDR_SOCKET)
     .then(() => {
       rotationTracker.recordWake(wsId, orch.id, now);
@@ -597,17 +597,17 @@ async function alertMain(s: Snapshot, ws: WorkstreamView, text: string): Promise
   await managerMessage(actionContext(), main, text).catch((err) => console.error("alert failed:", err));
 }
 
-/** Resumes a stopped orchestrator once, in its old pane when free, without moving the user's focus. */
-async function reviveOrchestrator(s: Snapshot, ws: WorkstreamView, orch: AgentView, first: boolean, ref: string): Promise<void> {
+/** Resumes a stopped coordinator once, in its old pane when free, without moving the user's focus. */
+async function reviveCoordinator(s: Snapshot, ws: WorkstreamView, orch: AgentView, first: boolean, ref: string): Promise<void> {
   const fail = (why: string) =>
-    alertMain(s, ws, `[Agent Manager] ${ws.name}: the orchestrator ${ref} stopped and ${why}. Tell the user to start it again on the workstream card (Start orchestrator) or with Open.`);
+    alertMain(s, ws, `[Agent Manager] ${ws.name}: the coordinator ${ref} stopped and ${why}. Tell the user to start it again on the workstream card (Start coordinator) or with Open.`);
   if (!first) return void fail("stopped again after the server resumed it once");
   const target = openTarget(orch, new Map(s.agents.map((a) => [a.key, a])));
   const sid = safeResumeSession(orch);
   if (!target || target.kind !== "resume" || !sid) return void fail("cannot be resumed automatically (no verified session ID)");
   try {
     const msg = await resumeStopped({ ...target, session: sid, args: resumeArgs(orch.kind, sid) }, workstreamPlace(orch), HERDR_SOCKET, false);
-    console.log(`orchestrator of ${ws.name}: ${msg}`);
+    console.log(`coordinator of ${ws.name}: ${msg}`);
   } catch (err) {
     await fail(`the server could not resume it (${err instanceof Error ? err.message : String(err)})`);
   }
@@ -1044,7 +1044,7 @@ async function handleWrites(req: http.IncomingMessage, res: http.ServerResponse,
       sendJson(res, 200, whoAmI(actionContext(), url.searchParams.get("agent")));
       return;
     }
-    // Idea map (4.14): the orchestrator's writes, and the user's.
+    // Idea map (4.14): the coordinator's writes, and the user's.
     if (method === "POST" && p === "/api/act/idea") {
       const out = await ideaAction(actionContext(), body);
       await refresh();
@@ -1079,7 +1079,7 @@ async function handleWrites(req: http.IncomingMessage, res: http.ServerResponse,
       return;
     }
     if (idea && idea[2] === "send" && method === "POST") {
-      const m = await sendIdeaToOrchestrator(actionContext(), idea[1]!);
+      const m = await sendIdeaToCoordinator(actionContext(), idea[1]!);
       sendJson(res, m.outcome === "submitted" ? 200 : 502, toMessageView(m));
       return;
     }
@@ -1103,10 +1103,10 @@ async function handleWrites(req: http.IncomingMessage, res: http.ServerResponse,
       sendJson(res, 200, registry.findings(idea[1]!).map((f) => ({ text: f.text, at: f.at, by: f.by })));
       return;
     }
-    const orchRotate = p.match(/^\/api\/workstreams\/([0-9a-f-]{36})\/orchestrator\/rotate$/);
+    const orchRotate = p.match(/^\/api\/workstreams\/([0-9a-f-]{36})\/coordinator\/rotate$/);
     if (orchRotate && method === "POST") {
       const reason = typeof body.reason === "string" && body.reason.trim() ? body.reason.trim() : "manual rotation";
-      sendJson(res, 200, await rotateOrchestrator(orchRotate[1]!, { reason, automatic: false }));
+      sendJson(res, 200, await rotateCoordinator(orchRotate[1]!, { reason, automatic: false }));
       return;
     }
     const mainHandoff = p.match(/^\/api\/workstreams\/([0-9a-f-]{36})\/main-handoff$/);
@@ -1114,9 +1114,9 @@ async function handleWrites(req: http.IncomingMessage, res: http.ServerResponse,
       sendJson(res, 200, mainHandoffForWorkstream(mainHandoff[1]!));
       return;
     }
-    const orch = p.match(/^\/api\/workstreams\/([0-9a-f-]{36})\/orchestrator$/);
+    const orch = p.match(/^\/api\/workstreams\/([0-9a-f-]{36})\/coordinator$/);
     if (orch && method === "POST") {
-      sendJson(res, 200, { opened: await startOrchestrator(orch[1]!, body.kind) });
+      sendJson(res, 200, { opened: await startCoordinator(orch[1]!, body.kind) });
       return;
     }
     if (method === "POST" && p === "/api/act/task") {
@@ -1161,10 +1161,10 @@ async function handleWrites(req: http.IncomingMessage, res: http.ServerResponse,
       const patch: { name?: unknown; mainAgentId?: string | null } = {};
       if ("name" in body) patch.name = body.name;
       if ("mainAgentId" in body) patch.mainAgentId = body.mainAgentId as string | null;
-      if ("orchestratorId" in body) {
+      if ("coordinatorId" in body) {
         if (rotationTracker.isRotating(ws[1]!)) throw new RegistryError(409, "coordinator handoff is in progress");
-        if (body.orchestratorId !== null && typeof body.orchestratorId !== "string") throw new RegistryError(400, "orchestratorId must be an agent ID or null");
-        registry.setOrchestrator(ws[1]!, body.orchestratorId as string | null);
+        if (body.coordinatorId !== null && typeof body.coordinatorId !== "string") throw new RegistryError(400, "coordinatorId must be an agent ID or null");
+        registry.setCoordinator(ws[1]!, body.coordinatorId as string | null);
       }
       const w = registry.updateWorkstream(ws[1]!, patch);
       await refresh();
@@ -1223,48 +1223,48 @@ type AgentAction = "output" | "messages" | "prompt" | "open";
  */
 
 /**
- * Starts an orchestrator for a workstream (4.14): a new pane in the workstream's herdr window, in the
- * Main thread's folder; labelled orchestrator under Main with herdr pane tokens (adopted like any agent's
+ * Starts a coordinator for a workstream (4.14): a new pane in the workstream's herdr window, in the
+ * Main thread's folder; labelled coordinator under Main with herdr pane tokens (adopted like any agent's
  * labels); then one first prompt that names its job. Reuses paneInPlace, startAgent and the token path.
  */
-/** Workstreams whose orchestrator is being started now; a second start waits for the first. */
-const startingOrchestrators = new Set<string>();
+/** Workstreams whose coordinator is being started now; a second start waits for the first. */
+const startingCoordinators = new Set<string>();
 
-async function startOrchestrator(wsId: string, product: unknown): Promise<string> {
-  const kind = orchestratorHerdrKind(product);
+async function startCoordinator(wsId: string, product: unknown): Promise<string> {
+  const kind = coordinatorHerdrKind(product);
   if (!kind) throw new RegistryError(400, "kind must be claude, codex or agy-cli");
   const ws = (snapshot.workstreams ?? []).find((w) => w.id === wsId);
   if (!ws) throw new RegistryError(404, "unknown workstream");
   const members = places().members(wsId);
   const main = snapshot.agents.find((a) => a.id === ws.mainId) ?? null;
-  // "The" orchestrator: one per workstream. A running herdr one blocks a new start; a stopped one or one
+  // "The" coordinator: one per workstream. A running herdr one blocks a new start; a stopped one or one
   // in a desktop app (no herdr route) is replaced.
-  const current = snapshot.agents.find((a) => a.id && a.id === ws.orchestratorId);
-  if (current && livePaneOf(current) && !current.stopped) throw new RegistryError(409, `this workstream already has an orchestrator: ${current.title}`);
-  if (rotationTracker.isRotating(wsId) || startingOrchestrators.has(wsId)) throw new RegistryError(409, "an orchestrator for this workstream is starting already");
-  startingOrchestrators.add(wsId);
+  const current = snapshot.agents.find((a) => a.id && a.id === ws.coordinatorId);
+  if (current && livePaneOf(current) && !current.stopped) throw new RegistryError(409, `this workstream already has a coordinator: ${current.title}`);
+  if (rotationTracker.isRotating(wsId) || startingCoordinators.has(wsId)) throw new RegistryError(409, "a coordinator for this workstream is starting already");
+  startingCoordinators.add(wsId);
   try {
-    return await startOrchestratorIn(ws, kind, members, main);
+    return await startCoordinatorIn(ws, kind, members, main);
   } catch (err) {
-    if (err instanceof HerdrError) throw new RegistryError(502, `herdr could not finish orchestrator setup: ${err.message}`);
+    if (err instanceof HerdrError) throw new RegistryError(502, `herdr could not finish coordinator setup: ${err.message}`);
     throw err;
   } finally {
-    startingOrchestrators.delete(wsId);
+    startingCoordinators.delete(wsId);
   }
 }
 
-async function startOrchestratorIn(ws: WorkstreamView, kind: string, members: AgentView[], main: AgentView | null): Promise<string> {
+async function startCoordinatorIn(ws: WorkstreamView, kind: string, members: AgentView[], main: AgentView | null): Promise<string> {
   const cwd = main?.projects[0] ?? members.find((a) => a.projects[0])?.projects[0] ?? null;
   const { pane, where } = await paneInPlace({ name: ws.name, workspaceId: mainWorkspace(members) }, cwd, HERDR_SOCKET);
-  const name = roleAgentName("orch", ws.name);
-  await startInFreshShell(() => startAgent(pane, name, kind, orchestratorLaunchArgs(roleDefaults, kind), HERDR_SOCKET));
+  const name = roleAgentName("coord", ws.name);
+  await startInFreshShell(() => startAgent(pane, name, kind, coordinatorLaunchArgs(roleDefaults, kind), HERDR_SOCKET));
   // Store it on the workstream once the registry knows the new agent (it appears on the next scan).
   let stored = false;
   for (let i = 0; i < 10 && !stored; i++) {
     await refresh();
     const agent = snapshot.agents.find((a) => livePaneOf(a) === pane && a.id);
     if (agent) {
-      registry.setOrchestrator(ws.id, agent.id);
+      registry.setCoordinator(ws.id, agent.id);
       stored = true;
     } else await new Promise((r) => setTimeout(r, 500));
   }
@@ -1272,7 +1272,7 @@ async function startOrchestratorIn(ws: WorkstreamView, kind: string, members: Ag
   await waitForAgentReady(pane, { expectedKind: kind, expectedName: name, socketPath: HERDR_SOCKET });
   await promptAgent(
     pane,
-    `You are the orchestrator of the workstream "${ws.name}" in the Agent Manager, in herdr pane ${pane}. Coordinate its agents using the agent-manager skill: read its orchestrator.md (dispatch and idea map). ` +
+    `You are the coordinator of the workstream "${ws.name}" in the Agent Manager, in herdr pane ${pane}. Coordinate its agents using the agent-manager skill: read its coordinator.md (dispatch and idea map). ` +
       `Resolve the current idea link before dispatch, delegate execution to the linked agent or an assigned worker, ` +
       `manage dependencies and blockers, and relay results to Main. First list the idea map, then wait for instructions.`,
     HERDR_SOCKET,
@@ -1282,13 +1282,13 @@ async function startOrchestratorIn(ws: WorkstreamView, kind: string, members: Ag
   await refresh();
   const startedOrch = snapshot.agents.find((a) => livePaneOf(a) === pane && a.id);
   if (startedOrch) rotationTracker.observe(ws.id, startedOrch.id, Date.now());
-  return `started a ${kind === "agy" ? "agy-cli" : kind} orchestrator in ${where} (${pane})${stored ? "" : "; it is not stored on the workstream yet: set it in the root idea's panel"}`;
+  return `started a ${kind === "agy" ? "agy-cli" : kind} coordinator in ${where} (${pane})${stored ? "" : "; it is not stored on the workstream yet: set it in the root idea's panel"}`;
 }
 
-function workstreamWorkersForHandoff(wsId: string): OrchestratorHandoffWorker[] {
+function workstreamWorkersForHandoff(wsId: string): CoordinatorHandoffWorker[] {
   const idx = places();
   const ideasById = new Map((snapshot.ideas ?? []).map((i) => [i.id, i]));
-  const out: OrchestratorHandoffWorker[] = [];
+  const out: CoordinatorHandoffWorker[] = [];
   for (const a of idx.members(wsId)) {
     if (a.stopped) continue;
     const p = idx.of(a);
@@ -1306,17 +1306,17 @@ function workstreamWorkersForHandoff(wsId: string): OrchestratorHandoffWorker[] 
 }
 
 /**
- * Rotates a workstream's live herdr orchestrator in place: builds a zero-LLM-cost SQLite handoff,
- * resets the pane to a bare shell, starts a fresh session with role defaults, rebinds orchestrator_id,
+ * Rotates a workstream's live herdr coordinator in place: builds a zero-LLM-cost SQLite handoff,
+ * resets the pane to a bare shell, starts a fresh session with role defaults, rebinds coordinator_id,
  * and sends the handoff boot prompt. Refuses while working or blocked.
  */
-async function rotateOrchestrator(
+async function rotateCoordinator(
   wsId: string,
   opts: { reason?: string; automatic?: boolean } = {},
 ): Promise<{ rotated: string; pane: string; reason: string; handoffLines: number }> {
   const ws = (snapshot.workstreams ?? []).find((w) => w.id === wsId);
   if (!ws) throw new RegistryError(404, "unknown workstream");
-  const current = ws.orchestratorId ? snapshot.agents.find((a) => a.id === ws.orchestratorId) : undefined;
+  const current = ws.coordinatorId ? snapshot.agents.find((a) => a.id === ws.coordinatorId) : undefined;
   const pane = current ? livePaneOf(current) : null;
   if (!current || !pane || current.stopped) {
     throw new RegistryError(409, "no live herdr coordinator to rotate");
@@ -1324,11 +1324,11 @@ async function rotateOrchestrator(
   if (current.status !== "idle" && current.status !== "done") {
     throw new RegistryError(409, `coordinator is currently ${current.status}; wait until idle before rotating`);
   }
-  const kind = orchestratorHerdrKind(current.kind);
+  const kind = coordinatorHerdrKind(current.kind);
   if (!kind) throw new RegistryError(400, `unsupported coordinator kind: ${current.kind}`);
-  if (registry.getWorkstream(wsId)?.orchestrator_id !== current.id) throw new RegistryError(409, "coordinator binding changed");
+  if (registry.getWorkstream(wsId)?.coordinator_id !== current.id) throw new RegistryError(409, "coordinator binding changed");
   if (workerBatch.has(wsId) || deliveringNotices.has(wsId)) throw new RegistryError(409, "worker notice pending");
-  if (startingOrchestrators.has(wsId) || rotationTracker.isRotating(wsId)) {
+  if (startingCoordinators.has(wsId) || rotationTracker.isRotating(wsId)) {
     throw new RegistryError(409, "coordinator start or rotation already in flight");
   }
 
@@ -1346,7 +1346,7 @@ async function rotateOrchestrator(
       .sort((a, b) => a.sent_at - b.sent_at)
       .slice(-3);
 
-    const handoffText = buildOrchestratorHandoff({
+    const handoffText = buildCoordinatorHandoff({
       workstreamName: ws.name,
       reason,
       rootFinding: snapshot.rootFindings?.[ws.id] ?? null,
@@ -1366,12 +1366,12 @@ async function rotateOrchestrator(
     });
 
     await refresh(); // Observe the shell before the next launch can reuse its pane.
-    const name = roleAgentName("orch", ws.name);
-    await startInFreshShell(() => startAgent(pane, name, kind, orchestratorLaunchArgs(roleDefaults, kind), HERDR_SOCKET));
+    const name = roleAgentName("coord", ws.name);
+    await startInFreshShell(() => startAgent(pane, name, kind, coordinatorLaunchArgs(roleDefaults, kind), HERDR_SOCKET));
 
     const bootPrompt =
-      `You are the orchestrator of the workstream "${ws.name}" in the Agent Manager, in herdr pane ${pane}. ` +
-      `Coordinate its agents using the agent-manager skill: read its orchestrator.md (dispatch and idea map). ` +
+      `You are the coordinator of the workstream "${ws.name}" in the Agent Manager, in herdr pane ${pane}. ` +
+      `Coordinate its agents using the agent-manager skill: read its coordinator.md (dispatch and idea map). ` +
       `First run op:list and op:health, then wait for instructions.\n\n${handoffText}`;
     await finishRotation({
       previousId: current.id,
@@ -1388,14 +1388,14 @@ async function rotateOrchestrator(
         return agent.id;
       },
       bind: (id) => {
-        if (registry.getWorkstream(ws.id)?.orchestrator_id !== current.id) throw new RegistryError(409, "coordinator binding changed");
-        registry.setOrchestrator(ws.id, id);
+        if (registry.getWorkstream(ws.id)?.coordinator_id !== current.id) throw new RegistryError(409, "coordinator binding changed");
+        registry.setCoordinator(ws.id, id);
         newAgentId = id;
       },
       boot: async (id) => {
         // The boot prompt can immediately call whoami. Publish the new binding before submission.
         const entry = snapshot.workstreams?.find((w) => w.id === ws.id);
-        if (entry) entry.orchestratorId = id;
+        if (entry) entry.coordinatorId = id;
         const log = (outcome: "submitted" | "error", error: string | null) =>
           registry.logMessage({ from_agent_id: null, to_agent_id: id, text: bootPrompt, sent_at: Date.now(), via: "am", outcome, error });
         try {
@@ -1433,7 +1433,7 @@ function mainHandoffForWorkstream(wsId: string): MainHandoffResult {
   const ws = (snapshot.workstreams ?? []).find((w) => w.id === wsId);
   if (!ws) throw new RegistryError(404, "unknown workstream");
   const main = ws.mainId ? (snapshot.agents.find((a) => a.id === ws.mainId) ?? null) : null;
-  const orch = ws.orchestratorId ? (snapshot.agents.find((a) => a.id === ws.orchestratorId) ?? null) : null;
+  const orch = ws.coordinatorId ? (snapshot.agents.find((a) => a.id === ws.coordinatorId) ?? null) : null;
   const wsIdeas = (snapshot.ideas ?? []).filter((i) => i.workstreamId === ws.id);
   const todos = registry.todos.listWorkstreamTodos(ws.id).todos;
   const workers = workstreamWorkersForHandoff(ws.id);
@@ -1458,7 +1458,7 @@ function mainHandoffForWorkstream(wsId: string): MainHandoffResult {
   return buildMainHandoff({
     workstream: ws,
     main,
-    orchestrator: orch
+    coordinator: orch
       ? { title: orch.title, paneId: livePaneOf(orch), status: orch.stopped ? "stopped" : orch.status }
       : null,
     rootFinding: snapshot.rootFindings?.[ws.id] ?? null,

@@ -1,8 +1,8 @@
-// Idea map (PLAN 4.14): approval rules, orchestrator-only writes, sending an idea to the orchestrator.
+// Idea map (PLAN 4.14): approval rules, coordinator-only writes, sending an idea to the coordinator.
 
 import { describe, expect, it } from "vitest";
 import { Registry, applyRegistry } from "../server/registry.ts";
-import { ideaAction, sendIdeaToOrchestrator, type ActionContext } from "../server/actions.ts";
+import { ideaAction, sendIdeaToCoordinator, type ActionContext } from "../server/actions.ts";
 import type { AgentView, WorkstreamView } from "../shared/types.ts";
 import { herdrView, view } from "./helpers.ts";
 
@@ -16,8 +16,8 @@ function setup() {
   const outsider = herdrView("w9:p1", "claude", "s-out");
   const rows = reg.reconcile([ui, orch, worker, outsider], T0, true);
   const id = (v: AgentView) => rows.get(v.key)!.id;
-  reg.update(id(orch), { role: "orchestrator" }, new Map());
-  reg.update(id(outsider), { role: "orchestrator" }, new Map());
+  reg.update(id(orch), { role: "coordinator" }, new Map());
+  reg.update(id(outsider), { role: "coordinator" }, new Map());
   const ws = reg.createWorkstream("theory", id(ui), T0);
   const agents = applyRegistry([ui, orch, worker, outsider], new Map([...rows].map(([k, r]) => [k, reg.get(r.id)!])));
   const workstreams: WorkstreamView[] = [{ id: ws.id, name: ws.name, mainId: id(ui), threadIds: [id(ui)] }];
@@ -34,7 +34,7 @@ function setup() {
 }
 
 describe("idea approval", () => {
-  it("keeps an orchestrator's idea pending until the user accepts; rejecting deletes it", () => {
+  it("keeps a coordinator's idea pending until the user accepts; rejecting deletes it", () => {
     const { reg, ws, ctx } = setup();
     const a = ideaAction(ctx, { actor: "w1:p1", op: "propose", name: "OT cost" }) as { id: string; pending: string };
     expect(a.pending).toBe("new");
@@ -67,10 +67,10 @@ describe("idea approval", () => {
   });
 });
 
-describe("orchestrator-only writes", () => {
-  it("refuses a worker, and an orchestrator of another workstream", () => {
+describe("coordinator-only writes", () => {
+  it("refuses a worker, and a coordinator of another workstream", () => {
     const { ctx } = setup();
-    expect(() => ideaAction(ctx, { actor: "w1:p2", op: "propose", name: "x" })).toThrow(/only a workstream's orchestrator/);
+    expect(() => ideaAction(ctx, { actor: "w1:p2", op: "propose", name: "x" })).toThrow(/only a workstream's coordinator/);
     expect(() => ideaAction(ctx, { actor: "w9:p1", op: "propose", name: "x" })).toThrow(/in no workstream/);
   });
 
@@ -88,11 +88,11 @@ describe("orchestrator-only writes", () => {
   });
 });
 
-describe("send an idea to the orchestrator", () => {
-  it("delivers one herdr prompt to the workstream's orchestrator", async () => {
+describe("send an idea to the coordinator", () => {
+  it("delivers one herdr prompt to the workstream's coordinator", async () => {
     const { reg, ws, ctx, sent } = setup();
     const idea = reg.addIdea(ws.id, "scoring", "compare A and B", "user", false);
-    const m = await sendIdeaToOrchestrator(ctx, idea.id);
+    const m = await sendIdeaToCoordinator(ctx, idea.id);
     expect(m.outcome).toBe("submitted");
     expect(sent).toHaveLength(1);
     expect(sent[0]).toMatch(/^w1:p1: .*"scoring".*compare A and B/);
@@ -115,7 +115,7 @@ describe("idea agents (one app thread per idea)", () => {
     expect(() => reg.setAgentIdea(id2, ws.id, "user")).toThrow(/Main/);
   });
 
-  it("tells an idea agent its idea and its orchestrator's pane", async () => {
+  it("tells an idea agent its idea and its coordinator's pane", async () => {
     const { reg, ws, ctx } = setup();
     const { whoAmI } = await import("../server/actions.ts");
     const t1 = view({ key: "codex-app:t1", source: "codex-app", app: { id: "t1", model: null } });
@@ -126,9 +126,9 @@ describe("idea agents (one app thread per idea)", () => {
     const out = whoAmI(
       { ...ctx, agents: [...ctx.agents, me], workstreams: [{ ...ctx.workstreams![0]!, threadIds: [...ctx.workstreams![0]!.threadIds, id1] }] },
       "codex-app:t1",
-    ) as { idea: { name: string }; orchestrator: { pane: string }; isMain: boolean };
+    ) as { idea: { name: string }; coordinator: { pane: string }; isMain: boolean };
     expect(out.idea.name).toBe("OT cost");
-    expect(out.orchestrator.pane).toBe("w1:p1");
+    expect(out.coordinator.pane).toBe("w1:p1");
     expect(out.isMain).toBe(false);
   });
 });

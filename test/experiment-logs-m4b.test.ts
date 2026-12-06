@@ -214,8 +214,8 @@ describe("M4b constrained registration & path/fd safety", () => {
     const ws2 = reg.createWorkstream("WS2", id2, 1_000);
 
     const workstreams: WorkstreamView[] = [
-      { id: ws1.id, name: ws1.name, mainId: id1, threadIds: [id1], orchestratorId: null },
-      { id: ws2.id, name: ws2.name, mainId: id2, threadIds: [id2], orchestratorId: null },
+      { id: ws1.id, name: ws1.name, mainId: id1, threadIds: [id1], coordinatorId: null },
+      { id: ws2.id, name: ws2.name, mainId: id2, threadIds: [id2], coordinatorId: null },
     ];
 
     const rootsConfig: ExperimentRootsConfig = {
@@ -829,7 +829,7 @@ describe("M4b HTTP routes, Snapshot/SSE exclusion, and FixtureStore parity", () 
       getRemoteHostsConfig: () => null,
       getActorsContext: () => ({
         agents: [],
-        workstreams: [{ id: ws.id, name: ws.name, mainId: null, threadIds: [], orchestratorId: null }],
+        workstreams: [{ id: ws.id, name: ws.name, mainId: null, threadIds: [], coordinatorId: null }],
       }),
       sendJson,
       readJson,
@@ -900,7 +900,7 @@ describe("M4b HTTP routes, Snapshot/SSE exclusion, and FixtureStore parity", () 
           name: w.name,
           mainId: w.main_agent_id,
           threadIds: w.thread_ids,
-          orchestratorId: w.orchestrator_id ?? null,
+          coordinatorId: w.coordinator_id ?? null,
         })),
         ideas: [],
         ideaLinks: [],

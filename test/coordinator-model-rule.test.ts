@@ -1,24 +1,24 @@
-// An orchestrator that named gemini-4-hydrogen-medium in every dispatch kept its workers on that model, past the
+// A coordinator that named gemini-4-hydrogen-medium in every dispatch kept its workers on that model, past the
 // tier defaults in config/worker-defaults.json. With defaults configured, a named model is ignored.
 
 import { describe, expect, it } from "vitest";
-import { ignoredOrchestratorModel } from "../server/actions.ts";
+import { ignoredCoordinatorModel } from "../server/actions.ts";
 import { DEFAULT_AGY_MODEL, workerLaunchArgs } from "../server/dispatch.ts";
 
-describe("orchestrator-named models", () => {
+describe("coordinator-named models", () => {
   it("ignores a named model while worker defaults are configured", () => {
-    expect(ignoredOrchestratorModel("gemini-4-hydrogen-medium", true)).toBe("gemini-4-hydrogen-medium");
-    expect(ignoredOrchestratorModel("  opus ", true)).toBe("opus");
+    expect(ignoredCoordinatorModel("gemini-4-hydrogen-medium", true)).toBe("gemini-4-hydrogen-medium");
+    expect(ignoredCoordinatorModel("  opus ", true)).toBe("opus");
   });
 
   it("keeps a named model when no defaults are configured", () => {
-    expect(ignoredOrchestratorModel("gemini-4-hydrogen-medium", false)).toBeNull();
+    expect(ignoredCoordinatorModel("gemini-4-hydrogen-medium", false)).toBeNull();
   });
 
   it("has nothing to ignore when no model is named", () => {
-    expect(ignoredOrchestratorModel(undefined, true)).toBeNull();
-    expect(ignoredOrchestratorModel(null, true)).toBeNull();
-    expect(ignoredOrchestratorModel("   ", true)).toBeNull();
+    expect(ignoredCoordinatorModel(undefined, true)).toBeNull();
+    expect(ignoredCoordinatorModel(null, true)).toBeNull();
+    expect(ignoredCoordinatorModel("   ", true)).toBeNull();
   });
 
   it("falls back to hydrogen high for agy, the light tier's model", () => {

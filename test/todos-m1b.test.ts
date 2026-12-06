@@ -86,7 +86,7 @@ describe("M1b single-owner TodoStore in registry.db", () => {
     const state = reg.todos.listWorkstreamTodos(ws.id);
     expect(state.todos).toHaveLength(3);
 
-    const wsView = { id: ws.id, name: "Renamed WS", mainId: null, threadIds: [], orchestratorId: null };
+    const wsView = { id: ws.id, name: "Renamed WS", mainId: null, threadIds: [], coordinatorId: null };
     const ideaViews = reg.listIdeas().map((i) => ({
       id: i.id,
       workstreamId: i.workstream_id,

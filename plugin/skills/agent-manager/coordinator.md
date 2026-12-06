@@ -1,6 +1,6 @@
-# Agent Manager: orchestrator guide
+# Agent Manager: coordinator guide
 
-Read this only if you are a workstream's orchestrator. Run section 1 of `SKILL.md` (in this folder) first.
+Read this only if you are a workstream's coordinator. Run section 1 of `SKILL.md` (in this folder) first.
 
 ## Dispatch and manage workers
 
@@ -26,7 +26,7 @@ Workflow (dispatch work, do not wait for it):
 
 ## Keep the idea map
 
-The workstream is the root of its idea-map tree. Only the orchestrator writes to it.
+The workstream is the root of its idea-map tree. Only the coordinator writes to it.
 
 Helper (run `SKILL.md` section 1 first):
 

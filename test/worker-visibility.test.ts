@@ -62,7 +62,7 @@ function makeFixture() {
     name: "Identity",
     mainId: "M1",
     threadIds: ["M1", "I_THREAD"],
-    orchestratorId: "O1",
+    coordinatorId: "O1",
   };
   const idea1 = makeIdea("IDEA1", ws.id, "Visibility");
   const main: AgentView = {
@@ -87,8 +87,8 @@ function makeFixture() {
   const orch: AgentView = {
     ...herdrView("w1:p1", "claude", "sess-orch"),
     id: "O1",
-    title: "Orchestrator",
-    role: "orchestrator",
+    title: "Coordinator",
+    role: "coordinator",
     status: "idle",
     lastActivityAt: T0 - 30_000,
   };
@@ -308,7 +308,7 @@ describe("worker visibility: defaults and Show subagents reveal", () => {
     const emptyPage = renderToStaticMarkup(createElement(Following, { ...baseProps, agents: [], workstreams: [] }));
     expect(emptyPage).toContain(">New workstream</button>");
     const unassigned = view({ id: "available", key: "codex-app:new", source: "codex-app", title: "My new chat" });
-    const created = { ...f.ws, id: "empty", name: "New project", mainId: null, orchestratorId: null, threadIds: [] };
+    const created = { ...f.ws, id: "empty", name: "New project", mainId: null, coordinatorId: null, threadIds: [] };
     const pageWithNewChat = renderToStaticMarkup(createElement(Following, {
       ...baseProps, agents: [...all, unassigned], workstreams: [f.ws, created],
     }));
@@ -343,7 +343,7 @@ describe("worker visibility: defaults and Show subagents reveal", () => {
       }),
     );
     expect(cardDefault).toContain("Main Codex thread");
-    expect(cardDefault).toContain("Orchestrator");
+    expect(cardDefault).toContain("Coordinator");
     expect(cardDefault).not.toContain("Dispatched worker 1");
     expect(cardDefault).not.toContain("Codex spawn helper");
     expect(cardDefault).not.toContain("Claude subagent helper");

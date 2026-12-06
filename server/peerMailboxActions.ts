@@ -17,7 +17,7 @@
 // - Authenticated human Continue (`POST /api/peer-exchanges/:exchangeId/continue`) requires
 //   `expectedPausedRevision` (`409` on stale/duplicate), revalidates live link & target thread,
 //   and releases the held exchange ONCE.
-// - Never wakes the orchestrator, never calls worker dispatch, and never alters assignments.
+// - Never wakes the coordinator, never calls worker dispatch, and never alters assignments.
 
 import type {
   AgentView,
@@ -66,9 +66,9 @@ function resolvePlace(ctx: ActionContext, actor: AgentView): Place {
   );
   const seats = ctx.boardSeats ?? ctx.registry.boards.listAllSeatViews(ctx.agents);
   const place = placeIndex(ctx.agents, workstreams, ideaViews, seats).of(actor);
-  if (place.kind === "unlinked" && actor.role === "orchestrator") {
+  if (place.kind === "unlinked" && actor.role === "coordinator") {
     const ws = nearestWorkstream(actor, ctx.agents, workstreams);
-    if (ws && !ws.orchestratorId) return { kind: "orchestrator", ws };
+    if (ws && !ws.coordinatorId) return { kind: "coordinator", ws };
   }
   return place;
 }
@@ -117,8 +117,8 @@ function revalidateSender(ctx: ActionContext, actor: AgentView, requestedFromIde
   if (place.kind === "worker") {
     throw new RegistryError(403, "workers cannot use peer-send; only user-linked idea threads and Main participate");
   }
-  if (place.kind === "orchestrator") {
-    throw new RegistryError(403, "orchestrators cannot use peer-send; peer-send is strictly between linked idea threads");
+  if (place.kind === "coordinator") {
+    throw new RegistryError(403, "coordinators cannot use peer-send; peer-send is strictly between linked idea threads");
   }
   if (place.kind === "advisor") {
     throw new RegistryError(403, "advisory board seats cannot use peer-send");
@@ -353,8 +353,8 @@ function resolveTargetThread(
     throw new RegistryError(409, "target agent is an advisory board seat, not an idea thread");
   }
   const liveWs = ctx.registry.getWorkstream(ws.id);
-  if (liveWs?.orchestrator_id === targetAgentId) {
-    throw new RegistryError(409, "target agent is the workstream orchestrator, not an idea thread");
+  if (liveWs?.coordinator_id === targetAgentId) {
+    throw new RegistryError(409, "target agent is the workstream coordinator, not an idea thread");
   }
   if (db.prepare("select 1 from dispatch_workers where agent_id = ? and closed_at is null").get(targetAgentId)) {
     throw new RegistryError(409, "target agent is a dispatched worker, not a user-linked idea thread");
@@ -462,7 +462,7 @@ function parseAndValidatePeerSend(ctx: ActionContext, body: Partial<PeerSendRequ
  * Passive peer-to-peer delivery (`POST /api/act/peer-send` with `wake: false` / omitted, M5b).
  * Strictly synchronous & passive: queues desktop-app recipients in AM's inbox with ZERO wake notices,
  * stores pane-only recipients in `pane_mailbox` only when `allowPaneMailbox: true` (else rejects),
- * never prompts `herdr`, never wakes the orchestrator, and never dispatches or reassigns workers.
+ * never prompts `herdr`, never wakes the coordinator, and never dispatches or reassigns workers.
  */
 export function peerSendAction(ctx: ActionContext, body: Partial<PeerSendRequest>): PeerSendResponse {
   if (body.wake !== undefined && typeof body.wake !== "boolean") {
@@ -799,7 +799,7 @@ export async function peerSendWithWakeAction(
  * - Requires `expectedPausedRevision` (`409 Conflict` on stale or duplicate Continue).
  * - Revalidates live approved link/membership and target user-linked thread inside `BEGIN IMMEDIATE`.
  * - Releases the held exchange ONCE (incrementing `paused_revision` and `total_wakes`), delivers the
- *   message/wake ONCE, and never triggers an orchestrator wake.
+ *   message/wake ONCE, and never triggers a coordinator wake.
  */
 export async function continuePeerExchangeAction(
   ctx: ActionContext,
@@ -851,7 +851,7 @@ export async function continuePeerExchangeAction(
         name: liveWs.name,
         mainId: liveWs.main_agent_id,
         threadIds: liveWs.thread_ids,
-        orchestratorId: liveWs.orchestrator_id ?? null,
+        coordinatorId: liveWs.coordinator_id ?? null,
       };
 
       const fromIdea = heldRow.from_idea_id === liveWs.id ? null : (ctx.registry.getIdea(heldRow.from_idea_id) ?? null);

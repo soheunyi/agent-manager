@@ -16,8 +16,8 @@ function setup() {
   const rows = reg.reconcile([o, dead, other, fresh], 0, true);
   const id = (v: AgentView) => rows.get(v.key)!.id;
   const wsRow = reg.createWorkstream("am", null, 0);
-  reg.setOrchestrator(wsRow.id, id(o));
-  const ws: WorkstreamView = { id: wsRow.id, name: "am", mainId: null, threadIds: [], orchestratorId: id(o) };
+  reg.setCoordinator(wsRow.id, id(o));
+  const ws: WorkstreamView = { id: wsRow.id, name: "am", mainId: null, threadIds: [], coordinatorId: id(o) };
   reg.setAgentIdea(id(dead), ws.id, id(o), 0, "builder-2");
   reg.setAgentIdea(id(other), ws.id, id(o), 0, "builder-1");
   const stoppedOf = (v: AgentView, label: string): AgentView => {

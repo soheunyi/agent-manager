@@ -12,7 +12,7 @@ const T0 = 1_800_000_000_000;
 
 describe("user-linked herdr threads", () => {
   it("lists eligible live herdr claude/codex/agy agents with pane ID and kind in Set idea agent and Change Main", () => {
-    const ws: WorkstreamView = { id: "W", name: "am", mainId: "M", threadIds: ["M"], orchestratorId: "O" };
+    const ws: WorkstreamView = { id: "W", name: "am", mainId: "M", threadIds: ["M"], coordinatorId: "O" };
     const main = { ...herdrView("w1:p1", "claude"), id: "M", title: "Main thread" };
     const orch = { ...herdrView("w1:p2", "claude"), id: "O", title: "Orch" };
     const liveCodex = { ...herdrView("w1:p3", "codex"), id: "C1", title: "Codex pane", lastActivityAt: 300 };
@@ -70,7 +70,7 @@ describe("user-linked herdr threads", () => {
     }
   });
 
-  it("places user-linked herdr threads as main/idea, delivers managerMessage directly, resumes on Open, and refuses orchestrator assign", async () => {
+  it("places user-linked herdr threads as main/idea, delivers managerMessage directly, resumes on Open, and refuses coordinator assign", async () => {
     const reg = new Registry(":memory:");
     const main = herdrView("w1:p1", "claude", "sess-main");
     const ideaHerdr = herdrView("w1:p2", "codex", "sess-idea");
@@ -79,7 +79,7 @@ describe("user-linked herdr threads", () => {
     const id = (v: AgentView) => rows.get(v.key)!.id;
 
     const wsRow = reg.createWorkstream("am", id(main), T0);
-    reg.setOrchestrator(wsRow.id, id(orch));
+    reg.setCoordinator(wsRow.id, id(orch));
     const idea = reg.addIdea(wsRow.id, "Idea 1", "", "user", false, T0);
     reg.setAgentIdea(id(ideaHerdr), idea.id, "user", T0);
 
@@ -93,7 +93,7 @@ describe("user-linked herdr threads", () => {
       name: wsRow.name,
       mainId: id(main),
       threadIds: [id(main), id(ideaHerdr)],
-      orchestratorId: id(orch),
+      coordinatorId: id(orch),
     };
     const ideas: IdeaView[] = [
       {
@@ -117,7 +117,7 @@ describe("user-linked herdr threads", () => {
     expect(places.of(agents[0]!).kind).toBe("main");
     expect(places.of(agents[1]!).kind).toBe("idea");
 
-    // Orchestrator assign refuses both main and idea herdr threads.
+    // Coordinator assign refuses both main and idea herdr threads.
     const sent: string[] = [];
     const ctx: ActionContext = {
       registry: reg,
@@ -151,8 +151,8 @@ describe("user-linked herdr threads", () => {
       paneId: "w1:p2",
     });
 
-    // Registry addThread refuses linking an orchestrator.
-    expect(() => reg.addThread(ws.id, id(orch), T0)).toThrow(/orchestrator/);
+    // Registry addThread refuses linking a coordinator.
+    expect(() => reg.addThread(ws.id, id(orch), T0)).toThrow(/coordinator/);
   });
 
   it("excludes user-linked herdr threads from worker notices, batching, and worker revive, including after promotion", () => {
@@ -173,7 +173,7 @@ describe("user-linked herdr threads", () => {
     };
     const orch = { ...herdrView("w1:p1", "claude"), id: "O", status: "idle" as const };
     const worker: AgentView = { ...herdrView("w1:p5", "codex", "sess-w"), id: "W1", ideaId: "I1", ideaLabel: "runner", status: "working" };
-    const wsBefore: WorkstreamView = { id: "W", name: "am", mainId: null, threadIds: [], orchestratorId: "O" };
+    const wsBefore: WorkstreamView = { id: "W", name: "am", mainId: null, threadIds: [], coordinatorId: "O" };
 
     // Tick 1 & 2: as a worker, W1 finishes a turn and sits in workerBatch.
     let memo = new Map<string, WorkerMemo>();
@@ -189,7 +189,7 @@ describe("user-linked herdr threads", () => {
     expect(b.get("W")?.events.map((e) => e.ref)).toEqual(["w1:p5"]);
 
     // Promote W1 to an idea thread, and simulate its pane closing/stopping.
-    const wsPromoted: WorkstreamView = { id: "W", name: "am", mainId: null, threadIds: ["W1"], orchestratorId: "O" };
+    const wsPromoted: WorkstreamView = { id: "W", name: "am", mainId: null, threadIds: ["W1"], coordinatorId: "O" };
     const promotedStopped: AgentView = {
       ...workerIdle,
       herdr: undefined,

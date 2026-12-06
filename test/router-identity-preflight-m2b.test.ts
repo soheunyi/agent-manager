@@ -75,7 +75,7 @@ describe("M2b unresolved herdr identity preflight & Codex title/thread resolutio
         name: ws.name,
         mainId: codexMainUnknown.id,
         threadIds: [codexMainUnknown.id],
-        orchestratorId: null,
+        coordinatorId: null,
       };
 
       // Destination list must NOT expose a bogus session ID when sessionUnknown=true.
@@ -196,7 +196,7 @@ describe("M2b unresolved herdr identity preflight & Codex title/thread resolutio
         name: ws.name,
         mainId: codexMain.id,
         threadIds: [codexMain.id],
-        orchestratorId: null,
+        coordinatorId: null,
       };
 
       let codexNames = new Map<string, string>([

@@ -187,11 +187,11 @@ export function computeCanonicalAttentionRollups(
       addDirect(a.ideaId, att);
     }
   }
-  // Workstream top-level threads & orchestrator attach to the workstream root.
+  // Workstream top-level threads & coordinator attach to the workstream root.
   for (const ws of workstreams) {
     const rootAgentIds = new Set<string>(ws.threadIds ?? []);
     if (ws.mainId) rootAgentIds.add(ws.mainId);
-    if (ws.orchestratorId) rootAgentIds.add(ws.orchestratorId);
+    if (ws.coordinatorId) rootAgentIds.add(ws.coordinatorId);
     for (const aid of rootAgentIds) {
       const a = agentById.get(aid);
       if (!a) continue;

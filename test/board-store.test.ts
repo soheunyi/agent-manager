@@ -25,7 +25,7 @@ function setupBoard() {
   const id = (v: AgentView) => rows.get(v.key)!.id;
 
   const ws = reg.createWorkstream("theory", id(main), T0);
-  reg.setOrchestrator(ws.id, id(orch));
+  reg.setCoordinator(ws.id, id(orch));
 
   const { board } = reg.boards.ensureBoard(ws.id, { now: T0 });
   const seats = reg.boards.listSeats(board.id);
@@ -35,7 +35,7 @@ function setupBoard() {
 
   const agents = [main, orch, skepticAgent, theoristAgent, bigPicAgent, outsider].map((v) => ({ ...v, id: id(v) }));
   const workstreams: WorkstreamView[] = [
-    { id: ws.id, name: ws.name, mainId: id(main), threadIds: [id(main)], orchestratorId: id(orch) },
+    { id: ws.id, name: ws.name, mainId: id(main), threadIds: [id(main)], coordinatorId: id(orch) },
   ];
   const boardSeats = reg.boards.listAllSeatViews(agents);
   const sent: string[] = [];
@@ -95,10 +95,10 @@ describe("board setup, seat management, and advisor places", () => {
     expect(prag.label).toBe("Pragmatist");
     expect(() => reg.boards.addSeat(board.id, { name: "pragmatist", kind: "claude" })).toThrow(/already exists/);
 
-    // Cannot bind Main or orchestrator as a seat, nor set an active seat as orchestrator.
+    // Cannot bind Main or coordinator as a seat, nor set an active seat as coordinator.
     expect(() => reg.boards.updateSeat(prag.id, { agentId: id(main) })).toThrow(/Main or an idea thread/);
-    expect(() => reg.boards.updateSeat(prag.id, { agentId: id(orch) })).toThrow(/orchestrator/);
-    expect(() => reg.setOrchestrator(board.workstreamId, skeptic.agent_id!)).toThrow(/advisory board seat/);
+    expect(() => reg.boards.updateSeat(prag.id, { agentId: id(orch) })).toThrow(/coordinator/);
+    expect(() => reg.setCoordinator(board.workstreamId, skeptic.agent_id!)).toThrow(/advisory board seat/);
 
     // Removing unused seat hard-deletes; removing seat with messages soft-archives to preserve attribution.
     expect(reg.boards.removeSeat(prag.id, T0 + 10)).toEqual({ id: prag.id, deleted: true, active: false });
@@ -116,7 +116,7 @@ describe("board setup, seat management, and advisor places", () => {
     expect(msgs[1]?.seatName).toBe("skeptic");
   });
 
-  it("places advisor seats as kind='advisor' and prevents orchestrator from assigning them as workers", () => {
+  it("places advisor seats as kind='advisor' and prevents coordinator from assigning them as workers", () => {
     const { agents, workstreams, ctx } = setupBoard();
     const idx = placeIndex(agents, workstreams, [], ctx.boardSeats ?? []);
     const skepticPlace = idx.of(agents.find((a) => a.herdr?.paneId === "w1:p1")!);

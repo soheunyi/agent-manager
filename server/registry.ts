@@ -60,7 +60,7 @@ export interface AgentLinkSchemaCaps {
   hasSeats?: boolean;
   hasParentChanges?: boolean;
   hasDispatchWorkers?: boolean;
-  hasOrchestratorId?: boolean;
+  hasCoordinatorId?: boolean;
   hasIdeaLabel?: boolean;
   hasThreadTitle?: boolean;
 }
@@ -122,8 +122,8 @@ export interface WorkstreamRow {
   name: string;
   main_agent_id: string | null;
   created_at: number;
-  /** The workstream's one orchestrator (4.15). */
-  orchestrator_id?: string | null;
+  /** The workstream's one coordinator (4.15). */
+  coordinator_id?: string | null;
 }
 
 export interface TaskRow {
@@ -142,12 +142,12 @@ export interface IdeaRow {
   name: string;
   description: string;
   status: IdeaStatus;
-  /** A change the orchestrator proposed that waits for the user: "new", "done" or "dropped". */
+  /** A change the coordinator proposed that waits for the user: "new", "done" or "dropped". */
   pending: IdeaPending | null;
   proposed_by: string | null;
   created_at: number;
   updated_at: number;
-  /** Why the orchestrator proposed it (a new idea), and its detailed plan (markdown). Null for the user's ideas. */
+  /** Why the coordinator proposed it (a new idea), and its detailed plan (markdown). Null for the user's ideas. */
   rationale?: string | null;
   plan?: string | null;
   /** Why the pending "done" or "dropped" was proposed. */
@@ -420,30 +420,37 @@ export class Registry {
       .all(since, ...ids, ...ids, limit) as unknown as MessageRow[];
   }
 
-  /** Places (4.15): the workstream's orchestrator and a worker's label. Columns added; no rows changed. */
+  /** Places (4.15): the workstream's coordinator and a worker's label. Migrates legacy orchestrator_id/role cleanly. */
   private ensurePlaceColumns(): void {
     const has = (table: string, col: string) =>
       (this.db.prepare(`pragma table_info(${table})`).all() as { name: string }[]).some((c) => c.name === col);
-    if (!has("workstreams", "orchestrator_id")) this.db.exec("alter table workstreams add column orchestrator_id text");
+    if (!has("workstreams", "coordinator_id")) {
+      if (has("workstreams", "orchestrator_id")) {
+        this.db.exec("alter table workstreams rename column orchestrator_id to coordinator_id");
+      } else {
+        this.db.exec("alter table workstreams add column coordinator_id text");
+      }
+    }
     if (!has("agent_ideas", "label")) this.db.exec("alter table agent_ideas add column label text");
+    this.db.exec("update agents set role = 'coordinator' where role = 'orchestrator'");
   }
 
   /**
-   * Sets (or with null clears) a workstream's one orchestrator. An agent orchestrates at most one
-   * workstream, and Main or an idea's thread cannot be the orchestrator.
+   * Sets (or with null clears) a workstream's one coordinator. An agent coordinates at most one
+   * workstream, and Main or an idea's thread cannot be the coordinator.
    */
-  setOrchestrator(wsId: string, agentId: string | null): void {
+  setCoordinator(wsId: string, agentId: string | null): void {
     if (!this.getWorkstream(wsId)) throw new RegistryError(404, "unknown workstream");
     if (agentId !== null) {
       if (!this.get(agentId)) throw new RegistryError(404, "unknown agent");
-      if (this.workstreamOf(agentId) !== null) throw new RegistryError(409, "Main or an idea's thread cannot be the orchestrator");
-      if (this.boards.findSeatByAgentId(agentId)) throw new RegistryError(409, "an advisory board seat cannot be the orchestrator");
-      const other = this.db.prepare("select id, name from workstreams where orchestrator_id = ? and id != ?").get(agentId, wsId) as
+      if (this.workstreamOf(agentId) !== null) throw new RegistryError(409, "Main or an idea's thread cannot be the coordinator");
+      if (this.boards.findSeatByAgentId(agentId)) throw new RegistryError(409, "an advisory board seat cannot be the coordinator");
+      const other = this.db.prepare("select id, name from workstreams where coordinator_id = ? and id != ?").get(agentId, wsId) as
         | { id: string; name: string }
         | undefined;
-      if (other) throw new RegistryError(409, `this agent already orchestrates the workstream "${other.name}"`);
+      if (other) throw new RegistryError(409, `this agent already coordinates the workstream "${other.name}"`);
     }
-    this.db.prepare("update workstreams set orchestrator_id = ? where id = ?").run(agentId, wsId);
+    this.db.prepare("update workstreams set coordinator_id = ? where id = ?").run(agentId, wsId);
   }
 
   /** Adds the proposal columns to an ideas table created before they existed. No row changes. */
@@ -609,7 +616,7 @@ export class Registry {
     if (fromId === toId) return [];
     const hasSeats = caps.hasSeats ?? true;
     const hasDispatchWorkers = caps.hasDispatchWorkers ?? true;
-    const hasOrchestratorId = caps.hasOrchestratorId ?? true;
+    const hasCoordinatorId = caps.hasCoordinatorId ?? true;
     const hasIdeaLabel = caps.hasIdeaLabel ?? true;
 
     const conflicts: string[] = [];
@@ -653,12 +660,12 @@ export class Registry {
       conflicts.push(`workstream main role (${[...distinctMainWs][0]}) conflicts with workstream_threads (${threadWs})`);
     }
 
-    const orchWs = hasOrchestratorId
-      ? (db.prepare("select id from workstreams where orchestrator_id in (?, ?)").all(fromId, toId) as { id: string }[])
+    const orchWs = hasCoordinatorId
+      ? (db.prepare("select id from workstreams where coordinator_id in (?, ?)").all(fromId, toId) as { id: string }[])
       : [];
     const distinctOrchWs = new Set(orchWs.map((w) => w.id));
     if (distinctOrchWs.size > 1) {
-      conflicts.push(`conflicting workstream orchestrator roles: ${[...distinctOrchWs].join(", ")}`);
+      conflicts.push(`conflicting workstream coordinator roles: ${[...distinctOrchWs].join(", ")}`);
     }
 
     const activeSeats = hasSeats
@@ -708,13 +715,13 @@ export class Registry {
     );
 
     if (hasOrch && hasThreadOrMain) {
-      conflicts.push("cannot combine workstream orchestrator role with workstream_threads or main role");
+      conflicts.push("cannot combine workstream coordinator role with workstream_threads or main role");
     }
     if (hasOrch && hasActiveSeat) {
-      conflicts.push("cannot combine workstream orchestrator role with active board seat");
+      conflicts.push("cannot combine workstream coordinator role with active board seat");
     }
     if (hasOrch && hasActiveDispatch) {
-      conflicts.push("cannot combine workstream orchestrator role with active dispatch worker");
+      conflicts.push("cannot combine workstream coordinator role with active dispatch worker");
     }
     if (hasThreadOrMain && hasActiveSeat) {
       conflicts.push("cannot combine workstream_threads or main role with active board seat");
@@ -728,7 +735,7 @@ export class Registry {
 
     const ideaRow = toIdea ?? fromIdea;
     if (ideaRow) {
-      if (hasOrch) conflicts.push("cannot combine workstream orchestrator role with agent_ideas link");
+      if (hasOrch) conflicts.push("cannot combine workstream coordinator role with agent_ideas link");
       if (hasActiveSeat) conflicts.push("cannot combine active board seat with agent_ideas link");
       const ideaWsRow = db.prepare("select workstream_id from ideas where id = ?").get(ideaRow.idea_id) as
         | { workstream_id: string }
@@ -773,7 +780,7 @@ export class Registry {
     const hasSeats = caps.hasSeats ?? true;
     const hasParentChanges = caps.hasParentChanges ?? true;
     const hasDispatchWorkers = caps.hasDispatchWorkers ?? true;
-    const hasOrchestratorId = caps.hasOrchestratorId ?? true;
+    const hasCoordinatorId = caps.hasCoordinatorId ?? true;
     const hasIdeaLabel = caps.hasIdeaLabel ?? true;
     const hasThreadTitle = caps.hasThreadTitle ?? true;
 
@@ -868,10 +875,10 @@ export class Registry {
     db.prepare("update agents set parent_id = ? where parent_id = ? and id != ?").run(toId, fromId, toId);
     db.prepare("update agents set parent_id = null where id = ? and parent_id = ?").run(toId, fromId);
 
-    // 9. workstream main & orchestrator roles
+    // 9. workstream main & coordinator roles
     db.prepare("update workstreams set main_agent_id = ? where main_agent_id = ?").run(toId, fromId);
-    if (hasOrchestratorId) {
-      db.prepare("update workstreams set orchestrator_id = ? where orchestrator_id = ?").run(toId, fromId);
+    if (hasCoordinatorId) {
+      db.prepare("update workstreams set coordinator_id = ? where coordinator_id = ?").run(toId, fromId);
     }
 
     // 10. parent_changes audit log
@@ -1458,8 +1465,8 @@ export class Registry {
   addThread(workstreamId: string, agentId: string, now = Date.now()): void {
     if (!this.getWorkstream(workstreamId)) throw new RegistryError(404, "unknown workstream");
     if (!this.get(agentId)) throw new RegistryError(404, "unknown agent");
-    if (this.db.prepare("select id from workstreams where orchestrator_id = ?").get(agentId)) {
-      throw new RegistryError(409, "an orchestrator cannot be Main or an idea's thread");
+    if (this.db.prepare("select id from workstreams where coordinator_id = ?").get(agentId)) {
+      throw new RegistryError(409, "a coordinator cannot be Main or an idea's thread");
     }
     if (this.boards.findSeatByAgentId(agentId)) {
       throw new RegistryError(409, "an advisory board seat cannot be Main or an idea's thread");
@@ -1740,7 +1747,7 @@ export class Registry {
     if (ws && this.getWorkstream(ws)?.main_agent_id !== agentId) this.removeThread(ws, agentId);
   }
 
-  /** Workers' labels from the orchestrator, by agent ID. */
+  /** Workers' labels from the coordinator, by agent ID. */
   agentIdeaLabels(): Map<string, string> {
     const rows = this.db.prepare("select agent_id, label from agent_ideas where label is not null").all() as { agent_id: string; label: string }[];
     return new Map(rows.map((r) => [r.agent_id, r.label]));

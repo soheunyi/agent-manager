@@ -71,17 +71,17 @@ const ws: WorkstreamView = {
   name: "WS",
   mainId: "ag-main",
   threadIds: ["ag-thread"],
-  orchestratorId: "ag-orch",
+  coordinatorId: "ag-orch",
 } as WorkstreamView;
 
 const mainAgent = makeAgent({ id: "ag-main", key: "k-main", source: "codex-app", kind: "codex", title: "Main" });
 const threadAgent = makeAgent({ id: "ag-thread", key: "k-thread", source: "codex-app", kind: "codex", title: "Idea thread", ideaId: "idea-1" });
 const workerAgent = makeAgent({ id: "ag-worker", key: "k-worker", source: "herdr", kind: "codex", title: "Worker", ideaId: "idea-1" });
-const orchAgent = makeAgent({ id: "ag-orch", key: "k-orch", source: "herdr", kind: "codex", title: "Orchestrator" });
+const orchAgent = makeAgent({ id: "ag-orch", key: "k-orch", source: "herdr", kind: "codex", title: "Coordinator" });
 const agents = [mainAgent, threadAgent, workerAgent, orchAgent];
 
 describe("idea-chat scope helpers", () => {
-  it("counts Main and idea threads as idea chats, not workers or the orchestrator", () => {
+  it("counts Main and idea threads as idea chats, not workers or the coordinator", () => {
     expect([...ideaChatAgentIds([ws])].sort()).toEqual(["ag-main", "ag-thread"]);
     expect([...ideaChatAgentKeys(agents, [ws])].sort()).toEqual(["k-main", "k-thread"]);
   });

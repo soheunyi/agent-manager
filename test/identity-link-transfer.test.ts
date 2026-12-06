@@ -18,14 +18,14 @@ afterEach(() => {
 });
 
 describe("Registry.reconcile link transfer on pre-session replacement", () => {
-  it("keeps workstreams.orchestrator_id on the live row when a pane:<id> Codex orchestrator matches an older ended row (w8:p1)", () => {
+  it("keeps workstreams.coordinator_id on the live row when a pane:<id> Codex coordinator matches an older ended row (w8:p1)", () => {
     const reg = new Registry(":memory:");
-    const codexNames = new Map([["codex-thread-old", "Repo Orchestrator"]]);
+    const codexNames = new Map([["codex-thread-old", "Repo Coordinator"]]);
 
     // Older ended row R for codex-thread-old on an earlier pane.
     const oldView = {
       ...herdrView("w8:p0", "codex", "codex-thread-old"),
-      title: "Repo Orchestrator | agent_manager",
+      title: "Repo Coordinator | agent_manager",
     };
     const oldRow = reg.reconcile([oldView], T0 - 10_000, true, { codexNames }).get(oldView.key)!;
     reg.reconcile([], T0 - 5_000, true, { codexNames });
@@ -40,15 +40,15 @@ describe("Registry.reconcile link transfer on pre-session replacement", () => {
     expect(liveRow.session_unknown).toBe(1);
     expect(finalizeKeys([bootView], rowsBoot).views[0]?.key).toBe("pane:w8:p1");
 
-    // Workstream points orchestrator_id at L.
+    // Workstream points coordinator_id at L.
     const ws = reg.createWorkstream("Agent Manager", null, T0);
-    reg.setOrchestrator(ws.id, liveRow.id);
-    expect(reg.getWorkstream(ws.id)?.orchestrator_id).toBe(liveRow.id);
+    reg.setCoordinator(ws.id, liveRow.id);
+    expect(reg.getWorkstream(ws.id)?.coordinator_id).toBe(liveRow.id);
 
     // Next scan: w8:p1 title matches codex-thread-old in session_index.jsonl -> Rule 1 revives R, ends L.
     const matchedView = {
       ...herdrView("w8:p1", "codex", null),
-      title: "Repo Orchestrator | agent_manager",
+      title: "Repo Coordinator | agent_manager",
     };
     const rowsMatched = reg.reconcile([matchedView], T0 + 1000, true, { codexNames });
     const resultRow = rowsMatched.get(matchedView.key)!;
@@ -57,16 +57,16 @@ describe("Registry.reconcile link transfer on pre-session replacement", () => {
     expect(resultRow.pane_id).toBe("w8:p1");
     expect(reg.get(liveRow.id)?.ended_at).toBe(T0 + 1000);
 
-    // Workstream orchestrator_id must now point to the live row R, not the ended row L.
-    expect(reg.getWorkstream(ws.id)?.orchestrator_id).toBe(oldRow.id);
+    // Workstream coordinator_id must now point to the live row R, not the ended row L.
+    expect(reg.getWorkstream(ws.id)?.coordinator_id).toBe(oldRow.id);
     expect(finalizeKeys([matchedView], rowsMatched).views[0]?.key).toBe("codex:codex-thread-old");
   });
 
-  it("moves all references (main, orchestrator, thread, idea+label, tasks, seats, dispatch_workers, children, messages) on agy-cli Case C revive", () => {
+  it("moves all references (main, coordinator, thread, idea+label, tasks, seats, dispatch_workers, children, messages) on agy-cli Case C revive", () => {
     const reg = new Registry(":memory:");
     const db = reg.getDatabase();
 
-    // Older stopped agy-cli rows for each valid role: main/thread, orchestrator, seat, dispatched worker.
+    // Older stopped agy-cli rows for each valid role: main/thread, coordinator, seat, dispatched worker.
     const oldMain = herdrView("w8:p0", "agy", "agy-sess-main");
     const oldOrch = herdrView("w8:p1", "agy", "agy-sess-orch");
     const oldSeat = herdrView("w8:p6", "agy", "agy-sess-seat");
@@ -95,7 +95,7 @@ describe("Registry.reconcile link transfer on pre-session replacement", () => {
 
     // Attach references honoring exclusive role invariants.
     const ws1 = reg.createWorkstream("WS1", lMainId, T0);
-    reg.setOrchestrator(ws1.id, lOrchId);
+    reg.setCoordinator(ws1.id, lOrchId);
     reg.rememberThreadTitles([{ id: lMainId, title: "Agy Thread" }]);
 
     const ideaMain = reg.addIdea(ws1.id, "Idea Main", "", "user", false, T0);
@@ -144,7 +144,7 @@ describe("Registry.reconcile link transfer on pre-session replacement", () => {
 
     // Verify every single reference moved to the revived rows.
     expect(reg.getWorkstream(ws1.id)?.main_agent_id).toBe(rMainId);
-    expect(reg.getWorkstream(ws1.id)?.orchestrator_id).toBe(rOrchId);
+    expect(reg.getWorkstream(ws1.id)?.coordinator_id).toBe(rOrchId);
     expect(reg.workstreamOf(rMainId)).toBe(ws1.id);
     expect(reg.workstreamOf(lMainId)).toBeNull();
     expect(reg.threadRows().find((t) => t.id === rMainId)?.title).toBe("Agy Thread");
@@ -322,7 +322,7 @@ describe("Registry.reconcile link transfer on pre-session replacement", () => {
     // R1: closed dispatch in ws1 with label "builder-1"
     // R2: thread in ws1
     // R3: active board seat
-    // R4: orchestrator of ws2
+    // R4: coordinator of ws2
     const rRows = reg.reconcile(
       [
         herdrView("w4:p0", "agy", "s-disp-lbl"),
@@ -343,15 +343,15 @@ describe("Registry.reconcile link transfer on pre-session replacement", () => {
     reg.addThread(ws1.id, r2, T0 - 9_000);
     const { board } = reg.boards.ensureBoard(ws1.id, { now: T0 - 9_000 });
     const seat = reg.boards.addSeat(board.id, { name: "critic", label: "Critic", roleText: "r", kind: "agy", agentId: r3 }, T0 - 9_000);
-    reg.setOrchestrator(ws2.id, r4);
+    reg.setCoordinator(ws2.id, r4);
 
     reg.reconcile([], T0 - 5_000, true);
 
     // Sessionless L rows with conflicting links:
     // L1: active dispatch in ws1 with differing label "builder-2"
-    // L2: orchestrator of ws1 (conflicts with R2 thread in ws1)
+    // L2: coordinator of ws1 (conflicts with R2 thread in ws1)
     // L3: active dispatch in ws1 (conflicts with R3 active seat)
-    // L4: orchestrator of ws1? Can't have two orchestrators on ws1, so test ws1 orch vs R4 ws2 orch using a fresh ws3
+    // L4: coordinator of ws1? Can't have two coordinators on ws1, so test ws1 orch vs R4 ws2 orch using a fresh ws3
     const ws3 = reg.createWorkstream("WS3", null, T0);
     const lRows = reg.reconcile(
       [
@@ -369,9 +369,9 @@ describe("Registry.reconcile link transfer on pre-session replacement", () => {
     const l4 = lRows.get("herdr:w4:p7")!.id;
 
     reg.markDispatched(l1, ws1.id, "builder-2", "task-2", T0);
-    reg.setOrchestrator(ws1.id, l2);
+    reg.setCoordinator(ws1.id, l2);
     reg.markDispatched(l3, ws1.id, "builder-3", "task-3", T0);
-    reg.setOrchestrator(ws3.id, l4);
+    reg.setCoordinator(ws3.id, l4);
 
     const rows = reg.reconcile(
       [
@@ -393,12 +393,12 @@ describe("Registry.reconcile link transfer on pre-session replacement", () => {
 
     expect(reg.dispatchedWorkers(ws1.id, true).find((d) => d.agent_id === l1)?.label).toBe("builder-2");
     expect(reg.dispatchedWorkers(ws1.id, true).find((d) => d.agent_id === r1)?.label).toBe("builder-1");
-    expect(reg.getWorkstream(ws1.id)?.orchestrator_id).toBe(l2);
+    expect(reg.getWorkstream(ws1.id)?.coordinator_id).toBe(l2);
     expect(reg.workstreamOf(r2)).toBe(ws1.id);
     expect(reg.boards.getSeat(seat.id)?.agent_id).toBe(r3);
     expect(reg.dispatchedWorkers(ws1.id, true).find((d) => d.agent_id === l3)?.closed_at).toBeNull();
-    expect(reg.getWorkstream(ws3.id)?.orchestrator_id).toBe(l4);
-    expect(reg.getWorkstream(ws2.id)?.orchestrator_id).toBe(r4);
+    expect(reg.getWorkstream(ws3.id)?.coordinator_id).toBe(l4);
+    expect(reg.getWorkstream(ws2.id)?.coordinator_id).toBe(r4);
 
     // Direct Registry.moveAgentLinks also refuses before writing anything when conflicts exist.
     reg.logMessage({ from_agent_id: null, to_agent_id: l1, text: "stay", sent_at: T0, via: "web", outcome: "submitted", error: null });
@@ -431,7 +431,7 @@ describe("Registry.reconcile link transfer on pre-session replacement", () => {
     db.prepare("update agents set agent_session = 'stale-unverified', session_unknown = 1 where id = ?").run(lRow.id);
 
     const ws = reg.createWorkstream("Codex WS", null, T0);
-    reg.setOrchestrator(ws.id, lRow.id);
+    reg.setCoordinator(ws.id, lRow.id);
 
     const matched = { ...herdrView("w3:p1", "codex", "real-codex-1"), title: "Codex Chat" };
     const rows = reg.reconcile([matched], T0 + 100, true, {
@@ -439,14 +439,14 @@ describe("Registry.reconcile link transfer on pre-session replacement", () => {
     });
     expect(rows.get(matched.key)?.id).toBe(oldRow.id);
     expect(reg.get(lRow.id)?.ended_at).toBe(T0 + 100);
-    expect(reg.getWorkstream(ws.id)?.orchestrator_id).toBe(oldRow.id);
+    expect(reg.getWorkstream(ws.id)?.coordinator_id).toBe(oldRow.id);
   });
 
   it("never moves links when L had its own different known session (Rule 4)", () => {
     const reg = new Registry(":memory:");
     const db = reg.getDatabase();
 
-    // Stopped rows R (worker) and R_orch (orchestrator) with known sessions.
+    // Stopped rows R (worker) and R_orch (coordinator) with known sessions.
     const rView = herdrView("w5:p0", "agy", "session-R");
     const rOrchView = herdrView("w5:p8", "agy", "session-R-orch");
     const rRows = reg.reconcile([rView, rOrchView], T0 - 10_000, true);
@@ -464,7 +464,7 @@ describe("Registry.reconcile link transfer on pre-session replacement", () => {
     expect(reg.get(lId)?.session_unknown).toBe(0);
 
     const ws = reg.createWorkstream("Rule4 WS", lId, T0);
-    reg.setOrchestrator(ws.id, lOrchId);
+    reg.setCoordinator(ws.id, lOrchId);
     const idea = reg.addIdea(ws.id, "Idea L", "", "user", false, T0);
     reg.setAgentIdea(lId, idea.id, "user", T0, "lbl-L");
     reg.setTask(lId, "task-L", "user", T0);
@@ -496,7 +496,7 @@ describe("Registry.reconcile link transfer on pre-session replacement", () => {
     expect(reg.get(lSeatId)?.ended_at).toBe(T0 + 1000);
 
     expect(reg.getWorkstream(ws.id)?.main_agent_id).toBe(lId);
-    expect(reg.getWorkstream(ws.id)?.orchestrator_id).toBe(lOrchId);
+    expect(reg.getWorkstream(ws.id)?.coordinator_id).toBe(lOrchId);
     expect(reg.workstreamOf(lId)).toBe(ws.id);
     expect(reg.workstreamOf(rId)).toBeNull();
     expect(reg.agentIdeas().get(lId)).toBe(idea.id);
@@ -517,7 +517,7 @@ describe("Registry.reconcile link transfer on pre-session replacement", () => {
 
     const tempRow = reg.reconcile([herdrView("w7:p1", "codex", null)], T0, true).get("herdr:w7:p1")!;
     const ws = reg.createWorkstream("TX WS", null, T0);
-    reg.setOrchestrator(ws.id, tempRow.id);
+    reg.setCoordinator(ws.id, tempRow.id);
 
     // Abort when ending tempRow, after moveAgentLinks has run inside the transaction.
     db.exec(`
@@ -535,8 +535,8 @@ describe("Registry.reconcile link transfer on pre-session replacement", () => {
       }),
     ).toThrow(/simulated end failure/);
 
-    // Entire transaction rolled back: orchestrator_id still points to live tempRow, oldRow stays ended.
-    expect(reg.getWorkstream(ws.id)?.orchestrator_id).toBe(tempRow.id);
+    // Entire transaction rolled back: coordinator_id still points to live tempRow, oldRow stays ended.
+    expect(reg.getWorkstream(ws.id)?.coordinator_id).toBe(tempRow.id);
     expect(reg.get(tempRow.id)?.ended_at).toBeNull();
     expect(reg.get(oldRow.id)?.ended_at).toBe(T0 - 1000);
   });
@@ -553,14 +553,14 @@ describe("Registry.reconcile link transfer on pre-session replacement", () => {
     // First scan sees pane with kind "unknown" (no real-kind live row exists yet).
     const unkRow = reg.reconcile([herdrView("w9:p1", "unknown", null)], T0, true, { codexNames }).get("herdr:w9:p1")!;
     const ws = reg.createWorkstream("Boot WS", null, T0);
-    reg.setOrchestrator(ws.id, unkRow.id);
+    reg.setCoordinator(ws.id, unkRow.id);
 
     // Next scan detects codex matching oldRow.
     const nextView = { ...herdrView("w9:p1", "codex", null), title: "Boot Orch | repo" };
     const rows = reg.reconcile([nextView], T0 + 100, true, { codexNames });
     expect(rows.get(nextView.key)?.id).toBe(oldRow.id);
     expect(reg.get(unkRow.id)?.ended_at).toBe(T0 + 100);
-    expect(reg.getWorkstream(ws.id)?.orchestrator_id).toBe(oldRow.id);
+    expect(reg.getWorkstream(ws.id)?.coordinator_id).toBe(oldRow.id);
   });
 
   it("identity-migrate dry-run and apply agree on dispatch_workers conflicts, skipping the conflict while merging clean groups", () => {

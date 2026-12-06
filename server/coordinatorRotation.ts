@@ -1,6 +1,6 @@
-// Automatic and manual orchestrator session rotation:
+// Automatic and manual coordinator session rotation:
 // Reads live context size (Codex rollout tail / Claude session tail) plus wake count and session age,
-// decides when an idle orchestrator should rotate, and builds a zero-LLM-cost SQLite handoff brief.
+// decides when an idle coordinator should rotate, and builds a zero-LLM-cost SQLite handoff brief.
 
 import fs from "node:fs";
 import os from "node:os";
@@ -20,7 +20,7 @@ export const DEFAULT_ROTATE_COOLDOWN_MS = 30 * 60_000;
 const TAIL_BYTES = 256 * 1024;
 const MAX_CACHE_ENTRIES = 64;
 
-export interface OrchestratorRotationConfig {
+export interface CoordinatorRotationConfig {
   enabled: boolean;
   maxContextTokens: number;
   maxWakes: number;
@@ -36,16 +36,16 @@ function positiveIntEnv(env: NodeJS.ProcessEnv, name: string, fallback: number):
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback;
 }
 
-export function loadOrchestratorRotationConfig(env: NodeJS.ProcessEnv = process.env): OrchestratorRotationConfig {
-  const rawEnabled = env.AM_ORCH_AUTO_ROTATE?.trim().toLowerCase();
+export function loadCoordinatorRotationConfig(env: NodeJS.ProcessEnv = process.env): CoordinatorRotationConfig {
+  const rawEnabled = env.AM_COORD_AUTO_ROTATE?.trim().toLowerCase();
   const enabled = rawEnabled === undefined || rawEnabled === "" ? true : !["0", "false", "no", "off"].includes(rawEnabled);
   return {
     enabled,
-    maxContextTokens: positiveIntEnv(env, "AM_ORCH_ROTATE_TOKENS", DEFAULT_ROTATE_CONTEXT_TOKENS),
-    maxWakes: positiveIntEnv(env, "AM_ORCH_ROTATE_WAKES", DEFAULT_ROTATE_WAKES),
-    maxAgeMs: positiveIntEnv(env, "AM_ORCH_ROTATE_AGE_HOURS", 24) * 3600_000,
-    minWakesForAge: positiveIntEnv(env, "AM_ORCH_ROTATE_MIN_WAKES_FOR_AGE", DEFAULT_ROTATE_MIN_WAKES_FOR_AGE),
-    cooldownMs: positiveIntEnv(env, "AM_ORCH_ROTATE_COOLDOWN_MIN", 30) * 60_000,
+    maxContextTokens: positiveIntEnv(env, "AM_COORD_ROTATE_TOKENS", DEFAULT_ROTATE_CONTEXT_TOKENS),
+    maxWakes: positiveIntEnv(env, "AM_COORD_ROTATE_WAKES", DEFAULT_ROTATE_WAKES),
+    maxAgeMs: positiveIntEnv(env, "AM_COORD_ROTATE_AGE_HOURS", 24) * 3600_000,
+    minWakesForAge: positiveIntEnv(env, "AM_COORD_ROTATE_MIN_WAKES_FOR_AGE", DEFAULT_ROTATE_MIN_WAKES_FOR_AGE),
+    cooldownMs: positiveIntEnv(env, "AM_COORD_ROTATE_COOLDOWN_MIN", 30) * 60_000,
   };
 }
 
@@ -204,7 +204,7 @@ export function readClaudeContextTokens(sessionId: string, projectsDir = CLAUDE_
   return file ? readCachedTokens(file, parseClaudeTailTokens) : null;
 }
 
-export function readOrchestratorContextTokens(
+export function readCoordinatorContextTokens(
   orch: { kind: string; herdr?: { paneId?: string; agentSession?: string | null } },
   opts: { codexSessionsDir?: string; claudeProjectsDir?: string } = {},
 ): number | null {
@@ -228,7 +228,7 @@ export interface RotationDecisionInput {
   msSinceLastRotate: number | null;
   hasPendingNotice: boolean;
   inFlight: boolean;
-  config: Pick<OrchestratorRotationConfig, "maxContextTokens" | "maxWakes" | "maxAgeMs" | "minWakesForAge" | "cooldownMs">;
+  config: Pick<CoordinatorRotationConfig, "maxContextTokens" | "maxWakes" | "maxAgeMs" | "minWakesForAge" | "cooldownMs">;
 }
 
 export interface RotationDecision {
@@ -236,7 +236,7 @@ export interface RotationDecision {
   reason: string;
 }
 
-export function shouldRotateOrchestrator(input: RotationDecisionInput): RotationDecision {
+export function shouldRotateCoordinator(input: RotationDecisionInput): RotationDecision {
   if (!input.enabled) return { rotate: false, reason: "auto-rotation disabled" };
   if (!input.hasPane || input.stopped) return { rotate: false, reason: "no live herdr pane" };
   if (input.inFlight) return { rotate: false, reason: "rotation already in flight" };
@@ -263,7 +263,7 @@ export function shouldRotateOrchestrator(input: RotationDecisionInput): Rotation
 
 // ---------- Zero-LLM-cost SQLite handoff builder ----------
 
-export interface OrchestratorHandoffWorker {
+export interface CoordinatorHandoffWorker {
   ref: string;
   label: string;
   status: string;
@@ -271,12 +271,12 @@ export interface OrchestratorHandoffWorker {
   task: string | null;
 }
 
-export interface OrchestratorHandoffInput {
+export interface CoordinatorHandoffInput {
   workstreamName: string;
   reason: string;
   rootFinding?: FindingView | null;
   ideas: readonly IdeaView[];
-  workers: readonly OrchestratorHandoffWorker[];
+  workers: readonly CoordinatorHandoffWorker[];
   recentMessages: readonly Pick<MessageRow, "from_agent_id" | "to_agent_id" | "text" | "sent_at">[];
   mainId?: string | null;
 }
@@ -288,9 +288,9 @@ function oneLine(text: string, max: number): string {
 
 /**
  * Builds a concise (<30 lines) boot handoff purely from SQLite state so a freshly rotated
- * orchestrator resumes with full situational awareness at zero extra LLM cost.
+ * coordinator resumes with full situational awareness at zero extra LLM cost.
  */
-export function buildOrchestratorHandoff(input: OrchestratorHandoffInput): string {
+export function buildCoordinatorHandoff(input: CoordinatorHandoffInput): string {
   const lines: string[] = [];
   lines.push(`[Agent Manager] Session rotated (${input.reason}). Durable state lives in the server; run op:list and op:health first.`);
 
@@ -332,31 +332,31 @@ export function buildOrchestratorHandoff(input: OrchestratorHandoffInput): strin
 
 // ---------- Per-workstream stateful tracker ----------
 
-interface TrackedOrchestrator {
-  orchestratorId: string;
+interface TrackedCoordinator {
+  coordinatorId: string;
   startedAt: number;
   wakes: number;
 }
 
-export class OrchestratorRotationTracker {
-  private readonly config: OrchestratorRotationConfig;
-  private readonly byWs = new Map<string, TrackedOrchestrator>();
+export class CoordinatorRotationTracker {
+  private readonly config: CoordinatorRotationConfig;
+  private readonly byWs = new Map<string, TrackedCoordinator>();
   private readonly lastRotatedAt = new Map<string, number>();
   private readonly inFlight = new Set<string>();
 
-  constructor(config: OrchestratorRotationConfig = loadOrchestratorRotationConfig()) {
+  constructor(config: CoordinatorRotationConfig = loadCoordinatorRotationConfig()) {
     this.config = config;
   }
 
-  getConfig(): OrchestratorRotationConfig {
+  getConfig(): CoordinatorRotationConfig {
     return this.config;
   }
 
-  observe(wsId: string, orchId: string, now: number, createdAt?: number | null): TrackedOrchestrator {
+  observe(wsId: string, orchId: string, now: number, createdAt?: number | null): TrackedCoordinator {
     const prev = this.byWs.get(wsId);
-    if (prev && prev.orchestratorId === orchId) return prev;
-    const entry: TrackedOrchestrator = {
-      orchestratorId: orchId,
+    if (prev && prev.coordinatorId === orchId) return prev;
+    const entry: TrackedCoordinator = {
+      coordinatorId: orchId,
       startedAt: typeof createdAt === "number" && Number.isFinite(createdAt) && createdAt > 0 ? createdAt : now,
       wakes: 0,
     };
@@ -380,7 +380,7 @@ export class OrchestratorRotationTracker {
     this.inFlight.delete(wsId);
     this.lastRotatedAt.set(wsId, now);
     if (newOrchId) {
-      this.byWs.set(wsId, { orchestratorId: newOrchId, startedAt: now, wakes: 0 });
+      this.byWs.set(wsId, { coordinatorId: newOrchId, startedAt: now, wakes: 0 });
     }
   }
 
@@ -390,7 +390,7 @@ export class OrchestratorRotationTracker {
 
   wakeCountOf(wsId: string, orchId: string): number {
     const entry = this.byWs.get(wsId);
-    return entry && entry.orchestratorId === orchId ? entry.wakes : 0;
+    return entry && entry.coordinatorId === orchId ? entry.wakes : 0;
   }
 
   evaluate(params: {
@@ -402,9 +402,9 @@ export class OrchestratorRotationTracker {
     contextTokens?: number | null;
   }): RotationDecision & { contextTokens: number | null; wakeCount: number } {
     const entry = this.observe(params.wsId, params.orch.id, params.now, params.createdAt);
-    const contextTokens = params.contextTokens !== undefined ? params.contextTokens : readOrchestratorContextTokens(params.orch);
+    const contextTokens = params.contextTokens !== undefined ? params.contextTokens : readCoordinatorContextTokens(params.orch);
     const lastRot = this.lastRotatedAt.get(params.wsId);
-    const decision = shouldRotateOrchestrator({
+    const decision = shouldRotateCoordinator({
       enabled: this.config.enabled,
       hasPane: Boolean(params.orch.herdr?.paneId),
       stopped: Boolean(params.orch.stopped),

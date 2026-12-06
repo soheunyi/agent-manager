@@ -1,6 +1,6 @@
 {
   "name": "agent-manager",
   "displayName": "Agent Manager",
-  "description": "Report your task to the local Agent Manager, label herdr workers, send messages and hand off workers, and direct an orchestrator in herdr from a desktop app.",
+  "description": "Report your task to the local Agent Manager, label herdr workers, send messages and hand off workers, and direct a coordinator in herdr from a desktop app.",
   "version": "0.1.0"
 }

@@ -398,9 +398,9 @@ export async function waitForAgentReady(paneId: string, opts: WaitReadyOptions):
 }
 
 /** A herdr launch name is lowercase ASCII; the workstream and seat keep their display names. */
-export function roleAgentName(role: "orch" | "adv", label: string): string {
+export function roleAgentName(role: "coord" | "adv", label: string): string {
   const slug = label.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 24);
-  return `${role}-${slug || (role === "orch" ? "ws" : "seat")}`;
+  return `${role}-${slug || (role === "coord" ? "ws" : "seat")}`;
 }
 
 /**
