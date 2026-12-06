@@ -51,7 +51,7 @@ describe("identity Step 2: finalized key consumers & helpers", () => {
 
     const rows = reg.reconcile([main, orch, worker, unknown, sub], T0, true);
     const ws = reg.createWorkstream("Core", rows.get(main.key)!.id, T0);
-    reg.setOrchestrator(ws.id, rows.get(orch.key)!.id);
+    reg.setCoordinator(ws.id, rows.get(orch.key)!.id);
     const idea = reg.addIdea(ws.id, "Idea 1", "", "user", false, T0);
     reg.setAgentIdea(rows.get(worker.key)!.id, idea.id, rows.get(orch.key)!.id, T0, "impl");
     reg.update(rows.get(worker.key)!.id, { parentId: rows.get(orch.key)!.id }, new Map());
@@ -89,7 +89,7 @@ describe("identity Step 2: finalized key consumers & helpers", () => {
       name: w.name,
       mainId: w.main_agent_id,
       threadIds: w.thread_ids,
-      orchestratorId: w.orchestrator_id ?? null,
+      coordinatorId: w.coordinator_id ?? null,
     }));
     const ideaViews = reg.listIdeas().map((i) => ({
       id: i.id,
@@ -140,7 +140,7 @@ describe("identity Step 2: finalized key consumers & helpers", () => {
     };
     expect(whoAmI(ctx, "claude-app:local_m")).toMatchObject({
       isMain: true,
-      orchestrator: { pane: "w8:p1", key: "claude:orch-s1" },
+      coordinator: { pane: "w8:p1", key: "claude:orch-s1" },
     });
     expect(ideaAction(ctx, { actor: "w8:p1", op: "list" })).toMatchObject({
       agents: expect.arrayContaining([expect.objectContaining({ key: "agy-cli:work-s1", pane: "w8:p4" })]),

@@ -15,7 +15,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { resolveAgentSessionJoins } from "../shared/triage.ts";
+import { ideaChatAgentIds, resolveAgentSessionJoins, type TriageScope } from "../shared/triage.ts";
 import type {
   AgentView,
   AttentionState,
@@ -1497,6 +1497,8 @@ export class TranscriptStore {
       limit?: number;
       workstreams?: readonly WorkstreamView[];
       ideas?: readonly IdeaView[];
+      /** "ideas" keeps only sessions of idea chats (Main and idea threads). Default "all". */
+      scope?: TriageScope;
     } = {},
   ): TranscriptSearchResponse {
     this.ensureMigrated();
@@ -1509,7 +1511,7 @@ export class TranscriptStore {
     const wsByAgentId = new Map<string, string>();
     for (const w of opts.workstreams ?? []) {
       if (w.mainId) wsByAgentId.set(w.mainId, w.id);
-      if (w.orchestratorId) wsByAgentId.set(w.orchestratorId, w.id);
+      if (w.coordinatorId) wsByAgentId.set(w.coordinatorId, w.id);
       for (const tid of w.threadIds ?? []) wsByAgentId.set(tid, w.id);
     }
     const resolveAgentWs = (a: AgentView | undefined): string | null => {
@@ -1532,13 +1534,16 @@ export class TranscriptStore {
       }
     }
 
-    const allowedSessions = opts.workstreamId
-      ? new Set(
-          [...agentBySession.entries()]
-            .filter(([, a]) => resolveAgentWs(a) === opts.workstreamId)
-            .map(([sid]) => sid),
-        )
-      : null;
+    const ideaIds = opts.scope === "ideas" ? ideaChatAgentIds(opts.workstreams ?? []) : null;
+    const allowedSessions =
+      opts.workstreamId || ideaIds
+        ? new Set(
+            [...agentBySession.entries()]
+              .filter(([, a]) => !opts.workstreamId || resolveAgentWs(a) === opts.workstreamId)
+              .filter(([, a]) => !ideaIds || (a.id !== undefined && a.id !== null && ideaIds.has(a.id)))
+              .map(([sid]) => sid),
+          )
+        : null;
 
     if (allowedSessions && allowedSessions.size === 0) {
       return { query, hits: [], total: 0 };

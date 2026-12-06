@@ -52,7 +52,7 @@ function setup(nowStart = T0) {
   const big = reg.boards.bindSeatAgent(reg.boards.getSeatByName(board.id, "big-picture")!.id, id(agyAgent), "w1:p3", T0);
 
   const agents = [main, skepAgent, theoAgent, agyAgent].map((v) => ({ ...v, id: id(v) }));
-  const workstreams: WorkstreamView[] = [{ id: ws.id, name: ws.name, mainId: id(main), threadIds: [id(main)], orchestratorId: null }];
+  const workstreams: WorkstreamView[] = [{ id: ws.id, name: ws.name, mainId: id(main), threadIds: [id(main)], coordinatorId: null }];
   const boardSeats = reg.boards.listAllSeatViews(agents);
   const snapshot: Snapshot = { generatedAt: T0, agents, health: [], workstreams, boardSeats };
 

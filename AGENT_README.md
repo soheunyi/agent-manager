@@ -4,22 +4,22 @@ This file is for AI agents. People should read [README.md](README.md).
 
 Read the part that matches your job:
 
-- You are an agent that **uses** the Agent Manager (a Main thread, an idea thread, an orchestrator, a worker or an advisor): read "Use the Agent Manager".
+- You are an agent that **uses** the Agent Manager (a Main thread, an idea thread, a coordinator, a worker or an advisor): read "Use the Agent Manager".
 - You are an agent that **changes this repository**: read all of this file.
 
 ## Use the Agent Manager
 
 Use only the installed `agent-manager` skill:
 
-- [plugin/skills/agent-manager/SKILL.md](plugin/skills/agent-manager/SKILL.md): every agent. Report your task, send messages, find your workstream and orchestrator, direct an orchestrator from a desktop app.
-- [plugin/skills/agent-manager/orchestrator.md](plugin/skills/agent-manager/orchestrator.md): orchestrators only. Dispatch workers, keep the idea map, write incident reports.
+- [plugin/skills/agent-manager/SKILL.md](plugin/skills/agent-manager/SKILL.md): every agent. Report your task, send messages, find your workstream and coordinator, direct a coordinator from a desktop app.
+- [plugin/skills/agent-manager/coordinator.md](plugin/skills/agent-manager/coordinator.md): coordinators only. Dispatch workers, keep the idea map, write incident reports.
 
 Rules that apply to every agent:
 
 - Call only the commands in the skill. Do not call other Agent Manager URLs.
 - Never print the token from `~/.config/agent-manager/token`, never write it to a file and never put it in a URL.
-- A desktop thread (Main or idea thread) never starts, prompts, waits on or closes workers. It asks its orchestrator.
-- Only the orchestrator writes to the idea map. Only the user approves "done", "dropped" and new ideas.
+- A desktop thread (Main or idea thread) never starts, prompts, waits on or closes workers. It asks its coordinator.
+- Only the coordinator writes to the idea map. Only the user approves "done", "dropped" and new ideas.
 - Only the user answers approval prompts in worker panes.
 
 ## Places
@@ -28,10 +28,10 @@ Each agent has one place. The server derives it from the registry (`shared/place
 
 | Place | Runs in | Set by | Talks to |
 |---|---|---|---|
-| Main (★) | Desktop app thread (Claude, Codex or Antigravity) | User attaches it to the workstream | User, own orchestrator |
-| Idea thread | Desktop app thread | User links it to an idea | User, own orchestrator |
-| Orchestrator | herdr pane, tab `orchestrator` | Start orchestrator, or "Set orchestrator…" | Main, idea threads, workers |
-| Worker | herdr pane, tab `workers` | `op:"dispatch"` only | Nobody. The server reports its turn ends to the orchestrator |
+| Main (★) | Desktop app thread (Claude, Codex or Antigravity) | User attaches it to the workstream | User, own coordinator |
+| Idea thread | Desktop app thread | User links it to an idea | User, own coordinator |
+| Coordinator | herdr pane, tab `coordinator` | Start coordinator, or "Set coordinator…" | Main, idea threads, workers |
+| Worker | herdr pane, tab `workers` | `op:"dispatch"` only | Nobody. The server reports its turn ends to the coordinator |
 | Advisor (board seat) | herdr pane, tab `advisory-board` | User, on the advisory board page | The board (server-run flow) |
 | Subagent | Inside its parent app | The app | Its parent |
 
@@ -43,11 +43,11 @@ herdr is the transport for every agent that runs in a pane. The server reaches d
 
 | From → to | Path |
 |---|---|
-| Desktop thread → orchestrator | `herdr agent prompt <pane> --wait`, then `herdr agent read`; or `POST /api/act/send` (the server types it into the pane) |
-| Orchestrator → desktop thread | `POST /api/act/send`. The message is queued in the inbox. The prompt hook adds it to the thread's next prompt. A wake notice can start that prompt |
-| Orchestrator → worker | `op:"dispatch"` (start, reuse or restart a worker with a brief) |
-| Worker → orchestrator | None. When a worker's turn ends, the server types `[Agent Manager] worker status:` into the orchestrator's pane, with the last 40 lines of the worker's pane |
-| Server → Main | Alerts (blocked worker, stopped orchestrator, sign-in error, hand-started pane): queued like any message |
+| Desktop thread → coordinator | `herdr agent prompt <pane> --wait`, then `herdr agent read`; or `POST /api/act/send` (the server types it into the pane) |
+| Coordinator → desktop thread | `POST /api/act/send`. The message is queued in the inbox. The prompt hook adds it to the thread's next prompt. A wake notice can start that prompt |
+| Coordinator → worker | `op:"dispatch"` (start, reuse or restart a worker with a brief) |
+| Worker → coordinator | None. When a worker's turn ends, the server types `[Agent Manager] worker status:` into the coordinator's pane, with the last 40 lines of the worker's pane |
+| Server → Main | Alerts (blocked worker, stopped coordinator, sign-in error, hand-started pane): queued like any message |
 
 ### Inbox delivery to desktop threads
 
@@ -103,7 +103,7 @@ Each snapshot and the `op:"health"` reply carry `usage`, one entry per provider:
 - Claude: `claude -p "/usage" --output-format json` in the background, at most every 5 min. It falls back to `~/.config/agent-manager/usage/claude.json`, which the status line script writes.
 - Antigravity: `agy -p "/usage" --output-format json`, at most every 5 min. Headroom uses the Gemini group only.
 - A reading older than 2 h is stale. Headroom is 100 minus the highest used percent of a window that has not reset (null when unknown or stale).
-- A sign-in problem sets `authError`, the orchestrator's notice says so, and Main gets one alert per episode.
+- A sign-in problem sets `authError`, the coordinator's notice says so, and Main gets one alert per episode.
 
 ## Status values
 

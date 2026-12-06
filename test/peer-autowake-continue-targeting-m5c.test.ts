@@ -60,7 +60,7 @@ function buildTargetingFixture() {
 
   const ws1 = reg.createWorkstream("research", id(main1), T0);
   const ws2 = reg.createWorkstream("other-project", id(main2), T0);
-  reg.setOrchestrator(ws1.id, id(orch1));
+  reg.setCoordinator(ws1.id, id(orch1));
 
   const ideaA = reg.addIdea(ws1.id, "Idea A", "Source idea", "user", false, T0 + 1);
   const ideaB = reg.addIdea(ws1.id, "Idea B", "Destination B", "user", false, T0 + 2);
@@ -107,7 +107,7 @@ function buildTargetingFixture() {
       name: w.name,
       mainId: w.main_agent_id,
       threadIds: w.thread_ids,
-      orchestratorId: w.orchestrator_id ?? null,
+      coordinatorId: w.coordinator_id ?? null,
     }));
 
   const spies = {

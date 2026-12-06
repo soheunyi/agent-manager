@@ -107,7 +107,7 @@ export interface RowReferences {
   children: ChildInfo[];
   parentId: string | null;
   mainOfWorkstreams: WorkstreamRoleInfo[];
-  orchestratorOfWorkstreams: WorkstreamRoleInfo[];
+  coordinatorOfWorkstreams: WorkstreamRoleInfo[];
 }
 
 export interface DuplicateMember {
@@ -145,7 +145,7 @@ export interface MigrationCounts {
   seatsToMove: number;
   childrenToReparent: number;
   workstreamMainToMove: number;
-  workstreamOrchestratorToMove: number;
+  workstreamCoordinatorToMove: number;
 }
 
 export interface MigrationPlan {
@@ -175,7 +175,7 @@ interface SchemaCaps extends AgentLinkSchemaCaps {
   hasSeats: boolean;
   hasParentChanges: boolean;
   hasDispatchWorkers: boolean;
-  hasOrchestratorId: boolean;
+  coordinatorColumn: "coordinator_id" | "orchestrator_id" | null;
   hasIdeaLabel: boolean;
   hasThreadTitle: boolean;
 }
@@ -325,6 +325,9 @@ function inspectSchema(db: DatabaseSync): SchemaCaps {
   };
   const agentCols = colsOf("agents");
   const wsCols = colsOf("workstreams");
+  if (wsCols.has("coordinator_id") && wsCols.has("orchestrator_id")) {
+    throw new Error("The workstreams table has both coordinator columns. Open the registry to reconcile them before identity migration.");
+  }
   const ideaCols = colsOf("agent_ideas");
   const threadCols = colsOf("workstream_threads");
   return {
@@ -332,7 +335,7 @@ function inspectSchema(db: DatabaseSync): SchemaCaps {
     hasSeats: tableSet.has("seats"),
     hasParentChanges: tableSet.has("parent_changes"),
     hasDispatchWorkers: tableSet.has("dispatch_workers"),
-    hasOrchestratorId: wsCols.has("orchestrator_id"),
+    coordinatorColumn: wsCols.has("coordinator_id") ? "coordinator_id" : wsCols.has("orchestrator_id") ? "orchestrator_id" : null,
     hasIdeaLabel: ideaCols.has("label"),
     hasThreadTitle: threadCols.has("title"),
   };
@@ -381,9 +384,9 @@ function loadReferences(db: DatabaseSync, row: AgentDbRow, caps: SchemaCaps): Ro
     .prepare("select id, name from workstreams where main_agent_id = ? order by created_at, id")
     .all(row.id) as unknown as WorkstreamRoleInfo[];
 
-  const orchestratorOfWorkstreams = caps.hasOrchestratorId
+  const coordinatorOfWorkstreams = caps.coordinatorColumn
     ? (db
-        .prepare("select id, name from workstreams where orchestrator_id = ? order by created_at, id")
+        .prepare(`select id, name from workstreams where ${caps.coordinatorColumn} = ? order by created_at, id`)
         .all(row.id) as unknown as WorkstreamRoleInfo[])
     : [];
 
@@ -406,7 +409,7 @@ function loadReferences(db: DatabaseSync, row: AgentDbRow, caps: SchemaCaps): Ro
     children,
     parentId: row.parent_id,
     mainOfWorkstreams,
-    orchestratorOfWorkstreams,
+    coordinatorOfWorkstreams,
   };
 }
 
@@ -474,7 +477,7 @@ function hasAnyNonStatusReference(refs: RowReferences): boolean {
     refs.seats.length > 0 ||
     refs.children.length > 0 ||
     refs.mainOfWorkstreams.length > 0 ||
-    refs.orchestratorOfWorkstreams.length > 0
+    refs.coordinatorOfWorkstreams.length > 0
   );
 }
 
@@ -567,7 +570,7 @@ function buildPlanFromDb(db: DatabaseSync, dbPath: string): { plan: MigrationPla
     seatsToMove: 0,
     childrenToReparent: 0,
     workstreamMainToMove: 0,
-    workstreamOrchestratorToMove: 0,
+    workstreamCoordinatorToMove: 0,
   };
 
   for (const g of groups) {
@@ -583,7 +586,7 @@ function buildPlanFromDb(db: DatabaseSync, dbPath: string): { plan: MigrationPla
       counts.seatsToMove += d.refs.seats.length;
       counts.childrenToReparent += d.refs.children.length;
       counts.workstreamMainToMove += d.refs.mainOfWorkstreams.length;
-      counts.workstreamOrchestratorToMove += d.refs.orchestratorOfWorkstreams.length;
+      counts.workstreamCoordinatorToMove += d.refs.coordinatorOfWorkstreams.length;
     }
   }
 
@@ -750,8 +753,8 @@ function formatRefs(refs: RowReferences): string[] {
   if (refs.mainOfWorkstreams.length > 0) {
     parts.push(`main_of=${refs.mainOfWorkstreams.map((w) => `${w.id}:${w.name}`).join(",")}`);
   }
-  if (refs.orchestratorOfWorkstreams.length > 0) {
-    parts.push(`orchestrator_of=${refs.orchestratorOfWorkstreams.map((w) => `${w.id}:${w.name}`).join(",")}`);
+  if (refs.coordinatorOfWorkstreams.length > 0) {
+    parts.push(`coordinator_of=${refs.coordinatorOfWorkstreams.map((w) => `${w.id}:${w.name}`).join(",")}`);
   }
   return parts;
 }
@@ -765,7 +768,7 @@ export function formatReport(plan: MigrationPlan, result?: MigrationResult): str
     `Agents: ${c.totalAgents} | Duplicate groups: ${c.duplicateGroups} (mergeable: ${c.mergeableGroups}, conflicted: ${c.conflictedGroups}) | Duplicate rows to merge: ${c.duplicateRowsToMerge} | Junk rows: ${c.junkRows}`,
   );
   lines.push(
-    `Links to move: ideas=${c.ideaLinksToMove}, labels=${c.labelsToMove}, threads=${c.threadsToMove}, messages_in=${c.messagesInToMove}, messages_out=${c.messagesOutToMove}, tasks=${c.tasksToMove}, status_events=${c.statusEventsToMove}, seats=${c.seatsToMove}, children=${c.childrenToReparent}, ws_main=${c.workstreamMainToMove}, ws_orch=${c.workstreamOrchestratorToMove}`,
+    `Links to move: ideas=${c.ideaLinksToMove}, labels=${c.labelsToMove}, threads=${c.threadsToMove}, messages_in=${c.messagesInToMove}, messages_out=${c.messagesOutToMove}, tasks=${c.tasksToMove}, status_events=${c.statusEventsToMove}, seats=${c.seatsToMove}, children=${c.childrenToReparent}, ws_main=${c.workstreamMainToMove}, ws_orch=${c.workstreamCoordinatorToMove}`,
   );
 
   if (plan.groups.length > 0) {

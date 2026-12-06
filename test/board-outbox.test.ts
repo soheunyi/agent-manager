@@ -74,9 +74,9 @@ function setupWorkstreams() {
 
   const agents = [mainA, mainB, mainC, agyA, claudeA, agyB, agyC].map((v) => ({ ...v, id: id(v) }));
   const workstreams: WorkstreamView[] = [
-    { id: wsA.id, name: wsA.name, mainId: id(mainA), threadIds: [id(mainA)], orchestratorId: null },
-    { id: wsB.id, name: wsB.name, mainId: id(mainB), threadIds: [id(mainB)], orchestratorId: null },
-    { id: wsC.id, name: wsC.name, mainId: id(mainC), threadIds: [id(mainC)], orchestratorId: null },
+    { id: wsA.id, name: wsA.name, mainId: id(mainA), threadIds: [id(mainA)], coordinatorId: null },
+    { id: wsB.id, name: wsB.name, mainId: id(mainB), threadIds: [id(mainB)], coordinatorId: null },
+    { id: wsC.id, name: wsC.name, mainId: id(mainC), threadIds: [id(mainC)], coordinatorId: null },
   ];
   const boardSeats = reg.boards.listAllSeatViews(agents);
   const snapshot: Snapshot = { generatedAt: T0, agents, health: [], workstreams, boardSeats };

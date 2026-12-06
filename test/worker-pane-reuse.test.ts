@@ -302,7 +302,7 @@ function setupWorld() {
   const contract = installDispatchContract(reg);
   const fake = createFakeHerdr({ wsId: "w8", wsLabel: "AM", orchPane: "w8:p1", orchCwd: "/repo" });
 
-  // Seed Main thread (claude-app) and Orchestrator (herdr w8:p1)
+  // Seed Main thread (claude-app) and Coordinator (herdr w8:p1)
   let now = T0;
   const mainView: AgentView = {
     id: "",
@@ -325,7 +325,7 @@ function setupWorld() {
   const orchId = rows0.get(orchRaw.key)!.id;
 
   const wsRow = reg.createWorkstream("AM", mainId, now);
-  reg.setOrchestrator(wsRow.id, orchId);
+  reg.setCoordinator(wsRow.id, orchId);
   const ideaRow = reg.addIdea(wsRow.id, "Step 6", "Wire dispatch", "user", false, now);
 
   let currentSnapshot: Snapshot = { generatedAt: now, agents: [], health: [], usage: [usageOf("claude", 70), usageOf("codex", 60), usageOf("agy", 80)] };
@@ -356,7 +356,7 @@ function setupWorld() {
     }));
     const workstreams: WorkstreamView[] = reg
       .listWorkstreams()
-      .map((w) => ({ id: w.id, name: w.name, mainId: w.main_agent_id, threadIds: w.thread_ids, orchestratorId: w.orchestrator_id ?? null }));
+      .map((w) => ({ id: w.id, name: w.name, mainId: w.main_agent_id, threadIds: w.thread_ids, coordinatorId: w.coordinator_id ?? null }));
     const ideas: IdeaView[] = reg.listIdeas().map((i) => ({
       id: i.id,
       workstreamId: i.workstream_id,

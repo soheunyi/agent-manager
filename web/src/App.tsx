@@ -12,6 +12,7 @@ import {
   patchAgent,
   patchWorkstream,
   removeWorkstreamThread,
+  readWireSnapshot,
   setToken,
 } from "./api.ts";
 import { AppNote, Conversation } from "./Conversation.tsx";
@@ -66,7 +67,7 @@ const STATUS_LABEL: Record<AgentStatus, string> = {
 
 const ROLE_LABEL: Record<Role, string> = {
   "user-interface": "UI",
-  orchestrator: "orchestrator",
+  coordinator: "coordinator",
   executor: "executor",
   reviewer: "reviewer",
   unassigned: "unassigned",
@@ -120,7 +121,7 @@ function useSnapshot(): { snapshot: Snapshot | null; conn: Conn; fixtureError: s
     const es = new EventSource(`/api/events?token=${encodeURIComponent(token)}`);
     es.onopen = () => setConn("live");
     es.onmessage = (e: MessageEvent<string>) => {
-      setSnapshot(JSON.parse(e.data) as Snapshot);
+      setSnapshot(readWireSnapshot(e.data));
       setConn("live");
     };
     es.onerror = () => setConn("lost");
@@ -225,8 +226,8 @@ function placeChip(p: Place): ReactNode {
       ) : (
         <span className="idea-badge for" title="A thread of this workstream that is not linked to an idea yet">thread, no idea yet</span>
       );
-    case "orchestrator":
-      return <span className="role r-orchestrator" title="The workstream's orchestrator: it handles all communication">orchestrator</span>;
+    case "coordinator":
+      return <span className="role r-coordinator" title="The workstream's coordinator: it handles all communication">coordinator</span>;
     case "advisor":
       return (
         <span className="role r-advisor" title={advisorPlaceTitle(p.seatLabel, p.seatName, p.ws.name)}>
@@ -235,7 +236,7 @@ function placeChip(p: Place): ReactNode {
       );
     case "worker":
       return (
-        <span className="idea-badge for" title="The orchestrator put this worker on this idea">
+        <span className="idea-badge for" title="The coordinator put this worker on this idea">
           {p.idea ? `for: ${p.idea}` : "for: the whole workstream"}
           {p.label ? ` · ${p.label}` : ""}
         </span>
@@ -307,7 +308,7 @@ interface RowProps {
   setEditing: (key: string | null) => void;
   allAgents: AgentView[];
   flash: Flash;
-  /** The agent's place (4.15): Main, idea thread, orchestrator, worker, subagent or not linked. */
+  /** The agent's place (4.15): Main, idea thread, coordinator, worker, subagent or not linked. */
   place: (a: AgentView) => Place;
   /** Makes `parent` the current parent of `worker` (drag and drop). */
   reassign: (worker: AgentView, parent: AgentView) => void;
@@ -918,8 +919,8 @@ export function App() {
               <h2
                 title={
                   ws
-                    ? "Workstream: Main, the idea threads, the orchestrator, advisors, its workers and their subagents."
-                    : "Agents in no workstream. Link a thread to an idea on the map, or let an orchestrator assign a worker."
+                    ? "Workstream: Main, the idea threads, the coordinator, advisors, its workers and their subagents."
+                    : "Agents in no workstream. Link a thread to an idea on the map, or let a coordinator assign a worker."
                 }
               >
                 {ws ? ws.name : "Not linked"}

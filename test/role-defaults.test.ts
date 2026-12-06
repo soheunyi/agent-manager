@@ -1,5 +1,5 @@
 // Role defaults (config/worker-defaults.json): default model and effort per role and provider.
-// Executors get them through dispatch; orchestrators get them when the server starts one.
+// Executors get them through dispatch; coordinators get them when the server starts one.
 
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -10,7 +10,7 @@ import {
   type StartInPaneInput,
 } from "../server/dispatch.ts";
 import { HerdrError, roleAgentName, startInFreshShell } from "../server/herdr.ts";
-import { orchestratorHerdrKind, effortArgs, loadRoleDefaults, orchestratorLaunchArgs, parseRoleDefaults } from "../server/roleDefaults.ts";
+import { coordinatorHerdrKind, effortArgs, loadRoleDefaults, coordinatorLaunchArgs, parseRoleDefaults } from "../server/roleDefaults.ts";
 import type { ProviderUsage } from "../shared/types.ts";
 
 const NOW = 1_800_000_000_000;
@@ -47,7 +47,7 @@ describe("role defaults file", () => {
     const d = loadRoleDefaults(undefined, () => {
       throw new Error("the defaults file must load");
     });
-    for (const map of [d.orchestrator, d.executor.light, d.executor.heavy]) {
+    for (const map of [d.coordinator, d.executor.light, d.executor.heavy]) {
       for (const kind of ["claude", "codex", "agy"] as const) expect(map[kind]?.model, kind).toBeTruthy();
     }
     expect(d.heavyMinHeadroom).toBeGreaterThanOrEqual(0);
@@ -60,14 +60,14 @@ describe("role defaults file", () => {
         reviewer: { claude: { model: "opus" } },
         heavyMinHeadroom: 250,
       }),
-    ).toEqual({ orchestrator: {}, executor: { light: { codex: { model: "m" } }, heavy: {} }, heavyMinHeadroom: 100 });
-    expect(parseRoleDefaults(null)).toEqual({ orchestrator: {}, executor: { light: {}, heavy: {} }, heavyMinHeadroom: 30 });
+    ).toEqual({ coordinator: {}, executor: { light: { codex: { model: "m" } }, heavy: {} }, heavyMinHeadroom: 100 });
+    expect(parseRoleDefaults(null)).toEqual({ coordinator: {}, executor: { light: {}, heavy: {} }, heavyMinHeadroom: 30 });
   });
 
   it("a missing file gives empty defaults and logs once", () => {
     const logs: string[] = [];
     expect(loadRoleDefaults("/nonexistent/worker-defaults.json", (m) => logs.push(m))).toEqual({
-      orchestrator: {},
+      coordinator: {},
       executor: { light: {}, heavy: {} },
       heavyMinHeadroom: 30,
     });
@@ -75,19 +75,19 @@ describe("role defaults file", () => {
   });
 });
 
-describe("effort and orchestrator launch args", () => {
+describe("effort and coordinator launch args", () => {
   it("makes legal launch names from display names including 705 TA", () => {
-    expect(roleAgentName("orch", "705 TA")).toBe("orch-705-ta");
+    expect(roleAgentName("coord", "705 TA")).toBe("coord-705-ta");
     expect(roleAgentName("adv", "ML Review")).toBe("adv-ml-review");
     for (const label of ["???", "한글", "CAPS & spaces!".repeat(8)]) {
-      expect(roleAgentName("orch", label)).toMatch(/^[a-z][a-z0-9_-]{0,31}$/);
+      expect(roleAgentName("coord", label)).toMatch(/^[a-z][a-z0-9_-]{0,31}$/);
     }
   });
 
   it("launches the CLI provider for agy-cli and accepts the previous client spelling", () => {
-    expect(orchestratorHerdrKind("agy-cli")).toBe("agy");
-    expect(orchestratorHerdrKind("agy")).toBe("agy");
-    expect(orchestratorHerdrKind("agy-app")).toBeNull();
+    expect(coordinatorHerdrKind("agy-cli")).toBe("agy");
+    expect(coordinatorHerdrKind("agy")).toBe("agy");
+    expect(coordinatorHerdrKind("agy-app")).toBeNull();
   });
 
   it("retries an explicit shell-readiness refusal and never retries an ambiguous launch timeout", async () => {
@@ -106,11 +106,11 @@ describe("effort and orchestrator launch args", () => {
     expect(effortArgs("codex", undefined)).toEqual([]);
   });
 
-  it("builds orchestrator args from the orchestrator defaults", () => {
-    const d = parseRoleDefaults({ orchestrator: { codex: { model: "gpt-6.2-astra", effort: "high" }, agy: { model: "gemini-4-neon-xhigh" } } });
-    expect(orchestratorLaunchArgs(d, "codex")).toEqual(["--model", "gpt-6.2-astra", "-c", 'model_reasoning_effort="high"']);
-    expect(orchestratorLaunchArgs(d, "agy")).toEqual(["--model", "gemini-4-neon-xhigh"]);
-    expect(orchestratorLaunchArgs(d, "claude")).toEqual([]);
+  it("builds coordinator args from the coordinator defaults", () => {
+    const d = parseRoleDefaults({ coordinator: { codex: { model: "gpt-6.2-astra", effort: "high" }, agy: { model: "gemini-4-neon-xhigh" } } });
+    expect(coordinatorLaunchArgs(d, "codex")).toEqual(["--model", "gpt-6.2-astra", "-c", 'model_reasoning_effort="high"']);
+    expect(coordinatorLaunchArgs(d, "agy")).toEqual(["--model", "gemini-4-neon-xhigh"]);
+    expect(coordinatorLaunchArgs(d, "claude")).toEqual([]);
   });
 });
 

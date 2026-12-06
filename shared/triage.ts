@@ -187,11 +187,11 @@ export function computeCanonicalAttentionRollups(
       addDirect(a.ideaId, att);
     }
   }
-  // Workstream top-level threads & orchestrator attach to the workstream root.
+  // Workstream top-level threads & coordinator attach to the workstream root.
   for (const ws of workstreams) {
     const rootAgentIds = new Set<string>(ws.threadIds ?? []);
     if (ws.mainId) rootAgentIds.add(ws.mainId);
-    if (ws.orchestratorId) rootAgentIds.add(ws.orchestratorId);
+    if (ws.coordinatorId) rootAgentIds.add(ws.coordinatorId);
     for (const aid of rootAgentIds) {
       const a = agentById.get(aid);
       if (!a) continue;
@@ -229,4 +229,54 @@ export function computeCanonicalAttentionRollups(
 
   const allMarkReadItems = collectMarkItems(Object.values(triage.bySessionId)).markReadItems;
   return { byIdeaId, byWorkstreamId, allMarkReadItems };
+}
+
+/** What Search & Triage covers: idea chats only (the default in the page) or every indexed session. */
+export type TriageScope = "ideas" | "all";
+
+/**
+ * Agent ids of the idea chats: each workstream's Main and its linked idea threads.
+ * Workers also carry an ideaId, so ideaId alone does not mark an idea chat.
+ */
+export function ideaChatAgentIds(workstreams: readonly WorkstreamView[]): Set<string> {
+  const ids = new Set<string>();
+  for (const ws of workstreams) {
+    if (ws.mainId) ids.add(ws.mainId);
+    for (const tid of ws.threadIds ?? []) ids.add(tid);
+  }
+  return ids;
+}
+
+/** Agent keys of the idea chats among the given agents. */
+export function ideaChatAgentKeys(agents: readonly AgentView[], workstreams: readonly WorkstreamView[]): Set<string> {
+  const ids = ideaChatAgentIds(workstreams);
+  const keys = new Set<string>();
+  for (const a of agents) {
+    if (a.id && ids.has(a.id)) keys.add(a.key);
+  }
+  return keys;
+}
+
+export interface ScopedTriage extends RollupAttention {
+  /** Sessions in scope (any coverage), unsorted. */
+  sessions: SessionAttentionView[];
+}
+
+/**
+ * Sessions of the triage snapshot in the given scope, with their unread and new totals and the
+ * displayed high-water items for a safe bulk Mark-as-read of exactly those sessions.
+ */
+export function scopeTriageSessions(
+  triage: AttentionTriageSnapshot | undefined,
+  agents: readonly AgentView[],
+  workstreams: readonly WorkstreamView[],
+  scope: TriageScope,
+): ScopedTriage {
+  const all = triage ? Object.values(triage.bySessionId) : [];
+  let sessions = all;
+  if (scope === "ideas") {
+    const keys = ideaChatAgentKeys(agents, workstreams);
+    sessions = all.filter((s) => s.agentKey !== null && keys.has(s.agentKey));
+  }
+  return { ...collectMarkItems(sessions), sessions };
 }

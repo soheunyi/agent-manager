@@ -79,8 +79,8 @@ function buildFixture(dbFile = ":memory:") {
   // Workstreams
   const ws1 = reg.createWorkstream("research", id(main1), T0);
   const ws2 = reg.createWorkstream("other-project", id(main2), T0);
-  reg.setOrchestrator(ws1.id, id(orch1));
-  reg.setOrchestrator(ws2.id, id(orch2));
+  reg.setCoordinator(ws1.id, id(orch1));
+  reg.setCoordinator(ws2.id, id(orch2));
   reg.addThread(ws1.id, id(threadDetached), T0);
   reg.addThread(ws1.id, id(threadExtra), T0);
 
@@ -102,7 +102,7 @@ function buildFixture(dbFile = ":memory:") {
   // Ideas in ws2
   const ideaWs2 = reg.addIdea(ws2.id, "WS2 Idea", "Other workstream", "user", false, T0 + 9);
 
-  // Bind user-linked threads and orchestrator-assigned worker
+  // Bind user-linked threads and coordinator-assigned worker
   reg.setAgentIdea(id(threadA), ideaA.id, "user", T0);
   reg.setAgentIdea(id(threadB), ideaB.id, "user", T0);
   reg.setAgentIdea(id(threadChild), ideaChild.id, "user", T0);
@@ -136,7 +136,7 @@ function buildFixture(dbFile = ":memory:") {
       name: w.name,
       mainId: w.main_agent_id,
       threadIds: w.thread_ids,
-      orchestratorId: w.orchestrator_id ?? null,
+      coordinatorId: w.coordinator_id ?? null,
     }));
 
   const spies = {
@@ -393,10 +393,10 @@ describe("M5b live membership revalidation and strict passive wake:false enforce
       }),
     ).toThrow(/only has assigned worker/);
 
-    // 7. Non-thread senders rejected (worker, orchestrator, advisor, subagent, unlinked, detached)
+    // 7. Non-thread senders rejected (worker, coordinator, advisor, subagent, unlinked, detached)
     for (const [label, sender] of [
       ["worker", f.agents.workerOnly.key],
-      ["orchestrator", f.agents.orch1.key],
+      ["coordinator", f.agents.orch1.key],
       ["advisor", f.agents.advisor1.key],
       ["subagent", f.agents.subagentA.key],
       ["unlinked", f.agents.unlinked.key],
@@ -566,7 +566,7 @@ describe("M5b noReply terminal disposition & inbox pickup formatting", () => {
     f.reg.logMessage({
       from_agent_id: f.id(f.agents.orch1),
       to_agent_id: f.id(f.agents.main1),
-      text: "Legacy orchestrator report",
+      text: "Legacy coordinator report",
       sent_at: T0 + 500,
       via: "am",
       outcome: "queued",
@@ -618,7 +618,7 @@ describe("M5b message-time endpoint/link snapshots, pull-only health digest, and
     });
   });
 
-  it("surfaces pull-only 1-line peerDigest in op:'health' with zero orchestrator wakes and no false thread-waiting alarms", () => {
+  it("surfaces pull-only 1-line peerDigest in op:'health' with zero coordinator wakes and no false thread-waiting alarms", () => {
     const f = buildFixture();
     const h0 = ideaAction(f.makeCtx(T0 + 2000), { actor: f.agents.orch1.key, op: "health" }) as {
       peerDigest: string;
@@ -791,11 +791,11 @@ describe("M5b HTTP routes & legacy POST /api/act/send preservation", () => {
     const toPane = await sendMessage(f.makeCtx(), {
       from: f.agents.main1.key,
       to: f.agents.orch1.key,
-      text: "Legacy message to orchestrator pane",
+      text: "Legacy message to coordinator pane",
     });
     expect(toPane.via).toBe("am");
     expect(toPane.outcome).toBe("submitted");
-    expect(f.spies.prompt).toHaveBeenCalledWith("w1:p1", "Legacy message to orchestrator pane");
+    expect(f.spies.prompt).toHaveBeenCalledWith("w1:p1", "Legacy message to coordinator pane");
   });
 });
 

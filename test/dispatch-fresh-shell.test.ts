@@ -1,6 +1,6 @@
 // A dispatch into a just-split pane failed with "agent_pane_busy: agent target pane w8:pK is not an
 // available shell" (incident 2026-12-05-0058): the shell was still loading. Worker starts must wait
-// that out like orchestrator starts do, and still rename past a stale name in the same pane.
+// that out like coordinator starts do, and still rename past a stale name in the same pane.
 
 import { expect, test } from "vitest";
 import { HerdrError } from "../server/herdr.ts";

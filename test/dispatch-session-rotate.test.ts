@@ -329,7 +329,7 @@ function setupWorld(opts?: {
   let wsRow = reg.listWorkstreams()[0];
   let ideaRow = reg.listIdeas()[0];
   let mainId = wsRow?.main_agent_id ?? "";
-  let orchId = wsRow?.orchestrator_id ?? "";
+  let orchId = wsRow?.coordinator_id ?? "";
 
   if (opts?.seed !== false && !wsRow) {
     const orchRaw = herdrAgentToView(fake.agents[0]!);
@@ -337,7 +337,7 @@ function setupWorld(opts?: {
     mainId = rows0.get(mainView.key)!.id;
     orchId = rows0.get(orchRaw.key)!.id;
     wsRow = { ...reg.createWorkstream("AM", mainId, now), thread_ids: [mainId] };
-    reg.setOrchestrator(wsRow.id, orchId);
+    reg.setCoordinator(wsRow.id, orchId);
     ideaRow = reg.addIdea(wsRow.id, "Step 6", "Wire dispatch", "user", false, now);
   }
 
@@ -390,7 +390,7 @@ function setupWorld(opts?: {
     }));
     const workstreams: WorkstreamView[] = reg
       .listWorkstreams()
-      .map((w) => ({ id: w.id, name: w.name, mainId: w.main_agent_id, threadIds: w.thread_ids, orchestratorId: w.orchestrator_id ?? null }));
+      .map((w) => ({ id: w.id, name: w.name, mainId: w.main_agent_id, threadIds: w.thread_ids, coordinatorId: w.coordinator_id ?? null }));
     const ideas: IdeaView[] = reg.listIdeas().map((i) => ({
       id: i.id,
       workstreamId: i.workstream_id,

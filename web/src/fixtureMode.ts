@@ -89,7 +89,7 @@ import {
   TODO_UNDO_LIMIT,
 } from "../../shared/types.ts";
 import { parseMetricsJsonl } from "../../shared/experimentMetrics.ts";
-import { resolveAgentSessionJoins } from "../../shared/triage.ts";
+import { ideaChatAgentIds, resolveAgentSessionJoins } from "../../shared/triage.ts";
 import { listEligibleRouterDestinations, scoreRouterCandidates } from "../../shared/router.ts";
 import type { TimelineResponse } from "../../shared/timeline.ts";
 import { loadFixtureDataset, type FixtureDataset } from "./fixtures/m1aFixtures.ts";
@@ -878,14 +878,14 @@ export class FixtureStore {
         name: trimmed,
         mainId: mainAgentId ?? null,
         threadIds: mainAgentId ? [mainAgentId] : [],
-        orchestratorId: null,
+        coordinatorId: null,
       };
       this.snapshot.workstreams = [...(this.snapshot.workstreams ?? []), ws];
       this.snapshot.generatedAt = Date.now();
       this.emit();
       return { id, name: trimmed } as T;
     }
-    const wsMatch = pathname.match(/^\/api\/workstreams\/([^/]+)(?:\/(threads|orchestrator|board)(?:\/([^/]+))?)?$/);
+    const wsMatch = pathname.match(/^\/api\/workstreams\/([^/]+)(?:\/(threads|coordinator|main-handoff|board)(?:\/([^/]+))?)?$/);
     if (wsMatch) {
       const wsId = decodeURIComponent(wsMatch[1]!);
       const sub = wsMatch[2];
@@ -894,13 +894,13 @@ export class FixtureStore {
       if (!ws) throw new Error(`Fixture workstream not found: ${wsId}`);
 
       if (!sub && method === "PATCH") {
-        const patch = (body ?? {}) as { name?: string; mainAgentId?: string | null; orchestratorId?: string | null };
+        const patch = (body ?? {}) as { name?: string; mainAgentId?: string | null; coordinatorId?: string | null };
         if (patch.name !== undefined) ws.name = patch.name;
         if (patch.mainAgentId !== undefined) {
           ws.mainId = patch.mainAgentId;
           if (patch.mainAgentId && !ws.threadIds.includes(patch.mainAgentId)) ws.threadIds.push(patch.mainAgentId);
         }
-        if (patch.orchestratorId !== undefined) ws.orchestratorId = patch.orchestratorId;
+        if (patch.coordinatorId !== undefined) ws.coordinatorId = patch.coordinatorId;
         this.snapshot.generatedAt = Date.now();
         this.emit();
         return { ok: true } as T;
@@ -943,9 +943,29 @@ export class FixtureStore {
         this.emit();
         return { ok: true } as T;
       }
-      if (sub === "orchestrator" && method === "POST") {
+      if (sub === "coordinator" && sub2 === "rotate" && method === "POST") {
+        const reason = String((body as { reason?: unknown } | undefined)?.reason ?? "manual rotation");
+        return {
+          rotated: `[fixture] simulated coordinator rotation for ${ws.name} (${reason})`,
+          pane: "w1:p1",
+          reason,
+          handoffLines: 6,
+        } as T;
+      }
+      if (sub === "coordinator" && method === "POST") {
         const kind = String((body as { kind?: unknown } | undefined)?.kind ?? "claude");
-        return { opened: `[fixture] simulated ${kind} orchestrator for ${ws.name}` } as T;
+        return { opened: `[fixture] simulated ${kind} coordinator for ${ws.name}` } as T;
+      }
+      if (sub === "main-handoff" && method === "GET") {
+        const main = ws.mainId ? this.snapshot.agents.find((a) => a.id === ws.mainId) : null;
+        return {
+          workstreamId: ws.id,
+          workstreamName: ws.name,
+          mainTitle: main?.title ?? null,
+          handoff: `# Main Handoff: ${ws.name}\n\n[fixture] Ready to paste into a new Main chat.`,
+          turnCount: 0,
+          generatedAt: Date.now(),
+        } as T;
       }
       if (sub === "board" && !sub2 && method === "GET") {
         const existing = this.boards[wsId];
@@ -1162,7 +1182,7 @@ export class FixtureStore {
         const msg: MessageView = {
           id: 2000 + this.nextId++,
           fromAgentId: null,
-          text: `[fixture] Sent idea ${id} to orchestrator`,
+          text: `[fixture] Sent idea ${id} to coordinator`,
           sentAt: Date.now(),
           via: "web",
           outcome: "submitted",
@@ -2382,6 +2402,7 @@ export class FixtureStore {
       const q = (url.searchParams.get("q") ?? "").trim().toLowerCase();
       const wsFilter = url.searchParams.get("workstreamId");
       const sidFilter = url.searchParams.get("sessionId");
+      const ideaIds = url.searchParams.get("scope") === "ideas" ? ideaChatAgentIds(this.snapshot.workstreams ?? []) : null;
       const limit = Math.max(1, Math.min(100, Number(url.searchParams.get("limit") ?? 30) || 30));
       if (!q) return { query: "", hits: [], total: 0 } as T;
       const joins = resolveAgentSessionJoins(this.snapshot.agents);
@@ -2394,7 +2415,7 @@ export class FixtureStore {
       const wsByAgent = new Map<string, string>();
       for (const w of this.snapshot.workstreams ?? []) {
         if (w.mainId) wsByAgent.set(w.mainId, w.id);
-        if (w.orchestratorId) wsByAgent.set(w.orchestratorId, w.id);
+        if (w.coordinatorId) wsByAgent.set(w.coordinatorId, w.id);
         for (const tid of w.threadIds) wsByAgent.set(tid, w.id);
       }
       const hits: TranscriptSearchHit[] = [];
@@ -2404,6 +2425,7 @@ export class FixtureStore {
         const agent = agentBySid.get(m.sessionId);
         const workstreamId = (agent?.ideaId ? wsByIdea.get(agent.ideaId) : null) ?? (agent ? wsByAgent.get(agent.id) ?? null : null);
         if (wsFilter && workstreamId !== wsFilter) continue;
+        if (ideaIds && !(agent?.id && ideaIds.has(agent.id))) continue;
         hits.push({
           seq: m.seq,
           sessionId: m.sessionId,

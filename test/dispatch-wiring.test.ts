@@ -301,7 +301,7 @@ function setupWorld() {
   const contract = installDispatchContract(reg);
   const fake = createFakeHerdr({ wsId: "w8", wsLabel: "AM", orchPane: "w8:p1", orchCwd: "/repo" });
 
-  // Seed Main thread (claude-app) and Orchestrator (herdr w8:p1)
+  // Seed Main thread (claude-app) and Coordinator (herdr w8:p1)
   let now = T0;
   const mainView: AgentView = {
     id: "",
@@ -324,7 +324,7 @@ function setupWorld() {
   const orchId = rows0.get(orchRaw.key)!.id;
 
   const wsRow = reg.createWorkstream("AM", mainId, now);
-  reg.setOrchestrator(wsRow.id, orchId);
+  reg.setCoordinator(wsRow.id, orchId);
   const ideaRow = reg.addIdea(wsRow.id, "Step 6", "Wire dispatch", "user", false, now);
 
   let currentSnapshot: Snapshot = { generatedAt: now, agents: [], health: [], usage: [usageOf("claude", 70), usageOf("codex", 60), usageOf("agy", 80)] };
@@ -355,7 +355,7 @@ function setupWorld() {
     }));
     const workstreams: WorkstreamView[] = reg
       .listWorkstreams()
-      .map((w) => ({ id: w.id, name: w.name, mainId: w.main_agent_id, threadIds: w.thread_ids, orchestratorId: w.orchestrator_id ?? null }));
+      .map((w) => ({ id: w.id, name: w.name, mainId: w.main_agent_id, threadIds: w.thread_ids, coordinatorId: w.coordinator_id ?? null }));
     const ideas: IdeaView[] = reg.listIdeas().map((i) => ({
       id: i.id,
       workstreamId: i.workstream_id,
@@ -440,14 +440,14 @@ function setupWorld() {
 }
 
 describe("Round 2 dispatch wiring", () => {
-  it("enforces orchestrator-only op:'dispatch', validates fields, and launches into workers tab without in-flight false alerts", async () => {
+  it("enforces coordinator-only op:'dispatch', validates fields, and launches into workers tab without in-flight false alerts", async () => {
     const w = setupWorld();
     await w.refresh();
 
-    // Non-orchestrator refused
+    // Non-coordinator refused
     await expect(
       ideaAction(w.actionCtx(), { actor: "claude-app:main-1", op: "dispatch", brief: "hi", label: "b1" }),
-    ).rejects.toThrow(/only a workstream's orchestrator/);
+    ).rejects.toThrow(/only a workstream's coordinator/);
 
     // Missing brief/label refused
     await expect(
@@ -794,12 +794,12 @@ describe("Round 2 dispatch wiring", () => {
     expect(stuckKeys).toEqual([["enter"], ["ctrl+c", "ctrl+c"], ["ctrl+d"]]);
   });
 
-  it("carries requesting actor provenance across overlapping orchestrators and queued drains", async () => {
+  it("carries requesting actor provenance across overlapping coordinators and queued drains", async () => {
     const reg = new Registry(":memory:");
     const contract = installDispatchContract(reg);
     let now = T0;
 
-    // Two independent workstreams with distinct orchestrators (orch-1 on w1:p1, orch-2 on w2:p1)
+    // Two independent workstreams with distinct coordinators (orch-1 on w1:p1, orch-2 on w2:p1)
     const fake1 = createFakeHerdr({ wsId: "w1", wsLabel: "WS1", orchPane: "w1:p1", orchCwd: "/repo1" });
     const fake2 = createFakeHerdr({ wsId: "w2", wsLabel: "WS2", orchPane: "w2:p1", orchCwd: "/repo2" });
 
@@ -927,7 +927,7 @@ describe("Round 2 dispatch wiring", () => {
       }));
       const workstreams: WorkstreamView[] = reg
         .listWorkstreams()
-        .map((w) => ({ id: w.id, name: w.name, mainId: w.main_agent_id, threadIds: w.thread_ids, orchestratorId: w.orchestrator_id ?? null }));
+        .map((w) => ({ id: w.id, name: w.name, mainId: w.main_agent_id, threadIds: w.thread_ids, coordinatorId: w.coordinator_id ?? null }));
       reg.recordStatuses(agents, now);
       currentSnapshot = { ...currentSnapshot, generatedAt: now, agents, workstreams };
     };
@@ -939,8 +939,8 @@ describe("Round 2 dispatch wiring", () => {
     const o2Id = currentSnapshot.agents.find((a) => livePaneOf(a) === "w2:p1")!.id;
     const ws1 = reg.createWorkstream("WS1", m1Id, now);
     const ws2 = reg.createWorkstream("WS2", m2Id, now);
-    reg.setOrchestrator(ws1.id, o1Id);
-    reg.setOrchestrator(ws2.id, o2Id);
+    reg.setCoordinator(ws1.id, o1Id);
+    reg.setCoordinator(ws2.id, o2Id);
     await refresh();
 
     const runtime = createDispatchRuntime({

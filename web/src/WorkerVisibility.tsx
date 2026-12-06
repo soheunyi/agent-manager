@@ -111,7 +111,7 @@ function FocusPaneButton({
 
 /**
  * Page banner for blocked server-dispatched workers that `Alerts` would skip because they are not
- * placed as a workstream `worker` or `orchestrator` (for example, unlinked workers).
+ * placed as a workstream `worker` or `coordinator` (for example, unlinked workers).
  */
 export function BlockedDispatchAlerts({
   agents,

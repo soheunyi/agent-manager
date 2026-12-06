@@ -93,7 +93,7 @@ describe("queue for desktop-app threads", () => {
     expect(m).toMatchObject({ outcome: "error", error: expect.stringMatching(/stopped/) });
   });
 
-  it("tells the orchestrator how each thread picks the message up", () => {
+  it("tells the coordinator how each thread picks the message up", () => {
     const { agents } = setup();
     expect(agents.map(reachOf).map((r) => (r.via === "queue" ? `queue:${r.pickup}` : r.via))).toEqual([
       "herdr",

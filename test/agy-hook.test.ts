@@ -143,14 +143,14 @@ describe("Antigravity PreInvocation plugin hook", () => {
     const seen: Array<{ url: string; auth: string | undefined }> = [];
     let unread =
       "[Agent Manager] 1 message queued for you while you were idle. To reply, use the agent-manager skill (send) with the sender's ref.\n" +
-      "- from Orchestrator (ref w8:p1), 12/3/2026: MARKER-ONCE-42";
+      "- from Coordinator (ref w8:p1), 12/3/2026: MARKER-ONCE-42";
 
     const srv = await startServer((req, res) => {
       seen.push({ url: req.url ?? "", auth: req.headers.authorization });
       res.writeHead(200, { "Content-Type": "application/json" });
       const text = unread;
       unread = "";
-      res.end(JSON.stringify({ agent: "agy-app:conv-abc", messages: text ? [{ from: "Orchestrator", fromRef: "w8:p1", text: "MARKER-ONCE-42", sentAt: 1 }] : [], text }));
+      res.end(JSON.stringify({ agent: "agy-app:conv-abc", messages: text ? [{ from: "Coordinator", fromRef: "w8:p1", text: "MARKER-ONCE-42", sentAt: 1 }] : [], text }));
     });
 
     const input = JSON.stringify({ conversationId: "conv-abc", invocationNum: 1, hookEventName: "PreInvocation" });
@@ -162,7 +162,7 @@ describe("Antigravity PreInvocation plugin hook", () => {
       injectSteps: [{ userMessage: expect.stringContaining("MARKER-ONCE-42") }],
     });
     expect(parsedFirst.injectSteps![0]).not.toHaveProperty("systemMessage");
-    expect(parsedFirst.injectSteps![0]!.userMessage).toContain("from Orchestrator (ref w8:p1)");
+    expect(parsedFirst.injectSteps![0]!.userMessage).toContain("from Coordinator (ref w8:p1)");
     expect(first.stdout + first.stderr).not.toContain(token);
 
     // Repeated invocation on the same conversation gets {} because the message was already marked read.

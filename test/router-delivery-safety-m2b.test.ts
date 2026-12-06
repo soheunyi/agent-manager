@@ -96,7 +96,7 @@ function setupFixture() {
     name: ws.name,
     mainId: agDesktop.id,
     threadIds: [agDesktop.id, agPane.id],
-    orchestratorId: null,
+    coordinatorId: null,
   };
   const ideaView = makeIdea(idea.id, ws.id, idea.name);
 

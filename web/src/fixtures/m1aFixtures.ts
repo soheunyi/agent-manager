@@ -114,32 +114,32 @@ export function buildDefaultM1aDataset(name = "default"): FixtureDataset {
     name: "Atlas Shell Workspace",
     mainId: "ag-ord-main",
     threadIds: ["ag-ord-main", "ag-ord-idea-ui"],
-    orchestratorId: "ag-ord-orch",
+    coordinatorId: "ag-ord-orch",
   };
   const wsPending: WorkstreamView = {
     id: "ws-pending",
     name: "Pending Approvals Queue",
     mainId: "ag-pend-main",
     threadIds: ["ag-pend-main"],
-    orchestratorId: "ag-pend-orch",
+    coordinatorId: "ag-pend-orch",
   };
   const wsDoneDesc: WorkstreamView = {
     id: "ws-done-desc",
     name: "Done Parent With Open Child",
     mainId: "ag-dd-main",
     threadIds: ["ag-dd-main"],
-    orchestratorId: "ag-dd-orch",
+    coordinatorId: "ag-dd-orch",
   };
   const wsWide30: WorkstreamView = {
     id: "ws-wide-30",
     name: "Wide 30-Leaf Stress Map",
     mainId: "ag-w30-main",
     threadIds: ["ag-w30-main"],
-    orchestratorId: "ag-w30-orch",
+    coordinatorId: "ag-w30-orch",
   };
 
   const agents: AgentView[] = [
-    // Workstream 1: Ordinary (Main, linked idea thread, orchestrator, working worker, blocked worker, advisor seats)
+    // Workstream 1: Ordinary (Main, linked idea thread, coordinator, working worker, blocked worker, advisor seats)
     baseAgent({
       id: "ag-ord-main",
       key: "agy-app:fixture-ord-main",
@@ -175,9 +175,9 @@ export function buildDefaultM1aDataset(name = "default"): FixtureDataset {
       location: { kind: "herdr", paneId: "w1:p1" },
       source: "herdr",
       kind: "codex",
-      title: "Atlas Shell Orchestrator",
+      title: "Atlas Shell Coordinator",
       status: "idle",
-      role: "orchestrator",
+      role: "coordinator",
       herdr: {
         paneId: "w1:p1",
         workspaceId: "w1",
@@ -272,9 +272,9 @@ export function buildDefaultM1aDataset(name = "default"): FixtureDataset {
       location: { kind: "herdr", paneId: "w2:p1" },
       source: "herdr",
       kind: "codex",
-      title: "Approvals Orchestrator",
+      title: "Approvals Coordinator",
       status: "idle",
-      role: "orchestrator",
+      role: "coordinator",
       herdr: {
         paneId: "w2:p1",
         workspaceId: "w2",
@@ -305,9 +305,9 @@ export function buildDefaultM1aDataset(name = "default"): FixtureDataset {
       location: { kind: "herdr", paneId: "w3:p1" },
       source: "herdr",
       kind: "codex",
-      title: "Lineage Orchestrator",
+      title: "Lineage Coordinator",
       status: "idle",
-      role: "orchestrator",
+      role: "coordinator",
       herdr: {
         paneId: "w3:p1",
         workspaceId: "w3",
@@ -338,9 +338,9 @@ export function buildDefaultM1aDataset(name = "default"): FixtureDataset {
       location: { kind: "herdr", paneId: "w4:p1" },
       source: "herdr",
       kind: "codex",
-      title: "Stress Map Orchestrator",
+      title: "Stress Map Coordinator",
       status: "idle",
-      role: "orchestrator",
+      role: "coordinator",
       herdr: {
         paneId: "w4:p1",
         workspaceId: "w4",
@@ -766,7 +766,7 @@ export function buildDefaultM1aDataset(name = "default"): FixtureDataset {
   const outputs: Record<string, string> = {
     "ag-ord-worker-1": "[fixture] Running synthetic layout sweep across 360px, 540px, 840px, 900px, 1120px, 1440px...\n[fixture] Zero horizontal overflow detected.",
     "ag-ord-worker-2": "[fixture] Waiting for approval: synthetic accessibility check.",
-    "ag-ord-orch": "[fixture] Orchestrator idle in synthetic mode.",
+    "ag-ord-orch": "[fixture] Coordinator idle in synthetic mode.",
   };
 
   const timeline: TimelineResponse = {
@@ -973,7 +973,7 @@ export function loadFixtureDataset(datasetName: string): FixtureDataset | null {
   const ws = workstreams[0]!;
   const keepAgentIds = new Set<string>([
     ...ws.threadIds,
-    ...(ws.orchestratorId ? [ws.orchestratorId] : []),
+    ...(ws.coordinatorId ? [ws.coordinatorId] : []),
     "ag-unlinked-1",
   ]);
   const agents = full.snapshot.agents.filter(

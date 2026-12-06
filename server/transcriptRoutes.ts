@@ -32,7 +32,7 @@ async function readJsonObj(req: http.IncomingMessage, ctx: TranscriptRouteContex
 
 /**
  * Handles:
- * - GET  /api/search?q=...&workstreamId=...&sessionId=...&limit=...
+ * - GET  /api/search?q=...&workstreamId=...&sessionId=...&limit=...&scope=ideas
  * - GET  /api/history?sessionId=...&beforeSeq=...&limit=...
  * - GET  /api/triage
  * - POST /api/triage/mark-read
@@ -65,10 +65,13 @@ export async function handleTranscriptRoute(
       const workstreamId = url.searchParams.get("workstreamId") ?? undefined;
       const rawLimit = url.searchParams.get("limit");
       const limit = rawLimit !== null ? Number(rawLimit) : undefined;
+      // Only "ideas" narrows the search; any other value keeps every session.
+      const scope = url.searchParams.get("scope") === "ideas" ? ("ideas" as const) : undefined;
       const result = ctx.store.searchMessages(q, ctx.getAgents(), {
         sessionId,
         workstreamId,
         limit,
+        scope,
         workstreams: ctx.getWorkstreams?.(),
         ideas: ctx.getIdeas?.(),
       });

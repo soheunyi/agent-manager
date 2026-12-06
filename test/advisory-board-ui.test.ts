@@ -256,7 +256,7 @@ describe("advisory board timeline model", () => {
 });
 
 describe("advisor place wiring and labeling", () => {
-  const ws: WorkstreamView = { id: "ws1", name: "Theory", mainId: "m1", threadIds: ["m1"], orchestratorId: null };
+  const ws: WorkstreamView = { id: "ws1", name: "Theory", mainId: "m1", threadIds: ["m1"], coordinatorId: null };
   const advisorAgent: AgentView = {
     key: "herdr:w1:p1",
     id: "a1",

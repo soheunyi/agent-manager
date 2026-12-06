@@ -17,6 +17,7 @@ import {
   workstreamWorkerStatus,
 } from "../../shared/following.ts";
 import { placeIndex, workstreamOrder } from "../../shared/places.ts";
+import { getMainHandoff } from "./api.ts";
 import { ago, SOURCE_NAME } from "./format.ts";
 import { partitionSubagents, SHOW_SUBAGENTS_KEY, SUBAGENT_FOLD_KEY, subagentFoldLabel } from "./subagentFold.ts";
 import { WORKER_STATUS_WORD, WorkstreamWorkerList } from "./WorkerVisibility.tsx";
@@ -299,11 +300,12 @@ export function WorkstreamCard(
   const [showWorkers, setShowWorkers] = useState(false);
   const [showTodos, setShowTodos] = useState(false);
   const [showLogs, setShowLogs] = useState(false);
+  const [copyingHandoff, setCopyingHandoff] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const todoSummary = props.todoCounts?.[ws.id];
   const [name, setName] = useState(ws.name);
   const { main, missing } = useMemo(() => workstreamBranches(ws, roots, agents), [ws, roots, agents]);
-  // Membership by place (4.15): Main, idea threads, orchestrator, advisors, assigned workers and their subagents.
+  // Membership by place (4.15): Main, idea threads, coordinator, advisors, assigned workers and their subagents.
   const boardSeats = props.boardSeats ?? EMPTY_SEATS;
   const places = useMemo(
     () => placeIndex(agents, props.workstreams, props.ideas, boardSeats),
@@ -336,13 +338,13 @@ export function WorkstreamCard(
   const pendingIdeas = props.ideas.filter((i) => i.workstreamId === ws.id && i.pending).length;
   const behind = hidden.filter((a) => !a.stopped).length;
   const waiting = members.reduce((n, a) => n + (a.queued ?? 0), 0);
-  const orch = ws.orchestratorId ? (agents.find((a) => a.id === ws.orchestratorId) ?? null) : null;
-  const orchWarn = !orch
+  const orch = ws.coordinatorId ? (agents.find((a) => a.id === ws.coordinatorId) ?? null) : null;
+  const coordWarn = !orch
     ? null
     : orch.stopped || orch.status === "stopped"
-      ? { label: "stopped", title: "The workstream's orchestrator stopped. Expand to resume or replace it." }
+      ? { label: "stopped", title: "The workstream's coordinator stopped. Expand to resume or replace it." }
       : orch.status === "blocked"
-        ? { label: "needs input", title: "The workstream's orchestrator needs input. Expand to open it." }
+        ? { label: "needs input", title: "The workstream's coordinator needs input. Expand to open it." }
         : null;
   return (
     <section
@@ -395,13 +397,13 @@ export function WorkstreamCard(
             )}
             {threads.length > 1 && <span className="proj"> · {threads.length} threads</span>}
             {pendingIdeas > 0 && (
-              <span className="s-blocked" title="Idea-map changes from the orchestrator that wait for your approval">
+              <span className="s-blocked" title="Idea-map changes from the coordinator that wait for your approval">
                 {" "}· {pendingIdeas} idea{pendingIdeas === 1 ? "" : "s"} to approve
               </span>
             )}
-            {orchWarn && (
-              <span className="s-blocked" title={orchWarn.title}>
-                {" "}· Orchestrator {orchWarn.label}
+            {coordWarn && (
+              <span className="s-blocked" title={coordWarn.title}>
+                {" "}· Coordinator {coordWarn.label}
               </span>
             )}
             {waiting > 0 && (
@@ -460,6 +462,28 @@ export function WorkstreamCard(
           <div className="workers-head card-tools">
             <span />
             <span className="links">
+              <button
+                type="button"
+                className="link"
+                disabled={copyingHandoff}
+                title="Copy a concise markdown handoff (active ideas, findings, to-dos, live workers, and recent Main turns) to paste into a fresh Main chat"
+                onClick={() => {
+                  setCopyingHandoff(true);
+                  void getMainHandoff(ws.id)
+                    .then(async (res) => {
+                      if (navigator.clipboard?.writeText) {
+                        await navigator.clipboard.writeText(res.handoff);
+                        props.flash(`Copied Main handoff for "${ws.name}" (${res.turnCount} recent turn${res.turnCount === 1 ? "" : "s"}). Paste it into a fresh chat and set it as Main.`);
+                      } else {
+                        window.prompt(`Main handoff for "${ws.name}" (copy to clipboard):`, res.handoff);
+                      }
+                    })
+                    .catch((err: unknown) => props.flash(err instanceof Error ? err.message : String(err), true))
+                    .finally(() => setCopyingHandoff(false));
+                }}
+              >
+                {copyingHandoff ? "Copying…" : "Copy Main handoff"}
+              </button>
               <button type="button" className="link" aria-pressed={showBoard} onClick={() => setShowBoard((v) => !v)}>
                 {showBoard ? "Hide board" : "Advisory board"}
               </button>
@@ -518,7 +542,7 @@ export function WorkstreamCard(
             peerHeldExchanges={(props.peerHeldExchanges ?? []).filter((h) => h.workstreamId === ws.id)}
           />
           {/* No thread list: the map shows every thread you talk to (Main on the root, one thread per idea)
-              with its Open button. The orchestrator and its workers work behind the scenes (All sessions). */}
+              with its Open button. The coordinator and its workers work behind the scenes (All sessions). */}
           {memberForest.length > 0 && (
             <div className="ws-agents">
               <SubagentTree
@@ -532,7 +556,7 @@ export function WorkstreamCard(
           )}
           {behind > 0 && (
             <p className="empty small">
-              {behind} agent{behind === 1 ? "" : "s"} working behind the scenes ({hasAdvisors ? "orchestrator, advisors and workers" : "orchestrator and workers"}); see All sessions.
+              {behind} agent{behind === 1 ? "" : "s"} working behind the scenes ({hasAdvisors ? "coordinator, advisors and workers" : "coordinator and workers"}); see All sessions.
             </p>
           )}
           {missing > 0 && <p className="empty small">{missing} thread{missing === 1 ? " is" : "s are"} not in the snapshot now.</p>}

@@ -243,9 +243,9 @@ export function nearestWorkstream(agent: AgentView, agents: AgentView[], workstr
   return null;
 }
 
-/** The workstream's orchestrator: an agent with the orchestrator role in it, a running one first. */
-export function orchestratorOf(members: AgentView[]): AgentView | null {
-  const orchs = members.filter((a) => a.role === "orchestrator");
+/** The workstream's coordinator: an agent with the coordinator role in it, a running one first. */
+export function coordinatorOf(members: AgentView[]): AgentView | null {
+  const orchs = members.filter((a) => a.role === "coordinator");
   return orchs.find((a) => a.herdr && !a.stopped) ?? orchs.find((a) => !a.stopped) ?? orchs[0] ?? null;
 }
 
@@ -384,12 +384,12 @@ export function allSessionsGroups(opts: AllSessionsGroupOptions): { groups: AllS
 
 /**
  * Blocked server-dispatched workers in herdr panes that `Alerts.alertLines` would skip because
- * they are not placed as a workstream `worker` or `orchestrator` (for example, unlinked workers).
+ * they are not placed as a workstream `worker` or `coordinator` (for example, unlinked workers).
  */
 export function extraBlockedDispatchAlerts(agents: readonly AgentView[], places: PlaceIndex): AgentView[] {
   return agents.filter((a) => {
     if (!a.dispatch || a.status !== "blocked" || !a.herdr) return false;
     const p = places.of(a);
-    return p.kind !== "worker" && p.kind !== "orchestrator";
+    return p.kind !== "worker" && p.kind !== "coordinator";
   });
 }

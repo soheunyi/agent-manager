@@ -57,8 +57,8 @@ describe("Registry.update", () => {
 
   it("sets role, note and parent", () => {
     const { reg, a, p1 } = setup();
-    const row = reg.update(p1, { role: "orchestrator", roleNote: "main", parentId: a }, new Map());
-    expect(row).toMatchObject({ role: "orchestrator", role_note: "main", parent_id: a });
+    const row = reg.update(p1, { role: "coordinator", roleNote: "main", parentId: a }, new Map());
+    expect(row).toMatchObject({ role: "coordinator", role_note: "main", parent_id: a });
   });
 
   it("rejects self-parent, unknown parent, bad role and cycles", () => {

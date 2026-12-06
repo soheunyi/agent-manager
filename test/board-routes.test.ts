@@ -24,8 +24,8 @@ function startTestServer(flowOverrides: Partial<BoardFlowHandlers> = {}) {
   const ws2 = reg.createWorkstream("beta", null, T0);
   const agents = [main, skepticAgent].map((v) => ({ ...v, id: id(v) }));
   const workstreams: WorkstreamView[] = [
-    { id: ws1.id, name: ws1.name, mainId: id(main), threadIds: [id(main)], orchestratorId: null },
-    { id: ws2.id, name: ws2.name, mainId: null, threadIds: [], orchestratorId: null },
+    { id: ws1.id, name: ws1.name, mainId: id(main), threadIds: [id(main)], coordinatorId: null },
+    { id: ws2.id, name: ws2.name, mainId: null, threadIds: [], coordinatorId: null },
   ];
 
   const snapshot: Snapshot = { generatedAt: T0, agents, health: [], workstreams };

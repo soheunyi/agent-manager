@@ -65,17 +65,17 @@ const CODEX_WITH_TOOL_AND_RECAP = `
 `;
 
 const CODEX_PRE_REPLY_WORKED = `
-› Reread orchestrator.md and reply in one line to confirm.
+› Reread coordinator.md and reply in one line to confirm.
 
 ▸ Worked for 6s • 1:35 AM
 
-• I reread orchestrator.md, including both unnumbered headings and the updated table.
+• I reread coordinator.md, including both unnumbered headings and the updated table.
 
   ↳ Recap: Both CPU audits are complete.
 
 › Ask Codex to do anything
 
-  GPT-6.2-Astra high · ~/single_cell_readings · orchestrator
+  GPT-6.2-Astra high · ~/single_cell_readings · coordinator
   ← for agents · ? for shortcuts
 `;
 
@@ -179,7 +179,7 @@ describe("finalReplyFromTail", () => {
     expect(out1).not.toContain("workstream");
 
     const out2 = finalReplyFromTail(cleanTail(CODEX_PRE_REPLY_WORKED));
-    expect(out2).toBe("• I reread orchestrator.md, including both unnumbered headings and the updated table.");
+    expect(out2).toBe("• I reread coordinator.md, including both unnumbered headings and the updated table.");
   });
 
   it("extracts only the final reply from claude tails (collapsed and expanded tool calls)", () => {

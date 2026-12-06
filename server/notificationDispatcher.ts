@@ -35,8 +35,8 @@ export const DEFAULT_RETRY_POLL_MS = 5_000;
 
 export const SNAPSHOT_EVENT_KINDS: ReadonlySet<NotificationEventKind> = new Set([
   "worker_blocked",
-  "orchestrator_blocked",
-  "orchestrator_stopped",
+  "coordinator_blocked",
+  "coordinator_stopped",
   "provider_auth_error",
 ]);
 
@@ -369,7 +369,7 @@ export function extractSnapshotAlertEvents(
   const boardSeats = snapshot.boardSeats ?? [];
   const places = placeIndex(snapshot.agents, workstreams, ideas, boardSeats);
 
-  // 1. Blocked workers & blocked orchestrators (live herdr panes awaiting user approval).
+  // 1. Blocked workers & blocked coordinators (live herdr panes awaiting user approval).
   for (const a of snapshot.agents) {
     if (a.stopped || a.status !== "blocked" || !livePaneOf(a)) continue;
     const place = places.of(a);
@@ -383,29 +383,29 @@ export function extractSnapshotAlertEvents(
         minimalRecoverySummary: "Worker approval cleared",
         titleContext: label,
       });
-    } else if (place.kind === "orchestrator") {
+    } else if (place.kind === "coordinator") {
       const id = a.id || a.key;
       add({
-        episodeKey: `orchestrator_blocked:${place.ws.id}:${id}`,
-        kind: "orchestrator_blocked",
-        minimalSummary: "Orchestrator needs approval",
-        minimalRecoverySummary: "Orchestrator approval cleared",
+        episodeKey: `coordinator_blocked:${place.ws.id}:${id}`,
+        kind: "coordinator_blocked",
+        minimalSummary: "Coordinator needs approval",
+        minimalRecoverySummary: "Coordinator approval cleared",
         titleContext: place.ws.name,
       });
     }
   }
 
-  // 2. Stopped orchestrators.
+  // 2. Stopped coordinators.
   const byId = new Map(snapshot.agents.filter((a) => a.id).map((a) => [a.id, a]));
   for (const ws of workstreams) {
-    if (!ws.orchestratorId) continue;
-    const orch = byId.get(ws.orchestratorId);
+    if (!ws.coordinatorId) continue;
+    const orch = byId.get(ws.coordinatorId);
     if (!orch || !(orch.stopped || orch.status === "stopped")) continue;
     add({
-      episodeKey: `orchestrator_stopped:${ws.id}:${orch.id || orch.key}`,
-      kind: "orchestrator_stopped",
-      minimalSummary: "Orchestrator stopped",
-      minimalRecoverySummary: "Orchestrator running again",
+      episodeKey: `coordinator_stopped:${ws.id}:${orch.id || orch.key}`,
+      kind: "coordinator_stopped",
+      minimalSummary: "Coordinator stopped",
+      minimalRecoverySummary: "Coordinator running again",
       titleContext: ws.name,
     });
   }
@@ -454,8 +454,8 @@ export function formatNotificationSummary(
 function formatRecoveryFromStoredRow(row: NotificationDeliveryRow): string {
   const byKind: Record<NotificationEventKind, string> = {
     worker_blocked: "Worker approval cleared",
-    orchestrator_blocked: "Orchestrator approval cleared",
-    orchestrator_stopped: "Orchestrator running again",
+    coordinator_blocked: "Coordinator approval cleared",
+    coordinator_stopped: "Coordinator running again",
     provider_auth_error: "Provider sign-in restored",
     unread_reply: "Unread reply read",
     host_event: "Remote host recovered",

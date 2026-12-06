@@ -2,7 +2,7 @@
 // inherited across edges (A -> B -> C -> A triangle bypass prevention), per-send idempotencyKey,
 // single SQLite BEGIN IMMEDIATE transaction concurrency, conservative counting across notice/prompt
 // failures, immunity to restarts/relinks/read-receipts/passive-FYIs, authenticated human Continue
-// with optimistic expectedPausedRevision (409 on stale/duplicate), zero peer-triggered orchestrator
+// with optimistic expectedPausedRevision (409 on stale/duplicate), zero peer-triggered coordinator
 // wakes, and FixtureStore parity.
 
 import fs from "node:fs";
@@ -59,7 +59,7 @@ function buildM5cFixture(dbFile = ":memory:") {
 
   const ws1 = reg.createWorkstream("research", id(main1), T0);
   const ws2 = reg.createWorkstream("other-project", id(main2), T0);
-  reg.setOrchestrator(ws1.id, id(orch1));
+  reg.setCoordinator(ws1.id, id(orch1));
 
   const ideaA = reg.addIdea(ws1.id, "Idea A", "Desc A", "user", false, T0 + 1);
   const ideaB = reg.addIdea(ws1.id, "Idea B", "Desc B", "user", false, T0 + 2);
@@ -110,7 +110,7 @@ function buildM5cFixture(dbFile = ":memory:") {
       name: w.name,
       mainId: w.main_agent_id,
       threadIds: w.thread_ids,
-      orchestratorId: w.orchestrator_id ?? null,
+      coordinatorId: w.coordinator_id ?? null,
     }));
 
   const spies = {
@@ -349,7 +349,7 @@ describe("M5c two-agent loop & triangle loop (durable 6-wake breaker)", () => {
     expect(bInbox).toHaveLength(3);
     expect(bInbox.some((m) => m.text.includes("7th turn"))).toBe(false);
 
-    // Zero additional wake notices, zero herdr prompts, zero orchestrator wakes!
+    // Zero additional wake notices, zero herdr prompts, zero coordinator wakes!
     expect(f.spies.sendClaudeNotice).toHaveBeenCalledTimes(3);
     expect(f.spies.queueCodexNotice).toHaveBeenCalledTimes(3);
     expect(f.spies.prompt).not.toHaveBeenCalled();
@@ -895,7 +895,7 @@ describe("M5c authenticated human Continue (optimistic pausedRevision, live reva
     });
     expect(dupNew.status).toBe(409);
 
-    // Zero orchestrator wakes across the entire flow!
+    // Zero coordinator wakes across the entire flow!
     expect(f.spies.prompt).not.toHaveBeenCalled();
 
     // Direct action helper also rejects stale revision cleanly

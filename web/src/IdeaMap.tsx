@@ -22,7 +22,7 @@ import { BaseEdge, Controls, EdgeLabelRenderer, Handle, Position, ReactFlow, typ
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { IDEA_STATUSES, type AgentView, type BoardSeatView, type FindingView, type IdeaDetail, type IdeaLinkStatus, type IdeaLinkView, type IdeaView, type MessageView, type PeerEdgeCountSummary, type PeerHeldSummaryView, type WorkstreamView } from "../../shared/types.ts";
 import { isHiddenHelper } from "../../shared/following.ts";
-import { addWorkstreamThread, approveIdeaLink, continueHeldPeerRow, createIdea, createIdeaLink, deleteIdea, deleteIdeaLink, getIdea, ideaFindings, listMessages, openAgent, patchAgent, patchIdea, patchWorkstream, resolveIdea, revokeIdeaLink, sendIdea, startOrchestrator } from "./api.ts";
+import { addWorkstreamThread, approveIdeaLink, continueHeldPeerRow, createIdea, createIdeaLink, deleteIdea, deleteIdeaLink, getIdea, ideaFindings, listMessages, openAgent, patchAgent, patchIdea, patchWorkstream, resolveIdea, revokeIdeaLink, rotateCoordinator, sendIdea, startCoordinator } from "./api.ts";
 import { ago } from "./format.ts";
 import { APP_SOURCES, eligibleThreadCandidates, formatThreadOption } from "./threadCandidates.ts";
 import { useStored } from "./useStored.ts";
@@ -62,7 +62,7 @@ const PENDING_LABEL: Record<string, string> = { new: "new idea", done: "mark don
 function confirmReject(idea: IdeaView): boolean {
   if (idea.pending !== "new") return true;
   return window.confirm(
-    `Reject the proposed idea "${idea.name}"?\n\nIt is deleted with the reason and plan the orchestrator saved for it. This cannot be undone.`,
+    `Reject the proposed idea "${idea.name}"?\n\nIt is deleted with the reason and plan the coordinator saved for it. This cannot be undone.`,
   );
 }
 export interface IdeaMapProps {
@@ -75,7 +75,7 @@ export interface IdeaMapProps {
   members: AgentView[];
   allAgents: AgentView[];
   boardSeats?: BoardSeatView[];
-  /** All workstreams, so no workstream's orchestrator is offered as a thread. */
+  /** All workstreams, so no workstream's coordinator is offered as a thread. */
   workstreams?: WorkstreamView[];
   now: number;
   flash: Flash;
@@ -102,12 +102,12 @@ function mapNodes(ws: WorkstreamView, ideas: IdeaView[]): MapNode[] {
 
 /**
  * The idea's one agent: the thread you talk to about it (desktop app or user-linked herdr agent).
- * The root's agent is the workstream's Main. Executors and the orchestrator are never idea agents.
+ * The root's agent is the workstream's Main. Executors and the coordinator are never idea agents.
  */
 function ideaAgent(node: MapNode, ws: WorkstreamView, agents: AgentView[]): AgentView | null {
   if (!node.idea) return agents.find((a) => a.id === ws.mainId) ?? null;
   const linked = agents.filter(
-    (a) => a.ideaId === node.id && a.role !== "executor" && a.role !== "orchestrator" && !isHiddenHelper(a),
+    (a) => a.ideaId === node.id && a.role !== "executor" && a.role !== "coordinator" && !isHiddenHelper(a),
   );
   return (
     linked.find((a) => a.id && ws.threadIds.includes(a.id)) ??
@@ -519,8 +519,8 @@ export function IdeaMap(props: IdeaMapProps) {
     () => computeReadableOpenViewport(bounds, { width: canvasSize.width, height: Math.max(height, canvasSize.height) }, rootMeta),
     [bounds, canvasSize.width, canvasSize.height, height, rootMeta],
   );
-  // "The" orchestrator is stored on the workstream (4.15).
-  const orch = props.allAgents.find((a) => a.id && a.id === ws.orchestratorId) ?? null;
+  // "The" coordinator is stored on the workstream (4.15).
+  const orch = props.allAgents.find((a) => a.id && a.id === ws.coordinatorId) ?? null;
   const pending = ideas.filter((i) => i.pending).length;
   const pendingLinks = wsLinks.filter((l) => l.status === "proposed").length;
   const [internalOpen, setInternalOpen] = useState<string | null>(null);
@@ -535,6 +535,7 @@ export function IdeaMap(props: IdeaMapProps) {
   const [adding, setAdding] = useState(false);
   const [draft, setDraft] = useState("");
   const [starting, setStarting] = useState(false);
+  const [rotating, setRotating] = useState(false);
   const [edgeDrawer, setEdgeDrawer] = useState<{ open: boolean; edgeKey: string | null }>({ open: false, edgeKey: null });
   const [continuingHeldId, setContinuingHeldId] = useState<string | null>(null);
   const peerCount = props.peerEdgeCount ?? null;
@@ -777,23 +778,45 @@ export function IdeaMap(props: IdeaMapProps) {
         </span>
         <span className="links">
           {orch && orch.herdr && !orch.stopped ? (
-            <button
-              type="button"
-              className="link orch-open"
-              title="Open the orchestrator's session in herdr (it takes care of all ideas; only it writes to this map)"
-              onClick={(e) => {
-                e.stopPropagation();
-                openAgent(orch.id)
-                  .then((r) => flash(`Opened: ${r.opened}`))
-                  .catch((err: unknown) => flash(err instanceof Error ? err.message : String(err), true));
-              }}
-            >
-              Orchestrator: {orch.title} ↗
-            </button>
+            <>
+              <button
+                type="button"
+                className="link coord-open"
+                title="Open the coordinator's session in herdr (it takes care of all ideas; only it writes to this map)"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  openAgent(orch.id)
+                    .then((r) => flash(`Opened: ${r.opened}`))
+                    .catch((err: unknown) => flash(err instanceof Error ? err.message : String(err), true));
+                }}
+              >
+                Coordinator: {orch.title} ↗
+              </button>
+              <button
+                type="button"
+                className="link coord-rotate"
+                disabled={rotating || orch.status === "working" || orch.status === "blocked"}
+                title={
+                  orch.status === "working" || orch.status === "blocked"
+                    ? `Wait until the coordinator is idle before rotating (currently ${orch.status})`
+                    : "Start a fresh coordinator session in the same pane with a server-built handoff (reduces token usage)"
+                }
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setRotating(true);
+                  rotateCoordinator(ws.id)
+                    .then((r) => flash(`Rotated: ${r.rotated}`))
+                    .catch((err: unknown) => flash(err instanceof Error ? err.message : String(err), true))
+                    .finally(() => setRotating(false));
+                }}
+              >
+                {rotating ? "Rotating…" : "Rotate coordinator"}
+              </button>
+            </>
           ) : (
-            <span className="no-orch" onClick={(e) => e.stopPropagation()}>
-              {orch ? `Orchestrator ${orch.title} is ${orch.stopped ? "stopped" : "not in herdr"} ·` : "No orchestrator ·"}{" "}
-              <select aria-label="Orchestrator kind" value={kind} onChange={(e) => setKind(e.target.value)}>
+            <span className="no-coord" onClick={(e) => e.stopPropagation()}>
+              {orch ? `Coordinator ${orch.title} is ${orch.stopped ? "stopped" : "not in herdr"} ·` : "No coordinator ·"}{" "}
+              <select aria-label="Coordinator kind" value={kind} onChange={(e) => setKind(e.target.value)}>
                 <option value="claude">claude</option>
                 <option value="codex">codex</option>
                 <option value="agy-cli">agy-cli</option>
@@ -804,13 +827,13 @@ export function IdeaMap(props: IdeaMapProps) {
                 disabled={starting}
                 onClick={() => {
                   setStarting(true);
-                  startOrchestrator(ws.id, kind)
+                  startCoordinator(ws.id, kind)
                     .then((r) => flash(`Opened: ${r.opened}`))
                     .catch((err: unknown) => flash(err instanceof Error ? err.message : String(err), true))
                     .finally(() => setStarting(false));
                 }}
               >
-                {starting ? "Starting…" : "Start orchestrator"}
+                {starting ? "Starting…" : "Start coordinator"}
               </button>
             </span>
           )}
@@ -1082,10 +1105,10 @@ function IdeaPanel({
         <button
           type="button"
           className="idea-btn wide"
-          title="Sends this idea to the workstream's orchestrator through herdr; it decides who works on it"
-          onClick={() => run(sendIdea(node.id), "Sent to the orchestrator")}
+          title="Sends this idea to the workstream's coordinator through herdr; it decides who works on it"
+          onClick={() => run(sendIdea(node.id), "Sent to the coordinator")}
         >
-          Start work on this (ask the orchestrator)
+          Start work on this (ask the coordinator)
         </button>
       </div>
       <div className="idea-section">
@@ -1148,7 +1171,7 @@ function IdeaPanel({
           </select>
         )}
       </div>
-      {!idea && <OrchestratorSection />}
+      {!idea && <CoordinatorSection />}
       {idea && <CollabLinksSection idea={idea} />}
       <div className="idea-section">
         <TodoMemo
@@ -1165,7 +1188,7 @@ function IdeaPanel({
         {findings === null ? (
           <p className="empty small">Loading.</p>
         ) : findings.length === 0 ? (
-          <p className="empty small">No findings yet. The orchestrator posts them through the skill.</p>
+          <p className="empty small">No findings yet. The coordinator posts them through the skill.</p>
         ) : (
           <div className="findings-scroll" tabIndex={0} aria-label="Findings list">
             <ul className="findings">
@@ -1195,7 +1218,7 @@ const PENDING_TITLE: Record<string, string> = {
   dropped: "Why drop it",
 };
 
-/** The orchestrator's reason and plan for a proposal, with Accept / Reject while it waits. */
+/** The coordinator's reason and plan for a proposal, with Accept / Reject while it waits. */
 function WhySection({ idea, detail, allAgents, now }: { idea: IdeaView; detail: IdeaDetail | null; allAgents: AgentView[]; now: number }) {
   const { run } = useContext(Ctx)!;
   const reason = idea.pending && idea.pending !== "new" ? idea.pendingReason : idea.rationale;
@@ -1212,7 +1235,7 @@ function WhySection({ idea, detail, allAgents, now }: { idea: IdeaView; detail: 
         )}
       </div>
       <p className={reason ? "why-text" : "why-text missing"}>
-        {reason ?? "No reason given. Ask the orchestrator (through the workstream's Main thread) before you accept."}
+        {reason ?? "No reason given. Ask the coordinator (through the workstream's Main thread) before you accept."}
       </p>
       {(idea.pending === "new" || !idea.pending) && (
         <details className="plan" open={idea.pending === "new"}>
@@ -1240,19 +1263,19 @@ function WhySection({ idea, detail, allAgents, now }: { idea: IdeaView; detail: 
 }
 
 /**
- * The root's panel: the workstream's one orchestrator (4.15), with Open, and a chooser among herdr agents
- * that are not threads. "Start orchestrator" in the map header starts a new one instead.
+ * The root's panel: the workstream's one coordinator (4.15), with Open, and a chooser among herdr agents
+ * that are not threads. "Start coordinator" in the map header starts a new one instead.
  */
-function OrchestratorSection() {
+function CoordinatorSection() {
   const { props, run } = useContext(Ctx)!;
   const { ws, allAgents, renderOpen } = props;
-  const orch = allAgents.find((a) => a.id && a.id === ws.orchestratorId) ?? null;
+  const orch = allAgents.find((a) => a.id && a.id === ws.coordinatorId) ?? null;
   const choices = allAgents
-    .filter((a) => a.id && a.herdr && !a.stopped && a.id !== ws.orchestratorId && !ws.threadIds.includes(a.id) && !isHiddenHelper(a))
+    .filter((a) => a.id && a.herdr && !a.stopped && a.id !== ws.coordinatorId && !ws.threadIds.includes(a.id) && !isHiddenHelper(a))
     .sort((x, y) => (y.lastActivityAt ?? 0) - (x.lastActivityAt ?? 0));
   return (
     <div className="idea-section">
-      <span className="idea-section-label">Orchestrator</span>
+      <span className="idea-section-label">Coordinator</span>
       {orch ? (
         <div className="idea-agent">
           <div className="idea-agent-main">
@@ -1271,14 +1294,14 @@ function OrchestratorSection() {
       )}
       <select
         className="idea-select"
-        aria-label="Set orchestrator"
+        aria-label="Set coordinator"
         value=""
         onChange={(e) => {
           const t = choices.find((x) => x.id === e.target.value);
-          if (t) run(patchWorkstream(ws.id, { orchestratorId: t.id }), `“${t.title}” is now the orchestrator`);
+          if (t) run(patchWorkstream(ws.id, { coordinatorId: t.id }), `“${t.title}” is now the coordinator`);
         }}
       >
-        <option value="">{orch ? "Replace with another herdr agent…" : "Set orchestrator…"}</option>
+        <option value="">{orch ? "Replace with another herdr agent…" : "Set coordinator…"}</option>
         {choices.map((t) => (
           <option key={t.id} value={t.id}>
             {t.title.slice(0, 60)} · {t.kind} · {t.herdr!.paneId}

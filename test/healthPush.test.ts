@@ -1,16 +1,16 @@
-// Push side of orchestrator health: batching, orchestrator watch, resume commands, notice text, manager messages.
+// Push side of coordinator health: batching, coordinator watch, resume commands, notice text, manager messages.
 
 import { describe, expect, it, vi } from "vitest";
 import {
   batchEvents,
   healthReport,
   noticeText,
-  orchestratorChanges,
+  coordinatorChanges,
   resumeCommand,
   safeResumeSession,
   BATCH_MS,
   type Batch,
-  type OrchMemo,
+  type CoordMemo,
   type WorkerEvent,
 } from "../server/health.ts";
 import { Registry } from "../server/registry.ts";
@@ -75,8 +75,8 @@ describe("batchEvents", () => {
   });
 });
 
-describe("orchestratorChanges", () => {
-  const wsv: WorkstreamView = { id: "W", name: "am", mainId: null, threadIds: [], orchestratorId: "O" };
+describe("coordinatorChanges", () => {
+  const wsv: WorkstreamView = { id: "W", name: "am", mainId: null, threadIds: [], coordinatorId: "O" };
   const orch = (status: AgentStatus, stopped = false): AgentView => {
     const base = { ...herdrView("w8:p1", "claude", "sess"), id: "O", status };
     if (!stopped) return base;
@@ -84,9 +84,9 @@ describe("orchestratorChanges", () => {
     return { ...rest, status: "stopped", stopped: { paneId: "w8:p1", agentSession: "sess", stoppedAt: 0 } };
   };
   function run(steps: [number, AgentView][]) {
-    let memo = new Map<string, OrchMemo>();
+    let memo = new Map<string, CoordMemo>();
     return steps.map(([t, a]) => {
-      const r = orchestratorChanges(memo, [a], [wsv], t, 4000);
+      const r = coordinatorChanges(memo, [a], [wsv], t, 4000);
       memo = r.memo;
       return r.events.map((e) => (e.kind === "stopped" ? `stopped:${e.revive}` : e.kind));
     });
@@ -147,8 +147,8 @@ describe("orchestratorChanges", () => {
     expect(out[6]).toEqual(["stopped:true"]);
   });
 
-  it("ignores a workstream without an orchestrator", () => {
-    const r = orchestratorChanges(new Map(), [orch("working")], [{ ...wsv, orchestratorId: null }], 0);
+  it("ignores a workstream without a coordinator", () => {
+    const r = coordinatorChanges(new Map(), [orch("working")], [{ ...wsv, coordinatorId: null }], 0);
     expect(r.memo.size).toBe(0);
     expect(r.events).toEqual([]);
   });
@@ -207,7 +207,7 @@ describe("noticeText", () => {
 
 describe("healthReport resume", () => {
   it("gives a stopped worker its resume command in the report and the problem", () => {
-    const wsv: WorkstreamView = { id: "W", name: "am", mainId: null, threadIds: [], orchestratorId: "O" };
+    const wsv: WorkstreamView = { id: "W", name: "am", mainId: null, threadIds: [], coordinatorId: "O" };
     const orch = { ...herdrView("w8:p1", "codex"), id: "O" };
     const { herdr: _h, ...rest } = herdrView("w8:p4", "codex");
     const w: AgentView = {

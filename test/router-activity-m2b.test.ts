@@ -76,7 +76,7 @@ describe("M2b EN/KO router scoring, particle stripping & Auto ambiguity gates", 
       name: "Atlas Shell",
       mainId: "ag-main",
       threadIds: ["ag-main", "ag-inspector", "ag-deploy"],
-      orchestratorId: "ag-orch",
+      coordinatorId: "ag-orch",
     };
     const ideas: IdeaView[] = [
       makeIdea("idea-insp", ws.id, "반응형 인스펙터 레이아웃"),
@@ -130,8 +130,8 @@ describe("M2b EN/KO router scoring, particle stripping & Auto ambiguity gates", 
         key: "codex:orch-1",
         source: "herdr",
         kind: "codex",
-        title: "Atlas Orchestrator",
-        role: "orchestrator",
+        title: "Atlas Coordinator",
+        role: "coordinator",
         location: { kind: "herdr", paneId: "w1:p1" },
         herdr: { paneId: "w1:p1", workspaceId: "w1", tabId: "w1:t1", name: "orch", focused: false, agentSession: "orch-1" },
       }),
@@ -192,7 +192,7 @@ describe("M2b EN/KO router scoring, particle stripping & Auto ambiguity gates", 
         app: { id: "b", model: null },
       }),
     ];
-    const ambigWs: WorkstreamView = { id: "ws-amb", name: "Security", mainId: null, threadIds: ["ag-a", "ag-b"], orchestratorId: null };
+    const ambigWs: WorkstreamView = { id: "ws-amb", name: "Security", mainId: null, threadIds: ["ag-a", "ag-b"], coordinatorId: null };
     const ambigIdeas = [makeIdea("idea-a", "ws-amb", "Auth Token Refresh"), makeIdea("idea-b", "ws-amb", "Auth Token Audit")];
     const ambigRes = scoreRouterCandidates({
       query: "Auth Token",
@@ -286,7 +286,7 @@ describe("M2b authenticated human send contract, live revalidation & delivery st
       name: ws.name,
       mainId: agAgy.id,
       threadIds: [agAgy.id, agCodex.id, agPane.id],
-      orchestratorId: null,
+      coordinatorId: null,
     };
     const ideaView = makeIdea(idea.id, ws.id, idea.name);
     let liveAgents = [agCodex, agAgy, agPane, agWorker];

@@ -305,7 +305,7 @@ function resolveWorkstreamContext(
         name: w.name,
         mainId: w.main_agent_id,
         threadIds: [],
-        orchestratorId: w.orchestrator_id ?? null,
+        coordinatorId: w.coordinator_id ?? null,
       }));
   const ws = wsList.find((w) => w.id === workstreamId) ?? null;
   const idx = placeIndex(
@@ -390,7 +390,7 @@ function createSyntheticBoardTurnWorld(): { ws: WorkstreamView; orch: AgentView 
     name: "__board__",
     mainId: null,
     threadIds: [],
-    orchestratorId: SYNTHETIC_ORCH_ID,
+    coordinatorId: SYNTHETIC_ORCH_ID,
   };
   const orch: AgentView = {
     key: `herdr:${SYNTHETIC_ORCH_ID}`,

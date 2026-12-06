@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from "vitest";
 import { Registry } from "../server/registry.ts";
-import { ideaAction, sendIdeaToOrchestrator, whoAmI, type ActionContext } from "../server/actions.ts";
+import { ideaAction, sendIdeaToCoordinator, whoAmI, type ActionContext } from "../server/actions.ts";
 import { placeIndex, workstreamOrder } from "../shared/places.ts";
 import type { AgentView, IdeaView, WorkstreamView } from "../shared/types.ts";
 import { herdrView, view } from "./helpers.ts";
@@ -16,7 +16,7 @@ const idea = (id: string, ws: string, name = id): IdeaView => ({
 });
 
 describe("placeIndex", () => {
-  const ws: WorkstreamView = { id: "W", name: "theory", mainId: "M", threadIds: ["M", "T"], orchestratorId: "O" };
+  const ws: WorkstreamView = { id: "W", name: "theory", mainId: "M", threadIds: ["M", "T"], coordinatorId: "O" };
   const agents: AgentView[] = [
     app("m", { id: "M" }),
     app("t", { id: "T", ideaId: "I1" }),
@@ -29,12 +29,12 @@ describe("placeIndex", () => {
   const idx = placeIndex(agents, [ws], [idea("I1", "W", "OT cost")]);
 
   it("places every agent from the map and the workstream, without a tree", () => {
-    expect(agents.map((a) => idx.of(a).kind)).toEqual(["main", "idea", "orchestrator", "worker", "worker", "subagent", "unlinked"]);
+    expect(agents.map((a) => idx.of(a).kind)).toEqual(["main", "idea", "coordinator", "worker", "worker", "subagent", "unlinked"]);
     expect(idx.of(agents[3]!)).toMatchObject({ idea: "OT cost", label: "reviewer" });
     expect(idx.of(agents[4]!)).toMatchObject({ idea: null });
   });
 
-  it("sorts Main, orchestrator, linked ideas, and others, then by newest known activity", () => {
+  it("sorts Main, coordinator, linked ideas, and others, then by newest known activity", () => {
     const extra = [
       app("other", { id: "A", lastActivityAt: 999, status: "working" }),
       app("recent", { id: "B", ideaId: "I1", lastActivityAt: 90 }),
@@ -57,35 +57,35 @@ function setup() {
   const rows = reg.reconcile([main, orch, worker], T0, true);
   const id = (v: AgentView) => rows.get(v.key)!.id;
   const ws = reg.createWorkstream("theory", id(main), T0);
-  reg.setOrchestrator(ws.id, id(orch));
+  reg.setCoordinator(ws.id, id(orch));
   const agents = [main, orch, worker].map((v) => ({ ...v, id: id(v) }));
   const workstreams = (): WorkstreamView[] =>
-    reg.listWorkstreams().map((w) => ({ id: w.id, name: w.name, mainId: w.main_agent_id, threadIds: w.thread_ids, orchestratorId: w.orchestrator_id ?? null }));
+    reg.listWorkstreams().map((w) => ({ id: w.id, name: w.name, mainId: w.main_agent_id, threadIds: w.thread_ids, coordinatorId: w.coordinator_id ?? null }));
   const sent: string[] = [];
   const ctx: ActionContext = { registry: reg, agents, parentOf: new Map(), prompt: async (p, t) => void sent.push(`${p}: ${t}`), now: () => T0, workstreams: workstreams() };
   return { reg, ws, ctx, sent, id, main, orch, worker };
 }
 
-describe("the stored orchestrator", () => {
+describe("the stored coordinator", () => {
   it("is the only writer, without any role", () => {
     const { ctx } = setup();
     expect(ideaAction(ctx, { actor: "w1:p1", op: "propose", name: "x", why: "y" })).toMatchObject({ pending: "new" });
-    expect(() => ideaAction(ctx, { actor: "w1:p2", op: "propose", name: "x" })).toThrow(/only a workstream's orchestrator/);
+    expect(() => ideaAction(ctx, { actor: "w1:p2", op: "propose", name: "x" })).toThrow(/only a workstream's coordinator/);
   });
 
   it("gets 'Start work on this' and is named by whoami", async () => {
     const { reg, ws, ctx, sent } = setup();
     const i = reg.addIdea(ws.id, "OT cost", "", "user", false);
-    await sendIdeaToOrchestrator(ctx, i.id);
+    await sendIdeaToCoordinator(ctx, i.id);
     expect(sent[0]).toMatch(/^w1:p1: /);
-    expect(whoAmI(ctx, "codex-app:main")).toMatchObject({ isMain: true, orchestrator: { pane: "w1:p1" } });
+    expect(whoAmI(ctx, "codex-app:main")).toMatchObject({ isMain: true, coordinator: { pane: "w1:p1" } });
   });
 
   it("is one per workstream, and never Main or an idea's thread", () => {
     const { reg, ws, id, main, orch } = setup();
     const other = reg.createWorkstream("other", null, T0);
-    expect(() => reg.setOrchestrator(other.id, id(orch))).toThrow(/already orchestrates/);
-    expect(() => reg.setOrchestrator(ws.id, id(main))).toThrow(/cannot be the orchestrator/);
+    expect(() => reg.setCoordinator(other.id, id(orch))).toThrow(/already coordinates/);
+    expect(() => reg.setCoordinator(ws.id, id(main))).toThrow(/cannot be the coordinator/);
   });
 });
 
@@ -100,7 +100,7 @@ describe("assigning workers", () => {
     expect(reg.agentIdeas().get(id(worker))).toBe(ws.id);
   });
 
-  it("refuses to assign Main or the orchestrator itself", () => {
+  it("refuses to assign Main or the coordinator itself", () => {
     const { ctx } = setup();
     expect(() => ideaAction(ctx, { actor: "w1:p1", op: "assign", agent: "codex-app:main" })).toThrow(/not a worker/);
     expect(() => ideaAction(ctx, { actor: "w1:p1", op: "assign", agent: "w1:p1" })).toThrow(/not a worker/);
@@ -120,7 +120,7 @@ describe("field report fixes (2026-12-03)", () => {
     expect(sent).toEqual(["w1:p2: hi"]);
   });
 
-  it("lets the orchestrator unassign a worker, and says how to reach each agent", () => {
+  it("lets the coordinator unassign a worker, and says how to reach each agent", () => {
     const { reg, ws, ctx, id, worker } = setup();
     const i = reg.addIdea(ws.id, "OT cost", "", "user", false);
     ideaAction(ctx, { actor: "w1:p1", op: "assign", agent: "w1:p2", idea: i.id });
