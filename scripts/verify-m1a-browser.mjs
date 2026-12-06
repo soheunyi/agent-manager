@@ -520,7 +520,8 @@ async function main() {
     assert(consoleErrors.length === 0, `Console errors: ${JSON.stringify(consoleErrors)}`);
     console.log(`PASS [6/7] Zero live side effects (${requests.length} static fixture requests only, 0 /api calls, 0 errors)`);
 
-    // 7. Normal dist/web build regression: stays strictly Classic even with saved am-shell-mode="atlas"
+    // 7. Normal dist/web build: the Atlas shell is live (saved am-shell-mode="atlas" is honored),
+    //    and the toggle switches to the Classic full-width view and back.
     const normalRequests = [];
     cdp.on("Network.requestWillBeSent", (p) => {
       normalRequests.push(p.request.url);
@@ -531,19 +532,31 @@ async function main() {
     await cdp.evalJs(`localStorage.setItem('am-shell-mode', JSON.stringify('atlas'))`);
     await cdp.send("Page.navigate", { url: `${normalSrv.origin}/?token=${normalSrv.token}` });
     await waitFor(
-      () => cdp.evalJs(`document.body.textContent.includes('Synthetic Classic Workstream')`),
-      "Normal build rendered synthetic Classic workstream",
+      () => cdp.evalJs(`document.querySelector('.page')?.getAttribute('data-shell-mode') === 'atlas' && document.querySelectorAll('.atlas-rail, .atlas-side').length > 0`),
+      "Normal build rendered the live Atlas shell",
+    );
+    const atlasCheck = await cdp.evalJs(`({
+      toggleBtns: document.querySelectorAll('.shell-toggle-btn').length,
+    })`);
+    assert(atlasCheck.toggleBtns >= 1, `Normal Atlas build must expose the Classic toggle: ${JSON.stringify(atlasCheck)}`);
+    await cdp.evalJs(`document.querySelector('.shell-toggle-btn').click()`);
+    await waitFor(
+      () => cdp.evalJs(`document.querySelector('.page')?.getAttribute('data-shell-mode') === 'classic' && document.body.textContent.includes('Synthetic Classic Workstream')`),
+      "Normal build toggled to Classic and rendered synthetic workstream",
     );
     const normalCheck = await cdp.evalJs(`({
-      shellMode: document.querySelector('.page')?.getAttribute('data-shell-mode') || null,
       atlasRails: document.querySelectorAll('.atlas-rail, .atlas-side').length,
       toggleBtns: document.querySelectorAll('.shell-toggle-btn').length,
       connText: document.querySelector('.conn')?.textContent?.trim() || null,
     })`);
-    assert(normalCheck.shellMode === "classic", `Normal build must stay classic even with saved atlas pref, got: ${JSON.stringify(normalCheck)}`);
-    assert(normalCheck.atlasRails === 0, `Normal build rendered Atlas rails: ${normalCheck.atlasRails}`);
-    assert(normalCheck.toggleBtns === 0, `Normal build exposed Atlas toggle button: ${normalCheck.toggleBtns}`);
+    assert(normalCheck.atlasRails === 0, `Classic view rendered Atlas rails: ${normalCheck.atlasRails}`);
+    assert(normalCheck.toggleBtns === 1, `Classic view must expose the Atlas toggle: ${normalCheck.toggleBtns}`);
     assert(normalCheck.connText === "live", `Expected synthetic SSE live state, got: ${normalCheck.connText}`);
+    await cdp.evalJs(`document.querySelector('.shell-toggle-btn').click()`);
+    await waitFor(
+      () => cdp.evalJs(`document.querySelector('.page')?.getAttribute('data-shell-mode') === 'atlas'`),
+      "Normal build toggled back to Atlas",
+    );
     const normalLeaks = normalRequests.filter((u) => {
       if (u.startsWith("data:") || u.startsWith("blob:")) return false;
       const parsed = new URL(u);
@@ -552,7 +565,7 @@ async function main() {
     assert(normalLeaks.length === 0, `Normal-build regression leaked requests outside synthetic server: ${JSON.stringify(normalLeaks)}`);
     assert(pageErrors.length === 0, `Uncaught page errors after normal build check: ${JSON.stringify(pageErrors)}`);
     assert(consoleErrors.length === 0, `Console errors after normal build check: ${JSON.stringify(consoleErrors)}`);
-    console.log("PASS [7/7] Normal dist/web build stays Classic (saved atlas pref ignored, Atlas toggle hidden, synthetic SSE verified)");
+    console.log("PASS [7/7] Normal dist/web build serves the live Atlas shell (saved pref honored, Classic toggle both ways, synthetic SSE verified)");
   } finally {
     proc.kill("SIGTERM");
     await new Promise((r) => {

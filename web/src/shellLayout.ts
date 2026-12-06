@@ -18,8 +18,9 @@ export function isShellMode(v: unknown): v is ShellMode {
 }
 
 /**
- * Normal (non-fixture) builds must stay on the Classic full-width shell during M1a,
- * even if a user previously saved `am-shell-mode = "atlas"` in localStorage.
+ * M1a rule: normal (non-fixture) builds stayed on the Classic shell, even with a saved
+ * `am-shell-mode = "atlas"`. App.tsx no longer applies this rule now that the Atlas shell is live;
+ * the function stays because existing M1a tests cover it.
  */
 export function resolveEffectiveShellMode(storedMode: ShellMode, fixtureActive: boolean): ShellMode {
   return fixtureActive ? storedMode : "classic";

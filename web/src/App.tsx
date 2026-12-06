@@ -36,7 +36,6 @@ import {
   isNarrowViewport,
   isShellMode,
   nextNarrowSurface,
-  resolveEffectiveShellMode,
   RIGHT_RAIL_KEY,
   SHELL_MODE_KEY,
   type NarrowSurface,
@@ -693,9 +692,10 @@ export function App() {
               : "connecting";
   const connClass = `c-${conn}`;
   const fixtureActive = conn === "fixture";
-  const effectiveShellMode = resolveEffectiveShellMode(shellMode, fixtureActive);
+  // The Atlas shell is live in normal builds too (all Atlas milestones are merged). Keep Classic only
+  // while there is no token, so the "open the startup link" notice stays the whole page.
+  const effectiveShellMode: ShellMode = conn === "no-token" ? "classic" : shellMode;
   const toggleShellMode = () => {
-    if (!fixtureActive) return;
     setShellMode(shellMode === "atlas" ? "classic" : "atlas");
     setNarrowSurface("none");
   };
@@ -913,7 +913,7 @@ export function App() {
             <span className={`conn ${connClass}`}>{connLabel}</span>
             {fixtureActive && <span className="atlas-badge badge-muted">Fixture · {fixtureName}</span>}
           </div>
-          {fixtureActive && (
+          {conn !== "no-token" && (
             <button
               type="button"
               className="shell-toggle-btn"
