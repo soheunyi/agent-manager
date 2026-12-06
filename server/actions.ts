@@ -41,6 +41,12 @@ export interface ActionContext {
    * crashed to a bare shell). Checked just before typing, so text never lands in a shell. Optional in tests.
    */
   liveAgentKind?: (paneId: string) => Promise<string | null>;
+  /**
+   * The live agent session ID herdr lists in a pane right now, or null when herdr lists none.
+   * Checked alongside liveAgentKind before router delivery so a same-kind pane replacement after snapshot
+   * cannot receive a message meant for a different session. Optional in tests.
+   */
+  liveAgentSession?: (paneId: string) => Promise<string | null>;
   /** Workstreams in the current snapshot (for the idea map). */
   workstreams?: WorkstreamView[];
   /** Advisory board seats in the current snapshot (for advisor place checks). */

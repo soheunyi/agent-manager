@@ -791,6 +791,10 @@ function actionContext(): BoardActionContext {
     sendClaudeNotice,
     confirmClaudeNotice,
     liveAgentKind: async (paneId) => (await listAgents(HERDR_SOCKET)).find((a) => a.pane_id === paneId)?.agent ?? null,
+    liveAgentSession: async (paneId) => {
+      const value = (await listAgents(HERDR_SOCKET)).find((a) => a.pane_id === paneId)?.agent_session?.value;
+      return typeof value === "string" && value.trim() ? value.trim() : null;
+    },
     now: () => Date.now(),
     workstreams: snapshot.workstreams ?? [],
     boardSeats: snapshot.boardSeats ?? [],

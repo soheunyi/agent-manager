@@ -22,6 +22,8 @@ import { HerdrError } from "./herdr.ts";
 import { RegistryError } from "./registry.ts";
 import { locationOf } from "./snapshot.ts";
 
+type RouterSendStatus = "in_flight" | "completed";
+
 interface RouterSendRow {
   draft_id: string;
   target_agent_id: string;
@@ -36,9 +38,17 @@ interface RouterSendRow {
   delivery_state: RouterDeliveryState;
   delivery_note: string;
   sent_at: number;
+  status?: RouterSendStatus;
 }
 
 const migratedDbs = new WeakSet<DatabaseSync>();
+
+const PRE_DELIVERY_HERDR_CODES = new Set([
+  "agent_blocked",
+  "agent_not_found",
+  "pane_not_found",
+  "not_found",
+]);
 
 export function ensureRouterSendTable(db: DatabaseSync): void {
   if (migratedDbs.has(db)) return;
@@ -56,9 +66,16 @@ export function ensureRouterSendTable(db: DatabaseSync): void {
       message_id       integer not null,
       delivery_state   text not null,
       delivery_note    text not null default '',
-      sent_at          integer not null
+      sent_at          integer not null,
+      status           text not null default 'completed'
     );
   `);
+  const cols = new Set(
+    (db.prepare("pragma table_info(router_sends)").all() as { name: string }[]).map((c) => c.name),
+  );
+  if (!cols.has("status")) {
+    db.exec("alter table router_sends add column status text not null default 'completed'");
+  }
   migratedDbs.add(db);
 }
 
@@ -66,14 +83,132 @@ export interface RouterActionContext extends ActionContext {
   ideas: IdeaView[];
 }
 
-function deliveryErrorText(err: unknown): { text: string; isTimeout: boolean } {
+function deliveryErrorText(err: unknown): { text: string; isTimeout: boolean; isPreDeliveryRejection: boolean } {
   if (err instanceof HerdrError && err.code === "timeout") {
-    return { text: "herdr timed out; the text may still have been delivered", isTimeout: true };
+    return {
+      text: "herdr timed out; the text may still have been delivered",
+      isTimeout: true,
+      isPreDeliveryRejection: false,
+    };
   }
   if (err instanceof HerdrError && err.code === "agent_blocked") {
-    return { text: "the recipient is waiting at an approval or question", isTimeout: false };
+    return {
+      text: "the recipient is waiting at an approval or question",
+      isTimeout: false,
+      isPreDeliveryRejection: true,
+    };
   }
-  return { text: err instanceof Error ? err.message : String(err), isTimeout: false };
+  if (err instanceof HerdrError && PRE_DELIVERY_HERDR_CODES.has(err.code)) {
+    return {
+      text: err.message,
+      isTimeout: false,
+      isPreDeliveryRejection: true,
+    };
+  }
+  return {
+    text: err instanceof Error ? err.message : String(err),
+    isTimeout: false,
+    isPreDeliveryRejection: false,
+  };
+}
+
+function resolveExistingDraft(db: DatabaseSync, existing: RouterSendRow): RouterSendResponse {
+  if (existing.status === "in_flight") {
+    throw new RegistryError(
+      409,
+      "delivery for this draftId is already in progress or its prior outcome is uncertain; check /api/router/status before retrying",
+    );
+  }
+  const msgRow =
+    existing.message_id > 0
+      ? (db.prepare("select read_at from messages where id = ?").get(existing.message_id) as
+          | { read_at: number | null }
+          | undefined)
+      : undefined;
+  const state: RouterDeliveryState =
+    msgRow?.read_at && (existing.delivery_state === "queued" || existing.delivery_state === "notice_attempted")
+      ? "picked_up"
+      : existing.delivery_state;
+  return {
+    draftId: existing.draft_id,
+    deduplicated: true,
+    messageId: Number(existing.message_id),
+    targetAgentId: existing.target_agent_id,
+    targetTitle: existing.target_title,
+    workstreamId: existing.workstream_id,
+    workstreamName: existing.workstream_name,
+    ideaId: existing.idea_id,
+    ideaName: existing.idea_name,
+    provider: existing.provider as RouterSendResponse["provider"],
+    kind: existing.kind,
+    deliveryState: state,
+    deliveryNote: state === "picked_up" ? "Picked up by agent (awaiting reply)." : existing.delivery_note,
+    sentAt: Number(existing.sent_at),
+  };
+}
+
+type ClaimDraftResult =
+  | { claimed: true }
+  | { claimed: false; existing: RouterSendRow };
+
+function claimDraftSend(
+  db: DatabaseSync,
+  row: Omit<RouterSendRow, "message_id" | "delivery_state" | "delivery_note" | "status">,
+): ClaimDraftResult {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const existing = db.prepare("select * from router_sends where draft_id = ?").get(row.draft_id) as
+      | RouterSendRow
+      | undefined;
+    if (existing) {
+      db.exec("COMMIT");
+      return { claimed: false, existing };
+    }
+    db.prepare(
+      `insert into router_sends
+         (draft_id, target_agent_id, target_title, workstream_id, workstream_name, idea_id, idea_name,
+          provider, kind, message_id, delivery_state, delivery_note, sent_at, status)
+       values (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'uncertain', ?, ?, 'in_flight')`,
+    ).run(
+      row.draft_id,
+      row.target_agent_id,
+      row.target_title,
+      row.workstream_id,
+      row.workstream_name,
+      row.idea_id,
+      row.idea_name,
+      row.provider,
+      row.kind,
+      "Delivery in progress or interrupted before confirmation; check /api/router/status before retrying.",
+      row.sent_at,
+    );
+    db.exec("COMMIT");
+    return { claimed: true };
+  } catch (err) {
+    try {
+      db.exec("ROLLBACK");
+    } catch {
+      // Ignore rollback errors if transaction is already closed.
+    }
+    throw err;
+  }
+}
+
+function releaseInFlightClaim(db: DatabaseSync, draftId: string): void {
+  db.prepare("delete from router_sends where draft_id = ? and status = 'in_flight'").run(draftId);
+}
+
+function updateInFlightClaim(db: DatabaseSync, draftId: string, note: string, messageId?: number): void {
+  if (messageId !== undefined) {
+    db.prepare(
+      "update router_sends set message_id = ?, delivery_note = ? where draft_id = ? and status = 'in_flight'",
+    ).run(messageId, note, draftId);
+  } else {
+    db.prepare("update router_sends set delivery_note = ? where draft_id = ? and status = 'in_flight'").run(
+      note,
+      draftId,
+    );
+  }
 }
 
 /**
@@ -131,29 +266,7 @@ export async function sendRouterMessage(
   // 1. Idempotent draft check BEFORE any validation/delivery side effects.
   const existing = db.prepare("select * from router_sends where draft_id = ?").get(draftId) as RouterSendRow | undefined;
   if (existing) {
-    const msgRow = db.prepare("select read_at from messages where id = ?").get(existing.message_id) as
-      | { read_at: number | null }
-      | undefined;
-    const state: RouterDeliveryState =
-      msgRow?.read_at && (existing.delivery_state === "queued" || existing.delivery_state === "notice_attempted")
-        ? "picked_up"
-        : existing.delivery_state;
-    return {
-      draftId: existing.draft_id,
-      deduplicated: true,
-      messageId: Number(existing.message_id),
-      targetAgentId: existing.target_agent_id,
-      targetTitle: existing.target_title,
-      workstreamId: existing.workstream_id,
-      workstreamName: existing.workstream_name,
-      ideaId: existing.idea_id,
-      ideaName: existing.idea_name,
-      provider: existing.provider as RouterSendResponse["provider"],
-      kind: existing.kind,
-      deliveryState: state,
-      deliveryNote: state === "picked_up" ? "Picked up by agent (awaiting reply)." : existing.delivery_note,
-      sentAt: Number(existing.sent_at),
-    };
+    return resolveExistingDraft(db, existing);
   }
 
   const text = typeof req.text === "string" ? req.text.trim() : "";
@@ -224,7 +337,7 @@ export async function sendRouterMessage(
   const to = dest.agent;
   const loc = locationOf(to);
 
-  // 4. Live pane verification immediately before typing (rejects bare shell or replaced kind).
+  // 4. Final live target preflight BEFORE claiming draftId (so 409 preflight rejections preserve the draft cleanly).
   if (loc.kind === "herdr") {
     const paneId = loc.paneId;
     if (req.expectedPaneId && paneId !== req.expectedPaneId) {
@@ -241,7 +354,49 @@ export async function sendRouterMessage(
         );
       }
     }
+    if (ctx.liveAgentSession) {
+      const liveSession = await ctx.liveAgentSession(paneId).catch(() => null);
+      const expectedSession = req.expectedSessionId ?? dest.liveSessionId ?? to.herdr?.agentSession ?? to.session?.id ?? null;
+      if (expectedSession) {
+        if (!liveSession || liveSession !== expectedSession) {
+          throw new RegistryError(
+            409,
+            !liveSession
+              ? `${paneId} no longer reports expected session (${expectedSession}); nothing was sent; draft preserved`
+              : `${paneId} now runs a different session (${liveSession}, expected ${expectedSession}); nothing was sent; draft preserved`,
+          );
+        }
+      } else if (liveSession) {
+        throw new RegistryError(
+          409,
+          `${paneId} now reports a different session (${liveSession}); reload and confirm; draft preserved`,
+        );
+      }
+    }
+  } else if (loc.kind !== "app" || !to.app) {
+    throw new RegistryError(409, "no live route to this thread; draft preserved");
+  }
 
+  // 5. Durable draftId claim inside BEGIN IMMEDIATE BEFORE any transport side effect.
+  const baseRow: Omit<RouterSendRow, "message_id" | "delivery_state" | "delivery_note" | "status"> = {
+    draft_id: draftId,
+    target_agent_id: to.id,
+    target_title: to.title,
+    workstream_id: dest.workstreamId,
+    workstream_name: dest.workstreamName,
+    idea_id: dest.ideaId,
+    idea_name: dest.ideaName,
+    provider: to.source,
+    kind: to.kind,
+    sent_at: now,
+  };
+  const claim = claimDraftSend(db, baseRow);
+  if (!claim.claimed) {
+    return resolveExistingDraft(db, claim.existing);
+  }
+
+  if (loc.kind === "herdr") {
+    const paneId = loc.paneId;
     // Deliver to herdr pane with human authorship (from_agent_id = null).
     try {
       await ctx.prompt(paneId, text);
@@ -254,23 +409,19 @@ export async function sendRouterMessage(
         outcome: "submitted",
         error: null,
       });
-      return persistAndReturn(db, {
-        draft_id: draftId,
-        target_agent_id: to.id,
-        target_title: to.title,
-        workstream_id: dest.workstreamId,
-        workstream_name: dest.workstreamName,
-        idea_id: dest.ideaId,
-        idea_name: dest.ideaName,
-        provider: to.source,
-        kind: to.kind,
+      return completeDraftSend(db, {
+        ...baseRow,
         message_id: msg.id,
         delivery_state: "submitted",
         delivery_note: `Submitted to live pane ${paneId}.`,
-        sent_at: now,
+        status: "completed",
       });
     } catch (err) {
-      const { text: errText, isTimeout } = deliveryErrorText(err);
+      const { text: errText, isTimeout, isPreDeliveryRejection } = deliveryErrorText(err);
+      if (isPreDeliveryRejection) {
+        releaseInFlightClaim(db, draftId);
+        throw new RegistryError(409, `${errText}; draft preserved`);
+      }
       if (isTimeout) {
         const msg = ctx.registry.logMessage({
           from_agent_id: null,
@@ -281,30 +432,27 @@ export async function sendRouterMessage(
           outcome: "error",
           error: errText,
         });
-        return persistAndReturn(db, {
-          draft_id: draftId,
-          target_agent_id: to.id,
-          target_title: to.title,
-          workstream_id: dest.workstreamId,
-          workstream_name: dest.workstreamName,
-          idea_id: dest.ideaId,
-          idea_name: dest.ideaName,
-          provider: to.source,
-          kind: to.kind,
+        return completeDraftSend(db, {
+          ...baseRow,
           message_id: msg.id,
           delivery_state: "uncertain",
           delivery_note: errText,
-          sent_at: now,
+          status: "completed",
         });
       }
-      throw new RegistryError(409, `${errText}; draft preserved`);
+      updateInFlightClaim(
+        db,
+        draftId,
+        `Delivery outcome uncertain (${errText}); check /api/router/status before retrying.`,
+      );
+      throw new RegistryError(
+        502,
+        `delivery outcome uncertain (${errText}); check /api/router/status before retrying`,
+      );
     }
   }
 
-  if (loc.kind !== "app" || !to.app) {
-    throw new RegistryError(409, "no live route to this thread; draft preserved");
-  }
-
+  const appTarget = to.app!;
   // Desktop-app thread: queue in AM inbox with human authorship (from_agent_id = null), then wake notice.
   const msg = ctx.registry.logMessage({
     from_agent_id: null,
@@ -315,13 +463,19 @@ export async function sendRouterMessage(
     outcome: "queued",
     error: null,
   });
+  updateInFlightClaim(
+    db,
+    draftId,
+    "Queued in Agent Manager inbox; wake notice in progress or interrupted before confirmation.",
+    msg.id,
+  );
 
   let deliveryState: RouterDeliveryState = "queued";
   let deliveryNote = "Queued in Agent Manager inbox for pickup.";
 
   if (loc.source === "codex-app" && ctx.queueCodexNotice) {
     try {
-      await ctx.queueCodexNotice(to.app.id, msg.id);
+      await ctx.queueCodexNotice(appTarget.id, msg.id);
       deliveryState = "notice_attempted";
       deliveryNote = "Queued in inbox and Codex wake notice submitted (awaiting pickup).";
     } catch (err) {
@@ -330,7 +484,7 @@ export async function sendRouterMessage(
     }
   } else if (loc.source === "claude-app" && ctx.sendClaudeNotice) {
     try {
-      const sid = await ctx.sendClaudeNotice(to.app.id, to.app.cliSessionId ?? null, msg.id);
+      const sid = await ctx.sendClaudeNotice(appTarget.id, appTarget.cliSessionId ?? null, msg.id);
       if (!ctx.confirmClaudeNotice || !sid) {
         deliveryState = "notice_attempted";
         deliveryNote = "Queued in inbox and Claude wake notice written (awaiting pickup).";
@@ -353,44 +507,25 @@ export async function sendRouterMessage(
     deliveryNote = "Queued in Agent Manager inbox for Antigravity hook pickup.";
   }
 
-  return persistAndReturn(db, {
-    draft_id: draftId,
-    target_agent_id: to.id,
-    target_title: to.title,
-    workstream_id: dest.workstreamId,
-    workstream_name: dest.workstreamName,
-    idea_id: dest.ideaId,
-    idea_name: dest.ideaName,
-    provider: to.source,
-    kind: to.kind,
+  return completeDraftSend(db, {
+    ...baseRow,
     message_id: msg.id,
     delivery_state: deliveryState,
     delivery_note: deliveryNote,
-    sent_at: now,
+    status: "completed",
   });
 }
 
-function persistAndReturn(db: DatabaseSync, row: RouterSendRow): RouterSendResponse {
+function completeDraftSend(db: DatabaseSync, row: RouterSendRow): RouterSendResponse {
   db.prepare(
-    `insert or replace into router_sends
-       (draft_id, target_agent_id, target_title, workstream_id, workstream_name, idea_id, idea_name,
-        provider, kind, message_id, delivery_state, delivery_note, sent_at)
-     values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(
-    row.draft_id,
-    row.target_agent_id,
-    row.target_title,
-    row.workstream_id,
-    row.workstream_name,
-    row.idea_id,
-    row.idea_name,
-    row.provider,
-    row.kind,
-    row.message_id,
-    row.delivery_state,
-    row.delivery_note,
-    row.sent_at,
-  );
+    `update router_sends
+        set message_id = ?,
+            delivery_state = ?,
+            delivery_note = ?,
+            sent_at = ?,
+            status = 'completed'
+      where draft_id = ?`,
+  ).run(row.message_id, row.delivery_state, row.delivery_note, row.sent_at, row.draft_id);
   return {
     draftId: row.draft_id,
     deduplicated: false,
@@ -421,18 +556,23 @@ export function getRouterSendStatus(db: DatabaseSync, draftId: string): RouterSt
   const row = db.prepare("select * from router_sends where draft_id = ?").get(clean) as RouterSendRow | undefined;
   if (!row) throw new RegistryError(404, "unknown router draftId");
 
-  const msg = db.prepare("select read_at from messages where id = ?").get(row.message_id) as
-    | { read_at: number | null }
-    | undefined;
+  const msg =
+    row.message_id > 0
+      ? (db.prepare("select read_at from messages where id = ?").get(row.message_id) as
+          | { read_at: number | null }
+          | undefined)
+      : undefined;
   const pickedUpAt = msg?.read_at ?? null;
+  const baseState: RouterDeliveryState = row.status === "in_flight" ? "uncertain" : row.delivery_state;
   const deliveryState: RouterDeliveryState =
-    pickedUpAt !== null && (row.delivery_state === "queued" || row.delivery_state === "notice_attempted" || row.delivery_state === "uncertain")
+    pickedUpAt !== null && (baseState === "queued" || baseState === "notice_attempted" || baseState === "uncertain")
       ? "picked_up"
-      : row.delivery_state;
+      : baseState;
   const deliveryNote =
     deliveryState === "picked_up"
       ? "Picked up by agent inbox (does not imply a reply yet)."
-      : row.delivery_note;
+      : row.delivery_note ||
+        (row.status === "in_flight" ? "Delivery in progress or interrupted before confirmation." : "");
 
   return {
     draftId: row.draft_id,
