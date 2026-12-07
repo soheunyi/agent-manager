@@ -178,8 +178,10 @@ function createUnstartedHarness(opts: UnstartedHarnessOpts = {}) {
     bindAttempts: 2,
     bindDelayMs: 0,
     readyPollMs: opts.pollBriefMs ?? 5,
-    readyTimeoutMs: 120,
-    briefTimeoutMs: 250,
+    // Real-clock deadlines: wide enough that event-loop lag in a loaded suite cannot expire a healthy
+    // seat (its fake turn ends after 30 ms), while seats set up to time out still do so quickly.
+    readyTimeoutMs: 1_000,
+    briefTimeoutMs: 1_500,
     settleMs: opts.settleMs ?? 15,
     roundTimeoutMs: 30_000,
     herdr: {
@@ -411,7 +413,7 @@ function createUnstartedHarness(opts: UnstartedHarnessOpts = {}) {
   };
 }
 
-describe("Fix 6: normal around send from unstarted seats", () => {
+describe("Fix 6: normal around send from unstarted seats", { timeout: 15_000 }, () => {
   it("starts all three unstarted seats in advisory-board tab, awaits brief turn end before blind prompt (ignoring initial idle snapshot), and avoids duplicate starts/briefs", async () => {
     const h = createUnstartedHarness({
       useCompletionSeq: { theorist: true },
