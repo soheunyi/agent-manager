@@ -16,7 +16,6 @@ import type {
   AgentStatus,
   AgentView,
   FollowedUnavailable,
-  MessageDetailView,
   MessageView,
   PromptRequest,
   Snapshot,
@@ -58,6 +57,7 @@ import {
 import { collect, finalizeKeys, herdrAgentToView, livePaneOf, stoppedHerdrView } from "./snapshot.ts";
 import { readClaudeAppSessions } from "./sources/claudeApp.ts";
 import { confirmClaudeNotice, queueCodexNotice, sendClaudeNotice, setMessageViewOrigin } from "./desktopNotice.ts";
+import { handleMessageRoute, toMessageView } from "./messageRoutes.ts";
 import { idleNoticeEvents, noticeText, coordinatorChanges, safeResumeSession, TAIL_LINES, userAlertText, workerChanges, type Batch, type CoordMemo, type WorkerEvent, type WorkerMemo } from "./health.ts";
 import { readCodexAppThreads } from "./sources/codexApp.ts";
 import { readAgyAppConversations } from "./sources/agyApp.ts";
@@ -774,6 +774,8 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
   if (await handlePhoneAdminRoute(phoneAdminRouteContext(), req, res, url, method)) return;
   if (await handleExperimentLogRoute(experimentLogRouteContext(), req, res, url, method)) return;
   if (await handleRouterRoute(routerRouteContext(), req, res, url, method)) return;
+  // One message, for the link in the "Inbox message #N is waiting" notice (read only).
+  if (handleMessageRoute({ getMessage: (id) => registry.message(id), agents: () => snapshot.agents, sendJson }, req, res, url, method)) return;
   if (url.pathname.startsWith("/api/act/") || url.pathname.startsWith("/api/workstreams") || url.pathname.startsWith("/api/ideas")) {
     await handleWrites(req, res, url, method);
     return;
@@ -793,15 +795,6 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
         error: c.error,
       })),
     );
-    return;
-  }
-  // One message, for the link in the "Inbox message #N is waiting" notice. Read only: the recipient
-  // still picks it up as usual.
-  const msg = url.pathname.match(/^\/api\/messages\/(\d{1,12})$/);
-  if (msg && method === "GET") {
-    const row = registry.message(Number(msg[1]));
-    if (!row) sendJson(res, 404, { error: "no message has that number" });
-    else sendJson(res, 200, toMessageDetail(row));
     return;
   }
   const sub = url.pathname.match(/^\/api\/agents\/([0-9a-f-]{36})\/(output|messages|prompt|open)$/);
@@ -1221,25 +1214,6 @@ async function handleWrites(req: http.IncomingMessage, res: http.ServerResponse,
       sendJson(res, 500, { error: "internal error" });
     }
   }
-}
-
-function toMessageView(m: MessageRow): MessageView {
-  return {
-    id: m.id,
-    fromAgentId: m.from_agent_id,
-    text: m.text,
-    sentAt: m.sent_at,
-    via: m.via,
-    outcome: m.outcome,
-    error: m.error,
-    readAt: m.read_at ?? null,
-  };
-}
-
-function toMessageDetail(m: MessageRow): MessageDetailView {
-  const title = (id: string) => snapshot.agents.find((a) => a.id === id)?.title ?? id.slice(0, 8);
-  const from = m.from_agent_id ? title(m.from_agent_id) : m.via === "web" ? "the user" : "the Agent Manager";
-  return { message: toMessageView(m), toAgentId: m.to_agent_id, from, to: title(m.to_agent_id) };
 }
 
 type AgentAction = "output" | "messages" | "prompt" | "open";
