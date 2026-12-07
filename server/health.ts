@@ -998,7 +998,7 @@ export function healthReport(input: HealthInput, names = codexThreadNames()) {
           detail: reviveDetail(a, p.label, cmd, sid, resumeMatch),
         });
       }
-      else if (status === "idle" || status === "done") problems.push({ kind: "worker-idle", agent: refOf(a), detail: "not working; if you gave it a task, read its pane for the result" });
+      else if (status === "idle" || status === "done") problems.push({ kind: "worker-idle", agent: refOf(a), detail: "not working; if you gave it a task, read its pane for the result; if its job is done, op:\"unassign\" it" });
     } else if (p.kind === "main" || p.kind === "idea") {
       const oldest = a.id ? input.oldestQueued.get(a.id) : undefined;
       threads.push({ ref: a.key, title: a.title, place: p.kind, status, queued: a.queued ?? 0, oldestQueuedAt: oldest ?? null });
