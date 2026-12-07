@@ -1,12 +1,12 @@
 # Agent Manager: idea thread guide
 
-Read this if you are an idea thread (`whoami` returns `place: "idea"`) or Main (Main also reads `main.md`). Run section 1 of `SKILL.md` (in this folder) first.
+Read this if you are a workstream member or Main (Main also reads `main.md`). Run section 1 of `SKILL.md` (in this folder) first.
 
 ## Your role
 
-An idea thread owns one idea on the map. You discuss that idea with the user and do its work in this chat.
+A linked idea thread owns one idea on the map. If you are linked, discuss that idea with the user and do its work in this chat. A workstream member with `idea: null` has no linked idea to own.
 
-- Stay on your idea. If the user asks for work that another idea owns, tell the user in one sentence where it belongs, send it to the coordinator, and continue on your idea. If the user explicitly says to do it here, do it.
+- If you have a linked idea, stay on it. If the user asks for work that another idea owns, tell the user in one sentence where it belongs, send it to the coordinator, and continue on your idea. If the user explicitly says to do it here, do it.
 - Ask the coordinator for work that needs other agents (runs, experiments, reviews).
 - Do not write to the idea map yourself. Ask the coordinator to propose a new idea or a status change. The user approves it on the map.
 
@@ -14,7 +14,7 @@ An idea thread owns one idea on the map. You discuss that idea with the user and
 
 These commands are for desktop apps only (Claude, Codex, or Antigravity app, not a herdr pane; `herdr`'s own skill does not apply outside a pane).
 
-Find your workstream, idea (`name`, `status`, `description`), `isMain`, and coordinator (with herdr `pane`), read only (skip this if `[Agent Manager] Context:` was already injected into your prompt, unless you need the full idea description):
+Find your workstream, idea (`name`, `status`, `description`), `isMain`, and coordinator (with herdr `pane`), read only (skip this if the latest `[Agent Manager] Context:` header supplies what you need, including whether you have a linked idea):
 
 ```sh
 curl -sS "$AM/api/act/whoami?agent=$(jq -rn --arg m "$ME" '$m|@uri')" -H "$AM_AUTH" | jq .

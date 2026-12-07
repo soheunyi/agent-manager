@@ -175,8 +175,8 @@ describe("Antigravity PreInvocation plugin hook", () => {
     expect(second.stderr).toBe("");
 
     expect(seen).toEqual([
-      { url: "/api/act/inbox?agent=agy-app%3Aconv-abc", auth: `Bearer ${token}` },
-      { url: "/api/act/inbox?agent=agy-app%3Aconv-abc", auth: `Bearer ${token}` },
+      { url: "/api/act/inbox?agent=agy-app%3Aconv-abc&context=1", auth: `Bearer ${token}` },
+      { url: "/api/act/inbox?agent=agy-app%3Aconv-abc&context=1", auth: `Bearer ${token}` },
     ]);
   });
 

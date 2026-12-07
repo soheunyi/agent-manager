@@ -1047,7 +1047,8 @@ async function handleWrites(req: http.IncomingMessage, res: http.ServerResponse,
       if (!isPeek) registry.markRead(rows.map((r) => r.id));
       const { messages, text } = formatInboxPickup(rows, snapshot.agents, registry.peerMailbox);
       let contextHeader = "";
-      if (!isPeek) {
+      // Ordinary inbox readers and older hooks ignore this field and must not consume it.
+      if (!isPeek && url.searchParams.get("context") === "1") {
         try {
           contextHeader = hookContextTracker.nextHeader(me.id, whoAmI(actionContext(), me.key) as WhoAmISummary);
         } catch {

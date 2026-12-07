@@ -92,8 +92,9 @@ Each place has its own guide in this skill folder. Read yours now (Codex: `cat ~
 | You are | How you know | Read |
 |---|---|---|
 | Main | `[Agent Manager] Context:` says `place=main`, or `whoami` returns `isMain: true` | `main.md`, then `idea.md` |
-| Idea thread | `[Agent Manager] Context:` says `place=idea`, or `whoami` returns `place: "idea"` | `idea.md` |
+| Idea thread | `[Agent Manager] Context:` says `place=idea`, or `whoami` returns `agent.place: "idea"` with a non-null idea | `idea.md` |
+| Workstream member without a linked idea | The header says `place=member`, or `whoami` returns `agent.place: "idea"` with `idea: null` | `idea.md` for workstream commands |
 | Coordinator | Your first prompt says you coordinate a workstream | `coordinator.md` |
 | Worker | You are a herdr pane with a brief from the coordinator | `worker.md` |
 
-If `[Agent Manager] Context:` was already injected into your prompt, you already have your workstream, idea, place, and coordinator pane; skip calling `whoami`. Otherwise run `whoami` with the command in `idea.md`.
+Use the latest `[Agent Manager] Context:` header for your workstream, place, linked idea (if any), and coordinator pane. If it says `binding=cleared`, discard the earlier context and run `whoami` when you need your current role. Run `whoami` if you have never received a header and need your place.

@@ -71,7 +71,7 @@ export async function runPreInvocationHook(rawInput, opts = {}) {
   if (!token) return {};
 
   const agent = `agy-app:${id}`;
-  const url = `http://127.0.0.1:${port}/api/act/inbox?agent=${encodeURIComponent(agent)}`;
+  const url = `http://127.0.0.1:${port}/api/act/inbox?agent=${encodeURIComponent(agent)}&context=1`;
 
   let reply;
   try {

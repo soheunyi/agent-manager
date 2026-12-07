@@ -107,10 +107,23 @@ describe("HookContextTracker", () => {
     expect(h2).toContain("coord=w8:p9");
     expect(tracker.nextHeader("a1", moved)).toBe("");
 
-    // Unlinked clears memory so re-linking later emits again.
-    expect(tracker.nextHeader("a1", { agent: { id: "a1", place: "unlinked" }, workstream: null, isMain: false })).toBe("");
+    // Losing a binding invalidates earlier context once. Re-linking emits the current context again.
+    const unlinked = { agent: { id: "a1", place: "unlinked" }, workstream: null, isMain: false };
+    expect(tracker.nextHeader("unseen", unlinked)).toBe("");
+    expect(tracker.nextHeader("a1", unlinked)).toContain("binding=cleared");
+    expect(tracker.nextHeader("a1", unlinked)).toBe("");
     expect(tracker.nextHeader("a1", moved)).toBe(h2);
   });
+});
+
+it("tracks a move between same-named workstreams even when the header text is identical", () => {
+  const tracker = new HookContextTracker();
+  const first = { isMain: true, workstream: { id: "ws1", name: "Usage" } };
+  const second = { ...first, workstream: { ...first.workstream, id: "ws2" } };
+  expect(tracker.nextHeader("a1", first)).toContain("place=main");
+  expect(tracker.nextHeader("a1", first)).toBe("");
+  expect(tracker.nextHeader("a1", second)).toContain("place=main");
+  expect(tracker.nextHeader("a1", second)).toBe("");
 });
 
 describe("inbox hook contextHeader delivery", () => {

@@ -33,7 +33,7 @@ async function main(): Promise<void> {
   if (!input.session_id) return;
   const token = fs.readFileSync(path.join(os.homedir(), ".config", "agent-manager", "token"), "utf8").trim();
   const port = process.env.AM_PORT ?? "7777";
-  const res = await fetch(`http://127.0.0.1:${port}/api/act/inbox?session=${encodeURIComponent(input.session_id)}`, {
+  const res = await fetch(`http://127.0.0.1:${port}/api/act/inbox?session=${encodeURIComponent(input.session_id)}&context=1`, {
     headers: { Authorization: `Bearer ${token}` },
     signal: AbortSignal.timeout(TIMEOUT_MS),
   });
