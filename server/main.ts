@@ -1669,9 +1669,16 @@ setInterval(() => {
 }, 25_000);
 
 server.listen(PORT, HOST, () => {
-  console.log(`agent-manager on http://${HOST}:${PORT}/?token=${token}`);
   const address = server.address();
-  if (address && typeof address === "object") setMessageViewOrigin(`http://localhost:${address.port}`);
+  const listenPort = address && typeof address === "object" ? address.port : PORT;
+  // One UI origin for the startup link and the notice link: a new tab can borrow the token only from a
+  // tab of the same origin, and localhost and 127.0.0.1 are different origins.
+  const uiOrigin = `http://${HOST}:${listenPort}`;
+  // With AM_PORT=0 the port is known only now; accept requests that name it.
+  ALLOWED_HOSTS.add(`${HOST}:${listenPort}`);
+  ALLOWED_HOSTS.add(`localhost:${listenPort}`);
+  setMessageViewOrigin(uiOrigin);
+  console.log(`agent-manager on ${uiOrigin}/?token=${token}`);
   for (const h of snapshot.health) {
     let detail = `error: ${h.error}`;
     if (h.ok && h.source === "codex-app") {

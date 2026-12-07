@@ -10,7 +10,7 @@ const run = promisify(execFile);
 // Origin of the web UI, set once the server listens, so the link names the port actually in use.
 let messageViewOrigin: string | null = null;
 
-/** Sets the web UI origin for the link in inbox notices, for example http://localhost:7777. */
+/** Sets the web UI origin for the link in inbox notices: the startup link's origin, for example http://127.0.0.1:7777. */
 export function setMessageViewOrigin(origin: string): void {
   messageViewOrigin = origin;
 }
