@@ -75,7 +75,7 @@ import { readUsage } from "./usage.ts";
 import { authAlertText, authAlerts, authErrorIn, mergeAuth, providerOfKind, type PaneAuth } from "./health.ts";
 import { handoff, ideaAction, managerMessage, resolveAgentRef, sendIdeaToCoordinator, sendMessage, setTask, whoAmI, type ActionContext } from "./actions.ts";
 import { createDispatchRuntime, DispatchError } from "./dispatch.ts";
-import { loadRoleDefaults, coordinatorHerdrKind, coordinatorLaunchArgs } from "./roleDefaults.ts";
+import { loadRoleDefaults, coordinatorHerdrKind, coordinatorLaunchArgs, coordinatorPaneEnv } from "./roleDefaults.ts";
 import {
   buildCoordinatorHandoff,
   loadCoordinatorRotationConfig,
@@ -1268,7 +1268,12 @@ async function startCoordinator(wsId: string, product: unknown): Promise<string>
 
 async function startCoordinatorIn(ws: WorkstreamView, kind: string, members: AgentView[], main: AgentView | null): Promise<string> {
   const cwd = main?.projects[0] ?? members.find((a) => a.projects[0])?.projects[0] ?? null;
-  const { pane, where } = await paneInPlace({ name: ws.name, workspaceId: mainWorkspace(members) }, cwd, HERDR_SOCKET);
+  const { pane, where } = await paneInPlace(
+    { name: ws.name, workspaceId: mainWorkspace(members) },
+    cwd,
+    HERDR_SOCKET,
+    coordinatorPaneEnv(roleDefaults, kind),
+  );
   const name = roleAgentName("coord", ws.name);
   await startInFreshShell(() => startAgent(pane, name, kind, coordinatorLaunchArgs(roleDefaults, kind), HERDR_SOCKET));
   // Store it on the workstream once the registry knows the new agent (it appears on the next scan).

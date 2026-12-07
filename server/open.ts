@@ -166,13 +166,18 @@ export function mainWorkspace(agents: AgentView[]): string | null {
  * A new pane for an agent: split into the workstream's workspace when it exists (found by ID, else by
  * label), else a new workspace labelled with the workstream's name (no label when there is no workstream).
  */
-export async function paneInPlace(place: WorkstreamPlace, cwd: string | null, socket: string): Promise<{ pane: string; where: string }> {
+export async function paneInPlace(
+  place: WorkstreamPlace,
+  cwd: string | null,
+  socket: string,
+  env: Record<string, string> = {},
+): Promise<{ pane: string; where: string }> {
   const spaces = await listWorkspaces(socket);
   const found =
     spaces.find((w) => place.workspaceId && w.workspace_id === place.workspaceId) ??
     spaces.find((w) => place.name && w.label === place.name);
-  if (found) return { pane: await splitPaneIn(found.workspace_id, cwd, socket), where: `a new pane in workspace ${found.label || found.workspace_id}` };
-  const pane = await createWorkspacePane(cwd, place.name, socket);
+  if (found) return { pane: await splitPaneIn(found.workspace_id, cwd, socket, env), where: `a new pane in workspace ${found.label || found.workspace_id}` };
+  const pane = await createWorkspacePane(cwd, place.name, socket, env);
   return { pane, where: place.name ? `a new workspace "${place.name}"` : "a new workspace" };
 }
 
