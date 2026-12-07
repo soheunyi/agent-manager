@@ -1,0 +1,70 @@
+// Turn-1 / on-change 1-line context header for desktop prompt hooks (Claude, Codex, Antigravity).
+// Lets Main and workstream threads skip redundant `whoami` shell round-trips while keeping
+// unlinked chats and unchanged turns completely free of repeated header noise.
+
+export interface WhoAmISummary {
+  agent?: { id?: string; title?: string; place?: string } | null;
+  workstream?: { id?: string; name?: string } | null;
+  idea?: { id?: string; name?: string; status?: string; description?: string } | null;
+  isMain?: boolean;
+  coordinator?: { pane?: string | null; key?: string; title?: string; status?: string } | null;
+}
+
+const MAX_TRACKED_AGENTS = 512;
+const BINDING_CLEARED = "[Agent Manager] Context: binding=cleared (discard earlier workstream, idea, and coordinator context)";
+
+function cleanInline(text: string, max: number): string {
+  const s = text.replace(/[\r\n"]+/g, " ").replace(/\s+/g, " ").trim();
+  return s.length <= max ? s : `${s.slice(0, max - 1)}…`;
+}
+
+/**
+ * Formats a compact 1-line identity header for Main and workstream threads.
+ * Returns "" for unlinked chats, workers, coordinators, or subagents so they get zero clutter.
+ */
+export function formatHookContextHeader(info: WhoAmISummary | null | undefined): string {
+  if (!info || !info.workstream?.name) return "";
+  const place = info.isMain ? "main" : info.agent?.place;
+  if (place !== "main" && place !== "idea") return "";
+
+  const ws = cleanInline(info.workstream.name, 80);
+  const coord = info.coordinator?.pane?.trim() || "none";
+  if (place === "main") {
+    return `[Agent Manager] Context: workstream="${ws}" place=main coord=${coord} (already known; skip whoami)`;
+  }
+  if (!info.idea?.id || !info.idea.name) {
+    return `[Agent Manager] Context: workstream="${ws}" place=member idea=none coord=${coord} (no linked idea)`;
+  }
+  const ideaName = cleanInline(info.idea.name, 80);
+  return `[Agent Manager] Context: workstream="${ws}" idea="${ideaName}" (${info.idea.id}) place=idea coord=${coord} (already known; skip whoami)`;
+}
+
+/**
+ * Remembers the last injected header per agent ID in memory.
+ * Emits on the first turn of a linked session or whenever workstream/idea/coordinator pane changes;
+ * emits once on loss of a binding, then returns "" until a binding appears again.
+ */
+export class HookContextTracker {
+  private readonly lastSent = new Map<string, string>();
+
+  nextHeader(agentId: string, info: WhoAmISummary | null | undefined): string {
+    const header = formatHookContextHeader(info);
+    if (!header) {
+      return this.lastSent.delete(agentId) ? BINDING_CLEARED : "";
+    }
+    const contextKey = JSON.stringify([info?.workstream?.id, header]);
+    if (this.lastSent.get(agentId) === contextKey) return "";
+    this.lastSent.delete(agentId);
+    this.lastSent.set(agentId, contextKey);
+    if (this.lastSent.size > MAX_TRACKED_AGENTS) {
+      const oldest = this.lastSent.keys().next().value;
+      if (oldest !== undefined) this.lastSent.delete(oldest);
+    }
+    return header;
+  }
+
+  clear(agentId?: string): void {
+    if (agentId === undefined) this.lastSent.clear();
+    else this.lastSent.delete(agentId);
+  }
+}

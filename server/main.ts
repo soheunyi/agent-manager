@@ -83,6 +83,7 @@ import {
 } from "./coordinatorRotation.ts";
 import { finishRotation, RotationPanes } from "./rotationHandoff.ts";
 import { buildMainHandoff, type MainHandoffResult } from "./mainHandoff.ts";
+import { HookContextTracker, type WhoAmISummary } from "./hookContext.ts";
 import type { BoardActionContext } from "./boardActions.ts";
 import type { BoardFlowContext } from "./boardStore.ts";
 import { handleBoardRoute, type BoardRouteContext } from "./boardRoutes.ts";
@@ -453,6 +454,7 @@ function submitPanePrompt(pane: string, text: string, socket = HERDR_SOCKET): Pr
   return rotationPanes.send(pane, () => promptAgent(pane, text, socket));
 }
 const rotationTracker = new CoordinatorRotationTracker(loadCoordinatorRotationConfig());
+const hookContextTracker = new HookContextTracker();
 const agyCliReader = createAgyCliReader();
 
 /**
@@ -1041,10 +1043,20 @@ async function handleWrites(req: http.IncomingMessage, res: http.ServerResponse,
         return;
       }
       const rows = registry.inbox(me.id);
-      if (url.searchParams.get("peek") !== "1") registry.markRead(rows.map((r) => r.id));
+      const isPeek = url.searchParams.get("peek") === "1";
+      if (!isPeek) registry.markRead(rows.map((r) => r.id));
       const { messages, text } = formatInboxPickup(rows, snapshot.agents, registry.peerMailbox);
+      let contextHeader = "";
+      // Ordinary inbox readers and older hooks ignore this field and must not consume it.
+      if (!isPeek && url.searchParams.get("context") === "1") {
+        try {
+          contextHeader = hookContextTracker.nextHeader(me.id, whoAmI(actionContext(), me.key) as WhoAmISummary);
+        } catch {
+          contextHeader = "";
+        }
+      }
       if (rows.length) scheduleRefresh();
-      sendJson(res, 200, { agent: me.key, messages, text });
+      sendJson(res, 200, { agent: me.key, messages, text, ...(contextHeader ? { contextHeader } : {}) });
       return;
     }
     if (method === "GET" && p === "/api/act/whoami") {
