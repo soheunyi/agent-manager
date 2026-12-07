@@ -160,6 +160,30 @@ describe("identity Step 5: Codex session identification via session_index.jsonl"
     expect(fin2.views[0]?.key).toBe("codex:thread-real-1");
   });
 
+  it.each([undefined, "Coordinate workshop | repo"])(
+    "keeps the bound Codex coordinator through a missing session with terminal title %s",
+    (terminalTitle) => {
+      const reg = new Registry(":memory:");
+      const pane = herdrView("w1:p5", "codex", "new-session");
+      const named = { ...pane, title: "coord-workshop", herdr: { ...pane.herdr!, name: "coord-workshop" } };
+      const codexNames = new Map([["old-session", "Coordinate workshop"]]);
+      const bound = reg.reconcile([named], T0, true, { codexNames }).get(named.key)!;
+      expect(bound.agent_session).toBe("new-session");
+      const ws = reg.createWorkstream("Workshop", null, T0);
+      reg.setCoordinator(ws.id, bound.id);
+
+      // After boot, Codex indexes the fresh chat under the same title as its predecessor.
+      codexNames.set("new-session", "Coordinate workshop");
+      for (const [i, agentSession] of [null, "new-session"].entries()) {
+        const scan = { ...named, herdr: { ...named.herdr, agentSession, terminalTitle } };
+        const rows = reg.reconcile([scan], T0 + i + 1, true, { codexNames });
+        expect(rows.get(scan.key)).toMatchObject({ id: bound.id, agent_session: "new-session", session_unknown: 0 });
+        expect(reg.getWorkstream(ws.id)?.coordinator_id).toBe(bound.id);
+        expect(reg.get(bound.id)?.ended_at).toBeNull();
+      }
+    },
+  );
+
   it("keeps ambiguous or contradicted Codex panes at pane:<id> without guessing", () => {
     const names = new Map([
       ["t-dup-1", "Duplicate Name"],
