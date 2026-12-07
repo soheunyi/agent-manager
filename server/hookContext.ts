@@ -13,6 +13,14 @@ export interface WhoAmISummary {
 const MAX_TRACKED_AGENTS = 512;
 const BINDING_CLEARED = "[Agent Manager] Context: binding=cleared (discard earlier workstream, idea, and coordinator context)";
 
+/**
+ * Antigravity's PreInvocation hook can only inject visible userMessage bubbles, whereas
+ * Claude Code and Codex inject hidden additionalContext. Suppress contextHeader for agy-app.
+ */
+export function shouldEmitHookContext(source: string | null | undefined): boolean {
+  return source !== "agy-app";
+}
+
 function cleanInline(text: string, max: number): string {
   const s = text.replace(/[\r\n"]+/g, " ").replace(/\s+/g, " ").trim();
   return s.length <= max ? s : `${s.slice(0, max - 1)}…`;

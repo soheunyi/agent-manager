@@ -84,7 +84,7 @@ import {
 } from "./coordinatorRotation.ts";
 import { finishRotation, RotationPanes } from "./rotationHandoff.ts";
 import { buildMainHandoff, type MainHandoffResult } from "./mainHandoff.ts";
-import { HookContextTracker, type WhoAmISummary } from "./hookContext.ts";
+import { HookContextTracker, shouldEmitHookContext, type WhoAmISummary } from "./hookContext.ts";
 import type { BoardActionContext } from "./boardActions.ts";
 import type { BoardFlowContext } from "./boardStore.ts";
 import { handleBoardRoute, type BoardRouteContext } from "./boardRoutes.ts";
@@ -1055,7 +1055,8 @@ async function handleWrites(req: http.IncomingMessage, res: http.ServerResponse,
       const { messages, text } = formatInboxPickup(rows, snapshot.agents, registry.peerMailbox);
       let contextHeader = "";
       // Ordinary inbox readers and older hooks ignore this field and must not consume it.
-      if (!isPeek && url.searchParams.get("context") === "1") {
+      // Also skip agy-app, whose PreInvocation hook would render it as a visible user bubble.
+      if (!isPeek && url.searchParams.get("context") === "1" && shouldEmitHookContext(me.source)) {
         try {
           contextHeader = hookContextTracker.nextHeader(me.id, whoAmI(actionContext(), me.key) as WhoAmISummary);
         } catch {
