@@ -15,6 +15,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { isFreshTurnStart, isIgnoredTranscriptText } from "../shared/transcriptTurn.ts";
 import { ideaChatAgentIds, resolveAgentSessionJoins, type TriageScope } from "../shared/triage.ts";
 import type {
   AgentView,
@@ -75,6 +76,7 @@ export interface CursorRow {
   human_seen_seq: number;
   human_seen_uid: string | null;
   human_seen_at: number;
+  seen_through_at: number;
   human_seen_offset: number;
   seeded?: number;
   updated_at: number;
@@ -92,9 +94,8 @@ interface SessionMetaRow {
   latest_assistant_at: number;
   latest_assistant_offset: number;
   latest_assistant_uid: string | null;
-  latest_turn_role?: "user" | "assistant" | null;
-  latest_turn_at?: number;
-  latest_turn_offset?: number;
+  turn_ended_at: number;
+  ignored_user_at: number;
   updated_at: number;
 }
 
@@ -190,6 +191,7 @@ export function migrateDurableCursorTable(registryDb: DatabaseSync): void {
       human_seen_seq    integer not null default 0,
       human_seen_uid    text,
       human_seen_at     integer not null default 0,
+      seen_through_at   integer not null default 0,
       human_seen_offset integer not null default -1,
       seeded            integer not null default 0,
       updated_at        integer not null
@@ -203,6 +205,9 @@ export function migrateDurableCursorTable(registryDb: DatabaseSync): void {
   if (!cols.includes("human_seen_uid")) registryDb.exec("alter table human_read_cursors add column human_seen_uid text");
   if (!cols.includes("human_seen_at")) {
     registryDb.exec("alter table human_read_cursors add column human_seen_at integer not null default 0");
+  }
+  if (!cols.includes("seen_through_at")) {
+    registryDb.exec("alter table human_read_cursors add column seen_through_at integer not null default 0");
   }
   if (!cols.includes("human_seen_offset")) {
     registryDb.exec("alter table human_read_cursors add column human_seen_offset integer not null default -1");
@@ -241,9 +246,8 @@ export function migrateTranscriptCacheTables(cacheDb: DatabaseSync): void {
       latest_assistant_at     integer not null default 0,
       latest_assistant_offset integer not null default -1,
       latest_assistant_uid    text,
-      latest_turn_role        text,
-      latest_turn_at          integer not null default 0,
-      latest_turn_offset      integer not null default -1,
+      turn_ended_at           integer not null default 0,
+      ignored_user_at         integer not null default 0,
       updated_at              integer not null
     );
 
@@ -278,14 +282,11 @@ export function migrateTranscriptCacheTables(cacheDb: DatabaseSync): void {
 
   createFtsTableAndTriggers(cacheDb);
   const tsCols = (cacheDb.prepare("pragma table_info(transcript_sessions)").all() as { name: string }[]).map((c) => c.name);
-  if (!tsCols.includes("latest_turn_role")) {
-    cacheDb.exec("alter table transcript_sessions add column latest_turn_role text");
+  if (!tsCols.includes("ignored_user_at")) {
+    cacheDb.exec("alter table transcript_sessions add column ignored_user_at integer not null default 0");
   }
-  if (!tsCols.includes("latest_turn_at")) {
-    cacheDb.exec("alter table transcript_sessions add column latest_turn_at integer not null default 0");
-  }
-  if (!tsCols.includes("latest_turn_offset")) {
-    cacheDb.exec("alter table transcript_sessions add column latest_turn_offset integer not null default -1");
+  if (!tsCols.includes("turn_ended_at")) {
+    cacheDb.exec("alter table transcript_sessions add column turn_ended_at integer not null default 0");
   }
 }
 
@@ -660,7 +661,7 @@ export class TranscriptStore {
    * - Durable `human_read_cursors` in `registry.db` are NEVER weakened or erased on rebuild/trim.
    */
   commitFileBatch(
-    file: Omit<TranscriptFileRow, "updated_at">,
+    file: Omit<TranscriptFileRow, "updated_at"> & { turnEndedAt?: number; ignoredUserAt?: number },
     messages: readonly InsertTranscriptMessage[],
     quietSeedOrMode: boolean | IndexScanMode,
     now = Date.now(),
@@ -700,8 +701,8 @@ export class TranscriptStore {
              (session_id, provider, source_session_id, title, first_at, last_at,
               total_message_count, assistant_message_count,
               latest_assistant_at, latest_assistant_offset, latest_assistant_uid,
-              latest_turn_role, latest_turn_at, latest_turn_offset, updated_at)
-           values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              turn_ended_at, ignored_user_at, updated_at)
+           values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            on conflict(session_id) do update set
              title = case when transcript_sessions.title = '' and excluded.title != '' then excluded.title else transcript_sessions.title end,
              first_at = case
@@ -733,27 +734,8 @@ export class TranscriptStore {
                ) then excluded.latest_assistant_uid
                else transcript_sessions.latest_assistant_uid
              end,
-             latest_turn_role = case
-               when excluded.latest_turn_role is not null and (
-                 excluded.latest_turn_at > transcript_sessions.latest_turn_at
-                 or (excluded.latest_turn_at = transcript_sessions.latest_turn_at and excluded.latest_turn_offset >= transcript_sessions.latest_turn_offset)
-               ) then excluded.latest_turn_role
-               else transcript_sessions.latest_turn_role
-             end,
-             latest_turn_at = case
-               when excluded.latest_turn_role is not null and (
-                 excluded.latest_turn_at > transcript_sessions.latest_turn_at
-                 or (excluded.latest_turn_at = transcript_sessions.latest_turn_at and excluded.latest_turn_offset >= transcript_sessions.latest_turn_offset)
-               ) then excluded.latest_turn_at
-               else transcript_sessions.latest_turn_at
-             end,
-             latest_turn_offset = case
-               when excluded.latest_turn_role is not null and (
-                 excluded.latest_turn_at > transcript_sessions.latest_turn_at
-                 or (excluded.latest_turn_at = transcript_sessions.latest_turn_at and excluded.latest_turn_offset >= transcript_sessions.latest_turn_offset)
-               ) then excluded.latest_turn_offset
-               else transcript_sessions.latest_turn_offset
-             end,
+             ignored_user_at = max(transcript_sessions.ignored_user_at, excluded.ignored_user_at),
+             turn_ended_at = max(transcript_sessions.turn_ended_at, excluded.turn_ended_at),
              updated_at = excluded.updated_at`,
         );
 
@@ -806,9 +788,8 @@ export class TranscriptStore {
             isAssistant ? m.at : 0,
             isAssistant ? m.sourceOffset : -1,
             isAssistant ? m.messageUid : null,
-            m.role,
-            m.at,
-            m.sourceOffset,
+            0,
+            0,
             now,
           );
         }
@@ -816,7 +797,8 @@ export class TranscriptStore {
         if (file.source_session_id) {
           const sid = `${file.provider}:${file.source_session_id}`;
           touched.add(sid);
-          upsertSession.run(sid, file.provider, file.source_session_id, "", 0, 0, 0, 0, 0, -1, null, null, 0, -1, now);
+          upsertSession.run(sid, file.provider, file.source_session_id, "", 0, 0, 0, 0, 0, -1, null,
+            file.turnEndedAt ?? 0, file.ignoredUserAt ?? 0, now);
         }
 
         cacheDb
@@ -932,7 +914,7 @@ export class TranscriptStore {
               )
               .run(sid, latest.provider, latest.sourceSessionId, latest.seq, latest.uid, latest.at, latest.offset, now);
           } else if (
-            latest.uid &&
+            !existing.seen_through_at && latest.uid &&
             isAfterBoundary(
               latest.at,
               latest.offset,
@@ -1183,7 +1165,7 @@ export class TranscriptStore {
 
         const targetSeq = r.anchor ? Number(r.anchor.seq) : r.seq;
         const targetUid = r.anchor?.message_uid ?? r.uid ?? null;
-        const targetAt = r.anchor ? Number(r.anchor.at) : r.seenAt;
+        const targetAt = r.anchor ? Number(r.anchor.at) : 0;
         const targetOffset = r.anchor ? Number(r.anchor.source_offset) : -1;
 
         if (!existing) {
@@ -1197,17 +1179,10 @@ export class TranscriptStore {
         } else {
           const nextSeenNew = r.seenNew === 1 ? 1 : Number(existing.human_seen_new);
           // Advance boundary monotonically using durable (at, offset, uid) comparison!
-          const advancesBoundary =
-            (targetUid !== null &&
-              isAfterBoundary(
-                targetAt,
-                targetOffset,
-                targetUid,
-                Number(existing.human_seen_at),
-                Number(existing.human_seen_offset),
-                existing.human_seen_uid,
-              )) ||
-            (targetUid === null && targetAt > Number(existing.human_seen_at));
+          const advancesBoundary = targetUid !== null && isAfterBoundary(
+            targetAt, targetOffset, targetUid,
+            existing.human_seen_at, existing.human_seen_offset, existing.human_seen_uid,
+          );
           this.registryDb
             .prepare(
               `update human_read_cursors
@@ -1224,11 +1199,16 @@ export class TranscriptStore {
               nextSeenNew,
               advancesBoundary ? targetSeq : Math.max(Number(existing.human_seen_seq), targetSeq),
               advancesBoundary ? targetUid : existing.human_seen_uid,
-              advancesBoundary ? Math.max(Number(existing.human_seen_at), targetAt) : Number(existing.human_seen_at),
+              advancesBoundary ? targetAt : existing.human_seen_at,
               advancesBoundary ? targetOffset : Number(existing.human_seen_offset),
               now,
               r.sessionId,
             );
+        }
+        if (r.seenAt > 0) {
+          this.registryDb.prepare(
+            "update human_read_cursors set seen_through_at = max(seen_through_at, ?) where session_id = ?",
+          ).run(r.seenAt, r.sessionId);
         }
         updated++;
       }
@@ -1296,27 +1276,10 @@ export class TranscriptStore {
       }
     }
 
-    // Helper: signal (a) — latest actual human-typed user message (excluding injected prefixes and AM-delivered messages).
-    const EXCLUDED_USER_PREFIXES = [
-      "[Agent Manager]",
-      "[agent-manager]",
-      "<cross-session",
-      "<system-reminder",
-      "Another Claude session",
-    ];
-    const amMessagesStmt = this.registryDb.prepare(
-      "select text, sent_at from messages where to_agent_id = ? and outcome != 'error' order by sent_at desc limit 50",
+    const deliveredMessage = this.registryDb.prepare(
+      `select 1 from messages where to_agent_id = ? and outcome != 'error'
+         and (sent_at between ? and ? or sent_at = 0) and trim(text) = ? limit 1`,
     );
-    const amDeliveredCache = new Map<string, Array<{ text: string; sentAt: number }>>();
-    const getAmDelivered = (agentId: string | undefined): Array<{ text: string; sentAt: number }> => {
-      if (!agentId) return [];
-      const cached = amDeliveredCache.get(agentId);
-      if (cached) return cached;
-      const rows = amMessagesStmt.all(agentId) as unknown as Array<{ text: string; sent_at: number }>;
-      const list = rows.map((r) => ({ text: r.text.trim(), sentAt: Number(r.sent_at) }));
-      amDeliveredCache.set(agentId, list);
-      return list;
-    };
 
     const bySessionId: Record<string, SessionAttentionView> = {};
 
@@ -1342,20 +1305,16 @@ export class TranscriptStore {
           order by at desc, source_offset desc, seq desc limit 1`,
       );
       const recentUsersStmt = db.prepare(
-        `select body, at from transcript_messages
+        `select body, at, source_offset from transcript_messages
           where session_id = ? and role = 'user'
-          order by at desc, source_offset desc, seq desc limit 20`,
+          order by at desc, source_offset desc, seq desc`,
       );
-      const latestAnyStmt = db.prepare(
-        `select role, at from transcript_messages
-          where session_id = ?
-          order by at desc, source_offset desc, seq desc limit 1`,
-      );
-
       for (const s of sessions) {
         const cursor = cursors.get(s.session_id);
-        const seenAt = cursor ? Number(cursor.human_seen_at) : 0;
-        const seenOffset = cursor ? Number(cursor.human_seen_offset) : -1;
+        const throughAt = cursor?.seen_through_at ?? 0;
+        const seenAt = Math.max(throughAt, cursor?.human_seen_at ?? 0);
+        // Open covers every event up to and including its timestamp, even across a cache rebuild.
+        const seenOffset = throughAt > 0 && throughAt === seenAt ? Number.MAX_SAFE_INTEGER : cursor?.human_seen_offset ?? -1;
         const seenUid = cursor?.human_seen_uid ?? null;
 
         let unreadCount: number;
@@ -1403,7 +1362,7 @@ export class TranscriptStore {
         // Compute current humanSeenSeq purely for display highlighting of retained messages.
         let displaySeenSeq = 0;
         if (cursor && (seenUid || seenAt > 0)) {
-          if (seenUid) {
+          if (seenUid && seenAt > throughAt) {
             const exact = db
               .prepare("select seq from transcript_messages where session_id = ? and message_uid = ?")
               .get(s.session_id, seenUid) as { seq: number } | undefined;
@@ -1423,20 +1382,15 @@ export class TranscriptStore {
         }
 
         const linkedAgent = agentBySessionId.get(s.session_id);
-        const amDelivered = getAmDelivered(linkedAgent?.id);
         let userTypedAt = 0;
-        const userRows = recentUsersStmt.all(s.session_id) as unknown as Array<{ body: string; at: number }>;
-        for (const ur of userRows) {
-          const trimmed = ur.body.trimStart();
-          if (!trimmed) continue;
-          if (EXCLUDED_USER_PREFIXES.some((p) => trimmed.startsWith(p))) continue;
-          const bodyTrimmed = ur.body.trim();
-          const uAt = Number(ur.at);
-          const isAmDelivered = amDelivered.some(
-            (m) => m.text === bodyTrimmed && (m.sentAt === 0 || (uAt >= m.sentAt - 5_000 && uAt <= m.sentAt + 300_000)),
-          );
-          if (isAmDelivered) continue;
-          userTypedAt = uAt;
+        let userOffset = -1;
+        for (const row of recentUsersStmt.iterate(s.session_id)) {
+          const body = String(row.body).trim();
+          const at = Number(row.at);
+          if (isIgnoredTranscriptText(body)) continue;
+          if (linkedAgent?.id && deliveredMessage.get(linkedAgent.id, at - 300_000, at + 5_000, body)) continue;
+          userTypedAt = at;
+          userOffset = Number(row.source_offset);
           break;
         }
 
@@ -1446,11 +1400,12 @@ export class TranscriptStore {
         const codexReceiptSeen = linkedAgent?.app?.codexReadReceiptSeen;
 
         const latestAssistantAt = Number(s.latest_assistant_at) || (latestMsg ? Number(latestMsg.at) : 0);
-        const latestAny = s.latest_turn_role ? null : (latestAnyStmt.get(s.session_id) as { role: "user" | "assistant"; at: number } | undefined);
-        const latestTurnRole = (s.latest_turn_role ?? latestAny?.role ?? null) as "user" | "assistant" | null;
-        const latestTurnAt = Number(s.latest_turn_at ?? 0) || (latestAny ? Number(latestAny.at) : 0);
+        const userIsLatest = userTypedAt > latestAssistantAt ||
+          (userTypedAt > 0 && userTypedAt === latestAssistantAt && userOffset > s.latest_assistant_offset);
+        const latestTurnRole = userIsLatest ? "user" : latestAssistantAt > 0 ? "assistant" : null;
+        const latestTurnAt = Math.max(userTypedAt, latestAssistantAt);
 
-        const explicitCursorSeenAt = cursor && !cursor.seeded ? Number(cursor.human_seen_at) : 0;
+        const explicitCursorSeenAt = cursor && !cursor.seeded ? seenAt : 0;
         const explicitSeenUid = cursor && !cursor.seeded ? (cursor.human_seen_uid ?? null) : null;
         const effectiveSeenAt = Math.max(explicitCursorSeenAt, userTypedAt, claudeFocusedAt, herdrFocusedAt);
         const latestAssistantUid = latestMsg?.message_uid ?? s.latest_assistant_uid ?? null;
@@ -1466,17 +1421,13 @@ export class TranscriptStore {
           unseenAssistant = effectiveSeenAt === 0;
         }
 
-        let turnInProgress = false;
-        if (linkedAgent && (linkedAgent.source === "agy-app" || linkedAgent.kind === "agy")) {
-          turnInProgress = false;
-        } else if (linkedAgent?.source === "herdr") {
-          turnInProgress = linkedAgent.status === "working";
-        } else {
-          const claudeEdgeAt = linkedAgent?.app?.lastTurnEdgeAt ?? 0;
-          turnInProgress =
-            latestTurnRole === "user" ||
-            (claudeEdgeAt > 0 && claudeEdgeAt > Math.max(latestAssistantAt, latestTurnAt));
-        }
+        const claudeEdgeAt = linkedAgent?.source === "claude-app" ? linkedAgent.app?.lastTurnEdgeAt ?? 0 : 0;
+        // Desktop metadata can lead the index. An already indexed injection can also cause that edge.
+        const pendingEdge = claudeEdgeAt > Math.max(s.last_at, s.ignored_user_at) ? claudeEdgeAt : 0;
+        const startAt = Math.max(userIsLatest ? userTypedAt : 0, pendingEdge);
+        const turnInProgress = linkedAgent?.source === "herdr"
+          ? linkedAgent.status === "working"
+          : startAt > s.turn_ended_at && isFreshTurnStart(startAt, now);
 
         bySessionId[s.session_id] = {
           sessionId: s.session_id,
@@ -1509,7 +1460,7 @@ export class TranscriptStore {
           byAgentKey[agent.key] = existing;
         } else {
           const cursor = cursors.get(join.sessionId);
-          const cursorSeenAt = cursor ? Number(cursor.human_seen_at) : 0;
+          const cursorSeenAt = Math.max(cursor?.human_seen_at ?? 0, cursor?.seen_through_at ?? 0);
           const herdrFocusedAt =
             agent.source === "herdr"
               ? Math.max(options?.herdrFocusedAtByAgentKey?.get(agent.key) ?? 0, agent.herdr?.focused ? now : 0)
@@ -1530,7 +1481,8 @@ export class TranscriptStore {
           const turnInProgress =
             agent.source === "herdr"
               ? agent.status === "working"
-              : agent.source === "claude-app" && Boolean(agent.app?.lastTurnEdgeAt && agent.app.lastTurnEdgeAt > effectiveSeenAt);
+              : agent.source === "claude-app" && (agent.app?.lastTurnEdgeAt ?? 0) > effectiveSeenAt &&
+                isFreshTurnStart(agent.app?.lastTurnEdgeAt ?? 0, now);
           byAgentKey[agent.key] = {
             sessionId: join.sessionId,
             agentKey: agent.key,
@@ -1569,7 +1521,7 @@ export class TranscriptStore {
           latestTurnAt: null,
           effectiveSeenAt: 0,
           unseenAssistant: false,
-          turnInProgress: agent.source === "herdr" && agent.kind !== "agy" && agent.status === "working",
+          turnInProgress: agent.source === "herdr" && agent.status === "working",
         };
       }
     }
@@ -1675,6 +1627,10 @@ export class TranscriptStore {
 
     const latestAssistantSeq = latestRow ? Number(latestRow.seq) : 0;
     const cursor = this.getCursor(sid);
+    const seenAtOpen = cursor?.seen_through_at ? this.withCache((db) =>
+      db.prepare("select max(seq) as seq from transcript_messages where session_id = ? and role = 'assistant' and at <= ?")
+        .get(sid, cursor.seen_through_at) as { seq: number | null },
+    ) : null;
     const coverage: TranscriptCoverage = sid.startsWith("agy:")
       ? "metadata_only"
       : messages.length > 0 || Boolean(sessRow)
@@ -1701,7 +1657,7 @@ export class TranscriptStore {
       hasMore,
       latestAssistantSeq,
       latestAssistantUid: latestRow?.message_uid ?? sessRow?.latest_assistant_uid ?? null,
-      humanSeenSeq: cursor ? Number(cursor.human_seen_seq) : 0,
+      humanSeenSeq: Math.max(cursor?.human_seen_seq ?? 0, seenAtOpen?.seq ?? 0),
       sessionMeta,
     };
   }

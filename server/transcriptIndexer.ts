@@ -10,6 +10,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { isIgnoredTranscriptText } from "../shared/transcriptTurn.ts";
 import type { TranscriptProvider } from "../shared/types.ts";
 import type { CacheMaintenanceReport, IndexScanMode, InsertTranscriptMessage, TranscriptStore } from "./transcriptStore.ts";
 
@@ -26,6 +27,8 @@ const DEFAULT_YIELD_EVERY_DIRS = 8;
 interface FileMeta {
   sessionId?: string;
   modern?: boolean;
+  turnEndedAt?: number;
+  ignoredUserAt?: number;
   title?: string;
   headHash?: string;
   headLen?: number;
@@ -55,26 +58,6 @@ export interface ScanReport {
   maintenance: CacheMaintenanceReport | null;
 }
 
-export const IGNORED_PREFIXES = [
-  "<environment_context>",
-  "<local-command",
-  "<command-name>",
-  "<system-reminder",
-  "<cross-session",
-  "<INSTRUCTIONS>",
-  "<user_instructions>",
-  "[Agent Manager]",
-  "[agent-manager]",
-  "Another Claude session",
-];
-
-export const TURN_START_IGNORED_PREFIXES = [
-  "[Agent Manager]",
-  "[agent-manager]",
-  "<cross-session",
-  "Another Claude session",
-];
-
 function sha256Hex(buf: Buffer | string): string {
   return crypto.createHash("sha256").update(buf).digest("hex").slice(0, 24);
 }
@@ -103,15 +86,6 @@ function extractPlainText(content: unknown): string {
     }
   }
   return parts.join("\n");
-}
-
-function isIgnoredHumanText(body: string): boolean {
-  const trimmed = body.trimStart();
-  if (!trimmed) return true;
-  for (const prefix of IGNORED_PREFIXES) {
-    if (trimmed.startsWith(prefix)) return true;
-  }
-  return false;
 }
 
 function clipBody(body: string): string {
@@ -148,6 +122,11 @@ export function parseTranscriptRecord(
     if (typ !== "event_msg") return null;
     const tag = typeof payload.type === "string" ? payload.type : "";
 
+    if (["turn_aborted", "task_complete", "error"].includes(tag)) {
+      meta.turnEndedAt = Math.max(meta.turnEndedAt ?? 0, at);
+      return null;
+    }
+
     if (tag === "item_completed") {
       meta.modern = true;
       const item = payload.item && typeof payload.item === "object" ? (payload.item as Record<string, unknown>) : null;
@@ -156,7 +135,7 @@ export function parseTranscriptRecord(
       if (kind !== "usermessage" && kind !== "agentmessage") return null;
       if (item.phase === "commentary") return null;
       const rawBody = extractPlainText(item.content) || (typeof item.text === "string" ? item.text : "");
-      if (isIgnoredHumanText(rawBody)) return null;
+      if (isIgnoredTranscriptText(rawBody)) return null;
       const role = kind === "usermessage" ? "user" : "assistant";
       const explicitId = typeof item.id === "string" && item.id.trim() ? item.id.trim() : null;
       const messageUid = explicitId ? `id:${explicitId}` : `off:${path.basename(filePath)}:${lineOffset}:${sha256Hex(rawBody)}`;
@@ -176,7 +155,7 @@ export function parseTranscriptRecord(
     if ((tag === "user_message" || tag === "agent_message") && !meta.modern) {
       if (payload.phase === "commentary") return null;
       const rawBody = typeof payload.message === "string" ? payload.message : "";
-      if (isIgnoredHumanText(rawBody)) return null;
+      if (isIgnoredTranscriptText(rawBody)) return null;
       const role = tag === "user_message" ? "user" : "assistant";
       // Include file offset so repeated identical utterances ("ok", "ok") stay distinct,
       // while re-reading the same offset after a crash still deduplicates.
@@ -229,7 +208,15 @@ export function parseTranscriptRecord(
   }
 
   const rawBody = extractPlainText(content);
-  if (isIgnoredHumanText(rawBody)) return null;
+  if (record.isApiErrorMessage === true) meta.turnEndedAt = Math.max(meta.turnEndedAt ?? 0, at);
+  if (typ === "user" && /^\[Request interrupted by user(?: for tool use)?\]$/.test(rawBody.trim())) {
+    meta.turnEndedAt = Math.max(meta.turnEndedAt ?? 0, at);
+    return null;
+  }
+  if (isIgnoredTranscriptText(rawBody)) {
+    if (typ === "user" && rawBody.trim()) meta.ignoredUserAt = Math.max(meta.ignoredUserAt ?? 0, at);
+    return null;
+  }
 
   const explicitUuid = typeof record.uuid === "string" && record.uuid.trim() ? record.uuid.trim() : null;
   const messageUid = explicitUuid ? `uuid:${explicitUuid}` : `off:${path.basename(filePath)}:${lineOffset}:${sha256Hex(rawBody)}`;
@@ -661,6 +648,8 @@ export class TranscriptIndexer {
               file_size: fileSize,
               source_session_id: meta.sessionId ?? null,
               meta_json: JSON.stringify(meta),
+              turnEndedAt: meta.turnEndedAt,
+              ignoredUserAt: meta.ignoredUserAt,
             },
             batch,
             mode,

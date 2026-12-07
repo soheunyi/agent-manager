@@ -14,6 +14,8 @@ import {
 } from "../shared/statusDot.ts";
 import { claudeRecordToView } from "../server/sources/claudeApp.ts";
 import { readCodexReadReceipts } from "../server/sources/codexApp.ts";
+import { herdrAgentToView } from "../server/snapshot.ts";
+import { buildSlotsFromDispatched, isSlotAvailable } from "../server/dispatch.ts";
 import { Registry } from "../server/registry.ts";
 import { TranscriptIndexer } from "../server/transcriptIndexer.ts";
 
@@ -144,6 +146,9 @@ describe("Status Dots & Seen Signals (PR 1)", () => {
     triage = reg.transcripts.triageSnapshot([agent], { now: NOW });
     expect(triage.byAgentKey[agent.key]?.unseenAssistant).toBe(true);
     expect(resolveAgentDot(agent, triage, [ws], NOW).status).toBe("done");
+
+    expect(triage.byAgentKey[agent.key]?.turnInProgress).toBe(false);
+    expect(triage.byAgentKey[agent.key]?.latestTurnRole).toBe("assistant");
 
     // Now an actual user-typed message arrives -> marks a1 seen AND starts a turn -> blinking blue (working)!
     fs.appendFileSync(file, claudeLine("u-real", sid, "user", "looks good, next step?", t4) + "\n");
@@ -298,43 +303,110 @@ describe("Status Dots & Seen Signals (PR 1)", () => {
     reg.close();
   });
 
-  it("lastTurnEdgeAt infers turn in progress (blinking blue) for Claude desktop when newer than indexed assistant", () => {
-    const ag = makeAgent({
-      id: "c-edge",
-      key: "claude-app:local_e",
-      source: "claude-app",
-      kind: "claude",
-      app: { id: "local_e", model: null, cliSessionId: "cli-e", lastTurnEdgeAt: NOW - 1_000 },
+  it("keeps a working Herdr Antigravity worker busy for triage, its dot and dispatch", () => {
+    const reg = new Registry(":memory:");
+    const worker = herdrAgentToView({
+      agent: "agy", agent_status: "working", pane_id: "w1:p1", workspace_id: "w1", tab_id: "w1:t1",
+      focused: false, agent_session: { value: "worker" },
     });
-    const ws: WorkstreamView = { id: "ws-1", name: "WS", mainId: "c-edge", threadIds: [], coordinatorId: null };
-    const triage = {
-      revision: "r",
-      lastIndexedAt: NOW,
-      indexing: false,
-      bySessionId: {},
-      byAgentKey: {
-        [ag.key]: {
-          sessionId: "claude:cli-e",
-          agentKey: ag.key,
-          coverage: "indexed" as const,
-          unreadCount: 0,
-          hasNew: false,
-          state: "clear" as const,
-          latestAssistantSeq: 1,
-          humanSeenSeq: 1,
-          freshnessAt: NOW - 10_000,
-          latestAssistantAt: NOW - 10_000,
-          latestTurnRole: "assistant" as const,
-          latestTurnAt: NOW - 10_000,
-          effectiveSeenAt: NOW - 10_000,
-          unseenAssistant: false,
-          turnInProgress: true,
-        },
-      },
-      totalUnread: 0,
-      totalNew: 0,
-    };
-    expect(resolveAgentDot(ag, triage, [ws], NOW).status).toBe("working");
+    worker.id = "agy-worker";
+    expect(worker.status).toBe("working");
+    const triage = reg.transcripts.triageSnapshot([worker], { now: NOW });
+    expect(resolveAgentDot(worker, triage, [], NOW).status).toBe("working");
+    expect(triage.byAgentKey[worker.key]?.turnInProgress).toBe(true);
+    const [slot] = buildSlotsFromDispatched({
+      rows: [{ agent_id: worker.id, workstream_id: "ws", task: "run", label: null, started_at: NOW, last_task_at: NOW, closed_at: null }],
+      agents: [worker], statusEventsByAgent: new Map(),
+    });
+    expect(slot).toMatchObject({ state: "working", idleSince: null });
+    expect(isSlotAvailable(slot!)).toBe(false);
+    reg.close();
+  });
+
+  it("expires unanswered human prompts and Claude turn edges even with fresh app activity", async () => {
+    const dir = makeTmpDir();
+    const reg = new Registry(":memory:");
+    const indexer = new TranscriptIndexer(reg.transcripts, { claudeDir: dir, codexDir: path.join(dir, "codex"), now: () => NOW });
+    fs.writeFileSync(path.join(dir, "prompt.jsonl"), claudeLine("u", "prompt", "user", "review", NOW) + "\n");
+    fs.writeFileSync(path.join(dir, "edge.jsonl"), claudeLine("a", "edge", "assistant", "finished", NOW - 1000) + "\n");
+    await indexer.scanOnce();
+    for (const sid of ["prompt", "edge", "not-indexed"]) {
+      const agent = claudeRecordToView({ sessionId: sid, cliSessionId: sid, lastTurnEdgeAt: sid === "prompt" ? undefined : NOW }, NOW)!;
+      for (const [now, active] of [[NOW, true], [NOW + 30 * 60_000, false]] as const) {
+        agent.lastActivityAt = now;
+        const triage = reg.transcripts.triageSnapshot([agent], { now });
+        expect(triage.byAgentKey[agent.key]?.turnInProgress, sid).toBe(active);
+        expect(resolveAgentDot(agent, triage, [], now).status).toBe(active ? "working" : "idle");
+      }
+    }
+    reg.close();
+  });
+
+  it("ignores a Claude inbox notice with a matching desktop edge and ends a genuine interrupted turn", async () => {
+    const dir = makeTmpDir();
+    const reg = new Registry(":memory:");
+    const indexer = new TranscriptIndexer(reg.transcripts, { claudeDir: dir, codexDir: path.join(dir, "codex"), now: () => NOW });
+    const agent = claudeRecordToView({ sessionId: "app", cliSessionId: "chat", lastTurnEdgeAt: NOW - 2 }, NOW)!;
+    const file = path.join(dir, "chat.jsonl");
+    const active = () => reg.transcripts.triageSnapshot([agent], { now: NOW }).byAgentKey[agent.key]?.turnInProgress;
+    fs.writeFileSync(file, claudeLine("a", "chat", "assistant", "done", NOW - 3) + "\n" +
+      claudeLine("notice", "chat", "user", "[Agent Manager] Inbox message #9 is waiting.", NOW - 2) + "\n");
+    await indexer.scanOnce();
+    expect(active()).toBe(false);
+    fs.appendFileSync(file, claudeLine("u", "chat", "user", "continue", NOW - 1) + "\n");
+    await indexer.scanOnce();
+    expect(active()).toBe(true);
+    fs.appendFileSync(file, claudeLine("stop", "chat", "user", "[Request interrupted by user]", NOW) + "\n");
+    await indexer.scanOnce();
+    expect(active()).toBe(false);
+    reg.close();
+  });
+
+  it.each(["turn_aborted", "error", "task_complete"])("ends a Codex turn on %s before its timeout", async (end) => {
+    const dir = makeTmpDir();
+    const reg = new Registry(":memory:");
+    const indexer = new TranscriptIndexer(reg.transcripts, { codexDir: dir, claudeDir: path.join(dir, "claude"), now: () => NOW });
+    const file = path.join(dir, "run.jsonl");
+    const event = (type: string, at: number) => JSON.stringify({
+      type: "event_msg", timestamp: new Date(at).toISOString(), payload: { type, message: "question" },
+    }) + "\n";
+    fs.writeFileSync(file, JSON.stringify({ type: "session_meta", payload: { id: "run" } }) + "\n" + event("user_message", NOW - 2));
+    const active = () => reg.transcripts.triageSnapshot([], { now: NOW }).bySessionId["codex:run"]?.turnInProgress;
+    await indexer.scanOnce();
+    expect(active()).toBe(true);
+    fs.appendFileSync(file, event(end, NOW - 1));
+    await indexer.scanOnce();
+    expect(active()).toBe(false);
+    fs.appendFileSync(file, event("user_message", NOW));
+    await indexer.scanOnce();
+    expect(active()).toBe(true);
+    reg.close();
+  });
+
+  it("keeps a reply present at Open seen across indexing lag and exposes the following reply", async () => {
+    const dir = makeTmpDir();
+    const reg = new Registry(":memory:");
+    const indexer = new TranscriptIndexer(reg.transcripts, { claudeDir: dir, codexDir: path.join(dir, "codex"), now: () => NOW + 10 });
+    const file = path.join(dir, "lag.jsonl");
+    const sid = "claude:lag";
+    const state = () => reg.transcripts.triageSnapshot([], { now: NOW + 10 }).bySessionId[sid]!;
+    const reply = (id: string, at: number) => claudeLine(id, "lag", "assistant", id, at) + "\n";
+    fs.writeFileSync(file, reply("anchor", NOW - 2));
+    await indexer.scanOnce();
+    const anchor = state();
+    fs.appendFileSync(file, reply("already-present", NOW));
+    reg.transcripts.markRead([{ sessionId: sid, displayedHighWaterUid: anchor.latestAssistantUid,
+      displayedHighWaterSeq: anchor.latestAssistantSeq, seenAt: NOW }], NOW);
+    await indexer.scanOnce();
+    expect(state()).toMatchObject({ unreadCount: 0, unseenAssistant: false, humanSeenSeq: state().latestAssistantSeq });
+    expect(reg.transcripts.getHistory(sid).humanSeenSeq).toBe(state().latestAssistantSeq);
+    fs.appendFileSync(file, reply("later", NOW + 1));
+    await indexer.scanOnce();
+    expect(state()).toMatchObject({ unreadCount: 1, unseenAssistant: true });
+    await indexer.rebuildAndScan();
+    expect(state()).toMatchObject({ unreadCount: 1, unseenAssistant: true });
+    expect(reg.transcripts.getCursor(sid)?.human_seen_uid).toBe(anchor.latestAssistantUid);
+    reg.close();
   });
 
   it("eligibility: only Main and linked idea chats can be green; coordinators, workers, advisors, and Antigravity are never green", () => {

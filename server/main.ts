@@ -69,7 +69,6 @@ import { mirrorPlan, tokenAdoptions } from "./mirror.ts";
 import { mainWorkspace, openAgyChat, openOnMac, openTarget, paneInPlace, raiseHerdrTerminal, resumeArgs, resumeStopped, type WorkstreamPlace } from "./open.ts";
 import { placeIndex, type PlaceIndex } from "../shared/places.ts";
 import { resolveExplicitTranscriptSession } from "../shared/triage.ts";
-import { resolveAgentDot } from "../shared/statusDot.ts";
 import { subtreeAgents } from "../shared/tree.ts";
 import { unavailableFollowed } from "./followed.ts";
 import { readUsage } from "./usage.ts";
@@ -380,10 +379,6 @@ async function refresh(): Promise<void> {
         err instanceof Error ? err.message : err,
       );
     }
-    agents = agents.map((a) => {
-      const dot = resolveAgentDot(a, triage, workstreams, now);
-      return dot.status !== a.status ? { ...a, status: dot.status } : a;
-    });
     peerEdgeCounts = registry.peerMailbox.workstreamCounts();
     peerHeldExchanges = registry.peerMailbox.listHeldExchanges();
     health.push({ source: "registry", ok: true, error: null, count: agents.length });
@@ -1509,13 +1504,12 @@ function workstreamPlace(agent: AgentView): WorkstreamPlace {
   return { name: ws.name, workspaceId: mainWorkspace(idx.members(ws.id)) };
 }
 
-function markAgentOpenedSeen(agent: AgentView): void {
+function markAgentOpenedSeen(agent: AgentView, triage: Snapshot["triage"], openedAt: number): void {
   try {
     const join = resolveExplicitTranscriptSession(agent);
     const sid = join.sessionId;
     if (!sid) return;
-    const att = snapshot.triage?.byAgentKey[agent.key] ?? snapshot.triage?.bySessionId[sid];
-    const now = Date.now();
+    const att = triage?.byAgentKey[agent.key] ?? triage?.bySessionId[sid];
     registry.transcripts.markRead(
       [
         {
@@ -1523,10 +1517,9 @@ function markAgentOpenedSeen(agent: AgentView): void {
           displayedHighWaterSeq: att?.latestAssistantSeq ?? 0,
           ...(att?.latestAssistantUid ? { displayedHighWaterUid: att.latestAssistantUid } : {}),
           markSeenNew: true,
-          seenAt: Math.max(now, att?.latestAssistantAt ?? 0),
+          seenAt: openedAt,
         },
       ],
-      now,
     );
   } catch {
     // Never let a transient transcript cache lock fail Open.
@@ -1539,38 +1532,33 @@ async function handleOpen(res: http.ServerResponse, agent: AgentView): Promise<v
     sendJson(res, 409, { error: "this agent has nothing to open" });
     return;
   }
+  // Capture the displayed anchor before focus/resume can race another snapshot refresh.
+  const triageAtOpen = snapshot.triage;
+  const openedAt = Date.now();
   try {
+    let opened: string;
     if (target.kind === "resume") {
       const msg = await resumeStopped(target, workstreamPlace(agent), HERDR_SOCKET);
       const app = await raiseHerdrTerminal().catch(() => null);
-      markAgentOpenedSeen(agent);
-      await refresh();
-      sendJson(res, 200, { opened: app ? msg : `${msg}; no herdr window is open, run herdr in a terminal to see it` });
+      opened = app ? msg : `${msg}; no herdr window is open, run herdr in a terminal to see it`;
     } else if (target.kind === "herdr") {
       await focusAgent(target.paneId, HERDR_SOCKET);
       const app = await raiseHerdrTerminal().catch(() => null);
-      markAgentOpenedSeen(agent);
-      await refresh();
-      sendJson(res, 200, {
-        opened: app ? `focused ${target.paneId} in herdr` : `focused ${target.paneId} in herdr; no herdr window is open, run herdr in a terminal to see it`,
-      });
+      opened = app ? `focused ${target.paneId} in herdr` : `focused ${target.paneId} in herdr; no herdr window is open, run herdr in a terminal to see it`;
     } else if (target.kind === "agy-chat") {
-      const opened = await openAgyChat(target, agent.title);
-      markAgentOpenedSeen(agent);
-      await refresh();
-      sendJson(res, 200, { opened });
+      opened = await openAgyChat(target, agent.title);
     } else {
       await openOnMac(target);
-      const opened =
+      opened =
         agent.source === "agy-app"
           ? `Antigravity ${target.kind === "url" ? "at the chat's project" : "app"}. Click the chat “${agent.title}” there.`
           : target.kind === "url"
             ? target.url
             : target.app;
-      markAgentOpenedSeen(agent);
-      await refresh();
-      sendJson(res, 200, { opened });
     }
+    markAgentOpenedSeen(agent, triageAtOpen, openedAt);
+    await refresh();
+    sendJson(res, 200, { opened });
   } catch (err) {
     sendJson(res, 502, { error: err instanceof Error ? err.message : String(err) });
   }

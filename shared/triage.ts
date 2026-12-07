@@ -22,11 +22,11 @@ export interface ExplicitSessionJoin {
  * Resolves an agent's explicit transcript session join key.
  * - Codex: verified thread ID (`app.id` on codex-app, or `herdr.sessionId` on herdr codex)
  * - Claude: verified `cliSessionId` (`app.cliSessionId` on claude-app, or `herdr.sessionId` on herdr claude)
- * - Antigravity: metadata-only (no transcript body source)
+ * - Antigravity desktop: metadata-only. A Herdr pane can report its own lifecycle without a transcript.
  * Never uses title or fuzzy matching.
  */
 export function resolveExplicitTranscriptSession(agent: AgentView): ExplicitSessionJoin {
-  if (agent.source === "agy-app" || agent.kind === "agy") {
+  if (agent.source === "agy-app") {
     const id = agent.app?.id ?? agent.herdr?.agentSession ?? agent.key;
     return { sessionId: `agy:${id}`, provider: "agy", coverageHint: "metadata_only" };
   }
@@ -44,6 +44,9 @@ export function resolveExplicitTranscriptSession(agent: AgentView): ExplicitSess
   }
   if (agent.source === "herdr") {
     const sid = agent.herdr?.agentSession?.trim();
+    if (agent.kind === "agy") {
+      return { sessionId: sid ? `agy:${sid}` : null, provider: "agy", coverageHint: sid ? "eligible" : "unmatched" };
+    }
     if (agent.kind === "codex") {
       return sid
         ? { sessionId: `codex:${sid}`, provider: "codex", coverageHint: "eligible" }

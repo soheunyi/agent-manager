@@ -1236,7 +1236,7 @@ export interface MarkReadItem {
   displayedHighWaterUid?: string | null;
   /** Defaults to true: acknowledges newly discovered sessions (clears blue border). */
   markSeenNew?: boolean;
-  /** Optional explicit seen timestamp (epoch ms) when marking read without assistant seq (e.g. Open / herdr). */
+  /** Also acknowledge replies timestamped at or before this explicit observation (epoch ms), including replies indexed later. */
   seenAt?: number;
 }
 

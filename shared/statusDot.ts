@@ -65,7 +65,7 @@ export function formatDotTooltip(
 
 /** True when an agent is a metadata-only Antigravity session (never green or blue). */
 export function isMetadataOnlyAgy(agent: AgentView): boolean {
-  return agent.source === "agy-app" || agent.kind === "agy";
+  return agent.source === "agy-app";
 }
 
 /**

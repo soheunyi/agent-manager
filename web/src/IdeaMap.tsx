@@ -1162,7 +1162,7 @@ function IdeaPanel({
                               displayedHighWaterSeq: att?.latestAssistantSeq ?? 0,
                               ...(att?.latestAssistantUid ? { displayedHighWaterUid: att.latestAssistantUid } : {}),
                               markSeenNew: true,
-                              seenAt: Math.max(now, att?.latestAssistantAt ?? 0),
+                              ...(!att?.latestAssistantUid && !att?.latestAssistantSeq ? { seenAt: now } : {}),
                             },
                           ],
                         }),

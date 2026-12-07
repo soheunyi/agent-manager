@@ -76,7 +76,7 @@ export function SearchTriageView({ workstreams, agents, triage, now, flash }: Se
         displayedHighWaterSeq: s.latestAssistantSeq,
         ...(s.latestAssistantUid ? { displayedHighWaterUid: s.latestAssistantUid } : {}),
         markSeenNew: true,
-        seenAt: Math.max(now, s.latestAssistantAt ?? 0),
+        ...(!s.latestAssistantUid && !s.latestAssistantSeq ? { seenAt: now } : {}),
       })),
     [greenSessions, now],
   );
@@ -160,7 +160,6 @@ export function SearchTriageView({ workstreams, agents, triage, now, flash }: Se
     sessionId: string,
     highWaterSeq: number,
     highWaterUid?: string | null,
-    latestAssistantAt?: number | null,
   ) => {
     if (marking) return;
     setMarking(true);
@@ -172,7 +171,7 @@ export function SearchTriageView({ workstreams, agents, triage, now, flash }: Se
             displayedHighWaterSeq: highWaterSeq,
             ...(highWaterUid ? { displayedHighWaterUid: highWaterUid } : {}),
             markSeenNew: true,
-            seenAt: Math.max(now, latestAssistantAt ?? 0),
+            ...(!highWaterUid && !highWaterSeq ? { seenAt: now } : {}),
           },
         ],
       });
@@ -311,7 +310,6 @@ export function SearchTriageView({ workstreams, agents, triage, now, flash }: Se
                                     s.sessionId,
                                     s.latestAssistantSeq,
                                     s.latestAssistantUid,
-                                    s.latestAssistantAt,
                                   );
                                 }}
                                 onKeyDown={(e) => {
@@ -322,7 +320,6 @@ export function SearchTriageView({ workstreams, agents, triage, now, flash }: Se
                                       s.sessionId,
                                       s.latestAssistantSeq,
                                       s.latestAssistantUid,
-                                      s.latestAssistantAt,
                                     );
                                   }
                                 }}
@@ -365,7 +362,6 @@ export function SearchTriageView({ workstreams, agents, triage, now, flash }: Se
                     history.sessionId,
                     history.latestAssistantSeq,
                     history.latestAssistantUid,
-                    triage?.bySessionId[history.sessionId]?.latestAssistantAt,
                   )
                 }
               >

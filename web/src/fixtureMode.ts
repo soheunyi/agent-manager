@@ -1,6 +1,7 @@
 // Fail-closed fixture-only runtime for M1a preview and browser tests.
 // When fixture mode is active, all API calls resolve in memory and zero requests reach live endpoints.
 
+import { isFreshTurnStart, isIgnoredTranscriptText } from "../../shared/transcriptTurn.ts";
 import type {
   AgentPatch,
   AttentionState,
@@ -302,20 +303,16 @@ export class FixtureStore {
           latestAssistantAtBySession.set(m.sessionId, m.at);
         }
       } else if (m.role === "user") {
-        const trimmed = m.body.trimStart();
         if (
-          !trimmed.startsWith("[Agent Manager]") &&
-          !trimmed.startsWith("[agent-manager]") &&
-          !trimmed.startsWith("<cross-session") &&
-          !trimmed.startsWith("<system-reminder") &&
-          !trimmed.startsWith("Another Claude session") &&
+          !isIgnoredTranscriptText(m.body) &&
           m.at > (latestUserAtBySession.get(m.sessionId) ?? 0)
         ) {
           latestUserAtBySession.set(m.sessionId, m.at);
         }
       }
       const prevTurn = latestTurnBySession.get(m.sessionId);
-      if (!prevTurn || m.at > prevTurn.at || (m.at === prevTurn.at && m.seq > prevTurn.seq)) {
+      if ((m.role === "assistant" || !isIgnoredTranscriptText(m.body)) &&
+          (!prevTurn || m.at > prevTurn.at || (m.at === prevTurn.at && m.seq > prevTurn.seq))) {
         latestTurnBySession.set(m.sessionId, { role: m.role, at: m.at, seq: m.seq });
       }
       if (!cur.freshnessAt || m.at > cur.freshnessAt) cur.freshnessAt = m.at;
@@ -334,7 +331,7 @@ export class FixtureStore {
       s.latestTurnAt = latestTurn ? latestTurn.at : null;
       s.effectiveSeenAt = userAt;
       s.unseenAssistant = s.unreadCount > 0 && (latestAssistantAt === 0 || latestAssistantAt > userAt);
-      s.turnInProgress = latestTurn?.role === "user";
+      s.turnInProgress = latestTurn?.role === "user" && isFreshTurnStart(latestTurn.at, this.snapshot.generatedAt);
     }
 
     const joins = resolveAgentSessionJoins(this.snapshot.agents);
@@ -344,7 +341,7 @@ export class FixtureStore {
       if (j.coverage === "eligible" && j.sessionId && bySessionId[j.sessionId]) {
         const s = bySessionId[j.sessionId]!;
         s.agentKey = a.key;
-        if (a.source === "agy-app" || a.kind === "agy") {
+        if (a.source === "agy-app") {
           s.unseenAssistant = false;
           s.turnInProgress = false;
         } else if (a.source === "herdr") {
@@ -367,8 +364,8 @@ export class FixtureStore {
           latestTurnRole: null,
           latestTurnAt: null,
           effectiveSeenAt: 0,
-          unseenAssistant: a.source === "herdr" && a.kind !== "agy" && a.status === "done",
-          turnInProgress: a.source === "herdr" && a.kind !== "agy" && a.status === "working",
+          unseenAssistant: a.source === "herdr" && a.status === "done",
+          turnInProgress: a.source === "herdr" && a.status === "working",
         };
       }
     }
