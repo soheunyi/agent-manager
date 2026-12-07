@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { AgentSource, AgentStatus, AgentView, ParentSource, Role, Snapshot, SourceHealth } from "../../shared/types.ts";
 import { ROLES } from "../../shared/types.ts";
 import { mostUrgentDescendant, subtreeAgents, type TreeNode } from "../../shared/tree.ts";
@@ -630,7 +630,11 @@ export function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [narrowSurface]);
 
-  const clearSelectedIdeas = () => setSelectedIdeaByWs({});
+  // Clearing the selection also drops a page scroll still in flight for the old idea.
+  const clearSelectedIdeas = () => {
+    cancelIdeaScroll();
+    setSelectedIdeaByWs({});
+  };
 
   const toggleNarrowDrawer = (target: "nav" | "activity") => {
     const next = nextNarrowSurface(narrowSurface, target);
@@ -639,6 +643,7 @@ export function App() {
   };
 
   const handleSelectTab = (nextTab: PrimaryTab, nextMode?: ViewMode) => {
+    cancelIdeaScroll();
     if (nextTab === "todos" || nextTab === "search" || nextTab === "phone") {
       setAtlasSection(nextTab);
       if (narrow) setNarrowSurface("none");
@@ -655,6 +660,7 @@ export function App() {
   };
 
   const handleSelectWorkstream = (wsId: string) => {
+    cancelIdeaScroll();
     setAtlasSection("main");
     setTab("following");
     setActiveWorkstreamId(wsId);
@@ -666,7 +672,72 @@ export function App() {
     });
   };
 
-  const handleSelectIdea = (wsId: string, ideaId: string | null) => {
+  // Rail clicks and "Open on map" select an idea that may sit in a card far down the page.
+  // Wait three frames: a collapsed card renders its map after the expand request lands, the map pans
+  // to the selected node one frame after that, and a hidden done idea appears only after "Show done" flips.
+  // The map animates to the node (200 ms) and re-settles at 320 ms, so correct once more after that.
+  const IDEA_MAP_SETTLE_MS = 360;
+  // The frames and the settle timer of the scroll in flight. A newer selection, a tab change or leaving
+  // the page cancels them, so a late pass never scrolls to an idea the user has moved away from.
+  const pendingIdeaScroll = useRef<{ frame: number | null; timer: ReturnType<typeof setTimeout> | null }>({ frame: null, timer: null });
+  const cancelIdeaScroll = () => {
+    const pending = pendingIdeaScroll.current;
+    if (pending.frame !== null) cancelAnimationFrame(pending.frame);
+    if (pending.timer !== null) clearTimeout(pending.timer);
+    pendingIdeaScroll.current = { frame: null, timer: null };
+  };
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") cancelIdeaScroll();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, []);
+  const scrollToIdeaNode = (wsId: string, ideaId: string) => {
+    cancelIdeaScroll();
+    const pending = pendingIdeaScroll.current;
+    const afterFrames = (n: number, fn: () => void) => {
+      if (n === 0) {
+        pending.frame = null;
+        fn();
+        return;
+      }
+      pending.frame = requestAnimationFrame(() => afterFrames(n - 1, fn));
+    };
+    afterFrames(3, () => {
+      scrollPageToIdeaNode(wsId, ideaId, 0);
+      pending.timer = setTimeout(() => {
+        pending.timer = null;
+        scrollPageToIdeaNode(wsId, ideaId, 24);
+      }, IDEA_MAP_SETTLE_MS);
+    });
+  };
+  // minDelta: skip corrections smaller than this, so the settle pass does not nudge the page for nothing.
+  const scrollPageToIdeaNode = (wsId: string, ideaId: string, minDelta: number) => {
+    const card = document.getElementById(`ws-card-${wsId}`);
+    const map = card?.querySelector<HTMLElement>(".ideas") ?? card;
+    if (!map) return;
+    // The sticky approval banner covers the top of the page; treat only the area below it as visible.
+    const banner = document.querySelector<HTMLElement>(".alerts");
+    const visibleTop = (banner?.offsetHeight ?? 0) + 12;
+    const visibleHeight = window.innerHeight - visibleTop;
+    const mapRect = map.getBoundingClientRect();
+    const node = map.querySelector<HTMLElement>(`.react-flow__node[data-id="${CSS.escape(ideaId)}"]`);
+    // Whole map fits: show all of it. Tall map: center the selected node instead.
+    let delta = mapRect.top - visibleTop;
+    if (node && mapRect.height > visibleHeight) {
+      const nodeRect = node.getBoundingClientRect();
+      delta = nodeRect.top + nodeRect.height / 2 - (visibleTop + visibleHeight / 2);
+    }
+    if (Math.abs(delta) < minDelta) return;
+    const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    window.scrollTo({ top: Math.max(0, window.scrollY + delta), behavior: reducedMotion ? "auto" : "smooth" });
+  };
+
+  // reveal: the click came from outside the map (rail, activity feed), so bring the map into view.
+  // A click on the map itself must not move the page.
+  const handleSelectIdea = (wsId: string, ideaId: string | null, reveal = false) => {
+    cancelIdeaScroll();
     setActiveWorkstreamId(wsId);
     setSelectedIdeaByWs((prev) => ({ ...prev, [wsId]: ideaId }));
     if (ideaId !== null) {
@@ -674,6 +745,9 @@ export function App() {
       setTab("following");
       setExpandWsRequest((prev) => ({ id: wsId, seq: (prev?.seq ?? 0) + 1 }));
       if (narrow) setNarrowSurface("inspector");
+      // Narrow screens too: picking from the drawer closes it (the surface becomes the inspector), and
+      // the inspector opens inside its card, which can be far down the page.
+      if (reveal) scrollToIdeaNode(wsId, ideaId);
     } else if (narrow) {
       setNarrowSurface("none");
     }
@@ -964,7 +1038,7 @@ export function App() {
           onSelectTab={handleSelectTab}
           onToggleShellMode={toggleShellMode}
           onSelectWorkstream={handleSelectWorkstream}
-          onSelectIdea={(wsId, ideaId) => handleSelectIdea(wsId, ideaId)}
+          onSelectIdea={(wsId, ideaId) => handleSelectIdea(wsId, ideaId, true)}
         />
       )}
 
@@ -1058,7 +1132,7 @@ export function App() {
           now={now}
           draft={routerDraft}
           onDraftChange={setRouterDraft}
-          onInspectIdea={(wsId, ideaId) => handleSelectIdea(wsId, ideaId)}
+          onInspectIdea={(wsId, ideaId) => handleSelectIdea(wsId, ideaId, true)}
           onFocusSessions={() => handleSelectTab("all", "tree")}
           flash={flash}
           renderOpen={(a) => <OpenButton agent={a} flash={flash} />}
@@ -1100,7 +1174,7 @@ export function App() {
                 onSelectTab={handleSelectTab}
                 onToggleShellMode={toggleShellMode}
                 onSelectWorkstream={handleSelectWorkstream}
-                onSelectIdea={(wsId, ideaId) => handleSelectIdea(wsId, ideaId)}
+                onSelectIdea={(wsId, ideaId) => handleSelectIdea(wsId, ideaId, true)}
                 onCloseDrawer={() => setNarrowSurface("none")}
               />
             ) : (
@@ -1112,7 +1186,7 @@ export function App() {
                 now={now}
                 draft={routerDraft}
                 onDraftChange={setRouterDraft}
-                onInspectIdea={(wsId, ideaId) => handleSelectIdea(wsId, ideaId)}
+                onInspectIdea={(wsId, ideaId) => handleSelectIdea(wsId, ideaId, true)}
                 onFocusSessions={() => handleSelectTab("all", "tree")}
                 flash={flash}
                 renderOpen={(a) => <OpenButton agent={a} flash={flash} />}

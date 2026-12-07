@@ -1,10 +1,25 @@
 // The workstream is the root of its idea map. Each node opens its details and actions in IdeaPanel.
 
 import "@xyflow/react/dist/style.css";
-import { TREE_COLUMN_GAP, branchOffsets, badgeRightPadding, computeMapBounds, fitMinZoom, revealNode, measureNodeBox, treeLayout, visibleIdeas, type NodeBox } from "./ideaLayout.ts";
+import {
+  IDEA_MAP_MIN_HEIGHT,
+  TREE_COLUMN_GAP,
+  badgeRightPadding,
+  branchOffsets,
+  computeMapBounds,
+  computeReadableOpenViewport,
+  computeSelectionViewport,
+  fitMinZoom,
+  measureNodeBox,
+  treeLayout,
+  visibleIdeas,
+  type NodeBox,
+  type Viewport,
+  type ViewportRect,
+} from "./ideaLayout.ts";
 import { collabArcPath, eligibleCollabTargets, visibleCollabLinks } from "./ideaLinksLayout.ts";
 import { BaseEdge, Controls, EdgeLabelRenderer, Handle, Position, ReactFlow, type Edge, type EdgeProps, type Node as FlowNode, type NodeProps, type ReactFlowInstance } from "@xyflow/react";
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { IDEA_STATUSES, type AgentView, type BoardSeatView, type FindingView, type IdeaDetail, type IdeaLinkStatus, type IdeaLinkView, type IdeaView, type MessageView, type PeerEdgeCountSummary, type PeerHeldSummaryView, type WorkstreamView } from "../../shared/types.ts";
 import { isHiddenHelper } from "../../shared/following.ts";
 import { addWorkstreamThread, approveIdeaLink, continueHeldPeerRow, createIdea, createIdeaLink, deleteIdea, deleteIdeaLink, getIdea, ideaFindings, listMessages, openAgent, patchAgent, patchIdea, patchWorkstream, resolveIdea, revokeIdeaLink, rotateCoordinator, sendIdea, startCoordinator } from "./api.ts";
@@ -14,6 +29,17 @@ import { useStored } from "./useStored.ts";
 import { resolveInspectorMode, type InspectorMode } from "./shellLayout.ts";
 import { EdgeActivity } from "./EdgeActivity.tsx";
 import { TodoMemo } from "./TodoMemo.tsx";
+
+const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
+
+function motionDuration(): number {
+  const reduced = typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+  return reduced ? 0 : 200;
+}
+
+function viewportMoved(a: Viewport | null, b: Viewport): boolean {
+  return !a || Math.abs(b.x - a.x) > 1 || Math.abs(b.y - a.y) > 1 || Math.abs(b.zoom - a.zoom) > 0.002;
+}
 
 const SHOW_DONE_KEY = "am-ideas-show-done";
 
@@ -420,14 +446,27 @@ export function IdeaMap(props: IdeaMapProps) {
     });
   }, [nodes, wsLinks, ws.id, positions, boxes, heldByEdge]);
   const edges: Edge[] = useMemo(() => [...treeEdges, ...collabEdges], [treeEdges, collabEdges]);
-  const height = useMemo(() => Math.min(760, Math.max(180, bounds.height * 0.8 + 48)), [bounds]);
+  const height = useMemo(() => Math.min(760, Math.max(IDEA_MAP_MIN_HEIGHT, bounds.height * 0.8 + 48)), [bounds]);
   const canvasRef = useRef<HTMLDivElement | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
   const [canvasSize, setCanvasSize] = useState<{ width: number; height: number }>({ width: 900, height });
-  useEffect(() => {
-    const el = canvasRef.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
-    const update = () => {
-      const rect = el.getBoundingClientRect();
+  const [panelSize, setPanelSize] = useState<{ width: number; height: number }>({ width: 0, height: 0 });
+  const layoutRef = useRef<HTMLDivElement | null>(null);
+  const [layoutWidth, setLayoutWidth] = useState<number | null>(null);
+  const [viewportWidth, setViewportWidth] = useState<number>(() => (typeof window !== "undefined" ? window.innerWidth : 1280));
+  useIsomorphicLayoutEffect(() => {
+    const layoutEl = layoutRef.current;
+    const canvasEl = canvasRef.current;
+    const measureLayout = () => {
+      if (layoutEl) {
+        const w = layoutEl.getBoundingClientRect().width;
+        if (w > 0) setLayoutWidth((prev) => (prev !== null && Math.abs(prev - w) < 1 ? prev : w));
+      }
+      if (typeof window !== "undefined") setViewportWidth(window.innerWidth);
+    };
+    const measureCanvas = () => {
+      if (!canvasEl) return;
+      const rect = canvasEl.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0) {
         setCanvasSize((prev) =>
           Math.abs(prev.width - rect.width) < 1 && Math.abs(prev.height - rect.height) < 1
@@ -436,16 +475,50 @@ export function IdeaMap(props: IdeaMapProps) {
         );
       }
     };
-    update();
-    const observer = new ResizeObserver(update);
-    observer.observe(el);
-    return () => observer.disconnect();
+    measureLayout();
+    measureCanvas();
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", measureLayout);
+      return () => window.removeEventListener("resize", measureLayout);
+    }
+    const layoutObs = layoutEl ? new ResizeObserver(measureLayout) : null;
+    if (layoutEl) layoutObs!.observe(layoutEl);
+    const canvasObs = canvasEl ? new ResizeObserver(measureCanvas) : null;
+    if (canvasEl) canvasObs!.observe(canvasEl);
+    window.addEventListener("resize", measureLayout);
+    return () => {
+      layoutObs?.disconnect();
+      canvasObs?.disconnect();
+      window.removeEventListener("resize", measureLayout);
+    };
   }, []);
+  const layoutMeasured = layoutWidth !== null;
+  const inspectorMode: InspectorMode =
+    layoutWidth === null
+      ? (viewportWidth <= 640 ? "sheet" : "overlay")
+      : resolveInspectorMode(layoutWidth, viewportWidth);
   const minZoom = useMemo(
     () => fitMinZoom(bounds, { width: canvasSize.width, height: Math.max(height, canvasSize.height) }, 0.1),
     [bounds, canvasSize.width, canvasSize.height, height],
   );
-  const fitOptions = useMemo(() => ({ padding: 0.1, minZoom, maxZoom: 1 }), [minZoom]);
+  const fitOptions = useMemo(
+    () => ({
+      padding: { left: "56px" as const, right: "24px" as const, top: "20px" as const, bottom: "20px" as const },
+      minZoom,
+      maxZoom: 1,
+    }),
+    [minZoom],
+  );
+  const rootMeta = useMemo(() => {
+    const rootNode = nodes.find((n) => n.parentId === null);
+    const center = rootNode ? positions.get(rootNode.id) : undefined;
+    const box = rootNode ? boxes.get(rootNode.id) : undefined;
+    return center && box ? { center, box } : null;
+  }, [nodes, positions, boxes]);
+  const defaultViewport = useMemo(
+    () => computeReadableOpenViewport(bounds, { width: canvasSize.width, height: Math.max(height, canvasSize.height) }, rootMeta),
+    [bounds, canvasSize.width, canvasSize.height, height, rootMeta],
+  );
   // "The" coordinator is stored on the workstream (4.15).
   const orch = props.allAgents.find((a) => a.id && a.id === ws.coordinatorId) ?? null;
   const pending = ideas.filter((i) => i.pending).length;
@@ -458,27 +531,6 @@ export function IdeaMap(props: IdeaMapProps) {
     if (controlled) props.onSelectNode!(resolved);
     else setInternalOpen(resolved);
   };
-  const layoutRef = useRef<HTMLDivElement | null>(null);
-  const [layoutWidth, setLayoutWidth] = useState<number>(960);
-  const [viewportWidth, setViewportWidth] = useState<number>(() => (typeof window !== "undefined" ? window.innerWidth : 1280));
-  useEffect(() => {
-    const el = layoutRef.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
-    const measure = () => {
-      const w = el.getBoundingClientRect().width;
-      if (w > 0) setLayoutWidth((prev) => (Math.abs(prev - w) < 1 ? prev : w));
-      if (typeof window !== "undefined") setViewportWidth(window.innerWidth);
-    };
-    measure();
-    const obs = new ResizeObserver(measure);
-    obs.observe(el);
-    window.addEventListener("resize", measure);
-    return () => {
-      obs.disconnect();
-      window.removeEventListener("resize", measure);
-    };
-  }, []);
-  const inspectorMode: InspectorMode = resolveInspectorMode(layoutWidth, viewportWidth);
   const [kind, setKind] = useState("claude");
   const [adding, setAdding] = useState(false);
   const [draft, setDraft] = useState("");
@@ -503,9 +555,41 @@ export function IdeaMap(props: IdeaMapProps) {
   const run = (p: Promise<unknown>, ok: string) =>
     p.then(() => flash(ok)).catch((err: unknown) => flash(err instanceof Error ? err.message : String(err), true));
   const openNode = nodes.find((n) => n.id === open) ?? null;
+  const prevSelectionRef = useRef<string | null>(null);
   useEffect(() => {
-    if (open !== null && !openNode) setOpen(null);
-  }, [open, openNode]);
+    const previous = prevSelectionRef.current;
+    prevSelectionRef.current = open;
+    if (open === null || openNode) return;
+    // A new selection of a done or dropped idea (from the rail or the activity feed) that "Show done"
+    // hides: reveal done ideas. Any other way the open node disappears (the user clicks Hide done, or
+    // the selected idea becomes done while done ideas are hidden) clears the selection instead, so
+    // Hide done never turns itself back on.
+    if (open !== previous && !showDone && ideas.some((idea) => idea.id === open)) {
+      setShowDone(true);
+      return;
+    }
+    setOpen(null);
+  }, [open, openNode, showDone, ideas]);
+  useIsomorphicLayoutEffect(() => {
+    const panelEl = panelRef.current;
+    if (!openNode || !panelEl) {
+      setPanelSize((prev) => (prev.width === 0 && prev.height === 0 ? prev : { width: 0, height: 0 }));
+      return;
+    }
+    const updatePanel = () => {
+      const rect = panelEl.getBoundingClientRect();
+      setPanelSize((prev) =>
+        Math.abs(prev.width - rect.width) < 1 && Math.abs(prev.height - rect.height) < 1
+          ? prev
+          : { width: rect.width, height: rect.height },
+      );
+    };
+    updatePanel();
+    if (typeof ResizeObserver === "undefined") return;
+    const obs = new ResizeObserver(updatePanel);
+    obs.observe(panelEl);
+    return () => obs.disconnect();
+  }, [openNode?.id, inspectorMode]);
   useEffect(() => {
     if (!openNode) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -516,44 +600,133 @@ export function IdeaMap(props: IdeaMapProps) {
   }, [openNode]);
   const flow = useRef<ReactFlowInstance<FlowNode<IdeaNodeData>, Edge> | null>(null);
   const userMovedRef = useRef(false);
+  const overviewFitRef = useRef(false);
+  const moveStartViewportRef = useRef<Viewport | null>(null);
+  const initialFitAppliedRef = useRef(false);
   const lastWsRef = useRef(ws.id);
   const prevOpenRef = useRef<string | null>(null);
+  const prevModeRef = useRef<InspectorMode>(inspectorMode);
   const prevPositionsRef = useRef(positions);
   if (lastWsRef.current !== ws.id) {
     lastWsRef.current = ws.id;
     userMovedRef.current = false;
+    overviewFitRef.current = false;
+    initialFitAppliedRef.current = false;
   }
 
-  // Selection can reveal a card behind the pane without changing the current zoom.
-  useEffect(() => {
-    const openChanged = prevOpenRef.current !== open;
-    const positionsChanged = prevPositionsRef.current !== positions;
-    prevOpenRef.current = open;
-    prevPositionsRef.current = positions;
-    if (!openNode && (openChanged || !positionsChanged)) return;
-    if (userMovedRef.current && !openChanged) return;
+  const readCanvasGeometry = useCallback(() => {
+    const canvasEl = canvasRef.current;
+    if (!canvasEl) return null;
+    const rect = canvasEl.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    let visibleWidth = rect.width;
+    if (openNode && inspectorMode === "overlay" && panelRef.current) {
+      const panelRect = panelRef.current.getBoundingClientRect();
+      if (panelRect.width > 0) {
+        const unoccluded = panelRect.left - rect.left;
+        if (unoccluded > 0) visibleWidth = Math.max(120, Math.min(rect.width, unoccluded));
+      }
+    }
+    const controlsEl = canvasEl.querySelector(".react-flow__controls");
+    let controlsBox: ViewportRect | null = null;
+    if (controlsEl) {
+      const cRect = controlsEl.getBoundingClientRect();
+      if (cRect.width > 0 && cRect.height > 0) {
+        controlsBox = {
+          x: cRect.left - rect.left,
+          y: cRect.top - rect.top,
+          width: cRect.width,
+          height: cRect.height,
+        };
+      }
+    }
+    return { cw: rect.width, ch: rect.height, visibleWidth, controlsBox };
+  }, [openNode, inspectorMode]);
 
-    const frame = requestAnimationFrame(() => {
+  const applyViewport = useCallback(
+    (duration: number) => {
       const rf = flow.current;
       if (!rf) return;
-      const reducedMotion = typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-      const duration = reducedMotion ? 0 : 200;
-      if (openNode) {
-        const pos = positions.get(openNode.id);
-        const box = boxes.get(openNode.id);
-        if (!pos || !box) return;
-        const rect = canvasRef.current?.getBoundingClientRect();
-        const cw = rect && rect.width > 0 ? rect.width : canvasSize.width;
-        const ch = rect && rect.height > 0 ? rect.height : Math.max(height, canvasSize.height);
-        const current = rf.getViewport();
-        const next = revealNode(pos, box, { width: cw, height: ch }, current);
-        if (next.x !== current.x || next.y !== current.y) void rf.setViewport(next);
-      } else {
+      if (overviewFitRef.current && !openNode) {
         void rf.fitView({ ...fitOptions, duration });
+        return;
+      }
+      const geom = readCanvasGeometry();
+      if (!geom) return;
+      const canvas = { width: geom.visibleWidth, height: geom.ch };
+      const current = rf.getViewport();
+      const target = openNode
+        ? computeSelectionViewport(openNode.id, nodes, positions, boxes, bounds, canvas, current, geom.controlsBox)
+        : computeReadableOpenViewport(bounds, canvas, rootMeta, geom.controlsBox);
+
+      if (
+        Math.abs(target.x - current.x) > 0.5 ||
+        Math.abs(target.y - current.y) > 0.5 ||
+        Math.abs(target.zoom - current.zoom) > 0.002
+      ) {
+        void rf.setViewport(target, duration > 0 ? { duration } : undefined);
+      }
+    },
+    [readCanvasGeometry, openNode, nodes, positions, boxes, bounds, rootMeta, fitOptions],
+  );
+
+  // Re-fit or reveal only when selection, workstream, or unmoved layout changes; preserve manual user pan/zoom across resizes, font loads, and live refreshes.
+  useEffect(() => {
+    if (!layoutMeasured) return;
+    const openChanged = prevOpenRef.current !== open;
+    const modeChanged = prevModeRef.current !== inspectorMode;
+    const positionsChanged = prevPositionsRef.current !== positions;
+    prevOpenRef.current = open;
+    prevModeRef.current = inspectorMode;
+    prevPositionsRef.current = positions;
+
+    if (openChanged && open === null) {
+      // Closing the inspector (Escape, Close, a pane click) keeps the camera where it is: treat the
+      // current view as held, so a wide map does not snap back to the root.
+      userMovedRef.current = true;
+      overviewFitRef.current = false;
+      return;
+    }
+    if (openChanged) {
+      userMovedRef.current = false;
+      overviewFitRef.current = false;
+    }
+    if (userMovedRef.current) return;
+
+    const isInitial = !initialFitAppliedRef.current;
+    const duration = isInitial || !openChanged ? 0 : motionDuration();
+
+    let settleTimer: ReturnType<typeof setTimeout> | undefined;
+    const frame = requestAnimationFrame(() => {
+      if (!flow.current || userMovedRef.current) return;
+      initialFitAppliedRef.current = true;
+      applyViewport(duration);
+      if (openChanged || modeChanged || positionsChanged) {
+        settleTimer = setTimeout(() => {
+          if (!userMovedRef.current) applyViewport(0);
+        }, 320);
       }
     });
-    return () => cancelAnimationFrame(frame);
-  }, [open, openNode, positions, boxes, fitOptions, canvasSize.width, canvasSize.height, height]);
+    return () => {
+      cancelAnimationFrame(frame);
+      if (settleTimer !== undefined) clearTimeout(settleTimer);
+    };
+  }, [
+    layoutMeasured,
+    open,
+    openNode,
+    inspectorMode,
+    positions,
+    boxes,
+    bounds,
+    canvasSize.width,
+    canvasSize.height,
+    panelSize.width,
+    panelSize.height,
+    height,
+    fontsReady,
+    applyViewport,
+  ]);
 
   return (
     <div className="ideas">
@@ -713,10 +886,33 @@ export function IdeaMap(props: IdeaMapProps) {
               nodeTypes={NODE_TYPES}
               edgeTypes={EDGE_TYPES}
               onPaneClick={() => setOpen(null)}
-              fitView
-              fitViewOptions={fitOptions}
-              onInit={(rf) => { flow.current = rf; }}
-              onMoveEnd={(event) => { if (event) userMovedRef.current = true; }}
+              defaultViewport={defaultViewport}
+              onInit={(rf) => {
+                flow.current = rf;
+                if (layoutMeasured) {
+                  initialFitAppliedRef.current = true;
+                  applyViewport(0);
+                }
+              }}
+              onMoveStart={(event, viewport) => {
+                if (event) moveStartViewportRef.current = viewport;
+              }}
+              onMove={(event, viewport) => {
+                if (!event || !moveStartViewportRef.current) return;
+                if (viewportMoved(moveStartViewportRef.current, viewport)) {
+                  userMovedRef.current = true;
+                  overviewFitRef.current = false;
+                }
+              }}
+              onMoveEnd={(event, viewport) => {
+                const start = moveStartViewportRef.current;
+                moveStartViewportRef.current = null;
+                if (!event) return;
+                if (viewportMoved(start, viewport)) {
+                  userMovedRef.current = true;
+                  overviewFitRef.current = false;
+                }
+              }}
               nodesFocusable={false}
               edgesFocusable={false}
               elementsSelectable={false}
@@ -729,23 +925,50 @@ export function IdeaMap(props: IdeaMapProps) {
               <Controls
                 showInteractive={false}
                 fitViewOptions={fitOptions}
-                onZoomIn={() => { userMovedRef.current = true; }}
-                onZoomOut={() => { userMovedRef.current = true; }}
-                onFitView={() => { userMovedRef.current = false; }}
+                onZoomIn={() => {
+                  userMovedRef.current = true;
+                  overviewFitRef.current = false;
+                }}
+                onZoomOut={() => {
+                  userMovedRef.current = true;
+                  overviewFitRef.current = false;
+                }}
+                onFitView={() => {
+                  userMovedRef.current = false;
+                  overviewFitRef.current = true;
+                }}
               />
             </ReactFlow>
           </div>
           {openNode && inspectorMode === "overlay" && (
             <div className="idea-overlay-scrim" aria-hidden="true" onClick={() => setOpen(null)} />
           )}
-          {openNode && <IdeaPanel key={openNode.id} node={openNode} inspectorMode={inspectorMode} onClose={() => setOpen(null)} />}
+          {openNode && (
+            <IdeaPanel
+              key={openNode.id}
+              panelRef={panelRef}
+              node={openNode}
+              inspectorMode={inspectorMode}
+              onClose={() => setOpen(null)}
+            />
+          )}
         </div>
       </Ctx.Provider>
     </div>
   );
 }
 
-function IdeaPanel({ node, inspectorMode, onClose }: { node: MapNode; inspectorMode: InspectorMode; onClose: () => void }) {
+function IdeaPanel({
+  node,
+  inspectorMode,
+  panelRef,
+  onClose,
+}: {
+  node: MapNode;
+  inspectorMode: InspectorMode;
+  panelRef: RefObject<HTMLDivElement | null>;
+  onClose: () => void;
+}) {
   const { props, run } = useContext(Ctx)!;
   const { allAgents, boardSeats, now, renderOpen, workstreams, ws } = props;
   const idea = node.idea;
@@ -795,6 +1018,7 @@ function IdeaPanel({ node, inspectorMode, onClose }: { node: MapNode; inspectorM
 
   return (
     <div
+      ref={panelRef}
       className={`panel idea-panel mode-${inspectorMode}`}
       role="region"
       aria-label={`Inspector for ${node.name}`}

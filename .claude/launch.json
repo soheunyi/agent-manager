@@ -4,8 +4,19 @@
     {
       "name": "agent-manager",
       "runtimeExecutable": "npm",
-      "runtimeArgs": ["start"],
+      "runtimeArgs": [
+        "start"
+      ],
       "port": 7777
+    },
+    {
+      "name": "fixture",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": [
+        "run",
+        "dev:fixture"
+      ],
+      "port": 4173
     }
   ]
 }
