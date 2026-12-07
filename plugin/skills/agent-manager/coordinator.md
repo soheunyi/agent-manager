@@ -18,7 +18,7 @@ Workflow (dispatch work, do not wait for it):
 1. Call `op:"dispatch"` (below) with `brief` ending in: `"Finish with a short summary of what you changed and what is not done."`
 2. End your turn. Do not run `herdr agent wait` or poll worker panes; the server notifies you when a worker's turn ends.
 3. Server notices start with `[Agent Manager] worker status:` and include the worker's final reply, cut from the last 40 lines of its pane.
-4. Finished turn: read the tail (if needed, `herdr agent read <pane ID> --lines 60`), post the result as a `finding` on the worker's idea, and send the idea's thread a short note via `SKILL.md` section 4 only if the user needs to know or decide (see "Messages to user threads"). Continue via `op:"dispatch"` with `followUp`. When the worker's job on that idea is done and you will not send it a follow-up, `op:"unassign"` it. Otherwise the server keeps the worker's label and idea and reports every later turn in that pane, including unrelated work, as a turn of that idea.
+4. Finished turn: read the tail (if needed, `herdr agent read <pane ID> --lines 60`), post the result as a `finding` on the worker's idea, and send the idea's thread a short note via `SKILL.md` section 4 only if the user needs to know or decide (see "Messages to user threads"). Continue via `op:"dispatch"` with `followUp`. If you borrowed the worker with `op:"assign"` and its job on that idea is done, `op:"unassign"` it. Otherwise the server keeps its label and idea and reports every later turn in that pane, including unrelated work, as a turn of that idea. Do not unassign a worker that `op:"dispatch"` started: the server keeps it for reuse, and unassigning it removes it from reuse.
 5. Blocked worker: do not answer approvals (the server already alerted the user; only the user answers).
 6. Stopped worker: continue via `op:"dispatch"` with `followUp` or take it off the map with `op:"unassign"`. If a worker stops twice or has a sign-in error, tell Main (`SKILL.md` section 4) and do not dispatch onto that provider until the user signs in.
 7. Each time you wake, run `op:"health"` first and handle remaining problems (idle worker with no result, unread thread messages, send errors).
@@ -43,7 +43,7 @@ Template: `am_idea "$(jq -n --arg a "$ME" ... '{actor:$a, op:"<op>", ...}')"` (o
 | `finding` | `text`, optional `idea` | One line `<=500` chars (result or conclusion, not status); shows at once. |
 | `status` | `idea`, `status`, `why` | `active`/`open` apply at once; `done`/`dropped` wait for user approval and always require `why`. |
 | `assign` | `agent` (pane ID), optional `idea`, `label` | Existing worker only; never assign Main, idea threads, or other workstreams' agents. |
-| `unassign` | `agent` (pane ID or key) | Take a worker off the map: a stopped or crashed worker, or a live worker whose job on the idea is done. The pane stays open. |
+| `unassign` | `agent` (pane ID or key) | Take a worker off the map: a stopped or crashed worker, or a live worker you borrowed with `op:"assign"` whose job is done (the pane stays open). Never a live worker that `op:"dispatch"` started. |
 | `health` | *(none)* (pipe to `\| jq '.problems'`) | Run each wake; `problems`: `worker-blocked`, `worker-stopped`, `worker-idle`, `thread-waiting`, `thread-stopped`, `send-error`. |
 
 Propose a new idea (omit `idea` for root; stays pending until user accepts; cannot add sub-ideas to a pending idea; always give 1-3 sentence `why` and markdown `plan` file covering goal, steps, data and methods, how to tell if it worked, rough cost):
