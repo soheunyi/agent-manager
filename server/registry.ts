@@ -928,7 +928,9 @@ export class Registry {
     const out = new Map<string, RegistryRow>();
     const seenHerdr = new Set<string>();
     const unknownPanes = new Set<string>();
-    this.db.exec("begin");
+    // Reconciliation reads before writing. Reserve the writer before a concurrent inbox
+    // insert can invalidate the WAL snapshot and make the write upgrade fail.
+    this.db.exec("begin immediate");
     try {
       for (const v of views) {
         if (v.source !== "herdr") out.set(v.key, this.track(this.matchExternal(v, now)));

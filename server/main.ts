@@ -75,7 +75,7 @@ import { readUsage } from "./usage.ts";
 import { authAlertText, authAlerts, authErrorIn, mergeAuth, providerOfKind, type PaneAuth } from "./health.ts";
 import { handoff, ideaAction, managerMessage, resolveAgentRef, sendIdeaToCoordinator, sendMessage, setTask, whoAmI, type ActionContext } from "./actions.ts";
 import { createDispatchRuntime, DispatchError } from "./dispatch.ts";
-import { loadRoleDefaults, coordinatorHerdrKind, coordinatorLaunchArgs } from "./roleDefaults.ts";
+import { loadRoleDefaults, compactArgs, coordinatorHerdrKind, coordinatorLaunchArgs, coordinatorPaneEnv, type RoleKind } from "./roleDefaults.ts";
 import {
   buildCoordinatorHandoff,
   loadCoordinatorRotationConfig,
@@ -84,7 +84,7 @@ import {
 } from "./coordinatorRotation.ts";
 import { finishRotation, RotationPanes } from "./rotationHandoff.ts";
 import { buildMainHandoff, type MainHandoffResult } from "./mainHandoff.ts";
-import { HookContextTracker, type WhoAmISummary } from "./hookContext.ts";
+import { HookContextTracker, shouldEmitHookContext, type WhoAmISummary } from "./hookContext.ts";
 import type { BoardActionContext } from "./boardActions.ts";
 import type { BoardFlowContext } from "./boardStore.ts";
 import { handleBoardRoute, type BoardRouteContext } from "./boardRoutes.ts";
@@ -615,7 +615,11 @@ async function reviveCoordinator(s: Snapshot, ws: WorkstreamView, orch: AgentVie
   const sid = safeResumeSession(orch);
   if (!target || target.kind !== "resume" || !sid) return void fail("cannot be resumed automatically (no verified session ID)");
   try {
-    const msg = await resumeStopped({ ...target, session: sid, args: resumeArgs(orch.kind, sid) }, workstreamPlace(orch), HERDR_SOCKET, false);
+    // Keep the coordinator's compact limit across a revive: a flag for Claude and Codex, pane env for agy.
+    const base = resumeArgs(orch.kind, sid);
+    const args = base ? [...base, ...compactArgs(orch.kind, roleDefaults.coordinator[orch.kind as RoleKind]?.compactAt)] : null;
+    const env = coordinatorPaneEnv(roleDefaults, orch.kind);
+    const msg = await resumeStopped({ ...target, session: sid, args }, workstreamPlace(orch), HERDR_SOCKET, false, env);
     console.log(`coordinator of ${ws.name}: ${msg}`);
   } catch (err) {
     await fail(`the server could not resume it (${err instanceof Error ? err.message : String(err)})`);
@@ -1057,7 +1061,8 @@ async function handleWrites(req: http.IncomingMessage, res: http.ServerResponse,
       const { messages, text } = formatInboxPickup(rows, snapshot.agents, registry.peerMailbox);
       let contextHeader = "";
       // Ordinary inbox readers and older hooks ignore this field and must not consume it.
-      if (!isPeek && url.searchParams.get("context") === "1") {
+      // Also skip agy-app, whose PreInvocation hook would render it as a visible user bubble.
+      if (!isPeek && url.searchParams.get("context") === "1" && shouldEmitHookContext(me.source)) {
         try {
           contextHeader = hookContextTracker.nextHeader(me.id, whoAmI(actionContext(), me.key) as WhoAmISummary);
         } catch {
@@ -1274,7 +1279,12 @@ async function startCoordinator(wsId: string, product: unknown): Promise<string>
 
 async function startCoordinatorIn(ws: WorkstreamView, kind: string, members: AgentView[], main: AgentView | null): Promise<string> {
   const cwd = main?.projects[0] ?? members.find((a) => a.projects[0])?.projects[0] ?? null;
-  const { pane, where } = await paneInPlace({ name: ws.name, workspaceId: mainWorkspace(members) }, cwd, HERDR_SOCKET);
+  const { pane, where } = await paneInPlace(
+    { name: ws.name, workspaceId: mainWorkspace(members) },
+    cwd,
+    HERDR_SOCKET,
+    coordinatorPaneEnv(roleDefaults, kind),
+  );
   const name = roleAgentName("coord", ws.name);
   await startInFreshShell(() => startAgent(pane, name, kind, coordinatorLaunchArgs(roleDefaults, kind), HERDR_SOCKET));
   // Store it on the workstream once the registry knows the new agent (it appears on the next scan).
