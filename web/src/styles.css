@@ -549,6 +549,7 @@ ul {
   height: 9px;
   border-radius: 50%;
   background: var(--idle);
+  flex-shrink: 0;
 }
 
 .s-working {
@@ -2838,10 +2839,12 @@ ul {
   color: var(--sage-ink);
 }
 .atlas-rail-ws-name {
+  flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  text-align: left;
 }
 .atlas-rail-ws-meta {
   display: inline-flex;
@@ -2886,10 +2889,12 @@ ul {
   color: var(--muted);
 }
 .atlas-rail-idea-name {
+  flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  text-align: left;
 }
 .atlas-rail-foot {
   flex: none;
@@ -3673,7 +3678,13 @@ ul {
   border-left: 3px solid #2563eb;
 }
 .atlas-rail-idea-btn.triage-unread {
-  border-left: 3px solid var(--bad);
+  border-left: 3px solid var(--blocked);
+}
+.triage-session-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
 }
 .atlas-rail-idea-btn.triage-new {
   border-left: 3px solid #2563eb;

@@ -12,6 +12,8 @@ import type {
   WorkstreamView,
 } from "../../shared/types.ts";
 import { ideaChatAgentKeys, scopeTriageSessions, type TriageScope } from "../../shared/triage.ts";
+import { resolveSessionDot, type DotStatus, type ResolvedDot } from "../../shared/statusDot.ts";
+import { StatusDot } from "./StatusDot.tsx";
 import { markTriageRead, readTranscriptHistory, searchTranscripts } from "./api.ts";
 import { ago } from "./format.ts";
 
@@ -42,12 +44,42 @@ export function SearchTriageView({ workstreams, agents, triage, now, flash }: Se
     [triage, agents, workstreams, scope],
   );
 
+  const agentByKey = useMemo(() => new Map(agents.map((a) => [a.key, a])), [agents]);
+
+  const dotBySessionId = useMemo(() => {
+    const out = new Map<string, ResolvedDot>();
+    for (const s of scoped.sessions) {
+      out.set(s.sessionId, resolveSessionDot(s, agentByKey, triage, workstreams, now));
+    }
+    return out;
+  }, [scoped.sessions, agentByKey, triage, workstreams, now]);
+
   const attentionSessions = useMemo(() => {
+    const rank = (s: DotStatus) =>
+      s === "blocked" ? 0 : s === "done" ? 1 : s === "working" ? 2 : s === "idle" ? 3 : 4;
     return [...scoped.sessions].sort((a, b) => {
-      const rank = (s: string) => (s === "unread" ? 0 : s === "new" ? 1 : 2);
-      return rank(a.state) - rank(b.state) || (b.freshnessAt ?? 0) - (a.freshnessAt ?? 0);
+      const da = dotBySessionId.get(a.sessionId)?.status ?? "idle";
+      const db = dotBySessionId.get(b.sessionId)?.status ?? "idle";
+      return rank(da) - rank(db) || (b.freshnessAt ?? 0) - (a.freshnessAt ?? 0);
     });
-  }, [scoped]);
+  }, [scoped.sessions, dotBySessionId]);
+
+  const greenSessions = useMemo(
+    () => attentionSessions.filter((s) => dotBySessionId.get(s.sessionId)?.status === "done"),
+    [attentionSessions, dotBySessionId],
+  );
+
+  const greenMarkItems = useMemo(
+    () =>
+      greenSessions.map((s) => ({
+        sessionId: s.sessionId,
+        displayedHighWaterSeq: s.latestAssistantSeq,
+        ...(s.latestAssistantUid ? { displayedHighWaterUid: s.latestAssistantUid } : {}),
+        markSeenNew: true,
+        ...(!s.latestAssistantUid && !s.latestAssistantSeq ? { seenAt: now } : {}),
+      })),
+    [greenSessions, now],
+  );
 
   const metadataOnlyAgents = useMemo(() => {
     if (!triage) return [];
@@ -111,10 +143,11 @@ export function SearchTriageView({ workstreams, agents, triage, now, flash }: Se
   }, [activeSessionId, triage?.revision, flash]);
 
   const handleMarkAllRead = async () => {
-    if (marking || scoped.markReadItems.length === 0) return;
+    const items = greenMarkItems.length > 0 ? greenMarkItems : scoped.markReadItems;
+    if (marking || items.length === 0) return;
     setMarking(true);
     try {
-      const res = await markTriageRead({ items: scoped.markReadItems });
+      const res = await markTriageRead({ items });
       flash(`Marked ${res.updated} session${res.updated === 1 ? "" : "s"} read`);
     } catch (err) {
       flash(err instanceof Error ? err.message : String(err), true);
@@ -123,7 +156,11 @@ export function SearchTriageView({ workstreams, agents, triage, now, flash }: Se
     }
   };
 
-  const handleMarkSessionRead = async (sessionId: string, highWaterSeq: number, highWaterUid?: string | null) => {
+  const handleMarkSessionRead = async (
+    sessionId: string,
+    highWaterSeq: number,
+    highWaterUid?: string | null,
+  ) => {
     if (marking) return;
     setMarking(true);
     try {
@@ -134,6 +171,7 @@ export function SearchTriageView({ workstreams, agents, triage, now, flash }: Se
             displayedHighWaterSeq: highWaterSeq,
             ...(highWaterUid ? { displayedHighWaterUid: highWaterUid } : {}),
             markSeenNew: true,
+            ...(!highWaterUid && !highWaterSeq ? { seenAt: now } : {}),
           },
         ],
       });
@@ -145,12 +183,14 @@ export function SearchTriageView({ workstreams, agents, triage, now, flash }: Se
     }
   };
 
+  const blockedCount = attentionSessions.filter((s) => dotBySessionId.get(s.sessionId)?.status === "blocked").length;
+
   return (
     <section className="search-triage-view" aria-label="Transcript search and attention triage">
       <div className="triage-toolbar">
         <div className="triage-summary">
-          <span className="atlas-badge badge-urgent">● {scope === "all" ? (triage?.totalUnread ?? 0) : scoped.unreadCount} unread</span>
-          <span className="atlas-badge badge-new">★ {scope === "all" ? (triage?.totalNew ?? 0) : scoped.newCount} new</span>
+          {blockedCount > 0 && <span className="atlas-badge badge-warn">⚠ {blockedCount} needs input</span>}
+          <span className="atlas-badge badge-info">{greenSessions.length} finished</span>
           {triage?.indexing && <span className="atlas-badge badge-info">indexing…</span>}
           {triage?.lastIndexedAt && (
             <span className="triage-freshness">Indexed {ago(triage.lastIndexedAt, now)}</span>
@@ -159,10 +199,10 @@ export function SearchTriageView({ workstreams, agents, triage, now, flash }: Se
         <button
           type="button"
           className="triage-mark-btn"
-          disabled={marking || scoped.markReadItems.length === 0}
+          disabled={marking || greenMarkItems.length === 0}
           onClick={() => void handleMarkAllRead()}
         >
-          Mark all read ({scoped.markReadItems.length})
+          Mark all read ({greenMarkItems.length})
         </button>
       </div>
 
@@ -245,28 +285,54 @@ export function SearchTriageView({ workstreams, agents, triage, now, flash }: Se
                 </p>
               ) : (
                 <ul className="triage-session-list">
-                  {attentionSessions.map((s) => (
-                    <li key={s.sessionId} className={`triage-session-item state-${s.state}`}>
-                      <button
-                        type="button"
-                        className={`triage-session-btn ${activeSessionId === s.sessionId ? "active" : ""}`}
-                        onClick={() => setActiveSessionId(s.sessionId)}
-                      >
-                        <span className="triage-session-title">
-                          {(s.agentKey && agentTitleByKey.get(s.agentKey)) || s.sessionId}
-                        </span>
-                        <span className="triage-session-badges">
-                          {s.unreadCount > 0 && (
-                            <span className="atlas-badge badge-urgent">● {s.unreadCount} unread</span>
-                          )}
-                          {s.unreadCount === 0 && s.hasNew && (
-                            <span className="atlas-badge badge-new">★ new</span>
-                          )}
-                          <span className="atlas-badge badge-info">{s.coverage}</span>
-                        </span>
-                      </button>
-                    </li>
-                  ))}
+                  {attentionSessions.map((s) => {
+                    const dot = dotBySessionId.get(s.sessionId) ?? resolveSessionDot(s, agentByKey, triage, workstreams, now);
+                    return (
+                      <li key={s.sessionId} className={`triage-session-item state-${dot.status}`}>
+                        <button
+                          type="button"
+                          className={`triage-session-btn ${activeSessionId === s.sessionId ? "active" : ""}`}
+                          onClick={() => setActiveSessionId(s.sessionId)}
+                        >
+                          <span className="triage-session-title">
+                            <StatusDot dot={dot} />
+                            {(s.agentKey && agentTitleByKey.get(s.agentKey)) || s.sessionId}
+                          </span>
+                          <span className="triage-session-badges">
+                            {dot.status === "done" && (
+                              <span
+                                role="button"
+                                tabIndex={0}
+                                className="triage-mark-btn"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void handleMarkSessionRead(
+                                    s.sessionId,
+                                    s.latestAssistantSeq,
+                                    s.latestAssistantUid,
+                                  );
+                                }}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter" || e.key === " ") {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    void handleMarkSessionRead(
+                                      s.sessionId,
+                                      s.latestAssistantSeq,
+                                      s.latestAssistantUid,
+                                    );
+                                  }
+                                }}
+                              >
+                                Mark read
+                              </span>
+                            )}
+                            <span className="atlas-badge badge-info">{s.coverage}</span>
+                          </span>
+                        </button>
+                      </li>
+                    );
+                  })}
                 </ul>
               )}
               {metadataOnlyAgents.length > 0 && (
@@ -286,7 +352,7 @@ export function SearchTriageView({ workstreams, agents, triage, now, flash }: Se
             <h2 className="triage-section-heading">
               {activeSessionId ? `Transcript · ${activeSessionId}` : "Select a session or search hit"}
             </h2>
-            {history && history.latestAssistantSeq > history.humanSeenSeq && (
+            {history && dotBySessionId.get(history.sessionId)?.status === "done" && (
               <button
                 type="button"
                 className="triage-mark-btn"
@@ -299,7 +365,7 @@ export function SearchTriageView({ workstreams, agents, triage, now, flash }: Se
                   )
                 }
               >
-                Mark read (seq ≤ {history.latestAssistantSeq})
+                Mark read
               </button>
             )}
           </div>

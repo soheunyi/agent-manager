@@ -556,6 +556,12 @@ export interface AgentView {
     projectId?: string;
     /** Claude app only: the Claude Code session ID behind the app session. */
     cliSessionId?: string | null;
+    /** Claude app only: epoch ms when the chat was last focused in Claude Desktop. */
+    lastFocusedAt?: number | null;
+    /** Claude app only: epoch ms of the latest turn edge recorded by Claude Desktop. */
+    lastTurnEdgeAt?: number | null;
+    /** Codex app only: true when thread_read_receipts.first_unread_turn is null/empty; false when set; undefined if no receipt. */
+    codexReadReceiptSeen?: boolean;
   };
 }
 
@@ -1139,6 +1145,18 @@ export interface SessionAttentionView {
   humanSeenSeq: number;
   /** Last indexed message timestamp or metadata freshness timestamp (epoch ms). */
   freshnessAt: number | null;
+  /** Epoch ms of the latest assistant message (for seen-moment comparison and tooltip time). */
+  latestAssistantAt?: number | null;
+  /** Role of the latest indexed turn edge ("user" | "assistant"), or null if none. */
+  latestTurnRole?: "user" | "assistant" | null;
+  /** Epoch ms of the latest indexed turn edge. */
+  latestTurnAt?: number | null;
+  /** Effective human seen timestamp (epoch ms) across all signals (a)-(f). */
+  effectiveSeenAt?: number;
+  /** True when an assistant turn finished after the effective seen moment (before role/eligibility gating). */
+  unseenAssistant?: boolean;
+  /** True when a turn is inferred in progress from transcript turn edges / Claude lastTurnEdgeAt. */
+  turnInProgress?: boolean;
 }
 
 export interface AttentionTriageSnapshot {
@@ -1218,6 +1236,8 @@ export interface MarkReadItem {
   displayedHighWaterUid?: string | null;
   /** Defaults to true: acknowledges newly discovered sessions (clears blue border). */
   markSeenNew?: boolean;
+  /** Also acknowledge replies timestamped at or before this explicit observation (epoch ms), including replies indexed later. */
+  seenAt?: number;
 }
 
 export interface MarkReadRequest {

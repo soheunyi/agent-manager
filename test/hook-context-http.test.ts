@@ -8,6 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
+import { resolveAgentDot } from "../shared/statusDot.ts";
 import type { Snapshot } from "../shared/types.ts";
 
 function makeAppFixtures(home: string, session: string): void {
@@ -122,6 +123,9 @@ it("keeps legacy and peek inbox reads separate from hook binding state", async (
     }
 
     const codex = agentFor("codex");
+    // The desktop source reports recent activity even with no transcript turn in progress.
+    expect(codex.status).toBe("active");
+    expect(resolveAgentDot(codex, snapshot.triage, snapshot.workstreams ?? [], snapshot.generatedAt).status).toBe("idle");
     const claude = agentFor("claude");
     const agy = agentFor("agy");
     const inbox = `/api/act/inbox?agent=${encodeURIComponent(codex.key)}`;

@@ -84,6 +84,37 @@ export function codexChildToView(row: CodexChildRow, now: number): AgentView {
 
 const THREAD_COLUMNS = "t.id, t.cwd, t.title, t.name, t.model, t.updated_at_ms, t.updated_at, t.agent_nickname, t.source";
 
+/**
+ * Reads `thread_read_receipts` from Codex's SQLite DB (read-only).
+ * A receipt with null/empty `first_unread_turn` marks the latest assistant turn seen (`true`);
+ * a non-empty value does not (`false`). Missing table or missing row -> omitted.
+ */
+export function readCodexReadReceiptsFromDb(db: DatabaseSync): Map<string, boolean> {
+  const out = new Map<string, boolean>();
+  try {
+    const rows = db
+      .prepare("select thread_id, first_unread_turn from thread_read_receipts")
+      .all() as unknown as Array<{ thread_id: string; first_unread_turn: string | null }>;
+    for (const r of rows) {
+      if (!r.thread_id) continue;
+      const seen = r.first_unread_turn === null || r.first_unread_turn.trim() === "";
+      out.set(r.thread_id, seen);
+    }
+  } catch {
+    // Older Codex DBs or minimal test fixtures may lack thread_read_receipts.
+  }
+  return out;
+}
+
+export function readCodexReadReceipts(dbPath = CODEX_STATE_DB): Map<string, boolean> {
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    return readCodexReadReceiptsFromDb(db);
+  } finally {
+    db.close();
+  }
+}
+
 export function readCodexAppThreads(
   now: number,
   maxAgeMs: number,
@@ -93,6 +124,7 @@ export function readCodexAppThreads(
 ): AgentView[] {
   const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
+    const receipts = readCodexReadReceiptsFromDb(db);
     const placeholders = CODEX_APP_ORIGINATORS.map(() => "?").join(",");
     const roots = db
       .prepare(
@@ -152,6 +184,14 @@ export function readCodexAppThreads(
         }
       }
       frontier = next;
+    }
+    for (const v of views) {
+      if (v.app) {
+        const receiptSeen = receipts.get(v.app.id);
+        if (receiptSeen !== undefined) {
+          v.app.codexReadReceiptSeen = receiptSeen;
+        }
+      }
     }
     return views;
   } finally {

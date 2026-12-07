@@ -172,6 +172,7 @@ function syncOutboxWatchers(s: Snapshot): Promise<void> {
 
 let snapshot: Snapshot = { generatedAt: Date.now(), agents: [], health: [] };
 let snapshotBody = "";
+const herdrFocusedAtByAgentKey = new Map<string, number>();
 const clients = new Set<http.ServerResponse>();
 /** pane ID -> JSON of the tokens last written there. */
 const writtenTokens = new Map<string, string>();
@@ -365,8 +366,13 @@ async function refresh(): Promise<void> {
     boardSeats = registry.boards.listAllSeatViews(agents);
     boardTopics = registry.boards.listAllTopics();
     todoCounts = registry.todos.workstreamSummaries();
+    for (const a of agents) {
+      if (a.source === "herdr" && a.herdr?.focused) {
+        herdrFocusedAtByAgentKey.set(a.key, now);
+      }
+    }
     try {
-      triage = registry.transcripts.triageSnapshot(agents);
+      triage = registry.transcripts.triageSnapshot(agents, { herdrFocusedAtByAgentKey, now });
     } catch (err) {
       console.error(
         "transcript triage skipped (cache temporarily busy):",
@@ -1508,36 +1514,61 @@ function workstreamPlace(agent: AgentView): WorkstreamPlace {
   return { name: ws.name, workspaceId: mainWorkspace(idx.members(ws.id)) };
 }
 
+function markAgentOpenedSeen(agent: AgentView, triage: Snapshot["triage"], openedAt: number): void {
+  try {
+    const join = resolveExplicitTranscriptSession(agent);
+    const sid = join.sessionId;
+    if (!sid) return;
+    const att = triage?.byAgentKey[agent.key] ?? triage?.bySessionId[sid];
+    registry.transcripts.markRead(
+      [
+        {
+          sessionId: sid,
+          displayedHighWaterSeq: att?.latestAssistantSeq ?? 0,
+          ...(att?.latestAssistantUid ? { displayedHighWaterUid: att.latestAssistantUid } : {}),
+          markSeenNew: true,
+          seenAt: openedAt,
+        },
+      ],
+    );
+  } catch {
+    // Never let a transient transcript cache lock fail Open.
+  }
+}
+
 async function handleOpen(res: http.ServerResponse, agent: AgentView): Promise<void> {
   const target = openTarget(agent, new Map(snapshot.agents.map((a) => [a.key, a])));
   if (!target) {
     sendJson(res, 409, { error: "this agent has nothing to open" });
     return;
   }
+  // Capture the displayed anchor before focus/resume can race another snapshot refresh.
+  const triageAtOpen = snapshot.triage;
+  const openedAt = Date.now();
   try {
+    let opened: string;
     if (target.kind === "resume") {
       const msg = await resumeStopped(target, workstreamPlace(agent), HERDR_SOCKET);
       const app = await raiseHerdrTerminal().catch(() => null);
-      await refresh();
-      sendJson(res, 200, { opened: app ? msg : `${msg}; no herdr window is open, run herdr in a terminal to see it` });
+      opened = app ? msg : `${msg}; no herdr window is open, run herdr in a terminal to see it`;
     } else if (target.kind === "herdr") {
       await focusAgent(target.paneId, HERDR_SOCKET);
       const app = await raiseHerdrTerminal().catch(() => null);
-      sendJson(res, 200, {
-        opened: app ? `focused ${target.paneId} in herdr` : `focused ${target.paneId} in herdr; no herdr window is open, run herdr in a terminal to see it`,
-      });
+      opened = app ? `focused ${target.paneId} in herdr` : `focused ${target.paneId} in herdr; no herdr window is open, run herdr in a terminal to see it`;
     } else if (target.kind === "agy-chat") {
-      sendJson(res, 200, { opened: await openAgyChat(target, agent.title) });
+      opened = await openAgyChat(target, agent.title);
     } else {
       await openOnMac(target);
-      const opened =
+      opened =
         agent.source === "agy-app"
           ? `Antigravity ${target.kind === "url" ? "at the chat's project" : "app"}. Click the chat “${agent.title}” there.`
           : target.kind === "url"
             ? target.url
             : target.app;
-      sendJson(res, 200, { opened });
     }
+    markAgentOpenedSeen(agent, triageAtOpen, openedAt);
+    await refresh();
+    sendJson(res, 200, { opened });
   } catch (err) {
     sendJson(res, 502, { error: err instanceof Error ? err.message : String(err) });
   }

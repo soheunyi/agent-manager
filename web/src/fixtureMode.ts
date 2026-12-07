@@ -1,6 +1,7 @@
 // Fail-closed fixture-only runtime for M1a preview and browser tests.
 // When fixture mode is active, all API calls resolve in memory and zero requests reach live endpoints.
 
+import { isFreshTurnStart, isIgnoredTranscriptText } from "../../shared/transcriptTurn.ts";
 import type {
   AgentPatch,
   AttentionState,
@@ -279,6 +280,10 @@ export class FixtureStore {
 
   private buildTriageSnapshot(): AttentionTriageSnapshot {
     const bySessionId: Record<string, SessionAttentionView> = {};
+    const latestUserAtBySession = new Map<string, number>();
+    const latestAssistantAtBySession = new Map<string, number>();
+    const latestTurnBySession = new Map<string, { role: "user" | "assistant"; at: number; seq: number }>();
+
     for (const m of this.transcripts) {
       const cur = bySessionId[m.sessionId] ?? {
         sessionId: m.sessionId,
@@ -294,6 +299,21 @@ export class FixtureStore {
       if (m.role === "assistant") {
         if (m.seq > cur.latestAssistantSeq) cur.latestAssistantSeq = m.seq;
         if (m.seq > cur.humanSeenSeq) cur.unreadCount += 1;
+        if (m.at > (latestAssistantAtBySession.get(m.sessionId) ?? 0)) {
+          latestAssistantAtBySession.set(m.sessionId, m.at);
+        }
+      } else if (m.role === "user") {
+        if (
+          !isIgnoredTranscriptText(m.body) &&
+          m.at > (latestUserAtBySession.get(m.sessionId) ?? 0)
+        ) {
+          latestUserAtBySession.set(m.sessionId, m.at);
+        }
+      }
+      const prevTurn = latestTurnBySession.get(m.sessionId);
+      if ((m.role === "assistant" || !isIgnoredTranscriptText(m.body)) &&
+          (!prevTurn || m.at > prevTurn.at || (m.at === prevTurn.at && m.seq > prevTurn.seq))) {
+        latestTurnBySession.set(m.sessionId, { role: m.role, at: m.at, seq: m.seq });
       }
       if (!cur.freshnessAt || m.at > cur.freshnessAt) cur.freshnessAt = m.at;
       const cursor = this.readCursors.get(m.sessionId);
@@ -302,13 +322,33 @@ export class FixtureStore {
       bySessionId[m.sessionId] = cur;
     }
 
+    for (const [sid, s] of Object.entries(bySessionId)) {
+      const latestAssistantAt = latestAssistantAtBySession.get(sid) ?? 0;
+      const latestTurn = latestTurnBySession.get(sid);
+      const userAt = latestUserAtBySession.get(sid) ?? 0;
+      s.latestAssistantAt = latestAssistantAt > 0 ? latestAssistantAt : null;
+      s.latestTurnRole = latestTurn?.role ?? null;
+      s.latestTurnAt = latestTurn ? latestTurn.at : null;
+      s.effectiveSeenAt = userAt;
+      s.unseenAssistant = s.unreadCount > 0 && (latestAssistantAt === 0 || latestAssistantAt > userAt);
+      s.turnInProgress = latestTurn?.role === "user" && isFreshTurnStart(latestTurn.at, this.snapshot.generatedAt);
+    }
+
     const joins = resolveAgentSessionJoins(this.snapshot.agents);
     const byAgentKey: Record<string, SessionAttentionView> = {};
     for (const a of this.snapshot.agents) {
       const j = joins.get(a.key)!;
       if (j.coverage === "eligible" && j.sessionId && bySessionId[j.sessionId]) {
-        bySessionId[j.sessionId]!.agentKey = a.key;
-        byAgentKey[a.key] = bySessionId[j.sessionId]!;
+        const s = bySessionId[j.sessionId]!;
+        s.agentKey = a.key;
+        if (a.source === "agy-app") {
+          s.unseenAssistant = false;
+          s.turnInProgress = false;
+        } else if (a.source === "herdr") {
+          s.turnInProgress = a.status === "working";
+          if (a.status === "idle") s.unseenAssistant = false;
+        }
+        byAgentKey[a.key] = s;
       } else {
         byAgentKey[a.key] = {
           sessionId: j.sessionId ?? `unmatched:${a.key}`,
@@ -320,6 +360,12 @@ export class FixtureStore {
           latestAssistantSeq: 0,
           humanSeenSeq: 0,
           freshnessAt: a.lastActivityAt,
+          latestAssistantAt: null,
+          latestTurnRole: null,
+          latestTurnAt: null,
+          effectiveSeenAt: 0,
+          unseenAssistant: a.source === "herdr" && a.status === "done",
+          turnInProgress: a.source === "herdr" && a.status === "working",
         };
       }
     }
@@ -331,7 +377,9 @@ export class FixtureStore {
       const s = bySessionId[sid]!;
       totalUnread += s.unreadCount;
       if (s.hasNew) totalNew += 1;
-      parts.push(`${sid}:${s.latestAssistantSeq}:${s.humanSeenSeq}:${s.hasNew ? 1 : 0}:${s.unreadCount}`);
+      parts.push(
+        `${sid}:${s.latestAssistantSeq}:${s.humanSeenSeq}:${s.hasNew ? 1 : 0}:${s.unreadCount}:${s.unseenAssistant ? 1 : 0}:${s.turnInProgress ? 1 : 0}`,
+      );
     }
     return {
       revision: stableHash(parts.join("|")),
