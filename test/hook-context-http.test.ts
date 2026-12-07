@@ -98,7 +98,7 @@ it("keeps legacy and peek inbox reads separate from hook binding state", async (
     return res.json();
   }
   function queue(agentId: string, text: string): void {
-    const db = new DatabaseSync(registry);
+    const db = new DatabaseSync(registry, { timeout: 3000 });
     try {
       db.prepare(`INSERT INTO messages (to_agent_id, text, sent_at, via, outcome)
         VALUES (?, ?, ?, 'web', 'queued')`).run(agentId, text, Date.now());

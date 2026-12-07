@@ -31,6 +31,33 @@ function finalizeWithStopped(reg: Registry, raw: AgentView[], rows: Map<string, 
 }
 
 describe("identity Step 2: D1 contract & Reconcile Rules 1-4", () => {
+  it("serializes an inbox insert with a scan that has already read the pane row", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "am-reconcile-inbox-"));
+    temps.push(dir);
+    const file = path.join(dir, "registry.db");
+    const reg = new Registry(file);
+    const writer = new DatabaseSync(file);
+    try {
+      const pane = herdrView("w1:p1", "agy");
+      const row = reg.reconcile([pane], T0, true).get(pane.key)!;
+      const insert = writer.prepare("insert into messages(to_agent_id, text, sent_at, via, outcome) values (?, 'queued during scan', ?, 'web', 'queued')");
+      const identified = herdrView("w1:p1", "agy", "session");
+      const rows = reg.reconcile([identified], T0 + 1, true, {
+        verifyAgySession: () => {
+          // This callback runs between the pane lookup and the first registry write.
+          expect(() => insert.run(row.id, T0 + 1)).toThrow(/database is locked/);
+          return "verified";
+        },
+      });
+      insert.run(row.id, T0 + 1);
+      expect(rows.get(pane.key)?.id).toBe(row.id);
+      expect(reg.inbox(row.id).map(m => m.text)).toEqual(["queued during scan"]);
+    } finally {
+      writer.close();
+      reg.close();
+    }
+  });
+
   it("keeps herdrAgentToView, stoppedHerdrView, and Registry.reconcile keyed by input key (D1)", () => {
     const raw = herdrAgentToView({
       pane_id: "w1:p1",

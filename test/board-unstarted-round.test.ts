@@ -131,6 +131,7 @@ function createUnstartedHarness(opts: UnstartedHarnessOpts = {}) {
   };
   const paneToSeatName = new Map<string, string>();
   const getAgentPolls = new Map<string, number>();
+  const briefsAwaitingWorkingPoll = new Set<string>();
 
   const snapshot: Snapshot = {
     generatedAt: nowRef.t,
@@ -178,8 +179,7 @@ function createUnstartedHarness(opts: UnstartedHarnessOpts = {}) {
     bindAttempts: 2,
     bindDelayMs: 0,
     readyPollMs: opts.pollBriefMs ?? 5,
-    // Real-clock deadlines: wide enough that event-loop lag in a loaded suite cannot expire a healthy
-    // seat (its fake turn ends after 30 ms), while seats set up to time out still do so quickly.
+    // Leave room for polling under load while keeping the intentional timeouts short.
     readyTimeoutMs: 1_000,
     briefTimeoutMs: 1_500,
     settleMs: opts.settleMs ?? 15,
@@ -251,6 +251,16 @@ function createUnstartedHarness(opts: UnstartedHarnessOpts = {}) {
           ag.interactive_ready = true;
           ag.launch_pending = false;
         }
+        // Keep the working phase observable even if the next poll runs late.
+        if (ag.agent_status === "working" && briefsAwaitingWorkingPoll.delete(paneId)) {
+          setTimeout(() => {
+            ag.agent_status = "idle";
+            if (seatName && opts.useCompletionSeq?.[seatName]) {
+              ag.completion_seq = (ag.completion_seq ?? 0) + 1;
+            }
+            updateSnapshotStatus(paneId, "idle");
+          }, 20);
+        }
         return { ...ag };
       },
     },
@@ -292,18 +302,11 @@ function createUnstartedHarness(opts: UnstartedHarnessOpts = {}) {
           return;
         }
 
-        // Schedule realistic brief turn: initial idle (10ms) -> working (15ms) -> idle (35ms).
+        briefsAwaitingWorkingPoll.add(paneId);
         setTimeout(() => {
           ag.agent_status = "working";
           updateSnapshotStatus(paneId, "working");
         }, 10);
-        setTimeout(() => {
-          ag.agent_status = "idle";
-          if (opts.useCompletionSeq?.[seatName]) {
-            ag.completion_seq = (ag.completion_seq ?? 0) + 1;
-          }
-          updateSnapshotStatus(paneId, "idle");
-        }, 30);
       } else if (isBlind && ag) {
         ag.agent_status = "working";
         updateSnapshotStatus(paneId, "working");
@@ -516,11 +519,8 @@ describe("Fix 6: normal around send from unstarted seats", { timeout: 15_000 }, 
   });
 
   it("publishes explicit startup failure in both seat card and round request while healthy peers proceed and recover on retry", async () => {
-    const h = createUnstartedHarness({
-      failingSeats: {
-        theorist: { at: "readyTimeout" },
-      },
-    });
+    const failingSeats: NonNullable<UnstartedHarnessOpts["failingSeats"]> = { theorist: { at: "readyTimeout" } };
+    const h = createUnstartedHarness({ failingSeats });
     h.ctx.now = () => Date.now();
 
     const { message: u1 } = h.reg.boards.postUserMessage(
@@ -561,17 +561,7 @@ describe("Fix 6: normal around send from unstarted seats", { timeout: 15_000 }, 
     expect(h.reg.boards.getTopicView(h.topic.id)!.flowState).toBe("waiting_user");
 
     // Clear the fault on theorist and send Round 2: theorist recovers, clears startupError, and joins without duplicate starts for peers.
-    const brokenSpec = h.reg.boards.getSeatByName(h.board.id, "theorist")!;
-    const agTheorist = h.agentsByPane.get(brokenSpec.pane_id!)!;
-    agTheorist.interactive_ready = true;
-    agTheorist.launch_pending = false;
-    // Remove failing interception on theorist by mutating flowOpts getAgent behavior cleanly via deleting failingSeats entry.
-    delete (h as unknown as { failingSeats?: unknown }).failingSeats;
-    const origGetAgent = h.flowOpts.herdr!.getAgent!;
-    h.flowOpts.herdr!.getAgent = async (paneId, sock, t) => {
-      if (paneId === brokenSpec.pane_id) return { ...agTheorist };
-      return await origGetAgent(paneId, sock, t);
-    };
+    delete failingSeats.theorist;
 
     const { message: u2 } = h.reg.boards.postUserMessage(
       h.topic.id,
