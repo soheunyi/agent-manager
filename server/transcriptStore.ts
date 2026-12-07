@@ -1421,13 +1421,11 @@ export class TranscriptStore {
           unseenAssistant = effectiveSeenAt === 0;
         }
 
-        const claudeEdgeAt = linkedAgent?.source === "claude-app" ? linkedAgent.app?.lastTurnEdgeAt ?? 0 : 0;
-        // Desktop metadata can lead the index. An already indexed injection can also cause that edge.
-        const pendingEdge = claudeEdgeAt > Math.max(s.last_at, s.ignored_user_at) ? claudeEdgeAt : 0;
-        const startAt = Math.max(userIsLatest ? userTypedAt : 0, pendingEdge);
+        // Claude also updates lastTurnEdgeAt just after a final reply. Only a user
+        // prompt can start another desktop turn; completion or interruption ends it.
         const turnInProgress = linkedAgent?.source === "herdr"
           ? linkedAgent.status === "working"
-          : startAt > s.turn_ended_at && isFreshTurnStart(startAt, now);
+          : userIsLatest && userTypedAt > s.turn_ended_at && isFreshTurnStart(userTypedAt, now);
 
         bySessionId[s.session_id] = {
           sessionId: s.session_id,
@@ -1478,11 +1476,6 @@ export class TranscriptStore {
             agent.source === "herdr" &&
             agent.status === "done" &&
             effectiveSeenAt === 0;
-          const turnInProgress =
-            agent.source === "herdr"
-              ? agent.status === "working"
-              : agent.source === "claude-app" && (agent.app?.lastTurnEdgeAt ?? 0) > effectiveSeenAt &&
-                isFreshTurnStart(agent.app?.lastTurnEdgeAt ?? 0, now);
           byAgentKey[agent.key] = {
             sessionId: join.sessionId,
             agentKey: agent.key,
@@ -1499,7 +1492,7 @@ export class TranscriptStore {
             latestTurnAt: null,
             effectiveSeenAt,
             unseenAssistant,
-            turnInProgress,
+            turnInProgress: agent.source === "herdr" && agent.status === "working",
           };
         }
       } else {
