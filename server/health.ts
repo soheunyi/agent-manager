@@ -710,7 +710,7 @@ export function noticeText(
     const extra = a ? [authNoticeLine(e.ref, a.provider, a.reason)] : [];
     return [noticeBlock(e), ...extra];
   });
-  return `[Agent Manager] worker status:\n${blocks.join("\n")}\nRun op:"health" for the full picture.`;
+  return `[Agent Manager] worker status:\n${blocks.join("\n")}\nRun the every-wake procedure in coordinator.md (includes op:"health").`;
 
   function noticeBlock(e: WorkerEvent): string {
     if (e.kind === "blocked")

@@ -1,0 +1,215 @@
+// The documented wake command runs in a new process (and reopens the same ledger) each time.
+// Only the Herdr executor and gh transport are replaced. No real panes, GitHub writes or user state.
+import { execFile } from "node:child_process";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { promisify } from "node:util";
+import { expect, it, vi } from "vitest";
+import { ideaAction, type ActionContext } from "../server/actions.ts";
+import { decideDispatch, DispatchCoordinator, type DispatchSlot, type WorkerKind } from "../server/dispatch.ts";
+import { Registry, RegistryError } from "../server/registry.ts";
+import type { ProviderUsage } from "../shared/types.ts";
+import { herdrView } from "./helpers.ts";
+
+function usage(provider: WorkerKind, headroom: number | null): ProviderUsage {
+  return { provider, headroom, windows: [], plan: null, updatedAt: 0, stale: false, note: null, authError: null };
+}
+
+const free: DispatchSlot = { pane: "w1:p2", kind: "codex", state: "idle", idleSince: 0, turnEnded: true };
+const request = { reviewAuthor: "codex" as const, brief: "Independent review", idea: "root", label: "review-pr-1-ticket" };
+
+it("requires a fresh independent provider, allowing own-provider fallback only for measured exhaustion", () => {
+  function pick(claude: number | null, agy: number | null, codex = 99, override: Partial<ProviderUsage> = {}) {
+    return decideDispatch({ slots: [free], now: 1, request,
+      usage: [{ ...usage("claude", claude), ...override }, usage("agy", agy), usage("codex", codex)] });
+  }
+  expect(pick(10, 9)).toMatchObject({ action: "fresh-session", kind: "claude" });
+  expect(pick(5, 50)).toMatchObject({ action: "fresh-session", kind: "agy" });
+  expect(pick(9, 0)).toMatchObject({ action: "fresh-session", kind: "codex" });
+  expect(() => pick(9, 0, 9)).toThrow(/deferred/);
+  expect(() => pick(null, 0)).toThrow(/deferred/);
+  expect(() => pick(80, 0, 99, { authError: "sign in" })).toThrow(/deferred/);
+  expect(() => pick(3, 0, 99, { stale: true })).toThrow(/deferred/);
+});
+
+it("uses a free managed pane and respects both caps without adding reviews to the queue", async () => {
+  const unused = vi.fn(async () => { throw Error("should not run"); });
+  const d = new DispatchCoordinator({ splitWorkerPane: unused, startInPane: unused, prompt: unused, assign: unused });
+  async function dispatch(slots: DispatchSlot[]) {
+    return d.dispatch({ workstreamId: "W", now: 1, slots, usage: [usage("claude", 50)], request });
+  }
+  await expect(dispatch([])).rejects.toThrow(/free dispatched pane/);
+  const busy = Array.from({ length: 6 }, (_, i) => ({ ...free, state: "working", pane: "p" + i }));
+  await expect(dispatch(busy)).rejects.toThrow(/free dispatched pane/);
+  await expect(dispatch([free, ...busy.slice(0, 2).map(s => ({ ...s, lastTask: { label: request.label } }))]))
+    .rejects.toThrow(/two review workers/);
+  expect(d.queue.size("W")).toBe(0);
+  expect(unused).not.toHaveBeenCalled();
+});
+
+it("runs the skill wake through health, dispatch and public comment reconciliation", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "am-review-"));
+  const registry = new Registry(":memory:");
+  const agent = herdrView("w1:p1", "codex", "s1");
+  agent.id = registry.reconcile([agent], 1, true).get(agent.key)!.id;
+  const ws = registry.createWorkstream("Agent Manager");
+  registry.setCoordinator(ws.id, agent.id);
+  const briefs: { text: string; label: string; author: string }[] = [];
+  const ctx: ActionContext = {
+    registry, agents: [agent], parentOf: new Map(), now: Date.now, prompt: async () => {},
+    workstreams: [{ id: ws.id, name: ws.name, mainId: null, threadIds: [], coordinatorId: agent.id }],
+    dispatchWorker: async ({ request: task, nodeId }) => {
+      const choice = decideDispatch({ request: task, slots: [free], usage: [usage("agy", 66)], now: Date.now() });
+      expect(task.tier).toBe("heavy");
+      if (choice.action !== "fresh-session") throw Error("expected fresh review");
+      briefs.push({ text: task.brief, label: task.label, author: task.reviewAuthor! });
+      return { decision: choice.action, pane: choice.pane, label: task.label, idea: nodeId, kind: choice.kind, model: choice.model };
+    },
+  };
+  const repo = "soheunyi/agent-manager";
+  const sha = (c: string) => c.repeat(40);
+  const pulls = [1, 2, 3, 4].map(number => ({ number, head: { sha: sha("a") }, base: { sha: sha("b") },
+    user: { login: number === 4 ? "guest" : "soheunyi" }, state: "open", draft: number === 3 }));
+  const comments: { pr: number; body: string; user: { login: string } }[] = [
+    { pr: 1, body: `<!-- am-review sha=${sha("a")} -->`, user: { login: "guest" } },
+  ];
+  let login = "soheunyi", losePost = false, rejectPost = false, loseDispatch = false;
+  let scans = 0;
+  const server = createServer(async (req, res) => {
+    try {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const data = JSON.parse(Buffer.concat(chunks).toString());
+      if (req.url === "/api/act/idea") {
+        expect(req.headers.authorization).toBe("Bearer fixture");
+        const result = await ideaAction(ctx, data);
+        if (data.op === "dispatch" && loseDispatch) { loseDispatch = false; throw Error("lost dispatch response"); }
+        res.end(JSON.stringify(result));
+        return;
+      }
+      const { args, body } = data as { args: string[]; body?: string };
+      if (args.slice(0, 2).join(" ") === "pr create") {
+        expect(args).toContain("github.com/" + repo);
+        res.end("https://github.com/" + repo + "/pull/1");
+        return;
+      }
+      expect(args.slice(0, 3)).toEqual(["api", "--hostname", "github.com"]);
+      const apiPath = args.find(arg => arg.startsWith("repos/"))?.replace("repos/" + repo, "");
+      const number = Number(apiPath?.match(/\/(\d+)/)?.[1]);
+      if (args.at(-1) === "user") res.end(JSON.stringify({ login }));
+      else if (apiPath?.startsWith("/compare/")) {
+        expect(apiPath).toMatch(/^\/compare\/[a-f0-9]{40}\.\.\.[a-f0-9]{40}$/);
+        res.end("server/registry.ts");
+      } else if (apiPath === "/pulls?state=open&per_page=100") {
+        expect(args).toEqual(expect.arrayContaining(["--paginate", "--slurp"]));
+        scans++;
+        res.end(JSON.stringify([pulls.slice(0, 1), pulls.slice(1)]));
+      } else if (apiPath === "/pulls/" + number) res.end(JSON.stringify(pulls[number - 1]));
+      else if (apiPath === `/issues/${number}/comments?per_page=100`) {
+        expect(args).toEqual(expect.arrayContaining(["--paginate", "--slurp"]));
+        res.end(JSON.stringify([[], comments.filter(c => c.pr === number)]));
+      } else if (apiPath === `/issues/${number}/comments` && args.includes("POST")) {
+        expect(args.slice(-2)).toEqual(["--input", "-"]);
+        if (rejectPost) { rejectPost = false; throw Error("POST interrupted before delivery"); }
+        comments.push({ pr: number, body: JSON.parse(body!).body, user: { login } });
+        if (losePost) { losePost = false; throw Error("lost comment response"); }
+        res.end(JSON.stringify({ ...comments.at(-1), html_url: "https://example.test/comment/" + comments.length }));
+      } else throw Error("unexpected gh invocation " + args);
+    } catch (e) {
+      res.writeHead(e instanceof RegistryError ? e.status : 500);
+      res.end(JSON.stringify({ error: String(e) }));
+    }
+  });
+  await new Promise<void>(r => server.listen(0, "127.0.0.1", r));
+  try {
+    const port = (server.address() as AddressInfo).port;
+    mkdirSync(join(folder, ".config/agent-manager"), { recursive: true });
+    writeFileSync(join(folder, ".config/agent-manager/token"), "fixture");
+    writeFileSync(join(folder, "gh"), `#!${process.execPath}
+const {readFileSync} = require("node:fs");
+(async () => {
+  const args = process.argv.slice(2);
+  const body = args.includes("--input") ? readFileSync(0, "utf8") : undefined;
+  const r = await fetch("http://127.0.0.1:${port}/gh", {method:"POST", body:JSON.stringify({args, body})});
+  if (!r.ok) throw Error(await r.text());
+  console.log(await r.text());
+})().catch(e => { console.error(e); process.exitCode=1; });
+`, { mode: 0o700 });
+    const skill = resolve("plugin/skills/agent-manager");
+    const cli = (...args: string[]) => promisify(execFile)("python3", [join(skill, "pr_review.py"), ...args], {
+      env: { ...process.env, HOME: folder, PATH: folder + ":" + process.env.PATH, AM_PORT: String(port) },
+    });
+    const wake = (...args: string[]) => cli("wake", "--actor", "w1:p1", ...args);
+    const ticket = (i: number) => briefs[i]!.text.match(/ begin ([0-9a-f]+);/)![1]!;
+    const body = join(folder, "review.txt");
+    writeFileSync(body, "Blocking finding at parser.ts:8. Targeted tests passed.");
+    const finish = (i: number) => cli("finish", ticket(i), "--body-file", body);
+    expect(readFileSync(join(skill, "coordinator.md"), "utf8")).toContain('pr_review.py" wake --actor "$ME"');
+    await cli("open", "codex", "--", "--title", "fixture");
+    await cli("attest", "claude", "3"); // agent opened a draft
+    await Promise.all([wake(), wake()]);
+    expect(scans).toBe(2);
+    expect(briefs.map(b => b.author)).toEqual(["codex"]);
+    await cli("begin", ticket(0));
+    await expect(cli("begin", ticket(0))).rejects.toThrow(/already used/);
+    await wake("--request", "2");
+    expect(briefs.map(b => b.author)).toEqual(["codex", "human"]);
+    pulls[0]!.head.sha = sha("c");
+    pulls[1]!.head.sha = sha("d");
+    await wake();
+    expect(briefs).toHaveLength(2);
+    login = "guest";
+    await expect(finish(0)).rejects.toThrow(/signed in/);
+    login = "soheunyi";
+    losePost = true;
+    await expect(finish(0)).rejects.toThrow();
+    await cli("begin", ticket(1));
+    await finish(1);
+    loseDispatch = true;
+    await expect(wake()).rejects.toThrow(/dispatch unconfirmed/);
+    await wake();
+    expect(briefs).toHaveLength(3);
+    expect(briefs[2]!.text).toContain(sha("c"));
+    await cli("begin", ticket(2));
+    await Promise.all([finish(2), finish(2), wake()]);
+    await wake();
+    expect(briefs).toHaveLength(3);
+    const publicReviews = comments.filter(c => c.user.login === "soheunyi");
+    expect(publicReviews.map(c => [c.pr, c.body.trim().split("\n").at(-1)])).toEqual([
+      [1, `<!-- am-review sha=${sha("a")} -->`], [2, `<!-- am-review sha=${sha("a")} -->`],
+      [1, `<!-- am-review sha=${sha("c")} -->`],
+    ]);
+    expect(publicReviews[0]!.body).toContain("The PR moved to");
+    expect(publicReviews.every(c => c.body.includes("Blocking finding at parser.ts:8"))).toBe(true);
+    pulls[2]!.draft = false;
+    comments.push({ pr: 3, body: `Prior review\n<!-- am-review sha=${sha("a")} -->`, user: { login } });
+    await wake();
+    expect(briefs).toHaveLength(3);
+
+    // New head, worker died before finishing. An explicitly recovered claim fences the old ticket.
+    pulls[2]!.head.sha = sha("e");
+    await wake();
+    await cli("begin", ticket(3));
+    await cli("recover", "3", sha("e"));
+    await expect(finish(3)).rejects.toThrow(/expired/);
+    await wake();
+    expect(briefs[4]!.author).toBe("claude");
+    await cli("begin", ticket(4));
+    rejectPost = true;
+    await expect(finish(4)).rejects.toThrow();
+    expect((await wake()).stderr).toContain("delivery unconfirmed");
+    expect(comments.filter(c => c.pr === 3)).toHaveLength(1);
+    await cli("recover", "3", sha("e"));
+    await wake();
+    expect(briefs).toHaveLength(5);
+    expect(comments.filter(c => c.pr === 3)).toHaveLength(2);
+    await expect(wake("--request", "4")).rejects.toThrow(/owned by soheunyi/);
+  } finally {
+    await new Promise<void>(r => server.close(() => r()));
+    registry.close();
+    rmSync(folder, { recursive: true, force: true });
+  }
+}, 120_000);

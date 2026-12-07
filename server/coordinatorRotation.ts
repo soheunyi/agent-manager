@@ -292,7 +292,7 @@ function oneLine(text: string, max: number): string {
  */
 export function buildCoordinatorHandoff(input: CoordinatorHandoffInput): string {
   const lines: string[] = [];
-  lines.push(`[Agent Manager] Session rotated (${input.reason}). Durable state lives in the server; run op:list and op:health first.`);
+  lines.push(`[Agent Manager] Session rotated (${input.reason}). Durable state lives in the server; run the every-wake procedure in coordinator.md (includes op:health) and op:list first.`);
 
   if (input.rootFinding?.text) {
     lines.push(`Workstream root finding: ${oneLine(input.rootFinding.text, 180)}`);

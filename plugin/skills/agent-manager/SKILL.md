@@ -48,6 +48,8 @@ echo "me: ${ME:-unknown}"
 
 Use `localhost`, not `127.0.0.1` (sandboxes block bare IPs). In Antigravity (the app or the `agy` CLI), its proxy refuses `localhost:7777` (HTTP 403 or `"Port 7777 not allowed for HTTP"`), so always add `--noproxy localhost` to `curl` calls to `$AM`; the user allows this. In other apps, if a sandbox blocks a call to `$AM` or `herdr` (refused, cannot connect, or HTTP 403), run only that command again outside the sandbox for user approval, and in that approved command you may add `--noproxy localhost` to `$AM` calls. Never use `--noproxy` for other hosts, and do not change proxy variables or try another address. If `curl` still cannot connect, tell the user and do not start the server yourself.
 
+When opening a PR for `soheunyi/agent-manager`, use `python3 <this skill directory>/pr_review.py open [--idea ID] KIND -- <gh pr create flags>` to record the agent opener. KIND is your provider (`claude`, `codex`, or `agy`). See the repository's AGENT_README.md for recovery.
+
 ## 2. See the agents of your workstream (read only)
 
 List all agents with pane ID, status, title, and task:

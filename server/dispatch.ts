@@ -101,6 +101,8 @@ export interface DispatchRequest {
   tier?: ExecutorTier | string | null;
   /** One line on why the task needs the heavy tier. */
   tierReason?: string | null;
+  /** Independent PR review. "human" is an explicitly requested review of a manually opened PR. */
+  reviewAuthor?: WorkerKind | "human";
   /** Requesting actor's manager ID (carried explicitly across queue/drain/assign). */
   actorId?: string | null;
 }
@@ -402,6 +404,23 @@ function selectProvider(
   return bestAlternative(preferredTieKinds);
 }
 
+function reviewProvider(input: DecideDispatchInput, tier: ExecutorTier | null): WorkerKind {
+  const author = input.request.reviewAuthor;
+  const pools = WORKER_KINDS.map((kind) => {
+    const usage = input.usage.find((u) => u.provider === kind);
+    const applied = resolveTier(tier, kind, input).tier;
+    const model = input.defaults?.[applied]?.[kind]?.model;
+    const headroom = effectiveHeadroom(usage, model);
+    return { kind, headroom, ready: usage && !usage.authError && headroom !== null && headroom >= LOW_HEADROOM_THRESHOLD };
+  });
+  const alternatives = pools.filter((p) => p.kind !== author);
+  const best = alternatives.filter((p) => p.ready).sort((a, b) => b.headroom! - a.headroom!)[0];
+  if (best) return best.kind;
+  const own = pools.find((p) => p.kind === author);
+  if (own?.ready && alternatives.every((p) => p.headroom !== null && p.headroom < LOW_HEADROOM_THRESHOLD)) return own.kind;
+  throw new DispatchError(409, "review_deferred", "review deferred: waiting for eligible provider usage");
+}
+
 function normalizeFollowUp(
   followUp: DispatchRequest["followUp"],
 ): DispatchFollowUp | null {
@@ -562,6 +581,9 @@ function decideDispatchCore(input: DecideDispatchInput, tierOut: { value?: Requi
   const liveSlots = dispatchSlots.filter((s) => s.state !== "stopped");
   const availableSlots = liveSlots.filter(isSlotAvailable);
 
+  if (input.request.reviewAuthor && (input.request.followUp || askedKind || askedModel)) {
+    throw new DispatchError(400, "invalid_review", "independent reviews require a new task with automatic provider selection");
+  }
   const followUp = normalizeFollowUp(input.request.followUp);
   const followUpSlot = followUp ? findFollowUpSlot(dispatchSlots, followUp) : null;
   const followUpIdentity = followUpSlot ? slotIdentity(followUpSlot) : null;
@@ -613,7 +635,9 @@ function decideDispatchCore(input: DecideDispatchInput, tierOut: { value?: Requi
     ...availableKinds,
   ];
 
-  const targetKind = selectProvider(askedKind, input.usage, preferredTieKinds, askedModel);
+  const targetKind = input.request.reviewAuthor
+    ? reviewProvider(input, askedTier)
+    : selectProvider(askedKind, input.usage, preferredTieKinds, askedModel);
   // Do not carry an asked model across a provider override (e.g. Claude model name onto Codex).
   const providerOverridden = askedKind !== null && targetKind !== askedKind;
   const effectiveAskedModel = providerOverridden ? null : askedModel;
@@ -1624,6 +1648,13 @@ export class DispatchCoordinator {
       }
 
       const effectiveSlots = this.reconcile(input.workstreamId, input.slots);
+      if (input.request.reviewAuthor) {
+        const activeReviews = effectiveSlots.filter((slot) =>
+          slot.state !== "stopped" && !isSlotAvailable(slot) && slotLastTaskMeta(slot).label?.startsWith("review-pr-"));
+        if (activeReviews.length >= 2) {
+          throw new DispatchError(409, "review_deferred", "review deferred: two review workers are active");
+        }
+      }
       const decision = decideDispatch({
         slots: effectiveSlots,
         request: input.request,
@@ -1633,6 +1664,11 @@ export class DispatchCoordinator {
         now: input.now,
         defaults: this.defaults,
       });
+
+      // The next wake retries reviews. Never enqueue one or split a new pane for it.
+      if (input.request.reviewAuthor && (decision.action !== "fresh-session" || this.queue.size(input.workstreamId) > 0)) {
+        throw new DispatchError(409, "review_deferred", "review deferred: waiting for a free dispatched pane");
+      }
 
       // Keep strict FIFO order if prior queued items are still waiting ahead of this arrival.
       if (decision.action === "queue" || this.queue.size(input.workstreamId) > 0) {

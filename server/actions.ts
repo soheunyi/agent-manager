@@ -8,6 +8,8 @@ import { placeIndex } from "../shared/places.ts";
 import { CODEX_THREAD_PREFIX, resolveCodexThread } from "./codexThreads.ts";
 import {
   DispatchError,
+  WORKER_KINDS,
+  type WorkerKind,
   dispatchRegistryOf,
   type DispatchActionOutput,
   type DispatchFollowUp,
@@ -354,6 +356,7 @@ export interface IdeaRequest {
   kind?: string | null;
   /** dispatch: requested model name. */
   model?: string | null;
+  reviewAuthor?: WorkerKind | "human";
   /** dispatch: executor tier, "light" (default) or "heavy". */
   tier?: string | null;
   /** dispatch: one line on why the task needs the heavy tier (required with tier "heavy"). */
@@ -459,6 +462,9 @@ async function dispatchIdeaOp(ctx: ActionContext, body: Partial<IdeaRequest>): P
     throw new RegistryError(400, "tierReason is required with tier \"heavy\": say in one line why the task needs it");
   }
 
+  if (body.reviewAuthor !== undefined && body.reviewAuthor !== "human" && !WORKER_KINDS.includes(body.reviewAuthor)) {
+    throw new RegistryError(400, "unsupported PR author provider");
+  }
   const hasKind = typeof body.kind === "string" && body.kind.trim().length > 0;
   const ignoredModel = hasKind ? null : ignoredCoordinatorModel(body.model, ctx.tierDefaultsConfigured === true);
 
@@ -474,6 +480,7 @@ async function dispatchIdeaOp(ctx: ActionContext, body: Partial<IdeaRequest>): P
         followUp: body.followUp ?? null,
         kind: body.kind ?? null,
         model: ignoredModel ? null : (body.model ?? null),
+        ...(body.reviewAuthor ? { reviewAuthor: body.reviewAuthor } : {}),
         ...(tier ? { tier } : {}),
         ...(tierReason ? { tierReason } : {}),
       },
@@ -591,7 +598,12 @@ export function ideaAction(ctx: ActionContext, body: Partial<IdeaRequest>): unkn
           .map((m) => ({ from: m.from_agent_id, to: m.to_agent_id, error: m.error, sentAt: m.sent_at })),
         launchArgsByPane: ctx.launchArgsByPane,
       });
-      return { ...report, usage: ctx.usage ?? [], peerDigest: ctx.registry.peerMailbox.workstreamDigest(ws.id) };
+      return {
+        ...report,
+        ...(ws.name === "Agent Manager" ? { prReviewWake: "Use the every-wake command in coordinator.md." } : {}),
+        usage: ctx.usage ?? [],
+        peerDigest: ctx.registry.peerMailbox.workstreamDigest(ws.id),
+      };
     }
     default:
       throw new RegistryError(400, "op must be list, propose, finding, status, assign, unassign, explain, health or dispatch");
