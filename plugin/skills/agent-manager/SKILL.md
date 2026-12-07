@@ -91,9 +91,9 @@ Each place has its own guide in this skill folder. Read yours now (Codex: `cat ~
 
 | You are | How you know | Read |
 |---|---|---|
-| Main | `whoami` returns `isMain: true` | `main.md`, then `idea.md` |
-| Idea thread | `whoami` returns `place: "idea"` | `idea.md` |
+| Main | `[Agent Manager] Context:` says `place=main`, or `whoami` returns `isMain: true` | `main.md`, then `idea.md` |
+| Idea thread | `[Agent Manager] Context:` says `place=idea`, or `whoami` returns `place: "idea"` | `idea.md` |
 | Coordinator | Your first prompt says you coordinate a workstream | `coordinator.md` |
 | Worker | You are a herdr pane with a brief from the coordinator | `worker.md` |
 
-Run `whoami` with the command in `idea.md` if you do not know your place.
+If `[Agent Manager] Context:` was already injected into your prompt, you already have your workstream, idea, place, and coordinator pane; skip calling `whoami`. Otherwise run `whoami` with the command in `idea.md`.

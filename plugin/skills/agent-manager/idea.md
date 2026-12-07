@@ -14,7 +14,7 @@ An idea thread owns one idea on the map. You discuss that idea with the user and
 
 These commands are for desktop apps only (Claude, Codex, or Antigravity app, not a herdr pane; `herdr`'s own skill does not apply outside a pane).
 
-Find your workstream, idea (`name`, `status`, `description`), `isMain`, and coordinator (with herdr `pane`), read only:
+Find your workstream, idea (`name`, `status`, `description`), `isMain`, and coordinator (with herdr `pane`), read only (skip this if `[Agent Manager] Context:` was already injected into your prompt, unless you need the full idea description):
 
 ```sh
 curl -sS "$AM/api/act/whoami?agent=$(jq -rn --arg m "$ME" '$m|@uri')" -H "$AM_AUTH" | jq .

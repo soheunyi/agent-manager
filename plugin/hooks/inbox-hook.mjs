@@ -80,9 +80,12 @@ export async function runPreInvocationHook(rawInput, opts = {}) {
     return {};
   }
 
-  const text = typeof reply?.text === "string" ? reply.text.trim() : "";
-  if (!text) return {};
-  return { injectSteps: [{ userMessage: text }] };
+  const combined = [reply?.contextHeader, reply?.text]
+    .map((s) => (typeof s === "string" ? s.trim() : ""))
+    .filter(Boolean)
+    .join("\n\n");
+  if (!combined) return {};
+  return { injectSteps: [{ userMessage: combined }] };
 }
 
 async function main() {

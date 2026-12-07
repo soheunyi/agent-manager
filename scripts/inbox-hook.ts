@@ -15,6 +15,7 @@ interface HookInput {
 
 interface InboxReply {
   text?: string;
+  contextHeader?: string;
 }
 
 const TIMEOUT_MS = 2000;
@@ -38,8 +39,12 @@ async function main(): Promise<void> {
   });
   if (!res.ok) return;
   const reply = (await res.json()) as InboxReply;
-  if (!reply.text) return;
-  process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: reply.text } }));
+  const combined = [reply.contextHeader, reply.text]
+    .map((s) => (typeof s === "string" ? s.trim() : ""))
+    .filter(Boolean)
+    .join("\n\n");
+  if (!combined) return;
+  process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: combined } }));
 }
 
 main().catch(() => undefined).finally(() => process.exit(0));
