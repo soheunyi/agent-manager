@@ -102,6 +102,7 @@ export interface DispatchRequest {
   /** One line on why the task needs the heavy tier. */
   tierReason?: string | null;
   /** Independent PR review. "human" is an explicitly requested review of a manually opened PR. */
+  reviewImplementer?: string;
   reviewAuthor?: WorkerKind | "human";
   /** Requesting actor's manager ID (carried explicitly across queue/drain/assign). */
   actorId?: string | null;
@@ -410,8 +411,8 @@ function reviewProvider(input: DecideDispatchInput, tier: ExecutorTier | null): 
     const usage = input.usage.find((u) => u.provider === kind);
     const applied = resolveTier(tier, kind, input).tier;
     const model = input.defaults?.[applied]?.[kind]?.model;
-    const headroom = effectiveHeadroom(usage, model);
-    return { kind, headroom, ready: usage && !usage.authError && headroom !== null && headroom >= LOW_HEADROOM_THRESHOLD };
+    const headroom = usage?.authError ? null : effectiveHeadroom(usage, model);
+    return { kind, headroom, ready: headroom !== null && headroom >= LOW_HEADROOM_THRESHOLD };
   });
   const alternatives = pools.filter((p) => p.kind !== author);
   const best = alternatives.filter((p) => p.ready).sort((a, b) => b.headroom! - a.headroom!)[0];
@@ -579,7 +580,7 @@ function decideDispatchCore(input: DecideDispatchInput, tierOut: { value?: Requi
 
   const dispatchSlots = input.slots.filter((s) => s.dispatchStarted !== false);
   const liveSlots = dispatchSlots.filter((s) => s.state !== "stopped");
-  const availableSlots = liveSlots.filter(isSlotAvailable);
+  const availableSlots = liveSlots.filter(s => isSlotAvailable(s) && !(input.request.reviewImplementer && s.agentId === input.request.reviewImplementer));
 
   if (input.request.reviewAuthor && (input.request.followUp || askedKind || askedModel)) {
     throw new DispatchError(400, "invalid_review", "independent reviews require a new task with automatic provider selection");

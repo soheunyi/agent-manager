@@ -879,6 +879,7 @@ function actionContext(): BoardActionContext {
     launchArgsByPane: dispatchRuntime.liveLaunchArgs(),
     tierDefaultsConfigured: Object.values(roleDefaults.executor).some((byKind) => Object.keys(byKind).length > 0),
     dispatchWorker: (input) => dispatchRuntime.dispatchFromAction(input),
+    queuedReviewWork: ws => dispatchRuntime.queue.list(ws).map(({ request, enqueuedAt }) => ({ label: request.label, brief: request.brief, at: enqueuedAt })),
     isDispatchedWorker: (agentId) => dispatchRuntime.isDispatchedWorker(agentId),
     onHandStartedAssign: ({ ws, agent, label }) =>
       dispatchRuntime.alertHandStartedAssign({ snapshot, ws, agent, label }),

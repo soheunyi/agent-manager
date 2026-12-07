@@ -12,7 +12,7 @@ import { ideaAction, type ActionContext } from "../server/actions.ts";
 import { decideDispatch, DispatchCoordinator, type DispatchSlot, type WorkerKind } from "../server/dispatch.ts";
 import { Registry, RegistryError } from "../server/registry.ts";
 import type { ProviderUsage } from "../shared/types.ts";
-import { herdrView } from "./helpers.ts";
+import { herdrView, view } from "./helpers.ts";
 
 function usage(provider: WorkerKind, headroom: number | null): ProviderUsage {
   return { provider, headroom, windows: [], plan: null, updatedAt: 0, stale: false, note: null, authError: null };
@@ -31,6 +31,7 @@ it("requires a fresh independent provider, allowing own-provider fallback only f
   expect(pick(9, 0)).toMatchObject({ action: "fresh-session", kind: "codex" });
   expect(() => pick(9, 0, 9)).toThrow(/deferred/);
   expect(() => pick(null, 0)).toThrow(/deferred/);
+  expect(() => pick(5, 0, 99, { authError: "sign in" })).toThrow(/deferred/);
   expect(() => pick(80, 0, 99, { authError: "sign in" })).toThrow(/deferred/);
   expect(() => pick(3, 0, 99, { stale: true })).toThrow(/deferred/);
 });
@@ -50,42 +51,72 @@ it("uses a free managed pane and respects both caps without adding reviews to th
   expect(unused).not.toHaveBeenCalled();
 });
 
+it("reconciles pending, ineligible and legacy ledger entries across wakes", async () => {
+  await promisify(execFile)("python3", [resolve("test/pr_review_ledger.py")], { env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" } });
+});
+
 it("runs the skill wake through health, dispatch and public comment reconciliation", async () => {
   const folder = mkdtempSync(join(tmpdir(), "am-review-"));
   const registry = new Registry(":memory:");
   const agent = herdrView("w1:p1", "codex", "s1");
   agent.id = registry.reconcile([agent], 1, true).get(agent.key)!.id;
   const ws = registry.createWorkstream("Agent Manager");
+  const origin = registry.addIdea(ws.id, "Origin", "", "user", false);
+  const other = registry.addIdea(ws.id, "Other", "", "user", false);
+  const owner = view({ key: "codex-app:owner", kind: "codex", source: "codex-app",
+    app: { id: "owner", model: null }, ideaId: origin.id });
+  const implementer = herdrView("w1:p3", "codex", "original-session");
+  const replacement = herdrView("w1:p4", "agy", "replacement-session");
+  const reviewer = herdrView("w1:p5", "claude", "review-session");
+  implementer.ideaId = replacement.ideaId = reviewer.ideaId = origin.id;
+  reviewer.ideaLabel = "review-pr-1-fixture";
+  const agents = [agent, owner, implementer, replacement, reviewer];
+  const ids = registry.reconcile(agents, 2, true);
+  for (const a of agents) a.id = ids.get(a.key)!.id;
+  const prompt = vi.fn(async (_pane: string, _text: string) => {});
+  let queuedLabel = "";
+  const liveSession = "original-session";
   registry.setCoordinator(ws.id, agent.id);
   const briefs: { text: string; label: string; author: string }[] = [];
   const ctx: ActionContext = {
-    registry, agents: [agent], parentOf: new Map(), now: Date.now, prompt: async () => {},
-    workstreams: [{ id: ws.id, name: ws.name, mainId: null, threadIds: [], coordinatorId: agent.id }],
+    registry, agents, parentOf: new Map(), now: Date.now, prompt,
+    liveAgentSession: async pane => pane === "w1:p3" ? liveSession : "replacement-session",
+    queuedReviewWork: () => queuedLabel ? [{ label: queuedLabel, brief: "fix", at: Date.now() }] : [],
+    workstreams: [{ id: ws.id, name: ws.name, mainId: null, threadIds: [owner.id], coordinatorId: agent.id }],
     dispatchWorker: async ({ request: task, nodeId }) => {
-      const choice = decideDispatch({ request: task, slots: [free], usage: [usage("agy", 66)], now: Date.now() });
+      const choice = decideDispatch({ request: task, slots: [free], usage: [usage("agy", 66), usage("claude", 40)], now: Date.now() });
       expect(task.tier).toBe("heavy");
       if (choice.action !== "fresh-session") throw Error("expected fresh review");
       briefs.push({ text: task.brief, label: task.label, author: task.reviewAuthor! });
-      return { decision: choice.action, pane: choice.pane, label: task.label, idea: nodeId, kind: choice.kind, model: choice.model };
+      return { decision: choice.action, pane: choice.pane, agent: reviewer.id, label: task.label, idea: nodeId, kind: choice.kind, model: choice.model };
     },
   };
   const repo = "soheunyi/agent-manager";
   const sha = (c: string) => c.repeat(40);
   const pulls = [1, 2, 3, 4].map(number => ({ number, head: { sha: sha("a") }, base: { sha: sha("b") },
-    user: { login: number === 4 ? "guest" : "soheunyi" }, state: "open", draft: number === 3 }));
-  const comments: { pr: number; body: string; user: { login: string } }[] = [
+    user: { login: number === 4 ? "guest" : "soheunyi" }, state: "open", draft: number === 2 || number === 3 }));
+  const comments: { pr: number; body: string; user: { login: string }; html_url?: string }[] = [
     { pr: 1, body: `<!-- am-review sha=${sha("a")} -->`, user: { login: "guest" } },
   ];
   let login = "soheunyi", losePost = false, rejectPost = false, loseDispatch = false;
-  let scans = 0;
+  let scans = 0, loseNotice = true;
+  let opener = true;
   const server = createServer(async (req, res) => {
     try {
+      if (req.url?.startsWith("/api/act/whoami?")) {
+        res.end(JSON.stringify({ agent: { id: implementer.id, place: "worker" },
+          workstream: { name: "Agent Manager" }, idea: opener ? { id: origin.id } : null }));
+        return;
+      }
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);
       const data = JSON.parse(Buffer.concat(chunks).toString());
       if (req.url === "/api/act/idea") {
         expect(req.headers.authorization).toBe("Bearer fixture");
         const result = await ideaAction(ctx, data);
+        if (data.op === "review-delivery" && data.reviewKey.startsWith("notice") && loseNotice) {
+          loseNotice = false; throw Error("lost notice response");
+        }
         if (data.op === "dispatch" && loseDispatch) { loseDispatch = false; throw Error("lost dispatch response"); }
         res.end(JSON.stringify(result));
         return;
@@ -114,7 +145,7 @@ it("runs the skill wake through health, dispatch and public comment reconciliati
       } else if (apiPath === `/issues/${number}/comments` && args.includes("POST")) {
         expect(args.slice(-2)).toEqual(["--input", "-"]);
         if (rejectPost) { rejectPost = false; throw Error("POST interrupted before delivery"); }
-        comments.push({ pr: number, body: JSON.parse(body!).body, user: { login } });
+        comments.push({ pr: number, body: JSON.parse(body!).body, user: { login }, html_url: "https://example.test/comment/" + (comments.length + 1) });
         if (losePost) { losePost = false; throw Error("lost comment response"); }
         res.end(JSON.stringify({ ...comments.at(-1), html_url: "https://example.test/comment/" + comments.length }));
       } else throw Error("unexpected gh invocation " + args);
@@ -140,15 +171,17 @@ const {readFileSync} = require("node:fs");
 `, { mode: 0o700 });
     const skill = resolve("plugin/skills/agent-manager");
     const cli = (...args: string[]) => promisify(execFile)("python3", [join(skill, "pr_review.py"), ...args], {
-      env: { ...process.env, HOME: folder, PATH: folder + ":" + process.env.PATH, AM_PORT: String(port) },
+      env: { ...process.env, CODEX_THREAD_ID: "fixture", HOME: folder,
+        HTTP_PROXY: "http://localhost:1", http_proxy: "http://localhost:1", NO_PROXY: "", no_proxy: "", PATH: folder + ":" + process.env.PATH, AM_PORT: String(port) },
     });
     const wake = (...args: string[]) => cli("wake", "--actor", "w1:p1", ...args);
     const ticket = (i: number) => briefs[i]!.text.match(/ begin ([0-9a-f]+);/)![1]!;
     const body = join(folder, "review.txt");
-    writeFileSync(body, "Blocking finding at parser.ts:8. Targeted tests passed.");
+    writeFileSync(body, "Actionable findings\n\nBlocking finding at parser.ts:8. Targeted tests passed.");
     const finish = (i: number) => cli("finish", ticket(i), "--body-file", body);
     expect(readFileSync(join(skill, "coordinator.md"), "utf8")).toContain('pr_review.py" wake --actor "$ME"');
     await cli("open", "codex", "--", "--title", "fixture");
+    opener = false;
     await cli("attest", "claude", "3"); // agent opened a draft
     await Promise.all([wake(), wake()]);
     expect(scans).toBe(2);
@@ -158,7 +191,7 @@ const {readFileSync} = require("node:fs");
     await wake("--request", "2");
     expect(briefs.map(b => b.author)).toEqual(["codex", "human"]);
     pulls[0]!.head.sha = sha("c");
-    pulls[1]!.head.sha = sha("d");
+    pulls[1]!.draft = true;
     await wake();
     expect(briefs).toHaveLength(2);
     login = "guest";
@@ -173,6 +206,9 @@ const {readFileSync} = require("node:fs");
     await wake();
     expect(briefs).toHaveLength(3);
     expect(briefs[2]!.text).toContain(sha("c"));
+    expect(registry.inbox(owner.id)).toHaveLength(1); // durable even after lost HTTP response
+    registry.markRead(registry.inbox(owner.id).map(m => m.id), Date.now());
+    expect(prompt.mock.calls.filter(([pane]) => pane === "w1:p3")).toHaveLength(1);
     await cli("begin", ticket(2));
     await Promise.all([finish(2), finish(2), wake()]);
     await wake();
@@ -185,7 +221,7 @@ const {readFileSync} = require("node:fs");
     expect(publicReviews[0]!.body).toContain("The PR moved to");
     expect(publicReviews.every(c => c.body.includes("Blocking finding at parser.ts:8"))).toBe(true);
     pulls[2]!.draft = false;
-    comments.push({ pr: 3, body: `Prior review\n<!-- am-review sha=${sha("a")} -->`, user: { login } });
+    comments.push({ pr: 3, html_url: "https://example.test/prior", body: `<!-- am-review sha=${sha("a")} -->\nPrior review`, user: { login } });
     await wake();
     expect(briefs).toHaveLength(3);
 
@@ -200,12 +236,58 @@ const {readFileSync} = require("node:fs");
     await cli("begin", ticket(4));
     rejectPost = true;
     await expect(finish(4)).rejects.toThrow();
+    await expect(finish(4)).rejects.toThrow(/delivery unconfirmed/);
     expect((await wake()).stderr).toContain("delivery unconfirmed");
     expect(comments.filter(c => c.pr === 3)).toHaveLength(1);
     await cli("recover", "3", sha("e"));
     await wake();
     expect(briefs).toHaveLength(5);
     expect(comments.filter(c => c.pr === 3)).toHaveLength(2);
+    expect(registry.messagesTo(owner.id).filter(m => m.text.startsWith("[notice-pr-1-"))).toHaveLength(2);
+    expect(registry.messagesTo(owner.id)[0]!.text).toContain(sha("c"));
+    expect(registry.messagesTo(owner.id)[0]!.text).toContain("Blocking finding");
+    expect(registry.messagesTo(owner.id)[0]!.text).toContain("https://example.test/comment/");
+    expect(registry.messagesTo(owner.id).every(m => !m.text.startsWith("[notice-pr-2"))).toBe(true);
+    await expect(cli("resolve", "--actor", "w1:p1", "1", "--idea", other.id)).rejects.toThrow(/conflicts/);
+    const assign = (pr: string, id: string) => cli("resolve", "--actor", "w1:p1", pr, "--idea", origin.id, "--implementer", id);
+    await expect(assign("2", reviewer.id)).rejects.toThrow(/independent implementer/);
+    await expect(assign("1", replacement.id)).rejects.toThrow(/still assigned/);
+    await assign("2", replacement.id);
+    queuedLabel = `fix-pr-2-${sha("a")}`;
+    await wake();
+    expect(prompt.mock.calls.filter(([pane]) => pane === "w1:p4")).toHaveLength(0);
+    registry.markDispatched(replacement.id, ws.id, queuedLabel, "address review", Date.now());
+    queuedLabel = "";
+    await wake();
+    expect(prompt.mock.calls.filter(([pane]) => pane === "w1:p4")).toHaveLength(0);
+    // The manual PR remains enrolled on later draft pushes; a fix author's provider is known.
+    pulls[1]!.head.sha = sha("d");
+    await wake();
+    expect(briefs[5]!.author).toBe("agy");
+    writeFileSync(body, "No findings.\n\nTypecheck passed.");
+    await cli("begin", ticket(5));
+    await finish(5);
+    await wake();
+    expect(registry.messagesTo(owner.id)[0]!.text).toContain("No findings");
+    expect(prompt.mock.calls.filter(([pane]) => pane === "w1:p4")).toHaveLength(0);
+    // A legacy marker can be classified and adopted after missing ownership is resolved.
+    implementer.ideaId = other.id;
+    await assign("1", replacement.id);
+    await assign("3", replacement.id);
+    await cli("classify", "3", sha("a"), "clean");
+    await wake();
+    expect(registry.messagesTo(owner.id).some(m => m.text.includes("https://example.test/prior"))).toBe(true);
+    expect(prompt.mock.calls.filter(([pane]) => pane === "w1:p4")).toHaveLength(1);
+    const url = "https://example.test/prior";
+    const key = `fix-pr-3-${sha("a")}`;
+    const probe = (extra = {}) => ideaAction(ctx, { actor: agent.id, op: "review-delivery", idea: origin.id,
+      agent: replacement.id, reviewKey: key, reviewUrl: url, text: "Fix the public findings", ...extra });
+    registry.logMessage({ to_agent_id: replacement.id, from_agent_id: agent.id, via: "am", sent_at: 101,
+      outcome: "submitted", text: "Already fixing " + url, error: null });
+    expect(await probe()).toMatchObject({ status: "pending" });
+    ctx.liveAgentSession = async () => "same-kind-different-session";
+    expect(await probe({ reconciledThrough: 101 })).toMatchObject({ status: "held" });
+    expect(prompt.mock.calls.filter(([pane]) => pane === "w1:p4")).toHaveLength(1);
     await expect(wake("--request", "4")).rejects.toThrow(/owned by soheunyi/);
   } finally {
     await new Promise<void>(r => server.close(() => r()));

@@ -67,6 +67,8 @@ export interface ActionContext {
     nodeId: string;
     request: DispatchRequest;
   }) => Promise<DispatchActionOutput>;
+  /** Queued work for reconciliation before issuing an independent review's fix request. */
+  queuedReviewWork?: (workstream: string) => readonly { label: string; brief: string; at: number }[];
   /** True when `agentId` is an active server-dispatched worker. */
   isDispatchedWorker?: (agentId: string) => boolean;
   /** Called when `op:"assign"` links a worker that server dispatch did not start (to alert Main once). */
@@ -333,7 +335,7 @@ export async function handoff(ctx: ActionContext, body: Partial<HandoffRequest>)
 
 export interface IdeaRequest {
   actor: string;
-  op: "list" | "propose" | "finding" | "status" | "assign" | "unassign" | "explain" | "health" | "dispatch";
+  op: "list" | "propose" | "finding" | "status" | "assign" | "unassign" | "explain" | "health" | "dispatch" | "review-delivery";
   /** propose: parent node; finding, status, assign, dispatch: the node. An idea ID; omitted = the workstream root. */
   idea?: string;
   name?: string;
@@ -356,6 +358,11 @@ export interface IdeaRequest {
   kind?: string | null;
   /** dispatch: requested model name. */
   model?: string | null;
+  reviewImplementer?: string;
+  reviewKey?: string;
+  reviewUrl?: string;
+  reconciledThrough?: number;
+  probe?: boolean;
   reviewAuthor?: WorkerKind | "human";
   /** dispatch: executor tier, "light" (default) or "heavy". */
   tier?: string | null;
@@ -480,7 +487,7 @@ async function dispatchIdeaOp(ctx: ActionContext, body: Partial<IdeaRequest>): P
         followUp: body.followUp ?? null,
         kind: body.kind ?? null,
         model: ignoredModel ? null : (body.model ?? null),
-        ...(body.reviewAuthor ? { reviewAuthor: body.reviewAuthor } : {}),
+        ...(body.reviewAuthor ? { reviewAuthor: body.reviewAuthor, reviewImplementer: body.reviewImplementer } : {}),
         ...(tier ? { tier } : {}),
         ...(tierReason ? { tierReason } : {}),
       },
@@ -494,6 +501,69 @@ async function dispatchIdeaOp(ctx: ActionContext, body: Partial<IdeaRequest>): P
   }
 }
 
+/** A coordinator wake holds the local ledger lock. A lost response is probed against the
+ * message log (including picked-up inbox entries) before another prompt can be sent. */
+async function reviewDelivery(ctx: ActionContext, ws: WorkstreamView, actor: AgentView, req: Partial<IdeaRequest>) {
+  const key = req.reviewKey ?? "";
+  const match = /^(notice|fix)-pr-([1-9]\d*)-([0-9a-f]{40})(?:-(\d+))?$/.exec(key);
+  if (ws.name !== "Agent Manager" || !match || !req.idea || req.idea === ws.id)
+    throw new RegistryError(400, "review delivery needs a valid key and originating idea");
+  const prefix = `[${key}]\n`;
+  const prior = ctx.registry.getDatabase().prepare(
+    "select to_agent_id, outcome from messages where via='am' and substr(text,1,?)=? and outcome in ('submitted','queued') order by id limit 1",
+  ).get(prefix.length, prefix);
+  if (prior) return prior.to_agent_id === req.agent ? { status: "delivered" } : { status: "held", reason: "prior recipient differs" };
+
+  const idx = contextPlaces(ctx);
+  const members = idx.members(ws.id).filter(a => a.ideaId === req.idea);
+  const target = members.find(a => a.id === req.agent);
+  const linked = members.filter(a => idx.of(a).kind === "idea");
+  const fix = match[1] === "fix";
+  if (!target || target.stopped || reachOf(target).via === "none")
+    return { status: "held", reason: "intended recipient has no live assignment on this idea" };
+  const place = idx.of(target).kind;
+  if (fix) {
+    if ((place !== "idea" && place !== "worker") || target.ideaLabel?.startsWith("review-pr-"))
+      return { status: "held", reason: "verify the implementation assignment" };
+    const tagged = (label: string | null, task: string | null) => label === key || Boolean(task?.startsWith(prefix));
+    // An older brief may reference the same public review without a machine key. Its intent
+    // needs confirmation, even if it was queued or assigned to a different idea.
+    const url = req.reviewUrl;
+    const checked = req.reconciledThrough ?? 0;
+    const mentions = (text: string | null, at: number) => Boolean(url && at > checked && text?.includes(url));
+    const queue = ctx.queuedReviewWork?.(ws.id) ?? [];
+    if (queue.some(w => tagged(w.label, w.brief) || mentions(w.brief, w.at)))
+      return { status: "pending", reason: "related work in dispatch queue; reconcile its assignment" };
+    const workers = ctx.registry.dispatchedWorkers(ws.id);
+    const owners = workers.filter(w => tagged(w.label, w.task));
+    if (workers.some(w => !tagged(w.label, w.task) && mentions(w.task, w.last_task_at)))
+      return { status: "pending", reason: "an existing worker brief references this review; reconcile its work" };
+    if (owners.length) return owners.length === 1 && owners[0]?.agent_id === target.id
+      ? { status: "delivered" } : { status: "pending", reason: "existing fix assignment differs" };
+    if (url) {
+      const related = ctx.registry.getDatabase().prepare(
+        "select id,to_agent_id from messages where via='am' and outcome in ('submitted','queued') and instr(text,?)>0 and sent_at>? and text not glob '[[]notice-pr-*'",
+      ).all(url, checked);
+      const recipients = new Set(idx.members(ws.id).filter(a => ["idea", "worker"].includes(idx.of(a).kind)).map(a => a.id));
+      const message = related.find(row => recipients.has(String(row.to_agent_id)));
+      if (message)
+        return { status: "pending", reason: `reconcile message #${message.id} with recipient ${message.to_agent_id}` };
+    }
+  } else if (linked.length !== 1 || linked[0]?.id !== target.id) {
+    return { status: "held", reason: "verify the dedicated idea thread" };
+  }
+  if (req.probe) return { status: "unknown", reason: "no receipt yet; reconcile with the recipient before retrying" };
+  const pane = livePaneOf(target);
+  if (pane) {
+    if (target.status === "blocked") return { status: "held", reason: "recipient awaits user input" };
+    const session = target.sessionUnknown ? null : target.session?.id ?? target.herdr?.agentSession;
+    if (!session || await ctx.liveAgentSession?.(pane) !== session)
+      return { status: "held", reason: "worker session changed or cannot be verified" };
+  }
+  const message = await sendMessage(ctx, { from: actor.id, to: target.id, text: prefix + (req.text ?? "") });
+  return message.outcome === "error" ? { status: "unknown", reason: message.error } : { status: "delivered" };
+}
+
 /** The coordinator's idea-map operations. Returns a plain object (or Promise for op:"dispatch") for the JSON reply. */
 export function ideaAction(ctx: ActionContext, body: Partial<IdeaRequest>): unknown {
   if (body.op === "dispatch") {
@@ -505,6 +575,7 @@ export function ideaAction(ctx: ActionContext, body: Partial<IdeaRequest>): unkn
   if (ctx.registry.nodeWorkstream(node) !== ws.id) throw new RegistryError(403, "that idea belongs to another workstream");
   const now = ctx.now();
   switch (body.op) {
+    case "review-delivery": return reviewDelivery(ctx, ws, actor, body);
     case "list": {
       const ideas = ctx.registry.listIdeas().filter((i) => i.workstream_id === ws.id);
       const idx = contextPlaces(ctx);
@@ -521,6 +592,8 @@ export function ideaAction(ctx: ActionContext, body: Partial<IdeaRequest>): unkn
             const p = idx.of(a);
             return {
               pane: livePaneOf(a) ?? a.stopped?.paneId ?? null,
+              id: a.id,
+              kind: a.kind,
               key: a.key,
               title: a.title,
               status: a.status,

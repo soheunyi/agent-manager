@@ -978,6 +978,7 @@ export function healthReport(input: HealthInput, names = codexThreadNames()) {
       const resumeMatch =
         status === "stopped" ? matchLiveResumeSession(a, agents, names, input.launchArgsByPane, p.label) : ({ kind: "none" } as const);
       workers.push({
+        id: a.id,
         ref: refOf(a),
         kind: a.kind,
         label: p.label,
