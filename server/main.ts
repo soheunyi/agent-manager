@@ -69,6 +69,7 @@ import { mirrorPlan, tokenAdoptions } from "./mirror.ts";
 import { mainWorkspace, openAgyChat, openOnMac, openTarget, paneInPlace, raiseHerdrTerminal, resumeArgs, resumeStopped, type WorkstreamPlace } from "./open.ts";
 import { placeIndex, type PlaceIndex } from "../shared/places.ts";
 import { resolveExplicitTranscriptSession } from "../shared/triage.ts";
+import { resolveAgentDot } from "../shared/statusDot.ts";
 import { subtreeAgents } from "../shared/tree.ts";
 import { unavailableFollowed } from "./followed.ts";
 import { readUsage } from "./usage.ts";
@@ -172,6 +173,7 @@ function syncOutboxWatchers(s: Snapshot): Promise<void> {
 
 let snapshot: Snapshot = { generatedAt: Date.now(), agents: [], health: [] };
 let snapshotBody = "";
+const herdrFocusedAtByAgentKey = new Map<string, number>();
 const clients = new Set<http.ServerResponse>();
 /** pane ID -> JSON of the tokens last written there. */
 const writtenTokens = new Map<string, string>();
@@ -365,14 +367,23 @@ async function refresh(): Promise<void> {
     boardSeats = registry.boards.listAllSeatViews(agents);
     boardTopics = registry.boards.listAllTopics();
     todoCounts = registry.todos.workstreamSummaries();
+    for (const a of agents) {
+      if (a.source === "herdr" && a.herdr?.focused) {
+        herdrFocusedAtByAgentKey.set(a.key, now);
+      }
+    }
     try {
-      triage = registry.transcripts.triageSnapshot(agents);
+      triage = registry.transcripts.triageSnapshot(agents, { herdrFocusedAtByAgentKey, now });
     } catch (err) {
       console.error(
         "transcript triage skipped (cache temporarily busy):",
         err instanceof Error ? err.message : err,
       );
     }
+    agents = agents.map((a) => {
+      const dot = resolveAgentDot(a, triage, workstreams, now);
+      return dot.status !== a.status ? { ...a, status: dot.status } : a;
+    });
     peerEdgeCounts = registry.peerMailbox.workstreamCounts();
     peerHeldExchanges = registry.peerMailbox.listHeldExchanges();
     health.push({ source: "registry", ok: true, error: null, count: agents.length });
@@ -1498,6 +1509,30 @@ function workstreamPlace(agent: AgentView): WorkstreamPlace {
   return { name: ws.name, workspaceId: mainWorkspace(idx.members(ws.id)) };
 }
 
+function markAgentOpenedSeen(agent: AgentView): void {
+  try {
+    const join = resolveExplicitTranscriptSession(agent);
+    const sid = join.sessionId;
+    if (!sid) return;
+    const att = snapshot.triage?.byAgentKey[agent.key] ?? snapshot.triage?.bySessionId[sid];
+    const now = Date.now();
+    registry.transcripts.markRead(
+      [
+        {
+          sessionId: sid,
+          displayedHighWaterSeq: att?.latestAssistantSeq ?? 0,
+          ...(att?.latestAssistantUid ? { displayedHighWaterUid: att.latestAssistantUid } : {}),
+          markSeenNew: true,
+          seenAt: Math.max(now, att?.latestAssistantAt ?? 0),
+        },
+      ],
+      now,
+    );
+  } catch {
+    // Never let a transient transcript cache lock fail Open.
+  }
+}
+
 async function handleOpen(res: http.ServerResponse, agent: AgentView): Promise<void> {
   const target = openTarget(agent, new Map(snapshot.agents.map((a) => [a.key, a])));
   if (!target) {
@@ -1508,16 +1543,22 @@ async function handleOpen(res: http.ServerResponse, agent: AgentView): Promise<v
     if (target.kind === "resume") {
       const msg = await resumeStopped(target, workstreamPlace(agent), HERDR_SOCKET);
       const app = await raiseHerdrTerminal().catch(() => null);
+      markAgentOpenedSeen(agent);
       await refresh();
       sendJson(res, 200, { opened: app ? msg : `${msg}; no herdr window is open, run herdr in a terminal to see it` });
     } else if (target.kind === "herdr") {
       await focusAgent(target.paneId, HERDR_SOCKET);
       const app = await raiseHerdrTerminal().catch(() => null);
+      markAgentOpenedSeen(agent);
+      await refresh();
       sendJson(res, 200, {
         opened: app ? `focused ${target.paneId} in herdr` : `focused ${target.paneId} in herdr; no herdr window is open, run herdr in a terminal to see it`,
       });
     } else if (target.kind === "agy-chat") {
-      sendJson(res, 200, { opened: await openAgyChat(target, agent.title) });
+      const opened = await openAgyChat(target, agent.title);
+      markAgentOpenedSeen(agent);
+      await refresh();
+      sendJson(res, 200, { opened });
     } else {
       await openOnMac(target);
       const opened =
@@ -1526,6 +1567,8 @@ async function handleOpen(res: http.ServerResponse, agent: AgentView): Promise<v
           : target.kind === "url"
             ? target.url
             : target.app;
+      markAgentOpenedSeen(agent);
+      await refresh();
       sendJson(res, 200, { opened });
     }
   } catch (err) {

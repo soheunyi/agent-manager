@@ -20,9 +20,12 @@ import {
 import { collabArcPath, eligibleCollabTargets, visibleCollabLinks } from "./ideaLinksLayout.ts";
 import { BaseEdge, Controls, EdgeLabelRenderer, Handle, Position, ReactFlow, type Edge, type EdgeProps, type Node as FlowNode, type NodeProps, type ReactFlowInstance } from "@xyflow/react";
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
-import { IDEA_STATUSES, type AgentView, type BoardSeatView, type FindingView, type IdeaDetail, type IdeaLinkStatus, type IdeaLinkView, type IdeaView, type MessageView, type PeerEdgeCountSummary, type PeerHeldSummaryView, type WorkstreamView } from "../../shared/types.ts";
+import { IDEA_STATUSES, type AgentView, type AttentionTriageSnapshot, type BoardSeatView, type FindingView, type IdeaDetail, type IdeaLinkStatus, type IdeaLinkView, type IdeaView, type MessageView, type PeerEdgeCountSummary, type PeerHeldSummaryView, type WorkstreamView } from "../../shared/types.ts";
 import { isHiddenHelper } from "../../shared/following.ts";
-import { addWorkstreamThread, approveIdeaLink, continueHeldPeerRow, createIdea, createIdeaLink, deleteIdea, deleteIdeaLink, getIdea, ideaFindings, listMessages, openAgent, patchAgent, patchIdea, patchWorkstream, resolveIdea, revokeIdeaLink, rotateCoordinator, sendIdea, startCoordinator } from "./api.ts";
+import { resolveExplicitTranscriptSession } from "../../shared/triage.ts";
+import { resolveAgentDot } from "../../shared/statusDot.ts";
+import { addWorkstreamThread, approveIdeaLink, continueHeldPeerRow, createIdea, createIdeaLink, deleteIdea, deleteIdeaLink, getIdea, ideaFindings, listMessages, markTriageRead, openAgent, patchAgent, patchIdea, patchWorkstream, resolveIdea, revokeIdeaLink, rotateCoordinator, sendIdea, startCoordinator } from "./api.ts";
+import { StatusDot } from "./StatusDot.tsx";
 import { ago } from "./format.ts";
 import { APP_SOURCES, eligibleThreadCandidates, formatThreadOption } from "./threadCandidates.ts";
 import { useStored } from "./useStored.ts";
@@ -77,6 +80,7 @@ export interface IdeaMapProps {
   boardSeats?: BoardSeatView[];
   /** All workstreams, so no workstream's coordinator is offered as a thread. */
   workstreams?: WorkstreamView[];
+  triage?: AttentionTriageSnapshot;
   now: number;
   flash: Flash;
   renderOpen: (agent: AgentView) => ReactNode;
@@ -218,7 +222,12 @@ function IdeaBox({ data: { node, depth, branchIndex } }: NodeProps<FlowNode<Idea
           <span className="idea-badges">
             {idea?.pending && <span className="idea-pending pill p-blocked" title={`Pending: ${PENDING_LABEL[idea.pending]}`}>?</span>}
             {!!agent?.queued && <span className="idea-queued pill p-queued" title={`${agent.queued} messages waiting`}>{agent.queued}</span>}
-            {agent && <span className={`idea-thread dot s-${agent.status}`} title={`${agent.title} · ${agent.status}`} />}
+            {agent && (
+              <StatusDot
+                className="idea-thread"
+                dot={resolveAgentDot(agent, props.triage, props.workstreams ?? [props.ws], props.now)}
+              />
+            )}
           </span>
         )}
       </button>
@@ -1125,25 +1134,55 @@ function IdeaPanel({
       </div>
       <div className="idea-section">
         <span className="idea-section-label">{idea ? "Idea agent" : "Main (the root's agent)"}</span>
-        {agent ? (
-          <div className="idea-agent">
-            <div className="idea-agent-main">
-              <span className={`dot s-${agent.status}`} aria-hidden="true" />
-              <div className="idea-agent-text">
-                <span className="idea-agent-title">{agent.title}</span>
-                <span className="idea-agent-meta">{agent.kind} · {agent.status}</span>
+        {agent ? (() => {
+          const agentDot = resolveAgentDot(agent, props.triage, props.workstreams ?? [ws], now);
+          const sessionInfo = resolveExplicitTranscriptSession(agent);
+          const att = props.triage?.byAgentKey[agent.key];
+          const markSid = att?.sessionId ?? sessionInfo.sessionId;
+          return (
+            <div className="idea-agent">
+              <div className="idea-agent-main">
+                <StatusDot dot={agentDot} />
+                <div className="idea-agent-text">
+                  <span className="idea-agent-title">{agent.title}</span>
+                  <span className="idea-agent-meta">{agent.kind} · {agentDot.status}</span>
+                </div>
+              </div>
+              <div className="idea-agent-actions">
+                {agentDot.status === "done" && markSid && (
+                  <button
+                    type="button"
+                    className="link"
+                    onClick={() =>
+                      run(
+                        markTriageRead({
+                          items: [
+                            {
+                              sessionId: markSid,
+                              displayedHighWaterSeq: att?.latestAssistantSeq ?? 0,
+                              ...(att?.latestAssistantUid ? { displayedHighWaterUid: att.latestAssistantUid } : {}),
+                              markSeenNew: true,
+                              seenAt: Math.max(now, att?.latestAssistantAt ?? 0),
+                            },
+                          ],
+                        }),
+                        `Marked read: ${agent.title}`,
+                      )
+                    }
+                  >
+                    Mark read
+                  </button>
+                )}
+                {renderOpen(agent)}
+                {idea && (
+                  <button type="button" className="link" onClick={() => run(patchAgent(agent.id, { ideaId: null }), `Unlinked: ${agent.title}`)}>
+                    Unlink
+                  </button>
+                )}
               </div>
             </div>
-            <div className="idea-agent-actions">
-              {renderOpen(agent)}
-              {idea && (
-                <button type="button" className="link" onClick={() => run(patchAgent(agent.id, { ideaId: null }), `Unlinked: ${agent.title}`)}>
-                  Unlink
-                </button>
-              )}
-            </div>
-          </div>
-        ) : (
+          );
+        })() : (
           <span className="sub">No thread yet. Start one in Claude, Codex or Antigravity, then link it here.</span>
         )}
         {idea ? (
@@ -1288,20 +1327,23 @@ function CoordinatorSection() {
   return (
     <div className="idea-section">
       <span className="idea-section-label">Coordinator</span>
-      {orch ? (
-        <div className="idea-agent">
-          <div className="idea-agent-main">
-            <span className={`dot s-${orch.stopped ? "stopped" : orch.status}`} aria-hidden="true" />
-            <div className="idea-agent-text">
-              <span className="idea-agent-title">{orch.title}</span>
-              <span className="idea-agent-meta">{orch.kind} · {orch.stopped ? "stopped" : orch.status}</span>
+      {orch ? (() => {
+        const orchDot = resolveAgentDot(orch, props.triage, props.workstreams ?? [ws], props.now);
+        return (
+          <div className="idea-agent">
+            <div className="idea-agent-main">
+              <StatusDot dot={orchDot} />
+              <div className="idea-agent-text">
+                <span className="idea-agent-title">{orch.title}</span>
+                <span className="idea-agent-meta">{orch.kind} · {orchDot.status}</span>
+              </div>
+            </div>
+            <div className="idea-agent-actions">
+              {renderOpen(orch)}
             </div>
           </div>
-          <div className="idea-agent-actions">
-            {renderOpen(orch)}
-          </div>
-        </div>
-      ) : (
+        );
+      })() : (
         <span className="sub">None yet. Start one from the map header, or pick a running herdr agent.</span>
       )}
       <select

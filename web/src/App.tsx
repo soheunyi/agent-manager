@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { AgentSource, AgentStatus, AgentView, ParentSource, Role, Snapshot, SourceHealth } from "../../shared/types.ts";
+import type { AgentSource, AgentStatus, AgentView, AttentionTriageSnapshot, ParentSource, Role, Snapshot, SourceHealth, WorkstreamView } from "../../shared/types.ts";
 import { ROLES } from "../../shared/types.ts";
+import { resolveAgentDot } from "../../shared/statusDot.ts";
+import { StatusDot } from "./StatusDot.tsx";
 import { mostUrgentDescendant, subtreeAgents, type TreeNode } from "../../shared/tree.ts";
 import { requestToken, shareToken, takeToken } from "./token.ts";
 import { placeIndex, type Place } from "../../shared/places.ts";
@@ -326,6 +328,8 @@ interface RowProps {
   editing: string | null;
   setEditing: (key: string | null) => void;
   allAgents: AgentView[];
+  triage?: AttentionTriageSnapshot;
+  workstreams?: WorkstreamView[];
   flash: Flash;
   /** The agent's place (4.15): Main, idea thread, coordinator, worker, subagent or not linked. */
   place: (a: AgentView) => Place;
@@ -413,7 +417,7 @@ function TreeRow(props: RowProps) {
         >
           {hasChildren ? (folded ? "▸" : "▾") : ""}
         </button>
-        <span className={`dot s-${a.status}`} aria-hidden="true" />
+        <StatusDot dot={resolveAgentDot(a, props.triage, props.workstreams ?? [], now)} />
         <span className="title-cell">
           <span className="title" title={a.title}>
             {a.title}
@@ -643,7 +647,7 @@ export function App() {
   };
   const ideas = useMemo(() => snapshot?.ideas ?? [], [snapshot]);
   const places = useMemo(() => placeIndex(agents, workstreams, ideas, boardSeats), [agents, workstreams, ideas, boardSeats]);
-  const rowProps = { now, collapsed, toggle, editing, setEditing, allAgents: agents, flash, reassign, place: places.of };
+  const rowProps = { now, collapsed, toggle, editing, setEditing, allAgents: agents, triage: snapshot?.triage, workstreams, flash, reassign, place: places.of };
 
   useEffect(() => {
     if (!activeWorkstreamId && workstreams.length > 0) {
@@ -924,6 +928,7 @@ export function App() {
             onSelectIdea={handleSelectIdea}
             expandWsRequest={expandWsRequest}
             todoCounts={snapshot.todoCounts}
+            triage={snapshot.triage}
             peerEdgeCounts={snapshot.peerEdgeCounts}
             peerHeldExchanges={snapshot.peerHeldExchanges}
             renderWorker={(node, expandedKeys, rowExtra) => (
@@ -1071,6 +1076,7 @@ export function App() {
           places={places}
           todoCounts={snapshot?.todoCounts}
           triage={snapshot?.triage}
+          now={now}
           activeWorkstreamId={activeWorkstreamId}
           selectedIdeaByWs={selectedIdeaByWs}
           expandedRailWs={expandedRailWs}
@@ -1169,6 +1175,7 @@ export function App() {
           ideas={ideas}
           agents={agents}
           places={places}
+          triage={snapshot?.triage}
           now={now}
           draft={routerDraft}
           onDraftChange={setRouterDraft}
@@ -1207,6 +1214,7 @@ export function App() {
                 places={places}
                 todoCounts={snapshot?.todoCounts}
                 triage={snapshot?.triage}
+                now={now}
                 activeWorkstreamId={activeWorkstreamId}
                 selectedIdeaByWs={selectedIdeaByWs}
                 expandedRailWs={expandedRailWs}
@@ -1223,6 +1231,7 @@ export function App() {
                 ideas={ideas}
                 agents={agents}
                 places={places}
+                triage={snapshot?.triage}
                 now={now}
                 draft={routerDraft}
                 onDraftChange={setRouterDraft}

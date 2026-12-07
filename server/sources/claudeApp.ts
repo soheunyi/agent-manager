@@ -27,11 +27,15 @@ export interface ClaudeSessionRecord {
   isArchived?: boolean;
   createdAt?: number;
   lastActivityAt?: number;
+  lastFocusedAt?: number;
+  lastTurnEdgeAt?: number;
 }
 
 export function claudeRecordToView(rec: ClaudeSessionRecord, now: number): AgentView | null {
   if (!rec.sessionId || rec.isArchived) return null;
   const last = rec.lastActivityAt ?? rec.createdAt ?? null;
+  const lastFocusedAt = typeof rec.lastFocusedAt === "number" && Number.isFinite(rec.lastFocusedAt) ? rec.lastFocusedAt : null;
+  const lastTurnEdgeAt = typeof rec.lastTurnEdgeAt === "number" && Number.isFinite(rec.lastTurnEdgeAt) ? rec.lastTurnEdgeAt : null;
   return {
     ...VIEW_DEFAULTS,
     key: `claude-app:${rec.sessionId}`,
@@ -42,7 +46,13 @@ export function claudeRecordToView(rec: ClaudeSessionRecord, now: number): Agent
     status: appStatus(last, now),
     projects: rec.cwd ? [rec.cwd] : [],
     lastActivityAt: last,
-    app: { id: rec.sessionId, model: rec.model ?? null, cliSessionId: rec.cliSessionId ?? null },
+    app: {
+      id: rec.sessionId,
+      model: rec.model ?? null,
+      cliSessionId: rec.cliSessionId ?? null,
+      ...(lastFocusedAt !== null ? { lastFocusedAt } : {}),
+      ...(lastTurnEdgeAt !== null ? { lastTurnEdgeAt } : {}),
+    },
   };
 }
 

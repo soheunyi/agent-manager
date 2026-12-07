@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import type { AgentView, BoardSeatView, FollowedUnavailable, IdeaLinkView, IdeaView, PeerEdgeCountSummary, PeerHeldSummaryView, TodoSummaryView, WorkstreamView } from "../../shared/types.ts";
+import type { AgentView, AttentionTriageSnapshot, BoardSeatView, FollowedUnavailable, IdeaLinkView, IdeaView, PeerEdgeCountSummary, PeerHeldSummaryView, TodoSummaryView, WorkstreamView } from "../../shared/types.ts";
 import { IdeaMap } from "./IdeaMap.tsx";
 import { TodoMemo } from "./TodoMemo.tsx";
 import { ExperimentLogs } from "./ExperimentLogs.tsx";
@@ -131,6 +131,7 @@ export interface FollowingProps {
   expandWsRequest?: { id: string; seq: number } | null;
   /** Per-workstream M1b sticky-note to-do counts and revisions. */
   todoCounts?: Record<string, TodoSummaryView>;
+  triage?: AttentionTriageSnapshot;
   /** Per-workstream M5b/M5c peer mailbox counts (no message bodies). */
   peerEdgeCounts?: Record<string, PeerEdgeCountSummary>;
   /** Currently held M5c auto-wake exchanges awaiting human Continue (no message bodies). */
@@ -532,6 +533,7 @@ export function WorkstreamCard(
             allAgents={agents}
             boardSeats={boardSeats}
             workstreams={props.workstreams}
+            triage={props.triage}
             now={now}
             flash={props.flash}
             renderOpen={renderOpen}

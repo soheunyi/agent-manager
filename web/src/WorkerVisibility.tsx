@@ -1,7 +1,9 @@
 import { useState } from "react";
 import type { AgentView, IdeaView } from "../../shared/types.ts";
-import { extraBlockedDispatchAlerts, hasReliableStatus } from "../../shared/following.ts";
+import { extraBlockedDispatchAlerts } from "../../shared/following.ts";
 import type { PlaceIndex } from "../../shared/places.ts";
+import { resolveAgentDot } from "../../shared/statusDot.ts";
+import { StatusDot } from "./StatusDot.tsx";
 import { openAgent } from "./api.ts";
 import { ago } from "./format.ts";
 
@@ -41,13 +43,11 @@ export function WorkstreamWorkerList({
             const idea = w.ideaId ? (ideaNames.get(w.ideaId) ?? null) : null;
             const pane = w.herdr?.paneId ?? w.stopped?.paneId ?? null;
             const taskText = w.dispatch?.task ?? w.task?.text ?? null;
-            const statusText =
-              !hasReliableStatus(w) && (w.status === "active" || w.status === "recent")
-                ? "last seen"
-                : (WORKER_STATUS_WORD[w.status] ?? w.status);
+            const dot = resolveAgentDot(w, undefined, [], now);
+            const statusText = WORKER_STATUS_WORD[dot.status] ?? dot.status;
             return (
               <li key={w.key} className={`worker-list-row ${w.stopped ? "stopped" : ""}`}>
-                <span className={`dot s-${w.status}`} aria-hidden="true" />
+                <StatusDot dot={dot} />
                 <span className="worker-list-main">
                   <span className="worker-list-title" title={w.title}>
                     {w.ideaLabel && <span className="worker-label">{w.ideaLabel}</span>}
@@ -63,7 +63,7 @@ export function WorkstreamWorkerList({
                 <span className="worker-list-meta">
                   <span className="kind">{w.kind}</span>
                   {pane && <span className="where">{pane}</span>}
-                  <span className={`status s-${w.status}`}>{statusText}</span>
+                  <span className={`status s-${dot.status}`}>{statusText}</span>
                   <span className="ago">{ago(w.lastActivityAt ?? w.dispatch?.at ?? null, now)}</span>
                 </span>
               </li>

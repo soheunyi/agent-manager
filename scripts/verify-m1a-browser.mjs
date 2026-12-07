@@ -627,7 +627,43 @@ async function main() {
     assert(liveLeaks.length === 0, `Live network leaks detected: ${JSON.stringify(liveLeaks)}`);
     assert(pageErrors.length === 0, `Uncaught page errors: ${JSON.stringify(pageErrors)}`);
     assert(consoleErrors.length === 0, `Console errors: ${JSON.stringify(consoleErrors)}`);
-    console.log(`PASS [8/9] Zero live side effects (${requests.length} static fixture requests only, 0 /api calls, 0 errors)`);
+    console.log(`PASS [8/10] Zero live side effects (${requests.length} static fixture requests only, 0 /api calls, 0 errors)`);
+
+    // 8b. PR 1 status dots in fixture mode:
+    // - Rail dots have no numbers and every dot has a tooltip
+    // - Search & Triage rail item has no badge
+    // - Mark read on Search & Triage makes green -> grey
+    await setViewport(cdp, 1280, 860);
+    await cdp.send("Page.navigate", { url: `${origin}/?fixture=ordinary` });
+    await waitFor(() => cdp.evalJs(`document.querySelectorAll('.atlas-rail .dot').length > 0`), "Fixture rail status dots rendered");
+    const railDotCheck = await cdp.evalJs(`(() => {
+      const dots = [...document.querySelectorAll('.atlas-rail .dot')];
+      const dotTexts = dots.map((d) => (d.textContent || '').trim()).filter(Boolean);
+      const missingTooltip = dots.filter((d) => !(d.getAttribute('title') || '').trim()).length;
+      const navBtns = [...document.querySelectorAll('.atlas-nav-btn')];
+      const searchBtn = navBtns.find((b) => (b.textContent || '').includes('Search & Triage'));
+      const searchBadges = searchBtn ? searchBtn.querySelectorAll('.atlas-badge, .atlas-nav-count').length : -1;
+      const oldUnreadOrStar = [...document.querySelectorAll('.atlas-rail .atlas-badge')].filter((b) => {
+        const t = (b.textContent || '').trim();
+        return t.startsWith('●') || t.includes('★') || t === 'active';
+      }).length;
+      return { dotCount: dots.length, dotTexts, missingTooltip, searchBadges, oldUnreadOrStar };
+    })()`);
+    assert(railDotCheck.dotCount > 0, `Expected rail dots in ordinary fixture: ${JSON.stringify(railDotCheck)}`);
+    assert(railDotCheck.dotTexts.length === 0, `Rail dots must not contain numbers: ${JSON.stringify(railDotCheck)}`);
+    assert(railDotCheck.missingTooltip === 0, `Every rail dot must have a tooltip: ${JSON.stringify(railDotCheck)}`);
+    assert(railDotCheck.searchBadges === 0, `Search & Triage rail item must have no badge: ${JSON.stringify(railDotCheck)}`);
+    assert(railDotCheck.oldUnreadOrStar === 0, `Old unread/star/active badges must be removed from rail: ${JSON.stringify(railDotCheck)}`);
+
+    // Switch to Search & Triage and verify Mark read turns green -> grey
+    await cdp.evalJs(`[...document.querySelectorAll('.atlas-nav-btn')].find((b) => (b.textContent || '').includes('Search & Triage')).click()`);
+    await waitFor(() => cdp.evalJs(`document.querySelectorAll('.triage-session-item .dot.s-done').length > 0`), "Green dot visible in Search & Triage");
+    await cdp.evalJs(`document.querySelector('.triage-session-item .triage-mark-btn').click()`);
+    await waitFor(
+      () => cdp.evalJs(`document.querySelectorAll('.triage-session-item .dot.s-done').length === 0 && document.querySelectorAll('.triage-session-item .dot.s-idle').length > 0`),
+      "Mark read turned green dot grey in Search & Triage",
+    );
+    console.log("PASS [9/10] Status dots: rail dots without numbers, tooltips present, Search & Triage has no badge, Mark read turns green -> grey");
 
     // 10. Normal dist/web build: the Atlas shell is live (saved am-shell-mode="atlas" is honored),
     //    and the toggle switches to the Classic full-width view and back.

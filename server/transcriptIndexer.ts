@@ -55,15 +55,24 @@ export interface ScanReport {
   maintenance: CacheMaintenanceReport | null;
 }
 
-const IGNORED_PREFIXES = [
+export const IGNORED_PREFIXES = [
   "<environment_context>",
   "<local-command",
   "<command-name>",
-  "<system-reminder>",
+  "<system-reminder",
+  "<cross-session",
   "<INSTRUCTIONS>",
   "<user_instructions>",
   "[Agent Manager]",
   "[agent-manager]",
+  "Another Claude session",
+];
+
+export const TURN_START_IGNORED_PREFIXES = [
+  "[Agent Manager]",
+  "[agent-manager]",
+  "<cross-session",
+  "Another Claude session",
 ];
 
 function sha256Hex(buf: Buffer | string): string {
