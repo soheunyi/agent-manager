@@ -208,11 +208,16 @@ def dispatch(db, job, actor):
     sensitive = next((name for name in files if name in HEAVY_PATHS), None)
     tier = {"tier": "heavy", "tierReason": f"Review changes to {sensitive}"} if sensitive else {"tier": "light"}
     ticket = secrets.token_hex(8)
-    db.execute("update heads set state='reserved', ticket=? where pr=? and sha=?", (ticket, job["pr"], job["sha"]))
+    # The coordinator may have resolved ownership since enrollment or the last deferral.
+    origin = db.execute("select idea, implementer, provider from origins where pr=?", (job["pr"],)).fetchone()
+    node = (origin and origin["idea"]) or job["idea"]
+    author = (origin and origin["provider"]) or job["author"]
+    db.execute("update heads set state='reserved', ticket=?, idea=?, author=? where pr=? and sha=?",
+               (ticket, node, author, job["pr"], job["sha"]))
     try:
-        origin = db.execute("select implementer from origins where pr=?", (job["pr"],)).fetchone()
-        result = idea(actor, "dispatch", reviewImplementer=origin["implementer"] if origin else None, label=label(dict(pr=job["pr"], ticket=ticket)), idea=job["idea"],
-                      reviewAuthor=job["author"], brief=brief(job["pr"], job["sha"], job["base"], ticket), **tier)
+        result = idea(actor, "dispatch", reviewImplementer=origin and origin["implementer"],
+                      label=label(dict(pr=job["pr"], ticket=ticket)), idea=node, reviewAuthor=author,
+                      brief=brief(job["pr"], job["sha"], job["base"], ticket), **tier)
         if result.get("decision") != "fresh-session":
             raise ValueError(f"unexpected review dispatch result for PR #{job['pr']}: {result}")
         if result.get("agent"):
@@ -285,42 +290,57 @@ def deliver(db, actor, node, recipient, key, text, url=None):
 
 def route(db, actor, review):
     pr, sha = review["pr"], review["sha"]
-    node, worker = origin_for(db, pr)
     prefix = f"PR #{pr} reviewed at {sha}\n{review['url']}"
-    if not node:
-        print(f"{prefix}: origin unknown; resolve from opener or coordinator assignment", file=sys.stderr)
-        return
-    board = idea(actor, "list")
-    members = [a for a in board["agents"] if a["idea"] == node]
-    owners = [a for a in members if a["place"] == "idea"]
-    if len(owners) != 1 or owners[0]["reach"]["via"] == "none":
-        print(f"{prefix}: resolve the dedicated idea thread for {node}", file=sys.stderr)
-        return
     if not review["result"]:
         print(f"{prefix}: classify the public review before routing it", file=sys.stderr)
         return
     clean = review["result"] == "clean"
-    disposition = "No findings." if clean else "Actionable findings. The coordinator handles the fix assignment."
     report = review["report"] or "Review text missing; reconcile the public comment."
     # Message limit is 20k UTF-16 units. Keep every finding, even on older long reports.
-    for offset in range(0, len(report), 8000):
-        key = f"notice-pr-{pr}-{sha}-{offset // 8000 + 1}"
-        notice = f"{prefix}\n{disposition}\n\n{report[offset:offset+8000]}"
-        if not deliver(db, actor, node, owners[0]["id"], key, notice):
+    notices = [(f"notice-pr-{pr}-{sha}-{offset // 8000 + 1}", report[offset:offset+8000])
+               for offset in range(0, len(report), 8000)]
+    fix_key = f"fix-pr-{pr}-{sha}"
+
+    def outstanding(key):
+        return db.execute("select 1 from deliveries where key=? and state='done'", (key,)).fetchone() is None
+
+    pending_notices = [(key, chunk) for key, chunk in notices if outstanding(key)]
+    pending_fix = not clean and outstanding(fix_key)
+    if pending_notices or pending_fix:
+        node, worker = origin_for(db, pr)
+        if not node:
+            print(f"{prefix}: origin unknown; resolve from opener or coordinator assignment", file=sys.stderr)
             return
-    if not clean:
+        members = [a for a in idea(actor, "list")["agents"] if a["idea"] == node]
+    if pending_notices:
+        owners = [a for a in members if a["place"] == "idea"]
+        if len(owners) != 1 or owners[0]["reach"]["via"] == "none":
+            print(f"{prefix}: resolve the dedicated idea thread for {node}", file=sys.stderr)
+            return
+        disposition = "No findings." if clean else "Actionable findings. The coordinator handles the fix assignment."
+        for key, chunk in pending_notices:
+            if not deliver(db, actor, node, owners[0]["id"], key, f"{prefix}\n{disposition}\n\n{chunk}"):
+                return
+    if pending_fix:
         target = next((a for a in members if a["id"] == worker and a["place"] in ("idea", "worker") and
                        a["reach"]["via"] != "none" and not is_reviewer(db, pr, a)), None)
         if not target:
             print(f"{prefix}: resolve an assigned implementation owner on {node}; fix held", file=sys.stderr)
             return
-        key = f"fix-pr-{pr}-{sha}"
         task = (f"{prefix}\nAddress the public actionable findings in the existing implementation worktree. "
                 "Reconcile any work already underway, push the fixes to the same PR, and report the full new head "
                 "for independent review. Only Soheun merges.")
-        if not deliver(db, actor, node, target["id"], key, task, review["url"]):
+        if not deliver(db, actor, node, target["id"], fix_key, task, review["url"]):
             return
     db.execute("update reviews set routed=1 where pr=? and sha=?", (pr, sha))
+
+
+@contextlib.contextmanager
+def collect_pr_error(failures, pr, sha):
+    try:
+        yield
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        failures.append(f"PR #{pr} {sha}: {error}")
 
 
 def wake(db, actor, requested=None):
@@ -338,13 +358,18 @@ def wake(db, actor, requested=None):
         if not any(p["number"] == requested and p["state"] == "open" and (p.get("user") or {}).get("login") == OWNER for p in pulls):
             raise ValueError("requested PR must be open and owned by soheunyi")
         db.execute("insert or ignore into manual values(?)", (requested,))
-    open_prs = {p["number"]: p for p in pulls if eligible(db, p)}
-    for n, p in open_prs.items():
+    open_prs = {}
+    failures = []
+    for p in pulls:
+        if not eligible(db, p):
+            continue
+        n = p["number"]
         opener = db.execute("select kind, idea from openers where pr=?", (n,)).fetchone()
         if opener or manual(db, n):
-            sha, base = p["head"]["sha"], p["base"]["sha"]
-            if not all(re.fullmatch("[0-9a-f]{40}", s) for s in (sha, base)):
-                raise ValueError("GitHub did not return full commit SHAs")
+            sha, base = (p.get("head") or {}).get("sha"), (p.get("base") or {}).get("sha")
+            if not all(isinstance(s, str) and re.fullmatch("[0-9a-f]{40}", s) for s in (sha, base)):
+                failures.append(f"PR #{n}: GitHub did not return full commit SHAs")
+                continue
             origin = db.execute("select * from origins where pr=?", (n,)).fetchone()
             kind, node = tuple(opener) if opener else ("human", None)
             # If a force-push restores a previously superseded head, it is eligible again.
@@ -352,25 +377,27 @@ def wake(db, actor, requested=None):
             db.execute("insert or ignore into heads(pr,sha,base,author,idea) values(?,?,?,?,?)",
                        (n, sha, base, (origin and origin["provider"]) or kind, (origin and origin["idea"]) or node))
 
+        open_prs[n] = p
+
     # The unique label distinguishes older, stopped occupants of a reused pane.
     for job in db.execute("select * from heads where state in ('reserved','running')").fetchall():
-        matches = [w for w in health["workers"] if w["label"] == label(job)]
-        for worker in matches:
-            if worker.get("id"):
-                db.execute("insert or ignore into reviewers values(?,?)", (job["pr"], worker["id"]))
-        comment = posted(job["pr"], job["sha"])
-        if comment:
-            remember(db, job, comment)
-        elif any(w["status"] not in ("idle", "done", "stopped") for w in matches):
-            continue
-        elif matches and all(w["status"] == "stopped" for w in matches):
-            db.execute("update heads set state='pending', ticket=null where ticket=?", (job["ticket"],))
-        elif not matches or all(w["status"] in ("idle", "done") for w in matches):
-            print(f"PR #{job['pr']} {job['sha']}: check {label(job)} before recovering its claim", file=sys.stderr)
+        with collect_pr_error(failures, job["pr"], job["sha"]):
+            matches = [w for w in health["workers"] if w["label"] == label(job)]
+            for worker in matches:
+                if worker.get("id"):
+                    db.execute("insert or ignore into reviewers values(?,?)", (job["pr"], worker["id"]))
+            comment = posted(job["pr"], job["sha"])
+            if comment:
+                remember(db, job, comment)
+            elif any(w["status"] not in ("idle", "done", "stopped") for w in matches):
+                continue
+            elif matches and all(w["status"] == "stopped" for w in matches):
+                db.execute("update heads set state='pending', ticket=null where ticket=?", (job["ticket"],))
+            elif not matches or all(w["status"] in ("idle", "done") for w in matches):
+                print(f"PR #{job['pr']} {job['sha']}: check {label(job)} before recovering its claim", file=sys.stderr)
 
-    failures = []
     for job in db.execute("select * from heads where state in ('ready','posting','pending') order by rowid").fetchall():
-        try:
+        with collect_pr_error(failures, job["pr"], job["sha"]):
             live = open_prs.get(job["pr"])
             if job["state"] == "posting" or (job["state"] == "ready" and live):
                 publish(db, job)
@@ -383,20 +410,17 @@ def wake(db, actor, requested=None):
                     db.execute("update heads set state='superseded' where pr=? and sha=?", (job["pr"], job["sha"]))
                 elif count < 2:
                     dispatch(db, job, actor)
-        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
-            failures.append(f"PR #{job['pr']} {job['sha']}: {error}")
     # Old ledgers discarded the URL/body. Recover from the public SHA marker once.
-    for job in db.execute("select h.* from heads h left join reviews r using(pr,sha) where h.state='done' and r.pr is null"):
-        comment = posted(job["pr"], job["sha"])
-        if comment:
-            remember(db, job, comment)
-        else:
-            print(f"Missing public review for PR #{job['pr']} {job['sha']}; check GitHub", file=sys.stderr)
+    for job in db.execute("select h.* from heads h left join reviews r using(pr,sha) where h.state='done' and r.pr is null").fetchall():
+        with collect_pr_error(failures, job["pr"], job["sha"]):
+            comment = posted(job["pr"], job["sha"])
+            if comment:
+                remember(db, job, comment)
+            else:
+                print(f"Missing public review for PR #{job['pr']} {job['sha']}; check GitHub", file=sys.stderr)
     for review in db.execute("select * from reviews where routed=0 order by rowid").fetchall():
-        try:
+        with collect_pr_error(failures, review["pr"], review["sha"]):
             route(db, actor, review)
-        except (OSError, ValueError, RuntimeError) as error:
-            failures.append(f"PR #{review['pr']} {review['sha']}: {error}")
     if failures:
         raise RuntimeError("\n".join(failures))
 
@@ -488,7 +512,7 @@ def main():
                 number = int(match[1])
             else:
                 number = args.pr
-                if api(f"repos/{REPO}/pulls/{number}")["user"]["login"] != OWNER:
+                if (api(f"repos/{REPO}/pulls/{number}").get("user") or {}).get("login") != OWNER:
                     raise ValueError("PR is not owned by soheunyi")
             record(db, number, args.kind, node, implementer)
         elif args.op == "begin":

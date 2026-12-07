@@ -43,6 +43,12 @@ it("uses a free managed pane and respects both caps without adding reviews to th
     return d.dispatch({ workstreamId: "W", now: 1, slots, usage: [usage("claude", 50)], request });
   }
   await expect(dispatch([])).rejects.toThrow(/free dispatched pane/);
+  await expect(d.dispatch({ workstreamId: "W", now: 1, slots: [{ ...free, agentId: "implementer" }],
+    request: { ...request, reviewImplementer: "implementer" }, usage: [usage("claude", 50)] })).rejects.toThrow(/free dispatched pane/);
+  const choice = decideDispatch({ now: 1, request: { ...request, reviewImplementer: "implementer" },
+    slots: [{ ...free, agentId: "implementer" }, { ...free, pane: "w1:p3", agentId: "independent" }],
+    usage: [usage("claude", 50)] });
+  expect(choice).toMatchObject({ action: "fresh-session", pane: "w1:p3", kind: "claude" });
   const busy = Array.from({ length: 6 }, (_, i) => ({ ...free, state: "working", pane: "p" + i }));
   await expect(dispatch(busy)).rejects.toThrow(/free dispatched pane/);
   await expect(dispatch([free, ...busy.slice(0, 2).map(s => ({ ...s, lastTask: { label: request.label } }))]))
@@ -138,7 +144,7 @@ it("runs the skill wake through health, dispatch and public comment reconciliati
         expect(args).toEqual(expect.arrayContaining(["--paginate", "--slurp"]));
         scans++;
         res.end(JSON.stringify([pulls.slice(0, 1), pulls.slice(1)]));
-      } else if (apiPath === "/pulls/" + number) res.end(JSON.stringify(pulls[number - 1]));
+      } else if (apiPath === "/pulls/" + number) res.end(JSON.stringify(number === 5 ? { user: null } : pulls[number - 1]));
       else if (apiPath === `/issues/${number}/comments?per_page=100`) {
         expect(args).toEqual(expect.arrayContaining(["--paginate", "--slurp"]));
         res.end(JSON.stringify([[], comments.filter(c => c.pr === number)]));
@@ -182,6 +188,7 @@ const {readFileSync} = require("node:fs");
     expect(readFileSync(join(skill, "coordinator.md"), "utf8")).toContain('pr_review.py" wake --actor "$ME"');
     await cli("open", "codex", "--", "--title", "fixture");
     opener = false;
+    await expect(cli("attest", "claude", "5")).rejects.toThrow(/PR is not owned by soheunyi/);
     await cli("attest", "claude", "3"); // agent opened a draft
     await Promise.all([wake(), wake()]);
     expect(scans).toBe(2);
@@ -275,6 +282,11 @@ const {readFileSync} = require("node:fs");
     await assign("1", replacement.id);
     await assign("3", replacement.id);
     await cli("classify", "3", sha("a"), "clean");
+    const lookup = ctx.liveAgentSession;
+    ctx.liveAgentSession = async () => { throw Error("herdr session lookup unavailable"); };
+    expect((await wake()).stderr).toContain("worker session changed or cannot be verified");
+    expect(prompt.mock.calls.filter(([pane]) => pane === "w1:p4")).toHaveLength(0);
+    ctx.liveAgentSession = lookup;
     await wake();
     expect(registry.messagesTo(owner.id).some(m => m.text.includes("https://example.test/prior"))).toBe(true);
     expect(prompt.mock.calls.filter(([pane]) => pane === "w1:p4")).toHaveLength(1);

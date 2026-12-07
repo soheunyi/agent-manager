@@ -1,6 +1,7 @@
 """Exercise the installed helper's ledger transitions without network or worker processes."""
 from contextlib import ExitStack
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -46,7 +47,7 @@ class WakeTests(unittest.TestCase):
         if op == "health":
             return dict(workstream={"name": "Agent Manager"}, workers=[], prReviewWake=True)
         if op == "list":
-            return {"agents": self.agents}
+            return {"agents": self.agents, "ideas": [{"id": "source"}], "workstream": {"name": "Agent Manager"}}
         if op == "dispatch":
             self.dispatched.append(fields)
             return {"decision": "fresh-session"}
@@ -77,6 +78,90 @@ class WakeTests(unittest.TestCase):
         self.wake()
         self.assertEqual(self.state(), "reserved")
 
+    def test_resolved_manual_draft_uses_current_owner_at_dispatch(self):
+        self.pr["draft"] = True
+        self.db.execute("delete from openers")
+        self.db.execute("delete from origins")
+        self.db.execute("insert into manual values(1)")
+        with patch.object(review, "dispatch"):  # no review has started yet
+            self.wake()
+        self.assertEqual(self.state(), "pending")
+        self.agents = [dict(id="replacement", idea="source", place="worker", reach={"via": "herdr"}, kind="agy-cli")]
+        review.resolve(self.db, "coordinator", 1, "source", "replacement")
+        self.wake()
+        task, = self.dispatched
+        self.assertEqual((task["idea"], task["reviewAuthor"], task["reviewImplementer"]),
+                         ("source", "agy", "replacement"))
+
+    def test_restored_head_uses_later_opener_attestation(self):
+        self.head("superseded")
+        self.db.execute("delete from openers")
+        self.db.execute("delete from origins")
+        review.record(self.db, 1, "claude", "attested-idea")
+        self.wake()
+        task, = self.dispatched
+        self.assertEqual((task["idea"], task["reviewAuthor"]), ("attested-idea", "claude"))
+
+    def test_settled_deliveries_finish_routing_after_recipients_leave(self):
+        self.head("done")
+        self.db.execute("insert into reviews values(?,?,?,?,?,0)", (1, OLD, "url", "x" * 8001, "actionable"))
+        for part in (1, 2):
+            self.db.execute("insert into deliveries values(?,?,'done')", (f"notice-pr-1-{OLD}-{part}", "owner"))
+        # Notices have reached their owner. Only the still-unsettled fix requires a live worker.
+        self.wake()
+        self.assertEqual(self.db.execute("select routed from reviews").fetchone()[0], 0)
+        self.db.execute("insert into deliveries values(?,?,'done')", (f"fix-pr-1-{OLD}", "original"))
+        with patch.object(review, "idea", side_effect=AssertionError("settled receipts need no live lookup")):
+            review.route(self.db, "coordinator", self.db.execute("select * from reviews").fetchone())
+        self.assertEqual(self.db.execute("select routed from reviews").fetchone()[0], 1)
+        self.wake()
+        self.assertFalse(self.delivery)
+
+    def test_completed_notices_allow_live_fix_without_a_linked_thread(self):
+        self.head("done")
+        self.db.execute("insert into reviews values(?,?,?,?,?,0)", (1, OLD, "url", "bug", "actionable"))
+        self.db.execute("insert into deliveries values(?,?,'done')", (f"notice-pr-1-{OLD}-1", "owner"))
+        self.agents = [dict(id="original", idea="source", place="worker", reach={"via": "herdr"})]
+        self.wake()
+        self.assertEqual([d["reviewKey"] for d in self.delivery], [f"fix-pr-1-{OLD}"])
+        self.assertEqual(self.db.execute("select routed from reviews").fetchone()[0], 1)
+
+    def test_failed_marker_checks_leave_other_dispatches_and_legacy_handoffs_running(self):
+        for pr, state in [(2, "running"), (3, "done"), (4, "done"), (5, "done")]:
+            self.db.execute("insert into heads(pr,sha,base,author,state,ticket) values(?,?,?,?,?,?)",
+                            (pr, OLD, BASE, "claude", state, f"ticket-{pr}"))
+            review.record(self.db, pr, "claude", "source")
+        self.agents = [dict(id="owner", idea="source", place="idea", reach={"via": "queue"})]
+
+        def marker_check(pr, sha):
+            if pr == 2:
+                raise ValueError("duplicate public markers")
+            if pr == 3:
+                raise subprocess.CalledProcessError(1, "gh api")
+            if pr in (4, 5):
+                return {"html_url": f"https://example.test/{pr}", "body": "No findings."}
+            return None
+
+        with patch.object(review, "posted", side_effect=marker_check):
+            with self.assertRaises(RuntimeError) as failed:
+                self.wake()
+        self.assertIn(f"PR #2 {OLD}: duplicate public markers", str(failed.exception))
+        self.assertIn(f"PR #3 {OLD}:", str(failed.exception))
+        self.assertEqual(len(self.dispatched), 1)
+        self.assertEqual(sorted(d["reviewKey"] for d in self.delivery),
+                         [f"notice-pr-{pr}-{OLD}-1" for pr in (4, 5)])
+        self.assertEqual(self.db.execute("select count(*) from reviews where routed=1").fetchone()[0], 2)
+
+    def test_invalid_enrollment_head_does_not_block_another_pr(self):
+        review.record(self.db, 2, "claude", "source")
+        invalid = {**self.pr, "number": 2, "head": None}
+        with patch.object(review, "api", side_effect=lambda path, **kw:
+                          [invalid, self.pr] if "/pulls?" in path else self.api(path, **kw)):
+            with self.assertRaisesRegex(RuntimeError, "PR #2: GitHub did not return full commit SHAs"):
+                self.wake()
+        self.assertEqual(len(self.dispatched), 1)
+        self.assertEqual(self.state(), "reserved")
+
     def test_ineligible_saved_reviews_wait_without_per_pr_calls(self):
         self.head("ready")
         for self.pr["state"], self.pr["draft"] in (("closed", False), ("open", True)):
@@ -95,6 +180,9 @@ class WakeTests(unittest.TestCase):
         with patch.object(review, "idea", side_effect=OSError("lost response")):
             with self.assertRaises(OSError):
                 review.deliver(self.db, "coordinator", "source", "original", key, "fix")
+        with patch.object(review, "idea", return_value={"status": "held", "reason": "unavailable"}) as probe:
+            self.assertFalse(review.deliver(self.db, "coordinator", "source", "original", key, "fix"))
+            self.assertTrue(probe.call_args.kwargs["probe"])
         self.assertFalse(review.deliver(self.db, "coordinator", "source", "replacement", key, "fix"))
         self.assertTrue(review.deliver(self.db, "coordinator", "source", "original", key, "fix"))
         self.assertTrue(self.delivery[0]["probe"])

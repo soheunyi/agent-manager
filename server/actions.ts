@@ -557,7 +557,7 @@ async function reviewDelivery(ctx: ActionContext, ws: WorkstreamView, actor: Age
   if (pane) {
     if (target.status === "blocked") return { status: "held", reason: "recipient awaits user input" };
     const session = target.sessionUnknown ? null : target.session?.id ?? target.herdr?.agentSession;
-    if (!session || await ctx.liveAgentSession?.(pane) !== session)
+    if (!session || await ctx.liveAgentSession?.(pane).catch(() => null) !== session)
       return { status: "held", reason: "worker session changed or cannot be verified" };
   }
   const message = await sendMessage(ctx, { from: actor.id, to: target.id, text: prefix + (req.text ?? "") });
