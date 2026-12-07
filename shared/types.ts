@@ -726,6 +726,16 @@ export interface MessageView {
   readAt: number | null;
 }
 
+/** Response of GET /api/messages/:id: one message with display names, for the link in the inbox notice. */
+export interface MessageDetailView {
+  message: MessageView;
+  toAgentId: string;
+  /** Sender as shown to the user: the agent's title, "the user" or "the Agent Manager". */
+  from: string;
+  /** Recipient's title, or the start of its manager ID when it is not in the snapshot. */
+  to: string;
+}
+
 /** Body of POST /api/agents/:id/prompt. */
 export interface PromptRequest {
   text: string;

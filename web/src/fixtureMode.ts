@@ -27,6 +27,7 @@ import type {
   IdeaStatus,
   IdeaView,
   MarkReadRequest,
+  MessageDetailView,
   MessageView,
   RouterDeliveryState,
   RouterFindRequest,
@@ -819,6 +820,21 @@ export class FixtureStore {
         total: filtered.length,
       };
       return structuredClone(out) as T;
+    }
+
+    // One message by number (the link in the inbox notice).
+    const messageMatch = pathname.match(/^\/api\/messages\/(\d+)$/);
+    if (method === "GET" && messageMatch) {
+      const id = Number(messageMatch[1]);
+      for (const [toAgentId, list] of Object.entries(this.messages)) {
+        const message = list.find((m) => m.id === id);
+        if (!message) continue;
+        const title = (agentId: string) => this.snapshot.agents.find((a) => a.id === agentId)?.title ?? agentId.slice(0, 8);
+        const from = message.fromAgentId ? title(message.fromAgentId) : message.via === "web" ? "the user" : "the Agent Manager";
+        const out: MessageDetailView = { message, toAgentId, from, to: title(toAgentId) };
+        return structuredClone(out) as T;
+      }
+      throw new Error("no message has that number");
     }
 
     // Agents

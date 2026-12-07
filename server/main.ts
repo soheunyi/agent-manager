@@ -16,6 +16,7 @@ import type {
   AgentStatus,
   AgentView,
   FollowedUnavailable,
+  MessageDetailView,
   MessageView,
   PromptRequest,
   Snapshot,
@@ -794,6 +795,15 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
     );
     return;
   }
+  // One message, for the link in the "Inbox message #N is waiting" notice. Read only: the recipient
+  // still picks it up as usual.
+  const msg = url.pathname.match(/^\/api\/messages\/(\d{1,12})$/);
+  if (msg && method === "GET") {
+    const row = registry.message(Number(msg[1]));
+    if (!row) sendJson(res, 404, { error: "no message has that number" });
+    else sendJson(res, 200, toMessageDetail(row));
+    return;
+  }
   const sub = url.pathname.match(/^\/api\/agents\/([0-9a-f-]{36})\/(output|messages|prompt|open)$/);
   if (sub) {
     await handleAgentSub(req, res, url, sub[1]!, sub[2] as AgentAction, method);
@@ -1224,6 +1234,12 @@ function toMessageView(m: MessageRow): MessageView {
     error: m.error,
     readAt: m.read_at ?? null,
   };
+}
+
+function toMessageDetail(m: MessageRow): MessageDetailView {
+  const title = (id: string) => snapshot.agents.find((a) => a.id === id)?.title ?? id.slice(0, 8);
+  const from = m.from_agent_id ? title(m.from_agent_id) : m.via === "web" ? "the user" : "the Agent Manager";
+  return { message: toMessageView(m), toAgentId: m.to_agent_id, from, to: title(m.to_agent_id) };
 }
 
 type AgentAction = "output" | "messages" | "prompt" | "open";

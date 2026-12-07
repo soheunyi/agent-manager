@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { AgentSource, AgentStatus, AgentView, ParentSource, Role, Snapshot, SourceHealth } from "../../shared/types.ts";
 import { ROLES } from "../../shared/types.ts";
 import { mostUrgentDescendant, subtreeAgents, type TreeNode } from "../../shared/tree.ts";
@@ -22,6 +22,7 @@ import { Alerts } from "./Alerts.tsx";
 import { Usage } from "./Usage.tsx";
 import { RemoteHosts } from "./RemoteHosts.tsx";
 import { NotificationStatus } from "./NotificationStatus.tsx";
+import { InboxMessage } from "./InboxMessage.tsx";
 import { advisorPlaceText, advisorPlaceTitle } from "./advisoryBoardModel.ts";
 import { ago } from "./format.ts";
 import { allSessionsGroups, dropSuperseded, filterVisibleHelpers, hasReliableStatus } from "../../shared/following.ts";
@@ -509,6 +510,21 @@ export function App() {
     const raw = new URLSearchParams(window.location.search).get("focusEvent")?.trim() ?? "";
     return /^[A-Za-z0-9_-]{3,64}$/.test(raw) ? raw : null;
   });
+  // ?message=N comes from the link in an "Inbox message #N is waiting" notice.
+  const [openMessage, setOpenMessage] = useState<number | null>(() => {
+    if (typeof window === "undefined") return null;
+    const raw = new URLSearchParams(window.location.search).get("message")?.trim() ?? "";
+    return /^\d{1,12}$/.test(raw) ? Number(raw) : null;
+  });
+  const closeMessage = useCallback(() => {
+    setOpenMessage(null);
+    const u = new URL(window.location.href);
+    if (u.searchParams.has("message")) {
+      u.searchParams.delete("message");
+      window.history.replaceState(null, "", u.pathname + u.search + u.hash);
+    }
+  }, []);
+  const messageDialog = openMessage !== null && <InboxMessage id={openMessage} onClose={closeMessage} />;
   const dismissFocusEvent = () => {
     setFocusEvent(null);
     if (typeof window === "undefined") return;
@@ -1000,6 +1016,7 @@ export function App() {
           )}
         </header>
         {centerContent}
+        {messageDialog}
         {toast && (
           <div className={`toast ${toast.bad ? "bad" : ""}`} role="status">
             {toast.text}
@@ -1197,6 +1214,7 @@ export function App() {
         </div>
       )}
 
+      {messageDialog}
       {toast && (
         <div className={`toast ${toast.bad ? "bad" : ""}`} role="status">
           {toast.text}
