@@ -555,11 +555,16 @@ export function IdeaMap(props: IdeaMapProps) {
   const run = (p: Promise<unknown>, ok: string) =>
     p.then(() => flash(ok)).catch((err: unknown) => flash(err instanceof Error ? err.message : String(err), true));
   const openNode = nodes.find((n) => n.id === open) ?? null;
+  const prevSelectionRef = useRef<string | null>(null);
   useEffect(() => {
+    const previous = prevSelectionRef.current;
+    prevSelectionRef.current = open;
     if (open === null || openNode) return;
-    // A done or dropped idea selected from the rail or the activity feed is hidden by "Show done";
-    // reveal done ideas instead of dropping the selection.
-    if (!showDone && ideas.some((idea) => idea.id === open)) {
+    // A new selection of a done or dropped idea (from the rail or the activity feed) that "Show done"
+    // hides: reveal done ideas. Any other way the open node disappears (the user clicks Hide done, or
+    // the selected idea becomes done while done ideas are hidden) clears the selection instead, so
+    // Hide done never turns itself back on.
+    if (open !== previous && !showDone && ideas.some((idea) => idea.id === open)) {
       setShowDone(true);
       return;
     }
@@ -675,6 +680,13 @@ export function IdeaMap(props: IdeaMapProps) {
     prevModeRef.current = inspectorMode;
     prevPositionsRef.current = positions;
 
+    if (openChanged && open === null) {
+      // Closing the inspector (Escape, Close, a pane click) keeps the camera where it is: treat the
+      // current view as held, so a wide map does not snap back to the root.
+      userMovedRef.current = true;
+      overviewFitRef.current = false;
+      return;
+    }
     if (openChanged) {
       userMovedRef.current = false;
       overviewFitRef.current = false;

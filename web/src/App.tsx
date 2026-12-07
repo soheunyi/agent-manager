@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { AgentSource, AgentStatus, AgentView, ParentSource, Role, Snapshot, SourceHealth } from "../../shared/types.ts";
 import { ROLES } from "../../shared/types.ts";
 import { mostUrgentDescendant, subtreeAgents, type TreeNode } from "../../shared/tree.ts";
@@ -639,6 +639,7 @@ export function App() {
   };
 
   const handleSelectTab = (nextTab: PrimaryTab, nextMode?: ViewMode) => {
+    cancelIdeaScroll();
     if (nextTab === "todos" || nextTab === "search" || nextTab === "phone") {
       setAtlasSection(nextTab);
       if (narrow) setNarrowSurface("none");
@@ -655,6 +656,7 @@ export function App() {
   };
 
   const handleSelectWorkstream = (wsId: string) => {
+    cancelIdeaScroll();
     setAtlasSection("main");
     setTab("following");
     setActiveWorkstreamId(wsId);
@@ -671,11 +673,39 @@ export function App() {
   // to the selected node one frame after that, and a hidden done idea appears only after "Show done" flips.
   // The map animates to the node (200 ms) and re-settles at 320 ms, so correct once more after that.
   const IDEA_MAP_SETTLE_MS = 360;
+  // The frames and the settle timer of the scroll in flight. A newer selection, a tab change or leaving
+  // the page cancels them, so a late pass never scrolls to an idea the user has moved away from.
+  const pendingIdeaScroll = useRef<{ frame: number | null; timer: ReturnType<typeof setTimeout> | null }>({ frame: null, timer: null });
+  const cancelIdeaScroll = () => {
+    const pending = pendingIdeaScroll.current;
+    if (pending.frame !== null) cancelAnimationFrame(pending.frame);
+    if (pending.timer !== null) clearTimeout(pending.timer);
+    pendingIdeaScroll.current = { frame: null, timer: null };
+  };
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") cancelIdeaScroll();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, []);
   const scrollToIdeaNode = (wsId: string, ideaId: string) => {
-    const afterFrames = (n: number, fn: () => void) => (n === 0 ? fn() : requestAnimationFrame(() => afterFrames(n - 1, fn)));
+    cancelIdeaScroll();
+    const pending = pendingIdeaScroll.current;
+    const afterFrames = (n: number, fn: () => void) => {
+      if (n === 0) {
+        pending.frame = null;
+        fn();
+        return;
+      }
+      pending.frame = requestAnimationFrame(() => afterFrames(n - 1, fn));
+    };
     afterFrames(3, () => {
       scrollPageToIdeaNode(wsId, ideaId, 0);
-      setTimeout(() => scrollPageToIdeaNode(wsId, ideaId, 24), IDEA_MAP_SETTLE_MS);
+      pending.timer = setTimeout(() => {
+        pending.timer = null;
+        scrollPageToIdeaNode(wsId, ideaId, 24);
+      }, IDEA_MAP_SETTLE_MS);
     });
   };
   // minDelta: skip corrections smaller than this, so the settle pass does not nudge the page for nothing.
@@ -703,6 +733,7 @@ export function App() {
   // reveal: the click came from outside the map (rail, activity feed), so bring the map into view.
   // A click on the map itself must not move the page.
   const handleSelectIdea = (wsId: string, ideaId: string | null, reveal = false) => {
+    cancelIdeaScroll();
     setActiveWorkstreamId(wsId);
     setSelectedIdeaByWs((prev) => ({ ...prev, [wsId]: ideaId }));
     if (ideaId !== null) {
@@ -710,7 +741,9 @@ export function App() {
       setTab("following");
       setExpandWsRequest((prev) => ({ id: wsId, seq: (prev?.seq ?? 0) + 1 }));
       if (narrow) setNarrowSurface("inspector");
-      else if (reveal) scrollToIdeaNode(wsId, ideaId);
+      // Narrow screens too: picking from the drawer closes it (the surface becomes the inspector), and
+      // the inspector opens inside its card, which can be far down the page.
+      if (reveal) scrollToIdeaNode(wsId, ideaId);
     } else if (narrow) {
       setNarrowSurface("none");
     }

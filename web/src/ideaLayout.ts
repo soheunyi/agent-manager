@@ -423,7 +423,8 @@ export function computeSelectionViewport(
     };
   }
 
-  const zoom = Math.min(2, Math.max(READABLE_MIN_ZOOM, currentViewport.zoom > 1 ? currentViewport.zoom : READABLE_MIN_ZOOM));
+  // Keep any readable zoom the user already has (0.75 to 2); only raise a smaller one to 0.75.
+  const zoom = Math.min(2, Math.max(READABLE_MIN_ZOOM, currentViewport.zoom));
 
   const selectedNode = nodes.find((n) => n.id === selectedId);
   const neighborIds = new Set<string>([selectedId]);
