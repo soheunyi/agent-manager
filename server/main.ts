@@ -879,6 +879,7 @@ function actionContext(): BoardActionContext {
     launchArgsByPane: dispatchRuntime.liveLaunchArgs(),
     tierDefaultsConfigured: Object.values(roleDefaults.executor).some((byKind) => Object.keys(byKind).length > 0),
     dispatchWorker: (input) => dispatchRuntime.dispatchFromAction(input),
+    queuedReviewWork: ws => dispatchRuntime.queue.list(ws).map(({ request, enqueuedAt }) => ({ label: request.label, brief: request.brief, at: enqueuedAt })),
     isDispatchedWorker: (agentId) => dispatchRuntime.isDispatchedWorker(agentId),
     onHandStartedAssign: ({ ws, agent, label }) =>
       dispatchRuntime.alertHandStartedAssign({ snapshot, ws, agent, label }),
@@ -1303,7 +1304,7 @@ async function startCoordinatorIn(ws: WorkstreamView, kind: string, members: Age
     pane,
     `You are the coordinator of the workstream "${ws.name}" in the Agent Manager, in herdr pane ${pane}. Coordinate its agents using the agent-manager skill: read its coordinator.md (dispatch and idea map). ` +
       `Resolve the current idea link before dispatch, delegate execution to the linked agent or an assigned worker, ` +
-      `manage dependencies and blockers, and relay results to Main. First list the idea map, then wait for instructions.`,
+      `manage dependencies and blockers, and relay results to Main. Run the every-wake procedure in coordinator.md, then list the idea map and wait for instructions.`,
     HERDR_SOCKET,
   );
   await focusAgent(pane, HERDR_SOCKET);
@@ -1401,7 +1402,7 @@ async function rotateCoordinator(
     const bootPrompt =
       `You are the coordinator of the workstream "${ws.name}" in the Agent Manager, in herdr pane ${pane}. ` +
       `Coordinate its agents using the agent-manager skill: read its coordinator.md (dispatch and idea map). ` +
-      `First run op:list and op:health, then wait for instructions.\n\n${handoffText}`;
+      `Run the every-wake procedure in coordinator.md, then op:list and wait for instructions.\n\n${handoffText}`;
     await finishRotation({
       previousId: current.id,
       ready: async () => { await waitForAgentReady(pane, { expectedKind: kind, expectedName: name, socketPath: HERDR_SOCKET }); },

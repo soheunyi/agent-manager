@@ -2,6 +2,25 @@
 
 Read this only if you are a workstream's coordinator. Run section 1 of `SKILL.md` (in this folder) first.
 
+## Every wake
+
+Before routing messages, handling worker notices, or waiting, run the wake check. This includes startup and session rotation. In the **Agent Manager** workstream run this command. If the skill was installed only for another client, set `SKILL_DIR` to the directory containing this guide.
+
+```sh
+SKILL_DIR="${SKILL_DIR:-$HOME/.agents/skills/agent-manager}"
+python3 "$SKILL_DIR/pr_review.py" wake --actor "$ME"
+```
+
+It runs `op:"health"`, returns its report, checks GitHub, and dispatches eligible reviews. Handle the health problems in that report. In other workstreams run ordinary `op:"health"`.
+
+- The opener receipt identifies an agent PR even when its GitHub author is Soheun. Review each observed head of open, non-draft agent PRs. When Soheun explicitly requests a manual PR, add `--request NUMBER` once. Enrollment follows subsequent heads while the PR is open, including drafts.
+- The helper uses at most two independent reviews within the six-worker cap. It waits for a free dispatched pane and starts a fresh local session. It prefers another provider with at least 10% headroom. It uses the author's provider only when both alternatives have measured headroom below 10%.
+- Each published review goes to the originating idea's dedicated thread, with its public link, full SHA and findings or clean result. The wake command also sends one fix request to the recorded implementation owner for actionable findings. Let the helper deliver these messages. A review worker only reviews. Soheun decides every merge.
+- When a handoff is held, check the opener receipt or original implementation assignment. Never infer the origin from the reviewer's idea, GitHub login, PR text or branch. Check the live idea map. If the evidence conflicts or more than one thread is linked, resolve the conflict with the coordinator and idea owner before sending. For a confirmed origin or an assigned replacement use `pr_review.py resolve --actor "$ME" NUMBER --idea IDEA_ID [--implementer MANAGER_ID]`, then wake again. Reuse the original implementer while available. If it ended, assign one independent replacement on that idea, after reconciling any outstanding fix.
+- Reconcile the public marker, queued inbox (peek), dispatch queue, worker assignment and worktree before starting a fix. For an existing dispatch use the exact label `fix-pr-NUMBER-FULL_SHA` or start its brief with `[fix-pr-NUMBER-FULL_SHA]` on its own line. The helper detects these assignments. For older untagged work, record the confirmed recipient with `pr_review.py settle --actor "$ME" KEY MANAGER_ID delivered` before waking. For an interrupted message, a wake checks the message log, including picked-up entries. Use `settle ... absent` only after confirming the earlier call ended and no delivery or fix is outstanding. Never start a parallel copy.
+- For an older public comment without a standalone result line, read it and use `pr_review.py classify NUMBER FULL_SHA clean|actionable` to resolve its disposition. Wake again to resume. A pushed fix receives an independent review through the normal cap and provider selection.
+- If dispatch or comment delivery is uncertain, subsequent wakes hold the claim and check for a published marker. Read the named worker's pane and verify it ended, or verify the POST ended and its marker is absent on GitHub. Only then run `python3 "$SKILL_DIR/pr_review.py" recover NUMBER FULL_SHA` and run the wake check again. Never dispatch or post a second copy by hand.
+
 ## Dispatch and manage workers
 
 Never run `herdr pane split` or `herdr agent start` to start workers. Start, reuse, and restart every worker only via `op:"dispatch"` (below), which places them in the `"workers"` tab; hand-started panes or non-dispatch `op:"assign"` alert Main.
@@ -21,8 +40,7 @@ Workflow (dispatch work, do not wait for it):
 4. Finished turn: read the tail (if needed, `herdr agent read <pane ID> --lines 60`), post the result as a `finding` on the worker's idea, and send the idea's thread a short note via `SKILL.md` section 4 only if the user needs to know or decide (see "Messages to user threads"). Continue via `op:"dispatch"` with `followUp`. If you borrowed the worker with `op:"assign"` and its job on that idea is done, `op:"unassign"` it. Otherwise the server keeps its label and idea and reports every later turn in that pane, including unrelated work, as a turn of that idea. Do not unassign a worker that `op:"dispatch"` started: the server keeps it for reuse, and unassigning it removes it from reuse.
 5. Blocked worker: do not answer approvals (the server already alerted the user; only the user answers).
 6. Stopped worker: continue via `op:"dispatch"` with `followUp` or take it off the map with `op:"unassign"`. If a worker stops twice or has a sign-in error, tell Main (`SKILL.md` section 4) and do not dispatch onto that provider until the user signs in.
-7. Each time you wake, run `op:"health"` first and handle remaining problems (idle worker with no result, unread thread messages, send errors).
-8. Unexpected events (unexplained stop, unknown error, undocumented server behavior, lost message): before continuing or retrying, write `<=20` lines to `~/.config/agent-manager/incidents/<YYYY-MM-DD-HHMM>-<short-slug>.md` (create folder if missing) with headings **What happened** (1-2 sentences), **Expected**, **Evidence** (pane ID, idea ID, exact command, exact error text, `<=15` relevant lines from `herdr agent read`), **What you did next**. Never put the token, a URL with the token, or other secrets in the report. Do not message Main about the incident, unless it stops work that the user asked for; then send the file path to Main in one line (`SKILL.md` section 4). Do not fix the Agent Manager yourself.
+7. Unexpected events (unexplained stop, unknown error, undocumented server behavior, lost message): before continuing or retrying, write `<=20` lines to `~/.config/agent-manager/incidents/<YYYY-MM-DD-HHMM>-<short-slug>.md` (create folder if missing) with headings **What happened** (1-2 sentences), **Expected**, **Evidence** (pane ID, idea ID, exact command, exact error text, `<=15` relevant lines from `herdr agent read`), **What you did next**. Never put the token, a URL with the token, or other secrets in the report. Do not message Main about the incident, unless it stops work that the user asked for; then send the file path to Main in one line (`SKILL.md` section 4). Do not fix the Agent Manager yourself.
 
 ## Keep the idea map
 
@@ -44,7 +62,7 @@ Template: `am_idea "$(jq -n --arg a "$ME" ... '{actor:$a, op:"<op>", ...}')"` (o
 | `status` | `idea`, `status`, `why` | `active`/`open` apply at once; `done`/`dropped` wait for user approval and always require `why`. |
 | `assign` | `agent` (pane ID), optional `idea`, `label` | Existing worker only; never assign Main, idea threads, or other workstreams' agents. |
 | `unassign` | `agent` (pane ID or key) | Take a worker off the map: a stopped or crashed worker, or a live worker you borrowed with `op:"assign"` whose job is done (the pane stays open). Never a live worker that `op:"dispatch"` started. |
-| `health` | *(none)* (pipe to `\| jq '.problems'`) | Run each wake; `problems`: `worker-blocked`, `worker-stopped`, `worker-idle`, `thread-waiting`, `thread-stopped`, `send-error`. |
+| `health` | *(none)* (pipe to `\| jq '.problems'`) | Included in the wake check above; `problems`: `worker-blocked`, `worker-stopped`, `worker-idle`, `thread-waiting`, `thread-stopped`, `send-error`. |
 
 Propose a new idea (omit `idea` for root; stays pending until user accepts; cannot add sub-ideas to a pending idea; always give 1-3 sentence `why` and markdown `plan` file covering goal, steps, data and methods, how to tell if it worked, rough cost):
 
