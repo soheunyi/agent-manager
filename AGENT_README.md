@@ -11,8 +11,11 @@ Read the part that matches your job:
 
 Use only the installed `agent-manager` skill:
 
-- [plugin/skills/agent-manager/SKILL.md](plugin/skills/agent-manager/SKILL.md): every agent. Report your task, send messages, find your workstream and coordinator, direct a coordinator from a desktop app.
+- [plugin/skills/agent-manager/SKILL.md](plugin/skills/agent-manager/SKILL.md): every agent. Roles, report your task, send messages, and which role guide to read.
+- [plugin/skills/agent-manager/main.md](plugin/skills/agent-manager/main.md): Main only. Stay at the level of ideas and oversight, and re-route work that an idea owns.
+- [plugin/skills/agent-manager/idea.md](plugin/skills/agent-manager/idea.md): idea threads and Main. Find your workstream and coordinator, direct a coordinator from a desktop app, read the inbox.
 - [plugin/skills/agent-manager/coordinator.md](plugin/skills/agent-manager/coordinator.md): coordinators only. Dispatch workers, keep the idea map, write incident reports.
+- [plugin/skills/agent-manager/worker.md](plugin/skills/agent-manager/worker.md): workers only. Do one brief and end with a summary.
 
 Rules that apply to every agent:
 
