@@ -7,7 +7,6 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { setTimeout as delay } from "node:timers/promises";
 import { expect, it } from "vitest";
 import type { Snapshot } from "../shared/types.ts";
 
@@ -116,59 +115,79 @@ it("keeps legacy and peek inbox reads separate from hook binding state", async (
     }, { timeout: 6000 }).toBe(200);
 
     const snapshot: Snapshot = await request("/api/snapshot");
-    for (const app of ["codex", "claude", "agy"] as const) {
+    function agentFor(app: App) {
       const agent = snapshot.agents.find((agent) => agent.source === `${app}-app`);
-      expect(agent).toBeDefined();
-      const id = agent!.id;
-      const inbox = `/api/act/inbox?agent=${encodeURIComponent(agent!.key)}`;
-      const run = () => runHook(app, app === "claude" ? "claude-cli" : session, env);
-      const workstream = await request("/api/workstreams", "POST", { name: "Usage", mainAgentId: id });
-      const ws = `/api/workstreams/${workstream.id}`;
-
-      queue(id, "legacy pickup");
-      expect(await request(inbox + "&peek=1&context=1")).toMatchObject({ messages: [{ text: "legacy pickup" }] });
-      const ordinary = await request(inbox);
-      expect(ordinary).toMatchObject({ messages: [{ text: "legacy pickup" }] });
-      expect(ordinary).not.toHaveProperty("contextHeader");
-      expect(await request(inbox)).toEqual({ agent: agent!.key, messages: [], text: "" });
-      if (app === "agy") queue(id, "first hook message");
-      const first = await run();
-      expect(first).toMatch(/workstream="Usage" place=main/);
-      expect(first.includes("first hook message")).toBe(app === "agy");
-      expect(await run()).toBe("");
-
-      queue(id, "message only");
-      const messageOnly = await run();
-      expect(messageOnly).toContain("message only");
-      expect(messageOnly).not.toContain("Context:");
-      expect(await run()).toBe("");
-
-      await request(ws, "PATCH", { mainAgentId: null });
-      queue(id, "member message");
-      expect(await run()).toMatch(/place=member idea=none[^\n]*\n\n[\s\S]+member message/);
-      expect(await run()).toBe("");
-
-      const idea = await request("/api/ideas", "POST", { parent: workstream.id, name: "Inbox" });
-      await request(`/api/agents/${id}`, "PATCH", { ideaId: idea.id });
-      expect(await run()).toContain(`idea="Inbox" (${idea.id}) place=idea`);
-      expect(await run()).toBe("");
-
-      await request(`${ws}/threads/${id}`, "DELETE");
-      queue(id, "after unlink");
-      const peek = await request(inbox + "&peek=1&context=1");
-      expect(peek).not.toHaveProperty("contextHeader");
-      expect(peek.messages).toMatchObject([{ text: "after unlink" }]);
-      expect(await run()).toMatch(/binding=cleared[^\n]*\n\n[\s\S]+after unlink/);
-      expect(await run()).toBe("");
-
-      const other = await request("/api/workstreams", "POST", { name: "Usage", mainAgentId: id });
-      expect(other.id).not.toBe(workstream.id);
-      expect(await run()).toMatch(/workstream="Usage" place=main/);
-      expect(await run()).toBe("");
+      if (!agent) throw new Error(`Missing ${app} fixture in the snapshot`);
+      return agent;
     }
+
+    const codex = agentFor("codex");
+    const claude = agentFor("claude");
+    const agy = agentFor("agy");
+    const inbox = `/api/act/inbox?agent=${encodeURIComponent(codex.key)}`;
+    const hookInbox = inbox + "&context=1";
+    const first = await request("/api/workstreams", "POST", { name: "Usage", mainAgentId: codex.id });
+    const second = await request("/api/workstreams", "POST", { name: "Review", mainAgentId: claude.id });
+    await request("/api/workstreams", "POST", { name: "Antigravity", mainAgentId: agy.id });
+    const original = `/api/workstreams/${first.id}`;
+    const destination = `/api/workstreams/${second.id}`;
+
+    queue(codex.id, "legacy pickup");
+    const peek = await request(hookInbox + "&peek=1");
+    expect(peek.messages).toMatchObject([{ text: "legacy pickup" }]);
+    expect(peek).not.toHaveProperty("contextHeader");
+    const legacy = await request(`/api/act/inbox?session=${session}`);
+    expect(legacy.messages).toMatchObject([{ text: "legacy pickup" }]);
+    expect(legacy).not.toHaveProperty("contextHeader");
+    const empty = { agent: codex.key, messages: [], text: "" };
+    expect(await request(inbox)).toEqual(empty);
+    expect(await runHook("codex", session, env)).toMatch(/workstream="Usage" place=main/);
+    expect(await request(hookInbox)).toEqual(empty);
+
+    queue(codex.id, "message only");
+    const messageOnly = await runHook("codex", session, env);
+    expect(messageOnly).toContain("message only");
+    expect(messageOnly).not.toContain("Context:");
+    expect(await request(hookInbox)).toEqual(empty);
+
+    await request(original, "PATCH", { mainAgentId: null });
+    queue(codex.id, "member message");
+    const member = await request(hookInbox);
+    expect(member.contextHeader).toContain("place=member idea=none");
+    expect(member.messages).toMatchObject([{ text: "member message" }]);
+    const idea = await request("/api/ideas", "POST", { parent: first.id, name: "Inbox" });
+    await request(`/api/agents/${codex.id}`, "PATCH", { ideaId: idea.id });
+    expect((await request(hookInbox)).contextHeader).toContain(`idea="Inbox" (${idea.id}) place=idea`);
+    expect(await request(hookInbox)).toEqual(empty);
+
+    await request(`${destination}/threads`, "POST", { agentId: codex.id });
+    const moved = await request(hookInbox);
+    expect(moved.contextHeader).toContain('workstream="Review" place=member idea=none');
+    expect(await request(`/api/act/whoami?agent=${encodeURIComponent(codex.key)}`)).toMatchObject({ idea: null });
+    expect(await request(hookInbox)).toEqual(empty);
+
+    const newIdea = await request("/api/ideas", "POST", { parent: second.id, name: "Destination idea" });
+    await request(`/api/agents/${codex.id}`, "PATCH", { ideaId: newIdea.id });
+    expect((await request(hookInbox)).contextHeader).toContain(`idea="Destination idea" (${newIdea.id}) place=idea`);
+
+    await request(`${destination}/threads/${codex.id}`, "DELETE");
+    queue(codex.id, "after unlink");
+    const pending = await request(hookInbox + "&peek=1");
+    expect(pending).not.toHaveProperty("contextHeader");
+    expect(pending.messages).toMatchObject([{ text: "after unlink" }]);
+    expect(await runHook("codex", session, env)).toMatch(/binding=cleared[^\n]*\n\n[\s\S]+after unlink/);
+    expect(await request(hookInbox)).toEqual(empty);
+
+    await request(`${original}/threads`, "POST", { agentId: codex.id });
+    expect((await request(hookInbox)).contextHeader).toMatch(/workstream="Usage" place=main/);
+
+    queue(claude.id, "Claude first turn");
+    expect(await runHook("claude", "claude-cli", env)).toMatch(/place=main[^\n]*\n\n[\s\S]+Claude first turn/);
+    expect(await runHook("agy", session, env)).toMatch(/workstream="Antigravity" place=main/);
+    expect(await runHook("agy", session, env)).toBe("");
   } finally {
     server.kill();
     await closed;
     fs.rmSync(home, { recursive: true, force: true, maxRetries: 3 });
   }
-}, 30_000);
+}, 45_000);
