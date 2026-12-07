@@ -19,6 +19,7 @@ import type {
   IdeaLinkView,
   MarkReadRequest,
   MarkReadResponse,
+  MessageDetailView,
   MessageView,
   PeerEdgeMarkReadRequest,
   PeerEdgeMarkReadResponse,
@@ -108,6 +109,11 @@ export function readOutput(id: string, lines = 150): Promise<{ text: string }> {
 
 export function listMessages(id: string): Promise<MessageView[]> {
   return request("GET", `/api/agents/${id}/messages`);
+}
+
+/** One message by number, read only (it stays queued for its recipient). */
+export function getMessage(id: number): Promise<MessageDetailView> {
+  return request("GET", `/api/messages/${id}`);
 }
 
 /** Opens the agent in herdr or in its app. Returns a short description of what was opened. */

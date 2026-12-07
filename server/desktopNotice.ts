@@ -7,10 +7,20 @@ import { promisify } from "node:util";
 
 const run = promisify(execFile);
 
+// Origin of the web UI, set once the server listens, so the link names the port actually in use.
+let messageViewOrigin: string | null = null;
+
+/** Sets the web UI origin for the link in inbox notices: the startup link's origin, for example http://127.0.0.1:7777. */
+export function setMessageViewOrigin(origin: string): void {
+  messageViewOrigin = origin;
+}
+
 function inboxNotice(messageId: number): string {
   // Kept to one short line because it shows in the user's chat. Section 5 of the skill says what to do.
   // "Inbox message #N is waiting" must stay: confirmClaudeNotice looks for it in the transcript.
-  return `[Agent Manager] Inbox message #${messageId} is waiting. See the agent-manager skill.`;
+  const base = `[Agent Manager] Inbox message #${messageId} is waiting. See the agent-manager skill.`;
+  // The link lets the user read the message in the web UI; opening it does not mark it picked up.
+  return messageViewOrigin ? `${base} View: ${messageViewOrigin}/?message=${messageId}` : base;
 }
 
 export async function queueCodexNotice(threadId: string, messageId: number): Promise<void> {

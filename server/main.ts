@@ -56,7 +56,8 @@ import {
 } from "./herdr.ts";
 import { collect, finalizeKeys, herdrAgentToView, livePaneOf, stoppedHerdrView } from "./snapshot.ts";
 import { readClaudeAppSessions } from "./sources/claudeApp.ts";
-import { confirmClaudeNotice, queueCodexNotice, sendClaudeNotice } from "./desktopNotice.ts";
+import { confirmClaudeNotice, queueCodexNotice, sendClaudeNotice, setMessageViewOrigin } from "./desktopNotice.ts";
+import { handleMessageRoute, toMessageView } from "./messageRoutes.ts";
 import { idleNoticeEvents, noticeText, coordinatorChanges, safeResumeSession, TAIL_LINES, userAlertText, workerChanges, type Batch, type CoordMemo, type WorkerEvent, type WorkerMemo } from "./health.ts";
 import { readCodexAppThreads } from "./sources/codexApp.ts";
 import { readAgyAppConversations } from "./sources/agyApp.ts";
@@ -775,6 +776,8 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
   if (await handlePhoneAdminRoute(phoneAdminRouteContext(), req, res, url, method)) return;
   if (await handleExperimentLogRoute(experimentLogRouteContext(), req, res, url, method)) return;
   if (await handleRouterRoute(routerRouteContext(), req, res, url, method)) return;
+  // One message, for the link in the "Inbox message #N is waiting" notice (read only).
+  if (handleMessageRoute({ getMessage: (id) => registry.message(id), agents: () => snapshot.agents, sendJson }, req, res, url, method)) return;
   if (url.pathname.startsWith("/api/act/") || url.pathname.startsWith("/api/workstreams") || url.pathname.startsWith("/api/ideas")) {
     await handleWrites(req, res, url, method);
     return;
@@ -1225,19 +1228,6 @@ async function handleWrites(req: http.IncomingMessage, res: http.ServerResponse,
   }
 }
 
-function toMessageView(m: MessageRow): MessageView {
-  return {
-    id: m.id,
-    fromAgentId: m.from_agent_id,
-    text: m.text,
-    sentAt: m.sent_at,
-    via: m.via,
-    outcome: m.outcome,
-    error: m.error,
-    readAt: m.read_at ?? null,
-  };
-}
-
 type AgentAction = "output" | "messages" | "prompt" | "open";
 
 /**
@@ -1665,7 +1655,16 @@ setInterval(() => {
 }, 25_000);
 
 server.listen(PORT, HOST, () => {
-  console.log(`agent-manager on http://${HOST}:${PORT}/?token=${token}`);
+  const address = server.address();
+  const listenPort = address && typeof address === "object" ? address.port : PORT;
+  // One UI origin for the startup link and the notice link: a new tab can borrow the token only from a
+  // tab of the same origin, and localhost and 127.0.0.1 are different origins.
+  const uiOrigin = `http://${HOST}:${listenPort}`;
+  // With AM_PORT=0 the port is known only now; accept requests that name it.
+  ALLOWED_HOSTS.add(`${HOST}:${listenPort}`);
+  ALLOWED_HOSTS.add(`localhost:${listenPort}`);
+  setMessageViewOrigin(uiOrigin);
+  console.log(`agent-manager on ${uiOrigin}/?token=${token}`);
   for (const h of snapshot.health) {
     let detail = `error: ${h.error}`;
     if (h.ok && h.source === "codex-app") {

@@ -504,6 +504,11 @@ export class Registry {
     return { ...msg, id: Number(result.lastInsertRowid) };
   }
 
+  /** One message by ID. Read only: it never marks a queued message as picked up. */
+  message(id: number): MessageRow | undefined {
+    return this.db.prepare("select * from messages where id = ?").get(id) as unknown as MessageRow | undefined;
+  }
+
   /** Newest messages to an agent, newest first. */
   messagesTo(agentId: string, limit = 20): MessageRow[] {
     return this.db

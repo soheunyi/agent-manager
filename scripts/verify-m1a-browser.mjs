@@ -11,6 +11,7 @@
 // - Selection, keyboard focus, and unsent draft preservation across simulated SSE refreshes
 // - Rail pick of a hidden done idea, Hide done staying off, inspector close keeping the camera,
 //   and a narrow drawer reopen cancelling the pending page scroll
+// - The ?message=N link from inbox notices opening a read-only message dialog
 
 import http from "node:http";
 import fs from "node:fs";
@@ -209,8 +210,25 @@ function startNormalSyntheticServer(dir) {
   };
   return new Promise((resolve) => {
     const sseClients = new Set();
+    // Each GET /api/messages/:id, and whether it carried the token (the inbox notice link's dialog).
+    const messageRequests = [];
     const server = http.createServer((req, res) => {
       const reqUrl = new URL(req.url || "/", "http://127.0.0.1");
+      const messageMatch = reqUrl.pathname.match(/^\/api\/messages\/(\d+)$/);
+      if (messageMatch) {
+        const authorized = req.headers.authorization === `Bearer ${syntheticToken}`;
+        messageRequests.push({ id: messageMatch[1], authorized });
+        res.writeHead(authorized ? 200 : 401, { "content-type": "application/json" });
+        res.end(JSON.stringify(authorized
+          ? {
+              message: { id: Number(messageMatch[1]), fromAgentId: null, text: `Synthetic message ${messageMatch[1]}`, sentAt: Date.UTC(2026, 11, 5, 16, 0, 0), via: "web", outcome: "queued", error: null, readAt: null },
+              toAgentId: "ag-synth-main",
+              from: "the user",
+              to: "Synthetic Normal Build Main",
+            }
+          : { error: "unauthorized" }));
+        return;
+      }
       if (reqUrl.pathname === "/api/events") {
         if (reqUrl.searchParams.get("token") !== syntheticToken) {
           res.writeHead(401);
@@ -253,6 +271,7 @@ function startNormalSyntheticServer(dir) {
         },
         origin: `http://127.0.0.1:${addr.port}`,
         token: syntheticToken,
+        messageRequests,
       });
     });
   });
@@ -292,7 +311,7 @@ async function main() {
     );
     const failClosedText = await cdp.evalJs(`document.querySelector('[role="alert"]').textContent`);
     assert(failClosedText.includes('dataset "missing"'), `Unexpected fail-closed message: ${failClosedText}`);
-    console.log("PASS [1/8] Fail-closed missing fixture check");
+    console.log("PASS [1/9] Fail-closed missing fixture check");
 
     // 2. Load default fixture and verify zero live requests
     await setViewport(cdp, 1440, 900);
@@ -344,7 +363,7 @@ async function main() {
       }
       viewportResults.push(`${w}px: mode=${metrics.mode} (center=${metrics.layoutWidth}px, overflow=${metrics.overflow})`);
     }
-    console.log("PASS [2/8] Multi-viewport overflow & center-width inspector:", viewportResults.join(" | "));
+    console.log("PASS [2/9] Multi-viewport overflow & center-width inspector:", viewportResults.join(" | "));
 
     // 4. Narrow-screen single active detail surface + Escape + Pending approval + 30-leaf at 360px
     await setViewport(cdp, 360, 780);
@@ -409,7 +428,7 @@ async function main() {
     // Verify Escape closes inspector
     await cdp.evalJs(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
     await waitFor(() => cdp.evalJs(`document.querySelectorAll('.idea-panel').length === 0`), "Escape closed inspector");
-    console.log("PASS [3/8] Narrow-screen single-surface, pending approvals, 30-leaf map, and Escape checks");
+    console.log("PASS [3/9] Narrow-screen single-surface, pending approvals, 30-leaf map, and Escape checks");
 
     // 5. Done-with-open-descendant + Advisory Board + Timeline + All sessions + Classic fallback
     await setViewport(cdp, 1440, 900);
@@ -456,7 +475,7 @@ async function main() {
     await waitFor(() => cdp.evalJs(`document.querySelector('.page')?.getAttribute('data-shell-mode') === 'classic'`), "Classic full-width fallback active");
     await cdp.evalJs(`document.querySelector('.shell-toggle-btn').click()`);
     await waitFor(() => cdp.evalJs(`document.querySelector('.page')?.getAttribute('data-shell-mode') === 'atlas'`), "Atlas 3-column restored");
-    console.log("PASS [4/8] Done-with-open-descendant, Advisory Board, Timeline, All sessions, and Classic fallback");
+    console.log("PASS [4/9] Done-with-open-descendant, Advisory Board, Timeline, All sessions, and Classic fallback");
 
     // 6. Selection, focus, and unsent draft preservation across simulated SSE snapshot refreshes
     await setViewport(cdp, 1440, 900);
@@ -509,7 +528,7 @@ async function main() {
     assert(preserved.descValue === "unsent inspector draft 123", `Inspector draft lost: ${preserved.descValue}`);
     assert(preserved.focusPreserved, "Keyboard focus lost during snapshot refresh");
     assert(preserved.routerValue === "unsent router draft 456", `Router draft lost: ${preserved.routerValue}`);
-    console.log("PASS [5/8] Selection, focus, and unsent drafts preserved across live refresh");
+    console.log("PASS [5/9] Selection, focus, and unsent drafts preserved across live refresh");
 
     // 7. Rail picks of a hidden done idea, Hide done, inspector close, and a superseded narrow scroll
     await setViewport(cdp, 1440, 900);
@@ -576,9 +595,30 @@ async function main() {
     for (const [reopen, r] of Object.entries(staleScroll)) {
       assert(r.calls === 0 && !r.panelOpen, `Stale idea scroll ran after "${reopen}" at 820px: ${JSON.stringify(r)}`);
     }
-    console.log("PASS [6/8] Rail pick reveals a hidden done idea, Hide done stays off, inspector close keeps the camera, drawer reopen cancels the pending scroll");
+    console.log("PASS [6/9] Rail pick reveals a hidden done idea, Hide done stays off, inspector close keeps the camera, drawer reopen cancels the pending scroll");
 
-    // 8. Strict zero live side effects check
+    // 8. ?message=N (the link in an inbox notice) opens a read-only message dialog
+    await setViewport(cdp, 1440, 900);
+    await cdp.send("Page.navigate", { url: `${origin}/?message=101` });
+    await waitFor(() => cdp.evalJs(`Boolean(document.querySelector('.inbox-message .inbox-message-text'))`), "Inbox message dialog loaded");
+    const dialog = await cdp.evalJs(`document.querySelector('.inbox-message').innerText`);
+    for (const part of ["Inbox message #101", "Atlas Shell Coordinator", "Responsive Inspector Design", "Waiting for the recipient", "Fixture queued message #1"]) {
+      assert(dialog.includes(part), `Inbox message dialog lacks "${part}": ${dialog}`);
+    }
+    await cdp.evalJs(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+    await waitFor(() => cdp.evalJs(`!document.querySelector('.inbox-message') && !new URLSearchParams(location.search).has('message')`), "Escape closed the dialog and cleared ?message");
+    await cdp.send("Page.navigate", { url: `${origin}/?message=9999` });
+    await waitFor(() => cdp.evalJs(`document.querySelector('.inbox-message-error')?.textContent?.includes('no message has that number') ?? false`), "Unknown message number shows an error");
+    await cdp.evalJs(`document.querySelector('.inbox-message-backdrop').click()`);
+    await waitFor(() => cdp.evalJs(`!document.querySelector('.inbox-message')`), "Backdrop click closed the dialog");
+    await setViewport(cdp, 360, 780);
+    await cdp.send("Page.navigate", { url: `${origin}/?message=102` });
+    await waitFor(() => cdp.evalJs(`Boolean(document.querySelector('.inbox-message .inbox-message-text'))`), "Inbox message dialog loaded at 360px");
+    const narrowDialog = await cdp.evalJs(`(() => { const r = document.querySelector('.inbox-message').getBoundingClientRect(); return { left: r.left, right: r.right, overflow: document.documentElement.scrollWidth - window.innerWidth }; })()`);
+    assert(narrowDialog.left >= 0 && narrowDialog.right <= 360 && narrowDialog.overflow <= 1, `Inbox message dialog overflows at 360px: ${JSON.stringify(narrowDialog)}`);
+    console.log("PASS [7/9] Inbox notice link opens the message dialog (content, Escape, unknown number, backdrop, 360px)");
+
+    // 9. Strict zero live side effects check
     const liveLeaks = requests.filter((u) => {
       if (u.startsWith("data:") || u.startsWith("blob:")) return false;
       const parsed = new URL(u);
@@ -587,9 +627,9 @@ async function main() {
     assert(liveLeaks.length === 0, `Live network leaks detected: ${JSON.stringify(liveLeaks)}`);
     assert(pageErrors.length === 0, `Uncaught page errors: ${JSON.stringify(pageErrors)}`);
     assert(consoleErrors.length === 0, `Console errors: ${JSON.stringify(consoleErrors)}`);
-    console.log(`PASS [7/8] Zero live side effects (${requests.length} static fixture requests only, 0 /api calls, 0 errors)`);
+    console.log(`PASS [8/9] Zero live side effects (${requests.length} static fixture requests only, 0 /api calls, 0 errors)`);
 
-    // 9. Normal dist/web build: the Atlas shell is live (saved am-shell-mode="atlas" is honored),
+    // 10. Normal dist/web build: the Atlas shell is live (saved am-shell-mode="atlas" is honored),
     //    and the toggle switches to the Classic full-width view and back.
     const normalRequests = [];
     cdp.on("Network.requestWillBeSent", (p) => {
@@ -626,6 +666,14 @@ async function main() {
       () => cdp.evalJs(`document.querySelector('.page')?.getAttribute('data-shell-mode') === 'atlas'`),
       "Normal build toggled back to Atlas",
     );
+    // Live mode: the dialog must wait for the token. React runs its fetch effect before the effect
+    // that sets the token, so an ungated dialog sends its first request without one.
+    await cdp.send("Page.navigate", { url: `${normalSrv.origin}/?token=${normalSrv.token}&message=7` });
+    await waitFor(() => cdp.evalJs(`document.querySelector('.inbox-message-text')?.textContent === 'Synthetic message 7'`), "Live inbox message dialog loaded");
+    assert(
+      normalSrv.messageRequests.length >= 1 && normalSrv.messageRequests.every((r) => r.authorized),
+      `Inbox message dialog fetched without the token: ${JSON.stringify(normalSrv.messageRequests)}`,
+    );
     const normalLeaks = normalRequests.filter((u) => {
       if (u.startsWith("data:") || u.startsWith("blob:")) return false;
       const parsed = new URL(u);
@@ -634,7 +682,7 @@ async function main() {
     assert(normalLeaks.length === 0, `Normal-build regression leaked requests outside synthetic server: ${JSON.stringify(normalLeaks)}`);
     assert(pageErrors.length === 0, `Uncaught page errors after normal build check: ${JSON.stringify(pageErrors)}`);
     assert(consoleErrors.length === 0, `Console errors after normal build check: ${JSON.stringify(consoleErrors)}`);
-    console.log("PASS [8/8] Normal dist/web build serves the live Atlas shell (saved pref honored, Classic toggle both ways, synthetic SSE verified)");
+    console.log("PASS [9/9] Normal dist/web build serves the live Atlas shell (saved pref honored, Classic toggle both ways, synthetic SSE verified, message dialog waits for the token)");
   } finally {
     proc.kill("SIGTERM");
     await new Promise((r) => {
