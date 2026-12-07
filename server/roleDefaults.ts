@@ -16,7 +16,7 @@ export const DEFAULT_HEAVY_MIN_HEADROOM = 30;
 export interface KindDefaults {
   model?: string;
   effort?: string;
-  /** Context size (tokens) at which the CLI compacts its history. Only Codex coordinators use it today. */
+  /** Context size (tokens) at which the CLI compacts its history. Only coordinators use it today. */
   compactAt?: number;
 }
 
@@ -99,16 +99,43 @@ export function coordinatorHerdrKind(product: unknown): RoleKind | null {
   return product === "claude" || product === "codex" ? product : null;
 }
 
-/** CLI arguments that make a long-lived agent compact its history early. Only Codex has a flag for it. */
+/** Claude Code refuses an --autocompact window below this many tokens. */
+export const CLAUDE_MIN_COMPACT_AT = 100_000;
+
+/**
+ * CLI arguments that make a long-lived agent compact its history early. Codex and Claude have a flag.
+ * A Claude value below CLAUDE_MIN_COMPACT_AT gives no flag, so the CLI default applies. agy has no flag:
+ * see compactEnv.
+ */
 export function compactArgs(kind: string, compactAt: number | null | undefined): string[] {
-  if (kind !== "codex" || !tokenCount(compactAt)) return [];
-  return ["-c", `model_auto_compact_token_limit=${compactAt}`];
+  const n = tokenCount(compactAt);
+  if (!n) return [];
+  if (kind === "codex") return ["-c", `model_auto_compact_token_limit=${n}`];
+  if (kind === "claude" && n >= CLAUDE_MIN_COMPACT_AT) return ["--autocompact", String(n)];
+  return [];
+}
+
+/**
+ * Environment that makes a long-lived agent compact its history early. agy reads its compact point only
+ * from AGY_CLI_AUTO_COMPACT_OVERRIDE, and herdr agent.start takes no environment, so this goes on the
+ * pane's shell when the pane is made. A pane that is reused (rotation) keeps the environment it was made with.
+ */
+export function compactEnv(kind: string, compactAt: number | null | undefined): Record<string, string> {
+  const n = tokenCount(compactAt);
+  return kind === "agy" && n ? { AGY_CLI_AUTO_COMPACT_OVERRIDE: String(n) } : {};
+}
+
+/** Environment for a new coordinator pane of `kind`. */
+export function coordinatorPaneEnv(defaults: RoleDefaults, kind: string): Record<string, string> {
+  return compactEnv(kind, defaults.coordinator[kind as RoleKind]?.compactAt);
 }
 
 /**
  * Launch arguments for a coordinator of `kind`: the default model, the effort flag, then the compact limit.
  * A coordinator wakes for every worker notice and re-reads its whole history on each step, so a small
  * compact limit keeps its usage down. Its state lives in the server (op:list, op:health), so little is lost.
+ * Keep compactAt above the rotation threshold (AM_COORD_ROTATE_TOKENS, 150k by default): rotation hands
+ * off from server state when the coordinator is idle, and compaction only catches a turn that runs past it.
  */
 export function coordinatorLaunchArgs(defaults: RoleDefaults, kind: string): string[] {
   const d = defaults.coordinator[kind as RoleKind];

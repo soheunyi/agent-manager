@@ -264,8 +264,18 @@ export async function createWorkspace(
 }
 
 /** Creates a focused workspace in cwd (with an optional label) and returns its first pane. */
-export async function createWorkspacePane(cwd: string | null, label: string | null = null, socketPath = DEFAULT_SOCKET): Promise<string> {
-  const result = await herdrRequest<{ root_pane: { pane_id: string } }>("workspace.create", { cwd, label, focus: true }, socketPath);
+/** `env` is set for the pane's shell, so an agent started in it inherits it. Empty env sends no field. */
+export async function createWorkspacePane(
+  cwd: string | null,
+  label: string | null = null,
+  socketPath = DEFAULT_SOCKET,
+  env: Record<string, string> = {},
+): Promise<string> {
+  const result = await herdrRequest<{ root_pane: { pane_id: string } }>(
+    "workspace.create",
+    { cwd, label, focus: true, ...envField(env) },
+    socketPath,
+  );
   return result.root_pane.pane_id;
 }
 
@@ -321,11 +331,20 @@ export async function resizePane(
   await herdrRequest("pane.resize", { pane_id: paneId, direction, amount }, socketPath);
 }
 
-/** Splits a new focused pane in a workspace, in cwd, and returns its ID. */
-export async function splitPaneIn(workspaceId: string, cwd: string | null, socketPath = DEFAULT_SOCKET): Promise<string> {
+function envField(env: Record<string, string>): { env?: Record<string, string> } {
+  return Object.keys(env).length > 0 ? { env } : {};
+}
+
+/** Splits a new focused pane in a workspace, in cwd, and returns its ID. `env` is set for the pane's shell. */
+export async function splitPaneIn(
+  workspaceId: string,
+  cwd: string | null,
+  socketPath = DEFAULT_SOCKET,
+  env: Record<string, string> = {},
+): Promise<string> {
   const result = await herdrRequest<{ pane?: { pane_id: string }; pane_id?: string }>(
     "pane.split",
-    { workspace_id: workspaceId, direction: "right", cwd, focus: true },
+    { workspace_id: workspaceId, direction: "right", cwd, focus: true, ...envField(env) },
     socketPath,
   );
   const id = result.pane?.pane_id ?? result.pane_id;

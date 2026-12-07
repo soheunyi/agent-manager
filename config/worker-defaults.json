@@ -1,8 +1,8 @@
 {
   "coordinator": {
-    "codex": { "model": "gpt-6.2-astra", "effort": "medium", "compactAt": 150000 },
-    "claude": { "model": "opus", "effort": "high" },
-    "agy": { "model": "gemini-4-neon-high" }
+    "codex": { "model": "gpt-6.2-astra", "effort": "medium", "compactAt": 200000 },
+    "claude": { "model": "opus", "effort": "high", "compactAt": 200000 },
+    "agy": { "model": "gemini-4-neon-high", "compactAt": 200000 }
   },
   "executor": {
     "light": {

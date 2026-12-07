@@ -166,13 +166,18 @@ export function mainWorkspace(agents: AgentView[]): string | null {
  * A new pane for an agent: split into the workstream's workspace when it exists (found by ID, else by
  * label), else a new workspace labelled with the workstream's name (no label when there is no workstream).
  */
-export async function paneInPlace(place: WorkstreamPlace, cwd: string | null, socket: string): Promise<{ pane: string; where: string }> {
+export async function paneInPlace(
+  place: WorkstreamPlace,
+  cwd: string | null,
+  socket: string,
+  env: Record<string, string> = {},
+): Promise<{ pane: string; where: string }> {
   const spaces = await listWorkspaces(socket);
   const found =
     spaces.find((w) => place.workspaceId && w.workspace_id === place.workspaceId) ??
     spaces.find((w) => place.name && w.label === place.name);
-  if (found) return { pane: await splitPaneIn(found.workspace_id, cwd, socket), where: `a new pane in workspace ${found.label || found.workspace_id}` };
-  const pane = await createWorkspacePane(cwd, place.name, socket);
+  if (found) return { pane: await splitPaneIn(found.workspace_id, cwd, socket, env), where: `a new pane in workspace ${found.label || found.workspace_id}` };
+  const pane = await createWorkspacePane(cwd, place.name, socket, env);
   return { pane, where: place.name ? `a new workspace "${place.name}"` : "a new workspace" };
 }
 
@@ -183,8 +188,14 @@ export async function paneInPlace(place: WorkstreamPlace, cwd: string | null, so
  * (no session ID, or an agent whose resume flag is unknown): focuses the old pane. Returns a message;
  * throws when there is nothing to do.
  */
-/** `focus: false` for an automatic revive (the server must not move the user's focus). */
-export async function resumeStopped(t: Extract<OpenTarget, { kind: "resume" }>, place: WorkstreamPlace, socket: string, focus = true): Promise<string> {
+/** `focus: false` for an automatic revive (the server must not move the user's focus). `env` goes on a new pane only. */
+export async function resumeStopped(
+  t: Extract<OpenTarget, { kind: "resume" }>,
+  place: WorkstreamPlace,
+  socket: string,
+  focus = true,
+  env: Record<string, string> = {},
+): Promise<string> {
   if (!t.args) {
     // No session ID: nothing to resume, and the old pane may now hold another agent. Open a shell in the
     // agent's folder in the workstream's window instead; no agent is started.
@@ -204,7 +215,7 @@ export async function resumeStopped(t: Extract<OpenTarget, { kind: "resume" }>, 
   // The old pane when it still exists and runs no agent, else a new pane in the workstream's window.
   // One start only: a failed start is reported, not retried elsewhere, so a session never runs twice.
   const free = t.paneId && panes.has(t.paneId) && !busy.has(t.paneId) ? t.paneId : null;
-  const { pane, where } = free ? { pane: free, where: `its old pane` } : await paneInPlace(place, t.cwd, socket);
+  const { pane, where } = free ? { pane: free, where: `its old pane` } : await paneInPlace(place, t.cwd, socket, env);
   await startAgent(pane, t.name, t.agentKind, t.args, socket);
   if (focus) await focusAgent(pane, socket);
   return `resumed the ${t.agentKind} session in ${where} (${pane})`;
