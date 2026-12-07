@@ -57,7 +57,7 @@ import {
 } from "./herdr.ts";
 import { collect, finalizeKeys, herdrAgentToView, livePaneOf, stoppedHerdrView } from "./snapshot.ts";
 import { readClaudeAppSessions } from "./sources/claudeApp.ts";
-import { confirmClaudeNotice, queueCodexNotice, sendClaudeNotice } from "./desktopNotice.ts";
+import { confirmClaudeNotice, queueCodexNotice, sendClaudeNotice, setMessageViewOrigin } from "./desktopNotice.ts";
 import { idleNoticeEvents, noticeText, coordinatorChanges, safeResumeSession, TAIL_LINES, userAlertText, workerChanges, type Batch, type CoordMemo, type WorkerEvent, type WorkerMemo } from "./health.ts";
 import { readCodexAppThreads } from "./sources/codexApp.ts";
 import { readAgyAppConversations } from "./sources/agyApp.ts";
@@ -1670,6 +1670,8 @@ setInterval(() => {
 
 server.listen(PORT, HOST, () => {
   console.log(`agent-manager on http://${HOST}:${PORT}/?token=${token}`);
+  const address = server.address();
+  if (address && typeof address === "object") setMessageViewOrigin(`http://localhost:${address.port}`);
   for (const h of snapshot.health) {
     let detail = `error: ${h.error}`;
     if (h.ok && h.source === "codex-app") {

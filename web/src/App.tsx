@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import type { AgentSource, AgentStatus, AgentView, ParentSource, Role, Snapshot, SourceHealth } from "../../shared/types.ts";
 import { ROLES } from "../../shared/types.ts";
 import { mostUrgentDescendant, subtreeAgents, type TreeNode } from "../../shared/tree.ts";
-import { takeToken } from "./token.ts";
+import { requestToken, shareToken, takeToken } from "./token.ts";
 import { placeIndex, type Place } from "../../shared/places.ts";
 import {
   addWorkstreamThread,
@@ -112,21 +112,39 @@ function useSnapshot(): { snapshot: Snapshot | null; conn: Conn; fixtureError: s
         setConn("fixture");
       });
     }
-    const token = takeToken();
-    setToken(token);
-    if (!token) {
-      setConn("no-token");
-      return;
-    }
-    // EventSource cannot set headers, so the token goes in the query string (local only).
-    const es = new EventSource(`/api/events?token=${encodeURIComponent(token)}`);
-    es.onopen = () => setConn("live");
-    es.onmessage = (e: MessageEvent<string>) => {
-      setSnapshot(readWireSnapshot(e.data));
-      setConn("live");
+    let alive = true;
+    let es: EventSource | null = null;
+    let stopSharing = () => {};
+    const start = (token: string) => {
+      setToken(token);
+      stopSharing = shareToken(token);
+      // EventSource cannot set headers, so the token goes in the query string (local only).
+      es = new EventSource(`/api/events?token=${encodeURIComponent(token)}`);
+      es.onopen = () => setConn("live");
+      es.onmessage = (e: MessageEvent<string>) => {
+        setSnapshot(readWireSnapshot(e.data));
+        setConn("live");
+      };
+      es.onerror = () => setConn("lost");
     };
-    es.onerror = () => setConn("lost");
-    return () => es.close();
+    const token = takeToken();
+    if (token) start(token);
+    else {
+      // A new tab (for example one opened from a notice link) can borrow the token from an open tab.
+      void requestToken().then((borrowed) => {
+        if (!alive) return;
+        if (borrowed) start(borrowed);
+        else {
+          setToken(null);
+          setConn("no-token");
+        }
+      });
+    }
+    return () => {
+      alive = false;
+      es?.close();
+      stopSharing();
+    };
   }, []);
   return { snapshot, conn, fixtureError, fixtureName };
 }
@@ -524,7 +542,9 @@ export function App() {
       window.history.replaceState(null, "", u.pathname + u.search + u.hash);
     }
   }, []);
-  const messageDialog = openMessage !== null && <InboxMessage id={openMessage} onClose={closeMessage} />;
+  // Wait for the token: React runs the dialog's fetch effect before useSnapshot's effect sets it.
+  const tokenReady = conn === "live" || conn === "lost" || conn === "fixture";
+  const messageDialog = openMessage !== null && tokenReady && <InboxMessage id={openMessage} onClose={closeMessage} />;
   const dismissFocusEvent = () => {
     setFocusEvent(null);
     if (typeof window === "undefined") return;
@@ -819,7 +839,10 @@ export function App() {
       {snapshot && <NotificationStatus now={now} focusEvent={focusEvent} onDismissFocusEvent={dismissFocusEvent} />}
 
       {conn === "no-token" && (
-        <p className="notice">Open the link that the server printed at startup. It contains the access token.</p>
+        <p className="notice">
+          Open the link that the server printed at startup. It contains the access token.
+          {openMessage !== null && ` Then open the link to inbox message #${openMessage} again, while that tab stays open.`}
+        </p>
       )}
 
       {snapshot && (
