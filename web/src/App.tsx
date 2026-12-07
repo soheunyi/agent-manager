@@ -630,7 +630,11 @@ export function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [narrowSurface]);
 
-  const clearSelectedIdeas = () => setSelectedIdeaByWs({});
+  // Clearing the selection also drops a page scroll still in flight for the old idea.
+  const clearSelectedIdeas = () => {
+    cancelIdeaScroll();
+    setSelectedIdeaByWs({});
+  };
 
   const toggleNarrowDrawer = (target: "nav" | "activity") => {
     const next = nextNarrowSurface(narrowSurface, target);

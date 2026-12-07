@@ -9,6 +9,8 @@
 // - All 4 fixture scenarios (ordinary, pending approval, done-with-open-descendant, 30-leaf wide map)
 // - All views (Workstreams, IdeaMap, AdvisoryBoard, Timeline, All sessions, Usage, Classic fallback)
 // - Selection, keyboard focus, and unsent draft preservation across simulated SSE refreshes
+// - Rail pick of a hidden done idea, Hide done staying off, inspector close keeping the camera,
+//   and a narrow drawer reopen cancelling the pending page scroll
 
 import http from "node:http";
 import fs from "node:fs";
@@ -290,7 +292,7 @@ async function main() {
     );
     const failClosedText = await cdp.evalJs(`document.querySelector('[role="alert"]').textContent`);
     assert(failClosedText.includes('dataset "missing"'), `Unexpected fail-closed message: ${failClosedText}`);
-    console.log("PASS [1/7] Fail-closed missing fixture check");
+    console.log("PASS [1/8] Fail-closed missing fixture check");
 
     // 2. Load default fixture and verify zero live requests
     await setViewport(cdp, 1440, 900);
@@ -342,7 +344,7 @@ async function main() {
       }
       viewportResults.push(`${w}px: mode=${metrics.mode} (center=${metrics.layoutWidth}px, overflow=${metrics.overflow})`);
     }
-    console.log("PASS [2/7] Multi-viewport overflow & center-width inspector:", viewportResults.join(" | "));
+    console.log("PASS [2/8] Multi-viewport overflow & center-width inspector:", viewportResults.join(" | "));
 
     // 4. Narrow-screen single active detail surface + Escape + Pending approval + 30-leaf at 360px
     await setViewport(cdp, 360, 780);
@@ -407,7 +409,7 @@ async function main() {
     // Verify Escape closes inspector
     await cdp.evalJs(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
     await waitFor(() => cdp.evalJs(`document.querySelectorAll('.idea-panel').length === 0`), "Escape closed inspector");
-    console.log("PASS [3/7] Narrow-screen single-surface, pending approvals, 30-leaf map, and Escape checks");
+    console.log("PASS [3/8] Narrow-screen single-surface, pending approvals, 30-leaf map, and Escape checks");
 
     // 5. Done-with-open-descendant + Advisory Board + Timeline + All sessions + Classic fallback
     await setViewport(cdp, 1440, 900);
@@ -454,7 +456,7 @@ async function main() {
     await waitFor(() => cdp.evalJs(`document.querySelector('.page')?.getAttribute('data-shell-mode') === 'classic'`), "Classic full-width fallback active");
     await cdp.evalJs(`document.querySelector('.shell-toggle-btn').click()`);
     await waitFor(() => cdp.evalJs(`document.querySelector('.page')?.getAttribute('data-shell-mode') === 'atlas'`), "Atlas 3-column restored");
-    console.log("PASS [4/7] Done-with-open-descendant, Advisory Board, Timeline, All sessions, and Classic fallback");
+    console.log("PASS [4/8] Done-with-open-descendant, Advisory Board, Timeline, All sessions, and Classic fallback");
 
     // 6. Selection, focus, and unsent draft preservation across simulated SSE snapshot refreshes
     await setViewport(cdp, 1440, 900);
@@ -507,9 +509,76 @@ async function main() {
     assert(preserved.descValue === "unsent inspector draft 123", `Inspector draft lost: ${preserved.descValue}`);
     assert(preserved.focusPreserved, "Keyboard focus lost during snapshot refresh");
     assert(preserved.routerValue === "unsent router draft 456", `Router draft lost: ${preserved.routerValue}`);
-    console.log("PASS [5/7] Selection, focus, and unsent drafts preserved across live refresh");
+    console.log("PASS [5/8] Selection, focus, and unsent drafts preserved across live refresh");
 
-    // 7. Strict zero live side effects check
+    // 7. Rail picks of a hidden done idea, Hide done, inspector close, and a superseded narrow scroll
+    await setViewport(cdp, 1440, 900);
+    await cdp.evalJs(`[...document.querySelectorAll('.atlas-rail-ws-btn')].find(b => b.textContent.includes('Done Parent With Open Child')).click()`);
+    await waitFor(
+      () => cdp.evalJs(`[...document.querySelectorAll('.atlas-rail-idea-btn')].some(b => b.textContent.includes('Archived Scratch Experiment'))`),
+      "Done leaf listed in rail",
+    );
+    await cdp.evalJs(`[...document.querySelectorAll('.atlas-rail-idea-btn')].find(b => b.textContent.includes('Archived Scratch Experiment')).click()`);
+    await waitFor(
+      () => cdp.evalJs(`Boolean(document.querySelector('#ws-card-ws-done-desc .idea-panel')) && [...document.querySelectorAll('#ws-card-ws-done-desc .idea-name')].some(e => e.textContent.includes('Done Leaf'))`),
+      "Rail pick of a hidden done idea reveals it and opens its panel",
+    );
+    assert(await cdp.evalJs(`localStorage.getItem('am-ideas-show-done') === 'true'`), "Show done not turned on for a rail pick of a hidden done idea");
+    await cdp.evalJs(`document.querySelector('#ws-card-ws-done-desc button.link[aria-pressed="true"]').click()`);
+    await waitFor(
+      () => cdp.evalJs(`!document.querySelector('#ws-card-ws-done-desc .idea-panel') && ![...document.querySelectorAll('#ws-card-ws-done-desc .idea-name')].some(e => e.textContent.includes('Done Leaf'))`),
+      "Hide done hides the selected done idea and closes its panel",
+    );
+    await new Promise((r) => setTimeout(r, 500));
+    const hideDone = await cdp.evalJs(`({
+      stored: localStorage.getItem('am-ideas-show-done'),
+      doneLeafShown: [...document.querySelectorAll('#ws-card-ws-done-desc .idea-name')].some(e => e.textContent.includes('Done Leaf')),
+      pressed: document.querySelector('#ws-card-ws-done-desc button.link[aria-pressed]')?.getAttribute('aria-pressed'),
+    })`);
+    assert(hideDone.stored === "false" && !hideDone.doneLeafShown && hideDone.pressed === "false", `Hide done turned itself back on: ${JSON.stringify(hideDone)}`);
+
+    const mapTransform = `document.querySelector('#ws-card-ws-wide-30 .react-flow__viewport')?.style.transform`;
+    await cdp.evalJs(`[...document.querySelectorAll('.atlas-rail-idea-btn')].find(b => b.textContent.includes('Leaf 1.2: Check case 2')).click()`);
+    await waitFor(() => cdp.evalJs(`Boolean(document.querySelector('#ws-card-ws-wide-30 .idea-panel'))`), "Wide-map inspector open from rail");
+    await new Promise((r) => setTimeout(r, 800));
+    const openTransform = await cdp.evalJs(mapTransform);
+    await cdp.evalJs(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+    await waitFor(() => cdp.evalJs(`!document.querySelector('#ws-card-ws-wide-30 .idea-panel')`), "Escape closed wide-map inspector");
+    await new Promise((r) => setTimeout(r, 800));
+    const closedTransform = await cdp.evalJs(mapTransform);
+    assert(openTransform && openTransform === closedTransform, `Closing the inspector moved the map camera: ${openTransform} -> ${closedTransform}`);
+
+    // Narrow: reopening a drawer right after a drawer pick clears the selection, so the pick's
+    // pending page scroll must not run.
+    await setViewport(cdp, 820, 900);
+    const staleScroll = await cdp.evalJs(`(async () => {
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      const frame = () => new Promise((r) => requestAnimationFrame(r));
+      const results = {};
+      for (const reopen of ['Open navigation', 'Open activity panel']) {
+        window.scrollTo(0, 0);
+        document.querySelector('button[aria-label="Open navigation"]').click();
+        await sleep(300);
+        [...document.querySelectorAll('.atlas-drawer .atlas-rail-idea-btn')].find(b => b.textContent.includes('Leaf 1.2: Check case 2')).click();
+        await frame();
+        const orig = window.scrollTo;
+        let calls = 0;
+        window.scrollTo = (...args) => { calls += 1; return orig.apply(window, args); };
+        document.querySelector('button[aria-label="' + reopen + '"]').click();
+        await sleep(800);
+        window.scrollTo = orig;
+        results[reopen] = { calls, panelOpen: Boolean(document.querySelector('.idea-panel')) };
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        await sleep(200);
+      }
+      return results;
+    })()`);
+    for (const [reopen, r] of Object.entries(staleScroll)) {
+      assert(r.calls === 0 && !r.panelOpen, `Stale idea scroll ran after "${reopen}" at 820px: ${JSON.stringify(r)}`);
+    }
+    console.log("PASS [6/8] Rail pick reveals a hidden done idea, Hide done stays off, inspector close keeps the camera, drawer reopen cancels the pending scroll");
+
+    // 8. Strict zero live side effects check
     const liveLeaks = requests.filter((u) => {
       if (u.startsWith("data:") || u.startsWith("blob:")) return false;
       const parsed = new URL(u);
@@ -518,9 +587,9 @@ async function main() {
     assert(liveLeaks.length === 0, `Live network leaks detected: ${JSON.stringify(liveLeaks)}`);
     assert(pageErrors.length === 0, `Uncaught page errors: ${JSON.stringify(pageErrors)}`);
     assert(consoleErrors.length === 0, `Console errors: ${JSON.stringify(consoleErrors)}`);
-    console.log(`PASS [6/7] Zero live side effects (${requests.length} static fixture requests only, 0 /api calls, 0 errors)`);
+    console.log(`PASS [7/8] Zero live side effects (${requests.length} static fixture requests only, 0 /api calls, 0 errors)`);
 
-    // 7. Normal dist/web build: the Atlas shell is live (saved am-shell-mode="atlas" is honored),
+    // 9. Normal dist/web build: the Atlas shell is live (saved am-shell-mode="atlas" is honored),
     //    and the toggle switches to the Classic full-width view and back.
     const normalRequests = [];
     cdp.on("Network.requestWillBeSent", (p) => {
@@ -565,7 +634,7 @@ async function main() {
     assert(normalLeaks.length === 0, `Normal-build regression leaked requests outside synthetic server: ${JSON.stringify(normalLeaks)}`);
     assert(pageErrors.length === 0, `Uncaught page errors after normal build check: ${JSON.stringify(pageErrors)}`);
     assert(consoleErrors.length === 0, `Console errors after normal build check: ${JSON.stringify(consoleErrors)}`);
-    console.log("PASS [7/7] Normal dist/web build serves the live Atlas shell (saved pref honored, Classic toggle both ways, synthetic SSE verified)");
+    console.log("PASS [8/8] Normal dist/web build serves the live Atlas shell (saved pref honored, Classic toggle both ways, synthetic SSE verified)");
   } finally {
     proc.kill("SIGTERM");
     await new Promise((r) => {
