@@ -14,6 +14,20 @@ Rules:
 - If a command returns an error, tell the user the error text and retry at most once.
 - A Claude Task subagent must not use this skill (it shares its parent's environment).
 
+## Roles
+
+Every agent has one place. Find yours in section 5.
+
+| Place | Owns | Does | Does not |
+|---|---|---|---|
+| Main | The user's view of the whole workstream | Discusses ideas and plans with the user, answers questions, brainstorms, watches progress | Implement work that an idea already owns |
+| Idea thread | One idea on the map | Discusses and does the work for that idea with the user; asks the coordinator for agent work | Work on other ideas; message other idea threads or workers |
+| Coordinator | The idea map and the workers | Routes work to ideas, dispatches and follows workers, records findings, proposes map changes | Do the work itself |
+| Worker | One brief from the coordinator | Does the brief, then ends with a summary of what changed and what is not done | Start other agents; write to the map; message the user's threads |
+| Subagent | One task from its parent | Returns its result to its parent | Use this skill |
+
+Send work to the place that owns it. If you get a request that another place owns, tell the user in one sentence where it belongs, send it to the coordinator, and continue in your own role. If the user explicitly says to do it here, do it.
+
 ## 1. Set the variables
 
 Run once per shell before other commands:
@@ -30,13 +44,13 @@ echo "me: ${ME:-unknown}"
 ```
 
 - Codex (herdr or desktop app): keep `codex-thread:<thread id>`; never use `$HERDR_PANE_ID` (it can name another agent's pane). If a reply says to use your pane ID, set `ME` to the herdr pane ID from your first prompt.
-- If `ME` is empty, do not use sections 3, 4, or the `whoami`/`inbox` calls in section 5; tell the user the Agent Manager cannot identify this agent (they can set the task in the page). Directing a coordinator with `herdr` in section 5 does not need `ME`.
+- If `ME` is empty, do not use sections 3, 4, or the `whoami`/`inbox` calls in `idea.md`; tell the user the Agent Manager cannot identify this agent (they can set the task in the page). Directing a coordinator with `herdr` (in `idea.md`) does not need `ME`.
 
 Use `localhost`, not `127.0.0.1` (sandboxes block bare IPs). In Antigravity (the app or the `agy` CLI), its proxy refuses `localhost:7777` (HTTP 403 or `"Port 7777 not allowed for HTTP"`), so always add `--noproxy localhost` to `curl` calls to `$AM`; the user allows this. In other apps, if a sandbox blocks a call to `$AM` or `herdr` (refused, cannot connect, or HTTP 403), run only that command again outside the sandbox for user approval, and in that approved command you may add `--noproxy localhost` to `$AM` calls. Never use `--noproxy` for other hosts, and do not change proxy variables or try another address. If `curl` still cannot connect, tell the user and do not start the server yourself.
 
 ## 2. See the agents of your workstream (read only)
 
-Each agent has a place (Main, idea thread, coordinator, worker, or subagent). List all agents with pane ID, status, title, and task:
+List all agents with pane ID, status, title, and task:
 
 ```sh
 curl -sS "$AM/api/snapshot" -H "$AM_AUTH" | jq -r '.agents[] | [(.herdr.paneId // .stopped.paneId // .key), .status, .title, (.task.text // "")] | @tsv'
@@ -71,42 +85,15 @@ Result `outcome`:
 - `queued`: stored for desktop pickup. Send only once: even if `codexNotice` or `claudeNotice` is `unconfirmed`, the inbox holds the message.
 - `error`: not delivered; tell the user the `error` cause and do not send again by a different route.
 
-## 5. Desktop threads (Main, idea threads, and directing a coordinator)
+## 5. Read your role guide
 
-Desktop apps only (Claude, Codex, or Antigravity app, not a herdr pane; `herdr`'s own skill does not apply outside a pane).
+Each place has its own guide in this skill folder. Read yours now (Codex: `cat ~/.agents/skills/agent-manager/<file>`):
 
-Find your workstream, idea (`name`, `status`, `description`), `isMain`, and coordinator (with herdr `pane`), read only:
+| You are | How you know | Read |
+|---|---|---|
+| Main | `whoami` returns `isMain: true` | `main.md`, then `idea.md` |
+| Idea thread | `whoami` returns `place: "idea"` | `idea.md` |
+| Coordinator | Your first prompt says you coordinate a workstream | `coordinator.md` |
+| Worker | You are a herdr pane with a brief from the coordinator | `worker.md` |
 
-```sh
-curl -sS "$AM/api/act/whoami?agent=$(jq -rn --arg m "$ME" '$m|@uri')" -H "$AM_AUTH" | jq .
-```
-
-Older servers return the coordinator in the `orchestrator` field of `whoami`.
-
-Direct the coordinator in herdr (get `<pane ID>`, for example `w6:p1`, from `whoami`, the user, or section 2):
-
-```sh
-herdr agent prompt <pane ID> "<task>" --wait   # 1. send task and wait until done
-herdr agent read <pane ID> --lines 80           # 2. read reply
-herdr agent wait <pane ID> --timeout 600000     # 3. if still working, wait & read again
-herdr agent read <pane ID> --lines 80
-```
-
-Inbox: queued messages auto-inject into prompts as `[Agent Manager]`. Do not check the inbox at the start of each turn. Run once only if `[Agent Manager] Inbox message #N is waiting.` arrives without the messages, or if the user asks (empty means already picked up; marks messages read), then reply to the sender's ref via section 4:
-
-```sh
-curl -sS "$AM/api/act/inbox?agent=$(jq -rn --arg m "$ME" '$m|@uri')" -H "$AM_AUTH" | jq -r .text
-```
-
-Rules:
-
-- Talk only to your workstream's coordinator (via `herdr` above with its `pane`, or section 4; or a user-named agent if it is a coordinator). Do not message other idea agents or workers directly.
-- Each message wakes the coordinator and costs a full turn. Message it only to request agent work, answer its question, or give a decision it waits for; put several in one message. Do not send progress reports, summaries of your own work, thanks, or "done/merged/restarted" notes.
-- Ask the coordinator for work that needs agents (runs, experiments, reviews). Do not start, split, prompt, wait on, or close worker agents yourself (`herdr agent start`, `herdr pane split`, `herdr agent prompt` or `herdr agent wait` to a worker, `herdr pane close`), even when the user asks you to "spawn", "start", or "use" workers: forward that request to your coordinator and report its result. If `coordinator` is null, tell the user to start one on the workstream card and do not act as one.
-- Nothing wakes you when `herdr` finishes: wait and read in the same turn before answering the user. If `herdr` reports the agent is blocked at an approval or question, tell the user; do not answer with `herdr agent send-keys`. If your command time limit stops a wait, tell the user and wait again when asked.
-- Report to the user in plain language (what you found and need); do not paste messages between agents.
-- Do not write to the idea map yourself; ask the coordinator to propose a new idea or status change (the user approves it on the map).
-
-## 6. Coordinator only
-
-Coordinators only: read `coordinator.md` in this skill folder now (Codex: `cat ~/.agents/skills/agent-manager/coordinator.md`) for worker dispatch and the idea map. Other agents do not need it.
+Run `whoami` with the command in `idea.md` if you do not know your place.
