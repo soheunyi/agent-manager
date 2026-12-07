@@ -318,7 +318,8 @@ export class TranscriptIndexer {
       if (this.running || this.rebuildPending) return;
       try {
         const report = await this.scanOnce();
-        if (report.messagesInserted > 0 && onUpdate) onUpdate();
+        // A completion or interruption can change status without inserting a message.
+        if (report.filesScanned > 0) onUpdate?.();
       } catch (err) {
         console.error("transcript indexer pass failed:", err);
       }

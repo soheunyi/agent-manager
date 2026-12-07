@@ -323,16 +323,17 @@ describe("Status Dots & Seen Signals (PR 1)", () => {
     reg.close();
   });
 
-  it("expires unanswered human prompts and Claude turn edges even with fresh app activity", async () => {
+  it("requires a fresh unanswered prompt before showing a Claude desktop session as working", async () => {
     const dir = makeTmpDir();
     const reg = new Registry(":memory:");
     const indexer = new TranscriptIndexer(reg.transcripts, { claudeDir: dir, codexDir: path.join(dir, "codex"), now: () => NOW });
     fs.writeFileSync(path.join(dir, "prompt.jsonl"), claudeLine("u", "prompt", "user", "review", NOW) + "\n");
-    fs.writeFileSync(path.join(dir, "edge.jsonl"), claudeLine("a", "edge", "assistant", "finished", NOW - 1000) + "\n");
+    fs.writeFileSync(path.join(dir, "edge.jsonl"), claudeLine("a", "edge", "assistant", "finished", NOW - 18) + "\n");
     await indexer.scanOnce();
     for (const sid of ["prompt", "edge", "not-indexed"]) {
       const agent = claudeRecordToView({ sessionId: sid, cliSessionId: sid, lastTurnEdgeAt: sid === "prompt" ? undefined : NOW }, NOW)!;
-      for (const [now, active] of [[NOW, true], [NOW + 30 * 60_000, false]] as const) {
+      for (const now of [NOW, NOW + 29 * 60_000, NOW + 30 * 60_000]) {
+        const active = sid === "prompt" && now < NOW + 30 * 60_000;
         agent.lastActivityAt = now;
         const triage = reg.transcripts.triageSnapshot([agent], { now });
         expect(triage.byAgentKey[agent.key]?.turnInProgress, sid).toBe(active);

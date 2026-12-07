@@ -1155,7 +1155,7 @@ export interface SessionAttentionView {
   effectiveSeenAt?: number;
   /** True when an assistant turn finished after the effective seen moment (before role/eligibility gating). */
   unseenAssistant?: boolean;
-  /** True when a turn is inferred in progress from transcript turn edges / Claude lastTurnEdgeAt. */
+  /** True for a working Herdr pane or a fresh, unanswered transcript prompt. */
   turnInProgress?: boolean;
 }
 
