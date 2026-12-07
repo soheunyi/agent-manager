@@ -75,7 +75,7 @@ import { readUsage } from "./usage.ts";
 import { authAlertText, authAlerts, authErrorIn, mergeAuth, providerOfKind, type PaneAuth } from "./health.ts";
 import { handoff, ideaAction, managerMessage, resolveAgentRef, sendIdeaToCoordinator, sendMessage, setTask, whoAmI, type ActionContext } from "./actions.ts";
 import { createDispatchRuntime, DispatchError } from "./dispatch.ts";
-import { loadRoleDefaults, coordinatorHerdrKind, coordinatorLaunchArgs, coordinatorPaneEnv } from "./roleDefaults.ts";
+import { loadRoleDefaults, compactArgs, coordinatorHerdrKind, coordinatorLaunchArgs, coordinatorPaneEnv, type RoleKind } from "./roleDefaults.ts";
 import {
   buildCoordinatorHandoff,
   loadCoordinatorRotationConfig,
@@ -609,7 +609,11 @@ async function reviveCoordinator(s: Snapshot, ws: WorkstreamView, orch: AgentVie
   const sid = safeResumeSession(orch);
   if (!target || target.kind !== "resume" || !sid) return void fail("cannot be resumed automatically (no verified session ID)");
   try {
-    const msg = await resumeStopped({ ...target, session: sid, args: resumeArgs(orch.kind, sid) }, workstreamPlace(orch), HERDR_SOCKET, false);
+    // Keep the coordinator's compact limit across a revive: a flag for Claude and Codex, pane env for agy.
+    const base = resumeArgs(orch.kind, sid);
+    const args = base ? [...base, ...compactArgs(orch.kind, roleDefaults.coordinator[orch.kind as RoleKind]?.compactAt)] : null;
+    const env = coordinatorPaneEnv(roleDefaults, orch.kind);
+    const msg = await resumeStopped({ ...target, session: sid, args }, workstreamPlace(orch), HERDR_SOCKET, false, env);
     console.log(`coordinator of ${ws.name}: ${msg}`);
   } catch (err) {
     await fail(`the server could not resume it (${err instanceof Error ? err.message : String(err)})`);
