@@ -1187,9 +1187,11 @@ export class Registry {
         const livePaneRow = findLivePaneRow(h.paneId);
         const codexContradicted = (() => {
           if (product !== "codex" || !livePaneRow?.agent_session) return false;
-          const paneTitle = titleName(v.title).trim();
-          const isPlaceholder = !paneTitle || v.title === h.paneId || v.title === `herdr:${h.paneId}`;
-          if (isPlaceholder) return false;
+          // Named panes display the herdr alias even when Codex publishes a different chat title.
+          // An alias alone gives no evidence that the retained session changed.
+          if (!h.terminalTitle && v.title === h.name) return false;
+          const paneTitle = titleName(h.terminalTitle || v.title).trim();
+          if (!paneTitle || paneTitle === h.paneId || paneTitle === `herdr:${h.paneId}`) return false;
           const knownName = codexNames.get(livePaneRow.agent_session);
           return knownName !== undefined && knownName.trim() !== paneTitle;
         })();
