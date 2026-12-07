@@ -390,17 +390,17 @@ describe("Fix 5: late request lifecycle", () => {
     h.setPromptError("w8:pA", new HerdrError("agent_blocked", "blocked on confirmation"));
     h.setPromptError("w8:pB", new HerdrError("agent_blocked", "blocked on confirmation"));
     const { message: u1 } = h.reg.boards.postUserMessage(h.topic.id, { text: "Live timer on late", mode: "around" }, Date.now());
-    await onUserBoardMessage(h.ctx, h.topic.id, u1, { mode: "around", timeoutMs: 40, flow: h.flowOpts });
+    // Long enough that the live timer cannot fire before the "late" checks below, even under load.
+    await onUserBoardMessage(h.ctx, h.topic.id, u1, { mode: "around", timeoutMs: 1_000, flow: h.flowOpts });
 
     // All 3 seats failed prompt delivery -> all marked late immediately, still outstanding.
     expect(h.reg.boards.listOpenRequests(h.topic.id).map((r) => r.status)).toEqual(["late", "late", "late"]);
     expect(h.reg.boards.listMessages(h.topic.id).filter((m) => m.kind === "no-answer")).toHaveLength(0);
 
-    await new Promise((r) => setTimeout(r, 100));
-    expect(h.reg.boards.listOpenRequests(h.topic.id)).toHaveLength(0);
+    await expect.poll(() => h.reg.boards.listOpenRequests(h.topic.id), { timeout: 5_000, interval: 20 }).toHaveLength(0);
     expect(h.reg.boards.listRounds(h.topic.id)[0]!.status).toBe("timed_out");
     expect(h.reg.boards.listMessages(h.topic.id).filter((m) => m.kind === "no-answer")).toHaveLength(3);
-  });
+  }, 15_000);
 
   it("preserves interruptTopic cancellation and stale-event guards when requests are late", async () => {
     const h = createLateHarness({ initialTime: 5000 });

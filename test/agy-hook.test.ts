@@ -9,6 +9,10 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { PLUGIN_DIR } from "../scripts/skill.ts";
 
+// Each hook case starts a fresh node process. Under a full parallel suite one start can take
+// over a second, so the default 5 s budget is too tight for tests that start several.
+const SPAWN_TEST_TIMEOUT_MS = 20_000;
+
 const dirs: string[] = [];
 const servers: http.Server[] = [];
 
@@ -98,7 +102,7 @@ describe("Antigravity PreInvocation plugin hook", () => {
       expect(res.stderr).toBe("");
       expect(res.stdout).not.toContain("secret-token-xyz");
     }
-  });
+  }, SPAWN_TEST_TIMEOUT_MS);
 
   it("fails open with {} when the Agent Manager is unavailable, returns an error, or times out", async () => {
     const token = "super-secret-bearer-token";
@@ -135,7 +139,7 @@ describe("Antigravity PreInvocation plugin hook", () => {
     expect(JSON.parse(r3.stdout)).toEqual({});
     expect(elapsed).toBeLessThan(4000);
     expect(r3.stdout + r3.stderr).not.toContain(token);
-  });
+  }, SPAWN_TEST_TIMEOUT_MS);
 
   it("fetches exact agy-app:<id> inbox, injects sender-labeled userMessage once, and returns {} on repeated invocations", async () => {
     const token = "tok-never-leak-9876";
