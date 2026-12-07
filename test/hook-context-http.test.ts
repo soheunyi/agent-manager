@@ -183,7 +183,15 @@ it("keeps legacy and peek inbox reads separate from hook binding state", async (
 
     queue(claude.id, "Claude first turn");
     expect(await runHook("claude", "claude-cli", env)).toMatch(/place=main[^\n]*\n\n[\s\S]+Claude first turn/);
-    expect(await runHook("agy", session, env)).toMatch(/workstream="Antigravity" place=main/);
+    expect(await runHook("claude", "claude-cli", env)).toBe("");
+
+    const agyInbox = `/api/act/inbox?agent=${encodeURIComponent(agy.key)}&context=1`;
+    expect(await request(agyInbox)).not.toHaveProperty("contextHeader");
+    queue(agy.id, "Antigravity first turn");
+    const agyPeek = await request(agyInbox + "&peek=1");
+    expect(agyPeek.messages).toMatchObject([{ text: "Antigravity first turn" }]);
+    expect(agyPeek.text).toContain("Antigravity first turn");
+    expect(await runHook("agy", session, env)).toBe(agyPeek.text);
     expect(await runHook("agy", session, env)).toBe("");
   } finally {
     server.kill();
