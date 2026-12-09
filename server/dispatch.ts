@@ -468,7 +468,7 @@ function findFollowUpSlot(slots: readonly DispatchSlot[], f: DispatchFollowUp): 
     if (!t) return null;
     return (
       slotForPane(slots, t) ??
-      find((s) => Boolean(s.sessionId) && s.sessionId === t) ??
+      find((s) => Boolean(s.sessionId) && (s.sessionId === t || `${herdrProduct(s.kind ?? null)}:${s.sessionId}` === t)) ??
       find((s) => Boolean(s.agentId) && s.agentId === t) ??
       find((s) => {
         const meta = slotLastTaskMeta(s);
@@ -512,11 +512,11 @@ export function stoppedRestoreTarget(
   if (!follow) return;
   const target = (follow.sessionId || follow.target || follow.pane || follow.label || follow.task)?.trim();
   if (!target) return;
+  const live = findFollowUpSlot(slots.filter(slot => slot.state !== "stopped"), follow);
+  if (live) return;
   const ids = new Set(history.filter(row => row.workstream_id === workstreamId).map(row => row.agent_id));
   const stopped = agents.filter(a => a.stopped && ids.has(a.id));
-  const exact = stopped.filter(a => a.id === target || a.key === target || a.stopped!.agentSession === target);
-  const live = findFollowUpSlot(slots, follow);
-  if (!exact.length && live && live.state !== "stopped" && live.pane !== target) return;
+  const exact = stopped.filter(a => a.id === target || a.key === target || safeResumeSession(a) === target);
   const matches = exact.length ? exact : stopped.filter(a => a.ideaLabel === request.label &&
     (a.ideaId ?? workstreamId) === request.idea && (a.ideaLabel === target || a.stopped!.paneId === target));
   if (!matches.length) return;
@@ -625,11 +625,17 @@ function decideDispatchCore(input: DecideDispatchInput, tierOut: { value?: Requi
   if (input.request.restore) {
     const { kind, sessionId } = input.request.restore;
     if (askedKind && askedKind !== kind) throw new DispatchError(409, "restore_provider", "resume requires the original provider");
+    if (input.usage.find(u => u.provider === kind)?.authError) {
+      throw new DispatchError(409, "restore_auth", "sign in to the original provider before resuming this worker");
+    }
     if (liveSlots.some(s => s.sessionId === sessionId && normalizeWorkerKind(s.kind) === kind)) {
       throw new DispatchError(409, "session_running", "the requested session already has a live worker");
     }
     if (liveSlots.length >= cap) return { action: "queue", reason: "waiting for space to restore a stopped session" };
-    return { action: "new-slot", kind, model: null };
+    const tier = resolveTier(askedTier, kind, input, askedModel);
+    const model = askedModel ?? (askedTier ? input.defaults?.[tier.tier]?.[kind]?.model : null) ?? null;
+    if (askedTier && !model) throw new DispatchError(409, "restore_tier", "no model is configured for the requested restore tier");
+    return { action: "new-slot", kind, model, ...(askedTier ? tier : {}) };
   }
   if (followUp && !followUpSlot) {
     throw new DispatchError(409, "unknown_follow_up", "cannot find a verified session for this follow-up; check the worker in health");
@@ -1068,6 +1074,7 @@ export interface AssignWorkerInput {
 }
 
 export interface DispatchExecutor {
+  verifyRestore?(restore: NonNullable<DispatchRequest["restore"]>, idea: string): void;
   splitWorkerPane(input: SplitWorkerPaneInput): Promise<{ paneId: string } | string>;
   verifyOccupant?(input: VerifyOccupantInput): Promise<void>;
   startInPane(input: StartInPaneInput): Promise<StartInPaneResult | void>;
@@ -1193,6 +1200,7 @@ export interface SlotReservation {
    * existing pane). Held conservatively as unavailable and counted toward cap until cleared.
    */
   status: "busy" | "failed_occupied";
+  checkRestorePane?: boolean;
   kind: WorkerKind;
   model: string | null;
   launchArgs: string[];
@@ -1323,6 +1331,12 @@ export class DispatchCoordinator {
 
     for (const [pane, res] of [...map.entries()]) {
       const snap = byPane.get(pane);
+      if (res.checkRestorePane) {
+        // Only a fresh Herdr inventory can clear an uncertain restore. A reused pane may still
+        // have stopped dispatch rows, or an unrelated session that never received an assignment.
+        overlaid.set(pane, this.reservationAsSlot(res, snap ?? null));
+        continue;
+      }
       if (!snap) {
         if (!res.isNewSlot || res.observedInSnapshot) {
           // Existing or previously-observed pane is no longer listed -> closed/removed.
@@ -1503,6 +1517,11 @@ export class DispatchCoordinator {
       return decision.pane;
     }
 
+    const restore = ctx.request.restore;
+    const args = restore ? resumeArgs(restore.kind, restore.sessionId) : [];
+    if (!args) throw new DispatchError(409, "invalid_session", "invalid worker resume session");
+    if (!restore || decision.model || decision.tier) args.push(...this.launchArgsFor(decision.kind, decision.model, decision.tier));
+
     let paneId: string;
     let replaceExisting: boolean;
     let isNewSlot: boolean;
@@ -1536,9 +1555,6 @@ export class DispatchCoordinator {
     const baseline = raw
       ? { state: raw.state, idleSince: raw.idleSince, sessionId: raw.sessionId ?? null }
       : null;
-    const restore = ctx.request.restore;
-    const args = restore ? resumeArgs(restore.kind, restore.sessionId) : this.launchArgsFor(decision.kind, decision.model, decision.tier);
-    if (!args) throw new DispatchError(409, "invalid_session", "invalid worker resume session");
     let started: StartInPaneResult | void = undefined;
 
     try {
@@ -1586,19 +1602,21 @@ export class DispatchCoordinator {
       const promptText = buildDispatchPrompt(ctx.request.brief, decision.handoff);
       await this.executor.prompt(paneId, promptText);
     } catch (err) {
+      if (restore && err instanceof DispatchError && err.code === "restore_conflict") throw err;
       // Split already created a pane or startInPane already disrupted the existing pane:
       // hold a conservative reservation so concurrent/subsequent calls neither reuse it nor exceed cap.
       this.recordReservation({
         pane: paneId,
         workstreamId: ctx.workstreamId,
         status: "failed_occupied",
+        checkRestorePane: Boolean(restore),
         kind: decision.kind,
         model: decision.model,
         launchArgs: args,
         label: ctx.request.label,
         idea: ctx.request.idea,
         agentId: started?.agentId ?? null,
-        sessionId: started?.sessionId ?? null,
+        sessionId: started?.sessionId ?? restore?.sessionId ?? null,
         reservedAt: ctx.now,
         isNewSlot,
         observedInSnapshot: Boolean(raw),
@@ -1640,6 +1658,7 @@ export class DispatchCoordinator {
       const effectiveSlots = this.reconcile(input.workstreamId, input.slots);
       let decision: DispatchDecision;
       try {
+        if (head.request.restore) this.executor.verifyRestore?.(head.request.restore, head.request.idea);
         decision = decideDispatch({
           slots: effectiveSlots,
           request: head.request,
@@ -1652,7 +1671,8 @@ export class DispatchCoordinator {
       } catch (err) {
         if (!(err instanceof DispatchError)) throw err;
         this.queue.shift(input.workstreamId);
-        failed = { item: head, error: err.message };
+        failed ??= { item: head, error: err.message };
+        if (head.request.restore) continue;
         break;
       }
 
@@ -1677,7 +1697,12 @@ export class DispatchCoordinator {
         this.queue.shift(input.workstreamId);
         dispatched.push({ item: head, paneId, decision: effectiveDecision });
       } catch (err) {
-        failed = { item: head, error: err instanceof Error ? err.message : String(err) };
+        failed ??= { item: head, error: err instanceof Error ? err.message : String(err) };
+        // The launch may have succeeded even if verification or prompting failed. Never replay it.
+        if (head.request.restore) {
+          this.queue.shift(input.workstreamId);
+          continue;
+        }
         break;
       }
     }
@@ -1714,6 +1739,7 @@ export class DispatchCoordinator {
           throw new DispatchError(409, "review_deferred", "review deferred: two review workers are active");
         }
       }
+      if (input.request.restore) this.executor.verifyRestore?.(input.request.restore, input.request.idea);
       const decision = decideDispatch({
         slots: effectiveSlots,
         request: input.request,
@@ -1775,7 +1801,7 @@ export interface DispatchedWorkerRow {
 
 export interface DispatchRegistry {
   markDispatched(agentId: string, workstreamId: string, label: string | null, task: string | null, now?: number): void;
-  dispatchedWorkers(workstreamId?: string): DispatchedWorkerRow[];
+  dispatchedWorkers(workstreamId?: string, includeClosed?: boolean): DispatchedWorkerRow[];
   closeDispatched(agentId: string, now?: number): void;
 }
 
@@ -1789,7 +1815,7 @@ export function dispatchRegistryOf(reg: Registry): DispatchRegistry | null {
     return {
       markDispatched: (agentId, workstreamId, label, task, now) =>
         candidate.markDispatched!(agentId, workstreamId, label, task, now),
-      dispatchedWorkers: (workstreamId) => candidate.dispatchedWorkers!(workstreamId),
+      dispatchedWorkers: (workstreamId, includeClosed) => candidate.dispatchedWorkers!(workstreamId, includeClosed),
       closeDispatched: (agentId, now) => candidate.closeDispatched!(agentId, now),
     };
   }
@@ -2177,6 +2203,15 @@ export class DispatchRuntime {
     }
   }
 
+  private verifyRestore(restore: NonNullable<DispatchRequest["restore"]>, idea: string): void {
+    const agents = this.deps.getSnapshot().agents;
+    const original = agents.find(a => a.id === restore.agentId);
+    if (!original?.stopped || original.ideaId !== idea || safeResumeSession(original) !== restore.sessionId ||
+        matchLiveResumeSession(original, agents, undefined, this.launchArgsByPane).kind !== "none") {
+      throw new DispatchError(409, "restore_conflict", "the worker assignment or session changed, or the session already has a live pane");
+    }
+  }
+
   private createExecutor(): DispatchExecutor {
     const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
     return {
@@ -2194,6 +2229,7 @@ export class DispatchRuntime {
         return { paneId: res.paneId };
       },
 
+      verifyRestore: (restore, idea) => this.verifyRestore(restore, idea),
       verifyOccupant: (input) => this.verifyLiveOccupant(input),
 
       startInPane: async (input) => {
@@ -2240,11 +2276,12 @@ export class DispatchRuntime {
         }
 
         if (input.restore) {
-          const agents = this.deps.getSnapshot().agents;
-          const original = agents.find(a => a.id === input.restore!.agentId);
-          if (!original?.stopped || safeResumeSession(original) !== input.restore.sessionId ||
-              matchLiveResumeSession(original, agents, undefined, this.launchArgsByPane).kind !== "none") {
-            throw new DispatchError(409, "restore_conflict", "the stopped session changed or already has a live pane");
+          // A refresh can change the source assignment during the asynchronous split.
+          try {
+            this.verifyRestore(input.restore, input.ideaId);
+          } catch (err) {
+            this.releasePane(input.paneId); // still an unused shell
+            throw err;
           }
         }
         const name = await startWorkerWithRetries(
@@ -2278,7 +2315,7 @@ export class DispatchRuntime {
         for (let i = 0; i < newAttempts; i++) {
           await this.deps.refresh();
           bound = this.deps.getSnapshot().agents.find((a) => liveInPane(a) && !previousIds.has(a.id) &&
-            (!input.restore || (a.session?.id ?? a.herdr?.agentSession) === input.restore.sessionId));
+            (!input.restore || (a.session?.id ?? (a.kind !== "codex" ? a.herdr?.agentSession : null)) === input.restore.sessionId));
           if (bound) break;
           if (i + 1 < newAttempts) await sleep(delayMs);
         }
@@ -2479,6 +2516,14 @@ export class DispatchRuntime {
 
   async buildWorkstreamSlots(s: Snapshot, wsId: string): Promise<DispatchSlot[]> {
     const dr = this.getDispatchReg();
+    // A launch with no verified binding may never acquire a dispatch row. Check its actual pane.
+    const failed = this.coordinator.reservations(wsId).filter(r => r.checkRestorePane);
+    if (failed.length) {
+      const panes = await this.deps.herdr.listPanes(this.wsWorkspaceIds.get(wsId) ?? null, this.deps.socketPath);
+      for (const r of failed) {
+        if (!panes.some(p => p.pane_id === r.pane && p.agent)) this.coordinator.release(wsId, r.pane);
+      }
+    }
     const rows = dr.dispatchedWorkers(wsId);
     const eventsByAgent = new Map<string, readonly TurnEndEvent[]>();
     for (const r of rows) {
@@ -2531,7 +2576,6 @@ export class DispatchRuntime {
     const wsId = input.workstream.id;
     const slots = await this.buildWorkstreamSlots(snap, wsId);
 
-
     const { workspaceId, workspaceName } = this.workstreamWorkspace(snap, wsId);
     const cwd = this.workstreamCwd(snap, wsId);
     const requestWithActor: DispatchRequest = {
@@ -2539,7 +2583,7 @@ export class DispatchRuntime {
       actorId: input.request.actorId ?? (input.actor.id || null),
     };
     if (requestWithActor.followUp) {
-      const rows = this.deps.registry.dispatchedWorkers(wsId, true);
+      const rows = this.getDispatchReg().dispatchedWorkers(wsId, true);
       requestWithActor.restore = stoppedRestoreTarget(requestWithActor, snap.agents, rows, slots, wsId);
       const follow = normalizeFollowUp(requestWithActor.followUp);
       if (follow && !requestWithActor.restore && findFollowUpSlot(slots, follow)?.state === "stopped") {
@@ -2609,7 +2653,7 @@ export class DispatchRuntime {
 
     // Pre-hydrate handoffs if any queued follow-ups lack summaries.
     for (const item of this.queue.list(wsId)) {
-      if (item.request.followUp) {
+      if (item.request.followUp && !item.request.restore) {
         await this.populateFollowUpHandoff(s, wsId, slots, item.request.followUp);
       }
     }
@@ -2627,6 +2671,9 @@ export class DispatchRuntime {
     });
     for (const d of res.dispatched) {
       this.releasePane(d.paneId);
+    }
+    for (const r of this.coordinator.reservations(wsId)) {
+      if (r.status === "failed_occupied") this.releasePane(r.pane);
     }
     if (res.dispatched.length > 0) {
       this.deps.scheduleRefresh();
