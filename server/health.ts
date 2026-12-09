@@ -227,12 +227,14 @@ function reviveDetail(
   cmd: string | null,
   sid: string | null,
   match: ResumeMatchResult,
+  paneTaken = false,
 ): string {
   if (match.kind === "unique" && sid) {
     return `session ${sid} appears to be running already in live pane ${match.pane} (matched via ${match.via.join("/")}); do not revive or start a new pane. Reassign ${match.pane} instead (op:"assign" with the same idea and label${label ? ` ("${label}")` : ""}) to take this stopped record off the map.`;
   }
   if (match.kind === "ambiguous") return match.detail;
-  const pane = a.stopped?.paneId;
+  // When another live agent holds the old pane, naming it as a revive target would point at that agent.
+  const pane = paneTaken ? undefined : a.stopped?.paneId;
   const args = cmd ? cmd.slice(a.kind.length + 1) : null;
   const start = args && pane ? `herdr agent start ${label ?? "worker"} --kind ${a.kind} --pane ${pane} -- ${args}` : null;
   const where = pane
@@ -298,8 +300,7 @@ const refOf = (a: AgentView): string => livePaneOf(a) ?? a.stopped?.paneId ?? a.
 
 /** Extra advice for a stopped record whose old pane now holds another agent; empty otherwise. */
 function reusedPaneNote(a: AgentView, agents: readonly AgentView[]): string {
-  const ref = healthRefOf(a, agents);
-  if (ref !== a.key || !a.stopped?.paneId) return "";
+  if (!paneHeldByLive(a, agents) || !a.stopped?.paneId) return "";
   return ` Its old pane ${a.stopped.paneId} now holds another live agent: refer to this stopped record only by its key ${a.key} (for example op:"unassign" with agent ${a.key}), never by the pane ID.`;
 }
 
@@ -310,8 +311,14 @@ function reusedPaneNote(a: AgentView, agents: readonly AgentView[]): string {
  */
 export function healthRefOf(a: AgentView, agents: readonly AgentView[]): string {
   const pane = a.stopped?.paneId;
-  if (!livePaneOf(a) && pane && agents.some((o) => o !== a && livePaneOf(o) === pane)) return a.key;
+  if (!livePaneOf(a) && pane && agents.some((o) => o !== a && (livePaneOf(o) === pane || o.stopped?.paneId === pane))) return a.key;
   return refOf(a);
+}
+
+/** True when `a` is a stopped record and another live agent now holds its old pane. */
+export function paneHeldByLive(a: AgentView, agents: readonly AgentView[]): boolean {
+  const pane = a.stopped?.paneId;
+  return Boolean(!livePaneOf(a) && pane && agents.some((o) => o !== a && livePaneOf(o) === pane));
 }
 
 /**
@@ -339,7 +346,7 @@ export function workerChanges(
     if (place.kind !== "worker" || !place.ws.coordinatorId) continue;
     const status = a.stopped ? "stopped" : a.status;
     const old = prev.get(a.id);
-    const base = { ref: refOf(a), label: place.label, idea: place.idea, wsId: place.ws.id };
+    const base = { ref: healthRefOf(a, agents), label: place.label, idea: place.idea, wsId: place.ws.id };
     if (!old) {
       memo.set(a.id, { ...base, status, since: now, worked: status === "working", told: true });
       continue;
@@ -1014,7 +1021,7 @@ export function healthReport(input: HealthInput, names = codexThreadNames()) {
         problems.push({
           kind: "worker-stopped",
           agent: healthRefOf(a, agents),
-          detail: reviveDetail(a, p.label, cmd, sid, resumeMatch) + reusedPaneNote(a, agents),
+          detail: reviveDetail(a, p.label, cmd, sid, resumeMatch, paneHeldByLive(a, agents)) + reusedPaneNote(a, agents),
         });
       }
       else if (status === "idle" || status === "done") {

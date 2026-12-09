@@ -4,7 +4,7 @@
 import { execFile } from "node:child_process";
 import type { AgentStatus, AgentView, IdeaView, ProviderUsage, Snapshot, WorkstreamView } from "../shared/types.ts";
 import { placeIndex } from "../shared/places.ts";
-import { cleanTail, finalReplyFromTail, TAIL_LINES, type WorkerEvent } from "./health.ts";
+import { cleanTail, finalReplyFromTail, healthRefOf, TAIL_LINES, type WorkerEvent } from "./health.ts";
 export { finalReplyFromTail } from "./health.ts";
 import {
   HerdrError,
@@ -2576,7 +2576,7 @@ export class DispatchRuntime {
     let sawDispatchedTurnEnd = false;
 
     for (const ev of events) {
-      const agent = s.agents.find((a) => (livePaneOf(a) ?? a.stopped?.paneId ?? a.key) === ev.ref);
+      const agent = s.agents.find((a) => healthRefOf(a, s.agents) === ev.ref);
       const mappedId = agent?.id || this.agentIdByPane.get(ev.ref) || null;
       const isDispatched = Boolean((agent && agent.dispatch) || (mappedId && dispatchedIds.has(mappedId)));
       if (!isDispatched || !mappedId) continue;

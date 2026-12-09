@@ -100,11 +100,19 @@ export function resolveAgentRef(ref: unknown, agents: AgentView[]): AgentView | 
     agents.find((a) => a.id === ref) ??
     agents.find((a) => a.key === ref) ??
     // `wake` lists a stopped record as `herdr-stopped:<record id>`, even when its snapshot key is `<product>:<session>`.
-    (ref.startsWith(STOPPED_KEY) ? agents.find((a) => a.stopped && a.id === ref.slice(STOPPED_KEY.length)) : undefined) ??
+    (ref.length > STOPPED_KEY.length && ref.startsWith(STOPPED_KEY) ? agents.find((a) => a.stopped && a.id === ref.slice(STOPPED_KEY.length)) : undefined) ??
     agents.find((a) => livePaneOf(a) === ref) ??
     (ref.startsWith("pane:") ? agents.find((a) => livePaneOf(a) === ref.slice("pane:".length)) : undefined) ??
+    // Health names a stopped record by its old pane while no live agent holds it. A live agent wins above;
+    // two stopped records on one pane are ambiguous, so neither resolves (health then names them by key).
+    stoppedByPane(ref, agents) ??
     null
   );
+}
+
+function stoppedByPane(pane: string, agents: AgentView[]): AgentView | undefined {
+  const m = agents.filter((a) => a.id && a.stopped?.paneId === pane);
+  return m.length === 1 ? m[0] : undefined;
 }
 
 function need(ref: unknown, agents: AgentView[], what: string): AgentView {
