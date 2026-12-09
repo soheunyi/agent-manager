@@ -14,7 +14,7 @@ const run = promisify(execFile);
 const cleanup: Array<() => void> = [];
 afterEach(() => { while (cleanup.length) cleanup.pop()!(); });
 
-function installFixture() {
+function installFixture(foreignHooks: object[] = [{ type: "command", command: "echo other" }]) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "am-poll-"));
   cleanup.push(() => fs.rmSync(home, { recursive: true, force: true }));
   for (const dir of [".codex", ".claude", ".config/agent-manager", "project"]) {
@@ -22,18 +22,26 @@ function installFixture() {
   }
   fs.writeFileSync(path.join(home, ".config/agent-manager/token"), "fixture");
   const config = path.join(home, ".codex/hooks.json");
-  const foreign = { matcher: "Other", hooks: [{ type: "command", command: "echo other" }] };
+  const foreign = { matcher: "Other", hooks: foreignHooks };
   fs.writeFileSync(config, JSON.stringify({ hooks: { PostToolUse: [foreign] } }));
   function install(action: string) {
     // An empty PATH keeps the test away from the user's Antigravity installation.
-    execFileSync(process.execPath, ["scripts/skill.ts", action], { env: { HOME: home, PATH: home } });
+    return execFileSync(process.execPath, ["scripts/skill.ts", action], {
+      env: { HOME: home, PATH: home }, encoding: "utf8",
+    });
   }
   install("install");
   return { home, install, foreign, codex: () => JSON.parse(fs.readFileSync(config, "utf8")) };
 }
 
 it("adds one Codex tool hook, preserves other hooks, and removes its own entries", () => {
-  const fixture = installFixture();
+  const fixture = installFixture([
+    { type: "command", command: "node /other/hooks/inbox-hook.ts codex" },
+    { type: "prompt", prompt: "Check the result" },
+  ]);
+  const status = fixture.install("status");
+  expect(status).toContain("Codex UserPromptSubmit hook: installed");
+  expect(status).toContain("Codex PostToolUse hook: installed");
   const installed = fixture.codex();
   fixture.install("install");
   expect(fixture.codex()).toEqual(installed);
@@ -43,6 +51,37 @@ it("adds one Codex tool hook, preserves other hooks, and removes its own entries
   expect(Object.keys(claude.hooks)).toEqual(["UserPromptSubmit"]);
   fixture.install("uninstall");
   expect(fixture.codex()).toEqual({ hooks: { PostToolUse: [fixture.foreign] } });
+  expect(fixture.install("status")).toContain("Codex PostToolUse hook: not installed");
+});
+
+it("reads the exact Codex inbox on tool completion and leaves role headers for the prompt", async () => {
+  const { home } = installFixture();
+  const requests: string[] = [];
+  let text = "three waiting messages";
+  const server = http.createServer((req, res) => {
+    requests.push(req.url!);
+    res.end(JSON.stringify({ text, contextHeader: "prompt-only role header" }));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  cleanup.push(() => { server.closeAllConnections(); server.close(); });
+  const port = (server.address() as AddressInfo).port;
+  async function hook(app: string, event: string) {
+    const child = run(process.execPath, ["scripts/inbox-hook.ts", app], {
+      env: { HOME: home, AM_PORT: String(port) },
+    });
+    child.child.stdin?.end(JSON.stringify({ session_id: "one", hook_event_name: event }));
+    return (await child).stdout;
+  }
+  expect(await hook("claude", "PostToolUse")).toBe("");
+  expect(await hook("codex", "PreToolUse")).toBe("");
+  expect(requests).toEqual([]);
+  expect(JSON.parse(await hook("codex", "PostToolUse"))).toEqual({
+    hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: text },
+  });
+  text = "";
+  expect(await hook("codex", "PostToolUse")).toBe("");
+  expect(requests).toEqual(Array(2).fill("/api/act/inbox?agent=codex-app%3Aone"));
 });
 
 // Exercise Codex itself when available. The fixture Responses API only requests two local

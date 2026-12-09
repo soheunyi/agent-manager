@@ -84,7 +84,7 @@ The registry tracks herdr agents by their own session ID, not by pane. When a pa
 
 - Claude Code (`~/.claude/skills`) and Codex (`~/.agents/skills`): a symlink to `plugin/skills/agent-manager`.
 - Antigravity: `agy plugin install plugin/` (a copy).
-- Hooks: one `UserPromptSubmit` entry in `~/.claude/settings.json` and `~/.codex/hooks.json`, and the Claude status line. The previous file is kept as `*.bak-agent-manager`. Hook commands use the absolute path of the `node` on PATH, because apps can start hooks with a short PATH.
+- Both apps install a `UserPromptSubmit` hook. Codex also installs `PostToolUse` in `~/.codex/hooks.json`. Claude configures the status line in `~/.claude/settings.json`. The previous file is kept as `*.bak-agent-manager`. Hook commands use the absolute path of the `node` on PATH, because apps can start hooks with a short PATH.
 - Running it again changes nothing. It replaces or removes only its own entries. `skill:status` and `skill:uninstall` exist.
 
 ## API notes
