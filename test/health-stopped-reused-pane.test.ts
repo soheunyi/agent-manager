@@ -54,7 +54,7 @@ describe("health names a stopped record whose pane was reused", () => {
     const p = stoppedProblem(s);
     expect(p.agent).toBe("agy-cli:conv-old");
     expect(p.agent).not.toBe("w8:p5");
-    expect(report(s).workers.find((w) => w.id === s.stopped.id)!.ref).toBe("agy-cli:conv-old");
+    expect(report(s).workers.find((w) => w.id === s.stopped.id)).toMatchObject({ ref: "agy-cli:conv-old", pane: null });
   });
 
   it("explains in the detail that the old pane is taken and the key must be used", () => {
@@ -93,6 +93,7 @@ describe("health keeps the pane ID when no other agent holds the pane", () => {
     const s = setup(false);
     const p = stoppedProblem(s);
     expect(p.agent).toBe("w8:p5");
+    expect(report(s).workers.find((w) => w.id === s.stopped.id)?.pane).toBe("w8:p5");
     expect(p.detail).not.toContain("now holds another live agent");
     expect(healthRefOf(s.stopped, s.agents)).toBe("w8:p5");
   });

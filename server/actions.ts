@@ -103,9 +103,6 @@ export function resolveAgentRef(ref: unknown, agents: AgentView[]): AgentView | 
     (ref.length > STOPPED_KEY.length && ref.startsWith(STOPPED_KEY) ? agents.find((a) => a.stopped && a.id === ref.slice(STOPPED_KEY.length)) : undefined) ??
     agents.find((a) => livePaneOf(a) === ref) ??
     (ref.startsWith("pane:") ? agents.find((a) => livePaneOf(a) === ref.slice("pane:".length)) : undefined) ??
-    // Health names a stopped record by its old pane while no live agent holds it. A live agent wins above;
-    // two stopped records on one pane are ambiguous, so neither resolves (health then names them by key).
-    stoppedByPane(ref, agents) ??
     null
   );
 }
@@ -115,8 +112,8 @@ function stoppedByPane(pane: string, agents: AgentView[]): AgentView | undefined
   return m.length === 1 ? m[0] : undefined;
 }
 
-function need(ref: unknown, agents: AgentView[], what: string): AgentView {
-  const a = resolveAgentRef(ref, agents);
+function need(ref: unknown, agents: AgentView[], what: string, fallback?: typeof stoppedByPane): AgentView {
+  const a = resolveAgentRef(ref, agents) ?? (typeof ref === "string" && ref ? fallback?.(ref, agents) : undefined);
   if (!a || !a.id) {
     if (typeof ref === "string" && ref.startsWith(CODEX_THREAD_PREFIX)) {
       const m = resolveCodexThread(ref.slice(CODEX_THREAD_PREFIX.length), agents);
@@ -661,8 +658,8 @@ export function ideaAction(ctx: ActionContext, body: Partial<IdeaRequest>): unkn
       return replaced.length ? { agent: agent.id, idea: node, replaced } : { agent: agent.id, idea: node };
     }
     case "unassign": {
-      // Take a worker off the map (for example one that stopped or crashed).
-      const agent = need(body.agent, ctx.agents, "agent");
+      // Health can name a stopped worker by its old pane when that pane is unoccupied and unambiguous.
+      const agent = need(body.agent, ctx.agents, "agent", stoppedByPane);
       const place = contextPlaces(ctx).of(agent);
       if (place.kind !== "worker" || place.ws.id !== ws.id) throw new RegistryError(403, "that agent is not a worker of your workstream");
       ctx.registry.setAgentIdea(agent.id, null, actor.id, now);

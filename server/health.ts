@@ -1002,6 +1002,7 @@ export function healthReport(input: HealthInput, names = codexThreadNames()) {
       const cmd = status === "stopped" ? resumeCommand(a, names) : null;
       const resumeMatch =
         status === "stopped" ? matchLiveResumeSession(a, agents, names, input.launchArgsByPane, p.label) : ({ kind: "none" } as const);
+      const paneTaken = status === "stopped" && paneHeldByLive(a, agents);
       workers.push({
         id: a.id,
         ref: healthRefOf(a, agents),
@@ -1013,15 +1014,15 @@ export function healthReport(input: HealthInput, names = codexThreadNames()) {
         resume: status === "stopped" && resumeMatch.kind === "none" ? cmd : null,
         ...(resumeMatch.kind === "unique" ? { existingPane: resumeMatch.pane } : {}),
         ...(resumeMatch.kind === "ambiguous" ? { candidatePanes: resumeMatch.panes } : {}),
-        /** For a stopped worker: its old pane. Reuse it when it is still open, so no empty pane is left behind. */
-        pane: status === "stopped" ? (a.stopped?.paneId ?? null) : null,
+        // A stopped worker can reuse its old pane if it is still open and unoccupied.
+        pane: status === "stopped" && !paneTaken ? (a.stopped?.paneId ?? null) : null,
       });
       if (status === "blocked") problems.push({ kind: "worker-blocked", agent: healthRefOf(a, agents), detail: "waits at an approval or a question in its pane" });
       else if (status === "stopped") {
         problems.push({
           kind: "worker-stopped",
           agent: healthRefOf(a, agents),
-          detail: reviveDetail(a, p.label, cmd, sid, resumeMatch, paneHeldByLive(a, agents)) + reusedPaneNote(a, agents),
+          detail: reviveDetail(a, p.label, cmd, sid, resumeMatch, paneTaken) + reusedPaneNote(a, agents),
         });
       }
       else if (status === "idle" || status === "done") {

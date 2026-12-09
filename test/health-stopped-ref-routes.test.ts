@@ -1,11 +1,12 @@
 // Issue #75 follow-up: every route that names a stopped record (pull, push, unassign) must use one ref that
 // resolves to that record, never to a live agent that holds its old pane.
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { Registry } from "../server/registry.ts";
-import { ideaAction, resolveAgentRef, type ActionContext } from "../server/actions.ts";
+import { ideaAction, resolveAgentRef, setTask, type ActionContext } from "../server/actions.ts";
+import { createDispatchRuntime } from "../server/dispatch.ts";
 import { healthReport, healthRefOf, workerChanges, type WorkerEvent, type WorkerMemo } from "../server/health.ts";
-import type { AgentView, WorkstreamView } from "../shared/types.ts";
+import type { AgentView, Snapshot, WorkstreamView } from "../shared/types.ts";
 import { herdrView } from "./helpers.ts";
 
 interface World {
@@ -23,13 +24,16 @@ function world(opts: { liveOnPane: boolean; stoppedCount?: number }): World {
   const reg = new Registry(":memory:");
   const o = herdrView("w8:p1", "claude", "so");
   const olds = Array.from({ length: n }, (_, i) => herdrView("w8:p5", "agy", `conv-old-${i}`));
-  const rows = reg.reconcile([o, ...olds], 0, true);
+  const rows = reg.reconcile([o], 0, true);
   const wsRow = reg.createWorkstream("am", null, 0);
   const oId = rows.get(o.key)!.id;
   reg.setCoordinator(wsRow.id, oId);
   const ws: WorkstreamView = { id: wsRow.id, name: "am", mainId: null, threadIds: [], coordinatorId: oId };
   const stopped = olds.map((old, i) => {
-    const id = rows.get(old.key)!.id;
+    // Observe each occupant in its own snapshot so the registry tracks distinct, ended sessions.
+    const seen = reg.reconcile([o, old], 2 * i + 1, true, { verifyAgySession: () => "verified" });
+    const id = seen.get(old.key)!.id;
+    reg.reconcile([o], 2 * i + 2, true);
     reg.setAgentIdea(id, wsRow.id, oId, 0, `review-${i}`);
     const { herdr: _h, ...rest } = old;
     return {
@@ -70,7 +74,7 @@ describe("op:unassign on the ref health gives when the old pane is free", () => 
     const w = world({ liveOnPane: false });
     const p = problems(w)[0]!;
     expect(p.agent).toBe("w8:p5");
-    expect(resolveAgentRef(p.agent, w.agents)?.id).toBe(w.stopped[0]!.id);
+    expect(resolveAgentRef(p.agent, w.agents)).toBeNull();
     ideaAction(w.ctx, { actor: "w8:p1", op: "unassign", agent: p.agent });
     expect(w.reg.agentIdeas().has(w.stopped[0]!.id)).toBe(false);
   });
@@ -80,11 +84,20 @@ describe("op:unassign on the ref health gives when the old pane is free", () => 
     const refs = problems(w).map((p) => p.agent).sort();
     expect(refs).toEqual(["agy-cli:conv-old-0", "agy-cli:conv-old-1"]);
     expect(resolveAgentRef("w8:p5", w.agents)).toBeNull();
+    expect(() => ideaAction(w.ctx, { actor: "w8:p1", op: "unassign", agent: "w8:p5" })).toThrowError(expect.objectContaining({ status: 404 }));
     for (const a of w.stopped) expect(resolveAgentRef(healthRefOf(a, w.agents), w.agents)?.id).toBe(a.id);
   });
 });
 
 describe("resolveAgentRef edge cases", () => {
+  it("rejects an empty pane as an action target or actor during restart", () => {
+    const w = world({ liveOnPane: false });
+    const missing = expect.objectContaining({ status: 404 });
+    expect(() => setTask(w.ctx, { agent: "w8:p5", task: "new occupant's task" })).toThrowError(missing);
+    expect(() => ideaAction(w.ctx, { actor: "w8:p5", op: "unassign", agent: w.stopped[0]!.key })).toThrowError(missing);
+    expect(w.reg.agentIdeas().has(w.stopped[0]!.id)).toBe(true);
+  });
+
   it("lets a live agent win over a stopped record on the same pane", () => {
     const w = world({ liveOnPane: true });
     expect(resolveAgentRef("w8:p5", w.agents)?.id).toBe("live-new");
@@ -125,6 +138,33 @@ describe("push notices name a stopped record like the health report does", () =>
     const refs = stoppedEvents(world({ liveOnPane: false, stoppedCount: 2 })).map((e) => e.ref).sort();
     expect(refs).toEqual(["agy-cli:conv-old-0", "agy-cli:conv-old-1"]);
   });
+});
+
+it("closes the dispatched worker named by a stopped event and forgets its cached pane", async () => {
+  const w = world({ liveOnPane: false, stoppedCount: 2 });
+  const [first, second] = w.stopped;
+  w.reg.markDispatched(first!.id, w.ws.id, "first", null, 1);
+  w.reg.markDispatched(second!.id, w.ws.id, "second", null, 2);
+  const snapshot: Snapshot = { generatedAt: 10, agents: w.agents, workstreams: [w.ws], health: [] };
+  const runtime = createDispatchRuntime({
+    registry: w.reg, getSnapshot: () => snapshot, refresh: vi.fn(), scheduleRefresh: vi.fn(), alertMain: vi.fn(),
+    herdr: {
+      listWorkspaces: vi.fn(), createWorkspace: vi.fn(), listTabs: vi.fn(), createTab: vi.fn(), listPanes: vi.fn(),
+      splitTargetPane: vi.fn(), getAgent: vi.fn(), startAgent: vi.fn(), promptAgent: vi.fn(), readAgent: vi.fn(),
+    },
+  });
+  await runtime.buildWorkstreamSlots(snapshot, w.ws.id);
+  const events = stoppedEvents(w);
+  expect(events.map((e) => e.ref)).toEqual([first!.key, second!.key]);
+  await runtime.onWorkerTurnEvents(snapshot, w.ws.id, [events[0]!], 11);
+  expect(w.reg.dispatchedWorkers(w.ws.id).map((r) => r.agent_id)).toEqual([second!.id]);
+
+  // A simultaneous disappearance reported by bare pane must not pick up the just-closed worker.
+  const close = vi.spyOn(w.reg, "closeDispatched");
+  const gone: WorkerEvent = { ...events[1]!, ref: "w8:p5", status: "gone" };
+  await runtime.onWorkerTurnEvents(snapshot, w.ws.id, [events[1]!, gone], 12);
+  expect(close.mock.calls).toEqual([[second!.id, 12]]);
+  expect(w.reg.dispatchedWorkers(w.ws.id)).toEqual([]);
 });
 
 describe("manual-revive detail when the old pane is taken", () => {

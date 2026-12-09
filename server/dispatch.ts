@@ -2592,13 +2592,13 @@ export class DispatchRuntime {
         }
       } else if (ev.kind === "stopped") {
         sawDispatchedTurnEnd = true;
-        // The event names a pane, not an agent. After a restart in place, the pane already holds the
-        // new worker, so the lookup above can return it. Never close the record of an agent that is live.
+        // A late pane-addressed event can resolve to the live replacement after a restart in place.
         const row = this.deps.registry.get(mappedId);
         if (row && row.ended_at === null) continue;
         dr.closeDispatched(mappedId, now);
-        if (this.agentIdByPane.get(ev.ref) === mappedId) {
-          this.agentIdByPane.delete(ev.ref);
+        const pane = agent?.stopped?.paneId ?? ev.ref;
+        if (this.agentIdByPane.get(pane) === mappedId) {
+          this.agentIdByPane.delete(pane);
         }
       }
     }
