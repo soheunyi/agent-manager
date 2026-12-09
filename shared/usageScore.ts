@@ -129,17 +129,19 @@ function resolvePool(u: ProviderUsage | undefined, now: number, model?: string |
   }
 
   const isLive = (w: UsageWindow) => w.resetsAt === null || w.resetsAt >= now;
-  if (!matched.some(isLive)) {
+  const liveWindows = matched.filter(isLive);
+  if (liveWindows.length === 0) {
     // Every window in the pool has already passed its reset time.
     return { live: [], known: true, fallbackHeadroom: 100, fallbackMeasured: true };
   }
-  // Keep expired windows in a partially-live pool as freshly reset (100% left, pace 1.0)
-  // so a reset 7d window does not promote a still-live 5h window into longPace.
-  const live = matched.map((w) =>
-    isLive(w)
-      ? { window: w, measured: hasMeasuredPace(w) }
-      : { window: { ...w, usedPercent: 0, resetsAt: null }, measured: true },
-  );
+  const live = liveWindows.map((window) => ({ window, measured: hasMeasuredPace(window) }));
+  // A fully reset window class has 100% left at pace 1. A class with live buckets uses only those buckets.
+  const liveClasses = new Set(liveWindows.map(isShortWindow));
+  for (const window of matched) {
+    if (!liveClasses.has(isShortWindow(window))) {
+      live.push({ window: { ...window, usedPercent: 0, resetsAt: null }, measured: true });
+    }
+  }
   return { live, known: true, fallbackHeadroom: null, fallbackMeasured: false };
 }
 

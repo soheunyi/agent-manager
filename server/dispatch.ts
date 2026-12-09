@@ -4,7 +4,7 @@
 import { execFile } from "node:child_process";
 import type { AgentStatus, AgentView, IdeaView, ProviderUsage, Snapshot, WorkstreamView } from "../shared/types.ts";
 import { placeIndex } from "../shared/places.ts";
-import { evaluateUsage, shouldDowngradeHeavy } from "../shared/usageScore.ts";
+import { evaluateUsage, shouldDowngradeHeavy, type UsageEvaluation } from "../shared/usageScore.ts";
 import { cleanTail, finalReplyFromTail, TAIL_LINES, type WorkerEvent } from "./health.ts";
 export { finalReplyFromTail } from "./health.ts";
 import {
@@ -347,6 +347,16 @@ function candidateModel(
   return normalizeModel(input.defaults?.[tier]?.[kind]?.model);
 }
 
+/** Negative when a's pool should be spent first, zero when warm-chat or provider preference breaks the tie. */
+function compareUsage(a: UsageEvaluation, b: UsageEvaluation): number {
+  if (a.underFloor !== b.underFloor) return a.underFloor ? 1 : -1;
+  if (a.underFloor && b.underFloor) {
+    const remaining = (b.tightestRemaining ?? 0) - (a.tightestRemaining ?? 0);
+    if (remaining !== 0) return remaining;
+  }
+  return b.score - a.score;
+}
+
 function selectProvider(
   askedKind: WorkerKind | null,
   usage: readonly ProviderUsage[],
@@ -378,15 +388,7 @@ function selectProvider(
   const bestAlternative = (preferred: readonly WorkerKind[]): WorkerKind => {
     const evals = new Map(eligible.map((kind) => [kind, evalFor(kind)]));
     const sorted = [...eligible].sort((a, b) => {
-      const aEv = evals.get(a)!;
-      const bEv = evals.get(b)!;
-      // Always rank feasible providers ahead of any provider below its hard safety floor.
-      if (aEv.underFloor !== bEv.underFloor) return aEv.underFloor ? 1 : -1;
-      if (aEv.underFloor && bEv.underFloor) {
-        const remDiff = (bEv.tightestRemaining ?? 0) - (aEv.tightestRemaining ?? 0);
-        if (remDiff !== 0) return remDiff;
-      }
-      const diff = bEv.score - aEv.score;
+      const diff = compareUsage(evals.get(a)!, evals.get(b)!);
       if (diff !== 0) return diff;
       const aPref = preferred.indexOf(a);
       const bPref = preferred.indexOf(b);
@@ -597,49 +599,6 @@ function decideDispatchCore(input: DecideDispatchInput, tierOut: { value?: Requi
   const followUpSlot = followUp ? findFollowUpSlot(dispatchSlots, followUp) : null;
   const followUpIdentity = followUpSlot ? slotIdentity(followUpSlot) : null;
 
-  // Check warm follow-up first: available, idle < 15 min, healthy provider, and no kind/model mismatch.
-  if (followUp && followUpSlot && isSlotAvailable(followUpSlot) && followUpSlot.idleSince !== null) {
-    const elapsed = Math.max(0, input.now - followUpSlot.idleSince);
-    if (elapsed < warmWindowMs && followUpIdentity?.kind) {
-      const slotKind = followUpIdentity.kind;
-      const byProvider = new Map(input.usage.map((u) => [u.provider, u]));
-      const slotUsage = byProvider.get(slotKind);
-      const slotAuthError = Boolean(slotUsage?.authError);
-
-      // If no kind was asked and the warm slot's provider is healthy, keep its kind (preserve warm cache).
-      const effectiveAskedKind = askedKind ?? slotKind;
-      // An asked tier counts like an asked model: escalating to heavy must not land back in a light chat.
-      const tierModel =
-        askedModel === null && askedTier !== null && input.defaults
-          ? normalizeModel(input.defaults[resolveTier(askedTier, slotKind, input).tier]?.[slotKind]?.model)
-          : null;
-      const wantedModel = askedModel ?? tierModel;
-      const modelMatches = wantedModel === null || followUpIdentity.model === wantedModel;
-
-      const askedPoolModel = effectiveAskedKind === slotKind ? (wantedModel ?? followUpIdentity.model) : askedModel;
-      const slotUnderFloor = evaluateUsage(slotUsage, input.now, followUpIdentity.model).underFloor;
-      const selectedKind = selectProvider(effectiveAskedKind, input.usage, [slotKind], input.now, askedPoolModel, input.defaults, askedTier);
-      const kindMatches = selectedKind === slotKind;
-      const selectedModel =
-        effectiveAskedKind === slotKind
-          ? (wantedModel ?? followUpIdentity.model)
-          : candidateModel(slotKind, effectiveAskedKind, askedTier, askedPoolModel, input);
-      const poolMatches = selectedModel === null || followUpIdentity.model === selectedModel;
-
-      // Keep warm chat only when the warm slot's actual model is usable (no authError, not under safety floor)
-      // and matches the selected provider and model.
-      if (!slotAuthError && !slotUnderFloor && kindMatches && modelMatches && poolMatches) {
-        return {
-          action: "reuse-chat",
-          pane: followUpSlot.pane,
-          kind: slotKind,
-          model: followUpIdentity.model,
-        };
-      }
-    }
-  }
-
-  // Fresh session path (new task, cold follow-up, busy follow-up, or warm follow-up with mismatch/override).
   const availableKinds = availableSlots
     .map((s) => slotIdentity(s).kind)
     .filter((k): k is WorkerKind => k !== null);
@@ -658,6 +617,31 @@ function decideDispatchCore(input: DecideDispatchInput, tierOut: { value?: Requi
   tierOut.value = { tier, tierDowngraded };
   const defaultModel = normalizeModel(input.defaults?.[tier]?.[targetKind]?.model);
   const targetModel = providerOverridden ? defaultModel : (askedModel ?? defaultModel);
+
+  if (
+    followUpSlot && followUpIdentity?.kind && isSlotAvailable(followUpSlot) && followUpSlot.idleSince !== null &&
+    Math.max(0, input.now - followUpSlot.idleSince) < warmWindowMs
+  ) {
+    const { kind, model } = followUpIdentity;
+    const slotUsage = input.usage.find((u) => u.provider === kind);
+    const reuse = { action: "reuse-chat", pane: followUpSlot.pane, kind, model } as const;
+    if (!slotUsage?.authError && (askedModel === null || askedModel === model)) {
+      if (askedKind === null || askedKind === kind) {
+        const tierModel = askedTier && !askedModel ? candidateModel(kind, askedKind, askedTier, null, input) : null;
+        if (tierModel === null || tierModel === model) {
+          const warm = evaluateUsage(slotUsage, input.now, model);
+          // Keep a feasible warm chat. Below the floor it must also beat or tie the best fresh launch.
+          if (!warm.underFloor) return reuse;
+          const freshUsage = input.usage.find((u) => u.provider === targetKind);
+          if (compareUsage(warm, evaluateUsage(freshUsage, input.now, targetModel)) <= 0) return reuse;
+        }
+      } else if (targetKind === kind) {
+        // A provider override scored the launch model, so only reuse a chat that can realize that choice.
+        const launchModel = targetModel ?? (kind === "agy" ? DEFAULT_AGY_MODEL : null);
+        if (launchModel === null || launchModel === model) return reuse;
+      }
+    }
+  }
 
   let handoff: string | undefined;
   if (followUp) {
