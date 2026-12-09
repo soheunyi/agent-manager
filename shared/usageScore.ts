@@ -59,6 +59,10 @@ function remainingFraction(w: UsageWindow): number {
   return clamp((100 - w.usedPercent) / 100, 0, 1);
 }
 
+function hasMeasuredPace(w: UsageWindow): boolean {
+  return w.resetsAt !== null && typeof w.windowMinutes === "number" && Number.isFinite(w.windowMinutes) && w.windowMinutes > 0;
+}
+
 /**
  * Sustainable pace ratio for one live window: remaining_fraction / (time_left / window_length).
  * 1.0 = on budget, >1.0 = expiring surplus (spend faster), <1.0 = behind budget (conserve).
@@ -66,14 +70,26 @@ function remainingFraction(w: UsageWindow): number {
  */
 export function windowPace(w: UsageWindow, now: number): number {
   const rem = remainingFraction(w);
-  if (w.resetsAt !== null && typeof w.windowMinutes === "number" && Number.isFinite(w.windowMinutes) && w.windowMinutes > 0) {
-    const winMs = w.windowMinutes * 60_000;
+  if (hasMeasuredPace(w)) {
+    const winMs = w.windowMinutes! * 60_000;
     const minMs = isShortWindow(w) ? MIN_SHORT_RESET_MS : MIN_LONG_RESET_MS;
-    const leftMs = clamp(w.resetsAt - now, minMs, winMs);
+    const leftMs = clamp(w.resetsAt! - now, minMs, winMs);
     const tau = leftMs / winMs;
     return Math.min(MAX_PACE, rem / tau);
   }
   return rem;
+}
+
+function shortThrottleFactor(w: UsageWindow, now: number): number {
+  const r5 = remainingFraction(w);
+  const p5 = windowPace(w, now);
+  const startFrac = SHORT_THROTTLE_START / 100;
+  if (r5 < startFrac && p5 < 1) {
+    // Smoothly blend from 1.0 at the 35% threshold toward p5 as remaining approaches 0.
+    const t = r5 / startFrac;
+    return clamp(p5 + (1 - p5) * t ** 3, SHORT_THROTTLE_MIN, 1);
+  }
+  return 1;
 }
 
 interface PoolWindows {
@@ -82,9 +98,22 @@ interface PoolWindows {
   fallbackHeadroom: number | null;
 }
 
-/** Filters provider windows down to the model's quota pool (Antigravity Gemini vs other:*). */
-export function poolWindows(u: ProviderUsage | undefined, now: number, model?: string | null): PoolWindows {
-  if (!u || u.stale) return { live: [], known: false, fallbackHeadroom: null };
+interface ResolvedWindow {
+  window: UsageWindow;
+  measured: boolean;
+}
+
+interface ResolvedPool {
+  live: ResolvedWindow[];
+  known: boolean;
+  fallbackHeadroom: number | null;
+  fallbackMeasured: boolean;
+}
+
+function resolvePool(u: ProviderUsage | undefined, now: number, model?: string | null): ResolvedPool {
+  if (!u || u.stale || typeof u.updatedAt !== "number" || !Number.isFinite(u.updatedAt)) {
+    return { live: [], known: false, fallbackHeadroom: null, fallbackMeasured: false };
+  }
   const valid = u.windows.filter((w) => typeof w.usedPercent === "number" && Number.isFinite(w.usedPercent));
   const nonGeminiAgy = u.provider === "agy" && !isGeminiModel(model);
   const matched = nonGeminiAgy
@@ -94,33 +123,51 @@ export function poolWindows(u: ProviderUsage | undefined, now: number, model?: s
       : valid;
 
   if (matched.length === 0) {
-    if (nonGeminiAgy) return { live: [], known: false, fallbackHeadroom: null };
+    if (nonGeminiAgy) return { live: [], known: false, fallbackHeadroom: null, fallbackMeasured: false };
     if (typeof u.headroom === "number" && Number.isFinite(u.headroom)) {
-      return { live: [], known: true, fallbackHeadroom: u.headroom };
+      return { live: [], known: true, fallbackHeadroom: u.headroom, fallbackMeasured: false };
     }
-    return { live: [], known: false, fallbackHeadroom: null };
+    return { live: [], known: false, fallbackHeadroom: null, fallbackMeasured: false };
   }
 
   const isLive = (w: UsageWindow) => w.resetsAt === null || w.resetsAt >= now;
   if (!matched.some(isLive)) {
     // Every window in the pool has already passed its reset time.
-    return { live: [], known: true, fallbackHeadroom: 100 };
+    return { live: [], known: true, fallbackHeadroom: 100, fallbackMeasured: true };
   }
   // Keep expired windows in a partially-live pool as freshly reset (100% left, pace 1.0)
   // so a reset 7d window does not promote a still-live 5h window into longPace.
-  const live = matched.map((w) => (isLive(w) ? w : { ...w, usedPercent: 0, resetsAt: null }));
-  return { live, known: true, fallbackHeadroom: null };
+  const live = matched.map((w) =>
+    isLive(w)
+      ? { window: w, measured: hasMeasuredPace(w) }
+      : { window: { ...w, usedPercent: 0, resetsAt: null }, measured: true },
+  );
+  return { live, known: true, fallbackHeadroom: null, fallbackMeasured: false };
 }
 
-/** Evaluates feasibility, pace, 5h throttle, and final dispatch score for a provider pool. */
-export function evaluateUsage(u: ProviderUsage | undefined, now: number, model?: string | null): UsageEvaluation {
-  const pool = poolWindows(u, now, model);
+/** Filters provider windows down to the model's quota pool (Antigravity Gemini vs other:*). */
+export function poolWindows(u: ProviderUsage | undefined, now: number, model?: string | null): PoolWindows {
+  const pool = resolvePool(u, now, model);
+  return {
+    live: pool.live.map((entry) => entry.window),
+    known: pool.known,
+    fallbackHeadroom: pool.fallbackHeadroom,
+  };
+}
+
+interface DetailedUsageEvaluation extends UsageEvaluation {
+  longPaceMeasured: boolean;
+}
+
+function evaluateUsageDetail(u: ProviderUsage | undefined, now: number, model?: string | null): DetailedUsageEvaluation {
+  const pool = resolvePool(u, now, model);
   if (!pool.known) {
     return {
       known: false,
       underFloor: false,
       score: NULL_DISPATCH_SCORE,
       longPace: null,
+      longPaceMeasured: false,
       shortFactor: 1,
       shortRemaining: null,
       longRemaining: null,
@@ -136,6 +183,7 @@ export function evaluateUsage(u: ProviderUsage | undefined, now: number, model?:
       underFloor: h < HARD_FLOOR_PERCENT,
       score: rem,
       longPace: rem,
+      longPaceMeasured: pool.fallbackMeasured,
       shortFactor: 1,
       shortRemaining: null,
       longRemaining: rem,
@@ -143,29 +191,23 @@ export function evaluateUsage(u: ProviderUsage | undefined, now: number, model?:
     };
   }
 
-  const shortWins = pool.live.filter(isShortWindow);
-  const longWins = pool.live.filter((w) => !isShortWindow(w));
+  const shortEntries = pool.live.filter((e) => isShortWindow(e.window));
+  const longEntries = pool.live.filter((e) => !isShortWindow(e.window));
 
-  const underFloor = pool.live.some((w) => 100 - w.usedPercent < HARD_FLOOR_PERCENT);
+  const underFloor = pool.live.some((e) => 100 - e.window.usedPercent < HARD_FLOOR_PERCENT);
 
-  const shortRemaining = shortWins.length > 0 ? Math.min(...shortWins.map(remainingFraction)) : null;
-  const longRemaining = longWins.length > 0 ? Math.min(...longWins.map(remainingFraction)) : null;
-  const tightestRemaining = Math.min(...pool.live.map(remainingFraction));
+  const shortRemaining = shortEntries.length > 0 ? Math.min(...shortEntries.map((e) => remainingFraction(e.window))) : null;
+  const longRemaining = longEntries.length > 0 ? Math.min(...longEntries.map((e) => remainingFraction(e.window))) : null;
+  const tightestRemaining = Math.min(...pool.live.map((e) => remainingFraction(e.window)));
 
-  const primaryPool = longWins.length > 0 ? longWins : shortWins;
-  const longPace = Math.min(...primaryPool.map((w) => windowPace(w, now)));
+  const primaryEntries = longEntries.length > 0 ? longEntries : shortEntries;
+  const primaryPaces = primaryEntries.map((e) => ({ pace: windowPace(e.window, now), measured: e.measured }));
+  const longPace = Math.min(...primaryPaces.map((p) => p.pace));
+  const longPaceMeasured = primaryPaces.filter((p) => p.pace === longPace).every((p) => p.measured);
 
   let shortFactor = 1;
-  if (longWins.length > 0 && shortWins.length > 0) {
-    const tightShort = shortWins.reduce((a, b) => (b.usedPercent > a.usedPercent ? b : a));
-    const r5 = remainingFraction(tightShort);
-    const p5 = windowPace(tightShort, now);
-    const startFrac = SHORT_THROTTLE_START / 100;
-    if (r5 < startFrac && p5 < 1) {
-      // Smoothly blend from 1.0 at the 35% threshold toward p5 as remaining approaches 0.
-      const t = r5 / startFrac;
-      shortFactor = clamp(p5 + (1 - p5) * t ** 3, SHORT_THROTTLE_MIN, 1);
-    }
+  if (longEntries.length > 0 && shortEntries.length > 0) {
+    shortFactor = Math.min(...shortEntries.map((e) => shortThrottleFactor(e.window, now)));
   }
 
   const tieBonus = shortRemaining !== null && longRemaining !== 0 ? 0.05 * shortRemaining : 0;
@@ -176,11 +218,18 @@ export function evaluateUsage(u: ProviderUsage | undefined, now: number, model?:
     underFloor,
     score,
     longPace,
+    longPaceMeasured,
     shortFactor,
     shortRemaining,
     longRemaining,
     tightestRemaining,
   };
+}
+
+/** Evaluates feasibility, pace, 5h throttle, and final dispatch score for a provider pool. */
+export function evaluateUsage(u: ProviderUsage | undefined, now: number, model?: string | null): UsageEvaluation {
+  const { longPaceMeasured: _, ...ev } = evaluateUsageDetail(u, now, model);
+  return ev;
 }
 
 /**
@@ -211,9 +260,16 @@ export function shouldDowngradeHeavy(
 
 /** Human-readable pace summary for the Usage bar hover card. */
 export function formatPaceNote(u: ProviderUsage, now: number): string | null {
-  const ev = evaluateUsage(u, now);
+  const ev = evaluateUsageDetail(u, now);
   if (!ev.known || ev.longPace === null) return null;
   if (ev.underFloor) return "Below safety floor (avoid dispatch)";
+  if (!ev.longPaceMeasured) {
+    const remPct = Math.round((ev.longRemaining ?? ev.tightestRemaining ?? ev.longPace) * 100);
+    if (ev.shortFactor < 1 && ev.shortRemaining !== null) {
+      return `Pace unavailable (${remPct}% left) · 5h throttled (${Math.round(ev.shortRemaining * 100)}% left)`;
+    }
+    return `Pace unavailable (${remPct}% left)`;
+  }
   const paceStr = ev.longPace >= 10 ? `${Math.round(ev.longPace)}x` : `${ev.longPace.toFixed(1)}x`;
   if (ev.shortFactor < 1 && ev.shortRemaining !== null) {
     return `Pace: ${paceStr} · 5h throttled (${Math.round(ev.shortRemaining * 100)}% left)`;

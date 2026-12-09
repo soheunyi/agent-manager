@@ -333,12 +333,28 @@ export function buildDispatchPrompt(brief: string, handoff?: string | null): str
   return h ? `${b}\n\n${h}` : b;
 }
 
+function candidateModel(
+  kind: WorkerKind,
+  askedKind: WorkerKind | null,
+  askedTier: ExecutorTier | null,
+  askedModel: string | null | undefined,
+  input: Pick<DecideDispatchInput, "usage" | "defaults" | "now">,
+): string | null {
+  const providerOverridden = askedKind !== null && kind !== askedKind;
+  const effectiveAskedModel = providerOverridden ? null : normalizeModel(askedModel);
+  if (effectiveAskedModel) return effectiveAskedModel;
+  const { tier } = resolveTier(askedTier, kind, input, effectiveAskedModel);
+  return normalizeModel(input.defaults?.[tier]?.[kind]?.model);
+}
+
 function selectProvider(
   askedKind: WorkerKind | null,
   usage: readonly ProviderUsage[],
   preferredTieKinds: readonly WorkerKind[],
   now: number,
   askedModel?: string | null,
+  defaults?: ExecutorDefaults,
+  askedTier?: ExecutorTier | null,
 ): WorkerKind {
   const byProvider = new Map<WorkerKind, ProviderUsage>();
   for (const u of usage) byProvider.set(u.provider, u);
@@ -353,10 +369,17 @@ function selectProvider(
     throw new DispatchError(503, "all_providers_auth_error", "no provider is available: all providers have a sign-in error");
   }
 
+  const evalInput = { usage, defaults, now };
+  const evalFor = (kind: WorkerKind) => {
+    const model = candidateModel(kind, askedKind, askedTier ?? null, askedModel, evalInput);
+    return evaluateUsage(byProvider.get(kind), now, model);
+  };
+
   const bestAlternative = (preferred: readonly WorkerKind[]): WorkerKind => {
+    const evals = new Map(eligible.map((kind) => [kind, evalFor(kind)]));
     const sorted = [...eligible].sort((a, b) => {
-      const aEv = evaluateUsage(byProvider.get(a), now, a === askedKind ? askedModel : null);
-      const bEv = evaluateUsage(byProvider.get(b), now, b === askedKind ? askedModel : null);
+      const aEv = evals.get(a)!;
+      const bEv = evals.get(b)!;
       // Always rank feasible providers ahead of any provider below its hard safety floor.
       if (aEv.underFloor !== bEv.underFloor) return aEv.underFloor ? 1 : -1;
       if (aEv.underFloor && bEv.underFloor) {
@@ -380,7 +403,7 @@ function selectProvider(
   if (askedKind) {
     const askedUsage = byProvider.get(askedKind);
     const askedAuth = Boolean(askedUsage?.authError);
-    const askedEv = evaluateUsage(askedUsage, now, askedModel);
+    const askedEv = evalFor(askedKind);
     if (!askedAuth && !askedEv.underFloor) {
       return askedKind;
     }
@@ -596,7 +619,7 @@ function decideDispatchCore(input: DecideDispatchInput, tierOut: { value?: Requi
       const askedPoolModel = effectiveAskedKind === slotKind ? (wantedModel ?? followUpIdentity.model) : askedModel;
       const slotPoolModel = wantedModel ?? followUpIdentity.model;
       const slotUnderFloor = evaluateUsage(slotUsage, input.now, slotPoolModel).underFloor;
-      const selectedKind = selectProvider(effectiveAskedKind, input.usage, [slotKind], input.now, askedPoolModel);
+      const selectedKind = selectProvider(effectiveAskedKind, input.usage, [slotKind], input.now, askedPoolModel, input.defaults, askedTier);
       const kindMatches = selectedKind === slotKind;
 
       // Keep warm chat only when provider is usable (no authError, and if under safety floor no better override won).
@@ -622,7 +645,7 @@ function decideDispatchCore(input: DecideDispatchInput, tierOut: { value?: Requi
 
   const targetKind = input.request.reviewAuthor
     ? reviewProvider(input, askedTier)
-    : selectProvider(askedKind, input.usage, preferredTieKinds, input.now, askedModel);
+    : selectProvider(askedKind, input.usage, preferredTieKinds, input.now, askedModel, input.defaults, askedTier);
   // Do not carry an asked model across a provider override (e.g. Claude model name onto Codex).
   const providerOverridden = askedKind !== null && targetKind !== askedKind;
   const effectiveAskedModel = providerOverridden ? null : askedModel;
