@@ -4,6 +4,7 @@
 import { execFile } from "node:child_process";
 import type { AgentStatus, AgentView, IdeaView, ProviderUsage, Snapshot, WorkstreamView } from "../shared/types.ts";
 import { placeIndex } from "../shared/places.ts";
+import { evaluateUsage, shouldDowngradeHeavy, type UsageEvaluation } from "../shared/usageScore.ts";
 import { cleanTail, finalReplyFromTail, healthRefOf, TAIL_LINES, type WorkerEvent } from "./health.ts";
 export { finalReplyFromTail } from "./health.ts";
 import {
@@ -33,8 +34,6 @@ export const DEFAULT_WARM_WINDOW_MS = 15 * 60_000;
 export const WORKERS_TAB_LABEL = "workers";
 // Used only when no model is asked for and config/worker-defaults.json gives none; matches the light tier there.
 export const DEFAULT_AGY_MODEL = "gemini-4-hydrogen-high";
-const NULL_HEADROOM_SCORE = 50;
-const LOW_HEADROOM_THRESHOLD = 10;
 const SESSION_ROTATE_SKEW_MS = 5_000;
 const HAND_STARTED_ALERT_DEDUPE_MS = 24 * 60 * 60 * 1000;
 
@@ -138,18 +137,18 @@ export interface DecisionTier {
   tierDowngraded?: boolean;
 }
 
-/** The tier to apply on `kind`: heavy runs light when that provider's headroom is known and under the floor. */
+/** The tier to apply on `kind`: heavy runs light when 5h is under floor, or 7d is under floor and behind pace. */
 function resolveTier(
   askedTier: ExecutorTier | null,
   kind: WorkerKind,
-  input: Pick<DecideDispatchInput, "usage" | "defaults">,
+  input: Pick<DecideDispatchInput, "usage" | "defaults" | "now">,
   askedModel?: string | null,
 ): Required<DecisionTier> {
   if (askedTier !== "heavy") return { tier: "light", tierDowngraded: false };
   const targetModel = normalizeModel(askedModel) ?? normalizeModel(input.defaults?.heavy?.[kind]?.model);
-  const headroom = effectiveHeadroom(input.usage.find((u) => u.provider === kind), targetModel);
   const floor = input.defaults?.heavyMinHeadroom ?? DEFAULT_HEAVY_MIN_HEADROOM;
-  return headroom !== null && headroom < floor ? { tier: "light", tierDowngraded: true } : { tier: "heavy", tierDowngraded: false };
+  const downgrade = shouldDowngradeHeavy(input.usage.find((u) => u.provider === kind), input.now, floor, targetModel);
+  return downgrade ? { tier: "light", tierDowngraded: true } : { tier: "heavy", tierDowngraded: false };
 }
 
 function normalizeTier(tier: unknown): ExecutorTier | null {
@@ -334,31 +333,38 @@ export function buildDispatchPrompt(brief: string, handoff?: string | null): str
   return h ? `${b}\n\n${h}` : b;
 }
 
-function isGeminiModel(model: string | null | undefined): boolean {
-  const m = normalizeModel(model);
-  return !m || m.toLowerCase().startsWith("gemini");
+function candidateModel(
+  kind: WorkerKind,
+  askedKind: WorkerKind | null,
+  askedTier: ExecutorTier | null,
+  askedModel: string | null | undefined,
+  input: Pick<DecideDispatchInput, "usage" | "defaults" | "now">,
+): string | null {
+  const providerOverridden = askedKind !== null && kind !== askedKind;
+  const effectiveAskedModel = providerOverridden ? null : normalizeModel(askedModel);
+  if (effectiveAskedModel) return effectiveAskedModel;
+  const { tier } = resolveTier(askedTier, kind, input, effectiveAskedModel);
+  return normalizeModel(input.defaults?.[tier]?.[kind]?.model);
 }
 
-function effectiveHeadroom(u: ProviderUsage | undefined, model?: string | null): number | null {
-  if (!u || u.stale) return null;
-  if (u.provider === "agy" && !isGeminiModel(model)) {
-    const other = u.windows.filter((w) => w.name.startsWith("other:") && typeof w.usedPercent === "number" && Number.isFinite(w.usedPercent));
-    if (other.length === 0) return null;
-    return 100 - Math.max(...other.map((w) => w.usedPercent));
+/** Negative when a's pool should be spent first, zero when warm-chat or provider preference breaks the tie. */
+function compareUsage(a: UsageEvaluation, b: UsageEvaluation): number {
+  if (a.underFloor !== b.underFloor) return a.underFloor ? 1 : -1;
+  if (a.underFloor && b.underFloor) {
+    const remaining = (b.tightestRemaining ?? 0) - (a.tightestRemaining ?? 0);
+    if (remaining !== 0) return remaining;
   }
-  return typeof u.headroom === "number" && Number.isFinite(u.headroom) ? u.headroom : null;
-}
-
-function usageScore(u: ProviderUsage | undefined, model?: string | null): number {
-  const h = effectiveHeadroom(u, model);
-  return h ?? NULL_HEADROOM_SCORE;
+  return b.score - a.score;
 }
 
 function selectProvider(
   askedKind: WorkerKind | null,
   usage: readonly ProviderUsage[],
   preferredTieKinds: readonly WorkerKind[],
+  now: number,
   askedModel?: string | null,
+  defaults?: ExecutorDefaults,
+  askedTier?: ExecutorTier | null,
 ): WorkerKind {
   const byProvider = new Map<WorkerKind, ProviderUsage>();
   for (const u of usage) byProvider.set(u.provider, u);
@@ -373,11 +379,16 @@ function selectProvider(
     throw new DispatchError(503, "all_providers_auth_error", "no provider is available: all providers have a sign-in error");
   }
 
+  const evalInput = { usage, defaults, now };
+  const evalFor = (kind: WorkerKind) => {
+    const model = candidateModel(kind, askedKind, askedTier ?? null, askedModel, evalInput);
+    return evaluateUsage(byProvider.get(kind), now, model);
+  };
+
   const bestAlternative = (preferred: readonly WorkerKind[]): WorkerKind => {
+    const evals = new Map(eligible.map((kind) => [kind, evalFor(kind)]));
     const sorted = [...eligible].sort((a, b) => {
-      const aScore = usageScore(byProvider.get(a), a === askedKind ? askedModel : null);
-      const bScore = usageScore(byProvider.get(b), b === askedKind ? askedModel : null);
-      const diff = bScore - aScore;
+      const diff = compareUsage(evals.get(a)!, evals.get(b)!);
       if (diff !== 0) return diff;
       const aPref = preferred.indexOf(a);
       const bPref = preferred.indexOf(b);
@@ -394,9 +405,8 @@ function selectProvider(
   if (askedKind) {
     const askedUsage = byProvider.get(askedKind);
     const askedAuth = Boolean(askedUsage?.authError);
-    const askedHeadroom = effectiveHeadroom(askedUsage, askedModel);
-    const underTen = askedHeadroom !== null && askedHeadroom < LOW_HEADROOM_THRESHOLD;
-    if (!askedAuth && !underTen) {
+    const askedEv = evalFor(askedKind);
+    if (!askedAuth && !askedEv.underFloor) {
       return askedKind;
     }
     return bestAlternative([askedKind, ...preferredTieKinds]);
@@ -411,14 +421,14 @@ function reviewProvider(input: DecideDispatchInput, tier: ExecutorTier | null): 
     const usage = input.usage.find((u) => u.provider === kind);
     const applied = resolveTier(tier, kind, input).tier;
     const model = input.defaults?.[applied]?.[kind]?.model;
-    const headroom = usage?.authError ? null : effectiveHeadroom(usage, model);
-    return { kind, headroom, ready: headroom !== null && headroom >= LOW_HEADROOM_THRESHOLD };
+    const ev = usage?.authError ? null : evaluateUsage(usage, input.now, model);
+    return { kind, ev, ready: ev !== null && ev.known && !ev.underFloor };
   });
   const alternatives = pools.filter((p) => p.kind !== author);
-  const best = alternatives.filter((p) => p.ready).sort((a, b) => b.headroom! - a.headroom!)[0];
+  const best = alternatives.filter((p) => p.ready).sort((a, b) => b.ev!.score - a.ev!.score)[0];
   if (best) return best.kind;
   const own = pools.find((p) => p.kind === author);
-  if (own?.ready && alternatives.every((p) => p.headroom !== null && p.headroom < LOW_HEADROOM_THRESHOLD)) return own.kind;
+  if (own?.ready && alternatives.every((p) => p.ev !== null && p.ev.known && p.ev.underFloor)) return own.kind;
   throw new DispatchError(409, "review_deferred", "review deferred: waiting for eligible provider usage");
 }
 
@@ -589,45 +599,6 @@ function decideDispatchCore(input: DecideDispatchInput, tierOut: { value?: Requi
   const followUpSlot = followUp ? findFollowUpSlot(dispatchSlots, followUp) : null;
   const followUpIdentity = followUpSlot ? slotIdentity(followUpSlot) : null;
 
-  // Check warm follow-up first: available, idle < 15 min, healthy provider, and no kind/model mismatch.
-  if (followUp && followUpSlot && isSlotAvailable(followUpSlot) && followUpSlot.idleSince !== null) {
-    const elapsed = Math.max(0, input.now - followUpSlot.idleSince);
-    if (elapsed < warmWindowMs && followUpIdentity?.kind) {
-      const slotKind = followUpIdentity.kind;
-      const byProvider = new Map(input.usage.map((u) => [u.provider, u]));
-      const slotUsage = byProvider.get(slotKind);
-      const slotAuthError = Boolean(slotUsage?.authError);
-
-      // If no kind was asked and the warm slot's provider is healthy, keep its kind (preserve warm cache).
-      const effectiveAskedKind = askedKind ?? slotKind;
-      // An asked tier counts like an asked model: escalating to heavy must not land back in a light chat.
-      const tierModel =
-        askedModel === null && askedTier !== null && input.defaults
-          ? normalizeModel(input.defaults[resolveTier(askedTier, slotKind, input).tier]?.[slotKind]?.model)
-          : null;
-      const wantedModel = askedModel ?? tierModel;
-      const modelMatches = wantedModel === null || followUpIdentity.model === wantedModel;
-
-      const askedPoolModel = effectiveAskedKind === slotKind ? (wantedModel ?? followUpIdentity.model) : askedModel;
-      const slotPoolModel = wantedModel ?? followUpIdentity.model;
-      const slotHeadroom = effectiveHeadroom(slotUsage, slotPoolModel);
-      const slotUnderTen = slotHeadroom !== null && slotHeadroom < LOW_HEADROOM_THRESHOLD;
-      const selectedKind = selectProvider(effectiveAskedKind, input.usage, [slotKind], askedPoolModel);
-      const kindMatches = selectedKind === slotKind;
-
-      // Keep warm chat only when provider is usable (no authError, and if under 10% no better override won).
-      if (!slotAuthError && !(slotUnderTen && selectedKind !== slotKind) && kindMatches && modelMatches) {
-        return {
-          action: "reuse-chat",
-          pane: followUpSlot.pane,
-          kind: slotKind,
-          model: followUpIdentity.model,
-        };
-      }
-    }
-  }
-
-  // Fresh session path (new task, cold follow-up, busy follow-up, or warm follow-up with mismatch/override).
   const availableKinds = availableSlots
     .map((s) => slotIdentity(s).kind)
     .filter((k): k is WorkerKind => k !== null);
@@ -638,7 +609,7 @@ function decideDispatchCore(input: DecideDispatchInput, tierOut: { value?: Requi
 
   const targetKind = input.request.reviewAuthor
     ? reviewProvider(input, askedTier)
-    : selectProvider(askedKind, input.usage, preferredTieKinds, askedModel);
+    : selectProvider(askedKind, input.usage, preferredTieKinds, input.now, askedModel, input.defaults, askedTier);
   // Do not carry an asked model across a provider override (e.g. Claude model name onto Codex).
   const providerOverridden = askedKind !== null && targetKind !== askedKind;
   const effectiveAskedModel = providerOverridden ? null : askedModel;
@@ -646,6 +617,31 @@ function decideDispatchCore(input: DecideDispatchInput, tierOut: { value?: Requi
   tierOut.value = { tier, tierDowngraded };
   const defaultModel = normalizeModel(input.defaults?.[tier]?.[targetKind]?.model);
   const targetModel = providerOverridden ? defaultModel : (askedModel ?? defaultModel);
+
+  if (
+    followUpSlot && followUpIdentity?.kind && isSlotAvailable(followUpSlot) && followUpSlot.idleSince !== null &&
+    Math.max(0, input.now - followUpSlot.idleSince) < warmWindowMs
+  ) {
+    const { kind, model } = followUpIdentity;
+    const slotUsage = input.usage.find((u) => u.provider === kind);
+    const reuse = { action: "reuse-chat", pane: followUpSlot.pane, kind, model } as const;
+    if (!slotUsage?.authError && (askedModel === null || askedModel === model)) {
+      if (askedKind === null || askedKind === kind) {
+        const tierModel = askedTier && !askedModel ? candidateModel(kind, askedKind, askedTier, null, input) : null;
+        if (tierModel === null || tierModel === model) {
+          const warm = evaluateUsage(slotUsage, input.now, model);
+          // Keep a feasible warm chat. Below the floor it must also beat or tie the best fresh launch.
+          if (!warm.underFloor) return reuse;
+          const freshUsage = input.usage.find((u) => u.provider === targetKind);
+          if (compareUsage(warm, evaluateUsage(freshUsage, input.now, targetModel)) <= 0) return reuse;
+        }
+      } else if (targetKind === kind) {
+        // A provider override scored the launch model, so only reuse a chat that can realize that choice.
+        const launchModel = targetModel ?? (kind === "agy" ? DEFAULT_AGY_MODEL : null);
+        if (launchModel === null || launchModel === model) return reuse;
+      }
+    }
+  }
 
   let handoff: string | undefined;
   if (followUp) {
@@ -1021,6 +1017,8 @@ export interface AssignWorkerInput {
 }
 
 export interface DispatchExecutor {
+  /** Clock used by the runtime to record worker status events. */
+  now?: () => number;
   splitWorkerPane(input: SplitWorkerPaneInput): Promise<{ paneId: string } | string>;
   verifyOccupant?(input: VerifyOccupantInput): Promise<void>;
   startInPane(input: StartInPaneInput): Promise<StartInPaneResult | void>;
@@ -1176,8 +1174,7 @@ export interface SlotReservation {
  *    - The pane was observed `"working"`/`"blocked"` after reservation (`observedWorking = true`) and
  *      later reports `"idle"` or `"done"` with `turnEnded !== false` and no waiting message.
  *    - The pane reports `"idle"` or `"done"` (with `turnEnded !== false`, no waiting message) and its
- *      `idleSince` strictly advances past `baseline.idleSince` (or `> reservedAt` when `baseline.idleSince`
- *      was null / it is a `new-slot`).
+ *      `idleSince` is later than both the reservation timestamp and the original idle observation.
  * 3. Conservative `"failed_occupied"` reservations from partial executor failures follow the same fresh
  *    observation release rules (recovery to post-failure idle/done, stopped, or closed), or can be
  *    cleared explicitly via `release(workstreamId, paneId)` after external pane cleanup.
@@ -1302,10 +1299,8 @@ export class DispatchCoordinator {
 
       if (snap.state === "idle" || snap.state === "done") {
         const turnReady = snap.turnEnded !== false && !snap.waitingMessage && (snap.waitingMessages ?? 0) === 0;
-        const advancedPastBaseline =
-          res.baseline?.idleSince != null
-            ? snap.idleSince !== null && snap.idleSince > res.baseline.idleSince
-            : snap.idleSince !== null && snap.idleSince > res.reservedAt;
+        const idleBaseline = Math.max(res.reservedAt, res.baseline?.idleSince ?? res.reservedAt);
+        const advancedPastBaseline = snap.idleSince !== null && snap.idleSince > idleBaseline;
 
         if (turnReady && (res.observedWorking || advancedPastBaseline)) {
           map.delete(pane);
@@ -1490,6 +1485,7 @@ export class DispatchCoordinator {
       ? { state: raw.state, idleSince: raw.idleSince, sessionId: raw.sessionId ?? null }
       : null;
     const args = this.launchArgsFor(decision.kind, decision.model, decision.tier);
+    let reservedAt = ctx.now;
     let started: StartInPaneResult | void = undefined;
 
     try {
@@ -1534,6 +1530,8 @@ export class DispatchCoordinator {
       });
 
       const promptText = buildDispatchPrompt(ctx.request.brief, decision.handoff);
+      // Binding observes the new CLI idle before it receives its first prompt.
+      reservedAt = this.executor.now?.() ?? ctx.now;
       await this.executor.prompt(paneId, promptText);
     } catch (err) {
       // Split already created a pane or startInPane already disrupted the existing pane:
@@ -1549,7 +1547,7 @@ export class DispatchCoordinator {
         idea: ctx.request.idea,
         agentId: started?.agentId ?? null,
         sessionId: started?.sessionId ?? null,
-        reservedAt: ctx.now,
+        reservedAt,
         isNewSlot,
         observedInSnapshot: Boolean(raw),
         observedWorking: false,
@@ -1569,7 +1567,7 @@ export class DispatchCoordinator {
       idea: ctx.request.idea,
       agentId: started?.agentId ?? null,
       sessionId: started?.sessionId ?? null,
-      reservedAt: ctx.now,
+      reservedAt,
       isNewSlot,
       observedInSnapshot: Boolean(raw),
       observedWorking: false,
@@ -1649,13 +1647,6 @@ export class DispatchCoordinator {
       }
 
       const effectiveSlots = this.reconcile(input.workstreamId, input.slots);
-      if (input.request.reviewAuthor) {
-        const activeReviews = effectiveSlots.filter((slot) =>
-          slot.state !== "stopped" && !isSlotAvailable(slot) && slotLastTaskMeta(slot).label?.startsWith("review-pr-"));
-        if (activeReviews.length >= 2) {
-          throw new DispatchError(409, "review_deferred", "review deferred: two review workers are active");
-        }
-      }
       const decision = decideDispatch({
         slots: effectiveSlots,
         request: input.request,
@@ -1666,9 +1657,9 @@ export class DispatchCoordinator {
         defaults: this.defaults,
       });
 
-      // The next wake retries reviews. Never enqueue one or split a new pane for it.
-      if (input.request.reviewAuthor && (decision.action !== "fresh-session" || this.queue.size(input.workstreamId) > 0)) {
-        throw new DispatchError(409, "review_deferred", "review deferred: waiting for a free dispatched pane");
+      // The review ledger retries on wake. Keep one queue entry per head and respect older work.
+      if (input.request.reviewAuthor && (decision.action === "queue" || this.queue.size(input.workstreamId) > 0)) {
+        throw new DispatchError(409, "review_deferred", "review deferred: waiting for worker capacity");
       }
 
       // Keep strict FIFO order if prior queued items are still waiting ahead of this arrival.
@@ -2122,6 +2113,7 @@ export class DispatchRuntime {
   private createExecutor(): DispatchExecutor {
     const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
     return {
+      now: this.now,
       splitWorkerPane: async (input) => {
         const res = await splitWorkerPaneInTab(this.deps.herdr, {
           workspaceId: input.workspaceId,
