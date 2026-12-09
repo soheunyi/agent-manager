@@ -1,0 +1,123 @@
+import { execFile, execFileSync, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import fs from "node:fs";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
+import { zstdDecompressSync } from "node:zlib";
+import { afterEach, expect, it } from "vitest";
+
+const run = promisify(execFile);
+const cleanup: Array<() => void> = [];
+afterEach(() => { while (cleanup.length) cleanup.pop()!(); });
+
+function installFixture() {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "am-poll-"));
+  cleanup.push(() => fs.rmSync(home, { recursive: true, force: true }));
+  for (const dir of [".codex", ".claude", ".config/agent-manager", "project"]) {
+    fs.mkdirSync(path.join(home, dir), { recursive: true });
+  }
+  fs.writeFileSync(path.join(home, ".config/agent-manager/token"), "fixture");
+  const config = path.join(home, ".codex/hooks.json");
+  const foreign = { matcher: "Other", hooks: [{ type: "command", command: "echo other" }] };
+  fs.writeFileSync(config, JSON.stringify({ hooks: { PostToolUse: [foreign] } }));
+  function install(action: string) {
+    // An empty PATH keeps the test away from the user's Antigravity installation.
+    execFileSync(process.execPath, ["scripts/skill.ts", action], { env: { HOME: home, PATH: home } });
+  }
+  install("install");
+  return { home, install, foreign, codex: () => JSON.parse(fs.readFileSync(config, "utf8")) };
+}
+
+it("adds one Codex tool hook, preserves other hooks, and removes its own entries", () => {
+  const fixture = installFixture();
+  const installed = fixture.codex();
+  fixture.install("install");
+  expect(fixture.codex()).toEqual(installed);
+  expect(installed.hooks.PostToolUse).toHaveLength(2);
+  expect(installed.hooks.UserPromptSubmit).toHaveLength(1);
+  const claude = JSON.parse(fs.readFileSync(path.join(fixture.home, ".claude/settings.json"), "utf8"));
+  expect(Object.keys(claude.hooks)).toEqual(["UserPromptSubmit"]);
+  fixture.install("uninstall");
+  expect(fixture.codex()).toEqual({ hooks: { PostToolUse: [fixture.foreign] } });
+});
+
+// Exercise Codex itself when available. The fixture Responses API only requests two local
+// SQLite reads. Only this temporary home has the trust override used by the test invocation.
+const codex = spawnSync("which", ["codex"], { encoding: "utf8" }).stdout?.trim();
+it.skipIf(!codex || spawnSync("sqlite3", ["-version"]).status !== 0)(
+  "delivers three messages to the next model request in one running SQLite polling turn", async () => {
+    const { home } = installFixture();
+    const messages = Array.from({ length: 3 }, () => randomUUID());
+    const requestInputs: string[] = [];
+    const batches: number[] = [];
+    let session = "";
+    let waiting: string[] = [];
+    const server = http.createServer(async (req, res) => {
+      const url = new URL(req.url!, "http://localhost");
+      if (url.pathname === "/api/act/inbox" && req.headers.authorization === "Bearer fixture") {
+        let rows: string[] = [];
+        if (url.searchParams.has("session")) session = url.searchParams.get("session")!;
+        if (session && url.searchParams.get("agent") === "codex-app:" + session && !url.searchParams.has("context")) {
+          rows = waiting.splice(0);
+          batches.push(rows.length);
+        }
+        return res.end(JSON.stringify({ text: rows.join("\n") }));
+      }
+      if (req.method !== "POST" || url.pathname !== "/v1/responses") {
+        res.writeHead(404);
+        return res.end();
+      }
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const body = Buffer.concat(chunks);
+      const json = req.headers["content-encoding"] === "zstd" ? zstdDecompressSync(body) : body;
+      requestInputs.push(JSON.stringify(JSON.parse(json.toString()).input));
+      const turn = requestInputs.length;
+      if (turn === 1) waiting.push(...messages);
+      const item = turn <= 2
+        ? { type: "function_call", name: "exec_command", call_id: "poll_" + turn,
+            arguments: JSON.stringify({ cmd: "sqlite3 -readonly :memory: 'select 72'" }) }
+        : { type: "message", id: "final", role: "assistant", status: "completed",
+            content: [{ type: "output_text", text: "done" }] };
+      const id = "resp_" + turn;
+      const events = [
+        { type: "response.created", response: { id, status: "in_progress" } },
+        { type: "response.output_item.added", output_index: 0, item },
+        { type: "response.output_item.done", output_index: 0, item },
+        { type: "response.completed", response: { id, status: "completed", output: [item] } },
+      ];
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      res.end(events.map(event => "data: " + JSON.stringify(event) + "\n\n").join(""));
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    cleanup.push(() => { server.closeAllConnections(); server.close(); });
+    const port = (server.address() as AddressInfo).port;
+    fs.writeFileSync(path.join(home, ".codex/config.toml"), [
+      'model_provider = "fixture"', 'model = "gpt-5.4"', "[model_providers.fixture]",
+      'name = "Fixture"', 'base_url = "http://127.0.0.1:' + port + '/v1"', 'wire_api = "responses"',
+      "supports_websockets = false", "[features]", "hooks = true",
+    ].join("\n"));
+    const cwd = path.join(home, "project");
+    const invocation = run(codex!, [
+      "--no-daemon", "exec", "--skip-git-repo-check", "--dangerously-bypass-hook-trust",
+      "--sandbox", "read-only", "Poll SQLite twice.",
+    ], {
+      cwd, timeout: 25000,
+      env: { HOME: home, CODEX_HOME: path.join(home, ".codex"), PATH: process.env.PATH, AM_PORT: String(port) },
+    });
+    invocation.child.stdin?.end();
+    const { stdout, stderr } = await invocation;
+    expect(stdout.trim()).toBe("done");
+    expect(stderr).toContain("72");
+    expect(requestInputs).toHaveLength(3);
+    expect(batches).toEqual([3, 0]);
+    for (const message of messages) {
+      expect(requestInputs[0]).not.toContain(message);
+      expect(requestInputs[1]!.split(message)).toHaveLength(2);
+    }
+  }, 30000);
