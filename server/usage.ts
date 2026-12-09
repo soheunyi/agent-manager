@@ -284,10 +284,12 @@ const CREDENTIAL_FAILURE = new RegExp(String.raw`^${AUTH_SUBJECT} (?:${FAILURE_S
 const SIGN_IN_INSTRUCTION =
   /^(?:(?:please|try|you must|you need to|you have to) )?(?:(?:(?:log|sign) out and )?(?:log|sign) ?in(?: again)?|run (?:`\/login`|\/login))(?: to (?:continue|proceed|renew|authenticate)| so (?:that )?you can (?:continue|proceed|retry))?$/i;
 const TOKEN_ACTION = /^(?:obtain|renew|refresh|generate|request) (?:a |an |the |your )?(?:new |existing )?(?:access |refresh )?(?:token|credentials|api key)$/i;
+const QUOTED_DIAGNOSTIC = /^"([^"]+)"[.!?]*$/;
 
 function isDiagnosticClause(raw: string, labeled: boolean): boolean {
-  let clause = raw.trim().replace(/[.!?]+$/, "");
-  if (labeled) clause = clause.replace(/^"([^"]+)"$/, "$1");
+  let clause = raw.trim();
+  if (labeled) clause = clause.replace(QUOTED_DIAGNOSTIC, "$1").trim();
+  clause = clause.replace(/[.!?]+$/, "");
   // HTTP status and reason can share a clause, e.g. "401 (Unauthorized)".
   if (/^401\b/.test(clause)) clause = clause.slice(3).trim().replace(/^\((unauthori[sz]ed)\)$/i, "$1");
   if (!clause) return true;
@@ -306,7 +308,8 @@ export function isCliAuthLine(line: string): boolean {
   const framed = classifyFramedJsonError(content);
   if (framed !== "not-framed") return framed === "auth";
   const label = CLI_LABEL_PREFIX.exec(content);
-  const body = label ? content.slice(label[0].length) : content;
+  // A CLI label may quote the entire message, including its clause separators.
+  const body = label ? content.slice(label[0].length).replace(QUOTED_DIAGNOSTIC, "$1") : content;
   if (!AUTH_PATTERN.test(body)) return false;
   // Splitting only at a single sentence stop keeps ellipses in wrapped review prose intact.
   const clauses = body.split(/(?:[·|;:–—]|\s-\s|,\s*(?:and\s+)?|(?:[!?]|(?<!\.)\.)\s+|\s+because\s+)/i);
