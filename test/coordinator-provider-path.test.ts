@@ -38,10 +38,16 @@ function harness(
   usage: ProviderUsage[],
   destinationPath: string,
   sourcePath: string,
-  options: { probeError?: Error; noticeAfterProbe?: boolean; wakeLimitReached?: boolean } = {},
+  options: {
+    probeError?: Error;
+    noticeAfterProbe?: boolean;
+    wakeLimitReached?: boolean;
+    resetError?: "before exit" | "after exit";
+  } = {},
 ) {
   const events: string[] = [];
   let pendingNotice = false;
+  let time = now;
   const registry = new Registry(":memory:");
   registries.push(registry);
   const guard = new RotationPanes();
@@ -56,7 +62,7 @@ function harness(
   const live = () => [...panes.values()].filter((p) => p.agent);
   const reconcile = () => {
     const raw = [main, ...live().map(herdrAgentToView)];
-    const rows = registry.reconcile(raw, now, true, { codexNames: names });
+    const rows = registry.reconcile(raw, time, true, { codexNames: names });
     const final = finalizeKeys(raw, rows);
     return applyRegistry(final.views, final.rows);
   };
@@ -67,6 +73,7 @@ function harness(
   if (options.wakeLimitReached) tracker.recordWake(ws.id, previous!.id, now);
   const snapshot: Snapshot = { generatedAt: now, agents: [], health: [], usage };
   const refresh = async () => {
+    snapshot.generatedAt = time;
     snapshot.agents = reconcile();
     snapshot.workstreams = [{ id: ws.id, name: ws.name, mainId: desktop!.id, threadIds: [],
       coordinatorId: registry.getWorkstream(ws.id)!.coordinator_id }];
@@ -90,11 +97,12 @@ function harness(
       agent_session: resuming ? null : { value: "00000000-0000-4000-8000-000000000002" } });
   };
   const prompt = vi.fn(async (_pane: string, _text: string) => {});
+  const alertMain = vi.fn(async () => {});
   const runtime = createCoordinatorRotationRuntime({
     registry, getSnapshot: () => snapshot, refresh, rotationPanes: guard, rotationTracker: tracker,
     roleDefaults: emptyRoleDefaults(), codexThreadNames: () => names, codexThreadLoaded: async () => false,
     isCoordinatorStarting: () => false, hasPendingNotice: () => pendingNotice, isNoticeDelivering: () => false,
-    alertMain: async () => {}, now: () => now, pause: async () => {},
+    alertMain, now: () => time, pause: async () => {},
     herdr: {
       listAgents: async () => live(), getAgent, startAgent: start, waitForShell: (launch) => launch(),
       waitForAgentReady: async () => {}, promptAgent: prompt, foregroundPrograms: async (p) => [panes.get(p)?.agent ?? "zsh"],
@@ -119,7 +127,7 @@ function harness(
             env: { PATH: destinationPath },
           });
           events.push(`probe ${kind}: ${shell.status}`);
-          if (options.noticeAfterProbe) pendingNotice = true;
+          if (options.noticeAfterProbe && events.length === 1) pendingNotice = true;
           return shell.status === 0;
         },
         close: async (pane) => {
@@ -128,20 +136,30 @@ function harness(
         },
       },
       resetOptions: {
-        getPane: async (p) => ({ ...panes.get(p)!, terminal_id: p }), getPaneProcessInfo: async (p) =>
+        getPane: async (p) => {
+          if (options.resetError === "before exit") throw new HerdrError("occupant_changed", "source inspection failed");
+          return { ...panes.get(p)!, terminal_id: p };
+        }, getPaneProcessInfo: async (p) =>
           ({ pane_id: p, foreground_processes: [{ pid: 10, name: panes.get(p)?.agent ?? "zsh" }] }),
         sendPaneText: async () => {}, sendPaneKeys: async (p, keys) => {
           if (keys.includes("enter")) {
             events.push("source exited");
             panes.set(p, { ...panes.get(p)!, agent: null, terminal_title_stripped: null });
+            if (options.resetError === "after exit") throw new HerdrError("timeout", "exit reply lost");
           }
         }, sleep: async () => {},
       },
     },
   });
-  const rotate = async () => { await refresh(); await Promise.all(runtime.checkRotations(snapshot, now)); };
+  const rotate = async () => { await refresh(); await Promise.all(runtime.checkRotations(snapshot, time)); };
+  const manualRotate = async () => { await refresh(); return runtime.rotate(ws.id, { automatic: false }); };
   const coordinator = () => registry.get(registry.getWorkstream(ws.id)!.coordinator_id!);
-  return { rotate, prompt, coordinator, events, panes };
+  return {
+    rotate, manualRotate, prompt, coordinator, events, panes, alertMain,
+    advance: (ms: number) => { time += ms; },
+    clearNotice: () => { pendingNotice = false; },
+    recordWake: () => tracker.recordWake(ws.id, previous!.id, time),
+  };
 }
 
 it.each([[true, false], [false, true], [true, true], [false, false]])(
@@ -219,6 +237,7 @@ it.each(["probe throws", "notice arrives after a successful probe"] as const)(
       expect(h.panes.get(source)?.agent).toBe("codex");
       expect(h.panes.has(destination)).toBe(false);
       expect(h.prompt).not.toHaveBeenCalled();
+      expect(h.alertMain).not.toHaveBeenCalled();
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -236,6 +255,107 @@ it("rotates in place when the wake limit is reached and failover cannot launch",
     expect(h.coordinator()).toMatchObject({ kind: "codex", pane_id: source });
     expect(h.coordinator()?.id).not.toBe(previous?.id);
     expect(h.prompt).toHaveBeenCalledExactlyOnceWith(source, expect.stringContaining("reached 1 wakes"));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("throttles usage-only probes without blocking a wake-limit rotation", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "am-probe-retry-"));
+  try {
+    fs.writeFileSync(path.join(dir, "codex"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    const h = harness([broken, weekly("agy", 60)], dir, dir);
+    const previous = h.coordinator();
+    await h.rotate();
+    h.advance(1_000);
+    await h.rotate();
+    expect(h.events).toEqual(["probe agy: 1", "closed probe pane"]);
+
+    h.advance(59_000);
+    await h.rotate();
+    expect(h.events).toEqual(["probe agy: 1", "closed probe pane", "probe agy: 1", "closed probe pane"]);
+
+    h.advance(1_000);
+    h.recordWake();
+    await h.rotate();
+    expect(h.coordinator()?.id).not.toBe(previous?.id);
+    expect(h.prompt).toHaveBeenCalledExactlyOnceWith(source, expect.stringContaining("reached 1 wakes"));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it.each([true, false])("retries immediately after a worker notice clears (automatic=%s)", async (automatic) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "am-probe-notice-"));
+  try {
+    fs.writeFileSync(path.join(dir, "agy"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    const h = harness([broken, weekly("agy", 60)], dir, dir, { noticeAfterProbe: true });
+    if (automatic) await h.rotate();
+    else await expect(h.manualRotate()).rejects.toMatchObject({ status: 409, message: "worker notice pending" });
+    expect(h.events).toEqual(["probe agy: 0", "closed probe pane"]);
+    expect(h.alertMain).not.toHaveBeenCalled();
+
+    h.clearNotice();
+    h.advance(1_000);
+    await h.rotate();
+    expect(h.coordinator()?.kind).toBe("agy");
+    expect(h.prompt).toHaveBeenCalledOnce();
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it.each(["before exit", "after exit"] as const)("closes the staged pane when source reset fails %s", async (resetError) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "am-probe-reset-"));
+  try {
+    for (const binary of ["agy", "codex"]) {
+      fs.writeFileSync(path.join(dir, binary), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    }
+    const h = harness([broken, weekly("agy", 60)], dir, dir, { resetError });
+    const previous = h.coordinator();
+    const error = resetError === "before exit" ? /source inspection failed/ : /exit reply lost.*resumed the previous codex session/;
+    await expect(h.manualRotate()).rejects.toThrow(error);
+    expect(h.events).toEqual(resetError === "before exit"
+      ? ["probe agy: 0", "closed probe pane"]
+      : ["probe agy: 0", "source exited", `launch codex in ${source}: 0 `, "closed probe pane"]);
+    expect(h.panes.has(destination)).toBe(false);
+    expect(h.coordinator()?.agent_session).toBe(previous?.agent_session);
+    expect(h.panes.get(source)?.agent).toBe("codex");
+    expect(h.alertMain).toHaveBeenCalledOnce();
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("keeps the attempted destination for inspection after a failed launch", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "am-probe-launch-"));
+  try {
+    fs.writeFileSync(path.join(dir, "agy"), "#!/bin/sh\nprintf '%s\n' 'stub launch failed' >&2\nexit 3\n", { mode: 0o755 });
+    fs.writeFileSync(path.join(dir, "codex"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    const h = harness([broken, weekly("agy", 60)], dir, dir);
+    const previous = h.coordinator();
+    await expect(h.manualRotate()).rejects.toThrow(/stub launch failed.*resumed the previous codex session.*Inspect the attempted replacement.*w7:p2/);
+    expect(h.events).toEqual([
+      "probe agy: 0", "source exited", `launch agy in ${destination}: 3 stub launch failed`, `launch codex in ${source}: 0 `,
+    ]);
+    expect(h.panes.has(destination)).toBe(true);
+    expect(h.coordinator()?.agent_session).toBe(previous?.agent_session);
+    expect(h.prompt).not.toHaveBeenCalled();
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("rotates in place when manually requested and all failover probes fail", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "am-probe-manual-"));
+  try {
+    fs.writeFileSync(path.join(dir, "codex"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    const h = harness([broken, weekly("agy", 60)], dir, dir);
+    const previous = h.coordinator();
+    expect(await h.manualRotate()).toMatchObject({ pane: source, reason: "manual rotation" });
+    expect(h.events).toEqual(["probe agy: 1", "closed probe pane", "source exited", `launch codex in ${source}: 0 `]);
+    expect(h.coordinator()?.id).not.toBe(previous?.id);
+    expect(h.prompt).toHaveBeenCalledOnce();
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

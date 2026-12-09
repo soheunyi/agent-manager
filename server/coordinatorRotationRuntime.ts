@@ -103,8 +103,12 @@ function destinationUsage(usage: readonly ProviderUsage[], useDestination: boole
     ? { ...reading, binaryMissing: false } : reading) : usage;
 }
 
+// Avoid repeatedly creating probe panes on idle refreshes when no usage failover can launch.
+const FAILOVER_RETRY_MS = 60_000;
+
 export function createCoordinatorRotationRuntime(deps: CoordinatorRotationRuntimeDeps) {
   const now = deps.now ?? Date.now;
+  const nextFailoverProbe = new Map<string, { coordinatorId: string; at: number }>();
   const pause = deps.pause ?? (() => new Promise<void>((resolve) => setTimeout(resolve, 500)));
   const placesOf = (snap: Snapshot): PlaceIndex =>
     deps.places ? deps.places() : placeIndex(snap.agents, snap.workstreams ?? [], snap.ideas ?? [], snap.boardSeats ?? []);
@@ -185,6 +189,7 @@ export function createCoordinatorRotationRuntime(deps: CoordinatorRotationRuntim
     let stagedPane: string | null = null;
     let attemptedName: string | null = null;
     let uncertainReply: string | null = null;
+    let deferred = false;
 
     async function discardProbePane(probePane: string): Promise<void> {
       await destinationShell?.close(probePane).catch((err) => {
@@ -247,7 +252,17 @@ export function createCoordinatorRotationRuntime(deps: CoordinatorRotationRuntim
       }
 
       const baseReason = opts.reason?.trim() || "";
-      if (opts.automatic && !baseReason && !selection?.changed) return null;
+      if (opts.automatic && !baseReason && !selection?.changed) {
+        deferred = true;
+        nextFailoverProbe.set(wsId, { coordinatorId: current.id, at: now() + FAILOVER_RETRY_MS });
+        return null;
+      }
+      // A notice can arrive while the destination shell starts.
+      if (deps.hasPendingNotice(wsId) || deps.isNoticeDelivering(wsId)) {
+        deferred = true;
+        if (opts.automatic) return null;
+        throw new RegistryError(409, "worker notice pending");
+      }
       const targetKind = selection?.targetKind ?? currentKind;
       const reason = baseReason
         ? (selection?.changed ? `${baseReason}; ${selection.reason}` : baseReason)
@@ -262,9 +277,6 @@ export function createCoordinatorRotationRuntime(deps: CoordinatorRotationRuntim
         mainId: ws.mainId,
       });
       if (opts.automatic) console.log(`auto-rotating coordinator of "${ws.name}" (${pane}): ${reason}`);
-
-      // A notice can arrive while the destination shell starts.
-      if (deps.hasPendingNotice(wsId) || deps.isNoticeDelivering(wsId)) throw new RegistryError(409, "worker notice pending");
 
       const launchAgent = deps.herdr.startCoordinatorAgent
         ?? ((p: string, name: string, k: string, defaults: RoleDefaults) =>
@@ -393,7 +405,9 @@ export function createCoordinatorRotationRuntime(deps: CoordinatorRotationRuntim
       };
     } catch (err) {
       const detail = err instanceof Error ? err.message : String(err);
-      void deps.alertMain(snap, ws, `[Agent Manager] Coordinator rotation in ${pane} failed: ${detail}. Inspect the pane before retrying.`);
+      if (!deferred) {
+        void deps.alertMain(snap, ws, `[Agent Manager] Coordinator rotation in ${pane} failed: ${detail}. Inspect the pane before retrying.`);
+      }
       if (err instanceof HerdrError) throw new RegistryError(502, `herdr could not finish coordinator rotation: ${detail}`);
       if (err instanceof RegistryError) throw new RegistryError(err.status, detail);
       throw err;
@@ -401,7 +415,8 @@ export function createCoordinatorRotationRuntime(deps: CoordinatorRotationRuntim
       if (stagedPane && !attemptedName) await discardProbePane(stagedPane);
       if (targetPane !== pane) deps.rotationPanes.end(targetPane);
       deps.rotationPanes.end(pane);
-      deps.rotationTracker.endRotation(wsId, newAgentId, now());
+      if (deferred) deps.rotationTracker.cancelRotation(wsId);
+      else deps.rotationTracker.endRotation(wsId, newAgentId, now());
     }
   }
 
@@ -430,6 +445,8 @@ export function createCoordinatorRotationRuntime(deps: CoordinatorRotationRuntim
       const trigger = check.usageSelection?.changed
         ? deps.rotationTracker.evaluate({ ...input, contextTokens: check.contextTokens })
         : check;
+      const retry = nextFailoverProbe.get(ws.id);
+      if (!trigger.rotate && retry?.coordinatorId === orch.id && at < retry.at) continue;
       const p = rotate(ws.id, { reason: trigger.rotate ? trigger.reason : undefined, automatic: true }).then(
         () => undefined,
         (err) => {

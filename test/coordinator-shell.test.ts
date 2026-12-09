@@ -21,6 +21,7 @@ async function shellSocket(options: {
   agent?: string;
   program?: string;
   wrongMarker?: boolean;
+  omitInitialTab?: boolean;
 } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "am-sh-"));
   const socket = path.join(dir, "sock");
@@ -42,10 +43,17 @@ async function shellSocket(options: {
           switch (method) {
             case "workspace.create":
               focused = params.focus === true;
-              result = { root_pane: { pane_id: paneId }, tab: { tab_id: "w6:t1" } };
+              result = {
+                workspace: { workspace_id: "w6" }, root_pane: { pane_id: paneId },
+                ...(options.omitInitialTab ? {} : { tab: { tab_id: "w6:t1" } }),
+              };
+              break;
+            case "tab.create":
+              focused = params.focus === true;
+              result = { root_pane: { pane_id: "w6:p2" }, tab: { tab_id: "w6:t2" } };
               break;
             case "pane.get":
-              result = { pane: { pane_id: paneId, focused, agent: options.agent ?? null } };
+              result = { pane: { pane_id: params.pane_id, focused, agent: options.agent ?? null } };
               break;
             case "pane.process_info":
               result = { process_info: { foreground_processes: [{ name: options.program ?? "zsh" }] } };
@@ -121,6 +129,17 @@ it("creates an unfocused workspace when fresh failover placement has no matching
   expect(await probeCoordinatorBinary(pick.pane, "claude", h.socket)).toBe(false);
   await closeCoordinatorProbeShell(pick.pane, h.socket);
   expect(h.calls.at(-1)).toMatchObject({ method: "pane.close", params: { pane_id: paneId } });
+});
+
+it("keeps the replacement tab unfocused when workspace creation omits the initial tab", async () => {
+  const h = await shellSocket({ omitInitialTab: true });
+  const pane = await createWorkspacePane("/repo", "Demo", h.socket, {}, "coordinator", false);
+  expect(pane).toBe("w6:p2");
+  expect(h.calls).toMatchObject([
+    { method: "workspace.create", params: { focus: false } },
+    { method: "tab.create", params: { workspace_id: "w6", label: "coordinator", focus: false } },
+  ]);
+  expect(await probeCoordinatorBinary(pane, "agy", h.socket)).toBe(false);
 });
 
 it("splits the coordinator tab even if it already has a free shell", async () => {
