@@ -12,6 +12,7 @@ import type { ProviderUsage, UsageWindow } from "../shared/types.ts";
 export const USAGE_STALE_MS = 2 * 3600_000;
 const TAIL_BYTES = 256 * 1024;
 const MAX_FILES = 5;
+const MAX_USAGE_OUTPUT_BYTES = 4 * 1024 * 1024;
 
 export const CODEX_SESSIONS_DIR = path.join(os.homedir(), ".codex", "sessions");
 export const CLAUDE_USAGE_FILE = path.join(os.homedir(), ".config", "agent-manager", "usage", "claude.json");
@@ -19,14 +20,86 @@ export const CLAUDE_USAGE_FILE = path.join(os.homedir(), ".config", "agent-manag
 const CLAUDE_MISSING_NOTE =
   "no reading yet: the Claude status line writes it while a Claude Code session runs (npm run skill:install)";
 
-/** Text that means "the user must sign in again" (provider output, exit text, pane lines). Kept narrow on purpose. */
+/** Main's sign-in phrases, shared with the pane-text helper in health.ts. */
 export const AUTH_PATTERN =
   /not (?:logged|signed) in|please (?:log|sign) ?in|(?:log|sign) ?in (?:again|required|expired)|run \S*\/login|unauthori[sz]ed|\b401\b[^\n]{0,40}(?:unauthori|auth|token)|auth(?:entication)? (?:error|failed|expired)|token (?:has )?(?:expired|invalid)|(?:invalid|missing|expired|no) (?:api )?credentials|session expired/i;
 
-/** A short reason with the provider name when `text` says the provider needs a sign-in; otherwise null. */
-export function authErrorOf(provider: string, text: string): string | null {
-  const line = text.split("\n").map((l) => l.trim()).find((l) => AUTH_PATTERN.test(l));
+const SERVICE_OUTAGE = /\b(?:503|unavailable|outage)\b/i;
+const GENERIC_AUTH_LABEL = /\bauth(?:entication)? (?:errors?|failed)\b/gi;
+const CREDENTIAL_DENIAL = /\b(?:invalid (?:api key|token)|(?:api key|credentials?|token|session) (?:(?:is|are|was|has been) )?(?:invalid|revoked|expired|denied))\b/i;
+
+// Dates and time zones are free text between the expiry clause and its login hint.
+const FUTURE_EXPIRY = /\b(?:log-?in|session|token|credentials?|subscription|auth(?:entication)?)\s+(?:(?:is|are|will)\s+)?(?:about\s+to\s+expire|expires?|expiring)\b/;
+const LOGIN_HINT = /\b(?:please\s+)?run\s+["'`]?\/login["'`]?(?:(\s+to\s+renew\b)|(?=[ \t]*(?:$|[\r\n.,;:!?·–—)])))/;
+const EXPIRY_OR_HINT = new RegExp(`(${FUTURE_EXPIRY.source})|${LOGIN_HINT.source}`, "gi");
+
+// Mask balanced log context before scanning the surrounding diagnostics. Keep
+// nested spans if their outer record is clipped; only the opener's line is
+// discarded for a clipped record, so a later independent denial can survive.
+function diagnosticText(text: string): string {
+  const tokens = /"(?:\\.|[^"\\\r\n])*"?|[[\]{}]/g;
+  // At an open delimiter, store its parent's index until the matching close
+  // supplies the end of its span. Even a deeply clipped 4 MiB record stays bounded.
+  const spanEnd = new Int32Array(text.length);
+  let open = -1;
+  for (const token of text.matchAll(tokens)) {
+    const mark = token[0];
+    if (mark === "{" || mark === "[") {
+      spanEnd[token.index] = open;
+      open = token.index;
+    } else if (mark === "}" || mark === "]") {
+      if (open >= 0 && text[open] === (mark === "}" ? "{" : "[")) {
+        const parent = spanEnd[open]!;
+        spanEnd[open] = token.index + 1;
+        open = parent;
+      } else {
+        open = -1;
+      }
+    }
+  }
+  let plain = "";
+  let start = 0;
+  for (let i = 0; i < text.length; i++) {
+    const end = spanEnd[i]!;
+    if (end <= i) continue;
+    plain += text.slice(start, i) + (text.slice(i, end).includes("\n") ? "\n" : " ");
+    start = end;
+    i = end - 1;
+  }
+  plain += text.slice(start);
+  return plain.split(/\r?\n/).map(raw => {
+    const line = raw.trimStart();
+    for (const token of line.matchAll(tokens)) {
+      if (token[0] === "{" || token[0] === "[") return line.slice(0, token.index);
+      if (token.index === 0 && token[0].startsWith('"') && line.slice(token[0].length).trimStart().startsWith(":")) return "";
+    }
+    return line;
+  }).join("\n");
+}
+
+function diagnosticReason(provider: string, text: string, outage: boolean, acceptStatus = false): string | null {
+  let expiryEnd: number | undefined;
+  const filtered = text.replace(EXPIRY_OR_HINT, (match: string, future: string, renewal: string, at: number) => {
+    if (future) {
+      expiryEnd = at + match.length;
+      return match;
+    }
+    const gap = expiryEnd === undefined ? undefined : text.slice(expiryEnd, at);
+    expiryEnd = undefined;
+    // A bare login command on a separate diagnostic line retains its ordinary meaning.
+    const attached = gap !== undefined && (!gap.includes("\n") || /\n[ \t]*·[ \t]*$/.test(gap)) &&
+      (SERVICE_OUTAGE.test(gap) || !/(?:^|[.,;·!?])[ \t]*(?:(?:HTTP|API)\s+)?(?:Error|401)\s*:/im.test(gap));
+    return renewal || attached ? "" : match;
+  });
+  const line = filtered.split("\n").map(raw => raw.trim()).find(line =>
+    AUTH_PATTERN.test(outage || SERVICE_OUTAGE.test(line) ? line.replace(GENERIC_AUTH_LABEL, "") : line) || CREDENTIAL_DENIAL.test(line) ||
+    (acceptStatus && /\b(?:HTTP\s+|API Error:\s*|status\s+)401\b/i.test(line)));
   return line ? `${provider}: ${line.slice(0, 120)}` : null;
+}
+
+/** Diagnostic output from a failed usage command, including rejected custom runners. */
+export function authErrorOf(provider: string, text: string): string | null {
+  return commandOutputAuthError(provider, text, "failed");
 }
 
 /** 100 minus the highest usedPercent of a window that has not reset yet; null when there are no windows. */
@@ -259,25 +332,98 @@ export function parseClaudeUsage(text: string, now: number): CliUsageReading {
   return { windows, updatedAt: now, note: null, authError: null };
 }
 
-class MissingProviderBinary extends Error {}
+// #104 accepts a typed provider error, its message, or the result of a failed
+// response. A successful report may quote exactly the same words.
+type CommandOutcome = "success" | "failed" | "unreadable Claude quota";
 
-function usageCommandError(provider: string, err: NodeJS.ErrnoException, stdout: string, stderr: string): Error {
-  if (err.code === "ENOENT") return new MissingProviderBinary(`the ${provider} binary was not found`);
-  return new Error(`${err.message}\n${stdout}\n${stderr}`.trim());
+function commandOutputAuthError(provider: string, output: string, outcome: CommandOutcome): string | null {
+  if (Buffer.byteLength(output, "utf8") > MAX_USAGE_OUTPUT_BYTES) return null;
+  let result: unknown;
+  try {
+    result = JSON.parse(output);
+  } catch {
+    result = output;
+  }
+  if (typeof result === "string" && outcome === "failed") {
+    const text = diagnosticText(result);
+    return diagnosticReason(provider, text, false, true);
+  }
+  if (!isObj(result)) return null;
+  const error = result.error;
+  const statusOutage = result.status === 503 || (isObj(error) && error.status === 503);
+  const failedResponse = result.status === "ERROR" || result.is_error === true || result.type === "error" ||
+    ((outcome === "failed" || statusOutage) && result.is_error !== false);
+  // Only a failed response can supply its own primary message. If it provides
+  // a nested error, use that error's diagnostic instead.
+  const envelopeMessage = failedResponse && result.status !== "SUCCESS" ? result.message : undefined;
+  const message = isObj(error) ? error.message : error ?? envelopeMessage;
+  const errorText = typeof message === "string" ? diagnosticText(message) : "";
+  const failedResult = result.status !== "SUCCESS" && (failedResponse || outcome === "unreadable Claude quota");
+  const resultText = failedResult && typeof result.result === "string" ? diagnosticText(result.result) : "";
+  // A primary service failure can explain a generic fallback result. A quota
+  // note in the fallback cannot override the provider's primary rejection.
+  const primaryDetail = errorText.trim().replace(/^(?:(?:auth(?:entication)? (?:error|failed)|(?:api |http )?error):[ \t]*)+/i, "");
+  const primaryOutage = statusOutage || /^(?:(?:HTTP )?503\b|(?:authentication(?: service)?|service) (?:unavailable|outage)\b)/i.test(primaryDetail);
+  if (result.status === 401 ||
+      (isObj(error) && (error.status === 401 || error.code === "unauthorized" || (!primaryOutage && error.type === "authentication_error")))) {
+    return `${provider}: usage request rejected authentication`;
+  }
+  return diagnosticReason(provider, errorText, statusOutage, true) ?? diagnosticReason(provider, resultText, primaryOutage);
 }
 
-/** Runs the real command: no shell, cwd = temp dir, no MCP servers, no settings (so no hooks or status line), nothing saved. */
-export function runClaudeUsage(): Promise<string> {
-  const args = ["-p", "/usage", "--output-format", "json", "--no-session-persistence", "--strict-mcp-config", "--setting-sources", ""];
+export function usageCommandAuthError(provider: string, stdout: string): string | null {
+  return commandOutputAuthError(provider, stdout, "success");
+}
+
+class MissingProviderBinary extends Error {}
+
+// execFile gives us distinct channels. Keep that boundary for classification;
+// its human-readable err.message can already contain a copy of stderr.
+class UsageCommandFailure extends Error {
+  readonly authError: string | null;
+
+  constructor(provider: string, why: string, stdout: string, stderr: string) {
+    super(`${why}\n${stdout}\n${stderr}`.trim());
+    this.authError = commandOutputAuthError(provider, stderr, "failed") ?? commandOutputAuthError(provider, stdout, "failed");
+  }
+}
+
+function runUsageCommand(provider: "claude" | "agy", args: string[], timeout: number): Promise<string> {
   return new Promise((resolve, reject) => {
-    execFile("claude", args, { cwd: os.tmpdir(), timeout: CLAUDE_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
+    execFile(provider, args, { cwd: os.tmpdir(), timeout, maxBuffer: MAX_USAGE_OUTPUT_BYTES }, (err, stdout, stderr) => {
       if (!err) return resolve(stdout);
-      reject(usageCommandError("claude", err as NodeJS.ErrnoException, stdout, stderr));
+      if (err.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
+        // execFile can return a prefix exactly maxBuffer bytes long.
+        return reject(new Error(`${provider} /usage output exceeded ${MAX_USAGE_OUTPUT_BYTES} bytes`));
+      }
+      if (err.killed || err.signal) return reject(new Error(`${provider} /usage terminated before completion`));
+      if (err.code === "ENOENT") return reject(new MissingProviderBinary(`the ${provider} binary was not found`));
+      reject(new UsageCommandFailure(provider, err.message, stdout, stderr));
     });
   });
 }
 
+function failedCommandReason(provider: string, err: unknown, message: string): string | null {
+  if (err instanceof Error && "authError" in err) return typeof err.authError === "string" ? err.authError : null;
+  return authErrorOf(provider, message);
+}
+
+/** No shell, saved session, MCP servers or user settings. */
+export function runClaudeUsage(): Promise<string> {
+  return runUsageCommand("claude", ["-p", "/usage", "--output-format", "json", "--no-session-persistence", "--strict-mcp-config", "--setting-sources", ""], CLAUDE_TIMEOUT_MS);
+}
+
 export class ClaudeUsageCache {
+  private unreadableOutcome: CommandOutcome = "unreadable Claude quota";
+
+  // The direct quota display retains its legacy result-text fallback. Dispatch
+  // requires attributable command evidence even when the quota is unreadable.
+  static verified(run: () => Promise<string>): ClaudeUsageCache {
+    const cache = new ClaudeUsageCache(run);
+    cache.unreadableOutcome = "success";
+    return cache;
+  }
+
   private reading: CliUsageReading | null = null;
   private lastStart: number | null = null;
   private running = false;
@@ -297,14 +443,15 @@ export class ClaudeUsageCache {
       .then((out) => {
         try {
           this.reading = parseClaudeUsage(out, Date.now());
+          this.reading.authError = usageCommandAuthError("claude", out);
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
-          this.reading = { windows: [], updatedAt: null, note: `Claude /usage unreadable: ${msg.slice(0, 200)}`, authError: authErrorOf("claude", out) };
+          this.reading = { windows: [], updatedAt: null, note: `Claude /usage unreadable: ${msg.slice(0, 200)}`, authError: commandOutputAuthError("claude", out, this.unreadableOutcome) };
         }
       })
       .catch((err) => {
         const msg = err instanceof Error ? err.message : String(err);
-        this.reading = { binaryMissing: err instanceof MissingProviderBinary, windows: [], updatedAt: null, note: `Claude /usage unavailable: ${msg.split("\n")[0]!.slice(0, 200)}`, authError: authErrorOf("claude", msg) };
+        this.reading = { binaryMissing: err instanceof MissingProviderBinary, windows: [], updatedAt: null, note: `Claude /usage unavailable: ${msg.split("\n")[0]!.slice(0, 200)}`, authError: failedCommandReason("claude", err, msg) };
       })
       .finally(() => {
         this.running = false;
@@ -326,7 +473,7 @@ const claudeCache = new ClaudeUsageCache();
  */
 export function claudeUsage(now: number = Date.now(), cache: ClaudeUsageCache = claudeCache, file: string = CLAUDE_USAGE_FILE): ProviderUsage {
   const live = cache.get(now);
-  if (live && live.windows.length > 0) return build("claude", null, live.windows, live.updatedAt, now, null);
+  if (live && live.windows.length > 0) return build("claude", null, live.windows, live.updatedAt, now, null, live.authError);
   const fromFile = readClaudeUsage(file, now);
   if (!live) return fromFile;
   return { ...fromFile, ...(live.binaryMissing && { binaryMissing: true }), authError: live.authError ?? fromFile.authError, note: fromFile.windows.length > 0 ? fromFile.note : live.note ?? fromFile.note };
@@ -388,12 +535,7 @@ function agyUsageOf(r: CliUsageReading | null, now: number): ProviderUsage {
 
 /** Runs the real command: no shell, cwd = temp dir, 15 s timeout. Rejects with the reason (stdout and stderr included). */
 export function runAgyUsage(): Promise<string> {
-  return new Promise((resolve, reject) => {
-    execFile("agy", ["-p", "/usage", "--output-format", "json"], { cwd: os.tmpdir(), timeout: AGY_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
-      if (!err) return resolve(stdout);
-      reject(usageCommandError("agy", err as NodeJS.ErrnoException, stdout, stderr));
-    });
-  });
+  return runUsageCommand("agy", ["-p", "/usage", "--output-format", "json"], AGY_TIMEOUT_MS);
 }
 
 export class AgyUsageCache {
@@ -421,16 +563,15 @@ export class AgyUsageCache {
       .then((out) => {
         try {
           this.reading = parseAgyUsage(out, Date.now());
-          const auth = authErrorOf("agy", out.includes('"groups"') ? "" : out);
-          if (auth) this.reading.authError = auth;
+          this.reading.authError = usageCommandAuthError("agy", out);
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
-          this.reading = { windows: [], updatedAt: null, note: `Antigravity usage unreadable: ${msg.slice(0, 200)}`, authError: authErrorOf("agy", out) ?? authErrorOf("agy", msg) };
+          this.reading = { windows: [], updatedAt: null, note: `Antigravity usage unreadable: ${msg.slice(0, 200)}`, authError: usageCommandAuthError("agy", out) };
         }
       })
       .catch((err) => {
         const msg = err instanceof Error ? err.message : String(err);
-        this.reading = { binaryMissing: err instanceof MissingProviderBinary, windows: [], updatedAt: null, note: `Antigravity usage unavailable: ${msg.split("\n")[0]!.slice(0, 200)}`, authError: authErrorOf("agy", msg) };
+        this.reading = { binaryMissing: err instanceof MissingProviderBinary, windows: [], updatedAt: null, note: `Antigravity usage unavailable: ${msg.split("\n")[0]!.slice(0, 200)}`, authError: failedCommandReason("agy", err, msg) };
       })
       .finally(() => {
         this.running = false;
@@ -464,7 +605,11 @@ function hasProviderBinary(provider: ProviderUsage["provider"]): boolean {
   });
 }
 
-export function readUsage(now: number = Date.now()): ProviderUsage[] {
-  return [claudeUsage(now), readCodexUsage(CODEX_SESSIONS_DIR, now), readAgyUsage(now)]
+export function readUsageWithCaches(now: number, claude: ClaudeUsageCache, agy: AgyUsageCache): ProviderUsage[] {
+  return [claudeUsage(now, claude), readCodexUsage(CODEX_SESSIONS_DIR, now), readAgyUsage(now, agy)]
     .map((u) => (u.binaryMissing || hasProviderBinary(u.provider)) ? u : { ...u, binaryMissing: true });
+}
+
+export function readUsage(now: number = Date.now()): ProviderUsage[] {
+  return readUsageWithCaches(now, claudeCache, agyCache);
 }
