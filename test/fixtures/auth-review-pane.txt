@@ -1,0 +1,40 @@
+
+  → 401 colon/dash diagnostics drop silently: isCliAuthLine keeps
+  401: ... / 401 — ... in one clause when hasCliLabel is false or
+  right after \d{3} (server/usage.ts:455-459), so AUTH_PATTERN
+  stops mid-phrase (e.g. "401 — auth", "401 unauthori") and
+  isCleanSuffix rejects the remaining " is invalid" / "entication
+  is required" via SUFFIX_PREDICATE_RE (server/usage.ts:415).
+  Examples missed by authErrorIn (server/health.ts:933): "Error:
+  401: your token is invalid", "Error: 401 — authentication is
+  required", "401 unauthorized: token is missing".
+  → Compound , and ... sign-in errors drop silently:
+  isCliAuthLine does not split , and and only inspects the first
+  AUTH_PATTERN match per clause (server/usage.ts:466), causing
+  isCleanSuffix to reject lines like "Your token has expired, and
+  you are not logged in." and "Your session expired, and your API
+  key is invalid." on are/is.
+
+  → Missing regression coverage: None of the six new test/auth-
+  expiry-warning*.test.ts files test 401 colon/dash predicates
+  with is/are or , and ... compound auth errors.
+
+  → Repository rules complied: All new tests live in new files,
+  existing tests are untouched, and no API names, parameters, or
+  registry schemas changed.
+
+  → Checks run on detached head
+  78e1d63269404c55964801f7aefe40f76581d2b9: npm run typecheck and
+  npm run build passed; 11 of 12 targeted Vitest files passed
+  (190/191 tests, including all 6 test/auth-expiry-
+  warning*.test.ts files), with 1 pre-existing failure in
+  untouched test/usage.test.ts:203-212 (Antigravity usage >
+  caches... uses Date.now() against hardcoded 2026-12-
+  08T15:49:34Z); full npm test was skipped, the temporary
+  worktree was removed, and the review body was saved via
+  pr_review.py finish (AM_REVIEW_SAVE_ONLY=1).
+
+────────────────────────────────────────────────────────────────────
+>
+────────────────────────────────────────────────────────────────────
+? for shortcuts              accept-edits · Gemini 4 Hydrogen · high

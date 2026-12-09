@@ -19,9 +19,12 @@ export const CLAUDE_USAGE_FILE = path.join(os.homedir(), ".config", "agent-manag
 const CLAUDE_MISSING_NOTE =
   "no reading yet: the Claude status line writes it while a Claude Code session runs (npm run skill:install)";
 
-/** Text that means "the user must sign in again" (provider output, exit text, pane lines). Kept narrow on purpose. */
+/**
+ * Text that means "the user must sign in again" (provider output, exit text, pane lines).
+ * For a 401, confirm an auth detail is present but leave its words intact for the pane classifier.
+ */
 export const AUTH_PATTERN =
-  /not (?:logged|signed) in|please (?:log|sign) ?in(?: again)?|(?:log|sign) ?in (?:again|required|expired)|run \S*\/login|unauthori[sz]ed|\b401\b[^\n]{0,40}(?:unauthori|auth|token)|auth(?:entication)? (?:error|failed|expired)|token (?:has )?(?:expired|invalid)|(?:invalid|missing|expired|no) (?:api )?credentials|session expired/i;
+  /not (?:logged|signed) in|please (?:log|sign) ?in(?: again)?|(?:log|sign) ?in (?:again|required|expired)|run \S*\/login|unauthori[sz]ed|\b401\b(?=[^\n]{0,40}(?:unauthori|auth|token))[ \t]*(?:[:–—-][ \t]*)?(?:unauthori[sz]ed\b)?|auth(?:entication)? (?:error|failed|expired)|token (?:has )?(?:expired|invalid)|(?:invalid|missing|expired|no) (?:api )?credentials|session expired/i;
 
 /** Valid time units for expiry warnings, so a wrapped next-line failure ("in 3\nNot logged in") is never consumed. */
 const EXPIRY_TIME_UNIT = String.raw`(?:seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?|wks?|months?|mos?|years?|yrs?|moments?)\b`;
@@ -362,7 +365,7 @@ const DIAGNOSTIC_INTRO =
 
 // Auth diagnostics can include a reason or a recovery instruction with a finite verb.
 const DIAGNOSTIC_DETAIL =
-  /^(?:(?:because )?(?:(?:the|your) )?(?:access |refresh )?(?:token|session|subscription|credentials?) (?:is|are|has|have) (?:expired|invalid|missing|revoked)|(?:and )?(?:cannot|could not|can't) be (?:refreshed|renewed)|so (?:that )?you can (?:continue|proceed|retry))$/i;
+  /^(?:(?:because )?(?:(?:the|your) )?(?:access |refresh )?(?:token|session|subscription|credentials?|api keys?|auth(?:entication)?) (?:is|are|has|have) (?:expired|invalid|missing|revoked|required)|(?:and )?(?:cannot|could not|can't) be (?:refreshed|renewed)|so (?:that )?you can (?:continue|proceed|retry))$/i;
 
 function isCleanPrefix(prefix: string, clause: string, atUnlabeledStart: boolean): boolean {
   if (CLAUSE_META_PROSE_RE.test(prefix)) return false;
@@ -451,11 +454,12 @@ export function isCliAuthLine(line: string): boolean {
     ? content.slice(labelMatch[0].length).replace(/^"([^"]+)"([.!?]?)$/, "$1$2")
     : content;
   const body = maskSpans(message.replace(/\b(run\s+)`\/login`/gi, "$1/login"));
-  // Keep separators so a CLI label cannot change how colon or dash detail is classified.
+  // Keep separators for colon and dash details. An ellipsis in an example
+  // belongs to its sentence even when the next words resemble a diagnostic.
   const parts = body.split(
     hasCliLabel
-      ? /([.!?]\s+|\s*[·|]\s*|\s*;\s*|(?<!\b\d{3}\s*)(?::|\s+[–—-])\s+)/
-      : /([.!?]\s+|\s*[·|]\s*|\s*;\s*)/,
+      ? /((?:[!?]|(?<!\.)\.)\s+|\s*[·|]\s*|\s*;\s*|,\s+and\s+|(?<!\b\d{3}\s*)(?::|\s+[–—-])\s+)/i
+      : /((?:[!?]|(?<!\.)\.)\s+|\s*[·|]\s*|\s*;\s*|,\s+and\s+)/i,
   );
 
   // An auth phrase can be the first sentence of an agent's commentary.
@@ -466,6 +470,9 @@ export function isCliAuthLine(line: string): boolean {
     const m = AUTH_PATTERN.exec(clause);
     if (!m) {
       if (PRIOR_PROSE_RE.test(clause)) return false;
+      // A conjunction continues a diagnostic. Splitting arbitrary prose here
+      // would let a quoted or wrapped example look like a new diagnostic.
+      if (!foundAuth && /^,\s+and\s+$/i.test(parts[i + 1] ?? "") && !DIAGNOSTIC_DETAIL.test(clause)) return false;
       if (foundAuth) {
         const separator = parts[i - 1]!.trim();
         const detail = /^[:–—-]$/.test(separator) ? separator + " " + clause : clause;
