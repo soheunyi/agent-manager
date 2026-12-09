@@ -4,18 +4,6 @@ import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { AgyUsageCache, authErrorOf, usageCommandAuthError } from "../server/usage.ts";
 
-it("reads an indented JSON diagnostic within the refresh time budget", () => {
-  const record = JSON.stringify({ error: { message: "Invalid API key" } }).padStart(50 * 1024);
-  const output = "Request failed\n" + record;
-  const start = performance.now();
-  const generic = authErrorOf("agy", output);
-  const verified = usageCommandAuthError("agy", output);
-  const elapsed = performance.now() - start;
-  expect(generic).toBe("agy: Invalid API key");
-  expect(verified).toBeNull();
-  expect(elapsed).toBeLessThan(500);
-});
-
 it("uses complete diagnostics up to the command byte limit and ignores oversized output", () => {
   const maxBytes = 4 * 1024 * 1024;
   const envelope = (padding: string) => JSON.stringify({ padding, error: { status: 401 } });

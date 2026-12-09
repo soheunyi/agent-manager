@@ -14,19 +14,13 @@ const TAIL_BYTES = 256 * 1024;
 const MAX_FILES = 5;
 const MAX_USAGE_OUTPUT_BYTES = 4 * 1024 * 1024;
 
-// Use the subprocess limit for direct and injected readers as well. Never
-// classify a clipped prefix or suffix as if it were a complete diagnostic.
-function exceedsUsageOutputLimit(text: string): boolean {
-  return Buffer.byteLength(text, "utf8") > MAX_USAGE_OUTPUT_BYTES;
-}
-
 export const CODEX_SESSIONS_DIR = path.join(os.homedir(), ".codex", "sessions");
 export const CLAUDE_USAGE_FILE = path.join(os.homedir(), ".config", "agent-manager", "usage", "claude.json");
 
 const CLAUDE_MISSING_NOTE =
   "no reading yet: the Claude status line writes it while a Claude Code session runs (npm run skill:install)";
 
-// Kept for the existing pane-text reader in health.ts.
+/** Main's sign-in phrases, shared with the pane-text helper in health.ts. */
 export const AUTH_PATTERN =
   /not (?:logged|signed) in|please (?:log|sign) ?in|(?:log|sign) ?in (?:again|required|expired)|run \S*\/login|unauthori[sz]ed|\b401\b[^\n]{0,40}(?:unauthori|auth|token)|auth(?:entication)? (?:error|failed|expired)|token (?:has )?(?:expired|invalid)|(?:invalid|missing|expired|no) (?:api )?credentials|session expired/i;
 
@@ -34,54 +28,34 @@ const SERVICE_OUTAGE = /\b(?:503|unavailable|outage)\b/i;
 const GENERIC_AUTH_LABEL = /\bauth(?:entication)? (?:errors?|failed)\b/gi;
 const CREDENTIAL_DENIAL = /\b(?:invalid (?:api key|token)|(?:api key|credentials?|token|session) (?:(?:is|are|was|has been) )?(?:invalid|revoked|expired|denied))\b/i;
 
-function authMatch(text: string, outage = false): RegExpExecArray | null {
-  // Keep the reported position when removing an ambiguous label such as "Authentication error: HTTP 503".
-  const diagnostic = outage ? text.replace(GENERIC_AUTH_LABEL, label => " ".repeat(label.length)) : text;
-  return AUTH_PATTERN.exec(diagnostic) ?? CREDENTIAL_DENIAL.exec(diagnostic);
+// Dates and time zones are free text between the expiry clause and its login hint.
+const FUTURE_EXPIRY = /\b(?:log-?in|session|token|credentials?|subscription|auth(?:entication)?)\s+(?:(?:is|are|will)\s+)?(?:about\s+to\s+expire|expires?|expiring)\b/;
+const LOGIN_HINT = /\b(?:please\s+)?run\s+`?\/login`?(?:(\s+to\s+renew\b)|(?=[ \t]*(?:$|[\r\n.,;:!?·–—)])))/;
+const EXPIRY_OR_HINT = new RegExp(`(${FUTURE_EXPIRY.source})|${LOGIN_HINT.source}`, "gi");
+
+function diagnosticText(text: string): string {
+  // On each line, use only the diagnostic preceding quoted text or an object excerpt.
+  return text.replace(/["{][^\r\n]*/g, "");
 }
 
-/** The future-expiry clause introduces a renewal advisory; its date is free text. */
-const EXPIRY_WARNING_PATTERN = /(?:[⚠!]\uFE0F?\s*)?(?:\byour\s+)?(?:(?:claude|oauth|api)\s+)?\b(?:login|log-in|session|token|credentials?|subscription|authentication|auth)\s+(?:(?:is|are|will)\s+)?(?:about\s+to\s+expire|expires?|expiring)\b/gi;
-const HINT_SPACE = String.raw`(?:[ \t]+|[ \t]*\r?\n[ \t]*)`;
-const LOGIN_CMD = String.raw`(?:please${HINT_SPACE})?run${HINT_SPACE}` + "(?:`/login`|\\S*/login\\b)";
-const TO_RENEW = String.raw`${HINT_SPACE}to${HINT_SPACE}renew\b`;
-const CMD_END = String.raw`(?=[ \t]*(?:$|[\r\n.,;:!?·–—)"'\]│|]|\\n))`;
-const EXPIRY_OR_HINT = new RegExp(String.raw`(${EXPIRY_WARNING_PATTERN.source})|\b${LOGIN_CMD}(?:(${TO_RENEW})|${CMD_END})\)?[.,;]?`, "gi");
-
-function stripWarningsInText(text: string): string {
-  let out = "";
-  let last = 0;
-  let afterExpiry = false;
-  for (const match of text.matchAll(EXPIRY_OR_HINT)) {
-    const gap = text.slice(last, match.index);
-    const future = Boolean(match[1]);
-    const explicitRenewal = Boolean(match[2]);
-    // A command on a new line needs an explicit connector or renewal wording.
-    // Retain intervening denials, including when the hint itself is advisory.
-    const attached = !future && afterExpiry && !/\n[ \t\r]*\n/.test(gap) &&
-      (!gap.includes("\n") || /·[ \t]*$/.test(gap) || explicitRenewal) &&
-      !authMatch(gap) &&
-      !/(?:^|[.,;·!?])[ \t]*(?:(?:HTTP|API)\s+)?(?:Error|401)\s*:/im.test(gap);
-    afterExpiry = future;
-    if (!future && !explicitRenewal && !attached) continue;
-    if (!attached) out += text.slice(last, match.index);
-    out += "\n";
-    last = match.index + match[0].length;
-  }
-  return last ? out + text.slice(last) : text;
-}
-
-function matchAuthInPlain(text: string, serviceUnavailable = false): string | null {
-  const outage = serviceUnavailable || SERVICE_OUTAGE.test(text);
-  for (const raw of stripWarningsInText(text).split("\n")) {
-    const line = raw.trim();
-    const hit = authMatch(line, outage);
-    if (hit) {
-      const start = Math.max(0, hit.index - 30);
-      return line.slice(start, start + 120).trim();
+function diagnosticReason(provider: string, text: string, outage: boolean, failedStream = false): string | null {
+  let expiryEnd: number | undefined;
+  const filtered = text.replace(EXPIRY_OR_HINT, (match: string, future: string, renewal: string, at: number) => {
+    if (future) {
+      expiryEnd = at + match.length;
+      return match;
     }
-  }
-  return null;
+    const gap = expiryEnd === undefined ? undefined : text.slice(expiryEnd, at);
+    expiryEnd = undefined;
+    // A bare login command on a separate diagnostic line retains its ordinary meaning.
+    const attached = gap !== undefined && (!gap.includes("\n") || /\n[ \t]*·[ \t]*$/.test(gap)) &&
+      (SERVICE_OUTAGE.test(gap) || !/(?:^|[.,;·!?])[ \t]*(?:(?:HTTP|API)\s+)?(?:Error|401)\s*:/im.test(gap));
+    return renewal || attached ? "" : match;
+  });
+  const line = filtered.split("\n").map(raw => raw.trim()).find(line =>
+    AUTH_PATTERN.test(outage ? line.replace(GENERIC_AUTH_LABEL, "") : line) || CREDENTIAL_DENIAL.test(line) ||
+    (failedStream && /^(?:Error:\s*)?(?:HTTP\s+|API Error:\s*)401\b/i.test(line)));
+  return line ? `${provider}: ${line.slice(0, 120)}` : null;
 }
 
 /** Diagnostic output from a failed usage command, including rejected custom runners. */
@@ -319,122 +293,33 @@ export function parseClaudeUsage(text: string, now: number): CliUsageReading {
   return { windows, updatedAt: now, note: null, authError: null };
 }
 
-// A successful process can still return a structured provider error. Its
-// ordinary result and unrelated metadata can contain arbitrary assistant text.
+// #104 accepts a typed provider error, its message, or the result of a failed
+// response. A successful report may quote exactly the same words.
 type CommandOutcome = "success" | "failed" | "unreadable Claude quota";
 
 function commandOutputAuthError(provider: string, output: string, outcome: CommandOutcome): string | null {
-  if (exceedsUsageOutputLimit(output)) return null;
+  if (Buffer.byteLength(output, "utf8") > MAX_USAGE_OUTPUT_BYTES) return null;
+  let result: unknown;
   try {
-    return responseAuthError(provider, JSON.parse(output), outcome);
+    result = JSON.parse(output);
   } catch {
-    // JSON-mode stdout from a successful command must be a complete response.
-    if (outcome === "success") return null;
+    if (outcome !== "failed") return null;
+    const text = diagnosticText(output);
+    return diagnosticReason(provider, text, SERVICE_OUTAGE.test(text), true);
   }
-
-  const lines = output.split("\n");
-  const plain: string[] = [];
-  const plainReason = () => {
-    const reason = matchAuthInPlain(plain.join("\n"));
-    return reason ? `${provider}: ${reason}` : null;
-  };
-  for (let i = 0; i < lines.length; i++) {
-    // A bracketed log tag names the emitter. JSON values inside arrays retain their delimiters.
-    const line = lines[i]!.replace(/^[ \t]*\[[^\[\]{}"\r\n]+\](?:[ \t]+|$)/, "").trimStart();
-    const open = line.search(/\{|\[(?=\s*(?:$|[{"\[\]\d-]|true\b|false\b|null\b))/);
-    if (open < 0) {
-      // Orphaned object properties and terminal borders are not diagnostics.
-      if (!/^["}\]│┃║]/.test(line)) plain.push(line);
-      continue;
-    }
-
-    const prefix = line.slice(0, open).trim();
-    const label = /^(?:API )?Error:\s*/i.exec(prefix);
-    const detail = prefix.slice(label?.[0].length ?? 0);
-    // An explicit denial before the payload belongs to the failed stream. Auth
-    // words inside an arbitrary log prefix or a metadata field do not.
-    if (outcome === "failed" && authMatch(detail, true)?.index === 0) plain.push(prefix);
-    const prior = plainReason();
-    if (prior) return prior;
-    plain.length = 0;
-    const start = i;
-    let body = line.slice(open);
-    let depth = scanJsonLine(body).depthChange;
-    // JSON strings cannot span physical lines. Stop at independent log text even
-    // when an earlier record was clipped. Never parse an inner property by itself.
-    while (depth > 0 && i + 1 < lines.length) {
-      const next = scanJsonLine(lines[i + 1]!);
-      if (!next.onlyJsonTokens) break;
-      depth += next.depthChange;
-      i++;
-    }
-    const errorHeader = label && (!detail || (outcome === "failed" && /^401\s*:?$/.test(detail)));
-    if (depth !== 0 || (prefix && !errorHeader)) continue;
-    if (i > start) body += "\n" + lines.slice(start + 1, i + 1).join("\n");
-    try {
-      const reason = responseAuthError(provider, JSON.parse(body), outcome);
-      if (reason) return reason;
-    } catch {
-      // Braced log context is opaque. Continue with the next diagnostic.
-    }
+  if (!isObj(result)) return null;
+  const error = result.error;
+  const message = isObj(error) ? error.message : error;
+  const errorText = typeof message === "string" ? diagnosticText(message) : "";
+  const failedResult = result.is_error === true || result.type === "error" ||
+    (outcome === "failed" && result.is_error !== false) || outcome === "unreadable Claude quota";
+  const resultText = failedResult && typeof result.result === "string" ? diagnosticText(result.result) : "";
+  const outage = result.status === 503 || (isObj(error) && error.status === 503) ||
+    SERVICE_OUTAGE.test(errorText) || SERVICE_OUTAGE.test(resultText);
+  if (isObj(error) && (error.status === 401 || error.code === "unauthorized" || (!outage && error.type === "authentication_error"))) {
+    return `${provider}: usage request rejected authentication`;
   }
-  return plainReason();
-}
-
-// Count open delimiters even in malformed records, so their children stay opaque.
-// JSON.parse validates a whole record before any field can become evidence.
-function scanJsonLine(line: string): { depthChange: number; onlyJsonTokens: boolean } {
-  const scalar = /[ \t\r,:]+|true|false|null|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/y;
-  let depth = 0;
-  let quoted = false;
-  let onlyJsonTokens = true;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
-    if (quoted && ch === "\\") i++;
-    else if (ch === '"') quoted = !quoted;
-    else if (!quoted) {
-      if (ch === "{" || ch === "[") depth++;
-      else if (ch === "}" || ch === "]") depth--;
-      else if (onlyJsonTokens) {
-        scalar.lastIndex = i;
-        if (scalar.test(line)) i = scalar.lastIndex - 1;
-        else onlyJsonTokens = false;
-      }
-    }
-  }
-  return { depthChange: depth, onlyJsonTokens: onlyJsonTokens && !quoted };
-}
-
-function credentialRejection(error: Record<string, unknown>, outage: boolean): boolean {
-  return error.status === 401 || error.code === "unauthorized" || (!outage && error.type === "authentication_error");
-}
-
-function responseAuthError(provider: string, data: unknown, outcome: CommandOutcome): string | null {
-  const failedCommand = outcome !== "success";
-  for (const record of Array.isArray(data) ? data : [data]) {
-    if (!isObj(record)) continue;
-    const errorStatuses = [record, record.error].filter(isObj);
-    const failed = failedCommand || record.is_error === true || record.type === "error" || record.status === "ERROR" ||
-      errorStatuses.some(e => e.status === 503 || credentialRejection(e, false));
-    const errors = failed && Array.isArray(record.errors) ? [record.error, ...record.errors] : [record.error];
-    const fields = errors.map(error => isObj(error) ? error.message : error);
-    if (failed) {
-      fields.push(record.message, record.detail);
-      // The direct Claude cache also reports diagnostic-only results when quota parsing fails.
-      if (record.is_error !== false || outcome === "unreadable Claude quota") fields.push(record.result);
-    }
-    const statuses = [record, ...errors.filter(isObj)];
-    const messages = fields.filter((field): field is string => typeof field === "string")
-      .map(message => message.split("{", 1)[0]!);
-    const outage = statuses.some(e => e.status === 503) || messages.some(m => SERVICE_OUTAGE.test(m));
-    const denied = statuses.some(e => credentialRejection(e, outage));
-    if (denied) return `${provider}: usage request rejected authentication`;
-    for (const message of messages) {
-      const reason = matchAuthInPlain(message, outage);
-      if (reason) return `${provider}: ${reason}`;
-    }
-  }
-  return null;
+  return diagnosticReason(provider, errorText, outage) ?? diagnosticReason(provider, resultText, outage);
 }
 
 export function usageCommandAuthError(provider: string, stdout: string): string | null {
