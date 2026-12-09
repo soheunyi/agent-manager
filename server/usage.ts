@@ -13,6 +13,13 @@ import type { ProviderUsage, UsageWindow } from "../shared/types.ts";
 export const USAGE_STALE_MS = 2 * 3600_000;
 const TAIL_BYTES = 256 * 1024;
 const MAX_FILES = 5;
+const MAX_USAGE_OUTPUT_BYTES = 4 * 1024 * 1024;
+
+// Use the subprocess limit for direct and injected readers as well. Never
+// classify a clipped prefix or suffix as if it were a complete diagnostic.
+function exceedsUsageOutputLimit(text: string): boolean {
+  return Buffer.byteLength(text, "utf8") > MAX_USAGE_OUTPUT_BYTES;
+}
 
 export const CODEX_SESSIONS_DIR = path.join(os.homedir(), ".codex", "sessions");
 export const CLAUDE_USAGE_FILE = path.join(os.homedir(), ".config", "agent-manager", "usage", "claude.json");
@@ -86,7 +93,8 @@ export const EXPIRY_WARNING_PATTERN = new RegExp(
 );
 
 const LINE_EDGE_BORDER_LEFT = /^([ \t]*)[│|┃║]+/gm;
-const LINE_EDGE_BORDER_RIGHT = /[│|┃║]+([ \t]*)$/gm;
+// Start at the first border in a run, including when it is inside a long line.
+const LINE_EDGE_BORDER_RIGHT = /(?<![│|┃║])[│|┃║]+[ \t]*$/gm;
 
 /**
  * Replaces outer box-drawing borders (`│`, `|`, `┃`, `║`) at line edges with equal-length spaces so
@@ -115,7 +123,7 @@ function stripWarningsInText(text: string): string {
 }
 
 const LEADING_CHROME = /^[\s│|┃║●⎿⏺•*\-–—✗✘✖×!⚠️]+/u;
-const TRAILING_JSON_CHROME = /[\s│|┃║.,;]+$/;
+const JSON_TRAILING_CHAR = /[\s│|┃║.,;]/;
 const CLI_LABEL = String.raw`(?:(?:(?:api|auth(?:entication)?|oauth|login|session|cli|http|request|server|claude|codex|agy|antigravity)\s+)?(?:error|err|fatal|warning|warn|failed|failure)|claude|codex|agy|antigravity|http|status)`;
 const LABEL_BOUNDARY = String.raw`(?:^|[.!?:;]\s+)`;
 // A label can stand alone or introduce an HTTP status. Without a label,
@@ -167,8 +175,8 @@ function tryStripJson(raw: string) {
  * so escaped `\n` inside multiline renewal warnings is stripped rather than leaving a bare renew command behind.
  */
 function tryStripFramedJson(raw: string): OutputRecord | null {
-  const trailingMatch = TRAILING_JSON_CHROME.exec(raw);
-  const end = trailingMatch ? trailingMatch.index : raw.length;
+  let end = raw.length;
+  while (end > 0 && JSON_TRAILING_CHAR.test(raw[end - 1]!)) end--;
   if (end < 2) return null;
   const close = raw[end - 1];
   if (close !== "}" && close !== "]") return null;
@@ -239,6 +247,7 @@ function* usageOutputRecords(text: string): Generator<string | OutputRecord> {
 // Plain runs must stay together while stripping terminal-wrapped hints. JSON
 // strings must be decoded before the same operation so escaped newlines work.
 function* cleanedOutput(text: string): Generator<OutputRecord> {
+  if (exceedsUsageOutputLimit(text)) return;
   const plain = (value: string): OutputRecord => ({ stripped: stripWarningsInText(value), leaves: [] });
   if (!text.includes("{") && !text.includes("[")) {
     yield plain(text);
@@ -258,7 +267,8 @@ function* cleanedOutput(text: string): Generator<OutputRecord> {
 }
 
 export function stripExpiryWarnings(text: string): string {
-  return Array.from(cleanedOutput(text), (record) => record.stripped).join("\n");
+  const records = Array.from(cleanedOutput(text), (record) => record.stripped);
+  return records.length ? records.join("\n") : text;
 }
 
 /** True when `line` holds an expiry warning that the login still works. */
@@ -268,7 +278,7 @@ export function isExpiryWarning(line: string): boolean {
 
 /** True when `line` says the user must sign in again now. An expiry warning on the same line does not hide it. */
 export function isAuthErrorLine(line: string): boolean {
-  return matchAuthInPlain(stripExpiryWarnings(line)) !== null;
+  return !exceedsUsageOutputLimit(line) && matchAuthInPlain(stripExpiryWarnings(line)) !== null;
 }
 
 /** At most 120 chars of `line`, starting just before the sign-in match so a long (JSON) line still shows the failure. */
@@ -551,6 +561,7 @@ function parseClaudeWindows(result: string, now: number): CliUsageReading {
 // A successful process can still return a structured provider error. Its
 // ordinary result and unrelated metadata can contain arbitrary assistant text.
 function commandOutputAuthError(provider: string, stdout: string, exitFailed: boolean, serviceUnavailable = false): string | null {
+  if (exceedsUsageOutputLimit(stdout)) return null;
   let data: unknown;
   try {
     data = JSON.parse(stdout);
@@ -618,8 +629,12 @@ class UsageCommandFailure extends Error {
 
 function runUsageCommand(provider: "claude" | "agy", args: string[], timeout: number): Promise<string> {
   return new Promise((resolve, reject) => {
-    execFile(provider, args, { cwd: os.tmpdir(), timeout, maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
+    execFile(provider, args, { cwd: os.tmpdir(), timeout, maxBuffer: MAX_USAGE_OUTPUT_BYTES }, (err, stdout, stderr) => {
       if (!err) return resolve(stdout);
+      if (err.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
+        // execFile can return a prefix exactly maxBuffer bytes long.
+        return reject(new Error(`${provider} /usage output exceeded ${MAX_USAGE_OUTPUT_BYTES} bytes`));
+      }
       if (err.code === "ENOENT") return reject(new MissingProviderBinary(`the ${provider} binary was not found`));
       reject(new UsageCommandFailure(provider, err.message, stdout, stderr));
     });
