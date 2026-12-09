@@ -2,7 +2,7 @@ import { coordinatorReviveBlocker } from "./health.ts";
 import type { AgentView } from "../shared/types.ts";
 import { codexPaneSession, titleName } from "./codexThreads.ts";
 import { startWorkerWithRetries } from "./dispatch.ts";
-import { isKnownBareShell, roleAgentName, startInFreshShell } from "./herdr.ts";
+import { canWaitForAgentExit, isKnownBareShell, roleAgentName, startInFreshShell } from "./herdr.ts";
 
 /**
  * Starting launch name for rotating or restoring a live coordinator in place: keeps the verified
@@ -132,14 +132,27 @@ class RestorePaneUnavailable extends Error {}
  * did launch is never joined by a second agent.
  */
 export async function restorePreviousCoordinator(ops: RestoreOps, input: RestoreInput): Promise<RestoreResult> {
+  return resumeInIdleShell(ops, input);
+}
+
+async function resumeInIdleShell(
+  ops: RestoreOps, input: RestoreInput,
+  teardown?: { name: string | null; waitForNextSample: () => Promise<boolean> },
+): Promise<RestoreResult> {
   try {
     const name = await startWorkerWithRetries(
       async (candidate) => {
-        // A retry can outlive the original shell check.
-        const occupant = await ops.getAgent(input.pane);
-        if (occupant?.agent) throw new RestorePaneUnavailable(`${input.pane} already runs ${occupant.agent}`);
-        const programs = await ops.foregroundPrograms(input.pane).catch(() => null);
-        if (!isKnownBareShell(programs)) throw new RestorePaneUnavailable(`cannot confirm an idle shell in ${input.pane}`);
+        for (;;) {
+          const occupant = await ops.getAgent(input.pane);
+          if (occupant?.agent && (!teardown || occupant.agent !== input.kind || (occupant.name ?? null) !== teardown.name)) {
+            throw new RestorePaneUnavailable(`${input.pane} already runs ${occupant.agent}`);
+          }
+          const programs = await ops.foregroundPrograms(input.pane).catch(() => null);
+          if (!occupant?.agent && isKnownBareShell(programs)) break;
+          if (!canWaitForAgentExit(programs, input.kind) || !teardown || !await teardown.waitForNextSample()) {
+            throw new RestorePaneUnavailable(`cannot confirm an idle shell in ${input.pane}`);
+          }
+        }
         await ops.startAgent(input.pane, candidate, input.kind, input.args);
       },
       input.baseName,
@@ -241,18 +254,9 @@ export async function restoreAndRebindCoordinator(
     const maxAttempts = Math.max(1, ops.maxRefreshAttempts ?? 5);
     const pause = ops.pause ?? (() => new Promise<void>((resolve) => setTimeout(resolve, 100)));
     const previousName = input.name === undefined ? input.baseName : input.name;
-    const r = await restorePreviousCoordinator({
+    let shellChecksLeft = maxAttempts;
+    const r = await resumeInIdleShell({
       ...ops,
-      getAgent: async (pane) => {
-        // An exit acknowledgement can be lost before Herdr removes the old agent from its list.
-        let occupant = await ops.getAgent(pane);
-        for (let i = 1; i < maxAttempts && occupant?.agent === input.kind &&
-             (occupant.name ?? null) === previousName && ops.getCoordinatorId() === input.previousId; i++) {
-          await pause();
-          occupant = await ops.getAgent(pane);
-        }
-        return occupant;
-      },
       startAgent: async (pane, name, kind, args) => {
         if (kind === "codex" && ops.codexThreadLoaded) {
           const blocked = coordinatorReviveBlocker(kind, null, await ops.codexThreadLoaded(input.sid!));
@@ -266,6 +270,13 @@ export async function restoreAndRebindCoordinator(
       kind: input.kind,
       baseName: input.baseName,
       args: input.args,
+    }, {
+      name: previousName,
+      waitForNextSample: async () => {
+        if (--shellChecksLeft <= 0 || ops.getCoordinatorId() !== input.previousId) return false;
+        await pause();
+        return ops.getCoordinatorId() === input.previousId;
+      },
     });
     if (!r.restored) return { restored: false, note: `the previous session was not resumed: ${r.why}`, reboundTo: null };
     const label = input.kind === "agy" ? "agy-cli" : input.kind;

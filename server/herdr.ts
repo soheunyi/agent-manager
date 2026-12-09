@@ -513,17 +513,22 @@ export interface ResetPaneOptions {
   sendPaneKeys?: (paneId: string, keys: string[], socketPath: string) => Promise<void>;
 }
 
-/**
- * Exits any running agent in `paneId` back to its interactive shell prompt before restarting
- * a fresh session in place. Refuses blocked/busy panes and aborts without typing keys if the
- * pane becomes blocked or its occupant changes at any point (including during escalation).
- */
-/** True for a foreground process that is one of the agent programs (not the shell). */
-function isAgentProcess(p: { name?: string | null; argv?: readonly string[] | null }): boolean {
-  const base = (p.argv?.[0]?.split("/").pop() ?? p.name ?? "").toLowerCase();
-  return base === "claude" || base === "codex" || base === "agy" || base === "agy-cli" || base === "antigravity";
+function agentProgramKind(program: string): string | null {
+  const base = program.split("/").pop()?.toLowerCase();
+  if (base === "agy-cli" || base === "antigravity") return "agy";
+  return base === "agy" || base === "claude" || base === "codex" ? base : null;
 }
 
+/** A missing process sample or a mix of the exiting CLI and shells can settle on the next poll. */
+export function canWaitForAgentExit(programs: string[] | null, kind: string): boolean {
+  return !programs || programs.every((p) => isShellProgram(p) || agentProgramKind(p) === kind);
+}
+
+function isAgentProcess(p: HerdrForegroundProcess): boolean {
+  return agentProgramKind(p.argv?.[0] ?? p.name) !== null;
+}
+
+/** Exit the verified agent, then wait for the terminal to return to its shell. */
 export async function resetPaneToShell(paneId: string, opts: ResetPaneOptions = {}): Promise<void> {
   const timeoutMs = opts.timeoutMs ?? 12_000;
   const pollMs = opts.pollMs ?? 200;
@@ -541,46 +546,52 @@ export async function resetPaneToShell(paneId: string, opts: ResetPaneOptions = 
   let lockedName = opts.expectedName ?? null;
   let lockedPids: Set<number> | null = null;
 
-  const inspectAndVerify = async (isInitial: boolean): Promise<{ done: boolean; pane: HerdrPane }> => {
+  const inspectAndVerify = async (isInitial: boolean): Promise<"agent" | "exiting" | "shell"> => {
     const pane = await fetchPane(paneId, socket, 5000);
     if (!pane) throw new HerdrError("pane_not_found", `pane ${paneId} ${isInitial ? "does not exist" : "closed while resetting"}`);
 
     const liveAgent = fetchAgent ? await fetchAgent(paneId, socket, 5000).catch(() => null) : null;
     const activeKind = liveAgent?.agent ?? pane.agent;
 
-    if (!activeKind) {
-      if (opts.verifyOccupant && isInitial) throw new HerdrError("occupant_changed", `no coordinator in ${paneId}`);
-      if (fetchProc) {
-        const info = await fetchProc(paneId, socket, 5000).catch(() => null);
-        if (opts.verifyOccupant && !isKnownBareShell(foregroundProgramNames(info))) {
-          throw new HerdrError("agent_pane_busy", `cannot confirm an idle shell in ${paneId}`);
-        }
-        const stillAgent = (info?.foreground_processes ?? []).some(isAgentProcess);
-        if (stillAgent) {
-          return { done: false, pane };
-        }
-      }
-      return { done: true, pane };
-    }
-
     const status = liveAgent?.agent_status ?? pane.agent_status;
-    if (status === "blocked") {
+    if (activeKind && status === "blocked") {
       throw new HerdrError("agent_blocked", `pane ${paneId} is blocked at an approval or question; refusing to type keys`);
     }
-    if (isInitial && status !== "idle" && status !== "done") {
+    if (activeKind && isInitial && status !== "idle" && status !== "done") {
       throw new HerdrError("agent_busy", `pane ${paneId} is ${status}, not available to reset`);
     }
 
-    if (lockedKind && activeKind !== lockedKind) {
+    if (lockedKind && activeKind && activeKind !== lockedKind) {
       throw new HerdrError("occupant_changed", `pane ${paneId} occupant changed from ${lockedKind} to ${activeKind}`);
     }
     const liveSession = liveAgent?.agent_session?.value ?? pane.agent_session?.value ?? null;
-    if (lockedSession && liveSession && liveSession !== lockedSession) {
+    if (activeKind && lockedSession && liveSession && liveSession !== lockedSession) {
       throw new HerdrError("occupant_changed", `pane ${paneId} session changed from ${lockedSession} to ${liveSession}`);
     }
     const liveName = liveAgent?.name ?? null;
     if (lockedName && liveName && liveName !== lockedName) {
       throw new HerdrError("occupant_changed", `pane ${paneId} agent name changed from ${lockedName} to ${liveName}`);
+    }
+
+    const unlisted = opts.verifyOccupant && ((fetchAgent && !liveAgent?.agent) || !pane.agent);
+    if (!activeKind || unlisted) {
+      if (opts.verifyOccupant && isInitial) throw new HerdrError("occupant_changed", `no coordinator in ${paneId}`);
+      const info = fetchProc ? await fetchProc(paneId, socket, 5000).catch(() => null) : null;
+      const remaining = info?.foreground_processes?.filter(isAgentProcess) ?? [];
+      if (opts.verifyOccupant) {
+        // Herdr may unlist the CLI before it releases the terminal. A shell PID shared by both
+        // samples does not identify the CLI. Check every remaining agent PID against the original.
+        if (remaining.some((p) => !lockedPids?.has(p.pid))) {
+          throw new HerdrError("occupant_changed", `pane ${paneId} foreground agent changed during exit`);
+        }
+        const programs = foregroundProgramNames(info);
+        if (isKnownBareShell(programs)) return "shell";
+        if (!lockedKind || !canWaitForAgentExit(programs, lockedKind)) {
+          throw new HerdrError("agent_pane_busy", `cannot confirm an idle shell in ${paneId}`);
+        }
+        return "exiting";
+      }
+      return remaining.length ? "agent" : "shell";
     }
 
     if (fetchProc) {
@@ -595,14 +606,17 @@ export async function resetPaneToShell(paneId: string, opts: ResetPaneOptions = 
         if (opts.verifyOccupant && !isKnownBareShell(foregroundProgramNames(info))) {
           throw new HerdrError("agent_pane_busy", `foreground in ${paneId} is not an idle shell`);
         }
-        return { done: true, pane };
+        return "shell";
       }
-      const pids = new Set(procs.map((p) => p.pid));
+      const tracked = opts.verifyOccupant ? procs.filter(isAgentProcess) : procs;
+      const pids = new Set(tracked.map((p) => p.pid));
       if (isInitial && pids.size > 0) {
         lockedPids = pids;
       } else if (!isInitial && lockedPids && lockedPids.size > 0 && pids.size > 0) {
-        const overlaps = [...pids].some((pid) => lockedPids!.has(pid));
-        if (!overlaps) {
+        const sameProcess = opts.verifyOccupant
+          ? [...pids].every((pid) => lockedPids!.has(pid))
+          : [...pids].some((pid) => lockedPids!.has(pid));
+        if (!sameProcess) {
           throw new HerdrError("occupant_changed", `pane ${paneId} foreground process changed during reset`);
         }
       }
@@ -615,17 +629,18 @@ export async function resetPaneToShell(paneId: string, opts: ResetPaneOptions = 
       lockedName = lockedName ?? liveName;
     }
 
-    return { done: false, pane };
+    return "agent";
   };
 
   const initial = await inspectAndVerify(true);
-  if (initial.done) return;
+  if (initial === "shell") return;
 
   opts.onExitAttempt?.();
   await sendText(paneId, "/exit", socket);
   const afterText = await inspectAndVerify(false);
-  if (afterText.done) return;
-  await sendKeys(paneId, ["enter"], socket);
+  if (afterText === "shell") return;
+  let exiting = afterText === "exiting";
+  if (!exiting) await sendKeys(paneId, ["enter"], socket);
 
   const deadline = now() + timeoutMs;
   let sentCtrlC = false;
@@ -634,13 +649,14 @@ export async function resetPaneToShell(paneId: string, opts: ResetPaneOptions = 
 
   while (true) {
     const check = await inspectAndVerify(false);
-    if (check.done) return;
+    if (check === "shell") return;
+    if (check === "exiting") exiting = true;
 
     const elapsed = now() - startedAt;
-    if (!sentCtrlC && elapsed >= Math.min(3000, timeoutMs / 3)) {
+    if (!exiting && !sentCtrlC && elapsed >= Math.min(3000, timeoutMs / 3)) {
       sentCtrlC = true;
       await sendKeys(paneId, ["ctrl+c", "ctrl+c"], socket).catch(() => undefined);
-    } else if (!sentCtrlD && elapsed >= Math.min(6000, (timeoutMs * 2) / 3)) {
+    } else if (!exiting && !sentCtrlD && elapsed >= Math.min(6000, (timeoutMs * 2) / 3)) {
       sentCtrlD = true;
       await sendKeys(paneId, ["ctrl+d"], socket).catch(() => undefined);
     }
@@ -648,7 +664,7 @@ export async function resetPaneToShell(paneId: string, opts: ResetPaneOptions = 
     if (now() >= deadline) {
       throw new HerdrError(
         "timeout",
-        `pane ${paneId} still runs ${check.pane.agent} after ${timeoutMs} ms; could not reset to shell`,
+        `pane ${paneId} has not returned to its shell after ${timeoutMs} ms; could not reset to shell`,
       );
     }
 
