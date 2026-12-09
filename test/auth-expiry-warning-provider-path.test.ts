@@ -30,6 +30,17 @@ afterAll(() => {
 });
 
 const cases = [
+  { name: "quoted diagnostic on failed stderr", stderr: '"Not logged in"', exit: 1, blocked: true },
+  { name: "indented quoted key rejection on failed stdout", rawStdout: '  "Invalid API key"', exit: 1, blocked: true },
+  { name: "quote-leading provider error message", stdout: { error: { message: '"Not logged in" (401)' } }, blocked: true },
+  { name: "quote-leading failed result", stdout: result('"Not logged in"', true), blocked: true },
+  { name: "quoted string on successful stdout", rawStdout: '"Not logged in"', blocked: false },
+  { name: "independent denial after nested context", stderr: 'Request {"meta":{"id":"123"}} failed: Not logged in', exit: 1, blocked: true },
+  { name: "independent denial after escaped quotes", stderr: "Request " + JSON.stringify({ detail: 'bad "input"' }) + " failed: Not logged in", exit: 1, blocked: true },
+  { name: "independent 401 after a quoted path", rawStdout: "Request " + JSON.stringify({ path: "C:\\tmp" }) + " failed: 401 Unauthorized", exit: 1, blocked: true },
+  { name: "denial confined to nested metadata", stderr: "Request " + JSON.stringify({ meta: { detail: '} Not logged in' } }) + " failed: offline", exit: 1, blocked: false },
+  { name: "bare HTTP status in the primary error message", stdout: { is_error: true, error: { message: "HTTP 401" } }, blocked: true },
+  { name: "bare API status in the primary error message", stdout: { type: "error", error: { message: "API Error: 401" } }, blocked: true },
   { name: "typed auth label qualified by its own service error", stdout: { error: { type: "authentication_error", message: "Authentication error: HTTP 503" } }, blocked: false },
   { name: "fallback denial alongside unrelated primary quota note", stdout: { is_error: true, error: { message: "Quota cache unavailable (HTTP 503)" }, result: "Authentication failed" }, blocked: true },
   { name: "typed rejection alongside unavailable quota", stdout: { is_error: true, error: { type: "authentication_error", message: "Authentication failed" }, result: "Usage unavailable" }, exit: 1, blocked: true },

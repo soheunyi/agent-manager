@@ -33,13 +33,30 @@ const FUTURE_EXPIRY = /\b(?:log-?in|session|token|credentials?|subscription|auth
 const LOGIN_HINT = /\b(?:please\s+)?run\s+["'`]?\/login["'`]?(?:(\s+to\s+renew\b)|(?=[ \t]*(?:$|[\r\n.,;:!?·–—)])))/;
 const EXPIRY_OR_HINT = new RegExp(`(${FUTURE_EXPIRY.source})|${LOGIN_HINT.source}`, "gi");
 
+// Only text outside a context object is evidence. Quoted strings are single
+// tokens here so escaped quotes and braces in a metadata value stay opaque.
 function diagnosticText(text: string): string {
-  // Mask bounded braced context, leaving the diagnostic on either side intact.
-  // If the excerpt is complex or unfinished, its fields cannot supply evidence.
-  return text.replace(/^[ \t]*"[^\r\n]*|\{[^{}"\r\n]*(?:"[^{}"\\\r\n]*"[^{}"\r\n]*)*\}|(?:\{|\[[ \t]*")[^\r\n]*/gm, " ");
+  return text.split(/\r?\n/).map(raw => {
+    const line = raw.trimStart();
+    let plain = "";
+    let start = 0;
+    let depth = 0;
+    for (const token of line.matchAll(/"(?:\\.|[^"\\])*(?:"|$)|[{}]|\[[ \t]*(?=")/g)) {
+      const mark = token[0][0];
+      if (mark === '"' && token.index === 0 && line.slice(token[0].length).trimStart().startsWith(":")) return "";
+      if (mark === "[" && depth === 0) return plain + line.slice(start, token.index);
+      if (mark === "{") {
+        if (depth === 0) plain += line.slice(start, token.index) + " ";
+        depth++;
+      } else if (mark === "}" && depth > 0) {
+        if (--depth === 0) start = token.index + 1;
+      }
+    }
+    return depth === 0 ? plain + line.slice(start) : plain;
+  }).join("\n");
 }
 
-function diagnosticReason(provider: string, text: string, outage: boolean, failedStream = false): string | null {
+function diagnosticReason(provider: string, text: string, outage: boolean, acceptStatus = false): string | null {
   let expiryEnd: number | undefined;
   const filtered = text.replace(EXPIRY_OR_HINT, (match: string, future: string, renewal: string, at: number) => {
     if (future) {
@@ -55,7 +72,7 @@ function diagnosticReason(provider: string, text: string, outage: boolean, faile
   });
   const line = filtered.split("\n").map(raw => raw.trim()).find(line =>
     AUTH_PATTERN.test(outage || SERVICE_OUTAGE.test(line) ? line.replace(GENERIC_AUTH_LABEL, "") : line) || CREDENTIAL_DENIAL.test(line) ||
-    (failedStream && /\b(?:HTTP\s+|API Error:\s*|status\s+)401\b/i.test(line)));
+    (acceptStatus && /\b(?:HTTP\s+|API Error:\s*|status\s+)401\b/i.test(line)));
   return line ? `${provider}: ${line.slice(0, 120)}` : null;
 }
 
@@ -304,8 +321,10 @@ function commandOutputAuthError(provider: string, output: string, outcome: Comma
   try {
     result = JSON.parse(output);
   } catch {
-    if (outcome !== "failed") return null;
-    const text = diagnosticText(output);
+    result = output;
+  }
+  if (typeof result === "string" && outcome === "failed") {
+    const text = diagnosticText(result);
     return diagnosticReason(provider, text, false, true);
   }
   if (!isObj(result)) return null;
@@ -323,7 +342,7 @@ function commandOutputAuthError(provider: string, output: string, outcome: Comma
   if (isObj(error) && (error.status === 401 || error.code === "unauthorized" || (!primaryOutage && error.type === "authentication_error"))) {
     return `${provider}: usage request rejected authentication`;
   }
-  return diagnosticReason(provider, errorText, statusOutage) ?? diagnosticReason(provider, resultText, primaryOutage);
+  return diagnosticReason(provider, errorText, statusOutage, true) ?? diagnosticReason(provider, resultText, primaryOutage);
 }
 
 export function usageCommandAuthError(provider: string, stdout: string): string | null {
