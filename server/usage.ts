@@ -574,15 +574,15 @@ function commandOutputAuthError(provider: string, stdout: string, exitFailed: bo
 
 function responseAuthError(provider: string, data: unknown, exitFailed: boolean, serviceUnavailable: boolean): string | null {
   if (!isObj(data)) return exitFailed && typeof data === "string" ? commandOutputAuthError(provider, data, true, serviceUnavailable) : null;
-  const outage = serviceUnavailable || data.status === 503;
+  const outage = serviceUnavailable || data.status === 503 || (isObj(data.error) && data.error.status === 503);
   const failed = exitFailed || data.is_error === true || data.type === "error";
   const errors = failed && Array.isArray(data.errors) ? [data.error, ...data.errors] : [data.error];
   for (const error of errors) {
-    const errorOutage = outage || (isObj(error) && error.status === 503);
+    const message = isObj(error) ? error.message : error;
+    const errorOutage = outage || (isObj(error) && error.status === 503) || (typeof message === "string" && SERVICE_OUTAGE.test(message));
     if (isObj(error) && (error.status === 401 || error.code === "unauthorized" || (!errorOutage && error.type === "authentication_error"))) {
       return `${provider}: usage request rejected authentication`;
     }
-    const message = isObj(error) ? error.message : error;
     if (typeof message === "string") {
       const reason = commandOutputAuthError(provider, message, true, errorOutage);
       if (reason) return reason;

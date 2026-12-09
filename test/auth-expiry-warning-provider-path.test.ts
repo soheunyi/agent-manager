@@ -48,6 +48,7 @@ const cases = [
   { name: "temporary session outage", stderr: "Session unavailable. Try again later.", exit: 1, blocked: false },
   { name: "authentication error label on an HTTP 503 outage", stderr: "Authentication error: HTTP 503 Service Unavailable", exit: 1, blocked: false },
   { name: "structured 503 with a generic auth label", stdout: { error: { status: 503, type: "authentication_error", message: "Authentication error" } }, exit: 1, blocked: false },
+  { name: "503 status qualifying the CLI result", stdout: { error: { status: 503 }, result: "Authentication error" }, exit: 1, blocked: false },
   { name: "structured 503 with an explicit credential denial", stdout: { error: { status: 503, message: "Invalid API key" } }, exit: 1, blocked: true },
   { name: "same-line credential denial alongside outage", stderr: outage + " API key revoked", exit: 1, blocked: true },
   { name: "independent denial after outage", stderr: outage + "\nNot logged in", exit: 1, blocked: true },
