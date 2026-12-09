@@ -8,6 +8,9 @@ import { authAlerts } from "../server/health.ts";
 
 const banner = "⚠ Your login expires in 3 days · run /login to renew";
 const timestamped = "Your login expires at 08:30:00 UTC · run /login to renew";
+const namedZone = "Your login expires on Dec 12 at 4pm (America/New_York) · run /login to renew";
+const outage = "HTTP 503: authentication unavailable. Please try again later.";
+const loggedResponse = (body: unknown) => "Warning: quota service unavailable\n" + JSON.stringify(body, null, 2);
 const wrapped = "Your login expires in 3 days.\nPlease run /login to renew.";
 const capture = fs.readFileSync(new URL("./fixtures/auth-review-pane.txt", import.meta.url), "utf8");
 const frame = (header: string, message: string) => header + " " + JSON.stringify({ error: { message } }, null, 2);
@@ -36,6 +39,18 @@ const cases = [
   { name: "observed banner on rejected command stderr", stderr: banner, exit: 1, blocked: false },
   { name: "seconds-resolution renewal on rejected command stderr", stderr: timestamped, exit: 1, blocked: false },
   { name: "seconds-resolution renewal followed by a real rejection", stderr: timestamped + "\nNot logged in", exit: 1, blocked: true },
+  { name: "named-zone renewal on rejected stderr", stderr: namedZone, exit: 1, blocked: false },
+  { name: "arbitrary timestamp on a renewal hint", stderr: "2030-03-14T04:00:00+05:45 | run /login to renew", exit: 1, blocked: false },
+  { name: "denial ahead of a renewal hint", stderr: "API key revoked; run /login to renew", exit: 1, blocked: true },
+  { name: "same-line rejection after named-zone renewal", stderr: namedZone + "; Not logged in", exit: 1, blocked: true },
+  { name: "next-line rejection after named-zone renewal", stderr: namedZone + "\nNot logged in", exit: 1, blocked: true },
+  { name: "temporary authentication outage", stderr: outage, exit: 1, blocked: false },
+  { name: "temporary session outage", stderr: "Session unavailable. Try again later.", exit: 1, blocked: false },
+  { name: "authentication error label on an HTTP 503 outage", stderr: "Authentication error: HTTP 503 Service Unavailable", exit: 1, blocked: false },
+  { name: "structured 503 with a generic auth label", stdout: { error: { status: 503, type: "authentication_error", message: "Authentication error" } }, exit: 1, blocked: false },
+  { name: "structured 503 with an explicit credential denial", stdout: { error: { status: 503, message: "Invalid API key" } }, exit: 1, blocked: true },
+  { name: "same-line credential denial alongside outage", stderr: outage + " API key revoked", exit: 1, blocked: true },
+  { name: "independent denial after outage", stderr: outage + "\nNot logged in", exit: 1, blocked: true },
   { name: "renewal-only result from a failed request", stdout: result(banner, true), blocked: false },
   { name: "clipped bracket then framed renewal", stdout: result("[2026-12-09\n" + frame("Error: 401", wrapped), true), blocked: false },
   { name: "dash-framed renewal", stdout: result(frame("Error — 401", wrapped), true), blocked: false },
@@ -45,6 +60,12 @@ const cases = [
   { name: "renewal and independent stderr rejection", stderr: banner + "\nNot logged in", exit: 1, blocked: true },
   { name: "typed error on nonzero exit", stdout: { error: { status: 401 } }, exit: 1, blocked: true },
   { name: "error list in a failed request", stdout: { is_error: true, errors: [{ message: "offline" }, { message: "Not logged in" }] }, blocked: true },
+  { name: "logged failure with unrelated auth trace", rawStdout: loggedResponse({ is_error: true, result: "Quota service unavailable", trace: "Not logged in" }), exit: 1, blocked: false },
+  { name: "compact response after warning on stderr", stderr: "Warning: quota service unavailable\n" + JSON.stringify({ is_error: true, result: "offline", trace: "Not logged in" }), exit: 1, blocked: false },
+  { name: "logged error response with a typed denial", rawStdout: loggedResponse({ error: { status: 401 }, trace: "quota unavailable" }), exit: 1, blocked: true },
+  { name: "logged failure with a diagnostic message", rawStdout: loggedResponse({ error: { message: "Not logged in" } }), exit: 1, blocked: true },
+  { name: "explicit diagnostic before structured response", rawStdout: "Not logged in\n" + loggedResponse({ result: "Quota unavailable" }), exit: 1, blocked: true },
+  { name: "explicit diagnostic after structured response", rawStdout: loggedResponse({ result: "Quota unavailable" }) + "\nNot logged in", exit: 1, blocked: true },
   { name: "unrelated metadata on nonzero exit", stdout: { is_error: true, result: "offline", trace: "Not logged in" }, exit: 1, blocked: false },
 ];
 
@@ -53,7 +74,7 @@ it.each(cases)("carries $name through usage, alerts, dispatch and coordinator se
   // evidence and selection functions run without sending notifications.
   fs.writeFileSync(path.join(home, "claude"), [
     "#!" + process.execPath,
-    "console.log(" + JSON.stringify(JSON.stringify(input.stdout ?? {})) + ")",
+    "console.log(" + JSON.stringify(input.rawStdout ?? JSON.stringify(input.stdout ?? {})) + ")",
     "console.error(" + JSON.stringify(input.stderr ?? "") + ")",
     "process.exitCode = " + (input.exit ?? 0),
   ].join("\n"), { mode: 0o700 });

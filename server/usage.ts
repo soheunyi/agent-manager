@@ -26,7 +26,7 @@ export const AUTH_PATTERN =
 
 const CREDENTIAL = String.raw`(?:(?:(?:oauth2?|bearer|access|refresh|api) )*tokens?|sessions?|(?:api )?credentials?|(?:api|access) keys?|auth(?:entication|ori[sz]ation)?|(?:log|sign)[ -]?in)`;
 const AUXILIARY = String.raw`(?:is|are|was|were|has|have|had) (?:been )?`;
-const FAILED_STATE = String.raw`(?:expired|invalid|missing|revoked|required|unavailable|failed|errors?|denied)`;
+const FAILED_STATE = String.raw`(?:expired|invalid|missing|revoked|required|denied)`;
 // Match a completed refresh diagnostic. A wrapped explanation may continue on
 // the next line with a more informative sign-in instruction.
 const REFRESH_FAILURE = String.raw`(?:could not|cannot|can't) be (?:renewed|refreshed)(?=[ \t]*(?:$|[.!?,;:·|"–—-]))`;
@@ -39,6 +39,10 @@ const USAGE_AUTH_PATTERN = new RegExp(
   String.raw`${SIGN_IN_PHRASE.source}|\b(?:${CREDENTIAL} ${FAILURE_PREDICATE}|${BAD_CREDENTIAL}|subscriptions? (?:${AUXILIARY})?expired)\b`,
   "i",
 );
+
+// An "authentication error" label alone can describe a service outage.
+const GENERIC_AUTH_FAILURE = new RegExp(String.raw`\b${CREDENTIAL} (?:${AUXILIARY})?(?:failed|errors?)\b`, "i");
+const SERVICE_OUTAGE = /\b(?:503|unavailable|outage)\b/i;
 
 /** Valid time units for expiry warnings, so a wrapped next-line failure ("in 3\nNot logged in") is never consumed. */
 const EXPIRY_TIME_UNIT = String.raw`(?:seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?|wks?|months?|mos?|years?|yrs?|moments?)\b`;
@@ -73,10 +77,11 @@ const EXPIRY_RENEW = String.raw`(?:${HINT_CONNECTOR}(?:${LOGIN_CMD}(?:${TO_RENEW
  * A banner that says the login still works but ends soon, e.g. "Your login expires in 3 days · run /login to renew",
  * "is expiring in 3 days", "expires tomorrow", "is about to expire". It is a renew notice, not a sign-in failure.
  * The match includes the renew hint, also when a pane wrapped it onto the next line. Past tense ("expired") is not
- * matched, so a real failure still blocks. Global: use it with replace, not test.
+ * matched, so a real failure still blocks. An explicit renewal instruction is advisory even when the
+ * timestamp is unfamiliar. This global expression is for replacement, not a standalone test.
  */
 export const EXPIRY_WARNING_PATTERN = new RegExp(
-  String.raw`(?:[⚠!]\uFE0F?\s*)?(?:\byour\s+)?(?:(?:claude|oauth|api)\s+)?\b(?:login|log-in|session|token|credentials?|subscription|authentication|auth)\s+(?:(?:is|are|will)\s+)?(?:about\s+to\s+expire\b|(?:expires?|expiring)\b(?:\s+(?:${EXPIRY_WHEN}))?)${EXPIRY_RENEW}?[.,;]?`,
+  String.raw`(?:[⚠!]\uFE0F?\s*)?(?:\byour\s+)?(?:(?:claude|oauth|api)\s+)?\b(?:login|log-in|session|token|credentials?|subscription|authentication|auth)\s+(?:(?:is|are|will)\s+)?(?:about\s+to\s+expire\b|(?:expires?|expiring)\b(?:\s+(?:${EXPIRY_WHEN}))?)${EXPIRY_RENEW}?[.,;]?|\b${LOGIN_CMD}${TO_RENEW}[.,;]?`,
   "gi",
 );
 
@@ -103,7 +108,7 @@ function stripWarningsInText(text: string): string {
   let matched = false;
   for (let m = EXPIRY_WARNING_PATTERN.exec(norm); m !== null; m = EXPIRY_WARNING_PATTERN.exec(norm)) {
     matched = true;
-    out += text.slice(last, m.index) + (m[0].includes("\n") ? "\n" : " ");
+    out += text.slice(last, m.index) + "\n";
     last = m.index + m[0].length;
   }
   return matched ? out + text.slice(last) : text;
@@ -130,13 +135,13 @@ function jsonFrameAt(prefix: string): number | null {
   return frame.index;
 }
 
-
 interface OutputRecord {
   stripped: string;
   leaves: string[];
+  document?: { value: unknown; prefix: string };
 }
 
-function tryStripJson(raw: string): OutputRecord | null {
+function tryStripJson(raw: string) {
   const leaves: string[] = [];
   let changed = false;
   try {
@@ -151,7 +156,7 @@ function tryStripJson(raw: string): OutputRecord | null {
       // A machine-readable error type may also match the auth pattern.
       leaves.unshift(value.error.message);
     }
-    return { stripped: changed ? JSON.stringify(value) : raw, leaves };
+    return { stripped: changed ? JSON.stringify(value) : raw, leaves, value };
   } catch {
     return null;
   }
@@ -175,13 +180,11 @@ function tryStripFramedJson(raw: string): OutputRecord | null {
     if (prefix.includes("\n")) break;
     attempts++;
     const payload = raw.slice(pos, end);
-    const cleanPrefix = prefix.replace(LEADING_CHROME, "");
     const j = tryStripJson(payload);
     if (!j) continue;
-    if (cleanPrefix && jsonFrameAt(cleanPrefix) === null && j.stripped === payload) return null;
     const before = stripWarningsInText(prefix);
     const after = raw.slice(end); // trailing punctuation and box borders
-    return { stripped: before + j.stripped + after, leaves: [...j.leaves, before] };
+    return { stripped: before + j.stripped + after, leaves: [...j.leaves, before], document: { value: j.value, prefix: before } };
   }
   return null;
 }
@@ -265,20 +268,21 @@ export function isExpiryWarning(line: string): boolean {
 
 /** True when `line` says the user must sign in again now. An expiry warning on the same line does not hide it. */
 export function isAuthErrorLine(line: string): boolean {
-  return USAGE_AUTH_PATTERN.test(stripExpiryWarnings(line));
+  return matchAuthInPlain(stripExpiryWarnings(line)) !== null;
 }
 
 /** At most 120 chars of `line`, starting just before the sign-in match so a long (JSON) line still shows the failure. */
 export function reasonSlice(line: string): string {
   if (line.length <= 120) return line;
-  const at = USAGE_AUTH_PATTERN.exec(line)?.index ?? 0;
+  const at = (USAGE_AUTH_PATTERN.exec(line) ?? GENERIC_AUTH_FAILURE.exec(line))?.index ?? 0;
   return line.slice(Math.max(0, at - 30)).slice(0, 120).trim();
 }
 
-function matchAuthInPlain(text: string): string | null {
+function matchAuthInPlain(text: string, serviceUnavailable = false): string | null {
+  const outage = serviceUnavailable || SERVICE_OUTAGE.test(text);
   for (const raw of text.split("\n")) {
     const line = raw.trim();
-    if (line && USAGE_AUTH_PATTERN.test(line)) return reasonSlice(line);
+    if (USAGE_AUTH_PATTERN.test(line) || (!outage && GENERIC_AUTH_FAILURE.test(line))) return reasonSlice(line);
   }
   return null;
 }
@@ -546,23 +550,41 @@ function parseClaudeWindows(result: string, now: number): CliUsageReading {
 
 // A successful process can still return a structured provider error. Its
 // ordinary result and unrelated metadata can contain arbitrary assistant text.
-function commandOutputAuthError(provider: string, stdout: string, exitFailed: boolean): string | null {
+function commandOutputAuthError(provider: string, stdout: string, exitFailed: boolean, serviceUnavailable = false): string | null {
   let data: unknown;
   try {
     data = JSON.parse(stdout);
   } catch {
-    return exitFailed ? authErrorOf(provider, stdout) : null;
+    // Logs and JSON envelopes can share a stream. Inspect the same fields
+    // in each decoded document. Only the surrounding text is a plain diagnostic.
+    for (const record of cleanedOutput(stdout)) {
+      if (record.document) {
+        const reason = responseAuthError(provider, record.document.value, exitFailed, serviceUnavailable);
+        if (reason) return reason;
+      }
+      if (exitFailed) {
+        const hit = matchAuthInPlain(record.document?.prefix ?? record.stripped, serviceUnavailable);
+        if (hit) return `${provider}: ${hit}`;
+      }
+    }
+    return null;
   }
-  if (!isObj(data)) return exitFailed && typeof data === "string" ? authErrorOf(provider, data) : null;
+  return responseAuthError(provider, data, exitFailed, serviceUnavailable);
+}
+
+function responseAuthError(provider: string, data: unknown, exitFailed: boolean, serviceUnavailable: boolean): string | null {
+  if (!isObj(data)) return exitFailed && typeof data === "string" ? commandOutputAuthError(provider, data, true, serviceUnavailable) : null;
+  const outage = serviceUnavailable || data.status === 503;
   const failed = exitFailed || data.is_error === true || data.type === "error";
   const errors = failed && Array.isArray(data.errors) ? [data.error, ...data.errors] : [data.error];
   for (const error of errors) {
-    if (isObj(error) && (error.type === "authentication_error" || error.code === "unauthorized" || error.status === 401)) {
+    const errorOutage = outage || (isObj(error) && error.status === 503);
+    if (isObj(error) && (error.status === 401 || error.code === "unauthorized" || (!errorOutage && error.type === "authentication_error"))) {
       return `${provider}: usage request rejected authentication`;
     }
     const message = isObj(error) ? error.message : error;
     if (typeof message === "string") {
-      const reason = authErrorOf(provider, message);
+      const reason = commandOutputAuthError(provider, message, true, errorOutage);
       if (reason) return reason;
     }
   }
@@ -570,7 +592,7 @@ function commandOutputAuthError(provider: string, stdout: string, exitFailed: bo
   // A failed command may give a plain message or a CLI result envelope.
   for (const field of [data.message, data.detail, data.is_error === false ? null : data.result]) {
     if (typeof field === "string") {
-      const reason = authErrorOf(provider, field);
+      const reason = commandOutputAuthError(provider, field, true, outage);
       if (reason) return reason;
     }
   }
@@ -590,7 +612,7 @@ class UsageCommandFailure extends Error {
 
   constructor(provider: string, why: string, stdout: string, stderr: string) {
     super(`${why}\n${stdout}\n${stderr}`.trim());
-    this.authError = authErrorOf(provider, stderr) ?? commandOutputAuthError(provider, stdout, true);
+    this.authError = commandOutputAuthError(provider, stderr, true) ?? commandOutputAuthError(provider, stdout, true);
   }
 }
 
