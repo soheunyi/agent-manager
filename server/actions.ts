@@ -173,6 +173,12 @@ async function deliver(ctx: ActionContext, from: AgentView | null, to: AgentView
         : "no herdr route to this agent",
     });
   }
+  if (to.status === "stopped") {
+    return ctx.registry.logMessage({
+      ...base, sent_at: ctx.now(), outcome: "error",
+      error: "the coordinator pane is read-only; start a coordinator on the workstream card",
+    });
+  }
   const paneId = loc.paneId;
   if (ctx.liveAgentKind) {
     const kind = await ctx.liveAgentKind(paneId).catch(() => null);
@@ -421,7 +427,9 @@ export type Reach =
 export function reachOf(a: AgentView): Reach {
   const loc = locationOf(a);
   if (loc.kind === "none") return { via: "none", why: a.stopped ? "stopped" : "no route" };
-  if (loc.kind === "herdr") return { via: "herdr", pane: loc.paneId };
+  if (loc.kind === "herdr") {
+    return a.status === "stopped" ? { via: "none", why: "read-only" } : { via: "herdr", pane: loc.paneId };
+  }
   switch (loc.source) {
     case "claude-app":
       return { via: "queue", to: a.key, pickup: "next-prompt", claudeSession: a.title, notice: "claude-socket" };
@@ -735,7 +743,8 @@ export function whoAmI(ctx: ActionContext, ref: unknown): unknown {
   const ideaRow = isThread && linkedIdea?.workstream_id !== ws?.id ? undefined : linkedIdea;
   const isMain = !!ws && ws.mainId === me.id;
   const orch = ws ? coordinatorFor(ctx, ws) : null;
-  const coordinator = orch ? { pane: livePaneOf(orch), key: orch.key, title: orch.title, status: orch.status } : null;
+  const reach = orch && reachOf(orch);
+  const coordinator = orch ? { pane: reach?.via === "herdr" ? reach.pane : null, key: orch.key, title: orch.title, status: orch.status } : null;
   return {
     agent: { id: me.id, title: me.title, place: place.kind },
     workstream: ws ? { id: ws.id, name: ws.name } : null,

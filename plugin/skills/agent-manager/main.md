@@ -28,3 +28,15 @@ If the user explicitly says to do the work in Main, do it.
 When you send work away, tell the user in one or two sentences: what you sent, to which idea or to the coordinator, and that Main stays at the level of ideas and oversight. Example:
 
 "This belongs to the 'session rotation' idea, so I sent it to the coordinator to route there. I'll stay at the planning level here and tell you what it finds."
+
+## When the coordinator stopped
+
+The Agent Manager alerts Main when the coordinator stopped and the server cannot resume it. It also alerts Main when the coordinator's Codex pane is read-only because another app, such as Codex Desktop, has the conversation open. Tell the user to start a coordinator on the workstream card (Start coordinator). Do not type into a read-only pane.
+
+In the **Agent Manager** workstream, ready PRs are not reviewed while no coordinator runs its wake check. To see which PR heads wait, run this read-only command. It needs no actor and changes nothing:
+
+```sh
+python3 "${SKILL_DIR:-$HOME/.agents/skills/agent-manager}/pr_review.py" status
+```
+
+Tell the user the result. Do not run `pr_review.py wake` yourself; the new coordinator's first wake enrolls and dispatches the waiting heads.

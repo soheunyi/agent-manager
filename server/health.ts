@@ -769,6 +769,73 @@ export function authErrorIn(text: string): string | null {
   return null;
 }
 
+/**
+ * Lines Codex's terminal shows when it opened a chat read-only. Taken from the strings of the Codex 0.175
+ * binary; the on-screen layout is not confirmed. The first two belong to the writer-lock state (another
+ * app, such as Codex Desktop, holds the thread's writer lock); the last is the model-provider mismatch.
+ * Anchored at the line start so a model reply that quotes them mid-sentence does not match.
+ */
+const CODEX_READ_ONLY_LINES = [
+  /^This conversation is open in another app\b/i,
+  /^Close it there and press R to continue here\b/i,
+  /^This chat uses .+, so this chat is read-only\.?$/i,
+];
+
+/**
+ * The banner line when a Codex pane shows a read-only chat; otherwise null. Looks only at the last
+ * `lines` non-empty lines, skips prompt lines like `authErrorIn`, and strips leading box borders.
+ */
+export function codexReadOnlyIn(text: string, lines = 20): string | null {
+  const tail = text.split("\n").map((l) => l.trim()).filter(Boolean).slice(-lines).reverse();
+  for (const raw of tail) {
+    if (/^[>›]\s/.test(raw) || raw === ">" || raw === "›") continue;
+    const line = raw.replace(/^[│┃║▌▎▏]\s*/, "").replace(/\s*[│┃║]$/, "");
+    if (CODEX_READ_ONLY_LINES.some((re) => re.test(line))) return line.slice(0, 120);
+  }
+  return null;
+}
+
+/** A coordinator pane seen showing a read-only banner: agent id -> its pane and the banner line. */
+export type ReadOnlyCoordinators = ReadonlyMap<string, { pane: string; reason: string }>;
+
+/**
+ * Shows a coordinator whose pane is read-only as stopped, so the stopped alert fires, worker notices are
+ * not typed into it and Start coordinator may replace it. Only the snapshot changes; the registry keeps
+ * the status herdr reported. The entry applies only while the agent is still in the same pane.
+ */
+export function applyReadOnlyCoordinators(agents: AgentView[], readOnly: ReadOnlyCoordinators): AgentView[] {
+  if (readOnly.size === 0) return agents;
+  return agents.map((a) => {
+    const entry = a.id ? readOnly.get(a.id) : undefined;
+    return entry && !a.stopped && livePaneOf(a) === entry.pane ? { ...a, status: "stopped" } : a;
+  });
+}
+
+/**
+ * Why the server must not resume this stopped coordinator in a terminal, or null to try. `desktopLoaded`
+ * is whether the local Codex app server has the coordinator's thread loaded (null when unknown): then it
+ * holds the writer lock and a resume would open read-only again.
+ */
+export function coordinatorReviveBlocker(kind: string, readOnly: string | null, desktopLoaded: boolean | null): string | null {
+  if (readOnly) return `shows Codex's read-only banner ("${readOnly}"), so it cannot take prompts`;
+  if (kind === "codex" && desktopLoaded === true)
+    return "was not resumed: another Codex app, such as Codex Desktop, has its conversation open, so a terminal resume would open it read-only";
+  return null;
+}
+
+/** The workstream whose coordinator runs the independent PR review wake (pr_review.py checks the same name). */
+export const PR_REVIEW_WORKSTREAM = "Agent Manager";
+
+/** The alert to Main when the server will not (or could not) bring a stopped coordinator back. */
+export function coordinatorStoppedAlert(wsName: string, ref: string, why: string): string {
+  const text = `[Agent Manager] ${wsName}: the coordinator ${ref} stopped and ${why}. Tell the user to start it again on the workstream card (Start coordinator).`;
+  if (wsName !== PR_REVIEW_WORKSTREAM) return text;
+  return (
+    text +
+    ` Ready PRs are not reviewed until a coordinator runs its wake check. To list the PR heads that wait for a review, run python3 "\${SKILL_DIR:-$HOME/.agents/skills/agent-manager}/pr_review.py" status (read-only) and tell the user.`
+  );
+}
+
 /** Agent kind (herdr kind) -> usage provider, or null for other kinds. */
 export function providerOfKind(kind: string): "claude" | "codex" | "agy" | null {
   return kind === "claude" || kind === "codex" || kind === "agy" ? kind : null;
@@ -868,16 +935,19 @@ export function idleNoticeEvents(
   workstreams: WorkstreamView[],
   now: number,
   excludeRefs?: ReadonlySet<string>,
-): { held: Batch; ready: Map<string, WorkerEvent[]> } {
+): { held: Batch; ready: Map<string, WorkerEvent[]>; dispatchOnly: Map<string, WorkerEvent[]> } {
   const byId = new Map(agents.filter((a) => a.id).map((a) => [a.id, a]));
   const wsById = new Map(workstreams.map((w) => [w.id, w]));
   const wsIds = new Set([...held.keys(), ...fresh.keys()]);
+  // Fresh events outside a ready notice still need dispatch bookkeeping (handoffs and queue drain).
+  const dispatchOnly = new Map(fresh);
   const nextHeld: Batch = new Map();
   const ready = new Map<string, WorkerEvent[]>();
 
   for (const wsId of wsIds) {
     const ws = wsById.get(wsId);
-    if (!ws) continue;
+    const orch = ws?.coordinatorId ? byId.get(ws.coordinatorId) : undefined;
+    if (!orch || orch.stopped || orch.status === "stopped" || !livePaneOf(orch)) continue;
     const events: WorkerEvent[] = [];
     const seen = new Set<string>();
     for (const src of [held.get(wsId)?.events ?? [], fresh.get(wsId) ?? []]) {
@@ -891,16 +961,15 @@ export function idleNoticeEvents(
     }
     if (events.length === 0) continue;
 
-    const orch = ws.coordinatorId ? byId.get(ws.coordinatorId) : undefined;
     const hasUrgent = events.some((e) => e.kind !== "finished");
-    const orchWorking = !!orch && !orch.stopped && orch.status === "working";
-    if (hasUrgent || !orchWorking) {
+    if (hasUrgent || orch.status !== "working") {
       ready.set(wsId, events);
+      dispatchOnly.delete(wsId);
     } else {
       nextHeld.set(wsId, { since: held.get(wsId)?.since ?? now, events });
     }
   }
-  return { held: nextHeld, ready };
+  return { held: nextHeld, ready, dispatchOnly };
 }
 
 /** The user-facing alert text for a blocked worker or coordinator (sent to the workstream's Main). */
