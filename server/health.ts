@@ -10,7 +10,7 @@ import { placeIndex } from "../shared/places.ts";
 import { codexPaneSession, codexThreadIdsByName, codexThreadNames, titleName } from "./codexThreads.ts";
 import { resumeArgs } from "./open.ts";
 import { herdrProduct, livePaneOf } from "./snapshot.ts";
-import { isCliAuthLine, reasonSlice, stripExpiryWarnings } from "./usage.ts";
+import { lastPaneAuthError } from "./usage.ts";
 
 /** The command line that resumes a stopped worker's session in a fresh pane, or null (start it fresh and resend the brief). */
 export function resumeCommand(a: AgentView, names: ReadonlyMap<string, string> = codexThreadNames()): string | null {
@@ -916,29 +916,15 @@ export function authErrorIn(text: string): string | null {
 }
 
 function authInUnfencedLines(rawLines: readonly string[], fenced: ReadonlySet<number>): string | null {
-  const blocks: string[] = [];
-  let run: string[] = [];
-  const flush = () => {
-    if (run.length === 0) return;
-    blocks.push(stripExpiryWarnings(run.join("\n")));
-    run = [];
-  };
-  for (let i = 0; i < rawLines.length; i++) {
-    const raw = rawLines[i]!;
-    if (fenced.has(i) || PANE_PROMPT_RE.test(raw.trim())) {
-      flush();
-      continue;
+  let end = rawLines.length;
+  // Visit runs newest first while preserving line order inside each record.
+  for (let i = end - 1; i >= -1; i--) {
+    if (i >= 0 && !fenced.has(i) && !PANE_PROMPT_RE.test(rawLines[i]!.trim())) continue;
+    if (i + 1 < end) {
+      const reason = lastPaneAuthError(rawLines.slice(i + 1, end).join("\n"));
+      if (reason) return reason;
     }
-    run.push(raw);
-  }
-  flush();
-
-  for (let b = blocks.length - 1; b >= 0; b--) {
-    for (const raw of blocks[b]!.split("\n").reverse()) {
-      const line = raw.trim();
-      if (!line || !isCliAuthLine(line)) continue;
-      return reasonSlice(line);
-    }
+    end = i;
   }
   return null;
 }
