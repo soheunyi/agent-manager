@@ -564,6 +564,21 @@ async function reviewDelivery(ctx: ActionContext, ws: WorkstreamView, actor: Age
   return message.outcome === "error" ? { status: "unknown", reason: message.error } : { status: "delivered" };
 }
 
+/** Refresh the HTTP view before draining work that a successful unassign made runnable. */
+export async function handleIdeaRequest(
+  ctx: ActionContext,
+  body: Partial<IdeaRequest>,
+  refresh: () => Promise<void>,
+  onWorkerUnassigned: (wsId: string) => void,
+): Promise<unknown> {
+  const result = await ideaAction(ctx, body);
+  await refresh();
+  if (body.op === "unassign") {
+    onWorkerUnassigned(coordinatorWorkstream(ctx, need(body.actor, ctx.agents, "actor")).id);
+  }
+  return result;
+}
+
 /** The coordinator's idea-map operations. Returns a plain object (or Promise for op:"dispatch") for the JSON reply. */
 export function ideaAction(ctx: ActionContext, body: Partial<IdeaRequest>): unknown {
   if (body.op === "dispatch") {

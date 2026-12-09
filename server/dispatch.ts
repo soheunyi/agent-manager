@@ -580,6 +580,10 @@ function chooseAvailableSlot(
   return ranked[0]!;
 }
 
+function freePaneQueueReason(cap: number): string {
+  return `Follow-up needs a free pane. At the worker cap (${cap}), wait for a worker to exit or unassign an idle worker to make room.`;
+}
+
 /**
  * Pure Step 6 dispatch decision.
  * Enforces: fresh for new tasks, availability before allocation, warm follow-up (<15m) chat reuse,
@@ -637,7 +641,7 @@ function decideDispatchCore(input: DecideDispatchInput, tierOut: { value?: Requi
     if (liveSlots.some(s => s.sessionId === sessionId && normalizeWorkerKind(s.kind) === kind)) {
       throw new DispatchError(409, "session_running", "the requested session already has a live worker");
     }
-    if (liveSlots.length >= cap) return { action: "queue", needsFreePane: true, reason: "waiting for space to restore a stopped session" };
+    if (liveSlots.length >= cap) return { action: "queue", needsFreePane: true, reason: freePaneQueueReason(cap) };
     const tier = resolveTier(askedTier, kind, input, askedModel);
     const model = askedModel ?? (askedTier ? input.defaults?.[tier.tier]?.[kind]?.model : null) ?? null;
     if (askedTier && !model) throw new DispatchError(409, "restore_tier", "no model is configured for the requested restore tier");
@@ -767,7 +771,7 @@ function decideDispatchCore(input: DecideDispatchInput, tierOut: { value?: Requi
   return {
     action: "queue",
     ...(needsFreePane ? { needsFreePane: true as const } : {}),
-    reason: `workstream at worker cap (${cap}) with no free slot`,
+    reason: needsFreePane ? freePaneQueueReason(cap) : `workstream at worker cap (${cap}) with no free slot`,
     ...(handoff !== undefined ? { handoff } : {}),
   };
 }
@@ -1212,7 +1216,7 @@ export interface SlotReservation {
    * existing pane). Held conservatively as unavailable and counted toward cap until cleared.
    */
   status: "busy" | "failed_occupied";
-  checkRestorePane?: boolean;
+  restoreFailure?: "before-assignment" | "after-assignment";
   kind: WorkerKind;
   model: string | null;
   launchArgs: string[];
@@ -1343,10 +1347,15 @@ export class DispatchCoordinator {
 
     for (const [pane, res] of [...map.entries()]) {
       const snap = byPane.get(pane);
-      if (res.checkRestorePane) {
+      if (res.restoreFailure === "before-assignment") {
         // Only a fresh Herdr inventory can clear an uncertain restore. A reused pane may still
         // have stopped dispatch rows, or an unrelated session that never received an assignment.
         overlaid.set(pane, this.reservationAsSlot(res, snap ?? null));
+        continue;
+      }
+      // A stale snapshot can still name the previous occupant after the restore was assigned.
+      if (res.restoreFailure === "after-assignment" && snap?.agentId !== res.agentId) {
+        overlaid.set(pane, this.reservationAsSlot(res, null));
         continue;
       }
       if (!snap) {
@@ -1568,6 +1577,7 @@ export class DispatchCoordinator {
       ? { state: raw.state, idleSince: raw.idleSince, sessionId: raw.sessionId ?? null }
       : null;
     let started: StartInPaneResult | void = undefined;
+    let assigned = false;
 
     try {
       if (replaceExisting) {
@@ -1611,6 +1621,7 @@ export class DispatchCoordinator {
         followUp: Boolean(ctx.request.followUp),
       });
 
+      assigned = true;
       const promptText = buildDispatchPrompt(ctx.request.brief, decision.handoff);
       await this.executor.prompt(paneId, promptText);
     } catch (err) {
@@ -1621,7 +1632,7 @@ export class DispatchCoordinator {
         pane: paneId,
         workstreamId: ctx.workstreamId,
         status: "failed_occupied",
-        checkRestorePane: Boolean(restore),
+        restoreFailure: restore ? (assigned ? "after-assignment" : "before-assignment") : undefined,
         kind: decision.kind,
         model: decision.model,
         launchArgs: args,
@@ -2553,7 +2564,7 @@ export class DispatchRuntime {
   async buildWorkstreamSlots(s: Snapshot, wsId: string): Promise<DispatchSlot[]> {
     const dr = this.getDispatchReg();
     // A launch with no verified binding may never acquire a dispatch row. Check its actual pane.
-    const failed = this.coordinator.reservations(wsId).filter(r => r.checkRestorePane);
+    const failed = this.coordinator.reservations(wsId).filter(r => r.restoreFailure === "before-assignment");
     if (failed.length) {
       const panes = await this.deps.herdr.listPanes(this.wsWorkspaceIds.get(wsId) ?? null, this.deps.socketPath);
       for (const r of failed) {
@@ -2561,6 +2572,12 @@ export class DispatchRuntime {
       }
     }
     const rows = dr.dispatchedWorkers(wsId);
+    // An explicit unassign can precede the first snapshot of a newly restored worker.
+    for (const r of this.coordinator.reservations(wsId)) {
+      if (r.restoreFailure === "after-assignment" && !rows.some(row => row.agent_id === r.agentId)) {
+        this.coordinator.release(wsId, r.pane);
+      }
+    }
     const eventsByAgent = new Map<string, readonly TurnEndEvent[]>();
     for (const r of rows) {
       eventsByAgent.set(r.agent_id, this.deps.registry.statusHistory(r.agent_id, 0));

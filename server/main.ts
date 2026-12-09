@@ -73,7 +73,7 @@ import { subtreeAgents } from "../shared/tree.ts";
 import { unavailableFollowed } from "./followed.ts";
 import { readUsage } from "./usage.ts";
 import { authAlertText, authAlerts, authErrorIn, mergeAuth, providerOfKind, type PaneAuth } from "./health.ts";
-import { handoff, ideaAction, managerMessage, resolveAgentRef, sendIdeaToCoordinator, sendMessage, setTask, whoAmI, type ActionContext } from "./actions.ts";
+import { handoff, handleIdeaRequest, managerMessage, resolveAgentRef, sendIdeaToCoordinator, sendMessage, setTask, whoAmI, type ActionContext } from "./actions.ts";
 import { createDispatchRuntime, DispatchError } from "./dispatch.ts";
 import { loadRoleDefaults, compactArgs, coordinatorHerdrKind, coordinatorLaunchArgs, coordinatorPaneEnv, type RoleKind } from "./roleDefaults.ts";
 import {
@@ -1082,13 +1082,9 @@ async function handleWrites(req: http.IncomingMessage, res: http.ServerResponse,
     }
     // Idea map (4.14): the coordinator's writes, and the user's.
     if (method === "POST" && p === "/api/act/idea") {
-      const out = await ideaAction(actionContext(), body);
-      const actor = body.op === "unassign" ? resolveAgentRef(body.actor, snapshot.agents) : null;
-      const released = actor && snapshot.workstreams?.find(w => w.coordinatorId === actor.id);
-      await refresh();
-      if (released && dispatchRuntime.queue.size(released.id)) {
-        void dispatchRuntime.drainWorkstream(snapshot, released.id).catch(err => console.error("dispatch drain failed:", err));
-      }
+      const out = await handleIdeaRequest(actionContext(), body, refresh, wsId => {
+        void dispatchRuntime.drainWorkstream(snapshot, wsId).catch(err => console.error("dispatch drain failed:", err));
+      });
       sendJson(res, 200, out);
       return;
     }
