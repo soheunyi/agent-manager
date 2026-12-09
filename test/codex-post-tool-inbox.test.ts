@@ -48,8 +48,8 @@ it("adds one Codex tool hook, preserves other hooks, and removes its own entries
 // Exercise Codex itself when available. The fixture Responses API only requests two local
 // SQLite reads. Only this temporary home has the trust override used by the test invocation.
 const codex = spawnSync("which", ["codex"], { encoding: "utf8" }).stdout?.trim();
-it.skipIf(!codex || spawnSync("sqlite3", ["-version"]).status !== 0)(
-  "delivers three messages to the next model request in one running SQLite polling turn", async () => {
+it.skipIf(!codex || spawnSync("sqlite3", ["-version"]).status !== 0).each(["shell", "code mode"])(
+  "delivers three messages after a SQLite poll through %s", async (mode) => {
     const { home } = installFixture();
     const messages = Array.from({ length: 3 }, () => randomUUID());
     const requestInputs: string[] = [];
@@ -78,9 +78,12 @@ it.skipIf(!codex || spawnSync("sqlite3", ["-version"]).status !== 0)(
       requestInputs.push(JSON.stringify(JSON.parse(json.toString()).input));
       const turn = requestInputs.length;
       if (turn === 1) waiting.push(...messages);
+      const cmd = "sqlite3 -readonly :memory: 'select 72'";
+      const call = mode === "shell"
+        ? { type: "function_call", name: "exec_command", arguments: JSON.stringify({ cmd }) }
+        : { type: "custom_tool_call", name: "exec", input: `text(await tools.exec_command(${JSON.stringify({ cmd })}));` };
       const item = turn <= 2
-        ? { type: "function_call", name: "exec_command", call_id: "poll_" + turn,
-            arguments: JSON.stringify({ cmd: "sqlite3 -readonly :memory: 'select 72'" }) }
+        ? { ...call, call_id: "poll_" + turn }
         : { type: "message", id: "final", role: "assistant", status: "completed",
             content: [{ type: "output_text", text: "done" }] };
       const id = "resp_" + turn;
@@ -101,6 +104,7 @@ it.skipIf(!codex || spawnSync("sqlite3", ["-version"]).status !== 0)(
       'model_provider = "fixture"', 'model = "gpt-5.4"', "[model_providers.fixture]",
       'name = "Fixture"', 'base_url = "http://127.0.0.1:' + port + '/v1"', 'wire_api = "responses"',
       "supports_websockets = false", "[features]", "hooks = true",
+      ...mode === "code mode" ? ["code_mode = true", "code_mode_only = true"] : [],
     ].join("\n"));
     const cwd = path.join(home, "project");
     const invocation = run(codex!, [
@@ -113,7 +117,7 @@ it.skipIf(!codex || spawnSync("sqlite3", ["-version"]).status !== 0)(
     invocation.child.stdin?.end();
     const { stdout, stderr } = await invocation;
     expect(stdout.trim()).toBe("done");
-    expect(stderr).toContain("72");
+    expect(stderr.match(/succeeded in [^\n]+:\n72/g)).toHaveLength(2);
     expect(requestInputs).toHaveLength(3);
     expect(batches).toEqual([3, 0]);
     for (const message of messages) {
