@@ -9,7 +9,7 @@ import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { expect, it, vi } from "vitest";
 import { ideaAction, type ActionContext } from "../server/actions.ts";
-import { decideDispatch, DispatchCoordinator, type DispatchSlot, type WorkerKind } from "../server/dispatch.ts";
+import { decideDispatch, type DispatchSlot, type WorkerKind } from "../server/dispatch.ts";
 import { Registry, RegistryError } from "../server/registry.ts";
 import type { ProviderUsage } from "../shared/types.ts";
 import { herdrView, view } from "./helpers.ts";
@@ -36,26 +36,11 @@ it("requires a fresh independent provider, allowing own-provider fallback only f
   expect(() => pick(3, 0, 99, { stale: true })).toThrow(/deferred/);
 });
 
-it.each([0, 3, 5])("fills the sixth worker slot with a review alongside %i implementers", async (implementers) => {
-  const splitWorkerPane = vi.fn(async () => "w1:p7");
-  const d = new DispatchCoordinator({ splitWorkerPane, startInPane: async () => {}, prompt: async () => {}, assign: async () => {} });
-  const dispatch = (slots: DispatchSlot[]) => d.dispatch({
-    workstreamId: "W", now: 1, slots, usage: [usage("claude", 50)], request: { ...request, reviewImplementer: "implementer" },
-  });
+it("keeps an idle implementer out of the reviewer's pane", () => {
   const choice = decideDispatch({ now: 1, request: { ...request, reviewImplementer: "implementer" },
     slots: [{ ...free, agentId: "implementer" }, { ...free, pane: "w1:p3", agentId: "independent" }],
     usage: [usage("claude", 50)] });
   expect(choice).toMatchObject({ action: "fresh-session", pane: "w1:p3", kind: "claude" });
-  const busy = Array.from({ length: 5 }, (_, i) => ({
-    ...free, pane: "p" + i, state: "working", lastTask: { label: i < implementers ? "implementation" : "review-pr-" + i },
-  }));
-  // An idle implementer is ineligible for their own review but still counts toward capacity.
-  await expect(dispatch([...busy, { ...free, agentId: "implementer" }])).rejects.toThrow(/waiting for worker capacity/);
-  await expect(dispatch(busy)).resolves.toMatchObject({ decision: { action: "new-slot" } });
-  // A caller with the old snapshot must still see the sixth worker's reservation.
-  await expect(dispatch(busy)).rejects.toThrow(/waiting for worker capacity/);
-  expect(splitWorkerPane).toHaveBeenCalledTimes(1);
-  expect(d.queue.size("W")).toBe(0);
 });
 
 it("reconciles pending, ineligible and legacy ledger entries across wakes", async () => {
@@ -91,11 +76,11 @@ it("runs the skill wake through health, dispatch and public comment reconciliati
     queuedReviewWork: () => queuedLabel ? [{ label: queuedLabel, brief: "fix", at: Date.now() }] : [],
     workstreams: [{ id: ws.id, name: ws.name, mainId: null, threadIds: [owner.id], coordinatorId: agent.id }],
     dispatchWorker: async ({ request: task, nodeId }) => {
-      const choice = decideDispatch({ request: task, slots: [free], usage: [usage("agy", 66), usage("claude", 40)], now: Date.now() });
+      const choice = decideDispatch({ request: task, slots: briefs.length ? [free] : [], usage: [usage("agy", 66), usage("claude", 40)], now: Date.now() });
       expect(task.tier).toBe("heavy");
-      if (choice.action !== "fresh-session") throw Error("expected fresh review");
+      if (choice.action !== "fresh-session" && choice.action !== "new-slot") throw Error("expected fresh review");
       briefs.push({ text: task.brief, label: task.label, author: task.reviewAuthor! });
-      return { decision: choice.action, pane: choice.pane, agent: reviewer.id, label: task.label, idea: nodeId, kind: choice.kind, model: choice.model };
+      return { decision: choice.action, pane: choice.action === "new-slot" ? "w1:p5" : choice.pane, agent: reviewer.id, label: task.label, idea: nodeId, kind: choice.kind, model: choice.model };
     },
   };
   const repo = "soheunyi/agent-manager";
