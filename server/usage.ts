@@ -351,14 +351,14 @@ function commandOutputAuthError(provider: string, output: string, outcome: Comma
   if (!isObj(result)) return null;
   const error = result.error;
   const statusOutage = result.status === 503 || (isObj(error) && error.status === 503);
-  const failedResponse = result.is_error === true || result.type === "error" ||
+  const failedResponse = result.status === "ERROR" || result.is_error === true || result.type === "error" ||
     ((outcome === "failed" || statusOutage) && result.is_error !== false);
   // Only a failed response can supply its own primary message. If it provides
   // a nested error, use that error's diagnostic instead.
   const envelopeMessage = failedResponse && result.status !== "SUCCESS" ? result.message : undefined;
   const message = isObj(error) ? error.message : error ?? envelopeMessage;
   const errorText = typeof message === "string" ? diagnosticText(message) : "";
-  const failedResult = failedResponse || outcome === "unreadable Claude quota";
+  const failedResult = result.status !== "SUCCESS" && (failedResponse || outcome === "unreadable Claude quota");
   const resultText = failedResult && typeof result.result === "string" ? diagnosticText(result.result) : "";
   // A primary service failure can explain a generic fallback result. A quota
   // note in the fallback cannot override the provider's primary rejection.
