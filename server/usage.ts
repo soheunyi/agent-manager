@@ -23,9 +23,12 @@ const CLAUDE_MISSING_NOTE =
 export const AUTH_PATTERN =
   /not (?:logged|signed) in|please (?:log|sign) ?in|(?:log|sign) ?in (?:again|required|expired)|run \S*\/login|unauthori[sz]ed|\b401\b[^\n]{0,40}(?:unauthori|auth|token)|auth(?:entication)? (?:error|failed|expired)|token (?:has )?(?:expired|invalid)|(?:invalid|missing|expired|no) (?:api )?credentials|session expired/i;
 
+/** Valid time units for expiry warnings, so a wrapped next-line failure ("in 3\nNot logged in") is never consumed. */
+const EXPIRY_TIME_UNIT = String.raw`(?:seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?|wks?|months?|mos?|years?|yrs?|moments?)\b`;
+const EXPIRY_DATE = String.raw`(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:r(?:s(?:day)?)?)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?|\d{1,4}[-/]\d{1,2}(?:[-/]\d{2,4})?)\b`;
+
 /** The time part of an expiry warning: "in 3 days", "tomorrow", "soon", "on Dec 9", "at 5pm". Future only. */
-const EXPIRY_WHEN =
-  String.raw`(?:(?:in|within)\s+(?:about\s+|less\s+than\s+|the\s+next\s+)?(?:\d+|an?|one|two|three|few|the\s+hour)\s*\w*|soon|shortly|tomorrow|today|tonight|on\s+\w+(?:\s+\d{1,2})?(?:,?\s+\d{4})?|at\s+[\w:]+)`;
+const EXPIRY_WHEN = String.raw`(?:(?:in|within)\s+(?:about\s+|less\s+than\s+|the\s+next\s+)?(?:\d+[ \t]*[smhdwy]\b|\d+\s*${EXPIRY_TIME_UNIT}|(?:(?:an?|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:few\s+)?|few\s+|the\s+)?${EXPIRY_TIME_UNIT})|soon\b|shortly\b|tomorrow\b|today\b|tonight\b|on\s+${EXPIRY_DATE}(?:[ \t]+\d{1,2}\b)?(?:,?[ \t]+\d{4}\b)?|at\s+(?:\d{1,2}(?::\d{2})?(?:[ \t]*(?:am|pm))?|noon|midnight)\b)`;
 
 /** The renew command and its end boundary: either "to renew" or end of clause, never swallowing "run /login to continue". */
 const RENEW_CMD = String.raw`(?:please[ \t]+)?run[ \t]+\S*\/login\b(?:[ \t]+to[ \t]+renew\b|(?=[ \t]*(?:$|[\r\n.,;!?)"'\]│|]|\\n)))`;
@@ -79,6 +82,22 @@ function stripWarningsInJsonValue(value: unknown, leaves: string[]): { value: un
   return { value, changed: false };
 }
 
+const LEADING_CHROME = /^[\s│|●⎿⏺•*\-–—✗✘✖×!⚠️]+/u;
+const TRAILING_CHROME = /[\s│|]+$/;
+const TRAILING_JSON_CHROME = /[\s│|.,;]+$/;
+const FRAMED_JSON_PREFIX =
+  /^(?:(?:(?:api|auth(?:entication)?)\s+)?(?:error|err|fatal|warning|warn)|http|status)(?:\s*[:=]\s*|\s+)(?:\d{3}\b\s*[:=-]?\s*)?$|^\d{3}\b\s*[:=-]?\s*$/i;
+const FRAMED_JSON_START = /^\{\s*"(?:type|error|message|detail|status|code)"\s*:/i;
+
+interface StrippedFramedJson {
+  changed: boolean;
+  stripped: string;
+  prefix: string;
+  suffix: string;
+  jsonStripped: string;
+  leaves: string[];
+}
+
 function tryStripJson(raw: string): { changed: boolean; stripped: string; leaves: string[] } | null {
   const trimmed = raw.trim();
   if (!trimmed || (trimmed[0] !== "{" && trimmed[0] !== "[")) return null;
@@ -99,12 +118,50 @@ function tryStripJson(raw: string): { changed: boolean; stripped: string; leaves
 }
 
 /**
+ * Decodes standalone or prefixed JSON (e.g. `Warning: {"message":"..."}`) before stripping expiry warnings,
+ * so escaped `\n` inside multiline renewal warnings is stripped rather than leaving a bare renew command behind.
+ */
+function tryStripFramedJson(raw: string): StrippedFramedJson | null {
+  const trailingMatch = TRAILING_JSON_CHROME.exec(raw);
+  const end = trailingMatch ? trailingMatch.index : raw.length;
+  if (end < 2) return null;
+  const close = raw[end - 1];
+  if (close !== "}" && close !== "]") return null;
+  const open = close === "}" ? "{" : "[";
+
+  let attempts = 0;
+  for (let pos = raw.indexOf(open); pos >= 0 && pos < end && attempts < 16; pos = raw.indexOf(open, pos + 1)) {
+    const prefix = raw.slice(0, pos);
+    if (prefix.includes("\n")) break;
+    attempts++;
+    const j = tryStripJson(raw.slice(pos, end));
+    if (!j) continue;
+    const cleanPrefix = prefix.replace(LEADING_CHROME, "");
+    const isFramed = cleanPrefix.length === 0 || FRAMED_JSON_PREFIX.test(cleanPrefix);
+    if (!isFramed && !j.changed) return null;
+    const strippedPrefix = stripWarningsInText(prefix);
+    const suffix = raw.slice(end);
+    const strippedSuffix = stripWarningsInText(suffix);
+    const changed = j.changed || strippedPrefix !== prefix || strippedSuffix !== suffix;
+    return {
+      changed,
+      stripped: changed ? `${strippedPrefix}${j.stripped}${strippedSuffix}` : raw,
+      prefix: strippedPrefix,
+      suffix: strippedSuffix,
+      jsonStripped: j.stripped,
+      leaves: j.leaves,
+    };
+  }
+  return null;
+}
+
+/**
  * `text` with every expiry warning (and its renew hint) taken out, so only real failures are left to match.
- * JSON payloads (whole text or standalone JSON lines) are decoded first so escaped `\n` in multiline warnings
- * is stripped the same way as plain text.
+ * JSON payloads (whole text, standalone JSON lines, or prefixed JSON lines) are decoded first so escaped `\n`
+ * in multiline warnings is stripped the same way as plain text.
  */
 export function stripExpiryWarnings(text: string): string {
-  const whole = tryStripJson(text);
+  const whole = tryStripFramedJson(text);
   if (whole) return whole.stripped;
   if (!text.includes("{") && !text.includes("[")) return stripWarningsInText(text);
   const out: string[] = [];
@@ -115,7 +172,7 @@ export function stripExpiryWarnings(text: string): string {
     plain = [];
   };
   for (const line of text.split("\n")) {
-    const j = tryStripJson(line);
+    const j = tryStripFramedJson(line);
     if (j) {
       flushPlain();
       out.push(j.stripped);
@@ -160,11 +217,20 @@ function matchAuthInJson(j: { stripped: string; leaves: string[] }): string | nu
   return matchAuthInPlain(j.stripped);
 }
 
+function matchAuthInFramedJson(j: StrippedFramedJson): string | null {
+  return (
+    matchAuthInPlain(j.prefix) ??
+    matchAuthInJson({ stripped: j.jsonStripped, leaves: j.leaves }) ??
+    matchAuthInPlain(j.suffix) ??
+    matchAuthInPlain(j.stripped)
+  );
+}
+
 /** A short reason with the provider name when `text` says the provider needs a sign-in; otherwise null. */
 export function authErrorOf(provider: string, text: string): string | null {
-  const whole = tryStripJson(text);
+  const whole = tryStripFramedJson(text);
   if (whole) {
-    const hit = matchAuthInJson(whole);
+    const hit = matchAuthInFramedJson(whole);
     return hit ? `${provider}: ${hit}` : null;
   }
   let plain: string[] = [];
@@ -175,11 +241,11 @@ export function authErrorOf(provider: string, text: string): string | null {
     return hit;
   };
   for (const line of text.split("\n")) {
-    const j = tryStripJson(line);
+    const j = tryStripFramedJson(line);
     if (j) {
       const prev = checkPlain();
       if (prev) return `${provider}: ${prev}`;
-      const hit = matchAuthInJson(j);
+      const hit = matchAuthInFramedJson(j);
       if (hit) return `${provider}: ${hit}`;
     } else {
       plain.push(line);
@@ -189,9 +255,6 @@ export function authErrorOf(provider: string, text: string): string | null {
   return tail ? `${provider}: ${tail}` : null;
 }
 
-const FRAMED_JSON_PREFIX =
-  /^(?:(?:(?:api|auth(?:entication)?)\s+)?(?:error|err|fatal|warning|warn)|http|status)(?:\s*[:=]\s*|\s+)(?:\d{3}\b\s*[:=-]?\s*)?$|^\d{3}\b\s*[:=-]?\s*$/i;
-const FRAMED_JSON_START = /^\{\s*"(?:type|error|message|detail|status|code)"\s*:/i;
 const CLI_LABEL_PREFIX =
   /^(?:(?:(?:api|auth(?:entication)?|oauth|login|session|cli|http|request|server|claude|codex|agy|antigravity)\s+)?(?:error|err|fatal|warning|warn|failed|failure)|(?:claude|codex|agy|antigravity)|http|status)(?:\s*[:=-]\s*|\s+(?=\d{3}\b))/i;
 const PROSE_PREFIX_WORD =
@@ -242,10 +305,7 @@ function isCleanPriorClause(clause: string, hasCliLabel: boolean): boolean {
  * each clause for a short non-prose prefix.
  */
 export function isCliAuthLine(line: string): boolean {
-  const content = line
-    .trim()
-    .replace(/^[\s│|●⎿⏺•*\-–—✗✘✖×!⚠️]+/u, "")
-    .replace(/[\s│|]+$/, "");
+  const content = line.trim().replace(LEADING_CHROME, "").replace(TRAILING_CHROME, "");
   if (!content) return false;
 
   const framed = classifyFramedJsonError(content);

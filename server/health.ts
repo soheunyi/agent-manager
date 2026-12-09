@@ -735,20 +735,38 @@ interface FenceMarker {
   char: "`" | "~";
   len: number;
   hasInfo: boolean;
+  hasBullet: boolean;
+}
+
+const PANE_PROMPT_RE = /^[>›❯](?:\s|$)/;
+const TUI_TURN_BOUNDARY_RE = /^[›❯](?:\s|$)/;
+
+function isFenceBoundaryLine(line: string): boolean {
+  return PANE_PROMPT_RE.test(line.trim()) || /^[●⏺•]\s/.test(line);
 }
 
 function parseFenceMarker(line: string, idx: number): FenceMarker | null {
-  const m = /^\s*(?:[│|●⏺•]\s*)?(`{3,}|~{3,})(.*)$/.exec(line);
+  const m = /^\s*(?:([│|●⏺•])\s*)?(`{3,}|~{3,})(.*)$/.exec(line);
   if (!m) return null;
-  const seq = m[1]!;
+  const prefix = m[1] ?? "";
+  const seq = m[2]!;
   const char = seq[0] as "`" | "~";
-  const rest = m[2]!.replace(/[│|]\s*$/, "").trim();
+  const rest = m[3]!.replace(/[│|]\s*$/, "").trim();
   // CommonMark: backtick fence info strings cannot contain backticks (avoids matching inline ```code```).
   if (char === "`" && rest.includes("`")) return null;
-  return { idx, char, len: seq.length, hasInfo: rest.length > 0 };
+  return {
+    idx,
+    char,
+    len: seq.length,
+    hasInfo: rest.length > 0,
+    hasBullet: prefix === "●" || prefix === "⏺" || prefix === "•",
+  };
 }
 
-/** Line indices inside markdown fenced code blocks (including one whose opener scrolled off the top of the tail). */
+/**
+ * Line indices inside markdown fenced code blocks, handling both a fence whose opener scrolled off the top
+ * of the tail and an unterminated bare fence after a visible turn boundary (prompt or assistant reply).
+ */
 function fencedLineSet(lines: readonly string[]): Set<number> {
   const markers: FenceMarker[] = [];
   for (let i = 0; i < lines.length; i++) {
@@ -761,21 +779,24 @@ function fencedLineSet(lines: readonly string[]): Set<number> {
   for (let k = 0; k < markers.length; k++) {
     const f = markers[k]!;
     if (open) {
-      if (!f.hasInfo && f.char === open.char && f.len >= open.len) {
+      if (!f.hasInfo && !f.hasBullet && f.char === open.char && f.len >= open.len) {
         for (let i = open.idx; i <= f.idx; i++) fenced.add(i);
         open = null;
         sawPaired = true;
       }
       continue;
     }
-    if (f.hasInfo) {
+    if (f.hasInfo || f.hasBullet) {
       open = f;
       continue;
     }
-    const nextSame = markers.slice(k + 1).find((n) => n.char === f.char && n.len >= f.len);
-    if (nextSame && !nextSame.hasInfo) {
+    const nextSame = markers.slice(k + 1).find((n) => {
+      if (n.char !== f.char || n.len < f.len) return false;
+      return !lines.slice(f.idx + 1, n.idx).some((l) => TUI_TURN_BOUNDARY_RE.test(l.trim()));
+    });
+    if (nextSame && !nextSame.hasInfo && !nextSame.hasBullet) {
       open = f;
-    } else if (!sawPaired) {
+    } else if (!sawPaired && !lines.slice(0, f.idx).some(isFenceBoundaryLine)) {
       for (let i = 0; i <= f.idx; i++) fenced.add(i);
     } else {
       open = f;
@@ -786,8 +807,6 @@ function fencedLineSet(lines: readonly string[]): Set<number> {
   }
   return fenced;
 }
-
-const PANE_PROMPT_RE = /^[>›❯](?:\s|$)/;
 
 /**
  * A short reason when pane text says the agent must sign in again; otherwise null.
