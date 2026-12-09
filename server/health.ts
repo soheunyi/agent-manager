@@ -10,7 +10,7 @@ import { placeIndex } from "../shared/places.ts";
 import { codexPaneSession, codexThreadIdsByName, codexThreadNames, titleName } from "./codexThreads.ts";
 import { resumeArgs } from "./open.ts";
 import { herdrProduct, livePaneOf } from "./snapshot.ts";
-import { AUTH_PATTERN } from "./usage.ts";
+import { isAuthErrorLine } from "./usage.ts";
 
 /** The command line that resumes a stopped worker's session in a fresh pane, or null (start it fresh and resend the brief). */
 export function resumeCommand(a: AgentView, names: ReadonlyMap<string, string> = codexThreadNames()): string | null {
@@ -738,7 +738,7 @@ export function authErrorIn(text: string): string | null {
   for (const raw of text.split("\n").reverse()) {
     const line = raw.trim();
     if (!line || /^[>›]\s/.test(line) || line === ">" || line === "›") continue;
-    if (AUTH_PATTERN.test(line)) return line.slice(0, 120);
+    if (isAuthErrorLine(line)) return line.slice(0, 120);
   }
   return null;
 }

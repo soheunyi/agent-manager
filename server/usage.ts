@@ -23,9 +23,26 @@ const CLAUDE_MISSING_NOTE =
 export const AUTH_PATTERN =
   /not (?:logged|signed) in|please (?:log|sign) ?in|(?:log|sign) ?in (?:again|required|expired)|run \S*\/login|unauthori[sz]ed|\b401\b[^\n]{0,40}(?:unauthori|auth|token)|auth(?:entication)? (?:error|failed|expired)|token (?:has )?(?:expired|invalid)|(?:invalid|missing|expired|no) (?:api )?credentials|session expired/i;
 
+/**
+ * A banner that says the login still works but ends soon, e.g. "Your login expires in 3 days · run /login to renew".
+ * It is a renew notice, not a sign-in failure. Past tense ("expired") is not matched, so a real failure still blocks.
+ */
+export const EXPIRY_WARNING_PATTERN =
+  /\b(?:login|log-in|session|token|credentials?|subscription|authentication)\s+(?:will\s+)?expires?\s+(?:in\b|soon|on\b|at\b|within\b)/i;
+
+/** True when `line` is an expiry warning that the login still works. */
+export function isExpiryWarning(line: string): boolean {
+  return EXPIRY_WARNING_PATTERN.test(line);
+}
+
+/** True when `line` says the user must sign in again now. Expiry warnings do not count. */
+export function isAuthErrorLine(line: string): boolean {
+  return AUTH_PATTERN.test(line) && !isExpiryWarning(line);
+}
+
 /** A short reason with the provider name when `text` says the provider needs a sign-in; otherwise null. */
 export function authErrorOf(provider: string, text: string): string | null {
-  const line = text.split("\n").map((l) => l.trim()).find((l) => AUTH_PATTERN.test(l));
+  const line = text.split("\n").map((l) => l.trim()).find(isAuthErrorLine);
   return line ? `${provider}: ${line.slice(0, 120)}` : null;
 }
 
