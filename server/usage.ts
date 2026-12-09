@@ -102,7 +102,7 @@ function stripWarningsInText(text: string): string {
 const LEADING_CHROME = /^[\s│|┃║●⎿⏺•*\-–—✗✘✖×!⚠️]+/u;
 const JSON_TRAILING_CHAR = /[\s│|┃║.,;]/;
 const CLI_LABEL = String.raw`(?:(?:(?:api|auth(?:entication)?|oauth|login|session|cli|http|request|server|claude|codex|agy|antigravity)\s+)?(?:error|err|fatal|warning|warn|failed|failure)|claude|codex|agy|antigravity|http|status)`;
-const LABEL_BOUNDARY = String.raw`(?:^|[.!?:;]\s+)`;
+const LABEL_BOUNDARY = String.raw`(?:^|[.!?:;·\]]\s+)`;
 // A label can stand alone or introduce an HTTP status. Without a label,
 // require a status. Capture its unparenthesized or parenthesized reason.
 const FRAME_START = String.raw`(?:${CLI_LABEL}(?:\s*[:=–—-]\s*|\s+)|(?=\d{3}\b))`;
@@ -111,6 +111,7 @@ const FRAMED_JSON_PREFIX = new RegExp(String.raw`${LABEL_BOUNDARY}${FRAME_START}
 
 function isJsonFrame(prefix: string): boolean {
   // A JSON key or string can itself contain text resembling a frame header.
+  prefix = prefix.replace(LEADING_CHROME, "");
   if (prefix.startsWith('"')) return false;
   const frame = FRAMED_JSON_PREFIX.exec(prefix);
   if (!frame) return false;
@@ -124,26 +125,19 @@ function isJsonFrame(prefix: string): boolean {
 
 interface OutputRecord {
   stripped: string;
-  leaves: string[];
   document?: { value: unknown; prefix: string; recognized: boolean };
 }
 
 function tryStripJson(raw: string) {
-  const leaves: string[] = [];
   let changed = false;
   try {
     const value = JSON.parse(raw, (_key, value: unknown) => {
       if (typeof value !== "string") return value;
       const stripped = stripWarningsInText(value);
-      leaves.push(stripped);
       if (stripped !== value) changed = true;
       return stripped;
     });
-    if (isObj(value) && isObj(value.error) && typeof value.error.message === "string") {
-      // A machine-readable error type may also match the auth pattern.
-      leaves.unshift(value.error.message);
-    }
-    return { stripped: changed ? JSON.stringify(value) : raw, leaves, value };
+    return { stripped: changed ? JSON.stringify(value) : raw, value };
   } catch {
     return null;
   }
@@ -171,9 +165,8 @@ function tryStripFramedJson(raw: string): OutputRecord | null {
     if (!j) continue;
     const before = stripWarningsInText(prefix);
     const after = raw.slice(end); // trailing punctuation and box borders
-    const label = prefix.replace(LEADING_CHROME, "");
-    const recognized = !label || isJsonFrame(label);
-    return { stripped: before + j.stripped + after, leaves: [...j.leaves, before], document: { value: j.value, prefix: before, recognized } };
+    const recognized = !prefix.replace(LEADING_CHROME, "") || isJsonFrame(prefix);
+    return { stripped: before + j.stripped + after, document: { value: j.value, prefix: before, recognized } };
   }
   return null;
 }
@@ -186,8 +179,11 @@ function* usageOutputRecords(text: string): Generator<string | OutputRecord> {
   let inString = false;
   let escaped = false;
   for (const line of text.split("\n")) {
-    const open = line.search(/[\[{]/);
-    const prefix = open < 0 ? "" : line.slice(0, open).replace(LEADING_CHROME, "");
+    const logHeader = /^\s*\[[^\[\]{}"]+\]\s+/.exec(line);
+    const start = logHeader?.[0].length ?? 0;
+    const bracket = line.slice(start).search(/[\[{]/);
+    const open = bracket < 0 ? -1 : start + bracket;
+    const prefix = open < 0 ? "" : line.slice(0, open);
     // A labeled document starts a new record even when the captured output
     // began halfway through a different document or a bracketed log line.
     if (pending.length && prefix && isJsonFrame(prefix)) {
@@ -231,7 +227,7 @@ function* usageOutputRecords(text: string): Generator<string | OutputRecord> {
 // strings must be decoded before the same operation so escaped newlines work.
 function* cleanedOutput(text: string): Generator<OutputRecord> {
   if (exceedsUsageOutputLimit(text)) return;
-  const plain = (value: string): OutputRecord => ({ stripped: stripWarningsInText(value), leaves: [] });
+  const plain = (value: string): OutputRecord => ({ stripped: stripWarningsInText(value) });
   if (!text.includes("{") && !text.includes("[")) {
     yield plain(text);
     return;
@@ -261,7 +257,7 @@ export function isExpiryWarning(line: string): boolean {
 
 /** True when `line` says the user must sign in again now. An expiry warning on the same line does not hide it. */
 export function isAuthErrorLine(line: string): boolean {
-  return !exceedsUsageOutputLimit(line) && matchAuthInPlain(stripExpiryWarnings(line)) !== null;
+  return authErrorOf("", line) !== null;
 }
 
 /** At most 120 chars of `line`, starting just before the sign-in match so a long (JSON) line still shows the failure. */
@@ -280,27 +276,9 @@ function matchAuthInPlain(text: string, serviceUnavailable = false): string | nu
   return null;
 }
 
-function matchAuthInRecord(record: OutputRecord): string | null {
-  for (const leaf of record.leaves) {
-    const hit = matchAuthInPlain(leaf);
-    if (hit) return hit;
-  }
-  return matchAuthInPlain(record.stripped);
-}
-
-/** A dedicated usage command can report its error as plain output or JSON. */
+/** Diagnostic output from a failed usage command, including rejected custom runners. */
 export function authErrorOf(provider: string, text: string): string | null {
-  for (const record of cleanedOutput(text)) {
-    const doc = record.document;
-    if (doc?.recognized && doc.prefix.trim()) {
-      const reason = responseAuthError(provider, doc.value, true, false, doc.prefix);
-      if (reason) return reason;
-      continue;
-    }
-    const hit = doc && !doc.recognized ? matchAuthInPlain(doc.prefix) : matchAuthInRecord(record);
-    if (hit) return `${provider}: ${hit}`;
-  }
-  return null;
+  return commandOutputAuthError(provider, text, "failed");
 }
 
 /** 100 minus the highest usedPercent of a window that has not reset yet; null when there are no windows. */
@@ -511,28 +489,14 @@ interface CliUsageReading {
   authError: string | null;
 }
 
-// A result envelope from the dedicated Claude command identifies its response
-// body. Session/model metadata can also contain arbitrary strings.
-function claudeResponse(text: string): { result: string; diagnostic: string } {
-  const data: unknown = JSON.parse(text);
-  if (!isObj(data) || typeof data.result !== "string") return { result: "", diagnostic: text };
-  const hasSeparateError = Boolean(data.error || (Array.isArray(data.errors) && data.errors.length));
-  const diagnostic = hasSeparateError
-    ? data.result + "\n" + JSON.stringify({ error: data.error, errors: data.errors })
-    : data.result;
-  return { result: data.result, diagnostic };
-}
-
 /**
  * Parses the JSON of `claude -p "/usage" --output-format json`. Its `result` text has lines such as
  * "Current session: 5% used · resets Dec 4 at 4pm (America/New_York)" (the 5-hour window) and
  * "Current week (all models): 44% used · resets Dec 8 at 10pm (America/New_York)". Throws when no line is found.
  */
 export function parseClaudeUsage(text: string, now: number): CliUsageReading {
-  return parseClaudeWindows(claudeResponse(text).result, now);
-}
-
-function parseClaudeWindows(result: string, now: number): CliUsageReading {
+  const data: unknown = JSON.parse(text);
+  const result = isObj(data) && typeof data.result === "string" ? data.result : "";
   const windows: UsageWindow[] = [];
   const lines: [RegExp, string, number][] = [
     [/^Current session:\s*([\d.]+)% used(?:\s*·\s*resets\s+(.+))?$/m, "five_hour", 300],
@@ -549,7 +513,9 @@ function parseClaudeWindows(result: string, now: number): CliUsageReading {
 
 // A successful process can still return a structured provider error. Its
 // ordinary result and unrelated metadata can contain arbitrary assistant text.
-function commandOutputAuthError(provider: string, stdout: string, exitFailed: boolean, serviceUnavailable = false): string | null {
+type CommandOutcome = "success" | "failed" | "unreadable Claude quota";
+
+function commandOutputAuthError(provider: string, stdout: string, outcome: CommandOutcome, serviceUnavailable = false): string | null {
   if (exceedsUsageOutputLimit(stdout)) return null;
   let data: unknown;
   try {
@@ -560,56 +526,60 @@ function commandOutputAuthError(provider: string, stdout: string, exitFailed: bo
     for (const record of cleanedOutput(stdout)) {
       const doc = record.document;
       if (doc?.recognized) {
-        const reason = responseAuthError(provider, doc.value, exitFailed, serviceUnavailable, doc.prefix);
+        const reason = responseAuthError(provider, doc.value, outcome, serviceUnavailable, doc.prefix);
         if (reason) return reason;
-      } else if (exitFailed) {
+      } else if (outcome !== "success") {
         const hit = matchAuthInPlain(doc?.prefix ?? record.stripped, serviceUnavailable);
         if (hit) return `${provider}: ${hit}`;
       }
     }
     return null;
   }
-  return responseAuthError(provider, data, exitFailed, serviceUnavailable);
+  return responseAuthError(provider, data, outcome, serviceUnavailable);
 }
 
-function responseAuthError(provider: string, data: unknown, exitFailed: boolean, serviceUnavailable: boolean, prefix = ""): string | null {
-  const outage = serviceUnavailable || SERVICE_OUTAGE.test(prefix) || (isObj(data) &&
-    (data.status === 503 || (isObj(data.error) && data.error.status === 503)));
-  let prefixOutage = outage;
-  if (isObj(data)) {
-    const failed = exitFailed || data.is_error === true || data.type === "error";
-    const errors = failed && Array.isArray(data.errors) ? [data.error, ...data.errors] : [data.error];
-    for (const error of errors) {
-      const message = isObj(error) ? error.message : error;
-      const errorOutage = outage || (isObj(error) && error.status === 503) || (typeof message === "string" && SERVICE_OUTAGE.test(message));
-      prefixOutage ||= errorOutage;
-      const denied = isObj(error) && (error.status === 401 || error.code === "unauthorized" || (!errorOutage && error.type === "authentication_error"));
-      // A framed diagnostic can supply a more useful reason than its type code.
-      if (typeof message === "string" && (!denied || prefix.trim())) {
-        const reason = commandOutputAuthError(provider, message, true, errorOutage);
-        if (reason) return reason;
-      }
-      if (denied) return `${provider}: usage request rejected authentication`;
-    }
+function credentialRejection(error: Record<string, unknown>, outage: boolean): boolean {
+  return error.status === 401 || error.code === "unauthorized" || (!outage && error.type === "authentication_error");
+}
+
+function responseAuthError(provider: string, data: unknown, outcome: CommandOutcome, serviceUnavailable: boolean, prefix = ""): string | null {
+  const headerOutage = serviceUnavailable || SERVICE_OUTAGE.test(prefix);
+  const failedCommand = outcome !== "success";
+  if (failedCommand && typeof data === "string") return commandOutputAuthError(provider, data, "failed", headerOutage);
+
+  let prefixOutage = headerOutage;
+  for (const record of Array.isArray(data) ? data : [data]) {
+    if (!isObj(record)) continue;
+    const errorStatuses = [record, record.error].filter(isObj);
+    const failed = failedCommand || record.is_error === true || record.type === "error" || record.status === "ERROR" ||
+      errorStatuses.some(e => e.status === 503 || credentialRejection(e, false));
+    const errors = failed && Array.isArray(record.errors) ? [record.error, ...record.errors] : [record.error];
+    const fields = errors.map(error => isObj(error) ? error.message : error);
     if (failed) {
-      for (const field of [data.message, data.detail, data.is_error === false ? null : data.result]) {
-        if (typeof field !== "string") continue;
-        prefixOutage ||= SERVICE_OUTAGE.test(field);
-        const reason = commandOutputAuthError(provider, field, true, outage);
+      fields.push(record.message, record.detail);
+      // The direct Claude cache also reports diagnostic-only results when quota parsing fails.
+      if (record.is_error !== false || outcome === "unreadable Claude quota") fields.push(record.result);
+    }
+    const statuses = [record, ...errors.filter(isObj)];
+    const messages = fields.filter((field): field is string => typeof field === "string");
+    const outage = headerOutage || statuses.some(e => e.status === 503) || messages.some(m => SERVICE_OUTAGE.test(m));
+    prefixOutage ||= outage;
+    const denied = statuses.some(e => credentialRejection(e, outage));
+    // Standalone typed errors have a stable reason. A CLI frame may supply its own human-readable detail.
+    if (!denied || prefix.trim()) {
+      for (const message of messages) {
+        const reason = commandOutputAuthError(provider, message, "failed", outage);
         if (reason) return reason;
       }
     }
-  } else if (exitFailed && typeof data === "string") {
-    return commandOutputAuthError(provider, data, true, outage);
+    if (denied) return `${provider}: usage request rejected authentication`;
   }
-  // The header belongs to this document. Resolve a generic label only after
-  // its structured status and diagnostic have been considered together.
-  const hit = exitFailed && matchAuthInPlain(prefix, prefixOutage);
+  const hit = failedCommand && matchAuthInPlain(prefix, prefixOutage);
   return hit ? `${provider}: ${hit}` : null;
 }
 
 export function usageCommandAuthError(provider: string, stdout: string): string | null {
-  return commandOutputAuthError(provider, stdout, false);
+  return commandOutputAuthError(provider, stdout, "success");
 }
 
 class MissingProviderBinary extends Error {}
@@ -621,7 +591,7 @@ class UsageCommandFailure extends Error {
 
   constructor(provider: string, why: string, stdout: string, stderr: string) {
     super(`${why}\n${stdout}\n${stderr}`.trim());
-    this.authError = commandOutputAuthError(provider, stderr, true) ?? commandOutputAuthError(provider, stdout, true);
+    this.authError = commandOutputAuthError(provider, stderr, "failed") ?? commandOutputAuthError(provider, stdout, "failed");
   }
 }
 
@@ -662,14 +632,11 @@ export class ClaudeUsageCache {
     this.lastStart = now;
     return this.run()
       .then((out) => {
-        let diagnostic = out;
         try {
-          const response = claudeResponse(out);
-          diagnostic = response.diagnostic;
-          this.reading = parseClaudeWindows(response.result, Date.now());
+          this.reading = parseClaudeUsage(out, Date.now());
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
-          this.reading = { windows: [], updatedAt: null, note: `Claude /usage unreadable: ${msg.slice(0, 200)}`, authError: authErrorOf("claude", diagnostic) };
+          this.reading = { windows: [], updatedAt: null, note: `Claude /usage unreadable: ${msg.slice(0, 200)}`, authError: commandOutputAuthError("claude", out, "unreadable Claude quota") };
         }
       })
       .catch((err) => {

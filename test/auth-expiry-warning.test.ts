@@ -85,9 +85,10 @@ describe("compound lines keep the real failure", () => {
     expect(authErrorOf("claude", json)).toBeNull();
   });
 
-  it("a warning without a renew hint does not hide the next JSON field", () => {
-    const json = '{"a":"Your login expires in 3 days\\nNot logged in"}';
-    expect(authErrorOf("claude", json)).toMatch(/Not logged in/);
+  it("preserves a denial after a warning in a diagnostic field", () => {
+    const text = "Your login expires in 3 days\nNot logged in";
+    expect(authErrorOf("claude", JSON.stringify({ message: text }))).toMatch(/Not logged in/);
+    expect(authErrorOf("claude", JSON.stringify({ trace: text }))).toBeNull();
   });
 
   it("ClaudeUsageCache ignores a multiline renewal warning with an escaped newline in JSON", async () => {

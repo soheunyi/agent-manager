@@ -83,6 +83,22 @@ const cases = [
   { name: "outage frame followed by a separate typed auth frame", rawStdout: 'Error: {"error":{"status":503}}\nError: {"error":{"type":"authentication_error"}}', exit: 1, blocked: true },
   { name: "metadata cannot qualify a frame as a service outage", stderr: 'Authentication error: {"trace":"HTTP 503 Service Unavailable"}', exit: 1, blocked: true },
   { name: "frame-like words in a JSON trace", rawStdout: "Warning: " + JSON.stringify({ is_error: true, result: "offline", trace: "Example. API Error: 401 {Not logged in}" }, null, 2), exit: 1, blocked: false },
+  { name: "outage error qualifies a fallback result", stdout: { is_error: true, error: { message: "HTTP 503 Service Unavailable" }, result: "Authentication error" }, blocked: false },
+  { name: "later outage detail qualifies a generic message", stdout: { is_error: true, message: "Authentication error", detail: "HTTP 503" }, blocked: false },
+  { name: "later outage result qualifies an earlier error", stdout: { is_error: true, error: { message: "Authentication error" }, result: "Service unavailable" }, blocked: false },
+  { name: "outage alongside an explicit rejection", stdout: { is_error: true, detail: "HTTP 503", message: "Not logged in" }, blocked: true },
+  { name: "top-level rejection status", stdout: { status: 401 }, blocked: true },
+  { name: "top-level typed rejection", stdout: { type: "authentication_error" }, blocked: true },
+  { name: "top-level typed outage with a diagnostic detail", stdout: { type: "authentication_error", detail: "HTTP 503" }, blocked: false },
+  { name: "typed rejection in a separate record after an outage", stdout: [{ error: { status: 503 } }, { type: "authentication_error" }], blocked: true },
+  { name: "standalone array containing an error envelope", stdout: [{ error: { message: "Not logged in" } }], blocked: true },
+  { name: "array with only successful reports", stdout: [{ is_error: false, result: "Not logged in" }, { trace: "Invalid API key" }], blocked: false },
+  { name: "framed array containing a denial", stderr: 'Error: 401 [{"error":{"message":"Not logged in"}}]', exit: 1, blocked: true },
+  { name: "new bullet error after a renewal banner", stderr: "Your login expires in 3 days\n- Error: please run /login", exit: 1, blocked: true },
+  { name: "middle-dot status after a renewal banner", stderr: "Your login expires in 3 days · 401: run /login", exit: 1, blocked: true },
+  { name: "bracketed timestamp followed by an error frame", rawStdout: '[2026-12-09] Error: {"error":{"status":401}}', blocked: true },
+  { name: "timestamped error after a clipped document", rawStdout: '{\n[2026-12-09] Error: ' + JSON.stringify({ error: { status: 401 } }, null, 2), blocked: true },
+  { name: "bracketed timestamp followed by successful prose", rawStdout: '[2026-12-09] User wrote: {"error":{"status":401}}', blocked: false },
   { name: "logged failure with unrelated auth trace", rawStdout: loggedResponse({ is_error: true, result: "Quota service unavailable", trace: "Not logged in" }), exit: 1, blocked: false },
   { name: "compact response after warning on stderr", stderr: "Warning: quota service unavailable\n" + JSON.stringify({ is_error: true, result: "offline", trace: "Not logged in" }), exit: 1, blocked: false },
   { name: "logged error response with a typed denial", rawStdout: loggedResponse({ error: { status: 401 }, trace: "quota unavailable" }), exit: 1, blocked: true },
@@ -119,6 +135,19 @@ it.each(cases)("carries $name through usage, alerts, dispatch and coordinator se
   expect("kind" in decision && decision.kind === "claude").toBe(!input.blocked);
   const selection = selectCoordinatorProvider({ currentKind: "claude", usage, now });
   expect(selection?.targetKind).toBe(input.blocked ? "agy" : "claude");
+});
+
+it.each([
+  { error: { status: 401 }, result: "No usage windows", blocked: true },
+  { error: { status: 503 }, result: "Authentication error", blocked: false },
+])("attributes a rejected custom runner using the intact envelope ($error.status)", async ({ error, result, blocked }) => {
+  const run = async () => { throw new Error(JSON.stringify({ is_error: true, error, result, trace: "Not logged in" })); };
+  const read = providers.createVerifiedUsageReader(run, async () => "{}");
+  const now = Date.now();
+  await expect.poll(() => read(now).find(u => u.provider === "claude")?.note).toContain("Claude /usage unavailable");
+  const reason = read(now).find(u => u.provider === "claude")?.authError;
+  if (blocked) expect(reason).toContain("source: claude /usage command");
+  else expect(reason).toBeNull();
 });
 
 it("selects the automatic failover destination with and without the same Codex executable", async () => {
