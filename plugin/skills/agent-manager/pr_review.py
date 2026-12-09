@@ -425,6 +425,46 @@ def wake(db, actor, requested=None):
         raise RuntimeError("\n".join(failures))
 
 
+def status():
+    """Print the eligible open PR heads that have no review yet. Writes nothing and needs no actor."""
+    path = ROOT / "reviews" / "pr-review.db"
+    # No ledger lock: a running wake can hold it for minutes, and a read-only connection never changes it.
+    db = sqlite3.connect(f"file:{path}?mode=ro", uri=True) if path.exists() else sqlite3.connect(":memory:")
+    with contextlib.closing(db):
+        db.row_factory = sqlite3.Row
+
+        def one(sql, args):
+            try:
+                return db.execute(sql, args).fetchone()
+            except sqlite3.OperationalError as error:
+                if "no such table" in str(error):  # An older or empty ledger lacks the table.
+                    return None
+                raise
+
+        waiting = []
+        for p in api(f"repos/{REPO}/pulls?state=open&per_page=100", pages=True):
+            n = p["number"]
+            # ledger() also restores manual requests from earlier human-authored heads.
+            requested = (one("select 1 from manual where pr=?", (n,)) or
+                         one("select 1 from heads where pr=? and author='human'", (n,)))
+            if (p.get("user") or {}).get("login") != OWNER or p["state"] != "open" or (p["draft"] and not requested):
+                continue
+            if not requested and one("select 1 from openers where pr=?", (n,)) is None:
+                continue
+            sha = (p.get("head") or {}).get("sha")
+            if one("select 1 from reviews where pr=? and sha=?", (n, sha)):
+                continue
+            head = one("select state from heads where pr=? and sha=?", (n, sha))
+            waiting.append(f"PR #{n} {sha}: {head['state'] if head else 'not enrolled'}")
+    if not waiting:
+        print("No eligible PR heads wait for a review.")
+        return
+    print("Eligible PR heads without a review (ledger state):")
+    print("\n".join(waiting))
+    print("'not enrolled' and 'pending' heads wait for a coordinator wake check, which enrolls and dispatches them; "
+          "'reserved' and 'running' heads have a review worker. If the coordinator is stopped, start one.")
+
+
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
@@ -437,6 +477,7 @@ def main():
             p.add_argument("gh_args", nargs=argparse.REMAINDER)
         else:
             p.add_argument("pr", type=int)
+    sub.add_parser("status", help="read-only: list eligible open PR heads without a review")
     p = sub.add_parser("wake")
     p.add_argument("--actor", required=True)
     p.add_argument("--request", type=int)
@@ -463,6 +504,8 @@ def main():
     p.add_argument("pr", type=int)
     p.add_argument("sha")
     args = parser.parse_args()
+    if args.op == "status":
+        return status()
     with ledger() as db:
         if args.op == "wake":
             wake(db, args.actor, args.request)

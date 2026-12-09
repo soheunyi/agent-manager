@@ -18,7 +18,7 @@ import {
 import { healthReport } from "./health.ts";
 import { HerdrError } from "./herdr.ts";
 import { MAX_TASK, RegistryError, type MessageRow, type ParentChangeRow, type Registry, type TaskRow } from "./registry.ts";
-import { livePaneOf, locationOf } from "./snapshot.ts";
+import { livePaneOf, locationOf, STOPPED_KEY } from "./snapshot.ts";
 
 export const MAX_MESSAGE = 20_000;
 
@@ -99,14 +99,21 @@ export function resolveAgentRef(ref: unknown, agents: AgentView[]): AgentView | 
   return (
     agents.find((a) => a.id === ref) ??
     agents.find((a) => a.key === ref) ??
+    // `wake` lists a stopped record as `herdr-stopped:<record id>`, even when its snapshot key is `<product>:<session>`.
+    (ref.length > STOPPED_KEY.length && ref.startsWith(STOPPED_KEY) ? agents.find((a) => a.stopped && a.id === ref.slice(STOPPED_KEY.length)) : undefined) ??
     agents.find((a) => livePaneOf(a) === ref) ??
     (ref.startsWith("pane:") ? agents.find((a) => livePaneOf(a) === ref.slice("pane:".length)) : undefined) ??
     null
   );
 }
 
-function need(ref: unknown, agents: AgentView[], what: string): AgentView {
-  const a = resolveAgentRef(ref, agents);
+function stoppedByPane(pane: string, agents: AgentView[]): AgentView | undefined {
+  const m = agents.filter((a) => a.id && a.stopped?.paneId === pane);
+  return m.length === 1 ? m[0] : undefined;
+}
+
+function need(ref: unknown, agents: AgentView[], what: string, fallback?: typeof stoppedByPane): AgentView {
+  const a = resolveAgentRef(ref, agents) ?? (typeof ref === "string" && ref ? fallback?.(ref, agents) : undefined);
   if (!a || !a.id) {
     if (typeof ref === "string" && ref.startsWith(CODEX_THREAD_PREFIX)) {
       const m = resolveCodexThread(ref.slice(CODEX_THREAD_PREFIX.length), agents);
@@ -164,6 +171,12 @@ async function deliver(ctx: ActionContext, from: AgentView | null, to: AgentView
       error: to.stopped
         ? "the recipient has stopped (herdr no longer lists it); resume it with Open first"
         : "no herdr route to this agent",
+    });
+  }
+  if (to.status === "stopped") {
+    return ctx.registry.logMessage({
+      ...base, sent_at: ctx.now(), outcome: "error",
+      error: "the coordinator pane is read-only; start a coordinator on the workstream card",
     });
   }
   const paneId = loc.paneId;
@@ -414,7 +427,9 @@ export type Reach =
 export function reachOf(a: AgentView): Reach {
   const loc = locationOf(a);
   if (loc.kind === "none") return { via: "none", why: a.stopped ? "stopped" : "no route" };
-  if (loc.kind === "herdr") return { via: "herdr", pane: loc.paneId };
+  if (loc.kind === "herdr") {
+    return a.status === "stopped" ? { via: "none", why: "read-only" } : { via: "herdr", pane: loc.paneId };
+  }
   switch (loc.source) {
     case "claude-app":
       return { via: "queue", to: a.key, pickup: "next-prompt", claudeSession: a.title, notice: "claude-socket" };
@@ -666,8 +681,8 @@ export function ideaAction(ctx: ActionContext, body: Partial<IdeaRequest>): unkn
       return replaced.length ? { agent: agent.id, idea: node, replaced } : { agent: agent.id, idea: node };
     }
     case "unassign": {
-      // Take a worker off the map (for example one that stopped or crashed).
-      const agent = need(body.agent, ctx.agents, "agent");
+      // Health can name a stopped worker by its old pane when that pane is unoccupied and unambiguous.
+      const agent = need(body.agent, ctx.agents, "agent", stoppedByPane);
       const place = contextPlaces(ctx).of(agent);
       if (place.kind !== "worker" || place.ws.id !== ws.id) throw new RegistryError(403, "that agent is not a worker of your workstream");
       ctx.registry.setAgentIdea(agent.id, null, actor.id, now);
@@ -743,7 +758,8 @@ export function whoAmI(ctx: ActionContext, ref: unknown): unknown {
   const ideaRow = isThread && linkedIdea?.workstream_id !== ws?.id ? undefined : linkedIdea;
   const isMain = !!ws && ws.mainId === me.id;
   const orch = ws ? coordinatorFor(ctx, ws) : null;
-  const coordinator = orch ? { pane: livePaneOf(orch), key: orch.key, title: orch.title, status: orch.status } : null;
+  const reach = orch && reachOf(orch);
+  const coordinator = orch ? { pane: reach?.via === "herdr" ? reach.pane : null, key: orch.key, title: orch.title, status: orch.status } : null;
   return {
     agent: { id: me.id, title: me.title, place: place.kind },
     workstream: ws ? { id: ws.id, name: ws.name } : null,

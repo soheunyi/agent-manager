@@ -45,9 +45,10 @@ export interface RegistryRow {
   created_at: number;
   last_seen_at: number;
   ended_at: number | null;
-  /** herdr agents: last title and folder seen, so a stopped agent can still be shown. */
+  /** herdr agents: last title, native terminal title and folder seen, so a stopped agent can still be shown and verified. */
   title?: string | null;
   cwd?: string | null;
+  terminal_title?: string | null;
 }
 
 export interface ReconcileOptions {
@@ -478,13 +479,14 @@ export class Registry {
     }
   }
 
-  /** Adds agents.title, agents.cwd, agents.product and agents.session_unknown to older tables. No row changes. */
+  /** Adds agents.title, agents.cwd, agents.product, agents.session_unknown and agents.terminal_title to older tables. No row changes. */
   private ensureAgentColumns(): void {
     const cols = new Set((this.db.prepare("pragma table_info(agents)").all() as { name: string }[]).map((c) => c.name));
     if (!cols.has("title")) this.db.exec("alter table agents add column title text");
     if (!cols.has("cwd")) this.db.exec("alter table agents add column cwd text");
     if (!cols.has("product")) this.db.exec("alter table agents add column product text");
     if (!cols.has("session_unknown")) this.db.exec("alter table agents add column session_unknown integer not null default 0");
+    if (!cols.has("terminal_title")) this.db.exec("alter table agents add column terminal_title text");
   }
 
   /** Adds workstream_threads.title (last known title) to a table created before it existed. No row changes. */
@@ -1118,9 +1120,17 @@ export class Registry {
       const finishHerdrView = (v: AgentView, row: RegistryRow): RegistryRow => {
         seenHerdr.add(row.id);
         const cwd = v.projects[0] ?? null;
-        if (row.title !== v.title || row.cwd !== cwd) {
-          this.db.prepare("update agents set title = ?, cwd = ? where id = ?").run(v.title, cwd, row.id);
-          row = { ...row, title: v.title, cwd };
+        const rawTerminalTitle = v.herdr?.terminalTitle?.trim() ? v.herdr.terminalTitle : null;
+        const isPlaceholderTerminalTitle =
+          !rawTerminalTitle ||
+          rawTerminalTitle.trim() === v.herdr?.paneId ||
+          rawTerminalTitle.trim() === `herdr:${v.herdr?.paneId}`;
+        const terminalTitle = (!isPlaceholderTerminalTitle ? rawTerminalTitle : null) ?? row.terminal_title ?? null;
+        if (row.title !== v.title || row.cwd !== cwd || (row.terminal_title ?? null) !== terminalTitle) {
+          this.db
+            .prepare("update agents set title = ?, cwd = ?, terminal_title = ? where id = ?")
+            .run(v.title, cwd, terminalTitle, row.id);
+          row = { ...row, title: v.title, cwd, terminal_title: terminalTitle };
         }
         out.set(v.key, this.track(row));
         return row;

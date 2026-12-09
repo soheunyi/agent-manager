@@ -28,8 +28,10 @@ export async function submitLoadedChat(rpc: Rpc, threadId: string, text: string)
   return true;
 }
 
+type Session = { rpc: Rpc; wrote: () => boolean };
+
 /** Connect through the local CLI's control socket. No daemon launch, resume, or writer takeover. */
-export async function sendCodexDirect(threadId: string, text: string, ownerSocket = process.env.AM_CODEX_APP_SERVER_SOCKET): Promise<boolean> {
+async function withCodexOwner<T>(ownerSocket: string | undefined, run: (session: Session) => Promise<T>): Promise<T> {
   const args = ["app-server", "proxy"];
   if (ownerSocket) args.push("--sock", ownerSocket);
   const proxy = spawn("codex", args, { stdio: ["pipe", "pipe", "ignore"] });
@@ -62,13 +64,41 @@ export async function sendCodexDirect(threadId: string, text: string, ownerSocke
     await once(ws, "open");
     await rpc("initialize", { clientInfo: { name: "agent_manager", version: "1" }, capabilities: {} });
     ws.send(JSON.stringify({ method: "initialized" }));
-    return await submitLoadedChat(rpc, threadId, text);
-  } catch (err) {
-    if (!wrote || err instanceof Rejected) return false;
-    throw new Error("Codex may have received the message; check the chat before retrying");
+    return await run({ rpc, wrote: () => wrote });
   } finally {
     clearTimeout(timer);
     ws.terminate();
     proxy.kill();
+  }
+}
+
+export async function sendCodexDirect(threadId: string, text: string, ownerSocket = process.env.AM_CODEX_APP_SERVER_SOCKET): Promise<boolean> {
+  let session: Session | undefined;
+  try {
+    return await withCodexOwner(ownerSocket, s => {
+      session = s;
+      return submitLoadedChat(s.rpc, threadId, text);
+    });
+  } catch (err) {
+    if (!session?.wrote() || err instanceof Rejected) return false;
+    throw new Error("Codex may have received the message; check the chat before retrying");
+  }
+}
+
+/**
+ * Whether the local Codex app server (Codex Desktop) has this thread loaded, which means it holds the
+ * thread's writer lock: a terminal resume of it would only open read-only. Null when Codex cannot answer.
+ * Only reads the thread; never resumes it.
+ */
+export async function codexThreadLoaded(threadId: string, ownerSocket = process.env.AM_CODEX_APP_SERVER_SOCKET): Promise<boolean | null> {
+  try {
+    return await withCodexOwner(ownerSocket, async ({ rpc }) => {
+      const { thread } = await rpc<{ thread: { id: string; status: { type: string } } }>(
+        "thread/read", { threadId, includeTurns: false },
+      );
+      return thread.id === threadId ? thread.status.type !== "notLoaded" : null;
+    });
+  } catch {
+    return null;
   }
 }
