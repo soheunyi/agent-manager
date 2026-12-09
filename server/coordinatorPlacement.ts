@@ -103,6 +103,8 @@ export interface CoordinatorPaneInput {
   previous: PreviousCoordinator | null;
   /** Provider being started, which can differ from the previous coordinator. */
   kind?: string;
+  /** Create a dedicated shell for a preflight that runs before the old coordinator exits. */
+  fresh?: boolean;
 }
 
 export interface CoordinatorPanePick {
@@ -306,13 +308,13 @@ export async function coordinatorPane(ops: CoordinatorPaneOps, input: Coordinato
   const tabs = await ops.listTabs(found.workspace_id);
   const coordTab = tabs.find((t) => t.workspace_id === found.workspace_id && t.label === COORDINATOR_TAB_LABEL);
 
-  if (reusePrev && prevPane && canReusePrevEnv && coordTab && prevPane.tab_id === coordTab.tab_id && paneMatchesCwd(prevPane, input.cwd)) {
+  if (!input.fresh && reusePrev && prevPane && canReusePrevEnv && coordTab && prevPane.tab_id === coordTab.tab_id && paneMatchesCwd(prevPane, input.cwd)) {
     return { pane: prevPane.pane_id, where: "the previous coordinator's pane", reused: true };
   }
 
   if (coordTab) {
     const tabPanes = (await ops.listPanes(found.workspace_id)).filter((p) => p.tab_id === coordTab.tab_id);
-    if (!needsPaneEnv) {
+    if (!input.fresh && !needsPaneEnv) {
       for (const p of tabPanes) {
         if (p.agent || p.pane_id === readOnlyPane) continue;
         if (!paneMatchesCwd(p, input.cwd)) continue;

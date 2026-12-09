@@ -1,0 +1,190 @@
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, expect, it, vi } from "vitest";
+import type { ProviderUsage, Snapshot } from "../shared/types.ts";
+import { CoordinatorRotationTracker } from "../server/coordinatorRotation.ts";
+import { createCoordinatorRotationRuntime } from "../server/coordinatorRotationRuntime.ts";
+import { HerdrError, type HerdrAgent } from "../server/herdr.ts";
+import { Registry, applyRegistry } from "../server/registry.ts";
+import { emptyRoleDefaults } from "../server/roleDefaults.ts";
+import { RotationPanes } from "../server/rotationHandoff.ts";
+import { finalizeKeys, herdrAgentToView } from "../server/snapshot.ts";
+import { view } from "./helpers.ts";
+
+const now = 1_800_000_000_000;
+const week = 7 * 24 * 60;
+const source = "w7:p1";
+const destination = "w7:p2";
+const session = "00000000-0000-4000-8000-000000000001";
+const worktree = "/repo";
+const names = new Map([[session, "Original coordinator"]]);
+
+function weekly(provider: ProviderUsage["provider"], remaining: number, minutes = week): ProviderUsage {
+  return {
+    provider, updatedAt: now, stale: false, headroom: remaining, plan: null, note: null,
+    windows: [{ name: "weekly", usedPercent: 100 - remaining, resetsAt: now + minutes * 60_000, windowMinutes: week }],
+  };
+}
+const broken = { ...weekly("codex", 60), authError: "sign-in required" };
+
+const registries: Registry[] = [];
+afterEach(() => {
+  for (const registry of registries.splice(0)) registry.close();
+});
+
+function harness(usage: ProviderUsage[], destinationPath: string, sourcePath: string) {
+  const events: string[] = [];
+  const registry = new Registry(":memory:");
+  registries.push(registry);
+  const guard = new RotationPanes();
+  const main = view({ source: "claude-app", key: "claude-app:main", projects: [worktree] });
+  const old: HerdrAgent = {
+    pane_id: source, workspace_id: "w7", tab_id: "w7:t1", focused: false, cwd: worktree,
+    name: "coord-demo", agent: "codex", agent_status: "idle", terminal_title_stripped: "Original coordinator | repo",
+    interactive_ready: true, launch_pending: false, agent_session: null,
+  };
+  const panes = new Map<string, HerdrAgent>([[source, old]]);
+  const getAgent = async (pane: string) => panes.get(pane)?.agent ? panes.get(pane)! : null;
+  const live = () => [...panes.values()].filter((p) => p.agent);
+  const reconcile = () => {
+    const raw = [main, ...live().map(herdrAgentToView)];
+    const rows = registry.reconcile(raw, now, true, { codexNames: names });
+    const final = finalizeKeys(raw, rows);
+    return applyRegistry(final.views, final.rows);
+  };
+  const [desktop, previous] = reconcile();
+  const ws = registry.createWorkstream("Demo", desktop!.id, now);
+  registry.setCoordinator(ws.id, previous!.id);
+  const snapshot: Snapshot = { generatedAt: now, agents: [], health: [], usage };
+  const refresh = async () => {
+    snapshot.agents = reconcile();
+    snapshot.workstreams = [{ id: ws.id, name: ws.name, mainId: desktop!.id, threadIds: [],
+      coordinatorId: registry.getWorkstream(ws.id)!.coordinator_id }];
+  };
+  const split = async (pane: string, cwd: string | null) => {
+    expect(pane).toBe(source);
+    panes.set(destination, { ...old, pane_id: destination, agent: null, name: null, cwd });
+    return { pane_id: destination };
+  };
+  const start = async (pane: string, name: string, kind: string, args: string[]) => {
+    for (const holder of panes.values()) {
+      if (holder.name === name) throw new HerdrError("agent_name_taken", `candidates: pane_id=${holder.pane_id}`);
+    }
+    if (kind === "codex") expect(args).toContain(session);
+    const result = spawnSync("/bin/sh", ["-c", 'exec "$1"', "sh", kind], {
+      encoding: "utf8", env: { PATH: pane === source ? sourcePath : destinationPath },
+    });
+    events.push(`launch ${kind} in ${pane}: ${result.status} ${(result.stdout || result.stderr).trim()}`);
+    if (result.status !== 0) throw new HerdrError("launch_failed", result.stderr.trim());
+    panes.set(pane, { ...old, pane_id: pane, agent: kind, name, terminal_title_stripped: kind === "codex" ? old.terminal_title_stripped : null,
+      agent_session: kind === "codex" ? null : { value: "00000000-0000-4000-8000-000000000002" } });
+  };
+  const prompt = vi.fn(async (_pane: string, _text: string) => {});
+  const runtime = createCoordinatorRotationRuntime({
+    registry, getSnapshot: () => snapshot, refresh, rotationPanes: guard, rotationTracker: new CoordinatorRotationTracker(),
+    roleDefaults: emptyRoleDefaults(), codexThreadNames: () => names, codexThreadLoaded: async () => false,
+    isCoordinatorStarting: () => false, hasPendingNotice: () => false, isNoticeDelivering: () => false,
+    alertMain: async () => {}, now: () => now, pause: async () => {},
+    herdr: {
+      listAgents: async () => live(), getAgent, startAgent: start, waitForShell: (launch) => launch(),
+      waitForAgentReady: async () => {}, promptAgent: prompt, foregroundPrograms: async (p) => [panes.get(p)?.agent ?? "zsh"],
+      coordinatorPaneOps: {
+        listWorkspaces: async () => [{ workspace_id: "w7", label: "Lab" }],
+        listTabs: async () => [{ workspace_id: "w7", tab_id: "w7:t1", label: "coordinator" }],
+        listPanes: async () => [...panes.values()], getAgent, foregroundPrograms: async () => ["zsh"],
+        paneEnv: async () => ({ AGY_CLI_AUTO_COMPACT_OVERRIDE: "180000" }),
+        splitTargetPane: split,
+        createWorkspacePane: async () => { throw new Error("left original workspace"); },
+        createTab: async () => { throw new Error("left original tab"); },
+      },
+      destinationShell: {
+        probe: async (pane, kind) => {
+          expect(pane).toBe(destination);
+          expect(panes.get(source)?.agent).toBe("codex");
+          const shell = spawnSync("/bin/sh", ["-c", 'command -v "$1"', "sh", kind], {
+            env: { PATH: destinationPath },
+          });
+          events.push(`probe ${kind}: ${shell.status}`);
+          return shell.status === 0;
+        },
+        close: async (pane) => {
+          events.push("closed probe pane");
+          panes.delete(pane);
+        },
+      },
+      resetOptions: {
+        getPane: async (p) => ({ ...panes.get(p)!, terminal_id: p }), getPaneProcessInfo: async (p) =>
+          ({ pane_id: p, foreground_processes: [{ pid: 10, name: panes.get(p)?.agent ?? "zsh" }] }),
+        sendPaneText: async () => {}, sendPaneKeys: async (p, keys) => {
+          if (keys.includes("enter")) {
+            events.push("source exited");
+            panes.set(p, { ...panes.get(p)!, agent: null, terminal_title_stripped: null });
+          }
+        }, sleep: async () => {},
+      },
+    },
+  });
+  const rotate = async () => { await refresh(); await Promise.all(runtime.checkRotations(snapshot, now)); };
+  const coordinator = () => registry.get(registry.getWorkstream(ws.id)!.coordinator_id!);
+  return { rotate, prompt, coordinator, events, panes };
+}
+
+it.each([[true, false], [false, true], [true, true], [false, false]])(
+  "compares server agy=%s with destination agy=%s",
+  async (serverInstalled, destinationInstalled) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "am-destination-path-"));
+    try {
+      const serverPath = path.join(dir, "server");
+      const destinationPath = path.join(dir, "destination");
+      const sourcePath = path.join(dir, "source");
+      for (const bin of [serverPath, destinationPath, sourcePath]) fs.mkdirSync(bin);
+      const stub = (bin: string, kind: string) =>
+        fs.writeFileSync(path.join(bin, kind), `#!/bin/sh\nprintf '%s\\n' 'ran ${kind}'\n`, { mode: 0o755 });
+      if (serverInstalled) stub(serverPath, "agy");
+      if (destinationInstalled) stub(destinationPath, "agy");
+      stub(sourcePath, "codex");
+      const read = spawnSync(process.execPath, ["--input-type=module", "-e", `
+        import { readUsage } from "./server/usage.ts";
+        console.log(JSON.stringify(readUsage(${now}).find((u) => u.provider === "agy")));
+      `], { encoding: "utf8", env: { HOME: dir, PATH: serverPath } });
+      expect(read.status, read.stderr).toBe(0);
+      const { binaryMissing } = JSON.parse(read.stdout);
+      const usage = [broken, { ...weekly("agy", 60), binaryMissing }];
+      expect(!!binaryMissing).toBe(!serverInstalled);
+      const h = harness(usage, destinationPath, sourcePath);
+      const previous = h.coordinator();
+      await h.rotate();
+      expect(h.events).toEqual(destinationInstalled
+        ? ["probe agy: 0", "source exited", `launch agy in ${destination}: 0 ran agy`]
+        : ["probe agy: 1", "closed probe pane"]);
+      expect(h.coordinator()?.kind).toBe(destinationInstalled ? "agy" : "codex");
+      expect(h.prompt).toHaveBeenCalledTimes(destinationInstalled ? 1 : 0);
+      if (!destinationInstalled) {
+        expect(h.coordinator()?.agent_session).toBe(previous?.agent_session);
+        expect(h.panes.get(source)?.agent).toBe("codex");
+        expect(h.panes.has(destination)).toBe(false);
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+it("probes the next healthier provider if the highest-ranked one is absent", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "am-destination-fallback-"));
+  try {
+    fs.writeFileSync(path.join(dir, "claude"), "#!/bin/sh\nprintf '%s\n' 'ran claude'\n", { mode: 0o755 });
+    const h = harness([broken, weekly("agy", 60), weekly("claude", 40)], dir, dir);
+    await h.rotate();
+    expect(h.events).toEqual([
+      "probe agy: 1", "closed probe pane", "probe claude: 0", "source exited",
+      `launch claude in ${destination}: 0 ran claude`,
+    ]);
+    expect(h.coordinator()?.kind).toBe("claude");
+    expect(h.prompt).toHaveBeenCalledExactlyOnceWith(destination, expect.stringContaining("failing over to claude"));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

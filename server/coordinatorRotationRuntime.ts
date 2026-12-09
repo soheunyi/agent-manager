@@ -3,7 +3,7 @@
 // with healthy-provider stickiness, runs #82's verified session handoff, and restores on failure.
 
 import { placeIndex, type PlaceIndex } from "../shared/places.ts";
-import type { Snapshot, WorkstreamView } from "../shared/types.ts";
+import type { ProviderUsage, Snapshot, WorkstreamView } from "../shared/types.ts";
 import {
   captureCoordinatorSession,
   freshCoordinatorId,
@@ -36,6 +36,10 @@ export interface CoordinatorRotationRuntimeHerdr {
   waitForAgentReady: (pane: string, opts: { expectedKind: string; expectedName: string }) => Promise<unknown>;
   promptAgent: (pane: string, text: string) => Promise<void>;
   coordinatorPaneOps: CoordinatorPaneOps;
+  destinationShell?: {
+    probe: (pane: string, kind: RoleKind) => Promise<boolean>;
+    close: (pane: string) => Promise<void>;
+  };
   resetOptions: ResetPaneOptions;
   waitForShell?: (launch: () => Promise<void>) => Promise<void>;
 }
@@ -92,6 +96,13 @@ function uncertainHerdrReply(err: unknown): boolean {
   return code === "ECONNRESET" || code === "EPIPE" || code === "ETIMEDOUT";
 }
 
+// Usage probes run in Agent Manager's environment. For pane launches, a
+// candidate's eligibility is determined by the actual destination shell.
+function destinationUsage(usage: readonly ProviderUsage[], useDestination: boolean): readonly ProviderUsage[] {
+  return useDestination ? usage.map((reading) => reading.binaryMissing
+    ? { ...reading, binaryMissing: false } : reading) : usage;
+}
+
 export function createCoordinatorRotationRuntime(deps: CoordinatorRotationRuntimeDeps) {
   const now = deps.now ?? Date.now;
   const pause = deps.pause ?? (() => new Promise<void>((resolve) => setTimeout(resolve, 500)));
@@ -137,10 +148,12 @@ export function createCoordinatorRotationRuntime(deps: CoordinatorRotationRuntim
     return result.note;
   }
 
+  function rotate(wsId: string, opts?: { reason?: string; automatic?: false }): Promise<RotateCoordinatorResult>;
+  function rotate(wsId: string, opts: { reason?: string; automatic: true }): Promise<RotateCoordinatorResult | null>;
   async function rotate(
     wsId: string,
     opts: { reason?: string; automatic?: boolean } = {},
-  ): Promise<RotateCoordinatorResult> {
+  ): Promise<RotateCoordinatorResult | null> {
     const snap = deps.getSnapshot();
     const ws = (snap.workstreams ?? []).find((w) => w.id === wsId);
     if (!ws) throw new RegistryError(404, "unknown workstream");
@@ -160,24 +173,24 @@ export function createCoordinatorRotationRuntime(deps: CoordinatorRotationRuntim
       throw new RegistryError(409, "coordinator start or rotation already in flight");
     }
 
-    const selection = selectCoordinatorProvider({
-      currentKind,
-      usage: snap.usage ?? [],
-      now: now(),
-      roleDefaults: deps.roleDefaults,
-    });
-    const targetKind = selection?.targetKind ?? currentKind;
+    const destinationShell = deps.herdr.destinationShell;
+    let usage = destinationUsage(snap.usage ?? [], !!destinationShell);
+    const select = () => selectCoordinatorProvider({ currentKind, usage, now: now(), roleDefaults: deps.roleDefaults });
+    let selection = select();
 
     deps.rotationPanes.begin(pane);
     deps.rotationTracker.beginRotation(wsId);
     let newAgentId: string | null = null;
     let targetPane = pane;
+    let stagedPane: string | null = null;
     let attemptedName: string | null = null;
     let uncertainReply: string | null = null;
-    const baseReason = opts.reason?.trim() || "";
-    const reason = baseReason
-      ? (selection?.changed && !baseReason.includes(targetKind) ? `${baseReason}; ${selection.reason}` : baseReason)
-      : (selection?.changed ? selection.reason : (opts.automatic ? "automatic rotation" : "manual rotation"));
+
+    async function discardProbePane(probePane: string): Promise<void> {
+      await destinationShell?.close(probePane).catch((err) => {
+        console.warn(`could not close coordinator probe pane ${probePane}:`, err);
+      });
+    }
 
     try {
       const idx = placesOf(snap);
@@ -190,6 +203,55 @@ export function createCoordinatorRotationRuntime(deps: CoordinatorRotationRuntim
         .sort((a, b) => a.sent_at - b.sent_at)
         .slice(-3);
 
+      const previous = captureCoordinatorSession(current, ws.name, deps.codexThreadNames(), snap.agents);
+      const ownsPrevious = () =>
+        deps.registry.getWorkstream(wsId)?.coordinator_id === previous.previousId &&
+        stillOwnsPreviousSession(previous, deps.registry.get(previous.previousId));
+
+      const originalWorkspace = current.herdr?.workspaceId;
+      if (destinationShell && selection?.changed) {
+        const members = idx.members(wsId);
+        const main = snap.agents.find((agent) => agent.id === ws.mainId);
+        const cwd = main?.projects[0] ?? members.find((agent) => agent.projects[0])?.projects[0] ?? null;
+        while (selection?.changed) {
+          const candidate = selection.targetKind;
+          const pick = await coordinatorPane(deps.herdr.coordinatorPaneOps, {
+            workspaceId: originalWorkspace ?? mainWorkspace(members),
+            workspaceName: ws.name,
+            cwd,
+            kind: candidate,
+            env: coordinatorPaneEnv(deps.roleDefaults, candidate),
+            previous: null,
+            fresh: true,
+          });
+
+          deps.rotationPanes.begin(pick.pane);
+          let available = false;
+          try {
+            available = await destinationShell.probe(pick.pane, candidate);
+          } catch (err) {
+            console.warn(`could not verify ${candidate} in coordinator probe pane ${pick.pane}:`, err);
+          } finally {
+            if (!available) {
+              await discardProbePane(pick.pane);
+              deps.rotationPanes.end(pick.pane);
+            }
+          }
+          if (available) {
+            stagedPane = targetPane = pick.pane;
+            break;
+          }
+          usage = usage.filter((reading) => coordinatorHerdrKind(reading.provider) !== candidate);
+          selection = select();
+        }
+      }
+
+      const baseReason = opts.reason?.trim() || "";
+      if (opts.automatic && !baseReason && !selection?.changed) return null;
+      const targetKind = selection?.targetKind ?? currentKind;
+      const reason = baseReason
+        ? (selection?.changed ? `${baseReason}; ${selection.reason}` : baseReason)
+        : (selection?.changed ? selection.reason : "manual rotation");
       const handoffText = buildCoordinatorHandoff({
         workstreamName: ws.name,
         reason,
@@ -199,13 +261,11 @@ export function createCoordinatorRotationRuntime(deps: CoordinatorRotationRuntim
         recentMessages,
         mainId: ws.mainId,
       });
+      if (opts.automatic) console.log(`auto-rotating coordinator of "${ws.name}" (${pane}): ${reason}`);
 
-      const previous = captureCoordinatorSession(current, ws.name, deps.codexThreadNames(), snap.agents);
-      const ownsPrevious = () =>
-        deps.registry.getWorkstream(wsId)?.coordinator_id === previous.previousId &&
-        stillOwnsPreviousSession(previous, deps.registry.get(previous.previousId));
+      // A notice can arrive while the destination shell starts.
+      if (deps.hasPendingNotice(wsId) || deps.isNoticeDelivering(wsId)) throw new RegistryError(409, "worker notice pending");
 
-      const originalWorkspace = current.herdr?.workspaceId;
       const launchAgent = deps.herdr.startCoordinatorAgent
         ?? ((p: string, name: string, k: string, defaults: RoleDefaults) =>
           deps.herdr.startAgent(p, name, k, [...coordinatorLaunchArgs(defaults, k), ...roleContextArgs(k, "coordinator")]));
@@ -228,8 +288,8 @@ export function createCoordinatorRotationRuntime(deps: CoordinatorRotationRuntim
           await deps.refresh(); // Observe the shell before the next launch can reuse its pane.
           const latest = deps.getSnapshot();
           const targetEnv = coordinatorPaneEnv(deps.roleDefaults, targetKind);
-          let staleNamePanes: string[] = [];
-          if (targetKind !== currentKind && targetKind === "agy") {
+          let staleNamePanes: string[] = stagedPane ? [pane] : [];
+          if (!stagedPane && targetKind !== currentKind && targetKind === "agy") {
             const members = placesOf(latest).members(ws.id);
             const main = latest.agents.find((a) => a.id === ws.mainId) ?? null;
             const cwd = main?.projects[0] ?? members.find((a) => a.projects[0])?.projects[0] ?? null;
@@ -338,6 +398,7 @@ export function createCoordinatorRotationRuntime(deps: CoordinatorRotationRuntim
       if (err instanceof RegistryError) throw new RegistryError(err.status, detail);
       throw err;
     } finally {
+      if (stagedPane && !attemptedName) await discardProbePane(stagedPane);
       if (targetPane !== pane) deps.rotationPanes.end(targetPane);
       deps.rotationPanes.end(pane);
       deps.rotationTracker.endRotation(wsId, newAgentId, now());
@@ -354,18 +415,22 @@ export function createCoordinatorRotationRuntime(deps: CoordinatorRotationRuntim
       const orch = s.agents.find((a) => a.id === ws.coordinatorId);
       if (!orch || !livePaneOf(orch) || orch.stopped || orch.status !== "idle") continue;
       const row = deps.registry.get(orch.id);
-      const check = deps.rotationTracker.evaluate({
+      const input = {
         wsId: ws.id,
         orch,
         now: at,
         createdAt: row?.created_at ?? null,
         hasPendingNotice: deps.hasPendingNotice(ws.id),
-        usage: s.usage ?? [],
         roleDefaults: deps.roleDefaults,
+      };
+      const check = deps.rotationTracker.evaluate({
+        ...input, usage: destinationUsage(s.usage ?? [], !!deps.herdr.destinationShell),
       });
       if (!check.rotate) continue;
-      console.log(`auto-rotating coordinator of "${ws.name}" (${livePaneOf(orch)}): ${check.reason}`);
-      const p = rotate(ws.id, { reason: check.reason, automatic: true }).then(
+      const trigger = check.usageSelection?.changed
+        ? deps.rotationTracker.evaluate({ ...input, contextTokens: check.contextTokens })
+        : check;
+      const p = rotate(ws.id, { reason: trigger.rotate ? trigger.reason : undefined, automatic: true }).then(
         () => undefined,
         (err) => {
           console.error(`auto-rotate coordinator for "${ws.name}" failed:`, err instanceof Error ? err.message : err);
