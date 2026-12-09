@@ -19,12 +19,17 @@ export const CLAUDE_USAGE_FILE = path.join(os.homedir(), ".config", "agent-manag
 const CLAUDE_MISSING_NOTE =
   "no reading yet: the Claude status line writes it while a Claude Code session runs (npm run skill:install)";
 
-/**
- * Text that means "the user must sign in again" (provider output, exit text, pane lines).
- * For a 401, confirm an auth detail is present but leave its words intact for the pane classifier.
- */
-export const AUTH_PATTERN =
-  /not (?:logged|signed) in|please (?:log|sign) ?in(?: again)?|(?:log|sign) ?in (?:again|required|expired)|run \S*\/login|unauthori[sz]ed|\b401\b(?=[^\n]{0,40}(?:unauthori|auth|token))|auth(?:entication)? (?:error|failed|expired)|token (?:has )?(?:expired|invalid)|(?:invalid|missing|expired|no) (?:api )?credentials|session expired/i;
+// Bare "key" and "account" are useful inside an established auth diagnostic,
+// but by themselves can refer to unrelated application data.
+const CREDENTIAL = String.raw`(?:(?:(?:oauth2?|bearer|access|refresh|api) )*tokens?|sessions?|credentials?|(?:api|access) keys?|auth(?:entication|ori[sz]ation)?|log-?in)`;
+const AUTH_SUBJECT = String.raw`(?:(?:your|the|a|an) )?(?:${CREDENTIAL}|subscriptions?|accounts?|keys?)`;
+const AUXILIARY = String.raw`(?:is|are|was|were|has|have|had) (?:been )?`;
+const FAILED_STATE = String.raw`(?:expired|invalid|missing|revoked|required|unavailable|failed|errors?|denied)`;
+const CREDENTIAL_FAILURE = new RegExp(String.raw`^${AUTH_SUBJECT} (?:(?:${AUXILIARY})?(?:${FAILED_STATE}|(?:already )?used)(?: on another device)?|(?:could not|cannot|can't) be (?:renewed|refreshed))$`, "i");
+
+/** Sign-in signals shared by usage commands and pane diagnostics. */
+const SIGN_IN_PHRASE = /not (?:logged|signed) in|please (?:log|sign) ?in(?: again)?|(?:log|sign) ?in (?:again|required|expired)|run \S*\/login|unauthori[sz]ed|\b401\b(?=[^\n]{0,40}(?:unauthori|auth|token))|auth(?:entication)? (?:error|failed|expired)|token (?:has )?(?:expired|invalid)|(?:invalid|missing|expired|no) (?:api )?credentials|session expired/i;
+export const AUTH_PATTERN = new RegExp(String.raw`${SIGN_IN_PHRASE.source}|\b${CREDENTIAL} ${AUXILIARY}(?:${FAILED_STATE}|already used)\b`, "i");
 
 /** Valid time units for expiry warnings, so a wrapped next-line failure ("in 3\nNot logged in") is never consumed. */
 const EXPIRY_TIME_UNIT = String.raw`(?:seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?|wks?|months?|mos?|years?|yrs?|moments?)\b`;
@@ -36,8 +41,10 @@ const CALENDAR_DATE = String.raw`${EXPIRY_DATE}(?:[ \t]+\d{1,2}\b)?(?:,?[ \t]+\d
 const ZONE = String.raw`(?:(?:UTC|GMT)(?:[+-]\d{1,2}(?::?\d{2})?)?|[+-]\d{2}:?\d{2}|[ECMP][DS]T|CET|CEST|BST|IST|JST|KST|AEST|AEDT|Z)\b`;
 const CLOCK_TIME = String.raw`(?:\d{1,2}(?::\d{2})?(?:[ \t]*(?:am|pm))?|noon|midnight)\b(?:[ \t]+${ZONE})?`;
 
+const EXPIRY_DAY = String.raw`(?:(?:tomorrow|today|tonight)\b|on\s+${CALENDAR_DATE})`;
+
 /** Each part must be a time expression, so wrapping never eats a following sign-in failure. */
-const EXPIRY_WHEN = String.raw`(?:(?:in|within)\s+(?:about\s+|less\s+than\s+|the\s+next\s+)?${EXPIRY_DURATION}(?:${DURATION_SEPARATOR}${EXPIRY_DURATION})*|(?:soon|shortly|tomorrow|today|tonight)\b|on\s+${CALENDAR_DATE}|at\s+${CLOCK_TIME})(?:[ \t]*\(${CALENDAR_DATE}(?:[ \t]+(?:at[ \t]+)?${CLOCK_TIME})?\))?`;
+const EXPIRY_WHEN = String.raw`(?:(?:in|within)\s+(?:about\s+|less\s+than\s+|the\s+next\s+)?${EXPIRY_DURATION}(?:${DURATION_SEPARATOR}${EXPIRY_DURATION})*|(?:soon|shortly)\b|${EXPIRY_DAY}(?:\s+at\s+${CLOCK_TIME})?|at\s+${CLOCK_TIME})(?:[ \t]*\(${CALENDAR_DATE}(?:[ \t]+(?:at[ \t]+)?${CLOCK_TIME})?\))?`;
 
 /** A terminal can wrap between words of the explicit "run /login to renew" instruction. */
 const HINT_SPACE = String.raw`(?:[ \t]+|[ \t]*\r?\n[ \t]*)`;
@@ -278,9 +285,6 @@ function classifyFramedJsonError(content: string): "auth" | "non-auth" | "not-fr
 
 // A pane has no author or output-channel metadata. Recognize complete diagnostic
 // clauses here; a word such as "token" in arbitrary surrounding prose is insufficient.
-const AUTH_SUBJECT = String.raw`(?:(?:your|the|a|an) )?(?:(?:oauth2?|bearer|access|refresh|api) )*(?:tokens?|sessions?|subscriptions?|accounts?|credentials?|keys?|auth(?:entication|ori[sz]ation)?|log-?in)`;
-const FAILURE_STATE = String.raw`(?:(?:is|are|was|were|has|have|had) )?(?:been )?(?:already )?(?:expired|invalid|missing|revoked|required|used|unavailable|failed|errors?|denied)`;
-const CREDENTIAL_FAILURE = new RegExp(String.raw`^${AUTH_SUBJECT} (?:${FAILURE_STATE}(?: on another device)?|(?:could not|cannot|can't) be (?:renewed|refreshed))$`, "i");
 const SIGN_IN_INSTRUCTION =
   /^(?:(?:please|try|you must|you need to|you have to) )?(?:(?:(?:log|sign) out and )?(?:log|sign) ?in(?: again)?|run (?:`\/login`|\/login))(?: to (?:continue|proceed|renew|authenticate)| so (?:that )?you can (?:continue|proceed|retry))?$/i;
 const TOKEN_ACTION = /^(?:obtain|renew|refresh|generate|request) (?:a |an |the |your )?(?:new |existing )?(?:access |refresh )?(?:token|credentials|api key)$/i;

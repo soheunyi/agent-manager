@@ -793,110 +793,101 @@ function closesFence(marker: FenceMarker, opener: FenceMarker): boolean {
   return !marker.hasInfo && !marker.hasBullet && marker.char === opener.char && marker.len >= opener.len;
 }
 
-function nextPanePrompt(lines: readonly string[], start: number, end: number): number {
-  for (let i = start; i < end; i++) {
-    if (PANE_PROMPT_RE.test(lines[i]!.trim())) return i;
+// Parse each complete pair using the opener's character and minimum length.
+// Any remaining opener might instead be a closer whose opener is off screen.
+function unmatchedFence(markers: readonly FenceMarker[]): FenceMarker | null {
+  let open: FenceMarker | null = null;
+  for (const marker of markers) {
+    if (!open) open = marker;
+    else if (closesFence(marker, open)) open = null;
   }
-  return end;
+  return open;
 }
 
-// At the start of a pane tail the opener may have scrolled away. Prefer a
-// visible opener if its bare fences balance; otherwise try the first as a closer.
-function firstBareFenceClosesTail(lines: readonly string[], markers: readonly FenceMarker[]): boolean {
-  const first = markers[0]!;
-  const nextCompatible = markers.slice(1).find((m) => m.char === first.char && m.len >= first.len);
-  if (!nextCompatible || !closesFence(nextCompatible, first)) return true;
-
-  // A quote between the first two markers can belong inside a complete
-  // example or precede a new one. Compare both alignments with at least
-  // those two markers, stopping at the next distinct example or turn.
-  let end = 2;
-  for (; end < markers.length; end++) {
-    const marker = markers[end]!;
-    const previous = markers[end - 1]!;
-    if (marker.hasInfo || marker.hasBullet || nextPanePrompt(lines, previous.idx + 1, marker.idx) < marker.idx) break;
-  }
-
-  function balanced(from: number): boolean {
-    let open: FenceMarker | null = null;
-    for (let i = from; i < end; i++) {
-      const marker = markers[i]!;
-      if (!open) open = marker;
-      else if (closesFence(marker, open)) open = null;
-    }
-    return open === null;
-  }
-  return !balanced(0) && balanced(1);
+function firstBareFenceClosesTail(markers: readonly FenceMarker[]): boolean {
+  const [first, ...rest] = markers;
+  if (!first || first.hasInfo || first.hasBullet) return false;
+  const next = rest.find((m) => m.char === first.char && m.len >= first.len);
+  if (!next || !closesFence(next, first)) return true;
+  // A later tagged example begins its own run and may still be unfinished.
+  const nextExample = markers.findIndex((m, i) => i >= 2 && (m.hasInfo || m.hasBullet));
+  const run = nextExample < 0 ? markers : markers.slice(0, nextExample);
+  return unmatchedFence(run) !== null && unmatchedFence(run.slice(1)) === null;
 }
 
 function markFencedSegment(
-  lines: readonly string[],
   start: number,
   end: number,
-  allowScrolledOff: boolean,
+  markers: readonly FenceMarker[],
+  truncatedStart: boolean,
   fenced: Set<number>,
 ): void {
-  const markers: FenceMarker[] = [];
-  for (let i = start; i < end; i++) {
-    const f = parseFenceMarker(lines[i]!, i);
-    if (f) markers.push(f);
-  }
   let open: FenceMarker | null = null;
-  for (let k = 0; k < markers.length; k++) {
-    const f = markers[k]!;
+  for (const marker of markers) {
     if (open) {
-      if (closesFence(f, open)) {
-        for (let i = open.idx; i <= f.idx; i++) fenced.add(i);
-        open = null;
-      } else if (f.hasInfo || f.hasBullet) {
-        // A prompt followed by another opener starts a new turn. A prompt followed
-        // by the original closer can be a blockquote in a complete example.
-        const prompt = nextPanePrompt(lines, open.idx + 1, f.idx);
-        if (prompt < f.idx) {
-          // A longer or differently delimited outer fence can contain a complete
-          // fenced example. Keep it intact when it has its own closing marker.
-          const outer = open;
-          if ((f.char !== outer.char || f.len < outer.len) && markers.slice(k + 1).some((m) => closesFence(m, outer))) continue;
-          for (let i = open.idx; i < prompt; i++) fenced.add(i);
-          open = f;
-        }
-      }
-      continue;
-    }
-    if (
-      k === 0 && allowScrolledOff && !f.hasInfo && !f.hasBullet &&
-      !lines.slice(start, f.idx).some(isFenceBoundaryLine) && firstBareFenceClosesTail(lines, markers)
+      if (!closesFence(marker, open)) continue;
+      for (let i = open.idx; i <= marker.idx; i++) fenced.add(i);
+      open = null;
+    } else if (
+      marker === markers[0] && truncatedStart && (marker.idx > start || markers.length > 1) &&
+      firstBareFenceClosesTail(markers)
     ) {
-      for (let i = start; i <= f.idx; i++) fenced.add(i);
+      for (let i = start; i <= marker.idx; i++) fenced.add(i);
     } else {
-      open = f;
+      open = marker;
     }
   }
-  if (open) {
-    // An unclosed fence ends before the next prompt line (including ASCII `>` prompts) so a later turn is never hidden.
-    const stop = nextPanePrompt(lines, open.idx + 1, end);
-    for (let i = open.idx; i < stop; i++) fenced.add(i);
-  }
+  if (open) for (let i = open.idx; i < end; i++) fenced.add(i);
 }
 
-/**
- * Line indices inside markdown fenced code blocks, scoped to each TUI turn so an unfinished fence never
- * suppresses output after the next user prompt, while still handling scrolled-off openers in the first segment
- * and unterminated bare fences after a visible boundary.
- */
+// An ASCII prompt is also valid Markdown blockquote syntax. First account for
+// complete examples to its right. Only an unmatched bare marker there can close
+// a fence from the preceding text.
+function promptInsideFence(
+  lines: readonly string[],
+  prompt: number,
+  before: readonly FenceMarker[],
+  after: readonly FenceMarker[],
+  mayStartInside: boolean,
+): boolean {
+  const closer = unmatchedFence(after);
+  if (!closer || closer.hasBullet || closer.hasInfo) return false;
+  const pending = unmatchedFence(before);
+  if (pending && closesFence(closer, pending)) return true;
+  // A truncated opener may shift the first pair. A bare fence immediately
+  // after a prompt also commonly opens the next turn's unfinished example.
+  if (!mayStartInside || !lines.slice(prompt + 1, closer.idx).some((line) => line.trim())) return false;
+  const shifted = unmatchedFence(before.slice(1));
+  return shifted !== null && closesFence(closer, shifted);
+}
+
 function fencedLineSet(lines: readonly string[]): Set<number> {
   const fenced = new Set<number>();
-  let segStart = 0;
-  let firstSegment = true;
-  for (let i = 0; i < lines.length; i++) {
-    if (TUI_TURN_BOUNDARY_RE.test(lines[i]!)) {
-      if (i > segStart) markFencedSegment(lines, segStart, i, firstSegment, fenced);
-      segStart = i + 1;
-      firstSegment = false;
+  let turn: FenceMarker[] = [];
+  // Resolve ASCII prompts from the right so a later turn cannot lend its
+  // closing marker to a preceding turn's unclosed fence.
+  let turnStart = 0;
+  for (let i = 0; i <= lines.length; i++) {
+    if (i < lines.length && !TUI_TURN_BOUNDARY_RE.test(lines[i]!)) {
+      const marker = parseFenceMarker(lines[i]!, i);
+      if (marker) turn.push(marker);
+      continue;
     }
-  }
-  if (segStart < lines.length) {
-    markFencedSegment(lines, segStart, lines.length, firstSegment, fenced);
+    let end = i;
+    const first = turn[0];
+    const mayStartInside = turnStart === 0 && first !== undefined && !first.hasInfo && !first.hasBullet &&
+      !lines.slice(0, first.idx).some(isFenceBoundaryLine);
+    for (let prompt = end - 1; prompt >= turnStart; prompt--) {
+      if (!PANE_PROMPT_RE.test(lines[prompt]!.trim())) continue;
+      const after = turn.filter((m) => m.idx > prompt && m.idx < end);
+      const before = turn.filter((m) => m.idx < prompt);
+      if (promptInsideFence(lines, prompt, before, after, mayStartInside)) continue;
+      markFencedSegment(prompt + 1, end, after, false, fenced);
+      end = prompt;
+    }
+    markFencedSegment(turnStart, end, turn.filter((m) => m.idx < end), mayStartInside, fenced);
+    turnStart = i + 1;
+    turn = [];
   }
   return fenced;
 }
