@@ -18,7 +18,7 @@ import {
 import { healthReport } from "./health.ts";
 import { HerdrError } from "./herdr.ts";
 import { MAX_TASK, RegistryError, type MessageRow, type ParentChangeRow, type Registry, type TaskRow } from "./registry.ts";
-import { livePaneOf, locationOf } from "./snapshot.ts";
+import { livePaneOf, locationOf, STOPPED_KEY } from "./snapshot.ts";
 
 export const MAX_MESSAGE = 20_000;
 
@@ -99,6 +99,8 @@ export function resolveAgentRef(ref: unknown, agents: AgentView[]): AgentView | 
   return (
     agents.find((a) => a.id === ref) ??
     agents.find((a) => a.key === ref) ??
+    // `wake` lists a stopped record as `herdr-stopped:<record id>`, even when its snapshot key is `<product>:<session>`.
+    (ref.startsWith(STOPPED_KEY) ? agents.find((a) => a.stopped && a.id === ref.slice(STOPPED_KEY.length)) : undefined) ??
     agents.find((a) => livePaneOf(a) === ref) ??
     (ref.startsWith("pane:") ? agents.find((a) => livePaneOf(a) === ref.slice("pane:".length)) : undefined) ??
     null
