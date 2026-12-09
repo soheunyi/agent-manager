@@ -27,8 +27,14 @@ export const AUTH_PATTERN =
 const EXPIRY_WHEN =
   String.raw`(?:(?:in|within)\s+(?:about\s+|less\s+than\s+|the\s+next\s+)?(?:\d+|an?|one|two|three|few|the\s+hour)\s*\w*|soon|shortly|tomorrow|today|tonight|on\s+\w+(?:\s+\d{1,2})?(?:,?\s+\d{4})?|at\s+[\w:]+)`;
 
-/** The renew hint that follows a warning, e.g. " · run /login to renew". Its `\s` may cross a line break (wrapped pane). */
-const EXPIRY_RENEW = String.raw`(?:\s*[·|,;:.–—-]*\s*(?:please\s+)?run\s+\S*\/login(?:\s+to\s+renew)?)`;
+/** The renew command and its end boundary: either "to renew" or end of clause, never swallowing "run /login to continue". */
+const RENEW_CMD = String.raw`(?:please[ \t]+)?run[ \t]+\S*\/login\b(?:[ \t]+to[ \t]+renew\b|(?=[ \t]*(?:$|[\r\n.,;!?)"'\]│|]|\\n)))`;
+
+/**
+ * The renew hint that follows a warning, e.g. " · run /login to renew". May cross one newline only when a banner
+ * connector (e.g. "·") or "to renew" ties it to the warning, so a separate "Please run /login to continue" still blocks.
+ */
+const EXPIRY_RENEW = String.raw`(?:[ \t]*(?:[·|,;:.–—-][ \t]*|[ \t]+)${RENEW_CMD}|(?:[ \t]*[·|,;:–—-][ \t]*\r?\n[ \t]*|[ \t]*\r?\n[ \t]*[·|,;:–—-][ \t]*)${RENEW_CMD}|[ \t]*\r?\n[ \t]*(?:please[ \t]+)?run[ \t]+\S*\/login\b[ \t]+to[ \t]+renew\b)`;
 
 /**
  * A banner that says the login still works but ends soon, e.g. "Your login expires in 3 days · run /login to renew",
@@ -37,7 +43,7 @@ const EXPIRY_RENEW = String.raw`(?:\s*[·|,;:.–—-]*\s*(?:please\s+)?run\s+\S
  * matched, so a real failure still blocks. Global: use it with replace, not test.
  */
 export const EXPIRY_WARNING_PATTERN = new RegExp(
-  String.raw`(?:[⚠!]\uFE0F?\s*)?(?:\byour\s+)?(?:(?:claude|oauth|api)\s+)?\b(?:login|log-in|session|token|credentials?|subscription|authentication|auth)\s+(?:(?:is|are|will)\s+)?(?:about\s+to\s+expire\b|(?:expires?|expiring)\b(?:\s+(?:${EXPIRY_WHEN}))?)${EXPIRY_RENEW}?\.?`,
+  String.raw`(?:[⚠!]\uFE0F?\s*)?(?:\byour\s+)?(?:(?:claude|oauth|api)\s+)?\b(?:login|log-in|session|token|credentials?|subscription|authentication|auth)\s+(?:(?:is|are|will)\s+)?(?:about\s+to\s+expire\b|(?:expires?|expiring)\b(?:\s+(?:${EXPIRY_WHEN}))?)${EXPIRY_RENEW}?[.,;]?`,
   "gi",
 );
 
@@ -72,23 +78,37 @@ export function authErrorOf(provider: string, text: string): string | null {
   return null;
 }
 
-const FRAMED_ERROR = /^(?:api\s+)?(?:error|warning)\b|^\d{3}\b|^\{|^(?:http|status)\b/i;
+const FRAMED_JSON_PREFIX = /^(?:(?:(?:api\s+)?error|http|status)\b(?:\s*[:=]\s*|\s+)(?:\d{3}\b\s*[:=-]?\s*)?|\d{3}\b\s*[:=-]?\s*)?$/i;
+const FRAMED_JSON_START = /^\{\s*"(?:type|error|message|detail|status|code)"\s*:/i;
 const PROSE_PREFIX_WORD = /^(?:says?|said|wrote|writes?|when|if|then|before|after|because|so|that|should|must|still|also|note|means?|case|line|pane|test|fix|fixed)$/i;
 const SPANS = [/"[^"]*"/g, /`[^`]*`/g, /\([^)]*\)/g, /“[^”]*”/g, /(?<!\w)'[^']*'(?!\w)/g];
 const count = (s: string, c: string) => s.split(c).length - 1;
 
+function isFramedJsonError(content: string): boolean {
+  const brace = content.indexOf("{");
+  if (brace < 0 || !FRAMED_JSON_PREFIX.test(content.slice(0, brace))) return false;
+  const rawJson = content.slice(brace).replace(/[\s│|]+$/, "");
+  try {
+    return isObj(JSON.parse(rawJson));
+  } catch {
+    // Keep a long JSON API error line when the terminal wrapped before its closing brace.
+    return FRAMED_JSON_START.test(rawJson) && count(rawJson, "{") > count(rawJson, "}");
+  }
+}
+
 /**
  * True when one pane line is real CLI sign-in output, not an agent's own prose or a quoted fragment. Rejects: escaped
- * quotes or "\n" (code or JSON quoted in prose); odd quote counts or unbalanced brackets (a cut-off quote); a match inside
- * quotes, backticks or parentheses; a match that follows prose (a lowercase start, a comma, a word like "says", more
- * than 3 words). A line that starts like an error ("Error:", "API Error:", "401", "{") keeps its quotes and prefix.
+ * quotes or "\n" outside framed JSON error payloads (code or JSON quoted in prose); odd quote counts or unbalanced
+ * brackets (a cut-off quote); a match inside quotes, backticks or parentheses; a match that follows prose (a lowercase
+ * start, a comma, a word like "says", more than 3 words). Framed JSON API errors (e.g. "API Error: 401 {...}" or
+ * "{...}") keep their JSON escaping and quoted fields, while non-JSON "Error:"/"Warning:" lines still check quotes.
  */
 export function isCliAuthLine(line: string): boolean {
   const content = line.trim().replace(/^[\s│|●⎿⏺•*\-–—✗✘✖×!⚠️]+/u, "");
   const m = AUTH_PATTERN.exec(content);
   if (!m) return false;
+  if (isFramedJsonError(content)) return true;
   if (/\\["'n]/.test(content)) return false;
-  if (FRAMED_ERROR.test(content)) return true;
   if (count(content, '"') % 2 || count(content, "`") % 2 || count(content, "(") !== count(content, ")") || count(content, "[") !== count(content, "]")) return false;
   for (const span of SPANS)
     for (const x of content.matchAll(span)) if (m.index >= x.index! && m.index < x.index! + x[0].length) return false;

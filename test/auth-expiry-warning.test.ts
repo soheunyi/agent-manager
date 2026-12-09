@@ -85,14 +85,29 @@ describe("expiry warning phrasings and wrapped banners", () => {
     expect(authErrorIn(text)).toBe("Not logged in · Please run /login");
     expect(authErrorOf("claude", text)).toBe("claude: Not logged in · Please run /login");
   });
+
+  it("a warning followed on the next line by an independent login command still reports the failure", () => {
+    for (const prefix of ["Your login expires in 3 days", "⚠ Your login expires in 3 days"]) {
+      const text = `${prefix}\nPlease run /login to continue`;
+      expect(authErrorIn(text)).toBe("Please run /login to continue");
+      expect(authErrorOf("claude", text)).toBe("claude: Please run /login to continue");
+    }
+  });
 });
 
 describe("compound lines keep the real failure", () => {
   it("one line with a warning and a failure", () => {
-    const line = `${BANNER}. Not logged in`;
-    expect(isAuthErrorLine(line)).toBe(true);
-    expect(authErrorOf("claude", line)).toBe("claude: Not logged in");
-    expect(authErrorIn(line)).toBe("Not logged in");
+    for (const line of [
+      `${BANNER}. Not logged in`,
+      `${BANNER}, Not logged in`,
+      `${BANNER}; Not logged in`,
+      "Your login expires in 3 days · run /login to renew, Not logged in",
+      "Your login expires in 3 days · run /login to renew; Not logged in",
+    ]) {
+      expect(isAuthErrorLine(line)).toBe(true);
+      expect(authErrorOf("claude", line)).toBe("claude: Not logged in");
+      expect(authErrorIn(line)).toBe("Not logged in");
+    }
   });
 
   it("single-line JSON stdout with a warning and a failure", () => {
@@ -131,6 +146,8 @@ describe("pane scan ignores agent prose and quoted text", () => {
     "Claude says Not logged in when the token is gone, so we block",
     "The fix keeps (401 unauthorized token) as a failure",
     "● I fixed the case where please log in again showed up in my notes",
+    '● Warning: "Not logged in" is the test fixture for the error path.',
+    '● Error: "Not logged in" is the test fixture for the error path.',
   ];
   for (const s of prose) {
     it(`ignores prose: ${s}`, () => expect(authErrorIn(s)).toBeNull());
@@ -141,6 +158,8 @@ describe("pane scan ignores agent prose and quoted text", () => {
     "● Not logged in · Please run /login",
     "⎿  API Error: 401 unauthorized token",
     'API Error: 401 {"type":"error","error":{"type":"authentication_error","message":"OAuth token has expired"}}',
+    '⎿ API Error: 401 {"type":"error","error":{"type":"authentication_error","message":"OAuth token has expired\\nPlease run /login"}}',
+    '⎿ API Error: 401 {"type":"error","error":{"message":"OAuth token has expired\\nPlease run /login"}}',
     "│ Session expired. Please log in again │",
     "Invalid API credentials",
   ];
