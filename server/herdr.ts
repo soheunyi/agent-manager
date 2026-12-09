@@ -605,19 +605,24 @@ export async function resetPaneToShell(paneId: string, opts: ResetPaneOptions = 
     if (fetchProc) {
       const info = await fetchProc(paneId, socket, 5000).catch(() => null);
       const procs = info?.foreground_processes ?? [];
-      if (opts.verifyOccupant && isInitial && !procs.some(isAgentProcess)) {
+      const agentProcesses = procs.filter(isAgentProcess);
+      // Pane metadata can lag behind a provider switch, even when the CLI keeps its PID.
+      if (opts.verifyOccupant && agentProcesses.some((p) => agentProgramKind(p.argv?.[0] ?? p.name) !== activeKind)) {
+        throw new HerdrError("occupant_changed", `foreground agent in ${paneId} does not match ${activeKind}`);
+      }
+      if (opts.verifyOccupant && isInitial && !agentProcesses.length) {
         throw new HerdrError("occupant_changed", `no coordinator process in the foreground of ${paneId}`);
       }
       // After /exit the agent quits to the shell while herdr may still report the agent for a moment.
       // A foreground with only non-agent processes (the shell) means the reset worked, not a new occupant.
-      if (!isInitial && procs.length > 0 && !procs.some(isAgentProcess)) {
+      if (!isInitial && procs.length > 0 && !agentProcesses.length) {
         if (opts.verifyOccupant && !isKnownBareShell(foregroundProgramNames(info))) {
           throw new HerdrError("agent_pane_busy", `foreground in ${paneId} is not an idle shell`);
         }
         return "shell";
       }
       if (opts.verifyOccupant && !procs.length) return "unknown";
-      const tracked = opts.verifyOccupant ? procs.filter(isAgentProcess) : procs;
+      const tracked = opts.verifyOccupant ? agentProcesses : procs;
       const pids = new Set(tracked.map((p) => p.pid));
       if (isInitial && pids.size > 0) {
         lockedPids = pids;
