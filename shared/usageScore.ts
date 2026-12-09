@@ -51,7 +51,7 @@ export function isShortWindow(w: UsageWindow): boolean {
     return w.windowMinutes < SHORT_WINDOW_MAX_MINUTES;
   }
   const n = w.name.toLowerCase();
-  if (n.includes("week") || n.includes("seven") || n.includes("7d")) return false;
+  if (n === "secondary" || n.includes("week") || n.includes("seven") || n.includes("7d")) return false;
   return true;
 }
 
@@ -101,11 +101,14 @@ export function poolWindows(u: ProviderUsage | undefined, now: number, model?: s
     return { live: [], known: false, fallbackHeadroom: null };
   }
 
-  const live = matched.filter((w) => w.resetsAt === null || w.resetsAt > now);
-  if (live.length === 0) {
+  const isLive = (w: UsageWindow) => w.resetsAt === null || w.resetsAt >= now;
+  if (!matched.some(isLive)) {
     // Every window in the pool has already passed its reset time.
     return { live: [], known: true, fallbackHeadroom: 100 };
   }
+  // Keep expired windows in a partially-live pool as freshly reset (100% left, pace 1.0)
+  // so a reset 7d window does not promote a still-live 5h window into longPace.
+  const live = matched.map((w) => (isLive(w) ? w : { ...w, usedPercent: 0, resetsAt: null }));
   return { live, known: true, fallbackHeadroom: null };
 }
 
@@ -159,11 +162,13 @@ export function evaluateUsage(u: ProviderUsage | undefined, now: number, model?:
     const p5 = windowPace(tightShort, now);
     const startFrac = SHORT_THROTTLE_START / 100;
     if (r5 < startFrac && p5 < 1) {
-      shortFactor = clamp(Math.min(p5, r5 / startFrac), SHORT_THROTTLE_MIN, 1);
+      // Smoothly blend from 1.0 at the 35% threshold toward p5 as remaining approaches 0.
+      const t = r5 / startFrac;
+      shortFactor = clamp(p5 + (1 - p5) * t ** 3, SHORT_THROTTLE_MIN, 1);
     }
   }
 
-  const tieBonus = shortRemaining !== null ? 0.05 * shortRemaining : 0;
+  const tieBonus = shortRemaining !== null && longRemaining !== 0 ? 0.05 * shortRemaining : 0;
   const score = longPace * shortFactor + tieBonus;
 
   return {

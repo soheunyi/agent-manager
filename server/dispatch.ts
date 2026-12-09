@@ -359,6 +359,10 @@ function selectProvider(
       const bEv = evaluateUsage(byProvider.get(b), now, b === askedKind ? askedModel : null);
       // Always rank feasible providers ahead of any provider below its hard safety floor.
       if (aEv.underFloor !== bEv.underFloor) return aEv.underFloor ? 1 : -1;
+      if (aEv.underFloor && bEv.underFloor) {
+        const remDiff = (bEv.tightestRemaining ?? 0) - (aEv.tightestRemaining ?? 0);
+        if (remDiff !== 0) return remDiff;
+      }
       const diff = bEv.score - aEv.score;
       if (diff !== 0) return diff;
       const aPref = preferred.indexOf(a);
