@@ -1,6 +1,6 @@
 import { coordinatorReviveBlocker } from "./health.ts";
 import type { AgentView } from "../shared/types.ts";
-import { codexPaneSession, titleName } from "./codexThreads.ts";
+import { codexPaneSession, titleName, type CodexPaneSessionMatch } from "./codexThreads.ts";
 import { startWorkerWithRetries } from "./dispatch.ts";
 import { canWaitForAgentExit, isKnownBareShell, roleAgentName, startInFreshShell } from "./herdr.ts";
 
@@ -70,12 +70,26 @@ export function restorableSession(
     const sid = [live.session?.id, live.herdr?.agentSession].find((s): s is string => typeof s === "string" && s.length > 0);
     return sid ?? null;
   }
-  if (!live.herdr) return null;
+  const match = coordinatorCodexThread(live, codexNames, liveAgents);
+  if (match.status !== "matched") return null;
+
+  const resolvedId = typeof live.session?.id === "string" && live.session.id.length > 0 ? live.session.id : null;
+  if (resolvedId && resolvedId !== match.sessionId) return null;
+  return match.sessionId;
+}
+
+/** Match the actual terminal title. The launch name alone cannot corroborate a Codex thread ID. */
+export function coordinatorCodexThread(
+  live: LiveCoordinatorIdentity,
+  codexNames: ReadonlyMap<string, string>,
+  liveAgents?: readonly LiveCoordinatorIdentity[],
+): CodexPaneSessionMatch {
+  if (!live.herdr) return { status: "none" };
   const actual = titleName(live.herdr.terminalTitle ?? "").trim();
-  if (!actual) return null;
+  if (!actual) return { status: "none" };
   const paneId = live.herdr.paneId;
   if (paneId && (live.title === paneId || live.title === `herdr:${paneId}` || actual === paneId || actual === `herdr:${paneId}`)) {
-    return null;
+    return { status: "none" };
   }
 
   // Always verify uniqueness of the current Codex pane title across session_index.jsonl and live panes:
@@ -96,12 +110,7 @@ export function restorableSession(
   } else {
     pool = [liveView];
   }
-  const match = codexPaneSession(liveView, pool, codexNames);
-  if (match.status !== "matched") return null;
-
-  const resolvedId = typeof live.session?.id === "string" && live.session.id.length > 0 ? live.session.id : null;
-  if (resolvedId && resolvedId !== match.sessionId) return null;
-  return match.sessionId;
+  return codexPaneSession(liveView, pool, codexNames);
 }
 
 /** The herdr calls a restore needs. Injected so tests can run without herdr. */

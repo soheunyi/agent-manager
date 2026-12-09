@@ -546,11 +546,19 @@ export async function resetPaneToShell(paneId: string, opts: ResetPaneOptions = 
   let lockedName = opts.expectedName ?? null;
   let lockedPids: Set<number> | null = null;
 
-  const inspectAndVerify = async (isInitial: boolean): Promise<"agent" | "exiting" | "shell"> => {
+  const inspectAndVerify = async (isInitial: boolean): Promise<"agent" | "exiting" | "unknown" | "shell"> => {
     const pane = await fetchPane(paneId, socket, 5000);
     if (!pane) throw new HerdrError("pane_not_found", `pane ${paneId} ${isInitial ? "does not exist" : "closed while resetting"}`);
 
-    const liveAgent = fetchAgent ? await fetchAgent(paneId, socket, 5000).catch(() => null) : null;
+    let liveAgent: HerdrAgent | null = null;
+    try {
+      if (fetchAgent) liveAgent = await fetchAgent(paneId, socket, 5000);
+    } catch (err) {
+      if (opts.verifyOccupant) {
+        if (isInitial) throw err;
+        return "unknown"; // Retry the full inspection before sending another key.
+      }
+    }
     const activeKind = liveAgent?.agent ?? pane.agent;
 
     const status = liveAgent?.agent_status ?? pane.agent_status;
@@ -597,7 +605,7 @@ export async function resetPaneToShell(paneId: string, opts: ResetPaneOptions = 
     if (fetchProc) {
       const info = await fetchProc(paneId, socket, 5000).catch(() => null);
       const procs = info?.foreground_processes ?? [];
-      if (opts.verifyOccupant && isInitial && procs.length && !procs.some(isAgentProcess)) {
+      if (opts.verifyOccupant && isInitial && !procs.some(isAgentProcess)) {
         throw new HerdrError("occupant_changed", `no coordinator process in the foreground of ${paneId}`);
       }
       // After /exit the agent quits to the shell while herdr may still report the agent for a moment.
@@ -608,6 +616,7 @@ export async function resetPaneToShell(paneId: string, opts: ResetPaneOptions = 
         }
         return "shell";
       }
+      if (opts.verifyOccupant && !procs.length) return "unknown";
       const tracked = opts.verifyOccupant ? procs.filter(isAgentProcess) : procs;
       const pids = new Set(tracked.map((p) => p.pid));
       if (isInitial && pids.size > 0) {
@@ -637,35 +646,34 @@ export async function resetPaneToShell(paneId: string, opts: ResetPaneOptions = 
 
   opts.onExitAttempt?.();
   await sendText(paneId, "/exit", socket);
-  const afterText = await inspectAndVerify(false);
-  if (afterText === "shell") return;
-  let exiting = afterText === "exiting";
-  if (!exiting) await sendKeys(paneId, ["enter"], socket);
-
   const deadline = now() + timeoutMs;
+  let enteredAt: number | null = null;
   let sentCtrlC = false;
   let sentCtrlD = false;
-  const startedAt = now();
 
   while (true) {
     const check = await inspectAndVerify(false);
     if (check === "shell") return;
-    if (check === "exiting") exiting = true;
-
-    const elapsed = now() - startedAt;
-    if (!exiting && !sentCtrlC && elapsed >= Math.min(3000, timeoutMs / 3)) {
-      sentCtrlC = true;
-      await sendKeys(paneId, ["ctrl+c", "ctrl+c"], socket).catch(() => undefined);
-    } else if (!exiting && !sentCtrlD && elapsed >= Math.min(6000, (timeoutMs * 2) / 3)) {
-      sentCtrlD = true;
-      await sendKeys(paneId, ["ctrl+d"], socket).catch(() => undefined);
-    }
-
     if (now() >= deadline) {
       throw new HerdrError(
         "timeout",
         `pane ${paneId} has not returned to its shell after ${timeoutMs} ms; could not reset to shell`,
       );
+    }
+
+    if (check === "agent" && enteredAt === null) {
+      await sendKeys(paneId, ["enter"], socket);
+      enteredAt = now();
+      continue;
+    }
+
+    const elapsed = enteredAt === null ? 0 : now() - enteredAt;
+    if (check === "agent" && !sentCtrlC && elapsed >= Math.min(3000, timeoutMs / 3)) {
+      sentCtrlC = true;
+      await sendKeys(paneId, ["ctrl+c", "ctrl+c"], socket).catch(() => undefined);
+    } else if (check === "agent" && !sentCtrlD && elapsed >= Math.min(6000, (timeoutMs * 2) / 3)) {
+      sentCtrlD = true;
+      await sendKeys(paneId, ["ctrl+d"], socket).catch(() => undefined);
     }
 
     await wait(Math.min(pollMs, Math.max(1, deadline - now())));

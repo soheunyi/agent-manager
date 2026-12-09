@@ -65,7 +65,7 @@ import {
   type CoordinatorPaneOps,
   type PreviousCoordinator,
 } from "./coordinatorPlacement.ts";
-import { captureCoordinatorSession, replaceCoordinatorSession, stillOwnsPreviousSession, type CoordinatorSession } from "./coordinatorHandoff.ts";
+import { captureCoordinatorSession, freshCoordinatorId, replaceCoordinatorSession, stillOwnsPreviousSession, type CoordinatorSession } from "./coordinatorHandoff.ts";
 import { restorableSession, restoreAndRebindCoordinator } from "./coordinatorRestore.ts";
 import { codexThreadNames } from "./codexThreads.ts";
 import { readClaudeAppSessions } from "./sources/claudeApp.ts";
@@ -1529,18 +1529,7 @@ async function rotateCoordinator(
             const agent = snapshot.agents.find((a) => livePaneOf(a) === pane && a.kind === current.kind && a.herdr?.name === name);
             if (!agent || agent.id === current.id || registry.get(agent.id)?.ended_at !== null) return null;
             const live = await getAgent(pane, HERDR_SOCKET);
-            if (live?.name !== name || live.agent !== kind || !live.interactive_ready || live.launch_pending ||
-                (live.agent_status !== "idle" && live.agent_status !== "done")) return null;
-            // A new Codex thread can be unnamed until its boot prompt. Herdr's raw daemon ID
-            // cannot identify it. Use the verified launch name and row, checking any resolved thread.
-            const sid = kind === "codex"
-              ? restorableSession(herdrAgentToView(live), codexThreadNames(), snapshot.agents)
-              : live.agent_session?.value;
-            if (sid === previous.sid || agent.session?.id === previous.sid) return null;
-            if (kind === "codex") {
-              if (agent.session?.id && sid !== agent.session.id) return null;
-            } else if (sid && sid !== agent.herdr?.agentSession) return null;
-            return agent.id;
+            return freshCoordinatorId(previous, name, agent, live, codexThreadNames, snapshot.agents);
           },
           bind: (id) => {
             if (registry.getWorkstream(ws.id)?.coordinator_id !== current.id) throw new RegistryError(409, "coordinator binding changed");

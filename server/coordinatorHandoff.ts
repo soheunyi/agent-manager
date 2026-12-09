@@ -1,9 +1,10 @@
 import type { AgentView } from "../shared/types.ts";
 import { titleName } from "./codexThreads.ts";
-import { restorableSession, rotationLaunchBaseName, type RestoreAfterFailedRotationInput } from "./coordinatorRestore.ts";
+import { coordinatorCodexThread, restorableSession, rotationLaunchBaseName, type RestoreAfterFailedRotationInput } from "./coordinatorRestore.ts";
 import { type HerdrAgent, HerdrError, resetPaneToShell, type ResetPaneOptions } from "./herdr.ts";
 import { resumeArgs } from "./open.ts";
 import { RegistryError, type RegistryRow } from "./registry.ts";
+import { coordinatorHerdrKind } from "./roleDefaults.ts";
 import { herdrAgentToView } from "./snapshot.ts";
 
 export interface CoordinatorSession extends RestoreAfterFailedRotationInput {
@@ -25,6 +26,34 @@ export function captureCoordinatorSession(
     previousId: current.id, pane: current.herdr.paneId, kind: current.kind, name,
     sid, args, baseName: rotationLaunchBaseName(wsName, name),
   };
+}
+
+/** The fresh launch can report a raw Codex session before its first prompt gives the thread an indexed title. */
+export function freshCoordinatorId(
+  previous: CoordinatorSession, name: string, candidate: AgentView, live: HerdrAgent | null,
+  codexNames: () => ReadonlyMap<string, string>, agents: readonly AgentView[],
+): string | null {
+  if (!live || live.pane_id !== previous.pane || live.name !== name || live.agent !== coordinatorHerdrKind(previous.kind) ||
+      !live.interactive_ready || live.launch_pending || (live.agent_status !== "idle" && live.agent_status !== "done")) {
+    return null;
+  }
+  const rowSid = candidate.session?.id;
+  if (candidate.id === previous.previousId || rowSid === previous.sid) return null;
+  const reported = live.agent_session?.value;
+  if (live.agent !== "codex") {
+    return reported && (reported === previous.sid || reported !== candidate.herdr?.agentSession) ? null : candidate.id;
+  }
+
+  const names = codexNames();
+  const match = coordinatorCodexThread(herdrAgentToView(live), names, agents);
+  if (match.status === "ambiguous") return null;
+  if (match.status === "matched") {
+    if (match.sessionId === previous.sid || (rowSid && rowSid !== match.sessionId)) return null;
+  } else if (rowSid) {
+    // A retained or indexed ID needs a title match. Only accept an unindexed ID while both reads agree.
+    if (match.status !== "none" || names.has(rowSid) || reported !== rowSid) return null;
+  }
+  return candidate.id;
 }
 
 /** Reconcile may have moved or repurposed the bound row while the reset was in flight. */
