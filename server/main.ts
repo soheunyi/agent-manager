@@ -55,7 +55,15 @@ import {
   startAgent,
 } from "./herdr.ts";
 import { collect, finalizeKeys, herdrAgentToView, livePaneOf, stoppedHerdrView } from "./snapshot.ts";
-import { coordinatorPane, CoordinatorStillRunningError, previousCoordinatorOf, type CoordinatorPaneOps, type PreviousCoordinator } from "./coordinatorPlacement.ts";
+import {
+  COORDINATOR_TAB_LABEL,
+  CoordinatorStillRunningError,
+  placeAndStartCoordinator,
+  previousCoordinatorOf,
+  withCoordinatorPaneEnvTracking,
+  type CoordinatorPaneOps,
+  type PreviousCoordinator,
+} from "./coordinatorPlacement.ts";
 import { restorableSession, restoreAndRebindCoordinator } from "./coordinatorRestore.ts";
 import { codexThreadNames } from "./codexThreads.ts";
 import { readClaudeAppSessions } from "./sources/claudeApp.ts";
@@ -1291,7 +1299,7 @@ async function foregroundPrograms(paneId: string): Promise<string[] | null> {
   return info ? (info.foreground_processes ?? []).map((p) => p.argv?.[0] ?? p.name) : null;
 }
 
-const coordinatorPaneOps: CoordinatorPaneOps = {
+const coordinatorPaneOps: CoordinatorPaneOps = withCoordinatorPaneEnvTracking({
   listWorkspaces: () => listWorkspaces(HERDR_SOCKET),
   listTabs: (workspaceId) => listTabs(workspaceId, HERDR_SOCKET),
   listPanes: (workspaceId) => listPanes(workspaceId, HERDR_SOCKET),
@@ -1299,8 +1307,9 @@ const coordinatorPaneOps: CoordinatorPaneOps = {
   foregroundPrograms,
   createTab: (workspaceId, label, cwd, env) => createTab(workspaceId, label, cwd, false, HERDR_SOCKET, env),
   splitTargetPane: (paneId, cwd, env) => splitTargetPane(paneId, cwd, "right", false, HERDR_SOCKET, env),
-  createWorkspacePane: (cwd, label, env) => createWorkspacePane(cwd, label, HERDR_SOCKET, env),
-};
+  createWorkspacePane: (cwd, label, env, tabLabel) =>
+    createWorkspacePane(cwd, label, HERDR_SOCKET, env, tabLabel ?? COORDINATOR_TAB_LABEL),
+});
 
 async function startCoordinatorIn(
   ws: WorkstreamView,
@@ -1311,18 +1320,21 @@ async function startCoordinatorIn(
 ): Promise<string> {
   const cwd = main?.projects[0] ?? members.find((a) => a.projects[0])?.projects[0] ?? null;
   // Never the workspace's focused tab (often "workers"): the previous coordinator's pane or the coordinator tab.
-  const { pane, where } = await coordinatorPane(coordinatorPaneOps, {
-    workspaceId: mainWorkspace(members),
-    workspaceName: ws.name,
-    cwd,
-    env: coordinatorPaneEnv(roleDefaults, kind),
-    previous,
-  });
-  // A reused pane can still hold the previous coordinator's herdr name: retry with a suffix like rotation does.
-  const name = await startWorkerWithRetries(
-    (candidate) => startAgent(pane, candidate, kind, coordinatorLaunchArgs(roleDefaults, kind), HERDR_SOCKET),
-    roleAgentName("coord", ws.name),
-    pane,
+  // A reused pane or moved-from bare shell can still hold the previous coordinator's herdr name: retry with a suffix.
+  const { pane, where, name } = await placeAndStartCoordinator(
+    {
+      ...coordinatorPaneOps,
+      startAgent: (paneId, candidate) =>
+        startAgent(paneId, candidate, kind, coordinatorLaunchArgs(roleDefaults, kind), HERDR_SOCKET),
+    },
+    {
+      workspaceId: mainWorkspace(members),
+      workspaceName: ws.name,
+      cwd,
+      env: coordinatorPaneEnv(roleDefaults, kind),
+      previous,
+      baseName: roleAgentName("coord", ws.name),
+    },
   );
   // Store it on the workstream once the registry knows the new agent (it appears on the next scan).
   let stored = false;
@@ -1425,7 +1437,7 @@ async function rotateCoordinator(
     });
 
     // Verified now, while the coordinator still runs: a stopped Codex coordinator cannot be verified later.
-    restoreSid = restorableSession(current, codexThreadNames());
+    restoreSid = restorableSession(current, codexThreadNames(), snapshot.agents);
     await resetPaneToShell(pane, {
       expectedKind: kind,
       expectedSessionId: current.herdr?.agentSession ?? undefined,
@@ -1533,6 +1545,8 @@ async function restoreAfterFailedRotation(wsId: string, wsName: string, previous
         const entry = snapshot.workstreams?.find((w) => w.id === wsId);
         if (entry) entry.coordinatorId = entry.orchestratorId = agentId;
       },
+      pause: () => new Promise((r) => setTimeout(r, 500)),
+      maxRefreshAttempts: 10,
     },
     { previousId, pane, kind, baseName: roleAgentName("coord", wsName), sid, args },
   );

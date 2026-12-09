@@ -1,32 +1,88 @@
-import { titleName } from "./codexThreads.ts";
+import type { AgentView } from "../shared/types.ts";
+import { codexPaneSession, titleName } from "./codexThreads.ts";
 import { startWorkerWithRetries } from "./dispatch.ts";
 import { startInFreshShell } from "./herdr.ts";
 
 /** What rotation knows about the live coordinator before it resets the pane. */
 export interface LiveCoordinatorIdentity {
   kind: string;
+  source?: string;
+  title?: string;
+  stopped?: unknown;
+  sessionUnknown?: boolean;
   session?: { id: string } | null;
-  herdr?: { agentSession: string | null; terminalTitle?: string } | null;
+  herdr?: { paneId?: string; agentSession: string | null; terminalTitle?: string } | null;
+}
+
+function toCodexView(agent: LiveCoordinatorIdentity, fallbackPaneId: string): AgentView {
+  const paneId = agent.herdr?.paneId || fallbackPaneId;
+  return {
+    source: (agent.source ?? "herdr") as AgentView["source"],
+    stopped: agent.stopped as AgentView["stopped"],
+    kind: agent.kind,
+    title: agent.title ?? "",
+    herdr: agent.herdr
+      ? ({
+          paneId,
+          agentSession: agent.herdr.agentSession,
+          terminalTitle: agent.herdr.terminalTitle,
+        } as AgentView["herdr"])
+      : undefined,
+  } as AgentView;
 }
 
 /**
  * The session a failed rotation may resume, verified while the coordinator still runs; null when it
  * cannot be verified. herdr's Codex session ID can name another thread (all Codex agents share one
- * daemon), so we prefer the reconciled `session.id` (falling back to `herdr.agentSession`) and for
- * Codex require the thread's name to match the live pane title. The check must happen before the
- * reset: a stopped coordinator keeps only its herdr launch name as title, which never matches.
+ * daemon), and thread titles are not unique. For Codex, we accept either a resolved `session.id`
+ * whose indexed thread name matches the live pane title, or a unique, pane-verified match from
+ * `codexPaneSession` (unique in `session_index.jsonl` and unique across live herdr Codex panes).
+ * Otherwise we fail closed. The check must happen before the reset: a stopped coordinator keeps only
+ * its herdr launch name as title, which never matches.
  */
-export function restorableSession(live: LiveCoordinatorIdentity, codexNames: ReadonlyMap<string, string>): string | null {
-  const candidates = [live.session?.id, live.herdr?.agentSession].filter((s): s is string => typeof s === "string" && s.length > 0);
-  if (candidates.length === 0) return null;
-  if (live.kind !== "codex") return candidates[0]!;
-  const actual = titleName(live.herdr?.terminalTitle ?? "").trim();
-  if (!actual) return null;
-  for (const sid of candidates) {
-    const expected = codexNames.get(sid)?.trim();
-    if (expected && expected === actual) return sid;
+export function restorableSession(
+  live: LiveCoordinatorIdentity,
+  codexNames: ReadonlyMap<string, string>,
+  liveAgents?: readonly LiveCoordinatorIdentity[],
+): string | null {
+  if (live.stopped) return null;
+  if (live.kind !== "codex") {
+    const sid = [live.session?.id, live.herdr?.agentSession].find((s): s is string => typeof s === "string" && s.length > 0);
+    return sid ?? null;
   }
-  return null;
+  if (!live.herdr) return null;
+  const actual = titleName(live.herdr.terminalTitle ?? "").trim();
+  if (!actual) return null;
+  const paneId = live.herdr.paneId;
+  if (paneId && (live.title === paneId || live.title === `herdr:${paneId}` || actual === paneId || actual === `herdr:${paneId}`)) {
+    return null;
+  }
+
+  // Resolved session ID: verify its indexed thread name still matches this pane's live title.
+  const resolvedId = !live.sessionUnknown && typeof live.session?.id === "string" && live.session.id.length > 0 ? live.session.id : null;
+  if (resolvedId) {
+    const expected = codexNames.get(resolvedId)?.trim();
+    return expected && expected === actual ? resolvedId : null;
+  }
+
+  // No resolved session ID: require a unique match across both session_index.jsonl and live Codex panes.
+  const liveView = toCodexView(live, "<coordinator-pane>");
+  let pool: AgentView[];
+  if (liveAgents) {
+    let included = false;
+    pool = liveAgents.map((a, idx) => {
+      if (a === live || (paneId && a.herdr?.paneId === paneId)) {
+        included = true;
+        return liveView;
+      }
+      return toCodexView(a, `<pane-${idx}>`);
+    });
+    if (!included) pool.push(liveView);
+  } else {
+    pool = [liveView];
+  }
+  const match = codexPaneSession(liveView, pool, codexNames);
+  return match.status === "matched" ? match.sessionId : null;
 }
 
 /** The herdr calls a restore needs. Injected so tests can run without herdr. */
@@ -116,6 +172,10 @@ export interface RestoreAfterFailedRotationOps extends RestoreOps {
   getCoordinatorId: () => string | null;
   refresh: () => Promise<readonly RestoredAgentCandidate[]>;
   setCoordinator: (agentId: string) => void;
+  /** Optional pause between refresh retries while waiting for the resumed coordinator to appear. */
+  pause?: () => Promise<void>;
+  /** Maximum number of refresh scans to confirm the coordinator binding (default 5). */
+  maxRefreshAttempts?: number;
 }
 
 export interface RestoreAfterFailedRotationInput {
@@ -130,7 +190,8 @@ export interface RestoreAfterFailedRotationInput {
 /**
  * Resumes the previous coordinator session after a failed rotation reset and rebinds `coordinator_id`
  * if reconcile assigned a new registry row. Refuses to launch anything if the workstream's coordinator
- * binding already changed away from `previousId`.
+ * binding already changed away from `previousId`, and only reports `restored: true` after a live
+ * coordinator match is discovered and the workstream's binding is confirmed.
  */
 export async function restoreAndRebindCoordinator(
   ops: RestoreAfterFailedRotationOps,
@@ -150,15 +211,42 @@ export async function restoreAndRebindCoordinator(
       args: input.args,
     });
     if (!r.restored) return { restored: false, note: `the previous session was not resumed: ${r.why}`, reboundTo: null };
-    const agents = await ops.refresh();
-    const agent = findRestoredCoordinator(agents, input.pane, input.kind, r.name, input.sid);
-    let reboundTo: string | null = null;
-    if (agent && agent.id !== input.previousId && ops.getCoordinatorId() === input.previousId) {
-      ops.setCoordinator(agent.id);
-      reboundTo = agent.id;
-    }
     const label = input.kind === "agy" ? "agy-cli" : input.kind;
-    return { restored: true, note: `resumed the previous ${label} session ${input.sid} in ${input.pane}`, reboundTo };
+    const maxAttempts = Math.max(1, ops.maxRefreshAttempts ?? 5);
+    const pause = ops.pause ?? (() => new Promise<void>((resolve) => setTimeout(resolve, 100)));
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      const agents = await ops.refresh();
+      const agent = findRestoredCoordinator(agents, input.pane, input.kind, r.name, input.sid);
+      if (agent) {
+        const currentCoord = ops.getCoordinatorId();
+        if (currentCoord !== input.previousId && currentCoord !== agent.id) {
+          return {
+            restored: false,
+            note: `resumed the previous ${label} session ${input.sid} in ${input.pane}, but the coordinator binding changed before rebinding could be confirmed`,
+            reboundTo: null,
+          };
+        }
+        let reboundTo: string | null = null;
+        if (agent.id !== input.previousId) {
+          ops.setCoordinator(agent.id);
+          reboundTo = agent.id;
+        }
+        if (ops.getCoordinatorId() !== agent.id) {
+          return {
+            restored: false,
+            note: `resumed the previous ${label} session ${input.sid} in ${input.pane}, but confirming the coordinator binding failed`,
+            reboundTo: null,
+          };
+        }
+        return { restored: true, note: `resumed the previous ${label} session ${input.sid} in ${input.pane}`, reboundTo };
+      }
+      if (attempt < maxAttempts) await pause();
+    }
+    return {
+      restored: false,
+      note: `resumed the previous ${label} session ${input.sid} in ${input.pane}, but the coordinator binding could not be verified in the registry`,
+      reboundTo: null,
+    };
   } catch (restoreErr) {
     return {
       restored: false,

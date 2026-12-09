@@ -1034,21 +1034,25 @@ const STALE_NAME_RETRIES = 3;
 /**
  * Starts a worker agent and returns the name it got. A pane that was just split can still be
  * loading its shell, so herdr refuses with agent_pane_busy: wait that out (startInFreshShell, up
- * to 5 s). A name left on the terminal by an exited agent in this same pane: retry with -r1..-r3.
+ * to 5 s). A name left on the terminal by an exited agent in this same pane (or a verified stale
+ * pane in `staleNamePanes`, such as a previous coordinator's bare shell after moving tabs): retry
+ * with -r1..-r3.
  */
 export async function startWorkerWithRetries(
   start: (name: string) => Promise<void>,
   baseName: string,
   paneId: string,
   waitForShell: (launch: () => Promise<void>) => Promise<void> = startInFreshShell,
+  staleNamePanes: readonly string[] = [],
 ): Promise<string> {
+  const allowedPanes = [paneId, ...staleNamePanes];
   let name = baseName;
   for (let attempt = 1; ; attempt++) {
     try {
       await waitForShell(() => start(name));
       return name;
     } catch (err) {
-      if (attempt > STALE_NAME_RETRIES || !nameTakenOnlyByPane(err, paneId)) throw err;
+      if (attempt > STALE_NAME_RETRIES || !nameTakenOnlyByPanes(err, allowedPanes)) throw err;
       name = retryWorkerName(baseName, attempt);
     }
   }
@@ -1065,14 +1069,25 @@ export function slotForPane(slots: readonly DispatchSlot[], pane: string): Dispa
 }
 
 /**
+ * True when herdr refused a start with agent_name_taken and every holder of the name is in `paneIds`.
+ * herdr keeps an exited agent's launch name on its old terminal, so restarting in place or moving a
+ * stopped coordinator to another pane hits the stale name held by the destination or old bare shell.
+ */
+export function nameTakenOnlyByPanes(err: unknown, paneIds: readonly string[]): boolean {
+  if (!(err instanceof HerdrError) || err.code !== "agent_name_taken") return false;
+  const allowed = new Set(paneIds.filter(Boolean));
+  if (allowed.size === 0) return false;
+  const panes = [...err.message.matchAll(/pane_id=(\S+)/g)].map((m) => m[1]);
+  return panes.length > 0 && panes.every((p) => typeof p === "string" && allowed.has(p));
+}
+
+/**
  * True when herdr refused a start with agent_name_taken and every holder of the name is `paneId`
  * itself. herdr keeps a worker's name on its pane's terminal after the agent exits, so a restart
  * in place hits its own stale name.
  */
 export function nameTakenOnlyByPane(err: unknown, paneId: string): boolean {
-  if (!(err instanceof HerdrError) || err.code !== "agent_name_taken") return false;
-  const panes = [...err.message.matchAll(/pane_id=(\S+)/g)].map((m) => m[1]);
-  return panes.length > 0 && panes.every((p) => p === paneId);
+  return nameTakenOnlyByPanes(err, [paneId]);
 }
 
 /** The name for restart attempt `attempt` (1, 2, ...): the base name with a numbered suffix, at most 32 characters. */

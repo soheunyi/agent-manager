@@ -1,4 +1,5 @@
-import { WORKERS_TAB_LABEL } from "./dispatch.ts";
+import { startWorkerWithRetries, WORKERS_TAB_LABEL } from "./dispatch.ts";
+import { startInFreshShell } from "./herdr.ts";
 import { coordinatorHerdrKind } from "./roleDefaults.ts";
 
 /** Label of the herdr tab that holds a workstream's coordinator. */
@@ -13,9 +14,45 @@ export interface CoordinatorPaneOps {
   getAgent: (paneId: string) => Promise<{ agent?: string | null; name?: string | null; agent_session?: { value: string } | null } | null>;
   /** Program names (argv[0] base names) of the pane's foreground processes, or null if unknown. */
   foregroundPrograms: (paneId: string) => Promise<string[] | null>;
+  /**
+   * Verified shell environment of an existing pane (or null if unknown/unverified).
+   * When present, pane reuse for non-empty `input.env` (e.g. AGY_CLI_AUTO_COMPACT_OVERRIDE)
+   * requires every requested key/value to match.
+   */
+  paneEnv?: (paneId: string) => Promise<Record<string, string> | null>;
   createTab: (workspaceId: string, label: string, cwd: string | null, env: Record<string, string>) => Promise<{ root_pane: { pane_id: string } }>;
   splitTargetPane: (paneId: string, cwd: string | null, env: Record<string, string>) => Promise<{ pane_id: string }>;
-  createWorkspacePane: (cwd: string | null, label: string | null, env: Record<string, string>) => Promise<string>;
+  createWorkspacePane: (cwd: string | null, label: string | null, env: Record<string, string>, tabLabel?: string) => Promise<string>;
+}
+
+/**
+ * Wraps `CoordinatorPaneOps` to record the shell env passed when creating coordinator panes and expose
+ * `paneEnv` so pane reuse fails closed unless every requested env entry (such as
+ * `AGY_CLI_AUTO_COMPACT_OVERRIDE`) is verified to match.
+ */
+export function withCoordinatorPaneEnvTracking(
+  ops: CoordinatorPaneOps,
+  knownEnvs: Map<string, Record<string, string>> = new Map(),
+): CoordinatorPaneOps {
+  return {
+    ...ops,
+    paneEnv: async (paneId) => knownEnvs.get(paneId) ?? null,
+    createTab: async (workspaceId, label, cwd, env) => {
+      const created = await ops.createTab(workspaceId, label, cwd, env);
+      knownEnvs.set(created.root_pane.pane_id, { ...env });
+      return created;
+    },
+    splitTargetPane: async (paneId, cwd, env) => {
+      const split = await ops.splitTargetPane(paneId, cwd, env);
+      knownEnvs.set(split.pane_id, { ...env });
+      return split;
+    },
+    createWorkspacePane: async (cwd, label, env, tabLabel) => {
+      const paneId = await ops.createWorkspacePane(cwd, label, env, tabLabel);
+      knownEnvs.set(paneId, { ...env });
+      return paneId;
+    },
+  };
 }
 
 /** The coordinator that the new one replaces: its last pane and how herdr knew it. */
@@ -39,6 +76,8 @@ export interface CoordinatorPanePick {
   where: string;
   /** True when the pane existed before (a shell that may still hold a stale herdr agent name). */
   reused: boolean;
+  /** Verified bare-shell panes (such as a moved-from legacy coordinator pane) that may still hold the old launch name in herdr. */
+  staleNamePanes?: string[];
 }
 
 /**
@@ -162,9 +201,18 @@ export async function coordinatorPane(ops: CoordinatorPaneOps, input: Coordinato
     spaces.find((w) => input.workspaceName && w.label === input.workspaceName);
 
   // If the new coordinator requires pane-creation env (e.g. agy's AGY_CLI_AUTO_COMPACT_OVERRIDE), only
-  // reuse prevPane when it already ran agy; otherwise split/create a fresh pane so herdr applies env.
+  // reuse prevPane when its shell environment is verified to match; otherwise split/create a fresh pane.
   const needsPaneEnv = Object.keys(input.env).length > 0;
-  const canReusePrevEnv = !needsPaneEnv || prevKind === "agy";
+  let canReusePrevEnv = !needsPaneEnv;
+  if (needsPaneEnv && reusePrev && prevPane) {
+    if (ops.paneEnv) {
+      const actualEnv = await ops.paneEnv(prevPane.pane_id).catch(() => null);
+      canReusePrevEnv = actualEnv !== null && Object.entries(input.env).every(([k, v]) => actualEnv[k] === v);
+    } else {
+      // Legacy callers/mocks without paneEnv fall back to previous-kind check; production wires paneEnv.
+      canReusePrevEnv = prevKind === "agy";
+    }
+  }
 
   if (reusePrev && prevPane && canReusePrevEnv) {
     // Fail closed when tabs cannot be listed or the pane's tab is unknown: never risk reusing a workers-tab pane.
@@ -175,9 +223,21 @@ export async function coordinatorPane(ops: CoordinatorPaneOps, input: Coordinato
     }
   }
 
+  // When moving away from a verified bare-shell previous pane (e.g. out of the legacy workers tab or
+  // because agy needs a fresh env pane), herdr may still retain the old coordinator launch name on it.
+  const staleNamePanes = reusePrev && prevPane ? [prevPane.pane_id] : [];
+  const staleField = staleNamePanes.length > 0 ? { staleNamePanes } : {};
+
   if (!found) {
-    const pane = await ops.createWorkspacePane(input.cwd, input.workspaceName || null, input.env);
-    return { pane, where: input.workspaceName ? `a new workspace "${input.workspaceName}"` : "a new workspace", reused: false };
+    const pane = await ops.createWorkspacePane(input.cwd, input.workspaceName || null, input.env, COORDINATOR_TAB_LABEL);
+    return {
+      pane,
+      where: input.workspaceName
+        ? `the "${COORDINATOR_TAB_LABEL}" tab of a new workspace "${input.workspaceName}"`
+        : `the "${COORDINATOR_TAB_LABEL}" tab of a new workspace`,
+      reused: false,
+      ...staleField,
+    };
   }
   const wsLabel = found.label || found.workspace_id;
   const tabs = await ops.listTabs(found.workspace_id);
@@ -188,15 +248,52 @@ export async function coordinatorPane(ops: CoordinatorPaneOps, input: Coordinato
       for (const p of tabPanes) {
         if (p.agent) continue;
         if (!isKnownBareShell(await ops.foregroundPrograms(p.pane_id).catch(() => null))) continue;
-        return { pane: p.pane_id, where: `a free pane in the "${COORDINATOR_TAB_LABEL}" tab of workspace ${wsLabel}`, reused: true };
+        return {
+          pane: p.pane_id,
+          where: `a free pane in the "${COORDINATOR_TAB_LABEL}" tab of workspace ${wsLabel}`,
+          reused: true,
+          ...staleField,
+        };
       }
     }
     const target = tabPanes[0];
     if (target) {
       const split = await ops.splitTargetPane(target.pane_id, input.cwd, input.env);
-      return { pane: split.pane_id, where: `a new pane in the "${COORDINATOR_TAB_LABEL}" tab of workspace ${wsLabel}`, reused: false };
+      return {
+        pane: split.pane_id,
+        where: `a new pane in the "${COORDINATOR_TAB_LABEL}" tab of workspace ${wsLabel}`,
+        reused: false,
+        ...staleField,
+      };
     }
   }
   const created = await ops.createTab(found.workspace_id, COORDINATOR_TAB_LABEL, input.cwd, input.env);
-  return { pane: created.root_pane.pane_id, where: `a new "${COORDINATOR_TAB_LABEL}" tab in workspace ${wsLabel}`, reused: false };
+  return {
+    pane: created.root_pane.pane_id,
+    where: `a new "${COORDINATOR_TAB_LABEL}" tab in workspace ${wsLabel}`,
+    reused: false,
+    ...staleField,
+  };
+}
+
+/**
+ * Picks a coordinator pane and starts the coordinator in it, retrying with a numbered suffix when
+ * herdr reports `agent_name_taken` held only by the destination pane or a moved-from bare-shell pane.
+ */
+export async function placeAndStartCoordinator(
+  ops: CoordinatorPaneOps & {
+    startAgent: (paneId: string, name: string) => Promise<void>;
+    waitForShell?: (launch: () => Promise<void>) => Promise<void>;
+  },
+  input: CoordinatorPaneInput & { baseName: string },
+): Promise<CoordinatorPanePick & { name: string }> {
+  const pick = await coordinatorPane(ops, input);
+  const name = await startWorkerWithRetries(
+    (candidate) => ops.startAgent(pick.pane, candidate),
+    input.baseName,
+    pick.pane,
+    ops.waitForShell ?? startInFreshShell,
+    pick.staleNamePanes ?? [],
+  );
+  return { ...pick, name };
 }
