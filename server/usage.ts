@@ -341,7 +341,7 @@ function commandOutputAuthError(provider: string, output: string, outcome: Comma
   const statusOutage = result.status === 503 || (isObj(error) && error.status === 503);
   // A primary service failure can explain a generic fallback result. A quota
   // note in the fallback cannot override the provider's primary rejection.
-  const primaryDetail = errorText.trim().replace(/^(?:auth(?:entication)? (?:error|failed)|error):[ \t]*/i, "");
+  const primaryDetail = errorText.trim().replace(/^(?:auth(?:entication)? (?:error|failed)|(?:(?:api|http) )?error):[ \t]*/i, "");
   const primaryOutage = statusOutage || /^(?:(?:HTTP )?503\b|(?:authentication(?: service)?|service) (?:unavailable|outage)\b)/i.test(primaryDetail);
   if ((failedResponse && result.status === 401) ||
       (isObj(error) && (error.status === 401 || error.code === "unauthorized" || (!primaryOutage && error.type === "authentication_error")))) {

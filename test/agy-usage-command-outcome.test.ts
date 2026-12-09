@@ -7,6 +7,9 @@ it.each([
   { label: "plain text on success", stdout: 'Claude CLI returned: "Not logged in"', exit: 0, blocked: false },
   { label: "successful result without quota", stdout: '{"status":"SUCCESS","result":"Not logged in"}', exit: 0, blocked: false },
   { label: "explicit error on success", stdout: '{"error":{"status":401}}', exit: 0, blocked: true },
+  { label: "Agy error field despite a zero exit", stdout: '{"status":"ERROR","error":"Not logged in","response":""}', exit: 0, blocked: true },
+  { label: "Agy error field on command failure", stdout: '{"status":"ERROR","error":"Not logged in","response":""}', exit: 1, blocked: true },
+  { label: "unrelated response on an Agy failure", stdout: '{"status":"ERROR","error":"trajectory not found","response":"Not logged in"}', exit: 1, blocked: false },
   { label: "rejected command", stdout: "Not logged in", exit: 1, blocked: true },
 ])("keeps direct and verified Agy readings consistent for $label", async ({ stdout, exit, blocked }) => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "am-agy-outcome-"));
