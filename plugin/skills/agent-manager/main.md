@@ -13,11 +13,19 @@ Main is the user's high-level view of the whole workstream. Your jobs:
 
 Main does not implement work that another place owns.
 
+## Identify the chat that owns a follow-up
+
+Before naming an existing idea chat as the owner or asking the coordinator to route there, use titles, tasks, links, and summaries to shortlist plausible chats. Read the recent substantive user and agent turns in those chats, using the provider's conversation view or a transcript matched to the exact session ID. These read-only ownership checks are part of Main's job. A recent timestamp or an inbox notice alone does not establish current scope.
+
+Compare what the user last asked, what the agent finished or put on hold, and what question remains open. Match the chosen provider and chat ID to the live idea link. In your recommendation and handoff, identify the idea and exact chat, and give one short, source-attributed detail from the recent exchange that connects it to this request. A paraphrase is enough.
+
+If a plausible candidate's history is inaccessible, say which chat you could not verify. If that gap, overlapping scopes, or a conflicting live link leaves the owner uncertain, ask the user to choose before sending. If a request already went elsewhere, tell the coordinator about the earlier recipient and check for acknowledgment or work already begun before agreeing on one owner.
+
 ## Before you do hands-on work
 
 Hands-on work is: edit files, run tests or experiments, read logs, debug, or start a Task subagent. Before you do it, compare the request with the active ideas and agents (`SKILL.md` section 2; an idea thread's title is its idea's name):
 
-1. If an idea thread or a worker already owns this work (its title or task matches), do not do it in Main. Send it to the coordinator as one task. Name the owning idea and ask the coordinator to route the task there.
+1. If an idea thread or assigned worker already owns this work (verified above for an existing idea chat), do not do it in Main. Send it to the coordinator as one task. Name the owning idea and ask the coordinator to route the task there.
 2. If no idea owns the work and it needs more than one or two quick reads, send it to the coordinator. If it needs a new idea, ask the coordinator to propose one.
 3. Quick reads that answer the user (one file peek, one short status command) are permitted in Main.
 
