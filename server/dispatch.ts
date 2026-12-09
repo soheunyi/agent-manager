@@ -1253,8 +1253,7 @@ export interface SlotReservation {
  *    - The pane was observed `"working"`/`"blocked"` after reservation (`observedWorking = true`) and
  *      later reports `"idle"` or `"done"` with `turnEnded !== false` and no waiting message.
  *    - The pane reports `"idle"` or `"done"` (with `turnEnded !== false`, no waiting message) and its
- *      `idleSince` strictly advances past `baseline.idleSince` (or `> reservedAt` when `baseline.idleSince`
- *      was null / it is a `new-slot`).
+ *      `idleSince` is later than both the reservation timestamp and the original idle observation.
  * 3. Conservative `"failed_occupied"` reservations from partial executor failures follow the same fresh
  *    observation release rules (recovery to post-failure idle/done, stopped, or closed), or can be
  *    cleared explicitly via `release(workstreamId, paneId)` after external pane cleanup.
@@ -1410,9 +1409,7 @@ export class DispatchCoordinator {
 
       if (snap.state === "idle" || snap.state === "done") {
         const turnReady = snap.turnEnded !== false && !snap.waitingMessage && (snap.waitingMessages ?? 0) === 0;
-        const idleBaseline = res.restorePhase === "assigned"
-          ? res.reservedAt
-          : res.baseline?.idleSince ?? res.reservedAt;
+        const idleBaseline = Math.max(res.reservedAt, res.baseline?.idleSince ?? res.reservedAt);
         const advancedPastBaseline = snap.idleSince !== null && snap.idleSince > idleBaseline;
 
         if (turnReady && (res.observedWorking || advancedPastBaseline)) {
@@ -1656,9 +1653,8 @@ export class DispatchCoordinator {
 
       assigned = true;
       const promptText = buildDispatchPrompt(ctx.request.brief, decision.handoff);
-      // The refreshed registry may already contain an idle event from CLI startup.
-      // Only a later turn can complete the reservation for this brief.
-      if (restore) reservedAt = this.executor.now?.() ?? ctx.now;
+      // Binding observes the new CLI idle before it receives its first prompt.
+      reservedAt = this.executor.now?.() ?? ctx.now;
       await this.executor.prompt(paneId, promptText);
     } catch (err) {
       if (restore && err instanceof DispatchError && err.code === "restore_conflict") throw err;
@@ -1810,13 +1806,6 @@ export class DispatchCoordinator {
       const waitingAhead = this.queue.list(input.workstreamId).some(item => !deferred.has(item.id));
 
       const effectiveSlots = this.reconcile(input.workstreamId, input.slots);
-      if (input.request.reviewAuthor) {
-        const activeReviews = effectiveSlots.filter((slot) =>
-          slot.state !== "stopped" && !isSlotAvailable(slot) && slotLastTaskMeta(slot).label?.startsWith("review-pr-"));
-        if (activeReviews.length >= 2) {
-          throw new DispatchError(409, "review_deferred", "review deferred: two review workers are active");
-        }
-      }
       if (input.request.restore) this.executor.verifyRestore?.(input.request.restore, input.request.idea);
       const decision = decideDispatch({
         slots: effectiveSlots,
@@ -1828,9 +1817,9 @@ export class DispatchCoordinator {
         defaults: this.defaults,
       });
 
-      // The next wake retries reviews. Never enqueue one or split a new pane for it.
-      if (input.request.reviewAuthor && (decision.action !== "fresh-session" || waitingAhead)) {
-        throw new DispatchError(409, "review_deferred", "review deferred: waiting for a free dispatched pane");
+      // The review ledger retries on wake. Keep one queue entry per head and respect older work.
+      if (input.request.reviewAuthor && (decision.action === "queue" || waitingAhead)) {
+        throw new DispatchError(409, "review_deferred", "review deferred: waiting for worker capacity");
       }
 
       // Keep strict FIFO order if prior queued items are still waiting ahead of this arrival.

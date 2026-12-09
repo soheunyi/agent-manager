@@ -9,7 +9,7 @@ import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { expect, it, vi } from "vitest";
 import { ideaAction, type ActionContext } from "../server/actions.ts";
-import { decideDispatch, DispatchCoordinator, type DispatchSlot, type WorkerKind } from "../server/dispatch.ts";
+import { decideDispatch, type DispatchSlot, type WorkerKind } from "../server/dispatch.ts";
 import { Registry, RegistryError } from "../server/registry.ts";
 import type { ProviderUsage } from "../shared/types.ts";
 import { herdrView, view } from "./helpers.ts";
@@ -36,25 +36,11 @@ it("requires a fresh independent provider, allowing own-provider fallback only f
   expect(() => pick(3, 0, 99, { stale: true })).toThrow(/deferred/);
 });
 
-it("uses a free managed pane and respects both caps without adding reviews to the queue", async () => {
-  const unused = vi.fn(async () => { throw Error("should not run"); });
-  const d = new DispatchCoordinator({ splitWorkerPane: unused, startInPane: unused, prompt: unused, assign: unused });
-  async function dispatch(slots: DispatchSlot[]) {
-    return d.dispatch({ workstreamId: "W", now: 1, slots, usage: [usage("claude", 50)], request });
-  }
-  await expect(dispatch([])).rejects.toThrow(/free dispatched pane/);
-  await expect(d.dispatch({ workstreamId: "W", now: 1, slots: [{ ...free, agentId: "implementer" }],
-    request: { ...request, reviewImplementer: "implementer" }, usage: [usage("claude", 50)] })).rejects.toThrow(/free dispatched pane/);
+it("keeps an idle implementer out of the reviewer's pane", () => {
   const choice = decideDispatch({ now: 1, request: { ...request, reviewImplementer: "implementer" },
     slots: [{ ...free, agentId: "implementer" }, { ...free, pane: "w1:p3", agentId: "independent" }],
     usage: [usage("claude", 50)] });
   expect(choice).toMatchObject({ action: "fresh-session", pane: "w1:p3", kind: "claude" });
-  const busy = Array.from({ length: 6 }, (_, i) => ({ ...free, state: "working", pane: "p" + i }));
-  await expect(dispatch(busy)).rejects.toThrow(/free dispatched pane/);
-  await expect(dispatch([free, ...busy.slice(0, 2).map(s => ({ ...s, lastTask: { label: request.label } }))]))
-    .rejects.toThrow(/two review workers/);
-  expect(d.queue.size("W")).toBe(0);
-  expect(unused).not.toHaveBeenCalled();
 });
 
 it("reconciles pending, ineligible and legacy ledger entries across wakes", async () => {
@@ -90,11 +76,11 @@ it("runs the skill wake through health, dispatch and public comment reconciliati
     queuedReviewWork: () => queuedLabel ? [{ label: queuedLabel, brief: "fix", at: Date.now() }] : [],
     workstreams: [{ id: ws.id, name: ws.name, mainId: null, threadIds: [owner.id], coordinatorId: agent.id }],
     dispatchWorker: async ({ request: task, nodeId }) => {
-      const choice = decideDispatch({ request: task, slots: [free], usage: [usage("agy", 66), usage("claude", 40)], now: Date.now() });
+      const choice = decideDispatch({ request: task, slots: briefs.length ? [free] : [], usage: [usage("agy", 66), usage("claude", 40)], now: Date.now() });
       expect(task.tier).toBe("heavy");
-      if (choice.action !== "fresh-session") throw Error("expected fresh review");
+      if (choice.action !== "fresh-session" && choice.action !== "new-slot") throw Error("expected fresh review");
       briefs.push({ text: task.brief, label: task.label, author: task.reviewAuthor! });
-      return { decision: choice.action, pane: choice.pane, agent: reviewer.id, label: task.label, idea: nodeId, kind: choice.kind, model: choice.model };
+      return { decision: choice.action, pane: choice.action === "new-slot" ? "w1:p5" : choice.pane, agent: reviewer.id, label: task.label, idea: nodeId, kind: choice.kind, model: choice.model };
     },
   };
   const repo = "soheunyi/agent-manager";
@@ -199,8 +185,9 @@ const {readFileSync} = require("node:fs");
     expect(briefs.map(b => b.author)).toEqual(["codex", "human"]);
     pulls[0]!.head.sha = sha("c");
     pulls[1]!.draft = true;
-    await wake();
-    expect(briefs).toHaveLength(2);
+    loseDispatch = true;
+    await expect(wake()).rejects.toThrow(/dispatch unconfirmed/);
+    expect(briefs).toHaveLength(3);
     login = "guest";
     await expect(finish(0)).rejects.toThrow(/signed in/);
     login = "soheunyi";
@@ -208,8 +195,8 @@ const {readFileSync} = require("node:fs");
     await expect(finish(0)).rejects.toThrow();
     await cli("begin", ticket(1));
     await finish(1);
-    loseDispatch = true;
-    await expect(wake()).rejects.toThrow(/dispatch unconfirmed/);
+    // Notice delivery succeeded but its HTTP response was lost; the next wake reconciles it.
+    await expect(wake()).rejects.toThrow(/HTTP Error 500/);
     await wake();
     expect(briefs).toHaveLength(3);
     expect(briefs[2]!.text).toContain(sha("c"));

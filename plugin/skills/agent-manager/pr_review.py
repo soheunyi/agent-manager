@@ -218,7 +218,7 @@ def dispatch(db, job, actor):
         result = idea(actor, "dispatch", reviewImplementer=origin and origin["implementer"],
                       label=label(dict(pr=job["pr"], ticket=ticket)), idea=node, reviewAuthor=author,
                       brief=brief(job["pr"], job["sha"], job["base"], ticket), **tier)
-        if result.get("decision") != "fresh-session":
+        if result.get("decision") not in ("fresh-session", "new-slot"):
             raise ValueError(f"unexpected review dispatch result for PR #{job['pr']}: {result}")
         if result.get("agent"):
             db.execute("insert or ignore into reviewers values(?,?)", (job["pr"], result["agent"]))
@@ -402,13 +402,12 @@ def wake(db, actor, requested=None):
             if job["state"] == "posting" or (job["state"] == "ready" and live):
                 publish(db, job)
             elif job["state"] == "pending" and live:
-                count = db.execute("select count(*) from heads where state in ('reserved','running')").fetchone()[0]
                 comment = posted(job["pr"], job["sha"])
                 if comment:
                     remember(db, job, comment)
                 elif job["sha"] != live["head"]["sha"]:
                     db.execute("update heads set state='superseded' where pr=? and sha=?", (job["pr"], job["sha"]))
-                elif count < 2:
+                else:
                     dispatch(db, job, actor)
     # Old ledgers discarded the URL/body. Recover from the public SHA marker once.
     for job in db.execute("select h.* from heads h left join reviews r using(pr,sha) where h.state='done' and r.pr is null").fetchall():
