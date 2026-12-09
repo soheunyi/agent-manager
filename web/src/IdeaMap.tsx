@@ -24,6 +24,7 @@ import { IDEA_STATUSES, type AgentView, type AttentionTriageSnapshot, type Board
 import { isHiddenHelper } from "../../shared/following.ts";
 import { resolveExplicitTranscriptSession } from "../../shared/triage.ts";
 import { resolveAgentDot } from "../../shared/statusDot.ts";
+import { coordinatorKindScope, effectiveCoordinatorKind, type CoordinatorKindPick, type CoordinatorStartKind } from "./coordinatorKind.ts";
 import { addWorkstreamThread, approveIdeaLink, continueHeldPeerRow, createIdea, createIdeaLink, deleteIdea, deleteIdeaLink, getIdea, ideaFindings, listMessages, markTriageRead, openAgent, patchAgent, patchIdea, patchWorkstream, resolveIdea, revokeIdeaLink, rotateCoordinator, sendIdea, startCoordinator } from "./api.ts";
 import { StatusDot } from "./StatusDot.tsx";
 import { ago } from "./format.ts";
@@ -540,7 +541,11 @@ export function IdeaMap(props: IdeaMapProps) {
     if (controlled) props.onSelectNode!(resolved);
     else setInternalOpen(resolved);
   };
-  const [kind, setKind] = useState("claude");
+  // Until the user picks one, preselect the kind of the coordinator being replaced (never silently switch provider).
+  // Scope the pick to (ws.id, orch.id, orch.kind) and clear on successful start so later restarts don't use a stale pick.
+  const orchKindScope = coordinatorKindScope(ws.id, orch);
+  const [pickedKind, setPickedKind] = useState<CoordinatorKindPick | null>(null);
+  const kind = effectiveCoordinatorKind(pickedKind, ws.id, orch);
   const [adding, setAdding] = useState(false);
   const [draft, setDraft] = useState("");
   const [starting, setStarting] = useState(false);
@@ -837,7 +842,11 @@ export function IdeaMap(props: IdeaMapProps) {
           ) : (
             <span className="no-coord" onClick={(e) => e.stopPropagation()}>
               {orch ? `Coordinator ${orch.title} is ${orch.stopped ? "stopped" : orch.herdr ? "read-only" : "not in herdr"} ·` : "No coordinator ·"}{" "}
-              <select aria-label="Coordinator kind" value={kind} onChange={(e) => setKind(e.target.value)}>
+              <select
+                aria-label="Coordinator kind"
+                value={kind}
+                onChange={(e) => setPickedKind({ forScope: orchKindScope, kind: e.target.value as CoordinatorStartKind })}
+              >
                 <option value="claude">claude</option>
                 <option value="codex">codex</option>
                 <option value="agy-cli">agy-cli</option>
@@ -849,7 +858,10 @@ export function IdeaMap(props: IdeaMapProps) {
                 onClick={() => {
                   setStarting(true);
                   startCoordinator(ws.id, kind)
-                    .then((r) => flash(`Opened: ${r.opened}`))
+                    .then((r) => {
+                      setPickedKind(null);
+                      flash(`Opened: ${r.opened}`);
+                    })
                     .catch((err: unknown) => flash(err instanceof Error ? err.message : String(err), true))
                     .finally(() => setStarting(false));
                 }}

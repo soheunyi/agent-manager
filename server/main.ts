@@ -31,6 +31,7 @@ import type { TimelineResponse } from "../shared/timeline.ts";
 import {
   createTab,
   createWorkspace,
+  createWorkspacePane,
   DEFAULT_SOCKET,
   focusAgent,
   getAgent,
@@ -46,7 +47,7 @@ import {
   promptAgent,
   readAgent,
   reportPaneTokens,
-  resetPaneToShell,
+  foregroundProgramNames,
   splitTargetPane,
   paneLayout,
   resizePane,
@@ -54,6 +55,19 @@ import {
   startAgent,
 } from "./herdr.ts";
 import { collect, finalizeKeys, herdrAgentToView, livePaneOf, stoppedHerdrView } from "./snapshot.ts";
+import {
+  COORDINATOR_TAB_LABEL,
+  coordinatorPaneOccupant,
+  CoordinatorStillRunningError,
+  placeAndStartCoordinator,
+  previousCoordinatorOf,
+  withCoordinatorPaneEnvTracking,
+  type CoordinatorPaneOps,
+  type PreviousCoordinator,
+} from "./coordinatorPlacement.ts";
+import { captureCoordinatorSession, freshCoordinatorId, replaceCoordinatorSession, stillOwnsPreviousSession, type CoordinatorSession } from "./coordinatorHandoff.ts";
+import { restorableSession, restoreAndRebindCoordinator } from "./coordinatorRestore.ts";
+import { codexThreadNames } from "./codexThreads.ts";
 import { readClaudeAppSessions } from "./sources/claudeApp.ts";
 import { codexThreadLoaded, sendCodexDirect } from "./codexDirect.ts";
 import { confirmClaudeNotice, queueCodexNotice, sendClaudeNotice, setMessageViewOrigin } from "./desktopNotice.ts";
@@ -67,7 +81,7 @@ import { readClaudeSubagents, subagentSessionIds } from "./sources/claudeSubagen
 import { loadOrCreateToken, tokenFromRequest, tokenMatches } from "./auth.ts";
 import { Registry, RegistryError, REGISTRY_FILE, applyRegistry, type MessageRow, type RegistryRow } from "./registry.ts";
 import { mirrorPlan, tokenAdoptions } from "./mirror.ts";
-import { mainWorkspace, openAgyChat, openOnMac, openTarget, paneInPlace, raiseHerdrTerminal, coordinatorReviveArgs, resumeStopped, snapshotOpenTarget, type WorkstreamPlace } from "./open.ts";
+import { mainWorkspace, openAgyChat, openOnMac, openTarget, raiseHerdrTerminal, coordinatorReviveArgs, resumeStopped, snapshotOpenTarget, type WorkstreamPlace } from "./open.ts";
 import { placeIndex, type PlaceIndex } from "../shared/places.ts";
 import { resolveExplicitTranscriptSession } from "../shared/triage.ts";
 import { subtreeAgents } from "../shared/tree.ts";
@@ -76,7 +90,7 @@ import { readUsage } from "./usage.ts";
 import { authAlertText, authAlerts, authErrorIn, mergeAuth, providerOfKind, type PaneAuth } from "./health.ts";
 import { applyReadOnlyCoordinators, codexReadOnlyIn, coordinatorReviveBlocker, coordinatorStoppedAlert } from "./health.ts";
 import { handoff, handleIdeaRequest, managerMessage, resolveAgentRef, sendIdeaToCoordinator, sendMessage, setTask, whoAmI, type ActionContext } from "./actions.ts";
-import { createDispatchRuntime, DispatchError } from "./dispatch.ts";
+import { createDispatchRuntime, DispatchError, startWorkerWithRetries } from "./dispatch.ts";
 import { loadRoleDefaults, coordinatorHerdrKind, coordinatorPaneEnv, type RoleKind } from "./roleDefaults.ts";
 import {
   buildCoordinatorHandoff,
@@ -84,7 +98,7 @@ import {
   CoordinatorRotationTracker,
   type CoordinatorHandoffWorker,
 } from "./coordinatorRotation.ts";
-import { launchCoordinator } from "./coordinatorLaunch.ts";
+import { startCoordinatorAgent } from "./coordinatorLaunch.ts";
 import { finishRotation, RotationPanes } from "./rotationHandoff.ts";
 import { buildMainHandoff, type MainHandoffResult } from "./mainHandoff.ts";
 import { HookContextTracker, shouldEmitHookContext, type WhoAmISummary } from "./hookContext.ts";
@@ -304,15 +318,11 @@ async function refresh(): Promise<void> {
     dispatchRuntime.followRotatedSessions();
     // Places (4.15): no herdr pane labels are read or written any more; the idea map and the
     // workstream's stored coordinator place every agent.
-    // herdr agents that exited stay visible as "stopped" for AM_MAX_AGE_HOURS (workstream threads always),
-    // so their workers keep their place in the tree. They are not reconciled: herdr no longer lists them.
-    const threadIds = new Set(registry.threadRows().map((r) => r.id));
-    const stoppedRows = new Map(registry.recentlyStoppedHerdr(now - MAX_AGE_MS).map((r) => [r.id, r]));
-    for (const id of threadIds) {
-      const r = registry.get(id);
-      if (r && r.source === "herdr" && r.ended_at !== null) stoppedRows.set(r.id, r);
-    }
-    const stopped = [...stoppedRows.values()].map((r) => {
+    // herdr agents that exited stay visible as "stopped" for AM_MAX_AGE_HOURS (workstream threads and
+    // bound coordinators always), so their workers and provider defaults stay intact. They are not
+    // reconciled: herdr no longer lists them.
+    const liveIds = new Set([...rows.values()].map((r) => r.id));
+    const stopped = registry.retainedStoppedHerdr(now - MAX_AGE_MS, liveIds).map((r) => {
       const v = stoppedHerdrView(r);
       rows.set(v.key, r);
       return v;
@@ -1321,9 +1331,9 @@ type AgentAction = "output" | "messages" | "prompt" | "open";
  */
 
 /**
- * Starts a coordinator for a workstream (4.14): a new pane in the workstream's herdr window, in the
+ * Starts a coordinator for a workstream (4.14): a pane in the workstream's coordinator tab (see coordinatorPane), in the
  * Main thread's folder; labelled coordinator under Main with herdr pane tokens (adopted like any agent's
- * labels); then one first prompt that names its job. Reuses paneInPlace, startAgent and the token path.
+ * labels); then one first prompt that names its job. Reuses startAgent and the token path.
  */
 /** Workstreams whose coordinator is being started now; a second start waits for the first. */
 const startingCoordinators = new Set<string>();
@@ -1341,9 +1351,11 @@ async function startCoordinator(wsId: string, product: unknown): Promise<string>
   if (current && livePaneOf(current) && !current.stopped && current.status !== "stopped") throw new RegistryError(409, `this workstream already has a coordinator: ${current.title}`);
   if (rotationTracker.isRotating(wsId) || startingCoordinators.has(wsId)) throw new RegistryError(409, "a coordinator for this workstream is starting already");
   startingCoordinators.add(wsId);
+  const previous = previousCoordinatorOf(current);
   try {
-    return await startCoordinatorIn(ws, kind, members, main);
+    return await startCoordinatorIn(ws, kind, members, main, previous);
   } catch (err) {
+    if (err instanceof CoordinatorStillRunningError) throw new RegistryError(409, err.message);
     if (err instanceof HerdrError) throw new RegistryError(502, `herdr could not finish coordinator setup: ${err.message}`);
     throw err;
   } finally {
@@ -1351,21 +1363,56 @@ async function startCoordinator(wsId: string, product: unknown): Promise<string>
   }
 }
 
-async function startCoordinatorIn(ws: WorkstreamView, kind: string, members: AgentView[], main: AgentView | null): Promise<string> {
+/** Program names of a pane's foreground processes, or null when herdr cannot say. */
+async function foregroundPrograms(paneId: string): Promise<string[] | null> {
+  const info = await getPaneProcessInfo(paneId, HERDR_SOCKET);
+  return foregroundProgramNames(info);
+}
+
+const coordinatorPaneOps: CoordinatorPaneOps = withCoordinatorPaneEnvTracking({
+  listWorkspaces: () => listWorkspaces(HERDR_SOCKET),
+  listTabs: (workspaceId) => listTabs(workspaceId, HERDR_SOCKET),
+  listPanes: (workspaceId) => listPanes(workspaceId, HERDR_SOCKET),
+  isReadOnlyCodexPane: async (pane) => !!codexReadOnlyIn(await readAgent(pane, 40, HERDR_SOCKET)),
+  getAgent: async (paneId) => coordinatorPaneOccupant(paneId, await listAgents(HERDR_SOCKET), codexThreadNames()),
+  foregroundPrograms,
+  createTab: (workspaceId, label, cwd, env) => createTab(workspaceId, label, cwd, false, HERDR_SOCKET, env),
+  splitTargetPane: (paneId, cwd, env) => splitTargetPane(paneId, cwd, "right", false, HERDR_SOCKET, env),
+  createWorkspacePane: (cwd, label, env, tabLabel) =>
+    createWorkspacePane(cwd, label, HERDR_SOCKET, env, tabLabel ?? COORDINATOR_TAB_LABEL),
+});
+
+async function startCoordinatorIn(
+  ws: WorkstreamView,
+  kind: string,
+  members: AgentView[],
+  main: AgentView | null,
+  previous: PreviousCoordinator | null,
+): Promise<string> {
   const cwd = main?.projects[0] ?? members.find((a) => a.projects[0])?.projects[0] ?? null;
-  const { pane, where } = await paneInPlace(
-    { name: ws.name, workspaceId: mainWorkspace(members) },
-    cwd,
-    HERDR_SOCKET,
-    coordinatorPaneEnv(roleDefaults, kind),
+  // Never the workspace's focused tab (often "workers"): the previous coordinator's pane or the coordinator tab.
+  // A reused pane or moved-from bare shell can still hold the previous coordinator's herdr name: retry with a suffix.
+  const { pane, where, name } = await placeAndStartCoordinator(
+    {
+      ...coordinatorPaneOps,
+      startAgent: (paneId, candidate) =>
+        startCoordinatorAgent(paneId, candidate, kind, roleDefaults, HERDR_SOCKET),
+    },
+    {
+      workspaceId: mainWorkspace(members),
+      workspaceName: ws.name,
+      cwd,
+      kind,
+      env: coordinatorPaneEnv(roleDefaults, kind),
+      previous,
+      baseName: roleAgentName("coord", ws.name),
+    },
   );
-  const name = roleAgentName("coord", ws.name);
-  await launchCoordinator("start", pane, name, kind, roleDefaults, HERDR_SOCKET);
   // Store it on the workstream once the registry knows the new agent (it appears on the next scan).
   let stored = false;
   for (let i = 0; i < 10 && !stored; i++) {
     await refresh();
-    const agent = snapshot.agents.find((a) => livePaneOf(a) === pane && a.id);
+    const agent = snapshot.agents.find((a) => livePaneOf(a) === pane && a.id && a.kind === kind && a.herdr?.name === name);
     if (agent) {
       registry.setCoordinator(ws.id, agent.id);
       stored = true;
@@ -1383,7 +1430,7 @@ async function startCoordinatorIn(ws: WorkstreamView, kind: string, members: Age
   await focusAgent(pane, HERDR_SOCKET);
   await raiseHerdrTerminal().catch(() => null);
   await refresh();
-  const startedOrch = snapshot.agents.find((a) => livePaneOf(a) === pane && a.id);
+  const startedOrch = snapshot.agents.find((a) => livePaneOf(a) === pane && a.id && a.kind === kind && a.herdr?.name === name);
   if (startedOrch) rotationTracker.observe(ws.id, startedOrch.id, Date.now());
   return `started a ${kind === "agy" ? "agy-cli" : kind} coordinator in ${where} (${pane})${stored ? "" : "; it is not stored on the workstream yet: set it in the root idea's panel"}`;
 }
@@ -1459,58 +1506,64 @@ async function rotateCoordinator(
       mainId: ws.mainId,
     });
 
-    await resetPaneToShell(pane, {
-      expectedKind: kind,
-      expectedSessionId: current.herdr?.agentSession ?? undefined,
-      expectedName: current.herdr?.name ?? undefined,
-      getAgent,
-      getPaneProcessInfo,
-      socketPath: HERDR_SOCKET,
-    });
+    const previous = captureCoordinatorSession(current, ws.name, codexThreadNames(), snapshot.agents);
+    const ownsPrevious = () => registry.getWorkstream(wsId)?.coordinator_id === previous.previousId &&
+      stillOwnsPreviousSession(previous, registry.get(previous.previousId));
+    await replaceCoordinatorSession(previous, {
+      listAgents: () => listAgents(HERDR_SOCKET),
+      codexNames: codexThreadNames,
+      ownsPrevious,
+      resetOptions: { getPaneProcessInfo, socketPath: HERDR_SOCKET },
+      recover: (identity) => restoreAfterFailedRotation(ws.id, identity),
+      replace: async () => {
+        await refresh(); // Observe the shell before the next launch can reuse its pane.
+        const name = await startWorkerWithRetries(
+          (candidate) => {
+            if (!ownsPrevious()) throw new RegistryError(409, "coordinator binding changed");
+            return startCoordinatorAgent(pane, candidate, kind, roleDefaults, HERDR_SOCKET);
+          },
+          previous.baseName,
+          pane,
+        );
 
-    await refresh(); // Observe the shell before the next launch can reuse its pane.
-    const name = await launchCoordinator("rotate", pane, roleAgentName("coord", ws.name), kind, roleDefaults, HERDR_SOCKET);
-
-    const bootPrompt =
-      `You are the coordinator of the workstream "${ws.name}" in the Agent Manager, in herdr pane ${pane}. ` +
-      `Coordinate its agents using the agent-manager skill: read its coordinator.md (dispatch and idea map). ` +
-      `Run the every-wake procedure in coordinator.md, then op:list and wait for instructions.\n\n${handoffText}`;
-    await finishRotation({
-      previousId: current.id,
-      ready: async () => { await waitForAgentReady(pane, { expectedKind: kind, expectedName: name, socketPath: HERDR_SOCKET }); },
-      findReplacement: async () => {
+        const bootPrompt =
+          `You are the coordinator of the workstream "${ws.name}" in the Agent Manager, in herdr pane ${pane}. ` +
+          `Coordinate its agents using the agent-manager skill: read its coordinator.md (dispatch and idea map). ` +
+          `Run the every-wake procedure in coordinator.md, then op:list and wait for instructions.\n\n${handoffText}`;
+        await finishRotation({
+          previousId: current.id,
+          ready: async () => { await waitForAgentReady(pane, { expectedKind: kind, expectedName: name, socketPath: HERDR_SOCKET }); },
+          findReplacement: async () => {
+            await refresh();
+            const agent = snapshot.agents.find((a) => livePaneOf(a) === pane && a.kind === current.kind && a.herdr?.name === name);
+            if (!agent || agent.id === current.id || registry.get(agent.id)?.ended_at !== null) return null;
+            const live = await getAgent(pane, HERDR_SOCKET);
+            return freshCoordinatorId(previous, name, agent, live, codexThreadNames, snapshot.agents);
+          },
+          bind: (id) => {
+            if (registry.getWorkstream(ws.id)?.coordinator_id !== current.id) throw new RegistryError(409, "coordinator binding changed");
+            registry.setCoordinator(ws.id, id);
+            newAgentId = id;
+          },
+          boot: async (id) => {
+            // The boot prompt can immediately call whoami. Publish the new binding before submission.
+            const entry = snapshot.workstreams?.find((w) => w.id === ws.id);
+            if (entry) entry.coordinatorId = entry.orchestratorId = id;
+            const log = (outcome: "submitted" | "error", error: string | null) =>
+              registry.logMessage({ from_agent_id: null, to_agent_id: id, text: bootPrompt, sent_at: Date.now(), via: "am", outcome, error });
+            try {
+              await promptAgent(pane, bootPrompt, HERDR_SOCKET);
+            } catch (err) {
+              log("error", err instanceof Error ? err.message : String(err));
+              throw err;
+            }
+            log("submitted", null);
+          },
+          pause: () => new Promise((resolve) => setTimeout(resolve, 500)),
+        });
         await refresh();
-        const agent = snapshot.agents.find((a) => livePaneOf(a) === pane && a.kind === current.kind && a.herdr?.name === name);
-        if (!agent || agent.id === current.id || registry.get(agent.id)?.ended_at !== null) return null;
-        const live = await getAgent(pane, HERDR_SOCKET);
-        if (live?.name !== name || live.agent !== kind || !live.interactive_ready || live.launch_pending ||
-            (live.agent_status !== "idle" && live.agent_status !== "done")) return null;
-        const sid = live.agent_session?.value;
-        if (sid && (sid === current.herdr?.agentSession || sid !== agent.herdr?.agentSession)) return null;
-        return agent.id;
       },
-      bind: (id) => {
-        if (registry.getWorkstream(ws.id)?.coordinator_id !== current.id) throw new RegistryError(409, "coordinator binding changed");
-        registry.setCoordinator(ws.id, id);
-        newAgentId = id;
-      },
-      boot: async (id) => {
-        // The boot prompt can immediately call whoami. Publish the new binding before submission.
-        const entry = snapshot.workstreams?.find((w) => w.id === ws.id);
-        if (entry) entry.coordinatorId = entry.orchestratorId = id;
-        const log = (outcome: "submitted" | "error", error: string | null) =>
-          registry.logMessage({ from_agent_id: null, to_agent_id: id, text: bootPrompt, sent_at: Date.now(), via: "am", outcome, error });
-        try {
-          await promptAgent(pane, bootPrompt, HERDR_SOCKET);
-        } catch (err) {
-          log("error", err instanceof Error ? err.message : String(err));
-          throw err;
-        }
-        log("submitted", null);
-      },
-      pause: () => new Promise((resolve) => setTimeout(resolve, 500)),
     });
-    await refresh();
     return {
       rotated: `rotated ${kind === "agy" ? "agy-cli" : kind} coordinator in ${pane} (${reason})`,
       pane,
@@ -1519,15 +1572,54 @@ async function rotateCoordinator(
     };
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
-    if (opts.automatic || newAgentId) {
-      void alertMain(snapshot, ws, `[Agent Manager] Coordinator rotation in ${pane} failed: ${detail}. Inspect the pane before retrying.`);
-    }
-    if (err instanceof HerdrError) throw new RegistryError(502, `herdr could not finish coordinator rotation: ${err.message}`);
+    void alertMain(snapshot, ws, `[Agent Manager] Coordinator rotation in ${pane} failed: ${detail}. Inspect the pane before retrying.`);
+    if (err instanceof HerdrError) throw new RegistryError(502, `herdr could not finish coordinator rotation: ${detail}`);
+    if (err instanceof RegistryError) throw new RegistryError(err.status, detail);
     throw err;
   } finally {
     rotationPanes.end(pane);
     rotationTracker.endRotation(wsId, newAgentId, Date.now());
   }
+}
+
+/**
+ * After a rotation reset the pane but started no verified fresh coordinator: resumes the previous
+ * session in the same pane (same kind) when the pane is a bare shell and the session was verified
+ * before the reset. Keeps or rebinds coordinator_id to the resumed agent. Returns a note for the alert.
+ */
+async function restoreAfterFailedRotation(wsId: string, previous: CoordinatorSession): Promise<string> {
+  const { kind, sid } = previous;
+  const args = coordinatorReviveArgs(kind, sid, roleDefaults.coordinator[kind as RoleKind]?.compactAt);
+  const result = await restoreAndRebindCoordinator(
+    {
+      codexThreadLoaded,
+      getAgent: (p) => getAgent(p, HERDR_SOCKET),
+      foregroundPrograms,
+      startAgent: (p, name, k, a) => {
+        if (!stillOwnsPreviousSession(previous, registry.get(previous.previousId))) {
+          throw new Error("the previous coordinator's pane, session or launch name changed");
+        }
+        return startAgent(p, name, k, a, HERDR_SOCKET);
+      },
+      waitReady: async (p, k, name) => { await waitForAgentReady(p, { expectedKind: k, expectedName: name, socketPath: HERDR_SOCKET }); },
+      getCoordinatorId: () => registry.getWorkstream(wsId)?.coordinator_id ?? null,
+      refresh: async () => {
+        await refresh();
+        // A retained registry session can lag a pane switch, especially on the shared Codex daemon.
+        return snapshot.agents.filter((a) => livePaneOf(a) === previous.pane &&
+          restorableSession(a, codexThreadNames(), snapshot.agents) === sid);
+      },
+      setCoordinator: (agentId) => {
+        registry.setCoordinator(wsId, agentId);
+        const entry = snapshot.workstreams?.find((w) => w.id === wsId);
+        if (entry) entry.coordinatorId = entry.orchestratorId = agentId;
+      },
+      pause: () => new Promise((r) => setTimeout(r, 500)),
+      maxRefreshAttempts: 10,
+    },
+    { ...previous, args },
+  );
+  return result.note;
 }
 
 /** Builds a 1-click copyable markdown handoff for rotating a workstream's Main chat. */

@@ -1290,6 +1290,28 @@ export class Registry {
     return this.trackAll(rows);
   }
 
+  /**
+   * Stopped herdr rows to retain in the snapshot: recent exits (within `since` and the 100-row cap)
+   * plus every stopped herdr row still pinned as a workstream thread or bound workstream coordinator,
+   * so aged-out bound coordinators keep their provider and last pane in the UI and Start coordinator.
+   */
+  retainedStoppedHerdr(since: number, liveIds?: ReadonlySet<string>): RegistryRow[] {
+    const stoppedRows = new Map<string, RegistryRow>();
+    for (const r of this.recentlyStoppedHerdr(since)) {
+      if (!liveIds?.has(r.id)) stoppedRows.set(r.id, r);
+    }
+    const pinnedIds = new Set<string>(this.threadRows().map((r) => r.id));
+    for (const ws of this.listWorkstreams()) {
+      if (ws.coordinator_id) pinnedIds.add(ws.coordinator_id);
+    }
+    for (const id of pinnedIds) {
+      if (liveIds?.has(id)) continue;
+      const r = this.get(id);
+      if (r && r.source === "herdr" && r.ended_at !== null) stoppedRows.set(r.id, r);
+    }
+    return [...stoppedRows.values()];
+  }
+
   private insert(
     v: AgentView,
     now: number,
