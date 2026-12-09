@@ -57,21 +57,20 @@ def idea(actor, op, **fields):
     return manager("idea", dict(actor=actor, op=op, **fields))
 
 
-def opener_identity(node):
+def current_identity():
     env = os.environ
     ref = next((prefix + env[key] for key, prefix in (
         ("CODEX_THREAD_ID", "codex-thread:"), ("HERDR_PANE_ID", ""),
         ("CLAUDE_CODE_HOST_SESSION_ID", "claude-app:"), ("ANTIGRAVITY_CONVERSATION_ID", "agy-app:"),
     ) if env.get(key)), None)
-    if not ref:
-        return node, None
-    me = manager("whoami?" + urlencode({"agent": ref}))
+    return manager("whoami?" + urlencode({"agent": ref})) if ref else {}
+
+
+def opener_identity(node, me):
     ws = me.get("workstream") or {}
-    if node == "root" and ws.get("id"):
-        node = ws["id"]
-    linked = (me.get("idea") or {}).get("id")
     if ws.get("name") != "Agent Manager" or me["agent"]["place"] not in ("worker", "idea", "main"):
         return node, None
+    linked = ws.get("id") if me["agent"]["place"] == "main" else (me.get("idea") or {}).get("id")
     if node and linked and node != linked:
         raise ValueError("opener idea conflicts with Agent Manager assignment")
     return node or linked, me["agent"]["id"] if linked else None
@@ -103,6 +102,17 @@ def ledger():
                 create table if not exists reviewers(pr integer, agent text, primary key(pr,agent));
             """)
             yield db
+
+
+def bind_root_receipts(db, ws_id, pr=None):
+    # The review ledger is scoped to this repository's Agent Manager workstream.
+    # Old receipts and captures without manager identity can still contain the CLI alias.
+    for table in ("openers", "origins", "heads"):
+        sql = f"update {table} set idea=? where idea='root'"
+        if pr is None:
+            db.execute(sql, (ws_id,))
+        else:
+            db.execute(sql + " and pr=?", (ws_id, pr))
 
 
 def record(db, number, kind, node, implementer=None):
@@ -214,6 +224,8 @@ def dispatch(db, job, actor):
     # The coordinator may have resolved ownership since enrollment or the last deferral.
     origin = db.execute("select idea, implementer, provider from origins where pr=?", (job["pr"],)).fetchone()
     node = (origin and origin["idea"]) or job["idea"]
+    if node == "root":
+        raise ValueError("the coordinator must verify the root workstream ID before dispatch")
     author = (origin and origin["provider"]) or job["author"]
     db.execute("update heads set state='reserved', ticket=?, idea=?, author=? where pr=? and sha=?",
                (ticket, node, author, job["pr"], job["sha"]))
@@ -261,12 +273,14 @@ def origin_implementers(board, node):
 def resolve(db, actor, pr, node, implementer):
     board = idea(actor, "list")
     ws_id = board["workstream"].get("id")
-    if node == "root" and ws_id:
+    if node == "root":
         node = ws_id
     valid_nodes = {i["id"] for i in board["ideas"]} | ({ws_id} if ws_id else set())
     if board["workstream"]["name"] != "Agent Manager" or node not in valid_nodes:
         raise ValueError("origin must be an idea in the Agent Manager workstream")
     previous, worker = origin_for(db, pr)
+    if previous == "root" and ws_id:
+        previous = ws_id
     if previous and previous != node:
         raise ValueError("origin conflicts with existing assignment; reconcile before routing")
     provider = None
@@ -283,6 +297,8 @@ def resolve(db, actor, pr, node, implementer):
         provider = {"agy-cli": "agy"}.get(target["kind"], target["kind"])
         if provider not in KINDS:
             raise ValueError("cannot identify the implementer's provider")
+    if node == ws_id:
+        bind_root_receipts(db, ws_id, pr)
     db.execute("""insert into origins values(?,?,?,?) on conflict(pr) do update set idea=excluded.idea,
         implementer=coalesce(excluded.implementer,origins.implementer),
         provider=coalesce(excluded.provider,origins.provider)""", (pr, node, implementer, provider))
@@ -380,6 +396,8 @@ def wake(db, actor, requested=None):
     if not health.get("prReviewWake"):
         raise ValueError("the server needs the independent review dispatch update")
     check_account()
+    if health["workstream"].get("id"):
+        bind_root_receipts(db, health["workstream"]["id"])
     pulls = api(f"repos/{REPO}/pulls?state=open&per_page=100", pages=True)
     if requested:
         if not any(p["number"] == requested and p["state"] == "open" and (p.get("user") or {}).get("login") == OWNER for p in pulls):
@@ -560,6 +578,8 @@ def main():
             claim = db.execute("select * from deliveries where key=?", (args.key,)).fetchone()
             if not claim:
                 node, implementer = origin_for(db, int(match[2]))
+                if node == "root":
+                    node = board["workstream"].get("id")
                 if not node:
                     candidates = []
                 elif match[1] == "fix":
@@ -580,8 +600,13 @@ def main():
         elif args.op in ("open", "attest"):
             check_account()
             # A later attestation is evidence about creation, not the attester's current assignment.
-            node, implementer = opener_identity(args.idea) if args.op == "open" else (args.idea, None)
+            me = current_identity() if args.op == "open" or args.idea == "root" else {}
+            ws = me.get("workstream") or {}
+            ws_id = ws.get("id") if ws.get("name") == "Agent Manager" and me["agent"]["place"] != "unlinked" else None
+            node = ws_id if args.idea == "root" and ws_id else args.idea
+            implementer = None
             if args.op == "open":
+                node, implementer = opener_identity(node, me)
                 flags = args.gh_args
                 if flags[:1] == ["--"]:
                     flags = flags[1:]
@@ -595,6 +620,8 @@ def main():
                 number = args.pr
                 if (api(f"repos/{REPO}/pulls/{number}").get("user") or {}).get("login") != OWNER:
                     raise ValueError("PR is not owned by soheunyi")
+            if ws_id:
+                bind_root_receipts(db, ws_id, number)
             record(db, number, args.kind, node, implementer)
         elif args.op == "begin":
             changed = db.execute("update heads set state='running' where ticket=? and state='reserved'", (args.ticket,))

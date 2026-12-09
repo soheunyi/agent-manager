@@ -287,23 +287,28 @@ const {readFileSync} = require("node:fs");
     expect(registry.messagesTo(mainThread.id).some(m => m.text.includes("PR #13"))).toBe(false);
     expect(registry.messagesTo(unlinkedMember.id)).toHaveLength(0);
 
-    // 4. Server-side verification boundaries in reviewDelivery.
+    // 4. Each fresh key exercises first-delivery recipient validation.
+    const messagesBefore = allAgents.map(a => registry.messagesTo(a.id));
+    const promptsBefore = prompt.mock.calls.length;
     await expect(ideaAction(ctx, {
       actor: coordinator.id, op: "review-delivery", idea: ws.id, agent: rootWorker.id,
-      reviewKey: `notice-pr-10-${sha("a")}-1`, text: "wrong notice target",
-    })).resolves.toMatchObject({ status: "held" });
+      reviewKey: `notice-pr-10-${sha("a")}-2`, text: "wrong notice target",
+    })).resolves.toMatchObject({ status: "held", reason: "verify the workstream Main thread" });
     await expect(ideaAction(ctx, {
       actor: coordinator.id, op: "review-delivery", idea: ws.id, agent: unlinkedMember.id,
-      reviewKey: `notice-pr-10-${sha("a")}-1`, text: "unlinked member is not Main",
-    })).resolves.toMatchObject({ status: "held" });
+      reviewKey: `notice-pr-10-${sha("a")}-3`, text: "unlinked member is not Main",
+    })).resolves.toMatchObject({ status: "held", reason: "intended recipient has no live assignment on this idea" });
     await expect(ideaAction(ctx, {
       actor: coordinator.id, op: "review-delivery", idea: ws.id, agent: reviewer.id,
       reviewKey: `fix-pr-10-${sha("a")}`, text: "reviewer cannot receive fix",
     })).resolves.toMatchObject({ status: "held" });
     await expect(ideaAction(ctx, {
       actor: coordinator.id, op: "review-delivery", idea: childIdea.id, agent: mainThread.id,
-      reviewKey: `notice-pr-13-${sha("d")}-1`, text: "Main cannot take idea-origin notice",
-    })).resolves.toMatchObject({ status: "held" });
+      reviewKey: `notice-pr-13-${sha("d")}-2`, text: "Main cannot take idea-origin notice",
+    })).resolves.toMatchObject({ status: "held", reason: "intended recipient has no live assignment on this idea" });
+
+    expect(allAgents.map(a => registry.messagesTo(a.id))).toEqual(messagesBefore);
+    expect(prompt).toHaveBeenCalledTimes(promptsBefore);
 
     // 5. settle supports untracked root-origin notice (Main) and fix (root worker), and rejects wrong recipients.
     await runCli({}, "settle", "--actor", "w1:p1", `notice-pr-10-${sha("a")}-9`, mainThread.id, "delivered");

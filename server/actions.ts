@@ -762,7 +762,8 @@ export function whoAmI(ctx: ActionContext, ref: unknown): unknown {
   const all = ctx.workstreams ?? [];
   const place = contextPlaces(ctx).of(me);
   const ws = place.kind === "unlinked" ? nearestWorkstream(me, ctx.agents, all) : place.ws;
-  const linkedIdea = me.ideaId ? ctx.registry.getIdea(me.ideaId) : undefined;
+  // A promoted Main can retain its former child link in the registry.
+  const linkedIdea = place.kind !== "main" && me.ideaId ? ctx.registry.getIdea(me.ideaId) : undefined;
   // A thread moved to another workstream may still carry its previous idea link.
   const isThread = place.kind === "main" || place.kind === "idea";
   const ideaRow = isThread && linkedIdea?.workstream_id !== ws?.id ? undefined : linkedIdea;
