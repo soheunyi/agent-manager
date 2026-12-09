@@ -7,6 +7,7 @@ import { decideDispatch } from "../server/dispatch.ts";
 import { authAlerts } from "../server/health.ts";
 
 const banner = "⚠ Your login expires in 3 days · run /login to renew";
+const timestamped = "Your login expires at 08:30:00 UTC · run /login to renew";
 const wrapped = "Your login expires in 3 days.\nPlease run /login to renew.";
 const capture = fs.readFileSync(new URL("./fixtures/auth-review-pane.txt", import.meta.url), "utf8");
 const frame = (header: string, message: string) => header + " " + JSON.stringify({ error: { message } }, null, 2);
@@ -33,6 +34,8 @@ const cases = [
   { name: "observed banner in a successful report", stdout: result(banner, false), blocked: false },
   { name: "original wrapped #1485 on a successful report", stdout: result(capture, false), blocked: false },
   { name: "observed banner on rejected command stderr", stderr: banner, exit: 1, blocked: false },
+  { name: "seconds-resolution renewal on rejected command stderr", stderr: timestamped, exit: 1, blocked: false },
+  { name: "seconds-resolution renewal followed by a real rejection", stderr: timestamped + "\nNot logged in", exit: 1, blocked: true },
   { name: "renewal-only result from a failed request", stdout: result(banner, true), blocked: false },
   { name: "clipped bracket then framed renewal", stdout: result("[2026-12-09\n" + frame("Error: 401", wrapped), true), blocked: false },
   { name: "dash-framed renewal", stdout: result(frame("Error — 401", wrapped), true), blocked: false },
@@ -64,6 +67,7 @@ it.each(cases)("carries $name through usage, alerts, dispatch and coordinator se
   const reason = usage.find(u => u.provider === "claude")!.authError;
   if (input.blocked) expect(reason).toContain("source: claude /usage command");
   else expect(reason).toBeNull();
+  if (input.stderr?.endsWith("Not logged in")) expect(reason).toBe("claude: Not logged in (source: claude /usage command)");
   const alerts = authAlerts(new Set(), usage).alerts.map(a => a.provider);
   expect(alerts).toEqual(input.blocked ? ["claude"] : []);
   const decision = decideDispatch({ slots: [], usage, now, request: { kind: "claude", idea: "test", label: "test", brief: "test" } });

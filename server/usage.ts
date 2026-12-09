@@ -50,7 +50,7 @@ const EXPIRY_DURATION = String.raw`(?:\d+[ \t]*[smhdwy]\b|\d+\s*${EXPIRY_TIME_UN
 const DURATION_SEPARATOR = String.raw`(?:[ \t]*,\s*(?:and\s+)?|\s+(?:and\s+)?)`;
 const CALENDAR_DATE = String.raw`${EXPIRY_DATE}(?:[ \t]+\d{1,2}\b)?(?:,?[ \t]+\d{4}\b)?`;
 const ZONE = String.raw`(?:(?:UTC|GMT)(?:[+-]\d{1,2}(?::?\d{2})?)?|[+-]\d{2}:?\d{2}|[ECMP][DS]T|CET|CEST|BST|IST|JST|KST|AEST|AEDT|Z)\b`;
-const CLOCK_TIME = String.raw`(?:\d{1,2}(?::\d{2})?(?:[ \t]*(?:am|pm))?|noon|midnight)\b(?:[ \t]+${ZONE})?`;
+const CLOCK_TIME = String.raw`(?:\d{1,2}(?::\d{2}(?::\d{2})?)?(?:[ \t]*(?:am|pm))?|noon|midnight)\b(?:[ \t]+${ZONE})?`;
 
 const EXPIRY_DAY = String.raw`(?:(?:tomorrow|today|tonight)\b|on\s+${CALENDAR_DATE})`;
 
