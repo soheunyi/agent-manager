@@ -10,7 +10,7 @@ import { placeIndex } from "../shared/places.ts";
 import { codexPaneSession, codexThreadIdsByName, codexThreadNames, titleName } from "./codexThreads.ts";
 import { resumeArgs } from "./open.ts";
 import { herdrProduct, livePaneOf } from "./snapshot.ts";
-import { lastPaneAuthError } from "./usage.ts";
+import { AUTH_PATTERN } from "./usage.ts";
 
 /** The command line that resumes a stopped worker's session in a fresh pane, or null (start it fresh and resend the brief). */
 export function resumeCommand(a: AgentView, names: ReadonlyMap<string, string> = codexThreadNames()): string | null {
@@ -774,178 +774,15 @@ export function authNoticeLine(ref: string, provider: string, reason: string): s
   return `- ${ref} cannot sign in to ${provider}: ${reason}. Only the user can sign in; the Agent Manager has alerted the user. Do not start new workers on ${provider}.`;
 }
 
-interface FenceMarker {
-  idx: number;
-  char: "`" | "~";
-  len: number;
-  hasInfo: boolean;
-  hasBullet: boolean;
-}
-
-const PANE_PROMPT_RE = /^[>›❯](?:\s|$)/;
-const TUI_TURN_BOUNDARY_RE = /^[›❯](?:\s|$)/;
-
-function isFenceBoundaryLine(line: string): boolean {
-  return PANE_PROMPT_RE.test(line.trim()) || /^[●⏺•]\s/.test(line);
-}
-
-function parseFenceMarker(line: string, idx: number): FenceMarker | null {
-  const m = /^\s*(?:([│|┃║●⏺•])\s*)?(`{3,}|~{3,})(.*)$/.exec(line);
-  if (!m) return null;
-  const prefix = m[1] ?? "";
-  const seq = m[2]!;
-  const char = seq[0] as "`" | "~";
-  const rest = m[3]!.replace(/[│|┃║]\s*$/, "").trim();
-  // CommonMark: backtick fence info strings cannot contain backticks (avoids matching inline ```code```).
-  if (char === "`" && rest.includes("`")) return null;
-  return {
-    idx,
-    char,
-    len: seq.length,
-    hasInfo: rest.length > 0,
-    hasBullet: prefix === "●" || prefix === "⏺" || prefix === "•",
-  };
-}
-
-function closesFence(marker: FenceMarker, opener: FenceMarker): boolean {
-  return !marker.hasInfo && !marker.hasBullet && marker.char === opener.char && marker.len >= opener.len;
-}
-
-// Parse each complete pair using the opener's character and minimum length.
-// Any remaining opener might instead be a closer whose opener is off screen.
-function unmatchedFence(markers: readonly FenceMarker[]): FenceMarker | null {
-  let open: FenceMarker | null = null;
-  for (const marker of markers) {
-    if (!open) open = marker;
-    else if (closesFence(marker, open)) open = null;
-  }
-  return open;
-}
-
-function firstBareFenceClosesTail(markers: readonly FenceMarker[]): boolean {
-  const [first, ...rest] = markers;
-  if (!first || first.hasInfo || first.hasBullet) return false;
-  const next = rest.find((m) => m.char === first.char && m.len >= first.len);
-  if (!next || !closesFence(next, first)) return true;
-  // A later tagged example begins its own run and may still be unfinished.
-  const nextExample = markers.findIndex((m, i) => i >= 2 && (m.hasInfo || m.hasBullet));
-  const run = nextExample < 0 ? markers : markers.slice(0, nextExample);
-  return unmatchedFence(run) !== null && unmatchedFence(run.slice(1)) === null;
-}
-
-function markFencedSegment(
-  start: number,
-  end: number,
-  markers: readonly FenceMarker[],
-  truncatedStart: boolean,
-  fenced: Set<number>,
-): void {
-  let open: FenceMarker | null = null;
-  for (const marker of markers) {
-    if (open) {
-      if (!closesFence(marker, open)) continue;
-      for (let i = open.idx; i <= marker.idx; i++) fenced.add(i);
-      open = null;
-    } else if (
-      marker === markers[0] && truncatedStart && (marker.idx > start || markers.length > 1) &&
-      firstBareFenceClosesTail(markers)
-    ) {
-      for (let i = start; i <= marker.idx; i++) fenced.add(i);
-    } else {
-      open = marker;
-    }
-  }
-  if (open) for (let i = open.idx; i < end; i++) fenced.add(i);
-}
-
-// An ASCII prompt is also valid Markdown blockquote syntax. First account for
-// complete examples to its right. Only an unmatched bare marker there can close
-// a fence from the preceding text.
-function promptInsideFence(
-  lines: readonly string[],
-  prompt: number,
-  end: number,
-  before: readonly FenceMarker[],
-  after: readonly FenceMarker[],
-  mayStartInside: boolean,
-): boolean | "ambiguous" {
-  const closer = unmatchedFence(after);
-  if (!closer || closer.hasBullet || closer.hasInfo) return false;
-  const pending = unmatchedFence(before);
-  if (pending && closesFence(closer, pending)) return true;
-  if (!mayStartInside) return false;
-  const shifted = unmatchedFence(before.slice(1));
-  if (!shifted || !closesFence(closer, shifted)) return false;
-  if (shifted.hasInfo || shifted.hasBullet || firstBareFenceClosesTail(before)) return true;
-  // A final marker after blockquote content can close a clipped example.
-  // When text follows the marker it may instead open a new fenced example,
-  // even when the assistant wrote an introduction after the prompt.
-  if (!lines.slice(closer.idx + 1, end).some(line => line.trim()) &&
-      lines.slice(prompt + 1, closer.idx).some(line => line.trim())) return true;
-  return "ambiguous";
-}
-
-function fencedLineSet(lines: readonly string[], assumeClipped: boolean) {
-  const fenced = new Set<number>();
-  let ambiguous = false;
-  let turn: FenceMarker[] = [];
-  // Resolve ASCII prompts from the right so a later turn cannot lend its
-  // closing marker to a preceding turn's unclosed fence.
-  let turnStart = 0;
-  for (let i = 0; i <= lines.length; i++) {
-    if (i < lines.length && !TUI_TURN_BOUNDARY_RE.test(lines[i]!)) {
-      const marker = parseFenceMarker(lines[i]!, i);
-      if (marker) turn.push(marker);
-      continue;
-    }
-    let end = i;
-    const first = turn[0];
-    const mayStartInside = turnStart === 0 && first !== undefined && !first.hasInfo && !first.hasBullet &&
-      !lines.slice(0, first.idx).some(isFenceBoundaryLine);
-    for (let prompt = end - 1; prompt >= turnStart; prompt--) {
-      if (!PANE_PROMPT_RE.test(lines[prompt]!.trim())) continue;
-      const after = turn.filter((m) => m.idx > prompt && m.idx < end);
-      const before = turn.filter((m) => m.idx < prompt);
-      const inside = promptInsideFence(lines, prompt, end, before, after, mayStartInside);
-      if (inside === "ambiguous") ambiguous = true;
-      if (inside === true || (inside === "ambiguous" && assumeClipped)) continue;
-      markFencedSegment(prompt + 1, end, after, false, fenced);
-      end = prompt;
-    }
-    markFencedSegment(turnStart, end, turn.filter((m) => m.idx < end), mayStartInside, fenced);
-    turnStart = i + 1;
-    turn = [];
-  }
-  return { fenced, ambiguous };
-}
-
 /**
- * A short reason when pane text says the agent must sign in again; otherwise null.
- * Classifies lines top-to-bottom first to exclude markdown fenced code blocks and prompt lines, strips
- * expiry warnings across contiguous non-fenced runs (also when wrapped over two lines), then scans bottom
- * to top for real CLI auth lines (see isCliAuthLine).
+ * A short reason when pane text says the agent must sign in again; otherwise null. Matches single lines
+ * and skips prompt lines (those that start with "> " or "› "), which hold the briefs we sent.
  */
 export function authErrorIn(text: string): string | null {
-  const rawLines = text.replace(/\r\n/g, "\n").split("\n");
-  const turn = fencedLineSet(rawLines, false);
-  const reason = authInUnfencedLines(rawLines, turn.fenced);
-  if (!turn.ambiguous || reason === null) return reason;
-  // An ambiguous layout alone must not create a provider-wide alert. Require
-  // evidence in both readings; use the clipped reading to avoid reporting a
-  // stale fenced example before the first marker as the reason.
-  return authInUnfencedLines(rawLines, fencedLineSet(rawLines, true).fenced);
-}
-
-function authInUnfencedLines(rawLines: readonly string[], fenced: ReadonlySet<number>): string | null {
-  let end = rawLines.length;
-  // Visit runs newest first while preserving line order inside each record.
-  for (let i = end - 1; i >= -1; i--) {
-    if (i >= 0 && !fenced.has(i) && !PANE_PROMPT_RE.test(rawLines[i]!.trim())) continue;
-    if (i + 1 < end) {
-      const reason = lastPaneAuthError(rawLines.slice(i + 1, end).join("\n"));
-      if (reason) return reason;
-    }
-    end = i;
+  for (const raw of text.split("\n").reverse()) {
+    const line = raw.trim();
+    if (!line || /^[>›]\s/.test(line) || line === ">" || line === "›") continue;
+    if (AUTH_PATTERN.test(line)) return line.slice(0, 120);
   }
   return null;
 }

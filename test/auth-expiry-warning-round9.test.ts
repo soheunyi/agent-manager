@@ -2,8 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { authErrorIn } from "../server/health.ts";
-import { AgyUsageCache, ClaudeUsageCache, authErrorOf, isCliAuthLine, stripExpiryWarnings } from "../server/usage.ts";
+import { AgyUsageCache, ClaudeUsageCache, authErrorOf, stripExpiryWarnings } from "../server/usage.ts";
 
 describe("credential failures in CLI diagnostics", () => {
   it.each([
@@ -18,23 +17,7 @@ describe("credential failures in CLI diagnostics", () => {
     "Your access token has been revoked, please sign in again so you can continue.",
     "OAuth token has expired, please obtain a new token or refresh your existing token.",
   ])("reports %s", (line) => {
-    expect(isCliAuthLine(line)).toBe(true);
-    expect(authErrorIn(line)).toBe(line);
     expect(authErrorOf("claude", line)).toBe(`claude: ${line}`);
-  });
-
-  it.each([
-    "OAuth token has expired, please log in again -> marks the provider unavailable.",
-    "OAuth token has expired, please log in again is what Claude prints when the token dies.",
-    "OAuth token has expired, please retry => marks the provider unavailable.",
-    "Your token has expired, please obtain a new token or refresh your existing token is what Claude prints.",
-    "API Error: 401 (Unauthorized) is what Claude prints.",
-    "The next check uses (Unauthorized).",
-    "(Unauthorized)",
-    "Error: 401: your bearer token is valid",
-  ])("ignores commentary or positive token status in %s", (line) => {
-    expect(isCliAuthLine(line)).toBe(false);
-    expect(authErrorIn(line)).toBeNull();
   });
 });
 
@@ -51,18 +34,15 @@ describe("expiry timing qualifiers and parenthesized renewal commands", () => {
     "Your login expires tomorrow · (please run `/login` to renew)",
   ])("removes the complete renewal banner and retains an adjacent failure: %s", (banner) => {
     expect(stripExpiryWarnings(banner).trim()).toBe("");
-    expect(authErrorIn(banner)).toBeNull();
     expect(authErrorOf("claude", banner)).toBeNull();
     expect(authErrorOf("claude", JSON.stringify({ message: banner }))).toBeNull();
     const mixed = `${banner}\n${failure}`;
-    expect(authErrorIn(mixed)).toBe(failure);
     expect(authErrorOf("claude", mixed)).toBe(`claude: ${failure}`);
   });
 
   it("preserves an independent login instruction after a qualified time", () => {
     const login = "Please run /login to continue";
     const text = "Your subscription expires at 17:00 UTC\n" + login;
-    expect(authErrorIn(text)).toBe(login);
     expect(authErrorOf("claude", text)).toBe(`claude: ${login}`);
   });
 });

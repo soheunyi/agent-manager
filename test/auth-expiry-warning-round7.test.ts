@@ -1,19 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { authErrorIn } from "../server/health.ts";
-import { authErrorOf, isCliAuthLine, stripExpiryWarnings } from "../server/usage.ts";
+import { authErrorOf, stripExpiryWarnings } from "../server/usage.ts";
 
-describe("pane authentication diagnostics with multiple clauses", () => {
-  it.each([
-    "Error: Not logged in: this is the error message we check for.",
-    "Error: 401 — authentication required — this is the test fixture.",
-    "● Not logged in. I fixed this false positive.",
-    "Not logged in. This is the test fixture in server/usage.ts.",
-    "Warning: Session expired. Please run /login. I added this example.",
-  ])("ignores commentary after the auth signal in %s", (line) => {
-    expect(isCliAuthLine(line)).toBe(false);
-    expect(authErrorIn(line)).toBeNull();
-  });
-
+describe("provider authentication diagnostics with multiple clauses", () => {
   it.each([
     "Your session has expired, please log in again.",
     "Your subscription has expired, please run /login.",
@@ -25,8 +13,6 @@ describe("pane authentication diagnostics with multiple clauses", () => {
     "Error: Not logged in: your token is invalid.",
     "Error: Not logged in: your account is unavailable.",
   ])("reports the sign-in failure in %s", (line) => {
-    expect(isCliAuthLine(line)).toBe(true);
-    expect(authErrorIn(line)).toBe(line);
     expect(authErrorOf("claude", line)).toBe(`claude: ${line}`);
   });
 });
@@ -39,9 +25,7 @@ describe("renewal instructions in provider output", () => {
     for (const ending of ["", " to renew"]) {
       const banner = warning + sep + command + ending;
       expect(stripExpiryWarnings(banner)).not.toContain("/login");
-      expect(authErrorIn(banner)).toBeNull();
       expect(authErrorOf("claude", banner)).toBeNull();
-      expect(authErrorIn(`${banner}\n${failure}`)).toBe(failure);
       expect(authErrorOf("claude", `${banner}\n${failure}`)).toBe(`claude: ${failure}`);
     }
   });
@@ -62,17 +46,5 @@ describe("renewal instructions in provider output", () => {
     [header, pretty(), "Not logged in"],
   ])("preserves a separate failure before, within or after the payload", (...lines) => {
     expect(authErrorOf("agy", lines.join("\n"))).toBe("agy: Not logged in");
-  });
-});
-
-describe("bare fences in a truncated pane before a quoted line", () => {
-  it.each(["```", "~~~"])("aligns the scrolled-off closer and the later %s pair", (fence) => {
-    const scan = (between: string) =>
-      authErrorIn(["Session expired", fence, between, "> quote", fence, "Not logged in", fence].join("\n"));
-    expect(scan("Please run /login")).toBe("Please run /login");
-    expect(scan("ready")).toBeNull();
-    expect(authErrorIn([fence, "> quote", "Not logged in", fence].join("\n"))).toBeNull();
-    const tagged = ["Session expired", fence, "Please run /login", "> quote", fence + "text", "Not logged in", fence];
-    expect(authErrorIn(tagged.join("\n"))).toBe("Please run /login");
   });
 });

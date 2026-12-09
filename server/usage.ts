@@ -20,10 +20,11 @@ export const CLAUDE_USAGE_FILE = path.join(os.homedir(), ".config", "agent-manag
 const CLAUDE_MISSING_NOTE =
   "no reading yet: the Claude status line writes it while a Claude Code session runs (npm run skill:install)";
 
-// Bare "key" and "account" are useful inside an established auth diagnostic,
-// but by themselves can refer to unrelated application data.
+// Kept for the existing pane-text reader in health.ts.
+export const AUTH_PATTERN =
+  /not (?:logged|signed) in|please (?:log|sign) ?in|(?:log|sign) ?in (?:again|required|expired)|run \S*\/login|unauthori[sz]ed|\b401\b[^\n]{0,40}(?:unauthori|auth|token)|auth(?:entication)? (?:error|failed|expired)|token (?:has )?(?:expired|invalid)|(?:invalid|missing|expired|no) (?:api )?credentials|session expired/i;
+
 const CREDENTIAL = String.raw`(?:(?:(?:oauth2?|bearer|access|refresh|api) )*tokens?|sessions?|(?:api )?credentials?|(?:api|access) keys?|auth(?:entication|ori[sz]ation)?|(?:log|sign)[ -]?in)`;
-const AUTH_SUBJECT = String.raw`(?:(?:your|the|a|an) )?(?:${CREDENTIAL}|subscriptions?|accounts?|keys?)`;
 const AUXILIARY = String.raw`(?:is|are|was|were|has|have|had) (?:been )?`;
 const FAILED_STATE = String.raw`(?:expired|invalid|missing|revoked|required|unavailable|failed|errors?|denied)`;
 // Match a completed refresh diagnostic. A wrapped explanation may continue on
@@ -31,12 +32,10 @@ const FAILED_STATE = String.raw`(?:expired|invalid|missing|revoked|required|unav
 const REFRESH_FAILURE = String.raw`(?:could not|cannot|can't) be (?:renewed|refreshed)(?=[ \t]*(?:$|[.!?,;:·|"–—-]))`;
 const FAILURE_PREDICATE = String.raw`(?:(?:${AUXILIARY})?(?:${FAILED_STATE}|already used)|${REFRESH_FAILURE})`;
 const BAD_CREDENTIAL = String.raw`(?:invalid|missing|expired|no) ${CREDENTIAL}`;
-const STATE_ALTERNATIVES = String.raw`(?: or ${FAILED_STATE})*`;
-const CREDENTIAL_FAILURE = new RegExp(String.raw`^(?:${AUTH_SUBJECT} (?:${FAILURE_PREDICATE}|(?:${AUXILIARY})?used)${STATE_ALTERNATIVES}(?: on another device)?|${BAD_CREDENTIAL})$`, "i");
 
-/** Sign-in signals shared by usage commands and pane diagnostics. */
+/** Sign-in signals in provider usage command output. */
 const SIGN_IN_PHRASE = /not (?:logged|signed) in|please (?:log|sign) ?in(?: again)?|(?:log|sign) ?in (?:again|required|expired)|run \S*\/login|unauthori[sz]ed|\b401\b(?=[^\n]{0,40}(?:unauthori|auth|token))/i;
-export const AUTH_PATTERN = new RegExp(
+const USAGE_AUTH_PATTERN = new RegExp(
   String.raw`${SIGN_IN_PHRASE.source}|\b(?:${CREDENTIAL} ${FAILURE_PREDICATE}|${BAD_CREDENTIAL}|subscriptions? (?:${AUXILIARY})?expired)\b`,
   "i",
 );
@@ -111,11 +110,9 @@ function stripWarningsInText(text: string): string {
 }
 
 const LEADING_CHROME = /^[\s│|┃║●⎿⏺•*\-–—✗✘✖×!⚠️]+/u;
-const TRAILING_CHROME = /[\s│|┃║]+$/;
 const TRAILING_JSON_CHROME = /[\s│|┃║.,;]+$/;
 const CLI_LABEL = String.raw`(?:(?:(?:api|auth(?:entication)?|oauth|login|session|cli|http|request|server|claude|codex|agy|antigravity)\s+)?(?:error|err|fatal|warning|warn|failed|failure)|claude|codex|agy|antigravity|http|status)`;
 const LABEL_BOUNDARY = String.raw`(?:^|[.!?:;]\s+)`;
-const CLI_LABEL_SEPARATOR = new RegExp(String.raw`${LABEL_BOUNDARY}${CLI_LABEL}(?:\s*[:=–—-]\s*|\s+(?=\d{3}\b))`, "i");
 // A label can stand alone or introduce an HTTP status. Without a label,
 // require a status. Capture its unparenthesized or parenthesized reason.
 const FRAME_START = String.raw`(?:${CLI_LABEL}(?:\s*[:=–—-]\s*|\s+)|(?=\d{3}\b))`;
@@ -133,12 +130,10 @@ function jsonFrameAt(prefix: string): number | null {
   return frame.index;
 }
 
-const FRAMED_JSON_START = /^\{\s*"(?:type|error|message|detail|status|code)"\s*:/i;
 
 interface OutputRecord {
   stripped: string;
   leaves: string[];
-  jsonPrefix?: string;
 }
 
 function tryStripJson(raw: string): OutputRecord | null {
@@ -166,7 +161,7 @@ function tryStripJson(raw: string): OutputRecord | null {
  * Decodes standalone or prefixed JSON (e.g. `Warning: {"message":"..."}`) before stripping expiry warnings,
  * so escaped `\n` inside multiline renewal warnings is stripped rather than leaving a bare renew command behind.
  */
-function tryStripFramedJson(raw: string, pane = false): OutputRecord | null {
+function tryStripFramedJson(raw: string): OutputRecord | null {
   const trailingMatch = TRAILING_JSON_CHROME.exec(raw);
   const end = trailingMatch ? trailingMatch.index : raw.length;
   if (end < 2) return null;
@@ -181,24 +176,19 @@ function tryStripFramedJson(raw: string, pane = false): OutputRecord | null {
     attempts++;
     const payload = raw.slice(pos, end);
     const cleanPrefix = prefix.replace(LEADING_CHROME, "");
-    let j = tryStripJson(payload);
-    if (!j && pane && payload.includes("\n") && validPaneFrame(cleanPrefix)) {
-      // A terminal wrap may even split a JSON string or a token. Rejoin only
-      // a single framed record, never text across a prompt or fenced block.
-      j = tryStripJson(payload.replace(/\r?\n/g, ""));
-    }
+    const j = tryStripJson(payload);
     if (!j) continue;
     if (cleanPrefix && jsonFrameAt(cleanPrefix) === null && j.stripped === payload) return null;
     const before = stripWarningsInText(prefix);
     const after = raw.slice(end); // trailing punctuation and box borders
-    return { stripped: before + j.stripped + after, leaves: [...j.leaves, before], jsonPrefix: open === "{" ? cleanPrefix : "" };
+    return { stripped: before + j.stripped + after, leaves: [...j.leaves, before] };
   }
   return null;
 }
 
 // Usage commands can put a JSON document between an error header and stderr.
 // Match brackets outside JSON strings to keep a pretty-printed record together.
-function* usageOutputRecords(text: string, pane: boolean): Generator<string | OutputRecord> {
+function* usageOutputRecords(text: string): Generator<string | OutputRecord> {
   let pending: string[] = [];
   let depth = 0;
   let inString = false;
@@ -229,7 +219,7 @@ function* usageOutputRecords(text: string, pane: boolean): Generator<string | Ou
       else if (!inString && (ch === "}" || ch === "]")) depth--;
     }
     if (depth > 0) continue;
-    const json = tryStripFramedJson(pending.join("\n"), pane);
+    const json = tryStripFramedJson(pending.join("\n"));
     if (json) {
       yield json;
     } else {
@@ -245,14 +235,14 @@ function* usageOutputRecords(text: string, pane: boolean): Generator<string | Ou
 
 // Plain runs must stay together while stripping terminal-wrapped hints. JSON
 // strings must be decoded before the same operation so escaped newlines work.
-function* cleanedOutput(text: string, pane = false): Generator<OutputRecord> {
+function* cleanedOutput(text: string): Generator<OutputRecord> {
   const plain = (value: string): OutputRecord => ({ stripped: stripWarningsInText(value), leaves: [] });
   if (!text.includes("{") && !text.includes("[")) {
     yield plain(text);
     return;
   }
   let lines: string[] = [];
-  for (const record of usageOutputRecords(text, pane)) {
+  for (const record of usageOutputRecords(text)) {
     if (typeof record === "string") {
       lines.push(record);
       continue;
@@ -275,20 +265,20 @@ export function isExpiryWarning(line: string): boolean {
 
 /** True when `line` says the user must sign in again now. An expiry warning on the same line does not hide it. */
 export function isAuthErrorLine(line: string): boolean {
-  return AUTH_PATTERN.test(stripExpiryWarnings(line));
+  return USAGE_AUTH_PATTERN.test(stripExpiryWarnings(line));
 }
 
 /** At most 120 chars of `line`, starting just before the sign-in match so a long (JSON) line still shows the failure. */
 export function reasonSlice(line: string): string {
   if (line.length <= 120) return line;
-  const at = AUTH_PATTERN.exec(line)?.index ?? 0;
+  const at = USAGE_AUTH_PATTERN.exec(line)?.index ?? 0;
   return line.slice(Math.max(0, at - 30)).slice(0, 120).trim();
 }
 
 function matchAuthInPlain(text: string): string | null {
   for (const raw of text.split("\n")) {
     const line = raw.trim();
-    if (line && AUTH_PATTERN.test(line)) return reasonSlice(line);
+    if (line && USAGE_AUTH_PATTERN.test(line)) return reasonSlice(line);
   }
   return null;
 }
@@ -308,88 +298,6 @@ export function authErrorOf(provider: string, text: string): string | null {
     if (hit) return `${provider}: ${hit}`;
   }
   return null;
-}
-
-function validPaneFrame(prefix: string): boolean {
-  const frame = jsonFrameAt(prefix);
-  return frame !== null && (frame === 0 || hasDiagnosticClauses(prefix.slice(0, frame)));
-}
-
-function classifyFramedJsonError(content: string): "auth" | "non-auth" | "not-framed" {
-  const brace = content.indexOf("{");
-  if (brace <= 0) return "not-framed";
-  const prefix = content.slice(0, brace);
-  if (!validPaneFrame(prefix)) return "not-framed";
-  const rawJson = content.slice(brace).replace(TRAILING_JSON_CHROME, "");
-  const j = tryStripJson(rawJson);
-  if (j) {
-    if (matchAuthInRecord(j) !== null) return "auth";
-    if (AUTH_PATTERN.test(`${prefix}${j.stripped}`)) return "auth";
-    return "non-auth";
-  }
-  // Keep a long JSON API error line when the terminal wrapped before its closing brace.
-  if (FRAMED_JSON_START.test(rawJson) && rawJson.split("{").length > rawJson.split("}").length) {
-    return AUTH_PATTERN.test(content) ? "auth" : "non-auth";
-  }
-  return "not-framed";
-}
-
-// A pane has no author or output-channel metadata. Recognize complete diagnostic
-// clauses here; a word such as "token" in arbitrary surrounding prose is insufficient.
-const SIGN_IN_INSTRUCTION =
-  /^(?:(?:please|try|you must|you need to|you have to) )?(?:(?:(?:log|sign) out and )?(?:log|sign) ?in(?: again)?|run (?:`\/login`|\/login))(?: to (?:continue|proceed|renew|authenticate)| so (?:that )?you can (?:continue|proceed|retry))?$/i;
-const TOKEN_ACTION = /^(?:obtain|renew|refresh|generate|request) (?:a |an |the |your )?(?:new |existing )?(?:access |refresh )?(?:token|credentials|api key)$/i;
-const QUOTED_DIAGNOSTIC = /^"([^"]+)"[.!?]*$/;
-
-function isDiagnosticClause(raw: string, labeled: boolean): boolean {
-  let clause = raw.trim();
-  if (labeled) clause = clause.replace(QUOTED_DIAGNOSTIC, "$1").trim();
-  clause = clause.replace(/[.!?]+$/, "");
-  // HTTP status and reason can share a clause, e.g. "401 (Unauthorized)".
-  if (/^401\b/.test(clause)) clause = clause.slice(3).trim().replace(/^\((unauthori[sz]ed)\)$/i, "$1");
-  if (!clause) return true;
-  if (CREDENTIAL_FAILURE.test(clause) || SIGN_IN_INSTRUCTION.test(clause)) return true;
-  if (/^please /i.test(clause)) return clause.slice(7).split(/\s+or\s+/i).every((action) => TOKEN_ACTION.test(action));
-  return /^(?:you are )?not (?:logged|signed) in$/i.test(clause) ||
-    /^(?:invalid|missing|expired|no) (?:api )?(?:key|signature)$/i.test(clause) ||
-    /^unauthori[sz]ed(?: (?:access|token|request))?$/i.test(clause) ||
-    /^(?:failed|unable) to (?:authenticate|(?:refresh|renew|verify) (?:your |the )?(?:access |refresh )?(?:token|credentials))$/i.test(clause) ||
-    /^(?:you have been signed out(?: due to inactivity)?|we could not verify your credentials|(?:cannot|could not|can't) be refreshed|bad signature|sorry|used)$/i.test(clause);
-}
-
-function hasDiagnosticClauses(content: string): boolean {
-  return content.split(CLI_LABEL_SEPARATOR).every((section, i) => {
-    const labeled = i > 0;
-    const body = labeled ? section.replace(QUOTED_DIAGNOSTIC, "$1") : section;
-    const clauses = body.split(/(?:[·|;:–—]|\s-\s|,\s*(?:(?:and|because)\s+)?|(?:[!?]|(?<!\.)\.)\s+|\s+because\s+)/i);
-    return clauses.every((clause) => isDiagnosticClause(clause, labeled));
-  });
-}
-
-/** Mixed terminal output: require CLI framing for JSON and complete diagnostic clauses for plain text. */
-export function isCliAuthLine(line: string): boolean {
-  const content = line.trim().replace(LEADING_CHROME, "").replace(TRAILING_CHROME, "");
-  const framed = classifyFramedJsonError(content);
-  if (framed !== "not-framed") return framed === "auth";
-  return AUTH_PATTERN.test(content) && hasDiagnosticClauses(content);
-}
-
-// Keep decoded JSON records intact. Plain runs can span renewal banners, and
-// the last diagnostic in a contiguous run is the one to show.
-export function lastPaneAuthError(text: string): string | null {
-  let reason: string | null = null;
-  for (const record of cleanedOutput(text, true)) {
-    if (record.jsonPrefix !== undefined) {
-      if (!validPaneFrame(record.jsonPrefix)) continue;
-      const hit = matchAuthInRecord(record);
-      if (hit) reason = record.stripped.includes("\n") ? hit : reasonSlice(record.stripped.trim());
-      continue;
-    }
-    for (const raw of record.stripped.split("\n")) {
-      if (isCliAuthLine(raw)) reason = reasonSlice(raw.trim());
-    }
-  }
-  return reason;
 }
 
 /** 100 minus the highest usedPercent of a window that has not reset yet; null when there are no windows. */
