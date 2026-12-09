@@ -23,27 +23,80 @@ const CLAUDE_MISSING_NOTE =
 export const AUTH_PATTERN =
   /not (?:logged|signed) in|please (?:log|sign) ?in|(?:log|sign) ?in (?:again|required|expired)|run \S*\/login|unauthori[sz]ed|\b401\b[^\n]{0,40}(?:unauthori|auth|token)|auth(?:entication)? (?:error|failed|expired)|token (?:has )?(?:expired|invalid)|(?:invalid|missing|expired|no) (?:api )?credentials|session expired/i;
 
-/**
- * A banner that says the login still works but ends soon, e.g. "Your login expires in 3 days · run /login to renew".
- * It is a renew notice, not a sign-in failure. Past tense ("expired") is not matched, so a real failure still blocks.
- */
-export const EXPIRY_WARNING_PATTERN =
-  /\b(?:login|log-in|session|token|credentials?|subscription|authentication)\s+(?:will\s+)?expires?\s+(?:in\b|soon|on\b|at\b|within\b)/i;
+/** The time part of an expiry warning: "in 3 days", "tomorrow", "soon", "on Dec 9", "at 5pm". Future only. */
+const EXPIRY_WHEN =
+  String.raw`(?:(?:in|within)\s+(?:about\s+|less\s+than\s+|the\s+next\s+)?(?:\d+|an?|one|two|three|few|the\s+hour)\s*\w*|soon|shortly|tomorrow|today|tonight|on\s+\w+(?:\s+\d{1,2})?(?:,?\s+\d{4})?|at\s+[\w:]+)`;
 
-/** True when `line` is an expiry warning that the login still works. */
-export function isExpiryWarning(line: string): boolean {
-  return EXPIRY_WARNING_PATTERN.test(line);
+/** The renew hint that follows a warning, e.g. " · run /login to renew". Its `\s` may cross a line break (wrapped pane). */
+const EXPIRY_RENEW = String.raw`(?:\s*[·|,;:.–—-]*\s*(?:please\s+)?run\s+\S*\/login(?:\s+to\s+renew)?)`;
+
+/**
+ * A banner that says the login still works but ends soon, e.g. "Your login expires in 3 days · run /login to renew",
+ * "is expiring in 3 days", "expires tomorrow", "is about to expire". It is a renew notice, not a sign-in failure.
+ * The match includes the renew hint, also when a pane wrapped it onto the next line. Past tense ("expired") is not
+ * matched, so a real failure still blocks. Global: use it with replace, not test.
+ */
+export const EXPIRY_WARNING_PATTERN = new RegExp(
+  String.raw`(?:[⚠!]\uFE0F?\s*)?(?:\byour\s+)?(?:(?:claude|oauth|api)\s+)?\b(?:login|log-in|session|token|credentials?|subscription|authentication|auth)\s+(?:(?:is|are|will)\s+)?(?:about\s+to\s+expire\b|(?:expires?|expiring)\b(?:\s+(?:${EXPIRY_WHEN}))?)${EXPIRY_RENEW}?\.?`,
+  "gi",
+);
+
+/** `text` with every expiry warning (and its renew hint) taken out, so only real failures are left to match. */
+export function stripExpiryWarnings(text: string): string {
+  return text.replace(EXPIRY_WARNING_PATTERN, " ");
 }
 
-/** True when `line` says the user must sign in again now. Expiry warnings do not count. */
+/** True when `line` holds an expiry warning that the login still works. */
+export function isExpiryWarning(line: string): boolean {
+  return stripExpiryWarnings(line) !== line;
+}
+
+/** True when `line` says the user must sign in again now. An expiry warning on the same line does not hide it. */
 export function isAuthErrorLine(line: string): boolean {
-  return AUTH_PATTERN.test(line) && !isExpiryWarning(line);
+  return AUTH_PATTERN.test(stripExpiryWarnings(line));
+}
+
+/** At most 120 chars of `line`, starting just before the sign-in match so a long (JSON) line still shows the failure. */
+export function reasonSlice(line: string): string {
+  if (line.length <= 120) return line;
+  const at = AUTH_PATTERN.exec(line)?.index ?? 0;
+  return line.slice(Math.max(0, at - 30)).slice(0, 120).trim();
 }
 
 /** A short reason with the provider name when `text` says the provider needs a sign-in; otherwise null. */
 export function authErrorOf(provider: string, text: string): string | null {
-  const line = text.split("\n").map((l) => l.trim()).find(isAuthErrorLine);
-  return line ? `${provider}: ${line.slice(0, 120)}` : null;
+  for (const raw of stripExpiryWarnings(text).split("\n")) {
+    const line = raw.trim();
+    if (line && AUTH_PATTERN.test(line)) return `${provider}: ${reasonSlice(line)}`;
+  }
+  return null;
+}
+
+const FRAMED_ERROR = /^(?:api\s+)?(?:error|warning)\b|^\d{3}\b|^\{|^(?:http|status)\b/i;
+const PROSE_PREFIX_WORD = /^(?:says?|said|wrote|writes?|when|if|then|before|after|because|so|that|should|must|still|also|note|means?|case|line|pane|test|fix|fixed)$/i;
+const SPANS = [/"[^"]*"/g, /`[^`]*`/g, /\([^)]*\)/g, /“[^”]*”/g, /(?<!\w)'[^']*'(?!\w)/g];
+const count = (s: string, c: string) => s.split(c).length - 1;
+
+/**
+ * True when one pane line is real CLI sign-in output, not an agent's own prose or a quoted fragment. Rejects: escaped
+ * quotes or "\n" (code or JSON quoted in prose); odd quote counts or unbalanced brackets (a cut-off quote); a match inside
+ * quotes, backticks or parentheses; a match that follows prose (a lowercase start, a comma, a word like "says", more
+ * than 3 words). A line that starts like an error ("Error:", "API Error:", "401", "{") keeps its quotes and prefix.
+ */
+export function isCliAuthLine(line: string): boolean {
+  const content = line.trim().replace(/^[\s│|●⎿⏺•*\-–—✗✘✖×!⚠️]+/u, "");
+  const m = AUTH_PATTERN.exec(content);
+  if (!m) return false;
+  if (/\\["'n]/.test(content)) return false;
+  if (FRAMED_ERROR.test(content)) return true;
+  if (count(content, '"') % 2 || count(content, "`") % 2 || count(content, "(") !== count(content, ")") || count(content, "[") !== count(content, "]")) return false;
+  for (const span of SPANS)
+    for (const x of content.matchAll(span)) if (m.index >= x.index! && m.index < x.index! + x[0].length) return false;
+  const prefix = content.slice(0, m.index);
+  const words = prefix.split(/\s+/).filter(Boolean);
+  if (words.length > 3 || /[,;]/.test(prefix) || words.some((w) => PROSE_PREFIX_WORD.test(w))) return false;
+  if (m.index > 0 && /^[a-z]/.test(content)) return false;
+  return true;
 }
 
 /** 100 minus the highest usedPercent of a window that has not reset yet; null when there are no windows. */

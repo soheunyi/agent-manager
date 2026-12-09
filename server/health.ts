@@ -10,7 +10,7 @@ import { placeIndex } from "../shared/places.ts";
 import { codexPaneSession, codexThreadIdsByName, codexThreadNames, titleName } from "./codexThreads.ts";
 import { resumeArgs } from "./open.ts";
 import { herdrProduct, livePaneOf } from "./snapshot.ts";
-import { isAuthErrorLine } from "./usage.ts";
+import { isCliAuthLine, reasonSlice, stripExpiryWarnings } from "./usage.ts";
 
 /** The command line that resumes a stopped worker's session in a fresh pane, or null (start it fresh and resend the brief). */
 export function resumeCommand(a: AgentView, names: ReadonlyMap<string, string> = codexThreadNames()): string | null {
@@ -731,14 +731,17 @@ export function authNoticeLine(ref: string, provider: string, reason: string): s
 }
 
 /**
- * A short reason when pane text says the agent must sign in again; otherwise null. Matches single lines
- * and skips prompt lines (those that start with "> " or "› "), which hold the briefs we sent.
+ * A short reason when pane text says the agent must sign in again; otherwise null. Expiry warnings are removed
+ * first, also when the pane wrapped one over two lines. Then it matches single lines of real CLI output only:
+ * it skips prompt lines (those that start with "> " or "› ", the briefs we sent) and an agent's own prose or
+ * quoted text (see isCliAuthLine).
  */
 export function authErrorIn(text: string): string | null {
-  for (const raw of text.split("\n").reverse()) {
+  for (const raw of stripExpiryWarnings(text).split("\n").reverse()) {
     const line = raw.trim();
     if (!line || /^[>›]\s/.test(line) || line === ">" || line === "›") continue;
-    if (isAuthErrorLine(line)) return line.slice(0, 120);
+    if (!isCliAuthLine(line)) continue;
+    return reasonSlice(line);
   }
   return null;
 }

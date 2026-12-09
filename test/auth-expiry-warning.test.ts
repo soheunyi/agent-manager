@@ -25,14 +25,128 @@ describe("login expiry warning is not a sign-in failure", () => {
       { provider: "claude", plan: null, windows: [], updatedAt: null, stale: false, headroom: null, note: null, authError: null },
     ];
     const pane: PaneAuth = new Map();
-    const merged = mergeAuth(usage, pane);
-    expect(merged.usage[0]!.authError ?? null).toBeNull();
+    const reason = authErrorIn(`${BANNER}\n● working on the task`);
+    if (reason) pane.set("claude", { reason, at: 1 });
+    expect(pane.size).toBe(0);
+    expect(mergeAuth(usage, pane).usage[0]!.authError ?? null).toBeNull();
   });
 
   it("the coordinator notice does not say cannot sign in for the banner", () => {
-    const text = noticeText([], new Map(), new Map());
+    const ev = { ref: "w1:p2", label: null, idea: null, kind: "finished" as const, status: "idle" };
+    const tail = `${BANNER}\n● done`;
+    const reason = authErrorIn(tail);
+    const auth = new Map<string, { provider: string; reason: string }>();
+    if (reason) auth.set(ev.ref, { provider: "claude", reason });
+    const text = noticeText([ev], new Map([[ev.ref, tail]]), auth);
     expect(text).not.toMatch(/cannot sign in/);
   });
+
+  it("the notice does say cannot sign in for a real failure, so the check above can fail", () => {
+    const ev = { ref: "w1:p2", label: null, idea: null, kind: "finished" as const, status: "idle" };
+    const reason = authErrorIn(`${BANNER}\nNot logged in · Please run /login`)!;
+    expect(noticeText([ev], new Map(), new Map([[ev.ref, { provider: "claude", reason }]]))).toMatch(/cannot sign in/);
+  });
+});
+
+describe("expiry warning phrasings and wrapped banners", () => {
+  const warnings = [
+    "Your login expires in 3 days · run /login to renew",
+    "Your login is expiring in 3 days · run /login to renew",
+    "Your session expires tomorrow · run /login",
+    "Your login will expire soon. Run /login to renew",
+    "OAuth token is about to expire · please run /login",
+    "Your subscription expires on Dec 9 · run /login",
+  ];
+  for (const w of warnings) {
+    it(`warns, not blocks: ${w}`, () => {
+      expect(isExpiryWarning(w)).toBe(true);
+      expect(isAuthErrorLine(w)).toBe(false);
+      expect(authErrorOf("claude", w)).toBeNull();
+      expect(authErrorIn(w)).toBeNull();
+    });
+  }
+
+  it("a banner wrapped before the renew hint does not block", () => {
+    for (const cont of ["· run /login to renew", "run /login to renew", "  · run /login"]) {
+      const text = `⚠ Your login expires in 3 days\n${cont}\n● ready`;
+      expect(authErrorIn(text)).toBeNull();
+      expect(authErrorOf("claude", text)).toBeNull();
+    }
+  });
+
+  it("a banner wrapped inside the time phrase does not block", () => {
+    const text = "⚠ Your login expires in 3\ndays · run /login to renew";
+    expect(authErrorIn(text)).toBeNull();
+    expect(authErrorOf("claude", text)).toBeNull();
+  });
+
+  it("a wrapped banner followed by a real failure still reports the failure", () => {
+    const text = "⚠ Your login expires in 3 days\n· run /login to renew\nNot logged in · Please run /login";
+    expect(authErrorIn(text)).toBe("Not logged in · Please run /login");
+    expect(authErrorOf("claude", text)).toBe("claude: Not logged in · Please run /login");
+  });
+});
+
+describe("compound lines keep the real failure", () => {
+  it("one line with a warning and a failure", () => {
+    const line = `${BANNER}. Not logged in`;
+    expect(isAuthErrorLine(line)).toBe(true);
+    expect(authErrorOf("claude", line)).toBe("claude: Not logged in");
+    expect(authErrorIn(line)).toBe("Not logged in");
+  });
+
+  it("single-line JSON stdout with a warning and a failure", () => {
+    const json = JSON.stringify({ type: "result", is_error: true, result: `${BANNER}\n401 unauthorized token`, usage: { n: 1 } });
+    expect(json.includes("\n")).toBe(false);
+    expect(authErrorOf("claude", json)).toMatch(/^claude: .*401 unauthorized/);
+  });
+
+  it("single-line JSON stdout with only a warning is not a failure", () => {
+    const json = JSON.stringify({ type: "result", is_error: false, result: `${BANNER}\nUsage: 12%` });
+    expect(authErrorOf("claude", json)).toBeNull();
+  });
+
+  it("a warning without a renew hint does not hide the next JSON field", () => {
+    const json = '{"a":"Your login expires in 3 days\\nNot logged in"}';
+    expect(authErrorOf("claude", json)).toMatch(/Not logged in/);
+  });
+});
+
+describe("pane scan ignores agent prose and quoted text", () => {
+  const claudeProse = '/login\\", 401, expired token) still blocks.';
+  const agyProse = 'pane before run /login, the second line (\\"· run /login to';
+  const variants = (s: string) => [s, s.replace(/\\"/g, '"')];
+
+  for (const s of [...variants(claudeProse), ...variants(agyProse)]) {
+    it(`ignores: ${s}`, () => {
+      expect(authErrorIn(s)).toBeNull();
+      expect(authErrorIn(`● ${s}`)).toBeNull();
+      expect(authErrorIn(`working\n${s}\n● next`)).toBeNull();
+    });
+  }
+
+  const prose = [
+    'I changed it so "Not logged in" no longer triggers an alert',
+    "the check treats `run /login` as a warning when the banner wraps",
+    "Claude says Not logged in when the token is gone, so we block",
+    "The fix keeps (401 unauthorized token) as a failure",
+    "● I fixed the case where please log in again showed up in my notes",
+  ];
+  for (const s of prose) {
+    it(`ignores prose: ${s}`, () => expect(authErrorIn(s)).toBeNull());
+  }
+
+  const real = [
+    "Not logged in · Please run /login",
+    "● Not logged in · Please run /login",
+    "⎿  API Error: 401 unauthorized token",
+    'API Error: 401 {"type":"error","error":{"type":"authentication_error","message":"OAuth token has expired"}}',
+    "│ Session expired. Please log in again │",
+    "Invalid API credentials",
+  ];
+  for (const s of real) {
+    it(`still blocks real output: ${s}`, () => expect(authErrorIn(`ok\n${s}`)).not.toBeNull());
+  }
 });
 
 describe("real sign-in failures still block", () => {
