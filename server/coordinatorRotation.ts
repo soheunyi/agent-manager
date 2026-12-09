@@ -523,8 +523,12 @@ export class CoordinatorRotationTracker {
     return true;
   }
 
-  endRotation(wsId: string, newOrchId: string | null, now: number): void {
+  cancelRotation(wsId: string): void {
     this.inFlight.delete(wsId);
+  }
+
+  endRotation(wsId: string, newOrchId: string | null, now: number): void {
+    this.cancelRotation(wsId);
     this.lastRotatedAt.set(wsId, now);
     if (newOrchId) {
       this.byWs.set(wsId, { coordinatorId: newOrchId, startedAt: now, wakes: 0 });

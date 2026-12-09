@@ -101,6 +101,7 @@ import {
   workstreamWorkersForHandoff,
 } from "./coordinatorRotationRuntime.ts";
 import { startCoordinatorAgent } from "./coordinatorLaunch.ts";
+import { closeCoordinatorProbeShell, probeCoordinatorBinary } from "./coordinatorShell.ts";
 import { RotationPanes } from "./rotationHandoff.ts";
 import { buildMainHandoff, type MainHandoffResult } from "./mainHandoff.ts";
 import { HookContextTracker, shouldEmitHookContext, type WhoAmISummary } from "./hookContext.ts";
@@ -1356,8 +1357,8 @@ const coordinatorPaneOps: CoordinatorPaneOps = withCoordinatorPaneEnvTracking({
   foregroundPrograms,
   createTab: (workspaceId, label, cwd, env) => createTab(workspaceId, label, cwd, false, HERDR_SOCKET, env),
   splitTargetPane: (paneId, cwd, env) => splitTargetPane(paneId, cwd, "right", false, HERDR_SOCKET, env),
-  createWorkspacePane: (cwd, label, env, tabLabel) =>
-    createWorkspacePane(cwd, label, HERDR_SOCKET, env, tabLabel ?? COORDINATOR_TAB_LABEL),
+  createWorkspacePane: (cwd, label, env, tabLabel, focus) =>
+    createWorkspacePane(cwd, label, HERDR_SOCKET, env, tabLabel ?? COORDINATOR_TAB_LABEL, focus),
 });
 
 async function startCoordinatorIn(
@@ -1439,6 +1440,10 @@ function coordinatorRotationRuntime() {
         waitForAgentReady: (p, opts) => waitForAgentReady(p, { ...opts, socketPath: HERDR_SOCKET }),
         promptAgent: (p, text) => promptAgent(p, text, HERDR_SOCKET),
         coordinatorPaneOps,
+        destinationShell: {
+          probe: (pane, kind) => probeCoordinatorBinary(pane, kind, HERDR_SOCKET),
+          close: (pane) => closeCoordinatorProbeShell(pane, HERDR_SOCKET),
+        },
         resetOptions: { getPaneProcessInfo, socketPath: HERDR_SOCKET },
       },
     });
@@ -1447,14 +1452,13 @@ function coordinatorRotationRuntime() {
 }
 
 /**
- * Rotates a workstream's live herdr coordinator in place (or in a fresh pane when switching to agy
- * with pane env): builds a zero-LLM-cost SQLite handoff, resets the pane to a bare shell, starts a
+ * Rotates a workstream's live herdr coordinator in place or fails over to a verified destination shell: builds a zero-LLM-cost SQLite handoff, resets the pane to a bare shell, starts a
  * fresh session with role defaults (keeping healthy providers or failing over on limits/authError),
  * rebinds coordinator_id, and sends the handoff boot prompt. Refuses while working or blocked.
  */
 function rotateCoordinator(
   wsId: string,
-  opts: { reason?: string; automatic?: boolean } = {},
+  opts: { reason?: string; automatic?: false } = {},
 ): Promise<{ rotated: string; pane: string; reason: string; handoffLines: number }> {
   return coordinatorRotationRuntime().rotate(wsId, opts);
 }

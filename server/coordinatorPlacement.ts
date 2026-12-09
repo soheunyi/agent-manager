@@ -49,7 +49,7 @@ export interface CoordinatorPaneOps {
   paneEnv?: (paneId: string) => Promise<Record<string, string> | null>;
   createTab: (workspaceId: string, label: string, cwd: string | null, env: Record<string, string>) => Promise<{ root_pane: { pane_id: string } }>;
   splitTargetPane: (paneId: string, cwd: string | null, env: Record<string, string>) => Promise<{ pane_id: string }>;
-  createWorkspacePane: (cwd: string | null, label: string | null, env: Record<string, string>, tabLabel?: string) => Promise<string>;
+  createWorkspacePane: (cwd: string | null, label: string | null, env: Record<string, string>, tabLabel?: string, focus?: boolean) => Promise<string>;
 }
 
 /**
@@ -78,8 +78,8 @@ export function withCoordinatorPaneEnvTracking(
       knownEnvs.set(split.pane_id, { ...env });
       return split;
     },
-    createWorkspacePane: async (cwd, label, env, tabLabel) => {
-      const paneId = await ops.createWorkspacePane(cwd, label, env, tabLabel);
+    createWorkspacePane: async (cwd, label, env, tabLabel, focus) => {
+      const paneId = await ops.createWorkspacePane(cwd, label, env, tabLabel, focus);
       knownEnvs.set(paneId, { ...env });
       return paneId;
     },
@@ -103,6 +103,8 @@ export interface CoordinatorPaneInput {
   previous: PreviousCoordinator | null;
   /** Provider being started, which can differ from the previous coordinator. */
   kind?: string;
+  /** Create a dedicated shell for a preflight that runs before the old coordinator exits. */
+  fresh?: boolean;
 }
 
 export interface CoordinatorPanePick {
@@ -292,7 +294,7 @@ export async function coordinatorPane(ops: CoordinatorPaneOps, input: Coordinato
   const staleField = readOnlyPane ? { readOnlyPane } : staleNamePanes.length > 0 ? { staleNamePanes } : {};
 
   if (!found) {
-    const pane = await ops.createWorkspacePane(input.cwd, input.workspaceName || null, input.env, COORDINATOR_TAB_LABEL);
+    const pane = await ops.createWorkspacePane(input.cwd, input.workspaceName || null, input.env, COORDINATOR_TAB_LABEL, !input.fresh);
     return {
       pane,
       where: input.workspaceName
@@ -306,13 +308,13 @@ export async function coordinatorPane(ops: CoordinatorPaneOps, input: Coordinato
   const tabs = await ops.listTabs(found.workspace_id);
   const coordTab = tabs.find((t) => t.workspace_id === found.workspace_id && t.label === COORDINATOR_TAB_LABEL);
 
-  if (reusePrev && prevPane && canReusePrevEnv && coordTab && prevPane.tab_id === coordTab.tab_id && paneMatchesCwd(prevPane, input.cwd)) {
+  if (!input.fresh && reusePrev && prevPane && canReusePrevEnv && coordTab && prevPane.tab_id === coordTab.tab_id && paneMatchesCwd(prevPane, input.cwd)) {
     return { pane: prevPane.pane_id, where: "the previous coordinator's pane", reused: true };
   }
 
   if (coordTab) {
     const tabPanes = (await ops.listPanes(found.workspace_id)).filter((p) => p.tab_id === coordTab.tab_id);
-    if (!needsPaneEnv) {
+    if (!input.fresh && !needsPaneEnv) {
       for (const p of tabPanes) {
         if (p.agent || p.pane_id === readOnlyPane) continue;
         if (!paneMatchesCwd(p, input.cwd)) continue;

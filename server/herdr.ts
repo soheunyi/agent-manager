@@ -273,7 +273,7 @@ export async function renameTab(
   await herdrRequest("tab.rename", { tab_id: tabId, label }, socketPath);
 }
 
-/** Creates a focused workspace in cwd (with an optional label) and returns its first pane. */
+/** Creates a workspace in cwd and returns its first pane. Focuses it by default. */
 /** `env` is set for the pane's shell, so an agent started in it inherits it. Empty env sends no field. */
 /** When `tabLabel` is provided, labels the workspace's initial tab (or creates a named tab if no tab ID was returned). */
 export async function createWorkspacePane(
@@ -282,6 +282,7 @@ export async function createWorkspacePane(
   socketPath = DEFAULT_SOCKET,
   env: Record<string, string> = {},
   tabLabel: string | null = null,
+  focus = true,
 ): Promise<string> {
   const result = await herdrRequest<{
     workspace?: { workspace_id: string };
@@ -289,14 +290,14 @@ export async function createWorkspacePane(
     root_pane: { pane_id: string };
   }>(
     "workspace.create",
-    { cwd, label, focus: true, ...envField(env) },
+    { cwd, label, focus, ...envField(env) },
     socketPath,
   );
   if (tabLabel) {
     if (result.tab?.tab_id) {
       await renameTab(result.tab.tab_id, tabLabel, socketPath);
     } else if (result.workspace?.workspace_id) {
-      const created = await createTab(result.workspace.workspace_id, tabLabel, cwd, true, socketPath, env);
+      const created = await createTab(result.workspace.workspace_id, tabLabel, cwd, focus, socketPath, env);
       return created.root_pane.pane_id;
     } else {
       throw new HerdrError("missing_tab", `herdr workspace.create did not return a tab or workspace to label "${tabLabel}"`);
