@@ -32,6 +32,17 @@ afterAll(() => {
 });
 
 const cases = [
+  { name: "credential denial before JSON detail on failed stderr", stderr: 'Error: 401 Unauthorized: {"detail":"Invalid token"}', exit: 1, blocked: true },
+  { name: "typed failure after an API error status on failed stdout", rawStdout: 'API Error: 401 {"error":{"type":"authentication_error","message":"Invalid API key"}}', exit: 1, blocked: true },
+  { name: "plain denial before request metadata", stderr: 'Error: Not logged in {"requestId":"123"}', exit: 1, blocked: true },
+  { name: "tagged denial following clipped JSON", stderr: 'Error: {\n  "trace": {\n[claude] Not logged in', exit: 1, blocked: true },
+  { name: "HTTP denial following clipped JSON", rawStdout: '{\n401 Unauthorized', exit: 1, blocked: true },
+  { name: "bulleted sign-in request following clipped JSON", stderr: '{\n- Please run /login', exit: 1, blocked: true },
+  { name: "new error ending in a login command after a banner", stderr: "Your login expires in 3 days\nError: session check failed · run /login", exit: 1, blocked: true },
+  { name: "new 401 line ending in a login command after a banner", stderr: "Your login expires in 3 days\n401: session check failed · run /login", exit: 1, blocked: true },
+  { name: "sign-in words confined to prefixed request metadata", stderr: 'Error: request failed {"trace":"Not logged in"}', exit: 1, blocked: false },
+  { name: "nested error-shaped metadata in malformed log context", stderr: 'Debug: {context:\n  {"error":{"status":401}}\n}', exit: 1, blocked: false },
+  { name: "tag and denial confined to an unfinished JSON string field", stderr: '{\n"trace": "[claude] Not logged in",\n"details": [\n  "- Please run /login"', exit: 1, blocked: false },
   { name: "timestamp before an explicit denial on failed stderr", stderr: "[2026-12-09] Error: Not logged in", exit: 1, blocked: true },
   { name: "provider tag before an explicit denial", rawStdout: "[claude] Not logged in", exit: 1, blocked: true },
   { name: "tag on a separate line before a denial", stderr: "[2026-12-09]\nNot logged in", exit: 1, blocked: true },

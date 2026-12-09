@@ -61,7 +61,7 @@ function stripWarningsInText(text: string): string {
     const attached = !future && afterExpiry && !/\n[ \t\r]*\n/.test(gap) &&
       (!gap.includes("\n") || /·[ \t]*$/.test(gap) || explicitRenewal) &&
       !authMatch(gap) &&
-      !/(?:^|[.,;·!?]\s*)(?:(?:HTTP|API)\s+)?(?:Error|401)\s*:/i.test(gap);
+      !/(?:^|[.,;·!?])[ \t]*(?:(?:HTTP|API)\s+)?(?:Error|401)\s*:/im.test(gap);
     afterExpiry = future;
     if (!future && !explicitRenewal && !attached) continue;
     if (!attached) out += text.slice(last, match.index);
@@ -348,19 +348,28 @@ function commandOutputAuthError(provider: string, output: string, outcome: Comma
       continue;
     }
 
+    const prefix = line.slice(0, open).trim();
+    const label = /^(?:API )?Error:\s*/i.exec(prefix);
+    const detail = prefix.slice(label?.[0].length ?? 0);
+    // An explicit denial before the payload belongs to the failed stream. Auth
+    // words inside an arbitrary log prefix or a metadata field do not.
+    if (outcome === "failed" && authMatch(detail, true)?.index === 0) plain.push(prefix);
     const prior = plainReason();
     if (prior) return prior;
     plain.length = 0;
-    const prefix = line.slice(0, open).trim();
     const start = i;
     let body = line.slice(open);
-    let depth = jsonDepthChange(body);
+    let depth = scanJsonLine(body).depthChange;
     // JSON strings cannot span physical lines. Stop at independent log text even
     // when an earlier record was clipped. Never parse an inner property by itself.
-    while (depth > 0 && i + 1 < lines.length && /^\s*(?:$|["{}\[\],:\d-]|true\b|false\b|null\b)/.test(lines[i + 1]!)) {
-      depth += jsonDepthChange(lines[++i]!);
+    while (depth > 0 && i + 1 < lines.length) {
+      const next = scanJsonLine(lines[i + 1]!);
+      if (!next.onlyJsonTokens) break;
+      depth += next.depthChange;
+      i++;
     }
-    if (depth !== 0 || (prefix && prefix !== "Error:")) continue;
+    const errorHeader = label && (!detail || (outcome === "failed" && /^401\s*:?$/.test(detail)));
+    if (depth !== 0 || (prefix && !errorHeader)) continue;
     if (i > start) body += "\n" + lines.slice(start + 1, i + 1).join("\n");
     try {
       const reason = responseAuthError(provider, JSON.parse(body), outcome);
@@ -372,17 +381,28 @@ function commandOutputAuthError(provider: string, output: string, outcome: Comma
   return plainReason();
 }
 
-function jsonDepthChange(line: string): number {
+// Count open delimiters even in malformed records, so their children stay opaque.
+// JSON.parse validates a whole record before any field can become evidence.
+function scanJsonLine(line: string): { depthChange: number; onlyJsonTokens: boolean } {
+  const scalar = /[ \t\r,:]+|true|false|null|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/y;
   let depth = 0;
   let quoted = false;
+  let onlyJsonTokens = true;
   for (let i = 0; i < line.length; i++) {
     const ch = line[i];
     if (quoted && ch === "\\") i++;
     else if (ch === '"') quoted = !quoted;
-    else if (!quoted && (ch === "{" || ch === "[")) depth++;
-    else if (!quoted && (ch === "}" || ch === "]")) depth--;
+    else if (!quoted) {
+      if (ch === "{" || ch === "[") depth++;
+      else if (ch === "}" || ch === "]") depth--;
+      else if (onlyJsonTokens) {
+        scalar.lastIndex = i;
+        if (scalar.test(line)) i = scalar.lastIndex - 1;
+        else onlyJsonTokens = false;
+      }
+    }
   }
-  return depth;
+  return { depthChange: depth, onlyJsonTokens: onlyJsonTokens && !quoted };
 }
 
 function credentialRejection(error: Record<string, unknown>, outage: boolean): boolean {
