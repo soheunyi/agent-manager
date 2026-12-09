@@ -21,15 +21,23 @@ const CLAUDE_MISSING_NOTE =
 
 // Bare "key" and "account" are useful inside an established auth diagnostic,
 // but by themselves can refer to unrelated application data.
-const CREDENTIAL = String.raw`(?:(?:(?:oauth2?|bearer|access|refresh|api) )*tokens?|sessions?|credentials?|(?:api|access) keys?|auth(?:entication|ori[sz]ation)?|log-?in)`;
+const CREDENTIAL = String.raw`(?:(?:(?:oauth2?|bearer|access|refresh|api) )*tokens?|sessions?|(?:api )?credentials?|(?:api|access) keys?|auth(?:entication|ori[sz]ation)?|log-?in)`;
 const AUTH_SUBJECT = String.raw`(?:(?:your|the|a|an) )?(?:${CREDENTIAL}|subscriptions?|accounts?|keys?)`;
 const AUXILIARY = String.raw`(?:is|are|was|were|has|have|had) (?:been )?`;
 const FAILED_STATE = String.raw`(?:expired|invalid|missing|revoked|required|unavailable|failed|errors?|denied)`;
-const CREDENTIAL_FAILURE = new RegExp(String.raw`^${AUTH_SUBJECT} (?:(?:${AUXILIARY})?(?:${FAILED_STATE}|(?:already )?used)(?: on another device)?|(?:could not|cannot|can't) be (?:renewed|refreshed))$`, "i");
+// Match a completed refresh diagnostic. A wrapped explanation may continue on
+// the next line with a more informative sign-in instruction.
+const REFRESH_FAILURE = String.raw`(?:could not|cannot|can't) be (?:renewed|refreshed)(?=[ \t]*(?:$|[.!?,;:·|"–—-]))`;
+const FAILURE_PREDICATE = String.raw`(?:(?:${AUXILIARY})?(?:${FAILED_STATE}|already used)|${REFRESH_FAILURE})`;
+const BAD_CREDENTIAL = String.raw`(?:invalid|missing|expired|no) ${CREDENTIAL}`;
+const CREDENTIAL_FAILURE = new RegExp(String.raw`^(?:${AUTH_SUBJECT} (?:${FAILURE_PREDICATE}|(?:${AUXILIARY})?used)(?: on another device)?|${BAD_CREDENTIAL})$`, "i");
 
 /** Sign-in signals shared by usage commands and pane diagnostics. */
-const SIGN_IN_PHRASE = /not (?:logged|signed) in|please (?:log|sign) ?in(?: again)?|(?:log|sign) ?in (?:again|required|expired)|run \S*\/login|unauthori[sz]ed|\b401\b(?=[^\n]{0,40}(?:unauthori|auth|token))|auth(?:entication)? (?:error|failed|expired)|token (?:has )?(?:expired|invalid)|(?:invalid|missing|expired|no) (?:api )?credentials|session expired/i;
-export const AUTH_PATTERN = new RegExp(String.raw`${SIGN_IN_PHRASE.source}|\b${CREDENTIAL} ${AUXILIARY}(?:${FAILED_STATE}|already used)\b`, "i");
+const SIGN_IN_PHRASE = /not (?:logged|signed) in|please (?:log|sign) ?in(?: again)?|(?:log|sign) ?in (?:again|required|expired)|run \S*\/login|unauthori[sz]ed|\b401\b(?=[^\n]{0,40}(?:unauthori|auth|token))/i;
+export const AUTH_PATTERN = new RegExp(
+  String.raw`${SIGN_IN_PHRASE.source}|\b(?:${CREDENTIAL} ${FAILURE_PREDICATE}|${BAD_CREDENTIAL}|subscriptions? (?:${AUXILIARY})?expired)\b`,
+  "i",
+);
 
 /** Valid time units for expiry warnings, so a wrapped next-line failure ("in 3\nNot logged in") is never consumed. */
 const EXPIRY_TIME_UNIT = String.raw`(?:seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?|wks?|months?|mos?|years?|yrs?|moments?)\b`;
@@ -56,7 +64,7 @@ const CMD_END = String.raw`(?=[ \t]*(?:$|[\r\n.,;!?)"'\]│|]|\\n))`;
 /** A command on the next line belongs to the warning only with a connector or explicit renewal wording. */
 const HINT_CONNECTOR = String.raw`(?:[ \t]+|[ \t]*\.[ \t]*|${HINT_SPACE}?[·|,;:–—-]${HINT_SPACE}?)`;
 const PAREN_HINT = String.raw`\([ \t]*${LOGIN_CMD}(?:${TO_RENEW})?[ \t]*\)`;
-const EXPIRY_RENEW = String.raw`(?:${HINT_CONNECTOR}(?:${LOGIN_CMD}(?:${TO_RENEW}|${CMD_END})|${PAREN_HINT})|[ \t]*\r?\n[ \t]*${LOGIN_CMD}${TO_RENEW})`;
+const EXPIRY_RENEW = String.raw`(?:${HINT_CONNECTOR}(?:${LOGIN_CMD}(?:${TO_RENEW}|${CMD_END})|${PAREN_HINT})|(?:[ \t]*\.)?[ \t]*\r?\n[ \t]*${LOGIN_CMD}${TO_RENEW})`;
 
 /**
  * A banner that says the login still works but ends soon, e.g. "Your login expires in 3 days · run /login to renew",
@@ -300,7 +308,7 @@ function isDiagnosticClause(raw: string, labeled: boolean): boolean {
   if (CREDENTIAL_FAILURE.test(clause) || SIGN_IN_INSTRUCTION.test(clause)) return true;
   if (/^please /i.test(clause)) return clause.slice(7).split(/\s+or\s+/i).every((action) => TOKEN_ACTION.test(action));
   return /^(?:you are )?not (?:logged|signed) in$/i.test(clause) ||
-    /^(?:invalid|missing|expired|no) (?:api )?(?:credentials|token|key|signature)$/i.test(clause) ||
+    /^(?:invalid|missing|expired|no) (?:api )?(?:key|signature)$/i.test(clause) ||
     /^unauthori[sz]ed(?: (?:access|token|request))?$/i.test(clause) ||
     /^(?:failed|unable) to (?:refresh|renew|verify) (?:your |the )?(?:access |refresh )?(?:token|credentials)$/i.test(clause) ||
     /^(?:you have been signed out(?: due to inactivity)?|we could not verify your credentials|(?:cannot|could not|can't) be refreshed|bad signature|sorry|used)$/i.test(clause);

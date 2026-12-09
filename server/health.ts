@@ -849,20 +849,24 @@ function promptInsideFence(
   before: readonly FenceMarker[],
   after: readonly FenceMarker[],
   mayStartInside: boolean,
-): boolean {
+): boolean | "ambiguous" {
   const closer = unmatchedFence(after);
   if (!closer || closer.hasBullet || closer.hasInfo) return false;
   const pending = unmatchedFence(before);
   if (pending && closesFence(closer, pending)) return true;
-  // A truncated opener may shift the first pair. A bare fence immediately
-  // after a prompt also commonly opens the next turn's unfinished example.
-  if (!mayStartInside || !lines.slice(prompt + 1, closer.idx).some((line) => line.trim())) return false;
+  if (!mayStartInside) return false;
   const shifted = unmatchedFence(before.slice(1));
-  return shifted !== null && closesFence(closer, shifted);
+  if (!shifted || !closesFence(closer, shifted)) return false;
+  if (shifted.hasInfo || shifted.hasBullet || firstBareFenceClosesTail(before)) return true;
+  if (lines.slice(prompt + 1, closer.idx).some((line) => line.trim())) return true;
+  // All-bare fences with the last marker immediately after ">" admit both
+  // a closing blockquote and a new turn opening an unfinished example.
+  return "ambiguous";
 }
 
-function fencedLineSet(lines: readonly string[]): Set<number> {
+function fencedLineSet(lines: readonly string[], assumeClipped: boolean) {
   const fenced = new Set<number>();
+  let ambiguous = false;
   let turn: FenceMarker[] = [];
   // Resolve ASCII prompts from the right so a later turn cannot lend its
   // closing marker to a preceding turn's unclosed fence.
@@ -881,7 +885,9 @@ function fencedLineSet(lines: readonly string[]): Set<number> {
       if (!PANE_PROMPT_RE.test(lines[prompt]!.trim())) continue;
       const after = turn.filter((m) => m.idx > prompt && m.idx < end);
       const before = turn.filter((m) => m.idx < prompt);
-      if (promptInsideFence(lines, prompt, before, after, mayStartInside)) continue;
+      const inside = promptInsideFence(lines, prompt, before, after, mayStartInside);
+      if (inside === "ambiguous") ambiguous = true;
+      if (inside === true || (inside === "ambiguous" && assumeClipped)) continue;
       markFencedSegment(prompt + 1, end, after, false, fenced);
       end = prompt;
     }
@@ -889,7 +895,7 @@ function fencedLineSet(lines: readonly string[]): Set<number> {
     turnStart = i + 1;
     turn = [];
   }
-  return fenced;
+  return { fenced, ambiguous };
 }
 
 /**
@@ -900,7 +906,16 @@ function fencedLineSet(lines: readonly string[]): Set<number> {
  */
 export function authErrorIn(text: string): string | null {
   const rawLines = text.replace(/\r\n/g, "\n").split("\n");
-  const fenced = fencedLineSet(rawLines);
+  const turn = fencedLineSet(rawLines, false);
+  const reason = authInUnfencedLines(rawLines, turn.fenced);
+  if (!turn.ambiguous || reason === null) return reason;
+  // An ambiguous layout alone must not create a provider-wide alert. Require
+  // evidence in both readings; use the clipped reading to avoid reporting a
+  // stale fenced example before the first marker as the reason.
+  return authInUnfencedLines(rawLines, fencedLineSet(rawLines, true).fenced);
+}
+
+function authInUnfencedLines(rawLines: readonly string[], fenced: ReadonlySet<number>): string | null {
   const blocks: string[] = [];
   let run: string[] = [];
   const flush = () => {
