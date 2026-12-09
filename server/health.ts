@@ -746,12 +746,12 @@ function isFenceBoundaryLine(line: string): boolean {
 }
 
 function parseFenceMarker(line: string, idx: number): FenceMarker | null {
-  const m = /^\s*(?:([│|●⏺•])\s*)?(`{3,}|~{3,})(.*)$/.exec(line);
+  const m = /^\s*(?:([│|┃║●⏺•])\s*)?(`{3,}|~{3,})(.*)$/.exec(line);
   if (!m) return null;
   const prefix = m[1] ?? "";
   const seq = m[2]!;
   const char = seq[0] as "`" | "~";
-  const rest = m[3]!.replace(/[│|]\s*$/, "").trim();
+  const rest = m[3]!.replace(/[│|┃║]\s*$/, "").trim();
   // CommonMark: backtick fence info strings cannot contain backticks (avoids matching inline ```code```).
   if (char === "`" && rest.includes("`")) return null;
   return {
@@ -761,6 +761,17 @@ function parseFenceMarker(line: string, idx: number): FenceMarker | null {
     hasInfo: rest.length > 0,
     hasBullet: prefix === "●" || prefix === "⏺" || prefix === "•",
   };
+}
+
+function closesFence(marker: FenceMarker, opener: FenceMarker): boolean {
+  return !marker.hasInfo && !marker.hasBullet && marker.char === opener.char && marker.len >= opener.len;
+}
+
+function nextPanePrompt(lines: readonly string[], start: number, end: number): number {
+  for (let i = start; i < end; i++) {
+    if (PANE_PROMPT_RE.test(lines[i]!.trim())) return i;
+  }
+  return end;
 }
 
 function markFencedSegment(
@@ -780,10 +791,22 @@ function markFencedSegment(
   for (let k = 0; k < markers.length; k++) {
     const f = markers[k]!;
     if (open) {
-      if (!f.hasInfo && !f.hasBullet && f.char === open.char && f.len >= open.len) {
+      if (closesFence(f, open)) {
         for (let i = open.idx; i <= f.idx; i++) fenced.add(i);
         open = null;
         sawPaired = true;
+      } else if (f.hasInfo || f.hasBullet) {
+        // A prompt followed by another opener starts a new turn. A prompt followed
+        // by the original closer can be a blockquote in a complete example.
+        const prompt = nextPanePrompt(lines, open.idx + 1, f.idx);
+        if (prompt < f.idx) {
+          // A longer or differently delimited outer fence can contain a complete
+          // fenced example. Keep it intact when it has its own closing marker.
+          const outer = open;
+          if ((f.char !== outer.char || f.len < outer.len) && markers.slice(k + 1).some((m) => closesFence(m, outer))) continue;
+          for (let i = open.idx; i < prompt; i++) fenced.add(i);
+          open = f;
+        }
       }
       continue;
     }
@@ -802,13 +825,7 @@ function markFencedSegment(
   }
   if (open) {
     // An unclosed fence ends before the next prompt line (including ASCII `>` prompts) so a later turn is never hidden.
-    let stop = end;
-    for (let i = open.idx + 1; i < end; i++) {
-      if (PANE_PROMPT_RE.test(lines[i]!.trim())) {
-        stop = i;
-        break;
-      }
-    }
+    const stop = nextPanePrompt(lines, open.idx + 1, end);
     for (let i = open.idx; i < stop; i++) fenced.add(i);
   }
 }

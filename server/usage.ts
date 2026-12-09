@@ -30,14 +30,15 @@ const EXPIRY_DATE = String.raw`(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il
 /** The time part of an expiry warning: "in 3 days", "tomorrow", "soon", "on Dec 9", "at 5pm". Future only. */
 const EXPIRY_WHEN = String.raw`(?:(?:in|within)\s+(?:about\s+|less\s+than\s+|the\s+next\s+)?(?:\d+[ \t]*[smhdwy]\b|\d+\s*${EXPIRY_TIME_UNIT}|(?:(?:an?|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:few\s+)?|few\s+|the\s+)?${EXPIRY_TIME_UNIT})|soon\b|shortly\b|tomorrow\b|today\b|tonight\b|on\s+${EXPIRY_DATE}(?:[ \t]+\d{1,2}\b)?(?:,?[ \t]+\d{4}\b)?|at\s+(?:\d{1,2}(?::\d{2})?(?:[ \t]*(?:am|pm))?|noon|midnight)\b)`;
 
-/** The renew command and its end boundary: either "to renew" or end of clause, never swallowing "run /login to continue". */
-const RENEW_CMD = String.raw`(?:please[ \t]+)?run[ \t]+\S*\/login\b(?:[ \t]+to[ \t]+renew\b|(?=[ \t]*(?:$|[\r\n.,;!?)"'\]│|]|\\n)))`;
+/** A terminal can wrap between words of the explicit "run /login to renew" instruction. */
+const HINT_SPACE = String.raw`(?:[ \t]+|[ \t]*\r?\n[ \t]*)`;
+const LOGIN_CMD = String.raw`(?:please${HINT_SPACE})?run${HINT_SPACE}\S*\/login\b`;
+const TO_RENEW = String.raw`${HINT_SPACE}to${HINT_SPACE}renew\b`;
+const CMD_END = String.raw`(?=[ \t]*(?:$|[\r\n.,;!?)"'\]│|]|\\n))`;
 
-/**
- * The renew hint that follows a warning, e.g. " · run /login to renew". May cross one newline only when a banner
- * connector (e.g. "·") or "to renew" ties it to the warning, so a separate "Please run /login to continue" still blocks.
- */
-const EXPIRY_RENEW = String.raw`(?:[ \t]*(?:[·|,;:.–—-][ \t]*|[ \t]+)${RENEW_CMD}|(?:[ \t]*[·|,;:–—-][ \t]*\r?\n[ \t]*|[ \t]*\r?\n[ \t]*[·|,;:–—-][ \t]*)${RENEW_CMD}|[ \t]*\r?\n[ \t]*(?:please[ \t]+)?run[ \t]+\S*\/login\b[ \t]+to[ \t]+renew\b)`;
+/** A command on the next line belongs to the warning only with a connector or explicit renewal wording. */
+const HINT_CONNECTOR = String.raw`(?:[ \t]+|[ \t]*\.[ \t]*|${HINT_SPACE}?[·|,;:–—-]${HINT_SPACE}?)`;
+const EXPIRY_RENEW = String.raw`(?:${HINT_CONNECTOR}${LOGIN_CMD}(?:${TO_RENEW}|${CMD_END})|[ \t]*\r?\n[ \t]*${LOGIN_CMD}${TO_RENEW})`;
 
 /**
  * A banner that says the login still works but ends soon, e.g. "Your login expires in 3 days · run /login to renew",
@@ -108,9 +109,9 @@ function stripWarningsInJsonValue(value: unknown, leaves: string[]): { value: un
   return { value, changed: false };
 }
 
-const LEADING_CHROME = /^[\s│|●⎿⏺•*\-–—✗✘✖×!⚠️]+/u;
-const TRAILING_CHROME = /[\s│|]+$/;
-const TRAILING_JSON_CHROME = /[\s│|.,;]+$/;
+const LEADING_CHROME = /^[\s│|┃║●⎿⏺•*\-–—✗✘✖×!⚠️]+/u;
+const TRAILING_CHROME = /[\s│|┃║]+$/;
+const TRAILING_JSON_CHROME = /[\s│|┃║.,;]+$/;
 const FRAMED_JSON_PREFIX =
   /^(?:(?:(?:api|auth(?:entication)?)\s+)?(?:error|err|fatal|warning|warn)|http|status)(?:\s*[:=]\s*|\s+)(?:\d{3}\b\s*[:=-]?\s*)?$|^\d{3}\b\s*[:=-]?\s*$/i;
 const FRAMED_JSON_START = /^\{\s*"(?:type|error|message|detail|status|code)"\s*:/i;
@@ -310,7 +311,7 @@ function classifyFramedJsonError(content: string): "auth" | "non-auth" | "not-fr
   if (brace <= 0) return "not-framed";
   const prefix = content.slice(0, brace);
   if (!FRAMED_JSON_PREFIX.test(prefix)) return "not-framed";
-  const rawJson = content.slice(brace).replace(/[\s│|]+$/, "");
+  const rawJson = content.slice(brace).replace(TRAILING_JSON_CHROME, "");
   const j = tryStripJson(rawJson);
   if (j) {
     if (matchAuthInJson(j) !== null) return "auth";
@@ -409,10 +410,13 @@ export function isCliAuthLine(line: string): boolean {
     return false;
   }
 
-  const masked = maskSpans(content);
-  const labelMatch = CLI_LABEL_PREFIX.exec(masked);
+  const labelMatch = CLI_LABEL_PREFIX.exec(content);
   const hasCliLabel = labelMatch !== null;
-  const body = hasCliLabel ? masked.slice(labelMatch[0].length) : masked;
+  // A CLI label may quote its entire diagnostic. Keep quotes in prose masked.
+  const message = hasCliLabel
+    ? content.slice(labelMatch[0].length).replace(/^"([^"]+)"([.!?]?)$/, "$1$2")
+    : content;
+  const body = maskSpans(message.replace(/\b(run\s+)`\/login`/gi, "$1/login"));
   const clauses = body.split(
     hasCliLabel
       ? /(?:[.!?]\s+|\s*[·|]\s*|\s*;\s*|(?<!\b\d{3}):\s+|\s+[–—-]\s+)/
