@@ -1021,6 +1021,8 @@ export interface AssignWorkerInput {
 }
 
 export interface DispatchExecutor {
+  /** Clock used by the runtime to record worker status events. */
+  now?: () => number;
   splitWorkerPane(input: SplitWorkerPaneInput): Promise<{ paneId: string } | string>;
   verifyOccupant?(input: VerifyOccupantInput): Promise<void>;
   startInPane(input: StartInPaneInput): Promise<StartInPaneResult | void>;
@@ -1176,8 +1178,7 @@ export interface SlotReservation {
  *    - The pane was observed `"working"`/`"blocked"` after reservation (`observedWorking = true`) and
  *      later reports `"idle"` or `"done"` with `turnEnded !== false` and no waiting message.
  *    - The pane reports `"idle"` or `"done"` (with `turnEnded !== false`, no waiting message) and its
- *      `idleSince` strictly advances past `baseline.idleSince` (or `> reservedAt` when `baseline.idleSince`
- *      was null / it is a `new-slot`).
+ *      `idleSince` is later than both the reservation timestamp and the original idle observation.
  * 3. Conservative `"failed_occupied"` reservations from partial executor failures follow the same fresh
  *    observation release rules (recovery to post-failure idle/done, stopped, or closed), or can be
  *    cleared explicitly via `release(workstreamId, paneId)` after external pane cleanup.
@@ -1302,10 +1303,8 @@ export class DispatchCoordinator {
 
       if (snap.state === "idle" || snap.state === "done") {
         const turnReady = snap.turnEnded !== false && !snap.waitingMessage && (snap.waitingMessages ?? 0) === 0;
-        const advancedPastBaseline =
-          res.baseline?.idleSince != null
-            ? snap.idleSince !== null && snap.idleSince > res.baseline.idleSince
-            : snap.idleSince !== null && snap.idleSince > res.reservedAt;
+        const idleBaseline = Math.max(res.reservedAt, res.baseline?.idleSince ?? res.reservedAt);
+        const advancedPastBaseline = snap.idleSince !== null && snap.idleSince > idleBaseline;
 
         if (turnReady && (res.observedWorking || advancedPastBaseline)) {
           map.delete(pane);
@@ -1490,6 +1489,7 @@ export class DispatchCoordinator {
       ? { state: raw.state, idleSince: raw.idleSince, sessionId: raw.sessionId ?? null }
       : null;
     const args = this.launchArgsFor(decision.kind, decision.model, decision.tier);
+    let reservedAt = ctx.now;
     let started: StartInPaneResult | void = undefined;
 
     try {
@@ -1534,6 +1534,8 @@ export class DispatchCoordinator {
       });
 
       const promptText = buildDispatchPrompt(ctx.request.brief, decision.handoff);
+      // Binding observes the new CLI idle before it receives its first prompt.
+      reservedAt = this.executor.now?.() ?? ctx.now;
       await this.executor.prompt(paneId, promptText);
     } catch (err) {
       // Split already created a pane or startInPane already disrupted the existing pane:
@@ -1549,7 +1551,7 @@ export class DispatchCoordinator {
         idea: ctx.request.idea,
         agentId: started?.agentId ?? null,
         sessionId: started?.sessionId ?? null,
-        reservedAt: ctx.now,
+        reservedAt,
         isNewSlot,
         observedInSnapshot: Boolean(raw),
         observedWorking: false,
@@ -1569,7 +1571,7 @@ export class DispatchCoordinator {
       idea: ctx.request.idea,
       agentId: started?.agentId ?? null,
       sessionId: started?.sessionId ?? null,
-      reservedAt: ctx.now,
+      reservedAt,
       isNewSlot,
       observedInSnapshot: Boolean(raw),
       observedWorking: false,
@@ -2115,6 +2117,7 @@ export class DispatchRuntime {
   private createExecutor(): DispatchExecutor {
     const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
     return {
+      now: this.now,
       splitWorkerPane: async (input) => {
         const res = await splitWorkerPaneInTab(this.deps.herdr, {
           workspaceId: input.workspaceId,
