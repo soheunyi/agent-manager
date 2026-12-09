@@ -5,7 +5,7 @@ import { execFile } from "node:child_process";
 import type { AgentStatus, AgentView, IdeaView, ProviderUsage, Snapshot, WorkstreamView } from "../shared/types.ts";
 import { placeIndex } from "../shared/places.ts";
 import { evaluateUsage, shouldDowngradeHeavy, type UsageEvaluation } from "../shared/usageScore.ts";
-import { cleanTail, finalReplyFromTail, healthRefOf, workerPaneNeedsInput, TAIL_LINES, type WorkerEvent } from "./health.ts";
+import { cleanTail, finalReplyFromTail, healthRefOf, readyWorkerReply, workerPaneNeedsInput, TAIL_LINES, type WorkerEvent } from "./health.ts";
 export { finalReplyFromTail } from "./health.ts";
 import {
   HerdrError,
@@ -792,6 +792,7 @@ export interface QueuedDispatch {
   handoff?: string;
   enqueuedAt: number;
   waitingForSignIn?: WorkerKind;
+  waitingForWorkerInput?: boolean;
 }
 
 export class DispatchQueue {
@@ -1774,8 +1775,12 @@ export class DispatchCoordinator {
       }
 
       delete head.waitingForSignIn;
+      delete head.waitingForWorkerInput;
       if (decision.action === "queue") {
-        if (!decision.needsFreePane) break;
+        if (!decision.needsFreePane) {
+          head.waitingForWorkerInput = effectiveSlots.some(slot => slot.pendingUserInput);
+          break;
+        }
         // This job cannot use an occupied idle pane. Later jobs may use one under ordinary dispatch rules.
         deferred.add(head.id);
         continue;
@@ -1802,6 +1807,10 @@ export class DispatchCoordinator {
       } catch (err) {
         const error = err instanceof Error ? err.message : String(err);
         failed ??= { item: head, error };
+        if (err instanceof DispatchError && err.code === "worker_input_pending") {
+          head.waitingForWorkerInput = true;
+          break;
+        }
         // The launch may have succeeded even if verification or prompting failed. Never replay it.
         if (head.request.restore) {
           await this.dropQueued(head, error);
@@ -1865,6 +1874,9 @@ export class DispatchCoordinator {
                 ...("handoff" in decision && decision.handoff !== undefined ? { handoff: decision.handoff } : {}),
               };
         const queued = this.queue.enqueue(input.workstreamId, input.request, input.now, queuedDecision.handoff);
+        if (!queuedDecision.needsFreePane && effectiveSlots.some(slot => slot.pendingUserInput)) {
+          queued.waitingForWorkerInput = true;
+        }
         return { status: "queued", decision: queuedDecision, queued };
       }
 
@@ -2138,7 +2150,6 @@ export class DispatchRuntime {
   private readonly summariesByAgent = new Map<string, { summary?: string | null; diffStat?: string | null }>();
   private readonly claimedPanes = new Set<string>();
   private readonly inFlightPanes = new Set<string>();
-  private readonly workstreamsWithPendingInput = new Set<string>();
 
   /**
    * Ends a pane's dispatch reservation. claimedPanes only guards the gap between choosing a pane and
@@ -2189,22 +2200,32 @@ export class DispatchRuntime {
     return { workspaceId, workspaceName: ws?.name ?? null };
   }
 
-  private async pendingUserInput(pane: string): Promise<boolean> {
+  private async readWorkerSummary(pane: string, capturedTail?: string): Promise<string | null> {
     const { herdr, socketPath } = this.deps;
-    if (!herdr.readWorkerScreen) return false;
+    const readHistory = () => capturedTail ?? herdr.readAgent(pane, TAIL_LINES, socketPath);
     try {
+      if (!herdr.readWorkerScreen) return cleanTail(await readHistory());
       const [screen, recent] = await Promise.all([
         herdr.readWorkerScreen(pane, socketPath),
-        herdr.readAgent(pane, TAIL_LINES, socketPath),
+        readHistory(),
       ]);
-      return workerPaneNeedsInput(screen, recent);
+      // A notice may supply a tail captured before the visible composer was cleared.
+      // Only cache it if the captured pane also showed a completed reply and empty composer.
+      if (capturedTail !== undefined && workerPaneNeedsInput(capturedTail, capturedTail)) return null;
+      return readyWorkerReply(screen, recent);
     } catch {
-      return true;
+      return null;
     }
   }
 
+  private async loadWorkerSummary(slot: DispatchSlot): Promise<void> {
+    const summary = await this.readWorkerSummary(slot.pane);
+    slot.pendingUserInput = Boolean(this.deps.herdr.readWorkerScreen) && summary === null;
+    slot.lastSummary ??= summary;
+  }
+
   private async verifyWorkerInput(pane: string): Promise<void> {
-    if (await this.pendingUserInput(pane)) {
+    if (this.deps.herdr.readWorkerScreen && (await this.readWorkerSummary(pane)) === null) {
       throw new DispatchError(409, "worker_input_pending", `pane ${pane} may be waiting for user input`);
     }
   }
@@ -2679,11 +2700,9 @@ export class DispatchRuntime {
       terminalTitlesByPane: this.deps.getTerminalTitles?.(),
       summariesByAgent: this.summariesByAgent,
     });
-    await Promise.all(slots.filter(isSlotAvailable).map(async slot => {
-      slot.pendingUserInput = await this.pendingUserInput(slot.pane);
-    }));
-    if (slots.some(slot => slot.pendingUserInput)) this.workstreamsWithPendingInput.add(wsId);
-    else this.workstreamsWithPendingInput.delete(wsId);
+    if (this.deps.herdr.readWorkerScreen) {
+      await Promise.all(slots.filter(isSlotAvailable).map(slot => this.loadWorkerSummary(slot)));
+    }
     await this.coordinator.reconcileRestorePanes(wsId, rows, slots, async () => {
       const panes = await this.deps.herdr.listPanes(null, this.deps.socketPath);
       return new Set(panes.filter(p => p.agent).map(p => p.pane_id));
@@ -2708,10 +2727,9 @@ export class DispatchRuntime {
     const target = findFollowUpSlot(slots, norm);
     if (!target) return;
 
-    if (!target.pendingUserInput && !norm.summary && !target.lastSummary && target.state !== "stopped" && target.pane) {
-      const rawTail = await this.deps.herdr.readAgent(target.pane, TAIL_LINES, this.deps.socketPath).catch(() => "");
-      const cleaned = rawTail ? cleanTail(rawTail) : "";
-      if (cleaned) target.lastSummary = cleaned;
+    // Busy workers skip the availability check, but their handoffs need the same draft protection.
+    if (target.pendingUserInput === undefined && target.state !== "stopped" && target.pane) {
+      await this.loadWorkerSummary(target);
     }
     if (!norm.diffStat && !target.lastDiffStat) {
       const agent = target.agentId ? s.agents.find((a) => a.id === target.agentId) : undefined;
@@ -2817,7 +2835,7 @@ export class DispatchRuntime {
     const signedIn = new Set((snapshot.usage ?? []).filter(u => !u.authError).map(u => u.provider));
     // Clearing an unsent draft does not emit a turn-end event.
     const ready = new Set(this.queue.list().filter(job =>
-      this.workstreamsWithPendingInput.has(job.workstreamId) ||
+      job.waitingForWorkerInput ||
       (job.waitingForSignIn && signedIn.has(job.waitingForSignIn))
     ).map(job => job.workstreamId));
     await Promise.all([...new Set([...affected, ...ready])].map(async wsId => {
@@ -2900,11 +2918,7 @@ export class DispatchRuntime {
 
       if (ev.kind === "finished" && agent) {
         sawDispatchedTurnEnd = true;
-        const providedTail = tails?.get(ev.ref);
-        const rawTail = providedTail ?? (await this.deps.herdr.readAgent(ev.ref, TAIL_LINES, this.deps.socketPath).catch(() => ""));
-        // Never persist a private draft for a later handoff after the composer clears.
-        const hasPendingInput = this.deps.herdr.readWorkerScreen && workerPaneNeedsInput(rawTail, rawTail);
-        const summary = hasPendingInput ? "" : cleanTail(rawTail);
+        const summary = await this.readWorkerSummary(ev.ref, tails?.get(ev.ref));
         const diffStat = await this.readDiffStat(agent.projects[0] ?? this.workstreamCwd(s, wsId)).catch(() => "");
         if (summary || diffStat) {
           this.summariesByAgent.set(mappedId, { summary: summary || null, diffStat: diffStat || null });
