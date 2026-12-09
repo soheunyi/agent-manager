@@ -41,6 +41,7 @@ function harness(
   options: {
     probeError?: Error;
     noticeAfterProbe?: boolean;
+    statusAfterProbe?: "working" | "blocked";
     wakeLimitReached?: boolean;
     resetError?: "before exit" | "after exit";
   } = {},
@@ -98,6 +99,10 @@ function harness(
   };
   const prompt = vi.fn(async (_pane: string, _text: string) => {});
   const alertMain = vi.fn(async () => {});
+  const sendPaneText = vi.fn(async () => {});
+  const setSourceStatus = (status: HerdrAgent["agent_status"]) => {
+    panes.get(source)!.agent_status = status;
+  };
   const runtime = createCoordinatorRotationRuntime({
     registry, getSnapshot: () => snapshot, refresh, rotationPanes: guard, rotationTracker: tracker,
     roleDefaults: emptyRoleDefaults(), codexThreadNames: () => names, codexThreadLoaded: async () => false,
@@ -127,7 +132,10 @@ function harness(
             env: { PATH: destinationPath },
           });
           events.push(`probe ${kind}: ${shell.status}`);
-          if (options.noticeAfterProbe && events.length === 1) pendingNotice = true;
+          if (events.length === 1) {
+            if (options.noticeAfterProbe) pendingNotice = true;
+            if (options.statusAfterProbe) setSourceStatus(options.statusAfterProbe);
+          }
           return shell.status === 0;
         },
         close: async (pane) => {
@@ -141,7 +149,7 @@ function harness(
           return { ...panes.get(p)!, terminal_id: p };
         }, getPaneProcessInfo: async (p) =>
           ({ pane_id: p, foreground_processes: [{ pid: 10, name: panes.get(p)?.agent ?? "zsh" }] }),
-        sendPaneText: async () => {}, sendPaneKeys: async (p, keys) => {
+        sendPaneText, sendPaneKeys: async (p, keys) => {
           if (keys.includes("enter")) {
             events.push("source exited");
             panes.set(p, { ...panes.get(p)!, agent: null, terminal_title_stripped: null });
@@ -155,7 +163,7 @@ function harness(
   const manualRotate = async () => { await refresh(); return runtime.rotate(ws.id, { automatic: false }); };
   const coordinator = () => registry.get(registry.getWorkstream(ws.id)!.coordinator_id!);
   return {
-    rotate, manualRotate, prompt, coordinator, events, panes, alertMain,
+    rotate, manualRotate, prompt, coordinator, events, panes, alertMain, sendPaneText, setSourceStatus,
     advance: (ms: number) => { time += ms; },
     clearNotice: () => { pendingNotice = false; },
     recordWake: () => tracker.recordWake(ws.id, previous!.id, time),
@@ -360,3 +368,28 @@ it("rotates in place when manually requested and all failover probes fail", asyn
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+it.each(["working", "blocked"] as const)(
+  "defers automatic rotation when the source becomes %s during the probe",
+  async (statusAfterProbe) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "am-probe-source-busy-"));
+    try {
+      fs.writeFileSync(path.join(dir, "agy"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+      const h = harness([broken, weekly("agy", 60)], dir, dir, { statusAfterProbe });
+      const previous = h.coordinator();
+      await h.rotate();
+      expect(h.events).toEqual(["probe agy: 0", "closed probe pane"]);
+      expect(h.coordinator()?.id).toBe(previous?.id);
+      expect(h.sendPaneText).not.toHaveBeenCalled();
+      expect(h.alertMain).not.toHaveBeenCalled();
+
+      h.setSourceStatus("idle");
+      h.advance(1_000);
+      await h.rotate();
+      expect(h.coordinator()?.kind).toBe("agy");
+      expect(h.prompt).toHaveBeenCalledOnce();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);

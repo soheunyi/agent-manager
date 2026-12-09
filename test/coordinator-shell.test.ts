@@ -16,10 +16,11 @@ afterEach(async () => {
   for (const dispose of cleanup.splice(0)) await dispose();
 });
 
+type PaneState = { focused?: boolean; agent?: string } | null;
+
 async function shellSocket(options: {
-  focused?: boolean;
-  agent?: string;
-  program?: string;
+  paneStates?: PaneState[];
+  programs?: string[];
   wrongMarker?: boolean;
   omitInitialTab?: boolean;
 } = {}) {
@@ -28,7 +29,9 @@ async function shellSocket(options: {
   const bin = path.join(dir, "shell PATH");
   fs.mkdirSync(bin);
   const calls: Request[] = [];
-  let focused = options.focused ?? false;
+  let focused = false;
+  let paneReads = 0;
+  let processReads = 0;
   let output = "";
   const server = net.createServer((client) => {
     client.setEncoding("utf8");
@@ -52,12 +55,18 @@ async function shellSocket(options: {
               focused = params.focus === true;
               result = { root_pane: { pane_id: "w6:p2" }, tab: { tab_id: "w6:t2" } };
               break;
-            case "pane.get":
-              result = { pane: { pane_id: params.pane_id, focused, agent: options.agent ?? null } };
+            case "pane.get": {
+              const states = options.paneStates ?? [{}];
+              const state = states[Math.min(paneReads++, states.length - 1)];
+              result = state ? { pane: { pane_id: params.pane_id, focused, ...state } } : {};
               break;
-            case "pane.process_info":
-              result = { process_info: { foreground_processes: [{ name: options.program ?? "zsh" }] } };
+            }
+            case "pane.process_info": {
+              const programs = options.programs ?? ["zsh"];
+              const name = programs[Math.min(processReads++, programs.length - 1)];
+              result = { process_info: { foreground_processes: [{ name }] } };
               break;
+            }
             case "pane.send_input": {
               const child = spawnSync("/bin/sh", ["-c", String(params.text)], {
                 env: { PATH: bin }, encoding: "utf8",
@@ -182,11 +191,40 @@ it("rejects a mismatched probe result", async () => {
   await expect(probeCoordinatorBinary(paneId, "agy", h.socket)).rejects.toThrow("could not verify the executable probe");
 });
 
-it.each([{ focused: true }, { agent: "agy" }, { program: "vim" }])(
+it.each([{ focused: true }, { agent: "agy" }, null])(
   "leaves a staged pane alone when its current state is %j",
   async (state) => {
-    const h = await shellSocket(state);
+    const h = await shellSocket({ paneStates: [state] });
     await closeCoordinatorProbeShell(paneId, h.socket);
-    expect(h.calls.map(({ method }) => method)).not.toContain("pane.close");
+    expect(h.calls.map(({ method }) => method)).toEqual(["pane.get"]);
   },
 );
+
+it("closes the probe pane once a transient prompt hook finishes", async () => {
+  const h = await shellSocket({ programs: ["git", "zsh"] });
+  await closeCoordinatorProbeShell(paneId, h.socket);
+  expect(h.calls.map(({ method }) => method)).toEqual([
+    "pane.get", "pane.process_info", "pane.get", "pane.process_info", "pane.get", "pane.close",
+  ]);
+});
+
+it.each([{ focused: true }, { agent: "agy" }, null])(
+  "stops cleanup polling when the pane changes to %j",
+  async (state) => {
+    const h = await shellSocket({ paneStates: [{}, state], programs: ["git"] });
+    await closeCoordinatorProbeShell(paneId, h.socket);
+    expect(h.calls.map(({ method }) => method)).toEqual(["pane.get", "pane.process_info", "pane.get"]);
+  },
+);
+
+it("rechecks focus immediately before closing a shell", async () => {
+  const h = await shellSocket({ paneStates: [{}, { focused: true }] });
+  await closeCoordinatorProbeShell(paneId, h.socket);
+  expect(h.calls.map(({ method }) => method)).toEqual(["pane.get", "pane.process_info", "pane.get"]);
+});
+
+it("reports a probe shell that stays busy past the cleanup deadline", async () => {
+  const h = await shellSocket({ programs: ["vim"] });
+  await expect(closeCoordinatorProbeShell(paneId, h.socket)).rejects.toThrow("did not become an unfocused idle shell");
+  expect(h.calls.some(({ method }) => method === "pane.close")).toBe(false);
+});

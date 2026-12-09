@@ -276,8 +276,6 @@ export function createCoordinatorRotationRuntime(deps: CoordinatorRotationRuntim
         recentMessages,
         mainId: ws.mainId,
       });
-      if (opts.automatic) console.log(`auto-rotating coordinator of "${ws.name}" (${pane}): ${reason}`);
-
       const launchAgent = deps.herdr.startCoordinatorAgent
         ?? ((p: string, name: string, k: string, defaults: RoleDefaults) =>
           deps.herdr.startAgent(p, name, k, [...coordinatorLaunchArgs(defaults, k), ...roleContextArgs(k, "coordinator")]));
@@ -297,6 +295,7 @@ export function createCoordinatorRotationRuntime(deps: CoordinatorRotationRuntim
           return `${diagnostic}${note}. Inspect the attempted replacement ${attemptedName} in ${targetPane}`;
         },
         replace: async () => {
+          if (opts.automatic) console.log(`auto-rotating coordinator of "${ws.name}" (${pane}): ${reason}`);
           await deps.refresh(); // Observe the shell before the next launch can reuse its pane.
           const latest = deps.getSnapshot();
           const targetEnv = coordinatorPaneEnv(deps.roleDefaults, targetKind);
@@ -396,7 +395,15 @@ export function createCoordinatorRotationRuntime(deps: CoordinatorRotationRuntim
           });
           await deps.refresh();
         },
+      }).catch((err: unknown) => {
+        // Handoff wraps failures after the first possible /exit write in RegistryError.
+        // A raw Herdr busy or blocked error here is a refusal before any source input.
+        if (!opts.automatic || !(err instanceof HerdrError) || (err.code !== "agent_busy" && err.code !== "agent_blocked")) {
+          throw err;
+        }
+        deferred = true;
       });
+      if (deferred) return null;
       return {
         rotated: `rotated ${targetKind === "agy" ? "agy-cli" : targetKind} coordinator in ${targetPane} (${reason})`,
         pane: targetPane,

@@ -2,18 +2,28 @@ import { randomBytes } from "node:crypto";
 import { foregroundProgramNames, getPane, getPaneProcessInfo, herdrRequest, isKnownBareShell } from "./herdr.ts";
 import type { RoleKind } from "./roleDefaults.ts";
 
-async function isProbeShell(pane: string, socket: string): Promise<boolean> {
+async function isUnoccupiedProbePane(pane: string, socket: string): Promise<boolean> {
   const info = await getPane(pane, socket);
-  if (!info || info.agent || info.focused) return false;
-  return isKnownBareShell(foregroundProgramNames(await getPaneProcessInfo(pane, socket)));
+  return !!info && !info.agent && !info.focused;
+}
+
+/** Wait for startup or prompt hooks, but stop if the pane is gone or has been taken over. */
+async function waitForProbeShell(pane: string, socket: string, timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (await isUnoccupiedProbePane(pane, socket)) {
+    const info = await getPaneProcessInfo(pane, socket);
+    if (isKnownBareShell(foregroundProgramNames(info))) return true;
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw new Error(`pane ${pane} did not become an unfocused idle shell`);
+    await new Promise((resolve) => setTimeout(resolve, Math.min(100, remaining)));
+  }
+  return false;
 }
 
 /** Check the actual launch shell's exported PATH, without running the provider. */
 export async function probeCoordinatorBinary(pane: string, kind: RoleKind, socket: string): Promise<boolean> {
-  const deadline = Date.now() + 5_000;
-  while (!await isProbeShell(pane, socket)) {
-    if (Date.now() >= deadline) throw new Error(`pane ${pane} did not become an unfocused idle shell`);
-    await new Promise((resolve) => setTimeout(resolve, 100));
+  if (!await waitForProbeShell(pane, socket, 5_000)) {
+    throw new Error(`pane ${pane} disappeared, gained focus, or acquired an agent before the executable check`);
   }
 
   // The complete marker appears only in the command output, even when Herdr echoes input.
@@ -31,5 +41,7 @@ export async function probeCoordinatorBinary(pane: string, kind: RoleKind, socke
 
 /** Close only a staged pane that remains an unfocused shell. */
 export async function closeCoordinatorProbeShell(pane: string, socket: string): Promise<void> {
-  if (await isProbeShell(pane, socket)) await herdrRequest("pane.close", { pane_id: pane }, socket);
+  if (!await waitForProbeShell(pane, socket, 2_000)) return;
+  // Focus or agent ownership can change while the foreground process request is in flight.
+  if (await isUnoccupiedProbePane(pane, socket)) await herdrRequest("pane.close", { pane_id: pane }, socket);
 }
