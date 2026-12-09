@@ -86,8 +86,8 @@ import { placeIndex, type PlaceIndex } from "../shared/places.ts";
 import { resolveExplicitTranscriptSession } from "../shared/triage.ts";
 import { subtreeAgents } from "../shared/tree.ts";
 import { unavailableFollowed } from "./followed.ts";
-import { readUsage } from "./usage.ts";
-import { authAlertText, authAlerts, authErrorIn, mergeAuth, providerOfKind, type PaneAuth } from "./health.ts";
+import { createVerifiedUsageReader, WorkerAuthEvidence } from "./providerAuth.ts";
+import { authAlertText, authAlerts, providerOfKind } from "./health.ts";
 import { applyReadOnlyCoordinators, codexReadOnlyIn, coordinatorReviveBlocker, coordinatorStoppedAlert } from "./health.ts";
 import { handoff, handleIdeaRequest, managerMessage, resolveAgentRef, sendIdeaToCoordinator, sendMessage, setTask, whoAmI, type ActionContext } from "./actions.ts";
 import { createDispatchRuntime, DispatchError, startWorkerWithRetries } from "./dispatch.ts";
@@ -160,7 +160,10 @@ try {
     err instanceof Error ? err.message : err,
   );
 }
+const workerAuth = new WorkerAuthEvidence();
+const readVerifiedUsage = createVerifiedUsageReader();
 const transcriptIndexer = new TranscriptIndexer(registry.transcripts, {
+  onRuntimeRecord: (provider, id, record, now) => workerAuth.observe(provider, id, record, now),
   codexDir: process.env.AM_CODEX_SESSIONS_DIR || undefined,
   claudeDir: process.env.AM_CLAUDE_PROJECTS_DIR || undefined,
 });
@@ -400,9 +403,7 @@ async function refresh(): Promise<void> {
   } catch (err) {
     health.push({ source: "registry", ok: false, error: err instanceof Error ? err.message : String(err), count: 0 });
   }
-  const merged = mergeAuth(readUsage(now), paneAuth);
-  paneAuth = merged.pane;
-  const usage = merged.usage;
+  const usage = workerAuth.usage({ agents, workstreams, ideas, boardSeats }, readVerifiedUsage(now), now);
   const followedMissing = followedUnavailable.length;
   // Synchronous read of cached remote host state (probes run asynchronously off this 5 s loop).
   const remoteInventory = remoteMonitor.isConfigured ? remoteMonitor.getSnapshot(now) : undefined;
@@ -568,8 +569,6 @@ function checkCoordinatorRotations(s: Snapshot, now: number): void {
   }
 }
 
-/** Provider -> sign-in problem seen in a worker pane (cleared by a later good usage reading). */
-let paneAuth: PaneAuth = new Map();
 let authAlerted = new Set<string>();
 
 /** Alerts the user once per provider and episode: Main of every workstream whose coordinator has a worker on it. */
@@ -594,21 +593,16 @@ async function sendWorkerNotice(s: Snapshot, wsId: string, events: WorkerEvent[]
   const tails = new Map<string, string>();
   const auth = new Map<string, { provider: string; reason: string }>();
   for (const e of events) {
-    const tail = await readAgent(e.ref, TAIL_LINES, HERDR_SOCKET).catch(() => null);
-    if (!tail) continue;
-    if (e.kind === "finished") tails.set(e.ref, tail);
-    const reason = authErrorIn(tail);
-    const provider = providerOfKind(s.agents.find((a) => livePaneOf(a) === e.ref)?.kind ?? "");
-    if (reason && provider) {
-      auth.set(e.ref, { provider, reason });
-      paneAuth.set(provider, { reason, at: now });
+    const evidence = workerAuth.forWorker(s, wsId, e.ref);
+    if (evidence) auth.set(e.ref, evidence);
+    if (e.kind === "finished") {
+      const tail = await readAgent(e.ref, TAIL_LINES, HERDR_SOCKET).catch(() => null);
+      if (tail) tails.set(e.ref, tail);
     }
   }
-  const freshUsage = mergeAuth(s.usage ?? [], paneAuth);
-  paneAuth = freshUsage.pane;
   // Held notices can arrive after their worker's slot has already been reused.
   if (fresh.length) {
-    void dispatchRuntime.onWorkerTurnEvents({ ...s, usage: freshUsage.usage }, wsId, fresh, now, tails)
+    void dispatchRuntime.onWorkerTurnEvents(s, wsId, fresh, now, tails)
       .catch((err) => console.error("dispatch drain failed:", err));
   }
   const text = noticeText(events, tails, auth);
