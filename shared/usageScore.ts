@@ -105,12 +105,11 @@ interface ResolvedPool {
   live: ResolvedWindow[];
   known: boolean;
   fallbackHeadroom: number | null;
-  fallbackMeasured: boolean;
 }
 
 function resolvePool(u: ProviderUsage | undefined, now: number, model?: string | null): ResolvedPool {
   if (!u || u.stale || typeof u.updatedAt !== "number" || !Number.isFinite(u.updatedAt)) {
-    return { live: [], known: false, fallbackHeadroom: null, fallbackMeasured: false };
+    return { live: [], known: false, fallbackHeadroom: null };
   }
   const valid = u.windows.filter((w) => typeof w.usedPercent === "number" && Number.isFinite(w.usedPercent));
   const nonGeminiAgy = u.provider === "agy" && !isGeminiModel(model);
@@ -121,19 +120,15 @@ function resolvePool(u: ProviderUsage | undefined, now: number, model?: string |
       : valid;
 
   if (matched.length === 0) {
-    if (nonGeminiAgy) return { live: [], known: false, fallbackHeadroom: null, fallbackMeasured: false };
+    if (nonGeminiAgy) return { live: [], known: false, fallbackHeadroom: null };
     if (typeof u.headroom === "number" && Number.isFinite(u.headroom)) {
-      return { live: [], known: true, fallbackHeadroom: u.headroom, fallbackMeasured: false };
+      return { live: [], known: true, fallbackHeadroom: u.headroom };
     }
-    return { live: [], known: false, fallbackHeadroom: null, fallbackMeasured: false };
+    return { live: [], known: false, fallbackHeadroom: null };
   }
 
   const isLive = (w: UsageWindow) => w.resetsAt === null || w.resetsAt >= now;
   const liveWindows = matched.filter(isLive);
-  if (liveWindows.length === 0) {
-    // Every window in the pool has already passed its reset time.
-    return { live: [], known: true, fallbackHeadroom: 100, fallbackMeasured: true };
-  }
   const live = liveWindows.map((window) => ({ window, measured: hasMeasuredPace(window) }));
   // A fully reset window class has 100% left at pace 1. A class with live buckets uses only those buckets.
   const liveClasses = new Set(liveWindows.map(isShortWindow));
@@ -142,7 +137,7 @@ function resolvePool(u: ProviderUsage | undefined, now: number, model?: string |
       live.push({ window: { ...window, usedPercent: 0, resetsAt: null }, measured: true });
     }
   }
-  return { live, known: true, fallbackHeadroom: null, fallbackMeasured: false };
+  return { live, known: true, fallbackHeadroom: null };
 }
 
 /** Filters provider windows down to the model's quota pool (Antigravity Gemini vs other:*). */
@@ -183,7 +178,7 @@ function evaluateUsageDetail(u: ProviderUsage | undefined, now: number, model?: 
       underFloor: h < HARD_FLOOR_PERCENT,
       score: rem,
       longPace: rem,
-      longPaceMeasured: pool.fallbackMeasured,
+      longPaceMeasured: false,
       shortFactor: 1,
       shortRemaining: null,
       longRemaining: rem,

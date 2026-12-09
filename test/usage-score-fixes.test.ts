@@ -177,21 +177,40 @@ describe("Finding 2: reset windows and >= now boundary", () => {
     expect(ev.tightestRemaining).toBeCloseTo(0.05, 6);
   });
 
-  it("treats all-windows-reset pools as freshly reset", () => {
-    const allResetMulti = usage("claude", [win("seven_day", 5, -5 * MIN, 10080), win("five_hour", 2, -2 * MIN, 300)]);
-    const allResetSingle = usage("codex", [win("primary", 0, -1 * MIN, 10080)]);
+  it.each([
+    {
+      name: "weekly and five-hour",
+      windows: [win("seven_day", 5, -5 * MIN, 10080), win("five_hour", 2, -2 * MIN, 300)],
+      shortRemaining: 1, longRemaining: 1, score: 1.05,
+    },
+    {
+      name: "five-hour only", windows: [win("five_hour", 2, -2 * MIN, 300)],
+      shortRemaining: 1, longRemaining: null, score: 1.05,
+    },
+    {
+      name: "weekly only", windows: [win("seven_day", 0, -MIN, 10080)],
+      shortRemaining: null, longRemaining: 1, score: 1,
+    },
+  ])("scores fully reset windows ($name)", ({ windows, shortRemaining, longRemaining, score }) => {
+    const u = usage("claude", windows);
+    expect(evaluateUsage(u, NOW)).toMatchObject({
+      known: true, underFloor: false, longPace: 1, shortFactor: 1, tightestRemaining: 1,
+      shortRemaining, longRemaining, score,
+    });
+    expect(shouldDowngradeHeavy(u, NOW, 30)).toBe(false);
+    expect(formatPaceNote(u, NOW)).toBe("Pace: 1.0x sustainable (on track)");
+  });
 
-    for (const u of [allResetMulti, allResetSingle]) {
-      const ev = evaluateUsage(u, NOW);
-      expect(ev.known).toBe(true);
-      expect(ev.underFloor).toBe(false);
-      expect(ev.longPace).toBe(1);
-      expect(ev.score).toBe(1);
-      expect(ev.longRemaining).toBe(1);
-      expect(ev.tightestRemaining).toBe(1);
-      expect(shouldDowngradeHeavy(u, NOW, 30)).toBe(false);
-      expect(formatPaceNote(u, NOW)).toBe("Pace: 1.0x sustainable (on track)");
-    }
+  it("dispatches to a fully reset pool ahead of an on-pace pool with 40% short-window headroom", () => {
+    const reset = usage("claude", [win("seven_day", 5, -5 * MIN, 10080), win("five_hour", 2, -2 * MIN, 300)]);
+    const onPace = usage("codex", [win("secondary", 50, 3.5 * DAY, 10080), win("primary", 40, 2 * HR, 300)]);
+    const decision = decideDispatch({
+      now: NOW, slots: [], usage: [onPace, reset],
+      request: { brief: "Review the changes", idea: "i1", label: "review" },
+    });
+
+    expect(evaluateUsage(onPace, NOW).score).toBeCloseTo(1.02);
+    expect(decision).toMatchObject({ action: "new-slot", kind: "claude" });
   });
 
   it("aligns resetsAt === now boundary with server/usage.ts headroomOf (live at >= now, reset at < now)", () => {
