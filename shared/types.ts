@@ -547,6 +547,8 @@ export interface AgentView {
     paneId: string | null;
     agentSession: string | null;
     stoppedAt: number;
+    /** Last native terminal title seen while live, independent of any herdr launch alias. */
+    terminalTitle?: string;
   };
   app?: {
     /** Native session/thread/conversation ID in the app. */
