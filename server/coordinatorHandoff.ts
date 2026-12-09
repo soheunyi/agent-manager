@@ -32,8 +32,11 @@ export function captureCoordinatorSession(
 export function freshCoordinatorId(
   previous: CoordinatorSession, name: string, candidate: AgentView, live: HerdrAgent | null,
   codexNames: () => ReadonlyMap<string, string>, agents: readonly AgentView[],
+  target: { pane?: string; kind?: string } = {},
 ): string | null {
-  if (!live || live.pane_id !== previous.pane || live.name !== name || live.agent !== coordinatorHerdrKind(previous.kind) ||
+  const wantPane = target.pane ?? previous.pane;
+  const wantKind = coordinatorHerdrKind(target.kind ?? previous.kind);
+  if (!live || live.pane_id !== wantPane || live.name !== name || live.agent !== wantKind ||
       !live.interactive_ready || live.launch_pending || (live.agent_status !== "idle" && live.agent_status !== "done")) {
     return null;
   }
