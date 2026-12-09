@@ -47,7 +47,8 @@ it.each(["claude", "agy"])("resumes and assigns the verified %s session through 
   const w = setup(kind);
   await expect(w.run()).resolves.toMatchObject({pane:"free", decision:"new-slot"});
   expect(w.dr.dispatchedWorkers).toHaveBeenCalledWith(ws.id, true);
-  expect(w.startAgent.mock.calls[0]?.[3]).toEqual([kind === "agy" ? "--conversation" : "--resume", session]);
+  expect(w.startAgent.mock.calls[0]?.[3]).toEqual(kind === "agy"
+    ? ["--conversation", session, "--mode", "accept-edits"] : ["--resume", session]);
   expect(w.dr.markDispatched).toHaveBeenCalledWith("new", ws.id, "recover", "continue", expect.any(Number));
   expect(w.promptAgent).toHaveBeenCalledTimes(1);
 });

@@ -97,7 +97,7 @@ export interface DispatchRequest {
   label: string;
   followUp?: string | DispatchFollowUp | null;
   /** Resolved by the server from a stopped, dispatched worker in this workstream. */
-  restore?: { agentId: string; sessionId: string; kind: WorkerKind };
+  restore?: { agentId: string; sessionId: string; kind: WorkerKind; profileArgs?: string[] };
   kind?: WorkerKind | string | null;
   model?: string | null;
   /** Executor tier: "light" (default, cheaper) or "heavy" (hard tasks). Picks the default model when `model` is absent. */
@@ -643,7 +643,7 @@ function decideDispatchCore(input: DecideDispatchInput, tierOut: { value?: Requi
     }
     if (liveSlots.length >= cap) return { action: "queue", needsFreePane: true, reason: freePaneQueueReason(cap) };
     const tier = resolveTier(askedTier, kind, input, askedModel);
-    const model = askedModel ?? (askedTier ? input.defaults?.[tier.tier]?.[kind]?.model : null) ?? null;
+    const model = askedModel ?? (askedTier ? input.defaults?.[tier.tier]?.[kind]?.model : parseLaunchArgs(input.request.restore.profileArgs).model) ?? null;
     if (askedTier && !model) throw new DispatchError(409, "restore_tier", "no model is configured for the requested restore tier");
     return { action: "new-slot", kind, model, ...(askedTier ? tier : {}) };
   }
@@ -1079,6 +1079,7 @@ export interface AssignWorkerInput {
   agentId?: string | null;
   sessionId?: string | null;
   replacedAgentIds?: readonly string[];
+  profileArgs?: string[];
   workstreamId: string;
   ideaId: string;
   label: string;
@@ -1541,7 +1542,15 @@ export class DispatchCoordinator {
     const restore = ctx.request.restore;
     const args = restore ? resumeArgs(restore.kind, restore.sessionId) : [];
     if (!args) throw new DispatchError(409, "invalid_session", "invalid worker resume session");
-    if (!restore || decision.model || decision.tier) args.push(...this.launchArgsFor(decision.kind, decision.model, decision.tier));
+    let profileArgs: string[];
+    if (restore && !ctx.request.model && !ctx.request.tier) {
+      // Older dispatch rows predate saved profiles. Leave their model and effort to the CLI,
+      // but restore the worker's non-interactive edit mode for Antigravity.
+      profileArgs = restore.profileArgs ?? (restore.kind === "agy" ? ["--mode", "accept-edits"] : []);
+    } else {
+      profileArgs = this.launchArgsFor(decision.kind, decision.model, decision.tier);
+    }
+    args.push(...profileArgs);
 
     let paneId: string;
     let replaceExisting: boolean;
@@ -1612,6 +1621,7 @@ export class DispatchCoordinator {
         agentId: started?.agentId ?? null,
         sessionId: started?.sessionId ?? null,
         replacedAgentIds: started?.replacedAgentIds,
+        profileArgs,
         workstreamId: ctx.workstreamId,
         ideaId: ctx.request.idea,
         label: ctx.request.label,
@@ -1698,7 +1708,11 @@ export class DispatchCoordinator {
       } catch (err) {
         if (!(err instanceof DispatchError)) throw err;
         failed ??= { item: head, error: err.message };
-        if (err.status >= 500 || err.code === "restore_auth") break;
+        if (err.code === "restore_auth") {
+          deferred.add(head.id);
+          continue;
+        }
+        if (err.status >= 500) break;
         await this.dropQueued(head, err.message);
         continue;
       }
@@ -2405,6 +2419,7 @@ export class DispatchRuntime {
 
         const dr = this.getDispatchReg();
         dr.markDispatched(agent.id, input.workstreamId, input.label, input.task ?? input.label, now);
+        if (input.profileArgs) this.deps.registry.saveWorkerProfile?.(agent.id, input.profileArgs);
         // Close prior replaced dispatch rows ONLY after the replacement agent is bound and marked dispatched.
         for (const prevId of input.replacedAgentIds ?? []) {
           if (prevId && prevId !== agent.id) {
@@ -2638,6 +2653,9 @@ export class DispatchRuntime {
     if (requestWithActor.followUp) {
       const rows = this.getDispatchReg().dispatchedWorkers(wsId, true);
       requestWithActor.restore = stoppedRestoreTarget(requestWithActor, snap.agents, rows, slots, wsId);
+      if (requestWithActor.restore) {
+        requestWithActor.restore.profileArgs = this.deps.registry.workerProfile?.(requestWithActor.restore.agentId);
+      }
       const follow = normalizeFollowUp(requestWithActor.followUp);
       if (follow && !requestWithActor.restore && !findFollowUpSlot(slots, follow)) {
         const row = rows.find(r => r.agent_id === follow.target);
