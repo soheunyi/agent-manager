@@ -88,7 +88,8 @@ function stripWarningsInText(text: string): string {
     // Retain intervening denials, including when the hint itself is advisory.
     const attached = !future && afterExpiry && !/\n[ \t\r]*\n/.test(gap) &&
       (!gap.includes("\n") || /[·|,;:–—(-]\s*$/.test(gap) || explicitRenewal) &&
-      !USAGE_AUTH_PATTERN.test(gap) && !GENERIC_AUTH_FAILURE.test(gap);
+      !USAGE_AUTH_PATTERN.test(gap) && !GENERIC_AUTH_FAILURE.test(gap) &&
+      !isJsonFrame(gap.slice(gap.lastIndexOf("\n") + 1).trim());
     afterExpiry = future;
     if (!future && !explicitRenewal && !attached) continue;
     if (!attached) out += text.slice(last, match.index);

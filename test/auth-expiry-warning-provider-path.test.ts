@@ -46,6 +46,8 @@ const cases = [
   { name: "attached login after an unfamiliar time format", stderr: "Your login expires après-demain 16h30 [heure locale] · run /login", exit: 1, blocked: false },
   { name: "separate denial on the banner line", stderr: "Your login expires at closing time · run /login; Not logged in", exit: 1, blocked: true },
   { name: "separate denial before the suggested command", stderr: "Your login expires at closing time; Invalid API key · run /login", exit: 1, blocked: true },
+  { name: "separate status and login on the banner line", stderr: "Your login expires later; HTTP 401: run /login", exit: 1, blocked: true },
+  { name: "separate labeled login on the banner line", stderr: "Your login expires soon. Error: please run /login", exit: 1, blocked: true },
   { name: "bare hint after a dotted date", stderr: "Your login expires on Wed. 12 déc. (UTC+1) run /login", exit: 1, blocked: false },
   { name: "login required to continue is independent", stderr: "Your login expires after lunch · please run /login to continue", exit: 1, blocked: true },
   { name: "denial on the next line after the attached hint", stderr: "Your login expires at closing time · run /login\nNot logged in", exit: 1, blocked: true },
