@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ProviderUsage, Snapshot } from "../shared/types.ts";
-import { CoordinatorRotationTracker } from "../server/coordinatorRotation.ts";
+import { CoordinatorRotationTracker, loadCoordinatorRotationConfig } from "../server/coordinatorRotation.ts";
 import { createCoordinatorRotationRuntime } from "../server/coordinatorRotationRuntime.ts";
 import { HerdrError, type HerdrAgent } from "../server/herdr.ts";
 import { Registry, applyRegistry } from "../server/registry.ts";
@@ -34,8 +34,14 @@ afterEach(() => {
   for (const registry of registries.splice(0)) registry.close();
 });
 
-function harness(usage: ProviderUsage[], destinationPath: string, sourcePath: string) {
+function harness(
+  usage: ProviderUsage[],
+  destinationPath: string,
+  sourcePath: string,
+  options: { probeError?: Error; noticeAfterProbe?: boolean; wakeLimitReached?: boolean } = {},
+) {
   const events: string[] = [];
+  let pendingNotice = false;
   const registry = new Registry(":memory:");
   registries.push(registry);
   const guard = new RotationPanes();
@@ -57,6 +63,8 @@ function harness(usage: ProviderUsage[], destinationPath: string, sourcePath: st
   const [desktop, previous] = reconcile();
   const ws = registry.createWorkstream("Demo", desktop!.id, now);
   registry.setCoordinator(ws.id, previous!.id);
+  const tracker = new CoordinatorRotationTracker(loadCoordinatorRotationConfig({ AM_COORD_ROTATE_WAKES: "1" }));
+  if (options.wakeLimitReached) tracker.recordWake(ws.id, previous!.id, now);
   const snapshot: Snapshot = { generatedAt: now, agents: [], health: [], usage };
   const refresh = async () => {
     snapshot.agents = reconcile();
@@ -72,20 +80,20 @@ function harness(usage: ProviderUsage[], destinationPath: string, sourcePath: st
     for (const holder of panes.values()) {
       if (holder.name === name) throw new HerdrError("agent_name_taken", `candidates: pane_id=${holder.pane_id}`);
     }
-    if (kind === "codex") expect(args).toContain(session);
+    const resuming = args.includes(session);
     const result = spawnSync("/bin/sh", ["-c", 'exec "$1"', "sh", kind], {
       encoding: "utf8", env: { PATH: pane === source ? sourcePath : destinationPath },
     });
     events.push(`launch ${kind} in ${pane}: ${result.status} ${(result.stdout || result.stderr).trim()}`);
     if (result.status !== 0) throw new HerdrError("launch_failed", result.stderr.trim());
-    panes.set(pane, { ...old, pane_id: pane, agent: kind, name, terminal_title_stripped: kind === "codex" ? old.terminal_title_stripped : null,
-      agent_session: kind === "codex" ? null : { value: "00000000-0000-4000-8000-000000000002" } });
+    panes.set(pane, { ...old, pane_id: pane, agent: kind, name, terminal_title_stripped: resuming ? old.terminal_title_stripped : null,
+      agent_session: resuming ? null : { value: "00000000-0000-4000-8000-000000000002" } });
   };
   const prompt = vi.fn(async (_pane: string, _text: string) => {});
   const runtime = createCoordinatorRotationRuntime({
-    registry, getSnapshot: () => snapshot, refresh, rotationPanes: guard, rotationTracker: new CoordinatorRotationTracker(),
+    registry, getSnapshot: () => snapshot, refresh, rotationPanes: guard, rotationTracker: tracker,
     roleDefaults: emptyRoleDefaults(), codexThreadNames: () => names, codexThreadLoaded: async () => false,
-    isCoordinatorStarting: () => false, hasPendingNotice: () => false, isNoticeDelivering: () => false,
+    isCoordinatorStarting: () => false, hasPendingNotice: () => pendingNotice, isNoticeDelivering: () => false,
     alertMain: async () => {}, now: () => now, pause: async () => {},
     herdr: {
       listAgents: async () => live(), getAgent, startAgent: start, waitForShell: (launch) => launch(),
@@ -103,10 +111,15 @@ function harness(usage: ProviderUsage[], destinationPath: string, sourcePath: st
         probe: async (pane, kind) => {
           expect(pane).toBe(destination);
           expect(panes.get(source)?.agent).toBe("codex");
+          if (options.probeError) {
+            events.push("probe failed");
+            throw options.probeError;
+          }
           const shell = spawnSync("/bin/sh", ["-c", 'command -v "$1"', "sh", kind], {
             env: { PATH: destinationPath },
           });
           events.push(`probe ${kind}: ${shell.status}`);
+          if (options.noticeAfterProbe) pendingNotice = true;
           return shell.status === 0;
         },
         close: async (pane) => {
@@ -184,6 +197,45 @@ it("probes the next healthier provider if the highest-ranked one is absent", asy
     ]);
     expect(h.coordinator()?.kind).toBe("claude");
     expect(h.prompt).toHaveBeenCalledExactlyOnceWith(destination, expect.stringContaining("failing over to claude"));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it.each(["probe throws", "notice arrives after a successful probe"] as const)(
+  "cleans up a staged pane and preserves the original coordinator when %s",
+  async (failure) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "am-probe-abort-"));
+    try {
+      fs.writeFileSync(path.join(dir, "agy"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+      const options = failure === "probe throws"
+        ? { probeError: new Error("probe transport failed") }
+        : { noticeAfterProbe: true };
+      const h = harness([broken, weekly("agy", 60)], dir, dir, options);
+      const previous = h.coordinator();
+      await h.rotate();
+      expect(h.events).toEqual([failure === "probe throws" ? "probe failed" : "probe agy: 0", "closed probe pane"]);
+      expect(h.coordinator()?.id).toBe(previous?.id);
+      expect(h.panes.get(source)?.agent).toBe("codex");
+      expect(h.panes.has(destination)).toBe(false);
+      expect(h.prompt).not.toHaveBeenCalled();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+it("rotates in place when the wake limit is reached and failover cannot launch", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "am-probe-wake-"));
+  try {
+    fs.writeFileSync(path.join(dir, "codex"), "#!/bin/sh\nprintf '%s\n' 'ran codex'\n", { mode: 0o755 });
+    const h = harness([broken, weekly("agy", 60)], dir, dir, { wakeLimitReached: true });
+    const previous = h.coordinator();
+    await h.rotate();
+    expect(h.events).toEqual(["probe agy: 1", "closed probe pane", "source exited", `launch codex in ${source}: 0 ran codex`]);
+    expect(h.coordinator()).toMatchObject({ kind: "codex", pane_id: source });
+    expect(h.coordinator()?.id).not.toBe(previous?.id);
+    expect(h.prompt).toHaveBeenCalledExactlyOnceWith(source, expect.stringContaining("reached 1 wakes"));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

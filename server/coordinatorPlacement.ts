@@ -49,7 +49,7 @@ export interface CoordinatorPaneOps {
   paneEnv?: (paneId: string) => Promise<Record<string, string> | null>;
   createTab: (workspaceId: string, label: string, cwd: string | null, env: Record<string, string>) => Promise<{ root_pane: { pane_id: string } }>;
   splitTargetPane: (paneId: string, cwd: string | null, env: Record<string, string>) => Promise<{ pane_id: string }>;
-  createWorkspacePane: (cwd: string | null, label: string | null, env: Record<string, string>, tabLabel?: string) => Promise<string>;
+  createWorkspacePane: (cwd: string | null, label: string | null, env: Record<string, string>, tabLabel?: string, focus?: boolean) => Promise<string>;
 }
 
 /**
@@ -78,8 +78,8 @@ export function withCoordinatorPaneEnvTracking(
       knownEnvs.set(split.pane_id, { ...env });
       return split;
     },
-    createWorkspacePane: async (cwd, label, env, tabLabel) => {
-      const paneId = await ops.createWorkspacePane(cwd, label, env, tabLabel);
+    createWorkspacePane: async (cwd, label, env, tabLabel, focus) => {
+      const paneId = await ops.createWorkspacePane(cwd, label, env, tabLabel, focus);
       knownEnvs.set(paneId, { ...env });
       return paneId;
     },
@@ -294,7 +294,7 @@ export async function coordinatorPane(ops: CoordinatorPaneOps, input: Coordinato
   const staleField = readOnlyPane ? { readOnlyPane } : staleNamePanes.length > 0 ? { staleNamePanes } : {};
 
   if (!found) {
-    const pane = await ops.createWorkspacePane(input.cwd, input.workspaceName || null, input.env, COORDINATOR_TAB_LABEL);
+    const pane = await ops.createWorkspacePane(input.cwd, input.workspaceName || null, input.env, COORDINATOR_TAB_LABEL, !input.fresh);
     return {
       pane,
       where: input.workspaceName

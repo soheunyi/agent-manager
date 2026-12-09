@@ -1357,8 +1357,8 @@ const coordinatorPaneOps: CoordinatorPaneOps = withCoordinatorPaneEnvTracking({
   foregroundPrograms,
   createTab: (workspaceId, label, cwd, env) => createTab(workspaceId, label, cwd, false, HERDR_SOCKET, env),
   splitTargetPane: (paneId, cwd, env) => splitTargetPane(paneId, cwd, "right", false, HERDR_SOCKET, env),
-  createWorkspacePane: (cwd, label, env, tabLabel) =>
-    createWorkspacePane(cwd, label, HERDR_SOCKET, env, tabLabel ?? COORDINATOR_TAB_LABEL),
+  createWorkspacePane: (cwd, label, env, tabLabel, focus) =>
+    createWorkspacePane(cwd, label, HERDR_SOCKET, env, tabLabel ?? COORDINATOR_TAB_LABEL, focus),
 });
 
 async function startCoordinatorIn(
