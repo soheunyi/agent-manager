@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
-import { selectCoordinatorProvider } from "../server/coordinatorRotation.ts";
+import { CoordinatorRotationTracker, selectCoordinatorProvider } from "../server/coordinatorRotation.ts";
 import { decideDispatch } from "../server/dispatch.ts";
 import { authAlerts } from "../server/health.ts";
 
@@ -70,4 +70,36 @@ it.each(cases)("carries $name through usage, alerts, dispatch and coordinator se
   expect("kind" in decision && decision.kind === "claude").toBe(!input.blocked);
   const selection = selectCoordinatorProvider({ currentKind: "claude", usage, now });
   expect(selection?.targetKind).toBe(input.blocked ? "agy" : "claude");
+});
+
+it("selects the automatic failover destination with and without the same Codex executable", async () => {
+  const now = Date.now();
+  const day = new Date(now).toISOString().slice(0, 10).split("-");
+  const sessions = path.join(home, ".codex", "sessions", ...day);
+  fs.mkdirSync(sessions, { recursive: true });
+  fs.writeFileSync(path.join(sessions, "rollout-test.jsonl"), JSON.stringify({
+    type: "event_msg", timestamp: new Date(now).toISOString(), payload: { type: "token_count", rate_limits: {
+      primary: { used_percent: 5, window_minutes: 300, resets_at: (now + 3600_000) / 1000 },
+    } },
+  }) + "\n");
+  const quota = "Current session: 99% used";
+  fs.writeFileSync(path.join(home, "claude"), "#!" + process.execPath + "\nconsole.log(" +
+    JSON.stringify(JSON.stringify(result(quota, false))) + ")\n", { mode: 0o700 });
+  const read = providers.createVerifiedUsageReader();
+  await expect.poll(() => read(now).find(u => u.provider === "claude")?.headroom).toBe(1);
+  await expect.poll(() => read(now).find(u => u.provider === "agy")?.updatedAt).toBeTypeOf("number");
+  const evidence = new providers.WorkerAuthEvidence(now);
+  function destination() {
+    const usage = evidence.usage({ agents: [] }, read(now), now);
+    expect(usage.find(u => u.provider === "codex")).toMatchObject({ headroom: 95, stale: false, authError: null });
+    const check = new CoordinatorRotationTracker().evaluate({
+      wsId: "fixture", orch: { id: "coord", kind: "claude", status: "idle", herdr: { paneId: "fixture-pane" } },
+      now, hasPendingNotice: false, contextTokens: 0, usage,
+    });
+    expect(check.rotate).toBe(true);
+    return check.usageSelection?.targetKind;
+  }
+  const missing = destination();
+  fs.writeFileSync(path.join(home, "codex"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+  expect({ missing, installed: destination() }).toEqual({ missing: "agy", installed: "codex" });
 });
