@@ -115,10 +115,10 @@ const TRAILING_CHROME = /[\s│|┃║]+$/;
 const TRAILING_JSON_CHROME = /[\s│|┃║.,;]+$/;
 const CLI_LABEL = String.raw`(?:(?:(?:api|auth(?:entication)?|oauth|login|session|cli|http|request|server|claude|codex|agy|antigravity)\s+)?(?:error|err|fatal|warning|warn|failed|failure)|claude|codex|agy|antigravity|http|status)`;
 const LABEL_BOUNDARY = String.raw`(?:^|[.!?:;]\s+)`;
-const CLI_LABEL_SEPARATOR = new RegExp(String.raw`${LABEL_BOUNDARY}${CLI_LABEL}(?:\s*[:=-]\s*|\s+(?=\d{3}\b))`, "i");
+const CLI_LABEL_SEPARATOR = new RegExp(String.raw`${LABEL_BOUNDARY}${CLI_LABEL}(?:\s*[:=–—-]\s*|\s+(?=\d{3}\b))`, "i");
 // A label can stand alone or introduce an HTTP status. Without a label,
 // require a status. Capture its unparenthesized or parenthesized reason.
-const FRAME_START = String.raw`(?:${CLI_LABEL}(?:\s*[:=-]\s*|\s+)|(?=\d{3}\b))`;
+const FRAME_START = String.raw`(?:${CLI_LABEL}(?:\s*[:=–—-]\s*|\s+)|(?=\d{3}\b))`;
 const FRAME_STATUS = String.raw`(\d{3})\b(?:[ \t]+(\(?[A-Za-z]+(?:[ '\-][A-Za-z]+)*\)?))?\s*[:=–—-]?\s*`;
 const FRAMED_JSON_PREFIX = new RegExp(String.raw`${LABEL_BOUNDARY}${FRAME_START}(?:${FRAME_STATUS})?$`, "i");
 
@@ -204,17 +204,21 @@ function* usageOutputRecords(text: string, pane: boolean): Generator<string | Ou
   let inString = false;
   let escaped = false;
   for (const line of text.split("\n")) {
-    if (pending.length === 0) {
-      const open = line.search(/[\[{]/);
-      if (open < 0) {
-        yield line;
-        continue;
-      }
-      const prefix = line.slice(0, open).replace(LEADING_CHROME, "");
-      if (prefix && jsonFrameAt(prefix) === null) {
-        yield tryStripFramedJson(line) ?? line;
-        continue;
-      }
+    const open = line.search(/[\[{]/);
+    const prefix = open < 0 ? "" : line.slice(0, open).replace(LEADING_CHROME, "");
+    const frame = prefix ? jsonFrameAt(prefix) : null;
+    // A labeled document starts a new record even when the captured output
+    // began halfway through a different document or a bracketed log line.
+    if (pending.length && frame === 0) {
+      for (const raw of pending) yield tryStripFramedJson(raw) ?? raw;
+      pending = [];
+      depth = 0;
+      inString = false;
+      escaped = false;
+    }
+    if (!pending.length && (open < 0 || (prefix && frame === null))) {
+      yield open < 0 ? line : tryStripFramedJson(line) ?? line;
+      continue;
     }
     pending.push(line);
     for (const ch of line) {
@@ -632,6 +636,43 @@ function parseClaudeWindows(result: string, now: number): CliUsageReading {
   return { windows, updatedAt: now, note: null, authError: null };
 }
 
+// A successful process can still return a structured provider error. Its
+// ordinary result and unrelated metadata can contain arbitrary assistant text.
+function commandOutputAuthError(provider: string, stdout: string, exitFailed: boolean): string | null {
+  let data: unknown;
+  try {
+    data = JSON.parse(stdout);
+  } catch {
+    return exitFailed ? authErrorOf(provider, stdout) : null;
+  }
+  if (!isObj(data)) return exitFailed && typeof data === "string" ? authErrorOf(provider, data) : null;
+  const failed = exitFailed || data.is_error === true || data.type === "error";
+  const errors = failed && Array.isArray(data.errors) ? [data.error, ...data.errors] : [data.error];
+  for (const error of errors) {
+    if (isObj(error) && (error.type === "authentication_error" || error.code === "unauthorized" || error.status === 401)) {
+      return `${provider}: usage request rejected authentication`;
+    }
+    const message = isObj(error) ? error.message : error;
+    if (typeof message === "string") {
+      const reason = authErrorOf(provider, message);
+      if (reason) return reason;
+    }
+  }
+  if (!failed) return null;
+  // A failed command may give a plain message or a CLI result envelope.
+  for (const field of [data.message, data.detail, data.is_error === false ? null : data.result]) {
+    if (typeof field === "string") {
+      const reason = authErrorOf(provider, field);
+      if (reason) return reason;
+    }
+  }
+  return null;
+}
+
+export function usageCommandAuthError(provider: string, stdout: string): string | null {
+  return commandOutputAuthError(provider, stdout, false);
+}
+
 class MissingProviderBinary extends Error {}
 
 // execFile gives us distinct channels. Keep that boundary for classification;
@@ -641,15 +682,7 @@ class UsageCommandFailure extends Error {
 
   constructor(provider: string, why: string, stdout: string, stderr: string) {
     super(`${why}\n${stdout}\n${stderr}`.trim());
-    let diagnostic = stdout;
-    if (provider === "claude") {
-      try {
-        diagnostic = claudeResponse(stdout).diagnostic;
-      } catch {
-        // A failed invocation may have plain-text stdout.
-      }
-    }
-    this.authError = authErrorOf(provider, stderr) ?? authErrorOf(provider, diagnostic);
+    this.authError = authErrorOf(provider, stderr) ?? commandOutputAuthError(provider, stdout, true);
   }
 }
 
@@ -851,7 +884,11 @@ function hasProviderBinary(provider: ProviderUsage["provider"]): boolean {
   });
 }
 
-export function readUsage(now: number = Date.now()): ProviderUsage[] {
-  return [claudeUsage(now), readCodexUsage(CODEX_SESSIONS_DIR, now), readAgyUsage(now)]
+export function readUsageWithCaches(now: number, claude: ClaudeUsageCache, agy: AgyUsageCache): ProviderUsage[] {
+  return [claudeUsage(now, claude), readCodexUsage(CODEX_SESSIONS_DIR, now), readAgyUsage(now, agy)]
     .map((u) => (u.binaryMissing || hasProviderBinary(u.provider)) ? u : { ...u, binaryMissing: true });
+}
+
+export function readUsage(now: number = Date.now()): ProviderUsage[] {
+  return readUsageWithCaches(now, claudeCache, agyCache);
 }
