@@ -30,6 +30,21 @@ afterAll(() => {
 });
 
 const cases = [
+  { name: "typed auth label qualified by its own service error", stdout: { error: { type: "authentication_error", message: "Authentication error: HTTP 503" } }, blocked: false },
+  { name: "fallback denial alongside unrelated primary quota note", stdout: { is_error: true, error: { message: "Quota cache unavailable (HTTP 503)" }, result: "Authentication failed" }, blocked: true },
+  { name: "typed rejection alongside unavailable quota", stdout: { is_error: true, error: { type: "authentication_error", message: "Authentication failed" }, result: "Usage unavailable" }, exit: 1, blocked: true },
+  { name: "error message alongside unrelated fallback failure", stdout: { is_error: true, error: { message: "Authentication failed" }, result: "Usage unavailable" }, blocked: true },
+  { name: "separate authentication failure after a quota log", stderr: "Quota cache unavailable\nAuthentication failed", exit: 1, blocked: true },
+  { name: "denial after braced request metadata", stderr: 'Request {"id":"123"} failed: Not logged in', exit: 1, blocked: true },
+  { name: "auth text confined to braced request metadata", stderr: 'Request {"detail":"Not logged in"} failed: offline', exit: 1, blocked: false },
+  { name: "braced account before a denial", stderr: 'Account {work}: Not logged in', exit: 1, blocked: true },
+  { name: "quoted denial on a failed command", stderr: 'Claude CLI returned: "Not logged in"', exit: 1, blocked: true },
+  { name: "quoted account before a denial", stderr: 'Account "work": Not logged in', exit: 1, blocked: true },
+  { name: "quoted URL before a 401 in a provider message", stdout: { error: { message: 'Request to "https://api.anthropic.com/v1/usage" failed: 401 Unauthorized' } }, blocked: true },
+  { name: "quoted login command in a failed result", stdout: result('Error: Please run "/login" to authenticate', true), exit: 1, blocked: true },
+  { name: "quoted login renewal command", stderr: 'Your login expires tomorrow · run "/login" to renew', exit: 1, blocked: false },
+  { name: "successful report quoting a denial", stdout: result('Claude CLI returned: "Not logged in"', false), blocked: false },
+  { name: "explicit failed request status before an opaque body", stderr: 'Error: Request failed with status 401 {"error":"unauthorized"}', exit: 1, blocked: true },
   // These are nonzero-exit diagnostic fixtures replayed through the real command runner.
   { name: "authentication failed before a JSON excerpt", stderr: 'Error: Authentication failed: {"error":{"type":"authentication_error"}}', exit: 1, blocked: true },
   { name: "authentication error before a JSON excerpt", stderr: 'Authentication error: {"error":{"status":401}}', exit: 1, blocked: true },

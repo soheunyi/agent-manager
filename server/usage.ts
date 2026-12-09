@@ -30,12 +30,13 @@ const CREDENTIAL_DENIAL = /\b(?:invalid (?:api key|token)|(?:api key|credentials
 
 // Dates and time zones are free text between the expiry clause and its login hint.
 const FUTURE_EXPIRY = /\b(?:log-?in|session|token|credentials?|subscription|auth(?:entication)?)\s+(?:(?:is|are|will)\s+)?(?:about\s+to\s+expire|expires?|expiring)\b/;
-const LOGIN_HINT = /\b(?:please\s+)?run\s+`?\/login`?(?:(\s+to\s+renew\b)|(?=[ \t]*(?:$|[\r\n.,;:!?·–—)])))/;
+const LOGIN_HINT = /\b(?:please\s+)?run\s+["'`]?\/login["'`]?(?:(\s+to\s+renew\b)|(?=[ \t]*(?:$|[\r\n.,;:!?·–—)])))/;
 const EXPIRY_OR_HINT = new RegExp(`(${FUTURE_EXPIRY.source})|${LOGIN_HINT.source}`, "gi");
 
 function diagnosticText(text: string): string {
-  // On each line, use only the diagnostic preceding quoted text or an object excerpt.
-  return text.replace(/["{][^\r\n]*/g, "");
+  // Mask bounded braced context, leaving the diagnostic on either side intact.
+  // If the excerpt is complex or unfinished, its fields cannot supply evidence.
+  return text.replace(/^[ \t]*"[^\r\n]*|\{[^{}"\r\n]*(?:"[^{}"\\\r\n]*"[^{}"\r\n]*)*\}|(?:\{|\[[ \t]*")[^\r\n]*/gm, " ");
 }
 
 function diagnosticReason(provider: string, text: string, outage: boolean, failedStream = false): string | null {
@@ -53,8 +54,8 @@ function diagnosticReason(provider: string, text: string, outage: boolean, faile
     return renewal || attached ? "" : match;
   });
   const line = filtered.split("\n").map(raw => raw.trim()).find(line =>
-    AUTH_PATTERN.test(outage ? line.replace(GENERIC_AUTH_LABEL, "") : line) || CREDENTIAL_DENIAL.test(line) ||
-    (failedStream && /^(?:Error:\s*)?(?:HTTP\s+|API Error:\s*)401\b/i.test(line)));
+    AUTH_PATTERN.test(outage || SERVICE_OUTAGE.test(line) ? line.replace(GENERIC_AUTH_LABEL, "") : line) || CREDENTIAL_DENIAL.test(line) ||
+    (failedStream && /\b(?:HTTP\s+|API Error:\s*|status\s+)401\b/i.test(line)));
   return line ? `${provider}: ${line.slice(0, 120)}` : null;
 }
 
@@ -305,7 +306,7 @@ function commandOutputAuthError(provider: string, output: string, outcome: Comma
   } catch {
     if (outcome !== "failed") return null;
     const text = diagnosticText(output);
-    return diagnosticReason(provider, text, SERVICE_OUTAGE.test(text), true);
+    return diagnosticReason(provider, text, false, true);
   }
   if (!isObj(result)) return null;
   const error = result.error;
@@ -314,12 +315,15 @@ function commandOutputAuthError(provider: string, output: string, outcome: Comma
   const failedResult = result.is_error === true || result.type === "error" ||
     (outcome === "failed" && result.is_error !== false) || outcome === "unreadable Claude quota";
   const resultText = failedResult && typeof result.result === "string" ? diagnosticText(result.result) : "";
-  const outage = result.status === 503 || (isObj(error) && error.status === 503) ||
-    SERVICE_OUTAGE.test(errorText) || SERVICE_OUTAGE.test(resultText);
-  if (isObj(error) && (error.status === 401 || error.code === "unauthorized" || (!outage && error.type === "authentication_error"))) {
+  const statusOutage = result.status === 503 || (isObj(error) && error.status === 503);
+  // A primary service failure can explain a generic fallback result. A quota
+  // note in the fallback cannot override the provider's primary rejection.
+  const primaryDetail = errorText.trim().replace(/^auth(?:entication)? (?:error|failed):[ \t]*/i, "");
+  const primaryOutage = statusOutage || /^(?:(?:HTTP )?503\b|(?:authentication(?: service)?|service) (?:unavailable|outage)\b)/i.test(primaryDetail);
+  if (isObj(error) && (error.status === 401 || error.code === "unauthorized" || (!primaryOutage && error.type === "authentication_error"))) {
     return `${provider}: usage request rejected authentication`;
   }
-  return diagnosticReason(provider, errorText, outage) ?? diagnosticReason(provider, resultText, outage);
+  return diagnosticReason(provider, errorText, statusOutage) ?? diagnosticReason(provider, resultText, primaryOutage);
 }
 
 export function usageCommandAuthError(provider: string, stdout: string): string | null {
