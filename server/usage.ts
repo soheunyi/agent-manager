@@ -43,7 +43,9 @@ export const AUTH_PATTERN = new RegExp(
 
 /** Valid time units for expiry warnings, so a wrapped next-line failure ("in 3\nNot logged in") is never consumed. */
 const EXPIRY_TIME_UNIT = String.raw`(?:seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?|wks?|months?|mos?|years?|yrs?|moments?)\b`;
-const EXPIRY_DATE = String.raw`(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:r(?:s(?:day)?)?)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?|\d{1,4}[-/]\d{1,2}(?:[-/]\d{2,4})?)\b`;
+const MONTH_NAME = String.raw`(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)`;
+const WEEKDAY = String.raw`(?:mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:r(?:s(?:day)?)?)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)`;
+const EXPIRY_DATE = String.raw`(?:(?:${WEEKDAY},?[ \t]+)?(?:${MONTH_NAME}|\d{1,4}[-/]\d{1,2}(?:[-/]\d{2,4})?)|${WEEKDAY})\b`;
 
 const EXPIRY_DURATION = String.raw`(?:\d+[ \t]*[smhdwy]\b|\d+\s*${EXPIRY_TIME_UNIT}|(?:(?:an?|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:few\s+)?|few\s+|the\s+)?${EXPIRY_TIME_UNIT})`;
 const DURATION_SEPARATOR = String.raw`(?:[ \t]*,\s*(?:and\s+)?|\s+(?:and\s+)?)`;
@@ -117,7 +119,7 @@ const CLI_LABEL_SEPARATOR = new RegExp(String.raw`${LABEL_BOUNDARY}${CLI_LABEL}(
 // A label can stand alone or introduce an HTTP status. Without a label,
 // require a status. Capture its unparenthesized or parenthesized reason.
 const FRAME_START = String.raw`(?:${CLI_LABEL}(?:\s*[:=-]\s*|\s+)|(?=\d{3}\b))`;
-const FRAME_STATUS = String.raw`(\d{3})\b(?:[ \t]+(\(?[A-Za-z][A-Za-z '\-]*\)?))?\s*[:=-]?\s*`;
+const FRAME_STATUS = String.raw`(\d{3})\b(?:[ \t]+(\(?[A-Za-z]+(?:[ '\-][A-Za-z]+)*\)?))?\s*[:=–—-]?\s*`;
 const FRAMED_JSON_PREFIX = new RegExp(String.raw`${LABEL_BOUNDARY}${FRAME_START}(?:${FRAME_STATUS})?$`, "i");
 
 function jsonFrameAt(prefix: string): number | null {
@@ -355,7 +357,7 @@ function hasDiagnosticClauses(content: string): boolean {
   return content.split(CLI_LABEL_SEPARATOR).every((section, i) => {
     const labeled = i > 0;
     const body = labeled ? section.replace(QUOTED_DIAGNOSTIC, "$1") : section;
-    const clauses = body.split(/(?:[·|;:–—]|\s-\s|,\s*(?:and\s+)?|(?:[!?]|(?<!\.)\.)\s+|\s+because\s+)/i);
+    const clauses = body.split(/(?:[·|;:–—]|\s-\s|,\s*(?:(?:and|because)\s+)?|(?:[!?]|(?<!\.)\.)\s+|\s+because\s+)/i);
     return clauses.every((clause) => isDiagnosticClause(clause, labeled));
   });
 }

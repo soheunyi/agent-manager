@@ -846,6 +846,7 @@ function markFencedSegment(
 function promptInsideFence(
   lines: readonly string[],
   prompt: number,
+  end: number,
   before: readonly FenceMarker[],
   after: readonly FenceMarker[],
   mayStartInside: boolean,
@@ -858,9 +859,11 @@ function promptInsideFence(
   const shifted = unmatchedFence(before.slice(1));
   if (!shifted || !closesFence(closer, shifted)) return false;
   if (shifted.hasInfo || shifted.hasBullet || firstBareFenceClosesTail(before)) return true;
-  if (lines.slice(prompt + 1, closer.idx).some((line) => line.trim())) return true;
-  // All-bare fences with the last marker immediately after ">" admit both
-  // a closing blockquote and a new turn opening an unfinished example.
+  // A final marker after blockquote content can close a clipped example.
+  // When text follows the marker it may instead open a new fenced example,
+  // even when the assistant wrote an introduction after the prompt.
+  if (!lines.slice(closer.idx + 1, end).some(line => line.trim()) &&
+      lines.slice(prompt + 1, closer.idx).some(line => line.trim())) return true;
   return "ambiguous";
 }
 
@@ -885,7 +888,7 @@ function fencedLineSet(lines: readonly string[], assumeClipped: boolean) {
       if (!PANE_PROMPT_RE.test(lines[prompt]!.trim())) continue;
       const after = turn.filter((m) => m.idx > prompt && m.idx < end);
       const before = turn.filter((m) => m.idx < prompt);
-      const inside = promptInsideFence(lines, prompt, before, after, mayStartInside);
+      const inside = promptInsideFence(lines, prompt, end, before, after, mayStartInside);
       if (inside === "ambiguous") ambiguous = true;
       if (inside === true || (inside === "ambiguous" && assumeClipped)) continue;
       markFencedSegment(prompt + 1, end, after, false, fenced);
