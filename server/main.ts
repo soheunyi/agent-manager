@@ -75,7 +75,7 @@ import { unavailableFollowed } from "./followed.ts";
 import { readUsage } from "./usage.ts";
 import { authAlertText, authAlerts, authErrorIn, mergeAuth, providerOfKind, type PaneAuth } from "./health.ts";
 import { applyReadOnlyCoordinators, codexReadOnlyIn, coordinatorReviveBlocker, coordinatorStoppedAlert } from "./health.ts";
-import { handoff, ideaAction, managerMessage, resolveAgentRef, sendIdeaToCoordinator, sendMessage, setTask, whoAmI, type ActionContext } from "./actions.ts";
+import { handoff, handleIdeaRequest, managerMessage, resolveAgentRef, sendIdeaToCoordinator, sendMessage, setTask, whoAmI, type ActionContext } from "./actions.ts";
 import { createDispatchRuntime, DispatchError } from "./dispatch.ts";
 import { loadRoleDefaults, coordinatorHerdrKind, coordinatorPaneEnv, type RoleKind } from "./roleDefaults.ts";
 import {
@@ -243,6 +243,8 @@ const dispatchRuntime = createDispatchRuntime({
   getTerminalTitles: () => herdrTerminalTitles,
   refresh,
   scheduleRefresh,
+  sendQueueNotice: async (coordinator, text) =>
+    (await managerMessage(actionContext(), coordinator, text)).outcome === "submitted",
   alertMain,
   now: () => Date.now(),
 });
@@ -424,6 +426,7 @@ async function refresh(): Promise<void> {
   void checkReadOnlyCoordinators(herdrAgents, workstreams, now);
   notificationDispatcher.scheduleSync(next);
   if (raw.health.some((h) => h.source === "herdr" && h.ok)) {
+    void dispatchRuntime.onRecoveryRefresh(next).catch(err => console.error("dispatch recovery refresh failed:", err));
     const tabs = await listTabs(null, HERDR_SOCKET).catch(() => []);
     if (tabs.some((t) => t.label === "workers")) {
       const spaces = await listWorkspaces(HERDR_SOCKET).catch(() => []);
@@ -1149,8 +1152,9 @@ async function handleWrites(req: http.IncomingMessage, res: http.ServerResponse,
     }
     // Idea map (4.14): the coordinator's writes, and the user's.
     if (method === "POST" && p === "/api/act/idea") {
-      const out = await ideaAction(actionContext(), body);
-      await refresh();
+      const out = await handleIdeaRequest(actionContext(), body, refresh, wsId => {
+        void dispatchRuntime.drainWorkstream(snapshot, wsId).catch(err => console.error("dispatch drain failed:", err));
+      });
       sendJson(res, 200, out);
       return;
     }
