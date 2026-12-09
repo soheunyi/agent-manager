@@ -807,15 +807,15 @@ function firstBareFenceClosesTail(lines: readonly string[], markers: readonly Fe
   const nextCompatible = markers.slice(1).find((m) => m.char === first.char && m.len >= first.len);
   if (!nextCompatible || !closesFence(nextCompatible, first)) return true;
 
-  let end = 1;
+  // A quote between the first two markers can belong inside a complete
+  // example or precede a new one. Compare both alignments with at least
+  // those two markers, stopping at the next distinct example or turn.
+  let end = 2;
   for (; end < markers.length; end++) {
     const marker = markers[end]!;
     const previous = markers[end - 1]!;
     if (marker.hasInfo || marker.hasBullet || nextPanePrompt(lines, previous.idx + 1, marker.idx) < marker.idx) break;
   }
-  // A single bare marker is ambiguous here: the compatible closer may follow
-  // a blockquote or a nested tagged fence in the same example.
-  if (end === 1) return false;
 
   function balanced(from: number): boolean {
     let open: FenceMarker | null = null;

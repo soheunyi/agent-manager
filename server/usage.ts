@@ -21,7 +21,7 @@ const CLAUDE_MISSING_NOTE =
 
 /** Text that means "the user must sign in again" (provider output, exit text, pane lines). Kept narrow on purpose. */
 export const AUTH_PATTERN =
-  /not (?:logged|signed) in|please (?:log|sign) ?in|(?:log|sign) ?in (?:again|required|expired)|run \S*\/login|unauthori[sz]ed|\b401\b[^\n]{0,40}(?:unauthori|auth|token)|auth(?:entication)? (?:error|failed|expired)|token (?:has )?(?:expired|invalid)|(?:invalid|missing|expired|no) (?:api )?credentials|session expired/i;
+  /not (?:logged|signed) in|please (?:log|sign) ?in(?: again)?|(?:log|sign) ?in (?:again|required|expired)|run \S*\/login|unauthori[sz]ed|\b401\b[^\n]{0,40}(?:unauthori|auth|token)|auth(?:entication)? (?:error|failed|expired)|token (?:has )?(?:expired|invalid)|(?:invalid|missing|expired|no) (?:api )?credentials|session expired/i;
 
 /** Valid time units for expiry warnings, so a wrapped next-line failure ("in 3\nNot logged in") is never consumed. */
 const EXPIRY_TIME_UNIT = String.raw`(?:seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?|wks?|months?|mos?|years?|yrs?|moments?)\b`;
@@ -32,7 +32,8 @@ const EXPIRY_WHEN = String.raw`(?:(?:in|within)\s+(?:about\s+|less\s+than\s+|the
 
 /** A terminal can wrap between words of the explicit "run /login to renew" instruction. */
 const HINT_SPACE = String.raw`(?:[ \t]+|[ \t]*\r?\n[ \t]*)`;
-const LOGIN_CMD = String.raw`(?:please${HINT_SPACE})?run${HINT_SPACE}\S*\/login\b`;
+const LOGIN_ARG = "(?:`/login`|\\S*/login\\b)";
+const LOGIN_CMD = String.raw`(?:please${HINT_SPACE})?run${HINT_SPACE}${LOGIN_ARG}`;
 const TO_RENEW = String.raw`${HINT_SPACE}to${HINT_SPACE}renew\b`;
 const CMD_END = String.raw`(?=[ \t]*(?:$|[\r\n.,;!?)"'\]│|]|\\n))`;
 
@@ -182,6 +183,42 @@ function tryStripFramedJson(raw: string): StrippedFramedJson | null {
   return null;
 }
 
+// Usage commands can put a JSON document between an error header and stderr.
+// Match brackets outside JSON strings to keep a pretty-printed record together.
+function* usageOutputRecords(text: string): Generator<string | StrippedFramedJson> {
+  let pending: string[] = [];
+  let depth = 0;
+  for (const line of text.split("\n")) {
+    if (pending.length === 0) {
+      const open = line.search(/[\[{]/);
+      if (open < 0) {
+        yield line;
+        continue;
+      }
+      const prefix = line.slice(0, open).replace(LEADING_CHROME, "");
+      if (prefix && !FRAMED_JSON_PREFIX.test(prefix)) {
+        yield tryStripFramedJson(line) ?? line;
+        continue;
+      }
+    }
+    pending.push(line);
+    for (const [token] of line.matchAll(/"(?:\\.|[^"\\])*"|[{}\[\]]/g)) {
+      if (token === "{" || token === "[") depth++;
+      if (token === "}" || token === "]") depth--;
+    }
+    if (depth > 0) continue;
+    const json = tryStripFramedJson(pending.join("\n"));
+    if (json) {
+      yield json;
+    } else {
+      for (const raw of pending) yield tryStripFramedJson(raw) ?? raw;
+    }
+    pending = [];
+    depth = 0;
+  }
+  for (const raw of pending) yield tryStripFramedJson(raw) ?? raw;
+}
+
 /**
  * `text` with every expiry warning (and its renew hint) taken out, so only real failures are left to match.
  * JSON payloads (whole text, standalone JSON lines, or prefixed JSON lines) are decoded first so escaped `\n`
@@ -198,13 +235,11 @@ export function stripExpiryWarnings(text: string): string {
     out.push(stripWarningsInText(plain.join("\n")));
     plain = [];
   };
-  for (const line of text.split("\n")) {
-    const j = tryStripFramedJson(line);
-    if (j) {
+  for (const record of usageOutputRecords(text)) {
+    if (typeof record === "string") plain.push(record);
+    else {
       flushPlain();
-      out.push(j.stripped);
-    } else {
-      plain.push(line);
+      out.push(record.stripped);
     }
   }
   flushPlain();
@@ -267,15 +302,11 @@ export function authErrorOf(provider: string, text: string): string | null {
     plain = [];
     return hit;
   };
-  for (const line of text.split("\n")) {
-    const j = tryStripFramedJson(line);
-    if (j) {
-      const prev = checkPlain();
-      if (prev) return `${provider}: ${prev}`;
-      const hit = matchAuthInFramedJson(j);
+  for (const record of usageOutputRecords(text)) {
+    if (typeof record === "string") plain.push(record);
+    else {
+      const hit = checkPlain() ?? matchAuthInFramedJson(record);
       if (hit) return `${provider}: ${hit}`;
-    } else {
-      plain.push(line);
     }
   }
   const tail = checkPlain();
@@ -325,19 +356,21 @@ function classifyFramedJsonError(content: string): "auth" | "non-auth" | "not-fr
   return "not-framed";
 }
 
-function isCleanPriorClause(clause: string): boolean {
-  const words = clause.split(/\s+/).filter((w) => w && w !== '""');
-  if (words.length === 0) return true;
-  if (PRIOR_PROSE_RE.test(clause)) return false;
-  return true;
-}
+// These diagnostic introductions can precede the actual auth match in the same sentence.
+const DIAGNOSTIC_INTRO =
+  /^(?:sorry|(?:your|the) (?:session|subscription|token|login) (?:has |is )?(?:expired|invalid|revoked)|(?:failed|unable) to (?:refresh|renew|verify) (?:the |your )?(?:access |refresh )?(?:token|credentials))\s*[:,]\s*/i;
 
-function isCleanPrefix(prefix: string, clause: string, hasCliLabel: boolean, clauseIndex: number): boolean {
+// Auth diagnostics can include a reason or a recovery instruction with a finite verb.
+const DIAGNOSTIC_DETAIL =
+  /^(?:(?:because )?(?:(?:the|your) )?(?:access |refresh )?(?:token|session|subscription|credentials?) (?:is|are|has|have) (?:expired|invalid|missing|revoked)|(?:and )?(?:cannot|could not|can't) be (?:refreshed|renewed)|so (?:that )?you can (?:continue|proceed|retry))$/i;
+
+function isCleanPrefix(prefix: string, clause: string, atUnlabeledStart: boolean): boolean {
   if (CLAUSE_META_PROSE_RE.test(prefix)) return false;
+  prefix = prefix.trimStart().replace(DIAGNOSTIC_INTRO, "");
   const words = prefix.split(/\s+/).filter(Boolean);
   if (words.length === 0) return true;
   if (words.some((w) => w === '""' || PROSE_PREFIX_WORD.test(w.replace(/[:.,;!?]+$/, "")))) return false;
-  if (!hasCliLabel && clauseIndex === 0 && /^[a-z]/.test(clause)) return false;
+  if (atUnlabeledStart && /^[a-z]/.test(clause)) return false;
   if (IMPERATIVE_PREFIX_RE.test(prefix.trim()) && !/[,;]/.test(prefix) && words.length <= 6) return true;
   if (words.length > 3 || /[,;]/.test(prefix)) return false;
   return true;
@@ -349,6 +382,7 @@ function isCleanSuffix(suffix: string): boolean {
   const body = trimmed.replace(/[.!?]+$/, "").trim();
   if (!body) return true;
   if (CLAUSE_META_PROSE_RE.test(body)) return false;
+  if (DIAGNOSTIC_DETAIL.test(body.replace(/^[:,—–-]\s*/, ""))) return true;
 
   // Colon detail (e.g. "Authentication failed: your token is invalid") permits diagnostic text
   // unless it carries meta-commentary ("Not logged in: this is what we check").
@@ -389,7 +423,7 @@ function isCleanSuffix(suffix: string): boolean {
  * Framed JSON API errors require an explicit error/HTTP/status prefix before `{` (never bare JSON) and decode
  * the JSON payload before matching. Plain CLI lines reject code escapes and unbalanced delimiters, mask quoted,
  * backticked, and parenthesized spans before matching, strip recognized non-auth CLI error labels, and check
- * prior sentences plus both sides of the matched clause so multi-sentence CLI instructions (e.g. Codex refresh
+ * surrounding sentences plus both sides of the matched clause so multi-sentence CLI instructions (e.g. Codex refresh
  * token errors) match while assistant prose discussing an auth phrase does not.
  */
 export function isCliAuthLine(line: string): boolean {
@@ -417,26 +451,34 @@ export function isCliAuthLine(line: string): boolean {
     ? content.slice(labelMatch[0].length).replace(/^"([^"]+)"([.!?]?)$/, "$1$2")
     : content;
   const body = maskSpans(message.replace(/\b(run\s+)`\/login`/gi, "$1/login"));
-  const clauses = body.split(
+  // Keep separators so a CLI label cannot change how colon or dash detail is classified.
+  const parts = body.split(
     hasCliLabel
-      ? /(?:[.!?]\s+|\s*[·|]\s*|\s*;\s*|(?<!\b\d{3}\s*)(?::|\s+[–—-])\s+)/
-      : /(?:[.!?]\s+|\s*[·|]\s*|\s*;\s*)/,
+      ? /([.!?]\s+|\s*[·|]\s*|\s*;\s*|(?<!\b\d{3}\s*)(?::|\s+[–—-])\s+)/
+      : /([.!?]\s+|\s*[·|]\s*|\s*;\s*)/,
   );
 
-  for (let i = 0; i < clauses.length; i++) {
-    const clause = clauses[i]!.trim();
+  // An auth phrase can be the first sentence of an agent's commentary.
+  let foundAuth = false;
+  for (let i = 0; i < parts.length; i += 2) {
+    const clause = parts[i]!.trim();
     if (!clause) continue;
     const m = AUTH_PATTERN.exec(clause);
-    if (!m) continue;
-    const prior = clauses.slice(0, i);
-    if (prior.some((c) => !isCleanPriorClause(c.trim()))) continue;
+    if (!m) {
+      if (PRIOR_PROSE_RE.test(clause)) return false;
+      if (foundAuth) {
+        const separator = parts[i - 1]!.trim();
+        const detail = /^[:–—-]$/.test(separator) ? separator + " " + clause : clause;
+        if (!isCleanSuffix(detail)) return false;
+      }
+      continue;
+    }
     const prefix = clause.slice(0, m.index);
     const suffix = clause.slice(m.index + m[0].length);
-    if (!isCleanPrefix(prefix, clause, hasCliLabel, i)) continue;
-    if (!isCleanSuffix(suffix)) continue;
-    return true;
+    if (!isCleanPrefix(prefix, clause, !hasCliLabel && i === 0) || !isCleanSuffix(suffix)) return false;
+    foundAuth = true;
   }
-  return false;
+  return foundAuth;
 }
 
 /** 100 minus the highest usedPercent of a window that has not reset yet; null when there are no windows. */
