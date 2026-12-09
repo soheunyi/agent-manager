@@ -22,7 +22,7 @@ import {
   type ResetPaneOptions,
 } from "./herdr.ts";
 import { mainWorkspace } from "./open.ts";
-import { effortArgs } from "./roleDefaults.ts";
+import { effortArgs, roleContextArgs } from "./roleDefaults.ts";
 import { RegistryError, type Registry } from "./registry.ts";
 import { herdrProduct, livePaneOf } from "./snapshot.ts";
 
@@ -2135,6 +2135,7 @@ export class DispatchRuntime {
       verifyOccupant: (input) => this.verifyLiveOccupant(input),
 
       startInPane: async (input) => {
+        const args = [...input.args, ...roleContextArgs(input.kind, "worker")];
         this.inFlightPanes.add(input.paneId);
         const dr = this.getDispatchReg();
         const replacedAgentIds: string[] = [];
@@ -2178,11 +2179,11 @@ export class DispatchRuntime {
         }
 
         const name = await startWorkerWithRetries(
-          (n) => this.deps.herdr.startAgent(input.paneId, n, input.kind, input.args, this.deps.socketPath),
+          (n) => this.deps.herdr.startAgent(input.paneId, n, input.kind, args, this.deps.socketPath),
           input.name,
           input.paneId,
         );
-        this.launchArgsByPane.set(input.paneId, [...input.args]);
+        this.launchArgsByPane.set(input.paneId, args);
 
         if (this.deps.herdr.waitForAgentReady) {
           await this.deps.herdr.waitForAgentReady(input.paneId, input.kind, name);
