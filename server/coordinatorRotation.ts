@@ -5,9 +5,11 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { AgentStatus, AgentView, FindingView, IdeaView } from "../shared/types.ts";
+import type { AgentStatus, AgentView, FindingView, IdeaView, ProviderUsage } from "../shared/types.ts";
+import { evaluateUsage, type UsageEvaluation } from "../shared/usageScore.ts";
 import { CODEX_SESSIONS_DIR } from "./usage.ts";
 import type { MessageRow } from "./registry.ts";
+import { coordinatorHerdrKind, type RoleDefaults, type RoleKind } from "./roleDefaults.ts";
 
 export const CLAUDE_PROJECTS_DIR = path.join(os.homedir(), ".claude", "projects");
 
@@ -215,6 +217,147 @@ export function readCoordinatorContextTokens(
   return null;
 }
 
+// ---------- Usage-aware provider selection & failover ----------
+
+export const COORDINATOR_KINDS: readonly RoleKind[] = ["claude", "codex", "agy"];
+
+/**
+ * Health tiers for coordinator stickiness and failover, derived directly from shared/usageScore.ts:
+ * - 0 (healthy): no authError, !underFloor (>= 10% on every live window), and shortFactor === 1.
+ * - 1 (tight_5h): no authError, !underFloor, and shortFactor < 1 (live 5h window < 35% left and behind pace).
+ * - 2 (under_floor): no authError, underFloor (< 10% left on a live window).
+ * - 3 (auth_error): provider has an authError.
+ */
+export type CoordinatorHealthTier = 0 | 1 | 2 | 3;
+
+export interface CoordinatorProviderCandidate {
+  kind: RoleKind;
+  model: string | null;
+  tier: CoordinatorHealthTier;
+  authError: string | null;
+  evaluation: UsageEvaluation;
+}
+
+export interface CoordinatorProviderSelection {
+  currentKind: RoleKind;
+  targetKind: RoleKind;
+  changed: boolean;
+  healthyAlternative: boolean;
+  reason: string;
+  current: CoordinatorProviderCandidate;
+  candidates: CoordinatorProviderCandidate[];
+}
+
+function healthTierOf(authError: string | null, ev: UsageEvaluation): CoordinatorHealthTier {
+  if (authError) return 3;
+  if (ev.underFloor) return 2;
+  if (ev.shortFactor < 1) return 1;
+  return 0;
+}
+
+function compareCoordinatorUsage(a: UsageEvaluation, b: UsageEvaluation): number {
+  if (a.underFloor !== b.underFloor) return a.underFloor ? 1 : -1;
+  if (a.underFloor && b.underFloor) {
+    const remaining = (b.tightestRemaining ?? 0) - (a.tightestRemaining ?? 0);
+    if (remaining !== 0) return remaining;
+  }
+  return b.score - a.score;
+}
+
+function describeFailoverReason(current: CoordinatorProviderCandidate, target: CoordinatorProviderCandidate): string {
+  if (current.authError) return `provider ${current.kind} has authError; failing over to ${target.kind}`;
+  if (current.evaluation.underFloor) return `provider ${current.kind} below 10% usage floor; failing over to ${target.kind}`;
+  return `provider ${current.kind} 5h window throttled; failing over to ${target.kind}`;
+}
+
+/**
+ * Selects the coordinator's target provider for automatic or manual rotation using the shared
+ * time-aware usage formula (shared/usageScore.ts) scored against `roleDefaults.coordinator[kind].model`.
+ * Keeps `currentKind` whenever it is healthy (tier 0) or when no strictly healthier alternative exists.
+ */
+export function selectCoordinatorProvider(params: {
+  currentKind: string;
+  usage: readonly ProviderUsage[];
+  now: number;
+  roleDefaults?: Pick<RoleDefaults, "coordinator"> | null;
+}): CoordinatorProviderSelection | null {
+  const currentKind = coordinatorHerdrKind(params.currentKind);
+  if (!currentKind) return null;
+
+  const byProvider = new Map<RoleKind, ProviderUsage>();
+  const pool: RoleKind[] = [];
+  for (const u of params.usage) {
+    const k = coordinatorHerdrKind(u.provider);
+    if (!k || (u.binaryMissing && k !== currentKind)) continue;
+    byProvider.set(k, u);
+    if (!pool.includes(k)) pool.push(k);
+  }
+  if (params.usage.length === 0) {
+    pool.push(...COORDINATOR_KINDS);
+  } else if (!pool.includes(currentKind)) {
+    pool.push(currentKind);
+  }
+
+  const candidates: CoordinatorProviderCandidate[] = pool.map((kind) => {
+    const model = params.roleDefaults?.coordinator[kind]?.model?.trim() || null;
+    const u = byProvider.get(kind);
+    const authError = u?.authError ?? null;
+    const evaluation = evaluateUsage(u, params.now, model);
+    return {
+      kind,
+      model,
+      tier: healthTierOf(authError, evaluation),
+      authError,
+      evaluation,
+    };
+  });
+
+  const current = candidates.find((c) => c.kind === currentKind)!;
+  if (current.tier === 0) {
+    return {
+      currentKind,
+      targetKind: currentKind,
+      changed: false,
+      healthyAlternative: false,
+      reason: "current provider is healthy",
+      current,
+      candidates,
+    };
+  }
+
+  const alternatives = candidates
+    .filter((c) => c.kind !== currentKind && c.tier < current.tier)
+    .sort((a, b) => {
+      if (a.tier !== b.tier) return a.tier - b.tier;
+      const diff = compareCoordinatorUsage(a.evaluation, b.evaluation);
+      if (diff !== 0) return diff;
+      return COORDINATOR_KINDS.indexOf(a.kind) - COORDINATOR_KINDS.indexOf(b.kind);
+    });
+
+  if (alternatives.length === 0) {
+    return {
+      currentKind,
+      targetKind: currentKind,
+      changed: false,
+      healthyAlternative: false,
+      reason: "no healthy alternative",
+      current,
+      candidates,
+    };
+  }
+
+  const best = alternatives[0]!;
+  return {
+    currentKind,
+    targetKind: best.kind,
+    changed: true,
+    healthyAlternative: true,
+    reason: describeFailoverReason(current, best),
+    current,
+    candidates,
+  };
+}
+
 // ---------- Pure rotation decision ----------
 
 export interface RotationDecisionInput {
@@ -229,6 +372,7 @@ export interface RotationDecisionInput {
   hasPendingNotice: boolean;
   inFlight: boolean;
   config: Pick<CoordinatorRotationConfig, "maxContextTokens" | "maxWakes" | "maxAgeMs" | "minWakesForAge" | "cooldownMs">;
+  usageSelection?: CoordinatorProviderSelection | null;
 }
 
 export interface RotationDecision {
@@ -257,6 +401,9 @@ export function shouldRotateCoordinator(input: RotationDecisionInput): RotationD
   if (input.ageMs >= input.config.maxAgeMs && input.wakeCount >= input.config.minWakesForAge) {
     const hrs = Math.round(input.ageMs / 3600_000);
     return { rotate: true, reason: `session age ${hrs}h with ${input.wakeCount} wakes` };
+  }
+  if (input.usageSelection?.changed && input.usageSelection.healthyAlternative) {
+    return { rotate: true, reason: input.usageSelection.reason };
   }
   return { rotate: false, reason: "within limits" };
 }
@@ -400,10 +547,20 @@ export class CoordinatorRotationTracker {
     createdAt?: number | null;
     hasPendingNotice: boolean;
     contextTokens?: number | null;
-  }): RotationDecision & { contextTokens: number | null; wakeCount: number } {
+    usage?: readonly ProviderUsage[];
+    roleDefaults?: Pick<RoleDefaults, "coordinator"> | null;
+  }): RotationDecision & { contextTokens: number | null; wakeCount: number; usageSelection: CoordinatorProviderSelection | null } {
     const entry = this.observe(params.wsId, params.orch.id, params.now, params.createdAt);
     const contextTokens = params.contextTokens !== undefined ? params.contextTokens : readCoordinatorContextTokens(params.orch);
     const lastRot = this.lastRotatedAt.get(params.wsId);
+    const usageSelection = params.usage
+      ? selectCoordinatorProvider({
+          currentKind: params.orch.kind,
+          usage: params.usage,
+          now: params.now,
+          roleDefaults: params.roleDefaults,
+        })
+      : null;
     const decision = shouldRotateCoordinator({
       enabled: this.config.enabled,
       hasPane: Boolean(params.orch.herdr?.paneId),
@@ -416,7 +573,8 @@ export class CoordinatorRotationTracker {
       hasPendingNotice: params.hasPendingNotice,
       inFlight: this.inFlight.has(params.wsId),
       config: this.config,
+      usageSelection,
     });
-    return { ...decision, contextTokens, wakeCount: entry.wakes };
+    return { ...decision, contextTokens, wakeCount: entry.wakes, usageSelection };
   }
 }

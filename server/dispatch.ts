@@ -1140,7 +1140,7 @@ export async function startWorkerWithRetries(
 }
 
 /** Increments an existing `-r<n>` suffix instead of stacking `-r1-r1`, keeping names within 32 chars. */
-function nextRetryName(baseName: string, attempt: number): string {
+export function nextRetryName(baseName: string, attempt: number): string {
   const m = baseName.match(/^(.*)-r(\d+)$/);
   if (m && m[1] && m[2]) {
     const start = Number(m[2]);
