@@ -66,8 +66,11 @@ def opener_identity(node):
     if not ref:
         return node, None
     me = manager("whoami?" + urlencode({"agent": ref}))
+    ws = me.get("workstream") or {}
+    if node == "root" and ws.get("id"):
+        node = ws["id"]
     linked = (me.get("idea") or {}).get("id")
-    if (me.get("workstream") or {}).get("name") != "Agent Manager" or me["agent"]["place"] not in ("worker", "idea"):
+    if ws.get("name") != "Agent Manager" or me["agent"]["place"] not in ("worker", "idea", "main"):
         return node, None
     if node and linked and node != linked:
         raise ValueError("opener idea conflicts with Agent Manager assignment")
@@ -238,21 +241,44 @@ def origin_for(db, pr):
             origin and origin["implementer"])
 
 
+def is_root_origin(board, node):
+    ws_id = board["workstream"].get("id")
+    return bool(ws_id and node == ws_id)
+
+
+def notice_owners(board, node):
+    if is_root_origin(board, node):
+        return [a for a in board["agents"] if a["place"] == "main"]
+    return [a for a in board["agents"] if a["idea"] == node and a["place"] == "idea"]
+
+
+def origin_implementers(board, node):
+    if is_root_origin(board, node):
+        return [a for a in board["agents"] if a["place"] == "main" or (a["place"] == "worker" and a["idea"] is None)]
+    return [a for a in board["agents"] if a["idea"] == node and a["place"] in ("idea", "worker")]
+
+
 def resolve(db, actor, pr, node, implementer):
     board = idea(actor, "list")
-    if board["workstream"]["name"] != "Agent Manager" or node not in {i["id"] for i in board["ideas"]}:
+    ws_id = board["workstream"].get("id")
+    if node == "root" and ws_id:
+        node = ws_id
+    valid_nodes = {i["id"] for i in board["ideas"]} | ({ws_id} if ws_id else set())
+    if board["workstream"]["name"] != "Agent Manager" or node not in valid_nodes:
         raise ValueError("origin must be an idea in the Agent Manager workstream")
     previous, worker = origin_for(db, pr)
     if previous and previous != node:
         raise ValueError("origin conflicts with existing assignment; reconcile before routing")
     provider = None
     if implementer:
-        target = next((a for a in board["agents"] if a["id"] == implementer and a["idea"] == node
-                       and a["place"] in ("idea", "worker") and a["reach"]["via"] != "none"), None)
+        candidates = origin_implementers(board, node)
+        target = next((a for a in candidates if a["id"] == implementer and a["reach"]["via"] != "none"), None)
         if not target or is_reviewer(db, pr, target):
             raise ValueError("select an independent implementer assigned to the originating idea")
-        if worker and worker != implementer and any(a["id"] == worker and a["idea"] == node and
-                a["reach"]["via"] != "none" and not is_reviewer(db, pr, a) for a in board["agents"]):
+        if worker and worker != implementer and any(
+            a["id"] == worker and a["reach"]["via"] != "none" and not is_reviewer(db, pr, a)
+            for a in candidates
+        ):
             raise ValueError("original implementer is still assigned; reconcile its work before replacement")
         provider = {"agy-cli": "agy"}.get(target["kind"], target["kind"])
         if provider not in KINDS:
@@ -311,19 +337,20 @@ def route(db, actor, review):
         if not node:
             print(f"{prefix}: origin unknown; resolve from opener or coordinator assignment", file=sys.stderr)
             return
-        members = [a for a in idea(actor, "list")["agents"] if a["idea"] == node]
+        board = idea(actor, "list")
     if pending_notices:
-        owners = [a for a in members if a["place"] == "idea"]
+        owners = notice_owners(board, node)
         if len(owners) != 1 or owners[0]["reach"]["via"] == "none":
-            print(f"{prefix}: resolve the dedicated idea thread for {node}", file=sys.stderr)
+            target_desc = "workstream Main thread" if is_root_origin(board, node) else f"dedicated idea thread for {node}"
+            print(f"{prefix}: resolve the {target_desc}", file=sys.stderr)
             return
         disposition = "No findings." if clean else "Actionable findings. The coordinator handles the fix assignment."
         for key, chunk in pending_notices:
             if not deliver(db, actor, node, owners[0]["id"], key, f"{prefix}\n{disposition}\n\n{chunk}"):
                 return
     if pending_fix:
-        target = next((a for a in members if a["id"] == worker and a["place"] in ("idea", "worker") and
-                       a["reach"]["via"] != "none" and not is_reviewer(db, pr, a)), None)
+        target = next((a for a in origin_implementers(board, node) if a["id"] == worker
+                       and a["reach"]["via"] != "none" and not is_reviewer(db, pr, a)), None)
         if not target:
             print(f"{prefix}: resolve an assigned implementation owner on {node}; fix held", file=sys.stderr)
             return
@@ -533,8 +560,12 @@ def main():
             claim = db.execute("select * from deliveries where key=?", (args.key,)).fetchone()
             if not claim:
                 node, implementer = origin_for(db, int(match[2]))
-                candidates = [a for a in board["agents"] if node and a["idea"] == node and
-                              (a["id"] == implementer if match[1] == "fix" else a["place"] == "idea")]
+                if not node:
+                    candidates = []
+                elif match[1] == "fix":
+                    candidates = [a for a in origin_implementers(board, node) if a["id"] == implementer]
+                else:
+                    candidates = notice_owners(board, node)
                 if len(candidates) != 1 or candidates[0]["id"] != args.recipient:
                     raise ValueError("resolve the intended recipient before reconciling untracked work")
             if claim and claim["recipient"] != args.recipient:
