@@ -591,10 +591,10 @@ async function sendWorkerNotice(s: Snapshot, wsId: string, events: WorkerEvent[]
   const orchPane = orch ? livePaneOf(orch) : null;
   if (!orch || !orchPane || orch.stopped || orch.status === "stopped") return; // coordinatorChanges handles a stopped coordinator.
   const tails = new Map<string, string>();
-  const auth = new Map<string, { provider: string; reason: string }>();
+  const auth = new Map<WorkerEvent, { provider: string; reason: string }>();
   for (const e of events) {
-    const evidence = workerAuth.forWorker(s, wsId, e.ref);
-    if (evidence) auth.set(e.ref, evidence);
+    const evidence = workerAuth.forWorker(s, wsId, e.ref, e.agentId);
+    if (evidence) auth.set(e, evidence);
     if (e.kind === "finished") {
       const tail = await readAgent(e.ref, TAIL_LINES, HERDR_SOCKET).catch(() => null);
       if (tail) tails.set(e.ref, tail);

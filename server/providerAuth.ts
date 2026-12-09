@@ -1,5 +1,5 @@
 import { placeIndex } from "../shared/places.ts";
-import type { ProviderUsage, Snapshot, TranscriptProvider } from "../shared/types.ts";
+import type { AgentView, ProviderUsage, Snapshot, TranscriptProvider } from "../shared/types.ts";
 import { livePaneOf } from "./snapshot.ts";
 import { AgyUsageCache, authErrorOf, ClaudeUsageCache, claudeUsage, CODEX_SESSIONS_DIR, readAgyUsage, readCodexUsage, runAgyUsage, runClaudeUsage } from "./usage.ts";
 
@@ -57,11 +57,12 @@ export function createVerifiedUsageReader(claude = runClaudeUsage, agy = runAgyU
 }
 
 interface WorkerOrigin {
+  agentId: string;
   pane: string;
   wsId: string;
   name: string;
   since: number;
-  lastOutcomeAt: number;
+  until: number;
 }
 
 interface RuntimeFailure {
@@ -105,61 +106,130 @@ function successfulProviderMessage(provider: TranscriptProvider, record: Record<
 
 type PlacesSnapshot = Pick<Snapshot, "agents" | "workstreams" | "ideas" | "boardSeats">;
 
+// Only registry-finalized worker identities can own transcript outcomes. A Codex
+// pane's raw daemon hook may carry a different pane's thread ID.
+function sessionKey(agent: AgentView): string | null {
+  const session = agent.session;
+  return agent.source === "herdr" && agent.id && !agent.sessionUnknown && session?.product === agent.kind && session.id
+    ? session.product + ":" + session.id : null;
+}
+
+interface Outcome {
+  session: string;
+  provider: TranscriptProvider;
+  at: number;
+  reason: string | null;
+}
+
 export class WorkerAuthEvidence {
   private failures = new Map<string, RuntimeFailure>();
+  private healthyReadingAt = new Map<string, number>();
+  private recoveredAt = new Map<string, number>();
   private sources = new Map<string, WorkerOrigin>();
+  // Includes unassigned panes. A null owner marks a collision.
+  private owners = new Map<string, string | null>();
+  private pending = new Map<string, Outcome>();
+  private lastRefreshAt: number;
+
+  constructor(startedAt = Date.now()) {
+    this.lastRefreshAt = startedAt;
+  }
 
   observe(provider: TranscriptProvider, id: string, record: Record<string, unknown>, now: number): void {
+    if (record.isSidechain === true || record.isMeta === true || (provider === "claude" && record.sessionId !== id)) return;
+    const at = typeof record.timestamp === "string" ? Date.parse(record.timestamp) : NaN;
+    if (!Number.isFinite(at) || at > now) return;
     const session = provider + ":" + id;
     const source = this.sources.get(session);
-    if (!source || record.isSidechain === true || record.isMeta === true) return;
-    if (provider === "claude" && record.sessionId !== id) return;
-    // An index backfill, replay, or reused pane cannot report a failure for a
-    // session that was not observed in this workstream at the event timestamp.
-    const at = typeof record.timestamp === "string" ? Date.parse(record.timestamp) : NaN;
-    if (!Number.isFinite(at) || at < source.since || at > now || at < source.lastOutcomeAt) return;
+    if (at < (source?.since ?? this.lastRefreshAt)) return;
     const reason = runtimeFailure(provider, record);
+    if (!reason && !successfulProviderMessage(provider, record)) return;
+    const outcome = { session, provider, at, reason };
+    if (source) {
+      this.apply(outcome, source);
+    } else {
+      // The indexer advances its cursor independently of worker discovery.
+      // Keep at most the latest rejection and success per session for this poll.
+      const key = (reason ? "failure:" : "success:") + session;
+      if ((this.pending.get(key)?.at ?? -1) <= at) this.pending.set(key, outcome);
+    }
+  }
+
+  private apply(outcome: Outcome, source: WorkerOrigin) {
+    const { session, provider, at, reason } = outcome;
+    if (at < source.since || at > source.until || at <= (this.recoveredAt.get(provider) ?? -1)) return;
     if (reason) {
-      if (source.lastOutcomeAt === at) return;
-      source.lastOutcomeAt = at;
-      this.failures.set(session, { provider, at, reason, origin: source });
-    } else if (successfulProviderMessage(provider, record)) {
-      source.lastOutcomeAt = at;
-      this.failures.delete(session);
+      if (at >= (this.healthyReadingAt.get(provider) ?? 0) && at > (this.failures.get(session)?.at ?? -1)) {
+        this.failures.set(session, { provider, at, reason, origin: source });
+      }
+    } else {
+      this.recoveredAt.set(provider, at);
+      for (const [key, failure] of this.failures) {
+        if (failure.provider === provider && failure.at <= at) this.failures.delete(key);
+      }
     }
   }
 
   usage(s: PlacesSnapshot, readings: ProviderUsage[], now: number): ProviderUsage[] {
     const places = placeIndex(s.agents, s.workstreams ?? [], s.ideas ?? [], s.boardSeats ?? []);
     const sources = new Map<string, WorkerOrigin>();
-    const seen = new Set<string>();
+    const owners = new Map<string, string | null>();
     for (const agent of s.agents) {
-      const pane = livePaneOf(agent);
-      if (agent.source !== "herdr" || !pane || !agent.herdr?.agentSession) continue;
-      const key = agent.kind + ":" + agent.herdr.agentSession;
-      if (seen.has(key)) {
+      const key = sessionKey(agent);
+      if (!key) continue;
+      const previous = this.sources.get(key);
+      if (owners.has(key)) {
+        owners.set(key, null);
         sources.delete(key);
         continue;
       }
-      seen.add(key);
+      owners.set(key, agent.id);
       const place = places.of(agent);
-      if (place.kind !== "worker") continue;
-      const previous = this.sources.get(key);
-      sources.set(key, previous?.pane === pane && previous.wsId === place.ws.id ? previous : {
-        pane, wsId: place.ws.id, name: place.ws.name, since: now, lastOutcomeAt: -1,
-      });
+      const pane = livePaneOf(agent) ?? agent.stopped?.paneId;
+      if (!pane || place.kind !== "worker") continue;
+      if (previous && previous.agentId === agent.id && previous.wsId === place.ws.id && previous.pane === pane) {
+        previous.until = agent.stopped?.stoppedAt ?? Infinity;
+        sources.set(key, previous);
+      } else if (!agent.stopped || agent.stopped.stoppedAt >= this.lastRefreshAt) {
+        // A newly discovered session can have started since the previous poll.
+        // Never extend an ambiguous binding or a different owner's interval backwards.
+        const dispatchedAt = agent.dispatch?.at;
+        let since = now;
+        if (!this.owners.has(key)) {
+          since = Math.max(this.lastRefreshAt, dispatchedAt ?? 0);
+        } else if (this.owners.get(key) === agent.id && dispatchedAt !== undefined && dispatchedAt >= this.lastRefreshAt) {
+          // Dispatch refreshes the unassigned pane, records its assignment,
+          // then prompts it. The registry timestamp bounds the first response.
+          since = dispatchedAt;
+        }
+        sources.set(key, { agentId: agent.id, pane, wsId: place.ws.id, name: place.ws.name, since, until: agent.stopped?.stoppedAt ?? Infinity });
+      }
     }
     this.sources = sources;
-    if (!this.failures.size) return readings;
+    this.owners = owners;
+    this.lastRefreshAt = now;
+    for (const [key, outcome] of this.pending) {
+      const source = sources.get(outcome.session);
+      if (source) this.apply(outcome, source);
+      // A record indexed while this snapshot was being collected can belong
+      // to a worker that will first appear in the next snapshot.
+      if (source || outcome.at < now) this.pending.delete(key);
+    }
+
+    for (const reading of readings) {
+      if (!reading.authError && reading.windows.length && reading.updatedAt != null) {
+        this.healthyReadingAt.set(reading.provider, Math.max(reading.updatedAt, this.healthyReadingAt.get(reading.provider) ?? 0));
+      }
+    }
     const newest = new Map<string, RuntimeFailure>();
     for (const [session, failure] of this.failures) {
-      const reading = readings.find(u => u.provider === failure.provider);
-      if (reading && !reading.authError && reading.windows.length && (reading.updatedAt ?? 0) > failure.at) {
+      if ((this.healthyReadingAt.get(failure.provider) ?? 0) > failure.at) {
         this.failures.delete(session);
         continue;
       }
       if ((newest.get(failure.provider)?.at ?? 0) <= failure.at) newest.set(failure.provider, failure);
     }
+    if (!newest.size) return readings;
     return readings.map(u => {
       const failure = newest.get(u.provider);
       if (!failure) return u;
@@ -168,12 +238,18 @@ export class WorkerAuthEvidence {
     });
   }
 
-  forWorker(s: Snapshot, wsId: string, pane: string): { provider: string; reason: string } | null {
-    const agent = s.agents.find(a => !a.stopped && livePaneOf(a) === pane);
-    if (!agent) return null;
-    const key = agent.kind + ":" + agent.herdr?.agentSession;
-    const failure = this.failures.get(key);
-    if (!failure || failure.origin !== this.sources.get(key) || failure.origin.wsId !== wsId) return null;
-    return { provider: failure.provider, reason: `${failure.reason} (workstream ${failure.origin.name})` };
+  forWorker(s: Snapshot, wsId: string, ref: string, stoppedAgentId?: string): { provider: string; reason: string } | null {
+    let failure: RuntimeFailure | undefined;
+    if (stoppedAgentId) {
+      failure = [...this.failures.values()].find(f => f.origin.agentId === stoppedAgentId && f.origin.wsId === wsId);
+    } else {
+      const live = s.agents.find(a => livePaneOf(a) === ref);
+      const key = live && sessionKey(live);
+      if (!key) return null;
+      failure = this.failures.get(key);
+      if (!failure || failure.origin !== this.sources.get(key) || failure.origin.agentId !== live.id || failure.origin.pane !== ref) return null;
+    }
+    if (!failure || failure.origin.wsId !== wsId) return null;
+    return { provider: failure.provider, reason: `${failure.reason} (pane ${failure.origin.pane}, workstream ${failure.origin.name})` };
   }
 }

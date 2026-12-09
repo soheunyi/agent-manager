@@ -730,10 +730,10 @@ export function noticeReply(rawTail: string): { text: string; reply: boolean } {
 export function noticeText(
   events: WorkerEvent[],
   tails: Map<string, string> = new Map(),
-  auth: Map<string, { provider: string; reason: string }> = new Map(),
+  auth: ReadonlyMap<WorkerEvent | string, { provider: string; reason: string }> = new Map(),
 ): string {
   const blocks = events.flatMap((e) => {
-    const a = auth.get(e.ref);
+    const a = auth.get(e) ?? auth.get(e.ref);
     const extra = a ? [authNoticeLine(e.ref, a.provider, a.reason)] : [];
     return [noticeBlock(e), ...extra];
   });

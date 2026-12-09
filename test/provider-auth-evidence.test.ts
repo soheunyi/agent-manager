@@ -6,7 +6,8 @@ import { herdrView } from "./helpers.ts";
 const reading: ProviderUsage = {
   provider: "codex", plan: null, windows: [], updatedAt: null, stale: false, headroom: null, note: null, authError: null,
 };
-const worker = { ...herdrView("w1:p1", "codex", "session"), id: "worker", ideaId: "ws" };
+const session = { product: "codex" as const, id: "session" };
+const worker = { ...herdrView("w1:p1", "codex", "session"), session, id: "worker", ideaId: "ws" };
 const snapshot: Snapshot = { agents: [worker], generatedAt: 1000, health: [],
   workstreams: [{ id: "ws", name: "source", mainId: null, threadIds: [], coordinatorId: null }] };
 const record = (at: number, type: string, info: unknown) => ({
@@ -14,7 +15,7 @@ const record = (at: number, type: string, info: unknown) => ({
 });
 
 it("accepts a typed Codex transport rejection from the bound worker and clears it on a later healthy reading", () => {
-  const evidence = new WorkerAuthEvidence();
+  const evidence = new WorkerAuthEvidence(1000);
   const read = (at: number, usage = reading) => evidence.usage(snapshot, [usage], at)[0]!.authError;
   read(1000);
   for (const r of [record(900, "error", "unauthorized"), record(1100, "agent_message", "unauthorized"),
@@ -31,15 +32,15 @@ it("accepts a typed Codex transport rejection from the bound worker and clears i
 });
 
 it("requires a unique live worker binding and never attributes a reused pane's prior session to the new worker", () => {
-  const evidence = new WorkerAuthEvidence();
-  const duplicate = { ...herdrView("w1:p2", "codex", "session"), id: "other", ideaId: "ws" };
+  const evidence = new WorkerAuthEvidence(1000);
+  const duplicate = { ...herdrView("w1:p2", "codex", "session"), session, id: "other", ideaId: "ws" };
   evidence.usage({ ...snapshot, agents: [worker, duplicate] }, [reading], 1000);
   evidence.observe("codex", "session", record(1100, "error", "unauthorized"), 1100);
   expect(evidence.usage(snapshot, [reading], 1200)[0]!.authError).toBeNull();
   evidence.observe("codex", "session", record(1150, "error", "unauthorized"), 1300);
   expect(evidence.usage(snapshot, [reading], 1300)[0]!.authError).toBeNull();
   evidence.observe("codex", "session", record(1400, "error", "unauthorized"), 1400);
-  const reused = { ...snapshot, agents: [{ ...worker, herdr: { ...worker.herdr!, agentSession: "new" } }] };
+  const reused = { ...snapshot, agents: [{ ...worker, session: { ...session, id: "new" }, herdr: { ...worker.herdr!, agentSession: "new" } }] };
   expect(evidence.forWorker(reused, "ws", "w1:p1")).toBeNull();
 });
 

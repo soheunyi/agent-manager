@@ -22,7 +22,7 @@ function rejection(dir: string, session: string) {
       message: { content: [{ type: "text", text: "Not logged in · Please run /login" }] } };
   }
   const config = path.join(dir, "bare");
-  fs.mkdirSync(config);
+  fs.mkdirSync(config, { recursive: true });
   try {
     execFileSync(binary, ["--bare", "-p", "Reply OK", "--output-format", "json", "--session-id", session,
       "--strict-mcp-config", "--setting-sources", ""], {
@@ -148,6 +148,36 @@ it("requires worker runtime evidence through the production snapshot, notices an
     expect(alerts()).toHaveLength(2);
     fs.appendFileSync(transcript, JSON.stringify({ ...report, timestamp: new Date().toISOString() }) + "\n");
     await expect.poll(async () => provider(await snapshot()), poll).toMatchObject({ kind: "claude" });
+
+    // Match dispatch ordering: refresh the unassigned pane, record its
+    // assignment, then let its first CLI call reject before the worker poll.
+    const newSession = randomUUID();
+    const newWorker: HerdrAgent = { ...worker, pane_id: "w1:p5", agent_status: "working", agent_session: { value: newSession } };
+    panes.push(newWorker);
+    const fixture = new Registry(db);
+    try {
+      await expect.poll(async () => (await snapshot()).agents.some(a => a.session?.id === newSession), poll).toBe(true);
+      const newId = (await snapshot()).agents.find(a => a.session?.id === newSession)!.id;
+      fixture.setAgentIdea(newId, ws.id, id(coordinator), Date.now(), "first-call");
+      fixture.markDispatched(newId, ws.id, "first-call", "first call");
+      const firstCall = rejection(home, newSession);
+      fs.writeFileSync(path.join(project, newSession + ".jsonl"), JSON.stringify(firstCall) + "\n");
+      await expect.poll(async () => (await snapshot()).usage!.find(u => u.provider === "claude")?.authError, poll)
+        .toContain("pane w1:p5, workstream Source fixture");
+      expect(provider(await snapshot())).not.toMatchObject({ kind: "claude" });
+
+      panes.splice(panes.indexOf(newWorker), 1);
+      const stopped = () => prompts.find(p => p.target === coordinator.pane_id && p.text.includes(newId) && p.text.includes("stopped"));
+      await expect.poll(() => stopped()?.text, poll).toContain("w1:p5 cannot sign in to claude");
+      expect(stopped()!.text).toContain("workstream Source fixture");
+
+      // A successful response fixture from a different verified session
+      // restores eligibility without changing the usage-command reading.
+      fs.appendFileSync(transcript, JSON.stringify({ ...report, timestamp: new Date().toISOString() }) + "\n");
+      await expect.poll(async () => provider(await snapshot()), poll).toMatchObject({ kind: "claude" });
+    } finally {
+      fixture.close();
+    }
   } finally {
     server.kill();
     await closed;
@@ -155,4 +185,4 @@ it("requires worker runtime evidence through the production snapshot, notices an
     await new Promise<void>(resolve => transport.close(() => resolve()));
     fs.rmSync(home, { recursive: true, force: true });
   }
-}, 85_000);
+}, 125_000);
