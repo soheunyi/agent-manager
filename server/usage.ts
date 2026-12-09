@@ -110,7 +110,7 @@ const LEADING_CHROME = /^[\s│|┃║●⎿⏺•*\-–—✗✘✖×!⚠️]+/
 const TRAILING_CHROME = /[\s│|┃║]+$/;
 const TRAILING_JSON_CHROME = /[\s│|┃║.,;]+$/;
 const FRAMED_JSON_PREFIX =
-  /^(?:(?:(?:api|auth(?:entication)?)\s+)?(?:error|err|fatal|warning|warn)|http|status)(?:\s*[:=]\s*|\s+)(?:\d{3}\b\s*[:=-]?\s*)?$|^\d{3}\b\s*[:=-]?\s*$/i;
+  /(?:^|[.!?:;]\s+)(?:(?:(?:(?:api|auth(?:entication)?)\s+)?(?:error|err|fatal|warning|warn)|http|status)(?:\s*[:=]\s*|\s+)(?:\d{3}\b\s*[:=-]?\s*)?|\d{3}\b\s*[:=-]?\s*)$/i;
 const FRAMED_JSON_START = /^\{\s*"(?:type|error|message|detail|status|code)"\s*:/i;
 
 interface OutputRecord {
@@ -129,6 +129,10 @@ function tryStripJson(raw: string): OutputRecord | null {
       if (stripped !== value) changed = true;
       return stripped;
     });
+    if (isObj(value) && isObj(value.error) && typeof value.error.message === "string") {
+      // A machine-readable error type may also match the auth pattern.
+      leaves.unshift(value.error.message);
+    }
     return { stripped: changed ? JSON.stringify(value) : raw, leaves };
   } catch {
     return null;
@@ -159,7 +163,7 @@ function tryStripFramedJson(raw: string): OutputRecord | null {
     if (cleanPrefix && !FRAMED_JSON_PREFIX.test(cleanPrefix) && j.stripped === payload) return null;
     const before = stripWarningsInText(prefix);
     const after = raw.slice(end); // trailing punctuation and box borders
-    return { stripped: before + j.stripped + after, leaves: [before, ...j.leaves] };
+    return { stripped: before + j.stripped + after, leaves: [...j.leaves, before] };
   }
   return null;
 }
@@ -267,16 +271,19 @@ export function authErrorOf(provider: string, text: string): string | null {
   return null;
 }
 
-// Framing labels that can precede a real CLI error without being the auth match itself.
-// Intentionally excludes `auth(entication) error/failed` so those phrases remain in `body` for AUTH_PATTERN.
+// A label can supply the auth signal and introduce a quoted diagnostic detail.
 const CLI_LABEL_PREFIX =
-  /^(?:(?:(?:api|oauth|login|session|cli|http|request|server|claude|codex|agy|antigravity)\s+)?(?:error|err|fatal|warning|warn|failed|failure)|(?:claude|codex|agy|antigravity)|http|status)(?:\s*[:=-]\s*|\s+(?=\d{3}\b))/i;
+  /^(?:(?:(?:api|auth(?:entication)?|oauth|login|session|cli|http|request|server|claude|codex|agy|antigravity)\s+)?(?:error|err|fatal|warning|warn|failed|failure)|(?:claude|codex|agy|antigravity)|http|status)(?:\s*[:=-]\s*|\s+(?=\d{3}\b))/i;
 
 function classifyFramedJsonError(content: string): "auth" | "non-auth" | "not-framed" {
   const brace = content.indexOf("{");
   if (brace <= 0) return "not-framed";
   const prefix = content.slice(0, brace);
-  if (!FRAMED_JSON_PREFIX.test(prefix)) return "not-framed";
+  const frame = FRAMED_JSON_PREFIX.exec(prefix);
+  if (!frame) return "not-framed";
+  // Pane text may be an assistant quoting an API response. Validate every
+  // sentence before the frame as carefully as a plain diagnostic.
+  if (frame.index > 0 && !hasDiagnosticClauses(prefix.slice(0, frame.index))) return "not-framed";
   const rawJson = content.slice(brace).replace(TRAILING_JSON_CHROME, "");
   const j = tryStripJson(rawJson);
   if (j) {
@@ -310,8 +317,17 @@ function isDiagnosticClause(raw: string, labeled: boolean): boolean {
   return /^(?:you are )?not (?:logged|signed) in$/i.test(clause) ||
     /^(?:invalid|missing|expired|no) (?:api )?(?:key|signature)$/i.test(clause) ||
     /^unauthori[sz]ed(?: (?:access|token|request))?$/i.test(clause) ||
-    /^(?:failed|unable) to (?:refresh|renew|verify) (?:your |the )?(?:access |refresh )?(?:token|credentials)$/i.test(clause) ||
+    /^(?:failed|unable) to (?:authenticate|(?:refresh|renew|verify) (?:your |the )?(?:access |refresh )?(?:token|credentials))$/i.test(clause) ||
     /^(?:you have been signed out(?: due to inactivity)?|we could not verify your credentials|(?:cannot|could not|can't) be refreshed|bad signature|sorry|used)$/i.test(clause);
+}
+
+function hasDiagnosticClauses(content: string): boolean {
+  const label = CLI_LABEL_PREFIX.exec(content);
+  // A CLI label may quote the entire message, including its clause separators.
+  const body = label ? content.slice(label[0].length).replace(QUOTED_DIAGNOSTIC, "$1") : content;
+  // Splitting only at a single sentence stop keeps ellipses in wrapped review prose intact.
+  const clauses = body.split(/(?:[·|;:–—]|\s-\s|,\s*(?:and\s+)?|(?:[!?]|(?<!\.)\.)\s+|\s+because\s+)/i);
+  return clauses.every((clause) => isDiagnosticClause(clause, label !== null));
 }
 
 /** Mixed terminal output: require CLI framing for JSON and complete diagnostic clauses for plain text. */
@@ -319,13 +335,7 @@ export function isCliAuthLine(line: string): boolean {
   const content = line.trim().replace(LEADING_CHROME, "").replace(TRAILING_CHROME, "");
   const framed = classifyFramedJsonError(content);
   if (framed !== "not-framed") return framed === "auth";
-  const label = CLI_LABEL_PREFIX.exec(content);
-  // A CLI label may quote the entire message, including its clause separators.
-  const body = label ? content.slice(label[0].length).replace(QUOTED_DIAGNOSTIC, "$1") : content;
-  if (!AUTH_PATTERN.test(body)) return false;
-  // Splitting only at a single sentence stop keeps ellipses in wrapped review prose intact.
-  const clauses = body.split(/(?:[·|;:–—]|\s-\s|,\s*(?:and\s+)?|(?:[!?]|(?<!\.)\.)\s+|\s+because\s+)/i);
-  return clauses.every((clause) => isDiagnosticClause(clause, label !== null));
+  return AUTH_PATTERN.test(content) && hasDiagnosticClauses(content);
 }
 
 /** 100 minus the highest usedPercent of a window that has not reset yet; null when there are no windows. */
