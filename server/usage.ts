@@ -50,8 +50,34 @@ export const EXPIRY_WARNING_PATTERN = new RegExp(
   "gi",
 );
 
+const LINE_EDGE_BORDER_LEFT = /^([ \t]*)[│|┃║]+/gm;
+const LINE_EDGE_BORDER_RIGHT = /[│|┃║]+([ \t]*)$/gm;
+
+/**
+ * Replaces outer box-drawing borders (`│`, `|`, `┃`, `║`) at line edges with equal-length spaces so
+ * `EXPIRY_WARNING_PATTERN` matches wrapped banners inside TUI boxes at exact 1-to-1 character indices
+ * without altering non-matching lines.
+ */
+function blankBoxBorders(text: string): string {
+  if (!/[│|┃║]/.test(text)) return text;
+  return text
+    .replace(LINE_EDGE_BORDER_LEFT, (m) => " ".repeat(m.length))
+    .replace(LINE_EDGE_BORDER_RIGHT, (m) => " ".repeat(m.length));
+}
+
 function stripWarningsInText(text: string): string {
-  return text.replace(EXPIRY_WARNING_PATTERN, " ");
+  const norm = blankBoxBorders(text);
+  EXPIRY_WARNING_PATTERN.lastIndex = 0;
+  let out = "";
+  let last = 0;
+  let matched = false;
+  for (let m = EXPIRY_WARNING_PATTERN.exec(norm); m !== null; m = EXPIRY_WARNING_PATTERN.exec(norm)) {
+    matched = true;
+    out += text.slice(last, m.index) + (m[0].includes("\n") ? "\n" : " ");
+    last = m.index + m[0].length;
+    if (m[0].length === 0) EXPIRY_WARNING_PATTERN.lastIndex++;
+  }
+  return matched ? out + text.slice(last) : text;
 }
 
 function stripWarningsInJsonValue(value: unknown, leaves: string[]): { value: unknown; changed: boolean } {
@@ -255,10 +281,21 @@ export function authErrorOf(provider: string, text: string): string | null {
   return tail ? `${provider}: ${tail}` : null;
 }
 
+// Framing labels that can precede a real CLI error without being the auth match itself.
+// Intentionally excludes `auth(entication) error/failed` so those phrases remain in `body` for AUTH_PATTERN.
 const CLI_LABEL_PREFIX =
-  /^(?:(?:(?:api|auth(?:entication)?|oauth|login|session|cli|http|request|server|claude|codex|agy|antigravity)\s+)?(?:error|err|fatal|warning|warn|failed|failure)|(?:claude|codex|agy|antigravity)|http|status)(?:\s*[:=-]\s*|\s+(?=\d{3}\b))/i;
+  /^(?:(?:(?:api|oauth|login|session|cli|http|request|server|claude|codex|agy|antigravity)\s+)?(?:error|err|fatal|warning|warn|failed|failure)|(?:claude|codex|agy|antigravity)|http|status)(?:\s*[:=-]\s*|\s+(?=\d{3}\b))/i;
 const PROSE_PREFIX_WORD =
-  /^(?:i|we|my|our|says?|said|wrote|writes?|when|if|then|before|after|because|so|that|should|must|still|also|note|means?|case|line|pane|test|tests|fix|fixed|fixture|example|checked|added|updated|changed|verified|where)$/i;
+  /^(?:i|we|my|our|says?|said|prints?|printed|outputs?|wrote|writes?|shows?|showed|displays?|displayed|returns?|returned|emits?|emitted|produces?|produced|expects?|expected|when|if|then|before|after|because|so|that|should|must|still|also|note|means?|case|line|pane|test|tests|tested|testing|fix|fixed|fixture|fixtures|example|examples|sample|checked|added|updated|changed|verified|where|here)$/i;
+const PRIOR_PROSE_RE =
+  /\b(?:i|my|i'm|i've|test|tests|tested|testing|fixture|fixtures|regression|scanner|parser|matcher|classifier|pattern|regex|false\s+positive|false\s+negative|error\s+message|error\s+string|error\s+text|pane\s+tail|pane\s+scan|authError\w*|isCliAuthLine|says?|said|prints?|printed|outputs?|wrote|writes?|sees?|saw|shows?|showed|displays?|displayed|here\s+is|for\s+example|such\s+as|banner|docs|documentation|readme|summary|notes?|prompts?|worker|coordinator)\b|\b(?:we|our|we're|we've)\s+(?:fixed|changed|updated|added|checked|tested|verified|block|handle|strip|parse|scan|match|check|expect|ignore|suppress|alert|dispatch|flag|report|use)\b|(?:\b(?:server|test|web|shared)\/\S+|\.(?:ts|tsx|js|mjs|json)\b|\bpr\s*#\d+|\bissue\s*#\d+)/i;
+const CLAUSE_META_PROSE_RE =
+  /\b(?:i|we|my|our|i'm|i've|we're|we've|test|tests|tested|testing|fixture|fixtures|regression|scanner|parser|matcher|classifier|pattern|regex|false\s+positive|false\s+negative|false\s+alert|sign-in\s+alert|error\s+message|error\s+string|error\s+text|warning\s+hint|renewal\s+warning|expiry\s+warning|pane\s+tail|pane\s+scan|code\s+fence|code\s+block|authError\w*|isCliAuthLine)\b|(?:\b(?:server|test|web|shared)\/\S+|\.(?:ts|tsx|js|mjs|json)\b|\bpr\s*#\d+|\bissue\s*#\d+)/i;
+const SUFFIX_PREDICATE_RE =
+  /\b(?:is|isn't|are|aren't|was|wasn't|were|weren't|does|doesn't|do|don't|did|didn't|will|won't|would|wouldn't|should|shouldn't|must|mustn't|can|can't|cannot|could|couldn't|may|might|triggers?|triggered|raises?|raised|fires?|fired|causes?|caused|produces?|produced|returns?|returned|matches?|matched|blocks?|blocked|alerts?|alerted|flags?|flagged|marks?|marked|sets?|skips?|skipped|drops?|dropped|clears?|cleared|rejects?|rejected|accepts?|accepted|detects?|detected|expects?|expected|implies?|implied|means?|meant|shows?|showed|shown|appears?|appeared|happens?|happened|occurs?|occurred|indicates?|indicated|signals?|signaled|keeps?|kept|leaves?|left|passes?|passed|works?|worked|stays?|remains?|checks?|checked|verifies?|verified|says?|said|prints?|printed|outputs?|wrote|writes?|handles?|handled|ignores?|ignored|suppresses?|suppressed|hides?|hidden|breaks?|fixes?|fixed)\b/i;
+const SUFFIX_NARRATIVE_LEAD_RE =
+  /^(?:when|whenever|if|unless|whether|where|which|that|so|than|as|vs\.?|versus|instead\s+of|rather\s+than|followed\s+by|inside|outside|without|unlike|no\s+longer|still|never|always|only|also|now|previously|currently)\b/i;
+const IMPERATIVE_PREFIX_RE = /^(?:please|try)\b/i;
 const SPANS = [/"[^"]*"/g, /`[^`]*`/g, /\([^)]*\)/g, /“[^”]*”/g, /(?<!\w)'[^']*'(?!\w)/g];
 const count = (s: string, c: string) => s.split(c).length - 1;
 
@@ -287,12 +324,62 @@ function classifyFramedJsonError(content: string): "auth" | "non-auth" | "not-fr
   return "not-framed";
 }
 
-function isCleanPriorClause(clause: string, hasCliLabel: boolean): boolean {
+function isCleanPriorClause(clause: string): boolean {
   const words = clause.split(/\s+/).filter((w) => w && w !== '""');
   if (words.length === 0) return true;
-  if (words.length > 3 || /[,;]/.test(clause)) return false;
-  if (words.some((w) => PROSE_PREFIX_WORD.test(w.replace(/[:.,;!?]+$/, "")))) return false;
-  if (!hasCliLabel && /^[a-z]/.test(words[0]!)) return false;
+  if (PRIOR_PROSE_RE.test(clause)) return false;
+  return true;
+}
+
+function isCleanPrefix(prefix: string, clause: string, hasCliLabel: boolean, clauseIndex: number): boolean {
+  if (CLAUSE_META_PROSE_RE.test(prefix)) return false;
+  const words = prefix.split(/\s+/).filter(Boolean);
+  if (words.length === 0) return true;
+  if (words.some((w) => w === '""' || PROSE_PREFIX_WORD.test(w.replace(/[:.,;!?]+$/, "")))) return false;
+  if (!hasCliLabel && clauseIndex === 0 && /^[a-z]/.test(clause)) return false;
+  if (IMPERATIVE_PREFIX_RE.test(prefix.trim()) && !/[,;]/.test(prefix) && words.length <= 6) return true;
+  if (words.length > 3 || /[,;]/.test(prefix)) return false;
+  return true;
+}
+
+function isCleanSuffix(suffix: string): boolean {
+  const trimmed = suffix.trim();
+  if (!trimmed) return true;
+  const body = trimmed.replace(/[.!?]+$/, "").trim();
+  if (!body) return true;
+  if (CLAUSE_META_PROSE_RE.test(body)) return false;
+
+  // Colon detail (e.g. "Authentication failed: your token is invalid") permits diagnostic text
+  // unless it carries meta-commentary ("Not logged in: this is what we check").
+  if (body.startsWith(":")) {
+    const detail = body.slice(1).trim();
+    if (!detail) return true;
+    if (/^(?:""\s*)*(?:this|that|it)\s+(?:is|was|means|triggers|checks|verifies)\b/i.test(detail)) return false;
+    if (
+      /\b(?:triggers?|raises?|fires?|matches?|blocks?|alerts?|flags?|checks?|verifies?|prints?|says?|said|fixed|ignores?|suppresses?)\b/i.test(
+        detail,
+      )
+    ) {
+      return false;
+    }
+    return true;
+  }
+
+  // Arrow / equality notation (e.g. "Not logged in -> marks the provider unavailable").
+  if (/^(?:""\s*)*(?:->|=>|→|=)/.test(body)) return false;
+
+  // Imperative continuation after a comma (e.g. "OAuth token has expired, please obtain a new token...").
+  if (/^,\s*please\b/i.test(body)) return true;
+
+  // Appositive prose after a comma or dash (e.g. "Not logged in, the error from Claude").
+  if (/^(?:""\s*)*[,—–-]\s*(?:the|a|an|this|that)\b/i.test(body)) return false;
+
+  const strippedLead = body.replace(/^(?:""\s*)+/, "").replace(/^[,—–-]\s*/, "").trim();
+  if (!strippedLead) return true;
+  if (SUFFIX_NARRATIVE_LEAD_RE.test(strippedLead)) return false;
+  if (SUFFIX_PREDICATE_RE.test(strippedLead)) return false;
+  const words = strippedLead.split(/\s+/).filter((w) => w && w !== '""');
+  if (words.length > 8) return false;
   return true;
 }
 
@@ -300,9 +387,9 @@ function isCleanPriorClause(clause: string, hasCliLabel: boolean): boolean {
  * Classifies one pane line as real CLI sign-in output vs agent prose or a quoted/JSON example.
  * Framed JSON API errors require an explicit error/HTTP/status prefix before `{` (never bare JSON) and decode
  * the JSON payload before matching. Plain CLI lines reject code escapes and unbalanced delimiters, mask quoted,
- * backticked, and parenthesized spans before matching (so an unquoted command after a quoted error still matches
- * while a quoted fixture in prose does not), strip recognized CLI error labels case-insensitively, and check
- * each clause for a short non-prose prefix.
+ * backticked, and parenthesized spans before matching, strip recognized non-auth CLI error labels, and check
+ * prior sentences plus both sides of the matched clause so multi-sentence CLI instructions (e.g. Codex refresh
+ * token errors) match while assistant prose discussing an auth phrase does not.
  */
 export function isCliAuthLine(line: string): boolean {
   const content = line.trim().replace(LEADING_CHROME, "").replace(TRAILING_CHROME, "");
@@ -327,7 +414,9 @@ export function isCliAuthLine(line: string): boolean {
   const hasCliLabel = labelMatch !== null;
   const body = hasCliLabel ? masked.slice(labelMatch[0].length) : masked;
   const clauses = body.split(
-    hasCliLabel ? /(?:\.\s+|\s*[·|]\s*|\s*;\s*|(?<!\b\d{3}):\s+|\s+[–—-]\s+)/ : /(?:\.\s+|\s*[·|]\s*|\s*;\s*)/,
+    hasCliLabel
+      ? /(?:[.!?]\s+|\s*[·|]\s*|\s*;\s*|(?<!\b\d{3}):\s+|\s+[–—-]\s+)/
+      : /(?:[.!?]\s+|\s*[·|]\s*|\s*;\s*)/,
   );
 
   for (let i = 0; i < clauses.length; i++) {
@@ -336,12 +425,11 @@ export function isCliAuthLine(line: string): boolean {
     const m = AUTH_PATTERN.exec(clause);
     if (!m) continue;
     const prior = clauses.slice(0, i);
-    if (prior.some((c) => !isCleanPriorClause(c.trim(), hasCliLabel))) continue;
+    if (prior.some((c) => !isCleanPriorClause(c.trim()))) continue;
     const prefix = clause.slice(0, m.index);
-    const words = prefix.split(/\s+/).filter(Boolean);
-    if (words.length > 3 || /[,;]/.test(prefix)) continue;
-    if (words.some((w) => w === '""' || PROSE_PREFIX_WORD.test(w.replace(/[:.,;!?]+$/, "")))) continue;
-    if (!hasCliLabel && i === 0 && m.index > 0 && /^[a-z]/.test(clause)) continue;
+    const suffix = clause.slice(m.index + m[0].length);
+    if (!isCleanPrefix(prefix, clause, hasCliLabel, i)) continue;
+    if (!isCleanSuffix(suffix)) continue;
     return true;
   }
   return false;

@@ -763,17 +763,18 @@ function parseFenceMarker(line: string, idx: number): FenceMarker | null {
   };
 }
 
-/**
- * Line indices inside markdown fenced code blocks, handling both a fence whose opener scrolled off the top
- * of the tail and an unterminated bare fence after a visible turn boundary (prompt or assistant reply).
- */
-function fencedLineSet(lines: readonly string[]): Set<number> {
+function markFencedSegment(
+  lines: readonly string[],
+  start: number,
+  end: number,
+  allowScrolledOff: boolean,
+  fenced: Set<number>,
+): void {
   const markers: FenceMarker[] = [];
-  for (let i = 0; i < lines.length; i++) {
+  for (let i = start; i < end; i++) {
     const f = parseFenceMarker(lines[i]!, i);
     if (f) markers.push(f);
   }
-  const fenced = new Set<number>();
   let open: FenceMarker | null = null;
   let sawPaired = false;
   for (let k = 0; k < markers.length; k++) {
@@ -790,20 +791,46 @@ function fencedLineSet(lines: readonly string[]): Set<number> {
       open = f;
       continue;
     }
-    const nextSame = markers.slice(k + 1).find((n) => {
-      if (n.char !== f.char || n.len < f.len) return false;
-      return !lines.slice(f.idx + 1, n.idx).some((l) => TUI_TURN_BOUNDARY_RE.test(l.trim()));
-    });
+    const nextSame = markers.slice(k + 1).find((n) => n.char === f.char && n.len >= f.len);
     if (nextSame && !nextSame.hasInfo && !nextSame.hasBullet) {
       open = f;
-    } else if (!sawPaired && !lines.slice(0, f.idx).some(isFenceBoundaryLine)) {
-      for (let i = 0; i <= f.idx; i++) fenced.add(i);
+    } else if (allowScrolledOff && !sawPaired && !lines.slice(start, f.idx).some(isFenceBoundaryLine)) {
+      for (let i = start; i <= f.idx; i++) fenced.add(i);
     } else {
       open = f;
     }
   }
   if (open) {
-    for (let i = open.idx; i < lines.length; i++) fenced.add(i);
+    // An unclosed fence ends before the next prompt line (including ASCII `>` prompts) so a later turn is never hidden.
+    let stop = end;
+    for (let i = open.idx + 1; i < end; i++) {
+      if (PANE_PROMPT_RE.test(lines[i]!.trim())) {
+        stop = i;
+        break;
+      }
+    }
+    for (let i = open.idx; i < stop; i++) fenced.add(i);
+  }
+}
+
+/**
+ * Line indices inside markdown fenced code blocks, scoped to each TUI turn so an unfinished fence never
+ * suppresses output after the next user prompt, while still handling scrolled-off openers in the first segment
+ * and unterminated bare fences after a visible boundary.
+ */
+function fencedLineSet(lines: readonly string[]): Set<number> {
+  const fenced = new Set<number>();
+  let segStart = 0;
+  let firstSegment = true;
+  for (let i = 0; i < lines.length; i++) {
+    if (TUI_TURN_BOUNDARY_RE.test(lines[i]!)) {
+      if (i > segStart) markFencedSegment(lines, segStart, i, firstSegment, fenced);
+      segStart = i + 1;
+      firstSegment = false;
+    }
+  }
+  if (segStart < lines.length) {
+    markFencedSegment(lines, segStart, lines.length, firstSegment, fenced);
   }
   return fenced;
 }
