@@ -58,7 +58,8 @@ For ordinary sends and the web message router, Codex chats loaded by the local C
 
 1. **Storage.** `POST /api/act/send` stores the message with outcome `queued` (HTTP 202). The page shows the waiting count.
 2. **Wake notice (optional).** Codex gets a short notice through `codex queue`. A live Claude Code session gets a notice on its local messaging socket. The notice has the message number, never the text. `codexNotice` and `claudeNotice` in the reply report the attempt. An `unconfirmed` notice leaves the message in the inbox. If an earlier wake to the same thread succeeded less than 10 min ago and its message is still unread, no new wake is sent: that wake's inbox read also delivers the new message. The reply then has `wakeCoalescedWith` (the earlier message ID) instead of a notice field.
-3. **Pickup.** The message is marked read only when a prompt hook or a `GET /api/act/inbox` call (without `peek=1`) fetches it.
+3. **Mid-turn pickup (Codex).** The Codex `PostToolUse` hook reads the current desktop chat’s inbox after supported tool calls and adds waiting messages to the running turn. A long command must return first. An empty inbox adds nothing. Pointer notices already queued in the desktop app can still appear after pickup.
+4. **Pickup.** The message is marked read only when a prompt hook or a `GET /api/act/inbox` call (without `peek=1`) fetches it.
 
 Prompt hooks:
 
@@ -83,7 +84,7 @@ The registry tracks herdr agents by their own session ID, not by pane. When a pa
 
 - Claude Code (`~/.claude/skills`) and Codex (`~/.agents/skills`): a symlink to `plugin/skills/agent-manager`.
 - Antigravity: `agy plugin install plugin/` (a copy).
-- Hooks: one `UserPromptSubmit` entry in `~/.claude/settings.json` and `~/.codex/hooks.json`, and the Claude status line. The previous file is kept as `*.bak-agent-manager`. Hook commands use the absolute path of the `node` on PATH, because apps can start hooks with a short PATH.
+- Both apps install a `UserPromptSubmit` hook. Codex also installs `PostToolUse` in `~/.codex/hooks.json`. Claude configures the status line in `~/.claude/settings.json`. The previous file is kept as `*.bak-agent-manager`. Hook commands use the absolute path of the `node` on PATH, because apps can start hooks with a short PATH.
 - Running it again changes nothing. It replaces or removes only its own entries. `skill:status` and `skill:uninstall` exist.
 
 ## API notes
