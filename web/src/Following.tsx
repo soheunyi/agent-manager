@@ -8,6 +8,8 @@ import { AdvisoryBoard } from "./AdvisoryBoard.tsx";
 import { buildForest } from "../../shared/tree.ts";
 import type { TreeNode } from "../../shared/tree.ts";
 import {
+  boundWorkstreamAgentIds,
+  dropSuperseded,
   filterVisibleHelpers,
   findNode,
   hasReliableStatus,
@@ -573,7 +575,8 @@ export function WorkstreamCard(
  * (this replaced per-thread Follow). User-interface threads in no workstream are suggested below.
  */
 export function Following(props: FollowingProps) {
-  const { agents, now, query, missing, unavailable, renderOpen, workstreams, actions } = props;
+  const { now, query, missing, unavailable, renderOpen, workstreams, actions } = props;
+  const agents = useMemo(() => dropSuperseded(props.agents, boundWorkstreamAgentIds(workstreams)), [props.agents, workstreams]);
   const [creating, setCreating] = useState(false);
   const [open, toggle, ensureOpen] = useStoredSet(OPEN_KEY);
   useEffect(() => {
@@ -627,6 +630,7 @@ export function Following(props: FollowingProps) {
         <WorkstreamCard
           key={`ws:${w.id}`}
           {...props}
+          agents={agents}
           ws={w}
           roots={forest}
           expanded={open.has(`ws:${w.id}`)}

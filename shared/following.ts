@@ -199,6 +199,13 @@ export function isCurrent(a: AgentView, now: number): boolean {
   return false;
 }
 
+/** Keep workstream bindings visible when a newer session takes over the same pane. */
+export function boundWorkstreamAgentIds(workstreams: readonly WorkstreamView[]): Set<string> {
+  const ids = new Set(workstreams.flatMap((ws) => ws.threadIds));
+  for (const ws of workstreams) if (ws.coordinatorId) ids.add(ws.coordinatorId);
+  return ids;
+}
+
 /**
  * Drops stopped herdr agents that a newer agent replaced: same pane and same parent, and the other one
  * is live or stopped later. A stopped agent with agents below it is kept, so they keep their place.
@@ -354,10 +361,10 @@ export interface AllSessionsGroupOptions {
 export function allSessionsGroups(opts: AllSessionsGroupOptions): { groups: AllSessionsGroup[]; hiddenCount: number } {
   const { agents, workstreams, ideas, boardSeats = [], query, showRecent, showHelpers, now } = opts;
   const q = query.trim();
-  const threadIds = new Set(workstreams.flatMap((w) => w.threadIds));
+  const keepIds = boundWorkstreamAgentIds(workstreams);
   const helperPool = filterVisibleHelpers(agents, showHelpers);
-  const visibleAgents = q || showRecent ? helperPool : dropSuperseded(helperPool, threadIds);
-  const placeAgents = q || showRecent ? [...agents] : dropSuperseded([...agents], threadIds);
+  const visibleAgents = q || showRecent ? helperPool : dropSuperseded(helperPool, keepIds);
+  const placeAgents = q || showRecent ? [...agents] : dropSuperseded([...agents], keepIds);
   const idx = placeIndex(placeAgents, [...workstreams], [...ideas], [...boardSeats]);
   const isMatch = (a: AgentView) => matchesQuery(a, q);
   const compare = workstreamOrder(idx);

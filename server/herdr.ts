@@ -478,7 +478,26 @@ export async function startInFreshShell(launch: () => Promise<void>): Promise<vo
   }
 }
 
+const SHELL_PROGRAMS = new Set(["sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh", "csh", "ash", "nu", "elvish", "xonsh", "pwsh"]);
+
+function isShellProgram(program: string): boolean {
+  const base = (program.split("/").pop() ?? program).replace(/^-+/, "").toLowerCase();
+  return SHELL_PROGRAMS.has(base);
+}
+
+/** True only when foreground process info was readable AND only idle shell(s) occupy the foreground. Fails closed on null or busy commands (e.g. editors). */
+export function isKnownBareShell(programs: string[] | null): boolean {
+  return programs !== null && programs.length > 0 && programs.every((p) => isShellProgram(p));
+}
+
+export function foregroundProgramNames(info: HerdrProcessInfo | null): string[] | null {
+  return info?.foreground_processes?.map((p) => p.argv?.[0] ?? p.name) ?? null;
+}
+
 export interface ResetPaneOptions {
+  /** Verify provider-specific identity immediately before sending input. */
+  verifyOccupant?: (pane: HerdrPane, agent: HerdrAgent | null) => Promise<void>;
+  onExitAttempt?: () => void;
   socketPath?: string;
   timeoutMs?: number;
   pollMs?: number;
@@ -502,7 +521,7 @@ export interface ResetPaneOptions {
 /** True for a foreground process that is one of the agent programs (not the shell). */
 function isAgentProcess(p: { name?: string | null; argv?: readonly string[] | null }): boolean {
   const base = (p.argv?.[0]?.split("/").pop() ?? p.name ?? "").toLowerCase();
-  return base === "claude" || base === "codex" || base === "agy" || base === "antigravity";
+  return base === "claude" || base === "codex" || base === "agy" || base === "agy-cli" || base === "antigravity";
 }
 
 export async function resetPaneToShell(paneId: string, opts: ResetPaneOptions = {}): Promise<void> {
@@ -530,8 +549,12 @@ export async function resetPaneToShell(paneId: string, opts: ResetPaneOptions = 
     const activeKind = liveAgent?.agent ?? pane.agent;
 
     if (!activeKind) {
+      if (opts.verifyOccupant && isInitial) throw new HerdrError("occupant_changed", `no coordinator in ${paneId}`);
       if (fetchProc) {
         const info = await fetchProc(paneId, socket, 5000).catch(() => null);
+        if (opts.verifyOccupant && !isKnownBareShell(foregroundProgramNames(info))) {
+          throw new HerdrError("agent_pane_busy", `cannot confirm an idle shell in ${paneId}`);
+        }
         const stillAgent = (info?.foreground_processes ?? []).some(isAgentProcess);
         if (stillAgent) {
           return { done: false, pane };
@@ -563,9 +586,15 @@ export async function resetPaneToShell(paneId: string, opts: ResetPaneOptions = 
     if (fetchProc) {
       const info = await fetchProc(paneId, socket, 5000).catch(() => null);
       const procs = info?.foreground_processes ?? [];
+      if (opts.verifyOccupant && isInitial && procs.length && !procs.some(isAgentProcess)) {
+        throw new HerdrError("occupant_changed", `no coordinator process in the foreground of ${paneId}`);
+      }
       // After /exit the agent quits to the shell while herdr may still report the agent for a moment.
       // A foreground with only non-agent processes (the shell) means the reset worked, not a new occupant.
       if (!isInitial && procs.length > 0 && !procs.some(isAgentProcess)) {
+        if (opts.verifyOccupant && !isKnownBareShell(foregroundProgramNames(info))) {
+          throw new HerdrError("agent_pane_busy", `foreground in ${paneId} is not an idle shell`);
+        }
         return { done: true, pane };
       }
       const pids = new Set(procs.map((p) => p.pid));
@@ -579,9 +608,10 @@ export async function resetPaneToShell(paneId: string, opts: ResetPaneOptions = 
       }
     }
 
+    await opts.verifyOccupant?.(pane, liveAgent);
     if (isInitial) {
       lockedKind = lockedKind ?? activeKind;
-      lockedSession = lockedSession ?? liveSession;
+      if (!opts.verifyOccupant) lockedSession = lockedSession ?? liveSession;
       lockedName = lockedName ?? liveName;
     }
 
@@ -591,6 +621,7 @@ export async function resetPaneToShell(paneId: string, opts: ResetPaneOptions = 
   const initial = await inspectAndVerify(true);
   if (initial.done) return;
 
+  opts.onExitAttempt?.();
   await sendText(paneId, "/exit", socket);
   const afterText = await inspectAndVerify(false);
   if (afterText.done) return;

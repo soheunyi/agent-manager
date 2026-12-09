@@ -1,7 +1,7 @@
 import type { AgentView } from "../shared/types.ts";
 import { codexPaneSession, titleName } from "./codexThreads.ts";
 import { startWorkerWithRetries } from "./dispatch.ts";
-import { roleAgentName, startInFreshShell } from "./herdr.ts";
+import { isKnownBareShell, roleAgentName, startInFreshShell } from "./herdr.ts";
 
 /**
  * Starting launch name for rotating or restoring a live coordinator in place: keeps the verified
@@ -9,9 +9,13 @@ import { roleAgentName, startInFreshShell } from "./herdr.ts";
  * while an old pane still holds `coord-ws`) never collides with the old pane during rotation or rollback.
  */
 export function rotationLaunchBaseName(wsName: string, currentHerdrName: string | null | undefined): string {
-  const existing = currentHerdrName?.trim();
-  if (existing && /^[a-z][a-z0-9_-]{0,31}$/.test(existing)) return existing;
-  return roleAgentName("coord", wsName);
+  return coordinatorLaunchName(roleAgentName("coord", wsName), currentHerdrName);
+}
+
+/** A stopped row can contain a display title when Herdr supplied no launch name. */
+export function coordinatorLaunchName(fallback: string, previousName: string | null | undefined): string {
+  const existing = previousName?.trim();
+  return existing && /^[a-z][a-z0-9_-]{0,31}$/.test(existing) ? existing : fallback;
 }
 
 /** What rotation knows about the live coordinator before it resets the pane. */
@@ -101,7 +105,7 @@ export function restorableSession(
 
 /** The herdr calls a restore needs. Injected so tests can run without herdr. */
 export interface RestoreOps {
-  getAgent: (paneId: string) => Promise<{ agent?: string | null } | null>;
+  getAgent: (paneId: string) => Promise<{ agent?: string | null; name?: string | null } | null>;
   /** Program names of the pane's foreground processes, or null if unknown. */
   foregroundPrograms: (paneId: string) => Promise<string[] | null>;
   startAgent: (paneId: string, name: string, kind: string, args: string[]) => Promise<void>;
@@ -119,7 +123,7 @@ export interface RestoreInput {
 
 export type RestoreResult = { restored: true; name: string } | { restored: false; why: string };
 
-const AGENT_PROGRAMS = new Set(["claude", "codex", "agy", "antigravity"]);
+class RestorePaneUnavailable extends Error {}
 
 /**
  * Resumes the previous coordinator session in its own pane after a rotation reset the pane but could
@@ -127,21 +131,26 @@ const AGENT_PROGRAMS = new Set(["claude", "codex", "agy", "antigravity"]);
  * did launch is never joined by a second agent.
  */
 export async function restorePreviousCoordinator(ops: RestoreOps, input: RestoreInput): Promise<RestoreResult> {
-  const occupant = await ops.getAgent(input.pane).catch(() => null);
-  if (occupant?.agent) return { restored: false, why: `${input.pane} already runs ${occupant.agent}` };
-  const programs = await ops.foregroundPrograms(input.pane).catch(() => null);
-  if (programs === null) return { restored: false, why: `cannot read the processes of ${input.pane}` };
-  if (programs.some((p) => AGENT_PROGRAMS.has((p.split("/").pop() ?? p).toLowerCase()))) {
-    return { restored: false, why: `an agent process is still in the foreground of ${input.pane}` };
+  try {
+    const name = await startWorkerWithRetries(
+      async (candidate) => {
+        // A retry can outlive the original shell check.
+        const occupant = await ops.getAgent(input.pane);
+        if (occupant?.agent) throw new RestorePaneUnavailable(`${input.pane} already runs ${occupant.agent}`);
+        const programs = await ops.foregroundPrograms(input.pane).catch(() => null);
+        if (!isKnownBareShell(programs)) throw new RestorePaneUnavailable(`cannot confirm an idle shell in ${input.pane}`);
+        await ops.startAgent(input.pane, candidate, input.kind, input.args);
+      },
+      input.baseName,
+      input.pane,
+      ops.waitForShell ?? startInFreshShell,
+    );
+    await ops.waitReady(input.pane, input.kind, name);
+    return { restored: true, name };
+  } catch (err) {
+    if (err instanceof RestorePaneUnavailable) return { restored: false, why: err.message };
+    throw err;
   }
-  const name = await startWorkerWithRetries(
-    (candidate) => ops.startAgent(input.pane, candidate, input.kind, input.args),
-    input.baseName,
-    input.pane,
-    ops.waitForShell ?? startInFreshShell,
-  );
-  await ops.waitReady(input.pane, input.kind, name);
-  return { restored: true, name };
 }
 
 /** Minimal agent view fields needed to match a freshly restored coordinator after refresh. */
@@ -199,6 +208,8 @@ export interface RestoreAfterFailedRotationOps extends RestoreOps {
 }
 
 export interface RestoreAfterFailedRotationInput {
+  /** The original Herdr name, including null for manually started agents. */
+  name?: string | null;
   previousId: string;
   pane: string;
   kind: string;
@@ -224,7 +235,26 @@ export async function restoreAndRebindCoordinator(
     return { restored: false, note: "the previous session could not be verified, so it was not resumed", reboundTo: null };
   }
   try {
-    const r = await restorePreviousCoordinator(ops, {
+    const maxAttempts = Math.max(1, ops.maxRefreshAttempts ?? 5);
+    const pause = ops.pause ?? (() => new Promise<void>((resolve) => setTimeout(resolve, 100)));
+    const previousName = input.name === undefined ? input.baseName : input.name;
+    const r = await restorePreviousCoordinator({
+      ...ops,
+      getAgent: async (pane) => {
+        // An exit acknowledgement can be lost before Herdr removes the old agent from its list.
+        let occupant = await ops.getAgent(pane);
+        for (let i = 1; i < maxAttempts && occupant?.agent === input.kind &&
+             (occupant.name ?? null) === previousName && ops.getCoordinatorId() === input.previousId; i++) {
+          await pause();
+          occupant = await ops.getAgent(pane);
+        }
+        return occupant;
+      },
+      startAgent: (pane, name, kind, args) => {
+        if (ops.getCoordinatorId() !== input.previousId) throw new Error("coordinator binding changed");
+        return ops.startAgent(pane, name, kind, args);
+      },
+    }, {
       pane: input.pane,
       kind: input.kind,
       baseName: input.baseName,
@@ -232,8 +262,6 @@ export async function restoreAndRebindCoordinator(
     });
     if (!r.restored) return { restored: false, note: `the previous session was not resumed: ${r.why}`, reboundTo: null };
     const label = input.kind === "agy" ? "agy-cli" : input.kind;
-    const maxAttempts = Math.max(1, ops.maxRefreshAttempts ?? 5);
-    const pause = ops.pause ?? (() => new Promise<void>((resolve) => setTimeout(resolve, 100)));
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       const agents = await ops.refresh();
       const agent = findRestoredCoordinator(agents, input.pane, input.kind, r.name, input.sid);

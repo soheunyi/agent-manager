@@ -1,10 +1,29 @@
 import path from "node:path";
 import { startWorkerWithRetries } from "./dispatch.ts";
-import { startInFreshShell } from "./herdr.ts";
+import { isKnownBareShell, startInFreshShell, type HerdrAgent } from "./herdr.ts";
+import { coordinatorLaunchName, restorableSession } from "./coordinatorRestore.ts";
+import { herdrAgentToView } from "./snapshot.ts";
 import { coordinatorHerdrKind } from "./roleDefaults.ts";
 
 /** Label of the herdr tab that holds a workstream's coordinator. */
 export const COORDINATOR_TAB_LABEL = "coordinator";
+
+/** Take the occupant's name and Codex title from the same live scan. */
+export function coordinatorPaneOccupant(pane: string, agents: readonly HerdrAgent[], names: ReadonlyMap<string, string>) {
+  const agent = agents.find((a) => a.pane_id === pane);
+  if (!agent) return null;
+  const session = agent.agent === "codex"
+    ? restorableSession(herdrAgentToView(agent), names, agents.map(herdrAgentToView))
+    : agent.agent_session?.value;
+  return { ...agent, verifiedSessionId: session ?? null };
+}
+
+type PaneOccupant = {
+  agent?: string | null;
+  name?: string | null;
+  agent_session?: { value: string } | null;
+  verifiedSessionId?: string | null;
+};
 
 /** The herdr calls that choose a pane for a new coordinator. Injected so tests can run without herdr. */
 export interface CoordinatorPaneOps {
@@ -18,7 +37,7 @@ export interface CoordinatorPaneOps {
     foreground_cwd?: string | null;
   }[]>;
   /** The agent herdr reports in the pane, or null for a bare shell. */
-  getAgent: (paneId: string) => Promise<{ agent?: string | null; name?: string | null; agent_session?: { value: string } | null } | null>;
+  getAgent: (paneId: string) => Promise<PaneOccupant | null>;
   /** Program names (argv[0] base names) of the pane's foreground processes, or null if unknown. */
   foregroundPrograms: (paneId: string) => Promise<string[] | null>;
   /**
@@ -43,7 +62,11 @@ export function withCoordinatorPaneEnvTracking(
 ): CoordinatorPaneOps {
   return {
     ...ops,
-    paneEnv: async (paneId) => knownEnvs.get(paneId) ?? null,
+    paneEnv: async (paneId) => {
+      const env = knownEnvs.get(paneId);
+      // Creation options prove the values we set. An empty environment can inherit shell defaults.
+      return env && Object.keys(env).length ? env : null;
+    },
     createTab: async (workspaceId, label, cwd, env) => {
       const created = await ops.createTab(workspaceId, label, cwd, env);
       knownEnvs.set(created.root_pane.pane_id, { ...env });
@@ -76,6 +99,8 @@ export interface CoordinatorPaneInput {
   cwd: string | null;
   env: Record<string, string>;
   previous: PreviousCoordinator | null;
+  /** Provider being started, which can differ from the previous coordinator. */
+  kind?: string;
 }
 
 export interface CoordinatorPanePick {
@@ -100,21 +125,10 @@ export class CoordinatorStillRunningError extends Error {
 }
 
 const PROGRAM_KIND: Record<string, string> = { claude: "claude", codex: "codex", agy: "agy", "agy-cli": "agy", antigravity: "agy" };
-const SHELL_PROGRAMS = new Set(["sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh", "csh", "ash", "nu", "elvish", "xonsh", "pwsh"]);
 
 /** The agent kind a foreground program or herdr kind string refers to, or undefined for a shell or another program. */
 function programKind(program: string): string | undefined {
   return PROGRAM_KIND[(program.split("/").pop() ?? program).toLowerCase()];
-}
-
-function isShellProgram(program: string): boolean {
-  const base = (program.split("/").pop() ?? program).replace(/^-+/, "").toLowerCase();
-  return SHELL_PROGRAMS.has(base);
-}
-
-/** True only when foreground process info was readable AND only idle shell(s) occupy the foreground. Fails closed on null or busy commands (e.g. editors). */
-function isKnownBareShell(programs: string[] | null): boolean {
-  return programs !== null && programs.every((p) => isShellProgram(p));
 }
 
 function normalizeDir(dir: string | null | undefined): string | null {
@@ -202,7 +216,7 @@ export async function coordinatorPane(ops: CoordinatorPaneOps, input: Coordinato
   let prevStoppedNoAgent = false;
   if (prev?.pane && prevPane) {
     let occupantKnown = true;
-    let occupant: { agent?: string | null; name?: string | null; agent_session?: { value: string } | null } | null = null;
+    let occupant: PaneOccupant | null = null;
     try {
       occupant = await ops.getAgent(prevPane.pane_id);
     } catch {
@@ -210,14 +224,15 @@ export async function coordinatorPane(ops: CoordinatorPaneOps, input: Coordinato
     }
     if (occupant?.agent) {
       const sameName = !!prev.name && !!occupant.name && sameNameFamily(prev.name, occupant.name);
-      const sameSession = !!prev.session && occupant.agent_session?.value === prev.session;
       const occupantKind = programKind(occupant.agent) ?? occupant.agent;
       const sameKind = !!prevKind && occupantKind === prevKind;
       // On stopped herdr views, prev.name may be absent/stale, and Codex shares one daemon so
       // agent_session may be null or belong to another pane. If the same provider runs in prevPane
       // without a clearly distinct non-coordinator name, refuse rather than start a duplicate.
       const couldBeSameCoordinator = sameKind && (!prev.name || !occupant.name || occupant.name.startsWith("coord-"));
-      if (sameName || sameSession || couldBeSameCoordinator) {
+      const sid = occupantKind === "codex" ? occupant.verifiedSessionId : occupant.agent_session?.value;
+      const sameSession = sameKind && !!prev.session && sid === prev.session;
+      if (sameName || couldBeSameCoordinator || sameSession) {
         throw new CoordinatorStillRunningError(prevPane.pane_id, `herdr lists ${occupant.agent} ${occupant.name ?? ""}`.trim());
       }
       // Another distinct agent took the pane over: leave it alone.
@@ -226,7 +241,7 @@ export async function coordinatorPane(ops: CoordinatorPaneOps, input: Coordinato
         throw new CoordinatorStillRunningError(prevPane.pane_id, `herdr lists ${prevPane.agent}`);
       }
       const programs = await ops.foregroundPrograms(prevPane.pane_id).catch(() => null);
-      if (programs === null) {
+      if (!programs?.length) {
         // Require a conclusive occupancy check before replacing a coordinator whose pane still exists.
         throw new CoordinatorStillRunningError(
           prevPane.pane_id,
@@ -250,11 +265,14 @@ export async function coordinatorPane(ops: CoordinatorPaneOps, input: Coordinato
 
   // If the new coordinator requires pane-creation env (e.g. agy's AGY_CLI_AUTO_COMPACT_OVERRIDE),
   // fail closed unless the pane's shell environment is verified to match.
-  const needsPaneEnv = Object.keys(input.env).length > 0;
+  const agy = coordinatorHerdrKind(input.kind ?? prevKind) === "agy";
+  const needsPaneEnv = agy || Object.keys(input.env).length > 0;
   let canReusePrevEnv = !needsPaneEnv;
   if (needsPaneEnv && reusePrev && prevPane && ops.paneEnv) {
     const actualEnv = await ops.paneEnv(prevPane.pane_id).catch(() => null);
-    canReusePrevEnv = actualEnv !== null && Object.entries(input.env).every(([k, v]) => actualEnv[k] === v);
+    canReusePrevEnv = actualEnv !== null &&
+      (!agy || actualEnv.AGY_CLI_AUTO_COMPACT_OVERRIDE === input.env.AGY_CLI_AUTO_COMPACT_OVERRIDE) &&
+      Object.entries(input.env).every(([k, v]) => actualEnv[k] === v);
   }
 
   // When moving away from a previous pane verified to hold no live agent (e.g. out of a legacy
@@ -331,7 +349,7 @@ export async function placeAndStartCoordinator(
   const pick = await coordinatorPane(ops, input);
   const name = await startWorkerWithRetries(
     (candidate) => ops.startAgent(pick.pane, candidate),
-    input.baseName,
+    coordinatorLaunchName(input.baseName, input.previous?.pane ? input.previous.name : null),
     pick.pane,
     ops.waitForShell ?? startInFreshShell,
     pick.staleNamePanes ?? [],
