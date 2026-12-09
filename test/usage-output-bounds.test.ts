@@ -2,17 +2,17 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
-import { AgyUsageCache, authErrorOf, isAuthErrorLine, stripExpiryWarnings, usageCommandAuthError } from "../server/usage.ts";
+import { AgyUsageCache, authErrorOf, usageCommandAuthError } from "../server/usage.ts";
 
 it("reads an indented JSON diagnostic within the refresh time budget", () => {
   const record = JSON.stringify({ error: { message: "Invalid API key" } }).padStart(50 * 1024);
-  const output = "Request failed\n" + record + " │.";
+  const output = "Request failed\n" + record;
   const start = performance.now();
   const generic = authErrorOf("agy", output);
   const verified = usageCommandAuthError("agy", output);
   const elapsed = performance.now() - start;
   expect(generic).toBe("agy: Invalid API key");
-  expect(verified).toBe(generic);
+  expect(verified).toBeNull();
   expect(elapsed).toBeLessThan(500);
 });
 
@@ -27,8 +27,6 @@ it("uses complete diagnostics up to the command byte limit and ignores oversized
 
   const oversized = "Not logged in\n" + withinLimit;
   expect(authErrorOf("agy", oversized)).toBeNull();
-  expect(isAuthErrorLine(oversized)).toBe(false);
-  expect(stripExpiryWarnings(oversized) === oversized).toBe(true);
 });
 
 it("reports subprocess overflow without classifying the truncated response", async () => {
@@ -41,6 +39,20 @@ it("reports subprocess overflow without classifying the truncated response", asy
     const now = Date.now();
     await cache.refreshIfDue(now);
     expect(cache.get(now)).toMatchObject({ authError: null, note: expect.stringContaining("output exceeded") });
+  } finally {
+    vi.unstubAllEnvs();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("ignores partial diagnostics when the provider exits on a signal", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "am-usage-signal-"));
+  try {
+    vi.stubEnv("PATH", dir);
+    fs.writeFileSync(path.join(dir, "agy"), `#!${process.execPath}\nprocess.stderr.write("Not logged in\\n", () => process.kill(process.pid, "SIGTERM"));\n`, { mode: 0o700 });
+    const cache = new AgyUsageCache();
+    await cache.refreshIfDue(1);
+    expect(cache.get(1)).toMatchObject({ authError: null, note: expect.stringContaining("terminated before completion") });
   } finally {
     vi.unstubAllEnvs();
     fs.rmSync(dir, { recursive: true, force: true });

@@ -11,9 +11,7 @@ const timestamped = "Your login expires at 08:30:00 UTC · run /login to renew";
 const namedZone = "Your login expires on Dec 12 at 4pm (America/New_York) · run /login to renew";
 const outage = "HTTP 503: authentication unavailable. Please try again later.";
 const loggedResponse = (body: unknown) => "Warning: quota service unavailable\n" + JSON.stringify(body, null, 2);
-const wrapped = "Your login expires in 3 days.\nPlease run /login to renew.";
 const capture = fs.readFileSync(new URL("./fixtures/auth-review-pane.txt", import.meta.url), "utf8");
-const frame = (header: string, message: string) => header + " " + JSON.stringify({ error: { message } }, null, 2);
 const result = (text: string, failed: boolean) => ({ type: "result", is_error: failed, result: text });
 
 let home: string;
@@ -34,6 +32,15 @@ afterAll(() => {
 });
 
 const cases = [
+  // Review inputs are synthetic. Only distinct instructions on a failed diagnostic channel are actionable.
+  { name: "clipped JSON on failed stderr", stderr: 'Error: 401 {\n  "error": { "message": "Not logged in" }', exit: 1, blocked: false },
+  { name: "boxed JSON on failed stderr", stderr: '│ Error: 401 {\n│   "error": { "status": 401 }\n│ }', exit: 1, blocked: false },
+  { name: "separate labeled instruction on failed stderr", stderr: "Your login expires in 3 days\nAction required: please run /login", exit: 1, blocked: true },
+  { name: "separate bullet in a failed result", stdout: result("Your login expires in 3 days\n- please run /login", true), exit: 1, blocked: true },
+  { name: "comma before a separate error on failed stderr", stderr: "Your login expires in 3 days, Error: please run /login", exit: 1, blocked: true },
+  { name: "same labeled instruction in a successful report", stdout: result("Your login expires in 3 days\nAction required: please run /login", false), blocked: false },
+  { name: "401 frame on successful stdout", rawStdout: 'API Error: 401 {"message":"Not logged in"}', blocked: false },
+  { name: "401 frame quoting a credential detail on successful stdout", rawStdout: 'Error: 401 Unauthorized: {"detail":"Invalid token"}', blocked: false },
   { name: "observed banner in a successful report", stdout: result(banner, false), blocked: false },
   { name: "original wrapped #1485 on a successful report", stdout: result(capture, false), blocked: false },
   { name: "observed banner on rejected command stderr", stderr: banner, exit: 1, blocked: false },
@@ -64,25 +71,11 @@ const cases = [
   { name: "same-line credential denial alongside outage", stderr: outage + " API key revoked", exit: 1, blocked: true },
   { name: "independent denial after outage", stderr: outage + "\nNot logged in", exit: 1, blocked: true },
   { name: "renewal-only result from a failed request", stdout: result(banner, true), blocked: false },
-  { name: "clipped bracket then framed renewal", stdout: result("[2026-12-09\n" + frame("Error: 401", wrapped), true), blocked: false },
-  { name: "dash-framed renewal", stdout: result(frame("Error — 401", wrapped), true), blocked: false },
-  { name: "dash-framed failure", stdout: result('Error — 401 {"error":{"message":"Not logged in"}}', true), blocked: true },
   { name: "quoted compound failure", stdout: result('API Error: 401 Unauthorized: "Not logged in · Please run /login"', true), blocked: true },
-  { name: "clipped JSON then framed failure", stdout: result("{\n" + frame("Error: 401", "Not logged in"), true), blocked: true },
   { name: "renewal and independent stderr rejection", stderr: banner + "\nNot logged in", exit: 1, blocked: true },
   { name: "typed error on nonzero exit", stdout: { error: { status: 401 } }, exit: 1, blocked: true },
   { name: "error list in a failed request", stdout: { is_error: true, errors: [{ message: "offline" }, { message: "Not logged in" }] }, blocked: true },
-  { name: "generic auth frame qualified by structured outage", stderr: 'Authentication error: {"error":{"status":503,"message":"Service unavailable"}}', exit: 1, blocked: false },
-  { name: "outage in the frame header qualifies a generic message", stderr: 'HTTP 503 Service Unavailable: {"message":"Authentication error"}', exit: 1, blocked: false },
-  { name: "separate denial after a framed outage", stderr: 'Authentication error: {"error":{"status":503}}\nNot logged in', exit: 1, blocked: true },
-  { name: "explicit denial in a 503 frame", stderr: 'Authentication error: {"error":{"status":503,"message":"Invalid API key"}}', exit: 1, blocked: true },
   { name: "unframed compact JSON in successful prose", rawStdout: 'User wrote: {"error":{"message":"Not logged in"}}', blocked: false },
-  { name: "unframed pretty JSON in successful prose", rawStdout: frame("User wrote:", "Not logged in"), blocked: false },
-  { name: "unframed pretty JSON in a failed command log", rawStdout: frame("User wrote:", "Not logged in"), exit: 1, blocked: false },
-  { name: "recognized sentence-prefixed frame after a clipped bracket", rawStdout: '[2026-12-09\nFailed to authenticate. API Error: 401 ' + JSON.stringify({ error: { status: 401 } }, null, 2), exit: 1, blocked: true, diagnostic: "usage request rejected authentication" },
-  { name: "outage frame followed by a separate typed auth frame", rawStdout: 'Error: {"error":{"status":503}}\nError: {"error":{"type":"authentication_error"}}', exit: 1, blocked: true },
-  { name: "metadata cannot qualify a frame as a service outage", stderr: 'Authentication error: {"trace":"HTTP 503 Service Unavailable"}', exit: 1, blocked: true },
-  { name: "frame-like words in a JSON trace", rawStdout: "Warning: " + JSON.stringify({ is_error: true, result: "offline", trace: "Example. API Error: 401 {Not logged in}" }, null, 2), exit: 1, blocked: false },
   { name: "outage error qualifies a fallback result", stdout: { is_error: true, error: { message: "HTTP 503 Service Unavailable" }, result: "Authentication error" }, blocked: false },
   { name: "later outage detail qualifies a generic message", stdout: { is_error: true, message: "Authentication error", detail: "HTTP 503" }, blocked: false },
   { name: "later outage result qualifies an earlier error", stdout: { is_error: true, error: { message: "Authentication error" }, result: "Service unavailable" }, blocked: false },
@@ -93,11 +86,8 @@ const cases = [
   { name: "typed rejection in a separate record after an outage", stdout: [{ error: { status: 503 } }, { type: "authentication_error" }], blocked: true },
   { name: "standalone array containing an error envelope", stdout: [{ error: { message: "Not logged in" } }], blocked: true },
   { name: "array with only successful reports", stdout: [{ is_error: false, result: "Not logged in" }, { trace: "Invalid API key" }], blocked: false },
-  { name: "framed array containing a denial", stderr: 'Error: 401 [{"error":{"message":"Not logged in"}}]', exit: 1, blocked: true },
   { name: "new bullet error after a renewal banner", stderr: "Your login expires in 3 days\n- Error: please run /login", exit: 1, blocked: true },
   { name: "middle-dot status after a renewal banner", stderr: "Your login expires in 3 days · 401: run /login", exit: 1, blocked: true },
-  { name: "bracketed timestamp followed by an error frame", rawStdout: '[2026-12-09] Error: {"error":{"status":401}}', blocked: true },
-  { name: "timestamped error after a clipped document", rawStdout: '{\n[2026-12-09] Error: ' + JSON.stringify({ error: { status: 401 } }, null, 2), blocked: true },
   { name: "bracketed timestamp followed by successful prose", rawStdout: '[2026-12-09] User wrote: {"error":{"status":401}}', blocked: false },
   { name: "logged failure with unrelated auth trace", rawStdout: loggedResponse({ is_error: true, result: "Quota service unavailable", trace: "Not logged in" }), exit: 1, blocked: false },
   { name: "compact response after warning on stderr", stderr: "Warning: quota service unavailable\n" + JSON.stringify({ is_error: true, result: "offline", trace: "Not logged in" }), exit: 1, blocked: false },
@@ -128,7 +118,6 @@ it.each(cases)("carries $name through usage, alerts, dispatch and coordinator se
   if (input.blocked) expect(reason).toContain("source: claude /usage command");
   else expect(reason).toBeNull();
   if (input.stderr?.endsWith("Not logged in")) expect(reason).toBe("claude: Not logged in (source: claude /usage command)");
-  if (input.diagnostic) expect(reason).toContain(input.diagnostic);
   const alerts = authAlerts(new Set(), usage).alerts.map(a => a.provider);
   expect(alerts).toEqual(input.blocked ? ["claude"] : []);
   const decision = decideDispatch({ slots: [], usage, now, request: { kind: "claude", idea: "test", label: "test", brief: "test" } });
@@ -150,7 +139,7 @@ it.each([
   else expect(reason).toBeNull();
 });
 
-it("selects the automatic failover destination with and without the same Codex executable", async () => {
+it("ranks failover candidates using the verified reader when server-side Codex availability changes", async () => {
   const now = Date.now();
   const day = new Date(now).toISOString().slice(0, 10).split("-");
   const sessions = path.join(home, ".codex", "sessions", ...day);

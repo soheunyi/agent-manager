@@ -5,7 +5,6 @@
 
 import { execFile } from "node:child_process";
 import fs from "node:fs";
-import { STATUS_CODES } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import type { ProviderUsage, UsageWindow } from "../shared/types.ts";
@@ -31,65 +30,38 @@ const CLAUDE_MISSING_NOTE =
 export const AUTH_PATTERN =
   /not (?:logged|signed) in|please (?:log|sign) ?in|(?:log|sign) ?in (?:again|required|expired)|run \S*\/login|unauthori[sz]ed|\b401\b[^\n]{0,40}(?:unauthori|auth|token)|auth(?:entication)? (?:error|failed|expired)|token (?:has )?(?:expired|invalid)|(?:invalid|missing|expired|no) (?:api )?credentials|session expired/i;
 
-const CREDENTIAL = String.raw`(?:(?:(?:oauth2?|bearer|access|refresh|api) )*tokens?|sessions?|(?:api )?credentials?|(?:api|access) keys?|auth(?:entication|ori[sz]ation)?|(?:log|sign)[ -]?in)`;
-const AUXILIARY = String.raw`(?:is|are|was|were|has|have|had) (?:been )?`;
-const FAILED_STATE = String.raw`(?:expired|invalid|missing|revoked|required|denied)`;
-// Match a completed refresh diagnostic. A wrapped explanation may continue on
-// the next line with a more informative sign-in instruction.
-const REFRESH_FAILURE = String.raw`(?:could not|cannot|can't) be (?:renewed|refreshed)(?=[ \t]*(?:$|[.!?,;:·|"–—-]))`;
-const FAILURE_PREDICATE = String.raw`(?:(?:${AUXILIARY})?(?:${FAILED_STATE}|already used)|${REFRESH_FAILURE})`;
-const BAD_CREDENTIAL = String.raw`(?:invalid|missing|expired|no) ${CREDENTIAL}`;
-
-/** Sign-in signals in provider usage command output. */
-const SIGN_IN_PHRASE = /not (?:logged|signed) in|please (?:log|sign) ?in(?: again)?|(?:log|sign) ?in (?:again|required|expired)|run \S*\/login|unauthori[sz]ed|\b401\b(?=[^\n]{0,40}(?:unauthori|auth|token))/i;
-const USAGE_AUTH_PATTERN = new RegExp(
-  String.raw`${SIGN_IN_PHRASE.source}|\b(?:${CREDENTIAL} ${FAILURE_PREDICATE}|${BAD_CREDENTIAL}|subscriptions? (?:${AUXILIARY})?expired)\b`,
-  "i",
-);
-
-// An "authentication error" label alone can describe a service outage.
-const GENERIC_AUTH_FAILURE = new RegExp(String.raw`\b${CREDENTIAL} (?:${AUXILIARY})?(?:failed|errors?)\b`, "i");
 const SERVICE_OUTAGE = /\b(?:503|unavailable|outage)\b/i;
+const GENERIC_AUTH_LABEL = /\bauth(?:entication)? (?:errors?|failed)\b/gi;
+const CREDENTIAL_DENIAL = /\b(?:invalid (?:api key|token)|(?:api key|credentials?|token|session) (?:(?:is|are|was|has been) )?(?:invalid|revoked|expired|denied))\b/i;
+
+function authMatch(text: string, outage = false): RegExpExecArray | null {
+  // Keep the reported position when removing an ambiguous label such as "Authentication error: HTTP 503".
+  const diagnostic = outage ? text.replace(GENERIC_AUTH_LABEL, label => " ".repeat(label.length)) : text;
+  return AUTH_PATTERN.exec(diagnostic) ?? CREDENTIAL_DENIAL.exec(diagnostic);
+}
 
 /** The future-expiry clause introduces a renewal advisory; its date is free text. */
-export const EXPIRY_WARNING_PATTERN = /(?:[⚠!]\uFE0F?\s*)?(?:\byour\s+)?(?:(?:claude|oauth|api)\s+)?\b(?:login|log-in|session|token|credentials?|subscription|authentication|auth)\s+(?:(?:is|are|will)\s+)?(?:about\s+to\s+expire|expires?|expiring)\b/gi;
+const EXPIRY_WARNING_PATTERN = /(?:[⚠!]\uFE0F?\s*)?(?:\byour\s+)?(?:(?:claude|oauth|api)\s+)?\b(?:login|log-in|session|token|credentials?|subscription|authentication|auth)\s+(?:(?:is|are|will)\s+)?(?:about\s+to\s+expire|expires?|expiring)\b/gi;
 const HINT_SPACE = String.raw`(?:[ \t]+|[ \t]*\r?\n[ \t]*)`;
 const LOGIN_CMD = String.raw`(?:please${HINT_SPACE})?run${HINT_SPACE}` + "(?:`/login`|\\S*/login\\b)";
 const TO_RENEW = String.raw`${HINT_SPACE}to${HINT_SPACE}renew\b`;
 const CMD_END = String.raw`(?=[ \t]*(?:$|[\r\n.,;:!?·–—)"'\]│|]|\\n))`;
 const EXPIRY_OR_HINT = new RegExp(String.raw`(${EXPIRY_WARNING_PATTERN.source})|\b${LOGIN_CMD}(?:(${TO_RENEW})|${CMD_END})\)?[.,;]?`, "gi");
 
-const LINE_EDGE_BORDER_LEFT = /^([ \t]*)[│|┃║]+/gm;
-// Start at the first border in a run, including when it is inside a long line.
-const LINE_EDGE_BORDER_RIGHT = /(?<![│|┃║])[│|┃║]+[ \t]*$/gm;
-
-/**
- * Replaces outer box-drawing borders (`│`, `|`, `┃`, `║`) at line edges with equal-length spaces so
- * warning and hint spans inside TUI boxes retain their original character indices
- * without altering non-matching lines.
- */
-function blankBoxBorders(text: string): string {
-  if (!/[│|┃║]/.test(text)) return text;
-  return text
-    .replace(LINE_EDGE_BORDER_LEFT, (m) => " ".repeat(m.length))
-    .replace(LINE_EDGE_BORDER_RIGHT, (m) => " ".repeat(m.length));
-}
-
 function stripWarningsInText(text: string): string {
-  const norm = blankBoxBorders(text);
   let out = "";
   let last = 0;
   let afterExpiry = false;
-  for (const match of norm.matchAll(EXPIRY_OR_HINT)) {
-    const gap = norm.slice(last, match.index);
+  for (const match of text.matchAll(EXPIRY_OR_HINT)) {
+    const gap = text.slice(last, match.index);
     const future = Boolean(match[1]);
     const explicitRenewal = Boolean(match[2]);
     // A command on a new line needs an explicit connector or renewal wording.
     // Retain intervening denials, including when the hint itself is advisory.
     const attached = !future && afterExpiry && !/\n[ \t\r]*\n/.test(gap) &&
-      (!gap.includes("\n") || /[·|,;:–—(-]\s*$/.test(gap) || explicitRenewal) &&
-      !USAGE_AUTH_PATTERN.test(gap) && !GENERIC_AUTH_FAILURE.test(gap) &&
-      !isJsonFrame(gap.slice(gap.lastIndexOf("\n") + 1).trim());
+      (!gap.includes("\n") || /·[ \t]*$/.test(gap) || explicitRenewal) &&
+      !authMatch(gap) &&
+      !/(?:^|[.,;·!?]\s*)(?:(?:HTTP|API)\s+)?(?:Error|401)\s*:/i.test(gap);
     afterExpiry = future;
     if (!future && !explicitRenewal && !attached) continue;
     if (!attached) out += text.slice(last, match.index);
@@ -99,179 +71,15 @@ function stripWarningsInText(text: string): string {
   return last ? out + text.slice(last) : text;
 }
 
-const LEADING_CHROME = /^[\s│|┃║●⎿⏺•*\-–—✗✘✖×!⚠️]+/u;
-const JSON_TRAILING_CHAR = /[\s│|┃║.,;]/;
-const CLI_LABEL = String.raw`(?:(?:(?:api|auth(?:entication)?|oauth|login|session|cli|http|request|server|claude|codex|agy|antigravity)\s+)?(?:error|err|fatal|warning|warn|failed|failure)|claude|codex|agy|antigravity|http|status)`;
-const LABEL_BOUNDARY = String.raw`(?:^|[.!?:;·\]]\s+)`;
-// A label can stand alone or introduce an HTTP status. Without a label,
-// require a status. Capture its unparenthesized or parenthesized reason.
-const FRAME_START = String.raw`(?:${CLI_LABEL}(?:\s*[:=–—-]\s*|\s+)|(?=\d{3}\b))`;
-const FRAME_STATUS = String.raw`(\d{3})\b(?:[ \t]+(\(?[A-Za-z]+(?:[ '\-][A-Za-z]+)*\)?))?\s*[:=–—-]?\s*`;
-const FRAMED_JSON_PREFIX = new RegExp(String.raw`${LABEL_BOUNDARY}${FRAME_START}(?:${FRAME_STATUS})?$`, "i");
-
-function isJsonFrame(prefix: string): boolean {
-  // A JSON key or string can itself contain text resembling a frame header.
-  prefix = prefix.replace(LEADING_CHROME, "");
-  if (prefix.startsWith('"')) return false;
-  const frame = FRAMED_JSON_PREFIX.exec(prefix);
-  if (!frame) return false;
-  const [, code, rawReason] = frame;
-  if (code && rawReason) {
-    const reason = rawReason.trim().replace(/^\((.*)\)$/, "$1").toLowerCase();
-    if (reason !== STATUS_CODES[code]?.toLowerCase() && !(code === "401" && reason === "unauthorised")) return false;
-  }
-  return true;
-}
-
-interface OutputRecord {
-  stripped: string;
-  document?: { value: unknown; prefix: string; recognized: boolean };
-}
-
-function tryStripJson(raw: string) {
-  let changed = false;
-  try {
-    const value = JSON.parse(raw, (_key, value: unknown) => {
-      if (typeof value !== "string") return value;
-      const stripped = stripWarningsInText(value);
-      if (stripped !== value) changed = true;
-      return stripped;
-    });
-    return { stripped: changed ? JSON.stringify(value) : raw, value };
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Decodes standalone or prefixed JSON (e.g. `Warning: {"message":"..."}`) before stripping expiry warnings,
- * so escaped `\n` inside multiline renewal warnings is stripped rather than leaving a bare renew command behind.
- */
-function tryStripFramedJson(raw: string): OutputRecord | null {
-  let end = raw.length;
-  while (end > 0 && JSON_TRAILING_CHAR.test(raw[end - 1]!)) end--;
-  if (end < 2) return null;
-  const close = raw[end - 1];
-  if (close !== "}" && close !== "]") return null;
-  const open = close === "}" ? "{" : "[";
-
-  let attempts = 0;
-  for (let pos = raw.indexOf(open); pos >= 0 && pos < end && attempts < 16; pos = raw.indexOf(open, pos + 1)) {
-    const prefix = raw.slice(0, pos);
-    if (prefix.includes("\n")) break;
-    attempts++;
-    const payload = raw.slice(pos, end);
-    const j = tryStripJson(payload);
-    if (!j) continue;
-    const before = stripWarningsInText(prefix);
-    const after = raw.slice(end); // trailing punctuation and box borders
-    const recognized = !prefix.replace(LEADING_CHROME, "") || isJsonFrame(prefix);
-    return { stripped: before + j.stripped + after, document: { value: j.value, prefix: before, recognized } };
-  }
-  return null;
-}
-
-// Usage commands can put a JSON document between an error header and stderr.
-// Match brackets outside JSON strings to keep a pretty-printed record together.
-function* usageOutputRecords(text: string): Generator<string | OutputRecord> {
-  let pending: string[] = [];
-  let depth = 0;
-  let inString = false;
-  let escaped = false;
-  for (const line of text.split("\n")) {
-    const logHeader = /^\s*\[[^\[\]{}"]+\]\s+/.exec(line);
-    const start = logHeader?.[0].length ?? 0;
-    const bracket = line.slice(start).search(/[\[{]/);
-    const open = bracket < 0 ? -1 : start + bracket;
-    const prefix = open < 0 ? "" : line.slice(0, open);
-    // A labeled document starts a new record even when the captured output
-    // began halfway through a different document or a bracketed log line.
-    if (pending.length && prefix && isJsonFrame(prefix)) {
-      for (const raw of pending) yield tryStripFramedJson(raw) ?? raw;
-      pending = [];
-      depth = 0;
-      inString = false;
-      escaped = false;
-    }
-    if (!pending.length && open < 0) {
-      yield line;
-      continue;
-    }
-    // Group quoted log examples too, so their continuation lines never become
-    // independent diagnostics. Only the JSON payload contributes to depth.
-    const fragment = pending.length ? line : line.slice(open);
-    pending.push(line);
-    for (const ch of fragment) {
-      if (escaped) escaped = false;
-      else if (inString && ch === "\\") escaped = true;
-      else if (ch === '"') inString = !inString;
-      else if (!inString && (ch === "{" || ch === "[")) depth++;
-      else if (!inString && (ch === "}" || ch === "]")) depth--;
-    }
-    if (depth > 0) continue;
-    const json = tryStripFramedJson(pending.join("\n"));
-    if (json) {
-      yield json;
-    } else {
-      for (const raw of pending) yield tryStripFramedJson(raw) ?? raw;
-    }
-    pending = [];
-    depth = 0;
-    inString = false;
-    escaped = false;
-  }
-  for (const raw of pending) yield tryStripFramedJson(raw) ?? raw;
-}
-
-// Plain runs must stay together while stripping terminal-wrapped hints. JSON
-// strings must be decoded before the same operation so escaped newlines work.
-function* cleanedOutput(text: string): Generator<OutputRecord> {
-  if (exceedsUsageOutputLimit(text)) return;
-  const plain = (value: string): OutputRecord => ({ stripped: stripWarningsInText(value) });
-  if (!text.includes("{") && !text.includes("[")) {
-    yield plain(text);
-    return;
-  }
-  let lines: string[] = [];
-  for (const record of usageOutputRecords(text)) {
-    if (typeof record === "string") {
-      lines.push(record);
-      continue;
-    }
-    if (lines.length) yield plain(lines.join("\n"));
-    lines = [];
-    yield record;
-  }
-  if (lines.length) yield plain(lines.join("\n"));
-}
-
-export function stripExpiryWarnings(text: string): string {
-  const records = Array.from(cleanedOutput(text), (record) => record.stripped);
-  return records.length ? records.join("\n") : text;
-}
-
-/** True when `line` holds an expiry warning that the login still works. */
-export function isExpiryWarning(line: string): boolean {
-  return stripExpiryWarnings(line) !== line;
-}
-
-/** True when `line` says the user must sign in again now. An expiry warning on the same line does not hide it. */
-export function isAuthErrorLine(line: string): boolean {
-  return authErrorOf("", line) !== null;
-}
-
-/** At most 120 chars of `line`, starting just before the sign-in match so a long (JSON) line still shows the failure. */
-export function reasonSlice(line: string): string {
-  if (line.length <= 120) return line;
-  const at = (USAGE_AUTH_PATTERN.exec(line) ?? GENERIC_AUTH_FAILURE.exec(line))?.index ?? 0;
-  return line.slice(Math.max(0, at - 30)).slice(0, 120).trim();
-}
-
 function matchAuthInPlain(text: string, serviceUnavailable = false): string | null {
   const outage = serviceUnavailable || SERVICE_OUTAGE.test(text);
-  for (const raw of text.split("\n")) {
+  for (const raw of stripWarningsInText(text).split("\n")) {
     const line = raw.trim();
-    if (USAGE_AUTH_PATTERN.test(line) || (!outage && GENERIC_AUTH_FAILURE.test(line))) return reasonSlice(line);
+    const hit = authMatch(line, outage);
+    if (hit) {
+      const start = Math.max(0, hit.index - 30);
+      return line.slice(start, start + 120).trim();
+    }
   }
   return null;
 }
@@ -515,39 +323,44 @@ export function parseClaudeUsage(text: string, now: number): CliUsageReading {
 // ordinary result and unrelated metadata can contain arbitrary assistant text.
 type CommandOutcome = "success" | "failed" | "unreadable Claude quota";
 
-function commandOutputAuthError(provider: string, stdout: string, outcome: CommandOutcome, serviceUnavailable = false): string | null {
-  if (exceedsUsageOutputLimit(stdout)) return null;
-  let data: unknown;
+function commandOutputAuthError(provider: string, output: string, outcome: CommandOutcome): string | null {
+  if (exceedsUsageOutputLimit(output)) return null;
   try {
-    data = JSON.parse(stdout);
+    return responseAuthError(provider, JSON.parse(output), outcome);
   } catch {
-    // Logs and JSON envelopes can share a stream. Inspect the same fields
-    // in each decoded document. Only the surrounding text is a plain diagnostic.
-    for (const record of cleanedOutput(stdout)) {
-      const doc = record.document;
-      if (doc?.recognized) {
-        const reason = responseAuthError(provider, doc.value, outcome, serviceUnavailable, doc.prefix);
-        if (reason) return reason;
-      } else if (outcome !== "success") {
-        const hit = matchAuthInPlain(doc?.prefix ?? record.stripped, serviceUnavailable);
-        if (hit) return `${provider}: ${hit}`;
-      }
-    }
+    // JSON-mode stdout from a successful command must be a complete response.
+    if (outcome === "success") return null;
+  }
+
+  // A failed command can write a diagnostic and a JSON response to the same
+  // stream. Read only a complete document on its own lines. Clipped JSON and
+  // JSON quoted in log prose have no trustworthy field boundaries.
+  const start = output.search(/^[^\r\n{]*\{|^[ \t]*\[/m);
+  const plain = (text: string) => {
+    const reason = matchAuthInPlain(text);
+    return reason ? `${provider}: ${reason}` : null;
+  };
+  if (start < 0) return plain(output);
+  const before = plain(output.slice(0, start));
+  if (before) return before;
+  const end = Math.max(output.lastIndexOf("}"), output.lastIndexOf("]")) + 1;
+  if (end <= start) return null;
+  const after = output.slice(end);
+  if (after.trim() && !/^[ \t]*\r?\n/.test(after)) return null;
+  try {
+    const record = JSON.parse(output.slice(start, end));
+    return responseAuthError(provider, record, outcome) ?? plain(after);
+  } catch {
     return null;
   }
-  return responseAuthError(provider, data, outcome, serviceUnavailable);
 }
 
 function credentialRejection(error: Record<string, unknown>, outage: boolean): boolean {
   return error.status === 401 || error.code === "unauthorized" || (!outage && error.type === "authentication_error");
 }
 
-function responseAuthError(provider: string, data: unknown, outcome: CommandOutcome, serviceUnavailable: boolean, prefix = ""): string | null {
-  const headerOutage = serviceUnavailable || SERVICE_OUTAGE.test(prefix);
+function responseAuthError(provider: string, data: unknown, outcome: CommandOutcome): string | null {
   const failedCommand = outcome !== "success";
-  if (failedCommand && typeof data === "string") return commandOutputAuthError(provider, data, "failed", headerOutage);
-
-  let prefixOutage = headerOutage;
   for (const record of Array.isArray(data) ? data : [data]) {
     if (!isObj(record)) continue;
     const errorStatuses = [record, record.error].filter(isObj);
@@ -561,21 +374,17 @@ function responseAuthError(provider: string, data: unknown, outcome: CommandOutc
       if (record.is_error !== false || outcome === "unreadable Claude quota") fields.push(record.result);
     }
     const statuses = [record, ...errors.filter(isObj)];
-    const messages = fields.filter((field): field is string => typeof field === "string");
-    const outage = headerOutage || statuses.some(e => e.status === 503) || messages.some(m => SERVICE_OUTAGE.test(m));
-    prefixOutage ||= outage;
+    const messages = fields.filter((field): field is string => typeof field === "string")
+      .map(message => message.split("{", 1)[0]!);
+    const outage = statuses.some(e => e.status === 503) || messages.some(m => SERVICE_OUTAGE.test(m));
     const denied = statuses.some(e => credentialRejection(e, outage));
-    // Standalone typed errors have a stable reason. A CLI frame may supply its own human-readable detail.
-    if (!denied || prefix.trim()) {
-      for (const message of messages) {
-        const reason = commandOutputAuthError(provider, message, "failed", outage);
-        if (reason) return reason;
-      }
-    }
     if (denied) return `${provider}: usage request rejected authentication`;
+    for (const message of messages) {
+      const reason = matchAuthInPlain(message, outage);
+      if (reason) return `${provider}: ${reason}`;
+    }
   }
-  const hit = failedCommand && matchAuthInPlain(prefix, prefixOutage);
-  return hit ? `${provider}: ${hit}` : null;
+  return null;
 }
 
 export function usageCommandAuthError(provider: string, stdout: string): string | null {
@@ -603,6 +412,7 @@ function runUsageCommand(provider: "claude" | "agy", args: string[], timeout: nu
         // execFile can return a prefix exactly maxBuffer bytes long.
         return reject(new Error(`${provider} /usage output exceeded ${MAX_USAGE_OUTPUT_BYTES} bytes`));
       }
+      if (err.killed || err.signal) return reject(new Error(`${provider} /usage terminated before completion`));
       if (err.code === "ENOENT") return reject(new MissingProviderBinary(`the ${provider} binary was not found`));
       reject(new UsageCommandFailure(provider, err.message, stdout, stderr));
     });
