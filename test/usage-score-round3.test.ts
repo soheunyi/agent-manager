@@ -272,8 +272,8 @@ describe("Finding 3: throttling is independent of provider bucket order", () => 
 
     expect(evFastFirst.shortFactor).toBeCloseTo(evSlowFirst.shortFactor, 12);
     expect(evFastFirst.score).toBeCloseTo(evSlowFirst.score, 12);
-    expect(evFastFirst.score).toBeCloseTo(0.429, 3);
-    expect(evSlowFirst.score).toBeCloseTo(0.429, 3);
+    expect(evFastFirst.score).toBeCloseTo(0.25, 6);
+    expect(evSlowFirst.score).toBeCloseTo(0.25, 6);
 
     // Against a provider scoring 1.0, both orders must consistently pick codex.
     const codex = usage("codex", [win("primary", 50, 3.5 * DAY, 10080)]);

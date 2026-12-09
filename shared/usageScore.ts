@@ -7,7 +7,7 @@
 //   inside 7d (hitting 100% stalls workers, letting 5h reset does not waste 7d quota).
 // - Hard feasibility floor: <10% remaining on any live window (5h or 7d).
 // - Priority score: pace(long) * f_5h + 0.05 * r_5h, where pace(w) = remaining / (time_left / window_len)
-//   and f_5h throttles smoothly when 5h is <35% remaining and behind 5h pace.
+//   and f_5h = clamp(min(pace(5h), r_5h / 0.35), 0.1, 1) when 5h is <35% remaining and behind 5h pace.
 
 import type { ProviderUsage, UsageWindow } from "./types.ts";
 
@@ -85,9 +85,7 @@ function shortThrottleFactor(w: UsageWindow, now: number): number {
   const p5 = windowPace(w, now);
   const startFrac = SHORT_THROTTLE_START / 100;
   if (r5 < startFrac && p5 < 1) {
-    // Smoothly blend from 1.0 at the 35% threshold toward p5 as remaining approaches 0.
-    const t = r5 / startFrac;
-    return clamp(p5 + (1 - p5) * t ** 3, SHORT_THROTTLE_MIN, 1);
+    return clamp(Math.min(p5, r5 / startFrac), SHORT_THROTTLE_MIN, 1);
   }
   return 1;
 }
@@ -206,7 +204,7 @@ function evaluateUsageDetail(u: ProviderUsage | undefined, now: number, model?: 
   const longPaceMeasured = primaryPaces.filter((p) => p.pace === longPace).every((p) => p.measured);
 
   let shortFactor = 1;
-  if (longEntries.length > 0 && shortEntries.length > 0) {
+  if (shortEntries.length > 0) {
     shortFactor = Math.min(...shortEntries.map((e) => shortThrottleFactor(e.window, now)));
   }
 

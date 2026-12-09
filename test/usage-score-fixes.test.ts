@@ -227,8 +227,8 @@ describe("Finding 3: isShortWindow secondary fallback with null windowMinutes", 
   });
 });
 
-describe("Finding 4: smooth shortFactor without step cliff at 35%", () => {
-  it("throttles continuously across the 35% threshold and stays monotonic as remaining drops", () => {
+describe("Finding 4: #85 shortFactor throttle below 35% stays monotonic", () => {
+  it("applies clamp(min(pace(5h), r_5h / 0.35), 0.1, 1) below 35% and stays monotonic as remaining drops", () => {
     const evalAt = (remPct: number) =>
       evaluateUsage(
         usage("claude", [win("seven_day", 60, 3.5 * DAY, 10080), win("five_hour", remPct, 4 * HR, 300)]),
@@ -243,8 +243,8 @@ describe("Finding 4: smooth shortFactor without step cliff at 35%", () => {
     const at10 = evalAt(10);
 
     expect(at35).toBe(1);
-    expect(at34_9).toBeGreaterThan(0.98);
-    expect(at34).toBeGreaterThan(0.9);
+    expect(at34_9).toBeCloseTo(0.349 / 0.8, 6);
+    expect(at34).toBeCloseTo(0.34 / 0.8, 6);
     expect(at34).toBeLessThan(at35);
     expect(at25).toBeLessThan(at34);
     expect(at20).toBeLessThan(at25);

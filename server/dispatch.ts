@@ -617,13 +617,18 @@ function decideDispatchCore(input: DecideDispatchInput, tierOut: { value?: Requi
       const modelMatches = wantedModel === null || followUpIdentity.model === wantedModel;
 
       const askedPoolModel = effectiveAskedKind === slotKind ? (wantedModel ?? followUpIdentity.model) : askedModel;
-      const slotPoolModel = wantedModel ?? followUpIdentity.model;
-      const slotUnderFloor = evaluateUsage(slotUsage, input.now, slotPoolModel).underFloor;
+      const slotUnderFloor = evaluateUsage(slotUsage, input.now, followUpIdentity.model).underFloor;
       const selectedKind = selectProvider(effectiveAskedKind, input.usage, [slotKind], input.now, askedPoolModel, input.defaults, askedTier);
       const kindMatches = selectedKind === slotKind;
+      const selectedModel =
+        effectiveAskedKind === slotKind
+          ? (wantedModel ?? followUpIdentity.model)
+          : candidateModel(slotKind, effectiveAskedKind, askedTier, askedPoolModel, input);
+      const poolMatches = selectedModel === null || followUpIdentity.model === selectedModel;
 
-      // Keep warm chat only when provider is usable (no authError, and if under safety floor no better override won).
-      if (!slotAuthError && !(slotUnderFloor && selectedKind !== slotKind) && kindMatches && modelMatches) {
+      // Keep warm chat only when the warm slot's actual model is usable (no authError, not under safety floor)
+      // and matches the selected provider and model.
+      if (!slotAuthError && !slotUnderFloor && kindMatches && modelMatches && poolMatches) {
         return {
           action: "reuse-chat",
           pane: followUpSlot.pane,
