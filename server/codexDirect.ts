@@ -1,0 +1,74 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { Duplex, Readable, Writable } from "node:stream";
+import WebSocket from "ws";
+
+type Rpc = <T>(method: string, params: Record<string, unknown>) => Promise<T>;
+class Rejected extends Error {}
+
+/** False means no message was accepted and the caller can still deliver through the inbox. */
+export async function submitLoadedChat(rpc: Rpc, threadId: string, text: string): Promise<boolean> {
+  // Reading a saved chat is allowed even when another server owns it. Never resume to acquire ownership.
+  const { thread } = await rpc<{ thread: { id: string; status: { type: string; activeFlags?: string[] } } }>(
+    "thread/read", { threadId, includeTurns: false },
+  );
+  if (thread.id !== threadId) return false;
+  const input = [{ type: "text", text }];
+  if (thread.status.type === "idle") {
+    const result = await rpc<{ turn: { id: string } }>("turn/start", { threadId, input });
+    if (!result.turn?.id) throw new Error("missing turn receipt");
+    return true;
+  }
+  if (thread.status.type !== "active" || thread.status.activeFlags?.length) return false;
+  const turns = await rpc<{ data: { id: string; status: string }[] }>("thread/turns/list", { threadId, limit: 1 });
+  const turn = turns.data[0];
+  if (!turn?.id || turn.status !== "inProgress") return false;
+  const result = await rpc<{ turnId: string }>("turn/steer", { threadId, expectedTurnId: turn.id, input });
+  if (result.turnId !== turn.id) throw new Error("unexpected steering receipt");
+  return true;
+}
+
+/** Connect through the local CLI's control socket. No daemon launch, resume, or writer takeover. */
+export async function sendCodexDirect(threadId: string, text: string, ownerSocket = process.env.AM_CODEX_APP_SERVER_SOCKET): Promise<boolean> {
+  const args = ["app-server", "proxy"];
+  if (ownerSocket) args.push("--sock", ownerSocket);
+  const proxy = spawn("codex", args, { stdio: ["pipe", "pipe", "ignore"] });
+  const stream = Duplex.fromWeb({ readable: Readable.toWeb(proxy.stdout), writable: Writable.toWeb(proxy.stdin) });
+  const ws = new WebSocket("ws://localhost/", { createConnection: () => stream, maxPayload: 8 * 1024 * 1024 });
+  proxy.on("error", err => stream.destroy(err));
+  let wrote = false;
+  let sequence = 0;
+  let pending: { id: number; resolve: (value: unknown) => void; reject: (err: Error) => void } | undefined;
+  const offline = () => pending?.reject(new Error("Codex connection closed"));
+  ws.on("error", offline);
+  ws.on("close", offline);
+  ws.on("message", data => {
+    try {
+      const reply = JSON.parse(data.toString());
+      if (!pending || reply.id !== pending.id) return;
+      if (reply.error) pending.reject(new Rejected(String(reply.error.message)));
+      else pending.resolve(reply.result);
+    } catch { ws.terminate(); }
+  });
+  const timer = setTimeout(() => ws.terminate(), 5000);
+  const rpc: Rpc = <T>(method: string, params: Record<string, unknown>) => new Promise<T>((resolve, reject) => {
+    const id = ++sequence;
+    pending = { id, resolve: value => resolve(value as T), reject };
+    if (ws.readyState !== WebSocket.OPEN) return reject(new Error("Codex disconnected"));
+    if (method === "turn/start" || method === "turn/steer") wrote = true;
+    ws.send(JSON.stringify({ id, method, params }), err => { if (err) reject(err); });
+  });
+  try {
+    await once(ws, "open");
+    await rpc("initialize", { clientInfo: { name: "agent_manager", version: "1" }, capabilities: {} });
+    ws.send(JSON.stringify({ method: "initialized" }));
+    return await submitLoadedChat(rpc, threadId, text);
+  } catch (err) {
+    if (!wrote || err instanceof Rejected) return false;
+    throw new Error("Codex may have received the message; check the chat before retrying");
+  } finally {
+    clearTimeout(timer);
+    ws.terminate();
+    proxy.kill();
+  }
+}

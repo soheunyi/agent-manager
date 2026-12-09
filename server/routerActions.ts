@@ -514,6 +514,22 @@ export async function sendRouterMessage(
   }
 
   const appTarget = to.app!;
+  if (loc.source === "codex-app" && ctx.sendCodexDirect) {
+    let accepted = false;
+    let error: string | null = null;
+    try {
+      accepted = await ctx.sendCodexDirect(appTarget.id, text);
+    } catch (err) {
+      error = deliveryErrorText(err).text;
+    }
+    if (accepted || error !== null) {
+      const msg = ctx.registry.logMessage({ from_agent_id: null, to_agent_id: to.id, text, sent_at: now,
+        via: "web", outcome: accepted ? "submitted" : "error", error });
+      return completeDraftSend(db, { ...baseRow, message_id: msg.id,
+        delivery_state: accepted ? "submitted" : "uncertain",
+        delivery_note: error ?? "Codex accepted the message in the destination chat.", status: "completed" });
+    }
+  }
   // Desktop-app thread: queue in AM inbox with human authorship (from_agent_id = null), then wake notice.
   const msg = ctx.registry.logMessage({
     from_agent_id: null,
