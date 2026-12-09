@@ -229,17 +229,18 @@ export async function listTabs(workspaceId: string | null = null, socketPath = D
   return result.tabs;
 }
 
-/** Creates a tab in a workspace without stealing focus by default (herdr tab.create). */
+/** Creates a tab in a workspace without stealing focus by default (herdr tab.create). `env` is set for its first pane's shell. */
 export async function createTab(
   workspaceId: string | null,
   label: string | null = null,
   cwd: string | null = null,
   focus = false,
   socketPath = DEFAULT_SOCKET,
+  env: Record<string, string> = {},
 ): Promise<{ tab: HerdrTab; root_pane: HerdrPane }> {
   return await herdrRequest<{ tab: HerdrTab; root_pane: HerdrPane }>(
     "tab.create",
-    { workspace_id: workspaceId, label, cwd, focus },
+    { workspace_id: workspaceId, label, cwd, focus, ...envField(env) },
     socketPath,
   );
 }
@@ -291,10 +292,11 @@ export async function splitTargetPane(
   direction: "right" | "down" = "right",
   focus = false,
   socketPath = DEFAULT_SOCKET,
+  env: Record<string, string> = {},
 ): Promise<HerdrPane> {
   const result = await herdrRequest<{ pane?: HerdrPane; pane_id?: string }>(
     "pane.split",
-    { target_pane_id: paneId, direction, cwd, focus },
+    { target_pane_id: paneId, direction, cwd, focus, ...envField(env) },
     socketPath,
   );
   const pane = result.pane ?? (result.pane_id ? ({ pane_id: result.pane_id } as HerdrPane) : undefined);

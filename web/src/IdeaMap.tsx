@@ -24,6 +24,7 @@ import { IDEA_STATUSES, type AgentView, type AttentionTriageSnapshot, type Board
 import { isHiddenHelper } from "../../shared/following.ts";
 import { resolveExplicitTranscriptSession } from "../../shared/triage.ts";
 import { resolveAgentDot } from "../../shared/statusDot.ts";
+import { defaultCoordinatorKind } from "./coordinatorKind.ts";
 import { addWorkstreamThread, approveIdeaLink, continueHeldPeerRow, createIdea, createIdeaLink, deleteIdea, deleteIdeaLink, getIdea, ideaFindings, listMessages, markTriageRead, openAgent, patchAgent, patchIdea, patchWorkstream, resolveIdea, revokeIdeaLink, rotateCoordinator, sendIdea, startCoordinator } from "./api.ts";
 import { StatusDot } from "./StatusDot.tsx";
 import { ago } from "./format.ts";
@@ -540,7 +541,9 @@ export function IdeaMap(props: IdeaMapProps) {
     if (controlled) props.onSelectNode!(resolved);
     else setInternalOpen(resolved);
   };
-  const [kind, setKind] = useState("claude");
+  // Until the user picks one, preselect the kind of the coordinator being replaced (never silently switch provider).
+  const [pickedKind, setKind] = useState<string | null>(null);
+  const kind = pickedKind ?? defaultCoordinatorKind(orch?.kind);
   const [adding, setAdding] = useState(false);
   const [draft, setDraft] = useState("");
   const [starting, setStarting] = useState(false);
