@@ -41,6 +41,15 @@ const cases = [
   { name: "seconds-resolution renewal followed by a real rejection", stderr: timestamped + "\nNot logged in", exit: 1, blocked: true },
   { name: "named-zone renewal on rejected stderr", stderr: namedZone, exit: 1, blocked: false },
   { name: "arbitrary timestamp on a renewal hint", stderr: "2030-03-14T04:00:00+05:45 | run /login to renew", exit: 1, blocked: false },
+  { name: "attached login with a parenthesized timezone", stderr: "Your login expires on Dec 12 at 4pm (America/New_York) · run /login", exit: 1, blocked: false },
+  { name: "attached login after duration and clock", stderr: "Your login expires in 3 days at 5pm · run /login", exit: 1, blocked: false },
+  { name: "attached login after an unfamiliar time format", stderr: "Your login expires après-demain 16h30 [heure locale] · run /login", exit: 1, blocked: false },
+  { name: "separate denial on the banner line", stderr: "Your login expires at closing time · run /login; Not logged in", exit: 1, blocked: true },
+  { name: "separate denial before the suggested command", stderr: "Your login expires at closing time; Invalid API key · run /login", exit: 1, blocked: true },
+  { name: "bare hint after a dotted date", stderr: "Your login expires on Wed. 12 déc. (UTC+1) run /login", exit: 1, blocked: false },
+  { name: "login required to continue is independent", stderr: "Your login expires after lunch · please run /login to continue", exit: 1, blocked: true },
+  { name: "denial on the next line after the attached hint", stderr: "Your login expires at closing time · run /login\nNot logged in", exit: 1, blocked: true },
+  { name: "independent next-line login instruction", stderr: "Your login expires later today.\nPlease run /login", exit: 1, blocked: true },
   { name: "denial ahead of a renewal hint", stderr: "API key revoked; run /login to renew", exit: 1, blocked: true },
   { name: "same-line rejection after named-zone renewal", stderr: namedZone + "; Not logged in", exit: 1, blocked: true },
   { name: "next-line rejection after named-zone renewal", stderr: namedZone + "\nNot logged in", exit: 1, blocked: true },
@@ -61,6 +70,17 @@ const cases = [
   { name: "renewal and independent stderr rejection", stderr: banner + "\nNot logged in", exit: 1, blocked: true },
   { name: "typed error on nonzero exit", stdout: { error: { status: 401 } }, exit: 1, blocked: true },
   { name: "error list in a failed request", stdout: { is_error: true, errors: [{ message: "offline" }, { message: "Not logged in" }] }, blocked: true },
+  { name: "generic auth frame qualified by structured outage", stderr: 'Authentication error: {"error":{"status":503,"message":"Service unavailable"}}', exit: 1, blocked: false },
+  { name: "outage in the frame header qualifies a generic message", stderr: 'HTTP 503 Service Unavailable: {"message":"Authentication error"}', exit: 1, blocked: false },
+  { name: "separate denial after a framed outage", stderr: 'Authentication error: {"error":{"status":503}}\nNot logged in', exit: 1, blocked: true },
+  { name: "explicit denial in a 503 frame", stderr: 'Authentication error: {"error":{"status":503,"message":"Invalid API key"}}', exit: 1, blocked: true },
+  { name: "unframed compact JSON in successful prose", rawStdout: 'User wrote: {"error":{"message":"Not logged in"}}', blocked: false },
+  { name: "unframed pretty JSON in successful prose", rawStdout: frame("User wrote:", "Not logged in"), blocked: false },
+  { name: "unframed pretty JSON in a failed command log", rawStdout: frame("User wrote:", "Not logged in"), exit: 1, blocked: false },
+  { name: "recognized sentence-prefixed frame after a clipped bracket", rawStdout: '[2026-12-09\nFailed to authenticate. API Error: 401 ' + JSON.stringify({ error: { status: 401 } }, null, 2), exit: 1, blocked: true, diagnostic: "usage request rejected authentication" },
+  { name: "outage frame followed by a separate typed auth frame", rawStdout: 'Error: {"error":{"status":503}}\nError: {"error":{"type":"authentication_error"}}', exit: 1, blocked: true },
+  { name: "metadata cannot qualify a frame as a service outage", stderr: 'Authentication error: {"trace":"HTTP 503 Service Unavailable"}', exit: 1, blocked: true },
+  { name: "frame-like words in a JSON trace", rawStdout: "Warning: " + JSON.stringify({ is_error: true, result: "offline", trace: "Example. API Error: 401 {Not logged in}" }, null, 2), exit: 1, blocked: false },
   { name: "logged failure with unrelated auth trace", rawStdout: loggedResponse({ is_error: true, result: "Quota service unavailable", trace: "Not logged in" }), exit: 1, blocked: false },
   { name: "compact response after warning on stderr", stderr: "Warning: quota service unavailable\n" + JSON.stringify({ is_error: true, result: "offline", trace: "Not logged in" }), exit: 1, blocked: false },
   { name: "logged error response with a typed denial", rawStdout: loggedResponse({ error: { status: 401 }, trace: "quota unavailable" }), exit: 1, blocked: true },
@@ -90,6 +110,7 @@ it.each(cases)("carries $name through usage, alerts, dispatch and coordinator se
   if (input.blocked) expect(reason).toContain("source: claude /usage command");
   else expect(reason).toBeNull();
   if (input.stderr?.endsWith("Not logged in")) expect(reason).toBe("claude: Not logged in (source: claude /usage command)");
+  if (input.diagnostic) expect(reason).toContain(input.diagnostic);
   const alerts = authAlerts(new Set(), usage).alerts.map(a => a.provider);
   expect(alerts).toEqual(input.blocked ? ["claude"] : []);
   const decision = decideDispatch({ slots: [], usage, now, request: { kind: "claude", idea: "test", label: "test", brief: "test" } });

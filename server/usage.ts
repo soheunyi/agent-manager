@@ -51,46 +51,13 @@ const USAGE_AUTH_PATTERN = new RegExp(
 const GENERIC_AUTH_FAILURE = new RegExp(String.raw`\b${CREDENTIAL} (?:${AUXILIARY})?(?:failed|errors?)\b`, "i");
 const SERVICE_OUTAGE = /\b(?:503|unavailable|outage)\b/i;
 
-/** Valid time units for expiry warnings, so a wrapped next-line failure ("in 3\nNot logged in") is never consumed. */
-const EXPIRY_TIME_UNIT = String.raw`(?:seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?|wks?|months?|mos?|years?|yrs?|moments?)\b`;
-const MONTH_NAME = String.raw`(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)`;
-const WEEKDAY = String.raw`(?:mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:r(?:s(?:day)?)?)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)`;
-const EXPIRY_DATE = String.raw`(?:(?:${WEEKDAY},?[ \t]+)?(?:${MONTH_NAME}|\d{1,4}[-/]\d{1,2}(?:[-/]\d{2,4})?)|${WEEKDAY})\b`;
-
-const EXPIRY_DURATION = String.raw`(?:\d+[ \t]*[smhdwy]\b|\d+\s*${EXPIRY_TIME_UNIT}|(?:(?:an?|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:few\s+)?|few\s+|the\s+)?${EXPIRY_TIME_UNIT})`;
-const DURATION_SEPARATOR = String.raw`(?:[ \t]*,\s*(?:and\s+)?|\s+(?:and\s+)?)`;
-const CALENDAR_DATE = String.raw`${EXPIRY_DATE}(?:[ \t]+\d{1,2}\b)?(?:,?[ \t]+\d{4}\b)?`;
-const ZONE = String.raw`(?:(?:UTC|GMT)(?:[+-]\d{1,2}(?::?\d{2})?)?|[+-]\d{2}:?\d{2}|[ECMP][DS]T|CET|CEST|BST|IST|JST|KST|AEST|AEDT|Z)\b`;
-const CLOCK_TIME = String.raw`(?:\d{1,2}(?::\d{2}(?::\d{2})?)?(?:[ \t]*(?:am|pm))?|noon|midnight)\b(?:[ \t]+${ZONE})?`;
-
-const EXPIRY_DAY = String.raw`(?:(?:tomorrow|today|tonight)\b|on\s+${CALENDAR_DATE})`;
-
-/** Each part must be a time expression, so wrapping never eats a following sign-in failure. */
-const EXPIRY_WHEN = String.raw`(?:(?:in|within)\s+(?:about\s+|less\s+than\s+|the\s+next\s+)?${EXPIRY_DURATION}(?:${DURATION_SEPARATOR}${EXPIRY_DURATION})*|(?:soon|shortly)\b|${EXPIRY_DAY}(?:\s+at\s+${CLOCK_TIME})?|at\s+${CLOCK_TIME})(?:[ \t]*\(${CALENDAR_DATE}(?:[ \t]+(?:at[ \t]+)?${CLOCK_TIME})?\))?`;
-
-/** A terminal can wrap between words of the explicit "run /login to renew" instruction. */
+/** The future-expiry clause introduces a renewal advisory; its date is free text. */
+export const EXPIRY_WARNING_PATTERN = /(?:[⚠!]\uFE0F?\s*)?(?:\byour\s+)?(?:(?:claude|oauth|api)\s+)?\b(?:login|log-in|session|token|credentials?|subscription|authentication|auth)\s+(?:(?:is|are|will)\s+)?(?:about\s+to\s+expire|expires?|expiring)\b/gi;
 const HINT_SPACE = String.raw`(?:[ \t]+|[ \t]*\r?\n[ \t]*)`;
-const LOGIN_ARG = "(?:`/login`|\\S*/login\\b)";
-const LOGIN_CMD = String.raw`(?:please${HINT_SPACE})?run${HINT_SPACE}${LOGIN_ARG}`;
+const LOGIN_CMD = String.raw`(?:please${HINT_SPACE})?run${HINT_SPACE}` + "(?:`/login`|\\S*/login\\b)";
 const TO_RENEW = String.raw`${HINT_SPACE}to${HINT_SPACE}renew\b`;
-const CMD_END = String.raw`(?=[ \t]*(?:$|[\r\n.,;!?)"'\]│|]|\\n))`;
-
-/** A command on the next line belongs to the warning only with a connector or explicit renewal wording. */
-const HINT_CONNECTOR = String.raw`(?:[ \t]+|[ \t]*\.[ \t]*|${HINT_SPACE}?[·|,;:–—-]${HINT_SPACE}?)`;
-const PAREN_HINT = String.raw`\([ \t]*${LOGIN_CMD}(?:${TO_RENEW})?[ \t]*\)`;
-const EXPIRY_RENEW = String.raw`(?:${HINT_CONNECTOR}(?:${LOGIN_CMD}(?:${TO_RENEW}|${CMD_END})|${PAREN_HINT})|(?:[ \t]*\.)?[ \t]*\r?\n[ \t]*${LOGIN_CMD}${TO_RENEW})`;
-
-/**
- * A banner that says the login still works but ends soon, e.g. "Your login expires in 3 days · run /login to renew",
- * "is expiring in 3 days", "expires tomorrow", "is about to expire". It is a renew notice, not a sign-in failure.
- * The match includes the renew hint, also when a pane wrapped it onto the next line. Past tense ("expired") is not
- * matched, so a real failure still blocks. An explicit renewal instruction is advisory even when the
- * timestamp is unfamiliar. This global expression is for replacement, not a standalone test.
- */
-export const EXPIRY_WARNING_PATTERN = new RegExp(
-  String.raw`(?:[⚠!]\uFE0F?\s*)?(?:\byour\s+)?(?:(?:claude|oauth|api)\s+)?\b(?:login|log-in|session|token|credentials?|subscription|authentication|auth)\s+(?:(?:is|are|will)\s+)?(?:about\s+to\s+expire\b|(?:expires?|expiring)\b(?:\s+(?:${EXPIRY_WHEN}))?)${EXPIRY_RENEW}?[.,;]?|\b${LOGIN_CMD}${TO_RENEW}[.,;]?`,
-  "gi",
-);
+const CMD_END = String.raw`(?=[ \t]*(?:$|[\r\n.,;:!?·–—)"'\]│|]|\\n))`;
+const EXPIRY_OR_HINT = new RegExp(String.raw`(${EXPIRY_WARNING_PATTERN.source})|\b${LOGIN_CMD}(?:(${TO_RENEW})|${CMD_END})\)?[.,;]?`, "gi");
 
 const LINE_EDGE_BORDER_LEFT = /^([ \t]*)[│|┃║]+/gm;
 // Start at the first border in a run, including when it is inside a long line.
@@ -98,7 +65,7 @@ const LINE_EDGE_BORDER_RIGHT = /(?<![│|┃║])[│|┃║]+[ \t]*$/gm;
 
 /**
  * Replaces outer box-drawing borders (`│`, `|`, `┃`, `║`) at line edges with equal-length spaces so
- * `EXPIRY_WARNING_PATTERN` matches wrapped banners inside TUI boxes at exact 1-to-1 character indices
+ * warning and hint spans inside TUI boxes retain their original character indices
  * without altering non-matching lines.
  */
 function blankBoxBorders(text: string): string {
@@ -110,16 +77,25 @@ function blankBoxBorders(text: string): string {
 
 function stripWarningsInText(text: string): string {
   const norm = blankBoxBorders(text);
-  EXPIRY_WARNING_PATTERN.lastIndex = 0;
   let out = "";
   let last = 0;
-  let matched = false;
-  for (let m = EXPIRY_WARNING_PATTERN.exec(norm); m !== null; m = EXPIRY_WARNING_PATTERN.exec(norm)) {
-    matched = true;
-    out += text.slice(last, m.index) + "\n";
-    last = m.index + m[0].length;
+  let afterExpiry = false;
+  for (const match of norm.matchAll(EXPIRY_OR_HINT)) {
+    const gap = norm.slice(last, match.index);
+    const future = Boolean(match[1]);
+    const explicitRenewal = Boolean(match[2]);
+    // A command on a new line needs an explicit connector or renewal wording.
+    // Retain intervening denials, including when the hint itself is advisory.
+    const attached = !future && afterExpiry && !/\n[ \t\r]*\n/.test(gap) &&
+      (!gap.includes("\n") || /[·|,;:–—(-]\s*$/.test(gap) || explicitRenewal) &&
+      !USAGE_AUTH_PATTERN.test(gap) && !GENERIC_AUTH_FAILURE.test(gap);
+    afterExpiry = future;
+    if (!future && !explicitRenewal && !attached) continue;
+    if (!attached) out += text.slice(last, match.index);
+    out += "\n";
+    last = match.index + match[0].length;
   }
-  return matched ? out + text.slice(last) : text;
+  return last ? out + text.slice(last) : text;
 }
 
 const LEADING_CHROME = /^[\s│|┃║●⎿⏺•*\-–—✗✘✖×!⚠️]+/u;
@@ -132,21 +108,23 @@ const FRAME_START = String.raw`(?:${CLI_LABEL}(?:\s*[:=–—-]\s*|\s+)|(?=\d{3}
 const FRAME_STATUS = String.raw`(\d{3})\b(?:[ \t]+(\(?[A-Za-z]+(?:[ '\-][A-Za-z]+)*\)?))?\s*[:=–—-]?\s*`;
 const FRAMED_JSON_PREFIX = new RegExp(String.raw`${LABEL_BOUNDARY}${FRAME_START}(?:${FRAME_STATUS})?$`, "i");
 
-function jsonFrameAt(prefix: string): number | null {
+function isJsonFrame(prefix: string): boolean {
+  // A JSON key or string can itself contain text resembling a frame header.
+  if (prefix.startsWith('"')) return false;
   const frame = FRAMED_JSON_PREFIX.exec(prefix);
-  if (!frame) return null;
+  if (!frame) return false;
   const [, code, rawReason] = frame;
   if (code && rawReason) {
     const reason = rawReason.trim().replace(/^\((.*)\)$/, "$1").toLowerCase();
-    if (reason !== STATUS_CODES[code]?.toLowerCase() && !(code === "401" && reason === "unauthorised")) return null;
+    if (reason !== STATUS_CODES[code]?.toLowerCase() && !(code === "401" && reason === "unauthorised")) return false;
   }
-  return frame.index;
+  return true;
 }
 
 interface OutputRecord {
   stripped: string;
   leaves: string[];
-  document?: { value: unknown; prefix: string };
+  document?: { value: unknown; prefix: string; recognized: boolean };
 }
 
 function tryStripJson(raw: string) {
@@ -192,7 +170,9 @@ function tryStripFramedJson(raw: string): OutputRecord | null {
     if (!j) continue;
     const before = stripWarningsInText(prefix);
     const after = raw.slice(end); // trailing punctuation and box borders
-    return { stripped: before + j.stripped + after, leaves: [...j.leaves, before], document: { value: j.value, prefix: before } };
+    const label = prefix.replace(LEADING_CHROME, "");
+    const recognized = !label || isJsonFrame(label);
+    return { stripped: before + j.stripped + after, leaves: [...j.leaves, before], document: { value: j.value, prefix: before, recognized } };
   }
   return null;
 }
@@ -207,22 +187,24 @@ function* usageOutputRecords(text: string): Generator<string | OutputRecord> {
   for (const line of text.split("\n")) {
     const open = line.search(/[\[{]/);
     const prefix = open < 0 ? "" : line.slice(0, open).replace(LEADING_CHROME, "");
-    const frame = prefix ? jsonFrameAt(prefix) : null;
     // A labeled document starts a new record even when the captured output
     // began halfway through a different document or a bracketed log line.
-    if (pending.length && frame === 0) {
+    if (pending.length && prefix && isJsonFrame(prefix)) {
       for (const raw of pending) yield tryStripFramedJson(raw) ?? raw;
       pending = [];
       depth = 0;
       inString = false;
       escaped = false;
     }
-    if (!pending.length && (open < 0 || (prefix && frame === null))) {
-      yield open < 0 ? line : tryStripFramedJson(line) ?? line;
+    if (!pending.length && open < 0) {
+      yield line;
       continue;
     }
+    // Group quoted log examples too, so their continuation lines never become
+    // independent diagnostics. Only the JSON payload contributes to depth.
+    const fragment = pending.length ? line : line.slice(open);
     pending.push(line);
-    for (const ch of line) {
+    for (const ch of fragment) {
       if (escaped) escaped = false;
       else if (inString && ch === "\\") escaped = true;
       else if (ch === '"') inString = !inString;
@@ -308,7 +290,13 @@ function matchAuthInRecord(record: OutputRecord): string | null {
 /** A dedicated usage command can report its error as plain output or JSON. */
 export function authErrorOf(provider: string, text: string): string | null {
   for (const record of cleanedOutput(text)) {
-    const hit = matchAuthInRecord(record);
+    const doc = record.document;
+    if (doc?.recognized && doc.prefix.trim()) {
+      const reason = responseAuthError(provider, doc.value, true, false, doc.prefix);
+      if (reason) return reason;
+      continue;
+    }
+    const hit = doc && !doc.recognized ? matchAuthInPlain(doc.prefix) : matchAuthInRecord(record);
     if (hit) return `${provider}: ${hit}`;
   }
   return null;
@@ -569,12 +557,12 @@ function commandOutputAuthError(provider: string, stdout: string, exitFailed: bo
     // Logs and JSON envelopes can share a stream. Inspect the same fields
     // in each decoded document. Only the surrounding text is a plain diagnostic.
     for (const record of cleanedOutput(stdout)) {
-      if (record.document) {
-        const reason = responseAuthError(provider, record.document.value, exitFailed, serviceUnavailable);
+      const doc = record.document;
+      if (doc?.recognized) {
+        const reason = responseAuthError(provider, doc.value, exitFailed, serviceUnavailable, doc.prefix);
         if (reason) return reason;
-      }
-      if (exitFailed) {
-        const hit = matchAuthInPlain(record.document?.prefix ?? record.stripped, serviceUnavailable);
+      } else if (exitFailed) {
+        const hit = matchAuthInPlain(doc?.prefix ?? record.stripped, serviceUnavailable);
         if (hit) return `${provider}: ${hit}`;
       }
     }
@@ -583,31 +571,40 @@ function commandOutputAuthError(provider: string, stdout: string, exitFailed: bo
   return responseAuthError(provider, data, exitFailed, serviceUnavailable);
 }
 
-function responseAuthError(provider: string, data: unknown, exitFailed: boolean, serviceUnavailable: boolean): string | null {
-  if (!isObj(data)) return exitFailed && typeof data === "string" ? commandOutputAuthError(provider, data, true, serviceUnavailable) : null;
-  const outage = serviceUnavailable || data.status === 503 || (isObj(data.error) && data.error.status === 503);
-  const failed = exitFailed || data.is_error === true || data.type === "error";
-  const errors = failed && Array.isArray(data.errors) ? [data.error, ...data.errors] : [data.error];
-  for (const error of errors) {
-    const message = isObj(error) ? error.message : error;
-    const errorOutage = outage || (isObj(error) && error.status === 503) || (typeof message === "string" && SERVICE_OUTAGE.test(message));
-    if (isObj(error) && (error.status === 401 || error.code === "unauthorized" || (!errorOutage && error.type === "authentication_error"))) {
-      return `${provider}: usage request rejected authentication`;
+function responseAuthError(provider: string, data: unknown, exitFailed: boolean, serviceUnavailable: boolean, prefix = ""): string | null {
+  const outage = serviceUnavailable || SERVICE_OUTAGE.test(prefix) || (isObj(data) &&
+    (data.status === 503 || (isObj(data.error) && data.error.status === 503)));
+  let prefixOutage = outage;
+  if (isObj(data)) {
+    const failed = exitFailed || data.is_error === true || data.type === "error";
+    const errors = failed && Array.isArray(data.errors) ? [data.error, ...data.errors] : [data.error];
+    for (const error of errors) {
+      const message = isObj(error) ? error.message : error;
+      const errorOutage = outage || (isObj(error) && error.status === 503) || (typeof message === "string" && SERVICE_OUTAGE.test(message));
+      prefixOutage ||= errorOutage;
+      const denied = isObj(error) && (error.status === 401 || error.code === "unauthorized" || (!errorOutage && error.type === "authentication_error"));
+      // A framed diagnostic can supply a more useful reason than its type code.
+      if (typeof message === "string" && (!denied || prefix.trim())) {
+        const reason = commandOutputAuthError(provider, message, true, errorOutage);
+        if (reason) return reason;
+      }
+      if (denied) return `${provider}: usage request rejected authentication`;
     }
-    if (typeof message === "string") {
-      const reason = commandOutputAuthError(provider, message, true, errorOutage);
-      if (reason) return reason;
+    if (failed) {
+      for (const field of [data.message, data.detail, data.is_error === false ? null : data.result]) {
+        if (typeof field !== "string") continue;
+        prefixOutage ||= SERVICE_OUTAGE.test(field);
+        const reason = commandOutputAuthError(provider, field, true, outage);
+        if (reason) return reason;
+      }
     }
+  } else if (exitFailed && typeof data === "string") {
+    return commandOutputAuthError(provider, data, true, outage);
   }
-  if (!failed) return null;
-  // A failed command may give a plain message or a CLI result envelope.
-  for (const field of [data.message, data.detail, data.is_error === false ? null : data.result]) {
-    if (typeof field === "string") {
-      const reason = commandOutputAuthError(provider, field, true, outage);
-      if (reason) return reason;
-    }
-  }
-  return null;
+  // The header belongs to this document. Resolve a generic label only after
+  // its structured status and diagnostic have been considered together.
+  const hit = exitFailed && matchAuthInPlain(prefix, prefixOutage);
+  return hit ? `${provider}: ${hit}` : null;
 }
 
 export function usageCommandAuthError(provider: string, stdout: string): string | null {
