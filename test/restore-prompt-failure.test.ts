@@ -20,7 +20,7 @@ async function failPrompt() {
   const coordinator = new DispatchCoordinator(executor);
   const occupied: DispatchSlot = { pane: "other", state: "idle", idleSince: 1 };
   const queued = await coordinator.dispatch({ ...input, slots: [occupied], request });
-  expect(queued.decision).toMatchObject({action: "queue", reason: expect.stringMatching(/free pane.*unassign an idle worker/)});
+  expect(queued.decision).toMatchObject({action: "queue", reason: expect.stringMatching(/free pane.*wait for a worker to exit/)});
   const result = await coordinator.drain(input);
   expect(result.failed?.error).toBe("prompt timeout");
   expect(result.remaining).toBe(0);
@@ -74,7 +74,7 @@ it("drains the recovery after the unassign route closes the dispatch row and ref
     const run = {...input, workstreamId: ws.id};
     const queued = await coordinator.dispatch({...run, slots: [{pane:"occupied", state:"idle", idleSince:1}],
       request: {...request, restore:undefined, idea:ws.id, followUp:"missing"}});
-    expect(queued.decision).toMatchObject({action:"queue", reason:expect.stringContaining("unassign an idle worker")});
+    expect(queued.decision).toMatchObject({action:"queue", reason:expect.stringContaining("wait for a worker to exit")});
     let drain;
     const resumeQueue = vi.fn((id: string) => {
       expect(refreshed).toHaveBeenCalledOnce();

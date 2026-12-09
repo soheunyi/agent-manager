@@ -587,7 +587,7 @@ function chooseAvailableSlot(
 }
 
 function freePaneQueueReason(cap: number): string {
-  return `Follow-up needs a free pane. At the worker cap (${cap}), wait for a worker to exit or unassign an idle worker to make room.`;
+  return `Follow-up needs a free pane. At the worker cap (${cap}), wait for a worker to exit so the follow-up can start in a free pane.`;
 }
 
 /**
@@ -1097,6 +1097,8 @@ export interface AssignWorkerInput {
 }
 
 export interface DispatchExecutor {
+  /** Same clock used to timestamp registry status events during startup. */
+  now?: () => number;
   notifyDropped?: (item: QueuedDispatch, error: string) => Promise<void>;
   verifyRestore?(restore: NonNullable<DispatchRequest["restore"]>, idea: string): void;
   splitWorkerPane(input: SplitWorkerPaneInput): Promise<{ paneId: string } | string>;
@@ -1412,10 +1414,10 @@ export class DispatchCoordinator {
 
       if (snap.state === "idle" || snap.state === "done") {
         const turnReady = snap.turnEnded !== false && !snap.waitingMessage && (snap.waitingMessages ?? 0) === 0;
-        const advancedPastBaseline =
-          res.baseline?.idleSince != null
-            ? snap.idleSince !== null && snap.idleSince > res.baseline.idleSince
-            : snap.idleSince !== null && snap.idleSince > res.reservedAt;
+        const idleBaseline = res.restorePhase === "assigned"
+          ? res.reservedAt
+          : res.baseline?.idleSince ?? res.reservedAt;
+        const advancedPastBaseline = snap.idleSince !== null && snap.idleSince > idleBaseline;
 
         if (turnReady && (res.observedWorking || advancedPastBaseline)) {
           map.delete(pane);
@@ -1611,6 +1613,7 @@ export class DispatchCoordinator {
       : null;
     let started: StartInPaneResult | void = undefined;
     let assigned = false;
+    let reservedAt = ctx.now;
 
     try {
       if (replaceExisting) {
@@ -1657,6 +1660,9 @@ export class DispatchCoordinator {
 
       assigned = true;
       const promptText = buildDispatchPrompt(ctx.request.brief, decision.handoff);
+      // The refreshed registry may already contain an idle event from CLI startup.
+      // Only a later turn can complete the reservation for this brief.
+      if (restore) reservedAt = this.executor.now?.() ?? ctx.now;
       await this.executor.prompt(paneId, promptText);
     } catch (err) {
       if (restore && err instanceof DispatchError && err.code === "restore_conflict") throw err;
@@ -1674,7 +1680,7 @@ export class DispatchCoordinator {
         idea: ctx.request.idea,
         agentId: started?.agentId ?? null,
         sessionId: started?.sessionId ?? restore?.sessionId ?? null,
-        reservedAt: ctx.now,
+        reservedAt,
         isNewSlot,
         observedInSnapshot: !restore && Boolean(raw),
         observedWorking: false,
@@ -1695,7 +1701,7 @@ export class DispatchCoordinator {
       idea: ctx.request.idea,
       agentId: started?.agentId ?? null,
       sessionId: started?.sessionId ?? null,
-      reservedAt: ctx.now,
+      reservedAt,
       isNewSlot,
       observedInSnapshot: !restore && Boolean(raw),
       observedWorking: false,
@@ -2293,6 +2299,7 @@ export class DispatchRuntime {
   private createExecutor(): DispatchExecutor {
     const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
     return {
+      now: this.now,
       splitWorkerPane: async (input) => {
         const res = await splitWorkerPaneInTab(this.deps.herdr, {
           workspaceId: input.workspaceId,
