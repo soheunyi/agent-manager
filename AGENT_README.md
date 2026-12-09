@@ -153,7 +153,7 @@ Rules:
 - Do not modify existing tests without the user's permission. Put new tests in new files.
 - Do not change API names or parameters, and do not migrate registry data without the user's permission.
 - Work on a branch and open a pull request. Do not merge. If another agent may use the main checkout, work in your own git worktree.
-- The server runs from the main checkout's files. A restart loads whatever branch that checkout is on.
+- Restart the server only with `scripts/restart-server.sh`; do not start it in other terminals. It runs `$AM_SERVER_DIR` (default `~/agent_manager-live`, detached at `origin/main`) in one iTerm tab. Use `--dry-run` to preview.
 - After you edit the skill, run `npm run skill:install` so that the Antigravity copy updates. Antigravity refuses a skill file over 24,000 bytes.
 - If you renumber skill sections, update the references in `server/` (for example `desktopNotice.ts`) in the same change.
 - `test/board-outbox.test.ts` and `test/board-unstarted-round.test.ts` can time out under full-suite load. Rerun them alone before you report a failure.
