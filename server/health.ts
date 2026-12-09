@@ -730,18 +730,97 @@ export function authNoticeLine(ref: string, provider: string, reason: string): s
   return `- ${ref} cannot sign in to ${provider}: ${reason}. Only the user can sign in; the Agent Manager has alerted the user. Do not start new workers on ${provider}.`;
 }
 
+interface FenceMarker {
+  idx: number;
+  char: "`" | "~";
+  len: number;
+  hasInfo: boolean;
+}
+
+function parseFenceMarker(line: string, idx: number): FenceMarker | null {
+  const m = /^\s*(?:[│|●⏺•]\s*)?(`{3,}|~{3,})(.*)$/.exec(line);
+  if (!m) return null;
+  const seq = m[1]!;
+  const char = seq[0] as "`" | "~";
+  const rest = m[2]!.replace(/[│|]\s*$/, "").trim();
+  // CommonMark: backtick fence info strings cannot contain backticks (avoids matching inline ```code```).
+  if (char === "`" && rest.includes("`")) return null;
+  return { idx, char, len: seq.length, hasInfo: rest.length > 0 };
+}
+
+/** Line indices inside markdown fenced code blocks (including one whose opener scrolled off the top of the tail). */
+function fencedLineSet(lines: readonly string[]): Set<number> {
+  const markers: FenceMarker[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const f = parseFenceMarker(lines[i]!, i);
+    if (f) markers.push(f);
+  }
+  const fenced = new Set<number>();
+  let open: FenceMarker | null = null;
+  let sawPaired = false;
+  for (let k = 0; k < markers.length; k++) {
+    const f = markers[k]!;
+    if (open) {
+      if (!f.hasInfo && f.char === open.char && f.len >= open.len) {
+        for (let i = open.idx; i <= f.idx; i++) fenced.add(i);
+        open = null;
+        sawPaired = true;
+      }
+      continue;
+    }
+    if (f.hasInfo) {
+      open = f;
+      continue;
+    }
+    const nextSame = markers.slice(k + 1).find((n) => n.char === f.char && n.len >= f.len);
+    if (nextSame && !nextSame.hasInfo) {
+      open = f;
+    } else if (!sawPaired) {
+      for (let i = 0; i <= f.idx; i++) fenced.add(i);
+    } else {
+      open = f;
+    }
+  }
+  if (open) {
+    for (let i = open.idx; i < lines.length; i++) fenced.add(i);
+  }
+  return fenced;
+}
+
+const PANE_PROMPT_RE = /^[>›❯](?:\s|$)/;
+
 /**
- * A short reason when pane text says the agent must sign in again; otherwise null. Expiry warnings are removed
- * first, also when the pane wrapped one over two lines. Then it matches single lines of real CLI output only:
- * it skips prompt lines (those that start with "> " or "› ", the briefs we sent) and an agent's own prose or
- * quoted text (see isCliAuthLine).
+ * A short reason when pane text says the agent must sign in again; otherwise null.
+ * Classifies lines top-to-bottom first to exclude markdown fenced code blocks and prompt lines, strips
+ * expiry warnings across contiguous non-fenced runs (also when wrapped over two lines), then scans bottom
+ * to top for real CLI auth lines (see isCliAuthLine).
  */
 export function authErrorIn(text: string): string | null {
-  for (const raw of stripExpiryWarnings(text).split("\n").reverse()) {
-    const line = raw.trim();
-    if (!line || /^[>›]\s/.test(line) || line === ">" || line === "›") continue;
-    if (!isCliAuthLine(line)) continue;
-    return reasonSlice(line);
+  const rawLines = text.replace(/\r\n/g, "\n").split("\n");
+  const fenced = fencedLineSet(rawLines);
+  const blocks: string[] = [];
+  let run: string[] = [];
+  const flush = () => {
+    if (run.length === 0) return;
+    blocks.push(stripExpiryWarnings(run.join("\n")));
+    run = [];
+  };
+  for (let i = 0; i < rawLines.length; i++) {
+    const raw = rawLines[i]!;
+    if (fenced.has(i) || PANE_PROMPT_RE.test(raw.trim())) {
+      flush();
+      continue;
+    }
+    run.push(raw);
+  }
+  flush();
+
+  for (let b = blocks.length - 1; b >= 0; b--) {
+    for (const raw of blocks[b]!.split("\n").reverse()) {
+      const line = raw.trim();
+      if (!line || !isCliAuthLine(line)) continue;
+      return reasonSlice(line);
+    }
   }
   return null;
 }

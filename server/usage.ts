@@ -47,9 +47,84 @@ export const EXPIRY_WARNING_PATTERN = new RegExp(
   "gi",
 );
 
-/** `text` with every expiry warning (and its renew hint) taken out, so only real failures are left to match. */
-export function stripExpiryWarnings(text: string): string {
+function stripWarningsInText(text: string): string {
   return text.replace(EXPIRY_WARNING_PATTERN, " ");
+}
+
+function stripWarningsInJsonValue(value: unknown, leaves: string[]): { value: unknown; changed: boolean } {
+  if (typeof value === "string") {
+    const stripped = stripWarningsInText(value);
+    leaves.push(stripped);
+    return { value: stripped, changed: stripped !== value };
+  }
+  if (Array.isArray(value)) {
+    let changed = false;
+    const out = value.map((item) => {
+      const r = stripWarningsInJsonValue(item, leaves);
+      if (r.changed) changed = true;
+      return r.value;
+    });
+    return { value: out, changed };
+  }
+  if (isObj(value)) {
+    let changed = false;
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) {
+      const r = stripWarningsInJsonValue(v, leaves);
+      if (r.changed) changed = true;
+      out[k] = r.value;
+    }
+    return { value: out, changed };
+  }
+  return { value, changed: false };
+}
+
+function tryStripJson(raw: string): { changed: boolean; stripped: string; leaves: string[] } | null {
+  const trimmed = raw.trim();
+  if (!trimmed || (trimmed[0] !== "{" && trimmed[0] !== "[")) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return null;
+  }
+  if (!isObj(parsed) && !Array.isArray(parsed)) return null;
+  const leaves: string[] = [];
+  const res = stripWarningsInJsonValue(parsed, leaves);
+  return {
+    changed: res.changed,
+    stripped: res.changed ? JSON.stringify(res.value) : raw,
+    leaves,
+  };
+}
+
+/**
+ * `text` with every expiry warning (and its renew hint) taken out, so only real failures are left to match.
+ * JSON payloads (whole text or standalone JSON lines) are decoded first so escaped `\n` in multiline warnings
+ * is stripped the same way as plain text.
+ */
+export function stripExpiryWarnings(text: string): string {
+  const whole = tryStripJson(text);
+  if (whole) return whole.stripped;
+  if (!text.includes("{") && !text.includes("[")) return stripWarningsInText(text);
+  const out: string[] = [];
+  let plain: string[] = [];
+  const flushPlain = () => {
+    if (plain.length === 0) return;
+    out.push(stripWarningsInText(plain.join("\n")));
+    plain = [];
+  };
+  for (const line of text.split("\n")) {
+    const j = tryStripJson(line);
+    if (j) {
+      flushPlain();
+      out.push(j.stripped);
+    } else {
+      plain.push(line);
+    }
+  }
+  flushPlain();
+  return out.join("\n");
 }
 
 /** True when `line` holds an expiry warning that the login still works. */
@@ -69,54 +144,147 @@ export function reasonSlice(line: string): string {
   return line.slice(Math.max(0, at - 30)).slice(0, 120).trim();
 }
 
-/** A short reason with the provider name when `text` says the provider needs a sign-in; otherwise null. */
-export function authErrorOf(provider: string, text: string): string | null {
-  for (const raw of stripExpiryWarnings(text).split("\n")) {
+function matchAuthInPlain(text: string): string | null {
+  for (const raw of text.split("\n")) {
     const line = raw.trim();
-    if (line && AUTH_PATTERN.test(line)) return `${provider}: ${reasonSlice(line)}`;
+    if (line && AUTH_PATTERN.test(line)) return reasonSlice(line);
   }
   return null;
 }
 
-const FRAMED_JSON_PREFIX = /^(?:(?:(?:api\s+)?error|http|status)\b(?:\s*[:=]\s*|\s+)(?:\d{3}\b\s*[:=-]?\s*)?|\d{3}\b\s*[:=-]?\s*)?$/i;
+function matchAuthInJson(j: { stripped: string; leaves: string[] }): string | null {
+  for (const leaf of j.leaves) {
+    const hit = matchAuthInPlain(leaf);
+    if (hit) return hit;
+  }
+  return matchAuthInPlain(j.stripped);
+}
+
+/** A short reason with the provider name when `text` says the provider needs a sign-in; otherwise null. */
+export function authErrorOf(provider: string, text: string): string | null {
+  const whole = tryStripJson(text);
+  if (whole) {
+    const hit = matchAuthInJson(whole);
+    return hit ? `${provider}: ${hit}` : null;
+  }
+  let plain: string[] = [];
+  const checkPlain = (): string | null => {
+    if (plain.length === 0) return null;
+    const hit = matchAuthInPlain(stripWarningsInText(plain.join("\n")));
+    plain = [];
+    return hit;
+  };
+  for (const line of text.split("\n")) {
+    const j = tryStripJson(line);
+    if (j) {
+      const prev = checkPlain();
+      if (prev) return `${provider}: ${prev}`;
+      const hit = matchAuthInJson(j);
+      if (hit) return `${provider}: ${hit}`;
+    } else {
+      plain.push(line);
+    }
+  }
+  const tail = checkPlain();
+  return tail ? `${provider}: ${tail}` : null;
+}
+
+const FRAMED_JSON_PREFIX =
+  /^(?:(?:(?:api|auth(?:entication)?)\s+)?(?:error|err|fatal|warning|warn)|http|status)(?:\s*[:=]\s*|\s+)(?:\d{3}\b\s*[:=-]?\s*)?$|^\d{3}\b\s*[:=-]?\s*$/i;
 const FRAMED_JSON_START = /^\{\s*"(?:type|error|message|detail|status|code)"\s*:/i;
-const PROSE_PREFIX_WORD = /^(?:says?|said|wrote|writes?|when|if|then|before|after|because|so|that|should|must|still|also|note|means?|case|line|pane|test|fix|fixed)$/i;
+const CLI_LABEL_PREFIX =
+  /^(?:(?:(?:api|auth(?:entication)?|oauth|login|session|cli|http|request|server|claude|codex|agy|antigravity)\s+)?(?:error|err|fatal|warning|warn|failed|failure)|(?:claude|codex|agy|antigravity)|http|status)(?:\s*[:=-]\s*|\s+(?=\d{3}\b))/i;
+const PROSE_PREFIX_WORD =
+  /^(?:i|we|my|our|says?|said|wrote|writes?|when|if|then|before|after|because|so|that|should|must|still|also|note|means?|case|line|pane|test|tests|fix|fixed|fixture|example|checked|added|updated|changed|verified|where)$/i;
 const SPANS = [/"[^"]*"/g, /`[^`]*`/g, /\([^)]*\)/g, /“[^”]*”/g, /(?<!\w)'[^']*'(?!\w)/g];
 const count = (s: string, c: string) => s.split(c).length - 1;
 
-function isFramedJsonError(content: string): boolean {
+function maskSpans(s: string): string {
+  let out = s;
+  for (const span of SPANS) out = out.replace(span, '""');
+  return out;
+}
+
+function classifyFramedJsonError(content: string): "auth" | "non-auth" | "not-framed" {
   const brace = content.indexOf("{");
-  if (brace < 0 || !FRAMED_JSON_PREFIX.test(content.slice(0, brace))) return false;
+  if (brace <= 0) return "not-framed";
+  const prefix = content.slice(0, brace);
+  if (!FRAMED_JSON_PREFIX.test(prefix)) return "not-framed";
   const rawJson = content.slice(brace).replace(/[\s│|]+$/, "");
-  try {
-    return isObj(JSON.parse(rawJson));
-  } catch {
-    // Keep a long JSON API error line when the terminal wrapped before its closing brace.
-    return FRAMED_JSON_START.test(rawJson) && count(rawJson, "{") > count(rawJson, "}");
+  const j = tryStripJson(rawJson);
+  if (j) {
+    if (matchAuthInJson(j) !== null) return "auth";
+    if (AUTH_PATTERN.test(`${prefix}${j.stripped}`)) return "auth";
+    return "non-auth";
   }
+  // Keep a long JSON API error line when the terminal wrapped before its closing brace.
+  if (FRAMED_JSON_START.test(rawJson) && count(rawJson, "{") > count(rawJson, "}")) {
+    return AUTH_PATTERN.test(content) ? "auth" : "non-auth";
+  }
+  return "not-framed";
+}
+
+function isCleanPriorClause(clause: string, hasCliLabel: boolean): boolean {
+  const words = clause.split(/\s+/).filter((w) => w && w !== '""');
+  if (words.length === 0) return true;
+  if (words.length > 3 || /[,;]/.test(clause)) return false;
+  if (words.some((w) => PROSE_PREFIX_WORD.test(w.replace(/[:.,;!?]+$/, "")))) return false;
+  if (!hasCliLabel && /^[a-z]/.test(words[0]!)) return false;
+  return true;
 }
 
 /**
- * True when one pane line is real CLI sign-in output, not an agent's own prose or a quoted fragment. Rejects: escaped
- * quotes or "\n" outside framed JSON error payloads (code or JSON quoted in prose); odd quote counts or unbalanced
- * brackets (a cut-off quote); a match inside quotes, backticks or parentheses; a match that follows prose (a lowercase
- * start, a comma, a word like "says", more than 3 words). Framed JSON API errors (e.g. "API Error: 401 {...}" or
- * "{...}") keep their JSON escaping and quoted fields, while non-JSON "Error:"/"Warning:" lines still check quotes.
+ * Classifies one pane line as real CLI sign-in output vs agent prose or a quoted/JSON example.
+ * Framed JSON API errors require an explicit error/HTTP/status prefix before `{` (never bare JSON) and decode
+ * the JSON payload before matching. Plain CLI lines reject code escapes and unbalanced delimiters, mask quoted,
+ * backticked, and parenthesized spans before matching (so an unquoted command after a quoted error still matches
+ * while a quoted fixture in prose does not), strip recognized CLI error labels case-insensitively, and check
+ * each clause for a short non-prose prefix.
  */
 export function isCliAuthLine(line: string): boolean {
-  const content = line.trim().replace(/^[\s│|●⎿⏺•*\-–—✗✘✖×!⚠️]+/u, "");
-  const m = AUTH_PATTERN.exec(content);
-  if (!m) return false;
-  if (isFramedJsonError(content)) return true;
+  const content = line
+    .trim()
+    .replace(/^[\s│|●⎿⏺•*\-–—✗✘✖×!⚠️]+/u, "")
+    .replace(/[\s│|]+$/, "");
+  if (!content) return false;
+
+  const framed = classifyFramedJsonError(content);
+  if (framed === "auth") return true;
+  if (framed === "non-auth") return false;
+
   if (/\\["'n]/.test(content)) return false;
-  if (count(content, '"') % 2 || count(content, "`") % 2 || count(content, "(") !== count(content, ")") || count(content, "[") !== count(content, "]")) return false;
-  for (const span of SPANS)
-    for (const x of content.matchAll(span)) if (m.index >= x.index! && m.index < x.index! + x[0].length) return false;
-  const prefix = content.slice(0, m.index);
-  const words = prefix.split(/\s+/).filter(Boolean);
-  if (words.length > 3 || /[,;]/.test(prefix) || words.some((w) => PROSE_PREFIX_WORD.test(w))) return false;
-  if (m.index > 0 && /^[a-z]/.test(content)) return false;
-  return true;
+  if (
+    count(content, '"') % 2 ||
+    count(content, "`") % 2 ||
+    count(content, "(") !== count(content, ")") ||
+    count(content, "[") !== count(content, "]")
+  ) {
+    return false;
+  }
+
+  const masked = maskSpans(content);
+  const labelMatch = CLI_LABEL_PREFIX.exec(masked);
+  const hasCliLabel = labelMatch !== null;
+  const body = hasCliLabel ? masked.slice(labelMatch[0].length) : masked;
+  const clauses = body.split(
+    hasCliLabel ? /(?:\.\s+|\s*[·|]\s*|\s*;\s*|(?<!\b\d{3}):\s+|\s+[–—-]\s+)/ : /(?:\.\s+|\s*[·|]\s*|\s*;\s*)/,
+  );
+
+  for (let i = 0; i < clauses.length; i++) {
+    const clause = clauses[i]!.trim();
+    if (!clause) continue;
+    const m = AUTH_PATTERN.exec(clause);
+    if (!m) continue;
+    const prior = clauses.slice(0, i);
+    if (prior.some((c) => !isCleanPriorClause(c.trim(), hasCliLabel))) continue;
+    const prefix = clause.slice(0, m.index);
+    const words = prefix.split(/\s+/).filter(Boolean);
+    if (words.length > 3 || /[,;]/.test(prefix)) continue;
+    if (words.some((w) => w === '""' || PROSE_PREFIX_WORD.test(w.replace(/[:.,;!?]+$/, "")))) continue;
+    if (!hasCliLabel && i === 0 && m.index > 0 && /^[a-z]/.test(clause)) continue;
+    return true;
+  }
+  return false;
 }
 
 /** 100 minus the highest usedPercent of a window that has not reset yet; null when there are no windows. */

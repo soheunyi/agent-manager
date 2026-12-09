@@ -1,5 +1,8 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { authErrorOf, isAuthErrorLine, isExpiryWarning } from "../server/usage.ts";
+import { ClaudeUsageCache, authErrorOf, claudeUsage, isAuthErrorLine, isExpiryWarning } from "../server/usage.ts";
 import { authErrorIn, mergeAuth, noticeText, type PaneAuth } from "../server/health.ts";
 import type { ProviderUsage } from "../shared/types.ts";
 
@@ -125,6 +128,56 @@ describe("compound lines keep the real failure", () => {
     const json = '{"a":"Your login expires in 3 days\\nNot logged in"}';
     expect(authErrorOf("claude", json)).toMatch(/Not logged in/);
   });
+
+  it("ClaudeUsageCache ignores a multiline renewal warning with an escaped newline in JSON", async () => {
+    const now = Date.UTC(2026, 11, 8, 12, 0);
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "am-claude-expiry-"));
+    const file = path.join(tmp, "claude.json");
+    fs.writeFileSync(file, JSON.stringify({ updatedAt: now, rate_limits: {} }));
+    try {
+      for (const result of [
+        "Your login expires in 3 days\n· run /login to renew",
+        "⚠ Your login expires in 3 days\n· run /login to renew",
+        "Your login expires in 3\ndays · run /login to renew",
+      ]) {
+        const json = JSON.stringify({ type: "result", is_error: false, result });
+        expect(json).toContain("\\n");
+        const cache = new ClaudeUsageCache(() => Promise.resolve(json), 1000);
+        await cache.refreshIfDue(now);
+        const u = claudeUsage(now, cache, file);
+        expect(u.authError).toBeNull();
+      }
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("ClaudeUsageCache still reports a separate sign-in failure after a multiline JSON renewal warning", async () => {
+    const now = Date.UTC(2026, 11, 8, 12, 0);
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "am-claude-expiry-fail-"));
+    const file = path.join(tmp, "claude.json");
+    fs.writeFileSync(file, JSON.stringify({ updatedAt: now, rate_limits: {} }));
+    try {
+      const cases = [
+        {
+          result: "Your login expires in 3 days\n· run /login to renew\nNot logged in · Please run /login",
+          expected: /^claude: .*Not logged in/,
+        },
+        {
+          result: "Your login expires in 3 days\nPlease run /login to continue",
+          expected: /^claude: .*Please run \/login to continue/,
+        },
+      ];
+      for (const { result, expected } of cases) {
+        const cache = new ClaudeUsageCache(() => Promise.resolve(JSON.stringify({ type: "result", is_error: false, result })), 1000);
+        await cache.refreshIfDue(now);
+        const u = claudeUsage(now, cache, file);
+        expect(u.authError).toMatch(expected);
+      }
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("pane scan ignores agent prose and quoted text", () => {
@@ -148,10 +201,74 @@ describe("pane scan ignores agent prose and quoted text", () => {
     "● I fixed the case where please log in again showed up in my notes",
     '● Warning: "Not logged in" is the test fixture for the error path.',
     '● Error: "Not logged in" is the test fixture for the error path.',
+    '{"message":"Not logged in"}',
+    '{"type":"error","error":{"type":"authentication_error","message":"OAuth token has expired"}}',
   ];
   for (const s of prose) {
     it(`ignores prose: ${s}`, () => expect(authErrorIn(s)).toBeNull());
   }
+
+  it("ignores a fenced JSON example in a full pane tail and keeps provider usage healthy", () => {
+    const tail = [
+      "❯ document the error shape",
+      "● Here is the error payload returned when the session is missing:",
+      "",
+      "  ```json",
+      '  {"message":"Not logged in"}',
+      "  ```",
+      "",
+      "● Done.",
+      "────────────────────────────────────────",
+      "❯ ",
+    ].join("\n");
+    expect(authErrorIn(tail)).toBeNull();
+
+    const usage: ProviderUsage[] = [
+      { provider: "claude", plan: null, windows: [], updatedAt: null, stale: false, headroom: null, note: null, authError: null },
+    ];
+    const pane: PaneAuth = new Map();
+    const reason = authErrorIn(tail);
+    if (reason) pane.set("claude", { reason, at: 1 });
+    expect(pane.size).toBe(0);
+    expect(mergeAuth(usage, pane).usage[0]!.authError ?? null).toBeNull();
+  });
+
+  it("ignores a framed API error shown inside a fenced code block, but detects a genuine one outside", () => {
+    const fencedOnly = [
+      "● Verified the scanner on this sample:",
+      "```text",
+      '⎿ API Error: 401 {"type":"error","error":{"type":"authentication_error","message":"OAuth token has expired\\nPlease run /login"}}',
+      "```",
+      "● All tests pass.",
+    ].join("\n");
+    expect(authErrorIn(fencedOnly)).toBeNull();
+
+    const withRealFailure = [
+      "● Here is the schema:",
+      "```json",
+      '{"message":"Not logged in"}',
+      "```",
+      '⎿ API Error: 401 {"type":"error","error":{"type":"authentication_error","message":"OAuth token has expired\\nPlease run /login"}}',
+    ].join("\n");
+    expect(authErrorIn(withRealFailure)).toMatch(/401|OAuth token has expired/);
+
+    const truncatedFenceThenReal = [
+      '  "message": "Not logged in"',
+      "```",
+      'API Error: 401 {"message":"Not logged in"}',
+    ].join("\n");
+    expect(authErrorIn(truncatedFenceThenReal)).toBe('API Error: 401 {"message":"Not logged in"}');
+
+    const truncatedFenceRealThenFencedJson = [
+      '  "status": "ok"',
+      "```",
+      "Not logged in · Please run /login",
+      "```json",
+      '{"ok": true}',
+      "```",
+    ].join("\n");
+    expect(authErrorIn(truncatedFenceRealThenFencedJson)).toBe("Not logged in · Please run /login");
+  });
 
   const real = [
     "Not logged in · Please run /login",
@@ -160,8 +277,15 @@ describe("pane scan ignores agent prose and quoted text", () => {
     'API Error: 401 {"type":"error","error":{"type":"authentication_error","message":"OAuth token has expired"}}',
     '⎿ API Error: 401 {"type":"error","error":{"type":"authentication_error","message":"OAuth token has expired\\nPlease run /login"}}',
     '⎿ API Error: 401 {"type":"error","error":{"message":"OAuth token has expired\\nPlease run /login"}}',
+    'API Error: 401 {"message":"Not logged in"}',
     "│ Session expired. Please log in again │",
     "Invalid API credentials",
+    'Error: "Not logged in". Please run /login.',
+    'error: "Not logged in". Please run /login.',
+    "error: please log in again",
+    "error: not logged in",
+    "api error: 401 unauthorized token",
+    "http 401: auth required",
   ];
   for (const s of real) {
     it(`still blocks real output: ${s}`, () => expect(authErrorIn(`ok\n${s}`)).not.toBeNull());
