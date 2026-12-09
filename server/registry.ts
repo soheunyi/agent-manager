@@ -622,6 +622,12 @@ export class Registry {
     return row ? this.track(row) : undefined;
   }
 
+  /** Dispatch observed the old CLI exit before starting its replacement in the same pane. */
+  recordPaneExit(agentId: string, paneId: string, now: number): void {
+    this.db.prepare("update agents set ended_at = ? where id = ? and pane_id = ? and source = 'herdr' and ended_at is null")
+      .run(now, agentId, paneId);
+  }
+
   /** Lists all live herdr agent rows currently in `paneId` (excluding transient unknown-kind placeholders). */
   liveRowsInPane(paneId: string): RegistryRow[] {
     const rows = this.db
