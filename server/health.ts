@@ -250,14 +250,15 @@ function reviveDetail(
 /**
  * The session ID to resume a stopped herdr agent with, or null. For Codex, herdr's session ID can name
  * another thread (all Codex agents share one daemon; see codexThreads.ts), so it is used only when that
- * thread's name matches the agent's last pane title.
+ * thread's name matches the agent's last pane terminal title (or its title when none was stored).
  */
 export function safeResumeSession(a: AgentView, names: ReadonlyMap<string, string> = codexThreadNames()): string | null {
   const sid = a.stopped?.agentSession ?? null;
   if (!sid) return null;
   if (a.kind !== "codex") return sid;
   const expected = names.get(sid)?.trim();
-  const actual = titleName(a.title).trim();
+  const rawTitle = a.stopped?.terminalTitle?.trim() ? a.stopped.terminalTitle : a.title;
+  const actual = titleName(rawTitle).trim();
   return expected && expected === actual ? sid : null;
 }
 
