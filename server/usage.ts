@@ -332,27 +332,57 @@ function commandOutputAuthError(provider: string, output: string, outcome: Comma
     if (outcome === "success") return null;
   }
 
-  // A failed command can write a diagnostic and a JSON response to the same
-  // stream. Read only a complete document on its own lines. Clipped JSON and
-  // JSON quoted in log prose have no trustworthy field boundaries.
-  const start = output.search(/^[^\r\n{]*\{|^[ \t]*\[/m);
-  const plain = (text: string) => {
-    const reason = matchAuthInPlain(text);
+  const lines = output.split("\n");
+  const plain: string[] = [];
+  const plainReason = () => {
+    const reason = matchAuthInPlain(plain.join("\n"));
     return reason ? `${provider}: ${reason}` : null;
   };
-  if (start < 0) return plain(output);
-  const before = plain(output.slice(0, start));
-  if (before) return before;
-  const end = Math.max(output.lastIndexOf("}"), output.lastIndexOf("]")) + 1;
-  if (end <= start) return null;
-  const after = output.slice(end);
-  if (after.trim() && !/^[ \t]*\r?\n/.test(after)) return null;
-  try {
-    const record = JSON.parse(output.slice(start, end));
-    return responseAuthError(provider, record, outcome) ?? plain(after);
-  } catch {
-    return null;
+  for (let i = 0; i < lines.length; i++) {
+    // A bracketed log tag names the emitter. JSON values inside arrays retain their delimiters.
+    const line = lines[i]!.replace(/^[ \t]*\[[^\[\]{}"\r\n]+\](?:[ \t]+|$)/, "").trimStart();
+    const open = line.search(/\{|\[(?=\s*(?:$|[{"\[\]\d-]|true\b|false\b|null\b))/);
+    if (open < 0) {
+      // Orphaned object properties and terminal borders are not diagnostics.
+      if (!/^["}\]│┃║]/.test(line)) plain.push(line);
+      continue;
+    }
+
+    const prior = plainReason();
+    if (prior) return prior;
+    plain.length = 0;
+    const prefix = line.slice(0, open).trim();
+    const start = i;
+    let body = line.slice(open);
+    let depth = jsonDepthChange(body);
+    // JSON strings cannot span physical lines. Stop at independent log text even
+    // when an earlier record was clipped. Never parse an inner property by itself.
+    while (depth > 0 && i + 1 < lines.length && /^\s*(?:$|["{}\[\],:\d-]|true\b|false\b|null\b)/.test(lines[i + 1]!)) {
+      depth += jsonDepthChange(lines[++i]!);
+    }
+    if (depth !== 0 || (prefix && prefix !== "Error:")) continue;
+    if (i > start) body += "\n" + lines.slice(start + 1, i + 1).join("\n");
+    try {
+      const reason = responseAuthError(provider, JSON.parse(body), outcome);
+      if (reason) return reason;
+    } catch {
+      // Braced log context is opaque. Continue with the next diagnostic.
+    }
   }
+  return plainReason();
+}
+
+function jsonDepthChange(line: string): number {
+  let depth = 0;
+  let quoted = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (quoted && ch === "\\") i++;
+    else if (ch === '"') quoted = !quoted;
+    else if (!quoted && (ch === "{" || ch === "[")) depth++;
+    else if (!quoted && (ch === "}" || ch === "]")) depth--;
+  }
+  return depth;
 }
 
 function credentialRejection(error: Record<string, unknown>, outage: boolean): boolean {

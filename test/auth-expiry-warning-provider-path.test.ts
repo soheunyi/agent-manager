@@ -32,6 +32,18 @@ afterAll(() => {
 });
 
 const cases = [
+  { name: "timestamp before an explicit denial on failed stderr", stderr: "[2026-12-09] Error: Not logged in", exit: 1, blocked: true },
+  { name: "provider tag before an explicit denial", rawStdout: "[claude] Not logged in", exit: 1, blocked: true },
+  { name: "tag on a separate line before a denial", stderr: "[2026-12-09]\nNot logged in", exit: 1, blocked: true },
+  { name: "tagged log before a complete typed 401", rawStdout: '[2026-12-09] Failed\n{"error":{"status":401}}', exit: 1, blocked: true },
+  { name: "braced log context before a separate denial", stderr: "Request failed {code: 1}\nNot logged in", exit: 1, blocked: true },
+  { name: "braced log context after a complete record", stderr: '{"is_error":true,"result":"offline"}\nDetail: {context}\nNot logged in', exit: 1, blocked: true },
+  { name: "complete typed 401 on the failed error line", stderr: 'Error: {"error":{"status":401}}', exit: 1, blocked: true },
+  { name: "auth text confined to log context and JSON metadata", stderr: '[claude] Request failed {reason: Not logged in}\n{"trace":"Not logged in"}', exit: 1, blocked: false },
+  { name: "quoted error record in unrelated failed log prose", stderr: 'Example: {"error":{"status":401}}', exit: 1, blocked: false },
+  { name: "typed error inside a quoted array in failed prose", rawStdout: 'Example: [\n  {"error":{"status":401}}\n]', exit: 1, blocked: false },
+  { name: "quoted structural characters inside trace metadata", rawStdout: '[claude] Failed\n' + JSON.stringify({ trace: '} "Not logged in" [ {' }, null, 2), exit: 1, blocked: false },
+  { name: "embedded snippet in a failed result without separate rejection evidence", stdout: result('API Error: 401 {"error":{"message":"Not logged in"}}', true), exit: 1, blocked: false },
   // Review inputs are synthetic. Only distinct instructions on a failed diagnostic channel are actionable.
   { name: "clipped JSON on failed stderr", stderr: 'Error: 401 {\n  "error": { "message": "Not logged in" }', exit: 1, blocked: false },
   { name: "boxed JSON on failed stderr", stderr: '│ Error: 401 {\n│   "error": { "status": 401 }\n│ }', exit: 1, blocked: false },
@@ -117,7 +129,7 @@ it.each(cases)("carries $name through usage, alerts, dispatch and coordinator se
   const reason = usage.find(u => u.provider === "claude")!.authError;
   if (input.blocked) expect(reason).toContain("source: claude /usage command");
   else expect(reason).toBeNull();
-  if (input.stderr?.endsWith("Not logged in")) expect(reason).toBe("claude: Not logged in (source: claude /usage command)");
+  if (input.stderr?.split("\n").at(-1) === "Not logged in") expect(reason).toBe("claude: Not logged in (source: claude /usage command)");
   const alerts = authAlerts(new Set(), usage).alerts.map(a => a.provider);
   expect(alerts).toEqual(input.blocked ? ["claude"] : []);
   const decision = decideDispatch({ slots: [], usage, now, request: { kind: "claude", idea: "test", label: "test", brief: "test" } });
