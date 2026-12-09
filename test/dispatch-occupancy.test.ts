@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createDispatchRuntime, type DispatchRequest } from "../server/dispatch.ts";
-import type { HerdrAgent } from "../server/herdr.ts";
+import type { HerdrAgent, ResetPaneOptions } from "../server/herdr.ts";
 import { applyRegistry, Registry } from "../server/registry.ts";
 import { finalizeKeys, herdrAgentToView, stoppedHerdrView } from "../server/snapshot.ts";
 import type { Snapshot } from "../shared/types.ts";
@@ -49,7 +49,10 @@ function fixture(cap = 6) {
       name, agent_status: "idle", focused: false, agent_session: { value: session } });
     screens.set(pane, cleanScreen);
   });
-  const resetPaneToShell = vi.fn(async (pane: string) => { occupants.delete(pane); });
+  const resetPaneToShell = vi.fn(async (pane: string, opts?: ResetPaneOptions) => {
+    await opts?.onExitAttempt?.();
+    occupants.delete(pane);
+  });
   const promptAgent = vi.fn(async (pane: string, _text: string) => { occupants.get(pane)!.agent_status = "working"; });
   const readAgent = vi.fn(async (pane: string) => screens.get(pane) ?? "");
   const herdr = {
@@ -150,6 +153,43 @@ it("rechecks for a draft that appears between selection and restart", async () =
   expect(w.promptAgent).toHaveBeenCalledTimes(1);
   w.screens.set("p1", cleanScreen);
   await expect(w.run("next")).resolves.toMatchObject({decision: "fresh-session"});
+});
+
+it("holds a draft first observed immediately before the exit command", async () => {
+  const w = fixture(1);
+  await w.run("implementation");
+  await w.finish("p1");
+  const original = w.registry.liveByPane("p1")!;
+  // Both selection and occupant verification see a completed reply with an empty composer.
+  for (let i = 0; i < 4; i++) w.readAgent.mockResolvedValueOnce(cleanScreen);
+  w.screens.set("p1", "⏺ Complete.\n❯ newly typed");
+  await expect(w.run("next")).rejects.toMatchObject({code: "worker_input_pending"});
+  expect(w.resetPaneToShell).toHaveBeenCalledTimes(1);
+  expect(w.registry.liveByPane("p1")?.id).toBe(original.id);
+  expect(w.occupants.get("p1")?.agent_session?.value).toBe(original.agent_session);
+  expect(w.startAgent).toHaveBeenCalledTimes(1);
+});
+
+it("keeps an unsent draft out of a follow-up handoff, including a cached turn-end tail", async () => {
+  const w = fixture(2);
+  await w.run("implementation");
+  await w.finish("p1");
+  const worker = w.snapshot.agents.find(a => a.ideaLabel === "implementation")!;
+  const draft = "my unfinished instruction";
+  const screen = "⏺ Complete.\n❯ " + draft;
+  w.screens.set("p1", screen);
+  await w.runtime.onWorkerTurnEvents(w.snapshot, w.ws.id, [{
+    agentId: worker.id, ref: "p1", kind: "finished", status: "done", label: worker.ideaLabel!, idea: w.idea.id,
+  }], undefined, new Map([["p1", screen]]));
+  const result = await w.run("next", {followUp: "implementation"});
+  expect(result).toMatchObject({pane: "p2", decision: "new-slot"});
+  expect(w.promptAgent.mock.calls.at(-1)?.[1]).not.toContain(draft);
+  expect(w.resetPaneToShell).not.toHaveBeenCalled();
+  w.screens.set("p1", cleanScreen);
+  await w.run("follow-up", {followUp: "implementation", model: "another-model"});
+  const text = w.promptAgent.mock.calls.at(-1)?.[1];
+  expect(text).toContain("The work is complete.");
+  expect(text).not.toContain(draft);
 });
 
 it("returns the fresh session's active dispatch assignment in the same pane", async () => {

@@ -719,7 +719,9 @@ function decideDispatchCore(input: DecideDispatchInput, tierOut: { value?: Requi
   let handoff: string | undefined;
   if (followUp) {
     const taskMeta = followUpSlot ? slotLastTaskMeta(followUpSlot) : null;
-    const summary = followUp.summary ?? followUpSlot?.lastSummary ?? taskMeta?.summary ?? null;
+    // A cached turn-end tail can contain text still in the user's composer.
+    const previousSummary = followUpSlot?.pendingUserInput ? null : followUpSlot?.lastSummary ?? taskMeta?.summary;
+    const summary = followUp.summary ?? previousSummary;
     const diffStat = followUp.diffStat ?? followUpSlot?.lastDiffStat ?? taskMeta?.diffStat ?? null;
     let reason: string = "follow-up";
     if (!followUpSlot || followUpSlot.state === "stopped") {
@@ -2900,7 +2902,9 @@ export class DispatchRuntime {
         sawDispatchedTurnEnd = true;
         const providedTail = tails?.get(ev.ref);
         const rawTail = providedTail ?? (await this.deps.herdr.readAgent(ev.ref, TAIL_LINES, this.deps.socketPath).catch(() => ""));
-        const summary = rawTail ? cleanTail(rawTail) : "";
+        // Never persist a private draft for a later handoff after the composer clears.
+        const hasPendingInput = this.deps.herdr.readWorkerScreen && workerPaneNeedsInput(rawTail, rawTail);
+        const summary = hasPendingInput ? "" : cleanTail(rawTail);
         const diffStat = await this.readDiffStat(agent.projects[0] ?? this.workstreamCwd(s, wsId)).catch(() => "");
         if (summary || diffStat) {
           this.summariesByAgent.set(mappedId, { summary: summary || null, diffStat: diffStat || null });

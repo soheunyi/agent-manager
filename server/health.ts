@@ -703,7 +703,10 @@ export function finalReplyFromTail(tail: string): string | null {
  */
 export function workerPaneNeedsInput(screen: string, recent: string): boolean {
   const lines = screen.trimEnd().split(/\r?\n/);
-  if (stripTrailingPromptChrome(lines) === lines) return true;
+  const prompt = lines.findLastIndex(line => /^\s*[>›❯](?:\s|$)/.test(line));
+  if (prompt < 0) return true;
+  const composer = lines.slice(prompt);
+  if (stripTrailingPromptChrome(composer) === composer) return true;
   const reply = finalReplyFromTail(recent);
   return !reply || /[?？](?=\s|$|["'”’*)\]])/u.test(reply);
 }
