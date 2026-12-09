@@ -444,7 +444,9 @@ def status():
         waiting = []
         for p in api(f"repos/{REPO}/pulls?state=open&per_page=100", pages=True):
             n = p["number"]
-            requested = one("select 1 from manual where pr=?", (n,)) is not None
+            # ledger() also restores manual requests from earlier human-authored heads.
+            requested = (one("select 1 from manual where pr=?", (n,)) or
+                         one("select 1 from heads where pr=? and author='human'", (n,)))
             if (p.get("user") or {}).get("login") != OWNER or p["state"] != "open" or (p["draft"] and not requested):
                 continue
             if not requested and one("select 1 from openers where pr=?", (n,)) is None:

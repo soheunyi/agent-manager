@@ -802,7 +802,7 @@ export const PR_REVIEW_WORKSTREAM = "Agent Manager";
 
 /** The alert to Main when the server will not (or could not) bring a stopped coordinator back. */
 export function coordinatorStoppedAlert(wsName: string, ref: string, why: string): string {
-  const text = `[Agent Manager] ${wsName}: the coordinator ${ref} stopped and ${why}. Tell the user to start it again on the workstream card (Start coordinator) or with Open.`;
+  const text = `[Agent Manager] ${wsName}: the coordinator ${ref} stopped and ${why}. Tell the user to start it again on the workstream card (Start coordinator).`;
   if (wsName !== PR_REVIEW_WORKSTREAM) return text;
   return (
     text +
@@ -909,16 +909,19 @@ export function idleNoticeEvents(
   workstreams: WorkstreamView[],
   now: number,
   excludeRefs?: ReadonlySet<string>,
-): { held: Batch; ready: Map<string, WorkerEvent[]> } {
+): { held: Batch; ready: Map<string, WorkerEvent[]>; dispatchOnly: Map<string, WorkerEvent[]> } {
   const byId = new Map(agents.filter((a) => a.id).map((a) => [a.id, a]));
   const wsById = new Map(workstreams.map((w) => [w.id, w]));
   const wsIds = new Set([...held.keys(), ...fresh.keys()]);
+  // Fresh events outside a ready notice still need dispatch bookkeeping (handoffs and queue drain).
+  const dispatchOnly = new Map(fresh);
   const nextHeld: Batch = new Map();
   const ready = new Map<string, WorkerEvent[]>();
 
   for (const wsId of wsIds) {
     const ws = wsById.get(wsId);
-    if (!ws) continue;
+    const orch = ws?.coordinatorId ? byId.get(ws.coordinatorId) : undefined;
+    if (!orch || orch.stopped || orch.status === "stopped" || !livePaneOf(orch)) continue;
     const events: WorkerEvent[] = [];
     const seen = new Set<string>();
     for (const src of [held.get(wsId)?.events ?? [], fresh.get(wsId) ?? []]) {
@@ -932,16 +935,15 @@ export function idleNoticeEvents(
     }
     if (events.length === 0) continue;
 
-    const orch = ws.coordinatorId ? byId.get(ws.coordinatorId) : undefined;
     const hasUrgent = events.some((e) => e.kind !== "finished");
-    const orchWorking = !!orch && !orch.stopped && orch.status === "working";
-    if (hasUrgent || !orchWorking) {
+    if (hasUrgent || orch.status !== "working") {
       ready.set(wsId, events);
+      dispatchOnly.delete(wsId);
     } else {
       nextHeld.set(wsId, { since: held.get(wsId)?.since ?? now, events });
     }
   }
-  return { held: nextHeld, ready };
+  return { held: nextHeld, ready, dispatchOnly };
 }
 
 /** The user-facing alert text for a blocked worker or coordinator (sent to the workstream's Main). */

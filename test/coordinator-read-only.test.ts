@@ -81,9 +81,9 @@ describe("coordinatorStoppedAlert", () => {
     expect(text).toContain('/pr_review.py" status');
   });
 
-  it("keeps other workstreams' alert unchanged", () => {
+  it("suggests Start coordinator for other workstreams without the review command", () => {
     expect(coordinatorStoppedAlert("Other", "w1:p1", "cannot be resumed")).toBe(
-      "[Agent Manager] Other: the coordinator w1:p1 stopped and cannot be resumed. Tell the user to start it again on the workstream card (Start coordinator) or with Open.",
+      "[Agent Manager] Other: the coordinator w1:p1 stopped and cannot be resumed. Tell the user to start it again on the workstream card (Start coordinator).",
     );
   });
 });

@@ -798,7 +798,7 @@ export function IdeaMap(props: IdeaMapProps) {
           </button>
         </span>
         <span className="links">
-          {orch && orch.herdr && !orch.stopped ? (
+          {orch && orch.herdr && !orch.stopped && orch.status !== "stopped" ? (
             <>
               <button
                 type="button"
@@ -836,7 +836,7 @@ export function IdeaMap(props: IdeaMapProps) {
             </>
           ) : (
             <span className="no-coord" onClick={(e) => e.stopPropagation()}>
-              {orch ? `Coordinator ${orch.title} is ${orch.stopped ? "stopped" : "not in herdr"} ·` : "No coordinator ·"}{" "}
+              {orch ? `Coordinator ${orch.title} is ${orch.stopped ? "stopped" : orch.herdr ? "read-only" : "not in herdr"} ·` : "No coordinator ·"}{" "}
               <select aria-label="Coordinator kind" value={kind} onChange={(e) => setKind(e.target.value)}>
                 <option value="claude">claude</option>
                 <option value="codex">codex</option>

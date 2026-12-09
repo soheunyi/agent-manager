@@ -496,21 +496,22 @@ function notifyCoordinators(s: Snapshot, now: number): void {
   const b = idleNoticeEvents(workerBatch, w.events, s.agents, wsList, now, threadRefs);
   workerBatch = b.held;
   for (const [wsId, events] of b.ready) {
+    const fresh = w.events.get(wsId) ?? [];
     if (rotationTracker.isRotating(wsId) || deliveringNotices.has(wsId)) {
       workerBatch.set(wsId, { since: now, events });
+      if (fresh.length) b.dispatchOnly.set(wsId, fresh);
       continue;
     }
     deliveringNotices.add(wsId);
-    void sendWorkerNotice(s, wsId, events, now)
+    void sendWorkerNotice(s, wsId, events, now, fresh)
       .catch((err) => console.error("worker notice failed:", err))
       .finally(() => deliveringNotices.delete(wsId));
   }
+  for (const [wsId, events] of b.dispatchOnly) {
+    void dispatchRuntime.onWorkerTurnEvents(s, wsId, events, now)
+      .catch((err) => console.error("dispatch drain failed:", err));
+  }
   for (const [wsId, evs] of w.events) {
-    if (!b.ready.has(wsId)) {
-      void dispatchRuntime
-        .onWorkerTurnEvents(s, wsId, evs, now)
-        .catch((err) => console.error("dispatch drain failed:", err));
-    }
     const ws = wsList.find((x) => x.id === wsId);
     for (const e of evs) if (e.kind === "blocked" && ws) void alertMain(s, ws, userAlertText(ws.name, e.ref, `worker${e.label ? ` "${e.label}"` : ""}`));
   }
@@ -567,7 +568,7 @@ function notifyAuth(s: Snapshot): void {
   }
 }
 
-async function sendWorkerNotice(s: Snapshot, wsId: string, events: WorkerEvent[], now: number): Promise<void> {
+async function sendWorkerNotice(s: Snapshot, wsId: string, events: WorkerEvent[], now: number, fresh: WorkerEvent[]): Promise<void> {
   const ws = (s.workstreams ?? []).find((x) => x.id === wsId);
   const orch = ws?.coordinatorId ? s.agents.find((a) => a.id === ws.coordinatorId) : undefined;
   const orchPane = orch ? livePaneOf(orch) : null;
@@ -587,9 +588,11 @@ async function sendWorkerNotice(s: Snapshot, wsId: string, events: WorkerEvent[]
   }
   const freshUsage = mergeAuth(s.usage ?? [], paneAuth);
   paneAuth = freshUsage.pane;
-  void dispatchRuntime
-    .onWorkerTurnEvents({ ...s, usage: freshUsage.usage }, wsId, events, now, tails)
-    .catch((err) => console.error("dispatch drain failed:", err));
+  // Held notices can arrive after their worker's slot has already been reused.
+  if (fresh.length) {
+    void dispatchRuntime.onWorkerTurnEvents({ ...s, usage: freshUsage.usage }, wsId, fresh, now, tails)
+      .catch((err) => console.error("dispatch drain failed:", err));
+  }
   const text = noticeText(events, tails, auth);
   const log = (outcome: "submitted" | "error", error: string | null) =>
     registry.logMessage({ from_agent_id: null, to_agent_id: orch.id, text, sent_at: now, via: "am", outcome, error });

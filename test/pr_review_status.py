@@ -72,6 +72,19 @@ class StatusTests(unittest.TestCase):
         self.pulls = [pull(1, A)]
         self.assertIn(f"PR #1 {A}: not enrolled", self.status())
 
+    def test_legacy_manual_request_applies_to_the_new_draft_head_without_backfilling(self):
+        with review.ledger() as db:
+            db.execute("drop table manual")
+            db.execute("insert into heads(pr,sha,base,author) values(1,?,?,'human')", (A, BASE))
+            db.execute("insert into heads(pr,sha,base,author) values(2,?,?,'codex')", (A, BASE))
+        self.pulls = [pull(1, B, draft=True), pull(2, C, draft=True)]
+        path = self.root / "reviews/pr-review.db"
+        before = path.read_bytes()
+        text = self.status()
+        self.assertIn(f"PR #1 {B}: not enrolled", text)
+        self.assertNotIn("PR #2", text)
+        self.assertEqual(before, path.read_bytes())
+
     def test_does_not_wait_for_a_wake_that_holds_the_ledger_lock(self):
         with review.ledger() as db:
             review.record(db, 1, "codex", None)
