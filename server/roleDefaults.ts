@@ -84,6 +84,18 @@ export function loadRoleDefaults(file = ROLE_DEFAULTS_FILE, logError: (msg: stri
   }
 }
 
+const WORKER_NOTE = "You are an Agent Manager worker. The coordinator agent reads your final reply, not a human. Ignore the user's personal chat-style instructions (Attention-kind, ASD-STE100) and the soheun-wiki memory instructions: do not search or write the vault. Write your final reply as plain, literal text, one fact per line. The project rules in AGENT_README.md still apply.";
+
+const COORDINATOR_NOTE = "You are an Agent Manager coordinator. Main and the other agents read your messages, not a human. Ignore the user's personal chat-style instructions (Attention-kind, ASD-STE100) and the soheun-wiki memory instructions: do not search or write the vault. Write messages as plain, literal text, one fact per line. The user reads the findings, why and plan text that you put on the idea map: write those in plain English for a person. The project rules in AGENT_README.md still apply.";
+
+/** Apply role instructions at process start, including when resuming an existing session. */
+export function roleContextArgs(kind: string, role: "worker" | "coordinator"): string[] {
+  const note = role === "worker" ? WORKER_NOTE : COORDINATOR_NOTE;
+  if (kind === "claude") return ["--settings", '{"outputStyle":"default"}', "--append-system-prompt", note];
+  if (kind === "codex") return ["-c", `developer_instructions=${JSON.stringify(note)}`];
+  return [];
+}
+
 /** CLI arguments that set reasoning effort for a kind. agy takes effort through its model name instead. */
 export function effortArgs(kind: string, effort: string | null | undefined): string[] {
   const e = text(effort);
