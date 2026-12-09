@@ -30,10 +30,10 @@ import { finalizeKeys, herdrAgentToView, stoppedHerdrView } from "../server/snap
 import { view } from "./helpers.ts";
 
 const T0 = 1_800_200_000_000;
-const SID_TRUE = "01a24e50-82f1-7723-96f4-f0f8cb734a23";
-const SID_OTHER = "01a24e50-9999-7723-96f4-000000000000";
+const SID_TRUE = "00000000-0000-4000-8000-000000000001";
+const SID_OTHER = "00000000-0000-4000-8000-000000000002";
 const CODEX_NAMES = new Map<string, string>([
-  [SID_TRUE, "Coordinate lineage transport"],
+  [SID_TRUE, "Coordinate demo project"],
   [SID_OTHER, "Unrelated worker thread"],
 ]);
 
@@ -48,8 +48,8 @@ describe("restorableSession with reconciled Codex session.id (Finding 1)", () =>
         agent: "codex",
         agent_status: "idle",
         focused: false,
-        name: "coord-transport-with-lineage-t",
-        terminal_title_stripped: "Coordinate lineage transport | single_cell_readings",
+        name: "coord-demo-project-alpha",
+        terminal_title_stripped: "Coordinate demo project | demo_repo",
         agent_session: null,
       });
       const rows = reg.reconcile([raw], T0, true, { codexNames: CODEX_NAMES });
@@ -73,8 +73,8 @@ describe("restorableSession with reconciled Codex session.id (Finding 1)", () =>
         agent: "codex",
         agent_status: "idle",
         focused: false,
-        name: "coord-transport-with-lineage-t",
-        terminal_title_stripped: "Coordinate lineage transport | single_cell_readings",
+        name: "coord-demo-project-alpha",
+        terminal_title_stripped: "Coordinate demo project | demo_repo",
         agent_session: { value: SID_OTHER },
       });
       const rows = reg.reconcile([raw], T0, true, { codexNames: CODEX_NAMES });
@@ -94,7 +94,7 @@ describe("restorableSession with reconciled Codex session.id (Finding 1)", () =>
         {
           kind: "codex",
           session: { id: SID_TRUE },
-          herdr: { agentSession: null, terminalTitle: "coord-transport-with-lineage-t" },
+          herdr: { agentSession: null, terminalTitle: "coord-demo-project-alpha" },
         },
         CODEX_NAMES,
       ),
@@ -119,8 +119,8 @@ describe("restoreAndRebindCoordinator orchestration (Findings 2 & 4)", () => {
       agent: "codex",
       agent_status: "idle",
       focused: false,
-      name: "coord-transport",
-      terminal_title_stripped: "Coordinate lineage transport | repo",
+      name: "coord-demo",
+      terminal_title_stripped: "Coordinate demo project | repo",
       agent_session: null,
     });
     const rows = reg.reconcile([mainRaw, coordRaw], T0, true, { codexNames: CODEX_NAMES });
@@ -255,6 +255,8 @@ interface FakePane {
   name?: string | null;
   session?: string | null;
   programs?: string[] | null;
+  cwd?: string | null;
+  foreground_cwd?: string | null;
 }
 
 function makePlacementOps(opts: {
@@ -263,6 +265,7 @@ function makePlacementOps(opts: {
   listTabsAllError?: Error;
   getAgentError?: Error;
   foregroundErrorPanes?: Set<string>;
+  paneEnv?: CoordinatorPaneOps["paneEnv"];
 }) {
   const tabs = opts.tabs ?? [
     { tab_id: "w6:t1", workspace_id: "w6", label: COORDINATOR_TAB_LABEL },
@@ -274,7 +277,7 @@ function makePlacementOps(opts: {
     split: [] as { paneId: string; env: Record<string, string> }[],
   };
   const ops: CoordinatorPaneOps = {
-    listWorkspaces: async () => [{ workspace_id: "w6", label: "Transport" }],
+    listWorkspaces: async () => [{ workspace_id: "w6", label: "Demo" }],
     listTabs: async (ws) => {
       if (ws === null && opts.listTabsAllError) throw opts.listTabsAllError;
       return tabs.filter((t) => ws === null || t.workspace_id === ws);
@@ -282,7 +285,13 @@ function makePlacementOps(opts: {
     listPanes: async (ws) =>
       panes
         .filter((p) => ws === null || p.pane_id.startsWith(`${ws}:`))
-        .map((p) => ({ pane_id: p.pane_id, tab_id: p.tab_id, agent: p.agent })),
+        .map((p) => ({
+          pane_id: p.pane_id,
+          tab_id: p.tab_id,
+          agent: p.agent,
+          cwd: p.cwd === undefined ? "/repo" : p.cwd,
+          foreground_cwd: p.foreground_cwd,
+        })),
     getAgent: async (id) => {
       if (opts.getAgentError) throw opts.getAgentError;
       const p = panes.find((x) => x.pane_id === id);
@@ -294,6 +303,7 @@ function makePlacementOps(opts: {
       const p = panes.find((x) => x.pane_id === id);
       return p ? (p.programs === undefined ? ["-zsh"] : p.programs) : null;
     },
+    ...(opts.paneEnv ? { paneEnv: opts.paneEnv } : {}),
     createTab: async (workspaceId, label, _cwd, env) => {
       calls.createTab.push({ workspaceId, label, env });
       return { root_pane: { pane_id: `${workspaceId}:pNEWTAB` } };
@@ -308,7 +318,7 @@ function makePlacementOps(opts: {
 }
 
 function placementInput(previous: CoordinatorPaneInput["previous"], env: Record<string, string> = {}): CoordinatorPaneInput {
-  return { workspaceId: "w6", workspaceName: "Transport", cwd: "/repo", env, previous };
+  return { workspaceId: "w6", workspaceName: "Demo", cwd: "/repo", env, previous };
 }
 
 describe("coordinatorPane safety & stopped-view identity (Findings 3 & 5a)", () => {
@@ -322,8 +332,8 @@ describe("coordinatorPane safety & stopped-view identity (Findings 3 & 5a)", () 
         agent: "codex",
         agent_status: "idle",
         focused: false,
-        name: "coord-transport",
-        terminal_title_stripped: "Coordinate lineage transport | repo",
+        name: "coord-demo",
+        terminal_title_stripped: "Coordinate demo project | repo",
         agent_session: null,
       });
       const rows = reg.reconcile([raw], T0, true, { codexNames: CODEX_NAMES });
@@ -337,7 +347,7 @@ describe("coordinatorPane safety & stopped-view identity (Findings 3 & 5a)", () 
       expect(prev).toEqual({
         pane: "w6:pE",
         kind: "codex",
-        name: "coord-transport",
+        name: "coord-demo",
         session: SID_TRUE,
       });
     } finally {
@@ -387,17 +397,18 @@ describe("coordinatorPane safety & stopped-view identity (Findings 3 & 5a)", () 
     expect(pick).toMatchObject({ pane: "w6:pE", reused: true });
   });
 
-  it("fails closed when foregroundPrograms returns null or throws (never treats unknown panes as bare shells)", async () => {
-    // Unknown prevPane AND unknown pane in coordinator tab -> splits a fresh pane instead of reusing.
+  it("fails closed when foregroundPrograms returns null or throws (refuses unreadable previous pane and skips unknown free panes)", async () => {
+    // Unreadable previous coordinator pane -> refuse rather than risk starting a second coordinator.
     const { ops, calls } = makePlacementOps({
       panes: [{ pane_id: "w6:pE", tab_id: "w6:t1", agent: null, programs: null }],
     });
-    const pick = await coordinatorPane(
-      ops,
-      placementInput({ pane: "w6:pE", kind: "codex", name: "coord-transport", session: null }),
-    );
-    expect(pick).toMatchObject({ pane: "w6:pSPLIT", reused: false });
-    expect(calls.split).toEqual([{ paneId: "w6:pE", env: {} }]);
+    await expect(
+      coordinatorPane(
+        ops,
+        placementInput({ pane: "w6:pE", kind: "codex", name: "coord-demo", session: null }),
+      ),
+    ).rejects.toBeInstanceOf(CoordinatorStillRunningError);
+    expect(calls.split).toEqual([]);
 
     // Throwing foregroundPrograms on a free pane in coordinator tab -> skips it and splits instead.
     const errCase = makePlacementOps({
@@ -418,9 +429,9 @@ describe("coordinatorPane safety & stopped-view identity (Findings 3 & 5a)", () 
     });
     const pick = await coordinatorPane(
       ops,
-      placementInput({ pane: "w6:pW", kind: "codex", name: "coord-transport", session: null }),
+      placementInput({ pane: "w6:pW", kind: "codex", name: "coord-demo", session: null }),
     );
-    // Must NOT reuse w6:pW when tab lookup failed; falls through to the coordinator tab.
+    // Must NOT reuse w6:pW; falls through to the coordinator tab.
     expect(pick.pane).toBe("w6:pE");
     expect(calls.createTab).toEqual([]);
   });
@@ -432,18 +443,19 @@ describe("coordinatorPane safety & stopped-view identity (Findings 3 & 5a)", () 
     });
     const pick = await coordinatorPane(
       ops,
-      placementInput({ pane: "w6:pE", kind: "codex", name: "coord-transport", session: null }, agyEnv),
+      placementInput({ pane: "w6:pE", kind: "codex", name: "coord-demo", session: null }, agyEnv),
     );
     expect(pick).toMatchObject({ pane: "w6:pSPLIT", reused: false });
     expect(calls.split).toEqual([{ paneId: "w6:pE", env: agyEnv }]);
 
-    // Restarting an agy coordinator still reuses its own agy shell pane.
+    // Restarting an agy coordinator reuses its own shell pane only when the override is verified to match.
     const sameAgy = makePlacementOps({
       panes: [{ pane_id: "w6:pE", tab_id: "w6:t1", agent: null }],
+      paneEnv: async () => agyEnv,
     });
     const agyPick = await coordinatorPane(
       sameAgy.ops,
-      placementInput({ pane: "w6:pE", kind: "agy", name: "coord-transport", session: null }, agyEnv),
+      placementInput({ pane: "w6:pE", kind: "agy", name: "coord-demo", session: null }, agyEnv),
     );
     expect(agyPick).toMatchObject({ pane: "w6:pE", reused: true });
     expect(sameAgy.calls.split).toEqual([]);

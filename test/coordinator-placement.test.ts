@@ -13,6 +13,8 @@ interface FakePane {
   name?: string | null;
   session?: string | null;
   programs?: string[] | null;
+  cwd?: string | null;
+  foreground_cwd?: string | null;
 }
 
 interface Calls {
@@ -26,7 +28,7 @@ function fakeOps(opts: {
   tabs?: { tab_id: string; workspace_id: string; label: string }[];
   panes?: FakePane[];
 }): { ops: CoordinatorPaneOps; calls: Calls } {
-  const workspaces = opts.workspaces ?? [{ workspace_id: "w6", label: "Transport with Lineage Topics" }];
+  const workspaces = opts.workspaces ?? [{ workspace_id: "w6", label: "Demo Project Alpha" }];
   const tabs = opts.tabs ?? [];
   const panes = opts.panes ?? [];
   const calls: Calls = { createTab: [], split: [], createWorkspace: [] };
@@ -36,7 +38,13 @@ function fakeOps(opts: {
     listPanes: async (ws) =>
       panes
         .filter((p) => ws === null || p.pane_id.startsWith(`${ws}:`))
-        .map((p) => ({ pane_id: p.pane_id, tab_id: p.tab_id, agent: p.agent })),
+        .map((p) => ({
+          pane_id: p.pane_id,
+          tab_id: p.tab_id,
+          agent: p.agent,
+          cwd: p.cwd === undefined ? "/repo" : p.cwd,
+          foreground_cwd: p.foreground_cwd,
+        })),
     getAgent: async (id) => {
       const p = panes.find((x) => x.pane_id === id);
       if (!p?.agent) return null;
@@ -68,10 +76,10 @@ const W6_TABS = [
 ];
 
 function input(previous: CoordinatorPaneInput["previous"], env: Record<string, string> = {}): CoordinatorPaneInput {
-  return { workspaceId: "w6", workspaceName: "Transport with Lineage Topics", cwd: "/repo", env, previous };
+  return { workspaceId: "w6", workspaceName: "Demo Project Alpha", cwd: "/repo", env, previous };
 }
 
-const STOPPED_CODEX = { pane: "w6:pE", kind: "codex", name: "coord-transport-with-lineage-t", session: "01a24e50-82f1-7723-96f4-f0f8cb734a23" };
+const STOPPED_CODEX = { pane: "w6:pE", kind: "codex", name: "coord-demo-project-alpha", session: "00000000-0000-4000-8000-000000000001" };
 
 describe("coordinatorPane (issue #77)", () => {
   it("reuses the previous coordinator's bare shell in the coordinator tab, not the workers tab", async () => {
@@ -152,6 +160,6 @@ describe("coordinatorPane (issue #77)", () => {
     const { ops, calls } = fakeOps({ workspaces: [] });
     const pick = await coordinatorPane(ops, input(null));
     expect(pick.pane).toBe("w9:p1");
-    expect(calls.createWorkspace).toEqual([{ label: "Transport with Lineage Topics" }]);
+    expect(calls.createWorkspace).toEqual([{ label: "Demo Project Alpha" }]);
   });
 });

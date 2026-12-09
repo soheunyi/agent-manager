@@ -46,8 +46,8 @@ import { finalizeKeys, herdrAgentToView } from "../server/snapshot.ts";
 import { view } from "./helpers.ts";
 
 const T0 = 1_800_300_000_000;
-const SID_A = "01a24e50-82f1-7723-96f4-aaaaaaaaaaaa";
-const SID_B = "01a24e50-82f1-7723-96f4-bbbbbbbbbbbb";
+const SID_A = "00000000-0000-4000-8000-000000000011";
+const SID_B = "00000000-0000-4000-8000-000000000012";
 
 describe("P1-1: restorableSession Codex uniqueness checks", () => {
   it("fails closed when two indexed Codex threads share the pane title and session.id is unresolved", () => {
@@ -115,7 +115,7 @@ describe("P1-1: restorableSession Codex uniqueness checks", () => {
     expect(restorableSession(live, dupNames, [live])).toBeNull();
   });
 
-  it("accepts a resolved session.id whose indexed title matches the live pane title", () => {
+  it("rejects a retained session.id when duplicate indexed titles make the current Codex thread ambiguous", () => {
     const dupNames = new Map<string, string>([
       [SID_A, "Shared coordinator thread"],
       [SID_B, "Shared coordinator thread"],
@@ -130,7 +130,7 @@ describe("P1-1: restorableSession Codex uniqueness checks", () => {
         terminalTitle: "Shared coordinator thread | repo",
       },
     };
-    expect(restorableSession(live, dupNames, [live])).toBe(SID_A);
+    expect(restorableSession(live, dupNames, [live])).toBeNull();
   });
 
   it("returns the unique pane-verified match and ignores another pane's herdr.agentSession", () => {
@@ -169,6 +169,8 @@ interface FakePane {
   name?: string | null;
   session?: string | null;
   programs?: string[] | null;
+  cwd?: string | null;
+  foreground_cwd?: string | null;
 }
 
 function makePlacementOps(opts: {
@@ -177,7 +179,7 @@ function makePlacementOps(opts: {
   panes?: FakePane[];
   paneEnv?: CoordinatorPaneOps["paneEnv"];
 }) {
-  const workspaces = opts.workspaces ?? [{ workspace_id: "w6", label: "Transport" }];
+  const workspaces = opts.workspaces ?? [{ workspace_id: "w6", label: "Demo" }];
   const tabs = opts.tabs ?? [
     { tab_id: "w6:t1", workspace_id: "w6", label: COORDINATOR_TAB_LABEL },
     { tab_id: "w6:t5", workspace_id: "w6", label: "workers" },
@@ -195,7 +197,13 @@ function makePlacementOps(opts: {
     listPanes: async (ws) =>
       panes
         .filter((p) => ws === null || p.pane_id.startsWith(`${ws}:`))
-        .map((p) => ({ pane_id: p.pane_id, tab_id: p.tab_id, agent: p.agent })),
+        .map((p) => ({
+          pane_id: p.pane_id,
+          tab_id: p.tab_id,
+          agent: p.agent,
+          cwd: p.cwd === undefined ? "/repo" : p.cwd,
+          foreground_cwd: p.foreground_cwd,
+        })),
     getAgent: async (id) => {
       const p = panes.find((x) => x.pane_id === id);
       if (!p?.agent) return null;
@@ -206,18 +214,18 @@ function makePlacementOps(opts: {
       return p ? (p.programs === undefined ? ["-zsh"] : p.programs) : null;
     },
     ...(opts.paneEnv ? { paneEnv: opts.paneEnv } : {}),
-    createTab: async (workspaceId, label, _cwd, env) => {
+    createTab: async (workspaceId, label, cwd, env) => {
       calls.createTab.push({ workspaceId, label, env });
       const paneId = `${workspaceId}:pNEWTAB`;
-      panes.push({ pane_id: paneId, tab_id: `${workspaceId}:tNEW`, agent: null });
+      panes.push({ pane_id: paneId, tab_id: `${workspaceId}:tNEW`, agent: null, cwd: cwd ?? "/repo" });
       return { root_pane: { pane_id: paneId } };
     },
-    splitTargetPane: async (paneId, _cwd, env) => {
+    splitTargetPane: async (paneId, cwd, env) => {
       splitSeq++;
       const createdPaneId = `w6:pSPLIT${splitSeq}`;
       calls.split.push({ paneId, env, createdPaneId });
       const target = panes.find((p) => p.pane_id === paneId);
-      panes.push({ pane_id: createdPaneId, tab_id: target?.tab_id ?? "w6:t1", agent: null });
+      panes.push({ pane_id: createdPaneId, tab_id: target?.tab_id ?? "w6:t1", agent: null, cwd: cwd ?? "/repo" });
       return { pane_id: createdPaneId };
     },
     createWorkspacePane: async (_cwd, label, env, tabLabel) => {
@@ -337,11 +345,11 @@ describe("P2-1: restoreAndRebindCoordinator confirms binding before reporting re
       agent: "codex",
       agent_status: "idle",
       focused: false,
-      name: "coord-transport",
-      terminal_title_stripped: "Coordinate lineage transport | repo",
+      name: "coord-demo",
+      terminal_title_stripped: "Coordinate demo project | repo",
       agent_session: null,
     });
-    const names = new Map([[SID_A, "Coordinate lineage transport"]]);
+    const names = new Map([[SID_A, "Coordinate demo project"]]);
     const rows = reg.reconcile([mainRaw, coordRaw], T0, true, { codexNames: names });
     const { views, rows: finalRows } = finalizeKeys([mainRaw, coordRaw], rows);
     const applied = applyRegistry(views, finalRows);

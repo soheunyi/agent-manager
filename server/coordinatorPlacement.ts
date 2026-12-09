@@ -1,4 +1,5 @@
-import { startWorkerWithRetries, WORKERS_TAB_LABEL } from "./dispatch.ts";
+import path from "node:path";
+import { startWorkerWithRetries } from "./dispatch.ts";
 import { startInFreshShell } from "./herdr.ts";
 import { coordinatorHerdrKind } from "./roleDefaults.ts";
 
@@ -9,14 +10,20 @@ export const COORDINATOR_TAB_LABEL = "coordinator";
 export interface CoordinatorPaneOps {
   listWorkspaces: () => Promise<{ workspace_id: string; label?: string | null }[]>;
   listTabs: (workspaceId: string | null) => Promise<{ tab_id: string; workspace_id: string; label: string }[]>;
-  listPanes: (workspaceId: string | null) => Promise<{ pane_id: string; tab_id: string; agent: string | null }[]>;
+  listPanes: (workspaceId: string | null) => Promise<{
+    pane_id: string;
+    tab_id: string;
+    agent: string | null;
+    cwd?: string | null;
+    foreground_cwd?: string | null;
+  }[]>;
   /** The agent herdr reports in the pane, or null for a bare shell. */
   getAgent: (paneId: string) => Promise<{ agent?: string | null; name?: string | null; agent_session?: { value: string } | null } | null>;
   /** Program names (argv[0] base names) of the pane's foreground processes, or null if unknown. */
   foregroundPrograms: (paneId: string) => Promise<string[] | null>;
   /**
    * Verified shell environment of an existing pane (or null if unknown/unverified).
-   * When present, pane reuse for non-empty `input.env` (e.g. AGY_CLI_AUTO_COMPACT_OVERRIDE)
+   * Pane reuse for non-empty `input.env` (e.g. AGY_CLI_AUTO_COMPACT_OVERRIDE)
    * requires every requested key/value to match.
    */
   paneEnv?: (paneId: string) => Promise<Record<string, string> | null>;
@@ -93,15 +100,38 @@ export class CoordinatorStillRunningError extends Error {
 }
 
 const PROGRAM_KIND: Record<string, string> = { claude: "claude", codex: "codex", agy: "agy", "agy-cli": "agy", antigravity: "agy" };
+const SHELL_PROGRAMS = new Set(["sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh", "csh", "ash", "nu", "elvish", "xonsh", "pwsh"]);
 
 /** The agent kind a foreground program or herdr kind string refers to, or undefined for a shell or another program. */
 function programKind(program: string): string | undefined {
   return PROGRAM_KIND[(program.split("/").pop() ?? program).toLowerCase()];
 }
 
-/** True only when foreground process info was readable AND contains no agent process. Fails closed on null. */
+function isShellProgram(program: string): boolean {
+  const base = (program.split("/").pop() ?? program).replace(/^-+/, "").toLowerCase();
+  return SHELL_PROGRAMS.has(base);
+}
+
+/** True only when foreground process info was readable AND only idle shell(s) occupy the foreground. Fails closed on null or busy commands (e.g. editors). */
 function isKnownBareShell(programs: string[] | null): boolean {
-  return programs !== null && !programs.some((p) => programKind(p) !== undefined);
+  return programs !== null && programs.every((p) => isShellProgram(p));
+}
+
+function normalizeDir(dir: string | null | undefined): string | null {
+  if (!dir) return null;
+  const trimmed = dir.trim();
+  return trimmed ? path.resolve(trimmed) : null;
+}
+
+/** True when no cwd was requested, or the pane's current working directory matches `requestedCwd`. Fails closed when unknown. */
+function paneMatchesCwd(
+  pane: { cwd?: string | null; foreground_cwd?: string | null },
+  requestedCwd: string | null,
+): boolean {
+  const want = normalizeDir(requestedCwd);
+  if (!want) return true;
+  const actual = normalizeDir(pane.foreground_cwd || pane.cwd);
+  return actual !== null && actual === want;
 }
 
 /** True when `candidate` is `base` with a `retryWorkerName` `-r<n>` suffix (accounting for 32-char truncation). */
@@ -154,12 +184,14 @@ export function previousCoordinatorOf(current: {
 }
 
 /**
- * Chooses the pane for a new coordinator. A coordinator never goes into the workers tab:
- * 1. The previous coordinator's pane, when it is a bare shell outside the workers tab (and has the needed shell env).
- * 2. A free pane in the workspace's "coordinator" tab (when no fresh shell env is needed), else a split of that tab.
+ * Chooses the pane for a new coordinator. A coordinator always lands in the "coordinator" tab:
+ * 1. The previous coordinator's pane, when it is an idle shell in the workspace's "coordinator" tab
+ *    with the requested working directory and verified shell env.
+ * 2. A free idle shell in the workspace's "coordinator" tab with the requested cwd (when no fresh shell env is needed), else a split of that tab.
  * 3. A new "coordinator" tab in the workstream's workspace.
- * 4. A new workspace when the workstream has none.
- * Throws CoordinatorStillRunningError when the previous coordinator still runs in its pane.
+ * 4. A new workspace with a "coordinator" tab when the workstream has none.
+ * Throws CoordinatorStillRunningError when the previous coordinator still runs in its pane or when
+ * occupancy of its existing pane cannot be conclusively verified.
  */
 export async function coordinatorPane(ops: CoordinatorPaneOps, input: CoordinatorPaneInput): Promise<CoordinatorPanePick> {
   const prev = input.previous;
@@ -167,8 +199,15 @@ export async function coordinatorPane(ops: CoordinatorPaneOps, input: Coordinato
   const allPanes = prev?.pane ? await ops.listPanes(null) : [];
   const prevPane = prev?.pane ? allPanes.find((p) => p.pane_id === prev.pane) : undefined;
   let reusePrev = false;
+  let prevStoppedNoAgent = false;
   if (prev?.pane && prevPane) {
-    const occupant = await ops.getAgent(prevPane.pane_id).catch(() => null);
+    let occupantKnown = true;
+    let occupant: { agent?: string | null; name?: string | null; agent_session?: { value: string } | null } | null = null;
+    try {
+      occupant = await ops.getAgent(prevPane.pane_id);
+    } catch {
+      occupantKnown = false;
+    }
     if (occupant?.agent) {
       const sameName = !!prev.name && !!occupant.name && sameNameFamily(prev.name, occupant.name);
       const sameSession = !!prev.session && occupant.agent_session?.value === prev.session;
@@ -181,16 +220,25 @@ export async function coordinatorPane(ops: CoordinatorPaneOps, input: Coordinato
       if (sameName || sameSession || couldBeSameCoordinator) {
         throw new CoordinatorStillRunningError(prevPane.pane_id, `herdr lists ${occupant.agent} ${occupant.name ?? ""}`.trim());
       }
-      // Another agent took the pane over: leave it alone.
+      // Another distinct agent took the pane over: leave it alone.
     } else {
       if (prevPane.agent && prevKind && (programKind(prevPane.agent) ?? prevPane.agent) === prevKind) {
         throw new CoordinatorStillRunningError(prevPane.pane_id, `herdr lists ${prevPane.agent}`);
       }
       const programs = await ops.foregroundPrograms(prevPane.pane_id).catch(() => null);
-      if (prevKind && (programs ?? []).some((p) => programKind(p) === prevKind)) {
+      if (programs === null) {
+        // Require a conclusive occupancy check before replacing a coordinator whose pane still exists.
+        throw new CoordinatorStillRunningError(
+          prevPane.pane_id,
+          occupantKnown
+            ? "could not inspect foreground processes to confirm the previous coordinator stopped"
+            : "could not inspect the pane's agent or foreground processes",
+        );
+      }
+      if (prevKind && programs.some((p) => programKind(p) === prevKind)) {
         throw new CoordinatorStillRunningError(prevPane.pane_id, `a ${prev.kind} process is in the foreground`);
       }
-      // Fail closed when foreground processes cannot be read: never treat an unknown pane as a bare shell.
+      prevStoppedNoAgent = !prevPane.agent && !programs.some((p) => programKind(p) !== undefined);
       reusePrev = !prevPane.agent && isKnownBareShell(programs);
     }
   }
@@ -200,32 +248,19 @@ export async function coordinatorPane(ops: CoordinatorPaneOps, input: Coordinato
     spaces.find((w) => input.workspaceId && w.workspace_id === input.workspaceId) ??
     spaces.find((w) => input.workspaceName && w.label === input.workspaceName);
 
-  // If the new coordinator requires pane-creation env (e.g. agy's AGY_CLI_AUTO_COMPACT_OVERRIDE), only
-  // reuse prevPane when its shell environment is verified to match; otherwise split/create a fresh pane.
+  // If the new coordinator requires pane-creation env (e.g. agy's AGY_CLI_AUTO_COMPACT_OVERRIDE),
+  // fail closed unless the pane's shell environment is verified to match.
   const needsPaneEnv = Object.keys(input.env).length > 0;
   let canReusePrevEnv = !needsPaneEnv;
-  if (needsPaneEnv && reusePrev && prevPane) {
-    if (ops.paneEnv) {
-      const actualEnv = await ops.paneEnv(prevPane.pane_id).catch(() => null);
-      canReusePrevEnv = actualEnv !== null && Object.entries(input.env).every(([k, v]) => actualEnv[k] === v);
-    } else {
-      // Legacy callers/mocks without paneEnv fall back to previous-kind check; production wires paneEnv.
-      canReusePrevEnv = prevKind === "agy";
-    }
+  if (needsPaneEnv && reusePrev && prevPane && ops.paneEnv) {
+    const actualEnv = await ops.paneEnv(prevPane.pane_id).catch(() => null);
+    canReusePrevEnv = actualEnv !== null && Object.entries(input.env).every(([k, v]) => actualEnv[k] === v);
   }
 
-  if (reusePrev && prevPane && canReusePrevEnv) {
-    // Fail closed when tabs cannot be listed or the pane's tab is unknown: never risk reusing a workers-tab pane.
-    const tabs = await ops.listTabs(null).catch(() => null);
-    const tab = tabs?.find((t) => t.tab_id === prevPane.tab_id);
-    if (tab && tab.label !== WORKERS_TAB_LABEL) {
-      return { pane: prevPane.pane_id, where: "the previous coordinator's pane", reused: true };
-    }
-  }
-
-  // When moving away from a verified bare-shell previous pane (e.g. out of the legacy workers tab or
-  // because agy needs a fresh env pane), herdr may still retain the old coordinator launch name on it.
-  const staleNamePanes = reusePrev && prevPane ? [prevPane.pane_id] : [];
+  // When moving away from a previous pane verified to hold no live agent (e.g. out of a legacy
+  // workers/advisory-board tab, wrong cwd, busy shell, or agy env mismatch), herdr may still retain
+  // the old coordinator launch name on that terminal.
+  const staleNamePanes = prevStoppedNoAgent && prevPane ? [prevPane.pane_id] : [];
   const staleField = staleNamePanes.length > 0 ? { staleNamePanes } : {};
 
   if (!found) {
@@ -242,11 +277,17 @@ export async function coordinatorPane(ops: CoordinatorPaneOps, input: Coordinato
   const wsLabel = found.label || found.workspace_id;
   const tabs = await ops.listTabs(found.workspace_id);
   const coordTab = tabs.find((t) => t.workspace_id === found.workspace_id && t.label === COORDINATOR_TAB_LABEL);
+
+  if (reusePrev && prevPane && canReusePrevEnv && coordTab && prevPane.tab_id === coordTab.tab_id && paneMatchesCwd(prevPane, input.cwd)) {
+    return { pane: prevPane.pane_id, where: "the previous coordinator's pane", reused: true };
+  }
+
   if (coordTab) {
     const tabPanes = (await ops.listPanes(found.workspace_id)).filter((p) => p.tab_id === coordTab.tab_id);
     if (!needsPaneEnv) {
       for (const p of tabPanes) {
         if (p.agent) continue;
+        if (!paneMatchesCwd(p, input.cwd)) continue;
         if (!isKnownBareShell(await ops.foregroundPrograms(p.pane_id).catch(() => null))) continue;
         return {
           pane: p.pane_id,

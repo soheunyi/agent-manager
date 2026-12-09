@@ -9,22 +9,22 @@ import { restorableSession, restorePreviousCoordinator, type RestoreOps } from "
 import { HerdrError } from "../server/herdr.ts";
 import { retryWorkerName } from "../server/dispatch.ts";
 
-const SID = "01a24e50-82f1-7723-96f4-f0f8cb734a23";
-const NAMES = new Map([[SID, "Coordinate lineage transport"]]);
+const SID = "00000000-0000-4000-8000-000000000001";
+const NAMES = new Map([[SID, "Coordinate demo project"]]);
 
 describe("restorableSession", () => {
   it("accepts a codex session whose thread name matches the live pane title", () => {
-    const live = { kind: "codex", herdr: { agentSession: SID, terminalTitle: "Coordinate lineage transport | single_cell_readings" } };
+    const live = { kind: "codex", herdr: { agentSession: SID, terminalTitle: "Coordinate demo project | demo_repo" } };
     expect(restorableSession(live, NAMES)).toBe(SID);
   });
 
   it("rejects a codex session when the title is the herdr launch name (what a stopped record keeps)", () => {
-    const stopped = { kind: "codex", herdr: { agentSession: SID, terminalTitle: "coord-transport-with-lineage-t" } };
+    const stopped = { kind: "codex", herdr: { agentSession: SID, terminalTitle: "coord-demo-project-alpha" } };
     expect(restorableSession(stopped, NAMES)).toBeNull();
   });
 
   it("rejects a codex session whose thread is unknown", () => {
-    const live = { kind: "codex", herdr: { agentSession: SID, terminalTitle: "Coordinate lineage transport | x" } };
+    const live = { kind: "codex", herdr: { agentSession: SID, terminalTitle: "Coordinate demo project | x" } };
     expect(restorableSession(live, new Map())).toBeNull();
   });
 
@@ -53,7 +53,7 @@ function ops(over: Partial<RestoreOps> & { starts?: { name: string; kind: string
   };
 }
 
-const INPUT = { pane: "w6:pE", kind: "codex", baseName: "coord-transport-with-lineage-t", args: ["resume", SID] };
+const INPUT = { pane: "w6:pE", kind: "codex", baseName: "coord-demo-project-alpha", args: ["resume", SID] };
 
 describe("restorePreviousCoordinator", () => {
   it("resumes the previous session in its own pane with the same kind", async () => {

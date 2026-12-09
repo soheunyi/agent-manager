@@ -64,7 +64,7 @@ import {
   type CoordinatorPaneOps,
   type PreviousCoordinator,
 } from "./coordinatorPlacement.ts";
-import { restorableSession, restoreAndRebindCoordinator } from "./coordinatorRestore.ts";
+import { restorableSession, restoreAndRebindCoordinator, rotationLaunchBaseName } from "./coordinatorRestore.ts";
 import { codexThreadNames } from "./codexThreads.ts";
 import { readClaudeAppSessions } from "./sources/claudeApp.ts";
 import { sendCodexDirect } from "./codexDirect.ts";
@@ -311,15 +311,11 @@ async function refresh(): Promise<void> {
     dispatchRuntime.followRotatedSessions();
     // Places (4.15): no herdr pane labels are read or written any more; the idea map and the
     // workstream's stored coordinator place every agent.
-    // herdr agents that exited stay visible as "stopped" for AM_MAX_AGE_HOURS (workstream threads always),
-    // so their workers keep their place in the tree. They are not reconciled: herdr no longer lists them.
-    const threadIds = new Set(registry.threadRows().map((r) => r.id));
-    const stoppedRows = new Map(registry.recentlyStoppedHerdr(now - MAX_AGE_MS).map((r) => [r.id, r]));
-    for (const id of threadIds) {
-      const r = registry.get(id);
-      if (r && r.source === "herdr" && r.ended_at !== null) stoppedRows.set(r.id, r);
-    }
-    const stopped = [...stoppedRows.values()].map((r) => {
+    // herdr agents that exited stay visible as "stopped" for AM_MAX_AGE_HOURS (workstream threads and
+    // bound coordinators always), so their workers and provider defaults stay intact. They are not
+    // reconciled: herdr no longer lists them.
+    const liveIds = new Set([...rows.values()].map((r) => r.id));
+    const stopped = registry.retainedStoppedHerdr(now - MAX_AGE_MS, liveIds).map((r) => {
       const v = stoppedHerdrView(r);
       rows.set(v.key, r);
       return v;
@@ -1415,6 +1411,7 @@ async function rotateCoordinator(
   let newAgentId: string | null = null;
   let resetDone = false;
   let restoreSid: string | null = null;
+  const launchBaseName = rotationLaunchBaseName(ws.name, current.herdr?.name);
   const reason = opts.reason?.trim() || (opts.automatic ? "automatic rotation" : "manual rotation");
   try {
     const wsIdeas = (snapshot.ideas ?? []).filter((i) => i.workstreamId === ws.id);
@@ -1451,7 +1448,7 @@ async function rotateCoordinator(
     await refresh(); // Observe the shell before the next launch can reuse its pane.
     const name = await startWorkerWithRetries(
       (candidate) => startAgent(pane, candidate, kind, coordinatorLaunchArgs(roleDefaults, kind), HERDR_SOCKET),
-      roleAgentName("coord", ws.name),
+      launchBaseName,
       pane,
     );
 
@@ -1506,7 +1503,7 @@ async function rotateCoordinator(
     // The reset stopped the coordinator but no fresh one took over: resume the old session in place,
     // same kind and pane, rather than leave the workstream without a coordinator. Skip if binding already changed.
     if (resetDone && !newAgentId && registry.getWorkstream(ws.id)?.coordinator_id === current.id) {
-      const note = await restoreAfterFailedRotation(ws.id, ws.name, current.id, pane, kind, restoreSid);
+      const note = await restoreAfterFailedRotation(ws.id, launchBaseName, current.id, pane, kind, restoreSid);
       detail += `; ${note}`;
     }
     if (opts.automatic || newAgentId || resetDone) {
@@ -1526,7 +1523,7 @@ async function rotateCoordinator(
  * session in the same pane (same kind) when the pane is a bare shell and the session was verified
  * before the reset. Keeps or rebinds coordinator_id to the resumed agent. Returns a note for the alert.
  */
-async function restoreAfterFailedRotation(wsId: string, wsName: string, previousId: string, pane: string, kind: string, sid: string | null): Promise<string> {
+async function restoreAfterFailedRotation(wsId: string, baseName: string, previousId: string, pane: string, kind: string, sid: string | null): Promise<string> {
   const base = sid ? resumeArgs(kind, sid) : null;
   const args = base ? [...base, ...compactArgs(kind, roleDefaults.coordinator[kind as RoleKind]?.compactAt)] : null;
   const result = await restoreAndRebindCoordinator(
@@ -1548,7 +1545,7 @@ async function restoreAfterFailedRotation(wsId: string, wsName: string, previous
       pause: () => new Promise((r) => setTimeout(r, 500)),
       maxRefreshAttempts: 10,
     },
-    { previousId, pane, kind, baseName: roleAgentName("coord", wsName), sid, args },
+    { previousId, pane, kind, baseName, sid, args },
   );
   return result.note;
 }

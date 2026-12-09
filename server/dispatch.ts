@@ -1053,9 +1053,21 @@ export async function startWorkerWithRetries(
       return name;
     } catch (err) {
       if (attempt > STALE_NAME_RETRIES || !nameTakenOnlyByPanes(err, allowedPanes)) throw err;
-      name = retryWorkerName(baseName, attempt);
+      name = nextRetryName(baseName, attempt);
     }
   }
+}
+
+/** Increments an existing `-r<n>` suffix instead of stacking `-r1-r1`, keeping names within 32 chars. */
+function nextRetryName(baseName: string, attempt: number): string {
+  const m = baseName.match(/^(.*)-r(\d+)$/);
+  if (m && m[1] && m[2]) {
+    const start = Number(m[2]);
+    if (Number.isSafeInteger(start) && start >= 0) {
+      return retryWorkerName(m[1], start + attempt);
+    }
+  }
+  return retryWorkerName(baseName, attempt);
 }
 
 /**

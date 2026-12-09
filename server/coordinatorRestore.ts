@@ -1,7 +1,18 @@
 import type { AgentView } from "../shared/types.ts";
 import { codexPaneSession, titleName } from "./codexThreads.ts";
 import { startWorkerWithRetries } from "./dispatch.ts";
-import { startInFreshShell } from "./herdr.ts";
+import { roleAgentName, startInFreshShell } from "./herdr.ts";
+
+/**
+ * Starting launch name for rotating or restoring a live coordinator in place: keeps the verified
+ * pre-reset herdr name when valid so a coordinator moved to a suffixed name (for example `coord-ws-r1`
+ * while an old pane still holds `coord-ws`) never collides with the old pane during rotation or rollback.
+ */
+export function rotationLaunchBaseName(wsName: string, currentHerdrName: string | null | undefined): string {
+  const existing = currentHerdrName?.trim();
+  if (existing && /^[a-z][a-z0-9_-]{0,31}$/.test(existing)) return existing;
+  return roleAgentName("coord", wsName);
+}
 
 /** What rotation knows about the live coordinator before it resets the pane. */
 export interface LiveCoordinatorIdentity {
@@ -33,20 +44,24 @@ function toCodexView(agent: LiveCoordinatorIdentity, fallbackPaneId: string): Ag
 
 /**
  * The session a failed rotation may resume, verified while the coordinator still runs; null when it
- * cannot be verified. herdr's Codex session ID can name another thread (all Codex agents share one
- * daemon), and thread titles are not unique. For Codex, we accept either a resolved `session.id`
- * whose indexed thread name matches the live pane title, or a unique, pane-verified match from
- * `codexPaneSession` (unique in `session_index.jsonl` and unique across live herdr Codex panes).
- * Otherwise we fail closed. The check must happen before the reset: a stopped coordinator keeps only
- * its herdr launch name as title, which never matches.
+ * cannot be verified.
+ * - Honors rejected/unknown identities (`sessionUnknown: true` or reconciled `session: null`) for all
+ *   kinds so a rejected raw `herdr.agentSession` (such as an unverified agy session) is never resumed.
+ * - For Codex, the pane title is the only current corroboration (all Codex panes share one daemon),
+ *   so we always require a unique, pane-verified current match from `codexPaneSession` across both
+ *   `session_index.jsonl` and live herdr Codex panes; if a reconciled `session.id` is also present,
+ *   it must agree with the current unique match. Otherwise we fail closed.
  */
 export function restorableSession(
   live: LiveCoordinatorIdentity,
   codexNames: ReadonlyMap<string, string>,
   liveAgents?: readonly LiveCoordinatorIdentity[],
 ): string | null {
-  if (live.stopped) return null;
+  if (live.stopped || live.sessionUnknown) return null;
   if (live.kind !== "codex") {
+    // When reconcile explicitly produced `session: null` (rejected/unverified raw session), do not
+    // fall back to the raw `herdr.agentSession`.
+    if (live.session === null) return null;
     const sid = [live.session?.id, live.herdr?.agentSession].find((s): s is string => typeof s === "string" && s.length > 0);
     return sid ?? null;
   }
@@ -58,14 +73,9 @@ export function restorableSession(
     return null;
   }
 
-  // Resolved session ID: verify its indexed thread name still matches this pane's live title.
-  const resolvedId = !live.sessionUnknown && typeof live.session?.id === "string" && live.session.id.length > 0 ? live.session.id : null;
-  if (resolvedId) {
-    const expected = codexNames.get(resolvedId)?.trim();
-    return expected && expected === actual ? resolvedId : null;
-  }
-
-  // No resolved session ID: require a unique match across both session_index.jsonl and live Codex panes.
+  // Always verify uniqueness of the current Codex pane title across session_index.jsonl and live panes:
+  // a retained reconciled session.id must not bypass uniqueness if the pane switched to another thread
+  // sharing the same title.
   const liveView = toCodexView(live, "<coordinator-pane>");
   let pool: AgentView[];
   if (liveAgents) {
@@ -82,7 +92,11 @@ export function restorableSession(
     pool = [liveView];
   }
   const match = codexPaneSession(liveView, pool, codexNames);
-  return match.status === "matched" ? match.sessionId : null;
+  if (match.status !== "matched") return null;
+
+  const resolvedId = typeof live.session?.id === "string" && live.session.id.length > 0 ? live.session.id : null;
+  if (resolvedId && resolvedId !== match.sessionId) return null;
+  return match.sessionId;
 }
 
 /** The herdr calls a restore needs. Injected so tests can run without herdr. */
@@ -135,6 +149,7 @@ export interface RestoredAgentCandidate {
   id: string;
   kind: string;
   stopped?: unknown;
+  sessionUnknown?: boolean;
   location?: { kind: string; paneId?: string } | null;
   session?: { id: string } | null;
   herdr?: { paneId: string; name?: string | null; agentSession?: string | null } | null;
@@ -142,9 +157,9 @@ export interface RestoredAgentCandidate {
 
 /**
  * Matches the live agent in `pane` corresponding to the coordinator just resumed by
- * `restorePreviousCoordinator`. Matches by herdr launch name first (always present once
- * `waitReady` sees `expectedName`), then reconciled `session.id`, then `herdr.agentSession`,
- * so Codex panes and fresh registry rows without `herdr.agentSession` still rebind.
+ * `restorePreviousCoordinator`. Rejects any candidate carrying contradictory identity evidence
+ * (different launch name, different reconciled session, or for non-Codex a different raw herdr
+ * session), and never matches Codex solely on raw `herdr.agentSession` (shared Codex daemon).
  */
 export function findRestoredCoordinator<T extends RestoredAgentCandidate>(
   agents: readonly T[],
@@ -154,17 +169,22 @@ export function findRestoredCoordinator<T extends RestoredAgentCandidate>(
   sid: string,
 ): T | undefined {
   const wantKind = kind === "agy-cli" ? "agy" : kind;
-  const onPane = agents.filter((a) => {
+  const consistent = agents.filter((a) => {
     if (!a.id || a.stopped) return false;
     const livePane = a.location ? (a.location.kind === "herdr" ? a.location.paneId : null) : (a.herdr?.paneId ?? null);
     if (livePane !== pane) return false;
     const aKind = a.kind === "agy-cli" ? "agy" : a.kind;
-    return aKind === wantKind;
+    if (aKind !== wantKind) return false;
+    // Reject contradictory identity evidence so a pane change after waitReady cannot bind another agent.
+    if (a.herdr?.name && a.herdr.name !== resumedName) return false;
+    if (a.session?.id && a.session.id !== sid) return false;
+    if (wantKind !== "codex" && a.herdr?.agentSession && a.herdr.agentSession !== sid) return false;
+    return true;
   });
   return (
-    onPane.find((a) => a.herdr?.name === resumedName) ??
-    onPane.find((a) => a.session?.id === sid) ??
-    onPane.find((a) => a.herdr?.agentSession === sid)
+    consistent.find((a) => a.herdr?.name === resumedName) ??
+    consistent.find((a) => !a.sessionUnknown && a.session?.id === sid) ??
+    (wantKind !== "codex" ? consistent.find((a) => !a.sessionUnknown && a.session !== null && a.herdr?.agentSession === sid) : undefined)
   );
 }
 
