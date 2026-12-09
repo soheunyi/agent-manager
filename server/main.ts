@@ -55,8 +55,8 @@ import {
   startAgent,
 } from "./herdr.ts";
 import { collect, finalizeKeys, herdrAgentToView, livePaneOf, stoppedHerdrView } from "./snapshot.ts";
-import { coordinatorPane, CoordinatorStillRunningError, type CoordinatorPaneOps, type PreviousCoordinator } from "./coordinatorPlacement.ts";
-import { restorableSession, restorePreviousCoordinator, type RestoreOps } from "./coordinatorRestore.ts";
+import { coordinatorPane, CoordinatorStillRunningError, previousCoordinatorOf, type CoordinatorPaneOps, type PreviousCoordinator } from "./coordinatorPlacement.ts";
+import { restorableSession, restoreAndRebindCoordinator } from "./coordinatorRestore.ts";
 import { codexThreadNames } from "./codexThreads.ts";
 import { readClaudeAppSessions } from "./sources/claudeApp.ts";
 import { sendCodexDirect } from "./codexDirect.ts";
@@ -1273,14 +1273,7 @@ async function startCoordinator(wsId: string, product: unknown): Promise<string>
   if (current && livePaneOf(current) && !current.stopped) throw new RegistryError(409, `this workstream already has a coordinator: ${current.title}`);
   if (rotationTracker.isRotating(wsId) || startingCoordinators.has(wsId)) throw new RegistryError(409, "a coordinator for this workstream is starting already");
   startingCoordinators.add(wsId);
-  const previous: PreviousCoordinator | null = current
-    ? {
-        pane: livePaneOf(current) ?? current.stopped?.paneId ?? null,
-        kind: coordinatorHerdrKind(current.kind),
-        name: current.herdr?.name ?? null,
-        session: current.herdr?.agentSession ?? current.stopped?.agentSession ?? null,
-      }
-    : null;
+  const previous = previousCoordinatorOf(current);
   try {
     return await startCoordinatorIn(ws, kind, members, main, previous);
   } catch (err) {
@@ -1499,8 +1492,8 @@ async function rotateCoordinator(
   } catch (err) {
     let detail = err instanceof Error ? err.message : String(err);
     // The reset stopped the coordinator but no fresh one took over: resume the old session in place,
-    // same kind and pane, rather than leave the workstream without a coordinator.
-    if (resetDone && !newAgentId) {
+    // same kind and pane, rather than leave the workstream without a coordinator. Skip if binding already changed.
+    if (resetDone && !newAgentId && registry.getWorkstream(ws.id)?.coordinator_id === current.id) {
       const note = await restoreAfterFailedRotation(ws.id, ws.name, current.id, pane, kind, restoreSid);
       detail += `; ${note}`;
     }
@@ -1523,28 +1516,27 @@ async function rotateCoordinator(
  */
 async function restoreAfterFailedRotation(wsId: string, wsName: string, previousId: string, pane: string, kind: string, sid: string | null): Promise<string> {
   const base = sid ? resumeArgs(kind, sid) : null;
-  if (!sid || !base) return "the previous session could not be verified, so it was not resumed";
-  const ops: RestoreOps = {
-    getAgent: (p) => getAgent(p, HERDR_SOCKET),
-    foregroundPrograms,
-    startAgent: (p, name, k, args) => startAgent(p, name, k, args, HERDR_SOCKET),
-    waitReady: async (p, k, name) => { await waitForAgentReady(p, { expectedKind: k, expectedName: name, socketPath: HERDR_SOCKET }); },
-  };
-  try {
-    const args = [...base, ...compactArgs(kind, roleDefaults.coordinator[kind as RoleKind]?.compactAt)];
-    const r = await restorePreviousCoordinator(ops, { pane, kind, baseName: roleAgentName("coord", wsName), args });
-    if (!r.restored) return `the previous session was not resumed: ${r.why}`;
-    await refresh();
-    const agent = snapshot.agents.find((a) => livePaneOf(a) === pane && a.id && a.herdr?.agentSession === sid);
-    if (agent && agent.id !== previousId && registry.getWorkstream(wsId)?.coordinator_id === previousId) {
-      registry.setCoordinator(wsId, agent.id);
-      const entry = snapshot.workstreams?.find((w) => w.id === wsId);
-      if (entry) entry.coordinatorId = entry.orchestratorId = agent.id;
-    }
-    return `resumed the previous ${kind === "agy" ? "agy-cli" : kind} session ${sid} in ${pane}`;
-  } catch (restoreErr) {
-    return `resuming the previous session failed too (${restoreErr instanceof Error ? restoreErr.message : String(restoreErr)})`;
-  }
+  const args = base ? [...base, ...compactArgs(kind, roleDefaults.coordinator[kind as RoleKind]?.compactAt)] : null;
+  const result = await restoreAndRebindCoordinator(
+    {
+      getAgent: (p) => getAgent(p, HERDR_SOCKET),
+      foregroundPrograms,
+      startAgent: (p, name, k, a) => startAgent(p, name, k, a, HERDR_SOCKET),
+      waitReady: async (p, k, name) => { await waitForAgentReady(p, { expectedKind: k, expectedName: name, socketPath: HERDR_SOCKET }); },
+      getCoordinatorId: () => registry.getWorkstream(wsId)?.coordinator_id ?? null,
+      refresh: async () => {
+        await refresh();
+        return snapshot.agents;
+      },
+      setCoordinator: (agentId) => {
+        registry.setCoordinator(wsId, agentId);
+        const entry = snapshot.workstreams?.find((w) => w.id === wsId);
+        if (entry) entry.coordinatorId = entry.orchestratorId = agentId;
+      },
+    },
+    { previousId, pane, kind, baseName: roleAgentName("coord", wsName), sid, args },
+  );
+  return result.note;
 }
 
 /** Builds a 1-click copyable markdown handoff for rotating a workstream's Main chat. */

@@ -10,3 +10,27 @@ export function defaultCoordinatorKind(previousKind: string | null | undefined):
   if (previousKind === "agy" || previousKind === "agy-cli") return "agy-cli";
   return "claude";
 }
+
+/** A user's manual dropdown pick, scoped to the workstream and coordinator identity it was chosen for. */
+export interface CoordinatorKindPick {
+  forScope: string;
+  kind: CoordinatorStartKind;
+}
+
+/** Scope key combining workstream ID and current coordinator identity; changes invalidate stale manual picks. */
+export function coordinatorKindScope(
+  wsId: string,
+  orch: { id?: string | null; kind?: string | null } | null | undefined,
+): string {
+  return `${wsId}:${orch?.id ?? ""}:${orch?.kind ?? ""}`;
+}
+
+/** Resolves the active Start coordinator kind: keeps a manual pick only while its scope matches. */
+export function effectiveCoordinatorKind(
+  pick: CoordinatorKindPick | null,
+  wsId: string,
+  orch: { id?: string | null; kind?: string | null } | null | undefined,
+): CoordinatorStartKind {
+  if (pick && pick.forScope === coordinatorKindScope(wsId, orch)) return pick.kind;
+  return defaultCoordinatorKind(orch?.kind);
+}
