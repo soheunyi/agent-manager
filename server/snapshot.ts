@@ -102,7 +102,12 @@ export function stoppedHerdrView(row: RegistryRow): AgentView {
     status: "stopped",
     projects: row.cwd ? [row.cwd] : [],
     lastActivityAt: row.ended_at,
-    stopped: { paneId: row.pane_id, agentSession: row.agent_session, stoppedAt: row.ended_at ?? row.last_seen_at },
+    stopped: {
+      paneId: row.pane_id,
+      agentSession: row.agent_session,
+      stoppedAt: row.ended_at ?? row.last_seen_at,
+      ...(row.terminal_title ? { terminalTitle: row.terminal_title } : {}),
+    },
   };
 }
 

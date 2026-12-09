@@ -1,3 +1,4 @@
+import { coordinatorReviveBlocker } from "./health.ts";
 import type { AgentView } from "../shared/types.ts";
 import { codexPaneSession, titleName } from "./codexThreads.ts";
 import { startWorkerWithRetries } from "./dispatch.ts";
@@ -155,6 +156,7 @@ export async function restorePreviousCoordinator(ops: RestoreOps, input: Restore
 
 /** Minimal agent view fields needed to match a freshly restored coordinator after refresh. */
 export interface RestoredAgentCandidate {
+  status?: string;
   id: string;
   kind: string;
   stopped?: unknown;
@@ -179,7 +181,7 @@ export function findRestoredCoordinator<T extends RestoredAgentCandidate>(
 ): T | undefined {
   const wantKind = kind === "agy-cli" ? "agy" : kind;
   const consistent = agents.filter((a) => {
-    if (!a.id || a.stopped) return false;
+    if (!a.id || a.stopped || a.status === "stopped") return false;
     const livePane = a.location ? (a.location.kind === "herdr" ? a.location.paneId : null) : (a.herdr?.paneId ?? null);
     if (livePane !== pane) return false;
     const aKind = a.kind === "agy-cli" ? "agy" : a.kind;
@@ -198,6 +200,7 @@ export function findRestoredCoordinator<T extends RestoredAgentCandidate>(
 }
 
 export interface RestoreAfterFailedRotationOps extends RestoreOps {
+  codexThreadLoaded?: (sid: string) => Promise<boolean | null>;
   getCoordinatorId: () => string | null;
   refresh: () => Promise<readonly RestoredAgentCandidate[]>;
   setCoordinator: (agentId: string) => void;
@@ -250,7 +253,11 @@ export async function restoreAndRebindCoordinator(
         }
         return occupant;
       },
-      startAgent: (pane, name, kind, args) => {
+      startAgent: async (pane, name, kind, args) => {
+        if (kind === "codex" && ops.codexThreadLoaded) {
+          const blocked = coordinatorReviveBlocker(kind, null, await ops.codexThreadLoaded(input.sid!));
+          if (blocked) throw new RestorePaneUnavailable(blocked);
+        }
         if (ops.getCoordinatorId() !== input.previousId) throw new Error("coordinator binding changed");
         return ops.startAgent(pane, name, kind, args);
       },

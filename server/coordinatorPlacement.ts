@@ -38,6 +38,7 @@ export interface CoordinatorPaneOps {
   }[]>;
   /** The agent herdr reports in the pane, or null for a bare shell. */
   getAgent: (paneId: string) => Promise<PaneOccupant | null>;
+  isReadOnlyCodexPane?: (pane: string) => Promise<boolean>;
   /** Program names (argv[0] base names) of the pane's foreground processes, or null if unknown. */
   foregroundPrograms: (paneId: string) => Promise<string[] | null>;
   /**
@@ -87,6 +88,7 @@ export function withCoordinatorPaneEnvTracking(
 
 /** The coordinator that the new one replaces: its last pane and how herdr knew it. */
 export interface PreviousCoordinator {
+  readOnly?: boolean;
   pane: string | null;
   kind: string | null;
   name: string | null;
@@ -110,6 +112,8 @@ export interface CoordinatorPanePick {
   reused: boolean;
   /** Verified bare-shell panes (such as a moved-from legacy coordinator pane) that may still hold the old launch name in herdr. */
   staleNamePanes?: string[];
+  /** A live read-only coordinator keeps its terminal and launch name during replacement. */
+  readOnlyPane?: string;
 }
 
 /**
@@ -170,6 +174,7 @@ function sameNameFamily(a: string, b: string): boolean {
  */
 export function previousCoordinatorOf(current: {
   kind: string;
+  status?: string;
   title?: string;
   location?: { kind: string; paneId?: string } | null;
   session?: { id: string } | null;
@@ -193,7 +198,8 @@ export function previousCoordinatorOf(current: {
     pane,
     kind: coordinatorHerdrKind(current.kind),
     name: current.herdr?.name ?? stoppedName,
-    session: current.session?.id ?? current.herdr?.agentSession ?? current.stopped?.agentSession ?? null,
+    session: current.session?.id ?? current.stopped?.agentSession ?? (current.kind === "codex" ? null : current.herdr?.agentSession) ?? null,
+    ...(current.kind === "codex" && livePane && !current.stopped && current.status === "stopped" ? { readOnly: true } : {}),
   };
 }
 
@@ -212,6 +218,7 @@ export async function coordinatorPane(ops: CoordinatorPaneOps, input: Coordinato
   const prevKind = prev?.kind ? (programKind(prev.kind) ?? prev.kind) : null;
   const allPanes = prev?.pane ? await ops.listPanes(null) : [];
   const prevPane = prev?.pane ? allPanes.find((p) => p.pane_id === prev.pane) : undefined;
+  let readOnlyPane: string | undefined;
   let reusePrev = false;
   let prevStoppedNoAgent = false;
   if (prev?.pane && prevPane) {
@@ -232,7 +239,10 @@ export async function coordinatorPane(ops: CoordinatorPaneOps, input: Coordinato
       const couldBeSameCoordinator = sameKind && (!prev.name || !occupant.name || occupant.name.startsWith("coord-"));
       const sid = occupantKind === "codex" ? occupant.verifiedSessionId : occupant.agent_session?.value;
       const sameSession = sameKind && !!prev.session && sid === prev.session;
-      if (sameName || couldBeSameCoordinator || sameSession) {
+      if (prev.readOnly && occupantKind === "codex" && (occupant.name ?? null) === prev.name &&
+          !(sid && prev.session && sid !== prev.session) && await ops.isReadOnlyCodexPane?.(prevPane.pane_id)) {
+        readOnlyPane = prevPane.pane_id;
+      } else if (sameName || couldBeSameCoordinator || sameSession) {
         throw new CoordinatorStillRunningError(prevPane.pane_id, `herdr lists ${occupant.agent} ${occupant.name ?? ""}`.trim());
       }
       // Another distinct agent took the pane over: leave it alone.
@@ -279,7 +289,7 @@ export async function coordinatorPane(ops: CoordinatorPaneOps, input: Coordinato
   // workers/advisory-board tab, wrong cwd, busy shell, or agy env mismatch), herdr may still retain
   // the old coordinator launch name on that terminal.
   const staleNamePanes = prevStoppedNoAgent && prevPane ? [prevPane.pane_id] : [];
-  const staleField = staleNamePanes.length > 0 ? { staleNamePanes } : {};
+  const staleField = readOnlyPane ? { readOnlyPane } : staleNamePanes.length > 0 ? { staleNamePanes } : {};
 
   if (!found) {
     const pane = await ops.createWorkspacePane(input.cwd, input.workspaceName || null, input.env, COORDINATOR_TAB_LABEL);
@@ -304,7 +314,7 @@ export async function coordinatorPane(ops: CoordinatorPaneOps, input: Coordinato
     const tabPanes = (await ops.listPanes(found.workspace_id)).filter((p) => p.tab_id === coordTab.tab_id);
     if (!needsPaneEnv) {
       for (const p of tabPanes) {
-        if (p.agent) continue;
+        if (p.agent || p.pane_id === readOnlyPane) continue;
         if (!paneMatchesCwd(p, input.cwd)) continue;
         if (!isKnownBareShell(await ops.foregroundPrograms(p.pane_id).catch(() => null))) continue;
         return {
@@ -348,11 +358,16 @@ export async function placeAndStartCoordinator(
 ): Promise<CoordinatorPanePick & { name: string }> {
   const pick = await coordinatorPane(ops, input);
   const name = await startWorkerWithRetries(
-    (candidate) => ops.startAgent(pick.pane, candidate),
+    async (candidate) => {
+      if (pick.readOnlyPane && !await ops.isReadOnlyCodexPane?.(pick.readOnlyPane)) {
+        throw new CoordinatorStillRunningError(pick.readOnlyPane, "read-only status is no longer confirmed");
+      }
+      await ops.startAgent(pick.pane, candidate);
+    },
     coordinatorLaunchName(input.baseName, input.previous?.pane ? input.previous.name : null),
     pick.pane,
     ops.waitForShell ?? startInFreshShell,
-    pick.staleNamePanes ?? [],
+    pick.readOnlyPane ? [pick.readOnlyPane] : pick.staleNamePanes ?? [],
   );
   return { ...pick, name };
 }

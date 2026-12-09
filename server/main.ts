@@ -69,10 +69,10 @@ import { captureCoordinatorSession, replaceCoordinatorSession, stillOwnsPrevious
 import { restorableSession, restoreAndRebindCoordinator } from "./coordinatorRestore.ts";
 import { codexThreadNames } from "./codexThreads.ts";
 import { readClaudeAppSessions } from "./sources/claudeApp.ts";
-import { sendCodexDirect } from "./codexDirect.ts";
+import { codexThreadLoaded, sendCodexDirect } from "./codexDirect.ts";
 import { confirmClaudeNotice, queueCodexNotice, sendClaudeNotice, setMessageViewOrigin } from "./desktopNotice.ts";
 import { handleMessageRoute, toMessageView } from "./messageRoutes.ts";
-import { idleNoticeEvents, noticeText, coordinatorChanges, safeResumeSession, TAIL_LINES, userAlertText, workerChanges, type Batch, type CoordMemo, type WorkerEvent, type WorkerMemo } from "./health.ts";
+import { healthRefOf, idleNoticeEvents, noticeText, coordinatorChanges, safeResumeSession, TAIL_LINES, userAlertText, workerChanges, type Batch, type CoordMemo, type WorkerEvent, type WorkerMemo } from "./health.ts";
 import { readCodexAppThreads } from "./sources/codexApp.ts";
 import { readAgyAppConversations } from "./sources/agyApp.ts";
 import { createAgyCliReader, enrichAgyCliViews } from "./sources/agyCli.ts";
@@ -87,6 +87,7 @@ import { subtreeAgents } from "../shared/tree.ts";
 import { unavailableFollowed } from "./followed.ts";
 import { readUsage } from "./usage.ts";
 import { authAlertText, authAlerts, authErrorIn, mergeAuth, providerOfKind, type PaneAuth } from "./health.ts";
+import { applyReadOnlyCoordinators, codexReadOnlyIn, coordinatorReviveBlocker, coordinatorStoppedAlert } from "./health.ts";
 import { handoff, ideaAction, managerMessage, resolveAgentRef, sendIdeaToCoordinator, sendMessage, setTask, whoAmI, type ActionContext } from "./actions.ts";
 import { createDispatchRuntime, DispatchError, startWorkerWithRetries } from "./dispatch.ts";
 import { loadRoleDefaults, compactArgs, coordinatorHerdrKind, coordinatorLaunchArgs, coordinatorPaneEnv, type RoleKind } from "./roleDefaults.ts";
@@ -401,6 +402,9 @@ async function refresh(): Promise<void> {
   const followedMissing = followedUnavailable.length;
   // Synchronous read of cached remote host state (probes run asynchronously off this 5 s loop).
   const remoteInventory = remoteMonitor.isConfigured ? remoteMonitor.getSnapshot(now) : undefined;
+  // Detection reads herdr's own status; the snapshot then shows a read-only coordinator as stopped.
+  const herdrAgents = agents;
+  agents = applyReadOnlyCoordinators(agents, readOnlyCoordinators);
   const next: Snapshot = {
     generatedAt: now,
     agents,
@@ -425,6 +429,7 @@ async function refresh(): Promise<void> {
   await dispatchRuntime.syncLiveLaunchArgs(next, rawHerdrAgents).catch(() => undefined);
   notifyAuth(next);
   notifyCoordinators(next, now);
+  void checkReadOnlyCoordinators(herdrAgents, workstreams, now);
   notificationDispatcher.scheduleSync(next);
   if (raw.health.some((h) => h.source === "herdr" && h.ok)) {
     const tabs = await listTabs(null, HERDR_SOCKET).catch(() => []);
@@ -493,28 +498,29 @@ function notifyCoordinators(s: Snapshot, now: number): void {
         const k = places.of(a).kind;
         return k === "main" || k === "idea";
       })
-      .map(refOf),
+      .map((a) => healthRefOf(a, s.agents)),
   );
   const w = workerChanges(workerMemo, s.agents, wsList, s.ideas ?? [], now);
   workerMemo = w.memo;
   const b = idleNoticeEvents(workerBatch, w.events, s.agents, wsList, now, threadRefs);
   workerBatch = b.held;
   for (const [wsId, events] of b.ready) {
+    const fresh = w.events.get(wsId) ?? [];
     if (rotationTracker.isRotating(wsId) || deliveringNotices.has(wsId)) {
       workerBatch.set(wsId, { since: now, events });
+      if (fresh.length) b.dispatchOnly.set(wsId, fresh);
       continue;
     }
     deliveringNotices.add(wsId);
-    void sendWorkerNotice(s, wsId, events, now)
+    void sendWorkerNotice(s, wsId, events, now, fresh)
       .catch((err) => console.error("worker notice failed:", err))
       .finally(() => deliveringNotices.delete(wsId));
   }
+  for (const [wsId, events] of b.dispatchOnly) {
+    void dispatchRuntime.onWorkerTurnEvents(s, wsId, events, now)
+      .catch((err) => console.error("dispatch drain failed:", err));
+  }
   for (const [wsId, evs] of w.events) {
-    if (!b.ready.has(wsId)) {
-      void dispatchRuntime
-        .onWorkerTurnEvents(s, wsId, evs, now)
-        .catch((err) => console.error("dispatch drain failed:", err));
-    }
     const ws = wsList.find((x) => x.id === wsId);
     for (const e of evs) if (e.kind === "blocked" && ws) void alertMain(s, ws, userAlertText(ws.name, e.ref, `worker${e.label ? ` "${e.label}"` : ""}`));
   }
@@ -571,11 +577,11 @@ function notifyAuth(s: Snapshot): void {
   }
 }
 
-async function sendWorkerNotice(s: Snapshot, wsId: string, events: WorkerEvent[], now: number): Promise<void> {
+async function sendWorkerNotice(s: Snapshot, wsId: string, events: WorkerEvent[], now: number, fresh: WorkerEvent[]): Promise<void> {
   const ws = (s.workstreams ?? []).find((x) => x.id === wsId);
   const orch = ws?.coordinatorId ? s.agents.find((a) => a.id === ws.coordinatorId) : undefined;
   const orchPane = orch ? livePaneOf(orch) : null;
-  if (!orch || !orchPane || orch.stopped) return; // coordinatorChanges handles a stopped coordinator.
+  if (!orch || !orchPane || orch.stopped || orch.status === "stopped") return; // coordinatorChanges handles a stopped coordinator.
   const tails = new Map<string, string>();
   const auth = new Map<string, { provider: string; reason: string }>();
   for (const e of events) {
@@ -591,9 +597,11 @@ async function sendWorkerNotice(s: Snapshot, wsId: string, events: WorkerEvent[]
   }
   const freshUsage = mergeAuth(s.usage ?? [], paneAuth);
   paneAuth = freshUsage.pane;
-  void dispatchRuntime
-    .onWorkerTurnEvents({ ...s, usage: freshUsage.usage }, wsId, events, now, tails)
-    .catch((err) => console.error("dispatch drain failed:", err));
+  // Held notices can arrive after their worker's slot has already been reused.
+  if (fresh.length) {
+    void dispatchRuntime.onWorkerTurnEvents({ ...s, usage: freshUsage.usage }, wsId, fresh, now, tails)
+      .catch((err) => console.error("dispatch drain failed:", err));
+  }
   const text = noticeText(events, tails, auth);
   const log = (outcome: "submitted" | "error", error: string | null) =>
     registry.logMessage({ from_agent_id: null, to_agent_id: orch.id, text, sent_at: now, via: "am", outcome, error });
@@ -618,12 +626,16 @@ async function alertMain(s: Snapshot, ws: WorkstreamView, text: string): Promise
 
 /** Resumes a stopped coordinator once, in its old pane when free, without moving the user's focus. */
 async function reviveCoordinator(s: Snapshot, ws: WorkstreamView, orch: AgentView, first: boolean, ref: string): Promise<void> {
-  const fail = (why: string) =>
-    alertMain(s, ws, `[Agent Manager] ${ws.name}: the coordinator ${ref} stopped and ${why}. Tell the user to start it again on the workstream card (Start coordinator) or with Open.`);
+  const fail = (why: string) => alertMain(s, ws, coordinatorStoppedAlert(ws.name, ref, why));
+  const readOnly = (orch.id && readOnlyCoordinators.get(orch.id)?.reason) || null;
+  if (readOnly) return void fail(coordinatorReviveBlocker(orch.kind, readOnly, null)!);
   if (!first) return void fail("stopped again after the server resumed it once");
   const target = openTarget(orch, new Map(s.agents.map((a) => [a.key, a])));
   const sid = safeResumeSession(orch);
   if (!target || target.kind !== "resume" || !sid) return void fail("cannot be resumed automatically (no verified session ID)");
+  // Issue #74: a resume while Codex Desktop holds the thread's writer lock only opens a read-only chat.
+  const blocked = orch.kind === "codex" ? coordinatorReviveBlocker(orch.kind, null, await codexThreadLoaded(sid)) : null;
+  if (blocked) return void fail(blocked);
   try {
     // Keep the coordinator's compact limit across a revive: a flag for Claude and Codex, pane env for agy.
     const base = resumeArgs(orch.kind, sid);
@@ -634,6 +646,57 @@ async function reviveCoordinator(s: Snapshot, ws: WorkstreamView, orch: AgentVie
   } catch (err) {
     await fail(`the server could not resume it (${err instanceof Error ? err.message : String(err)})`);
   }
+}
+
+/** Coordinator panes that show Codex's read-only banner (issue #74). Applied to the next snapshot. */
+let readOnlyCoordinators = new Map<string, { pane: string; reason: string }>();
+const readOnlyChecks = new Map<string, number>();
+const READ_ONLY_CHECK_MS = 15_000;
+
+/**
+ * Reads the pane of each live Codex coordinator that is not working, at most every READ_ONLY_CHECK_MS, and
+ * records whether it shows a read-only banner. `agents` must carry herdr's statuses, before the override.
+ */
+async function checkReadOnlyCoordinators(agents: AgentView[], workstreams: WorkstreamView[], now: number): Promise<void> {
+  if (checkingReadOnly) return; // A slower earlier check would otherwise overwrite this one's result.
+  checkingReadOnly = true;
+  try {
+    await readOnlyPass(agents, workstreams, now);
+  } finally {
+    checkingReadOnly = false;
+  }
+}
+let checkingReadOnly = false;
+
+async function readOnlyPass(agents: AgentView[], workstreams: WorkstreamView[], now: number): Promise<void> {
+  const next = new Map<string, { pane: string; reason: string }>();
+  const reads: Promise<void>[] = [];
+  for (const ws of workstreams) {
+    const orch = ws.coordinatorId ? agents.find((a) => a.id === ws.coordinatorId) : undefined;
+    const pane = orch ? livePaneOf(orch) : null;
+    if (!orch || !pane || orch.stopped || orch.kind !== "codex" || orch.status === "working" || orch.status === "blocked") continue;
+    const known = readOnlyCoordinators.get(orch.id);
+    if (now - (readOnlyChecks.get(pane) ?? 0) < READ_ONLY_CHECK_MS) {
+      if (known?.pane === pane) next.set(orch.id, known);
+      continue;
+    }
+    readOnlyChecks.set(pane, now);
+    reads.push(
+      readAgent(pane, 40, HERDR_SOCKET)
+        .then((tail) => {
+          const reason = codexReadOnlyIn(tail);
+          if (reason) next.set(orch.id, { pane, reason });
+        })
+        .catch(() => {
+          if (known?.pane === pane) next.set(orch.id, known);
+        }),
+    );
+  }
+  await Promise.all(reads);
+  const changed = next.size !== readOnlyCoordinators.size || [...next].some(([id, v]) => readOnlyCoordinators.get(id)?.pane !== v.pane);
+  for (const [id, v] of next) if (!readOnlyCoordinators.has(id)) console.log(`coordinator ${v.pane} shows a read-only Codex chat: ${v.reason}`);
+  readOnlyCoordinators = next;
+  if (changed) scheduleRefresh();
 }
 
 /** Adoptions that failed (for example a cycle), so each is logged once instead of every refresh. */
@@ -1276,7 +1339,7 @@ async function startCoordinator(wsId: string, product: unknown): Promise<string>
   // "The" coordinator: one per workstream. A running herdr one blocks a new start; a stopped one or one
   // in a desktop app (no herdr route) is replaced.
   const current = snapshot.agents.find((a) => a.id && a.id === ws.coordinatorId);
-  if (current && livePaneOf(current) && !current.stopped) throw new RegistryError(409, `this workstream already has a coordinator: ${current.title}`);
+  if (current && livePaneOf(current) && !current.stopped && current.status !== "stopped") throw new RegistryError(409, `this workstream already has a coordinator: ${current.title}`);
   if (rotationTracker.isRotating(wsId) || startingCoordinators.has(wsId)) throw new RegistryError(409, "a coordinator for this workstream is starting already");
   startingCoordinators.add(wsId);
   const previous = previousCoordinatorOf(current);
@@ -1301,6 +1364,7 @@ const coordinatorPaneOps: CoordinatorPaneOps = withCoordinatorPaneEnvTracking({
   listWorkspaces: () => listWorkspaces(HERDR_SOCKET),
   listTabs: (workspaceId) => listTabs(workspaceId, HERDR_SOCKET),
   listPanes: (workspaceId) => listPanes(workspaceId, HERDR_SOCKET),
+  isReadOnlyCodexPane: async (pane) => !!codexReadOnlyIn(await readAgent(pane, 40, HERDR_SOCKET)),
   getAgent: async (paneId) => coordinatorPaneOccupant(paneId, await listAgents(HERDR_SOCKET), codexThreadNames()),
   foregroundPrograms,
   createTab: (workspaceId, label, cwd, env) => createTab(workspaceId, label, cwd, false, HERDR_SOCKET, env),
@@ -1530,6 +1594,7 @@ async function restoreAfterFailedRotation(wsId: string, previous: CoordinatorSes
   const args = [...previous.args, ...compactArgs(kind, roleDefaults.coordinator[kind as RoleKind]?.compactAt)];
   const result = await restoreAndRebindCoordinator(
     {
+      codexThreadLoaded,
       getAgent: (p) => getAgent(p, HERDR_SOCKET),
       foregroundPrograms,
       startAgent: (p, name, k, a) => {
