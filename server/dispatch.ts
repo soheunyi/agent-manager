@@ -4,7 +4,8 @@
 import { execFile } from "node:child_process";
 import type { AgentStatus, AgentView, IdeaView, ProviderUsage, Snapshot, WorkstreamView } from "../shared/types.ts";
 import { placeIndex } from "../shared/places.ts";
-import { cleanTail, finalReplyFromTail, healthRefOf, TAIL_LINES, type WorkerEvent } from "./health.ts";
+import { evaluateUsage, shouldDowngradeHeavy, type UsageEvaluation } from "../shared/usageScore.ts";
+import { cleanTail, finalReplyFromTail, healthRefOf, readyWorkerReply, workerPaneNeedsInput, TAIL_LINES, type WorkerEvent } from "./health.ts";
 export { finalReplyFromTail } from "./health.ts";
 import {
   HerdrError,
@@ -20,7 +21,8 @@ import {
   type HerdrTab,
   type ResetPaneOptions,
 } from "./herdr.ts";
-import { mainWorkspace } from "./open.ts";
+import { matchLiveResumeSession, safeResumeSession } from "./health.ts";
+import { mainWorkspace, resumeArgs } from "./open.ts";
 import { effortArgs, roleContextArgs } from "./roleDefaults.ts";
 import { RegistryError, type Registry } from "./registry.ts";
 import { herdrProduct, livePaneOf } from "./snapshot.ts";
@@ -33,8 +35,6 @@ export const DEFAULT_WARM_WINDOW_MS = 15 * 60_000;
 export const WORKERS_TAB_LABEL = "workers";
 // Used only when no model is asked for and config/worker-defaults.json gives none; matches the light tier there.
 export const DEFAULT_AGY_MODEL = "gemini-4-hydrogen-high";
-const NULL_HEADROOM_SCORE = 50;
-const LOW_HEADROOM_THRESHOLD = 10;
 const SESSION_ROTATE_SKEW_MS = 5_000;
 const HAND_STARTED_ALERT_DEDUPE_MS = 24 * 60 * 60 * 1000;
 
@@ -66,6 +66,8 @@ export interface DispatchSlot {
   turnEnded?: boolean;
   /** True (or waitingMessages > 0) when a message is queued/waiting for this slot. */
   waitingMessage?: boolean;
+  /** A question, draft or unreadable input area prevents automatic reuse. */
+  pendingUserInput?: boolean;
   waitingMessages?: number;
   kind?: WorkerKind | string | null;
   model?: string | null;
@@ -95,6 +97,8 @@ export interface DispatchRequest {
   idea: string;
   label: string;
   followUp?: string | DispatchFollowUp | null;
+  /** Resolved by the server from a stopped, dispatched worker in this workstream. */
+  restore?: { agentId: string; sessionId: string; kind: WorkerKind; profileArgs?: string[] };
   kind?: WorkerKind | string | null;
   model?: string | null;
   /** Executor tier: "light" (default, cheaper) or "heavy" (hard tasks). Picks the default model when `model` is absent. */
@@ -109,6 +113,8 @@ export interface DispatchRequest {
 }
 
 export interface DecideDispatchInput {
+  /** Handoff captured when this follow-up first waited for capacity. */
+  queuedHandoff?: string;
   slots: readonly DispatchSlot[];
   request: DispatchRequest;
   usage: readonly ProviderUsage[];
@@ -138,18 +144,18 @@ export interface DecisionTier {
   tierDowngraded?: boolean;
 }
 
-/** The tier to apply on `kind`: heavy runs light when that provider's headroom is known and under the floor. */
+/** The tier to apply on `kind`: heavy runs light when 5h is under floor, or 7d is under floor and behind pace. */
 function resolveTier(
   askedTier: ExecutorTier | null,
   kind: WorkerKind,
-  input: Pick<DecideDispatchInput, "usage" | "defaults">,
+  input: Pick<DecideDispatchInput, "usage" | "defaults" | "now">,
   askedModel?: string | null,
 ): Required<DecisionTier> {
   if (askedTier !== "heavy") return { tier: "light", tierDowngraded: false };
   const targetModel = normalizeModel(askedModel) ?? normalizeModel(input.defaults?.heavy?.[kind]?.model);
-  const headroom = effectiveHeadroom(input.usage.find((u) => u.provider === kind), targetModel);
   const floor = input.defaults?.heavyMinHeadroom ?? DEFAULT_HEAVY_MIN_HEADROOM;
-  return headroom !== null && headroom < floor ? { tier: "light", tierDowngraded: true } : { tier: "heavy", tierDowngraded: false };
+  const downgrade = shouldDowngradeHeavy(input.usage.find((u) => u.provider === kind), input.now, floor, targetModel);
+  return downgrade ? { tier: "light", tierDowngraded: true } : { tier: "heavy", tierDowngraded: false };
 }
 
 function normalizeTier(tier: unknown): ExecutorTier | null {
@@ -180,6 +186,7 @@ export type DispatchDecision = DecisionTier & (
     }
   | {
       action: "queue";
+      needsFreePane?: true;
       reason: string;
       handoff?: string;
     });
@@ -296,7 +303,7 @@ export function isSlotAvailable(slot: DispatchSlot): boolean {
   if (slot.dispatchStarted === false) return false;
   if (slot.state !== "idle" && slot.state !== "done") return false;
   if (slot.turnEnded === false) return false;
-  if (slot.waitingMessage || (slot.waitingMessages ?? 0) > 0) return false;
+  if (slot.pendingUserInput || slot.waitingMessage || (slot.waitingMessages ?? 0) > 0) return false;
   return true;
 }
 
@@ -334,31 +341,38 @@ export function buildDispatchPrompt(brief: string, handoff?: string | null): str
   return h ? `${b}\n\n${h}` : b;
 }
 
-function isGeminiModel(model: string | null | undefined): boolean {
-  const m = normalizeModel(model);
-  return !m || m.toLowerCase().startsWith("gemini");
+function candidateModel(
+  kind: WorkerKind,
+  askedKind: WorkerKind | null,
+  askedTier: ExecutorTier | null,
+  askedModel: string | null | undefined,
+  input: Pick<DecideDispatchInput, "usage" | "defaults" | "now">,
+): string | null {
+  const providerOverridden = askedKind !== null && kind !== askedKind;
+  const effectiveAskedModel = providerOverridden ? null : normalizeModel(askedModel);
+  if (effectiveAskedModel) return effectiveAskedModel;
+  const { tier } = resolveTier(askedTier, kind, input, effectiveAskedModel);
+  return normalizeModel(input.defaults?.[tier]?.[kind]?.model);
 }
 
-function effectiveHeadroom(u: ProviderUsage | undefined, model?: string | null): number | null {
-  if (!u || u.stale) return null;
-  if (u.provider === "agy" && !isGeminiModel(model)) {
-    const other = u.windows.filter((w) => w.name.startsWith("other:") && typeof w.usedPercent === "number" && Number.isFinite(w.usedPercent));
-    if (other.length === 0) return null;
-    return 100 - Math.max(...other.map((w) => w.usedPercent));
+/** Negative when a's pool should be spent first, zero when warm-chat or provider preference breaks the tie. */
+function compareUsage(a: UsageEvaluation, b: UsageEvaluation): number {
+  if (a.underFloor !== b.underFloor) return a.underFloor ? 1 : -1;
+  if (a.underFloor && b.underFloor) {
+    const remaining = (b.tightestRemaining ?? 0) - (a.tightestRemaining ?? 0);
+    if (remaining !== 0) return remaining;
   }
-  return typeof u.headroom === "number" && Number.isFinite(u.headroom) ? u.headroom : null;
-}
-
-function usageScore(u: ProviderUsage | undefined, model?: string | null): number {
-  const h = effectiveHeadroom(u, model);
-  return h ?? NULL_HEADROOM_SCORE;
+  return b.score - a.score;
 }
 
 function selectProvider(
   askedKind: WorkerKind | null,
   usage: readonly ProviderUsage[],
   preferredTieKinds: readonly WorkerKind[],
+  now: number,
   askedModel?: string | null,
+  defaults?: ExecutorDefaults,
+  askedTier?: ExecutorTier | null,
 ): WorkerKind {
   const byProvider = new Map<WorkerKind, ProviderUsage>();
   for (const u of usage) byProvider.set(u.provider, u);
@@ -373,11 +387,16 @@ function selectProvider(
     throw new DispatchError(503, "all_providers_auth_error", "no provider is available: all providers have a sign-in error");
   }
 
+  const evalInput = { usage, defaults, now };
+  const evalFor = (kind: WorkerKind) => {
+    const model = candidateModel(kind, askedKind, askedTier ?? null, askedModel, evalInput);
+    return evaluateUsage(byProvider.get(kind), now, model);
+  };
+
   const bestAlternative = (preferred: readonly WorkerKind[]): WorkerKind => {
+    const evals = new Map(eligible.map((kind) => [kind, evalFor(kind)]));
     const sorted = [...eligible].sort((a, b) => {
-      const aScore = usageScore(byProvider.get(a), a === askedKind ? askedModel : null);
-      const bScore = usageScore(byProvider.get(b), b === askedKind ? askedModel : null);
-      const diff = bScore - aScore;
+      const diff = compareUsage(evals.get(a)!, evals.get(b)!);
       if (diff !== 0) return diff;
       const aPref = preferred.indexOf(a);
       const bPref = preferred.indexOf(b);
@@ -394,9 +413,8 @@ function selectProvider(
   if (askedKind) {
     const askedUsage = byProvider.get(askedKind);
     const askedAuth = Boolean(askedUsage?.authError);
-    const askedHeadroom = effectiveHeadroom(askedUsage, askedModel);
-    const underTen = askedHeadroom !== null && askedHeadroom < LOW_HEADROOM_THRESHOLD;
-    if (!askedAuth && !underTen) {
+    const askedEv = evalFor(askedKind);
+    if (!askedAuth && !askedEv.underFloor) {
       return askedKind;
     }
     return bestAlternative([askedKind, ...preferredTieKinds]);
@@ -411,14 +429,14 @@ function reviewProvider(input: DecideDispatchInput, tier: ExecutorTier | null): 
     const usage = input.usage.find((u) => u.provider === kind);
     const applied = resolveTier(tier, kind, input).tier;
     const model = input.defaults?.[applied]?.[kind]?.model;
-    const headroom = usage?.authError ? null : effectiveHeadroom(usage, model);
-    return { kind, headroom, ready: headroom !== null && headroom >= LOW_HEADROOM_THRESHOLD };
+    const ev = usage?.authError ? null : evaluateUsage(usage, input.now, model);
+    return { kind, ev, ready: ev !== null && ev.known && !ev.underFloor };
   });
   const alternatives = pools.filter((p) => p.kind !== author);
-  const best = alternatives.filter((p) => p.ready).sort((a, b) => b.headroom! - a.headroom!)[0];
+  const best = alternatives.filter((p) => p.ready).sort((a, b) => b.ev!.score - a.ev!.score)[0];
   if (best) return best.kind;
   const own = pools.find((p) => p.kind === author);
-  if (own?.ready && alternatives.every((p) => p.headroom !== null && p.headroom < LOW_HEADROOM_THRESHOLD)) return own.kind;
+  if (own?.ready && alternatives.every((p) => p.ev !== null && p.ev.known && p.ev.underFloor)) return own.kind;
   throw new DispatchError(409, "review_deferred", "review deferred: waiting for eligible provider usage");
 }
 
@@ -452,6 +470,12 @@ function slotLastTaskMeta(slot: DispatchSlot): { id: string | null; label: strin
   };
 }
 
+function matchesSession(target: string, kind: string | null | undefined, session?: string | null): boolean {
+  if (!session) return false;
+  const product = herdrProduct(kind ?? null);
+  return target === session || target === `${product}:${session}` || (product === "agy-cli" && target === `agy:${session}`);
+}
+
 function findFollowUpSlot(slots: readonly DispatchSlot[], f: DispatchFollowUp): DispatchSlot | null {
   // A pane, session or label can match stopped records of earlier workers too (a reused pane keeps them),
   // so every lookup prefers a live slot and falls back to the first stopped one.
@@ -465,7 +489,7 @@ function findFollowUpSlot(slots: readonly DispatchSlot[], f: DispatchFollowUp): 
     if (!t) return null;
     return (
       slotForPane(slots, t) ??
-      find((s) => Boolean(s.sessionId) && s.sessionId === t) ??
+      find((s) => matchesSession(t, s.kind, s.sessionId)) ??
       find((s) => Boolean(s.agentId) && s.agentId === t) ??
       find((s) => {
         const meta = slotLastTaskMeta(s);
@@ -480,7 +504,7 @@ function findFollowUpSlot(slots: readonly DispatchSlot[], f: DispatchFollowUp): 
     if (m) return m;
   }
   if (f.sessionId) {
-    const m = find((s) => s.sessionId === f.sessionId);
+    const m = find((s) => matchesSession(f.sessionId!, s.kind, s.sessionId));
     if (m) return m;
   }
   if (f.task) {
@@ -495,6 +519,39 @@ function findFollowUpSlot(slots: readonly DispatchSlot[], f: DispatchFollowUp): 
     if (m) return m;
   }
   return byExact(f.target);
+}
+
+/** A stopped notice can outlive its open dispatch record. Match only this workstream's workers. */
+export function stoppedRestoreTarget(
+  request: DispatchRequest,
+  agents: readonly AgentView[],
+  history: readonly DispatchedWorkerRow[],
+  slots: readonly DispatchSlot[],
+  workstreamId: string,
+): DispatchRequest["restore"] {
+  const follow = normalizeFollowUp(request.followUp);
+  if (!follow) return;
+  const target = (follow.sessionId || follow.target || follow.pane || follow.label || follow.task)?.trim();
+  if (!target) return;
+  const live = findFollowUpSlot(slots.filter(slot => slot.state !== "stopped"), follow);
+  if (live) return;
+  const ids = new Set(history.filter(row => row.workstream_id === workstreamId).map(row => row.agent_id));
+  const stopped = agents.filter(a => a.stopped && ids.has(a.id));
+  const exact = stopped.filter(a => a.id === target || a.key === target || matchesSession(target, a.kind, safeResumeSession(a)));
+  const matches = exact.length ? exact : stopped.filter(a => a.ideaLabel === request.label &&
+    (a.ideaId ?? workstreamId) === request.idea && (a.ideaLabel === target || a.stopped!.paneId === target));
+  if (!matches.length) return;
+  if (matches.length !== 1) throw new DispatchError(409, "ambiguous_restore", "use the specific stopped worker ID");
+  const original = matches[0]!;
+  const kind = normalizeWorkerKind(original.kind);
+  const sessionId = safeResumeSession(original);
+  if (!kind || !sessionId || !resumeArgs(kind, sessionId)) {
+    if (follow.sessionId || (original.key === target && target !== original.id)) {
+      throw new DispatchError(409, "unknown_session", `cannot verify that session; use followUp:${JSON.stringify(original.id)} to continue in a fresh worker with a handoff`);
+    }
+    return;
+  }
+  return { agentId: original.id, sessionId, kind };
 }
 
 function chooseAvailableSlot(
@@ -539,6 +596,10 @@ function chooseAvailableSlot(
   });
 
   return ranked[0]!;
+}
+
+function freePaneQueueReason(cap: number): string {
+  return `Follow-up needs a free pane. At the worker cap (${cap}), wait for a worker to exit so the follow-up can start in a free pane.`;
 }
 
 /**
@@ -589,45 +650,28 @@ function decideDispatchCore(input: DecideDispatchInput, tierOut: { value?: Requi
   const followUpSlot = followUp ? findFollowUpSlot(dispatchSlots, followUp) : null;
   const followUpIdentity = followUpSlot ? slotIdentity(followUpSlot) : null;
 
-  // Check warm follow-up first: available, idle < 15 min, healthy provider, and no kind/model mismatch.
-  if (followUp && followUpSlot && isSlotAvailable(followUpSlot) && followUpSlot.idleSince !== null) {
-    const elapsed = Math.max(0, input.now - followUpSlot.idleSince);
-    if (elapsed < warmWindowMs && followUpIdentity?.kind) {
-      const slotKind = followUpIdentity.kind;
-      const byProvider = new Map(input.usage.map((u) => [u.provider, u]));
-      const slotUsage = byProvider.get(slotKind);
-      const slotAuthError = Boolean(slotUsage?.authError);
-
-      // If no kind was asked and the warm slot's provider is healthy, keep its kind (preserve warm cache).
-      const effectiveAskedKind = askedKind ?? slotKind;
-      // An asked tier counts like an asked model: escalating to heavy must not land back in a light chat.
-      const tierModel =
-        askedModel === null && askedTier !== null && input.defaults
-          ? normalizeModel(input.defaults[resolveTier(askedTier, slotKind, input).tier]?.[slotKind]?.model)
-          : null;
-      const wantedModel = askedModel ?? tierModel;
-      const modelMatches = wantedModel === null || followUpIdentity.model === wantedModel;
-
-      const askedPoolModel = effectiveAskedKind === slotKind ? (wantedModel ?? followUpIdentity.model) : askedModel;
-      const slotPoolModel = wantedModel ?? followUpIdentity.model;
-      const slotHeadroom = effectiveHeadroom(slotUsage, slotPoolModel);
-      const slotUnderTen = slotHeadroom !== null && slotHeadroom < LOW_HEADROOM_THRESHOLD;
-      const selectedKind = selectProvider(effectiveAskedKind, input.usage, [slotKind], askedPoolModel);
-      const kindMatches = selectedKind === slotKind;
-
-      // Keep warm chat only when provider is usable (no authError, and if under 10% no better override won).
-      if (!slotAuthError && !(slotUnderTen && selectedKind !== slotKind) && kindMatches && modelMatches) {
-        return {
-          action: "reuse-chat",
-          pane: followUpSlot.pane,
-          kind: slotKind,
-          model: followUpIdentity.model,
-        };
-      }
+  if (input.request.restore) {
+    const { kind, sessionId } = input.request.restore;
+    if (askedKind && askedKind !== kind) throw new DispatchError(409, "restore_provider", "resume requires the original provider");
+    if (input.usage.find(u => u.provider === kind)?.authError) {
+      throw new DispatchError(409, "restore_auth", "sign in to the original provider before resuming this worker");
     }
+    if (liveSlots.some(s => s.sessionId === sessionId && normalizeWorkerKind(s.kind) === kind)) {
+      throw new DispatchError(409, "session_running", "the requested session already has a live worker");
+    }
+    if (liveSlots.length >= cap) return { action: "queue", needsFreePane: true, reason: freePaneQueueReason(cap) };
+    const tier = resolveTier(askedTier, kind, input, askedModel);
+    const model = askedModel ?? (askedTier ? input.defaults?.[tier.tier]?.[kind]?.model : parseLaunchArgs(input.request.restore.profileArgs).model) ?? null;
+    if (askedTier && !model) throw new DispatchError(409, "restore_tier", "no model is configured for the requested restore tier");
+    return { action: "new-slot", kind, model, ...(askedTier ? tier : {}) };
+  }
+  // Explicit session keys request a particular conversation. Worker IDs from stopped/gone
+  // notices can still continue the task when no conversation can be verified.
+  if (followUp && (!followUpSlot || followUpSlot.state === "stopped") && !input.queuedHandoff &&
+      (followUp.sessionId || /^(claude|codex|agy(?:-cli)?):/.test(followUp.target ?? ""))) {
+    throw new DispatchError(409, "unknown_follow_up", "cannot find a verified session for this follow-up; check the worker in health");
   }
 
-  // Fresh session path (new task, cold follow-up, busy follow-up, or warm follow-up with mismatch/override).
   const availableKinds = availableSlots
     .map((s) => slotIdentity(s).kind)
     .filter((k): k is WorkerKind => k !== null);
@@ -638,7 +682,7 @@ function decideDispatchCore(input: DecideDispatchInput, tierOut: { value?: Requi
 
   const targetKind = input.request.reviewAuthor
     ? reviewProvider(input, askedTier)
-    : selectProvider(askedKind, input.usage, preferredTieKinds, askedModel);
+    : selectProvider(askedKind, input.usage, preferredTieKinds, input.now, askedModel, input.defaults, askedTier);
   // Do not carry an asked model across a provider override (e.g. Claude model name onto Codex).
   const providerOverridden = askedKind !== null && targetKind !== askedKind;
   const effectiveAskedModel = providerOverridden ? null : askedModel;
@@ -647,10 +691,37 @@ function decideDispatchCore(input: DecideDispatchInput, tierOut: { value?: Requi
   const defaultModel = normalizeModel(input.defaults?.[tier]?.[targetKind]?.model);
   const targetModel = providerOverridden ? defaultModel : (askedModel ?? defaultModel);
 
+  if (
+    followUpSlot && followUpIdentity?.kind && isSlotAvailable(followUpSlot) && followUpSlot.idleSince !== null &&
+    Math.max(0, input.now - followUpSlot.idleSince) < warmWindowMs
+  ) {
+    const { kind, model } = followUpIdentity;
+    const slotUsage = input.usage.find((u) => u.provider === kind);
+    const reuse = { action: "reuse-chat", pane: followUpSlot.pane, kind, model } as const;
+    if (!slotUsage?.authError && (askedModel === null || askedModel === model)) {
+      if (askedKind === null || askedKind === kind) {
+        const tierModel = askedTier && !askedModel ? candidateModel(kind, askedKind, askedTier, null, input) : null;
+        if (tierModel === null || tierModel === model) {
+          const warm = evaluateUsage(slotUsage, input.now, model);
+          // Keep a feasible warm chat. Below the floor it must also beat or tie the best fresh launch.
+          if (!warm.underFloor) return reuse;
+          const freshUsage = input.usage.find((u) => u.provider === targetKind);
+          if (compareUsage(warm, evaluateUsage(freshUsage, input.now, targetModel)) <= 0) return reuse;
+        }
+      } else if (targetKind === kind) {
+        // A provider override scored the launch model, so only reuse a chat that can realize that choice.
+        const launchModel = targetModel ?? (kind === "agy" ? DEFAULT_AGY_MODEL : null);
+        if (launchModel === null || launchModel === model) return reuse;
+      }
+    }
+  }
+
   let handoff: string | undefined;
   if (followUp) {
     const taskMeta = followUpSlot ? slotLastTaskMeta(followUpSlot) : null;
-    const summary = followUp.summary ?? followUpSlot?.lastSummary ?? taskMeta?.summary ?? null;
+    // A cached turn-end tail can contain text still in the user's composer.
+    const previousSummary = followUpSlot?.pendingUserInput ? null : followUpSlot?.lastSummary ?? taskMeta?.summary;
+    const summary = followUp.summary ?? previousSummary;
     const diffStat = followUp.diffStat ?? followUpSlot?.lastDiffStat ?? taskMeta?.diffStat ?? null;
     let reason: string = "follow-up";
     if (!followUpSlot || followUpSlot.state === "stopped") {
@@ -664,7 +735,7 @@ function decideDispatchCore(input: DecideDispatchInput, tierOut: { value?: Requi
     } else if (askedKind && targetKind !== followUpIdentity?.kind) {
       reason = "provider change";
     }
-    handoff = buildHandoff({
+    handoff = (!followUpSlot || (followUpSlot.state === "stopped" && !summary) ? input.queuedHandoff : undefined) ?? buildHandoff({
       summary,
       diffStat,
       fromPane: followUpSlot?.pane ?? followUp.pane ?? null,
@@ -674,8 +745,9 @@ function decideDispatchCore(input: DecideDispatchInput, tierOut: { value?: Requi
     });
   }
 
+  const needsFreePane = Boolean(followUp && (!followUpSlot || followUpSlot.state === "stopped"));
   const chosen = chooseAvailableSlot(
-    availableSlots,
+    needsFreePane ? [] : availableSlots,
     targetKind,
     targetModel,
     followUpSlot?.pane ?? null,
@@ -704,7 +776,8 @@ function decideDispatchCore(input: DecideDispatchInput, tierOut: { value?: Requi
 
   return {
     action: "queue",
-    reason: `workstream at worker cap (${cap}) with no free slot`,
+    ...(needsFreePane ? { needsFreePane: true as const } : {}),
+    reason: needsFreePane ? freePaneQueueReason(cap) : `workstream at worker cap (${cap}) with no free slot`,
     ...(handoff !== undefined ? { handoff } : {}),
   };
 }
@@ -718,6 +791,8 @@ export interface QueuedDispatch {
   actorId?: string | null;
   handoff?: string;
   enqueuedAt: number;
+  waitingForSignIn?: WorkerKind;
+  waitingForWorkerInput?: boolean;
 }
 
 export class DispatchQueue {
@@ -980,6 +1055,7 @@ export interface StartInPaneInput {
   ideaId: string;
   label: string;
   replaceExisting: boolean;
+  restore?: DispatchRequest["restore"];
   expectedOccupant?: {
     agentId?: string | null;
     kind?: WorkerKind | null;
@@ -1011,6 +1087,7 @@ export interface AssignWorkerInput {
   agentId?: string | null;
   sessionId?: string | null;
   replacedAgentIds?: readonly string[];
+  profileArgs?: string[];
   workstreamId: string;
   ideaId: string;
   label: string;
@@ -1021,6 +1098,10 @@ export interface AssignWorkerInput {
 }
 
 export interface DispatchExecutor {
+  /** Same clock used to timestamp registry status events during startup. */
+  now?: () => number;
+  notifyDropped?: (item: QueuedDispatch, error: string) => Promise<void>;
+  verifyRestore?(restore: NonNullable<DispatchRequest["restore"]>, idea: string): void;
   splitWorkerPane(input: SplitWorkerPaneInput): Promise<{ paneId: string } | string>;
   verifyOccupant?(input: VerifyOccupantInput): Promise<void>;
   startInPane(input: StartInPaneInput): Promise<StartInPaneResult | void>;
@@ -1034,24 +1115,40 @@ const STALE_NAME_RETRIES = 3;
 /**
  * Starts a worker agent and returns the name it got. A pane that was just split can still be
  * loading its shell, so herdr refuses with agent_pane_busy: wait that out (startInFreshShell, up
- * to 5 s). A name left on the terminal by an exited agent in this same pane: retry with -r1..-r3.
+ * to 5 s). A name left on the terminal by an exited agent in this same pane (or a verified stale
+ * pane in `staleNamePanes`, such as a previous coordinator's bare shell after moving tabs): retry
+ * with -r1..-r3.
  */
 export async function startWorkerWithRetries(
   start: (name: string) => Promise<void>,
   baseName: string,
   paneId: string,
   waitForShell: (launch: () => Promise<void>) => Promise<void> = startInFreshShell,
+  staleNamePanes: readonly string[] = [],
 ): Promise<string> {
+  const allowedPanes = [paneId, ...staleNamePanes];
   let name = baseName;
   for (let attempt = 1; ; attempt++) {
     try {
       await waitForShell(() => start(name));
       return name;
     } catch (err) {
-      if (attempt > STALE_NAME_RETRIES || !nameTakenOnlyByPane(err, paneId)) throw err;
-      name = retryWorkerName(baseName, attempt);
+      if (attempt > STALE_NAME_RETRIES || !nameTakenOnlyByPanes(err, allowedPanes)) throw err;
+      name = nextRetryName(baseName, attempt);
     }
   }
+}
+
+/** Increments an existing `-r<n>` suffix instead of stacking `-r1-r1`, keeping names within 32 chars. */
+export function nextRetryName(baseName: string, attempt: number): string {
+  const m = baseName.match(/^(.*)-r(\d+)$/);
+  if (m && m[1] && m[2]) {
+    const start = Number(m[2]);
+    if (Number.isSafeInteger(start) && start >= 0) {
+      return retryWorkerName(m[1], start + attempt);
+    }
+  }
+  return retryWorkerName(baseName, attempt);
 }
 
 /**
@@ -1065,14 +1162,25 @@ export function slotForPane(slots: readonly DispatchSlot[], pane: string): Dispa
 }
 
 /**
+ * True when herdr refused a start with agent_name_taken and every holder of the name is in `paneIds`.
+ * herdr keeps an exited agent's launch name on its old terminal, so restarting in place or moving a
+ * stopped coordinator to another pane hits the stale name held by the destination or old bare shell.
+ */
+export function nameTakenOnlyByPanes(err: unknown, paneIds: readonly string[]): boolean {
+  if (!(err instanceof HerdrError) || err.code !== "agent_name_taken") return false;
+  const allowed = new Set(paneIds.filter(Boolean));
+  if (allowed.size === 0) return false;
+  const panes = [...err.message.matchAll(/pane_id=(\S+)/g)].map((m) => m[1]);
+  return panes.length > 0 && panes.every((p) => typeof p === "string" && allowed.has(p));
+}
+
+/**
  * True when herdr refused a start with agent_name_taken and every holder of the name is `paneId`
  * itself. herdr keeps a worker's name on its pane's terminal after the agent exits, so a restart
  * in place hits its own stale name.
  */
 export function nameTakenOnlyByPane(err: unknown, paneId: string): boolean {
-  if (!(err instanceof HerdrError) || err.code !== "agent_name_taken") return false;
-  const panes = [...err.message.matchAll(/pane_id=(\S+)/g)].map((m) => m[1]);
-  return panes.length > 0 && panes.every((p) => p === paneId);
+  return nameTakenOnlyByPanes(err, [paneId]);
 }
 
 /** The name for restart attempt `attempt` (1, 2, ...): the base name with a numbered suffix, at most 32 characters. */
@@ -1110,6 +1218,7 @@ export type DispatchRunResult =
   | {
       status: "dispatched";
       paneId: string;
+      agentId: string | null;
       decision: Exclude<DispatchDecision, { action: "queue" }>;
     }
   | {
@@ -1146,6 +1255,7 @@ export interface SlotReservation {
    * existing pane). Held conservatively as unavailable and counted toward cap until cleared.
    */
   status: "busy" | "failed_occupied";
+  restorePhase?: "unassigned" | "assigned";
   kind: WorkerKind;
   model: string | null;
   launchArgs: string[];
@@ -1176,8 +1286,7 @@ export interface SlotReservation {
  *    - The pane was observed `"working"`/`"blocked"` after reservation (`observedWorking = true`) and
  *      later reports `"idle"` or `"done"` with `turnEnded !== false` and no waiting message.
  *    - The pane reports `"idle"` or `"done"` (with `turnEnded !== false`, no waiting message) and its
- *      `idleSince` strictly advances past `baseline.idleSince` (or `> reservedAt` when `baseline.idleSince`
- *      was null / it is a `new-slot`).
+ *      `idleSince` is later than both the reservation timestamp and the original idle observation.
  * 3. Conservative `"failed_occupied"` reservations from partial executor failures follow the same fresh
  *    observation release rules (recovery to post-failure idle/done, stopped, or closed), or can be
  *    cleared explicitly via `release(workstreamId, paneId)` after external pane cleanup.
@@ -1250,6 +1359,30 @@ export class DispatchCoordinator {
     return deleted;
   }
 
+  /** Recheck failed launches whose occupancy cannot be determined from the dispatch rows. */
+  async reconcileRestorePanes(
+    wsId: string, rows: readonly DispatchedWorkerRow[], slots: readonly DispatchSlot[],
+    occupiedPanes: () => Promise<ReadonlySet<string>>,
+  ): Promise<void> {
+    const uncertain: SlotReservation[] = [];
+    for (const res of this.workstreamReservations.get(wsId)?.values() ?? []) {
+      if (res.restorePhase === "unassigned") {
+        uncertain.push(res);
+      } else if (res.restorePhase === "assigned") {
+        if (!rows.some(row => row.agent_id === res.agentId)) this.release(wsId, res.pane);
+        else if (!slots.some(s => s.pane === res.pane && s.agentId === res.agentId && s.state !== "stopped")) uncertain.push(res);
+      }
+    }
+    if (!uncertain.length) return;
+    const occupied = await occupiedPanes().catch(() => null);
+    if (!occupied) return; // Retry on the next refresh. An unavailable inventory cannot prove a pane is free.
+    for (const res of uncertain) {
+      if (!occupied.has(res.pane) && this.workstreamReservations.get(wsId)?.get(res.pane) === res) {
+        this.release(wsId, res.pane);
+      }
+    }
+  }
+
   /** Updates a busy reservation's tracked agent/session when its worker rotates session in place. */
   rebindReservationAgent(paneId: string, fromAgentId: string, toAgentId: string, toSessionId: string | null): void {
     for (const map of this.workstreamReservations.values()) {
@@ -1271,11 +1404,18 @@ export class DispatchCoordinator {
       return freshSlots.map((s) => ({ ...s }));
     }
 
-    const byPane = new Map(freshSlots.map((s) => [s.pane, s]));
     const overlaid = new Map<string, DispatchSlot>();
 
     for (const [pane, res] of [...map.entries()]) {
-      const snap = byPane.get(pane);
+      const snap = res.restorePhase === "assigned"
+        ? freshSlots.find(s => s.pane === pane && s.agentId === res.agentId)
+        : slotForPane(freshSlots, pane);
+      if (res.restorePhase === "unassigned" || (res.restorePhase === "assigned" && snap?.state === "stopped")) {
+        // A restore can resurrect the same row in the same pane. Its pre-launch stopped
+        // snapshot can recur during this drain. Only fresh inventory proves that it exited.
+        overlaid.set(pane, this.reservationAsSlot(res, snap ?? null));
+        continue;
+      }
       if (!snap) {
         if (!res.isNewSlot || res.observedInSnapshot) {
           // Existing or previously-observed pane is no longer listed -> closed/removed.
@@ -1302,10 +1442,8 @@ export class DispatchCoordinator {
 
       if (snap.state === "idle" || snap.state === "done") {
         const turnReady = snap.turnEnded !== false && !snap.waitingMessage && (snap.waitingMessages ?? 0) === 0;
-        const advancedPastBaseline =
-          res.baseline?.idleSince != null
-            ? snap.idleSince !== null && snap.idleSince > res.baseline.idleSince
-            : snap.idleSince !== null && snap.idleSince > res.reservedAt;
+        const idleBaseline = Math.max(res.reservedAt, res.baseline?.idleSince ?? res.reservedAt);
+        const advancedPastBaseline = snap.idleSince !== null && snap.idleSince > idleBaseline;
 
         if (turnReady && (res.observedWorking || advancedPastBaseline)) {
           map.delete(pane);
@@ -1319,11 +1457,8 @@ export class DispatchCoordinator {
 
     if (map.size === 0) this.workstreamReservations.delete(workstreamId);
 
-    const effective: DispatchSlot[] = freshSlots.map((s) => overlaid.get(s.pane) ?? { ...s });
-    for (const [pane, slot] of overlaid) {
-      if (!byPane.has(pane)) effective.push(slot);
-    }
-    return effective;
+    // Count the reservation once even if the pane also has rows from earlier workers.
+    return [...freshSlots.filter(s => !overlaid.has(s.pane)).map(s => ({ ...s })), ...overlaid.values()];
   }
 
   private reservationAsSlot(res: SlotReservation, snap: DispatchSlot | null): DispatchSlot {
@@ -1367,7 +1502,7 @@ export class DispatchCoordinator {
       request: DispatchRequest;
       now: number;
     },
-  ): Promise<string> {
+  ): Promise<{ paneId: string; agentId: string | null }> {
     if (decision.action === "reuse-chat") {
       const raw = slotForPane(ctx.rawSlots, decision.pane);
       const rawId = raw ? slotIdentity(raw) : null;
@@ -1411,7 +1546,7 @@ export class DispatchCoordinator {
           expectedSessionId: raw?.sessionId ?? null,
         });
       } catch (err) {
-        recordReuseFailure();
+        if (!(err instanceof DispatchError && err.code === "worker_input_pending")) recordReuseFailure();
         throw err;
       }
 
@@ -1453,8 +1588,21 @@ export class DispatchCoordinator {
         observedWorking: false,
         baseline,
       });
-      return decision.pane;
+      return { paneId: decision.pane, agentId: raw?.agentId ?? null };
     }
+
+    const restore = ctx.request.restore;
+    const args = restore ? resumeArgs(restore.kind, restore.sessionId) : [];
+    if (!args) throw new DispatchError(409, "invalid_session", "invalid worker resume session");
+    let profileArgs: string[];
+    if (restore && !ctx.request.model && !ctx.request.tier) {
+      // Older dispatch rows predate saved profiles. Leave their model and effort to the CLI,
+      // but restore the worker's non-interactive edit mode for Antigravity.
+      profileArgs = restore.profileArgs ?? (restore.kind === "agy" ? ["--mode", "accept-edits"] : []);
+    } else {
+      profileArgs = this.launchArgsFor(decision.kind, decision.model, decision.tier);
+    }
+    args.push(...profileArgs);
 
     let paneId: string;
     let replaceExisting: boolean;
@@ -1489,8 +1637,9 @@ export class DispatchCoordinator {
     const baseline = raw
       ? { state: raw.state, idleSince: raw.idleSince, sessionId: raw.sessionId ?? null }
       : null;
-    const args = this.launchArgsFor(decision.kind, decision.model, decision.tier);
     let started: StartInPaneResult | void = undefined;
+    let assigned = false;
+    let reservedAt = ctx.now;
 
     try {
       if (replaceExisting) {
@@ -1516,6 +1665,7 @@ export class DispatchCoordinator {
         label: ctx.request.label,
         replaceExisting,
         expectedOccupant,
+        restore,
         provenance: "dispatch",
       });
 
@@ -1524,6 +1674,7 @@ export class DispatchCoordinator {
         agentId: started?.agentId ?? null,
         sessionId: started?.sessionId ?? null,
         replacedAgentIds: started?.replacedAgentIds,
+        profileArgs,
         workstreamId: ctx.workstreamId,
         ideaId: ctx.request.idea,
         label: ctx.request.label,
@@ -1533,25 +1684,30 @@ export class DispatchCoordinator {
         followUp: Boolean(ctx.request.followUp),
       });
 
+      assigned = true;
       const promptText = buildDispatchPrompt(ctx.request.brief, decision.handoff);
+      // Binding observes the new CLI idle before it receives its first prompt.
+      reservedAt = this.executor.now?.() ?? ctx.now;
       await this.executor.prompt(paneId, promptText);
     } catch (err) {
+      if (err instanceof DispatchError && (err.code === "worker_input_pending" || (restore && err.code === "restore_conflict"))) throw err;
       // Split already created a pane or startInPane already disrupted the existing pane:
       // hold a conservative reservation so concurrent/subsequent calls neither reuse it nor exceed cap.
       this.recordReservation({
         pane: paneId,
         workstreamId: ctx.workstreamId,
         status: "failed_occupied",
+        restorePhase: restore ? (assigned ? "assigned" : "unassigned") : undefined,
         kind: decision.kind,
         model: decision.model,
         launchArgs: args,
         label: ctx.request.label,
         idea: ctx.request.idea,
         agentId: started?.agentId ?? null,
-        sessionId: started?.sessionId ?? null,
-        reservedAt: ctx.now,
+        sessionId: started?.sessionId ?? restore?.sessionId ?? null,
+        reservedAt,
         isNewSlot,
-        observedInSnapshot: Boolean(raw),
+        observedInSnapshot: !restore && Boolean(raw),
         observedWorking: false,
         baseline,
       });
@@ -1562,6 +1718,7 @@ export class DispatchCoordinator {
       pane: paneId,
       workstreamId: ctx.workstreamId,
       status: "busy",
+      restorePhase: restore ? "assigned" : undefined,
       kind: decision.kind,
       model: decision.model,
       launchArgs: args,
@@ -1569,36 +1726,65 @@ export class DispatchCoordinator {
       idea: ctx.request.idea,
       agentId: started?.agentId ?? null,
       sessionId: started?.sessionId ?? null,
-      reservedAt: ctx.now,
+      reservedAt,
       isNewSlot,
-      observedInSnapshot: Boolean(raw),
+      observedInSnapshot: !restore && Boolean(raw),
       observedWorking: false,
       baseline,
     });
 
-    return paneId;
+    return { paneId, agentId: started?.agentId ?? null };
   }
 
-  private async drainUnlocked(input: DrainInput): Promise<DrainResult> {
+  private async dropQueued(item: QueuedDispatch, error: string): Promise<void> {
+    this.queue.remove(item.workstreamId, item.id);
+    await this.executor.notifyDropped?.(item, error);
+  }
+
+  private async drainUnlocked(input: DrainInput, deferred = new Set<string>()): Promise<DrainResult> {
     const dispatched: DrainResult["dispatched"] = [];
     let failed: DrainResult["failed"] = null;
 
-    while (true) {
-      const head = this.queue.peek(input.workstreamId);
-      if (!head) break;
+    for (const head of this.queue.list(input.workstreamId)) {
 
       const effectiveSlots = this.reconcile(input.workstreamId, input.slots);
-      const decision = decideDispatch({
-        slots: effectiveSlots,
-        request: head.request,
-        usage: input.usage,
-        cap: input.cap,
-        warmWindowMs: input.warmWindowMs,
-        now: input.now,
-        defaults: this.defaults,
-      });
+      let decision: DispatchDecision;
+      try {
+        if (head.request.restore) this.executor.verifyRestore?.(head.request.restore, head.request.idea);
+        decision = decideDispatch({
+          slots: effectiveSlots,
+          request: head.request,
+          queuedHandoff: head.handoff,
+          usage: input.usage,
+          cap: input.cap,
+          warmWindowMs: input.warmWindowMs,
+          now: input.now,
+          defaults: this.defaults,
+        });
+      } catch (err) {
+        if (!(err instanceof DispatchError)) throw err;
+        failed ??= { item: head, error: err.message };
+        if (err.code === "restore_auth" && head.request.restore) {
+          head.waitingForSignIn = head.request.restore.kind;
+          deferred.add(head.id);
+          continue;
+        }
+        if (err.status >= 500) break;
+        await this.dropQueued(head, err.message);
+        continue;
+      }
 
-      if (decision.action === "queue") break;
+      delete head.waitingForSignIn;
+      delete head.waitingForWorkerInput;
+      if (decision.action === "queue") {
+        if (!decision.needsFreePane) {
+          head.waitingForWorkerInput = effectiveSlots.some(slot => slot.pendingUserInput);
+          break;
+        }
+        // This job cannot use an occupied idle pane. Later jobs may use one under ordinary dispatch rules.
+        deferred.add(head.id);
+        continue;
+      }
 
       // Preserve pre-computed handoff if the queued item already built one and the live follow-up path needed one.
       const effectiveDecision =
@@ -1607,7 +1793,7 @@ export class DispatchCoordinator {
           : decision;
 
       try {
-        const paneId = await this.executeDecision(effectiveDecision, {
+        const { paneId } = await this.executeDecision(effectiveDecision, {
           workstreamId: input.workstreamId,
           workspaceId: input.workspaceId,
           workspaceName: input.workspaceName,
@@ -1616,10 +1802,20 @@ export class DispatchCoordinator {
           request: head.request,
           now: input.now,
         });
-        this.queue.shift(input.workstreamId);
+        this.queue.remove(input.workstreamId, head.id);
         dispatched.push({ item: head, paneId, decision: effectiveDecision });
       } catch (err) {
-        failed = { item: head, error: err instanceof Error ? err.message : String(err) };
+        const error = err instanceof Error ? err.message : String(err);
+        failed ??= { item: head, error };
+        if (err instanceof DispatchError && err.code === "worker_input_pending") {
+          head.waitingForWorkerInput = true;
+          break;
+        }
+        // The launch may have succeeded even if verification or prompting failed. Never replay it.
+        if (head.request.restore) {
+          await this.dropQueued(head, error);
+          continue;
+        }
         break;
       }
     }
@@ -1633,6 +1829,7 @@ export class DispatchCoordinator {
 
   async dispatch(input: DispatchRunInput): Promise<DispatchRunResult> {
     return await this.withWorkstreamLock(input.workstreamId, async () => {
+      const deferred = new Set<string>();
       // Drain waiting FIFO items first if capacity/slots became available before handling the new arrival.
       if (this.queue.size(input.workstreamId) > 0) {
         await this.drainUnlocked({
@@ -1645,17 +1842,12 @@ export class DispatchCoordinator {
           cap: input.cap,
           warmWindowMs: input.warmWindowMs,
           now: input.now,
-        });
+        }, deferred);
       }
+      const waitingAhead = this.queue.list(input.workstreamId).some(item => !deferred.has(item.id));
 
       const effectiveSlots = this.reconcile(input.workstreamId, input.slots);
-      if (input.request.reviewAuthor) {
-        const activeReviews = effectiveSlots.filter((slot) =>
-          slot.state !== "stopped" && !isSlotAvailable(slot) && slotLastTaskMeta(slot).label?.startsWith("review-pr-"));
-        if (activeReviews.length >= 2) {
-          throw new DispatchError(409, "review_deferred", "review deferred: two review workers are active");
-        }
-      }
+      if (input.request.restore) this.executor.verifyRestore?.(input.request.restore, input.request.idea);
       const decision = decideDispatch({
         slots: effectiveSlots,
         request: input.request,
@@ -1666,13 +1858,13 @@ export class DispatchCoordinator {
         defaults: this.defaults,
       });
 
-      // The next wake retries reviews. Never enqueue one or split a new pane for it.
-      if (input.request.reviewAuthor && (decision.action !== "fresh-session" || this.queue.size(input.workstreamId) > 0)) {
-        throw new DispatchError(409, "review_deferred", "review deferred: waiting for a free dispatched pane");
+      // The review ledger retries on wake. Keep one queue entry per head and respect older work.
+      if (input.request.reviewAuthor && (decision.action === "queue" || waitingAhead)) {
+        throw new DispatchError(409, "review_deferred", "review deferred: waiting for worker capacity");
       }
 
       // Keep strict FIFO order if prior queued items are still waiting ahead of this arrival.
-      if (decision.action === "queue" || this.queue.size(input.workstreamId) > 0) {
+      if (decision.action === "queue" || waitingAhead) {
         const queuedDecision: Extract<DispatchDecision, { action: "queue" }> =
           decision.action === "queue"
             ? decision
@@ -1682,10 +1874,13 @@ export class DispatchCoordinator {
                 ...("handoff" in decision && decision.handoff !== undefined ? { handoff: decision.handoff } : {}),
               };
         const queued = this.queue.enqueue(input.workstreamId, input.request, input.now, queuedDecision.handoff);
+        if (!queuedDecision.needsFreePane && effectiveSlots.some(slot => slot.pendingUserInput)) {
+          queued.waitingForWorkerInput = true;
+        }
         return { status: "queued", decision: queuedDecision, queued };
       }
 
-      const paneId = await this.executeDecision(decision, {
+      const assignment = await this.executeDecision(decision, {
         workstreamId: input.workstreamId,
         workspaceId: input.workspaceId,
         workspaceName: input.workspaceName,
@@ -1694,7 +1889,7 @@ export class DispatchCoordinator {
         request: input.request,
         now: input.now,
       });
-      return { status: "dispatched", paneId, decision };
+      return { status: "dispatched", ...assignment, decision };
     });
   }
 
@@ -1717,7 +1912,7 @@ export interface DispatchedWorkerRow {
 
 export interface DispatchRegistry {
   markDispatched(agentId: string, workstreamId: string, label: string | null, task: string | null, now?: number): void;
-  dispatchedWorkers(workstreamId?: string): DispatchedWorkerRow[];
+  dispatchedWorkers(workstreamId?: string, includeClosed?: boolean): DispatchedWorkerRow[];
   closeDispatched(agentId: string, now?: number): void;
 }
 
@@ -1731,7 +1926,7 @@ export function dispatchRegistryOf(reg: Registry): DispatchRegistry | null {
     return {
       markDispatched: (agentId, workstreamId, label, task, now) =>
         candidate.markDispatched!(agentId, workstreamId, label, task, now),
-      dispatchedWorkers: (workstreamId) => candidate.dispatchedWorkers!(workstreamId),
+      dispatchedWorkers: (workstreamId, includeClosed) => candidate.dispatchedWorkers!(workstreamId, includeClosed),
       closeDispatched: (agentId, now) => candidate.closeDispatched!(agentId, now),
     };
   }
@@ -1878,6 +2073,7 @@ export interface DispatchRuntimeHerdr extends HerdrTabOps {
   waitForAgentReady?: (paneId: string, expectedKind: string, expectedName: string) => Promise<HerdrAgent>;
   resetPaneToShell?: (paneId: string, opts?: ResetPaneOptions) => Promise<void>;
   promptAgent: (paneId: string, text: string, socketPath?: string) => Promise<void>;
+  readWorkerScreen?: (paneId: string, socketPath?: string) => Promise<string>;
   readAgent: (paneId: string, lines: number, socketPath?: string) => Promise<string>;
 }
 
@@ -1898,6 +2094,7 @@ export interface DispatchRuntimeDeps {
   getTerminalTitles?: () => ReadonlyMap<string, string>;
   refresh: () => Promise<void>;
   scheduleRefresh: () => void;
+  sendQueueNotice?: (coordinator: AgentView, text: string) => Promise<boolean>;
   alertMain: (s: Snapshot, ws: WorkstreamView, text: string) => Promise<void>;
   readDiffStat?: (cwd: string | null) => Promise<string>;
   now?: () => number;
@@ -2001,6 +2198,36 @@ export class DispatchRuntime {
     const places = placeIndex(s.agents, s.workstreams ?? [], s.ideas ?? [], s.boardSeats ?? []);
     const workspaceId = mainWorkspace(places.members(wsId)) ?? this.wsWorkspaceIds.get(wsId) ?? null;
     return { workspaceId, workspaceName: ws?.name ?? null };
+  }
+
+  private async readWorkerSummary(pane: string, capturedTail?: string): Promise<string | null> {
+    const { herdr, socketPath } = this.deps;
+    const readHistory = () => capturedTail ?? herdr.readAgent(pane, TAIL_LINES, socketPath);
+    try {
+      if (!herdr.readWorkerScreen) return cleanTail(await readHistory());
+      const [screen, recent] = await Promise.all([
+        herdr.readWorkerScreen(pane, socketPath),
+        readHistory(),
+      ]);
+      // A notice may supply a tail captured before the visible composer was cleared.
+      // Only cache it if the captured pane also showed a completed reply and empty composer.
+      if (capturedTail !== undefined && workerPaneNeedsInput(capturedTail, capturedTail)) return null;
+      return readyWorkerReply(screen, recent);
+    } catch {
+      return null;
+    }
+  }
+
+  private async loadWorkerSummary(slot: DispatchSlot): Promise<void> {
+    const summary = await this.readWorkerSummary(slot.pane);
+    slot.pendingUserInput = Boolean(this.deps.herdr.readWorkerScreen) && summary === null;
+    slot.lastSummary ??= summary;
+  }
+
+  private async verifyWorkerInput(pane: string): Promise<void> {
+    if (this.deps.herdr.readWorkerScreen && (await this.readWorkerSummary(pane)) === null) {
+      throw new DispatchError(409, "worker_input_pending", `pane ${pane} may be waiting for user input`);
+    }
   }
 
   private async verifyLiveOccupant(input: VerifyOccupantInput): Promise<void> {
@@ -2117,11 +2344,23 @@ export class DispatchRuntime {
         `cannot corroborate live occupant of pane ${input.paneId}; failing closed`,
       );
     }
+    await this.verifyWorkerInput(input.paneId);
+  }
+
+  private verifyRestore(restore: NonNullable<DispatchRequest["restore"]>, idea: string): void {
+    const agents = this.deps.getSnapshot().agents;
+    const original = agents.find(a => a.id === restore.agentId);
+    const launchSources = [this.liveLaunchArgsSnapshot, this.launchArgsByPane];
+    if (!original?.stopped || original.ideaId !== idea || safeResumeSession(original) !== restore.sessionId ||
+        launchSources.some(args => matchLiveResumeSession(original, agents, undefined, args).kind !== "none")) {
+      throw new DispatchError(409, "restore_conflict", "the worker assignment or session changed, or the session already has a live pane");
+    }
   }
 
   private createExecutor(): DispatchExecutor {
     const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
     return {
+      now: this.now,
       splitWorkerPane: async (input) => {
         const res = await splitWorkerPaneInTab(this.deps.herdr, {
           workspaceId: input.workspaceId,
@@ -2136,6 +2375,18 @@ export class DispatchRuntime {
         return { paneId: res.paneId };
       },
 
+      notifyDropped: async (item, error) => {
+        const snap = this.deps.getSnapshot();
+        const ws = snap.workstreams?.find(w => w.id === item.workstreamId);
+        if (!ws) return console.error("queued dispatch lost its workstream:", item.id, error);
+        const text = `[Agent Manager] Queued dispatch ${item.id} ("${item.request.label}") was removed: ${error}. Check worker health and assignment before retrying.`;
+        const coord = snap.agents.find(a => a.id === ws.coordinatorId);
+        if (coord && !coord.stopped && livePaneOf(coord) && this.deps.sendQueueNotice) {
+          if (await this.deps.sendQueueNotice(coord, text).catch(() => false)) return;
+        }
+        await this.deps.alertMain(snap, ws, text);
+      },
+      verifyRestore: (restore, idea) => this.verifyRestore(restore, idea),
       verifyOccupant: (input) => this.verifyLiveOccupant(input),
 
       startInPane: async (input) => {
@@ -2162,6 +2413,14 @@ export class DispatchRuntime {
           }
 
           const resetOpts: ResetPaneOptions = {
+            onExitAttempt: async () => {
+              try {
+                await this.verifyWorkerInput(input.paneId);
+              } catch (err) {
+                this.releasePane(input.paneId); // No exit input has been sent.
+                throw err;
+              }
+            },
             socketPath: this.deps.socketPath,
             expectedKind: input.expectedOccupant?.kind ?? input.kind,
             expectedSessionId: input.expectedOccupant?.sessionId ?? null,
@@ -2178,10 +2437,24 @@ export class DispatchRuntime {
           } else {
             await resetPaneToShell(input.paneId, resetOpts);
           }
+          // A poll can miss the bare shell entirely. Retire only the verified old occupant;
+          // keep its dispatch assignment until the replacement actually binds.
+          if (input.expectedOccupant?.agentId) {
+            this.deps.registry.recordPaneExit(input.expectedOccupant.agentId, input.paneId, this.now());
+          }
           this.launchArgsByPane.delete(input.paneId);
           this.launchArgsCache.delete(input.paneId);
         }
 
+        if (input.restore) {
+          // A refresh can change the source assignment during the asynchronous split.
+          try {
+            this.verifyRestore(input.restore, input.ideaId);
+          } catch (err) {
+            this.releasePane(input.paneId); // still an unused shell
+            throw err;
+          }
+        }
         const name = await startWorkerWithRetries(
           (n) => this.deps.herdr.startAgent(input.paneId, n, input.kind, args, this.deps.socketPath),
           input.name,
@@ -2212,29 +2485,30 @@ export class DispatchRuntime {
         const newAttempts = previousIds.size > 0 ? attempts * 4 : attempts;
         for (let i = 0; i < newAttempts; i++) {
           await this.deps.refresh();
-          bound = this.deps.getSnapshot().agents.find((a) => liveInPane(a) && !previousIds.has(a.id));
+          bound = this.deps.getSnapshot().agents.find(a => {
+            if (!liveInPane(a) || previousIds.has(a.id)) return false;
+            if (!input.restore) return true;
+            const session = a.session === undefined && a.kind !== "codex" ? a.herdr?.agentSession : a.session?.id;
+            return !a.sessionUnknown && session === input.restore.sessionId;
+          });
           if (bound) break;
           if (i + 1 < newAttempts) await sleep(delayMs);
         }
-        // Some agents keep their registry row across a restart (same ID): then the old row is the new worker.
-        if (!bound && previousIds.size > 0) {
-          bound = this.deps.getSnapshot().agents.find(liveInPane);
+        if (!bound) {
+          if (input.restore) throw new DispatchError(409, "restore_unverified", "could not verify the resumed session; no brief was sent");
+          throw new DispatchError(502, "dispatch_bind_failed", `could not verify the new worker in ${input.paneId}; no brief was sent`);
         }
-
         return {
           paneId: input.paneId,
-          agentId: bound?.id ?? null,
-          sessionId: bound?.session?.id ?? bound?.herdr?.agentSession ?? null,
+          agentId: bound.id,
+          sessionId: bound.session?.id ?? bound.herdr?.agentSession ?? null,
           replacedAgentIds,
         };
       },
 
       assign: async (input) => {
         const snap = this.deps.getSnapshot();
-        const agent =
-          (input.agentId ? snap.agents.find((a) => a.id === input.agentId) : undefined) ??
-          snap.agents.find((a) => !a.stopped && livePaneOf(a) === input.paneId && a.id);
-
+        const agent = snap.agents.find(a => a.id === input.agentId);
         if (!agent?.id) {
           throw new DispatchError(502, "dispatch_bind_failed", `dispatched pane ${input.paneId} is not in the registry yet`);
         }
@@ -2254,6 +2528,7 @@ export class DispatchRuntime {
 
         const dr = this.getDispatchReg();
         dr.markDispatched(agent.id, input.workstreamId, input.label, input.task ?? input.label, now);
+        if (input.profileArgs) this.deps.registry.saveWorkerProfile?.(agent.id, input.profileArgs);
         // Close prior replaced dispatch rows ONLY after the replacement agent is bound and marked dispatched.
         for (const prevId of input.replacedAgentIds ?? []) {
           if (prevId && prevId !== agent.id) {
@@ -2425,6 +2700,13 @@ export class DispatchRuntime {
       terminalTitlesByPane: this.deps.getTerminalTitles?.(),
       summariesByAgent: this.summariesByAgent,
     });
+    if (this.deps.herdr.readWorkerScreen) {
+      await Promise.all(slots.filter(isSlotAvailable).map(slot => this.loadWorkerSummary(slot)));
+    }
+    await this.coordinator.reconcileRestorePanes(wsId, rows, slots, async () => {
+      const panes = await this.deps.herdr.listPanes(null, this.deps.socketPath);
+      return new Set(panes.filter(p => p.agent).map(p => p.pane_id));
+    });
     for (const sl of slots) {
       if (sl.agentId && sl.pane && !sl.pane.startsWith("stopped:")) {
         this.agentIdByPane.set(sl.pane, sl.agentId);
@@ -2445,10 +2727,9 @@ export class DispatchRuntime {
     const target = findFollowUpSlot(slots, norm);
     if (!target) return;
 
-    if (!norm.summary && !target.lastSummary && target.state !== "stopped" && target.pane) {
-      const rawTail = await this.deps.herdr.readAgent(target.pane, TAIL_LINES, this.deps.socketPath).catch(() => "");
-      const cleaned = rawTail ? cleanTail(rawTail) : "";
-      if (cleaned) target.lastSummary = cleaned;
+    // Busy workers skip the availability check, but their handoffs need the same draft protection.
+    if (target.pendingUserInput === undefined && target.state !== "stopped" && target.pane) {
+      await this.loadWorkerSummary(target);
     }
     if (!norm.diffStat && !target.lastDiffStat) {
       const agent = target.agentId ? s.agents.find((a) => a.id === target.agentId) : undefined;
@@ -2463,7 +2744,6 @@ export class DispatchRuntime {
     const now = this.now();
     const wsId = input.workstream.id;
     const slots = await this.buildWorkstreamSlots(snap, wsId);
-    await this.populateFollowUpHandoff(snap, wsId, slots, input.request.followUp);
 
     const { workspaceId, workspaceName } = this.workstreamWorkspace(snap, wsId);
     const cwd = this.workstreamCwd(snap, wsId);
@@ -2471,6 +2751,25 @@ export class DispatchRuntime {
       ...input.request,
       actorId: input.request.actorId ?? (input.actor.id || null),
     };
+    if (requestWithActor.followUp) {
+      const rows = this.getDispatchReg().dispatchedWorkers(wsId, true);
+      requestWithActor.restore = stoppedRestoreTarget(requestWithActor, snap.agents, rows, slots, wsId);
+      if (requestWithActor.restore) {
+        requestWithActor.restore.profileArgs = this.deps.registry.workerProfile?.(requestWithActor.restore.agentId);
+      }
+      const follow = normalizeFollowUp(requestWithActor.followUp);
+      if (follow && !requestWithActor.restore && !findFollowUpSlot(slots, follow)) {
+        const row = rows.find(r => r.agent_id === follow.target);
+        if (row) {
+          const cached = this.summariesByAgent.get(row.agent_id);
+          requestWithActor.followUp = {
+            ...follow,
+            summary: follow.summary ?? cached?.summary, diffStat: follow.diffStat ?? cached?.diffStat,
+          };
+        }
+      }
+    }
+    if (!requestWithActor.restore) await this.populateFollowUpHandoff(snap, wsId, slots, input.request.followUp);
     let result: DispatchRunResult;
     try {
       result = await this.coordinator.dispatch({
@@ -2506,8 +2805,6 @@ export class DispatchRuntime {
       };
     }
 
-    const updatedSnap = this.deps.getSnapshot();
-    const bound = updatedSnap.agents.find((a) => !a.stopped && livePaneOf(a) === result.paneId && a.id);
     return {
       decision: result.decision.action,
       pane: result.paneId,
@@ -2515,12 +2812,46 @@ export class DispatchRuntime {
       model: result.decision.model,
       idea: input.nodeId,
       label: input.request.label,
-      ...(bound?.id ? { agent: bound.id } : {}),
+      ...(result.agentId ? { agent: result.agentId } : {}),
       ...("handoff" in result.decision && result.decision.handoff ? { handoff: result.decision.handoff } : {}),
       ...(result.decision.tier ? { tier: result.decision.tier } : {}),
       ...(result.decision.tierDowngraded ? { tierDowngraded: true } : {}),
       ...(input.request.tierReason ? { tierReason: input.request.tierReason } : {}),
     };
+  }
+
+  private readonly refreshingRecovery = new Set<string>();
+
+  /** Called on healthy Herdr refreshes, including when no worker turn ended. */
+  async onRecoveryRefresh(snapshot: Snapshot): Promise<void> {
+    const affected = new Set<string>();
+    const reservations = this.coordinator.reservations();
+    for (const r of reservations) {
+      if (r.restorePhase === "unassigned" || (r.restorePhase === "assigned" &&
+          !snapshot.agents.some(a => a.id === r.agentId && !a.stopped && livePaneOf(a) === r.pane))) {
+        affected.add(r.workstreamId);
+      }
+    }
+    const signedIn = new Set((snapshot.usage ?? []).filter(u => !u.authError).map(u => u.provider));
+    // Clearing an unsent draft does not emit a turn-end event.
+    const ready = new Set(this.queue.list().filter(job =>
+      job.waitingForWorkerInput ||
+      (job.waitingForSignIn && signedIn.has(job.waitingForSignIn))
+    ).map(job => job.workstreamId));
+    await Promise.all([...new Set([...affected, ...ready])].map(async wsId => {
+      if (this.refreshingRecovery.has(wsId)) return;
+      this.refreshingRecovery.add(wsId);
+      try {
+        if (affected.has(wsId)) await this.buildWorkstreamSlots(snapshot, wsId);
+        const remaining = this.coordinator.reservations(wsId).length;
+        const released = remaining < reservations.filter(r => r.workstreamId === wsId).length;
+        if ((released || ready.has(wsId)) && this.queue.size(wsId)) {
+          await this.drainWorkstream(this.deps.getSnapshot(), wsId);
+        }
+      } finally {
+        this.refreshingRecovery.delete(wsId);
+      }
+    }));
   }
 
   async drainWorkstream(s: Snapshot, wsId: string, now = this.now()): Promise<DrainResult> {
@@ -2533,7 +2864,7 @@ export class DispatchRuntime {
 
     // Pre-hydrate handoffs if any queued follow-ups lack summaries.
     for (const item of this.queue.list(wsId)) {
-      if (item.request.followUp) {
+      if (item.request.followUp && !item.request.restore) {
         await this.populateFollowUpHandoff(s, wsId, slots, item.request.followUp);
       }
     }
@@ -2551,6 +2882,9 @@ export class DispatchRuntime {
     });
     for (const d of res.dispatched) {
       this.releasePane(d.paneId);
+    }
+    for (const r of this.coordinator.reservations(wsId)) {
+      if (r.status === "failed_occupied") this.releasePane(r.pane);
     }
     if (res.dispatched.length > 0) {
       this.deps.scheduleRefresh();
@@ -2584,9 +2918,7 @@ export class DispatchRuntime {
 
       if (ev.kind === "finished" && agent) {
         sawDispatchedTurnEnd = true;
-        const providedTail = tails?.get(ev.ref);
-        const rawTail = providedTail ?? (await this.deps.herdr.readAgent(ev.ref, TAIL_LINES, this.deps.socketPath).catch(() => ""));
-        const summary = rawTail ? cleanTail(rawTail) : "";
+        const summary = await this.readWorkerSummary(ev.ref, tails?.get(ev.ref));
         const diffStat = await this.readDiffStat(agent.projects[0] ?? this.workstreamCwd(s, wsId)).catch(() => "");
         if (summary || diffStat) {
           this.summariesByAgent.set(mappedId, { summary: summary || null, diffStat: diffStat || null });

@@ -27,7 +27,7 @@ import { NotificationStatus } from "./NotificationStatus.tsx";
 import { InboxMessage } from "./InboxMessage.tsx";
 import { advisorPlaceText, advisorPlaceTitle } from "./advisoryBoardModel.ts";
 import { ago } from "./format.ts";
-import { allSessionsGroups, dropSuperseded, filterVisibleHelpers, hasReliableStatus } from "../../shared/following.ts";
+import { allSessionsGroups, filterVisibleHelpers, hasReliableStatus } from "../../shared/following.ts";
 import { SHOW_SUBAGENTS_KEY } from "./subagentFold.ts";
 import { BlockedDispatchAlerts } from "./WorkerVisibility.tsx";
 import { useStored } from "./useStored.ts";
@@ -583,8 +583,6 @@ export function App() {
   const workstreams = useMemo(() => snapshot?.workstreams ?? [], [snapshot]);
   const boardSeats = useMemo(() => snapshot?.boardSeats ?? [], [snapshot]);
   const q = query.trim();
-  const threadIds = useMemo(() => new Set(workstreams.flatMap((w) => w.threadIds)), [workstreams]);
-  const workstreamAgents = useMemo(() => dropSuperseded(agents, threadIds), [agents, threadIds]);
   // All sessions (4.15): a flat list per workstream, each agent labelled by its place, then "Not linked".
   // No agent tree: the only tree is the idea tree.
   const ideasForGroups = useMemo(() => snapshot?.ideas ?? [], [snapshot]);
@@ -907,7 +905,7 @@ export function App() {
       {snapshot && !showPhoneAccess && tab === "following" && (
         <main>
           <Following
-            agents={workstreamAgents}
+            agents={agents}
             now={now}
             query={q}
             missing={snapshot.followedMissing ?? 0}

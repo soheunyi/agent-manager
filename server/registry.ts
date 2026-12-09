@@ -327,6 +327,10 @@ export class Registry {
         last_task_at  integer not null,
         closed_at     integer
       );
+      create table if not exists dispatch_profiles (
+        agent_id text primary key,
+        args text not null
+      );
       create index if not exists dispatch_workers_ws on dispatch_workers(workstream_id, closed_at);
     `);
     this.ensureThreadTitle();
@@ -618,6 +622,12 @@ export class Registry {
     return row ? this.track(row) : undefined;
   }
 
+  /** Dispatch observed the old CLI exit before starting its replacement in the same pane. */
+  recordPaneExit(agentId: string, paneId: string, now: number): void {
+    this.db.prepare("update agents set ended_at = ? where id = ? and pane_id = ? and source = 'herdr' and ended_at is null")
+      .run(now, agentId, paneId);
+  }
+
   /** Lists all live herdr agent rows currently in `paneId` (excluding transient unknown-kind placeholders). */
   liveRowsInPane(paneId: string): RegistryRow[] {
     const rows = this.db
@@ -872,6 +882,16 @@ export class Registry {
         const toDispatch = db
           .prepare("select closed_at from dispatch_workers where agent_id = ?")
           .get(toId) as { closed_at: number | null } | undefined;
+        // Keep the profile belonging to the surviving dispatch row. Offline tools may
+        // be reconciling an older registry without a profile table.
+        if (db.prepare("select 1 from sqlite_master where type='table' and name='dispatch_profiles'").get()) {
+          if (!toDispatch || (fromDispatch.closed_at === null && toDispatch.closed_at !== null)) {
+            db.prepare("delete from dispatch_profiles where agent_id = ?").run(toId);
+            db.prepare("update dispatch_profiles set agent_id = ? where agent_id = ?").run(toId, fromId);
+          } else {
+            db.prepare("delete from dispatch_profiles where agent_id = ?").run(fromId);
+          }
+        }
         if (!toDispatch) {
           db.prepare("update dispatch_workers set agent_id = ? where agent_id = ?").run(toId, fromId);
         } else if (fromDispatch.closed_at === null && toDispatch.closed_at !== null) {
@@ -1274,6 +1294,28 @@ export class Registry {
       )
       .all(since) as unknown as RegistryRow[];
     return this.trackAll(rows);
+  }
+
+  /**
+   * Stopped herdr rows to retain in the snapshot: recent exits (within `since` and the 100-row cap)
+   * plus every stopped herdr row still pinned as a workstream thread or bound workstream coordinator,
+   * so aged-out bound coordinators keep their provider and last pane in the UI and Start coordinator.
+   */
+  retainedStoppedHerdr(since: number, liveIds?: ReadonlySet<string>): RegistryRow[] {
+    const stoppedRows = new Map<string, RegistryRow>();
+    for (const r of this.recentlyStoppedHerdr(since)) {
+      if (!liveIds?.has(r.id)) stoppedRows.set(r.id, r);
+    }
+    const pinnedIds = new Set<string>(this.threadRows().map((r) => r.id));
+    for (const ws of this.listWorkstreams()) {
+      if (ws.coordinator_id) pinnedIds.add(ws.coordinator_id);
+    }
+    for (const id of pinnedIds) {
+      if (liveIds?.has(id)) continue;
+      const r = this.get(id);
+      if (r && r.source === "herdr" && r.ended_at !== null) stoppedRows.set(r.id, r);
+    }
+    return [...stoppedRows.values()];
   }
 
   private insert(
@@ -1847,6 +1889,17 @@ export class Registry {
       )
       .run(agentId, workstreamId, cleanTask, cleanLabel, now, now);
     return this.db.prepare("select * from dispatch_workers where agent_id = ?").get(agentId) as unknown as DispatchWorkerRow;
+  }
+
+  /** Only server-generated model, effort, and mode arguments belong here, never a resume selector. */
+  saveWorkerProfile(agentId: string, args: readonly string[]): void {
+    this.db.prepare("insert or replace into dispatch_profiles (agent_id, args) values (?, ?)").run(agentId, JSON.stringify(args));
+  }
+
+  workerProfile(agentId: string): string[] | undefined {
+    const row = this.db.prepare("select args from dispatch_profiles where agent_id = ?").get(agentId);
+    if (!row) return undefined;
+    return JSON.parse(String(row.args)) as string[];
   }
 
   /** Lists active server-dispatched worker rows (closed_at is null), optionally filtered by workstreamId. */

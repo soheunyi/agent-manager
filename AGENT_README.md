@@ -58,7 +58,8 @@ For ordinary sends and the web message router, Codex chats loaded by the local C
 
 1. **Storage.** `POST /api/act/send` stores the message with outcome `queued` (HTTP 202). The page shows the waiting count.
 2. **Wake notice (optional).** Codex gets a short notice through `codex queue`. A live Claude Code session gets a notice on its local messaging socket. The notice has the message number, never the text. `codexNotice` and `claudeNotice` in the reply report the attempt. An `unconfirmed` notice leaves the message in the inbox. If an earlier wake to the same thread succeeded less than 10 min ago and its message is still unread, no new wake is sent: that wake's inbox read also delivers the new message. The reply then has `wakeCoalescedWith` (the earlier message ID) instead of a notice field.
-3. **Pickup.** The message is marked read only when a prompt hook or a `GET /api/act/inbox` call (without `peek=1`) fetches it.
+3. **Mid-turn pickup (Codex).** The Codex `PostToolUse` hook reads the current desktop chat’s inbox after supported tool calls and adds waiting messages to the running turn. A long command must return first. An empty inbox adds nothing. Pointer notices already queued in the desktop app can still appear after pickup.
+4. **Pickup.** The message is marked read only when a prompt hook or a `GET /api/act/inbox` call (without `peek=1`) fetches it.
 
 Prompt hooks:
 
@@ -83,7 +84,7 @@ The registry tracks herdr agents by their own session ID, not by pane. When a pa
 
 - Claude Code (`~/.claude/skills`) and Codex (`~/.agents/skills`): a symlink to `plugin/skills/agent-manager`.
 - Antigravity: `agy plugin install plugin/` (a copy).
-- Hooks: one `UserPromptSubmit` entry in `~/.claude/settings.json` and `~/.codex/hooks.json`, and the Claude status line. The previous file is kept as `*.bak-agent-manager`. Hook commands use the absolute path of the `node` on PATH, because apps can start hooks with a short PATH.
+- Both apps install a `UserPromptSubmit` hook. Codex also installs `PostToolUse` in `~/.codex/hooks.json`. Claude configures the status line in `~/.claude/settings.json`. The previous file is kept as `*.bak-agent-manager`. Hook commands use the absolute path of the `node` on PATH, because apps can start hooks with a short PATH.
 - Running it again changes nothing. It replaces or removes only its own entries. `skill:status` and `skill:uninstall` exist.
 
 ## API notes
@@ -117,7 +118,8 @@ Each snapshot and the `op:"health"` reply carry `usage`, one entry per provider:
 - Codex: the newest `rate_limits` event in `~/.codex/sessions/YYYY/MM/DD/*.jsonl`, chosen by file modification time (a resumed thread writes to the folder of its first day).
 - Claude: `claude -p "/usage" --output-format json` in the background, at most every 5 min. It falls back to `~/.config/agent-manager/usage/claude.json`, which the status line script writes.
 - Antigravity: `agy -p "/usage" --output-format json`, at most every 5 min. Headroom uses the Gemini group only.
-- A reading older than 2 h is stale. Headroom is 100 minus the highest used percent of a window that has not reset (null when unknown or stale).
+- A reading older than 2 h is stale. `headroom` is 100 minus the highest used percent of a window that has not reset (null when unknown or stale). Dispatch routing (`shared/usageScore.ts`) uses time-aware sustainable pace (`remaining / (time_left / window_len)`) weighted by 5h availability, keeping `<10%` on any live window as the hard floor.
+- Coordinator rotation (`server/coordinatorRotation.ts`, `server/coordinatorRotationRuntime.ts`) reuses `evaluateUsage` against `roleDefaults.coordinator[kind].model` to classify providers into healthy (`!authError`, `!underFloor`, `f_5h = 1.0`), throttled-5h (`!authError`, `!underFloor`, `f_5h < 1.0`, i.e., `r_5h < 0.35` and `pace(5h) < 1.0`), under-floor (`!authError`, `<10%` on a live window), or `authError`. At an `idle` boundary (no pending notice, not rotating, 30 min cooldown elapsed), auto-rotation triggers on `150K` tokens / `50` wakes / `24h` + `10` wakes, or when the current provider leaves healthy and a strictly healthier tier exists. Automatic and manual restarts keep the current provider unless a provider with an available binary is in a strictly healthier tier. Pick the healthiest eligible tier. Within the under-floor tier, prefer the provider with the most quota left in its tightest window. Break remaining ties by highest pace score, then in Claude, Codex, Antigravity order. If launch fails, rotation attempts to resume the verified previous session.
 - A sign-in problem sets `authError`, the coordinator's notice says so, and Main gets one alert per episode.
 
 ## Status values

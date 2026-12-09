@@ -1,4 +1,4 @@
-// Prompt-submit hook for Claude Code and Codex (desktop app or CLI).
+// Inbox pickup on prompt submission and after supported Codex tool calls.
 //   node scripts/inbox-hook.ts claude|codex   (stdin: the hook's JSON input)
 //
 // When the user sends a prompt in a thread, this asks the Agent Manager for messages queued for that
@@ -11,6 +11,7 @@ import path from "node:path";
 
 interface HookInput {
   session_id?: string;
+  hook_event_name?: string;
 }
 
 interface InboxReply {
@@ -30,21 +31,28 @@ async function main(): Promise<void> {
   const app = process.argv[2];
   if (app !== "claude" && app !== "codex") return;
   const input = JSON.parse(await readStdin()) as HookInput;
-  if (!input.session_id) return;
+  if (typeof input.session_id !== "string" || !input.session_id) return;
+  const event = input.hook_event_name ?? "UserPromptSubmit";
+  const afterTool = app === "codex" && event === "PostToolUse";
+  if (event !== "UserPromptSubmit" && !afterTool) return;
   const token = fs.readFileSync(path.join(os.homedir(), ".config", "agent-manager", "token"), "utf8").trim();
   const port = process.env.AM_PORT ?? "7777";
-  const res = await fetch(`http://127.0.0.1:${port}/api/act/inbox?session=${encodeURIComponent(input.session_id)}&context=1`, {
+  // Tool hooks only consume this Codex chat's messages. Leave role-header delivery to prompt submit.
+  const query = afterTool
+    ? new URLSearchParams({ agent: "codex-app:" + input.session_id })
+    : new URLSearchParams({ session: input.session_id, context: "1" });
+  const res = await fetch(`http://127.0.0.1:${port}/api/act/inbox?${query}`, {
     headers: { Authorization: `Bearer ${token}` },
     signal: AbortSignal.timeout(TIMEOUT_MS),
   });
   if (!res.ok) return;
   const reply = (await res.json()) as InboxReply;
-  const combined = [reply.contextHeader, reply.text]
+  const combined = [afterTool ? "" : reply.contextHeader, reply.text]
     .map((s) => (typeof s === "string" ? s.trim() : ""))
     .filter(Boolean)
     .join("\n\n");
   if (!combined) return;
-  process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: combined } }));
+  process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: combined } }));
 }
 
-main().catch(() => undefined).finally(() => process.exit(0));
+main().catch(() => undefined);

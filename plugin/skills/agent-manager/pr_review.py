@@ -57,18 +57,20 @@ def idea(actor, op, **fields):
     return manager("idea", dict(actor=actor, op=op, **fields))
 
 
-def opener_identity(node):
+def current_identity():
     env = os.environ
     ref = next((prefix + env[key] for key, prefix in (
         ("CODEX_THREAD_ID", "codex-thread:"), ("HERDR_PANE_ID", ""),
         ("CLAUDE_CODE_HOST_SESSION_ID", "claude-app:"), ("ANTIGRAVITY_CONVERSATION_ID", "agy-app:"),
     ) if env.get(key)), None)
-    if not ref:
+    return manager("whoami?" + urlencode({"agent": ref})) if ref else {}
+
+
+def opener_identity(node, me):
+    ws = me.get("workstream") or {}
+    if ws.get("name") != "Agent Manager" or me["agent"]["place"] not in ("worker", "idea", "main"):
         return node, None
-    me = manager("whoami?" + urlencode({"agent": ref}))
-    linked = (me.get("idea") or {}).get("id")
-    if (me.get("workstream") or {}).get("name") != "Agent Manager" or me["agent"]["place"] not in ("worker", "idea"):
-        return node, None
+    linked = ws.get("id") if me["agent"]["place"] == "main" else (me.get("idea") or {}).get("id")
     if node and linked and node != linked:
         raise ValueError("opener idea conflicts with Agent Manager assignment")
     return node or linked, me["agent"]["id"] if linked else None
@@ -100,6 +102,17 @@ def ledger():
                 create table if not exists reviewers(pr integer, agent text, primary key(pr,agent));
             """)
             yield db
+
+
+def bind_root_receipts(db, ws_id, pr=None):
+    # The review ledger is scoped to this repository's Agent Manager workstream.
+    # Old receipts and captures without manager identity can still contain the CLI alias.
+    for table in ("openers", "origins", "heads"):
+        sql = f"update {table} set idea=? where idea='root'"
+        if pr is None:
+            db.execute(sql, (ws_id,))
+        else:
+            db.execute(sql + " and pr=?", (ws_id, pr))
 
 
 def record(db, number, kind, node, implementer=None):
@@ -196,7 +209,7 @@ def brief(pr, sha, base, ticket):
         "Report correctness bugs, broken repository rules and missing regression coverage with file/line "
         "and impact. Start the public body with a standalone line: Actionable findings or No findings. Say which checks passed or were skipped. Keep private local data out. "
         "Do not edit the PR, push, approve, merge or post directly. "
-        f"Write your public review to a temporary text file and run {command} finish {ticket} --body-file FILE. "
+        f"Write your public review to a temporary text file and run AM_REVIEW_SAVE_ONLY=1 {command} finish {ticket} --body-file FILE. "
         "Finish with a short summary of blocking findings and what you checked."
     )
 
@@ -211,6 +224,8 @@ def dispatch(db, job, actor):
     # The coordinator may have resolved ownership since enrollment or the last deferral.
     origin = db.execute("select idea, implementer, provider from origins where pr=?", (job["pr"],)).fetchone()
     node = (origin and origin["idea"]) or job["idea"]
+    if node == "root":
+        raise ValueError("the coordinator must verify the root workstream ID before dispatch")
     author = (origin and origin["provider"]) or job["author"]
     db.execute("update heads set state='reserved', ticket=?, idea=?, author=? where pr=? and sha=?",
                (ticket, node, author, job["pr"], job["sha"]))
@@ -218,7 +233,7 @@ def dispatch(db, job, actor):
         result = idea(actor, "dispatch", reviewImplementer=origin and origin["implementer"],
                       label=label(dict(pr=job["pr"], ticket=ticket)), idea=node, reviewAuthor=author,
                       brief=brief(job["pr"], job["sha"], job["base"], ticket), **tier)
-        if result.get("decision") != "fresh-session":
+        if result.get("decision") not in ("fresh-session", "new-slot"):
             raise ValueError(f"unexpected review dispatch result for PR #{job['pr']}: {result}")
         if result.get("agent"):
             db.execute("insert or ignore into reviewers values(?,?)", (job["pr"], result["agent"]))
@@ -238,25 +253,52 @@ def origin_for(db, pr):
             origin and origin["implementer"])
 
 
+def is_root_origin(board, node):
+    ws_id = board["workstream"].get("id")
+    return bool(ws_id and node == ws_id)
+
+
+def notice_owners(board, node):
+    if is_root_origin(board, node):
+        return [a for a in board["agents"] if a["place"] == "main"]
+    return [a for a in board["agents"] if a["idea"] == node and a["place"] == "idea"]
+
+
+def origin_implementers(board, node):
+    if is_root_origin(board, node):
+        return [a for a in board["agents"] if a["place"] == "main" or (a["place"] == "worker" and a["idea"] is None)]
+    return [a for a in board["agents"] if a["idea"] == node and a["place"] in ("idea", "worker")]
+
+
 def resolve(db, actor, pr, node, implementer):
     board = idea(actor, "list")
-    if board["workstream"]["name"] != "Agent Manager" or node not in {i["id"] for i in board["ideas"]}:
+    ws_id = board["workstream"].get("id")
+    if node == "root":
+        node = ws_id
+    valid_nodes = {i["id"] for i in board["ideas"]} | ({ws_id} if ws_id else set())
+    if board["workstream"]["name"] != "Agent Manager" or node not in valid_nodes:
         raise ValueError("origin must be an idea in the Agent Manager workstream")
     previous, worker = origin_for(db, pr)
+    if previous == "root" and ws_id:
+        previous = ws_id
     if previous and previous != node:
         raise ValueError("origin conflicts with existing assignment; reconcile before routing")
     provider = None
     if implementer:
-        target = next((a for a in board["agents"] if a["id"] == implementer and a["idea"] == node
-                       and a["place"] in ("idea", "worker") and a["reach"]["via"] != "none"), None)
+        candidates = origin_implementers(board, node)
+        target = next((a for a in candidates if a["id"] == implementer and a["reach"]["via"] != "none"), None)
         if not target or is_reviewer(db, pr, target):
             raise ValueError("select an independent implementer assigned to the originating idea")
-        if worker and worker != implementer and any(a["id"] == worker and a["idea"] == node and
-                a["reach"]["via"] != "none" and not is_reviewer(db, pr, a) for a in board["agents"]):
+        if worker and worker != implementer and any(
+            a["id"] == worker and a["reach"]["via"] != "none" and not is_reviewer(db, pr, a)
+            for a in candidates
+        ):
             raise ValueError("original implementer is still assigned; reconcile its work before replacement")
         provider = {"agy-cli": "agy"}.get(target["kind"], target["kind"])
         if provider not in KINDS:
             raise ValueError("cannot identify the implementer's provider")
+    if node == ws_id:
+        bind_root_receipts(db, ws_id, pr)
     db.execute("""insert into origins values(?,?,?,?) on conflict(pr) do update set idea=excluded.idea,
         implementer=coalesce(excluded.implementer,origins.implementer),
         provider=coalesce(excluded.provider,origins.provider)""", (pr, node, implementer, provider))
@@ -311,19 +353,20 @@ def route(db, actor, review):
         if not node:
             print(f"{prefix}: origin unknown; resolve from opener or coordinator assignment", file=sys.stderr)
             return
-        members = [a for a in idea(actor, "list")["agents"] if a["idea"] == node]
+        board = idea(actor, "list")
     if pending_notices:
-        owners = [a for a in members if a["place"] == "idea"]
+        owners = notice_owners(board, node)
         if len(owners) != 1 or owners[0]["reach"]["via"] == "none":
-            print(f"{prefix}: resolve the dedicated idea thread for {node}", file=sys.stderr)
+            target_desc = "workstream Main thread" if is_root_origin(board, node) else f"dedicated idea thread for {node}"
+            print(f"{prefix}: resolve the {target_desc}", file=sys.stderr)
             return
         disposition = "No findings." if clean else "Actionable findings. The coordinator handles the fix assignment."
         for key, chunk in pending_notices:
             if not deliver(db, actor, node, owners[0]["id"], key, f"{prefix}\n{disposition}\n\n{chunk}"):
                 return
     if pending_fix:
-        target = next((a for a in members if a["id"] == worker and a["place"] in ("idea", "worker") and
-                       a["reach"]["via"] != "none" and not is_reviewer(db, pr, a)), None)
+        target = next((a for a in origin_implementers(board, node) if a["id"] == worker
+                       and a["reach"]["via"] != "none" and not is_reviewer(db, pr, a)), None)
         if not target:
             print(f"{prefix}: resolve an assigned implementation owner on {node}; fix held", file=sys.stderr)
             return
@@ -353,6 +396,8 @@ def wake(db, actor, requested=None):
     if not health.get("prReviewWake"):
         raise ValueError("the server needs the independent review dispatch update")
     check_account()
+    if health["workstream"].get("id"):
+        bind_root_receipts(db, health["workstream"]["id"])
     pulls = api(f"repos/{REPO}/pulls?state=open&per_page=100", pages=True)
     if requested:
         if not any(p["number"] == requested and p["state"] == "open" and (p.get("user") or {}).get("login") == OWNER for p in pulls):
@@ -402,13 +447,12 @@ def wake(db, actor, requested=None):
             if job["state"] == "posting" or (job["state"] == "ready" and live):
                 publish(db, job)
             elif job["state"] == "pending" and live:
-                count = db.execute("select count(*) from heads where state in ('reserved','running')").fetchone()[0]
                 comment = posted(job["pr"], job["sha"])
                 if comment:
                     remember(db, job, comment)
                 elif job["sha"] != live["head"]["sha"]:
                     db.execute("update heads set state='superseded' where pr=? and sha=?", (job["pr"], job["sha"]))
-                elif count < 2:
+                else:
                     dispatch(db, job, actor)
     # Old ledgers discarded the URL/body. Recover from the public SHA marker once.
     for job in db.execute("select h.* from heads h left join reviews r using(pr,sha) where h.state='done' and r.pr is null").fetchall():
@@ -486,6 +530,8 @@ def main():
         p.add_argument("ticket")
         if op == "finish":
             p.add_argument("--body-file", required=True, type=Path)
+    p = sub.add_parser("publish-ready", help="publish the saved review for a finished worker")
+    p.add_argument("label")
     p = sub.add_parser("resolve")
     p.add_argument("--actor", required=True)
     p.add_argument("pr", type=int)
@@ -509,6 +555,12 @@ def main():
     with ledger() as db:
         if args.op == "wake":
             wake(db, args.actor, args.request)
+        elif args.op == "publish-ready":
+            ticket = args.label.rsplit("-", 1)[-1]
+            job = db.execute("select * from heads where ticket=? and state='ready'", (ticket,)).fetchone()
+            if job and label(job) == args.label:
+                check_account()
+                publish(db, job)
         elif args.op == "resolve":
             resolve(db, args.actor, args.pr, args.idea, args.implementer)
         elif args.op == "classify":
@@ -526,8 +578,14 @@ def main():
             claim = db.execute("select * from deliveries where key=?", (args.key,)).fetchone()
             if not claim:
                 node, implementer = origin_for(db, int(match[2]))
-                candidates = [a for a in board["agents"] if node and a["idea"] == node and
-                              (a["id"] == implementer if match[1] == "fix" else a["place"] == "idea")]
+                if node == "root":
+                    node = board["workstream"].get("id")
+                if not node:
+                    candidates = []
+                elif match[1] == "fix":
+                    candidates = [a for a in origin_implementers(board, node) if a["id"] == implementer]
+                else:
+                    candidates = notice_owners(board, node)
                 if len(candidates) != 1 or candidates[0]["id"] != args.recipient:
                     raise ValueError("resolve the intended recipient before reconciling untracked work")
             if claim and claim["recipient"] != args.recipient:
@@ -542,8 +600,13 @@ def main():
         elif args.op in ("open", "attest"):
             check_account()
             # A later attestation is evidence about creation, not the attester's current assignment.
-            node, implementer = opener_identity(args.idea) if args.op == "open" else (args.idea, None)
+            me = current_identity() if args.op == "open" or args.idea == "root" else {}
+            ws = me.get("workstream") or {}
+            ws_id = ws.get("id") if ws.get("name") == "Agent Manager" and me["agent"]["place"] != "unlinked" else None
+            node = ws_id if args.idea == "root" and ws_id else args.idea
+            implementer = None
             if args.op == "open":
+                node, implementer = opener_identity(node, me)
                 flags = args.gh_args
                 if flags[:1] == ["--"]:
                     flags = flags[1:]
@@ -557,6 +620,8 @@ def main():
                 number = args.pr
                 if (api(f"repos/{REPO}/pulls/{number}").get("user") or {}).get("login") != OWNER:
                     raise ValueError("PR is not owned by soheunyi")
+            if ws_id:
+                bind_root_receipts(db, ws_id, number)
             record(db, number, args.kind, node, implementer)
         elif args.op == "begin":
             changed = db.execute("update heads set state='running' where ticket=? and state='reserved'", (args.ticket,))
@@ -573,6 +638,8 @@ def main():
                 if not body or "<!-- am-review " in body or len(body) > 64000:
                     raise ValueError("expected a nonempty public review under 64000 characters without a marker")
                 db.execute("update heads set state='ready', body=? where ticket=?", (body, args.ticket))
+            if os.environ.get("AM_REVIEW_SAVE_ONLY") == "1":
+                return
             check_account()
             publish(db, db.execute("select * from heads where ticket=?", (args.ticket,)).fetchone(), finishing=True)
         else:

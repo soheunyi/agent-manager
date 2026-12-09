@@ -588,7 +588,8 @@ export function parseResetPhrase(phrase: string, now: number): number | null {
   return null;
 }
 
-interface ClaudeReading {
+interface CliUsageReading {
+  binaryMissing?: boolean;
   windows: UsageWindow[];
   updatedAt: number | null;
   note: string | null;
@@ -612,11 +613,11 @@ function claudeResponse(text: string): { result: string; diagnostic: string } {
  * "Current session: 5% used · resets Dec 4 at 4pm (America/New_York)" (the 5-hour window) and
  * "Current week (all models): 44% used · resets Dec 8 at 10pm (America/New_York)". Throws when no line is found.
  */
-export function parseClaudeUsage(text: string, now: number): ClaudeReading {
+export function parseClaudeUsage(text: string, now: number): CliUsageReading {
   return parseClaudeWindows(claudeResponse(text).result, now);
 }
 
-function parseClaudeWindows(result: string, now: number): ClaudeReading {
+function parseClaudeWindows(result: string, now: number): CliUsageReading {
   const windows: UsageWindow[] = [];
   const lines: [RegExp, string, number][] = [
     [/^Current session:\s*([\d.]+)% used(?:\s*·\s*resets\s+(.+))?$/m, "five_hour", 300],
@@ -630,6 +631,8 @@ function parseClaudeWindows(result: string, now: number): ClaudeReading {
   if (windows.length === 0) throw new Error(`no usage lines in the /usage output: ${result.slice(0, 160)}`);
   return { windows, updatedAt: now, note: null, authError: null };
 }
+
+class MissingProviderBinary extends Error {}
 
 // execFile gives us distinct channels. Keep that boundary for classification;
 // its human-readable err.message can already contain a copy of stderr.
@@ -654,8 +657,8 @@ function runUsageCommand(provider: "claude" | "agy", args: string[], timeout: nu
   return new Promise((resolve, reject) => {
     execFile(provider, args, { cwd: os.tmpdir(), timeout, maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
       if (!err) return resolve(stdout);
-      const why = err.code === "ENOENT" ? `the ${provider} binary was not found` : err.message;
-      reject(new UsageCommandFailure(provider, why, stdout, stderr));
+      if (err.code === "ENOENT") return reject(new MissingProviderBinary(`the ${provider} binary was not found`));
+      reject(new UsageCommandFailure(provider, err.message, stdout, stderr));
     });
   });
 }
@@ -666,7 +669,7 @@ export function runClaudeUsage(): Promise<string> {
 }
 
 export class ClaudeUsageCache {
-  private reading: ClaudeReading | null = null;
+  private reading: CliUsageReading | null = null;
   private lastStart: number | null = null;
   private running = false;
   private run: () => Promise<string>;
@@ -695,7 +698,7 @@ export class ClaudeUsageCache {
       })
       .catch((err) => {
         const msg = err instanceof Error ? err.message : String(err);
-        this.reading = { windows: [], updatedAt: null, note: `Claude /usage unavailable: ${msg.split("\n")[0]!.slice(0, 200)}`, authError: err instanceof UsageCommandFailure ? err.authError : authErrorOf("claude", msg) };
+        this.reading = { binaryMissing: err instanceof MissingProviderBinary, windows: [], updatedAt: null, note: `Claude /usage unavailable: ${msg.split("\n")[0]!.slice(0, 200)}`, authError: err instanceof UsageCommandFailure ? err.authError : authErrorOf("claude", msg) };
       })
       .finally(() => {
         this.running = false;
@@ -703,7 +706,7 @@ export class ClaudeUsageCache {
   }
 
   /** The cached reading (null before the first run ends); starts a refresh when due. */
-  get(now: number): ClaudeReading | null {
+  get(now: number): CliUsageReading | null {
     void this.refreshIfDue(now);
     return this.reading;
   }
@@ -720,20 +723,13 @@ export function claudeUsage(now: number = Date.now(), cache: ClaudeUsageCache = 
   if (live && live.windows.length > 0) return build("claude", null, live.windows, live.updatedAt, now, null);
   const fromFile = readClaudeUsage(file, now);
   if (!live) return fromFile;
-  return { ...fromFile, authError: live.authError ?? fromFile.authError, note: fromFile.windows.length > 0 ? fromFile.note : live.note ?? fromFile.note };
+  return { ...fromFile, ...(live.binaryMissing && { binaryMissing: true }), authError: live.authError ?? fromFile.authError, note: fromFile.windows.length > 0 ? fromFile.note : live.note ?? fromFile.note };
 }
 
 // ---------- Antigravity ----------
 
 export const AGY_USAGE_MS = 5 * 60_000;
 const AGY_TIMEOUT_MS = 15_000;
-
-interface AgyReading {
-  windows: UsageWindow[];
-  updatedAt: number | null;
-  note: string | null;
-  authError: string | null;
-}
 
 const agyWindowName = (group: "gemini" | "other", window: unknown): { name: string; minutes: number } | null =>
   window === "weekly"
@@ -743,7 +739,7 @@ const agyWindowName = (group: "gemini" | "other", window: unknown): { name: stri
       : null;
 
 /** Parses the JSON of `agy -p "/usage" --output-format json`. Throws when the shape is wrong. */
-export function parseAgyUsage(text: string, now: number): AgyReading {
+export function parseAgyUsage(text: string, now: number): CliUsageReading {
   const data: unknown = JSON.parse(text);
   const command = isObj(data) ? data.command : null;
   const info = isObj(command) ? command.data : null;
@@ -774,14 +770,14 @@ export function parseAgyUsage(text: string, now: number): AgyReading {
   return { windows, updatedAt: now, note, authError: null };
 }
 
-function agyUsageOf(r: AgyReading | null, now: number): ProviderUsage {
+function agyUsageOf(r: CliUsageReading | null, now: number): ProviderUsage {
   if (!r) return build("agy", null, [], null, now, "Antigravity usage not read yet");
   // Headroom counts the Gemini group only: workers run Gemini models.
   const gemini = r.windows.filter((w) => w.name.startsWith("gemini:"));
   const u = build("agy", null, r.windows, r.updatedAt, now, r.note, r.authError);
   const stale = u.stale;
   const headroom = r.updatedAt === null || stale ? null : headroomOf(gemini, now);
-  return { ...u, headroom };
+  return { ...u, headroom, ...(r.binaryMissing && { binaryMissing: true }) };
 }
 
 /** Runs the real command: no shell, cwd = temp dir, 15 s timeout. Rejects with the reason (stdout and stderr included). */
@@ -790,7 +786,7 @@ export function runAgyUsage(): Promise<string> {
 }
 
 export class AgyUsageCache {
-  private reading: AgyReading | null = null;
+  private reading: CliUsageReading | null = null;
   private lastStart: number | null = null;
   private running = false;
   private run: () => Promise<string>;
@@ -821,7 +817,7 @@ export class AgyUsageCache {
       })
       .catch((err) => {
         const msg = err instanceof Error ? err.message : String(err);
-        this.reading = { windows: [], updatedAt: null, note: `Antigravity usage unavailable: ${msg.split("\n")[0]!.slice(0, 200)}`, authError: err instanceof UsageCommandFailure ? err.authError : authErrorOf("agy", msg) };
+        this.reading = { binaryMissing: err instanceof MissingProviderBinary, windows: [], updatedAt: null, note: `Antigravity usage unavailable: ${msg.split("\n")[0]!.slice(0, 200)}`, authError: err instanceof UsageCommandFailure ? err.authError : authErrorOf("agy", msg) };
       })
       .finally(() => {
         this.running = false;
@@ -842,6 +838,20 @@ export function readAgyUsage(now: number = Date.now(), cache: AgyUsageCache = ag
   return cache.get(now);
 }
 
+/** Herdr starts providers by command name. Quota history can outlive the CLI that produced it. */
+function hasProviderBinary(provider: ProviderUsage["provider"]): boolean {
+  return (process.env.PATH ?? "/usr/bin:/bin").split(path.delimiter).some((dir) => {
+    const file = path.resolve(dir, provider);
+    try {
+      fs.accessSync(file, fs.constants.X_OK);
+      return fs.statSync(file).isFile();
+    } catch {
+      return false;
+    }
+  });
+}
+
 export function readUsage(now: number = Date.now()): ProviderUsage[] {
-  return [claudeUsage(now), readCodexUsage(CODEX_SESSIONS_DIR, now), readAgyUsage(now)];
+  return [claudeUsage(now), readCodexUsage(CODEX_SESSIONS_DIR, now), readAgyUsage(now)]
+    .map((u) => (u.binaryMissing || hasProviderBinary(u.provider)) ? u : { ...u, binaryMissing: true });
 }

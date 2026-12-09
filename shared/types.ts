@@ -627,6 +627,8 @@ export interface UsageWindow {
 
 /** Usage of one subscription. Agent kinds map to providers: claude -> claude, codex -> codex, agy -> agy. */
 export interface ProviderUsage {
+  /** The provider command is unavailable on the server PATH used for usage probes. */
+  binaryMissing?: boolean;
   provider: "claude" | "codex" | "agy";
   /** Plan name when the provider reports it (for example "pro"). */
   plan: string | null;
