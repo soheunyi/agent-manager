@@ -419,7 +419,7 @@ export function isCliAuthLine(line: string): boolean {
   const body = maskSpans(message.replace(/\b(run\s+)`\/login`/gi, "$1/login"));
   const clauses = body.split(
     hasCliLabel
-      ? /(?:[.!?]\s+|\s*[·|]\s*|\s*;\s*|(?<!\b\d{3}):\s+|\s+[–—-]\s+)/
+      ? /(?:[.!?]\s+|\s*[·|]\s*|\s*;\s*|(?<!\b\d{3}\s*)(?::|\s+[–—-])\s+)/
       : /(?:[.!?]\s+|\s*[·|]\s*|\s*;\s*)/,
   );
 

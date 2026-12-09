@@ -774,6 +774,35 @@ function nextPanePrompt(lines: readonly string[], start: number, end: number): n
   return end;
 }
 
+// At the start of a pane tail the opener may have scrolled away. Prefer a
+// visible opener if its bare fences balance; otherwise try the first as a closer.
+function firstBareFenceClosesTail(lines: readonly string[], markers: readonly FenceMarker[]): boolean {
+  const first = markers[0]!;
+  const nextCompatible = markers.slice(1).find((m) => m.char === first.char && m.len >= first.len);
+  if (!nextCompatible || !closesFence(nextCompatible, first)) return true;
+
+  let end = 1;
+  for (; end < markers.length; end++) {
+    const marker = markers[end]!;
+    const previous = markers[end - 1]!;
+    if (marker.hasInfo || marker.hasBullet || nextPanePrompt(lines, previous.idx + 1, marker.idx) < marker.idx) break;
+  }
+  // A single bare marker is ambiguous here: the compatible closer may follow
+  // a blockquote or a nested tagged fence in the same example.
+  if (end === 1) return false;
+
+  function balanced(from: number): boolean {
+    let open: FenceMarker | null = null;
+    for (let i = from; i < end; i++) {
+      const marker = markers[i]!;
+      if (!open) open = marker;
+      else if (closesFence(marker, open)) open = null;
+    }
+    return open === null;
+  }
+  return !balanced(0) && balanced(1);
+}
+
 function markFencedSegment(
   lines: readonly string[],
   start: number,
@@ -787,14 +816,12 @@ function markFencedSegment(
     if (f) markers.push(f);
   }
   let open: FenceMarker | null = null;
-  let sawPaired = false;
   for (let k = 0; k < markers.length; k++) {
     const f = markers[k]!;
     if (open) {
       if (closesFence(f, open)) {
         for (let i = open.idx; i <= f.idx; i++) fenced.add(i);
         open = null;
-        sawPaired = true;
       } else if (f.hasInfo || f.hasBullet) {
         // A prompt followed by another opener starts a new turn. A prompt followed
         // by the original closer can be a blockquote in a complete example.
@@ -810,14 +837,10 @@ function markFencedSegment(
       }
       continue;
     }
-    if (f.hasInfo || f.hasBullet) {
-      open = f;
-      continue;
-    }
-    const nextSame = markers.slice(k + 1).find((n) => n.char === f.char && n.len >= f.len);
-    if (nextSame && !nextSame.hasInfo && !nextSame.hasBullet) {
-      open = f;
-    } else if (allowScrolledOff && !sawPaired && !lines.slice(start, f.idx).some(isFenceBoundaryLine)) {
+    if (
+      k === 0 && allowScrolledOff && !f.hasInfo && !f.hasBullet &&
+      !lines.slice(start, f.idx).some(isFenceBoundaryLine) && firstBareFenceClosesTail(lines, markers)
+    ) {
       for (let i = start; i <= f.idx; i++) fenced.add(i);
     } else {
       open = f;
