@@ -20,7 +20,8 @@ import {
   type HerdrTab,
   type ResetPaneOptions,
 } from "./herdr.ts";
-import { mainWorkspace } from "./open.ts";
+import { matchLiveResumeSession, safeResumeSession } from "./health.ts";
+import { mainWorkspace, resumeArgs } from "./open.ts";
 import { effortArgs } from "./roleDefaults.ts";
 import { RegistryError, type Registry } from "./registry.ts";
 import { herdrProduct, livePaneOf } from "./snapshot.ts";
@@ -95,6 +96,8 @@ export interface DispatchRequest {
   idea: string;
   label: string;
   followUp?: string | DispatchFollowUp | null;
+  /** Resolved by the server from a stopped, dispatched worker in this workstream. */
+  restore?: { agentId: string; sessionId: string; kind: WorkerKind };
   kind?: WorkerKind | string | null;
   model?: string | null;
   /** Executor tier: "light" (default, cheaper) or "heavy" (hard tasks). Picks the default model when `model` is absent. */
@@ -497,6 +500,36 @@ function findFollowUpSlot(slots: readonly DispatchSlot[], f: DispatchFollowUp): 
   return byExact(f.target);
 }
 
+/** A stopped notice can outlive its open dispatch record. Match only this workstream's workers. */
+export function stoppedRestoreTarget(
+  request: DispatchRequest,
+  agents: readonly AgentView[],
+  history: readonly DispatchedWorkerRow[],
+  slots: readonly DispatchSlot[],
+  workstreamId: string,
+): DispatchRequest["restore"] {
+  const follow = normalizeFollowUp(request.followUp);
+  if (!follow) return;
+  const target = (follow.sessionId || follow.target || follow.pane || follow.label || follow.task)?.trim();
+  if (!target) return;
+  const ids = new Set(history.filter(row => row.workstream_id === workstreamId).map(row => row.agent_id));
+  const stopped = agents.filter(a => a.stopped && ids.has(a.id));
+  const exact = stopped.filter(a => a.id === target || a.key === target || a.stopped!.agentSession === target);
+  const live = findFollowUpSlot(slots, follow);
+  if (!exact.length && live && live.state !== "stopped" && live.pane !== target) return;
+  const matches = exact.length ? exact : stopped.filter(a => a.ideaLabel === request.label &&
+    (a.ideaId ?? workstreamId) === request.idea && (a.ideaLabel === target || a.stopped!.paneId === target));
+  if (!matches.length) return;
+  if (matches.length !== 1) throw new DispatchError(409, "ambiguous_restore", "use the specific stopped worker ID");
+  const original = matches[0]!;
+  const kind = normalizeWorkerKind(original.kind);
+  const sessionId = safeResumeSession(original);
+  if (!kind || !sessionId || !resumeArgs(kind, sessionId)) {
+    throw new DispatchError(409, "unknown_session", "the stopped worker has no verified session to resume");
+  }
+  return { agentId: original.id, sessionId, kind };
+}
+
 function chooseAvailableSlot(
   available: readonly DispatchSlot[],
   targetKind: WorkerKind,
@@ -589,6 +622,19 @@ function decideDispatchCore(input: DecideDispatchInput, tierOut: { value?: Requi
   const followUpSlot = followUp ? findFollowUpSlot(dispatchSlots, followUp) : null;
   const followUpIdentity = followUpSlot ? slotIdentity(followUpSlot) : null;
 
+  if (input.request.restore) {
+    const { kind, sessionId } = input.request.restore;
+    if (askedKind && askedKind !== kind) throw new DispatchError(409, "restore_provider", "resume requires the original provider");
+    if (liveSlots.some(s => s.sessionId === sessionId && normalizeWorkerKind(s.kind) === kind)) {
+      throw new DispatchError(409, "session_running", "the requested session already has a live worker");
+    }
+    if (liveSlots.length >= cap) return { action: "queue", reason: "waiting for space to restore a stopped session" };
+    return { action: "new-slot", kind, model: null };
+  }
+  if (followUp && !followUpSlot) {
+    throw new DispatchError(409, "unknown_follow_up", "cannot find a verified session for this follow-up; check the worker in health");
+  }
+
   // Check warm follow-up first: available, idle < 15 min, healthy provider, and no kind/model mismatch.
   if (followUp && followUpSlot && isSlotAvailable(followUpSlot) && followUpSlot.idleSince !== null) {
     const elapsed = Math.max(0, input.now - followUpSlot.idleSince);
@@ -675,7 +721,7 @@ function decideDispatchCore(input: DecideDispatchInput, tierOut: { value?: Requi
   }
 
   const chosen = chooseAvailableSlot(
-    availableSlots,
+    followUpSlot?.state === "stopped" ? [] : availableSlots,
     targetKind,
     targetModel,
     followUpSlot?.pane ?? null,
@@ -980,6 +1026,7 @@ export interface StartInPaneInput {
   ideaId: string;
   label: string;
   replaceExisting: boolean;
+  restore?: DispatchRequest["restore"];
   expectedOccupant?: {
     agentId?: string | null;
     kind?: WorkerKind | null;
@@ -1489,7 +1536,9 @@ export class DispatchCoordinator {
     const baseline = raw
       ? { state: raw.state, idleSince: raw.idleSince, sessionId: raw.sessionId ?? null }
       : null;
-    const args = this.launchArgsFor(decision.kind, decision.model, decision.tier);
+    const restore = ctx.request.restore;
+    const args = restore ? resumeArgs(restore.kind, restore.sessionId) : this.launchArgsFor(decision.kind, decision.model, decision.tier);
+    if (!args) throw new DispatchError(409, "invalid_session", "invalid worker resume session");
     let started: StartInPaneResult | void = undefined;
 
     try {
@@ -1516,6 +1565,7 @@ export class DispatchCoordinator {
         label: ctx.request.label,
         replaceExisting,
         expectedOccupant,
+        restore,
         provenance: "dispatch",
       });
 
@@ -1588,15 +1638,23 @@ export class DispatchCoordinator {
       if (!head) break;
 
       const effectiveSlots = this.reconcile(input.workstreamId, input.slots);
-      const decision = decideDispatch({
-        slots: effectiveSlots,
-        request: head.request,
-        usage: input.usage,
-        cap: input.cap,
-        warmWindowMs: input.warmWindowMs,
-        now: input.now,
-        defaults: this.defaults,
-      });
+      let decision: DispatchDecision;
+      try {
+        decision = decideDispatch({
+          slots: effectiveSlots,
+          request: head.request,
+          usage: input.usage,
+          cap: input.cap,
+          warmWindowMs: input.warmWindowMs,
+          now: input.now,
+          defaults: this.defaults,
+        });
+      } catch (err) {
+        if (!(err instanceof DispatchError)) throw err;
+        this.queue.shift(input.workstreamId);
+        failed = { item: head, error: err.message };
+        break;
+      }
 
       if (decision.action === "queue") break;
 
@@ -2181,6 +2239,14 @@ export class DispatchRuntime {
           this.launchArgsCache.delete(input.paneId);
         }
 
+        if (input.restore) {
+          const agents = this.deps.getSnapshot().agents;
+          const original = agents.find(a => a.id === input.restore!.agentId);
+          if (!original?.stopped || safeResumeSession(original) !== input.restore.sessionId ||
+              matchLiveResumeSession(original, agents, undefined, this.launchArgsByPane).kind !== "none") {
+            throw new DispatchError(409, "restore_conflict", "the stopped session changed or already has a live pane");
+          }
+        }
         const name = await startWorkerWithRetries(
           (n) => this.deps.herdr.startAgent(input.paneId, n, input.kind, input.args, this.deps.socketPath),
           input.name,
@@ -2211,7 +2277,8 @@ export class DispatchRuntime {
         const newAttempts = previousIds.size > 0 ? attempts * 4 : attempts;
         for (let i = 0; i < newAttempts; i++) {
           await this.deps.refresh();
-          bound = this.deps.getSnapshot().agents.find((a) => liveInPane(a) && !previousIds.has(a.id));
+          bound = this.deps.getSnapshot().agents.find((a) => liveInPane(a) && !previousIds.has(a.id) &&
+            (!input.restore || (a.session?.id ?? a.herdr?.agentSession) === input.restore.sessionId));
           if (bound) break;
           if (i + 1 < newAttempts) await sleep(delayMs);
         }
@@ -2220,6 +2287,7 @@ export class DispatchRuntime {
           bound = this.deps.getSnapshot().agents.find(liveInPane);
         }
 
+        if (input.restore && !bound) throw new DispatchError(409, "restore_unverified", "could not verify the resumed session; no brief was sent");
         return {
           paneId: input.paneId,
           agentId: bound?.id ?? null,
@@ -2462,7 +2530,7 @@ export class DispatchRuntime {
     const now = this.now();
     const wsId = input.workstream.id;
     const slots = await this.buildWorkstreamSlots(snap, wsId);
-    await this.populateFollowUpHandoff(snap, wsId, slots, input.request.followUp);
+
 
     const { workspaceId, workspaceName } = this.workstreamWorkspace(snap, wsId);
     const cwd = this.workstreamCwd(snap, wsId);
@@ -2470,6 +2538,15 @@ export class DispatchRuntime {
       ...input.request,
       actorId: input.request.actorId ?? (input.actor.id || null),
     };
+    if (requestWithActor.followUp) {
+      const rows = this.deps.registry.dispatchedWorkers(wsId, true);
+      requestWithActor.restore = stoppedRestoreTarget(requestWithActor, snap.agents, rows, slots, wsId);
+      const follow = normalizeFollowUp(requestWithActor.followUp);
+      if (follow && !requestWithActor.restore && findFollowUpSlot(slots, follow)?.state === "stopped") {
+        throw new DispatchError(409, "unknown_session", "use the stopped worker ID from health to resume its conversation");
+      }
+    }
+    if (!requestWithActor.restore) await this.populateFollowUpHandoff(snap, wsId, slots, input.request.followUp);
     let result: DispatchRunResult;
     try {
       result = await this.coordinator.dispatch({
