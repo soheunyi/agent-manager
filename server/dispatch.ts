@@ -112,6 +112,8 @@ export interface DispatchRequest {
 }
 
 export interface DecideDispatchInput {
+  /** Handoff captured when this follow-up first waited for capacity. */
+  queuedHandoff?: string;
   slots: readonly DispatchSlot[];
   request: DispatchRequest;
   usage: readonly ProviderUsage[];
@@ -525,7 +527,10 @@ export function stoppedRestoreTarget(
   const kind = normalizeWorkerKind(original.kind);
   const sessionId = safeResumeSession(original);
   if (!kind || !sessionId || !resumeArgs(kind, sessionId)) {
-    throw new DispatchError(409, "unknown_session", "the stopped worker has no verified session to resume");
+    if (follow.sessionId || (original.key === target && target !== original.id)) {
+      throw new DispatchError(409, "unknown_session", `cannot verify that session; use followUp:${JSON.stringify(original.id)} to continue in a fresh worker with a handoff`);
+    }
+    return;
   }
   return { agentId: original.id, sessionId, kind };
 }
@@ -637,7 +642,10 @@ function decideDispatchCore(input: DecideDispatchInput, tierOut: { value?: Requi
     if (askedTier && !model) throw new DispatchError(409, "restore_tier", "no model is configured for the requested restore tier");
     return { action: "new-slot", kind, model, ...(askedTier ? tier : {}) };
   }
-  if (followUp && !followUpSlot) {
+  // Explicit session keys request a particular conversation. Worker IDs from stopped/gone
+  // notices can still continue the task when no conversation can be verified.
+  if (followUp && !followUpSlot && !input.queuedHandoff &&
+      (followUp.sessionId || /^(claude|codex|agy(?:-cli)?):/.test(followUp.target ?? ""))) {
     throw new DispatchError(409, "unknown_follow_up", "cannot find a verified session for this follow-up; check the worker in health");
   }
 
@@ -716,7 +724,7 @@ function decideDispatchCore(input: DecideDispatchInput, tierOut: { value?: Requi
     } else if (askedKind && targetKind !== followUpIdentity?.kind) {
       reason = "provider change";
     }
-    handoff = buildHandoff({
+    handoff = (!followUpSlot ? input.queuedHandoff : undefined) ?? buildHandoff({
       summary,
       diffStat,
       fromPane: followUpSlot?.pane ?? followUp.pane ?? null,
@@ -727,7 +735,7 @@ function decideDispatchCore(input: DecideDispatchInput, tierOut: { value?: Requi
   }
 
   const chosen = chooseAvailableSlot(
-    followUpSlot?.state === "stopped" ? [] : availableSlots,
+    followUp && (!followUpSlot || followUpSlot.state === "stopped") ? [] : availableSlots,
     targetKind,
     targetModel,
     followUpSlot?.pane ?? null,
@@ -1662,6 +1670,7 @@ export class DispatchCoordinator {
         decision = decideDispatch({
           slots: effectiveSlots,
           request: head.request,
+          queuedHandoff: head.handoff,
           usage: input.usage,
           cap: input.cap,
           warmWindowMs: input.warmWindowMs,
@@ -2586,8 +2595,15 @@ export class DispatchRuntime {
       const rows = this.getDispatchReg().dispatchedWorkers(wsId, true);
       requestWithActor.restore = stoppedRestoreTarget(requestWithActor, snap.agents, rows, slots, wsId);
       const follow = normalizeFollowUp(requestWithActor.followUp);
-      if (follow && !requestWithActor.restore && findFollowUpSlot(slots, follow)?.state === "stopped") {
-        throw new DispatchError(409, "unknown_session", "use the stopped worker ID from health to resume its conversation");
+      if (follow && !requestWithActor.restore && !findFollowUpSlot(slots, follow)) {
+        const row = rows.find(r => r.agent_id === follow.target);
+        if (row) {
+          const cached = this.summariesByAgent.get(row.agent_id);
+          requestWithActor.followUp = {
+            ...follow,
+            summary: follow.summary ?? cached?.summary, diffStat: follow.diffStat ?? cached?.diffStat,
+          };
+        }
       }
     }
     if (!requestWithActor.restore) await this.populateFollowUpHandoff(snap, wsId, slots, input.request.followUp);
