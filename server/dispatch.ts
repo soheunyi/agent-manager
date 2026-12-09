@@ -1649,13 +1649,6 @@ export class DispatchCoordinator {
       }
 
       const effectiveSlots = this.reconcile(input.workstreamId, input.slots);
-      if (input.request.reviewAuthor) {
-        const activeReviews = effectiveSlots.filter((slot) =>
-          slot.state !== "stopped" && !isSlotAvailable(slot) && slotLastTaskMeta(slot).label?.startsWith("review-pr-"));
-        if (activeReviews.length >= 2) {
-          throw new DispatchError(409, "review_deferred", "review deferred: two review workers are active");
-        }
-      }
       const decision = decideDispatch({
         slots: effectiveSlots,
         request: input.request,
@@ -1666,9 +1659,9 @@ export class DispatchCoordinator {
         defaults: this.defaults,
       });
 
-      // The next wake retries reviews. Never enqueue one or split a new pane for it.
-      if (input.request.reviewAuthor && (decision.action !== "fresh-session" || this.queue.size(input.workstreamId) > 0)) {
-        throw new DispatchError(409, "review_deferred", "review deferred: waiting for a free dispatched pane");
+      // The review ledger retries on wake. Keep one queue entry per head and respect older work.
+      if (input.request.reviewAuthor && (decision.action === "queue" || this.queue.size(input.workstreamId) > 0)) {
+        throw new DispatchError(409, "review_deferred", "review deferred: waiting for worker capacity");
       }
 
       // Keep strict FIFO order if prior queued items are still waiting ahead of this arrival.

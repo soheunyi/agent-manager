@@ -36,25 +36,26 @@ it("requires a fresh independent provider, allowing own-provider fallback only f
   expect(() => pick(3, 0, 99, { stale: true })).toThrow(/deferred/);
 });
 
-it("uses a free managed pane and respects both caps without adding reviews to the queue", async () => {
-  const unused = vi.fn(async () => { throw Error("should not run"); });
-  const d = new DispatchCoordinator({ splitWorkerPane: unused, startInPane: unused, prompt: unused, assign: unused });
-  async function dispatch(slots: DispatchSlot[]) {
-    return d.dispatch({ workstreamId: "W", now: 1, slots, usage: [usage("claude", 50)], request });
-  }
-  await expect(dispatch([])).rejects.toThrow(/free dispatched pane/);
-  await expect(d.dispatch({ workstreamId: "W", now: 1, slots: [{ ...free, agentId: "implementer" }],
-    request: { ...request, reviewImplementer: "implementer" }, usage: [usage("claude", 50)] })).rejects.toThrow(/free dispatched pane/);
+it.each([0, 3, 5])("fills the sixth worker slot with a review alongside %i implementers", async (implementers) => {
+  const splitWorkerPane = vi.fn(async () => "w1:p7");
+  const d = new DispatchCoordinator({ splitWorkerPane, startInPane: async () => {}, prompt: async () => {}, assign: async () => {} });
+  const dispatch = (slots: DispatchSlot[]) => d.dispatch({
+    workstreamId: "W", now: 1, slots, usage: [usage("claude", 50)], request: { ...request, reviewImplementer: "implementer" },
+  });
   const choice = decideDispatch({ now: 1, request: { ...request, reviewImplementer: "implementer" },
     slots: [{ ...free, agentId: "implementer" }, { ...free, pane: "w1:p3", agentId: "independent" }],
     usage: [usage("claude", 50)] });
   expect(choice).toMatchObject({ action: "fresh-session", pane: "w1:p3", kind: "claude" });
-  const busy = Array.from({ length: 6 }, (_, i) => ({ ...free, state: "working", pane: "p" + i }));
-  await expect(dispatch(busy)).rejects.toThrow(/free dispatched pane/);
-  await expect(dispatch([free, ...busy.slice(0, 2).map(s => ({ ...s, lastTask: { label: request.label } }))]))
-    .rejects.toThrow(/two review workers/);
+  const busy = Array.from({ length: 5 }, (_, i) => ({
+    ...free, pane: "p" + i, state: "working", lastTask: { label: i < implementers ? "implementation" : "review-pr-" + i },
+  }));
+  // An idle implementer is ineligible for their own review but still counts toward capacity.
+  await expect(dispatch([...busy, { ...free, agentId: "implementer" }])).rejects.toThrow(/waiting for worker capacity/);
+  await expect(dispatch(busy)).resolves.toMatchObject({ decision: { action: "new-slot" } });
+  // A caller with the old snapshot must still see the sixth worker's reservation.
+  await expect(dispatch(busy)).rejects.toThrow(/waiting for worker capacity/);
+  expect(splitWorkerPane).toHaveBeenCalledTimes(1);
   expect(d.queue.size("W")).toBe(0);
-  expect(unused).not.toHaveBeenCalled();
 });
 
 it("reconciles pending, ineligible and legacy ledger entries across wakes", async () => {
@@ -199,8 +200,9 @@ const {readFileSync} = require("node:fs");
     expect(briefs.map(b => b.author)).toEqual(["codex", "human"]);
     pulls[0]!.head.sha = sha("c");
     pulls[1]!.draft = true;
-    await wake();
-    expect(briefs).toHaveLength(2);
+    loseDispatch = true;
+    await expect(wake()).rejects.toThrow(/dispatch unconfirmed/);
+    expect(briefs).toHaveLength(3);
     login = "guest";
     await expect(finish(0)).rejects.toThrow(/signed in/);
     login = "soheunyi";
@@ -208,8 +210,8 @@ const {readFileSync} = require("node:fs");
     await expect(finish(0)).rejects.toThrow();
     await cli("begin", ticket(1));
     await finish(1);
-    loseDispatch = true;
-    await expect(wake()).rejects.toThrow(/dispatch unconfirmed/);
+    // Notice delivery succeeded but its HTTP response was lost; the next wake reconciles it.
+    await expect(wake()).rejects.toThrow(/HTTP Error 500/);
     await wake();
     expect(briefs).toHaveLength(3);
     expect(briefs[2]!.text).toContain(sha("c"));

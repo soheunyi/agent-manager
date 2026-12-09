@@ -50,7 +50,7 @@ class WakeTests(unittest.TestCase):
             return {"agents": self.agents, "ideas": [{"id": "source"}], "workstream": {"name": "Agent Manager"}}
         if op == "dispatch":
             self.dispatched.append(fields)
-            return {"decision": "fresh-session"}
+            return {"decision": "new-slot"}
         if op == "review-delivery":
             self.delivery.append(fields)
             return {"status": "delivered"}
