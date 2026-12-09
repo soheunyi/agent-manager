@@ -35,6 +35,7 @@ interface FileMeta {
 }
 
 export interface IndexerOptions {
+  onRuntimeRecord?: (provider: TranscriptProvider, sessionId: string, record: Record<string, unknown>, now: number) => void;
   codexDir?: string;
   claudeDir?: string;
   maxChunkBytes?: number;
@@ -286,6 +287,7 @@ export class TranscriptIndexer {
   private readonly yieldEveryDirs: number;
   private readonly yieldFn: () => Promise<void>;
   private readonly nowFn: () => number;
+  private readonly onRuntimeRecord?: IndexerOptions["onRuntimeRecord"];
   private running = false;
   private activeScan: Promise<ScanReport> | null = null;
   private queuedScan: Promise<ScanReport> | null = null;
@@ -307,6 +309,7 @@ export class TranscriptIndexer {
     this.yieldEveryDirs = Math.max(1, opts.yieldEveryDirs ?? DEFAULT_YIELD_EVERY_DIRS);
     this.yieldFn = opts.yieldBetweenChunks ?? (() => new Promise<void>((resolve) => setImmediate(resolve)));
     this.nowFn = opts.now ?? (() => Date.now());
+    this.onRuntimeRecord = opts.onRuntimeRecord;
   }
 
   /**
@@ -622,6 +625,7 @@ export class TranscriptIndexer {
                     this.nowFn(),
                   );
                   if (msg) batch.push(msg);
+                  if (meta.sessionId) this.onRuntimeRecord?.(provider, meta.sessionId, parsed as Record<string, unknown>, this.nowFn());
                 }
               } catch {
                 // Skip malformed JSON line without stalling the index.
