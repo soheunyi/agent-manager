@@ -196,7 +196,7 @@ def brief(pr, sha, base, ticket):
         "Report correctness bugs, broken repository rules and missing regression coverage with file/line "
         "and impact. Start the public body with a standalone line: Actionable findings or No findings. Say which checks passed or were skipped. Keep private local data out. "
         "Do not edit the PR, push, approve, merge or post directly. "
-        f"Write your public review to a temporary text file and run {command} finish {ticket} --body-file FILE. "
+        f"Write your public review to a temporary text file and run AM_REVIEW_SAVE_ONLY=1 {command} finish {ticket} --body-file FILE. "
         "Finish with a short summary of blocking findings and what you checked."
     )
 
@@ -218,7 +218,7 @@ def dispatch(db, job, actor):
         result = idea(actor, "dispatch", reviewImplementer=origin and origin["implementer"],
                       label=label(dict(pr=job["pr"], ticket=ticket)), idea=node, reviewAuthor=author,
                       brief=brief(job["pr"], job["sha"], job["base"], ticket), **tier)
-        if result.get("decision") != "fresh-session":
+        if result.get("decision") not in ("fresh-session", "new-slot"):
             raise ValueError(f"unexpected review dispatch result for PR #{job['pr']}: {result}")
         if result.get("agent"):
             db.execute("insert or ignore into reviewers values(?,?)", (job["pr"], result["agent"]))
@@ -402,13 +402,12 @@ def wake(db, actor, requested=None):
             if job["state"] == "posting" or (job["state"] == "ready" and live):
                 publish(db, job)
             elif job["state"] == "pending" and live:
-                count = db.execute("select count(*) from heads where state in ('reserved','running')").fetchone()[0]
                 comment = posted(job["pr"], job["sha"])
                 if comment:
                     remember(db, job, comment)
                 elif job["sha"] != live["head"]["sha"]:
                     db.execute("update heads set state='superseded' where pr=? and sha=?", (job["pr"], job["sha"]))
-                elif count < 2:
+                else:
                     dispatch(db, job, actor)
     # Old ledgers discarded the URL/body. Recover from the public SHA marker once.
     for job in db.execute("select h.* from heads h left join reviews r using(pr,sha) where h.state='done' and r.pr is null").fetchall():
@@ -486,6 +485,8 @@ def main():
         p.add_argument("ticket")
         if op == "finish":
             p.add_argument("--body-file", required=True, type=Path)
+    p = sub.add_parser("publish-ready", help="publish the saved review for a finished worker")
+    p.add_argument("label")
     p = sub.add_parser("resolve")
     p.add_argument("--actor", required=True)
     p.add_argument("pr", type=int)
@@ -509,6 +510,12 @@ def main():
     with ledger() as db:
         if args.op == "wake":
             wake(db, args.actor, args.request)
+        elif args.op == "publish-ready":
+            ticket = args.label.rsplit("-", 1)[-1]
+            job = db.execute("select * from heads where ticket=? and state='ready'", (ticket,)).fetchone()
+            if job and label(job) == args.label:
+                check_account()
+                publish(db, job)
         elif args.op == "resolve":
             resolve(db, args.actor, args.pr, args.idea, args.implementer)
         elif args.op == "classify":
@@ -573,6 +580,8 @@ def main():
                 if not body or "<!-- am-review " in body or len(body) > 64000:
                     raise ValueError("expected a nonempty public review under 64000 characters without a marker")
                 db.execute("update heads set state='ready', body=? where ticket=?", (body, args.ticket))
+            if os.environ.get("AM_REVIEW_SAVE_ONLY") == "1":
+                return
             check_account()
             publish(db, db.execute("select * from heads where ticket=?", (args.ticket,)).fetchone(), finishing=True)
         else:

@@ -72,6 +72,7 @@ import { readClaudeAppSessions } from "./sources/claudeApp.ts";
 import { codexThreadLoaded, sendCodexDirect } from "./codexDirect.ts";
 import { confirmClaudeNotice, queueCodexNotice, sendClaudeNotice, setMessageViewOrigin } from "./desktopNotice.ts";
 import { handleMessageRoute, toMessageView } from "./messageRoutes.ts";
+import { publishFinishedReview } from "./prReview.ts";
 import { healthRefOf, idleNoticeEvents, noticeText, coordinatorChanges, safeResumeSession, TAIL_LINES, userAlertText, workerChanges, type Batch, type CoordMemo, type WorkerEvent, type WorkerMemo } from "./health.ts";
 import { readCodexAppThreads } from "./sources/codexApp.ts";
 import { readAgyAppConversations } from "./sources/agyApp.ts";
@@ -88,7 +89,7 @@ import { unavailableFollowed } from "./followed.ts";
 import { readUsage } from "./usage.ts";
 import { authAlertText, authAlerts, authErrorIn, mergeAuth, providerOfKind, type PaneAuth } from "./health.ts";
 import { applyReadOnlyCoordinators, codexReadOnlyIn, coordinatorReviveBlocker, coordinatorStoppedAlert } from "./health.ts";
-import { handoff, ideaAction, managerMessage, resolveAgentRef, sendIdeaToCoordinator, sendMessage, setTask, whoAmI, type ActionContext } from "./actions.ts";
+import { handoff, handleIdeaRequest, managerMessage, resolveAgentRef, sendIdeaToCoordinator, sendMessage, setTask, whoAmI, type ActionContext } from "./actions.ts";
 import { createDispatchRuntime, DispatchError, startWorkerWithRetries } from "./dispatch.ts";
 import { loadRoleDefaults, coordinatorHerdrKind, coordinatorPaneEnv, type RoleKind } from "./roleDefaults.ts";
 import {
@@ -256,6 +257,8 @@ const dispatchRuntime = createDispatchRuntime({
   getTerminalTitles: () => herdrTerminalTitles,
   refresh,
   scheduleRefresh,
+  sendQueueNotice: async (coordinator, text) =>
+    (await managerMessage(actionContext(), coordinator, text)).outcome === "submitted",
   alertMain,
   now: () => Date.now(),
 });
@@ -433,6 +436,7 @@ async function refresh(): Promise<void> {
   void checkReadOnlyCoordinators(herdrAgents, workstreams, now);
   notificationDispatcher.scheduleSync(next);
   if (raw.health.some((h) => h.source === "herdr" && h.ok)) {
+    void dispatchRuntime.onRecoveryRefresh(next).catch(err => console.error("dispatch recovery refresh failed:", err));
     const tabs = await listTabs(null, HERDR_SOCKET).catch(() => []);
     if (tabs.some((t) => t.label === "workers")) {
       const spaces = await listWorkspaces(HERDR_SOCKET).catch(() => []);
@@ -523,7 +527,11 @@ function notifyCoordinators(s: Snapshot, now: number): void {
   }
   for (const [wsId, evs] of w.events) {
     const ws = wsList.find((x) => x.id === wsId);
-    for (const e of evs) if (e.kind === "blocked" && ws) void alertMain(s, ws, userAlertText(ws.name, e.ref, `worker${e.label ? ` "${e.label}"` : ""}`));
+    if (!ws) continue;
+    for (const e of evs) {
+      void publishFinishedReview(ws.name, e).catch((err) => console.error(`review publication failed for ${e.label}:`, err));
+      if (e.kind === "blocked") void alertMain(s, ws, userAlertText(ws.name, e.ref, `worker${e.label ? ` "${e.label}"` : ""}`));
+    }
   }
   const o = coordinatorChanges(coordMemo, s.agents, wsList, now);
   coordMemo = o.memo;
@@ -1154,8 +1162,9 @@ async function handleWrites(req: http.IncomingMessage, res: http.ServerResponse,
     }
     // Idea map (4.14): the coordinator's writes, and the user's.
     if (method === "POST" && p === "/api/act/idea") {
-      const out = await ideaAction(actionContext(), body);
-      await refresh();
+      const out = await handleIdeaRequest(actionContext(), body, refresh, wsId => {
+        void dispatchRuntime.drainWorkstream(snapshot, wsId).catch(err => console.error("dispatch drain failed:", err));
+      });
       sendJson(res, 200, out);
       return;
     }

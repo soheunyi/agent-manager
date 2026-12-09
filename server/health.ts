@@ -245,7 +245,7 @@ function reviveDetail(
     : "no verified session to resume, so start it fresh and resend the brief";
   const labelText = label ? ` ("${label}")` : "";
   // Dispatch-only: the coordinator does not start or split panes. The manual revive stays as a user-requested fallback.
-  const dispatchFirst = `herdr no longer lists it. Do not run herdr pane split or herdr agent start yourself: to continue its task, call op:"dispatch" with the same idea and label${labelText} and followUp:true; if no continuation is needed, op:"unassign" it.`;
+  const dispatchFirst = `herdr no longer lists it. Do not run herdr pane split or herdr agent start yourself: to continue its task, call op:"dispatch" with the same idea and label${labelText} and followUp:${JSON.stringify(a.id)}; if no continuation is needed, op:"unassign" it.`;
   return `${dispatchFirst} Only if the user asks for a manual revive: ${what}. ${where} Then assign the revived agent with the same idea and label${labelText}; that takes this stopped record off the map.`;
 }
 
@@ -283,6 +283,7 @@ export interface WorkerMemo {
 }
 
 export interface WorkerEvent {
+  agentId?: string;
   ref: string;
   label: string | null;
   idea: string | null;
@@ -363,7 +364,7 @@ export function workerChanges(
     const settled = now - m.since >= settleMs;
     if (!m.told && settled) {
       if (status === "stopped") {
-        add(m.wsId, { ...base, kind: "stopped", status });
+        add(m.wsId, { ...base, agentId: a.id, kind: "stopped", status });
         m.told = true;
       } else if (status === "blocked") {
         add(m.wsId, { ...base, kind: "blocked", status });
@@ -380,7 +381,7 @@ export function workerChanges(
   // A worker that left the snapshot (its pane closed) without a stopped record.
   for (const [id, old] of prev) {
     if (memo.has(id) || byId.has(id) || threadIds.has(id)) continue;
-    if (old.status !== "stopped") add(old.wsId, { ref: old.ref, label: old.label, idea: old.idea, kind: "stopped", status: "gone" });
+    if (old.status !== "stopped") add(old.wsId, { agentId: id, ref: old.ref, label: old.label, idea: old.idea, kind: "stopped", status: "gone" });
   }
 
   const notices: CoordinatorNotice[] = [];
@@ -742,7 +743,7 @@ export function noticeText(
     if (e.kind === "blocked")
       return `- ${who(e)} is blocked at an approval or a question in its pane. Only the user answers approvals; the Agent Manager has alerted the user. Do not answer it.`;
     if (e.kind === "stopped")
-      return `- ${who(e)} stopped (${e.status === "gone" ? "its pane closed" : "herdr no longer lists it"}). To continue its task, call op:"dispatch" with the same idea and label and followUp:true, or op:"unassign" it. Do not start or split panes yourself.`;
+      return `- ${who(e)} stopped (${e.status === "gone" ? "its pane closed" : "herdr no longer lists it"}). To continue its task, call op:"dispatch" with the same idea and label and followUp:${JSON.stringify(e.agentId ?? e.label ?? e.ref)}, or op:"unassign" it. Do not start or split panes yourself.`;
     const raw = tails.get(e.ref);
     const tail = raw ? noticeReply(raw) : { text: "", reply: false };
     if (!tail.text) return `- ${who(e)} finished a turn (now ${e.status}). Read its result: herdr agent read ${e.ref} --lines 60`;

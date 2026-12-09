@@ -11,7 +11,7 @@
 // Install also adds a UserPromptSubmit hook (scripts/inbox-hook.ts) to ~/.claude/settings.json and
 // ~/.codex/hooks.json, so a desktop-app thread gets the messages queued for it with the user's next
 // prompt. Only the entry that runs inbox-hook.ts is added or removed; other hooks stay as they are.
-// Codex may ask the user to trust the new hook once.
+// Codex also picks up queued messages on PostToolUse. It may ask the user to trust the hook.
 // Install also sets the statusLine of ~/.claude/settings.json to scripts/statusline.ts (it saves the Claude
 // subscription usage for the Agent Manager) when the user has no statusLine. A statusLine that is not ours
 // stays; install prints the command for the user to call from it. Uninstall removes only ours.
@@ -114,7 +114,7 @@ interface HookConfig {
 }
 
 export const HOOK_SCRIPT = path.join(REPO, "scripts", "inbox-hook.ts");
-const HOOK_EVENT = "UserPromptSubmit";
+type InboxEvent = "UserPromptSubmit" | "PostToolUse";
 
 export interface HookTarget {
   app: "claude" | "codex";
@@ -152,26 +152,26 @@ export function hookCommand(app: "claude" | "codex", node = nodeOnPath()): strin
   return `'${node}' '${HOOK_SCRIPT}' ${app}`;
 }
 
-const isOurs = (h: HookCommand): boolean => h.command.includes("inbox-hook.ts");
+const isOurs = (h: HookCommand): boolean => typeof h.command === "string" && /\/scripts\/inbox-hook\.ts['"]? (?:codex|claude)$/.test(h.command);
 
-/** Adds our UserPromptSubmit entry (or updates its command). Returns the new config and what happened. */
-export function withHook(cfg: HookConfig, command: string): { cfg: HookConfig; result: "added" | "unchanged" | "updated" } {
-  const groups = cfg.hooks?.[HOOK_EVENT] ?? [];
+/** Adds our inbox hook entry (or updates its command). Returns the new config and what happened. */
+export function withHook(cfg: HookConfig, command: string, event: InboxEvent = "UserPromptSubmit"): { cfg: HookConfig; result: "added" | "unchanged" | "updated" } {
+  const groups = cfg.hooks?.[event] ?? [];
   const found = groups.flatMap((g) => g.hooks).find(isOurs);
   if (found?.command === command) return { cfg, result: "unchanged" };
   const kept = groups.map((g) => ({ ...g, hooks: g.hooks.filter((h) => !isOurs(h)) })).filter((g) => g.hooks.length > 0);
   const next = [...kept, { hooks: [{ type: "command" as const, command, timeout: 5 }] }];
-  return { cfg: { ...cfg, hooks: { ...cfg.hooks, [HOOK_EVENT]: next } }, result: found ? "updated" : "added" };
+  return { cfg: { ...cfg, hooks: { ...cfg.hooks, [event]: next } }, result: found ? "updated" : "added" };
 }
 
 /** Removes only our entry. Drops the event key when nothing else is left in it. */
-export function withoutHook(cfg: HookConfig): { cfg: HookConfig; result: "removed" | "absent" } {
-  const groups = cfg.hooks?.[HOOK_EVENT];
+export function withoutHook(cfg: HookConfig, event: InboxEvent = "UserPromptSubmit"): { cfg: HookConfig; result: "removed" | "absent" } {
+  const groups = cfg.hooks?.[event];
   if (!groups?.some((g) => g.hooks.some(isOurs))) return { cfg, result: "absent" };
   const kept = groups.map((g) => ({ ...g, hooks: g.hooks.filter((h) => !isOurs(h)) })).filter((g) => g.hooks.length > 0);
   const hooks = { ...cfg.hooks };
-  if (kept.length) hooks[HOOK_EVENT] = kept;
-  else delete hooks[HOOK_EVENT];
+  if (kept.length) hooks[event] = kept;
+  else delete hooks[event];
   return { cfg: { ...cfg, hooks }, result: "removed" };
 }
 
@@ -235,17 +235,20 @@ function readConfig(file: string): HookConfig {
 function hookLine(t: HookTarget, cmd: string): string {
   if (!fs.existsSync(t.appDir)) return `${t.label} hook: not found (${t.appDir}), skipped`;
   const cfg = readConfig(t.file);
-  if (cmd === "status") {
-    const on = cfg.hooks?.[HOOK_EVENT]?.some((g) => g.hooks.some(isOurs));
-    return `${t.label} hook: ${on ? "installed" : "not installed"} ${t.file}`;
-  }
-  const out = cmd === "install" ? withHook(cfg, hookCommand(t.app)) : withoutHook(cfg);
-  if (out.result !== "unchanged" && out.result !== "absent") {
+  const events: InboxEvent[] = t.app === "codex" ? ["UserPromptSubmit", "PostToolUse"] : ["UserPromptSubmit"];
+  let next = cfg;
+  const results = events.map(event => {
+    if (cmd === "status") return cfg.hooks?.[event]?.some(g => g.hooks.some(isOurs)) ? "installed" : "not installed";
+    const out = cmd === "install" ? withHook(next, hookCommand(t.app), event) : withoutHook(next, event);
+    next = out.cfg;
+    return out.result;
+  });
+  if (next !== cfg) {
     if (fs.existsSync(t.file)) fs.copyFileSync(t.file, `${t.file}.bak-agent-manager`);
-    fs.writeFileSync(t.file, JSON.stringify(out.cfg, null, 2) + "\n");
+    fs.writeFileSync(t.file, JSON.stringify(next, null, 2) + "\n");
   }
-  const trust = t.app === "codex" && out.result === "added" ? " (Codex may ask you to trust it once)" : "";
-  return `${t.label} hook: ${out.result} ${t.file}${trust}`;
+  const trust = t.app === "codex" && results.includes("added") ? " (Codex may ask you to trust it once)" : "";
+  return events.map((event, i) => `${t.label} ${event} hook: ${results[i]} ${t.file}`).join("\n") + trust;
 }
 
 function agy(args: string[]): string {
