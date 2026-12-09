@@ -56,6 +56,7 @@ import {
 } from "./herdr.ts";
 import { collect, finalizeKeys, herdrAgentToView, livePaneOf, stoppedHerdrView } from "./snapshot.ts";
 import { readClaudeAppSessions } from "./sources/claudeApp.ts";
+import { sendCodexDirect } from "./codexDirect.ts";
 import { confirmClaudeNotice, queueCodexNotice, sendClaudeNotice, setMessageViewOrigin } from "./desktopNotice.ts";
 import { handleMessageRoute, toMessageView } from "./messageRoutes.ts";
 import { idleNoticeEvents, noticeText, coordinatorChanges, safeResumeSession, TAIL_LINES, userAlertText, workerChanges, type Batch, type CoordMemo, type WorkerEvent, type WorkerMemo } from "./health.ts";
@@ -864,6 +865,7 @@ function actionContext(): BoardActionContext {
     parentOf: parentMap(),
     prompt: (paneId, text) => submitPanePrompt(paneId, text, HERDR_SOCKET),
     queueCodexNotice,
+    sendCodexDirect,
     sendClaudeNotice,
     confirmClaudeNotice,
     liveAgentKind: async (paneId) => (await listAgents(HERDR_SOCKET)).find((a) => a.pane_id === paneId)?.agent ?? null,

@@ -30,6 +30,7 @@ export interface ActionContext {
   parentOf: Map<string, string | null>;
   /** Sends text to a herdr pane (herdr agent.prompt). */
   prompt: (paneId: string, text: string) => Promise<void>;
+  sendCodexDirect?: (threadId: string, text: string) => Promise<boolean>;
   queueCodexNotice?: (threadId: string, messageId: number) => Promise<void>;
   /** Resolves with the receiving Claude CLI session ID when it knows it. */
   sendClaudeNotice?: (hostId: string, cliId: string | null, messageId: number) => Promise<string | void>;
@@ -136,6 +137,16 @@ async function deliver(ctx: ActionContext, from: AgentView | null, to: AgentView
   const base = { from_agent_id: from?.id ?? null, to_agent_id: to.id, text, via: "am" as const };
   const loc = locationOf(to);
   if (loc.kind === "app") {
+    if (loc.source === "codex-app" && to.app && ctx.sendCodexDirect) {
+      const sender = from ? `Agent Manager message from ${from.key}` : "Agent Manager";
+      let submitted: boolean;
+      try {
+        submitted = await ctx.sendCodexDirect(to.app.id, `[${sender}]\n${text}`);
+      } catch (err) {
+        return ctx.registry.logMessage({ ...base, sent_at: ctx.now(), outcome: "error", error: deliveryError(err) });
+      }
+      if (submitted) return ctx.registry.logMessage({ ...base, sent_at: ctx.now(), outcome: "submitted", error: null });
+    }
     // Desktop-app threads: queue it. The thread picks it up the next time it runs (its prompt hook adds
     // it to the agent's context, or the skill's inbox call).
     return ctx.registry.logMessage({
