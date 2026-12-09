@@ -56,6 +56,7 @@ import {
 } from "./herdr.ts";
 import { collect, finalizeKeys, herdrAgentToView, livePaneOf, stoppedHerdrView } from "./snapshot.ts";
 import { readClaudeAppSessions } from "./sources/claudeApp.ts";
+import { sendCodexDirect } from "./codexDirect.ts";
 import { confirmClaudeNotice, queueCodexNotice, sendClaudeNotice, setMessageViewOrigin } from "./desktopNotice.ts";
 import { handleMessageRoute, toMessageView } from "./messageRoutes.ts";
 import { idleNoticeEvents, noticeText, coordinatorChanges, safeResumeSession, TAIL_LINES, userAlertText, workerChanges, type Batch, type CoordMemo, type WorkerEvent, type WorkerMemo } from "./health.ts";
@@ -74,7 +75,7 @@ import { unavailableFollowed } from "./followed.ts";
 import { readUsage } from "./usage.ts";
 import { authAlertText, authAlerts, authErrorIn, mergeAuth, providerOfKind, type PaneAuth } from "./health.ts";
 import { handoff, handleIdeaRequest, managerMessage, resolveAgentRef, sendIdeaToCoordinator, sendMessage, setTask, whoAmI, type ActionContext } from "./actions.ts";
-import { createDispatchRuntime, DispatchError } from "./dispatch.ts";
+import { createDispatchRuntime, DispatchError, startWorkerWithRetries } from "./dispatch.ts";
 import { loadRoleDefaults, compactArgs, coordinatorHerdrKind, coordinatorLaunchArgs, coordinatorPaneEnv, type RoleKind } from "./roleDefaults.ts";
 import {
   buildCoordinatorHandoff,
@@ -866,6 +867,7 @@ function actionContext(): BoardActionContext {
     parentOf: parentMap(),
     prompt: (paneId, text) => submitPanePrompt(paneId, text, HERDR_SOCKET),
     queueCodexNotice,
+    sendCodexDirect,
     sendClaudeNotice,
     confirmClaudeNotice,
     liveAgentKind: async (paneId) => (await listAgents(HERDR_SOCKET)).find((a) => a.pane_id === paneId)?.agent ?? null,
@@ -1399,8 +1401,11 @@ async function rotateCoordinator(
     });
 
     await refresh(); // Observe the shell before the next launch can reuse its pane.
-    const name = roleAgentName("coord", ws.name);
-    await startInFreshShell(() => startAgent(pane, name, kind, coordinatorLaunchArgs(roleDefaults, kind), HERDR_SOCKET));
+    const name = await startWorkerWithRetries(
+      (candidate) => startAgent(pane, candidate, kind, coordinatorLaunchArgs(roleDefaults, kind), HERDR_SOCKET),
+      roleAgentName("coord", ws.name),
+      pane,
+    );
 
     const bootPrompt =
       `You are the coordinator of the workstream "${ws.name}" in the Agent Manager, in herdr pane ${pane}. ` +

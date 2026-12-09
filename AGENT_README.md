@@ -54,6 +54,8 @@ herdr is the transport for every agent that runs in a pane. The server reaches d
 
 ### Inbox delivery to desktop threads
 
+For ordinary sends and the web message router, Codex chats loaded by the local CLI app-server receive the full message through `turn/start` (idle) or `turn/steer` (working). By default Agent Manager connects through `codex app-server proxy`. Set `AM_CODEX_APP_SERVER_SOCKET` to select an existing owner’s Unix control socket. Desktop can hold a chat in its own app-server. If the local server cannot accept a send, delivery uses the inbox below. A lost receipt after submission is reported as uncertain. Peer mailbox exchanges retain their inbox and receipt workflow.
+
 1. **Storage.** `POST /api/act/send` stores the message with outcome `queued` (HTTP 202). The page shows the waiting count.
 2. **Wake notice (optional).** Codex gets a short notice through `codex queue`. A live Claude Code session gets a notice on its local messaging socket. The notice has the message number, never the text. `codexNotice` and `claudeNotice` in the reply report the attempt. An `unconfirmed` notice leaves the message in the inbox. If an earlier wake to the same thread succeeded less than 10 min ago and its message is still unread, no new wake is sent: that wake's inbox read also delivers the new message. The reply then has `wakeCoalescedWith` (the earlier message ID) instead of a notice field.
 3. **Pickup.** The message is marked read only when a prompt hook or a `GET /api/act/inbox` call (without `peek=1`) fetches it.
