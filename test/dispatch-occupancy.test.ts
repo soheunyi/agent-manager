@@ -151,3 +151,35 @@ it("rechecks for a draft that appears between selection and restart", async () =
   w.screens.set("p1", cleanScreen);
   await expect(w.run("next")).resolves.toMatchObject({decision: "fresh-session"});
 });
+
+it("returns the fresh session's active dispatch assignment in the same pane", async () => {
+  const w = fixture(1);
+  await w.run("original");
+  await w.finish("p1");
+  const previous = w.registry.liveByPane("p1")!;
+  // A later inventory read can still show the previous worker. The action should
+  // return the ID it assigned, even if the response snapshot is stale.
+  const previousView = w.snapshot.agents.find(a => a.id === previous.id)!;
+  w.promptAgent.mockImplementationOnce(async pane => {
+    w.occupants.get(pane)!.agent_status = "working";
+    w.snapshot.agents = [previousView];
+  });
+  const receipt = await w.run("replacement");
+  await w.refresh();
+  const active = w.registry.dispatchedWorkers(w.ws.id);
+  expect(active).toHaveLength(1);
+  expect(active[0]!.agent_id).not.toBe(previous.id);
+  expect(receipt).toMatchObject({decision: "fresh-session", pane: "p1", agent: active[0]!.agent_id});
+  expect(w.registry.liveByPane("p1")?.id).toBe(active[0]!.agent_id);
+  expect(w.registry.agentIdeaLabels().get(active[0]!.agent_id)).toBe("replacement");
+});
+
+it("withholds the receipt and brief when only the old identity survives the bind deadline", async () => {
+  const w = fixture(1);
+  await w.run("original");
+  await w.finish("p1");
+  w.stale.set("p1", {...w.occupants.get("p1")!});
+  await expect(w.run("replacement")).rejects.toMatchObject({code: "dispatch_bind_failed"});
+  expect(w.registry.dispatchedWorkers(w.ws.id).map(r => r.label)).toEqual(["original"]);
+  expect(w.promptAgent).toHaveBeenCalledTimes(1);
+});

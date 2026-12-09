@@ -1215,6 +1215,7 @@ export type DispatchRunResult =
   | {
       status: "dispatched";
       paneId: string;
+      agentId: string | null;
       decision: Exclude<DispatchDecision, { action: "queue" }>;
     }
   | {
@@ -1498,7 +1499,7 @@ export class DispatchCoordinator {
       request: DispatchRequest;
       now: number;
     },
-  ): Promise<string> {
+  ): Promise<{ paneId: string; agentId: string | null }> {
     if (decision.action === "reuse-chat") {
       const raw = slotForPane(ctx.rawSlots, decision.pane);
       const rawId = raw ? slotIdentity(raw) : null;
@@ -1584,7 +1585,7 @@ export class DispatchCoordinator {
         observedWorking: false,
         baseline,
       });
-      return decision.pane;
+      return { paneId: decision.pane, agentId: raw?.agentId ?? null };
     }
 
     const restore = ctx.request.restore;
@@ -1729,7 +1730,7 @@ export class DispatchCoordinator {
       baseline,
     });
 
-    return paneId;
+    return { paneId, agentId: started?.agentId ?? null };
   }
 
   private async dropQueued(item: QueuedDispatch, error: string): Promise<void> {
@@ -1785,7 +1786,7 @@ export class DispatchCoordinator {
           : decision;
 
       try {
-        const paneId = await this.executeDecision(effectiveDecision, {
+        const { paneId } = await this.executeDecision(effectiveDecision, {
           workstreamId: input.workstreamId,
           workspaceId: input.workspaceId,
           workspaceName: input.workspaceName,
@@ -1865,7 +1866,7 @@ export class DispatchCoordinator {
         return { status: "queued", decision: queuedDecision, queued };
       }
 
-      const paneId = await this.executeDecision(decision, {
+      const assignment = await this.executeDecision(decision, {
         workstreamId: input.workstreamId,
         workspaceId: input.workspaceId,
         workspaceName: input.workspaceName,
@@ -1874,7 +1875,7 @@ export class DispatchCoordinator {
         request: input.request,
         now: input.now,
       });
-      return { status: "dispatched", paneId, decision };
+      return { status: "dispatched", ...assignment, decision };
     });
   }
 
@@ -2413,6 +2414,11 @@ export class DispatchRuntime {
           } else {
             await resetPaneToShell(input.paneId, resetOpts);
           }
+          // A poll can miss the bare shell entirely. Retire only the verified old occupant;
+          // keep its dispatch assignment until the replacement actually binds.
+          if (input.expectedOccupant?.agentId) {
+            this.deps.registry.recordPaneExit(input.expectedOccupant.agentId, input.paneId, this.now());
+          }
           this.launchArgsByPane.delete(input.paneId);
           this.launchArgsCache.delete(input.paneId);
         }
@@ -2465,26 +2471,21 @@ export class DispatchRuntime {
           if (bound) break;
           if (i + 1 < newAttempts) await sleep(delayMs);
         }
-        // Some agents keep their registry row across a restart (same ID): then the old row is the new worker.
-        if (!input.restore && !bound && previousIds.size > 0) {
-          bound = this.deps.getSnapshot().agents.find(liveInPane);
+        if (!bound) {
+          if (input.restore) throw new DispatchError(409, "restore_unverified", "could not verify the resumed session; no brief was sent");
+          throw new DispatchError(502, "dispatch_bind_failed", `could not verify the new worker in ${input.paneId}; no brief was sent`);
         }
-
-        if (input.restore && !bound) throw new DispatchError(409, "restore_unverified", "could not verify the resumed session; no brief was sent");
         return {
           paneId: input.paneId,
-          agentId: bound?.id ?? null,
-          sessionId: bound?.session?.id ?? bound?.herdr?.agentSession ?? null,
+          agentId: bound.id,
+          sessionId: bound.session?.id ?? bound.herdr?.agentSession ?? null,
           replacedAgentIds,
         };
       },
 
       assign: async (input) => {
         const snap = this.deps.getSnapshot();
-        const agent =
-          (input.agentId ? snap.agents.find((a) => a.id === input.agentId) : undefined) ??
-          snap.agents.find((a) => !a.stopped && livePaneOf(a) === input.paneId && a.id);
-
+        const agent = snap.agents.find(a => a.id === input.agentId);
         if (!agent?.id) {
           throw new DispatchError(502, "dispatch_bind_failed", `dispatched pane ${input.paneId} is not in the registry yet`);
         }
@@ -2784,8 +2785,6 @@ export class DispatchRuntime {
       };
     }
 
-    const updatedSnap = this.deps.getSnapshot();
-    const bound = updatedSnap.agents.find((a) => !a.stopped && livePaneOf(a) === result.paneId && a.id);
     return {
       decision: result.decision.action,
       pane: result.paneId,
@@ -2793,7 +2792,7 @@ export class DispatchRuntime {
       model: result.decision.model,
       idea: input.nodeId,
       label: input.request.label,
-      ...(bound?.id ? { agent: bound.id } : {}),
+      ...(result.agentId ? { agent: result.agentId } : {}),
       ...("handoff" in result.decision && result.decision.handoff ? { handoff: result.decision.handoff } : {}),
       ...(result.decision.tier ? { tier: result.decision.tier } : {}),
       ...(result.decision.tierDowngraded ? { tierDowngraded: true } : {}),
