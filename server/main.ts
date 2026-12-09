@@ -50,7 +50,6 @@ import {
   splitTargetPane,
   paneLayout,
   resizePane,
-  startInFreshShell,
   waitForAgentReady,
   startAgent,
 } from "./herdr.ts";
@@ -67,7 +66,7 @@ import { readClaudeSubagents, subagentSessionIds } from "./sources/claudeSubagen
 import { loadOrCreateToken, tokenFromRequest, tokenMatches } from "./auth.ts";
 import { Registry, RegistryError, REGISTRY_FILE, applyRegistry, type MessageRow, type RegistryRow } from "./registry.ts";
 import { mirrorPlan, tokenAdoptions } from "./mirror.ts";
-import { mainWorkspace, openAgyChat, openOnMac, openTarget, paneInPlace, raiseHerdrTerminal, resumeArgs, resumeStopped, type WorkstreamPlace } from "./open.ts";
+import { mainWorkspace, openAgyChat, openOnMac, openTarget, paneInPlace, raiseHerdrTerminal, coordinatorReviveArgs, resumeStopped, snapshotOpenTarget, type WorkstreamPlace } from "./open.ts";
 import { placeIndex, type PlaceIndex } from "../shared/places.ts";
 import { resolveExplicitTranscriptSession } from "../shared/triage.ts";
 import { subtreeAgents } from "../shared/tree.ts";
@@ -76,14 +75,15 @@ import { readUsage } from "./usage.ts";
 import { authAlertText, authAlerts, authErrorIn, mergeAuth, providerOfKind, type PaneAuth } from "./health.ts";
 import { applyReadOnlyCoordinators, codexReadOnlyIn, coordinatorReviveBlocker, coordinatorStoppedAlert } from "./health.ts";
 import { handoff, handleIdeaRequest, managerMessage, resolveAgentRef, sendIdeaToCoordinator, sendMessage, setTask, whoAmI, type ActionContext } from "./actions.ts";
-import { createDispatchRuntime, DispatchError, startWorkerWithRetries } from "./dispatch.ts";
-import { loadRoleDefaults, compactArgs, coordinatorHerdrKind, coordinatorLaunchArgs, coordinatorPaneEnv, type RoleKind } from "./roleDefaults.ts";
+import { createDispatchRuntime, DispatchError } from "./dispatch.ts";
+import { loadRoleDefaults, coordinatorHerdrKind, coordinatorPaneEnv, type RoleKind } from "./roleDefaults.ts";
 import {
   buildCoordinatorHandoff,
   loadCoordinatorRotationConfig,
   CoordinatorRotationTracker,
   type CoordinatorHandoffWorker,
 } from "./coordinatorRotation.ts";
+import { launchCoordinator } from "./coordinatorLaunch.ts";
 import { finishRotation, RotationPanes } from "./rotationHandoff.ts";
 import { buildMainHandoff, type MainHandoffResult } from "./mainHandoff.ts";
 import { HookContextTracker, shouldEmitHookContext, type WhoAmISummary } from "./hookContext.ts";
@@ -632,8 +632,7 @@ async function reviveCoordinator(s: Snapshot, ws: WorkstreamView, orch: AgentVie
   if (blocked) return void fail(blocked);
   try {
     // Keep the coordinator's compact limit across a revive: a flag for Claude and Codex, pane env for agy.
-    const base = resumeArgs(orch.kind, sid);
-    const args = base ? [...base, ...compactArgs(orch.kind, roleDefaults.coordinator[orch.kind as RoleKind]?.compactAt)] : null;
+    const args = coordinatorReviveArgs(orch.kind, sid, roleDefaults.coordinator[orch.kind as RoleKind]?.compactAt);
     const env = coordinatorPaneEnv(roleDefaults, orch.kind);
     const msg = await resumeStopped({ ...target, session: sid, args }, workstreamPlace(orch), HERDR_SOCKET, false, env);
     console.log(`coordinator of ${ws.name}: ${msg}`);
@@ -1356,7 +1355,7 @@ async function startCoordinatorIn(ws: WorkstreamView, kind: string, members: Age
     coordinatorPaneEnv(roleDefaults, kind),
   );
   const name = roleAgentName("coord", ws.name);
-  await startInFreshShell(() => startAgent(pane, name, kind, coordinatorLaunchArgs(roleDefaults, kind), HERDR_SOCKET));
+  await launchCoordinator("start", pane, name, kind, roleDefaults, HERDR_SOCKET);
   // Store it on the workstream once the registry knows the new agent (it appears on the next scan).
   let stored = false;
   for (let i = 0; i < 10 && !stored; i++) {
@@ -1465,11 +1464,7 @@ async function rotateCoordinator(
     });
 
     await refresh(); // Observe the shell before the next launch can reuse its pane.
-    const name = await startWorkerWithRetries(
-      (candidate) => startAgent(pane, candidate, kind, coordinatorLaunchArgs(roleDefaults, kind), HERDR_SOCKET),
-      roleAgentName("coord", ws.name),
-      pane,
-    );
+    const name = await launchCoordinator("rotate", pane, roleAgentName("coord", ws.name), kind, roleDefaults, HERDR_SOCKET);
 
     const bootPrompt =
       `You are the coordinator of the workstream "${ws.name}" in the Agent Manager, in herdr pane ${pane}. ` +
@@ -1610,7 +1605,7 @@ function markAgentOpenedSeen(agent: AgentView, triage: Snapshot["triage"], opene
 }
 
 async function handleOpen(res: http.ServerResponse, agent: AgentView): Promise<void> {
-  const target = openTarget(agent, new Map(snapshot.agents.map((a) => [a.key, a])));
+  const target = snapshotOpenTarget(agent, snapshot);
   if (!target) {
     sendJson(res, 409, { error: "this agent has nothing to open" });
     return;

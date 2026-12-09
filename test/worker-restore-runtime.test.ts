@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { createDispatchRuntime, decideDispatch, stoppedRestoreTarget, type DispatchRegistry, type DispatchRequest,
   type DispatchRuntimeHerdr, type DispatchSlot } from "../server/dispatch.ts";
+import { roleContextArgs } from "../server/roleDefaults.ts";
 import { healthReport, noticeText } from "../server/health.ts";
 import type { Registry } from "../server/registry.ts";
 import type { AgentView, ProviderUsage, Snapshot } from "../shared/types.ts";
@@ -48,7 +49,7 @@ it.each(["claude", "agy"])("resumes and assigns the verified %s session through 
   await expect(w.run()).resolves.toMatchObject({pane:"free", decision:"new-slot"});
   expect(w.dr.dispatchedWorkers).toHaveBeenCalledWith(ws.id, true);
   expect(w.startAgent.mock.calls[0]?.[3]).toEqual(kind === "agy"
-    ? ["--conversation", session, "--mode", "accept-edits"] : ["--resume", session]);
+    ? ["--conversation", session, "--mode", "accept-edits"] : ["--resume", session, ...roleContextArgs("claude", "worker")]);
   expect(w.dr.markDispatched).toHaveBeenCalledWith("new", ws.id, "recover", "continue", expect.any(Number));
   expect(w.promptAgent).toHaveBeenCalledTimes(1);
 });
