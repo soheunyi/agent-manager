@@ -532,7 +532,7 @@ async function dispatchIdeaOp(ctx: ActionContext, body: Partial<IdeaRequest>): P
 async function reviewDelivery(ctx: ActionContext, ws: WorkstreamView, actor: AgentView, req: Partial<IdeaRequest>) {
   const key = req.reviewKey ?? "";
   const match = /^(notice|fix)-pr-([1-9]\d*)-([0-9a-f]{40})(?:-(\d+))?$/.exec(key);
-  if (ws.name !== "Agent Manager" || !match || !req.idea || req.idea === ws.id)
+  if (ws.name !== "Agent Manager" || !match || !req.idea)
     throw new RegistryError(400, "review delivery needs a valid key and originating idea");
   const prefix = `[${key}]\n`;
   const prior = ctx.registry.getDatabase().prepare(
@@ -541,15 +541,24 @@ async function reviewDelivery(ctx: ActionContext, ws: WorkstreamView, actor: Age
   if (prior) return prior.to_agent_id === req.agent ? { status: "delivered" } : { status: "held", reason: "prior recipient differs" };
 
   const idx = contextPlaces(ctx);
-  const members = idx.members(ws.id).filter(a => a.ideaId === req.idea);
+  const isRoot = req.idea === ws.id;
+  const wsMembers = idx.members(ws.id);
+  const members = isRoot
+    ? wsMembers.filter(a => {
+        const kind = idx.of(a).kind;
+        return kind === "main" || (kind === "worker" && a.ideaId === ws.id);
+      })
+    : wsMembers.filter(a => a.ideaId === req.idea);
   const target = members.find(a => a.id === req.agent);
-  const linked = members.filter(a => idx.of(a).kind === "idea");
+  const linked = isRoot
+    ? wsMembers.filter(a => idx.of(a).kind === "main" && a.id === ws.mainId)
+    : members.filter(a => idx.of(a).kind === "idea");
   const fix = match[1] === "fix";
   if (!target || target.stopped || reachOf(target).via === "none")
     return { status: "held", reason: "intended recipient has no live assignment on this idea" };
   const place = idx.of(target).kind;
   if (fix) {
-    if ((place !== "idea" && place !== "worker") || target.ideaLabel?.startsWith("review-pr-"))
+    if (!(isRoot ? place === "main" || place === "worker" : place === "idea" || place === "worker") || target.ideaLabel?.startsWith("review-pr-"))
       return { status: "held", reason: "verify the implementation assignment" };
     const tagged = (label: string | null, task: string | null) => label === key || Boolean(task?.startsWith(prefix));
     // An older brief may reference the same public review without a machine key. Its intent
@@ -570,13 +579,14 @@ async function reviewDelivery(ctx: ActionContext, ws: WorkstreamView, actor: Age
       const related = ctx.registry.getDatabase().prepare(
         "select id,to_agent_id from messages where via='am' and outcome in ('submitted','queued') and instr(text,?)>0 and sent_at>? and text not glob '[[]notice-pr-*'",
       ).all(url, checked);
-      const recipients = new Set(idx.members(ws.id).filter(a => ["idea", "worker"].includes(idx.of(a).kind)).map(a => a.id));
+      const allowed = isRoot ? ["main", "idea", "worker"] : ["idea", "worker"];
+      const recipients = new Set(wsMembers.filter(a => allowed.includes(idx.of(a).kind)).map(a => a.id));
       const message = related.find(row => recipients.has(String(row.to_agent_id)));
       if (message)
         return { status: "pending", reason: `reconcile message #${message.id} with recipient ${message.to_agent_id}` };
     }
   } else if (linked.length !== 1 || linked[0]?.id !== target.id) {
-    return { status: "held", reason: "verify the dedicated idea thread" };
+    return { status: "held", reason: isRoot ? "verify the workstream Main thread" : "verify the dedicated idea thread" };
   }
   if (req.probe) return { status: "unknown", reason: "no receipt yet; reconcile with the recipient before retrying" };
   const pane = livePaneOf(target);
@@ -752,11 +762,13 @@ export function whoAmI(ctx: ActionContext, ref: unknown): unknown {
   const all = ctx.workstreams ?? [];
   const place = contextPlaces(ctx).of(me);
   const ws = place.kind === "unlinked" ? nearestWorkstream(me, ctx.agents, all) : place.ws;
-  const linkedIdea = me.ideaId ? ctx.registry.getIdea(me.ideaId) : undefined;
+  // A promoted Main can retain its former child link in the registry.
+  const linkedIdea = place.kind !== "main" && me.ideaId ? ctx.registry.getIdea(me.ideaId) : undefined;
   // A thread moved to another workstream may still carry its previous idea link.
   const isThread = place.kind === "main" || place.kind === "idea";
   const ideaRow = isThread && linkedIdea?.workstream_id !== ws?.id ? undefined : linkedIdea;
   const isMain = !!ws && ws.mainId === me.id;
+  const isRootWorker = place.kind === "worker" && !!ws && me.ideaId === ws.id;
   const orch = ws ? coordinatorFor(ctx, ws) : null;
   const reach = orch && reachOf(orch);
   const coordinator = orch ? { pane: reach?.via === "herdr" ? reach.pane : null, key: orch.key, title: orch.title, status: orch.status } : null;
@@ -765,7 +777,7 @@ export function whoAmI(ctx: ActionContext, ref: unknown): unknown {
     workstream: ws ? { id: ws.id, name: ws.name } : null,
     idea: ideaRow
       ? { id: ideaRow.id, name: ideaRow.name, status: ideaRow.status, description: ideaRow.description }
-      : isMain && ws
+      : (isMain || isRootWorker) && ws
         ? { id: ws.id, name: `${ws.name} (root: the whole workstream)`, status: "root", description: "" }
         : null,
     isMain,
