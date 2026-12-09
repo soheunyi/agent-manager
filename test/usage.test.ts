@@ -3,7 +3,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AGY_USAGE_MS, AgyUsageCache, USAGE_STALE_MS, authErrorOf, headroomOf, parseAgyUsage, readClaudeUsage, readCodexUsage, readUsage } from "../server/usage.ts";
 import { authAlertText, authAlerts, authErrorIn, mergeAuth, noticeText, type PaneAuth } from "../server/health.ts";
 import { ideaAction, type ActionContext } from "../server/actions.ts";
@@ -191,29 +191,34 @@ describe("Antigravity usage", () => {
   });
 
   it("caches, refreshes at most every 5 minutes, never runs twice at once, and uses the Gemini group for headroom", async () => {
-    let calls = 0;
-    let release: (() => void) | null = null;
-    const run = () => {
-      calls++;
-      return new Promise<string>((resolve) => {
-        release = () => resolve(AGY_JSON);
-      });
-    };
-    const cache = new AgyUsageCache(run, AGY_USAGE_MS);
-    const t0 = Date.now();
-    expect(cache.get(t0).note).toMatch(/not read yet/);
-    cache.get(t0 + 1000); // run still in flight
-    expect(calls).toBe(1);
-    release!();
-    await vi_wait(() => !cache.busy);
-    const u = cache.get(t0 + 1000);
-    expect(calls).toBe(1); // not due yet
-    expect(u.windows).toHaveLength(4);
-    expect(u.headroom).toBe(83); // Gemini only: the other group is at 50
-    cache.get(t0 + AGY_USAGE_MS + 1);
-    expect(calls).toBe(2);
-    release!();
-    await vi_wait(() => !cache.busy);
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2026-12-04T00:00:00Z") });
+    try {
+      let calls = 0;
+      let release: (() => void) | null = null;
+      const run = () => {
+        calls++;
+        return new Promise<string>((resolve) => {
+          release = () => resolve(AGY_JSON);
+        });
+      };
+      const cache = new AgyUsageCache(run, AGY_USAGE_MS);
+      const t0 = Date.now();
+      expect(cache.get(t0).note).toMatch(/not read yet/);
+      cache.get(t0 + 1000); // run still in flight
+      expect(calls).toBe(1);
+      release!();
+      await vi_wait(() => !cache.busy);
+      const u = cache.get(t0 + 1000);
+      expect(calls).toBe(1); // not due yet
+      expect(u.windows).toHaveLength(4);
+      expect(u.headroom).toBe(83); // Gemini only: the other group is at 50
+      cache.get(t0 + AGY_USAGE_MS + 1);
+      expect(calls).toBe(2);
+      release!();
+      await vi_wait(() => !cache.busy);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("fails open when the runner throws, and flags an auth failure", async () => {
