@@ -420,6 +420,7 @@ async function refresh(): Promise<void> {
   notifyCoordinators(next, now);
   notificationDispatcher.scheduleSync(next);
   if (raw.health.some((h) => h.source === "herdr" && h.ok)) {
+    void dispatchRuntime.onRecoveryRefresh(next).catch(err => console.error("dispatch recovery refresh failed:", err));
     const tabs = await listTabs(null, HERDR_SOCKET).catch(() => []);
     if (tabs.some((t) => t.label === "workers")) {
       const spaces = await listWorkspaces(HERDR_SOCKET).catch(() => []);

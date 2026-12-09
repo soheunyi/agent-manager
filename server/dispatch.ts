@@ -458,6 +458,12 @@ function slotLastTaskMeta(slot: DispatchSlot): { id: string | null; label: strin
   };
 }
 
+function matchesSession(target: string, kind: string | null | undefined, session?: string | null): boolean {
+  if (!session) return false;
+  const product = herdrProduct(kind ?? null);
+  return target === session || target === `${product}:${session}` || (product === "agy-cli" && target === `agy:${session}`);
+}
+
 function findFollowUpSlot(slots: readonly DispatchSlot[], f: DispatchFollowUp): DispatchSlot | null {
   // A pane, session or label can match stopped records of earlier workers too (a reused pane keeps them),
   // so every lookup prefers a live slot and falls back to the first stopped one.
@@ -471,7 +477,7 @@ function findFollowUpSlot(slots: readonly DispatchSlot[], f: DispatchFollowUp): 
     if (!t) return null;
     return (
       slotForPane(slots, t) ??
-      find((s) => Boolean(s.sessionId) && (s.sessionId === t || `${herdrProduct(s.kind ?? null)}:${s.sessionId}` === t)) ??
+      find((s) => matchesSession(t, s.kind, s.sessionId)) ??
       find((s) => Boolean(s.agentId) && s.agentId === t) ??
       find((s) => {
         const meta = slotLastTaskMeta(s);
@@ -486,7 +492,7 @@ function findFollowUpSlot(slots: readonly DispatchSlot[], f: DispatchFollowUp): 
     if (m) return m;
   }
   if (f.sessionId) {
-    const m = find((s) => s.sessionId === f.sessionId);
+    const m = find((s) => matchesSession(f.sessionId!, s.kind, s.sessionId));
     if (m) return m;
   }
   if (f.task) {
@@ -519,7 +525,7 @@ export function stoppedRestoreTarget(
   if (live) return;
   const ids = new Set(history.filter(row => row.workstream_id === workstreamId).map(row => row.agent_id));
   const stopped = agents.filter(a => a.stopped && ids.has(a.id));
-  const exact = stopped.filter(a => a.id === target || a.key === target || safeResumeSession(a) === target);
+  const exact = stopped.filter(a => a.id === target || a.key === target || matchesSession(target, a.kind, safeResumeSession(a)));
   const matches = exact.length ? exact : stopped.filter(a => a.ideaLabel === request.label &&
     (a.ideaId ?? workstreamId) === request.idea && (a.ideaLabel === target || a.stopped!.paneId === target));
   if (!matches.length) return;
@@ -729,7 +735,7 @@ function decideDispatchCore(input: DecideDispatchInput, tierOut: { value?: Requi
     } else if (askedKind && targetKind !== followUpIdentity?.kind) {
       reason = "provider change";
     }
-    handoff = (!followUpSlot ? input.queuedHandoff : undefined) ?? buildHandoff({
+    handoff = (!followUpSlot || (followUpSlot.state === "stopped" && !summary) ? input.queuedHandoff : undefined) ?? buildHandoff({
       summary,
       diffStat,
       fromPane: followUpSlot?.pane ?? followUp.pane ?? null,
@@ -785,6 +791,7 @@ export interface QueuedDispatch {
   actorId?: string | null;
   handoff?: string;
   enqueuedAt: number;
+  waitingForSignIn?: WorkerKind;
 }
 
 export class DispatchQueue {
@@ -1217,7 +1224,7 @@ export interface SlotReservation {
    * existing pane). Held conservatively as unavailable and counted toward cap until cleared.
    */
   status: "busy" | "failed_occupied";
-  restoreFailure?: "before-assignment" | "after-assignment";
+  restorePhase?: "unassigned" | "assigned";
   kind: WorkerKind;
   model: string | null;
   launchArgs: string[];
@@ -1329,11 +1336,11 @@ export class DispatchCoordinator {
   ): Promise<void> {
     const uncertain: SlotReservation[] = [];
     for (const res of this.workstreamReservations.get(wsId)?.values() ?? []) {
-      if (res.restoreFailure === "before-assignment") {
+      if (res.restorePhase === "unassigned") {
         uncertain.push(res);
-      } else if (res.restoreFailure === "after-assignment") {
+      } else if (res.restorePhase === "assigned") {
         if (!rows.some(row => row.agent_id === res.agentId)) this.release(wsId, res.pane);
-        else if (!slots.some(s => s.pane === res.pane && s.agentId === res.agentId)) uncertain.push(res);
+        else if (!slots.some(s => s.pane === res.pane && s.agentId === res.agentId && s.state !== "stopped")) uncertain.push(res);
       }
     }
     if (!uncertain.length) return;
@@ -1370,12 +1377,12 @@ export class DispatchCoordinator {
     const overlaid = new Map<string, DispatchSlot>();
 
     for (const [pane, res] of [...map.entries()]) {
-      const snap = res.restoreFailure === "after-assignment"
+      const snap = res.restorePhase === "assigned"
         ? freshSlots.find(s => s.pane === pane && s.agentId === res.agentId)
         : slotForPane(freshSlots, pane);
-      if (res.restoreFailure === "before-assignment") {
-        // Only a fresh Herdr inventory can clear an uncertain restore. A reused pane may still
-        // have stopped dispatch rows, or an unrelated session that never received an assignment.
+      if (res.restorePhase === "unassigned" || (res.restorePhase === "assigned" && snap?.state === "stopped")) {
+        // A restore can resurrect the same row in the same pane. Its pre-launch stopped
+        // snapshot can recur during this drain. Only fresh inventory proves that it exited.
         overlaid.set(pane, this.reservationAsSlot(res, snap ?? null));
         continue;
       }
@@ -1659,7 +1666,7 @@ export class DispatchCoordinator {
         pane: paneId,
         workstreamId: ctx.workstreamId,
         status: "failed_occupied",
-        restoreFailure: restore ? (assigned ? "after-assignment" : "before-assignment") : undefined,
+        restorePhase: restore ? (assigned ? "assigned" : "unassigned") : undefined,
         kind: decision.kind,
         model: decision.model,
         launchArgs: args,
@@ -1669,7 +1676,7 @@ export class DispatchCoordinator {
         sessionId: started?.sessionId ?? restore?.sessionId ?? null,
         reservedAt: ctx.now,
         isNewSlot,
-        observedInSnapshot: Boolean(raw && (!restore || raw.agentId === started?.agentId)),
+        observedInSnapshot: !restore && Boolean(raw),
         observedWorking: false,
         baseline,
       });
@@ -1680,6 +1687,7 @@ export class DispatchCoordinator {
       pane: paneId,
       workstreamId: ctx.workstreamId,
       status: "busy",
+      restorePhase: restore ? "assigned" : undefined,
       kind: decision.kind,
       model: decision.model,
       launchArgs: args,
@@ -1689,7 +1697,7 @@ export class DispatchCoordinator {
       sessionId: started?.sessionId ?? null,
       reservedAt: ctx.now,
       isNewSlot,
-      observedInSnapshot: Boolean(raw),
+      observedInSnapshot: !restore && Boolean(raw),
       observedWorking: false,
       baseline,
     });
@@ -1725,7 +1733,8 @@ export class DispatchCoordinator {
       } catch (err) {
         if (!(err instanceof DispatchError)) throw err;
         failed ??= { item: head, error: err.message };
-        if (err.code === "restore_auth") {
+        if (err.code === "restore_auth" && head.request.restore) {
+          head.waitingForSignIn = head.request.restore.kind;
           deferred.add(head.id);
           continue;
         }
@@ -1734,6 +1743,7 @@ export class DispatchCoordinator {
         continue;
       }
 
+      delete head.waitingForSignIn;
       if (decision.action === "queue") {
         if (!decision.needsFreePane) break;
         // This job cannot use an occupied idle pane. Later jobs may use one under ordinary dispatch rules.
@@ -2731,6 +2741,36 @@ export class DispatchRuntime {
       ...(result.decision.tierDowngraded ? { tierDowngraded: true } : {}),
       ...(input.request.tierReason ? { tierReason: input.request.tierReason } : {}),
     };
+  }
+
+  private readonly refreshingRecovery = new Set<string>();
+
+  /** Called on healthy Herdr refreshes, including when no worker turn ended. */
+  async onRecoveryRefresh(snapshot: Snapshot): Promise<void> {
+    const affected = new Set<string>();
+    const reservations = this.coordinator.reservations();
+    for (const r of reservations) {
+      if (r.restorePhase === "unassigned" || (r.restorePhase === "assigned" &&
+          !snapshot.agents.some(a => a.id === r.agentId && !a.stopped && livePaneOf(a) === r.pane))) {
+        affected.add(r.workstreamId);
+      }
+    }
+    const signedIn = new Set((snapshot.usage ?? []).filter(u => !u.authError).map(u => u.provider));
+    const ready = new Set(this.queue.list().filter(j => j.waitingForSignIn && signedIn.has(j.waitingForSignIn)).map(j => j.workstreamId));
+    await Promise.all([...new Set([...affected, ...ready])].map(async wsId => {
+      if (this.refreshingRecovery.has(wsId)) return;
+      this.refreshingRecovery.add(wsId);
+      try {
+        if (affected.has(wsId)) await this.buildWorkstreamSlots(snapshot, wsId);
+        const remaining = this.coordinator.reservations(wsId).length;
+        const released = remaining < reservations.filter(r => r.workstreamId === wsId).length;
+        if ((released || ready.has(wsId)) && this.queue.size(wsId)) {
+          await this.drainWorkstream(this.deps.getSnapshot(), wsId);
+        }
+      } finally {
+        this.refreshingRecovery.delete(wsId);
+      }
+    }));
   }
 
   async drainWorkstream(s: Snapshot, wsId: string, now = this.now()): Promise<DrainResult> {
