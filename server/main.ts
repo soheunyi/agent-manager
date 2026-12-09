@@ -240,6 +240,8 @@ const dispatchRuntime = createDispatchRuntime({
   getTerminalTitles: () => herdrTerminalTitles,
   refresh,
   scheduleRefresh,
+  sendQueueNotice: async (coordinator, text) =>
+    (await managerMessage(actionContext(), coordinator, text)).outcome === "submitted",
   alertMain,
   now: () => Date.now(),
 });
@@ -1081,7 +1083,12 @@ async function handleWrites(req: http.IncomingMessage, res: http.ServerResponse,
     // Idea map (4.14): the coordinator's writes, and the user's.
     if (method === "POST" && p === "/api/act/idea") {
       const out = await ideaAction(actionContext(), body);
+      const actor = body.op === "unassign" ? resolveAgentRef(body.actor, snapshot.agents) : null;
+      const released = actor && snapshot.workstreams?.find(w => w.coordinatorId === actor.id);
       await refresh();
+      if (released && dispatchRuntime.queue.size(released.id)) {
+        void dispatchRuntime.drainWorkstream(snapshot, released.id).catch(err => console.error("dispatch drain failed:", err));
+      }
       sendJson(res, 200, out);
       return;
     }

@@ -72,7 +72,7 @@ am_idea "$(jq -n --arg a "$ME" --arg p "<parent idea ID>" --arg n "Entropic regu
   '{actor:$a, op:"propose", idea:$p, name:$n, description:$d, why:$w, plan:$plan}')"
 ```
 
-For a stopped or gone worker, pass the worker ID from its notice. Dispatch resumes its verified session in a free pane. If the session is missing or unverifiable, it starts a new chat in a free pane with the available handoff, queuing at capacity. An explicit session key must be verifiable. For a live worker, a warm follow-up can reuse its chat.
+For a stopped or gone worker, pass the worker ID from its notice. Dispatch resumes its verified session in a free pane. If the session is missing or unverifiable, it starts a new chat in a free pane with the available handoff, queuing at capacity. Other work can use idle workers while recovery waits for a free pane. An explicit session key must be verifiable. For a live worker, a warm follow-up can reuse its chat.
 
 Dispatch a worker (required `label` (short tag), `brief`; optional `idea` (omit for root), `followUp` (worker ID, pane ID, session ID, or task/label), `kind`, `tier` (`"light"`/`"heavy"`), `tierReason` (required with `"heavy"`)):
 

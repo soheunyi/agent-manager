@@ -185,6 +185,7 @@ export type DispatchDecision = DecisionTier & (
     }
   | {
       action: "queue";
+      needsFreePane?: true;
       reason: string;
       handoff?: string;
     });
@@ -636,7 +637,7 @@ function decideDispatchCore(input: DecideDispatchInput, tierOut: { value?: Requi
     if (liveSlots.some(s => s.sessionId === sessionId && normalizeWorkerKind(s.kind) === kind)) {
       throw new DispatchError(409, "session_running", "the requested session already has a live worker");
     }
-    if (liveSlots.length >= cap) return { action: "queue", reason: "waiting for space to restore a stopped session" };
+    if (liveSlots.length >= cap) return { action: "queue", needsFreePane: true, reason: "waiting for space to restore a stopped session" };
     const tier = resolveTier(askedTier, kind, input, askedModel);
     const model = askedModel ?? (askedTier ? input.defaults?.[tier.tier]?.[kind]?.model : null) ?? null;
     if (askedTier && !model) throw new DispatchError(409, "restore_tier", "no model is configured for the requested restore tier");
@@ -734,8 +735,9 @@ function decideDispatchCore(input: DecideDispatchInput, tierOut: { value?: Requi
     });
   }
 
+  const needsFreePane = Boolean(followUp && (!followUpSlot || followUpSlot.state === "stopped"));
   const chosen = chooseAvailableSlot(
-    followUp && (!followUpSlot || followUpSlot.state === "stopped") ? [] : availableSlots,
+    needsFreePane ? [] : availableSlots,
     targetKind,
     targetModel,
     followUpSlot?.pane ?? null,
@@ -764,6 +766,7 @@ function decideDispatchCore(input: DecideDispatchInput, tierOut: { value?: Requi
 
   return {
     action: "queue",
+    ...(needsFreePane ? { needsFreePane: true as const } : {}),
     reason: `workstream at worker cap (${cap}) with no free slot`,
     ...(handoff !== undefined ? { handoff } : {}),
   };
@@ -1082,6 +1085,7 @@ export interface AssignWorkerInput {
 }
 
 export interface DispatchExecutor {
+  notifyDropped?: (item: QueuedDispatch, error: string) => Promise<void>;
   verifyRestore?(restore: NonNullable<DispatchRequest["restore"]>, idea: string): void;
   splitWorkerPane(input: SplitWorkerPaneInput): Promise<{ paneId: string } | string>;
   verifyOccupant?(input: VerifyOccupantInput): Promise<void>;
@@ -1655,13 +1659,16 @@ export class DispatchCoordinator {
     return paneId;
   }
 
-  private async drainUnlocked(input: DrainInput): Promise<DrainResult> {
+  private async dropQueued(item: QueuedDispatch, error: string): Promise<void> {
+    this.queue.remove(item.workstreamId, item.id);
+    await this.executor.notifyDropped?.(item, error);
+  }
+
+  private async drainUnlocked(input: DrainInput, deferred = new Set<string>()): Promise<DrainResult> {
     const dispatched: DrainResult["dispatched"] = [];
     let failed: DrainResult["failed"] = null;
 
-    while (true) {
-      const head = this.queue.peek(input.workstreamId);
-      if (!head) break;
+    for (const head of this.queue.list(input.workstreamId)) {
 
       const effectiveSlots = this.reconcile(input.workstreamId, input.slots);
       let decision: DispatchDecision;
@@ -1679,13 +1686,18 @@ export class DispatchCoordinator {
         });
       } catch (err) {
         if (!(err instanceof DispatchError)) throw err;
-        this.queue.shift(input.workstreamId);
         failed ??= { item: head, error: err.message };
-        if (head.request.restore) continue;
-        break;
+        if (err.status >= 500 || err.code === "restore_auth") break;
+        await this.dropQueued(head, err.message);
+        continue;
       }
 
-      if (decision.action === "queue") break;
+      if (decision.action === "queue") {
+        if (!decision.needsFreePane) break;
+        // This job cannot use an occupied idle pane. Later jobs may use one under ordinary dispatch rules.
+        deferred.add(head.id);
+        continue;
+      }
 
       // Preserve pre-computed handoff if the queued item already built one and the live follow-up path needed one.
       const effectiveDecision =
@@ -1703,13 +1715,14 @@ export class DispatchCoordinator {
           request: head.request,
           now: input.now,
         });
-        this.queue.shift(input.workstreamId);
+        this.queue.remove(input.workstreamId, head.id);
         dispatched.push({ item: head, paneId, decision: effectiveDecision });
       } catch (err) {
-        failed ??= { item: head, error: err instanceof Error ? err.message : String(err) };
+        const error = err instanceof Error ? err.message : String(err);
+        failed ??= { item: head, error };
         // The launch may have succeeded even if verification or prompting failed. Never replay it.
         if (head.request.restore) {
-          this.queue.shift(input.workstreamId);
+          await this.dropQueued(head, error);
           continue;
         }
         break;
@@ -1725,6 +1738,7 @@ export class DispatchCoordinator {
 
   async dispatch(input: DispatchRunInput): Promise<DispatchRunResult> {
     return await this.withWorkstreamLock(input.workstreamId, async () => {
+      const deferred = new Set<string>();
       // Drain waiting FIFO items first if capacity/slots became available before handling the new arrival.
       if (this.queue.size(input.workstreamId) > 0) {
         await this.drainUnlocked({
@@ -1737,8 +1751,9 @@ export class DispatchCoordinator {
           cap: input.cap,
           warmWindowMs: input.warmWindowMs,
           now: input.now,
-        });
+        }, deferred);
       }
+      const waitingAhead = this.queue.list(input.workstreamId).some(item => !deferred.has(item.id));
 
       const effectiveSlots = this.reconcile(input.workstreamId, input.slots);
       if (input.request.reviewAuthor) {
@@ -1760,12 +1775,12 @@ export class DispatchCoordinator {
       });
 
       // The next wake retries reviews. Never enqueue one or split a new pane for it.
-      if (input.request.reviewAuthor && (decision.action !== "fresh-session" || this.queue.size(input.workstreamId) > 0)) {
+      if (input.request.reviewAuthor && (decision.action !== "fresh-session" || waitingAhead)) {
         throw new DispatchError(409, "review_deferred", "review deferred: waiting for a free dispatched pane");
       }
 
       // Keep strict FIFO order if prior queued items are still waiting ahead of this arrival.
-      if (decision.action === "queue" || this.queue.size(input.workstreamId) > 0) {
+      if (decision.action === "queue" || waitingAhead) {
         const queuedDecision: Extract<DispatchDecision, { action: "queue" }> =
           decision.action === "queue"
             ? decision
@@ -1991,6 +2006,7 @@ export interface DispatchRuntimeDeps {
   getTerminalTitles?: () => ReadonlyMap<string, string>;
   refresh: () => Promise<void>;
   scheduleRefresh: () => void;
+  sendQueueNotice?: (coordinator: AgentView, text: string) => Promise<boolean>;
   alertMain: (s: Snapshot, ws: WorkstreamView, text: string) => Promise<void>;
   readDiffStat?: (cwd: string | null) => Promise<string>;
   now?: () => number;
@@ -2238,6 +2254,17 @@ export class DispatchRuntime {
         return { paneId: res.paneId };
       },
 
+      notifyDropped: async (item, error) => {
+        const snap = this.deps.getSnapshot();
+        const ws = snap.workstreams?.find(w => w.id === item.workstreamId);
+        if (!ws) return console.error("queued dispatch lost its workstream:", item.id, error);
+        const text = `[Agent Manager] Queued dispatch ${item.id} ("${item.request.label}") was removed: ${error}. Check worker health and assignment before retrying.`;
+        const coord = snap.agents.find(a => a.id === ws.coordinatorId);
+        if (coord && !coord.stopped && livePaneOf(coord) && this.deps.sendQueueNotice) {
+          if (await this.deps.sendQueueNotice(coord, text).catch(() => false)) return;
+        }
+        await this.deps.alertMain(snap, ws, text);
+      },
       verifyRestore: (restore, idea) => this.verifyRestore(restore, idea),
       verifyOccupant: (input) => this.verifyLiveOccupant(input),
 
