@@ -288,11 +288,11 @@ export function selectCoordinatorProvider(params: {
   const pool: RoleKind[] = [];
   for (const u of params.usage) {
     const k = coordinatorHerdrKind(u.provider);
-    if (!k) continue;
+    if (!k || (u.binaryMissing && k !== currentKind)) continue;
     byProvider.set(k, u);
     if (!pool.includes(k)) pool.push(k);
   }
-  if (pool.length === 0) {
+  if (params.usage.length === 0) {
     pool.push(...COORDINATOR_KINDS);
   } else if (!pool.includes(currentKind)) {
     pool.push(currentKind);

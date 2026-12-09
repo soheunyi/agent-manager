@@ -19,7 +19,7 @@ import {
   type CoordinatorHandoffWorker,
   type CoordinatorRotationTracker,
 } from "./coordinatorRotation.ts";
-import { startWorkerWithRetries } from "./dispatch.ts";
+import { nextRetryName, startWorkerWithRetries } from "./dispatch.ts";
 import { HerdrError, type HerdrAgent, type ResetPaneOptions } from "./herdr.ts";
 import { coordinatorReviveArgs, mainWorkspace } from "./open.ts";
 import { RegistryError, type Registry } from "./registry.ts";
@@ -83,6 +83,13 @@ export function workstreamWorkersForHandoff(snap: Snapshot, wsId: string, places
     });
   }
   return out;
+}
+
+// Either end of the control socket can lose a reply after Herdr performs the operation.
+function uncertainHerdrReply(err: unknown): boolean {
+  if (err instanceof HerdrError) return err.code === "timeout";
+  const code = (err as NodeJS.ErrnoException | null)?.code;
+  return code === "ECONNRESET" || code === "EPIPE" || code === "ETIMEDOUT";
 }
 
 export function createCoordinatorRotationRuntime(deps: CoordinatorRotationRuntimeDeps) {
@@ -164,6 +171,9 @@ export function createCoordinatorRotationRuntime(deps: CoordinatorRotationRuntim
     deps.rotationPanes.begin(pane);
     deps.rotationTracker.beginRotation(wsId);
     let newAgentId: string | null = null;
+    let targetPane = pane;
+    let attemptedName: string | null = null;
+    let uncertainReply: string | null = null;
     const baseReason = opts.reason?.trim() || "";
     const reason = baseReason
       ? (selection?.changed && !baseReason.includes(targetKind) ? `${baseReason}; ${selection.reason}` : baseReason)
@@ -195,7 +205,7 @@ export function createCoordinatorRotationRuntime(deps: CoordinatorRotationRuntim
         deps.registry.getWorkstream(wsId)?.coordinator_id === previous.previousId &&
         stillOwnsPreviousSession(previous, deps.registry.get(previous.previousId));
 
-      let targetPane = pane;
+      const originalWorkspace = current.herdr?.workspaceId;
       const launchAgent = deps.herdr.startCoordinatorAgent
         ?? ((p: string, name: string, k: string, defaults: RoleDefaults) =>
           deps.herdr.startAgent(p, name, k, [...coordinatorLaunchArgs(defaults, k), ...roleContextArgs(k, "coordinator")]));
@@ -205,18 +215,26 @@ export function createCoordinatorRotationRuntime(deps: CoordinatorRotationRuntim
         codexNames: deps.codexThreadNames,
         ownsPrevious,
         resetOptions: deps.herdr.resetOptions,
-        recover: (identity) => restoreAfterFailedRotation(ws.id, identity),
+        recover: async (identity) => {
+          if (newAgentId) return `replacement ${newAgentId} was already bound in ${targetPane}. Check its boot message before retrying`;
+          const diagnostic = uncertainReply ? `Herdr reply uncertain (${uncertainReply}). ` : "";
+          if (targetPane === pane || !attemptedName) return diagnostic + await restoreAfterFailedRotation(ws.id, identity);
+          // Herdr can retain both the source name and the destination's retry name, even
+          // after exit. Resume only in the verified source shell, past those known names.
+          const note = await restoreAfterFailedRotation(ws.id, { ...identity, baseName: nextRetryName(attemptedName, 1) });
+          return `${diagnostic}${note}. Inspect the attempted replacement ${attemptedName} in ${targetPane}`;
+        },
         replace: async () => {
           await deps.refresh(); // Observe the shell before the next launch can reuse its pane.
           const latest = deps.getSnapshot();
           const targetEnv = coordinatorPaneEnv(deps.roleDefaults, targetKind);
           let staleNamePanes: string[] = [];
-          if (targetKind !== currentKind && Object.keys(targetEnv).length > 0) {
+          if (targetKind !== currentKind && targetKind === "agy") {
             const members = placesOf(latest).members(ws.id);
             const main = latest.agents.find((a) => a.id === ws.mainId) ?? null;
             const cwd = main?.projects[0] ?? members.find((a) => a.projects[0])?.projects[0] ?? null;
             const pick = await coordinatorPane(deps.herdr.coordinatorPaneOps, {
-              workspaceId: mainWorkspace(members),
+              workspaceId: originalWorkspace ?? mainWorkspace(members),
               workspaceName: ws.name,
               cwd,
               kind: targetKind,
@@ -228,14 +246,23 @@ export function createCoordinatorRotationRuntime(deps: CoordinatorRotationRuntim
                 session: previous.sid,
               },
             });
+            if (pick.pane !== pane) deps.rotationPanes.begin(pick.pane);
             targetPane = pick.pane;
             staleNamePanes = pick.staleNamePanes ?? [];
           }
 
           const name = await startWorkerWithRetries(
-            (candidate) => {
+            async (candidate) => {
               if (!ownsPrevious()) throw new RegistryError(409, "coordinator binding changed");
-              return launchAgent(targetPane, candidate, targetKind, deps.roleDefaults);
+              attemptedName = candidate;
+              try {
+                await launchAgent(targetPane, candidate, targetKind, deps.roleDefaults);
+              } catch (err) {
+                // A lost start receipt can follow a successful launch. Check this exact
+                // candidate through readiness and registry verification before any retry.
+                if (!uncertainHerdrReply(err)) throw err;
+                uncertainReply = err instanceof Error ? err.message : String(err);
+              }
             },
             previous.baseName,
             targetPane,
@@ -250,7 +277,14 @@ export function createCoordinatorRotationRuntime(deps: CoordinatorRotationRuntim
           await finishRotation({
             previousId: current.id,
             ready: async () => {
-              await deps.herdr.waitForAgentReady(targetPane, { expectedKind: targetKind, expectedName: name });
+              try {
+                await deps.herdr.waitForAgentReady(targetPane, { expectedKind: targetKind, expectedName: name });
+              } catch (err) {
+                if (!uncertainHerdrReply(err)) throw err;
+                uncertainReply = err instanceof Error ? err.message : String(err);
+                // The final poll may have timed out. findReplacement independently checks
+                // interactive readiness, identity and the registry row on every sample.
+              }
             },
             findReplacement: async () => {
               await deps.refresh();
@@ -304,6 +338,7 @@ export function createCoordinatorRotationRuntime(deps: CoordinatorRotationRuntim
       if (err instanceof RegistryError) throw new RegistryError(err.status, detail);
       throw err;
     } finally {
+      if (targetPane !== pane) deps.rotationPanes.end(targetPane);
       deps.rotationPanes.end(pane);
       deps.rotationTracker.endRotation(wsId, newAgentId, now());
     }
