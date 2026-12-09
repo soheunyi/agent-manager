@@ -80,7 +80,7 @@ import { readClaudeSubagents, subagentSessionIds } from "./sources/claudeSubagen
 import { loadOrCreateToken, tokenFromRequest, tokenMatches } from "./auth.ts";
 import { Registry, RegistryError, REGISTRY_FILE, applyRegistry, type MessageRow, type RegistryRow } from "./registry.ts";
 import { mirrorPlan, tokenAdoptions } from "./mirror.ts";
-import { mainWorkspace, openAgyChat, openOnMac, openTarget, raiseHerdrTerminal, resumeArgs, resumeStopped, type WorkstreamPlace } from "./open.ts";
+import { mainWorkspace, openAgyChat, openOnMac, openTarget, raiseHerdrTerminal, coordinatorReviveArgs, resumeStopped, snapshotOpenTarget, type WorkstreamPlace } from "./open.ts";
 import { placeIndex, type PlaceIndex } from "../shared/places.ts";
 import { resolveExplicitTranscriptSession } from "../shared/triage.ts";
 import { subtreeAgents } from "../shared/tree.ts";
@@ -90,13 +90,14 @@ import { authAlertText, authAlerts, authErrorIn, mergeAuth, providerOfKind, type
 import { applyReadOnlyCoordinators, codexReadOnlyIn, coordinatorReviveBlocker, coordinatorStoppedAlert } from "./health.ts";
 import { handoff, ideaAction, managerMessage, resolveAgentRef, sendIdeaToCoordinator, sendMessage, setTask, whoAmI, type ActionContext } from "./actions.ts";
 import { createDispatchRuntime, DispatchError, startWorkerWithRetries } from "./dispatch.ts";
-import { loadRoleDefaults, compactArgs, coordinatorHerdrKind, coordinatorLaunchArgs, coordinatorPaneEnv, type RoleKind } from "./roleDefaults.ts";
+import { loadRoleDefaults, coordinatorHerdrKind, coordinatorPaneEnv, type RoleKind } from "./roleDefaults.ts";
 import {
   buildCoordinatorHandoff,
   loadCoordinatorRotationConfig,
   CoordinatorRotationTracker,
   type CoordinatorHandoffWorker,
 } from "./coordinatorRotation.ts";
+import { startCoordinatorAgent } from "./coordinatorLaunch.ts";
 import { finishRotation, RotationPanes } from "./rotationHandoff.ts";
 import { buildMainHandoff, type MainHandoffResult } from "./mainHandoff.ts";
 import { HookContextTracker, shouldEmitHookContext, type WhoAmISummary } from "./hookContext.ts";
@@ -638,8 +639,7 @@ async function reviveCoordinator(s: Snapshot, ws: WorkstreamView, orch: AgentVie
   if (blocked) return void fail(blocked);
   try {
     // Keep the coordinator's compact limit across a revive: a flag for Claude and Codex, pane env for agy.
-    const base = resumeArgs(orch.kind, sid);
-    const args = base ? [...base, ...compactArgs(orch.kind, roleDefaults.coordinator[orch.kind as RoleKind]?.compactAt)] : null;
+    const args = coordinatorReviveArgs(orch.kind, sid, roleDefaults.coordinator[orch.kind as RoleKind]?.compactAt);
     const env = coordinatorPaneEnv(roleDefaults, orch.kind);
     const msg = await resumeStopped({ ...target, session: sid, args }, workstreamPlace(orch), HERDR_SOCKET, false, env);
     console.log(`coordinator of ${ws.name}: ${msg}`);
@@ -1387,7 +1387,7 @@ async function startCoordinatorIn(
     {
       ...coordinatorPaneOps,
       startAgent: (paneId, candidate) =>
-        startAgent(paneId, candidate, kind, coordinatorLaunchArgs(roleDefaults, kind), HERDR_SOCKET),
+        startCoordinatorAgent(paneId, candidate, kind, roleDefaults, HERDR_SOCKET),
     },
     {
       workspaceId: mainWorkspace(members),
@@ -1511,7 +1511,7 @@ async function rotateCoordinator(
         const name = await startWorkerWithRetries(
           (candidate) => {
             if (!ownsPrevious()) throw new RegistryError(409, "coordinator binding changed");
-            return startAgent(pane, candidate, kind, coordinatorLaunchArgs(roleDefaults, kind), HERDR_SOCKET);
+            return startCoordinatorAgent(pane, candidate, kind, roleDefaults, HERDR_SOCKET);
           },
           previous.baseName,
           pane,
@@ -1591,7 +1591,7 @@ async function rotateCoordinator(
  */
 async function restoreAfterFailedRotation(wsId: string, previous: CoordinatorSession): Promise<string> {
   const { kind, sid } = previous;
-  const args = [...previous.args, ...compactArgs(kind, roleDefaults.coordinator[kind as RoleKind]?.compactAt)];
+  const args = coordinatorReviveArgs(kind, sid, roleDefaults.coordinator[kind as RoleKind]?.compactAt);
   const result = await restoreAndRebindCoordinator(
     {
       codexThreadLoaded,
@@ -1704,7 +1704,7 @@ function markAgentOpenedSeen(agent: AgentView, triage: Snapshot["triage"], opene
 }
 
 async function handleOpen(res: http.ServerResponse, agent: AgentView): Promise<void> {
-  const target = openTarget(agent, new Map(snapshot.agents.map((a) => [a.key, a])));
+  const target = snapshotOpenTarget(agent, snapshot);
   if (!target) {
     sendJson(res, 409, { error: "this agent has nothing to open" });
     return;
