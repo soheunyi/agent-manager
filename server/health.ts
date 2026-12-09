@@ -698,6 +698,16 @@ export function finalReplyFromTail(tail: string): string | null {
   return replyLines ? dedentAndFormat(replyLines) : null;
 }
 
+/** Only an empty visible composer and a completed reply allow automatic worker reuse.
+ * Herdr's plain text cannot distinguish a suggestion from a typed draft. Treat both as occupied.
+ */
+export function workerPaneNeedsInput(screen: string, recent: string): boolean {
+  const lines = screen.trimEnd().split(/\r?\n/);
+  if (stripTrailingPromptChrome(lines) === lines) return true;
+  const reply = finalReplyFromTail(recent);
+  return !reply || /[?？](?=\s|$|["'”’*)\]])/u.test(reply);
+}
+
 /**
  * Removes a filled input box at the bottom of the pane: a prompt line ("❯ commit the run folder")
  * with only screen chrome below it. When a turn ends, Claude Code shows a suggested next prompt there.

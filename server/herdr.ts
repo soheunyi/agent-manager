@@ -497,7 +497,7 @@ export function foregroundProgramNames(info: HerdrProcessInfo | null): string[] 
 export interface ResetPaneOptions {
   /** Verify provider-specific identity immediately before sending input. */
   verifyOccupant?: (pane: HerdrPane, agent: HerdrAgent | null) => Promise<void>;
-  onExitAttempt?: () => void;
+  onExitAttempt?: () => void | Promise<void>;
   socketPath?: string;
   timeoutMs?: number;
   pollMs?: number;
@@ -649,7 +649,7 @@ export async function resetPaneToShell(paneId: string, opts: ResetPaneOptions = 
   const initial = await inspectAndVerify(true);
   if (initial === "shell") return;
 
-  opts.onExitAttempt?.();
+  await opts.onExitAttempt?.();
   await sendText(paneId, "/exit", socket);
   const deadline = now() + timeoutMs;
   let enteredAt: number | null = null;
@@ -697,6 +697,14 @@ export async function readAgent(paneId: string, lines: number, socketPath = DEFA
     // The socket API spells it recent_unwrapped; the CLI flag is --source recent-unwrapped.
     { target: paneId, source: "recent_unwrapped", lines, strip_ansi: true },
     socketPath,
+  );
+  return result.read?.text ?? result.text ?? "";
+}
+
+/** The current viewport, including the composer's contents. Excludes old prompts in scrollback. */
+export async function readWorkerScreen(paneId: string, socketPath = DEFAULT_SOCKET): Promise<string> {
+  const result = await herdrRequest<{ read?: { text?: string }; text?: string }>(
+    "agent.read", { target: paneId, source: "visible", strip_ansi: true }, socketPath,
   );
   return result.read?.text ?? result.text ?? "";
 }

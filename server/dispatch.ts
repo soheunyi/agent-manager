@@ -5,7 +5,7 @@ import { execFile } from "node:child_process";
 import type { AgentStatus, AgentView, IdeaView, ProviderUsage, Snapshot, WorkstreamView } from "../shared/types.ts";
 import { placeIndex } from "../shared/places.ts";
 import { evaluateUsage, shouldDowngradeHeavy, type UsageEvaluation } from "../shared/usageScore.ts";
-import { cleanTail, finalReplyFromTail, healthRefOf, TAIL_LINES, type WorkerEvent } from "./health.ts";
+import { cleanTail, finalReplyFromTail, healthRefOf, workerPaneNeedsInput, TAIL_LINES, type WorkerEvent } from "./health.ts";
 export { finalReplyFromTail } from "./health.ts";
 import {
   HerdrError,
@@ -66,6 +66,8 @@ export interface DispatchSlot {
   turnEnded?: boolean;
   /** True (or waitingMessages > 0) when a message is queued/waiting for this slot. */
   waitingMessage?: boolean;
+  /** A question, draft or unreadable input area prevents automatic reuse. */
+  pendingUserInput?: boolean;
   waitingMessages?: number;
   kind?: WorkerKind | string | null;
   model?: string | null;
@@ -301,7 +303,7 @@ export function isSlotAvailable(slot: DispatchSlot): boolean {
   if (slot.dispatchStarted === false) return false;
   if (slot.state !== "idle" && slot.state !== "done") return false;
   if (slot.turnEnded === false) return false;
-  if (slot.waitingMessage || (slot.waitingMessages ?? 0) > 0) return false;
+  if (slot.pendingUserInput || slot.waitingMessage || (slot.waitingMessages ?? 0) > 0) return false;
   return true;
 }
 
@@ -1540,7 +1542,7 @@ export class DispatchCoordinator {
           expectedSessionId: raw?.sessionId ?? null,
         });
       } catch (err) {
-        recordReuseFailure();
+        if (!(err instanceof DispatchError && err.code === "worker_input_pending")) recordReuseFailure();
         throw err;
       }
 
@@ -1684,7 +1686,7 @@ export class DispatchCoordinator {
       reservedAt = this.executor.now?.() ?? ctx.now;
       await this.executor.prompt(paneId, promptText);
     } catch (err) {
-      if (restore && err instanceof DispatchError && err.code === "restore_conflict") throw err;
+      if (err instanceof DispatchError && (err.code === "worker_input_pending" || (restore && err.code === "restore_conflict"))) throw err;
       // Split already created a pane or startInPane already disrupted the existing pane:
       // hold a conservative reservation so concurrent/subsequent calls neither reuse it nor exceed cap.
       this.recordReservation({
@@ -2056,6 +2058,7 @@ export interface DispatchRuntimeHerdr extends HerdrTabOps {
   waitForAgentReady?: (paneId: string, expectedKind: string, expectedName: string) => Promise<HerdrAgent>;
   resetPaneToShell?: (paneId: string, opts?: ResetPaneOptions) => Promise<void>;
   promptAgent: (paneId: string, text: string, socketPath?: string) => Promise<void>;
+  readWorkerScreen?: (paneId: string, socketPath?: string) => Promise<string>;
   readAgent: (paneId: string, lines: number, socketPath?: string) => Promise<string>;
 }
 
@@ -2132,6 +2135,7 @@ export class DispatchRuntime {
   private readonly summariesByAgent = new Map<string, { summary?: string | null; diffStat?: string | null }>();
   private readonly claimedPanes = new Set<string>();
   private readonly inFlightPanes = new Set<string>();
+  private readonly workstreamsWithPendingInput = new Set<string>();
 
   /**
    * Ends a pane's dispatch reservation. claimedPanes only guards the gap between choosing a pane and
@@ -2180,6 +2184,26 @@ export class DispatchRuntime {
     const places = placeIndex(s.agents, s.workstreams ?? [], s.ideas ?? [], s.boardSeats ?? []);
     const workspaceId = mainWorkspace(places.members(wsId)) ?? this.wsWorkspaceIds.get(wsId) ?? null;
     return { workspaceId, workspaceName: ws?.name ?? null };
+  }
+
+  private async pendingUserInput(pane: string): Promise<boolean> {
+    const { herdr, socketPath } = this.deps;
+    if (!herdr.readWorkerScreen) return false;
+    try {
+      const [screen, recent] = await Promise.all([
+        herdr.readWorkerScreen(pane, socketPath),
+        herdr.readAgent(pane, TAIL_LINES, socketPath),
+      ]);
+      return workerPaneNeedsInput(screen, recent);
+    } catch {
+      return true;
+    }
+  }
+
+  private async verifyWorkerInput(pane: string): Promise<void> {
+    if (await this.pendingUserInput(pane)) {
+      throw new DispatchError(409, "worker_input_pending", `pane ${pane} may be waiting for user input`);
+    }
   }
 
   private async verifyLiveOccupant(input: VerifyOccupantInput): Promise<void> {
@@ -2296,6 +2320,7 @@ export class DispatchRuntime {
         `cannot corroborate live occupant of pane ${input.paneId}; failing closed`,
       );
     }
+    await this.verifyWorkerInput(input.paneId);
   }
 
   private verifyRestore(restore: NonNullable<DispatchRequest["restore"]>, idea: string): void {
@@ -2364,6 +2389,14 @@ export class DispatchRuntime {
           }
 
           const resetOpts: ResetPaneOptions = {
+            onExitAttempt: async () => {
+              try {
+                await this.verifyWorkerInput(input.paneId);
+              } catch (err) {
+                this.releasePane(input.paneId); // No exit input has been sent.
+                throw err;
+              }
+            },
             socketPath: this.deps.socketPath,
             expectedKind: input.expectedOccupant?.kind ?? input.kind,
             expectedSessionId: input.expectedOccupant?.sessionId ?? null,
@@ -2643,6 +2676,11 @@ export class DispatchRuntime {
       terminalTitlesByPane: this.deps.getTerminalTitles?.(),
       summariesByAgent: this.summariesByAgent,
     });
+    await Promise.all(slots.filter(isSlotAvailable).map(async slot => {
+      slot.pendingUserInput = await this.pendingUserInput(slot.pane);
+    }));
+    if (slots.some(slot => slot.pendingUserInput)) this.workstreamsWithPendingInput.add(wsId);
+    else this.workstreamsWithPendingInput.delete(wsId);
     await this.coordinator.reconcileRestorePanes(wsId, rows, slots, async () => {
       const panes = await this.deps.herdr.listPanes(null, this.deps.socketPath);
       return new Set(panes.filter(p => p.agent).map(p => p.pane_id));
@@ -2667,7 +2705,7 @@ export class DispatchRuntime {
     const target = findFollowUpSlot(slots, norm);
     if (!target) return;
 
-    if (!norm.summary && !target.lastSummary && target.state !== "stopped" && target.pane) {
+    if (!target.pendingUserInput && !norm.summary && !target.lastSummary && target.state !== "stopped" && target.pane) {
       const rawTail = await this.deps.herdr.readAgent(target.pane, TAIL_LINES, this.deps.socketPath).catch(() => "");
       const cleaned = rawTail ? cleanTail(rawTail) : "";
       if (cleaned) target.lastSummary = cleaned;
@@ -2776,7 +2814,11 @@ export class DispatchRuntime {
       }
     }
     const signedIn = new Set((snapshot.usage ?? []).filter(u => !u.authError).map(u => u.provider));
-    const ready = new Set(this.queue.list().filter(j => j.waitingForSignIn && signedIn.has(j.waitingForSignIn)).map(j => j.workstreamId));
+    // Clearing an unsent draft does not emit a turn-end event.
+    const ready = new Set(this.queue.list().filter(job =>
+      this.workstreamsWithPendingInput.has(job.workstreamId) ||
+      (job.waitingForSignIn && signedIn.has(job.waitingForSignIn))
+    ).map(job => job.workstreamId));
     await Promise.all([...new Set([...affected, ...ready])].map(async wsId => {
       if (this.refreshingRecovery.has(wsId)) return;
       this.refreshingRecovery.add(wsId);
