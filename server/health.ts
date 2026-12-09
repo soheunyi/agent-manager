@@ -227,12 +227,14 @@ function reviveDetail(
   cmd: string | null,
   sid: string | null,
   match: ResumeMatchResult,
+  paneTaken = false,
 ): string {
   if (match.kind === "unique" && sid) {
     return `session ${sid} appears to be running already in live pane ${match.pane} (matched via ${match.via.join("/")}); do not revive or start a new pane. Reassign ${match.pane} instead (op:"assign" with the same idea and label${label ? ` ("${label}")` : ""}) to take this stopped record off the map.`;
   }
   if (match.kind === "ambiguous") return match.detail;
-  const pane = a.stopped?.paneId;
+  // When another live agent holds the old pane, naming it as a revive target would point at that agent.
+  const pane = paneTaken ? undefined : a.stopped?.paneId;
   const args = cmd ? cmd.slice(a.kind.length + 1) : null;
   const start = args && pane ? `herdr agent start ${label ?? "worker"} --kind ${a.kind} --pane ${pane} -- ${args}` : null;
   const where = pane
@@ -296,6 +298,29 @@ export interface CoordinatorNotice {
 
 const refOf = (a: AgentView): string => livePaneOf(a) ?? a.stopped?.paneId ?? a.key;
 
+/** Extra advice for a stopped record whose old pane now holds another agent; empty otherwise. */
+function reusedPaneNote(a: AgentView, agents: readonly AgentView[]): string {
+  if (!paneHeldByLive(a, agents) || !a.stopped?.paneId) return "";
+  return ` Its old pane ${a.stopped.paneId} now holds another live agent: refer to this stopped record only by its key ${a.key} (for example op:"unassign" with agent ${a.key}), never by the pane ID.`;
+}
+
+/**
+ * The ref to show for an agent in a health report. A stopped record normally keeps its old pane ID, but once
+ * another live agent holds that pane the ID names the live agent, so the record's snapshot key is used instead.
+ * `op:"unassign"` accepts that key and never resolves it to the live agent.
+ */
+export function healthRefOf(a: AgentView, agents: readonly AgentView[]): string {
+  const pane = a.stopped?.paneId;
+  if (!livePaneOf(a) && pane && agents.some((o) => o !== a && (livePaneOf(o) === pane || o.stopped?.paneId === pane))) return a.key;
+  return refOf(a);
+}
+
+/** True when `a` is a stopped record and another live agent now holds its old pane. */
+export function paneHeldByLive(a: AgentView, agents: readonly AgentView[]): boolean {
+  const pane = a.stopped?.paneId;
+  return Boolean(!livePaneOf(a) && pane && agents.some((o) => o !== a && livePaneOf(o) === pane));
+}
+
 /**
  * Compares the workers of every workstream that has a coordinator with what was seen before.
  * Returns the new memory and one notice per coordinator. The first sight of a worker sends nothing.
@@ -321,7 +346,7 @@ export function workerChanges(
     if (place.kind !== "worker" || !place.ws.coordinatorId) continue;
     const status = a.stopped ? "stopped" : a.status;
     const old = prev.get(a.id);
-    const base = { ref: refOf(a), label: place.label, idea: place.idea, wsId: place.ws.id };
+    const base = { ref: healthRefOf(a, agents), label: place.label, idea: place.idea, wsId: place.ws.id };
     if (!old) {
       memo.set(a.id, { ...base, status, since: now, worked: status === "working", told: true });
       continue;
@@ -965,7 +990,7 @@ export function healthReport(input: HealthInput, names = codexThreadNames()) {
   const staleMs = input.staleMs ?? 15 * 60_000;
   const places = placeIndex(agents, input.workstreams, input.ideas);
   const members = places.members(ws.id);
-  const name = (id: string | null) => (id ? (agents.find((a) => a.id === id) ? refOf(agents.find((a) => a.id === id)!) : id.slice(0, 8)) : "user");
+  const name = (id: string | null) => (id ? (agents.find((a) => a.id === id) ? healthRefOf(agents.find((a) => a.id === id)!, agents) : id.slice(0, 8)) : "user");
   const problems: HealthProblem[] = [];
   const workers = [];
   const threads = [];
@@ -977,9 +1002,10 @@ export function healthReport(input: HealthInput, names = codexThreadNames()) {
       const cmd = status === "stopped" ? resumeCommand(a, names) : null;
       const resumeMatch =
         status === "stopped" ? matchLiveResumeSession(a, agents, names, input.launchArgsByPane, p.label) : ({ kind: "none" } as const);
+      const paneTaken = status === "stopped" && paneHeldByLive(a, agents);
       workers.push({
         id: a.id,
-        ref: refOf(a),
+        ref: healthRefOf(a, agents),
         kind: a.kind,
         label: p.label,
         idea: p.idea,
@@ -988,15 +1014,15 @@ export function healthReport(input: HealthInput, names = codexThreadNames()) {
         resume: status === "stopped" && resumeMatch.kind === "none" ? cmd : null,
         ...(resumeMatch.kind === "unique" ? { existingPane: resumeMatch.pane } : {}),
         ...(resumeMatch.kind === "ambiguous" ? { candidatePanes: resumeMatch.panes } : {}),
-        /** For a stopped worker: its old pane. Reuse it when it is still open, so no empty pane is left behind. */
-        pane: status === "stopped" ? (a.stopped?.paneId ?? null) : null,
+        // A stopped worker can reuse its old pane if it is still open and unoccupied.
+        pane: status === "stopped" && !paneTaken ? (a.stopped?.paneId ?? null) : null,
       });
-      if (status === "blocked") problems.push({ kind: "worker-blocked", agent: refOf(a), detail: "waits at an approval or a question in its pane" });
+      if (status === "blocked") problems.push({ kind: "worker-blocked", agent: healthRefOf(a, agents), detail: "waits at an approval or a question in its pane" });
       else if (status === "stopped") {
         problems.push({
           kind: "worker-stopped",
-          agent: refOf(a),
-          detail: reviveDetail(a, p.label, cmd, sid, resumeMatch),
+          agent: healthRefOf(a, agents),
+          detail: reviveDetail(a, p.label, cmd, sid, resumeMatch, paneTaken) + reusedPaneNote(a, agents),
         });
       }
       else if (status === "idle" || status === "done") {
@@ -1004,7 +1030,7 @@ export function healthReport(input: HealthInput, names = codexThreadNames()) {
         // worker closes its dispatch record, which drops the pane from the warm pool and makes the
         // hand-started check alert Main about it.
         const release = a.dispatch ? "" : "; if its job is done, op:\"unassign\" it";
-        problems.push({ kind: "worker-idle", agent: refOf(a), detail: `not working; if you gave it a task, read its pane for the result${release}` });
+        problems.push({ kind: "worker-idle", agent: healthRefOf(a, agents), detail: `not working; if you gave it a task, read its pane for the result${release}` });
       }
     } else if (p.kind === "main" || p.kind === "idea") {
       const oldest = a.id ? input.oldestQueued.get(a.id) : undefined;

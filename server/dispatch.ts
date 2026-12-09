@@ -4,7 +4,7 @@
 import { execFile } from "node:child_process";
 import type { AgentStatus, AgentView, IdeaView, ProviderUsage, Snapshot, WorkstreamView } from "../shared/types.ts";
 import { placeIndex } from "../shared/places.ts";
-import { cleanTail, finalReplyFromTail, TAIL_LINES, type WorkerEvent } from "./health.ts";
+import { cleanTail, finalReplyFromTail, healthRefOf, TAIL_LINES, type WorkerEvent } from "./health.ts";
 export { finalReplyFromTail } from "./health.ts";
 import {
   HerdrError,
@@ -2576,7 +2576,7 @@ export class DispatchRuntime {
     let sawDispatchedTurnEnd = false;
 
     for (const ev of events) {
-      const agent = s.agents.find((a) => (livePaneOf(a) ?? a.stopped?.paneId ?? a.key) === ev.ref);
+      const agent = s.agents.find((a) => healthRefOf(a, s.agents) === ev.ref);
       const mappedId = agent?.id || this.agentIdByPane.get(ev.ref) || null;
       const isDispatched = Boolean((agent && agent.dispatch) || (mappedId && dispatchedIds.has(mappedId)));
       if (!isDispatched || !mappedId) continue;
@@ -2592,13 +2592,13 @@ export class DispatchRuntime {
         }
       } else if (ev.kind === "stopped") {
         sawDispatchedTurnEnd = true;
-        // The event names a pane, not an agent. After a restart in place, the pane already holds the
-        // new worker, so the lookup above can return it. Never close the record of an agent that is live.
+        // A late pane-addressed event can resolve to the live replacement after a restart in place.
         const row = this.deps.registry.get(mappedId);
         if (row && row.ended_at === null) continue;
         dr.closeDispatched(mappedId, now);
-        if (this.agentIdByPane.get(ev.ref) === mappedId) {
-          this.agentIdByPane.delete(ev.ref);
+        const pane = agent?.stopped?.paneId ?? ev.ref;
+        if (this.agentIdByPane.get(pane) === mappedId) {
+          this.agentIdByPane.delete(pane);
         }
       }
     }

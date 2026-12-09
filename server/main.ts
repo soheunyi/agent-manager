@@ -59,7 +59,7 @@ import { readClaudeAppSessions } from "./sources/claudeApp.ts";
 import { sendCodexDirect } from "./codexDirect.ts";
 import { confirmClaudeNotice, queueCodexNotice, sendClaudeNotice, setMessageViewOrigin } from "./desktopNotice.ts";
 import { handleMessageRoute, toMessageView } from "./messageRoutes.ts";
-import { idleNoticeEvents, noticeText, coordinatorChanges, safeResumeSession, TAIL_LINES, userAlertText, workerChanges, type Batch, type CoordMemo, type WorkerEvent, type WorkerMemo } from "./health.ts";
+import { healthRefOf, idleNoticeEvents, noticeText, coordinatorChanges, safeResumeSession, TAIL_LINES, userAlertText, workerChanges, type Batch, type CoordMemo, type WorkerEvent, type WorkerMemo } from "./health.ts";
 import { readCodexAppThreads } from "./sources/codexApp.ts";
 import { readAgyAppConversations } from "./sources/agyApp.ts";
 import { createAgyCliReader, enrichAgyCliViews } from "./sources/agyCli.ts";
@@ -484,7 +484,7 @@ function notifyCoordinators(s: Snapshot, now: number): void {
         const k = places.of(a).kind;
         return k === "main" || k === "idea";
       })
-      .map(refOf),
+      .map((a) => healthRefOf(a, s.agents)),
   );
   const w = workerChanges(workerMemo, s.agents, wsList, s.ideas ?? [], now);
   workerMemo = w.memo;
