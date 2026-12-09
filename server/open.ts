@@ -5,7 +5,9 @@
 import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import type { AgentView } from "../shared/types.ts";
+import { placeIndex, type PlaceIndex } from "../shared/places.ts";
+import type { AgentView, Snapshot } from "../shared/types.ts";
+import { compactArgs, roleContextArgs } from "./roleDefaults.ts";
 import { createWorkspacePane, focusAgent, focusPane, listAgents, listPaneIds, listWorkspaces, splitPaneIn, startAgent } from "./herdr.ts";
 import { locationOf } from "./snapshot.ts";
 
@@ -28,6 +30,17 @@ const AGY_PROJECT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
  * Returns null when nothing can be opened.
  */
 export function openTarget(agent: AgentView, byKey: Map<string, AgentView>): OpenTarget | null {
+  return resolveOpenTarget(agent, byKey);
+}
+
+/** A stopped worker keeps its workstream placement after its dispatch record has closed. */
+export function snapshotOpenTarget(agent: AgentView, snapshot: Snapshot): OpenTarget | null {
+  const byKey = new Map(snapshot.agents.map(a => [a.key, a]));
+  const places = placeIndex(snapshot.agents, snapshot.workstreams ?? [], snapshot.ideas ?? [], snapshot.boardSeats ?? []);
+  return resolveOpenTarget(agent, byKey, places);
+}
+
+function resolveOpenTarget(agent: AgentView, byKey: Map<string, AgentView>, places?: PlaceIndex): OpenTarget | null {
   const seen = new Set<string>();
   let a: AgentView | undefined = agent;
   while (a && a.source === "claude-subagent" && !seen.has(a.key)) {
@@ -42,10 +55,13 @@ export function openTarget(agent: AgentView, byKey: Map<string, AgentView>): Ope
     case "none":
       if (a.source === "herdr" && a.stopped) {
         const session = a.stopped.agentSession;
+        const args = session ? resumeArgs(a.kind, session) : null;
+        const role = places?.of(a).kind;
+        if (args && (role === "worker" || role === "coordinator")) args.push(...roleContextArgs(a.kind, role));
         return {
           kind: "resume",
           agentKind: a.kind,
-          args: session ? resumeArgs(a.kind, session) : null,
+          args,
           session,
           paneId: a.stopped.paneId,
           cwd: a.projects[0] ?? null,
@@ -86,6 +102,12 @@ export function resumeArgs(kind: string, session: string): string[] | null {
     default:
       return null;
   }
+}
+
+/** Automatic revive keeps the session's model and effort and reapplies the configured compact limit. */
+export function coordinatorReviveArgs(kind: string, session: string, compactAt?: number): string[] | null {
+  const args = resumeArgs(kind, session);
+  return args && [...args, ...compactArgs(kind, compactAt), ...roleContextArgs(kind, "coordinator")];
 }
 
 /** Opens a link or an app with macOS `open`. Arguments go to execFile, never through a shell. */
