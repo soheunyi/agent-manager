@@ -328,18 +328,23 @@ function commandOutputAuthError(provider: string, output: string, outcome: Comma
     return diagnosticReason(provider, text, false, true);
   }
   if (!isObj(result)) return null;
+  const failedResponse = result.is_error === true || result.type === "error" ||
+    (outcome === "failed" && result.is_error !== false);
   const error = result.error;
-  const message = isObj(error) ? error.message : error;
+  // Only a failed response can supply its own primary message. If it provides
+  // a nested error, use that error's diagnostic instead.
+  const envelopeMessage = failedResponse && result.status !== "SUCCESS" ? result.message : undefined;
+  const message = isObj(error) ? error.message : error ?? envelopeMessage;
   const errorText = typeof message === "string" ? diagnosticText(message) : "";
-  const failedResult = result.is_error === true || result.type === "error" ||
-    (outcome === "failed" && result.is_error !== false) || outcome === "unreadable Claude quota";
+  const failedResult = failedResponse || outcome === "unreadable Claude quota";
   const resultText = failedResult && typeof result.result === "string" ? diagnosticText(result.result) : "";
   const statusOutage = result.status === 503 || (isObj(error) && error.status === 503);
   // A primary service failure can explain a generic fallback result. A quota
   // note in the fallback cannot override the provider's primary rejection.
-  const primaryDetail = errorText.trim().replace(/^auth(?:entication)? (?:error|failed):[ \t]*/i, "");
+  const primaryDetail = errorText.trim().replace(/^(?:auth(?:entication)? (?:error|failed)|error):[ \t]*/i, "");
   const primaryOutage = statusOutage || /^(?:(?:HTTP )?503\b|(?:authentication(?: service)?|service) (?:unavailable|outage)\b)/i.test(primaryDetail);
-  if (isObj(error) && (error.status === 401 || error.code === "unauthorized" || (!primaryOutage && error.type === "authentication_error"))) {
+  if ((failedResponse && result.status === 401) ||
+      (isObj(error) && (error.status === 401 || error.code === "unauthorized" || (!primaryOutage && error.type === "authentication_error")))) {
     return `${provider}: usage request rejected authentication`;
   }
   return diagnosticReason(provider, errorText, statusOutage, true) ?? diagnosticReason(provider, resultText, primaryOutage);
@@ -523,7 +528,7 @@ export class AgyUsageCache {
           this.reading = parseAgyUsage(out, Date.now());
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
-          this.reading = { windows: [], updatedAt: null, note: `Antigravity usage unreadable: ${msg.slice(0, 200)}`, authError: authErrorOf("agy", out) };
+          this.reading = { windows: [], updatedAt: null, note: `Antigravity usage unreadable: ${msg.slice(0, 200)}`, authError: usageCommandAuthError("agy", out) };
         }
       })
       .catch((err) => {

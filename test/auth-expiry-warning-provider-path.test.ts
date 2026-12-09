@@ -30,6 +30,16 @@ afterAll(() => {
 });
 
 const cases = [
+  { name: "failed response with its own error message", stdout: { type: "error", message: "401 Unauthorized" }, exit: 1, blocked: true },
+  { name: "failed response with its own HTTP status", stdout: { status: 401, message: "Unauthorized" }, exit: 1, blocked: true },
+  { name: "failed 401 status independent of message wording", stdout: { status: 401, error: { message: "Usage unavailable" } }, exit: 1, blocked: true },
+  { name: "nested 503 owns its diagnostic over a top-level message", stdout: { type: "error", error: { status: 503, message: "Service unavailable" }, message: "Not logged in" }, exit: 1, blocked: false },
+  { name: "failed status with its own denial", stdout: { status: "ERROR", message: "401 Unauthorized" }, exit: 1, blocked: true },
+  { name: "success envelope with unrelated message", stdout: { status: "SUCCESS", message: "401 Unauthorized" }, blocked: false },
+  { name: "primary auth failure with an unrelated envelope message", stdout: { error: { type: "authentication_error", message: "Authentication failed" }, message: "Error: HTTP 503 Service Unavailable" }, blocked: true },
+  { name: "prefixed 503 in the primary error after nonzero exit", stdout: { error: { type: "authentication_error", message: "Error: HTTP 503 Service Unavailable" } }, exit: 1, blocked: false },
+  { name: "prefixed 503 in a structured error after zero exit", stdout: { error: { type: "authentication_error", message: "Error: HTTP 503 Service Unavailable" } }, blocked: false },
+  { name: "explicit denial alongside a prefixed 503", stdout: { error: { type: "authentication_error", message: "Error: HTTP 503 Service Unavailable; Invalid API key" } }, exit: 1, blocked: true },
   { name: "quoted diagnostic on failed stderr", stderr: '"Not logged in"', exit: 1, blocked: true },
   { name: "indented quoted key rejection on failed stdout", rawStdout: '  "Invalid API key"', exit: 1, blocked: true },
   { name: "quote-leading provider error message", stdout: { error: { message: '"Not logged in" (401)' } }, blocked: true },
