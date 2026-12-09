@@ -59,6 +59,7 @@ import { readClaudeAppSessions } from "./sources/claudeApp.ts";
 import { codexThreadLoaded, sendCodexDirect } from "./codexDirect.ts";
 import { confirmClaudeNotice, queueCodexNotice, sendClaudeNotice, setMessageViewOrigin } from "./desktopNotice.ts";
 import { handleMessageRoute, toMessageView } from "./messageRoutes.ts";
+import { publishFinishedReview } from "./prReview.ts";
 import { healthRefOf, idleNoticeEvents, noticeText, coordinatorChanges, safeResumeSession, TAIL_LINES, userAlertText, workerChanges, type Batch, type CoordMemo, type WorkerEvent, type WorkerMemo } from "./health.ts";
 import { readCodexAppThreads } from "./sources/codexApp.ts";
 import { readAgyAppConversations } from "./sources/agyApp.ts";
@@ -513,7 +514,11 @@ function notifyCoordinators(s: Snapshot, now: number): void {
   }
   for (const [wsId, evs] of w.events) {
     const ws = wsList.find((x) => x.id === wsId);
-    for (const e of evs) if (e.kind === "blocked" && ws) void alertMain(s, ws, userAlertText(ws.name, e.ref, `worker${e.label ? ` "${e.label}"` : ""}`));
+    if (!ws) continue;
+    for (const e of evs) {
+      void publishFinishedReview(ws.name, e).catch((err) => console.error(`review publication failed for ${e.label}:`, err));
+      if (e.kind === "blocked") void alertMain(s, ws, userAlertText(ws.name, e.ref, `worker${e.label ? ` "${e.label}"` : ""}`));
+    }
   }
   const o = coordinatorChanges(coordMemo, s.agents, wsList, now);
   coordMemo = o.memo;
