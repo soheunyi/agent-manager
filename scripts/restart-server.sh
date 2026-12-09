@@ -9,7 +9,7 @@
 #
 # Environment: AM_SERVER_DIR (default $HOME/agent_manager-live), AM_PORT (default 7777),
 #              AM_ITERM_VAR (default user.amServer), AM_TAB_NAME (default "agent-manager server"),
-#              AM_START_CMD (default: cd "<dir>" && npm start).
+#              AM_START_CMD (default: cd <dir> && AM_PORT=<port> npm start).
 # The script never reads, prints or passes the access token.
 set -euo pipefail
 
@@ -58,7 +58,7 @@ die() {
 
 [[ "$AM_PORT" =~ ^[0-9]+$ ]] || die "AM_PORT must be numeric: $AM_PORT"
 
-printf -v DEFAULT_START_CMD 'cd %q && npm start' "$AM_SERVER_DIR"
+printf -v DEFAULT_START_CMD 'cd %q && AM_PORT=%q npm start' "$AM_SERVER_DIR" "$AM_PORT"
 START_CMD="${AM_START_CMD:-$DEFAULT_START_CMD}"
 
 ensure_iterm_profile() {
@@ -203,10 +203,12 @@ step "1. Server folder $AM_SERVER_DIR"
 if [[ ! -d "$AM_SERVER_DIR" ]]; then
   run git -C "$MAIN_CHECKOUT" fetch origin main
   run git -C "$MAIN_CHECKOUT" worktree add --detach "$AM_SERVER_DIR" origin/main
-  run ln -s "$MAIN_CHECKOUT/node_modules" "$AM_SERVER_DIR/node_modules"
 fi
 run git -C "$AM_SERVER_DIR" fetch
 run git -C "$AM_SERVER_DIR" checkout --detach origin/main
+if [[ ! -e "$AM_SERVER_DIR/node_modules" && ! -L "$AM_SERVER_DIR/node_modules" ]]; then
+  run ln -s "$MAIN_CHECKOUT/node_modules" "$AM_SERVER_DIR/node_modules"
+fi
 if ((NO_BUILD)); then
   echo "skip build (--no-build)"
 else
