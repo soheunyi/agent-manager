@@ -1,7 +1,7 @@
 import { placeIndex } from "../shared/places.ts";
 import type { AgentView, ProviderUsage, Snapshot, TranscriptProvider } from "../shared/types.ts";
 import { livePaneOf } from "./snapshot.ts";
-import { AgyUsageCache, authErrorOf, ClaudeUsageCache, readUsageWithCaches, runAgyUsage, runClaudeUsage, usageCommandAuthError } from "./usage.ts";
+import { AgyUsageCache, ClaudeUsageCache, readUsageWithCaches, runAgyUsage, runClaudeUsage } from "./usage.ts";
 
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 
@@ -10,27 +10,10 @@ export { usageCommandAuthError } from "./usage.ts";
 // Keep the authenticated command outcome with its own reason. An unparseable
 // successful reading may affect quota display but cannot exclude a provider.
 export function createVerifiedUsageReader(claude = runClaudeUsage, agy = runAgyUsage) {
-  const errors = new Map<string, string | null>();
-  function command(provider: string, run: () => Promise<string>) {
-    return async () => {
-      try {
-        const stdout = await run();
-        errors.set(provider, usageCommandAuthError(provider, stdout));
-        return stdout;
-      } catch (err) {
-        // A channel-aware runner supplies its decision on a rejected command.
-        const reason = err instanceof Error && "authError" in err
-          ? (typeof err.authError === "string" ? err.authError : null)
-          : authErrorOf(provider, err instanceof Error ? err.message : String(err));
-        errors.set(provider, reason);
-        throw err;
-      }
-    };
-  }
-  const claudeCache = new ClaudeUsageCache(command("claude", claude));
-  const agyCache = new AgyUsageCache(command("agy", agy));
+  const claudeCache = ClaudeUsageCache.verified(claude);
+  const agyCache = new AgyUsageCache(agy);
   return (now: number): ProviderUsage[] => readUsageWithCaches(now, claudeCache, agyCache).map(u => {
-    const reason = errors.get(u.provider);
+    const reason = u.provider === "codex" ? null : u.authError;
     return { ...u, authError: reason ? `${reason} (source: ${u.provider} /usage command)` : null };
   });
 }

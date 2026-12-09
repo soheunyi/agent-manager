@@ -33,26 +33,47 @@ const FUTURE_EXPIRY = /\b(?:log-?in|session|token|credentials?|subscription|auth
 const LOGIN_HINT = /\b(?:please\s+)?run\s+["'`]?\/login["'`]?(?:(\s+to\s+renew\b)|(?=[ \t]*(?:$|[\r\n.,;:!?·–—)])))/;
 const EXPIRY_OR_HINT = new RegExp(`(${FUTURE_EXPIRY.source})|${LOGIN_HINT.source}`, "gi");
 
-// Only text outside a context object is evidence. Quoted strings are single
-// tokens here so escaped quotes and braces in a metadata value stay opaque.
+// Mask balanced log context before scanning the surrounding diagnostics. Keep
+// nested spans if their outer record is clipped; only the opener's line is
+// discarded for a clipped record, so a later independent denial can survive.
 function diagnosticText(text: string): string {
-  return text.split(/\r?\n/).map(raw => {
-    const line = raw.trimStart();
-    let plain = "";
-    let start = 0;
-    let depth = 0;
-    for (const token of line.matchAll(/"(?:\\.|[^"\\])*(?:"|$)|[{}]|\[[ \t]*(?=")/g)) {
-      const mark = token[0][0];
-      if (mark === '"' && token.index === 0 && line.slice(token[0].length).trimStart().startsWith(":")) return "";
-      if (mark === "[" && depth === 0) return plain + line.slice(start, token.index);
-      if (mark === "{") {
-        if (depth === 0) plain += line.slice(start, token.index) + " ";
-        depth++;
-      } else if (mark === "}" && depth > 0) {
-        if (--depth === 0) start = token.index + 1;
+  const tokens = /"(?:\\.|[^"\\\r\n])*"?|[[\]{}]/g;
+  // At an open delimiter, store its parent's index until the matching close
+  // supplies the end of its span. Even a deeply clipped 4 MiB record stays bounded.
+  const spanEnd = new Int32Array(text.length);
+  let open = -1;
+  for (const token of text.matchAll(tokens)) {
+    const mark = token[0];
+    if (mark === "{" || mark === "[") {
+      spanEnd[token.index] = open;
+      open = token.index;
+    } else if (mark === "}" || mark === "]") {
+      if (open >= 0 && text[open] === (mark === "}" ? "{" : "[")) {
+        const parent = spanEnd[open]!;
+        spanEnd[open] = token.index + 1;
+        open = parent;
+      } else {
+        open = -1;
       }
     }
-    return depth === 0 ? plain + line.slice(start) : plain;
+  }
+  let plain = "";
+  let start = 0;
+  for (let i = 0; i < text.length; i++) {
+    const end = spanEnd[i]!;
+    if (end <= i) continue;
+    plain += text.slice(start, i) + (text.slice(i, end).includes("\n") ? "\n" : " ");
+    start = end;
+    i = end - 1;
+  }
+  plain += text.slice(start);
+  return plain.split(/\r?\n/).map(raw => {
+    const line = raw.trimStart();
+    for (const token of line.matchAll(tokens)) {
+      if (token[0] === "{" || token[0] === "[") return line.slice(0, token.index);
+      if (token.index === 0 && token[0].startsWith('"') && line.slice(token[0].length).trimStart().startsWith(":")) return "";
+    }
+    return line;
   }).join("\n");
 }
 
@@ -328,9 +349,10 @@ function commandOutputAuthError(provider: string, output: string, outcome: Comma
     return diagnosticReason(provider, text, false, true);
   }
   if (!isObj(result)) return null;
-  const failedResponse = result.is_error === true || result.type === "error" ||
-    (outcome === "failed" && result.is_error !== false);
   const error = result.error;
+  const statusOutage = result.status === 503 || (isObj(error) && error.status === 503);
+  const failedResponse = result.is_error === true || result.type === "error" ||
+    ((outcome === "failed" || statusOutage) && result.is_error !== false);
   // Only a failed response can supply its own primary message. If it provides
   // a nested error, use that error's diagnostic instead.
   const envelopeMessage = failedResponse && result.status !== "SUCCESS" ? result.message : undefined;
@@ -338,12 +360,11 @@ function commandOutputAuthError(provider: string, output: string, outcome: Comma
   const errorText = typeof message === "string" ? diagnosticText(message) : "";
   const failedResult = failedResponse || outcome === "unreadable Claude quota";
   const resultText = failedResult && typeof result.result === "string" ? diagnosticText(result.result) : "";
-  const statusOutage = result.status === 503 || (isObj(error) && error.status === 503);
   // A primary service failure can explain a generic fallback result. A quota
   // note in the fallback cannot override the provider's primary rejection.
-  const primaryDetail = errorText.trim().replace(/^(?:auth(?:entication)? (?:error|failed)|(?:(?:api|http) )?error):[ \t]*/i, "");
+  const primaryDetail = errorText.trim().replace(/^(?:(?:auth(?:entication)? (?:error|failed)|(?:api |http )?error):[ \t]*)+/i, "");
   const primaryOutage = statusOutage || /^(?:(?:HTTP )?503\b|(?:authentication(?: service)?|service) (?:unavailable|outage)\b)/i.test(primaryDetail);
-  if ((failedResponse && result.status === 401) ||
+  if (result.status === 401 ||
       (isObj(error) && (error.status === 401 || error.code === "unauthorized" || (!primaryOutage && error.type === "authentication_error")))) {
     return `${provider}: usage request rejected authentication`;
   }
@@ -382,12 +403,27 @@ function runUsageCommand(provider: "claude" | "agy", args: string[], timeout: nu
   });
 }
 
+function failedCommandReason(provider: string, err: unknown, message: string): string | null {
+  if (err instanceof Error && "authError" in err) return typeof err.authError === "string" ? err.authError : null;
+  return authErrorOf(provider, message);
+}
+
 /** No shell, saved session, MCP servers or user settings. */
 export function runClaudeUsage(): Promise<string> {
   return runUsageCommand("claude", ["-p", "/usage", "--output-format", "json", "--no-session-persistence", "--strict-mcp-config", "--setting-sources", ""], CLAUDE_TIMEOUT_MS);
 }
 
 export class ClaudeUsageCache {
+  private unreadableOutcome: CommandOutcome = "unreadable Claude quota";
+
+  // The direct quota display retains its legacy result-text fallback. Dispatch
+  // requires attributable command evidence even when the quota is unreadable.
+  static verified(run: () => Promise<string>): ClaudeUsageCache {
+    const cache = new ClaudeUsageCache(run);
+    cache.unreadableOutcome = "success";
+    return cache;
+  }
+
   private reading: CliUsageReading | null = null;
   private lastStart: number | null = null;
   private running = false;
@@ -407,14 +443,15 @@ export class ClaudeUsageCache {
       .then((out) => {
         try {
           this.reading = parseClaudeUsage(out, Date.now());
+          this.reading.authError = usageCommandAuthError("claude", out);
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
-          this.reading = { windows: [], updatedAt: null, note: `Claude /usage unreadable: ${msg.slice(0, 200)}`, authError: commandOutputAuthError("claude", out, "unreadable Claude quota") };
+          this.reading = { windows: [], updatedAt: null, note: `Claude /usage unreadable: ${msg.slice(0, 200)}`, authError: commandOutputAuthError("claude", out, this.unreadableOutcome) };
         }
       })
       .catch((err) => {
         const msg = err instanceof Error ? err.message : String(err);
-        this.reading = { binaryMissing: err instanceof MissingProviderBinary, windows: [], updatedAt: null, note: `Claude /usage unavailable: ${msg.split("\n")[0]!.slice(0, 200)}`, authError: err instanceof UsageCommandFailure ? err.authError : authErrorOf("claude", msg) };
+        this.reading = { binaryMissing: err instanceof MissingProviderBinary, windows: [], updatedAt: null, note: `Claude /usage unavailable: ${msg.split("\n")[0]!.slice(0, 200)}`, authError: failedCommandReason("claude", err, msg) };
       })
       .finally(() => {
         this.running = false;
@@ -436,7 +473,7 @@ const claudeCache = new ClaudeUsageCache();
  */
 export function claudeUsage(now: number = Date.now(), cache: ClaudeUsageCache = claudeCache, file: string = CLAUDE_USAGE_FILE): ProviderUsage {
   const live = cache.get(now);
-  if (live && live.windows.length > 0) return build("claude", null, live.windows, live.updatedAt, now, null);
+  if (live && live.windows.length > 0) return build("claude", null, live.windows, live.updatedAt, now, null, live.authError);
   const fromFile = readClaudeUsage(file, now);
   if (!live) return fromFile;
   return { ...fromFile, ...(live.binaryMissing && { binaryMissing: true }), authError: live.authError ?? fromFile.authError, note: fromFile.windows.length > 0 ? fromFile.note : live.note ?? fromFile.note };
@@ -526,6 +563,7 @@ export class AgyUsageCache {
       .then((out) => {
         try {
           this.reading = parseAgyUsage(out, Date.now());
+          this.reading.authError = usageCommandAuthError("agy", out);
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           this.reading = { windows: [], updatedAt: null, note: `Antigravity usage unreadable: ${msg.slice(0, 200)}`, authError: usageCommandAuthError("agy", out) };
@@ -533,7 +571,7 @@ export class AgyUsageCache {
       })
       .catch((err) => {
         const msg = err instanceof Error ? err.message : String(err);
-        this.reading = { binaryMissing: err instanceof MissingProviderBinary, windows: [], updatedAt: null, note: `Antigravity usage unavailable: ${msg.split("\n")[0]!.slice(0, 200)}`, authError: err instanceof UsageCommandFailure ? err.authError : authErrorOf("agy", msg) };
+        this.reading = { binaryMissing: err instanceof MissingProviderBinary, windows: [], updatedAt: null, note: `Antigravity usage unavailable: ${msg.split("\n")[0]!.slice(0, 200)}`, authError: failedCommandReason("agy", err, msg) };
       })
       .finally(() => {
         this.running = false;

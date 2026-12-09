@@ -31,6 +31,9 @@ afterAll(() => {
 
 const cases = [
   { name: "failed response with its own error message", stdout: { type: "error", message: "401 Unauthorized" }, exit: 1, blocked: true },
+  { name: "explicit 401 on zero exit", stdout: { status: 401, message: "Unauthorized" }, blocked: true },
+  { name: "explicit service status on zero exit", stdout: { status: 503, message: "Authentication failed" }, blocked: false },
+  { name: "explicit service status with an independent denial", stdout: { status: 503, message: "Authentication failed\nNot logged in" }, blocked: true, expectedReason: "Not logged in" },
   { name: "failed response with its own HTTP status", stdout: { status: 401, message: "Unauthorized" }, exit: 1, blocked: true },
   { name: "failed 401 status independent of message wording", stdout: { status: 401, error: { message: "Usage unavailable" } }, exit: 1, blocked: true },
   { name: "nested 503 owns its diagnostic over a top-level message", stdout: { type: "error", error: { status: 503, message: "Service unavailable" }, message: "Not logged in" }, exit: 1, blocked: false },
@@ -42,6 +45,8 @@ const cases = [
   { name: "primary API 503 qualifies a typed auth error", stdout: { error: { type: "authentication_error", message: "API Error: 503 Service Unavailable" } }, exit: 1, blocked: false },
   { name: "primary HTTP 503 qualifies a generic fallback result", stdout: { is_error: true, error: { message: "HTTP Error: 503 Service Unavailable" }, result: "Authentication error" }, blocked: false },
   { name: "independent denial following a primary API 503", stdout: { is_error: true, error: { message: "API Error: 503 Service Unavailable" }, result: "Invalid API key" }, exit: 1, blocked: true },
+  { name: "stacked labels around the primary 503", stdout: { error: { type: "authentication_error", message: "Authentication error: Error: HTTP 503 Service Unavailable" } }, exit: 1, blocked: false },
+  { name: "separate denial after the stacked primary 503", stdout: { error: { type: "authentication_error", message: "Authentication error: Error: HTTP 503 Service Unavailable\nNot logged in" } }, exit: 1, blocked: true, expectedReason: "Not logged in" },
   { name: "explicit denial alongside a prefixed 503", stdout: { error: { type: "authentication_error", message: "Error: HTTP 503 Service Unavailable; Invalid API key" } }, exit: 1, blocked: true },
   { name: "quoted diagnostic on failed stderr", stderr: '"Not logged in"', exit: 1, blocked: true },
   { name: "indented quoted key rejection on failed stdout", rawStdout: '  "Invalid API key"', exit: 1, blocked: true },
@@ -91,6 +96,9 @@ const cases = [
   { name: "new 401 line ending in a login command after a banner", stderr: "Your login expires in 3 days\n401: session check failed · run /login", exit: 1, blocked: true },
   { name: "sign-in words confined to prefixed request metadata", stderr: 'Error: request failed {"trace":"Not logged in"}', exit: 1, blocked: false },
   { name: "braced log context before a separate denial", stderr: "Request failed {code: 1}\nNot logged in", exit: 1, blocked: true },
+  { name: "denial after a closed quoted tag", stderr: '["claude"] Not logged in', exit: 1, blocked: true },
+  { name: "quoted denial inside a multiline list", stderr: 'Example: [\n  "Not logged in"\n]', exit: 1, blocked: false },
+  { name: "nested quoted list inside complete error context", stderr: 'Error: {\n  "messages": [\n    "Not logged in"\n  ]\n}', exit: 1, blocked: false },
   { name: "typed error inside a quoted array in failed prose", rawStdout: 'Example: [\n  {"error":{"status":401}}\n]', exit: 1, blocked: false },
   { name: "embedded snippet in a failed result without separate rejection evidence", stdout: result('API Error: 401 {"error":{"message":"Not logged in"}}', true), exit: 1, blocked: false },
   { name: "clipped JSON on failed stderr", stderr: 'Error: 401 {\n  "error": { "message": "Not logged in" }', exit: 1, blocked: false },
@@ -136,6 +144,7 @@ it.each(cases)("carries $name through usage, alerts, dispatch and coordinator se
   const reason = usage.find(u => u.provider === "claude")!.authError;
   if (input.blocked) expect(reason).toContain("source: claude /usage command");
   else expect(reason).toBeNull();
+  if (input.expectedReason) expect(reason).toBe(`claude: ${input.expectedReason} (source: claude /usage command)`);
   if (input.blocked && input.stderr?.split("\n").at(-1) === "Not logged in") expect(reason).toBe("claude: Not logged in (source: claude /usage command)");
   const alerts = authAlerts(new Set(), usage).alerts.map(a => a.provider);
   expect(alerts).toEqual(input.blocked ? ["claude"] : []);
