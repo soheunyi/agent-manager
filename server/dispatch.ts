@@ -4,6 +4,7 @@
 import { execFile } from "node:child_process";
 import type { AgentStatus, AgentView, IdeaView, ProviderUsage, Snapshot, WorkstreamView } from "../shared/types.ts";
 import { placeIndex } from "../shared/places.ts";
+import { evaluateUsage, shouldDowngradeHeavy } from "../shared/usageScore.ts";
 import { cleanTail, finalReplyFromTail, TAIL_LINES, type WorkerEvent } from "./health.ts";
 export { finalReplyFromTail } from "./health.ts";
 import {
@@ -33,8 +34,6 @@ export const DEFAULT_WARM_WINDOW_MS = 15 * 60_000;
 export const WORKERS_TAB_LABEL = "workers";
 // Used only when no model is asked for and config/worker-defaults.json gives none; matches the light tier there.
 export const DEFAULT_AGY_MODEL = "gemini-4-hydrogen-high";
-const NULL_HEADROOM_SCORE = 50;
-const LOW_HEADROOM_THRESHOLD = 10;
 const SESSION_ROTATE_SKEW_MS = 5_000;
 const HAND_STARTED_ALERT_DEDUPE_MS = 24 * 60 * 60 * 1000;
 
@@ -138,18 +137,18 @@ export interface DecisionTier {
   tierDowngraded?: boolean;
 }
 
-/** The tier to apply on `kind`: heavy runs light when that provider's headroom is known and under the floor. */
+/** The tier to apply on `kind`: heavy runs light when 5h is under floor, or 7d is under floor and behind pace. */
 function resolveTier(
   askedTier: ExecutorTier | null,
   kind: WorkerKind,
-  input: Pick<DecideDispatchInput, "usage" | "defaults">,
+  input: Pick<DecideDispatchInput, "usage" | "defaults" | "now">,
   askedModel?: string | null,
 ): Required<DecisionTier> {
   if (askedTier !== "heavy") return { tier: "light", tierDowngraded: false };
   const targetModel = normalizeModel(askedModel) ?? normalizeModel(input.defaults?.heavy?.[kind]?.model);
-  const headroom = effectiveHeadroom(input.usage.find((u) => u.provider === kind), targetModel);
   const floor = input.defaults?.heavyMinHeadroom ?? DEFAULT_HEAVY_MIN_HEADROOM;
-  return headroom !== null && headroom < floor ? { tier: "light", tierDowngraded: true } : { tier: "heavy", tierDowngraded: false };
+  const downgrade = shouldDowngradeHeavy(input.usage.find((u) => u.provider === kind), input.now, floor, targetModel);
+  return downgrade ? { tier: "light", tierDowngraded: true } : { tier: "heavy", tierDowngraded: false };
 }
 
 function normalizeTier(tier: unknown): ExecutorTier | null {
@@ -334,30 +333,11 @@ export function buildDispatchPrompt(brief: string, handoff?: string | null): str
   return h ? `${b}\n\n${h}` : b;
 }
 
-function isGeminiModel(model: string | null | undefined): boolean {
-  const m = normalizeModel(model);
-  return !m || m.toLowerCase().startsWith("gemini");
-}
-
-function effectiveHeadroom(u: ProviderUsage | undefined, model?: string | null): number | null {
-  if (!u || u.stale) return null;
-  if (u.provider === "agy" && !isGeminiModel(model)) {
-    const other = u.windows.filter((w) => w.name.startsWith("other:") && typeof w.usedPercent === "number" && Number.isFinite(w.usedPercent));
-    if (other.length === 0) return null;
-    return 100 - Math.max(...other.map((w) => w.usedPercent));
-  }
-  return typeof u.headroom === "number" && Number.isFinite(u.headroom) ? u.headroom : null;
-}
-
-function usageScore(u: ProviderUsage | undefined, model?: string | null): number {
-  const h = effectiveHeadroom(u, model);
-  return h ?? NULL_HEADROOM_SCORE;
-}
-
 function selectProvider(
   askedKind: WorkerKind | null,
   usage: readonly ProviderUsage[],
   preferredTieKinds: readonly WorkerKind[],
+  now: number,
   askedModel?: string | null,
 ): WorkerKind {
   const byProvider = new Map<WorkerKind, ProviderUsage>();
@@ -375,9 +355,11 @@ function selectProvider(
 
   const bestAlternative = (preferred: readonly WorkerKind[]): WorkerKind => {
     const sorted = [...eligible].sort((a, b) => {
-      const aScore = usageScore(byProvider.get(a), a === askedKind ? askedModel : null);
-      const bScore = usageScore(byProvider.get(b), b === askedKind ? askedModel : null);
-      const diff = bScore - aScore;
+      const aEv = evaluateUsage(byProvider.get(a), now, a === askedKind ? askedModel : null);
+      const bEv = evaluateUsage(byProvider.get(b), now, b === askedKind ? askedModel : null);
+      // Always rank feasible providers ahead of any provider below its hard safety floor.
+      if (aEv.underFloor !== bEv.underFloor) return aEv.underFloor ? 1 : -1;
+      const diff = bEv.score - aEv.score;
       if (diff !== 0) return diff;
       const aPref = preferred.indexOf(a);
       const bPref = preferred.indexOf(b);
@@ -394,9 +376,8 @@ function selectProvider(
   if (askedKind) {
     const askedUsage = byProvider.get(askedKind);
     const askedAuth = Boolean(askedUsage?.authError);
-    const askedHeadroom = effectiveHeadroom(askedUsage, askedModel);
-    const underTen = askedHeadroom !== null && askedHeadroom < LOW_HEADROOM_THRESHOLD;
-    if (!askedAuth && !underTen) {
+    const askedEv = evaluateUsage(askedUsage, now, askedModel);
+    if (!askedAuth && !askedEv.underFloor) {
       return askedKind;
     }
     return bestAlternative([askedKind, ...preferredTieKinds]);
@@ -411,14 +392,14 @@ function reviewProvider(input: DecideDispatchInput, tier: ExecutorTier | null): 
     const usage = input.usage.find((u) => u.provider === kind);
     const applied = resolveTier(tier, kind, input).tier;
     const model = input.defaults?.[applied]?.[kind]?.model;
-    const headroom = usage?.authError ? null : effectiveHeadroom(usage, model);
-    return { kind, headroom, ready: headroom !== null && headroom >= LOW_HEADROOM_THRESHOLD };
+    const ev = usage?.authError ? null : evaluateUsage(usage, input.now, model);
+    return { kind, ev, ready: ev !== null && ev.known && !ev.underFloor };
   });
   const alternatives = pools.filter((p) => p.kind !== author);
-  const best = alternatives.filter((p) => p.ready).sort((a, b) => b.headroom! - a.headroom!)[0];
+  const best = alternatives.filter((p) => p.ready).sort((a, b) => b.ev!.score - a.ev!.score)[0];
   if (best) return best.kind;
   const own = pools.find((p) => p.kind === author);
-  if (own?.ready && alternatives.every((p) => p.headroom !== null && p.headroom < LOW_HEADROOM_THRESHOLD)) return own.kind;
+  if (own?.ready && alternatives.every((p) => p.ev !== null && p.ev.known && p.ev.underFloor)) return own.kind;
   throw new DispatchError(409, "review_deferred", "review deferred: waiting for eligible provider usage");
 }
 
@@ -610,13 +591,12 @@ function decideDispatchCore(input: DecideDispatchInput, tierOut: { value?: Requi
 
       const askedPoolModel = effectiveAskedKind === slotKind ? (wantedModel ?? followUpIdentity.model) : askedModel;
       const slotPoolModel = wantedModel ?? followUpIdentity.model;
-      const slotHeadroom = effectiveHeadroom(slotUsage, slotPoolModel);
-      const slotUnderTen = slotHeadroom !== null && slotHeadroom < LOW_HEADROOM_THRESHOLD;
-      const selectedKind = selectProvider(effectiveAskedKind, input.usage, [slotKind], askedPoolModel);
+      const slotUnderFloor = evaluateUsage(slotUsage, input.now, slotPoolModel).underFloor;
+      const selectedKind = selectProvider(effectiveAskedKind, input.usage, [slotKind], input.now, askedPoolModel);
       const kindMatches = selectedKind === slotKind;
 
-      // Keep warm chat only when provider is usable (no authError, and if under 10% no better override won).
-      if (!slotAuthError && !(slotUnderTen && selectedKind !== slotKind) && kindMatches && modelMatches) {
+      // Keep warm chat only when provider is usable (no authError, and if under safety floor no better override won).
+      if (!slotAuthError && !(slotUnderFloor && selectedKind !== slotKind) && kindMatches && modelMatches) {
         return {
           action: "reuse-chat",
           pane: followUpSlot.pane,
@@ -638,7 +618,7 @@ function decideDispatchCore(input: DecideDispatchInput, tierOut: { value?: Requi
 
   const targetKind = input.request.reviewAuthor
     ? reviewProvider(input, askedTier)
-    : selectProvider(askedKind, input.usage, preferredTieKinds, askedModel);
+    : selectProvider(askedKind, input.usage, preferredTieKinds, input.now, askedModel);
   // Do not carry an asked model across a provider override (e.g. Claude model name onto Codex).
   const providerOverridden = askedKind !== null && targetKind !== askedKind;
   const effectiveAskedModel = providerOverridden ? null : askedModel;

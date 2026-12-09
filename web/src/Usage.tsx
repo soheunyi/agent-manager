@@ -1,6 +1,7 @@
 // Subscription usage bar: one chip per provider, with a ring per window whose colored arc is the share left.
 
 import type { ProviderUsage, UsageWindow } from "../../shared/types.ts";
+import { formatPaceNote } from "../../shared/usageScore.ts";
 
 const LABELS: Record<string, string> = { "gemini:five_hour": "5h", "gemini:weekly": "7d", five_hour: "5h", seven_day: "7d", primary: "5h", secondary: "7d" };
 
@@ -122,6 +123,7 @@ export function Usage({ usage, now }: { usage: ProviderUsage[] | undefined; now:
         const cls = headroomClass(u);
         const about = [
           u.headroom !== null ? `${u.headroom}% left before the tightest limit` : null,
+          !u.authError ? formatPaceNote(u, now) : null,
           u.authError ? `Sign-in failed: ${u.authError}` : null,
           u.updatedAt !== null ? `Read ${ago(u.updatedAt, now)}${u.stale ? " (stale: treated as unknown)" : ""}` : null,
           u.note,

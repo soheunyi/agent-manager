@@ -117,7 +117,7 @@ Each snapshot and the `op:"health"` reply carry `usage`, one entry per provider:
 - Codex: the newest `rate_limits` event in `~/.codex/sessions/YYYY/MM/DD/*.jsonl`, chosen by file modification time (a resumed thread writes to the folder of its first day).
 - Claude: `claude -p "/usage" --output-format json` in the background, at most every 5 min. It falls back to `~/.config/agent-manager/usage/claude.json`, which the status line script writes.
 - Antigravity: `agy -p "/usage" --output-format json`, at most every 5 min. Headroom uses the Gemini group only.
-- A reading older than 2 h is stale. Headroom is 100 minus the highest used percent of a window that has not reset (null when unknown or stale).
+- A reading older than 2 h is stale. `headroom` is 100 minus the highest used percent of a window that has not reset (null when unknown or stale). Dispatch routing (`shared/usageScore.ts`) uses time-aware sustainable pace (`remaining / (time_left / window_len)`) weighted by 5h availability, keeping `<10%` on any live window as the hard floor.
 - A sign-in problem sets `authError`, the coordinator's notice says so, and Main gets one alert per episode.
 
 ## Status values

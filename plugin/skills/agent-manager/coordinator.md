@@ -27,7 +27,11 @@ Never run `herdr pane split` or `herdr agent start` to start workers. Start, reu
 
 Policy:
 
-- Defaults: omit `model` normally; to get a specific model, pass it together with `kind` (for example `kind:"agy", model:"claude-opus-5-5-high"` when Claude headroom is low). The server uses tier defaults and picks healthy providers by headroom, overriding `<10%` headroom or `authError`. Pass `kind` only when the user requests a provider.
+- Defaults: omit `model` normally; to get a specific model, pass it together with `kind` (for example `kind:"agy", model:"claude-opus-5-5-high"` when Claude is tight). Pass `kind` only when the user requests a provider.
+- Usage formula (how the server picks providers and tiers; use the same rule when deciding explicit `kind` or `tier`):
+  - **Hard floor:** avoid any pool with `<10%` left on any live window (`5h` or `7d`) or an `authError`.
+  - **Pace score:** `pace(w) = remaining_fraction / (time_left / window_len)` (`>1.0` = expiring surplus, prefer spending before reset; `<1.0` = behind budget, conserve). Score = `pace(longest) * f_5h`, where `f_5h` throttles smoothly when `5h < 35%` left and `pace(5h) < 1.0`. Example: `10%` weekly left resetting in `1h` (`16.8x`, with healthy `5h`) beats `50%` weekly left resetting in `6d` (`0.58x`), while `8%` left on `5h` blocks dispatch to prevent 5h rate limits.
+  - **Heavy tier:** allowed when `5h >= 30%` and either `7d >= 30%` or `pace(7d) >= 1.0`; otherwise downgraded to `light`.
 - Tier: `"light"` (default, cheaper) for precise briefs, mechanical edits, tests, docs, small fixes, review follow-ups, and UI work against a clear spec. Use `"heavy"` (stronger; one-line `tierReason` required) only for a design decision, a multi-module change, a bug with unknown root cause, concurrency/data-safety/migration or security-sensitive code, or a task you cannot specify precisely.
 - Escalate, do not start heavy: if a light worker fails review, dispatch the fix with `followUp` and `tier: "heavy"`.
 - Cap: 6 workers per workstream; beyond 6, `op:"dispatch"` returns `{"queued":true,"position":...}` and drains FIFO.
