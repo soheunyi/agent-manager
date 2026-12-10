@@ -1388,6 +1388,8 @@ export class TranscriptStore {
           const body = String(row.body).trim();
           const at = Number(row.at);
           if (isIgnoredTranscriptText(body)) continue;
+          // Claude can log a background-task notice as a user record after a final reply.
+          if (s.provider === "claude" && body.startsWith("<task-notification>")) continue;
           if (linkedAgent?.id && deliveredMessage.get(linkedAgent.id, at - 300_000, at + 5_000, body)) continue;
           userTypedAt = at;
           userOffset = Number(row.source_offset);
