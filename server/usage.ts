@@ -1,4 +1,4 @@
-// Subscription usage per provider. Codex: the rate_limits object in the newest rollout file.
+// Subscription usage per provider. Codex: the newest rate_limits event in recent rollouts.
 // Claude: `claude -p "/usage"` (both windows), else the file the Claude status line script writes.
 // Antigravity: `agy -p "/usage"`.
 // Every reader fails open: an error becomes a note, never a throw.
@@ -191,8 +191,14 @@ function codexWindow(name: string, v: unknown): UsageWindow | null {
   return { name, usedPercent: used, resetsAt: reset === null ? null : reset * 1000, windowMinutes: num(v.window_minutes) };
 }
 
-function parseCodexFile(file: string, mtime: number): CodexReading | null {
+/** Keep the first reading on ties, so file mtime and line order break ties in that order. */
+function newerCodexReading(reading: CodexReading, previous: CodexReading | null): boolean {
+  return previous === null || (reading.at !== null && (previous.at === null || reading.at > previous.at));
+}
+
+function parseCodexFile(file: string): CodexReading | null {
   const lines = readTail(file).split("\n");
+  let latest: CodexReading | null = null;
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i]!;
     if (!line.includes('"rate_limits"')) continue;
@@ -201,30 +207,45 @@ function parseCodexFile(file: string, mtime: number): CodexReading | null {
       const payload = isObj(ev) ? ev.payload : null;
       const rl = isObj(payload) ? payload.rate_limits : null;
       if (!isObj(rl)) continue;
-      const windows = [codexWindow("primary", rl.primary), codexWindow("secondary", rl.secondary)].filter((w): w is UsageWindow => w !== null);
       const ts = isObj(ev) && typeof ev.timestamp === "string" ? Date.parse(ev.timestamp) : NaN;
-      return { plan: typeof rl.plan_type === "string" ? rl.plan_type : null, windows, at: Number.isFinite(ts) ? ts : mtime };
+      const at = Number.isFinite(ts) ? ts : null;
+      const windows = [codexWindow("primary", rl.primary), codexWindow("secondary", rl.secondary)].filter((w): w is UsageWindow => w !== null);
+      const reading = { plan: typeof rl.plan_type === "string" ? rl.plan_type : null, windows, at };
+      if (newerCodexReading(reading, latest)) latest = reading;
     } catch {
       // partial or malformed line: try the previous one
     }
   }
-  return null;
+  return latest;
 }
 
 export function readCodexUsage(dir: string = CODEX_SESSIONS_DIR, now: number = Date.now()): ProviderUsage {
   try {
     const files = newestRollouts(dir);
     if (files.length === 0) return build("codex", null, [], null, now, `no Codex session files in ${dir}`);
+    let latest: { reading: CodexReading; mtime: number } | null = null;
+    let readError: { cause: unknown } | null = null;
     for (const { file, mtime } of files) {
       const key = `${file}@${mtime}`;
       let r = codexCache.get(key);
       if (r === undefined) {
-        r = parseCodexFile(file, mtime);
+        try {
+          r = parseCodexFile(file);
+        } catch (cause) {
+          readError ??= { cause };
+          continue;
+        }
         codexCache.set(key, r);
         if (codexCache.size > 50) codexCache.delete(codexCache.keys().next().value!);
       }
-      if (r) return build("codex", r.plan, r.windows, r.at, now, r.windows.length === 0 ? "Codex reported no rate-limit window" : null);
+      if (r && newerCodexReading(r, latest?.reading ?? null)) latest = { reading: r, mtime };
     }
+    if (latest) {
+      const { reading, mtime } = latest;
+      return build("codex", reading.plan, reading.windows, reading.at ?? mtime, now,
+        reading.windows.length === 0 ? "Codex reported no rate-limit window" : null);
+    }
+    if (readError) throw readError.cause;
     return build("codex", null, [], null, now, "no rate_limits in the newest Codex session files");
   } catch (err) {
     return build("codex", null, [], null, now, `Codex usage unreadable: ${err instanceof Error ? err.message : String(err)}`);

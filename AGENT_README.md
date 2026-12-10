@@ -115,7 +115,7 @@ The Agent Manager coordinator checks GitHub on each wake. It reviews agent-opene
 
 Each snapshot and the `op:"health"` reply carry `usage`, one entry per provider:
 
-- Codex: the newest `rate_limits` event in `~/.codex/sessions/YYYY/MM/DD/*.jsonl`, chosen by file modification time (a resumed thread writes to the folder of its first day).
+- Codex: the newest `rate_limits` event in `~/.codex/sessions/YYYY/MM/DD/*.jsonl`, ranked by event timestamp across recent rollouts selected by file modification time (a resumed thread writes to the folder of its first day).
 - Claude: `claude -p "/usage" --output-format json` in the background, at most every 5 min. It falls back to `~/.config/agent-manager/usage/claude.json`, which the status line script writes.
 - Antigravity: `agy -p "/usage" --output-format json`, at most every 5 min. Headroom uses the Gemini group only.
 - A reading older than 2 h is stale. `headroom` is 100 minus the highest used percent of a window that has not reset (null when unknown or stale). Dispatch routing (`shared/usageScore.ts`) uses time-aware sustainable pace (`remaining / (time_left / window_len)`) weighted by 5h availability, keeping `<10%` on any live window as the hard floor.
