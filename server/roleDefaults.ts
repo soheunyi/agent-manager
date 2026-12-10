@@ -146,7 +146,7 @@ export function coordinatorPaneEnv(defaults: RoleDefaults, kind: string): Record
  * Launch arguments for a coordinator of `kind`: the default model, the effort flag, then the compact limit.
  * A coordinator wakes for every worker notice and re-reads its whole history on each step, so a small
  * compact limit keeps its usage down. Its state lives in the server (op:list, op:health), so little is lost.
- * Keep compactAt above the rotation threshold (AM_COORD_ROTATE_TOKENS, 150k by default): rotation hands
+ * Keep compactAt above the rotation threshold (AM_COORD_ROTATE_TOKENS, 100k by default): rotation hands
  * off from server state when the coordinator is idle, and compaction only catches a turn that runs past it.
  */
 export function coordinatorLaunchArgs(defaults: RoleDefaults, kind: string): string[] {

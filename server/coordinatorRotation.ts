@@ -13,7 +13,7 @@ import { coordinatorHerdrKind, type RoleDefaults, type RoleKind } from "./roleDe
 
 export const CLAUDE_PROJECTS_DIR = path.join(os.homedir(), ".claude", "projects");
 
-export const DEFAULT_ROTATE_CONTEXT_TOKENS = 150_000;
+export const DEFAULT_ROTATE_CONTEXT_TOKENS = 100_000;
 export const DEFAULT_ROTATE_WAKES = 50;
 export const DEFAULT_ROTATE_AGE_MS = 24 * 3600_000;
 export const DEFAULT_ROTATE_MIN_WAKES_FOR_AGE = 10;
