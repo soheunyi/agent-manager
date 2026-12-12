@@ -4,6 +4,7 @@
 import { useState } from "react";
 import type { AgentView, ProviderUsage, WorkstreamView } from "../../shared/types.ts";
 import type { PlaceIndex } from "../../shared/places.ts";
+import { AGY_AUTH_CHECK, isAgyAuthUnavailable } from "../../shared/providerAuth.ts";
 import { openAgent } from "./api.ts";
 
 type Flash = (text: string, bad?: boolean) => void;
@@ -54,7 +55,8 @@ export function authLines(usage: ProviderUsage[] | undefined): AlertLine[] {
       const name = u.provider.charAt(0).toUpperCase() + u.provider.slice(1);
       return {
         key: `auth-${u.provider}`,
-        text: `${name} needs you to sign in again: ${u.authError}. To sign in, ${SIGN_IN[u.provider] ?? "sign in"}.`,
+        text: isAgyAuthUnavailable(u.authError) ? AGY_AUTH_CHECK :
+          `${name} needs you to sign in again: ${u.authError}. To sign in, ${SIGN_IN[u.provider] ?? "sign in"}.`,
         agent: null,
       };
     });

@@ -8,6 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { AGY_AUTH_UNAVAILABLE } from "../shared/providerAuth.ts";
 import type { ProviderUsage, UsageWindow } from "../shared/types.ts";
 
 export const USAGE_STALE_MS = 2 * 3600_000;
@@ -327,6 +328,7 @@ export function parseResetPhrase(phrase: string, now: number): number | null {
 
 interface CliUsageReading {
   binaryMissing?: boolean;
+  silentAuthFailed?: boolean;
   windows: UsageWindow[];
   updatedAt: number | null;
   note: string | null;
@@ -411,29 +413,44 @@ class UsageCommandFailure extends Error {
   }
 }
 
+class AgySilentAuthFailure extends Error {
+  readonly authError: string | null;
+
+  constructor(stdout: string, stderr: string) {
+    super("silent Antigravity sign-in could not complete");
+    const withoutFallback = (output: string) => output
+      .replace(AGY_LOGIN_FALLBACK, "")
+      .replace(/authentication failed or timed out/gi, "silent sign-in unavailable")
+      .replace(/https?:\/\/[^\s"'<>]+/gi, "(URL omitted)");
+    this.authError = commandOutputAuthError("agy", withoutFallback(stderr), "failed") ??
+      commandOutputAuthError("agy", withoutFallback(stdout), "failed");
+  }
+}
+
 function runUsageCommand(provider: "claude" | "agy", args: string[], timeout: number): Promise<string> {
   const env = provider === "agy" ? {
     ...process.env,
     // Antigravity invokes macOS `open` even in print mode. Block it in this
     // process tree while leaving the CLI's normal Keychain lookup available.
-    PATH: [fileURLToPath(new URL("./agy-usage-bin/", import.meta.url)), process.env.PATH ?? "/usr/bin:/bin"].join(path.delimiter),
+    PATH: [fileURLToPath(new URL("./agy-usage-bin/", import.meta.url)), process.env.PATH || "/usr/bin:/bin"].join(path.delimiter),
   } : process.env;
   return new Promise((resolve, reject) => {
-    execFile(provider, args, { cwd: os.tmpdir(), env, timeout, maxBuffer: MAX_USAGE_OUTPUT_BYTES }, (err, stdout, stderr) => {
+    const child = execFile(provider, args, { cwd: os.tmpdir(), env, timeout, maxBuffer: MAX_USAGE_OUTPUT_BYTES }, (err, stdout, stderr) => {
       if (!err) return resolve(stdout);
       if (err.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
         // execFile can return a prefix exactly maxBuffer bytes long.
         return reject(new Error(`${provider} /usage output exceeded ${MAX_USAGE_OUTPUT_BYTES} bytes`));
       }
-      // This fallback can follow a failed network refresh as well as a missing
-      // login. Keep the one-time URL and the ambiguous prompt out of notices.
+      // Keep independently attributable denials even if the CLI also prints its
+      // interactive fallback. The fallback itself can follow a network failure.
       if (provider === "agy" && AGY_LOGIN_FALLBACK.test(stderr)) {
-        return reject(new Error("silent Antigravity sign-in could not complete"));
+        return reject(new AgySilentAuthFailure(stdout, stderr));
       }
       if (err.killed || err.signal) return reject(new Error(`${provider} /usage terminated before completion`));
       if (err.code === "ENOENT") return reject(new MissingProviderBinary(`the ${provider} binary was not found`));
       reject(new UsageCommandFailure(provider, err.message, stdout, stderr));
     });
+    if (provider === "agy") child.stdin?.end();
   });
 }
 
@@ -588,6 +605,12 @@ export class AgyUsageCache {
     return this.running;
   }
 
+  // Route away from failed silent sign-in even when the CLI cannot identify a
+  // credential problem. The direct quota reader still conveys the available evidence.
+  get verifiedAuthError(): string | null {
+    return this.reading?.authError ?? (this.reading?.silentAuthFailed ? AGY_AUTH_UNAVAILABLE : null);
+  }
+
   /** Starts a background run when due and none is in flight. Never blocks. Returns the run, or null. */
   refreshIfDue(now: number): Promise<void> | null {
     if (this.running || (this.lastStart !== null && now - this.lastStart < this.every)) return null;
@@ -605,7 +628,14 @@ export class AgyUsageCache {
       })
       .catch((err) => {
         const msg = err instanceof Error ? err.message : String(err);
-        this.reading = { binaryMissing: err instanceof MissingProviderBinary, windows: [], updatedAt: null, note: `Antigravity usage unavailable: ${msg.split("\n")[0]!.slice(0, 200)}`, authError: failedCommandReason("agy", err, msg) };
+        this.reading = {
+          binaryMissing: err instanceof MissingProviderBinary,
+          silentAuthFailed: err instanceof AgySilentAuthFailure,
+          windows: [],
+          updatedAt: null,
+          note: `Antigravity usage unavailable: ${msg.split("\n")[0]!.slice(0, 200)}`,
+          authError: failedCommandReason("agy", err, msg),
+        };
       })
       .finally(() => {
         this.running = false;
