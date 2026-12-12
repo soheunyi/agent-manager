@@ -7,12 +7,14 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import type { ProviderUsage, UsageWindow } from "../shared/types.ts";
 
 export const USAGE_STALE_MS = 2 * 3600_000;
 const TAIL_BYTES = 256 * 1024;
 const MAX_FILES = 5;
 const MAX_USAGE_OUTPUT_BYTES = 4 * 1024 * 1024;
+const AGY_LOGIN_FALLBACK = /^(?:Authentication required\. Please visit the URL to log in:|Error: authentication required\. Run 'antigravity' to log in, then retry\.)/m;
 
 export const CODEX_SESSIONS_DIR = path.join(os.homedir(), ".codex", "sessions");
 export const CLAUDE_USAGE_FILE = path.join(os.homedir(), ".config", "agent-manager", "usage", "claude.json");
@@ -410,12 +412,23 @@ class UsageCommandFailure extends Error {
 }
 
 function runUsageCommand(provider: "claude" | "agy", args: string[], timeout: number): Promise<string> {
+  const env = provider === "agy" ? {
+    ...process.env,
+    // Antigravity invokes macOS `open` even in print mode. Block it in this
+    // process tree while leaving the CLI's normal Keychain lookup available.
+    PATH: [fileURLToPath(new URL("./agy-usage-bin/", import.meta.url)), process.env.PATH ?? "/usr/bin:/bin"].join(path.delimiter),
+  } : process.env;
   return new Promise((resolve, reject) => {
-    execFile(provider, args, { cwd: os.tmpdir(), timeout, maxBuffer: MAX_USAGE_OUTPUT_BYTES }, (err, stdout, stderr) => {
+    execFile(provider, args, { cwd: os.tmpdir(), env, timeout, maxBuffer: MAX_USAGE_OUTPUT_BYTES }, (err, stdout, stderr) => {
       if (!err) return resolve(stdout);
       if (err.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
         // execFile can return a prefix exactly maxBuffer bytes long.
         return reject(new Error(`${provider} /usage output exceeded ${MAX_USAGE_OUTPUT_BYTES} bytes`));
+      }
+      // This fallback can follow a failed network refresh as well as a missing
+      // login. Keep the one-time URL and the ambiguous prompt out of notices.
+      if (provider === "agy" && AGY_LOGIN_FALLBACK.test(stderr)) {
+        return reject(new Error("silent Antigravity sign-in could not complete"));
       }
       if (err.killed || err.signal) return reject(new Error(`${provider} /usage terminated before completion`));
       if (err.code === "ENOENT") return reject(new MissingProviderBinary(`the ${provider} binary was not found`));
