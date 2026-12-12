@@ -13,7 +13,7 @@ export function createVerifiedUsageReader(claude = runClaudeUsage, agy = runAgyU
   const claudeCache = ClaudeUsageCache.verified(claude);
   const agyCache = new AgyUsageCache(agy);
   return (now: number): ProviderUsage[] => readUsageWithCaches(now, claudeCache, agyCache).map(u => {
-    const reason = u.provider === "codex" ? null : u.authError;
+    const reason = u.provider === "agy" ? agyCache.verifiedAuthError : u.provider === "claude" ? u.authError : null;
     return { ...u, authError: reason ? `${reason} (source: ${u.provider} /usage command)` : null };
   });
 }

@@ -7,6 +7,7 @@
 
 import type { AgentView, IdeaView, ProviderUsage, WorkstreamView } from "../shared/types.ts";
 import { placeIndex } from "../shared/places.ts";
+import { AGY_AUTH_CHECK, isAgyAuthUnavailable } from "../shared/providerAuth.ts";
 import { codexPaneSession, codexThreadIdsByName, codexThreadNames, titleName } from "./codexThreads.ts";
 import { resumeArgs } from "./open.ts";
 import { herdrProduct, livePaneOf } from "./snapshot.ts";
@@ -896,6 +897,7 @@ const SIGN_IN_HOW: Record<string, string> = {
 };
 
 export function authAlertText(provider: string, reason: string): string {
+  if (provider === "agy" && isAgyAuthUnavailable(reason)) return `[Agent Manager] ${AGY_AUTH_CHECK}`;
   return `[Agent Manager] ${provider} needs you to sign in again (${reason}). Open a terminal and sign in (${SIGN_IN_HOW[provider] ?? provider}). Workers on ${provider} will fail until then.`;
 }
 

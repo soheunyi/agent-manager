@@ -1,6 +1,7 @@
 // Subscription usage bar: one chip per provider, with a ring per window whose colored arc is the share left.
 
 import type { ProviderUsage, UsageWindow } from "../../shared/types.ts";
+import { isAgyAuthUnavailable } from "../../shared/providerAuth.ts";
 import { formatPaceNote } from "../../shared/usageScore.ts";
 
 const LABELS: Record<string, string> = { "gemini:five_hour": "5h", "gemini:weekly": "7d", five_hour: "5h", seven_day: "7d", primary: "5h", secondary: "7d" };
@@ -134,7 +135,7 @@ export function Usage({ usage, now }: { usage: ProviderUsage[] | undefined; now:
               <b>{u.provider}</b>
               <Tip main={u.plan ? `${u.provider} · ${u.plan} plan` : u.provider} lines={about} />
             </span>
-            {u.authError && <span>sign in</span>}
+            {u.authError && <span>{isAgyAuthUnavailable(u.authError) ? "sign-in unavailable" : "sign in"}</span>}
             {!u.authError && shown(u).length === 0 && <span>no data</span>}
             {!u.authError && shown(u).map((w) => {
               const reset = w.resetsAt !== null ? resetText(w.resetsAt, now) : "";
