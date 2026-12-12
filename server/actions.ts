@@ -32,6 +32,8 @@ export interface ActionContext {
   prompt: (paneId: string, text: string) => Promise<void>;
   sendCodexDirect?: (threadId: string, text: string) => Promise<boolean>;
   queueCodexNotice?: (threadId: string, messageId: number) => Promise<void>;
+  /** Fresh transcript evidence for this Codex chat, read again while waiting for inbox pickup. */
+  isCodexTurnInProgress?: (threadId: string) => boolean;
   /** Resolves with the receiving Claude CLI session ID when it knows it. */
   sendClaudeNotice?: (hostId: string, cliId: string | null, messageId: number) => Promise<string | void>;
   /** True when the notice shows up in the receiver's transcript (see desktopNotice.ts). */
@@ -282,6 +284,24 @@ async function wakeAfterQueue(ctx: ActionContext, to: AgentView, message: Messag
   return result;
 }
 
+const CODEX_INBOX_GRACE_MS = 15_000;
+const CODEX_INBOX_RECHECK_MS = 500;
+
+/** True if a fallback wake was submitted. An active chat can take the inbox at its next tool hook. */
+export async function wakeCodexInbox(ctx: ActionContext, threadId: string, messageId: number): Promise<boolean> {
+  const pickedUp = () => ctx.registry.message(messageId)?.read_at != null;
+  const deadline = performance.now() + CODEX_INBOX_GRACE_MS;
+  let remaining = CODEX_INBOX_GRACE_MS;
+  while (remaining > 0 && ctx.isCodexTurnInProgress?.(threadId) && !pickedUp()) {
+    await new Promise<void>(resolve => setTimeout(resolve, Math.min(remaining, CODEX_INBOX_RECHECK_MS)));
+    remaining = deadline - performance.now();
+  }
+  // Once Codex accepts a queue prompt it may appear after the chat reads the inbox.
+  if (pickedUp()) return false;
+  await ctx.queueCodexNotice!(threadId, messageId);
+  return true;
+}
+
 async function sendWake(ctx: ActionContext, app: NonNullable<AgentView["app"]>, kind: "claude" | "codex", message: MessageRow): Promise<SendResult> {
   if (kind === "claude") {
     try {
@@ -295,8 +315,8 @@ async function sendWake(ctx: ActionContext, app: NonNullable<AgentView["app"]>, 
     }
   }
   try {
-    await ctx.queueCodexNotice!(app.id, message.id);
-    return { ...message, codexNotice: "queued" };
+    if (await wakeCodexInbox(ctx, app.id, message.id)) return { ...message, codexNotice: "queued" };
+    return ctx.registry.message(message.id) ?? message;
   } catch (err) {
     return { ...message, codexNotice: "unconfirmed", noticeError: deliveryError(err) };
   }

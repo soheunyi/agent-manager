@@ -924,6 +924,7 @@ function actionContext(): BoardActionContext {
     parentOf: parentMap(),
     prompt: (paneId, text) => submitPanePrompt(paneId, text, HERDR_SOCKET),
     queueCodexNotice,
+    isCodexTurnInProgress: threadId => snapshot.triage?.byAgentKey[`codex-app:${threadId}`]?.turnInProgress === true,
     sendCodexDirect,
     sendClaudeNotice,
     confirmClaudeNotice,

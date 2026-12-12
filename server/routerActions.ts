@@ -17,7 +17,7 @@ import type {
   RouterSendResponse,
   RouterStatusResponse,
 } from "../shared/types.ts";
-import { MAX_MESSAGE, type ActionContext } from "./actions.ts";
+import { MAX_MESSAGE, wakeCodexInbox, type ActionContext } from "./actions.ts";
 import { codexPaneSession, codexThreadNames } from "./codexThreads.ts";
 import { HerdrError, type HerdrAgent } from "./herdr.ts";
 import { RegistryError } from "./registry.ts";
@@ -552,9 +552,13 @@ export async function sendRouterMessage(
 
   if (loc.source === "codex-app" && ctx.queueCodexNotice) {
     try {
-      await ctx.queueCodexNotice(appTarget.id, msg.id);
-      deliveryState = "notice_attempted";
-      deliveryNote = "Queued in inbox and Codex wake notice submitted (awaiting pickup).";
+      if (await wakeCodexInbox(ctx, appTarget.id, msg.id)) {
+        deliveryState = "notice_attempted";
+        deliveryNote = "Queued in inbox and Codex wake notice submitted (awaiting pickup).";
+      } else {
+        deliveryState = "picked_up";
+        deliveryNote = "Picked up by agent (awaiting reply).";
+      }
     } catch (err) {
       deliveryState = "uncertain";
       deliveryNote = `Queued in inbox, but Codex wake notice was unconfirmed: ${deliveryErrorText(err).text}`;
