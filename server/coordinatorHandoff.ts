@@ -104,7 +104,21 @@ export async function replaceCoordinatorSession(previous: CoordinatorSession, op
           if (paneTitle && agentTitle && titleName(paneTitle) !== titleName(agentTitle)) {
             throw new HerdrError("occupant_changed", `thread title changed in ${previous.pane}`);
           }
-          const live = herdrAgentToView({ ...agent, terminal_title_stripped: agentTitle || paneTitle });
+          if (
+            pane.agent_session &&
+            agent.agent_session &&
+            (pane.agent_session.value !== agent.agent_session.value ||
+              (pane.agent_session.source ?? null) !== (agent.agent_session.source ?? null) ||
+              (pane.agent_session.agent ?? null) !== (agent.agent_session.agent ?? null) ||
+              (pane.agent_session.kind ?? null) !== (agent.agent_session.kind ?? null))
+          ) {
+            throw new HerdrError("occupant_changed", `session changed in ${previous.pane}`);
+          }
+          const live = herdrAgentToView({
+            ...agent,
+            terminal_title_stripped: agentTitle || paneTitle,
+            agent_session: agent.agent_session ?? pane.agent_session,
+          });
           sid = restorableSession(live, ops.codexNames(), liveAgents.map(herdrAgentToView)) ?? undefined;
         } else if (pane.agent_session && pane.agent_session.value !== previous.sid) {
           throw new HerdrError("occupant_changed", `session changed in ${previous.pane}`);

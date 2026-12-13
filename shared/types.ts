@@ -536,6 +536,12 @@ export interface AgentView {
     focused: boolean;
     /** Agent session ID reported to herdr (for Claude: the Claude Code session ID). */
     agentSession: string | null;
+    /** Source that reported `agentSession` to Herdr (for example `herdr:codex`). */
+    agentSessionSource?: string | null;
+    /** Agent kind attached to Herdr's `agent_session` payload (for example `codex`). */
+    agentSessionAgent?: string | null;
+    /** Reference kind attached to Herdr's `agent_session` payload (`id` or `path`). */
+    agentSessionKind?: string | null;
     /** Manager tokens found on the pane (am_role, am_parent, am_id), as herdr returned them. */
     tokens?: Record<string, string>;
   };

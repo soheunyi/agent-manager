@@ -83,6 +83,9 @@ export function herdrAgentToView(a: HerdrAgent): AgentView {
       ...(a.agent === "codex" && a.terminal_title_stripped ? { terminalTitle: a.terminal_title_stripped } : {}),
       focused: a.focused,
       agentSession: a.agent_session?.value ?? null,
+      ...(a.agent_session?.source !== undefined ? { agentSessionSource: a.agent_session.source } : {}),
+      ...(a.agent_session?.agent !== undefined ? { agentSessionAgent: a.agent_session.agent } : {}),
+      ...(a.agent_session?.kind !== undefined ? { agentSessionKind: a.agent_session.kind } : {}),
       ...(tokens ? { tokens } : {}),
     },
   };
