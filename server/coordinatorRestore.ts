@@ -8,6 +8,18 @@ import { canWaitForAgentExit, isKnownBareShell, roleAgentName, startInFreshShell
  * Starting launch name for rotating or restoring a live coordinator in place: keeps the verified
  * pre-reset herdr name when valid so a coordinator moved to a suffixed name (for example `coord-ws-r1`
  * while an old pane still holds `coord-ws`) never collides with the old pane during rotation or rollback.
+ *
+ * Note on unique coordinator launch names (issue #116):
+ * - Not necessary for disambiguating same-title Codex threads: Codex thread titles in
+ *   `session_index.jsonl` come from Codex's thread naming, not Herdr launch names, and
+ *   `coordinatorCodexThread` intentionally refuses to use launch names to corroborate thread IDs.
+ *   Positive `herdr:codex` session verification within same-title candidates handles historic and
+ *   future collisions directly without altering user-visible `coord-<ws>` names.
+ * - Compatible with rotation and resume when kept within Herdr's 32-char lowercase rules and
+ *   `coord-` prefix (`coordinatorLaunchName` / `rotationLaunchBaseName` preserve the current name
+ *   and `startWorkerWithRetries` increments `-r<n>`, `coordinatorPlacement` recognizes `coord-*`
+ *   occupants, `findRestoredCoordinator` matches `resumedName`, and manual UI resume in `open.ts`
+ *   assigns `${kind}-${id8}` independently).
  */
 export function rotationLaunchBaseName(wsName: string, currentHerdrName: string | null | undefined): string {
   return coordinatorLaunchName(roleAgentName("coord", wsName), currentHerdrName);
@@ -27,7 +39,14 @@ export interface LiveCoordinatorIdentity {
   stopped?: unknown;
   sessionUnknown?: boolean;
   session?: { id: string } | null;
-  herdr?: { paneId?: string; agentSession: string | null; terminalTitle?: string } | null;
+  herdr?: {
+    paneId?: string;
+    agentSession: string | null;
+    agentSessionSource?: string | null;
+    agentSessionAgent?: string | null;
+    agentSessionKind?: string | null;
+    terminalTitle?: string;
+  } | null;
 }
 
 function toCodexView(agent: LiveCoordinatorIdentity, fallbackPaneId: string): AgentView {
@@ -41,6 +60,9 @@ function toCodexView(agent: LiveCoordinatorIdentity, fallbackPaneId: string): Ag
       ? ({
           paneId,
           agentSession: agent.herdr.agentSession,
+          ...(agent.herdr.agentSessionSource !== undefined ? { agentSessionSource: agent.herdr.agentSessionSource } : {}),
+          ...(agent.herdr.agentSessionAgent !== undefined ? { agentSessionAgent: agent.herdr.agentSessionAgent } : {}),
+          ...(agent.herdr.agentSessionKind !== undefined ? { agentSessionKind: agent.herdr.agentSessionKind } : {}),
           terminalTitle: agent.herdr.terminalTitle,
         } as AgentView["herdr"])
       : undefined,
@@ -52,10 +74,10 @@ function toCodexView(agent: LiveCoordinatorIdentity, fallbackPaneId: string): Ag
  * cannot be verified.
  * - Honors rejected/unknown identities (`sessionUnknown: true` or reconciled `session: null`) for all
  *   kinds so a rejected raw `herdr.agentSession` (such as an unverified agy session) is never resumed.
- * - For Codex, the pane title is the only current corroboration (all Codex panes share one daemon),
- *   so we always require a unique, pane-verified current match from `codexPaneSession` across both
- *   `session_index.jsonl` and live herdr Codex panes; if a reconciled `session.id` is also present,
- *   it must agree with the current unique match. Otherwise we fail closed.
+ * - For Codex, the pane title is corroborated via `codexPaneSession` against `session_index.jsonl`
+ *   and live herdr Codex panes (requiring either a unique title or, on an ambiguous title, a
+ *   positively verified `herdr:codex` session ID matching one of those same-title candidates); if a
+ *   reconciled `session.id` is also present, it must agree with the current match. Otherwise we fail closed.
  */
 export function restorableSession(
   live: LiveCoordinatorIdentity,

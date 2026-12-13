@@ -9,6 +9,14 @@ import { EventEmitter } from "node:events";
 
 export const DEFAULT_SOCKET = path.join(os.homedir(), ".config", "herdr", "herdr.sock");
 
+/** Session metadata reported by Herdr (`AgentSessionInfo`). */
+export interface HerdrAgentSession {
+  value: string;
+  source?: string;
+  agent?: string;
+  kind?: string;
+}
+
 /** Fields of herdr's AgentInfo that the manager uses. */
 export interface HerdrAgent {
   pane_id: string;
@@ -25,7 +33,7 @@ export interface HerdrAgent {
   focused: boolean;
   name?: string | null;
   terminal_title_stripped?: string | null;
-  agent_session?: { value: string } | null;
+  agent_session?: HerdrAgentSession | null;
   /** Display tokens on the pane, merged over all metadata sources (last write wins). */
   tokens?: Record<string, string>;
 }
@@ -55,7 +63,7 @@ export interface HerdrPane {
   label?: string | null;
   title?: string | null;
   terminal_title_stripped?: string | null;
-  agent_session?: { value: string } | null;
+  agent_session?: HerdrAgentSession | null;
   tokens?: Record<string, string>;
 }
 

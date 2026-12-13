@@ -95,8 +95,31 @@ export function codexThreadIdsByName(names: ReadonlyMap<string, string>): Map<st
 }
 
 /**
+ * Extracts a positively verified Codex session ID reported by Herdr's own Codex integration
+ * (`source === "herdr:codex"`). Rejects missing, wrong-source, wrong-agent, or non-id values
+ * (such as shared-daemon leaks or rollout paths).
+ */
+export function verifiedHerdrCodexSession(agent: Pick<AgentView, "herdr">): string | null {
+  const h = agent.herdr;
+  if (!h) return null;
+  const sid = typeof h.agentSession === "string" ? h.agentSession.trim() : "";
+  if (!sid) return null;
+  if (h.agentSessionSource !== "herdr:codex") return null;
+  if (h.agentSessionAgent !== undefined && h.agentSessionAgent !== null && h.agentSessionAgent !== "codex") {
+    return null;
+  }
+  if (h.agentSessionKind !== undefined && h.agentSessionKind !== null && h.agentSessionKind !== "id") {
+    return null;
+  }
+  return sid;
+}
+
+/**
  * Matches a live herdr Codex pane to a session_index.jsonl thread ID via its pane title
  * when unique and unambiguous across both the index and live Codex panes.
+ * When multiple indexed threads share the pane's title, accepts a positively verified
+ * `herdr:codex` session ID only if it matches one of those same-title candidates and no
+ * other live pane conflicts with that claim or shares the title without its own verified ID.
  */
 export function codexPaneSession(
   agent: AgentView,
@@ -107,24 +130,22 @@ export function codexPaneSession(
     return { status: "none" };
   }
   const paneId = agent.herdr.paneId;
-  const reported = agent.herdr.agentSession || null;
+  const reported = agent.herdr.agentSession?.trim() || null;
+  const herdrCodex = verifiedHerdrCodexSession(agent);
   const name = paneThreadName(agent);
   const isPlaceholder = !name || agent.title === paneId || agent.title === `herdr:${paneId}`;
 
   if (!isPlaceholder) {
     const ids = codexThreadIdsByName(names).get(name) ?? [];
-    if (ids.length > 1) {
-      return { status: "ambiguous", reason: `${ids.length} Codex threads share title "${name}"` };
-    }
+    const matchingPanes = agents.filter(
+      (a) =>
+        a.source === "herdr" &&
+        !a.stopped &&
+        a.kind === "codex" &&
+        a.herdr &&
+        paneThreadName(a) === name,
+    );
     if (ids.length === 1) {
-      const matchingPanes = agents.filter(
-        (a) =>
-          a.source === "herdr" &&
-          !a.stopped &&
-          a.kind === "codex" &&
-          a.herdr &&
-          paneThreadName(a) === name,
-      );
       if (matchingPanes.length > 1) {
         return {
           status: "ambiguous",
@@ -132,6 +153,32 @@ export function codexPaneSession(
         };
       }
       return { status: "matched", sessionId: ids[0]!, title: name };
+    }
+    if (ids.length > 1) {
+      if (herdrCodex && ids.includes(herdrCodex)) {
+        const samePane = (a: AgentView) => a === agent || (Boolean(paneId) && a.herdr!.paneId === paneId);
+        const otherClaim = agents.some(
+          (a) =>
+            a.source === "herdr" &&
+            !a.stopped &&
+            a.kind === "codex" &&
+            a.herdr &&
+            !samePane(a) &&
+            verifiedHerdrCodexSession(a) === herdrCodex,
+        );
+        const unresolvedTwin = matchingPanes.some((a) => {
+          if (samePane(a)) return false;
+          const otherId = verifiedHerdrCodexSession(a);
+          return !otherId || !ids.includes(otherId) || otherId === herdrCodex;
+        });
+        if (!otherClaim && !unresolvedTwin) {
+          return { status: "matched", sessionId: herdrCodex, title: name };
+        }
+      }
+      if (herdrCodex && names.has(herdrCodex) && !ids.includes(herdrCodex)) {
+        return { status: "mismatch", reportedId: herdrCodex, reportedName: names.get(herdrCodex)! };
+      }
+      return { status: "ambiguous", reason: `${ids.length} Codex threads share title "${name}"` };
     }
   }
 
