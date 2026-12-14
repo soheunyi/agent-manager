@@ -32,8 +32,9 @@ A missing queue entry is inconclusive. Only a terminal accounting state
 with an end timestamp triggers a job alert. The first query looks back 15
 minutes and subsequent queries overlap by at least 15 minutes. Catch-up is
 bounded at 24 hours. Outages longer than that or late accounting outside
-the query window can leave gaps. Failed or malformed polls keep the last
-successful record. The hub uses its own receipt time for retention.
+the query window can leave gaps. Failed polls and wholly unreadable responses retain the
+last successful record. Mixed accounting responses keep readable rows
+and log the number skipped. The hub uses its own receipt time for retention.
 
 Use an empty clusters array for phone alerts alone. Omit pushEnabled or set
 it to false to record jobs without sending anything. Invalid settings disable
@@ -51,3 +52,7 @@ alone does not count. No recovery alerts, raw job output, agent titles,
 message contents or phone credentials are sent. The notification link opens
 the read-only phone page. The existing delivery store handles retries and
 deduplication. Review noise after a week of actual use.
+
+A requeued job can produce multiple alerts if Slurm reports a different end time for each attempt.
+
+A corrupt cluster history disables all hub alerts, including approval and reply notifications, until corrected and restarted.

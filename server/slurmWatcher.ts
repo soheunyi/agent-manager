@@ -31,6 +31,16 @@ const terminal = new Set(["BOOT_FAIL", "CANCELLED", "COMPLETED", "DEADLINE", "FA
 // ranges and a concurrency cap. Keep the identifier intact rather than expanding it.
 const jobId = /^\d+(?:[_+]\d+|_\[\d+(?:-\d+(?::\d+)?)?(?:,\d+(?:-\d+(?::\d+)?)?)*(?:%\d+)?\])?$/;
 
+function validJob(row: Job | null): boolean {
+  return typeof row?.id === "string" && jobId.test(row.id) &&
+    typeof row.state === "string" && /^[A-Z_]+$/.test(row.state);
+}
+
+function validFinished(row: Finished): boolean {
+  return validJob(row) && terminal.has(row.state) && Number.isSafeInteger(row.receivedAt) && row.receivedAt >= 0 &&
+    typeof row.end === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d$/.test(row.end);
+}
+
 export function parsePoll(text: string) {
   const sections = text.trimEnd().split(/^AM_ACCOUNTING\r?$/m);
   if (sections.length !== 2 || !/^AM_DONE$/.test(sections[1]!.trim().split(/\r?\n/).at(-1)!)) {
@@ -44,11 +54,21 @@ export function parsePoll(text: string) {
     if (!match || !jobId.test(match[1]!)) throw new Error("Unexpected queue entry");
     queue.push({ id: match[1]!, state: match[2]! });
   }
-  for (const line of rows(sections[1]!).slice(0, -1)) {
+  const accounting = rows(sections[1]!).slice(0, -1);
+  let skipped = 0;
+  for (const line of accounting) {
     const match = /^([^|]+)\|([A-Z_]+)(?: by \d+)?\|(Unknown|None|\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)$/.exec(line.trim());
-    if (!match || !jobId.test(match[1]!)) throw new Error("Unexpected accounting entry");
+    if (!match || !jobId.test(match[1]!)) {
+      skipped++;
+      continue;
+    }
     const [, id, state, end] = match;
     if (terminal.has(state!) && end!.includes("T")) ended.push({ id: id!, state: state!, end: end! });
+  }
+  if (skipped) {
+    console.warn("Skipped malformed Slurm accounting rows:", skipped);
+    // A wholly unreadable response must not advance the last successful poll.
+    if (skipped === accounting.length) throw new Error("No readable accounting rows");
   }
   return { queue, ended };
 }
@@ -73,7 +93,9 @@ export class SlurmWatcher {
       const file = this.file(alias);
       const log: ClusterLog = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) :
         { lastPoll: 0, queue: [], finished: [] };
-      if (!Number.isSafeInteger(log.lastPoll) || !Array.isArray(log.queue) || !Array.isArray(log.finished)) {
+      if (!log || !Number.isSafeInteger(log.lastPoll) || log.lastPoll < 0 ||
+          !Array.isArray(log.queue) || !log.queue.every(validJob) ||
+          !Array.isArray(log.finished) || !log.finished.every(validFinished)) {
         throw new Error("Invalid cluster history");
       }
       this.logs.set(alias, log);
@@ -138,7 +160,7 @@ export class SlurmWatcher {
     const result: HostEventAlertInput[] = [];
     for (const [alias, log] of this.logs) {
       for (const job of log.finished) {
-        if (now - job.receivedAt >= day) continue;
+        if (!Number.isFinite(job?.receivedAt) || now - job.receivedAt >= day) continue;
         result.push({
           machineId: alias, eventCode: "job_" + job.id + "_" + job.end,
           category: job.state === "COMPLETED" ? "Job completed" : "Job ended: " + job.state,
