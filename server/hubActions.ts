@@ -104,12 +104,12 @@ export class HubActions {
   request(machine: string, name: string, id: string, now = Date.now()) {
     if (typeof id !== "string" || !uniqueId.test(id)) throw new Error("Invalid request ID");
     this.expire(now);
-    const item = configuredAction(machine, name, this.config);
     const existing = this.db.prepare("SELECT machine,name FROM action_requests WHERE id=?").get(id);
     if (existing) {
       if (existing.machine !== machine || existing.name !== name) throw new Error("Conflicting request");
       return this.status(machine, id);
     }
+    const item = configuredAction(machine, name, this.config);
     const pending = this.db.prepare("SELECT count(*) AS n FROM action_requests WHERE machine=? AND state='pending'").get(machine);
     if (Number(pending?.n) >= 8) throw new Error("Too many pending requests");
     this.db.prepare("INSERT INTO action_requests VALUES(?,?,?,?,?,'pending',?,NULL,?,NULL)")
@@ -130,6 +130,25 @@ export class HubActions {
       ORDER BY state='pending' DESC,created DESC LIMIT 16`).all(machine);
   }
 
+  // Show the human a bounded description of the exact pinned action. This is
+  // separate from the device response, which contains no hub-only targets.
+  forPhone(machine: string, now: number) {
+    return this.recent(machine, now).map(row => {
+      if (row.state !== "pending") return row;
+      try {
+        const item = configuredAction(machine, String(row.name), this.config);
+        const saved = this.db.prepare("SELECT digest FROM action_requests WHERE id=?").get(row.id!);
+        if (saved?.digest === stamp(item)) {
+          const target = item.kind === "github.pr" ? item.repo + "#" + item.number :
+            item.kind === "browser.open" ? new URL(item.url).origin :
+            item.alias + " · " + path.basename(item.script) + " · SHA-256 " + item.sha256;
+          return { ...row, target };
+        }
+      } catch { /* Invalid or removed configuration cannot be approved. */ }
+      return { ...row, target: null };
+    });
+  }
+
   revoke(machine: string) {
     this.db.prepare("UPDATE action_requests SET state='revoked',updated=? WHERE machine=? AND state='pending'")
       .run(Date.now(), machine);
@@ -137,6 +156,7 @@ export class HubActions {
 
   async decide(machine: string, id: string, phone: string, approve: boolean, now = Date.now()) {
     this.expire(now);
+    if (typeof id !== "string" || !uniqueId.test(id)) throw new Error("Invalid request ID");
     const row = this.db.prepare("SELECT * FROM action_requests WHERE machine=? AND id=? AND state='pending'")
       .get(machine, id) as unknown as RequestRow | undefined;
     if (!row || typeof approve !== "boolean") throw new Error("Not pending");

@@ -150,7 +150,7 @@ export class HubStore {
     if (!rows.length) throw new Error("No access");
     return rows.map(row => ({
       machine: row.machine, received: row.received, offline: row.received === null || now - row.received >= offlineMs,
-      actions: this.actions.recent(row.machine, now),
+      actions: this.actions.forPhone(row.machine, now),
       agents: this.agents(row.agents).map(agent => ({
         ...agent, key: machineKey(row.machine, agent.provider + ":" + agent.session),
       })),

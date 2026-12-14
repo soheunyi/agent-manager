@@ -33,11 +33,12 @@ function show(host) {
     add(panel,"h3",action.name + " · " + action.kind);
     add(panel,"p",action.result || action.state);
     if (action.state !== "pending") continue;
-    for (const approve of [false, true]) {
+    add(panel,"p",action.target || "Configuration changed. Deny this request.");
+    for (const approve of action.target ? [false, true] : [false]) {
       const label = approve ? "Run once" : "Deny";
       const btn = add(panel,"button",label);
       btn.onclick = async () => {
-        if (approve && !confirm("Run " + action.kind + " " + action.name + " on behalf of " + host.machine + "?")) return;
+        if (approve && !confirm("Run " + action.kind + " " + action.name + " (" + action.target + ") on behalf of " + host.machine + "?")) return;
         for (const el of panel.querySelectorAll("button")) el.disabled = true;
         try {
           const response = await fetch(root + "actions",{ method:"POST", redirect:"error",
