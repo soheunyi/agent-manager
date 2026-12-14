@@ -218,7 +218,7 @@ const remoteMonitor = new RemoteHostMonitor({
 });
 /** Dedicated read-only M4c phone projection listener (strictly disabled by default). */
 const phoneConfig = loadPhoneProjectionConfig(process.env, PORT);
-const stopHubControl = startHubControl(phoneConfig, registry.phoneCredentials);
+const hubControl = startHubControl(phoneConfig, registry.phoneCredentials);
 const phoneServer = createPhoneProjectionServer({
   config: phoneConfig,
   credentials: registry.phoneCredentials,
@@ -448,7 +448,9 @@ async function refresh(): Promise<void> {
   notifyAuth(next);
   notifyCoordinators(next, now);
   void checkReadOnlyCoordinators(herdrAgents, workstreams, now);
-  notificationDispatcher.scheduleSync(next, hub?.watcher ? hubInputs(next, hub.watcher) : undefined);
+  const alerts = hub?.watcher ? hubInputs(next, hub.watcher) : undefined;
+  if (alerts && hubControl && hub) alerts.machineEvents = hubControl.store.attention(hub.alertMachines);
+  notificationDispatcher.scheduleSync(next, alerts);
   if (raw.health.some((h) => h.source === "herdr" && h.ok)) {
     void dispatchRuntime.onRecoveryRefresh(next).catch(err => console.error("dispatch recovery refresh failed:", err));
     const tabs = await listTabs(null, HERDR_SOCKET).catch(() => []);
@@ -1738,7 +1740,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
     outboxWatcher.stop();
     remoteMonitor.stop();
     transcriptIndexer.stop();
-    stopHubControl?.();
+    hubControl?.stop();
     void phoneServer?.close();
     hub?.watcher?.stop();
     notificationDispatcher.stop();
