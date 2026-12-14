@@ -58,7 +58,7 @@ function runHook(app: App, session: string, env: NodeJS.ProcessEnv): Promise<str
       if (err) return reject(err);
       try {
         const out = stdout ? JSON.parse(stdout) : {};
-        resolve(out.hookSpecificOutput?.additionalContext ?? out.injectSteps?.[0]?.userMessage ?? "");
+        resolve(out.hookSpecificOutput?.additionalContext ?? out.injectSteps?.[0]?.systemMessage?.systemMessage ?? "");
       } catch (error) {
         reject(error);
       }
@@ -195,7 +195,13 @@ it("keeps legacy and peek inbox reads separate from hook binding state", async (
     const agyPeek = await request(agyInbox + "&peek=1");
     expect(agyPeek.messages).toMatchObject([{ text: "Antigravity first turn" }]);
     expect(agyPeek.text).toContain("Antigravity first turn");
-    expect(await runHook("agy", session, env)).toBe(agyPeek.text);
+    expect(await runHook("agy", session, env)).toContain("--read " + session);
+    const read = () => new Promise<string>((resolve, reject) => {
+      execFile(process.execPath, ["plugin/hooks/inbox-hook.mjs", "--read", session],
+        { env: { ...env, ANTIGRAVITY_CONVERSATION_ID: session } },
+        (err, stdout) => err ? reject(err) : resolve(stdout));
+    });
+    expect(await read()).toBe(agyPeek.text);
     expect(await runHook("agy", session, env)).toBe("");
   } finally {
     server.kill();

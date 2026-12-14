@@ -1133,7 +1133,7 @@ async function handleWrites(req: http.IncomingMessage, res: http.ServerResponse,
       const { messages, text } = formatInboxPickup(rows, snapshot.agents, registry.peerMailbox);
       let contextHeader = "";
       // Ordinary inbox readers and older hooks ignore this field and must not consume it.
-      // Also skip agy-app, whose PreInvocation hook would render it as a visible user bubble.
+      // Antigravity only needs a pending-mail signal and older hooks display the header.
       if (!isPeek && url.searchParams.get("context") === "1" && shouldEmitHookContext(me.source)) {
         try {
           contextHeader = hookContextTracker.nextHeader(me.id, whoAmI(actionContext(), me.key) as WhoAmISummary);

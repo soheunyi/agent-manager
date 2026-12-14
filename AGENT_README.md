@@ -64,7 +64,7 @@ For ordinary sends and the web message router, Codex chats loaded by the local C
 Prompt hooks:
 
 - Claude Code and Codex: `UserPromptSubmit` runs `scripts/inbox-hook.ts`. It looks up the session by `session_id` (`GET /api/act/inbox?session=...`) and returns the messages as `hookSpecificOutput.additionalContext`.
-- Antigravity: `PreInvocation` runs `plugin/hooks/inbox-hook.mjs` before each model call. It calls `GET /api/act/inbox?agent=agy-app:<conversationId>` and returns `{ injectSteps: [{ userMessage }] }`. Only the first call in a turn finds messages, because the call marks them read.
+- Antigravity: `PreInvocation` peeks at the current desktop conversation’s inbox before each model call. A fixed `systemMessage` asks the agent to run the installed hook with `--read <conversationId>`. Only that tool call consumes messages, keeping sender text in tool output. An unchanged batch is suppressed for up to a minute within a turn. The Stop hook clears that conversation’s suppression record without reading messages or continuing the turn. An idle conversation still needs a new invocation.
 - Both hooks time out after 2 s and fail open: on any error they print nothing (or `{}`) and exit 0. They read the token only for the local `Authorization` header.
 
 ### Agent identity
