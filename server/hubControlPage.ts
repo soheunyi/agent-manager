@@ -34,6 +34,7 @@ function show(host) {
     const input = add(card,"textarea","");
     input.setAttribute("aria-label","Message to idea " + route.idea);
     input.maxLength = 4000;
+    add(card,"small","Idea messages wait up to 7 days. Limit of 32 waiting per phone credential.");
     const send = add(card,"button","Message idea");
     let attempt;
     send.onclick = async () => {

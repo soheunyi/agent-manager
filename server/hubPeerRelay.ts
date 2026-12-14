@@ -1,13 +1,24 @@
 import { createHash } from "node:crypto";
+import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { machineName, uniqueId, type HubPeerMessage, type HubReceipt } from "../shared/hubProtocol.ts";
 import { machineKey } from "../shared/machineIdentity.ts";
 import { relayChatPane, setupRelayChats, type RelayChat } from "./hubRelayChats.ts";
+import { setupPeerRelayDelivery } from "./peerMailbox.ts";
+import type { HubStore } from "./hubStore.ts";
 import { RegistryError } from "./registry.ts";
 
 export type PeerRelayTarget = { relay: true; id: string };
 type Pending = { id: string; pane: string; text: string; from_idea_name: string; from_idea_id: string;
   exchange_id: string | null; wake: number; no_reply: number };
+
+// An ownership file alone does not enable delivery on a read-only hub.
+export function connectPeerRelay(db: DatabaseSync, directory: string, store: HubStore | undefined) {
+  if (!store) return;
+  const relay = new HubPeerRelay(db, join(directory, "relay-owners.db"), join(directory, "devices.db"));
+  store.peerRelay = relay;
+  return relay;
+}
 
 export class HubPeerRelay {
   private readonly db: DatabaseSync;
@@ -18,11 +29,7 @@ export class HubPeerRelay {
     db.prepare("ATTACH DATABASE ? AS peer_owners").run(ownersFile);
     db.prepare("ATTACH DATABASE ? AS peer_devices").run(devicesFile);
     setupRelayChats(db, "peer_owners");
-    db.exec(`CREATE TABLE IF NOT EXISTS relay_peer_delivery (
-      id TEXT PRIMARY KEY REFERENCES peer_exchanges(id) ON DELETE CASCADE, machine TEXT NOT NULL,
-      pane TEXT NOT NULL, device_digest TEXT NOT NULL, state TEXT NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS relay_peer_queue ON relay_peer_delivery(machine,device_digest,state);`);
+    setupPeerRelayDelivery(db);
   }
 
   private binding(idea: string) {
@@ -51,6 +58,32 @@ export class HubPeerRelay {
     if (!changed.changes) throw new RegistryError(409, "Held relay recipient has changed. Inspect the exchange.");
   }
 
+  // Never retarget mail after key rotation. An offer may already be in the
+  // original device's inbox, so distinguish it from a known failed send.
+  private retireOldEnrollments() {
+    const rows = this.db.prepare(`UPDATE relay_peer_delivery AS q
+      SET state=CASE WHEN state='offered' THEN 'uncertain' ELSE 'failed' END
+      WHERE state IN ('queued','offered') AND NOT EXISTS
+        (SELECT 1 FROM peer_devices.devices d WHERE d.machine=q.machine AND d.digest=q.device_digest)
+      RETURNING id,state`).all();
+    for (const row of rows) {
+      const offered = row.state === "uncertain";
+      const reason = offered ? "Enrollment changed after offer. Delivery is uncertain." : "Enrollment changed before delivery.";
+      this.db.prepare(`UPDATE peer_exchanges SET wake_error=?,wake_outcome=CASE WHEN wake=1 THEN ? ELSE wake_outcome END
+        WHERE id=?`).run(reason, offered ? "unconfirmed" : "failed", row.id!);
+      this.db.prepare(`UPDATE messages SET outcome='error',error=?
+        WHERE id=(SELECT message_id FROM peer_exchanges WHERE id=?)`).run(reason, row.id!);
+    }
+  }
+
+  sweep() {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.retireOldEnrollments();
+      this.db.exec("COMMIT");
+    } catch (error) { this.db.exec("ROLLBACK"); throw error; }
+  }
+
   // Match the credential stored when the exchange was addressed, including on retries.
   poll(machine: string, token: string, panes: string[], receipts: HubReceipt[]) {
     if (typeof machine !== "string" || !machineName.test(machine) || !/^amd_[a-f0-9]{64}$/.test(token) ||
@@ -65,6 +98,7 @@ export class HubPeerRelay {
     try {
       const registered = db.prepare("SELECT 1 FROM peer_devices.devices WHERE machine=? AND digest=?").get(machine, digest);
       if (!registered) throw new Error("Machine enrollment changed.");
+      this.retireOldEnrollments();
       for (const item of receipts) {
         const ack = db.prepare(`UPDATE relay_peer_delivery SET state=? WHERE id=? AND machine=? AND device_digest=? AND state IN ('offered','uncertain')`)
           .run(item.result, item.id, machine, digest);
