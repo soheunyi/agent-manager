@@ -23,6 +23,11 @@ ROOT = Path.home() / ".config/agent-manager"
 # These repository modules own scheduling, persistent state, credentials or migration.
 HEAVY_PATHS = {"server/dispatch.ts", "server/registry.ts", "server/auth.ts", "server/phoneCredentials.ts",
                "server/coordinatorRotation.ts", "scripts/identity-migrate.ts"}
+HEAVY_PREFIXES = ("server/dispatch/",)
+
+
+def is_heavy_path(name):
+    return name in HEAVY_PATHS or name.startswith(HEAVY_PREFIXES)
 SCRIPT = shlex.quote(str(Path(__file__).resolve()))
 
 
@@ -217,8 +222,8 @@ def brief(pr, sha, base, ticket):
 def dispatch(db, job, actor):
     # Classify the pinned diff, even if the public PR head moved since discovery.
     files = gh("api", "--hostname", "github.com", f"repos/{REPO}/compare/{job['base']}...{job['sha']}",
-               "--jq", ".files[].filename").splitlines()
-    sensitive = next((name for name in files if name in HEAVY_PATHS), None)
+               "--jq", ".files[]? | (.filename // empty), (.previous_filename // empty)").splitlines()
+    sensitive = next((name for name in files if is_heavy_path(name)), None)
     tier = {"tier": "heavy", "tierReason": f"Review changes to {sensitive}"} if sensitive else {"tier": "light"}
     ticket = secrets.token_hex(8)
     # The coordinator may have resolved ownership since enrollment or the last deferral.
