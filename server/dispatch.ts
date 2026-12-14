@@ -58,8 +58,8 @@ export class PaneRejectedError extends DispatchError {
   readonly pane: string;
   readonly reason: PaneRejection["code"];
 
-  constructor(pane: string, rejection: PaneRejection) {
-    super(409, rejection.code === "draft" || rejection.code === "unreadable_input" ? "worker_input_pending" : "worker_not_reusable", rejection.detail);
+  constructor(pane: string, rejection: PaneRejection, code?: string) {
+    super(409, code ?? (rejection.code === "draft" || rejection.code === "unreadable_input" ? "worker_input_pending" : "worker_not_reusable"), rejection.detail);
     this.pane = pane;
     this.reason = rejection.code;
   }
@@ -1808,6 +1808,8 @@ export class DispatchCoordinator {
     return slots.map(s => {
       const err = rejected.get(s.pane);
       if (!err) return s;
+      // The pane left idle since the snapshot: treat it as busy, not as an idle worker that blocks a new pane.
+      if (err.reason === "not_idle") return { ...s, state: "working", turnEnded: false, idleSince: null, unavailableReason: undefined };
       const composerUnsafe = s.composerUnsafe || err.reason === "draft" || err.reason === "unreadable_input";
       return { ...s, pendingUserInput: true, unavailableReason: err.message, ...(composerUnsafe ? { composerUnsafe } : {}) };
     });
@@ -1823,6 +1825,8 @@ export class DispatchCoordinator {
     let failed: DrainResult["failed"] = null;
 
     for (const head of this.queue.list(input.workstreamId)) {
+      // dispatch-cancel can remove a later item while an earlier one starts.
+      if (!this.queue.list(input.workstreamId).some(item => item.id === head.id)) continue;
       const rejectedPanes = new Map<string, PaneRejectedError>();
       let stop = false;
       // Retries the same item on another idle pane when a pane fails the point-of-action check.
@@ -2429,6 +2433,15 @@ export class DispatchRuntime {
       const ready = agent.interactive_ready && agent.launch_pending !== true;
       const { rejection } = await this.assessPane(pane, agent.agent_status, ready);
       if (rejection) throw new PaneRejectedError(pane, rejection);
+      // A message queued for the worker after the snapshot must reach it before the pane is reused.
+      const occupant = this.deps.registry.liveByPane(pane)?.id;
+      const unread = occupant ? this.deps.registry.inbox(occupant).length : 0;
+      if (unread > 0) {
+        throw new PaneRejectedError(pane, {
+          code: "waiting_messages",
+          detail: `pane ${pane} has ${unread} unread message${unread === 1 ? "" : "s"} waiting`,
+        });
+      }
       return;
     }
     if ((await this.readWorkerSummary(pane)) === null) {
@@ -2468,11 +2481,15 @@ export class DispatchRuntime {
     }
 
     const status = liveAgent?.agent_status ?? pane?.agent_status ?? null;
-    if (status === "blocked") {
-      throw new DispatchError(409, "pane_blocked", `pane ${input.paneId} is blocked at an approval or question`);
-    }
     if (status !== "idle" && status !== "done") {
-      throw new DispatchError(409, "pane_not_available", `pane ${input.paneId} is ${status ?? "unknown"}, not available`);
+      const code = status === "blocked" ? "pane_blocked" : "pane_not_available";
+      const detail = status === "blocked"
+        ? `pane ${input.paneId} is blocked at an approval or question`
+        : `pane ${input.paneId} is ${status ?? "unknown"}, not available`;
+      // Before a restart no input has reached the pane: reject it so dispatch can try another pane or
+      // a new slot. A warm follow-up stays with its own worker and fails, as before.
+      if (input.mode === "restart") throw new PaneRejectedError(input.paneId, { code: "not_idle", detail }, code);
+      throw new DispatchError(409, code, detail);
     }
 
     const liveKindRaw = liveAgent?.agent ?? pane?.agent ?? null;

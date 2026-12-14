@@ -82,10 +82,12 @@ function ghostCells(line: string): { ch: string; ghost: boolean }[] {
         gray = gray256(n);
         i += 2;
       } else if (p === 38 && groups[i + 1] === "2") {
-        gray = grayRgb(Number(groups[i + 2] ?? 0), Number(groups[i + 3] ?? 0), Number(groups[i + 4] ?? 0));
+        // A truncated color (missing or empty components) is not gray: the text stays a draft.
+        const rgb = groups.slice(i + 2, i + 5).map(v => (v === "" ? NaN : Number(v)));
+        gray = rgb.length === 3 && rgb.every(v => Number.isFinite(v)) && grayRgb(rgb[0]!, rgb[1]!, rgb[2]!);
         i += 4;
-      } else if (p === 48 && groups[i + 1] === "5") i += 2;
-      else if (p === 48 && groups[i + 1] === "2") i += 4;
+      } else if ((p === 48 || p === 58) && groups[i + 1] === "5") i += 2; // background, underline color
+      else if ((p === 48 || p === 58) && groups[i + 1] === "2") i += 4;
     }
   }
   push(text.slice(last));
