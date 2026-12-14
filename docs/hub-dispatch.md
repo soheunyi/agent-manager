@@ -53,7 +53,7 @@ The local draft adds `POST /device/dispatch/v1` to the private control listener.
 The tests create two disposable databases, one for the authority and one for the runner's journal. They provide a trusted approval decision locally and inject a fake runner. To reproduce the checks on the laptop, run
 
 ```sh
-npm test -- test/hub-dispatch- test/remote-dispatch-checkout.test.ts
+npm test -- test/hub-dispatch- test/hub-relay-dispatch.test.ts test/remote-dispatch-checkout.test.ts
 ```
 
 Each enrollment is limited to a machine, workstream, CPU or emergency hub role, and specific executor and Herdr instances. The authority stores a hash of the separate runner credential. Requests require the trusted private proxy identity and a dispatch bearer. Browser, reporter and phone credentials cannot claim tasks. A device never supplies a filesystem path, flags, shell command or task brief.
@@ -68,5 +68,7 @@ Every request has an operation, a runner reference and a strictly increasing seq
 | `report` | Record a verified start identity, a pre-start rejection or an uncertain outcome. Repeating the same receipt is safe. |
 
 The policy must compare an independently approved digest, enrollment, current coordinator and generation, remaining workstream capacity, provider eligibility and current ownership under the authority transaction. An emergency hub transfer additionally requires the selected transfer and accepted generation. Ordinary hub jobs, cluster roles and implicit fallback to another machine are excluded.
+
+For the handoff rehearsal, `createRelayAuthority` shares the disposable ownership database with the relay operator. Each decision reads the current owner and checks for pending transfers in the same write transaction. A database trigger blocks a new handoff for that worktree while the dispatch is reserved, claimed, starting, uncertain or started. The guard survives a restart. Other worktrees remain available. This guard applies only to managed dispatches in the same database. The operator still needs to stop any manual editor before a transfer.
 
 The runner records intent before an effect and keeps only the digest, task ID and receipt in its journal. A missing claim reply, an ambiguous start or a revoked in-flight runner keeps the checkout and its capacity reserved until trusted reconciliation. Cancellation before claim can free an unstarted reservation. A failed network call alone never proves a stop. A live rollout would need separately reviewed approval storage, enrollment, current local and remote slot accounting, a trusted transport and a real executor.

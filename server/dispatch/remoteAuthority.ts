@@ -33,6 +33,7 @@ function approvalContext(grant: Grant): ApprovalContext {
   return { ...scopeOf(grant), task };
 }
 export type Outcome = { result: "rejected" | "uncertain" } | { result: "started"; session: RemoteSession };
+export const heldDispatchStates = "('reserved','claimed','starting','uncertain','started')";
 type State = "reserved" | "claimed" | "starting" | "cancelled" | "released" | Outcome["result"];
 type Row = {
   id: string;
@@ -140,7 +141,7 @@ export class RemoteAuthority {
         receipt TEXT, updated INTEGER NOT NULL
       );
       CREATE UNIQUE INDEX IF NOT EXISTS dispatch_one_writer ON dispatch_operations(worktree)
-        WHERE state IN ('reserved','claimed','starting','uncertain','started');
+        WHERE state IN ${heldDispatchStates};
       CREATE INDEX IF NOT EXISTS dispatch_queue ON dispatch_operations(runner,state);
     `);
   }
@@ -206,7 +207,7 @@ export class RemoteAuthority {
       const used = this.db
         .prepare(
           `SELECT count(*) AS n FROM dispatch_operations
-        WHERE workstream=? AND state IN ('reserved','claimed','starting','uncertain','started')`,
+        WHERE workstream=? AND state IN ${heldDispatchStates}`,
         )
         .get(grant.workstream);
       requireCheck(Number(used?.n) < DEFAULT_DISPATCH_CAP);
