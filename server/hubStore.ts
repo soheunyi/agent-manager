@@ -97,6 +97,12 @@ export class HubStore {
       .run(now, now - commandMs, now - messageMs);
   }
 
+  private agents(json: string): HubAgent[] {
+    const records = JSON.parse(json);
+    if (!Array.isArray(records) || records.length > 256) throw new Error("Invalid saved report");
+    return records.map(parseAgent);
+  }
+
   attention(machines: readonly string[], now = Date.now()) {
     const events: { key: string; kind: "blocked" | "unread" }[] = [];
     if (!machines.length) return events;
@@ -104,7 +110,10 @@ export class HubStore {
     for (const machine of machines) {
       const row = get.get(machine, now - offlineMs);
       if (!row) continue;
-      for (const agent of JSON.parse(String(row.agents)) as HubAgent[]) {
+      let agents: HubAgent[];
+      try { agents = this.agents(String(row.agents)); }
+      catch { continue; } // One unreadable report must not interrupt the server refresh.
+      for (const agent of agents) {
         const key = machineKey(machine, JSON.stringify([agent.provider, agent.session, agent.revision]));
         if (agent.status === "blocked") events.push({ key, kind: "blocked" });
         if (agent.unread) events.push({ key, kind: "unread" });
@@ -119,7 +128,7 @@ export class HubStore {
     if (!rows.length) throw new Error("No access");
     return rows.map(row => ({
       machine: row.machine, received: row.received, offline: row.received === null || now - row.received >= offlineMs,
-      agents: (JSON.parse(row.agents) as HubAgent[]).map(agent => ({
+      agents: this.agents(row.agents).map(agent => ({
         ...agent, key: machineKey(row.machine, agent.provider + ":" + agent.session),
       })),
       recent: this.db.prepare(`SELECT id,pane,action,created,CASE WHEN state='queued' AND created<=? THEN 'expired'

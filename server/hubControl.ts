@@ -82,8 +82,17 @@ export function startHubControl(config: PhoneProjectionConfig, phones: PhoneCred
     console.error("Hub control requires the trusted phone listener and browser sign-in");
     return;
   }
-  const store = openHubStore();
-  const server = createHubControl(config, phones, store);
+  let instance: HubStore | undefined;
+  let server: http.Server;
+  try {
+    instance = openHubStore();
+    server = createHubControl(config, phones, instance);
+  } catch {
+    instance?.close();
+    console.error("Hub control disabled. Check the private hub database and proxy configuration.");
+    return;
+  }
+  const store = instance;
   server.on("error", () => console.error("Hub control listener unavailable"));
   server.listen(7779, "127.0.0.1");
   return {
