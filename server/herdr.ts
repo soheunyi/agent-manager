@@ -718,6 +718,14 @@ export async function readWorkerScreen(paneId: string, socketPath = DEFAULT_SOCK
   return result.read?.text ?? result.text ?? "";
 }
 
+/** The current viewport with ANSI styling kept, so a dim suggestion can be told apart from a typed draft. */
+export async function readWorkerScreenAnsi(paneId: string, socketPath = DEFAULT_SOCKET): Promise<string> {
+  const result = await herdrRequest<{ read?: { text?: string }; text?: string }>(
+    "agent.read", { target: paneId, source: "visible", format: "ansi" }, socketPath,
+  );
+  return result.read?.text ?? result.text ?? "";
+}
+
 /** Metadata source name for tokens the manager writes on herdr panes. */
 export const METADATA_SOURCE = "agent-manager";
 

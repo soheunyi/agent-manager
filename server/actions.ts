@@ -72,6 +72,10 @@ export interface ActionContext {
   }) => Promise<DispatchActionOutput>;
   /** Queued work for reconciliation before issuing an independent review's fix request. */
   queuedReviewWork?: (workstream: string) => readonly { label: string; brief: string; at: number }[];
+  /** Dispatches still waiting in the workstream's queue (for op:"health"). */
+  dispatchQueue?: (workstream: string) => readonly { id: string; label: string; idea: string; enqueuedAt: number; reason: string | null }[];
+  /** Removes a queued dispatch by ID; throws DispatchError when it is unknown or already started. */
+  cancelQueuedDispatch?: (workstream: string, id: string) => { id: string; label: string; idea: string };
   /** True when `agentId` is an active server-dispatched worker. */
   isDispatchedWorker?: (agentId: string) => boolean;
   /** Called when `op:"assign"` links a worker that server dispatch did not start (to alert Main once). */
@@ -379,7 +383,9 @@ export async function handoff(ctx: ActionContext, body: Partial<HandoffRequest>)
 
 export interface IdeaRequest {
   actor: string;
-  op: "list" | "propose" | "finding" | "status" | "assign" | "unassign" | "explain" | "health" | "dispatch" | "review-delivery";
+  op: "list" | "propose" | "finding" | "status" | "assign" | "unassign" | "explain" | "health" | "dispatch" | "review-delivery" | "dispatch-cancel";
+  /** dispatch-cancel: the queued dispatch ID from op:"health" `dispatchQueue` (for example "dq-5"). */
+  id?: string;
   /** propose: parent node; finding, status, assign, dispatch: the node. An idea ID; omitted = the workstream root. */
   idea?: string;
   name?: string;
@@ -647,6 +653,17 @@ export function ideaAction(ctx: ActionContext, body: Partial<IdeaRequest>): unkn
   const now = ctx.now();
   switch (body.op) {
     case "review-delivery": return reviewDelivery(ctx, ws, actor, body);
+    case "dispatch-cancel": {
+      const id = typeof body.id === "string" ? body.id.trim() : "";
+      if (!id) throw new RegistryError(400, "id is required: the queued dispatch ID from op:\"health\" dispatchQueue");
+      if (!ctx.cancelQueuedDispatch) throw new RegistryError(501, "dispatch is not configured");
+      try {
+        return { cancelled: ctx.cancelQueuedDispatch(ws.id, id) };
+      } catch (err) {
+        if (err instanceof DispatchError) throw new RegistryError(err.status, err.message);
+        throw err;
+      }
+    }
     case "list": {
       const ideas = ctx.registry.listIdeas().filter((i) => i.workstream_id === ws.id);
       const idx = contextPlaces(ctx);
@@ -747,10 +764,11 @@ export function ideaAction(ctx: ActionContext, body: Partial<IdeaRequest>): unkn
         ...(ws.name === "Agent Manager" ? { prReviewWake: "Use the every-wake command in coordinator.md." } : {}),
         usage: ctx.usage ?? [],
         peerDigest: ctx.registry.peerMailbox.workstreamDigest(ws.id),
+        ...(ctx.dispatchQueue ? { dispatchQueue: ctx.dispatchQueue(ws.id) } : {}),
       };
     }
     default:
-      throw new RegistryError(400, "op must be list, propose, finding, status, assign, unassign, explain, health or dispatch");
+      throw new RegistryError(400, "op must be list, propose, finding, status, assign, unassign, explain, health, dispatch or dispatch-cancel");
   }
 }
 

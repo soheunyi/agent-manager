@@ -5,7 +5,7 @@ import { execFile } from "node:child_process";
 import type { AgentStatus, AgentView, IdeaView, ProviderUsage, Snapshot, WorkstreamView } from "../shared/types.ts";
 import { placeIndex } from "../shared/places.ts";
 import { evaluateUsage, shouldDowngradeHeavy, type UsageEvaluation } from "../shared/usageScore.ts";
-import { cleanTail, finalReplyFromTail, healthRefOf, readyWorkerReply, workerPaneNeedsInput, TAIL_LINES, type WorkerEvent } from "./health.ts";
+import { cleanTail, finalReplyFromTail, healthRefOf, isComposerChromeLine, readyWorkerReply, workerPaneNeedsInput, TAIL_LINES, type WorkerEvent } from "./health.ts";
 export { finalReplyFromTail } from "./health.ts";
 import {
   HerdrError,
@@ -24,6 +24,7 @@ import {
 import { matchLiveResumeSession, safeResumeSession } from "./health.ts";
 import { mainWorkspace, resumeArgs } from "./open.ts";
 import { effortArgs, roleContextArgs } from "./roleDefaults.ts";
+import { assessIdleWorker, composerInputLines, composerState, type PaneRejection } from "./workerReadiness.ts";
 import { RegistryError, type Registry } from "./registry.ts";
 import { herdrProduct, livePaneOf } from "./snapshot.ts";
 
@@ -49,6 +50,21 @@ export class DispatchError extends Error {
   }
 }
 
+/**
+ * A pane that cannot be reused safely right now (draft, background work, not interactive).
+ * Raised before any input reaches the pane, so dispatch may try another idle pane.
+ */
+export class PaneRejectedError extends DispatchError {
+  readonly pane: string;
+  readonly reason: PaneRejection["code"];
+
+  constructor(pane: string, rejection: PaneRejection, code?: string) {
+    super(409, code ?? (rejection.code === "draft" || rejection.code === "unreadable_input" ? "worker_input_pending" : "worker_not_reusable"), rejection.detail);
+    this.pane = pane;
+    this.reason = rejection.code;
+  }
+}
+
 export interface DispatchTaskRef {
   id?: string;
   label?: string | null;
@@ -68,6 +84,10 @@ export interface DispatchSlot {
   waitingMessage?: boolean;
   /** A question, draft or unreadable input area prevents automatic reuse. */
   pendingUserInput?: boolean;
+  /** Set with `pendingUserInput` when Herdr readiness was checked: why this idle pane cannot be reused. */
+  unavailableReason?: string;
+  /** The input box holds a draft or cannot be read, so a cached tail may contain unsent text. */
+  composerUnsafe?: boolean;
   waitingMessages?: number;
   kind?: WorkerKind | string | null;
   model?: string | null;
@@ -305,6 +325,22 @@ export function isSlotAvailable(slot: DispatchSlot): boolean {
   if (slot.turnEnded === false) return false;
   if (slot.pendingUserInput || slot.waitingMessage || (slot.waitingMessages ?? 0) > 0) return false;
   return true;
+}
+
+/**
+ * Why an idle dispatched worker whose turn ended cannot take new work now, or null when it can
+ * or when no reason was recorded (a slot without Herdr readiness keeps the older rules).
+ */
+export function idleUnavailableReason(slot: DispatchSlot): string | null {
+  if (slot.dispatchStarted === false || slot.turnEnded === false) return null;
+  if (slot.state !== "idle" && slot.state !== "done") return null;
+  return slot.unavailableReason ?? null;
+}
+
+/** Reason text for an idle worker with unread messages waiting, or null when none wait. */
+export function waitingMessagesReason(slot: DispatchSlot): string | null {
+  const waiting = Math.max(slot.waitingMessages ?? 0, slot.waitingMessage ? 1 : 0);
+  return waiting > 0 ? `pane ${slot.pane} has ${waiting} unread message${waiting === 1 ? "" : "s"} waiting` : null;
 }
 
 /** Builds a cold/busy follow-up handoff block from the prior worker's summary and `git diff --stat` text. */
@@ -720,14 +756,18 @@ function decideDispatchCore(input: DecideDispatchInput, tierOut: { value?: Requi
   if (followUp) {
     const taskMeta = followUpSlot ? slotLastTaskMeta(followUpSlot) : null;
     // A cached turn-end tail can contain text still in the user's composer.
-    const previousSummary = followUpSlot?.pendingUserInput ? null : followUpSlot?.lastSummary ?? taskMeta?.summary;
+    // A readiness rejection for background work or unread messages leaves the reply usable.
+    const summaryUnsafe = Boolean(followUpSlot?.pendingUserInput &&
+      (followUpSlot.unavailableReason === undefined || followUpSlot.composerUnsafe));
+    const previousSummary = summaryUnsafe ? null : followUpSlot?.lastSummary ?? taskMeta?.summary;
     const summary = followUp.summary ?? previousSummary;
     const diffStat = followUp.diffStat ?? followUpSlot?.lastDiffStat ?? taskMeta?.diffStat ?? null;
     let reason: string = "follow-up";
     if (!followUpSlot || followUpSlot.state === "stopped") {
       reason = "prior worker stopped or missing";
     } else if (!isSlotAvailable(followUpSlot)) {
-      reason = `prior worker busy (${followUpSlot.state})`;
+      const why = idleUnavailableReason(followUpSlot);
+      reason = why ? `prior worker not reusable: ${why}` : `prior worker busy (${followUpSlot.state})`;
     } else if (followUpSlot.idleSince === null || Math.max(0, input.now - followUpSlot.idleSince) >= warmWindowMs) {
       reason = "cold follow-up (>= 15 min)";
     } else if (askedModel && followUpIdentity?.model !== askedModel) {
@@ -765,6 +805,20 @@ function decideDispatchCore(input: DecideDispatchInput, tierOut: { value?: Requi
     };
   }
 
+  // Never open a new pane while an idle worker exists. When the idle panes cannot be reused safely,
+  // defer and name each pane's reason. (The reviewed implementer's own pane does not count.)
+  const rejected = liveSlots
+    .filter(s => !(input.request.reviewImplementer && s.agentId === input.request.reviewImplementer))
+    .map(idleUnavailableReason)
+    .filter((why): why is string => why !== null);
+  if (rejected.length > 0 && !needsFreePane) {
+    return {
+      action: "queue",
+      reason: `no idle worker can be reused safely: ${rejected.join("; ")}`,
+      ...(handoff !== undefined ? { handoff } : {}),
+    };
+  }
+
   if (liveSlots.length < cap) {
     return {
       action: "new-slot",
@@ -792,7 +846,14 @@ export interface QueuedDispatch {
   handoff?: string;
   enqueuedAt: number;
   waitingForSignIn?: WorkerKind;
+  /** Retried on each healthy refresh: an idle worker could not be reused yet (draft, background work, unread messages, unreadable state). */
   waitingForWorkerInput?: boolean;
+  /** Latest reason it is still waiting (for op:"health"). */
+  reason?: string;
+}
+
+function queueItemKey(workstreamId: string, id: string): string {
+  return `${workstreamId}\u0000${id}`;
 }
 
 export class DispatchQueue {
@@ -1295,6 +1356,10 @@ export class DispatchCoordinator {
   readonly executor: DispatchExecutor;
   readonly queue: DispatchQueue;
   private readonly workstreamReservations = new Map<string, Map<string, SlotReservation>>();
+  /** Queue items that left the queue by starting, for a clear `dispatch-cancel` error. */
+  private readonly startedQueueItems = new Map<string, { workstreamId: string; pane: string }>();
+  /** Queue items whose start is in progress (drain awaits executeDecision); keyed by workstream and ID. */
+  private readonly startingQueueItems = new Set<string>();
   private readonly locks = new Map<string, Promise<void>>();
 
   readonly defaults: ExecutorDefaults;
@@ -1449,6 +1514,12 @@ export class DispatchCoordinator {
           map.delete(pane);
           continue;
         }
+        // The turn ended but messages wait (Herdr readiness recorded why). Keep the reservation until
+        // they are read, but show the idle worker as it is, so dispatch defers instead of opening a pane.
+        if (snap.turnEnded !== false && snap.unavailableReason && (res.observedWorking || advancedPastBaseline)) {
+          overlaid.set(pane, { ...snap });
+          continue;
+        }
       }
 
       // Stale snapshot (or unknown/booting state before turn completes): preserve reservation overlay.
@@ -1546,7 +1617,7 @@ export class DispatchCoordinator {
           expectedSessionId: raw?.sessionId ?? null,
         });
       } catch (err) {
-        if (!(err instanceof DispatchError && err.code === "worker_input_pending")) recordReuseFailure();
+        if (!(err instanceof PaneRejectedError) && !(err instanceof DispatchError && err.code === "worker_input_pending")) recordReuseFailure();
         throw err;
       }
 
@@ -1690,6 +1761,7 @@ export class DispatchCoordinator {
       reservedAt = this.executor.now?.() ?? ctx.now;
       await this.executor.prompt(paneId, promptText);
     } catch (err) {
+      if (err instanceof PaneRejectedError) throw err; // No input reached the pane.
       if (err instanceof DispatchError && (err.code === "worker_input_pending" || (restore && err.code === "restore_conflict"))) throw err;
       // Split already created a pane or startInPane already disrupted the existing pane:
       // hold a conservative reservation so concurrent/subsequent calls neither reuse it nor exceed cap.
@@ -1736,6 +1808,19 @@ export class DispatchCoordinator {
     return { paneId, agentId: started?.agentId ?? null };
   }
 
+  /** Marks panes that failed the point-of-action check so the next decision tries another idle pane. */
+  private withRejectedPanes(slots: readonly DispatchSlot[], rejected: ReadonlyMap<string, PaneRejectedError>): DispatchSlot[] {
+    if (rejected.size === 0) return [...slots];
+    return slots.map(s => {
+      const err = rejected.get(s.pane);
+      if (!err) return s;
+      // The pane left idle since the snapshot: treat it as busy, not as an idle worker that blocks a new pane.
+      if (err.reason === "not_idle") return { ...s, state: "working", turnEnded: false, idleSince: null, unavailableReason: undefined };
+      const composerUnsafe = s.composerUnsafe || err.reason === "draft" || err.reason === "unreadable_input";
+      return { ...s, pendingUserInput: true, unavailableReason: err.message, ...(composerUnsafe ? { composerUnsafe } : {}) };
+    });
+  }
+
   private async dropQueued(item: QueuedDispatch, error: string): Promise<void> {
     this.queue.remove(item.workstreamId, item.id);
     await this.executor.notifyDropped?.(item, error);
@@ -1746,8 +1831,13 @@ export class DispatchCoordinator {
     let failed: DrainResult["failed"] = null;
 
     for (const head of this.queue.list(input.workstreamId)) {
-
-      const effectiveSlots = this.reconcile(input.workstreamId, input.slots);
+      // dispatch-cancel can remove a later item while an earlier one starts.
+      if (!this.queue.list(input.workstreamId).some(item => item.id === head.id)) continue;
+      const rejectedPanes = new Map<string, PaneRejectedError>();
+      let stop = false;
+      // Retries the same item on another idle pane when a pane fails the point-of-action check.
+      for (;;) {
+      const effectiveSlots = this.withRejectedPanes(this.reconcile(input.workstreamId, input.slots), rejectedPanes);
       let decision: DispatchDecision;
       try {
         if (head.request.restore) this.executor.verifyRestore?.(head.request.restore, head.request.idea);
@@ -1767,23 +1857,26 @@ export class DispatchCoordinator {
         if (err.code === "restore_auth" && head.request.restore) {
           head.waitingForSignIn = head.request.restore.kind;
           deferred.add(head.id);
-          continue;
+          break;
         }
-        if (err.status >= 500) break;
+        if (err.status >= 500) { stop = true; break; }
         await this.dropQueued(head, err.message);
-        continue;
+        break;
       }
 
       delete head.waitingForSignIn;
       delete head.waitingForWorkerInput;
       if (decision.action === "queue") {
+        head.reason = decision.reason;
         if (!decision.needsFreePane) {
-          head.waitingForWorkerInput = effectiveSlots.some(slot => slot.pendingUserInput);
+          head.waitingForWorkerInput = effectiveSlots.some(slot => slot.pendingUserInput || idleUnavailableReason(slot) !== null);
+          if (rejectedPanes.size > 0) failed ??= { item: head, error: decision.reason };
+          stop = true;
           break;
         }
         // This job cannot use an occupied idle pane. Later jobs may use one under ordinary dispatch rules.
         deferred.add(head.id);
-        continue;
+        break;
       }
 
       // Preserve pre-computed handoff if the queued item already built one and the live follow-up path needed one.
@@ -1792,6 +1885,11 @@ export class DispatchCoordinator {
           ? { ...decision, handoff: head.handoff }
           : decision;
 
+      // dispatch-cancel is not serialized with drain. Start only an item that is still queued, and
+      // mark the start so a cancel during it is refused instead of reporting a false success.
+      if (!this.queue.list(input.workstreamId).some(item => item.id === head.id)) break;
+      const startingKey = queueItemKey(input.workstreamId, head.id);
+      this.startingQueueItems.add(startingKey);
       try {
         const { paneId } = await this.executeDecision(effectiveDecision, {
           workstreamId: input.workstreamId,
@@ -1803,21 +1901,33 @@ export class DispatchCoordinator {
           now: input.now,
         });
         this.queue.remove(input.workstreamId, head.id);
+        this.startedQueueItems.set(head.id, { workstreamId: input.workstreamId, pane: paneId });
         dispatched.push({ item: head, paneId, decision: effectiveDecision });
+        break;
       } catch (err) {
+        if (err instanceof PaneRejectedError && effectiveDecision.action !== "new-slot" && !rejectedPanes.has(err.pane)) {
+          rejectedPanes.set(err.pane, err);
+          continue;
+        }
         const error = err instanceof Error ? err.message : String(err);
         failed ??= { item: head, error };
         if (err instanceof DispatchError && err.code === "worker_input_pending") {
           head.waitingForWorkerInput = true;
+          stop = true;
           break;
         }
         // The launch may have succeeded even if verification or prompting failed. Never replay it.
         if (head.request.restore) {
           await this.dropQueued(head, error);
-          continue;
+          break;
         }
+        stop = true;
         break;
+      } finally {
+        this.startingQueueItems.delete(startingKey);
       }
+      }
+      if (stop) break;
     }
 
     return {
@@ -1846,8 +1956,11 @@ export class DispatchCoordinator {
       }
       const waitingAhead = this.queue.list(input.workstreamId).some(item => !deferred.has(item.id));
 
-      const effectiveSlots = this.reconcile(input.workstreamId, input.slots);
       if (input.request.restore) this.executor.verifyRestore?.(input.request.restore, input.request.idea);
+      const rejectedPanes = new Map<string, PaneRejectedError>();
+      // Retries on another idle pane when the chosen pane fails the point-of-action check.
+      for (;;) {
+      const effectiveSlots = this.withRejectedPanes(this.reconcile(input.workstreamId, input.slots), rejectedPanes);
       const decision = decideDispatch({
         slots: effectiveSlots,
         request: input.request,
@@ -1860,7 +1973,10 @@ export class DispatchCoordinator {
 
       // The review ledger retries on wake. Keep one queue entry per head and respect older work.
       if (input.request.reviewAuthor && (decision.action === "queue" || waitingAhead)) {
-        throw new DispatchError(409, "review_deferred", "review deferred: waiting for worker capacity");
+        const why = decision.action === "queue" && decision.reason.startsWith("no idle worker")
+          ? decision.reason
+          : "waiting for worker capacity";
+        throw new DispatchError(409, "review_deferred", `review deferred: ${why}`);
       }
 
       // Keep strict FIFO order if prior queued items are still waiting ahead of this arrival.
@@ -1874,23 +1990,50 @@ export class DispatchCoordinator {
                 ...("handoff" in decision && decision.handoff !== undefined ? { handoff: decision.handoff } : {}),
               };
         const queued = this.queue.enqueue(input.workstreamId, input.request, input.now, queuedDecision.handoff);
-        if (!queuedDecision.needsFreePane && effectiveSlots.some(slot => slot.pendingUserInput)) {
+        queued.reason = queuedDecision.reason;
+        if (!queuedDecision.needsFreePane && effectiveSlots.some(slot => slot.pendingUserInput || idleUnavailableReason(slot) !== null)) {
           queued.waitingForWorkerInput = true;
         }
         return { status: "queued", decision: queuedDecision, queued };
       }
 
-      const assignment = await this.executeDecision(decision, {
-        workstreamId: input.workstreamId,
-        workspaceId: input.workspaceId,
-        workspaceName: input.workspaceName,
-        cwd: input.cwd,
-        rawSlots: input.slots,
-        request: input.request,
-        now: input.now,
-      });
-      return { status: "dispatched", ...assignment, decision };
+      try {
+        const assignment = await this.executeDecision(decision, {
+          workstreamId: input.workstreamId,
+          workspaceId: input.workspaceId,
+          workspaceName: input.workspaceName,
+          cwd: input.cwd,
+          rawSlots: input.slots,
+          request: input.request,
+          now: input.now,
+        });
+        return { status: "dispatched", ...assignment, decision };
+      } catch (err) {
+        if (!(err instanceof PaneRejectedError) || decision.action === "new-slot" || rejectedPanes.has(err.pane)) throw err;
+        rejectedPanes.set(err.pane, err);
+      }
+      }
     });
+  }
+
+  /**
+   * Removes a dispatch that is still waiting in the queue. An item that is starting now or has
+   * started cannot be cancelled; the error says which, and names the pane of a started item.
+   */
+  cancelQueued(workstreamId: string, id: string): QueuedDispatch {
+    if (this.startingQueueItems.has(queueItemKey(workstreamId, id))) {
+      throw new DispatchError(409, "dispatch_starting", `queued dispatch ${id} is starting now; it can no longer be cancelled`);
+    }
+    const item = this.queue.list(workstreamId).find(i => i.id === id);
+    if (item) {
+      this.queue.remove(workstreamId, id);
+      return item;
+    }
+    const started = this.startedQueueItems.get(id);
+    if (started && started.workstreamId === workstreamId) {
+      throw new DispatchError(409, "dispatch_started", `queued dispatch ${id} already started in pane ${started.pane}; it can no longer be cancelled`);
+    }
+    throw new DispatchError(404, "unknown_dispatch", `no queued dispatch ${id} in this workstream`);
   }
 
   async drain(input: DrainInput): Promise<DrainResult> {
@@ -2074,6 +2217,8 @@ export interface DispatchRuntimeHerdr extends HerdrTabOps {
   resetPaneToShell?: (paneId: string, opts?: ResetPaneOptions) => Promise<void>;
   promptAgent: (paneId: string, text: string, socketPath?: string) => Promise<void>;
   readWorkerScreen?: (paneId: string, socketPath?: string) => Promise<string>;
+  /** Visible screen with ANSI styling, to tell a dim suggestion from a typed draft. */
+  readWorkerScreenAnsi?: (paneId: string, socketPath?: string) => Promise<string>;
   readAgent: (paneId: string, lines: number, socketPath?: string) => Promise<string>;
 }
 
@@ -2218,23 +2363,131 @@ export class DispatchRuntime {
     }
   }
 
-  private async loadWorkerSummary(slot: DispatchSlot): Promise<void> {
+  private async loadWorkerSummary(slot: DispatchSlot, agent?: AgentView): Promise<void> {
+    const interactiveReady = agent?.herdr?.interactiveReady;
+    if (interactiveReady !== undefined && this.deps.herdr.readWorkerScreen) {
+      // Herdr reports readiness: trust its status, protect only drafts and background work,
+      // and keep the reply summary (used for handoffs) out of the eligibility decision.
+      const assessed = await this.assessPane(slot.pane, slot.state, interactiveReady);
+      const { composer } = assessed;
+      // A busy slot is already excluded by its status; only the input box and background work matter here.
+      const rejection = assessed.rejection?.code === "not_idle" ? null : assessed.rejection;
+      slot.pendingUserInput = rejection !== null || composer === "draft" || composer === "unreadable";
+      if (rejection) slot.unavailableReason = rejection.detail;
+      if (composer !== "empty" && composer !== "suggestion") {
+        slot.composerUnsafe = true;
+        return;
+      }
+      slot.lastSummary ??= await this.readReplySummary(slot.pane, composer === "suggestion" ? assessed.input : null);
+      return;
+    }
     const summary = await this.readWorkerSummary(slot.pane);
     slot.pendingUserInput = Boolean(this.deps.herdr.readWorkerScreen) && summary === null;
     slot.lastSummary ??= summary;
   }
 
-  private async verifyWorkerInput(pane: string): Promise<void> {
-    if (this.deps.herdr.readWorkerScreen && (await this.readWorkerSummary(pane)) === null) {
+  /**
+   * Best-effort final reply for a handoff. Never decides whether the pane is free.
+   * `suggestion` holds the visible input box lines when it shows a dim suggestion. Only that exact
+   * input at the end of the history is removed; a user prompt or a markdown quote ("> ...") earlier
+   * in the history stays part of the transcript. When the history does not end with that input
+   * (for example a draft typed since the screen read), no summary is returned.
+   */
+  private async readReplySummary(pane: string, suggestion: readonly string[] | null): Promise<string | null> {
+    const recent = await this.deps.herdr.readAgent(pane, TAIL_LINES, this.deps.socketPath).catch(() => "");
+    if (!suggestion) return finalReplyFromTail(recent);
+    const lines = recent.replace(/\r/g, "").trimEnd().split("\n").map(l => l.trimEnd());
+    let end = lines.length;
+    while (end > 0 && isComposerChromeLine(lines[end - 1]!)) end--;
+    const start = end - suggestion.length;
+    if (start < 0 || suggestion.some((line, i) => lines[start + i] !== line)) return null;
+    // Leave an empty prompt in place of the suggestion so the usual chrome stripping applies.
+    const glyph = suggestion[0]!.match(/^\s*([>›❯])/)?.[1] ?? "❯";
+    return finalReplyFromTail([...lines.slice(0, start), glyph, ...lines.slice(end)].join("\n"));
+  }
+
+  /** Herdr status and readiness first; then the visible input box and background work counters. */
+  private async assessPane(
+    pane: string,
+    status: string | null | undefined,
+    interactiveReady: boolean | null | undefined,
+  ): Promise<{ rejection: PaneRejection | null; composer: ReturnType<typeof composerState> | null; input: string[] | null }> {
+    try {
+      const { herdr, socketPath } = this.deps;
+      const ansiScreen = herdr.readWorkerScreenAnsi ? await herdr.readWorkerScreenAnsi(pane, socketPath).catch(() => null) : null;
+      const screen = ansiScreen === null ? await herdr.readWorkerScreen!(pane, socketPath) : "";
+      return {
+        rejection: assessIdleWorker({ pane, status, interactiveReady, screen, ansiScreen }),
+        composer: composerState(screen, ansiScreen),
+        input: composerInputLines(ansiScreen ?? screen),
+      };
+    } catch {
+      return { rejection: { code: "unreadable_input", detail: `pane ${pane} screen could not be read` }, composer: null, input: null };
+    }
+  }
+
+  /**
+   * Point-of-action recheck, immediately before input reaches the pane. With Herdr readiness the
+   * check covers drafts, background work and readiness and raises `PaneRejectedError`.
+   * A failed Herdr agent read also raises `PaneRejectedError`: without the agent state the
+   * readiness and background-work protections cannot be applied, so the pane is not reused now.
+   */
+  private async verifyWorkerInput(pane: string, live?: HerdrAgent | null): Promise<void> {
+    if (!this.deps.herdr.readWorkerScreen) return;
+    const agent = live === undefined ? await this.readAgentOrReject(pane) : live;
+    if (agent && typeof agent.interactive_ready === "boolean") {
+      const ready = agent.interactive_ready && agent.launch_pending !== true;
+      const { rejection } = await this.assessPane(pane, agent.agent_status, ready);
+      if (rejection) throw new PaneRejectedError(pane, rejection);
+      // A message queued for the worker after the snapshot must reach it before the pane is reused.
+      const occupant = this.deps.registry.liveByPane(pane)?.id;
+      const unread = occupant ? this.deps.registry.inbox(occupant).length : 0;
+      if (unread > 0) {
+        throw new PaneRejectedError(pane, {
+          code: "waiting_messages",
+          detail: `pane ${pane} has ${unread} unread message${unread === 1 ? "" : "s"} waiting`,
+        });
+      }
+      return;
+    }
+    if ((await this.readWorkerSummary(pane)) === null) {
       throw new DispatchError(409, "worker_input_pending", `pane ${pane} may be waiting for user input`);
     }
   }
 
+  /** Herdr agent state, null when no agent is listed; a failed read rejects reuse of the pane. */
+  private async readAgentOrReject(pane: string): Promise<HerdrAgent | null> {
+    try {
+      return await this.deps.herdr.getAgent(pane, this.deps.socketPath);
+    } catch (err) {
+      const why = err instanceof Error ? err.message : String(err);
+      throw new PaneRejectedError(pane, {
+        code: "agent_unreadable",
+        detail: `pane ${pane} agent state could not be read from Herdr (${why})`,
+      });
+    }
+  }
+
   private async verifyLiveOccupant(input: VerifyOccupantInput): Promise<void> {
-    const liveAgent = await this.deps.herdr.getAgent(input.paneId, this.deps.socketPath).catch(() => null);
+    let agentReadError: PaneRejectedError | null = null;
+    const liveAgent = await this.readAgentOrReject(input.paneId).catch((err: unknown) => {
+      if (!(err instanceof PaneRejectedError)) throw err;
+      agentReadError = err;
+      return null;
+    });
+    // getPane already returns null for a missing pane. Any other failure is a read error, not a missing pane.
     const pane = this.deps.herdr.getPane
-      ? await this.deps.herdr.getPane(input.paneId, this.deps.socketPath).catch(() => null)
+      ? await this.deps.herdr.getPane(input.paneId, this.deps.socketPath).catch((err: unknown) => {
+        const why = err instanceof Error ? err.message : String(err);
+        agentReadError ??= new PaneRejectedError(input.paneId, {
+          code: "agent_unreadable",
+          detail: `pane ${input.paneId} state could not be read from Herdr (${why})`,
+        });
+        return null;
+      })
       : null;
+    // A failed read rejects the pane before any input, so dispatch can try another one.
+    if (agentReadError) throw agentReadError;
     if (this.deps.herdr.getPane && !pane) {
       throw new DispatchError(409, "pane_not_found", `pane ${input.paneId} no longer exists`);
     }
@@ -2243,11 +2496,15 @@ export class DispatchRuntime {
     }
 
     const status = liveAgent?.agent_status ?? pane?.agent_status ?? null;
-    if (status === "blocked") {
-      throw new DispatchError(409, "pane_blocked", `pane ${input.paneId} is blocked at an approval or question`);
-    }
     if (status !== "idle" && status !== "done") {
-      throw new DispatchError(409, "pane_not_available", `pane ${input.paneId} is ${status ?? "unknown"}, not available`);
+      const code = status === "blocked" ? "pane_blocked" : "pane_not_available";
+      const detail = status === "blocked"
+        ? `pane ${input.paneId} is blocked at an approval or question`
+        : `pane ${input.paneId} is ${status ?? "unknown"}, not available`;
+      // Before a restart no input has reached the pane: reject it so dispatch can try another pane or
+      // a new slot. A warm follow-up stays with its own worker and fails, as before.
+      if (input.mode === "restart") throw new PaneRejectedError(input.paneId, { code: "not_idle", detail }, code);
+      throw new DispatchError(409, code, detail);
     }
 
     const liveKindRaw = liveAgent?.agent ?? pane?.agent ?? null;
@@ -2344,7 +2601,7 @@ export class DispatchRuntime {
         `cannot corroborate live occupant of pane ${input.paneId}; failing closed`,
       );
     }
-    await this.verifyWorkerInput(input.paneId);
+    await this.verifyWorkerInput(input.paneId, liveAgent);
   }
 
   private verifyRestore(restore: NonNullable<DispatchRequest["restore"]>, idea: string): void {
@@ -2412,6 +2669,7 @@ export class DispatchRuntime {
             if (activeDispatchIds.has(id)) replacedAgentIds.push(id);
           }
 
+          let exitSent = false;
           const resetOpts: ResetPaneOptions = {
             onExitAttempt: async () => {
               try {
@@ -2420,6 +2678,7 @@ export class DispatchRuntime {
                 this.releasePane(input.paneId); // No exit input has been sent.
                 throw err;
               }
+              exitSent = true;
             },
             socketPath: this.deps.socketPath,
             expectedKind: input.expectedOccupant?.kind ?? input.kind,
@@ -2432,10 +2691,23 @@ export class DispatchRuntime {
               ? (p, sock, timeout) => this.deps.herdr.getPaneProcessInfo!(p, sock, timeout)
               : undefined,
           };
-          if (this.deps.herdr.resetPaneToShell) {
-            await this.deps.herdr.resetPaneToShell(input.paneId, resetOpts);
-          } else {
-            await resetPaneToShell(input.paneId, resetOpts);
+          try {
+            if (this.deps.herdr.resetPaneToShell) {
+              await this.deps.herdr.resetPaneToShell(input.paneId, resetOpts);
+            } else {
+              await resetPaneToShell(input.paneId, resetOpts);
+            }
+          } catch (err) {
+            if (!(err instanceof HerdrError)) throw err;
+            if (!exitSent && (err.code === "agent_blocked" || err.code === "agent_busy")) {
+              this.releasePane(input.paneId); // The initial check refused before any input.
+              throw new PaneRejectedError(input.paneId, { code: "not_idle", detail: `pane ${input.paneId} is no longer idle (${err.code})` });
+            }
+            if (exitSent && err.code === "agent_blocked") {
+              // For example a warning that exiting stops background work. Never answer it.
+              throw new DispatchError(409, "worker_exit_blocked", `pane ${input.paneId} showed a prompt after the exit command; it was left unanswered and the pane stays reserved until it is idle again`);
+            }
+            throw err;
           }
           // A poll can miss the bare shell entirely. Retire only the verified old occupant;
           // keep its dispatch assignment until the replacement actually binds.
@@ -2701,7 +2973,16 @@ export class DispatchRuntime {
       summariesByAgent: this.summariesByAgent,
     });
     if (this.deps.herdr.readWorkerScreen) {
-      await Promise.all(slots.filter(isSlotAvailable).map(slot => this.loadWorkerSummary(slot)));
+      const byId = new Map(s.agents.filter(a => a.id).map(a => [a.id, a]));
+      await Promise.all(slots.filter(isSlotAvailable).map(slot => this.loadWorkerSummary(slot, slot.agentId ? byId.get(slot.agentId) : undefined)));
+      // With Herdr readiness, an idle worker with unread messages is an idle worker that cannot take
+      // work now: record why, so dispatch defers instead of opening a new pane beside it.
+      for (const slot of slots) {
+        const agent = slot.agentId ? byId.get(slot.agentId) : undefined;
+        if (agent?.herdr?.interactiveReady === undefined || slot.unavailableReason) continue;
+        const waiting = waitingMessagesReason(slot);
+        if (waiting) slot.unavailableReason = waiting;
+      }
     }
     await this.coordinator.reconcileRestorePanes(wsId, rows, slots, async () => {
       const panes = await this.deps.herdr.listPanes(null, this.deps.socketPath);
@@ -2729,7 +3010,7 @@ export class DispatchRuntime {
 
     // Busy workers skip the availability check, but their handoffs need the same draft protection.
     if (target.pendingUserInput === undefined && target.state !== "stopped" && target.pane) {
-      await this.loadWorkerSummary(target);
+      await this.loadWorkerSummary(target, target.agentId ? s.agents.find(a => a.id === target.agentId) : undefined);
     }
     if (!norm.diffStat && !target.lastDiffStat) {
       const agent = target.agentId ? s.agents.find((a) => a.id === target.agentId) : undefined;
@@ -2818,6 +3099,24 @@ export class DispatchRuntime {
       ...(result.decision.tierDowngraded ? { tierDowngraded: true } : {}),
       ...(input.request.tierReason ? { tierReason: input.request.tierReason } : {}),
     };
+  }
+
+  /** Queue items waiting in a workstream, with the latest reason each still waits. */
+  queuedDispatches(wsId: string): { id: string; label: string; idea: string; enqueuedAt: number; reason: string | null }[] {
+    return this.queue.list(wsId).map(item => ({
+      id: item.id,
+      label: item.request.label,
+      idea: item.request.idea,
+      enqueuedAt: item.enqueuedAt,
+      reason: item.waitingForSignIn ? `waiting for ${item.waitingForSignIn} sign-in` : item.reason ?? null,
+    }));
+  }
+
+  /** `op:"dispatch-cancel"`: removes a queued dispatch that has not started. */
+  cancelQueuedDispatch(wsId: string, id: string): { id: string; label: string; idea: string } {
+    const item = this.coordinator.cancelQueued(wsId, id);
+    console.info(`dispatch: cancelled queued dispatch ${item.id} ("${item.request.label}") in workstream ${wsId}`);
+    return { id: item.id, label: item.request.label, idea: item.request.idea };
   }
 
   private readonly refreshingRecovery = new Set<string>();
