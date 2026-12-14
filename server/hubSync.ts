@@ -12,12 +12,18 @@ interface DeviceSession {
   results: boolean;
   io: ReturnType<typeof localPanes>;
   buffer: ReceiptBuffer;
+  lookup?: { panes: ReadonlySet<string>; received: number };
 }
 
 // One pass only. Reserve each command before acting and acknowledge the
 // previous batch only after an authenticated round trip succeeds.
 export async function syncDevice(session: DeviceSession, send: typeof fetch = fetch) {
   const { host, machine, token, desktop, results, io, buffer } = session;
+  // Consume a hint on the next pass only. The hub can issue it again
+  // following a lost poll, a restart, or a temporarily unavailable reader.
+  const age = session.lookup ? Date.now() - session.lookup.received : Infinity;
+  const lookup = session.lookup && age >= 0 && age < 30000 ? session.lookup.panes : new Set<string>();
+  session.lookup = undefined;
   const inventory: HubAgent[] = await collectReports(io).catch(error => {
     if (!desktop) throw error;
     return [];
@@ -27,13 +33,17 @@ export async function syncDevice(session: DeviceSession, send: typeof fetch = fe
     // A repeated desktop identity could point to different local hook sessions.
     // Omit ambiguous targets altogether, even when the repeat is beyond the cap.
     const byPane = new Map<string, HubAgent | null>();
-    for (const view of await desktopViews()) {
+    for (const view of await desktopViews(Date.now(), lookup)) {
       const report = desktopReport(view);
       if (report) byPane.set(report.pane, byPane.has(report.pane) ? null : report);
     }
-    for (const report of byPane.values()) {
+    // Keep panes first. Within the desktop budget, put waiting targets
+    // ahead of newer chats so the age exception works at the report cap.
+    const ordered = [...byPane.values()].filter((row): row is HubAgent => row !== null)
+      .sort((a, b) => Number(lookup.has(b.pane)) - Number(lookup.has(a.pane)));
+    for (const report of ordered) {
       if (inventory.length >= limit) break;
-      if (report) inventory.push(report);
+      inventory.push(report);
     }
   }
   const agents = inventory.slice(0, limit);
@@ -50,13 +60,18 @@ export async function syncDevice(session: DeviceSession, send: typeof fetch = fe
     body: reportBody(machine, reports, receipts),
   });
   if (!response.ok) throw new Error("Report rejected");
-  const data = await response.json() as { machine: string; commands: HubCommand[] };
+  const data = await response.json() as { machine: string; commands: HubCommand[]; lookup?: unknown };
   if (data.machine !== machine || !Array.isArray(data.commands)) throw new Error("Unexpected machine");
+  if (desktop && Array.isArray(data.lookup) && data.lookup.length <= limit) {
+    const panes = new Set(data.lookup.filter((pane): pane is string => typeof pane === "string" &&
+      /^(codex|claude)-app:[a-zA-Z0-9_-]{1,120}$/.test(pane)));
+    if (panes.size) session.lookup = { panes, received: Date.now() };
+  }
   buffer.confirm(receipts);
   for (const command of data.commands) {
     if (typeof command.id !== "string" || !uniqueId.test(command.id) || !buffer.reserve(command.id)) continue;
     if (desktop && agents.some(a => a.pane === command.pane && a.provider.endsWith("-app"))) {
-      buffer.record(await desktopCommand(command, await desktopViews()));
+      buffer.record(await desktopCommand(command, await desktopViews(Date.now(), new Set([command.pane]))));
     } else buffer.record(await executeCommand(io, command, agents));
   }
   return buffer.pending().length;

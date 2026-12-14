@@ -103,8 +103,23 @@ Add `--desktop` on the laptop to read recent Codex, Claude and Antigravity
 sessions locally. Reports include provider, session ID, status and a revision
 digest. Titles, worktree paths, drafts, transcripts and model settings stay
 local. Each poll takes up to 256 agents in pane order, filling any remaining
-slots with the most recent top-level desktop chats. Repeated desktop
-provider and session pairs are omitted because the local target is ambiguous.
+slots with top-level desktop chats active in the past 24 hours. Waiting
+Codex or Claude targets take priority within those desktop slots. Repeated
+desktop provider and session pairs are omitted because the local target is
+ambiguous.
+
+A chat can age out while the laptop is offline. For a missing target with
+a valid waiting instruction, the hub may return an optional `lookup` list
+in the existing `/device/poll` response. It contains up to 256 desktop
+provider/session IDs from that machine, without command text. With
+`--desktop` enabled the reporter checks those IDs on the next pass, even
+outside the activity window. It discards the list after one pass or 30
+seconds. Archived chats remain excluded. The hub checks the grant,
+credential, expiry and revision again before releasing the instruction.
+The reporter checks the local target again before delivery. If all 256
+slots are occupied by panes, the instruction waits until a desktop slot
+opens or the original 24-hour deadline passes.
+
 Open uses the laptop's native provider link. The current
 Antigravity integration supports Open only.
 
