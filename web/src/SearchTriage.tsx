@@ -2,7 +2,7 @@
 // Renders all transcript text as plain text (never HTML). Bulk Mark-as-read submits displayed
 // (sessionId, displayedHighWaterSeq) pairs so newer replies arriving mid-click are never erased.
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type {
   AgentView,
   AttentionTriageSnapshot,
@@ -11,11 +11,12 @@ import type {
   TranscriptSearchHit,
   WorkstreamView,
 } from "../../shared/types.ts";
-import { ideaChatAgentKeys, scopeTriageSessions, type TriageScope } from "../../shared/triage.ts";
+import { ideaChatAgentKeys, scopeTriageSessions, triageForScope, type TriageScope } from "../../shared/triage.ts";
 import { resolveSessionDot, type DotStatus, type ResolvedDot } from "../../shared/statusDot.ts";
 import { StatusDot } from "./StatusDot.tsx";
-import { markTriageRead, readTranscriptHistory, searchTranscripts } from "./api.ts";
+import { markTriageRead, readTranscriptHistory, readTriage, searchTranscripts } from "./api.ts";
 import { ago } from "./format.ts";
+import { createLatestOnly, nextFetchDelay } from "./latestOnly.ts";
 
 export interface SearchTriageViewProps {
   workstreams: WorkstreamView[];
@@ -26,7 +27,7 @@ export interface SearchTriageViewProps {
   flash: (msg: string, bad?: boolean) => void;
 }
 
-export function SearchTriageView({ workstreams, agents, triage, now, flash }: SearchTriageViewProps) {
+export function SearchTriageView({ workstreams, agents, triage: liveTriage, now, flash }: SearchTriageViewProps) {
   const [query, setQuery] = useState("");
   const [wsFilter, setWsFilter] = useState("all");
   // Idea chats (Main and idea threads) by default; the switch widens list, totals and search to every session.
@@ -38,6 +39,46 @@ export function SearchTriageView({ workstreams, agents, triage, now, flash }: Se
   const [history, setHistory] = useState<TranscriptHistoryResponse | null>(null);
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [marking, setMarking] = useState(false);
+  // The live snapshot carries only the sessions that need attention. "All sessions" fetches the full list.
+  const [fullTriage, setFullTriage] = useState<AttentionTriageSnapshot | null>(null);
+
+  // Fetch only while "All sessions" is open. A revision change schedules one refetch, at most one start
+  // per TRIAGE_REFETCH_MIN_MS. Overlapping responses: only the newest-started is applied. Rows already
+  // fetched stay listed (triageForScope) while a refetch is pending.
+  const fetchGate = useRef(createLatestOnly());
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastStartAt = useRef(0);
+  useEffect(() => {
+    if (scope === "all") return;
+    fetchGate.current.cancel();
+    setFullTriage(null);
+    lastStartAt.current = 0;
+  }, [scope]);
+  useEffect(() => {
+    if (scope !== "all") return;
+    if (timer.current !== null) return; // a scheduled fetch will already read the newest data
+    timer.current = setTimeout(() => {
+      timer.current = null;
+      lastStartAt.current = Date.now();
+      const ticket = fetchGate.current.begin();
+      readTriage()
+        .then((t) => {
+          if (fetchGate.current.accept(ticket)) setFullTriage(t);
+        })
+        .catch((err) => {
+          if (fetchGate.current.accept(ticket)) flash(err instanceof Error ? err.message : String(err), true);
+        });
+    }, nextFetchDelay(lastStartAt.current, Date.now()));
+  }, [scope, liveTriage?.revision]);
+  useEffect(
+    () => () => {
+      if (timer.current !== null) clearTimeout(timer.current);
+      timer.current = null;
+    },
+    [],
+  );
+
+  const triage = useMemo(() => triageForScope(liveTriage, fullTriage, scope), [liveTriage, fullTriage, scope]);
 
   const scoped = useMemo(
     () => scopeTriageSessions(triage, agents, workstreams, scope),

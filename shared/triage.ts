@@ -283,3 +283,20 @@ export function scopeTriageSessions(
   }
   return { ...collectMarkItems(sessions), sessions };
 }
+
+/**
+ * Triage for the Search & Triage list. The live snapshot carries a slim `bySessionId`
+ * (server/snapshotWire.ts). "All sessions" lists every indexed session, so it adds the sessions of
+ * the full triage (`GET /api/triage`) once fetched. The live entry wins when both have a session.
+ * A session the full triage holds stays listed when the live triage has since dropped it (for
+ * example unread to clear), so no row disappears while a newer fetch is pending.
+ * Everything except `bySessionId` comes from the live triage.
+ */
+export function triageForScope(
+  live: AttentionTriageSnapshot | undefined,
+  full: AttentionTriageSnapshot | null,
+  scope: TriageScope,
+): AttentionTriageSnapshot | undefined {
+  if (!live || scope !== "all" || !full) return live;
+  return { ...live, bySessionId: { ...full.bySessionId, ...live.bySessionId } };
+}

@@ -14,7 +14,7 @@ import {
   patchAgent,
   patchWorkstream,
   removeWorkstreamThread,
-  readWireSnapshot,
+  applyWireFrame,
   setToken,
 } from "./api.ts";
 import { AppNote, Conversation } from "./Conversation.tsx";
@@ -117,17 +117,30 @@ function useSnapshot(): { snapshot: Snapshot | null; conn: Conn; fixtureError: s
     let alive = true;
     let es: EventSource | null = null;
     let stopSharing = () => {};
-    const start = (token: string) => {
-      setToken(token);
-      stopSharing = shareToken(token);
+    // The last snapshot of this page: a frame that leaves out an unchanged triage reuses its triage.
+    let last: Snapshot | null = null;
+    const connect = (token: string) => {
       // EventSource cannot set headers, so the token goes in the query string (local only).
       es = new EventSource(`/api/events?token=${encodeURIComponent(token)}`);
       es.onopen = () => setConn("live");
       es.onmessage = (e: MessageEvent<string>) => {
-        setSnapshot(readWireSnapshot(e.data));
+        const next = applyWireFrame(e.data, last);
+        if (!next) {
+          // The frame names a triage revision this page does not hold. A new connection starts complete.
+          es?.close();
+          if (alive) connect(token);
+          return;
+        }
+        last = next;
+        setSnapshot(next);
         setConn("live");
       };
       es.onerror = () => setConn("lost");
+    };
+    const start = (token: string) => {
+      setToken(token);
+      stopSharing = shareToken(token);
+      connect(token);
     };
     const token = takeToken();
     if (token) start(token);

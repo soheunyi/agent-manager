@@ -84,7 +84,7 @@ import { mirrorPlan, tokenAdoptions } from "./mirror.ts";
 import { mainWorkspace, openAgyChat, openOnMac, openTarget, raiseHerdrTerminal, coordinatorReviveArgs, resumeStopped, snapshotOpenTarget, type WorkstreamPlace } from "./open.ts";
 import { placeIndex, type PlaceIndex } from "../shared/places.ts";
 import { resolveExplicitTranscriptSession } from "../shared/triage.ts";
-import { snapshotForWire } from "./snapshotWire.ts";
+import { broadcastSnapshot, handleSnapshotRoute } from "./snapshotWire.ts";
 import { subtreeAgents } from "../shared/tree.ts";
 import { unavailableFollowed } from "./followed.ts";
 import { createVerifiedUsageReader, WorkerAuthEvidence } from "./providerAuth.ts";
@@ -473,8 +473,7 @@ async function refresh(): Promise<void> {
   });
   if (body === snapshotBody) return;
   snapshotBody = body;
-  const event = `data: ${JSON.stringify(snapshotForWire(next))}\n\n`;
-  for (const res of clients) res.write(event);
+  broadcastSnapshot(clients, next);
 }
 
 /** Push side of the health check (server/health.ts). State carried between refreshes. */
@@ -798,10 +797,7 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
     sendJson(res, 401, { error: "unauthorized" });
     return;
   }
-  if (method === "GET" && url.pathname === "/api/snapshot") {
-    sendJson(res, 200, snapshotForWire(snapshot));
-    return;
-  }
+  if (handleSnapshotRoute({ getSnapshot: () => snapshot, clients }, req, res, url, method)) return;
   if (handleRemoteInventoryRoute({ getInventory: () => remoteMonitor.getSnapshot(Date.now()), sendJson }, req, res, url, method)) return;
   if (
     handleNotificationRoute(
@@ -816,13 +812,6 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
       method,
     )
   ) {
-    return;
-  }
-  if (method === "GET" && url.pathname === "/api/events") {
-    res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" });
-    res.write(`data: ${JSON.stringify(snapshotForWire(snapshot))}\n\n`);
-    clients.add(res);
-    req.on("close", () => clients.delete(res));
     return;
   }
   if (method === "GET" && url.pathname === "/api/timeline") {

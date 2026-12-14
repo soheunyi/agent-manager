@@ -55,6 +55,7 @@ import type {
   WorkstreamExperimentLogsResponse,
   WorkstreamTodosView,
 } from "../../shared/types.ts";
+import { resolveWireFrame, type WireFrame } from "../../shared/wireFrame.ts";
 import type { TimelineResponse } from "../../shared/timeline.ts";
 import { getRuntimeFixture } from "./fixtureMode.ts";
 
@@ -76,6 +77,14 @@ export function readWireSnapshot(data: string): Snapshot {
     if ((agent.role as unknown) === "orchestrator") agent.role = "coordinator";
   }
   return snapshot;
+}
+
+/**
+ * Reads one SSE frame. A frame that leaves out an unchanged triage takes it from `previous`;
+ * null means the page cannot resolve the frame and must reconnect.
+ */
+export function applyWireFrame(data: string, previous: Snapshot | null): Snapshot | null {
+  return resolveWireFrame(readWireSnapshot(data) as WireFrame, previous);
 }
 
 export function setToken(t: string | null): void {

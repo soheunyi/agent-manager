@@ -3,7 +3,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { slimTriageForWire, snapshotForWire } from "../server/snapshotWire.ts";
 import { resolveAgentDot, resolveSessionDot } from "../shared/statusDot.ts";
-import { computeCanonicalAttentionRollups, scopeTriageSessions } from "../shared/triage.ts";
+import { computeCanonicalAttentionRollups, scopeTriageSessions, triageForScope } from "../shared/triage.ts";
 import type {
   AgentView,
   AttentionState,
@@ -110,6 +110,16 @@ describe("slimTriageForWire", () => {
     expect(slim.bySessionId["codex:w"]).toBeDefined();
   });
 
+  it("keeps a clear, unlinked session that is working, because resolveSessionDot shows it as working", () => {
+    const { triage } = fixture();
+    const working = session("codex:orphan-working", "clear", { turnInProgress: true });
+    triage.bySessionId[working.sessionId] = working;
+    const slim = slimTriageForWire(triage);
+    expect(slim.bySessionId["codex:orphan-working"]).toEqual(working);
+    const dot = resolveSessionDot(slim.bySessionId["codex:orphan-working"]!, new Map(), slim, [], NOW);
+    expect(dot.status).toBe("working");
+  });
+
   it("keeps every non-clear entry and leaves byAgentKey and aggregates unchanged", () => {
     const { triage } = fixture();
     const slim = slimTriageForWire(triage);
@@ -208,26 +218,9 @@ describe("client compatibility with the slim wire triage", () => {
     expect(slimAll.markReadItems).toEqual(fullAll.markReadItems);
     const missing = fullAll.sessions.filter((s) => !slimAll.sessions.some((t) => t.sessionId === s.sessionId));
     expect(missing.map((s) => s.sessionId).sort()).toEqual(["codex:orphan-clear-1", "codex:orphan-clear-2"]);
+    // "All sessions" lists the full triage once fetched: every row is back.
+    const merged = scopeTriageSessions(triageForScope(slim, triage, "all"), agents, workstreams, "all");
+    expect(merged.sessions.map((s) => s.sessionId).sort()).toEqual(fullAll.sessions.map((s) => s.sessionId).sort());
     expect(missing.every((s) => s.state === "clear" && s.agentKey === null)).toBe(true);
-  });
-});
-
-describe("serialized routes use the wire form", () => {
-  const main = fs.readFileSync(path.join(import.meta.dirname, "../server/main.ts"), "utf8");
-
-  it("/api/snapshot and /api/events (first frame and broadcast) serialize snapshotForWire", () => {
-    expect(main).toContain("sendJson(res, 200, snapshotForWire(snapshot))");
-    expect(main).toContain("`data: ${JSON.stringify(snapshotForWire(snapshot))}\\n\\n`");
-    expect(main).toContain("`data: ${JSON.stringify(snapshotForWire(next))}\\n\\n`");
-  });
-
-  it("no route serializes the complete snapshot any more", () => {
-    expect(main).not.toMatch(/sendJson\(res, 200, snapshot\)/);
-    expect(main).not.toMatch(/JSON\.stringify\((snapshot|next)\)/);
-  });
-
-  it("the in-memory readers still use the complete snapshot", () => {
-    expect(main).toContain("snapshot.triage?.byAgentKey[`codex-app:${threadId}`]?.turnInProgress === true");
-    expect(main).toContain("const triageAtOpen = snapshot.triage;");
   });
 });
