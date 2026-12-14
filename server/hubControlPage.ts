@@ -31,7 +31,7 @@ function show(host) {
     const card = add(main,"article","");
     add(card,"h3",agent.provider + " · " + agent.pane + " · " + agent.status);
     if (agent.unread) add(card,"p","Unread reply");
-    if (agent.summary) add(card,"p",agent.summary);
+    if (agent.summary) { add(card,"small","Shared result"); add(card,"pre",agent.summary); }
     if (agent.approval) add(card,"pre",agent.approval);
     const app = agent.provider.endsWith("-app");
     if (host.offline && (!app || agent.provider === "agy-app")) continue;

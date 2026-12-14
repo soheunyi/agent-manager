@@ -1,3 +1,4 @@
+import { includeResults } from "../server/hubResults.ts";
 import { desktopCommand, desktopReport, desktopViews } from "../server/hubDesktop.ts";
 import fs from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
@@ -6,8 +7,8 @@ import { machineName, type HubAgent, type HubReceipt, type HubCommand } from "..
 
 const [host, machine, file, ...flags] = process.argv.slice(2);
 if (!host || !/^[a-z0-9-]+\.[a-z0-9-]+\.ts\.net$/.test(host) || !machine || !machineName.test(machine) ||
-    !file || flags.some(f => !["--desktop","--share-approval-prompts"].includes(f))) {
-  console.error("Usage: hub-node.ts HUB_DNS MACHINE TOKEN_FILE [--desktop] [--share-approval-prompts]");
+    !file || flags.some(f => !["--desktop","--share-approval-prompts","--share-results"].includes(f))) {
+  console.error("Usage: hub-node.ts HUB_DNS MACHINE TOKEN_FILE [--share-results] [--desktop] [--share-approval-prompts]");
   process.exit(2);
 }
 const stat = fs.lstatSync(file);
@@ -31,10 +32,15 @@ for (;;) {
         if (report) agents.push(report);
       }
     }
+    let reports = agents;
+    if (flags.includes("--share-results")) {
+      try { reports = includeResults(agents); }
+      catch { console.warn("Result sharing unavailable. Sending status only."); }
+    }
     const response = await fetch("https://" + host + ":8443/device/poll", {
       method: "POST", redirect: "error", signal: AbortSignal.timeout(10000),
       headers: { "content-type": "application/json", authorization: "Bearer " + token },
-      body: JSON.stringify({ machine, agents, receipts }),
+      body: JSON.stringify({ machine, agents: reports, receipts }),
     });
     if (!response.ok) throw new Error("Report rejected");
     const data = await response.json() as { machine: string; commands: HubCommand[] };
