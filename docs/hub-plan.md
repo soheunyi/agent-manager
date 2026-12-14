@@ -176,7 +176,7 @@ While pending, both editors stay paused. On the destination, pass the transfer U
 node scripts/hub-relay-snapshot.ts receive "$report" "$new_checkout" "$receiving_repo" "$transfer_id" > "$checkout_receipt"
 ```
 
-If the checkout was created but its receipt was lost, run the same command with `recover` in place of `receive` before either editor starts. Recovery verifies the current relay ref, transfer ID saved in the worktree’s Git metadata, checkout location, receiving repository, detached revision, and clean working tree. If receipt metadata was never written, keep both agents paused and run `receive` into a fresh directory. It prints a replacement receipt without recreating or resetting the checkout.
+If the checkout was created but its receipt was lost, run the same command with `recover` in place of `receive` before either editor starts. Recovery verifies the current relay ref, transfer ID saved in the worktree’s Git metadata, checkout location, receiving repository, detached revision, and clean working tree. Recovery requires the same canonical directory and filesystem identity for the checkout and its Git metadata. If the checkout moved, the metadata predates these checks, or the receipt marker was never written, keep both agents paused and run `receive` into a fresh directory. A successful `recover` prints a replacement receipt without recreating or resetting the checkout.
 
 The receipt identifies the transfer and the exact revision that was checked out. Bring that receipt to the hub operator over the private connection. The operator confirms the destination and records acceptance. For a worktree with a bound idea chat, include the receiving chat ID as shown in section 5.4. The following command applies to a worktree without a bound chat.
 

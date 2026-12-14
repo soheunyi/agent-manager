@@ -197,8 +197,6 @@ export function receiveRelaySnapshot(cwd: string, manifest: unknown, destination
   const { revision, relayRef } = manifest;
   const checkout = resolve(destination);
   const local = gitAt(checkout);
-  const marker = () => line(local, "rev-parse", "--path-format=absolute", "--git-path", "am-relay-receipt");
-  const binding = JSON.stringify({ transferId: transferId ?? null, revision, relayRef });
   if (!recover) {
     if (existsSync(checkout)) throw new Error("Choose a new relay checkout path.");
     git(["-c", "core.hooksPath=/dev/null", "worktree", "add", "--detach", "--", checkout, revision]);
@@ -211,12 +209,28 @@ export function receiveRelaySnapshot(cwd: string, manifest: unknown, destination
       line(local, "rev-parse", "--verify", "HEAD") !== revision) {
     throw new Error("Expected the detached receiving worktree at the reported revision.");
   }
-  if (recover && readFileSync(marker(), "utf8") !== binding) throw new Error("Checkout belongs to another transfer.");
+  // Git moves private worktree metadata along with a relocated checkout.
+  // Record the original directory identities as well as the logical transfer.
+  const identity = (path: string) => {
+    const real = realpathSync(path);
+    const stat = lstatSync(real, { bigint: true });
+    return { real, device: String(stat.dev), inode: String(stat.ino) };
+  };
+  const worktree = identity(dir(local, "--git-dir"));
+  // --git-path can resolve a final symlink before lstat sees it.
+  const marker = join(worktree.real, "am-relay-receipt");
+  const binding = JSON.stringify({
+    transferId: transferId ?? null, revision, relayRef, base: manifest.base,
+    checkout: identity(checkout), common: identity(dir(local, "--git-common-dir")), worktree,
+  });
+  if (recover && (!lstatSync(marker).isFile() || readFileSync(marker, "utf8") !== binding)) {
+    throw new Error("Checkout belongs to another transfer or its location changed.");
+  }
   checkWorktree(local);
   if (local(["status", "--porcelain=v1", "--untracked-files=all", "--ignored", "-z"]).length) {
     throw new Error("The receiving worktree has local changes.");
   }
-  if (!recover) writeFileSync(marker(), binding, { mode: 0o600, flag: "wx" });
+  if (!recover) writeFileSync(marker, binding, { mode: 0o600, flag: "wx" });
   return { checkout, revision, relayRef, ...(transferId && { transferId }) };
 }
 
