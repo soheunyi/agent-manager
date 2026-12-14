@@ -107,6 +107,7 @@ Recommendation: an idea can have many linked threads over time and on many machi
 
 - The active thread is the one that the user and the coordinator talk to about the idea. Two active threads would make different decisions on the same idea, and the coordinator would not know which one to follow.
 - A relay passes the active role. The laptop thread becomes "handed off", and the new thread on the hub or `leviathan` becomes active. Findings and the handoff note carry the context. Relay back passes it again.
+- Messages to an idea go only to its active thread. If that thread's machine is offline, the message waits in the inbox for it. Do not send to all linked threads: copies would get different answers, and the user would see the same question twice. A sender can still name an earlier thread directly.
 - Earlier threads stay linked as history, so their transcripts stay searchable from the idea.
 - The machine is not the unit. One thread per idea per machine would give two parallel conversations whenever two machines are involved.
 - Two lines of thought on one idea are two ideas: propose a child idea instead of a second active thread.
