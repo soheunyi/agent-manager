@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import type { HubPeerRelay } from "./hubPeerRelay.ts";
 import { setupRelayChats, relayChatPane } from "./hubRelayChats.ts";
 import { HubActions } from "./hubActions.ts";
+import type { RemoteAuthority } from "./dispatch/remoteAuthority.ts";
 import { machineKey } from "../shared/machineIdentity.ts";
 import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, chmodSync } from "node:fs";
@@ -32,6 +33,9 @@ interface Device {
 }
 
 export class HubStore {
+  // Only a host explicitly wired to a dispatch authority can accept pulls.
+  // Neither enrollment for reporting nor enabling phone control opts in.
+  dispatch?: Pick<RemoteAuthority, "exchange">;
   // The registry owns this adapter. A standalone controller has no peer mail.
   peerRelay?: Pick<HubPeerRelay, "poll">;
   private readonly db: DatabaseSync;
