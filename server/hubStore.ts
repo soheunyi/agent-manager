@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import type { HubPeerRelay } from "./hubPeerRelay.ts";
 import { setupRelayChats, relayChatPane } from "./hubRelayChats.ts";
 import { machineKey } from "../shared/machineIdentity.ts";
 import { DatabaseSync } from "node:sqlite";
@@ -28,6 +29,8 @@ interface Device {
 }
 
 export class HubStore {
+  // The registry owns this adapter. A standalone controller has no peer mail.
+  peerRelay?: Pick<HubPeerRelay, "poll">;
   private readonly db: DatabaseSync;
   constructor(file: string, relayFile = ":memory:") {
     this.db = new DatabaseSync(file);
