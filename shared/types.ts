@@ -544,6 +544,8 @@ export interface AgentView {
     agentSessionKind?: string | null;
     /** Manager tokens found on the pane (am_role, am_parent, am_id), as herdr returned them. */
     tokens?: Record<string, string>;
+    /** Herdr `interactive_ready` (and not `launch_pending`); absent when Herdr does not report it. */
+    interactiveReady?: boolean;
   };
   /**
    * A herdr agent that exited recently (herdr no longer lists it). Shown from its registry record.

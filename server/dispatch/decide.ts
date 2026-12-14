@@ -6,6 +6,7 @@ import { evaluateUsage, shouldDowngradeHeavy, type UsageEvaluation } from "../..
 import { finalReplyFromTail, safeResumeSession } from "../health.ts";
 import { resumeArgs } from "../open.ts";
 import { herdrProduct } from "../snapshot.ts";
+import type { PaneRejection } from "../workerReadiness.ts";
 import type { DispatchedWorkerRow } from "./slots.ts";
 export const WORKER_KINDS = ["claude", "codex", "agy"] as const;
 export type WorkerKind = (typeof WORKER_KINDS)[number];
@@ -29,6 +30,21 @@ export class DispatchError extends Error {
   }
 }
 
+/**
+ * A pane that cannot be reused safely right now (draft, background work, not interactive).
+ * Raised before any input reaches the pane, so dispatch may try another idle pane.
+ */
+export class PaneRejectedError extends DispatchError {
+  readonly pane: string;
+  readonly reason: PaneRejection["code"];
+
+  constructor(pane: string, rejection: PaneRejection, code?: string) {
+    super(409, code ?? (rejection.code === "draft" || rejection.code === "unreadable_input" ? "worker_input_pending" : "worker_not_reusable"), rejection.detail);
+    this.pane = pane;
+    this.reason = rejection.code;
+  }
+}
+
 export interface DispatchTaskRef {
   id?: string;
   label?: string | null;
@@ -48,6 +64,10 @@ export interface DispatchSlot {
   waitingMessage?: boolean;
   /** A question, draft or unreadable input area prevents automatic reuse. */
   pendingUserInput?: boolean;
+  /** Set with `pendingUserInput` when Herdr readiness was checked: why this idle pane cannot be reused. */
+  unavailableReason?: string;
+  /** The input box holds a draft or cannot be read, so a cached tail may contain unsent text. */
+  composerUnsafe?: boolean;
   waitingMessages?: number;
   kind?: WorkerKind | string | null;
   model?: string | null;
@@ -285,6 +305,22 @@ export function isSlotAvailable(slot: DispatchSlot): boolean {
   if (slot.turnEnded === false) return false;
   if (slot.pendingUserInput || slot.waitingMessage || (slot.waitingMessages ?? 0) > 0) return false;
   return true;
+}
+
+/**
+ * Why an idle dispatched worker whose turn ended cannot take new work now, or null when it can
+ * or when no reason was recorded (a slot without Herdr readiness keeps the older rules).
+ */
+export function idleUnavailableReason(slot: DispatchSlot): string | null {
+  if (slot.dispatchStarted === false || slot.turnEnded === false) return null;
+  if (slot.state !== "idle" && slot.state !== "done") return null;
+  return slot.unavailableReason ?? null;
+}
+
+/** Reason text for an idle worker with unread messages waiting, or null when none wait. */
+export function waitingMessagesReason(slot: DispatchSlot): string | null {
+  const waiting = Math.max(slot.waitingMessages ?? 0, slot.waitingMessage ? 1 : 0);
+  return waiting > 0 ? `pane ${slot.pane} has ${waiting} unread message${waiting === 1 ? "" : "s"} waiting` : null;
 }
 
 /** Builds a cold/busy follow-up handoff block from the prior worker's summary and `git diff --stat` text. */
@@ -710,14 +746,18 @@ function decideDispatchCore(input: DecideDispatchInput, tierOut: { value?: Requi
   if (followUp) {
     const taskMeta = followUpSlot ? slotLastTaskMeta(followUpSlot) : null;
     // A cached turn-end tail can contain text still in the user's composer.
-    const previousSummary = followUpSlot?.pendingUserInput ? null : followUpSlot?.lastSummary ?? taskMeta?.summary;
+    // A readiness rejection for background work or unread messages leaves the reply usable.
+    const summaryUnsafe = Boolean(followUpSlot?.pendingUserInput &&
+      (followUpSlot.unavailableReason === undefined || followUpSlot.composerUnsafe));
+    const previousSummary = summaryUnsafe ? null : followUpSlot?.lastSummary ?? taskMeta?.summary;
     const summary = followUp.summary ?? previousSummary;
     const diffStat = followUp.diffStat ?? followUpSlot?.lastDiffStat ?? taskMeta?.diffStat ?? null;
     let reason: string = "follow-up";
     if (!followUpSlot || followUpSlot.state === "stopped") {
       reason = "prior worker stopped or missing";
     } else if (!isSlotAvailable(followUpSlot)) {
-      reason = `prior worker busy (${followUpSlot.state})`;
+      const why = idleUnavailableReason(followUpSlot);
+      reason = why ? `prior worker not reusable: ${why}` : `prior worker busy (${followUpSlot.state})`;
     } else if (followUpSlot.idleSince === null || Math.max(0, input.now - followUpSlot.idleSince) >= warmWindowMs) {
       reason = "cold follow-up (>= 15 min)";
     } else if (askedModel && followUpIdentity?.model !== askedModel) {
@@ -751,6 +791,20 @@ function decideDispatchCore(input: DecideDispatchInput, tierOut: { value?: Requi
       pane: chosen.pane,
       kind: targetKind,
       model: targetModel,
+      ...(handoff !== undefined ? { handoff } : {}),
+    };
+  }
+
+  // Never open a new pane while an idle worker exists. When the idle panes cannot be reused safely,
+  // defer and name each pane's reason. (The reviewed implementer's own pane does not count.)
+  const rejected = liveSlots
+    .filter(s => !(input.request.reviewImplementer && s.agentId === input.request.reviewImplementer))
+    .map(idleUnavailableReason)
+    .filter((why): why is string => why !== null);
+  if (rejected.length > 0 && !needsFreePane) {
+    return {
+      action: "queue",
+      reason: `no idle worker can be reused safely: ${rejected.join("; ")}`,
       ...(handoff !== undefined ? { handoff } : {}),
     };
   }
