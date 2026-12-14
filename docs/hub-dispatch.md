@@ -45,3 +45,28 @@ node scripts/check-hub-dispatch.ts local.json owner.json session.json
 Success returns a short JSON result with `checkOnly` set to true. The repository must contain the linked worktree, and the worktree must be inside the configured root after resolving symlinks. Use a clean, full checkout without an operation in progress. Transferred checkouts also need their detached commit, matching relay ref and original private receipt marker. An older receipt without directory identities requires a fresh, verified receive.
 
 A file can go stale after export. These inputs cannot prove live ownership, user authorization, role eligibility, available capacity or delivery. A future runner must authenticate the grant and recheck ownership and session identity at execution time. Never start a job solely from this diagnostic. No remote action API is enabled by it.
+
+## Local device protocol rehearsal
+
+The local draft adds `POST /device/dispatch/v1` to the private control listener. It returns 404 unless an operator explicitly injects a dispatch authority into the store. The server startup path never creates that authority. The read-only phone listener has no dispatch route. There is no live executor, credential installer or network enrollment route in this phase.
+
+The tests create two disposable databases, one for the authority and one for the runner's journal. They provide a trusted approval decision locally and inject a fake runner. To reproduce the checks on the laptop, run
+
+```sh
+npm test -- test/hub-dispatch- test/remote-dispatch-checkout.test.ts
+```
+
+Each enrollment is limited to a machine, workstream, CPU or emergency hub role, and specific executor and Herdr instances. The authority stores a hash of the separate runner credential. Requests require the trusted private proxy identity and a dispatch bearer. Browser, reporter and phone credentials cannot claim tasks. A device never supplies a filesystem path, flags, shell command or task brief.
+
+Every request has an operation, a runner reference and a strictly increasing sequence number. A retry uses a fresh sequence and the original task UUID and digest.
+
+| Operation | Effect |
+|---|---|
+| `poll` | Record hub receipt time and return at most one reserved ID and digest. |
+| `claim` | Recheck the reservation and grant. Release the task text once and clear it from the authority record. |
+| `begin` | After local preparation, recheck the exact grant, capacity, coordinator and owner. Deny stale claims after 45 seconds. |
+| `report` | Record a verified start identity, a pre-start rejection or an uncertain outcome. Repeating the same receipt is safe. |
+
+The policy must compare an independently approved digest, enrollment, current coordinator and generation, remaining workstream capacity, provider eligibility and current ownership under the authority transaction. An emergency hub transfer additionally requires the selected transfer and accepted generation. Ordinary hub jobs, cluster roles and implicit fallback to another machine are excluded.
+
+The runner records intent before an effect and keeps only the digest, task ID and receipt in its journal. A missing claim reply, an ambiguous start or a revoked in-flight runner keeps the checkout and its capacity reserved until trusted reconciliation. Cancellation before claim can free an unstarted reservation. A failed network call alone never proves a stop. A live rollout would need separately reviewed approval storage, enrollment, current local and remote slot accounting, a trusted transport and a real executor.

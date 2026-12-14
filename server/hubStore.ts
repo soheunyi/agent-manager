@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { HubActions } from "./hubActions.ts";
+import type { RemoteAuthority } from "./dispatch/remoteAuthority.ts";
 import { machineKey } from "../shared/machineIdentity.ts";
 import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, chmodSync } from "node:fs";
@@ -28,6 +29,9 @@ interface Device {
 }
 
 export class HubStore {
+  // Only a host explicitly wired to a dispatch authority can accept pulls.
+  // Neither enrollment for reporting nor enabling phone control opts in.
+  dispatch?: Pick<RemoteAuthority, "exchange">;
   private readonly db: DatabaseSync;
   private readonly actions: HubActions;
   constructor(file: string, actionConfig?: string) {
