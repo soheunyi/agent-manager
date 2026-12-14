@@ -14,8 +14,8 @@ const MAX_TRACKED_AGENTS = 512;
 const BINDING_CLEARED = "[Agent Manager] Context: binding=cleared (discard earlier workstream, idea, and coordinator context)";
 
 /**
- * Antigravity's PreInvocation hook can only inject visible userMessage bubbles, whereas
- * Claude Code and Codex inject hidden additionalContext. Suppress contextHeader for agy-app.
+ * Antigravity uses a fixed inbox notice. Keep workstream and agent names out
+ * of its system instructions and preserve compatibility with older visible hooks.
  */
 export function shouldEmitHookContext(source: string | null | undefined): boolean {
   return source !== "agy-app";

@@ -1,5 +1,5 @@
 // Antigravity PreInvocation hook tests: manifest shape, stdin validation, exact agy-app:<id>
-// inbox lookup, fail-open behavior, timeout handling, token hygiene, and once-only pickup.
+// inbox lookup, fail-open behavior, timeout handling, token hygiene, and non-consuming notifications.
 
 import { execFile } from "node:child_process";
 import fs from "node:fs";
@@ -93,6 +93,7 @@ describe("Antigravity PreInvocation plugin hook", () => {
       [JSON.stringify({ hookEventName: "PreInvocation" }), home],
       [JSON.stringify({ conversationId: "   " }), home],
       [JSON.stringify({ conversationId: 12345 }), home],
+      [JSON.stringify({ conversationId: "c1; echo unexpected" }), home],
       [JSON.stringify({ conversationId: "conv-1" }), noTokenHome],
     ];
     for (const [stdin, dir] of cases) {
@@ -141,11 +142,11 @@ describe("Antigravity PreInvocation plugin hook", () => {
     expect(r3.stdout + r3.stderr).not.toContain(token);
   }, SPAWN_TEST_TIMEOUT_MS);
 
-  it("fetches exact agy-app:<id> inbox, injects sender-labeled userMessage once, and returns {} on repeated invocations", async () => {
+  it("peeks at the exact inbox, emits a safe system notice and suppresses repeats", async () => {
     const token = "tok-never-leak-9876";
     const home = makeHome(token);
     const seen: Array<{ url: string; auth: string | undefined }> = [];
-    let unread =
+    const unread =
       "[Agent Manager] 1 message queued for you while you were idle. To reply, use the agent-manager skill (send) with the sender's ref.\n" +
       "- from Coordinator (ref w8:p1), 12/3/2026: MARKER-ONCE-42";
 
@@ -153,7 +154,6 @@ describe("Antigravity PreInvocation plugin hook", () => {
       seen.push({ url: req.url ?? "", auth: req.headers.authorization });
       res.writeHead(200, { "Content-Type": "application/json" });
       const text = unread;
-      unread = "";
       res.end(JSON.stringify({ agent: "agy-app:conv-abc", messages: text ? [{ from: "Coordinator", fromRef: "w8:p1", text: "MARKER-ONCE-42", sentAt: 1 }] : [], text }));
     });
 
@@ -163,13 +163,12 @@ describe("Antigravity PreInvocation plugin hook", () => {
     expect(first.stderr).toBe("");
     const parsedFirst = JSON.parse(first.stdout) as { injectSteps?: Array<Record<string, unknown>> };
     expect(parsedFirst).toEqual({
-      injectSteps: [{ userMessage: expect.stringContaining("MARKER-ONCE-42") }],
+      injectSteps: [{ systemMessage: { systemMessage: expect.stringContaining("--read conv-abc") } }],
     });
-    expect(parsedFirst.injectSteps![0]).not.toHaveProperty("systemMessage");
-    expect(parsedFirst.injectSteps![0]!.userMessage).toContain("from Coordinator (ref w8:p1)");
+    expect(first.stdout).not.toMatch(/userMessage|MARKER-ONCE-42|Coordinator|w8:p1/);
     expect(first.stdout + first.stderr).not.toContain(token);
 
-    // Repeated invocation on the same conversation gets {} because the message was already marked read.
+    // Repeated invocation on the same conversation gets {} even while the message remains unread.
     const second = await runPluginHook(
       JSON.stringify({ conversationId: "conv-abc", invocationNum: 2, hookEventName: "PreInvocation" }),
       { HOME: home, AM_PORT: String(srv.port) },
@@ -178,9 +177,13 @@ describe("Antigravity PreInvocation plugin hook", () => {
     expect(JSON.parse(second.stdout)).toEqual({});
     expect(second.stderr).toBe("");
 
+    const nextTurn = await runPluginHook(JSON.stringify({ conversationId: "conv-abc", invocationNum: 0 }),
+      { HOME: home, AM_PORT: String(srv.port) });
+    expect(JSON.parse(nextTurn.stdout)).toEqual(parsedFirst);
     expect(seen).toEqual([
-      { url: "/api/act/inbox?agent=agy-app%3Aconv-abc&context=1", auth: `Bearer ${token}` },
-      { url: "/api/act/inbox?agent=agy-app%3Aconv-abc&context=1", auth: `Bearer ${token}` },
+      { url: "/api/act/inbox?agent=agy-app%3Aconv-abc&peek=1", auth: `Bearer ${token}` },
+      { url: "/api/act/inbox?agent=agy-app%3Aconv-abc&peek=1", auth: `Bearer ${token}` },
+      { url: "/api/act/inbox?agent=agy-app%3Aconv-abc&peek=1", auth: `Bearer ${token}` },
     ]);
   });
 

@@ -127,7 +127,7 @@ it("tracks a move between same-named workstreams even when the header text is id
 });
 
 describe("inbox hook contextHeader delivery", () => {
-  it("injects contextHeader alone or combined with inbox text in Antigravity hook", async () => {
+  it("keeps context headers and sender text out of Antigravity system notices", async () => {
     const home = makeHome("tok-1");
     let turn = 0;
     const port = await startServer((_req, res) => {
@@ -146,7 +146,7 @@ describe("inbox hook contextHeader delivery", () => {
         res.end(
           JSON.stringify({
             agent: "agy-app:c1",
-            messages: [],
+            messages: [{ text: "private" }],
             text: "[Agent Manager] 1 message",
             contextHeader: '[Agent Manager] Context: workstream="AM" place=main coord=w8:p2 (already known; skip whoami)',
           }),
@@ -169,14 +169,13 @@ describe("inbox hook contextHeader delivery", () => {
       });
 
     const r1 = await runAgy(JSON.stringify({ conversationId: "c1" }));
-    expect(r1).toEqual({
-      injectSteps: [{ userMessage: '[Agent Manager] Context: workstream="AM" place=main coord=w8:p1 (already known; skip whoami)' }],
-    });
+    expect(r1).toEqual({});
 
     const r2 = await runAgy(JSON.stringify({ conversationId: "c1" }));
     expect(r2).toEqual({
-      injectSteps: [{ userMessage: '[Agent Manager] Context: workstream="AM" place=main coord=w8:p2 (already known; skip whoami)\n\n[Agent Manager] 1 message' }],
+      injectSteps: [{ systemMessage: { systemMessage: expect.stringContaining("--read c1") } }],
     });
+    expect(JSON.stringify(r2)).not.toMatch(/Context:|w8:p2|private|1 message/);
 
     const r3 = await runAgy(JSON.stringify({ conversationId: "c1" }));
     expect(r3).toEqual({});
