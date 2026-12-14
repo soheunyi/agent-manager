@@ -60,6 +60,7 @@ export function SearchTriageView({ workstreams, agents, triage: liveTriage, stre
   const fetchGate = useRef(createLatestOnly());
   const latestStartedTicket = useRef(0);
   const lastLiveAtTicket = useRef(0);
+  const lastLiveSessionIds = useRef<Set<string>>(new Set());
   const observedAtTicket = useRef<Map<string, number>>(new Map());
   const clearedAtTicket = useRef<Map<string, number>>(new Map());
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -103,6 +104,7 @@ export function SearchTriageView({ workstreams, agents, triage: liveTriage, stre
           const observedSnapshot = new Map(observedAtTicket.current);
           const clearedSnapshot = new Map(clearedAtTicket.current);
           const lastLiveSnapshot = lastLiveAtTicket.current;
+          const lastLiveIdsSnapshot = new Set(lastLiveSessionIds.current);
           for (const [sid, seenAt] of observedAtTicket.current) {
             if (seenAt < ticket) observedAtTicket.current.delete(sid);
           }
@@ -110,7 +112,16 @@ export function SearchTriageView({ workstreams, agents, triage: liveTriage, stre
             if (clearedAt < ticket) clearedAtTicket.current.delete(sid);
           }
           setFullTriage((prev) =>
-            mergeFetchedTriage(prev, t, liveTriageRef.current, ticket, observedSnapshot, clearedSnapshot, lastLiveSnapshot),
+            mergeFetchedTriage(
+              prev,
+              t,
+              liveTriageRef.current,
+              ticket,
+              observedSnapshot,
+              clearedSnapshot,
+              lastLiveSnapshot,
+              lastLiveIdsSnapshot,
+            ),
           );
         })
         .catch((err) => {
@@ -135,6 +146,7 @@ export function SearchTriageView({ workstreams, agents, triage: liveTriage, stre
     if (scope === "all") return;
     cancelPendingTriage();
     lastLiveAtTicket.current = 0;
+    lastLiveSessionIds.current.clear();
     observedAtTicket.current.clear();
     clearedAtTicket.current.clear();
     setFullTriage(null);
@@ -144,6 +156,7 @@ export function SearchTriageView({ workstreams, agents, triage: liveTriage, stre
     if (scope !== "all" || !liveTriage) return;
     const ticket = latestStartedTicket.current;
     lastLiveAtTicket.current = Math.max(lastLiveAtTicket.current, ticket);
+    lastLiveSessionIds.current = new Set(Object.keys(liveTriage.bySessionId));
     const next = retainLiveSessions(
       fullTriage,
       liveTriage,

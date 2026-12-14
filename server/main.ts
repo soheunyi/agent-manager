@@ -1013,6 +1013,7 @@ function transcriptRouteContext(): TranscriptRouteContext {
     getAgents: () => snapshot.agents,
     getWorkstreams: () => snapshot.workstreams ?? [],
     getIdeas: () => snapshot.ideas ?? [],
+    herdrFocusedAtByAgentKey,
     refresh,
     sendJson,
     readJson,

@@ -337,6 +337,7 @@ describe("SearchTriageView runtime effects", () => {
   const originalFetch = globalThis.fetch;
   let pendingTriageCalls: Array<Deferred<Response>>;
   let fetchUrls: string[];
+  let fetchBodies: Array<string | undefined>;
 
   beforeEach(() => {
     vi.useFakeTimers();
@@ -344,9 +345,11 @@ describe("SearchTriageView runtime effects", () => {
     setRuntimeFixtureForTest({ active: false, error: null, store: null });
     pendingTriageCalls = [];
     fetchUrls = [];
-    globalThis.fetch = vi.fn((input: string | URL | Request) => {
+    fetchBodies = [];
+    globalThis.fetch = vi.fn((input: string | URL | Request, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
       fetchUrls.push(url);
+      fetchBodies.push(typeof init?.body === "string" ? init.body : undefined);
       const d = deferred<Response>();
       pendingTriageCalls.push(d);
       return d.promise;
@@ -1688,5 +1691,276 @@ describe("SearchTriageView runtime effects", () => {
     expect(collectText(unlinkOld)).not.toContain("Idea chat A");
     expect(collectText(unlinkOld)).not.toContain("Mark read");
     mUnlink.unmount();
+  });
+
+  it("does not restore a stale link or wrong Mark read target when All sessions starts with missing triage, sees relink or empty unlink, drops triage, and resolves delayed first GET", async () => {
+    const flash = vi.fn();
+    const aLinked = sess("codex:A", "unread", {
+      agentKey: "codex-app:a",
+      unseenAssistant: true,
+      hasNew: true,
+      latestAssistantSeq: 5,
+      freshnessAt: NOW - 60_000,
+    });
+    const bLinked = sess("codex:B", "unread", {
+      agentKey: "codex-app:a",
+      unseenAssistant: true,
+      latestAssistantSeq: 9,
+      freshnessAt: NOW,
+    });
+    const delayedFirstGet: AttentionTriageSnapshot = {
+      revision: "r1",
+      lastIndexedAt: NOW - 10_000,
+      indexing: false,
+      byAgentKey: { "codex-app:a": aLinked },
+      bySessionId: { "codex:A": aLinked },
+      totalUnread: 1,
+      totalNew: 1,
+    };
+
+    // Case 1 (Relink after initial missing triage & empty cache):
+    const m1 = hookRuntime.mount<SearchTriageViewProps>(SearchTriageView, {
+      workstreams: WORKSTREAMS,
+      ideas: [],
+      agents: AGENTS,
+      triage: undefined,
+      now: NOW,
+      flash,
+    });
+    setAllSessionsCheckbox(m1.tree, true);
+    vi.advanceTimersByTime(0); // GET #1 starts while cache is empty and live triage is undefined
+    expect(fetchUrls).toHaveLength(1);
+
+    // Authoritative SSE relinks codex-app:a to codex:B, then live triage disappears again.
+    const slimRelink = slimTriageForWire({
+      revision: "r2",
+      lastIndexedAt: NOW,
+      indexing: false,
+      byAgentKey: { "codex-app:a": bLinked },
+      bySessionId: { "codex:B": bLinked },
+      totalUnread: 1,
+      totalNew: 0,
+    });
+    vi.advanceTimersByTime(500);
+    m1.rerender(makeProps(slimRelink, flash));
+    vi.advanceTimersByTime(500);
+    m1.rerender({ workstreams: WORKSTREAMS, ideas: [], agents: AGENTS, triage: undefined, now: NOW, flash });
+
+    // Delayed first GET resolves with stale codex:A linked to codex-app:a.
+    pendingTriageCalls[0]!.resolve(jsonResponse(delayedFirstGet));
+    await flushMicrotasks();
+
+    // Only ONE finished row (codex:B), codex:A is unlinked idle with no Mark read.
+    expect(collectText(m1.tree)).toContain("1 finished");
+    expect(collectText(m1.tree)).toContain("Mark all read (1)");
+    const rowB = findElement(m1.tree, (el) => el.type === "li" && el.key === "codex:B");
+    const rowA = findElement(m1.tree, (el) => el.type === "li" && el.key === "codex:A");
+    expect(rowB?.props.className).toBe("triage-session-item state-done");
+    expect(collectText(rowB)).toContain("Idea chat A");
+    expect(collectText(rowB)).toContain("Mark read");
+    expect(rowA?.props.className).toBe("triage-session-item state-idle");
+    expect(collectText(rowA)).toContain("codex:A");
+    expect(collectText(rowA)).not.toContain("Idea chat A");
+    expect(collectText(rowA)).not.toContain("Mark read");
+
+    // Triggering "Mark all read (1)" must target ONLY codex:B (never codex:A).
+    const markAllBtn = findElement(
+      m1.tree,
+      (el) => el.type === "button" && el.props.className === "triage-mark-btn",
+    );
+    expect(markAllBtn).not.toBeNull();
+    (markAllBtn!.props.onClick as () => void)();
+    await flushMicrotasks();
+    const markCallIdx = fetchUrls.findIndex((u) => u === "/api/triage/mark-read");
+    expect(markCallIdx).toBeGreaterThan(0);
+    const markPayload = JSON.parse(fetchBodies[markCallIdx]!) as { items: Array<{ sessionId: string }> };
+    expect(markPayload.items.map((x) => x.sessionId)).toEqual(["codex:B"]);
+    pendingTriageCalls[markCallIdx]!.resolve(jsonResponse({ updated: 1 }));
+    await flushMicrotasks();
+    m1.unmount();
+
+    // Case 2 (Authoritative empty unlink snapshot after initial missing triage & empty cache):
+    const m2 = hookRuntime.mount<SearchTriageViewProps>(SearchTriageView, {
+      workstreams: WORKSTREAMS,
+      ideas: [],
+      agents: AGENTS,
+      triage: undefined,
+      now: NOW,
+      flash,
+    });
+    setAllSessionsCheckbox(m2.tree, true);
+    vi.advanceTimersByTime(0); // starts next GET
+    const emptyGetIdx = fetchUrls.length - 1;
+    expect(fetchUrls[emptyGetIdx]).toBe("/api/triage");
+
+    const emptyLive: AttentionTriageSnapshot = {
+      revision: "r3-empty",
+      lastIndexedAt: NOW,
+      indexing: false,
+      byAgentKey: {},
+      bySessionId: {},
+      totalUnread: 0,
+      totalNew: 0,
+    };
+    vi.advanceTimersByTime(500);
+    m2.rerender(makeProps(emptyLive, flash));
+    vi.advanceTimersByTime(500);
+    m2.rerender({ workstreams: WORKSTREAMS, ideas: [], agents: AGENTS, triage: undefined, now: NOW, flash });
+
+    // Delayed first GET resolves with stale codex:A linked to codex-app:a -> must stay unlinked & idle.
+    pendingTriageCalls[emptyGetIdx]!.resolve(jsonResponse(delayedFirstGet));
+    await flushMicrotasks();
+
+    expect(collectText(m2.tree)).toContain("0 finished");
+    expect(collectText(m2.tree)).toContain("Mark all read (0)");
+    const rowAEmpty = findElement(m2.tree, (el) => el.type === "li" && el.key === "codex:A");
+    expect(rowAEmpty?.props.className).toBe("triage-session-item state-idle");
+    expect(collectText(rowAEmpty)).toContain("codex:A");
+    expect(collectText(rowAEmpty)).not.toContain("Idea chat A");
+    expect(collectText(rowAEmpty)).not.toContain("Mark read");
+    const markAllEmptyBtn = findElement(
+      m2.tree,
+      (el) => el.type === "button" && el.props.className === "triage-mark-btn",
+    );
+    expect(markAllEmptyBtn?.props.disabled).toBe(true);
+    m2.unmount();
+  });
+
+  it("keeps a finished linked Herdr chat with remembered focus idle when a fresh GET /api/triage starts during missing live triage", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "am-triage-herdr-focus-route-"));
+    try {
+      const reg = new Registry(path.join(dir, "registry.db"));
+      const codexDir = path.join(dir, "codex");
+      const claudeDir = path.join(dir, "claude");
+      fs.mkdirSync(path.join(codexDir, "2026", "12", "05"), { recursive: true });
+      fs.mkdirSync(claudeDir, { recursive: true });
+
+      const tUser = Date.parse("2026-12-05T10:00:01Z");
+      const tAsst = Date.parse("2026-12-05T10:00:02Z");
+      const tFocus = Date.parse("2026-12-05T10:05:00Z");
+      const tNow = Date.parse("2026-12-05T10:10:00Z");
+
+      fs.writeFileSync(
+        path.join(codexDir, "2026", "12", "05", "rollout-herdr-main.jsonl"),
+        [
+          JSON.stringify({ type: "session_meta", timestamp: "2026-12-05T10:00:00Z", payload: { id: "herdr-main", cwd: "/tmp/p" } }),
+          JSON.stringify({
+            type: "event_msg",
+            timestamp: new Date(tUser).toISOString(),
+            payload: { type: "item_completed", item: { id: "u1", type: "userMessage", content: [{ type: "text", text: "go" }] } },
+          }),
+          JSON.stringify({
+            type: "event_msg",
+            timestamp: new Date(tAsst).toISOString(),
+            payload: { type: "item_completed", item: { id: "a1", type: "agentMessage", content: [{ type: "text", text: "finished" }] } },
+          }),
+        ].join("\n") + "\n",
+      );
+
+      const herdrMain: AgentView = {
+        id: "id-herdr-main",
+        key: "herdr:pane-main",
+        source: "herdr",
+        kind: "codex",
+        title: "Herdr Main",
+        status: "done",
+        projects: [],
+        lastActivityAt: tAsst,
+        role: "user-interface",
+        roleNote: "",
+        parentKey: null,
+        parentSource: null,
+        herdr: {
+          paneId: "pane-main",
+          workspaceId: "w1",
+          tabId: "main",
+          name: "Herdr Main",
+          agentSession: "herdr-main",
+          focused: false,
+        },
+      };
+      const ws: WorkstreamView[] = [{ id: "ws", name: "ws", mainId: "id-herdr-main", threadIds: ["id-herdr-main"] }];
+      const herdrFocusedAtByAgentKey = new Map<string, number>([["herdr:pane-main", tFocus]]);
+
+      const indexer = new TranscriptIndexer(reg.transcripts, { codexDir, claudeDir, now: () => tNow });
+      await indexer.scanOnce();
+
+      // Exercise the real GET /api/triage route with herdrFocusedAtByAgentKey wired just like server/main.ts:transcriptRouteContext().
+      const readRouteTriage = async (): Promise<AttentionTriageSnapshot> => {
+        let statusCode = 0;
+        let payload: unknown = null;
+        const fakeReq = { method: "GET", url: "/api/triage" } as unknown as http.IncomingMessage;
+        const fakeRes = {} as unknown as http.ServerResponse;
+        const handled = await handleTranscriptRoute(
+          {
+            store: reg.transcripts,
+            indexer,
+            getAgents: () => [herdrMain],
+            getWorkstreams: () => ws,
+            herdrFocusedAtByAgentKey,
+            refresh: async () => undefined,
+            readJson: async () => ({}),
+            sendJson: (_res, status, data) => {
+              statusCode = status;
+              payload = data;
+            },
+            now: () => tNow,
+          },
+          fakeReq,
+          fakeRes,
+          new URL("http://127.0.0.1/api/triage"),
+          "GET",
+        );
+        expect(handled).toBe(true);
+        expect(statusCode).toBe(200);
+        return payload as AttentionTriageSnapshot;
+      };
+
+      const live = reg.transcripts.triageSnapshot([herdrMain], { herdrFocusedAtByAgentKey, now: tNow });
+      const fetched = await readRouteTriage();
+      expect(live.byAgentKey["herdr:pane-main"]!.unseenAssistant).toBe(false);
+      expect(fetched.byAgentKey["herdr:pane-main"]!.unseenAssistant).toBe(false);
+      expect(fetched.revision).toBe(live.revision);
+
+      const flash = vi.fn();
+      const mounted = hookRuntime.mount<SearchTriageViewProps>(SearchTriageView, {
+        workstreams: ws,
+        ideas: [],
+        agents: [herdrMain],
+        triage: slimTriageForWire(live),
+        now: tNow,
+        flash,
+      });
+
+      setAllSessionsCheckbox(mounted.tree, true);
+      vi.advanceTimersByTime(0);
+      expect(fetchUrls).toHaveLength(1);
+      pendingTriageCalls[0]!.resolve(jsonResponse(fetched));
+      await flushMicrotasks();
+
+      expect(collectText(mounted.tree)).toContain("0 finished");
+      expect(collectText(mounted.tree)).toContain("Mark all read (0)");
+      const rowBefore = findElement(mounted.tree, (el) => el.type === "li" && el.key === "codex:herdr-main");
+      expect(rowBefore?.props.className).toBe("triage-session-item state-idle");
+
+      // Live triage disappears, then a fresh GET /api/triage starts and succeeds while triage is still undefined.
+      vi.advanceTimersByTime(TRIAGE_REFETCH_MIN_MS);
+      mounted.rerender({ workstreams: ws, ideas: [], agents: [herdrMain], triage: undefined, now: tNow, flash });
+      vi.advanceTimersByTime(0);
+      expect(fetchUrls).toHaveLength(2);
+      pendingTriageCalls[1]!.resolve(jsonResponse(await readRouteTriage()));
+      await flushMicrotasks();
+
+      // Must stay idle (NOT turn green "done" or restore finished count / Mark read).
+      expect(collectText(mounted.tree)).toContain("0 finished");
+      expect(collectText(mounted.tree)).toContain("Mark all read (0)");
+      const rowAfter = findElement(mounted.tree, (el) => el.type === "li" && el.key === "codex:herdr-main");
+      expect(rowAfter?.props.className).toBe("triage-session-item state-idle");
+      expect(collectText(rowAfter)).not.toContain("Mark read");
+
+      mounted.unmount();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

@@ -382,7 +382,6 @@ export function retainLiveSessions(
   if (!live) return cached;
   const liveEntries = Object.entries(live.bySessionId);
   if (!cached) {
-    if (liveEntries.length === 0 && Object.keys(live.byAgentKey).length === 0) return cached;
     if (onTouched) {
       for (const [sid] of liveEntries) onTouched(sid);
     }
@@ -447,6 +446,7 @@ export function mergeFetchedTriage(
   observedAtTicket: ReadonlyMap<string, number>,
   clearedAtTicket?: ReadonlyMap<string, number>,
   lastLiveAtTicket?: number,
+  lastLiveSessionIds?: ReadonlySet<string>,
 ): AttentionTriageSnapshot {
   const bySessionId: Record<string, SessionAttentionView> = { ...fetched.bySessionId };
   if (prev) {
@@ -469,15 +469,32 @@ export function mergeFetchedTriage(
     }
   }
   if (live) {
+    for (const [sid, att] of Object.entries(bySessionId)) {
+      if (!(sid in live.bySessionId) || (att.agentKey && live.byAgentKey[att.agentKey]?.sessionId !== sid)) {
+        bySessionId[sid] = clearOmittedSession(att);
+      }
+    }
     for (const [sid, att] of Object.entries(live.bySessionId)) {
       bySessionId[sid] = att;
     }
     return { ...live, bySessionId };
   }
   // Live triage is currently absent: preserve the last coherent live metadata (byAgentKey,
-  // lastIndexedAt, indexing, revision) when SSE ran at or after this delayed GET started, and
-  // reconcile byAgentKey and aggregate counts with the merged bySessionId.
+  // lastIndexedAt, indexing, revision) when SSE ran at or after this delayed GET started.
+  // Any fetched row absent from that newer slim live snapshot was omitted by slim SSE and must be
+  // normalized via clearOmittedSession so stale links/flags are never restored (even when the cache
+  // was initially empty during loading).
   const usePrevLiveMeta = Boolean(prev && lastLiveAtTicket !== undefined && lastLiveAtTicket >= resolvedTicket);
+  if (usePrevLiveMeta) {
+    for (const [sid, att] of Object.entries(bySessionId)) {
+      const inNewerLive = lastLiveSessionIds
+        ? lastLiveSessionIds.has(sid)
+        : (observedAtTicket.get(sid) ?? -1) >= resolvedTicket;
+      if (!inNewerLive) {
+        bySessionId[sid] = clearOmittedSession(att);
+      }
+    }
+  }
   const metaSource = usePrevLiveMeta ? prev! : fetched;
   const byAgentKey: Record<string, SessionAttentionView> = {};
   for (const [agentKey, att] of Object.entries(metaSource.byAgentKey)) {
@@ -490,9 +507,10 @@ export function mergeFetchedTriage(
       byAgentKey[agentKey] = att;
     }
   }
-  for (const att of Object.values(bySessionId)) {
-    if (att.agentKey) {
-      byAgentKey[att.agentKey] = att;
+  // Enforce one valid agent join via byAgentKey per row so no two rows can share an agentKey.
+  for (const [sid, att] of Object.entries(bySessionId)) {
+    if (att.agentKey && byAgentKey[att.agentKey]?.sessionId !== sid) {
+      bySessionId[sid] = clearOmittedSession(att);
     }
   }
   let totalUnread = 0;
