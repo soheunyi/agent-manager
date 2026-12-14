@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { HubActions } from "./hubActions.ts";
 import { machineKey } from "../shared/machineIdentity.ts";
 import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, chmodSync } from "node:fs";
@@ -28,8 +29,10 @@ interface Device {
 
 export class HubStore {
   private readonly db: DatabaseSync;
-  constructor(file: string) {
+  private readonly actions: HubActions;
+  constructor(file: string, actionConfig?: string) {
     this.db = new DatabaseSync(file);
+    this.actions = new HubActions(this.db, actionConfig);
     this.db.exec(`
       PRAGMA busy_timeout=2500;
       PRAGMA foreign_keys=ON;
@@ -82,13 +85,28 @@ export class HubStore {
       this.db.prepare("DELETE FROM grants WHERE machine=?" + filter).run(...args);
       this.db.prepare(`UPDATE commands SET state='revoked',text=NULL,updated=? WHERE machine=? AND state IN ('queued','waiting')` + filter)
         .run(Date.now(), ...args);
-      if (phone === undefined) this.db.prepare("DELETE FROM devices WHERE machine=?").run(machine);
+      if (phone === undefined) {
+        this.actions.revoke(machine);
+        this.db.prepare("DELETE FROM devices WHERE machine=?").run(machine);
+      }
     });
   }
 
   private device(token: string) {
     if (!/^amd_[a-f0-9]{64}$/.test(token)) return;
     return this.db.prepare("SELECT machine FROM devices WHERE digest=?").get(hash(token))?.machine as string | undefined;
+  }
+
+  requestAction(token: string, machine: string, name: string, id: string) {
+    if (!machine || this.device(token) !== machine) throw new Error("Invalid device");
+    return this.write(() => this.actions.request(machine, name, id));
+  }
+
+  decideAction(phone: string, machine: string, id: string, approve: boolean) {
+    if (!this.db.prepare("SELECT 1 FROM grants WHERE phone=? AND machine=?").get(phone, machine)) {
+      throw new Error("No access");
+    }
+    return this.actions.decide(machine, id, phone, approve);
   }
 
   private expire(now: number) {
@@ -128,6 +146,7 @@ export class HubStore {
     if (!rows.length) throw new Error("No access");
     return rows.map(row => ({
       machine: row.machine, received: row.received, offline: row.received === null || now - row.received >= offlineMs,
+      actions: this.actions.recent(row.machine, now),
       agents: this.agents(row.agents).map(agent => ({
         ...agent, key: machineKey(row.machine, agent.provider + ":" + agent.session),
       })),
