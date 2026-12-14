@@ -4,6 +4,9 @@ These changes are opt-in. Prepare the [read-only hub](hub-base.md) first.
 Use only after the operator approves deployment. Keep port 7777 private to
 the desktop Mac. Never expose these services with Funnel.
 
+For optional device requests that need a phone decision, see
+[named actions](hub-actions.md).
+
 ## Access boundaries
 
 The desktop control token is valid only on the desktop listener. Phone

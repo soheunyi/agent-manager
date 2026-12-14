@@ -109,6 +109,11 @@ export class HubActions {
       if (existing.machine !== machine || existing.name !== name) throw new Error("Conflicting request");
       return this.status(machine, id);
     }
+    // Keep old UUIDs so replaying a request can never repeat an external effect.
+    // At capacity stop accepting new IDs instead of discarding replay protection.
+    if (this.db.prepare("SELECT 1 FROM action_requests WHERE machine=? LIMIT 1 OFFSET 9999").get(machine)) {
+      throw new Error("Machine action audit capacity reached");
+    }
     const item = configuredAction(machine, name, this.config);
     const pending = this.db.prepare("SELECT count(*) AS n FROM action_requests WHERE machine=? AND state='pending'").get(machine);
     if (Number(pending?.n) >= 8) throw new Error("Too many pending requests");
@@ -133,14 +138,22 @@ export class HubActions {
   // Show the human a bounded description of the exact pinned action. This is
   // separate from the device response, which contains no hub-only targets.
   forPhone(machine: string, now: number) {
-    return this.recent(machine, now).map(row => {
+    // Status polls must not acquire a write lock. Claims and requests still
+    // persist timeouts before making any decision.
+    const rows = this.db.prepare(`SELECT id,name,kind,created,result,
+      CASE WHEN state='pending' AND created<=? THEN 'expired'
+           WHEN state='running' AND updated<=? THEN 'uncertain'
+           ELSE state END AS state
+      FROM action_requests WHERE machine=? ORDER BY (state='pending' AND created>?) DESC, created DESC LIMIT 16`)
+      .all(now - 300000, now - 60000, machine, now - 300000);
+    return rows.map(row => {
       if (row.state !== "pending") return row;
       try {
         const item = configuredAction(machine, String(row.name), this.config);
         const saved = this.db.prepare("SELECT digest FROM action_requests WHERE id=?").get(row.id!);
         if (saved?.digest === stamp(item)) {
           const target = item.kind === "github.pr" ? item.repo + "#" + item.number :
-            item.kind === "browser.open" ? new URL(item.url).origin :
+            item.kind === "browser.open" ? item.url :
             item.alias + " · " + path.basename(item.script) + " · SHA-256 " + item.sha256;
           return { ...row, target };
         }

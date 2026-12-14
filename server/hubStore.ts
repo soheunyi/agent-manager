@@ -178,11 +178,14 @@ export class HubStore {
   queue(phone: string, machine: string, command: HubCommand, now = Date.now()) {
     return this.write(() => {
       this.expire(now);
-      const host = this.view(phone, now).find(item => item.machine === machine);
-      const agent = host?.agents.find(a => a.pane === command.pane);
+      const device = this.db.prepare("SELECT d.* FROM devices d JOIN grants USING(machine) WHERE phone=? AND machine=?")
+        .get(phone, machine) as unknown as Device | undefined;
+      if (!device) throw new Error("No access");
+      const offline = device.received === null || now - device.received >= offlineMs;
+      const agent = this.agents(device.agents).find(a => a.pane === command.pane);
       const message = command.action === "send" && (agent?.provider === "codex-app" || agent?.provider === "claude-app") &&
         agent.pane === agent.provider + ":" + agent.session;
-      if (!agent || (host?.offline && !message) || !uniqueId.test(command.id) || typeof command.id !== "string" ||
+      if (!agent || (offline && !message) || !uniqueId.test(command.id) || typeof command.id !== "string" ||
           agent.session !== command.session || agent.revision !== command.revision ||
           !allowed(agent, command.action) || (command.action === "send" ? !validText(command.text) : command.text !== undefined)) {
         throw new Error("Invalid or stale request");

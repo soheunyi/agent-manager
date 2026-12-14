@@ -50,3 +50,18 @@ and bounded result. Secrets, raw command output and browser URLs are not
 stored in the audit record. A configuration change invalidates pending
 approval. Removing a device cancels its pending requests. A claimed action
 may finish even if the device disconnects or a grant is later revoked.
+
+The approving phone sees the configured HTTPS address including the path.
+Use paths that contain no secrets. The device sees only the action name,
+kind and bounded status. Each machine can have eight pending requests and
+10,000 recorded request IDs. At capacity, new IDs are refused. Old IDs
+remain available for checking results, including after a client loses a
+reply. Do not clear the audit table to make room, since it prevents repeats.
+
+## Test the phone controls locally
+
+Run `node scripts/verify-hub-browser.mjs` separately from `npm test`.
+It uses a temporary browser profile, synthetic data and a loopback server.
+It checks sign-in and control at four widths and simulates a denial.
+The default is Google Chrome in /Applications on macOS. Set `CHROME_BIN`
+to the full path of another compatible Chrome executable if needed.
