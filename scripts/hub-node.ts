@@ -1,24 +1,36 @@
+import { desktopCommand, desktopReport, desktopViews } from "../server/hubDesktop.ts";
 import fs from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { collectReports, executeCommand, localPanes } from "../server/hubNode.ts";
-import { machineName, type HubReceipt, type HubCommand } from "../shared/hubProtocol.ts";
+import { machineName, type HubAgent, type HubReceipt, type HubCommand } from "../shared/hubProtocol.ts";
 
-const [host, machine, file, flag, ...extra] = process.argv.slice(2);
+const [host, machine, file, ...flags] = process.argv.slice(2);
 if (!host || !/^[a-z0-9-]+\.[a-z0-9-]+\.ts\.net$/.test(host) || !machine || !machineName.test(machine) ||
-    !file || extra.length || (flag && flag !== "--share-approval-prompts")) {
-  console.error("Usage: hub-node.ts HUB_DNS MACHINE TOKEN_FILE [--share-approval-prompts]");
+    !file || flags.some(f => !["--desktop","--share-approval-prompts"].includes(f))) {
+  console.error("Usage: hub-node.ts HUB_DNS MACHINE TOKEN_FILE [--desktop] [--share-approval-prompts]");
   process.exit(2);
 }
 const stat = fs.lstatSync(file);
 if (!stat.isFile() || stat.uid !== process.getuid?.() || (stat.mode & 0o077)) throw new Error("Private device file required");
 const token = fs.readFileSync(file, "utf8").trim();
 if (!/^amd_[a-f0-9]{64}$/.test(token)) throw new Error("Invalid device credential");
-const io = localPanes(undefined, Boolean(flag));
+const io = localPanes(undefined, flags.includes("--share-approval-prompts"));
 let receipts: HubReceipt[] = [];
 let failures = 0;
 for (;;) {
   try {
-    const agents = await collectReports(io);
+    const desktop = flags.includes("--desktop");
+    const agents: HubAgent[] = await collectReports(io).catch(error => {
+      if (!desktop) throw error;
+      return [];
+    });
+    if (desktop) {
+      for (const view of await desktopViews()) {
+        if (agents.length >= 256) break;
+        const report = desktopReport(view);
+        if (report) agents.push(report);
+      }
+    }
     const response = await fetch("https://" + host + ":8443/device/poll", {
       method: "POST", redirect: "error", signal: AbortSignal.timeout(10000),
       headers: { "content-type": "application/json", authorization: "Bearer " + token },
@@ -28,7 +40,11 @@ for (;;) {
     const data = await response.json() as { machine: string; commands: HubCommand[] };
     if (data.machine !== machine || !Array.isArray(data.commands)) throw new Error("Unexpected machine");
     receipts = [];
-    for (const command of data.commands) receipts.push(await executeCommand(io, command, agents));
+    for (const command of data.commands) {
+      if (desktop && agents.some(a => a.pane === command.pane && a.provider.endsWith("-app"))) {
+        receipts.push(await desktopCommand(command, await desktopViews()));
+      } else receipts.push(await executeCommand(io, command, agents));
+    }
     if (failures) console.log("Hub connection restored.");
     failures = 0;
   } catch {

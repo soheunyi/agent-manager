@@ -119,7 +119,7 @@ export class HubStore {
         throw new Error("Invalid or stale request");
       }
       if (this.db.prepare(`SELECT 1 FROM commands WHERE machine=? AND pane=? AND session=? AND revision=?
-          AND state IN ('queued','claimed','submitted','uncertain')`).get(machine, agent.pane, agent.session, agent.revision)) {
+          AND state IN ('queued','claimed','submitted','uncertain','buffered') AND (created>? OR action IN ('approve','stop'))`).get(machine, agent.pane, agent.session, agent.revision, now - commandMs)) {
         throw new Error("Already requested");
       }
       this.db.prepare("INSERT INTO commands VALUES(?,?,?,?,?,?,?,?,?,'queued',?)")
@@ -140,7 +140,7 @@ export class HubStore {
       if (clean.length !== byPane.size) throw new Error("Duplicate pane");
       this.expire(now);
       for (const receipt of receipts) {
-        if (!uniqueId.test(receipt.id) || !["submitted", "stale", "failed", "uncertain"].includes(receipt.result)) {
+        if (!uniqueId.test(receipt.id) || !["submitted", "stale", "failed", "uncertain", "buffered"].includes(receipt.result)) {
           throw new Error("Invalid receipt");
         }
         this.db.prepare("UPDATE commands SET state=?,updated=? WHERE machine=? AND id=? AND state IN ('claimed','uncertain')")

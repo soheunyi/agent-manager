@@ -89,3 +89,27 @@ and prevents delivery of unclaimed commands. Already claimed commands can
 still run. To disable control, stop the reporters, remove the dedicated
 Serve mapping with `tailscale serve --https=8443 off`, remove the control
 flag and use the approved hub service restart procedure.
+
+## Desktop reports and local delivery
+
+Add `--desktop` on the laptop to read recent Codex, Claude and Antigravity
+sessions locally. Reports include provider, session ID, status and a revision
+digest. Titles, worktree paths, drafts, transcripts and model settings stay
+local. Up to 256 agents fit in a poll, with panes first and recent top-level
+desktop chats next. Open uses the laptop's native provider link. The current
+Antigravity integration supports Open only.
+
+For Codex and Claude use the matching laptop inbox hook from this revision.
+The node first tries direct delivery to a loaded Codex session. If the owner
+is unavailable, or for Claude sessions with a known CLI ID, a private local
+buffer holds the instruction for the session's prompt hook. A wake carries
+no instruction text. The phone distinguishes buffered messages from submitted
+commands. The hook can consume messages once, for up to 24 hours. Expiration
+is checked on pickup and old entries are purged on the next write. No offline
+registry is created.
+
+Machine-key rehearsals are deliberately separate from startup. On the laptop
+run `node scripts/check-machine-migration.ts laptop` to create synthetic agents
+in memory, assign machine-qualified keys, and undo the mapping. The migration
+rejects disk databases. The existing registry and its uniqueness constraints
+are unchanged. Activating a migrated registry is a separate decision.

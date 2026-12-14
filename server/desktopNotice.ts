@@ -48,6 +48,19 @@ export async function sendClaudeNotice(
   messageId: number,
   directory = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude"), "sessions"),
 ): Promise<string> {
+  return writeClaudeFrame(hostId, cliId, inboxNotice(messageId), directory);
+}
+
+export async function wakeBufferedPhoneMail(app: "claude" | "codex", hostId: string, hookSession: string) {
+  const notice = "[Agent Manager] Check the local hook context for a phone instruction. If absent, take no action.";
+  if (app === "codex") {
+    await run("codex", ["queue", "--thread", hostId, "--message", notice], { timeout: 8000 });
+  } else {
+    await writeClaudeFrame(hostId, hookSession, notice, path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude"), "sessions"));
+  }
+}
+
+async function writeClaudeFrame(hostId: string, cliId: string | null, content: string, directory: string) {
   const peers: ClaudePeer[] = [];
   for (const name of await fs.readdir(directory)) {
     if (!/^\d+\.json$/.test(name)) continue;
@@ -66,7 +79,7 @@ export async function sendClaudeNotice(
   if (peers.length !== 1) throw new Error(peers.length ? "multiple Claude sessions match this chat" : "no live Claude inbox for this chat");
   const peer = peers[0]!;
   // Include the receiver's session ID so Claude can reject a notice if the socket path is reused.
-  const frame = { type: "user", session_id: peer.sessionId, from: "Agent Manager", message: { role: "user", content: inboxNotice(messageId) } };
+  const frame = { type: "user", session_id: peer.sessionId, from: "Agent Manager", message: { role: "user", content } };
   await new Promise<void>((resolve, reject) => {
     const socket = net.createConnection(peer.messagingSocketPath!);
     socket.setTimeout(2000, () => socket.destroy(new Error("Claude inbox write timed out")));

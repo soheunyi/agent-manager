@@ -51,14 +51,16 @@ function show(host) {
         } catch { statusLine.textContent = "Delivery unknown. Check the pane before retrying."; }
       };
     }
-    if (["done","idle"].includes(agent.status)) {
+    const app = agent.provider.endsWith("-app");
+    if (app) button("open","Open on machine");
+    if (app ? agent.provider !== "agy-app" : ["done","idle"].includes(agent.status)) {
       const input = add(card,"textarea","");
       input.setAttribute("aria-label","Instruction for " + agent.pane);
       input.maxLength = 4000;
       button("send","Send instruction",input);
     }
     if (agent.status === "blocked" && agent.approval) button("approve","Approve once");
-    if (["working","blocked"].includes(agent.status)) button("stop","Stop turn");
+    if (!app && ["working","blocked"].includes(agent.status)) button("stop","Stop turn");
   }
 }
 async function refresh() {
