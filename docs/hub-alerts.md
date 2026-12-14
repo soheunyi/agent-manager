@@ -12,6 +12,7 @@ file. Replace the example values locally. Never commit the file.
   "clusters": [
     {"alias": "my-cluster", "fingerprint": "SHA256:replace-with-verified-host-key-fingerprint"}
   ],
+  "alertMachines": ["laptop"],
   "pushEnabled": true,
   "webhookUrl": "https://example.invalid/private-phone-notification-endpoint",
   "webhookSecret": "replace-with-a-hub-local-signing-secret"
@@ -35,6 +36,12 @@ bounded at 24 hours. Outages longer than that or late accounting outside
 the query window can leave gaps. Failed polls and wholly unreadable responses retain the
 last successful record. Mixed accounting responses keep readable rows
 and log the number skipped. The hub uses its own receipt time for retention.
+
+With scoped device reporting enabled, alertMachines explicitly opts machines
+into notifications for blocked panes and unread Codex desktop replies.
+Omit it to ignore remote device events. Only reports fresher than 45 seconds
+are used. The hub qualifies session revisions by machine and never sends
+approval text or device identifiers to the webhook.
 
 Use an empty clusters array for phone alerts alone. Omit pushEnabled or set
 it to false to record jobs without sending anything. Invalid settings disable
