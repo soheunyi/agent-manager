@@ -23,6 +23,17 @@ export interface HubCommand {
   text?: string;
 }
 
+export interface HubPeerMessage {
+  id: string;
+  pane: string;
+  text: string;
+  sourceIdea: string;
+  sourceName: string;
+  chain: string | null;
+  noReply: boolean;
+  wake: boolean;
+}
+
 export interface HubReceipt {
   id: string;
   result: "submitted" | "stale" | "failed" | "uncertain" | "buffered";

@@ -27,6 +27,31 @@ function show(host) {
   add(main,"h2",host.machine + (host.offline ? " · offline" : " · online"));
   add(main,"small",host.received ? "Last report " + new Date(host.received).toLocaleString() : "Awaiting first report");
   for (const item of host.recent) add(main,"p",item.pane + " · " + item.action + " · " + item.state);
+  for (const route of host.ideas ?? []) {
+    const card = add(main,"article","");
+    add(card,"h3","Idea " + route.idea);
+    add(card,"small","Active chat · " + route.pane);
+    const input = add(card,"textarea","");
+    input.setAttribute("aria-label","Message to idea " + route.idea);
+    input.maxLength = 4000;
+    const send = add(card,"button","Message idea");
+    let attempt;
+    send.onclick = async () => {
+      const text = input.value.trim();
+      if (!text) return;
+      if (!attempt || attempt.text !== text) attempt = { id:crypto.randomUUID(),idea:route.idea,text };
+      send.disabled = true;
+      try {
+        const response = await fetch(root + "idea-messages",{method:"POST",redirect:"error",
+          headers:{"Content-Type":"application/json","X-AM-Control":"1"},body:JSON.stringify(attempt)});
+        if (!response.ok) throw Error();
+        input.value = "";
+        attempt = undefined;
+        statusLine.textContent = "Queued for the idea’s active chat.";
+      } catch { statusLine.textContent = "Delivery unconfirmed. Retry this message to check."; }
+      finally { send.disabled = false; }
+    };
+  }
   for (const action of host.actions ?? []) {
     const panel = add(main,"article","");
     add(panel,"small","Hub action requested by " + host.machine);

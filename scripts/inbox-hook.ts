@@ -36,14 +36,16 @@ async function main(): Promise<void> {
   const afterTool = app === "codex" && event === "PostToolUse";
   if (event !== "UserPromptSubmit" && !afterTool) return;
   const reply = await regularInbox(input.session_id, afterTool).catch(() => ({} as InboxReply));
-  let local = "";
-  if (fs.existsSync(path.join(os.homedir(), ".config", "agent-manager", "node", "mail.db"))) {
+  const local: string[] = [];
+  for (const name of ["mail.db", "peer-mail.db"]) {
+    const file = path.join(os.homedir(), ".config", "agent-manager", "node", name);
+    if (!fs.existsSync(file)) continue;
     try {
       const { pickupMail } = await import("../server/hubMail.ts");
-      local = pickupMail(app, input.session_id);
-    } catch { /* Continue regular inbox delivery. */ }
+      local.push(pickupMail(app, input.session_id, file));
+    } catch { /* Continue other inbox deliveries. */ }
   }
-  const combined = [afterTool ? "" : reply.contextHeader, reply.text, local]
+  const combined = [afterTool ? "" : reply.contextHeader, reply.text, ...local]
     .map((s) => (typeof s === "string" ? s.trim() : ""))
     .filter(Boolean)
     .join("\n\n");

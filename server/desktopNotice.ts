@@ -52,7 +52,14 @@ export async function sendClaudeNotice(
 }
 
 export async function wakeBufferedPhoneMail(app: "claude" | "codex", hostId: string, hookSession: string) {
-  const notice = "[Agent Manager] Check the local hook context for a phone instruction. If absent, take no action.";
+  return wakeBufferedMail(app, hostId, hookSession, "[Agent Manager] Check the local hook context for a phone instruction. If absent, take no action.");
+}
+
+export async function wakeBufferedPeerMail(app: "claude" | "codex", hostId: string, hookSession: string) {
+  return wakeBufferedMail(app, hostId, hookSession, "[Agent Manager] A peer message is in your local hook context.");
+}
+
+async function wakeBufferedMail(app: "claude" | "codex", hostId: string, hookSession: string, notice: string) {
   if (app === "codex") {
     await run("codex", ["queue", "--thread", hostId, "--message", notice], { timeout: 8000 });
   } else {

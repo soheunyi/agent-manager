@@ -100,6 +100,20 @@ still run. To disable control, stop the reporters, remove the dedicated
 Serve mapping with `tailscale serve --https=8443 off`, remove the control
 flag and use the approved hub service restart procedure.
 
+## Messages to a relayed idea
+
+After the local operator binds a chat in [the relay workflow](hub-plan.md#54-idea-threads-in-a-relay), the control page shows **Message idea** under the machine that owns that chat. Use this control for an idea-addressed message. The regular chat card addresses that particular chat directly, including after another chat takes over the idea.
+
+The hub saves the destination machine and chat when it accepts the message. A later handoff leaves queued messages with their original recipient. Idea messages can wait at the hub across an offline period. Removing the machine grant revokes waiting messages. Once the device buffers a message locally, the local hook’s existing 24-hour pickup window applies.
+
+Run the desktop reporter on each participating machine, including the hub when it hosts the receiving chat. Install the matching inbox hook from a full checkout on each machine using the procedure below.
+
+### Peer messages to a relayed chat
+
+Use the hub’s normal peer-send operation to address an idea in its workstream. On participating receivers, add `--peer-mail` to the desktop reporter command and install the matching Codex or Claude hook from the full checkout. The reporter polls a separate device endpoint using its own enrollment. The hub pins each exchange to the receiving chat and the enrollment that existed when the message was accepted. An older reporter continues to handle its ordinary phone commands.
+
+A passive peer message waits for normal hook pickup. A wake-enabled message can trigger a local notice only after the hub reserves its wake budget or a user releases a held exchange. A held exchange whose chat changed requires inspection. The peer inbox keeps its own private file, separate from phone instructions. An interrupted delivery uses the device’s receipt log to suppress duplicate insertion and wake attempts. A buffered acknowledgment confirms local storage. Actual pickup happens when the receiving chat’s hook runs.
+
 ## Desktop reports and local delivery
 
 Add `--desktop` on the laptop to read recent Codex, Claude and Antigravity
