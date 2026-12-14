@@ -1,0 +1,469 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent Manager architecture</title>
+<meta name="claude:search" content="An interactive architecture explainer for a local agent manager: a system diagram of desktop chats, a Node server and terminal panes, where buttons light up each data flow with numbered steps. Below it, bars show where the code lives, followed by the storage tables, agent identity rules, design rules and weak spots. Reads like an engineering design doc or a system map.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Libre+Franklin:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffe3dc,#1c1512);--band:light-dark(#ffd3c7,#271d19);--ink:light-dark(#1a1817,#f5e9e4);--muted:light-dark(#5e504b,#c4b3ad);--line:light-dark(#8c7771,#8a756f);--box:light-dark(#fff8f5,#2b211d);--box2:light-dark(#f2cfc5,#40312b);--teal:light-dark(#0d7680,#5fbec6);--tealbg:light-dark(#cde7e8,#15393d);--acc:light-dark(#990f3d,#ff7096);--font:"Libre Franklin",system-ui,-apple-system,"Segoe UI",sans-serif;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+html{scroll-padding-top:24px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16.5px/1.55 var(--font);overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,56px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.alt{background:var(--band)}
+.w{max-width:1240px;margin-inline:auto}
+h1{font:800 clamp(34px,5vw,52px)/1.05 var(--font);margin:6px 0 14px}
+h2{font:800 clamp(24px,3vw,32px)/1.12 var(--font);margin:0 0 12px;max-width:30ch}
+h3{font:800 19px/1.25 var(--font);margin:0 0 8px}
+p{max-width:70ch}
+a{color:var(--teal)}
+code{font:.86em var(--mono);background:var(--box);padding:1px 5px;border-radius:4px;overflow-wrap:anywhere}
+.meta{color:var(--muted);font-size:14px;margin:0}
+.lead{font-size:clamp(17px,1.6vw,19.5px);max-width:66ch;margin:0}
+.scroll{overflow-x:auto}
+nav.scroll{display:flex;gap:22px;border-top:1px solid color-mix(in srgb,var(--ink) 20%,transparent);margin-top:26px}
+nav.scroll a{flex:none;color:var(--ink);font-weight:600;text-decoration:none;padding:12px 0}
+nav.scroll a:hover{color:var(--acc)}
+#flows{display:flex;flex-wrap:wrap;gap:8px;margin:4px 0 16px}
+#flows button{font:700 15px/1.2 var(--font);color:var(--ink);background:transparent;border:1.5px solid var(--ink);border-radius:10px;padding:7px 14px;min-height:44px;cursor:pointer;text-align:left}
+#flows button span{display:block;font-weight:400;font-size:13px;color:var(--muted)}
+#flows button[aria-pressed=true]{background:var(--acc);border-color:var(--acc);color:var(--bg)}
+#flows button[aria-pressed=true] span{color:var(--bg)}
+#flows button:focus-visible,nav a:focus-visible{outline:3px solid var(--teal);outline-offset:2px}
+figure{margin:0}
+#dia{display:block;width:100%;min-width:900px;height:auto}
+figcaption{color:var(--muted);font-size:14px;margin-top:6px}
+.hint{display:none}
+@media(max-width:960px){.hint{display:inline}}
+#dia text{font-family:var(--font)}
+.ctr rect{fill:none;stroke:var(--ink);stroke-opacity:.32;stroke-width:1.5}
+.ctr .h{font-weight:800;font-size:16px;fill:var(--ink)}
+.ctr .hs{font-size:13px;fill:var(--muted)}
+.node .b{fill:var(--box);stroke:var(--line);stroke-width:1.2}
+.node .t{font-weight:700;font-size:15px;fill:var(--ink);text-anchor:middle}
+.node .s{font-size:12.5px;fill:var(--muted);text-anchor:middle}
+.node.db .b{fill:var(--tealbg);stroke:var(--teal);stroke-width:1.6}
+.node .rim{fill:none;stroke:var(--teal);stroke-width:1.6}
+.node.dash .b{fill:none;stroke-dasharray:5 4}
+.node .cell{fill:var(--box2)}
+.node.on .b{stroke:var(--acc);stroke-width:2.4}
+.edge path{fill:none;stroke:var(--line);stroke-width:1.6;marker-end:url(#ah)}
+.edge path.nm{marker-end:none}
+.edge .el{font-size:12.5px;font-weight:500;fill:var(--muted);text-anchor:middle;paint-order:stroke;stroke:var(--bg);stroke-width:4px;stroke-linejoin:round}
+.edge .st{text-anchor:start}
+.edge.on path{stroke:var(--acc);stroke-width:2.6;marker-end:url(#ahon)}
+.edge.on path.nm{marker-end:none}
+.edge.on .el{fill:var(--acc);font-weight:700}
+.node,.edge{transition:opacity .2s}
+.dim{opacity:.2}
+.dots circle{fill:var(--acc)}
+.steps{margin-top:18px;border-top:2px solid var(--ink);padding-top:18px}
+.flow h3{font-size:22px}
+.flow .sum{color:var(--muted);margin:0}
+.flow ol{margin:0;padding-left:1.4em;display:grid;gap:9px}
+.flow li{max-width:76ch}
+.flow li::marker{font-weight:800;color:var(--acc)}
+.why{font-size:15px;color:var(--muted);margin:12px 0 0}
+@media(min-width:900px){.flow{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2.3fr);gap:36px}}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr));gap:28px 40px;margin-top:22px}
+@media(min-width:1000px){.split{grid-template-columns:minmax(0,1fr) minmax(0,1.7fr)}}
+.bars{display:grid;gap:12px}
+.row{display:grid;grid-template-columns:minmax(0,7.5em) minmax(0,1fr) minmax(0,5.5em);gap:12px;align-items:center}
+.row small{display:block;color:var(--muted);font-size:13px;line-height:1.2}
+.tr{height:18px;background:color-mix(in srgb,var(--ink) 9%,transparent);border-radius:3px}
+.tr i{display:block;height:100%;background:var(--teal);border-radius:3px}
+.feat .tr i{background:var(--acc)}
+.n{font-variant-numeric:tabular-nums;text-align:right;font-weight:700}
+.kick{font:800 15px/1.3 var(--font);margin:0 0 10px;color:var(--muted)}
+.grp{padding:12px 0;border-top:1px solid color-mix(in srgb,var(--ink) 16%,transparent)}
+.grp .row{grid-template-columns:minmax(0,13em) minmax(0,1fr) minmax(0,5em)}
+.grp .row b{font-size:16px}
+.files{display:flex;flex-wrap:wrap;gap:5px;margin:8px 0 0;max-width:none}
+.files span{font:12.5px/1.65 var(--mono);background:var(--box);border-radius:5px;padding:0 7px;white-space:nowrap}
+.files em{font-style:normal;color:var(--muted)}
+.big{font:800 clamp(30px,4vw,44px)/1 var(--font);color:var(--acc)}
+.figs{display:flex;flex-wrap:wrap;gap:18px 40px;margin:18px 0 6px}
+.figs div{max-width:15em}
+.figs p{margin:4px 0 0;font-size:15px;color:var(--muted)}
+.tb{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 8px}
+.tb code{font-size:13px}
+.note{color:var(--muted);font-size:15px;margin:0}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;vertical-align:top;padding:9px 10px 9px 0;border-bottom:1px solid color-mix(in srgb,var(--ink) 16%,transparent)}
+th{font-weight:800}
+ul.pl{list-style:none;padding:0;margin:0;display:grid;gap:8px}
+ul.pl li b{display:inline-block;min-width:7.5em}
+ul.dot{margin:0;padding-left:1.1em;display:grid;gap:9px}
+ul.dot li::marker{color:var(--teal)}
+.risk li::marker{color:var(--acc)}
+footer{font-size:14px;color:var(--muted)}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid color-mix(in srgb,var(--ink) 16%,transparent)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;font-weight:700}.stack td:empty{display:none}.row{grid-template-columns:minmax(0,6.5em) minmax(0,1fr) minmax(0,4.5em)}.grp .row{grid-template-columns:minmax(0,1fr) minmax(0,4.5em)}.grp .row .tr{grid-column:1/-1;grid-row:2}}
+@media(prefers-reduced-motion:reduce){.node,.edge{transition:none}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<header class="band" id="top" style="padding-bottom:14px">
+<div class="w">
+<p class="meta">agent_manager repository · main at 35a09af, advisory board removed · updated 14 Dec 2026</p>
+<h1>Agent Manager architecture</h1>
+<p class="lead">One local Node process sits between your desktop chats and herdr. Every 5 seconds it reads every agent it can find, reconciles them into a SQLite registry that is the only record of workstreams, ideas and places, and streams a snapshot to the web page. Work flows one way: your chat asks the coordinator, the coordinator dispatches up to 6 workers per workstream, and the server reports back by typing notices into panes and queueing messages for your chats.</p>
+<nav class="scroll" aria-label="Sections"><a href="#flows-sec">Flows</a><a href="#code">Code</a><a href="#storage">Storage</a><a href="#identity">Identity</a><a href="#page">Page and skill</a><a href="#rules">Rules</a><a href="#weak">Weak spots</a></nav>
+</div>
+</header>
+
+<section class="band" id="flows-sec" style="padding-top:0">
+<div class="w">
+<div id="flows" role="group" aria-label="Pick a flow">
+<button type="button" id="f-watch" data-f="watch" aria-pressed="true">Watch<span>page stays current</span></button>
+<button type="button" id="f-ask" data-f="ask" aria-pressed="false">Ask<span>chat → coordinator</span></button>
+<button type="button" id="f-dispatch" data-f="dispatch" aria-pressed="false">Dispatch<span>coordinator → worker</span></button>
+<button type="button" id="f-report" data-f="report" aria-pressed="false">Report<span>worker → coordinator</span></button>
+<button type="button" id="f-reply" data-f="reply" aria-pressed="false">Reply<span>coordinator → chat</span></button>
+<button type="button" id="f-alert" data-f="alert" aria-pressed="false">Alert<span>needs you</span></button>
+<button type="button" id="f-all" data-f="all" aria-pressed="false">All paths<span>every arrow</span></button>
+</div>
+
+<figure>
+<div class="scroll">
+<svg id="dia" viewBox="0 0 1180 640" role="img" aria-label="System diagram. Left: desktop apps with Main and idea chats and their prompt hooks, plus the apps' data files and you. Center: the Agent Manager server with readers, refresh loop, registry, health watch, agent API, inbox, dispatch, usage and the page stream. Right: herdr panes for the coordinator, up to 6 workers. Arrows show watching, asking, dispatching, reporting, replying and alerting.">
+<defs>
+<marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--line)"/></marker>
+<marker id="ahon" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--acc)"/></marker>
+</defs>
+
+<g class="ctr"><rect x="20" y="184" width="220" height="256" rx="14"/><text class="h" x="36" y="207">Desktop apps</text><text class="hs" x="36" y="224">Claude · Codex · Antigravity</text></g>
+<g class="ctr"><rect x="330" y="52" width="510" height="492" rx="16"/><text class="h" x="350" y="79">Agent Manager server</text><text class="hs" x="350" y="97">one Node 24 process · 127.0.0.1:7777</text></g>
+<g class="ctr"><rect x="930" y="52" width="230" height="492" rx="16"/><text class="h" x="950" y="79">herdr</text><text class="hs" x="950" y="97">panes · Unix socket</text></g>
+
+<g class="node" data-f="watch"><rect class="b" x="20" y="110" width="220" height="54" rx="8"/><text class="t" x="130" y="133">App data files</text><text class="s" x="130" y="152">private formats, read-only</text></g>
+<g class="node" data-f="ask reply alert"><rect class="b" x="36" y="234" width="188" height="50" rx="8"/><text class="t" x="130" y="255">Main chat ★</text><text class="s" x="130" y="273">one per workstream</text></g>
+<g class="node" data-f="ask reply"><rect class="b" x="36" y="294" width="188" height="50" rx="8"/><text class="t" x="130" y="315">Idea threads</text><text class="s" x="130" y="333">one per idea</text></g>
+<g class="node" data-f="reply alert"><rect class="b" x="36" y="372" width="188" height="50" rx="8"/><text class="t" x="130" y="393">Prompt hooks</text><text class="s" x="130" y="411">inbox pickup</text></g>
+<g class="node" data-f="watch ask alert"><rect class="b" x="50" y="578" width="160" height="44" rx="22"/><text class="t" x="130" y="605">You</text></g>
+
+<g class="node" data-f="watch"><rect class="b" x="350" y="110" width="160" height="54" rx="8"/><text class="t" x="430" y="133">Readers</text><text class="s" x="430" y="152">server/sources/</text></g>
+<g class="node" data-f="watch"><rect class="b" x="350" y="200" width="160" height="54" rx="8"/><text class="t" x="430" y="223">Transcript index</text><text class="s" x="430" y="242">tails JSONL</text></g>
+<g class="node" data-f="reply alert"><rect class="b" x="350" y="290" width="160" height="54" rx="8"/><text class="t" x="430" y="313">Inbox + wake</text><text class="s" x="430" y="332">actions.ts</text></g>
+<g class="node dash" data-f=""><rect class="b" x="350" y="380" width="160" height="54" rx="8"/><text class="t" x="430" y="403">Feature modules</text><text class="s" x="430" y="422">search, peer mail, to-dos</text></g>
+<g class="node" data-f="watch alert"><rect class="b" x="350" y="470" width="160" height="54" rx="8"/><text class="t" x="430" y="493">SSE + page API</text><text class="s" x="430" y="512">/api/events</text></g>
+<g class="node" data-f="watch report"><rect class="b" x="660" y="110" width="160" height="54" rx="8"/><text class="t" x="740" y="133">Refresh loop</text><text class="s" x="740" y="152">main.ts · every 5 s</text></g>
+<g class="node" data-f="report alert"><rect class="b" x="660" y="200" width="160" height="54" rx="8"/><text class="t" x="740" y="223">Health watch</text><text class="s" x="740" y="242">health.ts</text></g>
+<g class="node" data-f="dispatch reply"><rect class="b" x="660" y="290" width="160" height="54" rx="8"/><text class="t" x="740" y="313">Agent API</text><text class="s" x="740" y="332">/api/act/*</text></g>
+<g class="node" data-f="dispatch"><rect class="b" x="660" y="380" width="160" height="54" rx="8"/><text class="t" x="740" y="403">Dispatch</text><text class="s" x="740" y="422">dispatch/ · cap 6</text></g>
+<g class="node" data-f="dispatch"><rect class="b" x="660" y="470" width="160" height="54" rx="8"/><text class="t" x="740" y="493">Usage + auth</text><text class="s" x="740" y="512">usage.ts</text></g>
+<g class="node db" data-f="watch reply alert"><path class="b" d="M530,210 a55,12 0 0 1 110,0 v214 a55,12 0 0 1 -110,0 z"/><path class="rim" d="M530,210 a55,12 0 0 0 110,0"/><text class="t" x="585" y="300">Registry</text><text class="s" x="585" y="320">SQLite</text><text class="s" x="585" y="338">23 tables</text></g>
+<g class="node" data-f="watch alert"><rect class="b" x="350" y="572" width="160" height="56" rx="8"/><text class="t" x="430" y="595">Web page</text><text class="s" x="430" y="614">React · React Flow</text></g>
+
+<g class="node" data-f="ask dispatch report reply"><rect class="b" x="946" y="200" width="198" height="64" rx="8"/><text class="t" x="1045" y="227">Coordinator</text><text class="s" x="1045" y="247">1 per workstream</text></g>
+<g class="node" data-f="dispatch report"><rect class="b" x="946" y="340" width="198" height="110" rx="8"/><text class="t" x="1045" y="364">Workers</text><text class="s" x="1045" y="383">up to 6 per workstream</text><rect class="cell" x="965" y="396" width="48" height="18" rx="3"/><rect class="cell" x="1021" y="396" width="48" height="18" rx="3"/><rect class="cell" x="1077" y="396" width="48" height="18" rx="3"/><rect class="cell" x="965" y="420" width="48" height="18" rx="3"/><rect class="cell" x="1021" y="420" width="48" height="18" rx="3"/><rect class="cell" x="1077" y="420" width="48" height="18" rx="3"/></g>
+
+<g class="edge" data-f="watch"><path id="p1" d="M240,137 H349"/><text class="el" x="295" y="129">reads files</text></g>
+<g class="edge" data-f="watch"><path id="p2" d="M240,152 H300 V227 H349"/></g>
+<g class="edge" data-f="watch report"><path id="p3" d="M930,137 H821"/><text class="el" x="875" y="113">agent.list</text><text class="el" x="875" y="128">+ events</text></g>
+<g class="edge" data-f="watch"><path id="p4" d="M510,137 H659"/><text class="el" x="585" y="129">views</text></g>
+<g class="edge" data-f="watch"><path id="p5" d="M680,164 V182 H600 V199"/><text class="el" x="640" y="177">reconcile</text></g>
+<g class="edge" data-f="report"><path id="p6" d="M760,164 V199"/><text class="el st" x="768" y="186">compare</text></g>
+<g class="edge" data-f="report"><path id="p7" d="M820,227 H945"/><text class="el" x="883" y="219">status notice</text></g>
+<g class="edge" data-f="dispatch reply"><path id="p8" d="M1000,264 V317 H821"/><text class="el" x="875" y="309">skill calls</text></g>
+<g class="edge" data-f="dispatch"><path id="p9" d="M740,344 V379"/><text class="el st" x="748" y="366">op: dispatch</text></g>
+<g class="edge" data-f="dispatch"><path id="p10" d="M820,407 H945"/><text class="el" x="883" y="399">types brief</text></g>
+<g class="edge" data-f="reply"><path id="p11" d="M660,317 H641"/></g>
+<g class="edge" data-f="reply alert"><path id="p12" d="M530,317 H511"/></g>
+<g class="edge" data-f="reply alert"><path id="p13" d="M350,312 H225"/><text class="el" x="287" y="304">wake notice</text></g>
+<g class="edge" data-f="reply alert"><path id="p14" d="M350,332 H290 V397 H225"/><text class="el" x="257" y="389">pickup</text></g>
+<g class="edge" data-f="alert"><path id="p15" d="M660,227 H641"/></g>
+<g class="edge" data-f="watch alert"><path id="p16" d="M560,435 V497 H511"/><text class="el st" x="568" y="470">snapshot</text></g>
+<g class="edge" data-f="watch alert"><path id="p17" d="M430,524 V571"/><text class="el st" x="438" y="560">live updates</text></g>
+<g class="edge" data-f="dispatch"><path id="p18" d="M740,470 V435"/><text class="el st" x="748" y="456">headroom</text></g>
+<g class="edge" data-f="watch alert"><path id="p19" d="M210,600 H349"/><text class="el" x="280" y="592">watch · act</text></g>
+<g class="edge" data-f="ask"><path id="p20" d="M130,578 V441"/><text class="el st" x="138" y="512">chat</text></g>
+<g class="edge" data-f="ask"><path id="p21" d="M36,259 H10 V30 H1120 V199"/><text class="el" x="590" y="22">herdr agent prompt &lt;pane&gt; --wait · straight to the pane, not through the server</text></g>
+<g class="edge" data-f="ask"><path id="p22" class="nm" d="M36,319 H10 V259"/></g>
+</svg>
+</div>
+<figcaption>Pick a flow to light its path. Arrows point the way data moves. <span class="hint">Scroll sideways to see the herdr side.</span></figcaption>
+</figure>
+
+<div class="steps">
+<section class="flow" id="s-watch">
+<div><h3>Watch: how the page stays current</h3><p class="sum">Readers poll, the registry reconciles, and the page gets a new snapshot when anything changes.</p></div>
+<ol>
+<li><b>Trigger.</b> <code>refresh()</code> in server/main.ts runs every 5 s, and 250 ms after any herdr change event.</li>
+<li><b>Read.</b> <code>collect()</code> in server/snapshot.ts runs one reader per source: herdr <code>agent.list</code>, Claude app session files, Codex <code>state_5.sqlite</code>, Antigravity summary databases and Claude subagent folders. A reader that throws becomes a failed health chip; the others still show.</li>
+<li><b>Reconcile.</b> <code>registry.reconcile()</code> gives each agent a stable manager ID, matched by session ID first, else by live pane and kind. Unseen herdr agents are marked ended only when herdr was read successfully.</li>
+<li><b>Assemble.</b> Tasks, ideas, findings, inbox counts, to-dos and triage are joined into one <code>Snapshot</code>. Separately, the transcript indexer tails Claude and Codex JSONL every 4 s into transcripts.db for search and triage.</li>
+<li><b>Push.</b> If anything except the timestamp changed, the snapshot goes to every open <code>/api/events</code> stream and the page re-renders. server/snapshotWire.ts sends a slimmer copy: read sessions that no agent links to are left out of triage, and the "All sessions" list fetches them with <code>GET /api/triage</code> only while it is open. The page opts in with <code>triageDelta=1</code>, so triage is skipped when its revision did not change. The server keeps the full snapshot in memory.</li>
+</ol>
+</section>
+<section class="flow" id="s-ask" hidden>
+<div><h3>Ask: your chat hands work to the coordinator</h3><p class="sum">Chats talk to the coordinator straight through herdr. The server is not in this path.</p></div>
+<ol>
+<li><b>You ask.</b> You give Main or an idea thread work that needs agents.</li>
+<li><b>Prompt the pane.</b> The chat runs <code>herdr agent prompt &lt;pane&gt; --wait</code> into the coordinator's pane, then <code>herdr agent read</code> for the reply. herdr keeps no message history, so this hop is not logged.</li>
+<li><b>Logged route.</b> <code>POST /api/act/send</code> from the chat, or "Start work on this" on the idea map, goes through the server instead. The server checks that herdr still lists the same agent kind in that pane, types the text once and logs it.</li>
+<li><b>Rule.</b> Desktop threads never start, prompt, wait on or close workers. Only the coordinator does.</li>
+</ol>
+</section>
+<section class="flow" id="s-dispatch" hidden>
+<div><h3>Dispatch: the coordinator starts a worker</h3><p class="sum">One call decides reuse, restart, new pane or queue, and picks the provider with the most plan headroom.</p></div>
+<ol>
+<li><b>Request.</b> The coordinator calls <code>op:"dispatch"</code> with a brief, an idea and a label. The tier is <code>light</code> unless it asks for <code>heavy</code> with a reason.</li>
+<li><b>Decide.</b> <code>decideDispatch()</code> in server/dispatch/decide.ts returns one of: <i>reuse-chat</i> (same worker, idle under 15 min), <i>fresh-session</i> (restart in the same pane with a handoff block), <i>new-slot</i> (a new pane) or <i>queue</i>.</li>
+<li><b>Pick a provider.</b> Claude, Codex or Antigravity, by plan headroom from usage.ts, scored in shared/usageScore.ts. Under 10% left on any live window is a hard floor. A heavy request runs on the light tier when headroom is under 30%.</li>
+<li><b>Place.</b> At most 6 workers per workstream; more requests queue first in, first out. Panes in the <code>workers</code> tab fill a grid 1×1 → 1×2 → 2×2 → 2×3, and bare shells left by stopped workers are reused.</li>
+<li><b>Check before reuse.</b> server/workerReadiness.ts accepts an idle pane only when herdr reports it idle and ready, its input box has no unsent draft, and no background work would stop on exit. If no idle worker passes, dispatch defers and says why instead of opening a pane. The coordinator can cancel a queued request with <code>op:"dispatch-cancel"</code>.</li>
+<li><b>Start.</b> The server starts or reuses the pane through herdr with the model for that tier from config/worker-defaults.json, then types the brief.</li>
+</ol>
+</section>
+<section class="flow" id="s-report" hidden>
+<div><h3>Report: a worker finishes and the coordinator hears</h3><p class="sum">Workers never report. The server watches their panes and tells the coordinator.</p></div>
+<div>
+<ol>
+<li><b>Watch.</b> Every refresh carries each pane's herdr state: idle, working, blocked, done or unknown.</li>
+<li><b>Detect.</b> <code>workerChanges()</code> in server/health.ts compares each placed worker with the last refresh. A turn has ended when a worker settles for 4 s after working, gets blocked, stops or its pane closes.</li>
+<li><b>Batch.</b> Turn ends are batched per workstream for 30 s. Blocked and stopped workers go at once and flush the batch.</li>
+<li><b>Notify.</b> The server types <code>[Agent Manager] worker status:</code> into the coordinator's pane, with the worker's final reply cut from the last 40 lines of its pane.</li>
+<li><b>Pull.</b> At any time the coordinator can call <code>op:"health"</code> for workers, threads, problems and a resume command for each stopped worker.</li>
+</ol>
+<p class="why">Why push: Antigravity's terminal sandbox once denied every outbound connection, so workers' own reports never arrived (server/health.ts header).</p>
+</div>
+</section>
+<section class="flow" id="s-reply" hidden>
+<div><h3>Reply: the coordinator answers your desktop chat</h3><p class="sum">Desktop apps cannot be typed into from outside, so messages wait in an inbox and a hook delivers them.</p></div>
+<ol>
+<li><b>Queue.</b> The coordinator calls <code>POST /api/act/send</code>. The message is stored in the registry with outcome <code>queued</code> (HTTP 202).</li>
+<li><b>Wake.</b> A notice that carries only the message number goes out: <code>codex queue</code> for Codex, the live session socket for Claude Code. If an earlier wake to that chat is under 10 min old and still unread, no new wake is sent. Antigravity gets no wake; it reads the inbox at its next model call.</li>
+<li><b>Direct (Codex).</b> A Codex chat loaded by the local app-server can get the full text at once (<code>turn/start</code> when idle, <code>turn/steer</code> when working). If that server cannot accept it, the inbox route is used.</li>
+<li><b>Pick up.</b> The prompt hook fetches the inbox and adds the messages to the turn: <code>UserPromptSubmit</code> for Claude Code and Codex, <code>PostToolUse</code> mid-turn for Codex, <code>PreInvocation</code> for Antigravity. Fetching marks them read.</li>
+<li><b>Fail open.</b> Hooks time out after 2 s. On any error they add nothing and the prompt goes on.</li>
+</ol>
+</section>
+<section class="flow" id="s-alert" hidden>
+<div><h3>Alert: something needs you</h3><p class="sum">Anything only you can do goes to your Main chat and to the top of the page.</p></div>
+<ol>
+<li><b>Approvals.</b> When a worker or the coordinator is blocked at a permission prompt, the server queues an alert to the workstream's Main chat and wakes it. The coordinator is told not to answer it.</li>
+<li><b>Banner.</b> The page shows the alert at the top with <b>Go to pane</b> (web/src/Alerts.tsx).</li>
+<li><b>Stopped coordinator.</b> The server resumes it once in its pane. If that fails or it stops again, Main gets an alert.</li>
+<li><b>Sign-in.</b> A provider sign-in failure alerts Main once per provider and episode. No new workers start on that provider until you sign in.</li>
+<li><b>Map changes.</b> New ideas, "done" and "dropped" proposed by the coordinator wait on the idea map for your Accept or Reject.</li>
+</ol>
+</section>
+<section class="flow" id="s-all" hidden>
+<div><h3>All paths</h3><p class="sum">Every arrow at once.</p></div>
+<p>Pick a flow above to follow one path step by step. The dashed box stands for the modules that sit beside these paths: transcript search and triage, peer mail between ideas, to-dos and the opt-in features. The code map below sizes each of them.</p>
+</section>
+</div>
+</div>
+</section>
+
+<section class="band alt" id="code">
+<div class="w">
+<h2>Most of the server is feature work around a small core</h2>
+<p>The five subsystems on the diagram hold 16,664 of 30,051 server lines. Transcripts, peer mail, to-dos and opt-in features hold the rest. The advisory board (5,388 lines) was removed on 14 Dec. Tests are larger than the server itself.</p>
+<div class="figs">
+<div><span class="big">45%</span><p>of server lines are feature modules beside the core paths</p></div>
+<div><span class="big">1.5×</span><p>test lines per server line (45,926 to 30,051)</p></div>
+<div><span class="big">418</span><p>commits between 28 Nov and 14 Dec 2026</p></div>
+</div>
+<div class="cols split">
+<div>
+<p class="kick">Repository, lines of code</p>
+<div class="bars">
+<div class="row"><span>Tests<small>189 files</small></span><div class="tr"><i style="width:100%"></i></div><span class="n">45,926</span></div>
+<div class="row"><span>Server<small>71 files</small></span><div class="tr"><i style="width:65.4%"></i></div><span class="n">30,051</span></div>
+<div class="row"><span>Web page<small>33 files</small></span><div class="tr"><i style="width:28.5%"></i></div><span class="n">13,107</span></div>
+<div class="row"><span>Shared<small>17 files</small></span><div class="tr"><i style="width:11.7%"></i></div><span class="n">5,365</span></div>
+<div class="row"><span>Scripts<small>8 files</small></span><div class="tr"><i style="width:6%"></i></div><span class="n">2,762</span></div>
+<div class="row"><span>Plugin code<small>2 files</small></span><div class="tr"><i style="width:1.8%"></i></div><span class="n">810</span></div>
+</div>
+<p class="note" style="margin-top:14px">Markdown is not counted. 30% of the web page (3,960 lines) is fixture mode: an in-memory backend so browser tests make no live requests.</p>
+</div>
+<div>
+<p class="kick">Server by subsystem: core paths in teal, feature modules in red</p>
+<div id="groups"></div>
+</div>
+</div>
+</div>
+</section>
+
+<section class="band" id="storage">
+<div class="w">
+<h2>The registry is the only record of places, ideas and messages</h2>
+<p>herdr and the apps store no roles, workstreams, ideas or messages, so <code>~/.config/agent-manager/registry.db</code> holds them, in 23 tables. Each feature store adds its own tables with additive migrations. transcripts.db is a disposable cache: if it is missing or corrupt, the server recreates it without touching registry.db.</p>
+<div class="cols">
+<div><h3>Agents</h3><p class="tb"><code>agents</code><code>status_events</code><code>parent_changes</code></p><p class="note">Status history is kept 30 days. parent_changes is legacy and no longer written.</p></div>
+<div><h3>Workstreams and ideas</h3><p class="tb"><code>workstreams</code><code>workstream_threads</code><code>ideas</code><code>idea_findings</code><code>agent_ideas</code><code>agent_tasks</code><code>idea_links</code></p><p class="note">The idea tree lives in <code>ideas.parent_id</code>; collab links never change it.</p></div>
+<div><h3>Messages</h3><p class="tb"><code>messages</code><code>router_sends</code><code>peer_exchanges</code><code>peer_edge_cursors</code><code>peer_wake_chains</code></p><p class="note">Every send has an outcome: submitted, queued or error. Peer wakes stop after 6 in a chain until you continue.</p></div>
+<div><h3>Workers</h3><p class="tb"><code>dispatch_workers</code><code>dispatch_profiles</code></p></div>
+<div><h3>Other stores</h3><p class="tb"><code>todos</code><code>workspace_undo</code><code>human_read_cursors</code><code>notification_deliveries</code><code>phone_credentials</code><code>experiment_log_sources</code></p><p class="note">Phone tokens are stored only as SHA-256 hashes.</p></div>
+<div><h3>transcripts.db (cache)</h3><p class="tb"><code>transcript_files</code><code>transcript_sessions</code><code>transcript_assistant_events</code><code>transcript_messages</code><code>transcript_messages_fts</code></p><p class="note">Mode 0600. Past 200 MiB (the default) the oldest text is evicted. The last table is an FTS5 search index.</p></div>
+</div>
+</div>
+</section>
+
+<section class="band alt" id="identity">
+<div class="w">
+<h2>An agent is its registry row, not its pane</h2>
+<p>Each agent names itself from one environment variable. The server turns that into a stable manager ID, tracks herdr agents by their own session ID, and derives each agent's place from the idea map.</p>
+<div class="cols split">
+<div>
+<table class="stack">
+<thead><tr><th>Agent</th><th>Names itself as</th></tr></thead>
+<tbody>
+<tr><td>Codex, app or herdr</td><td><code>codex-thread:$CODEX_THREAD_ID</code></td></tr>
+<tr><td>Other herdr agents</td><td><code>$HERDR_PANE_ID</code></td></tr>
+<tr><td>Claude desktop app</td><td><code>claude-app:$CLAUDE_CODE_HOST_SESSION_ID</code></td></tr>
+<tr><td>Antigravity app</td><td><code>agy-app:$ANTIGRAVITY_CONVERSATION_ID</code></td></tr>
+</tbody>
+</table>
+<p class="why">Codex never uses <code>$HERDR_PANE_ID</code>: Codex agents in herdr share one daemon that keeps the first pane's environment. server/codexThreads.ts maps a thread to its pane by title and refuses when none or several match.</p>
+</div>
+<div>
+<p class="kick">Places, from shared/places.ts</p>
+<ul class="pl">
+<li><b>Main ★</b> the workstream's root chat; you attach it</li>
+<li><b>Idea thread</b> a desktop chat you link to one idea</li>
+<li><b>Coordinator</b> one herdr agent stored on the workstream</li>
+<li><b>Worker</b> a herdr agent the coordinator dispatched or assigned to an idea</li>
+<li><b>Subagent</b> a native child (Claude Task, Codex spawn), placed with its parent</li>
+<li><b>Not linked</b> none of the above</li>
+</ul>
+<p class="note" style="margin-top:12px">Places replaced roles and the "reports to" tree on 3 Dec 2026. The old role and parent API fields still work for compatibility; the page no longer uses them.</p>
+</div>
+</div>
+</div>
+</section>
+
+<section class="band" id="page">
+<div class="w">
+<h2>The page reads one stream; agents use one skill</h2>
+<div class="cols">
+<div><h3>Web page</h3><ul class="dot">
+<li>React 19 built by Vite into <code>dist/web</code>; the server serves it as static files.</li>
+<li>One EventSource on <code>/api/events</code> receives the snapshot (triage slimmed and skipped when unchanged); actions call the JSON API with the token in the Authorization header.</li>
+<li>Two shells: Atlas (three columns, the default) and Classic tabs. The idea map is React Flow with Dagre layout.</li>
+<li>The token is kept per browser tab and handed to new tabs of the same origin over a BroadcastChannel.</li>
+<li><code>shared/types.ts</code> (1,435 lines) is the contract between server and page.</li>
+</ul></div>
+<div><h3>Skill and hooks</h3><ul class="dot">
+<li><code>plugin/skills/agent-manager/</code>: SKILL.md for every agent, plus main.md, idea.md, coordinator.md and worker.md. Commands are <code>curl</code> and <code>jq</code> against localhost:7777.</li>
+<li><code>npm run skill:install</code> links the skill for Claude Code and Codex, and copies it for Antigravity (re-run after edits; 24,000-byte file limit).</li>
+<li>Hooks: <code>scripts/inbox-hook.ts</code> for Claude Code and Codex, <code>plugin/hooks/inbox-hook.mjs</code> for Antigravity. They also add the one-line <code>[Agent Manager] Context</code> header for Claude Code and Codex.</li>
+<li><code>pr_review.py</code> records who opened a PR so the coordinator can review it.</li>
+</ul></div>
+<div><h3>How it runs</h3><ul class="dot">
+<li>No server build: <code>node server/main.ts</code> runs TypeScript directly (Node 24 type stripping, built-in <code>node:sqlite</code>).</li>
+<li>The live server runs from <code>~/agent_manager-live</code>, detached at origin/main, and restarts only through <code>scripts/restart-server.sh</code>.</li>
+<li>Changes go through branches or worktrees and pull requests.</li>
+<li>Three runtime dependencies besides React: React Flow, Dagre and ws.</li>
+</ul></div>
+</div>
+</div>
+</section>
+
+<section class="band alt" id="rules">
+<div class="w">
+<h2>Rules the design keeps</h2>
+<div class="cols">
+<ul class="dot">
+<li><b>Reuse first.</b> herdr is the transport between agents. The manager adds no CLI and no MCP server.</li>
+<li><b>One attempt, logged.</b> A send is tried once and its outcome recorded; there is no silent retry by another route. The one designed fallback: a Codex direct send that the app-server cannot accept goes to the inbox.</li>
+<li><b>Never type into a shell.</b> Before typing into a pane, the server checks that herdr still lists the same agent kind there.</li>
+<li><b>Fail open.</b> Readers, usage readers and hooks turn errors into notes or empty results, never a blocked prompt.</li>
+</ul>
+<ul class="dot">
+<li><b>Humans decide.</b> Only the coordinator writes the idea map. Only you accept new, done and dropped ideas, and only you answer approval prompts.</li>
+<li><b>Off the Mac is opt-in.</b> Push notices need <code>AM_PUSH_ENABLED=1</code> plus a channel flag; the phone view needs <code>AM_PHONE_PROJECTION_ENABLED=1</code> with host, port and allowed hosts; remote log reads need <code>AM_REMOTE_LOGS_ENABLED=1</code>.</li>
+<li><b>Local only.</b> The server binds 127.0.0.1, rejects other Host headers to block DNS rebinding, and needs the token on every <code>/api</code> call. Writes accept it only in the Authorization header.</li>
+</ul>
+</div>
+</div>
+</section>
+
+<section class="band" id="weak">
+<div class="w">
+<h2>Where it can break</h2>
+<ul class="dot risk" style="max-width:80ch">
+<li><b>Shared token.</b> Agents use the page's token, so any agent can call the whole API, including accepting its own proposals. PLAN.md lists this as a design limit; peer-mail checks are workflow guards, not authentication.</li>
+<li><b>Private app formats.</b> Claude's session JSON, Codex's <code>state_5.sqlite</code> and Antigravity's summary databases are undocumented. An app update can break a reader. Each reader is one file and fails alone, shown as a health chip.</li>
+<li><b>One hub file.</b> main.ts (1,740 lines, module-level state such as the snapshot, notice memos, batches and wake claims) still carries most cross-feature wiring. dispatch.ts was split into six files under server/dispatch/ on 14 Dec; a main.ts split is planned after the board removal.</li>
+<li><b>Snapshot per refresh.</b> A focused herdr pane sets its "seen" time to now on every refresh, so triage, and with it the snapshot, changes almost every refresh. One page received 2.74 MB in 30 s (7 frames) on 14 Dec. A fix that keeps that time stable is in progress.</li>
+<li><b>Guessed status.</b> Claude and Codex desktop apps report no run state. "Active" means activity in the last 10 min, not a real lifecycle state.</li>
+<li><b>Unlogged hop (by design).</b> Chat-to-coordinator prompts through herdr are not in the message log, so agent-to-agent traffic stays out of your chats.</li>
+</ul>
+</div>
+</section>
+
+<footer class="band alt">
+<div class="w">
+<p style="margin:0">Updated 14 Dec 2026 from commit 35a09af on main, with the advisory board removal applied (branch chore/remove-advisory-board, not yet merged). First read at 92c9de4 on 13 Dec. Sources: README.md, AGENT_README.md, PLAN.md and the header comments of each module. Line counts include blank lines and comments and exclude Markdown.</p>
+</div>
+</footer>
+
+<script>
+{
+const NS='http://www.w3.org/2000/svg',XL='http://www.w3.org/1999/xlink';
+const svg=document.getElementById('dia');
+const items=[...svg.querySelectorAll('.node,.edge')];
+const btns=[...document.querySelectorAll('#flows button')];
+const steps=[...document.querySelectorAll('.flow')];
+const still=matchMedia('(prefers-reduced-motion: reduce)');
+const dots=document.createElementNS(NS,'g');
+dots.setAttribute('class','dots');
+svg.appendChild(dots);
+const show=f=>{
+  for(const b of btns)b.setAttribute('aria-pressed',String(b.dataset.f===f));
+  for(const s of steps)s.hidden=s.id!=='s-'+f;
+  for(const el of items){
+    const hit=f!=='all'&&(el.dataset.f||'').split(' ').includes(f);
+    el.classList.toggle('on',hit);
+    el.classList.toggle('dim',f!=='all'&&!hit);
+  }
+  dots.replaceChildren();
+  if(f==='all'||still.matches)return;
+  svg.querySelectorAll('.edge.on path:not(.nm)').forEach((p,i)=>{
+    const c=document.createElementNS(NS,'circle');
+    c.setAttribute('r','4.5');
+    const a=document.createElementNS(NS,'animateMotion');
+    a.setAttribute('dur','2.4s');
+    a.setAttribute('repeatCount','indefinite');
+    a.setAttribute('begin',(i*0.3).toFixed(1)+'s');
+    const m=document.createElementNS(NS,'mpath');
+    m.setAttribute('href','#'+p.id);
+    m.setAttributeNS(XL,'xlink:href','#'+p.id);
+    a.appendChild(m);c.appendChild(a);dots.appendChild(c);
+  });
+};
+for(const b of btns)b.addEventListener('click',()=>show(b.dataset.f));
+show('watch');
+
+const groups=[
+ [1,'Core loop and storage','refresh loop, routes, registry, herdr client, Open action',[['registry.ts',1974],['main.ts',1740],['herdr.ts',823],['snapshot.ts',260],['open.ts',252],['snapshotWire.ts',168],['mirror.ts',108],['auth.ts',36],['followed.ts',36]]],
+ [1,'Workers and health','dispatch decisions, worker grid, safe reuse, turn-end notices, usage',[['dispatch/runtime.ts',1276],['health.ts',1149],['dispatch/decide.ts',827],['dispatch/coordinator.ts',743],['usage.ts',679],['dispatch/placement.ts',410],['providerAuth.ts',217],['workerReadiness.ts',215],['dispatch/slots.ts',174],['roleDefaults.ts',156],['dispatch.ts',94],['dispatch/queue.ts',84],['prReview.ts',12]]],
+ [1,'Messaging','send, inbox, wake notices, Codex identity, router',[['actions.ts',825],['routerActions.ts',666],['codexThreads.ts',189],['desktopNotice.ts',121],['codexDirect.ts',104],['routerRoutes.ts',79],['hookContext.ts',78],['codexWake.ts',76],['messageRoutes.ts',55]]],
+ [1,'Coordinator lifecycle','placement, launch, restore, rotation, handoff',[['coordinatorRotation.ts',584],['coordinatorRotationRuntime.ts',469],['coordinatorPlacement.ts',375],['coordinatorRestore.ts',354],['coordinatorHandoff.ts',142],['mainHandoff.ts',122],['rotationHandoff.ts',52],['coordinatorShell.ts',47],['coordinatorLaunch.ts',18]]],
+ [1,'Readers','one file per app; private formats',[['sources/agyCli.ts',260],['sources/codexApp.ts',200],['sources/agyApp.ts',154],['sources/claudeSubagents.ts',146],['sources/claudeApp.ts',102],['sources/status.ts',13]]],
+ [0,'Opt-in features','push notices, phone view, remote hosts, experiment logs',[['remoteHerdrRunner.ts',1174],['remoteInventory.ts',1064],['notificationDispatcher.ts',1004],['phoneServer.ts',703],['experimentLogReader.ts',662],['notificationStore.ts',464],['experimentLogRoutes.ts',336],['experimentRootsConfig.ts',304],['remoteHostsConfig.ts',247],['experimentLogs.ts',233],['phoneCredentials.ts',177],['phoneAdminRoutes.ts',136],['notificationRoutes.ts',76],['remoteInventoryRoutes.ts',32]]],
+ [0,'Peer mail and idea links','idea-to-idea messages with a 6-wake breaker',[['peerMailbox.ts',1444],['peerMailboxActions.ts',910],['ideaLinkActions.ts',382],['ideaLinks.ts',349],['ideaLinkRoutes.ts',195],['peerMailboxRoutes.ts',165]]],
+ [0,'Transcripts and triage','JSONL tailer, full-text search, read and unread',[['transcriptStore.ts',1827],['transcriptIndexer.ts',684],['transcriptRoutes.ts',138]]],
+ [0,'To-dos','sticky notes with 10-step undo',[['todoStore.ts',561],['todoRoutes.ts',120]]]
+];
+const fmt=n=>n.toLocaleString('en-US');
+const sum=g=>g[3].reduce((s,f)=>s+f[1],0);
+const max=Math.max(...groups.map(sum));
+document.getElementById('groups').innerHTML=groups.map(g=>{
+  const t=sum(g);
+  return '<div class="grp'+(g[0]?'':' feat')+'"><div class="row"><span><b>'+g[1]+'</b><small>'+g[2]+'</small></span><div class="tr"><i style="width:'+(t/max*100).toFixed(1)+'%"></i></div><span class="n">'+fmt(t)+'</span></div><p class="files">'+g[3].map(f=>'<span>'+f[0]+' <em>'+fmt(f[1])+'</em></span>').join('')+'</p></div>';
+}).join('');
+}
+</script>
+</body>
+</html>
