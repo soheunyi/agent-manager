@@ -136,9 +136,15 @@ export class HubStore {
       try { agents = this.agents(String(row.agents)); }
       catch { unavailable.add(machine); continue; }
       for (const agent of agents) {
-        const key = machineKey(machine, JSON.stringify([agent.provider, agent.session, agent.revision]));
-        if (agent.status === "blocked") events.push({ key, kind: "blocked" });
-        if (agent.unread) events.push({ key, kind: "unread" });
+        if (agent.status === "blocked") {
+          const key = machineKey(machine, JSON.stringify([agent.provider, agent.session, agent.revision]));
+          events.push({ key, kind: "blocked" });
+        }
+        if (agent.unread) {
+          // Activity can change the revision many times before the user reads a thread.
+          const key = machineKey(machine, JSON.stringify([agent.provider, agent.session]));
+          events.push({ key, kind: "unread" });
+        }
       }
     }
     return events;
