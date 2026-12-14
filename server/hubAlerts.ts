@@ -1,0 +1,74 @@
+import fs from "node:fs";
+import { homedir } from "node:os";
+import path from "node:path";
+import { placeIndex } from "../shared/places.ts";
+import type { Snapshot } from "../shared/types.ts";
+import { loadNotificationConfig, type ExternalAlertInputs } from "./notificationDispatcher.ts";
+import { SlurmWatcher, type Cluster } from "./slurmWatcher.ts";
+
+interface Settings {
+  clusters: Cluster[];
+  pushEnabled?: boolean;
+  webhookUrl?: string;
+  webhookSecret?: string;
+}
+
+export function readHubAlerts(env: NodeJS.ProcessEnv, dir = path.join(homedir(), ".config", "agent-manager")) {
+  if (env.AM_HUB_MODE !== "1") return;
+  const file = path.join(dir, "hub-alerts.json");
+  const settings: Settings = { clusters: [] };
+  if (fs.existsSync(file)) {
+    const info = fs.lstatSync(file);
+    if (!info.isFile() || info.uid !== process.getuid?.() || (info.mode & 0o077) !== 0) {
+      throw new Error("Expected private, user-owned hub-alerts.json");
+    }
+    const raw = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (!Array.isArray(raw.clusters)) throw new Error("Expected clusters in hub-alerts.json");
+    settings.clusters = raw.clusters;
+    if (raw.pushEnabled === true) {
+      if (typeof raw.webhookUrl !== "string" || (raw.webhookSecret !== undefined && typeof raw.webhookSecret !== "string")) {
+        throw new Error("Expected a webhook URL and optional signing secret");
+      }
+      settings.pushEnabled = true;
+      const url = new URL(raw.webhookUrl);
+      if (url.protocol !== "https:" || url.username || url.password || url.hash) throw new Error("Expected HTTPS webhook");
+      settings.webhookUrl = url.href;
+      settings.webhookSecret = raw.webhookSecret;
+    }
+  }
+  const host = env.AM_PHONE_ALLOWED_HOSTS;
+  if (!host || !/^[a-z0-9-]+\.[a-z0-9-]+\.ts\.net$/.test(host)) throw new Error("Expected one phone host");
+  // Opt into only the configured phone webhook. Never inherit desktop notification channels.
+  const config = loadNotificationConfig({
+    AM_PUSH_ENABLED: settings.pushEnabled ? "1" : "0", AM_WEBHOOK_ENABLED: settings.pushEnabled ? "1" : "0",
+    AM_WEBHOOK_URL: settings.webhookUrl, AM_WEBHOOK_SECRET: settings.webhookSecret,
+    AM_PUSH_COOLDOWN_MS: "0",
+  }, process.platform, "https://" + host + "/phone/");
+  const watcher = new SlurmWatcher(settings.clusters, path.join(dir, "slurm"));
+  return { watcher, config };
+}
+
+export function hubInputs(snapshot: Snapshot, watcher: SlurmWatcher): ExternalAlertInputs {
+  const places = placeIndex(snapshot.agents, snapshot.workstreams ?? [], snapshot.ideas ?? []);
+  const triage = snapshot.triage;
+  const unreadReplies = triage?.lastIndexedAt && !triage.indexing ? snapshot.agents.flatMap(agent => {
+    const role = places.of(agent).kind;
+    if (role !== "main" && role !== "idea") return [];
+    const attention = triage.byAgentKey[agent.key];
+    if (!attention?.unreadCount || attention.turnInProgress) return [];
+    const uid = attention.latestAssistantUid ?? attention.latestAssistantSeq;
+    return [{ threadKey: attention.sessionId + ":" + uid }];
+  }) : undefined;
+  return { unreadReplies, hostEvents: watcher.alerts() };
+}
+
+// Invalid local alert settings must not take down the control page or silently
+// fall back to desktop channels. The parser error could contain a secret.
+export function hubRuntime(env: NodeJS.ProcessEnv) {
+  try {
+    return readHubAlerts(env);
+  } catch {
+    console.warn("Hub alerts disabled. Check the private hub-alerts.json, phone host and Slurm history.");
+    return { config: loadNotificationConfig({}), watcher: undefined };
+  }
+}

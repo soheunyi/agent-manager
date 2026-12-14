@@ -129,6 +129,7 @@ export type ExecFileLike = (
 ) => Promise<{ stdout: string; stderr: string }>;
 
 export interface NotificationDispatcherOptions {
+  hubMode?: boolean;
   store: NotificationStore;
   config?: NotificationConfig;
   env?: NodeJS.ProcessEnv;
@@ -497,6 +498,7 @@ function isMacOsDegradationError(message: string, code?: string): string | null 
 }
 
 export class NotificationDispatcher {
+  private readonly hubMode: boolean;
   private readonly store: NotificationStore;
   private readonly config: NotificationConfig;
   private readonly now: () => number;
@@ -511,6 +513,7 @@ export class NotificationDispatcher {
   private stopped = false;
 
   constructor(options: NotificationDispatcherOptions) {
+    this.hubMode = options.hubMode ?? false;
     this.store = options.store;
     this.config = options.config ?? loadNotificationConfig(options.env, options.platform, options.uiBaseUrl);
     this.now = options.now ?? (() => Date.now());
@@ -617,7 +620,9 @@ export class NotificationDispatcher {
     const channels = this.activeChannels();
     if (channels.length === 0) return;
 
-    const candidates = extractSnapshotAlertEvents(snapshot, extras);
+    const candidates = extractSnapshotAlertEvents(snapshot, extras).filter(({ kind }) =>
+      !this.hubMode || kind === "worker_blocked" || kind === "coordinator_blocked" ||
+      kind === "unread_reply" || kind === "host_event");
     const activeByKey = new Map(candidates.map((c) => [c.episodeKey, c]));
 
     const reconcileKinds = new Set<NotificationEventKind>(SNAPSHOT_EVENT_KINDS);
@@ -659,7 +664,7 @@ export class NotificationDispatcher {
       const episodeId = existingAny?.episode_id ?? makeEpisodeId(candidate.episodeKey, now);
       const eventRef = existingAny?.event_ref ?? opaqueEventRef(episodeId);
       const summary = formatNotificationSummary(candidate, eventRef, "alert", this.config.includeTitles);
-      const navigateUrl = buildNotificationNavigateUrl(this.config.uiBaseUrl, eventRef);
+      const navigateUrl = this.hubMode ? this.config.uiBaseUrl : buildNotificationNavigateUrl(this.config.uiBaseUrl, eventRef);
 
       // Per-channel cooldown check (persisted across restarts).
       const lastDelivered = this.store.lastDeliveredAt(channel);
@@ -700,7 +705,7 @@ export class NotificationDispatcher {
 
   private async handleEpisodeCleared(row: NotificationDeliveryRow, now: number): Promise<void> {
     if (row.status === "delivered") {
-      if (!this.isChannelActive(row.channel)) {
+      if (this.hubMode || !this.isChannelActive(row.channel)) {
         this.store.markInactiveCleared(row.id, now);
         return;
       }
@@ -814,7 +819,7 @@ export class NotificationDispatcher {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(new Error(`request timed out after ${this.config.requestTimeoutMs}ms`)), this.config.requestTimeoutMs);
     try {
-      return await this.fetchImpl(url, { ...init, signal: controller.signal });
+      return await this.fetchImpl(url, { ...init, ...(this.hubMode ? { redirect: "error" } : {}), signal: controller.signal });
     } finally {
       clearTimeout(timer);
     }

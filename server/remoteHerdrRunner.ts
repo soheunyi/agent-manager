@@ -1172,3 +1172,46 @@ export function createHerdrRemoteRunner(optsOrBin: string | HerdrRemoteRunnerOpt
     },
   };
 }
+
+/** Query only the current account's queue and allocations. Never start herdr on a cluster. */
+export async function pollSlurm(
+  cluster: { alias: string; fingerprint: string },
+  minutes: number,
+  signal: AbortSignal,
+  options: HerdrRemoteRunnerOptions = {},
+): Promise<string> {
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(cluster.alias) ||
+      !/^SHA256:[A-Za-z0-9+/]{43}$/.test(cluster.fingerprint) ||
+      !Number.isInteger(minutes) || minutes < 1 || minutes > 1440) throw new Error("Invalid Slurm poll");
+  const machine = { id: cluster.alias, label: cluster.alias, target: cluster.alias, session: "default", enabled: true };
+  const bins = { sshBin: options.sshBin ?? "ssh", sshKeygenBin: options.sshKeygenBin ?? "ssh-keygen" };
+  const timeoutMs = 15_000;
+  const resolved = await resolveKnownHostsForMachine(machine, { timeoutMs, signal }, bins);
+  if (!resolved.ok) throw new Error("Could not resolve cluster host key");
+  const { matchedEntries } = selectPinnedKnownHostsEntries(resolved.entries, cluster.fingerprint);
+  if (!matchedEntries.length) throw new Error("Cluster pin missing, revoked or changed");
+  const controlPath = buildControlSocketPath({
+    controlDir: ensurePrivateSshControlDir(options.sshControlDir),
+    destination: resolved.destination, pinnedFingerprint: cluster.fingerprint,
+    matchedKeyMaterial: matchedEntries.map(e => e.keyType + ":" + e.keyBlob),
+  });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "am-slurm-"));
+  try {
+    const file = path.join(dir, "known_hosts");
+    fs.writeFileSync(file, matchedEntries.map(e => e.rawLine + "\n").join(""), { mode: 0o600 });
+    const args = buildPinnedSshArgs(cluster.alias, file, timeoutMs, "default", controlPath);
+    const targetIndex = args.indexOf("--") + 1;
+    if (!targetIndex || args[targetIndex] !== cluster.alias) throw new Error("Unexpected SSH arguments");
+    const command = [
+      "squeue --me --array --noheader --format='%i|%T'",
+      "echo AM_ACCOUNTING",
+      `SLURM_TIME_FORMAT=standard sacct --user="$(id -un)" --allocations --noheader --parsable2 --starttime=now-${minutes}minutes --format=JobID%64,State%48,End`,
+      "echo AM_DONE",
+    ].join(" && ");
+    const result = await execCommand(bins.sshBin, [...args.slice(0, targetIndex + 1), command], timeoutMs, signal);
+    if (!result.ok) throw new Error("Slurm SSH query failed");
+    return result.stdout;
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}

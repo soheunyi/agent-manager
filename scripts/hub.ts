@@ -33,6 +33,7 @@ export function hubEnvironment(status: { BackendState?: string; Self?: { DNSName
   }
   if (!/^[a-zA-Z0-9._+%-]+@[a-zA-Z0-9.-]+$/.test(user)) throw new Error("Supply one trusted Tailscale account email");
   const env = {
+    AM_HUB_MODE: "1",
     AM_PORT: "7777",
     AM_PHONE_PROJECTION_ENABLED: "1",
     AM_PHONE_HOST: "127.0.0.1",
