@@ -130,7 +130,7 @@ import { handleRemoteInventoryRoute } from "./remoteInventoryRoutes.ts";
 import { startHubControl } from "./hubControl.ts";
 import { createPhoneProjectionServer, loadPhoneProjectionConfig } from "./phoneServer.ts";
 import { handlePhoneAdminRoute, type PhoneAdminRouteContext } from "./phoneAdminRoutes.ts";
-import { hubInputs, hubRuntime } from "./hubAlerts.ts";
+import { refreshHubAlerts, hubRuntime } from "./hubAlerts.ts";
 import { NotificationDispatcher } from "./notificationDispatcher.ts";
 import { handleNotificationRoute } from "./notificationRoutes.ts";
 
@@ -448,9 +448,7 @@ async function refresh(): Promise<void> {
   notifyAuth(next);
   notifyCoordinators(next, now);
   void checkReadOnlyCoordinators(herdrAgents, workstreams, now);
-  const alerts = hub?.watcher ? hubInputs(next, hub.watcher) : undefined;
-  if (alerts && hubControl && hub) alerts.machineEvents = hubControl.store.attention(hub.alertMachines);
-  notificationDispatcher.scheduleSync(next, alerts);
+  notificationDispatcher.scheduleSync(next, refreshHubAlerts(next, hub, hubControl));
   if (raw.health.some((h) => h.source === "herdr" && h.ok)) {
     void dispatchRuntime.onRecoveryRefresh(next).catch(err => console.error("dispatch recovery refresh failed:", err));
     const tabs = await listTabs(null, HERDR_SOCKET).catch(() => []);

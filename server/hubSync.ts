@@ -2,7 +2,7 @@ import type { ReceiptBuffer } from "./hubReceipts.ts";
 import { includeResults } from "./hubResults.ts";
 import { desktopCommand, desktopReport, desktopViews } from "./hubDesktop.ts";
 import { collectReports, executeCommand, type localPanes } from "./hubNode.ts";
-import { uniqueId, type HubAgent, type HubCommand } from "../shared/hubProtocol.ts";
+import { uniqueId, type HubAgent, type HubCommand, type HubReceipt } from "../shared/hubProtocol.ts";
 
 interface DeviceSession {
   host: string;
@@ -38,7 +38,7 @@ export async function syncDevice(session: DeviceSession, send: typeof fetch = fe
   const response = await send("https://" + host + ":8443/device/poll", {
     method: "POST", redirect: "error", signal: AbortSignal.timeout(10000),
     headers: { "content-type": "application/json", authorization: "Bearer " + token },
-    body: JSON.stringify({ machine, agents: reports, receipts }),
+    body: reportBody(machine, reports, receipts),
   });
   if (!response.ok) throw new Error("Report rejected");
   const data = await response.json() as { machine: string; commands: HubCommand[] };
@@ -51,4 +51,26 @@ export async function syncDevice(session: DeviceSession, send: typeof fetch = fe
     } else buffer.record(await executeCommand(io, command, agents));
   }
   return buffer.pending().length;
+}
+
+// Keep every identity and receipt. Never send a truncated approval. Drop
+// optional text in whole fields before exceeding the listener limit.
+export function reportBody(machine: string, agents: HubAgent[], receipts: HubReceipt[]) {
+  const encode = (rows: HubAgent[]) => JSON.stringify({ machine, agents: rows, receipts });
+  const body = encode(agents);
+  if (Buffer.byteLength(body) <= 1024 * 1024) return body;
+  const slim = agents.map(a => ({ ...a, summary: undefined, approval: undefined }));
+  let bytes = 1024 * 1024 - Buffer.byteLength(encode(slim));
+  if (bytes < 0) throw new Error("Report metadata too large");
+  for (const field of ["approval", "summary"] as const) {
+    for (const [i, agent] of agents.entries()) {
+      const value = agent[field];
+      if (!value) continue;
+      const cost = Buffer.byteLength(JSON.stringify({ [field]: value })) - 1;
+      if (cost > bytes) continue;
+      Object.assign(slim[i]!, { [field]: value });
+      bytes -= cost;
+    }
+  }
+  return encode(slim);
 }
