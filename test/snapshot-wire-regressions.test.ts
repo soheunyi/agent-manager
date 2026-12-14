@@ -1,8 +1,11 @@
-// Regressions for SSE wire triage fidelity and legacy-client compatibility:
+// Regressions for SSE wire triage fidelity, refresh-to-stream gating, and legacy-client compatibility:
 // 1. Store-produced triage whose wire content changes (lastIndexedAt / freshnessAt) under an identical
 //    revision must be sent in full, never masked by triageOmitted.
-// 2. Clients that connect to /api/events without the triageDelta=1 opt-in (including tabs left open
-//    across a server upgrade that reconnect with older JS) always receive complete frames with triage.
+// 2. Refresh-to-stream broadcast gate (snapshotBroadcastSignature used by server/main.ts) must push
+//    when only lastIndexedAt advances with identical agents and fixed revision.
+// 3. Legacy clients on GET /api/snapshot and GET /api/events without triageDelta=1 (including tabs
+//    left open across a server upgrade) always receive the complete unslimmed snapshot including
+//    indexed clear orphan sessions, never triageOmitted.
 
 import fs from "node:fs";
 import http from "node:http";
@@ -11,7 +14,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Registry } from "../server/registry.ts";
-import { broadcastSnapshot, handleSnapshotRoute } from "../server/snapshotWire.ts";
+import { broadcastSnapshot, handleSnapshotRoute, snapshotBroadcastSignature } from "../server/snapshotWire.ts";
 import { TranscriptIndexer } from "../server/transcriptIndexer.ts";
 import type { AgentView, Snapshot } from "../shared/types.ts";
 import { TRIAGE_DELTA_PARAM, TRIAGE_OMITTED_KEY, type WireFrame } from "../shared/wireFrame.ts";
@@ -44,6 +47,34 @@ function makeAgent(id: string, key: string, lastActivityAt: number): AgentView {
     parentKey: null,
     parentSource: null,
   };
+}
+
+function codexRollout(threadId: string): string {
+  return (
+    [
+      JSON.stringify({
+        type: "session_meta",
+        timestamp: "2026-12-05T10:00:00Z",
+        payload: { id: threadId, cwd: "/tmp/proj" },
+      }),
+      JSON.stringify({
+        type: "event_msg",
+        timestamp: "2026-12-05T10:00:01Z",
+        payload: {
+          type: "item_completed",
+          item: { id: "u1", type: "userMessage", content: [{ type: "text", text: "Hello" }] },
+        },
+      }),
+      JSON.stringify({
+        type: "event_msg",
+        timestamp: "2026-12-05T10:00:02Z",
+        payload: {
+          type: "item_completed",
+          item: { id: "a1", type: "agentMessage", content: [{ type: "text", text: "Done" }] },
+        },
+      }),
+    ].join("\n") + "\n"
+  );
 }
 
 let server: http.Server;
@@ -180,50 +211,112 @@ describe("SSE wire triage regressions", () => {
     expect(page?.triage?.byAgentKey["agy-app:chat-1"]?.freshnessAt).toBe(t2);
   });
 
-  it("preserves full SSE frames for legacy clients without triageDelta=1 across broadcasts and reconnect", async () => {
+  it("refresh-to-stream gate pushes when only lastIndexedAt advances with identical agents and revision", async () => {
     const dir = makeTmpDir();
     const reg = new Registry(path.join(dir, "registry.db"));
     const codexDir = path.join(dir, "codex");
     const claudeDir = path.join(dir, "claude");
     fs.mkdirSync(codexDir, { recursive: true });
     fs.mkdirSync(claudeDir, { recursive: true });
+
     const indexer = new TranscriptIndexer(reg.transcripts, { codexDir, claudeDir });
     await indexer.scanOnce();
+
+    const t1 = 1_800_000_000_000;
+    const agents = [makeAgent("a1", "agy-app:chat-1", t1)];
+    const triage1 = reg.transcripts.triageSnapshot(agents);
+    current = { generatedAt: t1, agents, triage: triage1 } as unknown as Snapshot;
+
+    // Mirror server/main.ts refresh gate state.
+    let snapshotBody = snapshotBroadcastSignature(current, null);
+    const publishIfChanged = (next: Snapshot): boolean => {
+      current = next;
+      const body = snapshotBroadcastSignature(next, null);
+      if (body === snapshotBody) return false;
+      snapshotBody = body;
+      broadcastSnapshot(clients, next);
+      return true;
+    };
+
+    const stream = await connect(`/api/events?token=tok&${TRIAGE_DELTA_PARAM}=1`);
+    await waitForClients(1);
+    let page: Snapshot | null = applyWireFrame(JSON.stringify(await stream.next()), null);
+    expect(page?.triage?.lastIndexedAt).toBe(triage1.lastIndexedAt);
+
+    // Advance ONLY lastIndexedAt (identical agents, identical revision).
+    await new Promise((r) => setTimeout(r, 15));
+    await indexer.scanOnce();
+    const triage2 = reg.transcripts.triageSnapshot(agents);
+    expect(triage2.revision).toBe(triage1.revision);
+    expect(triage2.lastIndexedAt).not.toBe(triage1.lastIndexedAt);
+
+    expect(publishIfChanged({ generatedAt: t1 + 1000, agents, triage: triage2 } as unknown as Snapshot)).toBe(true);
+    const frame2 = await stream.next();
+    expect(TRIAGE_OMITTED_KEY in frame2).toBe(false);
+    page = applyWireFrame(JSON.stringify(frame2), page);
+    const freshSnapshot = (await (await fetch(`http://127.0.0.1:${port}/api/snapshot`)).json()) as Snapshot;
+    expect(page?.triage?.lastIndexedAt).toBe(freshSnapshot.triage?.lastIndexedAt);
+    expect(page?.triage?.lastIndexedAt).toBe(triage2.lastIndexedAt);
+
+    // Refresh with only generatedAt changed (same agents, same triage/lastIndexedAt) must be gated out.
+    expect(publishIfChanged({ generatedAt: t1 + 2000, agents, triage: triage2 } as unknown as Snapshot)).toBe(false);
+  });
+
+  it("preserves full unslimmed payloads (including indexed clear orphans) on GET /api/snapshot and legacy SSE without triageDelta=1", async () => {
+    const dir = makeTmpDir();
+    const reg = new Registry(path.join(dir, "registry.db"));
+    const codexDir = path.join(dir, "codex");
+    const claudeDir = path.join(dir, "claude");
+    fs.mkdirSync(path.join(codexDir, "2026", "12", "05"), { recursive: true });
+    fs.mkdirSync(claudeDir, { recursive: true });
+
+    // Seed a real indexed clear orphan session (unlinked, idle, clear).
+    fs.writeFileSync(path.join(codexDir, "2026", "12", "05", "rollout-orphan.jsonl"), codexRollout("orphan-clear-1"));
+    const indexer = new TranscriptIndexer(reg.transcripts, { codexDir, claudeDir });
+    const seed = await indexer.scanOnce();
+    expect(seed.quietSeed).toBe(true);
 
     const now = 1_800_000_000_000;
     const agents = [makeAgent("a1", "agy-app:chat-1", now)];
     const triage = reg.transcripts.triageSnapshot(agents);
+    expect(triage.bySessionId["codex:orphan-clear-1"]).toBeDefined();
+    expect(triage.bySessionId["codex:orphan-clear-1"]!.state).toBe("clear");
+    expect(triage.bySessionId["codex:orphan-clear-1"]!.agentKey).toBeNull();
+    expect(triage.bySessionId["codex:orphan-clear-1"]!.turnInProgress).toBe(false);
+
     current = { generatedAt: now, agents, triage } as unknown as Snapshot;
+
+    // Unconditional GET /api/snapshot keeps the indexed clear orphan intact.
+    const standalone = (await (await fetch(`http://127.0.0.1:${port}/api/snapshot`)).json()) as WireFrame;
+    expect(TRIAGE_OMITTED_KEY in standalone).toBe(false);
+    expect(standalone.triage?.bySessionId["codex:orphan-clear-1"]).toBeDefined();
 
     // Legacy client connects without triageDelta=1 (e.g. tab open across server upgrade running old JS).
     const legacy = await connect("/api/events?token=tok");
-    // New client connects with triageDelta=1 simultaneously.
+    // Updated client connects with triageDelta=1 simultaneously.
     const delta = await connect(`/api/events?token=tok&${TRIAGE_DELTA_PARAM}=1`);
     await waitForClients(2);
 
-    // Legacy client replaces its snapshot directly with each event (no applyWireFrame / delta decoding).
-    let legacySnapshot = (await legacy.next()) as Snapshot;
+    // Legacy initial frame keeps the indexed clear orphan; opted-in delta initial frame slims it out.
+    const legacyFirst = await legacy.next();
     const deltaFirst = await delta.next();
-    expect(legacySnapshot.triage?.revision).toBe(triage.revision);
-    expect(TRIAGE_OMITTED_KEY in (legacySnapshot as object)).toBe(false);
-    expect(deltaFirst.triage?.revision).toBe(triage.revision);
+    expect(TRIAGE_OMITTED_KEY in legacyFirst).toBe(false);
+    expect(legacyFirst.triage?.bySessionId["codex:orphan-clear-1"]).toBeDefined();
+    expect(deltaFirst.triage?.bySessionId["codex:orphan-clear-1"]).toBeUndefined();
+    expect(deltaFirst.triage?.byAgentKey["agy-app:chat-1"]).toBeDefined();
 
-    // Broadcast unchanged triage: delta client gets omission frame, legacy client still gets full triage.
+    // Broadcast unchanged triage: legacy client keeps full unslimmed triage (with clear orphan), delta client gets omission.
     current = { generatedAt: now + 500, agents, triage } as unknown as Snapshot;
     broadcastSnapshot(clients, current);
 
     const legacySecond = await legacy.next();
     const deltaSecond = await delta.next();
     expect(TRIAGE_OMITTED_KEY in legacySecond).toBe(false);
-    expect(legacySecond.triage?.revision).toBe(triage.revision);
-    expect(legacySecond.triage?.byAgentKey["agy-app:chat-1"]?.freshnessAt).toBe(now);
-    legacySnapshot = legacySecond as Snapshot;
-    expect(legacySnapshot.triage).toBeDefined();
-
+    expect(legacySecond.triage?.bySessionId["codex:orphan-clear-1"]).toBeDefined();
     expect("triage" in deltaSecond).toBe(false);
     expect(deltaSecond[TRIAGE_OMITTED_KEY]).toBe(triage.revision);
 
-    // Simulate legacy tab reconnecting across a server upgrade (plain /api/events?token=tok).
+    // Legacy tab reconnects across a server upgrade (plain /api/events?token=tok).
     legacy.close();
     await waitForClients(1);
     const legacyReconnected = await connect("/api/events?token=tok");
@@ -231,17 +324,16 @@ describe("SSE wire triage regressions", () => {
 
     const reconFirst = await legacyReconnected.next();
     expect(TRIAGE_OMITTED_KEY in reconFirst).toBe(false);
-    expect(reconFirst.triage?.revision).toBe(triage.revision);
+    expect(reconFirst.triage?.bySessionId["codex:orphan-clear-1"]).toBeDefined();
 
-    // Broadcast unchanged triage again: reconnected legacy client STILL gets full triage, never losing it.
+    // Broadcast unchanged triage again: reconnected legacy client keeps full unslimmed triage, delta client still omits.
     current = { generatedAt: now + 1000, agents, triage } as unknown as Snapshot;
     broadcastSnapshot(clients, current);
 
     const reconSecond = await legacyReconnected.next();
     const deltaThird = await delta.next();
     expect(TRIAGE_OMITTED_KEY in reconSecond).toBe(false);
-    expect(reconSecond.triage?.revision).toBe(triage.revision);
-    expect(reconSecond.triage?.byAgentKey["agy-app:chat-1"]?.freshnessAt).toBe(now);
+    expect(reconSecond.triage?.bySessionId["codex:orphan-clear-1"]).toBeDefined();
     expect("triage" in deltaThird).toBe(false);
     expect(deltaThird[TRIAGE_OMITTED_KEY]).toBe(triage.revision);
   });

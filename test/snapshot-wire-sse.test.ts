@@ -119,9 +119,9 @@ const connected = async (n: number) => {
 };
 
 describe("GET /api/snapshot", () => {
-  it("returns the slim wire triage: every byAgentKey entry, non-clear and linked clear sessions, no clear orphan", async () => {
+  it("preserves the full unslimmed snapshot (including clear orphans) for standalone consumers", async () => {
     const body = (await (await fetch(`http://127.0.0.1:${port}/api/snapshot`)).json()) as WireFrame;
-    expect(Object.keys(body.triage!.bySessionId).sort()).toEqual(["codex:linked", "codex:unread"]);
+    expect(Object.keys(body.triage!.bySessionId).sort()).toEqual(["codex:linked", "codex:orphan-clear", "codex:unread"]);
     expect(Object.keys(body.triage!.byAgentKey)).toEqual(["codex-app:linked"]);
     expect(TRIAGE_OMITTED_KEY in body).toBe(false);
     // The server's own snapshot stays complete.

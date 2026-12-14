@@ -4,6 +4,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { slimTriageForWire } from "../server/snapshotWire.ts";
+import { resolveSessionDot } from "../shared/statusDot.ts";
 import { scopeTriageSessions, triageForScope } from "../shared/triage.ts";
 import type { AgentView, AttentionTriageSnapshot, SessionAttentionView, WorkstreamView } from "../shared/types.ts";
 import { SearchTriageView } from "../web/src/SearchTriage.tsx";
@@ -58,15 +59,74 @@ describe("triageForScope", () => {
     expect(ids(triageForScope(live, full, "all"))).toEqual(["a", "b", "c"]);
   });
 
-  it("keeps a row visible when the live triage turns it from unread to clear while the refetch is pending", () => {
-    // Full fetched at r1 (a unread). Live r2: a is now clear and unlinked, so the slim wire drops it.
+  it("keeps a row visible when the live triage turns it from unread to clear while the refetch is pending, clearing stale counts and flags", () => {
+    // Full fetched at r1 (a unread with unseenAssistant). Live r2: a is now clear and unlinked, so the slim wire drops it.
+    const fullWithUnseen = tri("r1", [
+      s("a", "unread", { unreadCount: 2, hasNew: true, unseenAssistant: true }),
+      s("b", "clear"),
+      s("c", "clear"),
+    ]);
     const liveR2 = slimTriageForWire(tri("r2", [s("a", "clear"), s("b", "clear"), s("c", "clear")]));
     expect(ids(liveR2)).toEqual([]);
-    const merged = triageForScope(liveR2, full, "all");
+    const merged = triageForScope(liveR2, fullWithUnseen, "all")!;
     expect(ids(merged)).toEqual(["a", "b", "c"]);
-    // Aggregates and byAgentKey come from the live triage.
-    expect(merged?.revision).toBe("r2");
-    expect(merged?.totalUnread).toBe(0);
+    // Aggregates and byAgentKey come from the live triage, and omitted row clears stale attention flags.
+    expect(merged.revision).toBe("r2");
+    expect(merged.totalUnread).toBe(0);
+    expect(merged.bySessionId["a"]!.state).toBe("clear");
+    expect(merged.bySessionId["a"]!.unreadCount).toBe(0);
+    expect(merged.bySessionId["a"]!.hasNew).toBe(false);
+    expect(merged.bySessionId["a"]!.unseenAssistant).toBe(false);
+    expect(merged.bySessionId["a"]!.turnInProgress).toBe(false);
+    const scoped = scopeTriageSessions(merged, [], [], "all");
+    expect(scoped.state).toBe("clear");
+    expect(scoped.unreadCount).toBe(0);
+    expect(scoped.newCount).toBe(0);
+    expect(scoped.markReadItems).toEqual([]);
+    expect(resolveSessionDot(merged.bySessionId["a"]!, new Map(), merged, [], NOW).status).toBe("idle");
+  });
+
+  it("clears stale turnInProgress when a clear unlinked session transitions from Working to idle before refetch completes", () => {
+    // Full fetched at r1: orphan-done is clear + Working; orphan-still is clear + Working.
+    const fullWorking = tri("r1", [
+      s("orphan-done", "clear", { turnInProgress: true, freshnessAt: NOW }),
+      s("orphan-still", "clear", { turnInProgress: true, freshnessAt: NOW - 10_000 }),
+    ]);
+    // Live r2: orphan-done finished its turn (clear + idle -> dropped by slim wire), orphan-still stays Working.
+    const liveIdle = slimTriageForWire(
+      tri("r2", [
+        s("orphan-done", "clear", { turnInProgress: false, freshnessAt: NOW }),
+        s("orphan-still", "clear", { turnInProgress: true, freshnessAt: NOW - 10_000 }),
+      ]),
+    );
+    expect(ids(liveIdle)).toEqual(["orphan-still"]);
+
+    const merged = triageForScope(liveIdle, fullWorking, "all")!;
+    expect(ids(merged)).toEqual(["orphan-done", "orphan-still"]);
+    expect(merged.bySessionId["orphan-done"]!.turnInProgress).toBe(false);
+    expect(merged.bySessionId["orphan-still"]!.turnInProgress).toBe(true);
+
+    const dotDone = resolveSessionDot(merged.bySessionId["orphan-done"]!, new Map(), merged, [], NOW);
+    const dotStill = resolveSessionDot(merged.bySessionId["orphan-still"]!, new Map(), merged, [], NOW);
+    expect(dotDone.status).toBe("idle");
+    expect(dotStill.status).toBe("working");
+
+    // Verify derived counts and sort order (working before idle despite older freshnessAt).
+    const scoped = scopeTriageSessions(merged, [], [], "all");
+    expect(scoped.unreadCount).toBe(0);
+    expect(scoped.newCount).toBe(0);
+    expect(scoped.state).toBe("clear");
+    expect(scoped.markReadItems).toEqual([]);
+    const rank = (st: string) => (st === "working" ? 2 : 3);
+    const sorted = [...scoped.sessions].sort((a, b) => {
+      const da = resolveSessionDot(a, new Map(), merged, [], NOW).status;
+      const db = resolveSessionDot(b, new Map(), merged, [], NOW).status;
+      return rank(da) - rank(db) || (b.freshnessAt ?? 0) - (a.freshnessAt ?? 0);
+    });
+    expect(sorted.map((x) => x.sessionId)).toEqual(["orphan-still", "orphan-done"]);
+
+    // Full snapshot input is not mutated.
+    expect(fullWorking.bySessionId["orphan-done"]!.turnInProgress).toBe(true);
   });
 
   it("prefers the live entry for a session both hold, and shows a new live session before its fetch", () => {

@@ -84,7 +84,7 @@ import { mirrorPlan, tokenAdoptions } from "./mirror.ts";
 import { mainWorkspace, openAgyChat, openOnMac, openTarget, raiseHerdrTerminal, coordinatorReviveArgs, resumeStopped, snapshotOpenTarget, type WorkstreamPlace } from "./open.ts";
 import { placeIndex, type PlaceIndex } from "../shared/places.ts";
 import { resolveExplicitTranscriptSession } from "../shared/triage.ts";
-import { broadcastSnapshot, handleSnapshotRoute } from "./snapshotWire.ts";
+import { broadcastSnapshot, handleSnapshotRoute, snapshotBroadcastSignature } from "./snapshotWire.ts";
 import { subtreeAgents } from "../shared/tree.ts";
 import { unavailableFollowed } from "./followed.ts";
 import { createVerifiedUsageReader, WorkerAuthEvidence } from "./providerAuth.ts";
@@ -454,23 +454,7 @@ async function refresh(): Promise<void> {
   phoneServer?.broadcast(next);
 
   // Compare without the timestamp, so clients only get real changes.
-  const body = JSON.stringify({
-    agents: next.agents,
-    health: next.health,
-    followedUnavailable,
-    workstreams,
-    ideas,
-    ideaLinks,
-    rootFindings,
-    boards,
-    boardSeats,
-    boardTopics,
-    remoteInventory: remoteInventorySignature(remoteInventory),
-    todoCounts,
-    triage: triage ? { revision: triage.revision, totalUnread: triage.totalUnread, totalNew: triage.totalNew } : null,
-    peerEdgeCounts,
-    peerHeldExchanges,
-  });
+  const body = snapshotBroadcastSignature(next, remoteInventorySignature(remoteInventory));
   if (body === snapshotBody) return;
   snapshotBody = body;
   broadcastSnapshot(clients, next);

@@ -29,14 +29,41 @@ export function snapshotForWire(snapshot: Snapshot): Snapshot {
 }
 
 /**
- * Connections that opted into `triageOmitted` delta frames via `GET /api/events?...&triageDelta=1`.
- * Connections without this opt-in (such as tabs left open across a server upgrade running older JS,
- * or standalone SSE consumers) always receive complete wire frames with `triage` intact.
+ * Stable change-detection signature for the refresh-to-SSE broadcast gate (excluding `generatedAt`
+ * and `usage`, which refresh independently). Includes the slim wire triage (covering `revision`,
+ * `lastIndexedAt`, `indexing`, counts, and per-agent/session `freshnessAt`) so a `lastIndexedAt`-only
+ * advance pushes to connected SSE clients instead of lagging behind `GET /api/snapshot`.
+ */
+export function snapshotBroadcastSignature(snapshot: Snapshot, remoteInventorySig: unknown): string {
+  return JSON.stringify({
+    agents: snapshot.agents,
+    health: snapshot.health,
+    followedUnavailable: snapshot.followedUnavailable,
+    workstreams: snapshot.workstreams,
+    ideas: snapshot.ideas,
+    ideaLinks: snapshot.ideaLinks,
+    rootFindings: snapshot.rootFindings,
+    boards: snapshot.boards,
+    boardSeats: snapshot.boardSeats,
+    boardTopics: snapshot.boardTopics,
+    remoteInventory: remoteInventorySig,
+    todoCounts: snapshot.todoCounts,
+    triage: snapshot.triage ? slimTriageForWire(snapshot.triage) : null,
+    peerEdgeCounts: snapshot.peerEdgeCounts,
+    peerHeldExchanges: snapshot.peerHeldExchanges ?? [],
+  });
+}
+
+/**
+ * Connections that opted into slim wire triage and `triageOmitted` delta frames via
+ * `GET /api/events?...&triageDelta=1`. Connections without this opt-in (such as tabs left open
+ * across a server upgrade running older JS, or standalone SSE consumers) always receive the
+ * complete, unslimmed snapshot with `triage` intact.
  */
 const deltaClients = new WeakSet<http.ServerResponse>();
 
 /**
- * Serialized wire `triage` payload each delta-enabled SSE connection last received in full.
+ * Serialized slim wire `triage` payload each delta-enabled SSE connection last received in full.
  * Comparing the full wire triage JSON (not `triage.revision` alone) guarantees that fields excluded
  * from the revision hash (such as `lastIndexedAt` and `freshnessAt`) are never masked by omission.
  */
@@ -46,43 +73,52 @@ function frameOf(body: unknown): string {
   return `data: ${JSON.stringify(body)}\n\n`;
 }
 
-/** Writes one SSE frame to one connection: the complete wire triage unless it already has the same wire triage. */
+/** Writes one SSE frame to one connection: complete snapshot for legacy clients, slim wire for opted-in clients. */
 export function writeSnapshotFrame(res: http.ServerResponse, snapshot: Snapshot): void {
   broadcastSnapshot([res], snapshot);
 }
 
 /**
- * Sends a snapshot to each connection. A delta-enabled connection (`triageDelta=1`) that already
- * holds the exact serialized wire `triage` gets the frame without `triage`, with `triageOmitted`
- * set to its revision; the page keeps its last triage (see shared/wireFrame.ts). Connections that
- * did not opt in always receive the complete wire frame. Each frame variant is serialized once.
+ * Sends a snapshot to each connection. A client that opted in (`triageDelta=1`) receives the slim
+ * wire triage, or `triageOmitted` when its serialized slim wire triage is unchanged (see
+ * shared/wireFrame.ts). Clients that did not opt in always receive the complete unslimmed snapshot.
+ * Each frame variant is serialized at most once per broadcast.
  */
 export function broadcastSnapshot(clients: Iterable<http.ServerResponse>, snapshot: Snapshot): void {
-  const wire = snapshotForWire(snapshot);
-  const revision = wire.triage?.revision;
-  const wireTriageKey = wire.triage !== undefined ? JSON.stringify(wire.triage) : undefined;
-  let full: string | undefined;
-  let omitted: string | undefined;
+  let legacyFull: string | undefined;
+  let slimWire: Snapshot | undefined;
+  let slimFull: string | undefined;
+  let slimOmitted: string | undefined;
+  let slimTriageKey: string | undefined;
+  let slimComputed = false;
+
+  const ensureSlim = () => {
+    if (slimComputed) return;
+    slimComputed = true;
+    slimWire = snapshotForWire(snapshot);
+    slimTriageKey = slimWire.triage !== undefined ? JSON.stringify(slimWire.triage) : undefined;
+  };
+
   for (const res of clients) {
-    if (
-      deltaClients.has(res) &&
-      revision !== undefined &&
-      wireTriageKey !== undefined &&
-      sentWireTriage.get(res) === wireTriageKey
-    ) {
-      if (omitted === undefined) {
-        const { triage: _triage, ...rest } = wire;
-        omitted = frameOf({ ...rest, [TRIAGE_OMITTED_KEY]: revision });
-      }
-      res.write(omitted);
+    if (!deltaClients.has(res)) {
+      legacyFull ??= frameOf(snapshot);
+      res.write(legacyFull);
       continue;
     }
-    full ??= frameOf(wire);
-    res.write(full);
-    if (deltaClients.has(res)) {
-      if (wireTriageKey !== undefined) sentWireTriage.set(res, wireTriageKey);
-      else sentWireTriage.delete(res);
+    ensureSlim();
+    const revision = slimWire!.triage?.revision;
+    if (revision !== undefined && slimTriageKey !== undefined && sentWireTriage.get(res) === slimTriageKey) {
+      if (slimOmitted === undefined) {
+        const { triage: _triage, ...rest } = slimWire!;
+        slimOmitted = frameOf({ ...rest, [TRIAGE_OMITTED_KEY]: revision });
+      }
+      res.write(slimOmitted);
+      continue;
     }
+    slimFull ??= frameOf(slimWire!);
+    res.write(slimFull);
+    if (slimTriageKey !== undefined) sentWireTriage.set(res, slimTriageKey);
+    else sentWireTriage.delete(res);
   }
 }
 
@@ -101,10 +137,10 @@ export function handleSnapshotRoute(
 ): boolean {
   if (method !== "GET") return false;
   if (url.pathname === "/api/snapshot") {
-    // Standalone reads are always complete (wire triage), never an omission frame.
+    // Standalone snapshot reads preserve the full unslimmed snapshot for existing consumers.
     res
       .writeHead(200, { "content-type": "application/json", "cache-control": "no-store" })
-      .end(JSON.stringify(snapshotForWire(ctx.getSnapshot())));
+      .end(JSON.stringify(ctx.getSnapshot()));
     return true;
   }
   if (url.pathname === "/api/events") {

@@ -285,11 +285,38 @@ export function scopeTriageSessions(
 }
 
 /**
+ * Clears stale attention and working flags for a cached full-triage session omitted by the current
+ * slim wire snapshot. The server omits a `bySessionId` entry only when it is clear, idle
+ * (`!turnInProgress`), and unreferenced by `byAgentKey`, so retaining the row during a pending
+ * refetch or retry must never preserve a stale Working dot or unread/new counts.
+ */
+function clearOmittedSession(att: SessionAttentionView): SessionAttentionView {
+  if (
+    att.state === "clear" &&
+    att.unreadCount === 0 &&
+    !att.hasNew &&
+    !att.turnInProgress &&
+    !att.unseenAssistant
+  ) {
+    return att;
+  }
+  return {
+    ...att,
+    state: "clear",
+    unreadCount: 0,
+    hasNew: false,
+    turnInProgress: false,
+    ...(att.unseenAssistant !== undefined ? { unseenAssistant: false } : {}),
+  };
+}
+
+/**
  * Triage for the Search & Triage list. The live snapshot carries a slim `bySessionId`
  * (server/snapshotWire.ts). "All sessions" lists every indexed session, so it adds the sessions of
  * the full triage (`GET /api/triage`) once fetched. The live entry wins when both have a session.
  * A session the full triage holds stays listed when the live triage has since dropped it (for
- * example unread to clear), so no row disappears while a newer fetch is pending.
+ * example unread-to-clear or working-to-idle), with stale attention and working flags cleared so
+ * no row disappears or shows stale status while a newer fetch is pending.
  * Everything except `bySessionId` comes from the live triage.
  */
 export function triageForScope(
@@ -298,5 +325,12 @@ export function triageForScope(
   scope: TriageScope,
 ): AttentionTriageSnapshot | undefined {
   if (!live || scope !== "all" || !full) return live;
-  return { ...live, bySessionId: { ...full.bySessionId, ...live.bySessionId } };
+  const bySessionId: Record<string, SessionAttentionView> = {};
+  for (const [sid, att] of Object.entries(full.bySessionId)) {
+    bySessionId[sid] = sid in live.bySessionId ? live.bySessionId[sid]! : clearOmittedSession(att);
+  }
+  for (const [sid, att] of Object.entries(live.bySessionId)) {
+    bySessionId[sid] = att;
+  }
+  return { ...live, bySessionId };
 }
