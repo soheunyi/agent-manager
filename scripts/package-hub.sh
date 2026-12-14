@@ -8,7 +8,7 @@ out="$PWD/dist/hub-$revision.tar.gz"
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 git archive "$revision" -- 'server/*.ts' server/agy-usage-bin/open 'shared/*.ts' config/worker-defaults.json \
-  scripts/hub-access.ts scripts/hub-node.ts scripts/hub.ts scripts/restart-server.sh scripts/open-agy-chat.swift \
+  scripts/check-codex-remote.ts scripts/hub-access.ts scripts/hub-node.ts scripts/hub.ts scripts/restart-server.sh scripts/open-agy-chat.swift \
   package.json package-lock.json vite.config.ts web | tar -xf - -C "$stage"
 mkdir -p dist
 (
