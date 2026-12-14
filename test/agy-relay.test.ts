@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { once } from "node:events";
 import fs from "node:fs";
 import http from "node:http";
@@ -55,7 +56,7 @@ function run(args: string[], input = "", current = "chat") {
 
 const unavailable = { code: 1, stdout: "", stderr: "Agent Manager inbox unavailable.\n" };
 const notice = { injectSteps: [{ systemMessage: { systemMessage: expect.stringContaining("--read chat") } }] };
-async function peek(invocationNum: number, conversationId = "chat") {
+async function peek(invocationNum: number | undefined, conversationId = "chat") {
   const result = await run([], JSON.stringify({ conversationId, invocationNum }));
   expect(result.code).toBe(0);
   expect(result.stderr).toBe("");
@@ -105,3 +106,33 @@ it("still notifies if the cache cannot be created", async () => {
   expect(await peek(2)).toEqual(notice);
   expect(messages).toEqual(["first"]);
 });
+
+it("clears suppression at Stop even with missing or continuous invocation counters", async () => {
+  const hooks = JSON.parse(fs.readFileSync("plugin/hooks.json", "utf8"))["agent-manager-inbox"];
+  expect(hooks.Stop).toEqual(hooks.PreInvocation);
+  expect(await peek(1, "a".repeat(129))).toEqual({});
+  expect(await peek(undefined)).toEqual(notice);
+  expect(await peek(undefined)).toEqual({});
+  expect(await run([], JSON.stringify({ conversationId: "chat", hookEventName: "Stop" })))
+    .toEqual({ code: 0, stdout: "{}", stderr: "" });
+  expect(requests).toHaveLength(2);
+  expect(await peek(17)).toEqual(notice);
+  expect(messages).toEqual(["first"]);
+}, 15000);
+
+it("executes the emitted read command from a custom install with no node on PATH or conversation env", async () => {
+  const hook = path.join(home, "agent's hook.mjs");
+  fs.copyFileSync("plugin/hooks/inbox-hook.mjs", hook);
+  const env = { HOME: home, AM_PORT: port, PATH: "/nonexistent" };
+  const output = await new Promise<string>((resolve, reject) => {
+    const child = execFile(process.execPath, [hook], { env }, (err, stdout) => err ? reject(err) : resolve(stdout));
+    child.stdin?.end(JSON.stringify({ conversationId: "chat", invocationNum: 0 }));
+  });
+  const text = JSON.parse(output).injectSteps[0].systemMessage.systemMessage;
+  const command = text.split("Command: ")[1];
+  expect(command).toContain("--read chat");
+  const result = await promisify(execFile)("/bin/sh", ["-c", command], { cwd: home, env });
+  expect(result.stdout).toBe("first");
+  expect(result.stderr).toBe("");
+  expect(requests).toEqual(["/api/act/inbox?agent=agy-app%3Achat&peek=1", "/api/act/inbox?agent=agy-app%3Achat"]);
+}, 15000);
