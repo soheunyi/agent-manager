@@ -27,6 +27,10 @@ const day = 86400000;
 const terminal = new Set(["BOOT_FAIL", "CANCELLED", "COMPLETED", "DEADLINE", "FAILED",
   "NODE_FAIL", "OUT_OF_MEMORY", "PREEMPTED", "REVOKED", "TIMEOUT", "SPECIAL_EXIT"]);
 
+// Slurm can compress pending array indices, including steps, comma-separated
+// ranges and a concurrency cap. Keep the identifier intact rather than expanding it.
+const jobId = /^\d+(?:[_+]\d+|_\[\d+(?:-\d+(?::\d+)?)?(?:,\d+(?:-\d+(?::\d+)?)?)*(?:%\d+)?\])?$/;
+
 export function parsePoll(text: string) {
   const sections = text.trimEnd().split(/^AM_ACCOUNTING\r?$/m);
   if (sections.length !== 2 || !/^AM_DONE$/.test(sections[1]!.trim().split(/\r?\n/).at(-1)!)) {
@@ -36,13 +40,13 @@ export function parsePoll(text: string) {
   const ended: (Job & { end: string })[] = [];
   function rows(section: string) { return section.trim().split(/\r?\n/).filter(Boolean); }
   for (const line of rows(sections[0]!)) {
-    const match = /^(\d+(?:[_+]\d+)?)\|([A-Z_]+)$/.exec(line.trim());
-    if (!match) throw new Error("Unexpected queue entry");
+    const match = /^([^|]+)\|([A-Z_]+)$/.exec(line.trim());
+    if (!match || !jobId.test(match[1]!)) throw new Error("Unexpected queue entry");
     queue.push({ id: match[1]!, state: match[2]! });
   }
   for (const line of rows(sections[1]!).slice(0, -1)) {
-    const match = /^(\d+(?:[_+]\d+)?)\|([A-Z_]+)(?: by \d+)?\|(Unknown|None|\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)$/.exec(line.trim());
-    if (!match) throw new Error("Unexpected accounting entry");
+    const match = /^([^|]+)\|([A-Z_]+)(?: by \d+)?\|(Unknown|None|\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)$/.exec(line.trim());
+    if (!match || !jobId.test(match[1]!)) throw new Error("Unexpected accounting entry");
     const [, id, state, end] = match;
     if (terminal.has(state!) && end!.includes("T")) ended.push({ id: id!, state: state!, end: end! });
   }

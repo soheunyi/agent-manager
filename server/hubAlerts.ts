@@ -64,9 +64,9 @@ export function hubInputs(snapshot: Snapshot, watcher: SlurmWatcher): ExternalAl
 
 // Invalid local alert settings must not take down the control page or silently
 // fall back to desktop channels. The parser error could contain a secret.
-export function hubRuntime(env: NodeJS.ProcessEnv) {
+export function hubRuntime(env: NodeJS.ProcessEnv, dir?: string) {
   try {
-    return readHubAlerts(env);
+    return readHubAlerts(env, dir);
   } catch {
     console.warn("Hub alerts disabled. Check the private hub-alerts.json, phone host and Slurm history.");
     return { config: loadNotificationConfig({}), watcher: undefined };
