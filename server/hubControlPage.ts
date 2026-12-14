@@ -27,6 +27,28 @@ function show(host) {
   add(main,"h2",host.machine + (host.offline ? " · offline" : " · online"));
   add(main,"small",host.received ? "Last report " + new Date(host.received).toLocaleString() : "Awaiting first report");
   for (const item of host.recent) add(main,"p",item.pane + " · " + item.action + " · " + item.state);
+  for (const action of host.actions ?? []) {
+    const panel = add(main,"article","");
+    add(panel,"small","Hub action requested by " + host.machine);
+    add(panel,"h3",action.name + " · " + action.kind);
+    add(panel,"p",action.result || action.state);
+    if (action.state !== "pending") continue;
+    add(panel,"p",action.target || "Configuration changed. Deny this request.");
+    for (const approve of action.target ? [false, true] : [false]) {
+      const label = approve ? "Run once" : "Deny";
+      const btn = add(panel,"button",label);
+      btn.onclick = async () => {
+        if (approve && !confirm("Run " + action.kind + " " + action.name + " (" + action.target + ") on behalf of " + host.machine + "?")) return;
+        for (const el of panel.querySelectorAll("button")) el.disabled = true;
+        try {
+          const response = await fetch(root + "actions",{ method:"POST", redirect:"error",
+            headers:{"Content-Type":"application/json","X-AM-Control":"1"},
+            body:JSON.stringify({machine:host.machine,id:action.id,approve}) });
+          statusLine.textContent = response.ok ? "Decision recorded. Refresh for status." : "Decision rejected. Refresh to check access.";
+        } catch { statusLine.textContent = "Result unknown. Check status before another request."; }
+      };
+    }
+  }
   for (const agent of host.agents) {
     const card = add(main,"article","");
     add(card,"h3",agent.provider + " · " + agent.pane + " · " + agent.status);

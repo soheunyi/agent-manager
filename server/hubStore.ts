@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { HubActions } from "./hubActions.ts";
 import { machineKey } from "../shared/machineIdentity.ts";
 import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, chmodSync } from "node:fs";
@@ -28,8 +29,10 @@ interface Device {
 
 export class HubStore {
   private readonly db: DatabaseSync;
-  constructor(file: string) {
+  private readonly actions: HubActions;
+  constructor(file: string, actionConfig?: string) {
     this.db = new DatabaseSync(file);
+    this.actions = new HubActions(this.db, actionConfig);
     this.db.exec(`
       PRAGMA busy_timeout=100;
       PRAGMA foreign_keys=ON;
@@ -82,13 +85,35 @@ export class HubStore {
       this.db.prepare("DELETE FROM grants WHERE machine=?" + filter).run(...args);
       this.db.prepare(`UPDATE commands SET state='revoked',text=NULL,updated=? WHERE machine=? AND state IN ('queued','waiting')` + filter)
         .run(Date.now(), ...args);
-      if (phone === undefined) this.db.prepare("DELETE FROM devices WHERE machine=?").run(machine);
+      if (phone === undefined) {
+        this.actions.revoke(machine);
+        this.db.prepare("DELETE FROM devices WHERE machine=?").run(machine);
+      }
     });
   }
 
   private device(token: string) {
     if (!/^amd_[a-f0-9]{64}$/.test(token)) return;
     return this.db.prepare("SELECT machine FROM devices WHERE digest=?").get(hash(token))?.machine as string | undefined;
+  }
+
+  requestAction(token: string, machine: string, name: string, id: string) {
+    return this.write(() => {
+      if (!machine || this.device(token) !== machine) throw new Error("Invalid device");
+      return this.actions.request(machine, name, id);
+    });
+  }
+
+  decideAction(phone: string, machine: string, id: string, approve: boolean) {
+    // The access CLI can revoke a grant in another process. Serialize
+    // authorization with the claim, then release the lock before external I/O.
+    const finish = this.write(() => {
+      if (!this.db.prepare("SELECT 1 FROM grants WHERE phone=? AND machine=?").get(phone, machine)) {
+        throw new Error("No access");
+      }
+      return this.actions.claim(machine, id, phone, approve);
+    });
+    return finish();
   }
 
   private expire(now: number) {
@@ -138,6 +163,7 @@ export class HubStore {
     if (!rows.length) throw new Error("No access");
     return rows.map(row => ({
       machine: row.machine, received: row.received, offline: row.received === null || now - row.received >= offlineMs,
+      actions: this.actions.forPhone(row.machine, now),
       agents: this.agents(row.agents).map(agent => ({
         ...agent, key: machineKey(row.machine, agent.provider + ":" + agent.session),
       })),
@@ -152,11 +178,14 @@ export class HubStore {
   queue(phone: string, machine: string, command: HubCommand, now = Date.now()) {
     return this.write(() => {
       this.expire(now);
-      const host = this.view(phone, now).find(item => item.machine === machine);
-      const agent = host?.agents.find(a => a.pane === command.pane);
+      const device = this.db.prepare("SELECT d.* FROM devices d JOIN grants USING(machine) WHERE phone=? AND machine=?")
+        .get(phone, machine) as unknown as Device | undefined;
+      if (!device) throw new Error("No access");
+      const offline = device.received === null || now - device.received >= offlineMs;
+      const agent = this.agents(device.agents).find(a => a.pane === command.pane);
       const message = command.action === "send" && (agent?.provider === "codex-app" || agent?.provider === "claude-app") &&
         agent.pane === agent.provider + ":" + agent.session;
-      if (!agent || (host?.offline && !message) || !uniqueId.test(command.id) || typeof command.id !== "string" ||
+      if (!agent || (offline && !message) || !uniqueId.test(command.id) || typeof command.id !== "string" ||
           agent.session !== command.session || agent.revision !== command.revision ||
           !allowed(agent, command.action) || (command.action === "send" ? !validText(command.text) : command.text !== undefined)) {
         throw new Error("Invalid or stale request");
