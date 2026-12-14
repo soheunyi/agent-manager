@@ -3,12 +3,14 @@ import { syncDevice } from "../server/hubSync.ts";
 import { localPanes } from "../server/hubNode.ts";
 import { machineName } from "../shared/hubProtocol.ts";
 import fs from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 const [host, machine, file, ...flags] = process.argv.slice(2);
 if (!host || !/^[a-z0-9-]+\.[a-z0-9-]+\.ts\.net$/.test(host) || !machine || !machineName.test(machine) ||
-    !file || flags.some(f => !["--desktop","--share-approval-prompts","--share-results"].includes(f))) {
-  console.error("Usage: hub-node.ts HUB_DNS MACHINE TOKEN_FILE [--share-results] [--desktop] [--share-approval-prompts]");
+    !file || (flags.includes("--peer-mail") && !flags.includes("--desktop")) || flags.some(f => !["--desktop","--peer-mail","--share-approval-prompts","--share-results"].includes(f))) {
+  console.error("Usage: hub-node.ts HUB_DNS MACHINE TOKEN_FILE [--share-results] [--desktop [--peer-mail]] [--share-approval-prompts]");
   process.exit(2);
 }
 const stat = fs.lstatSync(file);
@@ -17,7 +19,10 @@ const token = fs.readFileSync(file, "utf8").trim();
 if (!/^amd_[a-f0-9]{64}$/.test(token)) throw new Error("Invalid device credential");
 const io = localPanes(undefined, flags.includes("--share-approval-prompts"));
 const buffer = new ReceiptBuffer(host, machine, token);
-const session = { host, machine, token, io, buffer, desktop: flags.includes("--desktop"), results: flags.includes("--share-results") };
+const peerBuffer = flags.includes("--peer-mail")
+  ? new ReceiptBuffer(host, machine, token, join(homedir(), ".config", "agent-manager", "node", "peer"))
+  : undefined;
+const session = { host, machine, token, io, buffer, peerBuffer, desktop: flags.includes("--desktop"), results: flags.includes("--share-results") };
 let failures = 0;
 for (;;) {
   let pending = 0;

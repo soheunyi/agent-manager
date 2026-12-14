@@ -33,6 +33,7 @@ import {
 } from "../shared/types.ts";
 import type { IdeaLinkRow } from "./ideaLinks.ts";
 import { RegistryError, type IdeaRow, type MessageRow } from "./registry.ts";
+import type { HubPeerRelay } from "./hubPeerRelay.ts";
 import { livePaneOf } from "./snapshot.ts";
 
 export interface PeerExchangeRow {
@@ -335,6 +336,7 @@ export interface ReleaseHeldExchangeResult {
 }
 
 export class PeerMailboxStore {
+  relay?: HubPeerRelay;
   private readonly db: DatabaseSync;
   private readonly supportsPanePromptCheck: boolean;
 
@@ -468,6 +470,7 @@ export class PeerMailboxStore {
           input.createdAt,
           idem,
         );
+      this.relay?.record(id, input.toIdeaId, input.toAgentId, false);
       this.db.exec("commit");
       const exchange = this.getExchange(id)!;
       return { exchange, message };
@@ -625,6 +628,7 @@ export class PeerMailboxStore {
             input.idempotencyKey,
             nextPausedRevision,
           );
+        this.relay?.record(id, input.toIdeaId, input.toAgentId, true);
         this.db.exec("commit");
         return {
           exchange: this.getExchange(id)!,
@@ -695,6 +699,7 @@ export class PeerMailboxStore {
           input.idempotencyKey,
           initialOutcome,
         );
+      this.relay?.record(id, input.toIdeaId, input.toAgentId, false);
       this.db.exec("commit");
       return {
         exchange: this.getExchange(id)!,
@@ -888,6 +893,7 @@ export class PeerMailboxStore {
         throw new RegistryError(409, "held peer exchange was already released");
       }
 
+      if (heldRow.to_agent_id.startsWith("machine:")) this.relay?.release(heldRow.id);
       this.db.exec("commit");
       return {
         exchange: this.getExchange(heldRow.id)!,

@@ -4,6 +4,7 @@
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
+import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import type {
   HandoffRequest,
@@ -127,6 +128,7 @@ import { remoteInventorySignature } from "../shared/remoteHosts.ts";
 import { loadRemoteHostsConfig } from "./remoteHostsConfig.ts";
 import { RemoteHostMonitor } from "./remoteInventory.ts";
 import { handleRemoteInventoryRoute } from "./remoteInventoryRoutes.ts";
+import { HubPeerRelay } from "./hubPeerRelay.ts";
 import { startHubControl } from "./hubControl.ts";
 import { createPhoneProjectionServer, loadPhoneProjectionConfig } from "./phoneServer.ts";
 import { handlePhoneAdminRoute, type PhoneAdminRouteContext } from "./phoneAdminRoutes.ts";
@@ -218,7 +220,11 @@ const remoteMonitor = new RemoteHostMonitor({
 });
 /** Dedicated read-only M4c phone projection listener (strictly disabled by default). */
 const phoneConfig = loadPhoneProjectionConfig(process.env, PORT);
-const hubControl = startHubControl(phoneConfig, registry.phoneCredentials);
+const hubControl = startHubControl(phoneConfig, registry.phoneCredentials, registry.peerMailbox);
+const relayDirectory = path.join(homedir(), ".config", "agent-manager", "hub");
+if (process.env.AM_HUB_MODE === "1" && (hubControl || fs.existsSync(path.join(relayDirectory, "relay-owners.db")))) {
+  registry.peerMailbox.relay = new HubPeerRelay(registry.getDatabase(), path.join(relayDirectory, "relay-owners.db"), path.join(relayDirectory, "devices.db"));
+}
 const phoneServer = createPhoneProjectionServer({
   config: phoneConfig,
   credentials: registry.phoneCredentials,

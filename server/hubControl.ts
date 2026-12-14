@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { extractPhoneTokenFromHeaders, type PhoneProjectionConfig } from "./phoneServer.ts";
 import type { PhoneCredentialStore } from "./phoneCredentials.ts";
 import { openHubStore, type HubStore } from "./hubStore.ts";
+import type { PeerMailboxStore } from "./peerMailbox.ts";
 import { controlPage } from "./hubControlPage.ts";
 
 const root = "/phone/control/";
@@ -22,7 +23,7 @@ async function json(req: http.IncomingMessage) {
 
 // Separate listener. Tailscale Serve publishes it at :8443. The existing
 // read-only phone site on :443 issues the host-only cookie scoped to /phone.
-export function createHubControl(config: PhoneProjectionConfig, phones: PhoneCredentialStore, store: HubStore) {
+export function createHubControl(config: PhoneProjectionConfig, phones: PhoneCredentialStore, store: HubStore, peers?: PeerMailboxStore) {
   if (!config.ready || !config.browserSignIn || !config.requireTailscaleIdentity ||
       !config.trustedTailscaleUsers.length || config.allowedHosts.length !== 1 ||
       !/^[a-z0-9-]+\.[a-z0-9-]+\.ts\.net$/.test(config.allowedHosts[0]!)) throw new Error("Expected trusted phone proxy");
@@ -41,6 +42,13 @@ export function createHubControl(config: PhoneProjectionConfig, phones: PhoneCre
         typeof login !== "string" || !config.trustedTailscaleUsers.includes(login.toLowerCase())) return reply(403);
     if (req.url?.includes("?")) return reply(400);
     try {
+      if (req.url === "/device/peer-mail" && req.method === "POST") {
+        if (!peers?.relay) return reply(404);
+        const bearer = req.headers.authorization?.match(/^Bearer (amd_[0-9a-f]{64})$/)?.[1];
+        if (!bearer) return reply(401);
+        const body = await json(req);
+        return reply(200, peers.relay.poll(body.machine, bearer, body.panes, body.receipts));
+      }
       if (req.url === "/device/poll" && req.method === "POST") {
         const bearer = req.headers.authorization?.match(/^Bearer (amd_[0-9a-f]{64})$/)?.[1];
         if (!bearer) return reply(401);
@@ -50,12 +58,13 @@ export function createHubControl(config: PhoneProjectionConfig, phones: PhoneCre
       }
       if (!req.url?.startsWith(root)) return reply(404);
       if (req.method === "POST") {
-        if (req.url !== root + "commands" || req.headers.origin !== "https://" + host ||
+        if ((req.url !== root + "commands" && req.url !== root + "idea-messages") || req.headers.origin !== "https://" + host ||
             req.headers["x-am-control"] !== "1") return reply(403);
         const body = await json(req);
         // Check the credential after reading the body, immediately before enqueue.
         const phone = phones.verify(extractPhoneTokenFromHeaders(req.headers));
         if (!phone) return reply(401);
+        if (req.url === root + "idea-messages") return reply(202, { id: store.queueIdea(phone.id, body.idea, body.id, body.text) });
         return reply(202, { id: store.queue(phone.id, body.machine, body.command) });
       }
       if (req.method !== "GET") return reply(405);
@@ -76,7 +85,7 @@ export function createHubControl(config: PhoneProjectionConfig, phones: PhoneCre
   });
 }
 
-export function startHubControl(config: PhoneProjectionConfig, phones: PhoneCredentialStore) {
+export function startHubControl(config: PhoneProjectionConfig, phones: PhoneCredentialStore, peers?: PeerMailboxStore) {
   if (process.env.AM_HUB_MODE !== "1" || process.env.AM_HUB_CONTROL !== "1") return;
   if (!config.ready || !config.browserSignIn) {
     console.error("Hub control requires the trusted phone listener and browser sign-in");
@@ -86,7 +95,7 @@ export function startHubControl(config: PhoneProjectionConfig, phones: PhoneCred
   let server: http.Server;
   try {
     instance = openHubStore();
-    server = createHubControl(config, phones, instance);
+    server = createHubControl(config, phones, instance, peers);
   } catch {
     instance?.close();
     console.error("Hub control disabled. Check the private hub database and proxy configuration.");

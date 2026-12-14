@@ -5,6 +5,7 @@ import path from "node:path";
 
 // A local delivery buffer only. No copy of the registry or chat history.
 export const mailFile = path.join(homedir(), ".config", "agent-manager", "node", "mail.db");
+export const peerMailFile = path.join(path.dirname(mailFile), "peer-mail.db");
 export class MailSetupError extends Error {}
 
 export function bufferMail(app: "codex" | "claude", session: string, id: string, text: string, file = mailFile) {
@@ -19,7 +20,7 @@ export function bufferMail(app: "codex" | "claude", session: string, id: string,
     db.prepare("DELETE FROM mail WHERE expires<=?").run(now);
     const insert = db.prepare("INSERT OR IGNORE INTO mail(app,session,command,text,expires) VALUES(?,?,?,?,?)");
     inserting = true;
-    const result = insert.run(app, session, id, text, now + 86400000);
+    const result = insert.run(app, session, id, text, id.startsWith("peer:") ? Number.MAX_SAFE_INTEGER : now + 86400000);
     return result.changes ? Number(result.lastInsertRowid) : null;
   } catch (error) {
     if (inserting) throw error;
@@ -36,7 +37,7 @@ export function pickupMail(app: string, session: string, file = mailFile) {
       .all(app, session, Date.now());
     for (const row of entries) db.prepare("DELETE FROM mail WHERE seq=?").run(row.seq!);
     db.exec("COMMIT");
-    return entries.map(row => "[Agent Manager] Phone instruction: " + row.text).join("\n\n");
+    return entries.map(row => String(row.command).startsWith("peer:") ? String(row.text) : "[Agent Manager] Phone instruction: " + row.text).join("\n\n");
   } finally { db.close(); }
 }
 

@@ -1,0 +1,147 @@
+// Run by the local hub operator. Device tokens and phone clients cannot perform these transitions.
+import { mkdirSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { machineName, uniqueId } from "../shared/hubProtocol.ts";
+
+import { recordRelayChat, setupRelayChats, type RelayChat } from "../server/hubRelayChats.ts";
+
+type Owner = { worktree: string; idea: string; owner: string; generation: number };
+type Transfer = {
+  id: string; worktree: string; generation: number; source: string; destination: string;
+  revision: string; relayRef: string; state: "pending" | "accepted" | "cancelled";
+};
+
+function receipt(file: string, transferId?: string) {
+  const { revision, relayRef, checkout, transferId: receivedId } = JSON.parse(readFileSync(file, "utf8"));
+  if (typeof revision !== "string" || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(revision) ||
+      typeof relayRef !== "string" || !relayRef.startsWith("refs/relay/") || relayRef.length <= 11) {
+    throw new Error("Expected a relay snapshot or checkout receipt.");
+  }
+  if (transferId !== undefined && (receivedId !== transferId || typeof checkout !== "string" || !checkout.startsWith("/"))) {
+    throw new Error("Expected the receiving checkout receipt.");
+  }
+  return { revision, relayRef };
+}
+
+export function relayOwnerCommand(db: DatabaseSync, args: string[]) {
+  const [op, worktree, ...rest] = args;
+  if (!worktree || !uniqueId.test(worktree)) throw new Error("Expected the stable worktree UUID.");
+  db.exec(`
+    PRAGMA busy_timeout=5000;
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE IF NOT EXISTS owners (
+      worktree TEXT PRIMARY KEY, idea TEXT NOT NULL, owner TEXT NOT NULL, generation INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS transfers (
+      id TEXT PRIMARY KEY, worktree TEXT NOT NULL REFERENCES owners(worktree), generation INTEGER NOT NULL,
+      source TEXT NOT NULL, destination TEXT NOT NULL, revision TEXT NOT NULL, relayRef TEXT NOT NULL,
+      state TEXT NOT NULL CHECK(state IN ('pending','accepted','cancelled')), UNIQUE(worktree,generation)
+    );
+  `);
+  setupRelayChats(db, "main");
+  const activeChat = (idea: string) => db.prepare("SELECT * FROM active_relay_chats WHERE idea=?").get(idea) as RelayChat | undefined;
+  const getOwner = () => db.prepare("SELECT * FROM owners WHERE worktree=?").get(worktree) as Owner | undefined;
+  const pending = () => db.prepare("SELECT * FROM transfers WHERE worktree=? AND state='pending'").get(worktree) as Transfer | undefined;
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    let owner = getOwner();
+    let transfer: Transfer | undefined;
+    if (op === "register") {
+      const [idea, source] = rest;
+      if (rest.length !== 2 || !idea || !uniqueId.test(idea) || !source || !machineName.test(source)) {
+        throw new Error("Expected register WORKTREE IDEA SOURCE.");
+      }
+      if (!owner) db.prepare("INSERT INTO owners VALUES(?,?,?,0)").run(worktree, idea, source);
+      else if (owner.idea !== idea || owner.owner !== source || owner.generation !== 0) throw new Error("Already registered.");
+    } else if (!owner) {
+      throw new Error("Unknown worktree.");
+    } else if (op === "bind") {
+      const [generation, machine, pane] = rest;
+      if (rest.length !== 3 || !pane || machine !== owner.owner || generation !== String(owner.generation) || pending()) {
+        throw new Error("Expected bind WORKTREE CURRENT_GENERATION CURRENT_MACHINE CHAT at a stable handoff.");
+      }
+      const current = activeChat(owner.idea);
+      if (!current) recordRelayChat(db, { idea: owner.idea, worktree, machine, pane, binding: "initial-" + worktree });
+      else if (current.worktree !== worktree || current.machine !== machine || current.pane !== pane) {
+        throw new Error("Idea already has an active chat. Use an accepted transfer to change it.");
+      }
+    } else if (op === "begin") {
+      const [id, generation, source, destination, report] = rest;
+      if (rest.length !== 5 || !id || !uniqueId.test(id) || !generation || !/^(0|[1-9][0-9]*)$/.test(generation) ||
+          !source || !machineName.test(source) || !destination || !machineName.test(destination) || source === destination || !report) {
+        throw new Error("Expected begin WORKTREE TRANSFER GENERATION SOURCE DESTINATION REPORT.");
+      }
+      const { revision, relayRef } = receipt(report);
+      transfer = db.prepare("SELECT * FROM transfers WHERE id=?").get(id) as Transfer | undefined;
+      if (transfer) {
+        if (transfer.worktree !== worktree || transfer.source !== source || transfer.destination !== destination ||
+            String(transfer.generation) !== generation || transfer.revision !== revision || transfer.relayRef !== relayRef) {
+          throw new Error("Transfer ID already used for another handoff.");
+        }
+      } else {
+        if (owner.owner !== source || String(owner.generation) !== generation || pending()) throw new Error("Stale or pending handoff.");
+        db.prepare("INSERT INTO transfers VALUES(?,?,?,?,?,?,?,'pending')")
+          .run(id, worktree, owner.generation, source, destination, revision, relayRef);
+      }
+      transfer = db.prepare("SELECT * FROM transfers WHERE id=?").get(id) as Transfer;
+    } else if (op === "accept" || op === "cancel") {
+      const [id, machine, file, pane] = rest;
+      if (!id || !machine || !uniqueId.test(id) || !machineName.test(machine) || (op === "accept" ? ![3, 4].includes(rest.length) : rest.length !== 2)) {
+        throw new Error("Expected accept WORKTREE TRANSFER DESTINATION CHECKOUT_RECEIPT [CHAT] or cancel WORKTREE TRANSFER SOURCE.");
+      }
+      transfer = db.prepare("SELECT * FROM transfers WHERE worktree=? AND id=?").get(worktree, id) as Transfer | undefined;
+      if (!transfer) throw new Error("Unknown handoff.");
+      if (machine !== (op === "accept" ? transfer.destination : transfer.source)) throw new Error("Wrong machine for this handoff.");
+      if (op === "accept") {
+        if (!file) throw new Error("Expected the receiving checkout receipt.");
+        const { revision, relayRef } = receipt(file, id);
+        if (revision !== transfer.revision || relayRef !== transfer.relayRef) throw new Error("Different checkout receipt.");
+      }
+      if (op === "accept") {
+        const current = activeChat(owner.idea);
+        if (transfer.state === "accepted") {
+          const prior = db.prepare("SELECT pane FROM relay_chat_links WHERE binding=?").get(id);
+          if (prior?.pane !== pane) throw new Error("Acceptance was recorded with another chat.");
+        } else if (transfer.state === "pending" && current?.worktree === worktree) {
+          if (!pane || current.machine !== transfer.source) throw new Error("Expected receiving chat for the bound idea.");
+          recordRelayChat(db, { idea: owner.idea, worktree, machine, pane, binding: id });
+        } else if (pane) throw new Error("Bind the source chat before starting this handoff.");
+      }
+      const state = op === "accept" ? "accepted" : "cancelled";
+      if (transfer.state === "pending") {
+        if (owner.generation !== transfer.generation || owner.owner !== transfer.source) throw new Error("Stale ownership record.");
+        db.prepare("UPDATE owners SET owner=?,generation=generation+1 WHERE worktree=?").run(machine, worktree);
+        db.prepare("UPDATE transfers SET state=? WHERE id=?").run(state, id);
+        transfer = { ...transfer, state };
+      } else if (transfer.state !== state) throw new Error("Handoff already " + transfer.state + ".");
+    } else if (op !== "status" || rest.length) {
+      throw new Error("Expected register, bind, status, begin, accept or cancel.");
+    }
+    owner = getOwner()!;
+    const inFlight = pending();
+    const chat = activeChat(owner.idea);
+    const chatHistory = db.prepare("SELECT machine,pane,MAX(seq) AS last_link FROM relay_chat_links WHERE idea=? GROUP BY machine,pane ORDER BY last_link DESC")
+      .all(owner.idea).map(({ machine, pane }) => ({ machine, pane }));
+    const result = { ...owner, activeChat: chat ?? null, chatHistory, writableMachine: inFlight ? null : owner.owner, pending: inFlight ?? null, ...(transfer && { transfer }) };
+    db.exec("COMMIT");
+    return result;
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+}
+
+if (import.meta.main) {
+  try {
+    const directory = join(homedir(), ".config", "agent-manager", "hub");
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+    const db = new DatabaseSync(join(directory, "relay-owners.db"));
+    try { console.log(JSON.stringify(relayOwnerCommand(db, process.argv.slice(2)), null, 2)); }
+    finally { db.close(); }
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : "Relay ownership command failed.");
+    process.exitCode = 1;
+  }
+}

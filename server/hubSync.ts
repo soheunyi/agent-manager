@@ -1,8 +1,8 @@
 import type { ReceiptBuffer } from "./hubReceipts.ts";
 import { includeResults } from "./hubResults.ts";
-import { desktopCommand, desktopReport, desktopViews } from "./hubDesktop.ts";
+import { desktopCommand, desktopPeerMail, desktopReport, desktopViews } from "./hubDesktop.ts";
 import { collectReports, executeCommand, type localPanes } from "./hubNode.ts";
-import { uniqueId, type HubAgent, type HubCommand, type HubReceipt } from "../shared/hubProtocol.ts";
+import { uniqueId, type HubAgent, type HubCommand, type HubPeerMessage, type HubReceipt } from "../shared/hubProtocol.ts";
 
 interface DeviceSession {
   host: string;
@@ -12,6 +12,7 @@ interface DeviceSession {
   results: boolean;
   io: ReturnType<typeof localPanes>;
   buffer: ReceiptBuffer;
+  peerBuffer?: ReceiptBuffer;
   lookup?: { panes: ReadonlySet<string>; received: number };
 }
 
@@ -74,7 +75,36 @@ export async function syncDevice(session: DeviceSession, send: typeof fetch = fe
       buffer.record(await desktopCommand(command, await desktopViews(Date.now(), new Set([command.pane]))));
     } else buffer.record(await executeCommand(io, command, agents));
   }
-  return buffer.pending().length;
+  if (desktop && session.peerBuffer) await syncPeerMail(session, session.peerBuffer, agents, send);
+  return buffer.pending().length + (session.peerBuffer?.pending().length ?? 0);
+}
+
+async function syncPeerMail(session: DeviceSession, peerBuffer: ReceiptBuffer, agents: HubAgent[], send: typeof fetch) {
+  const { machine, host, token } = session;
+  const receipts = peerBuffer.pending();
+  const panes = agents.filter(a => a.provider === "codex-app" || a.provider === "claude-app").map(a => a.pane);
+  const reply = await send("https://" + host + ":8443/device/peer-mail", {
+    method: "POST", redirect: "error", signal: AbortSignal.timeout(10000),
+    headers: { "content-type": "application/json", authorization: "Bearer " + token },
+    body: JSON.stringify({ machine, receipts, panes }),
+  });
+  if (!reply.ok) throw new Error("Peer mail poll rejected");
+  const batch = await reply.json() as { machine: string; messages: HubPeerMessage[]; lookup: string[] };
+  if (batch.machine !== machine || !Array.isArray(batch.messages) || batch.messages.length > 16 ||
+      !Array.isArray(batch.lookup) || batch.lookup.length > 128) throw new Error("Invalid peer batch");
+  peerBuffer.confirm(receipts);
+  for (const mail of batch.messages) {
+    if (typeof mail?.id !== "string" || !uniqueId.test(mail.id) || !panes.includes(mail.pane) ||
+        typeof mail.wake !== "boolean" || typeof mail.noReply !== "boolean" || typeof mail.text !== "string" ||
+        typeof mail.sourceName !== "string" || typeof mail.sourceIdea !== "string" ||
+        (mail.chain !== null && typeof mail.chain !== "string") || !peerBuffer.reserve(mail.id)) continue;
+    peerBuffer.record(await desktopPeerMail(mail, await desktopViews(Date.now(), new Set([mail.pane]))));
+  }
+  if (batch.lookup.length) {
+    const hints = new Set(session.lookup?.panes);
+    for (const pane of batch.lookup) if (/^(codex|claude)-app:[a-zA-Z0-9_-]{1,120}$/.test(pane)) hints.add(pane);
+    session.lookup = { panes: hints, received: Date.now() };
+  }
 }
 
 // Keep every identity and receipt. Never send a truncated approval. Drop
