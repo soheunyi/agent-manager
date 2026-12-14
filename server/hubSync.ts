@@ -18,20 +18,29 @@ interface DeviceSession {
 // previous batch only after an authenticated round trip succeeds.
 export async function syncDevice(session: DeviceSession, send: typeof fetch = fetch) {
   const { host, machine, token, desktop, results, io, buffer } = session;
-  const agents: HubAgent[] = await collectReports(io).catch(error => {
+  const inventory: HubAgent[] = await collectReports(io).catch(error => {
     if (!desktop) throw error;
     return [];
   });
-  if (desktop) {
+  const limit = 256;
+  if (desktop && inventory.length < limit) {
+    // A repeated desktop identity could point to different local hook sessions.
+    // Omit ambiguous targets altogether, even when the repeat is beyond the cap.
+    const byPane = new Map<string, HubAgent | null>();
     for (const view of await desktopViews()) {
-      if (agents.length >= 256) break;
       const report = desktopReport(view);
-      if (report) agents.push(report);
+      if (report) byPane.set(report.pane, byPane.has(report.pane) ? null : report);
+    }
+    for (const report of byPane.values()) {
+      if (inventory.length >= limit) break;
+      if (report) inventory.push(report);
     }
   }
+  const agents = inventory.slice(0, limit);
   let reports = agents;
   if (results) {
-    try { reports = includeResults(agents); }
+    // Count all terminal session matches before truncation.
+    try { reports = includeResults(inventory).slice(0, limit); }
     catch { console.warn("Result sharing unavailable. Sending status only."); }
   }
   const receipts = buffer.pending();
