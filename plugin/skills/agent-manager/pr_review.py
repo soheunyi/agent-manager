@@ -35,7 +35,8 @@ SCRIPT = shlex.quote(str(Path(__file__).resolve()))
 # Policy depth and worker cost are independent. Treat unavailable evidence as
 # protected even when the visible part of a comparison looks harmless.
 API_PATHS = {"server/actions.ts", "server/main.ts", "server/hubControl.ts", "server/phoneServer.ts",
-             "server/routerActions.ts", "server/snapshotWire.ts", "web/src/api.ts"}
+             "server/routerActions.ts", "server/snapshotWire.ts", "web/src/api.ts",
+             "server/hubStore.ts", "server/hubSync.ts"}
 API_TEXT = re.compile(r"/(?:api|phone|device)(?=/|[\s?\x22\x27\x60]|$)|"
                       r"\b(?:searchParams|URLSearchParams|querystring|(?:req|request)\.(?:url|query|params|pathname))\b"
                       r"|[?&][\w.-]+=", re.I)
@@ -141,7 +142,8 @@ def classify_files(files):
         size += len(lines)
         suffix = Path(name).suffix.lower()
         docs = (name in {"LICENSE", ".gitignore"} or suffix in {".md", ".rst", ".txt"} and
-                ("/" not in name or name.startswith("docs/")))
+                ("/" not in name or name.startswith("docs/") or
+                 (name.startswith("plugin/") and suffix == ".md")))
         if not docs and not tests:
             content = "\n".join(lines)
             if API_TEXT.search(content):
@@ -437,11 +439,14 @@ def brief(pr, sha, base, ticket, depth):
 
 def dispatch(db, job, actor):
     # The model selector needs paths even when GitHub omits the patches.
-    try:
-        paths = gh("api", "--hostname", "github.com", f"repos/{REPO}/compare/{job['base']}...{job['sha']}",
-                   "--jq", ".files[]? | (.filename // empty), (.previous_filename // empty)").splitlines()
-    except (OSError, subprocess.SubprocessError):
-        paths = []
+    # On transport failure let wake keep this ticket pending. A missing
+    # comparison cannot establish that a light-tier reviewer is sufficient.
+    paths = gh("api", "--hostname", "github.com", f"repos/{REPO}/compare/{job['base']}...{job['sha']}",
+               "--jq", ".files[]? | (.filename // empty), (.previous_filename // empty)").splitlines()
+    if len(paths) >= 300 and not any(is_heavy_path(p) for p in paths):
+        # The comparison may omit additional files, including heavy paths.
+        reserve(db, actor, [(job, dict(depth="full", heavy="potentially truncated comparison"))])
+        return
     # Inherently full-depth paths need no patch to select the review depth.
     # For every other change, only the shared evaluator can authorize light review.
     if any(is_heavy_path(p) or surface(p) for p in paths):
