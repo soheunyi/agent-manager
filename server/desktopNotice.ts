@@ -5,6 +5,9 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 
+import { PendingWakes, wakeReceipt } from "./codexWake.ts";
+
+export const codexWakes = new PendingWakes();
 const run = promisify(execFile);
 
 // Origin of the web UI, set once the server listens, so the link names the port actually in use.
@@ -24,7 +27,9 @@ function inboxNotice(messageId: number): string {
 }
 
 export async function queueCodexNotice(threadId: string, messageId: number): Promise<void> {
-  await run("codex", ["queue", "--thread", threadId, "--message", inboxNotice(messageId)], { timeout: 8000 });
+  const receipt = run("codex", ["queue", "--thread", threadId, "--message", inboxNotice(messageId)], { timeout: 8000 })
+    .then(({ stdout }) => wakeReceipt(threadId, stdout));
+  await codexWakes.track(messageId, receipt);
 }
 
 interface ClaudePeer {
