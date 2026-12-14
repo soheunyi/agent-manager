@@ -34,7 +34,7 @@ def github(path, pages=False):
 def gh(*args):
     if args[:2] == ("pr", "create"):
         return f"https://github.com/{review.REPO}/pull/{args[-1]}"
-    if args[-2:] == ("--jq", ".files[].filename"):
+    if args[-2:] == ("--jq", ".files[]? | (.filename // empty), (.previous_filename // empty)"):
         return "server/actions.ts"
     raise AssertionError(args)
 

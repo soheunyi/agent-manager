@@ -222,7 +222,7 @@ def brief(pr, sha, base, ticket):
 def dispatch(db, job, actor):
     # Classify the pinned diff, even if the public PR head moved since discovery.
     files = gh("api", "--hostname", "github.com", f"repos/{REPO}/compare/{job['base']}...{job['sha']}",
-               "--jq", ".files[].filename").splitlines()
+               "--jq", ".files[]? | (.filename // empty), (.previous_filename // empty)").splitlines()
     sensitive = next((name for name in files if is_heavy_path(name)), None)
     tier = {"tier": "heavy", "tierReason": f"Review changes to {sensitive}"} if sensitive else {"tier": "light"}
     ticket = secrets.token_hex(8)
