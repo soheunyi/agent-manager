@@ -48,9 +48,18 @@ export function SearchTriageView({ workstreams, agents, triage: liveTriage, now,
   const fetchGate = useRef(createLatestOnly());
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastStartAt = useRef(0);
+  const flashRef = useRef(flash);
+  flashRef.current = flash;
+  const cancelPendingTriage = () => {
+    if (timer.current !== null) {
+      clearTimeout(timer.current);
+      timer.current = null;
+    }
+    fetchGate.current.cancel();
+  };
   useEffect(() => {
     if (scope === "all") return;
-    fetchGate.current.cancel();
+    cancelPendingTriage();
     setFullTriage(null);
     lastStartAt.current = 0;
   }, [scope]);
@@ -66,17 +75,11 @@ export function SearchTriageView({ workstreams, agents, triage: liveTriage, now,
           if (fetchGate.current.accept(ticket)) setFullTriage(t);
         })
         .catch((err) => {
-          if (fetchGate.current.accept(ticket)) flash(err instanceof Error ? err.message : String(err), true);
+          if (fetchGate.current.accept(ticket)) flashRef.current(err instanceof Error ? err.message : String(err), true);
         });
     }, nextFetchDelay(lastStartAt.current, Date.now()));
   }, [scope, liveTriage?.revision]);
-  useEffect(
-    () => () => {
-      if (timer.current !== null) clearTimeout(timer.current);
-      timer.current = null;
-    },
-    [],
-  );
+  useEffect(() => cancelPendingTriage, []);
 
   const triage = useMemo(() => triageForScope(liveTriage, fullTriage, scope), [liveTriage, fullTriage, scope]);
 

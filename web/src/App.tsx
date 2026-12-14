@@ -92,7 +92,7 @@ type ViewMode = "tree" | "timeline";
 type Tab = "following" | "all";
 const TAB_KEY = "am-tab";
 
-function useSnapshot(): { snapshot: Snapshot | null; conn: Conn; fixtureError: string | null; fixtureName: string | null } {
+export function useSnapshot(): { snapshot: Snapshot | null; conn: Conn; fixtureError: string | null; fixtureName: string | null } {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [conn, setConn] = useState<Conn>("connecting");
   const [fixtureError, setFixtureError] = useState<string | null>(null);
@@ -121,13 +121,19 @@ function useSnapshot(): { snapshot: Snapshot | null; conn: Conn; fixtureError: s
     let last: Snapshot | null = null;
     const connect = (token: string) => {
       // EventSource cannot set headers, so the token goes in the query string (local only).
-      es = new EventSource(`/api/events?token=${encodeURIComponent(token)}`);
-      es.onopen = () => setConn("live");
-      es.onmessage = (e: MessageEvent<string>) => {
+      const source = new EventSource(`/api/events?token=${encodeURIComponent(token)}`);
+      es = source;
+      source.onopen = () => {
+        if (!alive || es !== source) return;
+        setConn("live");
+      };
+      source.onmessage = (e: MessageEvent<string>) => {
+        if (!alive || es !== source) return;
         const next = applyWireFrame(e.data, last);
         if (!next) {
           // The frame names a triage revision this page does not hold. A new connection starts complete.
-          es?.close();
+          es = null;
+          source.close();
           if (alive) connect(token);
           return;
         }
@@ -135,7 +141,10 @@ function useSnapshot(): { snapshot: Snapshot | null; conn: Conn; fixtureError: s
         setSnapshot(next);
         setConn("live");
       };
-      es.onerror = () => setConn("lost");
+      source.onerror = () => {
+        if (!alive || es !== source) return;
+        setConn("lost");
+      };
     };
     const start = (token: string) => {
       setToken(token);
@@ -157,7 +166,9 @@ function useSnapshot(): { snapshot: Snapshot | null; conn: Conn; fixtureError: s
     }
     return () => {
       alive = false;
-      es?.close();
+      const current = es;
+      es = null;
+      current?.close();
       stopSharing();
     };
   }, []);

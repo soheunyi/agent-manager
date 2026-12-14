@@ -1,0 +1,572 @@
+// Runtime regression tests for SearchTriageView's "All sessions" lazy-fetch effects:
+// pending timer cancellation on scope exit and unmount, immediate refetch on return,
+// and in-flight response/error suppression after scope exit, unmount, or superseding fetches.
+
+import type { ReactElement, ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { slimTriageForWire } from "../server/snapshotWire.ts";
+import type { AgentView, AttentionTriageSnapshot, SessionAttentionView, WorkstreamView } from "../shared/types.ts";
+import { setRuntimeFixtureForTest } from "../web/src/fixtureMode.ts";
+import { TRIAGE_REFETCH_MIN_MS } from "../web/src/latestOnly.ts";
+
+interface EffectRecord {
+  deps: readonly unknown[] | undefined;
+  cleanup: (() => void) | undefined;
+}
+
+interface PendingEffect {
+  slot: number;
+  create: () => void | (() => void);
+  deps: readonly unknown[] | undefined;
+}
+
+interface HarnessInstance<P> {
+  Component: (props: P) => ReactNode;
+  props: P;
+  hooks: unknown[];
+  effects: Map<number, EffectRecord>;
+  mounted: boolean;
+  rendering: boolean;
+  flushingEffects: boolean;
+  dirty: boolean;
+  postUnmountUpdates: number;
+  tree: ReactNode;
+}
+
+function depsChanged(prev: readonly unknown[] | undefined, next: readonly unknown[] | undefined): boolean {
+  if (next === undefined || prev === undefined) return true;
+  if (prev.length !== next.length) return true;
+  for (let i = 0; i < prev.length; i++) {
+    if (!Object.is(prev[i], next[i])) return true;
+  }
+  return false;
+}
+
+const hookRuntime = vi.hoisted(() => {
+  let active: HarnessInstance<unknown> | null = null;
+  let hookIndex = 0;
+  let pendingEffects: PendingEffect[] = [];
+
+  function runCommit<P>(inst: HarnessInstance<P>): void {
+    let passes = 0;
+    do {
+      if (!inst.mounted) return;
+      if (++passes > 50) throw new Error("Exceeded maximum re-render passes in hook harness");
+      inst.dirty = false;
+      const prevActive = active;
+      const prevIndex = hookIndex;
+      const prevPending = pendingEffects;
+      active = inst as HarnessInstance<unknown>;
+      hookIndex = 0;
+      pendingEffects = [];
+      inst.rendering = true;
+      try {
+        inst.tree = inst.Component(inst.props);
+      } finally {
+        inst.rendering = false;
+        active = prevActive;
+        hookIndex = prevIndex;
+      }
+      const toRun = pendingEffects;
+      pendingEffects = prevPending;
+      inst.flushingEffects = true;
+      try {
+        for (const eff of toRun) {
+          inst.effects.get(eff.slot)?.cleanup?.();
+        }
+        for (const eff of toRun) {
+          const ret = eff.create();
+          inst.effects.set(eff.slot, {
+            deps: eff.deps,
+            cleanup: typeof ret === "function" ? ret : undefined,
+          });
+        }
+      } finally {
+        inst.flushingEffects = false;
+      }
+    } while (inst.dirty && inst.mounted);
+  }
+
+  return {
+    useState<T>(initial: T | (() => T)): [T, (next: T | ((prev: T) => T)) => void] {
+      const inst = active;
+      if (!inst) throw new Error("useState called outside render");
+      const slot = hookIndex++;
+      if (!(slot in inst.hooks)) {
+        inst.hooks[slot] = typeof initial === "function" ? (initial as () => T)() : initial;
+      }
+      const setState = (next: T | ((prev: T) => T)) => {
+        if (!inst.mounted) {
+          inst.postUnmountUpdates++;
+          return;
+        }
+        const prev = inst.hooks[slot] as T;
+        const resolved = typeof next === "function" ? (next as (p: T) => T)(prev) : next;
+        if (Object.is(prev, resolved)) return;
+        inst.hooks[slot] = resolved;
+        if (inst.rendering || inst.flushingEffects) {
+          inst.dirty = true;
+        } else {
+          runCommit(inst);
+        }
+      };
+      return [inst.hooks[slot] as T, setState];
+    },
+    useRef<T>(initial: T): { current: T } {
+      const inst = active;
+      if (!inst) throw new Error("useRef called outside render");
+      const slot = hookIndex++;
+      if (!(slot in inst.hooks)) {
+        inst.hooks[slot] = { current: initial };
+      }
+      return inst.hooks[slot] as { current: T };
+    },
+    useMemo<T>(factory: () => T, deps: readonly unknown[]): T {
+      const inst = active;
+      if (!inst) throw new Error("useMemo called outside render");
+      const slot = hookIndex++;
+      const prev = inst.hooks[slot] as { value: T; deps: readonly unknown[] } | undefined;
+      if (prev && !depsChanged(prev.deps, deps)) return prev.value;
+      const value = factory();
+      inst.hooks[slot] = { value, deps };
+      return value;
+    },
+    useCallback<T extends (...args: never[]) => unknown>(fn: T, deps: readonly unknown[]): T {
+      const inst = active;
+      if (!inst) throw new Error("useCallback called outside render");
+      const slot = hookIndex++;
+      const prev = inst.hooks[slot] as { fn: T; deps: readonly unknown[] } | undefined;
+      if (prev && !depsChanged(prev.deps, deps)) return prev.fn;
+      inst.hooks[slot] = { fn, deps };
+      return fn;
+    },
+    useEffect(create: () => void | (() => void), deps?: readonly unknown[]): void {
+      const inst = active;
+      if (!inst) throw new Error("useEffect called outside render");
+      const slot = hookIndex++;
+      const prev = inst.effects.get(slot);
+      if (!prev || depsChanged(prev.deps, deps)) {
+        pendingEffects.push({ slot, create, deps });
+      }
+    },
+    mount<P>(Component: (props: P) => ReactNode, initialProps: P) {
+      const inst: HarnessInstance<P> = {
+        Component,
+        props: initialProps,
+        hooks: [],
+        effects: new Map(),
+        mounted: true,
+        rendering: false,
+        flushingEffects: false,
+        dirty: false,
+        postUnmountUpdates: 0,
+        tree: null,
+      };
+      runCommit(inst);
+      return {
+        get tree() {
+          return inst.tree;
+        },
+        get postUnmountUpdates() {
+          return inst.postUnmountUpdates;
+        },
+        rerender(nextProps: P) {
+          inst.props = nextProps;
+          runCommit(inst);
+        },
+        unmount() {
+          if (!inst.mounted) return;
+          inst.mounted = false;
+          for (const eff of inst.effects.values()) {
+            eff.cleanup?.();
+          }
+          inst.effects.clear();
+        },
+      };
+    },
+  };
+});
+
+vi.mock("react", async () => {
+  const actual = await vi.importActual<typeof import("react")>("react");
+  return {
+    ...actual,
+    useState: hookRuntime.useState,
+    useRef: hookRuntime.useRef,
+    useMemo: hookRuntime.useMemo,
+    useCallback: hookRuntime.useCallback,
+    useEffect: hookRuntime.useEffect,
+  };
+});
+
+import { SearchTriageView, type SearchTriageViewProps } from "../web/src/SearchTriage.tsx";
+
+const NOW = 1_800_000_000_000;
+
+function sess(
+  sessionId: string,
+  state: "unread" | "new" | "clear",
+  over: Partial<SessionAttentionView> = {},
+): SessionAttentionView {
+  return {
+    sessionId,
+    agentKey: null,
+    coverage: "indexed",
+    unreadCount: state === "unread" ? 1 : 0,
+    hasNew: state === "new",
+    state,
+    latestAssistantSeq: 1,
+    latestAssistantUid: null,
+    humanSeenSeq: 0,
+    freshnessAt: NOW,
+    turnInProgress: false,
+    ...over,
+  };
+}
+
+function makeFullTriage(revision: string, extraSessionIds: string[] = []): AttentionTriageSnapshot {
+  const linked = sess("codex:idea-a", "unread", { agentKey: "codex-app:a" });
+  const sessions: SessionAttentionView[] = [
+    linked,
+    sess("codex:orphan-clear", "clear"),
+    ...extraSessionIds.map((id) => sess(id, "clear")),
+  ];
+  return {
+    revision,
+    lastIndexedAt: NOW,
+    indexing: false,
+    byAgentKey: { "codex-app:a": linked },
+    bySessionId: Object.fromEntries(sessions.map((x) => [x.sessionId, x])),
+    totalUnread: 1,
+    totalNew: 0,
+  };
+}
+
+const AGENTS: AgentView[] = [
+  {
+    id: "id-a",
+    key: "codex-app:a",
+    source: "codex-app",
+    kind: "codex",
+    title: "Idea chat A",
+    status: "idle",
+    projects: [],
+    lastActivityAt: NOW,
+    role: "unassigned",
+    roleNote: "",
+    parentKey: null,
+    parentSource: null,
+  },
+];
+
+const WORKSTREAMS: WorkstreamView[] = [{ id: "ws", name: "ws", mainId: "id-a", threadIds: ["id-a"] }];
+
+interface Deferred<T> {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  reject: (err: unknown) => void;
+}
+
+function deferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  let reject!: (err: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function isElement(node: ReactNode): node is ReactElement<Record<string, unknown>> {
+  return typeof node === "object" && node !== null && "type" in node && "props" in node;
+}
+
+function findElement(
+  node: ReactNode,
+  predicate: (el: ReactElement<Record<string, unknown>>) => boolean,
+): ReactElement<Record<string, unknown>> | null {
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      const hit = findElement(child, predicate);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  if (!isElement(node)) return null;
+  if (predicate(node)) return node;
+  return findElement(node.props.children as ReactNode, predicate);
+}
+
+function collectText(node: ReactNode): string {
+  if (node === null || node === undefined || typeof node === "boolean") return "";
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(collectText).join("");
+  if (isElement(node)) return collectText(node.props.children as ReactNode);
+  return "";
+}
+
+function setAllSessionsCheckbox(tree: ReactNode, checked: boolean): void {
+  const input = findElement(tree, (el) => el.type === "input" && el.props.type === "checkbox");
+  expect(input).not.toBeNull();
+  const onChange = input!.props.onChange as (e: { target: { checked: boolean } }) => void;
+  onChange({ target: { checked } });
+}
+
+function jsonResponse(body: unknown, ok = true, status = 200): Response {
+  return {
+    ok,
+    status,
+    json: async () => body,
+  } as unknown as Response;
+}
+
+async function flushMicrotasks(): Promise<void> {
+  for (let i = 0; i < 6; i++) {
+    await Promise.resolve();
+  }
+}
+
+describe("SearchTriageView runtime effects", () => {
+  const originalFetch = globalThis.fetch;
+  let pendingTriageCalls: Array<Deferred<Response>>;
+  let fetchUrls: string[];
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    setRuntimeFixtureForTest({ active: false, error: null, store: null });
+    pendingTriageCalls = [];
+    fetchUrls = [];
+    globalThis.fetch = vi.fn((input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      fetchUrls.push(url);
+      const d = deferred<Response>();
+      pendingTriageCalls.push(d);
+      return d.promise;
+    }) as typeof globalThis.fetch;
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    globalThis.fetch = originalFetch;
+    setRuntimeFixtureForTest(null);
+  });
+
+  function makeProps(triage: AttentionTriageSnapshot, flash: (msg: string, bad?: boolean) => void): SearchTriageViewProps {
+    return {
+      workstreams: WORKSTREAMS,
+      ideas: [],
+      agents: AGENTS,
+      triage,
+      now: NOW,
+      flash,
+    };
+  }
+
+  it("cancels a pending throttled refetch timer when leaving All sessions", async () => {
+    const flash = vi.fn();
+    const fullR1 = makeFullTriage("r1");
+    const mounted = hookRuntime.mount(SearchTriageView, makeProps(slimTriageForWire(fullR1), flash));
+
+    expect(fetchUrls).toEqual([]);
+    expect(collectText(mounted.tree)).toContain("Idea chats (1)");
+    expect(collectText(mounted.tree)).not.toContain("codex:orphan-clear");
+
+    // Enter "All sessions": immediate fetch (delay 0).
+    setAllSessionsCheckbox(mounted.tree, true);
+    vi.advanceTimersByTime(0);
+    expect(fetchUrls).toEqual(["/api/triage"]);
+    pendingTriageCalls[0]!.resolve(jsonResponse(fullR1));
+    await flushMicrotasks();
+
+    expect(collectText(mounted.tree)).toContain("Indexed sessions (2)");
+    expect(collectText(mounted.tree)).toContain("codex:orphan-clear");
+
+    // Revision changes within TRIAGE_REFETCH_MIN_MS: arms a throttled refetch timer.
+    vi.advanceTimersByTime(1000);
+    const fullR2 = makeFullTriage("r2", ["codex:orphan-r2"]);
+    mounted.rerender(makeProps(slimTriageForWire(fullR2), flash));
+    expect(fetchUrls).toHaveLength(1);
+
+    // Leave "All sessions" before the throttled timer expires.
+    vi.advanceTimersByTime(500);
+    setAllSessionsCheckbox(mounted.tree, false);
+    expect(collectText(mounted.tree)).toContain("Idea chats (1)");
+    expect(collectText(mounted.tree)).not.toContain("codex:orphan-clear");
+
+    // Advance well past the throttle window: stale timer must NOT fire.
+    vi.advanceTimersByTime(TRIAGE_REFETCH_MIN_MS * 2);
+    await flushMicrotasks();
+
+    expect(fetchUrls).toEqual(["/api/triage"]);
+    expect(flash).not.toHaveBeenCalled();
+    expect(collectText(mounted.tree)).toContain("Idea chats (1)");
+    expect(collectText(mounted.tree)).not.toContain("codex:orphan-r2");
+
+    mounted.unmount();
+  });
+
+  it("allows an immediate refetch on All sessions -> Ideas -> All sessions return", async () => {
+    const flash = vi.fn();
+    const fullR1 = makeFullTriage("r1");
+    const mounted = hookRuntime.mount(SearchTriageView, makeProps(slimTriageForWire(fullR1), flash));
+
+    // Initial enter -> fetch #1 completes.
+    setAllSessionsCheckbox(mounted.tree, true);
+    vi.advanceTimersByTime(0);
+    expect(fetchUrls).toHaveLength(1);
+    pendingTriageCalls[0]!.resolve(jsonResponse(fullR1));
+    await flushMicrotasks();
+
+    // Revision bump arms throttled refetch timer (4000ms remaining).
+    vi.advanceTimersByTime(1000);
+    const fullR2 = makeFullTriage("r2", ["codex:orphan-r2"]);
+    mounted.rerender(makeProps(slimTriageForWire(fullR2), flash));
+    expect(fetchUrls).toHaveLength(1);
+
+    // Toggle off and immediately back on before the old throttle window expires.
+    vi.advanceTimersByTime(500);
+    setAllSessionsCheckbox(mounted.tree, false);
+    setAllSessionsCheckbox(mounted.tree, true);
+
+    // Must refetch immediately (0ms delay), not stall behind the old 3500ms timer.
+    vi.advanceTimersByTime(0);
+    expect(fetchUrls).toHaveLength(2);
+
+    pendingTriageCalls[1]!.resolve(jsonResponse(fullR2));
+    await flushMicrotasks();
+
+    expect(collectText(mounted.tree)).toContain("Indexed sessions (3)");
+    expect(collectText(mounted.tree)).toContain("codex:orphan-r2");
+    expect(flash).not.toHaveBeenCalled();
+
+    mounted.unmount();
+  });
+
+  it("ignores late responses and late errors from in-flight requests after leaving All sessions", async () => {
+    const flash = vi.fn();
+    const fullR1 = makeFullTriage("r1");
+    const mounted = hookRuntime.mount(SearchTriageView, makeProps(slimTriageForWire(fullR1), flash));
+
+    // Start in-flight fetch #1, then leave "All sessions" before it settles.
+    setAllSessionsCheckbox(mounted.tree, true);
+    vi.advanceTimersByTime(0);
+    expect(fetchUrls).toHaveLength(1);
+    setAllSessionsCheckbox(mounted.tree, false);
+
+    // Late resolution must not apply full triage rows.
+    pendingTriageCalls[0]!.resolve(jsonResponse(fullR1));
+    await flushMicrotasks();
+    expect(collectText(mounted.tree)).toContain("Idea chats (1)");
+    expect(collectText(mounted.tree)).not.toContain("codex:orphan-clear");
+
+    // Start in-flight fetch #2, leave "All sessions", then reject late: flash must NOT be called.
+    setAllSessionsCheckbox(mounted.tree, true);
+    vi.advanceTimersByTime(0);
+    expect(fetchUrls).toHaveLength(2);
+    setAllSessionsCheckbox(mounted.tree, false);
+
+    pendingTriageCalls[1]!.reject(new Error("stale triage failure"));
+    await flushMicrotasks();
+    expect(flash).not.toHaveBeenCalled();
+
+    // Start in-flight fetch #3, toggle off -> on, and ensure stale #3 cannot overwrite before #4 lands.
+    setAllSessionsCheckbox(mounted.tree, true);
+    vi.advanceTimersByTime(0);
+    expect(fetchUrls).toHaveLength(3);
+    setAllSessionsCheckbox(mounted.tree, false);
+    setAllSessionsCheckbox(mounted.tree, true);
+    vi.advanceTimersByTime(0);
+    expect(fetchUrls).toHaveLength(4);
+
+    pendingTriageCalls[2]!.resolve(jsonResponse(makeFullTriage("r-stale", ["codex:stale-only"])));
+    await flushMicrotasks();
+    expect(collectText(mounted.tree)).not.toContain("codex:stale-only");
+
+    pendingTriageCalls[3]!.resolve(jsonResponse(makeFullTriage("r-fresh", ["codex:fresh-only"])));
+    await flushMicrotasks();
+    expect(collectText(mounted.tree)).toContain("codex:fresh-only");
+    expect(flash).not.toHaveBeenCalled();
+
+    mounted.unmount();
+  });
+
+  it("cancels pending timers and in-flight requests on unmount without late updates or error flashes", async () => {
+    const flash = vi.fn();
+    const fullR1 = makeFullTriage("r1");
+
+    // Case 1: unmount while an in-flight readTriage() later rejects.
+    const m1 = hookRuntime.mount(SearchTriageView, makeProps(slimTriageForWire(fullR1), flash));
+    setAllSessionsCheckbox(m1.tree, true);
+    vi.advanceTimersByTime(0);
+    expect(fetchUrls).toHaveLength(1);
+    m1.unmount();
+
+    pendingTriageCalls[0]!.reject(new Error("late unmount rejection"));
+    await flushMicrotasks();
+    expect(flash).not.toHaveBeenCalled();
+    expect(m1.postUnmountUpdates).toBe(0);
+
+    // Case 2: unmount while an in-flight readTriage() later resolves.
+    const m2 = hookRuntime.mount(SearchTriageView, makeProps(slimTriageForWire(fullR1), flash));
+    setAllSessionsCheckbox(m2.tree, true);
+    vi.advanceTimersByTime(0);
+    expect(fetchUrls).toHaveLength(2);
+    m2.unmount();
+
+    pendingTriageCalls[1]!.resolve(jsonResponse(fullR1));
+    await flushMicrotasks();
+    expect(flash).not.toHaveBeenCalled();
+    expect(m2.postUnmountUpdates).toBe(0);
+
+    // Case 3: unmount while a throttled refetch timer is armed.
+    const m3 = hookRuntime.mount(SearchTriageView, makeProps(slimTriageForWire(fullR1), flash));
+    setAllSessionsCheckbox(m3.tree, true);
+    vi.advanceTimersByTime(0);
+    expect(fetchUrls).toHaveLength(3);
+    pendingTriageCalls[2]!.resolve(jsonResponse(fullR1));
+    await flushMicrotasks();
+
+    vi.advanceTimersByTime(1000);
+    m3.rerender(makeProps(slimTriageForWire(makeFullTriage("r2")), flash));
+    m3.unmount();
+
+    vi.advanceTimersByTime(TRIAGE_REFETCH_MIN_MS * 2);
+    await flushMicrotasks();
+    expect(fetchUrls).toHaveLength(3);
+    expect(flash).not.toHaveBeenCalled();
+    expect(m3.postUnmountUpdates).toBe(0);
+  });
+
+  it("suppresses stale resolutions and rejections when a newer All sessions fetch succeeds first", async () => {
+    const flash = vi.fn();
+    const fullR1 = makeFullTriage("r1", ["codex:only-r1"]);
+    const fullR2 = makeFullTriage("r2", ["codex:only-r2"]);
+    const mounted = hookRuntime.mount(SearchTriageView, makeProps(slimTriageForWire(fullR1), flash));
+
+    // Fetch #1 starts and stays in flight.
+    setAllSessionsCheckbox(mounted.tree, true);
+    vi.advanceTimersByTime(0);
+    expect(fetchUrls).toHaveLength(1);
+
+    // After the throttle interval elapses, a revision bump starts fetch #2 while #1 is still pending.
+    vi.advanceTimersByTime(TRIAGE_REFETCH_MIN_MS);
+    mounted.rerender(makeProps(slimTriageForWire(fullR2), flash));
+    vi.advanceTimersByTime(0);
+    expect(fetchUrls).toHaveLength(2);
+
+    // Fetch #2 lands first.
+    pendingTriageCalls[1]!.resolve(jsonResponse(fullR2));
+    await flushMicrotasks();
+    expect(collectText(mounted.tree)).toContain("codex:only-r2");
+
+    // Stale fetch #1 rejects later: must not flash an error or disturb r2.
+    pendingTriageCalls[0]!.reject(new Error("late failure from r1"));
+    await flushMicrotasks();
+    expect(flash).not.toHaveBeenCalled();
+    expect(collectText(mounted.tree)).toContain("codex:only-r2");
+    expect(collectText(mounted.tree)).not.toContain("codex:only-r1");
+
+    mounted.unmount();
+  });
+});
