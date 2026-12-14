@@ -117,3 +117,21 @@ run `node scripts/check-machine-migration.ts laptop` to create synthetic agents
 in memory, assign machine-qualified keys, and undo the mapping. The migration
 rejects disk databases. The existing registry and its uniqueness constraints
 are unchanged. Activating a migrated registry is a separate decision.
+
+## Share a result with the phone
+
+Start the reporter with `--share-results` only on a machine from which
+you want to publish results. On that machine, use
+`node scripts/hub-result.ts PROVIDER SESSION publish` and enter the
+approved summary on standard input. Use `clear` in place of `publish`
+to withdraw it. Match the local session ID and provider exactly, for example
+`codex` in herdr or `codex-app` on the desktop. The reporter includes the
+summary only when exactly one current agent matches. No transcript, log
+file or terminal screen is read for this feature.
+
+Use at most 2,000 UTF-8 bytes and omit secrets, personal data and paths.
+A few common credential formats are rejected, but review the text yourself.
+All phones with control rights for that machine can read the result. Local
+publication expires after 24 hours. Clearing or expiry reaches the hub
+on the next successful report. An offline machine can still show the last
+received result, with its last report time, until then.
