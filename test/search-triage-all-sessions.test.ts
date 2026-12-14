@@ -48,10 +48,12 @@ describe("triageForScope", () => {
   const full = tri("r1", [s("a", "unread"), s("b", "clear"), s("c", "clear")]);
   const live = slimTriageForWire(full);
 
-  it("is the live triage in idea scope and before the fetch lands", () => {
+  it("is the live triage in idea scope and before the fetch lands, and preserves full when live triage is absent in All sessions", () => {
     expect(triageForScope(live, full, "ideas")).toBe(live);
     expect(triageForScope(live, null, "all")).toBe(live);
-    expect(triageForScope(undefined, full, "all")).toBeUndefined();
+    expect(triageForScope(undefined, full, "ideas")).toBeUndefined();
+    expect(triageForScope(undefined, null, "all")).toBeUndefined();
+    expect(triageForScope(undefined, full, "all")).toBe(full);
   });
 
   it("lists every session once the full triage has landed", () => {
@@ -194,23 +196,30 @@ describe("triageForScope", () => {
     );
   });
 
-  it("preserves SSE-observed cleared rows and newer timestamps when a delayed GET resolves from an older revision", () => {
+  it("preserves SSE-observed cleared rows and newer timestamps across a delayed GET, and discards pre-request deleted rows even when revisions differ", () => {
     const tOld = NOW - 600_000;
     const tNew = NOW - 30_000;
-    const delayedR1 = tri("r1", [s("orphan-a", "clear", { freshnessAt: tOld, latestTurnAt: tOld })]);
-    const prev = tri("r2", [
+    const delayedR1 = tri("r1-get", [s("orphan-a", "clear", { freshnessAt: tOld, latestTurnAt: tOld })]);
+    const prev = tri("r2-sse", [
       s("orphan-a", "clear", { freshnessAt: tNew, latestTurnAt: tNew, turnInProgress: true }),
       s("sse-new", "unread", { freshnessAt: tNew }),
+      s("pre-existing-deleted", "clear", { freshnessAt: tOld }),
     ]);
-    // Current live is at r3 where both orphan-a and sse-new are clear+idle and omitted by slim SSE.
+    // Current live is at r3-sse (distinct revision hash from any GET) where orphan-a and sse-new are clear+idle and omitted.
     const liveR3 = slimTriageForWire(
-      tri("r3", [
+      tri("r3-sse-with-herdr-focus", [
         s("orphan-a", "clear", { freshnessAt: tNew, latestTurnAt: tNew }),
         s("sse-new", "clear", { freshnessAt: tNew }),
       ]),
     );
+    // orphan-a and sse-new were observed in SSE while ticket 1 was in flight; pre-existing-deleted was not.
+    const observed = new Map<string, number>([
+      ["orphan-a", 1],
+      ["sse-new", 1],
+      ["pre-existing-deleted", 0],
+    ]);
 
-    const mergedAfterDelayed = mergeFetchedTriage(prev, delayedR1, liveR3);
+    const mergedAfterDelayed = mergeFetchedTriage(prev, delayedR1, liveR3, 1, observed);
     expect(ids(mergedAfterDelayed)).toEqual(["orphan-a", "sse-new"]);
     expect(mergedAfterDelayed.bySessionId["orphan-a"]!.freshnessAt).toBe(tNew);
 
@@ -220,9 +229,10 @@ describe("triageForScope", () => {
     expect(shown.bySessionId["orphan-a"]!.turnInProgress).toBe(false);
     expect(shown.bySessionId["orphan-a"]!.freshnessAt).toBe(tNew);
 
-    // An authoritative GET matching liveR3.revision drops sessions genuinely absent on the server.
-    const authR3 = tri("r3", [s("orphan-a", "clear", { freshnessAt: tNew, latestTurnAt: tNew })]);
-    expect(ids(mergeFetchedTriage(mergedAfterDelayed, authR3, liveR3))).toEqual(["orphan-a"]);
+    // A newer GET (ticket 2) whose revision STILL differs from liveR3 drops sse-new (observed at 1 < 2) when absent on server.
+    const newerGetR3 = tri("r3-get-without-herdr-focus", [s("orphan-a", "clear", { freshnessAt: tNew, latestTurnAt: tNew })]);
+    expect(newerGetR3.revision).not.toBe(liveR3.revision);
+    expect(ids(mergeFetchedTriage(mergedAfterDelayed, newerGetR3, liveR3, 2, observed))).toEqual(["orphan-a"]);
   });
 
   it("prefers the live entry for a session both hold, and shows a new live session before its fetch", () => {

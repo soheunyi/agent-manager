@@ -57,6 +57,8 @@ export function SearchTriageView({ workstreams, agents, triage: liveTriage, now,
   // fetched stay listed (triageForScope) while a refetch is pending. Transient failures retry with
   // capped backoff while "All sessions" remains selected so omitted rows recover without a revision bump.
   const fetchGate = useRef(createLatestOnly());
+  const latestStartedTicket = useRef(0);
+  const observedAtTicket = useRef<Map<string, number>>(new Map());
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const timerIsRetry = useRef(false);
   const retryAttempt = useRef(0);
@@ -90,11 +92,16 @@ export function SearchTriageView({ workstreams, agents, triage: liveTriage, now,
       if (!mountedRef.current || scopeRef.current !== "all") return;
       lastStartAt.current = Date.now();
       const ticket = fetchGate.current.begin();
+      latestStartedTicket.current = ticket;
       readTriage()
         .then((t) => {
           if (!fetchGate.current.accept(ticket)) return;
           retryAttempt.current = 0;
-          setFullTriage((prev) => mergeFetchedTriage(prev, t, liveTriageRef.current));
+          const observedSnapshot = new Map(observedAtTicket.current);
+          for (const [sid, seenAt] of observedAtTicket.current) {
+            if (seenAt < ticket) observedAtTicket.current.delete(sid);
+          }
+          setFullTriage((prev) => mergeFetchedTriage(prev, t, liveTriageRef.current, ticket, observedSnapshot));
         })
         .catch((err) => {
           if (!fetchGate.current.accept(ticket)) return;
@@ -117,12 +124,17 @@ export function SearchTriageView({ workstreams, agents, triage: liveTriage, now,
   useEffect(() => {
     if (scope === "all") return;
     cancelPendingTriage();
+    observedAtTicket.current.clear();
     setFullTriage(null);
     lastStartAt.current = 0;
   }, [scope]);
   useEffect(() => {
     if (scope !== "all" || !liveTriage) return;
-    setFullTriage((prev) => retainLiveSessions(prev, liveTriage));
+    const ticket = latestStartedTicket.current;
+    const next = retainLiveSessions(fullTriage, liveTriage, (sid) => {
+      observedAtTicket.current.set(sid, ticket);
+    });
+    if (next !== fullTriage) setFullTriage(next);
   }, [scope, liveTriage, fullTriage]);
   useEffect(() => {
     if (scope !== "all") return;

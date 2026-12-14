@@ -347,49 +347,63 @@ function isNewerSessionMetadata(candidate: SessionAttentionView, baseline: Sessi
  * open, so both SSE-introduced sessions and newer live metadata (such as updated `freshnessAt` /
  * `latestTurnAt` during a working-to-idle transition) stay preserved if slim SSE later omits them
  * before the next `GET /api/triage` completes. Returns `cached` unchanged when nothing differs.
+ * Optional `onTouched` is called for each session ID that was added or updated from `live`.
  */
 export function retainLiveSessions(
   cached: AttentionTriageSnapshot | null,
   live: AttentionTriageSnapshot | undefined,
+  onTouched?: (sessionId: string) => void,
 ): AttentionTriageSnapshot | null {
   if (!live) return cached;
   const liveEntries = Object.entries(live.bySessionId);
   if (liveEntries.length === 0) return cached;
   if (!cached) {
+    if (onTouched) {
+      for (const [sid] of liveEntries) onTouched(sid);
+    }
     return { ...live, bySessionId: { ...live.bySessionId } };
   }
-  let changed = false;
+  const touched: string[] = [];
   for (const [sid, att] of liveEntries) {
     const prev = cached.bySessionId[sid];
     if (!prev || !sameSessionAttention(prev, att)) {
-      changed = true;
-      break;
+      touched.push(sid);
     }
   }
-  if (!changed) return cached;
+  if (touched.length === 0) return cached;
+  if (onTouched) {
+    for (const sid of touched) onTouched(sid);
+  }
   return { ...cached, bySessionId: { ...cached.bySessionId, ...live.bySessionId } };
 }
 
 /**
- * Merges a completed `GET /api/triage` response into the "All sessions" cache.
- * When `fetched.revision === live?.revision`, `fetched` is authoritative for the current live
- * revision (dropping truly evicted/deleted sessions). When `fetched` was captured at an older
- * revision (`fetched.revision !== live?.revision`), retains SSE-observed rows missing from the
- * delayed response and keeps newer live metadata on shared rows until an up-to-date fetch lands.
+ * Merges a completed `GET /api/triage` response into the "All sessions" cache using a monotonic
+ * request-ticket boundary (`resolvedTicket` vs per-session `observedAtTicket`).
+ *
+ * - Pre-request cached rows (`observedAtTicket < resolvedTicket` or untracked) absent from `fetched`
+ *   are discarded, so removed/rebuilt sessions disappear even when GET and SSE revision hashes
+ *   differ (for example because SSE includes remembered Herdr focus).
+ * - Rows introduced or updated by live SSE while this request was in flight
+ *   (`observedAtTicket >= resolvedTicket`) are preserved across a delayed response (retaining
+ *   cleared/omitted SSE-only rows and newer live metadata) until a newer GET completes.
  */
 export function mergeFetchedTriage(
   prev: AttentionTriageSnapshot | null,
   fetched: AttentionTriageSnapshot,
   live: AttentionTriageSnapshot | undefined,
+  resolvedTicket: number,
+  observedAtTicket: ReadonlyMap<string, number>,
 ): AttentionTriageSnapshot {
-  if (!prev || (live && fetched.revision === live.revision)) {
-    return retainLiveSessions(fetched, live) ?? fetched;
-  }
   const bySessionId: Record<string, SessionAttentionView> = { ...fetched.bySessionId };
-  for (const [sid, att] of Object.entries(prev.bySessionId)) {
-    const fromFetch = bySessionId[sid];
-    if (!fromFetch || isNewerSessionMetadata(att, fromFetch)) {
-      bySessionId[sid] = att;
+  if (prev) {
+    for (const [sid, att] of Object.entries(prev.bySessionId)) {
+      const seenAt = observedAtTicket.get(sid);
+      if (seenAt === undefined || seenAt < resolvedTicket) continue;
+      const fromFetch = bySessionId[sid];
+      if (!fromFetch || isNewerSessionMetadata(att, fromFetch)) {
+        bySessionId[sid] = att;
+      }
     }
   }
   if (live) {
@@ -403,18 +417,19 @@ export function mergeFetchedTriage(
 /**
  * Triage for the Search & Triage list. The live snapshot carries a slim `bySessionId`
  * (server/snapshotWire.ts). "All sessions" lists every indexed session, so it adds the sessions of
- * the full triage (`GET /api/triage`) once fetched. The live entry wins when both have a session.
- * A session the full triage holds stays listed when the live triage has since dropped it (for
- * example unread-to-clear or working-to-idle), with stale attention and working flags cleared so
- * no row disappears or shows stale status while a newer fetch is pending.
- * Everything except `bySessionId` comes from the live triage.
+ * the full triage (`GET /api/triage`) once fetched. When the live snapshot omits `triage` (for
+ * example during temporary transcript cache contention), "All sessions" preserves the fetched full
+ * triage instead of hiding rows. When both are present, the live entry wins and rows omitted by
+ * the slim live snapshot stay listed with stale attention and working flags cleared.
  */
 export function triageForScope(
   live: AttentionTriageSnapshot | undefined,
   full: AttentionTriageSnapshot | null,
   scope: TriageScope,
 ): AttentionTriageSnapshot | undefined {
-  if (!live || scope !== "all" || !full) return live;
+  if (scope !== "all") return live;
+  if (!full) return live;
+  if (!live) return full;
   const bySessionId: Record<string, SessionAttentionView> = {};
   for (const [sid, att] of Object.entries(full.bySessionId)) {
     bySessionId[sid] = sid in live.bySessionId ? live.bySessionId[sid]! : clearOmittedSession(att);

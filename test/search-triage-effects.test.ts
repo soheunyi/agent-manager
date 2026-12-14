@@ -3,6 +3,7 @@
 // and in-flight response/error suppression after scope exit, unmount, or superseding fetches.
 
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import type { ReactElement, ReactNode } from "react";
@@ -10,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Registry } from "../server/registry.ts";
 import { slimTriageForWire } from "../server/snapshotWire.ts";
 import { TranscriptIndexer } from "../server/transcriptIndexer.ts";
+import { handleTranscriptRoute } from "../server/transcriptRoutes.ts";
 import type { AgentView, AttentionTriageSnapshot, SessionAttentionView, WorkstreamView } from "../shared/types.ts";
 import { setRuntimeFixtureForTest } from "../web/src/fixtureMode.ts";
 import { TRIAGE_REFETCH_MIN_MS } from "../web/src/latestOnly.ts";
@@ -984,5 +986,288 @@ describe("SearchTriageView runtime effects", () => {
     expect((dotAAfter503?.props.dot as { status: string; at: number | null }).at).toBe(tNew);
 
     mounted.unmount();
+  });
+
+  it("removes a session rebuilt out of the store even when an unrelated Herdr session has remembered focus causing GET/SSE revision mismatch", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "am-triage-herdr-evict-"));
+    try {
+      const reg = new Registry(path.join(dir, "registry.db"));
+      const codexDir = path.join(dir, "codex");
+      const claudeDir = path.join(dir, "claude");
+      fs.mkdirSync(path.join(codexDir, "2026", "12", "05"), { recursive: true });
+      fs.mkdirSync(claudeDir, { recursive: true });
+
+      const codexFile = (threadId: string) =>
+        [
+          JSON.stringify({ type: "session_meta", timestamp: "2026-12-05T10:00:00Z", payload: { id: threadId, cwd: "/tmp/p" } }),
+          JSON.stringify({
+            type: "event_msg",
+            timestamp: "2026-12-05T10:00:01Z",
+            payload: { type: "item_completed", item: { id: "u1", type: "userMessage", content: [{ type: "text", text: "hi" }] } },
+          }),
+          JSON.stringify({
+            type: "event_msg",
+            timestamp: "2026-12-05T10:00:02Z",
+            payload: { type: "item_completed", item: { id: "a1", type: "agentMessage", content: [{ type: "text", text: "ok" }] } },
+          }),
+        ].join("\n") + "\n";
+
+      const herdrPath = path.join(codexDir, "2026", "12", "05", "rollout-herdr.jsonl");
+      const keepPath = path.join(codexDir, "2026", "12", "05", "rollout-keep.jsonl");
+      const removePath = path.join(codexDir, "2026", "12", "05", "rollout-remove.jsonl");
+      fs.writeFileSync(herdrPath, codexFile("herdr-sess"));
+      fs.writeFileSync(keepPath, codexFile("orphan-keep"));
+      fs.writeFileSync(removePath, codexFile("orphan-remove"));
+
+      const tNow = Date.parse("2026-12-05T12:00:00Z");
+      const tFocus = Date.parse("2026-12-05T11:30:00Z");
+      const herdrAgent: AgentView = {
+        id: "id-herdr",
+        key: "herdr:pane-1",
+        source: "herdr",
+        kind: "codex",
+        title: "Herdr worker",
+        status: "idle",
+        projects: [],
+        lastActivityAt: tFocus,
+        role: "unassigned",
+        roleNote: "",
+        parentKey: null,
+        parentSource: null,
+        herdr: {
+          paneId: "pane-1",
+          workspaceId: "w1",
+          tabId: "workers",
+          name: "Herdr worker",
+          agentSession: "herdr-sess",
+          focused: false,
+        },
+      };
+      const herdrFocusedAtByAgentKey = new Map<string, number>([["herdr:pane-1", tFocus]]);
+
+      const indexer = new TranscriptIndexer(reg.transcripts, { codexDir, claudeDir, now: () => tNow });
+      await indexer.scanOnce();
+
+      // Call the real GET /api/triage route handler (omits herdrFocusedAtByAgentKey, matching server/transcriptRoutes.ts:94).
+      const readRouteTriage = async (): Promise<AttentionTriageSnapshot> => {
+        let statusCode = 0;
+        let payload: unknown = null;
+        const fakeReq = { method: "GET", url: "/api/triage" } as unknown as http.IncomingMessage;
+        const fakeRes = {} as unknown as http.ServerResponse;
+        const handled = await handleTranscriptRoute(
+          {
+            store: reg.transcripts,
+            indexer,
+            getAgents: () => [herdrAgent],
+            refresh: async () => undefined,
+            readJson: async () => ({}),
+            sendJson: (_res, status, data) => {
+              statusCode = status;
+              payload = data;
+            },
+            now: () => tNow,
+          },
+          fakeReq,
+          fakeRes,
+          new URL("http://127.0.0.1/api/triage"),
+          "GET",
+        );
+        expect(handled).toBe(true);
+        expect(statusCode).toBe(200);
+        return payload as AttentionTriageSnapshot;
+      };
+
+      const live1 = reg.transcripts.triageSnapshot([herdrAgent], { herdrFocusedAtByAgentKey, now: tNow });
+      const fetched1 = await readRouteTriage();
+      // Confirm production revision mismatch caused by remembered Herdr focus in SSE vs GET /api/triage.
+      expect(live1.revision).not.toBe(fetched1.revision);
+      expect(fetched1.bySessionId["codex:orphan-remove"]).toBeDefined();
+
+      const flash = vi.fn();
+      const mounted = hookRuntime.mount(SearchTriageView, {
+        workstreams: [],
+        ideas: [],
+        agents: [herdrAgent],
+        triage: slimTriageForWire(live1),
+        now: tNow,
+        flash,
+      });
+
+      setAllSessionsCheckbox(mounted.tree, true);
+      vi.advanceTimersByTime(0);
+      expect(fetchUrls).toHaveLength(1);
+      pendingTriageCalls[0]!.resolve(jsonResponse(fetched1));
+      await flushMicrotasks();
+
+      expect(collectText(mounted.tree)).toContain("Indexed sessions (3)");
+      expect(collectText(mounted.tree)).toContain("codex:orphan-keep");
+      expect(collectText(mounted.tree)).toContain("codex:orphan-remove");
+
+      // Delete orphan-remove and rebuild the index while the unrelated Herdr session keeps remembered focus.
+      fs.unlinkSync(removePath);
+      await indexer.rebuildAndScan();
+
+      const live2 = reg.transcripts.triageSnapshot([herdrAgent], { herdrFocusedAtByAgentKey, now: tNow });
+      const fetched2 = await readRouteTriage();
+      expect(live2.revision).not.toBe(fetched2.revision);
+      expect(fetched2.bySessionId["codex:orphan-remove"]).toBeUndefined();
+      expect(fetched2.bySessionId["codex:orphan-keep"]).toBeDefined();
+
+      mounted.rerender({
+        workstreams: [],
+        ideas: [],
+        agents: [herdrAgent],
+        triage: slimTriageForWire(live2),
+        now: tNow,
+        flash,
+      });
+      vi.advanceTimersByTime(TRIAGE_REFETCH_MIN_MS);
+      expect(fetchUrls).toHaveLength(2);
+      pendingTriageCalls[1]!.resolve(jsonResponse(fetched2));
+      await flushMicrotasks();
+
+      expect(collectText(mounted.tree)).toContain("Indexed sessions (2)");
+      expect(collectText(mounted.tree)).toContain("codex:orphan-keep");
+      expect(collectText(mounted.tree)).not.toContain("codex:orphan-remove");
+      expect(flash).not.toHaveBeenCalled();
+
+      mounted.unmount();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("handles delayed stale GET vs newer GET and SSE in both completion orders (older-first and newer-first)", async () => {
+    const flash = vi.fn();
+
+    // Order A: delayed GET #1 resolves FIRST while GET #2 is already in flight, then GET #2 resolves SECOND.
+    const fullR1 = makeFullTriage("r1", ["codex:to-remove"]);
+    const mountedA = hookRuntime.mount(SearchTriageView, makeProps(slimTriageForWire(fullR1), flash));
+
+    setAllSessionsCheckbox(mountedA.tree, true);
+    vi.advanceTimersByTime(0); // starts GET #1 (ticket 1)
+    expect(fetchUrls).toHaveLength(1);
+
+    // While GET #1 is in flight, SSE r2 introduces codex:sse-live and SSE r3 clears/omits it.
+    vi.advanceTimersByTime(1000);
+    const fullR2 = makeFullTriage("r2");
+    fullR2.bySessionId["codex:sse-live"] = sess("codex:sse-live", "unread");
+    fullR2.totalUnread = 2;
+    mountedA.rerender(makeProps(slimTriageForWire(fullR2), flash));
+
+    vi.advanceTimersByTime(500);
+    const fullR3 = makeFullTriage("r3");
+    fullR3.bySessionId["codex:sse-live"] = sess("codex:sse-live", "clear");
+    mountedA.rerender(makeProps(slimTriageForWire(fullR3), flash));
+
+    // Throttle elapses -> GET #2 (ticket 2) starts while GET #1 is still pending.
+    vi.advanceTimersByTime(TRIAGE_REFETCH_MIN_MS);
+    expect(fetchUrls).toHaveLength(2);
+
+    // Delayed GET #1 (captured at r1 without codex:sse-live) resolves BEFORE GET #2 -> preserves codex:sse-live.
+    pendingTriageCalls[0]!.resolve(jsonResponse(fullR1));
+    await flushMicrotasks();
+    expect(collectText(mountedA.tree)).toContain("codex:sse-live");
+    expect(collectText(mountedA.tree)).toContain("codex:to-remove");
+
+    // Newer GET #2 resolves without codex:to-remove (and with different revision hash) -> drops codex:to-remove, keeps codex:sse-live.
+    const fullR3Get = makeFullTriage("r3-get-mismatch");
+    fullR3Get.bySessionId["codex:sse-live"] = sess("codex:sse-live", "clear");
+    pendingTriageCalls[1]!.resolve(jsonResponse(fullR3Get));
+    await flushMicrotasks();
+    expect(collectText(mountedA.tree)).toContain("codex:sse-live");
+    expect(collectText(mountedA.tree)).not.toContain("codex:to-remove");
+    mountedA.unmount();
+
+    // Order B: newer GET #2 resolves FIRST, then stale GET #1 resolves SECOND -> stale response is dropped.
+    const fullB1 = makeFullTriage("b1", ["codex:stale-b1"]);
+    const fullB2 = makeFullTriage("b2", ["codex:fresh-b2"]);
+    const mountedB = hookRuntime.mount(SearchTriageView, makeProps(slimTriageForWire(fullB1), flash));
+
+    setAllSessionsCheckbox(mountedB.tree, true);
+    vi.advanceTimersByTime(0); // starts GET #3 (index 2)
+    expect(fetchUrls).toHaveLength(3);
+
+    vi.advanceTimersByTime(TRIAGE_REFETCH_MIN_MS);
+    mountedB.rerender(makeProps(slimTriageForWire(fullB2), flash));
+    vi.advanceTimersByTime(0); // starts GET #4 (index 3)
+    expect(fetchUrls).toHaveLength(4);
+
+    pendingTriageCalls[3]!.resolve(jsonResponse(fullB2));
+    await flushMicrotasks();
+    expect(collectText(mountedB.tree)).toContain("codex:fresh-b2");
+    expect(collectText(mountedB.tree)).not.toContain("codex:stale-b1");
+
+    // Stale GET #3 resolves late -> must be ignored completely.
+    pendingTriageCalls[2]!.resolve(jsonResponse(fullB1));
+    await flushMicrotasks();
+    expect(collectText(mountedB.tree)).toContain("codex:fresh-b2");
+    expect(collectText(mountedB.tree)).not.toContain("codex:stale-b1");
+    expect(flash).not.toHaveBeenCalled();
+
+    mountedB.unmount();
+  });
+
+  it("displays fetched All sessions rows when live triage is absent on initial load and keeps rows when live triage later disappears", async () => {
+    const flash = vi.fn();
+    const fullR1 = makeFullTriage("r1");
+    const fullR2 = makeFullTriage("r2", ["codex:orphan-recovered"]);
+
+    // Case 1: Initial load with NO live triage (triage: undefined), user selects All sessions, GET succeeds.
+    const m1 = hookRuntime.mount(SearchTriageView, {
+      workstreams: WORKSTREAMS,
+      ideas: [],
+      agents: AGENTS,
+      triage: undefined,
+      now: NOW,
+      flash,
+    });
+    setAllSessionsCheckbox(m1.tree, true);
+    vi.advanceTimersByTime(0);
+    expect(fetchUrls).toHaveLength(1);
+    pendingTriageCalls[0]!.resolve(jsonResponse(fullR1));
+    await flushMicrotasks();
+
+    expect(collectText(m1.tree)).toContain("Indexed sessions (2)");
+    expect(collectText(m1.tree)).toContain("Idea chat A");
+    expect(collectText(m1.tree)).toContain("codex:orphan-clear");
+    expect(collectText(m1.tree)).not.toContain("No indexed Codex or Claude transcripts yet.");
+    m1.unmount();
+
+    // Case 2: Populated All sessions view transitions to a live frame WITHOUT triage (cache busy during refresh).
+    const m2 = hookRuntime.mount(SearchTriageView, makeProps(slimTriageForWire(fullR1), flash));
+    setAllSessionsCheckbox(m2.tree, true);
+    vi.advanceTimersByTime(0);
+    expect(fetchUrls).toHaveLength(2);
+    pendingTriageCalls[1]!.resolve(jsonResponse(fullR1));
+    await flushMicrotasks();
+    expect(collectText(m2.tree)).toContain("Indexed sessions (2)");
+    expect(collectText(m2.tree)).toContain("codex:orphan-clear");
+
+    // Live SSE frame arrives with triage: undefined -> previously loaded rows stay visible.
+    vi.advanceTimersByTime(1000);
+    m2.rerender({
+      workstreams: WORKSTREAMS,
+      ideas: [],
+      agents: AGENTS,
+      triage: undefined,
+      now: NOW,
+      flash,
+    });
+    expect(collectText(m2.tree)).toContain("Indexed sessions (2)");
+    expect(collectText(m2.tree)).toContain("Idea chat A");
+    expect(collectText(m2.tree)).toContain("codex:orphan-clear");
+    expect(collectText(m2.tree)).not.toContain("No indexed Codex or Claude transcripts yet.");
+
+    // A subsequent GET /api/triage succeeds while live triage is still undefined -> updates visible rows.
+    vi.advanceTimersByTime(TRIAGE_REFETCH_MIN_MS);
+    expect(fetchUrls).toHaveLength(3);
+    pendingTriageCalls[2]!.resolve(jsonResponse(fullR2));
+    await flushMicrotasks();
+    expect(collectText(m2.tree)).toContain("Indexed sessions (3)");
+    expect(collectText(m2.tree)).toContain("codex:orphan-recovered");
+    expect(flash).not.toHaveBeenCalled();
+
+    m2.unmount();
   });
 });
