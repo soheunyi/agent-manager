@@ -26,6 +26,7 @@ beforeEach(async () => {
   server = http.createServer((req, res) => {
     requests.push(req.url!);
     if (!status) return;
+    if (status === -1) { res.end("malformed"); return; }
     res.writeHead(status);
     const peek = req.url!.includes("peek=1");
     res.end(JSON.stringify({ messages, text: messages.join("\n") }));
@@ -135,4 +136,19 @@ it("executes the emitted read command from a custom install with no node on PATH
   expect(result.stdout).toBe("first");
   expect(result.stderr).toBe("");
   expect(requests).toEqual(["/api/act/inbox?agent=agy-app%3Achat&peek=1", "/api/act/inbox?agent=agy-app%3Achat"]);
+}, 15000);
+
+it("treats malformed successful responses as silent peeks and failed reads", async () => {
+  status = -1;
+  expect(await peek(1)).toEqual({});
+  expect(await run(["--read", "chat"])).toEqual(unavailable);
+  expect(requests).toHaveLength(2);
+});
+
+it("ignores Stop without a notice or valid conversation and never reads mail", async () => {
+  for (const conversationId of ["chat", "bad id", undefined]) {
+    expect(await run([], JSON.stringify({ hookEventName: "Stop", conversationId })))
+      .toEqual({ code: 0, stdout: "{}", stderr: "" });
+  }
+  expect(requests).toEqual([]);
 }, 15000);

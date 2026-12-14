@@ -146,7 +146,7 @@ describe("inbox hook contextHeader delivery", () => {
         res.end(
           JSON.stringify({
             agent: "agy-app:c1",
-            messages: [{ text: "private" }],
+            messages: [{ text: "AM_RELAY_SENDER_3C99F1" }],
             text: "[Agent Manager] 1 message",
             contextHeader: '[Agent Manager] Context: workstream="AM" place=main coord=w8:p2 (already known; skip whoami)',
           }),
@@ -175,7 +175,7 @@ describe("inbox hook contextHeader delivery", () => {
     expect(r2).toEqual({
       injectSteps: [{ systemMessage: { systemMessage: expect.stringContaining("--read c1") } }],
     });
-    expect(JSON.stringify(r2)).not.toMatch(/Context:|w8:p2|private|1 message/);
+    expect(JSON.stringify(r2)).not.toMatch(/\[Agent Manager\] Context:|coord=w8:p2|AM_RELAY_SENDER_3C99F1|\[Agent Manager\] 1 message/);
 
     const r3 = await runAgy(JSON.stringify({ conversationId: "c1" }));
     expect(r3).toEqual({});
