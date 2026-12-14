@@ -1,17 +1,18 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 import { uniqueId } from "../shared/hubProtocol.ts";
 
 const maxNewFile = 50_000_000;
-const privateDirectories = new Set([".agent-manager", ".aws", ".codex", ".ssh", "node_modules", "dist", "dist-fixture"]);
-const privateFilename = /^(?:\.env(?:\..*)?|\.am-token|\.netrc|id_(?:rsa|ecdsa|ed25519|dsa)(?!\.pub$).*|.*\.(?:key|pem|db|db-journal|db-shm|db-wal))$/i;
-const credentialFiles = new Set([".git-credentials", ".npmrc", ".pypirc", ".claude.json"]);
+const privateDirectories = new Set([".agent-manager", ".aws", ".codex", ".ssh", ".gnupg", "node_modules"]);
+const privateFilename = /^(?:\.env(?:\..*)?|\.am-token|\.netrc|id_(?:rsa|ecdsa|ed25519|dsa)(?!\.pub$).*|.*\.(?:key|pem|p12|pfx|jks|db|db-journal|db-shm|db-wal))$/i;
+const credentialFiles = new Set([".envrc", ".pgpass", "credentials.json", ".git-credentials", ".npmrc", ".pypirc", ".claude.json"]);
 const privateSubtrees = [
   ".claude/projects", ".claude/sessions", ".claude/history.jsonl", ".claude/.credentials.json",
   ".claude/debug", ".claude/session-env", ".claude/settings.local.json", ".claude/file-history",
+  ".docker/config.json", ".kube/config",
   ".config/agent-manager", ".config/gh/hosts.yml", ".config/git/credentials",
   ".gemini/antigravity", ".gemini/antigravity-cli", "library/application support/claude/claude-code-sessions",
 ];
@@ -59,7 +60,8 @@ function skipPrivate(path: string) {
   const parts = path.toLowerCase().split("/");
   const name = parts.at(-1) ?? "";
   const bounded = "/" + parts.join("/") + "/";
-  return privateFilename.test(name) || credentialFiles.has(name) || parts.some(part => privateDirectories.has(part))
+  return (parts.length > 1 && (parts[0] === "dist" || parts[0] === "dist-fixture"))
+    || privateFilename.test(name) || credentialFiles.has(name) || parts.some(part => privateDirectories.has(part))
     || privateSubtrees.some(subtree => bounded.includes("/" + subtree + "/"));
 }
 
@@ -223,8 +225,22 @@ export function receiveRelaySnapshot(cwd: string, manifest: unknown, destination
     transferId: transferId ?? null, revision, relayRef, base: manifest.base,
     checkout: identity(checkout), common: identity(dir(local, "--git-common-dir")), worktree,
   });
-  if (recover && (!lstatSync(marker).isFile() || readFileSync(marker, "utf8") !== binding)) {
-    throw new Error("Checkout belongs to another transfer or its location changed.");
+  // Save a private, provisional binding before cleanliness checks. A retry
+  // can finish validation, but only a verified checkout gets a final receipt.
+  const pending = marker + ".pending";
+  let finalize = !recover;
+  if (!recover) {
+    writeFileSync(pending, binding, { mode: 0o600, flag: "wx" });
+  } else {
+    const complete = lstatSync(marker, { throwIfNoEntry: false });
+    const file = complete ? marker : pending;
+    const stat = complete ?? lstatSync(pending, { throwIfNoEntry: false });
+    if (!stat) throw new Error("Missing relay binding. Preserve this checkout and receive into a new directory.");
+    if (!stat.isFile() || stat.uid !== process.getuid?.() || stat.mode & 0o077 || stat.size > 32768 ||
+        readFileSync(file, "utf8") !== binding) {
+      throw new Error("Checkout belongs to another transfer or its location changed.");
+    }
+    finalize = !complete;
   }
   checkWorktree(local);
   // Status can omit tracked edits marked assume-unchanged (lowercase)
@@ -235,7 +251,10 @@ export function receiveRelaySnapshot(cwd: string, manifest: unknown, destination
   if (local(["status", "--porcelain=v1", "--untracked-files=all", "--ignored", "--ignore-submodules=none", "-z"]).length) {
     throw new Error("The receiving worktree has local changes.");
   }
-  if (!recover) writeFileSync(marker, binding, { mode: 0o600, flag: "wx" });
+  if (finalize) {
+    linkSync(pending, marker); // Publish atomically without overwriting a concurrent recovery.
+    unlinkSync(pending);
+  }
   return { checkout, revision, relayRef, ...(transferId && { transferId }) };
 }
 

@@ -16,6 +16,8 @@ const hash = (s: string) => createHash("sha256").update(s).digest("hex");
 const offlineMs = 45000;
 const commandMs = 30000;
 const messageMs = 86400000;
+const ideaMessageMs = 7 * messageMs;
+const pendingIdeasPerPhone = 32;
 export function openHubStore() {
   const dir = join(homedir(), ".config", "agent-manager", "hub");
   mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -128,10 +130,11 @@ export class HubStore {
     return finish();
   }
 
-  private expire(now: number) {
+  expire(now: number) {
     this.db.prepare(`UPDATE commands SET state=CASE WHEN state='claimed' THEN 'uncertain' ELSE 'expired' END,
-      text=NULL, updated=? WHERE (state IN ('queued','claimed') AND updated<=?) OR (state='waiting' AND revision<>'' AND created<=?)`)
-      .run(now, now - commandMs, now - messageMs);
+      text=NULL, updated=? WHERE (state IN ('queued','claimed') AND updated<=?) OR
+        (state='waiting' AND created<=CASE WHEN revision='' THEN ? ELSE ? END)`)
+      .run(now, now - commandMs, now - ideaMessageMs, now - messageMs);
   }
 
   private agents(json: string): HubAgent[] {
@@ -181,10 +184,10 @@ export class HubStore {
       })),
       ideas: this.db.prepare("SELECT idea,pane FROM relay.active_relay_chats WHERE machine=? ORDER BY idea").all(row.machine),
       recent: this.db.prepare(`SELECT id,pane,action,created,CASE WHEN state='queued' AND created<=? THEN 'expired'
-        WHEN state='waiting' AND revision<>'' AND created<=? THEN 'expired'
+        WHEN state='waiting' AND created<=CASE WHEN revision='' THEN ? ELSE ? END THEN 'expired'
         WHEN state='claimed' AND updated<=? THEN 'uncertain' ELSE state END AS state
         FROM commands WHERE machine=? AND phone=? ORDER BY created DESC LIMIT 10`)
-        .all(now - commandMs, now - messageMs, now - commandMs, row.machine, phone),
+        .all(now - commandMs, now - ideaMessageMs, now - messageMs, now - commandMs, row.machine, phone),
     }));
   }
 
@@ -221,6 +224,7 @@ export class HubStore {
       throw new Error("Expected an idea, message ID and text.");
     }
     return this.write(() => {
+      this.expire(now);
       const previous = this.db.prepare(`SELECT c.phone,c.machine,m.idea,m.digest FROM commands c
         JOIN idea_message_ids m ON c.id=m.id WHERE c.id=?`).get(id);
       if (previous) {
@@ -230,6 +234,8 @@ export class HubStore {
         }
         return id;
       }
+      const pending = this.db.prepare("SELECT count(*) AS n FROM commands WHERE phone=? AND state='waiting' AND revision=''").get(phone);
+      if (Number(pending?.n) >= pendingIdeasPerPhone) throw new Error("Pending idea message limit reached.");
       const route = this.db.prepare(`SELECT r.machine,r.pane FROM relay.active_relay_chats r
         JOIN grants g ON g.machine=r.machine WHERE g.phone=? AND r.idea=?`).get(phone, idea);
       if (typeof route?.pane !== "string" || !relayChatPane.test(route.pane)) throw new Error("No accessible active chat.");
