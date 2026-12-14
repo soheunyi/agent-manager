@@ -144,7 +144,7 @@ Desktop chats from Claude and Codex report no run state, so the page shows when 
 
 ## Develop
 
-See "Change this repository" in [AGENT_README.md](AGENT_README.md) for the layout, commands and rules. The design and milestones are in [PLAN.md](PLAN.md).
+See "Change this repository" in [AGENT_README.md](AGENT_README.md) for the layout, commands and rules. The design and milestones are in [PLAN.md](PLAN.md). For an overview of how the parts fit together, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and its [interactive page](https://soheunyi.github.io/agent-manager/architecture.html).
 
 ## License
 
