@@ -4,6 +4,7 @@
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
+import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import type {
   HandoffRequest,
@@ -127,6 +128,7 @@ import { remoteInventorySignature } from "../shared/remoteHosts.ts";
 import { loadRemoteHostsConfig } from "./remoteHostsConfig.ts";
 import { RemoteHostMonitor } from "./remoteInventory.ts";
 import { handleRemoteInventoryRoute } from "./remoteInventoryRoutes.ts";
+import { connectPeerRelay } from "./hubPeerRelay.ts";
 import { startHubControl } from "./hubControl.ts";
 import { createPhoneProjectionServer, loadPhoneProjectionConfig } from "./phoneServer.ts";
 import { handlePhoneAdminRoute, type PhoneAdminRouteContext } from "./phoneAdminRoutes.ts";
@@ -219,6 +221,16 @@ const remoteMonitor = new RemoteHostMonitor({
 /** Dedicated read-only M4c phone projection listener (strictly disabled by default). */
 const phoneConfig = loadPhoneProjectionConfig(process.env, PORT);
 const hubControl = startHubControl(phoneConfig, registry.phoneCredentials);
+const relayDirectory = path.join(homedir(), ".config", "agent-manager", "hub");
+const peerRelay = connectPeerRelay(registry.getDatabase(), relayDirectory, hubControl?.store);
+registry.peerMailbox.relay = peerRelay;
+// Revocation and expiry must also take effect when no reporter reconnects.
+const relayMaintenance = hubControl && setInterval(() => {
+  try { hubControl.store.expire(Date.now()); }
+  catch { console.warn("Hub message expiry deferred."); }
+  try { peerRelay?.sweep(); }
+  catch { console.warn("Peer enrollment check deferred."); }
+}, 60_000);
 const phoneServer = createPhoneProjectionServer({
   config: phoneConfig,
   credentials: registry.phoneCredentials,
@@ -1738,6 +1750,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
     outboxWatcher.stop();
     remoteMonitor.stop();
     transcriptIndexer.stop();
+    if (relayMaintenance) clearInterval(relayMaintenance);
     hubControl?.stop();
     void phoneServer?.close();
     hub?.watcher?.stop();

@@ -112,6 +112,8 @@ python3 plugin/skills/agent-manager/pr_review.py open --idea "$IDEA_ID" codex --
 
 The Agent Manager coordinator checks GitHub on each wake. It reviews agent-opened, non-draft PRs once per observed full head SHA and publishes a comment as Soheun. Explicitly requesting a manual PR enrolls its current and subsequent heads, including drafts. Each public review goes to the dedicated thread for the originating idea. The coordinator resolves missing ownership from implementation assignments and routes actionable fixes to the original implementer or one assigned replacement. If creation succeeded outside the helper or receipt recording was interrupted, the opener can backfill from its creation result with `pr_review.py attest --idea ID KIND NUMBER`. Use the installed skill copy for older checkouts. A login, branch name, or co-authored commit alone cannot establish who opened a PR.
 
+See the [coordinator review policy](plugin/skills/agent-manager/coordinator.md#pr-review-and-merge-policy) for `pr_review.py plan`, `status --verdicts`, `wake --group`, `continue-round` and Main-only `batch` handoff.
+
 ## Usage tracking
 
 Each snapshot and the `op:"health"` reply carry `usage`, one entry per provider:
