@@ -1,4 +1,7 @@
 // Local administrator only. Never log device tokens or put them in process arguments.
+import { DatabaseSync } from "node:sqlite";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { writeFileSync } from "node:fs";
 import { openHubStore } from "../server/hubStore.ts";
 import { machineName, uniqueId } from "../shared/hubProtocol.ts";
@@ -20,7 +23,16 @@ try {
       store.revoke(machine);
       throw error;
     }
-  } else if (op === "grant") store.grant(arg!, machine);
+  } else if (op === "grant") {
+    const registry = new DatabaseSync(process.env.AM_REGISTRY ?? join(homedir(), ".config", "agent-manager", "registry.db"),
+      { readOnly: true });
+    try {
+      if (!registry.prepare("SELECT 1 FROM phone_credentials WHERE id=? AND revoked_at IS NULL").get(arg!)) {
+        throw new Error("Unknown or revoked phone credential");
+      }
+      store.grant(arg!, machine);
+    } finally { registry.close(); }
+  }
   else store.revoke(machine, arg);
 } finally {
   store.close();

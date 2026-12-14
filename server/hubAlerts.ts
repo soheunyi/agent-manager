@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
+import type { HubStore } from "./hubStore.ts";
 import { machineName } from "../shared/hubProtocol.ts";
 import { placeIndex } from "../shared/places.ts";
 import type { Snapshot } from "../shared/types.ts";
@@ -78,4 +79,21 @@ export function hubRuntime(env: NodeJS.ProcessEnv, dir?: string) {
     console.warn("Hub alerts disabled. Check the private hub-alerts.json, phone host and Slurm history.");
     return { config: loadNotificationConfig({}), watcher: undefined, alertMachines: [] };
   }
+}
+
+export function refreshHubAlerts(snapshot: Snapshot, hub: ReturnType<typeof hubRuntime>,
+    control: { store: Pick<HubStore, "attention"> } | undefined) {
+  if (!hub?.watcher) return;
+  const inputs = hubInputs(snapshot, hub.watcher);
+  if (control) {
+    try {
+      const unavailable = new Set<string>();
+      inputs.machineEvents = control.store.attention(hub.alertMachines, Date.now(), unavailable);
+      inputs.unavailableMachines = unavailable;
+    } catch {
+      // A locked or closing device store must not drop job or local alerts.
+      console.warn("Machine attention unavailable. Keeping previous device alerts.");
+    }
+  }
+  return inputs;
 }

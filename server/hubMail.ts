@@ -1,13 +1,12 @@
 import { DatabaseSync } from "node:sqlite";
-import { existsSync, mkdirSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 
 // A local delivery buffer only. No copy of the registry or chat history.
 export const mailFile = path.join(homedir(), ".config", "agent-manager", "node", "mail.db");
 export function bufferMail(app: "codex" | "claude", session: string, id: string, text: string, file = mailFile) {
-  mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  const db = new DatabaseSync(file);
+  const db = openMail(file);
   try {
     db.exec(`PRAGMA busy_timeout=1500;
       CREATE TABLE IF NOT EXISTS mail(seq INTEGER PRIMARY KEY AUTOINCREMENT,app TEXT,session TEXT,
@@ -22,7 +21,7 @@ export function bufferMail(app: "codex" | "claude", session: string, id: string,
 
 export function pickupMail(app: string, session: string, file = mailFile) {
   if (!existsSync(file)) return "";
-  const db = new DatabaseSync(file);
+  const db = openMail(file);
   try {
     db.exec("PRAGMA busy_timeout=250; BEGIN IMMEDIATE");
     const entries = db.prepare("SELECT * FROM mail WHERE app=? AND session=? AND expires>? ORDER BY seq LIMIT 10")
@@ -31,4 +30,21 @@ export function pickupMail(app: string, session: string, file = mailFile) {
     db.exec("COMMIT");
     return entries.map(row => "[Agent Manager] Phone instruction: " + row.text).join("\n\n");
   } finally { db.close(); }
+}
+
+function openMail(file: string) {
+  const dir = path.dirname(file);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const parent = lstatSync(dir);
+  if (!parent.isDirectory() || parent.uid !== process.getuid?.() || parent.mode & 0o077) {
+    throw new Error("Private mail directory required");
+  }
+  if (existsSync(file)) {
+    const st = lstatSync(file);
+    if (!st.isFile() || st.uid !== process.getuid?.() || st.nlink !== 1) throw new Error("Invalid mail file");
+  }
+  const db = new DatabaseSync(file);
+  try { chmodSync(file, 0o600); }
+  catch (error) { db.close(); throw error; }
+  return db;
 }

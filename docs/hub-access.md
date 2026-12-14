@@ -145,3 +145,14 @@ an uncertain result before acting, so restarting after a lost connection
 cannot replay the request. It retries acknowledgment on reconnect, without
 keeping a local copy of the command text. The control view uses stable
 machine-qualified session keys even when panes move.
+
+The grant command checks that the credential is active in the local
+registry, opened read-only. The local mail directory must be private to
+the user (0700) and mail.db uses 0600. Hook pickup is at most once. If
+the hook exits between deleting the mail and writing its response, the
+instruction can be lost. Check the destination before retrying.
+
+The node caps reports at 1 MiB. When necessary it omits whole optional
+summaries and then approval prompts, keeping identities and receipts.
+An omitted prompt has no approval button. A stale report or database
+read failure does not clear a previously notified attention episode.

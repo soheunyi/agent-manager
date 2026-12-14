@@ -31,7 +31,7 @@ export class HubStore {
   constructor(file: string) {
     this.db = new DatabaseSync(file);
     this.db.exec(`
-      PRAGMA busy_timeout=2500;
+      PRAGMA busy_timeout=100;
       PRAGMA foreign_keys=ON;
       CREATE TABLE IF NOT EXISTS devices(
         machine TEXT PRIMARY KEY, digest TEXT NOT NULL UNIQUE, received INTEGER, agents TEXT NOT NULL DEFAULT '[]'
@@ -103,16 +103,20 @@ export class HubStore {
     return records.map(parseAgent);
   }
 
-  attention(machines: readonly string[], now = Date.now()) {
+  attention(machines: readonly string[], now = Date.now(), unavailable = new Set<string>()) {
     const events: { key: string; kind: "blocked" | "unread" }[] = [];
     if (!machines.length) return events;
-    const get = this.db.prepare("SELECT agents FROM devices WHERE machine=? AND received>?");
+    const get = this.db.prepare("SELECT agents,received FROM devices WHERE machine=?");
     for (const machine of machines) {
-      const row = get.get(machine, now - offlineMs);
+      const row = get.get(machine);
       if (!row) continue;
+      if (typeof row.received !== "number" || now - row.received >= offlineMs) {
+        unavailable.add(machine);
+        continue;
+      }
       let agents: HubAgent[];
       try { agents = this.agents(String(row.agents)); }
-      catch { continue; } // One unreadable report must not interrupt the server refresh.
+      catch { unavailable.add(machine); continue; }
       for (const agent of agents) {
         const key = machineKey(machine, JSON.stringify([agent.provider, agent.session, agent.revision]));
         if (agent.status === "blocked") events.push({ key, kind: "blocked" });
