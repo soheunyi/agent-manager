@@ -1,0 +1,47 @@
+# Check a proposed Herdr destination
+
+Run this diagnostic on the destination before considering a CPU task or an emergency relay. It reads the local checkout, a current ownership record and an optional live Herdr pane. It cannot dispatch a worker, send input, change ownership or enable a network listener. The laptop remains the default executor.
+
+## Inputs
+
+Keep the files outside all checkouts. Each file must belong to the current user and have mode 0600. Use a private directory and `umask 077`. Never use a device report or message body as the local configuration. Paths come only from the operator on the destination.
+
+The local binding for a CPU task looks like this. Replace the example values with the registered machine, current identifiers, revision and local paths.
+
+```json
+{
+  "runner": {
+    "machine": "cpu",
+    "enrollment": "11111111-1111-4111-8111-111111111111",
+    "executor": "22222222-2222-4222-8222-222222222222",
+    "herdr": "33333333-3333-4333-8333-333333333333"
+  },
+  "binding": {
+    "machine": "cpu",
+    "role": "cpu",
+    "worktree": "44444444-4444-4444-8444-444444444444",
+    "idea": "55555555-5555-4555-8555-555555555555",
+    "generation": 0,
+    "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "root": "/work/checkouts",
+    "repository": "/work/project",
+    "checkout": {"machine": "cpu", "path": "/work/checkouts/task"},
+    "branch": "codex/task"
+  }
+}
+```
+
+Use a distinct runner identity for each enrollment, executor lifetime and Herdr instance. A changed identity invalidates previous references. The optional session file contains those same four runner fields at top level plus `pane`, `provider` and `session`. The diagnostic reads that exact local pane twice and checks the provider and session both times. With no session file it skips all socket access.
+
+Obtain the owner record from the trusted hub operator over an authenticated channel immediately before the check. The record contains the worktree ID, idea ID, owner, writableMachine, generation and pending fields produced by the relay ownership tool. A fresh CPU checkout needs a dedicated branch and the current status record. For a transferred checkout, supply the current acceptance result including its transfer object. In the local binding use `transferId` in place of `branch` and specify the actual machine and role. The hub role always requires a transfer. A cluster is never an eligible destination.
+
+## Run the check
+
+```sh
+node scripts/check-hub-dispatch.ts local.json owner.json
+node scripts/check-hub-dispatch.ts local.json owner.json session.json
+```
+
+Success returns a short JSON result with `checkOnly` set to true. The repository must contain the linked worktree, and the worktree must be inside the configured root after resolving symlinks. Use a clean, full checkout without an operation in progress. Transferred checkouts also need their detached commit, matching relay ref and original private receipt marker. An older receipt without directory identities requires a fresh, verified receive.
+
+A file can go stale after export. These inputs cannot prove live ownership, user authorization, role eligibility, available capacity or delivery. A future runner must authenticate the grant and recheck ownership and session identity at execution time. Never start a job solely from this diagnostic. No remote action API is enabled by it.

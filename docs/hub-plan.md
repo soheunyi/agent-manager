@@ -143,7 +143,7 @@ Recommendation: an idea can have many linked threads over time and on many machi
 4. **Network and tokens.** Fix gaps 1 and 5: accept requests from Tailscale, per-machine tokens, and a write scope for phone credentials. After this phase the phone has full control.
 5. **Laptop reports to the hub.** A small node process on the laptop runs the readers, sends status and messages to the hub, runs wakes and Open locally, and buffers while offline. Needs gaps 2, 4 and 6 fixed. Gap 2 needs the user's approval for the migration.
 6. **Relay.** Git snapshot relay (section 5), worktree ownership and the active idea thread. Build this after phases 1 to 3 are in use, because "close the lid" plus starting long runs on the CPU server may cover most cases.
-7. **Remote herdr.** Machine-aware dispatch for the CPU server and the hub (gap 3).
+7. **Remote herdr.** Machine-aware dispatch for the CPU server and the hub (gap 3). Start with the [read-only destination check](hub-dispatch.md).
 
 ## 9. Open questions
 
