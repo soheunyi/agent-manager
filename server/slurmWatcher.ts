@@ -29,7 +29,7 @@ const terminal = new Set(["BOOT_FAIL", "CANCELLED", "COMPLETED", "DEADLINE", "FA
 
 // An attempt can end without the job ending. Retain these records across
 // restarts, but wait for a definitive outcome before notifying the user.
-const requeueable = new Set(["PREEMPTED", "SPECIAL_EXIT", "BOOT_FAIL"]);
+const requeueable = new Set(["PREEMPTED", "SPECIAL_EXIT", "BOOT_FAIL", "NODE_FAIL"]);
 
 // Slurm can compress pending array indices, including steps, comma-separated
 // ranges and a concurrency cap. Keep the identifier intact rather than expanding it.

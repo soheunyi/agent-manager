@@ -31,8 +31,11 @@ The watcher writes the current queue, last successful poll and two days of
 accounting outcomes in `~/.config/agent-manager/slurm/<alias>.json`.
 A missing queue entry is inconclusive. Job alerts require a terminal
 accounting state with an end timestamp. The watcher records PREEMPTED,
-SPECIAL_EXIT and BOOT_FAIL in history only. These attempts can requeue.
-If no definitive outcome follows, the phone receives no job alert.
+SPECIAL_EXIT, BOOT_FAIL and NODE_FAIL in history only. These attempts can
+requeue. If no definitive outcome follows, the phone receives no job alert,
+even if the queue stays empty. A timeout cannot confirm that the job ended.
+The watcher only sees records returned by the configured accounting query.
+Other states with distinct end times can still produce separate alerts.
 The first query looks back 15 minutes. Subsequent queries overlap by at
 least 15 minutes. Catch-up is
 bounded at 24 hours. Outages longer than that or late accounting outside
