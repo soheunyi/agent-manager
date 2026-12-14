@@ -33,15 +33,20 @@ LIGHT_CONFIG_PREFIXES = ("config/",)
 LIGHT_CONFIG_EXTS = (".json", ".yaml", ".yml", ".toml", ".txt", ".md")
 MIGRATION_PATHS = {"scripts/identity-migrate.ts"}
 API_SURFACE_PATHS = {"server/actions.ts", "server/main.ts", "shared/types.ts"}
-API_PATCH_RE = re.compile(
-    r"""(?:/api/|\b(?:IdeaRequest|SendRequest|TaskRequest|HandoffRequest|ReviewDelivery)\b|\bop\s*:\s*["'])""",
-    re.IGNORECASE,
-)
 MIGRATION_PATCH_RE = re.compile(
-    r"""\b(?:alter\s+table|drop\s+table|rename\s+to|user_version|migrat(?:e|ion))\b""",
+    r"""\b(?:alter\s+table|drop\s+table|create\s+table|rename\s+to|user_version|migrat(?:e|ion))\b""",
     re.IGNORECASE,
 )
-SEVERITY_RE = re.compile(r"(?:^|[\s\[\(*`])(P[0-3])(?:\b|[\]\)*`:,-])", re.IGNORECASE)
+LEADING_SEVERITY_RE = re.compile(
+    r"^\s*(?:[-*+]|\d+[.)])?\s*(?:\*{1,2}|`)?\s*"
+    r"(?:\[\s*(P[0-3])\s*\]|\(\s*(P[0-3])\s*\)"
+    r"|(P[0-3])(?:\*{1,2}|`)?\s*(?:[:\-]|\((?:new|recurring|unchanged)\)\s*[:\-]?))",
+    re.IGNORECASE,
+)
+BULLET_SEVERITY_RE = re.compile(
+    r"^\s*(?:[-*+]|\d+[.)])\s*(?:\*{1,2}|`)?\s*(P[0-3])(?:\*{1,2}|`)?\s+\S",
+    re.IGNORECASE,
+)
 RECURRING_RE = re.compile(
     r"\b(?:recurring|unchanged|previously reported|still present|same as (?:round|previous|prior))\b",
     re.IGNORECASE,
@@ -210,8 +215,8 @@ def classify_files(files, detailed_files=None):
                 if patch is None or any(MIGRATION_PATCH_RE.search(line) for line in lines):
                     migration_edits.append(fname or prev)
             if fname in API_SURFACE_PATHS or prev in API_SURFACE_PATHS:
-                lines = patch_changed_lines(patch)
-                if patch is None or any(API_PATCH_RE.search(line) for line in lines):
+                # Fail closed: any non-comment edit (or truncated patch) on API/shared-type files needs approval.
+                if not is_comment_only_patch(patch):
                     api_edits.append(fname or prev)
 
     if not all_paths or sensitive or any(is_test_path(p) for p in all_paths) or any(p in MIGRATION_PATHS for p in all_paths):
@@ -238,9 +243,20 @@ def classify_files(files, detailed_files=None):
     }
 
 
+def _leading_severity(line):
+    match = LEADING_SEVERITY_RE.match(line)
+    if match:
+        return next(g for g in match.groups() if g is not None).lower(), match.end()
+    bullet = BULLET_SEVERITY_RE.match(line)
+    if bullet:
+        return bullet.group(1).lower(), bullet.end(1)
+    return None, 0
+
+
 def _normalize_finding(text):
-    cleaned = re.sub(r"^\s*(?:[-*+]|\d+[.)])\s*", "", text.strip())
-    cleaned = SEVERITY_RE.sub(" ", cleaned)
+    line = text.strip()
+    severity, end = _leading_severity(line)
+    cleaned = line[end:] if severity else re.sub(r"^\s*(?:[-*+]|\d+[.)])\s*", "", line)
     cleaned = RECURRING_RE.sub(" ", cleaned)
     cleaned = re.sub(r"[`*_~]+", "", cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned).strip(" .:-").lower()
@@ -258,8 +274,7 @@ def _extract_findings(report):
             continue
         if CHECK_SUMMARY_RE.match(line.lstrip("-*+0123456789.) ")):
             continue
-        sev_match = SEVERITY_RE.search(line)
-        severity = sev_match.group(1).lower() if sev_match else None
+        severity, _ = _leading_severity(line)
         recurring = bool(RECURRING_RE.search(line))
         norm = _normalize_finding(line)
         if not norm:
@@ -393,6 +408,9 @@ def ledger():
                     batch_key text primary key, prs_json text not null,
                     urgent integer not null default 0, recipient text not null,
                     state text not null default 'sending', created_at integer not null);
+                create table if not exists reviewed_tiers(
+                    pr integer not null, sha text not null, policy_tier text not null,
+                    primary key(pr, sha));
             """)
             yield db
 
@@ -616,6 +634,8 @@ def dispatch(db, job, actor):
     if node == "root":
         raise ValueError("the coordinator must verify the root workstream ID before dispatch")
     author = (origin and origin["provider"]) or job["author"]
+    db.execute("insert or replace into reviewed_tiers(pr,sha,policy_tier) values(?,?,?)",
+               (job["pr"], job["sha"], classification["policy_tier"]))
     db.execute("update heads set state='reserved', ticket=?, idea=?, author=? where pr=? and sha=?",
                (ticket, node, author, job["pr"], job["sha"]))
     try:
@@ -947,7 +967,7 @@ def _enroll_open_pulls(db, pulls, failures):
     return open_prs
 
 
-def dispatch_group(db, actor, pr_numbers, *, open_prs=None, ws_id=None, dry_run=False):
+def dispatch_group(db, actor, pr_numbers, *, open_prs=None, ws_id=None, health=None, dry_run=False):
     """Dispatch one combined independent review for a coordinator-chosen group of PRs (Rule 5)."""
     if len(pr_numbers) < 2:
         raise ValueError("combined review requires at least 2 PRs")
@@ -1010,8 +1030,25 @@ def dispatch_group(db, actor, pr_numbers, *, open_prs=None, ws_id=None, dry_run=
     heavy = next((m for m in items if m["worker_tier"] == "heavy"), None)
     tier = ({"tier": "heavy", "tierReason": f"Combined {heavy['tier_reason']}"}
             if heavy else {"tier": "light"})
-    implementers = {m["implementer"] for m in items if m["implementer"]}
-    shared_implementer = next(iter(implementers)) if len(implementers) == 1 else None
+    implementers = sorted({m["implementer"] for m in items if m["implementer"]})
+    if len(implementers) == 1:
+        shared_implementer = implementers[0]
+    elif len(implementers) > 1:
+        idle_ids = {w.get("id") for w in (health or {}).get("workers", []) if w.get("status") == "idle"}
+        idle_impls = [imp for imp in implementers if imp in idle_ids]
+        if len(idle_impls) == 1:
+            shared_implementer = idle_impls[0]
+        elif len(idle_impls) > 1:
+            shared_implementer = idle_impls[0]
+            print(
+                f"Note: combined review spans multiple idle implementers ({', '.join(idle_impls)}); "
+                "reviewImplementer excludes at most one pane while reviewAuthor still guarantees an independent provider",
+                file=sys.stderr,
+            )
+        else:
+            shared_implementer = implementers[0]
+    else:
+        shared_implementer = None
     ideas = {m["idea"] for m in items if m["idea"]}
     group_idea = next(iter(ideas)) if len(ideas) == 1 else (ws_id or items[0]["idea"])
 
@@ -1033,6 +1070,8 @@ def dispatch_group(db, actor, pr_numbers, *, open_prs=None, ws_id=None, dry_run=
     for m in items:
         db.execute("insert into group_members(ticket,pr,sha,base,review_tier,state) values(?,?,?,?,?,'reserved')",
                    (ticket, m["pr"], m["sha"], m["base"], m["policy_tier"]))
+        db.execute("insert or replace into reviewed_tiers(pr,sha,policy_tier) values(?,?,?)",
+                   (m["pr"], m["sha"], m["policy_tier"]))
         db.execute("update heads set state='reserved', ticket=?, idea=?, author=? where pr=? and sha=?",
                    (f"{ticket}:{m['pr']}", m["idea"], m["author"], m["pr"], m["sha"]))
     try:
@@ -1151,11 +1190,12 @@ def batch_handoff(db, actor, pr_numbers=None, *, urgent=False, approved_prs=None
                 f"(pass --approved-pr {pr_num} only after explicit user approval)"
             )
             continue
+        recorded_tier = db.execute("select policy_tier from reviewed_tiers where pr=? and sha=?", (pr_num, sha)).fetchone()
         verified.append({
             "pr": pr_num,
             "sha": sha,
             "title": live.get("title") or "",
-            "policy_tier": info["policy_tier"],
+            "policy_tier": recorded_tier["policy_tier"] if recorded_tier else info["policy_tier"],
             "diff_lines": info["diff_lines"],
             "review_url": rev["url"],
             "mergeable_state": mergeable_state or "clean",
@@ -1300,7 +1340,7 @@ def wake(db, actor, requested=None, *, plan_only=False, groups=None):
     if groups and not plan_only:
         for pr_list in groups:
             try:
-                dispatch_group(db, actor, pr_list, open_prs=open_prs, ws_id=ws_id)
+                dispatch_group(db, actor, pr_list, open_prs=open_prs, ws_id=ws_id, health=health)
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
                 failures.append(f"Group {pr_list}: {error}")
 

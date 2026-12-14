@@ -72,6 +72,35 @@ class TierAndP2DetectionTests(unittest.TestCase):
         ])
         self.assertEqual(mod_test["existing_test_edits"], ["test/existing.test.ts"])
 
+        # Fail-closed API surface detection: plain interface-field addition in shared/types.ts MUST flag api_edits.
+        plain_iface = review.classify_files([], detailed_files=[{
+            "filename": "shared/types.ts",
+            "status": "modified",
+            "additions": 1,
+            "deletions": 0,
+            "patch": "@@ -10,2 +10,3 @@\n+export interface Snapshot { newField: string }",
+        }])
+        self.assertEqual(plain_iface["api_edits"], ["shared/types.ts"])
+
+        plain_field = review.classify_files([], detailed_files=[{
+            "filename": "shared/types.ts",
+            "status": "modified",
+            "additions": 1,
+            "deletions": 0,
+            "patch": "@@ -20,2 +20,3 @@\n export interface AgentView {\n+  newField: string;\n }",
+        }])
+        self.assertEqual(plain_field["api_edits"], ["shared/types.ts"])
+
+        # Comment-only edit in shared/types.ts is not an API change.
+        comment_types = review.classify_files([], detailed_files=[{
+            "filename": "shared/types.ts",
+            "status": "modified",
+            "additions": 1,
+            "deletions": 0,
+            "patch": "@@ -1,2 +1,3 @@\n+// clarify existing field semantics",
+        }])
+        self.assertEqual(comment_types["api_edits"], [])
+
     def test_new_p2_plus_detection_for_round_two(self):
         round1 = ["Actionable findings\n\n- [P2] server/foo.ts:10 race when clearing cache\nTypecheck passed."]
         # P3 only -> does not trigger stop.
@@ -79,6 +108,12 @@ class TierAndP2DetectionTests(unittest.TestCase):
             review.detect_new_p2_plus("Actionable findings\n\n- [P3] server/foo.ts:12 rename helper", round1),
             (False, []),
         )
+        # P3-only round 2 whose summary prose mentions P0/P1/P2 must NOT trigger the two-round cap.
+        repro_r1 = ["Actionable findings\n\n[P1] a.ts:1 foo breaks bar"]
+        repro_r2 = "Actionable findings\n\n[P3] b.ts:4 naming nit\n\nNo P0/P1/P2 issues beyond the above."
+        self.assertEqual(review.detect_new_p2_plus(repro_r2, repro_r1), (False, []))
+        prose_r2 = "Actionable findings\n\n- [P3] b.ts:4 naming nit\nFixed round-1 P1 and P2 issues; only minor naming left."
+        self.assertEqual(review.detect_new_p2_plus(prose_r2, repro_r1), (False, []))
         # Same recurring P2 -> does not trigger stop.
         self.assertEqual(
             review.detect_new_p2_plus("Actionable findings\n\n- [P2] server/foo.ts:10 race when clearing cache", round1),
@@ -88,14 +123,14 @@ class TierAndP2DetectionTests(unittest.TestCase):
             review.detect_new_p2_plus("Actionable findings\n\n- [P2] (recurring) server/foo.ts:10 race when clearing cache", round1),
             (False, []),
         )
-        # New P2 -> triggers stop.
+        # New P2 / P1 / P0 with leading tags -> triggers stop.
         triggered, lines = review.detect_new_p2_plus(
             "Actionable findings\n\n- [P2] server/bar.ts:44 stale revision dropped on reconnect", round1
         )
         self.assertTrue(triggered)
         self.assertEqual(len(lines), 1)
-        # New P1 / P0 -> triggers stop.
-        self.assertTrue(review.detect_new_p2_plus("Actionable findings\n\n- [P1] crash on empty snapshot", round1)[0])
+        self.assertTrue(review.detect_new_p2_plus("Actionable findings\n\nP2: server/bar.ts:44 stale revision", round1)[0])
+        self.assertTrue(review.detect_new_p2_plus("Actionable findings\n\n- **P1:** crash on empty snapshot", round1)[0])
         self.assertTrue(review.detect_new_p2_plus("Actionable findings\n\n- [P0] auth bypass on route", round1)[0])
         # Legacy identical untagged blocking line -> does not trigger stop.
         legacy_r1 = ["Actionable findings\n\nBlocking finding at parser.ts:8. Targeted tests passed."]
@@ -425,10 +460,10 @@ class PolicyWorkflowTests(unittest.TestCase):
         self.comments[52].append({"user": {"login": review.OWNER}, "body": f"No findings.\n\n{review.marker(C)}", "html_url": "https://example.test/52"})
         self.db.execute("insert into reviews values(52,?,'https://example.test/52','No findings.','clean',1)", (C,))
 
-        # PR 53: API surface change -> BLOCKED unless --approved-pr 53.
+        # PR 53: plain interface-field addition in shared/types.ts -> BLOCKED unless --approved-pr 53.
         self.add_pr(53, D, files=[{
-            "filename": "server/actions.ts", "status": "modified", "additions": 2, "deletions": 1,
-            "patch": "@@ -1,1 +1,2 @@\n+  op: 'new-op',\n",
+            "filename": "shared/types.ts", "status": "modified", "additions": 1, "deletions": 0,
+            "patch": "@@ -1,1 +1,2 @@\n+export interface Snapshot { newField: string }\n",
         }])
         self.comments[53].append({"user": {"login": review.OWNER}, "body": f"No findings.\n\n{review.marker(D)}", "html_url": "https://example.test/53"})
         self.db.execute("insert into reviews values(53,?,'https://example.test/53','No findings.','clean',1)", (D,))
@@ -472,6 +507,32 @@ class PolicyWorkflowTests(unittest.TestCase):
         bkey2 = review.batch_handoff(self.db, "coord-1", [54], urgent=True)
         self.assertEqual(bkey2, batch_row["batch_key"])
         self.assertIn("URGENT", self.sent_main[-1]["text"])
+
+    def test_single_dispatch_records_reviewed_tier_matching_batch_label_and_multi_implementer_group_excludes_idle_pane(self):
+        # Comment-only edit in server/triage.ts: single-PR dispatch runs full review and records 'full',
+        # so batch_handoff reports 'full' (matching the review depth that actually ran).
+        comment_patch = "@@ -1,2 +1,3 @@\n+// explain guard\n const x = 1;"
+        self.add_pr(60, A, idea_id="idea-1", impl="worker-1", files=[{
+            "filename": "server/triage.ts", "status": "modified", "additions": 1, "deletions": 0, "patch": comment_patch,
+        }])
+        review.wake(self.db, "coord-1")
+        self.assertEqual(
+            self.db.execute("select policy_tier from reviewed_tiers where pr=60 and sha=?", (A,)).fetchone()[0],
+            "full",
+        )
+        self.comments[60].append({"user": {"login": review.OWNER}, "body": f"No findings.\n\n{review.marker(A)}", "html_url": "https://example.test/60"})
+        self.db.execute("insert into reviews values(60,?,'https://example.test/60','No findings.','clean',1)", (A,))
+        self.db.execute("update heads set state='done' where pr=60 and sha=?", (A,))
+        review.batch_handoff(self.db, "coord-1", [60])
+        self.assertIn("PR #60 (full,", self.sent_main[-1]["text"])
+
+        # Multi-implementer combined group: prefers excluding an idle implementer pane instead of None.
+        self.add_pr(61, B, idea_id="idea-1", impl="worker-1", files=[{"filename": "docs/x.md", "status": "added", "additions": 10, "deletions": 0}])
+        self.add_pr(62, C, idea_id="idea-2", impl="worker-2", files=[{"filename": "docs/y.md", "status": "added", "additions": 10, "deletions": 0}])
+        self.workers = [{"id": "worker-2", "label": "impl-2", "status": "idle"}]
+        self.dispatched.clear()
+        review.dispatch_group(self.db, "coord-1", [61, 62])
+        self.assertEqual(self.dispatched[0]["reviewImplementer"], "worker-2")
 
 
 if __name__ == "__main__":
