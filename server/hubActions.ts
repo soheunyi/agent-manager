@@ -155,6 +155,10 @@ export class HubActions {
   }
 
   async decide(machine: string, id: string, phone: string, approve: boolean, now = Date.now()) {
+    return this.claim(machine, id, phone, approve, now)();
+  }
+
+  claim(machine: string, id: string, phone: string, approve: boolean, now = Date.now()) {
     this.expire(now);
     if (typeof id !== "string" || !uniqueId.test(id)) throw new Error("Invalid request ID");
     const row = this.db.prepare("SELECT * FROM action_requests WHERE machine=? AND id=? AND state='pending'")
@@ -166,6 +170,10 @@ export class HubActions {
     const claim = this.db.prepare(`UPDATE action_requests SET state=?,updated=?,decided_by=? WHERE id=? AND state='pending'`)
       .run(approve ? "running" : "denied", now, phone, id);
     if (claim.changes !== 1) throw new Error("Already handled");
+    return () => this.finish(machine, id, item);
+  }
+
+  private async finish(machine: string, id: string, item: Action | null) {
     if (item) {
       let result: string | null = null;
       try { result = await this.perform(item); }

@@ -27,7 +27,7 @@ function show(host) {
   add(main,"h2",host.machine + (host.offline ? " · offline" : " · online"));
   add(main,"small",host.received ? "Last report " + new Date(host.received).toLocaleString() : "Awaiting first report");
   for (const item of host.recent) add(main,"p",item.pane + " · " + item.action + " · " + item.state);
-  for (const action of host.actions) {
+  for (const action of host.actions ?? []) {
     const panel = add(main,"article","");
     add(panel,"small","Hub action requested by " + host.machine);
     add(panel,"h3",action.name + " · " + action.kind);

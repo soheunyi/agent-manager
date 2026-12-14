@@ -98,15 +98,22 @@ export class HubStore {
   }
 
   requestAction(token: string, machine: string, name: string, id: string) {
-    if (!machine || this.device(token) !== machine) throw new Error("Invalid device");
-    return this.write(() => this.actions.request(machine, name, id));
+    return this.write(() => {
+      if (!machine || this.device(token) !== machine) throw new Error("Invalid device");
+      return this.actions.request(machine, name, id);
+    });
   }
 
   decideAction(phone: string, machine: string, id: string, approve: boolean) {
-    if (!this.db.prepare("SELECT 1 FROM grants WHERE phone=? AND machine=?").get(phone, machine)) {
-      throw new Error("No access");
-    }
-    return this.actions.decide(machine, id, phone, approve);
+    // The access CLI can revoke a grant in another process. Serialize
+    // authorization with the claim, then release the lock before external I/O.
+    const finish = this.write(() => {
+      if (!this.db.prepare("SELECT 1 FROM grants WHERE phone=? AND machine=?").get(phone, machine)) {
+        throw new Error("No access");
+      }
+      return this.actions.claim(machine, id, phone, approve);
+    });
+    return finish();
   }
 
   private expire(now: number) {
