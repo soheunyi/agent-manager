@@ -1,0 +1,61 @@
+import { createHash } from "node:crypto";
+import type { AgentView } from "../shared/types.ts";
+import { allowed, validText, type HubAgent, type HubCommand, type HubReceipt } from "../shared/hubProtocol.ts";
+import { readCodexAppThreads } from "./sources/codexApp.ts";
+import { readClaudeAppSessions } from "./sources/claudeApp.ts";
+import { readAgyAppConversations } from "./sources/agyApp.ts";
+import { openTarget, openOnMac, openAgyChat } from "./open.ts";
+import { sendCodexDirect } from "./codexDirect.ts";
+import { wakeBufferedPhoneMail } from "./desktopNotice.ts";
+import { bufferMail } from "./hubMail.ts";
+
+export async function desktopViews(now = Date.now()) {
+  const age = 24 * 3600000;
+  const results = await Promise.allSettled([
+    Promise.resolve().then(() => readCodexAppThreads(now, age)),
+    readClaudeAppSessions(now, age),
+    Promise.resolve().then(() => readAgyAppConversations(now, age)),
+  ]);
+  return results.flatMap(r => r.status === "fulfilled" ? r.value : []).filter(a => !a.parentKey && a.app)
+    .sort((a,b) => (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0));
+}
+
+export function desktopReport(view: AgentView): HubAgent | null {
+  const session = view.app?.id;
+  if (!session || !/^[a-zA-Z0-9_-]{1,120}$/.test(session) ||
+      !["codex-app","claude-app","agy-app"].includes(view.source) || view.parentKey) return null;
+  const revision = createHash("sha256").update(JSON.stringify([view.source,session,view.lastActivityAt])).digest("hex");
+  return { pane: view.source + ":" + session, provider: view.source, session, revision,
+    unread: view.source === "codex-app" && view.app?.codexReadReceiptSeen === false,
+    status: view.status === "working" ? "working" : view.status === "active" ? "active" : "recent" };
+}
+
+export async function desktopCommand(command: HubCommand, views: AgentView[]): Promise<HubReceipt> {
+  const { pane, id, action, revision, session, text } = command;
+  const target = views.find(view => desktopReport(view)?.pane === pane);
+  const report = target && desktopReport(target);
+  if (!target || !report || report.session !== session || report.revision !== revision || !allowed(report, action)) {
+    return { id, result: "stale" };
+  }
+  try {
+    if (action === "open") {
+      const dest = openTarget(target, new Map([[target.key, target]]));
+      if (dest?.kind === "url") await openOnMac(dest);
+      else if (dest?.kind === "agy-chat") await openAgyChat(dest, target.title);
+      else return { id, result: "failed" };
+      return { id, result: "submitted" };
+    }
+    if (action !== "send" || !validText(text)) return { id, result: "failed" };
+    if (target.source === "codex-app" && await sendCodexDirect(session, text)) return { id, result: "submitted" };
+    const codex = target.source === "codex-app";
+    const hookSession = codex ? session : target.app?.cliSessionId;
+    if (!hookSession) return { id, result: "failed" };
+    const seq = bufferMail(codex ? "codex" : "claude", hookSession, id, text);
+    if (seq !== null) {
+      try {
+        await wakeBufferedPhoneMail(codex ? "codex" : "claude", session, hookSession);
+      } catch { /* The local prompt hook can still collect a buffered instruction. */ }
+    }
+    return { id, result: "buffered" };
+  } catch { return { id, result: "uncertain" }; }
+}

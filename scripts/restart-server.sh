@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Restart the Agent Manager server in one fixed iTerm tab.
 #
-# First install on an unused hub only: scripts/restart-server.sh --hub-install <trusted-login>
+# First install on an unused hub only: scripts/restart-server.sh --hub-install <trusted-login> [--control]
 # Usage: scripts/restart-server.sh [--dry-run] [--no-build] [--iterm-only]
 #   --dry-run    Print every step and the AppleScript. Do not build, back up, stop or start anything.
 #   --no-build   Skip `npm run -s build`.
@@ -15,8 +15,8 @@
 set -euo pipefail
 
 if [[ "${1:-}" == "--hub-install" ]]; then
-  [[ $# == 2 ]] || { echo "usage: $0 --hub-install <trusted-login>" >&2; exit 2; }
-  exec node "$(dirname "$0")/hub.ts" install "$2"
+  [[ $# == 2 || ( $# == 3 && "${3:-}" == "--control" ) ]] || { echo "usage: $0 --hub-install <trusted-login> [--control]" >&2; exit 2; }
+  exec node "$(dirname "$0")/hub.ts" install "${@:2}"
 fi
 
 AM_SERVER_DIR="${AM_SERVER_DIR:-$HOME/agent_manager-live}"

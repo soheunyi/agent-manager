@@ -63,6 +63,8 @@ export interface HostEventAlertInput {
 }
 
 export interface ExternalAlertInputs {
+  unavailableMachines?: ReadonlySet<string>;
+  machineEvents?: readonly { key: string; kind: "blocked" | "unread" }[];
   unreadReplies?: readonly UnreadReplyAlertInput[];
   hostEvents?: readonly HostEventAlertInput[];
 }
@@ -433,6 +435,16 @@ export function extractSnapshotAlertEvents(
     add(buildHostEventAlert(h));
   }
 
+  for (const event of extras?.machineEvents ?? []) {
+    const blocked = event.kind === "blocked";
+    add({
+      episodeKey: "hub:" + event.kind + ":" + event.key,
+      kind: blocked ? "worker_blocked" : "unread_reply",
+      minimalSummary: blocked ? "Agent needs input" : "New unread reply",
+      minimalRecoverySummary: "Agent attention cleared",
+      titleContext: null,
+    });
+  }
   return [...byKey.values()];
 }
 
@@ -626,12 +638,12 @@ export class NotificationDispatcher {
     const activeByKey = new Map(candidates.map((c) => [c.episodeKey, c]));
 
     const reconcileKinds = new Set<NotificationEventKind>(SNAPSHOT_EVENT_KINDS);
-    if (extras?.unreadReplies !== undefined) reconcileKinds.add("unread_reply");
+    if (extras?.unreadReplies !== undefined || extras?.machineEvents !== undefined) reconcileKinds.add("unread_reply");
     if (extras?.hostEvents !== undefined) reconcileKinds.add("host_event");
 
     for (const channel of channels) {
       try {
-        await this.syncChannel(channel, candidates, activeByKey, reconcileKinds, now);
+        await this.syncChannel(channel, candidates, activeByKey, reconcileKinds, now, extras);
       } catch (err) {
         this.logger.error?.(`notification channel ${channel} sync error:`, this.safeError(err));
       }
@@ -644,11 +656,18 @@ export class NotificationDispatcher {
     activeByKey: ReadonlyMap<string, NotificationAlertCandidate>,
     reconcileKinds: ReadonlySet<NotificationEventKind>,
     now: number,
+    extras?: ExternalAlertInputs,
   ): Promise<void> {
     // 1. Reconcile cleared episodes first (recovery notices).
     const existingActive = this.store.listActive(channel);
     for (const row of existingActive) {
       if (!reconcileKinds.has(row.kind)) continue;
+      // A stale machine or failed database read is not a resolution. Keep
+      // delivered episodes active until a fresh report actually clears them.
+      const machine = /^hub:(?:blocked|unread):machine:([^:]+):/.exec(row.episode_key)?.[1];
+      if (machine) {
+        if (!extras?.machineEvents || extras.unavailableMachines?.has(machine)) continue;
+      } else if (row.kind === "unread_reply" && !extras?.unreadReplies) continue;
       if (activeByKey.has(row.episode_key)) continue;
       await this.handleEpisodeCleared(row, now);
     }

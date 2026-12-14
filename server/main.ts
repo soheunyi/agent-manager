@@ -127,9 +127,10 @@ import { remoteInventorySignature } from "../shared/remoteHosts.ts";
 import { loadRemoteHostsConfig } from "./remoteHostsConfig.ts";
 import { RemoteHostMonitor } from "./remoteInventory.ts";
 import { handleRemoteInventoryRoute } from "./remoteInventoryRoutes.ts";
+import { startHubControl } from "./hubControl.ts";
 import { createPhoneProjectionServer, loadPhoneProjectionConfig } from "./phoneServer.ts";
 import { handlePhoneAdminRoute, type PhoneAdminRouteContext } from "./phoneAdminRoutes.ts";
-import { hubInputs, hubRuntime } from "./hubAlerts.ts";
+import { refreshHubAlerts, hubRuntime } from "./hubAlerts.ts";
 import { NotificationDispatcher } from "./notificationDispatcher.ts";
 import { handleNotificationRoute } from "./notificationRoutes.ts";
 
@@ -217,6 +218,7 @@ const remoteMonitor = new RemoteHostMonitor({
 });
 /** Dedicated read-only M4c phone projection listener (strictly disabled by default). */
 const phoneConfig = loadPhoneProjectionConfig(process.env, PORT);
+const hubControl = startHubControl(phoneConfig, registry.phoneCredentials);
 const phoneServer = createPhoneProjectionServer({
   config: phoneConfig,
   credentials: registry.phoneCredentials,
@@ -446,7 +448,7 @@ async function refresh(): Promise<void> {
   notifyAuth(next);
   notifyCoordinators(next, now);
   void checkReadOnlyCoordinators(herdrAgents, workstreams, now);
-  notificationDispatcher.scheduleSync(next, hub?.watcher ? hubInputs(next, hub.watcher) : undefined);
+  notificationDispatcher.scheduleSync(next, refreshHubAlerts(next, hub, hubControl));
   if (raw.health.some((h) => h.source === "herdr" && h.ok)) {
     void dispatchRuntime.onRecoveryRefresh(next).catch(err => console.error("dispatch recovery refresh failed:", err));
     const tabs = await listTabs(null, HERDR_SOCKET).catch(() => []);
@@ -1736,6 +1738,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
     outboxWatcher.stop();
     remoteMonitor.stop();
     transcriptIndexer.stop();
+    hubControl?.stop();
     void phoneServer?.close();
     hub?.watcher?.stop();
     notificationDispatcher.stop();

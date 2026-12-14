@@ -1,0 +1,158 @@
+# Scoped hub control
+
+These changes are opt-in. Prepare the [read-only hub](hub-base.md) first.
+Use only after the operator approves deployment. Keep port 7777 private to
+the desktop Mac. Never expose these services with Funnel.
+
+## Access boundaries
+
+The desktop control token is valid only on the desktop listener. Phone
+credentials come from the existing Phone access page. Each phone needs a
+separate explicit grant for each machine. A grant permits viewing its
+reported status and sending, interrupting or approving a turn on that
+machine. Do not grant this to a read-only device. A machine token may
+report only that machine's state and collect its own commands. It cannot
+see the phone page, change grants or select commands for other machines.
+
+For a fresh installation add `--control` to both the preflight and the
+approved install command. This also checks that 7779 is free and owned by
+the launched process after startup. Read-only remains the default.
+For an existing hub set `AM_HUB_CONTROL=1` in the LaunchAgent EnvironmentVariables
+before the next approved start. Keep the existing hub identity settings.
+The additional loopback listener on 7779 must have a dedicated private
+Tailscale Serve HTTPS port 8443 on the same DNS host. Verify the port is
+unused and the machine has no public routes before setting it up.
+
+```sh
+tailscale serve --bg --https=8443 http://127.0.0.1:7779
+tailscale serve status
+```
+
+Both endpoints require the configured login identity and exact host.
+The phone signs in on port 443 at /phone/ and opens
+`https://<hub-dns>:8443/phone/control/` in the same browser. The Secure
+cookie is host-only and scoped to /phone, and cookies are shared across
+ports on a host. Reserve this host for trusted services. The existing
+read-only listener does not accept commands. Phone commands also require
+the exact HTTPS origin, a custom request header and a JSON body.
+
+## Enroll and revoke
+
+Use the local hub account. Replace the placeholders below. The credential
+ID is the phone's UUID, never the phone token. Use the ID from the local
+Phone access credentials list. The new device file contains one random
+secret and is created exclusively with mode 0600. Transfer it once over
+an authenticated private channel, keep it on that machine outside the
+checkout and remove the temporary hub copy. No device token goes into a
+URL, the LaunchAgent or Git.
+
+```sh
+node scripts/hub-access.ts enroll laptop /private/path/new-device-file
+node scripts/hub-access.ts grant laptop PHONE_UUID
+```
+
+On the laptop use the release with runtime dependencies installed and
+the existing local herdr server. The reporter runs in the foreground.
+
+```sh
+node scripts/hub-node.ts HOST.tail.ts.net laptop /private/path/device-file
+```
+
+The hub stores only token digests, grants, last reports and action audit
+data in the private hub/devices.db file under the manager configuration
+directory. Command text is cleared on claim or expiry processing. Only
+the hub clock determines freshness. Refresh the control page for receipts.
+The reporter polls every five seconds, backs off during outages and sends
+the latest state on reconnect. A missing report for 45 seconds marks the
+machine offline. A machine going offline does not mark agents stopped.
+Live controls expire after 30 seconds. One instruction per known Codex
+or Claude desktop session can wait up to 24 hours at the hub, including
+when the machine is offline. On reconnect a changed session revision
+invalidates the instruction. A missing app report leaves it waiting.
+Stop, Open and Approve cannot be queued for an offline device. The hub never replays claimed commands.
+An uncertain outcome requires checking the pane before another attempt.
+
+Only panes with a stable session and state sequence are controllable. A
+send requires an idle, readable composer without a draft. Stop turn sends
+one interrupt. To enable the optional approval button on a trusted machine,
+pass `--share-approval-prompts` to the reporter. This sends the text of a
+recognized Codex one-time command request to the hub and authorized phones.
+Leave it off for sensitive sessions. Text filtering cannot guarantee secret
+removal. Only a user-confirmed click on an unchanged, focused one-time
+choice sends Enter. Other prompts require the native interface. The
+reporter rechecks session, revision and prompt before acting. Terminal
+changes between that check and input cannot be excluded by the herdr API.
+
+Remove control for one phone or invalidate the device and all its grants
+from the hub with the following commands.
+
+```sh
+node scripts/hub-access.ts revoke laptop PHONE_UUID
+node scripts/hub-access.ts remove laptop
+```
+
+Revoking the underlying phone credential also denies subsequent requests
+and prevents delivery of unclaimed commands. Already claimed commands can
+still run. To disable control, stop the reporters, remove the dedicated
+Serve mapping with `tailscale serve --https=8443 off`, remove the control
+flag and use the approved hub service restart procedure.
+
+## Desktop reports and local delivery
+
+Add `--desktop` on the laptop to read recent Codex, Claude and Antigravity
+sessions locally. Reports include provider, session ID, status and a revision
+digest. Titles, worktree paths, drafts, transcripts and model settings stay
+local. Up to 256 agents fit in a poll, with panes first and recent top-level
+desktop chats next. Open uses the laptop's native provider link. The current
+Antigravity integration supports Open only.
+
+For Codex and Claude use the matching laptop inbox hook from this revision.
+The node first tries direct delivery to a loaded Codex session. If the owner
+is unavailable, or for Claude sessions with a known CLI ID, a private local
+buffer holds the instruction for the session's prompt hook. A wake carries
+no instruction text. The phone distinguishes buffered messages from submitted
+commands. The hook can consume messages once, for up to 24 hours. Expiration
+is checked on pickup and old entries are purged on the next write. No offline
+registry is created.
+
+Machine-key rehearsals are deliberately separate from startup. On the laptop
+run `node scripts/check-machine-migration.ts laptop` to create synthetic agents
+in memory, assign machine-qualified keys, and undo the mapping. The migration
+rejects disk databases. The existing registry and its uniqueness constraints
+are unchanged. Activating a migrated registry is a separate decision.
+
+## Share a result with the phone
+
+Start the reporter with `--share-results` only on a machine from which
+you want to publish results. On that machine, use
+`node scripts/hub-result.ts PROVIDER SESSION publish` and enter the
+approved summary on standard input. Use `clear` in place of `publish`
+to withdraw it. Match the local session ID and provider exactly, for example
+`codex` in herdr or `codex-app` on the desktop. The reporter includes the
+summary only when exactly one current agent matches. No transcript, log
+file or terminal screen is read for this feature.
+
+Use at most 2,000 UTF-8 bytes and omit secrets, personal data and paths.
+A few common credential formats are rejected, but review the text yourself.
+All phones with control rights for that machine can read the result. Local
+publication expires after 24 hours. Clearing or expiry reaches the hub
+on the next successful report. An offline machine can still show the last
+received result, with its last report time, until then.
+
+The local reporter stores delivery receipts in the private node directory.
+Each receipt belongs to a specific host, machine and token. The node records
+an uncertain result before acting, so restarting after a lost connection
+cannot replay the request. It retries acknowledgment on reconnect, without
+keeping a local copy of the command text. The control view uses stable
+machine-qualified session keys even when panes move.
+
+The grant command checks that the credential is active in the local
+registry, opened read-only. The local mail directory must be private to
+the user (0700) and mail.db uses 0600. Hook pickup is at most once. If
+the hook exits between deleting the mail and writing its response, the
+instruction can be lost. Check the destination before retrying.
+
+The node caps reports at 1 MiB. When necessary it omits whole optional
+summaries and then approval prompts, keeping identities and receipts.
+An omitted prompt has no approval button. A stale report or database
+read failure does not clear a previously notified attention episode.

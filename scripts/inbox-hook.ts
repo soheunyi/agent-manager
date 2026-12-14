@@ -35,24 +35,35 @@ async function main(): Promise<void> {
   const event = input.hook_event_name ?? "UserPromptSubmit";
   const afterTool = app === "codex" && event === "PostToolUse";
   if (event !== "UserPromptSubmit" && !afterTool) return;
-  const token = fs.readFileSync(path.join(os.homedir(), ".config", "agent-manager", "token"), "utf8").trim();
-  const port = process.env.AM_PORT ?? "7777";
-  // Tool hooks only consume this Codex chat's messages. Leave role-header delivery to prompt submit.
-  const query = afterTool
-    ? new URLSearchParams({ agent: "codex-app:" + input.session_id })
-    : new URLSearchParams({ session: input.session_id, context: "1" });
-  const res = await fetch(`http://127.0.0.1:${port}/api/act/inbox?${query}`, {
-    headers: { Authorization: `Bearer ${token}` },
-    signal: AbortSignal.timeout(TIMEOUT_MS),
-  });
-  if (!res.ok) return;
-  const reply = (await res.json()) as InboxReply;
-  const combined = [afterTool ? "" : reply.contextHeader, reply.text]
+  const reply = await regularInbox(input.session_id, afterTool).catch(() => ({} as InboxReply));
+  let local = "";
+  if (fs.existsSync(path.join(os.homedir(), ".config", "agent-manager", "node", "mail.db"))) {
+    try {
+      const { pickupMail } = await import("../server/hubMail.ts");
+      local = pickupMail(app, input.session_id);
+    } catch { /* Continue regular inbox delivery. */ }
+  }
+  const combined = [afterTool ? "" : reply.contextHeader, reply.text, local]
     .map((s) => (typeof s === "string" ? s.trim() : ""))
     .filter(Boolean)
     .join("\n\n");
   if (!combined) return;
   process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: combined } }));
+}
+
+async function regularInbox(session: string, afterTool: boolean): Promise<InboxReply> {
+  const token = fs.readFileSync(path.join(os.homedir(), ".config", "agent-manager", "token"), "utf8").trim();
+  const port = process.env.AM_PORT ?? "7777";
+  // Tool hooks only consume this Codex chat's messages. Leave role-header delivery to prompt submit.
+  const query = afterTool
+    ? new URLSearchParams({ agent: "codex-app:" + session })
+    : new URLSearchParams({ session, context: "1" });
+  const res = await fetch(`http://127.0.0.1:${port}/api/act/inbox?${query}`, {
+    headers: { Authorization: `Bearer ${token}` },
+    signal: AbortSignal.timeout(TIMEOUT_MS),
+  });
+  if (!res.ok) return {};
+  return await res.json() as InboxReply;
 }
 
 main().catch(() => undefined);
