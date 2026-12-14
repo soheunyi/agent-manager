@@ -129,6 +129,7 @@ import { RemoteHostMonitor } from "./remoteInventory.ts";
 import { handleRemoteInventoryRoute } from "./remoteInventoryRoutes.ts";
 import { createPhoneProjectionServer, loadPhoneProjectionConfig } from "./phoneServer.ts";
 import { handlePhoneAdminRoute, type PhoneAdminRouteContext } from "./phoneAdminRoutes.ts";
+import { hubInputs, hubRuntime } from "./hubAlerts.ts";
 import { NotificationDispatcher } from "./notificationDispatcher.ts";
 import { handleNotificationRoute } from "./notificationRoutes.ts";
 
@@ -235,7 +236,10 @@ const experimentLogReader = new ExperimentLogReader({
 });
 
 /** Isolated M3 push notification dispatcher (disabled by default; runs off the 5 s refresh/inbox loop). */
+const hub = hubRuntime(process.env);
 const notificationDispatcher = new NotificationDispatcher({
+  config: hub?.config,
+  hubMode: Boolean(hub),
   store: registry.notifications,
   env: process.env,
   uiBaseUrl: `http://${HOST}:${PORT}`,
@@ -442,7 +446,7 @@ async function refresh(): Promise<void> {
   notifyAuth(next);
   notifyCoordinators(next, now);
   void checkReadOnlyCoordinators(herdrAgents, workstreams, now);
-  notificationDispatcher.scheduleSync(next);
+  notificationDispatcher.scheduleSync(next, hub?.watcher ? hubInputs(next, hub.watcher) : undefined);
   if (raw.health.some((h) => h.source === "herdr" && h.ok)) {
     void dispatchRuntime.onRecoveryRefresh(next).catch(err => console.error("dispatch recovery refresh failed:", err));
     const tabs = await listTabs(null, HERDR_SOCKET).catch(() => []);
@@ -1680,6 +1684,7 @@ outboxWatcher.start();
 remoteMonitor.start();
 transcriptIndexer.start(4000, scheduleRefresh);
 notificationDispatcher.start();
+hub?.watcher?.start();
 setInterval(scheduleRefresh, POLL_MS);
 // Keep SSE connections open through idle proxies and browsers.
 setInterval(() => {
@@ -1732,6 +1737,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
     remoteMonitor.stop();
     transcriptIndexer.stop();
     void phoneServer?.close();
+    hub?.watcher?.stop();
     notificationDispatcher.stop();
     server.close();
     registry.close();
