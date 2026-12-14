@@ -227,7 +227,12 @@ export function receiveRelaySnapshot(cwd: string, manifest: unknown, destination
     throw new Error("Checkout belongs to another transfer or its location changed.");
   }
   checkWorktree(local);
-  if (local(["status", "--porcelain=v1", "--untracked-files=all", "--ignored", "-z"]).length) {
+  // Status can omit tracked edits marked assume-unchanged (lowercase)
+  // or skip-worktree (S). Never clear flags in the operator's checkout.
+  if (list(local(["ls-files", "-v", "-z"])).some(entry => /^[Sa-z] /.test(entry))) {
+    throw new Error("Cannot verify a receiving checkout with hidden index entries.");
+  }
+  if (local(["status", "--porcelain=v1", "--untracked-files=all", "--ignored", "--ignore-submodules=none", "-z"]).length) {
     throw new Error("The receiving worktree has local changes.");
   }
   if (!recover) writeFileSync(marker, binding, { mode: 0o600, flag: "wx" });
