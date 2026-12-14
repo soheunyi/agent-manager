@@ -14,7 +14,7 @@ import { Registry } from "../server/registry.ts";
 it("only serves peer polls after wiring the registry relay and verifying the reporting machine", async () => {
   const dir = mkdtempSync(join(tmpdir(), "am-peer-controller-"));
   const owners = join(dir, "owners.db"), devices = join(dir, "devices.db");
-  const hub = new HubStore(devices, owners);
+  const hub = new HubStore(devices, { relayFile: owners });
   const registry = new Registry(":memory:");
   const user = "operator@example.org", host = "hub.example.ts.net";
   const config = loadPhoneProjectionConfig(hubEnvironment({ BackendState: "Running", Self: { DNSName: host, Online: true } }, user, true));

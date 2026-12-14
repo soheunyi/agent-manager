@@ -1180,9 +1180,46 @@ export async function pollSlurm(
   signal: AbortSignal,
   options: HerdrRemoteRunnerOptions = {},
 ): Promise<string> {
+  if (!Number.isInteger(minutes) || minutes < 1 || minutes > 1440) throw new Error("Invalid Slurm poll");
+  const command = [
+    "squeue --me --array --noheader --format='%i|%T'",
+    "echo AM_ACCOUNTING",
+    `SLURM_TIME_FORMAT=standard sacct --user="$(id -un)" --allocations --noheader --parsable2 --starttime=now-${minutes}minutes --format=JobID%64,State%48,End`,
+    "echo AM_DONE",
+  ].join(" && ");
+  return runClusterCommand(cluster, command, signal, options);
+}
+
+/** A hub-configured batch file only. Validate its contents before handing the very
+ * same bytes to sbatch. Neither the caller nor the device supplies shell text. */
+export async function submitPinnedBatch(
+  cluster: { alias: string; fingerprint: string },
+  script: string,
+  digest: string,
+  signal: AbortSignal,
+  options: HerdrRemoteRunnerOptions = {},
+): Promise<string> {
+  if (!/^\/[A-Za-z0-9_./-]+$/.test(script) || script.split("/").includes("..") ||
+      !/^[0-9a-f]{64}$/.test(digest)) throw new Error("Invalid configured batch file");
+  const command = [
+    "set -eu", "umask 077", "f=$(mktemp)", "trap 'rm -f -- \"$f\"' EXIT",
+    `cp -- '${script}' "$f"`, `printf '%s  %s\\n' '${digest}' "$f" | sha256sum --check --status -`,
+    'sbatch --parsable < "$f"',
+  ].join("; ");
+  const result = await runClusterCommand(cluster, command, signal, options);
+  const id = result.trim().match(/^(\d+)(?:;[A-Za-z0-9._-]+)?$/)?.[1];
+  if (!id) throw new Error("Unconfirmed Slurm submission");
+  return id;
+}
+
+async function runClusterCommand(
+  cluster: { alias: string; fingerprint: string },
+  command: string,
+  signal: AbortSignal,
+  options: HerdrRemoteRunnerOptions,
+): Promise<string> {
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(cluster.alias) ||
-      !/^SHA256:[A-Za-z0-9+/]{43}$/.test(cluster.fingerprint) ||
-      !Number.isInteger(minutes) || minutes < 1 || minutes > 1440) throw new Error("Invalid Slurm poll");
+      !/^SHA256:[A-Za-z0-9+/]{43}$/.test(cluster.fingerprint)) throw new Error("Invalid Slurm target");
   const machine = { id: cluster.alias, label: cluster.alias, target: cluster.alias, session: "default", enabled: true };
   const bins = { sshBin: options.sshBin ?? "ssh", sshKeygenBin: options.sshKeygenBin ?? "ssh-keygen" };
   const timeoutMs = 15_000;
@@ -1202,12 +1239,6 @@ export async function pollSlurm(
     const args = buildPinnedSshArgs(cluster.alias, file, timeoutMs, "default", controlPath);
     const targetIndex = args.indexOf("--") + 1;
     if (!targetIndex || args[targetIndex] !== cluster.alias) throw new Error("Unexpected SSH arguments");
-    const command = [
-      "squeue --me --array --noheader --format='%i|%T'",
-      "echo AM_ACCOUNTING",
-      `SLURM_TIME_FORMAT=standard sacct --user="$(id -un)" --allocations --noheader --parsable2 --starttime=now-${minutes}minutes --format=JobID%64,State%48,End`,
-      "echo AM_DONE",
-    ].join(" && ");
     const result = await execCommand(bins.sshBin, [...args.slice(0, targetIndex + 1), command], timeoutMs, signal);
     if (!result.ok) throw new Error("Slurm SSH query failed");
     return result.stdout;

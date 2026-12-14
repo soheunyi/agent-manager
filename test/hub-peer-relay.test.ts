@@ -18,7 +18,7 @@ vi.mock("../server/desktopNotice.ts", () => ({ wakeBufferedPeerMail: vi.fn(async
 it("pins native peer exchanges, buffers passive mail without waking, and keeps held wakes out of device polls", async () => {
   const dir = mkdtempSync(join(tmpdir(), "am-peer-relay-"));
   const owners = join(dir, "relay.db"), devices = join(dir, "devices.db");
-  const store = new HubStore(devices, owners);
+  const store = new HubStore(devices, { relayFile: owners });
   const db = new DatabaseSync(owners);
   const reg = new Registry(":memory:");
   try {

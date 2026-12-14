@@ -13,7 +13,7 @@ it.each(["cancel", "accept"])("pauses phone and peer delivery across restart unt
   const dir = mkdtempSync(join(tmpdir(), "am-pending-"));
   const owners = join(dir, "owners.db"), devices = join(dir, "devices.db");
   const db = new DatabaseSync(owners), peers = new DatabaseSync(":memory:");
-  let store = new HubStore(devices, owners);
+  let store = new HubStore(devices, { relayFile: owners });
   const tree = randomUUID(), idea = randomUUID(), transfer = randomUUID(), phone = randomUUID();
   const own = (op: string, ...args: string[]) => relayOwnerCommand(db, [op, tree, ...args]);
   const source: HubAgent = { provider:"codex-app", pane:"codex-app:first", session:"first", revision:"a", status:"recent" };
@@ -36,7 +36,7 @@ it.each(["cancel", "accept"])("pauses phone and peer delivery across restart unt
     expect(own("begin", transfer, "0", "laptop", "hub", report).writableMachine).toBeNull();
     const later = store.queueIdea(phone, idea, randomUUID(), "during handoff");
     store.close();
-    store = new HubStore(devices, owners);
+    store = new HubStore(devices, { relayFile: owners });
     expect(store.poll(laptop, [], [], () => true)).toEqual({machine:"laptop", commands:[]});
     expect(relay.poll("laptop", laptop, [], [])).toMatchObject({messages:[], lookup:[]});
     expect(relay.poll("laptop", laptop, [source.pane], [])).toMatchObject({messages:[]});

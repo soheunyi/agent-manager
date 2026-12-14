@@ -17,7 +17,7 @@ it("accepts an idea message from a granted phone and delivers through an enrolle
   const dir = mkdtempSync(join(tmpdir(), "am-idea-control-"));
   const owners = join(dir, "owners.db");
   const db = new DatabaseSync(owners);
-  const hub = new HubStore(":memory:", owners);
+  const hub = new HubStore(":memory:", { relayFile: owners });
   const registry = new Registry(":memory:");
   const account = "test@example.org", dns = "hub.sample.ts.net";
   const config = loadPhoneProjectionConfig(hubEnvironment({ BackendState: "Running", Self: { DNSName: dns, Online: true } }, account));

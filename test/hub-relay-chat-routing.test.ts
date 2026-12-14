@@ -13,7 +13,7 @@ it("pins idea mail at enqueue and retains both chat links through a return and a
   const relay = join(dir, "relay.db");
   const devices = join(dir, "devices.db");
   const db = new DatabaseSync(relay);
-  let store = new HubStore(devices, relay);
+  let store = new HubStore(devices, { relayFile: relay });
   const tree = randomUUID(), idea = randomUUID(), phone = randomUUID();
   const run = (op: string, ...args: string[]) => relayOwnerCommand(db, [op, tree, ...args]);
   const snapshot = { revision: "a".repeat(40), relayRef: "refs/relay/topic" };
@@ -43,7 +43,7 @@ it("pins idea mail at enqueue and retains both chat links through a return and a
     store.grant(phone, "hub");
     const after = store.queueIdea(phone, idea, randomUUID(), "for hub", 3);
     store.close();
-    store = new HubStore(devices, relay);
+    store = new HubStore(devices, { relayFile: relay });
     const cancel = start("1", "hub", "laptop");
     expect(run("cancel", cancel[0], "hub").activeChat?.machine).toBe("hub");
     const back = start("2", "hub", "laptop");
