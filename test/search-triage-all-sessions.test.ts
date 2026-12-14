@@ -275,6 +275,99 @@ describe("triageForScope", () => {
     expect(mergedDelayed.bySessionId["codex:old"]!.state).toBe("clear");
   });
 
+  it("syncs cached byAgentKey when a linked chat is marked seen so a subsequent missing-triage frame or delayed GET does not turn it green again", () => {
+    const agent: AgentView = {
+      id: "id-main",
+      key: "codex-app:main",
+      source: "codex-app",
+      kind: "codex",
+      title: "Codex Main",
+      status: "idle",
+      projects: [],
+      lastActivityAt: NOW,
+      role: "user-interface",
+      roleNote: "",
+      parentKey: null,
+      parentSource: null,
+    };
+    const ws: WorkstreamView[] = [{ id: "ws", name: "ws", mainId: "id-main", threadIds: ["id-main"] }];
+    const agentByKey = new Map([[agent.key, agent]]);
+
+    const unseen = s("codex:main", "unread", { agentKey: "codex-app:main", unseenAssistant: true });
+    const seen = s("codex:main", "clear", {
+      agentKey: "codex-app:main",
+      unseenAssistant: false,
+      humanSeenSeq: 1,
+      effectiveSeenAt: NOW,
+    });
+    const fullUnseen = tri("r1", [unseen], { "codex-app:main": unseen });
+    const liveSeen = slimTriageForWire(tri("r2", [seen], { "codex-app:main": seen }));
+
+    const synced = retainLiveSessions(fullUnseen, liveSeen)!;
+    expect(synced.byAgentKey["codex-app:main"]!.unseenAssistant).toBe(false);
+    expect(synced.bySessionId["codex:main"]!.unseenAssistant).toBe(false);
+
+    // Frame without live triage: dot must stay idle (NOT green "done").
+    const withoutLive = triageForScope(undefined, synced, "all")!;
+    expect(resolveSessionDot(withoutLive.bySessionId["codex:main"]!, agentByKey, withoutLive, ws, NOW).status).toBe("idle");
+
+    // Delayed GET captured before seen (ticket 1) resolving while live === undefined must also keep byAgentKey seen and counts aligned.
+    const mergedDelayed = mergeFetchedTriage(synced, fullUnseen, undefined, 1, new Map([["codex:main", 1]]), undefined, 1);
+    expect(mergedDelayed.byAgentKey["codex-app:main"]!.unseenAssistant).toBe(false);
+    expect(mergedDelayed.totalUnread).toBe(0);
+    expect(mergedDelayed.totalNew).toBe(0);
+    expect(resolveSessionDot(mergedDelayed.bySessionId["codex:main"]!, agentByKey, mergedDelayed, ws, NOW).status).toBe("idle");
+  });
+
+  it("preserves coherent byAgentKey, lastIndexedAt, and counts across unlink and relink when live triage drops before a delayed GET resolves", () => {
+    const t2 = NOW + 5_000;
+    const oldLinked = s("codex:old", "unread", { agentKey: "codex-app:a", unseenAssistant: true });
+    const newLinked = s("codex:new", "unread", { agentKey: "codex-app:a", unseenAssistant: true, freshnessAt: t2 });
+    const fullBefore = tri("r1", [oldLinked], { "codex-app:a": oldLinked });
+
+    // Relink: codex-app:a moves from codex:old -> codex:new; codex:old is clear and omitted from slim SSE.
+    const liveRelinked: AttentionTriageSnapshot = {
+      ...slimTriageForWire(tri("r2", [newLinked, s("codex:old", "clear", { agentKey: null })], { "codex-app:a": newLinked })),
+      lastIndexedAt: t2,
+    };
+    const syncedRelink = retainLiveSessions(fullBefore, liveRelinked)!;
+    const delayedAfterRelink = mergeFetchedTriage(
+      syncedRelink,
+      fullBefore,
+      undefined,
+      1,
+      new Map([["codex:new", 1]]),
+      new Map([["codex:old", 1]]),
+      1,
+    );
+    expect(delayedAfterRelink.byAgentKey["codex-app:a"]?.sessionId).toBe("codex:new");
+    expect(delayedAfterRelink.bySessionId["codex:old"]!.agentKey).toBeNull();
+    expect(delayedAfterRelink.bySessionId["codex:old"]!.state).toBe("clear");
+    expect(delayedAfterRelink.totalUnread).toBe(1);
+    expect(delayedAfterRelink.lastIndexedAt).toBe(t2);
+
+    // Unlink: codex-app:a unlinks from codex:old with no replacement, then live drops before delayed GET resolves.
+    const liveUnlinked: AttentionTriageSnapshot = {
+      ...slimTriageForWire(tri("r3", [s("codex:old", "clear", { agentKey: null })], {})),
+      lastIndexedAt: t2,
+    };
+    const syncedUnlink = retainLiveSessions(fullBefore, liveUnlinked)!;
+    const delayedAfterUnlink = mergeFetchedTriage(
+      syncedUnlink,
+      fullBefore,
+      undefined,
+      1,
+      new Map(),
+      new Map([["codex:old", 1]]),
+      1,
+    );
+    expect(delayedAfterUnlink.byAgentKey["codex-app:a"]).toBeUndefined();
+    expect(delayedAfterUnlink.bySessionId["codex:old"]!.agentKey).toBeNull();
+    expect(delayedAfterUnlink.bySessionId["codex:old"]!.state).toBe("clear");
+    expect(delayedAfterUnlink.totalUnread).toBe(0);
+    expect(delayedAfterUnlink.lastIndexedAt).toBe(t2);
+  });
+
   it("prefers the live entry for a session both hold, and shows a new live session before its fetch", () => {
     const liveR2 = slimTriageForWire(tri("r2", [s("a", "new"), s("d", "unread")]));
     const merged = triageForScope(liveR2, full, "all")!;

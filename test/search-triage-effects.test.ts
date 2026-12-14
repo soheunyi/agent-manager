@@ -1492,4 +1492,201 @@ describe("SearchTriageView runtime effects", () => {
 
     mounted.unmount();
   });
+
+  it("keeps a linked chat idle (not green) when marked seen via SSE and live triage then drops before a successful refetch", async () => {
+    const flash = vi.fn();
+    const unseenLinked = sess("codex:idea-a", "unread", {
+      agentKey: "codex-app:a",
+      unseenAssistant: true,
+      freshnessAt: NOW - 10_000,
+    });
+    const seenLinked = sess("codex:idea-a", "clear", {
+      agentKey: "codex-app:a",
+      unseenAssistant: false,
+      humanSeenSeq: 1,
+      effectiveSeenAt: NOW,
+      freshnessAt: NOW - 10_000,
+    });
+    const fullUnseen: AttentionTriageSnapshot = {
+      revision: "r1",
+      lastIndexedAt: NOW,
+      indexing: false,
+      byAgentKey: { "codex-app:a": unseenLinked },
+      bySessionId: {
+        "codex:idea-a": unseenLinked,
+        "codex:orphan-clear": sess("codex:orphan-clear", "clear"),
+      },
+      totalUnread: 1,
+      totalNew: 0,
+    };
+    const slimSeen = slimTriageForWire({
+      ...fullUnseen,
+      revision: "r2",
+      byAgentKey: { "codex-app:a": seenLinked },
+      bySessionId: {
+        "codex:idea-a": seenLinked,
+        "codex:orphan-clear": sess("codex:orphan-clear", "clear"),
+      },
+      totalUnread: 0,
+    });
+
+    // Case A: GET #1 loaded unseen (green), live SSE marks it seen (still linked), then live triage drops to undefined before GET #2 succeeds (and GET #2 returns 503).
+    const m1 = hookRuntime.mount<SearchTriageViewProps>(SearchTriageView, makeProps(slimTriageForWire(fullUnseen), flash));
+    setAllSessionsCheckbox(m1.tree, true);
+    vi.advanceTimersByTime(0);
+    pendingTriageCalls[0]!.resolve(jsonResponse(fullUnseen));
+    await flushMicrotasks();
+
+    expect(collectText(m1.tree)).toContain("1 finished");
+    expect(collectText(m1.tree)).toContain("Mark all read (1)");
+    const rowBefore = findElement(m1.tree, (el) => el.type === "li" && el.key === "codex:idea-a");
+    expect(rowBefore?.props.className).toBe("triage-session-item state-done");
+
+    // Live frame marks the linked chat seen (agent remains linked).
+    vi.advanceTimersByTime(1000);
+    m1.rerender(makeProps(slimSeen, flash));
+    expect(collectText(m1.tree)).toContain("0 finished");
+    expect(collectText(m1.tree)).toContain("Mark all read (0)");
+    const rowSeen = findElement(m1.tree, (el) => el.type === "li" && el.key === "codex:idea-a");
+    expect(rowSeen?.props.className).toBe("triage-session-item state-idle");
+    expect(collectText(rowSeen)).not.toContain("Mark read");
+
+    // Frame without live triage arrives before refetch completes: must NOT turn green or restore finished count / Mark read.
+    vi.advanceTimersByTime(500);
+    m1.rerender({ workstreams: WORKSTREAMS, ideas: [], agents: AGENTS, triage: undefined, now: NOW, flash });
+    expect(collectText(m1.tree)).toContain("0 finished");
+    expect(collectText(m1.tree)).toContain("Mark all read (0)");
+    const rowNoLive = findElement(m1.tree, (el) => el.type === "li" && el.key === "codex:idea-a");
+    expect(rowNoLive?.props.className).toBe("triage-session-item state-idle");
+    expect(collectText(rowNoLive)).not.toContain("Mark read");
+
+    // Refetch returns 503: stays idle.
+    vi.advanceTimersByTime(TRIAGE_REFETCH_MIN_MS);
+    expect(fetchUrls).toHaveLength(2);
+    pendingTriageCalls[1]!.resolve(jsonResponse({ error: "busy" }, false, 503));
+    await flushMicrotasks();
+    const rowAfter503 = findElement(m1.tree, (el) => el.type === "li" && el.key === "codex:idea-a");
+    expect(rowAfter503?.props.className).toBe("triage-session-item state-idle");
+    expect(collectText(m1.tree)).toContain("0 finished");
+    m1.unmount();
+
+    // Case B: delayed GET #3 captured while unseen resolves AFTER live SSE marked seen and live triage dropped to undefined.
+    const m2 = hookRuntime.mount<SearchTriageViewProps>(SearchTriageView, makeProps(slimTriageForWire(fullUnseen), flash));
+    setAllSessionsCheckbox(m2.tree, true);
+    vi.advanceTimersByTime(0); // GET #3 (index 2) starts while unseen
+    expect(fetchUrls).toHaveLength(3);
+
+    vi.advanceTimersByTime(500);
+    m2.rerender(makeProps(slimSeen, flash));
+    vi.advanceTimersByTime(500);
+    m2.rerender({ workstreams: WORKSTREAMS, ideas: [], agents: AGENTS, triage: undefined, now: NOW, flash });
+
+    // Delayed GET #3 resolves with stale unseenAssistant: true in both bySessionId and byAgentKey -> must stay idle.
+    pendingTriageCalls[2]!.resolve(jsonResponse(fullUnseen));
+    await flushMicrotasks();
+    const rowAfterDelayed = findElement(m2.tree, (el) => el.type === "li" && el.key === "codex:idea-a");
+    expect(rowAfterDelayed?.props.className).toBe("triage-session-item state-idle");
+    expect(collectText(m2.tree)).toContain("0 finished");
+    expect(collectText(m2.tree)).toContain("Mark all read (0)");
+    expect(collectText(rowAfterDelayed)).not.toContain("Mark read");
+    m2.unmount();
+  });
+
+  it("keeps dots, counts, and Mark read consistent across unlink and relink when live triage drops before a delayed GET resolves", async () => {
+    const flash = vi.fn();
+    const oldLinked = sess("codex:old", "unread", {
+      agentKey: "codex-app:a",
+      unseenAssistant: true,
+      freshnessAt: NOW - 60_000,
+    });
+    const newLinked = sess("codex:new", "unread", {
+      agentKey: "codex-app:a",
+      unseenAssistant: true,
+      freshnessAt: NOW,
+    });
+    const fullBefore: AttentionTriageSnapshot = {
+      revision: "r1",
+      lastIndexedAt: NOW - 10_000,
+      indexing: false,
+      byAgentKey: { "codex-app:a": oldLinked },
+      bySessionId: { "codex:old": oldLinked },
+      totalUnread: 1,
+      totalNew: 0,
+    };
+
+    // Case 1 (Relink + live drops + delayed GET captured before relink):
+    const mRelink = hookRuntime.mount<SearchTriageViewProps>(SearchTriageView, makeProps(slimTriageForWire(fullBefore), flash));
+    setAllSessionsCheckbox(mRelink.tree, true);
+    vi.advanceTimersByTime(0); // GET #1 starts (captures fullBefore)
+    expect(fetchUrls).toHaveLength(1);
+
+    const slimRelink = slimTriageForWire({
+      revision: "r2",
+      lastIndexedAt: NOW,
+      indexing: false,
+      byAgentKey: { "codex-app:a": newLinked },
+      bySessionId: {
+        "codex:new": newLinked,
+        "codex:old": sess("codex:old", "clear", { agentKey: null, unseenAssistant: false, freshnessAt: NOW - 60_000 }),
+      },
+      totalUnread: 1,
+      totalNew: 0,
+    });
+    vi.advanceTimersByTime(500);
+    mRelink.rerender(makeProps(slimRelink, flash));
+    vi.advanceTimersByTime(500);
+    mRelink.rerender({ workstreams: WORKSTREAMS, ideas: [], agents: AGENTS, triage: undefined, now: NOW, flash });
+
+    // Delayed GET #1 resolves with stale oldLinked in byAgentKey & bySessionId while live triage is undefined.
+    pendingTriageCalls[0]!.resolve(jsonResponse(fullBefore));
+    await flushMicrotasks();
+
+    expect(collectText(mRelink.tree)).toContain("1 finished");
+    expect(collectText(mRelink.tree)).toContain("Mark all read (1)");
+    const relinkNew = findElement(mRelink.tree, (el) => el.type === "li" && el.key === "codex:new");
+    const relinkOld = findElement(mRelink.tree, (el) => el.type === "li" && el.key === "codex:old");
+    expect(relinkNew?.props.className).toBe("triage-session-item state-done");
+    expect(collectText(relinkNew)).toContain("Idea chat A");
+    expect(collectText(relinkNew)).toContain("Mark read");
+    expect(relinkOld?.props.className).toBe("triage-session-item state-idle");
+    expect(collectText(relinkOld)).toContain("codex:old");
+    expect(collectText(relinkOld)).not.toContain("Idea chat A");
+    expect(collectText(relinkOld)).not.toContain("Mark read");
+    mRelink.unmount();
+
+    // Case 2 (Unlink + live drops + delayed GET captured before unlink):
+    const mUnlink = hookRuntime.mount<SearchTriageViewProps>(SearchTriageView, makeProps(slimTriageForWire(fullBefore), flash));
+    setAllSessionsCheckbox(mUnlink.tree, true);
+    vi.advanceTimersByTime(0); // GET #2 (index 1) starts (captures fullBefore)
+    expect(fetchUrls).toHaveLength(2);
+
+    const slimUnlink = slimTriageForWire({
+      revision: "r3",
+      lastIndexedAt: NOW,
+      indexing: false,
+      byAgentKey: {},
+      bySessionId: {
+        "codex:old": sess("codex:old", "clear", { agentKey: null, unseenAssistant: false, freshnessAt: NOW - 60_000 }),
+      },
+      totalUnread: 0,
+      totalNew: 0,
+    });
+    vi.advanceTimersByTime(500);
+    mUnlink.rerender(makeProps(slimUnlink, flash));
+    vi.advanceTimersByTime(500);
+    mUnlink.rerender({ workstreams: WORKSTREAMS, ideas: [], agents: AGENTS, triage: undefined, now: NOW, flash });
+
+    // Delayed GET #2 resolves with stale linked oldLinked while live triage is undefined -> must stay unlinked & idle.
+    pendingTriageCalls[1]!.resolve(jsonResponse(fullBefore));
+    await flushMicrotasks();
+
+    expect(collectText(mUnlink.tree)).toContain("0 finished");
+    expect(collectText(mUnlink.tree)).toContain("Mark all read (0)");
+    const unlinkOld = findElement(mUnlink.tree, (el) => el.type === "li" && el.key === "codex:old");
+    expect(unlinkOld?.props.className).toBe("triage-session-item state-idle");
+    expect(collectText(unlinkOld)).toContain("codex:old");
+    expect(collectText(unlinkOld)).not.toContain("Idea chat A");
+    expect(collectText(unlinkOld)).not.toContain("Mark read");
+    mUnlink.unmount();
+  });
 });

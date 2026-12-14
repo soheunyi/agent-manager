@@ -340,8 +340,25 @@ function isNewerSessionMetadata(candidate: SessionAttentionView, baseline: Sessi
     (candidate.latestTurnAt ?? 0) > (baseline.latestTurnAt ?? 0) ||
     (candidate.latestAssistantAt ?? 0) > (baseline.latestAssistantAt ?? 0) ||
     candidate.latestAssistantSeq > baseline.latestAssistantSeq ||
+    candidate.humanSeenSeq > baseline.humanSeenSeq ||
     (candidate.effectiveSeenAt ?? 0) > (baseline.effectiveSeenAt ?? 0)
   );
+}
+
+function sameAgentMap(
+  a: Record<string, SessionAttentionView>,
+  b: Record<string, SessionAttentionView>,
+): boolean {
+  if (a === b) return true;
+  const aKeys = Object.keys(a);
+  const bKeys = Object.keys(b);
+  if (aKeys.length !== bKeys.length) return false;
+  for (const key of aKeys) {
+    const av = a[key];
+    const bv = b[key];
+    if (!av || !bv || !sameSessionAttention(av, bv)) return false;
+  }
+  return true;
 }
 
 /**
@@ -351,6 +368,9 @@ function isNewerSessionMetadata(candidate: SessionAttentionView, baseline: Sessi
  * - Persists `clearOmittedSession` onto cached entries omitted by `live` (calling `onCleared` for
  *   each newly cleared entry), so a subsequent frame without `triage` cannot resurrect obsolete
  *   Working, attention, or `agentKey` flags.
+ * - Copies live `byAgentKey` and top-level triage metadata (`revision`, `lastIndexedAt`,
+ *   `indexing`, `totalUnread`, `totalNew`) so linked-chat dot resolution (which reads `byAgentKey`)
+ *   cannot revert to an older GET state when live triage is temporarily omitted.
  * Returns `cached` unchanged when nothing differs.
  */
 export function retainLiveSessions(
@@ -362,7 +382,7 @@ export function retainLiveSessions(
   if (!live) return cached;
   const liveEntries = Object.entries(live.bySessionId);
   if (!cached) {
-    if (liveEntries.length === 0) return cached;
+    if (liveEntries.length === 0 && Object.keys(live.byAgentKey).length === 0) return cached;
     if (onTouched) {
       for (const [sid] of liveEntries) onTouched(sid);
     }
@@ -381,7 +401,14 @@ export function retainLiveSessions(
     const next = clearOmittedSession(prev);
     if (next !== prev) cleared.push([sid, next]);
   }
-  if (touched.length === 0 && cleared.length === 0) return cached;
+  const metaChanged =
+    cached.revision !== live.revision ||
+    cached.lastIndexedAt !== live.lastIndexedAt ||
+    cached.indexing !== live.indexing ||
+    cached.totalUnread !== live.totalUnread ||
+    cached.totalNew !== live.totalNew ||
+    !sameAgentMap(cached.byAgentKey, live.byAgentKey);
+  if (touched.length === 0 && cleared.length === 0 && !metaChanged) return cached;
   const bySessionId: Record<string, SessionAttentionView> = { ...cached.bySessionId };
   for (const [sid, next] of cleared) {
     bySessionId[sid] = next;
@@ -393,7 +420,7 @@ export function retainLiveSessions(
   if (onTouched) {
     for (const sid of touched) onTouched(sid);
   }
-  return { ...cached, bySessionId };
+  return { ...live, bySessionId };
 }
 
 /**
@@ -405,10 +432,12 @@ export function retainLiveSessions(
  *   differ (for example because SSE includes remembered Herdr focus).
  * - Rows introduced or updated by live SSE while this request was in flight
  *   (`observedAtTicket >= resolvedTicket`) are preserved across a delayed response (retaining
- *   cleared/omitted SSE-only rows and newer live metadata) until a newer GET completes.
+ *   cleared/omitted SSE-only rows, seen updates, and newer live metadata) until a newer GET lands.
  * - Rows present in a delayed `fetched` response that slim SSE already omitted after this request
  *   started (`clearedAtTicket >= resolvedTicket`) have stale Working/attention/agentKey flags
  *   cleared so a delayed GET cannot resurrect them while live triage is absent.
+ * - Keeps `byAgentKey` aligned with live SSE (when present) or reconciled with the merged
+ *   `bySessionId` (when live triage is absent).
  */
 export function mergeFetchedTriage(
   prev: AttentionTriageSnapshot | null,
@@ -417,6 +446,7 @@ export function mergeFetchedTriage(
   resolvedTicket: number,
   observedAtTicket: ReadonlyMap<string, number>,
   clearedAtTicket?: ReadonlyMap<string, number>,
+  lastLiveAtTicket?: number,
 ): AttentionTriageSnapshot {
   const bySessionId: Record<string, SessionAttentionView> = { ...fetched.bySessionId };
   if (prev) {
@@ -424,7 +454,7 @@ export function mergeFetchedTriage(
       const seenAt = observedAtTicket.get(sid);
       if (seenAt === undefined || seenAt < resolvedTicket) continue;
       const fromFetch = bySessionId[sid];
-      if (!fromFetch || isNewerSessionMetadata(att, fromFetch)) {
+      if (!fromFetch || !isNewerSessionMetadata(fromFetch, att)) {
         bySessionId[sid] = att;
       }
     }
@@ -442,8 +472,42 @@ export function mergeFetchedTriage(
     for (const [sid, att] of Object.entries(live.bySessionId)) {
       bySessionId[sid] = att;
     }
+    return { ...live, bySessionId };
   }
-  return { ...fetched, bySessionId };
+  // Live triage is currently absent: preserve the last coherent live metadata (byAgentKey,
+  // lastIndexedAt, indexing, revision) when SSE ran at or after this delayed GET started, and
+  // reconcile byAgentKey and aggregate counts with the merged bySessionId.
+  const usePrevLiveMeta = Boolean(prev && lastLiveAtTicket !== undefined && lastLiveAtTicket >= resolvedTicket);
+  const metaSource = usePrevLiveMeta ? prev! : fetched;
+  const byAgentKey: Record<string, SessionAttentionView> = {};
+  for (const [agentKey, att] of Object.entries(metaSource.byAgentKey)) {
+    const mergedSession = bySessionId[att.sessionId];
+    if (mergedSession) {
+      if (mergedSession.agentKey === agentKey) {
+        byAgentKey[agentKey] = mergedSession;
+      }
+    } else {
+      byAgentKey[agentKey] = att;
+    }
+  }
+  for (const att of Object.values(bySessionId)) {
+    if (att.agentKey) {
+      byAgentKey[att.agentKey] = att;
+    }
+  }
+  let totalUnread = 0;
+  let totalNew = 0;
+  for (const att of Object.values(bySessionId)) {
+    totalUnread += att.unreadCount;
+    if (att.hasNew) totalNew += 1;
+  }
+  return {
+    ...metaSource,
+    byAgentKey,
+    bySessionId,
+    totalUnread,
+    totalNew,
+  };
 }
 
 /**

@@ -59,6 +59,7 @@ export function SearchTriageView({ workstreams, agents, triage: liveTriage, stre
   // capped backoff while "All sessions" remains selected so omitted rows recover without a revision bump.
   const fetchGate = useRef(createLatestOnly());
   const latestStartedTicket = useRef(0);
+  const lastLiveAtTicket = useRef(0);
   const observedAtTicket = useRef<Map<string, number>>(new Map());
   const clearedAtTicket = useRef<Map<string, number>>(new Map());
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -101,6 +102,7 @@ export function SearchTriageView({ workstreams, agents, triage: liveTriage, stre
           retryAttempt.current = 0;
           const observedSnapshot = new Map(observedAtTicket.current);
           const clearedSnapshot = new Map(clearedAtTicket.current);
+          const lastLiveSnapshot = lastLiveAtTicket.current;
           for (const [sid, seenAt] of observedAtTicket.current) {
             if (seenAt < ticket) observedAtTicket.current.delete(sid);
           }
@@ -108,7 +110,7 @@ export function SearchTriageView({ workstreams, agents, triage: liveTriage, stre
             if (clearedAt < ticket) clearedAtTicket.current.delete(sid);
           }
           setFullTriage((prev) =>
-            mergeFetchedTriage(prev, t, liveTriageRef.current, ticket, observedSnapshot, clearedSnapshot),
+            mergeFetchedTriage(prev, t, liveTriageRef.current, ticket, observedSnapshot, clearedSnapshot, lastLiveSnapshot),
           );
         })
         .catch((err) => {
@@ -132,6 +134,7 @@ export function SearchTriageView({ workstreams, agents, triage: liveTriage, stre
   useEffect(() => {
     if (scope === "all") return;
     cancelPendingTriage();
+    lastLiveAtTicket.current = 0;
     observedAtTicket.current.clear();
     clearedAtTicket.current.clear();
     setFullTriage(null);
@@ -140,6 +143,7 @@ export function SearchTriageView({ workstreams, agents, triage: liveTriage, stre
   useEffect(() => {
     if (scope !== "all" || !liveTriage) return;
     const ticket = latestStartedTicket.current;
+    lastLiveAtTicket.current = Math.max(lastLiveAtTicket.current, ticket);
     const next = retainLiveSessions(
       fullTriage,
       liveTriage,
