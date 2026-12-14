@@ -101,6 +101,35 @@ class TierAndP2DetectionTests(unittest.TestCase):
         }])
         self.assertEqual(comment_types["api_edits"], [])
 
+        # Route files, wire-contract files, and /api/ edits in other server files all flag api_edits.
+        for path, patch in (
+            ("server/boardRoutes.ts", "@@ -1,1 +1,2 @@\n+app.get('/api/board/v2', handler);"),
+            ("server/todoRoutes.ts", "@@ -1,1 +1,2 @@\n+return sendJson(res, 200, { items });"),
+            ("shared/wireFrame.ts", "@@ -1,1 +1,2 @@\n+export type WireDelta = { seq: number };"),
+            ("shared/router.ts", "@@ -1,1 +1,2 @@\n+export const ROUTE_VERSION = 2;"),
+            ("server/customHandler.ts", "@@ -1,1 +1,2 @@\n+if (url.pathname === '/api/custom') return ok();"),
+        ):
+            with self.subTest(path=path):
+                res = review.classify_files([], detailed_files=[{
+                    "filename": path, "status": "modified", "additions": 1, "deletions": 0, "patch": patch,
+                }])
+                self.assertEqual(res["api_edits"], [path])
+                self.assertEqual(res["policy_tier"], "full")
+
+        # Language-aware comments: '#' in TypeScript is a private field (not a comment), while '#' in .py is a comment.
+        ts_hash = review.classify_files([], detailed_files=[{
+            "filename": "server/actions.ts",
+            "status": "modified",
+            "additions": 1,
+            "deletions": 0,
+            "patch": "@@ -1,2 +1,3 @@\n+#count = 0;",
+        }])
+        self.assertEqual(ts_hash["api_edits"], ["server/actions.ts"])
+        self.assertEqual(ts_hash["policy_tier"], "full")
+        self.assertFalse(review.is_comment_only_patch("@@ -1,1 +1,2 @@\n+# x", filename="server/actions.ts"))
+        self.assertTrue(review.is_comment_only_patch("@@ -1,1 +1,2 @@\n+# explain lock", filename="plugin/skills/agent-manager/pr_review.py"))
+        self.assertFalse(review.is_comment_only_patch("@@ -1,1 +1,2 @@\n+#!/usr/bin/env python3", filename="plugin/skills/agent-manager/pr_review.py"))
+
     def test_new_p2_plus_detection_for_round_two(self):
         round1 = ["Actionable findings\n\n- [P2] server/foo.ts:10 race when clearing cache\nTypecheck passed."]
         # P3 only -> does not trigger stop.
@@ -132,6 +161,25 @@ class TierAndP2DetectionTests(unittest.TestCase):
         self.assertTrue(review.detect_new_p2_plus("Actionable findings\n\nP2: server/bar.ts:44 stale revision", round1)[0])
         self.assertTrue(review.detect_new_p2_plus("Actionable findings\n\n- **P1:** crash on empty snapshot", round1)[0])
         self.assertTrue(review.detect_new_p2_plus("Actionable findings\n\n- [P0] auth bypass on route", round1)[0])
+        # Extra severity tag formats mixed alongside a [P3] finding must still trigger escalation.
+        for extra in (
+            "[P3] nit\nP1 \u2014 data loss in store",
+            "[P3] nit\nP2 \u2013 stale cache on reconnect",
+            "[P3] nit\n| P1 | c.py:5 | missing lock check |",
+            "[P3] nit\n### P1: crash on reconnect",
+            "[P3] nit\n**P1** missing guard on delete",
+        ):
+            with self.subTest(extra=extra):
+                self.assertTrue(review.detect_new_p2_plus("Actionable findings\n\n" + extra, round1)[0])
+        # Untagged fallback must not escalate on negations like "No regression observed".
+        self.assertEqual(
+            review.detect_new_p2_plus("Actionable findings\n\nNo regression observed in the other path.", round1),
+            (False, []),
+        )
+        self.assertEqual(
+            review.detect_new_p2_plus("Actionable findings\n\nNo blocking issues found in server/triage.ts.", round1),
+            (False, []),
+        )
         # Legacy identical untagged blocking line -> does not trigger stop.
         legacy_r1 = ["Actionable findings\n\nBlocking finding at parser.ts:8. Targeted tests passed."]
         self.assertFalse(review.detect_new_p2_plus(legacy_r1[0], legacy_r1)[0])
@@ -460,10 +508,10 @@ class PolicyWorkflowTests(unittest.TestCase):
         self.comments[52].append({"user": {"login": review.OWNER}, "body": f"No findings.\n\n{review.marker(C)}", "html_url": "https://example.test/52"})
         self.db.execute("insert into reviews values(52,?,'https://example.test/52','No findings.','clean',1)", (C,))
 
-        # PR 53: plain interface-field addition in shared/types.ts -> BLOCKED unless --approved-pr 53.
+        # PR 53: route file API change -> BLOCKED unless --approved-pr 53.
         self.add_pr(53, D, files=[{
-            "filename": "shared/types.ts", "status": "modified", "additions": 1, "deletions": 0,
-            "patch": "@@ -1,1 +1,2 @@\n+export interface Snapshot { newField: string }\n",
+            "filename": "server/todoRoutes.ts", "status": "modified", "additions": 2, "deletions": 0,
+            "patch": "@@ -1,1 +1,3 @@\n+if (url.pathname === '/api/todos/export') return exportTodos(res);\n",
         }])
         self.comments[53].append({"user": {"login": review.OWNER}, "body": f"No findings.\n\n{review.marker(D)}", "html_url": "https://example.test/53"})
         self.db.execute("insert into reviews values(53,?,'https://example.test/53','No findings.','clean',1)", (D,))

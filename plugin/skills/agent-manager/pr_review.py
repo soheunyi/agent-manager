@@ -32,19 +32,32 @@ LIGHT_PREFIXES = ("docs/",)
 LIGHT_CONFIG_PREFIXES = ("config/",)
 LIGHT_CONFIG_EXTS = (".json", ".yaml", ".yml", ".toml", ".txt", ".md")
 MIGRATION_PATHS = {"scripts/identity-migrate.ts"}
-API_SURFACE_PATHS = {"server/actions.ts", "server/main.ts", "shared/types.ts"}
+API_SURFACE_PATHS = {
+    "server/actions.ts", "server/main.ts", "server/phoneServer.ts", "server/snapshotWire.ts",
+    "shared/types.ts", "shared/wireFrame.ts", "shared/router.ts", "shared/phoneProjection.ts",
+}
+API_SURFACE_RE = re.compile(r"^server/(?:.+/)?.*(?:Routes|Actions)\.ts$")
+API_ROUTE_PATCH_RE = re.compile(r"""['"`]/api/""")
+HASH_COMMENT_EXTS = {".py", ".sh", ".bash", ".zsh", ".yml", ".yaml", ".toml", ".rb", ".r", ".pl", ".conf", ".ini", ".env"}
+HASH_COMMENT_NAMES = {"Makefile", "Dockerfile", ".gitignore"}
+SLASH_COMMENT_EXTS = {
+    ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts",
+    ".scss", ".swift", ".go", ".rs", ".java", ".c", ".cc", ".cpp", ".h", ".hpp",
+}
+BLOCK_ONLY_COMMENT_EXTS = {".css"}
+HTML_COMMENT_EXTS = {".html", ".htm", ".xml", ".svg", ".md"}
 MIGRATION_PATCH_RE = re.compile(
     r"""\b(?:alter\s+table|drop\s+table|create\s+table|rename\s+to|user_version|migrat(?:e|ion))\b""",
     re.IGNORECASE,
 )
 LEADING_SEVERITY_RE = re.compile(
-    r"^\s*(?:[-*+]|\d+[.)])?\s*(?:\*{1,2}|`)?\s*"
+    r"^\s*(?:[-*+]|\d+[.)]|#{1,6}|\|)?\s*(?:\*{1,2}|`)?\s*"
     r"(?:\[\s*(P[0-3])\s*\]|\(\s*(P[0-3])\s*\)"
-    r"|(P[0-3])(?:\*{1,2}|`)?\s*(?:[:\-]|\((?:new|recurring|unchanged)\)\s*[:\-]?))",
+    r"|(P[0-3])(?:\*{1,2}|`)?\s*(?:[:\-\u2013\u2014\|]|\((?:new|recurring|unchanged)\)\s*[:\-\u2013\u2014]?))",
     re.IGNORECASE,
 )
-BULLET_SEVERITY_RE = re.compile(
-    r"^\s*(?:[-*+]|\d+[.)])\s*(?:\*{1,2}|`)?\s*(P[0-3])(?:\*{1,2}|`)?\s+\S",
+BOLD_OR_BULLET_SEVERITY_RE = re.compile(
+    r"^\s*(?:(?:[-*+]|\d+[.)]|#{1,6})\s+(?:\*{1,2}|`)?(P[0-3])(?:\*{1,2}|`)?|\*\*(P[0-3])\*\*|`(P[0-3])`)\s+(?=\S)",
     re.IGNORECASE,
 )
 RECURRING_RE = re.compile(
@@ -52,6 +65,13 @@ RECURRING_RE = re.compile(
     re.IGNORECASE,
 )
 NON_BLOCKING_RE = re.compile(r"\b(?:p3|p4|nit|minor|low[- ]priority|non[- ]blocking|style only)\b", re.IGNORECASE)
+NEGATED_BLOCKING_RE = re.compile(
+    r"(?:^\s*(?:no|zero|none|without|neither)\b|"
+    r"\bno\s+(?:blocking|critical|high|medium|new|p[0-2]|regressions?|bugs?|crashes?|races?|data\s+loss|security|issues?|findings?|problems?)\b|"
+    r"\b(?:did not|does not|do not|didn't|doesn't|don't|never)\s+(?:break|fail|crash|corrupt|regress|cause)\b|"
+    r"\bnot\s+(?:blocking|a\s+regression|reproduced|observed)\b)",
+    re.IGNORECASE,
+)
 BLOCKING_HINT_RE = re.compile(
     r"\b(?:blocking|critical|high|medium|regression|data loss|race|security|crash|corrupt|breaks|incorrect|missing lock)\b",
     re.IGNORECASE,
@@ -80,8 +100,33 @@ def is_light_path(name):
     return name.startswith(LIGHT_CONFIG_PREFIXES) and name.lower().endswith(LIGHT_CONFIG_EXTS)
 
 
-def is_comment_only_patch(patch):
+def is_api_surface_path(name):
+    if not name:
+        return False
+    return name in API_SURFACE_PATHS or bool(API_SURFACE_RE.match(name))
+
+
+def _comment_styles(filename):
+    if not filename:
+        return {"slash", "block"}
+    p = Path(filename)
+    ext = p.suffix.lower()
+    if p.name in HASH_COMMENT_NAMES or ext in HASH_COMMENT_EXTS:
+        return {"hash"}
+    if ext in SLASH_COMMENT_EXTS:
+        return {"slash", "block"}
+    if ext in BLOCK_ONLY_COMMENT_EXTS:
+        return {"block"}
+    if ext in HTML_COMMENT_EXTS:
+        return {"html"}
+    return set()
+
+
+def is_comment_only_patch(patch, filename=None):
     if not isinstance(patch, str) or not patch.strip():
+        return False
+    styles = _comment_styles(filename)
+    if not styles:
         return False
     changed = 0
     in_block = False
@@ -93,11 +138,12 @@ def is_comment_only_patch(patch):
             continue
         if line.startswith(" "):
             ctx = line[1:].strip()
-            if "/*" in ctx and "*/" not in ctx.split("/*", 1)[1]:
-                in_block = True
-            if "*/" in ctx:
-                in_block = False
-            prev_block_line = in_block or ctx.startswith(("/*", "*"))
+            if "block" in styles:
+                if "/*" in ctx and "*/" not in ctx.split("/*", 1)[1]:
+                    in_block = True
+                if "*/" in ctx:
+                    in_block = False
+                prev_block_line = in_block or ctx.startswith(("/*", "*"))
             continue
         if not line.startswith(("+", "-")):
             continue
@@ -105,23 +151,27 @@ def is_comment_only_patch(patch):
         text = line[1:].strip()
         if not text:
             continue
-        if text.startswith(("//", "#")):
+        if "slash" in styles and text.startswith("//"):
             prev_block_line = False
             continue
-        if text.startswith("/*"):
+        if "hash" in styles and text.startswith("#") and not text.startswith("#!"):
+            prev_block_line = False
+            continue
+        if "block" in styles and text.startswith("/*"):
             after = text.split("*/", 1)[1].strip() if "*/" in text else ""
             if after:
                 return False
             in_block = "*/" not in text
             prev_block_line = True
             continue
-        if text.startswith("*/"):
+        if "block" in styles and text.startswith("*/"):
             if text[2:].strip():
                 return False
             in_block = False
             prev_block_line = False
             continue
-        if (in_block or prev_block_line) and text.startswith("*") and (len(text) == 1 or text[1].isspace() or text.startswith("*/")):
+        if ("block" in styles and (in_block or prev_block_line)
+                and text.startswith("*") and (len(text) == 1 or text[1].isspace() or text.startswith("*/"))):
             if "*/" in text:
                 if text.split("*/", 1)[1].strip():
                     return False
@@ -130,13 +180,13 @@ def is_comment_only_patch(patch):
             else:
                 prev_block_line = True
             continue
-        if text.startswith("<!--"):
+        if "html" in styles and text.startswith("<!--"):
             after = text.split("-->", 1)[1].strip() if "-->" in text else ""
             if after:
                 return False
             prev_block_line = False
             continue
-        if text.startswith("-->") and not text[3:].strip():
+        if "html" in styles and text.startswith("-->") and not text[3:].strip():
             prev_block_line = False
             continue
         return False
@@ -214,17 +264,21 @@ def classify_files(files, detailed_files=None):
                 lines = patch_changed_lines(patch)
                 if patch is None or any(MIGRATION_PATCH_RE.search(line) for line in lines):
                     migration_edits.append(fname or prev)
-            if fname in API_SURFACE_PATHS or prev in API_SURFACE_PATHS:
-                # Fail closed: any non-comment edit (or truncated patch) on API/shared-type files needs approval.
-                if not is_comment_only_patch(patch):
+            if is_api_surface_path(fname) or is_api_surface_path(prev):
+                # Fail closed: any non-comment edit (or truncated patch) on API/route/wire files needs approval.
+                if not is_comment_only_patch(patch, filename=fname or prev):
+                    api_edits.append(fname or prev)
+            elif (fname.startswith("server/") or prev.startswith("server/")) and not is_comment_only_patch(patch, filename=fname or prev):
+                if any(API_ROUTE_PATCH_RE.search(line) for line in patch_changed_lines(patch)):
                     api_edits.append(fname or prev)
 
-    if not all_paths or sensitive or any(is_test_path(p) for p in all_paths) or any(p in MIGRATION_PATHS for p in all_paths):
+    if (not all_paths or sensitive or api_edits or migration_edits or existing_test_edits
+            or any(is_test_path(p) for p in all_paths) or any(p in MIGRATION_PATHS for p in all_paths)):
         policy_tier = "full"
     elif all(is_light_path(p) for p in all_paths):
         policy_tier = "light"
     elif (detailed_files is not None and diff_lines is not None and diff_lines <= MAX_LIGHT_COMMENT_LINES
-          and all(is_light_path(f.get("filename") or "") or is_comment_only_patch(f.get("patch")) for f in detailed_files)):
+          and all(is_light_path(f.get("filename") or "") or is_comment_only_patch(f.get("patch"), filename=f.get("filename")) for f in detailed_files)):
         policy_tier = "light"
     else:
         policy_tier = "full"
@@ -247,9 +301,10 @@ def _leading_severity(line):
     match = LEADING_SEVERITY_RE.match(line)
     if match:
         return next(g for g in match.groups() if g is not None).lower(), match.end()
-    bullet = BULLET_SEVERITY_RE.match(line)
+    bullet = BOLD_OR_BULLET_SEVERITY_RE.match(line)
     if bullet:
-        return bullet.group(1).lower(), bullet.end(1)
+        token = next(g for g in bullet.groups() if g is not None)
+        return token.lower(), bullet.end()
     return None, 0
 
 
@@ -303,7 +358,7 @@ def detect_new_p2_plus(report, prior_reports):
             if item["severity"] in ("p0", "p1", "p2"):
                 new_findings.append(item["raw"])
         else:
-            if NON_BLOCKING_RE.search(item["raw"]):
+            if NON_BLOCKING_RE.search(item["raw"]) or NEGATED_BLOCKING_RE.search(item["raw"]):
                 continue
             if BLOCKING_HINT_RE.search(item["raw"]):
                 new_findings.append(item["raw"])
