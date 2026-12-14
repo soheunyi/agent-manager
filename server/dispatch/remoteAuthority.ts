@@ -142,6 +142,9 @@ export class RemoteAuthority {
       );
       CREATE UNIQUE INDEX IF NOT EXISTS dispatch_one_writer ON dispatch_operations(worktree)
         WHERE state IN ${heldDispatchStates};
+      CREATE TABLE IF NOT EXISTS dispatch_release_reports (
+        id TEXT PRIMARY KEY REFERENCES dispatch_operations(id), state TEXT NOT NULL, receipt TEXT
+      );
       CREATE INDEX IF NOT EXISTS dispatch_queue ON dispatch_operations(runner,state);
     `);
   }
@@ -230,6 +233,11 @@ export class RemoteAuthority {
           ? proof === "cancel-before-claim"
           : ["claimed", "starting", "uncertain", "started"].includes(row.state) && proof === "confirmed-stopped",
       );
+      // A receipt or its acknowledgment can still be in transit. Keep the
+      // exact reporting state separate from the terminal checkout decision.
+      if (!reserved) {
+        this.db.prepare("INSERT INTO dispatch_release_reports VALUES(?,?,?)").run(id, row.state, row.receipt);
+      }
       this.db
         .prepare("UPDATE dispatch_operations SET state=?,grant_json=NULL,updated=? WHERE id=?")
         .run(reserved ? "cancelled" : "released", this.now(), id);
@@ -312,11 +320,21 @@ export class RemoteAuthority {
         requireCheck(runnerKey(outcome.session) === key && row.provider === outcome.session.provider);
         receipt = remoteSessionKey(outcome.session);
       }
-      // A negative receipt can release capacity only before the start gate.
-      if (row.state === "claimed") requireCheck(outcome.result === "rejected");
-      if (row.state === "starting") requireCheck(outcome.result !== "rejected");
-      if (row.state !== "starting" && row.state !== "claimed") {
-        requireCheck(row.state === outcome.result && row.receipt === receipt);
+      // An offline runner may reconnect after the operator has confirmed
+      // a stop. Authenticate its late receipt without restoring the grant.
+      const released = row.state === "released";
+      const report = released
+        ? this.db.prepare("SELECT state,receipt FROM dispatch_release_reports WHERE id=?").get(id)
+        : row;
+      requireCheck(report);
+      if (report.state === "claimed") requireCheck(outcome.result === "rejected");
+      if (report.state === "starting") requireCheck(outcome.result !== "rejected");
+      if (report.state !== "starting" && report.state !== "claimed") {
+        requireCheck(report.state === outcome.result && report.receipt === receipt);
+      } else if (released) {
+        this.db
+          .prepare("UPDATE dispatch_release_reports SET state=?,receipt=? WHERE id=?")
+          .run(outcome.result, receipt, id);
       } else {
         this.db
           .prepare("UPDATE dispatch_operations SET state=?,receipt=?,grant_json=NULL,updated=? WHERE id=?")

@@ -106,7 +106,10 @@ export class RemoteExecutor {
       } catch {
         /* No external effect has been attempted. */
       }
+      // A laptop can sleep with a begin reply in flight. Check both clocks
+      // because elapsed process time may exclude sleep or wall time may jump.
       const gateStart = performance.now();
+      const gateWall = Date.now();
       if (ready) {
         const { begin } = await send({ op: "begin", id, digest });
         if (begin === null) return "cancelled";
@@ -119,7 +122,8 @@ export class RemoteExecutor {
       this.db
         .prepare("INSERT INTO dispatch_journal(runner,id,digest,outcome) VALUES(?,?,?,?)")
         .run(this.key, id, digest, JSON.stringify(result));
-      if (ready && performance.now() - gateStart < 45000) {
+      const wallElapsed = Date.now() - gateWall;
+      if (ready && wallElapsed >= 0 && wallElapsed < 45000 && performance.now() - gateStart < 45000) {
         try {
           const session = await effects.start(structuredClone(grant));
           remoteSessionKey(session);
