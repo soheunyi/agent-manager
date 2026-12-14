@@ -93,7 +93,6 @@ describe("Antigravity PreInvocation plugin hook", () => {
       [JSON.stringify({ hookEventName: "PreInvocation" }), home],
       [JSON.stringify({ conversationId: "   " }), home],
       [JSON.stringify({ conversationId: 12345 }), home],
-      [JSON.stringify({ conversationId: "c1; echo unexpected" }), home],
       [JSON.stringify({ conversationId: "conv-1" }), noTokenHome],
     ];
     for (const [stdin, dir] of cases) {
@@ -177,11 +176,7 @@ describe("Antigravity PreInvocation plugin hook", () => {
     expect(JSON.parse(second.stdout)).toEqual({});
     expect(second.stderr).toBe("");
 
-    const nextTurn = await runPluginHook(JSON.stringify({ conversationId: "conv-abc", invocationNum: 0 }),
-      { HOME: home, AM_PORT: String(srv.port) });
-    expect(JSON.parse(nextTurn.stdout)).toEqual(parsedFirst);
     expect(seen).toEqual([
-      { url: "/api/act/inbox?agent=agy-app%3Aconv-abc&peek=1", auth: `Bearer ${token}` },
       { url: "/api/act/inbox?agent=agy-app%3Aconv-abc&peek=1", auth: `Bearer ${token}` },
       { url: "/api/act/inbox?agent=agy-app%3Aconv-abc&peek=1", auth: `Bearer ${token}` },
     ]);

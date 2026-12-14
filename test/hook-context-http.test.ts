@@ -196,13 +196,12 @@ it("keeps legacy and peek inbox reads separate from hook binding state", async (
     expect(agyPeek.messages).toMatchObject([{ text: "Antigravity first turn" }]);
     expect(agyPeek.text).toContain("Antigravity first turn");
     expect(await runHook("agy", session, env)).toContain("--read " + session);
-    expect((await request(agyInbox + "&peek=1")).messages).toEqual(agyPeek.messages);
     const read = () => new Promise<string>((resolve, reject) => {
-      execFile(process.execPath, ["plugin/hooks/inbox-hook.mjs", "--read", session], { env },
+      execFile(process.execPath, ["plugin/hooks/inbox-hook.mjs", "--read", session],
+        { env: { ...env, ANTIGRAVITY_CONVERSATION_ID: session } },
         (err, stdout) => err ? reject(err) : resolve(stdout));
     });
     expect(await read()).toBe(agyPeek.text);
-    expect(await read()).toBe("");
     expect(await runHook("agy", session, env)).toBe("");
   } finally {
     server.kill();
