@@ -70,7 +70,7 @@ import { restorableSession } from "./coordinatorRestore.ts";
 import { codexThreadNames } from "./codexThreads.ts";
 import { readClaudeAppSessions } from "./sources/claudeApp.ts";
 import { codexThreadLoaded, sendCodexDirect } from "./codexDirect.ts";
-import { confirmClaudeNotice, queueCodexNotice, sendClaudeNotice, setMessageViewOrigin } from "./desktopNotice.ts";
+import { codexWakes, confirmClaudeNotice, queueCodexNotice, sendClaudeNotice, setMessageViewOrigin } from "./desktopNotice.ts";
 import { handleMessageRoute, toMessageView } from "./messageRoutes.ts";
 import { publishFinishedReview } from "./prReview.ts";
 import { healthRefOf, idleNoticeEvents, noticeText, coordinatorChanges, safeResumeSession, TAIL_LINES, userAlertText, workerChanges, type Batch, type CoordMemo, type WorkerEvent, type WorkerMemo } from "./health.ts";
@@ -1120,7 +1120,12 @@ async function handleWrites(req: http.IncomingMessage, res: http.ServerResponse,
       }
       const rows = registry.inbox(me.id);
       const isPeek = url.searchParams.get("peek") === "1";
-      if (!isPeek) registry.markRead(rows.map((r) => r.id));
+      if (!isPeek && rows.length) {
+        const ids = rows.map(r => r.id);
+        registry.markRead(ids);
+        // Never hold up the prompt hook waiting for the Codex subprocess.
+        void codexWakes.pickedUp(ids).catch(err => console.warn("Could not cancel Codex wake", err));
+      }
       const { messages, text } = formatInboxPickup(rows, snapshot.agents, registry.peerMailbox);
       let contextHeader = "";
       // Ordinary inbox readers and older hooks ignore this field and must not consume it.
