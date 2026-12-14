@@ -641,7 +641,7 @@ def verify_review(db, number, sha, base, depth):
             raise ValueError(f"PR #{number} needs a review of the current comparison at {sha}")
         if depth == "light" or check["depth"] == "full":
             return rev["url"]
-    elif depth == "light":
+    elif check is None and depth == "light":
         # Older public reviews have no depth receipt. Their exact-head clean verdict
         # is sufficient for a change that the current evidence proves is light.
         return rev["url"]
@@ -717,7 +717,7 @@ def escalate(db, actor, hold):
                      f"Stop fixes and reviews for #{pr} at {sha}. Scope decision before another round: {hold['reason']}")
 
 
-def route(db, actor, review):
+def route(db, actor, review, live_sha=None):
     pr, sha = review["pr"], review["sha"]
     prefix = f"PR #{pr} reviewed at {sha}\n{review['url']}"
     if not review["result"]:
@@ -737,7 +737,11 @@ def route(db, actor, review):
     hold = check_rounds(db, pr)
     if hold and not escalate(db, actor, hold):
         return
-    pending_fix = not clean and not hold and outstanding(fix_key)
+    # A newer head can arrive while Main is deciding. Never send a delayed
+    # automatic fix for a held head after it has been superseded.
+    superseded = live_sha and live_sha != sha and db.execute(
+        "select 1 from round_holds where pr=? and sha=? and decision is not null", (pr, sha)).fetchone()
+    pending_fix = not clean and not hold and not superseded and outstanding(fix_key)
     if pending_notices or pending_fix:
         node, worker = origin_for(db, pr)
         if not node:
@@ -764,10 +768,10 @@ def route(db, actor, review):
             return
         task = (f"{prefix}\nAddress the public actionable findings in the existing implementation worktree. "
                 "Reconcile any work already underway, push the fixes to the same PR, and report the full new head "
-                "for independent review. Only Soheun merges.")
+                "for independent review. Only Main merges after Soheun approves.")
         if not deliver(db, actor, node, target["id"], fix_key, task, review["url"]):
             return
-    if clean or not outstanding(fix_key):
+    if clean or superseded or not outstanding(fix_key):
         db.execute("update reviews set routed=1 where pr=? and sha=?", (pr, sha))
 
 
@@ -859,7 +863,8 @@ def wake(db, actor, requested=None, groups=()):
                 print(f"Missing public review for PR #{job['pr']} {job['sha']}; check GitHub", file=sys.stderr)
     for review in db.execute("select * from reviews where routed=0 order by rowid").fetchall():
         with collect_pr_error(failures, review["pr"], review["sha"]):
-            route(db, actor, review)
+            live = open_prs.get(review["pr"]) or {}
+            route(db, actor, review, (live.get("head") or {}).get("sha"))
     # A hold can also come from a pre-upgrade ledger whose notices were already sent.
     for n in open_prs:
         with collect_pr_error(failures, n, "round check"):
