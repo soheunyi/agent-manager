@@ -32,7 +32,12 @@ LIGHT_PREFIXES = ("docs/",)
 LIGHT_CONFIG_PREFIXES = ("config/",)
 LIGHT_CONFIG_EXTS = (".json", ".yaml", ".yml", ".toml", ".txt", ".md")
 MIGRATION_PATHS = {"scripts/identity-migrate.ts"}
-API_SURFACE_PATHS = {"server/actions.ts", "server/main.ts", "shared/types.ts"}
+API_SURFACE_PATHS = {"server/actions.ts", "server/main.ts"}
+API_ROUTE_FILE_RE = re.compile(r"^server/(?:.+/)?[^/]*Routes\.ts$")
+API_SERVER_PATCH_RE = re.compile(
+    r"""(?:/api/|\bsearchParams\b|\bURLSearchParams\b|[?&][A-Za-z0-9_.-]+=)"""
+)
+GITHUB_COMPARE_FILE_CAP = 300
 MIGRATION_PATCH_RE = re.compile(
     r"""\b(?:alter\s+table|drop\s+table|create\s+table|rename\s+to|user_version|migrat(?:e|ion))\b""",
     re.IGNORECASE,
@@ -143,6 +148,68 @@ def is_comment_only_patch(patch):
     return changed > 0
 
 
+def is_api_surface_path(name):
+    if not name:
+        return False
+    return name in API_SURFACE_PATHS or name.startswith("shared/") or bool(API_ROUTE_FILE_RE.match(name))
+
+
+def patch_non_comment_lines(patch):
+    if not isinstance(patch, str):
+        return []
+    lines = []
+    in_block = False
+    prev_block_line = False
+    for line in patch.splitlines():
+        if line.startswith(("+++", "---", "@@")):
+            in_block = False
+            prev_block_line = False
+            continue
+        if line.startswith(" "):
+            ctx = line[1:].strip()
+            if "/*" in ctx and "*/" not in ctx.split("/*", 1)[1]:
+                in_block = True
+            if "*/" in ctx:
+                in_block = False
+            prev_block_line = in_block or ctx.startswith(("/*", "*"))
+            continue
+        if not line.startswith(("+", "-")):
+            continue
+        text = line[1:].strip()
+        if not text:
+            continue
+        if text.startswith("//"):
+            prev_block_line = False
+            continue
+        if text.startswith("/*"):
+            after = text.split("*/", 1)[1].strip() if "*/" in text else ""
+            in_block = "*/" not in text
+            prev_block_line = True
+            if after:
+                lines.append(after)
+            continue
+        if text.startswith("*/"):
+            after = text[2:].strip()
+            in_block = False
+            prev_block_line = False
+            if after:
+                lines.append(after)
+            continue
+        if (in_block or prev_block_line) and text.startswith("*") and (len(text) == 1 or text[1].isspace() or text.startswith("*/")):
+            if "*/" in text:
+                after = text.split("*/", 1)[1].strip()
+                in_block = False
+                prev_block_line = False
+                if after:
+                    lines.append(after)
+            else:
+                prev_block_line = True
+            continue
+        prev_block_line = False
+        lines.append(text)
+    return lines
+
+
 def patch_changed_lines(patch):
     if not isinstance(patch, str):
         return []
@@ -198,8 +265,11 @@ def classify_files(files, detailed_files=None):
     existing_test_edits = []
     migration_edits = []
     api_edits = []
+    api_uncertain = []
 
     if detailed_files is not None:
+        if len(detailed_files) >= GITHUB_COMPARE_FILE_CAP:
+            api_uncertain.append("compare-files-truncated")
         diff_lines = sum(int(f.get("additions") or 0) + int(f.get("deletions") or 0) for f in detailed_files)
         for item in detailed_files:
             fname = item.get("filename") or ""
@@ -214,12 +284,21 @@ def classify_files(files, detailed_files=None):
                 lines = patch_changed_lines(patch)
                 if patch is None or any(MIGRATION_PATCH_RE.search(line) for line in lines):
                     migration_edits.append(fname or prev)
-            if fname in API_SURFACE_PATHS or prev in API_SURFACE_PATHS:
-                # Fail closed: any non-comment edit (or truncated patch) on API/shared-type files needs approval.
+            if is_api_surface_path(fname) or is_api_surface_path(prev):
+                # Fail closed: any non-comment edit (or truncated patch) on server/*Routes.ts, shared/*,
+                # server/actions.ts, or server/main.ts counts as API surface and requires approval.
                 if not is_comment_only_patch(patch):
                     api_edits.append(fname or prev)
+            elif fname.startswith("server/") or prev.startswith("server/"):
+                if not isinstance(patch, str) or not patch.strip():
+                    # Missing/truncated patch on a server file prevents inspecting /api/ paths or query params.
+                    api_uncertain.append(fname or prev)
+                elif not is_comment_only_patch(patch):
+                    if any(API_SERVER_PATCH_RE.search(line) for line in patch_non_comment_lines(patch)):
+                        api_edits.append(fname or prev)
 
-    if not all_paths or sensitive or any(is_test_path(p) for p in all_paths) or any(p in MIGRATION_PATHS for p in all_paths):
+    if (not all_paths or sensitive or api_edits or api_uncertain or migration_edits or existing_test_edits
+            or any(is_test_path(p) for p in all_paths) or any(p in MIGRATION_PATHS for p in all_paths)):
         policy_tier = "full"
     elif all(is_light_path(p) for p in all_paths):
         policy_tier = "light"
@@ -230,6 +309,8 @@ def classify_files(files, detailed_files=None):
         policy_tier = "full"
 
     areas = sorted({problem_area(p) for p in all_paths if problem_area(p)})
+    api_edits_sorted = sorted(set(api_edits))
+    api_uncertain_sorted = sorted(set(api_uncertain))
     return {
         "policy_tier": policy_tier,
         "worker_tier": worker_tier,
@@ -239,7 +320,9 @@ def classify_files(files, detailed_files=None):
         "areas": areas,
         "existing_test_edits": sorted(set(existing_test_edits)),
         "migration_edits": sorted(set(migration_edits)),
-        "api_edits": sorted(set(api_edits)),
+        "api_edits": api_edits_sorted,
+        "api_uncertain": api_uncertain_sorted,
+        "api_status": "api-surface" if api_edits_sorted else ("api-uncertain" if api_uncertain_sorted else "clear"),
     }
 
 
@@ -1176,7 +1259,13 @@ def batch_handoff(db, actor, pr_numbers=None, *, urgent=False, approved_prs=None
             blockers.append(f"PR #{pr_num} {sha}: not GitHub mergeable (mergeable={mergeable}, state={mergeable_state})")
             continue
         compare = api(f"repos/{REPO}/compare/{base}...{sha}")
-        info = classify_files([], detailed_files=compare.get("files") or [])
+        compare_files = compare.get("files") if isinstance(compare, dict) else None
+        if not isinstance(compare_files, list) or not compare_files:
+            info = classify_files([], detailed_files=[])
+            info["api_uncertain"] = ["compare-files-unavailable"]
+            info["api_status"] = "api-uncertain"
+        else:
+            info = classify_files([], detailed_files=compare_files)
         pr_blocks = []
         if info["existing_test_edits"] and pr_num not in approved:
             pr_blocks.append(f"edits existing tests ({', '.join(info['existing_test_edits'])})")
@@ -1184,6 +1273,8 @@ def batch_handoff(db, actor, pr_numbers=None, *, urgent=False, approved_prs=None
             pr_blocks.append(f"touches migration/schema ({', '.join(info['migration_edits'])})")
         if info["api_edits"] and pr_num not in approved:
             pr_blocks.append(f"touches API surface ({', '.join(info['api_edits'])})")
+        if info["api_uncertain"] and pr_num not in approved:
+            pr_blocks.append(f"api-uncertain ({', '.join(info['api_uncertain'])})")
         if pr_blocks:
             blockers.append(
                 f"PR #{pr_num} {sha}: unapproved protected changes: {'; '.join(pr_blocks)} "
@@ -1199,7 +1290,9 @@ def batch_handoff(db, actor, pr_numbers=None, *, urgent=False, approved_prs=None
             "diff_lines": info["diff_lines"],
             "review_url": rev["url"],
             "mergeable_state": mergeable_state or "clean",
-            "approved_protected": pr_num in approved and bool(info["existing_test_edits"] or info["migration_edits"] or info["api_edits"]),
+            "approved_protected": pr_num in approved and bool(
+                info["existing_test_edits"] or info["migration_edits"] or info["api_edits"] or info["api_uncertain"]
+            ),
         })
 
     if blockers:

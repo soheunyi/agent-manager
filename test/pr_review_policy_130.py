@@ -100,6 +100,46 @@ class TierAndP2DetectionTests(unittest.TestCase):
             "patch": "@@ -1,2 +1,3 @@\n+// clarify existing field semantics",
         }])
         self.assertEqual(comment_types["api_edits"], [])
+        self.assertEqual(comment_types["api_status"], "clear")
+
+        # P2 API-surface gate: server/*Routes.ts, everything under shared/, and non-comment /api/ or query param edits under server/.
+        for path, patch in (
+            ("server/boardRoutes.ts", "@@ -1,1 +1,2 @@\n+return sendJson(res, 200, { ok: true });"),
+            ("server/todoRoutes.ts", "@@ -1,1 +1,2 @@\n+if (url.pathname === '/api/todos') return listTodos(res);"),
+            ("shared/wireFrame.ts", "@@ -1,1 +1,2 @@\n+export type WireDelta = { seq: number };"),
+            ("shared/router.ts", "@@ -1,1 +1,2 @@\n+export const ROUTE_VERSION = 2;"),
+            ("shared/usageScore.ts", "@@ -1,1 +1,2 @@\n+export const FLOOR = 0.1;"),
+            ("server/customHandler.ts", "@@ -1,1 +1,2 @@\n+if (url.pathname === '/api/custom') return ok();"),
+            ("server/customQuery.ts", "@@ -1,1 +1,2 @@\n+const limit = url.searchParams.get('limit');"),
+            ("server/customLink.ts", "@@ -1,1 +1,2 @@\n+const target = `${base}?peek=1`;"),
+        ):
+            with self.subTest(path=path):
+                res = review.classify_files([], detailed_files=[{
+                    "filename": path, "status": "modified", "additions": 1, "deletions": 0, "patch": patch,
+                }])
+                self.assertEqual(res["api_edits"], [path])
+                self.assertEqual(res["api_status"], "api-surface")
+                self.assertEqual(res["policy_tier"], "full")
+
+        # Non-API server edit with a clean patch stays clear; missing/truncated patch marks api-uncertain.
+        non_api_server = review.classify_files([], detailed_files=[{
+            "filename": "server/triage.ts",
+            "status": "modified",
+            "additions": 2,
+            "deletions": 0,
+            "patch": "@@ -1,1 +1,3 @@\n+// mentions /api/ only in a comment\n+const capped = Math.min(a, b);",
+        }])
+        self.assertEqual(non_api_server["api_edits"], [])
+        self.assertEqual(non_api_server["api_uncertain"], [])
+        self.assertEqual(non_api_server["api_status"], "clear")
+
+        uncertain_server = review.classify_files([], detailed_files=[{
+            "filename": "server/triage.ts", "status": "modified", "additions": 120, "deletions": 40,
+        }])
+        self.assertEqual(uncertain_server["api_edits"], [])
+        self.assertEqual(uncertain_server["api_uncertain"], ["server/triage.ts"])
+        self.assertEqual(uncertain_server["api_status"], "api-uncertain")
+        self.assertEqual(uncertain_server["policy_tier"], "full")
 
     def test_new_p2_plus_detection_for_round_two(self):
         round1 = ["Actionable findings\n\n- [P2] server/foo.ts:10 race when clearing cache\nTypecheck passed."]
@@ -460,13 +500,21 @@ class PolicyWorkflowTests(unittest.TestCase):
         self.comments[52].append({"user": {"login": review.OWNER}, "body": f"No findings.\n\n{review.marker(C)}", "html_url": "https://example.test/52"})
         self.db.execute("insert into reviews values(52,?,'https://example.test/52','No findings.','clean',1)", (C,))
 
-        # PR 53: plain interface-field addition in shared/types.ts -> BLOCKED unless --approved-pr 53.
+        # PR 53: route-file change in server/*Routes.ts -> BLOCKED unless --approved-pr 53.
         self.add_pr(53, D, files=[{
-            "filename": "shared/types.ts", "status": "modified", "additions": 1, "deletions": 0,
-            "patch": "@@ -1,1 +1,2 @@\n+export interface Snapshot { newField: string }\n",
+            "filename": "server/todoRoutes.ts", "status": "modified", "additions": 2, "deletions": 0,
+            "patch": "@@ -1,1 +1,3 @@\n+if (url.pathname === '/api/todos/export') return exportTodos(res);\n",
         }])
         self.comments[53].append({"user": {"login": review.OWNER}, "body": f"No findings.\n\n{review.marker(D)}", "html_url": "https://example.test/53"})
         self.db.execute("insert into reviews values(53,?,'https://example.test/53','No findings.','clean',1)", (D,))
+
+        # PR 55: truncated/missing patch under server/ -> marked api-uncertain and BLOCKED unless --approved-pr 55.
+        f_sha = "f" * 40
+        self.add_pr(55, f_sha, files=[{
+            "filename": "server/health.ts", "status": "modified", "additions": 80, "deletions": 20,
+        }])
+        self.comments[55].append({"user": {"login": review.OWNER}, "body": f"No findings.\n\n{review.marker(f_sha)}", "html_url": "https://example.test/55"})
+        self.db.execute("insert into reviews values(55,?,'https://example.test/55','No findings.','clean',1)", (f_sha,))
 
         with self.assertRaisesRegex(ValueError, "edits existing tests"):
             review.batch_handoff(self.db, "coord-1", [50, 51])
@@ -474,6 +522,10 @@ class PolicyWorkflowTests(unittest.TestCase):
             review.batch_handoff(self.db, "coord-1", [52])
         with self.assertRaisesRegex(ValueError, "touches API surface"):
             review.batch_handoff(self.db, "coord-1", [53])
+        with self.assertRaisesRegex(ValueError, "api-uncertain"):
+            review.batch_handoff(self.db, "coord-1", [55])
+        # Explicit user approval allows an api-uncertain PR through dry-run gate.
+        self.assertIsNotNone(review.batch_handoff(self.db, "coord-1", [55], approved_prs=[55], dry_run=True))
 
         # With explicit user approval on #51, batch succeeds; simulate lost HTTP response after send and verify durable retry!
         self.drop_next_main_send_after_delivery = True
