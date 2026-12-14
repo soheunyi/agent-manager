@@ -5,7 +5,7 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { broadcastSnapshot, handleSnapshotRoute } from "../server/snapshotWire.ts";
-import { resolveWireFrame, TRIAGE_OMITTED_KEY, type WireFrame } from "../shared/wireFrame.ts";
+import { resolveWireFrame, TRIAGE_DELTA_PARAM, TRIAGE_OMITTED_KEY, type WireFrame } from "../shared/wireFrame.ts";
 import type { AttentionTriageSnapshot, SessionAttentionView, Snapshot } from "../shared/types.ts";
 import { applyWireFrame } from "../web/src/api.ts";
 
@@ -86,7 +86,7 @@ function connect(): Promise<Stream> {
     const bytes: number[] = [];
     const waiters: Array<(f: WireFrame) => void> = [];
     let buf = "";
-    const req = http.get({ host: "127.0.0.1", port, path: "/api/events" }, (res) => {
+    const req = http.get({ host: "127.0.0.1", port, path: `/api/events?${TRIAGE_DELTA_PARAM}=1` }, (res) => {
       res.setEncoding("utf8");
       res.on("data", (chunk: string) => {
         buf += chunk;

@@ -6,6 +6,7 @@ import { StatusDot } from "./StatusDot.tsx";
 import { mostUrgentDescendant, subtreeAgents, type TreeNode } from "../../shared/tree.ts";
 import { requestToken, shareToken, takeToken } from "./token.ts";
 import { placeIndex, type Place } from "../../shared/places.ts";
+import { TRIAGE_DELTA_PARAM } from "../../shared/wireFrame.ts";
 import {
   addWorkstreamThread,
   createWorkstream,
@@ -120,8 +121,8 @@ export function useSnapshot(): { snapshot: Snapshot | null; conn: Conn; fixtureE
     // The last snapshot of this page: a frame that leaves out an unchanged triage reuses its triage.
     let last: Snapshot | null = null;
     const connect = (token: string) => {
-      // EventSource cannot set headers, so the token goes in the query string (local only).
-      const source = new EventSource(`/api/events?token=${encodeURIComponent(token)}`);
+      // EventSource cannot set headers, so the token and delta opt-in go in the query string (local only).
+      const source = new EventSource(`/api/events?token=${encodeURIComponent(token)}&${TRIAGE_DELTA_PARAM}=1`);
       es = source;
       source.onopen = () => {
         if (!alive || es !== source) return;

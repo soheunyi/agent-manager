@@ -5,6 +5,9 @@ import type { Snapshot } from "./types.ts";
 /** Frame field naming the triage revision the page already holds when `triage` is left out. */
 export const TRIAGE_OMITTED_KEY = "triageOmitted";
 
+/** Query parameter on `GET /api/events` opting an SSE client into `triageOmitted` delta frames. */
+export const TRIAGE_DELTA_PARAM = "triageDelta";
+
 export type WireFrame = Snapshot & { [TRIAGE_OMITTED_KEY]?: string };
 
 /**

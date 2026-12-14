@@ -3,7 +3,7 @@
 // reads it directly. Only the bytes sent to clients are reduced.
 
 import type http from "node:http";
-import { TRIAGE_OMITTED_KEY } from "../shared/wireFrame.ts";
+import { TRIAGE_DELTA_PARAM, TRIAGE_OMITTED_KEY } from "../shared/wireFrame.ts";
 import type { AttentionTriageSnapshot, SessionAttentionView, Snapshot } from "../shared/types.ts";
 
 /**
@@ -29,32 +29,47 @@ export function snapshotForWire(snapshot: Snapshot): Snapshot {
 }
 
 /**
- * Revision of the triage each SSE connection last received in full. A connection that has
- * none (new or reconnecting) gets the complete triage in its first frame.
+ * Connections that opted into `triageOmitted` delta frames via `GET /api/events?...&triageDelta=1`.
+ * Connections without this opt-in (such as tabs left open across a server upgrade running older JS,
+ * or standalone SSE consumers) always receive complete wire frames with `triage` intact.
  */
-const sentTriageRevision = new WeakMap<http.ServerResponse, string>();
+const deltaClients = new WeakSet<http.ServerResponse>();
+
+/**
+ * Serialized wire `triage` payload each delta-enabled SSE connection last received in full.
+ * Comparing the full wire triage JSON (not `triage.revision` alone) guarantees that fields excluded
+ * from the revision hash (such as `lastIndexedAt` and `freshnessAt`) are never masked by omission.
+ */
+const sentWireTriage = new WeakMap<http.ServerResponse, string>();
 
 function frameOf(body: unknown): string {
   return `data: ${JSON.stringify(body)}\n\n`;
 }
 
-/** Writes one SSE frame to one connection: the complete wire triage unless it already has this revision. */
+/** Writes one SSE frame to one connection: the complete wire triage unless it already has the same wire triage. */
 export function writeSnapshotFrame(res: http.ServerResponse, snapshot: Snapshot): void {
   broadcastSnapshot([res], snapshot);
 }
 
 /**
- * Sends a snapshot to each connection. A connection that already holds the snapshot's triage
- * revision gets the frame without `triage`, with `triageOmitted` set to that revision; the page
- * keeps its last triage (see shared/wireFrame.ts). Each frame variant is serialized once.
+ * Sends a snapshot to each connection. A delta-enabled connection (`triageDelta=1`) that already
+ * holds the exact serialized wire `triage` gets the frame without `triage`, with `triageOmitted`
+ * set to its revision; the page keeps its last triage (see shared/wireFrame.ts). Connections that
+ * did not opt in always receive the complete wire frame. Each frame variant is serialized once.
  */
 export function broadcastSnapshot(clients: Iterable<http.ServerResponse>, snapshot: Snapshot): void {
   const wire = snapshotForWire(snapshot);
   const revision = wire.triage?.revision;
+  const wireTriageKey = wire.triage !== undefined ? JSON.stringify(wire.triage) : undefined;
   let full: string | undefined;
   let omitted: string | undefined;
   for (const res of clients) {
-    if (revision !== undefined && sentTriageRevision.get(res) === revision) {
+    if (
+      deltaClients.has(res) &&
+      revision !== undefined &&
+      wireTriageKey !== undefined &&
+      sentWireTriage.get(res) === wireTriageKey
+    ) {
       if (omitted === undefined) {
         const { triage: _triage, ...rest } = wire;
         omitted = frameOf({ ...rest, [TRIAGE_OMITTED_KEY]: revision });
@@ -64,8 +79,10 @@ export function broadcastSnapshot(clients: Iterable<http.ServerResponse>, snapsh
     }
     full ??= frameOf(wire);
     res.write(full);
-    if (revision !== undefined) sentTriageRevision.set(res, revision);
-    else sentTriageRevision.delete(res);
+    if (deltaClients.has(res)) {
+      if (wireTriageKey !== undefined) sentWireTriage.set(res, wireTriageKey);
+      else sentWireTriage.delete(res);
+    }
   }
 }
 
@@ -92,7 +109,9 @@ export function handleSnapshotRoute(
   }
   if (url.pathname === "/api/events") {
     res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" });
-    sentTriageRevision.delete(res);
+    if (url.searchParams.get(TRIAGE_DELTA_PARAM) === "1") deltaClients.add(res);
+    else deltaClients.delete(res);
+    sentWireTriage.delete(res);
     writeSnapshotFrame(res, ctx.getSnapshot());
     ctx.clients.add(res);
     req.on("close", () => ctx.clients.delete(res));

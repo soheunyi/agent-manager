@@ -16,7 +16,10 @@ import { resolveSessionDot, type DotStatus, type ResolvedDot } from "../../share
 import { StatusDot } from "./StatusDot.tsx";
 import { markTriageRead, readTranscriptHistory, readTriage, searchTranscripts } from "./api.ts";
 import { ago } from "./format.ts";
-import { createLatestOnly, nextFetchDelay } from "./latestOnly.ts";
+import { createLatestOnly, nextFetchDelay, TRIAGE_REFETCH_MIN_MS } from "./latestOnly.ts";
+
+const TRIAGE_RETRY_MAX_MS = 30_000;
+const TRIAGE_RETRY_MIN_WAIT_MS = 1_000;
 
 export interface SearchTriageViewProps {
   workstreams: WorkstreamView[];
@@ -44,19 +47,64 @@ export function SearchTriageView({ workstreams, agents, triage: liveTriage, now,
 
   // Fetch only while "All sessions" is open. A revision change schedules one refetch, at most one start
   // per TRIAGE_REFETCH_MIN_MS. Overlapping responses: only the newest-started is applied. Rows already
-  // fetched stay listed (triageForScope) while a refetch is pending.
+  // fetched stay listed (triageForScope) while a refetch is pending. Transient failures retry with
+  // capped backoff while "All sessions" remains selected so omitted rows recover without a revision bump.
   const fetchGate = useRef(createLatestOnly());
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const timerIsRetry = useRef(false);
+  const retryAttempt = useRef(0);
   const lastStartAt = useRef(0);
+  const mountedRef = useRef(true);
+  const scopeRef = useRef(scope);
+  scopeRef.current = scope;
   const flashRef = useRef(flash);
   flashRef.current = flash;
-  const cancelPendingTriage = () => {
+  const clearScheduledTriage = () => {
     if (timer.current !== null) {
       clearTimeout(timer.current);
       timer.current = null;
     }
-    fetchGate.current.cancel();
+    timerIsRetry.current = false;
   };
+  const cancelPendingTriage = () => {
+    clearScheduledTriage();
+    fetchGate.current.cancel();
+    retryAttempt.current = 0;
+  };
+  const scheduleTriageFetch = (delayMs: number, isRetry: boolean) => {
+    if (!mountedRef.current || scopeRef.current !== "all") return;
+    if (timer.current !== null) return;
+    timerIsRetry.current = isRetry;
+    timer.current = setTimeout(() => {
+      timer.current = null;
+      timerIsRetry.current = false;
+      if (!mountedRef.current || scopeRef.current !== "all") return;
+      lastStartAt.current = Date.now();
+      const ticket = fetchGate.current.begin();
+      readTriage()
+        .then((t) => {
+          if (!fetchGate.current.accept(ticket)) return;
+          retryAttempt.current = 0;
+          setFullTriage(t);
+        })
+        .catch((err) => {
+          if (!fetchGate.current.accept(ticket)) return;
+          const attempt = retryAttempt.current;
+          retryAttempt.current = attempt + 1;
+          if (attempt === 0) flashRef.current(err instanceof Error ? err.message : String(err), true);
+          const minMs = Math.min(TRIAGE_RETRY_MAX_MS, TRIAGE_REFETCH_MIN_MS * 2 ** attempt);
+          const delay = Math.max(TRIAGE_RETRY_MIN_WAIT_MS, nextFetchDelay(lastStartAt.current, Date.now(), minMs));
+          scheduleTriageFetch(delay, true);
+        });
+    }, delayMs);
+  };
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      cancelPendingTriage();
+    };
+  }, []);
   useEffect(() => {
     if (scope === "all") return;
     cancelPendingTriage();
@@ -65,21 +113,14 @@ export function SearchTriageView({ workstreams, agents, triage: liveTriage, now,
   }, [scope]);
   useEffect(() => {
     if (scope !== "all") return;
+    if (timerIsRetry.current) {
+      // A live revision change supersedes a longer failure-backoff timer.
+      clearScheduledTriage();
+      retryAttempt.current = 0;
+    }
     if (timer.current !== null) return; // a scheduled fetch will already read the newest data
-    timer.current = setTimeout(() => {
-      timer.current = null;
-      lastStartAt.current = Date.now();
-      const ticket = fetchGate.current.begin();
-      readTriage()
-        .then((t) => {
-          if (fetchGate.current.accept(ticket)) setFullTriage(t);
-        })
-        .catch((err) => {
-          if (fetchGate.current.accept(ticket)) flashRef.current(err instanceof Error ? err.message : String(err), true);
-        });
-    }, nextFetchDelay(lastStartAt.current, Date.now()));
+    scheduleTriageFetch(nextFetchDelay(lastStartAt.current, Date.now()), false);
   }, [scope, liveTriage?.revision]);
-  useEffect(() => cancelPendingTriage, []);
 
   const triage = useMemo(() => triageForScope(liveTriage, fullTriage, scope), [liveTriage, fullTriage, scope]);
 

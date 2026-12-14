@@ -569,4 +569,95 @@ describe("SearchTriageView runtime effects", () => {
 
     mounted.unmount();
   });
+
+  it("recovers omitted All sessions rows after a transient 503 failure even while the live revision stays fixed", async () => {
+    const flash = vi.fn();
+    const fullR1 = makeFullTriage("r1", ["codex:orphan-recover"]);
+    const mounted = hookRuntime.mount(SearchTriageView, makeProps(slimTriageForWire(fullR1), flash));
+
+    // Enter "All sessions": initial fetch starts immediately and returns a retryable 503.
+    setAllSessionsCheckbox(mounted.tree, true);
+    vi.advanceTimersByTime(0);
+    expect(fetchUrls).toEqual(["/api/triage"]);
+    pendingTriageCalls[0]!.resolve(jsonResponse({ error: "transcript cache temporarily busy; retry shortly" }, false, 503));
+    await flushMicrotasks();
+
+    expect(flash).toHaveBeenCalledTimes(1);
+    expect(flash).toHaveBeenCalledWith("transcript cache temporarily busy; retry shortly", true);
+    expect(collectText(mounted.tree)).not.toContain("codex:orphan-clear");
+    expect(collectText(mounted.tree)).not.toContain("codex:orphan-recover");
+
+    // Live revision stays fixed ("r1") and "All sessions" stays selected: retry runs after the throttle interval.
+    vi.advanceTimersByTime(TRIAGE_REFETCH_MIN_MS - 1);
+    expect(fetchUrls).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    expect(fetchUrls).toHaveLength(2);
+
+    // Server recovers on retry: omitted rows are restored without any revision change.
+    pendingTriageCalls[1]!.resolve(jsonResponse(fullR1));
+    await flushMicrotasks();
+    expect(collectText(mounted.tree)).toContain("Indexed sessions (3)");
+    expect(collectText(mounted.tree)).toContain("codex:orphan-clear");
+    expect(collectText(mounted.tree)).toContain("codex:orphan-recover");
+    expect(flash).toHaveBeenCalledTimes(1);
+
+    mounted.unmount();
+  });
+
+  it("backs off across consecutive failures without repeating flash and cancels pending retries on scope exit or unmount", async () => {
+    const flash = vi.fn();
+    const fullR1 = makeFullTriage("r1", ["codex:orphan-after-backoff"]);
+    const mounted = hookRuntime.mount(SearchTriageView, makeProps(slimTriageForWire(fullR1), flash));
+
+    // Failure #1 (503) flashes once and schedules retry after 5s.
+    setAllSessionsCheckbox(mounted.tree, true);
+    vi.advanceTimersByTime(0);
+    pendingTriageCalls[0]!.resolve(jsonResponse({ error: "busy 1" }, false, 503));
+    await flushMicrotasks();
+    expect(flash).toHaveBeenCalledTimes(1);
+
+    // Failure #2 (503) does not spam flash and backs off to 10s.
+    vi.advanceTimersByTime(TRIAGE_REFETCH_MIN_MS);
+    expect(fetchUrls).toHaveLength(2);
+    pendingTriageCalls[1]!.resolve(jsonResponse({ error: "busy 2" }, false, 503));
+    await flushMicrotasks();
+    expect(flash).toHaveBeenCalledTimes(1);
+
+    vi.advanceTimersByTime(TRIAGE_REFETCH_MIN_MS * 2 - 1);
+    expect(fetchUrls).toHaveLength(2);
+    vi.advanceTimersByTime(1);
+    expect(fetchUrls).toHaveLength(3);
+
+    // Retry #3 succeeds and restores omitted rows.
+    pendingTriageCalls[2]!.resolve(jsonResponse(fullR1));
+    await flushMicrotasks();
+    expect(collectText(mounted.tree)).toContain("codex:orphan-after-backoff");
+
+    // Next revision fails and arms a retry timer; leaving "All sessions" must cancel that retry timer.
+    vi.advanceTimersByTime(TRIAGE_REFETCH_MIN_MS);
+    mounted.rerender(makeProps(slimTriageForWire(makeFullTriage("r2")), flash));
+    vi.advanceTimersByTime(0);
+    expect(fetchUrls).toHaveLength(4);
+    pendingTriageCalls[3]!.resolve(jsonResponse({ error: "busy 3" }, false, 503));
+    await flushMicrotasks();
+    expect(flash).toHaveBeenCalledTimes(2);
+
+    setAllSessionsCheckbox(mounted.tree, false);
+    vi.advanceTimersByTime(60_000);
+    await flushMicrotasks();
+    expect(fetchUrls).toHaveLength(4);
+
+    // Re-entering and unmounting with a pending retry timer must also cancel retries cleanly.
+    setAllSessionsCheckbox(mounted.tree, true);
+    vi.advanceTimersByTime(0);
+    expect(fetchUrls).toHaveLength(5);
+    pendingTriageCalls[4]!.resolve(jsonResponse({ error: "busy 4" }, false, 503));
+    await flushMicrotasks();
+    mounted.unmount();
+
+    vi.advanceTimersByTime(60_000);
+    await flushMicrotasks();
+    expect(fetchUrls).toHaveLength(5);
+    expect(mounted.postUnmountUpdates).toBe(0);
+  });
 });
