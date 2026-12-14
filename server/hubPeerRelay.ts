@@ -80,6 +80,7 @@ export class HubPeerRelay {
       const rows = db.prepare(`SELECT q.id,q.pane,e.text,e.from_idea_name,e.from_idea_id,e.exchange_id,e.wake,e.no_reply
         FROM relay_peer_delivery q JOIN peer_exchanges e ON e.id=q.id
         WHERE q.machine=? AND q.device_digest=? AND q.state IN ('queued','offered') AND e.message_id IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM peer_owners.paused_relay_chats p WHERE p.machine=q.machine AND p.pane=q.pane)
           AND q.pane IN (SELECT value FROM json_each(?))
         ORDER BY e.created_at,e.rowid LIMIT 16`).all(machine, digest, paneList);
       for (const raw of rows) {
@@ -92,6 +93,7 @@ export class HubPeerRelay {
       // A permanently missing chat must not hide later recipients.
       const lookup = db.prepare(`SELECT DISTINCT q.pane FROM relay_peer_delivery q JOIN peer_exchanges e ON e.id=q.id
         WHERE q.machine=? AND q.device_digest=? AND q.state IN ('queued','offered') AND e.message_id IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM peer_owners.paused_relay_chats p WHERE p.machine=q.machine AND p.pane=q.pane)
           AND q.pane NOT IN (SELECT value FROM json_each(?))
         ORDER BY q.pane <= ?, q.pane LIMIT 128`).all(machine, digest, paneList, this.lastLookup.get(machine) ?? "")
         .map(row => String(row.pane));

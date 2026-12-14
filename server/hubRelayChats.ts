@@ -5,6 +5,14 @@ export type RelayChat = { idea: string; worktree: string; machine: string; pane:
 
 export function setupRelayChats(db: DatabaseSync, schema: "main" | "relay" | "peer_owners") {
   db.exec(`
+    CREATE TABLE IF NOT EXISTS ${schema}.owners (
+      worktree TEXT PRIMARY KEY, idea TEXT NOT NULL, owner TEXT NOT NULL, generation INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS ${schema}.transfers (
+      id TEXT PRIMARY KEY, worktree TEXT NOT NULL REFERENCES owners(worktree), generation INTEGER NOT NULL,
+      source TEXT NOT NULL, destination TEXT NOT NULL, revision TEXT NOT NULL, relayRef TEXT NOT NULL,
+      state TEXT NOT NULL CHECK(state IN ('pending','accepted','cancelled')), UNIQUE(worktree,generation)
+    );
     CREATE TABLE IF NOT EXISTS ${schema}.relay_chat_links (
       seq INTEGER PRIMARY KEY, idea TEXT NOT NULL, worktree TEXT NOT NULL,
       machine TEXT NOT NULL, pane TEXT NOT NULL, binding TEXT NOT NULL UNIQUE
@@ -13,6 +21,9 @@ export function setupRelayChats(db: DatabaseSync, schema: "main" | "relay" | "pe
     CREATE VIEW IF NOT EXISTS ${schema}.active_relay_chats AS
       SELECT idea,worktree,machine,pane,binding FROM relay_chat_links AS link
       WHERE seq=(SELECT MAX(seq) FROM relay_chat_links WHERE idea=link.idea);
+    CREATE VIEW IF NOT EXISTS ${schema}.paused_relay_chats AS
+      SELECT c.machine,c.pane FROM active_relay_chats c JOIN transfers t ON t.worktree=c.worktree
+      WHERE t.state='pending' AND t.source=c.machine;
   `);
 }
 

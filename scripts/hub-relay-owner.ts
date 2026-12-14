@@ -31,14 +31,6 @@ export function relayOwnerCommand(db: DatabaseSync, args: string[]) {
   db.exec(`
     PRAGMA busy_timeout=5000;
     PRAGMA foreign_keys=ON;
-    CREATE TABLE IF NOT EXISTS owners (
-      worktree TEXT PRIMARY KEY, idea TEXT NOT NULL, owner TEXT NOT NULL, generation INTEGER NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS transfers (
-      id TEXT PRIMARY KEY, worktree TEXT NOT NULL REFERENCES owners(worktree), generation INTEGER NOT NULL,
-      source TEXT NOT NULL, destination TEXT NOT NULL, revision TEXT NOT NULL, relayRef TEXT NOT NULL,
-      state TEXT NOT NULL CHECK(state IN ('pending','accepted','cancelled')), UNIQUE(worktree,generation)
-    );
   `);
   setupRelayChats(db, "main");
   const activeChat = (idea: string) => db.prepare("SELECT * FROM active_relay_chats WHERE idea=?").get(idea) as RelayChat | undefined;

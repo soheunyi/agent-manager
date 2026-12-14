@@ -228,7 +228,12 @@ export class HubStore {
           .run(receipt.result, now, machine, receipt.id);
       }
       this.db.prepare("UPDATE devices SET agents=?,received=? WHERE machine=?").run(JSON.stringify(clean), now, machine);
-      const queue = this.db.prepare("SELECT * FROM commands WHERE machine=? AND state IN ('queued','waiting') ORDER BY created,rowid").all(machine) as unknown as (HubCommand & { phone: string; state: string })[];
+      // The operator pauses the source before transferring ownership. Keep mail
+      // pinned but do not wake that chat while neither side can edit the tree.
+      const queue = this.db.prepare(`SELECT c.* FROM commands c WHERE c.machine=? AND c.state IN ('queued','waiting')
+        AND (c.action<>'send' OR NOT EXISTS (SELECT 1 FROM relay.paused_relay_chats p
+          WHERE p.machine=c.machine AND p.pane=c.pane)) ORDER BY c.created,c.rowid`)
+        .all(machine) as unknown as (HubCommand & { phone: string; state: string })[];
       const commands: HubCommand[] = [];
       const lookup = new Set<string>();
       for (const { id, phone, pane, session, revision, action, text, state: previous } of queue) {

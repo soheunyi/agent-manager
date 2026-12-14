@@ -2,7 +2,7 @@
 
 Written 14 Dec 2026 from an architecture audit and an interview with the user. Each decision below is the user's, unless it is marked as a recommendation.
 
-Implementation for phases 1–5 has landed in PRs #134–#141. The deployment and phone round trip still need verification on the user's machines. The phase 6 work below starts with local snapshot preparation.
+PRs #134–#141 added the installer, watcher, scoped access and device reporting. A verified read-only phone connection is the first deployment milestone. Device control, production registry migration and the coordinator move remain separate steps. The phase 6 work below supports disposable rehearsals while the first three phases are being set up.
 
 ## 1. Goal
 
@@ -25,14 +25,14 @@ The hub is a relay. It does not do the heavy work.
 | Slurm clusters | Compute | Slurm jobs only |
 | Phone | Remote view and control | The hub page over Tailscale, Codex remote for chat with Codex sessions |
 
-Rule: the hub runs no coding agents, builds or tests, except agents relayed to it in an emergency (section 5). If the hub starts heavy work, it stops being lightweight. The server alone uses little memory and CPU, so a home Mac is enough.
+Rule: the hub runs no coding agents, builds or tests, except agents relayed to it in an emergency (section 5) and the coordinator after phase 5 has been verified. If the hub starts heavy work, it stops being lightweight. The server alone uses little memory and CPU, so a home Mac is enough.
 
 ## 3. Decisions
 
 | Topic | Decision |
 |---|---|
 | Why a hub | Work state survives the laptop being offline, one view of all machines, check in from anywhere, access to bigger machines |
-| Hub hardware | Home Mac, always on. FileVault on, sleep off |
+| Hub hardware | Home MacBook Pro on AC power with the lid open, FileVault on and idle system sleep off |
 | Network | Tailscale on laptop, hub and phone. The hub page is not exposed to the internet |
 | Lid closed | Default: agents on the laptop pause, cluster jobs continue. Long runs that must continue start on the CPU server from the beginning |
 | Offline laptop | Agents keep working. The page and messages catch up on reconnect. No offline copy of the registry on the laptop |
@@ -43,7 +43,7 @@ Rule: the hub runs no coding agents, builds or tests, except agents relayed to i
 | Experiment loops | Codex goal mode decides when to stop. Agent Manager adds no stop rules. The agent may change settings and code, on its own branch only |
 | Phone | Full control: view, read results, approve or stop, send instructions. Needs gaps 1 and 5 fixed first (section 8) |
 | Phone chat with agents | Reuse Codex remote control where it works (section 6) |
-| Notifications | Not decided. Recommendation: start with three events (cluster job ends, agent needs approval, message for the user) and adjust after one week |
+| Notifications | Start with three events (cluster job ends, agent needs approval, message for the user). Reassess after one week |
 
 ## 4. Gaps in the current code
 
@@ -195,6 +195,8 @@ This local operator workflow records ownership. The operator is responsible for 
 
 The hub must identify the exact receiving chat on its machine. Machine ownership alone cannot select a chat. On an accepted transfer, record the receiving chat as active and retain the former active chat as history. Cancellation keeps the source chat active. A repeated acceptance must preserve the same result, including after a later return transfer.
 
+During a pending transfer, the hub holds new deliveries to the source chat in both the phone and peer queues. Other chats keep receiving messages. Acceptance or cancellation releases the hold without redirecting messages already addressed. An offer already returned to a reporter can still be in flight, and a local hook can have buffered mail. Before taking a snapshot, stop the source agent, check for pending deliveries, and keep the original worktree read-only after acceptance.
+
 For each new idea message, resolve the active chat once and persist that destination with the message. If the receiving machine is offline, keep the message for that chat. Messages already addressed before the handoff keep their original destination. Worker assignments remain independent of the active idea chat.
 
 On the hub, bind the idea’s current Codex or Claude desktop chat before starting its first chat handoff. Copy the exact chat identifier from its machine report. For an existing worktree, use the current ownership generation.
@@ -249,21 +251,18 @@ A passive peer send is buffered until the receiving chat picks it up at its hook
 2. **Job watcher and notifications.** Poll `squeue` on each cluster about once a minute over one SSH connection per cluster. Record job end and failure. Send the three starting notifications.
 3. **Codex remote.** Start the remote-control daemon on the hub and on the CPU server. Check whether it reaches herdr sessions, on a session that is not important.
 4. **Network and tokens.** Fix gaps 1 and 5: accept requests from Tailscale, per-machine tokens, and a write scope for phone credentials. After this phase the phone has full control.
-5. **Laptop reports to the hub.** A small node process on the laptop runs the readers, sends status and messages to the hub, runs wakes and Open locally, and buffers while offline. Needs gaps 2, 4 and 6 fixed. Gap 2 needs the user's approval for the migration.
+5. **Laptop reports to the hub.** A small node process on the laptop runs the readers, sends status and messages to the hub, runs wakes and Open locally, and buffers while offline. Needs gaps 2, 4 and 6 fixed. Only the reversible migration rehearsal is approved. Live migration requires separate approval. After verifying phase 5, move the coordinator to the hub and confirm that only one coordinator is active before resuming dispatch.
 6. **Relay.** Git snapshot relay (section 5), worktree ownership and the active idea thread. Build this after phases 1 to 3 are in use, because "close the lid" plus starting long runs on the CPU server may cover most cases.
 7. **Remote herdr.** Machine-aware dispatch for the CPU server and the hub (gap 3).
 
 ## 9. Open questions
 
-1. Which notifications to send (start with three, see section 3).
-2. Is the hub a desktop Mac or a laptop? A laptop needs settings to stay awake with the lid closed.
-3. Does Codex remote control reach Codex sessions in herdr panes?
-4. Should the coordinator move to the hub, so that it can react while the laptop is offline? Recommendation: yes, after phase 5.
-5. A "Relay to hub" button, or is "close the lid" plus starting long runs on the CPU server enough? Decide after using phases 1 to 3.
+1. Does Codex remote control reach Codex sessions in herdr panes on both the hub and the CPU server? A remote desktop app chat alone cannot establish this.
+2. A "Relay to hub" button, or is "close the lid" plus starting long runs on the CPU server enough? Decide after using phases 1 to 3.
 
 ## 10. Non-goals
 
-- The hub does not run coding agents, builds or tests (except relayed agents).
+- The hub runs no builds or tests. Only emergency relays and the coordinator after phase 5 can run agents there.
 - No folder mirroring of git repos. No sync of agent chat history.
 - No offline copy of the page or registry on the laptop.
 - No agents on cluster login nodes.
