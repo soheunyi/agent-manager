@@ -33,7 +33,8 @@ function show(host) {
     if (agent.unread) add(card,"p","Unread reply");
     if (agent.summary) add(card,"p",agent.summary);
     if (agent.approval) add(card,"pre",agent.approval);
-    if (host.offline) continue;
+    const app = agent.provider.endsWith("-app");
+    if (host.offline && (!app || agent.provider === "agy-app")) continue;
     function button(action,label,input) {
       const el = add(card,"button",label);
       el.className = action;
@@ -52,13 +53,12 @@ function show(host) {
         } catch { statusLine.textContent = "Delivery unknown. Check the pane before retrying."; }
       };
     }
-    const app = agent.provider.endsWith("-app");
-    if (app) button("open","Open on machine");
+    if (app && !host.offline) button("open","Open on machine");
     if (app ? agent.provider !== "agy-app" : ["done","idle"].includes(agent.status)) {
       const input = add(card,"textarea","");
       input.setAttribute("aria-label","Instruction for " + agent.pane);
       input.maxLength = 4000;
-      button("send","Send instruction",input);
+      button("send",host.offline ? "Queue for reconnect (24 hours)" : "Send instruction",input);
     }
     if (agent.status === "blocked" && agent.approval) button("approve","Approve once");
     if (!app && ["working","blocked"].includes(agent.status)) button("stop","Stop turn");

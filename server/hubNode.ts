@@ -59,7 +59,7 @@ export async function executeCommand(io: Panes, command: HubCommand, sent: HubAg
   if (!previous || !allowed(previous, action) || (action === "approve" && !io.approvals)) return stale;
   let submitted = false;
   try {
-    const screen = action !== "stop" ? await io.screen(pane) : "";
+    const screen = action !== "stop" || previous.approval ? await io.screen(pane) : "";
     const live = await io.read(pane);
     if (!live || live.pane_id !== pane) return stale;
     const current = reportOf(live, io.approvals ? screen : undefined);

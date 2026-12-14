@@ -62,7 +62,11 @@ the hub clock determines freshness. Refresh the control page for receipts.
 The reporter polls every five seconds, backs off during outages and sends
 the latest state on reconnect. A missing report for 45 seconds marks the
 machine offline. A machine going offline does not mark agents stopped.
-Commands expire after 30 seconds. The hub never replays claimed commands.
+Live controls expire after 30 seconds. One instruction per known Codex
+or Claude desktop session can wait up to 24 hours at the hub, including
+when the machine is offline. On reconnect a changed session revision
+invalidates the instruction. A missing app report leaves it waiting.
+Stop, Open and Approve cannot be queued for an offline device. The hub never replays claimed commands.
 An uncertain outcome requires checking the pane before another attempt.
 
 Only panes with a stable session and state sequence are controllable. A
