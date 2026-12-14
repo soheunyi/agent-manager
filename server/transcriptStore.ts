@@ -367,6 +367,21 @@ function makePlainSnippet(body: string, query: string): string {
   return `${start > 0 ? "..." : ""}${compact.slice(start, end)}${end < compact.length ? "..." : ""}`;
 }
 
+/**
+ * Caps a Herdr pane's seen time at `latestEventAt`, the newest event of the session it shows.
+ * The server records a focused pane's seen time as the refresh time, so the raw value moves on
+ * every refresh and would change `effectiveSeenAt` and the triage revision with it. The cap keeps
+ * every result that reads the seen time:
+ * - `latestAssistantAt > seenAt` gives the same answer, because `latestEventAt >= latestAssistantAt`.
+ * - A zero stays zero and a non-zero value stays non-zero (the cap is never below 1).
+ * The capped value moves only when the session gets a newer event or the raw value grows up to it.
+ * After focus leaves, the raw value stops at the last focused refresh, so a later message is unseen.
+ */
+export function clampHerdrSeenAt(herdrFocusedAt: number, latestEventAt: number): number {
+  if (!(herdrFocusedAt > 0)) return 0;
+  return Math.min(herdrFocusedAt, Math.max(1, latestEventAt));
+}
+
 export class TranscriptStore {
   private readonly registryDb: DatabaseSync;
   private readonly cacheFile: string;
@@ -1409,7 +1424,13 @@ export class TranscriptStore {
 
         const explicitCursorSeenAt = cursor && !cursor.seeded ? seenAt : 0;
         const explicitSeenUid = cursor && !cursor.seeded ? (cursor.human_seen_uid ?? null) : null;
-        const effectiveSeenAt = Math.max(explicitCursorSeenAt, userTypedAt, claudeFocusedAt, herdrFocusedAt);
+        // A focused Herdr pane reports `now` on every refresh. Seeing a pane later than its latest
+        // session event adds nothing, so cap that signal there (see clampHerdrSeenAt).
+        const herdrSeenAt = clampHerdrSeenAt(
+          herdrFocusedAt,
+          Math.max(latestTurnAt, latestAssistantAt, s.last_at > 0 ? Number(s.last_at) : 0),
+        );
+        const effectiveSeenAt = Math.max(explicitCursorSeenAt, userTypedAt, claudeFocusedAt, herdrSeenAt);
         const latestAssistantUid = latestMsg?.message_uid ?? s.latest_assistant_uid ?? null;
 
         let unseenAssistant = false;
@@ -1463,7 +1484,10 @@ export class TranscriptStore {
           const cursorSeenAt = Math.max(cursor?.human_seen_at ?? 0, cursor?.seen_through_at ?? 0);
           const herdrFocusedAt =
             agent.source === "herdr"
-              ? Math.max(options?.herdrFocusedAtByAgentKey?.get(agent.key) ?? 0, agent.herdr?.focused ? now : 0)
+              ? clampHerdrSeenAt(
+                  Math.max(options?.herdrFocusedAtByAgentKey?.get(agent.key) ?? 0, agent.herdr?.focused ? now : 0),
+                  agent.lastActivityAt ?? 0,
+                )
               : 0;
           const claudeFocusedAt =
             agent.source === "claude-app" && typeof agent.app?.lastFocusedAt === "number" ? agent.app.lastFocusedAt : 0;
