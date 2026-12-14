@@ -11,7 +11,14 @@ import type {
   TranscriptSearchHit,
   WorkstreamView,
 } from "../../shared/types.ts";
-import { ideaChatAgentKeys, retainLiveSessions, scopeTriageSessions, triageForScope, type TriageScope } from "../../shared/triage.ts";
+import {
+  ideaChatAgentKeys,
+  mergeFetchedTriage,
+  retainLiveSessions,
+  scopeTriageSessions,
+  triageForScope,
+  type TriageScope,
+} from "../../shared/triage.ts";
 import { resolveSessionDot, type DotStatus, type ResolvedDot } from "../../shared/statusDot.ts";
 import { StatusDot } from "./StatusDot.tsx";
 import { markTriageRead, readTranscriptHistory, readTriage, searchTranscripts } from "./api.ts";
@@ -57,6 +64,8 @@ export function SearchTriageView({ workstreams, agents, triage: liveTriage, now,
   const mountedRef = useRef(true);
   const scopeRef = useRef(scope);
   scopeRef.current = scope;
+  const liveTriageRef = useRef(liveTriage);
+  liveTriageRef.current = liveTriage;
   const flashRef = useRef(flash);
   flashRef.current = flash;
   const clearScheduledTriage = () => {
@@ -85,7 +94,7 @@ export function SearchTriageView({ workstreams, agents, triage: liveTriage, now,
         .then((t) => {
           if (!fetchGate.current.accept(ticket)) return;
           retryAttempt.current = 0;
-          setFullTriage(t);
+          setFullTriage((prev) => mergeFetchedTriage(prev, t, liveTriageRef.current));
         })
         .catch((err) => {
           if (!fetchGate.current.accept(ticket)) return;

@@ -310,11 +310,43 @@ function clearOmittedSession(att: SessionAttentionView): SessionAttentionView {
   };
 }
 
+function sameSessionAttention(a: SessionAttentionView, b: SessionAttentionView): boolean {
+  return (
+    a === b ||
+    (a.sessionId === b.sessionId &&
+      a.agentKey === b.agentKey &&
+      a.coverage === b.coverage &&
+      a.unreadCount === b.unreadCount &&
+      a.hasNew === b.hasNew &&
+      a.state === b.state &&
+      a.latestAssistantSeq === b.latestAssistantSeq &&
+      a.latestAssistantUid === b.latestAssistantUid &&
+      a.humanSeenSeq === b.humanSeenSeq &&
+      a.freshnessAt === b.freshnessAt &&
+      a.latestAssistantAt === b.latestAssistantAt &&
+      a.latestTurnRole === b.latestTurnRole &&
+      a.latestTurnAt === b.latestTurnAt &&
+      a.effectiveSeenAt === b.effectiveSeenAt &&
+      a.unseenAssistant === b.unseenAssistant &&
+      a.turnInProgress === b.turnInProgress)
+  );
+}
+
+function isNewerSessionMetadata(candidate: SessionAttentionView, baseline: SessionAttentionView): boolean {
+  return (
+    (candidate.freshnessAt ?? 0) > (baseline.freshnessAt ?? 0) ||
+    (candidate.latestTurnAt ?? 0) > (baseline.latestTurnAt ?? 0) ||
+    (candidate.latestAssistantAt ?? 0) > (baseline.latestAssistantAt ?? 0) ||
+    candidate.latestAssistantSeq > baseline.latestAssistantSeq ||
+    (candidate.effectiveSeenAt ?? 0) > (baseline.effectiveSeenAt ?? 0)
+  );
+}
+
 /**
- * Records any `bySessionId` entries present in `live` into `cached` while "All sessions" is open,
- * so a newly indexed session introduced by SSE alone stays visible (with stale flags cleared by
- * `triageForScope`) if it clears before the next `GET /api/triage` response arrives.
- * Returns `cached` unchanged when `live` adds no new session IDs.
+ * Records new and updated `bySessionId` entries from `live` into `cached` while "All sessions" is
+ * open, so both SSE-introduced sessions and newer live metadata (such as updated `freshnessAt` /
+ * `latestTurnAt` during a working-to-idle transition) stay preserved if slim SSE later omits them
+ * before the next `GET /api/triage` completes. Returns `cached` unchanged when nothing differs.
  */
 export function retainLiveSessions(
   cached: AttentionTriageSnapshot | null,
@@ -326,15 +358,46 @@ export function retainLiveSessions(
   if (!cached) {
     return { ...live, bySessionId: { ...live.bySessionId } };
   }
-  let missing = false;
-  for (const [sid] of liveEntries) {
-    if (!(sid in cached.bySessionId)) {
-      missing = true;
+  let changed = false;
+  for (const [sid, att] of liveEntries) {
+    const prev = cached.bySessionId[sid];
+    if (!prev || !sameSessionAttention(prev, att)) {
+      changed = true;
       break;
     }
   }
-  if (!missing) return cached;
+  if (!changed) return cached;
   return { ...cached, bySessionId: { ...cached.bySessionId, ...live.bySessionId } };
+}
+
+/**
+ * Merges a completed `GET /api/triage` response into the "All sessions" cache.
+ * When `fetched.revision === live?.revision`, `fetched` is authoritative for the current live
+ * revision (dropping truly evicted/deleted sessions). When `fetched` was captured at an older
+ * revision (`fetched.revision !== live?.revision`), retains SSE-observed rows missing from the
+ * delayed response and keeps newer live metadata on shared rows until an up-to-date fetch lands.
+ */
+export function mergeFetchedTriage(
+  prev: AttentionTriageSnapshot | null,
+  fetched: AttentionTriageSnapshot,
+  live: AttentionTriageSnapshot | undefined,
+): AttentionTriageSnapshot {
+  if (!prev || (live && fetched.revision === live.revision)) {
+    return retainLiveSessions(fetched, live) ?? fetched;
+  }
+  const bySessionId: Record<string, SessionAttentionView> = { ...fetched.bySessionId };
+  for (const [sid, att] of Object.entries(prev.bySessionId)) {
+    const fromFetch = bySessionId[sid];
+    if (!fromFetch || isNewerSessionMetadata(att, fromFetch)) {
+      bySessionId[sid] = att;
+    }
+  }
+  if (live) {
+    for (const [sid, att] of Object.entries(live.bySessionId)) {
+      bySessionId[sid] = att;
+    }
+  }
+  return { ...fetched, bySessionId };
 }
 
 /**

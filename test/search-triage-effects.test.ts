@@ -827,4 +827,162 @@ describe("SearchTriageView runtime effects", () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("retains a cleared SSE-only session when a delayed GET captured before it appeared resolves", async () => {
+    const flash = vi.fn();
+    const fullR1 = makeFullTriage("r1"); // has codex:idea-a and codex:orphan-clear (no codex:sse-new)
+    const mounted = hookRuntime.mount(SearchTriageView, makeProps(slimTriageForWire(fullR1), flash));
+
+    // Enter "All sessions": GET #1 starts at t=0 and stays in flight (captured r1 on the server).
+    setAllSessionsCheckbox(mounted.tree, true);
+    vi.advanceTimersByTime(0);
+    expect(fetchUrls).toHaveLength(1);
+
+    // While GET #1 is still pending, SSE r2 introduces codex:sse-new (unread).
+    vi.advanceTimersByTime(1000);
+    const fullR2 = makeFullTriage("r2");
+    fullR2.bySessionId["codex:sse-new"] = sess("codex:sse-new", "unread");
+    fullR2.totalUnread = 2;
+    mounted.rerender(makeProps(slimTriageForWire(fullR2), flash));
+    expect(collectText(mounted.tree)).toContain("codex:sse-new");
+
+    // Still before GET #1 resolves, codex:sse-new clears and slim SSE r3 omits it.
+    vi.advanceTimersByTime(500);
+    const fullR3 = makeFullTriage("r3");
+    fullR3.bySessionId["codex:sse-new"] = sess("codex:sse-new", "clear");
+    const slimR3 = slimTriageForWire(fullR3);
+    expect(slimR3.bySessionId["codex:sse-new"]).toBeUndefined();
+    mounted.rerender(makeProps(slimR3, flash));
+    expect(collectText(mounted.tree)).toContain("codex:sse-new");
+
+    // Delayed GET #1 (captured at r1 without codex:sse-new) now resolves successfully!
+    pendingTriageCalls[0]!.resolve(jsonResponse(fullR1));
+    await flushMicrotasks();
+
+    // Must NOT wipe codex:sse-new or drop the Indexed sessions count (3 = idea-a, orphan-clear, sse-new).
+    expect(collectText(mounted.tree)).toContain("Indexed sessions (3)");
+    expect(collectText(mounted.tree)).toContain("codex:orphan-clear");
+    expect(collectText(mounted.tree)).toContain("codex:sse-new");
+
+    // Subsequent throttled GET #2 for r3 resolves authoritatively and keeps all 3 rows.
+    vi.advanceTimersByTime(TRIAGE_REFETCH_MIN_MS);
+    expect(fetchUrls).toHaveLength(2);
+    pendingTriageCalls[1]!.resolve(jsonResponse(fullR3));
+    await flushMicrotasks();
+    expect(collectText(mounted.tree)).toContain("Indexed sessions (3)");
+    expect(collectText(mounted.tree)).toContain("codex:sse-new");
+    expect(flash).not.toHaveBeenCalled();
+
+    mounted.unmount();
+  });
+
+  it("keeps updated timestamps and sort order when an already-cached orphan goes Working -> idle before refetch succeeds", async () => {
+    const flash = vi.fn();
+    const tOld = NOW - 600_000;
+    const tMid = NOW - 300_000;
+    const tNew = NOW - 20_000;
+
+    const makeTwoOrphans = (revision: string, aOver: Partial<SessionAttentionView>): AttentionTriageSnapshot => ({
+      revision,
+      lastIndexedAt: NOW,
+      indexing: false,
+      byAgentKey: {},
+      bySessionId: {
+        "codex:orphan-a": sess("codex:orphan-a", "clear", {
+          freshnessAt: tOld,
+          latestTurnAt: tOld,
+          turnInProgress: false,
+          ...aOver,
+        }),
+        "codex:orphan-b": sess("codex:orphan-b", "clear", {
+          freshnessAt: tMid,
+          latestTurnAt: tMid,
+          turnInProgress: false,
+        }),
+      },
+      totalUnread: 0,
+      totalNew: 0,
+    });
+
+    const fullR1 = makeTwoOrphans("r1", {});
+    const mounted = hookRuntime.mount(SearchTriageView, {
+      workstreams: [],
+      ideas: [],
+      agents: [],
+      triage: slimTriageForWire(fullR1),
+      now: NOW,
+      flash,
+    });
+
+    // Initial All sessions load: orphan-b (tMid) sorts ahead of orphan-a (tOld).
+    setAllSessionsCheckbox(mounted.tree, true);
+    vi.advanceTimersByTime(0);
+    pendingTriageCalls[0]!.resolve(jsonResponse(fullR1));
+    await flushMicrotasks();
+
+    const textR1 = collectText(mounted.tree);
+    expect(textR1.indexOf("codex:orphan-b")).toBeLessThan(textR1.indexOf("codex:orphan-a"));
+
+    // SSE r2: already-cached orphan-a becomes Working with newer activity timestamps (tNew > tMid).
+    vi.advanceTimersByTime(1000);
+    const slimR2 = slimTriageForWire(
+      makeTwoOrphans("r2", { freshnessAt: tNew, latestTurnAt: tNew, turnInProgress: true }),
+    );
+    expect(slimR2.bySessionId["codex:orphan-a"]).toBeDefined();
+    mounted.rerender({
+      workstreams: [],
+      ideas: [],
+      agents: [],
+      triage: slimR2,
+      now: NOW,
+      flash,
+    });
+    const textR2 = collectText(mounted.tree);
+    expect(textR2.indexOf("codex:orphan-a")).toBeLessThan(textR2.indexOf("codex:orphan-b"));
+
+    // SSE r3: orphan-a finishes/expires -> clear + idle -> omitted from slim SSE.
+    vi.advanceTimersByTime(500);
+    const slimR3 = slimTriageForWire(
+      makeTwoOrphans("r3", { freshnessAt: tNew, latestTurnAt: tNew, turnInProgress: false }),
+    );
+    expect(slimR3.bySessionId["codex:orphan-a"]).toBeUndefined();
+    mounted.rerender({
+      workstreams: [],
+      ideas: [],
+      agents: [],
+      triage: slimR3,
+      now: NOW,
+      flash,
+    });
+
+    // While refetch is pending: orphan-a must be idle (not working), keep tNew tooltip, and stay sorted before orphan-b.
+    const rowA = findElement(
+      mounted.tree,
+      (el) => el.type === "li" && el.key === "codex:orphan-a",
+    );
+    expect(rowA?.props.className).toBe("triage-session-item state-idle");
+    const dotA = findElement(rowA, (el) => typeof el.type === "function" && "dot" in el.props);
+    expect((dotA?.props.dot as { status: string; at: number | null; tooltip: string }).status).toBe("idle");
+    expect((dotA?.props.dot as { status: string; at: number | null; tooltip: string }).at).toBe(tNew);
+
+    const textR3 = collectText(mounted.tree);
+    expect(textR3.indexOf("codex:orphan-a")).toBeLessThan(textR3.indexOf("codex:orphan-b"));
+
+    // Even if the throttled refetch fails with 503, the idle order and tNew metadata must not roll back to tOld.
+    vi.advanceTimersByTime(TRIAGE_REFETCH_MIN_MS);
+    expect(fetchUrls).toHaveLength(2);
+    pendingTriageCalls[1]!.resolve(jsonResponse({ error: "busy" }, false, 503));
+    await flushMicrotasks();
+
+    const textAfter503 = collectText(mounted.tree);
+    expect(textAfter503.indexOf("codex:orphan-a")).toBeLessThan(textAfter503.indexOf("codex:orphan-b"));
+    const rowAAfter503 = findElement(
+      mounted.tree,
+      (el) => el.type === "li" && el.key === "codex:orphan-a",
+    );
+    const dotAAfter503 = findElement(rowAAfter503, (el) => typeof el.type === "function" && "dot" in el.props);
+    expect((dotAAfter503?.props.dot as { status: string; at: number | null }).at).toBe(tNew);
+
+    mounted.unmount();
+  });
 });

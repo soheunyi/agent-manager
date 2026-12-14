@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { slimTriageForWire } from "../server/snapshotWire.ts";
 import { resolveSessionDot } from "../shared/statusDot.ts";
-import { retainLiveSessions, scopeTriageSessions, triageForScope } from "../shared/triage.ts";
+import { mergeFetchedTriage, retainLiveSessions, scopeTriageSessions, triageForScope } from "../shared/triage.ts";
 import type { AgentView, AttentionTriageSnapshot, SessionAttentionView, WorkstreamView } from "../shared/types.ts";
 import { SearchTriageView } from "../web/src/SearchTriage.tsx";
 import { createLatestOnly, nextFetchDelay } from "../web/src/latestOnly.ts";
@@ -145,6 +145,84 @@ describe("triageForScope", () => {
     expect(merged.bySessionId["sse-only"]!.state).toBe("clear");
     expect(merged.bySessionId["sse-only"]!.unreadCount).toBe(0);
     expect(resolveSessionDot(merged.bySessionId["sse-only"]!, new Map(), merged, [], NOW).status).toBe("idle");
+  });
+
+  it("keeps last observed live timestamps when an already-cached orphan goes Working -> idle and is omitted", () => {
+    const tOld = NOW - 600_000;
+    const tMid = NOW - 300_000;
+    const tNew = NOW - 30_000;
+    const cachedFull = tri("r1", [
+      s("orphan-a", "clear", { freshnessAt: tOld, latestTurnAt: tOld, turnInProgress: false }),
+      s("orphan-b", "clear", { freshnessAt: tMid, latestTurnAt: tMid, turnInProgress: false }),
+    ]);
+
+    // r2: already-cached orphan-a becomes Working with newer activity timestamps (no new session ID added).
+    const liveR2 = slimTriageForWire(
+      tri("r2", [
+        s("orphan-a", "clear", { freshnessAt: tNew, latestTurnAt: tNew, turnInProgress: true }),
+        s("orphan-b", "clear", { freshnessAt: tMid, latestTurnAt: tMid, turnInProgress: false }),
+      ]),
+    );
+    const updatedCache = retainLiveSessions(cachedFull, liveR2)!;
+    expect(updatedCache).not.toBe(cachedFull);
+    expect(updatedCache.bySessionId["orphan-a"]!.freshnessAt).toBe(tNew);
+    expect(updatedCache.bySessionId["orphan-a"]!.latestTurnAt).toBe(tNew);
+
+    // Calling retainLiveSessions again with identical live state is a no-op (returns same ref).
+    expect(retainLiveSessions(updatedCache, liveR2)).toBe(updatedCache);
+
+    // r3: orphan-a finishes/expires and becomes clear + idle -> slim SSE omits it.
+    const liveR3 = slimTriageForWire(
+      tri("r3", [
+        s("orphan-a", "clear", { freshnessAt: tNew, latestTurnAt: tNew, turnInProgress: false }),
+        s("orphan-b", "clear", { freshnessAt: tMid, latestTurnAt: tMid, turnInProgress: false }),
+      ]),
+    );
+    expect(ids(liveR3)).toEqual([]);
+
+    const merged = triageForScope(liveR3, updatedCache, "all")!;
+    expect(merged.bySessionId["orphan-a"]!.turnInProgress).toBe(false);
+    expect(merged.bySessionId["orphan-a"]!.freshnessAt).toBe(tNew);
+    expect(merged.bySessionId["orphan-a"]!.latestTurnAt).toBe(tNew);
+
+    const dotA = resolveSessionDot(merged.bySessionId["orphan-a"]!, new Map(), merged, [], NOW);
+    expect(dotA.status).toBe("idle");
+    expect(dotA.at).toBe(tNew);
+    // Idle sort order keeps orphan-a (tNew) ahead of orphan-b (tMid).
+    expect((merged.bySessionId["orphan-a"]!.freshnessAt ?? 0)).toBeGreaterThan(
+      merged.bySessionId["orphan-b"]!.freshnessAt ?? 0,
+    );
+  });
+
+  it("preserves SSE-observed cleared rows and newer timestamps when a delayed GET resolves from an older revision", () => {
+    const tOld = NOW - 600_000;
+    const tNew = NOW - 30_000;
+    const delayedR1 = tri("r1", [s("orphan-a", "clear", { freshnessAt: tOld, latestTurnAt: tOld })]);
+    const prev = tri("r2", [
+      s("orphan-a", "clear", { freshnessAt: tNew, latestTurnAt: tNew, turnInProgress: true }),
+      s("sse-new", "unread", { freshnessAt: tNew }),
+    ]);
+    // Current live is at r3 where both orphan-a and sse-new are clear+idle and omitted by slim SSE.
+    const liveR3 = slimTriageForWire(
+      tri("r3", [
+        s("orphan-a", "clear", { freshnessAt: tNew, latestTurnAt: tNew }),
+        s("sse-new", "clear", { freshnessAt: tNew }),
+      ]),
+    );
+
+    const mergedAfterDelayed = mergeFetchedTriage(prev, delayedR1, liveR3);
+    expect(ids(mergedAfterDelayed)).toEqual(["orphan-a", "sse-new"]);
+    expect(mergedAfterDelayed.bySessionId["orphan-a"]!.freshnessAt).toBe(tNew);
+
+    const shown = triageForScope(liveR3, mergedAfterDelayed, "all")!;
+    expect(ids(shown)).toEqual(["orphan-a", "sse-new"]);
+    expect(shown.bySessionId["sse-new"]!.state).toBe("clear");
+    expect(shown.bySessionId["orphan-a"]!.turnInProgress).toBe(false);
+    expect(shown.bySessionId["orphan-a"]!.freshnessAt).toBe(tNew);
+
+    // An authoritative GET matching liveR3.revision drops sessions genuinely absent on the server.
+    const authR3 = tri("r3", [s("orphan-a", "clear", { freshnessAt: tNew, latestTurnAt: tNew })]);
+    expect(ids(mergeFetchedTriage(mergedAfterDelayed, authR3, liveR3))).toEqual(["orphan-a"]);
   });
 
   it("prefers the live entry for a session both hold, and shows a new live session before its fetch", () => {
