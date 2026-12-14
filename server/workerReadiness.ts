@@ -28,7 +28,7 @@ const PROMPT_LINE_RE = /^\s*[>›❯](?:\s|$)/;
 // Footer counters for work that continues after the foreground turn ends:
 // Claude Code "· 1 shell", Antigravity "· 2 tasks", Codex "1 background terminal running".
 const BACKGROUND_RE =
-  /(?:^\s*|[·•|]\s*)([1-9]\d*\s+(?:shells?|bash(?:es)?|tasks?|jobs?|background\s+(?:terminals?|tasks?|shells?|jobs?|processes|agents?)))\b/i;
+  /(?:^\s*|[·•|]\s*)([1-9]\d*\s+(?:shells?|bash(?:es)?|tasks?|jobs?|background\s+(?:terminals?|tasks?|shells?|jobs?|process(?:es)?|agents?)))\b/i;
 
 // eslint-disable-next-line no-control-regex
 // Parameters may use ";" or ":" (ITU T.416 sub-parameters, for example "38:5:245" or "38:2::r:g:b").
@@ -40,8 +40,13 @@ export function stripAnsi(text: string): string {
   return text.replace(OTHER_ESC_RE, "").replace(CSI_RE, "");
 }
 
+// Mid grays only: black and near-black text (for example on a light theme) counts as typed text.
+const GRAY_MIN = 64;
+const GRAY_MAX = 170;
+
 function grayRgb(r: number, g: number, b: number): boolean {
-  return Math.max(r, g, b) - Math.min(r, g, b) <= 16 && Math.max(r, g, b) <= 170;
+  const hi = Math.max(r, g, b);
+  return hi - Math.min(r, g, b) <= 16 && hi >= GRAY_MIN && hi <= GRAY_MAX;
 }
 
 /**
@@ -95,7 +100,8 @@ function ghostCells(line: string): { ch: string; ghost: boolean }[] {
 }
 
 function gray256(n: number): boolean {
-  return n === 8 || (n >= 232 && n <= 250);
+  // Grayscale ramp 232-255 is 8 + 10 * (n - 232); keep the same mid-gray band as grayRgb.
+  return n === 8 || (n >= 232 && n <= 255 && grayRgb(8 + 10 * (n - 232), 8 + 10 * (n - 232), 8 + 10 * (n - 232)));
 }
 
 /** Colon-delimited foreground color. Unknown forms count as not gray, so the text stays a draft. */

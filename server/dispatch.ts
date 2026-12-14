@@ -1514,6 +1514,12 @@ export class DispatchCoordinator {
           map.delete(pane);
           continue;
         }
+        // The turn ended but messages wait (Herdr readiness recorded why). Keep the reservation until
+        // they are read, but show the idle worker as it is, so dispatch defers instead of opening a pane.
+        if (snap.turnEnded !== false && snap.unavailableReason && (res.observedWorking || advancedPastBaseline)) {
+          overlaid.set(pane, { ...snap });
+          continue;
+        }
       }
 
       // Stale snapshot (or unknown/booting state before turn completes): preserve reservation overlay.
@@ -2469,13 +2475,22 @@ export class DispatchRuntime {
       agentReadError = err;
       return null;
     });
+    // getPane already returns null for a missing pane. Any other failure is a read error, not a missing pane.
     const pane = this.deps.herdr.getPane
-      ? await this.deps.herdr.getPane(input.paneId, this.deps.socketPath).catch(() => null)
+      ? await this.deps.herdr.getPane(input.paneId, this.deps.socketPath).catch((err: unknown) => {
+        const why = err instanceof Error ? err.message : String(err);
+        agentReadError ??= new PaneRejectedError(input.paneId, {
+          code: "agent_unreadable",
+          detail: `pane ${input.paneId} state could not be read from Herdr (${why})`,
+        });
+        return null;
+      })
       : null;
+    // A failed read rejects the pane before any input, so dispatch can try another one.
+    if (agentReadError) throw agentReadError;
     if (this.deps.herdr.getPane && !pane) {
       throw new DispatchError(409, "pane_not_found", `pane ${input.paneId} no longer exists`);
     }
-    if (agentReadError) throw agentReadError;
     if (!pane && !liveAgent) {
       throw new DispatchError(409, "pane_not_found", `pane ${input.paneId} is not present in herdr`);
     }
