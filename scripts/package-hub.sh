@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Build from a committed tree on the laptop. Never package the working directory.
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")/.."
+revision=$(git rev-parse --verify "HEAD^{commit}")
+out="$PWD/dist/hub-$revision.tar.gz"
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+git archive "$revision" -- 'server/*.ts' server/agy-usage-bin/open 'shared/*.ts' config/worker-defaults.json \
+  scripts/hub.ts scripts/restart-server.sh scripts/open-agy-chat.swift \
+  package.json package-lock.json vite.config.ts web | tar -xf - -C "$stage"
+mkdir -p dist
+(
+  cd "$stage"
+  npm ci --ignore-scripts --no-audit --no-fund
+  npm run build
+  printf '%s\n' "$revision" > REVISION
+  COPYFILE_DISABLE=1 tar -czf release.tar.gz REVISION server shared config scripts package.json package-lock.json dist/web
+)
+mv "$stage/release.tar.gz" "$out"
+shasum -a 256 "$out"
