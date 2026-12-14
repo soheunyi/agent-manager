@@ -1,0 +1,94 @@
+import http from "node:http";
+import { randomBytes } from "node:crypto";
+import { extractPhoneTokenFromHeaders, type PhoneProjectionConfig } from "./phoneServer.ts";
+import type { PhoneCredentialStore } from "./phoneCredentials.ts";
+import { openHubStore, type HubStore } from "./hubStore.ts";
+import { controlPage } from "./hubControlPage.ts";
+
+const root = "/phone/control/";
+const loopback = new Set(["127.0.0.1", "::ffff:127.0.0.1", "::1"]);
+
+async function json(req: http.IncomingMessage) {
+  if (req.headers["content-type"] !== "application/json") throw new Error("JSON required");
+  const chunks: Buffer[] = [];
+  let bytes = 0;
+  for await (const chunk of req) {
+    bytes += chunk.length;
+    if (bytes > 1024 * 1024) throw new Error("Request too large");
+    chunks.push(chunk);
+  }
+  return JSON.parse(Buffer.concat(chunks).toString());
+}
+
+// Separate listener. Tailscale Serve publishes it at :8443. The existing
+// read-only phone site on :443 issues the host-only cookie scoped to /phone.
+export function createHubControl(config: PhoneProjectionConfig, phones: PhoneCredentialStore, store: HubStore) {
+  if (!config.ready || !config.browserSignIn || !config.requireTailscaleIdentity ||
+      !config.trustedTailscaleUsers.length || config.allowedHosts.length !== 1 ||
+      !/^[a-z0-9-]+\.[a-z0-9-]+\.ts\.net$/.test(config.allowedHosts[0]!)) throw new Error("Expected trusted phone proxy");
+  const host = config.allowedHosts[0] + ":8443";
+  return http.createServer({ requestTimeout: 15000, headersTimeout: 10000 }, async (req, res) => {
+    function reply(status: number, data: unknown = {}) {
+      res.writeHead(status, { "content-type": "application/json" });
+      res.end(JSON.stringify(data));
+    }
+    res.setHeader("cache-control", "no-store");
+    res.setHeader("x-content-type-options", "nosniff");
+    res.setHeader("referrer-policy", "no-referrer");
+    res.setHeader("x-frame-options", "DENY");
+    const login = req.headers["tailscale-user-login"];
+    if (req.headers.host?.toLowerCase() !== host || !loopback.has(req.socket.remoteAddress ?? "") ||
+        typeof login !== "string" || !config.trustedTailscaleUsers.includes(login.toLowerCase())) return reply(403);
+    if (req.url?.includes("?")) return reply(400);
+    try {
+      if (req.url === "/device/poll" && req.method === "POST") {
+        const bearer = req.headers.authorization?.match(/^Bearer (amd_[0-9a-f]{64})$/)?.[1];
+        if (!bearer) return reply(401);
+        const body = await json(req);
+        if (typeof body.machine !== "string") return reply(400);
+        return reply(200, store.poll(bearer, body.agents, body.receipts, id => phones.isActive(id), Date.now(), body.machine));
+      }
+      if (!req.url?.startsWith(root)) return reply(404);
+      if (req.method === "POST") {
+        if (req.url !== root + "commands" || req.headers.origin !== "https://" + host ||
+            req.headers["x-am-control"] !== "1") return reply(403);
+        const body = await json(req);
+        // Check the credential after reading the body, immediately before enqueue.
+        const phone = phones.verify(extractPhoneTokenFromHeaders(req.headers));
+        if (!phone) return reply(401);
+        return reply(202, { id: store.queue(phone.id, body.machine, body.command) });
+      }
+      if (req.method !== "GET") return reply(405);
+      const phone = phones.verify(extractPhoneTokenFromHeaders(req.headers));
+      if (!phone) return reply(401, { error: "Sign in on the read-only phone page first." });
+      const hosts = store.view(phone.id);
+      if (req.url === root + "status") return reply(200, hosts);
+      if (req.url !== root) return reply(404);
+      const nonce = randomBytes(18).toString("base64");
+      res.writeHead(200, {
+        "content-type": "text/html; charset=utf-8",
+        "content-security-policy": `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'`,
+      });
+      res.end(controlPage(nonce));
+    } catch {
+      if (!res.headersSent) reply(403, { error: "Access denied or state changed. Refresh and check again." });
+    }
+  });
+}
+
+export function startHubControl(config: PhoneProjectionConfig, phones: PhoneCredentialStore) {
+  if (process.env.AM_HUB_MODE !== "1" || process.env.AM_HUB_CONTROL !== "1") return;
+  if (!config.ready || !config.browserSignIn) {
+    console.error("Hub control requires the trusted phone listener and browser sign-in");
+    return;
+  }
+  const store = openHubStore();
+  const server = createHubControl(config, phones, store);
+  server.on("error", () => console.error("Hub control listener unavailable"));
+  server.listen(7779, "127.0.0.1");
+  return () => {
+    server.close();
+    server.closeAllConnections();
+    store.close();
+  };
+}

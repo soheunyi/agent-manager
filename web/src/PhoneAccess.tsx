@@ -230,6 +230,7 @@ export function PhoneAccess({ snapshot, now, flash }: PhoneAccessProps) {
                       </span>
                     </div>
                     <div className="phone-meta">
+                      <span>Credential ID <code>{cred.id}</code></span>
                       <span>created {ago(cred.createdAt, now)}</span>
                       <span>last used: {cred.lastUsedAt !== null ? ago(cred.lastUsedAt, now) : "never"}</span>
                       {cred.revokedAt !== null && <span>revoked {ago(cred.revokedAt, now)}</span>}

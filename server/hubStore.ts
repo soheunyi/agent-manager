@@ -1,0 +1,164 @@
+import { createHash, randomBytes } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
+import { mkdirSync, chmodSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import {
+  allowed, machineName, parseAgent, uniqueId, validText,
+  type HubAgent, type HubCommand, type HubReceipt,
+} from "../shared/hubProtocol.ts";
+
+const hash = (s: string) => createHash("sha256").update(s).digest("hex");
+const offlineMs = 45000;
+const commandMs = 30000;
+export function openHubStore() {
+  const dir = join(homedir(), ".config", "agent-manager", "hub");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  chmodSync(dir, 0o700);
+  return new HubStore(join(dir, "devices.db"));
+}
+
+interface Device {
+  machine: string;
+  received: number | null;
+  agents: string;
+}
+
+export class HubStore {
+  private readonly db: DatabaseSync;
+  constructor(file: string) {
+    this.db = new DatabaseSync(file);
+    this.db.exec(`
+      PRAGMA busy_timeout=2500;
+      PRAGMA foreign_keys=ON;
+      CREATE TABLE IF NOT EXISTS devices(
+        machine TEXT PRIMARY KEY, digest TEXT NOT NULL UNIQUE, received INTEGER, agents TEXT NOT NULL DEFAULT '[]'
+      );
+      CREATE TABLE IF NOT EXISTS grants(
+        phone TEXT NOT NULL, machine TEXT NOT NULL REFERENCES devices(machine) ON DELETE CASCADE,
+        PRIMARY KEY(phone,machine)
+      );
+      CREATE TABLE IF NOT EXISTS commands(
+        id TEXT PRIMARY KEY, phone TEXT NOT NULL, machine TEXT NOT NULL, pane TEXT NOT NULL,
+        session TEXT NOT NULL, revision TEXT NOT NULL, action TEXT NOT NULL, text TEXT,
+        created INTEGER NOT NULL, state TEXT NOT NULL, updated INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS by_machine_state ON commands(machine,state);
+    `);
+  }
+
+  close() { this.db.close(); }
+
+  private write<T>(fn: () => T) {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = fn();
+      this.db.exec("COMMIT");
+      return result;
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
+  }
+
+  enroll(machine: string) {
+    if (!machineName.test(machine)) throw new Error("Invalid machine name");
+    const token = "amd_" + randomBytes(32).toString("hex");
+    this.db.prepare("INSERT INTO devices(machine,digest) VALUES(?,?)").run(machine, hash(token));
+    return token;
+  }
+
+  grant(phone: string, machine: string) {
+    if (!uniqueId.test(phone)) throw new Error("Invalid phone credential ID");
+    this.db.prepare("INSERT OR IGNORE INTO grants VALUES(?,?)").run(phone, machine);
+  }
+
+  revoke(machine: string, phone?: string) {
+    this.write(() => {
+      const filter = phone === undefined ? "" : " AND phone=?";
+      const args = phone === undefined ? [machine] : [machine, phone];
+      this.db.prepare("DELETE FROM grants WHERE machine=?" + filter).run(...args);
+      this.db.prepare(`UPDATE commands SET state='revoked',text=NULL,updated=? WHERE machine=? AND state='queued'` + filter)
+        .run(Date.now(), ...args);
+      if (phone === undefined) this.db.prepare("DELETE FROM devices WHERE machine=?").run(machine);
+    });
+  }
+
+  private device(token: string) {
+    if (!/^amd_[a-f0-9]{64}$/.test(token)) return;
+    return this.db.prepare("SELECT machine FROM devices WHERE digest=?").get(hash(token))?.machine as string | undefined;
+  }
+
+  private expire(now: number) {
+    this.db.prepare(`UPDATE commands SET state=CASE WHEN state='queued' THEN 'expired' ELSE 'uncertain' END,
+      text=NULL, updated=? WHERE state IN ('queued','claimed') AND created<=?`).run(now, now - commandMs);
+  }
+
+  view(phone: string, now = Date.now()) {
+    const rows = this.db.prepare("SELECT d.* FROM devices d JOIN grants USING(machine) WHERE phone=? ORDER BY machine")
+      .all(phone) as unknown as Device[];
+    if (!rows.length) throw new Error("No access");
+    return rows.map(row => ({
+      machine: row.machine, received: row.received, offline: row.received === null || now - row.received >= offlineMs,
+      agents: JSON.parse(row.agents) as HubAgent[],
+      recent: this.db.prepare(`SELECT id,pane,action,created,CASE WHEN state='queued' AND created<=? THEN 'expired'
+        WHEN state='claimed' AND created<=? THEN 'uncertain' ELSE state END AS state
+        FROM commands WHERE machine=? AND phone=? ORDER BY created DESC LIMIT 10`)
+        .all(now - commandMs, now - commandMs, row.machine, phone),
+    }));
+  }
+
+  queue(phone: string, machine: string, command: HubCommand, now = Date.now()) {
+    return this.write(() => {
+      this.expire(now);
+      const host = this.view(phone, now).find(item => item.machine === machine);
+      const agent = host?.agents.find(a => a.pane === command.pane);
+      if (!agent || host?.offline || !uniqueId.test(command.id) || typeof command.id !== "string" ||
+          agent.session !== command.session || agent.revision !== command.revision ||
+          !allowed(agent, command.action) || (command.action === "send" ? !validText(command.text) : command.text !== undefined)) {
+        throw new Error("Invalid or stale request");
+      }
+      if (this.db.prepare(`SELECT 1 FROM commands WHERE machine=? AND pane=? AND session=? AND revision=?
+          AND state IN ('queued','claimed','submitted','uncertain')`).get(machine, agent.pane, agent.session, agent.revision)) {
+        throw new Error("Already requested");
+      }
+      this.db.prepare("INSERT INTO commands VALUES(?,?,?,?,?,?,?,?,?,'queued',?)")
+        .run(command.id, phone, machine, agent.pane, agent.session, agent.revision, command.action, command.text ?? null, now, now);
+      return command.id;
+    });
+  }
+
+  // The bearer chooses the machine. Never accept an asserted machine ID from a reporter.
+  poll(token: string, agents: HubAgent[], receipts: HubReceipt[], phoneActive: (id: string) => boolean, now = Date.now(), expectedMachine?: string) {
+    return this.write(() => {
+      const machine = this.device(token);
+      if (!machine || (expectedMachine !== undefined && expectedMachine !== machine) || !Array.isArray(agents) || agents.length > 256 || !Array.isArray(receipts) || receipts.length > 256) {
+        throw new Error("Invalid device poll");
+      }
+      const clean = agents.map(parseAgent);
+      const byPane = new Map(clean.map(a => [a.pane, a]));
+      if (clean.length !== byPane.size) throw new Error("Duplicate pane");
+      this.expire(now);
+      for (const receipt of receipts) {
+        if (!uniqueId.test(receipt.id) || !["submitted", "stale", "failed", "uncertain"].includes(receipt.result)) {
+          throw new Error("Invalid receipt");
+        }
+        this.db.prepare("UPDATE commands SET state=?,updated=? WHERE machine=? AND id=? AND state IN ('claimed','uncertain')")
+          .run(receipt.result, now, machine, receipt.id);
+      }
+      this.db.prepare("UPDATE devices SET agents=?,received=? WHERE machine=?").run(JSON.stringify(clean), now, machine);
+      const queue = this.db.prepare("SELECT * FROM commands WHERE machine=? AND state='queued' ORDER BY created").all(machine) as unknown as (HubCommand & { phone: string })[];
+      const commands: HubCommand[] = [];
+      for (const { id, phone, pane, session, revision, action, text } of queue) {
+        const current = byPane.get(pane);
+        const active = this.db.prepare("SELECT 1 FROM grants WHERE machine=? AND phone=?").get(machine, phone) && phoneActive(phone);
+        const fresh = current && current.session === session && current.revision === revision && allowed(current, action);
+        const state = !active ? "revoked" : fresh ? "claimed" : "stale";
+        // A lost reply has uncertain delivery. Never replay a key press or a prompt.
+        this.db.prepare("UPDATE commands SET state=?,text=NULL,updated=? WHERE id=?").run(state, now, id);
+        if (state === "claimed") commands.push({ id, pane, session, revision, action, ...(text ? { text } : {}) });
+      }
+      return { machine, commands };
+    });
+  }
+}
