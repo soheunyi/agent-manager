@@ -1,9 +1,10 @@
+import { ReceiptBuffer } from "../server/hubReceipts.ts";
 import { includeResults } from "../server/hubResults.ts";
 import { desktopCommand, desktopReport, desktopViews } from "../server/hubDesktop.ts";
 import fs from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { collectReports, executeCommand, localPanes } from "../server/hubNode.ts";
-import { machineName, type HubAgent, type HubReceipt, type HubCommand } from "../shared/hubProtocol.ts";
+import { machineName, uniqueId, type HubAgent, type HubCommand } from "../shared/hubProtocol.ts";
 
 const [host, machine, file, ...flags] = process.argv.slice(2);
 if (!host || !/^[a-z0-9-]+\.[a-z0-9-]+\.ts\.net$/.test(host) || !machine || !machineName.test(machine) ||
@@ -16,7 +17,7 @@ if (!stat.isFile() || stat.uid !== process.getuid?.() || (stat.mode & 0o077)) th
 const token = fs.readFileSync(file, "utf8").trim();
 if (!/^amd_[a-f0-9]{64}$/.test(token)) throw new Error("Invalid device credential");
 const io = localPanes(undefined, flags.includes("--share-approval-prompts"));
-let receipts: HubReceipt[] = [];
+const buffer = new ReceiptBuffer(host, machine, token);
 let failures = 0;
 for (;;) {
   try {
@@ -37,6 +38,7 @@ for (;;) {
       try { reports = includeResults(agents); }
       catch { console.warn("Result sharing unavailable. Sending status only."); }
     }
+    const receipts = buffer.pending();
     const response = await fetch("https://" + host + ":8443/device/poll", {
       method: "POST", redirect: "error", signal: AbortSignal.timeout(10000),
       headers: { "content-type": "application/json", authorization: "Bearer " + token },
@@ -45,16 +47,17 @@ for (;;) {
     if (!response.ok) throw new Error("Report rejected");
     const data = await response.json() as { machine: string; commands: HubCommand[] };
     if (data.machine !== machine || !Array.isArray(data.commands)) throw new Error("Unexpected machine");
-    receipts = [];
+    buffer.confirm(receipts);
     for (const command of data.commands) {
+      if (typeof command.id !== "string" || !uniqueId.test(command.id) || !buffer.reserve(command.id)) continue;
       if (desktop && agents.some(a => a.pane === command.pane && a.provider.endsWith("-app"))) {
-        receipts.push(await desktopCommand(command, await desktopViews()));
-      } else receipts.push(await executeCommand(io, command, agents));
+        buffer.record(await desktopCommand(command, await desktopViews()));
+      } else buffer.record(await executeCommand(io, command, agents));
     }
     if (failures) console.log("Hub connection restored.");
     failures = 0;
   } catch {
     if (!failures++) console.warn("Hub report unavailable. Check connectivity, credentials and herdr.");
   }
-  await delay(failures ? Math.min(30000, 5000 * failures) : receipts.length ? 500 : 5000);
+  await delay(failures ? Math.min(30000, 5000 * failures) : buffer.pending().length ? 500 : 5000);
 }

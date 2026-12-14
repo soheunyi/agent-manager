@@ -135,3 +135,10 @@ All phones with control rights for that machine can read the result. Local
 publication expires after 24 hours. Clearing or expiry reaches the hub
 on the next successful report. An offline machine can still show the last
 received result, with its last report time, until then.
+
+The local reporter stores delivery receipts in the private node directory.
+Each receipt belongs to a specific host, machine and token. The node records
+an uncertain result before acting, so restarting after a lost connection
+cannot replay the request. It retries acknowledgment on reconnect, without
+keeping a local copy of the command text. The control view uses stable
+machine-qualified session keys even when panes move.

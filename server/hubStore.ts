@@ -119,7 +119,9 @@ export class HubStore {
     if (!rows.length) throw new Error("No access");
     return rows.map(row => ({
       machine: row.machine, received: row.received, offline: row.received === null || now - row.received >= offlineMs,
-      agents: JSON.parse(row.agents) as HubAgent[],
+      agents: (JSON.parse(row.agents) as HubAgent[]).map(agent => ({
+        ...agent, key: machineKey(row.machine, agent.provider + ":" + agent.session),
+      })),
       recent: this.db.prepare(`SELECT id,pane,action,created,CASE WHEN state='queued' AND created<=? THEN 'expired'
         WHEN state='waiting' AND created<=? THEN 'expired'
         WHEN state='claimed' AND updated<=? THEN 'uncertain' ELSE state END AS state
