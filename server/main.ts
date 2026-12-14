@@ -127,6 +127,7 @@ import { remoteInventorySignature } from "../shared/remoteHosts.ts";
 import { loadRemoteHostsConfig } from "./remoteHostsConfig.ts";
 import { RemoteHostMonitor } from "./remoteInventory.ts";
 import { handleRemoteInventoryRoute } from "./remoteInventoryRoutes.ts";
+import { startHubControl } from "./hubControl.ts";
 import { createPhoneProjectionServer, loadPhoneProjectionConfig } from "./phoneServer.ts";
 import { handlePhoneAdminRoute, type PhoneAdminRouteContext } from "./phoneAdminRoutes.ts";
 import { NotificationDispatcher } from "./notificationDispatcher.ts";
@@ -216,6 +217,7 @@ const remoteMonitor = new RemoteHostMonitor({
 });
 /** Dedicated read-only M4c phone projection listener (strictly disabled by default). */
 const phoneConfig = loadPhoneProjectionConfig(process.env, PORT);
+const stopHubControl = startHubControl(phoneConfig, registry.phoneCredentials);
 const phoneServer = createPhoneProjectionServer({
   config: phoneConfig,
   credentials: registry.phoneCredentials,
@@ -1731,6 +1733,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
     outboxWatcher.stop();
     remoteMonitor.stop();
     transcriptIndexer.stop();
+    stopHubControl?.();
     void phoneServer?.close();
     notificationDispatcher.stop();
     server.close();
