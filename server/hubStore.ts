@@ -212,19 +212,26 @@ export class HubStore {
       this.db.prepare("UPDATE devices SET agents=?,received=? WHERE machine=?").run(JSON.stringify(clean), now, machine);
       const queue = this.db.prepare("SELECT * FROM commands WHERE machine=? AND state IN ('queued','waiting') ORDER BY created").all(machine) as unknown as (HubCommand & { phone: string; state: string })[];
       const commands: HubCommand[] = [];
+      const lookup = new Set<string>();
       for (const { id, phone, pane, session, revision, action, text, state: previous } of queue) {
         const current = byPane.get(pane);
         const active = this.db.prepare("SELECT 1 FROM grants WHERE machine=? AND phone=?").get(machine, phone) && phoneActive(phone);
         // An app reader can be unavailable on the first poll after reconnect.
         // Never retarget an instruction if the original session changed.
-        if (active && previous === "waiting" && !current) continue;
+        if (active && previous === "waiting" && !current) {
+          // An offline chat may have aged out of the default reader window.
+          // Ask for a fresh report only. Keep the command unclaimed and private.
+          if (lookup.size < 256 && action === "send" &&
+              (pane === "codex-app:" + session || pane === "claude-app:" + session)) lookup.add(pane);
+          continue;
+        }
         const fresh = current && current.session === session && current.revision === revision && allowed(current, action);
         const state = !active ? "revoked" : fresh ? "claimed" : "stale";
         // A lost reply has uncertain delivery. Never replay a key press or a prompt.
         this.db.prepare("UPDATE commands SET state=?,text=NULL,updated=? WHERE id=?").run(state, now, id);
         if (state === "claimed") commands.push({ id, pane, session, revision, action, ...(text ? { text } : {}) });
       }
-      return { machine, commands };
+      return { machine, commands, ...(lookup.size ? { lookup: [...lookup] } : {}) };
     });
   }
 }

@@ -63,6 +63,8 @@ export interface HostEventAlertInput {
 }
 
 export interface ExternalAlertInputs {
+  /** Explicit opt-out, distinct from an unavailable or unreadable device store. */
+  machineControlDisabled?: boolean;
   unavailableMachines?: ReadonlySet<string>;
   machineEvents?: readonly { key: string; kind: "blocked" | "unread" }[];
   unreadReplies?: readonly UnreadReplyAlertInput[];
@@ -638,7 +640,9 @@ export class NotificationDispatcher {
     const activeByKey = new Map(candidates.map((c) => [c.episodeKey, c]));
 
     const reconcileKinds = new Set<NotificationEventKind>(SNAPSHOT_EVENT_KINDS);
-    if (extras?.unreadReplies !== undefined || extras?.machineEvents !== undefined) reconcileKinds.add("unread_reply");
+    if (extras?.unreadReplies !== undefined || extras?.machineEvents !== undefined || extras?.machineControlDisabled) {
+      reconcileKinds.add("unread_reply");
+    }
     if (extras?.hostEvents !== undefined) reconcileKinds.add("host_event");
 
     for (const channel of channels) {
@@ -666,7 +670,7 @@ export class NotificationDispatcher {
       // delivered episodes active until a fresh report actually clears them.
       const machine = /^hub:(?:blocked|unread):machine:([^:]+):/.exec(row.episode_key)?.[1];
       if (machine) {
-        if (!extras?.machineEvents || extras.unavailableMachines?.has(machine)) continue;
+        if (!extras?.machineControlDisabled && (!extras?.machineEvents || extras.unavailableMachines?.has(machine))) continue;
       } else if (row.kind === "unread_reply" && !extras?.unreadReplies) continue;
       if (activeByKey.has(row.episode_key)) continue;
       await this.handleEpisodeCleared(row, now);

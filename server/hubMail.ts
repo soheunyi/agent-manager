@@ -5,18 +5,26 @@ import path from "node:path";
 
 // A local delivery buffer only. No copy of the registry or chat history.
 export const mailFile = path.join(homedir(), ".config", "agent-manager", "node", "mail.db");
+export class MailSetupError extends Error {}
+
 export function bufferMail(app: "codex" | "claude", session: string, id: string, text: string, file = mailFile) {
-  const db = openMail(file);
+  let db: DatabaseSync | undefined;
+  let inserting = false;
   try {
+    db = openMail(file);
     db.exec(`PRAGMA busy_timeout=1500;
       CREATE TABLE IF NOT EXISTS mail(seq INTEGER PRIMARY KEY AUTOINCREMENT,app TEXT,session TEXT,
         command TEXT UNIQUE,text TEXT,expires INTEGER);`);
     const now = Date.now();
     db.prepare("DELETE FROM mail WHERE expires<=?").run(now);
-    const result = db.prepare("INSERT OR IGNORE INTO mail(app,session,command,text,expires) VALUES(?,?,?,?,?)")
-      .run(app, session, id, text, now + 86400000);
+    const insert = db.prepare("INSERT OR IGNORE INTO mail(app,session,command,text,expires) VALUES(?,?,?,?,?)");
+    inserting = true;
+    const result = insert.run(app, session, id, text, now + 86400000);
     return result.changes ? Number(result.lastInsertRowid) : null;
-  } finally { db.close(); }
+  } catch (error) {
+    if (inserting) throw error;
+    throw new MailSetupError(error instanceof Error ? error.message : "Mail setup failed", { cause: error });
+  } finally { db?.close(); }
 }
 
 export function pickupMail(app: string, session: string, file = mailFile) {

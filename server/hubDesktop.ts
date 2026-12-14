@@ -1,19 +1,25 @@
 import { createHash } from "node:crypto";
 import type { AgentView } from "../shared/types.ts";
 import { allowed, validText, type HubAgent, type HubCommand, type HubReceipt } from "../shared/hubProtocol.ts";
-import { readCodexAppThreads } from "./sources/codexApp.ts";
+import { readCodexReportThreads } from "./sources/codexApp.ts";
 import { readClaudeAppSessions } from "./sources/claudeApp.ts";
 import { readAgyAppConversations } from "./sources/agyApp.ts";
 import { openTarget, openOnMac, openAgyChat } from "./open.ts";
 import { sendCodexDirect } from "./codexDirect.ts";
 import { wakeBufferedPhoneMail } from "./desktopNotice.ts";
-import { bufferMail } from "./hubMail.ts";
+import { bufferMail, MailSetupError } from "./hubMail.ts";
 
-export async function desktopViews(now = Date.now()) {
+export async function desktopViews(now = Date.now(), lookup: ReadonlySet<string> = new Set()) {
+  const codex = new Set<string>();
+  const claude = new Set<string>();
+  for (const pane of lookup) {
+    const match = /^(codex|claude)-app:([a-zA-Z0-9_-]{1,120})$/.exec(pane);
+    if (match) (match[1] === "codex" ? codex : claude).add(match[2]!);
+  }
   const age = 24 * 3600000;
   const results = await Promise.allSettled([
-    Promise.resolve().then(() => readCodexAppThreads(now, age)),
-    readClaudeAppSessions(now, age),
+    Promise.resolve().then(() => readCodexReportThreads(now, age, codex)),
+    readClaudeAppSessions(now, age, undefined, claude),
     Promise.resolve().then(() => readAgyAppConversations(now, age)),
   ]);
   return results.flatMap(r => r.status === "fulfilled" ? r.value : []).filter(a => !a.parentKey && a.app)
@@ -32,7 +38,8 @@ export function desktopReport(view: AgentView): HubAgent | null {
 
 export async function desktopCommand(command: HubCommand, views: AgentView[]): Promise<HubReceipt> {
   const { pane, id, action, revision, session, text } = command;
-  const target = views.find(view => desktopReport(view)?.pane === pane);
+  const matches = views.filter(view => desktopReport(view)?.pane === pane);
+  const target = matches.length === 1 ? matches[0] : undefined;
   const report = target && desktopReport(target);
   if (!target || !report || report.session !== session || report.revision !== revision || !allowed(report, action)) {
     return { id, result: "stale" };
@@ -57,5 +64,7 @@ export async function desktopCommand(command: HubCommand, views: AgentView[]): P
       } catch { /* The local prompt hook can still collect a buffered instruction. */ }
     }
     return { id, result: "buffered" };
-  } catch { return { id, result: "uncertain" }; }
+  } catch (error) {
+    return { id, result: error instanceof MailSetupError ? "failed" : "uncertain" };
+  }
 }

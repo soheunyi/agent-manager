@@ -28,10 +28,16 @@ cluster. No agent starts there. Polls run sequentially with a minute between
 passes. Check the site's polling policy before opting in.
 
 The watcher writes the current queue, last successful poll and two days of
-confirmed outcomes in `~/.config/agent-manager/slurm/<alias>.json`.
-A missing queue entry is inconclusive. Only a terminal accounting state
-with an end timestamp triggers a job alert. The first query looks back 15
-minutes and subsequent queries overlap by at least 15 minutes. Catch-up is
+accounting outcomes in `~/.config/agent-manager/slurm/<alias>.json`.
+A missing queue entry is inconclusive. Job alerts require a terminal
+accounting state with an end timestamp. The watcher records PREEMPTED,
+SPECIAL_EXIT, BOOT_FAIL and NODE_FAIL in history only. These attempts can
+requeue. If no definitive outcome follows, the phone receives no job alert,
+even if the queue stays empty. A timeout cannot confirm that the job ended.
+The watcher only sees records returned by the configured accounting query.
+Other states with distinct end times can still produce separate alerts.
+The first query looks back 15 minutes. Subsequent queries overlap by at
+least 15 minutes. Catch-up is
 bounded at 24 hours. Outages longer than that or late accounting outside
 the query window can leave gaps. Failed polls and wholly unreadable responses retain the
 last successful record. Mixed accounting responses keep readable rows
@@ -44,8 +50,12 @@ are used. The hub qualifies session revisions by machine and never sends
 approval text or device identifiers to the webhook.
 
 Use an empty clusters array for phone alerts alone. Omit pushEnabled or set
-it to false to record jobs without sending anything. Invalid settings disable
-the watcher and outbound channels. The HTTPS webhook must forward the existing
+it to false to record jobs without sending anything. Invalid cluster entries
+or corrupt Slurm history disable job polling until corrected and restarted.
+Approval and reply alerts continue with valid notification settings. Invalid
+JSON, unsafe file permissions, invalid machine lists, an invalid phone host
+or an invalid enabled webhook disable both polling and notifications.
+The HTTPS webhook must forward the existing
 Agent Manager JSON notification format to your phone. Configure the receiver
 to verify the HMAC-SHA256 signature over the request body in
 `x-agent-manager-signature` when the optional signing secret is set. The
@@ -59,7 +69,3 @@ alone does not count. No recovery alerts, raw job output, agent titles,
 message contents or phone credentials are sent. The notification link opens
 the read-only phone page. The existing delivery store handles retries and
 deduplication. Review noise after a week of actual use.
-
-A requeued job can produce multiple alerts if Slurm reports a different end time for each attempt.
-
-A corrupt cluster history disables all hub alerts, including approval and reply notifications, until corrected and restarted.

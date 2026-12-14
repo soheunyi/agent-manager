@@ -115,6 +115,29 @@ export function readCodexReadReceipts(dbPath = CODEX_STATE_DB): Map<string, bool
   }
 }
 
+// The device reporter needs top-level desktop threads only. Keep the same
+// origin and archive restrictions even when looking up a waiting chat by ID.
+export function readCodexReportThreads(now: number, age: number, lookup: ReadonlySet<string>) {
+  const db = new DatabaseSync(CODEX_STATE_DB, { readOnly: true });
+  try {
+    const receipts = readCodexReadReceiptsFromDb(db);
+    const wanted = lookup.size ? ` OR t.id IN (${[...lookup].map(() => "?").join(",")})` : "";
+    const rows = db.prepare(`
+      SELECT ${THREAD_COLUMNS} FROM threads t
+      WHERE t.archived = 0 AND t.thread_source = 'user'
+        AND t.originator IN (${CODEX_APP_ORIGINATORS.map(() => "?").join(",")})
+        AND (coalesce(t.updated_at_ms, t.updated_at * 1000) >= ?${wanted})
+        AND NOT EXISTS (SELECT 1 FROM thread_spawn_edges e WHERE e.child_thread_id = t.id)
+    `).all(...CODEX_APP_ORIGINATORS, now - age, ...lookup) as unknown as CodexThreadRow[];
+    return rows.map(row => {
+      const view = codexRowToView(row, now);
+      const seen = receipts.get(row.id);
+      if (seen !== undefined) view.app!.codexReadReceiptSeen = seen;
+      return view;
+    });
+  } finally { db.close(); }
+}
+
 export function readCodexAppThreads(
   now: number,
   maxAgeMs: number,
