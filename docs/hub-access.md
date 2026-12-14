@@ -14,7 +14,10 @@ machine. Do not grant this to a read-only device. A machine token may
 report only that machine's state and collect its own commands. It cannot
 see the phone page, change grants or select commands for other machines.
 
-On the hub set `AM_HUB_CONTROL=1` in the LaunchAgent EnvironmentVariables
+For a fresh installation add `--control` to both the preflight and the
+approved install command. This also checks that 7779 is free and owned by
+the launched process after startup. Read-only remains the default.
+For an existing hub set `AM_HUB_CONTROL=1` in the LaunchAgent EnvironmentVariables
 before the next approved start. Keep the existing hub identity settings.
 The additional loopback listener on 7779 must have a dedicated private
 Tailscale Serve HTTPS port 8443 on the same DNS host. Verify the port is

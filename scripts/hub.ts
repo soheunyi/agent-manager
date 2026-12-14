@@ -25,7 +25,7 @@ export function checkPower(vault: string, battery: string, settings: string) {
   return errors;
 }
 
-export function hubEnvironment(status: { BackendState?: string; Self?: { DNSName?: string; Online?: boolean } }, user: string) {
+export function hubEnvironment(status: { BackendState?: string; Self?: { DNSName?: string; Online?: boolean } }, user: string, control = false) {
   const host = status.Self?.DNSName?.toLowerCase().replace(/\.$/, "") ?? "";
   if (status.BackendState !== "Running" || status.Self?.Online !== true ||
       !/^[a-z0-9][a-z0-9-]*\.[a-z0-9][a-z0-9-]*\.ts\.net$/.test(host)) {
@@ -34,6 +34,7 @@ export function hubEnvironment(status: { BackendState?: string; Self?: { DNSName
   if (!/^[a-zA-Z0-9._+%-]+@[a-zA-Z0-9.-]+$/.test(user)) throw new Error("Supply one trusted Tailscale account email");
   const env = {
     AM_HUB_MODE: "1",
+    AM_HUB_CONTROL: control ? "1" : "0",
     AM_PORT: "7777",
     AM_PHONE_PROJECTION_ENABLED: "1",
     AM_PHONE_HOST: "127.0.0.1",
@@ -81,7 +82,11 @@ function requireFreePort(port: number) {
   });
 }
 
-async function prepare(user: string) {
+export function hubPorts(control: boolean) {
+  return control ? [7777, 7778, 7779] : [7777, 7778];
+}
+
+async function prepare(user: string, control: boolean) {
   if (process.platform !== "darwin" || !process.getuid?.()) throw new Error("Run as the logged-in macOS user");
   const errors = checkPower(read("fdesetup", "status"), read("pmset", "-g", "batt"), read("pmset", "-g", "custom"));
   if (errors.length) throw new Error(errors.join(". "));
@@ -93,10 +98,10 @@ async function prepare(user: string) {
     if (!existsSync(join(root, file))) throw new Error("Missing release file " + file);
   }
   createRequire(import.meta.url).resolve("ws");
-  for (const port of [7777, 7778]) await requireFreePort(port);
+  for (const port of hubPorts(control)) await requireFreePort(port);
   const cli = "/Applications/Tailscale.app/Contents/MacOS/Tailscale";
   const status = read(existsSync(cli) ? cli : "tailscale", "status", "--json", "--peers=false");
-  return hubEnvironment(JSON.parse(status), user);
+  return hubEnvironment(JSON.parse(status), user, control);
 }
 
 async function install(env: ReturnType<typeof hubEnvironment>) {
@@ -113,10 +118,10 @@ async function install(env: ReturnType<typeof hubEnvironment>) {
       if (!pid) continue;
       try {
         const listeners = read("lsof", "-nP", "-a", "-p", pid, "-iTCP", "-sTCP:LISTEN", "-Fn").split("\n");
-        if ([7777, 7778].every(port => listeners.includes("n127.0.0.1:" + port))) return;
+        if (hubPorts(env.AM_HUB_CONTROL === "1").every(port => listeners.includes("n127.0.0.1:" + port))) return;
       } catch { /* lsof exits nonzero while no listeners exist */ }
     }
-    throw new Error("Hub failed to bind both loopback listeners");
+    throw new Error("Hub failed to bind the required loopback listeners");
   } catch (error) {
     if (loaded) read("launchctl", "bootout", domain + "/" + label);
     unlinkSync(plist);
@@ -127,10 +132,10 @@ async function install(env: ReturnType<typeof hubEnvironment>) {
 if (import.meta.main) {
   const [mode, account, ...extra] = process.argv.slice(2);
   try {
-    if (!account || extra.length || (mode !== "check" && mode !== "install")) {
-      throw new Error("Usage: node scripts/hub.ts check <trusted-login> or scripts/restart-server.sh --hub-install <trusted-login>");
+    if (!account || extra.length > 1 || (extra.length && extra[0] !== "--control") || (mode !== "check" && mode !== "install")) {
+      throw new Error("Usage: node scripts/hub.ts check <trusted-login> [--control] or scripts/restart-server.sh --hub-install <trusted-login> [--control]");
     }
-    const env = await prepare(account);
+    const env = await prepare(account, extra[0] === "--control");
     if (mode === "install") await install(env);
     console.log(mode === "install" ? "Hub listening on loopback." : "Preflight passed. No changes made.");
     console.log("Keep the lid open. Verify Tailscale Serve separately for https://" + env.AM_PHONE_ALLOWED_HOSTS + "/phone/");
