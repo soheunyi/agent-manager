@@ -305,6 +305,8 @@ def ledger():
                     primary key(pr,sha));
                 create table if not exists batches(key text primary key, heads text, actor text, note text, created integer);
                 create table if not exists reviewers(pr integer, agent text, primary key(pr,agent));
+                create table if not exists legacy_confirmations(pr integer, sha text, base text not null,
+                    digest text not null, note text not null, primary key(pr,sha));
                 create table if not exists review_checks(pr integer, sha text, base text not null,
                     depth text not null, digest text, primary key(pr,sha));
             """)
@@ -624,7 +626,7 @@ def send_main(db, actor, key, text):
 def merge_candidate(db, live, number):
     return (live.get("number") == number and eligible(db, live) and live.get("draft") is False
             and not live.get("merged") and live.get("mergeable") is True
-            and live.get("mergeable_state") not in {"blocked", "dirty", "draft", "unknown"})
+            and live.get("mergeable_state") in {"clean", "behind"})
 
 
 def same_comparison(old_base, base, sha):
@@ -635,12 +637,37 @@ def same_comparison(old_base, base, sha):
     return merge_bases[0] == merge_bases[1] and bool(SHA.fullmatch(merge_bases[0]))
 
 
-def verify_review(db, number, sha, base, depth):
-    rev = db.execute("select url from reviews where pr=? and sha=? and result='clean'", (number, sha)).fetchone()
+def verify_review(db, number, sha, base, depth, *, actor=None, confirmation=None):
+    rev = db.execute("select url, report from reviews where pr=? and sha=? and result='clean'", (number, sha)).fetchone()
     comment = posted(number, sha)
     if not rev or not comment or verdict(comment["body"], sha)[1] != "clean" or comment["html_url"] != rev["url"]:
         raise ValueError(f"PR #{number} needs a clean independent review on {sha}")
     check = db.execute("select * from review_checks where pr=? and sha=?", (number, sha)).fetchone()
+    if confirmation is not None and (check or depth != "full"):
+        raise ValueError("only a legacy full review without a receipt can be confirmed")
+    if check is None and depth == "full":
+        # Pre-upgrade reviews have no depth receipt. Keep Main's attestation
+        # separate from the evidence produced by a new review worker.
+        original = db.execute("select base from heads where pr=? and sha=?", (number, sha)).fetchone()
+        if (verdict(comment["body"], sha)[0] != rev["report"] or not original
+                or not same_comparison(original["base"], base, sha)):
+            raise ValueError(f"PR #{number} legacy review or comparison changed at {sha}")
+        saved = db.execute("select * from legacy_confirmations where pr=? and sha=?", (number, sha)).fetchone()
+        digest = comment_digest(comment["body"])
+        if saved:
+            if saved["digest"] != digest or not same_comparison(saved["base"], base, sha):
+                raise ValueError(f"PR #{number} legacy confirmation no longer matches")
+        elif confirmation is not None:
+            db.execute("insert into legacy_confirmations values(?,?,?,?,?)", (number, sha, base, digest, confirmation))
+        else:
+            if actor:
+                send_main(db, actor, f"notice-pr-{number}-{sha}-1000001",
+                          f"Hold PR #{number} at {sha}. Legacy clean review lacks full check evidence: {rev['url']}. "
+                          "After verifying typecheck, build and tests passed for this head, run "
+                          f"pr_review.py confirm-legacy {number} {sha} --typecheck-build-tests-passed --note 'source'. "
+                          "Retry batch separately. Protected changes still need user approval.")
+            raise ValueError(f"PR #{number} legacy full review held for Main at {sha}")
+        return rev["url"]
     if check and check["digest"] == comment_digest(comment["body"]):
         if not same_comparison(check["base"], base, sha):
             raise ValueError(f"PR #{number} needs a review of the current comparison at {sha}")
@@ -651,6 +678,20 @@ def verify_review(db, number, sha, base, depth):
         # is sufficient for a change that the current evidence proves is light.
         return rev["url"]
     raise ValueError(f"PR #{number} needs a recorded full independent review at {sha}")
+
+
+def confirm_legacy(db, number, sha, note):
+    me = current_identity()
+    if not me.get("isMain") or (me.get("workstream") or {}).get("name") != "Agent Manager":
+        raise ValueError("only Agent Manager Main can confirm legacy checks")
+    check_account()
+    live = api(f"repos/{REPO}/pulls/{number}")
+    base = (live.get("base") or {}).get("sha")
+    if (not note.strip() or not SHA.fullmatch(sha) or not SHA.fullmatch(base or "")
+            or (live.get("head") or {}).get("sha") != sha or not merge_candidate(db, live, number)
+            or check_rounds(db, number)):
+        raise ValueError("expected an eligible current head and Main's evidence for all three checks")
+    verify_review(db, number, sha, base, inspect_diff(base, sha)["depth"], confirmation=note)
 
 
 def batch(db, actor, numbers, approvals, note, urgent=False):
@@ -688,9 +729,9 @@ def batch(db, actor, numbers, approvals, note, urgent=False):
     for n, sha, base in live_heads:
         info = inspect_diff(base, sha)
         approval = f"{n}@{sha}" in approved and bool(note.strip())
+        url = verify_review(db, n, sha, base, info["depth"], actor=actor)
         if info["protected"] and not approval:
             raise ValueError(f"PR #{n} requires explicit user approval for {info['protected']} at {sha}")
-        url = verify_review(db, n, sha, base, info["depth"])
         verified.append(dict(pr=n, sha=sha, base=base, url=url, depth=info["depth"],
                              protected=info["protected"], approved=approval, urgent=urgent))
     if prior and prior_heads != verified:
@@ -969,6 +1010,11 @@ def main():
     p.add_argument("--approved-pr", action="append", default=[], metavar="NUMBER@FULL_SHA")
     p.add_argument("--note", default="", help="source of user approval, without private content")
     p.add_argument("--urgent", action="store_true")
+    p = sub.add_parser("confirm-legacy", help="Main only: attest checks on a legacy clean full review")
+    p.add_argument("pr", type=int)
+    p.add_argument("sha")
+    p.add_argument("--typecheck-build-tests-passed", action="store_true", required=True)
+    p.add_argument("--note", required=True, help="source of verification for this exact head")
     p = sub.add_parser("continue-round")
     p.add_argument("pr", type=int)
     p.add_argument("sha")
@@ -1009,6 +1055,8 @@ def main():
             wake(db, args.actor, args.request, args.group)
         elif args.op == "batch":
             batch(db, args.actor, args.prs, args.approved_pr, args.note, args.urgent)
+        elif args.op == "confirm-legacy":
+            confirm_legacy(db, args.pr, args.sha, args.note)
         elif args.op == "continue-round":
             me = current_identity()
             if not me.get("isMain") or (me.get("workstream") or {}).get("name") != "Agent Manager":
