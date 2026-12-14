@@ -87,6 +87,9 @@ export function herdrAgentToView(a: HerdrAgent): AgentView {
       ...(a.agent_session?.agent !== undefined ? { agentSessionAgent: a.agent_session.agent } : {}),
       ...(a.agent_session?.kind !== undefined ? { agentSessionKind: a.agent_session.kind } : {}),
       ...(tokens ? { tokens } : {}),
+      ...(typeof a.interactive_ready === "boolean"
+        ? { interactiveReady: a.interactive_ready && a.launch_pending !== true }
+        : {}),
     },
   };
 }

@@ -712,6 +712,20 @@ export function readyWorkerReply(screen: string, recent: string): string | null 
   return reply && !/[?？](?=\s|$|["'”’*)\]])/u.test(reply) ? reply : null;
 }
 
+/** True when the visible screen ends with an empty input box (only screen chrome below it). */
+export function composerLooksEmpty(screen: string): boolean {
+  const lines = screen.trimEnd().split(/\r?\n/);
+  const prompt = lines.findLastIndex(line => /^\s*[>›❯](?:\s|$)/.test(line));
+  if (prompt < 0) return false;
+  const composer = lines.slice(prompt);
+  return stripTrailingPromptChrome(composer) !== composer;
+}
+
+/** Blank lines, dividers, footers and other screen chrome that can follow an input box. */
+export function isComposerChromeLine(line: string): boolean {
+  return isBottomChromeLine(line);
+}
+
 export function workerPaneNeedsInput(screen: string, recent: string): boolean {
   return readyWorkerReply(screen, recent) === null;
 }

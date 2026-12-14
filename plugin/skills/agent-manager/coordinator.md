@@ -70,7 +70,8 @@ Template: `am_idea "$(jq -n --arg a "$ME" ... '{actor:$a, op:"<op>", ...}')"` (o
 | `status` | `idea`, `status`, `why` | `active`/`open` apply at once; `done`/`dropped` wait for user approval and always require `why`. |
 | `assign` | `agent` (pane ID), optional `idea`, `label` | Existing worker only; never assign Main, idea threads, or other workstreams' agents. |
 | `unassign` | `agent` (pane ID or key) | Take a worker off the map: a stopped or crashed worker, or a live worker you borrowed with `op:"assign"` whose job is done (the pane stays open). Never a live worker that `op:"dispatch"` started. |
-| `health` | *(none)* (pipe to `\| jq '.problems'`) | Included in the wake check above; `problems`: `worker-blocked`, `worker-stopped`, `worker-idle`, `thread-waiting`, `thread-stopped`, `send-error`. |
+| `health` | *(none)* (pipe to `\| jq '.problems'`) | Included in the wake check above; `problems`: `worker-blocked`, `worker-stopped`, `worker-idle`, `thread-waiting`, `thread-stopped`, `send-error`. `dispatchQueue` lists waiting dispatches with `id` and `reason`. |
+| `dispatch-cancel` | `id` (for example `"dq-5"`) | Remove a dispatch that is still queued. An item that already started returns an error that names its pane. |
 
 Propose a new idea (omit `idea` for root; stays pending until user accepts; cannot add sub-ideas to a pending idea; always give 1-3 sentence `why` and markdown `plan` file covering goal, steps, data and methods, how to tell if it worked, rough cost):
 
@@ -90,7 +91,7 @@ am_idea "$(jq -n --arg a "$ME" --arg i "<idea ID>" --arg l "reviewer" \
   '{actor:$a, op:"dispatch", idea:$i, label:$l, brief:$b}')"
 ```
 
-Returns `{decision, pane, kind, model, tier, ...}` (`reuse-chat`, `fresh-session`, or `new-slot`; `tierDowngraded: true` when low usage forced light) or `{queued:true, position, id, reason}` when all 6 slots are busy.
+Returns `{decision, pane, kind, model, tier, ...}` (`reuse-chat`, `fresh-session`, or `new-slot`; `tierDowngraded: true` when low usage forced light) or `{queued:true, position, id, reason}` when all 6 slots are busy. Dispatch never opens a new pane while an idle worker exists. If no idle worker is safe to reuse (unsent text in its input box, background work such as `1 shell`, or not interactive in Herdr), it queues, and `reason` names each pane; a review returns `review deferred: ...` with the same reasons. Queued work retries when a pane becomes safe.
 
 Reporting to user threads (Main and idea threads) via `reach` from `op:"list"`:
 
