@@ -12,6 +12,7 @@ export interface TranscriptRouteContext {
   getAgents: () => readonly AgentView[];
   getWorkstreams?: () => readonly WorkstreamView[];
   getIdeas?: () => readonly IdeaView[];
+  herdrFocusedAtByAgentKey?: ReadonlyMap<string, number>;
   refresh: () => Promise<void>;
   sendJson: (res: http.ServerResponse, status: number, body: unknown) => void;
   readJson: (req: http.IncomingMessage) => Promise<unknown>;
@@ -90,8 +91,13 @@ export async function handleTranscriptRoute(
       return true;
     }
 
+    const triageOpts = () => ({
+      ...(ctx.herdrFocusedAtByAgentKey ? { herdrFocusedAtByAgentKey: ctx.herdrFocusedAtByAgentKey } : {}),
+      now: now(),
+    });
+
     if (p === "/api/triage" && method === "GET") {
-      ctx.sendJson(res, 200, ctx.store.triageSnapshot(ctx.getAgents()));
+      ctx.sendJson(res, 200, ctx.store.triageSnapshot(ctx.getAgents(), triageOpts()));
       return true;
     }
 
@@ -99,7 +105,7 @@ export async function handleTranscriptRoute(
       const body = (await readJsonObj(req, ctx)) as Partial<MarkReadRequest>;
       const updated = ctx.store.markRead(body.items ?? [], now());
       await ctx.refresh();
-      const triage = ctx.store.triageSnapshot(ctx.getAgents());
+      const triage = ctx.store.triageSnapshot(ctx.getAgents(), triageOpts());
       ctx.sendJson(res, 200, { updated, triage });
       return true;
     }
@@ -112,7 +118,7 @@ export async function handleTranscriptRoute(
         ctx.store.rebuildIndex();
         await ctx.refresh();
       }
-      ctx.sendJson(res, 200, { rebuilt: true, triage: ctx.store.triageSnapshot(ctx.getAgents()) });
+      ctx.sendJson(res, 200, { rebuilt: true, triage: ctx.store.triageSnapshot(ctx.getAgents(), triageOpts()) });
       return true;
     }
 

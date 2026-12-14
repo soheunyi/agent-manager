@@ -1529,7 +1529,7 @@ export class TranscriptStore {
       totalUnread += s.unreadCount;
       if (s.hasNew) totalNew += 1;
       revParts.push(
-        `${sid}:${s.latestAssistantSeq}:${s.latestAssistantUid ?? ""}:${s.humanSeenSeq}:${s.hasNew ? 1 : 0}:${s.unreadCount}:${s.unseenAssistant ? 1 : 0}:${s.turnInProgress ? 1 : 0}:${s.effectiveSeenAt ?? 0}`,
+        `${sid}:${s.latestAssistantSeq}:${s.latestAssistantUid ?? ""}:${s.humanSeenSeq}:${s.hasNew ? 1 : 0}:${s.unreadCount}:${s.unseenAssistant ? 1 : 0}:${s.turnInProgress ? 1 : 0}:${s.effectiveSeenAt ?? 0}:${s.freshnessAt ?? 0}:${s.latestAssistantAt ?? 0}:${s.latestTurnAt ?? 0}`,
       );
     }
     for (const key of Object.keys(byAgentKey).sort()) {

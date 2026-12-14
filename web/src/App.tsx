@@ -6,6 +6,7 @@ import { StatusDot } from "./StatusDot.tsx";
 import { mostUrgentDescendant, subtreeAgents, type TreeNode } from "../../shared/tree.ts";
 import { requestToken, shareToken, takeToken } from "./token.ts";
 import { placeIndex, type Place } from "../../shared/places.ts";
+import { TRIAGE_DELTA_PARAM } from "../../shared/wireFrame.ts";
 import {
   addWorkstreamThread,
   createWorkstream,
@@ -14,7 +15,7 @@ import {
   patchAgent,
   patchWorkstream,
   removeWorkstreamThread,
-  readWireSnapshot,
+  applyWireFrame,
   setToken,
 } from "./api.ts";
 import { AppNote, Conversation } from "./Conversation.tsx";
@@ -92,9 +93,16 @@ type ViewMode = "tree" | "timeline";
 type Tab = "following" | "all";
 const TAB_KEY = "am-tab";
 
-function useSnapshot(): { snapshot: Snapshot | null; conn: Conn; fixtureError: string | null; fixtureName: string | null } {
+export function useSnapshot(): {
+  snapshot: Snapshot | null;
+  conn: Conn;
+  streamEpoch: number;
+  fixtureError: string | null;
+  fixtureName: string | null;
+} {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [conn, setConn] = useState<Conn>("connecting");
+  const [streamEpoch, setStreamEpoch] = useState(0);
   const [fixtureError, setFixtureError] = useState<string | null>(null);
   const [fixtureName, setFixtureName] = useState<string | null>(null);
   useEffect(() => {
@@ -117,17 +125,51 @@ function useSnapshot(): { snapshot: Snapshot | null; conn: Conn; fixtureError: s
     let alive = true;
     let es: EventSource | null = null;
     let stopSharing = () => {};
+    // The last snapshot of this page: a frame that leaves out an unchanged triage reuses its triage.
+    let last: Snapshot | null = null;
+    // Track stream outages and manual reconnects so views caching off-stream data (All sessions) revalidate on recovery.
+    let disconnected = false;
+    const markConnected = () => {
+      if (disconnected) {
+        disconnected = false;
+        setStreamEpoch((n) => n + 1);
+      }
+    };
+    const connect = (token: string) => {
+      // EventSource cannot set headers, so the token and delta opt-in go in the query string (local only).
+      const source = new EventSource(`/api/events?token=${encodeURIComponent(token)}&${TRIAGE_DELTA_PARAM}=1`);
+      es = source;
+      source.onopen = () => {
+        if (!alive || es !== source) return;
+        markConnected();
+        setConn("live");
+      };
+      source.onmessage = (e: MessageEvent<string>) => {
+        if (!alive || es !== source) return;
+        const next = applyWireFrame(e.data, last);
+        if (!next) {
+          // The frame names a triage revision this page does not hold. A new connection starts complete.
+          disconnected = true;
+          es = null;
+          source.close();
+          if (alive) connect(token);
+          return;
+        }
+        markConnected();
+        last = next;
+        setSnapshot(next);
+        setConn("live");
+      };
+      source.onerror = () => {
+        if (!alive || es !== source) return;
+        disconnected = true;
+        setConn("lost");
+      };
+    };
     const start = (token: string) => {
       setToken(token);
       stopSharing = shareToken(token);
-      // EventSource cannot set headers, so the token goes in the query string (local only).
-      es = new EventSource(`/api/events?token=${encodeURIComponent(token)}`);
-      es.onopen = () => setConn("live");
-      es.onmessage = (e: MessageEvent<string>) => {
-        setSnapshot(readWireSnapshot(e.data));
-        setConn("live");
-      };
-      es.onerror = () => setConn("lost");
+      connect(token);
     };
     const token = takeToken();
     if (token) start(token);
@@ -144,11 +186,13 @@ function useSnapshot(): { snapshot: Snapshot | null; conn: Conn; fixtureError: s
     }
     return () => {
       alive = false;
-      es?.close();
+      const current = es;
+      es = null;
+      current?.close();
       stopSharing();
     };
   }, []);
-  return { snapshot, conn, fixtureError, fixtureName };
+  return { snapshot, conn, streamEpoch, fixtureError, fixtureName };
 }
 
 /** Nodes with more children than this start collapsed (Codex threads can have dozens). */
@@ -491,7 +535,7 @@ function HealthChips({ health }: { health: SourceHealth[] }) {
 }
 
 export function App() {
-  const { snapshot, conn, fixtureError, fixtureName } = useSnapshot();
+  const { snapshot, conn, streamEpoch, fixtureError, fixtureName } = useSnapshot();
   const [shellMode, setShellMode] = useStored<ShellMode>(SHELL_MODE_KEY, "atlas", isShellMode);
   const [rightRailOpen, setRightRailOpen] = useStored<boolean>(RIGHT_RAIL_KEY, true, (v): v is boolean => typeof v === "boolean");
   const [viewportWidth, setViewportWidth] = useState<number>(() => (typeof window !== "undefined" ? window.innerWidth : 1280));
@@ -1158,6 +1202,7 @@ export function App() {
               ideas={ideas}
               agents={agents}
               triage={snapshot.triage}
+              streamEpoch={streamEpoch}
               now={now}
               flash={flash}
             />
