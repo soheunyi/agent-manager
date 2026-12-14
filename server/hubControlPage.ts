@@ -30,6 +30,7 @@ function show(host) {
   for (const agent of host.agents) {
     const card = add(main,"article","");
     add(card,"h3",agent.provider + " · " + agent.pane + " · " + agent.status);
+    if (agent.unread) add(card,"p","Unread reply");
     if (agent.summary) add(card,"p",agent.summary);
     if (agent.approval) add(card,"pre",agent.approval);
     if (host.offline) continue;

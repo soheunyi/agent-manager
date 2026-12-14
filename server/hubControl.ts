@@ -86,9 +86,12 @@ export function startHubControl(config: PhoneProjectionConfig, phones: PhoneCred
   const server = createHubControl(config, phones, store);
   server.on("error", () => console.error("Hub control listener unavailable"));
   server.listen(7779, "127.0.0.1");
-  return () => {
-    server.close();
-    server.closeAllConnections();
-    store.close();
+  return {
+    store,
+    stop() {
+      server.close();
+      server.closeAllConnections();
+      store.close();
+    },
   };
 }

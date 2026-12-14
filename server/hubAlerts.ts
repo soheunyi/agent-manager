@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
+import { machineName } from "../shared/hubProtocol.ts";
 import { placeIndex } from "../shared/places.ts";
 import type { Snapshot } from "../shared/types.ts";
 import { loadNotificationConfig, type ExternalAlertInputs } from "./notificationDispatcher.ts";
@@ -8,6 +9,7 @@ import { SlurmWatcher, type Cluster } from "./slurmWatcher.ts";
 
 interface Settings {
   clusters: Cluster[];
+  alertMachines: string[];
   pushEnabled?: boolean;
   webhookUrl?: string;
   webhookSecret?: string;
@@ -16,7 +18,7 @@ interface Settings {
 export function readHubAlerts(env: NodeJS.ProcessEnv, dir = path.join(homedir(), ".config", "agent-manager")) {
   if (env.AM_HUB_MODE !== "1") return;
   const file = path.join(dir, "hub-alerts.json");
-  const settings: Settings = { clusters: [] };
+  const settings: Settings = { clusters: [], alertMachines: [] };
   if (fs.existsSync(file)) {
     const info = fs.lstatSync(file);
     if (!info.isFile() || info.uid !== process.getuid?.() || (info.mode & 0o077) !== 0) {
@@ -25,6 +27,11 @@ export function readHubAlerts(env: NodeJS.ProcessEnv, dir = path.join(homedir(),
     const raw = JSON.parse(fs.readFileSync(file, "utf8"));
     if (!Array.isArray(raw.clusters)) throw new Error("Expected clusters in hub-alerts.json");
     settings.clusters = raw.clusters;
+    if (raw.alertMachines !== undefined) {
+      if (!Array.isArray(raw.alertMachines) || !raw.alertMachines.every((id: unknown) =>
+        typeof id === "string" && machineName.test(id))) throw new Error("Invalid alertMachines");
+      settings.alertMachines = [...new Set<string>(raw.alertMachines)];
+    }
     if (raw.pushEnabled === true) {
       if (typeof raw.webhookUrl !== "string" || (raw.webhookSecret !== undefined && typeof raw.webhookSecret !== "string")) {
         throw new Error("Expected a webhook URL and optional signing secret");
@@ -45,7 +52,7 @@ export function readHubAlerts(env: NodeJS.ProcessEnv, dir = path.join(homedir(),
     AM_PUSH_COOLDOWN_MS: "0",
   }, process.platform, "https://" + host + "/phone/");
   const watcher = new SlurmWatcher(settings.clusters, path.join(dir, "slurm"));
-  return { watcher, config };
+  return { watcher, config, alertMachines: settings.alertMachines };
 }
 
 export function hubInputs(snapshot: Snapshot, watcher: SlurmWatcher): ExternalAlertInputs {
@@ -69,6 +76,6 @@ export function hubRuntime(env: NodeJS.ProcessEnv) {
     return readHubAlerts(env);
   } catch {
     console.warn("Hub alerts disabled. Check the private hub-alerts.json, phone host and Slurm history.");
-    return { config: loadNotificationConfig({}), watcher: undefined };
+    return { config: loadNotificationConfig({}), watcher: undefined, alertMachines: [] };
   }
 }

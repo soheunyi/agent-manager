@@ -63,6 +63,7 @@ export interface HostEventAlertInput {
 }
 
 export interface ExternalAlertInputs {
+  machineEvents?: readonly { key: string; kind: "blocked" | "unread" }[];
   unreadReplies?: readonly UnreadReplyAlertInput[];
   hostEvents?: readonly HostEventAlertInput[];
 }
@@ -433,6 +434,16 @@ export function extractSnapshotAlertEvents(
     add(buildHostEventAlert(h));
   }
 
+  for (const event of extras?.machineEvents ?? []) {
+    const blocked = event.kind === "blocked";
+    add({
+      episodeKey: "hub:" + event.kind + ":" + event.key,
+      kind: blocked ? "worker_blocked" : "unread_reply",
+      minimalSummary: blocked ? "Agent needs input" : "New unread reply",
+      minimalRecoverySummary: "Agent attention cleared",
+      titleContext: null,
+    });
+  }
   return [...byKey.values()];
 }
 
@@ -626,12 +637,12 @@ export class NotificationDispatcher {
     const activeByKey = new Map(candidates.map((c) => [c.episodeKey, c]));
 
     const reconcileKinds = new Set<NotificationEventKind>(SNAPSHOT_EVENT_KINDS);
-    if (extras?.unreadReplies !== undefined) reconcileKinds.add("unread_reply");
+    if (extras?.unreadReplies !== undefined || extras?.machineEvents !== undefined) reconcileKinds.add("unread_reply");
     if (extras?.hostEvents !== undefined) reconcileKinds.add("host_event");
 
     for (const channel of channels) {
       try {
-        await this.syncChannel(channel, candidates, activeByKey, reconcileKinds, now);
+        await this.syncChannel(channel, candidates, activeByKey, reconcileKinds, now, extras?.unreadReplies !== undefined);
       } catch (err) {
         this.logger.error?.(`notification channel ${channel} sync error:`, this.safeError(err));
       }
@@ -644,11 +655,13 @@ export class NotificationDispatcher {
     activeByKey: ReadonlyMap<string, NotificationAlertCandidate>,
     reconcileKinds: ReadonlySet<NotificationEventKind>,
     now: number,
+    hasLocalReplies: boolean,
   ): Promise<void> {
     // 1. Reconcile cleared episodes first (recovery notices).
     const existingActive = this.store.listActive(channel);
     for (const row of existingActive) {
       if (!reconcileKinds.has(row.kind)) continue;
+      if (row.kind === "unread_reply" && !row.episode_key.startsWith("hub:") && !hasLocalReplies) continue;
       if (activeByKey.has(row.episode_key)) continue;
       await this.handleEpisodeCleared(row, now);
     }

@@ -26,6 +26,7 @@ export function desktopReport(view: AgentView): HubAgent | null {
       !["codex-app","claude-app","agy-app"].includes(view.source) || view.parentKey) return null;
   const revision = createHash("sha256").update(JSON.stringify([view.source,session,view.lastActivityAt])).digest("hex");
   return { pane: view.source + ":" + session, provider: view.source, session, revision,
+    unread: view.source === "codex-app" && view.app?.codexReadReceiptSeen === false,
     status: view.status === "working" ? "working" : view.status === "active" ? "active" : "recent" };
 }
 

@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { machineKey } from "../shared/machineIdentity.ts";
 import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, chmodSync } from "node:fs";
 import { homedir } from "node:os";
@@ -92,6 +93,22 @@ export class HubStore {
   private expire(now: number) {
     this.db.prepare(`UPDATE commands SET state=CASE WHEN state='queued' THEN 'expired' ELSE 'uncertain' END,
       text=NULL, updated=? WHERE state IN ('queued','claimed') AND created<=?`).run(now, now - commandMs);
+  }
+
+  attention(machines: readonly string[], now = Date.now()) {
+    const events: { key: string; kind: "blocked" | "unread" }[] = [];
+    if (!machines.length) return events;
+    const get = this.db.prepare("SELECT agents FROM devices WHERE machine=? AND received>?");
+    for (const machine of machines) {
+      const row = get.get(machine, now - offlineMs);
+      if (!row) continue;
+      for (const agent of JSON.parse(String(row.agents)) as HubAgent[]) {
+        const key = machineKey(machine, JSON.stringify([agent.provider, agent.session, agent.revision]));
+        if (agent.status === "blocked") events.push({ key, kind: "blocked" });
+        if (agent.unread) events.push({ key, kind: "unread" });
+      }
+    }
+    return events;
   }
 
   view(phone: string, now = Date.now()) {

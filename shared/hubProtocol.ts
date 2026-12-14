@@ -9,6 +9,7 @@ export interface HubAgent {
   revision: string;
   provider: string;
   status: HubState;
+  unread?: boolean;
   summary?: string;
   approval?: string;
 }
@@ -48,14 +49,15 @@ export function validText(text: unknown): text is string {
 }
 
 export function parseAgent(raw: HubAgent): HubAgent {
-  const { pane, session, revision, provider, status, summary, approval } = raw ?? {};
+  const { pane, session, revision, provider, status, summary, approval, unread } = raw ?? {};
   const desktop = ["codex-app","claude-app","agy-app"].includes(provider) && pane === provider + ":" + session &&
     /^[a-zA-Z0-9_-]{1,120}$/.test(session);
   if (typeof pane !== "string" || (!desktop && !paneName.test(pane)) ||
       typeof session !== "string" || !/^[a-zA-Z0-9_:.+-]{1,140}$/.test(session) ||
       typeof revision !== "string" || !/^[a-zA-Z0-9_-]{1,100}$/.test(revision) ||
       typeof provider !== "string" || !/^[a-zA-Z0-9_-]{1,32}$/.test(provider) || !hubStates.includes(status) ||
+      (unread !== undefined && (!desktop || typeof unread !== "boolean")) ||
       (summary !== undefined && !validText(summary)) ||
       (approval !== undefined && (status !== "blocked" || !validText(approval)))) throw new Error("Invalid report");
-  return { pane, session, revision, provider, status, summary, approval };
+  return { pane, session, revision, provider, status, summary, approval, unread };
 }
