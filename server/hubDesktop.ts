@@ -1,13 +1,13 @@
 import { createHash } from "node:crypto";
 import type { AgentView } from "../shared/types.ts";
-import { allowed, validText, type HubAgent, type HubCommand, type HubReceipt } from "../shared/hubProtocol.ts";
+import { allowed, validText, type HubAgent, type HubCommand, type HubPeerMessage, type HubReceipt } from "../shared/hubProtocol.ts";
 import { readCodexReportThreads } from "./sources/codexApp.ts";
 import { readClaudeAppSessions } from "./sources/claudeApp.ts";
 import { readAgyAppConversations } from "./sources/agyApp.ts";
 import { openTarget, openOnMac, openAgyChat } from "./open.ts";
 import { sendCodexDirect } from "./codexDirect.ts";
-import { wakeBufferedPhoneMail } from "./desktopNotice.ts";
-import { bufferMail, MailSetupError } from "./hubMail.ts";
+import { wakeBufferedPeerMail, wakeBufferedPhoneMail } from "./desktopNotice.ts";
+import { bufferMail, MailSetupError, peerMailFile } from "./hubMail.ts";
 
 export async function desktopViews(now = Date.now(), lookup: ReadonlySet<string> = new Set()) {
   const codex = new Set<string>();
@@ -66,5 +66,27 @@ export async function desktopCommand(command: HubCommand, views: AgentView[]): P
     return { id, result: "buffered" };
   } catch (error) {
     return { id, result: error instanceof MailSetupError ? "failed" : "uncertain" };
+  }
+}
+
+export async function desktopPeerMail(mail: HubPeerMessage, views: AgentView[], file = peerMailFile): Promise<HubReceipt> {
+  const targets = views.filter(view => desktopReport(view)?.pane === mail.pane);
+  const target = targets.length === 1 ? targets[0] : undefined;
+  if (!target?.app || (target.source !== "claude-app" && target.source !== "codex-app")) return { id: mail.id, result: "stale" };
+  const app = target.source === "codex-app" ? "codex" : "claude";
+  const hookSession = app === "codex" ? target.app.id : target.app.cliSessionId;
+  if (!hookSession) return { id: mail.id, result: "failed" };
+  const label = mail.noReply ? "Peer FYI · no reply requested" : "Peer message";
+  const chain = mail.chain && !mail.noReply ? " (exchange " + mail.chain + ")" : "";
+  const text = `[Agent Manager] [${label}] from "${mail.sourceName}" (idea ${mail.sourceIdea})${chain}: ${mail.text}`;
+  try {
+    const seq = bufferMail(app, hookSession, "peer:" + mail.id, text, file);
+    if (seq !== null && mail.wake) {
+      try { await wakeBufferedPeerMail(app, target.app.id, hookSession); }
+      catch { /* Mail stays available for hook pickup. */ }
+    }
+    return { id: mail.id, result: "buffered" };
+  } catch (error) {
+    return { id: mail.id, result: error instanceof MailSetupError ? "failed" : "uncertain" };
   }
 }

@@ -41,6 +41,13 @@ export function createHubControl(config: PhoneProjectionConfig, phones: PhoneCre
         typeof login !== "string" || !config.trustedTailscaleUsers.includes(login.toLowerCase())) return reply(403);
     if (req.url?.includes("?")) return reply(400);
     try {
+      if (req.url === "/device/peer-mail" && req.method === "POST") {
+        if (!store.peerRelay) return reply(404);
+        const bearer = req.headers.authorization?.match(/^Bearer (amd_[0-9a-f]{64})$/)?.[1];
+        if (!bearer) return reply(401);
+        const body = await json(req);
+        return reply(200, store.peerRelay.poll(body.machine, bearer, body.panes, body.receipts));
+      }
       if ((req.url === "/device/poll" || req.url === "/device/actions") && req.method === "POST") {
         const bearer = req.headers.authorization?.match(/^Bearer (amd_[0-9a-f]{64})$/)?.[1];
         if (!bearer) return reply(401);
@@ -54,12 +61,13 @@ export function createHubControl(config: PhoneProjectionConfig, phones: PhoneCre
       }
       if (!req.url?.startsWith(root)) return reply(404);
       if (req.method === "POST") {
-        if ((req.url !== root + "commands" && req.url !== root + "actions") || req.headers.origin !== "https://" + host ||
+        if ((req.url !== root + "commands" && req.url !== root + "actions" && req.url !== root + "idea-messages") || req.headers.origin !== "https://" + host ||
             req.headers["x-am-control"] !== "1") return reply(403);
         const body = await json(req);
         // Check the credential after reading the body, immediately before enqueue.
         const phone = phones.verify(extractPhoneTokenFromHeaders(req.headers));
         if (!phone) return reply(401);
+        if (req.url === root + "idea-messages") return reply(202, { id: store.queueIdea(phone.id, body.idea, body.id, body.text) });
         if (req.url === root + "actions") {
           return reply(200, await store.decideAction(phone.id, body.machine, body.id, body.approve));
         }

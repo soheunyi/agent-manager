@@ -100,6 +100,22 @@ still run. To disable control, stop the reporters, remove the dedicated
 Serve mapping with `tailscale serve --https=8443 off`, remove the control
 flag and use the approved hub service restart procedure.
 
+## Messages to a relayed idea
+
+After the local operator binds a chat in [the relay workflow](hub-plan.md#54-idea-threads-in-a-relay), the control page shows **Message idea** under the machine that owns that chat. Use this control for an idea-addressed message. The regular chat card addresses that particular chat directly, including after another chat takes over the idea.
+
+The hub saves the destination machine and chat when it accepts the message. A later handoff leaves queued messages with their original recipient. Each phone credential can have up to 32 idea messages waiting across machines. Retrying the same message ID uses the existing entry. The hub expires waiting idea messages after seven days and clears their text during delivery checks or periodic cleanup. Direct chat messages retain their 24-hour limit. Removing the machine grant revokes waiting messages. Once the device buffers a message locally, the local hook’s existing 24-hour pickup window applies.
+
+Run the desktop reporter on each participating machine, including the hub when it hosts the receiving chat. Install the matching inbox hook from a full checkout on each machine using the procedure below.
+
+### Peer messages to a relayed chat
+
+Peer relay runs only with the separate hub control listener. A read-only hub keeps local routing even if an ownership file exists. Before enabling control on this release, confirm approval for the additive registry table `relay_peer_delivery` and its queue index. They keep routing and enrollment state in the same transaction as the peer exchange. Existing agent identities and registry rows are unchanged by setup.
+
+Use the hub’s normal peer-send operation to address an idea in its workstream. On participating receivers, add `--peer-mail` to the desktop reporter command and install the matching Codex or Claude hook from the full checkout. The reporter polls a separate device endpoint using its own enrollment. The hub pins each exchange to the receiving chat and the enrollment that existed when the message was accepted. An older reporter continues to handle its ordinary phone commands. On a new poll or the next minute’s maintenance pass, a revoked or replaced enrollment marks queued mail as failed and previously offered mail as uncertain. Inspect the original chat before resending an uncertain message. A replacement device never receives the earlier enrollment’s queue.
+
+A passive peer message waits for normal hook pickup. A wake-enabled message can trigger a local notice only after the hub reserves its wake budget or a user releases a held exchange. A held exchange whose chat changed requires inspection. The peer inbox keeps its own private file, separate from phone instructions. An interrupted delivery uses the device’s receipt log to suppress duplicate insertion and wake attempts. A buffered acknowledgment confirms local storage. Actual pickup happens when the receiving chat’s hook runs.
+
 ## Desktop reports and local delivery
 
 Add `--desktop` on the laptop to read recent Codex, Claude and Antigravity

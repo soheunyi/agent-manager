@@ -1,4 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
+import type { HubPeerRelay } from "./hubPeerRelay.ts";
+import { setupRelayChats, relayChatPane } from "./hubRelayChats.ts";
 import { HubActions } from "./hubActions.ts";
 import { machineKey } from "../shared/machineIdentity.ts";
 import { DatabaseSync } from "node:sqlite";
@@ -14,11 +16,13 @@ const hash = (s: string) => createHash("sha256").update(s).digest("hex");
 const offlineMs = 45000;
 const commandMs = 30000;
 const messageMs = 86400000;
+const ideaMessageMs = 7 * messageMs;
+const pendingIdeasPerPhone = 32;
 export function openHubStore() {
   const dir = join(homedir(), ".config", "agent-manager", "hub");
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   chmodSync(dir, 0o700);
-  return new HubStore(join(dir, "devices.db"));
+  return new HubStore(join(dir, "devices.db"), { relayFile: join(dir, "relay-owners.db") });
 }
 
 interface Device {
@@ -28,11 +32,16 @@ interface Device {
 }
 
 export class HubStore {
+  // The registry owns this adapter. A standalone controller has no peer mail.
+  peerRelay?: Pick<HubPeerRelay, "poll">;
   private readonly db: DatabaseSync;
   private readonly actions: HubActions;
-  constructor(file: string, actionConfig?: string) {
+  // A string always means the existing action catalog. Only an explicitly
+  // named ownership database may be opened for writing as SQLite.
+  constructor(file: string, actionConfig?: string | { relayFile: string; actionConfig?: string }) {
+    const files = typeof actionConfig === "object" ? actionConfig : { actionConfig, relayFile: ":memory:" };
     this.db = new DatabaseSync(file);
-    this.actions = new HubActions(this.db, actionConfig);
+    this.actions = new HubActions(this.db, files.actionConfig);
     this.db.exec(`
       PRAGMA busy_timeout=100;
       PRAGMA foreign_keys=ON;
@@ -48,8 +57,13 @@ export class HubStore {
         session TEXT NOT NULL, revision TEXT NOT NULL, action TEXT NOT NULL, text TEXT,
         created INTEGER NOT NULL, state TEXT NOT NULL, updated INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS idea_message_ids(
+        id TEXT PRIMARY KEY REFERENCES commands(id), idea TEXT NOT NULL, digest TEXT NOT NULL
+      );
       CREATE INDEX IF NOT EXISTS by_machine_state ON commands(machine,state);
     `);
+    this.db.prepare("ATTACH DATABASE ? AS relay").run(files.relayFile);
+    setupRelayChats(this.db, "relay");
   }
 
   close() { this.db.close(); }
@@ -116,10 +130,11 @@ export class HubStore {
     return finish();
   }
 
-  private expire(now: number) {
+  expire(now: number) {
     this.db.prepare(`UPDATE commands SET state=CASE WHEN state='claimed' THEN 'uncertain' ELSE 'expired' END,
-      text=NULL, updated=? WHERE (state IN ('queued','claimed') AND updated<=?) OR (state='waiting' AND created<=?)`)
-      .run(now, now - commandMs, now - messageMs);
+      text=NULL, updated=? WHERE (state IN ('queued','claimed') AND updated<=?) OR
+        (state='waiting' AND created<=CASE WHEN revision='' THEN ? ELSE ? END)`)
+      .run(now, now - commandMs, now - ideaMessageMs, now - messageMs);
   }
 
   private agents(json: string): HubAgent[] {
@@ -167,11 +182,12 @@ export class HubStore {
       agents: this.agents(row.agents).map(agent => ({
         ...agent, key: machineKey(row.machine, agent.provider + ":" + agent.session),
       })),
+      ideas: this.db.prepare("SELECT idea,pane FROM relay.active_relay_chats WHERE machine=? ORDER BY idea").all(row.machine),
       recent: this.db.prepare(`SELECT id,pane,action,created,CASE WHEN state='queued' AND created<=? THEN 'expired'
-        WHEN state='waiting' AND created<=? THEN 'expired'
+        WHEN state='waiting' AND created<=CASE WHEN revision='' THEN ? ELSE ? END THEN 'expired'
         WHEN state='claimed' AND updated<=? THEN 'uncertain' ELSE state END AS state
         FROM commands WHERE machine=? AND phone=? ORDER BY created DESC LIMIT 10`)
-        .all(now - commandMs, now - messageMs, now - commandMs, row.machine, phone),
+        .all(now - commandMs, now - ideaMessageMs, now - messageMs, now - commandMs, row.machine, phone),
     }));
   }
 
@@ -201,6 +217,36 @@ export class HubStore {
     });
   }
 
+  // Pin idea mail to its machine and native chat at enqueue. An empty revision denotes
+  // a session-addressed send awaiting the recipient's next authenticated report.
+  queueIdea(phone: string, idea: string, id: string, text: string, now = Date.now()) {
+    if (typeof idea !== "string" || !uniqueId.test(idea) || typeof id !== "string" || !uniqueId.test(id) || !validText(text)) {
+      throw new Error("Expected an idea, message ID and text.");
+    }
+    return this.write(() => {
+      this.expire(now);
+      const previous = this.db.prepare(`SELECT c.phone,c.machine,m.idea,m.digest FROM commands c
+        JOIN idea_message_ids m ON c.id=m.id WHERE c.id=?`).get(id);
+      if (previous) {
+        if (previous.phone !== phone || previous.idea !== idea || previous.digest !== hash(text) ||
+            !this.db.prepare("SELECT 1 FROM grants WHERE phone=? AND machine=?").get(phone, previous.machine!)) {
+          throw new Error("Message ID unavailable.");
+        }
+        return id;
+      }
+      const pending = this.db.prepare("SELECT count(*) AS n FROM commands WHERE phone=? AND state='waiting' AND revision=''").get(phone);
+      if (Number(pending?.n) >= pendingIdeasPerPhone) throw new Error("Pending idea message limit reached.");
+      const route = this.db.prepare(`SELECT r.machine,r.pane FROM relay.active_relay_chats r
+        JOIN grants g ON g.machine=r.machine WHERE g.phone=? AND r.idea=?`).get(phone, idea);
+      if (typeof route?.pane !== "string" || !relayChatPane.test(route.pane)) throw new Error("No accessible active chat.");
+      const session = route.pane.slice(route.pane.indexOf(":") + 1);
+      this.db.prepare("INSERT INTO commands VALUES(?,?,?,?,?,'','send',?,?,'waiting',?)")
+        .run(id, phone, route.machine!, route.pane, session, text, now, now);
+      this.db.prepare("INSERT INTO idea_message_ids VALUES(?,?,?)").run(id, idea, hash(text));
+      return id;
+    });
+  }
+
   // The bearer chooses the machine. Never accept an asserted machine ID from a reporter.
   poll(token: string, agents: HubAgent[], receipts: HubReceipt[], phoneActive: (id: string) => boolean, now = Date.now(), expectedMachine?: string) {
     return this.write(() => {
@@ -220,7 +266,12 @@ export class HubStore {
           .run(receipt.result, now, machine, receipt.id);
       }
       this.db.prepare("UPDATE devices SET agents=?,received=? WHERE machine=?").run(JSON.stringify(clean), now, machine);
-      const queue = this.db.prepare("SELECT * FROM commands WHERE machine=? AND state IN ('queued','waiting') ORDER BY created").all(machine) as unknown as (HubCommand & { phone: string; state: string })[];
+      // The operator pauses the source before transferring ownership. Keep mail
+      // pinned but do not wake that chat while neither side can edit the tree.
+      const queue = this.db.prepare(`SELECT c.* FROM commands c WHERE c.machine=? AND c.state IN ('queued','waiting')
+        AND (c.action<>'send' OR NOT EXISTS (SELECT 1 FROM relay.paused_relay_chats p
+          WHERE p.machine=c.machine AND p.pane=c.pane)) ORDER BY c.created,c.rowid`)
+        .all(machine) as unknown as (HubCommand & { phone: string; state: string })[];
       const commands: HubCommand[] = [];
       const lookup = new Set<string>();
       for (const { id, phone, pane, session, revision, action, text, state: previous } of queue) {
@@ -235,11 +286,16 @@ export class HubStore {
               (pane === "codex-app:" + session || pane === "claude-app:" + session)) lookup.add(pane);
           continue;
         }
-        const fresh = current && current.session === session && current.revision === revision && allowed(current, action);
+        const sessionMail = revision === "" && previous === "waiting" && action === "send" && relayChatPane.test(pane);
+        const observed = sessionMail && current && current.pane === current.provider + ":" + session ? current.revision : revision;
+        const fresh = current && current.session === session && current.revision === observed && allowed(current, action);
+        // Claim one message per chat per report so its next delivery sees fresh state.
+        if (sessionMail && commands.some(command => command.pane === pane)) continue;
+        if (active && fresh && commands.length >= 256) continue;
         const state = !active ? "revoked" : fresh ? "claimed" : "stale";
         // A lost reply has uncertain delivery. Never replay a key press or a prompt.
         this.db.prepare("UPDATE commands SET state=?,text=NULL,updated=? WHERE id=?").run(state, now, id);
-        if (state === "claimed") commands.push({ id, pane, session, revision, action, ...(text ? { text } : {}) });
+        if (state === "claimed") commands.push({ id, pane, session, revision: current!.revision, action, ...(text ? { text } : {}) });
       }
       return { machine, commands, ...(lookup.size ? { lookup: [...lookup] } : {}) };
     });
