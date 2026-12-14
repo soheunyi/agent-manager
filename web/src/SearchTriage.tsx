@@ -33,11 +33,12 @@ export interface SearchTriageViewProps {
   ideas: IdeaView[];
   agents: AgentView[];
   triage?: AttentionTriageSnapshot;
+  streamEpoch?: number;
   now: number;
   flash: (msg: string, bad?: boolean) => void;
 }
 
-export function SearchTriageView({ workstreams, agents, triage: liveTriage, now, flash }: SearchTriageViewProps) {
+export function SearchTriageView({ workstreams, agents, triage: liveTriage, streamEpoch = 0, now, flash }: SearchTriageViewProps) {
   const [query, setQuery] = useState("");
   const [wsFilter, setWsFilter] = useState("all");
   // Idea chats (Main and idea threads) by default; the switch widens list, totals and search to every session.
@@ -59,6 +60,7 @@ export function SearchTriageView({ workstreams, agents, triage: liveTriage, now,
   const fetchGate = useRef(createLatestOnly());
   const latestStartedTicket = useRef(0);
   const observedAtTicket = useRef<Map<string, number>>(new Map());
+  const clearedAtTicket = useRef<Map<string, number>>(new Map());
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const timerIsRetry = useRef(false);
   const retryAttempt = useRef(0);
@@ -98,10 +100,16 @@ export function SearchTriageView({ workstreams, agents, triage: liveTriage, now,
           if (!fetchGate.current.accept(ticket)) return;
           retryAttempt.current = 0;
           const observedSnapshot = new Map(observedAtTicket.current);
+          const clearedSnapshot = new Map(clearedAtTicket.current);
           for (const [sid, seenAt] of observedAtTicket.current) {
             if (seenAt < ticket) observedAtTicket.current.delete(sid);
           }
-          setFullTriage((prev) => mergeFetchedTriage(prev, t, liveTriageRef.current, ticket, observedSnapshot));
+          for (const [sid, clearedAt] of clearedAtTicket.current) {
+            if (clearedAt < ticket) clearedAtTicket.current.delete(sid);
+          }
+          setFullTriage((prev) =>
+            mergeFetchedTriage(prev, t, liveTriageRef.current, ticket, observedSnapshot, clearedSnapshot),
+          );
         })
         .catch((err) => {
           if (!fetchGate.current.accept(ticket)) return;
@@ -125,27 +133,36 @@ export function SearchTriageView({ workstreams, agents, triage: liveTriage, now,
     if (scope === "all") return;
     cancelPendingTriage();
     observedAtTicket.current.clear();
+    clearedAtTicket.current.clear();
     setFullTriage(null);
     lastStartAt.current = 0;
   }, [scope]);
   useEffect(() => {
     if (scope !== "all" || !liveTriage) return;
     const ticket = latestStartedTicket.current;
-    const next = retainLiveSessions(fullTriage, liveTriage, (sid) => {
-      observedAtTicket.current.set(sid, ticket);
-    });
+    const next = retainLiveSessions(
+      fullTriage,
+      liveTriage,
+      (sid) => {
+        observedAtTicket.current.set(sid, ticket);
+        clearedAtTicket.current.delete(sid);
+      },
+      (sid) => {
+        clearedAtTicket.current.set(sid, ticket);
+      },
+    );
     if (next !== fullTriage) setFullTriage(next);
   }, [scope, liveTriage, fullTriage]);
   useEffect(() => {
     if (scope !== "all") return;
     if (timerIsRetry.current) {
-      // A live revision change supersedes a longer failure-backoff timer.
+      // A live revision change or stream reconnect supersedes a longer failure-backoff timer.
       clearScheduledTriage();
       retryAttempt.current = 0;
     }
     if (timer.current !== null) return; // a scheduled fetch will already read the newest data
     scheduleTriageFetch(nextFetchDelay(lastStartAt.current, Date.now()), false);
-  }, [scope, liveTriage?.revision]);
+  }, [scope, liveTriage?.revision, streamEpoch]);
 
   const triage = useMemo(() => triageForScope(liveTriage, fullTriage, scope), [liveTriage, fullTriage, scope]);
 

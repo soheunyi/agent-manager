@@ -1214,7 +1214,7 @@ describe("SearchTriageView runtime effects", () => {
     const fullR2 = makeFullTriage("r2", ["codex:orphan-recovered"]);
 
     // Case 1: Initial load with NO live triage (triage: undefined), user selects All sessions, GET succeeds.
-    const m1 = hookRuntime.mount(SearchTriageView, {
+    const m1 = hookRuntime.mount<SearchTriageViewProps>(SearchTriageView, {
       workstreams: WORKSTREAMS,
       ideas: [],
       agents: AGENTS,
@@ -1269,5 +1269,227 @@ describe("SearchTriageView runtime effects", () => {
     expect(flash).not.toHaveBeenCalled();
 
     m2.unmount();
+  });
+
+  it("does not resurrect obsolete Working status when Working -> omitted idle -> missing triage frames arrive while GET is pending, 503, or delayed", async () => {
+    const flash = vi.fn();
+    const workingFull: AttentionTriageSnapshot = {
+      revision: "r1",
+      lastIndexedAt: NOW,
+      indexing: false,
+      byAgentKey: {},
+      bySessionId: {
+        "codex:orphan-work": sess("codex:orphan-work", "clear", { turnInProgress: true, freshnessAt: NOW - 5_000 }),
+      },
+      totalUnread: 0,
+      totalNew: 0,
+    };
+    const idleSlim = slimTriageForWire({
+      ...workingFull,
+      revision: "r2",
+      bySessionId: {
+        "codex:orphan-work": sess("codex:orphan-work", "clear", { turnInProgress: false, freshnessAt: NOW - 5_000 }),
+      },
+    });
+    expect(idleSlim.bySessionId["codex:orphan-work"]).toBeUndefined();
+
+    // Case A: initial GET loaded Working -> SSE omits after idle -> frame without triage arrives while refetch is pending and returns 503.
+    const m1 = hookRuntime.mount<SearchTriageViewProps>(SearchTriageView, {
+      workstreams: [],
+      ideas: [],
+      agents: [],
+      triage: slimTriageForWire(workingFull),
+      now: NOW,
+      flash,
+    });
+    setAllSessionsCheckbox(m1.tree, true);
+    vi.advanceTimersByTime(0);
+    pendingTriageCalls[0]!.resolve(jsonResponse(workingFull));
+    await flushMicrotasks();
+
+    const rowWorking = findElement(m1.tree, (el) => el.type === "li" && el.key === "codex:orphan-work");
+    expect(rowWorking?.props.className).toBe("triage-session-item state-working");
+
+    // Frame 2: slim SSE omits codex:orphan-work after it goes idle.
+    vi.advanceTimersByTime(1000);
+    m1.rerender({ workstreams: [], ideas: [], agents: [], triage: idleSlim, now: NOW, flash });
+    const rowIdle = findElement(m1.tree, (el) => el.type === "li" && el.key === "codex:orphan-work");
+    expect(rowIdle?.props.className).toBe("triage-session-item state-idle");
+
+    // Frame 3: SSE frame arrives without triage (triage: undefined) before GET #2 runs.
+    vi.advanceTimersByTime(500);
+    m1.rerender({ workstreams: [], ideas: [], agents: [], triage: undefined, now: NOW, flash });
+    const rowNoTriage = findElement(m1.tree, (el) => el.type === "li" && el.key === "codex:orphan-work");
+    expect(rowNoTriage?.props.className).toBe("triage-session-item state-idle");
+
+    // Refetch GET #2 fires and returns 503: must STILL remain state-idle (never resurrect Working).
+    vi.advanceTimersByTime(TRIAGE_REFETCH_MIN_MS);
+    expect(fetchUrls).toHaveLength(2);
+    pendingTriageCalls[1]!.resolve(jsonResponse({ error: "busy" }, false, 503));
+    await flushMicrotasks();
+    const rowAfter503 = findElement(m1.tree, (el) => el.type === "li" && el.key === "codex:orphan-work");
+    expect(rowAfter503?.props.className).toBe("triage-session-item state-idle");
+    m1.unmount();
+
+    // Case B: delayed GET captured while Working resolves AFTER idle omission and missing-triage frame.
+    const m2 = hookRuntime.mount<SearchTriageViewProps>(SearchTriageView, {
+      workstreams: [],
+      ideas: [],
+      agents: [],
+      triage: slimTriageForWire(workingFull),
+      now: NOW,
+      flash,
+    });
+    setAllSessionsCheckbox(m2.tree, true);
+    vi.advanceTimersByTime(0); // GET #3 (index 2) starts while Working
+    expect(fetchUrls).toHaveLength(3);
+
+    vi.advanceTimersByTime(500);
+    m2.rerender({ workstreams: [], ideas: [], agents: [], triage: idleSlim, now: NOW, flash });
+    vi.advanceTimersByTime(500);
+    m2.rerender({ workstreams: [], ideas: [], agents: [], triage: undefined, now: NOW, flash });
+
+    // Delayed GET #3 (captured when Working) resolves while live triage is still undefined -> must stay state-idle.
+    pendingTriageCalls[2]!.resolve(jsonResponse(workingFull));
+    await flushMicrotasks();
+    const rowAfterDelayed = findElement(m2.tree, (el) => el.type === "li" && el.key === "codex:orphan-work");
+    expect(rowAfterDelayed?.props.className).toBe("triage-session-item state-idle");
+    m2.unmount();
+  });
+
+  it("clears cached agentKey when an agent switches explicit transcript and the previous transcript drops out of slim SSE", async () => {
+    const flash = vi.fn();
+    const oldLinked = sess("codex:old-transcript", "clear", {
+      agentKey: "codex-app:a",
+      unseenAssistant: false,
+      freshnessAt: NOW - 60_000,
+    });
+    const fullR1: AttentionTriageSnapshot = {
+      revision: "r1",
+      lastIndexedAt: NOW,
+      indexing: false,
+      byAgentKey: { "codex-app:a": oldLinked },
+      bySessionId: { "codex:old-transcript": oldLinked },
+      totalUnread: 0,
+      totalNew: 0,
+    };
+
+    const mounted = hookRuntime.mount(SearchTriageView, makeProps(slimTriageForWire(fullR1), flash));
+    setAllSessionsCheckbox(mounted.tree, true);
+    vi.advanceTimersByTime(0);
+    pendingTriageCalls[0]!.resolve(jsonResponse(fullR1));
+    await flushMicrotasks();
+
+    // Agent codex-app:a switches verified transcript to codex:new-transcript (Finished/unseen);
+    // codex:old-transcript becomes an unlinked clear orphan and drops out of slim SSE while GET #2 is delayed.
+    vi.advanceTimersByTime(1000);
+    const newLinked = sess("codex:new-transcript", "unread", {
+      agentKey: "codex-app:a",
+      unseenAssistant: true,
+      freshnessAt: NOW,
+    });
+    const oldUnlinked = sess("codex:old-transcript", "clear", {
+      agentKey: null,
+      unseenAssistant: false,
+      freshnessAt: NOW - 60_000,
+    });
+    const slimR2 = slimTriageForWire({
+      revision: "r2",
+      lastIndexedAt: NOW,
+      indexing: false,
+      byAgentKey: { "codex-app:a": newLinked },
+      bySessionId: {
+        "codex:new-transcript": newLinked,
+        "codex:old-transcript": oldUnlinked,
+      },
+      totalUnread: 1,
+      totalNew: 0,
+    });
+    expect(slimR2.bySessionId["codex:old-transcript"]).toBeUndefined();
+    expect(slimR2.bySessionId["codex:new-transcript"]).toBeDefined();
+
+    mounted.rerender(makeProps(slimR2, flash));
+
+    // Only ONE Finished row (codex:new-transcript); codex:old-transcript must NOT inherit agent title, Finished dot, or Mark read.
+    expect(collectText(mounted.tree)).toContain("1 finished");
+    expect(collectText(mounted.tree)).toContain("Mark all read (1)");
+
+    const rowNew = findElement(mounted.tree, (el) => el.type === "li" && el.key === "codex:new-transcript");
+    const rowOld = findElement(mounted.tree, (el) => el.type === "li" && el.key === "codex:old-transcript");
+    expect(rowNew?.props.className).toBe("triage-session-item state-done");
+    expect(collectText(rowNew)).toContain("Idea chat A");
+    expect(collectText(rowNew)).toContain("Mark read");
+
+    expect(rowOld?.props.className).toBe("triage-session-item state-idle");
+    expect(collectText(rowOld)).toContain("codex:old-transcript");
+    expect(collectText(rowOld)).not.toContain("Idea chat A");
+    expect(collectText(rowOld)).not.toContain("Mark read");
+
+    // Even if a missing-triage frame arrives before GET #2 finishes, codex:old-transcript stays unlinked and idle.
+    mounted.rerender({
+      workstreams: WORKSTREAMS,
+      ideas: [],
+      agents: AGENTS,
+      triage: undefined,
+      now: NOW,
+      flash,
+    });
+    const rowOldNoLive = findElement(mounted.tree, (el) => el.type === "li" && el.key === "codex:old-transcript");
+    expect(rowOldNoLive?.props.className).toBe("triage-session-item state-idle");
+    expect(collectText(rowOldNoLive)).not.toContain("Idea chat A");
+    expect(collectText(rowOldNoLive)).not.toContain("Mark read");
+
+    mounted.unmount();
+  });
+
+  it("revalidates All sessions on stream reconnect at the same revision so a deleted row observed during outage is removed", async () => {
+    const flash = vi.fn();
+    const baseR1 = makeFullTriage("r1"); // codex:idea-a + codex:orphan-clear
+    const outageR2 = makeFullTriage("r2-outage", ["codex:ephemeral"]); // observed via GET during outage
+    const slimR1 = slimTriageForWire(baseR1);
+
+    const mounted = hookRuntime.mount(SearchTriageView, {
+      workstreams: WORKSTREAMS,
+      ideas: [],
+      agents: AGENTS,
+      triage: slimR1,
+      streamEpoch: 0,
+      now: NOW,
+      flash,
+    });
+
+    // Enter All sessions during an outage: GET #1 observes codex:ephemeral while SSE was stuck on r1.
+    setAllSessionsCheckbox(mounted.tree, true);
+    vi.advanceTimersByTime(0);
+    expect(fetchUrls).toHaveLength(1);
+    pendingTriageCalls[0]!.resolve(jsonResponse(outageR2));
+    await flushMicrotasks();
+    expect(collectText(mounted.tree)).toContain("Indexed sessions (3)");
+    expect(collectText(mounted.tree)).toContain("codex:ephemeral");
+
+    // Before the stream reconnects, codex:ephemeral is removed so the server returns to the EXACT same revision "r1".
+    // Stream reconnects: liveTriage.revision is still "r1", but streamEpoch increments 0 -> 1.
+    vi.advanceTimersByTime(TRIAGE_REFETCH_MIN_MS);
+    mounted.rerender({
+      workstreams: WORKSTREAMS,
+      ideas: [],
+      agents: AGENTS,
+      triage: slimTriageForWire(baseR1),
+      streamEpoch: 1,
+      now: NOW,
+      flash,
+    });
+
+    // Reconnect must trigger a revalidation GET even though revision stayed "r1".
+    vi.advanceTimersByTime(0);
+    expect(fetchUrls).toHaveLength(2);
+    pendingTriageCalls[1]!.resolve(jsonResponse(baseR1));
+    await flushMicrotasks();
+
+    expect(collectText(mounted.tree)).toContain("Indexed sessions (2)");
+    expect(collectText(mounted.tree)).not.toContain("codex:ephemeral");
+    expect(flash).not.toHaveBeenCalled();
+
+    mounted.unmount();
   });
 });

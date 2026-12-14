@@ -338,12 +338,14 @@ describe("useSnapshot EventSource reconnect on null wire frame", () => {
     es1.emitOpen();
     es1.emitMessage(makeFullFrame("r1", NOW));
     expect(mounted.current.conn).toBe("live");
+    expect(mounted.current.streamEpoch).toBe(0);
     expect(mounted.current.snapshot?.triage?.revision).toBe("r1");
 
     // Matching omission frame reuses triage without reconnecting.
     es1.emitMessage(makeOmittedFrame("r1", NOW + 10));
     expect(FakeEventSource.instances).toHaveLength(1);
     expect(es1.closed).toBe(false);
+    expect(mounted.current.streamEpoch).toBe(0);
     expect(mounted.current.snapshot?.generatedAt).toBe(NOW + 10);
     expect(mounted.current.snapshot?.triage?.revision).toBe("r1");
 
@@ -359,12 +361,22 @@ describe("useSnapshot EventSource reconnect on null wire frame", () => {
     // Previous valid snapshot stays displayed until the replacement full frame arrives.
     expect(mounted.current.snapshot?.triage?.revision).toBe("r1");
 
-    // Fresh complete frame on the reconnected EventSource updates the page.
+    // Fresh complete frame on the reconnected EventSource updates the page and advances streamEpoch.
     es2.emitOpen();
     es2.emitMessage(makeFullFrame("r9", NOW + 30));
     expect(mounted.current.conn).toBe("live");
+    expect(mounted.current.streamEpoch).toBe(1);
     expect(mounted.current.snapshot?.triage?.revision).toBe("r9");
     expect(mounted.current.snapshot?.generatedAt).toBe(NOW + 30);
+
+    // Stream outage (onerror) followed by same-revision reconnect also advances streamEpoch.
+    es2.emitError();
+    expect(mounted.current.conn).toBe("lost");
+    es2.emitOpen();
+    es2.emitMessage(makeFullFrame("r9", NOW + 40));
+    expect(mounted.current.conn).toBe("live");
+    expect(mounted.current.streamEpoch).toBe(2);
+    expect(mounted.current.snapshot?.triage?.revision).toBe("r9");
 
     mounted.unmount();
     expect(es2.closed).toBe(true);

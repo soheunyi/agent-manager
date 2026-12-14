@@ -235,6 +235,46 @@ describe("triageForScope", () => {
     expect(ids(mergeFetchedTriage(mergedAfterDelayed, newerGetR3, liveR3, 2, observed))).toEqual(["orphan-a"]);
   });
 
+  it("persists omitted Working/attention/agentKey clears in cache so a subsequent undefined live triage or delayed GET cannot resurrect them", () => {
+    const cached = tri("r1", [
+      s("orphan-work", "clear", { turnInProgress: true }),
+      s("codex:old", "unread", { agentKey: "codex-app:a", unseenAssistant: true }),
+    ]);
+    // Slim live r2 omits both rows (orphan-work went idle; codex:old unlinked and cleared).
+    const liveR2 = slimTriageForWire(
+      tri("r2", [
+        s("orphan-work", "clear", { turnInProgress: false }),
+        s("codex:old", "clear", { agentKey: null }),
+      ]),
+    );
+    const clearedIds: string[] = [];
+    const synced = retainLiveSessions(cached, liveR2, undefined, (sid) => clearedIds.push(sid))!;
+    expect(clearedIds.sort()).toEqual(["codex:old", "orphan-work"]);
+
+    // Subsequent frame with live === undefined must NOT resurrect Working or old agentKey.
+    const withoutLive = triageForScope(undefined, synced, "all")!;
+    expect(withoutLive.bySessionId["orphan-work"]!.turnInProgress).toBe(false);
+    expect(withoutLive.bySessionId["codex:old"]!.agentKey).toBeNull();
+    expect(withoutLive.bySessionId["codex:old"]!.state).toBe("clear");
+    expect(withoutLive.bySessionId["codex:old"]!.unseenAssistant).toBe(false);
+
+    // Delayed GET captured at r1 (ticket 1) resolving while live === undefined must also stay cleared.
+    const mergedDelayed = mergeFetchedTriage(
+      synced,
+      cached,
+      undefined,
+      1,
+      new Map(),
+      new Map([
+        ["orphan-work", 1],
+        ["codex:old", 1],
+      ]),
+    );
+    expect(mergedDelayed.bySessionId["orphan-work"]!.turnInProgress).toBe(false);
+    expect(mergedDelayed.bySessionId["codex:old"]!.agentKey).toBeNull();
+    expect(mergedDelayed.bySessionId["codex:old"]!.state).toBe("clear");
+  });
+
   it("prefers the live entry for a session both hold, and shows a new live session before its fetch", () => {
     const liveR2 = slimTriageForWire(tri("r2", [s("a", "new"), s("d", "unread")]));
     const merged = triageForScope(liveR2, full, "all")!;

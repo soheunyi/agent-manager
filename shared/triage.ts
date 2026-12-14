@@ -285,13 +285,14 @@ export function scopeTriageSessions(
 }
 
 /**
- * Clears stale attention and working flags for a cached full-triage session omitted by the current
- * slim wire snapshot. The server omits a `bySessionId` entry only when it is clear, idle
- * (`!turnInProgress`), and unreferenced by `byAgentKey`, so retaining the row during a pending
- * refetch or retry must never preserve a stale Working dot or unread/new counts.
+ * Clears stale agent-join, attention, and working flags for a cached full-triage session omitted
+ * by the current slim wire snapshot. The server omits a `bySessionId` entry only when it is clear,
+ * idle (`!turnInProgress`), and unreferenced by `byAgentKey` (`agentKey: null`), so retaining the
+ * row during a pending refetch or retry must never preserve an old agent title/status or Working dot.
  */
 function clearOmittedSession(att: SessionAttentionView): SessionAttentionView {
   if (
+    att.agentKey === null &&
     att.state === "clear" &&
     att.unreadCount === 0 &&
     !att.hasNew &&
@@ -302,6 +303,7 @@ function clearOmittedSession(att: SessionAttentionView): SessionAttentionView {
   }
   return {
     ...att,
+    agentKey: null,
     state: "clear",
     unreadCount: 0,
     hasNew: false,
@@ -343,21 +345,24 @@ function isNewerSessionMetadata(candidate: SessionAttentionView, baseline: Sessi
 }
 
 /**
- * Records new and updated `bySessionId` entries from `live` into `cached` while "All sessions" is
- * open, so both SSE-introduced sessions and newer live metadata (such as updated `freshnessAt` /
- * `latestTurnAt` during a working-to-idle transition) stay preserved if slim SSE later omits them
- * before the next `GET /api/triage` completes. Returns `cached` unchanged when nothing differs.
- * Optional `onTouched` is called for each session ID that was added or updated from `live`.
+ * Synchronizes `cached` with `live` while "All sessions" is open:
+ * - Records new and updated `bySessionId` entries from `live` (calling `onTouched` for each), so
+ *   both SSE-introduced sessions and newer live metadata survive if slim SSE later omits them.
+ * - Persists `clearOmittedSession` onto cached entries omitted by `live` (calling `onCleared` for
+ *   each newly cleared entry), so a subsequent frame without `triage` cannot resurrect obsolete
+ *   Working, attention, or `agentKey` flags.
+ * Returns `cached` unchanged when nothing differs.
  */
 export function retainLiveSessions(
   cached: AttentionTriageSnapshot | null,
   live: AttentionTriageSnapshot | undefined,
   onTouched?: (sessionId: string) => void,
+  onCleared?: (sessionId: string) => void,
 ): AttentionTriageSnapshot | null {
   if (!live) return cached;
   const liveEntries = Object.entries(live.bySessionId);
-  if (liveEntries.length === 0) return cached;
   if (!cached) {
+    if (liveEntries.length === 0) return cached;
     if (onTouched) {
       for (const [sid] of liveEntries) onTouched(sid);
     }
@@ -370,16 +375,30 @@ export function retainLiveSessions(
       touched.push(sid);
     }
   }
-  if (touched.length === 0) return cached;
+  const cleared: Array<[string, SessionAttentionView]> = [];
+  for (const [sid, prev] of Object.entries(cached.bySessionId)) {
+    if (sid in live.bySessionId) continue;
+    const next = clearOmittedSession(prev);
+    if (next !== prev) cleared.push([sid, next]);
+  }
+  if (touched.length === 0 && cleared.length === 0) return cached;
+  const bySessionId: Record<string, SessionAttentionView> = { ...cached.bySessionId };
+  for (const [sid, next] of cleared) {
+    bySessionId[sid] = next;
+    onCleared?.(sid);
+  }
+  for (const [sid, att] of liveEntries) {
+    bySessionId[sid] = att;
+  }
   if (onTouched) {
     for (const sid of touched) onTouched(sid);
   }
-  return { ...cached, bySessionId: { ...cached.bySessionId, ...live.bySessionId } };
+  return { ...cached, bySessionId };
 }
 
 /**
  * Merges a completed `GET /api/triage` response into the "All sessions" cache using a monotonic
- * request-ticket boundary (`resolvedTicket` vs per-session `observedAtTicket`).
+ * request-ticket boundary (`resolvedTicket` vs per-session `observedAtTicket` / `clearedAtTicket`).
  *
  * - Pre-request cached rows (`observedAtTicket < resolvedTicket` or untracked) absent from `fetched`
  *   are discarded, so removed/rebuilt sessions disappear even when GET and SSE revision hashes
@@ -387,6 +406,9 @@ export function retainLiveSessions(
  * - Rows introduced or updated by live SSE while this request was in flight
  *   (`observedAtTicket >= resolvedTicket`) are preserved across a delayed response (retaining
  *   cleared/omitted SSE-only rows and newer live metadata) until a newer GET completes.
+ * - Rows present in a delayed `fetched` response that slim SSE already omitted after this request
+ *   started (`clearedAtTicket >= resolvedTicket`) have stale Working/attention/agentKey flags
+ *   cleared so a delayed GET cannot resurrect them while live triage is absent.
  */
 export function mergeFetchedTriage(
   prev: AttentionTriageSnapshot | null,
@@ -394,6 +416,7 @@ export function mergeFetchedTriage(
   live: AttentionTriageSnapshot | undefined,
   resolvedTicket: number,
   observedAtTicket: ReadonlyMap<string, number>,
+  clearedAtTicket?: ReadonlyMap<string, number>,
 ): AttentionTriageSnapshot {
   const bySessionId: Record<string, SessionAttentionView> = { ...fetched.bySessionId };
   if (prev) {
@@ -403,6 +426,15 @@ export function mergeFetchedTriage(
       const fromFetch = bySessionId[sid];
       if (!fromFetch || isNewerSessionMetadata(att, fromFetch)) {
         bySessionId[sid] = att;
+      }
+    }
+  }
+  if (clearedAtTicket) {
+    for (const [sid, clearedAt] of clearedAtTicket) {
+      if (clearedAt < resolvedTicket) continue;
+      const current = bySessionId[sid];
+      if (current && (!live || !(sid in live.bySessionId))) {
+        bySessionId[sid] = clearOmittedSession(current);
       }
     }
   }
