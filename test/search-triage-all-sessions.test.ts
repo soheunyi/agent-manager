@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { slimTriageForWire } from "../server/snapshotWire.ts";
 import { resolveSessionDot } from "../shared/statusDot.ts";
-import { scopeTriageSessions, triageForScope } from "../shared/triage.ts";
+import { retainLiveSessions, scopeTriageSessions, triageForScope } from "../shared/triage.ts";
 import type { AgentView, AttentionTriageSnapshot, SessionAttentionView, WorkstreamView } from "../shared/types.ts";
 import { SearchTriageView } from "../web/src/SearchTriage.tsx";
 import { createLatestOnly, nextFetchDelay } from "../web/src/latestOnly.ts";
@@ -127,6 +127,24 @@ describe("triageForScope", () => {
 
     // Full snapshot input is not mutated.
     expect(fullWorking.bySessionId["orphan-done"]!.turnInProgress).toBe(true);
+  });
+
+  it("retains a newly indexed orphan introduced by SSE alone when it clears before the next full fetch", () => {
+    const cachedFull = tri("r1", [s("a", "clear")]);
+    // r2: SSE introduces a brand-new unread orphan "sse-only" that was not in cachedFull.
+    const liveR2 = slimTriageForWire(tri("r2", [s("a", "clear"), s("sse-only", "unread")]));
+    const retained = retainLiveSessions(cachedFull, liveR2);
+    expect(retained).not.toBe(cachedFull);
+    expect(ids(triageForScope(liveR2, retained, "all"))).toEqual(["a", "sse-only"]);
+
+    // r3: "sse-only" is marked read and omitted from slim SSE before GET /api/triage finishes.
+    const liveR3 = slimTriageForWire(tri("r3", [s("a", "clear"), s("sse-only", "clear")]));
+    expect(ids(liveR3)).toEqual([]);
+    const merged = triageForScope(liveR3, retained, "all")!;
+    expect(ids(merged)).toEqual(["a", "sse-only"]);
+    expect(merged.bySessionId["sse-only"]!.state).toBe("clear");
+    expect(merged.bySessionId["sse-only"]!.unreadCount).toBe(0);
+    expect(resolveSessionDot(merged.bySessionId["sse-only"]!, new Map(), merged, [], NOW).status).toBe("idle");
   });
 
   it("prefers the live entry for a session both hold, and shows a new live session before its fetch", () => {

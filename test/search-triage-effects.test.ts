@@ -2,9 +2,14 @@
 // pending timer cancellation on scope exit and unmount, immediate refetch on return,
 // and in-flight response/error suppression after scope exit, unmount, or superseding fetches.
 
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import type { ReactElement, ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Registry } from "../server/registry.ts";
 import { slimTriageForWire } from "../server/snapshotWire.ts";
+import { TranscriptIndexer } from "../server/transcriptIndexer.ts";
 import type { AgentView, AttentionTriageSnapshot, SessionAttentionView, WorkstreamView } from "../shared/types.ts";
 import { setRuntimeFixtureForTest } from "../web/src/fixtureMode.ts";
 import { TRIAGE_REFETCH_MIN_MS } from "../web/src/latestOnly.ts";
@@ -659,5 +664,167 @@ describe("SearchTriageView runtime effects", () => {
     await flushMicrotasks();
     expect(fetchUrls).toHaveLength(5);
     expect(mounted.postUnmountUpdates).toBe(0);
+  });
+
+  it("keeps a newly indexed orphan introduced by SSE alone visible when it clears before the next full fetch", async () => {
+    const flash = vi.fn();
+    const fullR1 = makeFullTriage("r1");
+    const mounted = hookRuntime.mount(SearchTriageView, makeProps(slimTriageForWire(fullR1), flash));
+
+    // Enter "All sessions" and finish initial fetch (does NOT contain "codex:sse-new").
+    setAllSessionsCheckbox(mounted.tree, true);
+    vi.advanceTimersByTime(0);
+    pendingTriageCalls[0]!.resolve(jsonResponse(fullR1));
+    await flushMicrotasks();
+    expect(collectText(mounted.tree)).toContain("Indexed sessions (2)");
+    expect(collectText(mounted.tree)).not.toContain("codex:sse-new");
+
+    // SSE r2 introduces "codex:sse-new" as unread while refetch is throttled.
+    vi.advanceTimersByTime(1000);
+    const sseR2 = makeFullTriage("r2");
+    sseR2.bySessionId["codex:sse-new"] = sess("codex:sse-new", "unread");
+    sseR2.totalUnread = 2;
+    mounted.rerender(makeProps(slimTriageForWire(sseR2), flash));
+    expect(collectText(mounted.tree)).toContain("Indexed sessions (3)");
+    expect(collectText(mounted.tree)).toContain("codex:sse-new");
+
+    // Before the throttled fetch completes, "codex:sse-new" is marked read -> slim SSE r3 omits it.
+    vi.advanceTimersByTime(500);
+    const sseR3 = makeFullTriage("r3");
+    sseR3.bySessionId["codex:sse-new"] = sess("codex:sse-new", "clear");
+    const slimR3 = slimTriageForWire(sseR3);
+    expect(slimR3.bySessionId["codex:sse-new"]).toBeUndefined();
+    mounted.rerender(makeProps(slimR3, flash));
+
+    // Row introduced by SSE alone must stay visible in All sessions, even if the refetch fails with 503.
+    expect(collectText(mounted.tree)).toContain("Indexed sessions (3)");
+    expect(collectText(mounted.tree)).toContain("codex:sse-new");
+
+    vi.advanceTimersByTime(TRIAGE_REFETCH_MIN_MS);
+    expect(fetchUrls).toHaveLength(2);
+    pendingTriageCalls[1]!.resolve(jsonResponse({ error: "busy" }, false, 503));
+    await flushMicrotasks();
+    expect(collectText(mounted.tree)).toContain("Indexed sessions (3)");
+    expect(collectText(mounted.tree)).toContain("codex:sse-new");
+
+    mounted.unmount();
+  });
+
+  it("refreshes cached orphan freshness and list order when a background-task notification updates an omitted Claude orphan", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "am-triage-orphan-"));
+    try {
+      const reg = new Registry(path.join(dir, "registry.db"));
+      const codexDir = path.join(dir, "codex");
+      const claudeDir = path.join(dir, "claude");
+      fs.mkdirSync(codexDir, { recursive: true });
+      fs.mkdirSync(claudeDir, { recursive: true });
+
+      const tOlder = Date.parse("2026-12-05T10:00:02Z");
+      const tNewer = Date.parse("2026-12-05T10:05:02Z");
+      const tNotif = Date.parse("2026-12-05T10:10:00Z");
+      const tSeen = Date.parse("2026-12-05T11:00:00Z");
+      const tNow = Date.parse("2026-12-05T12:00:00Z");
+
+      const claudeLine = (uuid: string, sessionId: string, role: "user" | "assistant", text: string, ts: string) =>
+        JSON.stringify({
+          type: role,
+          uuid,
+          sessionId,
+          timestamp: ts,
+          message: { role, content: text },
+        });
+
+      const olderFile = path.join(claudeDir, "orphan-older.jsonl");
+      const newerFile = path.join(claudeDir, "orphan-newer.jsonl");
+      fs.writeFileSync(
+        olderFile,
+        [
+          claudeLine("u1", "orphan-older", "user", "Run job", "2026-12-05T10:00:01Z"),
+          claudeLine("a1", "orphan-older", "assistant", "Done", "2026-12-05T10:00:02Z"),
+        ].join("\n") + "\n",
+      );
+      fs.writeFileSync(
+        newerFile,
+        [
+          claudeLine("u2", "orphan-newer", "user", "Check build", "2026-12-05T10:05:01Z"),
+          claudeLine("a2", "orphan-newer", "assistant", "Passed", "2026-12-05T10:05:02Z"),
+        ].join("\n") + "\n",
+      );
+
+      const indexer = new TranscriptIndexer(reg.transcripts, { codexDir, claudeDir, now: () => tNow });
+      await indexer.scanOnce();
+      // Mark older orphan read ahead of tNotif so effectiveSeenAt stays fixed when the notification arrives.
+      reg.transcripts.markRead(
+        [{ sessionId: "claude:orphan-older", displayedHighWaterSeq: 2, markSeenNew: true, seenAt: tSeen }],
+        tSeen,
+      );
+
+      const full1 = reg.transcripts.triageSnapshot([], { now: tNow });
+      expect(full1.bySessionId["claude:orphan-older"]!.freshnessAt).toBe(tOlder);
+      expect(full1.bySessionId["claude:orphan-newer"]!.freshnessAt).toBe(tNewer);
+
+      const flash = vi.fn();
+      const mounted = hookRuntime.mount(SearchTriageView, {
+        workstreams: [],
+        ideas: [],
+        agents: [],
+        triage: slimTriageForWire(full1),
+        now: tNow,
+        flash,
+      });
+
+      setAllSessionsCheckbox(mounted.tree, true);
+      vi.advanceTimersByTime(0);
+      expect(fetchUrls).toHaveLength(1);
+      pendingTriageCalls[0]!.resolve(jsonResponse(full1));
+      await flushMicrotasks();
+
+      const textBefore = collectText(mounted.tree);
+      expect(textBefore.indexOf("claude:orphan-newer")).toBeLessThan(textBefore.indexOf("claude:orphan-older"));
+
+      // Append a Claude background-task notification to the clear, unlinked older orphan.
+      fs.appendFileSync(
+        olderFile,
+        claudeLine(
+          "u3",
+          "orphan-older",
+          "user",
+          "<task-notification>Background task completed</task-notification>",
+          "2026-12-05T10:10:00Z",
+        ) + "\n",
+      );
+      await indexer.scanOnce();
+      const full2 = reg.transcripts.triageSnapshot([], { now: tNow });
+      const slim2 = slimTriageForWire(full2);
+
+      // Still clear, idle, and omitted from slim SSE, yet its freshnessAt and revision advanced.
+      expect(full2.bySessionId["claude:orphan-older"]!.state).toBe("clear");
+      expect(full2.bySessionId["claude:orphan-older"]!.turnInProgress).toBe(false);
+      expect(full2.bySessionId["claude:orphan-older"]!.freshnessAt).toBe(tNotif);
+      expect(slim2.bySessionId["claude:orphan-older"]).toBeUndefined();
+      expect(full2.revision).not.toBe(full1.revision);
+
+      // Slim SSE delivers the new revision -> throttled refetch runs -> list re-sorts older orphan first.
+      mounted.rerender({
+        workstreams: [],
+        ideas: [],
+        agents: [],
+        triage: slim2,
+        now: tNow,
+        flash,
+      });
+      vi.advanceTimersByTime(TRIAGE_REFETCH_MIN_MS);
+      expect(fetchUrls).toHaveLength(2);
+      pendingTriageCalls[1]!.resolve(jsonResponse(full2));
+      await flushMicrotasks();
+
+      const textAfter = collectText(mounted.tree);
+      expect(textAfter.indexOf("claude:orphan-older")).toBeLessThan(textAfter.indexOf("claude:orphan-newer"));
+      expect(flash).not.toHaveBeenCalled();
+
+      mounted.unmount();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

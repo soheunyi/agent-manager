@@ -3,7 +3,7 @@
 // reads it directly. Only the bytes sent to clients are reduced.
 
 import type http from "node:http";
-import { TRIAGE_DELTA_PARAM, TRIAGE_OMITTED_KEY } from "../shared/wireFrame.ts";
+import { TRIAGE_DELTA_PARAM, TRIAGE_LAST_INDEXED_AT_KEY, TRIAGE_OMITTED_KEY } from "../shared/wireFrame.ts";
 import type { AttentionTriageSnapshot, SessionAttentionView, Snapshot } from "../shared/types.ts";
 
 /**
@@ -28,11 +28,17 @@ export function snapshotForWire(snapshot: Snapshot): Snapshot {
   return snapshot.triage ? { ...snapshot, triage: slimTriageForWire(snapshot.triage) } : snapshot;
 }
 
+/** Strips `lastIndexedAt` so idle index scans never look like a session-map change. */
+function wireTriageContent(triage: AttentionTriageSnapshot): Omit<AttentionTriageSnapshot, "lastIndexedAt"> {
+  const { lastIndexedAt: _lastIndexedAt, ...content } = triage;
+  return content;
+}
+
 /**
- * Stable change-detection signature for the refresh-to-SSE broadcast gate (excluding `generatedAt`
- * and `usage`, which refresh independently). Includes the slim wire triage (covering `revision`,
- * `lastIndexedAt`, `indexing`, counts, and per-agent/session `freshnessAt`) so a `lastIndexedAt`-only
- * advance pushes to connected SSE clients instead of lagging behind `GET /api/snapshot`.
+ * Stable change-detection signature for the refresh-to-SSE broadcast gate (excluding `generatedAt`,
+ * `usage`, and `triage.lastIndexedAt`). Excludes `lastIndexedAt` so periodic no-op index scans do
+ * not broadcast snapshots on an idle installation; includes all other slim wire triage fields
+ * (revision, indexing, counts, byAgentKey, and slim bySessionId including freshnessAt).
  */
 export function snapshotBroadcastSignature(snapshot: Snapshot, remoteInventorySig: unknown): string {
   return JSON.stringify({
@@ -48,7 +54,7 @@ export function snapshotBroadcastSignature(snapshot: Snapshot, remoteInventorySi
     boardTopics: snapshot.boardTopics,
     remoteInventory: remoteInventorySig,
     todoCounts: snapshot.todoCounts,
-    triage: snapshot.triage ? slimTriageForWire(snapshot.triage) : null,
+    triage: snapshot.triage ? wireTriageContent(slimTriageForWire(snapshot.triage)) : null,
     peerEdgeCounts: snapshot.peerEdgeCounts,
     peerHeldExchanges: snapshot.peerHeldExchanges ?? [],
   });
@@ -63,9 +69,10 @@ export function snapshotBroadcastSignature(snapshot: Snapshot, remoteInventorySi
 const deltaClients = new WeakSet<http.ServerResponse>();
 
 /**
- * Serialized slim wire `triage` payload each delta-enabled SSE connection last received in full.
- * Comparing the full wire triage JSON (not `triage.revision` alone) guarantees that fields excluded
- * from the revision hash (such as `lastIndexedAt` and `freshnessAt`) are never masked by omission.
+ * Serialized slim wire `triage` content (excluding `lastIndexedAt`) each delta-enabled SSE
+ * connection last received in full. Comparing all session/agent fields ensures `freshnessAt`
+ * changes under a fixed revision still send full triage, while `lastIndexedAt`-only advances ride
+ * along in `triageLastIndexedAt` on omission frames without resending unchanged session maps.
  */
 const sentWireTriage = new WeakMap<http.ServerResponse, string>();
 
@@ -80,9 +87,9 @@ export function writeSnapshotFrame(res: http.ServerResponse, snapshot: Snapshot)
 
 /**
  * Sends a snapshot to each connection. A client that opted in (`triageDelta=1`) receives the slim
- * wire triage, or `triageOmitted` when its serialized slim wire triage is unchanged (see
- * shared/wireFrame.ts). Clients that did not opt in always receive the complete unslimmed snapshot.
- * Each frame variant is serialized at most once per broadcast.
+ * wire triage, or `triageOmitted` (plus `triageLastIndexedAt` when present) when its serialized
+ * slim wire triage content is unchanged (see shared/wireFrame.ts). Clients that did not opt in
+ * always receive the complete unslimmed snapshot. Each frame variant is serialized at most once.
  */
 export function broadcastSnapshot(clients: Iterable<http.ServerResponse>, snapshot: Snapshot): void {
   let legacyFull: string | undefined;
@@ -96,7 +103,7 @@ export function broadcastSnapshot(clients: Iterable<http.ServerResponse>, snapsh
     if (slimComputed) return;
     slimComputed = true;
     slimWire = snapshotForWire(snapshot);
-    slimTriageKey = slimWire.triage !== undefined ? JSON.stringify(slimWire.triage) : undefined;
+    slimTriageKey = slimWire.triage !== undefined ? JSON.stringify(wireTriageContent(slimWire.triage)) : undefined;
   };
 
   for (const res of clients) {
@@ -109,8 +116,12 @@ export function broadcastSnapshot(clients: Iterable<http.ServerResponse>, snapsh
     const revision = slimWire!.triage?.revision;
     if (revision !== undefined && slimTriageKey !== undefined && sentWireTriage.get(res) === slimTriageKey) {
       if (slimOmitted === undefined) {
-        const { triage: _triage, ...rest } = slimWire!;
-        slimOmitted = frameOf({ ...rest, [TRIAGE_OMITTED_KEY]: revision });
+        const { triage, ...rest } = slimWire!;
+        slimOmitted = frameOf({
+          ...rest,
+          [TRIAGE_OMITTED_KEY]: revision,
+          [TRIAGE_LAST_INDEXED_AT_KEY]: triage!.lastIndexedAt,
+        });
       }
       res.write(slimOmitted);
       continue;

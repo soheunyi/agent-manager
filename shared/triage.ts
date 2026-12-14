@@ -311,6 +311,33 @@ function clearOmittedSession(att: SessionAttentionView): SessionAttentionView {
 }
 
 /**
+ * Records any `bySessionId` entries present in `live` into `cached` while "All sessions" is open,
+ * so a newly indexed session introduced by SSE alone stays visible (with stale flags cleared by
+ * `triageForScope`) if it clears before the next `GET /api/triage` response arrives.
+ * Returns `cached` unchanged when `live` adds no new session IDs.
+ */
+export function retainLiveSessions(
+  cached: AttentionTriageSnapshot | null,
+  live: AttentionTriageSnapshot | undefined,
+): AttentionTriageSnapshot | null {
+  if (!live) return cached;
+  const liveEntries = Object.entries(live.bySessionId);
+  if (liveEntries.length === 0) return cached;
+  if (!cached) {
+    return { ...live, bySessionId: { ...live.bySessionId } };
+  }
+  let missing = false;
+  for (const [sid] of liveEntries) {
+    if (!(sid in cached.bySessionId)) {
+      missing = true;
+      break;
+    }
+  }
+  if (!missing) return cached;
+  return { ...cached, bySessionId: { ...cached.bySessionId, ...live.bySessionId } };
+}
+
+/**
  * Triage for the Search & Triage list. The live snapshot carries a slim `bySessionId`
  * (server/snapshotWire.ts). "All sessions" lists every indexed session, so it adds the sessions of
  * the full triage (`GET /api/triage`) once fetched. The live entry wins when both have a session.

@@ -17,7 +17,7 @@ import { Registry } from "../server/registry.ts";
 import { broadcastSnapshot, handleSnapshotRoute, snapshotBroadcastSignature } from "../server/snapshotWire.ts";
 import { TranscriptIndexer } from "../server/transcriptIndexer.ts";
 import type { AgentView, Snapshot } from "../shared/types.ts";
-import { TRIAGE_DELTA_PARAM, TRIAGE_OMITTED_KEY, type WireFrame } from "../shared/wireFrame.ts";
+import { TRIAGE_DELTA_PARAM, TRIAGE_LAST_INDEXED_AT_KEY, TRIAGE_OMITTED_KEY, type WireFrame } from "../shared/wireFrame.ts";
 import { applyWireFrame } from "../web/src/api.ts";
 
 interface Stream {
@@ -211,13 +211,14 @@ describe("SSE wire triage regressions", () => {
     expect(page?.triage?.byAgentKey["agy-app:chat-1"]?.freshnessAt).toBe(t2);
   });
 
-  it("refresh-to-stream gate pushes when only lastIndexedAt advances with identical agents and revision", async () => {
+  it("suppresses broadcasts on idle index passes for both client modes and carries fresh lastIndexedAt on delta omission frames", async () => {
     const dir = makeTmpDir();
     const reg = new Registry(path.join(dir, "registry.db"));
     const codexDir = path.join(dir, "codex");
     const claudeDir = path.join(dir, "claude");
-    fs.mkdirSync(codexDir, { recursive: true });
+    fs.mkdirSync(path.join(codexDir, "2026", "12", "05"), { recursive: true });
     fs.mkdirSync(claudeDir, { recursive: true });
+    fs.writeFileSync(path.join(codexDir, "2026", "12", "05", "rollout-idle.jsonl"), codexRollout("orphan-idle-1"));
 
     const indexer = new TranscriptIndexer(reg.transcripts, { codexDir, claudeDir });
     await indexer.scanOnce();
@@ -225,7 +226,7 @@ describe("SSE wire triage regressions", () => {
     const t1 = 1_800_000_000_000;
     const agents = [makeAgent("a1", "agy-app:chat-1", t1)];
     const triage1 = reg.transcripts.triageSnapshot(agents);
-    current = { generatedAt: t1, agents, triage: triage1 } as unknown as Snapshot;
+    current = { generatedAt: t1, agents, workstreams: [], triage: triage1 } as unknown as Snapshot;
 
     // Mirror server/main.ts refresh gate state.
     let snapshotBody = snapshotBroadcastSignature(current, null);
@@ -238,28 +239,44 @@ describe("SSE wire triage regressions", () => {
       return true;
     };
 
-    const stream = await connect(`/api/events?token=tok&${TRIAGE_DELTA_PARAM}=1`);
-    await waitForClients(1);
-    let page: Snapshot | null = applyWireFrame(JSON.stringify(await stream.next()), null);
-    expect(page?.triage?.lastIndexedAt).toBe(triage1.lastIndexedAt);
+    const legacy = await connect("/api/events?token=tok");
+    const delta = await connect(`/api/events?token=tok&${TRIAGE_DELTA_PARAM}=1`);
+    await waitForClients(2);
 
-    // Advance ONLY lastIndexedAt (identical agents, identical revision).
+    const legacyFirst = await legacy.next();
+    let deltaPage: Snapshot | null = applyWireFrame(JSON.stringify(await delta.next()), null);
+    expect(legacyFirst.triage?.lastIndexedAt).toBe(triage1.lastIndexedAt);
+    expect(deltaPage?.triage?.lastIndexedAt).toBe(triage1.lastIndexedAt);
+
+    // Idle no-op scan advances ONLY lastIndexedAt: broadcast gate must stay closed for BOTH clients.
     await new Promise((r) => setTimeout(r, 15));
     await indexer.scanOnce();
     const triage2 = reg.transcripts.triageSnapshot(agents);
     expect(triage2.revision).toBe(triage1.revision);
     expect(triage2.lastIndexedAt).not.toBe(triage1.lastIndexedAt);
 
-    expect(publishIfChanged({ generatedAt: t1 + 1000, agents, triage: triage2 } as unknown as Snapshot)).toBe(true);
-    const frame2 = await stream.next();
-    expect(TRIAGE_OMITTED_KEY in frame2).toBe(false);
-    page = applyWireFrame(JSON.stringify(frame2), page);
-    const freshSnapshot = (await (await fetch(`http://127.0.0.1:${port}/api/snapshot`)).json()) as Snapshot;
-    expect(page?.triage?.lastIndexedAt).toBe(freshSnapshot.triage?.lastIndexedAt);
-    expect(page?.triage?.lastIndexedAt).toBe(triage2.lastIndexedAt);
+    expect(publishIfChanged({ generatedAt: t1 + 1000, agents, workstreams: [], triage: triage2 } as unknown as Snapshot)).toBe(false);
 
-    // Refresh with only generatedAt changed (same agents, same triage/lastIndexedAt) must be gated out.
-    expect(publishIfChanged({ generatedAt: t1 + 2000, agents, triage: triage2 } as unknown as Snapshot)).toBe(false);
+    // Next real non-triage change opens the gate: legacy gets full snapshot, delta gets omission frame with fresh lastIndexedAt (no session maps resent).
+    const nextWorkstreams = [{ id: "ws-1", name: "Updated", mainId: null, threadIds: [] }];
+    expect(
+      publishIfChanged({ generatedAt: t1 + 2000, agents, workstreams: nextWorkstreams, triage: triage2 } as unknown as Snapshot),
+    ).toBe(true);
+
+    const legacyNext = await legacy.next();
+    const deltaNext = await delta.next();
+    expect(legacyNext.triage?.lastIndexedAt).toBe(triage2.lastIndexedAt);
+    expect(legacyNext.triage?.bySessionId["codex:orphan-idle-1"]).toBeDefined();
+
+    expect("triage" in deltaNext).toBe(false);
+    expect(deltaNext[TRIAGE_OMITTED_KEY]).toBe(triage2.revision);
+    expect(deltaNext[TRIAGE_LAST_INDEXED_AT_KEY]).toBe(triage2.lastIndexedAt);
+    deltaPage = applyWireFrame(JSON.stringify(deltaNext), deltaPage);
+
+    const freshSnapshot = (await (await fetch(`http://127.0.0.1:${port}/api/snapshot`)).json()) as Snapshot;
+    expect(deltaPage?.triage?.lastIndexedAt).toBe(freshSnapshot.triage?.lastIndexedAt);
+    expect(deltaPage?.triage?.lastIndexedAt).toBe(triage2.lastIndexedAt);
+    expect(TRIAGE_LAST_INDEXED_AT_KEY in (deltaPage as object)).toBe(false);
   });
 
   it("preserves full unslimmed payloads (including indexed clear orphans) on GET /api/snapshot and legacy SSE without triageDelta=1", async () => {

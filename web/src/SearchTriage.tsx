@@ -11,7 +11,7 @@ import type {
   TranscriptSearchHit,
   WorkstreamView,
 } from "../../shared/types.ts";
-import { ideaChatAgentKeys, scopeTriageSessions, triageForScope, type TriageScope } from "../../shared/triage.ts";
+import { ideaChatAgentKeys, retainLiveSessions, scopeTriageSessions, triageForScope, type TriageScope } from "../../shared/triage.ts";
 import { resolveSessionDot, type DotStatus, type ResolvedDot } from "../../shared/statusDot.ts";
 import { StatusDot } from "./StatusDot.tsx";
 import { markTriageRead, readTranscriptHistory, readTriage, searchTranscripts } from "./api.ts";
@@ -111,6 +111,10 @@ export function SearchTriageView({ workstreams, agents, triage: liveTriage, now,
     setFullTriage(null);
     lastStartAt.current = 0;
   }, [scope]);
+  useEffect(() => {
+    if (scope !== "all" || !liveTriage) return;
+    setFullTriage((prev) => retainLiveSessions(prev, liveTriage));
+  }, [scope, liveTriage, fullTriage]);
   useEffect(() => {
     if (scope !== "all") return;
     if (timerIsRetry.current) {
