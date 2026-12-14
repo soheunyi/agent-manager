@@ -102,18 +102,39 @@ flag and use the approved hub service restart procedure.
 Add `--desktop` on the laptop to read recent Codex, Claude and Antigravity
 sessions locally. Reports include provider, session ID, status and a revision
 digest. Titles, worktree paths, drafts, transcripts and model settings stay
-local. Up to 256 agents fit in a poll, with panes first and recent top-level
-desktop chats next. Open uses the laptop's native provider link. The current
+local. Each poll takes up to 256 agents in pane order, filling any remaining
+slots with the most recent top-level desktop chats. Repeated desktop
+provider and session pairs are omitted because the local target is ambiguous.
+Open uses the laptop's native provider link. The current
 Antigravity integration supports Open only.
 
-For Codex and Claude use the matching laptop inbox hook from this revision.
+For Codex and Claude, install the matching inbox hook on the laptop from
+a **full checkout** at the commit named in the release's REVISION file.
+The hub archive omits the skill installer and hook. Use Node 24.2 or newer
+and run the following in a permanent laptop checkout after opening the
+desired desktop apps at least once.
+
+```sh
+npm ci
+npm run skill:install
+npm run skill:status
+```
+
+The installer also links the Agent Manager skill, configures the Claude
+status line if available and installs the Antigravity plugin if present.
+Check that UserPromptSubmit is installed for each app and PostToolUse for
+Codex. Restart the apps and review any Codex trust prompt. Keep the checkout
+in place because the hooks reference its absolute path.
+
 The node first tries direct delivery to a loaded Codex session. If the owner
 is unavailable, or for Claude sessions with a known CLI ID, a private local
 buffer holds the instruction for the session's prompt hook. A wake carries
 no instruction text. The phone distinguishes buffered messages from submitted
 commands. The hook can consume messages once, for up to 24 hours. Expiration
 is checked on pickup and old entries are purged on the next write. No offline
-registry is created.
+registry is created. A failure to prepare the local buffer before insertion
+reports `failed`. If submission may already have happened, the receipt says
+`uncertain`. Check the destination before retrying.
 
 Machine-key rehearsals are deliberately separate from startup. On the laptop
 run `node scripts/check-machine-migration.ts laptop` to create synthetic agents
@@ -156,3 +177,6 @@ The node caps reports at 1 MiB. When necessary it omits whole optional
 summaries and then approval prompts, keeping identities and receipts.
 An omitted prompt has no approval button. A stale report or database
 read failure does not clear a previously notified attention episode.
+Disabling hub control retires machine alerts silently at the next refresh
+with notifications enabled. After re-enabling control, fresh reports can
+alert again. Local unread and job alerts are independent of this setting.

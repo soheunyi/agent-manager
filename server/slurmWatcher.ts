@@ -27,6 +27,10 @@ const day = 86400000;
 const terminal = new Set(["BOOT_FAIL", "CANCELLED", "COMPLETED", "DEADLINE", "FAILED",
   "NODE_FAIL", "OUT_OF_MEMORY", "PREEMPTED", "REVOKED", "TIMEOUT", "SPECIAL_EXIT"]);
 
+// An attempt can end without the job ending. Retain these records across
+// restarts, but wait for a definitive outcome before notifying the user.
+const requeueable = new Set(["PREEMPTED", "SPECIAL_EXIT", "BOOT_FAIL", "NODE_FAIL"]);
+
 // Slurm can compress pending array indices, including steps, comma-separated
 // ranges and a concurrency cap. Keep the identifier intact rather than expanding it.
 const jobId = /^\d+(?:[_+]\d+|_\[\d+(?:-\d+(?::\d+)?)?(?:,\d+(?:-\d+(?::\d+)?)?)*(?:%\d+)?\])?$/;
@@ -88,7 +92,8 @@ export class SlurmWatcher {
     this.dir = dir;
     this.poll = poll;
     for (const { alias, fingerprint } of clusters) {
-      if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(alias) || this.logs.has(alias) ||
+      if (typeof alias !== "string" || typeof fingerprint !== "string" ||
+          !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(alias) || this.logs.has(alias) ||
           !/^SHA256:[A-Za-z0-9+/]{43}$/.test(fingerprint)) throw new Error("Invalid or duplicate cluster");
       const file = this.file(alias);
       const log: ClusterLog = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) :
@@ -133,9 +138,13 @@ export class SlurmWatcher {
         const { queue, ended } = parsePoll(result);
         const now = Date.now();
         const finished = old.finished.filter(job => now - job.receivedAt < 2 * day);
-        const known = new Set(finished.map(job => job.id + ":" + job.end));
+        // Slurm timestamps have second precision. An attempt must not mask
+        // a definitive outcome reported for the same second.
+        const identity = (job: Job & { end: string }) =>
+          job.id + ":" + job.end + (requeueable.has(job.state) ? ":" + job.state : "");
+        const known = new Set(finished.map(identity));
         for (const job of ended) {
-          const key = job.id + ":" + job.end;
+          const key = identity(job);
           if (!known.has(key)) finished.push({ ...job, receivedAt: now });
           known.add(key);
         }
@@ -160,7 +169,7 @@ export class SlurmWatcher {
     const result: HostEventAlertInput[] = [];
     for (const [alias, log] of this.logs) {
       for (const job of log.finished) {
-        if (!Number.isFinite(job?.receivedAt) || now - job.receivedAt >= day) continue;
+        if (requeueable.has(job.state) || !Number.isFinite(job?.receivedAt) || now - job.receivedAt >= day) continue;
         result.push({
           machineId: alias, eventCode: "job_" + job.id + "_" + job.end,
           category: job.state === "COMPLETED" ? "Job completed" : "Job ended: " + job.state,
