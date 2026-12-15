@@ -74,7 +74,7 @@ export async function desktopCommand(command: HubCommand, views: AgentView[]): P
   }
 }
 
-export async function desktopPeerMail(mail: HubPeerMessage, views: AgentView[], file = peerMailFile): Promise<HubReceipt> {
+export async function desktopPeerMail(mail: HubPeerMessage, views: AgentView[], file = peerMailFile, scope?: string): Promise<HubReceipt> {
   const targets = views.filter(view => desktopReport(view)?.pane === mail.pane);
   const target = targets.length === 1 ? targets[0] : undefined;
   if (!target?.app || (target.source !== "claude-app" && target.source !== "codex-app")) return { id: mail.id, result: "stale" };
@@ -85,7 +85,8 @@ export async function desktopPeerMail(mail: HubPeerMessage, views: AgentView[], 
   const chain = mail.chain && !mail.noReply ? " (exchange " + mail.chain + ")" : "";
   const text = `[Agent Manager] [${label}] from "${mail.sourceName}" (idea ${mail.sourceIdea})${chain}: ${mail.text}`;
   try {
-    const seq = bufferMail(app, hookSession, "peer:" + mail.id, text, file);
+    const command = scope ? "peer:" + scope + ":" + mail.id : "peer:" + mail.id;
+    const seq = bufferMail(app, hookSession, command, text, file);
     if (seq !== null && mail.wake) {
       try { await wakeBufferedPeerMail(app, target.app.id, hookSession); }
       catch { /* Mail stays available for hook pickup. */ }
