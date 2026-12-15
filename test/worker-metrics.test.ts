@@ -143,3 +143,42 @@ it("censors an interrupted observer without disrupting the next assignment", () 
   metrics.refresh(tick(160, a));
   expect(latest().state).toBe("working");
 });
+
+it("ignores a pre-assignment refresh and a slow poll finishing after a newer working sample", () => {
+  const a = worker(), m = new WorkerMetrics();
+  const pre = m.beginPoll();
+  m.assigned(a, "workstream", "idea", 101);
+  m.refresh(tick(100), pre);
+  const slow = m.beginPoll();
+  m.refresh(tick(120, a), m.beginPoll());
+  m.record("claude", sid, claude(125), 126);
+  m.refresh(tick(115), slow);
+  m.interrupt(pre);
+  m.refresh(tick(200, { ...a, status: "done" }));
+  expect(m.report().rows[0]).toMatchObject({ state: "quiet", observedWorkingMs: 80, sessionSample: { at: 125 } });
+});
+
+it("accepts registry-verified Codex IDs without a raw hook but refuses conflicting raw values", () => {
+  const a = worker("codex");
+  a.herdr!.agentSession = null;
+  const m = new WorkerMetrics();
+  m.assigned(a, "workstream", "idea", 110);
+  m.refresh(tick(115, a));
+  expect(m.report().rows[0]?.state).toBe("working");
+  a.herdr!.agentSession = "conflicting";
+  m.refresh(tick(130, a));
+  expect(m.report().rows[0]?.state).toBe("unverified");
+});
+
+it.each(["pane", "agent", "ambiguous", "late"])("does not adopt an unsafe late session on %s drift", change => {
+  const a = worker();
+  const m = new WorkerMetrics();
+  const unknown = { ...a, session: null, sessionUnknown: true, herdr: { ...a.herdr!, agentSession: null } };
+  m.assigned(unknown, "workstream", "idea", 110);
+  m.refresh(tick(115, unknown));
+  expect(m.report().rows[0]?.state).toBe("waiting");
+  if (change === "pane") a.herdr!.paneId = "other";
+  if (change === "agent") a.id = "other";
+  m.refresh(tick(change === "late" ? 30110 : 120, a, ...(change === "ambiguous" ? [{ ...a, id: "B" }] : [])));
+  expect(m.report().rows[0]?.state).toBe("unverified");
+});

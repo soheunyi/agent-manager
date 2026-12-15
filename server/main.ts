@@ -268,6 +268,7 @@ const dispatchRuntime = createDispatchRuntime({
 });
 
 async function refresh(): Promise<void> {
+  const poll = workerMetrics.beginPoll();
   const now = Date.now();
   // Workstream threads are read even past the age limit; this is a short list of IDs per source.
   let keep = new Map<string, Set<string>>();
@@ -424,9 +425,9 @@ async function refresh(): Promise<void> {
   };
   snapshot = next;
   try {
-    workerMetrics.refresh(next);
+    workerMetrics.refresh(next, poll);
   } catch {
-    workerMetrics.interrupt();
+    workerMetrics.interrupt(poll);
   }
   await dispatchRuntime.syncLiveLaunchArgs(next, rawHerdrAgents).catch(() => undefined);
   notifyAuth(next);

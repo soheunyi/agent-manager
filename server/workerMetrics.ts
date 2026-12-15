@@ -57,17 +57,28 @@ interface Observation {
 interface Binding {
   observation: Observation;
   pane: string;
-  session: string;
+  session: string | null;
+  order: number;
   idea: string;
 }
 
 function session(a: AgentView) {
   const id = a.session?.id;
+  const raw = a.stopped?.agentSession ?? a.herdr?.agentSession;
   return a.source === "herdr" && !a.sessionUnknown && id && a.session?.product === herdrProduct(a.kind) &&
-    id === (a.stopped?.agentSession ?? a.herdr?.agentSession) ? a.kind + ":" + id : null;
+    (id === raw || (a.kind === "codex" && raw == null)) ? a.kind + ":" + id : null;
+}
+
+function unbound(a: AgentView) {
+  return a.source === "herdr" && !a.session && a.herdr?.agentSession == null && !a.stopped;
 }
 
 export class WorkerMetrics {
+  private order = 0;
+
+  /** Capture before async collection. Delivery order and wall-clock order are independent. */
+  beginPoll() { return ++this.order; }
+
   private readonly rows: Observation[] = [];
   private readonly active = new Map<string, Binding>();
   private readonly sessions = new Map<string, Binding>();
@@ -78,7 +89,7 @@ export class WorkerMetrics {
     b.observation.state = state;
     if (state === "gap" || state === "unverified") b.observation.sessionSample = null;
     this.active.delete(b.observation.agentId);
-    this.sessions.delete(b.session);
+    if (b.session && this.sessions.get(b.session) === b) this.sessions.delete(b.session);
   }
 
   assigned(a: AgentView, workstreamId: string, idea: string, now: number): void {
@@ -95,23 +106,23 @@ export class WorkerMetrics {
     }
     const pane = livePaneOf(a);
     const sid = session(a);
-    if (!a.id || !pane || !sid) { observation.state = "unverified"; return; }
-    const other = this.sessions.get(sid);
+    if (!a.id || !pane || (!sid && !unbound(a))) { observation.state = "unverified"; return; }
+    const other = sid && this.sessions.get(sid);
     if (other) {
       this.close(other, "unverified");
       observation.state = "unverified";
       return;
     }
-    const binding = { observation, pane, session: sid, idea };
+    const binding = { observation, pane, session: sid, idea, order: ++this.order };
     this.active.set(a.id, binding);
-    this.sessions.set(sid, binding);
+    if (sid) this.sessions.set(sid, binding);
   }
 
-  interrupt(): void {
-    for (const b of this.active.values()) this.close(b, "gap");
+  interrupt(order = this.beginPoll()): void {
+    for (const b of this.active.values()) if (order >= b.order) this.close(b, "gap");
   }
 
-  refresh(s: Snapshot): void {
+  refresh(s: Snapshot, order = this.beginPoll()): void {
     if (!this.active.size) return;
     const now = s.generatedAt;
     const healthy = ["herdr", "registry"].every(source => s.health.some(h => h.source === source && h.ok));
@@ -127,16 +138,35 @@ export class WorkerMetrics {
       }
     }
     for (const b of this.active.values()) {
+      if (order <= b.order) continue;
+      b.order = order;
       const r = b.observation;
       const a = byId.get(r.agentId);
       if (!healthy || now < r.lastSeen || now - r.lastSeen > MAX_GAP_MS) {
         this.close(b, "gap");
         continue;
       }
-      if (!a || session(a) !== b.session || (a.stopped?.paneId ?? livePaneOf(a)) !== b.pane ||
-          a.ideaId !== b.idea || owners.get(b.session) !== 1) {
+      if (!a || a.kind !== r.provider || (a.stopped?.paneId ?? livePaneOf(a)) !== b.pane || a.ideaId !== b.idea ||
+          (!a.stopped && s.agents.some(other => other !== a && livePaneOf(other) === b.pane))) {
         this.close(b, "unverified");
         continue;
+      }
+      const sid = session(a);
+      if (!b.session && unbound(a) && a.dispatch) {
+        r.lastSeen = now;
+        if (a.status === "blocked" || a.status === "stopped") this.close(b, a.status);
+        else if (now - r.assignedAt >= MAX_GAP_MS) this.close(b, "unverified");
+        continue;
+      }
+      if (!sid || owners.get(sid) !== 1 || (b.session && sid !== b.session) ||
+          (this.sessions.has(sid) && this.sessions.get(sid) !== b) ||
+          (!b.session && now - r.assignedAt >= MAX_GAP_MS)) {
+        this.close(b, "unverified");
+        continue;
+      }
+      if (!b.session) {
+        b.session = sid;
+        this.sessions.set(sid, b);
       }
       r.lastSeen = now;
       if (a.stopped || a.status === "stopped") this.close(b, "stopped");
