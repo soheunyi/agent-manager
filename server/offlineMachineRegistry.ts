@@ -1,5 +1,6 @@
 // Offline generations have no current pointer, live opens or automatic promotion.
 // Only accept the out-of-band digest of a successful private backup or generation.
+import { pairOrigins } from "./pairedRegistry.ts";
 import { DatabaseSync } from "node:sqlite";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { installMachineIndexesMemory, migrateMemory } from "../scripts/check-machine-migration.ts";
@@ -51,7 +52,29 @@ function validate(db: DatabaseSync) {
     agents++;
   }
   const reports = db.prepare("SELECT machine,received FROM hub_report_cursors ORDER BY machine").all();
-  return { local: row.local, backup: row.backup, generation: row.generation, parent: row.parent, agents, reports };
+  const paired = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='hub_pair'").get();
+  let supplement: { machine: string; primary: string; secondary: string } | undefined;
+  if (paired) {
+    const entries = db.prepare("SELECT * FROM hub_pair").all();
+    const extra = entries[0];
+    if (entries.length !== 1 || typeof extra?.machine !== "string" || !machineName.test(extra.machine) ||
+        extra.machine === row.local || typeof extra.primary_sha !== "string" || !/^[a-f0-9]{64}$/.test(extra.primary_sha) ||
+        typeof extra.secondary_sha !== "string" || !/^[a-f0-9]{64}$/.test(extra.secondary_sha) ||
+        extra.primary_sha === extra.secondary_sha) throw new Error("Invalid paired origin");
+    supplement = { machine: extra.machine, primary: extra.primary_sha, secondary: extra.secondary_sha };
+    if (db.prepare(`SELECT 1 FROM hub_origin_agents x JOIN agents a ON x.agent_id=a.id
+        WHERE x.machine<>a.machine OR x.machine NOT IN (?,?)`).get(row.local,extra.machine) ||
+        (row.generation === 0 && db.prepare(`SELECT 1 FROM agents a LEFT JOIN hub_origin_agents x ON x.agent_id=a.id
+        WHERE x.agent_id IS NULL`).get()) ||
+        db.prepare(`SELECT 1 FROM messages m LEFT JOIN hub_origin_messages x ON x.message_id=m.id
+        LEFT JOIN hub_origin_agents f ON f.agent_id=m.from_agent_id
+        LEFT JOIN hub_origin_agents t ON t.agent_id=m.to_agent_id
+        WHERE x.machine IS NOT t.machine OR x.machine IS NULL OR
+          (m.from_agent_id IS NOT NULL AND f.machine IS NOT x.machine)`).get())
+      throw new Error("Paired identity or message mismatch");
+  }
+  return { local: row.local, backup: row.backup, generation: row.generation, parent: row.parent, agents, reports,
+    ...(supplement && { supplement }) };
 }
 
 function load(db: DatabaseSync, input: Generation) {
@@ -93,6 +116,22 @@ export function inspectGeneration(input: Generation) {
   return inMemory(db => load(db, input));
 }
 
+// Prepare a fresh generation zero. No existing image, access policy or
+// device store is modified. Both inputs must be the original unsynced images.
+export function pairGenerations(primary: Generation, secondary: Generation, destination: string) {
+  return inMemory(db => inMemory(other => {
+    const a = load(db, primary), b = load(other, secondary);
+    if (a.generation || b.generation || a.reports.length || b.reports.length || a.supplement || b.supplement ||
+        a.backup === b.backup ||
+        db.prepare("SELECT 1 FROM agents WHERE machine<>?").get(a.local) ||
+        other.prepare("SELECT 1 FROM agents WHERE machine<>?").get(b.local))
+      throw new Error("Expected two distinct single-machine generation-zero inputs");
+    db.exec("BEGIN IMMEDIATE");
+    pairOrigins(db, other, a.local, b.local, primary.sha256, secondary.sha256);
+    return commit(db, primary, destination);
+  }));
+}
+
 // Exactly one machine per generation. The caller supplies an already-open
 // device store. Never accept arbitrary observations from a remote endpoint.
 export function syncGeneration(input: Generation, destination: string, devices: HubStore, machine: string) {
@@ -109,15 +148,15 @@ export function syncGeneration(input: Generation, destination: string, devices: 
 // In particular no project paths, titles, findings, mail or grants are seeds.
 export function readDirectorySeed(input: Generation) {
   return inMemory(db => {
-    const { local, generation, reports } = load(db, input);
+    const { local, generation, reports, supplement } = load(db, input);
     if (generation !== 0 || reports.length) throw new Error("Expected an unsynced generation zero");
     const agents = db.prepare(`SELECT id,machine,source,kind,product,external_id,agent_session,pane_id,
         created_at,last_seen_at,ended_at,session_unknown FROM agents`).all();
-    if (agents.some(a => a.machine !== local)) throw new Error("Expected single origin");
+    if (agents.some(a => a.machine !== local && a.machine !== supplement?.machine)) throw new Error("Unexpected origin");
     const keys = db.prepare("SELECT agent_id,machine,local_key,global_key FROM hub_agent_keys").all();
     const status = db.prepare(`SELECT e.agent_id,e.status,e.at FROM agents a JOIN status_events e
       ON e.rowid=(SELECT rowid FROM status_events WHERE agent_id=a.id ORDER BY at DESC,rowid DESC LIMIT 1)`).all();
     const seats = db.prepare(`SELECT id,coordinator_id FROM workstreams WHERE coordinator_id IS NOT NULL`).all();
-    return { local, agents, keys, status, seats };
+    return { local, agents, keys, status, seats, supplement };
   });
 }
