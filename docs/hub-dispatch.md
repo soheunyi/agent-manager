@@ -1,0 +1,98 @@
+# Check a proposed Herdr destination
+
+Run this diagnostic on the destination before considering a CPU task or an emergency relay. It reads the local checkout, a current ownership record and an optional live Herdr pane. It cannot dispatch a worker, send input, change ownership or enable a network listener. The laptop remains the default executor.
+
+## Inputs
+
+Keep the files outside all checkouts. Each file must belong to the current user and have mode 0600. Use a private directory and `umask 077`. Never use a device report or message body as the local configuration. Paths come only from the operator on the destination.
+
+The local binding for a CPU task looks like this. Replace the example values with the registered machine, current identifiers, revision and local paths.
+
+```json
+{
+  "runner": {
+    "machine": "cpu",
+    "enrollment": "11111111-1111-4111-8111-111111111111",
+    "executor": "22222222-2222-4222-8222-222222222222",
+    "herdr": "33333333-3333-4333-8333-333333333333"
+  },
+  "binding": {
+    "machine": "cpu",
+    "role": "cpu",
+    "worktree": "44444444-4444-4444-8444-444444444444",
+    "idea": "55555555-5555-4555-8555-555555555555",
+    "generation": 0,
+    "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "root": "/work/checkouts",
+    "repository": "/work/project",
+    "checkout": {"machine": "cpu", "path": "/work/checkouts/task"},
+    "branch": "codex/task"
+  }
+}
+```
+
+Use a distinct runner identity for each enrollment, executor lifetime and Herdr instance. A changed identity invalidates previous references. The optional session file contains those same four runner fields at top level plus `pane`, `provider` and `session`. The diagnostic reads that exact local pane twice and checks the provider and session both times. With no session file it skips all socket access.
+
+Obtain the owner record from the trusted hub operator over an authenticated channel immediately before the check. The record contains the worktree ID, idea ID, owner, writableMachine, generation and pending fields produced by the relay ownership tool. A fresh CPU checkout needs a dedicated branch and the current status record. For a transferred checkout, supply the current acceptance result including its transfer object. In the local binding use `transferId` in place of `branch` and specify the actual machine and role. The hub role always requires a transfer. A cluster is never an eligible destination.
+
+## Run the check
+
+```sh
+node scripts/check-hub-dispatch.ts local.json owner.json
+node scripts/check-hub-dispatch.ts local.json owner.json session.json
+```
+
+Success returns a short JSON result with `checkOnly` set to true. The repository must contain the linked worktree, and the worktree must be inside the configured root after resolving symlinks. Use a clean, full checkout without an operation in progress. Transferred checkouts also need their detached commit, matching relay ref and original private receipt marker. An older receipt without directory identities requires a fresh, verified receive.
+
+A file can go stale after export. These inputs cannot prove live ownership, user authorization, role eligibility, available capacity or delivery. A future runner must authenticate the grant and recheck ownership and session identity at execution time. Never start a job solely from this diagnostic. No remote action API is enabled by it.
+
+## Local device protocol rehearsal
+
+The private listener supports `POST /device/dispatch/v1` and returns 404 unless an operator explicitly injects a dispatch authority into the store. The server startup path never creates that authority. The read-only phone listener has no dispatch route. There is no live executor, credential installer or network enrollment route in this phase.
+
+The tests create two disposable databases, one for the authority and one for the runner's journal. They provide a trusted approval decision locally and inject a fake runner. To reproduce the checks on the laptop, run
+
+```sh
+npm test -- test/hub-dispatch- test/hub-relay-dispatch.test.ts test/remote-dispatch-checkout.test.ts
+```
+
+Each enrollment is limited to a machine, workstream, CPU or emergency hub role, and specific executor and Herdr instances. The authority stores a hash of the separate runner credential. Requests require the trusted private proxy identity and a dispatch bearer. Browser, reporter and phone credentials cannot claim tasks. A device never supplies a filesystem path, flags, shell command or task brief.
+
+Every request has an operation, a runner reference and a strictly increasing sequence number. A retry uses a fresh sequence and the original task UUID and digest.
+
+| Operation | Effect |
+|---|---|
+| `poll` | Record hub receipt time and return at most one reserved ID and digest. |
+| `claim` | Recheck the reservation and grant. Release the task text once and clear it from the authority record. |
+| `begin` | After local preparation, recheck the exact grant, capacity, coordinator and owner. Deny stale claims after 45 seconds. |
+| `report` | Record a verified start identity, a pre-start rejection or an uncertain outcome. Repeating the same receipt is safe, even after a confirmed stop. |
+
+The policy must compare an independently approved digest, enrollment, current coordinator and generation, remaining workstream capacity, provider eligibility and current ownership under the authority transaction. An emergency hub transfer additionally requires the selected transfer and accepted generation. Ordinary hub jobs, cluster roles and implicit fallback to another machine are excluded.
+
+For the handoff rehearsal, `createRelayAuthority` shares the disposable ownership database with the relay operator. Each decision reads the current owner and checks for pending transfers in the same write transaction. A database trigger blocks a new handoff for that worktree while the dispatch is reserved, claimed, starting, uncertain or started. The guard survives a restart. Other worktrees remain available. This guard applies only to managed dispatches in the same database. The operator still needs to stop any manual editor before a transfer.
+
+The runner records intent before an effect and keeps only the digest, task ID and receipt in its journal. A missing claim reply, an ambiguous start or a revoked in-flight runner keeps the checkout and its capacity reserved until trusted reconciliation. Cancellation before claim can free an unstarted reservation. A failed network call alone never proves a stop. The runner checks both wall time and elapsed time while waiting for permission to start. A clock rollback or a wait of 45 seconds or more leaves the operation uncertain and prevents the start. After an operator confirms a stop, delayed receipts are checked against the state at release. An exact retry can finish without reclaiming capacity or reopening the checkout. Conflicting receipts remain invalid.
+
+## Runner connection
+
+The optional `dispatchTransport` client connects one runner to the existing endpoint. Supply the exact hub DNS name from trusted local configuration, the dedicated dispatch credential and the registered runner identity. Pass the resulting function to `RemoteExecutor.step`. The normal reporter and server startup paths never construct it.
+
+Each operation uses HTTPS on port 8443 and verifies the certificate for that name. Requests and replies are limited to 64 KiB each. A redirect, timeout after ten seconds, wrong sequence, invalid grant or mismatched receipt leaves delivery unconfirmed. The transport never retries on its own. Inspect the authority and journal before resuming. A pending receipt can be reported again without repeating the start.
+
+Run `npm test -- test/hub-dispatch-transport.test.ts` with OpenSSL on the laptop. The test creates a temporary certificate for a loopback server and uses only synthetic grants and a fake executor. No phone or reporter token can replace the dispatch credential.
+
+## Shared worker limit rehearsal
+
+The optional `createSharedDispatchPool` adapter coordinates new local slots with the remote authority on a single disposable ownership database. It adds a local reservation table and indexes there. Existing startup paths never open this adapter. Do not point the rehearsal at a live registry or ownership database.
+
+When the authority and local coordinator share a machine, pass `localCapacityObserver(registry, coordinator, latest)` as the observation callback. Supply the local snapshot after registry reconciliation and session rotation. Its original generation time sets freshness. Never pass a remote inventory or refresh the timestamp on a cached snapshot.
+
+Open dispatch rows may outlive the sessions they describe. The observer reads stable worker IDs and pane assignments without editing history. It excludes an ended row only after a complete, healthy observation shows the pane empty or occupied by another counted worker in that workstream. A replacement that has not been assigned yet blocks new admissions. The observer also checks the registry against every live local Herdr pane. A read-only coordinator can display as stopped while occupying a live pane. Its display status does not change the count. Stopped rows can age out of the visible list without freeing an unresolved reservation.
+
+The observer returns just the IDs and state needed by the pool. A coordinator on a different machine will need its own authenticated inventory with hub receipt times. A partial or unavailable reader must return `undefined`. Observations at least 45 seconds old, future timestamps and mismatched workstreams block admission. A registered worker and a reservation with the same stable agent ID consume one slot. An unassigned or failed occupied pane also counts. A missed heartbeat cannot free a durable reservation.
+
+Use the returned authority for every remote operation. Before a new local pane is allocated, call `reserveLocal` with the workstream UUID and a fresh local operation UUID. Only a true result grants a new slot. A replay cannot authorize another start. A capacity reservation alone grants no task permission or checkout ownership. After the local assignment is visible, bind the reservation to its verified agent ID with `bindLocal`. The ledger retains the IDs already counted at reservation until release. An existing agent cannot stand in for a new allocation. Until binding, a visible worker and its pending reservation can temporarily consume two slots. Keep a reservation through any ambiguous failure. Call `releaseLocal` only after confirming the worker stopped or a start had no effect. A bound worker must also disappear from the current open rows and coordinator reservations before release.
+
+Both sides count under the same writer lock. Pending, started and uncertain remote operations count even when the runner is offline. Claims and starts recheck the total without counting their own reservation twice. Run `npm test -- test/hub-local-capacity.test.ts test/hub-dispatch-capacity.test.ts` on the laptop for the two-connection rehearsal.
+
+A live rollout still needs reviewed approval storage, enrollment, wiring every new local allocation into this admission path, reliable local inventory and reconciliation, verification on the private network and an authorized local executor.

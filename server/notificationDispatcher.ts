@@ -63,6 +63,10 @@ export interface HostEventAlertInput {
 }
 
 export interface ExternalAlertInputs {
+  /** Explicit opt-out, distinct from an unavailable or unreadable device store. */
+  machineControlDisabled?: boolean;
+  unavailableMachines?: ReadonlySet<string>;
+  machineEvents?: readonly { key: string; kind: "blocked" | "unread" }[];
   unreadReplies?: readonly UnreadReplyAlertInput[];
   hostEvents?: readonly HostEventAlertInput[];
 }
@@ -129,6 +133,7 @@ export type ExecFileLike = (
 ) => Promise<{ stdout: string; stderr: string }>;
 
 export interface NotificationDispatcherOptions {
+  hubMode?: boolean;
   store: NotificationStore;
   config?: NotificationConfig;
   env?: NodeJS.ProcessEnv;
@@ -431,6 +436,16 @@ export function extractSnapshotAlertEvents(
     add(buildHostEventAlert(h));
   }
 
+  for (const event of extras?.machineEvents ?? []) {
+    const blocked = event.kind === "blocked";
+    add({
+      episodeKey: "hub:" + event.kind + ":" + event.key,
+      kind: blocked ? "worker_blocked" : "unread_reply",
+      minimalSummary: blocked ? "Agent needs input" : "New unread reply",
+      minimalRecoverySummary: "Agent attention cleared",
+      titleContext: null,
+    });
+  }
   return [...byKey.values()];
 }
 
@@ -496,6 +511,7 @@ function isMacOsDegradationError(message: string, code?: string): string | null 
 }
 
 export class NotificationDispatcher {
+  private readonly hubMode: boolean;
   private readonly store: NotificationStore;
   private readonly config: NotificationConfig;
   private readonly now: () => number;
@@ -510,6 +526,7 @@ export class NotificationDispatcher {
   private stopped = false;
 
   constructor(options: NotificationDispatcherOptions) {
+    this.hubMode = options.hubMode ?? false;
     this.store = options.store;
     this.config = options.config ?? loadNotificationConfig(options.env, options.platform, options.uiBaseUrl);
     this.now = options.now ?? (() => Date.now());
@@ -616,16 +633,20 @@ export class NotificationDispatcher {
     const channels = this.activeChannels();
     if (channels.length === 0) return;
 
-    const candidates = extractSnapshotAlertEvents(snapshot, extras);
+    const candidates = extractSnapshotAlertEvents(snapshot, extras).filter(({ kind }) =>
+      !this.hubMode || kind === "worker_blocked" || kind === "coordinator_blocked" ||
+      kind === "unread_reply" || kind === "host_event");
     const activeByKey = new Map(candidates.map((c) => [c.episodeKey, c]));
 
     const reconcileKinds = new Set<NotificationEventKind>(SNAPSHOT_EVENT_KINDS);
-    if (extras?.unreadReplies !== undefined) reconcileKinds.add("unread_reply");
+    if (extras?.unreadReplies !== undefined || extras?.machineEvents !== undefined || extras?.machineControlDisabled) {
+      reconcileKinds.add("unread_reply");
+    }
     if (extras?.hostEvents !== undefined) reconcileKinds.add("host_event");
 
     for (const channel of channels) {
       try {
-        await this.syncChannel(channel, candidates, activeByKey, reconcileKinds, now);
+        await this.syncChannel(channel, candidates, activeByKey, reconcileKinds, now, extras);
       } catch (err) {
         this.logger.error?.(`notification channel ${channel} sync error:`, this.safeError(err));
       }
@@ -638,11 +659,18 @@ export class NotificationDispatcher {
     activeByKey: ReadonlyMap<string, NotificationAlertCandidate>,
     reconcileKinds: ReadonlySet<NotificationEventKind>,
     now: number,
+    extras?: ExternalAlertInputs,
   ): Promise<void> {
     // 1. Reconcile cleared episodes first (recovery notices).
     const existingActive = this.store.listActive(channel);
     for (const row of existingActive) {
       if (!reconcileKinds.has(row.kind)) continue;
+      // A stale machine or failed database read is not a resolution. Keep
+      // delivered episodes active until a fresh report actually clears them.
+      const machine = /^hub:(?:blocked|unread):machine:([^:]+):/.exec(row.episode_key)?.[1];
+      if (machine) {
+        if (!extras?.machineControlDisabled && (!extras?.machineEvents || extras.unavailableMachines?.has(machine))) continue;
+      } else if (row.kind === "unread_reply" && !extras?.unreadReplies) continue;
       if (activeByKey.has(row.episode_key)) continue;
       await this.handleEpisodeCleared(row, now);
     }
@@ -658,7 +686,7 @@ export class NotificationDispatcher {
       const episodeId = existingAny?.episode_id ?? makeEpisodeId(candidate.episodeKey, now);
       const eventRef = existingAny?.event_ref ?? opaqueEventRef(episodeId);
       const summary = formatNotificationSummary(candidate, eventRef, "alert", this.config.includeTitles);
-      const navigateUrl = buildNotificationNavigateUrl(this.config.uiBaseUrl, eventRef);
+      const navigateUrl = this.hubMode ? this.config.uiBaseUrl : buildNotificationNavigateUrl(this.config.uiBaseUrl, eventRef);
 
       // Per-channel cooldown check (persisted across restarts).
       const lastDelivered = this.store.lastDeliveredAt(channel);
@@ -699,7 +727,7 @@ export class NotificationDispatcher {
 
   private async handleEpisodeCleared(row: NotificationDeliveryRow, now: number): Promise<void> {
     if (row.status === "delivered") {
-      if (!this.isChannelActive(row.channel)) {
+      if (this.hubMode || !this.isChannelActive(row.channel)) {
         this.store.markInactiveCleared(row.id, now);
         return;
       }
@@ -813,7 +841,7 @@ export class NotificationDispatcher {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(new Error(`request timed out after ${this.config.requestTimeoutMs}ms`)), this.config.requestTimeoutMs);
     try {
-      return await this.fetchImpl(url, { ...init, signal: controller.signal });
+      return await this.fetchImpl(url, { ...init, ...(this.hubMode ? { redirect: "error" } : {}), signal: controller.signal });
     } finally {
       clearTimeout(timer);
     }

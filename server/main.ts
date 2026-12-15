@@ -4,6 +4,7 @@
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
+import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import type {
   HandoffRequest,
@@ -119,8 +120,11 @@ import { remoteInventorySignature } from "../shared/remoteHosts.ts";
 import { loadRemoteHostsConfig } from "./remoteHostsConfig.ts";
 import { RemoteHostMonitor } from "./remoteInventory.ts";
 import { handleRemoteInventoryRoute } from "./remoteInventoryRoutes.ts";
+import { connectPeerRelay } from "./hubPeerRelay.ts";
+import { startHubControl } from "./hubControl.ts";
 import { createPhoneProjectionServer, loadPhoneProjectionConfig } from "./phoneServer.ts";
 import { handlePhoneAdminRoute, type PhoneAdminRouteContext } from "./phoneAdminRoutes.ts";
+import { refreshHubAlerts, hubRuntime } from "./hubAlerts.ts";
 import { NotificationDispatcher } from "./notificationDispatcher.ts";
 import { handleNotificationRoute } from "./notificationRoutes.ts";
 
@@ -185,6 +189,17 @@ const remoteMonitor = new RemoteHostMonitor({
 });
 /** Dedicated read-only M4c phone projection listener (strictly disabled by default). */
 const phoneConfig = loadPhoneProjectionConfig(process.env, PORT);
+const hubControl = startHubControl(phoneConfig, registry.phoneCredentials);
+const relayDirectory = path.join(homedir(), ".config", "agent-manager", "hub");
+const peerRelay = connectPeerRelay(registry.getDatabase(), relayDirectory, hubControl?.store);
+registry.peerMailbox.relay = peerRelay;
+// Revocation and expiry must also take effect when no reporter reconnects.
+const relayMaintenance = hubControl && setInterval(() => {
+  try { hubControl.store.expire(Date.now()); }
+  catch { console.warn("Hub message expiry deferred."); }
+  try { peerRelay?.sweep(); }
+  catch { console.warn("Peer enrollment check deferred."); }
+}, 60_000);
 const phoneServer = createPhoneProjectionServer({
   config: phoneConfig,
   credentials: registry.phoneCredentials,
@@ -204,7 +219,10 @@ const experimentLogReader = new ExperimentLogReader({
 });
 
 /** Isolated M3 push notification dispatcher (disabled by default; runs off the 5 s refresh/inbox loop). */
+const hub = hubRuntime(process.env);
 const notificationDispatcher = new NotificationDispatcher({
+  config: hub?.config,
+  hubMode: Boolean(hub),
   store: registry.notifications,
   env: process.env,
   uiBaseUrl: `http://${HOST}:${PORT}`,
@@ -401,7 +419,7 @@ async function refresh(): Promise<void> {
   notifyAuth(next);
   notifyCoordinators(next, now);
   void checkReadOnlyCoordinators(herdrAgents, workstreams, now);
-  notificationDispatcher.scheduleSync(next);
+  notificationDispatcher.scheduleSync(next, refreshHubAlerts(next, hub, hubControl));
   if (raw.health.some((h) => h.source === "herdr" && h.ok)) {
     void dispatchRuntime.onRecoveryRefresh(next).catch(err => console.error("dispatch recovery refresh failed:", err));
     const tabs = await listTabs(null, HERDR_SOCKET).catch(() => []);
@@ -1578,6 +1596,7 @@ watcher.start();
 remoteMonitor.start();
 transcriptIndexer.start(4000, scheduleRefresh);
 notificationDispatcher.start();
+hub?.watcher?.start();
 setInterval(scheduleRefresh, POLL_MS);
 // Keep SSE connections open through idle proxies and browsers.
 setInterval(() => {
@@ -1628,7 +1647,10 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
     watcher.stop();
     remoteMonitor.stop();
     transcriptIndexer.stop();
+    if (relayMaintenance) clearInterval(relayMaintenance);
+    hubControl?.stop();
     void phoneServer?.close();
+    hub?.watcher?.stop();
     notificationDispatcher.stop();
     server.close();
     registry.close();

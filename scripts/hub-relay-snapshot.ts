@@ -1,0 +1,296 @@
+import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { existsSync, linkSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+
+import { uniqueId } from "../shared/hubProtocol.ts";
+
+const maxNewFile = 50_000_000;
+const privateDirectories = new Set([".agent-manager", ".aws", ".codex", ".ssh", ".gnupg", "node_modules"]);
+const privateFilename = /^(?:\.env(?:\..*)?|\.am-token|\.netrc|id_(?:rsa|ecdsa|ed25519|dsa)(?!\.pub$).*|.*\.(?:key|pem|p12|pfx|jks|db|db-journal|db-shm|db-wal))$/i;
+const credentialFiles = new Set([".envrc", ".pgpass", "credentials.json", ".git-credentials", ".npmrc", ".pypirc", ".claude.json"]);
+const privateSubtrees = [
+  ".claude/projects", ".claude/sessions", ".claude/history.jsonl", ".claude/.credentials.json",
+  ".claude/debug", ".claude/session-env", ".claude/settings.local.json", ".claude/file-history",
+  ".docker/config.json", ".kube/config",
+  ".config/agent-manager", ".config/gh/hosts.yml", ".config/git/credentials",
+  ".gemini/antigravity", ".gemini/antigravity-cli", "library/application support/claude/claude-code-sessions",
+];
+const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+type Git = (args: readonly string[], input?: Buffer) => Buffer;
+
+function gitAt(cwd: string, index?: string): Git {
+  // The caller's Git directory and index overrides must never affect this snapshot.
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
+  env.GIT_OPTIONAL_LOCKS = "0";
+  if (index) env.GIT_INDEX_FILE = index;
+  return (args, input) => {
+    const result = spawnSync("git", ["--no-replace-objects", "--literal-pathspecs", "-c", "core.fsmonitor=false", ...args], {
+      cwd, env, input, maxBuffer: 16 * 1024 * 1024, timeout: 60_000, stdio: ["pipe", "pipe", "pipe"],
+    });
+    if (result.error || result.status !== 0) {
+      throw new Error("Git " + args[0] + " failed" + (result.error ? " (" + result.error.message + ")" : "."));
+    }
+    return result.stdout;
+  };
+}
+
+function line(git: Git, ...args: string[]) {
+  return decoder.decode(git(args)).replace(/\r?\n$/, "");
+}
+
+function list(output: Buffer) {
+  if (!output.length) return [];
+  const fields = decoder.decode(output).split("\0");
+  if (fields.pop() !== "") throw new Error("Expected a NUL-terminated Git path list.");
+  return fields;
+}
+
+function pathsInput(paths: string[]) {
+  return Buffer.from(paths.join("\0") + "\0");
+}
+
+function inside(root: string, path: string) {
+  const rest = relative(root, path);
+  return rest !== ".." && !rest.startsWith("../") && !isAbsolute(rest);
+}
+
+function skipPrivate(path: string) {
+  const parts = path.toLowerCase().split("/");
+  const name = parts.at(-1) ?? "";
+  const bounded = "/" + parts.join("/") + "/";
+  return (parts.length > 1 && (parts[0] === "dist" || parts[0] === "dist-fixture"))
+    || privateFilename.test(name) || credentialFiles.has(name) || parts.some(part => privateDirectories.has(part))
+    || privateSubtrees.some(subtree => bounded.includes("/" + subtree + "/"));
+}
+
+type Candidate = {
+  path: string;
+  change: "add" | "update" | "delete";
+  fingerprint?: string;
+  skipped?: "private path" | "new file exceeds 50 MB" | "unsupported file type";
+};
+
+function inspect(git: Git, root: string, worktree: Git, base: string): Candidate[] {
+  const changed = list(git(["diff", "--no-ext-diff", "--no-textconv", "--no-renames",
+    "--ignore-submodules=none", "--name-status", "-z"]));
+  const candidates = new Map<string, Candidate["change"]>();
+  for (let i = 0; i < changed.length; i += 2) {
+    const [status, path] = changed.slice(i, i + 2);
+    if (!path || !status || !["M", "T", "D"].includes(status)) throw new Error("Unexpected Git worktree change.");
+    candidates.set(path, status === "D" ? "delete" : "update");
+  }
+  for (const path of list(git(["ls-files", "--others", "--exclude-standard", "-z"]))) {
+    if (!candidates.has(path)) candidates.set(path, "add");
+  }
+
+  // An explicitly staged addition can be ignored in a fresh index. Keep its
+  // on-disk contents if it is still present, including dangling symlinks.
+  const staged = list(worktree(["diff", "--cached", "--diff-filter=A", "--no-renames", "--name-only", "-z", base, "--"]));
+  for (const path of staged) {
+    if (candidates.has(path)) continue;
+    try {
+      const stat = lstatSync(join(root, path), { throwIfNoEntry: false });
+      if (stat && !stat.isDirectory()) candidates.set(path, "add");
+    } catch (error) {
+      // A parent directory from the original index can have become a file.
+      if ((error as NodeJS.ErrnoException).code !== "ENOTDIR") throw error;
+    }
+  }
+
+  return [...candidates.keys()].sort().map(path => {
+    const change = candidates.get(path)!;
+    if (skipPrivate(path)) return { path, change, skipped: "private path" };
+    if (change === "delete") return { path, change };
+    const fullPath = join(root, path);
+    if (!inside(root, fullPath) || !inside(root, realpathSync(dirname(fullPath)))) {
+      throw new Error("A changed path resolves outside the worktree.");
+    }
+    const stat = lstatSync(fullPath, { bigint: true });
+    if (!stat.isFile() && !stat.isSymbolicLink()) return { path, change, skipped: "unsupported file type" };
+    if (change === "add" && stat.size > maxNewFile) return { path, change, skipped: "new file exceeds 50 MB" };
+    return { path, change, fingerprint: [stat.dev, stat.ino, stat.mode, stat.size, stat.mtimeNs, stat.ctimeNs].join(":") };
+  });
+}
+
+function checkWorktree(git: Git) {
+  if (line(git, "config", "--type=bool", "--default=false", "--get", "core.sparseCheckout") === "true") {
+    throw new Error("Relay snapshots require a full checkout.");
+  }
+  if (git(["ls-files", "--unmerged", "-z"]).length ||
+      ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-apply", "rebase-merge", "sequencer"].some(name =>
+        existsSync(line(git, "rev-parse", "--path-format=absolute", "--git-path", name)))) {
+    throw new Error("Finish the Git operation before taking a relay snapshot.");
+  }
+}
+
+export function createRelaySnapshot(cwd: string) {
+  const root = realpathSync(line(gitAt(cwd), "rev-parse", "--show-toplevel"));
+  const worktree = gitAt(root);
+  checkWorktree(worktree);
+  // Codex worktrees may be detached. Give each such snapshot a private
+  // transfer ref without switching the checkout or changing a local ref.
+  const branch = line(worktree, "branch", "--show-current");
+  const relayRef = "refs/relay/" + (branch || "detached-" + randomUUID());
+  const base = line(worktree, "rev-parse", "--verify", "HEAD^{commit}");
+  const temp = mkdtempSync(join(tmpdir(), "am-relay-index-"));
+  try {
+    const git = gitAt(root, join(temp, "index"));
+    git(["read-tree", base]);
+    const candidates = inspect(git, root, worktree, base);
+    const accepted = candidates.filter(candidate => !candidate.skipped);
+    const deletions = accepted.filter(candidate => candidate.change === "delete").map(candidate => candidate.path);
+    const content = accepted.filter(candidate => candidate.change !== "delete").map(candidate => candidate.path);
+    if (deletions.length) git(["update-index", "--force-remove", "-z", "--stdin"], pathsInput(deletions));
+    if (content.length) git(["add", "--force", "--all", "--pathspec-from-file=-", "--pathspec-file-nul"], pathsInput(content));
+
+    const allowed = new Set(accepted.map(candidate => candidate.path));
+    const changed = list(git(["diff", "--cached", "--name-only", "--no-renames", "-z", base]));
+    if (changed.some(path => !allowed.has(path))) throw new Error("Unexpected staged paths in the relay snapshot.");
+    const tree = line(git, "write-tree");
+    git(["read-tree", "--reset", base]);
+    checkWorktree(worktree);
+    if (line(worktree, "rev-parse", "--verify", "HEAD^{commit}") !== base ||
+        line(worktree, "branch", "--show-current") !== branch ||
+        JSON.stringify(inspect(git, root, worktree, base)) !== JSON.stringify(candidates)) {
+      throw new Error("The worktree changed during the snapshot. Retry from a safe point.");
+    }
+
+    const revision = changed.length === 0 ? base : line(git, "-c", "commit.gpgSign=false",
+      "-c", "user.name=Agent Manager Relay", "-c", "user.email=relay@local.invalid",
+      "commit-tree", tree, "-p", base, "-m", "Agent Manager relay snapshot");
+    const skipped = candidates.filter(candidate => candidate.skipped).map(({ path, skipped }) => ({ path, reason: skipped }));
+    return { base, revision, relayRef, changed, skipped };
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+}
+
+const objectId = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
+
+type RelayReceipt = Pick<ReturnType<typeof createRelaySnapshot>, "base" | "revision" | "relayRef" | "changed">;
+
+function relayReceipt(value: unknown): value is RelayReceipt {
+  if (!value || typeof value !== "object") return false;
+  const { base, revision, relayRef, changed } = value as Partial<RelayReceipt>;
+  return typeof base === "string" && objectId.test(base) && typeof revision === "string" && objectId.test(revision)
+    && typeof relayRef === "string" && relayRef.startsWith("refs/relay/")
+    && Array.isArray(changed) && changed.every(path => typeof path === "string");
+}
+
+function verifyRelayReport(git: Git, manifest: unknown): asserts manifest is RelayReceipt {
+  if (!relayReceipt(manifest)) throw new Error("Expected a relay snapshot report.");
+  const { base, revision, relayRef, changed } = manifest;
+  git(["check-ref-format", relayRef]);
+  if (line(git, "rev-parse", "--verify", "--end-of-options", relayRef + "^{commit}") !== revision) {
+    throw new Error("The received relay ref does not match the snapshot report.");
+  }
+  if (revision !== base && line(git, "rev-list", "--parents", "-n", "1", revision) !== revision + " " + base) {
+    throw new Error("The received snapshot is not a single commit on the reported base.");
+  }
+  const actual = list(git(["diff", "--name-only", "--no-renames", "-z", base, revision, "--"])).sort();
+  if (JSON.stringify(actual) !== JSON.stringify([...changed].sort()) || actual.some(skipPrivate)) {
+    throw new Error("The received snapshot has unexpected changed paths.");
+  }
+}
+
+export function receiveRelaySnapshot(cwd: string, manifest: unknown, destination: string, transferId?: string, recover = false) {
+  if (transferId !== undefined && !uniqueId.test(transferId)) throw new Error("Expected a transfer UUID.");
+  const git = gitAt(cwd);
+  verifyRelayReport(git, manifest);
+  const { revision, relayRef } = manifest;
+  const checkout = resolve(destination);
+  const local = gitAt(checkout);
+  if (!recover) {
+    if (existsSync(checkout)) throw new Error("Choose a new relay checkout path.");
+    git(["-c", "core.hooksPath=/dev/null", "worktree", "add", "--detach", "--", checkout, revision]);
+  }
+  const dir = (run: Git, flag: string) => realpathSync(line(run, "rev-parse", "--path-format=absolute", flag));
+  if (dir(local, "--show-toplevel") !== realpathSync(checkout) ||
+      dir(local, "--git-common-dir") !== dir(git, "--git-common-dir") ||
+      dir(local, "--git-dir") === dir(local, "--git-common-dir") ||
+      line(local, "rev-parse", "--abbrev-ref", "HEAD") !== "HEAD" ||
+      line(local, "rev-parse", "--verify", "HEAD") !== revision) {
+    throw new Error("Expected the detached receiving worktree at the reported revision.");
+  }
+  // Git moves private worktree metadata along with a relocated checkout.
+  // Record the original directory identities as well as the logical transfer.
+  const identity = (path: string) => {
+    const real = realpathSync(path);
+    const stat = lstatSync(real, { bigint: true });
+    return { real, device: String(stat.dev), inode: String(stat.ino) };
+  };
+  const worktree = identity(dir(local, "--git-dir"));
+  // --git-path can resolve a final symlink before lstat sees it.
+  const marker = join(worktree.real, "am-relay-receipt");
+  const binding = JSON.stringify({
+    transferId: transferId ?? null, revision, relayRef, base: manifest.base,
+    checkout: identity(checkout), common: identity(dir(local, "--git-common-dir")), worktree,
+  });
+  // Save a private, provisional binding before cleanliness checks. A retry
+  // can finish validation, but only a verified checkout gets a final receipt.
+  const pending = marker + ".pending";
+  let finalize = !recover;
+  if (!recover) {
+    writeFileSync(pending, binding, { mode: 0o600, flag: "wx" });
+  } else {
+    const complete = lstatSync(marker, { throwIfNoEntry: false });
+    const file = complete ? marker : pending;
+    const stat = complete ?? lstatSync(pending, { throwIfNoEntry: false });
+    if (!stat) throw new Error("Missing relay binding. Preserve this checkout and receive into a new directory.");
+    if (!stat.isFile() || stat.uid !== process.getuid?.() || stat.mode & 0o077 || stat.size > 32768 ||
+        readFileSync(file, "utf8") !== binding) {
+      throw new Error("Checkout belongs to another transfer or its location changed.");
+    }
+    finalize = !complete;
+  }
+  checkWorktree(local);
+  // Status can omit tracked edits marked assume-unchanged (lowercase)
+  // or skip-worktree (S). Never clear flags in the operator's checkout.
+  if (list(local(["ls-files", "-v", "-z"])).some(entry => /^[Sa-z] /.test(entry))) {
+    throw new Error("Cannot verify a receiving checkout with hidden index entries.");
+  }
+  if (local(["status", "--porcelain=v1", "--untracked-files=all", "--ignored", "--ignore-submodules=none", "-z"]).length) {
+    throw new Error("The receiving worktree has local changes.");
+  }
+  if (finalize) {
+    linkSync(pending, marker); // Publish atomically without overwriting a concurrent recovery.
+    unlinkSync(pending);
+  }
+  return { checkout, revision, relayRef, ...(transferId && { transferId }) };
+}
+
+function readHandoff() {
+  const value = JSON.parse(readFileSync(0, "utf8"));
+  function field(name: "task" | "done" | "next"): string {
+    const text: unknown = value?.[name];
+    if (typeof text !== "string" || !text.trim()) throw new Error("Expected nonempty handoff field: " + name);
+    return text;
+  }
+  return { task: field("task"), done: field("done"), next: field("next") };
+}
+
+if (import.meta.main) {
+  try {
+    const [command, a, b, extra, transferId] = process.argv.slice(2);
+    const usage = "Usage: node scripts/hub-relay-snapshot.ts [--handoff] [worktree] or {receive|recover} REPORT DESTINATION [repository [transfer-uuid]]";
+    let result;
+    if (command === "receive" || command === "recover") {
+      if (!a || !b || process.argv.length > 7) throw new Error(usage);
+      result = receiveRelaySnapshot(extra ?? process.cwd(), JSON.parse(readFileSync(a, "utf8")), b, transferId, command === "recover");
+    } else if (command === "--handoff") {
+      if (b !== undefined) throw new Error(usage);
+      const handoff = readHandoff();
+      result = { ...createRelaySnapshot(a ?? process.cwd()), handoff };
+    } else {
+      if (a !== undefined) throw new Error(usage);
+      result = createRelaySnapshot(command ?? process.cwd());
+    }
+    console.log(JSON.stringify(result, null, 2));
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : "Relay snapshot failed.");
+    process.exitCode = 1;
+  }
+}

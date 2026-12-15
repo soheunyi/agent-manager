@@ -1,5 +1,6 @@
 // DispatchRuntime: production wiring of the coordinator to herdr, registry and snapshot.
 
+import { isAbsolute } from "node:path";
 import type { AgentView, Snapshot, WorkstreamView } from "../../shared/types.ts";
 import { placeIndex } from "../../shared/places.ts";
 import {
@@ -84,6 +85,14 @@ export interface DispatchRuntimeHerdr extends HerdrTabOps {
   /** Visible screen with ANSI styling, to tell a dim suggestion from a typed draft. */
   readWorkerScreenAnsi?: (paneId: string, socketPath?: string) => Promise<string>;
   readAgent: (paneId: string, lines: number, socketPath?: string) => Promise<string>;
+}
+
+// Legacy snapshot projects are local. A machine-scoped view needs a
+// destination-owned checkout binding before its paths can be used here.
+function localProject(agent: AgentView | undefined): string | null {
+  const path = agent?.projects[0];
+  if (!path || !isAbsolute(path) || path.includes("\0") || agent?.key.startsWith("machine:")) return null;
+  return path;
 }
 
 function processKindOfExecutable(exe: string): WorkerKind | null {
@@ -197,9 +206,14 @@ export class DispatchRuntime {
   private workstreamCwd(s: Snapshot, wsId: string): string | null {
     const ws = (s.workstreams ?? []).find((w) => w.id === wsId);
     const main = ws?.mainId ? s.agents.find((a) => a.id === ws.mainId) : undefined;
-    if (main?.projects[0]) return main.projects[0];
+    const project = localProject(main);
+    if (project) return project;
     const places = placeIndex(s.agents, s.workstreams ?? [], s.ideas ?? []);
-    return places.members(wsId).find((a) => a.projects[0])?.projects[0] ?? null;
+    for (const member of places.members(wsId)) {
+      const path = localProject(member);
+      if (path) return path;
+    }
+    return null;
   }
 
   private workstreamWorkspace(s: Snapshot, wsId: string): { workspaceId: string | null; workspaceName: string | null } {
@@ -861,9 +875,14 @@ export class DispatchRuntime {
     return slots;
   }
 
+  private async workerDiff(agent: AgentView | undefined): Promise<string> {
+    // Main's checkout may be unrelated to this worker's worktree.
+    const cwd = localProject(agent);
+    return cwd ? this.readDiffStat(cwd).catch(() => "") : "";
+  }
+
   private async populateFollowUpHandoff(
     s: Snapshot,
-    wsId: string,
     slots: DispatchSlot[],
     followUp: DispatchRequest["followUp"],
   ): Promise<void> {
@@ -878,8 +897,7 @@ export class DispatchRuntime {
     }
     if (!norm.diffStat && !target.lastDiffStat) {
       const agent = target.agentId ? s.agents.find((a) => a.id === target.agentId) : undefined;
-      const cwd = agent?.projects[0] ?? this.workstreamCwd(s, wsId);
-      const diffStat = await this.readDiffStat(cwd).catch(() => "");
+      const diffStat = await this.workerDiff(agent);
       if (diffStat) target.lastDiffStat = diffStat;
     }
   }
@@ -914,7 +932,7 @@ export class DispatchRuntime {
         }
       }
     }
-    if (!requestWithActor.restore) await this.populateFollowUpHandoff(snap, wsId, slots, input.request.followUp);
+    if (!requestWithActor.restore) await this.populateFollowUpHandoff(snap, slots, input.request.followUp);
     let result: DispatchRunResult;
     try {
       result = await this.coordinator.dispatch({
@@ -1028,7 +1046,7 @@ export class DispatchRuntime {
     // Pre-hydrate handoffs if any queued follow-ups lack summaries.
     for (const item of this.queue.list(wsId)) {
       if (item.request.followUp && !item.request.restore) {
-        await this.populateFollowUpHandoff(s, wsId, slots, item.request.followUp);
+        await this.populateFollowUpHandoff(s, slots, item.request.followUp);
       }
     }
 
@@ -1082,7 +1100,7 @@ export class DispatchRuntime {
       if (ev.kind === "finished" && agent) {
         sawDispatchedTurnEnd = true;
         const summary = await this.readWorkerSummary(ev.ref, tails?.get(ev.ref));
-        const diffStat = await this.readDiffStat(agent.projects[0] ?? this.workstreamCwd(s, wsId)).catch(() => "");
+        const diffStat = await this.workerDiff(agent);
         if (summary || diffStat) {
           this.summariesByAgent.set(mappedId, { summary: summary || null, diffStat: diffStat || null });
         }

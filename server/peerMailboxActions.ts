@@ -41,6 +41,13 @@ import { toPeerExchangeView, type PeerExchangeRow, type PeerWakeChainRow } from 
 import { RegistryError, type IdeaRow, type MessageRow } from "./registry.ts";
 import { livePaneOf, locationOf } from "./snapshot.ts";
 
+import type { PeerRelayTarget } from "./hubPeerRelay.ts";
+
+type PeerTarget = AgentView | PeerRelayTarget;
+function peerLocation(target: PeerTarget) {
+  return "relay" in target ? { kind: "app" as const } : locationOf(target);
+}
+
 const MAX_IDEMPOTENCY_KEY = 128;
 
 function needActor(ctx: ActionContext, ref: unknown): AgentView {
@@ -283,8 +290,10 @@ function resolveTargetThread(
   toNodeId: string,
   targetIdea: IdeaRow | undefined,
   senderId: string,
-): AgentView {
+): PeerTarget {
   const db = ctx.registry.getDatabase();
+  const relay = targetIdea && ctx.registry.peerMailbox.relay?.target(targetIdea.id);
+  if (relay) return relay;
 
   if (!targetIdea) {
     // Target is the workstream root -> Main thread.
@@ -376,7 +385,7 @@ interface ParsedPeerSendCommon {
   relationship: PeerEdgeRelationship;
   linkId: string | null;
   linkRevision: number | null;
-  targetAgent: AgentView;
+  targetAgent: PeerTarget;
   text: string;
   noReply: boolean;
   allowPaneMailbox: boolean;
@@ -482,7 +491,7 @@ export function peerSendAction(ctx: ActionContext, body: Partial<PeerSendRequest
   const parsed = parseAndValidatePeerSend(ctx, body);
 
   // Enforce hard passive `wake: false` transport semantics.
-  const loc = locationOf(parsed.targetAgent);
+  const loc = peerLocation(parsed.targetAgent);
   let deliveryMode: PeerDeliveryMode;
   if (loc.kind === "app") {
     deliveryMode = "inbox_queued";
@@ -536,7 +545,7 @@ async function deliverPeerWake(
     chain: PeerWakeChainRow;
     message: MessageRow | null;
     deliveryMode: "inbox_queued" | "pane_prompt";
-    targetAgent: AgentView;
+    targetAgent: PeerTarget;
     senderRef: string | null;
   },
 ): Promise<{
@@ -547,6 +556,9 @@ async function deliverPeerWake(
 }> {
   const { exchange, chain, targetAgent, deliveryMode, senderRef } = opts;
   let message = opts.message;
+  if ("relay" in targetAgent) {
+    return { exchange, message, wakeOutcome: exchange.wake_outcome, noticeError: exchange.wake_error };
+  }
   const loc = locationOf(targetAgent);
 
   if (deliveryMode === "inbox_queued") {
@@ -702,7 +714,7 @@ export async function peerSendWithWakeAction(
   }
 
   const parsed = parseAndValidatePeerSend(ctx, body);
-  const loc = locationOf(parsed.targetAgent);
+  const loc = peerLocation(parsed.targetAgent);
   let deliveryMode: "inbox_queued" | "pane_prompt";
   if (loc.kind === "app") {
     deliveryMode = "inbox_queued";
@@ -823,7 +835,7 @@ export async function continuePeerExchangeAction(
     expectedChainId = body.exchangeId.trim();
   }
 
-  let resolvedTarget: AgentView | null = null;
+  let resolvedTarget: PeerTarget | null = null;
   let resolvedSenderRef: string | null = null;
   const now = ctx.now();
 
@@ -863,7 +875,7 @@ export async function continuePeerExchangeAction(
         throw new RegistryError(409, "target thread changed while the exchange was held; inspect before continuing");
       }
 
-      const loc = locationOf(targetAgent);
+      const loc = peerLocation(targetAgent);
       let deliveryMode: "inbox_queued" | "pane_prompt";
       if (loc.kind === "app") {
         deliveryMode = "inbox_queued";

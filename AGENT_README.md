@@ -81,7 +81,7 @@ The registry tracks herdr agents by their own session ID, not by pane. When a pa
 
 `npm run skill:install` (`scripts/skill.ts`):
 
-- Claude Code (`~/.claude/skills`) and Codex (`~/.agents/skills`): a symlink to `plugin/skills/agent-manager`.
+- Claude Code (`~/.claude/skills`) and Codex (`~/.agents/skills`): separate symlinks to `plugin/skills/agent-manager` and `plugin/skills/relay`. The uninstall command removes both links when they belong to this installation and preserves unrelated skills.
 - Antigravity: `agy plugin install plugin/` (a copy).
 - Both apps install a `UserPromptSubmit` hook. Codex also installs `PostToolUse` in `~/.codex/hooks.json`. Claude configures the status line in `~/.claude/settings.json`. The previous file is kept as `*.bak-agent-manager`. Hook commands use the absolute path of the `node` on PATH, because apps can start hooks with a short PATH.
 - Running it again changes nothing. It replaces or removes only its own entries. `skill:status` and `skill:uninstall` exist.
@@ -110,6 +110,8 @@ python3 plugin/skills/agent-manager/pr_review.py open --idea "$IDEA_ID" codex --
 ```
 
 The Agent Manager coordinator checks GitHub on each wake. It reviews agent-opened, non-draft PRs once per observed full head SHA and publishes a comment as Soheun. Explicitly requesting a manual PR enrolls its current and subsequent heads, including drafts. Each public review goes to the dedicated thread for the originating idea. The coordinator resolves missing ownership from implementation assignments and routes actionable fixes to the original implementer or one assigned replacement. If creation succeeded outside the helper or receipt recording was interrupted, the opener can backfill from its creation result with `pr_review.py attest --idea ID KIND NUMBER`. Use the installed skill copy for older checkouts. A login, branch name, or co-authored commit alone cannot establish who opened a PR.
+
+See the [coordinator review policy](plugin/skills/agent-manager/coordinator.md#pr-review-and-merge-policy) for `pr_review.py plan`, `status --verdicts`, `wake --group`, `continue-round` and Main-only `batch` handoff.
 
 ## Usage tracking
 

@@ -12,6 +12,7 @@
 // - Immediately closes active SSE streams when their credential is revoked.
 // - Never logs tokens, Authorization headers, Cookie headers, or query strings.
 
+import { phoneSignInPage } from "./phoneSignIn.ts";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import {
@@ -47,6 +48,7 @@ const SECURITY_HEADERS: Record<string, string> = {
 };
 
 export interface PhoneProjectionConfig {
+  browserSignIn?: boolean;
   enabled: boolean;
   ready: boolean;
   host: string | null;
@@ -200,6 +202,8 @@ export function loadPhoneProjectionConfig(
   return {
     enabled: true,
     ready: true,
+    browserSignIn: parseBoolEnv(env.AM_PHONE_BROWSER_SIGN_IN) &&
+      requireTailscaleIdentity && trustedTailscaleUsers.length > 0,
     host,
     port,
     allowedHosts,
@@ -607,9 +611,27 @@ export class PhoneProjectionServer {
       return;
     }
 
-    const presentedToken = extractPhoneTokenFromHeaders(req.headers);
+    const browserPage = this.config.browserSignIn && method === "GET" &&
+      (url.pathname === "/phone" || url.pathname === "/phone/");
+    const signIn = browserPage && req.headers["x-am-phone-sign-in"] === "1";
+    // Never convert a cookie into a fresh session. Only an explicit same-origin
+    // bearer request from the sign-in page can set a phone cookie.
+    const presentedToken = signIn
+      ? extractPhoneTokenFromHeaders({ authorization: req.headers.authorization })
+      : extractPhoneTokenFromHeaders(req.headers);
     const cred = this.credentials.verify(presentedToken, this.now());
     if (!cred) {
+      if (browserPage && !signIn && req.headers.accept?.includes("text/html")) {
+        const page = phoneSignInPage();
+        res.writeHead(401, {
+          ...SECURITY_HEADERS,
+          "content-security-policy": page.policy,
+          "content-type": "text/html; charset=utf-8",
+          "www-authenticate": 'Bearer realm="agent-manager-phone"',
+        });
+        res.end(page.html);
+        return;
+      }
       this.sendJson(
         res,
         401,
@@ -617,6 +639,12 @@ export class PhoneProjectionServer {
         { "www-authenticate": 'Bearer realm="agent-manager-phone"' },
         method === "HEAD",
       );
+      return;
+    }
+
+    if (signIn && presentedToken) {
+      res.writeHead(204, { ...SECURITY_HEADERS, "set-cookie": formatPhoneAuthCookie(presentedToken) });
+      res.end();
       return;
     }
 

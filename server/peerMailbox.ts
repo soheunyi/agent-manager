@@ -33,6 +33,7 @@ import {
 } from "../shared/types.ts";
 import type { IdeaLinkRow } from "./ideaLinks.ts";
 import { RegistryError, type IdeaRow, type MessageRow } from "./registry.ts";
+import type { HubPeerRelay } from "./hubPeerRelay.ts";
 import { livePaneOf } from "./snapshot.ts";
 
 export interface PeerExchangeRow {
@@ -88,6 +89,16 @@ function addColumnIfMissing(db: DatabaseSync, table: string, column: string, def
   if (!cols.some((c) => c.name === column)) {
     db.exec(`alter table ${table} add column ${column} ${definition}`);
   }
+}
+
+// Opt-in only. Keep the delivery row and its peer exchange in the same
+// registry transaction. An ordinary registry open never installs this table.
+export function setupPeerRelayDelivery(db: DatabaseSync) {
+  db.exec(`CREATE TABLE IF NOT EXISTS relay_peer_delivery (
+      id TEXT PRIMARY KEY REFERENCES peer_exchanges(id) ON DELETE CASCADE, machine TEXT NOT NULL,
+      pane TEXT NOT NULL, device_digest TEXT NOT NULL, state TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS relay_peer_queue ON relay_peer_delivery(machine,device_digest,state);`);
 }
 
 /** Creates the additive M5b/M5c peer mailbox & wake-breaker tables, columns, and indexes if missing. */
@@ -335,6 +346,7 @@ export interface ReleaseHeldExchangeResult {
 }
 
 export class PeerMailboxStore {
+  relay?: HubPeerRelay;
   private readonly db: DatabaseSync;
   private readonly supportsPanePromptCheck: boolean;
 
@@ -468,6 +480,7 @@ export class PeerMailboxStore {
           input.createdAt,
           idem,
         );
+      this.relay?.record(id, input.toIdeaId, input.toAgentId, false);
       this.db.exec("commit");
       const exchange = this.getExchange(id)!;
       return { exchange, message };
@@ -625,6 +638,7 @@ export class PeerMailboxStore {
             input.idempotencyKey,
             nextPausedRevision,
           );
+        this.relay?.record(id, input.toIdeaId, input.toAgentId, true);
         this.db.exec("commit");
         return {
           exchange: this.getExchange(id)!,
@@ -695,6 +709,7 @@ export class PeerMailboxStore {
           input.idempotencyKey,
           initialOutcome,
         );
+      this.relay?.record(id, input.toIdeaId, input.toAgentId, false);
       this.db.exec("commit");
       return {
         exchange: this.getExchange(id)!,
@@ -888,6 +903,7 @@ export class PeerMailboxStore {
         throw new RegistryError(409, "held peer exchange was already released");
       }
 
+      if (heldRow.to_agent_id.startsWith("machine:")) this.relay?.release(heldRow.id);
       this.db.exec("commit");
       return {
         exchange: this.getExchange(heldRow.id)!,

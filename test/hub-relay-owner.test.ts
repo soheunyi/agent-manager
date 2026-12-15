@@ -1,0 +1,60 @@
+import { randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { expect, it } from "vitest";
+import { relayOwnerCommand } from "../scripts/hub-relay-owner.ts";
+
+it("preserves ownership across restart, stale requests, lost receipts, cancellation and a return trip", () => {
+  const temp = mkdtempSync(join(tmpdir(), "hub-ownership-"));
+  const database = join(temp, "registry");
+  const report = join(temp, "report.json");
+  const checkout = join(temp, "receipt.json");
+  const manifest = { revision: "a".repeat(40), relayRef: "refs/relay/topic" };
+  writeFileSync(report, JSON.stringify(manifest));
+  const worktree = randomUUID();
+  const idea = randomUUID();
+  const outbound = randomUUID();
+  const inbound = randomUUID();
+  const confirm = (id: string) => writeFileSync(checkout, JSON.stringify({ ...manifest, transferId: id, checkout: "/receiving/worktree" }));
+  confirm(outbound);
+  let db = new DatabaseSync(database);
+  const run = (op: string, ...args: string[]) => relayOwnerCommand(db, [op, worktree, ...args]);
+  try {
+    expect(run("register", idea, "laptop").writableMachine).toBe("laptop");
+    const begin = ["begin", outbound, "0", "laptop", "hub", report] as const;
+    expect(run(...begin).writableMachine).toBeNull();
+    db.close();
+    db = new DatabaseSync(database);
+    expect(run(...begin).pending?.id).toBe(outbound);
+    expect(() => run("begin", randomUUID(), "0", "laptop", "hub", report)).toThrow("pending");
+    expect(() => run("accept", outbound, "laptop", checkout)).toThrow("Wrong machine");
+    expect(() => run("accept", outbound, "hub", report)).toThrow("receiving checkout receipt");
+    writeFileSync(checkout, JSON.stringify({ ...manifest, transferId: outbound, revision: "b".repeat(40), checkout: "/receiving/worktree" }));
+    expect(() => run("accept", outbound, "hub", checkout)).toThrow("Different checkout receipt");
+    confirm(outbound);
+    const accept = ["accept", outbound, "hub", checkout] as const;
+    expect(run(...accept)).toMatchObject({ generation: 1, writableMachine: "hub", pending: null });
+    expect(run(...accept).generation).toBe(1);
+    expect(() => run("cancel", outbound, "laptop")).toThrow("already accepted");
+    expect(() => run("begin", inbound, "0", "hub", "laptop", report)).toThrow("Stale");
+    expect(run("begin", inbound, "1", "hub", "laptop", report).writableMachine).toBeNull();
+    expect(run(...accept).writableMachine).toBeNull();
+    expect(run("cancel", inbound, "hub")).toMatchObject({ writableMachine: "hub", generation: 2 });
+    expect(run("cancel", inbound, "hub").generation).toBe(2);
+    confirm(inbound);
+    expect(() => run("accept", inbound, "laptop", checkout)).toThrow("already cancelled");
+    const retry = randomUUID();
+    run("begin", retry, "2", "hub", "laptop", report);
+    expect(() => run("accept", retry, "laptop", checkout)).toThrow("receiving checkout receipt");
+    confirm(retry);
+    expect(run("accept", retry, "laptop", checkout)).toMatchObject({ writableMachine: "laptop", generation: 3 });
+    confirm(outbound);
+    expect(run(...accept).writableMachine).toBe("laptop");
+    expect(() => run("register", idea, "hub")).toThrow("Already registered");
+  } finally {
+    db.close();
+    rmSync(temp, { recursive: true, force: true });
+  }
+});

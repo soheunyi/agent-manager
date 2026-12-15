@@ -49,7 +49,8 @@ Steps:
 
 What to expect in each app:
 
-- Claude Code and Codex get a link to the skill in this repo, so a skill edit reaches them at once.
+- Claude Code and Codex get links to the Agent Manager and [relay](plugin/skills/relay/SKILL.md) skills in this repo. Existing unrelated skills are left alone.
+- In Codex, try `$relay preview` before leaving. Use `$relay to hub` for the current task or `$relay back` to return. Clients with a slash skill menu can select `relay` there. The skill guides a handoff using the tools available in that session. It never starts a background watcher or moves other work just because the lid closes.
 - Codex can ask you one time to trust the new prompt hook. Accept it, or messages from agents do not reach your Codex chats.
 - Antigravity gets a copy of `plugin/`. Run `npm run skill:install` again after each skill edit.
 

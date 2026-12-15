@@ -1,0 +1,92 @@
+// Hub operator diagnostic only. Never call setup or the ownership writer from a preview.
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { relayChatPane } from "../server/hubRelayChats.ts";
+import { machineName, parseAgent, uniqueId } from "../shared/hubProtocol.ts";
+
+const usage = "Usage: check-relay-chat.ts IDEA SOURCE DESTINATION [WORKTREE TRANSFER CHAT] [--phone PHONE_ID]";
+
+function read<T>(file: string, inspect: (db: DatabaseSync) => T): T {
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    db.exec("PRAGMA trusted_schema=OFF; BEGIN");
+    return inspect(db);
+  } finally {
+    db.close();
+  }
+}
+
+function check(args: string[]) {
+  const phone = args.at(-2) === "--phone" ? args.splice(-2)[1] : undefined;
+  const [idea, source, destination, tree, transfer, pane] = args;
+  if (![3, 6].includes(args.length) || !idea || !uniqueId.test(idea) ||
+      !source || !machineName.test(source) || !destination || !machineName.test(destination) || source === destination ||
+      (phone !== undefined && !uniqueId.test(phone)) ||
+      (args.length === 6 && (!tree || !uniqueId.test(tree) || !transfer || !uniqueId.test(transfer) ||
+        !pane || !relayChatPane.test(pane)))) {
+    console.error(usage);
+    process.exitCode = 2;
+    return;
+  }
+  const root = join(homedir(), ".config", "agent-manager");
+  const hub = join(root, "hub");
+  const blockers: string[] = [];
+  const routing = read(join(hub, "relay-owners.db"), db => {
+    const active = db.prepare("SELECT worktree,machine,pane FROM active_relay_chats WHERE idea=?").get(idea);
+    const owners = db.prepare(`SELECT o.worktree,o.owner,o.generation,t.id AS pending,t.destination
+      FROM owners o LEFT JOIN transfers t ON t.worktree=o.worktree AND t.state='pending'
+      WHERE o.idea=? ORDER BY o.worktree`).all(idea);
+    if (active && active.machine !== source) blockers.push("wrong-source");
+    if (tree && transfer && pane) {
+      const owner = owners.find(row => row.worktree === tree);
+      if (!active || active.worktree !== tree || owner?.owner !== source) blockers.push("source-binding-mismatch");
+      if (!owner || owner.pending !== transfer || owner.destination !== destination ||
+          !db.prepare("SELECT 1 FROM transfers WHERE id=? AND source=? AND generation=?").get(transfer, source, owner.generation!)) {
+        blockers.push("pending-transfer-mismatch");
+      }
+      if (db.prepare("SELECT 1 FROM active_relay_chats WHERE machine=? AND pane=? AND idea<>?").get(destination, pane, idea)) {
+        blockers.push("chat-in-use");
+      }
+    } else if (owners.some(row => row.pending)) {
+      blockers.push("inspect-pending-transfer");
+    }
+    return { active: active ?? null, owners };
+  });
+  read(join(hub, "devices.db"), db => {
+    const report = db.prepare("SELECT received,agents FROM devices WHERE machine=?").get(destination);
+    if (!report) {
+      blockers.push("destination-not-enrolled");
+      return;
+    }
+    const age = typeof report.received === "number" ? Date.now() - report.received : Infinity;
+    if (!Number.isSafeInteger(age) || age < 0 || age >= 45000) blockers.push("destination-report-not-current");
+    if (pane) {
+      const agents = JSON.parse(String(report.agents));
+      if (!Array.isArray(agents) || agents.length > 256) throw Error();
+      const matches = agents.map(parseAgent).filter(a => a.pane === pane);
+      if (matches.length !== 1 || !["recent", "active", "working"].includes(matches[0]!.status)) blockers.push("receiving-chat-not-confirmed");
+    }
+    if (phone && !db.prepare("SELECT 1 FROM grants WHERE machine=? AND phone=?").get(destination, phone)) {
+      blockers.push("phone-not-granted");
+    }
+  });
+  if (phone) {
+    read(process.env.AM_REGISTRY ?? join(root, "registry.db"), db => {
+      if (!db.prepare("SELECT 1 FROM phone_credentials WHERE id=? AND revoked_at IS NULL").get(phone)) {
+        blockers.push("phone-inactive");
+      }
+    });
+  }
+  console.log(JSON.stringify({ checkOnly: true, stage: pane ? "before-acceptance" : "preview",
+    destination, phoneRequested: Boolean(phone), ...routing, blockers }));
+  if (blockers.length) process.exitCode = 1;
+}
+
+if (import.meta.main) {
+  try { check(process.argv.slice(2)); }
+  catch {
+    console.error("Relay check unavailable. Verify the existing hub databases and reports before continuing.");
+    process.exitCode = 2;
+  }
+}

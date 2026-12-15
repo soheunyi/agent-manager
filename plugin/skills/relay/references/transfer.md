@@ -1,0 +1,164 @@
+# Transfer procedure
+
+Resolve the Agent Manager installation separately from the project being moved. In the full repository, see `docs/hub-plan.md` sections 5.2–5.4 for background. A copied plugin contains the instructions here. It requires a separate Agent Manager checkout for the commands. Use an installed release with the same helpers on the hub. Commands below run from the respective Agent Manager root. Use an owner-only scratch directory outside the project and set `umask 077`. Keep private reports out of Git.
+
+## Check the chat route
+
+For an idea conversation, run this on the hub before pausing the source or changing ownership. Use the existing hub account, its normal configuration and a trusted checkout containing the helper. The command reads existing records only. Keep the output private.
+
+```sh
+node scripts/check-relay-chat.ts "$idea_id" "$source" "$destination"
+```
+
+Read the current owner, generation, active chat and any pending transfer. Match the worktree and source chat to the task. An empty list means the hub has no registration for this idea. Resolve any existing transfer before starting another one. A preview checks the destination's enrollment and latest report. It cannot establish which chat will receive the work.
+
+If the user needs phone access to the receiving machine, append `--phone "$phone_id"` to both checks with the credential UUID from the hub. Never pass a token. Use the same registry as the hub service. A device grant and an active credential still need a separate phone test. Peer mail needs the peer reporter option and matching hook.
+
+Exit 1 lists blockers. Exit 2 means the arguments or records could not be verified. On an older release without this command, verify the same facts read-only from the existing hub records. Resolve any missing evidence before moving the conversation. Do not enroll a device, grant access or switch to a code-only transfer without authority. An explicitly code-only move uses the ownership and snapshot checks without a chat.
+
+## Prepare on the sender
+
+These commands are for authorized transfers, after the preview. Read the hub ownership record using the operator's trusted channel. If a transfer exists, reconcile it before any new work. An absent binding is not permission to relocate agents or create a new registry. For an authorized first registration only, confirm the sole writer and the idea UUID. Choose one stable worktree UUID. Run the following on the hub, binding the reported source chat only if this transfer includes the idea conversation.
+
+```sh
+node scripts/hub-relay-owner.ts register "$worktree_id" "$idea_id" "$source"
+```
+
+For an idea conversation, bind the exact source chat while ownership is stable. Use the generation from the current ownership record.
+
+```sh
+node scripts/hub-relay-owner.ts bind "$worktree_id" "$generation" "$source" "$source_chat"
+```
+
+Check the owner, generation, active chat and any pending transfer before proceeding.
+
+```sh
+node scripts/hub-relay-owner.ts status "$worktree_id"
+```
+
+The checkpoint is JSON with three nonempty strings. A concrete example follows.
+
+```json
+{"task":"Fix the import retry","done":"The duplicate row reproduces. The failing fixture is in test/retry.ts.","next":"Make the insert idempotent and rerun the fixture. Do not publish."}
+```
+
+Once the sender has stopped, capture the checkpoint and working files together.
+
+```sh
+node scripts/hub-relay-snapshot.ts --handoff "$source_checkout" < "$checkpoint" > "$report"
+```
+
+Check the exact base, revision, relay ref, changed paths and skipped list. Review eligibility and sensitive content before transmitting anything. Ignore rules and path filters cannot recognize every secret. If a skipped file is essential, resolve the gap first. Do not copy credentials, transcripts, dependencies or the original staging area. A detached checkout gets a fresh relay ref. Keep the same report on retries.
+
+## Transfer and verify
+
+1. Verify the destination already contains the exact base commit. Stop if the transfer would include unreviewed history. For a push, check that the private Git remote has exactly one push URL on the intended Mac. Never push a private relay ref to a public forge.
+2. Copy the reviewed report to the hub privately. With the current generation and a new transfer UUID, record the pending state on the hub. Keep both editors paused. Check that the current owner has not changed.
+
+```sh
+node scripts/hub-relay-owner.ts begin "$worktree_id" "$transfer_id" "$generation" "$source" "$destination" "$hub_report"
+```
+
+3. For a return without incoming laptop SSH, use **Fetch a return from the laptop** below instead of the push. Otherwise, on the sender use the ref and revision from the report and the previously observed ref value. An empty previous value requires an absent ref. After a lost response, read the destination ref before attempting anything again.
+
+```sh
+git -C "$source_checkout" push --no-follow-tags --recurse-submodules=no --force-with-lease="$relay_ref:$previous" "$private_remote" "$revision:$relay_ref"
+```
+
+4. Transfer the same report privately to the receiving machine. Receive into a fresh path. If a receipt was lost, use `recover` with the same arguments. Preserve any existing dirty or unbound checkout.
+
+```sh
+node scripts/hub-relay-snapshot.ts receive "$report" "$new_checkout" "$receiving_repo" "$transfer_id" > "$receipt"
+```
+
+5. Check the receipt came from the intended machine and matches the transfer ID, path, revision and ref. Return it to the hub privately. If the source has a bound chat, obtain the exact receiving Codex or Claude chat ID before acceptance. A newly authorized receiving thread may wait read-only for ownership. Use no placeholder IDs. If unavailable, leave the move pending or cancel it safely.
+6. For a bound conversation, verify the pending transfer and exact receiving chat on the hub immediately before acceptance. Use the same optional phone check as in the preview.
+
+```sh
+node scripts/check-relay-chat.ts "$idea_id" "$source" "$destination" "$worktree_id" "$transfer_id" "$receiving_chat"
+```
+
+Require exit 0 and match the source chat, worktree and generation to the checkpoint. This checks a recent report on the intended machine. It cannot prove the writer is paused or that the chat acknowledged the task. If a report is missing or access changes, keep both writers paused and recheck or cancel. The ownership command does not enforce the report check.
+
+On the hub, append the receiving chat ID only for a bound chat. Acceptance changes the owner and active chat together.
+
+```sh
+if [ -n "${receiving_chat:-}" ]; then
+  node scripts/hub-relay-owner.ts accept "$worktree_id" "$transfer_id" "$destination" "$hub_receipt" "$receiving_chat"
+else
+  node scripts/hub-relay-owner.ts accept "$worktree_id" "$transfer_id" "$destination" "$hub_receipt"
+fi
+node scripts/hub-relay-owner.ts status "$worktree_id"
+```
+
+7. Require no pending move, the intended writable machine, the expected advanced generation and the right chat binding. Only then resume the destination with the verified checkout and checkpoint. Read back its host, revision and first result or next action. A message to the old chat, an idle pane or an earlier acceptance is insufficient.
+
+## Fetch a return from the laptop
+
+When only the laptop can initiate SSH, use this in place of step 3 for a hub-to-laptop transfer. Keep the same pending transfer, report and ownership checks. Leave incoming SSH on the laptop unchanged. The hub needs no laptop remote.
+
+Use the current transfer UUID, full commit ID and exact `refs/relay/…` ref from the reviewed snapshot and pending record. Confirm the laptop already has the base. On the hub, advertise the return under a fresh temporary ref in the private source repository. Never push or mirror this ref to a forge.
+
+```sh
+offer="refs/relay-offers/$transfer_id"
+git -C "$source_checkout" update-ref --no-deref "$offer" "$revision" ""
+```
+
+On the laptop, set `expected_url` independently from the trusted project setup. It must be the private SSH destination for this project. Use the full hexadecimal base and revision from the reviewed report. Check the local destination ref before fetching. Stop on a symbolic ref.
+
+- For a new ref, explicitly set `previous` to the empty string.
+- A named branch reuses its ref on later returns. Only retire the old value after verifying the previous transfer for the same worktree, ref and destination has finished and no checkout still needs that ref for recovery or dispatch. Set `previous` to the full revision from that transfer's saved receipt. Require the local ref to match it. Never take an unknown current tip as authorization to overwrite it.
+- On a retry, if this transfer already installed the exact reviewed ref, verify the transfer ID and ownership record and continue to step 4. Do not replace another transfer's ref. If the old receipt is unavailable or still needed, leave both editors paused.
+
+Run this block in a separate shell with the variables set. Stop on any failure. The final command compares the previous revision again before updating the ref.
+
+```sh
+set -eu
+offer="refs/relay-offers/$transfer_id"
+test -n "$expected_url"
+test -n "$private_remote"
+test -n "$transfer_id"
+for oid in "$base" "$revision" "${previous:-$base}"; do
+  case "$oid" in *[!0-9a-f]*) exit 1 ;; esac
+  test "${#oid}" = 40 || test "${#oid}" = 64
+done
+case "$relay_ref" in refs/relay/?*) ;; *) exit 1 ;; esac
+git check-ref-format "$relay_ref"
+git check-ref-format "$offer"
+if git -C "$receiving_repo" symbolic-ref -q "$relay_ref" >/dev/null; then exit 1; else test "$?" = 1; fi
+if test -n "$previous"; then
+  test "$(git -C "$receiving_repo" rev-parse --verify "$relay_ref")" = "$previous"
+fi
+actual_url=$(git -C "$receiving_repo" remote get-url --all "$private_remote")
+test "$actual_url" = "$expected_url"
+GIT_NO_LAZY_FETCH=1 git -C "$receiving_repo" cat-file -e "${base}^{commit}"
+advertised=$(git -C "$receiving_repo" ls-remote --refs --exit-code "$private_remote" "$offer")
+test "$advertised" = "$(printf '%s\t%s' "$revision" "$offer")"
+git -C "$receiving_repo" fetch --no-tags --no-write-fetch-head --no-recurse-submodules --refmap= "$private_remote" "$revision"
+git -C "$receiving_repo" update-ref --no-deref "$relay_ref" "$revision" "$previous"
+```
+
+Some servers refuse fetches by commit ID even when the tip is advertised. If that happens, keep both editors paused. Do not broaden the fetch.
+
+Resume at step 4 using the laptop's receiving repository and a fresh checkout. After confirmed acceptance or cancellation, remove only this transfer's temporary offer on the hub if it still points to the reviewed commit. Preserve the received relay ref used by checkout recovery. Recompute the offer name from the same transfer UUID before cleanup.
+
+```sh
+offer="refs/relay-offers/$transfer_id"
+git -C "$source_checkout" update-ref --no-deref -d "$offer" "$revision"
+```
+
+## Interruptions
+
+If the receiving checkout exists but the receipt was lost, run this on the receiver before any edits. Use the original paths and transfer ID.
+
+```sh
+node scripts/hub-relay-snapshot.ts recover "$report" "$new_checkout" "$receiving_repo" "$transfer_id" > "$receipt"
+```
+
+While pending, keep both writers paused. The source operator may cancel only before acceptance after proving the receiver cannot write. Record that cancellation on the hub.
+
+```sh
+node scripts/hub-relay-owner.ts cancel "$worktree_id" "$transfer_id" "$source"
+```
+
+Re-read the current generation and writable machine before resuming. Once accepted, return by making a new reverse transfer. Never restart the source solely because the receiver went offline.
