@@ -27,6 +27,7 @@ interface OwnerSnapshot {
   writableMachine: string | null;
   generation: number;
   pending: unknown;
+  activeChat?: { worktree: string } | null;
   transfer?: {
     id: string;
     worktree: string;
@@ -115,6 +116,9 @@ export function inspectRemoteCheckout(binding: CheckoutBinding, owner: OwnerSnap
   ) {
     throw new Error("Stale or pending ownership");
   }
+  // Owner status includes the active chat of the idea. An independent
+  // worker on a different checkout of that idea does not share its writer.
+  if (owner.activeChat?.worktree === worktree) throw new Error("Checkout reserved for an active relay chat");
   const root = requireDirectory(binding.root);
   const checkout = requireDirectory(localPath(machine, binding.checkout));
   const rest = relative(root.real, checkout.real);

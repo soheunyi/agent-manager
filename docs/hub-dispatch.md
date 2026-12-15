@@ -71,6 +71,22 @@ The policy must compare an independently approved digest, enrollment, current co
 
 For the handoff rehearsal, `createRelayAuthority` shares the disposable ownership database with the relay operator. Each decision reads the current owner and checks for pending transfers in the same write transaction. A database trigger blocks a new handoff for that worktree while the dispatch is reserved, claimed, starting, uncertain or started. The guard survives a restart. Other worktrees remain available. This guard applies only to managed dispatches in the same database. The operator still needs to stop any manual editor before a transfer.
 
+Choose one managed writer per worktree. Bind the receiving desktop chat if it
+will edit the checkout. For a Herdr worker, use a separate registered worktree
+without a chat binding. The dispatch authority checks the worktree at reservation,
+claim and start. The ledger blocks a new binding while the worker holds it.
+A different checkout of the same idea remains eligible.
+
+A status result with `dispatchHeld: true` identifies an outstanding worker
+reservation. Never start a second editor there. If an older ledger already has
+a chat and a worker on the same worktree, `writableMachine` becomes null and
+the chat preview reports `dispatch-conflict`. Keep both editors paused. Verify
+the operation ID and digest, then cancel a still unclaimed reservation or
+confirm that the claimed worker has stopped before releasing it. Read the
+current status and repeat the chat check before resuming. These checks cover
+managed launches using the same ledger and stable worktree ID. They do not
+change filesystem permissions or stop a process that is already running.
+
 The runner records intent before an effect and keeps only the digest, task ID and receipt in its journal. A missing claim reply, an ambiguous start or a revoked in-flight runner keeps the checkout and its capacity reserved until trusted reconciliation. Cancellation before claim can free an unstarted reservation. A failed network call alone never proves a stop. The runner checks both wall time and elapsed time while waiting for permission to start. A clock rollback or a wait of 45 seconds or more leaves the operation uncertain and prevents the start. After an operator confirms a stop, delayed receipts are checked against the state at release. An exact retry can finish without reclaiming capacity or reopening the checkout. Conflicting receipts remain invalid.
 
 ## Runner connection

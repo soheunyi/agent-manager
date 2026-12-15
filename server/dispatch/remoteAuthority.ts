@@ -34,6 +34,15 @@ function approvalContext(grant: Grant): ApprovalContext {
 }
 export type Outcome = { result: "rejected" | "uncertain" } | { result: "started"; session: RemoteSession };
 export const heldDispatchStates = "('reserved','claimed','starting','uncertain','started')";
+// Ownership ledgers can predate dispatch. A diagnostic must never install
+// the optional runner tables or infer a stop from a missing heartbeat.
+export function hasHeldDispatch(db: DatabaseSync, worktree: string) {
+  if (!db.prepare("SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name='dispatch_operations'").get())
+    return false;
+  return !!db.prepare(`SELECT 1 FROM main.dispatch_operations WHERE worktree=? AND state IN ${heldDispatchStates}`)
+    .get(worktree);
+}
+
 type State = "reserved" | "claimed" | "starting" | "cancelled" | "released" | Outcome["result"];
 type Row = {
   id: string;

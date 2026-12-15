@@ -1,4 +1,5 @@
 // Hub operator diagnostic only. Never call setup or the ownership writer from a preview.
+import { hasHeldDispatch } from "../server/dispatch/remoteAuthority.ts";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -24,6 +25,7 @@ function read<T>(file: string, inspect: (db: DatabaseSync) => T): T {
 function confirmedRoute(file: string, idea: string, source: string, destination: string,
     tree: string, transfer: string, pane: string, checkpoint: string) {
   return read(file, db => {
+    if (hasHeldDispatch(db, tree)) return;
     if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='relay_confirmation_devices'").get())
       return;
     const row = db.prepare(`SELECT o.generation, t.revision, c.confirmed_at, d.enrollment
@@ -77,6 +79,8 @@ function check(args: string[]) {
     const owners = db.prepare(`SELECT o.worktree,o.owner,o.generation,t.id AS pending,t.destination
       FROM owners o LEFT JOIN transfers t ON t.worktree=o.worktree AND t.state='pending'
       WHERE o.idea=? ORDER BY o.worktree`).all(idea);
+    if (active && typeof active.worktree === "string" && hasHeldDispatch(db, active.worktree))
+      blockers.push("dispatch-conflict");
     if (active && active.machine !== source) blockers.push("wrong-source");
     if (tree && transfer && pane) {
       const owner = owners.find(row => row.worktree === tree);

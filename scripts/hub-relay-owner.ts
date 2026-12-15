@@ -1,4 +1,5 @@
 // Run by the local hub operator. Device tokens and phone clients cannot perform these transitions.
+import { hasHeldDispatch } from "../server/dispatch/remoteAuthority.ts";
 import { enrollmentKey } from "../server/machineRegistry.ts";
 import { randomUUID } from "node:crypto";
 import { checksum, privateJson, verifyCheckpoint } from "../server/relayCheckpoint.ts";
@@ -58,6 +59,9 @@ function runCommand(db: DatabaseSync, args: string[], checkChat: ((machine: stri
   try {
     let owner = getOwner();
     let transfer: Transfer | undefined;
+    const dispatchHeld = hasHeldDispatch(db, worktree);
+    if (dispatchHeld && (op === "bind" || op === "confirm"))
+      throw new Error("Reconcile remote dispatch before changing chat or transfer");
     if (op === "register") {
       const [idea, source] = rest;
       if (rest.length !== 2 || !idea || !uniqueId.test(idea) || !source || !machineName.test(source)) {
@@ -92,6 +96,7 @@ function runCommand(db: DatabaseSync, args: string[], checkChat: ((machine: stri
           throw new Error("Transfer ID already used for another handoff.");
         }
       } else {
+        if (dispatchHeld) throw new Error("Reconcile remote dispatch before transfer");
         if (owner.owner !== source || String(owner.generation) !== generation || pending()) throw new Error("Stale or pending handoff.");
         db.prepare("INSERT INTO transfers VALUES(?,?,?,?,?,?,?,'pending')")
           .run(id, worktree, owner.generation, source, destination, revision, relayRef);
@@ -105,6 +110,7 @@ function runCommand(db: DatabaseSync, args: string[], checkChat: ((machine: stri
       }
       transfer = db.prepare("SELECT * FROM transfers WHERE worktree=? AND id=?").get(worktree, id) as Transfer | undefined;
       if (!transfer) throw new Error("Unknown handoff.");
+      if (dispatchHeld && transfer.state === "pending") throw new Error("Reconcile remote dispatch before transfer");
       if (machine !== (op === "accept" ? transfer.destination : transfer.source)) throw new Error("Wrong machine for this handoff.");
       if (op === "accept") {
         if (!file) throw new Error("Expected the receiving checkout receipt.");
@@ -176,13 +182,18 @@ function runCommand(db: DatabaseSync, args: string[], checkChat: ((machine: stri
       .all(owner.idea).map(({ machine, pane }) => ({ machine, pane }));
     // A cancellation also advances the generation. Never present an earlier
     // acknowledgment as evidence for a later generation or another worktree.
-    const confirmation = !inFlight && chat?.worktree === worktree && chat.machine === owner.owner
+    const confirmation = !dispatchHeld && !inFlight && chat?.worktree === worktree && chat.machine === owner.owner
       ? db.prepare(`SELECT c.transfer_id AS transferId,c.digest AS checkpointSha256,c.challenge,
           c.confirmed_at AS confirmedAt FROM relay_checkpoints c JOIN transfers t ON t.id=c.transfer_id
           WHERE t.state='accepted' AND t.id=? AND t.worktree=? AND t.destination=? AND t.generation=?
             AND c.challenge IS NOT NULL`).get(chat.binding, worktree, owner.owner, owner.generation - 1)
       : undefined;
-    const result = { ...owner, ...(confirmation && { confirmation }), activeChat: chat ?? null, chatHistory, writableMachine: inFlight ? null : owner.owner, pending: inFlight ?? null, ...(transfer && { transfer }) };
+    // An older ledger may contain both writers. Do not grant departure
+    // based on the chat until that operation has been reconciled.
+    const conflict = dispatchHeld && chat?.worktree === worktree;
+    const result = { ...owner, ...(dispatchHeld && { dispatchHeld }), ...(confirmation && { confirmation }),
+      activeChat: chat ?? null, chatHistory, writableMachine: inFlight || conflict ? null : owner.owner,
+      pending: inFlight ?? null, ...(transfer && { transfer }) };
     db.exec("COMMIT");
     return result;
   } catch (error) {
