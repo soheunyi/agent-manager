@@ -370,6 +370,36 @@ the backup and any existing registry in place. It does not switch services,
 migrate identities, or authorize a live rollback. A live recovery must account
 for later revocations, undelivered mail and current worktree ownership.
 
+## Rehearse a peer route in a new registry
+
+To reproduce a missing idea on an isolated hub, run this on the laptop
+against a verified offline backup containing synthetic data. Use a Node
+build with SQLite serialization support. Keep the backup on the laptop.
+
+```sh
+node scripts/hub-registry-backup.ts peer-copy BACKUP_DIR NEW_COPY_DIR --sha256 SHA256 WORKSTREAM_UUID IDEA_UUID
+```
+
+The receipt identifies a new private `registry.peer.db`. Only the workstream
+UUID and selected idea's canonical path are included. The ideas retain their
+UUIDs, parent relationships and open or active statuses. Labels are UUIDs.
+Any pending change on the path, missing or conflicting parent, or prior
+peer exchange, wake chain or edge cursor in this workstream stops preparation.
+This avoids resetting an existing wake limit or losing a previous receipt.
+
+Only transfer the new image through the private route. Check its SHA-256
+against the receipt **before** opening it in a disposable home with
+`AM_REGISTRY` pointing to the new file. Use independent test enrollments,
+ownership ledger and inbox. Enable peer storage through the control service
+and run the `check-relay-chat.ts --peer-workstream` check above with the original workstream and idea IDs.
+An empty registry of senders has no authority. Explicitly link a synthetic
+sender to the direct parent or root, and verify the exact receiving chat
+before testing delivery. No Main, coordinator, agents, collaboration grants,
+mail, private names or findings are copied.
+
+This is a routing rehearsal. Never substitute this file for a running
+registry or enable a second writer for a live workstream.
+
 ## Share a result with the phone
 
 Start the reporter with `--share-results` only on a machine from which

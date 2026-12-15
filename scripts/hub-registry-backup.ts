@@ -4,6 +4,7 @@ import { backupRegistry, restoreRegistryCopy, verifyBackup } from "../server/reg
 
 const USAGE = [
   "Usage:",
+  "  hub-registry-backup.ts peer-copy BACKUP_DIR NEW_COPY_DIR --sha256 HEX WORKSTREAM IDEA",
   "  hub-registry-backup.ts restore BACKUP_DIR NEW_COPY_DIR --sha256 HEX",
   "  hub-registry-backup.ts backup SOURCE_DB NEW_BACKUP_DIR",
   "  hub-registry-backup.ts verify BACKUP_DIR --sha256 HEX",
@@ -11,6 +12,13 @@ const USAGE = [
 
 export async function runRegistryBackupCli(args: readonly string[]): Promise<unknown> {
   const [op, ...rest] = args;
+  if (op === "peer-copy") {
+    const [backup, target, flag, digest, workstream, idea] = rest;
+    if (rest.length !== 6 || !backup || !target || flag !== "--sha256" || !digest || !workstream || !idea)
+      throw new Error(USAGE);
+    const { preparePeerBranch } = await import("../server/peerBranch.ts");
+    return preparePeerBranch(backup, digest, workstream, idea, target);
+  }
   if (op === "backup") {
     const [sourceFile, destinationDir, ...extra] = rest;
     if (!sourceFile || !destinationDir || extra.length) {
