@@ -182,7 +182,7 @@ export interface WorkstreamPlace {
 export function mainWorkspace(agents: AgentView[]): string | null {
   const counts = new Map<string, number>();
   for (const a of agents) {
-    if (a.key.startsWith("machine:") || locationOf(a).kind !== "herdr" || !a.herdr) continue;
+    if (locationOf(a).kind !== "herdr" || !a.herdr) continue;
     counts.set(a.herdr.workspaceId, (counts.get(a.herdr.workspaceId) ?? 0) + 1);
   }
   let best: string | null = null;
