@@ -31,9 +31,13 @@ class RunMonitorWakeSkipTests(unittest.TestCase):
         self.dispatches = []
         self.deliveries = []
         self.workers = []
+        self.threads = []
+        self.problems = []
+        self.dispatch_queue = []
+        self.peer_digest = "peer-0"
+        self.hold_delivery = False
         self.user_login = review.OWNER
         self.defer_dispatch = False
-        self.activity_seq = "0:0:0:0:0:0"
         self.api_calls = []
         stack.enter_context(patch.object(review, "ROOT", self.root))
         stack.enter_context(patch.object(review, "api", side_effect=self.api))
@@ -76,7 +80,11 @@ class RunMonitorWakeSkipTests(unittest.TestCase):
     def idea(self, actor, op, **fields):
         ws = dict(id="ws-1", name="Agent Manager")
         if op == "health":
-            return dict(workstream=ws, workers=self.workers, problems=[], prReviewWake=True, activitySeq=self.activity_seq)
+            return dict(
+                workstream=ws, workers=self.workers, threads=self.threads,
+                problems=self.problems, dispatchQueue=self.dispatch_queue,
+                peerDigest=self.peer_digest, prReviewWake=True,
+            )
         if op == "list":
             return dict(workstream=ws, agents=[
                 dict(id="main", place="main", idea=None, reach={"via": "queue"}),
@@ -93,6 +101,8 @@ class RunMonitorWakeSkipTests(unittest.TestCase):
             return dict(decision="fresh-session", agent="reviewer")
         if op == "review-delivery":
             self.deliveries.append(fields)
+            if self.hold_delivery:
+                return {"status": "held", "reason": "unavailable"}
             return {"status": "delivered"}
         self.fail(op)
 
@@ -132,8 +142,17 @@ class RunMonitorWakeSkipTests(unittest.TestCase):
         self.assertEqual(self.api_calls, ["repos/soheunyi/agent-manager/pulls?state=open&per_page=100"])
         self.assertEqual(len(self.dispatches), 1)
 
-        # Updating activitySeq resumes wake processing
-        self.activity_seq = "1:0:0:0:0:0"
+        # Updating a real production health field (queued thread message) resumes wake processing
+        self.threads = [{"ref": "owner", "status": "idle", "queued": 1}]
+        self.api_calls.clear()
+        before = self.output.tell()
+        self.cli("wake", "--actor", "coord")
+        out = self.output.getvalue()[before:]
+        self.assertNotIn("wakeSkipped", out)
+        self.assertIn("user", self.api_calls)
+
+        # Updating peerDigest (production mailbox activity digest) also wakes from idle
+        self.peer_digest = "peer-1"
         self.api_calls.clear()
         before = self.output.tell()
         self.cli("wake", "--actor", "coord")
@@ -235,6 +254,65 @@ class RunMonitorWakeSkipTests(unittest.TestCase):
         self.assertEqual(len(self.dispatches), 0)
         with review.ledger() as db:
             self.assertIsNone(db.execute("select 1 from manual where pr=1").fetchone())
+
+    def test_retries_unconfirmed_round_hold_escalation_before_saving_digest(self):
+        self.setup_pr1()
+        with review.ledger() as db:
+            db.execute("insert into reviews values(1,?,'https://example.test/1/a','Actionable findings\n\n[P1] Bug 1','actionable',1)", (A,))
+            db.execute("insert into reviews values(1,?,'https://example.test/1/b','Actionable findings\n\n[P2] Bug 2','actionable',1)", (B,))
+            db.execute("insert into heads values(1,?,?, 'codex','src','done','tkt-a',null)", (A, BASE))
+            db.execute("insert into heads values(1,?,?, 'codex','src','done','tkt-b',null)", (B, BASE))
+        self.pulls[1]["head"]["sha"] = B
+
+        # Wake 1 hits transient Main delivery failure -> must NOT save wake_state
+        self.hold_delivery = True
+        self.cli("wake", "--actor", "coord")
+        self.assertEqual(len(self.deliveries), 1)
+        with review.ledger() as db:
+            self.assertIsNotNone(db.execute("select 1 from round_holds where pr=1 and sha=? and decision is null", (B,)).fetchone())
+            self.assertIsNone(db.execute("select digest from wake_state where key='wake'").fetchone())
+            self.assertIsNone(db.execute("select 1 from deliveries where key=? and state='done'", (f"notice-pr-1-{B}-1000000",)).fetchone())
+
+        # Wake 2 with identical state must retry escalation and succeed when delivery recovers
+        self.hold_delivery = False
+        before = self.output.tell()
+        self.cli("wake", "--actor", "coord")
+        self.assertNotIn("wakeSkipped", self.output.getvalue()[before:])
+        self.assertEqual(len(self.deliveries), 2)
+        with review.ledger() as db:
+            self.assertIsNotNone(db.execute("select 1 from deliveries where key=? and state='done'", (f"notice-pr-1-{B}-1000000",)).fetchone())
+            self.assertIsNotNone(db.execute("select digest from wake_state where key='wake'").fetchone())
+
+        # Wake 3 with identical state now skips because hold escalation is confirmed
+        before = self.output.tell()
+        self.cli("wake", "--actor", "coord")
+        self.assertIn('"wakeSkipped": true', self.output.getvalue()[before:])
+
+    def test_skips_closed_deferred_pr_and_retries_when_reopened(self):
+        self.setup_pr1()
+        self.defer_dispatch = True
+        self.cli("wake", "--actor", "coord")
+        with review.ledger() as db:
+            self.assertEqual(db.execute("select state from heads where pr=1 and sha=?", (A,)).fetchone()["state"], "pending")
+
+        # Closing the deferred PR makes Wake #1 save baseline and Wake #2 skip despite pending row in ledger
+        self.pulls[1]["state"] = "closed"
+        self.cli("wake", "--actor", "coord")
+        self.api_calls.clear()
+        before = self.output.tell()
+        self.cli("wake", "--actor", "coord")
+        out = self.output.getvalue()[before:]
+        self.assertIn('"wakeSkipped": true', out)
+        self.assertNotIn("user", self.api_calls)
+        self.assertEqual(len(self.dispatches), 0)
+
+        # Reopening the PR when capacity is available wakes and dispatches head A
+        self.pulls[1]["state"] = "open"
+        self.defer_dispatch = False
+        before = self.output.tell()
+        self.cli("wake", "--actor", "coord")
+        self.assertNotIn("wakeSkipped", self.output.getvalue()[before:])
+        self.assertEqual(len(self.dispatches), 1)
 
 
 if __name__ == "__main__":

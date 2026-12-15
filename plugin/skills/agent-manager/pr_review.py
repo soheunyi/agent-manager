@@ -875,6 +875,16 @@ def wake_state_digest(db, health, pulls):
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
 
 
+def unconfirmed_hold_prs(db, pr_numbers):
+    for row in db.execute("select pr, sha from round_holds where decision is null").fetchall():
+        if row["pr"] not in pr_numbers:
+            continue
+        key = f"notice-pr-{row['pr']}-{row['sha']}-1000000"
+        if not db.execute("select 1 from deliveries where key=? and state='done'", (key,)).fetchone():
+            return True
+    return False
+
+
 def wake(db, actor, requested=None, groups=()):
     health = idea(actor, "health")
     print(json.dumps(health))
@@ -893,10 +903,16 @@ def wake(db, actor, requested=None, groups=()):
             raise ValueError("requested PR must be open and owned by soheunyi")
         db.execute("insert or ignore into manual values(?)", (requested,))
     digest_now = wake_state_digest(db, health, pulls)
+    live_eligible_nums = {p["number"] for p in pulls if eligible(db, p)}
+    held_prs = {r["pr"] for r in db.execute("select distinct pr from round_holds where decision is null").fetchall()}
+    has_live_pending = any(
+        r["pr"] in live_eligible_nums and r["pr"] not in held_prs
+        for r in db.execute("select distinct pr from heads where state='pending'").fetchall()
+    )
     has_local_work = bool(
         db.execute("select 1 from heads where state in ('reserved','running','ready','posting') limit 1").fetchone()
-        or db.execute("""select 1 from heads h where h.state='pending'
-                         and not exists (select 1 from round_holds rh where rh.pr=h.pr and rh.decision is null) limit 1""").fetchone()
+        or has_live_pending
+        or unconfirmed_hold_prs(db, live_eligible_nums)
         or db.execute("select 1 from reviews where routed=0 limit 1").fetchone()
         or db.execute("select 1 from heads h left join reviews r using(pr,sha) where h.state='done' and r.pr is null limit 1").fetchone()
     )
@@ -972,11 +988,12 @@ def wake(db, actor, requested=None, groups=()):
             live = open_prs.get(review["pr"]) or {}
             route(db, actor, review, (live.get("head") or {}).get("sha"))
     # A hold can also come from a pre-upgrade ledger whose notices were already sent.
+    unconfirmed_escalation = False
     for n in open_prs:
         with collect_pr_error(failures, n, "round check"):
             hold = check_rounds(db, n)
-            if hold:
-                escalate(db, actor, hold)
+            if hold and not escalate(db, actor, hold):
+                unconfirmed_escalation = True
     # Reconcile older reviews and route holds before dispatching a new head.
     for n, job in list(pending.items()):
         if check_rounds(db, n) or any(f.startswith(f"PR #{n} ") for f in failures) or db.execute(
@@ -995,9 +1012,10 @@ def wake(db, actor, requested=None, groups=()):
             dispatch(db, job, actor)
     if failures:
         raise RuntimeError("\n".join(failures))
-    final_digest = wake_state_digest(db, health, pulls)
-    db.execute("insert or replace into wake_state(key,digest,updated_at_ms) values('wake',?,?)",
-               (final_digest, int(time.time() * 1000)))
+    if not unconfirmed_escalation and not unconfirmed_hold_prs(db, open_prs):
+        final_digest = wake_state_digest(db, health, pulls)
+        db.execute("insert or replace into wake_state(key,digest,updated_at_ms) values('wake',?,?)",
+                   (final_digest, int(time.time() * 1000)))
 
 
 def status(show_verdicts=False, plan=False):
