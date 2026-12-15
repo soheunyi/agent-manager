@@ -13,7 +13,7 @@ import urllib.error
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugin/skills/agent-manager"))
 import pr_review as review
 
-BASE, A, B = (ch * 40 for ch in "fab")
+BASE, A, B, C = (ch * 40 for ch in "fabc")
 
 
 def edit(path, before="old", after="new"):
@@ -135,12 +135,12 @@ class RunMonitorWakeSkipTests(unittest.TestCase):
         self.cli("wake", "--actor", "coord")
         self.api_calls.clear()
 
-        # Immediate second wake when idle with identical state skips per-PR checks and account check
+        # Immediate second wake checks active account and PR list, skipping per-PR checks
         before = self.output.tell()
         self.cli("wake", "--actor", "coord")
         out = self.output.getvalue()[before:]
         self.assertIn('"wakeSkipped": true', out)
-        self.assertEqual(self.api_calls, ["repos/soheunyi/agent-manager/pulls?state=open&per_page=100"])
+        self.assertEqual(self.api_calls, ["user", "repos/soheunyi/agent-manager/pulls?state=open&per_page=100"])
         self.assertEqual(len(self.dispatches), 1)
 
         # Updating a real production health field (adding queued thread, then changing queued count alone on unchanged thread) resumes wake
@@ -316,7 +316,7 @@ class RunMonitorWakeSkipTests(unittest.TestCase):
         self.cli("wake", "--actor", "coord")
         out = self.output.getvalue()[before:]
         self.assertIn('"wakeSkipped": true', out)
-        self.assertNotIn("user", self.api_calls)
+        self.assertEqual(self.api_calls, ["user", "repos/soheunyi/agent-manager/pulls?state=open&per_page=100"])
         self.assertEqual(len(self.dispatches), 0)
 
         # Reopening the PR when capacity is available wakes and dispatches head A
@@ -342,7 +342,7 @@ class RunMonitorWakeSkipTests(unittest.TestCase):
         before = self.output.tell()
         self.cli("wake", "--actor", "coord")
         self.assertIn('"wakeSkipped": true', self.output.getvalue()[before:])
-        self.assertNotIn("user", self.api_calls)
+        self.assertEqual(self.api_calls, ["user", "repos/soheunyi/agent-manager/pulls?state=open&per_page=100"])
 
         self.pulls[1]["state"] = "open"
         before = self.output.tell()
@@ -405,12 +405,12 @@ class RunMonitorWakeSkipTests(unittest.TestCase):
             self.assertEqual(db.execute("select routed from reviews where pr=1 and sha=?", (B,)).fetchone()["routed"], 0)
             self.assertIsNotNone(db.execute("select digest from wake_state where key='wake'").fetchone())
 
-        # Wake 2 with identical pending Main decision skips even though B has routed=0.
+        # Wake 2 with identical pending Main decision skips per-PR calls even though B has routed=0.
         self.api_calls.clear()
         before = self.output.tell()
         self.cli("wake", "--actor", "coord")
         self.assertIn('"wakeSkipped": true', self.output.getvalue()[before:])
-        self.assertNotIn("user", self.api_calls)
+        self.assertEqual(self.api_calls, ["user", "repos/soheunyi/agent-manager/pulls?state=open&per_page=100"])
 
         # Once Main decides, next wake resumes immediately, delivers fix-pr-1-B, and marks routed=1.
         with review.ledger() as db:
@@ -443,7 +443,59 @@ class RunMonitorWakeSkipTests(unittest.TestCase):
         out = self.output.getvalue()[before:]
         self.assertIn("unread for 13 min", out)
         self.assertIn('"wakeSkipped": true', out)
-        self.assertNotIn("user", self.api_calls)
+        self.assertEqual(self.api_calls, ["user", "repos/soheunyi/agent-manager/pulls?state=open&per_page=100"])
+
+    def test_wrong_github_account_fails_even_when_idle_digest_matches(self):
+        self.setup_pr1()
+        self.cli("wake", "--actor", "coord")
+        with review.ledger() as db:
+            tkt = db.execute("select ticket from heads where pr=1 and sha=?", (A,)).fetchone()["ticket"]
+        self.cli("begin", tkt)
+        p = self.root / "clean-acct.txt"
+        p.write_text("No findings\n\nChecks passed.")
+        self.cli("finish", tkt, "--body-file", str(p))
+        self.cli("wake", "--actor", "coord")
+
+        # Saved wake digest matches, but wrong active GitHub account must fail instead of reporting idle success.
+        self.user_login = "wrong-account"
+        before = self.output.tell()
+        with review.ledger() as db:
+            with self.assertRaisesRegex(ValueError, "gh must be signed in as soheunyi"):
+                review.wake(db, "coord")
+        self.assertNotIn("wakeSkipped", self.output.getvalue()[before:])
+
+    def test_reconciles_late_marker_on_live_pending_head_despite_confirmed_hold(self):
+        self.setup_pr1()
+        with review.ledger() as db:
+            db.execute("insert into reviews values(1,?,'https://example.test/1/a','Actionable findings\n\n[P1] Bug 1','actionable',1)", (A,))
+            db.execute("insert into reviews values(1,?,'https://example.test/1/b','Actionable findings\n\n[P2] Bug 2','actionable',1)", (B,))
+            db.execute("insert into heads values(1,?,?, 'codex','src','done','tkt-a',null)", (A, BASE))
+            db.execute("insert into heads values(1,?,?, 'codex','src','done','tkt-b',null)", (B, BASE))
+            db.execute("insert into round_holds values(1,?,'Bug 2',null)", (B,))
+            db.execute("insert into deliveries values(?,'main','done')", (f"notice-pr-1-{B}-1000000",))
+            db.execute("insert into heads values(1,?,?, 'codex','src','pending',null,null)", (C, BASE))
+        self.pulls[1]["head"]["sha"] = C
+
+        # Wake 1 sees held live pending C (still pending without public marker), leaves C pending without dispatching.
+        self.cli("wake", "--actor", "coord")
+        self.assertEqual(len(self.dispatches), 0)
+
+        # Late public marker for C arrives on GitHub with no other health/PR/ledger change.
+        self.comments[1] = [{
+            "user": {"login": review.OWNER},
+            "body": f"No findings\n\nChecks passed.\n\n{review.marker(C)}",
+            "html_url": "https://example.test/1/late-c",
+        }]
+        before = self.output.tell()
+        self.cli("wake", "--actor", "coord")
+        out = self.output.getvalue()[before:]
+        self.assertNotIn("wakeSkipped", out)
+        self.assertEqual(len(self.dispatches), 0)
+        with review.ledger() as db:
+            self.assertEqual(db.execute("select state from heads where pr=1 and sha=?", (C,)).fetchone()["state"], "done")
+            rev = db.execute("select result from reviews where pr=1 and sha=?", (C,)).fetchone()
+            self.assertIsNotNone(rev)
+            self.assertEqual(rev["result"], "clean")
 
 
 if __name__ == "__main__":
