@@ -831,7 +831,7 @@ def collect_pr_error(failures, pr, sha):
 
 def wake(db, actor, requested=None, groups=()):
     health = idea(actor, "health")
-    print(json.dumps(health))
+    print(json.dumps(health, separators=(",", ":")))
     if health["workstream"]["name"] != "Agent Manager":
         if requested:
             raise ValueError("request this review in the Agent Manager workstream")
