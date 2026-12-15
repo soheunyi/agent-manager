@@ -37,6 +37,7 @@ class RunMonitorPausePrTests(unittest.TestCase):
         stack.enter_context(patch.object(review, "api", side_effect=self.api))
         stack.enter_context(patch.object(review, "gh", side_effect=self.gh))
         stack.enter_context(patch.object(review, "idea", side_effect=self.idea))
+        stack.enter_context(patch.object(review, "current_identity", return_value={}))
         stack.enter_context(contextlib.redirect_stdout(self.output))
         stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
 
@@ -119,19 +120,44 @@ class RunMonitorPausePrTests(unittest.TestCase):
 
     def test_authorizes_only_coordinator_or_main_for_pause_and_resume(self):
         self.init_pr(1, A)
-        for bad_actor in ("impl", "owner"):
-            with self.assertRaisesRegex(ValueError, "coordinator or Main"):
-                self.cli("pause", "1", "--actor", bad_actor, "--reason", "unauthorized")
+        unauthorized_pause_cases = [
+            ({}, ("--actor", "impl")),
+            ({}, ("--actor", "owner")),
+            ({}, ("--actor", "not-present")),
+            ({}, ("--actor", "")),
+            ({"isMain": True, "agent": {"id": "main", "place": "main"}, "workstream": {"name": "Agent Manager"}}, ("--actor", "")),
+            ({"agent": {"id": "impl", "place": "worker"}, "workstream": {"name": "Agent Manager"}}, ()),
+            ({"agent": {"id": "impl", "place": "worker"}, "workstream": {"name": "Agent Manager"}}, ("--actor", "not-present")),
+            ({"agent": {"id": "impl", "place": "worker"}, "workstream": {"name": "Agent Manager"}}, ("--actor", "coord")),
+            ({"agent": {"id": "coord-other", "place": "coordinator"}, "workstream": {"name": "Other Workstream"}}, ("--actor", "coord")),
+            ({"agent": {"id": "coord-2", "place": "coordinator"}, "workstream": {"name": "Agent Manager"}}, ("--actor", "coord")),
+            ({"agent": {"id": "impl", "place": "coordinator"}, "workstream": {"name": "Agent Manager"}}, ("--actor", "impl")),
+            ({"isMain": True, "agent": {"id": "impl", "place": "worker"}, "workstream": {"name": "Agent Manager"}}, ()),
+        ]
+        for identity, extra in unauthorized_pause_cases:
+            with patch.object(review, "current_identity", return_value=identity):
+                with self.assertRaisesRegex(ValueError, "coordinator or Main"):
+                    self.cli("pause", "1", *extra, "--reason", "unauthorized")
+            with review.ledger() as db:
+                self.assertIsNone(review.paused_pr(db, 1))
 
-        with patch.object(review, "current_identity", return_value={"agent": {"id": "impl", "place": "worker"}, "workstream": {"name": "Agent Manager"}}):
-            with self.assertRaisesRegex(ValueError, "coordinator or Main"):
-                self.cli("pause", "1", "--reason", "unauthorized")
-
-        self.cli("pause", "1", "--actor", "coord", "--reason", "superseded by split")
+        # Matching coordinator identity + board entry succeeds cleanly.
+        with patch.object(review, "current_identity", return_value={"agent": {"id": "coord", "place": "coordinator"}, "workstream": {"name": "Agent Manager"}}):
+            self.cli("pause", "1", "--actor", "coord", "--reason", "superseded by split")
         with review.ledger() as db:
             row = review.paused_pr(db, 1)
             self.assertIsNotNone(row)
             self.assertEqual((row["actor"], row["reason"], row["revision"]), ("coord", "superseded by split", 1))
+
+        # Unverified or mismatched identities also fail closed on resume without altering the pause row.
+        for identity, extra in unauthorized_pause_cases:
+            with patch.object(review, "current_identity", return_value=identity):
+                with self.assertRaisesRegex(ValueError, "coordinator or Main"):
+                    self.cli("resume", "1", *extra, "--reason", "unauthorized")
+            with review.ledger() as db:
+                row = review.paused_pr(db, 1)
+                self.assertIsNotNone(row)
+                self.assertEqual((row["actor"], row["reason"], row["revision"]), ("coord", "superseded by split", 1))
 
         # Main via current_identity without --actor can resume explicitly, incrementing revision.
         with patch.object(review, "current_identity", return_value={"isMain": True, "agent": {"id": "main", "place": "main"}, "workstream": {"name": "Agent Manager"}}):

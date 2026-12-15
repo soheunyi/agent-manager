@@ -383,24 +383,56 @@ def paused_pr(db, pr):
     ).fetchone()
 
 
+def _authorized_identity(me):
+    if not isinstance(me, dict):
+        return False
+    ws = me.get("workstream")
+    agent = me.get("agent")
+    if not isinstance(ws, dict) or ws.get("name") != "Agent Manager":
+        return False
+    if agent is None:
+        agent = {}
+    if not isinstance(agent, dict):
+        return False
+    place = agent.get("place")
+    if me.get("isMain"):
+        return place in (None, "main")
+    return place in ("coordinator", "main")
+
+
 def authorize_pause_actor(actor=None):
-    if actor:
-        board = idea(actor, "list")
-        if (board.get("workstream") or {}).get("name") != "Agent Manager":
-            raise ValueError("pause and resume require the Agent Manager workstream")
-        match = next(
-            (a for a in board.get("agents", []) if actor in (a.get("id"), a.get("pane"), a.get("key"))),
-            None,
-        )
-        if match and match.get("place") not in ("coordinator", "main"):
-            raise ValueError("only an Agent Manager coordinator or Main can pause or resume PR reviews")
-        return actor
     me = current_identity()
-    ws = me.get("workstream") or {}
-    agent = me.get("agent") or {}
-    if ws.get("name") != "Agent Manager" or not (me.get("isMain") or agent.get("place") == "coordinator"):
+    if me and not _authorized_identity(me):
         raise ValueError("only an Agent Manager coordinator or Main can pause or resume PR reviews")
-    return agent.get("id") or "main"
+    if actor is not None:
+        actor_ref = actor.strip() if isinstance(actor, str) else ""
+        if not actor_ref:
+            raise ValueError("only an Agent Manager coordinator or Main can pause or resume PR reviews")
+        board = idea(actor_ref, "list")
+        ws = board.get("workstream") if isinstance(board, dict) else None
+        if not isinstance(ws, dict) or ws.get("name") != "Agent Manager":
+            raise ValueError("pause and resume require the Agent Manager workstream")
+        agents = board.get("agents")
+        if not isinstance(agents, list):
+            raise ValueError("only an Agent Manager coordinator or Main can pause or resume PR reviews")
+        matches = [
+            a for a in agents
+            if isinstance(a, dict) and actor_ref in (a.get("id"), a.get("pane"), a.get("key"))
+        ]
+        if len(matches) != 1 or matches[0].get("place") not in ("coordinator", "main"):
+            raise ValueError("only an Agent Manager coordinator or Main can pause or resume PR reviews")
+        match = matches[0]
+        if me:
+            me_agent = me.get("agent") or {}
+            me_is_main = bool(me.get("isMain")) or me_agent.get("place") == "main"
+            if not me_is_main and me_agent.get("id") and match.get("id") and me_agent["id"] != match["id"]:
+                raise ValueError("only an Agent Manager coordinator or Main can pause or resume PR reviews")
+            if me_agent.get("id") and me_agent.get("id") == match.get("id") and me_agent.get("place") and me_agent["place"] != match.get("place"):
+                raise ValueError("only an Agent Manager coordinator or Main can pause or resume PR reviews")
+        return match.get("id") or actor_ref
+    if not _authorized_identity(me):
+        raise ValueError("only an Agent Manager coordinator or Main can pause or resume PR reviews")
+    return (me.get("agent") or {}).get("id") or "main"
 
 
 def pause_pr(db, pr, actor, reason):
