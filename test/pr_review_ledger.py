@@ -133,7 +133,7 @@ class WakeTests(unittest.TestCase):
             review.record(self.db, pr, "claude", "source")
         self.agents = [dict(id="owner", idea="source", place="idea", reach={"via": "queue"})]
 
-        def marker_check(pr, sha):
+        def marker_check(pr, sha, *, history=None):
             if pr == 2:
                 raise ValueError("duplicate public markers")
             if pr == 3:
