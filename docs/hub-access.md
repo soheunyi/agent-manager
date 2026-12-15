@@ -282,10 +282,19 @@ Safety boundaries:
 - **Fail-closed journal and integrity checks:** Bare WAL-mode files (header
   format 2 without `-wal` and `-shm`), hot rollback journals and detached
   WAL/SHM sidecars are refused before opening SQLite. Only single-machine
-  registries are supported; persistent or machine-scoped registries are
-  refused. Verification checks the caller-supplied SHA-256, SQLite integrity,
-  all durable `Registry` tables and columns (including primary keys, unique
-  constraints and foreign keys), exact index predicates and relational links.
+  registries are supported; persistent or machine-scoped registries (including
+  case-variant `agents.machine` columns and `hub_*` tables) are refused.
+  Verification checks the caller-supplied SHA-256, `PRAGMA integrity_check`,
+  `PRAGMA foreign_key_check`, required durable `Registry` tables and columns
+  (including primary keys, rowid `INTEGER PRIMARY KEY` semantics on
+  generated-ID tables, unique constraints and foreign keys), non-empty
+  `agents`/`workstreams` IDs, and exact definitions and predicates for five
+  validated indexes: `agents_external`, `agents_product_session`, `agents_pane`,
+  `peer_exchanges_idempotency` and `notification_deliveries_active_key`. Other
+  non-unique indexes, general column types/nullability and application-level
+  business-rule relationships are not checked; passing verification confirms
+  structural backup integrity only and does not establish operational
+  readiness.
 
 ## Share a result with the phone
 
