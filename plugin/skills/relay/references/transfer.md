@@ -38,14 +38,14 @@ Check the exact base, revision, relay ref, changed paths and skipped list. Revie
 
 ## Transfer and verify
 
-1. Verify the destination already contains the exact base commit. Stop if pushing would also transfer unreviewed history. Check that the private Git remote has exactly one push URL on the intended Mac. Never push a private relay ref to a public forge.
+1. Verify the destination already contains the exact base commit. Stop if the transfer would include unreviewed history. For a push, check that the private Git remote has exactly one push URL on the intended Mac. Never push a private relay ref to a public forge.
 2. Copy the reviewed report to the hub privately. With the current generation and a new transfer UUID, record the pending state on the hub. Keep both editors paused. Check that the current owner has not changed.
 
 ```sh
 node scripts/hub-relay-owner.ts begin "$worktree_id" "$transfer_id" "$generation" "$source" "$destination" "$hub_report"
 ```
 
-3. On the sender use the ref and revision from the report and the previously observed ref value. An empty previous value requires an absent ref. After a lost response, read the destination ref before attempting anything again.
+3. For a return without incoming laptop SSH, use **Fetch a return from the laptop** below instead of the push. Otherwise, on the sender use the ref and revision from the report and the previously observed ref value. An empty previous value requires an absent ref. After a lost response, read the destination ref before attempting anything again.
 
 ```sh
 git -C "$source_checkout" push --no-follow-tags --recurse-submodules=no --force-with-lease="$relay_ref:$previous" "$private_remote" "$revision:$relay_ref"
@@ -70,6 +70,38 @@ node scripts/hub-relay-owner.ts status "$worktree_id"
 ```
 
 7. Require no pending move, the intended writable machine, the expected advanced generation and the right chat binding. Only then resume the destination with the verified checkout and checkpoint. Read back its host, revision and first result or next action. A message to the old chat, an idle pane or an earlier acceptance is insufficient.
+
+## Fetch a return from the laptop
+
+When only the laptop can initiate SSH, use this in place of step 3 for a hub-to-laptop transfer. Keep the same pending transfer, report and ownership checks. Leave incoming SSH on the laptop unchanged. The hub needs no laptop remote.
+
+Use the current transfer UUID, full commit ID and exact `refs/relay/…` ref from the reviewed snapshot and pending record. Confirm the laptop already has the base. On the hub, advertise the return under a fresh temporary ref in the private source repository. Never push or mirror this ref to a forge.
+
+```sh
+offer="refs/relay-offers/$transfer_id"
+git -C "$source_checkout" update-ref --no-deref "$offer" "$revision" ""
+```
+
+On the laptop, set `expected_url` independently from the trusted project setup. It must be the private SSH destination for this project. Verify the fetch URL, offer and commit before fetching. Run these commands with error checking enabled and stop on any failure.
+
+```sh
+offer="refs/relay-offers/$transfer_id"
+test -n "$expected_url"
+test "$(git -C "$receiving_repo" remote get-url --all "$private_remote")" = "$expected_url"
+GIT_NO_LAZY_FETCH=1 git -C "$receiving_repo" cat-file -e "${base}^{commit}"
+test "$(git -C "$receiving_repo" ls-remote --refs --exit-code "$private_remote" "$offer")" = "$(printf '%s\t%s' "$revision" "$offer")"
+git -C "$receiving_repo" fetch --no-tags --no-write-fetch-head --no-recurse-submodules --refmap= "$private_remote" "$revision"
+git -C "$receiving_repo" update-ref --no-deref "$relay_ref" "$revision" ""
+```
+
+The empty last argument requires an absent ref. On retry, reuse an existing direct ref only if it has the exact expected ID and belongs to this transfer. Stop on a mismatch or symbolic ref. If the server refuses a fetch by commit ID, keep both editors paused. Do not broaden the fetch.
+
+Resume at step 4 using the laptop's receiving repository and a fresh checkout. After confirmed acceptance or cancellation, remove only this transfer's temporary offer on the hub if it still points to the reviewed commit. Preserve the received relay ref used by checkout recovery. Recompute the offer name from the same transfer UUID before cleanup.
+
+```sh
+offer="refs/relay-offers/$transfer_id"
+git -C "$source_checkout" update-ref --no-deref -d "$offer" "$revision"
+```
 
 ## Interruptions
 
