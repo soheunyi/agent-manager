@@ -89,22 +89,24 @@ describe("planned replacement notices", () => {
 });
 
 describe("real four-second stop settling", () => {
-  it.each(["slow launch", "idle lag", "stale poll", "reconciled exit", "failed prompt", "timeout",
+  it.each(["slow launch", "idle lag", "stale poll", "reconciled exit", "cold twin", "quick finish", "quick block", "external removal", "failed prompt", "timeout",
     "late auth", "blocked", "session drift"])("interleaves refreshes during %s", async scenario => {
     const w = fixture();
     const { runtime, ws, snapshot: s } = w;
     await w.idleWorkers(1);
     const old = s.agents[0]!;
+    s.ideas = [{ id: w.idea.id, workstreamId: ws.id, parentId: null, description: "", name: "Dispatch", status: "active",
+      pending: null, latestFinding: null, rationale: null, pendingReason: null, proposedBy: null, proposedAt: null, hasPlan: false }];
     const initial = s.generatedAt;
-    const views = () => [w.actor, ...s.agents.map(a => ({ ...a, ideaId: ws.id }))];
-    let memo = workerChanges(new Map(), [w.actor, { ...old, status: "working", ideaId: ws.id }],
-      s.workstreams!, [], initial - 1).memo;
+    const views = () => [w.actor, ...s.agents];
+    let memo = workerChanges(new Map(), [w.actor, { ...old, status: "working" }],
+      s.workstreams!, s.ideas!, initial - 1).memo;
     const sent: WorkerEvent[] = [];
     const counted: WorkerEvent[] = [];
     let auth = false;
     const observe = () => {
       const now = s.generatedAt;
-      const changes = workerChanges(memo, views(), s.workstreams!, [], now);
+      const changes = workerChanges(memo, views(), s.workstreams!, s.ideas!, now);
       memo = changes.memo;
       const held = new Map();
       const skip = runtime.notices.observe(s, changes.events, now, () => auth, held);
@@ -129,7 +131,7 @@ describe("real four-second stop settling", () => {
     const start = w.startAgent.getMockImplementation()!;
     w.startAgent.mockImplementation(async (...args) => {
       await poll(250);
-      if (scenario !== "idle lag" && scenario !== "stale poll") {
+      if (!["idle lag", "stale poll", "quick finish", "quick block"].includes(scenario)) {
         await poll(4200);
         expect(counted.map(e => e.kind)).toEqual(["finished", "stopped"]);
         expect(sent.map(e => e.kind)).toEqual(["finished"]);
@@ -139,7 +141,12 @@ describe("real four-second stop settling", () => {
     if (scenario === "failed prompt") {
       w.promptAgent.mockRejectedValueOnce(Error("fail"));
       await expect(w.run("next")).rejects.toThrow("fail");
+    } else if (scenario === "cold twin") {
+      w.advance(20 * 60_000);
+      await expect(w.run("task-1", { followUp: old.id })).resolves.toMatchObject({ decision: "fresh-session" });
+      expect(w.registry.agentIdeas().has(old.id)).toBe(false);
     } else await w.run("next");
+    if (scenario === "external removal") w.registry.setAgentIdea(old.id, null, "other", s.generatedAt);
     if (scenario === "stale poll") runtime.notices.observe(earlier, new Map(), earlier.generatedAt, () => false, new Map());
     if (scenario === "late auth") auth = true;
     const occupant = w.occupants.get("p1")!;
@@ -148,12 +155,14 @@ describe("real four-second stop settling", () => {
     if (scenario === "session drift") occupant.agent_session = { value: "different" };
     await poll(250);
     if (scenario === "idle lag") occupant.agent_status = "working";
+    if (scenario === "quick finish") occupant.agent_status = "done";
+    if (scenario === "quick block") occupant.agent_status = "blocked";
     await poll(4200);
     if (scenario === "timeout") expect(sent.map(e => e.kind)).toEqual(["finished"]);
     await poll(31_000);
     await poll(5_000);
     const stopped = sent.filter(e => e.kind === "stopped" && e.agentId === old.id);
-    const shouldAlert = ["failed prompt", "timeout", "late auth", "blocked", "session drift"].includes(scenario);
+    const shouldAlert = ["failed prompt", "timeout", "late auth", "blocked", "session drift", "quick block", "external removal"].includes(scenario);
     expect(stopped).toHaveLength(shouldAlert ? 1 : 0);
     if (shouldAlert) expect(stopped[0]!.ref).not.toBe("p1");
     expect(counted.filter(e => e.kind === "stopped" && e.agentId === old.id)).toHaveLength(1);

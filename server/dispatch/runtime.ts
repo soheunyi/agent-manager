@@ -688,6 +688,7 @@ export class DispatchRuntime {
           const p = places.of(a);
           if (p.kind !== "worker" || p.ws.id !== input.workstreamId || (a.ideaId ?? input.workstreamId) !== input.ideaId) continue;
           this.deps.registry.setAgentIdea(a.id, null, actorId, now);
+          if (input.replacedAgentIds?.includes(a.id)) this.notices.retired(a, agent.id, input.workstreamId, input.paneId);
         }
 
         const dr = this.getDispatchReg();

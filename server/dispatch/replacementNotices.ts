@@ -18,6 +18,8 @@ interface Replacement extends Finish {
   exit?: number;
   prompted?: { at: number; id: string; session: string };
   failed?: boolean;
+  retiredBy?: string;
+  sawWorking?: boolean;
   pending?: WorkerEvent;
 }
 
@@ -43,6 +45,13 @@ export class ReplacementNotices {
   assigned(id: string): void {
     this.finishes.delete(id);
     this.failed(id);
+  }
+
+  /** Only the actual assignment retiring its own stopped twin may clear the old idea. */
+  retired(old: AgentView, nextId: string, ws: string, pane: string): void {
+    const r = this.replacements.get(old.id);
+    if (r && r.workstream === ws && r.pane === pane && old.ideaId === r.idea &&
+        old.stopped && old.stopped.stoppedAt === r.exit && old.stopped.agentSession === r.session) r.retiredBy = nextId;
   }
 
   failed(id: string): void {
@@ -76,7 +85,8 @@ export class ReplacementNotices {
   private check(s: Snapshot, r: Replacement, old: AgentView | undefined, now: number) {
     if (r.failed || now - r.started >= 30_000 || performance.now() >= r.deadline) return "alert";
     if (now < (r.prompted?.at ?? r.exit ?? r.started)) return "wait";
-    if (!old || old.sessionUnknown || old.ideaId !== r.idea ||
+    const retired = r.retiredBy && old?.ideaId == null && (!r.prompted || r.prompted.id === r.retiredBy);
+    if (!old || old.sessionUnknown || (!retired && old.ideaId !== r.idea) ||
         s.workstreams?.find(w => w.id === r.workstream)?.coordinatorId !== r.coordinator) return "alert";
     if (!old.stopped) {
       return r.exit === undefined && session(old) === r.session && livePaneOf(old) === r.pane &&
@@ -89,8 +99,13 @@ export class ReplacementNotices {
     const matches = s.agents.filter(a => livePaneOf(a) === r.pane);
     const next = matches.length === 1 ? matches[0] : undefined;
     if (old.dispatch || !next?.dispatch || next.id !== r.prompted.id || session(next) !== r.prompted.session) return "alert";
-    if (next.status === "idle") return "wait";
-    return next.status === "working" ? "confirmed" : "alert";
+    if (retired && next.ideaId !== r.idea) return "alert";
+    if (next.status === "working") {
+      r.sawWorking = true;
+      return "confirmed";
+    }
+    if (r.sawWorking && (next.status === "idle" || next.status === "done")) return "confirmed";
+    return next.status === "idle" ? "wait" : "alert";
   }
 
   /** Filter only the outgoing wake. The caller retains all events for dispatch, review and health. */
