@@ -115,6 +115,16 @@ See the [coordinator review policy](plugin/skills/agent-manager/coordinator.md#p
 
 ## Usage tracking
 
+### Local worker observations
+
+`GET /api/worker-runs` on the desktop listener requires the desktop bearer header. It returns up to 256 recent server assignments in reverse order and a count since this process started. Rows omit labels, prompts, pane names, native session IDs, replies and file paths. No persistence, phone projection or extra transcript reads. A restart clears history and excludes assignments that began before startup.
+
+- Each assignment starts a new observation, even when reusing a worker. Assignment does not establish prompt delivery. Only a transition from observed working to idle or done produces `observedWorkingMs`. That interval ends at the first quiet poll. It does not establish success. Brief tasks between polls can go unobserved. A blocked or stopped first sight, a missing identity, a new assignment, unhealthy polling, time reversal or a gap over 30 seconds supplies no duration.
+- `sessionSample` shows the latest eligible provider request sample seen while observing that session. Inputs include cache reads and Claude cache creation. Codex uses last-request counts. The sample is a gauge, not a sum, a bill or proof that a request belonged to a particular task. Missing samples are null, including Antigravity and records indexed after the observation closed.
+- The observations do not affect delivery, scheduling, approval, worker identity or review depth.
+
+### Provider headroom
+
 Each snapshot and the `op:"health"` reply carry `usage`, one entry per provider:
 
 - Codex: the newest `rate_limits` event in `~/.codex/sessions/YYYY/MM/DD/*.jsonl`, ranked by event timestamp across recent rollouts selected by file modification time (a resumed thread writes to the folder of its first day).
