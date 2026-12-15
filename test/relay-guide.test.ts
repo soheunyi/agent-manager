@@ -1,10 +1,11 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { cpSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, renameSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, it } from "vitest";
+import { HubStore } from "../server/hubStore.ts";
 import { createRelaySnapshot } from "../scripts/hub-relay-snapshot.ts";
 
 const repo = fileURLToPath(new URL("../", import.meta.url));
@@ -129,9 +130,20 @@ it("runs the documented argument lists against the real helpers in a disposable 
   const receipt = run("receive");
   expect(run("recover")).toEqual(receipt);
   writeFileSync(vars.hub_receipt!, JSON.stringify(receipt));
+  const devices = join(home, ".config", "agent-manager", "hub", "devices.db");
+  const store = new HubStore(devices);
+  try {
+    store.poll(store.enroll(vars.destination!), [{
+      pane: vars.receiving_chat!, provider: "codex-app", session: "second", revision: "fixture", status: "recent",
+    }], [], () => false);
+  } finally {
+    store.close();
+  }
   expect(run("accept", true).activeChat.pane).toBe(vars.receiving_chat);
   expect(run("status").writableMachine).toBe("hub");
 
+  // Code-only ownership needs no device database.
+  renameSync(devices, devices + ".away");
   vars.worktree_id = randomUUID();
   vars.idea_id = randomUUID();
   vars.generation = "0";

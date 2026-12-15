@@ -1,6 +1,25 @@
 import type { DatabaseSync } from "node:sqlite";
+import { parseAgent } from "../shared/hubProtocol.ts";
 
 export const relayChatPane = /^(?:codex-app|claude-app):[a-zA-Z0-9_-]{1,120}$/;
+// Shared by the read-only preview and the operator CLI's final acceptance check.
+export function receivingChatBlockers(db: DatabaseSync, machine: string, pane?: string): string[] {
+  const report = db.prepare("SELECT received,agents FROM devices WHERE machine=?").get(machine);
+  if (!report) return ["destination-not-enrolled"];
+  const blockers: string[] = [];
+  const age = typeof report.received === "number" ? Date.now() - report.received : Infinity;
+  if (!Number.isSafeInteger(age) || age < 0 || age >= 45_000) blockers.push("destination-report-not-current");
+  if (pane) {
+    const agents = JSON.parse(String(report.agents));
+    if (!Array.isArray(agents) || agents.length > 256) throw new Error("Invalid destination report");
+    const matches = agents.map(parseAgent).filter(a => a.pane === pane);
+    if (matches.length !== 1 || !["recent", "active", "working"].includes(matches[0]!.status)) {
+      blockers.push("receiving-chat-not-confirmed");
+    }
+  }
+  return blockers;
+}
+
 export type RelayChat = { idea: string; worktree: string; machine: string; pane: string; binding: string };
 
 export function setupRelayChats(db: DatabaseSync, schema: "main" | "relay" | "peer_owners") {

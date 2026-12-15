@@ -1,11 +1,11 @@
 // Run by the local hub operator. Device tokens and phone clients cannot perform these transitions.
-import { mkdirSync, readFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { machineName, uniqueId } from "../shared/hubProtocol.ts";
 
-import { recordRelayChat, setupRelayChats, type RelayChat } from "../server/hubRelayChats.ts";
+import { receivingChatBlockers, recordRelayChat, setupRelayChats, type RelayChat } from "../server/hubRelayChats.ts";
 
 type Owner = { worktree: string; idea: string; owner: string; generation: number };
 type Transfer = {
@@ -25,7 +25,13 @@ function receipt(file: string, transferId?: string) {
   return { revision, relayRef };
 }
 
+// Low-level ledger operations for isolated callers. The CLI supplies the report
+// check below for every new bound acceptance. A replay never reacquires ownership.
 export function relayOwnerCommand(db: DatabaseSync, args: string[]) {
+  return runCommand(db, args, undefined);
+}
+
+function runCommand(db: DatabaseSync, args: string[], checkChat: ((machine: string, pane: string) => void) | undefined) {
   const [op, worktree, ...rest] = args;
   if (!worktree || !uniqueId.test(worktree)) throw new Error("Expected the stable worktree UUID.");
   db.exec(`
@@ -98,6 +104,7 @@ export function relayOwnerCommand(db: DatabaseSync, args: string[]) {
           if (prior?.pane !== pane) throw new Error("Acceptance was recorded with another chat.");
         } else if (transfer.state === "pending" && current?.worktree === worktree) {
           if (!pane || current.machine !== transfer.source) throw new Error("Expected receiving chat for the bound idea.");
+          checkChat?.(machine, pane);
           recordRelayChat(db, { idea: owner.idea, worktree, machine, pane, binding: id });
         } else if (pane) throw new Error("Bind the source chat before starting this handoff.");
       }
@@ -130,8 +137,29 @@ if (import.meta.main) {
     const directory = join(homedir(), ".config", "agent-manager", "hub");
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     const db = new DatabaseSync(join(directory, "relay-owners.db"));
-    try { console.log(JSON.stringify(relayOwnerCommand(db, process.argv.slice(2)), null, 2)); }
-    finally { db.close(); }
+    let reports: DatabaseSync | undefined;
+    try {
+      const result = runCommand(db, process.argv.slice(2), (machine, pane) => {
+        // HubStore takes the device lock first. We already hold the ledger lock,
+        // so fail immediately on contention. Hold both until the ledger commits.
+        const file = join(directory, "devices.db");
+        if (!lstatSync(file, { throwIfNoEntry: false })?.isFile()) throw new Error("Missing hub device store.");
+        reports = new DatabaseSync(file);
+        reports.exec("PRAGMA trusted_schema=OFF; PRAGMA busy_timeout=0; BEGIN IMMEDIATE");
+        let blockers: string[];
+        try {
+          blockers = receivingChatBlockers(reports, machine, pane);
+        } catch {
+          // JSON errors can contain private portions of a device report.
+          throw new Error("Relay stays pending. Cannot verify the destination report.");
+        }
+        if (blockers.length) throw new Error("Relay stays pending. " + blockers.join(", "));
+      });
+      console.log(JSON.stringify(result, null, 2));
+    } finally {
+      // Closing rolls back the read-only reservation, including on errors.
+      try { reports?.close(); } finally { db.close(); }
+    }
   } catch (error) {
     console.error(error instanceof Error ? error.message : "Relay ownership command failed.");
     process.exitCode = 1;

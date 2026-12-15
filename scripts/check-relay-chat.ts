@@ -2,8 +2,8 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { relayChatPane } from "../server/hubRelayChats.ts";
-import { machineName, parseAgent, uniqueId } from "../shared/hubProtocol.ts";
+import { receivingChatBlockers, relayChatPane } from "../server/hubRelayChats.ts";
+import { machineName, uniqueId } from "../shared/hubProtocol.ts";
 
 const usage = "Usage: check-relay-chat.ts IDEA SOURCE DESTINATION [WORKTREE TRANSFER CHAT] [--phone PHONE_ID] [--peer-workstream WORKSTREAM]";
 
@@ -61,19 +61,9 @@ function check(args: string[]) {
     return { active: active ?? null, owners };
   });
   read(join(hub, "devices.db"), db => {
-    const report = db.prepare("SELECT received,agents FROM devices WHERE machine=?").get(destination);
-    if (!report) {
-      blockers.push("destination-not-enrolled");
-      return;
-    }
-    const age = typeof report.received === "number" ? Date.now() - report.received : Infinity;
-    if (!Number.isSafeInteger(age) || age < 0 || age >= 45000) blockers.push("destination-report-not-current");
-    if (pane) {
-      const agents = JSON.parse(String(report.agents));
-      if (!Array.isArray(agents) || agents.length > 256) throw Error();
-      const matches = agents.map(parseAgent).filter(a => a.pane === pane);
-      if (matches.length !== 1 || !["recent", "active", "working"].includes(matches[0]!.status)) blockers.push("receiving-chat-not-confirmed");
-    }
+    const issues = receivingChatBlockers(db, destination, pane);
+    blockers.push(...issues);
+    if (issues.includes("destination-not-enrolled")) return;
     if (phone && !db.prepare("SELECT 1 FROM grants WHERE machine=? AND phone=?").get(destination, phone)) {
       blockers.push("phone-not-granted");
     }
