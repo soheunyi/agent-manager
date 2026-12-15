@@ -1474,7 +1474,13 @@ export async function backupRegistry(
         // Ignore close error on cleanup.
       }
     }
-    if (parentFd !== undefined) closeSync(parentFd);
+    if (parentFd !== undefined) {
+      try {
+        closeSync(parentFd);
+      } catch {
+        // Continue unwinding the pinned source without masking a sync failure.
+      }
+    }
     closePinnedInput(pinnedSource);
   }
 }
@@ -1486,6 +1492,12 @@ export async function backupRegistry(
  */
 export function verifyBackup(backupDir: string, options: VerifyBackupOptions): BackupReceipt {
   rejectUnsafePathString(backupDir, "backup directory");
+  // A trailing slash makes lstat follow a directory symlink on POSIX.
+  // Preserve parent traversal for the kernel rather than collapsing it.
+  backupDir = backupDir.replace(/\/+$/, "");
+  if (!backupDir || [".", ".."].includes(path.basename(backupDir))) {
+    throw new Error("Invalid backup directory name");
+  }
   if (!options || typeof options.expectedSha256 !== "string" || !HEX64.test(options.expectedSha256)) {
     throw new Error("Expected a 64-character lowercase hex expectedSha256 for verification");
   }

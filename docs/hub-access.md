@@ -259,16 +259,28 @@ source through SQLite inside a private directory (`0700`) under a restrictive
 umask (`umask 077`) so the intermediate copy is mode `0600` from creation:
 
 ```sh
-# 1. Acquire a private, self-contained rollback-journal offline copy through SQLite
-#    (umask 077 + private 0700 directory ensure the intermediate copy is mode 0600
-#    from creation; safe while WAL is active with all committed WAL frames included).
-#    Alternatively, after stopping all writers on a private 0700/0600 database, switch
-#    it to rollback-journal mode so no -wal/-shm/-journal sidecars remain:
-#      (umask 077 && sqlite3 PRIVATE_ACQUIRE_DIR/offline-source.db \
-#        "PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode = DELETE;")
+# 1. Acquire an image from an authorized source that SQLite can open
+#    read-only, including an active WAL database with usable sidecars.
 (umask 077 && mkdir -m 0700 PRIVATE_ACQUIRE_DIR && \
   sqlite3 -readonly SOURCE_WAL.db "VACUUM INTO 'PRIVATE_ACQUIRE_DIR/offline-source.db'")
+```
 
+For a **known cleanly shut down** WAL database, some SQLite builds cannot
+open it read-only after the sidecars disappear. Only when authorized to open
+that private, offline original for writing, use the alternative below instead
+of step 1. SQLite may create sidecars beside the original. Use a fresh
+acquisition directory. If the source must stay read-only or its history is
+uncertain, stop and request a consistent export from the owner. Never use
+a detached main file copied from a running database.
+
+```sh
+(umask 077 && mkdir -m 0700 PRIVATE_ACQUIRE_DIR && \
+  sqlite3 'file:SOURCE_WAL.db?mode=rw' "VACUUM INTO 'PRIVATE_ACQUIRE_DIR/offline-source.db'")
+```
+
+Continue with the self-contained rollback-journal image from one of those steps.
+
+```sh
 # 2. Back up the private offline copy to a NEW private directory and record the printed sha256
 node scripts/hub-registry-backup.ts backup PRIVATE_ACQUIRE_DIR/offline-source.db NEW_BACKUP_DIR
 

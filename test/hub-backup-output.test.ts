@@ -1,4 +1,4 @@
-import { chmodSync, fstatSync, fsyncSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
+import { chmodSync, closeSync, symlinkSync, fstatSync, fsyncSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -102,4 +102,24 @@ it("preserves int64 values in the row and autoincrement sequence digests", async
   const saved = await backupRegistry(input, output);
   expect(verifyBackup(output, { expectedSha256: saved.sha256 })).toEqual(saved);
   expect(readFileSync(captured)).toEqual(readFileSync(input));
+});
+
+it("refuses a symlinked backup directory even with slash or dot suffixes", async () => {
+  const saved = await backupRegistry(input, output);
+  const opts = { expectedSha256: saved.sha256 };
+  const alias = join(root, "alias");
+  symlinkSync(output, alias);
+  for (const suffix of ["", "/", "//", "/.", "/./"]) {
+    expect(() => verifyBackup(alias + suffix, opts)).toThrow(/symlink|directory name/i);
+  }
+  expect(verifyBackup(output + "/", opts)).toEqual(saved);
+});
+
+it("cleans up the source descriptors without masking the original sync error", async () => {
+  await expect(backupRegistry(input, output, {
+    syncParent(fd) {
+      closeSync(fd);
+      throw new Error("injected sync failure");
+    },
+  })).rejects.toThrow("injected sync failure");
 });
