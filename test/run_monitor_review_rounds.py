@@ -27,6 +27,7 @@ class RunMonitorReviewRoundsTests(unittest.TestCase):
         self.root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         self.pulls = {}
         self.diffs = {}
+        self.merge_bases = {}
         self.comments = {}
         self.dispatches = []
         self.deliveries = {}
@@ -53,12 +54,13 @@ class RunMonitorReviewRoundsTests(unittest.TestCase):
             return f"https://github.com/{review.REPO}/pull/1"
         path = next(arg for arg in args if arg.startswith("repos/"))
         if "/compare/" in path:
-            files = self.diffs[path.rsplit("...", 1)[1]]
+            left, right = path.split("/compare/", 1)[1].split("...", 1)
+            files = self.diffs.get((left, right), self.diffs.get(right))
             if args[-1] == ".files | @json":
                 return json.dumps(files)
             if args[-1].startswith(".files[]?"):
                 return "\n".join(f[key] for f in files or [] for key in ("filename", "previous_filename") if key in f)
-            return BASE
+            return self.merge_bases.get((left, right), left)
         number = int(path.split("/")[-2])
         comments = self.comments.setdefault(number, [])
         result = dict(user={"login": review.OWNER}, body=json.loads(body)["body"],
@@ -106,32 +108,28 @@ class RunMonitorReviewRoundsTests(unittest.TestCase):
         self.cli("finish", ticket, "--body-file", str(body_path))
         self.cli("wake", "--actor", "coord")
 
-    def test_consecutive_p3_followups_light_tier_incremental_diff_and_batch(self):
+    def test_consecutive_p3_followups_keep_full_depth_with_incremental_brief_and_batch(self):
         self.init_pr1(A)
 
         self.cli("wake", "--actor", "coord")
         self.assertIn("Review depth full", self.dispatches[0]["brief"])
         self.finish_head(A, "Actionable findings\n\n[P3] Minor naming nit in server/worker.ts:1.")
 
-        with review.ledger() as db:
-            p3s = db.execute("select item from p3_items where pr=1 and sha=?", (A,)).fetchall()
-            self.assertEqual([r["item"] for r in p3s], ["[P3] Minor naming nit in server/worker.ts:1."])
-
-        # First follow-up B (light, P3): incremental from A, anchored to verified full A
+        # Source changes after P3 stay Review depth full (#132) while using incremental diff A..B in brief
         self.pulls[1]["head"]["sha"] = B
         self.diffs[B] = [edit("server/worker.ts", "const a = 2;", "const a = 3;")]
         self.cli("wake", "--actor", "coord")
-        self.assertIn(f"last reviewed head {A} to {B}", self.dispatches[1]["brief"])
-        self.assertIn("Review depth light", self.dispatches[1]["brief"])
+        self.assertIn(f"last reviewed head {A} to {B} ({A}..{B})", self.dispatches[1]["brief"])
+        self.assertIn("Review depth full", self.dispatches[1]["brief"])
         self.finish_head(B, "Actionable findings\n\n[P3] One remaining nit in server/worker.ts:1.")
 
-        # Consecutive P3 follow-up C (light, clean) ALSO anchors back to verified full A and passes batch()
+        # Follow-up C after P3 B also stays Review depth full with B..C incremental diff and passes batch()
         self.pulls[1]["head"]["sha"] = C
         self.diffs[C] = [edit("server/worker.ts", "const a = 3;", "const a = 4;")]
         self.cli("wake", "--actor", "coord")
-        self.assertIn(f"last reviewed head {B} to {C}", self.dispatches[2]["brief"])
-        self.assertIn("Review depth light", self.dispatches[2]["brief"])
-        self.finish_head(C, "No findings\n\nFocused checks passed.")
+        self.assertIn(f"last reviewed head {B} to {C} ({B}..{C})", self.dispatches[2]["brief"])
+        self.assertIn("Review depth full", self.dispatches[2]["brief"])
+        self.finish_head(C, "No findings\n\nFull checks passed.")
 
         with review.ledger() as db:
             review.batch(db, "coord", [1], [], "clean")
@@ -174,41 +172,63 @@ class RunMonitorReviewRoundsTests(unittest.TestCase):
         self.assertIn("Review depth full", self.dispatches[-1]["brief"])
         self.assertIn("inspect the three-dot diff from the given base", self.dispatches[-1]["brief"])
 
-        # 2. Truncated >=300-file comparison must stay full
+        # 2. Truncated >=300-file comparison must stay full plus api-uncertain
         self.pulls[1]["head"]["sha"] = C
         self.diffs[C] = [edit(f"docs/f{i}.md") for i in range(300)]
         self.cli("wake", "--actor", "coord")
         self.assertIn("Review depth full", self.dispatches[-1]["brief"])
+        self.assertIn("inspect the three-dot diff from the given base", self.dispatches[-1]["brief"])
+        c_info = review.compare_info(BASE, C)
+        self.assertEqual(c_info["depth"], "full")
+        self.assertIn("api-uncertain", c_info["protected"])
+        self.assertIsNone(c_info["lines"])
 
-        # 3. Incomplete/missing patch must stay full
+        # 3. Incomplete/missing patch must stay full plus api-uncertain
         self.pulls[1]["head"]["sha"] = D
         self.diffs[D] = [dict(filename="server/worker.ts", status="modified", additions=1, deletions=1, changes=2, patch=None)]
         self.cli("wake", "--actor", "coord")
         self.assertIn("Review depth full", self.dispatches[-1]["brief"])
+        d_info = review.compare_info(BASE, D)
+        self.assertEqual(d_info["depth"], "full")
+        self.assertIn("api-uncertain", d_info["protected"])
 
-    def test_batch_rejects_null_predecessor_digest_and_predecessor_drift(self):
+    def test_exact_bc_diff_incomplete_diverged_and_132_batch_fail_closed(self):
         self.init_pr1(A)
         self.cli("wake", "--actor", "coord")
         self.finish_head(A, "Actionable findings\n\n[P3] Minor nit.")
 
-        # Null digest (e.g. reconciled marker) cannot anchor a light follow-up
+        # Null digest cannot authorize an incremental diff
         with review.ledger() as db:
             db.execute("update review_checks set digest=null where pr=1 and sha=?", (A,))
         self.pulls[1]["head"]["sha"] = B
         self.diffs[B] = [edit("server/worker.ts", "const a = 2;", "const a = 3;")]
         self.cli("wake", "--actor", "coord")
         self.assertIn("Review depth full", self.dispatches[1]["brief"])
+        self.assertIn("inspect the three-dot diff from the given base", self.dispatches[1]["brief"])
         self.finish_head(B, "Actionable findings\n\n[P3] Minor nit 2.")
 
-        # Now B IS full with valid digest; dispatch light follow-up C anchored to B, then tamper B's digest before batch
+        # Diverged/amended B (merge_base != B) falls back to three-dot diff from BASE
         self.pulls[1]["head"]["sha"] = C
-        self.diffs[C] = [edit("server/worker.ts", "const a = 3;", "const a = 4;")]
+        self.diffs[(BASE, C)] = [edit("server/worker.ts", "const a = 1;", "const a = 4;")]
+        self.merge_bases[(B, C)] = BASE
         self.cli("wake", "--actor", "coord")
-        self.assertIn("Review depth light", self.dispatches[2]["brief"])
-        self.finish_head(C, "No findings\n\nAll good.")
+        self.assertIn("Review depth full", self.dispatches[2]["brief"])
+        self.assertIn("inspect the three-dot diff from the given base", self.dispatches[2]["brief"])
+        del self.merge_bases[(B, C)]
 
+        # Incomplete B..C evidence keeps full + api-uncertain + heavy tier even when BASE..C looks non-heavy
+        self.pulls[1]["head"]["sha"] = D
+        self.diffs[(BASE, D)] = [edit("server/worker.ts", "const a = 1;", "const a = 5;")]
+        self.diffs[(B, D)] = [edit(f"docs/d{i}.md") for i in range(300)]
+        self.cli("wake", "--actor", "coord")
+        self.assertEqual(self.dispatches[3]["tier"], "heavy")
+        self.assertIn("Review depth full", self.dispatches[3]["brief"])
+        self.assertIn("inspect the three-dot diff from the given base", self.dispatches[3]["brief"])
+        self.finish_head(D, "No findings\n\nAll good.")
+
+        # #132 fail-closed: a clean light check can NEVER pass batch() for a source-changing PR, even after P3
         with review.ledger() as db:
-            db.execute("update review_checks set digest='stale-or-mismatched' where pr=1 and sha=?", (B,))
+            db.execute("update review_checks set depth='light' where pr=1 and sha=?", (D,))
             with self.assertRaisesRegex(ValueError, "needs a recorded full independent review"):
                 review.batch(db, "coord", [1], [], "clean")
 

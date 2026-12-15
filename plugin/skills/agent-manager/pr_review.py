@@ -218,15 +218,6 @@ def all_p3_findings(report):
     return bool(found) and all(level == 3 for level, _ in found.values())
 
 
-def last_reviewed_head(db, pr, exclude_sha=None):
-    rows = db.execute("""select r.sha, r.result, r.report from reviews r left join heads h using(pr,sha)
-                         where r.pr=? order by coalesce(h.rowid,r.rowid) desc, r.rowid desc""", (pr,)).fetchall()
-    for row in rows:
-        if exclude_sha is None or row["sha"] != exclude_sha:
-            return row
-    return None
-
-
 def check_rounds(db, pr, max_rounds=None):
     cap = 2 if max_rounds is None else max_rounds
     prior = {}
@@ -324,10 +315,6 @@ def ledger():
                     digest text not null, note text not null, primary key(pr,sha));
                 create table if not exists review_checks(pr integer, sha text, base text not null,
                     depth text not null, digest text, primary key(pr,sha));
-                create table if not exists p3_items(pr integer not null, sha text not null, item text not null,
-                    recorded_at_ms integer not null, primary key(pr,sha,item));
-                create table if not exists p3_anchors(pr integer not null, sha text not null, anchor_sha text not null,
-                    anchor_digest text not null, primary key(pr,sha));
             """)
             yield db
 
@@ -462,7 +449,8 @@ def brief(pr, sha, base, ticket, depth, prev_sha=None):
     )
 
 
-def find_p3_anchor(db, pr, base, exclude_sha=None):
+def incremental_prev_head(db, pr, base, exclude_sha=None):
+    """Return latest reviewed head eligible for B..sha incremental brief when anchored to a same-base full review."""
     rows = db.execute("""select r.sha, r.result, r.report from reviews r left join heads h using(pr,sha)
                          where r.pr=? order by coalesce(h.rowid,r.rowid) desc, r.rowid desc""", (pr,)).fetchall()
     latest_prev = None
@@ -482,44 +470,72 @@ def find_p3_anchor(db, pr, base, exclude_sha=None):
         if chk["depth"] == "full":
             if not same_comparison(chk["base"], base, row["sha"]):
                 return None
-            return row["sha"], chk["digest"], latest_prev
+            return latest_prev
     return None
 
 
-def apply_p3_followup_depth(db, job, info):
-    if info.get("heavy") or info.get("protected") or info.get("lines") is None:
-        return info
-    found = find_p3_anchor(db, job["pr"], job["base"], exclude_sha=job["sha"])
-    if not found:
-        return info
-    anchor_sha, anchor_digest, prev_sha = found
-    inc = inspect_diff(anchor_sha, job["sha"])
-    if inc.get("heavy") or inc.get("protected") or inc.get("lines") is None or inc["lines"] > 40:
-        return info
-    out = dict(info)
-    out["depth"] = "light"
-    out["p3_anchor"] = (anchor_sha, anchor_digest)
-    out["prev_sha"] = prev_sha
-    return out
+def compare_info(base, sha):
+    paths = gh("api", "--hostname", "github.com", f"repos/{REPO}/compare/{base}...{sha}",
+               "--jq", ".files[]? | (.filename // empty), (.previous_filename // empty)").splitlines()
+    if len(paths) >= 300 and not any(is_heavy_path(p) for p in paths):
+        # The comparison may omit additional files, including heavy paths.
+        return dict(depth="full", heavy="potentially truncated comparison", lines=None, areas=[],
+                    protected=["api-uncertain"], uncertain=["incomplete file list"])
+    # Inherently full-depth paths need no patch to select the review depth.
+    # For every other change, only the shared evaluator can authorize light review.
+    if any(is_heavy_path(p) or surface(p) for p in paths):
+        return classify_files([{"filename": p} for p in paths])
+    return inspect_diff(base, sha)
 
 
 def dispatch(db, job, actor):
     # The model selector needs paths even when GitHub omits the patches.
     # On transport failure let wake keep this ticket pending. A missing
     # comparison cannot establish that a light-tier reviewer is sufficient.
-    paths = gh("api", "--hostname", "github.com", f"repos/{REPO}/compare/{job['base']}...{job['sha']}",
-               "--jq", ".files[]? | (.filename // empty), (.previous_filename // empty)").splitlines()
-    if len(paths) >= 300 and not any(is_heavy_path(p) for p in paths):
-        # The comparison may omit additional files, including heavy paths.
-        reserve(db, actor, [(job, apply_p3_followup_depth(db, job, dict(depth="full", heavy="potentially truncated comparison")))])
+    base_info = compare_info(job["base"], job["sha"])
+    prev_sha = incremental_prev_head(db, job["pr"], job["base"], exclude_sha=job["sha"])
+    if not prev_sha or base_info.get("heavy") or base_info.get("protected") or base_info.get("lines") is None:
+        reserve(db, actor, [(job, base_info)])
         return
-    # Inherently full-depth paths need no patch to select the review depth.
-    # For every other change, only the shared evaluator can authorize light review.
-    if any(is_heavy_path(p) or surface(p) for p in paths):
-        info = classify_files([{"filename": p} for p in paths])
-    else:
-        info = inspect_diff(job["base"], job["sha"])
-    reserve(db, actor, [(job, apply_p3_followup_depth(db, job, info))])
+
+    # Verify prev_sha is an ancestor of job["sha"] so compare matches exact B..C,
+    # then derive size and depth from that exact B..C diff while preserving #132 fail-closed.
+    try:
+        mb = gh("api", "--hostname", "github.com",
+                f"repos/{REPO}/compare/{prev_sha}...{job['sha']}",
+                "--jq", ".merge_base_commit.sha")
+    except (ValueError, OSError, subprocess.SubprocessError):
+        reserve(db, actor, [(job, {
+            **base_info,
+            "depth": "full",
+            "lines": None,
+            "protected": sorted(set(base_info.get("protected") or ()) | {"api-uncertain"}),
+            "uncertain": sorted(set(base_info.get("uncertain") or ()) | {"incomplete comparison"}),
+        })])
+        return
+    if mb != prev_sha:
+        reserve(db, actor, [(job, base_info)])
+        return
+
+    try:
+        inc_info = compare_info(prev_sha, job["sha"])
+    except (ValueError, OSError, subprocess.SubprocessError):
+        inc_info = classify_files(None)
+
+    if inc_info.get("heavy") or inc_info.get("protected") or inc_info.get("lines") is None:
+        merged = dict(base_info)
+        merged["depth"] = "full"
+        merged["heavy"] = base_info.get("heavy") or inc_info.get("heavy")
+        merged["lines"] = inc_info.get("lines") if inc_info.get("lines") is None else base_info.get("lines")
+        merged["protected"] = sorted(set(base_info.get("protected") or ()) | set(inc_info.get("protected") or ()))
+        merged["uncertain"] = sorted(set(base_info.get("uncertain") or ()) | set(inc_info.get("uncertain") or ()))
+        reserve(db, actor, [(job, merged)])
+        return
+
+    merged = dict(inc_info)
+    merged["depth"] = "full" if base_info["depth"] == "full" or inc_info["depth"] == "full" else "light"
+    merged["prev_sha"] = prev_sha
+    reserve(db, actor, [(job, merged)])
 
 
 def group(db, actor, jobs):
@@ -571,12 +587,6 @@ def reserve(db, actor, items):
                 raise ValueError("unexpected review dispatch result or unresolved reservation; reconcile before retry")
             db.execute("insert or replace into review_checks(pr,sha,base,depth) values(?,?,?,?)",
                        (job["pr"], job["sha"], job["base"], info["depth"]))
-            if info.get("p3_anchor"):
-                anchor_sha, anchor_digest = info["p3_anchor"]
-                db.execute("insert or replace into p3_anchors(pr,sha,anchor_sha,anchor_digest) values(?,?,?,?)",
-                           (job["pr"], job["sha"], anchor_sha, anchor_digest))
-            else:
-                db.execute("delete from p3_anchors where pr=? and sha=?", (job["pr"], job["sha"]))
         db.commit()
     except Exception:
         db.rollback()
@@ -743,11 +753,6 @@ def verify_review(db, number, sha, base, depth, *, actor=None, confirmation=None
             raise ValueError(f"PR #{number} needs a review of the current comparison at {sha}")
         if depth == "light" or check["depth"] == "full":
             return rev["url"]
-        bound = db.execute("select anchor_sha, anchor_digest from p3_anchors where pr=? and sha=?", (number, sha)).fetchone()
-        if bound and bound["anchor_digest"]:
-            found = find_p3_anchor(db, number, base, exclude_sha=sha)
-            if found and found[0] == bound["anchor_sha"] and found[1] == bound["anchor_digest"]:
-                return rev["url"]
     elif check is None and depth == "light":
         # Older public reviews have no depth receipt. Their exact-head clean verdict
         # is sufficient for a change that the current evidence proves is light.
@@ -846,11 +851,6 @@ def route(db, actor, review, live_sha=None):
         return
     clean = review["result"] == "clean"
     report = review["report"] or "Review text missing; reconcile the public comment."
-    if not clean and all_p3_findings(report):
-        now_ms = int(time.time() * 1000)
-        for _, (_, line) in findings(report).items():
-            db.execute("insert or ignore into p3_items(pr,sha,item,recorded_at_ms) values(?,?,?,?)",
-                       (pr, sha, line, now_ms))
     # Message limit is 20k UTF-16 units. Keep every finding, even on older long reports.
     notices = [(f"notice-pr-{pr}-{sha}-{offset // 8000 + 1}", report[offset:offset+8000])
                for offset in range(0, len(report), 8000)]
