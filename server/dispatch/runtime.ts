@@ -678,11 +678,20 @@ export class DispatchRuntime {
 
         const dr = this.getDispatchReg();
         dr.markDispatched(agent.id, input.workstreamId, input.label, input.task ?? input.label, now);
+        dr.recordWorkerRun?.({
+          agentId: agent.id,
+          workstreamId: input.workstreamId,
+          ideaId: input.ideaId,
+          label: input.label,
+          task: input.task ?? input.label,
+          dispatchedAt: now,
+        });
         if (input.profileArgs) this.deps.registry.saveWorkerProfile?.(agent.id, input.profileArgs);
         // Close prior replaced dispatch rows ONLY after the replacement agent is bound and marked dispatched.
         for (const prevId of input.replacedAgentIds ?? []) {
           if (prevId && prevId !== agent.id) {
             dr.closeDispatched(prevId, now);
+            dr.closeWorkerRun?.(prevId, "stopped", now);
           }
         }
         this.agentIdByPane.set(input.paneId, agent.id);
@@ -1099,17 +1108,21 @@ export class DispatchRuntime {
 
       if (ev.kind === "finished" && agent) {
         sawDispatchedTurnEnd = true;
+        dr.closeWorkerRun?.(mappedId, "finished", now);
         const summary = await this.readWorkerSummary(ev.ref, tails?.get(ev.ref));
         const diffStat = await this.workerDiff(agent);
         if (summary || diffStat) {
           this.summariesByAgent.set(mappedId, { summary: summary || null, diffStat: diffStat || null });
         }
+      } else if (ev.kind === "blocked") {
+        dr.closeWorkerRun?.(mappedId, "blocked", now);
       } else if (ev.kind === "stopped") {
         sawDispatchedTurnEnd = true;
         // A late pane-addressed event can resolve to the live replacement after a restart in place.
         const row = this.deps.registry.get(mappedId);
         if (row && row.ended_at === null) continue;
         dr.closeDispatched(mappedId, now);
+        dr.closeWorkerRun?.(mappedId, "stopped", now);
         const pane = agent?.stopped?.paneId ?? ev.ref;
         if (this.agentIdByPane.get(pane) === mappedId) {
           this.agentIdByPane.delete(pane);

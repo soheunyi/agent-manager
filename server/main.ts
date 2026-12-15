@@ -71,6 +71,7 @@ import { readClaudeAppSessions } from "./sources/claudeApp.ts";
 import { codexThreadLoaded, sendCodexDirect } from "./codexDirect.ts";
 import { codexWakes, confirmClaudeNotice, queueCodexNotice, sendClaudeNotice, setMessageViewOrigin } from "./desktopNotice.ts";
 import { handleMessageRoute, toMessageView } from "./messageRoutes.ts";
+import { handleWorkerRunRoute } from "./workerRunRoutes.ts";
 import { publishFinishedReview } from "./prReview.ts";
 import { healthRefOf, idleNoticeEvents, noticeText, coordinatorChanges, safeResumeSession, TAIL_LINES, userAlertText, workerChanges, type Batch, type CoordMemo, type WorkerEvent, type WorkerMemo } from "./health.ts";
 import { readCodexAppThreads } from "./sources/codexApp.ts";
@@ -799,6 +800,7 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
   if (await handleRouterRoute(routerRouteContext(), req, res, url, method)) return;
   // One message, for the link in the "Inbox message #N is waiting" notice (read only).
   if (handleMessageRoute({ getMessage: (id) => registry.message(id), agents: () => snapshot.agents, sendJson }, req, res, url, method)) return;
+  if (handleWorkerRunRoute({ listWorkerRuns: (filters) => registry.listWorkerRuns(filters), sendJson }, req, res, url, method)) return;
   if (url.pathname.startsWith("/api/act/") || url.pathname.startsWith("/api/workstreams") || url.pathname.startsWith("/api/ideas")) {
     await handleWrites(req, res, url, method);
     return;

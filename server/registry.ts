@@ -190,6 +190,20 @@ export interface StatusEventRow {
   at: number;
 }
 
+export type WorkerRunEndKind = "finished" | "blocked" | "stopped";
+
+export interface WorkerRunRow {
+  id: number;
+  agent_id: string;
+  workstream_id: string;
+  idea_id: string | null;
+  label: string | null;
+  task: string | null;
+  dispatched_at: number;
+  end_kind: WorkerRunEndKind | null;
+  ended_at: number | null;
+}
+
 export interface DispatchWorkerRow {
   agent_id: string;
   workstream_id: string;
@@ -329,6 +343,20 @@ export class Registry {
         args text not null
       );
       create index if not exists dispatch_workers_ws on dispatch_workers(workstream_id, closed_at);
+      create table if not exists worker_runs (
+        id            integer primary key autoincrement,
+        agent_id      text not null,
+        workstream_id text not null,
+        idea_id       text,
+        label         text,
+        task          text,
+        dispatched_at integer not null,
+        end_kind      text,
+        ended_at      integer
+      );
+      create index if not exists worker_runs_agent on worker_runs(agent_id, dispatched_at);
+      create index if not exists worker_runs_ws on worker_runs(workstream_id, dispatched_at);
+      create index if not exists worker_runs_label on worker_runs(label, dispatched_at);
     `);
     this.ensureThreadTitle();
     this.ensureAgentColumns();
@@ -876,6 +904,9 @@ export class Registry {
           db.prepare("delete from dispatch_workers where agent_id = ?").run(fromId);
         }
       }
+    }
+    if (db.prepare("select 1 from sqlite_master where type='table' and name='worker_runs'").get()) {
+      db.prepare("update worker_runs set agent_id = ? where agent_id = ? and ended_at is null").run(toId, fromId);
     }
 
     // 8. children (agents.parent_id) without introducing a self-loop
@@ -1882,6 +1913,88 @@ export class Registry {
   /** Closes an active dispatched-worker record at `now` (idempotent if already closed or absent). */
   closeDispatched(agentId: string, now = Date.now()): void {
     this.db.prepare("update dispatch_workers set closed_at = ? where agent_id = ? and closed_at is null").run(now, agentId);
+  }
+
+  /** Appends one worker run row at dispatch time, closing any prior open run on that agent. */
+  recordWorkerRun(input: {
+    agentId: string;
+    workstreamId: string;
+    ideaId?: string | null;
+    label?: string | null;
+    task?: string | null;
+    dispatchedAt?: number;
+  }): WorkerRunRow {
+    const dispatchedAt = input.dispatchedAt ?? Date.now();
+    const cleanIdea = typeof input.ideaId === "string" ? (input.ideaId.trim() || null) : null;
+    const cleanLabel = typeof input.label === "string" ? (input.label.trim() || null) : null;
+    const cleanTask = typeof input.task === "string" ? (input.task.trim() || null) : null;
+    this.db
+      .prepare("update worker_runs set end_kind = 'finished', ended_at = ? where agent_id = ? and ended_at is null")
+      .run(dispatchedAt, input.agentId);
+    const res = this.db
+      .prepare(
+        `insert into worker_runs (agent_id, workstream_id, idea_id, label, task, dispatched_at, end_kind, ended_at)
+         values (?, ?, ?, ?, ?, ?, null, null)`,
+      )
+      .run(input.agentId, input.workstreamId, cleanIdea, cleanLabel, cleanTask, dispatchedAt);
+    return this.db.prepare("select * from worker_runs where id = ?").get(Number(res.lastInsertRowid)) as unknown as WorkerRunRow;
+  }
+
+  /** Closes the open worker run for `agentId` (no-op if no open run exists). */
+  closeWorkerRun(agentId: string, endKind: WorkerRunEndKind, endedAt = Date.now()): boolean {
+    const res = this.db
+      .prepare("update worker_runs set end_kind = ?, ended_at = ? where agent_id = ? and ended_at is null")
+      .run(endKind, endedAt, agentId);
+    return res.changes > 0;
+  }
+
+  /** Lists worker runs newest-first, optionally filtered by workstream, agent, label, or PR number. */
+  listWorkerRuns(filters: {
+    workstreamId?: string;
+    agentId?: string;
+    label?: string;
+    pr?: number;
+    limit?: number;
+  } = {}): WorkerRunRow[] {
+    const where: string[] = [];
+    const args: (string | number)[] = [];
+    if (filters.workstreamId) {
+      where.push("workstream_id = ?");
+      args.push(filters.workstreamId);
+    }
+    if (filters.agentId) {
+      where.push("agent_id = ?");
+      args.push(filters.agentId);
+    }
+    if (filters.label) {
+      where.push("label = ?");
+      args.push(filters.label);
+    }
+    if (typeof filters.pr === "number" && Number.isInteger(filters.pr) && filters.pr > 0) {
+      where.push("(label like ? or label like ? or task like ?)");
+      args.push(`review-pr-${filters.pr}-%`, `fix-pr-${filters.pr}-%`, `%PR #${filters.pr}%`);
+    }
+    const limit = Math.min(Math.max(Math.trunc(filters.limit ?? 200), 1), 2000);
+    const clause = where.length > 0 ? `where ${where.join(" and ")}` : "";
+    return this.db
+      .prepare(`select * from worker_runs ${clause} order by dispatched_at desc, id desc limit ?`)
+      .all(...args, limit) as unknown as WorkerRunRow[];
+  }
+
+  /** Monotonic sequence summary for workstream wake change detection (messages, runs, status events, dispatches). */
+  workstreamActivitySeq(wsId: string, memberIds: readonly string[]): string {
+    const msgMax = memberIds.length
+      ? (this.db
+          .prepare(`select coalesce(max(id), 0) as m, coalesce(max(read_at), 0) as r from messages where to_agent_id in (${memberIds.map(() => "?").join(",")})`)
+          .get(...memberIds) as { m: number; r: number })
+      : { m: 0, r: 0 };
+    const runRow = this.db
+      .prepare("select coalesce(max(id), 0) as max_id, coalesce(max(ended_at), 0) as max_end from worker_runs where workstream_id = ?")
+      .get(wsId) as { max_id: number; max_end: number };
+    const dispRow = this.db
+      .prepare("select coalesce(max(last_task_at), 0) as t, coalesce(max(closed_at), 0) as c from dispatch_workers where workstream_id = ?")
+      .get(wsId) as { t: number; c: number };
+    return `${msgMax.m}:${msgMax.r}:${runRow.max_id}:${runRow.max_end}:${dispRow.t}:${dispRow.c}`;
   }
 
   /** All workstreams with their thread IDs (oldest first), by creation time. */
