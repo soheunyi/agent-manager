@@ -16,7 +16,9 @@ If the task depends on Agent Manager peer messages, append `--peer-workstream "$
 
 For peer mail, verify the sender still has an authorized relationship to the idea, the hub is running peer relay, the receiving reporter uses `--desktop --peer-mail`, and the matching inbox hook is installed. The database check cannot establish any of these runtime conditions. A buffered receipt alone does not prove the chat picked up a message.
 
-If the user needs phone access to the receiving machine, append `--phone "$phone_id"` to both checks with the credential UUID from the hub. Never pass a token. Use the same registry as the hub service. A device grant and an active credential still need a separate phone test.
+For conversation from a phone, use native Codex on the receiving Mac. The separate Agent Manager phone grant controls a machine through the web page. It cannot verify the native chat. During preview identify the requested channel and report any unverified phone path without messaging a chat or changing grants.
+
+If the user needs Agent Manager web controls on the receiving machine, append `--phone "$phone_id"` to both checks with the credential UUID from the hub. Never pass a token. Use the same registry as the hub service. A device grant and an active credential still need a separate phone test.
 
 Exit 1 lists blockers. Exit 2 means the arguments or records could not be verified. On an older release without this command, verify the same facts read-only from the existing hub records. Resolve any missing evidence before moving the conversation. Do not enroll a device, grant access or switch to a code-only transfer without authority. An explicitly code-only move uses the ownership and snapshot checks without a chat.
 
@@ -149,6 +151,22 @@ reset a dirty checkout to reproduce the receipt. A new transfer, even one
 later cancelled, invalidates the old confirmation. For a legacy or non-Codex
 handoff without this protocol, independently verify actual receiver progress
 and the current ownership record. Never infer acknowledgment from a poll.
+
+## Verify the destination before departure
+
+After checking progress, verify any requested phone path. For native Codex, give the user the exact destination host and thread link. Have them send a fresh, nonsecret phrase from the phone asking for an echo only. Verify the new turn and echo in that same thread on that host and have the user confirm seeing the answer. Avoid interrupting a busy turn. For Agent Manager web access, verify the requested control page and machine with the user. Repeat the same `--phone` checks for that route. Never substitute one channel for another or grant new access.
+
+A CLI app server and the native app can disagree about whether a thread is loaded. A saved transcript, a matching title or directory, and a single server reporting an unloaded thread cannot establish a free writer. If ownership is uncertain, keep the sender paused and reconcile the exact session. Do not resume a second copy to test it.
+
+For a bound Codex transfer, run the following read-only check on the hub after the receiving reporter polls again, immediately before reporting readiness. Use the original transfer direction, the exact receiving pane and the original report's `checkpointSha256`. Append the same phone and peer flags used in the preview and before acceptance.
+
+```sh
+node scripts/check-relay-chat.ts "$idea_id" "$source" "$destination" "$worktree_id" "$transfer_id" "$receiving_chat" --confirmed "$checkpoint_sha256"
+```
+
+Require exit 0, stage `after-confirmation`, the expected generation and revision, a positive `confirmedAt` and no blockers. Compare the chat and transfer to the native acknowledgment. The enrollment must match the one recorded at acceptance, and the hub must have received a fresh report containing the chat after confirmation. A report does not prove that the user sent or received a message. The check grants no lease. Repeat after any interruption.
+
+On `awaiting-post-confirmation-report`, wait for the next report and recheck. For any other failure, withhold the departure assurance and inspect status. An older acceptance with no enrollment record cannot pass. Never manufacture one from a current device name. Keep the sender paused after acceptance and reconcile the current owner before any further move.
 
 ## Select a receiving thread
 

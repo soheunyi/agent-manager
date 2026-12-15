@@ -1,4 +1,5 @@
 // Run by the local hub operator. Device tokens and phone clients cannot perform these transitions.
+import { enrollmentKey } from "../server/machineRegistry.ts";
 import { randomUUID } from "node:crypto";
 import { checksum, privateJson, verifyCheckpoint } from "../server/relayCheckpoint.ts";
 import { lstatSync, mkdirSync } from "node:fs";
@@ -37,7 +38,7 @@ export function relayOwnerCommand(db: DatabaseSync, args: string[]) {
   return runCommand(db, args, undefined);
 }
 
-function runCommand(db: DatabaseSync, args: string[], checkChat: ((machine: string, pane: string) => void) | undefined) {
+function runCommand(db: DatabaseSync, args: string[], checkChat: ((machine: string, pane: string) => string) | undefined) {
   const [op, worktree, ...rest] = args;
   if (!worktree || !uniqueId.test(worktree)) throw new Error("Expected the stable worktree UUID.");
   db.exec(`
@@ -123,7 +124,16 @@ function runCommand(db: DatabaseSync, args: string[], checkChat: ((machine: stri
           if (prior?.pane !== pane) throw new Error("Acceptance was recorded with another chat.");
         } else if (transfer.state === "pending" && current?.worktree === worktree) {
           if (!pane || current.machine !== transfer.source) throw new Error("Expected receiving chat for the bound idea.");
-          checkChat?.(machine, pane);
+          const enrollment = checkChat?.(machine, pane);
+          if (enrollment && pane.startsWith("codex-app:") && checkpoint(id)) {
+            // Pin the actual accepting device under both locks. A later
+            // enrollment using the same display name cannot acknowledge it.
+            db.exec(`CREATE TABLE IF NOT EXISTS relay_confirmation_devices(
+              transfer_id TEXT PRIMARY KEY REFERENCES relay_checkpoints(transfer_id),
+              enrollment TEXT NOT NULL
+            ) STRICT`);
+            db.prepare("INSERT INTO relay_confirmation_devices VALUES(?,?)").run(id, enrollment);
+          }
           recordRelayChat(db, { idea: owner.idea, worktree, machine, pane, binding: id });
         } else if (pane) throw new Error("Bind the source chat before starting this handoff.");
       }
@@ -150,7 +160,10 @@ function runCommand(db: DatabaseSync, args: string[], checkChat: ((machine: stri
         throw new Error("Acknowledgment does not match the current receiving chat and checkout");
       if (saved.confirmed_at === null) {
         if (!checkChat) throw new Error("Acknowledgment requires the operator CLI");
-        checkChat(machine, chat.pane);
+        const current = checkChat(machine, chat.pane);
+        if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='relay_confirmation_devices'").get() ||
+            !db.prepare("SELECT 1 FROM relay_confirmation_devices WHERE transfer_id=? AND enrollment=?").get(id, current))
+          throw new Error("Receiving enrollment changed or was never verified. Keep the sender paused.");
         db.prepare("UPDATE relay_checkpoints SET confirmed_at=? WHERE transfer_id=?").run(Date.now(), id);
       }
     } else if (op !== "status" || rest.length) {
@@ -200,6 +213,7 @@ if (import.meta.main) {
           throw new Error("Cannot verify the destination report.");
         }
         if (blockers.length) throw new Error((process.argv[2] === "confirm" ? "Acknowledgment unverified. " : "Relay stays pending. ") + blockers.join(", "));
+        return enrollmentKey(String(reports.prepare("SELECT digest FROM devices WHERE machine=?").get(machine)?.digest));
       });
       console.log(JSON.stringify(result, null, 2));
     } finally {

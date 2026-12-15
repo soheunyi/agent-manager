@@ -25,4 +25,6 @@ Use a known workstream and idea UUID, a stable worktree UUID, the current owners
 
 ## Report the result
 
+For a bound Codex transfer, run the [final destination check](references/transfer.md#verify-the-destination-before-departure) after the first progress and any phone test. Treat an old acknowledgment as history. If the user needs to interact from a phone, require a round trip on the requested channel in that exact conversation. Report unattended continuation separately if the phone is unverified.
+
 Say **Safe to close for this task** only after the home thread can proceed independently, source writers are paused, and the evidence above agrees. Include the receiving thread link, the next action and any exclusions. Mention any other laptop-only work that will pause if known. A completed rehearsal proves only that fixture. If blocked, state where work remains, whether either machine may edit and the one next step. Do not claim a move occurred just because a snapshot exists.

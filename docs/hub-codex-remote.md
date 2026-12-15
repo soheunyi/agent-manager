@@ -29,3 +29,18 @@ Until then the end-to-end result is unknown.
 5. End only the disposable session. If remote control was enabled solely for
    the test, stop it with `codex remote-control stop` after ensuring no other
    sessions depend on it. Leave pre-existing remote access unchanged.
+
+## Interpreting a local probe
+
+A Codex terminal and the desktop app can use different app servers on one
+Mac. On a host with an existing authorized managed daemon, `codex --remote unix://`
+connects a new terminal to that local daemon. In the two-Mac rehearsal a
+synthetic terminal using this option received a second turn on the same
+screen through the daemon. A separate native connection could read saved
+turns while reporting the same live CLI thread as unloaded.
+
+A probe only describes its selected server. A missing Herdr session ID
+leaves the pane unverified. Do not pick a thread by matching a working
+directory or title, infer that a writer stopped, or resume a second copy.
+For mobile use, check the actual phone reply in the exact destination
+conversation. Agent Manager web grants do not establish native access.
