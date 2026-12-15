@@ -9,10 +9,12 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -140,7 +142,21 @@ function packSyntheticBackupDir(dbFile: string, outDir: string, kind = "single-m
   return { outDir, sha256: digest };
 }
 
-it("backs up a SQLite VACUUM INTO rollback-journal copy with pending WAL commits and verifies read-only", async () => {
+function acquireViaVacuumInto(umaskOctal: string, sourceDb: string, destDir: string, destDb: string) {
+  const script = [
+    'const { DatabaseSync } = require("node:sqlite");',
+    "const db = new DatabaseSync(process.argv[1], { readOnly: true });",
+    'try { db.exec("VACUUM INTO \'" + process.argv[2].replaceAll("\'", "\'\'") + "\'"); }',
+    "finally { db.close(); }",
+  ].join(" ");
+  execFileSync(
+    "sh",
+    ["-c", 'umask "$1" && mkdir -m 0700 "$2" && exec "$3" -e "$4" "$5" "$6"', "_", umaskOctal, destDir, process.execPath, script, sourceDb, destDb],
+    { stdio: "pipe" },
+  );
+}
+
+it("backs up a private SQLite VACUUM INTO rollback-journal copy created under umask 077 and rejects non-private inputs", async () => {
   const { dir } = workspace();
   const activeSrc = path.join(dir, "active.db");
   const { reg: activeReg } = seedSingleMachineRegistry(activeSrc, { keepOpen: true });
@@ -149,19 +165,21 @@ it("backs up a SQLite VACUUM INTO rollback-journal copy with pending WAL commits
   expect(existsSync(activeSrc + "-wal")).toBe(true);
   expect(existsSync(activeSrc + "-shm")).toBe(true);
 
+  // Acquire through SQLite under umask 077 inside a new 0700 directory so the
+  // intermediate copy is mode 0600 from creation (never 0644 even briefly).
   const acquiredDir = path.join(dir, "acquired-src");
-  mkdirSync(acquiredDir, { mode: 0o700 });
   const acquiredSrc = path.join(acquiredDir, "acquired.db");
-  activeReg!.getDatabase().exec(`VACUUM INTO '${acquiredSrc.replaceAll("'", "''")}'`);
-  chmodSync(acquiredSrc, 0o644);
-  const srcShaBefore = sha256(acquiredSrc);
+  acquireViaVacuumInto("077", activeSrc, acquiredDir, acquiredSrc);
+  expect(statSync(acquiredDir).mode & 0o777).toBe(0o700);
+  expect(statSync(acquiredSrc).mode & 0o777).toBe(0o600);
   expect(readdirSync(acquiredDir)).toEqual(["acquired.db"]);
+  const srcShaBefore = sha256(acquiredSrc);
 
   const acquiredOut = path.join(dir, "bak-acquired");
   const acquiredReceipt = await backupRegistry(acquiredSrc, acquiredOut, { now: START });
   expect(readdirSync(acquiredDir)).toEqual(["acquired.db"]);
   expect(sha256(acquiredSrc)).toBe(srcShaBefore);
-  expect(statSync(acquiredSrc).mode & 0o777).toBe(0o644);
+  expect(statSync(acquiredSrc).mode & 0o777).toBe(0o600);
   expect(statSync(acquiredOut).mode & 0o777).toBe(0o700);
   expect(statSync(acquiredReceipt.backupFile).mode & 0o777).toBe(0o600);
   expect(statSync(acquiredReceipt.manifestFile).mode & 0o777).toBe(0o600);
@@ -181,34 +199,183 @@ it("backs up a SQLite VACUUM INTO rollback-journal copy with pending WAL commits
   } finally {
     checkAcquired.close();
   }
+
+  // Read-only private (0400) source is accepted and left unmodified.
+  chmodSync(acquiredSrc, 0o400);
+  const roOut = path.join(dir, "bak-ro");
+  const roReceipt = await backupRegistry(acquiredSrc, roOut, { now: START + 1 });
+  expect(statSync(acquiredSrc).mode & 0o777).toBe(0o400);
+  expect(sha256(acquiredSrc)).toBe(srcShaBefore);
+  expect(verifyBackup(roOut, { expectedSha256: roReceipt.sha256 })).toEqual(roReceipt);
+  chmodSync(acquiredSrc, 0o600);
+
+  // Acquiring under umask 022 produces a 0644 intermediate file, which backupRegistry must refuse.
+  const leakyDir = path.join(dir, "leaky-acquire");
+  const leakySrc = path.join(leakyDir, "leaky.db");
+  acquireViaVacuumInto("022", activeSrc, leakyDir, leakySrc);
+  expect(statSync(leakySrc).mode & 0o777).toBe(0o644);
+  const leakyOut = path.join(dir, "bak-leaky");
+  await expect(backupRegistry(leakySrc, leakyOut)).rejects.toThrow(/non-private source registry/i);
+  expect(existsSync(leakyOut)).toBe(false);
+
+  // Non-private parent directory (0755) is refused even when the file itself is 0600.
+  const openDir = path.join(dir, "open-parent");
+  mkdirSync(openDir, { mode: 0o755 });
+  chmodSync(openDir, 0o755);
+  const openParentSrc = path.join(openDir, "src.db");
+  copyFileSync(acquiredSrc, openParentSrc);
+  chmodSync(openParentSrc, 0o600);
+  const openParentOut = path.join(dir, "bak-open-parent");
+  await expect(backupRegistry(openParentSrc, openParentOut)).rejects.toThrow(
+    /non-private source registry parent directory/i,
+  );
+  expect(existsSync(openParentOut)).toBe(false);
+
+  // verifyBackup also refuses non-private backup files or directories.
+  chmodSync(acquiredReceipt.backupFile, 0o644);
+  expect(() => verifyBackup(acquiredOut, { expectedSha256: acquiredReceipt.sha256 })).toThrow(
+    /non-private backup file/i,
+  );
+  chmodSync(acquiredReceipt.backupFile, 0o600);
+  chmodSync(acquiredOut, 0o755);
+  expect(() => verifyBackup(acquiredOut, { expectedSha256: acquiredReceipt.sha256 })).toThrow(
+    /non-private backup directory/i,
+  );
+  chmodSync(acquiredOut, 0o700);
 });
 
-it("backs up an active WAL source via SQLite online backup API while tolerating concurrent writes after capture", async () => {
+it("refuses all WAL-mode sources including active WAL and copied main files with empty or corrupt sidecars", async () => {
   const { dir } = workspace();
-  const activeSrc = path.join(dir, "active.db");
+  const activeSrc = path.join(dir, "active-wal.db");
   const { reg: activeReg } = seedSingleMachineRegistry(activeSrc, { keepOpen: true });
   activeReg!.getDatabase().exec("PRAGMA wal_checkpoint(TRUNCATE);");
-  const ws2 = activeReg!.createWorkstream("UncheckpointedWS", null, START + 10);
+  activeReg!.createWorkstream("UncheckpointedWS", null, START + 10);
+  expect(existsSync(activeSrc + "-wal")).toBe(true);
+  expect(existsSync(activeSrc + "-shm")).toBe(true);
 
-  const activeOut = path.join(dir, "bak-active");
-  const activeReceipt = await backupRegistry(activeSrc, activeOut, {
-    now: START + 20,
-    afterCapture() {
-      activeReg!.createWorkstream("ConcurrentAfterCaptureWS", null, START + 21);
-    },
-  });
-  expect(verifyBackup(activeOut, { expectedSha256: activeReceipt.sha256 })).toEqual(activeReceipt);
+  // Active WAL source with real -wal/-shm pair is refused.
+  const activeOut = path.join(dir, "bak-active-wal");
+  await expect(backupRegistry(activeSrc, activeOut)).rejects.toThrow(/SQLite sidecar|WAL-mode/i);
+  expect(existsSync(activeOut)).toBe(false);
 
-  const checkActive = new DatabaseSync(activeReceipt.backupFile, { readOnly: true });
+  // Copied main file from a two-workstream WAL database paired with empty regular -wal/-shm
+  // sidecars must be refused rather than silently falling back to the checkpointed main file.
+  const emptySidecarsDir = path.join(dir, "empty-sidecars");
+  mkdirSync(emptySidecarsDir, { mode: 0o700 });
+  const mainWithEmptySidecars = path.join(emptySidecarsDir, "copied-main.db");
+  copyFileSync(activeSrc, mainWithEmptySidecars);
+  chmodSync(mainWithEmptySidecars, 0o600);
+  writeFileSync(mainWithEmptySidecars + "-wal", Buffer.alloc(0), { mode: 0o600 });
+  writeFileSync(mainWithEmptySidecars + "-shm", Buffer.alloc(0), { mode: 0o600 });
+  const mainShaBefore = sha256(mainWithEmptySidecars);
+  const emptyOut = path.join(dir, "bak-empty-sidecars");
+  await expect(backupRegistry(mainWithEmptySidecars, emptyOut)).rejects.toThrow(/SQLite sidecar|WAL-mode/i);
+  expect(existsSync(emptyOut)).toBe(false);
+  expect(sha256(mainWithEmptySidecars)).toBe(mainShaBefore);
+
+  // Copied main file with unusable/corrupt -wal and -shm sidecars is also refused.
+  const corruptSidecarsDir = path.join(dir, "corrupt-sidecars");
+  mkdirSync(corruptSidecarsDir, { mode: 0o700 });
+  const mainWithCorruptSidecars = path.join(corruptSidecarsDir, "copied-main.db");
+  copyFileSync(activeSrc, mainWithCorruptSidecars);
+  chmodSync(mainWithCorruptSidecars, 0o600);
+  writeFileSync(mainWithCorruptSidecars + "-wal", Buffer.from("not-a-valid-wal-header"), { mode: 0o600 });
+  writeFileSync(mainWithCorruptSidecars + "-shm", Buffer.from("not-a-valid-shm-index"), { mode: 0o600 });
+  const corruptOut = path.join(dir, "bak-corrupt-sidecars");
+  await expect(backupRegistry(mainWithCorruptSidecars, corruptOut)).rejects.toThrow(/SQLite sidecar|WAL-mode/i);
+  expect(existsSync(corruptOut)).toBe(false);
+});
+
+it("pins source and backup fds so replacing the file or parent directory fails closed without reading attacker data", async () => {
+  const { dir } = workspace();
+
+  // Create a distinct replacement registry with a recognizable workstream name.
+  const attackerDir = path.join(dir, "attacker-src");
+  mkdirSync(attackerDir, { mode: 0o700 });
+  const attackerFile = path.join(attackerDir, "attacker.db");
+  seedSingleMachineRegistry(attackerFile);
+  const attackerReg = new Registry(attackerFile, { cacheFile: ":memory:" });
+  attackerReg.createWorkstream("AttackerReplacedWS", null, START + 99);
+  closeAsRollbackJournal(attackerReg);
+
+  // 1. Replace source file after validation/pinning and before SQLite opens.
+  const swapFileDir = path.join(dir, "swap-file-src");
+  mkdirSync(swapFileDir, { mode: 0o700 });
+  const swapSource = path.join(swapFileDir, "src.db");
+  seedSingleMachineRegistry(swapSource);
+  const stagedReplacement = path.join(swapFileDir, "staged-replacement.db");
+  copyFileSync(attackerFile, stagedReplacement);
+  chmodSync(stagedReplacement, 0o600);
+
+  const swapFileOut = path.join(dir, "bak-swap-file");
+  await expect(
+    backupRegistry(swapSource, swapFileOut, {
+      now: START + 100,
+      beforeSourceOpen() {
+        renameSync(stagedReplacement, swapSource);
+      },
+    }),
+  ).rejects.toThrow(/changed or was replaced/i);
+  expect(existsSync(path.join(swapFileOut, BACKUP_MANIFEST_FILENAME))).toBe(false);
+  // Even the partial backup file captured before the post-capture check must contain ONLY
+  // the original pinned inode's data, never the replacement registry.
+  const partialFileDb = new DatabaseSync(path.join(swapFileOut, BACKUP_DB_FILENAME), { readOnly: true });
   try {
-    const names = (checkActive.prepare("SELECT name FROM workstreams ORDER BY name").all() as { name: string }[]).map(
+    const names = (partialFileDb.prepare("SELECT name FROM workstreams ORDER BY name").all() as { name: string }[]).map(
       (r) => r.name,
     );
-    expect(names).toEqual(["Synthetic", "UncheckpointedWS"]);
-    expect(ws2.name).toBe("UncheckpointedWS");
+    expect(names).toEqual(["Synthetic"]);
   } finally {
-    checkActive.close();
+    partialFileDb.close();
   }
+
+  // 2. Replace the source's containing directory after validation/pinning and before SQLite opens.
+  const swapParentDir = path.join(dir, "swap-parent-src");
+  mkdirSync(swapParentDir, { mode: 0o700 });
+  const swapParentSource = path.join(swapParentDir, "src.db");
+  seedSingleMachineRegistry(swapParentSource);
+  const replacementParentDir = path.join(dir, "replacement-parent-src");
+  mkdirSync(replacementParentDir, { mode: 0o700 });
+  copyFileSync(attackerFile, path.join(replacementParentDir, "src.db"));
+  chmodSync(path.join(replacementParentDir, "src.db"), 0o600);
+
+  const swapParentOut = path.join(dir, "bak-swap-parent");
+  await expect(
+    backupRegistry(swapParentSource, swapParentOut, {
+      now: START + 101,
+      beforeSourceOpen() {
+        renameSync(swapParentDir, path.join(dir, "swap-parent-old"));
+        renameSync(replacementParentDir, swapParentDir);
+      },
+    }),
+  ).rejects.toThrow(/parent directory changed/i);
+  expect(existsSync(path.join(swapParentOut, BACKUP_MANIFEST_FILENAME))).toBe(false);
+  const partialParentDb = new DatabaseSync(path.join(swapParentOut, BACKUP_DB_FILENAME), { readOnly: true });
+  try {
+    const names = (
+      partialParentDb.prepare("SELECT name FROM workstreams ORDER BY name").all() as { name: string }[]
+    ).map((r) => r.name);
+    expect(names).toEqual(["Synthetic"]);
+  } finally {
+    partialParentDb.close();
+  }
+
+  // 3. Replace registry.backup.db during verifyBackup after hashing and before SQLite opens.
+  const verifySrc = path.join(dir, "verify-swap-src.db");
+  seedSingleMachineRegistry(verifySrc);
+  const verifyOut = path.join(dir, "bak-verify-swap");
+  const receipt = await backupRegistry(verifySrc, verifyOut, { now: START + 102 });
+  const verifySwappedStage = path.join(dir, "verify-staged.db");
+  copyFileSync(attackerFile, verifySwappedStage);
+  chmodSync(verifySwappedStage, 0o600);
+  expect(() =>
+    verifyBackup(verifyOut, {
+      expectedSha256: receipt.sha256,
+      beforeDbOpen() {
+        renameSync(verifySwappedStage, receipt.backupFile);
+      },
+    }),
+  ).toThrow(/changed or was replaced/i);
 });
 
 it("backs up a Registry-produced database where a coordinator links a workstream B thread to a workstream A idea", async () => {
@@ -296,9 +463,10 @@ it("refuses bare WAL-mode copies with pending WAL commits and cleanly closed bar
   walReg!.createWorkstream("PendingInWalOnly", null, START + 1);
   const bareMainCopy = path.join(dir, "bare-main-copy.db");
   copyFileSync(walLive, bareMainCopy);
+  chmodSync(bareMainCopy, 0o600);
   const bareCopySha = sha256(bareMainCopy);
   const bareOut = path.join(dir, "bak-bare-wal");
-  await expect(backupRegistry(bareMainCopy, bareOut)).rejects.toThrow(/bare WAL-mode source/i);
+  await expect(backupRegistry(bareMainCopy, bareOut)).rejects.toThrow(/WAL-mode source/i);
   expect(existsSync(bareOut)).toBe(false);
   expect(existsSync(bareMainCopy + "-wal")).toBe(false);
   expect(existsSync(bareMainCopy + "-shm")).toBe(false);
@@ -306,7 +474,7 @@ it("refuses bare WAL-mode copies with pending WAL commits and cleanly closed bar
 
   const closedBareWal = path.join(dir, "closed-bare-wal.db");
   seedSingleMachineRegistry(closedBareWal, { journalMode: "WAL" });
-  await expect(backupRegistry(closedBareWal, path.join(dir, "bak-closed-bare"))).rejects.toThrow(/bare WAL-mode source/i);
+  await expect(backupRegistry(closedBareWal, path.join(dir, "bak-closed-bare"))).rejects.toThrow(/WAL-mode source/i);
 });
 
 it("refuses existing destination paths, dangling symlinks, missing parent, and retains incomplete output on failure without manifest", async () => {
@@ -342,6 +510,37 @@ it("refuses existing destination paths, dangling symlinks, missing parent, and r
   expect(existsSync(path.join(incompleteOut, BACKUP_DB_FILENAME))).toBe(true);
   expect(existsSync(path.join(incompleteOut, BACKUP_MANIFEST_FILENAME))).toBe(false);
   expect(() => verifyBackup(incompleteOut, { expectedSha256: "0".repeat(64) })).toThrow(/incomplete/i);
+
+  // Partial write failure during manifest creation returns no receipt and leaves a truncated
+  // manifest that verifyBackup rejects as corrupted (never silently treated as complete).
+  const partialManifestOut = path.join(dir, "bak-partial-manifest");
+  await expect(
+    backupRegistry(sourceFile, partialManifestOut, {
+      now: START + 5,
+      writeManifest(fd, payload) {
+        writeSync(fd, payload, 0, Math.min(24, payload.length));
+        throw Object.assign(new Error("simulated ENOSPC during manifest write"), { code: "ENOSPC" });
+      },
+    }),
+  ).rejects.toThrow("simulated ENOSPC during manifest write");
+  const partialManifestPath = path.join(partialManifestOut, BACKUP_MANIFEST_FILENAME);
+  expect(existsSync(partialManifestPath)).toBe(true);
+  expect(statSync(partialManifestPath).mode & 0o777).toBe(0o600);
+  const partialDbSha = sha256(path.join(partialManifestOut, BACKUP_DB_FILENAME));
+  expect(() => verifyBackup(partialManifestOut, { expectedSha256: partialDbSha })).toThrow(/Corrupted backup manifest/i);
+
+  // Sync failure after writing manifest bytes still fails backupRegistry without returning a receipt.
+  const syncFailOut = path.join(dir, "bak-manifest-sync-fail");
+  await expect(
+    backupRegistry(sourceFile, syncFailOut, {
+      now: START + 6,
+      syncManifest() {
+        throw Object.assign(new Error("simulated EIO during manifest fsync"), { code: "EIO" });
+      },
+    }),
+  ).rejects.toThrow("simulated EIO during manifest fsync");
+  expect(existsSync(path.join(syncFailOut, BACKUP_DB_FILENAME))).toBe(true);
+  expect(existsSync(path.join(syncFailOut, BACKUP_MANIFEST_FILENAME))).toBe(true);
 });
 
 it("rejects live paths, exact AM_REGISTRY trailing whitespace, symlinked parent traversal, hard links, sidecar names, and detached/hot journals", async () => {
@@ -350,7 +549,10 @@ it("rejects live paths, exact AM_REGISTRY trailing whitespace, symlinked parent 
   seedSingleMachineRegistry(sourceFile);
 
   await expect(backupRegistry(liveFile, path.join(dir, "b1"))).rejects.toThrow(/live registry/i);
+  // Exercise case-insensitive alias where supported, or create a distinct synthetic case-variant
+  // file on case-sensitive filesystems so the live-path guard is tested on an existing file.
   const caseLive = path.join(liveDir, "REGISTRY.DB");
+  if (!existsSync(caseLive)) seedSingleMachineRegistry(caseLive);
   await expect(backupRegistry(caseLive, path.join(dir, "b2"))).rejects.toThrow(/live registry/i);
 
   const subDir = path.join(liveDir, "sub");
@@ -365,7 +567,17 @@ it("rejects live paths, exact AM_REGISTRY trailing whitespace, symlinked parent 
   seedSingleMachineRegistry(wsLive);
   process.env.AM_REGISTRY = wsLive;
   await expect(backupRegistry(wsLive, path.join(dir, "b4"))).rejects.toThrow(/live registry/i);
-  await expect(backupRegistry(path.join(dir, "EXACT-LIVE.DB "), path.join(dir, "b5"))).rejects.toThrow(/live registry/i);
+  const wsLiveCase = path.join(dir, "EXACT-LIVE.DB ");
+  if (!existsSync(wsLiveCase)) seedSingleMachineRegistry(wsLiveCase);
+  await expect(backupRegistry(wsLiveCase, path.join(dir, "b5"))).rejects.toThrow(/live registry/i);
+
+  // Also test an existing synthetic file whose path differs only in case from AM_REGISTRY
+  // when AM_REGISTRY itself points to a non-existent case spelling (works identically on
+  // both case-sensitive and case-insensitive volumes).
+  const distinctCaseFile = path.join(dir, "case-guard-target.db");
+  seedSingleMachineRegistry(distinctCaseFile);
+  process.env.AM_REGISTRY = path.join(dir, "CASE-GUARD-TARGET.DB");
+  await expect(backupRegistry(distinctCaseFile, path.join(dir, "b5b"))).rejects.toThrow(/live registry/i);
 
   process.env.AM_REGISTRY = "file:/tmp/something.db";
   await expect(backupRegistry(sourceFile, path.join(dir, "b6"))).rejects.toThrow(/Ambiguous AM_REGISTRY/i);
@@ -376,30 +588,42 @@ it("rejects live paths, exact AM_REGISTRY trailing whitespace, symlinked parent 
   await expect(backupRegistry(sourceFile, path.join(dir, "b7"))).rejects.toThrow(/Cannot determine live registry path/i);
   process.env.HOME = savedHome;
 
-  const activeSrc = path.join(dir, "hl-active.db");
-  const { reg: hlReg } = seedSingleMachineRegistry(activeSrc, { keepOpen: true });
-  hlReg!.getDatabase().exec("PRAGMA wal_checkpoint(TRUNCATE);");
-  hlReg!.createWorkstream("UncheckpointedHL", null, START + 1);
+  const hlSrc = path.join(dir, "hl-rollback.db");
+  seedSingleMachineRegistry(hlSrc);
   const aliasSrc = path.join(dir, "hl-alias.db");
-  linkSync(activeSrc, aliasSrc);
+  linkSync(hlSrc, aliasSrc);
   await expect(backupRegistry(aliasSrc, path.join(dir, "b8"))).rejects.toThrow(/hard-linked/i);
-  await expect(backupRegistry(activeSrc, path.join(dir, "b9"))).rejects.toThrow(/hard-linked/i);
+  await expect(backupRegistry(hlSrc, path.join(dir, "b9"))).rejects.toThrow(/hard-linked/i);
+
+  const activeSrc = path.join(dir, "wal-sidecar-src.db");
+  const { reg: walSidecarReg } = seedSingleMachineRegistry(activeSrc, { keepOpen: true });
+  walSidecarReg!.getDatabase().exec("PRAGMA wal_checkpoint(TRUNCATE);");
+  walSidecarReg!.createWorkstream("UncheckpointedSidecar", null, START + 1);
 
   const detachedWal = path.join(dir, "detached-wal.db");
   copyFileSync(activeSrc, detachedWal);
+  chmodSync(detachedWal, 0o600);
   copyFileSync(activeSrc + "-wal", detachedWal + "-wal");
-  await expect(backupRegistry(detachedWal, path.join(dir, "b10"))).rejects.toThrow(/detached WAL\/SHM/i);
+  chmodSync(detachedWal + "-wal", 0o600);
+  await expect(backupRegistry(detachedWal, path.join(dir, "b10"))).rejects.toThrow(/SQLite sidecar/i);
   expect(existsSync(detachedWal + "-shm")).toBe(false);
 
   const orphanShm = path.join(dir, "orphan-shm.db");
   copyFileSync(activeSrc, orphanShm);
+  chmodSync(orphanShm, 0o600);
   copyFileSync(activeSrc + "-shm", orphanShm + "-shm");
-  await expect(backupRegistry(orphanShm, path.join(dir, "b11"))).rejects.toThrow(/detached WAL\/SHM/i);
+  chmodSync(orphanShm + "-shm", 0o600);
+  await expect(backupRegistry(orphanShm, path.join(dir, "b11"))).rejects.toThrow(/SQLite sidecar/i);
 
   const hotJournal = path.join(dir, "hot-journal.db");
   seedSingleMachineRegistry(hotJournal);
   writeFileSync(hotJournal + "-journal", Buffer.from("synthetic-hot-journal"), { mode: 0o600 });
   await expect(backupRegistry(hotJournal, path.join(dir, "b12"))).rejects.toThrow(/hot rollback journal/i);
+
+  const rollbackWithWal = path.join(dir, "rollback-with-wal.db");
+  seedSingleMachineRegistry(rollbackWithWal);
+  writeFileSync(rollbackWithWal + "-wal", Buffer.alloc(0), { mode: 0o600 });
+  await expect(backupRegistry(rollbackWithWal, path.join(dir, "b12a"))).rejects.toThrow(/SQLite sidecar/i);
 
   const brokenWalSrc = path.join(dir, "broken-sidecar.db");
   seedSingleMachineRegistry(brokenWalSrc);
@@ -514,7 +738,7 @@ it("rejects missing upsert primary key (agent_ideas) and wrong-type rowid primar
   );
 });
 
-it("rejects changed index predicate, wrong expectedSha256, and tampered backup", async () => {
+it("rejects changed index predicate, altered index collation/sort order, wrong expectedSha256, and tampered backup", async () => {
   const { dir } = workspace();
 
   const extraPredSrc = path.join(dir, "extra-pred-idx.db");
@@ -532,6 +756,75 @@ it("rejects changed index predicate, wrong expectedSha256, and tampered backup",
   const packedExtraPred = packSyntheticBackupDir(extraPredSrc, path.join(dir, "verify-extra-pred"));
   expect(() => verifyBackup(packedExtraPred.outDir, { expectedSha256: packedExtraPred.sha256 })).toThrow(
     /Unexpected predicate on index agents_external/,
+  );
+
+  // Altered key collation (COLLATE NOCASE) breaks case-sensitive external_id uniqueness.
+  const nocaseIdxSrc = path.join(dir, "nocase-idx.db");
+  seedSingleMachineRegistry(nocaseIdxSrc);
+  const nci = new DatabaseSync(nocaseIdxSrc);
+  nci.exec(`
+    DROP INDEX agents_external;
+    CREATE UNIQUE INDEX agents_external ON agents(source, external_id COLLATE NOCASE)
+      WHERE external_id IS NOT NULL;
+  `);
+  // Confirm the mutated index actually rejects a case-variant external_id ('MAIN-1' vs 'main-1').
+  expect(() =>
+    nci.exec(
+      "INSERT INTO agents(id,source,kind,external_id,created_at,last_seen_at) VALUES ('main-upper','claude-app','claude','MAIN-1',1,2);",
+    ),
+  ).toThrow(/UNIQUE constraint failed/i);
+  nci.close();
+  const nocaseOut = path.join(dir, "bak-nocase-idx");
+  await expect(backupRegistry(nocaseIdxSrc, nocaseOut)).rejects.toThrow(/Unexpected collation on index agents_external/);
+  expect(existsSync(path.join(nocaseOut, BACKUP_MANIFEST_FILENAME))).toBe(false);
+  const packedNocase = packSyntheticBackupDir(nocaseIdxSrc, path.join(dir, "verify-nocase-idx"));
+  expect(() => verifyBackup(packedNocase.outDir, { expectedSha256: packedNocase.sha256 })).toThrow(
+    /Unexpected collation on index agents_external/,
+  );
+
+  // Altered key sort order (DESC) on a validated index must also be rejected.
+  const descIdxSrc = path.join(dir, "desc-idx.db");
+  seedSingleMachineRegistry(descIdxSrc);
+  const di = new DatabaseSync(descIdxSrc);
+  di.exec(`
+    DROP INDEX agents_external;
+    CREATE UNIQUE INDEX agents_external ON agents(source, external_id DESC)
+      WHERE external_id IS NOT NULL;
+  `);
+  di.close();
+  await expect(backupRegistry(descIdxSrc, path.join(dir, "bak-desc-idx"))).rejects.toThrow(
+    /Unexpected sort order on index agents_external/,
+  );
+  const packedDesc = packSyntheticBackupDir(descIdxSrc, path.join(dir, "verify-desc-idx"));
+  expect(() => verifyBackup(packedDesc.outDir, { expectedSha256: packedDesc.sha256 })).toThrow(
+    /Unexpected sort order on index agents_external/,
+  );
+
+  // Altered collation on a table UNIQUE constraint index is also rejected.
+  const nocaseUniqueSrc = path.join(dir, "nocase-unique.db");
+  seedSingleMachineRegistry(nocaseUniqueSrc);
+  const ncu = new DatabaseSync(nocaseUniqueSrc);
+  ncu.exec(`
+    CREATE TABLE phone_credentials_nocase (
+      id TEXT PRIMARY KEY,
+      label TEXT NOT NULL,
+      token_hash TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      created_at INTEGER NOT NULL,
+      revoked_at INTEGER,
+      last_used_at INTEGER,
+      allow_sensitive_details INTEGER NOT NULL DEFAULT 0
+    );
+    INSERT INTO phone_credentials_nocase SELECT * FROM phone_credentials;
+    DROP TABLE phone_credentials;
+    ALTER TABLE phone_credentials_nocase RENAME TO phone_credentials;
+  `);
+  ncu.close();
+  await expect(backupRegistry(nocaseUniqueSrc, path.join(dir, "bak-nocase-unique"))).rejects.toThrow(
+    /Missing unique constraint \(token_hash\) on phone_credentials/,
+  );
+  const packedNocaseUnique = packSyntheticBackupDir(nocaseUniqueSrc, path.join(dir, "verify-nocase-unique"));
+  expect(() => verifyBackup(packedNocaseUnique.outDir, { expectedSha256: packedNocaseUnique.sha256 })).toThrow(
+    /Missing unique constraint \(token_hash\) on phone_credentials/,
   );
 
   const validSrc = path.join(dir, "valid-hash.db");

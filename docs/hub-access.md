@@ -242,59 +242,86 @@ grants ownership, dispatch rights or permission to move the coordinator.
 
 ## Offline registry backup and verification
 
-Read-only SQLite online backup and verification run only on separate offline
-files and never access `~/.config/agent-manager/registry.db` or `AM_REGISTRY`.
-Each backup creates one new private directory (`0700`) exclusively and writes
-`registry.backup.db` (`O_EXCL`, `0600`) via SQLite's online backup API from
-one read-only source connection, followed by `manifest.json` (`O_EXCL`, `0600`)
-only after full verification succeeds.
+Read-only SQLite online backup and verification run only on separate, private
+rollback-journal offline files and never access
+`~/.config/agent-manager/registry.db` or `AM_REGISTRY`. Each backup creates one
+new private directory (`0700`) exclusively and writes `registry.backup.db`
+(`O_EXCL`, `0600`) via SQLite's online backup API from one read-only pinned
+source descriptor, followed by writing and fsyncing `manifest.json` (`O_EXCL`,
+`0600`) only after full verification succeeds.
 
-Never copy only the main `.db` file (`cp`) of a WAL-mode registry: doing so can
-silently omit committed transactions still in `-wal`. Always acquire the offline
-source through SQLite first, or switch a cleanly shut-down database out of WAL
-mode before running `backup`:
+Never copy only the main `.db` file (`cp`) of a WAL-mode registry, and never
+pass a live or WAL-mode database directly to `backup`: all WAL-mode sources
+(active, bare, detached or paired with empty/unusable sidecars) and all
+`-wal`/`-shm`/`-journal` sidecars are refused. Always acquire the offline
+source through SQLite inside a private directory (`0700`) under a restrictive
+umask (`umask 077`) so the intermediate copy is mode `0600` from creation:
 
 ```sh
-# 1. Acquire a self-contained offline copy through SQLite (safe while WAL is active;
-#    produces a rollback-journal single file with all committed WAL frames included).
-#    Alternatively, after stopping all writers, run:
-#      sqlite3 OFFLINE_SOURCE.db "PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode = DELETE;"
-sqlite3 SOURCE_WAL.db "VACUUM INTO 'OFFLINE_SOURCE.db'"
+# 1. Acquire a private, self-contained rollback-journal offline copy through SQLite
+#    (umask 077 + private 0700 directory ensure the intermediate copy is mode 0600
+#    from creation; safe while WAL is active with all committed WAL frames included).
+#    Alternatively, after stopping all writers on a private 0700/0600 database, switch
+#    it to rollback-journal mode so no -wal/-shm/-journal sidecars remain:
+#      (umask 077 && sqlite3 PRIVATE_ACQUIRE_DIR/offline-source.db \
+#        "PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode = DELETE;")
+(umask 077 && mkdir -m 0700 PRIVATE_ACQUIRE_DIR && \
+  sqlite3 SOURCE_WAL.db "VACUUM INTO 'PRIVATE_ACQUIRE_DIR/offline-source.db'")
 
-# 2. Back up the offline copy to a NEW private directory and record the printed sha256
-node scripts/hub-registry-backup.ts backup OFFLINE_SOURCE.db NEW_BACKUP_DIR
+# 2. Back up the private offline copy to a NEW private directory and record the printed sha256
+node scripts/hub-registry-backup.ts backup PRIVATE_ACQUIRE_DIR/offline-source.db NEW_BACKUP_DIR
 
 # 3. Verify the backup read-only against the separately recorded sha256
 node scripts/hub-registry-backup.ts verify NEW_BACKUP_DIR --sha256 SHA256
 ```
 
+`backup` never modifies or deletes the intermediate offline copy; keep
+`PRIVATE_ACQUIRE_DIR` private (`0700`) and remove the intermediate copy only
+after verification succeeds if you do not need to retain it.
+
 Safety boundaries:
 
-- **No overwrite or destructive cleanup:** Existing directories and files are
-  refused. On any failure, incomplete output is retained in the new directory
-  without `manifest.json` or a success receipt; no files or directories are
-  renamed, unlinked, hard-linked or recursively deleted.
-- **Single-resolution input and live-path guards:** Source and backup inputs
-  are resolved once with `realpathSync.native` and checked against
+- **No overwrite or destructive cleanup (explicit completion protocol):**
+  Existing directories and files are refused; no files or directories are
+  renamed, unlinked, hard-linked or recursively deleted. A backup is complete
+  only when `backup` exits successfully and returns a receipt with `sha256`
+  (recorded separately by the operator). Failures before the final manifest
+  write/sync phase retain incomplete output in the new directory without
+  `manifest.json`. Because failed outputs are never unlinked or renamed, an
+  I/O, sync or final directory-check failure during manifest writing/syncing
+  may leave a partial or unsynced `manifest.json` on disk without a success
+  receipt; treat any failed backup command as incomplete and never accept a
+  directory solely because `manifest.json` exists without a returned receipt
+  and `verify --sha256`.
+- **Private, pinned input and live-path guards:** Source and backup files must
+  reside in a user-owned private directory (`0700`/`0500`, no group/other
+  permissions) with private file permissions (`0600`/`0400`, no group/other
+  permissions). Inputs are resolved once with `realpathSync.native`, pinned
+  with `O_NOFOLLOW` file and parent-directory descriptors (opened by SQLite via
+  `/dev/fd` or `/proc/self/fd`), and re-verified for stable inode, parent
+  directory, permissions, absence of sidecars and content hash through capture
+  and verification. Paths and inodes are checked against
   `~/.config/agent-manager/registry.db`, the exact `AM_REGISTRY` path
   (including trailing whitespace), case-variant aliases, hard links
   (`nlink > 1`), symlinks and `-wal`/`-shm`/`-journal` sidecar names.
-- **Fail-closed journal and integrity checks:** Bare WAL-mode files (header
-  format 2 without `-wal` and `-shm`), hot rollback journals and detached
-  WAL/SHM sidecars are refused before opening SQLite. Only single-machine
-  registries are supported; persistent or machine-scoped registries (including
-  case-variant `agents.machine` columns and `hub_*` tables) are refused.
-  Verification checks the caller-supplied SHA-256, `PRAGMA integrity_check`,
+- **Fail-closed journal and integrity checks:** Only clean rollback-journal
+  single-file databases (SQLite header format 1 with zero `-wal`, `-shm` or
+  `-journal` sidecars) are accepted; all WAL-mode sources and all sidecar files
+  are refused before opening SQLite. Only single-machine registries are
+  supported; persistent or machine-scoped registries (including case-variant
+  `agents.machine` columns and `hub_*` tables) are refused. Verification checks
+  the caller-supplied SHA-256, `PRAGMA integrity_check`,
   `PRAGMA foreign_key_check`, required durable `Registry` tables and columns
   (including primary keys, rowid `INTEGER PRIMARY KEY` semantics on
-  generated-ID tables, unique constraints and foreign keys), non-empty
-  `agents`/`workstreams` IDs, and exact definitions and predicates for five
-  validated indexes: `agents_external`, `agents_product_session`, `agents_pane`,
-  `peer_exchanges_idempotency` and `notification_deliveries_active_key`. Other
-  non-unique indexes, general column types/nullability and application-level
-  business-rule relationships are not checked; passing verification confirms
-  structural backup integrity only and does not establish operational
-  readiness.
+  generated-ID tables, unique constraints with `BINARY` ascending keys, and
+  foreign keys), non-empty `agents`/`workstreams` IDs, and exact definitions,
+  predicates, `BINARY` key collations and ascending sort order (via
+  `PRAGMA index_xinfo`) for five validated indexes: `agents_external`,
+  `agents_product_session`, `agents_pane`, `peer_exchanges_idempotency` and
+  `notification_deliveries_active_key`. Other non-unique indexes, general
+  column types/nullability and application-level business-rule relationships
+  are not checked; passing verification confirms structural backup integrity
+  only and does not establish operational readiness.
 
 ## Share a result with the phone
 

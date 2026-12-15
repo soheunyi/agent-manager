@@ -1,26 +1,32 @@
 // Minimal Phase 5 read-only SQLite online backup and verification.
+// Accepts only private, rollback-journal single-file offline copies with zero
+// SQLite sidecars (-wal/-shm/-journal), pinned via O_NOFOLLOW file and parent
+// directory descriptors through capture and verification.
 // Creates one new exclusive private directory (0700) per backup and writes
 // registry.backup.db (O_EXCL, 0600) via SQLite's online backup API from one
-// read-only source connection, followed by manifest.json (O_EXCL, 0600) only
-// after full verification passes. Never overwrites, renames, unlinks, hard-links,
-// or recursively deletes any path; incomplete output is retained on failure
-// without issuing manifest.json or a success receipt.
+// read-only pinned source connection, followed by writing and fsyncing
+// manifest.json (O_EXCL, 0600) only after full verification succeeds.
+// Never overwrites, renames, unlinks, hard-links, or recursively deletes any path.
+// A backup is complete only when backupRegistry returns a success receipt; failures
+// before manifest creation leave no manifest.json, while I/O, sync, or final
+// directory-check failures during manifest writing/syncing return no receipt and
+// may leave a partial or unsynced manifest.json on disk.
 import { createHash } from "node:crypto";
 import {
-  chmodSync,
   closeSync,
   constants,
+  fchmodSync,
   fstatSync,
   fsyncSync,
   lstatSync,
   mkdirSync,
   openSync,
   readdirSync,
-  readFileSync,
   readSync,
   realpathSync,
   statSync,
-  writeFileSync,
+  writeSync,
+  type Stats,
 } from "node:fs";
 import path from "node:path";
 import { backup as sqliteBackup, DatabaseSync } from "node:sqlite";
@@ -336,13 +342,21 @@ export interface BackupReceipt {
 
 export interface BackupRegistryOptions {
   now?: number;
+  /** Test-only hook invoked after source validation/pinning, before opening SQLite on the pinned fd. */
+  beforeSourceOpen?: () => void;
   /** Test-only hook invoked after online backup capture, before final verification/manifest write. */
   afterCapture?: () => void;
+  /** Test-only hook overriding manifest payload write to simulate partial write / I/O failure. */
+  writeManifest?: (fd: number, payload: Buffer) => void;
+  /** Test-only hook overriding manifest fsync to simulate sync failure. */
+  syncManifest?: (fd: number) => void;
 }
 
 export interface VerifyBackupOptions {
   expectedSha256: string;
   expectedStateDigest?: string;
+  /** Test-only hook invoked after pinning/hashing backup files, before opening SQLite on the pinned fd. */
+  beforeDbOpen?: () => void;
 }
 
 function quoteIdent(name: string): string {
@@ -370,7 +384,7 @@ function normalizePathForCompare(filePath: string): string {
   return filePath.toLowerCase();
 }
 
-function lstatOrNull(filePath: string): ReturnType<typeof lstatSync> | null {
+function lstatOrNull(filePath: string): Stats | null {
   try {
     return lstatSync(filePath);
   } catch (error) {
@@ -475,22 +489,97 @@ function assertNotLiveAlias(
   }
 }
 
+interface PinnedInputFile {
+  resolvedDir: string;
+  resolvedPath: string;
+  dirFd: number;
+  fileFd: number;
+  dirStat: Stats;
+  fileStat: Stats;
+}
+
+function closePinnedInput(pinned: PinnedInputFile | undefined): void {
+  if (!pinned) return;
+  try {
+    closeSync(pinned.fileFd);
+  } catch {
+    // Ignore close error on cleanup.
+  }
+  try {
+    closeSync(pinned.dirFd);
+  } catch {
+    // Ignore close error on cleanup.
+  }
+}
+
+function assertPrivateOwnerAndMode(st: Stats, label: string, expectedModeDesc: string): void {
+  if (typeof process.geteuid === "function" && st.uid !== process.geteuid()) {
+    throw new Error(`Refusing ${label} not owned by current user`);
+  }
+  if ((st.mode & 0o077) !== 0) {
+    const octal = (st.mode & 0o777).toString(8).padStart(4, "0");
+    throw new Error(
+      `Refusing non-private ${label} (mode ${octal}; expected ${expectedModeDesc} with no group/other permissions)`,
+    );
+  }
+}
+
+function pinnedFdPath(fd: number): string {
+  const candidates =
+    process.platform === "linux" ? [`/proc/self/fd/${fd}`, `/dev/fd/${fd}`] : [`/dev/fd/${fd}`, `/proc/self/fd/${fd}`];
+  for (const candidate of candidates) {
+    try {
+      statSync(candidate);
+      return candidate;
+    } catch {
+      // Try next platform fd path.
+    }
+  }
+  throw new Error("Platform does not expose /dev/fd or /proc/self/fd for identity-pinned SQLite open");
+}
+
+function rejectAnySidecars(resolvedPath: string, label: string): void {
+  for (const suffix of ["-wal", "-shm", "-journal"] as const) {
+    const sidecar = resolvedPath + suffix;
+    const sideStat = lstatOrNull(sidecar);
+    if (!sideStat) continue;
+    if (sideStat.isSymbolicLink()) throw new Error(`Refusing symlink for ${label}${suffix}`);
+    if (!sideStat.isFile()) throw new Error(`Expected regular file for ${label}${suffix}`);
+    if (sideStat.nlink > 1) {
+      throw new Error(`Refusing hard-linked ${label}${suffix}; use a single unlinked offline file`);
+    }
+    if (suffix === "-journal") {
+      throw new Error(`Refusing ${label} with hot rollback journal; close or recover source before backup`);
+    }
+    throw new Error(
+      `Refusing ${label} with SQLite sidecar ${path.basename(resolvedPath)}${suffix}; ` +
+        "acquire a private rollback-journal single-file copy through SQLite (umask 077 + private 0700 directory + VACUUM INTO)",
+    );
+  }
+}
+
 /**
- * Resolves an input file ONCE with realpathSync.native and validates that exact resolved
- * filesystem identity against symlinks, hard links, sidecar basenames, and live registry paths.
- * Callers must use ONLY the returned resolved path for all subsequent reads and sidecar checks.
+ * Resolves an input file ONCE with realpathSync.native, pins both its private parent
+ * directory and the regular file with O_NOFOLLOW descriptors, and validates that exact
+ * pinned filesystem identity against symlinks, hard links, non-private permissions,
+ * sidecars, and live registry paths/inodes. Callers must keep the returned descriptors
+ * open and read/open SQLite solely through the pinned fd.
  */
-function resolveAndGuardInputFile(
+function pinAndGuardInputFile(
   inputPath: string,
   label: string,
   options: { checkSidecars?: boolean } = {},
-): string {
+): PinnedInputFile {
   rejectUnsafePathString(inputPath, label);
   const checkSidecars = options.checkSidecars !== false;
   const live = liveRegistryGuards();
 
+  // Check lexical path before touching the filesystem so live paths and case variants
+  // are refused immediately even on case-sensitive volumes.
+  assertNotLiveAlias(path.resolve(inputPath), label, live, checkSidecars);
+
   // Check the supplied leaf before realpath so symlinks at the leaf are rejected immediately.
-  let leafStat;
+  let leafStat: Stats;
   try {
     leafStat = lstatSync(inputPath);
   } catch {
@@ -500,35 +589,163 @@ function resolveAndGuardInputFile(
   if (!leafStat.isFile()) throw new Error(`Expected regular file for ${label}`);
 
   // Resolve parent directory symlinks and '..' traversals ONCE via the OS kernel.
-  const resolved = realpathSync.native(inputPath);
-  const resolvedStat = lstatSync(resolved);
-  if (resolvedStat.isSymbolicLink()) throw new Error(`Refusing symlink for ${label}`);
-  if (!resolvedStat.isFile()) throw new Error(`Expected regular file for ${label}`);
+  const resolvedPath = realpathSync.native(inputPath);
+  const resolvedDir = path.dirname(resolvedPath);
 
-  // Guard both the supplied lexical path and the OS-resolved path against live registries.
-  assertNotLiveAlias(path.resolve(inputPath), label, live, checkSidecars);
-  assertNotLiveAlias(resolved, label, live, checkSidecars);
-
-  if (checkSidecars && isSqliteSidecarBasename(resolved)) {
+  // Guard the OS-resolved path against live registries and sidecar filenames.
+  assertNotLiveAlias(resolvedPath, label, live, checkSidecars);
+  if (checkSidecars && isSqliteSidecarBasename(resolvedPath)) {
     throw new Error(`Refusing SQLite sidecar filename for ${label}`);
   }
-  if (resolvedStat.nlink > 1) {
-    throw new Error(`Refusing hard-linked ${label}; use a single unlinked offline file`);
+
+  let dirFd: number | undefined;
+  let fileFd: number | undefined;
+  try {
+    try {
+      dirFd = openSync(resolvedDir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code === "ELOOP") throw new Error(`Refusing symlink for ${label} parent directory`);
+      throw error;
+    }
+    const dirStat = fstatSync(dirFd);
+    if (!dirStat.isDirectory()) throw new Error(`Expected directory for ${label} parent`);
+    assertPrivateOwnerAndMode(dirStat, `${label} parent directory`, "0700/0500");
+
+    const dirPathStat = lstatSync(resolvedDir);
+    if (
+      dirPathStat.isSymbolicLink() ||
+      !dirPathStat.isDirectory() ||
+      dirPathStat.dev !== dirStat.dev ||
+      dirPathStat.ino !== dirStat.ino ||
+      realpathSync.native(resolvedDir) !== resolvedDir
+    ) {
+      throw new Error(`${label} parent directory changed during validation`);
+    }
+
+    try {
+      fileFd = openSync(resolvedPath, constants.O_RDONLY | constants.O_NOFOLLOW);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code === "ELOOP") throw new Error(`Refusing symlink for ${label}`);
+      if (code === "ENOENT") throw new Error(`Missing ${label}`);
+      throw error;
+    }
+    const fileStat = fstatSync(fileFd);
+    if (!fileStat.isFile()) throw new Error(`Expected regular file for ${label}`);
+    if (live.inodes.has(`${fileStat.dev}:${fileStat.ino}`)) {
+      throw new Error(`Refusing live registry path for ${label}; use a separate offline copy`);
+    }
+    if (fileStat.nlink > 1) {
+      throw new Error(`Refusing hard-linked ${label}; use a single unlinked offline file`);
+    }
+    assertPrivateOwnerAndMode(fileStat, label, "0600/0400");
+
+    const filePathStat = lstatSync(resolvedPath);
+    if (
+      fileStat.dev !== leafStat.dev ||
+      fileStat.ino !== leafStat.ino ||
+      filePathStat.isSymbolicLink() ||
+      !filePathStat.isFile() ||
+      filePathStat.nlink !== 1 ||
+      filePathStat.dev !== fileStat.dev ||
+      filePathStat.ino !== fileStat.ino ||
+      realpathSync.native(resolvedPath) !== resolvedPath
+    ) {
+      throw new Error(`${label} changed during validation`);
+    }
+
+    const dirAfterStat = lstatSync(resolvedDir);
+    if (
+      dirAfterStat.isSymbolicLink() ||
+      !dirAfterStat.isDirectory() ||
+      dirAfterStat.dev !== dirStat.dev ||
+      dirAfterStat.ino !== dirStat.ino
+    ) {
+      throw new Error(`${label} parent directory changed during validation`);
+    }
+
+    if (checkSidecars) {
+      rejectAnySidecars(resolvedPath, label);
+    }
+
+    return { resolvedDir, resolvedPath, dirFd, fileFd, dirStat, fileStat };
+  } catch (error) {
+    if (fileFd !== undefined) {
+      try {
+        closeSync(fileFd);
+      } catch {
+        // Ignore close error on unwind.
+      }
+    }
+    if (dirFd !== undefined) {
+      try {
+        closeSync(dirFd);
+      } catch {
+        // Ignore close error on unwind.
+      }
+    }
+    throw error;
   }
+}
+
+function assertPinnedInputStable(
+  pinned: PinnedInputFile,
+  expectedSha256: string,
+  label: string,
+  checkSidecars: boolean,
+): void {
+  const curDirStat = lstatOrNull(pinned.resolvedDir);
+  if (
+    !curDirStat ||
+    curDirStat.isSymbolicLink() ||
+    !curDirStat.isDirectory() ||
+    curDirStat.dev !== pinned.dirStat.dev ||
+    curDirStat.ino !== pinned.dirStat.ino
+  ) {
+    throw new Error(`${label} parent directory changed during operation`);
+  }
+  assertPrivateOwnerAndMode(curDirStat, `${label} parent directory`, "0700/0500");
+
+  const curPathStat = lstatOrNull(pinned.resolvedPath);
+  if (
+    !curPathStat ||
+    curPathStat.isSymbolicLink() ||
+    !curPathStat.isFile() ||
+    curPathStat.nlink !== 1 ||
+    curPathStat.dev !== pinned.fileStat.dev ||
+    curPathStat.ino !== pinned.fileStat.ino
+  ) {
+    throw new Error(`${label} changed or was replaced during operation`);
+  }
+  assertPrivateOwnerAndMode(curPathStat, label, "0600/0400");
+
+  const curFdStat = fstatSync(pinned.fileFd);
+  if (
+    !curFdStat.isFile() ||
+    curFdStat.nlink !== 1 ||
+    curFdStat.dev !== pinned.fileStat.dev ||
+    curFdStat.ino !== pinned.fileStat.ino ||
+    curFdStat.size !== pinned.fileStat.size ||
+    curFdStat.mtimeMs !== pinned.fileStat.mtimeMs
+  ) {
+    throw new Error(`${label} modified during operation`);
+  }
+  assertPrivateOwnerAndMode(curFdStat, label, "0600/0400");
 
   if (checkSidecars) {
     for (const suffix of ["-wal", "-shm", "-journal"] as const) {
-      const sidecar = resolved + suffix;
-      const sideStat = lstatOrNull(sidecar);
-      if (!sideStat) continue;
-      if (sideStat.isSymbolicLink()) throw new Error(`Refusing symlink for ${label}${suffix}`);
-      if (!sideStat.isFile()) throw new Error(`Expected regular file for ${label}${suffix}`);
-      if (sideStat.nlink > 1) {
-        throw new Error(`Refusing hard-linked ${label}${suffix}; use a single unlinked offline file`);
+      if (pathExistsNoFollow(pinned.resolvedPath + suffix)) {
+        throw new Error(
+          `Unexpected SQLite sidecar ${path.basename(pinned.resolvedPath)}${suffix} appeared during operation`,
+        );
       }
     }
   }
-  return resolved;
+
+  if (sha256Fd(pinned.fileFd) !== expectedSha256) {
+    throw new Error(`${label} contents changed during operation`);
+  }
 }
 
 function resolveAndGuardNewBackupDir(destinationDir: string, resolvedSource: string): string {
@@ -583,42 +800,64 @@ function resolveAndGuardNewBackupDir(destinationDir: string, resolvedSource: str
   return resolvedDir;
 }
 
-function readSqliteHeader(filePath: string, label: string): Buffer {
+function readSqliteHeaderFromFd(fd: number, label: string): Buffer {
   const header = Buffer.alloc(100);
-  const fd = openSync(filePath, "r");
-  try {
-    const bytes = readSync(fd, header, 0, 100, 0);
-    if (bytes < 100 || !header.subarray(0, SQLITE_HEADER.length).equals(SQLITE_HEADER)) {
-      throw new Error(`Expected a valid SQLite database for ${label}`);
-    }
-  } finally {
-    closeSync(fd);
+  const bytes = readSync(fd, header, 0, 100, 0);
+  if (bytes < 100 || !header.subarray(0, SQLITE_HEADER.length).equals(SQLITE_HEADER)) {
+    throw new Error(`Expected a valid SQLite database for ${label}`);
   }
   return header;
 }
 
-function sha256File(filePath: string): string {
-  return createHash("sha256").update(readFileSync(filePath)).digest("hex");
+function sha256Fd(fd: number): string {
+  const hash = createHash("sha256");
+  const chunk = Buffer.allocUnsafe(64 * 1024);
+  let offset = 0;
+  while (true) {
+    const bytesRead = readSync(fd, chunk, 0, chunk.length, offset);
+    if (bytesRead === 0) break;
+    hash.update(chunk.subarray(0, bytesRead));
+    offset += bytesRead;
+  }
+  return hash.digest("hex");
 }
 
-function fsyncFile(filePath: string): void {
-  const fd = openSync(filePath, "r");
-  try {
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
+function readUtf8Fd(fd: number, label: string, maxBytes = 1024 * 1024): string {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  let offset = 0;
+  while (true) {
+    const buf = Buffer.allocUnsafe(16 * 1024);
+    const bytesRead = readSync(fd, buf, 0, buf.length, offset);
+    if (bytesRead === 0) break;
+    total += bytesRead;
+    if (total > maxBytes) throw new Error(`${label} exceeds maximum allowed size`);
+    chunks.push(buf.subarray(0, bytesRead));
+    offset += bytesRead;
+  }
+  return Buffer.concat(chunks, total).toString("utf8");
+}
+
+function writeAllSync(fd: number, data: Buffer): void {
+  let written = 0;
+  while (written < data.length) {
+    const chunk = writeSync(fd, data, written, data.length - written);
+    if (chunk <= 0) {
+      throw new Error("Short write while writing backup manifest");
+    }
+    written += chunk;
   }
 }
 
-function fsyncDir(dirPath: string): void {
-  let fd: number | undefined;
+function fsyncDirFd(dirFd: number): void {
   try {
-    fd = openSync(dirPath, "r");
-    fsyncSync(fd);
-  } catch {
-    // Some filesystems disallow fsync on read-only directory descriptors.
-  } finally {
-    if (fd !== undefined) closeSync(fd);
+    fsyncSync(dirFd);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    // Ignore filesystems that disallow fsync on read-only directory descriptors,
+    // while propagating real I/O or space errors (e.g. EIO, ENOSPC).
+    if (code === "EINVAL" || code === "EBADF" || code === "EPERM" || code === "EROFS") return;
+    throw error;
   }
 }
 
@@ -688,14 +927,46 @@ function stripOuterParens(expr: string): string {
   return current;
 }
 
-function indexColumns(db: DatabaseSync, indexName: string): string[] {
-  return (db.prepare(`PRAGMA index_info(${quoteIdent(indexName)})`).all() as { seqno: number; name: string }[])
+interface IndexKeySpec {
+  name: string | null;
+  cid: number;
+  desc: number;
+  coll: string;
+}
+
+function indexKeySpecs(db: DatabaseSync, indexName: string): IndexKeySpec[] {
+  return (
+    db.prepare(`PRAGMA index_xinfo(${quoteIdent(indexName)})`).all() as {
+      seqno: number;
+      cid: number;
+      name: string | null;
+      desc: number;
+      coll: string;
+      key: number;
+    }[]
+  )
+    .filter((row) => row.key === 1)
     .sort((a, b) => a.seqno - b.seqno)
-    .map((c) => c.name);
+    .map((row) => ({
+      name: row.name,
+      cid: row.cid,
+      desc: row.desc,
+      coll: row.coll,
+    }));
 }
 
 function sameColumns(actual: readonly string[], expected: readonly string[]): boolean {
   return actual.length === expected.length && actual.every((col, i) => col === expected[i]);
+}
+
+function matchesBinaryAscColumns(keys: readonly IndexKeySpec[], expected: readonly string[]): boolean {
+  return (
+    keys.length === expected.length &&
+    keys.every(
+      (key, i) =>
+        key.cid >= 0 && key.name === expected[i] && key.desc === 0 && key.coll.toUpperCase() === "BINARY",
+    )
+  );
 }
 
 function assertTableSchema(db: DatabaseSync, table: string, spec: TableSchemaSpec): void {
@@ -724,12 +995,12 @@ function assertTableSchema(db: DatabaseSync, table: string, spec: TableSchemaSpe
     origin: string;
     partial: number;
   }[];
-  const fullUniqueColSets = indexes
+  const fullUniqueKeySpecs = indexes
     .filter((idx) => idx.unique === 1 && idx.partial === 0)
-    .map((idx) => indexColumns(db, idx.name));
+    .map((idx) => indexKeySpecs(db, idx.name));
 
   // Confirm rowid INTEGER PRIMARY KEY semantics for generated-ID tables, and non-partial unique
-  // index backing for non-rowid primary keys used by ON CONFLICT upserts.
+  // index backing (BINARY collation, ASC order) for non-rowid primary keys used by ON CONFLICT upserts.
   if (spec.primaryKey.length > 0) {
     const singlePkCol = spec.primaryKey.length === 1 ? spec.primaryKey[0] : undefined;
     const isDeclaredIntegerPk =
@@ -746,13 +1017,13 @@ function assertTableSchema(db: DatabaseSync, table: string, spec: TableSchemaSpe
       if (!isDeclaredIntegerPk || hasPkAutoIndex || !hasRowid) {
         throw new Error(`Expected INTEGER PRIMARY KEY rowid alias on ${table}.${singlePkCol ?? ""}`);
       }
-    } else if (!isDeclaredIntegerPk && !fullUniqueColSets.some((cols) => sameColumns(cols, spec.primaryKey))) {
+    } else if (!isDeclaredIntegerPk && !fullUniqueKeySpecs.some((keys) => matchesBinaryAscColumns(keys, spec.primaryKey))) {
       throw new Error(`Missing unique primary key index on ${table}`);
     }
   }
 
   for (const requiredUnique of spec.uniqueSets ?? []) {
-    if (!fullUniqueColSets.some((cols) => sameColumns(cols, requiredUnique))) {
+    if (!fullUniqueKeySpecs.some((keys) => matchesBinaryAscColumns(keys, requiredUnique))) {
       throw new Error(`Missing unique constraint (${requiredUnique.join(", ")}) on ${table}`);
     }
   }
@@ -798,9 +1069,16 @@ function assertIndexSchema(
   if ((meta.partial === 1) !== (expectedWhere !== null)) {
     throw new Error(`Unexpected partial index flag on ${indexName}`);
   }
-  const cols = indexColumns(db, indexName);
+  const keySpecs = indexKeySpecs(db, indexName);
+  const cols = keySpecs.map((k) => (k.cid >= 0 && k.name !== null ? k.name : ""));
   if (!sameColumns(cols, expectedColumns)) {
     throw new Error(`Unexpected columns on index ${indexName}`);
+  }
+  if (keySpecs.some((k) => k.coll.toUpperCase() !== "BINARY")) {
+    throw new Error(`Unexpected collation on index ${indexName}`);
+  }
+  if (keySpecs.some((k) => k.desc !== 0)) {
+    throw new Error(`Unexpected sort order on index ${indexName}`);
   }
   const master = db
     .prepare("SELECT sql FROM sqlite_master WHERE type='index' AND tbl_name=? AND name=?")
@@ -931,201 +1209,268 @@ export function verifyRegistryIntegrity(db: DatabaseSync): IntegritySummary {
 }
 
 /**
- * Backs up an offline registry database using SQLite's online backup API from one
- * read-only source connection into a NEW exclusively created private directory (0700)
- * and NEW exclusive private file (O_EXCL, 0600). Retains incomplete output on failure
- * without issuing manifest.json or returning a success receipt.
+ * Backs up a private, SQLite-acquired rollback-journal offline registry database using
+ * SQLite's online backup API from one read-only pinned source descriptor into a NEW
+ * exclusively created private directory (0700) and NEW exclusive private file (O_EXCL, 0600).
+ * Rejects all WAL-mode sources and all SQLite sidecars. Never overwrites, renames, unlinks,
+ * hard-links, or recursively deletes any path; only a returned BackupReceipt marks completion.
  */
 export async function backupRegistry(
   sourceFile: string,
   destinationDir: string,
   options: BackupRegistryOptions = {},
 ): Promise<BackupReceipt> {
-  // Resolve source ONCE and use that exact resolved identity for every guard and read.
-  const resolvedSource = resolveAndGuardInputFile(sourceFile, "source registry", { checkSidecars: true });
-  const header = readSqliteHeader(resolvedSource, "source registry");
-  const isRollbackHeader = header[18] === 1 && header[19] === 1;
-  const isWalHeader = header[18] === 2 && header[19] === 2;
-  if (!isRollbackHeader && !isWalHeader) {
-    throw new Error("Refusing source with unsupported SQLite journal format");
-  }
-  const hasWal = pathExistsNoFollow(resolvedSource + "-wal");
-  const hasShm = pathExistsNoFollow(resolvedSource + "-shm");
-  const hasJournal = pathExistsNoFollow(resolvedSource + "-journal");
-
-  // Reject unsafe or ambiguous journal states before creating any destination directory or opening SQLite.
-  if (hasJournal) {
-    throw new Error("Refusing source with hot rollback journal; close or recover source before backup");
-  }
-  if (isRollbackHeader && (hasWal || hasShm)) {
-    throw new Error("Refusing rollback-journal source with unexpected WAL/SHM sidecars");
-  }
-  if (isWalHeader && !hasWal && !hasShm) {
-    throw new Error(
-      "Refusing bare WAL-mode source without -wal/-shm; a main-file-only copy of a WAL database can lose pending commits. " +
-        "Acquire an offline copy through SQLite (for example: sqlite3 SOURCE \"VACUUM INTO 'OFFLINE'\") or run a clean shutdown with PRAGMA wal_checkpoint(TRUNCATE) and PRAGMA journal_mode = DELETE",
-    );
-  }
-  if (isWalHeader && hasWal !== hasShm) {
-    throw new Error("Refusing source with detached WAL/SHM journal");
-  }
-
-  // Validate destination directory path and create ONE new private directory exclusively (no recursive).
-  const resolvedDir = resolveAndGuardNewBackupDir(destinationDir, resolvedSource);
+  // Pin source and its private parent directory ONCE via O_NOFOLLOW descriptors.
+  const pinnedSource = pinAndGuardInputFile(sourceFile, "source registry", { checkSidecars: true });
+  let dstDirFd: number | undefined;
+  let dstReadFd: number | undefined;
   try {
-    mkdirSync(resolvedDir, { mode: 0o700 });
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException)?.code;
-    if (code === "EEXIST") {
-      throw new Error("Backup directory already exists; choose a new private destination directory");
+    const header = readSqliteHeaderFromFd(pinnedSource.fileFd, "source registry");
+    const isRollbackHeader = header[18] === 1 && header[19] === 1;
+    const isWalHeader = header[18] === 2 || header[19] === 2;
+    if (isWalHeader) {
+      throw new Error(
+        "Refusing WAL-mode source registry; acquire a private rollback-journal offline copy through SQLite " +
+          '(for example: umask 077 && mkdir -m 0700 PRIVATE_DIR && sqlite3 SOURCE "VACUUM INTO \'PRIVATE_DIR/offline.db\'") ' +
+          "or run a clean shutdown with PRAGMA wal_checkpoint(TRUNCATE) and PRAGMA journal_mode = DELETE",
+      );
     }
-    throw error;
-  }
-  chmodSync(resolvedDir, 0o700);
-
-  const backupFile = path.join(resolvedDir, BACKUP_DB_FILENAME);
-  const manifestFile = path.join(resolvedDir, BACKUP_MANIFEST_FILENAME);
-
-  // Create the destination database file exclusively (O_CREAT | O_EXCL | O_NOFOLLOW, 0600).
-  const dstFd = openSync(
-    backupFile,
-    constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW,
-    0o600,
-  );
-  let dstInode: { dev: number; ino: number };
-  try {
-    const st = fstatSync(dstFd);
-    dstInode = { dev: st.dev, ino: st.ino };
-    chmodSync(backupFile, 0o600);
-  } finally {
-    closeSync(dstFd);
-  }
-
-  // Capture via SQLite online backup API from ONE read-only source connection (never immutable=1).
-  const srcDb = new DatabaseSync(resolvedSource, { readOnly: true });
-  try {
-    srcDb.exec("PRAGMA busy_timeout = 5000;");
-    await sqliteBackup(srcDb, backupFile);
-  } finally {
-    srcDb.close();
-  }
-
-  options.afterCapture?.();
-
-  // For rollback-journal sources, confirm no stray WAL/journal sidecars appeared on the source.
-  if (isRollbackHeader) {
-    if (
-      pathExistsNoFollow(resolvedSource + "-wal") ||
-      pathExistsNoFollow(resolvedSource + "-shm") ||
-      pathExistsNoFollow(resolvedSource + "-journal")
-    ) {
-      throw new Error("Unexpected WAL/journal sidecar appeared on rollback-journal source during backup");
+    if (!isRollbackHeader) {
+      throw new Error("Refusing source with unsupported SQLite journal format");
     }
-  }
 
-  // Confirm backupFile is still our exclusively created inode before normalizing journal mode.
-  const postCaptureStat = lstatSync(backupFile);
-  if (
-    postCaptureStat.isSymbolicLink() ||
-    !postCaptureStat.isFile() ||
-    postCaptureStat.nlink !== 1 ||
-    postCaptureStat.dev !== dstInode.dev ||
-    postCaptureStat.ino !== dstInode.ino
-  ) {
-    throw new Error("Backup file identity changed during capture");
-  }
+    const sourceSha256 = sha256Fd(pinnedSource.fileFd);
 
-  // Normalize the newly created backup to rollback-journal DELETE mode if captured from WAL
-  // so subsequent read-only verification never creates -wal or -shm sidecars.
-  const preNormHeader = readSqliteHeader(backupFile, "backup file");
-  if (preNormHeader[18] !== 1 || preNormHeader[19] !== 1) {
-    const normalizeDb = new DatabaseSync(backupFile);
+    // Validate destination directory path and create ONE new private directory exclusively (no recursive).
+    const resolvedDir = resolveAndGuardNewBackupDir(destinationDir, pinnedSource.resolvedPath);
     try {
-      normalizeDb.exec("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = DELETE;");
-    } finally {
-      normalizeDb.close();
+      mkdirSync(resolvedDir, { mode: 0o700 });
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code === "EEXIST") {
+        throw new Error("Backup directory already exists; choose a new private destination directory");
+      }
+      throw error;
     }
-  }
-  chmodSync(backupFile, 0o600);
-  fsyncFile(backupFile);
+    dstDirFd = openSync(resolvedDir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+    fchmodSync(dstDirFd, 0o700);
+    const dstDirStat = fstatSync(dstDirFd);
+    assertPrivateOwnerAndMode(dstDirStat, "backup directory", "0700");
 
-  // Fail closed if any unexpected file or SQLite sidecar exists in the backup directory.
-  const dirEntries = readdirSync(resolvedDir).sort();
-  if (dirEntries.length !== 1 || dirEntries[0] !== BACKUP_DB_FILENAME) {
-    throw new Error(`Unexpected files in backup directory: ${dirEntries.join(", ")}`);
-  }
+    const backupFile = path.join(resolvedDir, BACKUP_DB_FILENAME);
+    const manifestFile = path.join(resolvedDir, BACKUP_MANIFEST_FILENAME);
 
-  // Verify the backup read-only (header must now be rollback-journal DELETE so zero sidecars are created).
-  const backupHeader = readSqliteHeader(backupFile, "backup file");
-  if (backupHeader[18] !== 1 || backupHeader[19] !== 1) {
-    throw new Error("Backup database is not in clean rollback-journal mode");
-  }
-  let summary: IntegritySummary;
-  let stateDigest: string;
-  const verifyDb = new DatabaseSync(backupFile, { readOnly: true });
-  try {
-    verifyDb.exec("PRAGMA busy_timeout = 5000;");
-    summary = verifyRegistryIntegrity(verifyDb);
-    stateDigest = logicalStateDigest(verifyDb);
+    // Create the destination database file exclusively (O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, 0600).
+    const dstFd = openSync(
+      backupFile,
+      constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW,
+      0o600,
+    );
+    let dstInode: { dev: number; ino: number };
+    try {
+      fchmodSync(dstFd, 0o600);
+      const st = fstatSync(dstFd);
+      dstInode = { dev: st.dev, ino: st.ino };
+    } finally {
+      closeSync(dstFd);
+    }
+
+    options.beforeSourceOpen?.();
+
+    // Capture via SQLite online backup API from ONE read-only connection opened on the pinned fd.
+    const srcDb = new DatabaseSync(pinnedFdPath(pinnedSource.fileFd), { readOnly: true });
+    try {
+      srcDb.exec("PRAGMA busy_timeout = 5000;");
+      await sqliteBackup(srcDb, backupFile);
+    } finally {
+      srcDb.close();
+    }
+
+    options.afterCapture?.();
+
+    // Confirm the pinned source and its parent directory remained unchanged with zero sidecars.
+    assertPinnedInputStable(pinnedSource, sourceSha256, "source registry", true);
+
+    // Pin backupFile via O_NOFOLLOW and verify it is still our exclusively created inode.
+    dstReadFd = openSync(backupFile, constants.O_RDONLY | constants.O_NOFOLLOW);
+    fchmodSync(dstReadFd, 0o600);
+    const postCaptureFdStat = fstatSync(dstReadFd);
+    const postCapturePathStat = lstatSync(backupFile);
+    if (
+      postCapturePathStat.isSymbolicLink() ||
+      !postCapturePathStat.isFile() ||
+      postCapturePathStat.nlink !== 1 ||
+      postCapturePathStat.dev !== dstInode.dev ||
+      postCapturePathStat.ino !== dstInode.ino ||
+      postCaptureFdStat.dev !== dstInode.dev ||
+      postCaptureFdStat.ino !== dstInode.ino ||
+      postCaptureFdStat.nlink !== 1
+    ) {
+      throw new Error("Backup file identity changed during capture");
+    }
+    fsyncSync(dstReadFd);
+
+    // Fail closed if any unexpected file or SQLite sidecar exists in the backup directory.
+    const dirEntries = readdirSync(resolvedDir).sort();
+    if (dirEntries.length !== 1 || dirEntries[0] !== BACKUP_DB_FILENAME) {
+      throw new Error(`Unexpected files in backup directory: ${dirEntries.join(", ")}`);
+    }
+
+    // Verify the backup read-only via the pinned fd (header must be clean rollback-journal mode).
+    const backupHeader = readSqliteHeaderFromFd(dstReadFd, "backup file");
+    if (backupHeader[18] !== 1 || backupHeader[19] !== 1) {
+      throw new Error("Backup database is not in clean rollback-journal mode");
+    }
+    let summary: IntegritySummary;
+    let stateDigest: string;
+    const verifyDb = new DatabaseSync(pinnedFdPath(dstReadFd), { readOnly: true });
+    try {
+      verifyDb.exec("PRAGMA busy_timeout = 5000;");
+      summary = verifyRegistryIntegrity(verifyDb);
+      stateDigest = logicalStateDigest(verifyDb);
+    } finally {
+      verifyDb.close();
+    }
+
+    const sha256 = sha256Fd(dstReadFd);
+    const finalFdStat = fstatSync(dstReadFd);
+    const finalPathStat = lstatSync(backupFile);
+    const finalDirStat = lstatSync(resolvedDir);
+    if (
+      finalDirStat.isSymbolicLink() ||
+      !finalDirStat.isDirectory() ||
+      finalDirStat.dev !== dstDirStat.dev ||
+      finalDirStat.ino !== dstDirStat.ino ||
+      finalPathStat.isSymbolicLink() ||
+      !finalPathStat.isFile() ||
+      finalPathStat.nlink !== 1 ||
+      finalPathStat.dev !== dstInode.dev ||
+      finalPathStat.ino !== dstInode.ino ||
+      finalFdStat.dev !== dstInode.dev ||
+      finalFdStat.ino !== dstInode.ino ||
+      finalFdStat.size !== postCaptureFdStat.size ||
+      finalFdStat.mtimeMs !== postCaptureFdStat.mtimeMs ||
+      sha256Fd(dstReadFd) !== sha256
+    ) {
+      throw new Error("Backup file identity changed before manifest write");
+    }
+    assertPrivateOwnerAndMode(finalFdStat, "backup file", "0600");
+
+    // Confirm source is still untouched and registry.backup.db is durable before creating manifest.json.
+    assertPinnedInputStable(pinnedSource, sourceSha256, "source registry", true);
+    fsyncDirFd(dstDirFd);
+
+    const preManifestEntries = readdirSync(resolvedDir).sort();
+    if (preManifestEntries.length !== 1 || preManifestEntries[0] !== BACKUP_DB_FILENAME) {
+      throw new Error(`Unexpected files in backup directory: ${preManifestEntries.join(", ")}`);
+    }
+
+    const size = finalFdStat.size;
+    const createdAt = options.now ?? Date.now();
+    const manifestPayload = {
+      version: BACKUP_FORMAT_VERSION,
+      file: BACKUP_DB_FILENAME,
+      kind: summary.kind,
+      sha256,
+      stateDigest,
+      size,
+      createdAt,
+    };
+    const manifestBytes = Buffer.from(JSON.stringify(manifestPayload, null, 2) + "\n", "utf8");
+
+    // Create, lock permissions, write, and fsync manifest.json on one exclusive O_NOFOLLOW fd.
+    const manifestFd = openSync(
+      manifestFile,
+      constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW,
+      0o600,
+    );
+    let manifestInode: { dev: number; ino: number };
+    try {
+      fchmodSync(manifestFd, 0o600);
+      const st = fstatSync(manifestFd);
+      manifestInode = { dev: st.dev, ino: st.ino };
+      if (options.writeManifest) {
+        options.writeManifest(manifestFd, manifestBytes);
+      } else {
+        writeAllSync(manifestFd, manifestBytes);
+      }
+      if (options.syncManifest) {
+        options.syncManifest(manifestFd);
+      } else {
+        fsyncSync(manifestFd);
+      }
+    } finally {
+      closeSync(manifestFd);
+    }
+    fsyncDirFd(dstDirFd);
+
+    // Confirm manifest identity and final directory contain strictly registry.backup.db and manifest.json.
+    const manifestStat = lstatSync(manifestFile);
+    if (
+      manifestStat.isSymbolicLink() ||
+      !manifestStat.isFile() ||
+      manifestStat.nlink !== 1 ||
+      manifestStat.dev !== manifestInode.dev ||
+      manifestStat.ino !== manifestInode.ino ||
+      manifestStat.size !== manifestBytes.length
+    ) {
+      throw new Error("Backup manifest identity changed during completion");
+    }
+    assertPrivateOwnerAndMode(manifestStat, "backup manifest", "0600");
+
+    const completedDirStat = lstatSync(resolvedDir);
+    if (
+      completedDirStat.isSymbolicLink() ||
+      !completedDirStat.isDirectory() ||
+      completedDirStat.dev !== dstDirStat.dev ||
+      completedDirStat.ino !== dstDirStat.ino
+    ) {
+      throw new Error("Backup directory identity changed during completion");
+    }
+
+    const finalEntries = readdirSync(resolvedDir).sort();
+    if (
+      finalEntries.length !== 2 ||
+      finalEntries[0] !== BACKUP_MANIFEST_FILENAME ||
+      finalEntries[1] !== BACKUP_DB_FILENAME
+    ) {
+      throw new Error(`Unexpected files in completed backup directory: ${finalEntries.join(", ")}`);
+    }
+
+    return {
+      version: BACKUP_FORMAT_VERSION,
+      backupDir: resolvedDir,
+      backupFile,
+      manifestFile,
+      kind: summary.kind,
+      sha256,
+      stateDigest,
+      size,
+      createdAt,
+    };
   } finally {
-    verifyDb.close();
+    if (dstReadFd !== undefined) {
+      try {
+        closeSync(dstReadFd);
+      } catch {
+        // Ignore close error on cleanup.
+      }
+    }
+    if (dstDirFd !== undefined) {
+      try {
+        closeSync(dstDirFd);
+      } catch {
+        // Ignore close error on cleanup.
+      }
+    }
+    closePinnedInput(pinnedSource);
   }
-
-  const finalStat = lstatSync(backupFile);
-  if (
-    finalStat.isSymbolicLink() ||
-    !finalStat.isFile() ||
-    finalStat.nlink !== 1 ||
-    finalStat.dev !== dstInode.dev ||
-    finalStat.ino !== dstInode.ino
-  ) {
-    throw new Error("Backup file identity changed before manifest write");
-  }
-  const sha256 = sha256File(backupFile);
-  const size = finalStat.size;
-  const createdAt = options.now ?? Date.now();
-
-  const manifestPayload = {
-    version: BACKUP_FORMAT_VERSION,
-    file: BACKUP_DB_FILENAME,
-    kind: summary.kind,
-    sha256,
-    stateDigest,
-    size,
-    createdAt,
-  };
-  writeFileSync(manifestFile, JSON.stringify(manifestPayload, null, 2) + "\n", { mode: 0o600, flag: "wx" });
-  chmodSync(manifestFile, 0o600);
-  fsyncFile(manifestFile);
-  fsyncDir(resolvedDir);
-
-  // Confirm final directory contains strictly registry.backup.db and manifest.json.
-  const finalEntries = readdirSync(resolvedDir).sort();
-  if (
-    finalEntries.length !== 2 ||
-    finalEntries[0] !== BACKUP_MANIFEST_FILENAME ||
-    finalEntries[1] !== BACKUP_DB_FILENAME
-  ) {
-    throw new Error(`Unexpected files in completed backup directory: ${finalEntries.join(", ")}`);
-  }
-
-  return {
-    version: BACKUP_FORMAT_VERSION,
-    backupDir: resolvedDir,
-    backupFile,
-    manifestFile,
-    kind: summary.kind,
-    sha256,
-    stateDigest,
-    size,
-    createdAt,
-  };
 }
 
 /**
- * Verifies a single-machine backup directory strictly read-only against a caller-supplied
- * expected SHA-256 hash, full durable Registry schema, exact index predicates, and logical
- * state digest. Creates no files or sidecars.
+ * Verifies a single-machine private backup directory strictly read-only via pinned O_NOFOLLOW
+ * descriptors against a caller-supplied expected SHA-256 hash, full durable Registry schema,
+ * exact index predicates/collations/sort order, and logical state digest. Creates no files or sidecars.
  */
 export function verifyBackup(backupDir: string, options: VerifyBackupOptions): BackupReceipt {
   rejectUnsafePathString(backupDir, "backup directory");
@@ -1136,7 +1481,10 @@ export function verifyBackup(backupDir: string, options: VerifyBackupOptions): B
     throw new Error("Expected a 64-character lowercase hex expectedStateDigest");
   }
 
-  let dirLeaf;
+  const live = liveRegistryGuards();
+  assertNotLiveAlias(path.resolve(backupDir), "backup directory", live, true);
+
+  let dirLeaf: Stats;
   try {
     dirLeaf = lstatSync(backupDir);
   } catch {
@@ -1146,127 +1494,155 @@ export function verifyBackup(backupDir: string, options: VerifyBackupOptions): B
   if (!dirLeaf.isDirectory()) throw new Error("Expected directory for backup verification");
 
   const resolvedDir = realpathSync.native(backupDir);
-  const live = liveRegistryGuards();
   assertNotLiveAlias(resolvedDir, "backup directory", live, true);
 
-  const entries = readdirSync(resolvedDir).sort();
-  if (
-    entries.length !== 2 ||
-    entries[0] !== BACKUP_MANIFEST_FILENAME ||
-    entries[1] !== BACKUP_DB_FILENAME
-  ) {
-    throw new Error(`Backup directory is incomplete or contains unexpected files: ${entries.join(", ")}`);
-  }
-
-  const resolvedBackup = resolveAndGuardInputFile(path.join(resolvedDir, BACKUP_DB_FILENAME), "backup file", {
-    checkSidecars: true,
-  });
-  const resolvedManifest = resolveAndGuardInputFile(path.join(resolvedDir, BACKUP_MANIFEST_FILENAME), "backup manifest", {
-    checkSidecars: false,
-  });
-
-  let parsed: unknown;
+  let dirFd: number | undefined;
+  let pinnedBackup: PinnedInputFile | undefined;
+  let pinnedManifest: PinnedInputFile | undefined;
   try {
-    parsed = JSON.parse(readFileSync(resolvedManifest, "utf8"));
-  } catch {
-    throw new Error("Corrupted backup manifest");
-  }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new Error("Corrupted backup manifest");
-  }
-  const meta = parsed as Record<string, unknown>;
-  const kind = meta.kind;
-  const sha256 = meta.sha256;
-  const stateDigest = meta.stateDigest;
-  const size = meta.size;
-  const createdAt = meta.createdAt;
-  if (kind === "persistent-machine") {
-    throw new Error("Refusing persistent or machine-scoped backup; only single-machine backups are supported");
-  }
-  if (
-    meta.version !== BACKUP_FORMAT_VERSION ||
-    meta.file !== BACKUP_DB_FILENAME ||
-    kind !== "single-machine" ||
-    typeof sha256 !== "string" ||
-    !HEX64.test(sha256) ||
-    typeof stateDigest !== "string" ||
-    !HEX64.test(stateDigest) ||
-    typeof size !== "number" ||
-    !Number.isSafeInteger(size) ||
-    size <= 0 ||
-    typeof createdAt !== "number" ||
-    !Number.isSafeInteger(createdAt)
-  ) {
-    throw new Error("Invalid backup manifest fields");
-  }
+    dirFd = openSync(resolvedDir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+    const dirStat = fstatSync(dirFd);
+    if (!dirStat.isDirectory()) throw new Error("Expected directory for backup verification");
+    assertPrivateOwnerAndMode(dirStat, "backup directory", "0700/0500");
+    if (dirStat.dev !== dirLeaf.dev || dirStat.ino !== dirLeaf.ino) {
+      throw new Error("Backup directory changed during validation");
+    }
 
-  if (sha256 !== options.expectedSha256) {
-    throw new Error("Backup manifest SHA-256 does not match expected hash");
-  }
-  if (options.expectedStateDigest && stateDigest !== options.expectedStateDigest) {
-    throw new Error("Backup manifest state digest does not match expected digest");
-  }
+    const entries = readdirSync(resolvedDir).sort();
+    if (
+      entries.length !== 2 ||
+      entries[0] !== BACKUP_MANIFEST_FILENAME ||
+      entries[1] !== BACKUP_DB_FILENAME
+    ) {
+      throw new Error(`Backup directory is incomplete or contains unexpected files: ${entries.join(", ")}`);
+    }
 
-  const beforeBackupStat = lstatSync(resolvedBackup);
-  if (beforeBackupStat.size !== size) throw new Error("Backup file size mismatch");
-  const actualSha = sha256File(resolvedBackup);
-  if (actualSha !== options.expectedSha256) throw new Error("Backup file SHA-256 mismatch");
+    pinnedBackup = pinAndGuardInputFile(path.join(resolvedDir, BACKUP_DB_FILENAME), "backup file", {
+      checkSidecars: true,
+    });
+    pinnedManifest = pinAndGuardInputFile(path.join(resolvedDir, BACKUP_MANIFEST_FILENAME), "backup manifest", {
+      checkSidecars: false,
+    });
 
-  // Confirm backup.db is rollback-journal DELETE mode so read-only open creates zero sidecars.
-  const header = readSqliteHeader(resolvedBackup, "backup file");
-  if (header[18] !== 1 || header[19] !== 1) {
-    throw new Error("Refusing backup file not in rollback-journal mode");
-  }
-  for (const suffix of ["-wal", "-shm", "-journal"] as const) {
-    if (pathExistsNoFollow(resolvedBackup + suffix)) {
-      throw new Error(`Unexpected SQLite sidecar ${BACKUP_DB_FILENAME}${suffix} in backup directory`);
+    if (
+      pinnedBackup.dirStat.dev !== dirStat.dev ||
+      pinnedBackup.dirStat.ino !== dirStat.ino ||
+      pinnedManifest.dirStat.dev !== dirStat.dev ||
+      pinnedManifest.dirStat.ino !== dirStat.ino
+    ) {
+      throw new Error("Backup directory changed during verification");
+    }
+
+    const manifestSha = sha256Fd(pinnedManifest.fileFd);
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(readUtf8Fd(pinnedManifest.fileFd, "backup manifest"));
+    } catch {
+      throw new Error("Corrupted backup manifest");
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error("Corrupted backup manifest");
+    }
+    const meta = parsed as Record<string, unknown>;
+    const kind = meta.kind;
+    const sha256 = meta.sha256;
+    const stateDigest = meta.stateDigest;
+    const size = meta.size;
+    const createdAt = meta.createdAt;
+    if (kind === "persistent-machine") {
+      throw new Error("Refusing persistent or machine-scoped backup; only single-machine backups are supported");
+    }
+    if (
+      meta.version !== BACKUP_FORMAT_VERSION ||
+      meta.file !== BACKUP_DB_FILENAME ||
+      kind !== "single-machine" ||
+      typeof sha256 !== "string" ||
+      !HEX64.test(sha256) ||
+      typeof stateDigest !== "string" ||
+      !HEX64.test(stateDigest) ||
+      typeof size !== "number" ||
+      !Number.isSafeInteger(size) ||
+      size <= 0 ||
+      typeof createdAt !== "number" ||
+      !Number.isSafeInteger(createdAt)
+    ) {
+      throw new Error("Invalid backup manifest fields");
+    }
+
+    if (sha256 !== options.expectedSha256) {
+      throw new Error("Backup manifest SHA-256 does not match expected hash");
+    }
+    if (options.expectedStateDigest && stateDigest !== options.expectedStateDigest) {
+      throw new Error("Backup manifest state digest does not match expected digest");
+    }
+
+    if (pinnedBackup.fileStat.size !== size) throw new Error("Backup file size mismatch");
+    const actualSha = sha256Fd(pinnedBackup.fileFd);
+    if (actualSha !== options.expectedSha256) throw new Error("Backup file SHA-256 mismatch");
+
+    // Confirm backup.db is rollback-journal DELETE mode so read-only open creates zero sidecars.
+    const header = readSqliteHeaderFromFd(pinnedBackup.fileFd, "backup file");
+    if (header[18] !== 1 || header[19] !== 1) {
+      throw new Error("Refusing backup file not in rollback-journal mode");
+    }
+
+    options.beforeDbOpen?.();
+
+    const db = new DatabaseSync(pinnedFdPath(pinnedBackup.fileFd), { readOnly: true });
+    try {
+      db.exec("PRAGMA busy_timeout = 5000;");
+      verifyRegistryIntegrity(db);
+      const actualDigest = logicalStateDigest(db);
+      if (actualDigest !== stateDigest) throw new Error("Backup logical state digest mismatch");
+    } finally {
+      db.close();
+    }
+
+    // Confirm the verified backup file, manifest, and directory stayed stable through SQLite close.
+    assertPinnedInputStable(pinnedBackup, options.expectedSha256, "backup file", true);
+    assertPinnedInputStable(pinnedManifest, manifestSha, "backup manifest", false);
+
+    const afterDirStat = lstatOrNull(resolvedDir);
+    if (
+      !afterDirStat ||
+      afterDirStat.isSymbolicLink() ||
+      !afterDirStat.isDirectory() ||
+      afterDirStat.dev !== dirStat.dev ||
+      afterDirStat.ino !== dirStat.ino
+    ) {
+      throw new Error("Backup directory changed during verification");
+    }
+
+    // Confirm verification created no sidecars or extra files.
+    const afterEntries = readdirSync(resolvedDir).sort();
+    if (
+      afterEntries.length !== 2 ||
+      afterEntries[0] !== BACKUP_MANIFEST_FILENAME ||
+      afterEntries[1] !== BACKUP_DB_FILENAME
+    ) {
+      throw new Error("Unexpected files appeared in backup directory during verification");
+    }
+
+    return {
+      version: BACKUP_FORMAT_VERSION,
+      backupDir: resolvedDir,
+      backupFile: pinnedBackup.resolvedPath,
+      manifestFile: pinnedManifest.resolvedPath,
+      kind,
+      sha256: actualSha,
+      stateDigest,
+      size,
+      createdAt,
+    };
+  } finally {
+    closePinnedInput(pinnedManifest);
+    closePinnedInput(pinnedBackup);
+    if (dirFd !== undefined) {
+      try {
+        closeSync(dirFd);
+      } catch {
+        // Ignore close error on cleanup.
+      }
     }
   }
-
-  const db = new DatabaseSync(resolvedBackup, { readOnly: true });
-  try {
-    db.exec("PRAGMA busy_timeout = 5000;");
-    verifyRegistryIntegrity(db);
-    const actualDigest = logicalStateDigest(db);
-    if (actualDigest !== stateDigest) throw new Error("Backup logical state digest mismatch");
-  } finally {
-    db.close();
-  }
-
-  // Confirm the verified file did not change between hashing and closing SQLite.
-  const afterBackupStat = lstatSync(resolvedBackup);
-  if (
-    afterBackupStat.isSymbolicLink() ||
-    !afterBackupStat.isFile() ||
-    afterBackupStat.nlink !== 1 ||
-    afterBackupStat.dev !== beforeBackupStat.dev ||
-    afterBackupStat.ino !== beforeBackupStat.ino ||
-    afterBackupStat.size !== size ||
-    afterBackupStat.mtimeMs !== beforeBackupStat.mtimeMs ||
-    sha256File(resolvedBackup) !== options.expectedSha256
-  ) {
-    throw new Error("Backup file changed during verification");
-  }
-
-  // Confirm verification created no sidecars or extra files.
-  const afterEntries = readdirSync(resolvedDir).sort();
-  if (
-    afterEntries.length !== 2 ||
-    afterEntries[0] !== BACKUP_MANIFEST_FILENAME ||
-    afterEntries[1] !== BACKUP_DB_FILENAME
-  ) {
-    throw new Error("Unexpected files appeared in backup directory during verification");
-  }
-
-  return {
-    version: BACKUP_FORMAT_VERSION,
-    backupDir: resolvedDir,
-    backupFile: resolvedBackup,
-    manifestFile: resolvedManifest,
-    kind,
-    sha256: actualSha,
-    stateDigest,
-    size,
-    createdAt,
-  };
 }
