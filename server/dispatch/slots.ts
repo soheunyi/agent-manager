@@ -146,9 +146,14 @@ export function buildSlotsFromDispatched(input: BuildSlotsInput): DispatchSlot[]
 
 function gitStdout(cwd: string, args: string[], timeoutMs: number): Promise<string | null> {
   return new Promise((resolve) => {
-    // A manager launched by Git can inherit a different repository or
-    // index. Resolve each handoff from the worker's checkout alone.
-    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
+    // Drop the launching repository's paths and refs. Keep the operator's
+    // discovery boundaries and Git configuration, including safe.directory.
+    const env = { ...process.env };
+    for (const key of [
+      "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_IMPLICIT_WORK_TREE",
+      "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_QUARANTINE_PATH",
+      "GIT_NAMESPACE", "GIT_PREFIX", "GIT_GRAFT_FILE", "GIT_SHALLOW_FILE", "GIT_REPLACE_REF_BASE",
+    ]) delete env[key];
     const options = {
       cwd, timeout: timeoutMs, maxBuffer: 1024 * 1024,
       env: { ...env, GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1", GIT_TERMINAL_PROMPT: "0" },
