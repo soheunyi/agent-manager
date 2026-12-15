@@ -444,3 +444,43 @@ Reopen a prior generation with its own receipt to inspect history. Restore
 the original backup into a new directory with the restore command above for
 a single-machine copy. Later observations remain in later generations. There
 is no in-place downgrade, service startup change or live migration.
+
+## Opt-in report directory for a disposable hub
+
+The directory lets the hub resolve an authenticated observation to the same
+manager ID after a restart. It also gives relay preview and final acceptance a
+second check on the receiving chat. The existing service has this option off.
+Use a fresh, disposable hub home with synthetic enrollments and an isolated
+ownership database for rehearsal. Enabling this on production is a migration
+and requires separate approval.
+
+1. Prepare generation zero as above. Use the unsynced generation receipt and
+   enroll the source machine under the same name in the disposable hub.
+   Confirm each machine and the trusted source before import. The operator
+   establishes the initial link between the origin name and its enrollment.
+2. Set `AM_HUB_DIRECTORY_IMAGE` to the absolute private compressed image path
+   and `AM_HUB_DIRECTORY_SHA256` to its separately saved SHA-256 in the
+   control service environment. Both settings are required together, alongside
+   the existing private control configuration. The installer never sets them.
+3. On first start the control service imports identity columns, the last known
+   status and coordinator IDs into separate `directory_*` tables in the
+   existing device store. This needs SQLite deserialization support. Subsequent
+   starts require the original digest and use the stored index. They never
+   replay the image over newer observations. Retain the image and receipt.
+4. Wait for a fresh successful poll from each device. A pre-import report
+   alone cannot confirm receipt of a relay. Under the same SQLite transaction
+   a poll updates the authenticated device row, machine keys, status history,
+   report cursor, command receipts and claims. An ambiguous identity, unsupported
+   provider, changed enrollment or conflict rejects the poll as a whole.
+   Retrying a matching report preserves IDs. Offline, unknown, stopped or omitted
+   agents provide no current route. The local `HubStore.currentAgent(machine, pane)`
+   reads the verified ID, with no new phone or device API.
+
+Phone grants and user workstream state stay separate. The index cannot elect
+a coordinator, send a command or authorize a transfer. On revocation the
+machine name stays reserved to avoid linking a new device to historical work.
+New names require an explicit local enrollment. Stop a rehearsal by retiring
+its isolated home. Removing the settings from an indexed store disables
+control on restart. Never roll a device database back over newer grants,
+revocations, reports or command receipts. The single-machine restore tool
+only restores the original registry, not the device store.

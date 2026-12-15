@@ -5,7 +5,8 @@ import { machineName, parseAgent, type HubAgent } from "../shared/hubProtocol.ts
 import { machineKey } from "../shared/machineIdentity.ts";
 import { herdrProduct } from "./snapshot.ts";
 
-export function matchReportIdentity(db: DatabaseSync, machine: string, report: HubAgent): string | undefined {
+export function matchReportIdentity(db: DatabaseSync, machine: string, report: HubAgent, directory = false): string | undefined {
+  const prefix = directory ? "main.directory_" : "";
   if (typeof machine !== "string" || !machineName.test(machine)) throw new Error("Invalid machine");
   const { provider, session, pane, status } = parseAgent(report);
   if (status === "stopped" || status === "unknown") return;
@@ -18,7 +19,7 @@ export function matchReportIdentity(db: DatabaseSync, machine: string, report: H
   // machine cannot prove that a second occupant belongs to some other host.
   const query = `SELECT a.id,a.machine,a.kind,a.product,a.pane_id,a.agent_session,a.external_id,a.session_unknown,
       k.machine AS mapped_machine,k.local_key,k.global_key
-    FROM agents a LEFT JOIN hub_agent_keys k ON k.agent_id=a.id
+    FROM ${prefix}agents a LEFT JOIN ${prefix}hub_agent_keys k ON k.agent_id=a.id
     WHERE a.ended_at IS NULL AND `;
   const candidates = desktop
     ? db.prepare(query + "a.source=? AND a.external_id=?").all(provider, session)

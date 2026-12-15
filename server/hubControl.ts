@@ -138,8 +138,13 @@ export function startHubControl(config: PhoneProjectionConfig, phones: PhoneCred
   let instance: HubStore | undefined;
   let server: http.Server;
   try {
+    const image = process.env.AM_HUB_DIRECTORY_IMAGE;
+    const sha256 = process.env.AM_HUB_DIRECTORY_SHA256;
+    if ((image !== undefined || sha256 !== undefined) && (!image?.startsWith("/") || !sha256 || !/^[a-f0-9]{64}$/.test(sha256)))
+      throw new Error("Expected both machine directory settings");
     instance = openHubStore();
     server = createHubControl(config, phones, instance);
+    instance.configureDirectory(image && sha256 ? { image, sha256 } : undefined);
   } catch {
     instance?.close();
     console.error("Hub control disabled. Check the private hub database and proxy configuration.");
