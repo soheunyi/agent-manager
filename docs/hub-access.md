@@ -240,6 +240,57 @@ Both stores must be in memory. The rehearsal always rolls back. Server
 startup, device polling and real registry files remain unchanged. No report
 grants ownership, dispatch rights or permission to move the coordinator.
 
+## Offline persistent machine registry copy, backup and recovery
+
+Preparing a persistent machine-scoped registry copy is opt-in and runs only on
+separate, operator-managed offline files. Live `registry.db` (`AM_REGISTRY` or
+`~/.config/agent-manager/registry.db`), server startup and device polling
+remain single-machine and unchanged. Report reconciliation into a persistent
+copy is intentionally separate from this offline copy and recovery workflow.
+
+Every write command requires **new, private destinations** (mode `0600`).
+Existing files are never overwritten and in-place restores are refused.
+
+```sh
+# 1. Create a verified backup of SOURCE_DB and prepare a new offline machine-scoped copy
+node scripts/hub-machine-registry.ts prepare SOURCE_DB NEW_COPY_DB NEW_BACKUP_DB LOCAL_MACHINE
+
+# 2. Verify an offline copy or a backup (+ its .meta.json manifest)
+node scripts/hub-machine-registry.ts verify NEW_COPY_DB
+node scripts/hub-machine-registry.ts verify NEW_BACKUP_DB --backup
+
+# 3. Take an atomic verified backup of an existing registry to a new path
+node scripts/hub-machine-registry.ts backup SOURCE_OR_COPY_DB NEW_SNAPSHOT_DB
+
+# 4. Recover a verified backup to a NEW private destination (never in place)
+node scripts/hub-machine-registry.ts restore NEW_SNAPSHOT_DB NEW_RECOVERED_DB --sha256 SHA256
+```
+
+To roll back or recover, always restore the verified backup to a fresh file
+path (`NEW_RECOVERED_DB`), run `verify` on the recovered file, and inspect it
+before choosing which offline copy to keep. If you want to recover the original
+single-machine source from `NEW_BACKUP_DB`, pass the `sha256` from the
+`prepare` receipt to `restore` with a new destination path.
+
+Safety boundaries enforced by every command:
+
+- **Live-registry and alias guards:** All write and verify paths refuse
+  `~/.config/agent-manager/registry.db`, the exact `AM_REGISTRY` path
+  (including trailing whitespace), case-variant aliases on case-insensitive
+  filesystems, hard links (`dev`/`ino`), symlinks and `-wal`/`-shm`/`-journal`
+  sidecar names.
+- **Exclusive reservation before writing:** Destination files, derived
+  `.meta.json` manifests and SQLite sidecar paths are reserved with
+  `O_CREAT | O_EXCL | O_NOFOLLOW` before writing. Any pre-existing file,
+  symlink or collision fails closed, and rollback removes only files created by
+  that invocation.
+- **Isolated WAL preflight and integrity checks:** Read-only validation runs on
+  an isolated copy (never opening active databases as immutable and never
+  creating `-wal`/`-shm` sidecars on closed WAL inputs). Verification checks
+  SQLite integrity, foreign keys, required registry tables and columns,
+  single-coordinator and relational link invariants, and native identity keys
+  against each agent row (allowing historical `herdr-stopped:<id>` fallbacks).
+
 ## Share a result with the phone
 
 Start the reporter with `--share-results` only on a machine from which
