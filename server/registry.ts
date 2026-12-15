@@ -24,6 +24,7 @@ import {
 } from "./transcriptStore.ts";
 import { PhoneCredentialStore, migratePhoneCredentialTables } from "./phoneCredentials.ts";
 import { codexPaneSession, codexThreadNames, titleName, type CodexPaneSessionMatch } from "./codexThreads.ts";
+import { checkLocalStartup } from "./registryWriter.ts";
 import { requireLocalRegistry } from "./machineRegistry.ts";
 import { herdrProduct } from "./snapshot.ts";
 import type { AgySessionCheckInput, AgySessionVerdict } from "./sources/agyCli.ts";
@@ -219,6 +220,8 @@ export class Registry {
   constructor(file = REGISTRY_FILE, transcriptOpts: TranscriptStoreOptions = {}) {
     if (file !== ":memory:") fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
     this.db = new DatabaseSync(file);
+    try { checkLocalStartup(this.db); }
+    catch (err) { this.db.close(); throw err; }
     this.db.exec(`
       pragma journal_mode = wal;
       pragma busy_timeout = 5000;

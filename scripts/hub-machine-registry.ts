@@ -1,7 +1,16 @@
+import { sourceHold } from "../server/registryCutover.ts";
+import { lockProfile } from "../server/registryWriter.ts";
 import { inspectGeneration, pairGenerations, pairHub, prepareGeneration } from "../server/offlineMachineRegistry.ts";
 
 function run(args: string[]) {
   const [op, file, flag, sha256, local, destination] = args;
+  if (op === "source-status" && args.length === 1) {
+    const { db, held } = lockProfile(false);
+    try { return { held }; } finally { db.close(); }
+  }
+  if ((op === "hold-source" || op === "cancel-source") && file && flag === "--sha256" && sha256 && local &&
+      (op === "hold-source" ? args.length === 5 : args.length === 6 && !!destination))
+    return sourceHold(local, file, sha256, destination);
   if (op === "pair-hub" && args.length === 9 && file && flag === "--sha256" && sha256) {
     const [image, pin, digest, machine, output] = args.slice(4);
     if (image && pin === "--sha256" && digest && machine && output)
@@ -17,7 +26,16 @@ function run(args: string[]) {
     if (op === "prepare" && args.length === 6 && local && destination)
       return prepareGeneration(file, sha256, local, destination);
   }
-  throw new Error("Expected prepare BACKUP_DIR --sha256 HEX MACHINE NEW_DIR or inspect IMAGE --sha256 HEX or pair IMAGE --sha256 HEX SECOND_IMAGE --sha256 HEX NEW_DIR or pair-hub IMAGE --sha256 HEX OFFLINE_DB --sha256 HEX MACHINE NEW_DIR");
+  throw new Error([
+    "Expected one of",
+    "source-status",
+    "hold-source BACKUP_DIR --sha256 HEX HOME",
+    "cancel-source BACKUP_DIR --sha256 HEX HOME HOLD_ID",
+    "prepare BACKUP_DIR --sha256 HEX MACHINE NEW_DIR",
+    "inspect IMAGE --sha256 HEX",
+    "pair IMAGE --sha256 HEX SECOND_IMAGE --sha256 HEX NEW_DIR",
+    "pair-hub IMAGE --sha256 HEX OFFLINE_DB --sha256 HEX MACHINE NEW_DIR",
+  ].join("\n"));
 }
 
 try {
