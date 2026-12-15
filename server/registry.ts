@@ -25,6 +25,7 @@ import {
 import { PhoneCredentialStore, migratePhoneCredentialTables } from "./phoneCredentials.ts";
 import { codexPaneSession, codexThreadNames, titleName, type CodexPaneSessionMatch } from "./codexThreads.ts";
 import { requireLocalRegistry } from "./machineRegistry.ts";
+import { assertNotPersistentMachineRegistryFile, hasMachineScopedSchema } from "./persistentMachineRegistry.ts";
 import { herdrProduct } from "./snapshot.ts";
 import type { AgySessionCheckInput, AgySessionVerdict } from "./sources/agyCli.ts";
 
@@ -217,8 +218,13 @@ export class Registry {
   private lastPruneAt = 0;
 
   constructor(file = REGISTRY_FILE, transcriptOpts: TranscriptStoreOptions = {}) {
+    if (file !== ":memory:") assertNotPersistentMachineRegistryFile(file);
     if (file !== ":memory:") fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
     this.db = new DatabaseSync(file);
+    if (hasMachineScopedSchema(this.db)) {
+      this.db.close();
+      throw new Error("Persistent machine-scoped registry cannot be opened by single-machine Registry");
+    }
     this.db.exec(`
       pragma journal_mode = wal;
       pragma busy_timeout = 5000;

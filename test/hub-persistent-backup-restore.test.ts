@@ -627,3 +627,75 @@ it("exercises the Part A operator CLI end-to-end with isolated HOME and syntheti
     db2.close();
   }
 });
+
+it("refuses opening a persistent machine-scoped copy with legacy Registry without mutating it while preserving normal legacy DBs", () => {
+  const { sourceFile, copyFile, initBackup, dir } = workspace();
+  const { wsId } = seedSingleMachineRegistry(sourceFile);
+
+  preparePersistentMachineRegistry({
+    sourceFile,
+    targetFile: copyFile,
+    backupFile: initBackup,
+    localMachine: "laptop",
+    now: START,
+  });
+
+  // 1. Legacy Registry refuses the prepared persistent copy with zero writes, zero sidecars, and no transcripts.db.
+  const copyBefore = snapshotFileIsolated(copyFile);
+  expect(copyBefore.wal).toBe(false);
+  expect(copyBefore.shm).toBe(false);
+  expect(() => new Registry(copyFile)).toThrow(/Persistent machine-scoped registry/);
+  expect(snapshotFileIsolated(copyFile)).toEqual(copyBefore);
+  expect(existsSync(path.join(dir, "transcripts.db"))).toBe(false);
+
+  // Also refuses via a symlink to the persistent copy without mutating the target.
+  const copyLink = path.join(dir, "link-to-copy.db");
+  symlinkSync(copyFile, copyLink);
+  expect(() => new Registry(copyLink)).toThrow(/Persistent machine-scoped registry/);
+  expect(snapshotFileIsolated(copyFile)).toEqual(copyBefore);
+
+  // Also refuses a closed WAL-mode persistent copy without creating -wal/-shm sidecars.
+  const walCopy = path.join(dir, "wal-copy.db");
+  const walBak = path.join(dir, "wal-copy-bak.db");
+  preparePersistentMachineRegistry({
+    sourceFile,
+    targetFile: walCopy,
+    backupFile: walBak,
+    localMachine: "laptop",
+    now: START,
+  });
+  const switchWal = new DatabaseSync(walCopy);
+  switchWal.exec("PRAGMA journal_mode = WAL; PRAGMA wal_checkpoint(TRUNCATE);");
+  switchWal.close();
+  const walCopyBefore = snapshotFileIsolated(walCopy);
+  expect(walCopyBefore.wal).toBe(false);
+  expect(walCopyBefore.shm).toBe(false);
+  expect(() => new Registry(walCopy)).toThrow(/Persistent machine-scoped registry/);
+  expect(snapshotFileIsolated(walCopy)).toEqual(walCopyBefore);
+
+  // 2. Normal legacy single-machine DBs (existing on disk, brand-new path, and :memory:) continue to work normally.
+  const legacyExisting = new Registry(sourceFile, { cacheFile: ":memory:" });
+  try {
+    expect(legacyExisting.getWorkstream(wsId)).toMatchObject({ main_agent_id: "main", coordinator_id: "coord" });
+    expect(legacyExisting.liveByPane("w1:p1")?.id).toBe("coord");
+  } finally {
+    legacyExisting.close();
+  }
+
+  const brandNewLegacy = path.join(dir, "brand-new-legacy.db");
+  const legacyFresh = new Registry(brandNewLegacy, { cacheFile: ":memory:" });
+  try {
+    const ws = legacyFresh.createWorkstream("LegacyFresh", null, START);
+    expect(legacyFresh.getWorkstream(ws.id)?.name).toBe("LegacyFresh");
+  } finally {
+    legacyFresh.close();
+  }
+
+  const legacyMem = new Registry(":memory:");
+  try {
+    const ws = legacyMem.createWorkstream("LegacyMem", null, START);
+    expect(legacyMem.getWorkstream(ws.id)?.name).toBe("LegacyMem");
+  } finally {
+    legacyMem.close();
+  }
+});

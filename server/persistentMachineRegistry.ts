@@ -491,7 +491,7 @@ function originMappingDigest(db: DatabaseSync): string {
   return hash.digest("hex");
 }
 
-function hasMachineScopedSchema(db: DatabaseSync): boolean {
+export function hasMachineScopedSchema(db: DatabaseSync): boolean {
   if (
     db
       .prepare(
@@ -502,6 +502,65 @@ function hasMachineScopedSchema(db: DatabaseSync): boolean {
     return true;
   }
   return Boolean(db.prepare("SELECT 1 FROM pragma_table_info('agents') WHERE name='machine' LIMIT 1").get());
+}
+
+/**
+ * Narrow pre-open guard for legacy single-machine Registry: inspects an existing
+ * SQLite file via an isolated copy (creating no sidecars or writes) and throws if
+ * it already uses the persistent machine-scoped schema.
+ */
+export function assertNotPersistentMachineRegistryFile(filePath: string): void {
+  if (typeof filePath !== "string" || filePath.length === 0 || filePath === ":memory:" || filePath.startsWith("file:")) {
+    return;
+  }
+  let st;
+  try {
+    st = statSync(filePath);
+  } catch {
+    return;
+  }
+  if (!st.isFile() || st.size < SQLITE_HEADER.length) return;
+  try {
+    assertSqliteFileHeader(filePath, "registry");
+  } catch {
+    return;
+  }
+  const isoDir = mkdtempSync(path.join(os.tmpdir(), "am-chk-"));
+  let persistent = false;
+  try {
+    chmodSync(isoDir, 0o700);
+    const isoDb = path.join(isoDir, "check.db");
+    copyFileSync(filePath, isoDb);
+    chmodPrivate(isoDb);
+    for (const suffix of ["-wal", "-journal"] as const) {
+      const sidecar = filePath + suffix;
+      if (existsSync(sidecar)) {
+        try {
+          if (statSync(sidecar).isFile()) {
+            copyFileSync(sidecar, isoDb + suffix);
+            chmodPrivate(isoDb + suffix);
+          }
+        } catch {
+          // Ignore unreadable sidecars and let Registry handle them.
+        }
+      }
+    }
+    const db = new DatabaseSync(isoDb, { readOnly: true });
+    try {
+      db.exec("PRAGMA busy_timeout = 5000;");
+      persistent = hasMachineScopedSchema(db);
+    } finally {
+      db.close();
+    }
+  } catch {
+    // Let legacy Registry handle non-SQLite or unreadable files normally.
+    return;
+  } finally {
+    rmSync(isoDir, { recursive: true, force: true });
+  }
+  if (persistent) {
+    throw new Error("Persistent machine-scoped registry cannot be opened by single-machine Registry");
+  }
 }
 
 /**
