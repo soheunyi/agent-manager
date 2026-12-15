@@ -145,7 +145,7 @@ For the two-machine rehearsal, use a disposable branch and a private Git remote 
 git -C "$source_worktree" push --no-follow-tags --recurse-submodules=no --force-with-lease="$relay_ref:$previous" "$private_remote" "$revision:$relay_ref"
 ```
 
-If the push response is lost, read the receiving ref again. An exact match confirms the transfer. If a different revision is present, resolve who owns that update before retrying. Give the destination agent ownership only after the receiving checkout verifies the report and the source agent has stopped. For the return trip, create a branch in the receiving checkout after taking ownership, then repeat the same procedure in reverse. On the laptop, choose a fresh checkout path for the return and start the agent there after acceptance. The original laptop checkout retains its branch, staged changes and working files.
+If the push response is lost, read the receiving ref again. An exact match confirms the transfer. If a different revision is present, resolve who owns that update before retrying. Give the destination agent ownership only after the receiving checkout verifies the report and the source agent has stopped. For the return trip, take a new snapshot on the hub after the agent stops. A detached checkout gets a unique relay ref. If SSH is available only from laptop to hub, [fetch the return from the laptop](../plugin/skills/relay/references/transfer.md#fetch-a-return-from-the-laptop) after recording the reverse transfer. Otherwise use the same push procedure in reverse. On the laptop, choose a fresh checkout path for the return and start the agent there after acceptance. The original laptop checkout retains its branch, staged changes and working files.
 
 ### 5.3 Ownership
 
