@@ -242,12 +242,13 @@ grants ownership, dispatch rights or permission to move the coordinator.
 
 ## Offline registry backup and verification
 
-Read-only SQLite online backup and verification run only on separate, private
+Read-only SQLite snapshot backup and verification run only on separate, private
 rollback-journal offline files and never access
 `~/.config/agent-manager/registry.db` or `AM_REGISTRY`. Each backup creates one
 new private directory (`0700`) exclusively and writes `registry.backup.db`
-(`O_EXCL`, `0600`) via SQLite's online backup API from one read-only pinned
-source descriptor, followed by writing and fsyncing `manifest.json` (`O_EXCL`,
+(`O_EXCL`, `0600`) by copying the standalone image between open file
+descriptors and matching its SHA-256 to the source, followed by writing and
+fsyncing `manifest.json` (`O_EXCL`,
 `0600`) only after full verification succeeds.
 
 Never copy only the main `.db` file (`cp`) of a WAL-mode registry, and never
@@ -266,7 +267,7 @@ umask (`umask 077`) so the intermediate copy is mode `0600` from creation:
 #      (umask 077 && sqlite3 PRIVATE_ACQUIRE_DIR/offline-source.db \
 #        "PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode = DELETE;")
 (umask 077 && mkdir -m 0700 PRIVATE_ACQUIRE_DIR && \
-  sqlite3 SOURCE_WAL.db "VACUUM INTO 'PRIVATE_ACQUIRE_DIR/offline-source.db'")
+  sqlite3 -readonly SOURCE_WAL.db "VACUUM INTO 'PRIVATE_ACQUIRE_DIR/offline-source.db'")
 
 # 2. Back up the private offline copy to a NEW private directory and record the printed sha256
 node scripts/hub-registry-backup.ts backup PRIVATE_ACQUIRE_DIR/offline-source.db NEW_BACKUP_DIR
@@ -278,6 +279,12 @@ node scripts/hub-registry-backup.ts verify NEW_BACKUP_DIR --sha256 SHA256
 `backup` never modifies or deletes the intermediate offline copy; keep
 `PRIVATE_ACQUIRE_DIR` private (`0700`) and remove the intermediate copy only
 after verification succeeds if you do not need to retain it.
+
+The router's optional `router_sends` table must contain its draft primary key
+and delivery fields. Legacy copies without the later `status` column are accepted.
+The command syncs the directory and its parent and verifies the finished backup
+against the source digest before issuing a receipt. If the filesystem cannot
+sync directories, the command fails without a receipt.
 
 Safety boundaries:
 
@@ -297,8 +304,7 @@ Safety boundaries:
   reside in a user-owned private directory (`0700`/`0500`, no group/other
   permissions) with private file permissions (`0600`/`0400`, no group/other
   permissions). Inputs are resolved once with `realpathSync.native`, pinned
-  with `O_NOFOLLOW` file and parent-directory descriptors (opened by SQLite via
-  `/dev/fd` or `/proc/self/fd`), and re-verified for stable inode, parent
+  with `O_NOFOLLOW` file and parent-directory descriptors, and re-verified for stable inode, parent
   directory, permissions, absence of sidecars and content hash through capture
   and verification. Paths and inodes are checked against
   `~/.config/agent-manager/registry.db`, the exact `AM_REGISTRY` path
@@ -309,7 +315,7 @@ Safety boundaries:
   `-journal` sidecars) are accepted; all WAL-mode sources and all sidecar files
   are refused before opening SQLite. Only single-machine registries are
   supported; persistent or machine-scoped registries (including case-variant
-  `agents.machine` columns and `hub_*` tables) are refused. Verification checks
+  `agents.machine` columns, `hub_*` tables and `relay_peer_delivery`) are refused. Verification checks
   the caller-supplied SHA-256, `PRAGMA integrity_check`,
   `PRAGMA foreign_key_check`, required durable `Registry` tables and columns
   (including primary keys, rowid `INTEGER PRIMARY KEY` semantics on

@@ -1,10 +1,10 @@
-// Minimal Phase 5 read-only SQLite online backup and verification.
+// Minimal Phase 5 read-only SQLite snapshot backup and verification.
 // Accepts only private, rollback-journal single-file offline copies with zero
 // SQLite sidecars (-wal/-shm/-journal), pinned via O_NOFOLLOW file and parent
 // directory descriptors through capture and verification.
 // Creates one new exclusive private directory (0700) per backup and writes
-// registry.backup.db (O_EXCL, 0600) via SQLite's online backup API from one
-// read-only pinned source connection, followed by writing and fsyncing
+// registry.backup.db (O_EXCL, 0600) from the pinned, standalone SQLite image.
+// Both descriptors stay open through capture, followed by writing and fsyncing
 // manifest.json (O_EXCL, 0600) only after full verification succeeds.
 // Never overwrites, renames, unlinks, hard-links, or recursively deletes any path.
 // A backup is complete only when backupRegistry returns a success receipt; failures
@@ -29,7 +29,7 @@ import {
   type Stats,
 } from "node:fs";
 import path from "node:path";
-import { backup as sqliteBackup, DatabaseSync } from "node:sqlite";
+import { DatabaseSync } from "node:sqlite";
 
 export const BACKUP_FORMAT_VERSION = 1;
 export const BACKUP_DB_FILENAME = "registry.backup.db";
@@ -299,8 +299,16 @@ const REQUIRED_REGISTRY_TABLES: Readonly<Record<string, TableSchemaSpec>> = {
   },
 };
 
-// Durable table lazily created by TranscriptStore.ensureMigrated() inside registry.db.
+// Durable, lazily created tables. The router adds status to legacy tables on first use.
 const OPTIONAL_DURABLE_TABLES: Readonly<Record<string, TableSchemaSpec>> = {
+  router_sends: {
+    columns: [
+      "draft_id", "target_agent_id", "target_title", "workstream_id", "workstream_name",
+      "idea_id", "idea_name", "provider", "kind", "message_id", "delivery_state",
+      "delivery_note", "sent_at",
+    ],
+    primaryKey: ["draft_id"],
+  },
   human_read_cursors: {
     columns: [
       "session_id",
@@ -342,14 +350,16 @@ export interface BackupReceipt {
 
 export interface BackupRegistryOptions {
   now?: number;
-  /** Test-only hook invoked after source validation/pinning, before opening SQLite on the pinned fd. */
+  /** Test-only hook invoked after source and destination pinning, before capture. */
   beforeSourceOpen?: () => void;
-  /** Test-only hook invoked after online backup capture, before final verification/manifest write. */
+  /** Test-only hook invoked after file capture, before final verification/manifest write. */
   afterCapture?: () => void;
   /** Test-only hook overriding manifest payload write to simulate partial write / I/O failure. */
   writeManifest?: (fd: number, payload: Buffer) => void;
   /** Test-only hook overriding manifest fsync to simulate sync failure. */
   syncManifest?: (fd: number) => void;
+  /** Fault injection for persisting the new directory entry. */
+  syncParent?: (fd: number) => void;
 }
 
 export interface VerifyBackupOptions {
@@ -809,6 +819,18 @@ function readSqliteHeaderFromFd(fd: number, label: string): Buffer {
   return header;
 }
 
+// Never reopen the destination path for writing. The operator has already
+// used SQLite to acquire a standalone image, so its bytes must match exactly.
+function copyImage(source: number, destination: number, size: number): void {
+  const buffer = Buffer.allocUnsafe(64 * 1024);
+  for (let offset = 0; offset < size;) {
+    const n = readSync(source, buffer, 0, Math.min(size - offset, buffer.length), offset);
+    if (n === 0) throw new Error("Source shortened during capture");
+    writeAllSync(destination, buffer.subarray(0, n));
+    offset += n;
+  }
+}
+
 function sha256Fd(fd: number): string {
   const hash = createHash("sha256");
   const chunk = Buffer.allocUnsafe(64 * 1024);
@@ -843,26 +865,14 @@ function writeAllSync(fd: number, data: Buffer): void {
   while (written < data.length) {
     const chunk = writeSync(fd, data, written, data.length - written);
     if (chunk <= 0) {
-      throw new Error("Short write while writing backup manifest");
+      throw new Error("Short write while writing backup");
     }
     written += chunk;
   }
 }
 
-function fsyncDirFd(dirFd: number): void {
-  try {
-    fsyncSync(dirFd);
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException)?.code;
-    // Ignore filesystems that disallow fsync on read-only directory descriptors,
-    // while propagating real I/O or space errors (e.g. EIO, ENOSPC).
-    if (code === "EINVAL" || code === "EBADF" || code === "EPERM" || code === "EROFS") return;
-    throw error;
-  }
-}
-
 function tableExists(db: DatabaseSync, name: string): boolean {
-  return Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=? LIMIT 1").get(name));
+  return Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=? COLLATE NOCASE LIMIT 1").get(name));
 }
 
 function tableColumns(db: DatabaseSync, name: string): Set<string> {
@@ -875,7 +885,7 @@ function hasMachineScopedSchema(db: DatabaseSync): boolean {
   if (
     db
       .prepare(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND LOWER(name) IN ('hub_machine_registry','hub_identity_origin','hub_agent_keys','hub_report_cursors') LIMIT 1",
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND (lower(name) GLOB 'hub_*' OR lower(name)='relay_peer_delivery') LIMIT 1",
       )
       .get()
   ) {
@@ -1104,6 +1114,11 @@ function assertIndexSchema(
   }
 }
 
+function sqliteValue(_key: string, value: unknown) {
+  if (typeof value !== "bigint") return value;
+  return Number.isSafeInteger(Number(value)) ? Number(value) : { integer: value.toString() };
+}
+
 export function logicalStateDigest(db: DatabaseSync): string {
   const hash = createHash("sha256");
   const schema = db
@@ -1119,14 +1134,16 @@ export function logicalStateDigest(db: DatabaseSync): string {
     if (!cols.length) continue;
     const colList = cols.map(quoteIdent).join(", ");
     const stmt = db.prepare(`SELECT ${colList} FROM ${quoteIdent(name)} ORDER BY ${colList}`);
+    stmt.setReadBigInts(true);
     for (const row of stmt.iterate()) {
       const record = row as Record<string, unknown>;
-      hash.update(JSON.stringify(cols.map((col) => record[col] ?? null)));
+      hash.update(JSON.stringify(cols.map((col) => record[col] ?? null), sqliteValue));
     }
   }
   if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sqlite_sequence'").get()) {
-    const seq = db.prepare("SELECT name, seq FROM sqlite_sequence ORDER BY name").all();
-    hash.update(JSON.stringify(["sqlite_sequence", seq]));
+    const seq = db.prepare("SELECT name, seq FROM sqlite_sequence ORDER BY name");
+    seq.setReadBigInts(true);
+    hash.update(JSON.stringify(["sqlite_sequence", seq.all()], sqliteValue));
   }
   return hash.digest("hex");
 }
@@ -1210,7 +1227,7 @@ export function verifyRegistryIntegrity(db: DatabaseSync): IntegritySummary {
 
 /**
  * Backs up a private, SQLite-acquired rollback-journal offline registry database using
- * SQLite's online backup API from one read-only pinned source descriptor into a NEW
+ * an exact copy between pinned file descriptors into a NEW
  * exclusively created private directory (0700) and NEW exclusive private file (O_EXCL, 0600).
  * Rejects all WAL-mode sources and all SQLite sidecars. Never overwrites, renames, unlinks,
  * hard-links, or recursively deletes any path; only a returned BackupReceipt marks completion.
@@ -1222,8 +1239,9 @@ export async function backupRegistry(
 ): Promise<BackupReceipt> {
   // Pin source and its private parent directory ONCE via O_NOFOLLOW descriptors.
   const pinnedSource = pinAndGuardInputFile(sourceFile, "source registry", { checkSidecars: true });
+  let parentFd: number | undefined;
   let dstDirFd: number | undefined;
-  let dstReadFd: number | undefined;
+  let imageFd: number | undefined;
   try {
     const header = readSqliteHeaderFromFd(pinnedSource.fileFd, "source registry");
     const isRollbackHeader = header[18] === 1 && header[19] === 1;
@@ -1243,6 +1261,9 @@ export async function backupRegistry(
 
     // Validate destination directory path and create ONE new private directory exclusively (no recursive).
     const resolvedDir = resolveAndGuardNewBackupDir(destinationDir, pinnedSource.resolvedPath);
+    const parent = path.dirname(resolvedDir);
+    parentFd = openSync(parent, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+    const originalParent = fstatSync(parentFd);
     try {
       mkdirSync(resolvedDir, { mode: 0o700 });
     } catch (error) {
@@ -1253,48 +1274,28 @@ export async function backupRegistry(
       throw error;
     }
     dstDirFd = openSync(resolvedDir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
-    fchmodSync(dstDirFd, 0o700);
     const dstDirStat = fstatSync(dstDirFd);
     assertPrivateOwnerAndMode(dstDirStat, "backup directory", "0700");
 
     const backupFile = path.join(resolvedDir, BACKUP_DB_FILENAME);
     const manifestFile = path.join(resolvedDir, BACKUP_MANIFEST_FILENAME);
 
-    // Create the destination database file exclusively (O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, 0600).
-    const dstFd = openSync(
+    imageFd = openSync(
       backupFile,
-      constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW,
+      constants.O_CREAT | constants.O_EXCL | constants.O_RDWR | constants.O_NOFOLLOW,
       0o600,
     );
-    let dstInode: { dev: number; ino: number };
-    try {
-      fchmodSync(dstFd, 0o600);
-      const st = fstatSync(dstFd);
-      dstInode = { dev: st.dev, ino: st.ino };
-    } finally {
-      closeSync(dstFd);
-    }
-
+    fchmodSync(imageFd, 0o600);
+    const dstInode = fstatSync(imageFd);
     options.beforeSourceOpen?.();
-
-    // Capture via SQLite online backup API from ONE read-only connection opened on the pinned fd.
-    const srcDb = new DatabaseSync(pinnedFdPath(pinnedSource.fileFd), { readOnly: true });
-    try {
-      srcDb.exec("PRAGMA busy_timeout = 5000;");
-      await sqliteBackup(srcDb, backupFile);
-    } finally {
-      srcDb.close();
-    }
-
+    copyImage(pinnedSource.fileFd, imageFd, fstatSync(pinnedSource.fileFd).size);
     options.afterCapture?.();
 
     // Confirm the pinned source and its parent directory remained unchanged with zero sidecars.
     assertPinnedInputStable(pinnedSource, sourceSha256, "source registry", true);
 
-    // Pin backupFile via O_NOFOLLOW and verify it is still our exclusively created inode.
-    dstReadFd = openSync(backupFile, constants.O_RDONLY | constants.O_NOFOLLOW);
-    fchmodSync(dstReadFd, 0o600);
-    const postCaptureFdStat = fstatSync(dstReadFd);
+    // Only the exclusively created descriptor has been written or chmodded.
+    const postCaptureFdStat = fstatSync(imageFd);
     const postCapturePathStat = lstatSync(backupFile);
     if (
       postCapturePathStat.isSymbolicLink() ||
@@ -1308,7 +1309,8 @@ export async function backupRegistry(
     ) {
       throw new Error("Backup file identity changed during capture");
     }
-    fsyncSync(dstReadFd);
+    fsyncSync(imageFd);
+    if (sha256Fd(imageFd) !== sourceSha256) throw new Error("Captured image differs from source");
 
     // Fail closed if any unexpected file or SQLite sidecar exists in the backup directory.
     const dirEntries = readdirSync(resolvedDir).sort();
@@ -1317,13 +1319,13 @@ export async function backupRegistry(
     }
 
     // Verify the backup read-only via the pinned fd (header must be clean rollback-journal mode).
-    const backupHeader = readSqliteHeaderFromFd(dstReadFd, "backup file");
+    const backupHeader = readSqliteHeaderFromFd(imageFd, "backup file");
     if (backupHeader[18] !== 1 || backupHeader[19] !== 1) {
       throw new Error("Backup database is not in clean rollback-journal mode");
     }
     let summary: IntegritySummary;
     let stateDigest: string;
-    const verifyDb = new DatabaseSync(pinnedFdPath(dstReadFd), { readOnly: true });
+    const verifyDb = new DatabaseSync(pinnedFdPath(imageFd), { readOnly: true });
     try {
       verifyDb.exec("PRAGMA busy_timeout = 5000;");
       summary = verifyRegistryIntegrity(verifyDb);
@@ -1332,8 +1334,8 @@ export async function backupRegistry(
       verifyDb.close();
     }
 
-    const sha256 = sha256Fd(dstReadFd);
-    const finalFdStat = fstatSync(dstReadFd);
+    const sha256 = sourceSha256;
+    const finalFdStat = fstatSync(imageFd);
     const finalPathStat = lstatSync(backupFile);
     const finalDirStat = lstatSync(resolvedDir);
     if (
@@ -1350,7 +1352,7 @@ export async function backupRegistry(
       finalFdStat.ino !== dstInode.ino ||
       finalFdStat.size !== postCaptureFdStat.size ||
       finalFdStat.mtimeMs !== postCaptureFdStat.mtimeMs ||
-      sha256Fd(dstReadFd) !== sha256
+      sha256Fd(imageFd) !== sha256
     ) {
       throw new Error("Backup file identity changed before manifest write");
     }
@@ -1358,7 +1360,7 @@ export async function backupRegistry(
 
     // Confirm source is still untouched and registry.backup.db is durable before creating manifest.json.
     assertPinnedInputStable(pinnedSource, sourceSha256, "source registry", true);
-    fsyncDirFd(dstDirFd);
+    fsyncSync(dstDirFd);
 
     const preManifestEntries = readdirSync(resolvedDir).sort();
     if (preManifestEntries.length !== 1 || preManifestEntries[0] !== BACKUP_DB_FILENAME) {
@@ -1402,7 +1404,7 @@ export async function backupRegistry(
     } finally {
       closeSync(manifestFd);
     }
-    fsyncDirFd(dstDirFd);
+    fsyncSync(dstDirFd);
 
     // Confirm manifest identity and final directory contain strictly registry.backup.db and manifest.json.
     const manifestStat = lstatSync(manifestFile);
@@ -1437,21 +1439,30 @@ export async function backupRegistry(
       throw new Error(`Unexpected files in completed backup directory: ${finalEntries.join(", ")}`);
     }
 
-    return {
-      version: BACKUP_FORMAT_VERSION,
-      backupDir: resolvedDir,
-      backupFile,
-      manifestFile,
-      kind: summary.kind,
-      sha256,
-      stateDigest,
-      size,
-      createdAt,
-    };
+    // Only issue a receipt after the new directory entry and both files are
+    // durable and a standalone verification of the published paths succeeds.
+    (options.syncParent ?? fsyncSync)(parentFd);
+    const receipt = verifyBackup(resolvedDir, { expectedSha256: sourceSha256, expectedStateDigest: stateDigest });
+    for (const [name, original] of [
+      [parent, originalParent],
+      [resolvedDir, dstDirStat],
+      [backupFile, dstInode],
+      [manifestFile, manifestInode],
+    ] as const) {
+      const current = lstatSync(name);
+      if (current.dev !== original.dev || current.ino !== original.ino) {
+        throw new Error("Backup path changed during completion");
+      }
+    }
+    if (receipt.createdAt !== createdAt || receipt.size !== size || receipt.kind !== summary.kind) {
+      throw new Error("Backup manifest changed during completion");
+    }
+    assertPinnedInputStable(pinnedSource, sourceSha256, "source registry", true);
+    return receipt;
   } finally {
-    if (dstReadFd !== undefined) {
+    if (imageFd !== undefined) {
       try {
-        closeSync(dstReadFd);
+        closeSync(imageFd);
       } catch {
         // Ignore close error on cleanup.
       }
@@ -1463,6 +1474,7 @@ export async function backupRegistry(
         // Ignore close error on cleanup.
       }
     }
+    if (parentFd !== undefined) closeSync(parentFd);
     closePinnedInput(pinnedSource);
   }
 }

@@ -1,4 +1,4 @@
-// Minimal local operator CLI for Phase 5 read-only SQLite online backup and verification.
+// Minimal local operator CLI for Phase 5 read-only SQLite snapshot backup and verification.
 // Default off: never touches ~/.config/agent-manager/registry.db or AM_REGISTRY.
 import { backupRegistry, verifyBackup } from "../server/registryBackup.ts";
 
