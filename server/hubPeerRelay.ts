@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import { machineName, uniqueId, type HubPeerMessage, type HubReceipt } from "../shared/hubProtocol.ts";
+import { machineName, parseAgent, uniqueId, type HubPeerMessage, type HubReceipt } from "../shared/hubProtocol.ts";
+import { enrollmentKey } from "./machineRegistry.ts";
 import { machineKey } from "../shared/machineIdentity.ts";
 import { relayChatPane, relayEnrollmentFilter, setupRelayChats, type RelayChat } from "./hubRelayChats.ts";
 import { setupPeerRelayDelivery } from "./peerMailbox.ts";
@@ -20,7 +21,7 @@ const eligible = `q.machine=? AND q.device_digest=? AND q.state IN ('queued','of
 // An ownership file alone does not enable delivery on a read-only hub.
 export function connectPeerRelay(db: DatabaseSync, directory: string, store: HubStore | undefined) {
   if (!store) return;
-  const relay = new HubPeerRelay(db, join(directory, "relay-owners.db"), join(directory, "devices.db"));
+  const relay = new HubPeerRelay(db, join(directory, "relay-owners.db"), join(directory, "devices.db"), process.env.AM_HUB_LOCAL_ENROLLMENT);
   store.peerRelay = relay;
   return relay;
 }
@@ -29,7 +30,10 @@ export class HubPeerRelay {
   private readonly db: DatabaseSync;
   private readonly lastLookup = new Map<string, string>();
 
-  constructor(db: DatabaseSync, ownersFile: string, devicesFile: string) {
+  private readonly localEnrollment?: string;
+
+  constructor(db: DatabaseSync, ownersFile: string, devicesFile: string, localEnrollment?: string) {
+    this.localEnrollment = localEnrollment;
     this.db = db;
     db.prepare("ATTACH DATABASE ? AS peer_owners").run(ownersFile);
     db.prepare("ATTACH DATABASE ? AS peer_devices").run(devicesFile);
@@ -44,6 +48,43 @@ export class HubPeerRelay {
   target(idea: string): PeerRelayTarget | undefined {
     const row = this.binding(idea);
     if (row) return { relay: true, id: machineKey(row.machine, row.pane) };
+  }
+
+  // The normal registry reads local desktop sessions. A user link can survive
+  // handoff as history and the same native ID can occur on two machines.
+  // Verify the local reporter and active binding together under the writer lock.
+  checkSender(idea: string, agent: string) {
+    if (!this.db.isTransaction) throw new Error("Expected peer writer transaction");
+    const row = this.binding(idea);
+    if (!row) return;
+    const denied = new RegistryError(409, "Active relay sender not verified. Check ownership, enrollment and chat.");
+    const state = this.db.prepare(`SELECT d.digest,d.received,d.agents
+      FROM peer_devices.devices d JOIN peer_owners.owners o ON o.owner=d.machine
+      JOIN main.agents a ON a.id=? AND a.ended_at IS NULL
+      JOIN main.agent_ideas l ON l.agent_id=a.id AND l.idea_id=o.idea AND l.by='user'
+      JOIN main.ideas i ON i.id=l.idea_id AND i.pending IS NOT 'new'
+      JOIN main.workstream_threads w ON w.agent_id=a.id AND w.workstream_id=i.workstream_id
+      WHERE d.machine=? AND o.worktree=? AND o.idea=?
+        AND a.source||':'||a.external_id=? AND a.source IN ('codex-app','claude-app')
+        AND a.session_unknown=0 AND a.pane_id IS NULL AND a.agent_session IS NULL
+        AND NOT EXISTS (SELECT 1 FROM peer_owners.transfers t WHERE t.worktree=o.worktree AND t.state='pending')
+        AND NOT EXISTS (SELECT 1 FROM main.agent_ideas x WHERE x.idea_id=o.idea AND x.by='user' AND x.agent_id<>a.id)`)
+      .get(agent, row.machine, row.worktree, idea, row.pane);
+    if (!state || typeof state.digest !== "string" || typeof state.received !== "number" ||
+        enrollmentKey(state.digest) !== this.localEnrollment ||
+        !relayEnrollmentFilter(this.db, "peer_owners", state.digest)(row)) throw denied;
+    const age = Date.now() - state.received;
+    if (!Number.isSafeInteger(age) || age < 0 || age >= 45_000) throw denied;
+    const agents = JSON.parse(String(state.agents));
+    if (!Array.isArray(agents) || agents.length > 256) throw denied;
+    const matches = agents.map(parseAgent).filter(a => a.pane === row.pane);
+    if (matches.length !== 1 || !["recent", "active", "working"].includes(matches[0]!.status)) throw denied;
+    if (row.pane.startsWith("codex-app:") && !row.binding.startsWith("initial-")) {
+      const checkpoint = this.db.prepare("SELECT confirmed_at FROM peer_owners.relay_checkpoints WHERE transfer_id=?")
+        .get(row.binding);
+      if (checkpoint && (typeof checkpoint.confirmed_at !== "number" || checkpoint.confirmed_at <= 0 ||
+          checkpoint.confirmed_at >= state.received)) throw denied;
+    }
   }
 
   // Called before commit in the exchange writer transaction, including for held rows.
