@@ -95,4 +95,12 @@ Use the returned authority for every remote operation. Before a new local pane i
 
 Both sides count under the same writer lock. Pending, started and uncertain remote operations count even when the runner is offline. Claims and starts recheck the total without counting their own reservation twice. Run `npm test -- test/hub-local-capacity.test.ts test/hub-dispatch-capacity.test.ts` on the laptop for the two-connection rehearsal.
 
-A live rollout still needs reviewed approval storage, enrollment, wiring every new local allocation into this admission path, reliable local inventory and reconciliation, verification on the private network and an authorized local executor.
+## Local approval storage
+
+Use `createApprovedDispatchPool` only in an isolated ownership ledger. The trusted hub operator supplies the coordinator identity, generation and provider eligibility from a current local observation, plus the shared inventory described above. Registering the operator does not approve a job. A trusted caller must separately obtain the user's decision on the exact grant and supply its SHA-256 digest, source and original approval time to `approve`. Never accept a self-declared decision from a runner, chat, report or request body.
+
+The ledger retains the task UUID, digest, approval time and any withdrawal time. The approval lasts five minutes on the trusted hub clock. Replaying the same decision cannot extend it. Use a fresh task ID and seek a new approval after expiration or withdrawal. Reserve, claim and begin each require the approval, a seat observation less than 45 seconds old, permission for the provider, the correct owner generation and available capacity. A hub task also needs its matching accepted emergency transfer.
+
+`withdraw` requires the exact task UUID and digest. It cancels an unclaimed reservation and removes its brief. A runner that has claimed the task cannot pass the next begin check. A task already authorized to start may still run. Withdrawal never establishes that a worker stopped and never frees an uncertain slot. Reconcile it with the operator before releasing the checkout.
+
+No daemon opens this adapter by default. Run `npm test -- test/hub-approved-pool.test.ts` on the laptop to exercise disposable grants, restart, withdrawal and an emergency transfer. A live rollout still needs a trusted user decision channel, enrollment, wiring every new local allocation into this admission path, reliable local inventory and reconciliation, verification on the private network and an authorized local executor.
