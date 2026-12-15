@@ -272,36 +272,44 @@ export class DispatchCoordinator {
       cwd?: string | null;
       rawSlots: readonly DispatchSlot[];
       request: DispatchRequest;
+      queuedHandoff?: string;
       now: number;
     },
   ): Promise<{ paneId: string; agentId: string | null }> {
     if (decision.action === "reuse-chat") {
       const raw = slotForPane(ctx.rawSlots, decision.pane);
       const rawId = raw ? slotIdentity(raw) : null;
-      const baseline = raw
+      const rawMeta = typeof raw?.lastTask === "string" ? null : (raw?.lastTask ?? null);
+      let baseline = raw
         ? { state: raw.state, idleSince: raw.idleSince, sessionId: raw.sessionId ?? null }
         : null;
+      const profileArgs = this.launchArgsFor(decision.kind, decision.model, decision.tier);
       const launchArgs = raw?.launchArgs
         ? Array.isArray(raw.launchArgs)
           ? [...raw.launchArgs]
           : [raw.launchArgs]
-        : this.launchArgsFor(decision.kind, decision.model, decision.tier);
+        : profileArgs;
 
-      const recordReuseFailure = () => {
+      let didClear = false;
+      const recordReuseFailure = (
+        at = ctx.now,
+        agentIdOverride: string | null = raw?.agentId ?? null,
+        sessionIdOverride: string | null = raw?.sessionId ?? null,
+      ) => {
         this.recordReservation({
           pane: decision.pane,
           workstreamId: ctx.workstreamId,
           status: "failed_occupied",
           kind: decision.kind,
           model: decision.model,
-          launchArgs,
+          launchArgs: didClear && decision.kind === "agy" ? profileArgs : launchArgs,
           label: ctx.request.label,
           idea: ctx.request.idea,
-          agentId: raw?.agentId ?? null,
-          sessionId: raw?.sessionId ?? null,
-          reservedAt: ctx.now,
+          agentId: agentIdOverride,
+          sessionId: sessionIdOverride,
+          reservedAt: at,
           isNewSlot: false,
-          observedInSnapshot: Boolean(raw),
+          observedInSnapshot: didClear || Boolean(raw),
           observedWorking: false,
           baseline,
         });
@@ -329,15 +337,21 @@ export class DispatchCoordinator {
         const cleared = await this.executor.clearSession?.({
           paneId: decision.pane,
           kind: decision.kind,
+          model: decision.model,
           agentId: activeAgentId,
           sessionId: activeSessionId,
           workstreamId: ctx.workstreamId,
           ideaId: ctx.request.idea,
           label: ctx.request.label,
+          previousLabel: rawMeta?.label ?? null,
+          previousSummary: raw?.lastSummary ?? rawMeta?.summary ?? null,
+          previousDiffStat: raw?.lastDiffStat ?? rawMeta?.diffStat ?? null,
           followUp: ctx.request.followUp,
           launchArgs,
+          profileArgs,
         });
         if (cleared) {
+          didClear = Boolean(cleared.cleared);
           if (cleared.agentId !== undefined) activeAgentId = cleared.agentId;
           if (cleared.sessionId !== undefined) activeSessionId = cleared.sessionId;
           if (cleared.handoff) clearHandoff = cleared.handoff;
@@ -347,25 +361,45 @@ export class DispatchCoordinator {
         throw err;
       }
 
-      await this.executor.assign({
-        paneId: decision.pane,
-        agentId: activeAgentId,
-        sessionId: activeSessionId,
-        workstreamId: ctx.workstreamId,
-        ideaId: ctx.request.idea,
-        label: ctx.request.label,
-        task: ctx.request.brief.trim().slice(0, 300),
-        actorId: ctx.request.actorId ?? null,
-        provenance: "dispatch",
-        followUp: true,
-      });
+      if (didClear) {
+        baseline = { state: "idle", idleSince: null, sessionId: activeSessionId };
+      }
 
-      const promptText = clearHandoff ? buildDispatchPrompt(ctx.request.brief, clearHandoff) : ctx.request.brief.trim();
+      const effectiveHandoff = clearHandoff ?? ctx.queuedHandoff;
+      const promptText = effectiveHandoff ? buildDispatchPrompt(ctx.request.brief, effectiveHandoff) : ctx.request.brief.trim();
+      const reservedAt = this.executor.now?.() ?? ctx.now;
       try {
+        if (didClear) {
+          await this.executor.verifyOccupant?.({
+            mode: "reuse",
+            paneId: decision.pane,
+            workstreamId: ctx.workstreamId,
+            expectedAgentId: activeAgentId,
+            expectedKind: rawId?.kind ?? decision.kind,
+            expectedModel: rawId?.model ?? decision.model,
+            expectedSessionId: activeSessionId,
+          });
+        }
+        await this.executor.assign({
+          paneId: decision.pane,
+          agentId: activeAgentId,
+          sessionId: activeSessionId,
+          ...(didClear ? { profileArgs } : {}),
+          workstreamId: ctx.workstreamId,
+          ideaId: ctx.request.idea,
+          label: ctx.request.label,
+          task: ctx.request.brief.trim().slice(0, 300),
+          actorId: ctx.request.actorId ?? null,
+          provenance: "dispatch",
+          followUp: true,
+        });
         await this.executor.prompt(decision.pane, promptText);
       } catch (err) {
+        if (err instanceof PaneRejectedError || (err instanceof DispatchError && err.code === "worker_input_pending")) {
+          throw err;
+        }
         // Prompt may have timed out after partial delivery; hold pane conservatively.
-        recordReuseFailure();
+        recordReuseFailure(reservedAt, activeAgentId, activeSessionId);
         throw err;
       }
 
@@ -375,14 +409,14 @@ export class DispatchCoordinator {
         status: "busy",
         kind: decision.kind,
         model: decision.model,
-        launchArgs,
+        launchArgs: didClear && decision.kind === "agy" ? profileArgs : launchArgs,
         label: ctx.request.label,
         idea: ctx.request.idea,
         agentId: activeAgentId,
         sessionId: activeSessionId,
-        reservedAt: ctx.now,
+        reservedAt,
         isNewSlot: false,
-        observedInSnapshot: Boolean(raw),
+        observedInSnapshot: didClear || Boolean(raw),
         observedWorking: false,
         baseline,
       });
@@ -625,6 +659,7 @@ export class DispatchCoordinator {
           cwd: input.cwd,
           rawSlots: input.slots,
           request: head.request,
+          queuedHandoff: effectiveDecision.action === "reuse-chat" ? head.handoff : undefined,
           now: input.now,
         });
         this.queue.remove(input.workstreamId, head.id);

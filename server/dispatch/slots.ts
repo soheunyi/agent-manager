@@ -22,6 +22,7 @@ export interface DispatchRegistry {
   markDispatched(agentId: string, workstreamId: string, label: string | null, task: string | null, now?: number): void;
   dispatchedWorkers(workstreamId?: string, includeClosed?: boolean): DispatchedWorkerRow[];
   closeDispatched(agentId: string, now?: number): void;
+  closeWorkerRun?(agentId: string, endKind: "finished" | "blocked" | "stopped", endedAt?: number): boolean;
 }
 
 export function dispatchRegistryOf(reg: Registry): DispatchRegistry | null {
@@ -36,6 +37,9 @@ export function dispatchRegistryOf(reg: Registry): DispatchRegistry | null {
         candidate.markDispatched!(agentId, workstreamId, label, task, now),
       dispatchedWorkers: (workstreamId, includeClosed) => candidate.dispatchedWorkers!(workstreamId, includeClosed),
       closeDispatched: (agentId, now) => candidate.closeDispatched!(agentId, now),
+      ...(typeof candidate.closeWorkerRun === "function"
+        ? { closeWorkerRun: (agentId, endKind, endedAt) => candidate.closeWorkerRun!(agentId, endKind, endedAt) }
+        : {}),
     };
   }
   return null;

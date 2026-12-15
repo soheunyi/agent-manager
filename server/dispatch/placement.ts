@@ -245,13 +245,18 @@ export interface AssignWorkerInput {
 export interface ClearSessionInput {
   paneId: string;
   kind: WorkerKind;
+  model?: string | null;
   agentId?: string | null;
   sessionId?: string | null;
   workstreamId: string;
   ideaId: string;
   label: string;
+  previousLabel?: string | null;
+  previousSummary?: string | null;
+  previousDiffStat?: string | null;
   followUp?: DispatchRequest["followUp"];
   launchArgs?: readonly string[];
+  profileArgs?: string[];
 }
 
 export interface ClearSessionResult {

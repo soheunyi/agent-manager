@@ -114,7 +114,7 @@ export function codexConfiguredMcpServers(configPath = defaultCodexConfigPath())
   const names = new Set<string>();
   for (const line of raw.split(/\r?\n/)) {
     const trimmed = line.trim();
-    const m = trimmed.match(/^\[mcp_servers\.(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_-]+))\]$/);
+    const m = trimmed.match(/^\[mcp_servers\.(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_-]+))\](?:\s*(?:#.*)?)?$/);
     if (!m) continue;
     const name = m[1] ?? m[2] ?? m[3];
     if (name) names.add(name);

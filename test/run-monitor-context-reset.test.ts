@@ -27,13 +27,15 @@ describe("worker startup trimming and reused pane session reset (Items 4 & 5)", 
 model = "gpt-6.3-astra"
 [mcp_servers.node_repl]
 command = "node_repl"
+[mcp_servers.synthetic] # local tool
+command = "synthetic"
 [mcp_servers.node_repl.env]
 FOO = "bar"
-[mcp_servers."extra-mcp"]
+[mcp_servers."extra-mcp"] # trailing comment
 command = "extra"
 `,
     );
-    expect(codexConfiguredMcpServers(cfg)).toEqual(["node_repl", "extra-mcp"]);
+    expect(codexConfiguredMcpServers(cfg)).toEqual(["node_repl", "synthetic", "extra-mcp"]);
     expect(codexConfiguredMcpServers(join(dir, "missing.toml"))).toEqual([]);
 
     const claudeArgs = workerContextArgs("claude", true, cfg);
@@ -204,5 +206,260 @@ command = "extra"
     expect(prompts.at(-1)?.text).toContain("Brief 2");
     expect(prompts.at(-1)?.text).toContain("Completed step 1.");
     expect(starts).toHaveLength(1);
+  });
+
+  it("holds brief when /clear fails to rotate, rechecks pre-prompt pane safety, preserves post-restart handoff & timestamps, and forwards closeWorkerRun", async () => {
+    const reg = new Registry(":memory:");
+    registries.push(reg);
+    const closeRunCalls: Array<{ agentId: string; endKind: string; endedAt?: number }> = [];
+    (reg as unknown as { closeWorkerRun: (id: string, kind: "finished" | "blocked" | "stopped", at?: number) => boolean }).closeWorkerRun = (
+      agentId,
+      endKind,
+      endedAt,
+    ) => {
+      closeRunCalls.push({ agentId, endKind, endedAt });
+      return true;
+    };
+
+    let now = 1000;
+    const ws = reg.createWorkstream("Project", null, now);
+    const workstream = { id: ws.id, name: ws.name, mainId: null, threadIds: [] };
+    const idea = reg.addIdea(ws.id, "Work", "", "user", false, now);
+    const occupants = new Map<string, HerdrAgent>();
+    let snap: Snapshot = {
+      generatedAt: now, agents: [], health: [], workstreams: [workstream],
+      usage: [{ provider: "claude", plan: null, headroom: 85, updatedAt: now, stale: false, note: null, windows: [] }],
+    };
+
+    const refresh = async () => {
+      now += 10;
+      const views = [...occupants.values()].map(herdrAgentToView);
+      const rows = reg.reconcile(views, now, true);
+      const finalized = finalizeKeys(views, rows);
+      snap = { ...snap, generatedAt: now, agents: applyRegistry(finalized.views, finalized.rows, reg) };
+      reg.recordStatuses(snap.agents, now);
+    };
+
+    // Seed an existing live Claude worker BEFORE manager restart (summariesByAgent cache is empty)
+    occupants.set("p1", {
+      pane_id: "p1", workspace_id: "w", tab_id: "workers", agent: "claude", agent_status: "idle",
+      focused: false, interactive_ready: true, launch_pending: false, name: "w1", agent_session: { value: "sess-init" },
+    });
+    await refresh();
+    const initialId = reg.liveByPane("p1")!.id;
+    reg.markDispatched(initialId, ws.id, "prev-task-label", "Previous task", now);
+    reg.setAgentIdea(initialId, idea.id, "coord", now, "prev-task-label");
+
+    let ignoreClear = true;
+    let screen = "──────\n❯\n──────\n? for shortcuts";
+    let injectLateDraftOnRefresh = false;
+    let sessionSeq = 0;
+    const prompts: string[] = [];
+
+    const runtime = createDispatchRuntime({
+      registry: reg, cap: 1, bindAttempts: 2, bindDelayMs: 0,
+      getSnapshot: () => snap, refresh, scheduleRefresh: vi.fn(), alertMain: vi.fn(),
+      readDiffStat: async () => " server/foo.ts | 2 +-", now: () => now,
+      herdr: {
+        listWorkspaces: async () => [{ workspace_id: "w", label: ws.name }],
+        listTabs: async () => [{ workspace_id: "w", tab_id: "workers", label: "workers" }],
+        listPanes: async () => [{ pane_id: "p1", tab_id: "workers", agent: "claude" }],
+        createWorkspace: vi.fn(), createTab: vi.fn(), splitTargetPane: vi.fn(),
+        getPane: async (pane) => {
+          const ag = occupants.get(pane)!;
+          return { pane_id: pane, terminal_id: "t1", workspace_id: "w", tab_id: "workers", focused: false, agent: ag.agent, agent_status: ag.agent_status, agent_session: ag.agent_session };
+        },
+        getAgent: async (pane) => occupants.get(pane) ?? null,
+        getPaneProcessInfo: async () => ({ pane_id: "p1", foreground_processes: [{ pid: 1, name: "claude", argv: ["claude"] }] }),
+        startAgent: vi.fn(),
+        promptAgent: async (_pane, text) => {
+          prompts.push(text);
+          occupants.get("p1")!.agent_status = "working";
+        },
+        readAgent: async () => "● Replied with real final output.",
+        readWorkerScreen: async () => screen,
+        sendPaneText: async (pane, text) => {
+          if (text === "/clear" && !ignoreClear) {
+            occupants.get(pane)!.agent_session = { value: `sess-rot-${++sessionSeq}` };
+            if (injectLateDraftOnRefresh) {
+              injectLateDraftOnRefresh = false;
+              screen = "──────\n❯ typed mid clear\n──────\n? for shortcuts";
+            }
+          }
+        },
+        sendPaneKeys: async () => {},
+      },
+    });
+
+    const actor = { ...herdrAgentToView({ pane_id: "coord", workspace_id: "w", tab_id: "main", agent: "claude", agent_status: "idle", focused: true }), id: "coord" };
+
+    // 1. Worker ignores /clear (session stays sess-init) -> fails closed, no prompt sent
+    await expect(
+      runtime.dispatchFromAction({
+        actor, workstream, nodeId: idea.id,
+        request: { idea: idea.id, label: "new-label", followUp: "prev-task-label", brief: "Follow up brief" },
+      }),
+    ).rejects.toThrow(/did not confirm session reset/);
+    expect(prompts).toHaveLength(0);
+
+    // Clear failed_occupied reservation so we can test pre-prompt recheck & queueing
+    runtime.coordinator.release(ws.id, "p1");
+    ignoreClear = false;
+    injectLateDraftOnRefresh = true;
+
+    // 2. Session rotates, BUT draft appears during reset -> pre-prompt verifyOccupant catches draft before prompt and queues brief
+    const queuedMidClear = await runtime.dispatchFromAction({
+      actor, workstream, nodeId: idea.id,
+      request: { idea: idea.id, label: "new-label", followUp: "prev-task-label", brief: "Follow up brief" },
+    });
+    expect(queuedMidClear).toMatchObject({ queued: true });
+    expect(prompts).toHaveLength(0);
+    expect(closeRunCalls.some((c) => c.agentId === initialId && c.endKind === "finished")).toBe(true);
+
+    // Clean the queued item, clear screen, verify rotated follow-up sends prior reply + prev-task-label + post-bind reservation timestamp
+    runtime.cancelQueuedDispatch(ws.id, (queuedMidClear as { id: string }).id);
+    screen = "──────\n❯\n──────\n? for shortcuts";
+    // Restore previous summary on live worker reply before final follow-up
+    const prevRotId = reg.liveByPane("p1")!.id;
+    const delivered = await runtime.dispatchFromAction({
+      actor, workstream, nodeId: idea.id,
+      request: { idea: idea.id, label: "final-label", followUp: { target: prevRotId, label: "prev-task-label" }, brief: "Final brief" },
+    });
+    expect(delivered).toMatchObject({ decision: "reuse-chat", pane: "p1" });
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).toContain("Replied with real final output.");
+    expect(prompts[0]).toContain("prev-task-label");
+    expect(prompts[0]).not.toContain("no final summary recorded");
+
+    // Reservation reservedAt must be >= last refresh idle timestamp (not pre-clear ctx.now), keeping slot busy until worker works
+    const res = runtime.coordinator.reservations(ws.id).find((r) => r.pane === "p1")!;
+    expect(res.reservedAt).toBeGreaterThanOrEqual(now);
+    const reconciledBeforeWork = runtime.coordinator.reconcile(ws.id, [
+      { pane: "p1", state: "idle", idleSince: now - 1, kind: "claude", model: null, dispatchStarted: true },
+    ]);
+    expect(reconciledBeforeWork[0]!.state).toBe("working");
+  });
+
+  it("sanitizes Antigravity restart args (strips --conversation & executable) and waits for delayed replacement registration", async () => {
+    const reg = new Registry(":memory:");
+    registries.push(reg);
+    let now = 1000;
+    const ws = reg.createWorkstream("Project", null, now);
+    const workstream = { id: ws.id, name: ws.name, mainId: null, threadIds: [] };
+    const idea = reg.addIdea(ws.id, "Work", "", "user", false, now);
+    const occupants = new Map<string, HerdrAgent>();
+    let snap: Snapshot = {
+      generatedAt: now, agents: [], health: [], workstreams: [workstream],
+      usage: [{ provider: "agy", plan: null, headroom: 85, updatedAt: now, stale: false, note: null, windows: [] }],
+    };
+
+    let registerDelay = 0;
+    let pendingNewOccupant: { pane: string; agent: HerdrAgent } | null = null;
+    let restartedSeq = 0;
+    const starts: string[][] = [];
+    const prompts: string[] = [];
+
+    const refresh = async () => {
+      now += 10;
+      if (registerDelay > 0) {
+        registerDelay--;
+      } else if (pendingNewOccupant) {
+        occupants.set(pendingNewOccupant.pane, pendingNewOccupant.agent);
+        pendingNewOccupant = null;
+      }
+      const views = [...occupants.values()].map(herdrAgentToView);
+      const rows = reg.reconcile(views, now, true);
+      const finalized = finalizeKeys(views, rows);
+      snap = { ...snap, generatedAt: now, agents: applyRegistry(finalized.views, finalized.rows, reg) };
+      reg.recordStatuses(snap.agents, now);
+    };
+
+    occupants.set("p1", {
+      pane_id: "p1", workspace_id: "w", tab_id: "workers", agent: "agy", agent_status: "idle",
+      focused: false, interactive_ready: true, launch_pending: false, name: "agy-1",
+      agent_session: { value: "agy-old" },
+    });
+    await refresh();
+    const oldId = reg.liveByPane("p1")!.id;
+    reg.markDispatched(oldId, ws.id, "agy-w1", "Task 1", now);
+    reg.saveWorkerProfile(oldId, ["--model", "gemini-2.5-pro", "--mode", "accept-edits"]);
+
+    let failRebind = false;
+    const runtime = createDispatchRuntime({
+      registry: reg, cap: 1, bindAttempts: 2, bindDelayMs: 0, trimWorkerContext: true,
+      getSnapshot: () => snap, refresh, scheduleRefresh: vi.fn(), alertMain: vi.fn(), now: () => now,
+      herdr: {
+        listWorkspaces: async () => [{ workspace_id: "w", label: ws.name }],
+        listTabs: async () => [{ workspace_id: "w", tab_id: "workers", label: "workers" }],
+        listPanes: async () => [{ pane_id: "p1", tab_id: "workers", agent: occupants.get("p1")?.agent ?? null }],
+        createWorkspace: vi.fn(), createTab: vi.fn(), splitTargetPane: vi.fn(),
+        getPane: async (pane) => {
+          const ag = occupants.get(pane);
+          return { pane_id: pane, terminal_id: "t1", workspace_id: "w", tab_id: "workers", focused: false, agent: ag?.agent ?? null, agent_status: ag?.agent_status ?? "idle", agent_session: ag?.agent_session ?? null };
+        },
+        getAgent: async (pane) => occupants.get(pane) ?? null,
+        getPaneProcessInfo: async (pane) => {
+          const ag = occupants.get(pane);
+          return ag ? { pane_id: pane, foreground_processes: [{ pid: 9, name: "agy", argv: ["/usr/local/bin/agy", "--conversation", "OLD", "--model", "gemini-2.5-pro", "--mode", "accept-edits"] }] } : { pane_id: pane, foreground_processes: [] };
+        },
+        resetPaneToShell: async (pane) => {
+          occupants.delete(pane);
+        },
+        startAgent: async (pane, name, kind, args) => {
+          starts.push([...args]);
+          if (failRebind) {
+            occupants.delete(pane);
+            return;
+          }
+          registerDelay = 2; // Lagging snapshot: replacement appears after 2 refreshes, NOT on first refresh
+          const seq = ++restartedSeq;
+          pendingNewOccupant = {
+            pane,
+            agent: {
+              pane_id: pane, workspace_id: "w", tab_id: "workers", agent: kind, agent_status: "idle",
+              focused: false, interactive_ready: true, launch_pending: false, name, agent_session: { value: `agy-new-${seq}` },
+            },
+          };
+        },
+        waitForAgentReady: async (pane) =>
+          pendingNewOccupant?.pane === pane
+            ? pendingNewOccupant.agent
+            : (occupants.get(pane) ?? { pane_id: pane, workspace_id: "w", tab_id: "workers", agent: "agy", agent_status: "idle", focused: false }),
+        promptAgent: async (_pane, text) => {
+          prompts.push(text);
+        },
+        readAgent: async () => "Done previous task.",
+        readWorkerScreen: async () => "❯\n",
+        sendPaneText: vi.fn(),
+        sendPaneKeys: vi.fn(),
+      },
+    });
+
+    const actor = { ...herdrAgentToView({ pane_id: "coord", workspace_id: "w", tab_id: "main", agent: "claude", agent_status: "idle", focused: true }), id: "coord" };
+    const out = await runtime.dispatchFromAction({
+      actor, workstream, nodeId: idea.id,
+      request: { idea: idea.id, label: "agy-w1", followUp: oldId, brief: "Brief 2" },
+    });
+    expect(out).toMatchObject({ decision: "reuse-chat", pane: "p1" });
+    expect((out as { agent: string }).agent).not.toBe(oldId);
+    expect(starts).toHaveLength(1);
+    expect(starts[0]).toEqual(["--model", "gemini-2.5-pro", "--mode", "accept-edits"]);
+    expect(starts[0]).not.toContain("--conversation");
+    expect(starts[0]).not.toContain("/usr/local/bin/agy");
+    expect(prompts).toHaveLength(1);
+
+    // If replacement never binds on next agy reset, must throw dispatch_bind_failed and never assign old ID or send brief
+    const curId = reg.liveByPane("p1")!.id;
+    failRebind = true;
+    now += 10;
+    await refresh();
+    runtime.coordinator.release(ws.id, "p1");
+    await expect(
+      runtime.dispatchFromAction({
+        actor, workstream, nodeId: idea.id,
+        request: { idea: idea.id, label: "agy-w1", followUp: curId, brief: "Brief 3" },
+      }),
+    ).rejects.toThrow(/could not verify rotated worker session/);
+    expect(prompts).toHaveLength(1);
   });
 });
