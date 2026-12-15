@@ -70,6 +70,57 @@ it("refuses symlinks, including the lock file, and malformed ownership state", (
   expect(() => reserveServiceProfile()).toThrow(/Missing/);
 });
 
+it("never publishes a partial profile on first-run crash", () => {
+  const result = run(["--input-type=module","-e",`
+    import { DatabaseSync } from "node:sqlite";
+    import { reserveServiceProfile } from "./server/registryWriter.ts";
+    const original = DatabaseSync.prototype.exec;
+    DatabaseSync.prototype.exec = function(sql) {
+      if (sql.includes("CREATE TABLE writer")) process.kill(process.pid,"SIGKILL");
+      return original.call(this,sql);
+    };
+    reserveServiceProfile();
+  `]);
+  expect(result.signal).toBe("SIGKILL");
+  expect(existsSync(join(dir,"writer"))).toBe(false);
+  reserveServiceProfile().close();
+});
+
+it("publishes one usable authority in a concurrent first-run race", async () => {
+  const script = `
+    import { reserveServiceProfile } from "./server/registryWriter.ts";
+    const db = reserveServiceProfile();
+    setTimeout(()=>db.close(),250);
+  `;
+  const outcomes = await Promise.all(Array.from({length:4},async () => {
+    const child = spawn(process.execPath,["--input-type=module","-e",script],{env:env(),stdio:"ignore"});
+    const [status] = await once(child,"close");
+    return status;
+  }));
+  expect(outcomes).toContain(0);
+  reserveServiceProfile().close();
+});
+
+it("refuses symlinked config directories without touching the target", () => {
+  mkdirSync(path(".config"));
+  mkdirSync(path("other"));
+  symlinkSync(path("other"),dir);
+  expect(() => reserveServiceProfile()).toThrow(/Unsafe/);
+  expect(() => lockProfile(false)).toThrow(/Unsafe/);
+  expect(existsSync(path("other/writer"))).toBe(false);
+});
+
+it("rejects unsupported runtimes before checking paths or creating files", () => {
+  const result = run(["--input-type=module","-e",`
+    import { DatabaseSync } from "node:sqlite";
+    import { sourceHold } from "./server/registryCutover.ts";
+    DatabaseSync.prototype.serialize = undefined;
+    sourceHold(process.env.HOME,"missing","bad");
+  `]);
+  expect(result.stderr).toContain("Requires SQLite serialization");
+  expect(existsSync(dir)).toBe(false);
+});
+
 it("refuses standalone startup on a machine-indexed image before applying local schema", () => {
   mkdirSync(dir,{recursive:true,mode:0o700});
   const d = new DatabaseSync(file);
@@ -134,7 +185,9 @@ describe.skipIf(!DatabaseSync.prototype.serialize || !DatabaseSync.prototype.des
     } finally { previous.close(); }
   },15000);
 
-  it.each(["before","after"])("recovers both sides when the operator dies %s commit", timing => {
+  it.each([["hold","before"],["hold","after"],["cancel","before"],["cancel","after"]])(
+    "recovers and retries %s when killed %s commit", (op,timing) => {
+    const id = op === "cancel" ? hold().id : "";
     // Abrupt process exit skips the operator's catch and finally blocks.
     const result = run(["--input-type=module","-e",`
       import { DatabaseSync } from "node:sqlite";
@@ -147,8 +200,8 @@ describe.skipIf(!DatabaseSync.prototype.serialize || !DatabaseSync.prototype.des
         }
         return original.call(this,sql);
       };
-      sourceHold(process.env.HOME,process.argv[2],process.argv[3]);
-    `,timing,backup.backupDir,backup.sha256]);
+      sourceHold(process.env.HOME,process.argv[2],process.argv[3],process.argv[4] || undefined);
+    `,timing,backup.backupDir,backup.sha256,id]);
     expect(result.signal).toBe("SIGKILL");
     const status = command("source-status");
     expect(status.status).toBe(0);
@@ -156,12 +209,14 @@ describe.skipIf(!DatabaseSync.prototype.serialize || !DatabaseSync.prototype.des
     const registry = new DatabaseSync(file);
     try {
       const marker = registry.prepare("SELECT 1 FROM sqlite_schema WHERE name='hub_cutover_hold'").get();
-      expect(Boolean(marker)).toBe(timing === "after");
+      expect(Boolean(marker)).toBe(op === "hold" ? timing === "after" : timing === "before");
       expect(Boolean(held)).toBe(Boolean(marker));
       if (held) expect(() => registry.exec("DELETE FROM messages")).toThrow(/suspended/);
       else expect(logicalStateDigest(registry)).toBe(backup.stateDigest);
     } finally { registry.close(); }
-    if (held) hold(held.id);
+    if (held) expect(hold(held.id).suspended).toBe(false);
+    const retry = hold();
+    expect(hold(retry.id).suspended).toBe(false);
     reserveServiceProfile().close();
   });
 
@@ -182,7 +237,7 @@ describe.skipIf(!DatabaseSync.prototype.serialize || !DatabaseSync.prototype.des
     vi.stubEnv("AM_REGISTRY",file);
     expect(() => hold()).toThrow(/default/);
     vi.stubEnv("AM_REGISTRY",undefined);
-    writeFileSync(file+"-journal","");
+    symlinkSync(backup.backupFile,file+"-journal");
     expect(() => hold()).toThrow(/sidecar/);
     rmSync(file+"-journal");
     const raw = new DatabaseSync(file);

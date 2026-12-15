@@ -2,7 +2,7 @@
 // dispatch queue and coordinator), even with another port or AM_REGISTRY.
 // Keep the SQLite reservation alive until process exit. A process crash
 // releases it, but never clears a committed cutover hold.
-import { closeSync, lstatSync, mkdirSync, openSync } from "node:fs";
+import { closeSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, renameSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -16,13 +16,50 @@ function check(file: string, directory = false) {
       s.uid !== process.getuid?.() || s.mode & 0o077) throw new Error("Unsafe registry writer path");
 }
 
+function flush(dir: string) {
+  const fd = openSync(dir, "r");
+  try { fsyncSync(fd); } finally { closeSync(fd); }
+}
+
+// Publish a complete directory. A crash before rename leaves only an
+// unreferenced private staging directory. Concurrent creators use the winner.
+function initialize(parent: string, root: string) {
+  const temp = mkdtempSync(join(parent, ".writer-"));
+  let published = false;
+  try {
+    const file = join(temp, "authority.db");
+    closeSync(openSync(file, "wx", 0o600));
+    const db = new DatabaseSync(file);
+    try {
+      db.exec(`PRAGMA synchronous=FULL; PRAGMA fullfsync=ON; BEGIN IMMEDIATE;
+        CREATE TABLE writer(id INTEGER PRIMARY KEY CHECK(id=1), hold TEXT, backup TEXT, state TEXT) STRICT;
+        INSERT INTO writer VALUES(1,NULL,NULL,NULL); COMMIT`);
+    } finally { db.close(); }
+    flush(temp);
+    try { renameSync(temp,root); published = true; }
+    catch (err) {
+      if (!["EEXIST","ENOTEMPTY"].includes((err as NodeJS.ErrnoException).code ?? "")) throw err;
+    }
+    flush(parent);
+  } finally { if (!published) rmSync(temp,{recursive:true,force:true}); }
+}
+
 export function lockProfile(create = true) {
-  const root = join(homedir(), ".config", "agent-manager", "writer");
-  const fresh = create && mkdirSync(root, { recursive: true, mode: 0o700 }) !== undefined;
+  const parent = join(homedir(), ".config", "agent-manager");
+  for (const dir of [join(homedir(), ".config"),parent]) {
+    if (create) {
+      try { mkdirSync(dir,{ mode:0o700 }); }
+      catch (err) { if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err; }
+    }
+    const st = lstatSync(dir);
+    if (!st.isDirectory() || st.uid !== process.getuid?.() || st.mode & 0o022)
+      throw new Error("Unsafe registry writer directory");
+  }
+  const root = join(parent,"writer");
+  if (create && !lstatSync(root,{throwIfNoEntry:false})) initialize(parent,root);
   check(root, true);
   const file = join(root, "authority.db");
   // Never recreate a lost or truncated authority as an unheld profile.
-  if (fresh) closeSync(openSync(file, "wx", 0o600));
   check(file);
   for (const suffix of ["-journal", "-wal", "-shm"]) {
     try { check(file + suffix); }
@@ -35,10 +72,6 @@ export function lockProfile(create = true) {
       throw new Error("Expected a local rollback journal");
     try { db.exec("BEGIN IMMEDIATE"); }
     catch { throw new Error("Agent Manager profile already active or unavailable"); }
-    if (fresh) {
-      db.exec(`CREATE TABLE writer(id INTEGER PRIMARY KEY CHECK(id=1), hold TEXT, backup TEXT, state TEXT) STRICT;
-        INSERT INTO writer VALUES(1,NULL,NULL,NULL); COMMIT; BEGIN IMMEDIATE`);
-    }
     const schema = db.prepare("SELECT type,name FROM sqlite_schema").all();
     if (schema.length !== 1 || schema[0]?.type !== "table" || schema[0].name !== "writer")
       throw new Error("Unexpected registry writer schema");

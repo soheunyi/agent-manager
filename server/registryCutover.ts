@@ -16,9 +16,15 @@ function checkSource(file: string) {
   if (!s.isFile() || s.nlink !== 1 || s.uid !== process.getuid?.() || s.mode & 0o077 ||
       s.size === 0 || s.size > machineImageLimit) throw new Error("Expected a private standalone registry");
   for (const suffix of ["-wal", "-shm", "-journal"]) {
-    try { lstatSync(file + suffix); }
+    try {
+      const side = lstatSync(file + suffix);
+      // A crash can leave a cold journal with a zero header. Let SQLite
+      // recover or reuse its own private journal. Never unlink it here.
+      if (suffix === "-journal" && side.isFile() && side.nlink === 1 &&
+          side.uid === process.getuid?.() && !(side.mode & 0o077)) continue;
+    }
     catch (err) { if ((err as NodeJS.ErrnoException).code === "ENOENT") continue; throw err; }
-    throw new Error("Expected quiescent source without SQLite sidecars");
+    throw new Error("Unsafe SQLite sidecar on source");
   }
   const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
@@ -96,6 +102,8 @@ function writeGuards(db: DatabaseSync, id: string, remove: boolean) {
 // Cancellation only undoes a preparation. A destination must never start
 // writing on the basis of a hold receipt.
 export function sourceHold(home: string, backupDir: string, sha256: string, cancelId?: string) {
+  if (typeof DatabaseSync.prototype.serialize !== "function" || typeof DatabaseSync.prototype.deserialize !== "function")
+    throw new Error("Requires SQLite serialization support");
   if (home !== homedir() || process.env.AM_REGISTRY !== undefined)
     throw new Error("Expected the exact local home and default registry");
   const dir = join(home, ".config", "agent-manager");
@@ -106,7 +114,6 @@ export function sourceHold(home: string, backupDir: string, sha256: string, canc
   const backup = verifyBackup(backupDir, { expectedSha256: sha256 });
   const { db, held } = lockProfile(cancelId === undefined);
   try {
-    if (!db.serialize || !db.deserialize) throw new Error("Requires SQLite serialization support");
     if (cancelId === undefined ? held !== null :
         !held || held.id !== cancelId || held.backup !== sha256 || held.state !== backup.stateDigest)
       throw new Error("Missing, stale or conflicting registry hold");

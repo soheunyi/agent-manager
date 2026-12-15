@@ -548,7 +548,12 @@ transaction records a fresh hold ID in both databases and blocks row
 inserts, updates and deletes in the source. Keep the receipt. After a
 lost response, inspect the hold with `source-status` before retrying.
 The status command checks the profile only. A busy or missing profile
-is an error. Reconcile any error with the original files before proceeding.
+is an error. A private rollback journal left by a crash belongs to SQLite.
+Leave it in place. If preparation was interrupted and status shows no
+hold, retry preparation with the same verified backup. If cancellation
+was interrupted and status still shows the original hold, retry cancellation
+with that ID. A missing hold after cancellation means you should verify
+the original state before restarting. Resolve any unexpected state first.
 
 A hold grants no destination rights. To abandon preparation **before any
 activation**, use the exact hold ID and the same verified backup.
