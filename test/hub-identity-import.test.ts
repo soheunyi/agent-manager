@@ -7,7 +7,8 @@ import { DatabaseSync } from "node:sqlite";
 import { gunzipSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Registry } from "../server/registry.ts";
-import { setupPeerRelayDelivery } from "../server/peerMailbox.ts";
+import { HubStore } from "../server/hubStore.ts";
+import { migratePeerMailboxTables, setupPeerRelayDelivery } from "../server/peerMailbox.ts";
 import { migrateDurableCursorTable } from "../server/transcriptStore.ts";
 import { backupRegistry } from "../server/registryBackup.ts";
 import { inspectGeneration, pairHub, prepareGeneration, type Generation } from "../server/offlineMachineRegistry.ts";
@@ -23,7 +24,7 @@ describe.skipIf(!DatabaseSync.prototype.serialize || !DatabaseSync.prototype.des
     const r = new Registry(file("primary.db"), { cacheFile: ":memory:" });
     try {
       r.getDatabase().exec(`PRAGMA journal_mode=DELETE;
-        INSERT INTO agents(id,source,external_id,created_at,last_seen_at) VALUES('desk','codex-app','same',1,2)`);
+        INSERT INTO agents(id,source,kind,external_id,created_at,last_seen_at) VALUES('desk','codex-app','codex','same',1,2)`);
       r.createWorkstream("project", null, 3);
     } finally { r.close(); }
     const backup = await backupRegistry(file("primary.db"), file("backup"));
@@ -34,17 +35,35 @@ describe.skipIf(!DatabaseSync.prototype.serialize || !DatabaseSync.prototype.des
     rmSync(root, { recursive: true, force: true });
   });
 
-  function acquire(change = "") {
+  // Original M5b definition at 0627a88. ALTER TABLE adds the new columns
+  // but retains the narrower delivery_mode constraint.
+  const original = `CREATE TABLE peer_exchanges (
+    id text primary key, workstream_id text not null, edge_key text not null,
+    relationship text not null check (relationship in ('parent', 'child', 'collab')),
+    link_id text, link_revision integer, from_idea_id text not null, to_idea_id text not null,
+    from_agent_id text not null, to_agent_id text not null, from_idea_name text not null,
+    to_idea_name text not null, text text not null,
+    no_reply integer not null default 0 check (no_reply in (0, 1)),
+    wake integer not null default 0 check (wake in (0, 1)),
+    delivery_mode text not null check (delivery_mode in ('inbox_queued', 'pane_mailbox')),
+    message_id integer, created_at integer not null)`;
+
+  function acquire(change = "", legacy = "") {
     const r = new Registry(":memory:", { cacheFile: ":memory:" });
     const image = file("acquired.db");
     try {
       const db = r.getDatabase();
+      if (legacy) {
+        db.exec("DROP TABLE peer_exchanges");
+        db.exec(legacy);
+        migratePeerMailboxTables(db);
+      }
       setupPeerRelayDelivery(db);
       migrateDurableCursorTable(db);
-      db.exec(`INSERT INTO agents(id,source,external_id,title,cwd,created_at,last_seen_at) VALUES
-        ('desk','codex-app','same','private title','/excluded/path',1,2),
-        ('parent','codex-app','parent-id',NULL,NULL,2,3);
-        UPDATE agents SET parent_id='parent' WHERE id='desk';
+      db.exec(`INSERT INTO agents(id,source,kind,external_id,title,cwd,created_at,last_seen_at) VALUES
+        ('desk','codex-app','codex','same','private title','/excluded/path',1,2),
+        ('parent','codex-app','codex','parent-id',NULL,NULL,2,3);
+        UPDATE agents SET terminal_title='private terminal', parent_id='parent' WHERE id='desk';
         INSERT INTO status_events VALUES ('desk','idle',4),('desk','recent',4);
         CREATE TABLE seats(agent_id TEXT PRIMARY KEY);
         CREATE TABLE schema_migrations(version INTEGER);
@@ -74,7 +93,7 @@ describe.skipIf(!DatabaseSync.prototype.serialize || !DatabaseSync.prototype.des
       db.deserialize(data);
       const tokens = source.prepare("SELECT token_hash FROM phone_credentials").all();
       expect(tokens).toHaveLength(2);
-      for (const excluded of ["private title","/excluded/path","private cursor","prior access","active access",
+      for (const excluded of ["private title","private terminal","/excluded/path","private cursor","prior access","active access",
         ...tokens.map(t => String(t.token_hash))]) expect(data.includes(excluded)).toBe(false);
       expect(db.prepare("SELECT 1 FROM phone_credentials").get()).toBeUndefined();
       expect(db.prepare(`SELECT p.external_id,e.status FROM agents a JOIN agents p ON a.parent_id=p.id
@@ -85,6 +104,40 @@ describe.skipIf(!DatabaseSync.prototype.serialize || !DatabaseSync.prototype.des
     } finally { db.close(); source.close(); }
     expect([primary,hub].map(x => digest(x.image))).toEqual(pins);
     expect(existsSync(file("untouched.db"))).toBe(false);
+  });
+
+  it.each([original, original.replace("'pane_mailbox'", "'pane_mailbox', 'pane_prompt'")])(
+    "accepts upgraded peer tables and preserves distinct machine identities on reopen (%#)", ddl => {
+      const hub = acquire("", ddl);
+      const result = pairHub(primary, hub, "home", file("out"));
+      const devices = file("devices.db");
+      const store = new HubStore(devices);
+      const chat = { provider:"codex-app", session:"same", pane:"codex-app:same", status:"recent", revision:"a" } as const;
+      try {
+        const both = [store.enroll("laptop"),store.enroll("home")];
+        store.configureDirectory(result);
+        for (const device of both) store.poll(device,[chat],[],() => false);
+      } finally { store.close(); }
+      const reopened = new HubStore(devices);
+      try {
+        reopened.configureDirectory(result);
+        expect(reopened.currentAgent("laptop", chat.pane)).toBe("desk");
+        expect(reopened.currentAgent("home", chat.pane)).toMatch(/^[0-9a-f-]{36}$/);
+      } finally { reopened.close(); }
+    });
+
+  it.each([original.replace("wake in (0, 1)", "wake in (0, 2)"),
+    original.replace("pane_mailbox","pane_ mailbox")])("rejects other constraint changes (%#)", ddl => {
+    const hub = acquire("", ddl);
+    expect(() => pairHub(primary,hub,"home",file("out"))).toThrow(/schema mismatch/);
+    expect(existsSync(file("out"))).toBe(false);
+  });
+
+  it("rejects two current Herdr sessions occupying the same pane", () => {
+    const hub = acquire(`UPDATE agents SET source='herdr',product='codex',kind='codex',
+      agent_session=id,external_id=NULL,pane_id='w1:p1'`);
+    expect(() => pairHub(primary,hub,"home",file("out"))).toThrow(/UNIQUE/);
+    expect(existsSync(file("out"))).toBe(false);
   });
 
   it.each([

@@ -9,16 +9,32 @@ const legacy = new Set(["boards", "board_rounds", "board_requests", "board_messa
   "topics", "thoughts", "seats"]);
 const localOnly = new Set(["schema_migrations", "human_read_cursors", "phone_credentials", "sqlite_sequence"]);
 
+// SQLite retains the original spacing around columns added by ALTER TABLE.
+// Compare tokens, preserving literals and quoted names exactly.
+function definition(sql: unknown) {
+  if (sql === null) return null;
+  if (typeof sql !== "string" || /--|\/\*/.test(sql)) throw new Error("Unexpected hub definition");
+  return sql.match(/'(?:''|[^'])*'|"(?:""|[^"])*"|[a-zA-Z_0-9]+|<>|!=|>=|<=|[^ \t\n\r\f]/g)
+    ?.map(token => /^[a-zA-Z_]/.test(token) ? token.toLowerCase() : token).join(" ");
+}
+
 function checkShape(source: DatabaseSync, template: DatabaseSync) {
   const schema = (db: DatabaseSync) => db.prepare("SELECT type,name,tbl_name,sql FROM sqlite_schema").all();
-  const required = new Map(schema(template).map(row => [row.name, JSON.stringify(row)]));
+  const required = new Map(schema(template).map(row => [row.name, row]));
   const empty: string[] = [];
   for (const row of schema(source)) {
     const table = row.tbl_name;
     if (typeof table !== "string" || !/^[a-z_]+$/.test(table) ||
         (row.type !== "table" && row.type !== "index")) throw new Error("Unexpected hub object");
-    if (required.has(row.name)) {
-      if (required.get(row.name) !== JSON.stringify(row)) throw new Error("Hub schema mismatch");
+    const expected = required.get(row.name);
+    if (expected) {
+      const sql = definition(row.sql), current = definition(expected.sql);
+      // The original M5b table has a narrower delivery_mode CHECK. Its
+      // additive M5c upgrade keeps that constraint. Require an empty table.
+      const older = table === "peer_exchanges" && row.type === "table" &&
+        current?.replace("'pane_mailbox' , 'pane_prompt'", "'pane_mailbox'") === sql;
+      if (expected.tbl_name !== table || expected.type !== row.type || (sql !== current && !older))
+        throw new Error("Hub schema mismatch");
       required.delete(row.name);
     } else if ((!legacy.has(table) && table !== "schema_migrations" && table !== "human_read_cursors") ||
         (row.type === "table" && (typeof row.sql !== "string" || !/^create table /i.test(row.sql)))) {

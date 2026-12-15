@@ -570,6 +570,8 @@ human read positions and schema metadata remain local to that source. The
 result does not back them up. The operation rejects a differing core schema,
 unknown tables, assigned roles, ordinary mail, outstanding or historical
 deliveries and independent work. Empty legacy board tables are allowed.
+Schema checks tolerate SQL formatting differences and the narrower delivery
+constraint retained when an empty M5b peer mailbox is upgraded to M5c.
 The source stays read-only. Write a fresh output for each attempt and keep
 the pins separately. Never use this command to replace a running registry.
 
