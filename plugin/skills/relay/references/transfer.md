@@ -1,10 +1,22 @@
 # Transfer procedure
 
-Resolve the Agent Manager installation separately from the project being moved. The repository's [hub plan](../../../../docs/hub-plan.md) sections 5.2–5.4 describe the full operator workflow. Use an installed release with the same helpers on the hub. Commands below run from the respective Agent Manager root. Use an owner-only scratch directory outside the project and set `umask 077`. Keep private reports out of Git.
+Resolve the Agent Manager installation separately from the project being moved. In the full repository, see `docs/hub-plan.md` sections 5.2–5.4 for background. A copied plugin contains the instructions here. It requires a separate Agent Manager checkout for the commands. Use an installed release with the same helpers on the hub. Commands below run from the respective Agent Manager root. Use an owner-only scratch directory outside the project and set `umask 077`. Keep private reports out of Git.
 
 ## Prepare on the sender
 
-These commands are for authorized transfers, after the preview. Read the hub ownership record using the operator's trusted channel. If a transfer exists, reconcile it before any new work. An absent binding is not permission to relocate agents or create a new registry. Follow the existing setup procedure for a first registration.
+These commands are for authorized transfers, after the preview. Read the hub ownership record using the operator's trusted channel. If a transfer exists, reconcile it before any new work. An absent binding is not permission to relocate agents or create a new registry. For an authorized first registration only, confirm the sole writer and the idea UUID. Choose one stable worktree UUID. Run the following on the hub, binding the reported source chat only if this transfer includes the idea conversation.
+
+```sh
+node scripts/hub-relay-owner.ts register "$worktree_id" "$idea_id" "$source"
+```
+
+For an idea conversation, bind the exact source chat while ownership is stable. Use the generation from the current ownership record.
+
+```sh
+node scripts/hub-relay-owner.ts bind "$worktree_id" "$generation" "$source" "$source_chat"
+```
+
+Check the owner, generation, active chat and any pending transfer before proceeding.
 
 ```sh
 node scripts/hub-relay-owner.ts status "$worktree_id"
@@ -61,4 +73,16 @@ node scripts/hub-relay-owner.ts status "$worktree_id"
 
 ## Interruptions
 
-While pending, keep both writers paused. The source operator may cancel only before acceptance after proving the receiver cannot write. Re-read the current generation and writable machine before resuming. Once accepted, return by making a new reverse transfer. Never restart the source solely because the receiver went offline.
+If the receiving checkout exists but the receipt was lost, run this on the receiver before any edits. Use the original paths and transfer ID.
+
+```sh
+node scripts/hub-relay-snapshot.ts recover "$report" "$new_checkout" "$receiving_repo" "$transfer_id" > "$receipt"
+```
+
+While pending, keep both writers paused. The source operator may cancel only before acceptance after proving the receiver cannot write. Record that cancellation on the hub.
+
+```sh
+node scripts/hub-relay-owner.ts cancel "$worktree_id" "$transfer_id" "$source"
+```
+
+Re-read the current generation and writable machine before resuming. Once accepted, return by making a new reverse transfer. Never restart the source solely because the receiver went offline.
