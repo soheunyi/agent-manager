@@ -33,7 +33,9 @@ export function installDirectory(db: DatabaseSync, input: Generation) {
   }
   const seed = readDirectorySeed(input);
   const devices = db.prepare("SELECT machine,digest FROM main.devices").all();
-  if (!devices.some(row => row.machine === seed.local)) throw new Error("Original machine is not enrolled");
+  if (!devices.some(row => row.machine === seed.local) ||
+      (seed.supplement && !devices.some(row => row.machine === seed.supplement!.machine)))
+    throw new Error("Original machine is not enrolled");
   db.exec(`
     CREATE TABLE directory_seed(version INTEGER PRIMARY KEY, sha256 TEXT NOT NULL, origin TEXT NOT NULL);
     CREATE TABLE directory_machines(machine TEXT PRIMARY KEY, enrollment TEXT NOT NULL UNIQUE);

@@ -514,6 +514,42 @@ the original backup into a new directory with the restore command above for
 a single-machine copy. Later observations remain in later generations. There
 is no in-place downgrade, service startup change or live migration.
 
+## Pair a populated laptop and a standalone hub offline
+
+Use two separately verified, unsynced generation-zero images made from
+**synthetic offline registries**. The first supplies the only workstream
+graph and its coordinator assignments. The second represents the standalone
+hub before it has any workstreams. Run on the laptop with the same SQLite
+serialization support used for generation zero.
+
+```sh
+node scripts/hub-machine-registry.ts pair "$first_image" --sha256 "$first_digest" "$second_image" --sha256 "$second_digest" "$new_directory"
+```
+
+Retain the successful output receipt separately. Its `supplement` field
+identifies both input digests and the second machine. The new private image
+keeps the first machine's IDs and messages. It adds the other machine's
+identity columns, parent relationships, status history and ordinary mail.
+The second machine's worktree paths, titles and phone credentials stay out.
+The result can contain private task records and message bodies. Keep all
+images private. Never publish them or use a full real registry as a device
+bootstrap file.
+
+The same manager ID, session, pane or message number may occur on both
+machines. In the combined image use `hub_origin_agents(machine, original)`
+to find `agent_id` and `hub_origin_messages(machine, original)` to find
+`message_id`. The secondary IDs are mapped even for a previously unused
+number or name. Only the new image has these mappings. Preserve the original
+backups for recovery. Pairing does not deliver or acknowledge mail.
+
+The command rejects a phone-bearing primary, duplicate origins, unresolved
+message endpoints, unsupported secondary assignments or peer history, and
+previously paired or synced images. Reconcile independent workstreams and
+pending deliveries separately. A fresh disposable device store needs both
+machines enrolled before importing a paired image. Its existing grants and
+revocations remain separate. A successful rehearsal does not switch the live
+registry, move a coordinator or permit a second writer.
+
 ## Opt-in report directory for a disposable hub
 
 The directory lets the hub resolve an authenticated observation to the same
