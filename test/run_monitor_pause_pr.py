@@ -386,6 +386,101 @@ class RunMonitorPausePrTests(unittest.TestCase):
             self.assertEqual(db.execute("select result from reviews where pr=1 and sha=?", (B,)).fetchone()["result"], "clean")
             review.batch(db, "coord", [1], [], "clean")
 
+    def test_resume_suppresses_stale_fix_on_unreviewed_new_head_while_preserving_same_head_fix(self):
+        self.init_pr(1, A, draft=False)
+        self.init_pr(2, A, draft=False)
+        self.cli("wake", "--actor", "coord")
+        with review.ledger() as db:
+            t1 = db.execute("select ticket from heads where pr=1 and sha=?", (A,)).fetchone()["ticket"]
+            t2 = db.execute("select ticket from heads where pr=2 and sha=?", (A,)).fetchone()["ticket"]
+        body = self.root / "actionable.txt"
+        body.write_text("Actionable findings\n\n[P1] Needs fix.")
+        for ticket in (t1, t2):
+            self.cli("begin", ticket)
+            self.cli("finish", ticket, "--body-file", str(body))
+        self.cli("pause", "1", "--actor", "coord", "--reason", "hold fix while moving head")
+        self.cli("pause", "2", "--actor", "coord", "--reason", "hold fix on same head")
+        self.cli("wake", "--actor", "coord")
+        self.assertFalse(any(d["reviewKey"].startswith(f"fix-pr-1-{A}") for d in self.deliveries))
+        self.assertFalse(any(d["reviewKey"].startswith(f"fix-pr-2-{A}") for d in self.deliveries))
+
+        # PR #1 advances to unreviewed B: resume + wake dispatches B and never delivers stale fix for A.
+        self.pulls[1]["head"]["sha"] = B
+        self.diffs[B] = [edit("docs/notes.md", "b1", "b2")]
+        self.cli("resume", "1", "--actor", "coord")
+        self.cli("wake", "--actor", "coord")
+        self.assertFalse(any(d["reviewKey"].startswith(f"fix-pr-1-{A}") for d in self.deliveries))
+        self.assertEqual(len(self.dispatches_for(1)), 2)
+        with review.ledger() as db:
+            self.assertEqual(db.execute("select routed from reviews where pr=1 and sha=?", (A,)).fetchone()["routed"], 1)
+
+        # PR #2 remains on live head A: resume + wake still delivers its deferred fix for A.
+        self.cli("resume", "2", "--actor", "coord")
+        self.cli("wake", "--actor", "coord")
+        self.assertTrue(any(d["reviewKey"].startswith(f"fix-pr-2-{A}") for d in self.deliveries))
+
+    def test_interrupted_old_posting_does_not_block_or_publish_after_move_and_preserves_current_head_recovery(self):
+        for pr in (1, 2, 3):
+            self.init_pr(pr, A, draft=False)
+        self.cli("wake", "--actor", "coord")
+        with review.ledger() as db:
+            t1 = db.execute("select ticket from heads where pr=1 and sha=?", (A,)).fetchone()["ticket"]
+            t2 = db.execute("select ticket from heads where pr=2 and sha=?", (A,)).fetchone()["ticket"]
+            t3 = db.execute("select ticket from heads where pr=3 and sha=?", (A,)).fetchone()["ticket"]
+        body = self.root / "interrupted.txt"
+        body.write_text("No findings\n\nInterrupted publish body.")
+
+        def fail_post(*args, body=None):
+            if "POST" in args:
+                raise OSError("post interrupted before marker")
+            return self.gh(*args, body=body)
+
+        with patch.object(review, "gh", side_effect=fail_post):
+            for ticket in (t1, t2, t3):
+                self.cli("begin", ticket)
+                with self.assertRaisesRegex(OSError, "post interrupted before marker"):
+                    self.cli("finish", ticket, "--body-file", str(body))
+        for pr in (1, 2, 3):
+            self.assertEqual(len(self.comments.get(pr, [])), 0)
+
+        # PR #1: interrupted posting A without marker, paused, moved to B -> resume supersedes A,
+        # wake dispatches B immediately, and recover refuses to resurrect obsolete A.
+        self.cli("pause", "1", "--actor", "coord", "--reason", "interrupted post moved head")
+        self.pulls[1]["head"]["sha"] = B
+        self.diffs[B] = [edit("docs/notes.md", "p1-a", "p1-b")]
+        self.cli("resume", "1", "--actor", "coord")
+        with review.ledger() as db:
+            row1 = db.execute("select state, body, ticket from heads where pr=1 and sha=?", (A,)).fetchone()
+            self.assertEqual((row1["state"], row1["body"], row1["ticket"]), ("superseded", None, None))
+        with self.assertRaisesRegex(ValueError, "no interrupted claim to recover"):
+            self.cli("recover", "1", A)
+        self.cli("wake", "--actor", "coord")
+        self.assertEqual(len(self.comments.get(1, [])), 0)
+        self.assertEqual(len(self.dispatches_for(1)), 2)
+
+        # PR #2: recover run on moved PR before resume also supersedes A cleanly instead of making it ready.
+        self.cli("pause", "2", "--actor", "coord", "--reason", "recover before resume on moved head")
+        self.pulls[2]["head"]["sha"] = B
+        self.diffs[B] = [edit("docs/notes.md", "p2-a", "p2-b")]
+        self.cli("recover", "2", A)
+        with review.ledger() as db:
+            row2 = db.execute("select state, body, ticket from heads where pr=2 and sha=?", (A,)).fetchone()
+            self.assertEqual((row2["state"], row2["body"], row2["ticket"]), ("superseded", None, None))
+        self.cli("resume", "2", "--actor", "coord")
+        self.cli("wake", "--actor", "coord")
+        self.assertEqual(len(self.comments.get(2, [])), 0)
+        self.assertEqual(len(self.dispatches_for(2)), 2)
+
+        # PR #3: interrupted posting on live current head A stays recoverable across pause/resume -> wake publishes A.
+        self.cli("pause", "3", "--actor", "coord", "--reason", "current head recovery preserved")
+        self.cli("resume", "3", "--actor", "coord")
+        with review.ledger() as db:
+            self.assertEqual(db.execute("select state from heads where pr=3 and sha=?", (A,)).fetchone()["state"], "posting")
+        self.cli("recover", "3", A)
+        self.cli("wake", "--actor", "coord")
+        self.assertEqual(len(self.comments.get(3, [])), 1)
+        self.assertIn(review.marker(A), self.comments[3][0]["body"])
+
 
 if __name__ == "__main__":
     unittest.main()

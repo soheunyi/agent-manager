@@ -463,9 +463,11 @@ def resume_pr(db, pr, actor, reason):
         comment = posted(pr, job["sha"])
         if comment:
             remember(db, job, comment)
-        elif live_sha and job["sha"] != live_sha and job["state"] in ("reserved", "running", "ready", "pending"):
-            db.execute("update heads set state='superseded', ticket=null where pr=? and sha=?", (pr, job["sha"]))
+        elif live_sha and job["sha"] != live_sha and job["state"] in ("reserved", "running", "posting", "ready", "pending"):
+            db.execute("update heads set state='superseded', body=null, ticket=null where pr=? and sha=?", (pr, job["sha"]))
     now_ms = int(time.time() * 1000)
+    for row in db.execute("select sha from reviews where pr=? and routed=0", (pr,)).fetchall():
+        db.execute("insert or replace into reconciled values(?,?)", (f"pause-superseded-fix-{pr}-{row['sha']}", now_ms))
     db.execute(
         """update pr_pauses set paused=0, actor=?, reason=?, updated_at_ms=?, revision=revision + 1
            where repo=? and pr=? and paused=1""",
@@ -899,11 +901,13 @@ def route(db, actor, review, live_sha=None):
     if hold and not escalate(db, actor, hold):
         return
     # A newer head can arrive while Main is deciding or reviews are paused. Never send
-    # a delayed automatic fix for a held head or an older head once a newer head is reviewed.
+    # a delayed automatic fix for a held head, a pause-deferred older head, or an older
+    # head once a newer head already has a recorded review verdict.
     superseded = live_sha and live_sha != sha and db.execute(
         "select 1 from round_holds where pr=? and sha=? and decision is not null "
-        "union all select 1 from reviews where pr=? and sha=? and result is not null",
-        (pr, sha, pr, live_sha)).fetchone()
+        "union all select 1 from reviews where pr=? and sha=? and result is not null "
+        "union all select 1 from reconciled where key=?",
+        (pr, sha, pr, live_sha, f"pause-superseded-fix-{pr}-{sha}")).fetchone()
     pending_fix = not clean and not paused and not hold and not superseded and outstanding(fix_key)
     if pending_notices or pending_fix:
         node, worker = origin_for(db, pr)
@@ -1322,6 +1326,11 @@ def main():
             comment = posted(args.pr, args.sha)
             if comment:
                 remember(db, job, comment)
+                return
+            live_sha = (api(f"repos/{REPO}/pulls/{args.pr}").get("head") or {}).get("sha")
+            if live_sha and args.sha != live_sha:
+                db.execute("update heads set state='superseded', body=null, ticket=null where pr=? and sha=?",
+                           (args.pr, args.sha))
                 return
             state = "ready" if job["body"] else "pending"
             db.execute("update heads set state=?, ticket=null where pr=? and sha=?", (state, args.pr, args.sha))
