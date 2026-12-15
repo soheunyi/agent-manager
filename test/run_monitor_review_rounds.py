@@ -2,6 +2,7 @@
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -11,7 +12,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugin/skills/agent-manager"))
 import pr_review as review
 
-BASE, A, B, C = (ch * 40 for ch in "fabc")
+BASE, BASE2, A, B, C, D = (ch * 40 for ch in "feabcd")
 
 
 def edit(path, before="old", after="new", **fields):
@@ -87,65 +88,174 @@ class RunMonitorReviewRoundsTests(unittest.TestCase):
         with patch.object(sys, "argv", ["pr_review.py", *args]):
             review.main()
 
-    def test_p3_followup_light_tier_incremental_diff_and_batch(self):
+    def init_pr1(self, head=A, files=None):
         self.pulls[1] = dict(number=1, user={"login": review.OWNER}, state="open", draft=False,
-                             head={"sha": A}, base={"sha": BASE}, mergeable=True, mergeable_state="clean")
-        self.diffs[A] = [edit("server/worker.ts", "const a = 1;", "const a = 2;")]
-
+                             head={"sha": head}, base={"sha": BASE}, mergeable=True, mergeable_state="clean")
+        self.diffs[head] = files or [edit("server/worker.ts", "const a = 1;", "const a = 2;")]
         with patch.object(review, "current_identity", return_value={
             "agent": {"id": "impl", "place": "worker"}, "workstream": {"id": "ws-1", "name": "Agent Manager"}, "idea": {"id": "src"},
         }):
             self.cli("attest", "codex", "1", "--idea", "src")
 
+    def finish_head(self, sha, body):
+        with review.ledger() as db:
+            ticket = db.execute("select ticket from heads where pr=1 and sha=?", (sha,)).fetchone()["ticket"]
+        self.cli("begin", ticket)
+        body_path = self.root / "rev.txt"
+        body_path.write_text(body)
+        self.cli("finish", ticket, "--body-file", str(body_path))
+        self.cli("wake", "--actor", "coord")
+
+    def test_consecutive_p3_followups_light_tier_incremental_diff_and_batch(self):
+        self.init_pr1(A)
+
         self.cli("wake", "--actor", "coord")
         self.assertIn("Review depth full", self.dispatches[0]["brief"])
-
-        with review.ledger() as db:
-            ticket_a = db.execute("select ticket from heads where pr=1 and sha=?", (A,)).fetchone()["ticket"]
-        self.cli("begin", ticket_a)
-        body_path = self.root / "rev.txt"
-        body_path.write_text("Actionable findings\n\n[P3] Minor naming nit in server/worker.ts:1.")
-        self.cli("finish", ticket_a, "--body-file", str(body_path))
-        self.cli("wake", "--actor", "coord")
+        self.finish_head(A, "Actionable findings\n\n[P3] Minor naming nit in server/worker.ts:1.")
 
         with review.ledger() as db:
             p3s = db.execute("select item from p3_items where pr=1 and sha=?", (A,)).fetchall()
             self.assertEqual([r["item"] for r in p3s], ["[P3] Minor naming nit in server/worker.ts:1."])
 
+        # First follow-up B (light, P3): incremental from A, anchored to verified full A
         self.pulls[1]["head"]["sha"] = B
         self.diffs[B] = [edit("server/worker.ts", "const a = 2;", "const a = 3;")]
         self.cli("wake", "--actor", "coord")
         self.assertIn(f"last reviewed head {A} to {B}", self.dispatches[1]["brief"])
         self.assertIn("Review depth light", self.dispatches[1]["brief"])
+        self.finish_head(B, "Actionable findings\n\n[P3] One remaining nit in server/worker.ts:1.")
 
-        with review.ledger() as db:
-            ticket_b = db.execute("select ticket from heads where pr=1 and sha=?", (B,)).fetchone()["ticket"]
-        self.cli("begin", ticket_b)
-        body_path.write_text("No findings\n\nFocused checks passed.")
-        self.cli("finish", ticket_b, "--body-file", str(body_path))
+        # Consecutive P3 follow-up C (light, clean) ALSO anchors back to verified full A and passes batch()
+        self.pulls[1]["head"]["sha"] = C
+        self.diffs[C] = [edit("server/worker.ts", "const a = 3;", "const a = 4;")]
         self.cli("wake", "--actor", "coord")
+        self.assertIn(f"last reviewed head {B} to {C}", self.dispatches[2]["brief"])
+        self.assertIn("Review depth light", self.dispatches[2]["brief"])
+        self.finish_head(C, "No findings\n\nFocused checks passed.")
 
         with review.ledger() as db:
             review.batch(db, "coord", [1], [], "clean")
         self.assertTrue(any("Merge batch" in d["text"] for d in self.deliveries.values()))
 
-    def test_round_3_cap_and_light_tier_classification(self):
-        self.assertEqual(review.classify_files([edit("docs/notes.md")])["depth"], "light")
-        self.assertEqual(review.classify_files([edit("config/worker-defaults.json")])["depth"], "light")
-        self.assertEqual(review.classify_files([edit("server/foo.ts", "// a", "// b")])["depth"], "light")
-        self.assertEqual(review.classify_files([edit("server/dispatch/runtime.ts", "// a", "// b")])["depth"], "full")
-        self.assertEqual(review.classify_files([edit("plugin/skills/relay/agents/openai.yaml", "a: 1", "a: 2")])["depth"], "full")
+    def test_p1_blocker_and_moved_base_require_full_three_dot_diff(self):
+        self.init_pr1(A)
+        self.cli("wake", "--actor", "coord")
+        self.finish_head(A, "Actionable findings\n\n[P1] Real bug in server/worker.ts:1.")
+
+        # Follow-up B after a P1 blocker must inspect three-dot diff from base (not incremental A..B)
+        self.pulls[1]["head"]["sha"] = B
+        self.diffs[B] = [edit("docs/notes.md", "old", "new")]
+        self.cli("wake", "--actor", "coord")
+        self.assertIn("inspect the three-dot diff from the given base", self.dispatches[1]["brief"])
+        self.assertNotIn(f"last reviewed head {A}", self.dispatches[1]["brief"])
+
+        # After an all-P3 full review, a moved PR base invalidates same_comparison and requires full three-dot diff
+        self.diffs[C] = [edit("server/worker.ts", "const a = 2;", "const a = 3;")]
+        self.pulls[1]["head"]["sha"] = C
+        self.finish_head(B, "Actionable findings\n\n[P3] Minor nit.")
+        # Pretend B was full verified review on BASE, then base moves to BASE2 for head C
+        with review.ledger() as db:
+            db.execute("update review_checks set depth='full' where pr=1 and sha=?", (B,))
+        self.pulls[1]["base"]["sha"] = BASE2
+        with patch.object(review, "same_comparison", side_effect=lambda old_base, new_base, sha: old_base == new_base):
+            self.cli("wake", "--actor", "coord")
+        self.assertIn("Review depth full", self.dispatches[2]["brief"])
+        self.assertIn("inspect the three-dot diff from the given base", self.dispatches[2]["brief"])
+
+    def test_prior_p3_never_downgrades_heavy_substantive_or_incomplete_diffs(self):
+        self.init_pr1(A)
+        self.cli("wake", "--actor", "coord")
+        self.finish_head(A, "Actionable findings\n\n[P3] Naming nit.")
+
+        # 1. Heavy path server/dispatch.ts must stay full
+        self.pulls[1]["head"]["sha"] = B
+        self.diffs[B] = [edit("server/dispatch.ts", "a();", "b();")]
+        self.cli("wake", "--actor", "coord")
+        self.assertIn("Review depth full", self.dispatches[-1]["brief"])
+        self.assertIn("inspect the three-dot diff from the given base", self.dispatches[-1]["brief"])
+
+        # 2. Truncated >=300-file comparison must stay full
+        self.pulls[1]["head"]["sha"] = C
+        self.diffs[C] = [edit(f"docs/f{i}.md") for i in range(300)]
+        self.cli("wake", "--actor", "coord")
+        self.assertIn("Review depth full", self.dispatches[-1]["brief"])
+
+        # 3. Incomplete/missing patch must stay full
+        self.pulls[1]["head"]["sha"] = D
+        self.diffs[D] = [dict(filename="server/worker.ts", status="modified", additions=1, deletions=1, changes=2, patch=None)]
+        self.cli("wake", "--actor", "coord")
+        self.assertIn("Review depth full", self.dispatches[-1]["brief"])
+
+    def test_batch_rejects_null_predecessor_digest_and_predecessor_drift(self):
+        self.init_pr1(A)
+        self.cli("wake", "--actor", "coord")
+        self.finish_head(A, "Actionable findings\n\n[P3] Minor nit.")
+
+        # Null digest (e.g. reconciled marker) cannot anchor a light follow-up
+        with review.ledger() as db:
+            db.execute("update review_checks set digest=null where pr=1 and sha=?", (A,))
+        self.pulls[1]["head"]["sha"] = B
+        self.diffs[B] = [edit("server/worker.ts", "const a = 2;", "const a = 3;")]
+        self.cli("wake", "--actor", "coord")
+        self.assertIn("Review depth full", self.dispatches[1]["brief"])
+        self.finish_head(B, "Actionable findings\n\n[P3] Minor nit 2.")
+
+        # Now B IS full with valid digest; dispatch light follow-up C anchored to B, then tamper B's digest before batch
+        self.pulls[1]["head"]["sha"] = C
+        self.diffs[C] = [edit("server/worker.ts", "const a = 3;", "const a = 4;")]
+        self.cli("wake", "--actor", "coord")
+        self.assertIn("Review depth light", self.dispatches[2]["brief"])
+        self.finish_head(C, "No findings\n\nAll good.")
 
         with review.ledger() as db:
+            db.execute("update review_checks set digest='stale-or-mismatched' where pr=1 and sha=?", (B,))
+            with self.assertRaisesRegex(ValueError, "needs a recorded full independent review"):
+                review.batch(db, "coord", [1], [], "clean")
+
+    def test_round_cap_ignores_env_overrides_and_requires_main_release(self):
+        # Production check_rounds ignores env overrides (both AM_REVIEW_MAX_ROUNDS=3 and malformed strings)
+        self.init_pr1(A)
+        with patch.dict(os.environ, {"AM_REVIEW_MAX_ROUNDS": "3"}):
+            self.cli("wake", "--actor", "coord")
+        self.finish_head(A, "Actionable findings\n\n[P1] Bug 1.")
+
+        self.pulls[1]["head"]["sha"] = B
+        self.diffs[B] = [edit("server/worker.ts", "const a = 2;", "const a = 3;")]
+        with patch.dict(os.environ, {"AM_REVIEW_MAX_ROUNDS": "not-an-int"}):
+            self.cli("wake", "--actor", "coord")
+        self.finish_head(B, "Actionable findings\n\n[P2] Bug 2.")
+
+        with review.ledger() as db:
+            hold = review.check_rounds(db, 1)
+            self.assertIsNotNone(hold)
+            self.assertEqual(hold["sha"], B)
+            with self.assertRaisesRegex(ValueError, "needs a recorded full|held|cannot merge"):
+                review.batch(db, "coord", [1], [], "clean")
+
+            # Main releases the hold explicitly via decision update (continue-round behavior)
+            db.execute("update round_holds set decision='continue' where pr=1 and sha=?", (B,))
+            self.assertIsNone(review.check_rounds(db, 1))
+
+        # Direct max_rounds=3 helper remains tested while default stays 2 per coordinator.md
+        with review.ledger() as db:
+            db.execute("delete from reviews")
+            db.execute("delete from round_holds")
             for sha, msg in [(A, "[P1] Bug 1"), (B, "[P2] Bug 2")]:
                 db.execute("insert into reviews(pr,sha,url,report,result) values(1,?,?,?,'actionable')",
                            (sha, "https://example.test/r", msg))
             self.assertIsNone(review.check_rounds(db, 1, max_rounds=3))
             db.execute("insert into reviews(pr,sha,url,report,result) values(1,?,?,?,'actionable')",
                        (C, "https://example.test/r", "[P1] Bug 3"))
-            hold = review.check_rounds(db, 1, max_rounds=3)
-            self.assertIsNotNone(hold)
-            self.assertEqual(hold["sha"], C)
+            hold3 = review.check_rounds(db, 1, max_rounds=3)
+            self.assertIsNotNone(hold3)
+            self.assertEqual(hold3["sha"], C)
+
+    def test_light_tier_classification_rules(self):
+        self.assertEqual(review.classify_files([edit("docs/notes.md")])["depth"], "light")
+        self.assertEqual(review.classify_files([edit("config/worker-defaults.json")])["depth"], "light")
+        self.assertEqual(review.classify_files([edit("server/foo.ts", "// a", "// b")])["depth"], "light")
+        self.assertEqual(review.classify_files([edit("server/dispatch/runtime.ts", "// a", "// b")])["depth"], "full")
+        self.assertEqual(review.classify_files([edit("plugin/skills/relay/agents/openai.yaml", "a: 1", "a: 2")])["depth"], "full")
 
 
 if __name__ == "__main__":

@@ -228,7 +228,7 @@ def last_reviewed_head(db, pr, exclude_sha=None):
 
 
 def check_rounds(db, pr, max_rounds=None):
-    cap = max_rounds if max_rounds is not None else int(os.environ.get("AM_REVIEW_MAX_ROUNDS", "2"))
+    cap = 2 if max_rounds is None else max_rounds
     prior = {}
     rows = db.execute("""select r.* from reviews r left join heads h using(pr,sha)
                          where r.pr=? and r.result='actionable' order by coalesce(h.rowid,r.rowid),r.rowid""", (pr,))
@@ -326,6 +326,8 @@ def ledger():
                     depth text not null, digest text, primary key(pr,sha));
                 create table if not exists p3_items(pr integer not null, sha text not null, item text not null,
                     recorded_at_ms integer not null, primary key(pr,sha,item));
+                create table if not exists p3_anchors(pr integer not null, sha text not null, anchor_sha text not null,
+                    anchor_digest text not null, primary key(pr,sha));
             """)
             yield db
 
@@ -460,12 +462,45 @@ def brief(pr, sha, base, ticket, depth, prev_sha=None):
     )
 
 
+def find_p3_anchor(db, pr, base, exclude_sha=None):
+    rows = db.execute("""select r.sha, r.result, r.report from reviews r left join heads h using(pr,sha)
+                         where r.pr=? order by coalesce(h.rowid,r.rowid) desc, r.rowid desc""", (pr,)).fetchall()
+    latest_prev = None
+    for row in rows:
+        if exclude_sha is not None and row["sha"] == exclude_sha:
+            continue
+        if latest_prev is None:
+            latest_prev = row["sha"]
+        if row["result"] != "actionable" or not all_p3_findings(row["report"] or ""):
+            return None
+        chk = db.execute("select * from review_checks where pr=? and sha=?", (pr, row["sha"])).fetchone()
+        if not chk or not chk["digest"]:
+            return None
+        cmt = posted(pr, row["sha"])
+        if not cmt or chk["digest"] != comment_digest(cmt["body"]):
+            return None
+        if chk["depth"] == "full":
+            if not same_comparison(chk["base"], base, row["sha"]):
+                return None
+            return row["sha"], chk["digest"], latest_prev
+    return None
+
+
 def apply_p3_followup_depth(db, job, info):
-    prev = last_reviewed_head(db, job["pr"], exclude_sha=job["sha"])
-    if prev and prev["result"] == "actionable" and all_p3_findings(prev["report"] or ""):
-        info = dict(info)
-        info["depth"] = "light"
-    return info
+    if info.get("heavy") or info.get("protected") or info.get("lines") is None:
+        return info
+    found = find_p3_anchor(db, job["pr"], job["base"], exclude_sha=job["sha"])
+    if not found:
+        return info
+    anchor_sha, anchor_digest, prev_sha = found
+    inc = inspect_diff(anchor_sha, job["sha"])
+    if inc.get("heavy") or inc.get("protected") or inc.get("lines") is None or inc["lines"] > 40:
+        return info
+    out = dict(info)
+    out["depth"] = "light"
+    out["p3_anchor"] = (anchor_sha, anchor_digest)
+    out["prev_sha"] = prev_sha
+    return out
 
 
 def dispatch(db, job, actor):
@@ -518,8 +553,7 @@ def reserve(db, actor, items):
         heavy = heavy or info["heavy"]
         ticket = token if len(items) == 1 else f"{token}.{pr}"
         claims.append((ticket, node, author, pr, sha))
-        prev = last_reviewed_head(db, pr, exclude_sha=sha)
-        briefs.append(brief(pr, sha, job["base"], ticket, info["depth"], prev_sha=prev["sha"] if prev else None))
+        briefs.append(brief(pr, sha, job["base"], ticket, info["depth"], prev_sha=info.get("prev_sha")))
     if len(owners) != 1 or len(authors) != 1:
         raise ValueError("separate incompatible authors or implementers to preserve reviewer independence")
     if len(items) > 1 and owners == {None} and authors != {"human"}:
@@ -537,6 +571,12 @@ def reserve(db, actor, items):
                 raise ValueError("unexpected review dispatch result or unresolved reservation; reconcile before retry")
             db.execute("insert or replace into review_checks(pr,sha,base,depth) values(?,?,?,?)",
                        (job["pr"], job["sha"], job["base"], info["depth"]))
+            if info.get("p3_anchor"):
+                anchor_sha, anchor_digest = info["p3_anchor"]
+                db.execute("insert or replace into p3_anchors(pr,sha,anchor_sha,anchor_digest) values(?,?,?,?)",
+                           (job["pr"], job["sha"], anchor_sha, anchor_digest))
+            else:
+                db.execute("delete from p3_anchors where pr=? and sha=?", (job["pr"], job["sha"]))
         db.commit()
     except Exception:
         db.rollback()
@@ -703,10 +743,10 @@ def verify_review(db, number, sha, base, depth, *, actor=None, confirmation=None
             raise ValueError(f"PR #{number} needs a review of the current comparison at {sha}")
         if depth == "light" or check["depth"] == "full":
             return rev["url"]
-        prev = last_reviewed_head(db, number, exclude_sha=sha)
-        if prev and prev["result"] == "actionable" and all_p3_findings(prev["report"] or ""):
-            prev_check = db.execute("select * from review_checks where pr=? and sha=?", (number, prev["sha"])).fetchone()
-            if prev_check and prev_check["depth"] == "full" and same_comparison(prev_check["base"], base, prev["sha"]):
+        bound = db.execute("select anchor_sha, anchor_digest from p3_anchors where pr=? and sha=?", (number, sha)).fetchone()
+        if bound and bound["anchor_digest"]:
+            found = find_p3_anchor(db, number, base, exclude_sha=sha)
+            if found and found[0] == bound["anchor_sha"] and found[1] == bound["anchor_digest"]:
                 return rev["url"]
     elif check is None and depth == "light":
         # Older public reviews have no depth receipt. Their exact-head clean verdict
