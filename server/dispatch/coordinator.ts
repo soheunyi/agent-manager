@@ -387,6 +387,7 @@ export class DispatchCoordinator {
     let replaceExisting: boolean;
     let isNewSlot: boolean;
     let confirm: ((agent: string) => void) | undefined;
+    let onUnusedShell: (() => void) | undefined;
     if (decision.action === "new-slot") {
       const created = await this.executor.splitWorkerPane({
         workstreamId: ctx.workstreamId,
@@ -396,7 +397,7 @@ export class DispatchCoordinator {
         tabLabel: WORKERS_TAB_LABEL,
       });
       paneId = typeof created === "string" ? created : created.paneId;
-      if (typeof created !== "string") confirm = created.confirm;
+      if (typeof created !== "string") ({ confirm, onUnusedShell } = created);
       replaceExisting = false;
       isNewSlot = true;
     } else {
@@ -446,6 +447,7 @@ export class DispatchCoordinator {
         label: ctx.request.label,
         replaceExisting,
         expectedOccupant,
+        ...(onUnusedShell && { onUnusedShell }),
         restore,
         provenance: "dispatch",
       });

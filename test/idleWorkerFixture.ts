@@ -103,6 +103,6 @@ export function fixture(cap = 6, sharedDispatch?: Parameters<typeof createDispat
     dispatchQueue: wsId => runtime.queuedDispatches(wsId),
     cancelQueuedDispatch: (wsId, id) => runtime.cancelQueuedDispatch(wsId, id),
   });
-  return { advance: (ms: number) => { now += ms; }, run, idleWorkers, registry, runtime, refresh, occupants, screens, ansi, history, promptAgent,
+  return { herdr, advance: (ms: number) => { now += ms; }, run, idleWorkers, registry, runtime, refresh, occupants, screens, ansi, history, promptAgent,
     resetPaneToShell, startAgent, newPanes, getAgent, ws, idea, snapshot, actor, actionCtx };
 }

@@ -508,11 +508,16 @@ export class DispatchRuntime {
     try { accepted = pool.reserveLocal(workstream, id, replacing); }
     catch { /* A busy ledger is unavailable capacity. No local effect yet. */ }
     if (!accepted) throw new SharedCapacityUnavailable();
-    return (agent: string) => {
+    const confirm = (agent: string) => {
       // Never turn a successful prompt into a retry because of an observation failure.
       try { if (pool.confirmLocal(workstream, id, replacing, agent)) return; } catch { /* preserve hold */ }
       console.warn("Reconcile shared worker reservation", workstream, id);
     };
+    const onUnusedShell = () => {
+      try { if (pool.releaseLocal(workstream, id, "confirmed-no-effect")) return; } catch { /* preserve hold */ }
+      console.warn("Reconcile unused shared worker reservation", workstream, id);
+    };
+    return { confirm, onUnusedShell };
   }
 
   private createExecutor(): DispatchExecutor {
@@ -521,7 +526,7 @@ export class DispatchRuntime {
       now: this.now,
       sharedCapacity: Boolean(this.deps.sharedDispatch),
       splitWorkerPane: async (input) => {
-        const confirm = this.admit(input.workstreamId, null);
+        const hold = this.admit(input.workstreamId, null);
         const res = await splitWorkerPaneInTab(this.deps.herdr, {
           workspaceId: input.workspaceId,
           workspaceName: input.workspaceName,
@@ -532,7 +537,7 @@ export class DispatchRuntime {
         });
         this.wsWorkspaceIds.set(input.workstreamId, res.workspaceId);
         this.inFlightPanes.add(res.paneId);
-        return { paneId: res.paneId, confirm };
+        return { paneId: res.paneId, ...hold };
       },
 
       notifyDropped: async (item, error) => {
@@ -585,7 +590,7 @@ export class DispatchRuntime {
             if (!id || !activeDispatchIds.has(id) || prevSnapIds.length !== 1 || prevSnapIds[0] !== id ||
                 liveRowId !== id || this.deps.registry.liveByPane(input.paneId)?.id !== id)
               throw new SharedCapacityUnavailable("replacement identity is not current");
-            confirm = this.admit(input.workstreamId, id);
+            confirm = this.admit(input.workstreamId, id)?.confirm;
           };
           const resetOpts: ResetPaneOptions = {
             onExitAttempt: async () => {
@@ -667,6 +672,7 @@ export class DispatchRuntime {
             this.verifyRestore(input.restore, input.ideaId);
           } catch (err) {
             this.releasePane(input.paneId); // still an unused shell
+            input.onUnusedShell?.();
             throw err;
           }
         }

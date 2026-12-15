@@ -142,6 +142,15 @@ export function createSharedDispatchPool(
     });
   }
 
+  // A worker proven for one launch cannot satisfy a different, overlapping hold,
+  // even after this one is retired. Future restores can still use its stable ID.
+  function excludeClaimedAgent(id: string, agent: string) {
+    db.prepare(`UPDATE dispatch_local_slots
+      SET prior_agents=json_insert(prior_agents,'$[#]',?)
+      WHERE released=0 AND id<>?
+        AND NOT EXISTS (SELECT 1 FROM json_each(prior_agents) WHERE value=?)`).run(agent, id, agent);
+  }
+
   // A successful prompt hands accounting to a newly visible registry row.
   // A hold that cannot be matched survives restart for explicit reconciliation.
   function confirmLocal(workstream: string, id: string, replacing: string | null, agent: string) {
@@ -150,13 +159,15 @@ export function createSharedDispatchPool(
       if (!uuid(agent) || !slots?.agents.has(agent)) return false;
       if (replacing !== null && (!uuid(replacing) || slots.agents.has(replacing) || slots.assigned.has(replacing)))
         return false;
-      return db.prepare(`
+      const confirmed = db.prepare(`
         UPDATE dispatch_local_slots SET released=1,agent=?,prior_agents='[]'
         WHERE id=? AND workstream=? AND released=0 AND agent IS ?
           AND (agent IS NULL OR EXISTS (SELECT 1 FROM json_each(prior_agents) WHERE value=agent))
           AND NOT EXISTS (SELECT 1 FROM json_each(prior_agents) WHERE value=?)
           AND NOT EXISTS (SELECT 1 FROM dispatch_local_slots other WHERE other.agent=? AND other.released=0)
       `).run(agent, id, workstream, replacing, agent, agent).changes === 1;
+      if (confirmed) excludeClaimedAgent(id, agent);
+      return confirmed;
     });
   }
 
@@ -165,7 +176,7 @@ export function createSharedDispatchPool(
   function bindLocal(workstream: string, id: string, agent: string) {
     return write(workstream, id, () => {
       if (!uuid(agent) || !localSlots(workstream, observe(workstream))?.agents.has(agent)) return false;
-      return (
+      const bound = (
         db
           .prepare(
             `UPDATE dispatch_local_slots SET agent=?
@@ -175,6 +186,8 @@ export function createSharedDispatchPool(
           )
           .run(agent, id, workstream, agent, agent, agent, id).changes === 1
       );
+      if (bound) excludeClaimedAgent(id, agent);
+      return bound;
     });
   }
 
@@ -182,13 +195,19 @@ export function createSharedDispatchPool(
     return write(workstream, id, () => {
       if (proof !== "confirmed-stopped" && proof !== "confirmed-no-effect") return false;
       const hold = db
-        .prepare("SELECT agent FROM dispatch_local_slots WHERE id=? AND workstream=? AND released=0")
+        .prepare("SELECT agent,prior_agents FROM dispatch_local_slots WHERE id=? AND workstream=? AND released=0")
         .get(id, workstream);
       if (!hold) return false;
       if (typeof hold.agent === "string") {
         const slots = localSlots(workstream, observe(workstream));
-        if (proof !== "confirmed-stopped" || !slots || slots.agents.has(hold.agent) || slots.assigned.has(hold.agent))
-          return false;
+        if (!slots) return false;
+        const replacement = JSON.parse(String(hold.prior_agents)).includes(hold.agent);
+        if (proof === "confirmed-no-effect") {
+          // Only the verified predecessor may still be present. A newly bound
+          // worker can never be released on the basis of a failed exit.
+          if (!replacement || !slots.agents.has(hold.agent)) return false;
+        } else if (slots.agents.has(hold.agent) || slots.assigned.has(hold.agent)) return false;
+        if (!replacement) excludeClaimedAgent(id, hold.agent);
       }
       db.prepare("UPDATE dispatch_local_slots SET released=1,prior_agents='[]' WHERE id=?").run(id);
       return true;

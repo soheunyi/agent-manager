@@ -185,3 +185,108 @@ it("rejects a registry as ownership storage before adding any tables", async () 
   expect(() => fixture(6, { ledger, current: w.current })).toThrow(/separate ownership ledger/);
   expect(ledger.prepare("SELECT 1 FROM sqlite_schema WHERE name='dispatch_approvals'").get()).toBeUndefined();
 });
+
+it("cannot confirm or bind overlapping holds using the same worker, even across connections", async () => {
+  const w = await setup();
+  const first = randomUUID();
+  expect(w.local.reserveLocal(w.ws.id, first)).toBe(true);
+  await w.idleWorkers(1);
+  const agent = w.registry.liveByPane("w1:p1")!.id;
+  expect(w.other.confirmLocal(w.ws.id, first, null, agent)).toBe(false);
+  expect(w.other.bindLocal(w.ws.id, first, agent)).toBe(false);
+  expect(w.holds()).toMatchObject([{ id: first }]);
+  w.reserve(4);
+  const g = w.task();
+  expect(() => w.other.authority.reserve(g)).toThrow(/stale dispatch/);
+  expect(w.local.releaseLocal(w.ws.id, first, "confirmed-no-effect")).toBe(true);
+  expect(w.other.authority.reserve(g)).toBe("reserved");
+});
+
+it("allows a verified no-effect exit to be reconciled while the predecessor is still live", async () => {
+  const w = await setup();
+  await w.idleWorkers(1);
+  const old = w.registry.liveByPane("w1:p1")!.id;
+  w.resetPaneToShell.mockImplementationOnce(async (_pane, options) => {
+    await options!.onExitAttempt!();
+    await options!.onExitAttempt!();
+  });
+  await expect(w.run("uncertain")).rejects.toThrow("Unconfirmed previous worker exit");
+  expect(w.startAgent).not.toHaveBeenCalled();
+  const id = String(w.holds()[0]!.id);
+  expect(w.local.releaseLocal(w.ws.id, id, "confirmed-stopped")).toBe(false);
+  const health = w.snapshot.health;
+  w.snapshot.health = [];
+  expect(w.local.releaseLocal(w.ws.id, id, "confirmed-no-effect")).toBe(false);
+  w.snapshot.health = health;
+  expect(w.local.releaseLocal(w.ws.id, id, "confirmed-no-effect")).toBe(true);
+  w.runtime.coordinator.release(w.ws.id, "w1:p1");
+  expect(w.other.reserveLocal(w.ws.id, randomUUID(), old)).toBe(true);
+});
+
+it("drains remaining work after cancellation of the first two capacity waits", async () => {
+  const w = await setup();
+  const grants = w.reserve(6);
+  for (const name of ["a","b","c"]) await expect(w.run(name)).resolves.toMatchObject({ queued: true });
+  for (const item of w.runtime.queue.list().slice(0, 2)) w.runtime.cancelQueuedDispatch(w.ws.id, item.id);
+  w.cancel(grants[0]!);
+  await w.runtime.onRecoveryRefresh(w.snapshot);
+  expect(w.promptAgent).toHaveBeenCalledOnce();
+  expect(w.promptAgent.mock.calls[0]![1]).toContain("Brief for c");
+  expect(w.runtime.queue.size()).toBe(0);
+});
+
+it("reuses a warm session without an additional hold at the shared cap", async () => {
+  const w = await setup();
+  await w.idleWorkers(1);
+  w.reserve(5);
+  const followUp = w.registry.liveByPane("w1:p1")!.id;
+  const reserve = vi.spyOn(w.local, "reserveLocal");
+  await expect(w.run("follow", { followUp })).resolves.toMatchObject({ decision: "reuse-chat" });
+  expect(reserve).not.toHaveBeenCalled();
+  expect(w.startAgent).not.toHaveBeenCalled();
+  expect(w.promptAgent).toHaveBeenCalledOnce();
+});
+
+it("reserves a replacement even when the previous pane is already a shell", async () => {
+  const w = await setup();
+  await w.idleWorkers(1);
+  w.reserve(5);
+  w.resetPaneToShell.mockImplementationOnce(async pane => { w.occupants.delete(pane); });
+  const reserve = vi.spyOn(w.local, "reserveLocal");
+  await expect(w.run("shell")).resolves.toMatchObject({ decision: "fresh-session" });
+  expect(reserve).toHaveBeenCalledOnce();
+  expect(w.holds()).toEqual([]);
+});
+
+it.each([true,false])("reconciles a restore reservation after split, conflict=%s", async conflict => {
+  const w = await setup();
+  await w.idleWorkers(1);
+  const old = w.registry.liveByPane("w1:p1")!.id;
+  const session = w.occupants.get("w1:p1")!.agent_session!.value;
+  w.occupants.clear();
+  await w.refresh();
+  const source = w.snapshot.agents.find(a => a.id === old)!;
+  expect(source.stopped).toBeTruthy();
+  const list = w.herdr.listPanes;
+  vi.spyOn(w.herdr, "listPanes").mockImplementationOnce(async () => {
+    expect(w.holds()).toHaveLength(1);
+    if (conflict) source.ideaId = randomUUID();
+    return list();
+  });
+  const start = w.startAgent.getMockImplementation()!;
+  w.startAgent.mockImplementationOnce(async (...args) => {
+    await start(...args);
+    w.occupants.get(args[0])!.agent_session = { value: session };
+  });
+  const restore = w.run("restore", { followUp: old });
+  if (conflict) {
+    await expect(restore).rejects.toMatchObject({code:"restore_conflict"});
+    expect(w.startAgent).not.toHaveBeenCalled();
+    expect(w.runtime.coordinator.reservations()).toHaveLength(0);
+  } else {
+    await expect(restore).resolves.toMatchObject({ decision: "new-slot" });
+    expect(w.promptAgent).toHaveBeenCalledOnce();
+  }
+  expect(w.herdr.listPanes).toHaveBeenCalled();
+  expect(w.holds()).toEqual([]);
+});
