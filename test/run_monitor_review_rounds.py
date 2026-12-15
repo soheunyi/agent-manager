@@ -73,10 +73,10 @@ class RunMonitorReviewRoundsTests(unittest.TestCase):
         if op == "health":
             return dict(workstream=ws, workers=[], problems=[], prReviewWake=True)
         if op == "list":
-            return dict(workstream=ws, agents=[
+            return dict(workstream=ws, ideas=[dict(id="src")], agents=[
                 dict(id="main", place="main", idea=None, reach={"via": "queue"}),
                 dict(id="owner", place="idea", idea="src", reach={"via": "queue"}),
-                dict(id="impl", place="worker", idea="src", reach={"via": "herdr"}),
+                dict(id="impl", place="worker", idea="src", kind="codex", reach={"via": "herdr"}),
             ])
         if op == "dispatch":
             self.dispatches.append(fields)
@@ -98,6 +98,7 @@ class RunMonitorReviewRoundsTests(unittest.TestCase):
             "agent": {"id": "impl", "place": "worker"}, "workstream": {"id": "ws-1", "name": "Agent Manager"}, "idea": {"id": "src"},
         }):
             self.cli("attest", "codex", "1", "--idea", "src")
+        self.cli("resolve", "--actor", "coord", "1", "--idea", "src", "--implementer", "impl")
 
     def finish_head(self, sha, body):
         with review.ledger() as db:
@@ -122,6 +123,14 @@ class RunMonitorReviewRoundsTests(unittest.TestCase):
         self.assertIn(f"last reviewed head {A} to {B} ({A}..{B})", self.dispatches[1]["brief"])
         self.assertIn("Review depth full", self.dispatches[1]["brief"])
         self.finish_head(B, "Actionable findings\n\n[P3] One remaining nit in server/worker.ts:1.")
+        # First P3 sends fix-pr-1-A; repeat all-P3 round B avoids automatic fix-pr-1-B while staying actionable
+        self.assertIn(f"fix-pr-1-{A}", self.deliveries)
+        self.assertNotIn(f"fix-pr-1-{B}", self.deliveries)
+        with review.ledger() as db:
+            with self.assertRaisesRegex(ValueError, "clean independent review"):
+                review.batch(db, "coord", [1], [], "clean")
+            open_p3 = db.execute("select sha, item from p3_items where pr=1 and resolved_at_ms is null").fetchall()
+            self.assertEqual([(r["sha"], r["item"]) for r in open_p3], [(B, "[P3] One remaining nit in server/worker.ts:1.")])
 
         # Follow-up C after P3 B also stays Review depth full with B..C incremental diff and passes batch()
         self.pulls[1]["head"]["sha"] = C
@@ -132,6 +141,8 @@ class RunMonitorReviewRoundsTests(unittest.TestCase):
         self.finish_head(C, "No findings\n\nFull checks passed.")
 
         with review.ledger() as db:
+            remaining = db.execute("select count(*) from p3_items where pr=1 and resolved_at_ms is null").fetchone()[0]
+            self.assertEqual(remaining, 0)
             review.batch(db, "coord", [1], [], "clean")
         self.assertTrue(any("Merge batch" in d["text"] for d in self.deliveries.values()))
 
@@ -276,6 +287,50 @@ class RunMonitorReviewRoundsTests(unittest.TestCase):
         self.assertEqual(review.classify_files([edit("server/foo.ts", "// a", "// b")])["depth"], "light")
         self.assertEqual(review.classify_files([edit("server/dispatch/runtime.ts", "// a", "// b")])["depth"], "full")
         self.assertEqual(review.classify_files([edit("plugin/skills/relay/agents/openai.yaml", "a: 1", "a: 2")])["depth"], "full")
+
+    def test_unstable_base_merge_base_fallback_and_batch_chain_recheck(self):
+        # 1. If base merge-base at B differs from A even with same base string, dispatch falls back to whole comparison.
+        self.init_pr1(A)
+        self.cli("wake", "--actor", "coord")
+        self.finish_head(A, "Actionable findings\n\n[P3] Nit 1.")
+
+        self.pulls[1]["head"]["sha"] = B
+        self.diffs[B] = [edit("server/worker.ts", "const a = 2;", "const a = 3;")]
+        self.merge_bases[(BASE, A)] = BASE
+        self.merge_bases[(BASE, B)] = D
+        self.cli("wake", "--actor", "coord")
+        self.assertIn("inspect the three-dot diff from the given base", self.dispatches[-1]["brief"])
+        with review.ledger() as db:
+            self.assertIsNone(db.execute("select 1 from incremental_chains where pr=1 and sha=?", (B,)).fetchone())
+        del self.merge_bases[(BASE, A)]
+        del self.merge_bases[(BASE, B)]
+        self.finish_head(B, "Actionable findings\n\n[P3] Nit 2.")
+
+        # 2. Authorize incremental review for C anchored cleanly to B, then verify batch() catches chain invalidation.
+        self.pulls[1]["head"]["sha"] = C
+        self.diffs[C] = [edit("server/worker.ts", "const a = 3;", "const a = 4;")]
+        self.cli("wake", "--actor", "coord")
+        self.assertIn(f"last reviewed head {B} to {C} ({B}..{C})", self.dispatches[-1]["brief"])
+        self.finish_head(C, "No findings\n\nChecks passed.")
+
+        # Diverged base at batch() time rejects the incremental clean C verdict
+        self.merge_bases[(BASE, C)] = D
+        with review.ledger() as db:
+            with self.assertRaisesRegex(ValueError, "whole-comparison review"):
+                review.batch(db, "coord", [1], [], "clean")
+        del self.merge_bases[(BASE, C)]
+
+        # Tampered predecessor comment digest on B rejects C at batch() time too
+        saved_body = self.comments[1][1]["body"]
+        self.comments[1][1]["body"] = saved_body + " tampered"
+        with review.ledger() as db:
+            with self.assertRaisesRegex(ValueError, "whole-comparison review"):
+                review.batch(db, "coord", [1], [], "clean")
+        self.comments[1][1]["body"] = saved_body
+
+        # Unmodified verified chain passes batch() cleanly
+        with review.ledger() as db:
+            review.batch(db, "coord", [1], [], "clean")
 
 
 if __name__ == "__main__":

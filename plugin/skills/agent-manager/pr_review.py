@@ -315,6 +315,13 @@ def ledger():
                     digest text not null, note text not null, primary key(pr,sha));
                 create table if not exists review_checks(pr integer, sha text, base text not null,
                     depth text not null, digest text, primary key(pr,sha));
+                create table if not exists incremental_chains(
+                    pr integer, sha text, prev_sha text not null, prev_digest text not null,
+                    anchor_sha text not null, anchor_digest text not null, primary key(pr,sha));
+                create table if not exists p3_items(
+                    pr integer, sha text, item_key text, item text not null,
+                    recorded_at_ms integer not null, resolved_at_ms integer,
+                    primary key(pr,sha,item_key));
             """)
             yield db
 
@@ -449,28 +456,55 @@ def brief(pr, sha, base, ticket, depth, prev_sha=None):
     )
 
 
-def incremental_prev_head(db, pr, base, exclude_sha=None):
-    """Return latest reviewed head eligible for B..sha incremental brief when anchored to a same-base full review."""
+def merge_base_sha(left, right):
+    mb = gh("api", "--hostname", "github.com", f"repos/{REPO}/compare/{left}...{right}",
+            "--jq", ".merge_base_commit.sha")
+    if not SHA.fullmatch(mb):
+        raise ValueError(f"invalid merge base for {left}...{right}")
+    return mb
+
+
+def stable_base_comparison(base, prev_sha, sha):
+    return merge_base_sha(base, prev_sha) == merge_base_sha(base, sha)
+
+
+def verified_predecessor_chain(db, pr, base, *, exclude_sha=None, target_sha=None):
+    """Return latest predecessor chain anchored to a verified same-base whole-comparison full review."""
     rows = db.execute("""select r.sha, r.result, r.report from reviews r left join heads h using(pr,sha)
                          where r.pr=? order by coalesce(h.rowid,r.rowid) desc, r.rowid desc""", (pr,)).fetchall()
-    latest_prev = None
+    seen_target = target_sha is None
+    latest = None
+    expected_prev = None
+    steps = []
     for row in rows:
-        if exclude_sha is not None and row["sha"] == exclude_sha:
+        sha = row["sha"]
+        if not seen_target:
+            if sha == target_sha:
+                seen_target = True
             continue
-        if latest_prev is None:
-            latest_prev = row["sha"]
+        if exclude_sha is not None and sha == exclude_sha:
+            continue
         if row["result"] != "actionable" or not all_p3_findings(row["report"] or ""):
             return None
-        chk = db.execute("select * from review_checks where pr=? and sha=?", (pr, row["sha"])).fetchone()
+        chk = db.execute("select * from review_checks where pr=? and sha=?", (pr, sha)).fetchone()
         if not chk or not chk["digest"]:
             return None
-        cmt = posted(pr, row["sha"])
-        if not cmt or chk["digest"] != comment_digest(cmt["body"]):
+        cmt = posted(pr, sha)
+        if not cmt or chk["digest"] != comment_digest(cmt["body"]) or not same_comparison(chk["base"], base, sha):
             return None
-        if chk["depth"] == "full":
-            if not same_comparison(chk["base"], base, row["sha"]):
+        if expected_prev is not None and (expected_prev[0] != sha or expected_prev[1] != chk["digest"]):
+            return None
+        if latest is None:
+            latest = (sha, chk["digest"])
+        link = db.execute("select * from incremental_chains where pr=? and sha=?", (pr, sha)).fetchone()
+        if link is None:
+            if chk["depth"] != "full":
                 return None
-            return latest_prev
+            if any(step["anchor_sha"] != sha or step["anchor_digest"] != chk["digest"] for step in steps):
+                return None
+            return dict(prev_sha=latest[0], prev_digest=latest[1], anchor_sha=sha, anchor_digest=chk["digest"])
+        steps.append(link)
+        expected_prev = (link["prev_sha"], link["prev_digest"])
     return None
 
 
@@ -493,17 +527,18 @@ def dispatch(db, job, actor):
     # On transport failure let wake keep this ticket pending. A missing
     # comparison cannot establish that a light-tier reviewer is sufficient.
     base_info = compare_info(job["base"], job["sha"])
-    prev_sha = incremental_prev_head(db, job["pr"], job["base"], exclude_sha=job["sha"])
-    if not prev_sha or base_info.get("heavy") or base_info.get("protected") or base_info.get("lines") is None:
+    chain = verified_predecessor_chain(db, job["pr"], job["base"], exclude_sha=job["sha"])
+    if not chain or base_info.get("heavy") or base_info.get("protected") or base_info.get("lines") is None:
         reserve(db, actor, [(job, base_info)])
         return
 
-    # Verify prev_sha is an ancestor of job["sha"] so compare matches exact B..C,
-    # then derive size and depth from that exact B..C diff while preserving #132 fail-closed.
+    # Verify a stable base merge-base at both heads and prev_sha ancestry so B..C is exact.
+    prev_sha = chain["prev_sha"]
     try:
-        mb = gh("api", "--hostname", "github.com",
-                f"repos/{REPO}/compare/{prev_sha}...{job['sha']}",
-                "--jq", ".merge_base_commit.sha")
+        if not stable_base_comparison(job["base"], prev_sha, job["sha"]):
+            reserve(db, actor, [(job, base_info)])
+            return
+        mb = merge_base_sha(prev_sha, job["sha"])
     except (ValueError, OSError, subprocess.SubprocessError):
         reserve(db, actor, [(job, {
             **base_info,
@@ -535,6 +570,7 @@ def dispatch(db, job, actor):
     merged = dict(inc_info)
     merged["depth"] = "full" if base_info["depth"] == "full" or inc_info["depth"] == "full" else "light"
     merged["prev_sha"] = prev_sha
+    merged["chain"] = chain
     reserve(db, actor, [(job, merged)])
 
 
@@ -587,6 +623,17 @@ def reserve(db, actor, items):
                 raise ValueError("unexpected review dispatch result or unresolved reservation; reconcile before retry")
             db.execute("insert or replace into review_checks(pr,sha,base,depth) values(?,?,?,?)",
                        (job["pr"], job["sha"], job["base"], info["depth"]))
+            chain = info.get("chain")
+            if chain:
+                db.execute(
+                    """insert or replace into incremental_chains(
+                           pr,sha,prev_sha,prev_digest,anchor_sha,anchor_digest)
+                       values(?,?,?,?,?,?)""",
+                    (job["pr"], job["sha"], chain["prev_sha"], chain["prev_digest"],
+                     chain["anchor_sha"], chain["anchor_digest"]),
+                )
+            else:
+                db.execute("delete from incremental_chains where pr=? and sha=?", (job["pr"], job["sha"]))
         db.commit()
     except Exception:
         db.rollback()
@@ -751,6 +798,22 @@ def verify_review(db, number, sha, base, depth, *, actor=None, confirmation=None
     if check and check["digest"] == comment_digest(comment["body"]):
         if not same_comparison(check["base"], base, sha):
             raise ValueError(f"PR #{number} needs a review of the current comparison at {sha}")
+        chain = db.execute("select * from incremental_chains where pr=? and sha=?", (number, sha)).fetchone()
+        if chain:
+            verified = verified_predecessor_chain(db, number, base, target_sha=sha)
+            if (not verified
+                    or verified["prev_sha"] != chain["prev_sha"]
+                    or verified["prev_digest"] != chain["prev_digest"]
+                    or verified["anchor_sha"] != chain["anchor_sha"]
+                    or verified["anchor_digest"] != chain["anchor_digest"]):
+                raise ValueError(f"PR #{number} needs a whole-comparison review at {sha}")
+            try:
+                mb_ok = (merge_base_sha(chain["prev_sha"], sha) == chain["prev_sha"]
+                         and stable_base_comparison(base, chain["prev_sha"], sha))
+            except (ValueError, OSError, subprocess.SubprocessError) as exc:
+                raise ValueError(f"PR #{number} needs a verified whole-comparison review at {sha}") from exc
+            if not mb_ok:
+                raise ValueError(f"PR #{number} needs a whole-comparison review at {sha}")
         if depth == "light" or check["depth"] == "full":
             return rev["url"]
     elif check is None and depth == "light":
@@ -843,6 +906,25 @@ def escalate(db, actor, hold):
                      f"Stop fixes and reviews for #{pr} at {sha}. Scope decision before another round: {hold['reason']}")
 
 
+def track_p3_items(db, pr, sha, report, clean):
+    now_ms = int(time.time() * 1000)
+    if clean:
+        db.execute("update p3_items set resolved_at_ms=? where pr=? and resolved_at_ms is null", (now_ms, pr))
+        return
+    p3 = {key: line for key, (level, line) in findings(report or "").items() if level == 3}
+    for row in db.execute("select sha, item_key from p3_items where pr=? and sha!=? and resolved_at_ms is null",
+                          (pr, sha)).fetchall():
+        if row["item_key"] not in p3:
+            db.execute("update p3_items set resolved_at_ms=? where pr=? and sha=? and item_key=?",
+                       (now_ms, pr, row["sha"], row["item_key"]))
+    for key, line in p3.items():
+        db.execute(
+            """insert into p3_items(pr,sha,item_key,item,recorded_at_ms,resolved_at_ms) values(?,?,?,?,?,null)
+               on conflict(pr,sha,item_key) do update set item=excluded.item, resolved_at_ms=null""",
+            (pr, sha, key, line, now_ms),
+        )
+
+
 def route(db, actor, review, live_sha=None):
     pr, sha = review["pr"], review["sha"]
     prefix = f"PR #{pr} reviewed at {sha}\n{review['url']}"
@@ -851,6 +933,7 @@ def route(db, actor, review, live_sha=None):
         return
     clean = review["result"] == "clean"
     report = review["report"] or "Review text missing; reconcile the public comment."
+    track_p3_items(db, pr, sha, report, clean)
     # Message limit is 20k UTF-16 units. Keep every finding, even on older long reports.
     notices = [(f"notice-pr-{pr}-{sha}-{offset // 8000 + 1}", report[offset:offset+8000])
                for offset in range(0, len(report), 8000)]
@@ -867,7 +950,10 @@ def route(db, actor, review, live_sha=None):
     # automatic fix for a held head after it has been superseded.
     superseded = live_sha and live_sha != sha and db.execute(
         "select 1 from round_holds where pr=? and sha=? and decision is not null", (pr, sha)).fetchone()
-    pending_fix = not clean and not hold and not superseded and outstanding(fix_key)
+    # Keep P3 verdicts actionable (never clean), while avoiding automatic fix loops on repeat P3-only rounds.
+    has_prior_review = db.execute("select 1 from reviews where pr=? and sha!=? limit 1", (pr, sha)).fetchone() is not None
+    p3_tracked_only = not clean and has_prior_review and all_p3_findings(report)
+    pending_fix = not clean and not hold and not superseded and not p3_tracked_only and outstanding(fix_key)
     if pending_notices or pending_fix:
         node, worker = origin_for(db, pr)
         if not node:
@@ -881,6 +967,8 @@ def route(db, actor, review, live_sha=None):
             print(f"{prefix}: resolve the {target_desc}", file=sys.stderr)
             return
         disposition = "No findings." if clean else "Actionable findings. The coordinator handles the fix assignment."
+        if p3_tracked_only:
+            disposition = "All-P3 follow-up tracked separately; no automatic fix loop dispatched."
         if hold:
             disposition = "Fixes and further reviews held for Main's scope decision."
         for key, chunk in pending_notices:
@@ -897,7 +985,7 @@ def route(db, actor, review, live_sha=None):
                 "for independent review. Only Main merges after Soheun approves.")
         if not deliver(db, actor, node, target["id"], fix_key, task, review["url"]):
             return
-    if clean or superseded or not outstanding(fix_key):
+    if clean or superseded or p3_tracked_only or not outstanding(fix_key):
         db.execute("update reviews set routed=1 where pr=? and sha=?", (pr, sha))
 
 
@@ -1048,10 +1136,14 @@ def status(show_verdicts=False, plan=False):
             if plan:
                 info = inspect_diff((p.get("base") or {}).get("sha"), sha)
                 held = one("select sha from round_holds where pr=? and decision is null", (n,))
-                entries.append(dict(pr=n, sha=sha, held=bool(held), verdict=rev and rev["result"], **info))
+                p3_row = one("select count(*) as n from p3_items where pr=? and resolved_at_ms is null", (n,))
+                entries.append(dict(pr=n, sha=sha, held=bool(held), verdict=rev and rev["result"],
+                                    openP3Items=p3_row["n"] if p3_row else 0, **info))
             if rev:
                 if show_verdicts:
-                    print(f"PR #{n} {sha}: {rev['result'] or 'unclassified'}")
+                    p3_row = one("select count(*) as n from p3_items where pr=? and resolved_at_ms is null", (n,))
+                    p3_note = f" (open P3 items: {p3_row['n']})" if p3_row and p3_row["n"] else ""
+                    print(f"PR #{n} {sha}: {rev['result'] or 'unclassified'}{p3_note}")
                 continue
             head = one("select state from heads where pr=? and sha=?", (n, sha))
             waiting.append(f"PR #{n} {sha}: {head['state'] if head else 'not enrolled'}")
