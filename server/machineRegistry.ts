@@ -51,10 +51,11 @@ function conflict(): never {
 
 // Each positive pane observation displaces only a verified previous occupant.
 // Being displaced is not proof of exit. Keep the session ID and every link.
-function detachOccupant(db: DatabaseSync, machine: string, report: HubAgent, received: number) {
+function detachOccupant(db: DatabaseSync, machine: string, report: HubAgent, received: number, directory: boolean) {
+  const prefix = directory ? "main.directory_" : "";
   const rows = db
     .prepare(
-      `SELECT id, kind, agent_session, last_seen_at FROM agents
+      `SELECT id, kind, agent_session, last_seen_at FROM ${prefix}agents
     WHERE machine=? AND source='herdr' AND pane_id=? AND ended_at IS NULL LIMIT 2`,
     )
     .all(machine, report.pane);
@@ -69,18 +70,19 @@ function detachOccupant(db: DatabaseSync, machine: string, report: HubAgent, rec
   )
     conflict();
   const previous = { ...report, provider: old.kind, session: old.agent_session };
-  if (typeof old.id !== "string" || matchReportIdentity(db, machine, previous) !== old.id) conflict();
-  db.prepare("UPDATE agents SET pane_id=NULL WHERE id=? AND machine=?").run(old.id, machine);
+  if (typeof old.id !== "string" || matchReportIdentity(db, machine, previous, directory) !== old.id) conflict();
+  db.prepare(`UPDATE ${prefix}agents SET pane_id=NULL WHERE id=? AND machine=?`).run(old.id, machine);
 }
 
-function record(db: DatabaseSync, machine: string, received: number, report: HubAgent) {
+function record(db: DatabaseSync, machine: string, received: number, report: HubAgent, directory: boolean) {
+  const prefix = directory ? "main.directory_" : "";
   const { desktop, product, native } = identity(report);
   const key = machineKey(machine, native);
   const previous = db
     .prepare(
       `SELECT a.id,a.machine,a.source,a.external_id,a.product,a.kind,a.agent_session,a.pane_id,
       a.session_unknown,a.last_seen_at,a.ended_at,k.local_key,k.machine AS mapped_machine
-    FROM hub_agent_keys k JOIN agents a ON k.agent_id=a.id WHERE k.global_key=?`,
+    FROM ${prefix}hub_agent_keys k JOIN ${prefix}agents a ON k.agent_id=a.id WHERE k.global_key=?`,
     )
     .get(key);
   const source = desktop ? report.provider : "herdr";
@@ -113,10 +115,10 @@ function record(db: DatabaseSync, machine: string, received: number, report: Hub
     if (
       !previous ||
       previous.pane_id !== pane ||
-      (previous.ended_at === null && matchReportIdentity(db, machine, { ...report, status: "idle" }) !== id)
+      (previous.ended_at === null && matchReportIdentity(db, machine, { ...report, status: "idle" }, directory) !== id)
     )
       conflict();
-    db.prepare("UPDATE agents SET ended_at=coalesce(ended_at,?),last_seen_at=? WHERE id=? AND machine=?").run(
+    db.prepare(`UPDATE ${prefix}agents SET ended_at=coalesce(ended_at,?),last_seen_at=? WHERE id=? AND machine=?`).run(
       received,
       received,
       id,
@@ -130,43 +132,42 @@ function record(db: DatabaseSync, machine: string, received: number, report: Hub
         previous.ended_at === null &&
         previous.pane_id !== null &&
         (typeof previous.pane_id !== "string" ||
-          matchReportIdentity(db, machine, { ...report, pane: previous.pane_id }) !== id)
+          matchReportIdentity(db, machine, { ...report, pane: previous.pane_id }, directory) !== id)
       )
         conflict();
-      detachOccupant(db, machine, report, received);
+      detachOccupant(db, machine, report, received, directory);
     }
     if (!previous) {
       db.prepare(
-        `INSERT INTO agents(id,machine,source,kind,product,external_id,agent_session,pane_id,created_at,last_seen_at)
+        `INSERT INTO ${prefix}agents(id,machine,source,kind,product,external_id,agent_session,pane_id,created_at,last_seen_at)
         VALUES(?,?,?,?,?,?,?,?,?,?)`,
       ).run(id, machine, source, kind, product, external, session, pane, received, received);
-      db.prepare("INSERT INTO hub_agent_keys(agent_id,machine,local_key,global_key) VALUES(?,?,?,?)").run(
+      db.prepare(`INSERT INTO ${prefix}hub_agent_keys(agent_id,machine,local_key,global_key) VALUES(?,?,?,?)`).run(
         id,
         machine,
         native,
         key,
       );
     } else {
-      db.prepare("UPDATE agents SET last_seen_at=?,pane_id=?,ended_at=NULL WHERE machine=? AND id=?").run(
+      db.prepare(`UPDATE ${prefix}agents SET last_seen_at=?,pane_id=?,ended_at=NULL WHERE machine=? AND id=?`).run(
         received,
         pane,
         machine,
         id,
       );
     }
-    if (matchReportIdentity(db, machine, report) !== id) conflict();
+    if (matchReportIdentity(db, machine, report, directory) !== id) conflict();
   }
   const last = db
-    .prepare("SELECT status,at FROM status_events WHERE agent_id=? ORDER BY at DESC,rowid DESC LIMIT 1")
+    .prepare(`SELECT status,at FROM ${prefix}status_events WHERE agent_id=? ORDER BY at DESC,rowid DESC LIMIT 1`)
     .get(id);
   if (last && (typeof last.at !== "number" || last.at > received)) conflict();
   if (last?.status !== report.status)
-    db.prepare("INSERT INTO status_events(agent_id,status,at) VALUES(?,?,?)").run(id, report.status, received);
+    db.prepare(`INSERT INTO ${prefix}status_events(agent_id,status,at) VALUES(?,?,?)`).run(id, report.status, received);
   return { id, key, status: report.status, revision: report.revision };
 }
 
 export function applyMachineReport(db: DatabaseSync, report: Report) {
-  const { machine, enrollment, received } = report;
   if (
     !scoped.has(db) ||
     !db.isTransaction ||
@@ -177,6 +178,39 @@ export function applyMachineReport(db: DatabaseSync, report: Report) {
   ) {
     throw new Error("Expected disposable scoped registry");
   }
+  return reconcileReport(db, report, false);
+}
+
+// Only HubStore calls this inside its poll transaction. Re-read the exact
+// authenticated row and its pinned enrollment. There is no raw report argument.
+export function projectDevicePoll(db: DatabaseSync, machine: string, seed: string) {
+  if (!db.isTransaction) throw new Error("Expected device transaction");
+  const device = db.prepare(`SELECT d.received,d.agents,d.digest,m.enrollment
+    FROM main.devices d JOIN main.directory_machines m USING(machine)
+    JOIN main.directory_seed s ON s.version=1 AND s.sha256=? WHERE d.machine=?`).get(seed, machine);
+  if (!device || typeof device.digest !== "string" || typeof device.received !== "number" ||
+      typeof device.agents !== "string") throw new Error("Machine is outside the directory");
+  const enrollment = enrollmentKey(device.digest);
+  if (device.enrollment !== enrollment) throw new Error("Device enrollment changed");
+  const agents = JSON.parse(device.agents);
+  if (!Array.isArray(agents)) throw new Error("Invalid device report");
+  return reconcileReport(db, { machine, enrollment, received: device.received, agents }, true);
+}
+
+export function enrollmentKey(digest: string) {
+  if (!/^[a-f0-9]{64}$/.test(digest)) throw new Error("Invalid device enrollment");
+  return createHash("sha256").update("registry:" + digest).digest("hex");
+}
+
+export function reportFingerprint(agents: HubAgent[]) {
+  return createHash("sha256")
+    .update(JSON.stringify(agents.map((a) => [a.pane, a.provider, a.session, a.status, a.revision])))
+    .digest("hex");
+}
+
+function reconcileReport(db: DatabaseSync, report: Report, directory: boolean) {
+  const prefix = directory ? "main.directory_" : "";
+  const { machine, enrollment, received } = report;
   if (
     typeof machine !== "string" ||
     !machineName.test(machine) ||
@@ -185,7 +219,7 @@ export function applyMachineReport(db: DatabaseSync, report: Report) {
   )
     throw new Error("Invalid report origin");
   const prior = db
-    .prepare("SELECT enrollment,received,fingerprint FROM hub_report_cursors WHERE machine=?")
+    .prepare(`SELECT enrollment,received,fingerprint FROM ${prefix}hub_report_cursors WHERE machine=?`)
     .get(machine);
   if (prior && prior.enrollment !== enrollment) throw new Error("Device enrollment changed");
   if (received === null || !Number.isSafeInteger(received) || received < 0) throw new Error("Missing device receipt");
@@ -203,9 +237,7 @@ export function applyMachineReport(db: DatabaseSync, report: Report) {
     identities.add(native);
   }
   // Do not retain prompt, result, title or path data in this registry.
-  const fingerprint = createHash("sha256")
-    .update(JSON.stringify(agents.map((a) => [a.pane, a.provider, a.session, a.status, a.revision])))
-    .digest("hex");
+  const fingerprint = reportFingerprint(agents);
   if (prior?.received === received && prior.fingerprint !== fingerprint) throw new Error("Conflicting device receipt");
   db.exec("SAVEPOINT device_report");
   try {
@@ -213,9 +245,9 @@ export function applyMachineReport(db: DatabaseSync, report: Report) {
     // Pin even an offline first receipt, without applying stale observations.
     const visible = offline
       ? []
-      : agents.filter((a) => a.status !== "unknown").map((a) => record(db, machine, received, a));
+      : agents.filter((a) => a.status !== "unknown").map((a) => record(db, machine, received, a, directory));
     db.prepare(
-      `INSERT INTO hub_report_cursors(machine,enrollment,received,fingerprint) VALUES(?,?,?,?)
+      `INSERT INTO ${prefix}hub_report_cursors(machine,enrollment,received,fingerprint) VALUES(?,?,?,?)
       ON CONFLICT(machine) DO UPDATE SET received=excluded.received,fingerprint=excluded.fingerprint`,
     ).run(machine, enrollment, received, fingerprint);
     db.exec("RELEASE device_report");

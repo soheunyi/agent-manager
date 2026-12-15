@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import { currentDirectoryAgent, directoryPin } from "./machineDirectory.ts";
 import { parseAgent } from "../shared/hubProtocol.ts";
 
 export const relayChatPane = /^(?:codex-app|claude-app):[a-zA-Z0-9_-]{1,120}$/;
@@ -15,6 +16,8 @@ export function receivingChatBlockers(db: DatabaseSync, machine: string, pane?: 
     const matches = agents.map(parseAgent).filter(a => a.pane === pane);
     if (matches.length !== 1 || !["recent", "active", "working"].includes(matches[0]!.status)) {
       blockers.push("receiving-chat-not-confirmed");
+    } else if (directoryPin(db) && !currentDirectoryAgent(db, machine, pane)) {
+      blockers.push("receiving-chat-identity-not-confirmed");
     }
   }
   return blockers;

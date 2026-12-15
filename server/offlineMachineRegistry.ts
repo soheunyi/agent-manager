@@ -104,3 +104,20 @@ export function syncGeneration(input: Generation, destination: string, devices: 
     return { ...commit(db, input, destination), report };
   });
 }
+
+// Only copy identity columns, the last status per agent and coordinator IDs.
+// In particular no project paths, titles, findings, mail or grants are seeds.
+export function readDirectorySeed(input: Generation) {
+  return inMemory(db => {
+    const { local, generation, reports } = load(db, input);
+    if (generation !== 0 || reports.length) throw new Error("Expected an unsynced generation zero");
+    const agents = db.prepare(`SELECT id,machine,source,kind,product,external_id,agent_session,pane_id,
+        created_at,last_seen_at,ended_at,session_unknown FROM agents`).all();
+    if (agents.some(a => a.machine !== local)) throw new Error("Expected single origin");
+    const keys = db.prepare("SELECT agent_id,machine,local_key,global_key FROM hub_agent_keys").all();
+    const status = db.prepare(`SELECT e.agent_id,e.status,e.at FROM agents a JOIN status_events e
+      ON e.rowid=(SELECT rowid FROM status_events WHERE agent_id=a.id ORDER BY at DESC,rowid DESC LIMIT 1)`).all();
+    const seats = db.prepare(`SELECT id,coordinator_id FROM workstreams WHERE coordinator_id IS NOT NULL`).all();
+    return { local, agents, keys, status, seats };
+  });
+}

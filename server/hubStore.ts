@@ -3,10 +3,12 @@ import type { HubPeerRelay } from "./hubPeerRelay.ts";
 import { setupRelayChats, relayChatPane } from "./hubRelayChats.ts";
 import { HubActions } from "./hubActions.ts";
 import type { RemoteAuthority } from "./dispatch/remoteAuthority.ts";
-import { applyMachineReport } from "./machineRegistry.ts";
+import { currentDirectoryAgent, directoryPin, installDirectory } from "./machineDirectory.ts";
+import type { Generation } from "./offlineMachineRegistry.ts";
+import { applyMachineReport, enrollmentKey, projectDevicePoll } from "./machineRegistry.ts";
 import { machineKey } from "../shared/machineIdentity.ts";
 import { DatabaseSync } from "node:sqlite";
-import { mkdirSync, chmodSync } from "node:fs";
+import { mkdirSync, chmodSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import {
@@ -41,6 +43,7 @@ export class HubStore {
   peerRelay?: Pick<HubPeerRelay, "poll">;
   private readonly db: DatabaseSync;
   private readonly actions: HubActions;
+  private directorySeed?: string;
   private readonly lastLookup = new Map<string, string>();
   // A string always means the existing action catalog. Only an explicitly
   // named ownership database may be opened for writing as SQLite.
@@ -86,10 +89,47 @@ export class HubStore {
     }
   }
 
+  // Separate operator opt-in. Normal CLI handles may still revoke access,
+  // but a second, unconfigured listener cannot bypass the directory.
+  configureDirectory(seed?: Generation) {
+    this.directorySeed = this.write(() => {
+      if (seed) return installDirectory(this.db, seed);
+      if (directoryPin(this.db)) throw new Error("Machine directory requires the original seed pin");
+      return undefined;
+    });
+  }
+
+  currentAgent(machine: string, pane: string) {
+    return this.write(() => {
+      if (!this.directorySeed || directoryPin(this.db) !== this.directorySeed) return;
+      return currentDirectoryAgent(this.db, machine, pane);
+    });
+  }
+
   enroll(machine: string) {
+    return this.issueDevice(machine);
+  }
+
+  enrollToFile(machine: string, target: string) {
+    if (!target) throw new Error("Expected a new device token file");
+    this.issueDevice(machine, target);
+  }
+
+  private issueDevice(machine: string, target?: string) {
     if (!machineName.test(machine)) throw new Error("Invalid machine name");
     const token = "amd_" + randomBytes(32).toString("hex");
-    this.db.prepare("INSERT INTO devices(machine,digest) VALUES(?,?)").run(machine, hash(token));
+    this.write(() => {
+      const digest = hash(token);
+      if (directoryPin(this.db)) {
+        if (this.db.prepare("SELECT 1 FROM directory_machines WHERE machine=?").get(machine))
+          throw new Error("Machine directory reserves this enrollment");
+        this.db.prepare("INSERT INTO directory_machines VALUES(?,?)").run(machine, enrollmentKey(digest));
+      }
+      this.db.prepare("INSERT INTO devices(machine,digest) VALUES(?,?)").run(machine, digest);
+      // A failed exclusive create or flush rolls back both reservations.
+      // If commit later fails, preserve the unused file. Never unlink by path.
+      if (target) writeFileSync(target, token + "\n", { mode: 0o600, flag: "wx", flush: true });
+    });
     return token;
   }
 
@@ -168,7 +208,7 @@ export class HubStore {
       .get(machine) as (Device & { digest: string }) | undefined;
     if (!device) throw new Error("Machine is not enrolled");
     return applyMachineReport(registry, {
-      machine: device.machine, enrollment: hash("registry:" + device.digest),
+      machine: device.machine, enrollment: enrollmentKey(device.digest),
       received: device.received, agents: this.agents(device.agents),
     });
   }
@@ -290,6 +330,7 @@ export class HubStore {
       if (!machine || (expectedMachine !== undefined && expectedMachine !== machine) || !Array.isArray(agents) || agents.length > 256 || !Array.isArray(receipts) || receipts.length > 256) {
         throw new Error("Invalid device poll");
       }
+      if (directoryPin(this.db) !== this.directorySeed) throw new Error("Machine directory configuration changed");
       const clean = agents.map(parseAgent);
       const byPane = new Map(clean.map(a => [a.pane, a]));
       if (clean.length !== byPane.size) throw new Error("Duplicate pane");
@@ -302,6 +343,7 @@ export class HubStore {
           .run(receipt.result, now, machine, receipt.id);
       }
       this.db.prepare("UPDATE devices SET agents=?,received=? WHERE machine=?").run(JSON.stringify(clean), now, machine);
+      if (this.directorySeed) projectDevicePoll(this.db, machine, this.directorySeed);
       // The operator pauses the source before transferring ownership. Keep mail
       // pinned but do not wake that chat while neither side can edit the tree.
       const queue = this.db.prepare(`SELECT c.* FROM commands c WHERE c.machine=? AND c.state IN ('queued','waiting')

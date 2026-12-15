@@ -2,7 +2,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { writeFileSync } from "node:fs";
 import { openHubStore } from "../server/hubStore.ts";
 import { machineName, uniqueId } from "../shared/hubProtocol.ts";
 
@@ -16,13 +15,7 @@ if (!machine || !machineName.test(machine) || extra.length ||
 const store = openHubStore();
 try {
   if (op === "enroll") {
-    const token = store.enroll(machine);
-    try {
-      writeFileSync(arg!, token + "\n", { mode: 0o600, flag: "wx" });
-    } catch (error) {
-      store.revoke(machine);
-      throw error;
-    }
+    store.enrollToFile(machine, arg!);
   } else if (op === "grant") {
     const registry = new DatabaseSync(process.env.AM_REGISTRY ?? join(homedir(), ".config", "agent-manager", "registry.db"),
       { readOnly: true });
