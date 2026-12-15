@@ -145,6 +145,25 @@ A peer-enabled reporter adds `X-AM-Peer-Status: 1` to the normal device poll. Th
 
 A passive peer message waits for normal hook pickup. A wake-enabled message can trigger a local notice only after the hub reserves its wake budget or a user releases a held exchange. A held exchange whose chat changed requires inspection. The peer inbox keeps its own private file, separate from phone instructions. An interrupted delivery uses the device’s receipt log to suppress duplicate insertion and wake attempts. A buffered acknowledgment confirms local storage. Actual pickup happens when the receiving chat’s hook runs.
 
+For newly buffered peer mail the matching hook records the exchange ID as
+it removes the body from the local inbox. The reporter includes up to 64
+pending IDs in the optional `peerPickups` field on its normal authenticated
+device poll. The hub records its receipt time in the original message's
+`read_at` and returns the IDs it accepted. The hook and reporter must use
+the same private inbox. Use the matching full checkout for the hook.
+
+The receipt survives disconnection, reporter restart and a lost response.
+It belongs to one hub, machine and enrollment. A later handoff leaves the
+old receipt with its original chat. The reporter retains IDs until confirmed.
+Older hubs can ignore this field. Older unscoped messages still reach their
+hook, but their pickup cannot be reported retroactively. No extra request
+is needed to report a pickup.
+
+Pickup means the local hook removed the message. The hook can still exit
+before writing its output. Verify the native reply before relying on an
+agent to continue work. The receipt does not confirm a wake, mark a person's
+activity feed as read, change phone commands or authorize a new writer.
+
 ### Sending from a bound idea on the hub
 
 A user link to a desktop chat can survive a transfer as history. For a new

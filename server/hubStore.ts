@@ -40,7 +40,7 @@ export class HubStore {
   // Neither enrollment for reporting nor enabling phone control opts in.
   dispatch?: Pick<RemoteAuthority, "exchange">;
   // The registry owns this adapter. A standalone controller has no peer mail.
-  peerRelay?: Pick<HubPeerRelay, "poll"> & Partial<Pick<HubPeerRelay, "idle">>;
+  peerRelay?: Pick<HubPeerRelay, "poll"> & Partial<Pick<HubPeerRelay, "idle" | "pickups">>;
   private readonly db: DatabaseSync;
   private readonly actions: HubActions;
   private directorySeed?: string;

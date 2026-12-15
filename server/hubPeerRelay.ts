@@ -128,6 +128,47 @@ export class HubPeerRelay {
     } catch (error) { this.db.exec("ROLLBACK"); throw error; }
   }
 
+  // The hook consumed an offered message. This says nothing about human
+  // attention, a successful wake or task completion. Check the original
+  // delivery, never the idea's current owner (which may have moved again).
+  pickups(machine: string, token: string, ids: unknown): string[] {
+    if (typeof machine !== "string" || !machineName.test(machine) ||
+        typeof token !== "string" || !/^amd_[a-f0-9]{64}$/.test(token) ||
+        !Array.isArray(ids) || ids.length > 64 || ids.some(id => typeof id !== "string" || !uniqueId.test(id)))
+      throw new Error("Invalid peer pickup report");
+    const digest = createHash("sha256").update(token).digest("hex");
+    const db = this.db;
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      if (!db.prepare("SELECT 1 FROM peer_devices.devices WHERE machine=? AND digest=?").get(machine, digest))
+        throw new Error("Machine enrollment changed");
+      const find = db.prepare(`SELECT q.state,m.id AS message FROM relay_peer_delivery q
+        JOIN peer_exchanges e ON e.id=q.id JOIN messages m ON m.id=e.message_id
+        WHERE q.id=? AND q.machine=? AND q.device_digest=?
+          AND q.state IN ('offered','uncertain','buffered','picked-up')
+          AND m.via='peer-mailbox' AND m.to_agent_id=e.to_agent_id
+          AND e.to_agent_id='machine:'||q.machine||':'||q.pane`);
+      const mark = db.prepare(`UPDATE messages SET read_at=coalesce(read_at,?),outcome='queued',error=NULL WHERE id=?`);
+      const finish = db.prepare("UPDATE relay_peer_delivery SET state='picked-up' WHERE id=?");
+      const wake = db.prepare(`UPDATE peer_exchanges SET wake_outcome='unconfirmed',
+        wake_error='Collected by the receiving hook. Wake confirmation is unavailable.' WHERE id=? AND wake=1`);
+      const confirmed: string[] = [];
+      const now = Date.now();
+      for (const id of new Set(ids)) {
+        const row = find.get(id, machine, digest);
+        if (!row) continue;
+        if (row.state !== "picked-up") {
+          mark.run(now, row.message!);
+          finish.run(id);
+          wake.run(id);
+        }
+        confirmed.push(id);
+      }
+      db.exec("COMMIT");
+      return confirmed;
+    } catch (error) { db.exec("ROLLBACK"); throw error; }
+  }
+
   // Called after the authenticated normal poll. An unknown result keeps
   // the separate peer poll. This read cannot offer a message or confirm it.
   idle(machine: string, token: string): boolean {

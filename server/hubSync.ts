@@ -1,3 +1,4 @@
+import { confirmPickups, pendingPickups, pickupScope } from "./hubMail.ts";
 import { relayChats } from "./hubRelayVisibility.ts";
 import type { ReceiptBuffer } from "./hubReceipts.ts";
 import { includeResults } from "./hubResults.ts";
@@ -14,6 +15,7 @@ interface DeviceSession {
   io: ReturnType<typeof localPanes>;
   buffer: ReceiptBuffer;
   peerBuffer?: ReceiptBuffer;
+  peerMailbox?: string;
   lookup?: { panes: ReadonlySet<string>; received: number };
 }
 
@@ -59,14 +61,20 @@ export async function syncDevice(session: DeviceSession, send: typeof fetch = fe
     catch { console.warn("Result sharing unavailable. Sending status only."); }
   }
   const receipts = buffer.pending();
+  const mailbox = desktop && session.peerBuffer && session.peerMailbox;
+  let pickups: string[] = [];
+  if (mailbox) {
+    try { pickups = pendingPickups(mailbox, pickupScope(session)); }
+    catch { console.warn("Peer pickup report deferred."); }
+  }
   const response = await send("https://" + host + ":8443/device/poll", {
     method: "POST", redirect: "error", signal: AbortSignal.timeout(10000),
     headers: { "content-type": "application/json", authorization: "Bearer " + token,
       ...(desktop && session.peerBuffer ? { "x-am-peer-status": "1" } : {}) },
-    body: reportBody(machine, reports, receipts),
+    body: reportBody(machine, reports, receipts, pickups),
   });
   if (!response.ok) throw new Error("Report rejected");
-  const data = await response.json() as { machine: string; commands: HubCommand[]; lookup?: unknown; peerIdle?: unknown };
+  const data = await response.json() as { machine: string; commands: HubCommand[]; lookup?: unknown; peerIdle?: unknown; peerPickups?: unknown };
   if (data.machine !== machine || !Array.isArray(data.commands)) throw new Error("Unexpected machine");
   if (desktop && Array.isArray(data.lookup) && data.lookup.length <= limit) {
     const panes = new Set(data.lookup.filter((pane): pane is string => typeof pane === "string" &&
@@ -74,6 +82,10 @@ export async function syncDevice(session: DeviceSession, send: typeof fetch = fe
     if (panes.size) session.lookup = { panes, received: Date.now() };
   }
   buffer.confirm(receipts);
+  if (mailbox && pickups.length) {
+    try { confirmPickups(mailbox, pickupScope(session), pickups, data.peerPickups); }
+    catch { console.warn("Peer pickup acknowledgment deferred."); }
+  }
   for (const command of data.commands) {
     if (typeof command.id !== "string" || !uniqueId.test(command.id) || !buffer.reserve(command.id)) continue;
     if (desktop && agents.some(a => a.pane === command.pane && a.provider.endsWith("-app"))) {
@@ -108,7 +120,9 @@ async function syncPeerMail(session: DeviceSession, peerBuffer: ReceiptBuffer, r
         typeof mail.wake !== "boolean" || typeof mail.noReply !== "boolean" || typeof mail.text !== "string" ||
         typeof mail.sourceName !== "string" || typeof mail.sourceIdea !== "string" ||
         (mail.chain !== null && typeof mail.chain !== "string") || !peerBuffer.reserve(mail.id)) continue;
-    peerBuffer.record(await desktopPeerMail(mail, await desktopViews(Date.now(), new Set([mail.pane]), relayChats(session))));
+    const views = await desktopViews(Date.now(), new Set([mail.pane]), relayChats(session));
+    peerBuffer.record(await desktopPeerMail(mail, views, session.peerMailbox,
+      session.peerMailbox ? pickupScope(session) : undefined));
   }
   if (batch.lookup.length) {
     const hints = new Set(session.lookup?.panes);
@@ -119,8 +133,8 @@ async function syncPeerMail(session: DeviceSession, peerBuffer: ReceiptBuffer, r
 
 // Keep every identity and receipt. Never send a truncated approval. Drop
 // optional text in whole fields before exceeding the listener limit.
-export function reportBody(machine: string, agents: HubAgent[], receipts: HubReceipt[]) {
-  const encode = (rows: HubAgent[]) => JSON.stringify({ machine, agents: rows, receipts });
+export function reportBody(machine: string, agents: HubAgent[], receipts: HubReceipt[], pickups: string[] = []) {
+  const encode = (rows: HubAgent[]) => JSON.stringify({ machine, agents: rows, receipts, ...(pickups.length && { peerPickups: pickups }) });
   const body = encode(agents);
   if (Buffer.byteLength(body) <= 1024 * 1024) return body;
   const slim = agents.map(a => ({ ...a, summary: undefined, approval: undefined }));

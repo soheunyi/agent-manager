@@ -1,3 +1,4 @@
+import { peerMailFile } from "../server/hubMail.ts";
 import { createHash } from "node:crypto";
 import { enrollmentKey } from "../server/machineRegistry.ts";
 import { selectRelayChat } from "../server/hubRelayVisibility.ts";
@@ -43,7 +44,8 @@ const buffer = new ReceiptBuffer(host, machine, token);
 const peerBuffer = flags.includes("--peer-mail")
   ? new ReceiptBuffer(host, machine, token, join(homedir(), ".config", "agent-manager", "node", "peer"))
   : undefined;
-const session = { host, machine, token, io, buffer, peerBuffer, desktop: flags.includes("--desktop"), results: flags.includes("--share-results") };
+const session = { host, machine, token, io, buffer, peerBuffer, peerMailbox: peerBuffer ? peerMailFile : undefined,
+  desktop: flags.includes("--desktop"), results: flags.includes("--share-results") };
 let failures = 0;
 for (;;) {
   let pending = 0;

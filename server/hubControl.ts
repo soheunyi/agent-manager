@@ -68,11 +68,18 @@ export function createHubControl(config: PhoneProjectionConfig, phones: PhoneCre
         }
         const batch = store.poll(bearer, body.agents, body.receipts, id => phones.isActive(id), Date.now(), body.machine);
         if (req.headers["x-am-peer-status"] === "1") {
+          // The command claim already committed. A busy mailbox or an older
+          // adapter must not prevent the device from receiving that claim.
+          let peerPickups: string[] | undefined;
+          if (body.peerPickups !== undefined) {
+            try { peerPickups = store.peerRelay?.pickups?.(batch.machine, bearer, body.peerPickups); }
+            catch { /* The reporter retains unacknowledged IDs. */ }
+          }
           // Do not lose a committed phone delivery if the optional reader is busy.
           let idle = false;
           try { idle = store.peerRelay?.idle?.(batch.machine, bearer) === true; }
           catch { /* Unknown. The reporter still polls for mail. */ }
-          if (idle) return reply(200, { ...batch, peerIdle: true });
+          return reply(200, { ...batch, ...(idle && { peerIdle: true }), peerPickups });
         }
         return reply(200, batch);
       }
