@@ -888,12 +888,15 @@ def wake(db, actor, requested=None, groups=()):
         bind_root_receipts(db, health["workstream"]["id"])
     pulls = api(f"repos/{REPO}/pulls?state=open&per_page=100", pages=True)
     if requested:
+        check_account()
         if not any(p["number"] == requested and p["state"] == "open" and (p.get("user") or {}).get("login") == OWNER for p in pulls):
             raise ValueError("requested PR must be open and owned by soheunyi")
         db.execute("insert or ignore into manual values(?)", (requested,))
     digest_now = wake_state_digest(db, health, pulls)
     has_local_work = bool(
-        db.execute("select 1 from heads where state in ('ready','posting') limit 1").fetchone()
+        db.execute("select 1 from heads where state in ('reserved','running','ready','posting') limit 1").fetchone()
+        or db.execute("""select 1 from heads h where h.state='pending'
+                         and not exists (select 1 from round_holds rh where rh.pr=h.pr and rh.decision is null) limit 1""").fetchone()
         or db.execute("select 1 from reviews where routed=0 limit 1").fetchone()
         or db.execute("select 1 from heads h left join reviews r using(pr,sha) where h.state='done' and r.pr is null limit 1").fetchone()
     )
@@ -901,7 +904,8 @@ def wake(db, actor, requested=None, groups=()):
     if not requested and not groups and not has_local_work and prev_wake and prev_wake["digest"] == digest_now:
         print(json.dumps({"wakeSkipped": True, "reason": "no changes since last wake"}))
         return
-    check_account()
+    if not requested:
+        check_account()
     open_prs = {}
     failures = []
     for p in pulls:
