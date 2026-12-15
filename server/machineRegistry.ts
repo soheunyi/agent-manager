@@ -33,6 +33,11 @@ export function requireLocalRegistry(db: DatabaseSync) {
 function identity(report: HubAgent) {
   const { pane, provider, session } = report;
   const desktop = ["codex-app", "claude-app", "agy-app"].includes(provider);
+  // The global key prefix is also used by temporary panes and historical
+  // records. Only known Herdr providers can supply a product namespace.
+  if (!desktop && !["codex", "claude", "agy", "agy-cli"].includes(provider)) {
+    throw new Error("Unsupported report identity");
+  }
   const product = desktop ? provider : herdrProduct(provider);
   if (!product || (desktop ? pane !== provider + ":" + session : !paneName.test(pane))) {
     throw new Error("Unsupported report identity");
@@ -118,7 +123,8 @@ function record(db: DatabaseSync, machine: string, received: number, report: Hub
       machine,
     );
   } else {
-    if (!desktop && previous?.pane_id !== pane) {
+    // An ended row retains its last pane even if another live agent took it.
+    if (!desktop && (!previous || previous.pane_id !== pane || previous.ended_at !== null)) {
       if (
         previous &&
         previous.ended_at === null &&
@@ -185,7 +191,7 @@ export function applyMachineReport(db: DatabaseSync, report: Report) {
   if (received === null || !Number.isSafeInteger(received) || received < 0) throw new Error("Missing device receipt");
   const age = Date.now() - received;
   if (age < 0 || (prior && Number(prior.received) > received)) throw new Error("Out-of-order device receipt");
-  if (age >= 45_000) return { machine, received, offline: true, agents: [] };
+  const offline = age >= 45_000;
   if (report.agents.length > 256) throw new Error("Oversized device report");
   const agents = report.agents.map(parseAgent);
   const panes = new Set<string>(),
@@ -204,13 +210,16 @@ export function applyMachineReport(db: DatabaseSync, report: Report) {
   db.exec("SAVEPOINT device_report");
   try {
     // Reports can be truncated or lack a reader. Never sweep omitted agents.
-    const visible = agents.filter((a) => a.status !== "unknown").map((a) => record(db, machine, received, a));
+    // Pin even an offline first receipt, without applying stale observations.
+    const visible = offline
+      ? []
+      : agents.filter((a) => a.status !== "unknown").map((a) => record(db, machine, received, a));
     db.prepare(
       `INSERT INTO hub_report_cursors(machine,enrollment,received,fingerprint) VALUES(?,?,?,?)
       ON CONFLICT(machine) DO UPDATE SET received=excluded.received,fingerprint=excluded.fingerprint`,
     ).run(machine, enrollment, received, fingerprint);
     db.exec("RELEASE device_report");
-    return { machine, received, offline: false, agents: visible };
+    return { machine, received, offline, agents: visible };
   } catch (error) {
     db.exec("ROLLBACK TO device_report; RELEASE device_report");
     throw error;

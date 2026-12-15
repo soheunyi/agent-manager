@@ -224,7 +224,9 @@ device store's latest committed poll. It is available inside the synchronous
 selection for the first sync. It pins that device's enrollment for the
 scope. Revocation, a replacement credential, conflicting reports at the same
 receive time or an older receipt prevent further updates. A report at least
-45 seconds old returns an offline result with no current agents.
+45 seconds old still pins the enrollment and receipt, but returns an offline
+result without changing any agent rows. The report path accepts Codex,
+Claude and Antigravity desktop and Herdr identities only.
 
 A successful sync returns the reported IDs, machine-qualified keys, revisions
 and statuses. Use this result for current presence. Registry rows preserve
