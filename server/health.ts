@@ -285,6 +285,7 @@ export interface WorkerMemo {
 
 export interface WorkerEvent {
   agentId?: string;
+  runId?: number;
   ref: string;
   label: string | null;
   idea: string | null;

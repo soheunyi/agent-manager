@@ -477,8 +477,14 @@ function notifyCoordinators(s: Snapshot, now: number): void {
   workerMemo = w.memo;
   const b = idleNoticeEvents(workerBatch, w.events, s.agents, wsList, now, threadRefs);
   workerBatch = b.held;
+  const stampRunIds = (evs: WorkerEvent[]): WorkerEvent[] =>
+    evs.map((e) => {
+      if (e.runId !== undefined || !e.agentId) return e;
+      const runId = dispatchRuntime.activeRunId(e.agentId);
+      return runId !== undefined ? { ...e, runId } : e;
+    });
   for (const [wsId, events] of b.ready) {
-    const fresh = w.events.get(wsId) ?? [];
+    const fresh = stampRunIds(w.events.get(wsId) ?? []);
     if (rotationTracker.isRotating(wsId) || deliveringNotices.has(wsId)) {
       workerBatch.set(wsId, { since: now, events });
       if (fresh.length) b.dispatchOnly.set(wsId, fresh);
@@ -490,7 +496,7 @@ function notifyCoordinators(s: Snapshot, now: number): void {
       .finally(() => deliveringNotices.delete(wsId));
   }
   for (const [wsId, events] of b.dispatchOnly) {
-    void dispatchRuntime.onWorkerTurnEvents(s, wsId, events, now)
+    void dispatchRuntime.onWorkerTurnEvents(s, wsId, stampRunIds(events), now)
       .catch((err) => console.error("dispatch drain failed:", err));
   }
   for (const [wsId, evs] of w.events) {

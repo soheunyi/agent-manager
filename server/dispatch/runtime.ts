@@ -181,8 +181,13 @@ export class DispatchRuntime {
   private readonly wsWorkspaceIds = new Map<string, string>();
   private readonly handStartedTabAlerted = new Set<string>();
   private readonly handStartedAssignAlerted = new Set<string>();
+  private readonly activeRunIdByAgent = new Map<string, number>();
   readonly queue = new DispatchQueue();
   readonly coordinator: DispatchCoordinator;
+
+  activeRunId(agentId: string): number | undefined {
+    return this.activeRunIdByAgent.get(agentId);
+  }
 
   constructor(deps: DispatchRuntimeDeps) {
     this.deps = deps;
@@ -678,7 +683,7 @@ export class DispatchRuntime {
 
         const dr = this.getDispatchReg();
         dr.markDispatched(agent.id, input.workstreamId, input.label, input.task ?? input.label, now);
-        dr.recordWorkerRun?.({
+        const createdRun = dr.recordWorkerRun?.({
           agentId: agent.id,
           workstreamId: input.workstreamId,
           ideaId: input.ideaId,
@@ -686,12 +691,14 @@ export class DispatchRuntime {
           task: input.task ?? input.label,
           dispatchedAt: now,
         });
+        if (createdRun?.id) this.activeRunIdByAgent.set(agent.id, createdRun.id);
         if (input.profileArgs) this.deps.registry.saveWorkerProfile?.(agent.id, input.profileArgs);
         // Close prior replaced dispatch rows ONLY after the replacement agent is bound and marked dispatched.
         for (const prevId of input.replacedAgentIds ?? []) {
           if (prevId && prevId !== agent.id) {
             dr.closeDispatched(prevId, now);
             dr.closeWorkerRun?.(prevId, "stopped", now);
+            this.activeRunIdByAgent.delete(prevId);
           }
         }
         this.agentIdByPane.set(input.paneId, agent.id);
@@ -1106,23 +1113,30 @@ export class DispatchRuntime {
       const isDispatched = Boolean((agent && agent.dispatch) || (mappedId && dispatchedIds.has(mappedId)));
       if (!isDispatched || !mappedId) continue;
 
+      const closeMappedRun = (endKind: "finished" | "blocked" | "stopped", runId: number | undefined) => {
+        const closed = dr.closeWorkerRun?.(mappedId, endKind, now, runId);
+        if (closed && (runId === undefined || this.activeRunIdByAgent.get(mappedId) === runId)) {
+          this.activeRunIdByAgent.delete(mappedId);
+        }
+      };
+
       if (ev.kind === "finished" && agent) {
         sawDispatchedTurnEnd = true;
-        dr.closeWorkerRun?.(mappedId, "finished", now);
+        closeMappedRun("finished", ev.runId);
         const summary = await this.readWorkerSummary(ev.ref, tails?.get(ev.ref));
         const diffStat = await this.workerDiff(agent);
         if (summary || diffStat) {
           this.summariesByAgent.set(mappedId, { summary: summary || null, diffStat: diffStat || null });
         }
       } else if (ev.kind === "blocked") {
-        dr.closeWorkerRun?.(mappedId, "blocked", now);
+        closeMappedRun("blocked", ev.runId);
       } else if (ev.kind === "stopped") {
         sawDispatchedTurnEnd = true;
         // A late pane-addressed event can resolve to the live replacement after a restart in place.
         const row = this.deps.registry.get(mappedId);
         if (row && row.ended_at === null) continue;
         dr.closeDispatched(mappedId, now);
-        dr.closeWorkerRun?.(mappedId, "stopped", now);
+        closeMappedRun("stopped", ev.runId);
         const pane = agent?.stopped?.paneId ?? ev.ref;
         if (this.agentIdByPane.get(pane) === mappedId) {
           this.agentIdByPane.delete(pane);
@@ -1207,6 +1221,11 @@ export class DispatchRuntime {
       this.coordinator.rebindReservationAgent(paneId, oldRow.id, target.id, target.agent_session ?? null);
       if (this.agentIdByPane.get(paneId) === oldRow.id) {
         this.agentIdByPane.set(paneId, target.id);
+      }
+      const prevRunId = this.activeRunIdByAgent.get(oldRow.id);
+      if (prevRunId !== undefined && !this.activeRunIdByAgent.has(target.id)) {
+        this.activeRunIdByAgent.set(target.id, prevRunId);
+        this.activeRunIdByAgent.delete(oldRow.id);
       }
       const prevSummary = this.summariesByAgent.get(oldRow.id);
       if (prevSummary && !this.summariesByAgent.has(target.id)) {

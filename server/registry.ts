@@ -1940,20 +1940,32 @@ export class Registry {
     return this.db.prepare("select * from worker_runs where id = ?").get(Number(res.lastInsertRowid)) as unknown as WorkerRunRow;
   }
 
-  /** Closes the open worker run for `agentId` (no-op if no open run exists). */
-  closeWorkerRun(agentId: string, endKind: WorkerRunEndKind, endedAt = Date.now()): boolean {
-    const res = this.db
-      .prepare("update worker_runs set end_kind = ?, ended_at = ? where agent_id = ? and ended_at is null")
-      .run(endKind, endedAt, agentId);
+  /** Closes the open worker run for `agentId` (optionally scoped to `runId`) when `endedAt >= dispatched_at`. */
+  closeWorkerRun(agentId: string, endKind: WorkerRunEndKind, endedAt = Date.now(), runId?: number): boolean {
+    const res =
+      runId !== undefined
+        ? this.db
+            .prepare(
+              "update worker_runs set end_kind = ?, ended_at = ? where id = ? and agent_id = ? and ended_at is null and dispatched_at <= ?",
+            )
+            .run(endKind, endedAt, runId, agentId, endedAt)
+        : this.db
+            .prepare(
+              `update worker_runs set end_kind = ?, ended_at = ?
+               where id = (select id from worker_runs where agent_id = ? and ended_at is null and dispatched_at <= ?
+                           order by dispatched_at desc, id desc limit 1)`,
+            )
+            .run(endKind, endedAt, agentId, endedAt);
     return res.changes > 0;
   }
 
-  /** Lists worker runs newest-first, optionally filtered by workstream, agent, label, or PR number. */
+  /** Lists worker runs newest-first, optionally filtered by workstream, agent, label, PR number, or keyset cursor. */
   listWorkerRuns(filters: {
     workstreamId?: string;
     agentId?: string;
     label?: string;
     pr?: number;
+    beforeId?: number;
     limit?: number;
   } = {}): WorkerRunRow[] {
     const where: string[] = [];
@@ -1970,31 +1982,62 @@ export class Registry {
       where.push("label = ?");
       args.push(filters.label);
     }
-    if (typeof filters.pr === "number" && Number.isInteger(filters.pr) && filters.pr > 0) {
-      where.push("(label like ? or label like ? or task like ?)");
-      args.push(`review-pr-${filters.pr}-%`, `fix-pr-${filters.pr}-%`, `%PR #${filters.pr}%`);
+    if (typeof filters.beforeId === "number" && Number.isInteger(filters.beforeId) && filters.beforeId > 0) {
+      where.push("id < ?");
+      args.push(filters.beforeId);
+    }
+    const pr = typeof filters.pr === "number" && Number.isInteger(filters.pr) && filters.pr > 0 ? filters.pr : null;
+    if (pr !== null) {
+      where.push("(label = ? or label like ? or label = ? or label like ? or task like ?)");
+      args.push(`review-pr-${pr}`, `review-pr-${pr}-%`, `fix-pr-${pr}`, `fix-pr-${pr}-%`, `%PR #${pr}%`);
     }
     const limit = Math.min(Math.max(Math.trunc(filters.limit ?? 200), 1), 2000);
     const clause = where.length > 0 ? `where ${where.join(" and ")}` : "";
-    return this.db
-      .prepare(`select * from worker_runs ${clause} order by dispatched_at desc, id desc limit ?`)
-      .all(...args, limit) as unknown as WorkerRunRow[];
+    if (pr === null) {
+      return this.db
+        .prepare(`select * from worker_runs ${clause} order by dispatched_at desc, id desc limit ?`)
+        .all(...args, limit) as unknown as WorkerRunRow[];
+    }
+    const rows = this.db
+      .prepare(`select * from worker_runs ${clause} order by dispatched_at desc, id desc`)
+      .all(...args) as unknown as WorkerRunRow[];
+    const taskBoundary = new RegExp(`\\bPR #${pr}(?!\\d)`);
+    return rows
+      .filter((r) => {
+        const lbl = r.label ?? "";
+        if (
+          lbl === `review-pr-${pr}` ||
+          lbl.startsWith(`review-pr-${pr}-`) ||
+          lbl === `fix-pr-${pr}` ||
+          lbl.startsWith(`fix-pr-${pr}-`)
+        ) {
+          return true;
+        }
+        return taskBoundary.test(r.task ?? "");
+      })
+      .slice(0, limit);
   }
 
-  /** Monotonic sequence summary for workstream wake change detection (messages, runs, status events, dispatches). */
+  /** Monotonic sequence summary for workstream wake change detection (messages, runs, dispatches, member status events). */
   workstreamActivitySeq(wsId: string, memberIds: readonly string[]): string {
+    const placeholders = memberIds.map(() => "?").join(",");
     const msgMax = memberIds.length
       ? (this.db
-          .prepare(`select coalesce(max(id), 0) as m, coalesce(max(read_at), 0) as r from messages where to_agent_id in (${memberIds.map(() => "?").join(",")})`)
+          .prepare(`select coalesce(max(id), 0) as m, coalesce(max(read_at), 0) as r from messages where to_agent_id in (${placeholders})`)
           .get(...memberIds) as { m: number; r: number })
       : { m: 0, r: 0 };
+    const statusRow = memberIds.length
+      ? (this.db
+          .prepare(`select coalesce(max(rowid), 0) as r, coalesce(max(at), 0) as a from status_events where agent_id in (${placeholders})`)
+          .get(...memberIds) as { r: number; a: number })
+      : { r: 0, a: 0 };
     const runRow = this.db
       .prepare("select coalesce(max(id), 0) as max_id, coalesce(max(ended_at), 0) as max_end from worker_runs where workstream_id = ?")
       .get(wsId) as { max_id: number; max_end: number };
     const dispRow = this.db
       .prepare("select coalesce(max(last_task_at), 0) as t, coalesce(max(closed_at), 0) as c from dispatch_workers where workstream_id = ?")
       .get(wsId) as { t: number; c: number };
-    return `${msgMax.m}:${msgMax.r}:${runRow.max_id}:${runRow.max_end}:${dispRow.t}:${dispRow.c}`;
+    return `${msgMax.m}:${msgMax.r}:${runRow.max_id}:${runRow.max_end}:${dispRow.t}:${dispRow.c}:${statusRow.r}:${statusRow.a}`;
   }
 
   /** All workstreams with their thread IDs (oldest first), by creation time. */

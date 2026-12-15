@@ -30,7 +30,7 @@ export interface DispatchRegistry {
     task?: string | null;
     dispatchedAt?: number;
   }): WorkerRunRow;
-  closeWorkerRun?(agentId: string, endKind: WorkerRunEndKind, endedAt?: number): boolean;
+  closeWorkerRun?(agentId: string, endKind: WorkerRunEndKind, endedAt?: number, runId?: number): boolean;
 }
 
 export function dispatchRegistryOf(reg: Registry): DispatchRegistry | null {
@@ -49,7 +49,7 @@ export function dispatchRegistryOf(reg: Registry): DispatchRegistry | null {
         ? { recordWorkerRun: (input) => candidate.recordWorkerRun!(input) }
         : {}),
       ...(typeof candidate.closeWorkerRun === "function"
-        ? { closeWorkerRun: (agentId, endKind, endedAt) => candidate.closeWorkerRun!(agentId, endKind, endedAt) }
+        ? { closeWorkerRun: (agentId, endKind, endedAt, runId) => candidate.closeWorkerRun!(agentId, endKind, endedAt, runId) }
         : {}),
     };
   }

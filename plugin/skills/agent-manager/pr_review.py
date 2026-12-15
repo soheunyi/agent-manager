@@ -1,6 +1,7 @@
 """Wake-driven local reviews for soheunyi/agent-manager. See coordinator.md."""
 import argparse
 import contextlib
+from datetime import datetime
 import fcntl
 import hashlib
 import json
@@ -316,6 +317,15 @@ def ledger():
             yield db
 
 
+def parse_iso_ms(value):
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        return int(datetime.fromisoformat(value.strip().replace("Z", "+00:00")).timestamp() * 1000)
+    except ValueError:
+        return None
+
+
 def record_event(db, pr, sha, event, at_ms=None):
     db.execute("insert into events(pr,sha,event,at_ms) values(?,?,?,?)",
                (pr, sha, event, int(time.time() * 1000) if at_ms is None else at_ms))
@@ -410,7 +420,7 @@ def publish(db, job, *, finishing=False):
             cur = db.execute("update heads set state='retired' where pr=? and sha=? and state!='retired'", (pr, sha))
             if cur.rowcount or not db.execute(
                     "select 1 from events where pr=? and sha=? and event='merged'", (pr, sha)).fetchone():
-                record_event(db, pr, sha, "merged")
+                record_event(db, pr, sha, "merged", at_ms=parse_iso_ms(live.get("merged_at")))
         print(f"Saved review of {sha}; PR #{pr} is currently ineligible for publication")
         return
     text = f"Independent review of commit `{sha}`.\n\n{job['body']}"
@@ -951,22 +961,83 @@ def wake(db, actor, requested=None, groups=()):
     for job in pending.values():
         with collect_pr_error(failures, job["pr"], job["sha"]):
             dispatch(db, job, actor)
+    unmerged = [
+        row for row in db.execute(
+            """select r.pr, r.sha from reviews r join heads h using(pr,sha)
+               where h.state='done'
+                 and not exists (select 1 from events e where e.pr=r.pr and e.event='merged')
+               order by r.rowid desc"""
+        ).fetchall()
+        if row["pr"] not in open_prs
+    ]
+    if unmerged:
+        closed_by_pr = {
+            p["number"]: p
+            for p in api(f"repos/{REPO}/pulls?state=closed&sort=updated&direction=desc&per_page=100")
+            if isinstance(p, dict) and isinstance(p.get("number"), int)
+        }
+        for row in unmerged:
+            live = closed_by_pr.get(row["pr"])
+            if live and live.get("state") == "closed" and (live.get("merged") or live.get("merged_at")):
+                db.execute("update heads set state='retired' where pr=? and state!='retired'", (row["pr"],))
+                record_event(db, row["pr"], row["sha"], "merged", at_ms=parse_iso_ms(live.get("merged_at")))
     if failures:
         raise RuntimeError("\n".join(failures))
 
 
-def fetch_worker_runs():
+def resolve_workstream_id():
     port = int(os.environ.get("AM_PORT", "7777"))
     tok_path = ROOT / "token"
     if not tok_path.exists():
-        return []
-    url = f"http://localhost:{port}/api/worker-runs?limit=2000"
-    req = urllib.request.Request(url, headers={"Authorization": "Bearer " + tok_path.read_text().strip()})
+        return None
+    req = urllib.request.Request(
+        f"http://localhost:{port}/api/snapshot",
+        headers={"Authorization": "Bearer " + tok_path.read_text().strip()},
+    )
     try:
         with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=10) as response:
-            return json.load(response).get("runs", [])
+            snap = json.load(response)
     except (OSError, ValueError, urllib.error.URLError):
-        return []
+        return None
+    for ws in snap.get("workstreams", []):
+        if ws.get("name") == "Agent Manager" and ws.get("id"):
+            return ws["id"]
+    return None
+
+
+def fetch_worker_runs(workstream_id=None):
+    port = int(os.environ.get("AM_PORT", "7777"))
+    tok_path = ROOT / "token"
+    if not tok_path.exists():
+        return [], False, False
+    token = tok_path.read_text().strip()
+    runs = []
+    before_id = None
+    partial = False
+    for _ in range(50):
+        params = {"limit": 2000}
+        if workstream_id:
+            params["workstreamId"] = workstream_id
+        if before_id is not None:
+            params["beforeId"] = before_id
+        url = f"http://localhost:{port}/api/worker-runs?{urlencode(params)}"
+        req = urllib.request.Request(url, headers={"Authorization": "Bearer " + token})
+        try:
+            with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=10) as response:
+                data = json.load(response)
+        except (OSError, ValueError, urllib.error.URLError):
+            return [], False, False
+        batch = data.get("runs", [])
+        runs.extend(batch)
+        next_before = data.get("nextBeforeId")
+        if next_before is None and len(batch) == 2000 and batch[-1].get("id"):
+            next_before = batch[-1]["id"]
+        if next_before is None or not batch:
+            break
+        before_id = next_before
+    else:
+        partial = True
+    return runs, True, partial
 
 
 def fmt_ms(ms):
@@ -980,14 +1051,23 @@ def fmt_ms(ms):
     return f"{sec / 60:.1f}m"
 
 
-def match_pr_runs(pr, tickets, runs):
-    review_labels = {f"review-pr-{pr}-{t}" for t in tickets if t}
+def match_pr_runs(pr, tickets, runs, workstream_id=None):
+    review_labels = set()
+    for t in tickets:
+        if not t:
+            continue
+        review_labels.add(label(dict(pr=pr, ticket=t)))
+        review_labels.add(f"review-pr-{pr}-{t}")
     matched = []
+    task_re = re.compile(rf"\bPR #{pr}(?!\d)")
     for r in runs:
+        if workstream_id and r.get("workstreamId") and r.get("workstreamId") != workstream_id:
+            continue
         lbl = r.get("label") or ""
         task = r.get("task") or ""
-        if (lbl in review_labels or lbl.startswith(f"review-pr-{pr}-") or lbl.startswith(f"fix-pr-{pr}-")
-                or re.search(rf"\bPR #{pr}\b", task)):
+        if (lbl in review_labels or lbl == f"review-pr-{pr}" or lbl.startswith(f"review-pr-{pr}-")
+                or lbl == f"fix-pr-{pr}" or lbl.startswith(f"fix-pr-{pr}-")
+                or task_re.search(task)):
             matched.append(r)
     return matched
 
@@ -1006,7 +1086,12 @@ def timing_status(db):
     if not events and not heads:
         print("No review events recorded yet.")
         return
-    runs = fetch_worker_runs()
+    ws_id = resolve_workstream_id()
+    res = fetch_worker_runs(ws_id)
+    if isinstance(res, tuple):
+        runs, available, partial = res
+    else:
+        runs, available, partial = res, True, False
     by_pr = {}
     for ev in events:
         by_pr.setdefault(ev["pr"], []).append(ev)
@@ -1040,9 +1125,13 @@ def timing_status(db):
         publish_lag = sum_phase("review_finish", "published")
         start_anchor = first.get("opened", first.get("head_seen"))
         total_merge = (first["merged"] - start_anchor) if ("merged" in first and start_anchor is not None and first["merged"] >= start_anchor) else None
-        matched = match_pr_runs(pr, tickets_by_pr.get(pr, set()), runs)
-        run_ms = sum(r["durationMs"] for r in matched if isinstance(r.get("durationMs"), int) and r["durationMs"] >= 0)
-        run_summary = f"{len(matched)} runs ({fmt_ms(run_ms)})" if matched else "0 runs"
+        if not available:
+            run_summary = "unavailable"
+        else:
+            matched = match_pr_runs(pr, tickets_by_pr.get(pr, set()), runs, workstream_id=ws_id)
+            run_ms = sum(r["durationMs"] for r in matched if isinstance(r.get("durationMs"), int) and r["durationMs"] >= 0)
+            base_summary = f"{len(matched)} runs ({fmt_ms(run_ms)})" if matched else "0 runs"
+            run_summary = f"{base_summary} (partial)" if partial else base_summary
         print(
             f"PR #{pr}: events={len(evs)} open->head={fmt_ms(open_to_head)} "
             f"dispatch_wait={fmt_ms(dispatch_wait)} begin_lag={fmt_ms(begin_lag)} "
@@ -1239,6 +1328,7 @@ def main():
             node = ws_id if args.idea == "root" and ws_id else args.idea
             implementer = None
             open_sha = None
+            open_at_ms = None
             if args.op == "open":
                 node, implementer = opener_identity(node, me)
                 flags = args.gh_args
@@ -1256,11 +1346,12 @@ def main():
                 if (pr_data.get("user") or {}).get("login") != OWNER:
                     raise ValueError("PR is not owned by soheunyi")
                 open_sha = (pr_data.get("head") or {}).get("sha")
+                open_at_ms = parse_iso_ms(pr_data.get("created_at"))
             if ws_id:
                 bind_root_receipts(db, ws_id, number)
             record(db, number, args.kind, node, implementer)
             if not db.execute("select 1 from events where pr=? and event='opened'", (number,)).fetchone():
-                record_event(db, number, open_sha, "opened")
+                record_event(db, number, open_sha, "opened", at_ms=open_at_ms)
         elif args.op == "begin":
             job = db.execute("select pr, sha from heads where ticket=?", (args.ticket,)).fetchone()
             if job and check_rounds(db, job["pr"]):

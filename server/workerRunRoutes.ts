@@ -9,6 +9,7 @@ export interface WorkerRunRouteContext {
     agentId?: string;
     label?: string;
     pr?: number;
+    beforeId?: number;
     limit?: number;
   }) => WorkerRunRow[];
   sendJson: (res: http.ServerResponse, status: number, body: unknown) => void;
@@ -55,6 +56,16 @@ export function handleWorkerRunRoute(
     }
     pr = parsed;
   }
+  const beforeRaw = url.searchParams.get("beforeId");
+  let beforeId: number | undefined;
+  if (beforeRaw !== null && beforeRaw.trim() !== "") {
+    const parsed = Number(beforeRaw);
+    if (!Number.isInteger(parsed) || parsed < 1) {
+      ctx.sendJson(res, 400, { error: "beforeId must be a positive integer" });
+      return true;
+    }
+    beforeId = parsed;
+  }
   const limitRaw = url.searchParams.get("limit");
   let limit: number | undefined;
   if (limitRaw !== null && limitRaw.trim() !== "") {
@@ -63,9 +74,11 @@ export function handleWorkerRunRoute(
       ctx.sendJson(res, 400, { error: "limit must be a positive integer" });
       return true;
     }
-    limit = parsed;
+    limit = Math.min(parsed, 2000);
   }
-  const rows = ctx.listWorkerRuns({ workstreamId, agentId, label, pr, limit });
-  ctx.sendJson(res, 200, { runs: rows.map(toWorkerRunView) });
+  const rows = ctx.listWorkerRuns({ workstreamId, agentId, label, pr, beforeId, limit });
+  const effectiveLimit = limit ?? 200;
+  const nextBeforeId = rows.length === effectiveLimit ? rows[rows.length - 1]!.id : null;
+  ctx.sendJson(res, 200, { runs: rows.map(toWorkerRunView), nextBeforeId });
   return true;
 }

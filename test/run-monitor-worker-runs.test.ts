@@ -208,19 +208,72 @@ describe("worker_runs log and GET /api/worker-runs (Items 1 & 3)", () => {
     expect(rAll.result().status).toBe(200);
     expect(rAll.result().body.runs).toHaveLength(3);
 
+    // PR #420 run must NOT match ?pr=42 (neither label nor task text)
+    const otherAgent = d3.agent;
+    reg.recordWorkerRun({ agentId: otherAgent, workstreamId: wsRow.id, ideaId: ideaRow.id, label: "review-pr-420-xyz", task: "Review PR #420", dispatchedAt: now + 5 });
+    reg.closeWorkerRun(otherAgent, "finished", now + 20);
     const rPr = mockHttp("GET", "/api/worker-runs?pr=42");
     expect(handleWorkerRunRoute({ listWorkerRuns: (f) => reg.listWorkerRuns(f), sendJson: rPr.sendJson }, rPr.req, rPr.res, rPr.url, "GET")).toBe(true);
     expect(rPr.result().body.runs.map((x: { label: string }) => x.label)).toEqual(["fix-pr-42-def", "review-pr-42-abc"]);
+
+    // Keyset pagination (limit + beforeId) retrieves all runs across pages
+    const p1 = mockHttp("GET", `/api/worker-runs?workstreamId=${wsRow.id}&limit=2`);
+    handleWorkerRunRoute({ listWorkerRuns: (f) => reg.listWorkerRuns(f), sendJson: p1.sendJson }, p1.req, p1.res, p1.url, "GET");
+    expect(p1.result().body.runs).toHaveLength(2);
+    expect(p1.result().body.nextBeforeId).toBeTypeOf("number");
+    const p2 = mockHttp("GET", `/api/worker-runs?workstreamId=${wsRow.id}&limit=2&beforeId=${p1.result().body.nextBeforeId}`);
+    handleWorkerRunRoute({ listWorkerRuns: (f) => reg.listWorkerRuns(f), sendJson: p2.sendJson }, p2.req, p2.res, p2.url, "GET");
+    expect(p2.result().body.runs).toHaveLength(2);
 
     const rPost = mockHttp("POST", "/api/worker-runs");
     expect(handleWorkerRunRoute({ listWorkerRuns: (f) => reg.listWorkerRuns(f), sendJson: rPost.sendJson }, rPost.req, rPost.res, rPost.url, "POST")).toBe(true);
     expect(rPost.result().status).toBe(405);
 
-    // Check activitySeq in op:"health" advances when a message is logged
+    // Check activitySeq in op:"health" advances when ONLY a member status changes or a message is logged
     const h1 = ideaAction(ctx(), { actor: "w1:p1", op: "health" }) as { activitySeq: string };
-    reg.logMessage({ from_agent_id: null, to_agent_id: snap.workstreams![0]!.coordinatorId!, text: "ping", sent_at: now + 1, via: "am", outcome: "submitted", error: null });
+    agents.find((a) => a.pane_id === d1.pane)!.agent_status = "working";
+    await refresh();
+    const hStatus = ideaAction(ctx(), { actor: "w1:p1", op: "health" }) as { activitySeq: string };
+    expect(hStatus.activitySeq).not.toBe(h1.activitySeq);
+
+    reg.logMessage({ from_agent_id: null, to_agent_id: snap.workstreams![0]!.coordinatorId!, text: "ping", sent_at: now + 10, via: "am", outcome: "submitted", error: null });
     const h2 = ideaAction(ctx(), { actor: "w1:p1", op: "health" }) as { activitySeq: string };
-    expect(h1.activitySeq).not.toBe(h2.activitySeq);
+    expect(h2.activitySeq).not.toBe(hStatus.activitySeq);
+  });
+
+  it("ignores delayed prior completion events that arrive after a warm follow-up started on the same agent", async () => {
+    const reg = new Registry(":memory:");
+    registries.push(reg);
+    let now = 100;
+    const ws = reg.createWorkstream("AM", null, now);
+    const workerView = view({ key: "claude:w1", source: "herdr", kind: "claude", herdr: { paneId: "w1:p2", workspaceId: "w1", tabId: "t2", name: null, focused: false, agentSession: "s1" } });
+    const workerId = reg.reconcile([workerView], now, true).get(workerView.key)!.id;
+    const run1 = reg.recordWorkerRun({ agentId: workerId, workstreamId: ws.id, ideaId: ws.id, label: "run-1", task: "First", dispatchedAt: 100 });
+    const snap: Snapshot = { generatedAt: 200, agents: applyRegistry([workerView], reg.reconcile([workerView], 200, true), reg), health: [] };
+
+    // Follow-up dispatches at t=200 before delayed finish event from run1 arrives (both with t=190 and late t=210 via runId)
+    const run2 = reg.recordWorkerRun({ agentId: workerId, workstreamId: ws.id, ideaId: ws.id, label: "run-2", task: "Second", dispatchedAt: 200 });
+    const dr = {
+      markDispatched: reg.markDispatched.bind(reg),
+      dispatchedWorkers: reg.dispatchedWorkers.bind(reg),
+      closeDispatched: reg.closeDispatched.bind(reg),
+      recordWorkerRun: reg.recordWorkerRun.bind(reg),
+      closeWorkerRun: reg.closeWorkerRun.bind(reg),
+    };
+    reg.markDispatched(workerId, ws.id, "run-2", "Second", 200);
+
+    // Delayed event captured for run1 (runId = run1.id) at t=190 or t=210 must NOT close run2
+    expect(dr.closeWorkerRun(workerId, "finished", 190)).toBe(false);
+    expect(dr.closeWorkerRun(workerId, "finished", 210, run1.id)).toBe(false);
+    const openRun2 = reg.listWorkerRuns({ agentId: workerId }).find((r) => r.id === run2.id)!;
+    expect(openRun2.ended_at).toBeNull();
+
+    // Closing run2 with its own runId works cleanly with non-negative duration
+    expect(dr.closeWorkerRun(workerId, "finished", 260, run2.id)).toBe(true);
+    const closedRun2 = reg.listWorkerRuns({ agentId: workerId }).find((r) => r.id === run2.id)!;
+    expect(closedRun2.ended_at).toBe(260);
+    expect(closedRun2.end_kind).toBe("finished");
+    void snap;
   });
 
   it("rebinds an open worker_run when followRotatedSessions moves agent links", () => {
