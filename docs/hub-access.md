@@ -240,6 +240,41 @@ Both stores must be in memory. The rehearsal always rolls back. Server
 startup, device polling and real registry files remain unchanged. No report
 grants ownership, dispatch rights or permission to move the coordinator.
 
+## Offline registry backup and verification
+
+Read-only SQLite online backup and verification run only on separate offline
+files and never access `~/.config/agent-manager/registry.db` or `AM_REGISTRY`.
+Each backup creates one new private directory (`0700`) exclusively and writes
+`registry.backup.db` (`O_EXCL`, `0600`) via SQLite's online backup API from
+one read-only source connection, followed by `manifest.json` (`O_EXCL`, `0600`)
+only after full verification succeeds.
+
+```sh
+# 1. Back up an offline registry to a NEW private directory and record the printed sha256
+node scripts/hub-registry-backup.ts backup SOURCE_DB NEW_BACKUP_DIR
+
+# 2. Verify the backup read-only against the separately recorded sha256
+node scripts/hub-registry-backup.ts verify NEW_BACKUP_DIR --sha256 SHA256
+```
+
+Safety boundaries:
+
+- **No overwrite or destructive cleanup:** Existing directories and files are
+  refused. On any failure, incomplete output is retained in the new directory
+  without `manifest.json` or a success receipt; no files or directories are
+  renamed, unlinked, hard-linked or recursively deleted.
+- **Single-resolution input and live-path guards:** Source and backup inputs
+  are resolved once with `realpathSync.native` and checked against
+  `~/.config/agent-manager/registry.db`, the exact `AM_REGISTRY` path
+  (including trailing whitespace), case-variant aliases, hard links
+  (`nlink > 1`), symlinks and `-wal`/`-shm`/`-journal` sidecar names.
+- **Fail-closed journal and integrity checks:** Hot rollback journals and
+  detached WAL/SHM sidecars are refused. Closed-WAL backups verify that the
+  source remained unchanged throughout capture. Verification checks the
+  caller-supplied SHA-256, SQLite integrity, foreign keys, every column written
+  by `Registry`, index predicates, relational links and (for persistent-machine
+  schemas) all version-1 enforcement triggers, origin digest and native keys.
+
 ## Share a result with the phone
 
 Start the reporter with `--share-results` only on a machine from which
