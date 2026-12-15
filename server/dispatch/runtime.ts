@@ -182,11 +182,61 @@ export class DispatchRuntime {
   private readonly handStartedTabAlerted = new Set<string>();
   private readonly handStartedAssignAlerted = new Set<string>();
   private readonly activeRunIdByAgent = new Map<string, number>();
+  private recoveredWorkerRuns = false;
   readonly queue = new DispatchQueue();
   readonly coordinator: DispatchCoordinator;
 
   activeRunId(agentId: string): number | undefined {
-    return this.activeRunIdByAgent.get(agentId);
+    const cached = this.activeRunIdByAgent.get(agentId);
+    if (cached !== undefined) return cached;
+    const open = this.findDispatchReg()?.openWorkerRuns?.().find((r) => r.agent_id === agentId);
+    if (open) {
+      this.activeRunIdByAgent.set(agentId, open.id);
+      return open.id;
+    }
+    return undefined;
+  }
+
+  /**
+   * Reconciles open `worker_runs` left in SQLite across a server restart once Herdr is healthy.
+   * Runs whose agent is no longer `working` are closed with `ended_at = null` (unknown end time),
+   * while live `working` runs remain open and re-populate `activeRunIdByAgent`.
+   */
+  recoverWorkerRuns(snapshot: Snapshot): number {
+    if (this.recoveredWorkerRuns) return 0;
+    const herdrHealth = snapshot.health?.find((h) => h.source === "herdr");
+    if (herdrHealth && !herdrHealth.ok) return 0;
+    const dr = this.findDispatchReg();
+    const openRows = dr?.openWorkerRuns?.() ?? [];
+    this.recoveredWorkerRuns = true;
+    if (openRows.length === 0) return 0;
+
+    const byId = new Map(snapshot.agents.filter((a) => a.id).map((a) => [a.id, a]));
+    let closedCount = 0;
+    const keptWorkingAgent = new Set<string>();
+    for (const row of openRows) {
+      if (this.activeRunIdByAgent.get(row.agent_id) === row.id) continue;
+      const view = byId.get(row.agent_id);
+      const regRow = this.deps.registry.get(row.agent_id);
+      const live = Boolean(view && !view.stopped && (!regRow || regRow.ended_at === null));
+      if (live && view!.status === "working" && !keptWorkingAgent.has(row.agent_id)) {
+        keptWorkingAgent.add(row.agent_id);
+        this.activeRunIdByAgent.set(row.agent_id, row.id);
+        continue;
+      }
+      let endKind: "finished" | "blocked" | "stopped" = "stopped";
+      if (live) {
+        if (view!.status === "blocked") endKind = "blocked";
+        else endKind = "finished";
+      }
+      if (dr?.closeWorkerRun?.(row.agent_id, endKind, null, row.id)) {
+        closedCount++;
+        if (this.activeRunIdByAgent.get(row.agent_id) === row.id) {
+          this.activeRunIdByAgent.delete(row.agent_id);
+        }
+      }
+    }
+    return closedCount;
   }
 
   constructor(deps: DispatchRuntimeDeps) {
@@ -1021,6 +1071,7 @@ export class DispatchRuntime {
 
   /** Called on healthy Herdr refreshes, including when no worker turn ended. */
   async onRecoveryRefresh(snapshot: Snapshot): Promise<void> {
+    this.recoverWorkerRuns(snapshot);
     const affected = new Set<string>();
     const reservations = this.coordinator.reservations();
     for (const r of reservations) {

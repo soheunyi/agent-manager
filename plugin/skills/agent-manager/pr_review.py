@@ -1,7 +1,6 @@
 """Wake-driven local reviews for soheunyi/agent-manager. See coordinator.md."""
 import argparse
 import contextlib
-from datetime import datetime
 import fcntl
 import hashlib
 import json
@@ -310,25 +309,8 @@ def ledger():
                     digest text not null, note text not null, primary key(pr,sha));
                 create table if not exists review_checks(pr integer, sha text, base text not null,
                     depth text not null, digest text, primary key(pr,sha));
-                create table if not exists events(pr integer not null, sha text, event text not null,
-                    at_ms integer not null);
-                create index if not exists events_pr_at on events(pr, at_ms);
             """)
             yield db
-
-
-def parse_iso_ms(value):
-    if not isinstance(value, str) or not value.strip():
-        return None
-    try:
-        return int(datetime.fromisoformat(value.strip().replace("Z", "+00:00")).timestamp() * 1000)
-    except ValueError:
-        return None
-
-
-def record_event(db, pr, sha, event, at_ms=None):
-    db.execute("insert into events(pr,sha,event,at_ms) values(?,?,?,?)",
-               (pr, sha, event, int(time.time() * 1000) if at_ms is None else at_ms))
 
 
 def bind_root_receipts(db, ws_id, pr=None):
@@ -393,12 +375,9 @@ def comment_digest(body):
 def remember(db, job, comment):
     pr, sha = job["pr"], job["sha"]
     report, result = verdict(comment["body"], sha)
-    cur = db.execute("insert or ignore into reviews(pr,sha,url,report,result) values(?,?,?,?,?)",
-                     (pr, sha, comment["html_url"], report, result))
+    db.execute("insert or ignore into reviews(pr,sha,url,report,result) values(?,?,?,?,?)",
+               (pr, sha, comment["html_url"], report, result))
     db.execute("update heads set state='done', body=null where pr=? and sha=?", (pr, sha))
-    if cur.rowcount or not db.execute(
-            "select 1 from events where pr=? and sha=? and event='published'", (pr, sha)).fetchone():
-        record_event(db, pr, sha, "published")
 
 
 def publish(db, job, *, finishing=False):
@@ -417,10 +396,7 @@ def publish(db, job, *, finishing=False):
     live = api(f"repos/{REPO}/pulls/{pr}")
     if not eligible(db, live):
         if live.get("merged"):
-            cur = db.execute("update heads set state='retired' where pr=? and sha=? and state!='retired'", (pr, sha))
-            if cur.rowcount or not db.execute(
-                    "select 1 from events where pr=? and sha=? and event='merged'", (pr, sha)).fetchone():
-                record_event(db, pr, sha, "merged", at_ms=parse_iso_ms(live.get("merged_at")))
+            db.execute("update heads set state='retired' where pr=? and sha=?", (pr, sha))
         print(f"Saved review of {sha}; PR #{pr} is currently ineligible for publication")
         return
     text = f"Independent review of commit `{sha}`.\n\n{job['body']}"
@@ -542,8 +518,6 @@ def reserve(db, actor, items):
                       reviewImplementer=owners.pop(), brief=text, **tier)
         if result.get("decision") not in ("fresh-session", "new-slot"):
             raise ValueError(f"unexpected review dispatch result for {task}: {result}")
-        for c in claims:
-            record_event(db, c[3], c[4], "review_dispatched")
         if result.get("agent"):
             db.executemany("insert or ignore into reviewers values(?,?)", [(c[3], result["agent"]) for c in claims])
     except urllib.error.HTTPError as exc:
@@ -889,10 +863,8 @@ def wake(db, actor, requested=None, groups=()):
             # If a force-push restores a previously superseded head, it is eligible again.
             db.execute("""update heads set state='pending', base=?
                           where pr=? and sha=? and state in ('superseded','pending')""", (base, n, sha))
-            cur = db.execute("insert or ignore into heads(pr,sha,base,author,idea) values(?,?,?,?,?)",
-                             (n, sha, base, (origin and origin["provider"]) or kind, (origin and origin["idea"]) or node))
-            if cur.rowcount:
-                record_event(db, n, sha, "head_seen")
+            db.execute("insert or ignore into heads(pr,sha,base,author,idea) values(?,?,?,?,?)",
+                       (n, sha, base, (origin and origin["provider"]) or kind, (origin and origin["idea"]) or node))
 
         open_prs[n] = p
 
@@ -961,195 +933,17 @@ def wake(db, actor, requested=None, groups=()):
     for job in pending.values():
         with collect_pr_error(failures, job["pr"], job["sha"]):
             dispatch(db, job, actor)
-    unmerged = [
-        row for row in db.execute(
-            """select r.pr, r.sha from reviews r join heads h using(pr,sha)
-               where h.state='done'
-                 and not exists (select 1 from events e where e.pr=r.pr and e.event='merged')
-               order by r.rowid desc"""
-        ).fetchall()
-        if row["pr"] not in open_prs
-    ]
-    if unmerged:
-        closed_by_pr = {
-            p["number"]: p
-            for p in api(f"repos/{REPO}/pulls?state=closed&sort=updated&direction=desc&per_page=100")
-            if isinstance(p, dict) and isinstance(p.get("number"), int)
-        }
-        for row in unmerged:
-            live = closed_by_pr.get(row["pr"])
-            if live and live.get("state") == "closed" and (live.get("merged") or live.get("merged_at")):
-                db.execute("update heads set state='retired' where pr=? and state!='retired'", (row["pr"],))
-                record_event(db, row["pr"], row["sha"], "merged", at_ms=parse_iso_ms(live.get("merged_at")))
     if failures:
         raise RuntimeError("\n".join(failures))
 
 
-def resolve_workstream_id():
-    port = int(os.environ.get("AM_PORT", "7777"))
-    tok_path = ROOT / "token"
-    if not tok_path.exists():
-        return None
-    req = urllib.request.Request(
-        f"http://localhost:{port}/api/snapshot",
-        headers={"Authorization": "Bearer " + tok_path.read_text().strip()},
-    )
-    try:
-        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=10) as response:
-            snap = json.load(response)
-    except (OSError, ValueError, urllib.error.URLError):
-        return None
-    for ws in snap.get("workstreams", []):
-        if ws.get("name") == "Agent Manager" and ws.get("id"):
-            return ws["id"]
-    return None
-
-
-def fetch_worker_runs(workstream_id=None):
-    port = int(os.environ.get("AM_PORT", "7777"))
-    tok_path = ROOT / "token"
-    if not tok_path.exists():
-        return [], False, False
-    token = tok_path.read_text().strip()
-    runs = []
-    before_id = None
-    partial = False
-    for _ in range(50):
-        params = {"limit": 2000}
-        if workstream_id:
-            params["workstreamId"] = workstream_id
-        if before_id is not None:
-            params["beforeId"] = before_id
-        url = f"http://localhost:{port}/api/worker-runs?{urlencode(params)}"
-        req = urllib.request.Request(url, headers={"Authorization": "Bearer " + token})
-        try:
-            with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=10) as response:
-                data = json.load(response)
-        except (OSError, ValueError, urllib.error.URLError):
-            return [], False, False
-        batch = data.get("runs", [])
-        runs.extend(batch)
-        next_before = data.get("nextBeforeId")
-        if next_before is None and len(batch) == 2000 and batch[-1].get("id"):
-            next_before = batch[-1]["id"]
-        if next_before is None or not batch:
-            break
-        before_id = next_before
-    else:
-        partial = True
-    return runs, True, partial
-
-
-def fmt_ms(ms):
-    if ms is None:
-        return "-"
-    if ms < 1000:
-        return f"{ms}ms"
-    sec = ms / 1000
-    if sec < 60:
-        return f"{sec:.1f}s"
-    return f"{sec / 60:.1f}m"
-
-
-def match_pr_runs(pr, tickets, runs, workstream_id=None):
-    review_labels = set()
-    for t in tickets:
-        if not t:
-            continue
-        review_labels.add(label(dict(pr=pr, ticket=t)))
-        review_labels.add(f"review-pr-{pr}-{t}")
-    matched = []
-    task_re = re.compile(rf"\bPR #{pr}(?!\d)")
-    for r in runs:
-        if workstream_id and r.get("workstreamId") and r.get("workstreamId") != workstream_id:
-            continue
-        lbl = r.get("label") or ""
-        task = r.get("task") or ""
-        if (lbl in review_labels or lbl == f"review-pr-{pr}" or lbl.startswith(f"review-pr-{pr}-")
-                or lbl == f"fix-pr-{pr}" or lbl.startswith(f"fix-pr-{pr}-")
-                or task_re.search(task)):
-            matched.append(r)
-    return matched
-
-
-def timing_status(db):
-    def rows(sql, args=()):
-        try:
-            return db.execute(sql, args).fetchall()
-        except sqlite3.OperationalError as error:
-            if "no such table" in str(error):
-                return []
-            raise
-
-    events = rows("select pr, sha, event, at_ms from events order by at_ms asc, rowid asc")
-    heads = rows("select pr, sha, ticket from heads")
-    if not events and not heads:
-        print("No review events recorded yet.")
-        return
-    ws_id = resolve_workstream_id()
-    res = fetch_worker_runs(ws_id)
-    if isinstance(res, tuple):
-        runs, available, partial = res
-    else:
-        runs, available, partial = res, True, False
-    by_pr = {}
-    for ev in events:
-        by_pr.setdefault(ev["pr"], []).append(ev)
-    tickets_by_pr = {}
-    for h in heads:
-        if h["ticket"]:
-            tickets_by_pr.setdefault(h["pr"], set()).add(h["ticket"])
-    all_prs = sorted(set(by_pr) | set(tickets_by_pr))
-    for pr in all_prs:
-        evs = by_pr.get(pr, [])
-        first = {}
-        for e in evs:
-            first.setdefault(e["event"], e["at_ms"])
-        per_sha = {}
-        for e in evs:
-            if e["sha"]:
-                per_sha.setdefault(e["sha"], {})[e["event"]] = e["at_ms"]
-
-        def sum_phase(start_ev, end_ev):
-            total, count = 0, 0
-            for m in per_sha.values():
-                if start_ev in m and end_ev in m and m[end_ev] >= m[start_ev]:
-                    total += m[end_ev] - m[start_ev]
-                    count += 1
-            return total if count else None
-
-        open_to_head = (first["head_seen"] - first["opened"]) if ("opened" in first and "head_seen" in first and first["head_seen"] >= first["opened"]) else None
-        dispatch_wait = sum_phase("head_seen", "review_dispatched")
-        begin_lag = sum_phase("review_dispatched", "review_begin")
-        review_dur = sum_phase("review_begin", "review_finish")
-        publish_lag = sum_phase("review_finish", "published")
-        start_anchor = first.get("opened", first.get("head_seen"))
-        total_merge = (first["merged"] - start_anchor) if ("merged" in first and start_anchor is not None and first["merged"] >= start_anchor) else None
-        if not available:
-            run_summary = "unavailable"
-        else:
-            matched = match_pr_runs(pr, tickets_by_pr.get(pr, set()), runs, workstream_id=ws_id)
-            run_ms = sum(r["durationMs"] for r in matched if isinstance(r.get("durationMs"), int) and r["durationMs"] >= 0)
-            base_summary = f"{len(matched)} runs ({fmt_ms(run_ms)})" if matched else "0 runs"
-            run_summary = f"{base_summary} (partial)" if partial else base_summary
-        print(
-            f"PR #{pr}: events={len(evs)} open->head={fmt_ms(open_to_head)} "
-            f"dispatch_wait={fmt_ms(dispatch_wait)} begin_lag={fmt_ms(begin_lag)} "
-            f"review={fmt_ms(review_dur)} publish_lag={fmt_ms(publish_lag)} "
-            f"total_to_merge={fmt_ms(total_merge)} worker_runs={run_summary}"
-        )
-
-
-def status(show_verdicts=False, plan=False, timing=False):
+def status(show_verdicts=False, plan=False):
     """Print the eligible open PR heads that have no review yet. Writes nothing and needs no actor."""
     path = ROOT / "reviews" / "pr-review.db"
     # No ledger lock: a running wake can hold it for minutes, and a read-only connection never changes it.
     db = sqlite3.connect(f"file:{path}?mode=ro", uri=True) if path.exists() else sqlite3.connect(":memory:")
     with contextlib.closing(db):
         db.row_factory = sqlite3.Row
-        if timing:
-            timing_status(db)
-            return
 
         def one(sql, args):
             try:
@@ -1207,9 +1001,8 @@ def main():
             p.add_argument("gh_args", nargs=argparse.REMAINDER)
         else:
             p.add_argument("pr", type=int)
-    sp = sub.add_parser("status", help="read-only ledger status for eligible current heads")
-    sp.add_argument("--verdicts", action="store_true", help="also show exact-head public verdicts recorded in the ledger")
-    sp.add_argument("--timing", action="store_true", help="show per-phase timings joined with server worker runs")
+    sub.add_parser("status", help="read-only ledger status for eligible current heads").add_argument(
+        "--verdicts", action="store_true", help="also show exact-head public verdicts recorded in the ledger")
     sub.add_parser("plan", help="read-only comparison of eligible heads and overlaps")
     p = sub.add_parser("batch", help="handoff to Main only, never merge")
     p.add_argument("--actor", required=True)
@@ -1256,7 +1049,7 @@ def main():
     p.add_argument("sha")
     args = parser.parse_args()
     if args.op in ("plan", "status"):
-        return status(getattr(args, "verdicts", False), args.op == "plan", getattr(args, "timing", False))
+        return status(getattr(args, "verdicts", False), args.op == "plan")
     with ledger() as db:
         if args.op == "wake":
             wake(db, args.actor, args.request, args.group)
@@ -1327,8 +1120,6 @@ def main():
             ws_id = ws.get("id") if ws.get("name") == "Agent Manager" and me["agent"]["place"] != "unlinked" else None
             node = ws_id if args.idea == "root" and ws_id else args.idea
             implementer = None
-            open_sha = None
-            open_at_ms = None
             if args.op == "open":
                 node, implementer = opener_identity(node, me)
                 flags = args.gh_args
@@ -1342,24 +1133,18 @@ def main():
                 number = int(match[1])
             else:
                 number = args.pr
-                pr_data = api(f"repos/{REPO}/pulls/{number}")
-                if (pr_data.get("user") or {}).get("login") != OWNER:
+                if (api(f"repos/{REPO}/pulls/{number}").get("user") or {}).get("login") != OWNER:
                     raise ValueError("PR is not owned by soheunyi")
-                open_sha = (pr_data.get("head") or {}).get("sha")
-                open_at_ms = parse_iso_ms(pr_data.get("created_at"))
             if ws_id:
                 bind_root_receipts(db, ws_id, number)
             record(db, number, args.kind, node, implementer)
-            if not db.execute("select 1 from events where pr=? and event='opened'", (number,)).fetchone():
-                record_event(db, number, open_sha, "opened", at_ms=open_at_ms)
         elif args.op == "begin":
-            job = db.execute("select pr, sha from heads where ticket=?", (args.ticket,)).fetchone()
+            job = db.execute("select pr from heads where ticket=?", (args.ticket,)).fetchone()
             if job and check_rounds(db, job["pr"]):
                 raise ValueError("review held for Main decision")
             changed = db.execute("update heads set state='running' where ticket=? and state='reserved'", (args.ticket,))
             if not changed.rowcount:
                 raise ValueError("claim already used or superseded; stop this review")
-            record_event(db, job["pr"], job["sha"], "review_begin")
         elif args.op == "finish":
             job = db.execute("select * from heads where ticket=?", (args.ticket,)).fetchone()
             if not job or job["state"] not in ("running", "ready", "posting", "done"):
@@ -1371,7 +1156,6 @@ def main():
                 if not body or "<!-- am-review " in body or len(body) > 64000:
                     raise ValueError("expected a nonempty public review under 64000 characters without a marker")
                 db.execute("update heads set state='ready', body=? where ticket=?", (body, args.ticket))
-                record_event(db, job["pr"], job["sha"], "review_finish")
             if os.environ.get("AM_REVIEW_SAVE_ONLY") == "1":
                 return
             check_account()

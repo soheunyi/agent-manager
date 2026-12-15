@@ -281,6 +281,8 @@ export interface WorkerMemo {
   label: string | null;
   idea: string | null;
   wsId: string;
+  /** Run ID captured at the transition so debounce delays or follow-ups cannot bind the wrong run. */
+  runId?: number;
 }
 
 export interface WorkerEvent {
@@ -337,6 +339,7 @@ export function workerChanges(
   ideas: IdeaView[],
   now: number,
   settleMs = SETTLE_MS,
+  runIdOf?: (agentId: string) => number | undefined,
 ): { memo: Map<string, WorkerMemo>; notices: CoordinatorNotice[]; events: Map<string, WorkerEvent[]> } {
   const places = placeIndex(agents, workstreams, ideas);
   const byId = new Map(agents.filter((a) => a.id).map((a) => [a.id, a]));
@@ -350,32 +353,52 @@ export function workerChanges(
     if (place.kind !== "worker" || !place.ws.coordinatorId) continue;
     const status = a.stopped ? "stopped" : a.status;
     const old = prev.get(a.id);
+    const currentRunId = runIdOf?.(a.id);
     const base = { ref: healthRefOf(a, agents), label: place.label, idea: place.idea, wsId: place.ws.id };
     if (!old) {
-      memo.set(a.id, { ...base, status, since: now, worked: status === "working", told: true });
+      memo.set(a.id, {
+        ...base,
+        status,
+        since: now,
+        worked: status === "working",
+        told: true,
+        ...(currentRunId !== undefined ? { runId: currentRunId } : {}),
+      });
       continue;
     }
     const changed = old.status !== status;
+    // Capture the run identity when transitioning (and while working); hold it across settleMs debounce.
+    const capturedRunId =
+      status === "working"
+        ? currentRunId ?? old.runId
+        : changed
+          ? (old.status === "working" ? old.runId ?? currentRunId : currentRunId ?? old.runId)
+          : old.told
+            ? undefined
+            : old.runId;
     const m: WorkerMemo = {
       ...base,
       status,
       since: changed ? now : old.since,
       worked: old.worked || status === "working",
       told: changed ? false : old.told,
+      ...(capturedRunId !== undefined ? { runId: capturedRunId } : {}),
     };
     const settled = now - m.since >= settleMs;
+    const evRun = m.runId !== undefined ? { runId: m.runId } : {};
     if (!m.told && settled) {
       if (status === "stopped") {
-        add(m.wsId, { ...base, agentId: a.id, kind: "stopped", status });
+        add(m.wsId, { ...base, ...evRun, agentId: a.id, kind: "stopped", status });
         m.told = true;
       } else if (status === "blocked") {
-        add(m.wsId, { ...base, agentId: a.id, kind: "blocked", status });
+        add(m.wsId, { ...base, ...evRun, agentId: a.id, kind: "blocked", status });
         m.told = true;
       } else if ((status === "idle" || status === "done") && m.worked) {
-        add(m.wsId, { ...base, agentId: a.id, kind: "finished", status });
+        add(m.wsId, { ...base, ...evRun, agentId: a.id, kind: "finished", status });
         m.told = true;
         m.worked = false;
       }
+      if (m.told && status !== "working") delete m.runId;
     }
     memo.set(a.id, m);
   }
@@ -383,7 +406,18 @@ export function workerChanges(
   // A worker that left the snapshot (its pane closed) without a stopped record.
   for (const [id, old] of prev) {
     if (memo.has(id) || byId.has(id) || threadIds.has(id)) continue;
-    if (old.status !== "stopped") add(old.wsId, { agentId: id, ref: old.ref, label: old.label, idea: old.idea, kind: "stopped", status: "gone" });
+    if (old.status !== "stopped") {
+      const runId = runIdOf?.(id) ?? (old.status === "working" || !old.told ? old.runId : undefined);
+      add(old.wsId, {
+        agentId: id,
+        ...(runId !== undefined ? { runId } : {}),
+        ref: old.ref,
+        label: old.label,
+        idea: old.idea,
+        kind: "stopped",
+        status: "gone",
+      });
+    }
   }
 
   const notices: CoordinatorNotice[] = [];
@@ -988,7 +1022,7 @@ export function idleNoticeEvents(
     for (const src of [held.get(wsId)?.events ?? [], fresh.get(wsId) ?? []]) {
       for (const e of src) {
         if (excludeRefs?.has(e.ref)) continue;
-        const key = `${e.ref}\0${e.kind}\0${e.status}`;
+        const key = `${e.ref}\0${e.kind}\0${e.status}\0${e.runId ?? ""}`;
         if (seen.has(key)) continue;
         seen.add(key);
         events.push(e);

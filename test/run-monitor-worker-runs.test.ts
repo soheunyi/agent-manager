@@ -1,19 +1,24 @@
+import fs from "node:fs";
 import { IncomingMessage, ServerResponse } from "node:http";
 import { Socket } from "node:net";
+import os from "node:os";
+import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ideaAction, type ActionContext } from "../server/actions.ts";
 import { createDispatchRuntime, type DispatchRuntimeHerdr } from "../server/dispatch.ts";
-import { workerChanges, type WorkerMemo } from "../server/health.ts";
+import { idleNoticeEvents, SETTLE_MS, workerChanges, type WorkerMemo } from "../server/health.ts";
 import { applyRegistry, Registry } from "../server/registry.ts";
 import { finalizeKeys, herdrAgentToView } from "../server/snapshot.ts";
-import { handleWorkerRunRoute } from "../server/workerRunRoutes.ts";
+import { handleWorkerRunRoute, toWorkerRunView } from "../server/workerRunRoutes.ts";
 import type { HerdrAgent, HerdrTab } from "../server/herdr.ts";
 import type { Snapshot, WorkstreamView } from "../shared/types.ts";
 import { view } from "./helpers.ts";
 
 const registries: Registry[] = [];
+const tempDirs: string[] = [];
 afterEach(() => {
   for (const r of registries.splice(0)) r.close();
+  for (const d of tempDirs.splice(0)) fs.rmSync(d, { recursive: true, force: true });
 });
 
 function mockHttp(method: string, urlPath: string) {
@@ -292,5 +297,232 @@ describe("worker_runs log and GET /api/worker-runs (Items 1 & 3)", () => {
     reg.moveAgentLinks(oldId, newId);
     expect(reg.listWorkerRuns({ agentId: newId })).toHaveLength(1);
     expect(reg.listWorkerRuns({ agentId: oldId })).toHaveLength(0);
+  });
+
+  it("captures run identity at transition and holds it across settleMs debounce and batch holds", async () => {
+    const reg = new Registry(":memory:");
+    registries.push(reg);
+    let now = 1000;
+    const ws = reg.createWorkstream("AM", null, now);
+    const idea = reg.addIdea(ws.id, "Eff", "", "user", false, now);
+
+    const orchRaw = view({
+      key: "claude:orch", source: "herdr", kind: "claude", status: "working",
+      herdr: { paneId: "w1:p1", workspaceId: "w1", tabId: "t1", name: null, focused: false, agentSession: "s-orch" },
+    });
+    const workerRaw = view({
+      key: "claude:w1", source: "herdr", kind: "claude", status: "working",
+      herdr: { paneId: "w1:p2", workspaceId: "w1", tabId: "t2", name: null, focused: false, agentSession: "s-w1" },
+    });
+    const rMap = reg.reconcile([orchRaw, workerRaw], now, true);
+    const orchId = rMap.get(orchRaw.key)!.id;
+    const workerId = rMap.get(workerRaw.key)!.id;
+    reg.setCoordinator(ws.id, orchId);
+    reg.setAgentIdea(workerId, idea.id, orchId, now, "worker-1");
+    reg.markDispatched(workerId, ws.id, "worker-1", "Run 1", now);
+
+    const herdrStub: DispatchRuntimeHerdr = {
+      listWorkspaces: async () => [],
+      createWorkspace: vi.fn(),
+      listTabs: async () => [],
+      createTab: vi.fn(),
+      listPanes: async () => [],
+      splitTargetPane: vi.fn(),
+      getPane: async () => null,
+      getAgent: async () => null,
+      startAgent: vi.fn(),
+      waitForAgentReady: vi.fn(),
+      promptAgent: vi.fn(),
+      readAgent: async () => "Done.",
+    };
+    const snapAt = (orchStatus: "working" | "idle", wStatus: "working" | "idle"): Snapshot => ({
+      generatedAt: now,
+      agents: applyRegistry(
+        [{ ...orchRaw, status: orchStatus }, { ...workerRaw, status: wStatus }],
+        reg.reconcile([{ ...orchRaw, status: orchStatus }, { ...workerRaw, status: wStatus }], now, true),
+        reg,
+      ).map((a) => (a.id === workerId ? { ...a, ideaId: idea.id, ideaLabel: "worker-1" } : a)),
+      health: [{ source: "herdr", ok: true, error: null, count: 2 }],
+      workstreams: [{ id: ws.id, name: ws.name, mainId: null, threadIds: [], coordinatorId: orchId }],
+      ideas: [{ id: idea.id, workstreamId: ws.id, parentId: null, name: idea.name, description: "", status: "open", pending: null, latestFinding: null, rationale: null, pendingReason: null, proposedBy: null, proposedAt: null, hasPlan: false }],
+    });
+    const runtime = createDispatchRuntime({
+      registry: reg, herdr: herdrStub, getSnapshot: () => snapAt("idle", "idle"), refresh: async () => {},
+      scheduleRefresh: vi.fn(), alertMain: vi.fn(), readDiffStat: async () => "", now: () => now,
+    });
+
+    // Simulate run1 active in DB & runtime while worker is working
+    const run1 = reg.recordWorkerRun({ agentId: workerId, workstreamId: ws.id, ideaId: idea.id, label: "worker-1", task: "Run 1", dispatchedAt: now });
+    expect(runtime.activeRunId(workerId)).toBe(run1.id);
+
+    let memo = new Map<string, WorkerMemo>();
+    let snap = snapAt("working", "working");
+    memo = workerChanges(memo, snap.agents, snap.workstreams!, snap.ideas!, now, SETTLE_MS, (id) => runtime.activeRunId(id)).memo;
+
+    // At t=5000 worker transitions working -> idle (runId=1 captured at transition; settleMs=4000 NOT elapsed yet)
+    now = 5000;
+    snap = snapAt("working", "idle");
+    let w = workerChanges(memo, snap.agents, snap.workstreams!, snap.ideas!, now, SETTLE_MS, (id) => runtime.activeRunId(id));
+    memo = w.memo;
+    expect(w.events.get(ws.id) ?? []).toHaveLength(0);
+
+    // At t=6000 (inside the 4s debounce window), run2 starts on the same agent before snapshot polls "working"
+    now = 6000;
+    const run2 = reg.recordWorkerRun({ agentId: workerId, workstreamId: ws.id, ideaId: idea.id, label: "worker-1", task: "Run 2", dispatchedAt: now });
+    expect(run2.id).not.toBe(run1.id);
+    // Simulate runtime tracking run2 as active (even while run2 takes over activeRunId(workerId))
+    let dynamicRunId = run2.id;
+
+    // At t=9000 (5000 + SETTLE_MS) the debounced transition settles; must still carry run1.id (NOT run2.id!)
+    now = 5000 + SETTLE_MS;
+    snap = snapAt("working", "idle");
+    w = workerChanges(memo, snap.agents, snap.workstreams!, snap.ideas!, now, SETTLE_MS, () => dynamicRunId);
+    memo = w.memo;
+    const ev = w.events.get(ws.id)?.[0];
+    expect(ev).toMatchObject({ agentId: workerId, kind: "finished", runId: run1.id });
+
+    // Hold in idleNoticeEvents while coordinator is working, then flush when coordinator is idle
+    let batch = idleNoticeEvents(new Map(), w.events, snap.agents, snap.workstreams!, now);
+    expect(batch.ready.size).toBe(0);
+    expect(batch.held.get(ws.id)?.events[0]?.runId).toBe(run1.id);
+    now += 1000;
+    snap = snapAt("idle", "idle");
+    batch = idleNoticeEvents(batch.held, new Map(), snap.agents, snap.workstreams!, now);
+    const flushed = batch.ready.get(ws.id)!;
+    expect(flushed[0]?.runId).toBe(run1.id);
+
+    // Delivering the debounced run1 event must NOT close run2
+    await runtime.onWorkerTurnEvents(snap, ws.id, flushed, now);
+    const storedRun2 = reg.listWorkerRuns({ agentId: workerId }).find((r) => r.id === run2.id)!;
+    expect(storedRun2.end_kind).toBeNull();
+    expect(storedRun2.ended_at).toBeNull();
+  });
+
+  it("recovers open runs across a server restart with unknown end time while keeping live working runs open", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "am-worker-runs-restart-"));
+    tempDirs.push(dir);
+    const dbFile = path.join(dir, "registry.db");
+
+    const reg1 = new Registry(dbFile);
+    const ws = reg1.createWorkstream("AM", null, 1000);
+    const idea = reg1.addIdea(ws.id, "Recovery", "", "user", false, 1000);
+    const mkWorker = (n: number, status: "working" | "idle" | "blocked") =>
+      view({
+        key: `claude:w${n}`, source: "herdr", kind: "claude", status,
+        herdr: { paneId: `w1:p${n}`, workspaceId: "w1", tabId: "t2", name: null, focused: false, agentSession: `s-${n}` },
+      });
+    const rIdle = mkWorker(1, "working");
+    const rBlocked = mkWorker(2, "working");
+    const rGone = mkWorker(3, "working");
+    const rWorking = mkWorker(4, "working");
+    const initMap = reg1.reconcile([rIdle, rBlocked, rGone, rWorking], 1000, true);
+    const idIdle = initMap.get(rIdle.key)!.id;
+    const idBlocked = initMap.get(rBlocked.key)!.id;
+    const idGone = initMap.get(rGone.key)!.id;
+    const idWorking = initMap.get(rWorking.key)!.id;
+    for (const [n, id] of [[1, idIdle], [2, idBlocked], [3, idGone], [4, idWorking]] as const) {
+      reg1.setAgentIdea(id, idea.id, "user", 1000, `w-${n}`);
+      reg1.markDispatched(id, ws.id, `w-${n}`, `Task ${n}`, 1000);
+      reg1.recordWorkerRun({ agentId: id, workstreamId: ws.id, ideaId: idea.id, label: `w-${n}`, task: `Task ${n}`, dispatchedAt: 1000 + n });
+    }
+    const seqBeforeRestart = reg1.workstreamActivitySeq(ws.id, [idIdle, idBlocked, idGone, idWorking]);
+    reg1.close();
+
+    // Reopen Registry + create new DispatchRuntime simulating process restart at t=5000
+    const reg2 = new Registry(dbFile);
+    registries.push(reg2);
+    const postRestartViews = [mkWorker(1, "idle"), mkWorker(2, "blocked"), mkWorker(4, "working")];
+    const r2Map = reg2.reconcile(postRestartViews, 5000, true);
+    const snapAgents = applyRegistry(postRestartViews, r2Map, reg2);
+
+    const herdrStub: DispatchRuntimeHerdr = {
+      listWorkspaces: async () => [],
+      createWorkspace: vi.fn(),
+      listTabs: async () => [],
+      createTab: vi.fn(),
+      listPanes: async () => [],
+      splitTargetPane: vi.fn(),
+      getPane: async () => null,
+      getAgent: async () => null,
+      startAgent: vi.fn(),
+      waitForAgentReady: vi.fn(),
+      promptAgent: vi.fn(),
+      readAgent: async () => "Done.",
+    };
+    let currentSnap: Snapshot = {
+      generatedAt: 5000,
+      agents: snapAgents,
+      health: [{ source: "herdr", ok: false, error: "starting", count: 0 }],
+      workstreams: [{ id: ws.id, name: ws.name, mainId: null, threadIds: [], coordinatorId: null }],
+      ideas: [{ id: idea.id, workstreamId: ws.id, parentId: null, name: idea.name, description: "", status: "open", pending: null, latestFinding: null, rationale: null, pendingReason: null, proposedBy: null, proposedAt: null, hasPlan: false }],
+    };
+    const runtime2 = createDispatchRuntime({
+      registry: reg2, herdr: herdrStub, getSnapshot: () => currentSnap, refresh: async () => {},
+      scheduleRefresh: vi.fn(), alertMain: vi.fn(), readDiffStat: async () => "", now: () => 5000,
+    });
+
+    // While herdr health is ok:false, recovery must wait instead of misclassifying open runs
+    await runtime2.onRecoveryRefresh(currentSnap);
+    expect(reg2.openWorkerRuns()).toHaveLength(4);
+
+    // First healthy snapshot recovers dead/idle/blocked runs with end_kind and ended_at = null
+    currentSnap = { ...currentSnap, health: [{ source: "herdr", ok: true, error: null, count: 3 }] };
+    await runtime2.onRecoveryRefresh(currentSnap);
+
+    const byLabel = new Map(reg2.listWorkerRuns({ workstreamId: ws.id }).map((r) => [r.label!, r]));
+    expect(byLabel.get("w-1")).toMatchObject({ end_kind: "finished", ended_at: null });
+    expect(toWorkerRunView(byLabel.get("w-1")!).durationMs).toBeNull();
+    expect(byLabel.get("w-2")).toMatchObject({ end_kind: "blocked", ended_at: null });
+    expect(toWorkerRunView(byLabel.get("w-2")!).durationMs).toBeNull();
+    expect(byLabel.get("w-3")).toMatchObject({ end_kind: "stopped", ended_at: null });
+    expect(toWorkerRunView(byLabel.get("w-3")!).durationMs).toBeNull();
+    expect(byLabel.get("w-4")).toMatchObject({ end_kind: null, ended_at: null });
+    expect(runtime2.activeRunId(idWorking)).toBe(byLabel.get("w-4")!.id);
+
+    // Recovered closed rows (end_kind != null, ended_at == null) must NOT be treated as still open
+    expect(reg2.closeWorkerRun(idIdle, "stopped", 6000)).toBe(false);
+    expect(reg2.listWorkerRuns({ agentId: idIdle })[0]).toMatchObject({ end_kind: "finished", ended_at: null });
+    expect(reg2.workstreamActivitySeq(ws.id, [idIdle, idBlocked, idGone, idWorking])).not.toBe(seqBeforeRestart);
+
+    // Still-working run keeps accumulating until it closes later with its real end time
+    expect(reg2.closeWorkerRun(idWorking, "finished", 9000, runtime2.activeRunId(idWorking))).toBe(true);
+    const finishedW4 = reg2.listWorkerRuns({ agentId: idWorking })[0]!;
+    expect(finishedW4).toMatchObject({ end_kind: "finished", ended_at: 9000 });
+    expect(toWorkerRunView(finishedW4).durationMs).toBe(9000 - finishedW4.dispatched_at);
+  });
+
+  it("paginates GET /api/worker-runs using (dispatched_at, id) cursor without skipping out-of-order rows", () => {
+    const reg = new Registry(":memory:");
+    registries.push(reg);
+    const ws = reg.createWorkstream("AM", null, 100);
+    const agent = reg.reconcile([view({
+      key: "claude:w1", source: "herdr", kind: "claude",
+      herdr: { paneId: "w1:p2", workspaceId: "w1", tabId: "t2", name: null, focused: false, agentSession: "s1" },
+    })], 100, true).values().next().value!.id;
+
+    // Insert runs with non-monotonic dispatched_at vs auto-increment id (including tied dispatched_at)
+    const r1 = reg.recordWorkerRun({ agentId: agent, workstreamId: ws.id, label: "r1", task: "r1", dispatchedAt: 100 });
+    const r2 = reg.recordWorkerRun({ agentId: agent, workstreamId: ws.id, label: "r2", task: "r2", dispatchedAt: 300 });
+    const r3 = reg.recordWorkerRun({ agentId: agent, workstreamId: ws.id, label: "r3", task: "r3", dispatchedAt: 200 });
+    const r4 = reg.recordWorkerRun({ agentId: agent, workstreamId: ws.id, label: "r4", task: "r4", dispatchedAt: 200 });
+    const r5 = reg.recordWorkerRun({ agentId: agent, workstreamId: ws.id, label: "r5", task: "r5", dispatchedAt: 100 });
+
+    const seenIds: number[] = [];
+    let beforeId: number | null = null;
+    for (let page = 0; page < 5; page++) {
+      const urlPath = beforeId === null
+        ? `/api/worker-runs?workstreamId=${ws.id}&limit=2`
+        : `/api/worker-runs?workstreamId=${ws.id}&limit=2&beforeId=${beforeId}`;
+      const call = mockHttp("GET", urlPath);
+      expect(handleWorkerRunRoute({ listWorkerRuns: (f) => reg.listWorkerRuns(f), sendJson: call.sendJson }, call.req, call.res, call.url, "GET")).toBe(true);
+      const { runs, nextBeforeId } = call.result().body as { runs: { id: number }[]; nextBeforeId: number | null };
+      seenIds.push(...runs.map((r) => r.id));
+      if (nextBeforeId === null) break;
+      beforeId = nextBeforeId;
+    }
+
+    // Expected order: dispatched_at desc, id desc -> r2(300,2), r4(200,4), r3(200,3), r5(100,5), r1(100,1)
+    expect(seenIds).toEqual([r2.id, r4.id, r3.id, r5.id, r1.id]);
+    expect(reg.listWorkerRuns({ workstreamId: ws.id, beforeId: 999999 })).toEqual([]);
   });
 });

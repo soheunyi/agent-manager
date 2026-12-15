@@ -418,6 +418,9 @@ async function refresh(): Promise<void> {
   };
   snapshot = next;
   await dispatchRuntime.syncLiveLaunchArgs(next, rawHerdrAgents).catch(() => undefined);
+  if (raw.health.some((h) => h.source === "herdr" && h.ok)) {
+    dispatchRuntime.recoverWorkerRuns(next);
+  }
   notifyAuth(next);
   notifyCoordinators(next, now);
   void checkReadOnlyCoordinators(herdrAgents, workstreams, now);
@@ -473,18 +476,20 @@ function notifyCoordinators(s: Snapshot, now: number): void {
       })
       .map((a) => healthRefOf(a, s.agents)),
   );
-  const w = workerChanges(workerMemo, s.agents, wsList, s.ideas ?? [], now);
+  const w = workerChanges(
+    workerMemo,
+    s.agents,
+    wsList,
+    s.ideas ?? [],
+    now,
+    undefined,
+    (agentId) => dispatchRuntime.activeRunId(agentId),
+  );
   workerMemo = w.memo;
   const b = idleNoticeEvents(workerBatch, w.events, s.agents, wsList, now, threadRefs);
   workerBatch = b.held;
-  const stampRunIds = (evs: WorkerEvent[]): WorkerEvent[] =>
-    evs.map((e) => {
-      if (e.runId !== undefined || !e.agentId) return e;
-      const runId = dispatchRuntime.activeRunId(e.agentId);
-      return runId !== undefined ? { ...e, runId } : e;
-    });
   for (const [wsId, events] of b.ready) {
-    const fresh = stampRunIds(w.events.get(wsId) ?? []);
+    const fresh = w.events.get(wsId) ?? [];
     if (rotationTracker.isRotating(wsId) || deliveringNotices.has(wsId)) {
       workerBatch.set(wsId, { since: now, events });
       if (fresh.length) b.dispatchOnly.set(wsId, fresh);
@@ -496,7 +501,7 @@ function notifyCoordinators(s: Snapshot, now: number): void {
       .finally(() => deliveringNotices.delete(wsId));
   }
   for (const [wsId, events] of b.dispatchOnly) {
-    void dispatchRuntime.onWorkerTurnEvents(s, wsId, stampRunIds(events), now)
+    void dispatchRuntime.onWorkerTurnEvents(s, wsId, events, now)
       .catch((err) => console.error("dispatch drain failed:", err));
   }
   for (const [wsId, evs] of w.events) {

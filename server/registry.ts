@@ -906,7 +906,7 @@ export class Registry {
       }
     }
     if (db.prepare("select 1 from sqlite_master where type='table' and name='worker_runs'").get()) {
-      db.prepare("update worker_runs set agent_id = ? where agent_id = ? and ended_at is null").run(toId, fromId);
+      db.prepare("update worker_runs set agent_id = ? where agent_id = ? and end_kind is null").run(toId, fromId);
     }
 
     // 8. children (agents.parent_id) without introducing a self-loop
@@ -1929,7 +1929,7 @@ export class Registry {
     const cleanLabel = typeof input.label === "string" ? (input.label.trim() || null) : null;
     const cleanTask = typeof input.task === "string" ? (input.task.trim() || null) : null;
     this.db
-      .prepare("update worker_runs set end_kind = 'finished', ended_at = ? where agent_id = ? and ended_at is null")
+      .prepare("update worker_runs set end_kind = 'finished', ended_at = ? where agent_id = ? and end_kind is null")
       .run(dispatchedAt, input.agentId);
     const res = this.db
       .prepare(
@@ -1940,19 +1940,44 @@ export class Registry {
     return this.db.prepare("select * from worker_runs where id = ?").get(Number(res.lastInsertRowid)) as unknown as WorkerRunRow;
   }
 
-  /** Closes the open worker run for `agentId` (optionally scoped to `runId`) when `endedAt >= dispatched_at`. */
-  closeWorkerRun(agentId: string, endKind: WorkerRunEndKind, endedAt = Date.now(), runId?: number): boolean {
+  /** Open worker runs (not yet closed with an end_kind), newest first. */
+  openWorkerRuns(): WorkerRunRow[] {
+    return this.db
+      .prepare("select * from worker_runs where end_kind is null order by dispatched_at desc, id desc")
+      .all() as unknown as WorkerRunRow[];
+  }
+
+  /**
+   * Closes the open worker run for `agentId` (optionally scoped to `runId`).
+   * Pass `endedAt = null` when the exact end time is unknown (e.g. recovered across a server restart).
+   */
+  closeWorkerRun(agentId: string, endKind: WorkerRunEndKind, endedAt: number | null = Date.now(), runId?: number): boolean {
+    if (endedAt === null) {
+      const res =
+        runId !== undefined
+          ? this.db
+              .prepare("update worker_runs set end_kind = ?, ended_at = null where id = ? and agent_id = ? and end_kind is null")
+              .run(endKind, runId, agentId)
+          : this.db
+              .prepare(
+                `update worker_runs set end_kind = ?, ended_at = null
+                 where id = (select id from worker_runs where agent_id = ? and end_kind is null
+                             order by dispatched_at desc, id desc limit 1)`,
+              )
+              .run(endKind, agentId);
+      return res.changes > 0;
+    }
     const res =
       runId !== undefined
         ? this.db
             .prepare(
-              "update worker_runs set end_kind = ?, ended_at = ? where id = ? and agent_id = ? and ended_at is null and dispatched_at <= ?",
+              "update worker_runs set end_kind = ?, ended_at = ? where id = ? and agent_id = ? and end_kind is null and dispatched_at <= ?",
             )
             .run(endKind, endedAt, runId, agentId, endedAt)
         : this.db
             .prepare(
               `update worker_runs set end_kind = ?, ended_at = ?
-               where id = (select id from worker_runs where agent_id = ? and ended_at is null and dispatched_at <= ?
+               where id = (select id from worker_runs where agent_id = ? and end_kind is null and dispatched_at <= ?
                            order by dispatched_at desc, id desc limit 1)`,
             )
             .run(endKind, endedAt, agentId, endedAt);
@@ -1983,8 +2008,12 @@ export class Registry {
       args.push(filters.label);
     }
     if (typeof filters.beforeId === "number" && Number.isInteger(filters.beforeId) && filters.beforeId > 0) {
-      where.push("id < ?");
-      args.push(filters.beforeId);
+      const anchor = this.db
+        .prepare("select id, dispatched_at from worker_runs where id = ?")
+        .get(filters.beforeId) as { id: number; dispatched_at: number } | undefined;
+      if (!anchor) return [];
+      where.push("(dispatched_at < ? or (dispatched_at = ? and id < ?))");
+      args.push(anchor.dispatched_at, anchor.dispatched_at, anchor.id);
     }
     const pr = typeof filters.pr === "number" && Number.isInteger(filters.pr) && filters.pr > 0 ? filters.pr : null;
     if (pr !== null) {
@@ -2032,12 +2061,17 @@ export class Registry {
           .get(...memberIds) as { r: number; a: number })
       : { r: 0, a: 0 };
     const runRow = this.db
-      .prepare("select coalesce(max(id), 0) as max_id, coalesce(max(ended_at), 0) as max_end from worker_runs where workstream_id = ?")
-      .get(wsId) as { max_id: number; max_end: number };
+      .prepare(
+        `select coalesce(max(id), 0) as max_id,
+                coalesce(max(ended_at), 0) as max_end,
+                coalesce(sum(case when end_kind is not null then 1 else 0 end), 0) as closed_n
+         from worker_runs where workstream_id = ?`,
+      )
+      .get(wsId) as { max_id: number; max_end: number; closed_n: number };
     const dispRow = this.db
       .prepare("select coalesce(max(last_task_at), 0) as t, coalesce(max(closed_at), 0) as c from dispatch_workers where workstream_id = ?")
       .get(wsId) as { t: number; c: number };
-    return `${msgMax.m}:${msgMax.r}:${runRow.max_id}:${runRow.max_end}:${dispRow.t}:${dispRow.c}:${statusRow.r}:${statusRow.a}`;
+    return `${msgMax.m}:${msgMax.r}:${runRow.max_id}:${runRow.max_end}:${runRow.closed_n}:${dispRow.t}:${dispRow.c}:${statusRow.r}:${statusRow.a}`;
   }
 
   /** All workstreams with their thread IDs (oldest first), by creation time. */
