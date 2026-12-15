@@ -418,6 +418,7 @@ async function refresh(): Promise<void> {
   };
   snapshot = next;
   await dispatchRuntime.syncLiveLaunchArgs(next, rawHerdrAgents).catch(() => undefined);
+  // Mandatory production refresh order: close pre-restart open runs as unknown before notifyCoordinators runs.
   if (raw.health.some((h) => h.source === "herdr" && h.ok)) {
     dispatchRuntime.recoverWorkerRuns(next);
   }

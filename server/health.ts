@@ -288,6 +288,7 @@ export interface WorkerMemo {
 export interface WorkerEvent {
   agentId?: string;
   runId?: number;
+  at?: number;
   ref: string;
   label: string | null;
   idea: string | null;
@@ -388,13 +389,13 @@ export function workerChanges(
     const evRun = m.runId !== undefined ? { runId: m.runId } : {};
     if (!m.told && settled) {
       if (status === "stopped") {
-        add(m.wsId, { ...base, ...evRun, agentId: a.id, kind: "stopped", status });
+        add(m.wsId, { ...base, ...evRun, at: m.since, agentId: a.id, kind: "stopped", status });
         m.told = true;
       } else if (status === "blocked") {
-        add(m.wsId, { ...base, ...evRun, agentId: a.id, kind: "blocked", status });
+        add(m.wsId, { ...base, ...evRun, at: m.since, agentId: a.id, kind: "blocked", status });
         m.told = true;
       } else if ((status === "idle" || status === "done") && m.worked) {
-        add(m.wsId, { ...base, ...evRun, agentId: a.id, kind: "finished", status });
+        add(m.wsId, { ...base, ...evRun, at: m.since, agentId: a.id, kind: "finished", status });
         m.told = true;
         m.worked = false;
       }
@@ -411,6 +412,7 @@ export function workerChanges(
       add(old.wsId, {
         agentId: id,
         ...(runId !== undefined ? { runId } : {}),
+        at: now,
         ref: old.ref,
         label: old.label,
         idea: old.idea,

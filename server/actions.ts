@@ -733,9 +733,7 @@ export function ideaAction(ctx: ActionContext, body: Partial<IdeaRequest>): unkn
       const dr = dispatchRegistryOf(ctx.registry);
       dr?.closeDispatched(agent.id, now);
       for (const openRun of dr?.openWorkerRuns?.(agent.id) ?? []) {
-        const endKind = openRun.delivery_status === "delivered" ? "stopped" : "unresolved";
-        const closedAt = openRun.delivery_status === "delivered" && now >= openRun.dispatched_at ? now : null;
-        dr?.closeWorkerRun?.(agent.id, endKind, closedAt, openRun.id);
+        dr?.closeWorkerRun?.(agent.id, "stopped", now >= openRun.dispatched_at ? now : null, openRun.id);
       }
       return { agent: agent.id, idea: null };
     }

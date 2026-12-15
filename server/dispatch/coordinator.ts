@@ -1,6 +1,5 @@
 // DispatchCoordinator: serialized dispatch, drain and slot reservation per workstream.
 
-import { HerdrError } from "../herdr.ts";
 import { resumeArgs } from "../open.ts";
 import { effortArgs } from "../roleDefaults.ts";
 import {
@@ -186,16 +185,6 @@ export class DispatchCoordinator {
       if (!snap) {
         if (!res.isNewSlot || res.observedInSnapshot) {
           // Existing or previously-observed pane is no longer listed -> closed/removed.
-          if (res.runId !== undefined) {
-            this.executor.onReservationClosed?.({
-              workstreamId,
-              paneId: pane,
-              agentId: res.agentId,
-              runId: res.runId,
-              reason: "stopped",
-              at: null,
-            });
-          }
           map.delete(pane);
           continue;
         }
@@ -207,30 +196,11 @@ export class DispatchCoordinator {
       res.observedInSnapshot = true;
 
       if (snap.state === "stopped") {
-        if (res.runId !== undefined) {
-          this.executor.onReservationClosed?.({
-            workstreamId,
-            paneId: pane,
-            agentId: res.agentId,
-            runId: res.runId,
-            reason: "stopped",
-            at: null,
-          });
-        }
         map.delete(pane);
         continue;
       }
 
       if (snap.state === "working" || snap.state === "blocked") {
-        if (!res.observedWorking && res.status === "failed_occupied" && res.runId !== undefined) {
-          this.executor.onPromptOutcome?.({
-            paneId: pane,
-            agentId: res.agentId,
-            runId: res.runId,
-            outcome: "delivered",
-            at: this.executor.now?.() ?? Date.now(),
-          });
-        }
         res.observedWorking = true;
         overlaid.set(pane, this.reservationAsSlot(res, snap));
         continue;
@@ -242,16 +212,6 @@ export class DispatchCoordinator {
         const advancedPastBaseline = snap.idleSince !== null && snap.idleSince > idleBaseline;
 
         if (turnReady && (res.observedWorking || advancedPastBaseline)) {
-          if (res.runId !== undefined) {
-            this.executor.onReservationClosed?.({
-              workstreamId,
-              paneId: pane,
-              agentId: res.agentId,
-              runId: res.runId,
-              reason: "finished",
-              at: snap.idleSince ?? null,
-            });
-          }
           map.delete(pane);
           continue;
         }
@@ -327,7 +287,7 @@ export class DispatchCoordinator {
           : [raw.launchArgs]
         : this.launchArgsFor(decision.kind, decision.model, decision.tier);
 
-      const recordReuseFailure = (failedRunId?: number) => {
+      const recordReuseFailure = () => {
         this.recordReservation({
           pane: decision.pane,
           workstreamId: ctx.workstreamId,
@@ -338,7 +298,6 @@ export class DispatchCoordinator {
           label: ctx.request.label,
           idea: ctx.request.idea,
           agentId: raw?.agentId ?? null,
-          ...(failedRunId !== undefined ? { runId: failedRunId } : {}),
           sessionId: raw?.sessionId ?? null,
           reservedAt: ctx.now,
           isNewSlot: false,
@@ -363,7 +322,7 @@ export class DispatchCoordinator {
         throw err;
       }
 
-      const assignRes = await this.executor.assign({
+      await this.executor.assign({
         paneId: decision.pane,
         agentId: raw?.agentId ?? null,
         sessionId: raw?.sessionId ?? null,
@@ -375,30 +334,12 @@ export class DispatchCoordinator {
         provenance: "dispatch",
         followUp: true,
       });
-      const reuseRunId = assignRes && typeof assignRes === "object" ? assignRes.runId : undefined;
 
       try {
         await this.executor.prompt(decision.pane, ctx.request.brief.trim());
-        this.executor.onPromptOutcome?.({
-          paneId: decision.pane,
-          agentId: raw?.agentId ?? null,
-          runId: reuseRunId,
-          outcome: "delivered",
-          at: this.executor.now?.() ?? ctx.now,
-        });
       } catch (err) {
-        const uncertain = !(err instanceof HerdrError && err.code !== "timeout") && !(err instanceof DispatchError);
-        if (reuseRunId !== undefined) {
-          this.executor.onPromptOutcome?.({
-            paneId: decision.pane,
-            agentId: raw?.agentId ?? null,
-            runId: reuseRunId,
-            outcome: uncertain ? "uncertain" : "failed",
-            at: this.executor.now?.() ?? ctx.now,
-          });
-        }
         // Prompt may have timed out after partial delivery; hold pane conservatively.
-        recordReuseFailure(uncertain ? reuseRunId : undefined);
+        recordReuseFailure();
         throw err;
       }
 
@@ -412,7 +353,6 @@ export class DispatchCoordinator {
         label: ctx.request.label,
         idea: ctx.request.idea,
         agentId: raw?.agentId ?? null,
-        ...(reuseRunId !== undefined ? { runId: reuseRunId } : {}),
         sessionId: raw?.sessionId ?? null,
         reservedAt: ctx.now,
         isNewSlot: false,
@@ -471,10 +411,7 @@ export class DispatchCoordinator {
       : null;
     let started: StartInPaneResult | void = undefined;
     let assigned = false;
-    let prompting = false;
-    let runId: number | undefined;
     let reservedAt = ctx.now;
-    let uncertainPrompt = false;
 
     try {
       if (replaceExisting) {
@@ -504,7 +441,7 @@ export class DispatchCoordinator {
         provenance: "dispatch",
       });
 
-      const assignRes = await this.executor.assign({
+      await this.executor.assign({
         paneId,
         agentId: started?.agentId ?? null,
         sessionId: started?.sessionId ?? null,
@@ -518,32 +455,13 @@ export class DispatchCoordinator {
         provenance: "dispatch",
         followUp: Boolean(ctx.request.followUp),
       });
-      runId = assignRes && typeof assignRes === "object" ? assignRes.runId : undefined;
 
       assigned = true;
       const promptText = buildDispatchPrompt(ctx.request.brief, decision.handoff);
       // Binding observes the new CLI idle before it receives its first prompt.
       reservedAt = this.executor.now?.() ?? ctx.now;
-      prompting = true;
       await this.executor.prompt(paneId, promptText);
-      this.executor.onPromptOutcome?.({
-        paneId,
-        agentId: started?.agentId ?? null,
-        runId,
-        outcome: "delivered",
-        at: this.executor.now?.() ?? ctx.now,
-      });
     } catch (err) {
-      if (prompting && runId !== undefined) {
-        uncertainPrompt = !(err instanceof HerdrError && err.code !== "timeout") && !(err instanceof DispatchError);
-        this.executor.onPromptOutcome?.({
-          paneId,
-          agentId: started?.agentId ?? null,
-          runId,
-          outcome: uncertainPrompt ? "uncertain" : "failed",
-          at: this.executor.now?.() ?? ctx.now,
-        });
-      }
       if (err instanceof PaneRejectedError) throw err; // No input reached the pane.
       if (err instanceof DispatchError && (err.code === "worker_input_pending" || (restore && err.code === "restore_conflict"))) throw err;
       // Split already created a pane or startInPane already disrupted the existing pane:
@@ -559,7 +477,6 @@ export class DispatchCoordinator {
         label: ctx.request.label,
         idea: ctx.request.idea,
         agentId: started?.agentId ?? null,
-        ...(uncertainPrompt && runId !== undefined ? { runId } : {}),
         sessionId: started?.sessionId ?? restore?.sessionId ?? null,
         reservedAt,
         isNewSlot,
@@ -581,7 +498,6 @@ export class DispatchCoordinator {
       label: ctx.request.label,
       idea: ctx.request.idea,
       agentId: started?.agentId ?? null,
-      ...(runId !== undefined ? { runId } : {}),
       sessionId: started?.sessionId ?? null,
       reservedAt,
       isNewSlot,

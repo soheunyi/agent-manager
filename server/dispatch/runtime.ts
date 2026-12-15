@@ -181,97 +181,32 @@ export class DispatchRuntime {
   private readonly wsWorkspaceIds = new Map<string, string>();
   private readonly handStartedTabAlerted = new Set<string>();
   private readonly handStartedAssignAlerted = new Set<string>();
-  private readonly activeRunIdByAgent = new Map<string, number>();
-  private pendingRecoveryRunIds: Set<number> | null = null;
+  private readonly startupMaxRunId: number;
+  private startupRecovered = false;
   readonly queue = new DispatchQueue();
   readonly coordinator: DispatchCoordinator;
 
   activeRunId(agentId: string): number | undefined {
-    const cached = this.activeRunIdByAgent.get(agentId);
-    if (cached !== undefined) return cached;
-    const open = this.findDispatchReg()?.openWorkerRuns?.(agentId)[0];
-    if (open) {
-      this.activeRunIdByAgent.set(agentId, open.id);
-      return open.id;
-    }
-    return undefined;
+    return this.findDispatchReg()?.openWorkerRuns?.(agentId)[0]?.id;
   }
 
   /**
-   * Reconciles open `worker_runs` left in SQLite across a server restart once Herdr is healthy.
-   * Retries any run whose agent currently has unknown identity/status or transient pane state.
-   * Non-working pre-restart runs are closed with `ended_at = null` (`unresolved` when delivery
-   * was never confirmed, else `finished`/`blocked`/`stopped`).
+   * Marks pre-restart open `worker_runs` as `end_kind = 'unknown'` with `ended_at = null`.
+   * Never infers completions or caches ownership across restarts.
    */
-  recoverWorkerRuns(snapshot: Snapshot): number {
-    const herdrHealth = snapshot.health?.find((h) => h.source === "herdr");
+  recoverWorkerRuns(snapshot?: Snapshot): number {
+    if (this.startupRecovered) return 0;
+    const herdrHealth = snapshot?.health?.find((h) => h.source === "herdr");
     if (herdrHealth && !herdrHealth.ok) return 0;
-    const dr = this.findDispatchReg();
-    const openRows = dr?.openWorkerRuns?.() ?? [];
-
-    if (this.pendingRecoveryRunIds === null) {
-      this.pendingRecoveryRunIds = new Set(
-        openRows
-          .filter((row) => this.activeRunIdByAgent.get(row.agent_id) !== row.id)
-          .map((row) => row.id),
-      );
-    }
-    if (this.pendingRecoveryRunIds.size === 0) return 0;
-
-    const openById = new Map(openRows.map((row) => [row.id, row]));
-    const byId = new Map(snapshot.agents.filter((a) => a.id).map((a) => [a.id, a]));
-    let closedCount = 0;
-    const keptWorkingAgent = new Set<string>();
-
-    for (const runId of [...this.pendingRecoveryRunIds]) {
-      const row = openById.get(runId);
-      if (!row || this.activeRunIdByAgent.get(row.agent_id) === row.id) {
-        this.pendingRecoveryRunIds.delete(runId);
-        continue;
-      }
-      const view = byId.get(row.agent_id);
-      const regRow = this.deps.registry.get(row.agent_id);
-      // If the pane is transiently unknown (`unknownPanes`), `regRow` keeps `ended_at === null` while
-      // absent from `snapshot.agents`: defer closing so next healthy snapshot retries cleanly.
-      if (!view && regRow && regRow.ended_at === null) continue;
-
-      const live = Boolean(view && !view.stopped && (!regRow || regRow.ended_at === null));
-      if (live && (view!.status === "unknown" || view!.kind === "unknown" || view!.sessionUnknown)) {
-        continue;
-      }
-
-      if (live && view!.status === "working" && !keptWorkingAgent.has(row.agent_id)) {
-        keptWorkingAgent.add(row.agent_id);
-        this.activeRunIdByAgent.set(row.agent_id, row.id);
-        dr?.markWorkerRunDelivery?.(row.id, "delivered");
-        this.pendingRecoveryRunIds.delete(runId);
-        continue;
-      }
-
-      const delivered = row.delivery_status === "delivered";
-      const endKind =
-        live && view!.status === "blocked"
-          ? "blocked"
-          : !delivered
-            ? "unresolved"
-            : live
-              ? "finished"
-              : "stopped";
-      if (dr?.closeWorkerRun?.(row.agent_id, endKind, null, row.id)) {
-        closedCount++;
-        if (this.activeRunIdByAgent.get(row.agent_id) === row.id) {
-          this.activeRunIdByAgent.delete(row.agent_id);
-        }
-      }
-      this.pendingRecoveryRunIds.delete(runId);
-    }
-    return closedCount;
+    this.startupRecovered = true;
+    return this.findDispatchReg()?.closePreRestartWorkerRuns?.(this.startupMaxRunId) ?? 0;
   }
 
   constructor(deps: DispatchRuntimeDeps) {
     this.deps = deps;
     this.now = deps.now ?? Date.now;
     this.readDiffStat = deps.readDiffStat ?? ((cwd) => readGitDiffStat(cwd));
+    this.startupMaxRunId = this.findDispatchReg()?.maxWorkerRunId?.() ?? 0;
     this.coordinator = new DispatchCoordinator(this.createExecutor(), this.queue, this.deps.executorDefaults ?? {});
   }
 
@@ -762,70 +697,30 @@ export class DispatchRuntime {
 
         const dr = this.getDispatchReg();
         dr.markDispatched(agent.id, input.workstreamId, input.label, input.task ?? input.label, now);
-        const createdRun = dr.recordWorkerRun?.({
+        dr.recordWorkerRun?.({
           agentId: agent.id,
           workstreamId: input.workstreamId,
           ideaId: input.ideaId,
           label: input.label,
-          task: input.task ?? input.label,
           dispatchedAt: now,
-          deliveryStatus: "pending",
         });
-        if (createdRun?.id) this.activeRunIdByAgent.set(agent.id, createdRun.id);
         if (input.profileArgs) this.deps.registry.saveWorkerProfile?.(agent.id, input.profileArgs);
         // Close prior replaced dispatch rows ONLY after the replacement agent is bound and marked dispatched.
         for (const prevId of input.replacedAgentIds ?? []) {
           if (prevId && prevId !== agent.id) {
             dr.closeDispatched(prevId, now);
             for (const openRun of dr.openWorkerRuns?.(prevId) ?? []) {
-              const endKind = openRun.delivery_status === "delivered" ? "stopped" : "unresolved";
-              const endedAt = openRun.delivery_status === "delivered" && now >= openRun.dispatched_at ? now : null;
-              dr.closeWorkerRun?.(prevId, endKind, endedAt, openRun.id);
+              dr.closeWorkerRun?.(prevId, "stopped", now >= openRun.dispatched_at ? now : null, openRun.id);
             }
-            this.activeRunIdByAgent.delete(prevId);
           }
         }
         this.agentIdByPane.set(input.paneId, agent.id);
         this.releasePane(input.paneId);
-        return createdRun?.id ? { runId: createdRun.id } : undefined;
       },
 
       prompt: async (paneId, text) => {
         await this.deps.herdr.promptAgent(paneId, text, this.deps.socketPath);
         this.deps.scheduleRefresh();
-      },
-
-      onPromptOutcome: ({ agentId, runId, outcome, at }) => {
-        if (runId === undefined) return;
-        const dr = this.findDispatchReg();
-        if (!dr) return;
-        dr.markWorkerRunDelivery?.(runId, outcome, at);
-        if (outcome === "failed" && agentId && this.activeRunIdByAgent.get(agentId) === runId) {
-          this.activeRunIdByAgent.delete(agentId);
-        }
-      },
-
-      onReservationClosed: ({ agentId, runId, reason, at }) => {
-        if (!agentId || runId === undefined) return;
-        const dr = this.findDispatchReg();
-        const openRun = dr?.openWorkerRuns?.(agentId).find((r) => r.id === runId);
-        if (!openRun) return;
-        if (reason === "finished") {
-          dr?.markWorkerRunDelivery?.(runId, "delivered", at);
-          const closedAt = Math.max(openRun.dispatched_at, at ?? this.now());
-          if (dr?.closeWorkerRun?.(agentId, "finished", closedAt, runId) && this.activeRunIdByAgent.get(agentId) === runId) {
-            this.activeRunIdByAgent.delete(agentId);
-          }
-          return;
-        }
-        const regRow = this.deps.registry.get(agentId);
-        if (regRow && regRow.ended_at === null) return;
-        const delivered = openRun.delivery_status === "delivered";
-        const endKind = delivered ? "stopped" : "unresolved";
-        const closedAt = delivered ? Math.max(openRun.dispatched_at, at ?? this.now()) : null;
-        if (dr?.closeWorkerRun?.(agentId, endKind, closedAt, runId) && this.activeRunIdByAgent.get(agentId) === runId) {
-          this.activeRunIdByAgent.delete(agentId);
-        }
       },
     };
   }
@@ -1232,30 +1127,25 @@ export class DispatchRuntime {
       const isDispatched = Boolean((agent && agent.dispatch) || (mappedId && dispatchedIds.has(mappedId)));
       if (!isDispatched || !mappedId) continue;
 
-      const closeMappedRun = (endKind: "finished" | "blocked" | "stopped" | "unresolved", runId: number | undefined, endedAt: number | null = now) => {
+      const closeMappedRun = (endKind: "finished" | "blocked" | "stopped", runId: number | undefined, observedAt?: number) => {
         if (runId === undefined) return;
-        const closed = dr.closeWorkerRun?.(mappedId, endKind, endedAt, runId);
-        if (closed && this.activeRunIdByAgent.get(mappedId) === runId) {
-          this.activeRunIdByAgent.delete(mappedId);
-        }
+        const openRun = dr.openWorkerRuns?.(mappedId).find((r) => r.id === runId);
+        if (!openRun) return;
+        const rawAt = observedAt ?? now;
+        const endedAt = rawAt >= openRun.dispatched_at ? rawAt : null;
+        dr.closeWorkerRun?.(mappedId, endKind, endedAt, runId);
       };
 
       if (ev.kind === "finished" && agent) {
         sawDispatchedTurnEnd = true;
-        if (ev.runId !== undefined) {
-          dr.markWorkerRunDelivery?.(ev.runId, "delivered", now);
-          closeMappedRun("finished", ev.runId);
-        }
+        closeMappedRun("finished", ev.runId, ev.at);
         const summary = await this.readWorkerSummary(ev.ref, tails?.get(ev.ref));
         const diffStat = await this.workerDiff(agent);
         if (summary || diffStat) {
           this.summariesByAgent.set(mappedId, { summary: summary || null, diffStat: diffStat || null });
         }
       } else if (ev.kind === "blocked") {
-        if (ev.runId !== undefined) {
-          dr.markWorkerRunDelivery?.(ev.runId, "delivered", now);
-          closeMappedRun("blocked", ev.runId);
-        }
+        closeMappedRun("blocked", ev.runId, ev.at);
       } else if (ev.kind === "stopped") {
         sawDispatchedTurnEnd = true;
         // A late pane-addressed event can resolve to the live replacement after a restart in place.
@@ -1263,11 +1153,7 @@ export class DispatchRuntime {
         if (row && row.ended_at === null) continue;
         dr.closeDispatched(mappedId, now);
         dispatchedIds.delete(mappedId);
-        if (ev.runId !== undefined) {
-          const openRun = dr.openWorkerRuns?.(mappedId).find((r) => r.id === ev.runId);
-          const delivered = !openRun || openRun.delivery_status === "delivered";
-          closeMappedRun(delivered ? "stopped" : "unresolved", ev.runId, delivered ? now : null);
-        }
+        closeMappedRun("stopped", ev.runId, ev.at);
         const pane = agent?.stopped?.paneId ?? ev.ref;
         if (this.agentIdByPane.get(pane) === mappedId) {
           this.agentIdByPane.delete(pane);
@@ -1352,11 +1238,6 @@ export class DispatchRuntime {
       this.coordinator.rebindReservationAgent(paneId, oldRow.id, target.id, target.agent_session ?? null);
       if (this.agentIdByPane.get(paneId) === oldRow.id) {
         this.agentIdByPane.set(paneId, target.id);
-      }
-      const prevRunId = this.activeRunIdByAgent.get(oldRow.id);
-      if (prevRunId !== undefined && !this.activeRunIdByAgent.has(target.id)) {
-        this.activeRunIdByAgent.set(target.id, prevRunId);
-        this.activeRunIdByAgent.delete(oldRow.id);
       }
       const prevSummary = this.summariesByAgent.get(oldRow.id);
       if (prevSummary && !this.summariesByAgent.has(target.id)) {
