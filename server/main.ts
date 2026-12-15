@@ -1453,7 +1453,7 @@ async function handleOpen(res: http.ServerResponse, agent: AgentView): Promise<v
     return;
   }
   const placeKind = placeIndex(snapshot.agents, snapshot.workstreams ?? [], snapshot.ideas ?? []).of(agent).kind;
-  const target = await trimWorkerOpenTarget(rawTarget, placeKind, { trim: true });
+  const target = trimWorkerOpenTarget(rawTarget, placeKind, true);
   // Capture the displayed anchor before focus/resume can race another snapshot refresh.
   const triageAtOpen = snapshot.triage;
   const openedAt = Date.now();

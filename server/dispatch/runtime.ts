@@ -28,7 +28,7 @@ import {
   type ResetPaneOptions,
 } from "../herdr.ts";
 import { mainWorkspace } from "../open.ts";
-import { resolveWorkerContextArgs, workerContextArgs, type DiscoverCodexMcpOptions } from "../roleDefaults.ts";
+import { workerContextArgs } from "../roleDefaults.ts";
 import { assessIdleWorker, composerInputLines, composerState, type PaneRejection } from "../workerReadiness.ts";
 import { RegistryError, type Registry } from "../registry.ts";
 import { herdrProduct, livePaneOf } from "../snapshot.ts";
@@ -122,10 +122,8 @@ export interface DispatchRuntimeDeps {
   warmWindowMs?: number;
   /** Executor defaults per kind (config/worker-defaults.json). */
   executorDefaults?: ExecutorDefaults;
-  /** Trim unrelated MCP servers, plugins and bloat from worker startup args. */
+  /** Trim non-essential provider features from worker startup args (project-independent static flags). */
   trimWorkerContext?: boolean;
-  /** Optional Codex MCP discovery hook (defaults to `codex mcp list --json` in worker cwd). */
-  discoverCodexMcp?: (opts: DiscoverCodexMcpOptions) => Promise<string[]>;
 }
 
 export interface DispatchFromActionInput {
@@ -529,24 +527,7 @@ export class DispatchRuntime {
       verifyOccupant: (input) => this.verifyLiveOccupant(input),
 
       startInPane: async (input) => {
-        const trim = Boolean(this.deps.trimWorkerContext);
-        let contextArgs: string[];
-        if (trim) {
-          const snap = this.deps.getSnapshot();
-          const restoreProject = input.restore
-            ? snap.agents.find((a) => a.id === input.restore!.agentId)?.projects[0] ?? null
-            : null;
-          const launchCwd = restoreProject ?? this.workstreamCwd(snap, input.workstreamId);
-          contextArgs = await resolveWorkerContextArgs(input.kind, {
-            trim: true,
-            cwd: launchCwd,
-            profileArgs: input.args,
-            discoverCodexMcp: this.deps.discoverCodexMcp,
-          });
-        } else {
-          contextArgs = workerContextArgs(input.kind, false);
-        }
-        const args = [...input.args, ...contextArgs];
+        const args = [...input.args, ...workerContextArgs(input.kind, Boolean(this.deps.trimWorkerContext))];
         this.inFlightPanes.add(input.paneId);
         const dr = this.getDispatchReg();
         const replacedAgentIds: string[] = [];

@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { placeIndex, type PlaceIndex } from "../shared/places.ts";
 import type { AgentView, Snapshot } from "../shared/types.ts";
-import { compactArgs, resolveWorkerContextArgs, roleContextArgs, type ResolveWorkerContextOptions } from "./roleDefaults.ts";
+import { compactArgs, roleContextArgs, workerContextArgs } from "./roleDefaults.ts";
 import { createWorkspacePane, focusAgent, focusPane, listAgents, listPaneIds, listWorkspaces, splitPaneIn, startAgent } from "./herdr.ts";
 import { locationOf } from "./snapshot.ts";
 
@@ -110,13 +110,13 @@ export function coordinatorReviveArgs(kind: string, session: string, compactAt?:
   return args && [...args, ...compactArgs(kind, compactAt), ...roleContextArgs(kind, "coordinator")];
 }
 
-/** Replaces trailing worker context args on a UI reopen resume target with provider-trimmed worker args. */
-export async function trimWorkerOpenTarget(
+/** Replaces trailing worker context args on a UI reopen resume target with static trimmed worker args. */
+export function trimWorkerOpenTarget(
   target: OpenTarget,
   placeKind: string | undefined,
-  opts: ResolveWorkerContextOptions = {},
-): Promise<OpenTarget> {
-  if (!opts.trim || target.kind !== "resume" || placeKind !== "worker" || !target.args || !target.session) {
+  trim = false,
+): OpenTarget {
+  if (!trim || target.kind !== "resume" || placeKind !== "worker" || !target.args || !target.session) {
     return target;
   }
   const baseContext = roleContextArgs(target.agentKind, "worker");
@@ -124,12 +124,7 @@ export async function trimWorkerOpenTarget(
     baseContext.length <= target.args.length &&
     baseContext.every((tok, idx) => target.args![target.args!.length - baseContext.length + idx] === tok);
   const prefix = hasBaseSuffix ? target.args.slice(0, target.args.length - baseContext.length) : target.args;
-  const trimmedContext = await resolveWorkerContextArgs(target.agentKind, {
-    ...opts,
-    cwd: target.cwd ?? opts.cwd,
-    profileArgs: prefix,
-  });
-  return { ...target, args: [...prefix, ...trimmedContext] };
+  return { ...target, args: [...prefix, ...workerContextArgs(target.agentKind, true)] };
 }
 
 /** Opens a link or an app with macOS `open`. Arguments go to execFile, never through a shell. */
