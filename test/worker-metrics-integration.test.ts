@@ -8,7 +8,7 @@ import { expect, it, vi } from "vitest";
 import { createDispatchRuntime } from "../server/dispatch.ts";
 import type { HerdrAgent } from "../server/herdr.ts";
 import { Registry, applyRegistry } from "../server/registry.ts";
-import { finalizeKeys, herdrAgentToView } from "../server/snapshot.ts";
+import { finalizeKeys, herdrAgentToView, stoppedHerdrView } from "../server/snapshot.ts";
 import { TranscriptIndexer } from "../server/transcriptIndexer.ts";
 import { WorkerMetrics } from "../server/workerMetrics.ts";
 import type { Snapshot } from "../shared/types.ts";
@@ -110,3 +110,31 @@ it("mounts worker observations only behind the desktop bearer header", async () 
     rmSync(home, { recursive: true, force: true });
   }
 }, 15000);
+
+it.each([false, true])("recognizes a real stop before session binding, closed dispatch = %s", closed => {
+  const registry = new Registry(":memory:");
+  try {
+    const metrics = new WorkerMetrics();
+    const ws = registry.createWorkstream("test", null, 100);
+    const pane: HerdrAgent = { pane_id: "p2", workspace_id: "w", tab_id: "t", focused: false,
+      agent: "claude", agent_status: "idle", name: "unbound", agent_session: null };
+    const live = [herdrAgentToView(pane)];
+    const snapshot = finalizeKeys(live, registry.reconcile(live, 110, true));
+    const worker = applyRegistry(snapshot.views, snapshot.rows, registry)[0]!;
+    registry.markDispatched(worker.id, ws.id, "example", "example", 120);
+    metrics.assigned(worker, ws.id, ws.id, 120);
+    registry.recordPaneExit(worker.id, "p2", 123);
+    if (closed) registry.closeDispatched(worker.id, 124);
+    const row = registry.get(worker.id)!;
+    const stop = stoppedHerdrView(row);
+    const final = finalizeKeys([stop], new Map([[stop.key, row]]));
+    const agents = applyRegistry(final.views, final.rows, registry).map(a => ({ ...a, ideaId: ws.id }));
+    expect(agents[0]?.stopped?.agentSession).toBeNull();
+    metrics.refresh({ agents, generatedAt: 130, health: [{ source: "herdr", ok: true, error: null, count: 0 },
+      { source: "registry", ok: true, error: null, count: 1 }] });
+    expect(metrics.report().rows[0]).toMatchObject({ state: "stopped", lastSeen: 130, observedWorkingMs: null,
+      sessionSample: null, firstWorkingAt: null });
+  } finally {
+    registry.close();
+  }
+});

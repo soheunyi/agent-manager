@@ -152,6 +152,14 @@ export class WorkerMetrics {
         continue;
       }
       const sid = session(a);
+      // A worker can exit before the CLI acquires its first session. After the
+      // stable ID, pane, provider and idea checks, the stopped row is sufficient.
+      if (!b.session && a.stopped && !a.session && a.stopped.agentSession == null &&
+          a.stopped.stoppedAt >= r.assignedAt && a.stopped.stoppedAt <= now) {
+        r.lastSeen = now;
+        this.close(b, "stopped");
+        continue;
+      }
       if (!b.session && unbound(a) && a.dispatch) {
         r.lastSeen = now;
         if (a.status === "blocked" || a.status === "stopped") this.close(b, a.status);
