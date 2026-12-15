@@ -667,6 +667,22 @@ class RunMonitorPausePrTests(unittest.TestCase):
         self.cli("wake", "--actor", "coord")
         self.assertEqual(sum(review.marker(A) in c["body"] for c in self.comments.get(4, [])), 1)
 
+    def test_never_paused_review_keeps_existing_fix_routing(self):
+        self.init_pr(1, A, draft=False)
+        self.cli("wake", "--actor", "coord")
+        with review.ledger() as db:
+            ticket = db.execute("select ticket from heads where pr=1 and sha=?", (A,)).fetchone()["ticket"]
+        self.cli("begin", ticket)
+        body = self.root / "unpaused"
+        body.write_text("Actionable findings\n\n[P2] Verify original routing.")
+        self.cli("finish", ticket, "--body-file", str(body))
+        self.pulls[1]["draft"] = True
+        for _ in range(2):
+            self.cli("wake", "--actor", "coord")
+        self.assertEqual(sum(d["reviewKey"] == f"fix-pr-1-{A}" for d in self.deliveries), 1)
+        with review.ledger() as db:
+            self.assertEqual(db.execute("select routed from reviews where pr=1 and sha=?", (A,)).fetchone()["routed"], 1)
+
     def test_rejects_ambiguous_workstream_even_with_matching_actor(self):
         self.init_pr(1, A)
         self.workstreams = [dict(id=w, name="Agent Manager", coordinatorId="coord") for w in ("ws-1", "ws-2")]

@@ -37,6 +37,14 @@ When you send work away, tell the user in one or two sentences: what you sent, t
 
 "This belongs to the 'session rotation' idea, so I sent it to the coordinator to route there. I'll stay at the planning level here and tell you what it finds."
 
+## Before a review merge
+
+A handoff can arrive before a pause. Immediately before merging, run
+```sh
+python3 "${SKILL_DIR:-$HOME/.agents/skills/agent-manager}/pr_review.py" status --verdicts
+```
+Check the exact current commit for a clean verdict and no pause tag. Stop if the commit is missing, paused, or uncertain. A prior handoff cannot authorize a paused merge. After a resume, ask the coordinator for a fresh batch check. The separate review-round hold still applies.
+
 ## When the coordinator stopped
 
 The Agent Manager alerts Main when the coordinator stopped and the server cannot resume it. It also alerts Main when the coordinator's Codex pane is read-only because another app, such as Codex Desktop, has the conversation open. Tell the user to start a coordinator on the workstream card (Start coordinator). Do not type into a read-only pane.

@@ -416,8 +416,11 @@ def authorize_pause_actor(actor=None):
 
 
 def awaiting_publication(db, pr):
-    # A newer review can start, but a late marker may still impose a round hold.
-    return db.execute("select 1 from heads where pr=? and state='posting' limit 1", (pr,)).fetchone()
+    # Only a posting deferred by pause is allowed to coexist with the next
+    # review. Keep its late evidence in scope for both fix and merge routing.
+    return db.execute("""select 1 from heads h join reconciled r
+                         on r.key='pause-superseded-posting-' || h.pr || '-' || h.sha
+                         where h.pr=? and h.state='posting' limit 1""", (pr,)).fetchone()
 
 
 def pause_pr(db, pr, actor, reason):
@@ -885,7 +888,7 @@ def batch(db, actor, numbers, approvals, note, urgent=False):
     rows = [f"#{v['pr']} {v['sha']} base {v['base']} {v['depth']} mergeable, clean {v['url']}"
             f" protected={v['protected']} approved={v['approved']}" for v in verified]
     message = ("Urgent " if urgent else "") + "Merge batch for Main only. Confirm user merge approval. " \
-              "Recheck the exact heads, bases, public verdicts and mergeability before merging. " \
+              "Recheck the exact heads, bases, public verdicts and mergeability before merging. Check status --verdicts for a later pause. " \
               "Run scripts/restart-server.sh once for the batch.\n" + "\n".join(rows)
     if note:
         message += "\nApproval source: " + note
@@ -924,18 +927,21 @@ def route(db, actor, review, live_sha=None):
     paused = paused_pr(db, pr)
     if hold and not escalate(db, actor, hold):
         return
-    # A newer head can arrive while Main is deciding or reviews are paused. Never send
-    # a delayed automatic fix for a held head, a pause-deferred older head, an older
-    # head once a newer head already has a recorded review verdict, or an ineligible PR.
+    # Leave the ordinary, never-paused workflow alone. A pause records
+    # exactly which outstanding reviews need eligibility checked on resume.
+    unresolved = awaiting_publication(db, pr)
+    if unresolved and not clean:
+        db.execute("insert or ignore into reconciled values(?,?)",
+                   (f"pause-superseded-fix-{pr}-{sha}", int(time.time() * 1000)))
+    deferred = db.execute("select 1 from reconciled where key=?",
+                          (f"pause-superseded-fix-{pr}-{sha}",)).fetchone()
     has_live_sha = isinstance(live_sha, str) and bool(SHA.fullmatch(live_sha))
-    deferred_ineligible = not has_live_sha
-    superseded = has_live_sha and live_sha != sha and db.execute(
-        "select 1 from round_holds where pr=? and sha=? and decision is not null "
-        "union all select 1 from reviews where pr=? and sha=? and result is not null "
-        "union all select 1 from reconciled where key=?",
-        (pr, sha, pr, live_sha, f"pause-superseded-fix-{pr}-{sha}")).fetchone()
+    deferred_ineligible = deferred and not has_live_sha
+    released = db.execute("select 1 from round_holds where pr=? and sha=? and decision is not null",
+                          (pr, sha)).fetchone()
+    superseded = has_live_sha and live_sha != sha and (released or deferred)
     pending_fix = (not clean and not paused and not hold and not superseded
-                   and not deferred_ineligible and outstanding(fix_key) and not awaiting_publication(db, pr))
+                   and not deferred_ineligible and outstanding(fix_key) and not unresolved)
     if pending_notices or pending_fix:
         node, worker = origin_for(db, pr)
         if not node:
@@ -951,9 +957,9 @@ def route(db, actor, review, live_sha=None):
         disposition = "No findings." if clean else "Actionable findings. The coordinator handles the fix assignment."
         if hold:
             disposition = "Fixes and further reviews held for Main's scope decision."
-        if paused:
+        if paused and not hold and not clean:
             disposition = f"PR #{pr} reviews paused ({paused['reason']}); automatic fixes stopped."
-        elif not clean and deferred_ineligible:
+        elif not clean and not hold and deferred_ineligible:
             disposition = "Actionable findings. PR is currently ineligible; automatic fixes deferred."
         for key, chunk in pending_notices:
             if not deliver(db, actor, node, owners[0]["id"], key, f"{prefix}\n{disposition}\n\n{chunk}"):
@@ -969,7 +975,7 @@ def route(db, actor, review, live_sha=None):
                 "for independent review. Only Main merges after Soheun approves.")
         # The PR list at the start of a wake may already be stale. Check again
         # only when we actually have an actionable delivery for a live worker.
-        if db.execute("select 1 from reconciled where key=?", (f"pause-superseded-fix-{pr}-{sha}",)).fetchone():
+        if deferred:
             fresh = api(f"repos/{REPO}/pulls/{pr}")
             if not eligible(db, fresh) or (fresh.get("head") or {}).get("sha") != sha:
                 return
