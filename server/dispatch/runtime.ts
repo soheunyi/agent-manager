@@ -1,5 +1,8 @@
 // DispatchRuntime: production wiring of the coordinator to herdr, registry and snapshot.
 
+import { randomUUID } from "node:crypto";
+import { createApprovedDispatchPool } from "./approvedPool.ts";
+import { localCapacityObserver } from "./localCapacityObserver.ts";
 import { ReplacementNotices } from "./replacementNotices.ts";
 import { localProject, localWorkstreamProject } from "../localProject.ts";
 import type { AgentView, Snapshot, WorkstreamView } from "../../shared/types.ts";
@@ -65,7 +68,7 @@ import {
   type SlotReservation,
   type VerifyOccupantInput,
 } from "./placement.ts";
-import { DispatchCoordinator } from "./coordinator.ts";
+import { DispatchCoordinator, SharedCapacityUnavailable } from "./coordinator.ts";
 import {
   buildSlotsFromDispatched,
   dispatchRegistryOf,
@@ -98,6 +101,11 @@ function processKindOfExecutable(exe: string): WorkerKind | null {
 
 export interface DispatchRuntimeDeps {
   registry: Registry;
+  /** Trusted operator opt-in. The normal local daemon has no remote authority. */
+  sharedDispatch?: {
+    ledger: Parameters<typeof createApprovedDispatchPool>[0];
+    current: Parameters<typeof createApprovedDispatchPool>[1];
+  };
   dispatchRegistry?: DispatchRegistry;
   herdr: DispatchRuntimeHerdr;
   socketPath?: string;
@@ -178,12 +186,23 @@ export class DispatchRuntime {
   readonly notices = new ReplacementNotices();
   readonly queue = new DispatchQueue();
   readonly coordinator: DispatchCoordinator;
+  readonly sharedPool?: ReturnType<typeof createApprovedDispatchPool>;
 
   constructor(deps: DispatchRuntimeDeps) {
     this.deps = deps;
     this.now = deps.now ?? Date.now;
     this.readDiffStat = deps.readDiffStat ?? ((cwd) => readGitDiffStat(cwd));
     this.coordinator = new DispatchCoordinator(this.createExecutor(), this.queue, this.deps.executorDefaults ?? {});
+    if (deps.sharedDispatch) {
+      const { ledger, current } = deps.sharedDispatch;
+      // Refuse another connection to a registry too, before writing any dispatch tables.
+      if (deps.dispatchRegistry || typeof current !== "function" || ledger === deps.registry.getDatabase() ||
+          ledger.prepare("PRAGMA database_list").all().some(row => row.name !== "main" && row.name !== "temp") ||
+          ledger.prepare("SELECT 1 FROM main.sqlite_schema WHERE name IN ('agents','dispatch_workers','workstreams')").get())
+        throw new Error("Shared capacity requires one local registry and a separate ownership ledger");
+      this.sharedPool = createApprovedDispatchPool(ledger, current,
+        localCapacityObserver(deps.registry, this.coordinator, deps.getSnapshot));
+    }
   }
 
   private findDispatchReg(): DispatchRegistry | null {
@@ -481,11 +500,28 @@ export class DispatchRuntime {
     }
   }
 
+  private admit(workstream: string, replacing: string | null) {
+    const pool = this.sharedPool;
+    if (!pool) return;
+    const id = randomUUID();
+    let accepted = false;
+    try { accepted = pool.reserveLocal(workstream, id, replacing); }
+    catch { /* A busy ledger is unavailable capacity. No local effect yet. */ }
+    if (!accepted) throw new SharedCapacityUnavailable();
+    return (agent: string) => {
+      // Never turn a successful prompt into a retry because of an observation failure.
+      try { if (pool.confirmLocal(workstream, id, replacing, agent)) return; } catch { /* preserve hold */ }
+      console.warn("Reconcile shared worker reservation", workstream, id);
+    };
+  }
+
   private createExecutor(): DispatchExecutor {
     const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
     return {
       now: this.now,
+      sharedCapacity: Boolean(this.deps.sharedDispatch),
       splitWorkerPane: async (input) => {
+        const confirm = this.admit(input.workstreamId, null);
         const res = await splitWorkerPaneInTab(this.deps.herdr, {
           workspaceId: input.workspaceId,
           workspaceName: input.workspaceName,
@@ -496,7 +532,7 @@ export class DispatchRuntime {
         });
         this.wsWorkspaceIds.set(input.workstreamId, res.workspaceId);
         this.inFlightPanes.add(res.paneId);
-        return { paneId: res.paneId };
+        return { paneId: res.paneId, confirm };
       },
 
       notifyDropped: async (item, error) => {
@@ -523,6 +559,7 @@ export class DispatchRuntime {
         const dr = this.getDispatchReg();
         const replacedAgentIds: string[] = [];
         let replaced: ReturnType<ReplacementNotices["begin"]>;
+        let confirm: ((agent: string) => void) | undefined;
         // Every agent that lived in the pane before this start; the new worker must not bind to one.
         const previousIds = new Set<string>();
 
@@ -542,10 +579,20 @@ export class DispatchRuntime {
           }
 
           let exitSent = false;
+          const reserveReplacement = () => {
+            if (!this.sharedPool) return;
+            const id = input.expectedOccupant?.agentId;
+            if (!id || !activeDispatchIds.has(id) || prevSnapIds.length !== 1 || prevSnapIds[0] !== id ||
+                liveRowId !== id || this.deps.registry.liveByPane(input.paneId)?.id !== id)
+              throw new SharedCapacityUnavailable("replacement identity is not current");
+            confirm = this.admit(input.workstreamId, id);
+          };
           const resetOpts: ResetPaneOptions = {
             onExitAttempt: async () => {
+              if (exitSent && this.sharedPool) throw new Error("Unconfirmed previous worker exit");
               try {
                 await this.verifyWorkerInput(input.paneId);
+                reserveReplacement();
               } catch (err) {
                 this.releasePane(input.paneId); // No exit input has been sent.
                 throw err;
@@ -586,6 +633,10 @@ export class DispatchRuntime {
               throw new DispatchError(409, "worker_exit_blocked", `pane ${input.paneId} showed a prompt after the exit command; it was left unanswered and the pane stays reserved until it is idle again`);
             }
             throw err;
+          }
+          if (!exitSent) {
+            // Already a shell: reset sent no input and skipped onExitAttempt.
+            try { reserveReplacement(); } catch (error) { this.releasePane(input.paneId); throw error; }
           }
           // A poll can miss the bare shell entirely. Retire only the verified old occupant;
           // keep its dispatch assignment until the replacement actually binds.
@@ -667,7 +718,10 @@ export class DispatchRuntime {
           agentId: bound.id,
           sessionId: bound.session?.id ?? bound.herdr?.agentSession ?? null,
           replacedAgentIds,
-          onPrompted: () => replaced?.prompted(bound, this.now()),
+          onPrompted: () => {
+            confirm?.(bound.id);
+            replaced?.prompted(bound, this.now());
+          },
         };
       },
 
@@ -1038,7 +1092,7 @@ export class DispatchRuntime {
     const signedIn = new Set((snapshot.usage ?? []).filter(u => !u.authError).map(u => u.provider));
     // Clearing an unsent draft does not emit a turn-end event.
     const ready = new Set(this.queue.list().filter(job =>
-      job.waitingForWorkerInput ||
+      job.waitingForSharedCapacity || job.waitingForWorkerInput ||
       (job.waitingForSignIn && signedIn.has(job.waitingForSignIn))
     ).map(job => job.workstreamId));
     await Promise.all([...new Set([...affected, ...ready])].map(async wsId => {

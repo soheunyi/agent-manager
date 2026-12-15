@@ -12,7 +12,8 @@ export const emptyBox = "──────\n❯\n──────\n  ⏵⏵ a
 const registries: Registry[] = [];
 afterEach(() => { for (const registry of registries.splice(0)) registry.close(); });
 
-export function fixture(cap = 6) {
+export function fixture(cap = 6, sharedDispatch?: Parameters<typeof createDispatchRuntime>[0]["sharedDispatch"]) {
+  const prefix = sharedDispatch ? "w1:p" : "p";
   let now = 100;
   const registry = new Registry(":memory:");
   registries.push(registry);
@@ -42,9 +43,13 @@ export function fixture(cap = 6) {
     }));
     registry.recordStatuses(snapshot.agents, now);
     snapshot.generatedAt = now;
+    if (sharedDispatch) snapshot.health = [
+      { source: "herdr", ok: true, count: occupants.size, error: null },
+      { source: "registry", ok: true, count: snapshot.agents.length, error: null },
+    ];
   }
   // Bare shells wait in the workers tab; a start in one that never held a worker is a new pane.
-  const panes = Array.from({ length: cap }, (_, i) => "p" + (i + 1));
+  const panes = Array.from({ length: cap }, (_, i) => prefix + (i + 1));
   const usedPanes = new Set<string>();
   const newPanes: string[] = [];
   const startAgent = vi.fn(async (pane: string, name: string, kind: string) => {
@@ -75,7 +80,7 @@ export function fixture(cap = 6) {
     readAgent: vi.fn(async (pane: string) => history.get(pane) ?? ""),
     resetPaneToShell, startAgent, promptAgent,
   };
-  const runtime = createDispatchRuntime({ registry, herdr, cap, bindAttempts: 1, bindDelayMs: 0,
+  const runtime = createDispatchRuntime({ registry, herdr, cap, sharedDispatch, bindAttempts: 1, bindDelayMs: 0,
     getSnapshot: () => snapshot, refresh, now: () => now, scheduleRefresh: () => {}, alertMain: async () => {} });
   const run = (label: string, options: Partial<DispatchRequest> = {}) => runtime.dispatchFromAction({
     actor, workstream, nodeId: idea.id, request: { idea: idea.id, label, brief: "Brief for " + label, ...options },
@@ -84,7 +89,7 @@ export function fixture(cap = 6) {
   async function idleWorkers(n: number) {
     for (let i = 1; i <= n; i++) await run("task-" + i);
     await refresh();
-    for (let i = 1; i <= n; i++) occupants.get("p" + i)!.agent_status = "done";
+    for (let i = 1; i <= n; i++) occupants.get(prefix + i)!.agent_status = "done";
     await refresh();
     resetPaneToShell.mockClear();
     promptAgent.mockClear();

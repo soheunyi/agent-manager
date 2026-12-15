@@ -32,6 +32,13 @@ import {
 } from "./placement.ts";
 import type { DispatchedWorkerRow } from "./slots.ts";
 
+// Only a refusal before any pane input or launch can be retried as a capacity wait.
+export class SharedCapacityUnavailable extends DispatchError {
+  constructor(message = "waiting for verified shared worker capacity") {
+    super(409, "shared_capacity", message);
+  }
+}
+
 function queueItemKey(workstreamId: string, id: string): string {
   return `${workstreamId}\u0000${id}`;
 }
@@ -379,6 +386,7 @@ export class DispatchCoordinator {
     let paneId: string;
     let replaceExisting: boolean;
     let isNewSlot: boolean;
+    let confirm: ((agent: string) => void) | undefined;
     if (decision.action === "new-slot") {
       const created = await this.executor.splitWorkerPane({
         workstreamId: ctx.workstreamId,
@@ -388,6 +396,7 @@ export class DispatchCoordinator {
         tabLabel: WORKERS_TAB_LABEL,
       });
       paneId = typeof created === "string" ? created : created.paneId;
+      if (typeof created !== "string") confirm = created.confirm;
       replaceExisting = false;
       isNewSlot = true;
     } else {
@@ -461,8 +470,10 @@ export class DispatchCoordinator {
       // Binding observes the new CLI idle before it receives its first prompt.
       reservedAt = this.executor.now?.() ?? ctx.now;
       await this.executor.prompt(paneId, promptText);
+      if (started?.agentId) confirm?.(started.agentId);
       started?.onPrompted?.();
     } catch (err) {
+      if (err instanceof SharedCapacityUnavailable) throw err;
       if (expectedOccupant?.agentId) this.executor.replacementFailed?.(expectedOccupant.agentId);
       if (err instanceof PaneRejectedError) throw err; // No input reached the pane.
       if (err instanceof DispatchError && (err.code === "worker_input_pending" || (restore && err.code === "restore_conflict"))) throw err;
@@ -569,6 +580,7 @@ export class DispatchCoordinator {
 
       delete head.waitingForSignIn;
       delete head.waitingForWorkerInput;
+      delete head.waitingForSharedCapacity;
       if (decision.action === "queue") {
         head.reason = decision.reason;
         if (!decision.needsFreePane) {
@@ -613,6 +625,12 @@ export class DispatchCoordinator {
           continue;
         }
         const error = err instanceof Error ? err.message : String(err);
+        if (err instanceof SharedCapacityUnavailable) {
+          head.waitingForSharedCapacity = true;
+          head.reason = error;
+          stop = true;
+          break;
+        }
         failed ??= { item: head, error };
         if (err instanceof DispatchError && err.code === "worker_input_pending") {
           head.waitingForWorkerInput = true;
@@ -620,7 +638,7 @@ export class DispatchCoordinator {
           break;
         }
         // The launch may have succeeded even if verification or prompting failed. Never replay it.
-        if (head.request.restore) {
+        if (head.request.restore || this.executor.sharedCapacity) {
           await this.dropQueued(head, error);
           break;
         }
@@ -712,6 +730,14 @@ export class DispatchCoordinator {
         });
         return { status: "dispatched", ...assignment, decision };
       } catch (err) {
+        if (err instanceof SharedCapacityUnavailable) {
+          if (input.request.reviewAuthor)
+            throw new DispatchError(409, "review_deferred", "review deferred: " + err.message);
+          const queued = this.queue.enqueue(input.workstreamId, input.request, input.now, "handoff" in decision ? decision.handoff : undefined);
+          queued.waitingForSharedCapacity = true;
+          queued.reason = err.message;
+          return { status: "queued", decision: { action: "queue", reason: err.message }, queued };
+        }
         if (!(err instanceof PaneRejectedError) || decision.action === "new-slot" || rejectedPanes.has(err.pane)) throw err;
         rejectedPanes.set(err.pane, err);
       }

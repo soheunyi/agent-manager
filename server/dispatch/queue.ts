@@ -14,6 +14,7 @@ export interface QueuedDispatch {
   waitingForSignIn?: WorkerKind;
   /** Retried on each healthy refresh: an idle worker could not be reused yet (draft, background work, unread messages, unreadable state). */
   waitingForWorkerInput?: boolean;
+  waitingForSharedCapacity?: boolean;
   /** Latest reason it is still waiting (for op:"health"). */
   reason?: string;
 }

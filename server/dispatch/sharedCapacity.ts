@@ -116,20 +116,47 @@ export function createSharedDispatchPool(
 
   // Only a newly committed hold permits a new local split. A retry or lost
   // reply never authorizes a second effect, even after release.
-  function reserveLocal(workstream: string, id: string) {
+  function reserveLocal(workstream: string, id: string, replacing: string | null = null) {
     return write(workstream, id, () => {
       if (db.prepare("SELECT 1 FROM dispatch_local_slots WHERE id=?").get(id)) return false;
       const usage = occupied(workstream, null);
-      if (!usage || usage.count >= DEFAULT_DISPATCH_CAP) return false;
+      if (!usage || usage.count > DEFAULT_DISPATCH_CAP) return false;
+      if (replacing === null) {
+        if (usage.count === DEFAULT_DISPATCH_CAP) return false;
+      } else {
+        // Reserve the existing slot before /exit. As the old worker disappears
+        // its hold becomes an extra slot until the successor is in the registry.
+        if (!uuid(replacing) || !usage.slots.agents.has(replacing) || usage.slots.assigned.has(replacing) ||
+            db.prepare("SELECT 1 FROM dispatch_local_slots WHERE agent=? AND released=0").get(replacing)) return false;
+      }
       // A split must produce a new worker. Merging this hold into an already
       // counted agent would admit another start while the new pane still runs.
       const prior = new Set([...usage.slots.agents, ...usage.slots.assigned]);
-      db.prepare("INSERT INTO dispatch_local_slots(id,workstream,prior_agents) VALUES(?,?,?)").run(
+      db.prepare("INSERT INTO dispatch_local_slots(id,workstream,agent,prior_agents) VALUES(?,?,?,?)").run(
         id,
         workstream,
+        replacing,
         JSON.stringify([...prior]),
       );
       return true;
+    });
+  }
+
+  // A successful prompt hands accounting to a newly visible registry row.
+  // A hold that cannot be matched survives restart for explicit reconciliation.
+  function confirmLocal(workstream: string, id: string, replacing: string | null, agent: string) {
+    return write(workstream, id, () => {
+      const slots = localSlots(workstream, observe(workstream));
+      if (!uuid(agent) || !slots?.agents.has(agent)) return false;
+      if (replacing !== null && (!uuid(replacing) || slots.agents.has(replacing) || slots.assigned.has(replacing)))
+        return false;
+      return db.prepare(`
+        UPDATE dispatch_local_slots SET released=1,agent=?,prior_agents='[]'
+        WHERE id=? AND workstream=? AND released=0 AND agent IS ?
+          AND (agent IS NULL OR EXISTS (SELECT 1 FROM json_each(prior_agents) WHERE value=agent))
+          AND NOT EXISTS (SELECT 1 FROM json_each(prior_agents) WHERE value=?)
+          AND NOT EXISTS (SELECT 1 FROM dispatch_local_slots other WHERE other.agent=? AND other.released=0)
+      `).run(agent, id, workstream, replacing, agent, agent).changes === 1;
     });
   }
 
@@ -167,5 +194,5 @@ export function createSharedDispatchPool(
       return true;
     });
   }
-  return { authority, reserveLocal, bindLocal, releaseLocal };
+  return { authority, reserveLocal, confirmLocal, bindLocal, releaseLocal };
 }
