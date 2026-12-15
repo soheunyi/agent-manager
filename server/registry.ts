@@ -59,20 +59,9 @@ export interface ReconcileOptions {
 export interface AgentLinkSchemaCaps {
   hasParentChanges?: boolean;
   hasDispatchWorkers?: boolean;
-  hasLegacySeats?: boolean;
-  /** True only for non-deleting runtime moves (e.g. session rotation) where `fromId` remains in `agents`. */
-  allowLegacySeatSource?: boolean;
   coordinatorColumn?: "coordinator_id" | "orchestrator_id" | null;
   hasIdeaLabel?: boolean;
   hasThreadTitle?: boolean;
-}
-
-/** True when a preserved legacy `seats` table with an `agent_id` column exists in `db`. */
-function hasLegacySeatAgentId(db: DatabaseSync): boolean {
-  const seatsTable = db.prepare("select 1 from sqlite_master where type = 'table' and name = 'seats'").get();
-  if (!seatsTable) return false;
-  const seatCols = db.prepare("pragma table_info(seats)").all() as { name: string }[];
-  return seatCols.some((c) => c.name === "agent_id");
 }
 
 export interface MessageRow {
@@ -655,21 +644,6 @@ export class Registry {
 
     const conflicts: string[] = [];
 
-    // Preserve legacy advisory-board seat references without rewriting retired board tables:
-    // never move links off or delete a source agent row that `seats.agent_id` still points to
-    // unless the caller explicitly keeps `fromId` in `agents` (e.g. mid-run session rotation).
-    if (!caps.allowLegacySeatSource) {
-      const hasLegacySeats = caps.hasLegacySeats ?? hasLegacySeatAgentId(db);
-      if (hasLegacySeats) {
-        const seatRef = db.prepare("select count(*) as cnt from seats where agent_id = ?").get(fromId) as { cnt: number };
-        if (seatRef.cnt > 0) {
-          conflicts.push(
-            `legacy seats table still references source agent ${fromId} (${seatRef.cnt} row${seatRef.cnt === 1 ? "" : "s"})`,
-          );
-        }
-      }
-    }
-
     const fromIdea = db
       .prepare(`select idea_id, ${hasIdeaLabel ? "label" : "null as label"} from agent_ideas where agent_id = ?`)
       .get(fromId) as { idea_id: string; label: string | null } | undefined;
@@ -923,8 +897,8 @@ export class Registry {
   }
 
   /** Moves all relational references from `fromId` to `toId` on this registry's database. */
-  moveAgentLinks(fromId: string, toId: string, caps: AgentLinkSchemaCaps = {}): void {
-    Registry.moveAgentLinks(this.db, fromId, toId, caps);
+  moveAgentLinks(fromId: string, toId: string): void {
+    Registry.moveAgentLinks(this.db, fromId, toId);
     this.lastStatus = null;
   }
 
@@ -984,10 +958,8 @@ export class Registry {
         this.db.prepare("update agents set ended_at = ? where id = ?").run(now, id);
       };
 
-      const reconcileCaps: AgentLinkSchemaCaps = { hasLegacySeats: hasLegacySeatAgentId(this.db) };
-
       const adoptRowInto = (fromRow: RegistryRow, toRow: RegistryRow): RegistryRow => {
-        this.moveAgentLinks(fromRow.id, toRow.id, reconcileCaps);
+        this.moveAgentLinks(fromRow.id, toRow.id);
         const role = toRow.role === "unassigned" && fromRow.role !== "unassigned" ? fromRow.role : toRow.role;
         const role_note = !toRow.role_note && fromRow.role_note ? fromRow.role_note : toRow.role_note;
         let parent_id = !toRow.parent_id && fromRow.parent_id && fromRow.parent_id !== toRow.id ? fromRow.parent_id : toRow.parent_id;
@@ -1002,7 +974,7 @@ export class Registry {
       const hasUnknownSession = (r: RegistryRow): boolean => !r.agent_session || (r.session_unknown ?? 0) === 1;
 
       const adoptionConflicts = (fromRow: RegistryRow, toRow: RegistryRow): string[] => {
-        const conflicts = Registry.agentLinkConflicts(this.db, fromRow.id, toRow.id, reconcileCaps);
+        const conflicts = Registry.agentLinkConflicts(this.db, fromRow.id, toRow.id);
         if (fromRow.role !== "unassigned" && toRow.role !== "unassigned" && fromRow.role !== toRow.role) {
           conflicts.push(`conflicting roles: ${toRow.role}, ${fromRow.role}`);
         }
@@ -1012,21 +984,6 @@ export class Registry {
           conflicts.push(`conflicting parent_id values: ${toParent}, ${fromParent}`);
         }
         return conflicts;
-      };
-
-      const sourceAdoptionConflicts = (fromRow: RegistryRow): string[] =>
-        Registry.agentLinkConflicts(this.db, fromRow.id, "", reconcileCaps);
-
-      const deferSourceRow = (source: RegistryRow, product: string): RegistryRow => {
-        const sessionUnknown = source.agent_session ? (source.session_unknown ?? 0) : 1;
-        const nextProduct =
-          source.kind === "unknown"
-            ? null
-            : (source.product ?? safeProductFor(source.id, product, source.agent_session));
-        this.db
-          .prepare("update agents set product = ?, last_seen_at = ?, ended_at = null, session_unknown = ? where id = ?")
-          .run(nextProduct, now, sessionUnknown, source.id);
-        return { ...source, product: nextProduct, last_seen_at: now, ended_at: null, session_unknown: sessionUnknown };
       };
 
       // Pass 0: resolve cross-pane claims for `(product, reportedSession)` deterministically.
@@ -1174,7 +1131,15 @@ export class Registry {
 
           if (sourceToAdopt && adoptionConflicts(sourceToAdopt, bySession).length > 0) {
             // Incompatible uniqueness/exclusivity conflict: defer adoption, keep L live and leave R untouched.
-            row = deferSourceRow(sourceToAdopt, product);
+            const sessionUnknown = sourceToAdopt.agent_session ? (sourceToAdopt.session_unknown ?? 0) : 1;
+            const nextProduct =
+              sourceToAdopt.kind === "unknown"
+                ? null
+                : (sourceToAdopt.product ?? safeProductFor(sourceToAdopt.id, product, sourceToAdopt.agent_session));
+            this.db
+              .prepare("update agents set product = ?, last_seen_at = ?, ended_at = null, session_unknown = ? where id = ?")
+              .run(nextProduct, now, sessionUnknown, sourceToAdopt.id);
+            row = { ...sourceToAdopt, product: nextProduct, last_seen_at: now, ended_at: null, session_unknown: sessionUnknown };
           } else {
             const nextProduct = bySession.product ?? safeProductFor(bySession.id, product, reportedSession);
             this.db
@@ -1197,19 +1162,15 @@ export class Registry {
             .run(reportedSession, nextProduct, now, livePaneRow.id);
           row = { ...livePaneRow, agent_session: reportedSession, product: nextProduct, last_seen_at: now, ended_at: null, session_unknown: 0 };
         } else {
-          const adoptLivePane = Boolean(livePaneRow && herdrProduct(livePaneRow.kind) === product && hasUnknownSession(livePaneRow));
-          const liveUnknown = !livePaneRow ? findLiveUnknownRow(h.paneId) : undefined;
-          const sourceToAdopt = adoptLivePane ? livePaneRow : liveUnknown;
-          if (sourceToAdopt && sourceAdoptionConflicts(sourceToAdopt).length > 0) {
-            row = deferSourceRow(sourceToAdopt, product);
+          row = this.insert(v, now, null, reportedSession, h.paneId, product, 0);
+          if (livePaneRow) {
+            if (herdrProduct(livePaneRow.kind) === product && hasUnknownSession(livePaneRow)) {
+              row = adoptRowInto(livePaneRow, row);
+            }
+            endRow(livePaneRow.id);
           } else {
-            row = this.insert(v, now, null, reportedSession, h.paneId, product, 0);
-            if (livePaneRow) {
-              if (adoptLivePane) {
-                row = adoptRowInto(livePaneRow, row);
-              }
-              endRow(livePaneRow.id);
-            } else if (liveUnknown) {
+            const liveUnknown = findLiveUnknownRow(h.paneId);
+            if (liveUnknown) {
               row = adoptRowInto(liveUnknown, row);
               endRow(liveUnknown.id);
             }
@@ -1243,14 +1204,12 @@ export class Registry {
             .run(nextProduct, now, sessionUnknown, livePaneRow.id);
           row = { ...livePaneRow, product: nextProduct, last_seen_at: now, ended_at: null, session_unknown: sessionUnknown };
         } else {
-          const liveUnknown = !livePaneRow ? findLiveUnknownRow(h.paneId) : undefined;
-          if (liveUnknown && sourceAdoptionConflicts(liveUnknown).length > 0) {
-            row = deferSourceRow(liveUnknown, product);
+          row = this.insert(v, now, null, null, h.paneId, product, 1);
+          if (livePaneRow) {
+            endRow(livePaneRow.id);
           } else {
-            row = this.insert(v, now, null, null, h.paneId, product, 1);
-            if (livePaneRow) {
-              endRow(livePaneRow.id);
-            } else if (liveUnknown) {
+            const liveUnknown = findLiveUnknownRow(h.paneId);
+            if (liveUnknown) {
               row = adoptRowInto(liveUnknown, row);
               endRow(liveUnknown.id);
             }

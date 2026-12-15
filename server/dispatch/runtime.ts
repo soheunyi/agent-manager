@@ -1180,9 +1180,7 @@ export class DispatchRuntime {
       const db = this.deps.registry.getDatabase();
       db.exec("savepoint follow_rotated_session");
       try {
-        // Session rotation keeps `oldRow` in `agents` (ended, never deleted), so a preserved
-        // legacy `seats.agent_id` row pointing to `oldRow` stays valid without rewriting `seats`.
-        this.deps.registry.moveAgentLinks(oldRow.id, target.id, { allowLegacySeatSource: true });
+        this.deps.registry.moveAgentLinks(oldRow.id, target.id);
         db.exec("release savepoint follow_rotated_session");
       } catch (err) {
         db.exec("rollback to savepoint follow_rotated_session");

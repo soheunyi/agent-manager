@@ -3,10 +3,14 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
-import { analyzeMigration, applyMigration, formatReport } from "../scripts/identity-migrate.ts";
-import { createDispatchRuntime, type DispatchRuntimeHerdr } from "../server/dispatch.ts";
-import { Registry, RegistryError } from "../server/registry.ts";
-import { herdrView } from "./helpers.ts";
+import {
+  analyzeMigration,
+  applyMigration,
+  formatReport,
+  type MigrationPlan,
+  type RowReferences,
+} from "../scripts/identity-migrate.ts";
+import { Registry } from "../server/registry.ts";
 
 const T0 = 1_800_000_000_000;
 const tempDirs: string[] = [];
@@ -78,7 +82,7 @@ function insertRawAgent(
   );
 }
 
-describe("legacy seats.agent_id retention in identity-migrate and Registry.moveAgentLinks", () => {
+describe("legacy seats.agent_id safety in scripts/identity-migrate.ts", () => {
   it("retains stopped sessionless agents referenced only by active or inactive legacy seats while deleting true junk", () => {
     const dir = createDisposableDir("am-legacy-seat-junk-");
     const dbPath = path.join(dir, "registry.db");
@@ -159,7 +163,7 @@ describe("legacy seats.agent_id retention in identity-migrate and Registry.moveA
     }
   });
 
-  it("excludes duplicate groups when a non-survivor duplicate is referenced by seats.agent_id, while allowing safe survivor-only merges without rewriting seats", () => {
+  it("reports and refuses duplicate merges when a non-survivor duplicate holds a legacy seat, while allowing safe survivor-only merges without rewriting seats", () => {
     const dir = createDisposableDir("am-legacy-seat-merge-");
     const dbPath = path.join(dir, "registry.db");
     const fakeLivePath = path.join(dir, "unrelated-live-registry.db");
@@ -251,8 +255,8 @@ describe("legacy seats.agent_id retention in identity-migrate and Registry.moveA
     const plan = analyzeMigration(dbPath);
     const report = formatReport(plan);
     expect(report).toContain("legacy_seats=1");
-    expect(report).toContain("legacy seats table still references source agent dup-conflict-seat-holder");
-    expect(report).toContain("legacy seats table still references source agent both-seat-dup");
+    expect(report).toContain("legacy seats table still references duplicate agent dup-conflict-seat-holder");
+    expect(report).toContain("legacy seats table still references duplicate agent both-seat-dup");
 
     const res = applyMigration(dbPath, { livePath: fakeLivePath });
     expect(res.mergedGroups).toBe(1);
@@ -271,13 +275,11 @@ describe("legacy seats.agent_id retention in identity-migrate and Registry.moveA
       expect(agents.has("survivor-seat-only")).toBe(true);
       expect(agents.has("unseated-dup")).toBe(false);
 
-      // Safe merge moved task onto survivor.
       const tasks = verifyDb.prepare("select task from agent_tasks where agent_id = ?").all("survivor-seat-only") as {
         task: string;
       }[];
       expect(tasks.map((t) => t.task)).toEqual(["preserved task"]);
 
-      // Every single legacy seat row still points to an existing agent and was never rewritten.
       const seats = verifyDb
         .prepare("select id, agent_id, active, updated_at from seats order by id")
         .all() as Array<{ id: string; agent_id: string; active: number; updated_at: number }>;
@@ -295,250 +297,213 @@ describe("legacy seats.agent_id retention in identity-migrate and Registry.moveA
     }
   });
 
-  it("blocks Registry.moveAgentLinks and defers reconcile Case C adoption when source agent is referenced by seats.agent_id", () => {
-    const reg = new Registry(":memory:");
-    const db = reg.getDatabase();
-    createLegacySeatsSchema(db);
-    db.prepare("insert into boards (id, workstream_id, created_at, updated_at) values (?, ?, ?, ?)").run(
-      "board-1",
-      "ws-1",
-      T0,
-      T0,
-    );
-
-    // Stopped target row R with verified session.
-    const oldView = herdrView("w6:p1", "agy", "agy-sess-seat-guard");
-    const rId = reg.reconcile([oldView], T0 - 10_000, true).get(oldView.key)!.id;
-    reg.reconcile([], T0 - 5_000, true);
-
-    // Live sessionless row L referenced by legacy seats.agent_id + a message.
-    const tempView = herdrView("w6:p2", "agy", null);
-    const lId = reg.reconcile([tempView], T0, true).get(tempView.key)!.id;
-    reg.logMessage({ from_agent_id: null, to_agent_id: lId, text: "keep-on-source", sent_at: T0, via: "web", outcome: "submitted", error: null });
-    db.prepare(
-      "insert into seats (id, board_id, name, label, role_text, kind, pane_id, agent_id, active, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-    ).run("seat-reconcile", "board-1", "skeptic", "Skeptic", "", "agy", "w6:p2", lId, 1, T0, T0);
-
-    // Direct moveAgentLinks fails with 409 before writing anything.
-    expect(Registry.agentLinkConflicts(db, lId, rId)).toEqual([
-      `legacy seats table still references source agent ${lId} (1 row)`,
-    ]);
-    expect(() => Registry.moveAgentLinks(db, lId, rId)).toThrow(RegistryError);
-    expect(reg.messagesTo(lId)).toHaveLength(1);
-    expect(reg.messagesTo(rId)).toHaveLength(0);
-
-    // Reconcile Case C adoption defers cleanly: L stays live, R stays stopped, seat untouched.
-    const revivedView = herdrView("w6:p2", "agy", "agy-sess-seat-guard");
-    const rowsAfter = reg.reconcile([revivedView], T0 + 1000, true, { verifyAgySession: () => "verified" });
-    expect(rowsAfter.get(revivedView.key)?.id).toBe(lId);
-    expect(reg.get(lId)?.ended_at).toBeNull();
-    expect(reg.get(rId)?.ended_at).toBe(T0 - 5_000);
-    const seatAfter = db.prepare("select agent_id, updated_at from seats where id = ?").get("seat-reconcile") as {
-      agent_id: string;
-      updated_at: number;
-    };
-    expect(seatAfter).toEqual({ agent_id: lId, updated_at: T0 });
-    reg.close();
-  });
-
-  it("handles absence of legacy seats table cleanly across analyzeMigration, applyMigration, and moveAgentLinks", () => {
-    const dir = createDisposableDir("am-no-legacy-seats-");
+  it("re-checks seats inside applyMigration so a stale analyzeMigration plan cannot delete newly seat-referenced rows", () => {
+    const dir = createDisposableDir("am-legacy-seat-stale-");
     const dbPath = path.join(dir, "registry.db");
     const fakeLivePath = path.join(dir, "unrelated-live-registry.db");
 
     const reg = new Registry(dbPath);
     const db = reg.getDatabase();
-
-    // Verify no legacy seats table exists in a fresh post-removal registry.
-    expect(db.prepare("select 1 from sqlite_master where type = 'table' and name = 'seats'").get()).toBeUndefined();
-
     insertRawAgent(db, {
-      id: "clean-surv",
+      id: "stale-surv",
       source: "herdr",
       kind: "claude",
-      agent_session: "sess-no-seats",
-      pane_id: "w9:p1",
+      agent_session: "sess-stale",
+      pane_id: "w5:p1",
       created_at: T0,
       ended_at: T0 + 5,
     });
     insertRawAgent(db, {
-      id: "clean-dup",
+      id: "stale-dup",
       source: "herdr",
       kind: "claude",
-      agent_session: "sess-no-seats",
-      pane_id: "w9:p2",
+      agent_session: "sess-stale",
+      pane_id: "w5:p2",
       created_at: T0 + 10,
       ended_at: null,
     });
     insertRawAgent(db, {
-      id: "clean-junk",
+      id: "stale-junk",
       source: "herdr",
       kind: "codex",
       agent_session: null,
-      pane_id: "w9:p3",
+      pane_id: "w5:p3",
       created_at: T0 + 2,
       ended_at: T0 + 8,
     });
-    reg.setTask("clean-dup", "task-moves", "user", T0 + 12);
-
-    expect(Registry.agentLinkConflicts(db, "clean-dup", "clean-surv")).toEqual([]);
     reg.close();
 
-    const plan = analyzeMigration(dbPath);
-    expect(plan.counts.mergeableGroups).toBe(1);
-    expect(plan.counts.junkRows).toBe(1);
+    // Earlier dry-run plan saw no legacy seats table and marked both mergeable and junk.
+    const stalePlan = analyzeMigration(dbPath);
+    expect(stalePlan.counts.mergeableGroups).toBe(1);
+    expect(stalePlan.counts.junkRows).toBe(1);
 
-    const res = applyMigration(dbPath, { livePath: fakeLivePath });
-    expect(res.mergedGroups).toBe(1);
-    expect(res.mergedRows).toBe(1);
-    expect(res.deletedJunkRows).toBe(1);
-    expect(res.skippedConflictedGroups).toBe(0);
-  });
-
-  it("defers adoption without throwing on insert-path livePaneRow and liveUnknown reconcile paths when a legacy seat references the source row", () => {
-    const reg = new Registry(":memory:");
-    const db = reg.getDatabase();
-    createLegacySeatsSchema(db);
-    db.prepare("insert into boards (id, workstream_id, created_at, updated_at) values (?, ?, ?, ?)").run(
-      "board-1",
-      "ws-1",
-      T0,
-      T0,
-    );
-
-    // 2. Insert-path liveUnknown (winnerIdx) and fallback-path liveUnknown (fallbackIdx) referenced by seats.agent_id.
-    const unkWinnerView = herdrView("w1:p2", "unknown", null);
-    const unkFallbackView = herdrView("w1:p3", "unknown", null);
-    const seedRows = reg.reconcile([unkWinnerView, unkFallbackView], T0 + 100, true);
-    const unkWinnerId = seedRows.get(unkWinnerView.key)!.id;
-    const unkFallbackId = seedRows.get(unkFallbackView.key)!.id;
-
-    // 1. Insert-path livePaneRow with session_unknown=1 and a non-null session referenced by seats.agent_id
-    // (inserted after seedRows so fallbackIdx does not clear session_unknown=1 before the test poll).
-    insertRawAgent(db, {
-      id: "pane-unknown-sess",
-      source: "herdr",
-      kind: "claude",
-      agent_session: "old-claude-sess",
-      pane_id: "w1:p1",
-      product: "claude",
-      created_at: T0,
-      ended_at: null,
-    });
-    db.prepare("update agents set session_unknown = 1 where id = ?").run("pane-unknown-sess");
-    db.prepare(
-      "insert into seats (id, board_id, name, label, role_text, kind, pane_id, agent_id, active, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-    ).run("seat-p1", "board-1", "s1", "S1", "", "claude", "w1:p1", "pane-unknown-sess", 1, T0, T0);
-    db.prepare(
-      "insert into seats (id, board_id, name, label, role_text, kind, pane_id, agent_id, active, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-    ).run("seat-p2", "board-1", "s2", "S2", "", "claude", "w1:p2", unkWinnerId, 1, T0, T0);
-    db.prepare(
-      "insert into seats (id, board_id, name, label, role_text, kind, pane_id, agent_id, active, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-    ).run("seat-p3", "board-1", "s3", "S3", "", "claude", "w1:p3", unkFallbackId, 1, T0, T0);
-
-    // Reconcile across two polls with:
-    // - w1:p1 reporting a brand-new session (winnerIdx insert-path adoptRowInto(livePaneRow, row))
-    // - w1:p2 transitioning unknown -> claude with session (winnerIdx insert-path adoptRowInto(liveUnknown, row))
-    // - w1:p3 transitioning unknown -> sessionless claude (fallbackIdx insert-path adoptRowInto(liveUnknown, row))
-    const v1 = herdrView("w1:p1", "claude", "new-claude-sess");
-    const v2 = herdrView("w1:p2", "claude", "known-from-unknown");
-    const v3 = herdrView("w1:p3", "claude", null);
-
-    for (const ts of [T0 + 1000, T0 + 2000]) {
-      const rows = reg.reconcile([v1, v2, v3], ts, true);
-      expect(rows.get(v1.key)?.id).toBe("pane-unknown-sess");
-      expect(rows.get(v2.key)?.id).toBe(unkWinnerId);
-      expect(rows.get(v3.key)?.id).toBe(unkFallbackId);
-      expect(reg.get("pane-unknown-sess")?.ended_at).toBeNull();
-      expect(reg.get(unkWinnerId)?.ended_at).toBeNull();
-      expect(reg.get(unkFallbackId)?.ended_at).toBeNull();
+    // Before applyMigration runs, legacy seat references appear in the DB.
+    const mutateDb = new DatabaseSync(dbPath);
+    try {
+      createLegacySeatsSchema(mutateDb);
+      mutateDb.prepare("insert into boards (id, workstream_id, created_at, updated_at) values (?, ?, ?, ?)").run(
+        "board-stale",
+        "ws-stale",
+        T0,
+        T0,
+      );
+      mutateDb.prepare(
+        "insert into seats (id, board_id, name, label, role_text, kind, pane_id, agent_id, active, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      ).run("seat-stale-dup", "board-stale", "d", "Dup", "", "claude", "w5:p2", "stale-dup", 1, T0, T0);
+      mutateDb.prepare(
+        "insert into seats (id, board_id, name, label, role_text, kind, pane_id, agent_id, active, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      ).run("seat-stale-junk", "board-stale", "j", "Junk", "", "codex", "w5:p3", "stale-junk", 0, T0, T0);
+    } finally {
+      mutateDb.close();
     }
 
-    // No extra rows were inserted and all legacy seat rows remain untouched.
-    const totalAgents = (db.prepare("select count(*) as cnt from agents").get() as { cnt: number }).cnt;
-    expect(totalAgents).toBe(3);
-    const seats = db
-      .prepare("select id, agent_id, updated_at from seats order by id")
-      .all() as Array<{ id: string; agent_id: string; updated_at: number }>;
-    expect(seats).toEqual([
-      { id: "seat-p1", agent_id: "pane-unknown-sess", updated_at: T0 },
-      { id: "seat-p2", agent_id: unkWinnerId, updated_at: T0 },
-      { id: "seat-p3", agent_id: unkFallbackId, updated_at: T0 },
-    ]);
-
-    // Caps hint skips metadata probing when caller already knows no legacy seats exist,
-    // and enforces the guard when hasLegacySeats: true.
-    expect(Registry.agentLinkConflicts(db, "pane-unknown-sess", "other-target", { hasLegacySeats: true })).toHaveLength(1);
-    expect(Registry.agentLinkConflicts(db, "pane-unknown-sess", "other-target", { hasLegacySeats: false })).toEqual([]);
-    reg.close();
-  });
-
-  it("allows followRotatedSessions to follow a rotated dispatch worker even when its ended old row is referenced by legacy seats.agent_id", () => {
-    const dir = createDisposableDir("am-legacy-seat-rotate-");
-    const dbPath = path.join(dir, "registry.db");
-    const fakeLivePath = path.join(dir, "unrelated-live-registry.db");
-
-    const reg = new Registry(dbPath);
-    const db = reg.getDatabase();
-    createLegacySeatsSchema(db);
-    db.prepare("insert into boards (id, workstream_id, created_at, updated_at) values (?, ?, ?, ?)").run(
-      "board-1",
-      "ws-1",
-      T0,
-      T0,
-    );
-
-    const ws = reg.createWorkstream("WS", null, T0);
-    const idea = reg.addIdea(ws.id, "Idea", "Desc", "user", false, T0);
-
-    // Original live dispatched worker row that also has an archived legacy seat reference.
-    const oldView = herdrView("w5:p1", "claude", "sess-rot-1");
-    const oldId = reg.reconcile([oldView], T0, true).get(oldView.key)!.id;
-    reg.markDispatched(oldId, ws.id, "worker-1", "run checks", T0);
-    reg.setAgentIdea(oldId, idea.id, "coord-1", T0, "worker-1");
-    db.prepare(
-      "insert into seats (id, board_id, name, label, role_text, kind, pane_id, agent_id, active, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-    ).run("seat-rot", "board-1", "old-seat", "Old Seat", "", "claude", "w5:p1", oldId, 0, T0, T0);
-
-    // Worker rotates session mid-run in the same pane: oldId ends (not deleted), newId is inserted live.
-    const newView = herdrView("w5:p1", "claude", "sess-rot-2");
-    const newId = reg.reconcile([newView], T0 + 1000, true).get(newView.key)!.id;
-    expect(newId).not.toBe(oldId);
-    expect(reg.get(oldId)?.ended_at).toBe(T0 + 1000);
-
-    const stubHerdr = {} as DispatchRuntimeHerdr;
-    const runtime = createDispatchRuntime({
-      registry: reg,
-      herdr: stubHerdr,
-      getSnapshot: () => ({ generatedAt: T0 + 1000, agents: [], health: [], workstreams: [], ideas: [] }),
-      refresh: async () => undefined,
-      scheduleRefresh: () => undefined,
-      alertMain: async () => undefined,
-      now: () => T0 + 1000,
-    });
-
-    const moved = runtime.followRotatedSessions();
-    expect(moved).toEqual([{ fromId: oldId, toId: newId, paneId: "w5:p1" }]);
-
-    // Dispatch worker and idea link moved to newId, while oldId remains in agents and seat is untouched.
-    expect(reg.dispatchedWorkers(ws.id).map((d) => d.agent_id)).toEqual([newId]);
-    expect(reg.agentIdeas().get(newId)).toBe(idea.id);
-    expect(reg.get(oldId)).toBeDefined();
-    const seatAfter = db.prepare("select agent_id, updated_at from seats where id = ?").get("seat-rot") as {
-      agent_id: string;
-      updated_at: number;
-    };
-    expect(seatAfter).toEqual({ agent_id: oldId, updated_at: T0 });
-    reg.close();
-
-    // Subsequent identity-migrate still retains oldId (never orphans seat-rot).
+    // applyMigration re-plans under BEGIN IMMEDIATE, refuses the merge, and retains both agents.
     const res = applyMigration(dbPath, { livePath: fakeLivePath });
+    expect(res.mergedGroups).toBe(0);
+    expect(res.skippedConflictedGroups).toBe(1);
     expect(res.deletedJunkRows).toBe(0);
+
     const verifyDb = new DatabaseSync(dbPath, { readOnly: true });
     try {
-      expect(verifyDb.prepare("select id from agents where id = ?").get(oldId)).toEqual({ id: oldId });
+      const ids = (verifyDb.prepare("select id from agents order by id").all() as { id: string }[]).map((r) => r.id);
+      expect(ids).toEqual(["stale-dup", "stale-junk", "stale-surv"]);
+      const seats = verifyDb
+        .prepare("select id, agent_id from seats order by id")
+        .all() as Array<{ id: string; agent_id: string }>;
+      expect(seats).toEqual([
+        { id: "seat-stale-dup", agent_id: "stale-dup" },
+        { id: "seat-stale-junk", agent_id: "stale-junk" },
+      ]);
     } finally {
       verifyDb.close();
     }
+  });
+
+  it("handles missing seats table and seats table without agent_id column cleanly", () => {
+    for (const createMalformedSeats of [false, true]) {
+      const dir = createDisposableDir("am-no-legacy-seats-");
+      const dbPath = path.join(dir, "registry.db");
+      const fakeLivePath = path.join(dir, "unrelated-live-registry.db");
+
+      const reg = new Registry(dbPath);
+      const db = reg.getDatabase();
+      if (createMalformedSeats) {
+        db.exec("create table seats (id text primary key, name text not null)");
+      } else {
+        expect(db.prepare("select 1 from sqlite_master where type = 'table' and name = 'seats'").get()).toBeUndefined();
+      }
+
+      insertRawAgent(db, {
+        id: "clean-surv",
+        source: "herdr",
+        kind: "claude",
+        agent_session: "sess-no-seats",
+        pane_id: "w9:p1",
+        created_at: T0,
+        ended_at: T0 + 5,
+      });
+      insertRawAgent(db, {
+        id: "clean-dup",
+        source: "herdr",
+        kind: "claude",
+        agent_session: "sess-no-seats",
+        pane_id: "w9:p2",
+        created_at: T0 + 10,
+        ended_at: null,
+      });
+      insertRawAgent(db, {
+        id: "clean-junk",
+        source: "herdr",
+        kind: "codex",
+        agent_session: null,
+        pane_id: "w9:p3",
+        created_at: T0 + 2,
+        ended_at: T0 + 8,
+      });
+      reg.setTask("clean-dup", "task-moves", "user", T0 + 12);
+      reg.close();
+
+      const plan = analyzeMigration(dbPath);
+      expect(plan.counts.mergeableGroups).toBe(1);
+      expect(plan.counts.junkRows).toBe(1);
+
+      const res = applyMigration(dbPath, { livePath: fakeLivePath });
+      expect(res.mergedGroups).toBe(1);
+      expect(res.mergedRows).toBe(1);
+      expect(res.deletedJunkRows).toBe(1);
+      expect(res.skippedConflictedGroups).toBe(0);
+    }
+  });
+
+  it("keeps RowReferences.legacySeatCount optional and treats an omitted value as zero in formatReport", () => {
+    const legacyCallerRefs: RowReferences = {
+      ideaLink: null,
+      thread: null,
+      dispatch: null,
+      label: null,
+      messagesIn: [],
+      messagesOut: [],
+      tasks: [],
+      statusEventCount: 1,
+      children: [],
+      parentId: null,
+      mainOfWorkstreams: [],
+      coordinatorOfWorkstreams: [],
+    };
+    const row = {
+      id: "agent-1",
+      source: "herdr",
+      external_id: null,
+      agent_session: "s1",
+      pane_id: "w1:p1",
+      kind: "claude",
+      role: "unassigned",
+      role_note: "",
+      parent_id: null,
+      created_at: T0,
+      last_seen_at: T0,
+      ended_at: null,
+      title: null,
+      cwd: null,
+      product: "claude",
+      session_unknown: 0,
+    };
+    const plan: MigrationPlan = {
+      dbPath: "/tmp/synthetic.db",
+      groups: [
+        {
+          product: "claude",
+          agentSession: "s1",
+          survivor: { row, refs: legacyCallerRefs },
+          duplicates: [{ row: { ...row, id: "agent-2", created_at: T0 + 1 }, refs: legacyCallerRefs }],
+          conflicts: [],
+        },
+      ],
+      junk: [],
+      counts: {
+        totalAgents: 2,
+        duplicateGroups: 1,
+        mergeableGroups: 1,
+        conflictedGroups: 0,
+        duplicateRowsToMerge: 1,
+        junkRows: 0,
+        ideaLinksToMove: 0,
+        labelsToMove: 0,
+        threadsToMove: 0,
+        messagesInToMove: 0,
+        messagesOutToMove: 0,
+        tasksToMove: 0,
+        statusEventsToMove: 1,
+        childrenToReparent: 0,
+        workstreamMainToMove: 0,
+        workstreamCoordinatorToMove: 0,
+      },
+    };
+
+    const report = formatReport(plan);
+    expect(report).toContain("status_events=1");
+    expect(report).not.toContain("legacy_seats");
+    expect(report).not.toContain("undefined");
   });
 });
