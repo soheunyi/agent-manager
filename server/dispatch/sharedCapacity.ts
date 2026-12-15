@@ -56,7 +56,7 @@ function localSlots(workstream: string, snapshot: LocalSnapshot | undefined) {
     assigned.add(slot.agentId);
     if (!agents.has(slot.agentId)) extra++;
   }
-  return { agents, assigned, extra };
+  return { agents, assigned, extra, received: snapshot.received };
 }
 
 export function createSharedDispatchPool(
@@ -93,10 +93,12 @@ export function createSharedDispatchPool(
   }
 
   const authority = createRelayAuthority(db, (context, digest) => {
-    const approved = approval(context, digest);
-    if (!approved) return;
     const usage = occupied(context.workstream, context.task.id);
-    if (usage) return { ...approved, occupiedByOthers: usage.count };
+    if (!usage) return;
+    // The decision can expire during inventory collection.
+    const approved = approval(context, digest);
+    const age = Date.now() - usage.slots.received;
+    if (approved && age >= 0 && age < 45_000) return { ...approved, occupiedByOthers: usage.count };
   });
 
   function write<T>(workstream: string, id: string, fn: () => T): T {
