@@ -210,6 +210,36 @@ A match establishes identity only. Report freshness and command authorization
 still need separate checks. The running server continues to use a single-machine
 registry. Do not import foreign rows into it.
 
+## Reconcile machine reports in memory
+
+On the laptop, `node scripts/check-machine-migration.ts laptop` also feeds
+two authenticated synthetic polls with identical pane and session IDs into
+one disposable registry. It verifies separate agent IDs and reverses the
+writes. Run `npm test -- test/hub-report-registry.test.ts` for the offline,
+enrollment, pane rotation and failure cases.
+
+The optional local call `HubStore.syncRegistry(db, machine)` reads the
+device store's latest committed poll. It is available inside the synchronous
+`withMachineRegistry` rehearsal after `migrateMemory`. Use a trusted operator
+selection for the first sync. It pins that device's enrollment for the
+scope. Revocation, a replacement credential, conflicting reports at the same
+receive time or an older receipt prevent further updates. A report at least
+45 seconds old still pins the enrollment and receipt, but returns an offline
+result without changing any agent rows. The report path accepts Codex,
+Claude and Antigravity desktop and Herdr identities only.
+
+A successful sync returns the reported IDs, machine-qualified keys, revisions
+and statuses. Use this result for current presence. Registry rows preserve
+history. Omitted agents, unknown statuses and a reused pane do not establish
+an exit. Only a matching explicit stopped observation ends an agent. The
+registry excludes result text and approval prompts. Invalid identities undo
+the batch, including its receipt. Legacy local pane operations and the
+single-machine reconciliation sweep are unavailable during the scope.
+
+Both stores must be in memory. The rehearsal always rolls back. Server
+startup, device polling and real registry files remain unchanged. No report
+grants ownership, dispatch rights or permission to move the coordinator.
+
 ## Share a result with the phone
 
 Start the reporter with `--share-results` only on a machine from which
