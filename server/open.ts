@@ -43,7 +43,10 @@ export function snapshotOpenTarget(agent: AgentView, snapshot: Snapshot): OpenTa
 function resolveOpenTarget(agent: AgentView, byKey: Map<string, AgentView>, places?: PlaceIndex): OpenTarget | null {
   const seen = new Set<string>();
   let a: AgentView | undefined = agent;
-  while (a && a.source === "claude-subagent" && !seen.has(a.key)) {
+  while (a) {
+    // Every hop must be local, even when a reported child names a local parent.
+    if (a.key.startsWith("machine:") || seen.has(a.key)) return null;
+    if (a.source !== "claude-subagent") break;
     seen.add(a.key);
     a = a.parentKey ? byKey.get(a.parentKey) : undefined;
   }
@@ -178,7 +181,10 @@ export interface WorkstreamPlace {
 /** Most common workspace among live herdr agents, or null. */
 export function mainWorkspace(agents: AgentView[]): string | null {
   const counts = new Map<string, number>();
-  for (const a of agents) if (locationOf(a).kind === "herdr" && a.herdr) counts.set(a.herdr.workspaceId, (counts.get(a.herdr.workspaceId) ?? 0) + 1);
+  for (const a of agents) {
+    if (locationOf(a).kind !== "herdr" || !a.herdr) continue;
+    counts.set(a.herdr.workspaceId, (counts.get(a.herdr.workspaceId) ?? 0) + 1);
+  }
   let best: string | null = null;
   for (const [id, n] of counts) if (best === null || n > counts.get(best)!) best = id;
   return best;

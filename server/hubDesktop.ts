@@ -27,6 +27,9 @@ export async function desktopViews(now = Date.now(), lookup: ReadonlySet<string>
 }
 
 export function desktopReport(view: AgentView): HubAgent | null {
+  // A device may report or deliver to its own observations only. A hub
+  // projection can carry the same native session ID as a local chat.
+  if (view.key.startsWith("machine:")) return null;
   const session = view.app?.id;
   if (!session || !/^[a-zA-Z0-9_-]{1,120}$/.test(session) ||
       !["codex-app","claude-app","agy-app"].includes(view.source) || view.parentKey) return null;

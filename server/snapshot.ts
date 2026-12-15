@@ -4,15 +4,9 @@ import type { AgentLocation, AgentSessionRef, AgentSource, AgentView, Snapshot, 
 import type { HerdrAgent } from "./herdr.ts";
 import type { RegistryRow } from "./registry.ts";
 
-/** Effective location of a view: uses explicit `v.location` when finalized, else derives from raw view fields. */
+/** Machine-qualified views are observations. Only the owning device can resolve a local target. */
 export function locationOf(v: AgentView): AgentLocation {
-  if (v.location) return v.location;
-  if (v.stopped) return { kind: "none" };
-  if (v.source === "herdr" && v.herdr) return { kind: "herdr", paneId: v.herdr.paneId };
-  if (v.source === "claude-app" || v.source === "codex-app" || v.source === "agy-app") {
-    return { kind: "app", source: v.source };
-  }
-  return { kind: "none" };
+  return localLocation(v, v.location);
 }
 
 /** Live herdr pane ID for a view, routed through its location. */
@@ -21,7 +15,9 @@ export function livePaneOf(v: AgentView): string | null {
   return loc.kind === "herdr" ? loc.paneId : null;
 }
 
-function finalizedLocationOf(v: AgentView): AgentLocation {
+function localLocation(v: AgentView, explicit?: AgentLocation): AgentLocation {
+  if (v.key?.startsWith("machine:")) return { kind: "none" };
+  if (explicit) return explicit;
   if (v.stopped) return { kind: "none" };
   if (v.source === "herdr" && v.herdr) return { kind: "herdr", paneId: v.herdr.paneId };
   if (v.source === "claude-app" || v.source === "codex-app" || v.source === "agy-app") {
@@ -144,9 +140,18 @@ export function finalizeKeys(
     return `${fallback}#${n}`;
   };
 
-  // Pass 1: non-stopped views (external apps/subagents and live herdr panes) claim canonical keys first.
+  // Pass 1: retain scoped keys and give live local views first choice of their native keys.
   for (let i = 0; i < views.length; i++) {
     const v = views[i]!;
+    // A report already has a machine-qualified key. Local pane and
+    // session fallbacks would erase its origin and could claim a local key.
+    if (v.key.startsWith("machine:")) {
+      const key = claimUnique(v.key, v.key, v.key);
+      usedKeys.add(key);
+      keyMap.set(v.key, key);
+      resolved.set(i, { key, session: null });
+      continue;
+    }
     if (v.source === "herdr" && v.stopped) continue;
     const row = rows.get(v.key);
     if (v.source !== "herdr") {
@@ -192,7 +197,7 @@ export function finalizeKeys(
   // Pass 2: stopped herdr views use `<product>:<session>` only when unique in this snapshot (D3).
   for (let i = 0; i < views.length; i++) {
     const v = views[i]!;
-    if (v.source !== "herdr" || !v.stopped) continue;
+    if (resolved.has(i) || !v.stopped) continue;
     const row = rows.get(v.key);
     const product = row?.product ?? herdrProduct(v.kind);
     const effectiveSession = row ? row.agent_session : (v.stopped.agentSession ?? null);
@@ -223,13 +228,24 @@ export function finalizeKeys(
     const meta = resolved.get(i)!;
     const row = rows.get(v.key);
     if (row) finalRows.set(meta.key, row);
+    if (v.key.startsWith("machine:")) {
+      // Legacy consumers can fall back to raw pane, app and project fields.
+      // Preserve status and explicit scoped links without exporting local handles.
+      const parentKey = v.parentKey?.startsWith("machine:") ? keyMap.get(v.parentKey) ?? null : null;
+      return {
+        ...v, key: meta.key, location: localLocation(v), parentKey,
+        parentSource: parentKey ? v.parentSource : null,
+        session: null, herdr: undefined, app: undefined, projects: [],
+        stopped: v.stopped ? { stoppedAt: v.stopped.stoppedAt, paneId: null, agentSession: null } : undefined,
+      };
+    }
     const nextParentKey = v.parentKey ? (keyMap.get(v.parentKey) ?? v.parentKey) : null;
     return {
       ...v,
       key: meta.key,
       session: meta.session,
       ...(meta.sessionUnknown !== undefined ? { sessionUnknown: meta.sessionUnknown } : {}),
-      location: finalizedLocationOf(v),
+      location: localLocation(v),
       parentKey: nextParentKey,
     };
   });
