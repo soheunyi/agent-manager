@@ -3,7 +3,7 @@
 // Local reads:
 //   On EVERY read and rotation, revalidates root containment via lstatSync + realpathSync on
 //   every path segment and inspects an opened file descriptor (O_RDONLY | O_NOFOLLOW | O_NONBLOCK
-//   + fstatSync regular-file & dev/ino identity check), matching server/boardOutbox.ts safety.
+//   + fstatSync regular-file & dev/ino identity check).
 //
 // Remote reads:
 //   SHIP DISABLED BY DEFAULT (`remoteEnabled` defaults to false; requires AM_REMOTE_LOGS_ENABLED=1).

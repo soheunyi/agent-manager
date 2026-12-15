@@ -268,26 +268,6 @@ describe("identity Step 4: migration CLI and library", () => {
         ended_at: null,
       });
 
-      // Group 3: board seat duplicate
-      insertRawAgent(db, {
-        id: "seat-oldest",
-        source: "herdr",
-        kind: "claude",
-        agent_session: "sess-seat",
-        pane_id: "w3:p1",
-        created_at: T0,
-        ended_at: T0 + 5,
-      });
-      insertRawAgent(db, {
-        id: "seat-dup",
-        source: "herdr",
-        kind: "claude",
-        agent_session: "sess-seat",
-        pane_id: "w3:p2",
-        created_at: T0 + 10,
-        ended_at: null,
-      });
-
       const ws = reg.createWorkstream("Core", "w-dup-1", T0);
       reg.setCoordinator(ws.id, "orch-dup");
       reg.addThread(ws.id, "w-dup-2", T0 + 21);
@@ -318,13 +298,6 @@ describe("identity Step 4: migration CLI and library", () => {
       reg.setTask("w-dup-1", "Migrate DB", "coordinator", T0 + 13);
       db.prepare("insert into status_events (agent_id, status, at) values (?, ?, ?)").run("w-dup-1", "working", T0 + 11);
       db.prepare("insert into status_events (agent_id, status, at) values (?, ?, ?)").run("w-dup-2", "idle", T0 + 25);
-
-      const { board } = reg.boards.ensureBoard(ws.id, { now: T0 });
-      reg.boards.addSeat(
-        board.id,
-        { name: "critic", label: "Critic", kind: "claude", agentId: "seat-dup" },
-        T0 + 14,
-      );
     });
 
     const plan = analyzeMigration(dbPath);
@@ -338,11 +311,10 @@ describe("identity Step 4: migration CLI and library", () => {
     expect(report).toContain("children=child-1");
     expect(report).toContain("main_of=");
     expect(report).toContain("coordinator_of=");
-    expect(report).toContain("seats=critic(active=1)");
 
     const res = applyMigration(dbPath);
-    expect(res.mergedGroups).toBe(3);
-    expect(res.mergedRows).toBe(4);
+    expect(res.mergedGroups).toBe(2);
+    expect(res.mergedRows).toBe(3);
     expect(res.skippedConflictedGroups).toBe(0);
 
     const verifyDb = new DatabaseSync(dbPath, { readOnly: true });
@@ -373,9 +345,6 @@ describe("identity Step 4: migration CLI and library", () => {
 
       const events = verifyDb.prepare("select * from status_events where agent_id = ?").all("w-oldest");
       expect(events).toHaveLength(2);
-
-      const seats = verifyDb.prepare("select * from seats where agent_id = ?").all("seat-oldest");
-      expect(seats).toHaveLength(1);
 
       const child = verifyDb.prepare("select parent_id from agents where id = ?").get("child-1") as { parent_id: string };
       expect(child.parent_id).toBe("w-oldest");

@@ -1,6 +1,6 @@
 // Workstreams view: named workstreams, their threads and workers, grouping, and search. Pure, so it is unit-tested.
 
-import type { AgentSource, AgentView, BoardSeatView, IdeaView, WorkstreamView } from "./types.ts";
+import type { AgentSource, AgentView, IdeaView, WorkstreamView } from "./types.ts";
 import { placeIndex, workstreamOrder, type PlaceIndex } from "./places.ts";
 import { buildForest, STATUS_URGENCY, subtreeAgents, type TreeNode } from "./tree.ts";
 
@@ -347,7 +347,6 @@ export interface AllSessionsGroupOptions {
   agents: readonly AgentView[];
   workstreams: readonly WorkstreamView[];
   ideas: readonly IdeaView[];
-  boardSeats?: readonly BoardSeatView[];
   query: string;
   showRecent: boolean;
   showHelpers: boolean;
@@ -359,13 +358,13 @@ export interface AllSessionsGroupOptions {
  * hiding `a.dispatch` workers and native subagents unless `showHelpers` is true.
  */
 export function allSessionsGroups(opts: AllSessionsGroupOptions): { groups: AllSessionsGroup[]; hiddenCount: number } {
-  const { agents, workstreams, ideas, boardSeats = [], query, showRecent, showHelpers, now } = opts;
+  const { agents, workstreams, ideas, query, showRecent, showHelpers, now } = opts;
   const q = query.trim();
   const keepIds = boundWorkstreamAgentIds(workstreams);
   const helperPool = filterVisibleHelpers(agents, showHelpers);
   const visibleAgents = q || showRecent ? helperPool : dropSuperseded(helperPool, keepIds);
   const placeAgents = q || showRecent ? [...agents] : dropSuperseded([...agents], keepIds);
-  const idx = placeIndex(placeAgents, [...workstreams], [...ideas], [...boardSeats]);
+  const idx = placeIndex(placeAgents, [...workstreams], [...ideas]);
   const isMatch = (a: AgentView) => matchesQuery(a, q);
   const compare = workstreamOrder(idx);
   const recent = (x: AgentView, y: AgentView) => (y.lastActivityAt ?? 0) - (x.lastActivityAt ?? 0);

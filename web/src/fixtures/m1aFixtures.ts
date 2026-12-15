@@ -2,13 +2,7 @@
 // Contains zero personal data, zero real home paths, and zero real tokens.
 
 import {
-  BOARD_PRESET_ROLES,
   type AgentView,
-  type BoardMessageView,
-  type BoardReadView,
-  type BoardSeatView,
-  type BoardTopicDetailView,
-  type BoardTopicView,
   type FindingView,
   type IdeaDetail,
   type IdeaView,
@@ -31,8 +25,6 @@ export interface FixtureDataset {
   messages: Record<string, MessageView[]>;
   outputs: Record<string, string>;
   timeline: TimelineResponse;
-  boards: Record<string, BoardReadView>;
-  boardTopics: Record<string, BoardTopicDetailView>;
   todos?: TodoView[];
   transcripts?: TranscriptMessageView[];
   readCursors?: Record<string, { humanSeenNew: boolean; humanSeenSeq: number }>;
@@ -139,7 +131,7 @@ export function buildDefaultM1aDataset(name = "default"): FixtureDataset {
   };
 
   const agents: AgentView[] = [
-    // Workstream 1: Ordinary (Main, linked idea thread, coordinator, working worker, blocked worker, advisor seats)
+    // Workstream 1: Ordinary (Main, linked idea thread, coordinator, working worker, blocked worker)
     baseAgent({
       id: "ag-ord-main",
       key: "agy-app:fixture-ord-main",
@@ -231,24 +223,6 @@ export function buildDefaultM1aDataset(name = "default"): FixtureDataset {
         name: "wrk-accessibility-check",
         focused: false,
         agentSession: "fixture-ord-w2",
-      },
-    }),
-    baseAgent({
-      id: "ag-ord-adv-1",
-      key: "claude:fixture-adv-skeptic",
-      session: { product: "claude", id: "fixture-adv-skeptic" },
-      location: { kind: "herdr", paneId: "w1:p9" },
-      source: "herdr",
-      kind: "claude",
-      title: "Skeptic Advisor",
-      status: "idle",
-      herdr: {
-        paneId: "w1:p9",
-        workspaceId: "w1",
-        tabId: "w1:t3",
-        name: "adv-skeptic",
-        focused: false,
-        agentSession: "fixture-adv-skeptic",
       },
     }),
 
@@ -556,115 +530,6 @@ export function buildDefaultM1aDataset(name = "default"): FixtureDataset {
     },
   ];
 
-  const boardId = "board-ord";
-  const seat1: BoardSeatView = {
-    id: "seat-ord-skeptic",
-    boardId,
-    workstreamId: wsOrdinary.id,
-    name: "skeptic",
-    label: "Skeptic",
-    roleText: BOARD_PRESET_ROLES[0]!.roleText,
-    kind: "claude",
-    model: "opus",
-    paneId: "w1:p9",
-    agentId: "ag-ord-adv-1",
-    position: 0,
-    active: true,
-    state: "idle",
-    lastSeenMessageId: "bmsg-2",
-    lastRepliedAt: BASE_TIME - 25 * MIN,
-    createdAt: BASE_TIME - 2 * HOUR,
-    updatedAt: BASE_TIME - 25 * MIN,
-  };
-  const topic1: BoardTopicView = {
-    id: "btopic-ord-1",
-    boardId,
-    workstreamId: wsOrdinary.id,
-    title: "Should inspector dock below 780px center width?",
-    mode: "around",
-    flowState: "waiting_user",
-    activeRoundId: null,
-    activeSeatId: null,
-    chainCount: 0,
-    archived: false,
-    createdAt: BASE_TIME - 50 * MIN,
-    updatedAt: BASE_TIME - 25 * MIN,
-    lastMessageAt: BASE_TIME - 25 * MIN,
-    messageCount: 2,
-  };
-  const boardMessages: BoardMessageView[] = [
-    {
-      id: "bmsg-1",
-      boardId,
-      topicId: topic1.id,
-      roundId: "bround-1",
-      requestId: null,
-      speakerType: "user",
-      seatId: null,
-      seatName: null,
-      seatLabel: null,
-      text: "Check whether docking a 390px inspector inside a 3-column laptop layout cramps the map.",
-      kind: "say",
-      stance: null,
-      replyToMessageId: null,
-      askedSeatIds: [],
-      createdAt: BASE_TIME - 30 * MIN,
-    },
-    {
-      id: "bmsg-2",
-      boardId,
-      topicId: topic1.id,
-      roundId: "bround-1",
-      requestId: "breq-1",
-      speakerType: "seat",
-      seatId: seat1.id,
-      seatName: seat1.name,
-      seatLabel: seat1.label,
-      text: "Overlay below 780px center width keeps the React Flow canvas readable without horizontal clipping.",
-      kind: "around",
-      stance: "held",
-      replyToMessageId: "bmsg-1",
-      askedSeatIds: [],
-      createdAt: BASE_TIME - 25 * MIN,
-    },
-  ];
-  const boardRead: BoardReadView = {
-    board: { id: boardId, workstreamId: wsOrdinary.id, createdAt: BASE_TIME - 2 * HOUR, updatedAt: BASE_TIME - 25 * MIN },
-    workstreamId: wsOrdinary.id,
-    presets: BOARD_PRESET_ROLES,
-    seats: [seat1],
-    topics: [topic1],
-    activeTopic: topic1,
-    messages: boardMessages,
-    thoughts: [],
-    activeRound: null,
-    openRequests: [],
-    roundRequests: [],
-  };
-  const boardTopicDetail: BoardTopicDetailView = {
-    board: boardRead.board!,
-    topic: topic1,
-    seats: [seat1],
-    messages: boardMessages,
-    thoughts: [],
-    activeRound: null,
-    openRequests: [],
-    roundRequests: [],
-    rounds: [
-      {
-        id: "bround-1",
-        boardId,
-        topicId: topic1.id,
-        mode: "around",
-        triggerMessageId: "bmsg-1",
-        status: "completed",
-        turnCount: 1,
-        createdAt: BASE_TIME - 30 * MIN,
-        completedAt: BASE_TIME - 25 * MIN,
-      },
-    ],
-  };
-
   const snapshot: Snapshot = {
     localMachine: "studio-mac",
     generatedAt: BASE_TIME,
@@ -686,9 +551,6 @@ export function buildDefaultM1aDataset(name = "default"): FixtureDataset {
       },
     },
     usage,
-    boards: [boardRead.board!],
-    boardSeats: [seat1],
-    boardTopics: [topic1],
   };
 
   const details: Record<string, IdeaDetail> = {
@@ -946,8 +808,6 @@ export function buildDefaultM1aDataset(name = "default"): FixtureDataset {
     messages,
     outputs,
     timeline,
-    boards: { [wsOrdinary.id]: boardRead },
-    boardTopics: { [topic1.id]: boardTopicDetail },
     todos,
     transcripts,
     readCursors,

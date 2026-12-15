@@ -95,16 +95,13 @@ describe("identity Step 2: D1 contract & Reconcile Rules 1-4", () => {
     const workerId = rows1.get(p1.key)!.id;
     const parentId = rows1.get(parent.key)!.id;
 
-    // Attach workstream thread, idea + label, task, message, board seat, and declared parent.
+    // Attach workstream thread, idea + label, task, message, and declared parent.
     const ws = reg.createWorkstream("WS", parentId, T0);
     const idea = reg.addIdea(ws.id, "Idea A", "", "user", false, T0);
     reg.setAgentIdea(workerId, idea.id, "orch-1", T0, "reviewer");
     reg.setTask(workerId, "check diff", parentId, T0);
     reg.logMessage({ from_agent_id: parentId, to_agent_id: workerId, text: "hi", sent_at: T0, via: "am", outcome: "submitted", error: null });
     reg.update(workerId, { parentId }, new Map());
-    const { board } = reg.boards.ensureBoard(ws.id, { now: T0 });
-    const seat = reg.boards.addSeat(board.id, { name: "rev", label: "Reviewer", roleText: "review", kind: "claude" }, T0);
-    db.prepare("update seats set agent_id = ?, pane_id = ? where id = ?").run(workerId, "w1:p1", seat.id);
 
     // Move to w2:p9.
     const p1Moved = herdrView("w2:p9", "claude", "claude-move-1");
@@ -120,8 +117,6 @@ describe("identity Step 2: D1 contract & Reconcile Rules 1-4", () => {
     expect(movedRow.parent_id).toBe(parentId);
 
     const { views } = finalizeWithStopped(reg, [parent, p1Moved], rows2, 0);
-    reg.boards.reconcileSeatAgents(views, T0 + 10);
-    expect(reg.boards.getSeat(seat.id)?.pane_id).toBe("w2:p9");
     expect(views.find((v) => v.id === workerId)?.key).toBe("claude:claude-move-1");
   });
 

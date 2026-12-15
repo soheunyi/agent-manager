@@ -1,15 +1,6 @@
 import type {
   AgentPatch,
   AttentionTriageSnapshot,
-  BoardEnsureRequest,
-  BoardMessageView,
-  BoardReadView,
-  BoardSeatInput,
-  BoardSeatView,
-  BoardTopicCreateRequest,
-  BoardTopicDetailView,
-  BoardTopicView,
-  BoardUserMessageRequest,
   EdgeActivityResponse,
   ExperimentLogMetricsResponse,
   ExperimentLogSourceView,
@@ -309,42 +300,6 @@ export function continueHeldPeerRow(row: HeldContinueTarget): Promise<PeerExchan
     return Promise.reject(new Error("held peer exchange is missing a valid pausedRevision"));
   }
   return continuePeerExchange(row.id, row.pausedRevision, row.exchangeId);
-}
-
-// Advisory board (Step 1, docs/advisory-board-api.md).
-
-export function getAdvisoryBoard(workstreamId: string, topicId?: string): Promise<BoardReadView> {
-  const qs = topicId ? `?topicId=${encodeURIComponent(topicId)}` : "";
-  return request("GET", `/api/workstreams/${workstreamId}/board${qs}`);
-}
-
-export function setupAdvisoryBoard(workstreamId: string, body: BoardEnsureRequest = {}): Promise<BoardReadView> {
-  return request("POST", `/api/workstreams/${workstreamId}/board`, body);
-}
-
-export function addAdvisorySeat(workstreamId: string, seat: BoardSeatInput): Promise<BoardSeatView> {
-  return request("POST", `/api/workstreams/${workstreamId}/board/seats`, seat);
-}
-
-export function startAdvisorySeat(
-  seatId: string,
-): Promise<{ seat: BoardSeatView; paneId: string; agentId: string | null; message: string }> {
-  return request("POST", `/api/board/seats/${seatId}/start`, {});
-}
-
-export function createAdvisoryTopic(workstreamId: string, body: BoardTopicCreateRequest): Promise<BoardTopicView> {
-  return request("POST", `/api/workstreams/${workstreamId}/board/topics`, body);
-}
-
-export function getAdvisoryTopic(topicId: string): Promise<BoardTopicDetailView> {
-  return request("GET", `/api/board/topics/${topicId}`);
-}
-
-export function postAdvisoryUserMessage(
-  topicId: string,
-  body: BoardUserMessageRequest,
-): Promise<{ message: BoardMessageView; topic: BoardTopicView }> {
-  return request("POST", `/api/board/topics/${topicId}/messages`, body);
 }
 
 /** Read-only M4a remote herdr host inventory and reachability snapshot. */

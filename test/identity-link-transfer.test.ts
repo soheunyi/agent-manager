@@ -62,19 +62,17 @@ describe("Registry.reconcile link transfer on pre-session replacement", () => {
     expect(finalizeKeys([matchedView], rowsMatched).views[0]?.key).toBe("codex:codex-thread-old");
   });
 
-  it("moves all references (main, coordinator, thread, idea+label, tasks, seats, dispatch_workers, children, messages) on agy-cli Case C revive", () => {
+  it("moves all references (main, coordinator, thread, idea+label, tasks, dispatch_workers, children, messages) on agy-cli Case C revive", () => {
     const reg = new Registry(":memory:");
     const db = reg.getDatabase();
 
-    // Older stopped agy-cli rows for each valid role: main/thread, coordinator, seat, dispatched worker.
+    // Older stopped agy-cli rows for each valid role: main/thread, coordinator, dispatched worker.
     const oldMain = herdrView("w8:p0", "agy", "agy-sess-main");
     const oldOrch = herdrView("w8:p1", "agy", "agy-sess-orch");
-    const oldSeat = herdrView("w8:p6", "agy", "agy-sess-seat");
     const oldDisp = herdrView("w8:p7", "agy", "agy-sess-disp");
-    const rRows = reg.reconcile([oldMain, oldOrch, oldSeat, oldDisp], T0 - 20_000, true);
+    const rRows = reg.reconcile([oldMain, oldOrch, oldDisp], T0 - 20_000, true);
     const rMainId = rRows.get(oldMain.key)!.id;
     const rOrchId = rRows.get(oldOrch.key)!.id;
-    const rSeatId = rRows.get(oldSeat.key)!.id;
     const rDispId = rRows.get(oldDisp.key)!.id;
     reg.reconcile([], T0 - 10_000, true);
 
@@ -85,12 +83,10 @@ describe("Registry.reconcile link transfer on pre-session replacement", () => {
     // Transient panes start without sessions.
     const tempMain = herdrView("w8:p2", "agy", null);
     const tempOrch = herdrView("w8:p4", "agy", null);
-    const tempSeat = herdrView("w8:pA", "agy", null);
     const tempDisp = herdrView("w8:pB", "agy", null);
-    const tRows = reg.reconcile([peer, tempMain, tempOrch, tempSeat, tempDisp], T0, true);
+    const tRows = reg.reconcile([peer, tempMain, tempOrch, tempDisp], T0, true);
     const lMainId = tRows.get(tempMain.key)!.id;
     const lOrchId = tRows.get(tempOrch.key)!.id;
-    const lSeatId = tRows.get(tempSeat.key)!.id;
     const lDispId = tRows.get(tempDisp.key)!.id;
 
     // Attach references honoring exclusive role invariants.
@@ -108,13 +104,9 @@ describe("Registry.reconcile link transfer on pre-session replacement", () => {
     reg.markDispatched(lDispId, ws1.id, "builder-x", "implement task", T0);
     reg.setTask(lDispId, "build feature", lOrchId, T0);
 
-    const { board } = reg.boards.ensureBoard(ws1.id, { now: T0 });
-    const seat = reg.boards.addSeat(board.id, { name: "adv", label: "Advisor", roleText: "advise", kind: "agy" }, T0);
-    db.prepare("update seats set agent_id = ?, pane_id = ? where id = ?").run(lSeatId, "w8:pA", seat.id);
-
     // Child of lMainId.
     const child = herdrView("w8:p3", "claude", "child-1");
-    const childId = reg.reconcile([peer, tempMain, tempOrch, tempSeat, tempDisp, child], T0 + 100, true).get(child.key)!.id;
+    const childId = reg.reconcile([peer, tempMain, tempOrch, tempDisp, child], T0 + 100, true).get(child.key)!.id;
     reg.update(childId, { parentId: lMainId }, new Map(), undefined, T0 + 100);
 
     // Messages in and out.
@@ -122,12 +114,11 @@ describe("Registry.reconcile link transfer on pre-session replacement", () => {
     reg.logMessage({ from_agent_id: lMainId, to_agent_id: peerId, text: "out", sent_at: T0 + 300, via: "am", outcome: "submitted", error: null });
     db.prepare("insert into status_events (agent_id, status, at) values (?, ?, ?)").run(lMainId, "working", T0 + 400);
 
-    // Case C: verified agy-cli revive of all 4 stopped rows.
+    // Case C: verified agy-cli revive of all 3 stopped rows.
     const revMain = herdrView("w8:p2", "agy", "agy-sess-main");
     const revOrch = herdrView("w8:p4", "agy", "agy-sess-orch");
-    const revSeat = herdrView("w8:pA", "agy", "agy-sess-seat");
     const revDisp = herdrView("w8:pB", "agy", "agy-sess-disp");
-    const rowsAfter = reg.reconcile([peer, revMain, revOrch, revSeat, revDisp, child], T0 + 1000, true, {
+    const rowsAfter = reg.reconcile([peer, revMain, revOrch, revDisp, child], T0 + 1000, true, {
       verifyAgySession: () => "verified",
     });
 
@@ -139,7 +130,6 @@ describe("Registry.reconcile link transfer on pre-session replacement", () => {
     expect(finalMain.parent_id).toBe(peerId);
     expect(reg.get(lMainId)?.ended_at).toBe(T0 + 1000);
     expect(rowsAfter.get(revOrch.key)?.id).toBe(rOrchId);
-    expect(rowsAfter.get(revSeat.key)?.id).toBe(rSeatId);
     expect(rowsAfter.get(revDisp.key)?.id).toBe(rDispId);
 
     // Verify every single reference moved to the revived rows.
@@ -158,8 +148,6 @@ describe("Registry.reconcile link transfer on pre-session replacement", () => {
     expect(reg.latestTasks().get(rMainId)?.task).toBe("lead thread");
     expect(reg.latestTasks().get(rDispId)?.task).toBe("build feature");
     expect(reg.latestTasks().has(lMainId)).toBe(false);
-
-    expect(reg.boards.getSeat(seat.id)?.agent_id).toBe(rSeatId);
 
     const dispatched = reg.dispatchedWorkers(ws1.id, true);
     expect(dispatched.map((d) => d.agent_id)).toEqual([rDispId]);
@@ -321,13 +309,11 @@ describe("Registry.reconcile link transfer on pre-session replacement", () => {
     // Stopped R rows:
     // R1: closed dispatch in ws1 with label "builder-1"
     // R2: thread in ws1
-    // R3: active board seat
     // R4: coordinator of ws2
     const rRows = reg.reconcile(
       [
         herdrView("w4:p0", "agy", "s-disp-lbl"),
         herdrView("w4:p1", "agy", "s-orch-vs-thread"),
-        herdrView("w4:p2", "agy", "s-seat-vs-disp"),
         herdrView("w4:p3", "agy", "s-orch-vs-orch"),
       ],
       T0 - 10_000,
@@ -335,14 +321,11 @@ describe("Registry.reconcile link transfer on pre-session replacement", () => {
     );
     const r1 = rRows.get("herdr:w4:p0")!.id;
     const r2 = rRows.get("herdr:w4:p1")!.id;
-    const r3 = rRows.get("herdr:w4:p2")!.id;
     const r4 = rRows.get("herdr:w4:p3")!.id;
 
     reg.markDispatched(r1, ws1.id, "builder-1", "task-1", T0 - 9_000);
     reg.closeDispatched(r1, T0 - 6_000);
     reg.addThread(ws1.id, r2, T0 - 9_000);
-    const { board } = reg.boards.ensureBoard(ws1.id, { now: T0 - 9_000 });
-    const seat = reg.boards.addSeat(board.id, { name: "critic", label: "Critic", roleText: "r", kind: "agy", agentId: r3 }, T0 - 9_000);
     reg.setCoordinator(ws2.id, r4);
 
     reg.reconcile([], T0 - 5_000, true);
@@ -350,14 +333,12 @@ describe("Registry.reconcile link transfer on pre-session replacement", () => {
     // Sessionless L rows with conflicting links:
     // L1: active dispatch in ws1 with differing label "builder-2"
     // L2: coordinator of ws1 (conflicts with R2 thread in ws1)
-    // L3: active dispatch in ws1 (conflicts with R3 active seat)
     // L4: coordinator of ws1? Can't have two coordinators on ws1, so test ws1 orch vs R4 ws2 orch using a fresh ws3
     const ws3 = reg.createWorkstream("WS3", null, T0);
     const lRows = reg.reconcile(
       [
         herdrView("w4:p4", "agy", null),
         herdrView("w4:p5", "agy", null),
-        herdrView("w4:p6", "agy", null),
         herdrView("w4:p7", "agy", null),
       ],
       T0,
@@ -365,19 +346,16 @@ describe("Registry.reconcile link transfer on pre-session replacement", () => {
     );
     const l1 = lRows.get("herdr:w4:p4")!.id;
     const l2 = lRows.get("herdr:w4:p5")!.id;
-    const l3 = lRows.get("herdr:w4:p6")!.id;
     const l4 = lRows.get("herdr:w4:p7")!.id;
 
     reg.markDispatched(l1, ws1.id, "builder-2", "task-2", T0);
     reg.setCoordinator(ws1.id, l2);
-    reg.markDispatched(l3, ws1.id, "builder-3", "task-3", T0);
     reg.setCoordinator(ws3.id, l4);
 
     const rows = reg.reconcile(
       [
         herdrView("w4:p4", "agy", "s-disp-lbl"),
         herdrView("w4:p5", "agy", "s-orch-vs-thread"),
-        herdrView("w4:p6", "agy", "s-seat-vs-disp"),
         herdrView("w4:p7", "agy", "s-orch-vs-orch"),
       ],
       T0 + 100,
@@ -385,18 +363,15 @@ describe("Registry.reconcile link transfer on pre-session replacement", () => {
       { verifyAgySession: () => "verified" },
     );
 
-    // All 4 adoptions deferred; all L rows stay live and all R rows stay stopped with links intact.
+    // All 3 adoptions deferred; all L rows stay live and all R rows stay stopped with links intact.
     expect(rows.get("herdr:w4:p4")?.id).toBe(l1);
     expect(rows.get("herdr:w4:p5")?.id).toBe(l2);
-    expect(rows.get("herdr:w4:p6")?.id).toBe(l3);
     expect(rows.get("herdr:w4:p7")?.id).toBe(l4);
 
     expect(reg.dispatchedWorkers(ws1.id, true).find((d) => d.agent_id === l1)?.label).toBe("builder-2");
     expect(reg.dispatchedWorkers(ws1.id, true).find((d) => d.agent_id === r1)?.label).toBe("builder-1");
     expect(reg.getWorkstream(ws1.id)?.coordinator_id).toBe(l2);
     expect(reg.workstreamOf(r2)).toBe(ws1.id);
-    expect(reg.boards.getSeat(seat.id)?.agent_id).toBe(r3);
-    expect(reg.dispatchedWorkers(ws1.id, true).find((d) => d.agent_id === l3)?.closed_at).toBeNull();
     expect(reg.getWorkstream(ws3.id)?.coordinator_id).toBe(l4);
     expect(reg.getWorkstream(ws2.id)?.coordinator_id).toBe(r4);
 
@@ -472,28 +447,16 @@ describe("Registry.reconcile link transfer on pre-session replacement", () => {
     reg.update(childId, { parentId: lId }, new Map(), undefined, T0);
     reg.logMessage({ from_agent_id: null, to_agent_id: lId, text: "msg-L", sent_at: T0, via: "web", outcome: "submitted", error: null });
 
-    const { board } = reg.boards.ensureBoard(ws.id, { now: T0 });
-    const lSeatView = herdrView("w5:p3", "agy", "session-L-seat");
-    const rSeatView = herdrView("w5:p4", "agy", "session-R-seat");
-    const rSeatId = reg.reconcile([rSeatView], T0 - 10_000, true).get(rSeatView.key)!.id;
-    reg.reconcile([lView, lOrchView, lSeatView], T0, true, { verifyAgySession: () => "verified" });
-    const lSeatId = reg.liveByPane("w5:p3")!.id;
-    const seat = reg.boards.addSeat(board.id, { name: "seat1", label: "Seat 1", roleText: "r", kind: "agy", agentId: lSeatId }, T0);
-    db.prepare("update agents set ended_at = ? where id = ?").run(T0 - 5_000, rSeatId);
-
     // User runs /resume session-R* -> Rule 4 ends L* and revives R* WITHOUT moving links.
     const switchView = herdrView("w5:p1", "agy", "session-R");
     const switchOrchView = herdrView("w5:p9", "agy", "session-R-orch");
-    const switchSeatView = herdrView("w5:p3", "agy", "session-R-seat");
-    const rowsAfter = reg.reconcile([switchView, switchOrchView, switchSeatView], T0 + 1000, true, {
+    const rowsAfter = reg.reconcile([switchView, switchOrchView], T0 + 1000, true, {
       verifyAgySession: () => "verified",
     });
     expect(rowsAfter.get(switchView.key)?.id).toBe(rId);
     expect(rowsAfter.get(switchOrchView.key)?.id).toBe(rOrchId);
-    expect(rowsAfter.get(switchSeatView.key)?.id).toBe(rSeatId);
     expect(reg.get(lId)?.ended_at).toBe(T0 + 1000);
     expect(reg.get(lOrchId)?.ended_at).toBe(T0 + 1000);
-    expect(reg.get(lSeatId)?.ended_at).toBe(T0 + 1000);
 
     expect(reg.getWorkstream(ws.id)?.main_agent_id).toBe(lId);
     expect(reg.getWorkstream(ws.id)?.coordinator_id).toBe(lOrchId);
@@ -502,7 +465,6 @@ describe("Registry.reconcile link transfer on pre-session replacement", () => {
     expect(reg.agentIdeas().get(lId)).toBe(idea.id);
     expect(reg.agentIdeas().has(rId)).toBe(false);
     expect(reg.latestTasks().get(lId)?.task).toBe("task-L");
-    expect(reg.boards.getSeat(seat.id)?.agent_id).toBe(lSeatId);
     expect(reg.get(childId)?.parent_id).toBe(lId);
     expect(reg.messagesTo(lId)).toHaveLength(1);
     expect(reg.messagesTo(rId)).toHaveLength(0);

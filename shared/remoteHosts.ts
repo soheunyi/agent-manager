@@ -1,6 +1,6 @@
 // Read-only M4a remote herdr host inventory & reachability types and pure helpers.
 // Remote entries are keyed by (machineId, hostLocalId) and kept strictly outside local
-// registry reconciliation, dispatch, resume, board, usage, and auto-revive paths.
+// registry reconciliation, dispatch, resume, usage, and auto-revive paths.
 
 import type { AgentStatus } from "./types.ts";
 

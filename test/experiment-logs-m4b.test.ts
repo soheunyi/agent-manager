@@ -905,9 +905,6 @@ describe("M4b HTTP routes, Snapshot/SSE exclusion, and FixtureStore parity", () 
         ideas: [],
         ideaLinks: [],
         rootFindings: {},
-        boards: [],
-        boardSeats: [],
-        boardTopics: [],
         todoCounts: reg.todos.workstreamSummaries(),
       };
       const sseFrame = `data: ${JSON.stringify(snapshotPayload)}\n\n`;

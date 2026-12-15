@@ -6,15 +6,6 @@ import type {
   AgentPatch,
   AttentionState,
   AttentionTriageSnapshot,
-  BoardEnsureRequest,
-  BoardMessageView,
-  BoardReadView,
-  BoardSeatInput,
-  BoardSeatView,
-  BoardTopicCreateRequest,
-  BoardTopicDetailView,
-  BoardTopicView,
-  BoardUserMessageRequest,
   EdgeActivityResponse,
   ExperimentLogKind,
   ExperimentLogMetricsResponse,
@@ -82,7 +73,6 @@ import type {
 } from "../../shared/types.ts";
 import { buildPhoneHandoffGuide, buildPhoneSetupInstructions } from "../../shared/phoneProjection.ts";
 import {
-  BOARD_PRESET_ROLES,
   EXPERIMENT_LOG_BOUNDS,
   EXPERIMENT_LOG_KINDS,
   NOTIFICATION_CHANNELS,
@@ -122,8 +112,6 @@ export function validateFixtureDataset(raw: unknown): raw is FixtureDataset {
   if (!d.messages || typeof d.messages !== "object") return false;
   if (!d.outputs || typeof d.outputs !== "object") return false;
   if (!d.timeline || typeof d.timeline !== "object" || typeof d.timeline.since !== "number") return false;
-  if (!d.boards || typeof d.boards !== "object") return false;
-  if (!d.boardTopics || typeof d.boardTopics !== "object") return false;
   return true;
 }
 
@@ -234,8 +222,6 @@ export class FixtureStore {
   private messages: Record<string, MessageView[]>;
   private outputs: Record<string, string>;
   private timeline: TimelineResponse;
-  private boards: Record<string, BoardReadView>;
-  private boardTopics: Record<string, BoardTopicDetailView>;
   private todos: TodoView[];
   private transcripts: TranscriptMessageView[];
   private readCursors: Map<string, { humanSeenNew: boolean; humanSeenSeq: number }>;
@@ -265,8 +251,6 @@ export class FixtureStore {
     this.messages = cloned.messages;
     this.outputs = cloned.outputs;
     this.timeline = cloned.timeline;
-    this.boards = cloned.boards;
-    this.boardTopics = cloned.boardTopics;
     this.todos = cloned.todos ?? [];
     this.transcripts = cloned.transcripts ?? [];
     this.readCursors = new Map(Object.entries(cloned.readCursors ?? {}));
@@ -949,7 +933,7 @@ export class FixtureStore {
       this.emit();
       return { id, name: trimmed } as T;
     }
-    const wsMatch = pathname.match(/^\/api\/workstreams\/([^/]+)(?:\/(threads|coordinator|main-handoff|board)(?:\/([^/]+))?)?$/);
+    const wsMatch = pathname.match(/^\/api\/workstreams\/([^/]+)(?:\/(threads|coordinator|main-handoff)(?:\/([^/]+))?)?$/);
     if (wsMatch) {
       const wsId = decodeURIComponent(wsMatch[1]!);
       const sub = wsMatch[2];
@@ -1030,172 +1014,6 @@ export class FixtureStore {
           turnCount: 0,
           generatedAt: Date.now(),
         } as T;
-      }
-      if (sub === "board" && !sub2 && method === "GET") {
-        const existing = this.boards[wsId];
-        if (existing) return structuredClone(existing) as T;
-        const empty: BoardReadView = {
-          board: null,
-          workstreamId: wsId,
-          presets: BOARD_PRESET_ROLES,
-          seats: [],
-          topics: [],
-          activeTopic: null,
-          messages: [],
-          thoughts: [],
-          activeRound: null,
-          openRequests: [],
-          roundRequests: [],
-        };
-        return empty as T;
-      }
-      if (sub === "board" && !sub2 && method === "POST") {
-        const req = (body ?? {}) as BoardEnsureRequest;
-        const now = Date.now();
-        const boardId = this.uid("board");
-        const seats: BoardSeatView[] = (req.seedPresets ? BOARD_PRESET_ROLES : []).map((preset, idx) => ({
-          id: this.uid("seat"),
-          boardId,
-          workstreamId: wsId,
-          name: preset.name,
-          label: preset.label,
-          roleText: preset.roleText,
-          kind: preset.defaultKind,
-          model: null,
-          paneId: null,
-          agentId: null,
-          position: idx,
-          active: true,
-          state: "unstarted",
-          lastSeenMessageId: null,
-          lastRepliedAt: null,
-          createdAt: now,
-          updatedAt: now,
-        }));
-        const created: BoardReadView = {
-          board: { id: boardId, workstreamId: wsId, createdAt: now, updatedAt: now },
-          workstreamId: wsId,
-          presets: BOARD_PRESET_ROLES,
-          seats,
-          topics: [],
-          activeTopic: null,
-          messages: [],
-          thoughts: [],
-          activeRound: null,
-          openRequests: [],
-          roundRequests: [],
-        };
-        this.boards[wsId] = created;
-        return structuredClone(created) as T;
-      }
-      if (sub === "board" && sub2 === "seats" && method === "POST") {
-        const seatIn = (body ?? {}) as BoardSeatInput;
-        const board = this.boards[wsId];
-        if (!board?.board) throw new Error("Board not initialized");
-        const now = Date.now();
-        const seat: BoardSeatView = {
-          id: this.uid("seat"),
-          boardId: board.board.id,
-          workstreamId: wsId,
-          name: seatIn.name,
-          label: seatIn.label ?? seatIn.name,
-          roleText: seatIn.roleText ?? "",
-          kind: seatIn.kind,
-          model: seatIn.model ?? null,
-          paneId: null,
-          agentId: null,
-          position: board.seats.length,
-          active: true,
-          state: "unstarted",
-          lastSeenMessageId: null,
-          lastRepliedAt: null,
-          createdAt: now,
-          updatedAt: now,
-        };
-        board.seats.push(seat);
-        return structuredClone(seat) as T;
-      }
-      if (sub === "board" && sub2 === "topics" && method === "POST") {
-        const req = (body ?? {}) as BoardTopicCreateRequest;
-        const board = this.boards[wsId];
-        if (!board?.board) throw new Error("Board not initialized");
-        const now = Date.now();
-        const topic: BoardTopicView = {
-          id: this.uid("topic"),
-          boardId: board.board.id,
-          workstreamId: wsId,
-          title: req.title,
-          mode: req.mode ?? "around",
-          flowState: "waiting_user",
-          activeRoundId: null,
-          activeSeatId: null,
-          chainCount: 0,
-          archived: false,
-          createdAt: now,
-          updatedAt: now,
-          lastMessageAt: null,
-          messageCount: 0,
-        };
-        board.topics.push(topic);
-        board.activeTopic = topic;
-        this.boardTopics[topic.id] = {
-          board: board.board,
-          topic,
-          seats: board.seats,
-          messages: [],
-          thoughts: [],
-          activeRound: null,
-          openRequests: [],
-          roundRequests: [],
-          rounds: [],
-        };
-        return structuredClone(topic) as T;
-      }
-    }
-
-    // Board seats / topics
-    const boardSeatStart = pathname.match(/^\/api\/board\/seats\/([^/]+)\/start$/);
-    if (boardSeatStart && method === "POST") {
-      const seatId = decodeURIComponent(boardSeatStart[1]!);
-      for (const b of Object.values(this.boards)) {
-        const seat = b.seats.find((s) => s.id === seatId);
-        if (seat) {
-          seat.state = "idle";
-          return { seat: structuredClone(seat), paneId: "w1:p9", agentId: null, message: "[fixture] Seat started" } as T;
-        }
-      }
-      throw new Error(`Fixture seat not found: ${seatId}`);
-    }
-    const boardTopicMatch = pathname.match(/^\/api\/board\/topics\/([^/]+)(?:\/(messages))?$/);
-    if (boardTopicMatch) {
-      const topicId = decodeURIComponent(boardTopicMatch[1]!);
-      const sub = boardTopicMatch[2];
-      const detail = this.boardTopics[topicId];
-      if (!detail) throw new Error(`Fixture topic not found: ${topicId}`);
-      if (!sub && method === "GET") return structuredClone(detail) as T;
-      if (sub === "messages" && method === "POST") {
-        const req = (body ?? {}) as BoardUserMessageRequest;
-        const msg: BoardMessageView = {
-          id: this.uid("bmsg"),
-          boardId: detail.board.id,
-          topicId,
-          roundId: null,
-          requestId: null,
-          speakerType: "user",
-          seatId: null,
-          seatName: null,
-          seatLabel: null,
-          text: req.text,
-          kind: "say",
-          stance: null,
-          replyToMessageId: req.replyToMessageId ?? null,
-          askedSeatIds: [],
-          createdAt: Date.now(),
-        };
-        detail.messages.push(msg);
-        detail.topic.messageCount = detail.messages.length;
-        detail.topic.lastMessageAt = msg.createdAt;
-        return structuredClone({ message: msg, topic: detail.topic }) as T;
       }
     }
 
@@ -2770,7 +2588,6 @@ export class FixtureStore {
         agents: this.snapshot.agents,
         workstreams: this.snapshot.workstreams ?? [],
         ideas: this.snapshot.ideas ?? [],
-        boardSeats: this.snapshot.boardSeats ?? [],
         workstreamId: req.workstreamId,
         transcriptHits: hitsResp.hits,
         now: this.snapshot.generatedAt,
@@ -2792,7 +2609,6 @@ export class FixtureStore {
         this.snapshot.agents,
         this.snapshot.workstreams ?? [],
         this.snapshot.ideas ?? [],
-        this.snapshot.boardSeats ?? [],
       );
       const dest = eligible.find((d) => d.agent.id === req.targetAgentId);
       if (!dest) throw new Error("target is no longer an eligible linked thread; draft preserved");

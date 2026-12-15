@@ -135,7 +135,6 @@ function buildTargetingFixture() {
       dispatchWorker: spies.dispatchWorker,
       now: () => ++now,
       workstreams: rebuildWorkstreams(),
-      boardSeats: reg.boards.listAllSeatViews(agents),
     };
   };
 

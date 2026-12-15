@@ -2,7 +2,7 @@
 
 The interactive version of this overview is [docs/architecture.html](architecture.html). On GitHub Pages it is at <https://soheunyi.github.io/agent-manager/architecture.html>. It has a system diagram with one button per data flow, a code map, the storage tables, the identity rules and the known weak spots.
 
-The page describes `main` at commit `35a09af` (14 Dec 2026) with the advisory board removal applied. Update it in the same pull request as a change to the architecture.
+The page describes `main` with the advisory board removed (existing `registry.db` files preserve legacy board tables untouched). Update it in the same pull request as a change to the architecture.
 
 ## Summary
 

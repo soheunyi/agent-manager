@@ -20,9 +20,6 @@ import type {
   MessageView,
   PromptRequest,
   Snapshot,
-  BoardView,
-  BoardSeatView,
-  BoardTopicView,
   PeerEdgeCountSummary,
   PeerHeldSummaryView,
   TodoSummaryView,
@@ -108,9 +105,6 @@ import { closeCoordinatorProbeShell, probeCoordinatorBinary } from "./coordinato
 import { RotationPanes } from "./rotationHandoff.ts";
 import { buildMainHandoff, type MainHandoffResult } from "./mainHandoff.ts";
 import { HookContextTracker, shouldEmitHookContext, type WhoAmISummary } from "./hookContext.ts";
-import type { BoardActionContext } from "./boardActions.ts";
-import type { BoardFlowContext } from "./boardStore.ts";
-import { handleBoardRoute, type BoardRouteContext } from "./boardRoutes.ts";
 import { handleIdeaLinkRoute, type IdeaLinkRouteContext } from "./ideaLinkRoutes.ts";
 import { formatInboxPickup } from "./peerMailbox.ts";
 import { handlePeerMailboxRoute, type PeerMailboxRouteContext } from "./peerMailboxRoutes.ts";
@@ -122,8 +116,6 @@ import { handleExperimentLogRoute, type ExperimentLogRouteContext } from "./expe
 import { isRemoteExperimentLogsEnabled, loadExperimentRootsConfig } from "./experimentRootsConfig.ts";
 import { handleRouterRoute, type RouterRouteContext } from "./routerRoutes.ts";
 import { resolveLiveHerdrPaneSession } from "./routerActions.ts";
-import { interruptTopic, onBoardSnapshot, onSeatBoardReply, onUserBoardMessage, reviveBoardSeat, startBoardSeat, synthesizeTopic } from "./boardFlow.ts";
-import { BoardOutboxWatcher, collectOutboxTargets } from "./boardOutbox.ts";
 import { remoteInventorySignature } from "../shared/remoteHosts.ts";
 import { loadRemoteHostsConfig } from "./remoteHostsConfig.ts";
 import { RemoteHostMonitor } from "./remoteInventory.ts";
@@ -176,29 +168,6 @@ const transcriptIndexer = new TranscriptIndexer(registry.transcripts, {
   codexDir: process.env.AM_CODEX_SESSIONS_DIR || undefined,
   claudeDir: process.env.AM_CLAUDE_PROJECTS_DIR || undefined,
 });
-const outboxWatcher = new BoardOutboxWatcher({
-  registry,
-  getActionContext: actionContext,
-  onReplyAccepted: (out) => {
-    scheduleRefresh();
-    void onSeatBoardReply(boardFlowContext(), out.topic.id, out.message, out.request).catch((err) =>
-      console.error("board outbox onSeatBoardReply failed:", err),
-    );
-  },
-  onSummaryAccepted: () => {
-    scheduleRefresh();
-  },
-});
-let outboxSyncLock: Promise<void> = Promise.resolve();
-function syncOutboxWatchers(s: Snapshot): Promise<void> {
-  const targets = collectOutboxTargets(s, registry);
-  outboxSyncLock = outboxSyncLock
-    .catch(() => undefined)
-    .then(() => outboxWatcher.syncTargets(targets))
-    .catch((err) => console.error("board outbox sync failed:", err instanceof Error ? err.message : err));
-  return outboxSyncLock;
-}
-
 let snapshot: Snapshot = { generatedAt: Date.now(), agents: [], health: [] };
 let snapshotBody = "";
 const herdrFocusedAtByAgentKey = new Map<string, number>();
@@ -330,9 +299,6 @@ async function refresh(): Promise<void> {
   let ideas: IdeaView[] = [];
   let ideaLinks: IdeaLinkView[] = [];
   let rootFindings: Snapshot["rootFindings"] = {};
-  let boards: BoardView[] = [];
-  let boardSeats: BoardSeatView[] = [];
-  let boardTopics: BoardTopicView[] = [];
   let todoCounts: Record<string, TodoSummaryView> = {};
   let triage: AttentionTriageSnapshot | undefined;
   let peerEdgeCounts: Record<string, PeerEdgeCountSummary> = {};
@@ -404,10 +370,6 @@ async function refresh(): Promise<void> {
     registry.rememberThreadTitles(agents);
     followedUnavailable = unavailableFollowed(registry.threadRows(), new Set(agents.map((a) => a.id)), health);
     registry.recordStatuses(agents, now);
-    registry.boards.reconcileSeatAgents(agents, now);
-    boards = registry.boards.listBoards();
-    boardSeats = registry.boards.listAllSeatViews(agents);
-    boardTopics = registry.boards.listAllTopics();
     todoCounts = registry.todos.workstreamSummaries();
     for (const a of agents) {
       if (a.source === "herdr" && a.herdr?.focused) {
@@ -428,7 +390,7 @@ async function refresh(): Promise<void> {
   } catch (err) {
     health.push({ source: "registry", ok: false, error: err instanceof Error ? err.message : String(err), count: 0 });
   }
-  const usage = workerAuth.usage({ agents, workstreams, ideas, boardSeats }, readVerifiedUsage(now), now);
+  const usage = workerAuth.usage({ agents, workstreams, ideas }, readVerifiedUsage(now), now);
   const followedMissing = followedUnavailable.length;
   // Synchronous read of cached remote host state (probes run asynchronously off this 5 s loop).
   const remoteInventory = remoteMonitor.isConfigured ? remoteMonitor.getSnapshot(now) : undefined;
@@ -447,9 +409,6 @@ async function refresh(): Promise<void> {
     ideaLinks,
     rootFindings,
     usage,
-    boards,
-    boardSeats,
-    boardTopics,
     ...(remoteInventory ? { remoteInventory } : {}),
     todoCounts,
     ...(triage ? { triage } : {}),
@@ -470,8 +429,6 @@ async function refresh(): Promise<void> {
       dispatchRuntime.checkHandStartedWorkers(next, tabs, spaces);
     }
   }
-  runBoardSnapshot(next);
-  await syncOutboxWatchers(next);
   phoneServer?.broadcast(next);
 
   // Compare without the timestamp, so clients only get real changes.
@@ -505,7 +462,7 @@ const agyCliReader = createAgyCliReader();
  */
 function notifyCoordinators(s: Snapshot, now: number): void {
   const wsList = s.workstreams ?? [];
-  const places = placeIndex(s.agents, wsList, s.ideas ?? [], s.boardSeats ?? []);
+  const places = placeIndex(s.agents, wsList, s.ideas ?? []);
   const refOf = (a: AgentView): string => livePaneOf(a) ?? a.stopped?.paneId ?? a.key;
   const threadRefs = new Set(
     s.agents
@@ -566,7 +523,7 @@ function notifyAuth(s: Snapshot): void {
   const r = authAlerts(authAlerted, s.usage ?? []);
   authAlerted = r.alerted;
   const wsList = s.workstreams ?? [];
-  const places = placeIndex(s.agents, wsList, s.ideas ?? [], s.boardSeats ?? []);
+  const places = placeIndex(s.agents, wsList, s.ideas ?? []);
   for (const { provider, reason } of r.alerts) {
     const text = authAlertText(provider, reason);
     const targets = wsList.filter((ws) => places.members(ws.id).some((a) => a.id !== ws.coordinatorId && providerOfKind(a.kind) === provider));
@@ -833,7 +790,6 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
     sendJson(res, 200, body);
     return;
   }
-  if (await handleBoardRoute(boardRouteContext(), req, res, url, method)) return;
   if (await handleIdeaLinkRoute(ideaLinkRouteContext(), req, res, url, method)) return;
   if (await handlePeerMailboxRoute(peerMailboxRouteContext(), req, res, url, method)) return;
   if (await handleTodoRoute(todoRouteContext(), req, res, url, method)) return;
@@ -911,10 +867,9 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
  */
 const WAKE_COALESCE_MS = 10 * 60_000;
 
-function actionContext(): BoardActionContext {
+function actionContext(): ActionContext {
   return {
     registry,
-    boardStore: registry.boards,
     agents: snapshot.agents,
     parentOf: parentMap(),
     prompt: (paneId, text) => submitPanePrompt(paneId, text, HERDR_SOCKET),
@@ -931,7 +886,6 @@ function actionContext(): BoardActionContext {
     now: () => Date.now(),
     wakeCoalesceMs: WAKE_COALESCE_MS,
     workstreams: snapshot.workstreams ?? [],
-    boardSeats: snapshot.boardSeats ?? [],
     usage: snapshot.usage,
     launchArgsByPane: dispatchRuntime.liveLaunchArgs(),
     tierDefaultsConfigured: Object.values(roleDefaults.executor).some((byKind) => Object.keys(byKind).length > 0),
@@ -942,22 +896,6 @@ function actionContext(): BoardActionContext {
     isDispatchedWorker: (agentId) => dispatchRuntime.isDispatchedWorker(agentId),
     onHandStartedAssign: ({ ws, agent, label }) =>
       dispatchRuntime.alertHandStartedAssign({ snapshot, ws, agent, label }),
-  };
-}
-
-function boardFlowContext(): BoardFlowContext {
-  return {
-    registry,
-    store: registry.boards,
-    snapshot,
-    herdrSocket: HERDR_SOCKET,
-    promptAgent: (paneId, text) => submitPanePrompt(paneId, text, HERDR_SOCKET),
-    readAgent: (paneId, lines) => readAgent(paneId, lines, HERDR_SOCKET),
-    listAgents: () => listAgents(HERDR_SOCKET),
-    startAgent: (paneId, name, kind, args) => startAgent(paneId, name, kind, args, HERDR_SOCKET),
-    refresh,
-    scheduleRefresh,
-    now: () => Date.now(),
   };
 }
 
@@ -994,27 +932,7 @@ function experimentLogRouteContext(): ExperimentLogRouteContext {
       agents: snapshot.agents,
       workstreams: snapshot.workstreams ?? [],
       ideas: snapshot.ideas,
-      boardSeats: snapshot.boardSeats,
     }),
-    sendJson,
-    readJson,
-  };
-}
-
-function boardRouteContext(): BoardRouteContext {
-  return {
-    actionContext,
-    flowContext: boardFlowContext,
-    flow: {
-      onUserBoardMessage,
-      onSeatBoardReply,
-      synthesizeTopic,
-      startBoardSeat,
-      reviveBoardSeat,
-      interruptTopic,
-    },
-    refresh,
-    scheduleRefresh,
     sendJson,
     readJson,
   };
@@ -1062,25 +980,6 @@ function routerRouteContext(): RouterRouteContext {
     sendJson,
     readJson,
   };
-}
-
-let boardSnapshotRunning = false;
-let boardSnapshotQueued: Snapshot | null = null;
-
-function runBoardSnapshot(s: Snapshot): void {
-  if (boardSnapshotRunning) {
-    boardSnapshotQueued = s;
-    return;
-  }
-  boardSnapshotRunning = true;
-  void onBoardSnapshot(boardFlowContext(), s)
-    .catch((err) => console.error("board onBoardSnapshot failed:", err))
-    .finally(() => {
-      boardSnapshotRunning = false;
-      const next = boardSnapshotQueued;
-      boardSnapshotQueued = null;
-      if (next) runBoardSnapshot(next);
-    });
 }
 
 /**
@@ -1512,7 +1411,7 @@ function mainHandoffForWorkstream(wsId: string): MainHandoffResult {
 
 /** Places of the current snapshot (4.15). */
 function places(): PlaceIndex {
-  return placeIndex(snapshot.agents, snapshot.workstreams ?? [], snapshot.ideas ?? [], snapshot.boardSeats ?? []);
+  return placeIndex(snapshot.agents, snapshot.workstreams ?? [], snapshot.ideas ?? []);
 }
 
 /** The herdr workspace of the agent's workstream: where most of its live herdr agents run. */
@@ -1695,7 +1594,6 @@ watcher.on("error", (err: Error) => console.error("herdr watcher:", err.message)
 
 await refresh();
 watcher.start();
-outboxWatcher.start();
 remoteMonitor.start();
 transcriptIndexer.start(4000, scheduleRefresh);
 notificationDispatcher.start();
@@ -1748,7 +1646,6 @@ if (phoneServer) {
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.on(signal, () => {
     watcher.stop();
-    outboxWatcher.stop();
     remoteMonitor.stop();
     transcriptIndexer.stop();
     if (relayMaintenance) clearInterval(relayMaintenance);

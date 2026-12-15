@@ -4,7 +4,7 @@ This file is for AI agents. People should read [README.md](README.md).
 
 Read the part that matches your job:
 
-- You are an agent that **uses** the Agent Manager (a Main thread, an idea thread, a coordinator, a worker or an advisor): read "Use the Agent Manager".
+- You are an agent that **uses** the Agent Manager (a Main thread, an idea thread, a coordinator or a worker): read "Use the Agent Manager".
 - You are an agent that **changes this repository**: read all of this file.
 
 ## Use the Agent Manager
@@ -35,7 +35,6 @@ Each agent has one place. The server derives it from the registry (`shared/place
 | Idea thread | Desktop app thread | User links it to an idea | User, own coordinator |
 | Coordinator | herdr pane, tab `coordinator` | Start coordinator, or "Set coordinator…" | Main, idea threads, workers |
 | Worker | herdr pane, tab `workers` | `op:"dispatch"` only | Nobody. The server reports its turn ends to the coordinator |
-| Advisor (board seat) | herdr pane, tab `advisory-board` | User, on the advisory board page | The board (server-run flow) |
 | Subagent | Inside its parent app | The app | Its parent |
 
 A thread is in at most one workstream. An agent with no place is "not linked".
@@ -135,7 +134,7 @@ Each snapshot and the `op:"health"` reply carry `usage`, one entry per provider:
 
 Layout:
 
-- `server/`: the server. `main.ts` (refresh loop, routes), `registry.ts` (SQLite registry, reconcile), `dispatch.ts` (workers), `actions.ts` (the `/api/act/*` endpoints that the skill uses), `health.ts` (worker events, notices), `herdr.ts` (herdr socket client), `usage.ts`, `board*.ts` (advisory board), `sources/` (one reader per desktop app).
+- `server/`: the server. `main.ts` (refresh loop, routes), `registry.ts` (SQLite registry, reconcile), `dispatch.ts` (workers), `actions.ts` (the `/api/act/*` endpoints that the skill uses), `health.ts` (worker events, notices), `herdr.ts` (herdr socket client), `usage.ts`, `sources/` (one reader per desktop app).
 - `web/`: the page (React, Vite).
 - `shared/`: types and place logic used by both.
 - `plugin/`: the skill and the Antigravity plugin (`plugin.json`, `hooks.json`, `hooks/`).
@@ -161,4 +160,3 @@ Rules:
 - Restart the server only with `scripts/restart-server.sh`; do not start it in other terminals. It runs `$AM_SERVER_DIR` (default `~/agent_manager-live`, detached at `origin/main`) in one iTerm tab. Use `--dry-run` to preview.
 - After you edit the skill, run `npm run skill:install` so that the Antigravity copy updates. Antigravity refuses a skill file over 24,000 bytes.
 - If you renumber skill sections, update the references in `server/` (for example `desktopNotice.ts`) in the same change.
-- `test/board-outbox.test.ts` and `test/board-unstarted-round.test.ts` can time out under full-suite load. Rerun them alone before you report a failure.

@@ -70,7 +70,7 @@ export function isMetadataOnlyAgy(agent: AgentView): boolean {
 
 /**
  * Only workspace Main and linked idea chats (ideaChatAgentIds) can ever be green.
- * Coordinators, workers, advisors, and metadata-only Antigravity are never green.
+ * Coordinators, workers, and metadata-only Antigravity are never green.
  */
 export function isGreenEligible(agent: AgentView, workstreams: readonly WorkstreamView[]): boolean {
   if (isMetadataOnlyAgy(agent)) return false;
@@ -337,7 +337,7 @@ export function resolveWorkstreamRowDot(
 
 /**
  * Counts blocked agents in a workstream for the rail `⚠ N` badge:
- * counts ONLY Main, idea threads, and coordinator (never workers or advisors).
+ * counts ONLY Main, idea threads, and coordinator (never workers).
  */
 export function countWorkstreamRailBlocked(ws: WorkstreamView, agents: readonly AgentView[]): number {
   const eligible = new Set<string>(ws.threadIds ?? []);

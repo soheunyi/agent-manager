@@ -273,10 +273,9 @@ export function projectSnapshotForPhone(
   const workstreams = snapshot.workstreams ?? [];
   const ideas = snapshot.ideas ?? [];
   const agents = snapshot.agents ?? [];
-  const boardSeats = snapshot.boardSeats ?? [];
   const todoCounts = snapshot.todoCounts ?? {};
   const rootFindings = snapshot.rootFindings ?? {};
-  const places = placeIndex(agents, workstreams, ideas, boardSeats);
+  const places = placeIndex(agents, workstreams, ideas);
 
   let totalPendingApprovals = 0;
   let totalBlocked = 0;
@@ -492,7 +491,7 @@ export function buildPhoneHandoffGuide(): PhoneHandoffGuide {
         id: "herdr-mobile",
         toolName: "Herdr mobile app",
         officialName: "Herdr mobile app",
-        forAgents: "Live herdr terminal panes (coordinators, workers, and advisory board seats)",
+        forAgents: "Live herdr terminal panes (coordinators and workers)",
         commandHint: null,
         howToSteer: [
           "Open the Herdr mobile app on your phone and connect to your workstation over your private tailnet.",

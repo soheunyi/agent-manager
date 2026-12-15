@@ -65,14 +65,6 @@ export interface TaskInfo {
   by: string;
 }
 
-export interface SeatInfo {
-  id: string;
-  board_id: string;
-  name: string;
-  label: string;
-  active: number;
-}
-
 export interface ChildInfo {
   id: string;
   source: string;
@@ -103,7 +95,6 @@ export interface RowReferences {
   messagesOut: MessageInfo[];
   tasks: TaskInfo[];
   statusEventCount: number;
-  seats: SeatInfo[];
   children: ChildInfo[];
   parentId: string | null;
   mainOfWorkstreams: WorkstreamRoleInfo[];
@@ -142,7 +133,6 @@ export interface MigrationCounts {
   messagesOutToMove: number;
   tasksToMove: number;
   statusEventsToMove: number;
-  seatsToMove: number;
   childrenToReparent: number;
   workstreamMainToMove: number;
   workstreamCoordinatorToMove: number;
@@ -172,7 +162,6 @@ export interface AnalyzeOptions {
 
 interface SchemaCaps extends AgentLinkSchemaCaps {
   agentCols: Set<string>;
-  hasSeats: boolean;
   hasParentChanges: boolean;
   hasDispatchWorkers: boolean;
   coordinatorColumn: "coordinator_id" | "orchestrator_id" | null;
@@ -332,7 +321,6 @@ function inspectSchema(db: DatabaseSync): SchemaCaps {
   const threadCols = colsOf("workstream_threads");
   return {
     agentCols,
-    hasSeats: tableSet.has("seats"),
     hasParentChanges: tableSet.has("parent_changes"),
     hasDispatchWorkers: tableSet.has("dispatch_workers"),
     coordinatorColumn: wsCols.has("coordinator_id") ? "coordinator_id" : wsCols.has("orchestrator_id") ? "orchestrator_id" : null,
@@ -370,12 +358,6 @@ function loadReferences(db: DatabaseSync, row: AgentDbRow, caps: SchemaCaps): Ro
 
   const statusRow = db.prepare("select count(*) as cnt from status_events where agent_id = ?").get(row.id) as { cnt: number };
 
-  const seats = caps.hasSeats
-    ? (db
-        .prepare("select id, board_id, name, label, active from seats where agent_id = ? order by created_at, id")
-        .all(row.id) as unknown as SeatInfo[])
-    : [];
-
   const children = db
     .prepare("select id, source, pane_id, kind, created_at from agents where parent_id = ? order by created_at, id")
     .all(row.id) as unknown as ChildInfo[];
@@ -405,7 +387,6 @@ function loadReferences(db: DatabaseSync, row: AgentDbRow, caps: SchemaCaps): Ro
     messagesOut,
     tasks,
     statusEventCount: statusRow.cnt,
-    seats,
     children,
     parentId: row.parent_id,
     mainOfWorkstreams,
@@ -434,11 +415,6 @@ function detectGroupConflicts(db: DatabaseSync, members: DuplicateMember[], caps
   }
 
   // Group-wide checks that span >2 members or agent-row attributes.
-  const activeSeats = members.flatMap((m) => m.refs.seats.filter((s) => s.active === 1));
-  if (activeSeats.length > 1) {
-    addConflict(`multiple active board seats: ${activeSeats.map((s) => `${s.board_id}:${s.name}`).join(", ")}`);
-  }
-
   // External parent links (ignore intra-group parent pointers)
   const externalParents = new Set(
     members
@@ -474,7 +450,6 @@ function hasAnyNonStatusReference(refs: RowReferences): boolean {
     refs.messagesIn.length > 0 ||
     refs.messagesOut.length > 0 ||
     refs.tasks.length > 0 ||
-    refs.seats.length > 0 ||
     refs.children.length > 0 ||
     refs.mainOfWorkstreams.length > 0 ||
     refs.coordinatorOfWorkstreams.length > 0
@@ -567,7 +542,6 @@ function buildPlanFromDb(db: DatabaseSync, dbPath: string): { plan: MigrationPla
     messagesOutToMove: 0,
     tasksToMove: 0,
     statusEventsToMove: 0,
-    seatsToMove: 0,
     childrenToReparent: 0,
     workstreamMainToMove: 0,
     workstreamCoordinatorToMove: 0,
@@ -583,7 +557,6 @@ function buildPlanFromDb(db: DatabaseSync, dbPath: string): { plan: MigrationPla
       counts.messagesOutToMove += d.refs.messagesOut.length;
       counts.tasksToMove += d.refs.tasks.length;
       counts.statusEventsToMove += d.refs.statusEventCount;
-      counts.seatsToMove += d.refs.seats.length;
       counts.childrenToReparent += d.refs.children.length;
       counts.workstreamMainToMove += d.refs.mainOfWorkstreams.length;
       counts.workstreamCoordinatorToMove += d.refs.coordinatorOfWorkstreams.length;
@@ -745,9 +718,6 @@ function formatRefs(refs: RowReferences): string[] {
   if (refs.messagesOut.length > 0) parts.push(`messages_out=${refs.messagesOut.length}`);
   if (refs.tasks.length > 0) parts.push(`tasks=${refs.tasks.length}`);
   if (refs.statusEventCount > 0) parts.push(`status_events=${refs.statusEventCount}`);
-  if (refs.seats.length > 0) {
-    parts.push(`seats=${refs.seats.map((s) => `${s.name}(active=${s.active})`).join(",")}`);
-  }
   if (refs.children.length > 0) parts.push(`children=${refs.children.map((c) => c.id).join(",")}`);
   if (refs.parentId) parts.push(`parent=${refs.parentId}`);
   if (refs.mainOfWorkstreams.length > 0) {
@@ -768,7 +738,7 @@ export function formatReport(plan: MigrationPlan, result?: MigrationResult): str
     `Agents: ${c.totalAgents} | Duplicate groups: ${c.duplicateGroups} (mergeable: ${c.mergeableGroups}, conflicted: ${c.conflictedGroups}) | Duplicate rows to merge: ${c.duplicateRowsToMerge} | Junk rows: ${c.junkRows}`,
   );
   lines.push(
-    `Links to move: ideas=${c.ideaLinksToMove}, labels=${c.labelsToMove}, threads=${c.threadsToMove}, messages_in=${c.messagesInToMove}, messages_out=${c.messagesOutToMove}, tasks=${c.tasksToMove}, status_events=${c.statusEventsToMove}, seats=${c.seatsToMove}, children=${c.childrenToReparent}, ws_main=${c.workstreamMainToMove}, ws_orch=${c.workstreamCoordinatorToMove}`,
+    `Links to move: ideas=${c.ideaLinksToMove}, labels=${c.labelsToMove}, threads=${c.threadsToMove}, messages_in=${c.messagesInToMove}, messages_out=${c.messagesOutToMove}, tasks=${c.tasksToMove}, status_events=${c.statusEventsToMove}, children=${c.childrenToReparent}, ws_main=${c.workstreamMainToMove}, ws_orch=${c.workstreamCoordinatorToMove}`,
   );
 
   if (plan.groups.length > 0) {

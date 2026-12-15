@@ -371,8 +371,7 @@ export function extractSnapshotAlertEvents(
 
   const workstreams = snapshot.workstreams ?? [];
   const ideas = snapshot.ideas ?? [];
-  const boardSeats = snapshot.boardSeats ?? [];
-  const places = placeIndex(snapshot.agents, workstreams, ideas, boardSeats);
+  const places = placeIndex(snapshot.agents, workstreams, ideas);
 
   // 1. Blocked workers & blocked coordinators (live herdr panes awaiting user approval).
   for (const a of snapshot.agents) {

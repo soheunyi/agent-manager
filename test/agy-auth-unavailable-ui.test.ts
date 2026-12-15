@@ -20,7 +20,7 @@ function renderAuthState(authError: string) {
   }];
   return {
     alert: renderToStaticMarkup(createElement(Alerts, {
-      agents: [], workstreams: [], places: placeIndex([], [], [], []), flash: () => {}, usage,
+      agents: [], workstreams: [], places: placeIndex([], [], []), flash: () => {}, usage,
     })),
     chip: renderToStaticMarkup(createElement(Usage, { usage, now: 0 })),
   };

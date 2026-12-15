@@ -140,7 +140,6 @@ function buildM5cFixture(dbFile = ":memory:") {
       liveAgentKind: opts.liveAgentKind,
       now: () => (opts.overrideNow !== undefined ? opts.overrideNow : ++now),
       workstreams: rebuildWorkstreams(activeReg),
-      boardSeats: activeReg.boards.listAllSeatViews(agents),
     };
   };
 
