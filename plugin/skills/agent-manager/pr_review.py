@@ -259,13 +259,17 @@ def idea(actor, op, **fields):
     return manager("idea", dict(actor=actor, op=op, **fields))
 
 
+def actor_identity(ref):
+    return manager("whoami?" + urlencode({"agent": ref}))
+
+
 def current_identity():
     env = os.environ
     ref = next((prefix + env[key] for key, prefix in (
         ("CODEX_THREAD_ID", "codex-thread:"), ("HERDR_PANE_ID", ""),
         ("CLAUDE_CODE_HOST_SESSION_ID", "claude-app:"), ("ANTIGRAVITY_CONVERSATION_ID", "agy-app:"),
     ) if env.get(key)), None)
-    return manager("whoami?" + urlencode({"agent": ref})) if ref else {}
+    return actor_identity(ref) if ref else {}
 
 
 def opener_identity(node, me):
@@ -408,28 +412,18 @@ def authorize_pause_actor(actor=None):
         actor_ref = actor.strip() if isinstance(actor, str) else ""
         if not actor_ref:
             raise ValueError("only an Agent Manager coordinator or Main can pause or resume PR reviews")
-        board = idea(actor_ref, "list")
-        ws = board.get("workstream") if isinstance(board, dict) else None
-        if not isinstance(ws, dict) or ws.get("name") != "Agent Manager":
-            raise ValueError("pause and resume require the Agent Manager workstream")
-        agents = board.get("agents")
-        if not isinstance(agents, list):
+        target = actor_identity(actor_ref)
+        if not _authorized_identity(target):
             raise ValueError("only an Agent Manager coordinator or Main can pause or resume PR reviews")
-        matches = [
-            a for a in agents
-            if isinstance(a, dict) and actor_ref in (a.get("id"), a.get("pane"), a.get("key"))
-        ]
-        if len(matches) != 1 or matches[0].get("place") not in ("coordinator", "main"):
+        target_agent = target.get("agent") or {}
+        if not target_agent.get("id") and not target.get("isMain"):
             raise ValueError("only an Agent Manager coordinator or Main can pause or resume PR reviews")
-        match = matches[0]
         if me:
             me_agent = me.get("agent") or {}
             me_is_main = bool(me.get("isMain")) or me_agent.get("place") == "main"
-            if not me_is_main and me_agent.get("id") and match.get("id") and me_agent["id"] != match["id"]:
+            if not me_is_main and me_agent.get("id") and target_agent.get("id") and me_agent["id"] != target_agent["id"]:
                 raise ValueError("only an Agent Manager coordinator or Main can pause or resume PR reviews")
-            if me_agent.get("id") and me_agent.get("id") == match.get("id") and me_agent.get("place") and me_agent["place"] != match.get("place"):
-                raise ValueError("only an Agent Manager coordinator or Main can pause or resume PR reviews")
-        return match.get("id") or actor_ref
+        return target_agent.get("id") or ("main" if target.get("isMain") else actor_ref)
     if not _authorized_identity(me):
         raise ValueError("only an Agent Manager coordinator or Main can pause or resume PR reviews")
     return (me.get("agent") or {}).get("id") or "main"
@@ -469,8 +463,8 @@ def resume_pr(db, pr, actor, reason):
         comment = posted(pr, job["sha"])
         if comment:
             remember(db, job, comment)
-        elif live_sha and job["sha"] != live_sha and job["state"] in ("ready", "pending"):
-            db.execute("update heads set state='superseded' where pr=? and sha=?", (pr, job["sha"]))
+        elif live_sha and job["sha"] != live_sha and job["state"] in ("reserved", "running", "ready", "pending"):
+            db.execute("update heads set state='superseded', ticket=null where pr=? and sha=?", (pr, job["sha"]))
     now_ms = int(time.time() * 1000)
     db.execute(
         """update pr_pauses set paused=0, actor=?, reason=?, updated_at_ms=?, revision=revision + 1
@@ -904,10 +898,12 @@ def route(db, actor, review, live_sha=None):
     paused = paused_pr(db, pr)
     if hold and not escalate(db, actor, hold):
         return
-    # A newer head can arrive while Main is deciding. Never send a delayed
-    # automatic fix for a held head after it has been superseded.
+    # A newer head can arrive while Main is deciding or reviews are paused. Never send
+    # a delayed automatic fix for a held head or an older head once a newer head is reviewed.
     superseded = live_sha and live_sha != sha and db.execute(
-        "select 1 from round_holds where pr=? and sha=? and decision is not null", (pr, sha)).fetchone()
+        "select 1 from round_holds where pr=? and sha=? and decision is not null "
+        "union all select 1 from reviews where pr=? and sha=? and result is not null",
+        (pr, sha, pr, live_sha)).fetchone()
     pending_fix = not clean and not paused and not hold and not superseded and outstanding(fix_key)
     if pending_notices or pending_fix:
         node, worker = origin_for(db, pr)
@@ -1295,6 +1291,8 @@ def main():
             if job:
                 paused = paused_pr(db, job["pr"])
                 if paused:
+                    db.execute("update heads set state='pending', ticket=null where ticket=? and state='reserved'",
+                               (args.ticket,))
                     raise ValueError(f"PR #{job['pr']} review paused: {paused['reason']}")
                 if check_rounds(db, job["pr"]):
                     raise ValueError("review held for Main decision")

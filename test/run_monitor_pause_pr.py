@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.parse import parse_qs
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugin/skills/agent-manager"))
 import pr_review as review
@@ -32,11 +33,18 @@ class RunMonitorPausePrTests(unittest.TestCase):
         self.deliveries = []
         self.workers = []
         self.post_calls = []
+        self.agents = [
+            dict(id="main", key="codex-app:main", pane=None, place="main", idea=None, isMain=True, reach={"via": "queue"}),
+            dict(id="coord", key="herdr:w1:p1", pane="w1:p1", place="coordinator", idea=None, isMain=False, reach={"via": "queue"}),
+            dict(id="owner", key="codex-app:owner", pane=None, place="idea", idea="src", isMain=False, reach={"via": "queue"}),
+            dict(id="impl", key="herdr:w1:p2", pane="w1:p2", place="worker", idea="src", isMain=False, reach={"via": "herdr"}),
+        ]
         self.output = io.StringIO()
         stack.enter_context(patch.object(review, "ROOT", self.root))
         stack.enter_context(patch.object(review, "api", side_effect=self.api))
         stack.enter_context(patch.object(review, "gh", side_effect=self.gh))
         stack.enter_context(patch.object(review, "idea", side_effect=self.idea))
+        stack.enter_context(patch.object(review, "manager", side_effect=self.manager))
         stack.enter_context(patch.object(review, "current_identity", return_value={}))
         stack.enter_context(contextlib.redirect_stdout(self.output))
         stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
@@ -71,17 +79,38 @@ class RunMonitorPausePrTests(unittest.TestCase):
         comments.append(result)
         return json.dumps(result)
 
+    def _find_agent(self, ref):
+        if not isinstance(ref, str) or not ref:
+            return None
+        clean = ref.removeprefix("codex-thread:")
+        return next(
+            (a for a in self.agents if ref in (a.get("id"), a.get("pane"), a.get("key")) or clean == a.get("id")),
+            None,
+        )
+
+    def manager(self, path, payload=None):
+        if path.startswith("whoami?"):
+            qs = parse_qs(path.split("?", 1)[1])
+            ref = (qs.get("agent") or [None])[0]
+            agent = self._find_agent(ref)
+            if not agent:
+                raise ValueError(f"unknown agent: {ref}")
+            return {
+                "agent": {"id": agent["id"], "title": agent["id"], "place": agent["place"]},
+                "workstream": {"id": "ws-1", "name": "Agent Manager"},
+                "isMain": bool(agent.get("isMain")),
+            }
+        self.fail(path)
+
     def idea(self, actor, op, **fields):
         ws = dict(id="ws-1", name="Agent Manager")
+        caller = self._find_agent(actor)
+        if not caller or caller.get("place") != "coordinator":
+            raise ValueError("only a workstream's coordinator writes to its idea map")
         if op == "health":
             return dict(workstream=ws, workers=self.workers, problems=[], prReviewWake=True)
         if op == "list":
-            return dict(workstream=ws, ideas=[dict(id="src")], agents=[
-                dict(id="main", place="main", idea=None, reach={"via": "queue"}),
-                dict(id="coord", place="coordinator", idea=None, reach={"via": "queue"}),
-                dict(id="owner", place="idea", idea="src", reach={"via": "queue"}),
-                dict(id="impl", place="worker", idea="src", reach={"via": "herdr"}),
-            ])
+            return dict(workstream=ws, ideas=[dict(id="src")], agents=list(self.agents))
         if op == "dispatch":
             self.dispatches.append(fields)
             return dict(decision="fresh-session", agent=f"reviewer-{len(self.dispatches)}")
@@ -129,6 +158,7 @@ class RunMonitorPausePrTests(unittest.TestCase):
             ({"agent": {"id": "impl", "place": "worker"}, "workstream": {"name": "Agent Manager"}}, ()),
             ({"agent": {"id": "impl", "place": "worker"}, "workstream": {"name": "Agent Manager"}}, ("--actor", "not-present")),
             ({"agent": {"id": "impl", "place": "worker"}, "workstream": {"name": "Agent Manager"}}, ("--actor", "coord")),
+            ({"agent": {"id": "impl", "place": "worker"}, "workstream": {"name": "Agent Manager"}}, ("--actor", "main")),
             ({"agent": {"id": "coord-other", "place": "coordinator"}, "workstream": {"name": "Other Workstream"}}, ("--actor", "coord")),
             ({"agent": {"id": "coord-2", "place": "coordinator"}, "workstream": {"name": "Agent Manager"}}, ("--actor", "coord")),
             ({"agent": {"id": "impl", "place": "coordinator"}, "workstream": {"name": "Agent Manager"}}, ("--actor", "impl")),
@@ -136,12 +166,12 @@ class RunMonitorPausePrTests(unittest.TestCase):
         ]
         for identity, extra in unauthorized_pause_cases:
             with patch.object(review, "current_identity", return_value=identity):
-                with self.assertRaisesRegex(ValueError, "coordinator or Main"):
+                with self.assertRaisesRegex(ValueError, "coordinator or Main|unknown agent"):
                     self.cli("pause", "1", *extra, "--reason", "unauthorized")
             with review.ledger() as db:
                 self.assertIsNone(review.paused_pr(db, 1))
 
-        # Matching coordinator identity + board entry succeeds cleanly.
+        # Matching coordinator identity + explicit --actor succeeds cleanly.
         with patch.object(review, "current_identity", return_value={"agent": {"id": "coord", "place": "coordinator"}, "workstream": {"name": "Agent Manager"}}):
             self.cli("pause", "1", "--actor", "coord", "--reason", "superseded by split")
         with review.ledger() as db:
@@ -152,20 +182,30 @@ class RunMonitorPausePrTests(unittest.TestCase):
         # Unverified or mismatched identities also fail closed on resume without altering the pause row.
         for identity, extra in unauthorized_pause_cases:
             with patch.object(review, "current_identity", return_value=identity):
-                with self.assertRaisesRegex(ValueError, "coordinator or Main"):
+                with self.assertRaisesRegex(ValueError, "coordinator or Main|unknown agent"):
                     self.cli("resume", "1", *extra, "--reason", "unauthorized")
             with review.ledger() as db:
                 row = review.paused_pr(db, 1)
                 self.assertIsNotNone(row)
                 self.assertEqual((row["actor"], row["reason"], row["revision"]), ("coord", "superseded by split", 1))
 
-        # Main via current_identity without --actor can resume explicitly, incrementing revision.
+        # Production role contract: idea(actor="main", "list") rejects Main, while explicit --actor main works via whoami.
+        with self.assertRaisesRegex(ValueError, "coordinator"):
+            self.idea("main", "list")
+        self.cli("resume", "1", "--actor", "main", "--reason", "Main explicit actor resume")
+        self.cli("pause", "1", "--actor", "main", "--reason", "Main explicit actor pause")
+        with review.ledger() as db:
+            row = review.paused_pr(db, 1)
+            self.assertIsNotNone(row)
+            self.assertEqual((row["actor"], row["reason"], row["revision"]), ("main", "Main explicit actor pause", 3))
+
+        # Main via implicit current_identity without --actor also resumes cleanly, incrementing revision.
         with patch.object(review, "current_identity", return_value={"isMain": True, "agent": {"id": "main", "place": "main"}, "workstream": {"name": "Agent Manager"}}):
             self.cli("resume", "1", "--reason", "Main approved continuation")
         with review.ledger() as db:
             self.assertIsNone(review.paused_pr(db, 1))
             hist = db.execute("select revision, paused, actor from pr_pauses where repo=? and pr=1", (review.REPO,)).fetchone()
-            self.assertEqual((hist["revision"], hist["paused"], hist["actor"]), (2, 0, "main"))
+            self.assertEqual((hist["revision"], hist["paused"], hist["actor"]), (4, 0, "main"))
 
     def test_paused_pr_blocks_redispatch_across_stopped_claim_pane_reuse_head_change_restart_manual_and_group_wake(self):
         self.init_pr(1, A, draft=True)
@@ -225,21 +265,31 @@ class RunMonitorPausePrTests(unittest.TestCase):
         self.init_pr(1, A, draft=False)
         self.init_pr(2, A, draft=False)
         self.init_pr(3, A, draft=False)
+        self.init_pr(4, A, draft=False)
+        self.init_pr(5, A, draft=False)
         self.cli("wake", "--actor", "coord")
 
         with review.ledger() as db:
             t1 = db.execute("select ticket from heads where pr=1 and sha=?", (A,)).fetchone()["ticket"]
             t2 = db.execute("select ticket from heads where pr=2 and sha=?", (A,)).fetchone()["ticket"]
             t3 = db.execute("select ticket from heads where pr=3 and sha=?", (A,)).fetchone()["ticket"]
+            t4 = db.execute("select ticket from heads where pr=4 and sha=?", (A,)).fetchone()["ticket"]
+            t5 = db.execute("select ticket from heads where pr=5 and sha=?", (A,)).fetchone()["ticket"]
 
-        # 1. Pause between reserve and begin blocks begin.
+        # 1. Pause between reserve and begin releases rejected reservation and lets resume dispatch cleanly after idle return.
         self.cli("pause", "1", "--actor", "coord", "--reason", "stop before begin")
         with self.assertRaisesRegex(ValueError, "paused: stop before begin"):
             self.cli("begin", t1)
+        label_1 = next(d["label"] for d in self.dispatches if d["label"].startswith("review-pr-1-"))
+        self.workers = [{"id": "reviewer-1", "label": label_1, "status": "idle"}]
+        self.cli("wake", "--actor", "coord")
+        self.assertEqual(len(self.dispatches_for(1)), 1)
+        self.cli("resume", "1", "--actor", "coord")
+        self.cli("wake", "--actor", "coord")
+        self.assertEqual(len(self.dispatches_for(1)), 2)
 
-        # 2. Pause while running: running finish saves locally (`ready`) without posting remotely,
-        #    and publish-ready does not publish while paused. When PR #2 moves to B, resume
-        #    must supersede stale ready A without publishing it and dispatch only current B once.
+        # 2. Pause while running: (a) finish before resume saves locally (`ready`) without posting remotely,
+        #    and publish-ready does not publish while paused; when PR #2 moves to B, resume supersedes A cleanly.
         self.cli("begin", t2)
         self.cli("pause", "2", "--actor", "coord", "--reason", "hold before publication")
         body_file = self.root / "rev2.txt"
@@ -260,6 +310,37 @@ class RunMonitorPausePrTests(unittest.TestCase):
         self.cli("wake", "--actor", "coord")
         self.assertEqual(len(self.comments.get(2, [])), 0)
         self.assertEqual(len(self.dispatches_for(2)), 2)
+
+        # (b) resume before finish: stale running PR #4 moved to B supersedes on resume so later finish/publish-ready cannot post A.
+        self.cli("begin", t4)
+        self.cli("pause", "4", "--actor", "coord", "--reason", "hold stale running")
+        self.pulls[4]["head"]["sha"] = B
+        self.diffs[B] = [edit("docs/notes.md", "b4-old", "b4-new")]
+        self.cli("resume", "4", "--actor", "coord")
+        label_4 = next(d["label"] for d in self.dispatches if d["label"].startswith("review-pr-4-"))
+        with review.ledger() as db:
+            self.assertEqual(db.execute("select state from heads where pr=4 and sha=?", (A,)).fetchone()["state"], "superseded")
+        body4 = self.root / "rev4.txt"
+        body4.write_text("No findings\n\nStale running result.")
+        with patch.dict(os.environ, {"AM_REVIEW_SAVE_ONLY": "1"}):
+            with self.assertRaisesRegex(ValueError, "claim already used or superseded|review claim expired"):
+                self.cli("finish", t4, "--body-file", str(body4))
+        self.cli("publish-ready", label_4)
+        self.assertEqual(len(self.comments.get(4, [])), 0)
+        self.cli("wake", "--actor", "coord")
+        self.assertEqual(len(self.comments.get(4, [])), 0)
+        self.assertEqual(len(self.dispatches_for(4)), 2)
+
+        # (c) Stale running PR #5 with an already-posted public marker on A still reconciles cleanly on resume.
+        self.cli("begin", t5)
+        self.cli("pause", "5", "--actor", "coord", "--reason", "reconcile running marker")
+        self.comments[5] = [{"user": {"login": review.OWNER}, "body": f"No findings\n\n{review.marker(A)}", "html_url": "https://example.test/5/0"}]
+        self.pulls[5]["head"]["sha"] = B
+        self.diffs[B] = [edit("docs/notes.md", "b5-old", "b5-new")]
+        self.cli("resume", "5", "--actor", "coord")
+        with review.ledger() as db:
+            self.assertEqual(db.execute("select state from heads where pr=5 and sha=?", (A,)).fetchone()["state"], "done")
+            self.assertEqual(db.execute("select result from reviews where pr=5 and sha=?", (A,)).fetchone()["result"], "clean")
 
         # 3. Uncertain posting state while paused reconciles existing public marker without re-POSTing.
         self.cli("begin", t3)
@@ -299,7 +380,9 @@ class RunMonitorPausePrTests(unittest.TestCase):
         self.cli("resume", "1", "--actor", "coord")
         self.cli("wake", "--actor", "coord")
         self.assertEqual(len(self.dispatches_for(1)), dispatches_before)
+        self.assertFalse(any(d["reviewKey"].startswith(f"fix-pr-1-{A}") for d in self.deliveries))
         with review.ledger() as db:
+            self.assertEqual(db.execute("select routed from reviews where pr=1 and sha=?", (A,)).fetchone()["routed"], 1)
             self.assertEqual(db.execute("select result from reviews where pr=1 and sha=?", (B,)).fetchone()["result"], "clean")
             review.batch(db, "coord", [1], [], "clean")
 
