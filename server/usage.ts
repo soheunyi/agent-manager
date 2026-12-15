@@ -344,9 +344,10 @@ export function parseClaudeUsage(text: string, now: number): CliUsageReading {
   const data: unknown = JSON.parse(text);
   const result = isObj(data) && typeof data.result === "string" ? data.result : "";
   const windows: UsageWindow[] = [];
+  // Elapsed progress is optional and independent of the reset phrase.
   const lines: [RegExp, string, number][] = [
-    [/^Current session:\s*([\d.]+)% used(?:\s*·\s*resets\s+(.+))?$/m, "five_hour", 300],
-    [/^Current week \(all models\):\s*([\d.]+)% used(?:\s*·\s*resets\s+(.+))?$/m, "seven_day", 10080],
+    [/^Current session:\s*([\d.]+)% used(?:\s*·\s*(?:\d+h(?:\s*\d+m)?|\d+m) of 5h)?(?:\s*·\s*resets[^\S\r\n]+(.+))?$/m, "five_hour", 300],
+    [/^Current week \(all models\):\s*([\d.]+)% used(?:\s*·\s*day \d+ of 7)?(?:\s*·\s*resets[^\S\r\n]+(.+))?$/m, "seven_day", 10080],
   ];
   for (const [re, name, minutes] of lines) {
     const m = re.exec(result);
