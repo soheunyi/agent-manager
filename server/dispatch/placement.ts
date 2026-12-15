@@ -215,6 +215,7 @@ export interface StartInPaneResult {
   agentId?: string | null;
   sessionId?: string | null;
   replacedAgentIds?: string[];
+  onPrompted?: () => void;
 }
 
 export interface VerifyOccupantInput {

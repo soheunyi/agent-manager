@@ -475,7 +475,9 @@ function notifyCoordinators(s: Snapshot, now: number): void {
   );
   const w = workerChanges(workerMemo, s.agents, wsList, s.ideas ?? [], now);
   workerMemo = w.memo;
-  const b = idleNoticeEvents(workerBatch, w.events, s.agents, wsList, now, threadRefs);
+  const skip = dispatchRuntime.notices.observe(s, w.events, now,
+    (ws, event) => Boolean(workerAuth.forWorker(s, ws, event.ref, event.agentId)));
+  const b = idleNoticeEvents(workerBatch, w.events, s.agents, wsList, now, threadRefs, skip);
   workerBatch = b.held;
   for (const [wsId, events] of b.ready) {
     const fresh = w.events.get(wsId) ?? [];
@@ -559,6 +561,7 @@ async function sendWorkerNotice(s: Snapshot, wsId: string, events: WorkerEvent[]
   if (orch.status === "blocked") return void log("error", "the coordinator is blocked at an approval or a question; worker notice not typed");
   await promptAgent(orchPane, text, HERDR_SOCKET)
     .then(() => {
+      dispatchRuntime.notices.delivered(events, tails, auth);
       rotationTracker.recordWake(wsId, orch.id, now);
       log("submitted", null);
     })

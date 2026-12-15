@@ -1,5 +1,6 @@
 // DispatchRuntime: production wiring of the coordinator to herdr, registry and snapshot.
 
+import { ReplacementNotices } from "./replacementNotices.ts";
 import { localProject, localWorkstreamProject } from "../localProject.ts";
 import type { AgentView, Snapshot, WorkstreamView } from "../../shared/types.ts";
 import { placeIndex } from "../../shared/places.ts";
@@ -173,6 +174,7 @@ export class DispatchRuntime {
   private readonly wsWorkspaceIds = new Map<string, string>();
   private readonly handStartedTabAlerted = new Set<string>();
   private readonly handStartedAssignAlerted = new Set<string>();
+  readonly notices = new ReplacementNotices();
   readonly queue = new DispatchQueue();
   readonly coordinator: DispatchCoordinator;
 
@@ -515,6 +517,7 @@ export class DispatchRuntime {
         this.inFlightPanes.add(input.paneId);
         const dr = this.getDispatchReg();
         const replacedAgentIds: string[] = [];
+        let replaced: ((next: AgentView) => void) | undefined;
         // Every agent that lived in the pane before this start; the new worker must not bind to one.
         const previousIds = new Set<string>();
 
@@ -526,8 +529,8 @@ export class DispatchRuntime {
           const liveRowId = this.deps.registry.liveByPane(input.paneId)?.id;
           for (const id of prevSnapIds) previousIds.add(id);
           if (liveRowId) previousIds.add(liveRowId);
-          const activeDispatchIds = new Set(
-            dr.dispatchedWorkers(input.workstreamId).filter((r) => r.closed_at == null).map((r) => r.agent_id),
+          const activeDispatchIds = new Map(
+            dr.dispatchedWorkers(input.workstreamId).filter((r) => r.closed_at == null).map((r) => [r.agent_id, r]),
           );
           for (const id of new Set([...prevSnapIds, ...(liveRowId ? [liveRowId] : [])])) {
             if (activeDispatchIds.has(id)) replacedAgentIds.push(id);
@@ -576,7 +579,13 @@ export class DispatchRuntime {
           // A poll can miss the bare shell entirely. Retire only the verified old occupant;
           // keep its dispatch assignment until the replacement actually binds.
           if (input.expectedOccupant?.agentId) {
-            this.deps.registry.recordPaneExit(input.expectedOccupant.agentId, input.paneId, this.now());
+            const { agentId, sessionId } = input.expectedOccupant;
+            const last = activeDispatchIds.get(agentId);
+            const exit = this.now();
+            if (this.deps.registry.recordPaneExit(agentId, input.paneId, exit) && exitSent && last && sessionId &&
+                prevSnapIds.length === 1 && prevSnapIds[0] === agentId && liveRowId === agentId) {
+              replaced = this.notices.exited(agentId, input.paneId, sessionId, input.workstreamId, last.last_task_at, exit);
+            }
           }
           this.launchArgsByPane.delete(input.paneId);
           this.launchArgsCache.delete(input.paneId);
@@ -639,6 +648,7 @@ export class DispatchRuntime {
           agentId: bound.id,
           sessionId: bound.session?.id ?? bound.herdr?.agentSession ?? null,
           replacedAgentIds,
+          onPrompted: replaced?.bind(undefined, bound),
         };
       },
 
@@ -663,6 +673,7 @@ export class DispatchRuntime {
         }
 
         const dr = this.getDispatchReg();
+        this.notices.assigned(agent.id);
         dr.markDispatched(agent.id, input.workstreamId, input.label, input.task ?? input.label, now);
         if (input.profileArgs) this.deps.registry.saveWorkerProfile?.(agent.id, input.profileArgs);
         // Close prior replaced dispatch rows ONLY after the replacement agent is bound and marked dispatched.

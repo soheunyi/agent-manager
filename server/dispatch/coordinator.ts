@@ -461,6 +461,7 @@ export class DispatchCoordinator {
       // Binding observes the new CLI idle before it receives its first prompt.
       reservedAt = this.executor.now?.() ?? ctx.now;
       await this.executor.prompt(paneId, promptText);
+      started?.onPrompted?.();
     } catch (err) {
       if (err instanceof PaneRejectedError) throw err; // No input reached the pane.
       if (err instanceof DispatchError && (err.code === "worker_input_pending" || (restore && err.code === "restore_conflict"))) throw err;
