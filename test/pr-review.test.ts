@@ -125,7 +125,7 @@ it("runs the skill wake through health, dispatch and public comment reconciliati
       if (args.at(-1) === "user") res.end(JSON.stringify({ login }));
       else if (apiPath?.startsWith("/compare/")) {
         expect(apiPath).toMatch(/^\/compare\/[a-f0-9]{40}\.\.\.[a-f0-9]{40}$/);
-        res.end("server/registry.ts");
+        res.end(JSON.stringify([{ filename: "server/registry.ts", status: "modified" }]));
       } else if (apiPath === "/pulls?state=open&per_page=100") {
         expect(args).toEqual(expect.arrayContaining(["--paginate", "--slurp"]));
         scans++;

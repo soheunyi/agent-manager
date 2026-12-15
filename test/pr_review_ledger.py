@@ -28,7 +28,7 @@ class WakeTests(unittest.TestCase):
         self.dispatched = []
         stack.enter_context(patch.object(review, "api", side_effect=self.api))
         stack.enter_context(patch.object(review, "idea", side_effect=self.idea))
-        self.gh = stack.enter_context(patch.object(review, "gh", return_value=""))
+        self.gh = stack.enter_context(patch.object(review, "gh", return_value="[]"))
         review.record(self.db, 1, "codex", "source", "original")
 
     def api(self, path, pages=False):
