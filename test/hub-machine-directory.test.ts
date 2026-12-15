@@ -1,12 +1,12 @@
 import { once } from "node:events";
 import http from "node:http";
 import { hubEnvironment } from "../scripts/hub.ts";
-import { createHubControl } from "../server/hubControl.ts";
+import { createHubControl, startHubControl } from "../server/hubControl.ts";
 import { loadPhoneProjectionConfig } from "../server/phoneServer.ts";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -226,5 +226,56 @@ describe.skipIf(!DatabaseSync.prototype.deserialize || !DatabaseSync.prototype.s
       expect(hub.currentAgent("laptop", chat.pane)).toBe("thread");
       expect(hub.currentAgent("hub", chat.pane)).toBe(remoteId);
     } finally { server.close(); server.closeAllConnections(); reg.close(); }
+  });
+
+  it("allows a retry after failed credential creation while preserving revoked machine names", () => {
+    hub.configureDirectory(seed);
+    const path = join(home, "existing"), fresh = join(home, "fresh");
+    writeFileSync(path, "keep");
+    const enroll = (target: string) => spawnSync(process.execPath,
+      ["scripts/hub-access.ts", "enroll", "cpu", target], { env: { HOME: home }, encoding: "utf8", timeout: 5000 });
+    for (const target of [path, join(home, "missing", "token")]) {
+      expect(enroll(target).status).toBe(1);
+      expect(inspect("SELECT machine FROM devices WHERE machine='cpu'")).toEqual([]);
+      expect(inspect("SELECT machine FROM directory_machines WHERE machine='cpu'")).toEqual([]);
+    }
+    expect(readFileSync(path, "utf8")).toBe("keep");
+    expect(enroll(fresh).status).toBe(0);
+    const token = readFileSync(fresh, "utf8").trim();
+    expect(hub.poll(token, [chat], [], () => false).machine).toBe("cpu");
+    hub.revoke("cpu");
+    expect(enroll(join(home,"retry")).status).toBe(1);
+    expect(existsSync(join(home,"retry"))).toBe(false);
+    expect(hub.currentAgent("cpu", chat.pane)).toBeUndefined();
+  });
+
+  it("rejects missing or invalid service settings before listening", () => {
+    expect(homedir()).toBe(home);
+    const reg = new Registry(":memory:");
+    const config = loadPhoneProjectionConfig(hubEnvironment(
+      { BackendState: "Running", Self: { Online: true, DNSName: "hub.test.ts.net" } }, "test@example.org", true));
+    const listen = vi.spyOn(http.Server.prototype, "listen").mockImplementation(() => {
+      throw new Error("Unexpected listener");
+    });
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.stubEnv("AM_HUB_MODE", "1");
+    vi.stubEnv("AM_HUB_CONTROL", "1");
+    try {
+      for (const [image, digest] of [
+        [seed.image, undefined], [undefined, seed.sha256], ["relative", seed.sha256],
+        [seed.image, "A".repeat(64)], [seed.image, "bad"], [seed.image, "0".repeat(64)],
+      ]) {
+        vi.stubEnv("AM_HUB_DIRECTORY_IMAGE", image);
+        vi.stubEnv("AM_HUB_DIRECTORY_SHA256", digest);
+        expect(startHubControl(config, reg.phoneCredentials)).toBeUndefined();
+        expect(directoryPin(hub["db"])).toBeUndefined();
+      }
+      hub.configureDirectory(seed);
+      vi.stubEnv("AM_HUB_DIRECTORY_IMAGE", undefined);
+      vi.stubEnv("AM_HUB_DIRECTORY_SHA256", undefined);
+      expect(startHubControl(config, reg.phoneCredentials)).toBeUndefined();
+      expect(log).toHaveBeenCalledTimes(7);
+      expect(listen).not.toHaveBeenCalled();
+    } finally { reg.close(); }
   });
 });

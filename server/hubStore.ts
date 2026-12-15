@@ -8,7 +8,7 @@ import type { Generation } from "./offlineMachineRegistry.ts";
 import { applyMachineReport, enrollmentKey, projectDevicePoll } from "./machineRegistry.ts";
 import { machineKey } from "../shared/machineIdentity.ts";
 import { DatabaseSync } from "node:sqlite";
-import { mkdirSync, chmodSync } from "node:fs";
+import { mkdirSync, chmodSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import {
@@ -107,6 +107,15 @@ export class HubStore {
   }
 
   enroll(machine: string) {
+    return this.issueDevice(machine);
+  }
+
+  enrollToFile(machine: string, target: string) {
+    if (!target) throw new Error("Expected a new device token file");
+    this.issueDevice(machine, target);
+  }
+
+  private issueDevice(machine: string, target?: string) {
     if (!machineName.test(machine)) throw new Error("Invalid machine name");
     const token = "amd_" + randomBytes(32).toString("hex");
     this.write(() => {
@@ -117,6 +126,9 @@ export class HubStore {
         this.db.prepare("INSERT INTO directory_machines VALUES(?,?)").run(machine, enrollmentKey(digest));
       }
       this.db.prepare("INSERT INTO devices(machine,digest) VALUES(?,?)").run(machine, digest);
+      // A failed exclusive create or flush rolls back both reservations.
+      // If commit later fails, preserve the unused file. Never unlink by path.
+      if (target) writeFileSync(target, token + "\n", { mode: 0o600, flag: "wx", flush: true });
     });
     return token;
   }

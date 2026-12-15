@@ -479,7 +479,10 @@ and requires separate approval.
 Phone grants and user workstream state stay separate. The index cannot elect
 a coordinator, send a command or authorize a transfer. On revocation the
 machine name stays reserved to avoid linking a new device to historical work.
-New names require an explicit local enrollment. Stop a rehearsal by retiring
+New names require an explicit local enrollment. If creating the credential
+file fails, retry with a fresh path. File creation happens before database
+commit. Keep any file left by a failed command private and do not use it.
+Stop a rehearsal by retiring
 its isolated home. Removing the settings from an indexed store disables
 control on restart. Never roll a device database back over newer grants,
 revocations, reports or command receipts. The single-machine restore tool
