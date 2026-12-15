@@ -14,6 +14,7 @@ export interface QueuedDispatch {
   waitingForSignIn?: WorkerKind;
   /** Retried on each healthy refresh: an idle worker could not be reused yet (draft, background work, unread messages, unreadable state). */
   waitingForWorkerInput?: boolean;
+  waitingForSharedCapacity?: boolean;
   /** Latest reason it is still waiting (for op:"health"). */
   reason?: string;
 }
@@ -60,6 +61,10 @@ export class DispatchQueue {
     if (!list) return false;
     const idx = list.findIndex((i) => i.id === id);
     if (idx < 0) return false;
+    // A request that was already waiting for another reason can become
+    // capacity-blocked during drain. Preserve its retry trigger on cancellation.
+    if (list[idx]!.waitingForSharedCapacity && list[idx + 1])
+      list[idx + 1]!.waitingForSharedCapacity = true;
     list.splice(idx, 1);
     if (list.length === 0) this.queues.delete(workstreamId);
     return true;

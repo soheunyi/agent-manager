@@ -191,6 +191,7 @@ export interface SplitWorkerPaneInput {
 }
 
 export interface StartInPaneInput {
+  onUnusedShell?: () => void;
   paneId: string;
   name: string;
   kind: WorkerKind;
@@ -244,11 +245,12 @@ export interface AssignWorkerInput {
 }
 
 export interface DispatchExecutor {
+  sharedCapacity?: boolean;
   /** Same clock used to timestamp registry status events during startup. */
   now?: () => number;
   notifyDropped?: (item: QueuedDispatch, error: string) => Promise<void>;
   verifyRestore?(restore: NonNullable<DispatchRequest["restore"]>, idea: string): void;
-  splitWorkerPane(input: SplitWorkerPaneInput): Promise<{ paneId: string } | string>;
+  splitWorkerPane(input: SplitWorkerPaneInput): Promise<{ paneId: string; confirm?: (agent: string) => void; onUnusedShell?: () => void } | string>;
   verifyOccupant?(input: VerifyOccupantInput): Promise<void>;
   replacementFailed?(agentId: string): void;
   startInPane(input: StartInPaneInput): Promise<StartInPaneResult | void>;
