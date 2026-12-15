@@ -831,6 +831,13 @@ def collect_pr_error(failures, pr, sha):
         failures.append(f"PR #{pr} {sha}: {error}")
 
 
+def stable_problem_detail(problem):
+    detail = problem.get("detail")
+    if problem.get("kind") == "thread-waiting" and isinstance(detail, str):
+        return re.sub(r"\bunread for \d+ min\b", "unread", detail)
+    return detail
+
+
 def wake_state_digest(db, health, pulls):
     workers = sorted(
         (w.get("id"), w.get("ref"), w.get("status"), w.get("label"), w.get("idea"))
@@ -841,7 +848,7 @@ def wake_state_digest(db, health, pulls):
         for t in health.get("threads", [])
     )
     problems = sorted(
-        (p.get("kind"), p.get("agent"), p.get("detail"))
+        (p.get("kind"), p.get("agent"), stable_problem_detail(p))
         for p in health.get("problems", [])
     )
     queue = sorted(
@@ -889,6 +896,25 @@ def unconfirmed_hold_prs(db, pr_numbers):
     return False
 
 
+def has_pending_route_work(db):
+    for review in db.execute("select pr, sha, report, result from reviews where routed=0").fetchall():
+        hold = db.execute(
+            "select pr, sha from round_holds where pr=? and decision is null order by rowid limit 1",
+            (review["pr"],),
+        ).fetchone()
+        if not hold or review["result"] != "actionable":
+            return True
+        hold_key = f"notice-pr-{hold['pr']}-{hold['sha']}-1000000"
+        if not db.execute("select 1 from deliveries where key=? and state='done'", (hold_key,)).fetchone():
+            return True
+        report = review["report"] or "Review text missing; reconcile the public comment."
+        for offset in range(0, len(report), 8000):
+            key = f"notice-pr-{review['pr']}-{review['sha']}-{offset // 8000 + 1}"
+            if not db.execute("select 1 from deliveries where key=? and state='done'", (key,)).fetchone():
+                return True
+    return False
+
+
 def wake(db, actor, requested=None, groups=()):
     health = idea(actor, "health")
     print(json.dumps(health))
@@ -909,15 +935,20 @@ def wake(db, actor, requested=None, groups=()):
     digest_now = wake_state_digest(db, health, pulls)
     live_eligible_nums = {p["number"] for p in pulls if eligible(db, p)}
     held_prs = {r["pr"] for r in db.execute("select distinct pr from round_holds where decision is null").fetchall()}
+    has_live_ready = any(
+        r["pr"] in live_eligible_nums
+        for r in db.execute("select distinct pr from heads where state='ready'").fetchall()
+    )
     has_live_pending = any(
         r["pr"] in live_eligible_nums and r["pr"] not in held_prs
         for r in db.execute("select distinct pr from heads where state='pending'").fetchall()
     )
     has_local_work = bool(
-        db.execute("select 1 from heads where state in ('reserved','running','ready','posting') limit 1").fetchone()
+        db.execute("select 1 from heads where state in ('reserved','running','posting') limit 1").fetchone()
+        or has_live_ready
         or has_live_pending
         or unconfirmed_hold_prs(db, live_eligible_nums)
-        or db.execute("select 1 from reviews where routed=0 limit 1").fetchone()
+        or has_pending_route_work(db)
         or db.execute("select 1 from heads h left join reviews r using(pr,sha) where h.state='done' and r.pr is null limit 1").fetchone()
     )
     prev_wake = db.execute("select digest from wake_state where key='wake'").fetchone()

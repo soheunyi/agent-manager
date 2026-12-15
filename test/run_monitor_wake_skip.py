@@ -2,6 +2,7 @@
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -326,6 +327,29 @@ class RunMonitorWakeSkipTests(unittest.TestCase):
         self.assertNotIn("wakeSkipped", self.output.getvalue()[before:])
         self.assertEqual(len(self.dispatches), 1)
 
+        # Saving a ready review while PR closes skips unchanged idle wakes and publishes once reopened.
+        with review.ledger() as db:
+            ticket_a = db.execute("select ticket from heads where pr=1 and sha=?", (A,)).fetchone()["ticket"]
+        self.cli("begin", ticket_a)
+        body_path = self.root / "ready-closed.txt"
+        body_path.write_text("No findings\n\nChecks passed.")
+        with patch.dict(os.environ, {"AM_REVIEW_SAVE_ONLY": "1"}):
+            self.cli("finish", ticket_a, "--body-file", str(body_path))
+        self.pulls[1]["state"] = "closed"
+        self.cli("wake", "--actor", "coord")
+        self.assertEqual(len(self.comments.get(1, [])), 0)
+        self.api_calls.clear()
+        before = self.output.tell()
+        self.cli("wake", "--actor", "coord")
+        self.assertIn('"wakeSkipped": true', self.output.getvalue()[before:])
+        self.assertNotIn("user", self.api_calls)
+
+        self.pulls[1]["state"] = "open"
+        before = self.output.tell()
+        self.cli("wake", "--actor", "coord")
+        self.assertNotIn("wakeSkipped", self.output.getvalue()[before:])
+        self.assertEqual(len(self.comments[1]), 1)
+
     def test_ignores_non_oldest_hold_and_retries_matching_digest_with_unconfirmed_alert(self):
         self.setup_pr1()
         with review.ledger() as db:
@@ -362,6 +386,64 @@ class RunMonitorWakeSkipTests(unittest.TestCase):
         before = self.output.tell()
         self.cli("wake", "--actor", "coord")
         self.assertIn('"wakeSkipped": true', self.output.getvalue()[before:])
+
+    def test_skips_confirmed_hold_with_routed_0_and_resumes_after_main_decision(self):
+        self.setup_pr1()
+        with review.ledger() as db:
+            db.execute("insert into reviews values(1,?,'https://example.test/1/a','Actionable findings\n\n[P1] Bug 1','actionable',1)", (A,))
+            # Second actionable review starts unrouted (routed=0)
+            db.execute("insert into reviews values(1,?,'https://example.test/1/b','Actionable findings\n\n[P2] Bug 2','actionable',0)", (B,))
+            db.execute("insert into heads values(1,?,?, 'codex','src','done','tkt-a',null)", (A, BASE))
+            db.execute("insert into heads values(1,?,?, 'codex','src','done','tkt-b',null)", (B, BASE))
+        self.pulls[1]["head"]["sha"] = B
+
+        # Wake 1 routes review notice + confirms Main hold escalation while leaving routed=0 on B.
+        self.cli("wake", "--actor", "coord")
+        keys = {d["reviewKey"] for d in self.deliveries}
+        self.assertEqual(keys, {f"notice-pr-1-{B}-1000000", f"notice-pr-1-{B}-1"})
+        with review.ledger() as db:
+            self.assertEqual(db.execute("select routed from reviews where pr=1 and sha=?", (B,)).fetchone()["routed"], 0)
+            self.assertIsNotNone(db.execute("select digest from wake_state where key='wake'").fetchone())
+
+        # Wake 2 with identical pending Main decision skips even though B has routed=0.
+        self.api_calls.clear()
+        before = self.output.tell()
+        self.cli("wake", "--actor", "coord")
+        self.assertIn('"wakeSkipped": true', self.output.getvalue()[before:])
+        self.assertNotIn("user", self.api_calls)
+
+        # Once Main decides, next wake resumes immediately, delivers fix-pr-1-B, and marks routed=1.
+        with review.ledger() as db:
+            db.execute("update round_holds set decision='continue' where pr=1 and sha=?", (B,))
+        before = self.output.tell()
+        self.cli("wake", "--actor", "coord")
+        self.assertNotIn("wakeSkipped", self.output.getvalue()[before:])
+        self.assertTrue(any(d["reviewKey"] == f"fix-pr-1-{B}" for d in self.deliveries))
+        with review.ledger() as db:
+            self.assertEqual(db.execute("select routed from reviews where pr=1 and sha=?", (B,)).fetchone()["routed"], 1)
+
+    def test_ignores_thread_waiting_elapsed_minutes_while_reporting_live_health(self):
+        self.setup_pr1()
+        self.cli("wake", "--actor", "coord")
+        with review.ledger() as db:
+            tkt = db.execute("select ticket from heads where pr=1 and sha=?", (A,)).fetchone()["ticket"]
+        self.cli("begin", tkt)
+        p = self.root / "clean.txt"
+        p.write_text("No findings\n\nAll passed.")
+        self.cli("finish", tkt, "--body-file", str(p))
+        self.threads = [{"ref": "owner", "status": "idle", "queued": 2}]
+        self.problems = [{"kind": "thread-waiting", "agent": "claude:owner", "detail": "2 message(s) unread for 12 min; the wake may have failed"}]
+        self.cli("wake", "--actor", "coord")
+
+        # Changing only the elapsed minute age leaves digest stable -> reports live age and skips.
+        self.problems = [{"kind": "thread-waiting", "agent": "claude:owner", "detail": "2 message(s) unread for 13 min; the wake may have failed"}]
+        self.api_calls.clear()
+        before = self.output.tell()
+        self.cli("wake", "--actor", "coord")
+        out = self.output.getvalue()[before:]
+        self.assertIn("unread for 13 min", out)
+        self.assertIn('"wakeSkipped": true', out)
+        self.assertNotIn("user", self.api_calls)
 
 
 if __name__ == "__main__":
