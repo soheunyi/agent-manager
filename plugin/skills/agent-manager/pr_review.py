@@ -309,6 +309,8 @@ def ledger():
                     digest text not null, note text not null, primary key(pr,sha));
                 create table if not exists review_checks(pr integer, sha text, base text not null,
                     depth text not null, digest text, primary key(pr,sha));
+                create table if not exists wake_state(key text primary key, digest text not null,
+                    updated_at_ms integer not null);
             """)
             yield db
 
@@ -829,6 +831,50 @@ def collect_pr_error(failures, pr, sha):
         failures.append(f"PR #{pr} {sha}: {error}")
 
 
+def wake_state_digest(db, health, pulls):
+    workers = sorted(
+        (w.get("id"), w.get("ref"), w.get("status"), w.get("label"), w.get("idea"))
+        for w in health.get("workers", [])
+    )
+    threads = sorted(
+        (t.get("ref"), t.get("status"), t.get("queued"))
+        for t in health.get("threads", [])
+    )
+    problems = sorted(
+        (p.get("kind"), p.get("agent"), p.get("detail"))
+        for p in health.get("problems", [])
+    )
+    queue = sorted(
+        (q.get("id"), q.get("label"), q.get("idea"), q.get("reason"))
+        for q in health.get("dispatchQueue", [])
+    )
+    prs = sorted(
+        (p.get("number"), (p.get("head") or {}).get("sha"), (p.get("base") or {}).get("sha"), bool(p.get("draft")))
+        for p in pulls if eligible(db, p)
+    )
+    heads = db.execute("select pr, sha, base, state from heads order by pr, sha").fetchall()
+    origins = db.execute("select pr, idea, implementer, provider from origins order by pr").fetchall()
+    openers = db.execute("select pr, kind, idea from openers order by pr").fetchall()
+    manuals = db.execute("select pr from manual order by pr").fetchall()
+    revs = db.execute("select pr, sha, result, routed from reviews order by pr, sha").fetchall()
+    holds = db.execute("select pr, sha, decision from round_holds order by pr, sha").fetchall()
+    delivs = db.execute("select key, state from deliveries order by key").fetchall()
+    try:
+        ev_max = db.execute("select coalesce(max(rowid), 0) from events").fetchone()[0]
+    except sqlite3.OperationalError:
+        ev_max = 0
+    payload = dict(
+        workers=workers, threads=threads, problems=problems, queue=queue,
+        peerDigest=health.get("peerDigest"), activitySeq=health.get("activitySeq"),
+        prs=prs,
+        heads=[tuple(r) for r in heads], origins=[tuple(r) for r in origins],
+        openers=[tuple(r) for r in openers], manuals=[r[0] for r in manuals],
+        reviews=[tuple(r) for r in revs],
+        holds=[tuple(r) for r in holds], delivs=[tuple(r) for r in delivs], ev_max=ev_max,
+    )
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+
+
 def wake(db, actor, requested=None, groups=()):
     health = idea(actor, "health")
     print(json.dumps(health))
@@ -838,7 +884,6 @@ def wake(db, actor, requested=None, groups=()):
         return
     if not health.get("prReviewWake"):
         raise ValueError("the server needs the independent review dispatch update")
-    check_account()
     if health["workstream"].get("id"):
         bind_root_receipts(db, health["workstream"]["id"])
     pulls = api(f"repos/{REPO}/pulls?state=open&per_page=100", pages=True)
@@ -846,6 +891,17 @@ def wake(db, actor, requested=None, groups=()):
         if not any(p["number"] == requested and p["state"] == "open" and (p.get("user") or {}).get("login") == OWNER for p in pulls):
             raise ValueError("requested PR must be open and owned by soheunyi")
         db.execute("insert or ignore into manual values(?)", (requested,))
+    digest_now = wake_state_digest(db, health, pulls)
+    has_local_work = bool(
+        db.execute("select 1 from heads where state in ('ready','posting') limit 1").fetchone()
+        or db.execute("select 1 from reviews where routed=0 limit 1").fetchone()
+        or db.execute("select 1 from heads h left join reviews r using(pr,sha) where h.state='done' and r.pr is null limit 1").fetchone()
+    )
+    prev_wake = db.execute("select digest from wake_state where key='wake'").fetchone()
+    if not requested and not groups and not has_local_work and prev_wake and prev_wake["digest"] == digest_now:
+        print(json.dumps({"wakeSkipped": True, "reason": "no changes since last wake"}))
+        return
+    check_account()
     open_prs = {}
     failures = []
     for p in pulls:
@@ -935,6 +991,9 @@ def wake(db, actor, requested=None, groups=()):
             dispatch(db, job, actor)
     if failures:
         raise RuntimeError("\n".join(failures))
+    final_digest = wake_state_digest(db, health, pulls)
+    db.execute("insert or replace into wake_state(key,digest,updated_at_ms) values('wake',?,?)",
+               (final_digest, int(time.time() * 1000)))
 
 
 def status(show_verdicts=False, plan=False):
