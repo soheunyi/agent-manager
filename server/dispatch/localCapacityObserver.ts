@@ -14,13 +14,14 @@ function localPanes(snapshot: Snapshot) {
   const panes = new Map<string, string>();
   const ids = new Set<string>();
   for (const agent of snapshot.agents) {
+    // A read-only coordinator can display "stopped" while its Herdr
+    // pane is live. Only the retained exit record marks a historical row.
     if (agent.source !== "herdr" || agent.stopped) continue;
     const pane = livePaneOf(agent);
     if (
       !pane ||
       !paneName.test(pane) ||
       agent.key.startsWith("machine:") ||
-      agent.status === "stopped" ||
       !uuid(agent.id) ||
       ids.has(agent.id) ||
       panes.has(pane)
