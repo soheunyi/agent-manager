@@ -38,7 +38,7 @@ curl -sS "$AM/api/snapshot" -H "$AM_AUTH" | jq -r '.agents[] | [(.herdr.paneId /
 
 ## 3. Report your current task
 
-Describe the work in one line (≤300 characters). Avoid status or step updates. Main and idea threads set it on a new goal or topic. Workers set it once per brief. Coordinators track only changes to the workstream focus. Correct a wrong task immediately. Send `""` when finished with no next task.
+Describe the work in one line (≤300 characters). Avoid status or step updates. Main and idea threads set it on a new goal or topic. Workers set it once per brief. Coordinators set the workstream’s current focus and update it only when that focus changes. Never copy a worker’s task. Correct a wrong task immediately. Send `""` when finished with no next task.
 
 ```sh
 curl -sS -X POST "$AM/api/act/task" -H "$AM_AUTH" -H "Content-Type: application/json" \
