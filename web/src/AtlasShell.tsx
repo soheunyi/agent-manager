@@ -24,7 +24,7 @@ import {
 } from "../../shared/statusDot.ts";
 import { StatusDot } from "./StatusDot.tsx";
 import { findRouterTargets, sendRouterMessage } from "./api.ts";
-import { ago, SOURCE_NAME } from "./format.ts";
+import { ago, activityMetadata } from "./format.ts";
 import type { ShellMode } from "./shellLayout.ts";
 
 export type PrimaryTab = "following" | "all" | "todos" | "search" | "phone";
@@ -351,6 +351,7 @@ export function AtlasLeftRail(props: AtlasRailProps) {
 }
 
 export interface AtlasActivityRailProps {
+  localMachine?: string;
   workstreams: WorkstreamView[];
   ideas: IdeaView[];
   agents: AgentView[];
@@ -377,6 +378,7 @@ function newDraftId(): string {
 }
 
 export function AtlasActivityRail({
+  localMachine,
   workstreams,
   ideas,
   agents,
@@ -492,6 +494,7 @@ export function AtlasActivityRail({
       at: number | null;
       ideaId?: string;
       agent?: AgentView;
+      proposer?: AgentView;
     }
     const out: FeedItem[] = [];
 
@@ -501,6 +504,7 @@ export function AtlasActivityRail({
       out.push({
         id: `pending:${idea.id}`,
         kind: "pending",
+        proposer: idea.proposedBy ? agents.find(a => a.id === idea.proposedBy) : undefined,
         badge: `Pending: ${idea.pending}`,
         wsId: idea.workstreamId,
         wsName: wsNameById.get(idea.workstreamId) ?? "Workstream",
@@ -530,7 +534,7 @@ export function AtlasActivityRail({
           wsId,
           wsName: wsId ? (wsNameById.get(wsId) ?? "Workstream") : "Not linked",
           title: a.title,
-          body: a.task?.text ?? `${SOURCE_NAME[a.source]} · waiting for approval`,
+          body: a.task?.text || "Waiting for approval",
           at: a.lastActivityAt,
           ideaId: mapNodeId,
           agent: a,
@@ -543,7 +547,7 @@ export function AtlasActivityRail({
           wsId,
           wsName: wsId ? (wsNameById.get(wsId) ?? "Workstream") : "Not linked",
           title: a.title,
-          body: a.task?.text ?? `${SOURCE_NAME[a.source]} · ${a.kind}`,
+          body: a.task?.text ?? "",
           at: a.lastActivityAt,
           ideaId: mapNodeId,
           agent: a,
@@ -612,6 +616,12 @@ export function AtlasActivityRail({
               </div>
               <div className="atlas-feed-ws">{item.wsName}</div>
               <div className="atlas-feed-title">{item.title}</div>
+              {item.agent && (
+                <div className="atlas-feed-origin">{activityMetadata(item.agent, localMachine)}</div>
+              )}
+              {item.proposer && (
+                <div className="atlas-feed-origin">Proposed by {activityMetadata(item.proposer, localMachine)}</div>
+              )}
               {item.body && <p className="atlas-feed-body">{item.body}</p>}
               <div className="atlas-feed-actions">
                 {item.agent && renderOpen?.(item.agent)}

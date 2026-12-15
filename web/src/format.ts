@@ -1,4 +1,5 @@
-import type { AgentSource } from "../../shared/types.ts";
+import { splitMachineKey } from "../../shared/machineIdentity.ts";
+import type { AgentSource, AgentView } from "../../shared/types.ts";
 
 /** Short relative time, for example "3m ago". Empty when unknown. */
 export function ago(ms: number | null, now: number): string {
@@ -18,3 +19,23 @@ export const SOURCE_NAME: Record<AgentSource, string> = {
   "agy-app": "Antigravity",
   "claude-subagent": "Claude subagent",
 };
+
+const providerNames = new Map([
+  ["claude", "Claude"], ["codex", "Codex"], ["agy", "Antigravity"], ["agy-cli", "Antigravity"],
+]);
+
+/** The hosting machine, provider and client are independent of an agent's task. */
+export function activityMetadata(agent: AgentView, localMachine?: string): string {
+  let machine = localMachine?.trim() || "Local machine";
+  if (agent.key.startsWith("machine:")) {
+    try {
+      machine = splitMachineKey(agent.key).machine;
+    } catch {
+      machine = "Unknown machine";
+    }
+  }
+  const kind = agent.kind.trim();
+  const provider = providerNames.get(kind.toLowerCase()) ?? (kind && kind !== "unknown" ? kind : "Unknown provider");
+  const source = agent.source === "herdr" ? "herdr" : agent.source === "claude-subagent" ? "Subagent" : "Desktop";
+  return [machine, provider, source].join(" · ");
+}

@@ -584,6 +584,8 @@ export interface SourceHealth {
 }
 
 export interface Snapshot {
+  /** Manager host for local agents, independent of the browser viewing the feed. */
+  localMachine?: string;
   generatedAt: number;
   agents: AgentView[];
   health: SourceHealth[];

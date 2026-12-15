@@ -1214,6 +1214,7 @@ export function App() {
 
       {showDesktopSide && (
         <AtlasActivityRail
+          localMachine={snapshot?.localMachine ?? snapshot?.remoteInventory?.hub.observer}
           workstreams={workstreams}
           ideas={ideas}
           agents={agents}
@@ -1270,6 +1271,7 @@ export function App() {
               />
             ) : (
               <AtlasActivityRail
+                localMachine={snapshot?.localMachine ?? snapshot?.remoteInventory?.hub.observer}
                 workstreams={workstreams}
                 ideas={ideas}
                 agents={agents}

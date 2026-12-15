@@ -436,6 +436,7 @@ async function refresh(): Promise<void> {
   const herdrAgents = agents;
   agents = applyReadOnlyCoordinators(agents, readOnlyCoordinators);
   const next: Snapshot = {
+    localMachine: remoteMonitor.getHubStatus().observer,
     generatedAt: now,
     agents,
     health,
