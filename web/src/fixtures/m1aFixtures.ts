@@ -131,7 +131,7 @@ export function buildDefaultM1aDataset(name = "default"): FixtureDataset {
   };
 
   const agents: AgentView[] = [
-    // Workstream 1: Ordinary (Main, linked idea thread, coordinator, working worker, blocked worker, advisor seats)
+    // Workstream 1: Ordinary (Main, linked idea thread, coordinator, working worker, blocked worker)
     baseAgent({
       id: "ag-ord-main",
       key: "agy-app:fixture-ord-main",
@@ -223,24 +223,6 @@ export function buildDefaultM1aDataset(name = "default"): FixtureDataset {
         name: "wrk-accessibility-check",
         focused: false,
         agentSession: "fixture-ord-w2",
-      },
-    }),
-    baseAgent({
-      id: "ag-ord-adv-1",
-      key: "claude:fixture-adv-skeptic",
-      session: { product: "claude", id: "fixture-adv-skeptic" },
-      location: { kind: "herdr", paneId: "w1:p9" },
-      source: "herdr",
-      kind: "claude",
-      title: "Skeptic Advisor",
-      status: "idle",
-      herdr: {
-        paneId: "w1:p9",
-        workspaceId: "w1",
-        tabId: "w1:t3",
-        name: "adv-skeptic",
-        focused: false,
-        agentSession: "fixture-adv-skeptic",
       },
     }),
 

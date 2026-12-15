@@ -297,7 +297,7 @@ footer{font-size:14px;color:var(--muted)}
 <section class="band" id="storage">
 <div class="w">
 <h2>The registry is the only record of places, ideas and messages</h2>
-<p>herdr and the apps store no roles, workstreams, ideas or messages, so <code>~/.config/agent-manager/registry.db</code> holds them, in 23 tables. Each feature store adds its own tables with additive migrations. transcripts.db is a disposable cache: if it is missing or corrupt, the server recreates it without touching registry.db.</p>
+<p>herdr and the apps store no roles, workstreams, ideas or messages, so <code>~/.config/agent-manager/registry.db</code> holds them, in 23 active tables (existing databases keep legacy advisory board tables untouched). Each feature store adds its own tables with additive migrations. transcripts.db is a disposable cache: if it is missing or corrupt, the server recreates it without touching registry.db.</p>
 <div class="cols">
 <div><h3>Agents</h3><p class="tb"><code>agents</code><code>status_events</code><code>parent_changes</code></p><p class="note">Status history is kept 30 days. parent_changes is legacy and no longer written.</p></div>
 <div><h3>Workstreams and ideas</h3><p class="tb"><code>workstreams</code><code>workstream_threads</code><code>ideas</code><code>idea_findings</code><code>agent_ideas</code><code>agent_tasks</code><code>idea_links</code></p><p class="note">The idea tree lives in <code>ideas.parent_id</code>; collab links never change it.</p></div>
@@ -404,7 +404,7 @@ footer{font-size:14px;color:var(--muted)}
 
 <footer class="band alt">
 <div class="w">
-<p style="margin:0">Updated 14 Dec 2026 from commit 35a09af on main, with the advisory board removal applied (branch chore/remove-advisory-board, not yet merged). First read at 92c9de4 on 13 Dec. Sources: README.md, AGENT_README.md, PLAN.md and the header comments of each module. Line counts include blank lines and comments and exclude Markdown.</p>
+<p style="margin:0">Updated 14 Dec 2026 after removing the advisory board (preserving legacy board tables in existing registry.db files). First read at 92c9de4 on 13 Dec. Sources: README.md, AGENT_README.md, PLAN.md and the header comments of each module. Line counts include blank lines and comments and exclude Markdown.</p>
 </div>
 </footer>
 

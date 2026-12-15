@@ -288,7 +288,7 @@ export async function coordinatorPane(ops: CoordinatorPaneOps, input: Coordinato
   }
 
   // When moving away from a previous pane verified to hold no live agent (e.g. out of a legacy
-  // workers/advisory-board tab, wrong cwd, busy shell, or agy env mismatch), herdr may still retain
+  // workers or non-coordinator tab, wrong cwd, busy shell, or agy env mismatch), herdr may still retain
   // the old coordinator launch name on that terminal.
   const staleNamePanes = prevStoppedNoAgent && prevPane ? [prevPane.pane_id] : [];
   const staleField = readOnlyPane ? { readOnlyPane } : staleNamePanes.length > 0 ? { staleNamePanes } : {};

@@ -517,7 +517,7 @@ export function AtlasActivityRail({
       const wsId = "ws" in place && place.ws ? place.ws.id : null;
       if (wsFilter !== "all" && wsId !== wsFilter) continue;
       // Only agents drawn on the map get a map link: Main is the root node (its id is the workstream id),
-      // an idea thread is its idea. Coordinators, workers and advisors are not on the map, so their cards
+      // an idea thread is its idea. Coordinators and workers are not on the map, so their cards
       // fall back to All sessions.
       const mapNodeId =
         place.kind === "main" && wsId ? wsId : place.kind === "idea" ? (a.ideaId ?? undefined) : undefined;

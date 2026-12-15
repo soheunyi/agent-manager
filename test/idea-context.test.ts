@@ -27,7 +27,6 @@ function buildFixture() {
   const threadDetached = view({ key: "codex-app:threadDetached", source: "codex-app", app: { id: "threadDetached", model: null } });
   const orch1 = herdrView("w1:p1", "claude", "s-orch1");
   const workerA = herdrView("w1:p2", "codex", "s-workerA");
-  const advisor1 = herdrView("w1:p3", "claude", "s-advisor1");
   const subagentA = {
     ...view({ key: "claude-subagent:sub1", source: "claude-subagent", kind: "claude-subagent" }),
     parentKey: threadA.key,
@@ -48,7 +47,6 @@ function buildFixture() {
     threadDetached,
     orch1,
     workerA,
-    advisor1,
     subagentA,
     unlinked,
     main2,
@@ -64,10 +62,6 @@ function buildFixture() {
   reg.setCoordinator(ws1.id, id(orch1));
   reg.setCoordinator(ws2.id, id(orch2));
   reg.addThread(ws1.id, id(threadDetached), T0);
-
-  // Advisory board seat for advisor1
-  const { board } = reg.boards.ensureBoard(ws1.id, { seedPresets: false, now: T0 });
-  reg.boards.addSeat(board.id, { name: "skeptic", kind: "claude", paneId: "w1:p3", agentId: id(advisor1) }, T0);
 
   // Ideas in ws1:
   // root (ws1.id)
@@ -164,7 +158,6 @@ function buildFixture() {
       dispatchWorker: spies.dispatchWorker,
       now: () => ++now,
       workstreams: rebuildWorkstreams(),
-      boardSeats: reg.boards.listAllSeatViews(agents),
     };
   };
 
@@ -183,7 +176,6 @@ function buildFixture() {
       threadDetached,
       orch1,
       workerA,
-      advisor1,
       subagentA,
       unlinked,
       main2,
@@ -364,9 +356,8 @@ describe("GET /api/act/idea-context eligibility & access rules", () => {
     expect(() => readIdeaContext(ctx, { actor: f.agents.orch1.key, idea: f.ideas.ideaPendingNew.id })).toThrow(/waiting for the user's approval/);
     expect(() => readIdeaContext(ctx, { actor: f.agents.main1.key, idea: f.ideas.ideaPendingNew.id })).toThrow(/waiting for the user's approval/);
 
-    // Actor access rules: unlinked, advisor, subagent, detached thread denied
+    // Actor access rules: unlinked, subagent, detached thread denied
     expect(() => readIdeaContext(ctx, { actor: f.agents.unlinked.key, idea: f.ideas.ideaA.id })).toThrow(/not in a workstream/);
-    expect(() => readIdeaContext(ctx, { actor: f.agents.advisor1.key, idea: f.ideas.ideaA.id })).toThrow(/advisory board/);
     expect(() => readIdeaContext(ctx, { actor: f.agents.subagentA.key, idea: f.ideas.ideaA.id })).toThrow(/subagents/);
     expect(() => readIdeaContext(ctx, { actor: f.agents.threadDetached.key, idea: f.ideas.ideaA.id })).toThrow(/not linked to an idea/);
 
@@ -376,13 +367,10 @@ describe("GET /api/act/idea-context eligibility & access rules", () => {
     f.reg.ideaLinks.createApprovedLink(f.ideas.ideaA.id, f.ideas.ideaB.id, { now: T0 + 300 });
     expect(readIdeaContext(f.makeCtx(), { actor: f.agents.workerA.key, idea: f.ideas.ideaB.id }).relationship).toBe("collab");
 
-    // Link proposal rules: worker, advisor, unlinked, cross-ws, and non-endpoint idea thread are denied
+    // Link proposal rules: worker, unlinked, cross-ws, and non-endpoint idea thread are denied
     expect(() =>
       proposeIdeaLinkAction(f.makeCtx(), { actor: f.agents.workerA.key, ideaA: f.ideas.ideaB.id, ideaB: f.ideas.ideaChild.id }),
     ).toThrow(/only a workstream's coordinator or a linked idea thread/);
-    expect(() =>
-      proposeIdeaLinkAction(f.makeCtx(), { actor: f.agents.advisor1.key, ideaA: f.ideas.ideaB.id, ideaB: f.ideas.ideaChild.id }),
-    ).toThrow(/advisory board/);
     expect(() =>
       proposeIdeaLinkAction(f.makeCtx(), { actor: f.agents.threadA.key, ideaA: f.ideas.ideaB.id, ideaB: f.ideas.ideaChild.id }),
     ).toThrow(/involving its own idea/);

@@ -7,7 +7,7 @@
 // - Center-width-aware inspector modes (sheet / overlay / docked / docked-wide)
 // - Single active detail surface on narrow viewports + Escape handling
 // - All 4 fixture scenarios (ordinary, pending approval, done-with-open-descendant, 30-leaf wide map)
-// - All views (Workstreams, IdeaMap, AdvisoryBoard, Timeline, All sessions, Usage, Classic fallback)
+// - All views (Workstreams, IdeaMap, Timeline, All sessions, Usage, Classic fallback)
 // - Selection, keyboard focus, and unsent draft preservation across simulated SSE refreshes
 // - Rail pick of a hidden done idea, Hide done staying off, inspector close keeping the camera,
 //   and a narrow drawer reopen cancelling the pending page scroll
@@ -430,7 +430,7 @@ async function main() {
     await waitFor(() => cdp.evalJs(`document.querySelectorAll('.idea-panel').length === 0`), "Escape closed inspector");
     console.log("PASS [3/9] Narrow-screen single-surface, pending approvals, 30-leaf map, and Escape checks");
 
-    // 5. Done-with-open-descendant + Advisory Board + Timeline + All sessions + Classic fallback
+    // 5. Done-with-open-descendant + Timeline + All sessions + Classic fallback
     await setViewport(cdp, 1440, 900);
     await cdp.evalJs(`(() => {
       const btn = [...document.querySelectorAll('.atlas-rail-ws-btn')].find(b => b.textContent.includes('Done Parent With Open Child'));
@@ -447,17 +447,15 @@ async function main() {
     })()`);
     assert(ddCheck.hasDoneParent && ddCheck.hasOpenChild && !ddCheck.hasDoneLeaf, `Unexpected done-descendant visibility: ${JSON.stringify(ddCheck)}`);
 
-    // Open Advisory Board and Timeline inside Ordinary workstream
+    // Open Timeline inside Ordinary workstream
     await cdp.evalJs(`(() => {
       const card = document.querySelector('#ws-card-ws-ordinary');
-      const boardBtn = [...card.querySelectorAll('button')].find(b => b.textContent.trim() === 'Advisory board');
       const tlBtn = [...card.querySelectorAll('button')].find(b => b.textContent.trim() === 'Timeline');
-      boardBtn.click();
       tlBtn.click();
     })()`);
     await waitFor(
-      () => cdp.evalJs(`Boolean(document.querySelector('#ws-card-ws-ordinary .board-seat')) && Boolean(document.querySelector('#ws-card-ws-ordinary .timeline'))`),
-      "Advisory board & Timeline rendered",
+      () => cdp.evalJs(`Boolean(document.querySelector('#ws-card-ws-ordinary .timeline'))`),
+      "Timeline rendered",
     );
 
     // Check All sessions (List & Timeline) at 360px and Classic fallback
@@ -475,7 +473,7 @@ async function main() {
     await waitFor(() => cdp.evalJs(`document.querySelector('.page')?.getAttribute('data-shell-mode') === 'classic'`), "Classic full-width fallback active");
     await cdp.evalJs(`document.querySelector('.shell-toggle-btn').click()`);
     await waitFor(() => cdp.evalJs(`document.querySelector('.page')?.getAttribute('data-shell-mode') === 'atlas'`), "Atlas 3-column restored");
-    console.log("PASS [4/9] Done-with-open-descendant, Advisory Board, Timeline, All sessions, and Classic fallback");
+    console.log("PASS [4/9] Done-with-open-descendant, Timeline, All sessions, and Classic fallback");
 
     // 6. Selection, focus, and unsent draft preservation across simulated SSE snapshot refreshes
     await setViewport(cdp, 1440, 900);

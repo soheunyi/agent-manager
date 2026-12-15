@@ -78,7 +78,6 @@ describe("role defaults file", () => {
 describe("effort and coordinator launch args", () => {
   it("makes legal launch names from display names including 705 TA", () => {
     expect(roleAgentName("coord", "705 TA")).toBe("coord-705-ta");
-    expect(roleAgentName("adv", "ML Review")).toBe("adv-ml-review");
     for (const label of ["???", "한글", "CAPS & spaces!".repeat(8)]) {
       expect(roleAgentName("coord", label)).toMatch(/^[a-z][a-z0-9_-]{0,31}$/);
     }

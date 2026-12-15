@@ -1,5 +1,7 @@
 # Advisory board: plan
 
+> **Retired (2026-12-14):** The Advisory Board feature, routes, snapshot fields, and UI were removed. Existing board SQLite tables in `registry.db` are preserved untouched. This document is kept for historical reference only.
+
 Status: draft, 2026-12-04. Decisions come from an interview with the user (Q1 to Q21). Nothing is built yet.
 
 ## Goal

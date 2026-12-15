@@ -1,5 +1,5 @@
 // M2b regression suite: EN/KO deterministic router scoring & Korean particle stripping,
-// Auto ambiguity gating, eligible destination filtering (no workers/advisors/unlinked/stopped),
+// Auto ambiguity gating, eligible destination filtering (no workers/unlinked/stopped),
 // authenticated human send contract (from_agent_id=null, live revalidation, same-kind replacement rejection,
 // idempotent draftId, distinct delivery states), HTTP routes, and FixtureStore parity.
 

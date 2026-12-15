@@ -343,7 +343,7 @@ export async function sendRouterMessage(
     }
     throw new RegistryError(
       409,
-      "target is no longer an eligible linked thread (workers, advisors, and detached threads cannot be targeted); draft preserved",
+      "target is no longer an eligible linked thread (workers and detached threads cannot be targeted); draft preserved",
     );
   }
 

@@ -667,8 +667,6 @@ describe("M4c auth separation, Host/proxy trust, and full fail-closed route matr
       { method: "POST", path: `/api/ideas/${uuid}/send` },
       { method: "GET", path: `/api/workstreams/${uuid}/todos` },
       { method: "POST", path: `/api/todos/${uuid}/move` },
-      { method: "GET", path: `/api/workstreams/${uuid}/board` },
-      { method: "POST", path: `/api/board/topics/${uuid}/messages` },
       { method: "POST", path: `/api/agents/${uuid}/open` },
       { method: "POST", path: `/api/agents/${uuid}/prompt` },
       { method: "GET", path: `/api/agents/${uuid}/output` },

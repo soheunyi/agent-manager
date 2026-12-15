@@ -278,7 +278,7 @@ export function parseLaunchArgs(
   return { kind, model };
 }
 
-/** Builds CLI launch args for `herdr agent.start`. Mirrors `boardFlow.seatStartArgs` for `agy`. */
+/** Builds CLI launch args for `herdr agent.start`. */
 export function workerLaunchArgs(kind: WorkerKind, model?: string | null): string[] {
   const m = normalizeModel(model);
   if (kind === "agy") {

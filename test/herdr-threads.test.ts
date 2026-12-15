@@ -4,7 +4,7 @@ import { BATCH_MS, batchEvents, healthReport, workerChanges, type Batch, type Wo
 import { openTarget } from "../server/open.ts";
 import { Registry } from "../server/registry.ts";
 import { placeIndex } from "../shared/places.ts";
-import type { AgentView, BoardSeatView, IdeaView, WorkstreamView } from "../shared/types.ts";
+import type { AgentView, IdeaView, WorkstreamView } from "../shared/types.ts";
 import { eligibleThreadCandidates, formatThreadOption } from "../web/src/threadCandidates.ts";
 import { herdrView, view } from "./helpers.ts";
 
@@ -24,40 +24,17 @@ describe("user-linked herdr threads", () => {
       stopped: { paneId: "w1:p6", agentSession: "sess-1", stoppedAt: T0 },
     };
     const otherKind = { ...herdrView("w1:p7", "bash"), id: "B1", title: "Shell" };
-    const seatAgent = { ...herdrView("w1:p8", "claude"), id: "SB1", title: "Advisor" };
     const ideaLinked = { ...herdrView("w1:p9", "codex"), id: "IL1", title: "Idea linked", ideaId: "I1" };
     const appThread = view({ key: "codex-app:app1", source: "codex-app", kind: "codex", id: "APP1", title: "Desktop", app: { id: "app1", model: null }, lastActivityAt: 50 });
 
-    const seats: BoardSeatView[] = [
-      {
-        id: "seat1",
-        boardId: "b1",
-        workstreamId: "W",
-        name: "skeptic",
-        label: "Skeptic",
-        roleText: "Finds holes",
-        kind: "claude",
-        model: null,
-        paneId: "w1:p8",
-        agentId: "SB1",
-        position: 0,
-        active: true,
-        state: "idle",
-        lastSeenMessageId: null,
-        lastRepliedAt: null,
-        createdAt: T0,
-        updatedAt: T0,
-      },
-    ];
+    const agents = [main, orch, liveCodex, liveAgy, liveClaude, stoppedHerdr, otherKind, ideaLinked, appThread];
 
-    const agents = [main, orch, liveCodex, liveAgy, liveClaude, stoppedHerdr, otherKind, seatAgent, ideaLinked, appThread];
-
-    const forIdea = eligibleThreadCandidates("I2", null, ws, agents, seats);
+    const forIdea = eligibleThreadCandidates("I2", null, ws, agents);
     expect(forIdea.map((a) => a.id)).toEqual(["C1", "A1", "L1", "APP1", "IL1"]);
     expect(formatThreadOption(liveCodex)).toBe("Codex pane · codex · w1:p3");
     expect(formatThreadOption(appThread)).toBe("Desktop · codex");
 
-    const forMain = eligibleThreadCandidates(null, "M", ws, agents, seats);
+    const forMain = eligibleThreadCandidates(null, "M", ws, agents);
     expect(forMain.map((a) => a.id)).toEqual(["C1", "A1", "L1", "APP1"]);
 
     const recentApps = Array.from({ length: 70 }, (_, n) => ({

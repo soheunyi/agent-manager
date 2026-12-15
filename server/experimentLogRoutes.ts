@@ -85,7 +85,7 @@ function parseOptionalPositiveInt(raw: string | null, name: string): number | nu
 
 /**
  * Verifies that an optional acting agent ref belongs to `workstreamId` (main, idea thread,
- * coordinator, or worker of that exact workstream). Rejects unlinked, advisor, subagent,
+ * coordinator, or worker of that exact workstream). Rejects unlinked, subagent,
  * and cross-workstream actors with 403.
  */
 export function verifyActorWorkstreamMembership(

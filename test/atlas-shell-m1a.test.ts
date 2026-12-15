@@ -17,7 +17,6 @@ import {
 import {
   createIdea,
   createWorkstream,
-  getAdvisoryBoard,
   patchIdea,
   readTimeline,
   resolveIdea,
@@ -124,12 +123,10 @@ describe("M1a fixture-only fail-closed isolation", () => {
     await resolveIdea("idea-pend-new", true, "new");
     await createIdea("ws-ordinary", "Captured in-memory idea");
     await createWorkstream("Fixture Temp Workstream", null);
-    const board = await getAdvisoryBoard("ws-ordinary");
     const tl = await readTimeline(24);
 
     unsub();
     expect(fetchSpy).not.toHaveBeenCalled();
-    expect(board.seats.length).toBeGreaterThan(0);
     expect(Object.keys(tl.events).length).toBeGreaterThan(0);
     expect(store.capturedWrites.map((w) => `${w.method} ${w.path}`)).toEqual([
       "POST /api/ideas/idea-pend-new/resolve",

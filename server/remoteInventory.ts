@@ -1,6 +1,6 @@
 // M4a isolated read-only remote herdr inventory & honest host reachability monitor.
 // Runs bounded asynchronous noninteractive probes strictly off Agent Manager's 5 s refresh loop.
-// Never feeds remote agents into local registry reconciliation, dispatch, resume, board, usage, or auto-revive.
+// Never feeds remote agents into local registry reconciliation, dispatch, resume, usage, or auto-revive.
 
 import os from "node:os";
 import {

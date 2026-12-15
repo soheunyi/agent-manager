@@ -1,5 +1,7 @@
 # Advisory Board Step 0: Measurements and Feasibility Checks
 
+> **Retired (2026-12-14):** The Advisory Board feature was removed; this Step 0 measurement note is retained for historical reference (including `agy` CLI measurements cited by `docs/antigravity-wake.md`).
+
 Date: 2026-12-04  
 Scope: Research and isolated measurements only for `docs/advisory-board-plan.md` Step 0 (no production server restart, no additional `herdr` workers, no `claude -p` calls, no code edits).
 

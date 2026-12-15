@@ -43,7 +43,6 @@ function buildFixture(dbFile = ":memory:") {
   const threadExtra = view({ key: "codex-app:threadExtra", source: "codex-app", title: "Extra Codex", app: { id: "threadExtra", model: null } });
   const orch1 = herdrView("w1:p1", "claude", "s-orch1");
   const workerOnly = herdrView("w1:p2", "codex", "s-worker-only");
-  const advisor1 = herdrView("w1:p3", "claude", "s-advisor1");
   const subagentA = {
     ...view({ key: "claude-subagent:sub1", source: "claude-subagent", kind: "claude-subagent", title: "Subagent A" }),
     parentKey: threadA.key,
@@ -66,7 +65,6 @@ function buildFixture(dbFile = ":memory:") {
     threadExtra,
     orch1,
     workerOnly,
-    advisor1,
     subagentA,
     unlinked,
     main2,
@@ -83,10 +81,6 @@ function buildFixture(dbFile = ":memory:") {
   reg.setCoordinator(ws2.id, id(orch2));
   reg.addThread(ws1.id, id(threadDetached), T0);
   reg.addThread(ws1.id, id(threadExtra), T0);
-
-  // Advisory board seat
-  const { board } = reg.boards.ensureBoard(ws1.id, { seedPresets: false, now: T0 });
-  reg.boards.addSeat(board.id, { name: "skeptic", kind: "claude", paneId: "w1:p3", agentId: id(advisor1) }, T0);
 
   // Ideas in ws1
   const ideaA = reg.addIdea(ws1.id, "Idea A", "Desc A", "user", false, T0);
@@ -164,7 +158,6 @@ function buildFixture(dbFile = ":memory:") {
       dispatchWorker: spies.dispatchWorker,
       now: () => (overrideNow !== undefined ? overrideNow : ++now),
       workstreams: rebuildWorkstreams(),
-      boardSeats: reg.boards.listAllSeatViews(agents),
     };
   };
 
@@ -186,7 +179,6 @@ function buildFixture(dbFile = ":memory:") {
       threadExtra,
       orch1,
       workerOnly,
-      advisor1,
       subagentA,
       unlinked,
       main2,
@@ -393,11 +385,10 @@ describe("M5b live membership revalidation and strict passive wake:false enforce
       }),
     ).toThrow(/only has assigned worker/);
 
-    // 7. Non-thread senders rejected (worker, coordinator, advisor, subagent, unlinked, detached)
+    // 7. Non-thread senders rejected (worker, coordinator, subagent, unlinked, detached)
     for (const [label, sender] of [
       ["worker", f.agents.workerOnly.key],
       ["coordinator", f.agents.orch1.key],
-      ["advisor", f.agents.advisor1.key],
       ["subagent", f.agents.subagentA.key],
       ["unlinked", f.agents.unlinked.key],
       ["detached", f.agents.threadDetached.key],
