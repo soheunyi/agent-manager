@@ -400,3 +400,47 @@ read failure does not clear a previously notified attention episode.
 Disabling hub control retires machine alerts silently at the next refresh
 with notifications enabled. After re-enabling control, fresh reports can
 alert again. Local unread and job alerts are independent of this setting.
+
+## Durable offline machine registry
+
+Run this only on **disposable data**. Use a Node build with both
+`DatabaseSync.serialize` and `deserialize` (tested on v24.23.0).
+The commands fail before opening inputs if either method is absent.
+
+```sh
+node scripts/hub-machine-registry.ts prepare BACKUP_DIR --sha256 BACKUP_SHA256 laptop NEW_DIRECTORY
+node scripts/hub-machine-registry.ts inspect IMAGE --sha256 GENERATION_SHA256
+```
+
+Supply the original machine of the verified single-machine backup. A successful
+prepare returns a new private compressed image and its SHA-256. Keep the receipt
+outside the directory. Use only trusted receipts from successful commands,
+never a digest calculated from an untrusted file. The archive contains private
+registry data. Compression prevents accidental use by the legacy SQLite opener
+and provides no encryption. The compressed and raw limits are each 256 MiB.
+Use a fresh sibling directory per generation. A failed operation can leave
+incomplete output. Do not use it.
+
+The local TypeScript API in `server/offlineMachineRegistry.ts` takes the last
+receipt as input. `syncGeneration(receipt, newDirectory, devices, machine)`
+reads one committed poll from an already-open HubStore, including a disk-backed
+fixture. It returns the next receipt and the report result. The operation runs
+on a separate memory database and commits before serialization. No device token,
+grant or command is imported. The previous image remains unchanged. The parent
+digest identifies the input, and the backup digest identifies generation zero's
+source. Persist the latest successful receipt separately. This is a manual
+offline workflow with no shared head or concurrency arbitration. Starting twice
+from the same input creates two branches. Do not treat either as a live writer.
+
+The existing 45-second freshness and identity checks apply per machine. A
+provisional pane alone cannot prove a session survived a restart. If a report
+would displace such a row, sync refuses the entire batch. Resolve the ambiguity
+in the source before preparing another copy. Generation zero rejects duplicate
+live Herdr panes and missing, duplicate, Main, thread or active worker coordinator
+assignments. Unassigned workstreams remain unassigned. Reports never elect a
+coordinator. This check covers stored assignments only.
+
+Reopen a prior generation with its own receipt to inspect history. Restore
+the original backup into a new directory with the restore command above for
+a single-machine copy. Later observations remain in later generations. There
+is no in-place downgrade, service startup change or live migration.

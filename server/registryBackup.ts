@@ -1685,11 +1685,63 @@ export function restoreRegistryCopy(
   options: VerifyBackupOptions & { afterCopy?: () => void },
 ): RestoreReceipt {
   const verified = verifyBackup(backupDir, options);
-  const destination = resolveAndGuardNewBackupDir(newDirectory, verified.backupFile);
-  const restoredFile = path.join(destination, "registry.restored.db");
+  const restoredFile = writePrivateImage(verified.backupFile, verified.sha256, newDirectory, {
+    name: "registry.restored.db", size: verified.size, sha256: verified.sha256,
+    write: (input, output) => {
+      copyImage(input, output, verified.size);
+      options.afterCopy?.();
+    },
+    recheck: () => verifyBackup(verified.backupDir, {
+      expectedSha256: verified.sha256, expectedStateDigest: verified.stateDigest,
+    }),
+  });
+  return { restoredFile, sha256: verified.sha256, size: verified.size, stateDigest: verified.stateDigest };
+}
+
+export const machineImageLimit = 256 * 1024 * 1024;
+
+// Input is either a verified backup image or a previously issued generation.
+// The expected digest must come from a retained success receipt.
+export function readOfflineImage(file: string, sha256: string) {
+  if (!HEX64.test(sha256)) throw new Error("Expected generation digest");
+  const source = pinAndGuardInputFile(file, "offline image");
+  try {
+    const size = source.fileStat.size;
+    if (!size || size > machineImageLimit) throw new Error("Invalid offline image size");
+    const bytes = Buffer.alloc(size);
+    for (let i = 0; i < size;) {
+      const n = readSync(source.fileFd, bytes, i, size - i, i);
+      if (!n) throw new Error("Short offline image");
+      i += n;
+    }
+    if (createHash("sha256").update(bytes).digest("hex") !== sha256) throw new Error("Offline image checksum mismatch");
+    assertPinnedInputStable(source, sha256, "offline image", true);
+    return bytes;
+  } finally { closePinnedInput(source); }
+}
+
+export function writeMachineImage(file: string, expected: string, newDirectory: string, bytes: Buffer) {
+  if (!bytes.length || bytes.length > machineImageLimit) throw new Error("Invalid generation size");
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  const image = writePrivateImage(file, expected, newDirectory, {
+    name: "machine-registry.sqlite.gz", size: bytes.length, sha256,
+    write: (_, fd) => writeAllSync(fd, bytes),
+  });
+  return { image, sha256 };
+}
+
+function writePrivateImage(input: string, expected: string, newDirectory: string, output: {
+  name: "registry.restored.db" | "machine-registry.sqlite.gz";
+  sha256: string;
+  size: number;
+  write: (source: number, destination: number) => void;
+  recheck?: () => void;
+}) {
+  const destination = resolveAndGuardNewBackupDir(newDirectory, input);
+  const restoredFile = path.join(destination, output.name);
   assertNotLiveAlias(restoredFile, "restored image", liveRegistryGuards(), true);
   const parent = path.dirname(destination);
-  const source = pinAndGuardInputFile(verified.backupFile, "backup image", { checkSidecars: true });
+  const source = pinAndGuardInputFile(input, "backup image");
   const descriptors: number[] = [];
   function pin(file: string, flags: number): number {
     const fd = openSync(file, flags | constants.O_NOFOLLOW, 0o600);
@@ -1705,28 +1757,28 @@ export function restoreRegistryCopy(
     return pinned;
   }
   try {
-    assertPinnedInputStable(source, verified.sha256, "backup image", true);
+    assertPinnedInputStable(source, expected, "backup image", true);
     const parentFd = pin(parent, constants.O_RDONLY | constants.O_DIRECTORY);
     const parentStat = checkIdentity(parent, parentFd);
     if (parentStat.dev === source.dirStat.dev && parentStat.ino === source.dirStat.ino) {
       throw new Error("Choose a destination outside the backup directory");
+    }
+    for (const name of [BACKUP_DB_FILENAME, "machine-registry.sqlite.gz"]) {
+      if (pathExistsNoFollow(path.join(parent, name))) throw new Error("Choose a destination outside prior packages");
     }
     mkdirSync(destination, { mode: 0o700 });
     const dirFd = pin(destination, constants.O_RDONLY | constants.O_DIRECTORY);
     assertPrivateOwnerAndMode(checkIdentity(destination, dirFd), "restore directory", "0700");
     const fd = pin(restoredFile, constants.O_RDWR | constants.O_CREAT | constants.O_EXCL);
     fchmodSync(fd, 0o600);
-    copyImage(source.fileFd, fd, verified.size);
-    options.afterCopy?.();
+    output.write(source.fileFd, fd);
     fsyncSync(fd);
     fsyncSync(dirFd);
     fsyncSync(parentFd);
 
-    // Recheck the package, including its manifest, before returning a path.
-    // Byte equality with the verified image also preserves its SQLite schema.
-    verifyBackup(verified.backupDir, { expectedSha256: verified.sha256, expectedStateDigest: verified.stateDigest });
-    assertPinnedInputStable(source, verified.sha256, "backup image", true);
-    if (sha256Fd(fd) !== verified.sha256) throw new Error("Restored image checksum mismatch");
+    output.recheck?.();
+    assertPinnedInputStable(source, expected, "backup image", true);
+    if (sha256Fd(fd) !== output.sha256) throw new Error("Restored image checksum mismatch");
     checkIdentity(parent, parentFd);
     assertPrivateOwnerAndMode(checkIdentity(destination, dirFd), "restore directory", "0700");
     const entries = readdirSync(destination);
@@ -1734,11 +1786,11 @@ export function restoreRegistryCopy(
       throw new Error("Unexpected files in restore directory");
     }
     const fileStat = checkIdentity(restoredFile, fd);
-    if (fileStat.nlink !== 1 || fileStat.size !== verified.size || (fileStat.mode & 0o777) !== 0o600) {
+    if (fileStat.nlink !== 1 || fileStat.size !== output.size || (fileStat.mode & 0o777) !== 0o600) {
       throw new Error("Restored file identity or permissions changed");
     }
     assertNotLiveAlias(restoredFile, "restored image", liveRegistryGuards(), true);
-    return { restoredFile, sha256: verified.sha256, size: verified.size, stateDigest: verified.stateDigest };
+    return restoredFile;
   } finally {
     for (const fd of descriptors.reverse()) {
       try { closeSync(fd); } catch { /* Close the rest without masking an earlier failure. */ }
