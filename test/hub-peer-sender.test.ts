@@ -158,3 +158,36 @@ it("allows a verified sender after a legacy handoff without a checkpoint table",
   w.owners.prepare("INSERT INTO relay_confirmation_devices VALUES(?,?)").run(w.transfer, key(w.tokens.hub));
   expect(() => w.send()).toThrow(/relay sender/);
 });
+
+it("holds phone and peer instructions, wake hints and sender authority on a legacy overlap", async () => {
+  const w = testRoute();
+  const device = w.tokens.laptop, pane = w.original.key, phone = randomUUID();
+  w.store.grant(phone, "laptop");
+  const direct = w.store.queue(phone, "laptop", { id: randomUUID(), action: "send", pane,
+    revision: "rev", session: "original", text: "before" });
+  const peer = await peerSendWithWakeAction(w.ctx, { actor: w.ctx.agents[0]!.key, toIdea: w.idea.id, text: "peer",
+    wake: true, noReply: true, idempotencyKey: randomUUID() });
+  expect(w.relay.idle("laptop", device)).toBe(false);
+  // The optional authority may have been installed after both listeners opened.
+  w.owners.exec(`CREATE TABLE dispatch_operations(worktree TEXT,state TEXT);
+    INSERT INTO dispatch_operations SELECT worktree,'started' FROM owners`);
+  const byIdea = w.store.queueIdea(phone, w.idea.id, randomUUID(), "during");
+  const original = { provider: "codex-app", pane, session: "original", revision: "rev", status: "active" } as const;
+  const next = { ...original, pane: w.next.key, session: "next" };
+  const poll = () => w.store.poll(device, [original, next], [], () => true).commands.map(c => c.id);
+  expect(poll()).toEqual([]);
+  const other = w.store.queue(phone, "laptop", { id: randomUUID(), action: "send", pane: next.pane,
+    revision: "rev", session: next.session, text: "other" });
+  expect(poll()).toEqual([other]);
+  expect(w.relay.idle("laptop", device)).toBe(true);
+  expect(w.relay.poll("laptop", device, [], [])).toMatchObject({ lookup: [], messages: [] });
+  expect(w.relay.poll("laptop", device, [pane], []).messages).toEqual([]);
+  expect(() => w.send()).toThrow(/relay sender/);
+  await expect(w.wake()).rejects.toThrow(/relay sender/);
+  w.owners.exec("UPDATE dispatch_operations SET state='released'");
+  expect(poll()).toEqual([direct]);
+  expect(poll()).toEqual([byIdea]);
+  expect(w.relay.idle("laptop", device)).toBe(false);
+  expect(w.relay.poll("laptop", device, [pane], []).messages).toMatchObject([{ id: peer.exchange.id, wake: true }]);
+  expect(w.send().exchange.fromAgentId).toBe(w.original.id);
+});

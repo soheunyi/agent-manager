@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { constants, closeSync, fstatSync, openSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { localPath, type MachinePath } from "../../shared/machineIdentity.ts";
+import { relayChatPane, type RelayChat } from "../hubRelayChats.ts";
 import { machineName, uniqueId } from "../../shared/hubProtocol.ts";
 
 export interface CheckoutBinding {
@@ -27,6 +28,7 @@ interface OwnerSnapshot {
   writableMachine: string | null;
   generation: number;
   pending: unknown;
+  activeChat: RelayChat | null;
   transfer?: {
     id: string;
     worktree: string;
@@ -36,6 +38,17 @@ interface OwnerSnapshot {
     revision: string;
     relayRef: string;
   };
+}
+
+// Use the complete owner record. Only null or an independently bound
+// checkout of this same idea can clear the desktop writer check.
+export function chatAllowsDispatch(owner: OwnerSnapshot) {
+  const chat = owner.activeChat;
+  return chat === null || (!!chat && typeof chat === "object" && !Array.isArray(chat) &&
+    typeof chat.worktree === "string" && uniqueId.test(chat.worktree) && chat.worktree !== owner.worktree &&
+    chat.idea === owner.idea && typeof chat.machine === "string" && machineName.test(chat.machine) &&
+    typeof chat.pane === "string" && relayChatPane.test(chat.pane) && typeof chat.binding === "string" &&
+    (chat.binding === "initial-" + chat.worktree || uniqueId.test(chat.binding)));
 }
 
 function requireDirectory(path: string) {
@@ -115,6 +128,9 @@ export function inspectRemoteCheckout(binding: CheckoutBinding, owner: OwnerSnap
   ) {
     throw new Error("Stale or pending ownership");
   }
+  // Owner status includes the active chat of the idea. An independent
+  // worker on a different checkout of that idea does not share its writer.
+  if (!chatAllowsDispatch(owner)) throw new Error("Checkout chat ownership not verified");
   const root = requireDirectory(binding.root);
   const checkout = requireDirectory(localPath(machine, binding.checkout));
   const rest = relative(root.real, checkout.real);

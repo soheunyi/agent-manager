@@ -155,3 +155,18 @@ it.skipIf(typeof DatabaseSync.prototype.deserialize !== "function" || typeof Dat
     expect(w.ready().report.blockers).toContain("receiving-chat-identity-not-confirmed");
   },
 );
+
+it("withholds the confirmation and final departure check until a conflicting worker is reconciled", () => {
+  const w = fixture();
+  expect(w.confirm().status).toBe(0);
+  w.db.exec("UPDATE relay_checkpoints SET confirmed_at=confirmed_at-500");
+  w.poll(w.token);
+  expect(w.ready().status).toBe(0);
+  w.db.exec("CREATE TABLE dispatch_operations(worktree TEXT,state TEXT)");
+  w.db.prepare("INSERT INTO dispatch_operations VALUES(?,'uncertain')").run(w.args[3]!);
+  expect(w.confirm().status).not.toBe(0);
+  expect(w.owner("status")).not.toHaveProperty("confirmation");
+  expect(w.ready()).toMatchObject({ status: 1, report: { blockers: ["confirmation-not-current"] } });
+  w.db.exec("UPDATE dispatch_operations SET state='released'");
+  expect(w.ready().status).toBe(0);
+});

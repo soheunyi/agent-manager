@@ -33,7 +33,7 @@ The local binding for a CPU task looks like this. Replace the example values wit
 
 Use a distinct runner identity for each enrollment, executor lifetime and Herdr instance. A changed identity invalidates previous references. The optional session file contains those same four runner fields at top level plus `pane`, `provider` and `session`. The diagnostic reads that exact local pane twice and checks the provider and session both times. With no session file it skips all socket access.
 
-Obtain the owner record from the trusted hub operator over an authenticated channel immediately before the check. The record contains the worktree ID, idea ID, owner, writableMachine, generation and pending fields produced by the relay ownership tool. A fresh CPU checkout needs a dedicated branch and the current status record. For a transferred checkout, supply the current acceptance result including its transfer object. In the local binding use `transferId` in place of `branch` and specify the actual machine and role. The hub role always requires a transfer. A cluster is never an eligible destination.
+Obtain the owner record from the trusted hub operator over an authenticated channel immediately before the check. The record contains the worktree ID, idea ID, owner, writableMachine, generation, pending and activeChat fields produced by the relay ownership tool. Use the unmodified record including an explicit `activeChat: null` when unbound. Missing or malformed chat state fails the check. A fresh CPU checkout needs a dedicated branch and the current status record. For a transferred checkout, supply the current acceptance result including its transfer object. In the local binding use `transferId` in place of `branch` and specify the actual machine and role. The hub role always requires a transfer. A cluster is never an eligible destination.
 
 ## Run the check
 
@@ -70,6 +70,25 @@ Every request has an operation, a runner reference and a strictly increasing seq
 The policy must compare an independently approved digest, enrollment, current coordinator and generation, remaining workstream capacity, provider eligibility and current ownership under the authority transaction. An emergency hub transfer additionally requires the selected transfer and accepted generation. Ordinary hub jobs, cluster roles and implicit fallback to another machine are excluded.
 
 For the handoff rehearsal, `createRelayAuthority` shares the disposable ownership database with the relay operator. Each decision reads the current owner and checks for pending transfers in the same write transaction. A database trigger blocks a new handoff for that worktree while the dispatch is reserved, claimed, starting, uncertain or started. The guard survives a restart. Other worktrees remain available. This guard applies only to managed dispatches in the same database. The operator still needs to stop any manual editor before a transfer.
+
+Choose one managed writer per worktree. Bind the receiving desktop chat if it
+will edit the checkout. For a Herdr worker, use a separate registered worktree
+without a chat binding. The dispatch authority checks the worktree at reservation,
+claim and start. The ledger blocks a new binding while the worker holds it.
+A different checkout of the same idea remains eligible.
+
+A status result with `dispatchHeld: true` identifies an outstanding worker
+reservation. Never start a second editor there. If an older ledger already has
+a chat and a worker on the same worktree, `writableMachine` becomes null and
+the chat preview reports `dispatch-conflict`. The hub withholds phone sends,
+peer deliveries and wakes for this chat. New peer sends from it are blocked.
+Already offered or locally buffered messages may still arrive. Other chats
+remain available. Keep both editors paused. Verify
+the operation ID and digest, then cancel a still unclaimed reservation or
+confirm that the claimed worker has stopped before releasing it. Read the
+current status and repeat the chat check before resuming. These checks cover
+managed launches using the same ledger and stable worktree ID. They do not
+change filesystem permissions or stop a process that is already running.
 
 The runner records intent before an effect and keeps only the digest, task ID and receipt in its journal. A missing claim reply, an ambiguous start or a revoked in-flight runner keeps the checkout and its capacity reserved until trusted reconciliation. Cancellation before claim can free an unstarted reservation. A failed network call alone never proves a stop. The runner checks both wall time and elapsed time while waiting for permission to start. A clock rollback or a wait of 45 seconds or more leaves the operation uncertain and prevents the start. After an operator confirms a stop, delayed receipts are checked against the state at release. An exact retry can finish without reclaiming capacity or reopening the checkout. Conflicting receipts remain invalid.
 

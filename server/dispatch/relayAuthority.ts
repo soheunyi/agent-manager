@@ -18,6 +18,7 @@ export function createRelayAuthority(
       .prepare(
         `
       SELECT worktree,idea,owner,generation FROM owners WHERE worktree=?
+      AND NOT EXISTS (SELECT 1 FROM active_relay_chats c WHERE c.worktree=owners.worktree)
       AND NOT EXISTS (SELECT 1 FROM transfers WHERE worktree=owners.worktree AND state='pending')
     `,
       )
@@ -31,13 +32,29 @@ export function createRelayAuthority(
             .get(worktree, transferId) as CurrentApproval["owner"]["transfer"]);
     return matchesApproval(context, digest, {
       ...approved,
-      owner: { ...row, writableMachine: row.owner, pending: null, transfer },
+      owner: { ...row, writableMachine: row.owner, pending: null, activeChat: null, transfer },
     });
   });
 
   // Keep this guard on disk. A second connection must still see a reservation
   // when the authority is offline or a start has an unknown outcome.
   db.exec(`
+    CREATE TRIGGER IF NOT EXISTS chat_hold_dispatch BEFORE INSERT ON dispatch_operations
+    WHEN EXISTS (SELECT 1 FROM active_relay_chats WHERE worktree=NEW.worktree)
+    BEGIN
+      SELECT RAISE(ABORT, 'Checkout reserved for an active relay chat');
+    END;
+    CREATE TRIGGER IF NOT EXISTS chat_hold_start BEFORE UPDATE OF state ON dispatch_operations
+    WHEN NEW.state IN ('claimed','starting')
+      AND EXISTS (SELECT 1 FROM active_relay_chats WHERE worktree=NEW.worktree)
+    BEGIN
+      SELECT RAISE(ABORT, 'Checkout reserved for an active relay chat');
+    END;
+    CREATE TRIGGER IF NOT EXISTS dispatch_hold_chat BEFORE INSERT ON relay_chat_links
+    WHEN EXISTS (SELECT 1 FROM dispatch_operations WHERE worktree=NEW.worktree AND state IN ${heldDispatchStates})
+    BEGIN
+      SELECT RAISE(ABORT, 'Reconcile remote dispatch before binding a chat');
+    END;
     CREATE TRIGGER IF NOT EXISTS dispatch_hold_transfer BEFORE INSERT ON transfers
     WHEN EXISTS (SELECT 1 FROM dispatch_operations WHERE worktree=NEW.worktree AND state IN ${heldDispatchStates})
     BEGIN

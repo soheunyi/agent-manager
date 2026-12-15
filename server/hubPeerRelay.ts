@@ -4,7 +4,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { machineName, parseAgent, uniqueId, type HubPeerMessage, type HubReceipt } from "../shared/hubProtocol.ts";
 import { enrollmentKey } from "./machineRegistry.ts";
 import { machineKey } from "../shared/machineIdentity.ts";
-import { relayChatPane, relayEnrollmentFilter, setupRelayChats, type RelayChat } from "./hubRelayChats.ts";
+import { pausedChats, relayChatPane, relayEnrollmentFilter, setupRelayChats, type RelayChat } from "./hubRelayChats.ts";
 import { setupPeerRelayDelivery } from "./peerMailbox.ts";
 import type { HubStore } from "./hubStore.ts";
 import { RegistryError } from "./registry.ts";
@@ -15,8 +15,8 @@ type Pending = { id: string; pane: string; text: string; from_idea_name: string;
 
 // Keep discovery, delivery and the optional idle check on the same queue.
 // Include offered rows until acknowledged, even if the device missed a reply.
-const eligible = `q.machine=? AND q.device_digest=? AND q.state IN ('queued','offered') AND e.message_id IS NOT NULL
-  AND NOT EXISTS (SELECT 1 FROM peer_owners.paused_relay_chats p WHERE p.machine=q.machine AND p.pane=q.pane)`;
+const eligible = (db: DatabaseSync) => `q.machine=? AND q.device_digest=? AND q.state IN ('queued','offered') AND e.message_id IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM (${pausedChats(db, "peer_owners")}) p WHERE p.machine=q.machine AND p.pane=q.pane)`;
 
 // An ownership file alone does not enable delivery on a read-only hub.
 export function connectPeerRelay(db: DatabaseSync, directory: string, store: HubStore | undefined) {
@@ -67,7 +67,7 @@ export class HubPeerRelay {
       WHERE d.machine=? AND o.worktree=? AND o.idea=?
         AND a.source||':'||a.external_id=? AND a.source IN ('codex-app','claude-app')
         AND a.session_unknown=0 AND a.pane_id IS NULL AND a.agent_session IS NULL
-        AND NOT EXISTS (SELECT 1 FROM peer_owners.transfers t WHERE t.worktree=o.worktree AND t.state='pending')
+        AND NOT EXISTS (SELECT 1 FROM (${pausedChats(this.db, "peer_owners")}) p WHERE p.machine=d.machine AND p.pane=a.source||':'||a.external_id)
         AND NOT EXISTS (SELECT 1 FROM main.agent_ideas x WHERE x.idea_id=o.idea AND x.by='user' AND x.agent_id<>a.id)`)
       .get(agent, row.machine, row.worktree, idea, row.pane);
     if (!state || typeof state.digest !== "string" || typeof state.received !== "number" ||
@@ -137,7 +137,7 @@ export class HubPeerRelay {
     const row = this.db.prepare(`SELECT 1 FROM peer_devices.devices d
       WHERE d.machine=? AND d.digest=? AND NOT EXISTS (
         SELECT 1 FROM relay_peer_delivery q JOIN peer_exchanges e ON e.id=q.id
-        WHERE ${eligible})`).get(machine, digest, machine, digest);
+        WHERE ${eligible(this.db)})`).get(machine, digest, machine, digest);
     return Boolean(row);
   }
 
@@ -166,11 +166,12 @@ export class HubPeerRelay {
         db.prepare("UPDATE messages SET outcome=?,error=? WHERE id=(SELECT message_id FROM peer_exchanges WHERE id=?)")
           .run(item.result === "buffered" ? "queued" : "error", item.result === "buffered" ? null : "Relay delivery " + item.result, item.id);
       }
+      const available = eligible(db);
       const paneList = JSON.stringify(panes);
       const messages: HubPeerMessage[] = [];
       const rows = db.prepare(`SELECT q.id,q.pane,e.text,e.from_idea_name,e.from_idea_id,e.exchange_id,e.wake,e.no_reply
         FROM relay_peer_delivery q JOIN peer_exchanges e ON e.id=q.id
-        WHERE ${eligible}
+        WHERE ${available}
           AND q.pane IN (SELECT value FROM json_each(?))
         ORDER BY e.created_at,e.rowid LIMIT 16`).all(machine, digest, paneList);
       for (const raw of rows) {
@@ -182,7 +183,7 @@ export class HubPeerRelay {
       // Start after the last suggested pane, wrapping once in lexical order.
       // A permanently missing chat must not hide later recipients.
       const lookup = db.prepare(`SELECT DISTINCT q.pane FROM relay_peer_delivery q JOIN peer_exchanges e ON e.id=q.id
-        WHERE ${eligible}
+        WHERE ${available}
           AND q.pane NOT IN (SELECT value FROM json_each(?))
         ORDER BY q.pane <= ?, q.pane LIMIT 128`).all(machine, digest, paneList, this.lastLookup.get(machine) ?? "")
         .map(row => String(row.pane));
