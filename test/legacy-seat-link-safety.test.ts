@@ -4,6 +4,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 import { analyzeMigration, applyMigration, formatReport } from "../scripts/identity-migrate.ts";
+import { createDispatchRuntime, type DispatchRuntimeHerdr } from "../server/dispatch.ts";
 import { Registry, RegistryError } from "../server/registry.ts";
 import { herdrView } from "./helpers.ts";
 
@@ -392,5 +393,152 @@ describe("legacy seats.agent_id retention in identity-migrate and Registry.moveA
     expect(res.mergedRows).toBe(1);
     expect(res.deletedJunkRows).toBe(1);
     expect(res.skippedConflictedGroups).toBe(0);
+  });
+
+  it("defers adoption without throwing on insert-path livePaneRow and liveUnknown reconcile paths when a legacy seat references the source row", () => {
+    const reg = new Registry(":memory:");
+    const db = reg.getDatabase();
+    createLegacySeatsSchema(db);
+    db.prepare("insert into boards (id, workstream_id, created_at, updated_at) values (?, ?, ?, ?)").run(
+      "board-1",
+      "ws-1",
+      T0,
+      T0,
+    );
+
+    // 2. Insert-path liveUnknown (winnerIdx) and fallback-path liveUnknown (fallbackIdx) referenced by seats.agent_id.
+    const unkWinnerView = herdrView("w1:p2", "unknown", null);
+    const unkFallbackView = herdrView("w1:p3", "unknown", null);
+    const seedRows = reg.reconcile([unkWinnerView, unkFallbackView], T0 + 100, true);
+    const unkWinnerId = seedRows.get(unkWinnerView.key)!.id;
+    const unkFallbackId = seedRows.get(unkFallbackView.key)!.id;
+
+    // 1. Insert-path livePaneRow with session_unknown=1 and a non-null session referenced by seats.agent_id
+    // (inserted after seedRows so fallbackIdx does not clear session_unknown=1 before the test poll).
+    insertRawAgent(db, {
+      id: "pane-unknown-sess",
+      source: "herdr",
+      kind: "claude",
+      agent_session: "old-claude-sess",
+      pane_id: "w1:p1",
+      product: "claude",
+      created_at: T0,
+      ended_at: null,
+    });
+    db.prepare("update agents set session_unknown = 1 where id = ?").run("pane-unknown-sess");
+    db.prepare(
+      "insert into seats (id, board_id, name, label, role_text, kind, pane_id, agent_id, active, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    ).run("seat-p1", "board-1", "s1", "S1", "", "claude", "w1:p1", "pane-unknown-sess", 1, T0, T0);
+    db.prepare(
+      "insert into seats (id, board_id, name, label, role_text, kind, pane_id, agent_id, active, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    ).run("seat-p2", "board-1", "s2", "S2", "", "claude", "w1:p2", unkWinnerId, 1, T0, T0);
+    db.prepare(
+      "insert into seats (id, board_id, name, label, role_text, kind, pane_id, agent_id, active, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    ).run("seat-p3", "board-1", "s3", "S3", "", "claude", "w1:p3", unkFallbackId, 1, T0, T0);
+
+    // Reconcile across two polls with:
+    // - w1:p1 reporting a brand-new session (winnerIdx insert-path adoptRowInto(livePaneRow, row))
+    // - w1:p2 transitioning unknown -> claude with session (winnerIdx insert-path adoptRowInto(liveUnknown, row))
+    // - w1:p3 transitioning unknown -> sessionless claude (fallbackIdx insert-path adoptRowInto(liveUnknown, row))
+    const v1 = herdrView("w1:p1", "claude", "new-claude-sess");
+    const v2 = herdrView("w1:p2", "claude", "known-from-unknown");
+    const v3 = herdrView("w1:p3", "claude", null);
+
+    for (const ts of [T0 + 1000, T0 + 2000]) {
+      const rows = reg.reconcile([v1, v2, v3], ts, true);
+      expect(rows.get(v1.key)?.id).toBe("pane-unknown-sess");
+      expect(rows.get(v2.key)?.id).toBe(unkWinnerId);
+      expect(rows.get(v3.key)?.id).toBe(unkFallbackId);
+      expect(reg.get("pane-unknown-sess")?.ended_at).toBeNull();
+      expect(reg.get(unkWinnerId)?.ended_at).toBeNull();
+      expect(reg.get(unkFallbackId)?.ended_at).toBeNull();
+    }
+
+    // No extra rows were inserted and all legacy seat rows remain untouched.
+    const totalAgents = (db.prepare("select count(*) as cnt from agents").get() as { cnt: number }).cnt;
+    expect(totalAgents).toBe(3);
+    const seats = db
+      .prepare("select id, agent_id, updated_at from seats order by id")
+      .all() as Array<{ id: string; agent_id: string; updated_at: number }>;
+    expect(seats).toEqual([
+      { id: "seat-p1", agent_id: "pane-unknown-sess", updated_at: T0 },
+      { id: "seat-p2", agent_id: unkWinnerId, updated_at: T0 },
+      { id: "seat-p3", agent_id: unkFallbackId, updated_at: T0 },
+    ]);
+
+    // Caps hint skips metadata probing when caller already knows no legacy seats exist,
+    // and enforces the guard when hasLegacySeats: true.
+    expect(Registry.agentLinkConflicts(db, "pane-unknown-sess", "other-target", { hasLegacySeats: true })).toHaveLength(1);
+    expect(Registry.agentLinkConflicts(db, "pane-unknown-sess", "other-target", { hasLegacySeats: false })).toEqual([]);
+    reg.close();
+  });
+
+  it("allows followRotatedSessions to follow a rotated dispatch worker even when its ended old row is referenced by legacy seats.agent_id", () => {
+    const dir = createDisposableDir("am-legacy-seat-rotate-");
+    const dbPath = path.join(dir, "registry.db");
+    const fakeLivePath = path.join(dir, "unrelated-live-registry.db");
+
+    const reg = new Registry(dbPath);
+    const db = reg.getDatabase();
+    createLegacySeatsSchema(db);
+    db.prepare("insert into boards (id, workstream_id, created_at, updated_at) values (?, ?, ?, ?)").run(
+      "board-1",
+      "ws-1",
+      T0,
+      T0,
+    );
+
+    const ws = reg.createWorkstream("WS", null, T0);
+    const idea = reg.addIdea(ws.id, "Idea", "Desc", "user", false, T0);
+
+    // Original live dispatched worker row that also has an archived legacy seat reference.
+    const oldView = herdrView("w5:p1", "claude", "sess-rot-1");
+    const oldId = reg.reconcile([oldView], T0, true).get(oldView.key)!.id;
+    reg.markDispatched(oldId, ws.id, "worker-1", "run checks", T0);
+    reg.setAgentIdea(oldId, idea.id, "coord-1", T0, "worker-1");
+    db.prepare(
+      "insert into seats (id, board_id, name, label, role_text, kind, pane_id, agent_id, active, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    ).run("seat-rot", "board-1", "old-seat", "Old Seat", "", "claude", "w5:p1", oldId, 0, T0, T0);
+
+    // Worker rotates session mid-run in the same pane: oldId ends (not deleted), newId is inserted live.
+    const newView = herdrView("w5:p1", "claude", "sess-rot-2");
+    const newId = reg.reconcile([newView], T0 + 1000, true).get(newView.key)!.id;
+    expect(newId).not.toBe(oldId);
+    expect(reg.get(oldId)?.ended_at).toBe(T0 + 1000);
+
+    const stubHerdr = {} as DispatchRuntimeHerdr;
+    const runtime = createDispatchRuntime({
+      registry: reg,
+      herdr: stubHerdr,
+      getSnapshot: () => ({ generatedAt: T0 + 1000, agents: [], health: [], workstreams: [], ideas: [] }),
+      refresh: async () => undefined,
+      scheduleRefresh: () => undefined,
+      alertMain: async () => undefined,
+      now: () => T0 + 1000,
+    });
+
+    const moved = runtime.followRotatedSessions();
+    expect(moved).toEqual([{ fromId: oldId, toId: newId, paneId: "w5:p1" }]);
+
+    // Dispatch worker and idea link moved to newId, while oldId remains in agents and seat is untouched.
+    expect(reg.dispatchedWorkers(ws.id).map((d) => d.agent_id)).toEqual([newId]);
+    expect(reg.agentIdeas().get(newId)).toBe(idea.id);
+    expect(reg.get(oldId)).toBeDefined();
+    const seatAfter = db.prepare("select agent_id, updated_at from seats where id = ?").get("seat-rot") as {
+      agent_id: string;
+      updated_at: number;
+    };
+    expect(seatAfter).toEqual({ agent_id: oldId, updated_at: T0 });
+    reg.close();
+
+    // Subsequent identity-migrate still retains oldId (never orphans seat-rot).
+    const res = applyMigration(dbPath, { livePath: fakeLivePath });
+    expect(res.deletedJunkRows).toBe(0);
+    const verifyDb = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      expect(verifyDb.prepare("select id from agents where id = ?").get(oldId)).toEqual({ id: oldId });
+    } finally {
+      verifyDb.close();
+    }
   });
 });
