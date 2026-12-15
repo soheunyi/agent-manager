@@ -39,13 +39,24 @@ class RunMonitorPausePrTests(unittest.TestCase):
             dict(id="owner", key="codex-app:owner", pane=None, place="idea", idea="src", isMain=False, reach={"via": "queue"}),
             dict(id="impl", key="herdr:w1:p2", pane="w1:p2", place="worker", idea="src", isMain=False, reach={"via": "herdr"}),
         ]
+        self.coord_identity = {
+            "agent": {"id": "coord", "place": "coordinator"},
+            "workstream": {"id": "ws-1", "name": "Agent Manager"},
+            "isMain": False,
+        }
+        self.main_identity = {
+            "agent": {"id": "main", "place": "main"},
+            "workstream": {"id": "ws-1", "name": "Agent Manager"},
+            "isMain": True,
+        }
         self.output = io.StringIO()
+        self._real_current_identity = review.current_identity
         stack.enter_context(patch.object(review, "ROOT", self.root))
         stack.enter_context(patch.object(review, "api", side_effect=self.api))
         stack.enter_context(patch.object(review, "gh", side_effect=self.gh))
         stack.enter_context(patch.object(review, "idea", side_effect=self.idea))
         stack.enter_context(patch.object(review, "manager", side_effect=self.manager))
-        stack.enter_context(patch.object(review, "current_identity", return_value={}))
+        stack.enter_context(patch.object(review, "current_identity", return_value=self.coord_identity))
         stack.enter_context(contextlib.redirect_stdout(self.output))
         stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
 
@@ -150,11 +161,20 @@ class RunMonitorPausePrTests(unittest.TestCase):
     def test_authorizes_only_coordinator_or_main_for_pause_and_resume(self):
         self.init_pr(1, A)
         unauthorized_pause_cases = [
+            ({}, ()),
+            ({}, ("--actor", "coord")),
+            ({}, ("--actor", "main")),
             ({}, ("--actor", "impl")),
             ({}, ("--actor", "owner")),
             ({}, ("--actor", "not-present")),
             ({}, ("--actor", "")),
-            ({"isMain": True, "agent": {"id": "main", "place": "main"}, "workstream": {"name": "Agent Manager"}}, ("--actor", "")),
+            (self.main_identity, ("--actor", "")),
+            (self.main_identity, ("--actor", "coord")),
+            (self.coord_identity, ("--actor", "main")),
+            (self.coord_identity, ("--actor", "")),
+            (self.coord_identity, ("--actor", "not-present")),
+            ({"agent": {"place": "coordinator"}, "workstream": {"name": "Agent Manager"}}, ()),
+            ({"agent": {"id": "coord", "place": "coordinator"}, "workstream": {"id": "ws-other", "name": "Agent Manager"}}, ("--actor", "coord")),
             ({"agent": {"id": "impl", "place": "worker"}, "workstream": {"name": "Agent Manager"}}, ()),
             ({"agent": {"id": "impl", "place": "worker"}, "workstream": {"name": "Agent Manager"}}, ("--actor", "not-present")),
             ({"agent": {"id": "impl", "place": "worker"}, "workstream": {"name": "Agent Manager"}}, ("--actor", "coord")),
@@ -172,14 +192,14 @@ class RunMonitorPausePrTests(unittest.TestCase):
                 self.assertIsNone(review.paused_pr(db, 1))
 
         # Matching coordinator identity + explicit --actor succeeds cleanly.
-        with patch.object(review, "current_identity", return_value={"agent": {"id": "coord", "place": "coordinator"}, "workstream": {"name": "Agent Manager"}}):
+        with patch.object(review, "current_identity", return_value=self.coord_identity):
             self.cli("pause", "1", "--actor", "coord", "--reason", "superseded by split")
         with review.ledger() as db:
             row = review.paused_pr(db, 1)
             self.assertIsNotNone(row)
             self.assertEqual((row["actor"], row["reason"], row["revision"]), ("coord", "superseded by split", 1))
 
-        # Unverified or mismatched identities also fail closed on resume without altering the pause row.
+        # Unverified, absent, or mismatched identities also fail closed on resume without altering the pause row.
         for identity, extra in unauthorized_pause_cases:
             with patch.object(review, "current_identity", return_value=identity):
                 with self.assertRaisesRegex(ValueError, "coordinator or Main|unknown agent"):
@@ -189,23 +209,46 @@ class RunMonitorPausePrTests(unittest.TestCase):
                 self.assertIsNotNone(row)
                 self.assertEqual((row["actor"], row["reason"], row["revision"]), ("coord", "superseded by split", 1))
 
-        # Production role contract: idea(actor="main", "list") rejects Main, while explicit --actor main works via whoami.
+        # Production role contract: idea(actor="main", "list") rejects Main, while verified Main
+        # caller + matching explicit --actor main works via whoami.
         with self.assertRaisesRegex(ValueError, "coordinator"):
             self.idea("main", "list")
-        self.cli("resume", "1", "--actor", "main", "--reason", "Main explicit actor resume")
-        self.cli("pause", "1", "--actor", "main", "--reason", "Main explicit actor pause")
+        with patch.object(review, "current_identity", return_value=self.main_identity):
+            self.cli("resume", "1", "--actor", "main", "--reason", "Main explicit actor resume")
+            self.cli("pause", "1", "--actor", "main", "--reason", "Main explicit actor pause")
         with review.ledger() as db:
             row = review.paused_pr(db, 1)
             self.assertIsNotNone(row)
             self.assertEqual((row["actor"], row["reason"], row["revision"]), ("main", "Main explicit actor pause", 3))
 
         # Main via implicit current_identity without --actor also resumes cleanly, incrementing revision.
-        with patch.object(review, "current_identity", return_value={"isMain": True, "agent": {"id": "main", "place": "main"}, "workstream": {"name": "Agent Manager"}}):
+        with patch.object(review, "current_identity", return_value=self.main_identity):
             self.cli("resume", "1", "--reason", "Main approved continuation")
         with review.ledger() as db:
             self.assertIsNone(review.paused_pr(db, 1))
             hist = db.execute("select revision, paused, actor from pr_pauses where repo=? and pr=1", (review.REPO,)).fetchone()
             self.assertEqual((hist["revision"], hist["paused"], hist["actor"]), (4, 0, "main"))
+
+        # End-to-end binding via real current_identity() env resolution (mocked manager whoami).
+        with patch.object(review, "current_identity", side_effect=self._real_current_identity):
+            with patch.dict(os.environ, {}, clear=True):
+                with self.assertRaisesRegex(ValueError, "coordinator or Main"):
+                    self.cli("pause", "1", "--actor", "coord", "--reason", "no caller env")
+                with self.assertRaisesRegex(ValueError, "coordinator or Main"):
+                    self.cli("pause", "1", "--actor", "main", "--reason", "no caller env")
+            with patch.dict(os.environ, {"HERDR_PANE_ID": "w1:p2"}, clear=True):
+                with self.assertRaisesRegex(ValueError, "coordinator or Main"):
+                    self.cli("pause", "1", "--actor", "coord", "--reason", "worker spoofing coord")
+            with patch.dict(os.environ, {"HERDR_PANE_ID": "w1:p1"}, clear=True):
+                with self.assertRaisesRegex(ValueError, "coordinator or Main"):
+                    self.cli("pause", "1", "--actor", "main", "--reason", "coord spoofing main")
+                self.cli("pause", "1", "--actor", "w1:p1", "--reason", "verified coord pane")
+            with patch.dict(os.environ, {"CODEX_THREAD_ID": "main"}, clear=True):
+                with self.assertRaisesRegex(ValueError, "coordinator or Main"):
+                    self.cli("resume", "1", "--actor", "coord", "--reason", "main spoofing coord")
+                self.cli("resume", "1", "--actor", "codex-app:main", "--reason", "verified main thread")
+        with review.ledger() as db:
+            self.assertIsNone(review.paused_pr(db, 1))
 
     def test_paused_pr_blocks_redispatch_across_stopped_claim_pane_reuse_head_change_restart_manual_and_group_wake(self):
         self.init_pr(1, A, draft=True)
@@ -419,16 +462,114 @@ class RunMonitorPausePrTests(unittest.TestCase):
         self.cli("wake", "--actor", "coord")
         self.assertTrue(any(d["reviewKey"].startswith(f"fix-pr-2-{A}") for d in self.deliveries))
 
-    def test_interrupted_old_posting_does_not_block_or_publish_after_move_and_preserves_current_head_recovery(self):
-        for pr in (1, 2, 3):
+    def test_paused_ready_review_suppressed_when_head_moves_after_resume(self):
+        for pr in (1, 2, 3, 4):
             self.init_pr(pr, A, draft=False)
+        self.cli("wake", "--actor", "coord")
+        tickets = {}
+        labels = {}
+        with review.ledger() as db:
+            for pr in (1, 2, 3, 4):
+                tickets[pr] = db.execute("select ticket from heads where pr=? and sha=?", (pr, A)).fetchone()["ticket"]
+                labels[pr] = next(d["label"] for d in self.dispatches if d["label"].startswith(f"review-pr-{pr}-"))
+
+        body = self.root / "paused_ready.txt"
+        body.write_text("Actionable findings\n\n[P1] Issue on A.")
+        for pr in (1, 2, 3, 4):
+            self.cli("begin", tickets[pr])
+            self.cli("pause", str(pr), "--actor", "coord", "--reason", f"pause during review {pr}")
+            with patch.dict(os.environ, {"AM_REVIEW_SAVE_ONLY": "1"}):
+                self.cli("finish", tickets[pr], "--body-file", str(body))
+            # Resume while A is still the live head on every PR.
+            self.cli("resume", str(pr), "--actor", "coord")
+
+        # PR #1: head moves A -> B between resume and wake -> wake supersedes A without posting or routing fix, dispatches B.
+        self.pulls[1]["head"]["sha"] = B
+        self.diffs[B] = [edit("docs/notes.md", "b-old", "b-new")]
+        # PR #2: head moves A -> B between resume and publish-ready -> publish-ready supersedes A, wake dispatches B.
+        self.pulls[2]["head"]["sha"] = B
+        self.cli("publish-ready", labels[2])
+        self.assertEqual(len(self.comments.get(2, [])), 0)
+        # PR #3: publish-ready publishes A while A is still live, then head moves A -> B before wake routes -> stale fix suppressed.
+        self.cli("publish-ready", labels[3])
+        self.assertEqual(len(self.comments.get(3, [])), 1)
+        self.pulls[3]["head"]["sha"] = B
+        # PR #4: head remains A through wake -> publishes A and delivers deferred fix for A.
+
+        self.cli("wake", "--actor", "coord")
+
+        self.assertEqual(len(self.comments.get(1, [])), 0)
+        self.assertEqual(len(self.comments.get(2, [])), 0)
+        self.assertEqual(len(self.comments.get(3, [])), 1)
+        self.assertEqual(len(self.comments.get(4, [])), 1)
+        self.assertFalse(any(d["reviewKey"].startswith(f"fix-pr-1-{A}") for d in self.deliveries))
+        self.assertFalse(any(d["reviewKey"].startswith(f"fix-pr-2-{A}") for d in self.deliveries))
+        self.assertFalse(any(d["reviewKey"].startswith(f"fix-pr-3-{A}") for d in self.deliveries))
+        self.assertTrue(any(d["reviewKey"].startswith(f"fix-pr-4-{A}") for d in self.deliveries))
+        for pr in (1, 2, 3):
+            self.assertEqual(len(self.dispatches_for(pr)), 2)
+        self.assertEqual(len(self.dispatches_for(4)), 1)
+        with review.ledger() as db:
+            for pr in (1, 2):
+                row = db.execute("select state, body, ticket from heads where pr=? and sha=?", (pr, A)).fetchone()
+                self.assertEqual((row["state"], row["body"], row["ticket"]), ("superseded", None, None))
+                self.assertIsNone(db.execute("select 1 from reviews where pr=? and sha=?", (pr, A)).fetchone())
+            self.assertEqual(db.execute("select routed from reviews where pr=3 and sha=?", (A,)).fetchone()["routed"], 1)
+            self.assertEqual(db.execute("select routed from reviews where pr=4 and sha=?", (A,)).fetchone()["routed"], 1)
+
+    def test_resume_keeps_obsolete_fix_deferred_on_draft_and_ineligible_transitions(self):
+        self.init_pr(1, A, draft=False)
+        self.init_pr(2, A, draft=False)
         self.cli("wake", "--actor", "coord")
         with review.ledger() as db:
             t1 = db.execute("select ticket from heads where pr=1 and sha=?", (A,)).fetchone()["ticket"]
             t2 = db.execute("select ticket from heads where pr=2 and sha=?", (A,)).fetchone()["ticket"]
-            t3 = db.execute("select ticket from heads where pr=3 and sha=?", (A,)).fetchone()["ticket"]
+        body = self.root / "draft_actionable.txt"
+        body.write_text("Actionable findings\n\n[P1] Must not route to draft.")
+        for ticket in (t1, t2):
+            self.cli("begin", ticket)
+            self.cli("finish", ticket, "--body-file", str(body))
+        self.cli("pause", "1", "--actor", "coord", "--reason", "hold before draft move")
+        self.cli("pause", "2", "--actor", "coord", "--reason", "hold before same-head draft")
+        self.cli("wake", "--actor", "coord")
+        self.assertFalse(any(d["reviewKey"].startswith(f"fix-pr-1-{A}") for d in self.deliveries))
+        self.assertFalse(any(d["reviewKey"].startswith(f"fix-pr-2-{A}") for d in self.deliveries))
+
+        # PR #1 advances A -> B and becomes a non-enrolled draft; PR #2 becomes a non-enrolled draft on A.
+        self.pulls[1]["head"]["sha"] = B
+        self.pulls[1]["draft"] = True
+        self.diffs[B] = [edit("docs/notes.md", "d1", "d2")]
+        self.pulls[2]["draft"] = True
+        self.cli("resume", "1", "--actor", "coord")
+        self.cli("resume", "2", "--actor", "coord")
+        self.cli("wake", "--actor", "coord")
+        self.assertFalse(any(d["reviewKey"].startswith(f"fix-pr-1-{A}") for d in self.deliveries))
+        self.assertFalse(any(d["reviewKey"].startswith(f"fix-pr-2-{A}") for d in self.deliveries))
+        self.assertEqual(len(self.dispatches_for(1)), 1)
+        self.assertEqual(len(self.dispatches_for(2)), 1)
+
+        # Once both leave draft, PR #1 (moved to B) suppresses stale A fix and dispatches B,
+        # while PR #2 (still on A) delivers its deferred A fix.
+        self.pulls[1]["draft"] = False
+        self.pulls[2]["draft"] = False
+        self.cli("wake", "--actor", "coord")
+        self.assertFalse(any(d["reviewKey"].startswith(f"fix-pr-1-{A}") for d in self.deliveries))
+        self.assertEqual(len(self.dispatches_for(1)), 2)
+        self.assertTrue(any(d["reviewKey"].startswith(f"fix-pr-2-{A}") for d in self.deliveries))
+        with review.ledger() as db:
+            self.assertEqual(db.execute("select routed from reviews where pr=1 and sha=?", (A,)).fetchone()["routed"], 1)
+            self.assertEqual(db.execute("select routed from reviews where pr=2 and sha=?", (A,)).fetchone()["routed"], 1)
+
+    def test_interrupted_old_posting_reconciles_late_marker_counts_rounds_and_unblocks_new_head(self):
+        for pr in (1, 2, 3, 4):
+            self.init_pr(pr, A, draft=False)
+        self.cli("wake", "--actor", "coord")
+        tickets = {}
+        with review.ledger() as db:
+            for pr in (1, 2, 3, 4):
+                tickets[pr] = db.execute("select ticket from heads where pr=? and sha=?", (pr, A)).fetchone()["ticket"]
         body = self.root / "interrupted.txt"
-        body.write_text("No findings\n\nInterrupted publish body.")
+        body.write_text("Actionable findings\n\n[P1] Interrupted old finding.")
 
         def fail_post(*args, body=None):
             if "POST" in args:
@@ -436,29 +577,61 @@ class RunMonitorPausePrTests(unittest.TestCase):
             return self.gh(*args, body=body)
 
         with patch.object(review, "gh", side_effect=fail_post):
-            for ticket in (t1, t2, t3):
-                self.cli("begin", ticket)
+            for pr in (1, 2, 3, 4):
+                self.cli("begin", tickets[pr])
                 with self.assertRaisesRegex(OSError, "post interrupted before marker"):
-                    self.cli("finish", ticket, "--body-file", str(body))
-        for pr in (1, 2, 3):
+                    self.cli("finish", tickets[pr], "--body-file", str(body))
+        for pr in (1, 2, 3, 4):
             self.assertEqual(len(self.comments.get(pr, [])), 0)
 
-        # PR #1: interrupted posting A without marker, paused, moved to B -> resume supersedes A,
-        # wake dispatches B immediately, and recover refuses to resurrect obsolete A.
+        # PR #1: interrupted posting A without marker, paused, moved to B -> resume retains posting
+        # reconciliation (body/ticket cleared), wake dispatches B without re-POSTing A, and when A's
+        # late marker appears later it counts toward the round cap without sending a stale fix for A
+        # or a round-2 fix for B without Main's decision.
         self.cli("pause", "1", "--actor", "coord", "--reason", "interrupted post moved head")
         self.pulls[1]["head"]["sha"] = B
         self.diffs[B] = [edit("docs/notes.md", "p1-a", "p1-b")]
         self.cli("resume", "1", "--actor", "coord")
         with review.ledger() as db:
             row1 = db.execute("select state, body, ticket from heads where pr=1 and sha=?", (A,)).fetchone()
-            self.assertEqual((row1["state"], row1["body"], row1["ticket"]), ("superseded", None, None))
-        with self.assertRaisesRegex(ValueError, "no interrupted claim to recover"):
-            self.cli("recover", "1", A)
+            self.assertEqual((row1["state"], row1["body"], row1["ticket"]), ("posting", None, None))
+        posts_before = len(self.post_calls)
         self.cli("wake", "--actor", "coord")
+        self.assertEqual(len(self.post_calls), posts_before)
         self.assertEqual(len(self.comments.get(1, [])), 0)
         self.assertEqual(len(self.dispatches_for(1)), 2)
 
-        # PR #2: recover run on moved PR before resume also supersedes A cleanly instead of making it ready.
+        # Late comment from A's interrupted POST becomes visible after resume; B finishes with a new P2.
+        self.comments[1] = [{
+            "user": {"login": review.OWNER},
+            "body": f"Independent review of commit `{A}`.\n\nActionable findings\n\n[P1] Interrupted old finding.\n\n{review.marker(A)}",
+            "html_url": "https://example.test/1/late-a",
+        }]
+        with review.ledger() as db:
+            t1_b = db.execute("select ticket from heads where pr=1 and sha=?", (B,)).fetchone()["ticket"]
+        body_b = self.root / "rev1_b.txt"
+        body_b.write_text("Actionable findings\n\n[P2] New issue introduced on B.")
+        self.cli("begin", t1_b)
+        with patch.dict(os.environ, {"AM_REVIEW_SAVE_ONLY": "1"}):
+            self.cli("finish", t1_b, "--body-file", str(body_b))
+
+        posts_before_b = len(self.post_calls)
+        self.cli("wake", "--actor", "coord")
+        # Exactly one POST (for B), never a duplicate POST for A.
+        self.assertEqual(len(self.post_calls), posts_before_b + 1)
+        self.assertIn(review.marker(B), json.loads(self.post_calls[-1][1])["body"])
+        self.assertFalse(any(d["reviewKey"].startswith(f"fix-pr-1-{A}") for d in self.deliveries))
+        self.assertFalse(any(d["reviewKey"].startswith(f"fix-pr-1-{B}") for d in self.deliveries))
+        self.assertTrue(any(d["reviewKey"] == f"notice-pr-1-{B}-1000000" and d["agent"] == "main" for d in self.deliveries))
+        with review.ledger() as db:
+            self.assertEqual(db.execute("select state from heads where pr=1 and sha=?", (A,)).fetchone()["state"], "done")
+            rev_a = db.execute("select result, routed from reviews where pr=1 and sha=?", (A,)).fetchone()
+            self.assertEqual((rev_a["result"], rev_a["routed"]), ("actionable", 1))
+            hold = db.execute("select sha, decision from round_holds where pr=1 and sha=?", (B,)).fetchone()
+            self.assertIsNotNone(hold)
+            self.assertIsNone(hold["decision"])
+
+        # PR #2: explicit recover run on moved PR after verifying POST ended still supersedes A cleanly.
         self.cli("pause", "2", "--actor", "coord", "--reason", "recover before resume on moved head")
         self.pulls[2]["head"]["sha"] = B
         self.diffs[B] = [edit("docs/notes.md", "p2-a", "p2-b")]
@@ -480,6 +653,13 @@ class RunMonitorPausePrTests(unittest.TestCase):
         self.cli("wake", "--actor", "coord")
         self.assertEqual(len(self.comments.get(3, [])), 1)
         self.assertIn(review.marker(A), self.comments[3][0]["body"])
+
+        # PR #4: unpaused interrupted posting on A after moving to B still holds dispatch of B until reconciled.
+        self.pulls[4]["head"]["sha"] = B
+        self.diffs[B] = [edit("docs/notes.md", "p4-a", "p4-b")]
+        dispatches_4_before = len(self.dispatches_for(4))
+        self.cli("wake", "--actor", "coord")
+        self.assertEqual(len(self.dispatches_for(4)), dispatches_4_before)
 
 
 if __name__ == "__main__":
