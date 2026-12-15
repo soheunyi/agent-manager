@@ -72,19 +72,13 @@ export class HubPeerRelay {
       .get(agent, row.machine, row.worktree, idea, row.pane);
     if (!state || typeof state.digest !== "string" || typeof state.received !== "number" ||
         enrollmentKey(state.digest) !== this.localEnrollment ||
-        !relayEnrollmentFilter(this.db, "peer_owners", state.digest)(row)) throw denied;
+        !relayEnrollmentFilter(this.db, "peer_owners", state.digest, state.received)(row)) throw denied;
     const age = Date.now() - state.received;
     if (!Number.isSafeInteger(age) || age < 0 || age >= 45_000) throw denied;
     const agents = JSON.parse(String(state.agents));
     if (!Array.isArray(agents) || agents.length > 256) throw denied;
     const matches = agents.map(parseAgent).filter(a => a.pane === row.pane);
     if (matches.length !== 1 || !["recent", "active", "working"].includes(matches[0]!.status)) throw denied;
-    if (row.pane.startsWith("codex-app:") && !row.binding.startsWith("initial-")) {
-      const checkpoint = this.db.prepare("SELECT confirmed_at FROM peer_owners.relay_checkpoints WHERE transfer_id=?")
-        .get(row.binding);
-      if (checkpoint && (typeof checkpoint.confirmed_at !== "number" || checkpoint.confirmed_at <= 0 ||
-          checkpoint.confirmed_at >= state.received)) throw denied;
-    }
   }
 
   // Called before commit in the exchange writer transaction, including for held rows.

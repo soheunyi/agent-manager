@@ -147,3 +147,14 @@ it("blocks local fallback when the configured control store is unavailable", asy
   await expect(w.wake()).rejects.toThrow(/routing unavailable/);
   expect(w.db.prepare("SELECT 1 FROM peer_exchanges").get()).toBeUndefined();
 });
+
+it("allows a verified sender after a legacy handoff without a checkpoint table", () => {
+  const w = testRoute("hub");
+  w.begin();
+  w.accept(w.original.key);
+  w.owners.exec("DROP TABLE relay_checkpoints");
+  expect(w.send().exchange.fromAgentId).toBe(w.original.id);
+  w.owners.exec("CREATE TABLE relay_confirmation_devices(transfer_id TEXT PRIMARY KEY, enrollment TEXT)");
+  w.owners.prepare("INSERT INTO relay_confirmation_devices VALUES(?,?)").run(w.transfer, key(w.tokens.hub));
+  expect(() => w.send()).toThrow(/relay sender/);
+});

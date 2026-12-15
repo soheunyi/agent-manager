@@ -29,18 +29,25 @@ export type RelayChat = { idea: string; worktree: string; machine: string; pane:
 // New idea mail follows the enrollment that accepted the Codex checkpoint.
 // Initial bindings and transfers without checkpoints retain their old routing.
 // Read the active link first. The enrollment record is committed with it.
-export function relayEnrollmentFilter(db: DatabaseSync, schema: "relay" | "peer_owners", digest: string) {
+export function relayEnrollmentFilter(db: DatabaseSync, schema: "relay" | "peer_owners", digest: string, confirmedBefore?: number) {
   const tables = new Set(db.prepare(`SELECT name FROM ${schema}.sqlite_schema
     WHERE type='table' AND name IN ('relay_checkpoints','relay_confirmation_devices')`).all().map(row => row.name));
   const pin = tables.has("relay_confirmation_devices") ?
     db.prepare(`SELECT enrollment FROM ${schema}.relay_confirmation_devices WHERE transfer_id=?`) : undefined;
   const checkpoint = tables.has("relay_checkpoints") ?
-    db.prepare(`SELECT 1 FROM ${schema}.relay_checkpoints WHERE transfer_id=?`) : undefined;
+    db.prepare(`SELECT * FROM ${schema}.relay_checkpoints WHERE transfer_id=?`) : undefined;
   const enrollment = enrollmentKey(digest);
   return ({ binding, pane }: Pick<RelayChat, "binding" | "pane">) => {
     if (!pane.startsWith("codex-app:") || binding.startsWith("initial-")) return true;
     const expected = pin?.get(binding);
-    if (expected) return expected.enrollment === enrollment;
+    if (expected) {
+      if (expected.enrollment !== enrollment) return false;
+      if (confirmedBefore === undefined) return true;
+      // A legacy binding can lack the entire checkpoint schema. A pinned
+      // sender, however, must have a matching confirmed checkpoint.
+      const at = checkpoint?.get(binding)?.confirmed_at;
+      return typeof at === "number" && Number.isSafeInteger(at) && at > 0 && at < confirmedBefore;
+    }
     return !checkpoint?.get(binding);
   };
 }
