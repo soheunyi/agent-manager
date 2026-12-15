@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { gunzipSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { uniqueId } from "../shared/hubProtocol.ts";
 import { HubStore } from "../server/hubStore.ts";
 import { inspectGeneration, pairGenerations, prepareGeneration, syncGeneration, type Generation } from "../server/offlineMachineRegistry.ts";
 import { Registry } from "../server/registry.ts";
@@ -86,6 +87,10 @@ describe.skipIf(!DatabaseSync.prototype.serialize || !DatabaseSync.prototype.des
       "SELECT agent_id FROM hub_origin_agents WHERE machine=? AND original=?").get(machine, original)!.agent_id;
     const otherPane = get("hub","pane"), otherDesk = get("hub","desk");
     expect(new Set(["pane","desk",otherPane,otherDesk]).size).toBe(4);
+    for (const mapped of [otherPane, otherDesk]) {
+      expect(mapped).toMatch(uniqueId);
+      expect(mapped).toMatch(/^[a-f0-9]{8}-[a-f0-9]{4}-8[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
+    }
     const history = (db: DatabaseSync) => db.prepare(`SELECT p.machine,p.original,m.id,m.text,m.read_at,
         f.agent_id AS sender,t.agent_id AS recipient,a.parent_id FROM hub_origin_messages p
       JOIN messages m ON m.id=p.message_id
@@ -169,6 +174,7 @@ describe.skipIf(!DatabaseSync.prototype.serialize || !DatabaseSync.prototype.des
     "UPDATE messages SET to_agent_id='desk'||char(0)||'collision'",
     "UPDATE messages SET via='peer-mailbox'",
     "UPDATE status_events SET agent_id='unknown'",
+    "CREATE TABLE seats(agent_id TEXT); INSERT INTO seats VALUES('desk')",
     "UPDATE agents SET role='coordinator'",
     "UPDATE messages SET id=-1",
   ])("rejects ambiguous or unsupported incoming state before writing a new image: %s", async sql => {

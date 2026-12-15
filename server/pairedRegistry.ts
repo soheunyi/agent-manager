@@ -18,7 +18,7 @@ function secondaryId(machine: string, original: string) {
   bytes[6] = 0x80 | (bytes[6]! & 15);
   bytes[8] = 0x80 | (bytes[8]! & 63);
   const h = bytes.toString("hex");
-  return [h.slice(0,8), h.slice(8,12), h.slice(12,16), h.slice(16,20), h.slice(20)].join("-");
+  return [h.slice(0,8), h.slice(8,12), h.slice(12,16), h.slice(16,20), h.slice(20,32)].join("-");
 }
 
 function checkReferences(db: DatabaseSync) {
@@ -60,7 +60,8 @@ export function pairOrigins(db: DatabaseSync, other: DatabaseSync, local: string
   // reconciliation. Never relabel its peer messages as ordinary mail.
   for (const name of ["workstreams","workstream_threads","ideas","agent_ideas","idea_links","idea_findings",
     "peer_exchanges","peer_edge_cursors","peer_wake_chains","dispatch_workers","dispatch_profiles",
-    "agent_tasks","parent_changes","todos","workspace_undo","experiment_log_sources","notification_deliveries","router_sends"]) {
+    "agent_tasks","parent_changes","todos","workspace_undo","experiment_log_sources","notification_deliveries","router_sends",
+    "seats","boards","board_rounds","board_requests","board_messages","board_outbox_receipts","topics","thoughts"]) {
     if (other.prepare("SELECT 1 FROM sqlite_schema WHERE name=? COLLATE NOCASE").get(name) &&
         other.prepare("SELECT 1 FROM " + name).get()) throw new Error("Secondary registry has independent workflow state");
   }
@@ -94,6 +95,8 @@ export function pairOrigins(db: DatabaseSync, other: DatabaseSync, local: string
     remember("SELECT agent_id FROM " + table);
   remember("SELECT from_agent_id,to_agent_id FROM peer_exchanges");
   remember("SELECT agent_id,old_parent_id,new_parent_id FROM parent_changes");
+  if (db.prepare("SELECT 1 FROM sqlite_schema WHERE name='seats' COLLATE NOCASE").get())
+    remember("SELECT agent_id FROM seats");
   if (db.prepare("SELECT 1 FROM sqlite_schema WHERE name='router_sends' COLLATE NOCASE").get())
     remember("SELECT target_agent_id FROM router_sends");
   for (const { id } of other.prepare("SELECT id FROM agents ORDER BY id").iterate()) {
