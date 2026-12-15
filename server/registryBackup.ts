@@ -1721,17 +1721,26 @@ export function readOfflineImage(file: string, sha256: string) {
 }
 
 export function writeMachineImage(file: string, expected: string, newDirectory: string, bytes: Buffer) {
+  return writeOfflineBytes(file, expected, newDirectory, bytes, "machine-registry.sqlite.gz");
+}
+
+export function writePeerImage(file: string, expected: string, newDirectory: string, bytes: Buffer) {
+  return writeOfflineBytes(file, expected, newDirectory, bytes, "registry.peer.db");
+}
+
+function writeOfflineBytes(file: string, expected: string, newDirectory: string, bytes: Buffer,
+    name: "machine-registry.sqlite.gz" | "registry.peer.db") {
   if (!bytes.length || bytes.length > machineImageLimit) throw new Error("Invalid generation size");
   const sha256 = createHash("sha256").update(bytes).digest("hex");
   const image = writePrivateImage(file, expected, newDirectory, {
-    name: "machine-registry.sqlite.gz", size: bytes.length, sha256,
+    name, size: bytes.length, sha256,
     write: (_, fd) => writeAllSync(fd, bytes),
   });
   return { image, sha256 };
 }
 
 function writePrivateImage(input: string, expected: string, newDirectory: string, output: {
-  name: "registry.restored.db" | "machine-registry.sqlite.gz";
+  name: "registry.restored.db" | "machine-registry.sqlite.gz" | "registry.peer.db";
   sha256: string;
   size: number;
   write: (source: number, destination: number) => void;
@@ -1763,7 +1772,7 @@ function writePrivateImage(input: string, expected: string, newDirectory: string
     if (parentStat.dev === source.dirStat.dev && parentStat.ino === source.dirStat.ino) {
       throw new Error("Choose a destination outside the backup directory");
     }
-    for (const name of [BACKUP_DB_FILENAME, "machine-registry.sqlite.gz"]) {
+    for (const name of [BACKUP_DB_FILENAME, "machine-registry.sqlite.gz", "registry.peer.db"]) {
       if (pathExistsNoFollow(path.join(parent, name))) throw new Error("Choose a destination outside prior packages");
     }
     mkdirSync(destination, { mode: 0o700 });
