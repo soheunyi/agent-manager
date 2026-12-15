@@ -90,8 +90,7 @@ function resolvePlace(ctx: ActionContext, actor: AgentView): Place {
   const ideaViews = ctx.registry.listIdeas().map(
     (i) => ({ id: i.id, workstreamId: i.workstream_id, name: i.name }) as IdeaView,
   );
-  const seats = ctx.boardSeats ?? ctx.registry.boards.listAllSeatViews(ctx.agents);
-  const place = placeIndex(ctx.agents, workstreams, ideaViews, seats).of(actor);
+  const place = placeIndex(ctx.agents, workstreams, ideaViews).of(actor);
   if (place.kind === "unlinked" && actor.role === "coordinator") {
     // Preserve legacy coordinator fallback used when a workstream has no stored coordinatorId.
     const ws = nearestWorkstream(actor, ctx.agents, workstreams);
@@ -113,9 +112,6 @@ function resolveActorScope(ctx: ActionContext, actor: AgentView): ResolvedActorS
   const place = resolvePlace(ctx, actor);
   if (place.kind === "unlinked") {
     throw new RegistryError(403, "actor is not in a workstream");
-  }
-  if (place.kind === "advisor") {
-    throw new RegistryError(403, "advisory board seats cannot access idea context");
   }
   if (place.kind === "subagent") {
     throw new RegistryError(403, "subagents cannot access idea context directly");

@@ -7,7 +7,6 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { IDEA_STATUSES, ROLES, type AgentPatch, type AgentView, type IdeaPending, type IdeaStatus, type Role } from "../shared/types.ts";
-import { BoardStore, deleteWorkstreamBoards, migrateBoardTables } from "./boardStore.ts";
 import {
   ExperimentLogStore,
   deleteWorkstreamExperimentLogs,
@@ -58,7 +57,6 @@ export interface ReconcileOptions {
 
 /** Optional schema capabilities for moving agent links across older registry.db schemas. */
 export interface AgentLinkSchemaCaps {
-  hasSeats?: boolean;
   hasParentChanges?: boolean;
   hasDispatchWorkers?: boolean;
   coordinatorColumn?: "coordinator_id" | "orchestrator_id" | null;
@@ -206,7 +204,6 @@ const rowRegistry = new WeakMap<RegistryRow, Registry>();
 
 export class Registry {
   private readonly db: DatabaseSync;
-  readonly boards: BoardStore;
   readonly ideaLinks: IdeaLinkStore;
   readonly peerMailbox: PeerMailboxStore;
   readonly todos: TodoStore;
@@ -347,8 +344,6 @@ export class Registry {
     this.ensurePlaceColumns();
     const msgCols = (this.db.prepare("pragma table_info(messages)").all() as { name: string }[]).map((c) => c.name);
     if (!msgCols.includes("read_at")) this.db.exec("alter table messages add column read_at integer");
-    migrateBoardTables(this.db);
-    this.boards = new BoardStore(this.db);
     migrateIdeaLinkTables(this.db);
     this.ideaLinks = new IdeaLinkStore(this.db);
     migratePeerMailboxTables(this.db);
@@ -379,7 +374,7 @@ export class Registry {
     }
   }
 
-  /** Underlying SQLite handle (shared with BoardStore and migrations). */
+  /** Underlying SQLite handle (shared with stores and migrations). */
   getDatabase(): DatabaseSync {
     return this.db;
   }
@@ -462,7 +457,6 @@ export class Registry {
     if (agentId !== null) {
       if (!this.get(agentId)) throw new RegistryError(404, "unknown agent");
       if (this.workstreamOf(agentId) !== null) throw new RegistryError(409, "Main or an idea's thread cannot be the coordinator");
-      if (this.boards.findSeatByAgentId(agentId)) throw new RegistryError(409, "an advisory board seat cannot be the coordinator");
       const other = this.db.prepare("select id, name from workstreams where coordinator_id = ? and id != ?").get(agentId, wsId) as
         | { id: string; name: string }
         | undefined;
@@ -644,7 +638,6 @@ export class Registry {
    */
   static agentLinkConflicts(db: DatabaseSync, fromId: string, toId: string, caps: AgentLinkSchemaCaps = {}): string[] {
     if (fromId === toId) return [];
-    const hasSeats = caps.hasSeats ?? true;
     const hasDispatchWorkers = caps.hasDispatchWorkers ?? true;
     const { coordinatorColumn = "coordinator_id" } = caps;
     const hasIdeaLabel = caps.hasIdeaLabel ?? true;
@@ -698,15 +691,6 @@ export class Registry {
       conflicts.push(`conflicting workstream coordinator roles: ${[...distinctOrchWs].join(", ")}`);
     }
 
-    const activeSeats = hasSeats
-      ? (db
-          .prepare("select id, board_id, name from seats where agent_id in (?, ?) and active = 1")
-          .all(fromId, toId) as { id: string; board_id: string; name: string }[])
-      : [];
-    if (activeSeats.length > 1) {
-      conflicts.push(`multiple active board seats: ${activeSeats.map((s) => `${s.board_id}:${s.name}`).join(", ")}`);
-    }
-
     const fromDispatch = hasDispatchWorkers
       ? (db
           .prepare("select workstream_id, label, task, closed_at from dispatch_workers where agent_id = ?")
@@ -739,7 +723,6 @@ export class Registry {
 
     const hasOrch = orchWs.length > 0;
     const hasThreadOrMain = Boolean(fromThread || toThread || mainWs.length > 0);
-    const hasActiveSeat = activeSeats.length > 0;
     const hasActiveDispatch = Boolean(
       (fromDispatch && fromDispatch.closed_at === null) || (toDispatch && toDispatch.closed_at === null),
     );
@@ -747,26 +730,16 @@ export class Registry {
     if (hasOrch && hasThreadOrMain) {
       conflicts.push("cannot combine workstream coordinator role with workstream_threads or main role");
     }
-    if (hasOrch && hasActiveSeat) {
-      conflicts.push("cannot combine workstream coordinator role with active board seat");
-    }
     if (hasOrch && hasActiveDispatch) {
       conflicts.push("cannot combine workstream coordinator role with active dispatch worker");
     }
-    if (hasThreadOrMain && hasActiveSeat) {
-      conflicts.push("cannot combine workstream_threads or main role with active board seat");
-    }
     if (hasThreadOrMain && hasActiveDispatch) {
       conflicts.push("cannot combine workstream_threads or main role with active dispatch worker");
-    }
-    if (hasActiveSeat && hasActiveDispatch) {
-      conflicts.push("cannot combine active board seat with active dispatch worker");
     }
 
     const ideaRow = toIdea ?? fromIdea;
     if (ideaRow) {
       if (hasOrch) conflicts.push("cannot combine workstream coordinator role with agent_ideas link");
-      if (hasActiveSeat) conflicts.push("cannot combine active board seat with agent_ideas link");
       const ideaWsRow = db.prepare("select workstream_id from ideas where id = ?").get(ideaRow.idea_id) as
         | { workstream_id: string }
         | undefined;
@@ -807,7 +780,6 @@ export class Registry {
     if (conflicts.length > 0) {
       throw new RegistryError(409, `cannot merge agent links (${fromId} -> ${toId}): ${conflicts.join("; ")}`);
     }
-    const hasSeats = caps.hasSeats ?? true;
     const hasParentChanges = caps.hasParentChanges ?? true;
     const hasDispatchWorkers = caps.hasDispatchWorkers ?? true;
     const { coordinatorColumn = "coordinator_id" } = caps;
@@ -865,11 +837,6 @@ export class Registry {
 
     // 5. status_events
     db.prepare("update status_events set agent_id = ? where agent_id = ?").run(toId, fromId);
-
-    // 6. board seats (seats table)
-    if (hasSeats) {
-      db.prepare("update seats set agent_id = ? where agent_id = ?").run(toId, fromId);
-    }
 
     // 7. dispatch_workers (1:1 primary key on agent_id)
     if (hasDispatchWorkers) {
@@ -1523,7 +1490,6 @@ export class Registry {
       this.db.prepare("delete from ideas where workstream_id = ?").run(id);
       deleteWorkstreamIdeaLinks(this.db, id);
       deleteWorkstreamPeerMailbox(this.db, id);
-      deleteWorkstreamBoards(this.db, id);
       deleteWorkstreamTodos(this.db, id);
       deleteWorkstreamExperimentLogs(this.db, id);
       this.db.prepare("delete from workstream_threads where workstream_id = ?").run(id);
@@ -1541,9 +1507,6 @@ export class Registry {
     if (!this.get(agentId)) throw new RegistryError(404, "unknown agent");
     if (this.db.prepare("select id from workstreams where coordinator_id = ?").get(agentId)) {
       throw new RegistryError(409, "a coordinator cannot be Main or an idea's thread");
-    }
-    if (this.boards.findSeatByAgentId(agentId)) {
-      throw new RegistryError(409, "an advisory board seat cannot be Main or an idea's thread");
     }
     if (this.db.prepare("select 1 from dispatch_workers where agent_id = ? and closed_at is null").get(agentId)) {
       throw new RegistryError(409, "a dispatched worker cannot be Main or an idea's thread");

@@ -64,8 +64,7 @@ function resolvePlace(ctx: ActionContext, actor: AgentView): Place {
   const ideaViews = ctx.registry.listIdeas().map(
     (i) => ({ id: i.id, workstreamId: i.workstream_id, name: i.name }) as IdeaView,
   );
-  const seats = ctx.boardSeats ?? ctx.registry.boards.listAllSeatViews(ctx.agents);
-  const place = placeIndex(ctx.agents, workstreams, ideaViews, seats).of(actor);
+  const place = placeIndex(ctx.agents, workstreams, ideaViews).of(actor);
   if (place.kind === "unlinked" && actor.role === "coordinator") {
     const ws = nearestWorkstream(actor, ctx.agents, workstreams);
     if (ws && !ws.coordinatorId) return { kind: "coordinator", ws };
@@ -119,9 +118,6 @@ function revalidateSender(ctx: ActionContext, actor: AgentView, requestedFromIde
   }
   if (place.kind === "coordinator") {
     throw new RegistryError(403, "coordinators cannot use peer-send; peer-send is strictly between linked idea threads");
-  }
-  if (place.kind === "advisor") {
-    throw new RegistryError(403, "advisory board seats cannot use peer-send");
   }
   if (place.kind === "subagent") {
     throw new RegistryError(403, "subagents cannot use peer-send directly");
@@ -348,9 +344,6 @@ function resolveTargetThread(
   const targetAgentId = userRows[0]!.agent_id;
   if (ctx.registry.workstreamOf(targetAgentId) !== ws.id) {
     throw new RegistryError(409, "target thread is detached from the workstream");
-  }
-  if (ctx.registry.boards.findSeatByAgentId(targetAgentId)) {
-    throw new RegistryError(409, "target agent is an advisory board seat, not an idea thread");
   }
   const liveWs = ctx.registry.getWorkstream(ws.id);
   if (liveWs?.coordinator_id === targetAgentId) {

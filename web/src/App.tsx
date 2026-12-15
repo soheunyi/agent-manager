@@ -26,7 +26,6 @@ import { Usage } from "./Usage.tsx";
 import { RemoteHosts } from "./RemoteHosts.tsx";
 import { NotificationStatus } from "./NotificationStatus.tsx";
 import { InboxMessage } from "./InboxMessage.tsx";
-import { advisorPlaceText, advisorPlaceTitle } from "./advisoryBoardModel.ts";
 import { ago } from "./format.ts";
 import { allSessionsGroups, filterVisibleHelpers, hasReliableStatus } from "../../shared/following.ts";
 import { SHOW_SUBAGENTS_KEY } from "./subagentFold.ts";
@@ -293,12 +292,6 @@ function placeChip(p: Place): ReactNode {
       );
     case "coordinator":
       return <span className="role r-coordinator" title="The workstream's coordinator: it handles all communication">coordinator</span>;
-    case "advisor":
-      return (
-        <span className="role r-advisor" title={advisorPlaceTitle(p.seatLabel, p.seatName, p.ws.name)}>
-          {advisorPlaceText(p.seatLabel, p.seatName)}
-        </span>
-      );
     case "worker":
       return (
         <span className="idea-badge for" title="The coordinator put this worker on this idea">
@@ -625,7 +618,6 @@ export function App() {
 
   const agents = snapshot?.agents ?? [];
   const workstreams = useMemo(() => snapshot?.workstreams ?? [], [snapshot]);
-  const boardSeats = useMemo(() => snapshot?.boardSeats ?? [], [snapshot]);
   const q = query.trim();
   // All sessions (4.15): a flat list per workstream, each agent labelled by its place, then "Not linked".
   // No agent tree: the only tree is the idea tree.
@@ -636,13 +628,12 @@ export function App() {
         agents,
         workstreams,
         ideas: ideasForGroups,
-        boardSeats,
         query: q,
         showRecent,
         showHelpers: showSubagents,
         now,
       }),
-    [agents, workstreams, ideasForGroups, boardSeats, q, showRecent, showSubagents, now],
+    [agents, workstreams, ideasForGroups, q, showRecent, showSubagents, now],
   );
   const timelineAgents = useMemo(
     () => (q ? groups.flatMap((g) => g.agents) : filterVisibleHelpers(agents, showSubagents)),
@@ -688,7 +679,7 @@ export function App() {
     remove: (id: string) => wsAction(deleteWorkstream(id), "Workstream deleted; its threads are in Not linked now"),
   };
   const ideas = useMemo(() => snapshot?.ideas ?? [], [snapshot]);
-  const places = useMemo(() => placeIndex(agents, workstreams, ideas, boardSeats), [agents, workstreams, ideas, boardSeats]);
+  const places = useMemo(() => placeIndex(agents, workstreams, ideas), [agents, workstreams, ideas]);
   const rowProps = { now, collapsed, toggle, editing, setEditing, allAgents: agents, triage: snapshot?.triage, workstreams, flash, reassign, place: places.of };
 
   useEffect(() => {
@@ -955,12 +946,11 @@ export function App() {
             missing={snapshot.followedMissing ?? 0}
             unavailable={snapshot.followedUnavailable ?? []}
             renderOpen={(a) => <OpenButton agent={a} flash={flash} />}
-            renderTimeline={(list) => <Timeline agents={list} hours={hours} workstreams={workstreams} ideas={ideas} boardSeats={boardSeats} />}
+            renderTimeline={(list) => <Timeline agents={list} hours={hours} workstreams={workstreams} ideas={ideas} />}
             workstreams={workstreams}
             actions={workstreamActions}
             ideas={snapshot.ideas ?? []}
             ideaLinks={snapshot.ideaLinks ?? []}
-            boardSeats={boardSeats}
             rootFindings={snapshot.rootFindings ?? {}}
             flash={flash}
             showSubagents={showSubagents}
@@ -1033,7 +1023,7 @@ export function App() {
       {!showPhoneAccess && tab === "all" && (
       <main>
         {mode === "timeline" && snapshot && (
-          <Timeline agents={timelineAgents} hours={hours} workstreams={workstreams} ideas={ideas} boardSeats={boardSeats} />
+          <Timeline agents={timelineAgents} hours={hours} workstreams={workstreams} ideas={ideas} />
         )}
         {mode === "tree" && groups.map((g) => {
           const ws = g.ws;
@@ -1042,7 +1032,7 @@ export function App() {
               <h2
                 title={
                   ws
-                    ? "Workstream: Main, the idea threads, the coordinator, advisors, its workers and their subagents."
+                    ? "Workstream: Main, the idea threads, the coordinator, its workers and their subagents."
                     : "Agents in no workstream. Link a thread to an idea on the map, or let a coordinator assign a worker."
                 }
               >

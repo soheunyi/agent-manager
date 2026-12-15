@@ -284,7 +284,6 @@ export function findRouterTargets(ctx: RouterActionContext, req: Partial<RouterF
     agents: ctx.agents,
     workstreams,
     ideas: ctx.ideas,
-    boardSeats: ctx.boardSeats ?? [],
     workstreamId: req.workstreamId,
     transcriptHits,
     now: ctx.now(),
@@ -332,7 +331,7 @@ export async function sendRouterMessage(
 
   // 2. Revalidate live eligible destination membership & identity.
   const workstreams = ctx.workstreams ?? [];
-  const eligible = listEligibleRouterDestinations(ctx.agents, workstreams, ctx.ideas, ctx.boardSeats ?? []);
+  const eligible = listEligibleRouterDestinations(ctx.agents, workstreams, ctx.ideas);
   const dest = eligible.find((d) => d.agent.id === targetAgentId);
   if (!dest) {
     const rawAgent = ctx.agents.find((a) => a.id === targetAgentId);

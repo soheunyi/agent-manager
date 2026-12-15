@@ -77,7 +77,6 @@ Each agent has one **place** in a workstream:
 | **Idea thread** | A chat in your desktop app | Your conversation about one idea. You link it in the idea's panel. Optional. |
 | **Coordinator** | A herdr pane (tab `coordinator`) | Plans and coordinates. It starts workers, reads their results, posts findings and proposes ideas. One per workstream. It does not do the work itself. |
 | **Worker** | A herdr pane (tab `workers`) | Does one task from a brief: code, a run, a review. Up to 6 per workstream. |
-| **Advisor** (optional) | A herdr pane (tab `advisory-board`) | A seat on the workstream's advisory board: 2 or 3 advisors with different roles and models discuss a question with you. |
 
 You talk only to Main and the idea threads. They pass work to the coordinator, and the coordinator handles everything between agents. Chat threads never start or prompt workers themselves.
 
@@ -115,7 +114,6 @@ Without herdr, the page still shows your desktop chats, but there is no coordina
 - **Idea map**: the workstream in the center, ideas around it. Click an idea for its panel: description, findings, agents, **Open**, "Add a sub-idea" and **Start work on this** (sends the idea to the coordinator). Done and dropped ideas are hidden; **Show done** brings them back.
 - **All sessions**: every agent, grouped by workstream, with its place, task and status. "Not linked" lists agents in no workstream. Click a herdr agent to see its live output and send it a prompt.
 - **Timeline**: when each agent worked, needed input or was idle, over the last 1 h to 7 days.
-- **Advisory board**: the workstream's advisors, topics and discussion.
 - **Usage**: how much each provider's plan has left. The coordinator prefers providers with more left.
 - **Open** on any row brings that agent to the front: herdr focuses its pane, and desktop chats open in their app. On a stopped herdr agent, Open resumes its session.
 

@@ -1,10 +1,9 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import type { AgentView, AttentionTriageSnapshot, BoardSeatView, FollowedUnavailable, IdeaLinkView, IdeaView, PeerEdgeCountSummary, PeerHeldSummaryView, TodoSummaryView, WorkstreamView } from "../../shared/types.ts";
+import type { AgentView, AttentionTriageSnapshot, FollowedUnavailable, IdeaLinkView, IdeaView, PeerEdgeCountSummary, PeerHeldSummaryView, TodoSummaryView, WorkstreamView } from "../../shared/types.ts";
 import { IdeaMap } from "./IdeaMap.tsx";
 import { TodoMemo } from "./TodoMemo.tsx";
 import { ExperimentLogs } from "./ExperimentLogs.tsx";
 import { eligibleThreadCandidates, formatThreadOption } from "./threadCandidates.ts";
-import { AdvisoryBoard } from "./AdvisoryBoard.tsx";
 import { buildForest } from "../../shared/tree.ts";
 import type { TreeNode } from "../../shared/tree.ts";
 import {
@@ -25,7 +24,6 @@ import { partitionSubagents, SHOW_SUBAGENTS_KEY, SUBAGENT_FOLD_KEY, subagentFold
 import { WORKER_STATUS_WORD, WorkstreamWorkerList } from "./WorkerVisibility.tsx";
 
 const OPEN_KEY = "am-following-open";
-const EMPTY_SEATS: BoardSeatView[] = [];
 const EMPTY_KEYS: ReadonlySet<string> = new Set();
 
 const STATUS_WORD = WORKER_STATUS_WORD;
@@ -119,7 +117,6 @@ export interface FollowingProps {
   ideas: IdeaView[];
   /** Canonical undirected collab links (M5a). */
   ideaLinks?: IdeaLinkView[];
-  boardSeats?: BoardSeatView[];
   rootFindings: Record<string, { text: string; at: number; by: string }>;
   flash: (text: string, bad?: boolean) => void;
   /** Controlled Show subagents toggle (shared with All sessions when hosted in App). */
@@ -299,7 +296,6 @@ export function WorkstreamCard(
 ) {
   const { ws, roots, expanded, onToggle, agents, now, renderOpen, renderTimeline, actions } = props;
   const [showTimeline, setShowTimeline] = useState(false);
-  const [showBoard, setShowBoard] = useState(false);
   const [showWorkers, setShowWorkers] = useState(false);
   const [showTodos, setShowTodos] = useState(false);
   const [showLogs, setShowLogs] = useState(false);
@@ -308,11 +304,10 @@ export function WorkstreamCard(
   const todoSummary = props.todoCounts?.[ws.id];
   const [name, setName] = useState(ws.name);
   const { main, missing } = useMemo(() => workstreamBranches(ws, roots, agents), [ws, roots, agents]);
-  // Membership by place (4.15): Main, idea threads, coordinator, advisors, assigned workers and their subagents.
-  const boardSeats = props.boardSeats ?? EMPTY_SEATS;
+  // Membership by place (4.15): Main, idea threads, coordinator, assigned workers and their subagents.
   const places = useMemo(
-    () => placeIndex(agents, props.workstreams, props.ideas, boardSeats),
-    [agents, props.workstreams, props.ideas, boardSeats],
+    () => placeIndex(agents, props.workstreams, props.ideas),
+    [agents, props.workstreams, props.ideas],
   );
   const members = useMemo(() => places.members(ws.id), [places, ws.id]);
   const visibleMembers = useMemo(
@@ -322,9 +317,8 @@ export function WorkstreamCard(
   const mainCandidates = useMemo(() => {
     if (ws.mainId) return [];
     const linked = new Set(props.workstreams.flatMap(w => w.threadIds));
-    return eligibleThreadCandidates(null, null, ws, agents.filter(a => !linked.has(a.id)), boardSeats, props.workstreams);
-  }, [ws, agents, boardSeats, props.workstreams]);
-  const hasAdvisors = boardSeats.some((s) => s.workstreamId === ws.id && s.active);
+    return eligibleThreadCandidates(null, null, ws, agents.filter(a => !linked.has(a.id)), props.workstreams);
+  }, [ws, agents, props.workstreams]);
   const memberForest = useMemo(() => buildForest(visibleMembers, {
     compare: workstreamOrder(places),
     // Native subagents retain their folds. Named workstream rows sort independently of legacy parent links.
@@ -487,9 +481,6 @@ export function WorkstreamCard(
               >
                 {copyingHandoff ? "Copying…" : "Copy Main handoff"}
               </button>
-              <button type="button" className="link" aria-pressed={showBoard} onClick={() => setShowBoard((v) => !v)}>
-                {showBoard ? "Hide board" : "Advisory board"}
-              </button>
               <button type="button" className="link" aria-pressed={showLogs} onClick={() => setShowLogs((v) => !v)}>
                 {showLogs ? "Hide logs" : "Experiment logs"}
               </button>
@@ -517,7 +508,6 @@ export function WorkstreamCard(
               </button>
             </span>
           </div>
-          {showBoard && <AdvisoryBoard ws={ws} agents={agents} now={now} flash={props.flash} renderOpen={renderOpen} />}
           {showLogs && (
             <ExperimentLogs
               ws={ws}
@@ -533,7 +523,6 @@ export function WorkstreamCard(
             rootFinding={props.rootFindings[ws.id] ?? null}
             members={members}
             allAgents={agents}
-            boardSeats={boardSeats}
             workstreams={props.workstreams}
             triage={props.triage}
             now={now}
@@ -560,7 +549,7 @@ export function WorkstreamCard(
           )}
           {behind > 0 && (
             <p className="empty small">
-              {behind} agent{behind === 1 ? "" : "s"} working behind the scenes ({hasAdvisors ? "coordinator, advisors and workers" : "coordinator and workers"}); see All sessions.
+              {behind} agent{behind === 1 ? "" : "s"} working behind the scenes (coordinator and workers); see All sessions.
             </p>
           )}
           {missing > 0 && <p className="empty small">{missing} thread{missing === 1 ? " is" : "s are"} not in the snapshot now.</p>}
@@ -590,15 +579,14 @@ export function Following(props: FollowingProps) {
   const visibleAgents = useMemo(() => filterVisibleHelpers(agents, showSubagents), [agents, showSubagents]);
   const forest = useMemo(() => buildForest(visibleAgents), [visibleAgents]);
   const members = useMemo(() => new Set(workstreams.flatMap((w) => w.threadIds)), [workstreams]);
-  const boardSeats = props.boardSeats ?? EMPTY_SEATS;
   const shownWorkstreams = useMemo(
     () =>
       workstreams.filter((w) => {
         if (!query || w.name.toLowerCase().includes(query.toLowerCase())) return true;
-        const wsMembers = placeIndex(agents, props.workstreams, props.ideas, boardSeats).members(w.id);
+        const wsMembers = placeIndex(agents, props.workstreams, props.ideas).members(w.id);
         return filterVisibleHelpers(wsMembers, showSubagents).some((a) => matchesQuery(a, query));
       }),
-    [workstreams, props.ideas, boardSeats, agents, query, showSubagents],
+    [workstreams, props.ideas, agents, query, showSubagents],
   );
   const suggested = useMemo(
     () => suggestions(visibleAgents).filter((a) => !members.has(a.id) && matchesQuery(a, query)),

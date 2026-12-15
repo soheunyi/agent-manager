@@ -1,4 +1,4 @@
-import type { AgentView, BoardSeatView, WorkstreamView } from "../../shared/types.ts";
+import type { AgentView, WorkstreamView } from "../../shared/types.ts";
 import { isHiddenHelper } from "../../shared/following.ts";
 
 export const APP_SOURCES = new Set(["claude-app", "codex-app", "agy-app"]);
@@ -7,19 +7,16 @@ export const THREAD_HERDR_KINDS = new Set(["claude", "codex", "agy"]);
 /**
  * Threads eligible for "Set idea agent" (`nodeIdeaId !== null`) or "Change Main" (`nodeIdeaId === null`):
  * desktop-app threads plus live herdr Claude, Codex and agy agents (excluding current, Main, coordinator,
- * executors, active advisory board seats, and — for Main — agents already linked to an idea).
+ * executors, and — for Main — agents already linked to an idea).
  */
 export function eligibleThreadCandidates(
   nodeIdeaId: string | null,
   currentAgentId: string | null,
   ws: WorkstreamView,
   agents: readonly AgentView[],
-  boardSeats: readonly BoardSeatView[] = [],
   workstreams: readonly WorkstreamView[] = [ws],
 ): AgentView[] {
   const coordinatorIds = new Set(workstreams.map((w) => w.coordinatorId).filter((x): x is string => Boolean(x)));
-  const seatAgentIds = new Set(boardSeats.filter((s) => s.active && s.agentId).map((s) => s.agentId!));
-  const seatPaneIds = new Set(boardSeats.filter((s) => s.active && !s.agentId && s.paneId).map((s) => s.paneId!));
   const candidates = agents
     .filter((a) => {
       if (!a.id) return false;
@@ -30,7 +27,6 @@ export function eligibleThreadCandidates(
       if (!isApp && !isEligibleHerdr) return false;
       if (a.id === currentAgentId || a.id === ws.mainId || a.id === ws.coordinatorId || coordinatorIds.has(a.id)) return false;
       if (a.role === "executor" || a.role === "coordinator") return false;
-      if (seatAgentIds.has(a.id) || (a.herdr?.paneId && seatPaneIds.has(a.herdr.paneId))) return false;
       if (nodeIdeaId === null && a.ideaId) return false;
       return true;
     })

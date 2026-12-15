@@ -1,10 +1,9 @@
 // Native TypeScript EN/KO deterministic router scoring & Korean particle stripping for M2b.
-// Scores ONLY eligible linked AM destinations (never workers, board advisors, unlinked, or stopped agents).
+// Scores ONLY eligible linked AM destinations (never workers, unlinked, or stopped agents).
 
 import { placeIndex } from "./places.ts";
 import type {
   AgentView,
-  BoardSeatView,
   IdeaView,
   RouterCandidateView,
   RouterFindResponse,
@@ -148,16 +147,15 @@ export interface EligibleDestination {
  * Collects ONLY eligible linked AM destinations:
  * - Workstream Main thread, top-level workstream threads, and idea-linked user threads.
  * - Explicitly EXCLUDES workers (`role === "executor"` or `place.kind === "worker"`),
- *   coordinators, advisory board seats, unlinked/hidden agents, and stopped agents.
+ *   coordinators, unlinked/hidden agents, and stopped agents.
  */
 export function listEligibleRouterDestinations(
   agents: readonly AgentView[],
   workstreams: readonly WorkstreamView[],
   ideas: readonly IdeaView[],
-  boardSeats: readonly BoardSeatView[] = [],
   workstreamFilter?: string,
 ): EligibleDestination[] {
-  const places = placeIndex([...agents], [...workstreams], [...ideas], [...boardSeats]);
+  const places = placeIndex([...agents], [...workstreams], [...ideas]);
   const ideaById = new Map(ideas.map((i) => [i.id, i]));
   const out: EligibleDestination[] = [];
 
@@ -227,7 +225,6 @@ export function scoreRouterCandidates(input: {
   agents: readonly AgentView[];
   workstreams: readonly WorkstreamView[];
   ideas: readonly IdeaView[];
-  boardSeats?: readonly BoardSeatView[];
   workstreamId?: string;
   transcriptHits?: readonly TranscriptSearchHit[];
   now?: number;
@@ -244,7 +241,6 @@ export function scoreRouterCandidates(input: {
     input.agents,
     input.workstreams,
     input.ideas,
-    input.boardSeats ?? [],
     input.workstreamId,
   );
   if (eligible.length === 0) {

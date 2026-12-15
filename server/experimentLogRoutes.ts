@@ -9,7 +9,6 @@
 import type http from "node:http";
 import type {
   AgentView,
-  BoardSeatView,
   IdeaView,
   RegisterExperimentLogRequest,
   RemoteHostsConfig,
@@ -43,7 +42,6 @@ export interface ExperimentLogRouteContext {
     agents: AgentView[];
     workstreams: WorkstreamView[];
     ideas?: IdeaView[];
-    boardSeats?: BoardSeatView[];
   };
   sendJson: (res: http.ServerResponse, status: number, body: unknown) => void;
   readJson: (req: http.IncomingMessage) => Promise<unknown>;
@@ -113,8 +111,7 @@ export function verifyActorWorkstreamMembership(
     ctx.registry.listIdeas().map(
       (i) => ({ id: i.id, workstreamId: i.workstream_id, name: i.name }) as IdeaView,
     );
-  const seats = snap.boardSeats ?? ctx.registry.boards.listAllSeatViews(snap.agents);
-  let place: Place = placeIndex(snap.agents, snap.workstreams, ideas, seats).of(agent);
+  let place: Place = placeIndex(snap.agents, snap.workstreams, ideas).of(agent);
   if (place.kind === "unlinked" && agent.role === "coordinator") {
     const ws = nearestWorkstream(agent, snap.agents, snap.workstreams);
     if (ws && !ws.coordinatorId) place = { kind: "coordinator", ws };
@@ -122,9 +119,6 @@ export function verifyActorWorkstreamMembership(
 
   if (place.kind === "unlinked") {
     throw new RegistryError(403, "actor is not in any workstream");
-  }
-  if (place.kind === "advisor") {
-    throw new RegistryError(403, "advisory board seats cannot register or read experiment logs");
   }
   if (place.kind === "subagent") {
     throw new RegistryError(403, "subagents cannot register or read experiment logs directly");

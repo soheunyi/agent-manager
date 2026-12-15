@@ -2,13 +2,12 @@
 // coordinator. Replaces roles and "reports to" for display and membership; there is no agent tree.
 // Pure, so it is unit-tested.
 
-import type { AgentView, BoardSeatView, IdeaView, ParentSource, WorkstreamView } from "./types.ts";
+import type { AgentView, IdeaView, ParentSource, WorkstreamView } from "./types.ts";
 
 export type Place =
   | { kind: "main"; ws: WorkstreamView }
   | { kind: "idea"; ws: WorkstreamView; idea: string | null }
   | { kind: "coordinator"; ws: WorkstreamView }
-  | { kind: "advisor"; ws: WorkstreamView; seatId: string; seatName: string; seatLabel: string }
   | { kind: "worker"; ws: WorkstreamView; idea: string | null; label: string | null }
   | { kind: "subagent"; ws: WorkstreamView | null; parent: AgentView }
   | { kind: "unlinked" };
@@ -18,7 +17,7 @@ const NATIVE: ReadonlySet<ParentSource> = new Set(["claude-subagent", "codex-spa
 
 export interface PlaceIndex {
   of: (a: AgentView) => Place;
-  /** Agents of a workstream: Main, idea threads, coordinator, advisors, assigned workers, their native subagents. */
+  /** Agents of a workstream: Main, idea threads, coordinator, assigned workers, their native subagents. */
   members: (wsId: string) => AgentView[];
 }
 
@@ -26,13 +25,10 @@ export function placeIndex(
   agents: AgentView[],
   workstreams: WorkstreamView[],
   ideas: IdeaView[],
-  boardSeats: BoardSeatView[] = [],
 ): PlaceIndex {
   const byKey = new Map(agents.map((a) => [a.key, a]));
   const ideaById = new Map(ideas.map((i) => [i.id, i]));
   const wsById = new Map(workstreams.map((w) => [w.id, w]));
-  const seatByAgent = new Map(boardSeats.filter((s) => s.active && s.agentId).map((s) => [s.agentId!, s]));
-  const seatByPane = new Map(boardSeats.filter((s) => s.active && !s.agentId && s.paneId).map((s) => [s.paneId!, s]));
   const cache = new Map<string, Place>();
 
   const direct = (a: AgentView): Place | null => {
@@ -43,11 +39,6 @@ export function placeIndex(
     }
     for (const ws of workstreams) {
       if (ws.threadIds.includes(a.id)) return { kind: "idea", ws, idea: a.ideaId ? (ideaById.get(a.ideaId)?.name ?? null) : null };
-    }
-    const seat = seatByAgent.get(a.id) ?? (a.herdr?.paneId ? seatByPane.get(a.herdr.paneId) : undefined);
-    if (seat) {
-      const ws = wsById.get(seat.workstreamId);
-      if (ws) return { kind: "advisor", ws, seatId: seat.id, seatName: seat.name, seatLabel: seat.label };
     }
     if (a.ideaId) {
       const idea = ideaById.get(a.ideaId);

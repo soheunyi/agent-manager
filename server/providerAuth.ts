@@ -66,7 +66,7 @@ function successfulProviderMessage(provider: TranscriptProvider, record: Record<
     String(payload.item.type).toLowerCase() === "agentmessage");
 }
 
-type PlacesSnapshot = Pick<Snapshot, "agents" | "workstreams" | "ideas" | "boardSeats">;
+type PlacesSnapshot = Pick<Snapshot, "agents" | "workstreams" | "ideas">;
 
 // Only registry-finalized worker identities can own transcript outcomes. A Codex
 // pane's raw daemon hook may carry a different pane's thread ID.
@@ -133,7 +133,7 @@ export class WorkerAuthEvidence {
   }
 
   usage(s: PlacesSnapshot, readings: ProviderUsage[], now: number): ProviderUsage[] {
-    const places = placeIndex(s.agents, s.workstreams ?? [], s.ideas ?? [], s.boardSeats ?? []);
+    const places = placeIndex(s.agents, s.workstreams ?? [], s.ideas ?? []);
     const sources = new Map<string, WorkerOrigin>();
     const owners = new Map<string, string | null>();
     for (const agent of s.agents) {

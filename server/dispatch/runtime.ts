@@ -198,13 +198,13 @@ export class DispatchRuntime {
     const ws = (s.workstreams ?? []).find((w) => w.id === wsId);
     const main = ws?.mainId ? s.agents.find((a) => a.id === ws.mainId) : undefined;
     if (main?.projects[0]) return main.projects[0];
-    const places = placeIndex(s.agents, s.workstreams ?? [], s.ideas ?? [], s.boardSeats ?? []);
+    const places = placeIndex(s.agents, s.workstreams ?? [], s.ideas ?? []);
     return places.members(wsId).find((a) => a.projects[0])?.projects[0] ?? null;
   }
 
   private workstreamWorkspace(s: Snapshot, wsId: string): { workspaceId: string | null; workspaceName: string | null } {
     const ws = (s.workstreams ?? []).find((w) => w.id === wsId);
-    const places = placeIndex(s.agents, s.workstreams ?? [], s.ideas ?? [], s.boardSeats ?? []);
+    const places = placeIndex(s.agents, s.workstreams ?? [], s.ideas ?? []);
     const workspaceId = mainWorkspace(places.members(wsId)) ?? this.wsWorkspaceIds.get(wsId) ?? null;
     return { workspaceId, workspaceName: ws?.name ?? null };
   }
@@ -654,7 +654,7 @@ export class DispatchRuntime {
         this.deps.registry.setAgentIdea(agent.id, input.ideaId, actorId, now, input.label);
 
         // Retire stopped twins with the same (workstream, idea, label).
-        const places = placeIndex(snap.agents, snap.workstreams ?? [], snap.ideas ?? [], snap.boardSeats ?? []);
+        const places = placeIndex(snap.agents, snap.workstreams ?? [], snap.ideas ?? []);
         for (const a of snap.agents) {
           if (!a.stopped || !a.id || a.id === agent.id || a.ideaLabel !== input.label) continue;
           const p = places.of(a);
@@ -1206,7 +1206,7 @@ export class DispatchRuntime {
     const dr = this.findDispatchReg();
     const dispatchedIds = new Set(dr ? dr.dispatchedWorkers().filter((r) => r.closed_at == null).map((r) => r.agent_id) : []);
     const wsList = s.workstreams ?? [];
-    const places = placeIndex(s.agents, wsList, s.ideas ?? [], s.boardSeats ?? []);
+    const places = placeIndex(s.agents, wsList, s.ideas ?? []);
     const workerTabs = tabs.filter((t) => t.label === WORKERS_TAB_LABEL);
     if (workerTabs.length === 0) return [];
     const now = this.now();
@@ -1237,7 +1237,7 @@ export class DispatchRuntime {
         if (this.inFlightPanes.has(paneId) || reservedPanes.has(paneId)) continue;
         if (ws.coordinatorId === a.id) continue;
         const pKind = places.of(a).kind;
-        if (pKind === "main" || pKind === "idea" || pKind === "advisor") continue;
+        if (pKind === "main" || pKind === "idea") continue;
 
         const alertKey = `${ws.id}:${a.id || paneId}`;
         if (this.handStartedTabAlerted.has(alertKey)) continue;

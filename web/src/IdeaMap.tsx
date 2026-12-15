@@ -20,7 +20,7 @@ import {
 import { collabArcPath, eligibleCollabTargets, visibleCollabLinks } from "./ideaLinksLayout.ts";
 import { BaseEdge, Controls, EdgeLabelRenderer, Handle, Position, ReactFlow, type Edge, type EdgeProps, type Node as FlowNode, type NodeProps, type ReactFlowInstance } from "@xyflow/react";
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
-import { IDEA_STATUSES, type AgentView, type AttentionTriageSnapshot, type BoardSeatView, type FindingView, type IdeaDetail, type IdeaLinkStatus, type IdeaLinkView, type IdeaView, type MessageView, type PeerEdgeCountSummary, type PeerHeldSummaryView, type WorkstreamView } from "../../shared/types.ts";
+import { IDEA_STATUSES, type AgentView, type AttentionTriageSnapshot, type FindingView, type IdeaDetail, type IdeaLinkStatus, type IdeaLinkView, type IdeaView, type MessageView, type PeerEdgeCountSummary, type PeerHeldSummaryView, type WorkstreamView } from "../../shared/types.ts";
 import { isHiddenHelper } from "../../shared/following.ts";
 import { resolveExplicitTranscriptSession } from "../../shared/triage.ts";
 import { resolveAgentDot } from "../../shared/statusDot.ts";
@@ -78,7 +78,6 @@ export interface IdeaMapProps {
   /** Agents of this workstream (threads and everything below them). */
   members: AgentView[];
   allAgents: AgentView[];
-  boardSeats?: BoardSeatView[];
   /** All workstreams, so no workstream's coordinator is offered as a thread. */
   workstreams?: WorkstreamView[];
   triage?: AttentionTriageSnapshot;
@@ -991,10 +990,10 @@ function IdeaPanel({
   onClose: () => void;
 }) {
   const { props, run } = useContext(Ctx)!;
-  const { allAgents, boardSeats, now, renderOpen, workstreams, ws } = props;
+  const { allAgents, now, renderOpen, workstreams, ws } = props;
   const idea = node.idea;
   const agent = ideaAgent(node, ws, allAgents);
-  const threads = eligibleThreadCandidates(idea?.id ?? null, agent?.id ?? null, ws, allAgents, boardSeats, workstreams);
+  const threads = eligibleThreadCandidates(idea?.id ?? null, agent?.id ?? null, ws, allAgents, workstreams);
   const [findings, setFindings] = useState<FindingView[] | null>(null);
   const [detail, setDetail] = useState<IdeaDetail | null>(null);
   useEffect(() => {

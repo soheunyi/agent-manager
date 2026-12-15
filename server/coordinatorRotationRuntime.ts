@@ -111,7 +111,7 @@ export function createCoordinatorRotationRuntime(deps: CoordinatorRotationRuntim
   const nextFailoverProbe = new Map<string, { coordinatorId: string; at: number }>();
   const pause = deps.pause ?? (() => new Promise<void>((resolve) => setTimeout(resolve, 500)));
   const placesOf = (snap: Snapshot): PlaceIndex =>
-    deps.places ? deps.places() : placeIndex(snap.agents, snap.workstreams ?? [], snap.ideas ?? [], snap.boardSeats ?? []);
+    deps.places ? deps.places() : placeIndex(snap.agents, snap.workstreams ?? [], snap.ideas ?? []);
 
   async function restoreAfterFailedRotation(wsId: string, previous: CoordinatorSession): Promise<string> {
     const { kind, sid } = previous;

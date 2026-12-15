@@ -2,7 +2,7 @@
 // Delivery reuses herdr (agent.prompt), one attempt, no other route. The tree changes only on an
 // explicit, delivered handoff; a failed delivery is logged and the old parent stays.
 
-import type { AgentView, BoardSeatView, HandoffRequest, IdeaView, ProviderUsage, SendRequest, TaskRequest, WorkstreamView } from "../shared/types.ts";
+import type { AgentView, HandoffRequest, IdeaView, ProviderUsage, SendRequest, TaskRequest, WorkstreamView } from "../shared/types.ts";
 import { dropSuperseded, nearestWorkstream, coordinatorOf, workstreamMembers } from "../shared/following.ts";
 import { placeIndex } from "../shared/places.ts";
 import { CODEX_THREAD_PREFIX, resolveCodexThread } from "./codexThreads.ts";
@@ -54,8 +54,6 @@ export interface ActionContext {
   liveAgentSession?: (paneId: string) => Promise<string | null>;
   /** Workstreams in the current snapshot (for the idea map). */
   workstreams?: WorkstreamView[];
-  /** Advisory board seats in the current snapshot (for advisor place checks). */
-  boardSeats?: BoardSeatView[];
   /** Live-snapshot-scoped pane ID -> launch argv/command map for op:"health" resume matching. */
   launchArgsByPane?: ReadonlyMap<string, string | readonly string[]>;
   /**
@@ -469,8 +467,7 @@ export function reachOf(a: AgentView): Reach {
 /** Places for the action context (ideas read from the registry). */
 function contextPlaces(ctx: ActionContext) {
   const ideas = ctx.registry.listIdeas().map((i) => ({ id: i.id, workstreamId: i.workstream_id, name: i.name }) as IdeaView);
-  const seats = ctx.boardSeats ?? ctx.registry.boards.listAllSeatViews(ctx.agents);
-  return placeIndex(ctx.agents, ctx.workstreams ?? [], ideas, seats);
+  return placeIndex(ctx.agents, ctx.workstreams ?? [], ideas);
 }
 
 /**
@@ -710,8 +707,8 @@ export function ideaAction(ctx: ActionContext, body: Partial<IdeaRequest>): unkn
       const agent = need(body.agent, ctx.agents, "agent");
       // Workers only: not Main, an idea's thread or a coordinator, and not a worker of another workstream.
       const place = contextPlaces(ctx).of(agent);
-      if (place.kind === "main" || place.kind === "idea" || place.kind === "coordinator" || place.kind === "advisor") {
-        throw new RegistryError(403, "that agent is a thread, advisor or coordinator, not a worker");
+      if (place.kind === "main" || place.kind === "idea" || place.kind === "coordinator") {
+        throw new RegistryError(403, "that agent is a thread or coordinator, not a worker");
       }
       if (place.kind === "worker" && place.ws.id !== ws.id) throw new RegistryError(403, "that agent works for another workstream");
       const label = typeof body.label === "string" ? body.label : null;
