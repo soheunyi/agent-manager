@@ -14,23 +14,25 @@ from pathlib import Path
 def interval(events, assigned, until, closed):
     """Measure only the first observed working spell. Never bridge an unknown state."""
     start = previous = None
+    outcome = None
     for at, status in events:
+        # Later rows can invalidate the clock even after the first spell or cutoff.
         if type(at) is not int or (previous is not None and at <= previous):
             return "ambiguous", None
         previous = at
-        # Validate order before clipping. Even after the upper bound, a later
-        # row may jump back into the window and make the interval ambiguous.
-        if at < assigned or at >= until or (closed is not None and at > closed):
+        if outcome is not None or at < assigned or at >= until or (closed is not None and at > closed):
             continue
         if status in ("stopped", "blocked"):
-            return status, None
-        if status == "working":
+            outcome = (status, None)
+        elif status == "working":
             if start is None:
                 start = at
         elif start is not None and status in ("done", "idle"):
-            return "observed", at - start
+            outcome = ("observed", at - start)
         else:
-            return "ambiguous", None
+            outcome = ("ambiguous", None)
+    if outcome is not None:
+        return outcome
     return ("unfinished" if start is not None else "unobserved"), None
 
 

@@ -147,3 +147,42 @@ it("uses known Herdr kinds only for null products and never echoes unknown value
     codex: 1, claude: 2, "agy-cli": 2, unavailable: 4,
   });
 });
+
+it.each(["150", "120", "NULL", "'bad'", "160.5"])(
+  "rejects timestamp %s after an observed, blocked or stopped outcome",
+  (at) => {
+    const { path } = fixture(`
+      INSERT INTO dispatch_workers VALUES ('b','ws',100,NULL),('c','ws',100,NULL),('d','ws',100,140);
+      INSERT INTO status_events VALUES
+        ('b',110,'working'),('b',140,'idle'),('b',150,'working'),('b',${at},'done'),
+        ('c',110,'blocked'),('c',150,'working'),('c',${at},'done'),
+        ('d',110,'stopped'),('d',150,'working'),('d',${at},'done');
+    `);
+    expect(JSON.parse(run(path).stdout)).toMatchObject({
+      coverage: { ambiguous: 3, observed: 0, blocked: 0, stopped: 0 },
+      observedWorkingMs: { n: 0, total: null },
+    });
+  },
+);
+
+it("preserves the first outcome when later spells are ordered, even beyond the cutoff", () => {
+  const { path } = fixture(`
+    INSERT INTO dispatch_workers VALUES ('b','ws',100,NULL),('c','ws',100,NULL),('d','ws',100,NULL);
+    INSERT INTO status_events VALUES
+      ('b',110,'working'),('b',140,'done'),('b',150,'working'),('b',800,'idle'),
+      ('c',110,'blocked'),('c',150,'working'),('c',700,'done'),
+      ('d',110,'stopped'),('d',150,'working'),('d',1000,'idle');
+  `);
+  expect(JSON.parse(run(path).stdout)).toMatchObject({
+    coverage: { ambiguous: 0, observed: 1, blocked: 1, stopped: 1 },
+    observedWorkingMs: { n: 1, total: 30 },
+  });
+});
+
+it("detects a reversal back into a completed interval after the window ends", () => {
+  const { path } = fixture(`
+    INSERT INTO dispatch_workers VALUES ('b','ws',100,NULL);
+    INSERT INTO status_events VALUES ('b',110,'working'),('b',150,'done'),('b',1100,'working'),('b',130,'idle');
+  `);
+  expect(JSON.parse(run(path).stdout).coverage.ambiguous).toBe(1);
+});
