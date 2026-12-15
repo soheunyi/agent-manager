@@ -2,9 +2,9 @@ import { randomBytes } from "node:crypto";
 
 // Stable IDs and autocomplete hints let password managers identify the fields.
 // Neither input has a name. Native form submission is also blocked by CSP.
-export function phoneSignInPage(mode: "status" | "control" = "status") {
+export function phoneSignInPage(mode: "status" | "control" | "access-needed" = "status") {
   const nonce = randomBytes(18).toString("base64");
-  const control = mode === "control";
+  const control = mode !== "status";
   const path = control ? "/phone/control/" : "/phone/";
   return {
     policy: `default-src 'none'; connect-src 'self'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
@@ -38,9 +38,11 @@ footer {font-size:.88rem;text-align:center;color:#546b7a;margin:1rem auto}
 <header><svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="1.8" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="3"/><path d="M8 21h8M12 17v4M6 10h3l2-4 3 8 2-4h2"/></svg>Agent Manager</header>
 <section>
 <h1>${control ? "Laptop Control" : "Phone status"}</h1>
-<p>${control ? "Sign in to view and control your connected machines." : "Sign in to view your read-only dashboard."}</p>
+<p>${mode === "access-needed" ? "Machine access is unavailable. Sign in with a credential that has access, or check your grant on the hub." :
+    control ? "Sign in to view and control your connected machines." : "Sign in to view your read-only dashboard."}</p>
 <form id="phone-sign-in" autocomplete="on">
-<input type="hidden" id="phone-account" autocomplete="username" value="Agent Manager">
+<label for="phone-account">Username for AutoFill</label>
+<input type="text" id="phone-account" autocomplete="username" value="Agent Manager" autocapitalize="none" spellcheck="false" enterkeyhint="next">
 <label for="phone-credential">Phone credential</label>
 <input id="phone-credential" type="password" autocomplete="current-password" autocapitalize="none" spellcheck="false" enterkeyhint="go" placeholder="Use AutoFill or paste" required>
 <button type="submit">Sign in</button>

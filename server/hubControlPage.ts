@@ -117,8 +117,8 @@ async function refresh() {
   main.replaceChildren();
   try {
     const response = await fetch(root + "status",{redirect:"error",cache:"no-store"});
-    if (response.status === 401) {
-      statusLine.textContent = "Session expired. ";
+    if (response.status === 401 || response.status === 403) {
+      statusLine.textContent = response.status === 401 ? "Session expired. " : "Check your machine access. ";
       add(statusLine,"a","Sign in again").href = root;
       return;
     }

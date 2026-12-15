@@ -92,17 +92,24 @@ export function createHubControl(config: PhoneProjectionConfig, phones: PhoneCre
       // An existing cookie can open the page but cannot renew itself.
       const token = extractPhoneTokenFromHeaders(signIn ? { authorization: req.headers.authorization } : req.headers);
       const phone = phones.verify(token);
+      const browser = req.url === root && !signIn && req.headers.accept?.includes("text/html");
+      function showSignIn(status: 401 | 403) {
+        const page = phoneSignInPage(status === 403 ? "access-needed" : "control");
+        res.writeHead(status, { "content-type": "text/html; charset=utf-8", "content-security-policy": page.policy });
+        res.end(page.html);
+      }
       if (!phone || !token) {
-        if (req.url === root && !signIn && req.headers.accept?.includes("text/html")) {
-          const page = phoneSignInPage("control");
-          res.writeHead(401, { "content-type": "text/html; charset=utf-8", "content-security-policy": page.policy });
-          res.end(page.html);
-          return;
-        }
+        if (browser) return showSignIn(401);
         return reply(401, { error: "Sign in on the control page." });
       }
-      // view rejects credentials without a current machine grant.
-      const hosts = store.view(phone.id);
+      // A valid read-only cookie can outlive a machine grant. Let the user
+      // switch credentials without clearing the read-only session.
+      let hosts;
+      try { hosts = store.view(phone.id); }
+      catch (err) {
+        if (browser) return showSignIn(403);
+        throw err;
+      }
       if (signIn) {
         res.writeHead(204, { "set-cookie": formatPhoneAuthCookie(token) });
         res.end();

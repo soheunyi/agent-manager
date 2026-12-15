@@ -35,7 +35,10 @@ Both endpoints require the configured login identity and exact host.
 Bookmark `https://<hub-dns>:8443/phone/control/` as **Laptop Control**.
 A browser without a valid session sees the sign-in form there. On iPhone,
 save an entry in Passwords with that website, the username `Agent Manager`
-and the phone credential as its password. The username is just a label.
+and the phone credential as its password. The visible username is a label
+for AutoFill and is never sent to the hub. If the machine grant is revoked,
+the bookmark lets you sign in with another credential. Your read-only session
+remains valid until it expires or the credential is revoked.
 Tap the credential field, choose the saved entry and tap **Sign in**.
 The credential is shown only at issuance. Never put it in a bookmark or URL.
 
