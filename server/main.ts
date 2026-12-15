@@ -77,6 +77,7 @@ import { readAgyAppConversations } from "./sources/agyApp.ts";
 import { createAgyCliReader, enrichAgyCliViews } from "./sources/agyCli.ts";
 import { readClaudeSubagents, subagentSessionIds } from "./sources/claudeSubagents.ts";
 import { loadOrCreateToken, tokenFromRequest, tokenMatches } from "./auth.ts";
+import { reserveServiceProfile } from "./registryWriter.ts";
 import { Registry, RegistryError, REGISTRY_FILE, applyRegistry, type MessageRow, type RegistryRow } from "./registry.ts";
 import { mirrorPlan, tokenAdoptions } from "./mirror.ts";
 import { mainWorkspace, openAgyChat, openOnMac, openTarget, raiseHerdrTerminal, coordinatorReviveArgs, resumeStopped, snapshotOpenTarget, type WorkstreamPlace } from "./open.ts";
@@ -143,6 +144,9 @@ const MAX_PROMPT_CHARS = 20_000;
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const WEB_DIR = path.join(ROOT, "dist", "web");
 
+// Reserve before token creation, registry migrations, watchers or dispatch.
+const profile = reserveServiceProfile();
+process.once("exit", () => profile.close());
 const token = loadOrCreateToken();
 const watcher = new HerdrWatcher(HERDR_SOCKET);
 const retentionDaysEnv = process.env.AM_TRANSCRIPT_RETENTION_DAYS;

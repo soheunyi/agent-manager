@@ -514,6 +514,55 @@ the original backup into a new directory with the restore command above for
 a single-machine copy. Later observations remain in later generations. There
 is no in-place downgrade, service startup change or live migration.
 
+## Suspend the source before a registry cutover
+
+One local service may run per Agent Manager profile. It reserves
+`~/.config/agent-manager/writer/authority.db` before creating a token,
+starting the registry or dispatching work. Another port or registry path
+in the same profile shares that reservation. On exit the process lock
+expires. A committed suspension survives restart and prevents local startup.
+Keep the private writer directory with the profile. Never delete its files
+to clear a busy, damaged or suspended state.
+
+Rehearse on a **disposable home with synthetic data**. A live transition
+requires separate authorization. Use a local filesystem, a private config
+directory, a stopped default registry and Node with SQLite serialization.
+First stop and reconcile all workers, pending side effects and older
+service versions. The lock coordinates upgraded servers only. Preserve
+the original and a verified offline backup before proceeding.
+
+The source must be an independent, private, clean DELETE-journal copy in
+the disposable profile. Do not use a WAL file or remove any sidecars.
+The profile and database must be on one volume. Set `lab` to the absolute
+path of this disposable home. Leave `AM_REGISTRY` unset. Use the matching
+single-machine backup directory and its separately retained digest.
+
+```sh
+HOME="$lab" node scripts/hub-machine-registry.ts hold-source "$backup" --sha256 "$digest" "$lab"
+HOME="$lab" node scripts/hub-machine-registry.ts source-status
+```
+
+The first command changes the source in the lab. It compares the source
+to the verified backup, including row order and text bytes. One SQLite
+transaction records a fresh hold ID in both databases and blocks row
+inserts, updates and deletes in the source. Keep the receipt. After a
+lost response, inspect the hold with `source-status` before retrying.
+The status command checks the profile only. A busy or missing profile
+is an error. Reconcile any error with the original files before proceeding.
+
+A hold grants no destination rights. To abandon preparation **before any
+activation**, use the exact hold ID and the same verified backup.
+
+```sh
+HOME="$lab" node scripts/hub-machine-registry.ts cancel-source "$backup" --sha256 "$digest" "$lab" "$hold_id"
+```
+
+Cancellation checks the guards and original state in the same transaction
+that removes the hold. It preserves the existing database and its rows.
+It cannot roll back work accepted at a destination. Schema edits, file
+replacement, other profiles using separate copies and external processes
+need separate controls. Do not enable a new writer with these commands.
+
 ## Pair a populated laptop and a standalone hub offline
 
 Use two separately verified, unsynced generation-zero images made from
