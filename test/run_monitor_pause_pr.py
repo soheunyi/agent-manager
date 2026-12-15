@@ -100,6 +100,9 @@ class RunMonitorPausePrTests(unittest.TestCase):
         )
 
     def manager(self, path, payload=None):
+        if path == "snapshot":
+            return {"workstreams": getattr(self, "workstreams", [
+                dict(id="ws-1", name="Agent Manager", mainId="main", coordinatorId="coord")])}
         if path.startswith("whoami?"):
             qs = parse_qs(path.split("?", 1)[1])
             ref = (qs.get("agent") or [None])[0]
@@ -660,6 +663,77 @@ class RunMonitorPausePrTests(unittest.TestCase):
         dispatches_4_before = len(self.dispatches_for(4))
         self.cli("wake", "--actor", "coord")
         self.assertEqual(len(self.dispatches_for(4)), dispatches_4_before)
+        self.cli("recover", "4", A)
+        self.cli("wake", "--actor", "coord")
+        self.assertEqual(sum(review.marker(A) in c["body"] for c in self.comments.get(4, [])), 1)
+
+    def test_rejects_ambiguous_workstream_even_with_matching_actor(self):
+        self.init_pr(1, A)
+        self.workstreams = [dict(id=w, name="Agent Manager", coordinatorId="coord") for w in ("ws-1", "ws-2")]
+        with self.assertRaisesRegex(ValueError, "coordinator or Main"):
+            self.cli("pause", "1", "--actor", "coord", "--reason", "duplicate")
+        self.workstreams.pop(0)
+        with self.assertRaisesRegex(ValueError, "coordinator or Main"):
+            self.cli("pause", "1", "--reason", "different id")
+
+    def _pause_after_review(self):
+        self.init_pr(1, A, draft=False)
+        self.cli("wake", "--actor", "coord")
+        with review.ledger() as db:
+            ticket = db.execute("select ticket from heads where pr=1 and sha=?", (A,)).fetchone()["ticket"]
+        self.cli("begin", ticket)
+        body = self.root / "saved"
+        body.write_text("Actionable findings\n\n[P2] Initial issue.")
+        self.cli("finish", ticket, "--body-file", str(body))
+        self.cli("pause", "1", "--actor", "coord", "--reason", "wait")
+
+    def test_restored_head_gets_one_outstanding_fix(self):
+        self._pause_after_review()
+        self.pulls[1]["head"]["sha"] = B
+        self.diffs[B] = [edit("docs/b.md")]
+        self.cli("resume", "1", "--actor", "coord")
+        self.cli("wake", "--actor", "coord")
+        self.assertFalse(any(d["reviewKey"].startswith("fix-pr-") for d in self.deliveries))
+        self.pulls[1]["head"]["sha"] = A
+        for _ in range(2):
+            self.cli("wake", "--actor", "coord")
+        self.assertEqual(sum(d["reviewKey"] == f"fix-pr-1-{A}" for d in self.deliveries), 1)
+
+    def test_eligibility_is_rechecked_at_delivery(self):
+        self._pause_after_review()
+        self.cli("resume", "1", "--actor", "coord")
+        for update in ({"draft": True}, {"head": {"sha": B}}):
+            def changed(path, pages=False):
+                original = self.api(path, pages)
+                return {**original, **update} if path.endswith("/pulls/1") else original
+            with patch.object(review, "api", side_effect=changed):
+                self.cli("wake", "--actor", "coord")
+            self.assertFalse(any(d["reviewKey"].startswith("fix-pr-") for d in self.deliveries))
+
+    def test_late_first_verdict_holds_second_fix(self):
+        self.init_pr(1, A, draft=False)
+        self.cli("wake", "--actor", "coord")
+        with review.ledger() as db:
+            db.execute("update heads set state='posting',body='saved' where pr=1 and sha=?", (A,))
+        self.cli("pause", "1", "--actor", "coord", "--reason", "uncertain")
+        self.pulls[1]["head"]["sha"] = B
+        self.diffs[B] = [edit("docs/b.md")]
+        self.cli("resume", "1", "--actor", "coord")
+        self.cli("wake", "--actor", "coord")
+        with review.ledger() as db:
+            ticket = db.execute("select ticket from heads where pr=1 and sha=?", (B,)).fetchone()["ticket"]
+        self.cli("begin", ticket)
+        body = self.root / "second"
+        body.write_text("Actionable findings\n\n[P2] Second problem.")
+        self.cli("finish", ticket, "--body-file", str(body))
+        self.cli("wake", "--actor", "coord")
+        self.assertFalse(any(d["reviewKey"].startswith("fix-pr-") for d in self.deliveries))
+        self.comments[1].append(dict(user={"login": review.OWNER}, body="Actionable findings\n\n[P2] First defect.\n\n"+review.marker(A),
+                                     html_url="https://example.test/late"))
+        self.cli("wake", "--actor", "coord")
+        with review.ledger() as db:
+            self.assertEqual(review.check_rounds(db, 1)["sha"], B)
+        self.assertFalse(any(d["reviewKey"].startswith("fix-pr-") for d in self.deliveries))
 
 
 if __name__ == "__main__":

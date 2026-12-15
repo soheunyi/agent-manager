@@ -246,7 +246,8 @@ def check_account():
 
 def manager(path, payload=None):
     port = int(os.environ.get("AM_PORT", "7777"))
-    url = f"http://localhost:{port}/api/act/{path}"
+    endpoint = path if path == "snapshot" else "act/" + path
+    url = f"http://localhost:{port}/api/{endpoint}"
     req = urllib.request.Request(url, json.dumps(payload).encode() if payload is not None else None,
                                  {"Authorization": "Bearer " + (ROOT / "token").read_text().strip(),
                                   "Content-Type": "application/json"})
@@ -387,57 +388,36 @@ def paused_pr(db, pr):
     ).fetchone()
 
 
-def _authorized_identity(me):
-    if not isinstance(me, dict):
-        return False
-    ws = me.get("workstream")
-    agent = me.get("agent")
-    if not isinstance(ws, dict) or ws.get("name") != "Agent Manager":
-        return False
-    if agent is None:
-        agent = {}
-    if not isinstance(agent, dict):
-        return False
-    place = agent.get("place")
-    agent_id = agent.get("id")
-    has_id = isinstance(agent_id, str) and bool(agent_id.strip())
-    if me.get("isMain"):
-        return place in (None, "main")
-    return place in ("coordinator", "main") and has_id
-
-
 def authorize_pause_actor(actor=None):
+    # The token is shared locally. Never let a supplied reference replace the
+    # current session, or resolve an ambiguous workstream by its display name.
     err = "only an Agent Manager coordinator or Main can pause or resume PR reviews"
     me = current_identity()
-    if not _authorized_identity(me):
+    agent = me.get("agent") or {}
+    ws = me.get("workstream") or {}
+    ident = agent.get("id")
+    role = agent.get("place")
+    if (not ident or not ws.get("id") or ws.get("name") != "Agent Manager"
+            or role not in ("coordinator", "main") or bool(me.get("isMain")) != (role == "main")):
         raise ValueError(err)
-    me_agent = me.get("agent") or {}
-    me_id = me_agent.get("id").strip() if isinstance(me_agent.get("id"), str) and me_agent.get("id").strip() else None
-    me_is_main = bool(me.get("isMain")) or me_agent.get("place") == "main"
     if actor is not None:
-        actor_ref = actor.strip() if isinstance(actor, str) else ""
-        if not actor_ref:
+        if not actor.strip():
             raise ValueError(err)
-        target = actor_identity(actor_ref)
-        if not _authorized_identity(target):
+        target = actor_identity(actor.strip())
+        other = target.get("agent") or {}
+        if (other.get("id") != ident or other.get("place") != role
+                or (target.get("workstream") or {}).get("id") != ws["id"]):
             raise ValueError(err)
-        target_agent = target.get("agent") or {}
-        target_id = (target_agent.get("id").strip()
-                     if isinstance(target_agent.get("id"), str) and target_agent.get("id").strip() else None)
-        target_is_main = bool(target.get("isMain")) or target_agent.get("place") == "main"
-        if me_is_main != target_is_main:
-            raise ValueError(err)
-        if me_id and target_id:
-            if me_id != target_id:
-                raise ValueError(err)
-        elif not (me_is_main and target_is_main):
-            raise ValueError(err)
-        me_ws_id = (me.get("workstream") or {}).get("id")
-        target_ws_id = (target.get("workstream") or {}).get("id")
-        if me_ws_id and target_ws_id and me_ws_id != target_ws_id:
-            raise ValueError(err)
-        return target_id or me_id or "main"
-    return me_id or "main"
+    owners = [w for w in manager("snapshot")["workstreams"] if w.get("name") == "Agent Manager"]
+    key = "mainId" if role == "main" else "coordinatorId"
+    if len(owners) != 1 or owners[0].get("id") != ws["id"] or owners[0].get(key) != ident:
+        raise ValueError(err)
+    return ident
+
+
+def awaiting_publication(db, pr):
+    # A newer review can start, but a late marker may still impose a round hold.
+    return db.execute("select 1 from heads where pr=? and state='posting' limit 1", (pr,)).fetchone()
 
 
 def pause_pr(db, pr, actor, reason):
@@ -861,7 +841,7 @@ def batch(db, actor, numbers, approvals, note, urgent=False):
         live = api(f"repos/{REPO}/pulls/{n}")
         sha, base = (live.get("head") or {}).get("sha"), (live.get("base") or {}).get("sha")
         paused = paused_pr(db, n)
-        if paused or not merge_candidate(db, live, n) or check_rounds(db, n) or not all(
+        if paused or awaiting_publication(db, n) or not merge_candidate(db, live, n) or check_rounds(db, n) or not all(
                 isinstance(s, str) and SHA.fullmatch(s) for s in (sha, base)):
             raise ValueError(f"PR #{n} paused, not ready, held, or mergeability unconfirmed")
         live_heads.append((n, sha, base))
@@ -955,7 +935,7 @@ def route(db, actor, review, live_sha=None):
         "union all select 1 from reconciled where key=?",
         (pr, sha, pr, live_sha, f"pause-superseded-fix-{pr}-{sha}")).fetchone()
     pending_fix = (not clean and not paused and not hold and not superseded
-                   and not deferred_ineligible and outstanding(fix_key))
+                   and not deferred_ineligible and outstanding(fix_key) and not awaiting_publication(db, pr))
     if pending_notices or pending_fix:
         node, worker = origin_for(db, pr)
         if not node:
@@ -987,6 +967,12 @@ def route(db, actor, review, live_sha=None):
         task = (f"{prefix}\nAddress the public actionable findings in the existing implementation worktree. "
                 "Reconcile any work already underway, push the fixes to the same PR, and report the full new head "
                 "for independent review. Only Main merges after Soheun approves.")
+        # The PR list at the start of a wake may already be stale. Check again
+        # only when we actually have an actionable delivery for a live worker.
+        if db.execute("select 1 from reconciled where key=?", (f"pause-superseded-fix-{pr}-{sha}",)).fetchone():
+            fresh = api(f"repos/{REPO}/pulls/{pr}")
+            if not eligible(db, fresh) or (fresh.get("head") or {}).get("sha") != sha:
+                return
         if not deliver(db, actor, node, target["id"], fix_key, task, review["url"]):
             return
     if clean or superseded or not outstanding(fix_key):
@@ -1032,6 +1018,13 @@ def wake(db, actor, requested=None, groups=()):
                 continue
             origin = db.execute("select * from origins where pr=?", (n,)).fetchone()
             kind, node = tuple(opener) if opener else ("human", None)
+            # A previously suppressed fix is due again only if its exact SHA
+            # returns. Completed deliveries retain their idempotency key.
+            db.execute("""update reviews set routed=0
+                          where pr=? and sha=? and routed=1 and result='actionable'
+                          and exists (select 1 from reconciled where key=?)
+                          and not exists (select 1 from deliveries where key=? and state='done')""",
+                       (n, sha, f"pause-superseded-fix-{n}-{sha}", f"fix-pr-{n}-{sha}"))
             # If a force-push restores a previously superseded head, it is eligible again.
             db.execute("""update heads set state='pending', base=?
                           where pr=? and sha=? and state in ('superseded','pending')""", (base, n, sha))
@@ -1393,7 +1386,13 @@ def main():
             if comment:
                 remember(db, job, comment)
                 return
-            live_sha = (api(f"repos/{REPO}/pulls/{args.pr}").get("head") or {}).get("sha")
+            # Preserve the original recovery protocol for never-paused work.
+            deferred = paused_pr(db, args.pr) or db.execute(
+                "select 1 from reconciled where key in (?,?)",
+                (f"pause-superseded-posting-{args.pr}-{args.sha}", f"pause-deferred-head-{args.pr}-{args.sha}")).fetchone()
+            live_sha = deferred and (api(f"repos/{REPO}/pulls/{args.pr}").get("head") or {}).get("sha")
+            if deferred and not (isinstance(live_sha, str) and SHA.fullmatch(live_sha)):
+                raise ValueError("cannot recover a paused claim without a verified current head")
             if live_sha and args.sha != live_sha:
                 db.execute("update heads set state='superseded', body=null, ticket=null where pr=? and sha=?",
                            (args.pr, args.sha))
