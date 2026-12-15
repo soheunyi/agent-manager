@@ -298,6 +298,47 @@ Both stores must be in memory. The rehearsal always rolls back. Server
 startup, device polling and real registry files remain unchanged. No report
 grants ownership, dispatch rights or permission to move the coordinator.
 
+## Checkpoint a stopped peer hub
+
+Use the local operator command for a hub that already has a registry, peer
+delivery queue, device store, relay ownership ledger and writer profile. Use
+the matching checkout or release on the hub itself. Stop the hub service and
+other writers first. Leave the original service profile, device keys and
+writer authority in place. Use the exact service HOME and unset AM_REGISTRY.
+Use a private local filesystem with stable paths and trusted ancestors. Keep
+other processes from renaming files or directories during these commands.
+
+```sh
+umask 077
+parent=$(mktemp -d "$HOME/hub-recovery.XXXXXXXX")
+node scripts/hub-registry-backup.ts checkpoint-hub "$HOME" "$parent/saved"
+# Record the returned sha256 separately in a trusted location.
+node scripts/hub-registry-backup.ts verify-hub "$parent/saved" --sha256 SHA256
+node scripts/hub-registry-backup.ts recover-hub "$parent/saved" --sha256 SHA256 "$parent/detached"
+```
+
+Capture refuses an active or suspended profile. It holds the writer lock
+and all three SQLite write reservations before reading the first snapshot.
+SQLite may recover a hot journal or checkpoint the source WAL. Only the
+copies switch to rollback journals. Use owner-only directories and files.
+Each database must fit within 256 MiB. Each output needs a new directory
+outside the profile and input. Treat any failure as incomplete. Leave
+partial output alone and retry with a new name.
+
+The manifest binds registry.db, devices.db and relay-owners.db to one
+receipt. Check the **latest independently retained digest**. A valid old
+receipt cannot detect newer writes, handbacks or access revocations.
+Keep copies private on the hub. They include sensitive messages, access
+hashes, grants, command receipts, paused transfers and chat history.
+Reporter credentials, device-local inboxes, external jobs, Git files and
+the profile lock remain separate.
+
+Recovery produces a detached copy for inspection. It never installs files,
+resumes work, replays commands or changes who may write. Keep the source
+paused after a destination has accepted writes. Reconcile subsequent
+writes and external actions before considering any separately authorized
+cutover. The single-registry backup below still refuses peer-enabled files.
+
 ## Offline registry backup and verification
 
 Read-only SQLite snapshot backup and verification run only on separate, private
