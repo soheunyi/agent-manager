@@ -1,3 +1,4 @@
+import { relayChats } from "./hubRelayVisibility.ts";
 import type { ReceiptBuffer } from "./hubReceipts.ts";
 import { includeResults } from "./hubResults.ts";
 import { desktopCommand, desktopPeerMail, desktopReport, desktopViews } from "./hubDesktop.ts";
@@ -34,7 +35,7 @@ export async function syncDevice(session: DeviceSession, send: typeof fetch = fe
     // A repeated desktop identity could point to different local hook sessions.
     // Omit ambiguous targets altogether, even when the repeat is beyond the cap.
     const byPane = new Map<string, HubAgent | null>();
-    for (const view of await desktopViews(Date.now(), lookup)) {
+    for (const view of await desktopViews(Date.now(), lookup, relayChats(session))) {
       const report = desktopReport(view);
       if (report) byPane.set(report.pane, byPane.has(report.pane) ? null : report);
     }
@@ -72,7 +73,7 @@ export async function syncDevice(session: DeviceSession, send: typeof fetch = fe
   for (const command of data.commands) {
     if (typeof command.id !== "string" || !uniqueId.test(command.id) || !buffer.reserve(command.id)) continue;
     if (desktop && agents.some(a => a.pane === command.pane && a.provider.endsWith("-app"))) {
-      buffer.record(await desktopCommand(command, await desktopViews(Date.now(), new Set([command.pane]))));
+      buffer.record(await desktopCommand(command, await desktopViews(Date.now(), new Set([command.pane]), relayChats(session))));
     } else buffer.record(await executeCommand(io, command, agents));
   }
   if (desktop && session.peerBuffer) await syncPeerMail(session, session.peerBuffer, agents, send);
@@ -98,7 +99,7 @@ async function syncPeerMail(session: DeviceSession, peerBuffer: ReceiptBuffer, a
         typeof mail.wake !== "boolean" || typeof mail.noReply !== "boolean" || typeof mail.text !== "string" ||
         typeof mail.sourceName !== "string" || typeof mail.sourceIdea !== "string" ||
         (mail.chain !== null && typeof mail.chain !== "string") || !peerBuffer.reserve(mail.id)) continue;
-    peerBuffer.record(await desktopPeerMail(mail, await desktopViews(Date.now(), new Set([mail.pane]))));
+    peerBuffer.record(await desktopPeerMail(mail, await desktopViews(Date.now(), new Set([mail.pane]), relayChats(session))));
   }
   if (batch.lookup.length) {
     const hints = new Set(session.lookup?.panes);

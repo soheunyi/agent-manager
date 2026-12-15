@@ -76,7 +76,9 @@ node scripts/hub-relay-snapshot.ts receive "$report" "$new_checkout" "$receiving
 ```
 
 5. Check the receipt came from the intended machine and matches the transfer ID, path, revision and ref. Return it to the hub privately. If the source has a bound chat, obtain the exact receiving Codex or Claude chat ID before acceptance. A newly authorized receiving thread may wait read-only for ownership. Use no placeholder IDs. If unavailable, leave the move pending or cancel it safely.
-6. For a bound conversation, verify the pending transfer and exact receiving chat on the hub immediately before acceptance. Repeat the peer and phone options used in the preview, with the same identifiers.
+6. A Codex-created receiving thread can be absent from the ordinary desktop report even when it is running. For an authorized synthetic or real handoff only, follow **Select a receiving thread** below. Never enable visibility during a preview.
+
+7. For a bound conversation, verify the pending transfer and exact receiving chat on the hub immediately before acceptance. Repeat the peer and phone options used in the preview, with the same identifiers.
 
 ```sh
 node scripts/check-relay-chat.ts "$idea_id" "$source" "$destination" "$worktree_id" "$transfer_id" "$receiving_chat"
@@ -96,6 +98,22 @@ node scripts/hub-relay-owner.ts status "$worktree_id"
 ```
 
 7. Require no pending move, the intended writable machine, the expected advanced generation and the right chat binding. Only then resume the destination with the verified checkout and checkpoint. Read back its host, revision and first result or next action. A message to the old chat, an idle pane or an earlier acceptance is insufficient.
+
+## Select a receiving thread
+
+The operator on the receiving Mac can opt one top-level Codex Desktop `agent_created_thread` into its existing desktop reporter. First confirm the exact identity, host, checkout and explicit permission to expose the chat to existing machine grants. Use the existing reporter’s trusted host, machine and private credential **file path**. Never paste a token. For a regular user-created chat, skip this step.
+
+```sh
+node scripts/hub-node.ts "$host" "$machine" "$device_file" --include-relay "$codex_uuid"
+```
+
+This local selection persists across reporter restarts. It allows the usual desktop status and configured actions for this conversation, including any granted phone control. It does not grant permissions, change ownership or start a reporter. Verify the already running reporter uses a release with this feature and `--desktop`, then wait for a new report and repeat the receiving chat check. Never treat a successful selection as proof of receipt.
+
+On cancellation, or after return when the old destination no longer needs delivery and its queue is settled, remove only the selection you made. Keep earlier history intact. Check a fresh report. Removal cannot recall work already delivered.
+
+```sh
+node scripts/hub-node.ts "$host" "$machine" "$device_file" --exclude-relay "$codex_uuid"
+```
 
 ## Fetch a return from the laptop
 

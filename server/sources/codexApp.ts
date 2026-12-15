@@ -115,20 +115,35 @@ export function readCodexReadReceipts(dbPath = CODEX_STATE_DB): Map<string, bool
   }
 }
 
+const relayThread = "t.thread_source = 'agent_created_thread' AND t.source = 'vscode' AND t.agent_nickname IS NULL";
+const topLevel = "NOT EXISTS (SELECT 1 FROM thread_spawn_edges e WHERE e.child_thread_id = t.id)";
+const desktopOrigin = `t.originator IN (${CODEX_APP_ORIGINATORS.map(() => "?").join(",")})`;
+
+export function isCodexRelayThread(id: string) {
+  const db = new DatabaseSync(CODEX_STATE_DB, { readOnly: true });
+  try {
+    return db.prepare(`SELECT 1 FROM threads t WHERE t.id = ? AND t.archived = 0
+      AND ${desktopOrigin} AND ${relayThread} AND ${topLevel} LIMIT 2`).all(id, ...CODEX_APP_ORIGINATORS).length === 1;
+  } finally { db.close(); }
+}
+
 // The device reporter needs top-level desktop threads only. Keep the same
 // origin and archive restrictions even when looking up a waiting chat by ID.
-export function readCodexReportThreads(now: number, age: number, lookup: ReadonlySet<string>) {
+export function readCodexReportThreads(
+  now: number, age: number, lookup: ReadonlySet<string>, relay: ReadonlySet<string> = new Set(),
+) {
   const db = new DatabaseSync(CODEX_STATE_DB, { readOnly: true });
   try {
     const receipts = readCodexReadReceiptsFromDb(db);
     const wanted = lookup.size ? ` OR t.id IN (${[...lookup].map(() => "?").join(",")})` : "";
+    const pinned = relay.size ? ` OR (${relayThread} AND t.id IN (${[...relay].map(() => "?").join(",")}))` : "";
     const rows = db.prepare(`
       SELECT ${THREAD_COLUMNS} FROM threads t
-      WHERE t.archived = 0 AND t.thread_source = 'user'
-        AND t.originator IN (${CODEX_APP_ORIGINATORS.map(() => "?").join(",")})
-        AND (coalesce(t.updated_at_ms, t.updated_at * 1000) >= ?${wanted})
-        AND NOT EXISTS (SELECT 1 FROM thread_spawn_edges e WHERE e.child_thread_id = t.id)
-    `).all(...CODEX_APP_ORIGINATORS, now - age, ...lookup) as unknown as CodexThreadRow[];
+      WHERE t.archived = 0
+        AND ${desktopOrigin}
+        AND ((t.thread_source = 'user' AND (coalesce(t.updated_at_ms, t.updated_at * 1000) >= ?${wanted}))${pinned})
+        AND ${topLevel}
+    `).all(...CODEX_APP_ORIGINATORS, now - age, ...lookup, ...relay) as unknown as CodexThreadRow[];
     return rows.map(row => {
       const view = codexRowToView(row, now);
       const seen = receipts.get(row.id);
