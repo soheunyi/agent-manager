@@ -51,6 +51,8 @@ import {
   splitTargetPane,
   paneLayout,
   resizePane,
+  sendPaneKeys,
+  sendPaneText,
   waitForAgentReady,
   startAgent,
 } from "./herdr.ts";
@@ -231,6 +233,7 @@ const notificationDispatcher = new NotificationDispatcher({
 const dispatchRuntime = createDispatchRuntime({
   registry,
   executorDefaults: { ...roleDefaults.executor, heavyMinHeadroom: roleDefaults.heavyMinHeadroom },
+  trimWorkerContext: true,
   socketPath: HERDR_SOCKET,
   herdr: {
     listWorkspaces: (sock) => listWorkspaces(sock ?? HERDR_SOCKET),
@@ -249,6 +252,8 @@ const dispatchRuntime = createDispatchRuntime({
     readWorkerScreen: (paneId, sock) => readWorkerScreen(paneId, sock ?? HERDR_SOCKET),
     readWorkerScreenAnsi: (paneId, sock) => readWorkerScreenAnsi(paneId, sock ?? HERDR_SOCKET),
     readAgent: (paneId, lines, sock) => readAgent(paneId, lines, sock ?? HERDR_SOCKET),
+    sendPaneText: (paneId, text, sock) => sendPaneText(paneId, text, sock ?? HERDR_SOCKET),
+    sendPaneKeys: (paneId, keys, sock) => sendPaneKeys(paneId, keys, sock ?? HERDR_SOCKET),
   },
   getSnapshot: () => snapshot,
   getTerminalTitles: () => herdrTerminalTitles,

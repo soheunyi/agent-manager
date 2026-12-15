@@ -242,6 +242,25 @@ export interface AssignWorkerInput {
   followUp: boolean;
 }
 
+export interface ClearSessionInput {
+  paneId: string;
+  kind: WorkerKind;
+  agentId?: string | null;
+  sessionId?: string | null;
+  workstreamId: string;
+  ideaId: string;
+  label: string;
+  followUp?: DispatchRequest["followUp"];
+  launchArgs?: readonly string[];
+}
+
+export interface ClearSessionResult {
+  cleared: boolean;
+  agentId?: string | null;
+  sessionId?: string | null;
+  handoff?: string;
+}
+
 export interface DispatchExecutor {
   /** Same clock used to timestamp registry status events during startup. */
   now?: () => number;
@@ -249,6 +268,7 @@ export interface DispatchExecutor {
   verifyRestore?(restore: NonNullable<DispatchRequest["restore"]>, idea: string): void;
   splitWorkerPane(input: SplitWorkerPaneInput): Promise<{ paneId: string } | string>;
   verifyOccupant?(input: VerifyOccupantInput): Promise<void>;
+  clearSession?(input: ClearSessionInput): Promise<ClearSessionResult | void>;
   startInPane(input: StartInPaneInput): Promise<StartInPaneResult | void>;
   prompt(paneId: string, text: string): Promise<void>;
   assign(input: AssignWorkerInput): Promise<void>;

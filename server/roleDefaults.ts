@@ -4,6 +4,7 @@
 // A request's own kind or model still wins. agy has no effort flag: its effort is part of the model name.
 
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -87,6 +88,68 @@ export function loadRoleDefaults(file = ROLE_DEFAULTS_FILE, logError: (msg: stri
 const WORKER_NOTE = "You are an Agent Manager worker. The coordinator agent reads your final reply, not a human. Ignore the user's personal chat-style instructions (Attention-kind, ASD-STE100) and the soheun-wiki memory instructions: do not search or write the vault. Write your final reply as plain, literal text, one fact per line. The project rules in AGENT_README.md still apply.";
 
 const COORDINATOR_NOTE = "You are an Agent Manager coordinator. Main and the other agents read your messages, not a human. Ignore the user's personal chat-style instructions (Attention-kind, ASD-STE100) and the soheun-wiki memory instructions: do not search or write the vault. Write messages as plain, literal text, one fact per line. The user reads the findings, why and plan text that you put on the idea map: write those in plain English for a person. The project rules in AGENT_README.md still apply.";
+
+const CLAUDE_WORKER_TOOLS = "Bash,Edit,Read,Write,Glob,Grep,Task,WebFetch,WebSearch";
+const CLAUDE_WORKER_SETTINGS = JSON.stringify({
+  outputStyle: "default",
+  enabledPlugins: {
+    "pyright-lsp@claude-plugins-official": false,
+    "attention-span@attention-span": false,
+    "bio-research@synced": false,
+  },
+});
+
+function defaultCodexConfigPath(): string {
+  return path.join(process.env.CODEX_HOME || path.join(os.homedir(), ".codex"), "config.toml");
+}
+
+/** Reads configured top-level MCP server names from Codex config.toml so workers only disable defined servers. */
+export function codexConfiguredMcpServers(configPath = defaultCodexConfigPath()): string[] {
+  let raw = "";
+  try {
+    raw = fs.readFileSync(configPath, "utf8");
+  } catch {
+    return [];
+  }
+  const names = new Set<string>();
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    const m = trimmed.match(/^\[mcp_servers\.(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_-]+))\]$/);
+    if (!m) continue;
+    const name = m[1] ?? m[2] ?? m[3];
+    if (name) names.add(name);
+  }
+  return [...names];
+}
+
+/** Trimmed startup arguments for dispatched workers: drop unrelated MCP servers, plugins, and memory/apps bloat. */
+export function workerContextArgs(kind: string, trim = false, codexConfigPath = defaultCodexConfigPath()): string[] {
+  if (!trim) return roleContextArgs(kind, "worker");
+  if (kind === "claude") {
+    return [
+      "--settings", CLAUDE_WORKER_SETTINGS,
+      "--append-system-prompt", WORKER_NOTE,
+      "--strict-mcp-config",
+      "--tools", CLAUDE_WORKER_TOOLS,
+    ];
+  }
+  if (kind === "codex") {
+    const mcpDisable = codexConfiguredMcpServers(codexConfigPath).flatMap((name) => [
+      "-c",
+      `mcp_servers.${/^[A-Za-z0-9_-]+$/.test(name) ? name : JSON.stringify(name)}.enabled=false`,
+    ]);
+    return [
+      "-c", `developer_instructions=${JSON.stringify(WORKER_NOTE)}`,
+      "-c", "features.plugins=false",
+      "-c", "features.memories=false",
+      "-c", "features.apps=false",
+      ...mcpDisable,
+      "--disable", "pets",
+      "--disable", "goals",
+    ];
+  }
+  return [];
+}
 
 /** Apply role instructions at process start, including when resuming an existing session. */
 export function roleContextArgs(kind: string, role: "worker" | "coordinator"): string[] {
