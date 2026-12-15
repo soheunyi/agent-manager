@@ -105,6 +105,7 @@ export interface DispatchRuntimeDeps {
   getTerminalTitles?: () => ReadonlyMap<string, string>;
   refresh: () => Promise<void>;
   scheduleRefresh: () => void;
+  onAssignment?: (agent: AgentView, workstream: string, idea: string, at: number) => void;
   sendQueueNotice?: (coordinator: AgentView, text: string) => Promise<boolean>;
   alertMain: (s: Snapshot, ws: WorkstreamView, text: string) => Promise<void>;
   readDiffStat?: (cwd: string | null) => Promise<string>;
@@ -694,6 +695,11 @@ export class DispatchRuntime {
         const dr = this.getDispatchReg();
         this.notices.assigned(agent.id);
         dr.markDispatched(agent.id, input.workstreamId, input.label, input.task ?? input.label, now);
+        try {
+          this.deps.onAssignment?.(agent, input.workstreamId, input.ideaId, now);
+        } catch {
+          // An unavailable measurement must never block delivery or change a reservation.
+        }
         if (input.profileArgs) this.deps.registry.saveWorkerProfile?.(agent.id, input.profileArgs);
         // Close prior replaced dispatch rows ONLY after the replacement agent is bound and marked dispatched.
         for (const prevId of input.replacedAgentIds ?? []) {

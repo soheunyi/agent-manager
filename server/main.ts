@@ -110,6 +110,7 @@ import { handleIdeaLinkRoute, type IdeaLinkRouteContext } from "./ideaLinkRoutes
 import { formatInboxPickup } from "./peerMailbox.ts";
 import { handlePeerMailboxRoute, type PeerMailboxRouteContext } from "./peerMailboxRoutes.ts";
 import { handleTodoRoute, type TodoRouteContext } from "./todoRoutes.ts";
+import { WorkerMetrics, workerMetricsRoute } from "./workerMetrics.ts";
 import { TranscriptIndexer } from "./transcriptIndexer.ts";
 import { handleTranscriptRoute, type TranscriptRouteContext } from "./transcriptRoutes.ts";
 import { ExperimentLogReader } from "./experimentLogReader.ts";
@@ -162,10 +163,14 @@ try {
     err instanceof Error ? err.message : err,
   );
 }
+const workerMetrics = new WorkerMetrics();
 const workerAuth = new WorkerAuthEvidence();
 const readVerifiedUsage = createVerifiedUsageReader();
 const transcriptIndexer = new TranscriptIndexer(registry.transcripts, {
-  onRuntimeRecord: (provider, id, record, now) => workerAuth.observe(provider, id, record, now),
+  onRuntimeRecord: (provider, id, record, now) => {
+    workerAuth.observe(provider, id, record, now);
+    workerMetrics.record(provider, id, record, now);
+  },
   codexDir: process.env.AM_CODEX_SESSIONS_DIR || undefined,
   claudeDir: process.env.AM_CLAUDE_PROJECTS_DIR || undefined,
 });
@@ -230,6 +235,7 @@ const notificationDispatcher = new NotificationDispatcher({
 });
 
 const dispatchRuntime = createDispatchRuntime({
+  onAssignment: (a, ws, idea, now) => workerMetrics.assigned(a, ws, idea, now),
   registry,
   executorDefaults: { ...roleDefaults.executor, heavyMinHeadroom: roleDefaults.heavyMinHeadroom },
   socketPath: HERDR_SOCKET,
@@ -262,6 +268,7 @@ const dispatchRuntime = createDispatchRuntime({
 });
 
 async function refresh(): Promise<void> {
+  const poll = workerMetrics.beginPoll();
   const now = Date.now();
   // Workstream threads are read even past the age limit; this is a short list of IDs per source.
   let keep = new Map<string, Set<string>>();
@@ -417,6 +424,11 @@ async function refresh(): Promise<void> {
     ...(peerHeldExchanges.length > 0 ? { peerHeldExchanges } : {}),
   };
   snapshot = next;
+  try {
+    workerMetrics.refresh(next, poll);
+  } catch {
+    workerMetrics.interrupt(poll);
+  }
   await dispatchRuntime.syncLiveLaunchArgs(next, rawHerdrAgents).catch(() => undefined);
   notifyAuth(next);
   notifyCoordinators(next, now);
@@ -758,6 +770,8 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
   const method = req.method ?? "GET";
   // Changes need the token in the Authorization header. A cross-site page cannot set that header
   // without a CORS preflight, which this server never approves.
+  const metrics = workerMetricsRoute(workerMetrics, url, method, req.headers.authorization, token);
+  if (metrics) return sendJson(res, metrics.status, metrics.body);
   const given = method === "GET" ? tokenFromRequest(req.headers.authorization, url) : tokenFromRequest(req.headers.authorization, new URL("http://x/"));
   if (!tokenMatches(token, given)) {
     sendJson(res, 401, { error: "unauthorized" });
