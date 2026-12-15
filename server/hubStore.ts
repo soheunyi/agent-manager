@@ -4,6 +4,11 @@ import { setupRelayChats, relayChatPane } from "./hubRelayChats.ts";
 import { HubActions } from "./hubActions.ts";
 import type { RemoteAuthority } from "./dispatch/remoteAuthority.ts";
 import { applyMachineReport } from "./machineRegistry.ts";
+import {
+  isPersistentMachineRegistryHandle,
+  RECONCILE_PERSISTENT_REPORT,
+  type PersistentMachineRegistry,
+} from "./persistentMachineRegistry.ts";
 import { machineKey } from "../shared/machineIdentity.ts";
 import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, chmodSync } from "node:fs";
@@ -160,6 +165,33 @@ export class HubStore {
         received: device.received, agents: this.agents(device.agents),
       });
     });
+  }
+
+  // Opt-in persistent reconciliation into a separate operator-managed offline registry copy.
+  // Default off: only an explicitly opened PersistentMachineRegistry handle is accepted.
+  syncPersistentRegistry(target: PersistentMachineRegistry, machine: string, now = Date.now()) {
+    if (!isPersistentMachineRegistryHandle(target)) {
+      throw new Error("Expected an open opt-in persistent machine registry");
+    }
+    if (
+      typeof machine !== "string" ||
+      !machineName.test(machine) ||
+      this.db.prepare("PRAGMA database_list").all().some(row => !["main", "temp", "relay"].includes(String(row.name)))
+    ) {
+      throw new Error("Expected a valid device store and machine");
+    }
+    const device = this.db.prepare("SELECT machine,digest,received,agents FROM devices WHERE machine=?")
+      .get(machine) as (Device & { digest: string }) | undefined;
+    if (!device) throw new Error("Machine is not enrolled");
+    return target[RECONCILE_PERSISTENT_REPORT](
+      {
+        machine: device.machine,
+        enrollment: hash("registry:" + device.digest),
+        received: device.received,
+        agents: this.agents(device.agents),
+      },
+      now,
+    );
   }
 
   private agents(json: string): HubAgent[] {

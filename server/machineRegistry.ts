@@ -7,11 +7,31 @@ import { machineKey } from "../shared/machineIdentity.ts";
 import { matchReportIdentity } from "./machineLookup.ts";
 import { herdrProduct } from "./snapshot.ts";
 
-type Report = { machine: string; enrollment: string; received: number | null; agents: HubAgent[] };
+export type MachineReport = { machine: string; enrollment: string; received: number | null; agents: HubAgent[] };
+export type MachineReportResult = {
+  machine: string;
+  received: number;
+  offline: boolean;
+  agents: { id: string; key: string; status: HubAgent["status"]; revision: string }[];
+};
 
 // The same connection also backs Registry. Refuse legacy pane-wide reads and
-// sweeps for the entire lifetime of its temporary multi-machine indexes.
+// sweeps for the entire lifetime of its temporary multi-machine indexes, and
+// for any persistent machine-scoped registry opened after restart.
 const scoped = new WeakSet<DatabaseSync>();
+
+export function isMachineScopedSchema(db: DatabaseSync): boolean {
+  if (
+    db
+      .prepare(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name IN ('hub_machine_registry','hub_report_cursors') LIMIT 1",
+      )
+      .get()
+  ) {
+    return true;
+  }
+  return Boolean(db.prepare("SELECT 1 FROM pragma_table_info('agents') WHERE name='machine' LIMIT 1").get());
+}
 
 export function withReportScope<T>(db: DatabaseSync, run: () => T): T {
   if (scoped.has(db) || !db.isTransaction) throw new Error("Invalid report scope");
@@ -27,7 +47,7 @@ export function withReportScope<T>(db: DatabaseSync, run: () => T): T {
 }
 
 export function requireLocalRegistry(db: DatabaseSync) {
-  if (scoped.has(db)) throw new Error("Use a machine-scoped identity");
+  if (scoped.has(db) || isMachineScopedSchema(db)) throw new Error("Use a machine-scoped identity");
 }
 
 function identity(report: HubAgent) {
@@ -165,18 +185,12 @@ function record(db: DatabaseSync, machine: string, received: number, report: Hub
   return { id, key, status: report.status, revision: report.revision };
 }
 
-export function applyMachineReport(db: DatabaseSync, report: Report) {
+function reconcileMachineReport(
+  db: DatabaseSync,
+  report: MachineReport,
+  options: { now?: number; rejectStale?: boolean } = {},
+): MachineReportResult {
   const { machine, enrollment, received } = report;
-  if (
-    !scoped.has(db) ||
-    !db.isTransaction ||
-    db
-      .prepare("PRAGMA database_list")
-      .all()
-      .some((row) => row.file !== "" || !["main", "temp"].includes(String(row.name)))
-  ) {
-    throw new Error("Expected disposable scoped registry");
-  }
   if (
     typeof machine !== "string" ||
     !machineName.test(machine) ||
@@ -189,7 +203,9 @@ export function applyMachineReport(db: DatabaseSync, report: Report) {
     .get(machine);
   if (prior && prior.enrollment !== enrollment) throw new Error("Device enrollment changed");
   if (received === null || !Number.isSafeInteger(received) || received < 0) throw new Error("Missing device receipt");
-  const age = Date.now() - received;
+  const now = options.now ?? Date.now();
+  if (!Number.isSafeInteger(now) || now < 0) throw new Error("Invalid receive clock");
+  const age = now - received;
   if (age < 0 || (prior && Number(prior.received) > received)) throw new Error("Out-of-order device receipt");
   const offline = age >= 45_000;
   if (report.agents.length > 256) throw new Error("Oversized device report");
@@ -207,6 +223,7 @@ export function applyMachineReport(db: DatabaseSync, report: Report) {
     .update(JSON.stringify(agents.map((a) => [a.pane, a.provider, a.session, a.status, a.revision])))
     .digest("hex");
   if (prior?.received === received && prior.fingerprint !== fingerprint) throw new Error("Conflicting device receipt");
+  if (offline && options.rejectStale) throw new Error("Stale device receipt");
   db.exec("SAVEPOINT device_report");
   try {
     // Reports can be truncated or lack a reader. Never sweep omitted agents.
@@ -224,4 +241,36 @@ export function applyMachineReport(db: DatabaseSync, report: Report) {
     db.exec("ROLLBACK TO device_report; RELEASE device_report");
     throw error;
   }
+}
+
+export function applyMachineReport(db: DatabaseSync, report: MachineReport): MachineReportResult {
+  if (
+    !scoped.has(db) ||
+    !db.isTransaction ||
+    db
+      .prepare("PRAGMA database_list")
+      .all()
+      .some((row) => row.file !== "" || !["main", "temp"].includes(String(row.name)))
+  ) {
+    throw new Error("Expected disposable scoped registry");
+  }
+  return reconcileMachineReport(db, report);
+}
+
+export function applyPersistentMachineReport(
+  db: DatabaseSync,
+  report: MachineReport,
+  now = Date.now(),
+): MachineReportResult {
+  if (
+    !db.isTransaction ||
+    !db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='hub_machine_registry' LIMIT 1").get() ||
+    db
+      .prepare("PRAGMA database_list")
+      .all()
+      .some((row) => !["main", "temp"].includes(String(row.name)))
+  ) {
+    throw new Error("Expected verified persistent machine registry transaction");
+  }
+  return reconcileMachineReport(db, report, { now, rejectStale: true });
 }

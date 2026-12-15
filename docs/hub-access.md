@@ -240,6 +240,40 @@ Both stores must be in memory. The rehearsal always rolls back. Server
 startup, device polling and real registry files remain unchanged. No report
 grants ownership, dispatch rights or permission to move the coordinator.
 
+## Opt-in persistent machine registry copy
+
+Persistent multi-machine reconciliation is opt-in and disabled by default.
+Server startup and live `registry.db` remain single-machine. Operators who opt
+in work on a separate offline copy created from a verified `VACUUM INTO` backup
+of a single-machine source:
+
+```sh
+node scripts/hub-machine-registry.ts prepare SOURCE_DB COPY_DB BACKUP_DB LOCAL_MACHINE
+node scripts/hub-machine-registry.ts sync --opt-in DEVICES_DB COPY_DB MACHINE
+node scripts/hub-machine-registry.ts backup COPY_DB SNAPSHOT_DB
+node scripts/hub-machine-registry.ts restore SNAPSHOT_DB COPY_DB --sha256 SHA256
+node scripts/hub-machine-registry.ts verify COPY_DB
+```
+
+All write paths refuse `~/.config/agent-manager/registry.db`, `AM_REGISTRY`,
+symlinks and overlapping source/backup paths. Backups write a companion
+`.meta.json` manifest with the SHA-256 checksum and logical state digest and
+fail closed on tamper or integrity errors. Restore stages and verifies the
+backup, moves any existing target and WAL/SHM sidecars into a rescue prefix
+before swapping, and restores the original files if swap or post-restore
+verification fails.
+
+Across restarts, `PersistentMachineRegistry.open(file, { optIn: true })` and
+`HubStore.syncPersistentRegistry(target, machine)` persist machine-scoped
+indexes, `hub_agent_keys`, `hub_report_cursors`, single-coordinator uniqueness
+and relational link checks. Stale (`>= 45s`), out-of-order, conflicting,
+revoked and replaced-enrollment reports are refused without mutating agent
+rows. Opening a persistent machine-scoped copy with local-only `Registry`
+methods (`liveByPane`, `liveRowsInPane`, `recordPaneExit`, `reconcile`,
+`recordStatuses`, `recentlyStoppedHerdr`, `retainedStoppedHerdr`,
+`threadExternalIds`, `moveAgentLinks`) fails closed with
+`Use a machine-scoped identity`.
+
 ## Share a result with the phone
 
 Start the reporter with `--share-results` only on a machine from which

@@ -1,0 +1,516 @@
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, expect, it } from "vitest";
+import { HubStore } from "../server/hubStore.ts";
+import {
+  PersistentMachineRegistry,
+  backupRegistry,
+  preparePersistentMachineRegistry,
+  restoreRegistryBackup,
+} from "../server/persistentMachineRegistry.ts";
+import { Registry } from "../server/registry.ts";
+import type { HubAgent } from "../shared/hubProtocol.ts";
+
+const START = 1_800_000_000_000;
+const PANE: HubAgent = { provider: "codex", session: "sess-a", pane: "w1:p1", revision: "r0", status: "idle" };
+const APP: HubAgent = { provider: "codex-app", session: "sess-a", pane: "codex-app:sess-a", revision: "r0", status: "recent" };
+const OTHER_PANE: HubAgent = { provider: "claude", session: "sess-b", pane: "w1:p2", revision: "r0", status: "idle" };
+
+const cleanups: (() => void)[] = [];
+const originalHome = process.env.HOME;
+const originalAmRegistry = process.env.AM_REGISTRY;
+
+afterEach(() => {
+  for (const fn of cleanups.splice(0).reverse()) fn();
+  if (originalHome === undefined) delete process.env.HOME;
+  else process.env.HOME = originalHome;
+  if (originalAmRegistry === undefined) delete process.env.AM_REGISTRY;
+  else process.env.AM_REGISTRY = originalAmRegistry;
+});
+
+function isolatedEnv() {
+  const root = mkdtempSync(path.join(tmpdir(), "am-phase5-persistent-"));
+  const home = path.join(root, "home");
+  const liveDir = path.join(home, ".config", "agent-manager");
+  const offlineDir = path.join(root, "offline");
+  mkdirSync(liveDir, { recursive: true, mode: 0o700 });
+  mkdirSync(offlineDir, { recursive: true, mode: 0o700 });
+  process.env.HOME = home;
+  delete process.env.AM_REGISTRY;
+  cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+  return {
+    root,
+    home,
+    liveFile: path.join(liveDir, "registry.db"),
+    sourceFile: path.join(offlineDir, "source.db"),
+    copyFile: path.join(offlineDir, "machine-registry.db"),
+    backupFile: path.join(offlineDir, "source-backup.db"),
+    devicesFile: path.join(offlineDir, "devices.db"),
+    offlineDir,
+  };
+}
+
+function seedSingleMachineRegistry(file: string) {
+  const reg = new Registry(file, { cacheFile: ":memory:" });
+  const db = reg.getDatabase();
+  db.exec(`
+    INSERT INTO agents(id,source,kind,product,agent_session,pane_id,external_id,created_at,last_seen_at) VALUES
+      ('main','claude-app','claude','claude-app',NULL,NULL,'main-chat',1,2),
+      ('coord','herdr','codex','codex','sess-a','w1:p1',NULL,1,2),
+      ('chat','codex-app','codex',NULL,NULL,NULL,'sess-a',1,2),
+      ('worker','herdr','claude','claude','worker-1','w1:p3',NULL,1,2);
+    UPDATE agents SET parent_id='coord' WHERE id='worker';
+    INSERT INTO messages(from_agent_id,to_agent_id,text,sent_at,via,outcome) VALUES
+      ('main','chat','synthetic queued mail',3,'am','queued'),
+      ('coord','worker','synthetic dispatch',4,'am','submitted');
+  `);
+  const ws = reg.createWorkstream("Synthetic", "main", 3);
+  reg.setCoordinator(ws.id, "coord");
+  const idea = reg.addIdea(ws.id, "Phase 5", "", "user", false, 4);
+  reg.setAgentIdea("chat", idea.id, "user", 5);
+  reg.setAgentIdea("worker", idea.id, "coord", 6, "impl");
+  db.prepare(
+    `INSERT INTO dispatch_workers(agent_id,workstream_id,task,label,started_at,last_task_at)
+     VALUES ('worker',?,'synthetic task','impl',6,6)`,
+  ).run(ws.id);
+  reg.close();
+  return { wsId: ws.id, ideaId: idea.id };
+}
+
+function sha256(file: string) {
+  return createHash("sha256").update(readFileSync(file)).digest("hex");
+}
+
+it("enforces opt-in default-off and refuses live registry.db, AM_REGISTRY, symlinks and in-place targets", () => {
+  const { liveFile, sourceFile, copyFile, backupFile, devicesFile, offlineDir } = isolatedEnv();
+  seedSingleMachineRegistry(liveFile);
+  seedSingleMachineRegistry(sourceFile);
+  const liveSha = sha256(liveFile);
+
+  // Refuses writing copy or backup to live ~/.config/agent-manager/registry.db.
+  expect(() =>
+    preparePersistentMachineRegistry({ sourceFile, targetFile: liveFile, backupFile, localMachine: "laptop" }),
+  ).toThrow(/live registry/i);
+  expect(() =>
+    preparePersistentMachineRegistry({ sourceFile, targetFile: copyFile, backupFile: liveFile, localMachine: "laptop" }),
+  ).toThrow(/live registry/i);
+  expect(() => backupRegistry(sourceFile, liveFile)).toThrow(/live registry/i);
+
+  // Refuses in-place mutation where target === source.
+  expect(() =>
+    preparePersistentMachineRegistry({ sourceFile, targetFile: sourceFile, backupFile, localMachine: "laptop" }),
+  ).toThrow(/overlapping|already exists/i);
+
+  // Refuses symlink pointing to live registry.db.
+  const liveLink = path.join(offlineDir, "link-to-live.db");
+  symlinkSync(liveFile, liveLink);
+  expect(() =>
+    preparePersistentMachineRegistry({ sourceFile, targetFile: liveLink, backupFile, localMachine: "laptop" }),
+  ).toThrow(/symlink/i);
+
+  // Refuses AM_REGISTRY target as well.
+  const envTarget = path.join(offlineDir, "env-live.db");
+  process.env.AM_REGISTRY = envTarget;
+  expect(() =>
+    preparePersistentMachineRegistry({ sourceFile, targetFile: envTarget, backupFile, localMachine: "laptop" }),
+  ).toThrow(/live registry/i);
+  delete process.env.AM_REGISTRY;
+
+  // Valid separate copy preparation succeeds and leaves live & source untouched.
+  const prepared = preparePersistentMachineRegistry({
+    sourceFile,
+    targetFile: copyFile,
+    backupFile,
+    localMachine: "laptop",
+    now: START,
+  });
+  expect(prepared.migratedAgents).toBe(4);
+  expect(sha256(liveFile)).toBe(liveSha);
+
+  // Default off: PersistentMachineRegistry.open refuses without optIn: true.
+  expect(() => PersistentMachineRegistry.open(copyFile, { optIn: false })).toThrow(/opt-in/i);
+  expect(() => PersistentMachineRegistry.open(liveFile, { optIn: true })).toThrow(/live registry/i);
+  expect(() => restoreRegistryBackup(backupFile, liveFile)).toThrow(/live registry/i);
+
+  // HubStore.syncPersistentRegistry refuses non-authentic or closed handles.
+  const hub = new HubStore(devicesFile);
+  cleanups.push(() => hub.close());
+  const tok = hub.enroll("laptop");
+  hub.poll(tok, [PANE], [], () => false, START, "laptop");
+  expect(() => hub.syncPersistentRegistry({} as PersistentMachineRegistry, "laptop", START)).toThrow(/opt-in/i);
+  const handle = PersistentMachineRegistry.open(copyFile, { optIn: true });
+  handle.close();
+  expect(() => hub.syncPersistentRegistry(handle, "laptop", START)).toThrow(/opt-in/i);
+  expect(sha256(liveFile)).toBe(liveSha);
+});
+
+it("reconciles colliding multi-machine reports persistently across restarts while preserving coordinator and links", () => {
+  const { sourceFile, copyFile, backupFile, devicesFile } = isolatedEnv();
+  const { wsId } = seedSingleMachineRegistry(sourceFile);
+  const sourceShaBefore = sha256(sourceFile);
+
+  preparePersistentMachineRegistry({
+    sourceFile,
+    targetFile: copyFile,
+    backupFile,
+    localMachine: "laptop",
+    now: START,
+  });
+  expect(sha256(sourceFile)).toBe(sourceShaBefore);
+
+  // Process 1: enroll two machines, poll colliding pane & desktop session IDs, reconcile and persist.
+  let laptopToken: string;
+  let hubToken: string;
+  let hubPaneId: string;
+  let hubAppId: string;
+  {
+    const hub = new HubStore(devicesFile);
+    const reg = PersistentMachineRegistry.open(copyFile, { optIn: true });
+    try {
+      laptopToken = hub.enroll("laptop");
+      hubToken = hub.enroll("hub");
+      hub.poll(
+        laptopToken,
+        [{ ...PANE, status: "blocked", summary: "private summary", approval: "private approval" }, APP],
+        [],
+        () => false,
+        START,
+        "laptop",
+      );
+      hub.poll(hubToken, [PANE, APP], [], () => false, START, "hub");
+
+      const lapRes = hub.syncPersistentRegistry(reg, "laptop", START);
+      const hubRes = hub.syncPersistentRegistry(reg, "hub", START);
+      expect(lapRes.agents.map((a) => a.id)).toEqual(["coord", "chat"]);
+      expect(hubRes.agents.map((a) => a.key)).toEqual(["machine:hub:codex:sess-a", "machine:hub:codex-app:sess-a"]);
+      hubPaneId = hubRes.agents[0]!.id;
+      hubAppId = hubRes.agents[1]!.id;
+      expect(new Set(["coord", "chat", hubPaneId, hubAppId]).size).toBe(4);
+    } finally {
+      reg.close();
+      hub.close();
+    }
+  }
+
+  // Process 2 (after restart): verify persisted identities, idempotent replay, and cross-machine stop isolation.
+  {
+    const hub = new HubStore(devicesFile);
+    const reg = PersistentMachineRegistry.open(copyFile, { optIn: true });
+    try {
+      expect(reg.verify()).toMatchObject({
+        kind: "persistent-machine",
+        localMachine: "laptop",
+        agents: 6,
+        workstreams: 1,
+        coordinators: 1,
+        cursors: 2,
+      });
+      expect(reg.matchReport("laptop", PANE)).toBe("coord");
+      expect(reg.matchReport("hub", PANE)).toBe(hubPaneId);
+      expect(reg.matchReport("laptop", APP)).toBe("chat");
+      expect(reg.matchReport("hub", APP)).toBe(hubAppId);
+      expect(reg.getWorkstream(wsId)).toMatchObject({ main_agent_id: "main", coordinator_id: "coord" });
+
+      // Idempotent re-sync of the same fresh report after restart adds no duplicate status events.
+      const replay = hub.syncPersistentRegistry(reg, "laptop", START + 1000);
+      expect(replay.agents.map((a) => a.id)).toEqual(["coord", "chat"]);
+      expect(reg.statusHistory("coord")).toHaveLength(1);
+
+      // Private summary/approval text is never retained in the persistent registry.
+      const raw = readFileSync(copyFile).toString("latin1");
+      expect(raw).not.toMatch(/private summary|private approval|amd_/);
+
+      // Stop hub's w1:p1 and update laptop's coord to working; hub stop must never touch laptop's coord.
+      hub.poll(hubToken!, [{ ...PANE, status: "stopped" }], [], () => false, START + 5000, "hub");
+      hub.poll(laptopToken!, [{ ...PANE, status: "working" }], [], () => false, START + 5000, "laptop");
+      hub.syncPersistentRegistry(reg, "hub", START + 5000);
+      hub.syncPersistentRegistry(reg, "laptop", START + 5000);
+    } finally {
+      reg.close();
+      hub.close();
+    }
+  }
+
+  // Process 3 (second restart): resume hub's stopped worker in a new pane and confirm full history persisted.
+  {
+    const hub = new HubStore(devicesFile);
+    const reg = PersistentMachineRegistry.open(copyFile, { optIn: true });
+    try {
+      expect(reg.getAgent(hubPaneId!)?.ended_at).toBe(START + 5000);
+      expect(reg.getAgent("coord")?.ended_at).toBeNull();
+      expect(reg.statusHistory("coord").map((s) => s.status)).toEqual(["blocked", "working"]);
+
+      hub.poll(hubToken!, [{ ...PANE, pane: "w1:p9", status: "idle" }], [], () => false, START + 10000, "hub");
+      const resumed = hub.syncPersistentRegistry(reg, "hub", START + 10000);
+      expect(resumed.agents[0]?.id).toBe(hubPaneId!);
+      expect(reg.getAgent(hubPaneId!)).toMatchObject({ ended_at: null, pane_id: "w1:p9", machine: "hub" });
+      expect(reg.statusHistory(hubPaneId!).map((s) => s.status)).toEqual(["idle", "stopped", "idle"]);
+      expect(reg.getWorkstream(wsId)).toMatchObject({ main_agent_id: "main", coordinator_id: "coord" });
+    } finally {
+      reg.close();
+      hub.close();
+    }
+  }
+});
+
+it("refuses stale, out-of-order, conflicting, revoked and replaced enrollment reports across restart", () => {
+  const { sourceFile, copyFile, backupFile, devicesFile } = isolatedEnv();
+  seedSingleMachineRegistry(sourceFile);
+  preparePersistentMachineRegistry({
+    sourceFile,
+    targetFile: copyFile,
+    backupFile,
+    localMachine: "laptop",
+    now: START,
+  });
+
+  // Process 1: initial fresh sync pins laptop and hub enrollments durably on disk.
+  let laptopToken: string;
+  let hubToken: string;
+  {
+    const hub = new HubStore(devicesFile);
+    const reg = PersistentMachineRegistry.open(copyFile, { optIn: true });
+    try {
+      laptopToken = hub.enroll("laptop");
+      hubToken = hub.enroll("hub");
+      hub.poll(laptopToken, [PANE], [], () => false, START, "laptop");
+      hub.poll(hubToken, [PANE], [], () => false, START, "hub");
+      hub.syncPersistentRegistry(reg, "laptop", START);
+      hub.syncPersistentRegistry(reg, "hub", START);
+    } finally {
+      reg.close();
+      hub.close();
+    }
+  }
+
+  // Process 2 (after restart): every stale/out-of-order/conflicting/replaced report is refused.
+  {
+    const hub = new HubStore(devicesFile);
+    const reg = PersistentMachineRegistry.open(copyFile, { optIn: true });
+    try {
+      const digestBefore = reg.stateDigest();
+
+      // Stale report (>= 45s old) is refused without mutating agents or cursors.
+      expect(() => hub.syncPersistentRegistry(reg, "laptop", START + 45_000)).toThrow(/Stale device receipt/);
+      expect(reg.stateDigest()).toBe(digestBefore);
+
+      // Conflicting payload at the same timestamp is refused.
+      hub.poll(laptopToken!, [OTHER_PANE], [], () => false, START, "laptop");
+      expect(() => hub.syncPersistentRegistry(reg, "laptop", START + 1000)).toThrow(/Conflicting device receipt/);
+      expect(reg.stateDigest()).toBe(digestBefore);
+
+      // Out-of-order older timestamp is refused.
+      hub.poll(laptopToken!, [OTHER_PANE], [], () => false, START - 1, "laptop");
+      expect(() => hub.syncPersistentRegistry(reg, "laptop", START + 1000)).toThrow(/Out-of-order device receipt/);
+      expect(reg.stateDigest()).toBe(digestBefore);
+
+      // Future timestamp ahead of hub clock is refused.
+      hub.poll(laptopToken!, [OTHER_PANE], [], () => false, START + 5000, "laptop");
+      expect(() => hub.syncPersistentRegistry(reg, "laptop", START + 1000)).toThrow(/Out-of-order device receipt/);
+      expect(reg.stateDigest()).toBe(digestBefore);
+
+      // Revoked machine is refused.
+      hub.revoke("laptop");
+      expect(() => hub.syncPersistentRegistry(reg, "laptop", START + 10_000)).toThrow(/not enrolled/);
+
+      // Re-enrolled machine with a replacement credential is permanently refused across restart.
+      const replacementToken = hub.enroll("laptop");
+      hub.poll(replacementToken, [PANE], [], () => false, START + 10_000, "laptop");
+      expect(() => hub.syncPersistentRegistry(reg, "laptop", START + 10_000)).toThrow(/enrollment changed/);
+      expect(reg.stateDigest()).toBe(digestBefore);
+
+      // Meanwhile an unchanged enrollment (hub) recovers cleanly once a fresh report arrives after outage.
+      hub.poll(hubToken!, [PANE, OTHER_PANE], [], () => false, START + 60_000, "hub");
+      const recovered = hub.syncPersistentRegistry(reg, "hub", START + 60_000);
+      expect(recovered.agents).toHaveLength(2);
+      expect(reg.getCursor("hub")?.received).toBe(START + 60_000);
+    } finally {
+      reg.close();
+      hub.close();
+    }
+  }
+});
+
+it("keeps local-only Registry readers safe when opening a persistent machine-scoped copy after restart", () => {
+  const { sourceFile, copyFile, backupFile, devicesFile } = isolatedEnv();
+  const { wsId } = seedSingleMachineRegistry(sourceFile);
+  preparePersistentMachineRegistry({
+    sourceFile,
+    targetFile: copyFile,
+    backupFile,
+    localMachine: "laptop",
+    now: START,
+  });
+
+  const hub = new HubStore(devicesFile);
+  const persistent = PersistentMachineRegistry.open(copyFile, { optIn: true });
+  try {
+    const tHub = hub.enroll("hub");
+    hub.poll(tHub, [PANE, APP], [], () => false, START, "hub");
+    hub.syncPersistentRegistry(persistent, "hub", START);
+  } finally {
+    persistent.close();
+    hub.close();
+  }
+
+  // Open the persisted offline copy with a local-only Registry instance after restart.
+  const localReader = new Registry(copyFile, { cacheFile: ":memory:" });
+  cleanups.push(() => localReader.close());
+
+  expect(() => localReader.liveByPane("w1:p1")).toThrow(/machine-scoped/);
+  expect(() => localReader.liveRowsInPane("w1:p1")).toThrow(/machine-scoped/);
+  expect(() => localReader.recordPaneExit("coord", "w1:p1", START + 1)).toThrow(/machine-scoped/);
+  expect(() => localReader.reconcile([], START + 1, true)).toThrow(/machine-scoped/);
+  expect(() => localReader.recordStatuses([], START + 1)).toThrow(/machine-scoped/);
+  expect(() => localReader.recentlyStoppedHerdr(0)).toThrow(/machine-scoped/);
+  expect(() => localReader.retainedStoppedHerdr(0)).toThrow(/machine-scoped/);
+  expect(() => localReader.threadExternalIds()).toThrow(/machine-scoped/);
+  expect(() => localReader.moveAgentLinks("chat", "main")).toThrow(/machine-scoped/);
+
+  // UUID-keyed read-only inspections remain safe and accurate.
+  expect(localReader.get("coord")?.id).toBe("coord");
+  expect(localReader.getWorkstream(wsId)).toMatchObject({ main_agent_id: "main", coordinator_id: "coord" });
+  expect(localReader.workstreamOf("chat")).toBe(wsId);
+  expect(localReader.inbox("chat")).toHaveLength(1);
+});
+
+it.each([
+  [
+    "duplicate coordinator across two workstreams",
+    (db: DatabaseSync) => {
+      db.exec(`INSERT INTO workstreams(id,name,main_agent_id,coordinator_id,created_at) VALUES('ws2','Two',NULL,'coord',9)`);
+    },
+    /Duplicate workstream coordinator/,
+  ],
+  [
+    "dangling coordinator link",
+    (db: DatabaseSync) => {
+      db.exec(`INSERT INTO workstreams(id,name,main_agent_id,coordinator_id,created_at) VALUES('ws2','Two',NULL,'missing-agent',9)`);
+    },
+    /Broken workstream coordinator_id/,
+  ],
+  [
+    "coordinator overlapping workstream thread",
+    (db: DatabaseSync) => {
+      const wsId = String((db.prepare("SELECT id FROM workstreams LIMIT 1").get() as { id: string }).id);
+      db.prepare("INSERT INTO workstream_threads(agent_id,workstream_id,added_at) VALUES('coord',?,9)").run(wsId);
+    },
+    /Coordinator conflicts with workstream thread/,
+  ],
+  [
+    "unbound live coordinator role",
+    (db: DatabaseSync) => {
+      db.exec(`INSERT INTO agents(id,source,kind,product,agent_session,pane_id,role,created_at,last_seen_at)
+        VALUES('rogue','herdr','codex','codex','rogue-s','w2:p9','coordinator',1,2)`);
+    },
+    /Unbound live coordinator/,
+  ],
+  [
+    "agent parent cycle",
+    (db: DatabaseSync) => {
+      db.exec(`UPDATE agents SET parent_id='worker' WHERE id='coord'`);
+    },
+    /Cycle detected in agents.parent_id/,
+  ],
+  [
+    "broken message recipient link",
+    (db: DatabaseSync) => {
+      db.exec(`INSERT INTO messages(from_agent_id,to_agent_id,text,sent_at,via,outcome)
+        VALUES('coord','ghost','orphan',9,'am','queued')`);
+    },
+    /Broken messages recipient link/,
+  ],
+])("refuses to prepare a persistent copy when %s violates single coordinator or link integrity", (_, corrupt, pattern) => {
+  const { sourceFile, copyFile, backupFile } = isolatedEnv();
+  seedSingleMachineRegistry(sourceFile);
+  const raw = new DatabaseSync(sourceFile);
+  try {
+    corrupt(raw);
+  } finally {
+    raw.close();
+  }
+  expect(() =>
+    preparePersistentMachineRegistry({ sourceFile, targetFile: copyFile, backupFile, localMachine: "laptop" }),
+  ).toThrow(pattern);
+  expect(existsSync(copyFile)).toBe(false);
+});
+
+it("enforces schema-level single coordinator, immutable machine, and mapping verification on disk", () => {
+  const { sourceFile, copyFile, backupFile } = isolatedEnv();
+  const { wsId, ideaId } = seedSingleMachineRegistry(sourceFile);
+  preparePersistentMachineRegistry({
+    sourceFile,
+    targetFile: copyFile,
+    backupFile,
+    localMachine: "laptop",
+    now: START,
+  });
+
+  // Schema triggers and unique index block invalid mutations directly in SQLite.
+  const raw = new DatabaseSync(copyFile);
+  try {
+    expect(() =>
+      raw.exec(`INSERT INTO workstreams(id,name,main_agent_id,coordinator_id,created_at)
+        VALUES('ws-dup','Dup',NULL,'coord',10)`),
+    ).toThrow(/UNIQUE constraint failed: workstreams.coordinator_id/);
+    expect(() =>
+      raw.prepare("INSERT INTO workstream_threads(agent_id,workstream_id,added_at) VALUES('coord',?,10)").run(wsId),
+    ).toThrow(/Coordinator conflicts with workstream thread/);
+    expect(() =>
+      raw.prepare("INSERT INTO agent_ideas(agent_id,idea_id,by,at) VALUES('coord',?,'user',10)").run(ideaId),
+    ).toThrow(/Coordinator conflicts with idea link/);
+    expect(() =>
+      raw.prepare("INSERT INTO dispatch_workers(agent_id,workstream_id,started_at,last_task_at) VALUES('coord',?,10,10)").run(wsId),
+    ).toThrow(/Coordinator conflicts with active dispatch worker/);
+    expect(() => raw.exec("UPDATE agents SET machine='hub' WHERE id='coord'")).toThrow(/Immutable agent machine/);
+    expect(() => raw.exec("DELETE FROM agents WHERE id='coord'")).toThrow(/Cannot delete bound coordinator/);
+
+    // Tampering with hub_agent_keys causes PersistentMachineRegistry.open to fail closed after restart.
+    raw.exec("DELETE FROM hub_agent_keys WHERE agent_id='worker'");
+  } finally {
+    raw.close();
+  }
+
+  expect(() => PersistentMachineRegistry.open(copyFile, { optIn: true })).toThrow(/Damaged machine identity mapping/);
+});
+
+it("exercises the operator CLI end-to-end with isolated HOME and synthetic temp files", () => {
+  const { home, sourceFile, copyFile, backupFile, devicesFile, offlineDir } = isolatedEnv();
+  seedSingleMachineRegistry(sourceFile);
+  const cli = path.resolve(import.meta.dirname, "..", "scripts", "hub-machine-registry.ts");
+  const env = { ...process.env, HOME: home };
+  const runCli = (args: string[]) =>
+    JSON.parse(execFileSync(process.execPath, [cli, ...args], { env, encoding: "utf8" }));
+
+  const prepared = runCli(["prepare", sourceFile, copyFile, backupFile, "laptop"]);
+  expect(prepared.migratedAgents).toBe(4);
+
+  const hub = new HubStore(devicesFile);
+  const token = hub.enroll("hub");
+  hub.poll(token, [PANE, APP], [], () => false, Date.now(), "hub");
+  hub.close();
+
+  // sync refuses without explicit --opt-in.
+  expect(() => execFileSync(process.execPath, [cli, "sync", devicesFile, copyFile, "hub"], { env, stdio: "pipe" })).toThrow();
+
+  // sync with --opt-in succeeds and persists across CLI invocations.
+  const synced = runCli(["sync", "--opt-in", devicesFile, copyFile, "hub"]);
+  expect(synced.agents).toHaveLength(2);
+  expect(synced.agents[0].key).toBe("machine:hub:codex:sess-a");
+
+  const verified = runCli(["verify", copyFile]);
+  expect(verified).toMatchObject({ kind: "persistent-machine", localMachine: "laptop", agents: 6, cursors: 1 });
+
+  const snapFile = path.join(offlineDir, "post-sync-backup.db");
+  const backed = runCli(["backup", copyFile, snapFile]);
+  expect(backed.kind).toBe("persistent-machine");
+
+  const restoredTarget = path.join(offlineDir, "restored-copy.db");
+  const restored = runCli(["restore", snapFile, restoredTarget, "--sha256", backed.sha256]);
+  expect(restored.sha256).toBe(backed.sha256);
+  expect(runCli(["verify", restoredTarget])).toEqual(verified);
+});
