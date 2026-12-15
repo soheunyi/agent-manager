@@ -15,7 +15,7 @@ import {
   syncGeneration,
 } from "../server/offlineMachineRegistry.ts";
 import { PeerMailboxStore } from "../server/peerMailbox.ts";
-import { Registry } from "../server/registry.ts";
+import { Registry, RegistryError } from "../server/registry.ts";
 import { backupRegistry } from "../server/registryBackup.ts";
 import { enrollmentKey } from "../server/machineRegistry.ts";
 
@@ -26,7 +26,7 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-async function fixture() {
+async function fixture(importHeld = false) {
   const home = mkdtempSync(join(tmpdir(), "paired-peer-"));
   cleanup.push(() => rmSync(home, { recursive: true, force: true }));
   vi.stubEnv("HOME", home);
@@ -45,6 +45,30 @@ async function fixture() {
       if (machine === "laptop") {
         ws = registry.createWorkstream("work", "sender", 1).id;
         idea = registry.addIdea(ws, "target", "", "user", false).id;
+        if (importHeld) {
+          db.exec(
+            "INSERT INTO agents(id,source,kind,product,external_id,created_at,last_seen_at) VALUES ('local','codex-app','codex','codex-app','other',1,2)",
+          );
+          for (let i = 0; i < 7; i++)
+            registry.peerMailbox.reserveAutoWakeOrHold({
+              workstreamId: ws,
+              relationship: "child",
+              linkId: null,
+              linkRevision: null,
+              fromIdeaId: ws,
+              toIdeaId: idea,
+              fromAgentId: "sender",
+              toAgentId: "local",
+              fromIdeaName: "root",
+              toIdeaName: "target",
+              text: "legacy wake",
+              noReply: true,
+              deliveryMode: "inbox_queued",
+              idempotencyKey: randomUUID(),
+              requestedExchangeId: null,
+              createdAt: 5 + i,
+            });
+        }
       }
     } finally {
       registry.close();
@@ -173,6 +197,26 @@ describe.skipIf(!DatabaseSync.prototype.deserialize || !DatabaseSync.prototype.s
     }
   });
 
+  it("refuses a pre-pairing held wake without assigning a new route or spending its approval", async () => {
+    const w = await fixture(true),
+      a = w.open();
+    const old = a.db.prepare("SELECT id,exchange_id,paused_revision FROM peer_exchanges WHERE status='held'").get()!;
+    const before = a.mailbox.getChain(String(old.exchange_id));
+    const release = () => a.release(String(old.id), Number(old.paused_revision));
+    expect(release).toThrow(RegistryError);
+    expect(release).toThrow(expect.objectContaining({ status: 409, message: expect.stringMatching(/before pairing/) }));
+    expect(a.mailbox.getChain(String(old.exchange_id))).toEqual(before);
+    expect(a.mailbox.getExchange(String(old.id))).toMatchObject({ status: "held", message_id: null });
+    expect(a.db.prepare("SELECT count(*) n FROM messages").get()?.n).toBe(8);
+    expect(a.db.prepare("SELECT count(*) n FROM hub_relay_origins").get()?.n).toBe(0);
+    a.db.close();
+    const b = w.open();
+    const snapshot = b.snapshot();
+    inspectGeneration(snapshot);
+    w.store.poll(w.hub, [], [], () => false);
+    expect(syncGeneration(snapshot, w.path("resume"), w.store, "hub").generation).toBe(1);
+  });
+
   it("keeps a held exchange message-free until approval, then preserves its actual release time", async () => {
     const w = await fixture(),
       a = w.open();
@@ -201,7 +245,9 @@ describe.skipIf(!DatabaseSync.prototype.deserialize || !DatabaseSync.prototype.s
     const held = a.wake();
     w.move(0, "hub", "laptop");
     w.move(1, "laptop", "hub");
-    expect(() => a.release(held.exchange.id, held.chain.paused_revision)).toThrow(/route/);
+    expect(() => a.release(held.exchange.id, held.chain.paused_revision)).toThrow(
+      expect.objectContaining({ status: 409, message: expect.stringMatching(/route/) }),
+    );
     expect(a.mailbox.getExchange(held.exchange.id)?.status).toBe("held");
     expect(a.db.prepare("SELECT count(*) n FROM messages").get()?.n).toBe(8);
     inspectGeneration(a.snapshot());

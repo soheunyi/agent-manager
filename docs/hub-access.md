@@ -697,7 +697,9 @@ use a separate exchange ID. The same transaction records the sending agent
 and its machine key, the recipient chat, the binding that selected it and
 the enrollment used for delivery. A held wake has no message number until
 release. If the idea moves away and returns to the same pane under a new
-binding, the previous held wake cannot use that binding.
+binding, the previous held wake cannot use that binding. A wake held
+before pairing stays held because it has no verified machine route.
+Reconcile the original recipient and any pending work before a new send.
 
 Keep the corresponding ownership history. Reopening the relay checks
 the original binding against the historical links. Pickup still refers to

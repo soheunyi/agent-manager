@@ -853,6 +853,10 @@ export class PeerMailboxStore {
         heldRow = heldRows[0]!;
       }
 
+      // A pre-pairing hold named a local agent. A later binding cannot
+      // establish which enrolled chat was approved at the original send.
+      if (this.paired && !heldRow.to_agent_id.startsWith("machine:"))
+        throw new RegistryError(409, "Wake held before pairing. Reconcile the original recipient before a new send.");
       this.checkSender(heldRow.from_idea_id, heldRow.from_agent_id);
       const { deliveryMode } = input.validateLive(heldRow, chain);
 

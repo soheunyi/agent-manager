@@ -108,7 +108,8 @@ export class HubPeerRelay {
     const changed = this.db.prepare(`UPDATE relay_peer_delivery SET state='queued' WHERE id=? AND state='held'
       AND device_digest=(SELECT digest FROM peer_devices.devices WHERE machine=relay_peer_delivery.machine)`).run(id);
     if (!changed.changes) throw new RegistryError(409, "Held relay recipient has changed. Inspect the exchange.");
-    if (this.paired) releaseRoute(this.db,id);
+    if (this.paired && !releaseRoute(this.db, id))
+      throw new RegistryError(409, "Held peer route changed. Inspect the exchange.");
   }
 
   // Never retarget mail after key rotation. An offer may already be in the

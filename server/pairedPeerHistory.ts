@@ -56,8 +56,8 @@ export function rememberRoute(db: DatabaseSync, id: string, chat: RelayChat) {
 export function releaseRoute(db: DatabaseSync, id: string) {
   // Same machine and same pane can be active again after a round trip.
   // A continued wake needs the original binding as well.
-  if (
-    !db.isTransaction ||
+  return (
+    db.isTransaction &&
     db
       .prepare(
         `UPDATE main.hub_relay_origins AS h SET message=(
@@ -69,9 +69,8 @@ export function releaseRoute(db: DatabaseSync, id: string) {
         AND e.from_agent_id=h.sender AND e.to_agent_id=h.recipient AND e.to_idea_id=h.idea
         AND q.device_digest=h.enrollment AND c.binding=h.binding AND c.machine=q.machine AND c.pane=q.pane)`,
       )
-      .run(id).changes !== 1
-  )
-    throw new Error("Held peer route changed");
+      .run(id).changes === 1
+  );
 }
 
 export function checkPairedMessages(db: DatabaseSync) {
