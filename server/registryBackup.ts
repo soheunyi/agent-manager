@@ -43,6 +43,7 @@ interface ForeignKeySpec {
 interface TableSchemaSpec {
   columns: readonly string[];
   primaryKey: readonly string[];
+  rowidPrimaryKey?: boolean;
   uniqueSets?: readonly (readonly string[])[];
   foreignKeys?: readonly ForeignKeySpec[];
 }
@@ -76,6 +77,7 @@ const REQUIRED_REGISTRY_TABLES: Readonly<Record<string, TableSchemaSpec>> = {
   messages: {
     columns: ["id", "from_agent_id", "to_agent_id", "text", "sent_at", "via", "outcome", "error", "read_at"],
     primaryKey: ["id"],
+    rowidPrimaryKey: true,
   },
   status_events: {
     columns: ["agent_id", "status", "at"],
@@ -92,6 +94,7 @@ const REQUIRED_REGISTRY_TABLES: Readonly<Record<string, TableSchemaSpec>> = {
   agent_tasks: {
     columns: ["id", "agent_id", "task", "at", "by"],
     primaryKey: ["id"],
+    rowidPrimaryKey: true,
   },
   ideas: {
     columns: [
@@ -115,6 +118,7 @@ const REQUIRED_REGISTRY_TABLES: Readonly<Record<string, TableSchemaSpec>> = {
   idea_findings: {
     columns: ["id", "idea_id", "text", "by", "at"],
     primaryKey: ["id"],
+    rowidPrimaryKey: true,
   },
   agent_ideas: {
     columns: ["agent_id", "idea_id", "by", "at", "label"],
@@ -134,6 +138,7 @@ const REQUIRED_REGISTRY_TABLES: Readonly<Record<string, TableSchemaSpec>> = {
       "message_id",
     ],
     primaryKey: ["id"],
+    rowidPrimaryKey: true,
   },
   dispatch_workers: {
     columns: ["agent_id", "workstream_id", "task", "label", "started_at", "last_task_at", "closed_at"],
@@ -230,6 +235,7 @@ const REQUIRED_REGISTRY_TABLES: Readonly<Record<string, TableSchemaSpec>> = {
   workspace_undo: {
     columns: ["seq", "workstream_id", "action", "payload", "created_at"],
     primaryKey: ["seq"],
+    rowidPrimaryKey: true,
   },
   phone_credentials: {
     columns: [
@@ -282,6 +288,7 @@ const REQUIRED_REGISTRY_TABLES: Readonly<Record<string, TableSchemaSpec>> = {
       "recovered_at",
     ],
     primaryKey: ["id"],
+    rowidPrimaryKey: true,
     uniqueSets: [["episode_id", "channel"]],
   },
 };
@@ -629,13 +636,13 @@ function hasMachineScopedSchema(db: DatabaseSync): boolean {
   if (
     db
       .prepare(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name IN ('hub_machine_registry','hub_identity_origin','hub_agent_keys','hub_report_cursors') LIMIT 1",
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND LOWER(name) IN ('hub_machine_registry','hub_identity_origin','hub_agent_keys','hub_report_cursors') LIMIT 1",
       )
       .get()
   ) {
     return true;
   }
-  return Boolean(db.prepare("SELECT 1 FROM pragma_table_info('agents') WHERE name='machine' LIMIT 1").get());
+  return Boolean(db.prepare("SELECT 1 FROM pragma_table_info('agents') WHERE LOWER(name) = 'machine' LIMIT 1").get());
 }
 
 function normalizeSqlText(sql: string): string {
@@ -721,13 +728,25 @@ function assertTableSchema(db: DatabaseSync, table: string, spec: TableSchemaSpe
     .filter((idx) => idx.unique === 1 && idx.partial === 0)
     .map((idx) => indexColumns(db, idx.name));
 
-  // Confirm non-rowid primary keys are backed by a non-partial unique index for ON CONFLICT upserts.
+  // Confirm rowid INTEGER PRIMARY KEY semantics for generated-ID tables, and non-partial unique
+  // index backing for non-rowid primary keys used by ON CONFLICT upserts.
   if (spec.primaryKey.length > 0) {
     const singlePkCol = spec.primaryKey.length === 1 ? spec.primaryKey[0] : undefined;
-    const isIntegerRowidPk =
+    const isDeclaredIntegerPk =
       singlePkCol !== undefined &&
       (colByName.get(singlePkCol)?.type ?? "").trim().toUpperCase() === "INTEGER";
-    if (!isIntegerRowidPk && !fullUniqueColSets.some((cols) => sameColumns(cols, spec.primaryKey))) {
+    if (spec.rowidPrimaryKey) {
+      let hasRowid = true;
+      try {
+        db.prepare(`SELECT _rowid_ FROM ${quoteIdent(table)} LIMIT 0`);
+      } catch {
+        hasRowid = false;
+      }
+      const hasPkAutoIndex = indexes.some((idx) => idx.origin === "pk");
+      if (!isDeclaredIntegerPk || hasPkAutoIndex || !hasRowid) {
+        throw new Error(`Expected INTEGER PRIMARY KEY rowid alias on ${table}.${singlePkCol ?? ""}`);
+      }
+    } else if (!isDeclaredIntegerPk && !fullUniqueColSets.some((cols) => sameColumns(cols, spec.primaryKey))) {
       throw new Error(`Missing unique primary key index on ${table}`);
     }
   }
@@ -942,7 +961,8 @@ export function verifyRegistryIntegrity(db: DatabaseSync): IntegritySummary {
     if (mainWsByAgent.has(coordId)) throw new Error("Coordinator conflicts with main agent");
   }
 
-  // Verify dispatch_workers links; Registry.deleteWorkstream removes workstreams without closing dispatch rows.
+  // Verify dispatch_workers links; Registry.deleteWorkstream and Registry.setCoordinator
+  // can leave open dispatch_workers rows without closing them.
   const activeWorkerWs = new Map<string, string>();
   const workers = db.prepare("SELECT agent_id, workstream_id, closed_at FROM dispatch_workers").all() as {
     agent_id: string;
@@ -955,7 +975,6 @@ export function verifyRegistryIntegrity(db: DatabaseSync): IntegritySummary {
       throw new Error("Invalid dispatch_workers workstream_id");
     }
     if (w.closed_at === null) {
-      if (coordinatorWsByAgent.has(w.agent_id)) throw new Error("Coordinator conflicts with active dispatch worker");
       if (mainWsByAgent.has(w.agent_id)) throw new Error("Main agent conflicts with active dispatch worker");
       activeWorkerWs.set(w.agent_id, w.workstream_id);
     }

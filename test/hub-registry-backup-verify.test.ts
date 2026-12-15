@@ -201,21 +201,26 @@ it("backs up SQLite-acquired rollback-journal and active WAL sources, verifies r
     checkActive.close();
   }
 
-  // 3. Normal Registry.deleteWorkstream leaves both open (closed_at IS NULL) and closed dispatch_workers rows.
+  // 3. Normal Registry.deleteWorkstream and Registry.setCoordinator can leave open dispatch_workers rows.
   seedSingleMachineRegistry(sourceFile);
   const histReg = new Registry(sourceFile, { cacheFile: ":memory:" });
   const openWs = histReg.createWorkstream("DeletedBeforeCloseWS", null, START + 30);
   const closedWs = histReg.createWorkstream("DeletedAfterCloseWS", null, START + 31);
+  const promotedWs = histReg.createWorkstream("PromotedCoordWS", null, START + 32);
   histReg.getDatabase().exec(`
     INSERT INTO agents(id,source,kind,product,agent_session,pane_id,created_at,last_seen_at) VALUES
       ('w-open','herdr','codex','codex','open-s','w9:p8',1,2),
-      ('w-hist','herdr','codex','codex','hist-s','w9:p9',1,2);
+      ('w-hist','herdr','codex','codex','hist-s','w9:p9',1,2),
+      ('w-coord','herdr','codex','codex','coord-s','w9:p7',1,2);
   `);
-  histReg.markDispatched("w-open", openWs.id, "still running", "open", START + 32);
+  histReg.markDispatched("w-open", openWs.id, "still running", "open", START + 33);
   histReg.deleteWorkstream(openWs.id);
-  histReg.markDispatched("w-hist", closedWs.id, "done", "hist", START + 33);
-  histReg.closeDispatched("w-hist", START + 34);
+  histReg.markDispatched("w-hist", closedWs.id, "done", "hist", START + 34);
+  histReg.closeDispatched("w-hist", START + 35);
   histReg.deleteWorkstream(closedWs.id);
+  // Dispatched worker promoted to workstream coordinator leaves dispatch_workers.closed_at NULL.
+  histReg.markDispatched("w-coord", promotedWs.id, "worker-label", "worker task", START + 36);
+  histReg.setCoordinator(promotedWs.id, "w-coord");
   histReg.getDatabase().exec("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode = DELETE;");
   histReg.close();
 
@@ -428,6 +433,44 @@ it("verifies durable stores, upsert/unique/FK constraints, exact index predicate
     /Missing or mismatched primary key on agent_ideas/,
   );
 
+  // 3b. Wrong-type primary key on generated-ID rowid table (messages.id TEXT PRIMARY KEY) fails both backup and verifyBackup.
+  const textMsgPkSrc = path.join(dir, "text-msg-pk.db");
+  seedSingleMachineRegistry(textMsgPkSrc);
+  const tmpk = new DatabaseSync(textMsgPkSrc);
+  tmpk.exec(`
+    CREATE TABLE messages_textpk (
+      id text primary key,
+      from_agent_id text,
+      to_agent_id text not null,
+      text text not null,
+      sent_at integer not null,
+      via text not null,
+      outcome text not null,
+      error text,
+      read_at integer
+    );
+    INSERT INTO messages_textpk SELECT CAST(id AS TEXT), from_agent_id, to_agent_id, text, sent_at, via, outcome, error, read_at FROM messages;
+    DROP TABLE messages;
+    ALTER TABLE messages_textpk RENAME TO messages;
+    CREATE INDEX messages_to ON messages(to_agent_id, sent_at);
+  `);
+  // Confirm omitting id on insert leaves messages.id NULL on this broken schema.
+  tmpk
+    .prepare("INSERT INTO messages (from_agent_id, to_agent_id, text, sent_at, via, outcome, error) VALUES (NULL, 'chat', 'x', 9, 'am', 'queued', NULL)")
+    .run();
+  expect(tmpk.prepare("SELECT id FROM messages WHERE text = 'x'").get()).toEqual({ id: null });
+  tmpk.exec("DELETE FROM messages WHERE text = 'x';");
+  tmpk.close();
+  const textMsgPkOut = path.join(dir, "bak-text-msg-pk");
+  await expect(backupRegistry(textMsgPkSrc, textMsgPkOut)).rejects.toThrow(
+    /Expected INTEGER PRIMARY KEY rowid alias on messages\.id/,
+  );
+  expect(existsSync(path.join(textMsgPkOut, BACKUP_MANIFEST_FILENAME))).toBe(false);
+  const packedTextMsgPk = packSyntheticBackupDir(textMsgPkSrc, path.join(dir, "verify-text-msg-pk"));
+  expect(() => verifyBackup(packedTextMsgPk.outDir, { expectedSha256: packedTextMsgPk.sha256 })).toThrow(
+    /Expected INTEGER PRIMARY KEY rowid alias on messages\.id/,
+  );
+
   // 4. Changed index predicate on agents_external (extra AND ended_at IS NULL) fails both backup and verifyBackup.
   const extraPredSrc = path.join(dir, "extra-pred-idx.db");
   seedSingleMachineRegistry(extraPredSrc);
@@ -461,30 +504,44 @@ it("verifies durable stores, upsert/unique/FK constraints, exact index predicate
   writeFileSync(path.join(tamperedDir, BACKUP_DB_FILENAME), rawBytes);
   expect(() => verifyBackup(tamperedDir, { expectedSha256: validReceipt.sha256 })).toThrow(/SHA-256 mismatch/i);
 
-  // 6. Persistent or machine-scoped registry input is clearly refused by both backupRegistry and verifyBackup.
-  const persistentSrc = path.join(dir, "persistent-input.db");
-  seedSingleMachineRegistry(persistentSrc);
-  const ps = new DatabaseSync(persistentSrc);
-  ps.exec(`
-    ALTER TABLE agents ADD COLUMN machine TEXT;
-    UPDATE agents SET machine = 'laptop';
-    CREATE TABLE hub_agent_keys (
+  // 6. Machine-scoped markers are refused independently, including mixed/uppercase SQLite identifier variants.
+  const colOnlySrc = path.join(dir, "machine-col-only.db");
+  seedSingleMachineRegistry(colOnlySrc);
+  const mco = new DatabaseSync(colOnlySrc);
+  mco.exec("ALTER TABLE agents ADD COLUMN Machine TEXT; UPDATE agents SET Machine = 'laptop';");
+  mco.close();
+  const colOnlyOut = path.join(dir, "bak-machine-col-only");
+  await expect(backupRegistry(colOnlySrc, colOnlyOut)).rejects.toThrow(
+    /Refusing persistent or machine-scoped registry/i,
+  );
+  expect(existsSync(path.join(colOnlyOut, BACKUP_MANIFEST_FILENAME))).toBe(false);
+  const packedColOnly = packSyntheticBackupDir(colOnlySrc, path.join(dir, "verify-machine-col-only"));
+  expect(() => verifyBackup(packedColOnly.outDir, { expectedSha256: packedColOnly.sha256 })).toThrow(
+    /Refusing persistent or machine-scoped registry/i,
+  );
+
+  const tableOnlySrc = path.join(dir, "hub-table-only.db");
+  seedSingleMachineRegistry(tableOnlySrc);
+  const hto = new DatabaseSync(tableOnlySrc);
+  hto.exec(`
+    CREATE TABLE HUB_AGENT_KEYS (
       agent_id TEXT PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE,
       machine TEXT NOT NULL,
       local_key TEXT NOT NULL,
       global_key TEXT UNIQUE NOT NULL
     );
   `);
-  ps.close();
-  const persistentOut = path.join(dir, "bak-persistent-refused");
-  await expect(backupRegistry(persistentSrc, persistentOut)).rejects.toThrow(
+  hto.close();
+  const tableOnlyOut = path.join(dir, "bak-hub-table-only");
+  await expect(backupRegistry(tableOnlySrc, tableOnlyOut)).rejects.toThrow(
     /Refusing persistent or machine-scoped registry/i,
   );
-  expect(existsSync(path.join(persistentOut, BACKUP_MANIFEST_FILENAME))).toBe(false);
-  const packedPersistent = packSyntheticBackupDir(persistentSrc, path.join(dir, "verify-persistent-refused"));
-  expect(() => verifyBackup(packedPersistent.outDir, { expectedSha256: packedPersistent.sha256 })).toThrow(
+  expect(existsSync(path.join(tableOnlyOut, BACKUP_MANIFEST_FILENAME))).toBe(false);
+  const packedTableOnly = packSyntheticBackupDir(tableOnlySrc, path.join(dir, "verify-hub-table-only"));
+  expect(() => verifyBackup(packedTableOnly.outDir, { expectedSha256: packedTableOnly.sha256 })).toThrow(
     /Refusing persistent or machine-scoped registry/i,
   );
+
   const packedPersistentManifest = packSyntheticBackupDir(
     validSrc,
     path.join(dir, "verify-persistent-manifest"),
