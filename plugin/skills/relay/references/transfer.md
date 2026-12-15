@@ -2,6 +2,20 @@
 
 Resolve the Agent Manager installation separately from the project being moved. In the full repository, see `docs/hub-plan.md` sections 5.2–5.4 for background. A copied plugin contains the instructions here. It requires a separate Agent Manager checkout for the commands. Use an installed release with the same helpers on the hub. Commands below run from the respective Agent Manager root. Use an owner-only scratch directory outside the project and set `umask 077`. Keep private reports out of Git.
 
+## Check the chat route
+
+For an idea conversation, run this on the hub before pausing the source or changing ownership. Use the existing hub account, its normal configuration and a trusted checkout containing the helper. The command reads existing records only. Keep the output private.
+
+```sh
+node scripts/check-relay-chat.ts "$idea_id" "$source" "$destination"
+```
+
+Read the current owner, generation, active chat and any pending transfer. Match the worktree and source chat to the task. An empty list means the hub has no registration for this idea. Resolve any existing transfer before starting another one. A preview checks the destination's enrollment and latest report. It cannot establish which chat will receive the work.
+
+If the user needs phone access to the receiving machine, append `--phone "$phone_id"` to both checks with the credential UUID from the hub. Never pass a token. Use the same registry as the hub service. A device grant and an active credential still need a separate phone test. Peer mail needs the peer reporter option and matching hook.
+
+Exit 1 lists blockers. Exit 2 means the arguments or records could not be verified. On an older release without this command, verify the same facts read-only from the existing hub records. Resolve any missing evidence before moving the conversation. Do not enroll a device, grant access or switch to a code-only transfer without authority. An explicitly code-only move uses the ownership and snapshot checks without a chat.
+
 ## Prepare on the sender
 
 These commands are for authorized transfers, after the preview. Read the hub ownership record using the operator's trusted channel. If a transfer exists, reconcile it before any new work. An absent binding is not permission to relocate agents or create a new registry. For an authorized first registration only, confirm the sole writer and the idea UUID. Choose one stable worktree UUID. Run the following on the hub, binding the reported source chat only if this transfer includes the idea conversation.
@@ -58,7 +72,15 @@ node scripts/hub-relay-snapshot.ts receive "$report" "$new_checkout" "$receiving
 ```
 
 5. Check the receipt came from the intended machine and matches the transfer ID, path, revision and ref. Return it to the hub privately. If the source has a bound chat, obtain the exact receiving Codex or Claude chat ID before acceptance. A newly authorized receiving thread may wait read-only for ownership. Use no placeholder IDs. If unavailable, leave the move pending or cancel it safely.
-6. On the hub, append the receiving chat ID only for a bound chat. Acceptance changes the owner and active chat together.
+6. For a bound conversation, verify the pending transfer and exact receiving chat on the hub immediately before acceptance. Use the same optional phone check as in the preview.
+
+```sh
+node scripts/check-relay-chat.ts "$idea_id" "$source" "$destination" "$worktree_id" "$transfer_id" "$receiving_chat"
+```
+
+Require exit 0 and match the source chat, worktree and generation to the checkpoint. This checks a recent report on the intended machine. It cannot prove the writer is paused or that the chat acknowledged the task. If a report is missing or access changes, keep both writers paused and recheck or cancel. The ownership command does not enforce the report check.
+
+On the hub, append the receiving chat ID only for a bound chat. Acceptance changes the owner and active chat together.
 
 ```sh
 if [ -n "${receiving_chat:-}" ]; then

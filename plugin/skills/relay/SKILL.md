@@ -9,7 +9,7 @@ Use Agent Manager for ownership and Codex for the receiving conversation. Read t
 
 ## Choose the scope
 
-- **Preview** for a travel mention without a clear request to continue, or a request to check readiness. Inspect the current task, project, worktree, owner, uncommitted work, pending inputs and destination availability read-only. Report what would move and what would stay. No new threads, snapshots, service changes, messages or ownership changes. The ownership CLI initializes tables even on status. For previews query only an existing ledger in read-only mode or report that ownership is unknown.
+- **Preview** for a travel mention without a clear request to continue, or a request to check readiness. Inspect the current task, project, worktree, owner, uncommitted work, pending inputs and destination availability read-only. Report what would move and what would stay. No new threads, snapshots, service changes, messages or ownership changes. The ownership CLI initializes tables even on status. For an idea conversation, run the [read-only chat check](references/transfer.md#check-the-chat-route) on the hub. Otherwise query only an existing ledger in read-only mode or report that ownership is unknown.
 - **To hub** when the user wants the current task to continue away from the laptop. **Back** reverses the direction with a new transfer. An unqualified request covers one task. For several tasks, have the coordinator enumerate the selected ideas and verify each separately. Leave running cluster jobs alone.
 - **Status** for a retry or interrupted move. Read the existing transfer, current owner and receiving thread first. Reuse the transfer ID and report. Never repeat an uncertain launch or create a second writer.
 
