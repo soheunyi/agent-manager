@@ -247,6 +247,23 @@ class RunMonitorReviewRoundsTests(unittest.TestCase):
         self.assertEqual(review.classify_files([edit("docs/notes.md")])["depth"], "light")
         self.assertEqual(review.classify_files([edit("server/dispatch/runtime.ts", "// a", "// b")])["depth"], "full")
 
+    def test_exact_head_p3_display_preserves_same_title_findings_on_distinct_lines(self):
+        self.init_pr1(A)
+        self.cli("wake", "--actor", "coord")
+        line1 = "[P3] Naming nit in server/worker.ts:10."
+        line2 = "[P3] Naming nit in server/worker.ts:42."
+        self.finish_head(A, f"Actionable findings\n\n{line1}\n{line2}")
+
+        before = self.output.tell()
+        self.cli("status", "--verdicts")
+        self.assertIn(f"PR #1 {A}: actionable (P3: 2)", self.output.getvalue()[before:])
+
+        before = self.output.tell()
+        self.cli("plan")
+        plan = json.loads(self.output.getvalue()[before:])
+        self.assertEqual(plan[0]["p3Items"], [line1, line2])
+        self.assertTrue(plan[0]["allP3"])
+
 
 if __name__ == "__main__":
     unittest.main()

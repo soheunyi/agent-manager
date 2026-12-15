@@ -184,8 +184,7 @@ SEVERITY = re.compile(r"^(?:#{1,6}\s+|\|\s*)?(?:(?:[-+*]|\d+[.)])\s+)?[*`_]*(?:\
                       r"(?:\]|\)|[:|–—-]|[*`_]+|\s+[:|–—-])\s*", re.I)
 
 
-def findings(report):
-    result = {}
+def iter_finding_headers(report):
     fence = None
     for raw in report.splitlines():
         line = raw.strip()
@@ -209,7 +208,13 @@ def findings(report):
         norm = re.sub(r"^\((?:new|recurring|unchanged)\)\s*", "", norm)
         key = " ".join(re.sub(r"[|`*_]", " ", norm).split())
         if key:
-            result[key] = min(result.get(key, (4, "")), (severity, line))
+            yield severity, key, line
+
+
+def findings(report):
+    result = {}
+    for severity, key, line in iter_finding_headers(report):
+        result[key] = min(result.get(key, (4, "")), (severity, line))
     return result
 
 
@@ -221,7 +226,7 @@ def all_p3_findings(report):
 def exact_head_p3_items(rev):
     if not rev or rev["result"] != "actionable":
         return []
-    return [line for level, line in findings(rev["report"] or "").values() if level == 3]
+    return [line for level, _, line in iter_finding_headers(rev["report"] or "") if level == 3]
 
 
 def check_rounds(db, pr, max_rounds=None):
