@@ -666,6 +666,7 @@ export function buildDefaultM1aDataset(name = "default"): FixtureDataset {
   };
 
   const snapshot: Snapshot = {
+    localMachine: "studio-mac",
     generatedAt: BASE_TIME,
     agents,
     health: [
