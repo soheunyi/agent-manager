@@ -120,6 +120,12 @@ The hub saves the destination machine and chat when it accepts the message. A la
 
 Run the desktop reporter on each participating machine, including the hub when it hosts the receiving chat. Install the matching inbox hook from a full checkout on each machine using the procedure below.
 
+### Device changes after a Codex handoff
+
+When a Codex handoff includes a checkpoint, the operator records the accepting device enrollment with the active chat. A replacement device can report the same machine name and session ID. That does not let it inherit the idea. The phone page hides the stale idea and the hub refuses new phone and peer messages to it, including wakes. The same protection applies if an older checkpoint has no enrollment record. Keep the sender paused, inspect current ownership, and verify the intended device and chat before arranging a fresh transfer. Never backfill evidence from the current machine name.
+
+Going offline with the same enrollment still permits queued mail. Previously addressed messages keep their original recipients and revocation rules. Direct controls for a granted chat, initial bindings and transfers without a checkpoint retain their existing behavior.
+
 ### Peer messages to a relayed chat
 
 Peer relay runs only with the separate hub control listener. A read-only hub keeps local routing even if an ownership file exists. Before enabling control on this release, confirm approval for the additive registry table `relay_peer_delivery` and its queue index. They keep routing and enrollment state in the same transaction as the peer exchange. Existing agent identities and registry rows are unchanged by setup.

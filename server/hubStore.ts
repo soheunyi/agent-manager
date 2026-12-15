@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { HubPeerRelay } from "./hubPeerRelay.ts";
-import { setupRelayChats, relayChatPane } from "./hubRelayChats.ts";
+import { setupRelayChats, relayChatPane, relayEnrollmentFilter, type RelayChat } from "./hubRelayChats.ts";
 import { HubActions } from "./hubActions.ts";
 import type { RemoteAuthority } from "./dispatch/remoteAuthority.ts";
 import { currentDirectoryAgent, directoryPin, installDirectory } from "./machineDirectory.ts";
@@ -250,7 +250,7 @@ export class HubStore {
 
   view(phone: string, now = Date.now()) {
     const rows = this.db.prepare("SELECT d.* FROM devices d JOIN grants USING(machine) WHERE phone=? ORDER BY machine")
-      .all(phone) as unknown as Device[];
+      .all(phone) as unknown as (Device & { digest: string })[];
     if (!rows.length) throw new Error("No access");
     return rows.map(row => ({
       machine: row.machine, received: row.received, offline: row.received === null || now - row.received >= offlineMs,
@@ -258,7 +258,10 @@ export class HubStore {
       agents: this.agents(row.agents).map(agent => ({
         ...agent, key: machineKey(row.machine, agent.provider + ":" + agent.session),
       })),
-      ideas: this.db.prepare("SELECT idea,pane FROM relay.active_relay_chats WHERE machine=? ORDER BY idea").all(row.machine),
+      ideas: (this.db.prepare("SELECT idea,pane,binding FROM relay.active_relay_chats WHERE machine=? ORDER BY idea")
+        .all(row.machine) as Pick<RelayChat, "idea" | "pane" | "binding">[])
+        .filter(relayEnrollmentFilter(this.db, "relay", row.digest))
+        .map(({ idea, pane }) => ({ idea, pane })),
       recent: this.db.prepare(`SELECT id,pane,action,created,CASE WHEN state='queued' AND created<=? THEN 'expired'
         WHEN state='waiting' AND created<=CASE WHEN revision='' THEN ? ELSE ? END THEN 'expired'
         WHEN state='claimed' AND updated<=? THEN 'uncertain' ELSE state END AS state
@@ -312,9 +315,13 @@ export class HubStore {
       }
       const pending = this.db.prepare("SELECT count(*) AS n FROM commands WHERE phone=? AND state='waiting' AND revision=''").get(phone);
       if (Number(pending?.n) >= pendingIdeasPerPhone) throw new Error("Pending idea message limit reached.");
-      const route = this.db.prepare(`SELECT r.machine,r.pane FROM relay.active_relay_chats r
-        JOIN grants g ON g.machine=r.machine WHERE g.phone=? AND r.idea=?`).get(phone, idea);
-      if (typeof route?.pane !== "string" || !relayChatPane.test(route.pane)) throw new Error("No accessible active chat.");
+      const route = this.db.prepare(`SELECT r.machine,r.pane,r.binding,d.digest FROM relay.active_relay_chats r
+        JOIN grants g ON g.machine=r.machine JOIN devices d ON d.machine=r.machine
+        WHERE g.phone=? AND r.idea=?`).get(phone, idea);
+      if (typeof route?.pane !== "string" || !relayChatPane.test(route.pane) ||
+          typeof route.binding !== "string" || typeof route.digest !== "string" ||
+          !relayEnrollmentFilter(this.db, "relay", route.digest)({ binding: route.binding, pane: route.pane }))
+        throw new Error("No accessible active chat.");
       const session = route.pane.slice(route.pane.indexOf(":") + 1);
       this.db.prepare("INSERT INTO commands VALUES(?,?,?,?,?,'','send',?,?,'waiting',?)")
         .run(id, phone, route.machine!, route.pane, session, text, now, now);
