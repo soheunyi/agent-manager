@@ -5,6 +5,7 @@ import { machineName, parseAgent, uniqueId, type HubPeerMessage, type HubReceipt
 import { enrollmentKey } from "./machineRegistry.ts";
 import { machineKey } from "../shared/machineIdentity.ts";
 import { pausedChats, relayChatPane, relayEnrollmentFilter, setupRelayChats, type RelayChat } from "./hubRelayChats.ts";
+import { installPairedHistory, rememberRoute, releaseRoute } from "./pairedPeerHistory.ts";
 import { setupPeerRelayDelivery } from "./peerMailbox.ts";
 import type { HubStore } from "./hubStore.ts";
 import { RegistryError } from "./registry.ts";
@@ -30,6 +31,7 @@ export class HubPeerRelay {
   private readonly db: DatabaseSync;
   private readonly lastLookup = new Map<string, string>();
 
+  private readonly paired: boolean;
   private readonly localEnrollment?: string;
 
   constructor(db: DatabaseSync, ownersFile: string, devicesFile: string, localEnrollment?: string) {
@@ -39,6 +41,7 @@ export class HubPeerRelay {
     db.prepare("ATTACH DATABASE ? AS peer_devices").run(devicesFile);
     setupRelayChats(db, "peer_owners");
     setupPeerRelayDelivery(db);
+    this.paired = installPairedHistory(db);
   }
 
   private binding(idea: string) {
@@ -65,6 +68,7 @@ export class HubPeerRelay {
       JOIN main.ideas i ON i.id=l.idea_id AND i.pending IS NOT 'new'
       JOIN main.workstream_threads w ON w.agent_id=a.id AND w.workstream_id=i.workstream_id
       WHERE d.machine=? AND o.worktree=? AND o.idea=?
+        ${this.paired ? "AND a.machine=d.machine" : ""}
         AND a.source||':'||a.external_id=? AND a.source IN ('codex-app','claude-app')
         AND a.session_unknown=0 AND a.pane_id IS NULL AND a.agent_session IS NULL
         AND NOT EXISTS (SELECT 1 FROM (${pausedChats(this.db, "peer_owners")}) p WHERE p.machine=d.machine AND p.pane=a.source||':'||a.external_id)
@@ -84,7 +88,10 @@ export class HubPeerRelay {
   // Called before commit in the exchange writer transaction, including for held rows.
   record(id: string, idea: string, targetId: string, held: boolean) {
     const row = this.binding(idea);
-    if (!row && !targetId.startsWith("machine:")) return;
+    if (!row && !targetId.startsWith("machine:")) {
+      if (this.paired) throw new RegistryError(409, "Paired mail requires an explicit machine route");
+      return;
+    }
     if (!row || machineKey(row.machine, row.pane) !== targetId) throw new RegistryError(409, "Idea chat changed during send. Retry.");
     const device = this.db.prepare("SELECT digest FROM peer_devices.devices WHERE machine=?").get(row.machine);
     if (typeof device?.digest !== "string") throw new RegistryError(409, "Receiving machine needs enrollment.");
@@ -94,12 +101,15 @@ export class HubPeerRelay {
       throw new RegistryError(409, "The accepting device changed or cannot be verified. Inspect the relay.");
     this.db.prepare("INSERT INTO relay_peer_delivery VALUES(?,?,?,?,?)")
       .run(id, row.machine, row.pane, device.digest, held ? "held" : "queued");
+    if (this.paired) rememberRoute(this.db,id,row);
   }
 
   release(id: string) {
     const changed = this.db.prepare(`UPDATE relay_peer_delivery SET state='queued' WHERE id=? AND state='held'
       AND device_digest=(SELECT digest FROM peer_devices.devices WHERE machine=relay_peer_delivery.machine)`).run(id);
     if (!changed.changes) throw new RegistryError(409, "Held relay recipient has changed. Inspect the exchange.");
+    if (this.paired && !releaseRoute(this.db, id))
+      throw new RegistryError(409, "Held peer route changed. Inspect the exchange.");
   }
 
   // Never retarget mail after key rotation. An offer may already be in the

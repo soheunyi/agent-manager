@@ -348,9 +348,10 @@ export interface ReleaseHeldExchangeResult {
 export class PeerMailboxStore {
   relay?: HubPeerRelay;
   requireRelay = false;
+  private readonly paired: boolean;
 
   private checkSender(idea: string, agent: string) {
-    if (this.requireRelay && !this.relay) throw new RegistryError(409, "Hub peer routing unavailable");
+    if ((this.requireRelay || this.paired) && !this.relay) throw new RegistryError(409, "Hub peer routing unavailable");
     this.relay?.checkSender(idea, agent);
   }
   private readonly db: DatabaseSync;
@@ -358,6 +359,7 @@ export class PeerMailboxStore {
 
   constructor(db: DatabaseSync) {
     this.db = db;
+    this.paired = !!db.prepare("SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name='hub_pair'").get();
     const schema = this.db
       .prepare("select sql from sqlite_master where type = 'table' and name = 'peer_exchanges'")
       .get() as { sql?: string } | undefined;
@@ -426,6 +428,7 @@ export class PeerMailboxStore {
         if (existing) {
           if (
             existing.wake !== 0 ||
+            (this.paired && existing.from_agent_id !== input.fromAgentId) ||
             existing.from_idea_id !== input.fromIdeaId ||
             existing.to_idea_id !== input.toIdeaId ||
             existing.text !== input.text
@@ -850,6 +853,10 @@ export class PeerMailboxStore {
         heldRow = heldRows[0]!;
       }
 
+      // A pre-pairing hold named a local agent. A later binding cannot
+      // establish which enrolled chat was approved at the original send.
+      if (this.paired && !heldRow.to_agent_id.startsWith("machine:"))
+        throw new RegistryError(409, "Wake held before pairing. Reconcile the original recipient before a new send.");
       this.checkSender(heldRow.from_idea_id, heldRow.from_agent_id);
       const { deliveryMode } = input.validateLive(heldRow, chain);
 

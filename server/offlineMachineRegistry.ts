@@ -1,6 +1,7 @@
 // Offline generations have no current pointer, live opens or automatic promotion.
 // Only accept the out-of-band digest of a successful private backup or generation.
 import { projectHubIdentity } from "./offlineHubIdentity.ts";
+import { checkPairedMessages } from "./pairedPeerHistory.ts";
 import { pairOrigins } from "./pairedRegistry.ts";
 import { DatabaseSync } from "node:sqlite";
 import { gunzipSync, gzipSync } from "node:zlib";
@@ -66,13 +67,9 @@ function validate(db: DatabaseSync) {
     if (db.prepare(`SELECT 1 FROM hub_origin_agents x JOIN agents a ON x.agent_id=a.id
         WHERE x.machine<>a.machine OR x.machine NOT IN (?,?)`).get(row.local,extra.machine) ||
         (row.generation === 0 && db.prepare(`SELECT 1 FROM agents a LEFT JOIN hub_origin_agents x ON x.agent_id=a.id
-        WHERE x.agent_id IS NULL`).get()) ||
-        db.prepare(`SELECT 1 FROM messages m LEFT JOIN hub_origin_messages x ON x.message_id=m.id
-        LEFT JOIN hub_origin_agents f ON f.agent_id=m.from_agent_id
-        LEFT JOIN hub_origin_agents t ON t.agent_id=m.to_agent_id
-        WHERE x.machine IS NOT t.machine OR x.machine IS NULL OR
-          (m.from_agent_id IS NOT NULL AND f.machine IS NOT x.machine)`).get())
+        WHERE x.agent_id IS NULL`).get()))
       throw new Error("Paired identity or message mismatch");
+    checkPairedMessages(db);
   }
   return { local: row.local, backup: row.backup, generation: row.generation, parent: row.parent, agents, reports,
     ...(supplement && { supplement }) };
