@@ -172,9 +172,13 @@ reports `failed`. If submission may already have happened, the receipt says
 
 Machine-key rehearsals are deliberately separate from startup. On the laptop
 run `node scripts/check-machine-migration.ts laptop` to create synthetic agents
-in memory, assign machine-qualified keys, and undo the mapping. The migration
-rejects disk databases. The existing registry and its uniqueness constraints
-are unchanged. Activating a migrated registry is a separate decision.
+in memory and assign machine-qualified keys. The rehearsal temporarily scopes
+the desktop, session and pane indexes by machine. It checks that two machines
+can reuse native identifiers, rejects duplicate sessions on the same machine,
+then rolls back the fixture and index changes. It verifies the original agent
+identities and key assignments before testing and again before removing the
+mapping. A mismatch stops the rehearsal. Disk databases and attached databases
+are refused. Activating a migrated registry is a separate decision.
 
 ## Share a result with the phone
 

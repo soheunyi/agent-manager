@@ -1,4 +1,5 @@
 // Rehearse on a new in-memory copy only. There is deliberately no live apply switch.
+import { createHash, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { machineKey } from "../shared/machineIdentity.ts";
 import { herdrProduct } from "../server/snapshot.ts";
@@ -29,6 +30,28 @@ function assertDisposable(db: DatabaseSync) {
   }
 }
 
+// Bind the exact source identities and their assigned keys. Row counts alone
+// miss a reassigned pane or a key changed to point at another machine.
+function mappingDigest(db: DatabaseSync) {
+  const hash = createHash("sha256");
+  const entries = db.prepare(`SELECT a.id,a.source,a.kind,a.product,a.agent_session,a.external_id,a.pane_id,a.ended_at,
+      k.machine,k.local_key,k.global_key FROM agents a LEFT JOIN hub_agent_keys k ON k.agent_id=a.id ORDER BY a.id`);
+  for (const entry of entries.iterate()) hash.update(JSON.stringify(entry));
+  return hash.digest("hex");
+}
+
+function verifiedOrigin(db: DatabaseSync) {
+  const origins = db.prepare("SELECT * FROM hub_identity_origin").all();
+  const origin = origins[0];
+  if (origins.length !== 1 || typeof origin?.machine !== "string" ||
+      db.prepare("SELECT count(*) AS n FROM hub_agent_keys").get()?.n !== origin.count ||
+      db.prepare("SELECT 1 FROM hub_agent_keys WHERE machine<>?").get(origin.machine) ||
+      mappingDigest(db) !== origin.digest) {
+    throw new Error("Incomplete machine mapping or identities changed after migration");
+  }
+  return origin.machine;
+}
+
 export function migrateMemory(db: DatabaseSync, machine: string) {
   assertDisposable(db);
   machineKey(machine, "check");
@@ -42,9 +65,8 @@ export function migrateMemory(db: DatabaseSync, machine: string) {
         machine TEXT NOT NULL, local_key TEXT NOT NULL, global_key TEXT UNIQUE NOT NULL,
         UNIQUE(machine,local_key)
       );
-      CREATE TABLE hub_identity_origin (machine TEXT PRIMARY KEY, count INTEGER NOT NULL);
+      CREATE TABLE hub_identity_origin (machine TEXT PRIMARY KEY, count INTEGER NOT NULL, digest TEXT NOT NULL);
     `);
-    db.prepare("INSERT INTO hub_identity_origin VALUES(?,?)").run(machine, rows.length);
     const assign = db.prepare("INSERT INTO hub_agent_keys VALUES(?,?,?,?)");
     const seen = new Set<string>();
     for (const row of rows) {
@@ -56,6 +78,7 @@ export function migrateMemory(db: DatabaseSync, machine: string) {
       seen.add(key);
       assign.run(row.id, machine, key, machineKey(machine, key));
     }
+    db.prepare("INSERT INTO hub_identity_origin VALUES(?,?,?)").run(machine, rows.length, mappingDigest(db));
     if (db.prepare("PRAGMA foreign_key_check").get()) throw new Error("Broken registry link");
     db.exec("COMMIT");
     return rows.length;
@@ -65,15 +88,89 @@ export function migrateMemory(db: DatabaseSync, machine: string) {
   }
 }
 
+// A key map by itself cannot prove that the registry can store identical
+// native IDs on separate hosts. Exercise the actual indexes, then roll back
+// all schema and fixture writes before the caller can use the registry again.
+export function rehearseMachineIndexes(db: DatabaseSync) {
+  assertDisposable(db);
+  db.exec("SAVEPOINT scoped_indexes");
+  try {
+    const local = verifiedOrigin(db);
+    const other = local === "cpu" ? "laptop" : "cpu";
+    const session = randomUUID();
+    const pane = "w1:p" + session.replaceAll("-", "");
+    db.exec(`
+      ALTER TABLE agents ADD COLUMN machine TEXT;
+      UPDATE agents SET machine = (SELECT machine FROM hub_agent_keys WHERE agent_id = agents.id);
+    `);
+    if (db.prepare("SELECT 1 FROM agents WHERE machine IS NOT ?").get(local)) {
+      throw new Error("Incomplete machine mapping");
+    }
+    db.exec(`
+      DROP INDEX agents_external;
+      DROP INDEX agents_product_session;
+      DROP INDEX agents_pane;
+      CREATE INDEX agents_pane ON agents(machine, source, pane_id) WHERE ended_at IS NULL;
+      CREATE UNIQUE INDEX agents_external ON agents(machine, source, external_id)
+        WHERE external_id IS NOT NULL;
+      CREATE UNIQUE INDEX agents_product_session ON agents(machine, product, agent_session)
+        WHERE product IS NOT NULL AND agent_session IS NOT NULL;
+      CREATE TRIGGER require_machine_insert BEFORE INSERT ON agents
+        WHEN NEW.machine IS NULL OR NEW.machine = '' BEGIN SELECT RAISE(ABORT, 'Missing machine'); END;
+      CREATE TRIGGER require_machine_update BEFORE UPDATE OF machine ON agents
+        WHEN NEW.machine IS NULL OR NEW.machine = '' BEGIN SELECT RAISE(ABORT, 'Missing machine'); END;
+    `);
+
+    const insert = db.prepare(`INSERT INTO agents
+      (id, machine, source, external_id, product, agent_session, pane_id, created_at, last_seen_at)
+      VALUES (?,?,?,?,?,?,?,1,1)`);
+    const key = db.prepare("INSERT INTO hub_agent_keys VALUES(?,?,?,?)");
+    const lookup = db.prepare(`SELECT a.id, a.machine FROM agents a JOIN hub_agent_keys k ON k.agent_id = a.id
+      WHERE k.global_key = ? AND k.machine = a.machine`);
+    const lookupPane = db.prepare(`SELECT id FROM agents
+      WHERE machine=? AND source='herdr' AND pane_id=? AND ended_at IS NULL`);
+    const checks: { machine: string; source: string; global: string; id: string }[] = [];
+    for (const machine of [local, other]) {
+      for (const desktop of [false, true]) {
+        const native = desktop ? "codex-app:" + session : "codex:" + session;
+        const source = desktop ? "codex-app" : "herdr";
+        const values = desktop ? [source, session, null, null, null] : [source, null, "codex", session, pane];
+        const id = randomUUID();
+        insert.run(id, machine, ...values);
+        const global = machineKey(machine, native);
+        key.run(id, machine, native, global);
+        const match = lookup.get(global);
+        if (match?.id !== id || match.machine !== machine) throw new Error("Cross-machine alias");
+        try {
+          insert.run(randomUUID(), machine, ...values);
+          throw new Error("Same-machine duplicate accepted");
+        } catch (error) {
+          // Only the intended unique-index violation proves this check.
+          const columns = desktop ? "agents.source, agents.external_id" : "agents.product, agents.agent_session";
+          if (!(error instanceof Error) ||
+              error.message !== "UNIQUE constraint failed: agents.machine, " + columns) throw error;
+        }
+        checks.push({ machine, source, global, id });
+      }
+    }
+    // Query after both machines have the same pane ID.
+    for (const check of checks) {
+      if (check.source !== "herdr") continue;
+      const matches = lookupPane.all(check.machine, pane);
+      if (matches.length !== 1 || matches[0]?.id !== check.id) throw new Error("Ambiguous machine pane");
+    }
+    if (db.prepare("PRAGMA foreign_key_check").get()) throw new Error("Broken registry link");
+    return checks;
+  } finally {
+    db.exec("ROLLBACK TO scoped_indexes; RELEASE scoped_indexes");
+  }
+}
+
 export function reverseMemory(db: DatabaseSync) {
   assertDisposable(db);
   db.exec("BEGIN IMMEDIATE");
   try {
-    const source = db.prepare("SELECT * FROM hub_identity_origin").get();
-    const count = db.prepare("SELECT COUNT(*) AS n FROM hub_agent_keys").get()?.n;
-    if (!source || count !== source.count || db.prepare("SELECT 1 FROM hub_agent_keys WHERE machine<>?").get(source.machine!)) {
-      throw new Error("Machine mappings changed after migration");
-    }
+    verifiedOrigin(db);
     db.exec("DROP TABLE hub_agent_keys; DROP TABLE hub_identity_origin; COMMIT");
   } catch (error) {
     db.exec("ROLLBACK");
@@ -91,7 +188,9 @@ if (import.meta.main) {
     db.exec(`INSERT INTO agents(id,source,kind,pane_id,agent_session,created_at,last_seen_at)
       VALUES ('a','herdr','codex','w1:p1','example',1,1)`);
     const count = migrateMemory(db, machine);
+    const checks = rehearseMachineIndexes(db);
     reverseMemory(db);
+    console.log("Verified " + checks.length + " scoped identities and rejected same-machine duplicates.");
     console.log("Rehearsed and reversed " + count + " synthetic agent mapping(s).");
   } finally { registry.close(); }
 }
