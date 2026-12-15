@@ -142,8 +142,20 @@ class RunMonitorWakeSkipTests(unittest.TestCase):
         self.assertEqual(self.api_calls, ["repos/soheunyi/agent-manager/pulls?state=open&per_page=100"])
         self.assertEqual(len(self.dispatches), 1)
 
-        # Updating a real production health field (queued thread message) resumes wake processing
+        # Updating a real production health field (adding queued thread, then changing queued count alone on unchanged thread) resumes wake
         self.threads = [{"ref": "owner", "status": "idle", "queued": 1}]
+        self.api_calls.clear()
+        before = self.output.tell()
+        self.cli("wake", "--actor", "coord")
+        out = self.output.getvalue()[before:]
+        self.assertNotIn("wakeSkipped", out)
+        self.assertIn("user", self.api_calls)
+
+        # Idle wake with queued=1 now skips; changing queued=1 -> queued=2 alone on same thread resumes wake
+        before = self.output.tell()
+        self.cli("wake", "--actor", "coord")
+        self.assertIn('"wakeSkipped": true', self.output.getvalue()[before:])
+        self.threads[0]["queued"] = 2
         self.api_calls.clear()
         before = self.output.tell()
         self.cli("wake", "--actor", "coord")
@@ -313,6 +325,43 @@ class RunMonitorWakeSkipTests(unittest.TestCase):
         self.cli("wake", "--actor", "coord")
         self.assertNotIn("wakeSkipped", self.output.getvalue()[before:])
         self.assertEqual(len(self.dispatches), 1)
+
+    def test_ignores_non_oldest_hold_and_retries_matching_digest_with_unconfirmed_alert(self):
+        self.setup_pr1()
+        with review.ledger() as db:
+            db.execute("insert into reviews values(1,?,'https://example.test/1/a','Actionable findings\n\n[P1] Bug 1','actionable',1)", (A,))
+            db.execute("insert into reviews values(1,?,'https://example.test/1/b','Actionable findings\n\n[P2] Bug 2','actionable',1)", (B,))
+            db.execute("insert into heads values(1,?,?, 'codex','src','done','tkt-a',null)", (A, BASE))
+            db.execute("insert into heads values(1,?,?, 'codex','src','done','tkt-b',null)", (B, BASE))
+            # Seed oldest hold (A, confirmed) + newer queued hold (B, unconfirmed) -> only oldest is actionable
+            db.execute("insert into round_holds values(1,?,'Hold A',null)", (A,))
+            db.execute("insert into round_holds values(1,?,'Hold B',null)", (B,))
+            db.execute("insert into deliveries values(?,'main','done')", (f"notice-pr-1-{A}-1000000",))
+        self.pulls[1]["head"]["sha"] = B
+
+        # Wake sees confirmed oldest hold A, saves wake_state despite non-oldest unconfirmed hold B, and next wake skips
+        self.cli("wake", "--actor", "coord")
+        self.assertEqual(len(self.deliveries), 0)
+        with review.ledger() as db:
+            self.assertIsNotNone(db.execute("select digest from wake_state where key='wake'").fetchone())
+        before = self.output.tell()
+        self.cli("wake", "--actor", "coord")
+        self.assertIn('"wakeSkipped": true', self.output.getvalue()[before:])
+
+        # When Main decides Hold A, Hold B becomes the actionable oldest hold; even if wake_state already matches
+        # digest_now, unconfirmed Hold B must prevent skipping and retry escalation until confirmed.
+        with review.ledger() as db:
+            db.execute("update round_holds set decision='continue' where pr=1 and sha=?", (A,))
+            health = self.idea("coord", "health")
+            digest = review.wake_state_digest(db, health, list(self.pulls.values()))
+            db.execute("insert or replace into wake_state(key,digest,updated_at_ms) values('wake',?,1)", (digest,))
+        before = self.output.tell()
+        self.cli("wake", "--actor", "coord")
+        self.assertNotIn("wakeSkipped", self.output.getvalue()[before:])
+        self.assertEqual([d["reviewKey"] for d in self.deliveries], [f"notice-pr-1-{B}-1000000"])
+        before = self.output.tell()
+        self.cli("wake", "--actor", "coord")
+        self.assertIn('"wakeSkipped": true', self.output.getvalue()[before:])
 
 
 if __name__ == "__main__":

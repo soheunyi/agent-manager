@@ -876,7 +876,11 @@ def wake_state_digest(db, health, pulls):
 
 
 def unconfirmed_hold_prs(db, pr_numbers):
-    for row in db.execute("select pr, sha from round_holds where decision is null").fetchall():
+    for row in db.execute(
+        """select pr, sha from round_holds h
+           where decision is null
+             and rowid = (select min(rowid) from round_holds h2 where h2.pr=h.pr and h2.decision is null)"""
+    ).fetchall():
         if row["pr"] not in pr_numbers:
             continue
         key = f"notice-pr-{row['pr']}-{row['sha']}-1000000"
