@@ -368,10 +368,10 @@ export function workerChanges(
         add(m.wsId, { ...base, agentId: a.id, kind: "stopped", status });
         m.told = true;
       } else if (status === "blocked") {
-        add(m.wsId, { ...base, kind: "blocked", status });
+        add(m.wsId, { ...base, agentId: a.id, kind: "blocked", status });
         m.told = true;
       } else if ((status === "idle" || status === "done") && m.worked) {
-        add(m.wsId, { ...base, kind: "finished", status });
+        add(m.wsId, { ...base, agentId: a.id, kind: "finished", status });
         m.told = true;
         m.worked = false;
       }

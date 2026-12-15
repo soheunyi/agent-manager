@@ -730,7 +730,9 @@ export function ideaAction(ctx: ActionContext, body: Partial<IdeaRequest>): unkn
       const place = contextPlaces(ctx).of(agent);
       if (place.kind !== "worker" || place.ws.id !== ws.id) throw new RegistryError(403, "that agent is not a worker of your workstream");
       ctx.registry.setAgentIdea(agent.id, null, actor.id, now);
-      dispatchRegistryOf(ctx.registry)?.closeDispatched(agent.id, now);
+      const dr = dispatchRegistryOf(ctx.registry);
+      dr?.closeDispatched(agent.id, now);
+      dr?.closeWorkerRun?.(agent.id, "stopped", now);
       return { agent: agent.id, idea: null };
     }
     case "explain": {
@@ -756,11 +758,15 @@ export function ideaAction(ctx: ActionContext, body: Partial<IdeaRequest>): unkn
           .map((m) => ({ from: m.from_agent_id, to: m.to_agent_id, error: m.error, sentAt: m.sent_at })),
         launchArgsByPane: ctx.launchArgsByPane,
       });
+      const activitySeq = typeof (ctx.registry as { workstreamActivitySeq?: unknown }).workstreamActivitySeq === "function"
+        ? ctx.registry.workstreamActivitySeq(ws.id, ids)
+        : undefined;
       return {
         ...report,
         ...(ws.name === "Agent Manager" ? { prReviewWake: "Use the every-wake command in coordinator.md." } : {}),
         usage: ctx.usage ?? [],
         peerDigest: ctx.registry.peerMailbox.workstreamDigest(ws.id),
+        ...(activitySeq !== undefined ? { activitySeq } : {}),
         ...(ctx.dispatchQueue ? { dispatchQueue: ctx.dispatchQueue(ws.id) } : {}),
       };
     }

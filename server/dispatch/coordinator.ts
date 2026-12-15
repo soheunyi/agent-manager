@@ -322,10 +322,35 @@ export class DispatchCoordinator {
         throw err;
       }
 
+      let activeAgentId = raw?.agentId ?? null;
+      let activeSessionId = raw?.sessionId ?? null;
+      let clearHandoff: string | undefined;
+      try {
+        const cleared = await this.executor.clearSession?.({
+          paneId: decision.pane,
+          kind: decision.kind,
+          agentId: activeAgentId,
+          sessionId: activeSessionId,
+          workstreamId: ctx.workstreamId,
+          ideaId: ctx.request.idea,
+          label: ctx.request.label,
+          followUp: ctx.request.followUp,
+          launchArgs,
+        });
+        if (cleared) {
+          if (cleared.agentId !== undefined) activeAgentId = cleared.agentId;
+          if (cleared.sessionId !== undefined) activeSessionId = cleared.sessionId;
+          if (cleared.handoff) clearHandoff = cleared.handoff;
+        }
+      } catch (err) {
+        if (!(err instanceof PaneRejectedError) && !(err instanceof DispatchError && err.code === "worker_input_pending")) recordReuseFailure();
+        throw err;
+      }
+
       await this.executor.assign({
         paneId: decision.pane,
-        agentId: raw?.agentId ?? null,
-        sessionId: raw?.sessionId ?? null,
+        agentId: activeAgentId,
+        sessionId: activeSessionId,
         workstreamId: ctx.workstreamId,
         ideaId: ctx.request.idea,
         label: ctx.request.label,
@@ -335,8 +360,9 @@ export class DispatchCoordinator {
         followUp: true,
       });
 
+      const promptText = clearHandoff ? buildDispatchPrompt(ctx.request.brief, clearHandoff) : ctx.request.brief.trim();
       try {
-        await this.executor.prompt(decision.pane, ctx.request.brief.trim());
+        await this.executor.prompt(decision.pane, promptText);
       } catch (err) {
         // Prompt may have timed out after partial delivery; hold pane conservatively.
         recordReuseFailure();
@@ -352,15 +378,15 @@ export class DispatchCoordinator {
         launchArgs,
         label: ctx.request.label,
         idea: ctx.request.idea,
-        agentId: raw?.agentId ?? null,
-        sessionId: raw?.sessionId ?? null,
+        agentId: activeAgentId,
+        sessionId: activeSessionId,
         reservedAt: ctx.now,
         isNewSlot: false,
         observedInSnapshot: Boolean(raw),
         observedWorking: false,
         baseline,
       });
-      return { paneId: decision.pane, agentId: raw?.agentId ?? null };
+      return { paneId: decision.pane, agentId: activeAgentId };
     }
 
     const restore = ctx.request.restore;

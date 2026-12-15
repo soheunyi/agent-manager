@@ -51,6 +51,8 @@ import {
   splitTargetPane,
   paneLayout,
   resizePane,
+  sendPaneKeys,
+  sendPaneText,
   waitForAgentReady,
   startAgent,
 } from "./herdr.ts";
@@ -71,6 +73,7 @@ import { readClaudeAppSessions } from "./sources/claudeApp.ts";
 import { codexThreadLoaded, sendCodexDirect } from "./codexDirect.ts";
 import { codexWakes, confirmClaudeNotice, queueCodexNotice, sendClaudeNotice, setMessageViewOrigin } from "./desktopNotice.ts";
 import { handleMessageRoute, toMessageView } from "./messageRoutes.ts";
+import { handleWorkerRunRoute } from "./workerRunRoutes.ts";
 import { publishFinishedReview } from "./prReview.ts";
 import { healthRefOf, idleNoticeEvents, noticeText, coordinatorChanges, safeResumeSession, TAIL_LINES, userAlertText, workerChanges, type Batch, type CoordMemo, type WorkerEvent, type WorkerMemo } from "./health.ts";
 import { readCodexAppThreads } from "./sources/codexApp.ts";
@@ -231,6 +234,7 @@ const notificationDispatcher = new NotificationDispatcher({
 const dispatchRuntime = createDispatchRuntime({
   registry,
   executorDefaults: { ...roleDefaults.executor, heavyMinHeadroom: roleDefaults.heavyMinHeadroom },
+  trimWorkerContext: true,
   socketPath: HERDR_SOCKET,
   herdr: {
     listWorkspaces: (sock) => listWorkspaces(sock ?? HERDR_SOCKET),
@@ -249,6 +253,8 @@ const dispatchRuntime = createDispatchRuntime({
     readWorkerScreen: (paneId, sock) => readWorkerScreen(paneId, sock ?? HERDR_SOCKET),
     readWorkerScreenAnsi: (paneId, sock) => readWorkerScreenAnsi(paneId, sock ?? HERDR_SOCKET),
     readAgent: (paneId, lines, sock) => readAgent(paneId, lines, sock ?? HERDR_SOCKET),
+    sendPaneText: (paneId, text, sock) => sendPaneText(paneId, text, sock ?? HERDR_SOCKET),
+    sendPaneKeys: (paneId, keys, sock) => sendPaneKeys(paneId, keys, sock ?? HERDR_SOCKET),
   },
   getSnapshot: () => snapshot,
   getTerminalTitles: () => herdrTerminalTitles,
@@ -799,6 +805,7 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
   if (await handleRouterRoute(routerRouteContext(), req, res, url, method)) return;
   // One message, for the link in the "Inbox message #N is waiting" notice (read only).
   if (handleMessageRoute({ getMessage: (id) => registry.message(id), agents: () => snapshot.agents, sendJson }, req, res, url, method)) return;
+  if (handleWorkerRunRoute({ listWorkerRuns: (filters) => registry.listWorkerRuns(filters), sendJson }, req, res, url, method)) return;
   if (url.pathname.startsWith("/api/act/") || url.pathname.startsWith("/api/workstreams") || url.pathname.startsWith("/api/ideas")) {
     await handleWrites(req, res, url, method);
     return;
