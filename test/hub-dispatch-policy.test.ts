@@ -39,7 +39,7 @@ function taskFor(machine = "cpu") {
     coordinatorGeneration,
     occupiedByOthers: 0,
     providerAllowed: true,
-    owner: { worktree, idea, generation, pending: null, writableMachine: machine, owner: machine },
+    owner: { worktree, idea, generation, pending: null, writableMachine: machine, owner: machine, activeChat: null },
   };
   return { scope, grant, approval };
 }
@@ -180,4 +180,18 @@ it("checks the actual destination on a CPU fixture, rechecks after preparation a
     journal.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+it("checks a complete active-chat record even outside the shared authority", () => {
+  const { grant, approval } = taskFor();
+  const { idea, worktree } = grant.task;
+  const activeChat = { idea, worktree, machine: "cpu", pane: "codex-app:fixture", binding: randomUUID() };
+  const check = (chat: unknown) => matchesApproval(grant, approval.digest,
+    { ...approval, owner: { ...approval.owner, activeChat: chat } } as CurrentApproval);
+  expect(check(null)).toBe(true);
+  const separate = { ...activeChat, worktree: randomUUID() };
+  expect(check(separate)).toBe(true);
+  for (const value of [activeChat, undefined, {}, [], "invalid", { ...separate, idea: randomUUID() },
+    { ...separate, binding: "initial-" + worktree }, { ...separate, pane: "bad" }, { ...separate, worktree: "bad" }])
+    expect(check(value)).toBe(false);
 });

@@ -176,3 +176,23 @@ it("holds a previously claimed start on an older authority until operator reconc
   upgraded.resolve(w.ref.id, w.digest, "confirmed-stopped");
   expect(w.own("status").writableMachine).toBe("hub");
 });
+
+it("allows the worker on a different worktree of the same idea", () => {
+  const w = fixture();
+  const other = randomUUID();
+  relayOwnerCommand(w.operator, ["register", other, w.idea, "laptop"]);
+  relayOwnerCommand(w.operator, ["bind", other, "0", "laptop", "codex-app:other"]);
+  expect(w.accept(false).activeChat?.worktree).toBe(other);
+  expect(w.authority.reserve(w.grant)).toBe("reserved");
+});
+
+it("refuses acceptance and cancellation during a legacy pending overlap", () => {
+  const w = fixture(true);
+  w.own("begin", w.ref.id, "0", "laptop", "hub", join(w.dir, "snapshot"));
+  w.authority.reserve(w.grant);
+  expect(() => w.own("accept", w.ref.id, "hub", join(w.dir, "receipt"))).toThrow(/dispatch/);
+  expect(() => w.own("cancel", w.ref.id, "laptop")).toThrow(/dispatch/);
+  expect(w.own("status")).toMatchObject({ generation: 0, writableMachine: null });
+  w.authority.resolve(w.ref.id, w.digest, "cancel-before-claim");
+  expect(w.own("cancel", w.ref.id, "laptop").writableMachine).toBe("laptop");
+});

@@ -1,3 +1,4 @@
+import { heldDispatchStates } from "./dispatch/remoteAuthority.ts";
 import type { DatabaseSync } from "node:sqlite";
 import { currentDirectoryAgent, directoryPin } from "./machineDirectory.ts";
 import { enrollmentKey } from "./machineRegistry.ts";
@@ -50,6 +51,17 @@ export function relayEnrollmentFilter(db: DatabaseSync, schema: "relay" | "peer_
     }
     return !checkpoint?.get(binding);
   };
+}
+
+// Legacy ledgers can have both a reservation and an active chat. Build
+// the predicate per poll so a later authority install is visible immediately.
+// Never install runner state when a reporter opens a normal relay ledger.
+export function pausedChats(db: DatabaseSync, schema: "relay" | "peer_owners") {
+  const pending = "SELECT machine,pane FROM " + schema + ".paused_relay_chats";
+  if (!db.prepare(`SELECT 1 FROM ${schema}.sqlite_schema WHERE type='table' AND name='dispatch_operations'`).get())
+    return pending;
+  return pending + ` UNION ALL SELECT c.machine,c.pane FROM ${schema}.active_relay_chats c
+    JOIN ${schema}.dispatch_operations d ON d.worktree=c.worktree WHERE d.state IN ${heldDispatchStates}`;
 }
 
 export function setupRelayChats(db: DatabaseSync, schema: "main" | "relay" | "peer_owners") {

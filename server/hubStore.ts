@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { HubPeerRelay } from "./hubPeerRelay.ts";
-import { setupRelayChats, relayChatPane, relayEnrollmentFilter, type RelayChat } from "./hubRelayChats.ts";
+import { pausedChats, setupRelayChats, relayChatPane, relayEnrollmentFilter, type RelayChat } from "./hubRelayChats.ts";
 import { HubActions } from "./hubActions.ts";
 import type { RemoteAuthority } from "./dispatch/remoteAuthority.ts";
 import { currentDirectoryAgent, directoryPin, installDirectory } from "./machineDirectory.ts";
@@ -354,7 +354,7 @@ export class HubStore {
       // The operator pauses the source before transferring ownership. Keep mail
       // pinned but do not wake that chat while neither side can edit the tree.
       const queue = this.db.prepare(`SELECT c.* FROM commands c WHERE c.machine=? AND c.state IN ('queued','waiting')
-        AND (c.action<>'send' OR NOT EXISTS (SELECT 1 FROM relay.paused_relay_chats p
+        AND (c.action<>'send' OR NOT EXISTS (SELECT 1 FROM (${pausedChats(this.db, "relay")}) p
           WHERE p.machine=c.machine AND p.pane=c.pane)) ORDER BY c.created,c.rowid`)
         .all(machine) as unknown as (HubCommand & { phone: string; state: string })[];
       const commands: HubCommand[] = [];

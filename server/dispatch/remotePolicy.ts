@@ -1,7 +1,7 @@
 // These are trusted local observations, never fields accepted in a device request.
 import { DEFAULT_DISPATCH_CAP } from "./decide.ts";
 import type { ApprovalContext, Grant } from "./remoteAuthority.ts";
-import { inspectRemoteCheckout, type CheckoutBinding } from "./remoteCheckout.ts";
+import { chatAllowsDispatch, inspectRemoteCheckout, type CheckoutBinding } from "./remoteCheckout.ts";
 import { runnerKey, type RunnerRef } from "../../shared/herdrDispatchProtocol.ts";
 
 type Owner = Parameters<typeof inspectRemoteCheckout>[1];
@@ -42,6 +42,7 @@ export function matchesApproval(context: ApprovalContext, digest: string, approv
   if (
     approved.coordinator !== task.coordinator ||
     approved.coordinatorGeneration !== task.coordinatorGeneration ||
+    !chatAllowsDispatch(owner) ||
     owner.pending !== null ||
     owner.writableMachine !== runner.machine ||
     owner.owner !== runner.machine ||

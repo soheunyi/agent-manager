@@ -32,7 +32,7 @@ export function createRelayAuthority(
             .get(worktree, transferId) as CurrentApproval["owner"]["transfer"]);
     return matchesApproval(context, digest, {
       ...approved,
-      owner: { ...row, writableMachine: row.owner, pending: null, transfer },
+      owner: { ...row, writableMachine: row.owner, pending: null, activeChat: null, transfer },
     });
   });
 

@@ -54,7 +54,7 @@ function setup() {
     checkout: { machine, path },
     branch: "task",
   };
-  const owner = { idea, worktree, generation: 0, owner: machine, writableMachine: machine, pending: null };
+  const owner = { idea, worktree, generation: 0, owner: machine, writableMachine: machine, pending: null, activeChat: null };
   const runner = { machine, enrollment: randomUUID(), executor: randomUUID(), herdr: randomUUID() };
   const target: RemoteSession = { ...runner, pane: "w1:p1", provider: "codex", session: "one" };
   return { dir, git, path, binding, owner, runner, target };
@@ -181,4 +181,14 @@ it("keeps local paths and session data out of the CLI output and checks permissi
   const denied = spawnSync(process.execPath, args, { encoding: "utf8" });
   expect(denied.status).toBe(1);
   expect(denied.stderr).not.toContain(dir);
+});
+
+it("requires complete chat ownership and permits another checkout of the same idea", () => {
+  const { binding, owner } = setup();
+  const chat = { worktree: randomUUID(), idea: owner.idea, machine: "hub", pane: "codex-app:test", binding: randomUUID() };
+  const inspect = (activeChat: unknown) => inspectRemoteCheckout(binding,
+    { ...owner, activeChat } as Parameters<typeof inspectRemoteCheckout>[1]);
+  expect(inspect(chat)).toMatchObject({ worktree: owner.worktree });
+  for (const value of [undefined, {}, { ...chat, worktree: owner.worktree }, { ...chat, worktree: "bad" }])
+    expect(() => inspect(value)).toThrow(/chat/);
 });
