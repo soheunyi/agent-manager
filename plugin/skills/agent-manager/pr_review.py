@@ -246,7 +246,8 @@ def check_account():
 
 def manager(path, payload=None):
     port = int(os.environ.get("AM_PORT", "7777"))
-    url = f"http://localhost:{port}/api/act/{path}"
+    endpoint = path if path == "snapshot" else "act/" + path
+    url = f"http://localhost:{port}/api/{endpoint}"
     req = urllib.request.Request(url, json.dumps(payload).encode() if payload is not None else None,
                                  {"Authorization": "Bearer " + (ROOT / "token").read_text().strip(),
                                   "Content-Type": "application/json"})
@@ -259,13 +260,17 @@ def idea(actor, op, **fields):
     return manager("idea", dict(actor=actor, op=op, **fields))
 
 
+def actor_identity(ref):
+    return manager("whoami?" + urlencode({"agent": ref}))
+
+
 def current_identity():
     env = os.environ
     ref = next((prefix + env[key] for key, prefix in (
         ("CODEX_THREAD_ID", "codex-thread:"), ("HERDR_PANE_ID", ""),
         ("CLAUDE_CODE_HOST_SESSION_ID", "claude-app:"), ("ANTIGRAVITY_CONVERSATION_ID", "agy-app:"),
     ) if env.get(key)), None)
-    return manager("whoami?" + urlencode({"agent": ref})) if ref else {}
+    return actor_identity(ref) if ref else {}
 
 
 def opener_identity(node, me):
@@ -309,6 +314,10 @@ def ledger():
                     digest text not null, note text not null, primary key(pr,sha));
                 create table if not exists review_checks(pr integer, sha text, base text not null,
                     depth text not null, digest text, primary key(pr,sha));
+                create table if not exists pr_pauses(
+                    repo text not null, pr integer not null, paused integer not null default 1,
+                    actor text not null, reason text not null, updated_at_ms integer not null,
+                    revision integer not null default 1, primary key(repo, pr));
             """)
             yield db
 
@@ -372,6 +381,115 @@ def comment_digest(body):
     return hashlib.sha256(body.encode()).hexdigest()
 
 
+def paused_pr(db, pr):
+    return db.execute(
+        "select * from pr_pauses where repo=? and pr=? and paused=1",
+        (REPO, pr),
+    ).fetchone()
+
+
+def authorize_pause_actor(actor=None):
+    # The token is shared locally. Never let a supplied reference replace the
+    # current session, or resolve an ambiguous workstream by its display name.
+    err = "only an Agent Manager coordinator or Main can pause or resume PR reviews"
+    me = current_identity()
+    agent = me.get("agent") or {}
+    ws = me.get("workstream") or {}
+    ident = agent.get("id")
+    role = agent.get("place")
+    if (not ident or not ws.get("id") or ws.get("name") != "Agent Manager"
+            or role not in ("coordinator", "main") or bool(me.get("isMain")) != (role == "main")):
+        raise ValueError(err)
+    if actor is not None:
+        if not actor.strip():
+            raise ValueError(err)
+        target = actor_identity(actor.strip())
+        other = target.get("agent") or {}
+        if (other.get("id") != ident or other.get("place") != role
+                or (target.get("workstream") or {}).get("id") != ws["id"]):
+            raise ValueError(err)
+    owners = [w for w in manager("snapshot")["workstreams"] if w.get("name") == "Agent Manager"]
+    key = "mainId" if role == "main" else "coordinatorId"
+    if len(owners) != 1 or owners[0].get("id") != ws["id"] or owners[0].get(key) != ident:
+        raise ValueError(err)
+    return ident
+
+
+def awaiting_publication(db, pr):
+    # Only a posting deferred by pause is allowed to coexist with the next
+    # review. Keep its late evidence in scope for both fix and merge routing.
+    return db.execute("""select 1 from heads h join reconciled r
+                         on r.key='pause-superseded-posting-' || h.pr || '-' || h.sha
+                         where h.pr=? and h.state='posting' limit 1""", (pr,)).fetchone()
+
+
+def pause_pr(db, pr, actor, reason):
+    clean_reason = reason.strip()
+    if pr < 1 or not clean_reason:
+        raise ValueError("pause requires a valid PR number and non-empty reason")
+    who = authorize_pause_actor(actor)
+    now_ms = int(time.time() * 1000)
+    db.execute(
+        """insert into pr_pauses(repo, pr, paused, actor, reason, updated_at_ms, revision)
+           values(?, ?, 1, ?, ?, ?, 1)
+           on conflict(repo, pr) do update set
+             paused=1, actor=excluded.actor, reason=excluded.reason,
+             updated_at_ms=excluded.updated_at_ms, revision=pr_pauses.revision + 1""",
+        (REPO, pr, who, clean_reason[:500], now_ms),
+    )
+    row = paused_pr(db, pr)
+    print(f"Paused PR #{pr} (revision {row['revision']}): {row['reason']}")
+
+
+def resume_pr(db, pr, actor, reason):
+    if pr < 1:
+        raise ValueError("resume requires a valid PR number")
+    who = authorize_pause_actor(actor)
+    if not paused_pr(db, pr):
+        raise ValueError(f"PR #{pr} is not paused")
+    live = api(f"repos/{REPO}/pulls/{pr}")
+    live_sha = (live.get("head") or {}).get("sha")
+    if not (isinstance(live_sha, str) and SHA.fullmatch(live_sha)):
+        live_sha = None
+    now_ms = int(time.time() * 1000)
+    # Reconcile public markers and supersede stale unpublished heads before clearing pause.
+    for job in db.execute(
+        "select * from heads where pr=? and state in ('reserved','running','posting','ready','pending') order by rowid",
+        (pr,),
+    ).fetchall():
+        comment = posted(pr, job["sha"])
+        if comment:
+            remember(db, job, comment)
+        elif live_sha and job["sha"] != live_sha:
+            if job["state"] == "posting":
+                # Keep uncertain POSTs under reconciliation so a late comment still enters the
+                # ledger and counts toward the round cap, without re-POSTing or blocking the new head.
+                db.execute("update heads set body=null, ticket=null where pr=? and sha=?", (pr, job["sha"]))
+                db.execute("insert or replace into reconciled values(?,?)",
+                           (f"pause-superseded-posting-{pr}-{job['sha']}", now_ms))
+                db.execute("insert or replace into reconciled values(?,?)",
+                           (f"pause-superseded-fix-{pr}-{job['sha']}", now_ms))
+            else:
+                db.execute("update heads set state='superseded', body=null, ticket=null where pr=? and sha=?", (pr, job["sha"]))
+        elif job["state"] in ("reserved", "running", "ready", "posting"):
+            db.execute("insert or replace into reconciled values(?,?)",
+                       (f"pause-deferred-head-{pr}-{job['sha']}", now_ms))
+            db.execute("insert or replace into reconciled values(?,?)",
+                       (f"pause-superseded-fix-{pr}-{job['sha']}", now_ms))
+            if job["state"] == "posting":
+                db.execute("insert or replace into reconciled values(?,?)",
+                           (f"pause-superseded-posting-{pr}-{job['sha']}", now_ms))
+    for row in db.execute("select sha from reviews where pr=? and routed=0", (pr,)).fetchall():
+        db.execute("insert or replace into reconciled values(?,?)", (f"pause-superseded-fix-{pr}-{row['sha']}", now_ms))
+    db.execute(
+        """update pr_pauses set paused=0, actor=?, reason=?, updated_at_ms=?, revision=revision + 1
+           where repo=? and pr=? and paused=1""",
+        (who, (reason or "resumed").strip()[:500] or "resumed", now_ms, REPO, pr),
+    )
+    row = db.execute("select revision from pr_pauses where repo=? and pr=?", (REPO, pr)).fetchone()
+    print(f"Resumed PR #{pr} (revision {row['revision']})")
+
+
 def remember(db, job, comment):
     pr, sha = job["pr"], job["sha"]
     report, result = verdict(comment["body"], sha)
@@ -393,11 +511,24 @@ def publish(db, job, *, finishing=False):
             raise RuntimeError(message)
         print(message, file=sys.stderr)
         return
+    paused = paused_pr(db, pr)
+    if paused:
+        now_ms = int(time.time() * 1000)
+        db.execute("insert or replace into reconciled values(?,?)", (f"pause-deferred-head-{pr}-{sha}", now_ms))
+        db.execute("insert or replace into reconciled values(?,?)", (f"pause-superseded-fix-{pr}-{sha}", now_ms))
+        print(f"Saved review of {sha}; PR #{pr} is paused: {paused['reason']}")
+        return
     live = api(f"repos/{REPO}/pulls/{pr}")
     if not eligible(db, live):
         if live.get("merged"):
             db.execute("update heads set state='retired' where pr=? and sha=?", (pr, sha))
         print(f"Saved review of {sha}; PR #{pr} is currently ineligible for publication")
+        return
+    live_sha = (live.get("head") or {}).get("sha")
+    if live_sha and live_sha != sha and db.execute(
+            "select 1 from reconciled where key=?", (f"pause-deferred-head-{pr}-{sha}",)).fetchone():
+        db.execute("update heads set state='superseded', body=null, ticket=null where pr=? and sha=?", (pr, sha))
+        print(f"Superseded paused review of {sha}; PR #{pr} moved to {live_sha}")
         return
     text = f"Independent review of commit `{sha}`.\n\n{job['body']}"
     if live["head"]["sha"] != sha:
@@ -477,6 +608,9 @@ def reserve(db, actor, items):
     heavy = None
     for job, info in items:
         pr, sha = job["pr"], job["sha"]
+        paused = paused_pr(db, pr)
+        if paused:
+            raise ValueError(f"PR #{pr} is paused: {paused['reason']}")
         if check_rounds(db, pr):
             raise ValueError(f"PR #{pr} is held for Main")
         origin = db.execute("select * from origins where pr=?", (pr,)).fetchone()
@@ -502,9 +636,16 @@ def reserve(db, actor, items):
     db.execute("begin immediate")
     try:
         for claim, (job, info) in zip(claims, items):
+            if paused_pr(db, job["pr"]):
+                raise ValueError(f"PR #{job['pr']} is paused")
             if not db.execute("""update heads set state='reserved', ticket=?, idea=?, author=?
                               where pr=? and sha=? and state='pending'""", claim).rowcount:
                 raise ValueError("unexpected review dispatch result or unresolved reservation; reconcile before retry")
+            db.execute("delete from reconciled where key in (?,?,?)", (
+                f"pause-deferred-head-{job['pr']}-{job['sha']}",
+                f"pause-superseded-fix-{job['pr']}-{job['sha']}",
+                f"pause-superseded-posting-{job['pr']}-{job['sha']}",
+            ))
             db.execute("insert or replace into review_checks(pr,sha,base,depth) values(?,?,?,?)",
                        (job["pr"], job["sha"], job["base"], info["depth"]))
         db.commit()
@@ -702,9 +843,10 @@ def batch(db, actor, numbers, approvals, note, urgent=False):
     for n in sorted(numbers):
         live = api(f"repos/{REPO}/pulls/{n}")
         sha, base = (live.get("head") or {}).get("sha"), (live.get("base") or {}).get("sha")
-        if not merge_candidate(db, live, n) or check_rounds(db, n) or not all(
+        paused = paused_pr(db, n)
+        if paused or awaiting_publication(db, n) or not merge_candidate(db, live, n) or check_rounds(db, n) or not all(
                 isinstance(s, str) and SHA.fullmatch(s) for s in (sha, base)):
-            raise ValueError(f"PR #{n} not ready, held, or mergeability unconfirmed")
+            raise ValueError(f"PR #{n} paused, not ready, held, or mergeability unconfirmed")
         live_heads.append((n, sha, base))
 
     digest = hashlib.sha256(json.dumps([(n, sha) for n, sha, _ in live_heads]).encode()).hexdigest()
@@ -738,14 +880,15 @@ def batch(db, actor, numbers, approvals, note, urgent=False):
         raise ValueError("batch evidence changed since handoff; Main must reconcile the saved batch before merging")
     for item in verified:
         live = api(f"repos/{REPO}/pulls/{item['pr']}")
-        if (not merge_candidate(db, live, item["pr"]) or (live.get("head") or {}).get("sha") != item["sha"]
+        if (paused_pr(db, item["pr"]) or not merge_candidate(db, live, item["pr"])
+                or (live.get("head") or {}).get("sha") != item["sha"]
                 or (live.get("base") or {}).get("sha") != item["base"]):
             raise ValueError("batch changed during verification")
 
     rows = [f"#{v['pr']} {v['sha']} base {v['base']} {v['depth']} mergeable, clean {v['url']}"
             f" protected={v['protected']} approved={v['approved']}" for v in verified]
     message = ("Urgent " if urgent else "") + "Merge batch for Main only. Confirm user merge approval. " \
-              "Recheck the exact heads, bases, public verdicts and mergeability before merging. " \
+              "Recheck the exact heads, bases, public verdicts and mergeability before merging. Check status --verdicts for a later pause. " \
               "Run scripts/restart-server.sh once for the batch.\n" + "\n".join(rows)
     if note:
         message += "\nApproval source: " + note
@@ -781,13 +924,24 @@ def route(db, actor, review, live_sha=None):
 
     pending_notices = [(key, chunk) for key, chunk in notices if outstanding(key)]
     hold = check_rounds(db, pr)
+    paused = paused_pr(db, pr)
     if hold and not escalate(db, actor, hold):
         return
-    # A newer head can arrive while Main is deciding. Never send a delayed
-    # automatic fix for a held head after it has been superseded.
-    superseded = live_sha and live_sha != sha and db.execute(
-        "select 1 from round_holds where pr=? and sha=? and decision is not null", (pr, sha)).fetchone()
-    pending_fix = not clean and not hold and not superseded and outstanding(fix_key)
+    # Leave the ordinary, never-paused workflow alone. A pause records
+    # exactly which outstanding reviews need eligibility checked on resume.
+    unresolved = awaiting_publication(db, pr)
+    if unresolved and not clean:
+        db.execute("insert or ignore into reconciled values(?,?)",
+                   (f"pause-superseded-fix-{pr}-{sha}", int(time.time() * 1000)))
+    deferred = db.execute("select 1 from reconciled where key=?",
+                          (f"pause-superseded-fix-{pr}-{sha}",)).fetchone()
+    has_live_sha = isinstance(live_sha, str) and bool(SHA.fullmatch(live_sha))
+    deferred_ineligible = deferred and not has_live_sha
+    released = db.execute("select 1 from round_holds where pr=? and sha=? and decision is not null",
+                          (pr, sha)).fetchone()
+    superseded = has_live_sha and live_sha != sha and (released or deferred)
+    pending_fix = (not clean and not paused and not hold and not superseded
+                   and not deferred_ineligible and outstanding(fix_key) and not unresolved)
     if pending_notices or pending_fix:
         node, worker = origin_for(db, pr)
         if not node:
@@ -803,6 +957,10 @@ def route(db, actor, review, live_sha=None):
         disposition = "No findings." if clean else "Actionable findings. The coordinator handles the fix assignment."
         if hold:
             disposition = "Fixes and further reviews held for Main's scope decision."
+        if paused and not hold and not clean:
+            disposition = f"PR #{pr} reviews paused ({paused['reason']}); automatic fixes stopped."
+        elif not clean and not hold and deferred_ineligible:
+            disposition = "Actionable findings. PR is currently ineligible; automatic fixes deferred."
         for key, chunk in pending_notices:
             if not deliver(db, actor, node, owners[0]["id"], key, f"{prefix}\n{disposition}\n\n{chunk}"):
                 return
@@ -815,6 +973,12 @@ def route(db, actor, review, live_sha=None):
         task = (f"{prefix}\nAddress the public actionable findings in the existing implementation worktree. "
                 "Reconcile any work already underway, push the fixes to the same PR, and report the full new head "
                 "for independent review. Only Main merges after Soheun approves.")
+        # The PR list at the start of a wake may already be stale. Check again
+        # only when we actually have an actionable delivery for a live worker.
+        if deferred:
+            fresh = api(f"repos/{REPO}/pulls/{pr}")
+            if not eligible(db, fresh) or (fresh.get("head") or {}).get("sha") != sha:
+                return
         if not deliver(db, actor, node, target["id"], fix_key, task, review["url"]):
             return
     if clean or superseded or not outstanding(fix_key):
@@ -860,6 +1024,13 @@ def wake(db, actor, requested=None, groups=()):
                 continue
             origin = db.execute("select * from origins where pr=?", (n,)).fetchone()
             kind, node = tuple(opener) if opener else ("human", None)
+            # A previously suppressed fix is due again only if its exact SHA
+            # returns. Completed deliveries retain their idempotency key.
+            db.execute("""update reviews set routed=0
+                          where pr=? and sha=? and routed=1 and result='actionable'
+                          and exists (select 1 from reconciled where key=?)
+                          and not exists (select 1 from deliveries where key=? and state='done')""",
+                       (n, sha, f"pause-superseded-fix-{n}-{sha}", f"fix-pr-{n}-{sha}"))
             # If a force-push restores a previously superseded head, it is eligible again.
             db.execute("""update heads set state='pending', base=?
                           where pr=? and sha=? and state in ('superseded','pending')""", (base, n, sha))
@@ -919,9 +1090,22 @@ def wake(db, actor, requested=None, groups=()):
                 escalate(db, actor, hold)
     # Reconcile older reviews and route holds before dispatching a new head.
     for n, job in list(pending.items()):
-        if check_rounds(db, n) or any(f.startswith(f"PR #{n} ") for f in failures) or db.execute(
-                "select 1 from heads where pr=? and state in ('posting','ready')", (n,)).fetchone():
-            print(f"PR #{n}: review held for reconciliation or Main decision", file=sys.stderr)
+        paused = paused_pr(db, n)
+        blocking = db.execute(
+            """select 1 from heads h where h.pr=? and (
+                   h.state='ready'
+                   or (h.state='posting' and (
+                       h.sha=? or not exists (
+                           select 1 from reconciled r
+                           where r.key='pause-superseded-posting-' || h.pr || '-' || h.sha
+                       )
+                   ))
+               )""",
+            (n, job["sha"]),
+        ).fetchone()
+        if paused or check_rounds(db, n) or any(f.startswith(f"PR #{n} ") for f in failures) or blocking:
+            reason = f"paused: {paused['reason']}" if paused else "review held for reconciliation or Main decision"
+            print(f"PR #{n}: {reason}", file=sys.stderr)
             del pending[n]
     for numbers in groups:
         if len(numbers) < 2 or len(set(numbers)) != len(numbers) or not set(numbers) <= pending.keys():
@@ -953,7 +1137,7 @@ def status(show_verdicts=False, plan=False):
                     return None
                 raise
 
-        waiting, entries = [], []
+        waiting, paused_notes, entries = [], [], []
         for p in api(f"repos/{REPO}/pulls?state=open&per_page=100", pages=True):
             n = p["number"]
             # ledger() also restores manual requests from earlier human-authored heads.
@@ -965,28 +1149,43 @@ def status(show_verdicts=False, plan=False):
                 continue
             sha = (p.get("head") or {}).get("sha")
             rev = one("select result from reviews where pr=? and sha=?", (n, sha))
+            paused = one("select reason, actor, updated_at_ms, revision from pr_pauses where repo=? and pr=? and paused=1",
+                         (REPO, n))
             if plan:
                 info = inspect_diff((p.get("base") or {}).get("sha"), sha)
                 held = one("select sha from round_holds where pr=? and decision is null", (n,))
-                entries.append(dict(pr=n, sha=sha, held=bool(held), verdict=rev and rev["result"], **info))
+                entries.append(dict(pr=n, sha=sha, held=bool(held), paused=bool(paused),
+                                    **(dict(pauseReason=paused["reason"]) if paused else {}),
+                                    verdict=rev and rev["result"], **info))
             if rev:
                 if show_verdicts:
-                    print(f"PR #{n} {sha}: {rev['result'] or 'unclassified'}")
+                    pause_tag = f" [paused: {paused['reason']}]" if paused else ""
+                    print(f"PR #{n} {sha}: {rev['result'] or 'unclassified'}{pause_tag}")
+                elif paused:
+                    paused_notes.append(f"PR #{n} {sha}: paused ({paused['reason']})")
                 continue
             head = one("select state from heads where pr=? and sha=?", (n, sha))
-            waiting.append(f"PR #{n} {sha}: {head['state'] if head else 'not enrolled'}")
+            state_desc = head["state"] if head else "not enrolled"
+            if paused:
+                waiting.append(f"PR #{n} {sha}: paused ({paused['reason']}; {state_desc})")
+            else:
+                waiting.append(f"PR #{n} {sha}: {state_desc}")
     if plan:
         for entry in entries:
             entry["overlaps"] = [e["pr"] for e in entries if e != entry and set(entry["areas"]) & set(e["areas"])]
         print(json.dumps(entries, indent=2))
         return
-    if not waiting:
+    if not waiting and not paused_notes:
         print("No eligible PR heads wait for a review.")
         return
-    print("Eligible PR heads without a review (ledger state):")
-    print("\n".join(waiting))
-    print("'not enrolled' and 'pending' heads wait for a coordinator wake check, which enrolls and dispatches them; "
-          "'reserved' and 'running' heads have a review worker. If the coordinator is stopped, start one.")
+    if waiting:
+        print("Eligible PR heads without a review (ledger state):")
+        print("\n".join(waiting))
+        print("'not enrolled' and 'pending' heads wait for a coordinator wake check, which enrolls and dispatches them; "
+              "'reserved' and 'running' heads have a review worker. If the coordinator is stopped, start one.")
+    if paused_notes:
+        print("Paused PRs:")
+        print("\n".join(paused_notes))
 
 
 def main():
@@ -1047,12 +1246,24 @@ def main():
     p = sub.add_parser("recover")
     p.add_argument("pr", type=int)
     p.add_argument("sha")
+    p = sub.add_parser("pause", help="explicitly pause review work for a PR until resumed")
+    p.add_argument("pr", type=int)
+    p.add_argument("--actor", help="authorized coordinator or Main actor ID")
+    p.add_argument("--reason", required=True, help="reason for pausing reviews on this PR")
+    p = sub.add_parser("resume", help="explicitly resume a paused PR and reconcile its state")
+    p.add_argument("pr", type=int)
+    p.add_argument("--actor", help="authorized coordinator or Main actor ID")
+    p.add_argument("--reason", default="resumed by operator", help="reason for resuming reviews")
     args = parser.parse_args()
     if args.op in ("plan", "status"):
         return status(getattr(args, "verdicts", False), args.op == "plan")
     with ledger() as db:
         if args.op == "wake":
             wake(db, args.actor, args.request, args.group)
+        elif args.op == "pause":
+            pause_pr(db, args.pr, args.actor, args.reason)
+        elif args.op == "resume":
+            resume_pr(db, args.pr, args.actor, args.reason)
         elif args.op == "batch":
             batch(db, args.actor, args.prs, args.approved_pr, args.note, args.urgent)
         elif args.op == "confirm-legacy":
@@ -1140,8 +1351,14 @@ def main():
             record(db, number, args.kind, node, implementer)
         elif args.op == "begin":
             job = db.execute("select pr from heads where ticket=?", (args.ticket,)).fetchone()
-            if job and check_rounds(db, job["pr"]):
-                raise ValueError("review held for Main decision")
+            if job:
+                paused = paused_pr(db, job["pr"])
+                if paused:
+                    db.execute("update heads set state='pending', ticket=null where ticket=? and state='reserved'",
+                               (args.ticket,))
+                    raise ValueError(f"PR #{job['pr']} review paused: {paused['reason']}")
+                if check_rounds(db, job["pr"]):
+                    raise ValueError("review held for Main decision")
             changed = db.execute("update heads set state='running' where ticket=? and state='reserved'", (args.ticket,))
             if not changed.rowcount:
                 raise ValueError("claim already used or superseded; stop this review")
@@ -1156,6 +1373,12 @@ def main():
                 if not body or "<!-- am-review " in body or len(body) > 64000:
                     raise ValueError("expected a nonempty public review under 64000 characters without a marker")
                 db.execute("update heads set state='ready', body=? where ticket=?", (body, args.ticket))
+                if paused_pr(db, job["pr"]):
+                    now_ms = int(time.time() * 1000)
+                    db.execute("insert or replace into reconciled values(?,?)",
+                               (f"pause-deferred-head-{job['pr']}-{job['sha']}", now_ms))
+                    db.execute("insert or replace into reconciled values(?,?)",
+                               (f"pause-superseded-fix-{job['pr']}-{job['sha']}", now_ms))
             if os.environ.get("AM_REVIEW_SAVE_ONLY") == "1":
                 return
             check_account()
@@ -1168,6 +1391,17 @@ def main():
             comment = posted(args.pr, args.sha)
             if comment:
                 remember(db, job, comment)
+                return
+            # Preserve the original recovery protocol for never-paused work.
+            deferred = paused_pr(db, args.pr) or db.execute(
+                "select 1 from reconciled where key in (?,?)",
+                (f"pause-superseded-posting-{args.pr}-{args.sha}", f"pause-deferred-head-{args.pr}-{args.sha}")).fetchone()
+            live_sha = deferred and (api(f"repos/{REPO}/pulls/{args.pr}").get("head") or {}).get("sha")
+            if deferred and not (isinstance(live_sha, str) and SHA.fullmatch(live_sha)):
+                raise ValueError("cannot recover a paused claim without a verified current head")
+            if live_sha and args.sha != live_sha:
+                db.execute("update heads set state='superseded', body=null, ticket=null where pr=? and sha=?",
+                           (args.pr, args.sha))
                 return
             state = "ready" if job["body"] else "pending"
             db.execute("update heads set state=?, ticket=null where pr=? and sha=?", (state, args.pr, args.sha))

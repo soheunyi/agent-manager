@@ -87,6 +87,19 @@ Result `outcome`:
 - `queued`: stored for desktop pickup. Send only once: even if `codexNotice` or `claudeNotice` is `unconfirmed`, the inbox holds the message.
 - `error`: not delivered; tell the user the `error` cause and do not send again by a different route.
 
+### Pausing PR reviews
+
+Only the current coordinator or Main of the unique Agent Manager workstream may run these commands from its own session. Use the installed skill directory and the PR number. The optional --actor must resolve to the same caller. This is a local workflow check using shared credentials.
+
+```sh
+SKILL_DIR="${SKILL_DIR:-$HOME/.agents/skills/agent-manager}"
+python3 "$SKILL_DIR/pr_review.py" pause NUMBER --reason "Review is on standby"
+python3 "$SKILL_DIR/pr_review.py" status --verdicts
+python3 "$SKILL_DIR/pr_review.py" resume NUMBER --reason "Ready for review"
+```
+
+A pause persists across new commits and worker changes. It stops new review dispatch, publication, fixes and merge handoff for that PR. A worker can still save its review. Resume reconciles published evidence and the next coordinator wake processes eligible work. An uncertain earlier post can delay fixes and merge handoff while the current review proceeds. Follow the coordinator guide before recovering an interrupted claim. Resume never releases a separate review-round hold.
+
 ## 5. Read your role guide
 
 Each place has its own guide in this skill folder. Read yours now (Codex: `cat ~/.agents/skills/agent-manager/<file>`):
