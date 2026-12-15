@@ -1,9 +1,45 @@
-import { sourceHold } from "../server/registryCutover.ts";
+import { sourceHold, transferSource } from "../server/registryCutover.ts";
 import { lockProfile } from "../server/registryWriter.ts";
 import { inspectGeneration, pairGenerations, pairHub, prepareGeneration } from "../server/offlineMachineRegistry.ts";
 
+import { readSync } from "node:fs";
+import { exportDirectory, hubDecision } from "../server/registryTransfer.ts";
+
+function receipt() {
+  const bytes = Buffer.alloc(4097);
+  let used = 0;
+  while (used < bytes.length) {
+    const n = readSync(0, bytes, used, bytes.length - used, null);
+    if (!n) break;
+    used += n;
+  }
+  try {
+    if (used < bytes.length) return JSON.parse(bytes.toString("utf8",0,used));
+  } catch {}
+  throw new Error("Expected a single small transfer receipt on stdin");
+}
+
 function run(args: string[]) {
   const [op, file, flag, sha256, local, destination] = args;
+  if (op==="directory-copy" && args.length===5 && file && flag==="--sha256" && sha256 && local)
+    return exportDirectory({image:file,sha256},local);
+  if (op === "offer-source" || op === "seal-source" || op === "release-source") {
+    const [home,backup,marker,digest,id,image,pin,seed] = args.slice(1);
+    if (home && backup && marker==="--sha256" && digest && id) {
+      if (op==="offer-source" && image && pin==="--sha256" && seed && args.length===9)
+        return transferSource(home,backup,digest,id,{op:"offer",pair:{image,sha256:seed}});
+      if (op!=="offer-source" && args.length===6)
+        return transferSource(home,backup,digest,id,{op:op==="seal-source"?"seal":"release",receipt:receipt()});
+    }
+    throw new Error("Expected operator HOME BACKUP_DIR --sha256 HEX HOLD_ID [PAIR --sha256 HEX]");
+  }
+  if (op==="reserve-hub" || op==="activate-hub" || op==="reject-hub") {
+    const [home,image,marker,digest] = args.slice(1);
+    if (home && op==="reject-hub" && args.length===2) return hubDecision(home,"reject",receipt());
+    if (home && op!=="reject-hub" && args.length===5 && image && marker==="--sha256" && digest)
+      return hubDecision(home,op==="reserve-hub"?"reserve":"activate",receipt(),{image,sha256:digest});
+    throw new Error("Expected operator HOME [IMAGE --sha256 HEX]");
+  }
   if (op === "source-status" && args.length === 1) {
     const { db, held } = lockProfile(false);
     try { return { held }; } finally { db.close(); }
@@ -29,6 +65,11 @@ function run(args: string[]) {
   throw new Error([
     "Expected one of",
     "source-status",
+    "directory-copy PAIR --sha256 HEX NEW_DIR",
+    "offer-source HOME BACKUP_DIR --sha256 HEX HOLD_ID PAIR --sha256 HEX",
+    "seal-source|release-source HOME BACKUP_DIR --sha256 HEX HOLD_ID < RECEIPT",
+    "reserve-hub|activate-hub HOME INDEX --sha256 HEX < RECEIPT",
+    "reject-hub HOME < RECEIPT",
     "hold-source BACKUP_DIR --sha256 HEX HOME",
     "cancel-source BACKUP_DIR --sha256 HEX HOME HOLD_ID",
     "prepare BACKUP_DIR --sha256 HEX MACHINE NEW_DIR",

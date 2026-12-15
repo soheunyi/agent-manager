@@ -73,16 +73,23 @@ export function lockProfile(create = true) {
     try { db.exec("BEGIN IMMEDIATE"); }
     catch { throw new Error("Agent Manager profile already active or unavailable"); }
     const schema = db.prepare("SELECT type,name FROM sqlite_schema").all();
-    if (schema.length !== 1 || schema[0]?.type !== "table" || schema[0].name !== "writer")
+    // The extra table also makes pre-transfer builds fail closed on downgrade.
+    const transfer = schema.some(s => s.type === "table" && s.name === "outgoing");
+    if (schema.length !== (transfer ? 2 : 1) || !schema.some(s => s.type === "table" && s.name === "writer"))
       throw new Error("Unexpected registry writer schema");
     const entries = db.prepare("SELECT * FROM writer").all();
     const record = entries[0];
     if (entries.length !== 1 || record?.id !== 1) throw new Error("Missing registry writer state");
     const { hold, backup, state } = record;
-    if (hold === null && backup === null && state === null) return { db, held: null };
+    if (!transfer && hold === null && backup === null && state === null) return { db, held: null };
     if (typeof hold !== "string" || !uniqueId.test(hold) ||
         typeof backup !== "string" || !/^[a-f0-9]{64}$/.test(backup) ||
         typeof state !== "string" || !/^[a-f0-9]{64}$/.test(state)) throw new Error("Invalid registry writer hold");
+    if (transfer) {
+      const rows = db.prepare("SELECT hold,challenge FROM outgoing").all();
+      if (rows.length !== 1 || rows[0]?.hold !== hold) throw new Error("Inconsistent outgoing transfer");
+      return { db, held: { id: hold, backup, state, transfer: rows[0].challenge === null ? "offered" : "sealed" } };
+    }
     return { db, held: { id: hold, backup, state } };
   } catch (err) { db.close(); throw err; }
 }
