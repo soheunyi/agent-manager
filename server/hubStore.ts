@@ -293,8 +293,9 @@ export class HubStore {
         const sessionMail = revision === "" && previous === "waiting" && action === "send" && relayChatPane.test(pane);
         const observed = sessionMail && current && current.pane === current.provider + ":" + session ? current.revision : revision;
         const fresh = current && current.session === session && current.revision === observed && allowed(current, action);
-        // Claim one message per chat per report so its next delivery sees fresh state.
-        if (sessionMail && commands.some(command => command.pane === pane)) continue;
+        // Both idea and direct mail wait for a fresh report after another
+        // command for this chat. Preserve the direct message's pinned revision.
+        if (active && fresh && previous === "waiting" && commands.some(command => command.pane === pane)) continue;
         if (active && fresh && commands.length >= 256) continue;
         const state = !active ? "revoked" : fresh ? "claimed" : "stale";
         // A lost reply has uncertain delivery. Never replay a key press or a prompt.
