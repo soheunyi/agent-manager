@@ -21,6 +21,7 @@ import {
 } from "./coordinatorRotation.ts";
 import { nextRetryName, startWorkerWithRetries } from "./dispatch.ts";
 import { HerdrError, type HerdrAgent, type ResetPaneOptions } from "./herdr.ts";
+import { localWorkstreamProject } from "./localProject.ts";
 import { coordinatorReviveArgs, mainWorkspace } from "./open.ts";
 import { RegistryError, type Registry } from "./registry.ts";
 import { coordinatorHerdrKind, coordinatorLaunchArgs, coordinatorPaneEnv, roleContextArgs, type RoleDefaults, type RoleKind } from "./roleDefaults.ts";
@@ -217,7 +218,7 @@ export function createCoordinatorRotationRuntime(deps: CoordinatorRotationRuntim
       if (destinationShell && selection?.changed) {
         const members = idx.members(wsId);
         const main = snap.agents.find((agent) => agent.id === ws.mainId);
-        const cwd = main?.projects[0] ?? members.find((agent) => agent.projects[0])?.projects[0] ?? null;
+        const cwd = localWorkstreamProject(main, members);
         while (selection?.changed) {
           const candidate = selection.targetKind;
           const pick = await coordinatorPane(deps.herdr.coordinatorPaneOps, {
@@ -303,7 +304,7 @@ export function createCoordinatorRotationRuntime(deps: CoordinatorRotationRuntim
           if (!stagedPane && targetKind !== currentKind && targetKind === "agy") {
             const members = placesOf(latest).members(ws.id);
             const main = latest.agents.find((a) => a.id === ws.mainId) ?? null;
-            const cwd = main?.projects[0] ?? members.find((a) => a.projects[0])?.projects[0] ?? null;
+            const cwd = localWorkstreamProject(main, members);
             const pick = await coordinatorPane(deps.herdr.coordinatorPaneOps, {
               workspaceId: originalWorkspace ?? mainWorkspace(members),
               workspaceName: ws.name,

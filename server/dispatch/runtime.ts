@@ -1,6 +1,6 @@
 // DispatchRuntime: production wiring of the coordinator to herdr, registry and snapshot.
 
-import { isAbsolute } from "node:path";
+import { localProject, localWorkstreamProject } from "../localProject.ts";
 import type { AgentView, Snapshot, WorkstreamView } from "../../shared/types.ts";
 import { placeIndex } from "../../shared/places.ts";
 import {
@@ -85,14 +85,6 @@ export interface DispatchRuntimeHerdr extends HerdrTabOps {
   /** Visible screen with ANSI styling, to tell a dim suggestion from a typed draft. */
   readWorkerScreenAnsi?: (paneId: string, socketPath?: string) => Promise<string>;
   readAgent: (paneId: string, lines: number, socketPath?: string) => Promise<string>;
-}
-
-// Legacy snapshot projects are local. A machine-scoped view needs a
-// destination-owned checkout binding before its paths can be used here.
-function localProject(agent: AgentView | undefined): string | null {
-  const path = agent?.projects[0];
-  if (!path || !isAbsolute(path) || path.includes("\0") || agent?.key.startsWith("machine:")) return null;
-  return path;
 }
 
 function processKindOfExecutable(exe: string): WorkerKind | null {
@@ -206,14 +198,8 @@ export class DispatchRuntime {
   private workstreamCwd(s: Snapshot, wsId: string): string | null {
     const ws = (s.workstreams ?? []).find((w) => w.id === wsId);
     const main = ws?.mainId ? s.agents.find((a) => a.id === ws.mainId) : undefined;
-    const project = localProject(main);
-    if (project) return project;
     const places = placeIndex(s.agents, s.workstreams ?? [], s.ideas ?? []);
-    for (const member of places.members(wsId)) {
-      const path = localProject(member);
-      if (path) return path;
-    }
-    return null;
+    return localWorkstreamProject(main, places.members(wsId));
   }
 
   private workstreamWorkspace(s: Snapshot, wsId: string): { workspaceId: string | null; workspaceName: string | null } {

@@ -63,7 +63,6 @@ import {
   previousCoordinatorOf,
   withCoordinatorPaneEnvTracking,
   type CoordinatorPaneOps,
-  type PreviousCoordinator,
 } from "./coordinatorPlacement.ts";
 import { restorableSession } from "./coordinatorRestore.ts";
 import { codexThreadNames } from "./codexThreads.ts";
@@ -100,6 +99,8 @@ import {
   createCoordinatorRotationRuntime,
   workstreamWorkersForHandoff,
 } from "./coordinatorRotationRuntime.ts";
+import { assertSeatEditable, startBoundCoordinator, verifiedLocalLaunch } from "./localCoordinator.ts";
+import { localWorkstreamProject } from "./localProject.ts";
 import { startCoordinatorAgent } from "./coordinatorLaunch.ts";
 import { closeCoordinatorProbeShell, probeCoordinatorBinary } from "./coordinatorShell.ts";
 import { RotationPanes } from "./rotationHandoff.ts";
@@ -1165,7 +1166,7 @@ async function handleWrites(req: http.IncomingMessage, res: http.ServerResponse,
           throw new RegistryError(400, "conflicting coordinator IDs");
         }
         const id = "coordinatorId" in body ? body.coordinatorId : body.orchestratorId;
-        if (rotationTracker.isRotating(ws[1]!)) throw new RegistryError(409, "coordinator handoff is in progress");
+        assertSeatEditable(startingCoordinators, ws[1]!, rotationTracker.isRotating(ws[1]!));
         if (id !== null && typeof id !== "string") throw new RegistryError(400, "coordinatorId must be an agent ID or null");
         registry.setCoordinator(ws[1]!, id);
       }
@@ -1227,15 +1228,10 @@ async function startCoordinator(wsId: string, product: unknown): Promise<string>
   if (!ws) throw new RegistryError(404, "unknown workstream");
   const members = places().members(wsId);
   const main = snapshot.agents.find((a) => a.id === ws.mainId) ?? null;
-  // "The" coordinator: one per workstream. A running herdr one blocks a new start; a stopped one or one
-  // in a desktop app (no herdr route) is replaced.
-  const current = snapshot.agents.find((a) => a.id && a.id === ws.coordinatorId);
-  if (current && livePaneOf(current) && !current.stopped && current.status !== "stopped") throw new RegistryError(409, `this workstream already has a coordinator: ${current.title}`);
-  if (rotationTracker.isRotating(wsId) || startingCoordinators.has(wsId)) throw new RegistryError(409, "a coordinator for this workstream is starting already");
+  assertSeatEditable(startingCoordinators, wsId, rotationTracker.isRotating(wsId));
   startingCoordinators.add(wsId);
-  const previous = previousCoordinatorOf(current);
   try {
-    return await startCoordinatorIn(ws, kind, members, main, previous);
+    return await startCoordinatorIn(ws, kind, members, main);
   } catch (err) {
     if (err instanceof CoordinatorStillRunningError) throw new RegistryError(409, err.message);
     if (err instanceof HerdrError) throw new RegistryError(502, `herdr could not finish coordinator setup: ${err.message}`);
@@ -1269,52 +1265,49 @@ async function startCoordinatorIn(
   kind: string,
   members: AgentView[],
   main: AgentView | null,
-  previous: PreviousCoordinator | null,
 ): Promise<string> {
-  const cwd = main?.projects[0] ?? members.find((a) => a.projects[0])?.projects[0] ?? null;
+  const cwd = localWorkstreamProject(main, members);
   // Never the workspace's focused tab (often "workers"): the previous coordinator's pane or the coordinator tab.
   // A reused pane or moved-from bare shell can still hold the previous coordinator's herdr name: retry with a suffix.
-  const { pane, where, name } = await placeAndStartCoordinator(
-    {
-      ...coordinatorPaneOps,
-      startAgent: (paneId, candidate) =>
-        startCoordinatorAgent(paneId, candidate, kind, roleDefaults, HERDR_SOCKET),
-    },
-    {
-      workspaceId: mainWorkspace(members),
-      workspaceName: ws.name,
-      cwd,
-      kind,
-      env: coordinatorPaneEnv(roleDefaults, kind),
-      previous,
-      baseName: roleAgentName("coord", ws.name),
-    },
-  );
-  // Store it on the workstream once the registry knows the new agent (it appears on the next scan).
-  let stored = false;
-  for (let i = 0; i < 10 && !stored; i++) {
-    await refresh();
-    const agent = snapshot.agents.find((a) => livePaneOf(a) === pane && a.id && a.kind === kind && a.herdr?.name === name);
-    if (agent) {
-      registry.setCoordinator(ws.id, agent.id);
-      stored = true;
-    } else await new Promise((r) => setTimeout(r, 500));
-  }
-  // agent.start may return while the named agent is still launching. Keep its binding during this wait.
-  await waitForAgentReady(pane, { expectedKind: kind, expectedName: name, socketPath: HERDR_SOCKET });
-  await promptAgent(
-    pane,
-    `You are the coordinator of the workstream "${ws.name}" in the Agent Manager, in herdr pane ${pane}. Coordinate its agents using the agent-manager skill: read its coordinator.md (dispatch and idea map). ` +
-      `Resolve the current idea link before dispatch, delegate execution to the linked agent or an assigned worker, ` +
-      `manage dependencies and blockers, and relay results to Main. Run the every-wake procedure in coordinator.md, then list the idea map and wait for instructions.`,
-    HERDR_SOCKET,
-  );
+  const { pane, where, name } = await startBoundCoordinator(ws.coordinatorId ?? null, kind, {
+    agents: () => snapshot.agents,
+    binding: () => registry.getWorkstream(ws.id)?.coordinator_id,
+    launch: (current, check) => placeAndStartCoordinator(
+      {
+        ...coordinatorPaneOps,
+        startAgent: (paneId, candidate) => {
+          check();
+          return startCoordinatorAgent(paneId, candidate, kind, roleDefaults, HERDR_SOCKET);
+        },
+      },
+      {
+        workspaceId: mainWorkspace(members),
+        workspaceName: ws.name,
+        cwd,
+        kind,
+        env: coordinatorPaneEnv(roleDefaults, kind),
+        previous: previousCoordinatorOf(current),
+        baseName: roleAgentName("coord", ws.name),
+      },
+    ),
+    refresh,
+    pause: () => new Promise(resolve => setTimeout(resolve, 500)),
+    bind: id => registry.setCoordinator(ws.id, id),
+    ready: (target, expectedName) => waitForAgentReady(target, { expectedKind: kind, expectedName, socketPath: HERDR_SOCKET }),
+    prompt: pane => promptAgent(
+      pane,
+      `You are the coordinator of the workstream "${ws.name}" in the Agent Manager, in herdr pane ${pane}. Coordinate its agents using the agent-manager skill: read its coordinator.md (dispatch and idea map). ` +
+        `Resolve the current idea link before dispatch, delegate execution to the linked agent or an assigned worker, ` +
+        `manage dependencies and blockers, and relay results to Main. Run the every-wake procedure in coordinator.md, then list the idea map and wait for instructions.`,
+      HERDR_SOCKET,
+    ),
+  });
   await focusAgent(pane, HERDR_SOCKET);
   await raiseHerdrTerminal().catch(() => null);
   await refresh();
-  const startedOrch = snapshot.agents.find((a) => livePaneOf(a) === pane && a.id && a.kind === kind && a.herdr?.name === name);
+  const startedOrch = verifiedLocalLaunch(snapshot.agents, pane, kind, name);
   if (startedOrch) rotationTracker.observe(ws.id, startedOrch.id, Date.now());
-  return `started a ${kind === "agy" ? "agy-cli" : kind} coordinator in ${where} (${pane})${stored ? "" : "; it is not stored on the workstream yet: set it in the root idea's panel"}`;
+  return `started a ${kind === "agy" ? "agy-cli" : kind} coordinator in ${where} (${pane})`;
 }
 
 let rotationRuntimeInstance: ReturnType<typeof createCoordinatorRotationRuntime> | null = null;
