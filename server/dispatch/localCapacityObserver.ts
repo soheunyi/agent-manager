@@ -52,7 +52,8 @@ export function localCapacityObserver(
     try {
       const snapshot = latest();
       const received = snapshot.generatedAt;
-      const age = Date.now() - received;
+      const now = Date.now();
+      const age = now - received;
       if (!Number.isSafeInteger(received) || age < 0 || age >= 45000) return;
       const panes = localPanes(snapshot);
       if (!panes) return;
@@ -94,7 +95,8 @@ export function localCapacityObserver(
             !paneName.test(row.pane_id) ||
             typeof row.last_task_at !== "number" ||
             !Number.isSafeInteger(row.last_task_at) ||
-            row.last_task_at > received
+            // A live worker can be assigned after its pane was reconciled.
+            row.last_task_at > now
           )
             return;
           if (row.ended_at !== null) {
