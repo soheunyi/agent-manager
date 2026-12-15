@@ -199,6 +199,8 @@ During a pending transfer, the hub holds new deliveries to the source chat in bo
 
 For each new idea message, resolve the active chat once and persist that destination with the message. If the receiving machine is offline, keep the message for that chat. Messages already addressed before the handoff keep their original destination. Worker assignments remain independent of the active idea chat.
 
+For a guided chat handoff, use the [read-only chat check](../plugin/skills/relay/references/transfer.md#check-the-chat-route) before pausing the sender and again with the transfer and receiving chat before acceptance. The first check works without a worktree registration. The second checks the pending direction and generation, source binding, destination report less than 45 seconds old and exact desktop chat. Add the phone credential ID only when verifying phone access. These are observations. The operator must still verify the checkout, stop the source, confirm the current record after acceptance and get an acknowledgment from the receiver.
+
 On the hub, bind the idea’s current Codex or Claude desktop chat before starting its first chat handoff. Copy the exact chat identifier from its machine report. For an existing worktree, use the current ownership generation.
 
 ```sh
