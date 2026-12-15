@@ -1,5 +1,6 @@
 // Only the local operator can suspend a quiescent source. Keep the service
 // interlock and source write guards in one rollback-journal transaction.
+import { decideSource, sourceMarker, type SourceDecision } from "./registryTransfer.ts";
 import { randomUUID } from "node:crypto";
 import { closeSync, constants, lstatSync, openSync, readSync, realpathSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
@@ -102,6 +103,15 @@ function writeGuards(db: DatabaseSync, id: string, remove: boolean) {
 // Cancellation only undoes a preparation. A destination must never start
 // writing on the basis of a hold receipt.
 export function sourceHold(home: string, backupDir: string, sha256: string, cancelId?: string) {
+  return changeSource(home,backupDir,sha256,cancelId);
+}
+
+export function transferSource(home: string, backupDir: string, sha256: string, id: string, request: SourceDecision) {
+  if (!id || !request) throw new Error("Expected exact source hold and decision");
+  return changeSource(home,backupDir,sha256,id,request);
+}
+
+function changeSource(home: string, backupDir: string, sha256: string, cancelId?: string, request?: SourceDecision) {
   if (typeof DatabaseSync.prototype.serialize !== "function" || typeof DatabaseSync.prototype.deserialize !== "function")
     throw new Error("Requires SQLite serialization support");
   if (home !== homedir() || process.env.AM_REGISTRY !== undefined)
@@ -125,10 +135,21 @@ export function sourceHold(home: string, backupDir: string, sha256: string, canc
         Number(db.prepare("PRAGMA source.synchronous").get()?.synchronous) < 2)
       throw new Error("Expected synchronous rollback-journal source");
     const id = cancelId ?? randomUUID();
+    let receipt;
     if (held) {
-      writeGuards(db, id, true);
+      // Re-validate the held source and all its triggers inside this transaction.
+      // No other connection can observe the temporary removal of the guards.
+      const outgoing = "transfer" in held;
+      const marker=outgoing ? sourceMarker(db,id) : id;
+      if (outgoing && !request) {
+        if (held.transfer !== "offered") throw new Error("Sealed transfer. Use the hub rejection receipt");
+        db.exec("DROP TABLE main.outgoing");
+      }
+      writeGuards(db, marker, true);
       checkSnapshot(db, backup);
-      db.exec("UPDATE main.writer SET hold=NULL,backup=NULL,state=NULL");
+      if (request) receipt = decideSource(db, held, outgoing, request);
+      if (receipt?.suspended) writeGuards(db, sourceMarker(db,id), false);
+      else db.exec("UPDATE main.writer SET hold=NULL,backup=NULL,state=NULL");
     } else {
       checkSnapshot(db, backup);
       writeGuards(db, id, false);
@@ -138,6 +159,6 @@ export function sourceHold(home: string, backupDir: string, sha256: string, canc
     if (current.ino !== source.ino || current.dev !== source.dev || current.nlink !== 1 || !current.isFile())
       throw new Error("Registry changed during cutover");
     db.exec("COMMIT");
-    return { id, backup: sha256, state: backup.stateDigest, suspended: !held };
+    return receipt ?? { id, backup: sha256, state: backup.stateDigest, suspended: !held };
   } finally { db.close(); }
 }

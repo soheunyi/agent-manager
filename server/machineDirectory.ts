@@ -24,14 +24,22 @@ export function directoryPin(db: DatabaseSync): string | undefined {
   return seed.sha256;
 }
 
-export function installDirectory(db: DatabaseSync, input: Generation) {
+export function installDirectory(db: DatabaseSync, input: Generation,
+    projected?: ReturnType<typeof readDirectorySeed>) {
   if (!db.isTransaction) throw new Error("Expected device transaction");
   const existing = directoryPin(db);
   if (existing) {
     if (existing !== input.sha256) throw new Error("Machine directory seed changed");
     return existing;
   }
-  const seed = readDirectorySeed(input);
+  // A reserved profile requires activation in the dual-ledger transaction.
+  // The ordinary startup path can still reopen an already installed index.
+  const managed = db.prepare("SELECT 1 FROM main.sqlite_schema WHERE name='transfer_record'").get();
+  if (managed || projected) {
+    if (!managed || !projected || !db.prepare("SELECT 1 FROM main.transfer_record WHERE state='activated' AND seed=?").get(input.sha256))
+      throw new Error("Expected transfer activation");
+  }
+  const seed = projected ?? readDirectorySeed(input);
   const devices = db.prepare("SELECT machine,digest FROM main.devices").all();
   if (!devices.some(row => row.machine === seed.local) ||
       (seed.supplement && !devices.some(row => row.machine === seed.supplement!.machine)))

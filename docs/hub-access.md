@@ -689,6 +689,90 @@ constraint retained when an empty M5b peer mailbox is upgraded to M5c.
 The source stays read-only. Write a fresh output for each attempt and keep
 the pins separately. Never use this command to replace a running registry.
 
+## Transfer a paired identity directory with the source suspended
+
+Use **two disposable profiles with synthetic records only**. This is one
+step of a registry cutover. It installs the hub's persistent report index
+and keeps the original registry suspended. It does not move the workstream
+graph, start a coordinator or authorize a live migration. A successful
+activation leaves the source suspended permanently for this transfer.
+Use the ordinary report directory rehearsal below if you only want to
+test identity lookup.
+
+Use separate trusted local filesystems, private directories, stable paths,
+the same code revision, stopped profiles and the existing authenticated
+operator channel. Keep other writers stopped. On the laptop, use a Node
+build with SQLite serialization. Set HOME to the disposable home on each
+machine, unset AM_REGISTRY and set `umask 077`. Use a new private working
+directory for the receipts. Protect the JSON files and check every exit
+code. Use new filenames on retry. The commands run from a full checkout.
+
+1. Prepare the laptop backup and an unsynced paired generation from that
+   backup and the intended standalone hub. Verify the machine names
+   `laptop` and `hub`, enrollments, acquisition and separate digests.
+   Suspend the laptop source as above. Use that hold ID and exact backup.
+   Export only identity keys, latest status, coordinator IDs and provenance.
+
+```sh
+node scripts/hub-machine-registry.ts directory-copy "$pair" --sha256 "$pair_sha" "$new_dir"
+node scripts/hub-machine-registry.ts offer-source "$HOME" "$backup" --sha256 "$digest" "$hold_id" "$pair" --sha256 "$pair_sha" > "$offer"
+```
+
+2. Verify the export digest matches the offer's `seed`. Transfer just
+   `machine-directory.json` and the offer privately to the hub. Keep
+   the full generation, mail and backup on the laptop. Set `index` to
+   the received file, `index_sha` to the verified export digest. On the
+   stopped hub, reserve one destination and send its reply to the laptop.
+
+```sh
+node scripts/hub-machine-registry.ts reserve-hub "$HOME" "$index" --sha256 "$index_sha" < "$offer" > "$reservation"
+```
+
+3. On the laptop, check the reservation came from the intended hub. Seal
+   this transfer to its exact challenge. Send only the returned seal to
+   the hub. The per-transfer signing material stays in the source writer
+   database. Only the committed decision releases a signature.
+
+```sh
+node scripts/hub-machine-registry.ts seal-source "$HOME" "$backup" --sha256 "$digest" "$hold_id" < "$reservation" > "$seal"
+```
+
+4. On the hub choose **one** outcome. To install the identity directory,
+   run the following and retain the result. Reopen with the two directory
+   settings below using the index path and its digest. Wait for fresh
+   authenticated reports. Never resume the old source after activation.
+
+```sh
+node scripts/hub-machine-registry.ts activate-hub "$HOME" "$index" --sha256 "$index_sha" < "$seal"
+```
+
+To abandon the reservation before activation, run this on the hub and
+return the rejection to the source.
+
+```sh
+node scripts/hub-machine-registry.ts reject-hub "$HOME" < "$reservation" > "$rejection"
+```
+
+A sealed laptop can resume only after this command succeeds on the laptop.
+
+```sh
+node scripts/hub-machine-registry.ts release-source "$HOME" "$backup" --sha256 "$digest" "$hold_id" < "$rejection"
+```
+
+Before sealing, cancel the original hold with `cancel-source` and reject
+any outstanding reservation. After an interrupted operation inspect
+`source-status`. A held source can be offered or sealed. Retry the same
+step with identical inputs. After a lost release reply confirm there is
+no hold and recheck the source before restarting. A lost connection,
+receipt or timeout never releases a seal.
+
+The hub commits the decision in both the devices database and the private
+`writer/decisions.db` ledger using SQLite rollback journals on one volume.
+Keep both writer directories intact, including the source authority.
+Never copy or roll back the authority files or use a detached checkpoint
+as permission to run. Stop for reconciliation on missing or mismatched
+records. A rejected reservation cannot later accept a delayed seal.
+
 ## Opt-in report directory for a disposable hub
 
 The directory lets the hub resolve an authenticated observation to the same
@@ -708,7 +792,7 @@ and requires separate approval.
    the existing private control configuration. The installer never sets them.
 3. On first start the control service imports identity columns, the last known
    status and coordinator IDs into separate `directory_*` tables in the
-   existing device store. This needs SQLite deserialization support. Subsequent
+   existing device store. This ordinary import needs SQLite deserialization support. A directory already activated by the transfer procedure needs only its stored pin. Subsequent
    starts require the original digest and use the stored index. They never
    replay the image over newer observations. Retain the image and receipt.
 4. Wait for a fresh successful poll from each device. A pre-import report
