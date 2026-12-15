@@ -32,10 +32,19 @@ tailscale serve status
 ```
 
 Both endpoints require the configured login identity and exact host.
-The phone signs in on port 443 at /phone/ and opens
-`https://<hub-dns>:8443/phone/control/` in the same browser. The Secure
-cookie is host-only and scoped to /phone, and cookies are shared across
-ports on a host. Reserve this host for trusted services. The existing
+Bookmark `https://<hub-dns>:8443/phone/control/` as **Laptop Control**.
+A browser without a valid session sees the sign-in form there. On iPhone,
+save an entry in Passwords with that website, the username `Agent Manager`
+and the phone credential as its password. The username is just a label.
+Tap the credential field, choose the saved entry and tap **Sign in**.
+The credential is shown only at issuance. Never put it in a bookmark or URL.
+
+The form sends an explicit same-origin GET to `/phone/control/` with a
+bearer and `X-AM-Phone-Sign-In: 1`. A machine grant is required before
+the hub sets the 24-hour HttpOnly, Secure, SameSite=Strict cookie. A cookie
+alone cannot extend the session. The original sign-in on port 443 still
+works. The cookie is host-only and scoped to /phone, and cookies are shared
+across ports on a host. Reserve this host for trusted services. The existing
 read-only listener does not accept commands. Phone commands also require
 the exact HTTPS origin, a custom request header and a JSON body.
 

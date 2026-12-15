@@ -2,7 +2,7 @@
 export function controlPage(nonce: string) {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Hub control · Agent Manager</title>
+<title>Laptop Control · Agent Manager</title>
 <style nonce="${nonce}">
 body{font:16px/1.5 system-ui;color:#203349;background:#f2f5f7;max-width:42rem;margin:auto;padding:1rem}
 article{background:white;border-radius:1rem;padding:1rem;margin:.8rem 0}
@@ -11,7 +11,7 @@ h2{margin-top:1.6rem} h3{font-size:1.1rem} pre{white-space:pre-wrap;overflow-wra
 button,textarea{font:inherit;border:1px solid #637886;border-radius:.55rem;padding:.6rem;min-height:44px}
 textarea{width:100%;box-sizing:border-box} button{margin:.25rem .5rem .25rem 0;color:white;background:#185d52}
 button.stop{background:#902923}button:disabled{opacity:.5}small{color:#496175}
-</style></head><body><h1>Hub control</h1>
+</style></head><body><h1>Laptop Control</h1>
 <button id="reload">Refresh</button><p role="status"></p><main></main>
 <script nonce="${nonce}">
 const root = "/phone/control/";
@@ -117,6 +117,11 @@ async function refresh() {
   main.replaceChildren();
   try {
     const response = await fetch(root + "status",{redirect:"error",cache:"no-store"});
+    if (response.status === 401) {
+      statusLine.textContent = "Session expired. ";
+      add(statusLine,"a","Sign in again").href = root;
+      return;
+    }
     if (!response.ok) throw Error();
     const hosts = await response.json();
     statusLine.textContent = "Updated " + new Date().toLocaleTimeString();
