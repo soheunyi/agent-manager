@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { currentDirectoryAgent, directoryPin } from "./machineDirectory.ts";
+import { enrollmentKey } from "./machineRegistry.ts";
 import { parseAgent } from "../shared/hubProtocol.ts";
 
 export const relayChatPane = /^(?:codex-app|claude-app):[a-zA-Z0-9_-]{1,120}$/;
@@ -24,6 +25,25 @@ export function receivingChatBlockers(db: DatabaseSync, machine: string, pane?: 
 }
 
 export type RelayChat = { idea: string; worktree: string; machine: string; pane: string; binding: string };
+
+// New idea mail follows the enrollment that accepted the Codex checkpoint.
+// Initial bindings and transfers without checkpoints retain their old routing.
+// Read the active link first. The enrollment record is committed with it.
+export function relayEnrollmentFilter(db: DatabaseSync, schema: "relay" | "peer_owners", digest: string) {
+  const tables = new Set(db.prepare(`SELECT name FROM ${schema}.sqlite_schema
+    WHERE type='table' AND name IN ('relay_checkpoints','relay_confirmation_devices')`).all().map(row => row.name));
+  const pin = tables.has("relay_confirmation_devices") ?
+    db.prepare(`SELECT enrollment FROM ${schema}.relay_confirmation_devices WHERE transfer_id=?`) : undefined;
+  const checkpoint = tables.has("relay_checkpoints") ?
+    db.prepare(`SELECT 1 FROM ${schema}.relay_checkpoints WHERE transfer_id=?`) : undefined;
+  const enrollment = enrollmentKey(digest);
+  return ({ binding, pane }: Pick<RelayChat, "binding" | "pane">) => {
+    if (!pane.startsWith("codex-app:") || binding.startsWith("initial-")) return true;
+    const expected = pin?.get(binding);
+    if (expected) return expected.enrollment === enrollment;
+    return !checkpoint?.get(binding);
+  };
+}
 
 export function setupRelayChats(db: DatabaseSync, schema: "main" | "relay" | "peer_owners") {
   db.exec(`

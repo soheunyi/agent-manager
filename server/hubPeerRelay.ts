@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { machineName, uniqueId, type HubPeerMessage, type HubReceipt } from "../shared/hubProtocol.ts";
 import { machineKey } from "../shared/machineIdentity.ts";
-import { relayChatPane, setupRelayChats, type RelayChat } from "./hubRelayChats.ts";
+import { relayChatPane, relayEnrollmentFilter, setupRelayChats, type RelayChat } from "./hubRelayChats.ts";
 import { setupPeerRelayDelivery } from "./peerMailbox.ts";
 import type { HubStore } from "./hubStore.ts";
 import { RegistryError } from "./registry.ts";
@@ -48,6 +48,10 @@ export class HubPeerRelay {
     if (!row || machineKey(row.machine, row.pane) !== targetId) throw new RegistryError(409, "Idea chat changed during send. Retry.");
     const device = this.db.prepare("SELECT digest FROM peer_devices.devices WHERE machine=?").get(row.machine);
     if (typeof device?.digest !== "string") throw new RegistryError(409, "Receiving machine needs enrollment.");
+    // Keep idempotent replays available. Only a new exchange reaches this
+    // transaction, including a wake waiting for the user's approval.
+    if (!relayEnrollmentFilter(this.db, "peer_owners", device.digest)(row))
+      throw new RegistryError(409, "The accepting device changed or cannot be verified. Inspect the relay.");
     this.db.prepare("INSERT INTO relay_peer_delivery VALUES(?,?,?,?,?)")
       .run(id, row.machine, row.pane, device.digest, held ? "held" : "queued");
   }
