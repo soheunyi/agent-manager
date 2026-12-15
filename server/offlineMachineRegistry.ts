@@ -1,5 +1,6 @@
 // Offline generations have no current pointer, live opens or automatic promotion.
 // Only accept the out-of-band digest of a successful private backup or generation.
+import { projectHubIdentity } from "./offlineHubIdentity.ts";
 import { pairOrigins } from "./pairedRegistry.ts";
 import { DatabaseSync } from "node:sqlite";
 import { gunzipSync, gzipSync } from "node:zlib";
@@ -128,6 +129,26 @@ export function pairGenerations(primary: Generation, secondary: Generation, dest
       throw new Error("Expected two distinct single-machine generation-zero inputs");
     db.exec("BEGIN IMMEDIATE");
     pairOrigins(db, other, a.local, b.local, primary.sha256, secondary.sha256);
+    return commit(db, primary, destination);
+  }));
+}
+
+// Pair an unsynced primary with an offline hub acquisition. The second pin
+// identifies the original acquisition, never an intermediate sanitized file.
+export function pairHub(primary: Generation, hub: Generation, machine: string, destination: string) {
+  return inMemory(db => inMemory(other => {
+    const a = load(db, primary);
+    if (a.generation || a.reports.length || a.supplement || a.backup === hub.sha256 ||
+        !machineName.test(machine) || a.local === machine ||
+        db.prepare("SELECT 1 FROM agents WHERE machine<>?").get(a.local))
+      throw new Error("Expected unsynced primary and distinct hub");
+    other.deserialize(projectHubIdentity(readOfflineImage(hub.image, hub.sha256)));
+    migrateMemory(other, machine);
+    other.exec("BEGIN IMMEDIATE");
+    installMachineIndexesMemory(other);
+    other.exec("COMMIT");
+    db.exec("BEGIN IMMEDIATE");
+    pairOrigins(db, other, a.local, machine, primary.sha256, hub.sha256);
     return commit(db, primary, destination);
   }));
 }
