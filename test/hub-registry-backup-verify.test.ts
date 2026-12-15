@@ -22,6 +22,7 @@ import { Registry } from "../server/registry.ts";
 import {
   BACKUP_DB_FILENAME,
   BACKUP_MANIFEST_FILENAME,
+  PERSISTENT_ENFORCEMENT_TRIGGERS,
   backupRegistry,
   logicalStateDigest,
   verifyBackup,
@@ -64,7 +65,12 @@ function sha256(file: string) {
   return createHash("sha256").update(readFileSync(file)).digest("hex");
 }
 
-function seedSingleMachineRegistry(file: string, keepOpen = false) {
+function seedSingleMachineRegistry(
+  file: string,
+  options: { keepOpen?: boolean; journalMode?: "DELETE" | "WAL" } = {},
+) {
+  const keepOpen = options.keepOpen ?? false;
+  const journalMode = options.journalMode ?? (keepOpen ? "WAL" : "DELETE");
   const reg = new Registry(file, { cacheFile: ":memory:" });
   const db = reg.getDatabase();
   db.exec(`
@@ -88,8 +94,52 @@ function seedSingleMachineRegistry(file: string, keepOpen = false) {
     cleanups.push(() => reg.close());
     return { reg, wsId: ws.id, ideaId: idea.id };
   }
+  if (journalMode === "DELETE") {
+    db.exec("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode = DELETE;");
+  }
   reg.close();
   return { reg: undefined, wsId: ws.id, ideaId: idea.id };
+}
+
+/** Writes a synthetic backup directory + matching manifest for testing verifyBackup directly on mutated DBs. */
+function packSyntheticBackupDir(
+  dbFile: string,
+  outDir: string,
+  kind: "single-machine" | "persistent-machine",
+  localMachine: string | null = null,
+) {
+  mkdirSync(outDir, { mode: 0o700 });
+  const backupFile = path.join(outDir, BACKUP_DB_FILENAME);
+  copyFileSync(dbFile, backupFile);
+  chmodSync(backupFile, 0o600);
+  const db = new DatabaseSync(backupFile, { readOnly: true });
+  let stateDigest: string;
+  try {
+    stateDigest = logicalStateDigest(db);
+  } finally {
+    db.close();
+  }
+  const digest = sha256(backupFile);
+  const size = statSync(backupFile).size;
+  writeFileSync(
+    path.join(outDir, BACKUP_MANIFEST_FILENAME),
+    JSON.stringify(
+      {
+        version: 1,
+        file: BACKUP_DB_FILENAME,
+        kind,
+        sha256: digest,
+        stateDigest,
+        size,
+        localMachine,
+        createdAt: START,
+      },
+      null,
+      2,
+    ) + "\n",
+    { mode: 0o600 },
+  );
+  return { outDir, sha256: digest };
 }
 
 function buildSyntheticPersistentFixture(file: string) {
@@ -139,44 +189,6 @@ function buildSyntheticPersistentFixture(file: string) {
       CREATE UNIQUE INDEX agents_product_session ON agents(machine, product, agent_session)
         WHERE product IS NOT NULL AND agent_session IS NOT NULL;
       CREATE UNIQUE INDEX workstreams_single_coordinator ON workstreams(coordinator_id) WHERE coordinator_id IS NOT NULL;
-
-      CREATE TRIGGER require_machine_insert BEFORE INSERT ON agents
-        WHEN NEW.machine IS NULL OR NEW.machine = '' BEGIN SELECT RAISE(ABORT, 'Missing machine'); END;
-      CREATE TRIGGER require_machine_update BEFORE UPDATE OF machine ON agents
-        WHEN NEW.machine IS NULL OR NEW.machine = '' BEGIN SELECT RAISE(ABORT, 'Missing machine'); END;
-      CREATE TRIGGER require_immutable_agent_machine BEFORE UPDATE OF machine ON agents
-        WHEN OLD.machine IS NOT NULL AND NEW.machine <> OLD.machine BEGIN SELECT RAISE(ABORT, 'Immutable agent machine'); END;
-      CREATE TRIGGER require_single_coordinator_insert BEFORE INSERT ON workstreams
-        WHEN NEW.coordinator_id IS NOT NULL BEGIN
-          SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM agents WHERE id = NEW.coordinator_id) THEN RAISE(ABORT, 'Unknown coordinator') END;
-        END;
-      CREATE TRIGGER require_single_coordinator_update BEFORE UPDATE OF coordinator_id, main_agent_id ON workstreams
-        WHEN NEW.coordinator_id IS NOT NULL BEGIN
-          SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM agents WHERE id = NEW.coordinator_id) THEN RAISE(ABORT, 'Unknown coordinator') END;
-        END;
-      CREATE TRIGGER require_main_not_coordinator_insert BEFORE INSERT ON workstreams
-        WHEN NEW.main_agent_id IS NOT NULL BEGIN
-          SELECT CASE WHEN EXISTS (SELECT 1 FROM workstreams WHERE coordinator_id = NEW.main_agent_id) THEN RAISE(ABORT, 'Conflict') END;
-        END;
-      CREATE TRIGGER require_main_not_coordinator_update BEFORE UPDATE OF main_agent_id ON workstreams
-        WHEN NEW.main_agent_id IS NOT NULL BEGIN
-          SELECT CASE WHEN EXISTS (SELECT 1 FROM workstreams WHERE coordinator_id = NEW.main_agent_id) THEN RAISE(ABORT, 'Conflict') END;
-        END;
-      CREATE TRIGGER require_coordinator_agent_delete BEFORE DELETE ON agents
-        WHEN EXISTS (SELECT 1 FROM workstreams WHERE coordinator_id = OLD.id) BEGIN SELECT RAISE(ABORT, 'Bound coordinator'); END;
-      CREATE TRIGGER require_coordinator_not_thread BEFORE INSERT ON workstream_threads
-        WHEN EXISTS (SELECT 1 FROM workstreams WHERE coordinator_id = NEW.agent_id) BEGIN SELECT RAISE(ABORT, 'Conflict'); END;
-      CREATE TRIGGER require_coordinator_not_thread_update BEFORE UPDATE OF agent_id ON workstream_threads
-        WHEN EXISTS (SELECT 1 FROM workstreams WHERE coordinator_id = NEW.agent_id) BEGIN SELECT RAISE(ABORT, 'Conflict'); END;
-      CREATE TRIGGER require_coordinator_not_idea BEFORE INSERT ON agent_ideas
-        WHEN EXISTS (SELECT 1 FROM workstreams WHERE coordinator_id = NEW.agent_id) BEGIN SELECT RAISE(ABORT, 'Conflict'); END;
-      CREATE TRIGGER require_coordinator_not_idea_update BEFORE UPDATE OF agent_id ON agent_ideas
-        WHEN EXISTS (SELECT 1 FROM workstreams WHERE coordinator_id = NEW.agent_id) BEGIN SELECT RAISE(ABORT, 'Conflict'); END;
-      CREATE TRIGGER require_coordinator_not_active_worker BEFORE INSERT ON dispatch_workers
-        WHEN NEW.closed_at IS NULL AND EXISTS (SELECT 1 FROM workstreams WHERE coordinator_id = NEW.agent_id) BEGIN SELECT RAISE(ABORT, 'Conflict'); END;
-      CREATE TRIGGER require_coordinator_not_active_worker_update BEFORE UPDATE OF agent_id, closed_at ON dispatch_workers
-        WHEN NEW.closed_at IS NULL AND EXISTS (SELECT 1 FROM workstreams WHERE coordinator_id = NEW.agent_id) BEGIN SELECT RAISE(ABORT, 'Conflict'); END;
-
       CREATE TABLE hub_report_cursors (
         machine TEXT PRIMARY KEY,
         enrollment TEXT NOT NULL,
@@ -192,6 +204,9 @@ function buildSyntheticPersistentFixture(file: string) {
         backup_sha256 TEXT NOT NULL
       );
     `);
+    for (const trigger of PERSISTENT_ENFORCEMENT_TRIGGERS) {
+      db.exec(trigger.sql + ";");
+    }
     db.prepare("INSERT INTO hub_machine_registry VALUES(1, 1, 'laptop', ?, ?, ?)").run(
       START,
       sourceDigest,
@@ -203,44 +218,54 @@ function buildSyntheticPersistentFixture(file: string) {
   }
 }
 
-it("backs up closed WAL, active WAL, and rollback-journal sources via SQLite online backup API and verifies read-only", async () => {
+it("backs up SQLite-acquired rollback-journal and active WAL sources, verifies read-only, and allows deleted workstreams with open or closed dispatch rows", async () => {
   const { sourceFile, dir } = workspace();
-  const srcDir = path.join(dir, "closed-src");
-  mkdirSync(srcDir, { mode: 0o700 });
-  const closedSrc = path.join(srcDir, "closed.db");
-  seedSingleMachineRegistry(closedSrc);
-  chmodSync(closedSrc, 0o644);
-  const srcShaBefore = sha256(closedSrc);
-  expect(readdirSync(srcDir)).toEqual(["closed.db"]);
 
-  // 1. Cleanly closed WAL source -> backup creates exclusive 0700 dir, 0600 files, zero sidecars on source or backup.
-  const closedOut = path.join(dir, "bak-closed");
-  const closedReceipt = await backupRegistry(closedSrc, closedOut, { expectedKind: "single-machine", now: START });
-  expect(readdirSync(srcDir)).toEqual(["closed.db"]);
-  expect(sha256(closedSrc)).toBe(srcShaBefore);
-  expect(statSync(closedSrc).mode & 0o777).toBe(0o644);
-  expect(statSync(closedOut).mode & 0o777).toBe(0o700);
-  expect(statSync(closedReceipt.backupFile).mode & 0o777).toBe(0o600);
-  expect(statSync(closedReceipt.manifestFile).mode & 0o777).toBe(0o600);
-  expect(readdirSync(closedOut).sort()).toEqual([BACKUP_MANIFEST_FILENAME, BACKUP_DB_FILENAME]);
-
-  // Verify read-only against separate expectedSha256 leaves directory and hash unchanged.
-  const verified = verifyBackup(closedOut, {
-    expectedSha256: closedReceipt.sha256,
-    expectedKind: "single-machine",
-  });
-  expect(verified).toEqual(closedReceipt);
-  expect(readdirSync(closedOut).sort()).toEqual([BACKUP_MANIFEST_FILENAME, BACKUP_DB_FILENAME]);
-  expect(sha256(closedReceipt.backupFile)).toBe(closedReceipt.sha256);
-
-  // 2. Active WAL source with uncheckpointed 2nd workstream + concurrent 3rd workstream write.
+  // 1. Acquire an offline copy through SQLite VACUUM INTO from an active WAL registry with pending WAL commits.
   const activeSrc = path.join(dir, "active.db");
-  const { reg: activeReg } = seedSingleMachineRegistry(activeSrc, true);
+  const { reg: activeReg } = seedSingleMachineRegistry(activeSrc, { keepOpen: true });
   activeReg!.getDatabase().exec("PRAGMA wal_checkpoint(TRUNCATE);");
   const ws2 = activeReg!.createWorkstream("UncheckpointedWS", null, START + 10);
   expect(existsSync(activeSrc + "-wal")).toBe(true);
   expect(existsSync(activeSrc + "-shm")).toBe(true);
 
+  const acquiredDir = path.join(dir, "acquired-src");
+  mkdirSync(acquiredDir, { mode: 0o700 });
+  const acquiredSrc = path.join(acquiredDir, "acquired.db");
+  activeReg!.getDatabase().exec(`VACUUM INTO '${acquiredSrc.replaceAll("'", "''")}'`);
+  chmodSync(acquiredSrc, 0o644);
+  const srcShaBefore = sha256(acquiredSrc);
+  expect(readdirSync(acquiredDir)).toEqual(["acquired.db"]);
+
+  const acquiredOut = path.join(dir, "bak-acquired");
+  const acquiredReceipt = await backupRegistry(acquiredSrc, acquiredOut, { expectedKind: "single-machine", now: START });
+  expect(readdirSync(acquiredDir)).toEqual(["acquired.db"]);
+  expect(sha256(acquiredSrc)).toBe(srcShaBefore);
+  expect(statSync(acquiredSrc).mode & 0o777).toBe(0o644);
+  expect(statSync(acquiredOut).mode & 0o777).toBe(0o700);
+  expect(statSync(acquiredReceipt.backupFile).mode & 0o777).toBe(0o600);
+  expect(statSync(acquiredReceipt.manifestFile).mode & 0o777).toBe(0o600);
+  expect(readdirSync(acquiredOut).sort()).toEqual([BACKUP_MANIFEST_FILENAME, BACKUP_DB_FILENAME]);
+
+  // Verify read-only against separate expectedSha256 leaves directory and hash unchanged and preserves pending WAL commits.
+  const verified = verifyBackup(acquiredOut, {
+    expectedSha256: acquiredReceipt.sha256,
+    expectedKind: "single-machine",
+  });
+  expect(verified).toEqual(acquiredReceipt);
+  expect(readdirSync(acquiredOut).sort()).toEqual([BACKUP_MANIFEST_FILENAME, BACKUP_DB_FILENAME]);
+  expect(sha256(acquiredReceipt.backupFile)).toBe(acquiredReceipt.sha256);
+  const checkAcquired = new DatabaseSync(acquiredReceipt.backupFile, { readOnly: true });
+  try {
+    const names = (checkAcquired.prepare("SELECT name FROM workstreams ORDER BY name").all() as { name: string }[]).map(
+      (r) => r.name,
+    );
+    expect(names).toEqual(["Synthetic", "UncheckpointedWS"]);
+  } finally {
+    checkAcquired.close();
+  }
+
+  // 2. Direct online backup of active WAL source (both -wal and -shm present) + concurrent write after capture.
   const activeOut = path.join(dir, "bak-active");
   const activeReceipt = await backupRegistry(activeSrc, activeOut, {
     expectedKind: "single-machine",
@@ -261,18 +286,22 @@ it("backs up closed WAL, active WAL, and rollback-journal sources via SQLite onl
     checkActive.close();
   }
 
-  // 3. Rollback-journal source with closed dispatch_workers history after workstream deletion.
+  // 3. Normal Registry.deleteWorkstream leaves both open (closed_at IS NULL) and closed dispatch_workers rows.
   seedSingleMachineRegistry(sourceFile);
   const histReg = new Registry(sourceFile, { cacheFile: ":memory:" });
-  const tempWs = histReg.createWorkstream("TempWS", null, START + 30);
+  const openWs = histReg.createWorkstream("DeletedBeforeCloseWS", null, START + 30);
+  const closedWs = histReg.createWorkstream("DeletedAfterCloseWS", null, START + 31);
   histReg.getDatabase().exec(`
-    INSERT INTO agents(id,source,kind,product,agent_session,pane_id,created_at,last_seen_at)
-      VALUES('w-hist','herdr','codex','codex','hist-s','w9:p9',1,2);
+    INSERT INTO agents(id,source,kind,product,agent_session,pane_id,created_at,last_seen_at) VALUES
+      ('w-open','herdr','codex','codex','open-s','w9:p8',1,2),
+      ('w-hist','herdr','codex','codex','hist-s','w9:p9',1,2);
   `);
-  histReg.markDispatched("w-hist", tempWs.id, "done", "hist", START + 31);
-  histReg.closeDispatched("w-hist", START + 32);
-  histReg.deleteWorkstream(tempWs.id);
-  histReg.getDatabase().exec("PRAGMA journal_mode = DELETE;");
+  histReg.markDispatched("w-open", openWs.id, "still running", "open", START + 32);
+  histReg.deleteWorkstream(openWs.id);
+  histReg.markDispatched("w-hist", closedWs.id, "done", "hist", START + 33);
+  histReg.closeDispatched("w-hist", START + 34);
+  histReg.deleteWorkstream(closedWs.id);
+  histReg.getDatabase().exec("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode = DELETE;");
   histReg.close();
 
   const histOut = path.join(dir, "bak-hist");
@@ -280,9 +309,29 @@ it("backs up closed WAL, active WAL, and rollback-journal sources via SQLite onl
   expect(verifyBackup(histOut, { expectedSha256: histReceipt.sha256 })).toEqual(histReceipt);
 });
 
-it("refuses existing paths, retains incomplete output on failure without manifest, and fails closed if closed-WAL source mutates", async () => {
+it("refuses bare WAL-mode copies with pending WAL commits, existing paths, and retains incomplete output on failure without manifest", async () => {
   const { sourceFile, dir } = workspace();
   seedSingleMachineRegistry(sourceFile);
+
+  // Main-file-only copy of an active WAL database with pending WAL commits must fail closed without creating output.
+  const walLive = path.join(dir, "wal-pending.db");
+  const { reg: walReg } = seedSingleMachineRegistry(walLive, { keepOpen: true });
+  walReg!.getDatabase().exec("PRAGMA wal_checkpoint(TRUNCATE);");
+  walReg!.createWorkstream("PendingInWalOnly", null, START + 1);
+  const bareMainCopy = path.join(dir, "bare-main-copy.db");
+  copyFileSync(walLive, bareMainCopy);
+  const bareCopySha = sha256(bareMainCopy);
+  const bareOut = path.join(dir, "bak-bare-wal");
+  await expect(backupRegistry(bareMainCopy, bareOut)).rejects.toThrow(/bare WAL-mode source/i);
+  expect(existsSync(bareOut)).toBe(false);
+  expect(existsSync(bareMainCopy + "-wal")).toBe(false);
+  expect(existsSync(bareMainCopy + "-shm")).toBe(false);
+  expect(sha256(bareMainCopy)).toBe(bareCopySha);
+
+  // Even a cleanly closed bare WAL-mode file (not switched out of WAL or acquired via VACUUM INTO) is refused.
+  const closedBareWal = path.join(dir, "closed-bare-wal.db");
+  seedSingleMachineRegistry(closedBareWal, { journalMode: "WAL" });
+  await expect(backupRegistry(closedBareWal, path.join(dir, "bak-closed-bare"))).rejects.toThrow(/bare WAL-mode source/i);
 
   // Existing directory, existing file, dangling symlink, and missing parent are all refused.
   const existingDir = path.join(dir, "existing-dir");
@@ -315,22 +364,6 @@ it("refuses existing paths, retains incomplete output on failure without manifes
   expect(existsSync(path.join(incompleteOut, BACKUP_DB_FILENAME))).toBe(true);
   expect(existsSync(path.join(incompleteOut, BACKUP_MANIFEST_FILENAME))).toBe(false);
   expect(() => verifyBackup(incompleteOut, { expectedSha256: "0".repeat(64) })).toThrow(/incomplete/i);
-
-  // Closed-WAL source mutated during capture fails closed without writing manifest.json.
-  const raceSrc = path.join(dir, "race-closed-wal.db");
-  seedSingleMachineRegistry(raceSrc);
-  const raceOut = path.join(dir, "bak-race");
-  await expect(
-    backupRegistry(raceSrc, raceOut, {
-      afterCapture() {
-        const w = new DatabaseSync(raceSrc);
-        w.exec("INSERT INTO workstreams(id,name,main_agent_id,created_at,coordinator_id) VALUES('w-race','Race',NULL,9,NULL);");
-        w.close();
-      },
-    }),
-  ).rejects.toThrow(/changed during closed-WAL backup|WAL\/journal activity/i);
-  expect(existsSync(path.join(raceOut, BACKUP_DB_FILENAME))).toBe(true);
-  expect(existsSync(path.join(raceOut, BACKUP_MANIFEST_FILENAME))).toBe(false);
 });
 
 it("rejects live paths including exact AM_REGISTRY trailing whitespace, symlinked parent traversal, hard links, sidecar names, and detached journals", async () => {
@@ -373,7 +406,7 @@ it("rejects live paths including exact AM_REGISTRY trailing whitespace, symlinke
 
   // Hard-linked active WAL source (nlink > 1) rejected.
   const activeSrc = path.join(dir, "hl-active.db");
-  const { reg: hlReg } = seedSingleMachineRegistry(activeSrc, true);
+  const { reg: hlReg } = seedSingleMachineRegistry(activeSrc, { keepOpen: true });
   hlReg!.getDatabase().exec("PRAGMA wal_checkpoint(TRUNCATE);");
   hlReg!.createWorkstream("UncheckpointedHL", null, START + 1);
   const aliasSrc = path.join(dir, "hl-alias.db");
@@ -420,20 +453,86 @@ it("rejects live paths including exact AM_REGISTRY trailing whitespace, symlinke
   delete process.env.AM_REGISTRY;
 });
 
-it("verifies every Registry column, index predicates, persistent enforcement triggers, origin digest, native keys, and expected hash", async () => {
+it("verifies durable stores, upsert/unique/FK constraints, exact index predicates, exact persistent triggers, origin digest with cursors, native keys, and expected hash", async () => {
   const { dir } = workspace();
 
   // 1. Missing messages.error column (which Registry.logMessage writes) fails backup without writing manifest.json.
   const missingColSrc = path.join(dir, "missing-col.db");
   seedSingleMachineRegistry(missingColSrc);
   const mc = new DatabaseSync(missingColSrc);
-  mc.exec("PRAGMA journal_mode = DELETE; ALTER TABLE messages DROP COLUMN error;");
+  mc.exec("ALTER TABLE messages DROP COLUMN error;");
   mc.close();
   const mcOut = path.join(dir, "bak-missing-col");
   await expect(backupRegistry(missingColSrc, mcOut)).rejects.toThrow(/Missing messages\.error column/);
   expect(existsSync(path.join(mcOut, BACKUP_MANIFEST_FILENAME))).toBe(false);
 
-  // 2. Valid persistent-machine fixture with all 14 v1 triggers passes backup and verifyBackup.
+  // 2. Dropped durable store table (todos) fails both backup and verifyBackup.
+  const droppedTodosSrc = path.join(dir, "dropped-todos.db");
+  seedSingleMachineRegistry(droppedTodosSrc);
+  const dt = new DatabaseSync(droppedTodosSrc);
+  dt.exec("DROP TABLE todos;");
+  dt.close();
+  await expect(backupRegistry(droppedTodosSrc, path.join(dir, "bak-dropped-todos"))).rejects.toThrow(
+    /Missing registry table todos/,
+  );
+  const packedDroppedTodos = packSyntheticBackupDir(
+    droppedTodosSrc,
+    path.join(dir, "verify-dropped-todos"),
+    "single-machine",
+  );
+  expect(() =>
+    verifyBackup(packedDroppedTodos.outDir, { expectedSha256: packedDroppedTodos.sha256 }),
+  ).toThrow(/Missing registry table todos/);
+
+  // 3. Missing upsert primary key constraint on agent_ideas (columns intact) fails both backup and verifyBackup.
+  const noPkSrc = path.join(dir, "no-pk-agent-ideas.db");
+  seedSingleMachineRegistry(noPkSrc);
+  const npk = new DatabaseSync(noPkSrc);
+  npk.exec(`
+    CREATE TABLE agent_ideas_nopk (
+      agent_id text,
+      idea_id text not null,
+      by text not null,
+      at integer not null,
+      label text
+    );
+    INSERT INTO agent_ideas_nopk SELECT agent_id, idea_id, by, at, label FROM agent_ideas;
+    DROP TABLE agent_ideas;
+    ALTER TABLE agent_ideas_nopk RENAME TO agent_ideas;
+  `);
+  expect(() =>
+    npk.prepare(
+      "INSERT INTO agent_ideas (agent_id, idea_id, by, at, label) VALUES ('chat', 'x', 'u', 1, NULL) ON CONFLICT(agent_id) DO UPDATE SET idea_id = excluded.idea_id",
+    ),
+  ).toThrow(/ON CONFLICT clause does not match any PRIMARY KEY or UNIQUE constraint/i);
+  npk.close();
+  await expect(backupRegistry(noPkSrc, path.join(dir, "bak-no-pk"))).rejects.toThrow(
+    /Missing or mismatched primary key on agent_ideas/,
+  );
+  const packedNoPk = packSyntheticBackupDir(noPkSrc, path.join(dir, "verify-no-pk"), "single-machine");
+  expect(() => verifyBackup(packedNoPk.outDir, { expectedSha256: packedNoPk.sha256 })).toThrow(
+    /Missing or mismatched primary key on agent_ideas/,
+  );
+
+  // 4. Changed index predicate on agents_external (extra AND ended_at IS NULL) fails both backup and verifyBackup.
+  const extraPredSrc = path.join(dir, "extra-pred-idx.db");
+  seedSingleMachineRegistry(extraPredSrc);
+  const ep = new DatabaseSync(extraPredSrc);
+  ep.exec(`
+    DROP INDEX agents_external;
+    CREATE UNIQUE INDEX agents_external ON agents(source, external_id)
+      WHERE external_id IS NOT NULL AND ended_at IS NULL;
+  `);
+  ep.close();
+  await expect(backupRegistry(extraPredSrc, path.join(dir, "bak-extra-pred"))).rejects.toThrow(
+    /Unexpected predicate on index agents_external/,
+  );
+  const packedExtraPred = packSyntheticBackupDir(extraPredSrc, path.join(dir, "verify-extra-pred"), "single-machine");
+  expect(() => verifyBackup(packedExtraPred.outDir, { expectedSha256: packedExtraPred.sha256 })).toThrow(
+    /Unexpected predicate on index agents_external/,
+  );
+
+  // 5. Valid persistent-machine fixture with all 14 canonical v1 triggers passes backup and verifyBackup.
   const persSrc = path.join(dir, "pers.db");
   buildSyntheticPersistentFixture(persSrc);
   const persOut = path.join(dir, "bak-pers");
@@ -453,7 +552,7 @@ it("verifies every Registry column, index predicates, persistent enforcement tri
   writeFileSync(path.join(tamperedDir, BACKUP_DB_FILENAME), rawBytes);
   expect(() => verifyBackup(tamperedDir, { expectedSha256: persReceipt.sha256 })).toThrow(/SHA-256 mismatch/i);
 
-  // 3. Dropping an enforcement trigger fails backup before issuing manifest.json.
+  // 6. Dropping an enforcement trigger fails backup before issuing manifest.json.
   const noTrigSrc = path.join(dir, "no-trig.db");
   buildSyntheticPersistentFixture(noTrigSrc);
   const nt = new DatabaseSync(noTrigSrc);
@@ -465,20 +564,67 @@ it("verifies every Registry column, index predicates, persistent enforcement tri
   );
   expect(existsSync(path.join(ntOut, BACKUP_MANIFEST_FILENAME))).toBe(false);
 
-  // 4. Replacing a trigger with a no-op trigger fails definition check.
-  const noopTrigSrc = path.join(dir, "noop-trig.db");
-  buildSyntheticPersistentFixture(noopTrigSrc);
-  const noop = new DatabaseSync(noopTrigSrc);
-  noop.exec(`
-    DROP TRIGGER require_main_not_coordinator_insert;
-    CREATE TRIGGER require_main_not_coordinator_insert BEFORE INSERT ON workstreams BEGIN SELECT 1; END;
+  // 7. Weakened trigger condition (keeps expected fragments but disables enforcement via AND 1 = 0) fails both backup and verifyBackup.
+  const weakTrigSrc = path.join(dir, "weak-trig.db");
+  buildSyntheticPersistentFixture(weakTrigSrc);
+  const wt = new DatabaseSync(weakTrigSrc);
+  wt.exec(`
+    DROP TRIGGER require_machine_insert;
+    CREATE TRIGGER require_machine_insert BEFORE INSERT ON agents
+      WHEN (NEW.machine IS NULL OR NEW.machine = '') AND 1 = 0
+      BEGIN SELECT RAISE(ABORT, 'Missing machine'); END;
   `);
-  noop.close();
-  await expect(backupRegistry(noopTrigSrc, path.join(dir, "bak-noop-trig"))).rejects.toThrow(
-    /Invalid enforcement trigger definition for require_main_not_coordinator_insert/,
+  wt.close();
+  await expect(backupRegistry(weakTrigSrc, path.join(dir, "bak-weak-trig"))).rejects.toThrow(
+    /Invalid enforcement trigger definition for require_machine_insert/,
+  );
+  const packedWeakTrig = packSyntheticBackupDir(
+    weakTrigSrc,
+    path.join(dir, "verify-weak-trig"),
+    "persistent-machine",
+    "laptop",
+  );
+  expect(() => verifyBackup(packedWeakTrig.outDir, { expectedSha256: packedWeakTrig.sha256 })).toThrow(
+    /Invalid enforcement trigger definition for require_machine_insert/,
   );
 
-  // 5. Mismatched internally consistent native key fails closed.
+  // 8. Persistent fixture with an offline report cursor still enforces hub_identity_origin digest unconditionally.
+  const cursorOkSrc = path.join(dir, "cursor-ok.db");
+  buildSyntheticPersistentFixture(cursorOkSrc);
+  const cok = new DatabaseSync(cursorOkSrc);
+  cok.prepare("INSERT INTO hub_report_cursors(machine, enrollment, received, fingerprint) VALUES(?, ?, ?, ?)").run(
+    "home",
+    "b".repeat(64),
+    START - 60_000,
+    "c".repeat(64),
+  );
+  cok.close();
+  const cursorOkOut = path.join(dir, "bak-cursor-ok");
+  const cursorOkReceipt = await backupRegistry(cursorOkSrc, cursorOkOut, {
+    expectedKind: "persistent-machine",
+    now: START,
+  });
+  expect(verifyBackup(cursorOkOut, { expectedSha256: cursorOkReceipt.sha256 })).toEqual(cursorOkReceipt);
+
+  const cursorBadDigestSrc = path.join(dir, "cursor-bad-digest.db");
+  copyFileSync(cursorOkSrc, cursorBadDigestSrc);
+  const cbd = new DatabaseSync(cursorBadDigestSrc);
+  cbd.prepare("UPDATE hub_identity_origin SET digest = ? WHERE machine = 'laptop'").run("d".repeat(64));
+  cbd.close();
+  await expect(backupRegistry(cursorBadDigestSrc, path.join(dir, "bak-cursor-bad"))).rejects.toThrow(
+    /Origin mapping count or digest mismatch/,
+  );
+  const packedCursorBad = packSyntheticBackupDir(
+    cursorBadDigestSrc,
+    path.join(dir, "verify-cursor-bad"),
+    "persistent-machine",
+    "laptop",
+  );
+  expect(() => verifyBackup(packedCursorBad.outDir, { expectedSha256: packedCursorBad.sha256 })).toThrow(
+    /Origin mapping count or digest mismatch/,
+  );
+
+  // 9. Mismatched internally consistent native key fails closed.
   const badKeySrc = path.join(dir, "bad-key.db");
   buildSyntheticPersistentFixture(badKeySrc);
   const bk = new DatabaseSync(badKeySrc);
@@ -493,14 +639,16 @@ it("verifies every Registry column, index predicates, persistent enforcement tri
     /Damaged machine identity mapping/,
   );
 
-  // 6. Missing index predicate fails closed.
+  // 10. Missing index predicate fails closed.
   const badIdxSrc = path.join(dir, "bad-idx.db");
   buildSyntheticPersistentFixture(badIdxSrc);
   const bi = new DatabaseSync(badIdxSrc);
-  bi.exec("DROP INDEX workstreams_single_coordinator; CREATE UNIQUE INDEX workstreams_single_coordinator ON workstreams(coordinator_id);");
+  bi.exec(
+    "DROP INDEX workstreams_single_coordinator; CREATE UNIQUE INDEX workstreams_single_coordinator ON workstreams(coordinator_id);",
+  );
   bi.close();
   await expect(backupRegistry(badIdxSrc, path.join(dir, "bak-bad-idx"))).rejects.toThrow(
-    /Unexpected predicate on index workstreams_single_coordinator/,
+    /Unexpected partial index flag on workstreams_single_coordinator|Unexpected predicate on index workstreams_single_coordinator/,
   );
 });
 

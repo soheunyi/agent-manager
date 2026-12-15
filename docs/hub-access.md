@@ -249,11 +249,22 @@ Each backup creates one new private directory (`0700`) exclusively and writes
 one read-only source connection, followed by `manifest.json` (`O_EXCL`, `0600`)
 only after full verification succeeds.
 
-```sh
-# 1. Back up an offline registry to a NEW private directory and record the printed sha256
-node scripts/hub-registry-backup.ts backup SOURCE_DB NEW_BACKUP_DIR
+Never copy only the main `.db` file (`cp`) of a WAL-mode registry: doing so can
+silently omit committed transactions still in `-wal`. Always acquire the offline
+source through SQLite first, or switch a cleanly shut-down database out of WAL
+mode before running `backup`:
 
-# 2. Verify the backup read-only against the separately recorded sha256
+```sh
+# 1. Acquire a self-contained offline copy through SQLite (safe while WAL is active;
+#    produces a rollback-journal single file with all committed WAL frames included).
+#    Alternatively, after stopping all writers, run:
+#      sqlite3 OFFLINE_SOURCE.db "PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode = DELETE;"
+sqlite3 SOURCE_WAL.db "VACUUM INTO 'OFFLINE_SOURCE.db'"
+
+# 2. Back up the offline copy to a NEW private directory and record the printed sha256
+node scripts/hub-registry-backup.ts backup OFFLINE_SOURCE.db NEW_BACKUP_DIR
+
+# 3. Verify the backup read-only against the separately recorded sha256
 node scripts/hub-registry-backup.ts verify NEW_BACKUP_DIR --sha256 SHA256
 ```
 
@@ -268,12 +279,14 @@ Safety boundaries:
   `~/.config/agent-manager/registry.db`, the exact `AM_REGISTRY` path
   (including trailing whitespace), case-variant aliases, hard links
   (`nlink > 1`), symlinks and `-wal`/`-shm`/`-journal` sidecar names.
-- **Fail-closed journal and integrity checks:** Hot rollback journals and
-  detached WAL/SHM sidecars are refused. Closed-WAL backups verify that the
-  source remained unchanged throughout capture. Verification checks the
-  caller-supplied SHA-256, SQLite integrity, foreign keys, every column written
-  by `Registry`, index predicates, relational links and (for persistent-machine
-  schemas) all version-1 enforcement triggers, origin digest and native keys.
+- **Fail-closed journal and integrity checks:** Bare WAL-mode files (header
+  format 2 without `-wal` and `-shm`), hot rollback journals and detached
+  WAL/SHM sidecars are refused before opening SQLite. Verification checks the
+  caller-supplied SHA-256, SQLite integrity, all durable `Registry` tables and
+  columns (including primary keys, unique constraints and foreign keys), exact
+  index predicates, relational links and (for persistent-machine schemas) full
+  version-1 enforcement trigger definitions, native keys and unconditional
+  origin-mapping count and digest checks independent of report cursors.
 
 ## Share a result with the phone
 

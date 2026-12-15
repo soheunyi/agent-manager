@@ -36,147 +36,451 @@ const HEX64 = /^[a-f0-9]{64}$/;
 const SQLITE_SIDECARS = ["", "-wal", "-shm", "-journal"] as const;
 const SQLITE_HEADER = Buffer.from("SQLite format 3\0", "utf8");
 
-// Every table and column that Registry creates and writes (server/registry.ts).
-const REQUIRED_REGISTRY_COLUMNS: Readonly<Record<string, readonly string[]>> = {
-  agents: [
-    "id",
-    "source",
-    "external_id",
-    "agent_session",
-    "pane_id",
-    "kind",
-    "role",
-    "role_note",
-    "parent_id",
-    "created_at",
-    "last_seen_at",
-    "ended_at",
-    "title",
-    "cwd",
-    "product",
-    "session_unknown",
-    "terminal_title",
-  ],
-  messages: ["id", "from_agent_id", "to_agent_id", "text", "sent_at", "via", "outcome", "error", "read_at"],
-  status_events: ["agent_id", "status", "at"],
-  workstreams: ["id", "name", "main_agent_id", "created_at", "coordinator_id"],
-  workstream_threads: ["agent_id", "workstream_id", "added_at", "title"],
-  agent_tasks: ["id", "agent_id", "task", "at", "by"],
-  ideas: [
-    "id",
-    "workstream_id",
-    "parent_id",
-    "name",
-    "description",
-    "status",
-    "pending",
-    "proposed_by",
-    "created_at",
-    "updated_at",
-    "rationale",
-    "plan",
-    "pending_reason",
-    "proposed_at",
-  ],
-  idea_findings: ["id", "idea_id", "text", "by", "at"],
-  agent_ideas: ["agent_id", "idea_id", "by", "at", "label"],
-  parent_changes: [
-    "id",
-    "agent_id",
-    "old_parent_id",
-    "new_parent_id",
-    "actor",
-    "kind",
-    "at",
-    "outcome",
-    "error",
-    "message_id",
-  ],
-  dispatch_workers: ["agent_id", "workstream_id", "task", "label", "started_at", "last_task_at", "closed_at"],
-  dispatch_profiles: ["agent_id", "args"],
+interface ForeignKeySpec {
+  from: string;
+  table: string;
+  to: string;
+  onDelete?: string;
+}
+
+interface TableSchemaSpec {
+  columns: readonly string[];
+  primaryKey: readonly string[];
+  uniqueSets?: readonly (readonly string[])[];
+  foreignKeys?: readonly ForeignKeySpec[];
+}
+
+// Every durable table, column, primary key, unique constraint, and foreign key
+// initialized by Registry (server/registry.ts:222-366).
+const REQUIRED_REGISTRY_TABLES: Readonly<Record<string, TableSchemaSpec>> = {
+  agents: {
+    columns: [
+      "id",
+      "source",
+      "external_id",
+      "agent_session",
+      "pane_id",
+      "kind",
+      "role",
+      "role_note",
+      "parent_id",
+      "created_at",
+      "last_seen_at",
+      "ended_at",
+      "title",
+      "cwd",
+      "product",
+      "session_unknown",
+      "terminal_title",
+    ],
+    primaryKey: ["id"],
+    foreignKeys: [{ from: "parent_id", table: "agents", to: "id", onDelete: "SET NULL" }],
+  },
+  messages: {
+    columns: ["id", "from_agent_id", "to_agent_id", "text", "sent_at", "via", "outcome", "error", "read_at"],
+    primaryKey: ["id"],
+  },
+  status_events: {
+    columns: ["agent_id", "status", "at"],
+    primaryKey: [],
+  },
+  workstreams: {
+    columns: ["id", "name", "main_agent_id", "created_at", "coordinator_id"],
+    primaryKey: ["id"],
+  },
+  workstream_threads: {
+    columns: ["agent_id", "workstream_id", "added_at", "title"],
+    primaryKey: ["agent_id"],
+  },
+  agent_tasks: {
+    columns: ["id", "agent_id", "task", "at", "by"],
+    primaryKey: ["id"],
+  },
+  ideas: {
+    columns: [
+      "id",
+      "workstream_id",
+      "parent_id",
+      "name",
+      "description",
+      "status",
+      "pending",
+      "proposed_by",
+      "created_at",
+      "updated_at",
+      "rationale",
+      "plan",
+      "pending_reason",
+      "proposed_at",
+    ],
+    primaryKey: ["id"],
+  },
+  idea_findings: {
+    columns: ["id", "idea_id", "text", "by", "at"],
+    primaryKey: ["id"],
+  },
+  agent_ideas: {
+    columns: ["agent_id", "idea_id", "by", "at", "label"],
+    primaryKey: ["agent_id"],
+  },
+  parent_changes: {
+    columns: [
+      "id",
+      "agent_id",
+      "old_parent_id",
+      "new_parent_id",
+      "actor",
+      "kind",
+      "at",
+      "outcome",
+      "error",
+      "message_id",
+    ],
+    primaryKey: ["id"],
+  },
+  dispatch_workers: {
+    columns: ["agent_id", "workstream_id", "task", "label", "started_at", "last_task_at", "closed_at"],
+    primaryKey: ["agent_id"],
+  },
+  dispatch_profiles: {
+    columns: ["agent_id", "args"],
+    primaryKey: ["agent_id"],
+  },
+  idea_links: {
+    columns: [
+      "id",
+      "workstream_id",
+      "idea_a_id",
+      "idea_b_id",
+      "status",
+      "rationale",
+      "proposed_by",
+      "proposed_at",
+      "approved_by",
+      "approved_at",
+      "revoked_by",
+      "revoked_at",
+      "revision",
+      "created_at",
+      "updated_at",
+    ],
+    primaryKey: ["id"],
+    uniqueSets: [["idea_a_id", "idea_b_id"]],
+  },
+  peer_exchanges: {
+    columns: [
+      "id",
+      "workstream_id",
+      "edge_key",
+      "relationship",
+      "link_id",
+      "link_revision",
+      "from_idea_id",
+      "to_idea_id",
+      "from_agent_id",
+      "to_agent_id",
+      "from_idea_name",
+      "to_idea_name",
+      "text",
+      "no_reply",
+      "wake",
+      "delivery_mode",
+      "message_id",
+      "created_at",
+      "exchange_id",
+      "idempotency_key",
+      "status",
+      "paused_revision",
+      "wake_outcome",
+      "wake_error",
+      "released_at",
+      "released_by",
+    ],
+    primaryKey: ["id"],
+  },
+  peer_edge_cursors: {
+    columns: ["edge_key", "workstream_id", "last_read_at", "last_exchange_id", "updated_at"],
+    primaryKey: ["edge_key"],
+  },
+  peer_wake_chains: {
+    columns: [
+      "exchange_id",
+      "workstream_id",
+      "wake_count",
+      "total_wakes",
+      "wake_limit",
+      "paused_revision",
+      "created_at",
+      "updated_at",
+    ],
+    primaryKey: ["exchange_id"],
+  },
+  todos: {
+    columns: [
+      "id",
+      "workstream_id",
+      "owner_id",
+      "owner_kind",
+      "body",
+      "completed",
+      "position",
+      "revision",
+      "created_at",
+      "updated_at",
+    ],
+    primaryKey: ["id"],
+  },
+  workspace_undo: {
+    columns: ["seq", "workstream_id", "action", "payload", "created_at"],
+    primaryKey: ["seq"],
+  },
+  phone_credentials: {
+    columns: [
+      "id",
+      "label",
+      "token_hash",
+      "created_at",
+      "revoked_at",
+      "last_used_at",
+      "allow_sensitive_details",
+    ],
+    primaryKey: ["id"],
+    uniqueSets: [["token_hash"]],
+  },
+  experiment_log_sources: {
+    columns: [
+      "source_id",
+      "workstream_id",
+      "idea_id",
+      "host_id",
+      "root_id",
+      "rel_path",
+      "kind",
+      "label",
+      "created_at",
+      "updated_at",
+      "created_by",
+    ],
+    primaryKey: ["source_id"],
+    uniqueSets: [["workstream_id", "host_id", "root_id", "rel_path", "kind"]],
+  },
+  notification_deliveries: {
+    columns: [
+      "id",
+      "episode_id",
+      "episode_key",
+      "event_ref",
+      "kind",
+      "channel",
+      "status",
+      "attempts",
+      "next_retry_at",
+      "last_error",
+      "summary",
+      "navigate_url",
+      "active",
+      "created_at",
+      "updated_at",
+      "delivered_at",
+      "recovered_at",
+    ],
+    primaryKey: ["id"],
+    uniqueSets: [["episode_id", "channel"]],
+  },
 };
 
-const REQUIRED_PERSISTENT_COLUMNS: Readonly<Record<string, readonly string[]>> = {
-  hub_machine_registry: ["singleton", "version", "local_machine", "created_at", "source_digest", "backup_sha256"],
-  hub_identity_origin: ["machine", "count", "digest"],
-  hub_agent_keys: ["agent_id", "machine", "local_key", "global_key"],
-  hub_report_cursors: ["machine", "enrollment", "received", "fingerprint"],
+// Durable table lazily created by TranscriptStore.ensureMigrated() inside registry.db.
+const OPTIONAL_DURABLE_TABLES: Readonly<Record<string, TableSchemaSpec>> = {
+  human_read_cursors: {
+    columns: [
+      "session_id",
+      "provider",
+      "source_session_id",
+      "human_seen_new",
+      "human_seen_seq",
+      "human_seen_uid",
+      "human_seen_at",
+      "seen_through_at",
+      "human_seen_offset",
+      "seeded",
+      "updated_at",
+    ],
+    primaryKey: ["session_id"],
+  },
 };
 
-const REQUIRED_PERSISTENT_TRIGGERS: readonly {
+const REQUIRED_PERSISTENT_TABLES: Readonly<Record<string, TableSchemaSpec>> = {
+  hub_machine_registry: {
+    columns: ["singleton", "version", "local_machine", "created_at", "source_digest", "backup_sha256"],
+    primaryKey: ["singleton"],
+  },
+  hub_identity_origin: {
+    columns: ["machine", "count", "digest"],
+    primaryKey: ["machine"],
+  },
+  hub_agent_keys: {
+    columns: ["agent_id", "machine", "local_key", "global_key"],
+    primaryKey: ["agent_id"],
+    uniqueSets: [["global_key"], ["machine", "local_key"]],
+    foreignKeys: [{ from: "agent_id", table: "agents", to: "id", onDelete: "CASCADE" }],
+  },
+  hub_report_cursors: {
+    columns: ["machine", "enrollment", "received", "fingerprint"],
+    primaryKey: ["machine"],
+  },
+};
+
+export interface PersistentTriggerSpec {
   name: string;
   table: string;
-  sqlPatterns: readonly RegExp[];
-}[] = [
+  sql: string;
+}
+
+// Canonical version-1 persistent-machine enforcement trigger definitions.
+export const PERSISTENT_ENFORCEMENT_TRIGGERS: readonly PersistentTriggerSpec[] = [
   {
     name: "require_machine_insert",
     table: "agents",
-    sqlPatterns: [/before\s+insert\s+on\s+agents/i, /raise\s*\(\s*abort/i],
+    sql: `CREATE TRIGGER require_machine_insert BEFORE INSERT ON agents
+      WHEN NEW.machine IS NULL OR NEW.machine = ''
+      BEGIN SELECT RAISE(ABORT, 'Missing machine'); END`,
   },
   {
     name: "require_machine_update",
     table: "agents",
-    sqlPatterns: [/before\s+update\s+of\s+machine\s+on\s+agents/i, /raise\s*\(\s*abort/i],
+    sql: `CREATE TRIGGER require_machine_update BEFORE UPDATE OF machine ON agents
+      WHEN NEW.machine IS NULL OR NEW.machine = ''
+      BEGIN SELECT RAISE(ABORT, 'Missing machine'); END`,
   },
   {
     name: "require_immutable_agent_machine",
     table: "agents",
-    sqlPatterns: [/before\s+update\s+of\s+machine\s+on\s+agents/i, /old\.machine/i, /raise\s*\(\s*abort/i],
+    sql: `CREATE TRIGGER require_immutable_agent_machine BEFORE UPDATE OF machine ON agents
+      WHEN OLD.machine IS NOT NULL AND NEW.machine <> OLD.machine
+      BEGIN SELECT RAISE(ABORT, 'Immutable agent machine'); END`,
   },
   {
     name: "require_single_coordinator_insert",
     table: "workstreams",
-    sqlPatterns: [/before\s+insert\s+on\s+workstreams/i, /new\.coordinator_id/i, /raise\s*\(\s*abort/i],
+    sql: `CREATE TRIGGER require_single_coordinator_insert BEFORE INSERT ON workstreams
+      WHEN NEW.coordinator_id IS NOT NULL
+      BEGIN
+        SELECT CASE
+          WHEN NOT EXISTS (SELECT 1 FROM agents WHERE id = NEW.coordinator_id)
+            THEN RAISE(ABORT, 'Unknown coordinator agent')
+          WHEN NEW.main_agent_id = NEW.coordinator_id
+            OR EXISTS (SELECT 1 FROM workstreams WHERE main_agent_id = NEW.coordinator_id AND id <> NEW.id)
+            THEN RAISE(ABORT, 'Coordinator conflicts with main agent')
+          WHEN EXISTS (SELECT 1 FROM workstream_threads WHERE agent_id = NEW.coordinator_id)
+            THEN RAISE(ABORT, 'Coordinator conflicts with workstream thread')
+          WHEN EXISTS (SELECT 1 FROM agent_ideas WHERE agent_id = NEW.coordinator_id)
+            THEN RAISE(ABORT, 'Coordinator conflicts with idea link')
+          WHEN EXISTS (SELECT 1 FROM dispatch_workers WHERE agent_id = NEW.coordinator_id AND closed_at IS NULL)
+            THEN RAISE(ABORT, 'Coordinator conflicts with active dispatch worker')
+        END;
+      END`,
   },
   {
     name: "require_single_coordinator_update",
     table: "workstreams",
-    sqlPatterns: [/before\s+update\s+of\s+coordinator_id/i, /new\.coordinator_id/i, /raise\s*\(\s*abort/i],
+    sql: `CREATE TRIGGER require_single_coordinator_update BEFORE UPDATE OF coordinator_id, main_agent_id ON workstreams
+      WHEN NEW.coordinator_id IS NOT NULL
+      BEGIN
+        SELECT CASE
+          WHEN NOT EXISTS (SELECT 1 FROM agents WHERE id = NEW.coordinator_id)
+            THEN RAISE(ABORT, 'Unknown coordinator agent')
+          WHEN NEW.main_agent_id = NEW.coordinator_id
+            OR EXISTS (SELECT 1 FROM workstreams WHERE main_agent_id = NEW.coordinator_id AND id <> NEW.id)
+            THEN RAISE(ABORT, 'Coordinator conflicts with main agent')
+          WHEN EXISTS (SELECT 1 FROM workstream_threads WHERE agent_id = NEW.coordinator_id)
+            THEN RAISE(ABORT, 'Coordinator conflicts with workstream thread')
+          WHEN EXISTS (SELECT 1 FROM agent_ideas WHERE agent_id = NEW.coordinator_id)
+            THEN RAISE(ABORT, 'Coordinator conflicts with idea link')
+          WHEN EXISTS (SELECT 1 FROM dispatch_workers WHERE agent_id = NEW.coordinator_id AND closed_at IS NULL)
+            THEN RAISE(ABORT, 'Coordinator conflicts with active dispatch worker')
+        END;
+      END`,
   },
   {
     name: "require_main_not_coordinator_insert",
     table: "workstreams",
-    sqlPatterns: [/before\s+insert\s+on\s+workstreams/i, /new\.main_agent_id/i, /raise\s*\(\s*abort/i],
+    sql: `CREATE TRIGGER require_main_not_coordinator_insert BEFORE INSERT ON workstreams
+      WHEN NEW.main_agent_id IS NOT NULL
+      BEGIN
+        SELECT CASE
+          WHEN NOT EXISTS (SELECT 1 FROM agents WHERE id = NEW.main_agent_id)
+            THEN RAISE(ABORT, 'Unknown main agent')
+          WHEN EXISTS (SELECT 1 FROM workstreams WHERE coordinator_id = NEW.main_agent_id)
+            THEN RAISE(ABORT, 'Main agent conflicts with coordinator')
+          WHEN EXISTS (SELECT 1 FROM dispatch_workers WHERE agent_id = NEW.main_agent_id AND closed_at IS NULL)
+            THEN RAISE(ABORT, 'Main agent conflicts with active dispatch worker')
+        END;
+      END`,
   },
   {
     name: "require_main_not_coordinator_update",
     table: "workstreams",
-    sqlPatterns: [/before\s+update\s+of\s+main_agent_id\s+on\s+workstreams/i, /new\.main_agent_id/i, /raise\s*\(\s*abort/i],
+    sql: `CREATE TRIGGER require_main_not_coordinator_update BEFORE UPDATE OF main_agent_id ON workstreams
+      WHEN NEW.main_agent_id IS NOT NULL
+      BEGIN
+        SELECT CASE
+          WHEN NOT EXISTS (SELECT 1 FROM agents WHERE id = NEW.main_agent_id)
+            THEN RAISE(ABORT, 'Unknown main agent')
+          WHEN EXISTS (SELECT 1 FROM workstreams WHERE coordinator_id = NEW.main_agent_id)
+            THEN RAISE(ABORT, 'Main agent conflicts with coordinator')
+          WHEN EXISTS (SELECT 1 FROM dispatch_workers WHERE agent_id = NEW.main_agent_id AND closed_at IS NULL)
+            THEN RAISE(ABORT, 'Main agent conflicts with active dispatch worker')
+        END;
+      END`,
   },
   {
     name: "require_coordinator_agent_delete",
     table: "agents",
-    sqlPatterns: [/before\s+delete\s+on\s+agents/i, /coordinator_id\s*=\s*old\.id/i, /raise\s*\(\s*abort/i],
+    sql: `CREATE TRIGGER require_coordinator_agent_delete BEFORE DELETE ON agents
+      WHEN EXISTS (SELECT 1 FROM workstreams WHERE coordinator_id = OLD.id)
+      BEGIN SELECT RAISE(ABORT, 'Cannot delete bound coordinator'); END`,
   },
   {
     name: "require_coordinator_not_thread",
     table: "workstream_threads",
-    sqlPatterns: [/before\s+insert\s+on\s+workstream_threads/i, /coordinator_id\s*=\s*new\.agent_id/i, /raise\s*\(\s*abort/i],
+    sql: `CREATE TRIGGER require_coordinator_not_thread BEFORE INSERT ON workstream_threads
+      WHEN EXISTS (SELECT 1 FROM workstreams WHERE coordinator_id = NEW.agent_id)
+      BEGIN SELECT RAISE(ABORT, 'Coordinator conflicts with workstream thread'); END`,
   },
   {
     name: "require_coordinator_not_thread_update",
     table: "workstream_threads",
-    sqlPatterns: [/before\s+update\s+of\s+agent_id\s+on\s+workstream_threads/i, /coordinator_id\s*=\s*new\.agent_id/i, /raise\s*\(\s*abort/i],
+    sql: `CREATE TRIGGER require_coordinator_not_thread_update BEFORE UPDATE OF agent_id ON workstream_threads
+      WHEN EXISTS (SELECT 1 FROM workstreams WHERE coordinator_id = NEW.agent_id)
+      BEGIN SELECT RAISE(ABORT, 'Coordinator conflicts with workstream thread'); END`,
   },
   {
     name: "require_coordinator_not_idea",
     table: "agent_ideas",
-    sqlPatterns: [/before\s+insert\s+on\s+agent_ideas/i, /coordinator_id\s*=\s*new\.agent_id/i, /raise\s*\(\s*abort/i],
+    sql: `CREATE TRIGGER require_coordinator_not_idea BEFORE INSERT ON agent_ideas
+      WHEN EXISTS (SELECT 1 FROM workstreams WHERE coordinator_id = NEW.agent_id)
+      BEGIN SELECT RAISE(ABORT, 'Coordinator conflicts with idea link'); END`,
   },
   {
     name: "require_coordinator_not_idea_update",
     table: "agent_ideas",
-    sqlPatterns: [/before\s+update\s+of\s+agent_id\s+on\s+agent_ideas/i, /coordinator_id\s*=\s*new\.agent_id/i, /raise\s*\(\s*abort/i],
+    sql: `CREATE TRIGGER require_coordinator_not_idea_update BEFORE UPDATE OF agent_id ON agent_ideas
+      WHEN EXISTS (SELECT 1 FROM workstreams WHERE coordinator_id = NEW.agent_id)
+      BEGIN SELECT RAISE(ABORT, 'Coordinator conflicts with idea link'); END`,
   },
   {
     name: "require_coordinator_not_active_worker",
     table: "dispatch_workers",
-    sqlPatterns: [/before\s+insert\s+on\s+dispatch_workers/i, /coordinator_id\s*=\s*new\.agent_id/i, /raise\s*\(\s*abort/i],
+    sql: `CREATE TRIGGER require_coordinator_not_active_worker BEFORE INSERT ON dispatch_workers
+      WHEN NEW.closed_at IS NULL AND EXISTS (SELECT 1 FROM workstreams WHERE coordinator_id = NEW.agent_id)
+      BEGIN SELECT RAISE(ABORT, 'Coordinator conflicts with active dispatch worker'); END`,
   },
   {
     name: "require_coordinator_not_active_worker_update",
     table: "dispatch_workers",
-    sqlPatterns: [/before\s+update\s+of\s+agent_id/i, /coordinator_id\s*=\s*new\.agent_id/i, /raise\s*\(\s*abort/i],
+    sql: `CREATE TRIGGER require_coordinator_not_active_worker_update BEFORE UPDATE OF agent_id, closed_at ON dispatch_workers
+      WHEN NEW.closed_at IS NULL AND EXISTS (SELECT 1 FROM workstreams WHERE coordinator_id = NEW.agent_id)
+      BEGIN SELECT RAISE(ABORT, 'Coordinator conflicts with active dispatch worker'); END`,
   },
 ];
 
@@ -480,11 +784,6 @@ function readSqliteHeader(filePath: string, label: string): Buffer {
   return header;
 }
 
-function sqliteReadOnlyImmutableUri(resolvedPath: string): string {
-  const encoded = resolvedPath.split("/").map(encodeURIComponent).join("/");
-  return `file:${encoded}?mode=ro&immutable=1`;
-}
-
 function sha256File(filePath: string): string {
   return createHash("sha256").update(readFileSync(filePath)).digest("hex");
 }
@@ -533,53 +832,190 @@ function hasMachineScopedSchema(db: DatabaseSync): boolean {
   return Boolean(db.prepare("SELECT 1 FROM pragma_table_info('agents') WHERE name='machine' LIMIT 1").get());
 }
 
+function normalizeSqlText(sql: string): string {
+  // Reject comments so hidden clauses or disabled checks cannot slip past normalization.
+  if (/--|\/\*/.test(sql)) {
+    throw new Error("Unexpected SQL comment in schema definition");
+  }
+  return sql
+    .trim()
+    .replace(/;+$/, "")
+    .replace(/"([a-zA-Z_][a-zA-Z0-9_]*)"/g, "$1")
+    .replace(/\s+/g, " ")
+    .replace(/\s*\(\s*/g, "(")
+    .replace(/\s*\)/g, ")")
+    .replace(/\)(?=[a-z0-9_])/gi, ") ")
+    .replace(/\s*,\s*/g, ", ")
+    .replace(/\s*;\s*/g, "; ")
+    .replace(/\s*!=\s*/g, " <> ")
+    .replace(/\s*<>\s*/g, " <> ")
+    .replace(/\s*=\s*/g, " = ")
+    .trim()
+    .toLowerCase();
+}
+
+function stripOuterParens(expr: string): string {
+  let current = expr.trim();
+  while (current.startsWith("(") && current.endsWith(")")) {
+    let depth = 0;
+    let wrapsAll = true;
+    for (let i = 0; i < current.length; i++) {
+      if (current[i] === "(") depth++;
+      else if (current[i] === ")") {
+        depth--;
+        if (depth === 0 && i < current.length - 1) {
+          wrapsAll = false;
+          break;
+        }
+      }
+    }
+    if (!wrapsAll || depth !== 0) break;
+    current = current.slice(1, -1).trim();
+  }
+  return current;
+}
+
+function indexColumns(db: DatabaseSync, indexName: string): string[] {
+  return (db.prepare(`PRAGMA index_info(${quoteIdent(indexName)})`).all() as { seqno: number; name: string }[])
+    .sort((a, b) => a.seqno - b.seqno)
+    .map((c) => c.name);
+}
+
+function sameColumns(actual: readonly string[], expected: readonly string[]): boolean {
+  return actual.length === expected.length && actual.every((col, i) => col === expected[i]);
+}
+
+function assertTableSchema(db: DatabaseSync, table: string, spec: TableSchemaSpec): void {
+  if (!tableExists(db, table)) throw new Error(`Missing registry table ${table}`);
+  const colRows = db.prepare(`PRAGMA table_info(${quoteIdent(table)})`).all() as {
+    name: string;
+    type: string;
+    pk: number;
+  }[];
+  const colByName = new Map(colRows.map((c) => [c.name, c]));
+  for (const col of spec.columns) {
+    if (!colByName.has(col)) throw new Error(`Missing ${table}.${col} column`);
+  }
+
+  const actualPk = colRows
+    .filter((c) => c.pk > 0)
+    .sort((a, b) => a.pk - b.pk)
+    .map((c) => c.name);
+  if (!sameColumns(actualPk, spec.primaryKey)) {
+    throw new Error(`Missing or mismatched primary key on ${table}`);
+  }
+
+  const indexes = db.prepare(`PRAGMA index_list(${quoteIdent(table)})`).all() as {
+    name: string;
+    unique: number;
+    origin: string;
+    partial: number;
+  }[];
+  const fullUniqueColSets = indexes
+    .filter((idx) => idx.unique === 1 && idx.partial === 0)
+    .map((idx) => indexColumns(db, idx.name));
+
+  // Confirm non-rowid primary keys are backed by a non-partial unique index for ON CONFLICT upserts.
+  if (spec.primaryKey.length > 0) {
+    const singlePkCol = spec.primaryKey.length === 1 ? spec.primaryKey[0] : undefined;
+    const isIntegerRowidPk =
+      singlePkCol !== undefined &&
+      (colByName.get(singlePkCol)?.type ?? "").trim().toUpperCase() === "INTEGER";
+    if (!isIntegerRowidPk && !fullUniqueColSets.some((cols) => sameColumns(cols, spec.primaryKey))) {
+      throw new Error(`Missing unique primary key index on ${table}`);
+    }
+  }
+
+  for (const requiredUnique of spec.uniqueSets ?? []) {
+    if (!fullUniqueColSets.some((cols) => sameColumns(cols, requiredUnique))) {
+      throw new Error(`Missing unique constraint (${requiredUnique.join(", ")}) on ${table}`);
+    }
+  }
+
+  if (spec.foreignKeys?.length) {
+    const fkRows = db.prepare(`PRAGMA foreign_key_list(${quoteIdent(table)})`).all() as {
+      table: string;
+      from: string;
+      to: string;
+      on_delete: string;
+    }[];
+    for (const fk of spec.foreignKeys) {
+      const matched = fkRows.some(
+        (row) =>
+          row.from === fk.from &&
+          row.table === fk.table &&
+          row.to === fk.to &&
+          (!fk.onDelete || row.on_delete.toUpperCase() === fk.onDelete.toUpperCase()),
+      );
+      if (!matched) {
+        throw new Error(`Missing required foreign key ${table}.${fk.from} -> ${fk.table}(${fk.to})`);
+      }
+    }
+  }
+}
+
 function assertIndexSchema(
   db: DatabaseSync,
   table: string,
   indexName: string,
   expectedColumns: readonly string[],
   requireUnique: boolean,
-  wherePattern: RegExp,
+  expectedWhere: readonly string[] | null,
 ): void {
   const list = db.prepare(`PRAGMA index_list(${quoteIdent(table)})`).all() as {
     name: string;
     unique: number;
+    partial: number;
   }[];
   const meta = list.find((item) => item.name === indexName);
   if (!meta) throw new Error(`Missing required index ${indexName}`);
   if (requireUnique && meta.unique !== 1) throw new Error(`Expected unique index ${indexName}`);
-  const cols = (
-    db.prepare(`PRAGMA index_info(${quoteIdent(indexName)})`).all() as { seqno: number; name: string }[]
-  )
-    .sort((a, b) => a.seqno - b.seqno)
-    .map((c) => c.name);
-  if (cols.length !== expectedColumns.length || cols.some((col, i) => col !== expectedColumns[i])) {
+  if ((meta.partial === 1) !== (expectedWhere !== null)) {
+    throw new Error(`Unexpected partial index flag on ${indexName}`);
+  }
+  const cols = indexColumns(db, indexName);
+  if (!sameColumns(cols, expectedColumns)) {
     throw new Error(`Unexpected columns on index ${indexName}`);
   }
   const master = db
     .prepare("SELECT sql FROM sqlite_master WHERE type='index' AND tbl_name=? AND name=?")
     .get(table, indexName) as { sql: string | null } | undefined;
-  if (!master?.sql || !wherePattern.test(master.sql)) {
+  if (!master?.sql) {
+    throw new Error(`Missing SQL definition for index ${indexName}`);
+  }
+  const normalized = normalizeSqlText(master.sql);
+  const parsed = /^create (unique )?index ([a-z0-9_]+) on ([a-z0-9_]+)\(([^)]+)\)(?: where (.+))?$/.exec(normalized);
+  if (
+    !parsed ||
+    Boolean(parsed[1]) !== requireUnique ||
+    parsed[2] !== indexName.toLowerCase() ||
+    parsed[3] !== table.toLowerCase()
+  ) {
+    throw new Error(`Unexpected definition on index ${indexName}`);
+  }
+  const actualWhere = parsed[5] !== undefined ? stripOuterParens(parsed[5]) : null;
+  if (expectedWhere === null) {
+    if (actualWhere !== null) throw new Error(`Unexpected predicate on index ${indexName}`);
+  } else if (actualWhere === null || !expectedWhere.includes(actualWhere)) {
     throw new Error(`Unexpected predicate on index ${indexName}`);
   }
 }
 
-function assertTriggerSchema(
-  db: DatabaseSync,
-  name: string,
-  table: string,
-  patterns: readonly RegExp[],
-): void {
+function normalizeTriggerSql(sql: string): string {
+  // Normalize only non-empty RAISE(ABORT, '...') message literals while preserving every condition and branch.
+  const withoutMsg = sql.replace(/\braise\s*\(\s*abort\s*,\s*'(?:[^']|'')+'\s*\)/gi, "raise(abort, '_')");
+  return normalizeSqlText(withoutMsg);
+}
+
+function assertTriggerSchema(db: DatabaseSync, spec: PersistentTriggerSpec): void {
   const row = db
     .prepare("SELECT tbl_name, sql FROM sqlite_master WHERE type='trigger' AND name=?")
-    .get(name) as { tbl_name: string; sql: string | null } | undefined;
-  if (!row || row.tbl_name !== table || typeof row.sql !== "string") {
-    throw new Error(`Missing required enforcement trigger ${name}`);
+    .get(spec.name) as { tbl_name: string; sql: string | null } | undefined;
+  if (!row || row.tbl_name !== spec.table || typeof row.sql !== "string") {
+    throw new Error(`Missing required enforcement trigger ${spec.name}`);
   }
-  for (const pattern of patterns) {
-    if (!pattern.test(row.sql)) {
-      throw new Error(`Invalid enforcement trigger definition for ${name}`);
-    }
+  if (normalizeTriggerSql(row.sql) !== normalizeTriggerSql(spec.sql)) {
+    throw new Error(`Invalid enforcement trigger definition for ${spec.name}`);
   }
 }
 
@@ -623,14 +1059,15 @@ function isValidMappedLocalKey(row: IdentityRow, localKey: string): boolean {
   return localKey === "herdr-stopped:" + row.id || (Boolean(row.pane_id) && localKey === "pane:" + row.pane_id);
 }
 
-function originMappingDigest(db: DatabaseSync): string {
+function originMappingDigest(db: DatabaseSync, machine: string): string {
   const hash = createHash("sha256");
   const entries = db.prepare(
     `SELECT a.id,a.source,a.kind,a.product,a.agent_session,a.external_id,a.pane_id,a.ended_at,
       k.machine,k.local_key,k.global_key
-     FROM agents a LEFT JOIN hub_agent_keys k ON k.agent_id=a.id ORDER BY a.id`,
+     FROM agents a LEFT JOIN hub_agent_keys k ON k.agent_id=a.id
+     WHERE a.machine=? ORDER BY a.id`,
   );
-  for (const entry of entries.iterate()) hash.update(JSON.stringify(entry));
+  for (const entry of entries.iterate(machine)) hash.update(JSON.stringify(entry));
   return hash.digest("hex");
 }
 
@@ -677,13 +1114,30 @@ export function verifyRegistryIntegrity(
     throw new Error("Broken registry foreign key");
   }
 
-  for (const [table, requiredCols] of Object.entries(REQUIRED_REGISTRY_COLUMNS)) {
-    if (!tableExists(db, table)) throw new Error(`Missing registry table ${table}`);
-    const cols = tableColumns(db, table);
-    for (const col of requiredCols) {
-      if (!cols.has(col)) throw new Error(`Missing ${table}.${col} column`);
-    }
+  for (const [table, spec] of Object.entries(REQUIRED_REGISTRY_TABLES)) {
+    assertTableSchema(db, table, spec);
   }
+  for (const [table, spec] of Object.entries(OPTIONAL_DURABLE_TABLES)) {
+    if (tableExists(db, table)) assertTableSchema(db, table, spec);
+  }
+
+  // Verify partial unique indexes relied on by durable stores.
+  assertIndexSchema(
+    db,
+    "peer_exchanges",
+    "peer_exchanges_idempotency",
+    ["workstream_id", "idempotency_key"],
+    true,
+    ["idempotency_key is not null"],
+  );
+  assertIndexSchema(
+    db,
+    "notification_deliveries",
+    "notification_deliveries_active_key",
+    ["episode_key", "channel"],
+    true,
+    ["active = 1", "1 = active"],
+  );
 
   const hasPersistentTable = tableExists(db, "hub_machine_registry");
   const hasScopedSchema = hasMachineScopedSchema(db);
@@ -744,7 +1198,7 @@ export function verifyRegistryIntegrity(
     if (mainWsByAgent.has(coordId)) throw new Error("Coordinator conflicts with main agent");
   }
 
-  // Verify dispatch_workers links; preserve closed history after workstream deletion.
+  // Verify dispatch_workers links; Registry.deleteWorkstream removes workstreams without closing dispatch rows.
   const activeWorkerWs = new Map<string, string>();
   const workers = db.prepare("SELECT agent_id, workstream_id, closed_at FROM dispatch_workers").all() as {
     agent_id: string;
@@ -753,8 +1207,10 @@ export function verifyRegistryIntegrity(
   }[];
   for (const w of workers) {
     if (!agentIds.has(w.agent_id)) throw new Error("Broken dispatch_workers agent link");
+    if (typeof w.workstream_id !== "string" || !w.workstream_id) {
+      throw new Error("Invalid dispatch_workers workstream_id");
+    }
     if (w.closed_at === null) {
-      if (!wsIds.has(w.workstream_id)) throw new Error("Broken dispatch_workers workstream link");
       if (coordinatorWsByAgent.has(w.agent_id)) throw new Error("Coordinator conflicts with active dispatch worker");
       if (mainWsByAgent.has(w.agent_id)) throw new Error("Main agent conflicts with active dispatch worker");
       activeWorkerWs.set(w.agent_id, w.workstream_id);
@@ -856,61 +1312,32 @@ export function verifyRegistryIntegrity(
   let cursors = 0;
 
   if (kind === "single-machine") {
-    assertIndexSchema(db, "agents", "agents_external", ["source", "external_id"], true, /where\s+external_id\s+is\s+not\s+null/i);
-    assertIndexSchema(
-      db,
-      "agents",
-      "agents_product_session",
-      ["product", "agent_session"],
-      true,
-      /where\s+product\s+is\s+not\s+null\s+and\s+agent_session\s+is\s+not\s+null/i,
-    );
-    assertIndexSchema(db, "agents", "agents_pane", ["source", "pane_id"], false, /where\s+ended_at\s+is\s+null/i);
+    assertIndexSchema(db, "agents", "agents_external", ["source", "external_id"], true, ["external_id is not null"]);
+    assertIndexSchema(db, "agents", "agents_product_session", ["product", "agent_session"], true, [
+      "product is not null and agent_session is not null",
+      "agent_session is not null and product is not null",
+    ]);
+    assertIndexSchema(db, "agents", "agents_pane", ["source", "pane_id"], false, ["ended_at is null"]);
   } else {
     if (!tableColumns(db, "agents").has("machine")) throw new Error("Missing agents.machine column");
-    for (const [table, requiredCols] of Object.entries(REQUIRED_PERSISTENT_COLUMNS)) {
-      if (!tableExists(db, table)) throw new Error(`Missing persistent table ${table}`);
-      const cols = tableColumns(db, table);
-      for (const col of requiredCols) {
-        if (!cols.has(col)) throw new Error(`Missing ${table}.${col} column`);
-      }
+    for (const [table, spec] of Object.entries(REQUIRED_PERSISTENT_TABLES)) {
+      assertTableSchema(db, table, spec);
     }
 
-    assertIndexSchema(
-      db,
-      "agents",
-      "agents_external",
-      ["machine", "source", "external_id"],
-      true,
-      /where\s+external_id\s+is\s+not\s+null/i,
-    );
-    assertIndexSchema(
-      db,
-      "agents",
-      "agents_product_session",
-      ["machine", "product", "agent_session"],
-      true,
-      /where\s+product\s+is\s+not\s+null\s+and\s+agent_session\s+is\s+not\s+null/i,
-    );
-    assertIndexSchema(
-      db,
-      "agents",
-      "agents_pane",
-      ["machine", "source", "pane_id"],
-      false,
-      /where\s+ended_at\s+is\s+null/i,
-    );
-    assertIndexSchema(
-      db,
-      "workstreams",
-      "workstreams_single_coordinator",
-      ["coordinator_id"],
-      true,
-      /where\s+coordinator_id\s+is\s+not\s+null/i,
-    );
+    assertIndexSchema(db, "agents", "agents_external", ["machine", "source", "external_id"], true, [
+      "external_id is not null",
+    ]);
+    assertIndexSchema(db, "agents", "agents_product_session", ["machine", "product", "agent_session"], true, [
+      "product is not null and agent_session is not null",
+      "agent_session is not null and product is not null",
+    ]);
+    assertIndexSchema(db, "agents", "agents_pane", ["machine", "source", "pane_id"], false, ["ended_at is null"]);
+    assertIndexSchema(db, "workstreams", "workstreams_single_coordinator", ["coordinator_id"], true, [
+      "coordinator_id is not null",
+    ]);
 
-    for (const trigger of REQUIRED_PERSISTENT_TRIGGERS) {
-      assertTriggerSchema(db, trigger.name, trigger.table, trigger.sqlPatterns);
+    for (const trigger of PERSISTENT_ENFORCEMENT_TRIGGERS) {
+      assertTriggerSchema(db, trigger);
     }
 
     const metaRows = db.prepare("SELECT * FROM hub_machine_registry").all() as {
@@ -1014,13 +1441,27 @@ export function verifyRegistryIntegrity(
       (db.prepare("SELECT count(*) AS n FROM hub_agent_keys WHERE machine = ?").get(origin.machine) as { n: number })
         .n,
     );
+    // Verify the origin machine's count and digest unconditionally, independent of report cursors.
+    if (localKeyCount !== origin.count || originMappingDigest(db, origin.machine) !== origin.digest) {
+      throw new Error("Origin mapping count or digest mismatch");
+    }
     if (cursors === 0) {
       const foreignKey = db.prepare("SELECT 1 FROM hub_agent_keys WHERE machine <> ? LIMIT 1").get(origin.machine);
-      if (foreignKey || localKeyCount !== origin.count || originMappingDigest(db) !== origin.digest) {
-        throw new Error("Origin mapping count or digest mismatch");
+      if (foreignKey) {
+        throw new Error("Unexpected foreign machine identity without report cursor");
       }
-    } else if (localKeyCount < origin.count) {
-      throw new Error("Origin mapping count mismatch");
+    } else {
+      const uncursoredForeign = db
+        .prepare(
+          `SELECT 1 FROM hub_agent_keys k
+           WHERE k.machine <> ?
+             AND NOT EXISTS (SELECT 1 FROM hub_report_cursors c WHERE c.machine = k.machine)
+           LIMIT 1`,
+        )
+        .get(origin.machine);
+      if (uncursoredForeign) {
+        throw new Error("Foreign machine identity missing report cursor");
+      }
     }
   }
 
@@ -1048,25 +1489,31 @@ export async function backupRegistry(
   // Resolve source ONCE and use that exact resolved identity for every guard and read.
   const resolvedSource = resolveAndGuardInputFile(sourceFile, "source registry", { checkSidecars: true });
   const header = readSqliteHeader(resolvedSource, "source registry");
-  const isWalHeader = header[18] === 2 || header[19] === 2;
+  const isRollbackHeader = header[18] === 1 && header[19] === 1;
+  const isWalHeader = header[18] === 2 && header[19] === 2;
+  if (!isRollbackHeader && !isWalHeader) {
+    throw new Error("Refusing source with unsupported SQLite journal format");
+  }
   const hasWal = pathExistsNoFollow(resolvedSource + "-wal");
   const hasShm = pathExistsNoFollow(resolvedSource + "-shm");
   const hasJournal = pathExistsNoFollow(resolvedSource + "-journal");
 
-  // Reject unsafe detached journals before creating any destination directory or opening SQLite.
+  // Reject unsafe or ambiguous journal states before creating any destination directory or opening SQLite.
   if (hasJournal) {
     throw new Error("Refusing source with hot rollback journal; close or recover source before backup");
   }
-  if (!isWalHeader && (hasWal || hasShm)) {
+  if (isRollbackHeader && (hasWal || hasShm)) {
     throw new Error("Refusing rollback-journal source with unexpected WAL/SHM sidecars");
+  }
+  if (isWalHeader && !hasWal && !hasShm) {
+    throw new Error(
+      "Refusing bare WAL-mode source without -wal/-shm; a main-file-only copy of a WAL database can lose pending commits. " +
+        "Acquire an offline copy through SQLite (for example: sqlite3 SOURCE \"VACUUM INTO 'OFFLINE'\") or run a clean shutdown with PRAGMA wal_checkpoint(TRUNCATE) and PRAGMA journal_mode = DELETE",
+    );
   }
   if (isWalHeader && hasWal !== hasShm) {
     throw new Error("Refusing source with detached WAL/SHM journal");
   }
-
-  const closedWalMode = isWalHeader && !hasWal && !hasShm;
-  const beforeStat = closedWalMode ? lstatSync(resolvedSource) : null;
-  const beforeSha = closedWalMode ? sha256File(resolvedSource) : null;
 
   // Validate destination directory path and create ONE new private directory exclusively (no recursive).
   const resolvedDir = resolveAndGuardNewBackupDir(destinationDir, resolvedSource);
@@ -1099,11 +1546,10 @@ export async function backupRegistry(
     closeSync(dstFd);
   }
 
-  // Capture via SQLite online backup API from ONE read-only source connection.
-  const srcOpenTarget = closedWalMode ? sqliteReadOnlyImmutableUri(resolvedSource) : resolvedSource;
-  const srcDb = new DatabaseSync(srcOpenTarget, { readOnly: true });
+  // Capture via SQLite online backup API from ONE read-only source connection (never immutable=1).
+  const srcDb = new DatabaseSync(resolvedSource, { readOnly: true });
   try {
-    if (!closedWalMode) srcDb.exec("PRAGMA busy_timeout = 5000;");
+    srcDb.exec("PRAGMA busy_timeout = 5000;");
     await sqliteBackup(srcDb, backupFile);
   } finally {
     srcDb.close();
@@ -1111,26 +1557,14 @@ export async function backupRegistry(
 
   options.afterCapture?.();
 
-  // For cleanly closed WAL sources, prove no concurrent writer touched the source during capture.
-  if (closedWalMode) {
+  // For rollback-journal sources, confirm no stray WAL/journal sidecars appeared on the source.
+  if (isRollbackHeader) {
     if (
       pathExistsNoFollow(resolvedSource + "-wal") ||
       pathExistsNoFollow(resolvedSource + "-shm") ||
       pathExistsNoFollow(resolvedSource + "-journal")
     ) {
-      throw new Error("Source WAL/journal activity appeared during closed-WAL backup; capture not proven safe");
-    }
-    const afterStat = lstatSync(resolvedSource);
-    if (
-      !beforeStat ||
-      !beforeSha ||
-      afterStat.dev !== beforeStat.dev ||
-      afterStat.ino !== beforeStat.ino ||
-      afterStat.size !== beforeStat.size ||
-      afterStat.mtimeMs !== beforeStat.mtimeMs ||
-      sha256File(resolvedSource) !== beforeSha
-    ) {
-      throw new Error("Source database changed during closed-WAL backup; capture not proven safe");
+      throw new Error("Unexpected WAL/journal sidecar appeared on rollback-journal source during backup");
     }
   }
 
