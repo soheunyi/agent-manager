@@ -14,21 +14,30 @@ export function matchReportIdentity(db: DatabaseSync, machine: string, report: H
   if (!product || (desktop && pane !== provider + ":" + session)) return;
   const key = product + ":" + session;
 
-  // Check the candidate set before filtering by the expected key. An unkeyed
-  // second occupant, or a conflicting live session on another pane, is unsafe.
-  const query = `SELECT a.id,a.machine,a.kind,a.product,a.pane_id,a.agent_session,a.session_unknown,
+  // Discover conflicts by native identity before checking machine keys. A missing
+  // machine cannot prove that a second occupant belongs to some other host.
+  const query = `SELECT a.id,a.machine,a.kind,a.product,a.pane_id,a.agent_session,a.external_id,a.session_unknown,
       k.machine AS mapped_machine,k.local_key,k.global_key
     FROM agents a LEFT JOIN hub_agent_keys k ON k.agent_id=a.id
-    WHERE a.ended_at IS NULL AND (a.machine=? OR k.machine=?) AND `;
-  const rows = desktop
-    ? db.prepare(query + "a.source=? AND a.external_id=? LIMIT 2").all(machine, machine, provider, session)
-    : db
-        .prepare(
-          query +
-            `a.source='herdr' AND (a.pane_id=? OR
-        (a.agent_session=? AND (a.product=? OR (a.product IS NULL AND a.kind=?)))) LIMIT 2`,
-        )
-        .all(machine, machine, pane, session, product, provider);
+    WHERE a.ended_at IS NULL AND `;
+  const candidates = desktop
+    ? db.prepare(query + "a.source=? AND a.external_id=?").all(provider, session)
+    : db.prepare(query + "a.source='herdr' AND (a.pane_id=? OR a.agent_session=?)").all(pane, session);
+
+  // Legacy rows can use agy or agy-cli for Antigravity. Compare canonical
+  // products for the session conflict check as well as the selected row.
+  const rows = candidates.filter((row) => {
+    const nativeProduct = typeof row.kind === "string" ? herdrProduct(row.kind) : null;
+    if (!desktop && row.pane_id !== pane && nativeProduct && nativeProduct !== product && row.product !== product) {
+      return false;
+    }
+    return (
+      typeof row.machine !== "string" ||
+      !machineName.test(row.machine) ||
+      row.machine === machine ||
+      row.mapped_machine === machine
+    );
+  });
   const row = rows[0];
   if (
     rows.length !== 1 ||
@@ -38,16 +47,25 @@ export function matchReportIdentity(db: DatabaseSync, machine: string, report: H
     row.machine !== machine ||
     row.mapped_machine !== machine ||
     row.local_key !== key ||
-    row.global_key !== machineKey(machine, key)
+    row.global_key !== machineKey(machine, key) ||
+    row.session_unknown !== 0 ||
+    (row.product !== null && row.product !== product)
   )
     return;
-  if (
-    !desktop &&
-    (row.pane_id !== pane ||
-      row.kind !== provider ||
-      row.agent_session !== session ||
-      row.session_unknown !== 0 ||
-      (row.product !== null && row.product !== product))
+  if (desktop) {
+    if (
+      typeof row.kind !== "string" ||
+      row.kind + "-app" !== provider ||
+      row.pane_id !== null ||
+      row.agent_session !== null
+    )
+      return;
+  } else if (
+    typeof row.kind !== "string" ||
+    herdrProduct(row.kind) !== product ||
+    row.pane_id !== pane ||
+    row.agent_session !== session ||
+    row.external_id !== null
   )
     return;
   return row.id;
