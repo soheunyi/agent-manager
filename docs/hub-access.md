@@ -689,6 +689,28 @@ constraint retained when an empty M5b peer mailbox is upgraded to M5c.
 The source stays read-only. Write a fresh output for each attempt and keep
 the pins separately. Never use this command to replace a running registry.
 
+## Peer history after pairing
+
+A message imported from a prior registry keeps its original machine and
+message number. Messages written through the peer relay on a paired graph
+use a separate exchange ID. The same transaction records the sending agent
+and its machine key, the recipient chat, the binding that selected it and
+the enrollment used for delivery. A held wake has no message number until
+release. If the idea moves away and returns to the same pane under a new
+binding, the previous held wake cannot use that binding.
+
+Keep the corresponding ownership history. Reopening the relay checks
+the original binding against the historical links. Pickup still refers to
+the original destination after a handback. A changed or revoked enrollment
+cannot take pending mail. Offline verification refuses missing origins and
+conflicts between imported and newly created messages. Never infer an old
+route from the current owner.
+
+This applies to the paired mailbox adapter and generation verification.
+The ordinary service still refuses to open a paired graph as its local
+registry. Installing the machine directory alone grants no mailbox access.
+Use disposable profiles for this rehearsal.
+
 ## Transfer a paired identity directory with the source suspended
 
 Use **two disposable profiles with synthetic records only**. This is one
