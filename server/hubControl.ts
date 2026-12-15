@@ -1,6 +1,7 @@
 import http from "node:http";
 import { randomBytes } from "node:crypto";
-import { extractPhoneTokenFromHeaders, type PhoneProjectionConfig } from "./phoneServer.ts";
+import { phoneSignInPage } from "./phoneSignIn.ts";
+import { extractPhoneTokenFromHeaders, formatPhoneAuthCookie, type PhoneProjectionConfig } from "./phoneServer.ts";
 import type { PhoneCredentialStore } from "./phoneCredentials.ts";
 import { openHubStore, type HubStore } from "./hubStore.ts";
 import { controlPage } from "./hubControlPage.ts";
@@ -20,8 +21,8 @@ async function json(req: http.IncomingMessage) {
   return JSON.parse(Buffer.concat(chunks).toString());
 }
 
-// Separate listener. Tailscale Serve publishes it at :8443. The existing
-// read-only phone site on :443 issues the host-only cookie scoped to /phone.
+// The private listeners on :8443 and :443 share a host-only /phone cookie.
+// Only a credential with a machine grant can sign in directly on :8443.
 export function createHubControl(config: PhoneProjectionConfig, phones: PhoneCredentialStore, store: HubStore) {
   if (!config.ready || !config.browserSignIn || !config.requireTailscaleIdentity ||
       !config.trustedTailscaleUsers.length || config.allowedHosts.length !== 1 ||
@@ -82,9 +83,38 @@ export function createHubControl(config: PhoneProjectionConfig, phones: PhoneCre
         return reply(202, { id: store.queue(phone.id, body.machine, body.command) });
       }
       if (req.method !== "GET") return reply(405);
-      const phone = phones.verify(extractPhoneTokenFromHeaders(req.headers));
-      if (!phone) return reply(401, { error: "Sign in on the read-only phone page first." });
-      const hosts = store.view(phone.id);
+      const signIn = req.headers["x-am-phone-sign-in"] === "1";
+      if (signIn && (req.url !== root ||
+          (req.headers.origin !== undefined && req.headers.origin !== "https://" + host) ||
+          (req.headers["sec-fetch-site"] !== undefined && req.headers["sec-fetch-site"] !== "same-origin"))) {
+        return reply(403);
+      }
+      // An existing cookie can open the page but cannot renew itself.
+      const token = extractPhoneTokenFromHeaders(signIn ? { authorization: req.headers.authorization } : req.headers);
+      const phone = phones.verify(token);
+      const browser = req.url === root && !signIn && req.headers.accept?.includes("text/html");
+      function showSignIn(status: 401 | 403) {
+        const page = phoneSignInPage(status === 403 ? "access-needed" : "control");
+        res.writeHead(status, { "content-type": "text/html; charset=utf-8", "content-security-policy": page.policy });
+        res.end(page.html);
+      }
+      if (!phone || !token) {
+        if (browser) return showSignIn(401);
+        return reply(401, { error: "Sign in on the control page." });
+      }
+      // A valid read-only cookie can outlive a machine grant. Let the user
+      // switch credentials without clearing the read-only session.
+      let hosts;
+      try { hosts = store.view(phone.id); }
+      catch (err) {
+        if (browser) return showSignIn(403);
+        throw err;
+      }
+      if (signIn) {
+        res.writeHead(204, { "set-cookie": formatPhoneAuthCookie(token) });
+        res.end();
+        return;
+      }
       if (req.url === root + "status") return reply(200, hosts);
       if (req.url !== root) return reply(404);
       const nonce = randomBytes(18).toString("base64");
