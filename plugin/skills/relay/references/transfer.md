@@ -97,7 +97,7 @@ fi
 node scripts/hub-relay-owner.ts status "$worktree_id"
 ```
 
-7. Require no pending move, the intended writable machine, the expected advanced generation and the right chat binding. Only then resume the destination with the verified checkout and checkpoint. Read back its host, revision and first result or next action. A message to the old chat, an idle pane or an earlier acceptance is insufficient.
+8. Require no pending move, the intended writable machine, the expected advanced generation and the right chat binding. Only then resume the destination with the verified checkout and checkpoint. Read back its host, revision and first result or next action. A message to the old chat, an idle pane or an earlier acceptance is insufficient.
 
 ## Select a receiving thread
 
@@ -107,7 +107,7 @@ The operator on the receiving Mac can opt one top-level Codex Desktop `agent_cre
 node scripts/hub-node.ts "$host" "$machine" "$device_file" --include-relay "$codex_uuid"
 ```
 
-This local selection persists across reporter restarts. It allows the usual desktop status and configured actions for this conversation, including any granted phone control. It does not grant permissions, change ownership or start a reporter. Verify the already running reporter uses a release with this feature and `--desktop`, then wait for a new report and repeat the receiving chat check. Never treat a successful selection as proof of receipt.
+This local selection persists across reporter restarts. It allows the usual desktop status and configured actions for this conversation, including any granted phone control. It does not grant permissions, change ownership or start a reporter. The 256-entry report keeps Herdr panes first, then waiting desktop lookups, selected receivers and recent chats. If the intended chat is absent, keep the transfer paused or cancel it. Verify the already running reporter uses a release with this feature and `--desktop`, then wait for a new report and repeat the receiving chat check. Never treat a successful selection as proof of receipt.
 
 On cancellation, or after return when the old destination no longer needs delivery and its queue is settled, remove only the selection you made. Keep earlier history intact. Check a fresh report. Removal cannot recall work already delivered.
 

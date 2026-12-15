@@ -35,14 +35,17 @@ export async function syncDevice(session: DeviceSession, send: typeof fetch = fe
     // A repeated desktop identity could point to different local hook sessions.
     // Omit ambiguous targets altogether, even when the repeat is beyond the cap.
     const byPane = new Map<string, HubAgent | null>();
-    for (const view of await desktopViews(Date.now(), lookup, relayChats(session))) {
+    const selected = relayChats(session);
+    for (const view of await desktopViews(Date.now(), lookup, selected)) {
       const report = desktopReport(view);
       if (report) byPane.set(report.pane, byPane.has(report.pane) ? null : report);
     }
-    // Keep panes first. Within the desktop budget, put waiting targets
-    // ahead of newer chats so the age exception works at the report cap.
+    // Preserve waiting deliveries first, then reserve desktop space for
+    // selected receivers before an in-flight transfer has a lookup hint.
+    const priority = (row: HubAgent) => lookup.has(row.pane) ? 2
+      : row.provider === "codex-app" && selected.has(row.session) ? 1 : 0;
     const ordered = [...byPane.values()].filter((row): row is HubAgent => row !== null)
-      .sort((a, b) => Number(lookup.has(b.pane)) - Number(lookup.has(a.pane)));
+      .sort((a, b) => priority(b) - priority(a));
     for (const report of ordered) {
       if (inventory.length >= limit) break;
       inventory.push(report);

@@ -112,3 +112,67 @@ it("withdraws the chat before command execution if removed while a poll is in fl
     expect(buffer.pending()).toEqual([{ id: command, result: "stale" }]);
   } finally { buffer.close(); }
 });
+
+it("prioritizes an old selected chat under the report cap without displacing waiting lookups", async () => {
+  const { syncDevice } = await import("../server/hubSync.ts");
+  const { ReceiptBuffer } = await import("../server/hubReceipts.ts");
+  const buffer = new ReceiptBuffer(host, machine, token);
+  const io = { list: async () => [], send: vi.fn(), read: vi.fn(), screen: vi.fn(), approvals: false,
+    stop: vi.fn(), approve: vi.fn() };
+  try {
+    const add = db.prepare("INSERT INTO threads VALUES (?, '', '', NULL, NULL, ?, 0, NULL, NULL, 0, 'user', 'Codex Desktop')");
+    db.exec("BEGIN");
+    for (let i = 0; i < 256; i++) add.run("fresh" + i, Date.now() + i);
+    db.exec("COMMIT");
+    expect(select(true).status).toBe(0);
+    const session = { ...enrollment, buffer, desktop: true, results: false, io };
+    for (const withHint of [false, true]) {
+      await syncDevice(session, async (_, input) => {
+        const { agents } = JSON.parse(String(input?.body));
+        expect(agents).toHaveLength(256);
+        expect(agents[withHint ? 1 : 0].pane).toBe(pane);
+        if (withHint) expect(agents[0].pane).toBe("codex-app:" + user);
+        return Response.json({ machine, commands: [], lookup: ["codex-app:" + user] });
+      });
+    }
+  } finally { buffer.close(); }
+});
+
+it("revalidates local selection on peer delivery after the device poll", async () => {
+  const { syncDevice } = await import("../server/hubSync.ts");
+  const { ReceiptBuffer } = await import("../server/hubReceipts.ts");
+  const buffer = new ReceiptBuffer(host, machine, token);
+  const peerBuffer = new ReceiptBuffer(host, machine, token, join(home, "peer"));
+  const io = { list: async () => [], send: vi.fn(), read: vi.fn(), screen: vi.fn(), approvals: false,
+    stop: vi.fn(), approve: vi.fn() };
+  const message = { id: randomUUID(), pane, wake: false, text: "synthetic", sourceName: "fixture",
+    sourceIdea: randomUUID(), chain: null, noReply: true };
+  try {
+    expect(select(true).status).toBe(0);
+    await syncDevice({ ...enrollment, buffer, peerBuffer, desktop: true, results: false, io }, async (url, input) => {
+      if (String(url).endsWith("/device/poll")) return Response.json({ machine, commands: [] });
+      expect(JSON.parse(String(input?.body)).panes).toContain(pane);
+      expect(select(false).status).toBe(0);
+      return Response.json({ machine, messages: [message], lookup: [] });
+    });
+    expect(peerBuffer.pending()).toEqual([{ id: message.id, result: "stale" }]);
+  } finally { buffer.close(); peerBuffer.close(); }
+});
+
+it("rejects invalid selection commands and enforces the limit when writing and reading", async () => {
+  const { relayChats, selectRelayChat } = await import("../server/hubRelayVisibility.ts");
+  for (const args of [["--include-relay", "../not-a-uuid"], ["--include-relay", id, "--desktop"],
+    ["--desktop", "--exclude-relay", id], ["--exclude-relay"]]) {
+    const result = spawnSync(process.execPath, ["scripts/hub-node.ts", host, machine, join(home, "device"), ...args],
+      { env: { ...process.env, HOME: home }, encoding: "utf8", timeout: 4000 });
+    expect(result.status).toBe(2);
+    expect(result.stderr).not.toContain(token);
+  }
+  expect(relayChats(enrollment).size).toBe(0);
+  for (let i = 0; i < 256; i++) selectRelayChat(enrollment, randomUUID(), true);
+  expect(relayChats(enrollment).size).toBe(256);
+  expect(() => selectRelayChat(enrollment, id, true)).toThrow("Remove unused");
+  const dir = join(home, ".config", "agent-manager", "node");
+  writeFileSync(join(dir, readdirSync(dir)[0]!, id), "", { mode: 0o600 });
+  expect(relayChats(enrollment).size).toBe(0);
+});
