@@ -61,11 +61,12 @@ export async function syncDevice(session: DeviceSession, send: typeof fetch = fe
   const receipts = buffer.pending();
   const response = await send("https://" + host + ":8443/device/poll", {
     method: "POST", redirect: "error", signal: AbortSignal.timeout(10000),
-    headers: { "content-type": "application/json", authorization: "Bearer " + token },
+    headers: { "content-type": "application/json", authorization: "Bearer " + token,
+      ...(desktop && session.peerBuffer ? { "x-am-peer-status": "1" } : {}) },
     body: reportBody(machine, reports, receipts),
   });
   if (!response.ok) throw new Error("Report rejected");
-  const data = await response.json() as { machine: string; commands: HubCommand[]; lookup?: unknown };
+  const data = await response.json() as { machine: string; commands: HubCommand[]; lookup?: unknown; peerIdle?: unknown };
   if (data.machine !== machine || !Array.isArray(data.commands)) throw new Error("Unexpected machine");
   if (desktop && Array.isArray(data.lookup) && data.lookup.length <= limit) {
     const panes = new Set(data.lookup.filter((pane): pane is string => typeof pane === "string" &&
@@ -79,13 +80,18 @@ export async function syncDevice(session: DeviceSession, send: typeof fetch = fe
       buffer.record(await desktopCommand(command, await desktopViews(Date.now(), new Set([command.pane]), relayChats(session))));
     } else buffer.record(await executeCommand(io, command, agents));
   }
-  if (desktop && session.peerBuffer) await syncPeerMail(session, session.peerBuffer, agents, send);
+  // The hint applies only to this pass. Even an idle hub may have accepted
+  // a receipt before the reply was lost. Flush any local backlog as usual.
+  if (desktop && session.peerBuffer) {
+    const receipts = session.peerBuffer.pending();
+    if (data.peerIdle === true && !receipts.length) return buffer.pending().length;
+    await syncPeerMail(session, session.peerBuffer, receipts, agents, send);
+  }
   return buffer.pending().length + (session.peerBuffer?.pending().length ?? 0);
 }
 
-async function syncPeerMail(session: DeviceSession, peerBuffer: ReceiptBuffer, agents: HubAgent[], send: typeof fetch) {
+async function syncPeerMail(session: DeviceSession, peerBuffer: ReceiptBuffer, receipts: HubReceipt[], agents: HubAgent[], send: typeof fetch) {
   const { machine, host, token } = session;
-  const receipts = peerBuffer.pending();
   const panes = agents.filter(a => a.provider === "codex-app" || a.provider === "claude-app").map(a => a.pane);
   const reply = await send("https://" + host + ":8443/device/peer-mail", {
     method: "POST", redirect: "error", signal: AbortSignal.timeout(10000),
