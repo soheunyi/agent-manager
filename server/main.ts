@@ -80,7 +80,7 @@ import { readClaudeSubagents, subagentSessionIds } from "./sources/claudeSubagen
 import { loadOrCreateToken, tokenFromRequest, tokenMatches } from "./auth.ts";
 import { Registry, RegistryError, REGISTRY_FILE, applyRegistry, type MessageRow, type RegistryRow } from "./registry.ts";
 import { mirrorPlan, tokenAdoptions } from "./mirror.ts";
-import { mainWorkspace, openAgyChat, openOnMac, openTarget, raiseHerdrTerminal, coordinatorReviveArgs, resumeStopped, snapshotOpenTarget, type WorkstreamPlace } from "./open.ts";
+import { mainWorkspace, openAgyChat, openOnMac, openTarget, raiseHerdrTerminal, coordinatorReviveArgs, resumeStopped, snapshotOpenTarget, trimWorkerOpenTarget, type WorkstreamPlace } from "./open.ts";
 import { placeIndex, type PlaceIndex } from "../shared/places.ts";
 import { resolveExplicitTranscriptSession } from "../shared/triage.ts";
 import { broadcastSnapshot, handleSnapshotRoute, snapshotBroadcastSignature } from "./snapshotWire.ts";
@@ -1447,11 +1447,13 @@ function markAgentOpenedSeen(agent: AgentView, triage: Snapshot["triage"], opene
 }
 
 async function handleOpen(res: http.ServerResponse, agent: AgentView): Promise<void> {
-  const target = snapshotOpenTarget(agent, snapshot);
-  if (!target) {
+  const rawTarget = snapshotOpenTarget(agent, snapshot);
+  if (!rawTarget) {
     sendJson(res, 409, { error: "this agent has nothing to open" });
     return;
   }
+  const placeKind = placeIndex(snapshot.agents, snapshot.workstreams ?? [], snapshot.ideas ?? []).of(agent).kind;
+  const target = await trimWorkerOpenTarget(rawTarget, placeKind, { trim: true });
   // Capture the displayed anchor before focus/resume can race another snapshot refresh.
   const triageAtOpen = snapshot.triage;
   const openedAt = Date.now();
