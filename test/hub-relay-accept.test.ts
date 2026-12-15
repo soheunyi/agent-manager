@@ -45,7 +45,8 @@ it("rechecks the chat at CLI acceptance, preserves pending on failure and replay
     const store = new HubStore(file, { relayFile: ledger });
     const writer = new DatabaseSync(file);
     try {
-      store.poll(store.enroll("laptop"), [chat], [], () => false);
+      const laptop = store.enroll("laptop");
+      store.poll(laptop, [chat], [], () => false);
       denied();
       const token = store.enroll("hub");
       store.poll(token, [chat], [], () => false);
@@ -62,10 +63,27 @@ it("rechecks the chat at CLI acceptance, preserves pending on failure and replay
         denied();
       }
       store.poll(token, [chat], [], () => false);
+      const occupied = "codex-app:occupied", other = randomUUID();
+      relayOwnerCommand(owners, ["register", other, randomUUID(), "hub"]);
+      relayOwnerCommand(owners, ["bind", other, "0", "hub", occupied]);
+      store.poll(token, [chat, { ...chat, pane: occupied, session: "occupied" }], [], () => false);
+      const conflict = cli("hub-relay-owner", "accept", tree, id, "hub", receipt, occupied);
+      expect(conflict.status).toBe(1);
+      expect(conflict.stderr).toContain("Chat is active for another idea");
+      expect(own("status")).toMatchObject({
+        generation: 0, writableMachine: null, pending: { id }, activeChat: { pane: "codex-app:original" },
+        chatHistory: [{ machine: "laptop", pane: "codex-app:original" }],
+      });
       writer.exec("BEGIN IMMEDIATE");
       denied();
       writer.exec("ROLLBACK");
       expect(accept().status).toBe(0);
+      expect(own("status")).toMatchObject({ writableMachine: "hub", generation: 1, activeChat: { pane } });
+      const back = randomUUID(), next = join(home, "return-receipt");
+      writeFileSync(next, JSON.stringify({ transferId: back, revision: "b".repeat(40), relayRef: "refs/relay/return", checkout: "/return" }));
+      own("begin", back, "1", "hub", "laptop", next);
+      store.poll(laptop, [{ ...chat, pane: "codex-app:returned", session: "returned" }], [], () => false);
+      expect(cli("hub-relay-owner", "accept", tree, back, "laptop", next, "codex-app:returned").status).toBe(0);
     } finally {
       writer.close();
       store.close();
@@ -74,9 +92,21 @@ it("rechecks the chat at CLI acceptance, preserves pending on failure and replay
     expect(accept().status).toBe(0);
     expect(existsSync(file)).toBe(false);
     expect(own("status")).toMatchObject({
-      writableMachine: "hub", generation: 1, pending: null, activeChat: { pane },
-      chatHistory: [{ machine: "hub", pane }, { machine: "laptop", pane: "codex-app:original" }],
+      writableMachine: "laptop", generation: 2, pending: null, activeChat: { pane: "codex-app:returned" },
+      chatHistory: [
+        { machine: "laptop", pane: "codex-app:returned" }, { machine: "hub", pane },
+        { machine: "laptop", pane: "codex-app:original" },
+      ],
     });
+    // An unrelated code-only transfer can still complete offline.
+    const code = randomUUID(), move = randomUUID(), path = join(home, "code");
+    writeFileSync(path, JSON.stringify({ transferId: move, revision: "c".repeat(40), relayRef: "refs/relay/code", checkout: "/code" }));
+    relayOwnerCommand(owners, ["register", code, randomUUID(), "laptop"]);
+    relayOwnerCommand(owners, ["begin", code, move, "0", "laptop", "hub", path]);
+    const result = cli("hub-relay-owner", "accept", code, move, "hub", path);
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({ writableMachine: "hub", activeChat: null });
+    expect(existsSync(file)).toBe(false);
   } finally {
     owners.close();
     rmSync(home, { recursive: true, force: true });
