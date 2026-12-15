@@ -6,8 +6,7 @@ import type { RegistryRow } from "./registry.ts";
 
 /** Machine-qualified views are observations. Only the owning device can resolve a local target. */
 export function locationOf(v: AgentView): AgentLocation {
-  if (v.key.startsWith("machine:")) return { kind: "none" };
-  return v.location ?? finalizedLocationOf(v);
+  return localLocation(v, v.location);
 }
 
 /** Live herdr pane ID for a view, routed through its location. */
@@ -16,8 +15,10 @@ export function livePaneOf(v: AgentView): string | null {
   return loc.kind === "herdr" ? loc.paneId : null;
 }
 
-function finalizedLocationOf(v: AgentView): AgentLocation {
-  if (v.key.startsWith("machine:") || v.stopped) return { kind: "none" };
+function localLocation(v: AgentView, explicit?: AgentLocation): AgentLocation {
+  if (v.key?.startsWith("machine:")) return { kind: "none" };
+  if (explicit) return explicit;
+  if (v.stopped) return { kind: "none" };
   if (v.source === "herdr" && v.herdr) return { kind: "herdr", paneId: v.herdr.paneId };
   if (v.source === "claude-app" || v.source === "codex-app" || v.source === "agy-app") {
     return { kind: "app", source: v.source };
@@ -232,7 +233,7 @@ export function finalizeKeys(
       // Preserve status and explicit scoped links without exporting local handles.
       const parentKey = v.parentKey?.startsWith("machine:") ? keyMap.get(v.parentKey) ?? null : null;
       return {
-        ...v, key: meta.key, location: finalizedLocationOf(v), parentKey,
+        ...v, key: meta.key, location: localLocation(v), parentKey,
         parentSource: parentKey ? v.parentSource : null,
         session: null, herdr: undefined, app: undefined, projects: [],
         stopped: v.stopped ? { stoppedAt: v.stopped.stoppedAt, paneId: null, agentSession: null } : undefined,
@@ -244,7 +245,7 @@ export function finalizeKeys(
       key: meta.key,
       session: meta.session,
       ...(meta.sessionUnknown !== undefined ? { sessionUnknown: meta.sessionUnknown } : {}),
-      location: finalizedLocationOf(v),
+      location: localLocation(v),
       parentKey: nextParentKey,
     };
   });
