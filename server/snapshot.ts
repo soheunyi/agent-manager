@@ -147,6 +147,15 @@ export function finalizeKeys(
   // Pass 1: non-stopped views (external apps/subagents and live herdr panes) claim canonical keys first.
   for (let i = 0; i < views.length; i++) {
     const v = views[i]!;
+    // A report already has a machine-qualified key. Local pane and
+    // session fallbacks would erase its origin and could claim a local key.
+    if (v.key.startsWith("machine:")) {
+      const key = claimUnique(v.key, v.key, v.key);
+      usedKeys.add(key);
+      keyMap.set(v.key, key);
+      resolved.set(i, { key, session: v.session ?? null });
+      continue;
+    }
     if (v.source === "herdr" && v.stopped) continue;
     const row = rows.get(v.key);
     if (v.source !== "herdr") {
@@ -192,7 +201,7 @@ export function finalizeKeys(
   // Pass 2: stopped herdr views use `<product>:<session>` only when unique in this snapshot (D3).
   for (let i = 0; i < views.length; i++) {
     const v = views[i]!;
-    if (v.source !== "herdr" || !v.stopped) continue;
+    if (resolved.has(i) || !v.stopped) continue;
     const row = rows.get(v.key);
     const product = row?.product ?? herdrProduct(v.kind);
     const effectiveSession = row ? row.agent_session : (v.stopped.agentSession ?? null);
