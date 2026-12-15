@@ -12,7 +12,11 @@ node scripts/check-relay-chat.ts "$idea_id" "$source" "$destination"
 
 Read the current owner, generation, active chat and any pending transfer. Match the worktree and source chat to the task. An empty list means the hub has no registration for this idea. Resolve any existing transfer before starting another one. A preview checks the destination's enrollment and latest report. It cannot establish which chat will receive the work.
 
-If the user needs phone access to the receiving machine, append `--phone "$phone_id"` to both checks with the credential UUID from the hub. Never pass a token. Use the same registry as the hub service. A device grant and an active credential still need a separate phone test. Peer mail needs the peer reporter option and matching hook.
+If the task depends on Agent Manager peer messages, append `--peer-workstream "$workstream_id"` to both checks. Take the workstream UUID from the sending task. Use the same registry as the hub service. Require `peerRequested: true` in the JSON and exit 0. Peer sends fail if the hub registry lacks the idea, even when a chat is bound. Stop on a missing or unapproved idea, a missing or mismatched workstream, or unavailable peer storage. Do not create a replacement idea or transfer the registry during a preview.
+
+For peer mail, verify the sender still has an authorized relationship to the idea, the hub is running peer relay, the receiving reporter uses `--desktop --peer-mail`, and the matching inbox hook is installed. The database check cannot establish any of these runtime conditions. A buffered receipt alone does not prove the chat picked up a message.
+
+If the user needs phone access to the receiving machine, append `--phone "$phone_id"` to both checks with the credential UUID from the hub. Never pass a token. Use the same registry as the hub service. A device grant and an active credential still need a separate phone test.
 
 Exit 1 lists blockers. Exit 2 means the arguments or records could not be verified. On an older release without this command, verify the same facts read-only from the existing hub records. Resolve any missing evidence before moving the conversation. Do not enroll a device, grant access or switch to a code-only transfer without authority. An explicitly code-only move uses the ownership and snapshot checks without a chat.
 
@@ -72,7 +76,7 @@ node scripts/hub-relay-snapshot.ts receive "$report" "$new_checkout" "$receiving
 ```
 
 5. Check the receipt came from the intended machine and matches the transfer ID, path, revision and ref. Return it to the hub privately. If the source has a bound chat, obtain the exact receiving Codex or Claude chat ID before acceptance. A newly authorized receiving thread may wait read-only for ownership. Use no placeholder IDs. If unavailable, leave the move pending or cancel it safely.
-6. For a bound conversation, verify the pending transfer and exact receiving chat on the hub immediately before acceptance. Use the same optional phone check as in the preview.
+6. For a bound conversation, verify the pending transfer and exact receiving chat on the hub immediately before acceptance. Repeat the peer and phone options used in the preview, with the same identifiers.
 
 ```sh
 node scripts/check-relay-chat.ts "$idea_id" "$source" "$destination" "$worktree_id" "$transfer_id" "$receiving_chat"
