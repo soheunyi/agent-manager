@@ -9,7 +9,9 @@ import {
   constants,
   copyFileSync,
   existsSync,
+  fstatSync,
   fsyncSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -17,7 +19,6 @@ import {
   readFileSync,
   readSync,
   realpathSync,
-  renameSync,
   rmSync,
   statSync,
   unlinkSync,
@@ -217,17 +218,78 @@ function assertNotSymlinkOrDirectory(filePath: string, label: string): void {
   if (!st.isFile()) throw new Error(`Expected regular file for ${label}`);
 }
 
-function assertExistingRegularFile(filePath: string, label: string): string {
+function isSqliteSidecarBasename(filePath: string): boolean {
+  const lower = path.basename(filePath).toLowerCase();
+  return lower.endsWith("-wal") || lower.endsWith("-shm") || lower.endsWith("-journal");
+}
+
+function assertNotSidecarBasename(filePath: string, label: string): void {
+  if (isSqliteSidecarBasename(filePath)) {
+    throw new Error(`Refusing SQLite sidecar filename for ${label}`);
+  }
+}
+
+function assertSafeOfflineInput(
+  filePath: string,
+  label: string,
+  options: { disallow?: readonly string[]; checkSidecars?: boolean } = {},
+): string {
   rejectUnsafePathString(filePath, label);
+  const resolved = path.resolve(filePath);
+  const suffixes = options.checkSidecars === false ? ([""] as const) : SQLITE_SIDECARS;
+
+  const live = liveRegistryGuards();
+  const blockedPaths = new Set<string>();
+  const blockedInodes = new Set<string>();
+  for (const blocked of options.disallow ?? []) {
+    if (!blocked) continue;
+    const cBlocked = canonicalPath(blocked);
+    for (const suffix of SQLITE_SIDECARS) {
+      blockedPaths.add(normalizePathForCompare(cBlocked + suffix));
+      const idKey = pathIdentityKey(blocked + suffix) ?? pathIdentityKey(cBlocked + suffix);
+      if (idKey) blockedInodes.add(idKey);
+    }
+  }
+
+  for (const suffix of suffixes) {
+    const candidate = resolved + suffix;
+    assertNotSymlinkOrDirectory(candidate, label + suffix);
+    const canonical = canonicalPath(candidate);
+    const norm = normalizePathForCompare(canonical);
+    const idKey = pathIdentityKey(candidate);
+    if (live.paths.has(norm) || (idKey !== null && live.inodes.has(idKey))) {
+      throw new Error(`Refusing live registry path for ${label}; use a separate offline copy`);
+    }
+    if (blockedPaths.has(norm) || (idKey !== null && blockedInodes.has(idKey))) {
+      throw new Error(`Refusing overlapping path for ${label}`);
+    }
+  }
+  if (options.checkSidecars !== false) assertNotSidecarBasename(resolved, label);
+
   let st;
   try {
-    st = lstatSync(filePath);
+    st = lstatSync(resolved);
   } catch {
     throw new Error(`Missing ${label}`);
   }
   if (st.isSymbolicLink()) throw new Error(`Refusing symlink for ${label}`);
   if (!st.isFile()) throw new Error(`Expected regular file for ${label}`);
-  return canonicalPath(filePath);
+  if (st.nlink > 1) {
+    throw new Error(`Refusing hard-linked ${label}; use a single unlinked offline file`);
+  }
+  if (options.checkSidecars !== false) {
+    for (const suffix of ["-wal", "-shm", "-journal"] as const) {
+      const sidecar = resolved + suffix;
+      if (!existsSync(sidecar)) continue;
+      const sideStat = lstatSync(sidecar);
+      if (sideStat.isSymbolicLink()) throw new Error(`Refusing symlink for ${label}${suffix}`);
+      if (!sideStat.isFile()) throw new Error(`Expected regular file for ${label}${suffix}`);
+      if (sideStat.nlink > 1) {
+        throw new Error(`Refusing hard-linked ${label}${suffix}; use a single unlinked offline file`);
+      }
+    }
+  }
+  return canonicalPath(resolved);
 }
 
 function assertSafeOfflineTarget(
@@ -265,6 +327,7 @@ function assertSafeOfflineTarget(
       throw new Error(`Refusing overlapping path for ${label}`);
     }
   }
+  if (options.checkSidecars !== false) assertNotSidecarBasename(resolved, label);
 
   if (options.mustExist && !existsSync(resolved)) throw new Error(`Missing ${label}`);
   if (options.mustNotExist) {
@@ -316,13 +379,25 @@ function chmodPrivate(filePath: string): void {
 
 /**
  * Exclusively reserves destination files, derived manifests, SQLite sidecars, and
- * private staging directories using O_CREAT | O_EXCL | O_NOFOLLOW before writing.
- * Rollback cleans up strictly and only files/directories created by this invocation.
+ * private staging directories using O_CREAT | O_EXCL | O_NOFOLLOW before writing,
+ * recording each reserved file's (dev, ino). Publication and cleanup verify inode
+ * ownership so an external replacement file is never overwritten or unlinked.
  */
 class PathReservation {
-  private readonly ownedFiles = new Set<string>();
+  private readonly ownedFiles = new Map<string, { dev: number; ino: number }>();
   private readonly publishedFiles = new Set<string>();
   private readonly ownedDirs = new Set<string>();
+
+  private isStillOwned(filePath: string): boolean {
+    const expected = this.ownedFiles.get(filePath);
+    if (!expected) return false;
+    try {
+      const st = lstatSync(filePath);
+      return !st.isSymbolicLink() && st.isFile() && st.dev === expected.dev && st.ino === expected.ino;
+    } catch {
+      return false;
+    }
+  }
 
   reserveFile(filePath: string, label: string): void {
     assertNotSymlinkOrDirectory(filePath, label);
@@ -340,9 +415,13 @@ class PathReservation {
       if (code === "ELOOP") throw new Error(`Refusing symlink for ${label}`);
       throw error;
     }
-    closeSync(fd);
-    chmodPrivate(filePath);
-    this.ownedFiles.add(filePath);
+    try {
+      const st = fstatSync(fd);
+      chmodPrivate(filePath);
+      this.ownedFiles.set(filePath, { dev: st.dev, ino: st.ino });
+    } finally {
+      closeSync(fd);
+    }
   }
 
   reserveSqliteDestination(dbFile: string, label: string): void {
@@ -360,23 +439,41 @@ class PathReservation {
   }
 
   publish(stagingFile: string, destinationFile: string): void {
-    if (!this.ownedFiles.has(destinationFile)) {
-      throw new Error("Attempted to publish to an unreserved destination");
+    if (!this.isStillOwned(destinationFile)) {
+      throw new Error(`Reserved destination changed externally: ${destinationFile}`);
     }
-    renameSync(stagingFile, destinationFile);
+    const stageStat = lstatSync(stagingFile);
+    if (stageStat.isSymbolicLink() || !stageStat.isFile()) {
+      throw new Error("Expected regular staging file");
+    }
+    // Remove only our verified placeholder, then atomically link the staged file with
+    // no-clobber semantics (linkSync fails with EEXIST if anything replaced it in flight).
+    unlinkSync(destinationFile);
+    this.ownedFiles.delete(destinationFile);
+    try {
+      linkSync(stagingFile, destinationFile);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code === "EEXIST") {
+        throw new Error(`Reserved destination changed externally: ${destinationFile}`);
+      }
+      throw error;
+    }
+    this.ownedFiles.set(destinationFile, { dev: stageStat.dev, ino: stageStat.ino });
     this.publishedFiles.add(destinationFile);
+    removeQuietly(stagingFile);
   }
 
   releasePlaceholder(filePath: string): void {
     if (!this.ownedFiles.has(filePath) || this.publishedFiles.has(filePath)) return;
-    removeQuietly(filePath);
+    if (this.isStillOwned(filePath)) removeQuietly(filePath);
     this.ownedFiles.delete(filePath);
   }
 
   commit(): void {
-    for (const p of [...this.ownedFiles]) {
+    for (const p of [...this.ownedFiles.keys()]) {
       if (!this.publishedFiles.has(p)) {
-        removeQuietly(p);
+        if (this.isStillOwned(p)) removeQuietly(p);
         this.ownedFiles.delete(p);
       }
     }
@@ -387,8 +484,8 @@ class PathReservation {
   }
 
   rollback(): void {
-    for (const p of [...this.ownedFiles].reverse()) {
-      removeQuietly(p);
+    for (const p of [...this.ownedFiles.keys()].reverse()) {
+      if (this.isStillOwned(p)) removeQuietly(p);
       this.ownedFiles.delete(p);
     }
     this.publishedFiles.clear();
@@ -504,60 +601,92 @@ export function hasMachineScopedSchema(db: DatabaseSync): boolean {
   return Boolean(db.prepare("SELECT 1 FROM pragma_table_info('agents') WHERE name='machine' LIMIT 1").get());
 }
 
+function sqliteReadOnlyImmutableUri(resolvedPath: string): string {
+  const encoded = resolvedPath.split("/").map(encodeURIComponent).join("/");
+  return `file:${encoded}?mode=ro&immutable=1`;
+}
+
 /**
- * Narrow pre-open guard for legacy single-machine Registry: inspects an existing
- * SQLite file via an isolated copy (creating no sidecars or writes) and throws if
- * it already uses the persistent machine-scoped schema.
+ * Narrow, bounded pre-open guard for legacy single-machine Registry: reads the
+ * 100-byte SQLite header and probes only schema metadata without copying the whole
+ * database, without requiring a writable temp directory, and without creating
+ * -wal or -shm sidecars on closed WAL copies. Never opens an active DB as immutable.
  */
 export function assertNotPersistentMachineRegistryFile(filePath: string): void {
   if (typeof filePath !== "string" || filePath.length === 0 || filePath === ":memory:" || filePath.startsWith("file:")) {
     return;
   }
+  const resolved = path.resolve(filePath);
+  let targetPath: string;
   let st;
   try {
-    st = statSync(filePath);
+    targetPath = realpathSync.native(resolved);
+    st = statSync(targetPath);
   } catch {
     return;
   }
-  if (!st.isFile() || st.size < SQLITE_HEADER.length) return;
+  if (!st.isFile() || st.size < 100) return;
+
+  const header = Buffer.alloc(100);
   try {
-    assertSqliteFileHeader(filePath, "registry");
+    const fd = openSync(targetPath, "r");
+    try {
+      if (readSync(fd, header, 0, 100, 0) < 100) return;
+    } finally {
+      closeSync(fd);
+    }
   } catch {
     return;
   }
-  const isoDir = mkdtempSync(path.join(os.tmpdir(), "am-chk-"));
+  if (!header.subarray(0, SQLITE_HEADER.length).equals(SQLITE_HEADER)) return;
+
+  const isWalHeader = header[18] === 2 || header[19] === 2;
+  const hasWal = existsSync(targetPath + "-wal");
+  const hasShm = existsSync(targetPath + "-shm");
+
   let persistent = false;
   try {
-    chmodSync(isoDir, 0o700);
-    const isoDb = path.join(isoDir, "check.db");
-    copyFileSync(filePath, isoDb);
-    chmodPrivate(isoDb);
-    for (const suffix of ["-wal", "-journal"] as const) {
-      const sidecar = filePath + suffix;
-      if (existsSync(sidecar)) {
+    if (!isWalHeader || hasShm) {
+      // Rollback journal DB (creates no -wal/-shm) or active WAL DB (-shm already exists):
+      // probe schema directly via a standard read-only SQLite handle.
+      const db = new DatabaseSync(targetPath, { readOnly: true });
+      try {
+        db.exec("PRAGMA busy_timeout = 5000;");
+        persistent = hasMachineScopedSchema(db);
+      } finally {
+        db.close();
+      }
+    } else if (!hasWal) {
+      // Cleanly closed WAL DB with neither -wal nor -shm: immutable read-only URI probes
+      // schema metadata directly without creating -wal/-shm sidecars or copying to temp.
+      const db = new DatabaseSync(sqliteReadOnlyImmutableUri(targetPath), { readOnly: true });
+      try {
+        persistent = hasMachineScopedSchema(db);
+      } finally {
+        db.close();
+      }
+    } else {
+      // Detached WAL (-wal exists without -shm): check main file first without temp I/O,
+      // then inspect an isolated copy if temp is available.
+      const mainProbe = new DatabaseSync(sqliteReadOnlyImmutableUri(targetPath), { readOnly: true });
+      try {
+        persistent = hasMachineScopedSchema(mainProbe);
+      } finally {
+        mainProbe.close();
+      }
+      if (!persistent) {
         try {
-          if (statSync(sidecar).isFile()) {
-            copyFileSync(sidecar, isoDb + suffix);
-            chmodPrivate(isoDb + suffix);
-          }
+          persistent = withIsolatedReadOnlyCopy(targetPath, "registry", (db) => hasMachineScopedSchema(db));
         } catch {
-          // Ignore unreadable sidecars and let Registry handle them.
+          // If temp is unavailable, Registry's post-open check before WAL/DDL still fails closed.
         }
       }
     }
-    const db = new DatabaseSync(isoDb, { readOnly: true });
-    try {
-      db.exec("PRAGMA busy_timeout = 5000;");
-      persistent = hasMachineScopedSchema(db);
-    } finally {
-      db.close();
-    }
   } catch {
-    // Let legacy Registry handle non-SQLite or unreadable files normally.
+    // Let legacy Registry handle corrupted or unreadable files normally.
     return;
-  } finally {
-    rmSync(isoDir, { recursive: true, force: true });
   }
+
   if (persistent) {
     throw new Error("Persistent machine-scoped registry cannot be opened by single-machine Registry");
   }
@@ -747,8 +876,8 @@ export function verifyRegistryIntegrity(
   }[];
   for (const w of workers) {
     if (!agentIds.has(w.agent_id)) throw new Error("Broken dispatch_workers agent link");
-    if (!wsIds.has(w.workstream_id)) throw new Error("Broken dispatch_workers workstream link");
     if (w.closed_at === null) {
+      if (!wsIds.has(w.workstream_id)) throw new Error("Broken dispatch_workers workstream link");
       if (coordinatorWsByAgent.has(w.agent_id)) throw new Error("Coordinator conflicts with active dispatch worker");
       if (mainWsByAgent.has(w.agent_id)) throw new Error("Main agent conflicts with active dispatch worker");
       activeWorkerWs.set(w.agent_id, w.workstream_id);
@@ -968,6 +1097,21 @@ export function verifyRegistryIntegrity(
       }
     }
     cursors = cursorRows.length;
+
+    // Verify recorded hub_identity_origin against current local-machine mappings so loss
+    // of an unreferenced agent + key pair cannot pass verification undetected.
+    const localKeyCount = Number(
+      (db.prepare("SELECT count(*) AS n FROM hub_agent_keys WHERE machine = ?").get(origin.machine) as { n: number })
+        .n,
+    );
+    if (cursors === 0) {
+      const foreignKey = db.prepare("SELECT 1 FROM hub_agent_keys WHERE machine <> ? LIMIT 1").get(origin.machine);
+      if (foreignKey || localKeyCount !== origin.count || originMappingDigest(db) !== origin.digest) {
+        throw new Error("Origin mapping count or digest mismatch");
+      }
+    } else if (localKeyCount < origin.count) {
+      throw new Error("Origin mapping count mismatch");
+    }
   }
 
   return {
@@ -998,39 +1142,48 @@ function buildVerifiedBackupInStageDir(
   const expectedPersistent =
     options.expectedKind === undefined ? undefined : options.expectedKind === "persistent-machine";
 
-  let srcSummary: IntegritySummary;
-  let sourceStateDigest: string;
-  if (!existsSync(sourceFile + "-wal") && !existsSync(sourceFile + "-shm")) {
-    // Closed DB (including closed WAL): inspect and VACUUM INTO from an isolated copy
-    // so SQLite never creates -wal or -shm sidecars next to sourceFile.
-    ({ srcSummary, sourceStateDigest } = withIsolatedReadOnlyCopy(sourceFile, "source registry", (isoSrc) => {
+  let backupSummary: IntegritySummary;
+  let backupStateDigest: string;
+  const isActiveLiveWal = existsSync(sourceFile + "-wal") && existsSync(sourceFile + "-shm");
+  if (!isActiveLiveWal) {
+    // Closed DB or detached DB+WAL without -shm: inspect and VACUUM INTO from an isolated
+    // copy so SQLite never creates -wal or -shm sidecars beside sourceFile.
+    const { srcSummary, sourceStateDigest } = withIsolatedReadOnlyCopy(sourceFile, "source registry", (isoSrc) => {
       const summary = verifyRegistryIntegrity(isoSrc, { persistent: expectedPersistent });
       const digest = logicalStateDigest(isoSrc);
       isoSrc.prepare("VACUUM INTO ?").run(stagingDb);
       return { srcSummary: summary, sourceStateDigest: digest };
+    });
+    chmodPrivate(stagingDb);
+    const verified = withIsolatedReadOnlyCopy(stagingDb, "staged backup", (verifyDb) => ({
+      backupSummary: verifyRegistryIntegrity(verifyDb, {
+        persistent: srcSummary.kind === "persistent-machine",
+      }),
+      backupStateDigest: logicalStateDigest(verifyDb),
     }));
+    if (verified.backupStateDigest !== sourceStateDigest || verified.backupSummary.kind !== srcSummary.kind) {
+      throw new Error("Backup verification digest mismatch");
+    }
+    backupSummary = verified.backupSummary;
+    backupStateDigest = verified.backupStateDigest;
   } else {
-    // Active WAL DB with existing sidecars: use SQLite's live read-only WAL snapshot.
+    // Active WAL DB with existing -wal and -shm: capture ONE atomic SQLite snapshot via
+    // VACUUM INTO first, then verify integrity and compute the digest on that single snapshot
+    // so concurrent commits cannot cause a two-snapshot digest mismatch.
     const srcDb = new DatabaseSync(sourceFile, { readOnly: true });
     try {
       srcDb.exec("PRAGMA busy_timeout = 5000;");
-      srcSummary = verifyRegistryIntegrity(srcDb, { persistent: expectedPersistent });
-      sourceStateDigest = logicalStateDigest(srcDb);
       srcDb.prepare("VACUUM INTO ?").run(stagingDb);
     } finally {
       srcDb.close();
     }
-  }
-
-  chmodPrivate(stagingDb);
-  const { backupSummary, backupStateDigest } = withIsolatedReadOnlyCopy(stagingDb, "staged backup", (verifyDb) => ({
-    backupSummary: verifyRegistryIntegrity(verifyDb, {
-      persistent: srcSummary.kind === "persistent-machine",
-    }),
-    backupStateDigest: logicalStateDigest(verifyDb),
-  }));
-  if (backupStateDigest !== sourceStateDigest || backupSummary.kind !== srcSummary.kind) {
-    throw new Error("Backup verification digest mismatch");
+    chmodPrivate(stagingDb);
+    const verified = withIsolatedReadOnlyCopy(stagingDb, "staged backup", (verifyDb) => ({
+      backupSummary: verifyRegistryIntegrity(verifyDb, { persistent: expectedPersistent }),
+      backupStateDigest: logicalStateDigest(verifyDb),
+    }));
+    backupSummary = verified.backupSummary;
+    backupStateDigest = verified.backupStateDigest;
   }
 
   fsyncFile(stagingDb);
@@ -1075,10 +1228,7 @@ export function backupRegistry(
   backupFile: string,
   options: BackupRegistryOptions = {},
 ): BackupReceipt {
-  const sourceCanonical = assertExistingRegularFile(sourceFile, "source registry");
-  for (const suffix of ["-wal", "-shm", "-journal"] as const) {
-    assertNotSymlinkOrDirectory(sourceFile + suffix, "source registry" + suffix);
-  }
+  const sourceCanonical = assertSafeOfflineInput(sourceFile, "source registry");
   const resolvedBackup = assertSafeOfflineTarget(backupFile, "backup file", {
     disallow: [sourceCanonical],
     mustNotExist: true,
@@ -1116,10 +1266,13 @@ export function backupRegistry(
 }
 
 export function verifyRegistryBackup(backupFile: string, options: VerifyBackupOptions = {}): BackupReceipt {
-  assertExistingRegularFile(backupFile, "backup file");
+  const backupCanonical = assertSafeOfflineInput(backupFile, "backup file");
   const resolvedBackup = path.resolve(backupFile);
   const metaFile = backupMetaPath(resolvedBackup);
-  assertExistingRegularFile(metaFile, "backup metadata file");
+  assertSafeOfflineInput(metaFile, "backup metadata file", {
+    disallow: [backupCanonical],
+    checkSidecars: false,
+  });
 
   let parsed: unknown;
   try {
@@ -1275,10 +1428,7 @@ export function preparePersistentMachineRegistry(
   if (typeof localMachine !== "string" || !machineName.test(localMachine)) {
     throw new Error("Invalid local machine name");
   }
-  const sourceCanonical = assertExistingRegularFile(sourceFile, "source registry");
-  for (const suffix of ["-wal", "-shm", "-journal"] as const) {
-    assertNotSymlinkOrDirectory(sourceFile + suffix, "source registry" + suffix);
-  }
+  const sourceCanonical = assertSafeOfflineInput(sourceFile, "source registry");
   const resolvedBackup = assertSafeOfflineTarget(backupFile, "backup file", {
     disallow: [sourceCanonical, targetFile],
     mustNotExist: true,
@@ -1429,6 +1579,30 @@ export function preparePersistentMachineRegistry(
                 THEN RAISE(ABORT, 'Coordinator conflicts with active dispatch worker')
             END;
           END;
+        CREATE TRIGGER require_main_not_coordinator_insert BEFORE INSERT ON workstreams
+          WHEN NEW.main_agent_id IS NOT NULL
+          BEGIN
+            SELECT CASE
+              WHEN NOT EXISTS (SELECT 1 FROM agents WHERE id = NEW.main_agent_id)
+                THEN RAISE(ABORT, 'Unknown main agent')
+              WHEN EXISTS (SELECT 1 FROM workstreams WHERE coordinator_id = NEW.main_agent_id)
+                THEN RAISE(ABORT, 'Main agent conflicts with coordinator')
+              WHEN EXISTS (SELECT 1 FROM dispatch_workers WHERE agent_id = NEW.main_agent_id AND closed_at IS NULL)
+                THEN RAISE(ABORT, 'Main agent conflicts with active dispatch worker')
+            END;
+          END;
+        CREATE TRIGGER require_main_not_coordinator_update BEFORE UPDATE OF main_agent_id ON workstreams
+          WHEN NEW.main_agent_id IS NOT NULL
+          BEGIN
+            SELECT CASE
+              WHEN NOT EXISTS (SELECT 1 FROM agents WHERE id = NEW.main_agent_id)
+                THEN RAISE(ABORT, 'Unknown main agent')
+              WHEN EXISTS (SELECT 1 FROM workstreams WHERE coordinator_id = NEW.main_agent_id)
+                THEN RAISE(ABORT, 'Main agent conflicts with coordinator')
+              WHEN EXISTS (SELECT 1 FROM dispatch_workers WHERE agent_id = NEW.main_agent_id AND closed_at IS NULL)
+                THEN RAISE(ABORT, 'Main agent conflicts with active dispatch worker')
+            END;
+          END;
         CREATE TRIGGER require_coordinator_agent_delete BEFORE DELETE ON agents
           WHEN EXISTS (SELECT 1 FROM workstreams WHERE coordinator_id = OLD.id)
           BEGIN SELECT RAISE(ABORT, 'Cannot delete bound coordinator'); END;
@@ -1513,9 +1687,19 @@ export function preparePersistentMachineRegistry(
   }
 }
 
-export function verifyPersistentMachineRegistryFile(file: string): IntegritySummary {
-  const resolved = assertSafeOfflineTarget(file, "persistent machine registry", { mustExist: true });
-  return withIsolatedReadOnlyCopy(resolved, "persistent machine registry", (db) =>
-    verifyRegistryIntegrity(db, { persistent: true }),
+export function verifyRegistryFile(
+  file: string,
+  options: { expectedKind?: RegistrySchemaKind } = {},
+): IntegritySummary {
+  assertSafeOfflineInput(file, "registry file");
+  const resolved = path.resolve(file);
+  const persistent =
+    options.expectedKind === undefined ? undefined : options.expectedKind === "persistent-machine";
+  return withIsolatedReadOnlyCopy(resolved, "registry file", (db) =>
+    verifyRegistryIntegrity(db, { persistent }),
   );
+}
+
+export function verifyPersistentMachineRegistryFile(file: string): IntegritySummary {
+  return verifyRegistryFile(file, { expectedKind: "persistent-machine" });
 }

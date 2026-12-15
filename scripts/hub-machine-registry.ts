@@ -5,8 +5,8 @@ import {
   backupRegistry,
   preparePersistentMachineRegistry,
   restoreRegistryBackup,
-  verifyPersistentMachineRegistryFile,
   verifyRegistryBackup,
+  verifyRegistryFile,
 } from "../server/persistentMachineRegistry.ts";
 
 const USAGE = [
@@ -14,7 +14,7 @@ const USAGE = [
   "  hub-machine-registry.ts prepare SOURCE_DB NEW_COPY_DB NEW_BACKUP_DB LOCAL_MACHINE",
   "  hub-machine-registry.ts backup SOURCE_DB NEW_BACKUP_DB",
   "  hub-machine-registry.ts restore BACKUP_DB NEW_TARGET_DB [--sha256 HEX]",
-  "  hub-machine-registry.ts verify DB_FILE [--backup]",
+  "  hub-machine-registry.ts verify DB_FILE [--backup | --persistent | --single-machine]",
 ].join("\n");
 
 export function runMachineRegistryCli(args: readonly string[]): unknown {
@@ -40,9 +40,17 @@ export function runMachineRegistryCli(args: readonly string[]): unknown {
   }
   if (op === "verify") {
     const [file, flag, ...extra] = rest;
-    if (!file || extra.length || (flag !== undefined && flag !== "--backup")) throw new Error(USAGE);
+    if (
+      !file ||
+      extra.length ||
+      (flag !== undefined && flag !== "--backup" && flag !== "--persistent" && flag !== "--single-machine")
+    ) {
+      throw new Error(USAGE);
+    }
     if (flag === "--backup") return verifyRegistryBackup(file);
-    return verifyPersistentMachineRegistryFile(file);
+    if (flag === "--persistent") return verifyRegistryFile(file, { expectedKind: "persistent-machine" });
+    if (flag === "--single-machine") return verifyRegistryFile(file, { expectedKind: "single-machine" });
+    return verifyRegistryFile(file);
   }
   throw new Error(USAGE);
 }

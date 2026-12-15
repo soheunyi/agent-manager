@@ -255,30 +255,35 @@ Existing files are never overwritten and in-place restores are refused.
 # 1. Create a verified backup of SOURCE_DB and prepare a new offline machine-scoped copy
 node scripts/hub-machine-registry.ts prepare SOURCE_DB NEW_COPY_DB NEW_BACKUP_DB LOCAL_MACHINE
 
-# 2. Verify an offline copy or a backup (+ its .meta.json manifest)
+# 2. Verify an offline copy, a recovered single-machine file, or a backup (+ its .meta.json manifest)
 node scripts/hub-machine-registry.ts verify NEW_COPY_DB
+node scripts/hub-machine-registry.ts verify NEW_COPY_DB --persistent
 node scripts/hub-machine-registry.ts verify NEW_BACKUP_DB --backup
 
-# 3. Take an atomic verified backup of an existing registry to a new path
+# 3. Take an atomic verified backup of an existing offline registry to a new path
 node scripts/hub-machine-registry.ts backup SOURCE_OR_COPY_DB NEW_SNAPSHOT_DB
 
-# 4. Recover a verified backup to a NEW private destination (never in place)
+# 4. Recover a verified backup to a NEW private destination (never in place), then verify it
 node scripts/hub-machine-registry.ts restore NEW_SNAPSHOT_DB NEW_RECOVERED_DB --sha256 SHA256
+node scripts/hub-machine-registry.ts verify NEW_RECOVERED_DB
 ```
 
 To roll back or recover, always restore the verified backup to a fresh file
-path (`NEW_RECOVERED_DB`), run `verify` on the recovered file, and inspect it
-before choosing which offline copy to keep. If you want to recover the original
-single-machine source from `NEW_BACKUP_DB`, pass the `sha256` from the
-`prepare` receipt to `restore` with a new destination path.
+path (`NEW_RECOVERED_DB`), run `verify` on the recovered file (which verifies
+either a persistent-machine copy or a recovered single-machine registry, or
+accepts `--persistent` / `--single-machine` to assert the schema kind), and
+inspect it before choosing which offline copy to keep. If you want to recover
+the original single-machine source from `NEW_BACKUP_DB`, pass the `sha256` from
+the `prepare` receipt to `restore` with a new destination path.
 
 Safety boundaries enforced by every command:
 
-- **Live-registry and alias guards:** All write and verify paths refuse
+- **Live-registry, hard-link and sidecar guards:** All input and output paths
+  (sources, backups, manifests, verify targets and restore destinations) refuse
   `~/.config/agent-manager/registry.db`, the exact `AM_REGISTRY` path
   (including trailing whitespace), case-variant aliases on case-insensitive
-  filesystems, hard links (`dev`/`ino`), symlinks and `-wal`/`-shm`/`-journal`
-  sidecar names.
+  filesystems, hard-linked files (`nlink > 1` or matching `dev`/`ino`),
+  symlinks and `-wal`/`-shm`/`-journal` sidecar filenames.
 - **Exclusive reservation before writing:** Destination files, derived
   `.meta.json` manifests and SQLite sidecar paths are reserved with
   `O_CREAT | O_EXCL | O_NOFOLLOW` before writing. Any pre-existing file,

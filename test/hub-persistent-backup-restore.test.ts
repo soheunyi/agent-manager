@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
+  copyFileSync,
   existsSync,
   linkSync,
   lstatSync,
@@ -28,6 +29,7 @@ import {
   restoreRegistryBackup,
   verifyPersistentMachineRegistryFile,
   verifyRegistryBackup,
+  verifyRegistryFile,
 } from "../server/persistentMachineRegistry.ts";
 import { Registry } from "../server/registry.ts";
 
@@ -35,6 +37,7 @@ const START = 1_800_000_000_000;
 const cleanups: (() => void)[] = [];
 const originalHome = process.env.HOME;
 const originalAmRegistry = process.env.AM_REGISTRY;
+const originalTmpdir = process.env.TMPDIR;
 
 afterEach(() => {
   for (const fn of cleanups.splice(0).reverse()) fn();
@@ -42,6 +45,8 @@ afterEach(() => {
   else process.env.HOME = originalHome;
   if (originalAmRegistry === undefined) delete process.env.AM_REGISTRY;
   else process.env.AM_REGISTRY = originalAmRegistry;
+  if (originalTmpdir === undefined) delete process.env.TMPDIR;
+  else process.env.TMPDIR = originalTmpdir;
 });
 
 function workspace() {
@@ -612,7 +617,16 @@ it("exercises the Part A operator CLI end-to-end with isolated HOME and syntheti
   const restored = runCli(["restore", snapBackup, restoredFile, "--sha256", backed.sha256]);
   expect(restored.sha256).toBe(backed.sha256);
   expect(runCli(["verify", restoredFile])).toEqual(verifiedCopy);
+  expect(runCli(["verify", restoredFile, "--persistent"])).toEqual(verifiedCopy);
   expect(() => execFileSync(process.execPath, [cli, "restore", snapBackup, restoredFile], { env, stdio: "pipe" })).toThrow();
+
+  // Bare `verify` also verifies a recovered single-machine backup (final step of documented recovery).
+  const recoveredSingle = path.join(dir, "cli-recovered-single.db");
+  runCli(["restore", initBackup, recoveredSingle, "--sha256", prepared.backup.sha256]);
+  const verifiedSingle = runCli(["verify", recoveredSingle]);
+  expect(verifiedSingle).toMatchObject({ kind: "single-machine", agents: 4, workstreams: 1, coordinators: 1 });
+  expect(runCli(["verify", recoveredSingle, "--single-machine"])).toEqual(verifiedSingle);
+  expect(() => execFileSync(process.execPath, [cli, "verify", recoveredSingle, "--persistent"], { env, stdio: "pipe" })).toThrow();
 
   // Report sync is intentionally not part of Part A.
   expect(() => execFileSync(process.execPath, [cli, "sync", "--opt-in", initBackup, copyFile, "laptop"], { env, stdio: "pipe" })).toThrow();
@@ -698,4 +712,254 @@ it("refuses opening a persistent machine-scoped copy with legacy Registry withou
   } finally {
     legacyMem.close();
   }
+});
+
+it("rejects hard-linked active WAL sources, protected live inputs, detached WAL sidecar creation, and sidecar basenames", () => {
+  const { liveFile, sourceFile, copyFile, initBackup, dir } = workspace();
+  seedSingleMachineRegistry(liveFile);
+  seedSingleMachineRegistry(sourceFile);
+  const prepared = preparePersistentMachineRegistry({
+    sourceFile,
+    targetFile: copyFile,
+    backupFile: initBackup,
+    localMachine: "laptop",
+    now: START,
+  });
+
+  // [P1] Hard link to an active WAL DB with uncheckpointed 2nd workstream is rejected.
+  const activeDir = path.join(dir, "active-wal");
+  mkdirSync(activeDir, { recursive: true, mode: 0o700 });
+  const activeDb = path.join(activeDir, "active.db");
+  const { reg: activeReg } = seedSingleMachineRegistry(activeDb, true);
+  // Checkpoint first workstream into main DB, then commit a second workstream into WAL only.
+  activeReg!.getDatabase().exec("PRAGMA wal_checkpoint(TRUNCATE);");
+  const ws2 = activeReg!.createWorkstream("UncheckpointedWS", null, START + 10);
+  expect(existsSync(activeDb + "-wal")).toBe(true);
+
+  const aliasDb = path.join(dir, "alias-active.db");
+  linkSync(activeDb, aliasDb);
+  expect(() => backupRegistry(aliasDb, path.join(dir, "alias-bak.db"))).toThrow(/hard-linked/i);
+  expect(() =>
+    preparePersistentMachineRegistry({
+      sourceFile: aliasDb,
+      targetFile: path.join(dir, "alias-copy.db"),
+      backupFile: path.join(dir, "alias-p-bak.db"),
+      localMachine: "laptop",
+    }),
+  ).toThrow(/hard-linked/i);
+  unlinkSync(aliasDb);
+
+  // [P2] Active WAL backup captures a consistent single snapshot even with interleaved writes.
+  const liveSnap = path.join(dir, "live-wal-snap.db");
+  const liveReceipt = backupRegistry(activeDb, liveSnap, {
+    expectedKind: "single-machine",
+    now: START + 20,
+    beforePublish() {
+      // Commit a third workstream while backup is in flight.
+      activeReg!.createWorkstream("ThirdWS", null, START + 21);
+    },
+  });
+  const recoveredWal = path.join(dir, "recovered-wal.db");
+  restoreRegistryBackup(liveSnap, recoveredWal, { expectedSha256: liveReceipt.sha256 });
+  const recDb = new Registry(recoveredWal, { cacheFile: ":memory:" });
+  cleanups.push(() => recDb.close());
+  expect(recDb.getWorkstream(ws2.id)?.name).toBe("UncheckpointedWS");
+
+  // [P2] Detached DB + WAL without SHM: handled in private staging without creating -shm beside source.
+  const detachedDir = path.join(dir, "detached-wal");
+  mkdirSync(detachedDir, { recursive: true, mode: 0o700 });
+  const detachedDb = path.join(detachedDir, "detached.db");
+  copyFileSync(activeDb, detachedDb);
+  copyFileSync(activeDb + "-wal", detachedDb + "-wal");
+  expect(readdirSync(detachedDir).sort()).toEqual(["detached.db", "detached.db-wal"]);
+  const detachedBak = path.join(dir, "detached-bak.db");
+  const detachedReceipt = backupRegistry(detachedDb, detachedBak, { expectedKind: "single-machine", now: START + 30 });
+  expect(readdirSync(detachedDir).sort()).toEqual(["detached.db", "detached.db-wal"]);
+  const recoveredDetached = path.join(dir, "recovered-detached.db");
+  restoreRegistryBackup(detachedBak, recoveredDetached, { expectedSha256: detachedReceipt.sha256 });
+  const detReg = new Registry(recoveredDetached, { cacheFile: ":memory:" });
+  cleanups.push(() => detReg.close());
+  expect(detReg.getWorkstream(ws2.id)?.name).toBe("UncheckpointedWS");
+
+  // [P1] Protected live registry (AM_REGISTRY and ~/.config/agent-manager/registry.db) refused as INPUTS too.
+  expect(() => backupRegistry(liveFile, path.join(dir, "from-live-bak.db"))).toThrow(/live registry/i);
+  expect(() =>
+    preparePersistentMachineRegistry({
+      sourceFile: liveFile,
+      targetFile: path.join(dir, "from-live-copy.db"),
+      backupFile: path.join(dir, "from-live-pbak.db"),
+      localMachine: "laptop",
+    }),
+  ).toThrow(/live registry/i);
+
+  const envSrc = path.join(dir, "env-protected-src.db");
+  seedSingleMachineRegistry(envSrc);
+  process.env.AM_REGISTRY = envSrc;
+  expect(() => backupRegistry(envSrc, path.join(dir, "from-env-bak.db"))).toThrow(/live registry/i);
+  expect(() =>
+    preparePersistentMachineRegistry({
+      sourceFile: envSrc,
+      targetFile: path.join(dir, "from-env-copy.db"),
+      backupFile: path.join(dir, "from-env-pbak.db"),
+      localMachine: "laptop",
+    }),
+  ).toThrow(/live registry/i);
+
+  process.env.AM_REGISTRY = initBackup;
+  expect(() => verifyRegistryBackup(initBackup)).toThrow(/live registry/i);
+  expect(() => restoreRegistryBackup(initBackup, path.join(dir, "from-env-rst.db"))).toThrow(/live registry/i);
+
+  process.env.AM_REGISTRY = prepared.backup.metaFile;
+  expect(() => verifyRegistryBackup(initBackup)).toThrow(/live registry/i);
+  delete process.env.AM_REGISTRY;
+
+  // [P2] Sidecar basenames (-wal, -shm, -journal) rejected independently of input/output collisions.
+  expect(() => backupRegistry(sourceFile, path.join(dir, "other.db-wal"))).toThrow(/sidecar filename/i);
+  expect(() => restoreRegistryBackup(initBackup, path.join(dir, "other.db-shm"))).toThrow(/sidecar filename/i);
+  expect(() =>
+    preparePersistentMachineRegistry({
+      sourceFile,
+      targetFile: path.join(dir, "other.db-journal"),
+      backupFile: path.join(dir, "ok-bak.db"),
+      localMachine: "laptop",
+    }),
+  ).toThrow(/sidecar filename/i);
+  expect(() => verifyRegistryFile(path.join(dir, "other.db-wal"))).toThrow(/sidecar filename/i);
+});
+
+it("preserves external placeholder replacements, verifies origin loss, retains closed dispatch history, enforces reverse main trigger, and opens legacy DBs without TMPDIR", () => {
+  const { root, sourceFile, copyFile, initBackup, dir } = workspace();
+  const { wsId } = seedSingleMachineRegistry(sourceFile);
+  const prepared = preparePersistentMachineRegistry({
+    sourceFile,
+    targetFile: copyFile,
+    backupFile: initBackup,
+    localMachine: "laptop",
+    now: START,
+  });
+
+  // [P2] External replacement of reserved destination on success path is preserved, never overwritten.
+  const replacedDest = path.join(dir, "replaced-dest.db");
+  expect(() =>
+    restoreRegistryBackup(initBackup, replacedDest, {
+      expectedSha256: prepared.backup.sha256,
+      beforeCommit() {
+        unlinkSync(replacedDest);
+        writeFileSync(replacedDest, "operator-replacement-content\n", { mode: 0o600 });
+      },
+    }),
+  ).toThrow(/changed externally/i);
+  expect(readFileSync(replacedDest, "utf8")).toBe("operator-replacement-content\n");
+
+  // [P2] External replacement of a reserved sidecar on failure path is preserved, never unlinked by rollback.
+  const replacedFail = path.join(dir, "replaced-fail.db");
+  expect(() =>
+    backupRegistry(copyFile, replacedFail, {
+      beforePublish() {
+        unlinkSync(replacedFail + "-wal");
+        writeFileSync(replacedFail + "-wal", "operator-wal-replacement\n", { mode: 0o600 });
+        throw new Error("forced rollback after replacement");
+      },
+    }),
+  ).toThrow("forced rollback after replacement");
+  expect(existsSync(replacedFail)).toBe(false);
+  expect(existsSync(replacedFail + ".meta.json")).toBe(false);
+  expect(readFileSync(replacedFail + "-wal", "utf8")).toBe("operator-wal-replacement\n");
+
+  // [P2] Reverse coordinator/Main conflict trigger on coordinator-less workstream (INSERT and UPDATE).
+  const rawCopy = new DatabaseSync(copyFile);
+  try {
+    expect(() =>
+      rawCopy.exec(
+        `INSERT INTO workstreams(id,name,main_agent_id,coordinator_id,created_at) VALUES('ws-rev','Rev','coord',NULL,20)`,
+      ),
+    ).toThrow(/Main agent conflicts with coordinator/);
+    rawCopy.exec(
+      `INSERT INTO workstreams(id,name,main_agent_id,coordinator_id,created_at) VALUES('ws-rev','Rev',NULL,NULL,20)`,
+    );
+    expect(() => rawCopy.exec(`UPDATE workstreams SET main_agent_id='coord' WHERE id='ws-rev'`)).toThrow(
+      /Main agent conflicts with coordinator/,
+    );
+    rawCopy.exec(`DELETE FROM workstreams WHERE id='ws-rev'`);
+  } finally {
+    rawCopy.close();
+  }
+
+  // [P2] Loss of a complete unreferenced agent + hub_agent_keys pair is caught by origin count/digest verification.
+  const lossSrc = path.join(dir, "loss-src.db");
+  seedSingleMachineRegistry(lossSrc);
+  const lossAdd = new DatabaseSync(lossSrc);
+  lossAdd.exec(
+    `INSERT INTO agents(id,source,kind,product,agent_session,pane_id,created_at,last_seen_at)
+       VALUES('orphanable','herdr','codex','codex','orphan-s','w9:p9',1,2)`,
+  );
+  lossAdd.close();
+  const lossCopy = path.join(dir, "loss-copy.db");
+  const lossBak = path.join(dir, "loss-bak.db");
+  preparePersistentMachineRegistry({
+    sourceFile: lossSrc,
+    targetFile: lossCopy,
+    backupFile: lossBak,
+    localMachine: "laptop",
+    now: START,
+  });
+  const delPair = new DatabaseSync(lossCopy);
+  delPair.exec(`DELETE FROM hub_agent_keys WHERE agent_id='orphanable'; DELETE FROM agents WHERE id='orphanable';`);
+  delPair.close();
+  expect(() => verifyPersistentMachineRegistryFile(lossCopy)).toThrow(/Origin mapping/);
+  expect(() => backupRegistry(lossCopy, path.join(dir, "loss-snap.db"))).toThrow(/Origin mapping/);
+
+  // [P2] Closed dispatch_workers history after workstream deletion is preserved during backup and prepare.
+  const histSrc = path.join(dir, "hist-src.db");
+  const histReg = new Registry(histSrc, { cacheFile: ":memory:" });
+  const histDb = histReg.getDatabase();
+  histDb.exec(`
+    INSERT INTO agents(id,source,kind,product,agent_session,pane_id,created_at,last_seen_at) VALUES
+      ('m1','claude-app','claude','claude-app',NULL,NULL,1,2),
+      ('w1','herdr','codex','codex','hist-w','w1:p1',1,2);
+  `);
+  const doomedWs = histReg.createWorkstream("Doomed", "m1", 2);
+  histReg.markDispatched("w1", doomedWs.id, "finished work", "hist", 3);
+  histReg.closeDispatched("w1", 4);
+  histReg.deleteWorkstream(doomedWs.id);
+  histReg.close();
+
+  const histCopy = path.join(dir, "hist-copy.db");
+  const histBak = path.join(dir, "hist-bak.db");
+  preparePersistentMachineRegistry({
+    sourceFile: histSrc,
+    targetFile: histCopy,
+    backupFile: histBak,
+    localMachine: "laptop",
+    now: START,
+  });
+  expect(verifyPersistentMachineRegistryFile(histCopy)).toMatchObject({ agents: 2, workstreams: 0 });
+
+  // [P2] Opening a healthy legacy Registry succeeds even when TMPDIR is unavailable, while still
+  // refusing a persistent machine-scoped copy without modifying it or creating sidecars.
+  const walCopy = path.join(dir, "wal-notmp.db");
+  const walCopyBak = path.join(dir, "wal-notmp-bak.db");
+  preparePersistentMachineRegistry({
+    sourceFile,
+    targetFile: walCopy,
+    backupFile: walCopyBak,
+    localMachine: "laptop",
+    now: START,
+  });
+  const mkWal = new DatabaseSync(walCopy);
+  mkWal.exec("PRAGMA journal_mode = WAL; PRAGMA wal_checkpoint(TRUNCATE);");
+  mkWal.close();
+  const walCopyBefore = snapshotFileIsolated(walCopy);
+
+  process.env.TMPDIR = path.join(root, "unwritable-nonexistent-tmpdir");
+  const legacyNoTmp = new Registry(sourceFile, { cacheFile: ":memory:" });
+  try {
+    expect(legacyNoTmp.getWorkstream(wsId)?.coordinator_id).toBe("coord");
+  } finally {
+    legacyNoTmp.close();
+  }
+  expect(() => new Registry(copyFile)).toThrow(/Persistent machine-scoped registry/);
+  expect(() => new Registry(walCopy)).toThrow(/Persistent machine-scoped registry/);
+  delete process.env.TMPDIR;
+  expect(snapshotFileIsolated(walCopy)).toEqual(walCopyBefore);
 });
