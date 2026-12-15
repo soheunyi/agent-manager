@@ -9,7 +9,9 @@ import { sendCodexDirect } from "./codexDirect.ts";
 import { wakeBufferedPeerMail, wakeBufferedPhoneMail } from "./desktopNotice.ts";
 import { bufferMail, MailSetupError, peerMailFile } from "./hubMail.ts";
 
-export async function desktopViews(now = Date.now(), lookup: ReadonlySet<string> = new Set()) {
+export async function desktopViews(
+  now = Date.now(), lookup: ReadonlySet<string> = new Set(), relay: ReadonlySet<string> = new Set(),
+) {
   const codex = new Set<string>();
   const claude = new Set<string>();
   for (const pane of lookup) {
@@ -18,7 +20,7 @@ export async function desktopViews(now = Date.now(), lookup: ReadonlySet<string>
   }
   const age = 24 * 3600000;
   const results = await Promise.allSettled([
-    Promise.resolve().then(() => readCodexReportThreads(now, age, codex)),
+    Promise.resolve().then(() => readCodexReportThreads(now, age, codex, relay)),
     readClaudeAppSessions(now, age, undefined, claude),
     Promise.resolve().then(() => readAgyAppConversations(now, age)),
   ]);
