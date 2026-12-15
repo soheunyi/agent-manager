@@ -12,6 +12,11 @@ export type PeerRelayTarget = { relay: true; id: string };
 type Pending = { id: string; pane: string; text: string; from_idea_name: string; from_idea_id: string;
   exchange_id: string | null; wake: number; no_reply: number };
 
+// Keep discovery, delivery and the optional idle check on the same queue.
+// Include offered rows until acknowledged, even if the device missed a reply.
+const eligible = `q.machine=? AND q.device_digest=? AND q.state IN ('queued','offered') AND e.message_id IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM peer_owners.paused_relay_chats p WHERE p.machine=q.machine AND p.pane=q.pane)`;
+
 // An ownership file alone does not enable delivery on a read-only hub.
 export function connectPeerRelay(db: DatabaseSync, directory: string, store: HubStore | undefined) {
   if (!store) return;
@@ -88,6 +93,19 @@ export class HubPeerRelay {
     } catch (error) { this.db.exec("ROLLBACK"); throw error; }
   }
 
+  // Called after the authenticated normal poll. An unknown result keeps
+  // the separate peer poll. This read cannot offer a message or confirm it.
+  idle(machine: string, token: string): boolean {
+    if (typeof machine !== "string" || !machineName.test(machine) || typeof token !== "string" ||
+        !/^amd_[a-f0-9]{64}$/.test(token) || this.db.isTransaction) return false;
+    const digest = createHash("sha256").update(token).digest("hex");
+    const row = this.db.prepare(`SELECT 1 FROM peer_devices.devices d
+      WHERE d.machine=? AND d.digest=? AND NOT EXISTS (
+        SELECT 1 FROM relay_peer_delivery q JOIN peer_exchanges e ON e.id=q.id
+        WHERE ${eligible})`).get(machine, digest, machine, digest);
+    return Boolean(row);
+  }
+
   // Match the credential stored when the exchange was addressed, including on retries.
   poll(machine: string, token: string, panes: string[], receipts: HubReceipt[]) {
     if (typeof machine !== "string" || !machineName.test(machine) || !/^amd_[a-f0-9]{64}$/.test(token) ||
@@ -117,8 +135,7 @@ export class HubPeerRelay {
       const messages: HubPeerMessage[] = [];
       const rows = db.prepare(`SELECT q.id,q.pane,e.text,e.from_idea_name,e.from_idea_id,e.exchange_id,e.wake,e.no_reply
         FROM relay_peer_delivery q JOIN peer_exchanges e ON e.id=q.id
-        WHERE q.machine=? AND q.device_digest=? AND q.state IN ('queued','offered') AND e.message_id IS NOT NULL
-          AND NOT EXISTS (SELECT 1 FROM peer_owners.paused_relay_chats p WHERE p.machine=q.machine AND p.pane=q.pane)
+        WHERE ${eligible}
           AND q.pane IN (SELECT value FROM json_each(?))
         ORDER BY e.created_at,e.rowid LIMIT 16`).all(machine, digest, paneList);
       for (const raw of rows) {
@@ -130,8 +147,7 @@ export class HubPeerRelay {
       // Start after the last suggested pane, wrapping once in lexical order.
       // A permanently missing chat must not hide later recipients.
       const lookup = db.prepare(`SELECT DISTINCT q.pane FROM relay_peer_delivery q JOIN peer_exchanges e ON e.id=q.id
-        WHERE q.machine=? AND q.device_digest=? AND q.state IN ('queued','offered') AND e.message_id IS NOT NULL
-          AND NOT EXISTS (SELECT 1 FROM peer_owners.paused_relay_chats p WHERE p.machine=q.machine AND p.pane=q.pane)
+        WHERE ${eligible}
           AND q.pane NOT IN (SELECT value FROM json_each(?))
         ORDER BY q.pane <= ?, q.pane LIMIT 128`).all(machine, digest, paneList, this.lastLookup.get(machine) ?? "")
         .map(row => String(row.pane));

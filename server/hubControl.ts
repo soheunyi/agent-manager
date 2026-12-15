@@ -66,7 +66,15 @@ export function createHubControl(config: PhoneProjectionConfig, phones: PhoneCre
           if (Object.keys(body).some(key => !["name", "machine", "id"].includes(key))) return reply(400);
           return reply(200, store.requestAction(bearer, body.machine, body.name, body.id));
         }
-        return reply(200, store.poll(bearer, body.agents, body.receipts, id => phones.isActive(id), Date.now(), body.machine));
+        const batch = store.poll(bearer, body.agents, body.receipts, id => phones.isActive(id), Date.now(), body.machine);
+        if (req.headers["x-am-peer-status"] === "1") {
+          // Do not lose a committed phone delivery if the optional reader is busy.
+          let idle = false;
+          try { idle = store.peerRelay?.idle?.(batch.machine, bearer) === true; }
+          catch { /* Unknown. The reporter still polls for mail. */ }
+          if (idle) return reply(200, { ...batch, peerIdle: true });
+        }
+        return reply(200, batch);
       }
       if (!req.url?.startsWith(root)) return reply(404);
       if (req.method === "POST") {
