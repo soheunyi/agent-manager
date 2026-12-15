@@ -143,6 +143,60 @@ class RecheckTests(unittest.TestCase):
                 else:
                     self.assertNotEqual(key, first)
 
+    def test_mixed_headers_never_omit_a_recognized_blocker(self):
+        for source in [
+            "[P2] app.ts:10 Missing check\n[P2] app.ts:20 Missing check",
+            "[P1] Real\n~~~\n[P2] Fenced example\n~~~",
+            "### 1. [Medium] First issue\n- **Location:** app.ts:5",
+            "[P2] test\n[P1]",
+        ]:
+            for blocker in ("Blocking finding: verify guard", "Blocker: verify guard"):
+                report = "Actionable findings\n" + source + "\n" + blocker
+                with self.subTest(source=source, blocker=blocker):
+                    self.assertIn(blocker, "\n".join(review.finding_index(report)))
+
+    def test_numbered_severities_each_keep_their_locations(self):
+        first = "### 1. [P1] First issue\n- **Location:** src/a.ts:2"
+        second = "### 2. [P2] Another issue\n- **Location:** src/b.ts:9"
+        self.assertEqual(review.finding_index("Actionable findings\n" + first + "\n" + second), [first, second])
+
+    def test_operator_classification_excludes_only_the_matching_legacy_text(self):
+        h = self.h
+        for n, before in [(1, True), (2, False)]:
+            h.comments[n] = [dict(user={"login": review.OWNER}, html_url="url",
+                                  body=review.marker(A) + "\n" + text) for text in ("Prior review", "Changed review")]
+            with review.ledger() as db:
+                db.execute("insert into reviews values(?,?,?,?,?,0)", (n, A, "url", "Prior review", None))
+            if before:
+                h.cli("classify", str(n), A, "clean")
+            with review.ledger() as db:
+                review.posted(n, B, history=db)
+            if not before:
+                h.cli("classify", str(n), A, "clean")
+            with review.ledger() as db:
+                self.assertEqual([r["report"] for r in review.historical_reports(db, n, B)], ["Changed review"])
+
+    def test_history_stays_in_observation_order(self):
+        with review.ledger() as db:
+            for sha in [D, C, B, A]:
+                db.execute("insert into reviews values(?,?,?,?,?,0)", (1, sha, "url", "prior", "actionable"))
+            self.assertEqual([r["sha"] for r in review.historical_reports(db, 1, "e"*40)], [D, C, B, A])
+
+    def test_never_paused_supersession_restored_as_draft_still_gets_its_fix(self):
+        h = self.h
+        h.wake()
+        h.save(1, A, "Actionable findings\n[P3] typo")
+        h.pulls[1]["head"]["sha"] = B
+        h.diffs[B] = h.diffs[A]
+        h.wake()
+        self.assertNotIn(f"fix-pr-1-{A}", h.deliveries)
+        h.pulls[1]["head"]["sha"] = A
+        h.pulls[1]["draft"] = True
+        h.wake()
+        h.wake()
+        self.assertIn(f"fix-pr-1-{A}", h.deliveries)
+        self.assertEqual(len(h.dispatches), 2)
+
     def test_unstructured_report_cannot_vanish(self):
         with review.ledger() as db:
             report = "Prior review\nParsing fails on a blank row"
@@ -215,6 +269,13 @@ class RecheckTests(unittest.TestCase):
                              {"old.ts", "new.ts", "upstream.ts"})
             self.assertEqual(review.incremental_paths(base, [prior]), {})
             self.assertEqual(review.incremental_paths(current, [D]), {})
+            self.assertIn(prior, review.incremental_paths(current, [D, prior]))
+            self.assertIn(prior, review.incremental_paths(current, [prior, A, B, D]))
+            refs = [prior]
+            for i in range(4):
+                git("commit", "--allow-empty", "-m", str(i))
+                refs.append(git("rev-parse", "HEAD"))
+            self.assertEqual(set(review.incremental_paths(refs[-1], refs[:-1])), set(refs[1:-1]))
 
 
 if __name__ == "__main__":

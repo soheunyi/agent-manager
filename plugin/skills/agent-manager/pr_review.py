@@ -594,27 +594,38 @@ def label(job):
 def historical_reports(db, pr, head):
     # Append-only criticism, including reports that were later removed or edited.
     # Never inherit credit for a prior verdict, even from an unchanged predecessor.
-    rows = db.execute("""select sha,url,report from reviews where pr=? and sha!=?
-                         and (result is null or result!='clean')
-                         union all select sha,url,report from review_history where pr=? and sha!=?""",
-                      (pr, head, pr, head))
+    rows = db.execute("""
+        select q.sha,q.url,q.report from (
+            select sha,url,report,rowid as observed,0 as source from reviews
+            where pr=? and sha!=? and (result is null or result!='clean')
+            union all
+            select h.sha,h.url,h.report,h.rowid,1 from review_history h
+            where h.pr=? and h.sha!=? and not exists (
+                select 1 from reviews r where r.pr=h.pr and r.sha=h.sha
+                    and r.report=h.report and r.result='clean')
+        ) q left join heads on heads.pr=? and heads.sha=q.sha
+        order by coalesce(heads.rowid,q.observed),q.source,q.observed""",
+        (pr, head, pr, head, pr))
     return list({(r["sha"], r["report"]): dict(r) for r in rows}.values())
 
 
 def finding_index(report):
     """Extract pointers for the second pass only. Never use them to decide severity or mergeability."""
     lines = report.splitlines()
-    # Keep distinct locations even when the round counter normalizes them.
-    tags = [line.strip() for line in lines if SEVERITY.match(line.strip())]
+    # A code example can balance a missing real blocker in a count-only
+    # comparison. Treat fences and noncanonical mixes conservatively.
+    if any(re.match(r"^(?:~{3,}|\x60{3,})", line.strip()) for line in lines):
+        return [report]
     numbered = re.compile(r"^### [0-9]+[.)] +(?:\[(?:critical|high|medium|low|P[0-3])\]|"
                           r"(?:critical|high|medium|low)\b).+", re.I)
     titles = [i for i, line in enumerate(lines) if numbered.match(line)]
-    if tags and not titles and len(tags) == len(findings(report)):
-        return tags
-    # Unrecognized or mixed formats fall back to the whole report. Preserve
-    # the location block following a numbered title, including multi-line lists.
-    if (not titles or tags or any(line.startswith("### ") and not numbered.match(line) for line in lines)
-            or any(re.match(r"^(?:~{3,}|\x60{3,})", line.strip()) for line in lines)):
+    known = {line for _, line in findings(report).values()}
+    tags = [line.strip() for line in lines if SEVERITY.match(line.strip())]
+    if not titles:
+        return tags if tags and known == set(tags) else [report]
+    numbered_lines = {lines[i].strip() for i in titles}
+    if (any(line.startswith("### ") and not numbered.match(line) for line in lines)
+            or not (set(tags) | known) <= numbered_lines):
         return [report]
     entries = []
     for i in titles:
@@ -657,23 +668,29 @@ def incremental_paths(head, prior):
 
     def git(*args):
         return subprocess.check_output(["git", "-c", "core.fsmonitor=false", *args], env=env,
-                                       stderr=subprocess.DEVNULL, timeout=5)
+                                       stderr=subprocess.DEVNULL, timeout=max(0.001, deadline - time.monotonic()))
 
-    # Optional hints for at most three sources, never a substitute for current evidence.
-    # Older, incomplete and inaccessible comparisons still require whole-head review.
+    # Bound total time under the ledger lock. Unavailable local history can
+    # remove an optional hint but cannot remove a question or narrow review.
     result = {}
+    deadline = time.monotonic() + 5
     try:
         if git("rev-parse", "--verify", "HEAD").strip() != head.encode():
             return result
-        for old in prior[-3:]:
-            if not SHA.fullmatch(old):
-                continue
+    except (OSError, subprocess.SubprocessError):
+        return result
+    for old in reversed(prior):
+        if len(result) == 3 or time.monotonic() >= deadline:
+            break
+        if not SHA.fullmatch(old):
+            continue
+        try:
             raw = git("diff", "--name-only", "-z", "--no-relative", "--no-renames",
                       "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", old, head, "--")
             if len(raw) <= 8192 and raw.count(b"\0") <= 80:
                 result[old] = [f.decode() for f in raw.split(b"\0") if f]
-    except (UnicodeError, OSError, subprocess.SubprocessError):
-        pass
+        except (UnicodeError, OSError, subprocess.SubprocessError):
+            continue
     return result
 
 
@@ -1116,11 +1133,11 @@ def route(db, actor, review, live_sha=None):
     has_live_sha = isinstance(live_sha, str) and bool(SHA.fullmatch(live_sha))
     deferred_ineligible = deferred and not has_live_sha
     superseded = has_live_sha and live_sha != sha
-    if superseded and not clean and outstanding(fix_key):
+    if superseded and not clean and outstanding(fix_key) and not deferred:
         # Keep historical notices, but never send a stale implementation assignment.
         # A force push restoring the exact head can reactivate the unsent fix.
         db.execute("insert or ignore into reconciled values(?,?)",
-                   (f"pause-superseded-fix-{pr}-{sha}", int(time.time() * 1000)))
+                   (f"moved-fix-{pr}-{sha}", int(time.time() * 1000)))
     pending_fix = (not clean and not paused and not hold and not superseded
                    and not deferred_ineligible and outstanding(fix_key) and not unresolved)
     if pending_notices or pending_fix:
@@ -1197,6 +1214,16 @@ def wake(db, actor, requested=None, groups=()):
     open_prs = {}
     failures = []
     for p in pulls:
+        # Draft conversion alone does not invalidate a never-paused fix on a
+        # previously reviewed head. A pause still has its own eligibility gate.
+        n, returned = p["number"], (p.get("head") or {}).get("sha")
+        if (p.get("state") == "open" and (p.get("user") or {}).get("login") == OWNER
+                and isinstance(returned, str) and SHA.fullmatch(returned)):
+            db.execute("""update reviews set routed=0
+                          where pr=? and sha=? and routed=1 and result='actionable'
+                          and exists (select 1 from reconciled where key=?)
+                          and not exists (select 1 from deliveries where key=? and state='done')""",
+                       (n, returned, f"moved-fix-{n}-{returned}", f"fix-pr-{n}-{returned}"))
         if not eligible(db, p):
             continue
         n = p["number"]
