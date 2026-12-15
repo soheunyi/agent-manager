@@ -2,7 +2,7 @@
 
 import { execFile } from "node:child_process";
 import type { AgentView } from "../../shared/types.ts";
-import type { Registry, WorkerRunEndKind, WorkerRunRow } from "../registry.ts";
+import type { Registry, WorkerRunDeliveryStatus, WorkerRunEndKind, WorkerRunRow } from "../registry.ts";
 import { livePaneOf } from "../snapshot.ts";
 import { parseLaunchArgs, type DispatchSlot } from "./decide.ts";
 
@@ -29,9 +29,11 @@ export interface DispatchRegistry {
     label?: string | null;
     task?: string | null;
     dispatchedAt?: number;
+    deliveryStatus?: WorkerRunDeliveryStatus;
   }): WorkerRunRow;
-  openWorkerRuns?(): WorkerRunRow[];
-  closeWorkerRun?(agentId: string, endKind: WorkerRunEndKind, endedAt?: number | null, runId?: number): boolean;
+  openWorkerRuns?(agentId?: string): WorkerRunRow[];
+  markWorkerRunDelivery?(runId: number, status: Exclude<WorkerRunDeliveryStatus, "pending">, endedAt?: number | null): boolean;
+  closeWorkerRun?(agentId: string, endKind: WorkerRunEndKind, endedAt: number | null, runId: number): boolean;
 }
 
 export function dispatchRegistryOf(reg: Registry): DispatchRegistry | null {
@@ -50,7 +52,10 @@ export function dispatchRegistryOf(reg: Registry): DispatchRegistry | null {
         ? { recordWorkerRun: (input) => candidate.recordWorkerRun!(input) }
         : {}),
       ...(typeof candidate.openWorkerRuns === "function"
-        ? { openWorkerRuns: () => candidate.openWorkerRuns!() }
+        ? { openWorkerRuns: (agentId) => candidate.openWorkerRuns!(agentId) }
+        : {}),
+      ...(typeof candidate.markWorkerRunDelivery === "function"
+        ? { markWorkerRunDelivery: (runId, status, endedAt) => candidate.markWorkerRunDelivery!(runId, status, endedAt) }
         : {}),
       ...(typeof candidate.closeWorkerRun === "function"
         ? { closeWorkerRun: (agentId, endKind, endedAt, runId) => candidate.closeWorkerRun!(agentId, endKind, endedAt, runId) }

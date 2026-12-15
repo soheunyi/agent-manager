@@ -190,7 +190,8 @@ export interface StatusEventRow {
   at: number;
 }
 
-export type WorkerRunEndKind = "finished" | "blocked" | "stopped";
+export type WorkerRunDeliveryStatus = "pending" | "delivered" | "failed" | "uncertain";
+export type WorkerRunEndKind = "finished" | "blocked" | "stopped" | "failed" | "unresolved";
 
 export interface WorkerRunRow {
   id: number;
@@ -200,6 +201,7 @@ export interface WorkerRunRow {
   label: string | null;
   task: string | null;
   dispatched_at: number;
+  delivery_status: WorkerRunDeliveryStatus;
   end_kind: WorkerRunEndKind | null;
   ended_at: number | null;
 }
@@ -344,20 +346,23 @@ export class Registry {
       );
       create index if not exists dispatch_workers_ws on dispatch_workers(workstream_id, closed_at);
       create table if not exists worker_runs (
-        id            integer primary key autoincrement,
-        agent_id      text not null,
-        workstream_id text not null,
-        idea_id       text,
-        label         text,
-        task          text,
-        dispatched_at integer not null,
-        end_kind      text,
-        ended_at      integer
+        id              integer primary key autoincrement,
+        agent_id        text not null,
+        workstream_id   text not null,
+        idea_id         text,
+        label           text,
+        task            text,
+        dispatched_at   integer not null,
+        delivery_status text not null default 'delivered',
+        end_kind        text,
+        ended_at        integer
       );
       create index if not exists worker_runs_agent on worker_runs(agent_id, dispatched_at);
       create index if not exists worker_runs_ws on worker_runs(workstream_id, dispatched_at);
       create index if not exists worker_runs_label on worker_runs(label, dispatched_at);
+      create index if not exists worker_runs_active on worker_runs(agent_id, dispatched_at desc, id desc) where end_kind is null;
     `);
+    this.ensureWorkerRunColumns();
     this.ensureThreadTitle();
     this.ensureAgentColumns();
     this.db.exec(`
@@ -498,6 +503,14 @@ export class Registry {
     const cols = new Set((this.db.prepare("pragma table_info(ideas)").all() as { name: string }[]).map((c) => c.name));
     for (const [name, type] of [["rationale", "text"], ["plan", "text"], ["pending_reason", "text"], ["proposed_at", "integer"]]) {
       if (!cols.has(name!)) this.db.exec(`alter table ideas add column ${name} ${type}`);
+    }
+  }
+
+  /** Adds worker_runs.delivery_status to older databases created before delivery tracking existed. */
+  private ensureWorkerRunColumns(): void {
+    const cols = new Set((this.db.prepare("pragma table_info(worker_runs)").all() as { name: string }[]).map((c) => c.name));
+    if (!cols.has("delivery_status")) {
+      this.db.exec("alter table worker_runs add column delivery_status text not null default 'delivered'");
     }
   }
 
@@ -1915,7 +1928,7 @@ export class Registry {
     this.db.prepare("update dispatch_workers set closed_at = ? where agent_id = ? and closed_at is null").run(now, agentId);
   }
 
-  /** Appends one worker run row at dispatch time, closing any prior open run on that agent. */
+  /** Appends one worker run row at dispatch time, closing any prior open run on that agent explicitly by id. */
   recordWorkerRun(input: {
     agentId: string;
     workstreamId: string;
@@ -1923,65 +1936,93 @@ export class Registry {
     label?: string | null;
     task?: string | null;
     dispatchedAt?: number;
+    deliveryStatus?: WorkerRunDeliveryStatus;
   }): WorkerRunRow {
     const dispatchedAt = input.dispatchedAt ?? Date.now();
     const cleanIdea = typeof input.ideaId === "string" ? (input.ideaId.trim() || null) : null;
     const cleanLabel = typeof input.label === "string" ? (input.label.trim() || null) : null;
     const cleanTask = typeof input.task === "string" ? (input.task.trim() || null) : null;
-    this.db
-      .prepare("update worker_runs set end_kind = 'finished', ended_at = ? where agent_id = ? and end_kind is null")
-      .run(dispatchedAt, input.agentId);
+    const deliveryStatus: WorkerRunDeliveryStatus = input.deliveryStatus ?? "delivered";
+    for (const prior of this.openWorkerRuns(input.agentId)) {
+      if (prior.delivery_status === "delivered") {
+        this.closeWorkerRun(input.agentId, "finished", dispatchedAt >= prior.dispatched_at ? dispatchedAt : null, prior.id);
+      } else {
+        this.closeWorkerRun(input.agentId, "unresolved", null, prior.id);
+      }
+    }
     const res = this.db
       .prepare(
-        `insert into worker_runs (agent_id, workstream_id, idea_id, label, task, dispatched_at, end_kind, ended_at)
-         values (?, ?, ?, ?, ?, ?, null, null)`,
+        `insert into worker_runs (agent_id, workstream_id, idea_id, label, task, dispatched_at, delivery_status, end_kind, ended_at)
+         values (?, ?, ?, ?, ?, ?, ?, null, null)`,
       )
-      .run(input.agentId, input.workstreamId, cleanIdea, cleanLabel, cleanTask, dispatchedAt);
+      .run(input.agentId, input.workstreamId, cleanIdea, cleanLabel, cleanTask, dispatchedAt, deliveryStatus);
     return this.db.prepare("select * from worker_runs where id = ?").get(Number(res.lastInsertRowid)) as unknown as WorkerRunRow;
   }
 
-  /** Open worker runs (not yet closed with an end_kind), newest first. */
-  openWorkerRuns(): WorkerRunRow[] {
+  /** Open worker runs (not yet closed with an end_kind), newest first, optionally scoped to one agent. */
+  openWorkerRuns(agentId?: string): WorkerRunRow[] {
+    if (agentId !== undefined) {
+      return this.db
+        .prepare("select * from worker_runs where agent_id = ? and end_kind is null order by dispatched_at desc, id desc")
+        .all(agentId) as unknown as WorkerRunRow[];
+    }
     return this.db
       .prepare("select * from worker_runs where end_kind is null order by dispatched_at desc, id desc")
       .all() as unknown as WorkerRunRow[];
   }
 
   /**
-   * Closes the open worker run for `agentId` (optionally scoped to `runId`).
-   * Pass `endedAt = null` when the exact end time is unknown (e.g. recovered across a server restart).
+   * Updates the delivery outcome of a specific dispatch attempt `runId`.
+   * `"failed"` closes that exact attempt immediately (`end_kind = 'failed'`);
+   * `"uncertain"` retains the open attempt with `delivery_status = 'uncertain'`.
    */
-  closeWorkerRun(agentId: string, endKind: WorkerRunEndKind, endedAt: number | null = Date.now(), runId?: number): boolean {
-    if (endedAt === null) {
-      const res =
-        runId !== undefined
-          ? this.db
-              .prepare("update worker_runs set end_kind = ?, ended_at = null where id = ? and agent_id = ? and end_kind is null")
-              .run(endKind, runId, agentId)
-          : this.db
-              .prepare(
-                `update worker_runs set end_kind = ?, ended_at = null
-                 where id = (select id from worker_runs where agent_id = ? and end_kind is null
-                             order by dispatched_at desc, id desc limit 1)`,
-              )
-              .run(endKind, agentId);
-      return res.changes > 0;
+  markWorkerRunDelivery(runId: number, status: Exclude<WorkerRunDeliveryStatus, "pending">, endedAt: number | null = Date.now()): boolean {
+    if (!Number.isInteger(runId) || runId <= 0) return false;
+    if (status === "delivered") {
+      return (
+        this.db.prepare("update worker_runs set delivery_status = 'delivered' where id = ? and end_kind is null").run(runId).changes > 0
+      );
+    }
+    if (status === "uncertain") {
+      return (
+        this.db
+          .prepare("update worker_runs set delivery_status = 'uncertain' where id = ? and end_kind is null and delivery_status = 'pending'")
+          .run(runId).changes > 0
+      );
     }
     const res =
-      runId !== undefined
+      endedAt === null
         ? this.db
-            .prepare(
-              "update worker_runs set end_kind = ?, ended_at = ? where id = ? and agent_id = ? and end_kind is null and dispatched_at <= ?",
-            )
-            .run(endKind, endedAt, runId, agentId, endedAt)
+            .prepare("update worker_runs set delivery_status = 'failed', end_kind = 'failed', ended_at = null where id = ? and end_kind is null")
+            .run(runId)
         : this.db
             .prepare(
-              `update worker_runs set end_kind = ?, ended_at = ?
-               where id = (select id from worker_runs where agent_id = ? and end_kind is null and dispatched_at <= ?
-                           order by dispatched_at desc, id desc limit 1)`,
+              "update worker_runs set delivery_status = 'failed', end_kind = 'failed', ended_at = max(dispatched_at, ?) where id = ? and end_kind is null",
             )
-            .run(endKind, endedAt, agentId, endedAt);
+            .run(endedAt, runId);
     return res.changes > 0;
+  }
+
+  /**
+   * Closes one explicit worker run identified by `runId` (never falling back to "latest open run").
+   * Pass `endedAt = null` when the exact end time is unknown (e.g. unresolved or recovered across restart).
+   */
+  closeWorkerRun(agentId: string, endKind: WorkerRunEndKind, endedAt: number | null, runId: number): boolean {
+    if (!Number.isInteger(runId) || runId <= 0) return false;
+    if (endedAt === null) {
+      return (
+        this.db
+          .prepare("update worker_runs set end_kind = ?, ended_at = null where id = ? and agent_id = ? and end_kind is null")
+          .run(endKind, runId, agentId).changes > 0
+      );
+    }
+    return (
+      this.db
+        .prepare(
+          "update worker_runs set end_kind = ?, ended_at = ? where id = ? and agent_id = ? and end_kind is null and dispatched_at <= ?",
+        )
+        .run(endKind, endedAt, runId, agentId, endedAt).changes > 0
+    );
   }
 
   /** Lists worker runs newest-first, optionally filtered by workstream, agent, label, PR number, or keyset cursor. */
@@ -2047,14 +2088,20 @@ export class Registry {
       .slice(0, limit);
   }
 
-  /** Monotonic sequence summary for workstream wake change detection (messages, runs, dispatches, member status events). */
+  /** Monotonic sequence summary for workstream wake change detection (messages including outgoing errors, runs, dispatches, member status events). */
   workstreamActivitySeq(wsId: string, memberIds: readonly string[]): string {
     const placeholders = memberIds.map(() => "?").join(",");
     const msgMax = memberIds.length
       ? (this.db
-          .prepare(`select coalesce(max(id), 0) as m, coalesce(max(read_at), 0) as r from messages where to_agent_id in (${placeholders})`)
-          .get(...memberIds) as { m: number; r: number })
-      : { m: 0, r: 0 };
+          .prepare(
+            `select coalesce(max(id), 0) as m,
+                    coalesce(max(read_at), 0) as r,
+                    coalesce(sum(case when outcome = 'error' and from_agent_id in (${placeholders}) then 1 else 0 end), 0) as out_err
+             from messages
+             where to_agent_id in (${placeholders}) or (from_agent_id in (${placeholders}) and outcome = 'error')`,
+          )
+          .get(...memberIds, ...memberIds, ...memberIds) as { m: number; r: number; out_err: number })
+      : { m: 0, r: 0, out_err: 0 };
     const statusRow = memberIds.length
       ? (this.db
           .prepare(`select coalesce(max(rowid), 0) as r, coalesce(max(at), 0) as a from status_events where agent_id in (${placeholders})`)
@@ -2064,14 +2111,15 @@ export class Registry {
       .prepare(
         `select coalesce(max(id), 0) as max_id,
                 coalesce(max(ended_at), 0) as max_end,
-                coalesce(sum(case when end_kind is not null then 1 else 0 end), 0) as closed_n
+                coalesce(sum(case when end_kind is not null then 1 else 0 end), 0) as closed_n,
+                coalesce(sum(case when delivery_status = 'delivered' then 3 when delivery_status = 'failed' then 2 when delivery_status = 'uncertain' then 1 else 0 end), 0) as deliv_sig
          from worker_runs where workstream_id = ?`,
       )
-      .get(wsId) as { max_id: number; max_end: number; closed_n: number };
+      .get(wsId) as { max_id: number; max_end: number; closed_n: number; deliv_sig: number };
     const dispRow = this.db
       .prepare("select coalesce(max(last_task_at), 0) as t, coalesce(max(closed_at), 0) as c from dispatch_workers where workstream_id = ?")
       .get(wsId) as { t: number; c: number };
-    return `${msgMax.m}:${msgMax.r}:${runRow.max_id}:${runRow.max_end}:${runRow.closed_n}:${dispRow.t}:${dispRow.c}:${statusRow.r}:${statusRow.a}`;
+    return `${msgMax.m}:${msgMax.r}:${msgMax.out_err}:${runRow.max_id}:${runRow.max_end}:${runRow.closed_n}:${runRow.deliv_sig}:${dispRow.t}:${dispRow.c}:${statusRow.r}:${statusRow.a}`;
   }
 
   /** All workstreams with their thread IDs (oldest first), by creation time. */

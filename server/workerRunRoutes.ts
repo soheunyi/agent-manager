@@ -24,6 +24,7 @@ export function toWorkerRunView(row: WorkerRunRow) {
     label: row.label,
     task: row.task,
     dispatchedAt: row.dispatched_at,
+    deliveryStatus: row.delivery_status,
     endKind: row.end_kind,
     endedAt: row.ended_at,
     durationMs: row.ended_at !== null ? row.ended_at - row.dispatched_at : null,

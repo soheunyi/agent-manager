@@ -242,6 +242,10 @@ export interface AssignWorkerInput {
   followUp: boolean;
 }
 
+export interface AssignResult {
+  runId?: number;
+}
+
 export interface DispatchExecutor {
   /** Same clock used to timestamp registry status events during startup. */
   now?: () => number;
@@ -251,7 +255,22 @@ export interface DispatchExecutor {
   verifyOccupant?(input: VerifyOccupantInput): Promise<void>;
   startInPane(input: StartInPaneInput): Promise<StartInPaneResult | void>;
   prompt(paneId: string, text: string): Promise<void>;
-  assign(input: AssignWorkerInput): Promise<void>;
+  assign(input: AssignWorkerInput): Promise<AssignResult | void>;
+  onPromptOutcome?(input: {
+    paneId: string;
+    agentId: string | null;
+    runId?: number;
+    outcome: "delivered" | "failed" | "uncertain";
+    at: number;
+  }): void;
+  onReservationClosed?(input: {
+    workstreamId: string;
+    paneId: string;
+    agentId: string | null;
+    runId?: number;
+    reason: "finished" | "stopped";
+    at: number | null;
+  }): void;
 }
 
 /** How many numbered names a restart tries when its own pane still holds the old name. */
@@ -397,6 +416,7 @@ export interface SlotReservation {
   label: string;
   idea: string;
   agentId: string | null;
+  runId?: number;
   sessionId: string | null;
   reservedAt: number;
   isNewSlot: boolean;

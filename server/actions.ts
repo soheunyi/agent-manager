@@ -732,7 +732,11 @@ export function ideaAction(ctx: ActionContext, body: Partial<IdeaRequest>): unkn
       ctx.registry.setAgentIdea(agent.id, null, actor.id, now);
       const dr = dispatchRegistryOf(ctx.registry);
       dr?.closeDispatched(agent.id, now);
-      dr?.closeWorkerRun?.(agent.id, "stopped", now);
+      for (const openRun of dr?.openWorkerRuns?.(agent.id) ?? []) {
+        const endKind = openRun.delivery_status === "delivered" ? "stopped" : "unresolved";
+        const closedAt = openRun.delivery_status === "delivered" && now >= openRun.dispatched_at ? now : null;
+        dr?.closeWorkerRun?.(agent.id, endKind, closedAt, openRun.id);
+      }
       return { agent: agent.id, idea: null };
     }
     case "explain": {

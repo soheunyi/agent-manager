@@ -10,7 +10,7 @@ import { idleNoticeEvents, SETTLE_MS, workerChanges, type WorkerMemo } from "../
 import { applyRegistry, Registry } from "../server/registry.ts";
 import { finalizeKeys, herdrAgentToView } from "../server/snapshot.ts";
 import { handleWorkerRunRoute, toWorkerRunView } from "../server/workerRunRoutes.ts";
-import type { HerdrAgent, HerdrTab } from "../server/herdr.ts";
+import { HerdrError, type HerdrAgent, type HerdrTab } from "../server/herdr.ts";
 import type { Snapshot, WorkstreamView } from "../shared/types.ts";
 import { view } from "./helpers.ts";
 
@@ -146,16 +146,17 @@ describe("worker_runs log and GET /api/worker-runs (Items 1 & 3)", () => {
     await refresh();
 
     let memo = new Map<string, WorkerMemo>();
-    memo = workerChanges(memo, snap.agents, snap.workstreams!, snap.ideas!, now).memo;
+    const runIdOf = (id: string) => runtime.activeRunId(id);
+    memo = workerChanges(memo, snap.agents, snap.workstreams!, snap.ideas!, now, SETTLE_MS, runIdOf).memo;
 
     // 1. Worker finishes -> run closed with end_kind="finished"
     now += 5000;
     agents.find((a) => a.pane_id === d1.pane)!.agent_status = "idle";
     await refresh();
-    let ch = workerChanges(memo, snap.agents, snap.workstreams!, snap.ideas!, now);
+    let ch = workerChanges(memo, snap.agents, snap.workstreams!, snap.ideas!, now, SETTLE_MS, runIdOf);
     memo = ch.memo;
     now += 4000;
-    ch = workerChanges(memo, snap.agents, snap.workstreams!, snap.ideas!, now);
+    ch = workerChanges(memo, snap.agents, snap.workstreams!, snap.ideas!, now, SETTLE_MS, runIdOf);
     memo = ch.memo;
     expect(ch.events.get(wsRow.id)?.[0]).toMatchObject({ agentId: d1.agent, kind: "finished" });
     await runtime.onWorkerTurnEvents(snap, wsRow.id, ch.events.get(wsRow.id)!, now);
@@ -166,14 +167,14 @@ describe("worker_runs log and GET /api/worker-runs (Items 1 & 3)", () => {
       actor: "w1:p1", op: "dispatch", idea: ideaRow.id, label: "fix-pr-42-def", followUp: "review-pr-42-abc", brief: "Fix PR #42",
     });
     await refresh();
-    memo = workerChanges(memo, snap.agents, snap.workstreams!, snap.ideas!, now).memo;
+    memo = workerChanges(memo, snap.agents, snap.workstreams!, snap.ideas!, now, SETTLE_MS, runIdOf).memo;
 
     now += 3000;
     agents.find((a) => a.pane_id === d1.pane)!.agent_status = "blocked";
     await refresh();
-    memo = workerChanges(memo, snap.agents, snap.workstreams!, snap.ideas!, now).memo;
+    memo = workerChanges(memo, snap.agents, snap.workstreams!, snap.ideas!, now, SETTLE_MS, runIdOf).memo;
     now += 4000;
-    ch = workerChanges(memo, snap.agents, snap.workstreams!, snap.ideas!, now);
+    ch = workerChanges(memo, snap.agents, snap.workstreams!, snap.ideas!, now, SETTLE_MS, runIdOf);
     memo = ch.memo;
     expect(ch.events.get(wsRow.id)?.[0]).toMatchObject({ agentId: d1.agent, kind: "blocked" });
     await runtime.onWorkerTurnEvents(snap, wsRow.id, ch.events.get(wsRow.id)!, now);
@@ -184,13 +185,13 @@ describe("worker_runs log and GET /api/worker-runs (Items 1 & 3)", () => {
       actor: "w1:p1", op: "dispatch", idea: ideaRow.id, label: "impl-3", brief: "Third task", kind: "claude",
     })) as { agent: string; pane: string };
     await refresh();
-    memo = workerChanges(memo, snap.agents, snap.workstreams!, snap.ideas!, now).memo;
+    memo = workerChanges(memo, snap.agents, snap.workstreams!, snap.ideas!, now, SETTLE_MS, runIdOf).memo;
 
     now += 2000;
     const idx = agents.findIndex((a) => a.pane_id === d3.pane);
     agents.splice(idx, 1);
     await refresh();
-    ch = workerChanges(memo, snap.agents, snap.workstreams!, snap.ideas!, now);
+    ch = workerChanges(memo, snap.agents, snap.workstreams!, snap.ideas!, now, SETTLE_MS, runIdOf);
     memo = ch.memo;
     expect(ch.events.get(wsRow.id)?.[0]).toMatchObject({ agentId: d3.agent, kind: "stopped" });
     await runtime.onWorkerTurnEvents(snap, wsRow.id, ch.events.get(wsRow.id)!, now);
@@ -215,8 +216,8 @@ describe("worker_runs log and GET /api/worker-runs (Items 1 & 3)", () => {
 
     // PR #420 run must NOT match ?pr=42 (neither label nor task text)
     const otherAgent = d3.agent;
-    reg.recordWorkerRun({ agentId: otherAgent, workstreamId: wsRow.id, ideaId: ideaRow.id, label: "review-pr-420-xyz", task: "Review PR #420", dispatchedAt: now + 5 });
-    reg.closeWorkerRun(otherAgent, "finished", now + 20);
+    const pr420Run = reg.recordWorkerRun({ agentId: otherAgent, workstreamId: wsRow.id, ideaId: ideaRow.id, label: "review-pr-420-xyz", task: "Review PR #420", dispatchedAt: now + 5 });
+    reg.closeWorkerRun(otherAgent, "finished", now + 20, pr420Run.id);
     const rPr = mockHttp("GET", "/api/worker-runs?pr=42");
     expect(handleWorkerRunRoute({ listWorkerRuns: (f) => reg.listWorkerRuns(f), sendJson: rPr.sendJson }, rPr.req, rPr.res, rPr.url, "GET")).toBe(true);
     expect(rPr.result().body.runs.map((x: { label: string }) => x.label)).toEqual(["fix-pr-42-def", "review-pr-42-abc"]);
@@ -243,10 +244,13 @@ describe("worker_runs log and GET /api/worker-runs (Items 1 & 3)", () => {
 
     reg.logMessage({ from_agent_id: null, to_agent_id: snap.workstreams![0]!.coordinatorId!, text: "ping", sent_at: now + 10, via: "am", outcome: "submitted", error: null });
     const h2 = ideaAction(ctx(), { actor: "w1:p1", op: "health" }) as { activitySeq: string };
-    expect(h2.activitySeq).not.toBe(hStatus.activitySeq);
+    // Outgoing error from a workstream member (even to an outside recipient) must also advance activitySeq
+    reg.logMessage({ from_agent_id: snap.workstreams![0]!.coordinatorId!, to_agent_id: "outside-recipient", text: "outbound fail", sent_at: now + 15, via: "am", outcome: "error", error: "blocked" });
+    const h3 = ideaAction(ctx(), { actor: "w1:p1", op: "health" }) as { activitySeq: string };
+    expect(h3.activitySeq).not.toBe(h2.activitySeq);
   });
 
-  it("ignores delayed prior completion events that arrive after a warm follow-up started on the same agent", async () => {
+  it("ignores delayed prior completion events and never falls back to closing latest open run without explicit runId", async () => {
     const reg = new Registry(":memory:");
     registries.push(reg);
     let now = 100;
@@ -267,8 +271,9 @@ describe("worker_runs log and GET /api/worker-runs (Items 1 & 3)", () => {
     };
     reg.markDispatched(workerId, ws.id, "run-2", "Second", 200);
 
-    // Delayed event captured for run1 (runId = run1.id) at t=190 or t=210 must NOT close run2
-    expect(dr.closeWorkerRun(workerId, "finished", 190)).toBe(false);
+    // Missing/zero runId or delayed run1.id must NEVER fall back to closing run2
+    expect(dr.closeWorkerRun(workerId, "finished", 250, 0)).toBe(false);
+    expect(dr.closeWorkerRun(workerId, "finished", 190, run2.id)).toBe(false);
     expect(dr.closeWorkerRun(workerId, "finished", 210, run1.id)).toBe(false);
     const openRun2 = reg.listWorkerRuns({ agentId: workerId }).find((r) => r.id === run2.id)!;
     expect(openRun2.ended_at).toBeNull();
@@ -480,12 +485,12 @@ describe("worker_runs log and GET /api/worker-runs (Items 1 & 3)", () => {
     expect(runtime2.activeRunId(idWorking)).toBe(byLabel.get("w-4")!.id);
 
     // Recovered closed rows (end_kind != null, ended_at == null) must NOT be treated as still open
-    expect(reg2.closeWorkerRun(idIdle, "stopped", 6000)).toBe(false);
+    expect(reg2.closeWorkerRun(idIdle, "stopped", 6000, byLabel.get("w-1")!.id)).toBe(false);
     expect(reg2.listWorkerRuns({ agentId: idIdle })[0]).toMatchObject({ end_kind: "finished", ended_at: null });
     expect(reg2.workstreamActivitySeq(ws.id, [idIdle, idBlocked, idGone, idWorking])).not.toBe(seqBeforeRestart);
 
     // Still-working run keeps accumulating until it closes later with its real end time
-    expect(reg2.closeWorkerRun(idWorking, "finished", 9000, runtime2.activeRunId(idWorking))).toBe(true);
+    expect(reg2.closeWorkerRun(idWorking, "finished", 9000, runtime2.activeRunId(idWorking)!)).toBe(true);
     const finishedW4 = reg2.listWorkerRuns({ agentId: idWorking })[0]!;
     expect(finishedW4).toMatchObject({ end_kind: "finished", ended_at: 9000 });
     expect(toWorkerRunView(finishedW4).durationMs).toBe(9000 - finishedW4.dispatched_at);
@@ -524,5 +529,196 @@ describe("worker_runs log and GET /api/worker-runs (Items 1 & 3)", () => {
     // Expected order: dispatched_at desc, id desc -> r2(300,2), r4(200,4), r3(200,3), r5(100,5), r1(100,1)
     expect(seenIds).toEqual([r2.id, r4.id, r3.id, r5.id, r1.id]);
     expect(reg.listWorkerRuns({ workstreamId: ws.id, beforeId: 999999 })).toEqual([]);
+    const idx = reg.getDatabase().prepare("select sql from sqlite_master where type='index' and name='worker_runs_active'").get() as { sql: string } | undefined;
+    expect(idx?.sql).toContain("where end_kind is null");
+  });
+
+  it("separates definite delivery failure, uncertain delivery, and short completed turns via explicit runId", async () => {
+    const reg = new Registry(":memory:");
+    registries.push(reg);
+    let now = 1000;
+    const ws = reg.createWorkstream("AM", null, now);
+    const workstream = { id: ws.id, name: ws.name, mainId: null, threadIds: [] };
+    const idea = reg.addIdea(ws.id, "Eff", "", "user", false, now);
+    let snap: Snapshot = {
+      generatedAt: now, agents: [], health: [], workstreams: [workstream],
+      ideas: [{ id: idea.id, workstreamId: ws.id, parentId: null, name: idea.name, description: "", status: "open", pending: null, latestFinding: null, rationale: null, pendingReason: null, proposedBy: null, proposedAt: null, hasPlan: false }],
+      usage: [{ provider: "claude", plan: null, headroom: 80, windows: [], updatedAt: now, stale: false, note: null, authError: null }],
+    };
+
+    let promptMode: "ok" | "blocked" | "timeout" = "ok";
+    const panes = [{ pane_id: "w1:p2", tab_id: "t2", workspace_id: "w1", agent: "claude" as string | null }];
+    const agentState: HerdrAgent = {
+      pane_id: "w1:p2", workspace_id: "w1", tab_id: "t2", agent: "claude", agent_status: "idle",
+      focused: false, interactive_ready: true, launch_pending: false, agent_session: { value: "s-1" },
+    };
+    const refresh = async () => {
+      const views = [herdrAgentToView(agentState)];
+      const rows = reg.reconcile(views, now, true);
+      const finalized = finalizeKeys(views, rows);
+      snap = { ...snap, generatedAt: now, agents: applyRegistry(finalized.views, finalized.rows, reg) };
+      reg.recordStatuses(snap.agents, now);
+    };
+    const runtime = createDispatchRuntime({
+      registry: reg, bindAttempts: 1, bindDelayMs: 0, getSnapshot: () => snap, refresh,
+      scheduleRefresh: vi.fn(), alertMain: vi.fn(), readDiffStat: async () => "", now: () => now,
+      herdr: {
+        listWorkspaces: async () => [{ workspace_id: "w1", label: "AM" }],
+        createWorkspace: vi.fn(),
+        listTabs: async () => [{ tab_id: "t2", workspace_id: "w1", label: "workers" }],
+        createTab: vi.fn(),
+        listPanes: async () => panes,
+        splitTargetPane: vi.fn(),
+        getPane: async () => ({ ...agentState, terminal_id: "t-1", agent_session: agentState.agent_session! }),
+        getAgent: async () => agentState,
+        getPaneProcessInfo: async () => ({ pane_id: "w1:p2", foreground_processes: [{ pid: 10, name: "claude", argv: ["claude"] }] }),
+        startAgent: async () => {},
+        waitForAgentReady: async () => agentState,
+        readWorkerScreen: async () => "❯\n? for shortcuts",
+        readAgent: async () => "Done.",
+        promptAgent: async () => {
+          if (promptMode === "blocked") throw new HerdrError("agent_blocked", "approval dialog");
+          if (promptMode === "timeout") throw new HerdrError("timeout", "prompt timed out");
+        },
+      },
+    });
+    await refresh();
+    const wId = snap.agents[0]!.id;
+    reg.setAgentIdea(wId, idea.id, "user", now, "w-1");
+    reg.markDispatched(wId, ws.id, "w-1", "seed", now);
+    await refresh();
+    const actor = { ...view({ id: "coord", key: "claude:c", source: "herdr", kind: "claude" }) };
+
+    // 1. Short completed turn: idle -> idle between polls with idleSince advancing past reservedAt
+    now = 2000;
+    promptMode = "ok";
+    await runtime.dispatchFromAction({
+      actor, workstream, nodeId: idea.id,
+      request: { idea: idea.id, label: "short-turn", brief: "Quick task", followUp: wId },
+    });
+    const runShort = reg.listWorkerRuns({ agentId: wId })[0]!;
+    expect(runShort.delivery_status).toBe("delivered");
+    expect(runShort.end_kind).toBeNull();
+
+    // Short turn runs working at t=2100 -> idle at t=2300 (< 4s settleMs, so workerChanges emits no event yet)
+    now = 2100;
+    agentState.agent_status = "working";
+    await refresh();
+    now = 2300;
+    agentState.agent_status = "idle";
+    await refresh();
+    now = 2400;
+    await runtime.onWorkerTurnEvents(snap, ws.id, [], now);
+    expect(reg.listWorkerRuns({ agentId: wId }).find((r) => r.id === runShort.id)).toMatchObject({
+      delivery_status: "delivered",
+      end_kind: "finished",
+      ended_at: 2300,
+    });
+
+    // 2. Definite prompt failure closes that exact attempt immediately as failed
+    now = 3000;
+    promptMode = "blocked";
+    await expect(
+      runtime.dispatchFromAction({
+        actor, workstream, nodeId: idea.id,
+        request: { idea: idea.id, label: "fail-turn", brief: "Blocked task", followUp: wId },
+      }),
+    ).rejects.toThrow("agent_blocked");
+    const runFail = reg.listWorkerRuns({ agentId: wId })[0]!;
+    expect(runFail).toMatchObject({ delivery_status: "failed", end_kind: "failed", ended_at: 3000 });
+    expect(runtime.activeRunId(wId)).toBeUndefined();
+
+    // Clear failed reservation for the next test
+    runtime.coordinator.release(ws.id, "w1:p2");
+
+    // 3. Uncertain prompt timeout marks delivery_status="uncertain", then recovers as "delivered" when worker works
+    now = 4000;
+    promptMode = "timeout";
+    await expect(
+      runtime.dispatchFromAction({
+        actor, workstream, nodeId: idea.id,
+        request: { idea: idea.id, label: "timeout-turn", brief: "Timed out prompt", followUp: wId },
+      }),
+    ).rejects.toThrow("timeout");
+    const runUncertain = reg.listWorkerRuns({ agentId: wId })[0]!;
+    expect(runUncertain).toMatchObject({ delivery_status: "uncertain", end_kind: null, ended_at: null });
+
+    // Worker IS actually working on next poll -> transitions uncertain to delivered
+    snap = { ...snap, generatedAt: 4500, agents: snap.agents.map((a) => ({ ...a, status: "working" as const })) };
+    await runtime.onWorkerTurnEvents(snap, ws.id, [], 4500);
+    expect(reg.listWorkerRuns({ agentId: wId }).find((r) => r.id === runUncertain.id)).toMatchObject({
+      delivery_status: "delivered",
+      end_kind: null,
+    });
+  });
+
+  it("retries restart recovery when agent identity/status is unknown and marks unconfirmed runs unresolved", async () => {
+    const reg = new Registry(":memory:");
+    registries.push(reg);
+    const ws = reg.createWorkstream("AM", null, 100);
+    const idea = reg.addIdea(ws.id, "Recovery", "", "user", false, 100);
+
+    const vUnknown = view({
+      key: "claude:u1", source: "herdr", kind: "unknown", status: "unknown", sessionUnknown: true,
+      herdr: { paneId: "w1:p2", workspaceId: "w1", tabId: "t2", name: null, focused: false, agentSession: null },
+    });
+    const vUncertain = view({
+      key: "claude:u2", source: "herdr", kind: "claude", status: "working",
+      herdr: { paneId: "w1:p3", workspaceId: "w1", tabId: "t2", name: null, focused: false, agentSession: "s2" },
+    });
+    const rMap = reg.reconcile([vUnknown, vUncertain], 100, true);
+    const idUnknown = rMap.get(vUnknown.key)!.id;
+    const idUncertain = rMap.get(vUncertain.key)!.id;
+    reg.markDispatched(idUnknown, ws.id, "u1", "Unknown boot", 100);
+    const runUnknown = reg.recordWorkerRun({ agentId: idUnknown, workstreamId: ws.id, ideaId: idea.id, label: "u1", task: "Unknown boot", dispatchedAt: 100, deliveryStatus: "delivered" });
+    reg.markDispatched(idUncertain, ws.id, "u2", "Timed out", 100);
+    const runUncertain = reg.recordWorkerRun({ agentId: idUncertain, workstreamId: ws.id, ideaId: idea.id, label: "u2", task: "Timed out", dispatchedAt: 100, deliveryStatus: "uncertain" });
+
+    let snap: Snapshot = {
+      generatedAt: 200,
+      agents: applyRegistry([vUnknown, { ...vUncertain, status: "idle" }], rMap, reg),
+      health: [{ source: "herdr", ok: true, error: null, count: 2 }],
+      workstreams: [{ id: ws.id, name: ws.name, mainId: null, threadIds: [], coordinatorId: null }],
+    };
+    const runtime = createDispatchRuntime({
+      registry: reg, getSnapshot: () => snap, refresh: async () => {},
+      scheduleRefresh: vi.fn(), alertMain: vi.fn(), now: () => 200,
+      herdr: {
+        listWorkspaces: async () => [], createWorkspace: vi.fn(), listTabs: async () => [], createTab: vi.fn(),
+        listPanes: async () => [], splitTargetPane: vi.fn(), getPane: async () => null, getAgent: async () => null,
+        startAgent: vi.fn(), waitForAgentReady: vi.fn(), promptAgent: vi.fn(), readAgent: vi.fn(),
+      },
+    });
+
+    // Tick 1: u2 (uncertain delivery, now idle) closes as "unresolved" with ended_at=null; u1 stays pending retry!
+    runtime.recoverWorkerRuns(snap);
+    expect(reg.listWorkerRuns({ agentId: idUncertain }).find((r) => r.id === runUncertain.id)).toMatchObject({
+      delivery_status: "uncertain",
+      end_kind: "unresolved",
+      ended_at: null,
+    });
+    expect(reg.listWorkerRuns({ agentId: idUnknown }).find((r) => r.id === runUnknown.id)).toMatchObject({
+      end_kind: null,
+      ended_at: null,
+    });
+
+    // Tick 2: u1 missing from snapshot (transient unknown pane while ended_at stays null) STILL waits/retries!
+    snap = { ...snap, generatedAt: 300, agents: snap.agents.filter((a) => a.id !== idUnknown) };
+    runtime.recoverWorkerRuns(snap);
+    expect(reg.listWorkerRuns({ agentId: idUnknown }).find((r) => r.id === runUnknown.id)).toMatchObject({
+      end_kind: null,
+    });
+
+    // Tick 3: u1 resolves cleanly as live idle claude -> closes as finished with ended_at=null!
+    const vResolved = view({
+      key: "claude:u1", source: "herdr", kind: "claude", status: "idle", sessionUnknown: false,
+      herdr: { paneId: "w1:p2", workspaceId: "w1", tabId: "t2", name: null, focused: false, agentSession: "s1" },
+    });
+    snap = { ...snap, generatedAt: 400, agents: [{ ...vResolved, id: idUnknown }] };
+    runtime.recoverWorkerRuns(snap);
+    expect(reg.listWorkerRuns({ agentId: idUnknown }).find((r) => r.id === runUnknown.id)).toMatchObject({
+      end_kind: "finished",
+      ended_at: null,
+    });
   });
 });
