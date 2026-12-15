@@ -24,6 +24,7 @@ import {
 } from "./transcriptStore.ts";
 import { PhoneCredentialStore, migratePhoneCredentialTables } from "./phoneCredentials.ts";
 import { codexPaneSession, codexThreadNames, titleName, type CodexPaneSessionMatch } from "./codexThreads.ts";
+import { requireLocalRegistry } from "./machineRegistry.ts";
 import { herdrProduct } from "./snapshot.ts";
 import type { AgySessionCheckInput, AgySessionVerdict } from "./sources/agyCli.ts";
 
@@ -531,6 +532,7 @@ export class Registry {
    * Returns the number of rows added.
    */
   recordStatuses(views: Pick<AgentView, "id" | "status">[], now: number): number {
+    requireLocalRegistry(this.db);
     if (!this.lastStatus) {
       // SQLite returns the status of the row that has max(at) for a bare column next to max().
       const rows = this.db
@@ -608,6 +610,7 @@ export class Registry {
 
   /** Finds the current live herdr agent row whose location is `paneId` (excluding transient unknown-kind placeholders). */
   liveByPane(paneId: string): RegistryRow | undefined {
+    requireLocalRegistry(this.db);
     const row = this.db
       .prepare(
         "select * from agents where source = 'herdr' and ended_at is null and pane_id = ? and coalesce(kind, 'unknown') != 'unknown' order by created_at desc, rowid desc limit 1",
@@ -618,12 +621,14 @@ export class Registry {
 
   /** Dispatch observed the old CLI exit before starting its replacement in the same pane. */
   recordPaneExit(agentId: string, paneId: string, now: number): void {
+    requireLocalRegistry(this.db);
     this.db.prepare("update agents set ended_at = ? where id = ? and pane_id = ? and source = 'herdr' and ended_at is null")
       .run(now, agentId, paneId);
   }
 
   /** Lists all live herdr agent rows currently in `paneId` (excluding transient unknown-kind placeholders). */
   liveRowsInPane(paneId: string): RegistryRow[] {
+    requireLocalRegistry(this.db);
     const rows = this.db
       .prepare(
         "select * from agents where source = 'herdr' and ended_at is null and pane_id = ? and coalesce(kind, 'unknown') != 'unknown' order by created_at desc, rowid desc",
@@ -775,6 +780,7 @@ export class Registry {
    * equivalent/compatible links; throws `RegistryError(409)` before any writes on conflict.
    */
   static moveAgentLinks(db: DatabaseSync, fromId: string, toId: string, caps: AgentLinkSchemaCaps = {}): void {
+    requireLocalRegistry(db);
     if (fromId === toId) return;
     const conflicts = Registry.agentLinkConflicts(db, fromId, toId, caps);
     if (conflicts.length > 0) {
@@ -914,6 +920,7 @@ export class Registry {
    * Returns INPUT view key -> row (D1).
    */
   reconcile(views: AgentView[], now: number, herdrOk: boolean, options: ReconcileOptions = {}): Map<string, RegistryRow> {
+    requireLocalRegistry(this.db);
     const out = new Map<string, RegistryRow>();
     const seenHerdr = new Set<string>();
     const unknownPanes = new Set<string>();
@@ -1253,6 +1260,7 @@ export class Registry {
 
   /** herdr agents that stopped at or after `since`, newest first. They are shown as stopped rows. */
   recentlyStoppedHerdr(since: number): RegistryRow[] {
+    requireLocalRegistry(this.db);
     const rows = this.db
       // kind "unknown": herdr lists a pane briefly before it detects the agent kind (for example while an
       // agent starts). Such records are not real agents to show.
@@ -1808,6 +1816,7 @@ export class Registry {
 
   /** Native IDs of workstream threads per source, for the readers' keep sets (read past the age limit). */
   threadExternalIds(): Map<string, Set<string>> {
+    requireLocalRegistry(this.db);
     const out = new Map<string, Set<string>>();
     for (const r of this.threadRows()) {
       if (!r.source || !r.external_id) continue;

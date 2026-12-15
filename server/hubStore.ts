@@ -3,6 +3,7 @@ import type { HubPeerRelay } from "./hubPeerRelay.ts";
 import { setupRelayChats, relayChatPane } from "./hubRelayChats.ts";
 import { HubActions } from "./hubActions.ts";
 import type { RemoteAuthority } from "./dispatch/remoteAuthority.ts";
+import { applyMachineReport } from "./machineRegistry.ts";
 import { machineKey } from "../shared/machineIdentity.ts";
 import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, chmodSync } from "node:fs";
@@ -141,6 +142,24 @@ export class HubStore {
       text=NULL, updated=? WHERE (state IN ('queued','claimed') AND updated<=?) OR
         (state='waiting' AND created<=CASE WHEN revision='' THEN ? ELSE ? END)`)
       .run(now, now - commandMs, now - ideaMessageMs, now - messageMs);
+  }
+
+  // Trusted local caller only. Read a committed poll, never the incoming request.
+  // The reporter cannot choose a registry, override the receipt time or transfer a grant.
+  syncRegistry(registry: DatabaseSync, machine: string) {
+    if (typeof machine !== "string" || !machineName.test(machine) ||
+        this.db.prepare("PRAGMA database_list").all().some(row => row.file !== "")) {
+      throw new Error("Expected a disposable device store and valid machine");
+    }
+    return this.write(() => {
+      const device = this.db.prepare("SELECT machine,digest,received,agents FROM devices WHERE machine=?")
+        .get(machine) as (Device & { digest: string }) | undefined;
+      if (!device) throw new Error("Machine is not enrolled");
+      return applyMachineReport(registry, {
+        machine: device.machine, enrollment: hash("registry:" + device.digest),
+        received: device.received, agents: this.agents(device.agents),
+      });
+    });
   }
 
   private agents(json: string): HubAgent[] {

@@ -2,6 +2,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { machineKey } from "../shared/machineIdentity.ts";
+import { withReportScope } from "../server/machineRegistry.ts";
 import { matchReportIdentity } from "../server/machineLookup.ts";
 import { herdrProduct } from "../server/snapshot.ts";
 
@@ -92,14 +93,11 @@ export function migrateMemory(db: DatabaseSync, machine: string) {
 // A key map by itself cannot prove that the registry can store identical
 // native IDs on separate hosts. Exercise the actual indexes, then roll back
 // all schema and fixture writes before the caller can use the registry again.
-export function rehearseMachineIndexes(db: DatabaseSync) {
+export function withMachineRegistry<T>(db: DatabaseSync, run: (local: string) => T): T {
   assertDisposable(db);
   db.exec("SAVEPOINT scoped_indexes");
   try {
     const local = verifiedOrigin(db);
-    const other = local === "cpu" ? "laptop" : "cpu";
-    const session = randomUUID();
-    const pane = "w1:p" + session.replaceAll("-", "");
     db.exec(`
       ALTER TABLE agents ADD COLUMN machine TEXT;
       UPDATE agents SET machine = (SELECT machine FROM hub_agent_keys WHERE agent_id = agents.id);
@@ -122,6 +120,20 @@ export function rehearseMachineIndexes(db: DatabaseSync) {
         WHEN NEW.machine IS NULL OR NEW.machine = '' BEGIN SELECT RAISE(ABORT, 'Missing machine'); END;
     `);
 
+    db.exec(`CREATE TABLE hub_report_cursors (
+      machine TEXT PRIMARY KEY, enrollment TEXT NOT NULL, received INTEGER NOT NULL, fingerprint TEXT NOT NULL
+    )`);
+    return withReportScope(db, () => run(local));
+  } finally {
+    db.exec("ROLLBACK TO scoped_indexes; RELEASE scoped_indexes");
+  }
+}
+
+export function rehearseMachineIndexes(db: DatabaseSync) {
+  return withMachineRegistry(db, local => {
+    const other = local === "cpu" ? "laptop" : "cpu";
+    const session = randomUUID();
+    const pane = "w1:p" + session.replaceAll("-", "");
     const insert = db.prepare(`INSERT INTO agents
       (id, machine, source, external_id, product, agent_session, pane_id, kind, created_at, last_seen_at)
       VALUES (?,?,?,?,?,?,?,'codex',1,1)`);
@@ -163,9 +175,7 @@ export function rehearseMachineIndexes(db: DatabaseSync) {
     }
     if (db.prepare("PRAGMA foreign_key_check").get()) throw new Error("Broken registry link");
     return checks;
-  } finally {
-    db.exec("ROLLBACK TO scoped_indexes; RELEASE scoped_indexes");
-  }
+  });
 }
 
 export function reverseMemory(db: DatabaseSync) {
@@ -191,8 +201,22 @@ if (import.meta.main) {
       VALUES ('a','herdr','codex','w1:p1','example',1,1)`);
     const count = migrateMemory(db, machine);
     const checks = rehearseMachineIndexes(db);
+    const { HubStore } = await import("../server/hubStore.ts");
+    const devices = new HubStore(":memory:");
+    try {
+      withMachineRegistry(db, local => {
+        const remote = local === "hub" ? "laptop" : "hub";
+        const sample = { provider: "codex", pane: "w1:p1", session: "example", revision: "r1", status: "idle" } as const;
+        for (const name of [local, remote]) {
+          devices.poll(devices.enroll(name), [sample], [], () => false);
+          const agent = devices.syncRegistry(db, name).agents[0];
+          if (!agent || (agent.id === "a") !== (name === local)) throw new Error("Cross-machine identity");
+        }
+      });
+    } finally { devices.close(); }
     reverseMemory(db);
     console.log("Verified " + checks.length + " scoped identities and rejected same-machine duplicates.");
+    console.log("Verified two independent device reports and rolled back their registry writes.");
     console.log("Rehearsed and reversed " + count + " synthetic agent mapping(s).");
   } finally { registry.close(); }
 }
