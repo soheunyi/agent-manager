@@ -48,7 +48,7 @@ A file can go stale after export. These inputs cannot prove live ownership, user
 
 ## Local device protocol rehearsal
 
-The local draft adds `POST /device/dispatch/v1` to the private control listener. It returns 404 unless an operator explicitly injects a dispatch authority into the store. The server startup path never creates that authority. The read-only phone listener has no dispatch route. There is no live executor, credential installer or network enrollment route in this phase.
+The private listener supports `POST /device/dispatch/v1` and returns 404 unless an operator explicitly injects a dispatch authority into the store. The server startup path never creates that authority. The read-only phone listener has no dispatch route. There is no live executor, credential installer or network enrollment route in this phase.
 
 The tests create two disposable databases, one for the authority and one for the runner's journal. They provide a trusted approval decision locally and inject a fake runner. To reproduce the checks on the laptop, run
 
@@ -73,4 +73,12 @@ For the handoff rehearsal, `createRelayAuthority` shares the disposable ownershi
 
 The runner records intent before an effect and keeps only the digest, task ID and receipt in its journal. A missing claim reply, an ambiguous start or a revoked in-flight runner keeps the checkout and its capacity reserved until trusted reconciliation. Cancellation before claim can free an unstarted reservation. A failed network call alone never proves a stop. The runner checks both wall time and elapsed time while waiting for permission to start. A clock rollback or a wait of 45 seconds or more leaves the operation uncertain and prevents the start. After an operator confirms a stop, delayed receipts are checked against the state at release. An exact retry can finish without reclaiming capacity or reopening the checkout. Conflicting receipts remain invalid.
 
-A live rollout would need separately reviewed approval storage, enrollment, current local and remote slot accounting, a trusted transport and a real executor.
+## Runner connection
+
+The optional `dispatchTransport` client connects one runner to the existing endpoint. Supply the exact hub DNS name from trusted local configuration, the dedicated dispatch credential and the registered runner identity. Pass the resulting function to `RemoteExecutor.step`. The normal reporter and server startup paths never construct it.
+
+Each operation uses HTTPS on port 8443 and verifies the certificate for that name. Requests and replies are limited to 64 KiB each. A redirect, timeout after ten seconds, wrong sequence, invalid grant or mismatched receipt leaves delivery unconfirmed. The transport never retries on its own. Inspect the authority and journal before resuming. A pending receipt can be reported again without repeating the start.
+
+Run `npm test -- test/hub-dispatch-transport.test.ts` with OpenSSL on the laptop. The test creates a temporary certificate for a loopback server and uses only synthetic grants and a fake executor. No phone or reporter token can replace the dispatch credential.
+
+A live rollout still needs reviewed approval storage, enrollment, current local and remote slot accounting, verification on the private network and an authorized local executor.
