@@ -16,7 +16,7 @@ import {
   type Stats,
 } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { hubRecoveryDestination, machineImageLimit, readOfflineImage, verifyRegistryCore } from "./registryBackup.ts";
@@ -242,9 +242,13 @@ export async function checkpointHub(home: string, destination: string) {
 }
 
 function checkedFiles(dir: string, sha256: string, copy?: (name: string, bytes: Buffer) => void) {
-  check(dir, true);
-  dir = realpathSync.native(dir);
-  const identity = check(dir, true);
+  // POSIX follows a final symlink before lstat when the path ends in a slash.
+  // Leave parent traversal to the filesystem and compare the resolved identity.
+  const leaf = dir.replace(/\/+$/, "");
+  if (!leaf || [".", ".."].includes(basename(leaf))) throw new Error("Invalid checkpoint directory");
+  const identity = check(leaf, true);
+  dir = realpathSync.native(leaf);
+  check(dir, true, identity);
   checkFiles(dir);
   const inputs = [manifest, ...names].map((name) => {
     const file = join(dir, name);
@@ -270,16 +274,16 @@ function checkedFiles(dir: string, sha256: string, copy?: (name: string, bytes: 
     const after = check(file, false, before);
     if (after.ctimeMs !== before.ctimeMs || after.size !== before.size) throw new Error("Changed hub checkpoint file");
   }
+  check(leaf, true, identity);
+  return dir;
 }
 
 export function verifyHubCheckpoint(dir: string, sha256: string) {
-  checkedFiles(dir, sha256);
-  return { directory: realpathSync.native(dir), sha256, files: names };
+  return { directory: checkedFiles(dir, sha256), sha256, files: names };
 }
 
 export function recoverHub(dir: string, sha256: string, destination: string) {
-  verifyHubCheckpoint(dir, sha256);
-  dir = realpathSync.native(dir);
+  dir = verifyHubCheckpoint(dir, sha256).directory;
   const out = output(destination, dir);
   checkedFiles(dir, sha256, (name, image) => {
     out.verify();

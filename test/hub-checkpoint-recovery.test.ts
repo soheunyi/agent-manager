@@ -322,3 +322,17 @@ it.each(["delivery", "ownership"])("refuses inconsistent %s without a success re
   expect(existsSync(w.target)).toBe(false);
   reserveServiceProfile().close();
 });
+
+it("rejects a symlinked checkpoint directory even with trailing separators", async () => {
+  const w = fixture();
+  const { sha256 } = await checkpointHub(w.home, w.target);
+  const alias = join(w.home, "linked");
+  symlinkSync(w.target, alias);
+  for (const input of [alias, alias + "/", alias + "///", alias + "/.", alias + "/../linked/"]) {
+    expect(() => verifyHubCheckpoint(input, sha256)).toThrow();
+    expect(() => recoverHub(input, sha256, w.dest)).toThrow();
+    expect(existsSync(w.dest)).toBe(false);
+  }
+  expect(verifyHubCheckpoint(w.target + "//", sha256).sha256).toBe(sha256);
+  expect(recoverHub(w.target + "/", sha256, w.dest).sha256).toBe(sha256);
+});
