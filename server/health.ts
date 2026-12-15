@@ -969,6 +969,7 @@ export function idleNoticeEvents(
   workstreams: WorkstreamView[],
   now: number,
   excludeRefs?: ReadonlySet<string>,
+  skipWake?: ReadonlySet<WorkerEvent>,
 ): { held: Batch; ready: Map<string, WorkerEvent[]>; dispatchOnly: Map<string, WorkerEvent[]> } {
   const byId = new Map(agents.filter((a) => a.id).map((a) => [a.id, a]));
   const wsById = new Map(workstreams.map((w) => [w.id, w]));
@@ -986,7 +987,7 @@ export function idleNoticeEvents(
     const seen = new Set<string>();
     for (const src of [held.get(wsId)?.events ?? [], fresh.get(wsId) ?? []]) {
       for (const e of src) {
-        if (excludeRefs?.has(e.ref)) continue;
+        if (excludeRefs?.has(e.ref) || skipWake?.has(e)) continue;
         const key = `${e.ref}\0${e.kind}\0${e.status}`;
         if (seen.has(key)) continue;
         seen.add(key);
