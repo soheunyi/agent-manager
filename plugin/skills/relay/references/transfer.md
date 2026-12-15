@@ -84,7 +84,7 @@ node scripts/hub-relay-snapshot.ts receive "$report" "$new_checkout" "$receiving
 node scripts/check-relay-chat.ts "$idea_id" "$source" "$destination" "$worktree_id" "$transfer_id" "$receiving_chat"
 ```
 
-Require exit 0 and match the source chat, worktree and generation to the checkpoint. This checks a recent report on the intended machine. It cannot prove the writer is paused or that the chat acknowledged the task. If a report is missing or access changes, keep both writers paused and recheck or cancel. The ownership command does not enforce the report check.
+Require exit 0 and match the source chat, worktree and generation to the checkpoint. This checks a recent report on the intended machine. It cannot prove the writer is paused or that the chat acknowledged the task. If a report is missing or access changes, keep both writers paused and recheck or cancel. The hub CLI rechecks the exact receiving chat under a device-store lock before committing a new bound acceptance. If the store is busy, check status and repeat the preflight before retrying with the same transfer ID. Phone and peer checks remain separate.
 
 On the hub, append the receiving chat ID only for a bound chat. Acceptance changes the owner and active chat together.
 

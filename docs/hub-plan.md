@@ -207,7 +207,7 @@ On the hub, bind the idea’s current Codex or Claude desktop chat before starti
 node scripts/hub-relay-owner.ts bind "$worktree_id" "$generation" laptop "$source_chat"
 ```
 
-On acceptance, append the receiving chat identifier (for example `codex-app:<session-id>`) to the command in section 5.3. Reuse that identifier if the response is lost. The hub commits the active chat and worktree owner together. Status lists the active chat and all earlier linked chats with their machines. A worktree carrying only code can still use the original acceptance command.
+On acceptance, append the receiving chat identifier (for example `codex-app:<session-id>`) to the command in section 5.3. Reuse that identifier if the response is lost. For a new bound acceptance, the operator CLI locks the existing device store and requires a current destination report with exactly one matching recent, active or working chat. Missing, stale or busy reports leave the transfer pending. Check status before retrying. A replay of a committed acceptance needs no new report. The hub commits the active chat and worktree owner together. Status lists the active chat and all earlier linked chats with their machines. A worktree carrying only code can still use the original acceptance command.
 
 ```sh
 node scripts/hub-relay-owner.ts accept "$worktree_id" "$transfer_id" hub "$checkout_receipt" "$receiving_chat"
