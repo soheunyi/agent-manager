@@ -24,9 +24,6 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { backup as sqliteBackup, DatabaseSync } from "node:sqlite";
-import { machineName } from "../shared/hubProtocol.ts";
-import { machineKey } from "../shared/machineIdentity.ts";
-import { herdrProduct } from "./snapshot.ts";
 
 export const BACKUP_FORMAT_VERSION = 1;
 export const BACKUP_DB_FILENAME = "registry.backup.db";
@@ -309,190 +306,13 @@ const OPTIONAL_DURABLE_TABLES: Readonly<Record<string, TableSchemaSpec>> = {
   },
 };
 
-const REQUIRED_PERSISTENT_TABLES: Readonly<Record<string, TableSchemaSpec>> = {
-  hub_machine_registry: {
-    columns: ["singleton", "version", "local_machine", "created_at", "source_digest", "backup_sha256"],
-    primaryKey: ["singleton"],
-  },
-  hub_identity_origin: {
-    columns: ["machine", "count", "digest"],
-    primaryKey: ["machine"],
-  },
-  hub_agent_keys: {
-    columns: ["agent_id", "machine", "local_key", "global_key"],
-    primaryKey: ["agent_id"],
-    uniqueSets: [["global_key"], ["machine", "local_key"]],
-    foreignKeys: [{ from: "agent_id", table: "agents", to: "id", onDelete: "CASCADE" }],
-  },
-  hub_report_cursors: {
-    columns: ["machine", "enrollment", "received", "fingerprint"],
-    primaryKey: ["machine"],
-  },
-};
-
-export interface PersistentTriggerSpec {
-  name: string;
-  table: string;
-  sql: string;
-}
-
-// Canonical version-1 persistent-machine enforcement trigger definitions.
-export const PERSISTENT_ENFORCEMENT_TRIGGERS: readonly PersistentTriggerSpec[] = [
-  {
-    name: "require_machine_insert",
-    table: "agents",
-    sql: `CREATE TRIGGER require_machine_insert BEFORE INSERT ON agents
-      WHEN NEW.machine IS NULL OR NEW.machine = ''
-      BEGIN SELECT RAISE(ABORT, 'Missing machine'); END`,
-  },
-  {
-    name: "require_machine_update",
-    table: "agents",
-    sql: `CREATE TRIGGER require_machine_update BEFORE UPDATE OF machine ON agents
-      WHEN NEW.machine IS NULL OR NEW.machine = ''
-      BEGIN SELECT RAISE(ABORT, 'Missing machine'); END`,
-  },
-  {
-    name: "require_immutable_agent_machine",
-    table: "agents",
-    sql: `CREATE TRIGGER require_immutable_agent_machine BEFORE UPDATE OF machine ON agents
-      WHEN OLD.machine IS NOT NULL AND NEW.machine <> OLD.machine
-      BEGIN SELECT RAISE(ABORT, 'Immutable agent machine'); END`,
-  },
-  {
-    name: "require_single_coordinator_insert",
-    table: "workstreams",
-    sql: `CREATE TRIGGER require_single_coordinator_insert BEFORE INSERT ON workstreams
-      WHEN NEW.coordinator_id IS NOT NULL
-      BEGIN
-        SELECT CASE
-          WHEN NOT EXISTS (SELECT 1 FROM agents WHERE id = NEW.coordinator_id)
-            THEN RAISE(ABORT, 'Unknown coordinator agent')
-          WHEN NEW.main_agent_id = NEW.coordinator_id
-            OR EXISTS (SELECT 1 FROM workstreams WHERE main_agent_id = NEW.coordinator_id AND id <> NEW.id)
-            THEN RAISE(ABORT, 'Coordinator conflicts with main agent')
-          WHEN EXISTS (SELECT 1 FROM workstream_threads WHERE agent_id = NEW.coordinator_id)
-            THEN RAISE(ABORT, 'Coordinator conflicts with workstream thread')
-          WHEN EXISTS (SELECT 1 FROM agent_ideas WHERE agent_id = NEW.coordinator_id)
-            THEN RAISE(ABORT, 'Coordinator conflicts with idea link')
-          WHEN EXISTS (SELECT 1 FROM dispatch_workers WHERE agent_id = NEW.coordinator_id AND closed_at IS NULL)
-            THEN RAISE(ABORT, 'Coordinator conflicts with active dispatch worker')
-        END;
-      END`,
-  },
-  {
-    name: "require_single_coordinator_update",
-    table: "workstreams",
-    sql: `CREATE TRIGGER require_single_coordinator_update BEFORE UPDATE OF coordinator_id, main_agent_id ON workstreams
-      WHEN NEW.coordinator_id IS NOT NULL
-      BEGIN
-        SELECT CASE
-          WHEN NOT EXISTS (SELECT 1 FROM agents WHERE id = NEW.coordinator_id)
-            THEN RAISE(ABORT, 'Unknown coordinator agent')
-          WHEN NEW.main_agent_id = NEW.coordinator_id
-            OR EXISTS (SELECT 1 FROM workstreams WHERE main_agent_id = NEW.coordinator_id AND id <> NEW.id)
-            THEN RAISE(ABORT, 'Coordinator conflicts with main agent')
-          WHEN EXISTS (SELECT 1 FROM workstream_threads WHERE agent_id = NEW.coordinator_id)
-            THEN RAISE(ABORT, 'Coordinator conflicts with workstream thread')
-          WHEN EXISTS (SELECT 1 FROM agent_ideas WHERE agent_id = NEW.coordinator_id)
-            THEN RAISE(ABORT, 'Coordinator conflicts with idea link')
-          WHEN EXISTS (SELECT 1 FROM dispatch_workers WHERE agent_id = NEW.coordinator_id AND closed_at IS NULL)
-            THEN RAISE(ABORT, 'Coordinator conflicts with active dispatch worker')
-        END;
-      END`,
-  },
-  {
-    name: "require_main_not_coordinator_insert",
-    table: "workstreams",
-    sql: `CREATE TRIGGER require_main_not_coordinator_insert BEFORE INSERT ON workstreams
-      WHEN NEW.main_agent_id IS NOT NULL
-      BEGIN
-        SELECT CASE
-          WHEN NOT EXISTS (SELECT 1 FROM agents WHERE id = NEW.main_agent_id)
-            THEN RAISE(ABORT, 'Unknown main agent')
-          WHEN EXISTS (SELECT 1 FROM workstreams WHERE coordinator_id = NEW.main_agent_id)
-            THEN RAISE(ABORT, 'Main agent conflicts with coordinator')
-          WHEN EXISTS (SELECT 1 FROM dispatch_workers WHERE agent_id = NEW.main_agent_id AND closed_at IS NULL)
-            THEN RAISE(ABORT, 'Main agent conflicts with active dispatch worker')
-        END;
-      END`,
-  },
-  {
-    name: "require_main_not_coordinator_update",
-    table: "workstreams",
-    sql: `CREATE TRIGGER require_main_not_coordinator_update BEFORE UPDATE OF main_agent_id ON workstreams
-      WHEN NEW.main_agent_id IS NOT NULL
-      BEGIN
-        SELECT CASE
-          WHEN NOT EXISTS (SELECT 1 FROM agents WHERE id = NEW.main_agent_id)
-            THEN RAISE(ABORT, 'Unknown main agent')
-          WHEN EXISTS (SELECT 1 FROM workstreams WHERE coordinator_id = NEW.main_agent_id)
-            THEN RAISE(ABORT, 'Main agent conflicts with coordinator')
-          WHEN EXISTS (SELECT 1 FROM dispatch_workers WHERE agent_id = NEW.main_agent_id AND closed_at IS NULL)
-            THEN RAISE(ABORT, 'Main agent conflicts with active dispatch worker')
-        END;
-      END`,
-  },
-  {
-    name: "require_coordinator_agent_delete",
-    table: "agents",
-    sql: `CREATE TRIGGER require_coordinator_agent_delete BEFORE DELETE ON agents
-      WHEN EXISTS (SELECT 1 FROM workstreams WHERE coordinator_id = OLD.id)
-      BEGIN SELECT RAISE(ABORT, 'Cannot delete bound coordinator'); END`,
-  },
-  {
-    name: "require_coordinator_not_thread",
-    table: "workstream_threads",
-    sql: `CREATE TRIGGER require_coordinator_not_thread BEFORE INSERT ON workstream_threads
-      WHEN EXISTS (SELECT 1 FROM workstreams WHERE coordinator_id = NEW.agent_id)
-      BEGIN SELECT RAISE(ABORT, 'Coordinator conflicts with workstream thread'); END`,
-  },
-  {
-    name: "require_coordinator_not_thread_update",
-    table: "workstream_threads",
-    sql: `CREATE TRIGGER require_coordinator_not_thread_update BEFORE UPDATE OF agent_id ON workstream_threads
-      WHEN EXISTS (SELECT 1 FROM workstreams WHERE coordinator_id = NEW.agent_id)
-      BEGIN SELECT RAISE(ABORT, 'Coordinator conflicts with workstream thread'); END`,
-  },
-  {
-    name: "require_coordinator_not_idea",
-    table: "agent_ideas",
-    sql: `CREATE TRIGGER require_coordinator_not_idea BEFORE INSERT ON agent_ideas
-      WHEN EXISTS (SELECT 1 FROM workstreams WHERE coordinator_id = NEW.agent_id)
-      BEGIN SELECT RAISE(ABORT, 'Coordinator conflicts with idea link'); END`,
-  },
-  {
-    name: "require_coordinator_not_idea_update",
-    table: "agent_ideas",
-    sql: `CREATE TRIGGER require_coordinator_not_idea_update BEFORE UPDATE OF agent_id ON agent_ideas
-      WHEN EXISTS (SELECT 1 FROM workstreams WHERE coordinator_id = NEW.agent_id)
-      BEGIN SELECT RAISE(ABORT, 'Coordinator conflicts with idea link'); END`,
-  },
-  {
-    name: "require_coordinator_not_active_worker",
-    table: "dispatch_workers",
-    sql: `CREATE TRIGGER require_coordinator_not_active_worker BEFORE INSERT ON dispatch_workers
-      WHEN NEW.closed_at IS NULL AND EXISTS (SELECT 1 FROM workstreams WHERE coordinator_id = NEW.agent_id)
-      BEGIN SELECT RAISE(ABORT, 'Coordinator conflicts with active dispatch worker'); END`,
-  },
-  {
-    name: "require_coordinator_not_active_worker_update",
-    table: "dispatch_workers",
-    sql: `CREATE TRIGGER require_coordinator_not_active_worker_update BEFORE UPDATE OF agent_id, closed_at ON dispatch_workers
-      WHEN NEW.closed_at IS NULL AND EXISTS (SELECT 1 FROM workstreams WHERE coordinator_id = NEW.agent_id)
-      BEGIN SELECT RAISE(ABORT, 'Coordinator conflicts with active dispatch worker'); END`,
-  },
-];
-
-export type RegistrySchemaKind = "single-machine" | "persistent-machine";
+export type RegistrySchemaKind = "single-machine";
 
 export interface IntegritySummary {
   kind: RegistrySchemaKind;
-  localMachine: string | null;
   agents: number;
   workstreams: number;
   coordinators: number;
-  cursors: number;
 }
 
 export interface BackupReceipt {
@@ -504,12 +324,10 @@ export interface BackupReceipt {
   sha256: string;
   stateDigest: string;
   size: number;
-  localMachine: string | null;
   createdAt: number;
 }
 
 export interface BackupRegistryOptions {
-  expectedKind?: RegistrySchemaKind;
   now?: number;
   /** Test-only hook invoked after online backup capture, before final verification/manifest write. */
   afterCapture?: () => void;
@@ -518,18 +336,6 @@ export interface BackupRegistryOptions {
 export interface VerifyBackupOptions {
   expectedSha256: string;
   expectedStateDigest?: string;
-  expectedKind?: RegistrySchemaKind;
-}
-
-interface IdentityRow {
-  id: string;
-  source: string;
-  kind: string | null;
-  product: string | null;
-  agent_session: string | null;
-  external_id: string | null;
-  pane_id: string | null;
-  ended_at: number | null;
 }
 
 function quoteIdent(name: string): string {
@@ -823,7 +629,7 @@ function hasMachineScopedSchema(db: DatabaseSync): boolean {
   if (
     db
       .prepare(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name IN ('hub_machine_registry','hub_report_cursors') LIMIT 1",
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name IN ('hub_machine_registry','hub_identity_origin','hub_agent_keys','hub_report_cursors') LIMIT 1",
       )
       .get()
   ) {
@@ -1001,24 +807,6 @@ function assertIndexSchema(
   }
 }
 
-function normalizeTriggerSql(sql: string): string {
-  // Normalize only non-empty RAISE(ABORT, '...') message literals while preserving every condition and branch.
-  const withoutMsg = sql.replace(/\braise\s*\(\s*abort\s*,\s*'(?:[^']|'')+'\s*\)/gi, "raise(abort, '_')");
-  return normalizeSqlText(withoutMsg);
-}
-
-function assertTriggerSchema(db: DatabaseSync, spec: PersistentTriggerSpec): void {
-  const row = db
-    .prepare("SELECT tbl_name, sql FROM sqlite_master WHERE type='trigger' AND name=?")
-    .get(spec.name) as { tbl_name: string; sql: string | null } | undefined;
-  if (!row || row.tbl_name !== spec.table || typeof row.sql !== "string") {
-    throw new Error(`Missing required enforcement trigger ${spec.name}`);
-  }
-  if (normalizeTriggerSql(row.sql) !== normalizeTriggerSql(spec.sql)) {
-    throw new Error(`Invalid enforcement trigger definition for ${spec.name}`);
-  }
-}
-
 function assertNoCycles(edges: ReadonlyMap<string, string | null>, label: string): void {
   const state = new Map<string, 1 | 2>();
   for (const start of edges.keys()) {
@@ -1035,40 +823,6 @@ function assertNoCycles(edges: ReadonlyMap<string, string | null>, label: string
     }
     for (const node of pathNodes) state.set(node, 2);
   }
-}
-
-function isValidMappedLocalKey(row: IdentityRow, localKey: string): boolean {
-  if (row.source !== "herdr") {
-    if (row.product !== null && row.product !== row.source) return false;
-    if (row.external_id !== null && row.external_id !== "") {
-      return localKey === row.source + ":" + row.external_id;
-    }
-    return localKey === "agent:" + row.id;
-  }
-  const kindProduct = row.kind !== null ? herdrProduct(row.kind) : null;
-  if (row.product !== null && kindProduct !== null && row.product !== kindProduct) return false;
-  const effectiveProduct = row.product ?? kindProduct;
-  if (effectiveProduct && row.agent_session) {
-    if (localKey === effectiveProduct + ":" + row.agent_session) return true;
-    return row.ended_at !== null && localKey === "herdr-stopped:" + row.id;
-  }
-  if (row.ended_at === null) {
-    if (row.pane_id) return localKey === "pane:" + row.pane_id;
-    return localKey === "herdr-stopped:" + row.id;
-  }
-  return localKey === "herdr-stopped:" + row.id || (Boolean(row.pane_id) && localKey === "pane:" + row.pane_id);
-}
-
-function originMappingDigest(db: DatabaseSync, machine: string): string {
-  const hash = createHash("sha256");
-  const entries = db.prepare(
-    `SELECT a.id,a.source,a.kind,a.product,a.agent_session,a.external_id,a.pane_id,a.ended_at,
-      k.machine,k.local_key,k.global_key
-     FROM agents a LEFT JOIN hub_agent_keys k ON k.agent_id=a.id
-     WHERE a.machine=? ORDER BY a.id`,
-  );
-  for (const entry of entries.iterate(machine)) hash.update(JSON.stringify(entry));
-  return hash.digest("hex");
 }
 
 export function logicalStateDigest(db: DatabaseSync): string {
@@ -1098,10 +852,7 @@ export function logicalStateDigest(db: DatabaseSync): string {
   return hash.digest("hex");
 }
 
-export function verifyRegistryIntegrity(
-  db: DatabaseSync,
-  options: { expectedKind?: RegistrySchemaKind } = {},
-): IntegritySummary {
+export function verifyRegistryIntegrity(db: DatabaseSync): IntegritySummary {
   const attached = db.prepare("PRAGMA database_list").all();
   if (attached.some((row) => !["main", "temp"].includes(String(row.name)))) {
     throw new Error("Unexpected attached database");
@@ -1112,6 +863,9 @@ export function verifyRegistryIntegrity(
   }
   if (db.prepare("PRAGMA foreign_key_check").get()) {
     throw new Error("Broken registry foreign key");
+  }
+  if (hasMachineScopedSchema(db)) {
+    throw new Error("Refusing persistent or machine-scoped registry; only single-machine registries are supported");
   }
 
   for (const [table, spec] of Object.entries(REQUIRED_REGISTRY_TABLES)) {
@@ -1138,16 +892,6 @@ export function verifyRegistryIntegrity(
     true,
     ["active = 1", "1 = active"],
   );
-
-  const hasPersistentTable = tableExists(db, "hub_machine_registry");
-  const hasScopedSchema = hasMachineScopedSchema(db);
-  if (hasPersistentTable !== hasScopedSchema) {
-    throw new Error("Incomplete persistent machine registry schema");
-  }
-  const kind: RegistrySchemaKind = hasPersistentTable ? "persistent-machine" : "single-machine";
-  if (options.expectedKind && kind !== options.expectedKind) {
-    throw new Error(`Expected ${options.expectedKind} registry, found ${kind}`);
-  }
 
   // Verify workstreams schema has no unmigrated legacy column.
   if (tableColumns(db, "workstreams").has("orchestrator_id")) {
@@ -1308,170 +1052,18 @@ export function verifyRegistryIntegrity(
     throw new Error("Broken agent_tasks agent link");
   }
 
-  let localMachine: string | null = null;
-  let cursors = 0;
-
-  if (kind === "single-machine") {
-    assertIndexSchema(db, "agents", "agents_external", ["source", "external_id"], true, ["external_id is not null"]);
-    assertIndexSchema(db, "agents", "agents_product_session", ["product", "agent_session"], true, [
-      "product is not null and agent_session is not null",
-      "agent_session is not null and product is not null",
-    ]);
-    assertIndexSchema(db, "agents", "agents_pane", ["source", "pane_id"], false, ["ended_at is null"]);
-  } else {
-    if (!tableColumns(db, "agents").has("machine")) throw new Error("Missing agents.machine column");
-    for (const [table, spec] of Object.entries(REQUIRED_PERSISTENT_TABLES)) {
-      assertTableSchema(db, table, spec);
-    }
-
-    assertIndexSchema(db, "agents", "agents_external", ["machine", "source", "external_id"], true, [
-      "external_id is not null",
-    ]);
-    assertIndexSchema(db, "agents", "agents_product_session", ["machine", "product", "agent_session"], true, [
-      "product is not null and agent_session is not null",
-      "agent_session is not null and product is not null",
-    ]);
-    assertIndexSchema(db, "agents", "agents_pane", ["machine", "source", "pane_id"], false, ["ended_at is null"]);
-    assertIndexSchema(db, "workstreams", "workstreams_single_coordinator", ["coordinator_id"], true, [
-      "coordinator_id is not null",
-    ]);
-
-    for (const trigger of PERSISTENT_ENFORCEMENT_TRIGGERS) {
-      assertTriggerSchema(db, trigger);
-    }
-
-    const metaRows = db.prepare("SELECT * FROM hub_machine_registry").all() as {
-      singleton: number;
-      version: number;
-      local_machine: string;
-      created_at: number;
-      source_digest: string;
-      backup_sha256: string;
-    }[];
-    const meta = metaRows[0];
-    if (
-      metaRows.length !== 1 ||
-      !meta ||
-      meta.singleton !== 1 ||
-      meta.version !== BACKUP_FORMAT_VERSION ||
-      typeof meta.local_machine !== "string" ||
-      !machineName.test(meta.local_machine) ||
-      typeof meta.source_digest !== "string" ||
-      !HEX64.test(meta.source_digest) ||
-      typeof meta.backup_sha256 !== "string" ||
-      !HEX64.test(meta.backup_sha256)
-    ) {
-      throw new Error("Invalid persistent machine registry metadata");
-    }
-    localMachine = meta.local_machine;
-
-    const origins = db.prepare("SELECT machine, count, digest FROM hub_identity_origin").all() as {
-      machine: string;
-      count: number;
-      digest: string;
-    }[];
-    const origin = origins[0];
-    if (
-      origins.length !== 1 ||
-      !origin ||
-      origin.machine !== localMachine ||
-      !Number.isSafeInteger(origin.count) ||
-      origin.count < 0 ||
-      typeof origin.digest !== "string" ||
-      !HEX64.test(origin.digest)
-    ) {
-      throw new Error("Invalid hub_identity_origin metadata");
-    }
-
-    const mapped = db
-      .prepare(
-        `SELECT a.id, a.machine, a.source, a.kind, a.product, a.external_id, a.agent_session, a.pane_id, a.ended_at,
-                k.agent_id AS key_agent, k.machine AS key_machine, k.local_key, k.global_key
-         FROM agents a LEFT JOIN hub_agent_keys k ON k.agent_id = a.id`,
-      )
-      .all() as unknown as (IdentityRow & {
-      machine: string | null;
-      key_agent: string | null;
-      key_machine: string | null;
-      local_key: string | null;
-      global_key: string | null;
-    })[];
-    for (const row of mapped) {
-      if (
-        typeof row.machine !== "string" ||
-        !machineName.test(row.machine) ||
-        row.key_agent !== row.id ||
-        row.key_machine !== row.machine ||
-        typeof row.local_key !== "string" ||
-        !row.local_key ||
-        !isValidMappedLocalKey(row, row.local_key) ||
-        row.global_key !== machineKey(row.machine, row.local_key)
-      ) {
-        throw new Error("Damaged machine identity mapping");
-      }
-    }
-    if (
-      db
-        .prepare("SELECT 1 FROM hub_agent_keys k LEFT JOIN agents a ON a.id=k.agent_id WHERE a.id IS NULL LIMIT 1")
-        .get()
-    ) {
-      throw new Error("Orphan hub_agent_keys mapping");
-    }
-
-    const cursorRows = db
-      .prepare("SELECT machine, enrollment, received, fingerprint FROM hub_report_cursors")
-      .all() as { machine: string; enrollment: string; received: number; fingerprint: string }[];
-    for (const cursor of cursorRows) {
-      if (
-        typeof cursor.machine !== "string" ||
-        !machineName.test(cursor.machine) ||
-        typeof cursor.enrollment !== "string" ||
-        !HEX64.test(cursor.enrollment) ||
-        !Number.isSafeInteger(cursor.received) ||
-        cursor.received < 0 ||
-        typeof cursor.fingerprint !== "string" ||
-        !HEX64.test(cursor.fingerprint)
-      ) {
-        throw new Error("Invalid hub_report_cursors entry");
-      }
-    }
-    cursors = cursorRows.length;
-
-    const localKeyCount = Number(
-      (db.prepare("SELECT count(*) AS n FROM hub_agent_keys WHERE machine = ?").get(origin.machine) as { n: number })
-        .n,
-    );
-    // Verify the origin machine's count and digest unconditionally, independent of report cursors.
-    if (localKeyCount !== origin.count || originMappingDigest(db, origin.machine) !== origin.digest) {
-      throw new Error("Origin mapping count or digest mismatch");
-    }
-    if (cursors === 0) {
-      const foreignKey = db.prepare("SELECT 1 FROM hub_agent_keys WHERE machine <> ? LIMIT 1").get(origin.machine);
-      if (foreignKey) {
-        throw new Error("Unexpected foreign machine identity without report cursor");
-      }
-    } else {
-      const uncursoredForeign = db
-        .prepare(
-          `SELECT 1 FROM hub_agent_keys k
-           WHERE k.machine <> ?
-             AND NOT EXISTS (SELECT 1 FROM hub_report_cursors c WHERE c.machine = k.machine)
-           LIMIT 1`,
-        )
-        .get(origin.machine);
-      if (uncursoredForeign) {
-        throw new Error("Foreign machine identity missing report cursor");
-      }
-    }
-  }
+  assertIndexSchema(db, "agents", "agents_external", ["source", "external_id"], true, ["external_id is not null"]);
+  assertIndexSchema(db, "agents", "agents_product_session", ["product", "agent_session"], true, [
+    "product is not null and agent_session is not null",
+    "agent_session is not null and product is not null",
+  ]);
+  assertIndexSchema(db, "agents", "agents_pane", ["source", "pane_id"], false, ["ended_at is null"]);
 
   return {
-    kind,
-    localMachine,
+    kind: "single-machine",
     agents: agentRows.length,
     workstreams: workstreams.length,
     coordinators: coordinatorWsByAgent.size,
-    cursors,
   };
 }
 
@@ -1610,7 +1202,7 @@ export async function backupRegistry(
   const verifyDb = new DatabaseSync(backupFile, { readOnly: true });
   try {
     verifyDb.exec("PRAGMA busy_timeout = 5000;");
-    summary = verifyRegistryIntegrity(verifyDb, { expectedKind: options.expectedKind });
+    summary = verifyRegistryIntegrity(verifyDb);
     stateDigest = logicalStateDigest(verifyDb);
   } finally {
     verifyDb.close();
@@ -1637,7 +1229,6 @@ export async function backupRegistry(
     sha256,
     stateDigest,
     size,
-    localMachine: summary.localMachine,
     createdAt,
   };
   writeFileSync(manifestFile, JSON.stringify(manifestPayload, null, 2) + "\n", { mode: 0o600, flag: "wx" });
@@ -1664,15 +1255,14 @@ export async function backupRegistry(
     sha256,
     stateDigest,
     size,
-    localMachine: summary.localMachine,
     createdAt,
   };
 }
 
 /**
- * Verifies a backup directory strictly read-only against a caller-supplied expected SHA-256
- * hash, full schema (every column Registry writes, index predicates, and persistent triggers),
- * and logical state digest. Creates no files or sidecars.
+ * Verifies a single-machine backup directory strictly read-only against a caller-supplied
+ * expected SHA-256 hash, full durable Registry schema, exact index predicates, and logical
+ * state digest. Creates no files or sidecars.
  */
 export function verifyBackup(backupDir: string, options: VerifyBackupOptions): BackupReceipt {
   rejectUnsafePathString(backupDir, "backup directory");
@@ -1726,12 +1316,14 @@ export function verifyBackup(backupDir: string, options: VerifyBackupOptions): B
   const sha256 = meta.sha256;
   const stateDigest = meta.stateDigest;
   const size = meta.size;
-  const localMachine = meta.localMachine;
   const createdAt = meta.createdAt;
+  if (kind === "persistent-machine") {
+    throw new Error("Refusing persistent or machine-scoped backup; only single-machine backups are supported");
+  }
   if (
     meta.version !== BACKUP_FORMAT_VERSION ||
     meta.file !== BACKUP_DB_FILENAME ||
-    (kind !== "single-machine" && kind !== "persistent-machine") ||
+    kind !== "single-machine" ||
     typeof sha256 !== "string" ||
     !HEX64.test(sha256) ||
     typeof stateDigest !== "string" ||
@@ -1739,16 +1331,12 @@ export function verifyBackup(backupDir: string, options: VerifyBackupOptions): B
     typeof size !== "number" ||
     !Number.isSafeInteger(size) ||
     size <= 0 ||
-    (localMachine !== null && (typeof localMachine !== "string" || !machineName.test(localMachine))) ||
     typeof createdAt !== "number" ||
     !Number.isSafeInteger(createdAt)
   ) {
     throw new Error("Invalid backup manifest fields");
   }
 
-  if (options.expectedKind && kind !== options.expectedKind) {
-    throw new Error(`Backup kind mismatch: expected ${options.expectedKind}, got ${kind}`);
-  }
   if (sha256 !== options.expectedSha256) {
     throw new Error("Backup manifest SHA-256 does not match expected hash");
   }
@@ -1775,8 +1363,7 @@ export function verifyBackup(backupDir: string, options: VerifyBackupOptions): B
   const db = new DatabaseSync(resolvedBackup, { readOnly: true });
   try {
     db.exec("PRAGMA busy_timeout = 5000;");
-    const summary = verifyRegistryIntegrity(db, { expectedKind: kind });
-    if (summary.localMachine !== localMachine) throw new Error("Backup local machine mismatch");
+    verifyRegistryIntegrity(db);
     const actualDigest = logicalStateDigest(db);
     if (actualDigest !== stateDigest) throw new Error("Backup logical state digest mismatch");
   } finally {
@@ -1817,7 +1404,6 @@ export function verifyBackup(backupDir: string, options: VerifyBackupOptions): B
     sha256: actualSha,
     stateDigest,
     size,
-    localMachine,
     createdAt,
   };
 }

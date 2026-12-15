@@ -281,12 +281,11 @@ Safety boundaries:
   (`nlink > 1`), symlinks and `-wal`/`-shm`/`-journal` sidecar names.
 - **Fail-closed journal and integrity checks:** Bare WAL-mode files (header
   format 2 without `-wal` and `-shm`), hot rollback journals and detached
-  WAL/SHM sidecars are refused before opening SQLite. Verification checks the
-  caller-supplied SHA-256, SQLite integrity, all durable `Registry` tables and
-  columns (including primary keys, unique constraints and foreign keys), exact
-  index predicates, relational links and (for persistent-machine schemas) full
-  version-1 enforcement trigger definitions, native keys and unconditional
-  origin-mapping count and digest checks independent of report cursors.
+  WAL/SHM sidecars are refused before opening SQLite. Only single-machine
+  registries are supported; persistent or machine-scoped registries are
+  refused. Verification checks the caller-supplied SHA-256, SQLite integrity,
+  all durable `Registry` tables and columns (including primary keys, unique
+  constraints and foreign keys), exact index predicates and relational links.
 
 ## Share a result with the phone
 

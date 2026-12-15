@@ -22,7 +22,6 @@ import { Registry } from "../server/registry.ts";
 import {
   BACKUP_DB_FILENAME,
   BACKUP_MANIFEST_FILENAME,
-  PERSISTENT_ENFORCEMENT_TRIGGERS,
   backupRegistry,
   logicalStateDigest,
   verifyBackup,
@@ -102,12 +101,7 @@ function seedSingleMachineRegistry(
 }
 
 /** Writes a synthetic backup directory + matching manifest for testing verifyBackup directly on mutated DBs. */
-function packSyntheticBackupDir(
-  dbFile: string,
-  outDir: string,
-  kind: "single-machine" | "persistent-machine",
-  localMachine: string | null = null,
-) {
+function packSyntheticBackupDir(dbFile: string, outDir: string, kind = "single-machine") {
   mkdirSync(outDir, { mode: 0o700 });
   const backupFile = path.join(outDir, BACKUP_DB_FILENAME);
   copyFileSync(dbFile, backupFile);
@@ -131,7 +125,6 @@ function packSyntheticBackupDir(
         sha256: digest,
         stateDigest,
         size,
-        localMachine,
         createdAt: START,
       },
       null,
@@ -140,82 +133,6 @@ function packSyntheticBackupDir(
     { mode: 0o600 },
   );
   return { outDir, sha256: digest };
-}
-
-function buildSyntheticPersistentFixture(file: string) {
-  seedSingleMachineRegistry(file);
-  const db = new DatabaseSync(file);
-  try {
-    db.exec("PRAGMA foreign_keys = ON;");
-    const sourceDigest = logicalStateDigest(db);
-    db.exec(`
-      CREATE TABLE hub_agent_keys (
-        agent_id TEXT PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE,
-        machine TEXT NOT NULL,
-        local_key TEXT NOT NULL,
-        global_key TEXT UNIQUE NOT NULL,
-        UNIQUE(machine, local_key)
-      );
-      CREATE TABLE hub_identity_origin (
-        machine TEXT PRIMARY KEY,
-        count INTEGER NOT NULL,
-        digest TEXT NOT NULL
-      );
-      INSERT INTO hub_agent_keys VALUES
-        ('main','laptop','claude-app:main-1','machine:laptop:claude-app:main-1'),
-        ('coord','laptop','codex:sess-a','machine:laptop:codex:sess-a'),
-        ('chat','laptop','codex-app:sess-a','machine:laptop:codex-app:sess-a'),
-        ('worker','laptop','claude:worker-1','machine:laptop:claude:worker-1');
-    `);
-    const hash = createHash("sha256");
-    for (const entry of db
-      .prepare(
-        `SELECT a.id,a.source,a.kind,a.product,a.agent_session,a.external_id,a.pane_id,a.ended_at,
-          k.machine,k.local_key,k.global_key
-         FROM agents a LEFT JOIN hub_agent_keys k ON k.agent_id=a.id ORDER BY a.id`,
-      )
-      .iterate()) {
-      hash.update(JSON.stringify(entry));
-    }
-    db.prepare("INSERT INTO hub_identity_origin VALUES('laptop', 4, ?)").run(hash.digest("hex"));
-    db.exec(`
-      ALTER TABLE agents ADD COLUMN machine TEXT;
-      UPDATE agents SET machine = 'laptop';
-      DROP INDEX IF EXISTS agents_external;
-      DROP INDEX IF EXISTS agents_product_session;
-      DROP INDEX IF EXISTS agents_pane;
-      CREATE INDEX agents_pane ON agents(machine, source, pane_id) WHERE ended_at IS NULL;
-      CREATE UNIQUE INDEX agents_external ON agents(machine, source, external_id) WHERE external_id IS NOT NULL;
-      CREATE UNIQUE INDEX agents_product_session ON agents(machine, product, agent_session)
-        WHERE product IS NOT NULL AND agent_session IS NOT NULL;
-      CREATE UNIQUE INDEX workstreams_single_coordinator ON workstreams(coordinator_id) WHERE coordinator_id IS NOT NULL;
-      CREATE TABLE hub_report_cursors (
-        machine TEXT PRIMARY KEY,
-        enrollment TEXT NOT NULL,
-        received INTEGER NOT NULL,
-        fingerprint TEXT NOT NULL
-      );
-      CREATE TABLE hub_machine_registry (
-        singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
-        version INTEGER NOT NULL,
-        local_machine TEXT NOT NULL,
-        created_at INTEGER NOT NULL,
-        source_digest TEXT NOT NULL,
-        backup_sha256 TEXT NOT NULL
-      );
-    `);
-    for (const trigger of PERSISTENT_ENFORCEMENT_TRIGGERS) {
-      db.exec(trigger.sql + ";");
-    }
-    db.prepare("INSERT INTO hub_machine_registry VALUES(1, 1, 'laptop', ?, ?, ?)").run(
-      START,
-      sourceDigest,
-      "a".repeat(64),
-    );
-    db.exec("PRAGMA journal_mode = DELETE;");
-  } finally {
-    db.close();
-  }
 }
 
 it("backs up SQLite-acquired rollback-journal and active WAL sources, verifies read-only, and allows deleted workstreams with open or closed dispatch rows", async () => {
@@ -238,7 +155,7 @@ it("backs up SQLite-acquired rollback-journal and active WAL sources, verifies r
   expect(readdirSync(acquiredDir)).toEqual(["acquired.db"]);
 
   const acquiredOut = path.join(dir, "bak-acquired");
-  const acquiredReceipt = await backupRegistry(acquiredSrc, acquiredOut, { expectedKind: "single-machine", now: START });
+  const acquiredReceipt = await backupRegistry(acquiredSrc, acquiredOut, { now: START });
   expect(readdirSync(acquiredDir)).toEqual(["acquired.db"]);
   expect(sha256(acquiredSrc)).toBe(srcShaBefore);
   expect(statSync(acquiredSrc).mode & 0o777).toBe(0o644);
@@ -250,7 +167,6 @@ it("backs up SQLite-acquired rollback-journal and active WAL sources, verifies r
   // Verify read-only against separate expectedSha256 leaves directory and hash unchanged and preserves pending WAL commits.
   const verified = verifyBackup(acquiredOut, {
     expectedSha256: acquiredReceipt.sha256,
-    expectedKind: "single-machine",
   });
   expect(verified).toEqual(acquiredReceipt);
   expect(readdirSync(acquiredOut).sort()).toEqual([BACKUP_MANIFEST_FILENAME, BACKUP_DB_FILENAME]);
@@ -268,7 +184,6 @@ it("backs up SQLite-acquired rollback-journal and active WAL sources, verifies r
   // 2. Direct online backup of active WAL source (both -wal and -shm present) + concurrent write after capture.
   const activeOut = path.join(dir, "bak-active");
   const activeReceipt = await backupRegistry(activeSrc, activeOut, {
-    expectedKind: "single-machine",
     now: START + 20,
     afterCapture() {
       activeReg!.createWorkstream("ConcurrentAfterCaptureWS", null, START + 21);
@@ -453,7 +368,7 @@ it("rejects live paths including exact AM_REGISTRY trailing whitespace, symlinke
   delete process.env.AM_REGISTRY;
 });
 
-it("verifies durable stores, upsert/unique/FK constraints, exact index predicates, exact persistent triggers, origin digest with cursors, native keys, and expected hash", async () => {
+it("verifies durable stores, upsert/unique/FK constraints, exact index predicates, expected hash, and refuses persistent/machine-scoped registries", async () => {
   const { dir } = workspace();
 
   // 1. Missing messages.error column (which Registry.logMessage writes) fails backup without writing manifest.json.
@@ -478,7 +393,6 @@ it("verifies durable stores, upsert/unique/FK constraints, exact index predicate
   const packedDroppedTodos = packSyntheticBackupDir(
     droppedTodosSrc,
     path.join(dir, "verify-dropped-todos"),
-    "single-machine",
   );
   expect(() =>
     verifyBackup(packedDroppedTodos.outDir, { expectedSha256: packedDroppedTodos.sha256 }),
@@ -509,7 +423,7 @@ it("verifies durable stores, upsert/unique/FK constraints, exact index predicate
   await expect(backupRegistry(noPkSrc, path.join(dir, "bak-no-pk"))).rejects.toThrow(
     /Missing or mismatched primary key on agent_ideas/,
   );
-  const packedNoPk = packSyntheticBackupDir(noPkSrc, path.join(dir, "verify-no-pk"), "single-machine");
+  const packedNoPk = packSyntheticBackupDir(noPkSrc, path.join(dir, "verify-no-pk"));
   expect(() => verifyBackup(packedNoPk.outDir, { expectedSha256: packedNoPk.sha256 })).toThrow(
     /Missing or mismatched primary key on agent_ideas/,
   );
@@ -527,129 +441,58 @@ it("verifies durable stores, upsert/unique/FK constraints, exact index predicate
   await expect(backupRegistry(extraPredSrc, path.join(dir, "bak-extra-pred"))).rejects.toThrow(
     /Unexpected predicate on index agents_external/,
   );
-  const packedExtraPred = packSyntheticBackupDir(extraPredSrc, path.join(dir, "verify-extra-pred"), "single-machine");
+  const packedExtraPred = packSyntheticBackupDir(extraPredSrc, path.join(dir, "verify-extra-pred"));
   expect(() => verifyBackup(packedExtraPred.outDir, { expectedSha256: packedExtraPred.sha256 })).toThrow(
     /Unexpected predicate on index agents_external/,
   );
 
-  // 5. Valid persistent-machine fixture with all 14 canonical v1 triggers passes backup and verifyBackup.
-  const persSrc = path.join(dir, "pers.db");
-  buildSyntheticPersistentFixture(persSrc);
-  const persOut = path.join(dir, "bak-pers");
-  const persReceipt = await backupRegistry(persSrc, persOut, { expectedKind: "persistent-machine", now: START });
-  expect(verifyBackup(persOut, { expectedSha256: persReceipt.sha256, expectedKind: "persistent-machine" })).toEqual(
-    persReceipt,
-  );
-
-  // Wrong expectedSha256 or tampered backup file fails verifyBackup.
-  expect(() => verifyBackup(persOut, { expectedSha256: "0".repeat(64) })).toThrow(/does not match expected hash/i);
+  // 5. Wrong expectedSha256 or tampered backup file fails verifyBackup.
+  const validSrc = path.join(dir, "valid-hash.db");
+  seedSingleMachineRegistry(validSrc);
+  const validOut = path.join(dir, "bak-valid-hash");
+  const validReceipt = await backupRegistry(validSrc, validOut, { now: START });
+  expect(() => verifyBackup(validOut, { expectedSha256: "0".repeat(64) })).toThrow(/does not match expected hash/i);
   const tamperedDir = path.join(dir, "tampered-dir");
   mkdirSync(tamperedDir, { mode: 0o700 });
-  copyFileSync(persReceipt.backupFile, path.join(tamperedDir, BACKUP_DB_FILENAME));
-  copyFileSync(persReceipt.manifestFile, path.join(tamperedDir, BACKUP_MANIFEST_FILENAME));
+  copyFileSync(validReceipt.backupFile, path.join(tamperedDir, BACKUP_DB_FILENAME));
+  copyFileSync(validReceipt.manifestFile, path.join(tamperedDir, BACKUP_MANIFEST_FILENAME));
   const rawBytes = Buffer.from(readFileSync(path.join(tamperedDir, BACKUP_DB_FILENAME)));
   rawBytes[rawBytes.length - 1] = rawBytes[rawBytes.length - 1]! ^ 0xff;
   writeFileSync(path.join(tamperedDir, BACKUP_DB_FILENAME), rawBytes);
-  expect(() => verifyBackup(tamperedDir, { expectedSha256: persReceipt.sha256 })).toThrow(/SHA-256 mismatch/i);
+  expect(() => verifyBackup(tamperedDir, { expectedSha256: validReceipt.sha256 })).toThrow(/SHA-256 mismatch/i);
 
-  // 6. Dropping an enforcement trigger fails backup before issuing manifest.json.
-  const noTrigSrc = path.join(dir, "no-trig.db");
-  buildSyntheticPersistentFixture(noTrigSrc);
-  const nt = new DatabaseSync(noTrigSrc);
-  nt.exec("DROP TRIGGER require_immutable_agent_machine;");
-  nt.close();
-  const ntOut = path.join(dir, "bak-no-trig");
-  await expect(backupRegistry(noTrigSrc, ntOut)).rejects.toThrow(
-    /Missing required enforcement trigger require_immutable_agent_machine/,
-  );
-  expect(existsSync(path.join(ntOut, BACKUP_MANIFEST_FILENAME))).toBe(false);
-
-  // 7. Weakened trigger condition (keeps expected fragments but disables enforcement via AND 1 = 0) fails both backup and verifyBackup.
-  const weakTrigSrc = path.join(dir, "weak-trig.db");
-  buildSyntheticPersistentFixture(weakTrigSrc);
-  const wt = new DatabaseSync(weakTrigSrc);
-  wt.exec(`
-    DROP TRIGGER require_machine_insert;
-    CREATE TRIGGER require_machine_insert BEFORE INSERT ON agents
-      WHEN (NEW.machine IS NULL OR NEW.machine = '') AND 1 = 0
-      BEGIN SELECT RAISE(ABORT, 'Missing machine'); END;
+  // 6. Persistent or machine-scoped registry input is clearly refused by both backupRegistry and verifyBackup.
+  const persistentSrc = path.join(dir, "persistent-input.db");
+  seedSingleMachineRegistry(persistentSrc);
+  const ps = new DatabaseSync(persistentSrc);
+  ps.exec(`
+    ALTER TABLE agents ADD COLUMN machine TEXT;
+    UPDATE agents SET machine = 'laptop';
+    CREATE TABLE hub_agent_keys (
+      agent_id TEXT PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE,
+      machine TEXT NOT NULL,
+      local_key TEXT NOT NULL,
+      global_key TEXT UNIQUE NOT NULL
+    );
   `);
-  wt.close();
-  await expect(backupRegistry(weakTrigSrc, path.join(dir, "bak-weak-trig"))).rejects.toThrow(
-    /Invalid enforcement trigger definition for require_machine_insert/,
+  ps.close();
+  const persistentOut = path.join(dir, "bak-persistent-refused");
+  await expect(backupRegistry(persistentSrc, persistentOut)).rejects.toThrow(
+    /Refusing persistent or machine-scoped registry/i,
   );
-  const packedWeakTrig = packSyntheticBackupDir(
-    weakTrigSrc,
-    path.join(dir, "verify-weak-trig"),
+  expect(existsSync(path.join(persistentOut, BACKUP_MANIFEST_FILENAME))).toBe(false);
+  const packedPersistent = packSyntheticBackupDir(persistentSrc, path.join(dir, "verify-persistent-refused"));
+  expect(() => verifyBackup(packedPersistent.outDir, { expectedSha256: packedPersistent.sha256 })).toThrow(
+    /Refusing persistent or machine-scoped registry/i,
+  );
+  const packedPersistentManifest = packSyntheticBackupDir(
+    validSrc,
+    path.join(dir, "verify-persistent-manifest"),
     "persistent-machine",
-    "laptop",
   );
-  expect(() => verifyBackup(packedWeakTrig.outDir, { expectedSha256: packedWeakTrig.sha256 })).toThrow(
-    /Invalid enforcement trigger definition for require_machine_insert/,
-  );
-
-  // 8. Persistent fixture with an offline report cursor still enforces hub_identity_origin digest unconditionally.
-  const cursorOkSrc = path.join(dir, "cursor-ok.db");
-  buildSyntheticPersistentFixture(cursorOkSrc);
-  const cok = new DatabaseSync(cursorOkSrc);
-  cok.prepare("INSERT INTO hub_report_cursors(machine, enrollment, received, fingerprint) VALUES(?, ?, ?, ?)").run(
-    "home",
-    "b".repeat(64),
-    START - 60_000,
-    "c".repeat(64),
-  );
-  cok.close();
-  const cursorOkOut = path.join(dir, "bak-cursor-ok");
-  const cursorOkReceipt = await backupRegistry(cursorOkSrc, cursorOkOut, {
-    expectedKind: "persistent-machine",
-    now: START,
-  });
-  expect(verifyBackup(cursorOkOut, { expectedSha256: cursorOkReceipt.sha256 })).toEqual(cursorOkReceipt);
-
-  const cursorBadDigestSrc = path.join(dir, "cursor-bad-digest.db");
-  copyFileSync(cursorOkSrc, cursorBadDigestSrc);
-  const cbd = new DatabaseSync(cursorBadDigestSrc);
-  cbd.prepare("UPDATE hub_identity_origin SET digest = ? WHERE machine = 'laptop'").run("d".repeat(64));
-  cbd.close();
-  await expect(backupRegistry(cursorBadDigestSrc, path.join(dir, "bak-cursor-bad"))).rejects.toThrow(
-    /Origin mapping count or digest mismatch/,
-  );
-  const packedCursorBad = packSyntheticBackupDir(
-    cursorBadDigestSrc,
-    path.join(dir, "verify-cursor-bad"),
-    "persistent-machine",
-    "laptop",
-  );
-  expect(() => verifyBackup(packedCursorBad.outDir, { expectedSha256: packedCursorBad.sha256 })).toThrow(
-    /Origin mapping count or digest mismatch/,
-  );
-
-  // 9. Mismatched internally consistent native key fails closed.
-  const badKeySrc = path.join(dir, "bad-key.db");
-  buildSyntheticPersistentFixture(badKeySrc);
-  const bk = new DatabaseSync(badKeySrc);
-  bk.exec(`
-    UPDATE hub_agent_keys
-       SET local_key = 'codex:wrong-session',
-           global_key = 'machine:laptop:codex:wrong-session'
-     WHERE agent_id = 'coord';
-  `);
-  bk.close();
-  await expect(backupRegistry(badKeySrc, path.join(dir, "bak-bad-key"))).rejects.toThrow(
-    /Damaged machine identity mapping/,
-  );
-
-  // 10. Missing index predicate fails closed.
-  const badIdxSrc = path.join(dir, "bad-idx.db");
-  buildSyntheticPersistentFixture(badIdxSrc);
-  const bi = new DatabaseSync(badIdxSrc);
-  bi.exec(
-    "DROP INDEX workstreams_single_coordinator; CREATE UNIQUE INDEX workstreams_single_coordinator ON workstreams(coordinator_id);",
-  );
-  bi.close();
-  await expect(backupRegistry(badIdxSrc, path.join(dir, "bak-bad-idx"))).rejects.toThrow(
-    /Unexpected partial index flag on workstreams_single_coordinator|Unexpected predicate on index workstreams_single_coordinator/,
-  );
+  expect(() =>
+    verifyBackup(packedPersistentManifest.outDir, { expectedSha256: packedPersistentManifest.sha256 }),
+  ).toThrow(/Refusing persistent or machine-scoped backup/i);
 });
 
 it("exercises the minimal backup and verify CLI end-to-end with isolated HOME", () => {
@@ -665,7 +508,7 @@ it("exercises the minimal backup and verify CLI end-to-end with isolated HOME", 
   expect(receipt.kind).toBe("single-machine");
   expect(receipt.sha256).toMatch(/^[a-f0-9]{64}$/);
 
-  const verified = runCli(["verify", outDir, "--sha256", receipt.sha256, "--kind", "single-machine"]);
+  const verified = runCli(["verify", outDir, "--sha256", receipt.sha256]);
   expect(verified).toEqual(receipt);
 
   // verify without --sha256 or with wrong hash fails; backup to existing dir fails.
