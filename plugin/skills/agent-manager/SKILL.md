@@ -1,36 +1,17 @@
 ---
 name: agent-manager
-description: Report your current task to the local Agent Manager, send messages between agents, direct a herdr coordinator from a desktop app (Claude, Codex, Antigravity), manage a workstream's idea map and workers as coordinator, or check your idea and coordinator. Use when starting or switching work, managing herdr workers, or directing or waiting for a herdr agent. Not for Claude Task subagents.
+description: Track tasks and messages in Agent Manager, find your idea and coordinator, direct Herdr agents, or manage a workstream. Use on startup, task switches, inbox notices and worker coordination in Codex, Claude or Antigravity. Excludes Claude Task subagents.
 ---
 
 # Agent Manager
 
-Keep the local Agent Manager (`http://localhost:7777`) updated with your task and messages.
+Use only commands in this skill and the guide for your role (§5). Keep the token out of output and files. Report command errors to the user and retry at most once, subject to the delivery rules below. Subagents report to their parent and must not use this skill.
 
-Rules:
-
-- Use only commands in this skill; do not call other Agent Manager URLs.
-- Do not show the token to the user or write it to a file.
-- If a command returns an error, tell the user the error text and retry at most once.
-- A Claude Task subagent must not use this skill (it shares its parent's environment).
-
-## Roles
-
-Every agent has one place. Find yours in section 5.
-
-| Place | Owns | Does | Does not |
-|---|---|---|---|
-| Main | The user's view of the whole workstream | Discusses ideas and plans with the user, answers questions, brainstorms, watches progress | Implement work that an idea already owns |
-| Idea thread | One idea on the map | Discusses and does the work for that idea with the user; asks the coordinator for agent work | Work on other ideas; message other idea threads or workers |
-| Coordinator | The idea map and the workers | Routes work to ideas, dispatches and follows workers, records findings, proposes map changes | Do the work itself |
-| Worker | One brief from the coordinator | Does the brief, then ends with a summary of what changed and what is not done | Start other agents; write to the map; message the user's threads |
-| Subagent | One task from its parent | Returns its result to its parent | Use this skill |
-
-Send work to the place that owns it. If you get a request that another place owns, tell the user in one sentence where it belongs, send it to the coordinator, and continue in your own role. If the user explicitly says to do it here, do it.
+Route other roles’ work through the coordinator. Tell the user where it belongs in one sentence and continue your role unless the user explicitly requests the work here.
 
 ## 1. Set the variables
 
-Run once per shell before other commands:
+Run once per shell.
 
 ```sh
 AM="http://localhost:${AM_PORT:-7777}"
@@ -43,16 +24,13 @@ else ME=""; fi
 echo "me: ${ME:-unknown}"
 ```
 
-- Codex (herdr or desktop app): keep `codex-thread:<thread id>`; never use `$HERDR_PANE_ID` (it can name another agent's pane). If a reply says to use your pane ID, set `ME` to the herdr pane ID from your first prompt.
-- If `ME` is empty, do not use sections 3, 4, or the `whoami`/`inbox` calls in `idea.md`; tell the user the Agent Manager cannot identify this agent (they can set the task in the page). Directing a coordinator with `herdr` (in `idea.md`) does not need `ME`.
+- Codex always uses `codex-thread:<thread id>`. `HERDR_PANE_ID` can point to another agent. If a reply requests a pane ID, use the one from your first prompt as `ME`.
+- Empty `ME` means skip §§3–4 and the `whoami` and `inbox` calls. Tell the user Agent Manager cannot identify you and they can set the task on the page. Herdr coordinator commands in `idea.md` still work.
+- Use `localhost`. Antigravity app and CLI must add `--noproxy localhost` to Agent Manager curl calls. If another app blocks localhost or Herdr, request approval to retry only the blocked command outside the sandbox. For that approved retry you may also use `--noproxy localhost`. Never bypass other hosts or change proxy variables. If curl still fails, tell the user and leave the server alone.
 
-Use `localhost`, not `127.0.0.1` (sandboxes block bare IPs). In Antigravity (the app or the `agy` CLI), its proxy refuses `localhost:7777` (HTTP 403 or `"Port 7777 not allowed for HTTP"`), so always add `--noproxy localhost` to `curl` calls to `$AM`; the user allows this. In other apps, if a sandbox blocks a call to `$AM` or `herdr` (refused, cannot connect, or HTTP 403), run only that command again outside the sandbox for user approval, and in that approved command you may add `--noproxy localhost` to `$AM` calls. Never use `--noproxy` for other hosts, and do not change proxy variables or try another address. If `curl` still cannot connect, tell the user and do not start the server yourself.
-
-When opening a PR for `soheunyi/agent-manager`, use `python3 <this skill directory>/pr_review.py open [--idea ID] KIND -- <gh pr create flags>` to record the agent opener and its current implementation assignment. KIND is your provider (`claude`, `codex`, or `agy`). See the repository's AGENT_README.md for recovery.
+For PRs in `soheunyi/agent-manager`, record the opener and assignment with `python3 <this skill directory>/pr_review.py open [--idea ID] KIND -- <gh pr create flags>`. KIND is your provider (`claude`, `codex`, `agy`). See `AGENT_README.md` for recovery.
 
 ## 2. See the agents of your workstream (read only)
-
-List all agents with pane ID, status, title, and task:
 
 ```sh
 curl -sS "$AM/api/snapshot" -H "$AM_AUTH" | jq -r '.agents[] | [(.herdr.paneId // .stopped.paneId // .key), .status, .title, (.task.text // "")] | @tsv'
@@ -60,12 +38,7 @@ curl -sS "$AM/api/snapshot" -H "$AM_AUTH" | jq -r '.agents[] | [(.herdr.paneId /
 
 ## 3. Report your current task
 
-One line, <=300 chars, saying what you work on (not status, not each step). When to set it:
-
-- Main or idea thread: when the user gives this chat a new goal or switches topic.
-- Coordinator: the workstream's current focus; change it only when the focus changes. Never copy a worker's task.
-- Worker: once per new brief, as a one-line summary of it.
-- Everyone: when you finish and have no next task, send `""` to clear it. If the page shows a task that is not yours, set your real one at once.
+Describe the work in one line (≤300 characters). Avoid status or step updates. Main and idea threads set it on a new goal or topic. Workers set it once per brief. Coordinators track only changes to the workstream focus. Correct a wrong task immediately. Send `""` when finished with no next task.
 
 ```sh
 curl -sS -X POST "$AM/api/act/task" -H "$AM_AUTH" -H "Content-Type: application/json" \
@@ -74,42 +47,29 @@ curl -sS -X POST "$AM/api/act/task" -H "$AM_AUTH" -H "Content-Type: application/
 
 ## 4. Send a message to another agent
 
-`<to>` is the recipient's herdr pane ID (for example `w1:p3`), snapshot key, or manager ID (in herdr or Claude, Codex, or Antigravity app):
+Follow role restrictions. Use the recipient’s Herdr pane ID, snapshot key or manager ID for `<to>`.
 
 ```sh
 curl -sS -X POST "$AM/api/act/send" -H "$AM_AUTH" -H "Content-Type: application/json" \
   -d "$(jq -n --arg f "$ME" --arg to "<to>" --arg t "The tests in test/parser pass. Review the diff." '{from:$f, to:$to, text:$t}')"
 ```
 
-Result `outcome`:
+- `submitted` means Herdr typed the message into the pane.
+- `queued` means the desktop inbox holds it, even if a notice is unconfirmed. Never resend.
+- `error` means delivery failed. Report the error to the user. Do not retry by another route.
 
-- `submitted`: herdr typed the message into the recipient's pane.
-- `queued`: stored for desktop pickup. Send only once: even if `codexNotice` or `claudeNotice` is `unconfirmed`, the inbox holds the message.
-- `error`: not delivered; tell the user the `error` cause and do not send again by a different route.
-
-### Pausing PR reviews
-
-Only the current coordinator or Main of the unique Agent Manager workstream may run these commands from its own session. Use the installed skill directory and the PR number. The optional --actor must resolve to the same caller. This is a local workflow check using shared credentials.
-
-```sh
-SKILL_DIR="${SKILL_DIR:-$HOME/.agents/skills/agent-manager}"
-python3 "$SKILL_DIR/pr_review.py" pause NUMBER --reason "Review is on standby"
-python3 "$SKILL_DIR/pr_review.py" status --verdicts
-python3 "$SKILL_DIR/pr_review.py" resume NUMBER --reason "Ready for review"
-```
-
-A pause persists across new commits and worker changes. It stops new review dispatch, publication, fixes and merge handoff for that PR. A worker can still save its review. Resume reconciles published evidence and the next coordinator wake processes eligible work. An uncertain earlier post can delay fixes and merge handoff while the current review proceeds. Follow the coordinator guide before recovering an interrupted claim. Resume never releases a separate review-round hold.
+Only the current coordinator or Main of the unique Agent Manager workstream can [pause or resume PR reviews](review-pause.md) from its own session. A pause persists across heads and worker changes. Resume never releases a separate round hold.
 
 ## 5. Read your role guide
 
-Each place has its own guide in this skill folder. Read yours now (Codex: `cat ~/.agents/skills/agent-manager/<file>`):
+Use the latest `[Agent Manager] Context:` header for workstream, place, idea and coordinator pane. After `binding=cleared`, discard the old context. With no valid header, use `whoami` in `idea.md` when you need your role.
 
-| You are | How you know | Read |
+Read the indicated files in this skill folder. In Codex use `cat ~/.agents/skills/agent-manager/<file>`.
+
+| Signal | Role and limits | Guide |
 |---|---|---|
-| Main | `[Agent Manager] Context:` says `place=main`, or `whoami` returns `isMain: true` | `main.md`, then `idea.md` |
-| Idea thread | `[Agent Manager] Context:` says `place=idea`, or `whoami` returns `agent.place: "idea"` with a non-null idea | `idea.md` |
-| Workstream member without a linked idea | The header says `place=member`, or `whoami` returns `agent.place: "idea"` with `idea: null` | `idea.md` for workstream commands |
-| Coordinator | Your first prompt says you coordinate a workstream | `coordinator.md` |
-| Worker | You are a herdr pane with a brief from the coordinator | `worker.md` |
-
-Use the latest `[Agent Manager] Context:` header for your workstream, place, linked idea (if any), and coordinator pane. If it says `binding=cleared`, discard the earlier context and run `whoami` when you need your current role. Run `whoami` if you have never received a header and need your place.
+| `place=main` or `isMain: true` | Main discusses plans and monitors the workstream. Leave owned implementation to the idea. | `main.md`, then `idea.md` |
+| `place=idea` or `agent.place: "idea"` with an idea | Work only on your linked idea. Contact the coordinator for agent work, never other ideas or workers. | `idea.md` |
+| `place=member` or `agent.place: "idea"` with `idea: null` | Member without an idea. Use workstream commands. | `idea.md` |
+| First prompt assigns coordination | Route work, dispatch and follow workers, record findings and propose map edits. Leave execution to the owners. | `coordinator.md` |
+| Herdr pane with a coordinator brief | Do that brief and summarize results. Never start agents, edit the map or message user threads. | `worker.md` |
