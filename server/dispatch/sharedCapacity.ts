@@ -65,7 +65,7 @@ export function createSharedDispatchPool(
   observe: (workstream: string) => LocalSnapshot | undefined,
 ) {
   db.exec(`CREATE TABLE IF NOT EXISTS dispatch_local_slots (
-    id TEXT PRIMARY KEY, workstream TEXT NOT NULL, agent TEXT, released INTEGER NOT NULL DEFAULT 0
+    id TEXT PRIMARY KEY, workstream TEXT NOT NULL, agent TEXT, prior_agents TEXT NOT NULL, released INTEGER NOT NULL DEFAULT 0
   );
   CREATE UNIQUE INDEX IF NOT EXISTS dispatch_local_agent ON dispatch_local_slots(agent)
     WHERE agent IS NOT NULL AND released=0;
@@ -89,14 +89,14 @@ export function createSharedDispatchPool(
       WHERE workstream=? AND state IN ${heldDispatchStates} AND id IS NOT ?`,
       )
       .get(workstream, rechecking);
-    return local + Number(remote!.n);
+    return { count: local + Number(remote!.n), slots };
   }
 
   const authority = createRelayAuthority(db, (context, digest) => {
     const approved = approval(context, digest);
     if (!approved) return;
-    const count = occupied(context.workstream, context.task.id);
-    if (count !== undefined) return { ...approved, occupiedByOthers: count };
+    const usage = occupied(context.workstream, context.task.id);
+    if (usage) return { ...approved, occupiedByOthers: usage.count };
   });
 
   function write<T>(workstream: string, id: string, fn: () => T): T {
@@ -117,9 +117,16 @@ export function createSharedDispatchPool(
   function reserveLocal(workstream: string, id: string) {
     return write(workstream, id, () => {
       if (db.prepare("SELECT 1 FROM dispatch_local_slots WHERE id=?").get(id)) return false;
-      const used = occupied(workstream, null);
-      if (used === undefined || used >= DEFAULT_DISPATCH_CAP) return false;
-      db.prepare("INSERT INTO dispatch_local_slots(id,workstream) VALUES(?,?)").run(id, workstream);
+      const usage = occupied(workstream, null);
+      if (!usage || usage.count >= DEFAULT_DISPATCH_CAP) return false;
+      // A split must produce a new worker. Merging this hold into an already
+      // counted agent would admit another start while the new pane still runs.
+      const prior = new Set([...usage.slots.agents, ...usage.slots.assigned]);
+      db.prepare("INSERT INTO dispatch_local_slots(id,workstream,prior_agents) VALUES(?,?,?)").run(
+        id,
+        workstream,
+        JSON.stringify([...prior]),
+      );
       return true;
     });
   }
@@ -133,9 +140,11 @@ export function createSharedDispatchPool(
         db
           .prepare(
             `UPDATE dispatch_local_slots SET agent=?
-        WHERE id=? AND workstream=? AND released=0 AND (agent IS NULL OR agent=?)`,
+        WHERE id=? AND workstream=? AND released=0 AND (agent IS NULL OR agent=?)
+        AND NOT EXISTS (SELECT 1 FROM json_each(prior_agents) WHERE value=?)
+        AND NOT EXISTS (SELECT 1 FROM dispatch_local_slots other WHERE other.agent=? AND other.id<>? AND other.released=0)`,
           )
-          .run(agent, id, workstream, agent).changes === 1
+          .run(agent, id, workstream, agent, agent, agent, id).changes === 1
       );
     });
   }
@@ -152,7 +161,7 @@ export function createSharedDispatchPool(
         if (proof !== "confirmed-stopped" || !slots || slots.agents.has(hold.agent) || slots.assigned.has(hold.agent))
           return false;
       }
-      db.prepare("UPDATE dispatch_local_slots SET released=1 WHERE id=?").run(id);
+      db.prepare("UPDATE dispatch_local_slots SET released=1,prior_agents='[]' WHERE id=?").run(id);
       return true;
     });
   }
