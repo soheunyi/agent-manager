@@ -11,11 +11,13 @@ import {
   linkSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   openSync,
   readFileSync,
   readSync,
   realpathSync,
   renameSync,
+  rmSync,
   statSync,
   unlinkSync,
   writeFileSync,
@@ -157,6 +159,57 @@ function quoteIdent(name: string): string {
 
 const SQLITE_SIDECARS = ["", "-wal", "-shm", "-journal"] as const;
 const SQLITE_HEADER = Buffer.from("SQLite format 3\0", "utf8");
+const KNOWN_REGISTRY_TABLES = new Set([
+  "agents",
+  "messages",
+  "status_events",
+  "workstreams",
+  "workstream_threads",
+  "agent_tasks",
+  "ideas",
+  "idea_findings",
+  "agent_ideas",
+  "parent_changes",
+  "dispatch_workers",
+  "dispatch_profiles",
+  "idea_links",
+  "peer_exchanges",
+  "peer_edge_cursors",
+  "peer_wake_chains",
+  "relay_peer_delivery",
+  "todos",
+  "workspace_undo",
+  "human_read_cursors",
+  "phone_credentials",
+  "experiment_log_sources",
+  "notification_deliveries",
+  "router_sends",
+  "hub_agent_keys",
+  "hub_identity_origin",
+  "hub_report_cursors",
+  "hub_machine_registry",
+]);
+const REQUIRED_REGISTRY_COLUMNS: Readonly<Record<string, readonly string[]>> = {
+  agents: [
+    "id",
+    "source",
+    "external_id",
+    "agent_session",
+    "pane_id",
+    "kind",
+    "role",
+    "parent_id",
+    "created_at",
+    "last_seen_at",
+    "ended_at",
+  ],
+  workstreams: ["id", "name", "main_agent_id", "coordinator_id", "created_at"],
+  workstream_threads: ["agent_id", "workstream_id", "added_at"],
+  ideas: ["id", "workstream_id", "parent_id", "name", "status", "created_at", "updated_at"],
+  agent_ideas: ["agent_id", "idea_id", "by", "at"],
+  dispatch_workers: ["agent_id", "workstream_id", "started_at", "last_task_at", "closed_at"],
+  messages: ["id", "from_agent_id", "to_agent_id", "text", "sent_at", "via", "outcome"],
+};
 
 function canonicalPath(filePath: string): string {
   const resolved = path.resolve(filePath);
@@ -270,6 +323,7 @@ function assertSafeOfflineTarget(
 
   for (const suffix of SQLITE_SIDECARS) {
     const candidate = resolved + suffix;
+    assertNotSymlinkOrDirectory(candidate, label + suffix);
     const canonical = canonicalPath(candidate);
     const norm = normalizePathForCompare(canonical);
     const idKey = pathIdentityKey(candidate);
@@ -346,6 +400,65 @@ function localKeyForRow(row: IdentityRow): string {
   if (product && row.agent_session) return product + ":" + row.agent_session;
   if (row.pane_id && row.ended_at === null) return "pane:" + row.pane_id;
   return "herdr-stopped:" + row.id;
+}
+
+function isValidMappedLocalKey(row: IdentityRow, localKey: string): boolean {
+  if (row.source !== "herdr") {
+    if (row.product !== null && row.product !== row.source) return false;
+    if (row.external_id !== null && row.external_id !== "") {
+      return localKey === row.source + ":" + row.external_id;
+    }
+    return localKey === "agent:" + row.id;
+  }
+  const kindProduct = row.kind !== null ? herdrProduct(row.kind) : null;
+  if (row.product !== null && kindProduct !== null && row.product !== kindProduct) return false;
+  const effectiveProduct = row.product ?? kindProduct;
+  if (effectiveProduct && row.agent_session) {
+    if (localKey === effectiveProduct + ":" + row.agent_session) return true;
+    // Historical fallback: preparePersistentMachineRegistry assigns herdr-stopped:<id>
+    // when a stopped legacy row collides on native identity with another row.
+    return row.ended_at !== null && localKey === "herdr-stopped:" + row.id;
+  }
+  if (row.ended_at === null) {
+    if (row.pane_id) return localKey === "pane:" + row.pane_id;
+    return localKey === "herdr-stopped:" + row.id;
+  }
+  return localKey === "herdr-stopped:" + row.id || (Boolean(row.pane_id) && localKey === "pane:" + row.pane_id);
+}
+
+/**
+ * Inspects a SQLite database via an isolated temporary copy so SQLite never creates
+ * -wal or -shm sidecars next to the caller's file, while still reading active -wal
+ * or -journal frames without opening the database as immutable.
+ */
+function withIsolatedReadOnlyCopy<T>(filePath: string, label: string, run: (db: DatabaseSync) => T): T {
+  assertSqliteFileHeader(filePath, label);
+  for (const suffix of ["-wal", "-shm", "-journal"] as const) {
+    assertNotSymlinkOrDirectory(filePath + suffix, label + suffix);
+  }
+  const isoDir = mkdtempSync(path.join(os.tmpdir(), "am-ro-"));
+  try {
+    chmodSync(isoDir, 0o700);
+    const isoDb = path.join(isoDir, "inspect.db");
+    copyFileSync(filePath, isoDb);
+    chmodPrivate(isoDb);
+    for (const suffix of ["-wal", "-journal"] as const) {
+      const sidecar = filePath + suffix;
+      if (existsSync(sidecar)) {
+        copyFileSync(sidecar, isoDb + suffix);
+        chmodPrivate(isoDb + suffix);
+      }
+    }
+    const db = new DatabaseSync(isoDb, { readOnly: true });
+    try {
+      db.exec("PRAGMA busy_timeout = 5000;");
+      return run(db);
+    } finally {
+      db.close();
+    }
+  } finally {
+    rmSync(isoDir, { recursive: true, force: true });
+  }
 }
 
 function originMappingDigest(db: DatabaseSync): string {
@@ -457,16 +570,12 @@ export function verifyRegistryIntegrity(
   if (db.prepare("PRAGMA foreign_key_check").get()) {
     throw new Error("Broken registry foreign key");
   }
-  for (const required of [
-    "agents",
-    "workstreams",
-    "workstream_threads",
-    "ideas",
-    "agent_ideas",
-    "dispatch_workers",
-    "messages",
-  ]) {
-    if (!tableExists(db, required)) throw new Error(`Missing registry table ${required}`);
+  for (const [table, requiredCols] of Object.entries(REQUIRED_REGISTRY_COLUMNS)) {
+    if (!tableExists(db, table)) throw new Error(`Missing registry table ${table}`);
+    const cols = tableColumns(db, table);
+    for (const col of requiredCols) {
+      if (!cols.has(col)) throw new Error(`Missing ${table}.${col} column`);
+    }
   }
 
   const hasPersistentTable = tableExists(db, "hub_machine_registry");
@@ -714,12 +823,20 @@ export function verifyRegistryIntegrity(
 
     const mapped = db
       .prepare(
-        `SELECT a.id, a.machine, k.agent_id AS key_agent, k.machine AS key_machine, k.local_key, k.global_key
+        `SELECT a.id, a.machine, a.source, a.kind, a.product, a.external_id, a.agent_session, a.pane_id, a.ended_at,
+                k.agent_id AS key_agent, k.machine AS key_machine, k.local_key, k.global_key
          FROM agents a LEFT JOIN hub_agent_keys k ON k.agent_id = a.id`,
       )
       .all() as {
       id: string;
       machine: string | null;
+      source: string;
+      kind: string | null;
+      product: string | null;
+      external_id: string | null;
+      agent_session: string | null;
+      pane_id: string | null;
+      ended_at: number | null;
       key_agent: string | null;
       key_machine: string | null;
       local_key: string | null;
@@ -733,6 +850,7 @@ export function verifyRegistryIntegrity(
         row.key_machine !== row.machine ||
         typeof row.local_key !== "string" ||
         !row.local_key ||
+        !isValidMappedLocalKey(row, row.local_key) ||
         row.global_key !== machineKey(row.machine, row.local_key)
       ) {
         throw new Error("Damaged machine identity mapping");
@@ -793,6 +911,9 @@ export function backupRegistry(
     mustNotExist: !options.overwrite,
   });
 
+  for (const suffix of ["-wal", "-shm", "-journal"] as const) {
+    assertNotSymlinkOrDirectory(sourceFile + suffix, "source registry" + suffix);
+  }
   const dir = path.dirname(resolvedBackup);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const nonce = randomUUID();
@@ -803,15 +924,29 @@ export function backupRegistry(
   let verifyDb: DatabaseSync | undefined;
   let publishedDb = false;
   try {
-    srcDb = new DatabaseSync(sourceFile, { readOnly: true });
-    srcDb.exec("PRAGMA busy_timeout = 5000;");
-    const srcSummary = verifyRegistryIntegrity(srcDb, {
-      persistent: options.expectedKind === undefined ? undefined : options.expectedKind === "persistent-machine",
-    });
-    const sourceStateDigest = logicalStateDigest(srcDb);
-    srcDb.prepare("VACUUM INTO ?").run(stagingDb);
-    srcDb.close();
-    srcDb = undefined;
+    const expectedPersistent =
+      options.expectedKind === undefined ? undefined : options.expectedKind === "persistent-machine";
+    let srcSummary: IntegritySummary;
+    let sourceStateDigest: string;
+    if (!existsSync(sourceFile + "-wal") && !existsSync(sourceFile + "-shm")) {
+      // Closed DB (including closed WAL): inspect and VACUUM INTO from an isolated copy
+      // so SQLite never creates -wal or -shm sidecars next to sourceFile.
+      ({ srcSummary, sourceStateDigest } = withIsolatedReadOnlyCopy(sourceFile, "source registry", (isoSrc) => {
+        const summary = verifyRegistryIntegrity(isoSrc, { persistent: expectedPersistent });
+        const digest = logicalStateDigest(isoSrc);
+        isoSrc.prepare("VACUUM INTO ?").run(stagingDb);
+        return { srcSummary: summary, sourceStateDigest: digest };
+      }));
+    } else {
+      // Active WAL DB with existing sidecars: use SQLite's live read-only WAL snapshot.
+      srcDb = new DatabaseSync(sourceFile, { readOnly: true });
+      srcDb.exec("PRAGMA busy_timeout = 5000;");
+      srcSummary = verifyRegistryIntegrity(srcDb, { persistent: expectedPersistent });
+      sourceStateDigest = logicalStateDigest(srcDb);
+      srcDb.prepare("VACUUM INTO ?").run(stagingDb);
+      srcDb.close();
+      srcDb = undefined;
+    }
 
     chmodPrivate(stagingDb);
     verifyDb = new DatabaseSync(stagingDb, { readOnly: true });
@@ -923,15 +1058,12 @@ export function verifyRegistryBackup(backupFile: string, options: VerifyBackupOp
   const actualSha = sha256File(resolvedBackup);
   if (actualSha !== sha256) throw new Error("Backup checksum mismatch");
 
-  const db = new DatabaseSync(resolvedBackup, { readOnly: true });
-  try {
+  withIsolatedReadOnlyCopy(resolvedBackup, "backup file", (db) => {
     const summary = verifyRegistryIntegrity(db, { persistent: kind === "persistent-machine" });
     if (summary.localMachine !== localMachine) throw new Error("Backup local machine mismatch");
     const actualDigest = logicalStateDigest(db);
     if (actualDigest !== stateDigest) throw new Error("Backup logical state mismatch");
-  } finally {
-    db.close();
-  }
+  });
 
   return {
     backupFile: resolvedBackup,
@@ -966,25 +1098,33 @@ function assertExistingRestoreTargetIsRegistry(targetFile: string): void {
   } catch {
     throw new Error("Refusing to overwrite non-registry file");
   }
-  let db: DatabaseSync | undefined;
   try {
-    db = new DatabaseSync(targetFile, { readOnly: true });
-    db.exec("PRAGMA busy_timeout = 5000;");
-    if (!tableExists(db, "agents") || !tableExists(db, "workstreams")) {
-      throw new Error("Refusing to overwrite non-registry database");
-    }
+    withIsolatedReadOnlyCopy(targetFile, "restore target", (db) => {
+      verifyRegistryIntegrity(db);
+      const tables = db
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
+        .all() as { name: string }[];
+      for (const { name } of tables) {
+        if (!KNOWN_REGISTRY_TABLES.has(name)) {
+          throw new Error(`Refusing to overwrite non-registry database (unexpected table ${name})`);
+        }
+      }
+    });
   } catch (error) {
-    if (error instanceof Error && error.message.startsWith("Refusing to overwrite")) throw error;
-    throw new Error("Refusing to overwrite unreadable or non-registry target");
-  } finally {
-    db?.close();
+    if (error instanceof Error && (error.message.startsWith("Refusing ") || error.message.startsWith("Expected "))) {
+      throw error;
+    }
+    throw new Error(
+      `Refusing to overwrite unverified or non-registry database: ${error instanceof Error ? error.message : String(error)}`,
+    );
   }
 }
 
 /**
  * Atomically verifies and restores a backup to a separate offline target path.
- * Moves any pre-existing target and WAL/SHM sidecars into a rescue prefix first so
- * stale WAL frames cannot corrupt the restored DB and mid-swap failures roll back cleanly.
+ * Preflights the existing target and all SQLite sidecars before any file move,
+ * moves existing files into a rescue prefix, and rolls back only files this
+ * invocation moved or created on failure.
  */
 export function restoreRegistryBackup(
   backupFile: string,
@@ -995,6 +1135,9 @@ export function restoreRegistryBackup(
   const resolvedTarget = assertSafeOfflineTarget(targetFile, "restore target", {
     disallow: [verified.backupFile, verified.metaFile],
   });
+  for (const suffix of SQLITE_SIDECARS) {
+    assertNotSymlinkOrDirectory(resolvedTarget + suffix, "existing restore target" + suffix);
+  }
   assertExistingRestoreTargetIsRegistry(resolvedTarget);
   const dir = path.dirname(resolvedTarget);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -1003,6 +1146,7 @@ export function restoreRegistryBackup(
   const stagingFile = path.join(dir, `.am-restore-${nonce}.db.tmp`);
   const rescueBase = path.join(dir, `.am-rescue-${nonce}`);
   const moved: { from: string; to: string }[] = [];
+  let placedTarget = false;
 
   try {
     copyFileSync(verified.backupFile, stagingFile);
@@ -1012,47 +1156,47 @@ export function restoreRegistryBackup(
     if (sha256File(stagingFile) !== verified.sha256) {
       throw new Error("Staged restore checksum mismatch");
     }
-    const stagedDb = new DatabaseSync(stagingFile, { readOnly: true });
-    try {
+    withIsolatedReadOnlyCopy(stagingFile, "staged restore", (stagedDb) => {
       verifyRegistryIntegrity(stagedDb, { persistent: verified.kind === "persistent-machine" });
       if (logicalStateDigest(stagedDb) !== verified.stateDigest) {
         throw new Error("Staged restore state mismatch");
       }
-    } finally {
-      stagedDb.close();
-    }
+    });
 
-    // Move existing target and SQLite WAL/SHM sidecars aside atomically on the same filesystem.
-    for (const suffix of ["", "-wal", "-shm"] as const) {
+    // Re-preflight the entire target set before moving any file.
+    const toMove: { from: string; to: string }[] = [];
+    for (const suffix of SQLITE_SIDECARS) {
       const currentPath = resolvedTarget + suffix;
       assertNotSymlinkOrDirectory(currentPath, "existing restore target" + suffix);
       if (existsSync(currentPath)) {
-        const rescuePath = rescueBase + (suffix || "-db");
-        renameSync(currentPath, rescuePath);
-        moved.push({ from: currentPath, to: rescuePath });
+        toMove.push({ from: currentPath, to: rescueBase + (suffix || "-db") });
       }
+    }
+    for (const entry of toMove) {
+      renameSync(entry.from, entry.to);
+      moved.push(entry);
     }
 
     options.beforeCommit?.();
 
     renameSync(stagingFile, resolvedTarget);
+    placedTarget = true;
     chmodPrivate(resolvedTarget);
 
-    if (existsSync(resolvedTarget + "-wal") || existsSync(resolvedTarget + "-shm")) {
-      throw new Error("Unexpected WAL/SHM sidecar present after restore");
+    for (const suffix of ["-wal", "-shm", "-journal"] as const) {
+      if (existsSync(resolvedTarget + suffix)) {
+        throw new Error("Unexpected SQLite sidecar present after restore");
+      }
     }
     if (sha256File(resolvedTarget) !== verified.sha256) {
       throw new Error("Restored target checksum verification failed");
     }
-    const checkDb = new DatabaseSync(resolvedTarget, { readOnly: true });
-    try {
+    withIsolatedReadOnlyCopy(resolvedTarget, "restored target", (checkDb) => {
       verifyRegistryIntegrity(checkDb, { persistent: verified.kind === "persistent-machine" });
       if (logicalStateDigest(checkDb) !== verified.stateDigest) {
         throw new Error("Restored target state verification failed");
       }
-    } finally {
-      checkDb.close();
-    }
+    });
 
     fsyncDir(dir);
     for (const entry of moved) removeQuietly(entry.to);
@@ -1064,11 +1208,12 @@ export function restoreRegistryBackup(
       localMachine: verified.localMachine,
     };
   } catch (error) {
-    removeSqliteFilesQuietly(stagingFile);
+    removeQuietly(stagingFile);
+    if (placedTarget) {
+      removeQuietly(resolvedTarget);
+    }
     if (moved.length > 0) {
-      // Remove any half-placed target before rolling back the rescued files.
-      removeSqliteFilesQuietly(resolvedTarget);
-      for (const entry of moved) {
+      for (const entry of moved.slice().reverse()) {
         if (existsSync(entry.to)) {
           try {
             renameSync(entry.to, entry.from);
@@ -1310,21 +1455,13 @@ export function preparePersistentMachineRegistry(
 
 export function verifyPersistentMachineRegistryFile(file: string): IntegritySummary {
   const resolved = assertSafeOfflineTarget(file, "persistent machine registry", { mustExist: true });
-  assertSqliteFileHeader(resolved, "persistent machine registry");
-  const db = new DatabaseSync(resolved, { readOnly: true });
-  try {
-    db.exec("PRAGMA busy_timeout = 5000;");
-    return verifyRegistryIntegrity(db, { persistent: true });
-  } finally {
-    db.close();
-  }
+  return withIsolatedReadOnlyCopy(resolved, "persistent machine registry", (db) =>
+    verifyRegistryIntegrity(db, { persistent: true }),
+  );
 }
 
 function readCommittedDeviceReportReadOnly(devicesFile: string, machine: string): MachineReport {
-  assertSqliteFileHeader(devicesFile, "devices database");
-  const db = new DatabaseSync(devicesFile, { readOnly: true });
-  try {
-    db.exec("PRAGMA busy_timeout = 5000;");
+  return withIsolatedReadOnlyCopy(devicesFile, "devices database", (db) => {
     const attached = db.prepare("PRAGMA database_list").all();
     if (attached.some((row) => !["main", "temp"].includes(String(row.name)))) {
       throw new Error("Unexpected attached database in devices store");
@@ -1372,9 +1509,7 @@ function readCommittedDeviceReportReadOnly(devicesFile: string, machine: string)
       received: row.received,
       agents,
     };
-  } finally {
-    db.close();
-  }
+  });
 }
 
 /**
@@ -1431,17 +1566,12 @@ export class PersistentMachineRegistry {
       throw new Error("Persistent machine registry is opt-in and disabled by default");
     }
     const resolved = assertSafeOfflineTarget(file, "persistent machine registry", { mustExist: true });
-    // Validate as a scoped persistent registry read-only before any read-write open,
-    // WAL mode change, chmod, or sidecar creation can touch the target file.
-    assertSqliteFileHeader(resolved, "persistent machine registry");
-    const probe = new DatabaseSync(resolved, { readOnly: true });
-    try {
-      probe.exec("PRAGMA busy_timeout = 5000;");
+    // Validate as a scoped persistent registry on an isolated read-only copy before any
+    // read-write open, WAL mode change, chmod, or sidecar creation can touch the target file.
+    withIsolatedReadOnlyCopy(resolved, "persistent machine registry", (probe) => {
       const preSummary = verifyRegistryIntegrity(probe, { persistent: true });
       if (!preSummary.localMachine) throw new Error("Missing local machine identity");
-    } finally {
-      probe.close();
-    }
+    });
 
     const db = new DatabaseSync(resolved);
     try {

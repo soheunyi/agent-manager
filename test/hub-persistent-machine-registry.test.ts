@@ -23,6 +23,7 @@ import {
   preparePersistentMachineRegistry,
   restoreRegistryBackup,
   syncPersistentRegistryFromDevicesFile,
+  verifyPersistentMachineRegistryFile,
 } from "../server/persistentMachineRegistry.ts";
 import { Registry } from "../server/registry.ts";
 import type { HubAgent } from "../shared/hubProtocol.ts";
@@ -536,13 +537,82 @@ it("enforces schema-level single coordinator, immutable machine, and mapping ver
     expect(() => raw.exec("UPDATE agents SET machine='hub' WHERE id='coord'")).toThrow(/Immutable agent machine/);
     expect(() => raw.exec("DELETE FROM agents WHERE id='coord'")).toThrow(/Cannot delete bound coordinator/);
 
-    // Tampering with hub_agent_keys causes PersistentMachineRegistry.open to fail closed after restart.
+  // Tampering with hub_agent_keys causes PersistentMachineRegistry.open to fail closed after restart.
     raw.exec("DELETE FROM hub_agent_keys WHERE agent_id='worker'");
   } finally {
     raw.close();
   }
 
   expect(() => PersistentMachineRegistry.open(copyFile, { optIn: true })).toThrow(/Damaged machine identity mapping/);
+});
+
+it("rejects internally consistent hub_agent_keys that disagree with the agent row while allowing historical fallbacks", () => {
+  const { sourceFile, copyFile, backupFile } = isolatedEnv();
+  seedSingleMachineRegistry(sourceFile);
+  // Add a stopped legacy Herdr row that collides on native session with live 'coord' so prepare
+  // assigns the intentional historical fallback key herdr-stopped:<id>.
+  const srcRaw = new DatabaseSync(sourceFile);
+  try {
+    srcRaw.exec(`
+      INSERT INTO agents(id,source,kind,product,agent_session,pane_id,external_id,created_at,last_seen_at,ended_at)
+        VALUES ('legacy-stopped','herdr','codex',NULL,'sess-a','w1:p1',NULL,1,2,2);
+    `);
+  } finally {
+    srcRaw.close();
+  }
+
+  preparePersistentMachineRegistry({
+    sourceFile,
+    targetFile: copyFile,
+    backupFile,
+    localMachine: "laptop",
+    now: START,
+  });
+
+  // Historical fallback herdr-stopped:legacy-stopped passes verification.
+  expect(verifyPersistentMachineRegistryFile(copyFile)).toMatchObject({ agents: 5, kind: "persistent-machine" });
+  const fallbackCheck = new DatabaseSync(copyFile, { readOnly: true });
+  try {
+    const keyRow = fallbackCheck
+      .prepare("SELECT local_key, global_key FROM hub_agent_keys WHERE agent_id = 'legacy-stopped'")
+      .get() as { local_key: string; global_key: string };
+    expect(keyRow).toEqual({
+      local_key: "herdr-stopped:legacy-stopped",
+      global_key: "machine:laptop:herdr-stopped:legacy-stopped",
+    });
+  } finally {
+    fallbackCheck.close();
+  }
+
+  // Consistently rewrite both local_key and global_key of live 'coord' to a wrong session while leaving
+  // agents.agent_session='sess-a' intact -> verifier and open must both fail closed.
+  const tamper = new DatabaseSync(copyFile);
+  try {
+    tamper.exec(`
+      UPDATE hub_agent_keys
+         SET local_key = 'codex:wrong-session',
+             global_key = 'machine:laptop:codex:wrong-session'
+       WHERE agent_id = 'coord';
+    `);
+  } finally {
+    tamper.close();
+  }
+  expect(() => verifyPersistentMachineRegistryFile(copyFile)).toThrow(/Damaged machine identity mapping/);
+  expect(() => PersistentMachineRegistry.open(copyFile, { optIn: true })).toThrow(/Damaged machine identity mapping/);
+
+  // Rewriting a live row's key to a stopped fallback key must also fail closed.
+  const tamperFallback = new DatabaseSync(copyFile);
+  try {
+    tamperFallback.exec(`
+      UPDATE hub_agent_keys
+         SET local_key = 'herdr-stopped:coord',
+             global_key = 'machine:laptop:herdr-stopped:coord'
+       WHERE agent_id = 'coord';
+    `);
+  } finally {
+    tamperFallback.close();
+  }
+  expect(() => verifyPersistentMachineRegistryFile(copyFile)).toThrow(/Damaged machine identity mapping/);
 });
 
 it("exercises the operator CLI end-to-end with isolated HOME and synthetic temp files", () => {
@@ -603,9 +673,17 @@ it("leaves wrong DEVICES_DB and COPY_DB files untouched (hash, schema, mode, sid
   chmodSync(devicesFile, 0o644);
 
   const snapshotFile = (file: string) => {
+    const sha = sha256(file);
+    const mode = statSync(file).mode & 0o777;
+    const wal = existsSync(file + "-wal");
+    const shm = existsSync(file + "-shm");
     const schema = (() => {
+      const isoDir = mkdtempSync(path.join(tmpdir(), "am5-snap-"));
       try {
-        const db = new DatabaseSync(file, { readOnly: true });
+        const isoDb = path.join(isoDir, "s.db");
+        writeFileSync(isoDb, readFileSync(file));
+        if (wal) writeFileSync(isoDb + "-wal", readFileSync(file + "-wal"));
+        const db = new DatabaseSync(isoDb, { readOnly: true });
         try {
           return db.prepare("SELECT type, name, sql FROM sqlite_master ORDER BY type, name").all();
         } finally {
@@ -613,15 +691,11 @@ it("leaves wrong DEVICES_DB and COPY_DB files untouched (hash, schema, mode, sid
         }
       } catch {
         return null;
+      } finally {
+        rmSync(isoDir, { recursive: true, force: true });
       }
     })();
-    return {
-      sha: sha256(file),
-      mode: statSync(file).mode & 0o777,
-      wal: existsSync(file + "-wal"),
-      shm: existsSync(file + "-shm"),
-      schema,
-    };
+    return { sha, mode, wal, shm, schema };
   };
 
   const cli = path.resolve(import.meta.dirname, "..", "scripts", "hub-machine-registry.ts");
@@ -716,4 +790,36 @@ it("leaves wrong DEVICES_DB and COPY_DB files untouched (hash, schema, mode, sid
     /Expected a SQLite database/,
   );
   expect(snapshotFile(plainFile)).toEqual(plainBefore);
+
+  // 5. Closed unrelated WAL-mode SQLite DB in each CLI position independently leaves main file AND
+  //    sidecars (-wal/-shm absent) completely unchanged.
+  const closedWalUnrelated = path.join(offlineDir, "unrelated-wal.db");
+  const uw = new DatabaseSync(closedWalUnrelated);
+  uw.exec("PRAGMA journal_mode = WAL; CREATE TABLE notes(id INTEGER PRIMARY KEY, body TEXT); INSERT INTO notes VALUES (1, 'wal');");
+  uw.close();
+  chmodSync(closedWalUnrelated, 0o644);
+  const walBefore = snapshotFile(closedWalUnrelated);
+  expect(walBefore.mode).toBe(0o644);
+  expect(walBefore.wal).toBe(false);
+  expect(walBefore.shm).toBe(false);
+
+  // Position 1: closed WAL unrelated DB as DEVICES_DB (CLI + API).
+  expectCliFail(["sync", "--opt-in", closedWalUnrelated, copyFile, "laptop"]);
+  expect(() => syncPersistentRegistryFromDevicesFile(closedWalUnrelated, copyFile, "laptop", { optIn: true })).toThrow(
+    /HubStore devices database/,
+  );
+  expect(snapshotFile(closedWalUnrelated)).toEqual(walBefore);
+  expect(snapshotFile(copyFile)).toEqual(copyBefore);
+
+  // Position 2: closed WAL unrelated DB as COPY_DB (CLI + API + verify).
+  expectCliFail(["sync", "--opt-in", devicesFile, closedWalUnrelated, "laptop"]);
+  expect(() => syncPersistentRegistryFromDevicesFile(devicesFile, closedWalUnrelated, "laptop", { optIn: true })).toThrow(
+    /Missing registry table agents/,
+  );
+  expect(() => PersistentMachineRegistry.open(closedWalUnrelated, { optIn: true })).toThrow(
+    /Missing registry table agents/,
+  );
+  expect(() => verifyPersistentMachineRegistryFile(closedWalUnrelated)).toThrow(/Missing registry table agents/);
+  expect(snapshotFile(closedWalUnrelated)).toEqual(walBefore);
+  expect(snapshotFile(devicesFile)).toEqual(devicesBefore);
 });

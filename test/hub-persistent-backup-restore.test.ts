@@ -1,11 +1,14 @@
 import { createHash } from "node:crypto";
 import {
+  chmodSync,
   existsSync,
   linkSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -262,7 +265,125 @@ it("refuses restoring over arbitrary regular files, non-registry SQLite database
     );
   }
   expect(sha256(liveFile)).toBe(liveSha);
+
+  // Unrelated SQLite DB (closed WAL mode) that happens to have both agents and workstreams tables plus
+  // an application data table is refused without modifying its bytes, data, mode, or sidecars.
+  const decoyDb = path.join(dir, "decoy-wal.db");
+  const decoy = new DatabaseSync(decoyDb);
+  decoy.exec(`
+    PRAGMA journal_mode = WAL;
+    CREATE TABLE agents(id TEXT PRIMARY KEY, label TEXT);
+    CREATE TABLE workstreams(id TEXT PRIMARY KEY, title TEXT);
+    CREATE TABLE app_data(k TEXT PRIMARY KEY, v TEXT NOT NULL);
+    INSERT INTO app_data VALUES ('important', 'keep-this-value');
+  `);
+  decoy.close();
+  chmodSync(decoyDb, 0o644);
+  const decoySha = sha256(decoyDb);
+  expect(() => restoreRegistryBackup(snapBackup, decoyDb, { expectedSha256: receipt.sha256 })).toThrow(
+    /Refusing to overwrite/i,
+  );
+  expect(sha256(decoyDb)).toBe(decoySha);
+  expect(statSync(decoyDb).mode & 0o777).toBe(0o644);
+  expect(existsSync(decoyDb + "-wal")).toBe(false);
+  expect(existsSync(decoyDb + "-shm")).toBe(false);
+  const verifyDecoy = new DatabaseSync(decoyDb, { readOnly: true });
+  try {
+    expect(verifyDecoy.prepare("SELECT k, v FROM app_data").all()).toEqual([
+      { k: "important", v: "keep-this-value" },
+    ]);
+  } finally {
+    verifyDecoy.close();
+  }
   expect(tempArtifacts(dir)).toEqual([]);
+});
+
+it("preflights target sidecars before moving and rolls back only files moved or created by this restore", () => {
+  const { sourceFile, copyFile, initBackup, snapBackup, devicesFile, dir } = workspace();
+  seedSource(sourceFile);
+  preparePersistentMachineRegistry({
+    sourceFile,
+    targetFile: copyFile,
+    backupFile: initBackup,
+    localMachine: "laptop",
+    now: START,
+  });
+  const backupReceipt = backupRegistry(copyFile, snapBackup, { expectedKind: "persistent-machine", now: START });
+
+  // 1. Valid target with a symlink at TARGET-shm: refused before any move, preserving both TARGET and the symlink.
+  const decoyTarget = path.join(dir, "symlink-destination.txt");
+  writeFileSync(decoyTarget, "do-not-delete\n", { mode: 0o600 });
+  const shmLink = copyFile + "-shm";
+  symlinkSync(decoyTarget, shmLink);
+  const copyShaBefore = sha256(copyFile);
+
+  expect(() => restoreRegistryBackup(snapBackup, copyFile, { expectedSha256: backupReceipt.sha256 })).toThrow(
+    /symlink/i,
+  );
+  expect(sha256(copyFile)).toBe(copyShaBefore);
+  expect(lstatSync(shmLink).isSymbolicLink()).toBe(true);
+  expect(readlinkSync(shmLink)).toBe(decoyTarget);
+  expect(readFileSync(decoyTarget, "utf8")).toBe("do-not-delete\n");
+  unlinkSync(shmLink);
+
+  // 2. Active uncheckpointed WAL target: keep handle open so -wal and -shm contain real uncommitted-to-main frames,
+  //    inject a failure after moving TARGET + sidecars, and verify exact byte restoration of main + -wal + -shm.
+  const hub = new HubStore(devicesFile);
+  cleanups.push(() => hub.close());
+  const hubToken = hub.enroll("hub");
+  const activeReg = PersistentMachineRegistry.open(copyFile, { optIn: true });
+  let closedActive = false;
+  cleanups.push(() => {
+    if (!closedActive) activeReg.close();
+  });
+  hub.poll(hubToken, [PANE_A], [], () => false, START + 200, "hub");
+  hub.syncPersistentRegistry(activeReg, "hub", START + 200);
+  const activeDigest = activeReg.stateDigest();
+  expect(existsSync(copyFile + "-wal")).toBe(true);
+  expect(existsSync(copyFile + "-shm")).toBe(true);
+  const walBytesBefore = readFileSync(copyFile + "-wal");
+  const shmBytesBefore = readFileSync(copyFile + "-shm");
+  const mainBytesBefore = readFileSync(copyFile);
+  expect(walBytesBefore.length).toBeGreaterThan(0);
+
+  expect(() =>
+    restoreRegistryBackup(snapBackup, copyFile, {
+      expectedSha256: backupReceipt.sha256,
+      beforeCommit() {
+        throw new Error("injected post-move failure");
+      },
+    }),
+  ).toThrow("injected post-move failure");
+
+  expect(readFileSync(copyFile).equals(mainBytesBefore)).toBe(true);
+  expect(readFileSync(copyFile + "-wal").equals(walBytesBefore)).toBe(true);
+  expect(readFileSync(copyFile + "-shm").equals(shmBytesBefore)).toBe(true);
+  expect(tempArtifacts(dir)).toEqual([]);
+  activeReg.close();
+  closedActive = true;
+
+  const reopened = PersistentMachineRegistry.open(copyFile, { optIn: true });
+  cleanups.push(() => reopened.close());
+  expect(reopened.stateDigest()).toBe(activeDigest);
+  expect(reopened.listMachineAgents("hub")).toHaveLength(1);
+  reopened.close();
+
+  // 3. Fault after moving TARGET (with no pre-existing sidecars): rollback restores TARGET and never
+  //    deletes an unmoved symlink appearing at TARGET-shm.
+  const copyShaClosed = sha256(copyFile);
+  expect(() =>
+    restoreRegistryBackup(snapBackup, copyFile, {
+      expectedSha256: backupReceipt.sha256,
+      beforeCommit() {
+        symlinkSync(decoyTarget, shmLink);
+        throw new Error("post-move refusal");
+      },
+    }),
+  ).toThrow("post-move refusal");
+  expect(sha256(copyFile)).toBe(copyShaClosed);
+  expect(lstatSync(shmLink).isSymbolicLink()).toBe(true);
+  expect(readlinkSync(shmLink)).toBe(decoyTarget);
+  unlinkSync(shmLink);
 });
 
 it("rolls back cleanly on mid-restore failure and preserves the previous target and its WAL frames", () => {
