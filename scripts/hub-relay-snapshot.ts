@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { existsSync, linkSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -129,7 +130,10 @@ export function createRelaySnapshot(cwd: string) {
   const root = realpathSync(line(gitAt(cwd), "rev-parse", "--show-toplevel"));
   const worktree = gitAt(root);
   checkWorktree(worktree);
-  const branch = line(worktree, "symbolic-ref", "--short", "HEAD");
+  // Codex worktrees may be detached. Give each such snapshot a private
+  // transfer ref without switching the checkout or changing a local ref.
+  const branch = line(worktree, "branch", "--show-current");
+  const relayRef = "refs/relay/" + (branch || "detached-" + randomUUID());
   const base = line(worktree, "rev-parse", "--verify", "HEAD^{commit}");
   const temp = mkdtempSync(join(tmpdir(), "am-relay-index-"));
   try {
@@ -149,7 +153,7 @@ export function createRelaySnapshot(cwd: string) {
     git(["read-tree", "--reset", base]);
     checkWorktree(worktree);
     if (line(worktree, "rev-parse", "--verify", "HEAD^{commit}") !== base ||
-        line(worktree, "symbolic-ref", "--short", "HEAD") !== branch ||
+        line(worktree, "branch", "--show-current") !== branch ||
         JSON.stringify(inspect(git, root, worktree, base)) !== JSON.stringify(candidates)) {
       throw new Error("The worktree changed during the snapshot. Retry from a safe point.");
     }
@@ -158,7 +162,7 @@ export function createRelaySnapshot(cwd: string) {
       "-c", "user.name=Agent Manager Relay", "-c", "user.email=relay@local.invalid",
       "commit-tree", tree, "-p", base, "-m", "Agent Manager relay snapshot");
     const skipped = candidates.filter(candidate => candidate.skipped).map(({ path, skipped }) => ({ path, reason: skipped }));
-    return { base, revision, relayRef: "refs/relay/" + branch, changed, skipped };
+    return { base, revision, relayRef, changed, skipped };
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }
