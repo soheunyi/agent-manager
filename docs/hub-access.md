@@ -240,6 +240,107 @@ Both stores must be in memory. The rehearsal always rolls back. Server
 startup, device polling and real registry files remain unchanged. No report
 grants ownership, dispatch rights or permission to move the coordinator.
 
+## Offline registry backup and verification
+
+Read-only SQLite snapshot backup and verification run only on separate, private
+rollback-journal offline files and never access
+`~/.config/agent-manager/registry.db` or `AM_REGISTRY`. Each backup creates one
+new private directory (`0700`) exclusively and writes `registry.backup.db`
+(`O_EXCL`, `0600`) by copying the standalone image between open file
+descriptors and matching its SHA-256 to the source, followed by writing and
+fsyncing `manifest.json` (`O_EXCL`,
+`0600`) only after full verification succeeds.
+
+Never copy only the main `.db` file (`cp`) of a WAL-mode registry, and never
+pass a live or WAL-mode database directly to `backup`: all WAL-mode sources
+(active, bare, detached or paired with empty/unusable sidecars) and all
+`-wal`/`-shm`/`-journal` sidecars are refused. Always acquire the offline
+source through SQLite inside a private directory (`0700`) under a restrictive
+umask (`umask 077`) so the intermediate copy is mode `0600` from creation:
+
+```sh
+# 1. Acquire an image from an authorized source that SQLite can open
+#    read-only, including an active WAL database with usable sidecars.
+(umask 077 && mkdir -m 0700 PRIVATE_ACQUIRE_DIR && \
+  sqlite3 -readonly SOURCE_WAL.db "VACUUM INTO 'PRIVATE_ACQUIRE_DIR/offline-source.db'")
+```
+
+For a **known cleanly shut down** WAL database, some SQLite builds cannot
+open it read-only after the sidecars disappear. Only when authorized to open
+that private, offline original for writing, use the alternative below instead
+of step 1. SQLite may create sidecars beside the original. Use a fresh
+acquisition directory. If the source must stay read-only or its history is
+uncertain, stop and request a consistent export from the owner. Never use
+a detached main file copied from a running database.
+
+```sh
+(umask 077 && mkdir -m 0700 PRIVATE_ACQUIRE_DIR && \
+  sqlite3 'file:SOURCE_WAL.db?mode=rw' "VACUUM INTO 'PRIVATE_ACQUIRE_DIR/offline-source.db'")
+```
+
+Continue with the self-contained rollback-journal image from one of those steps.
+
+```sh
+# 2. Back up the private offline copy to a NEW private directory and record the printed sha256
+node scripts/hub-registry-backup.ts backup PRIVATE_ACQUIRE_DIR/offline-source.db NEW_BACKUP_DIR
+
+# 3. Verify the backup read-only against the separately recorded sha256
+node scripts/hub-registry-backup.ts verify NEW_BACKUP_DIR --sha256 SHA256
+```
+
+`backup` never modifies or deletes the intermediate offline copy; keep
+`PRIVATE_ACQUIRE_DIR` private (`0700`) and remove the intermediate copy only
+after verification succeeds if you do not need to retain it.
+
+The router's optional `router_sends` table must contain its draft primary key
+and delivery fields. Legacy copies without the later `status` column are accepted.
+The command syncs the directory and its parent and verifies the finished backup
+against the source digest before issuing a receipt. If the filesystem cannot
+sync directories, the command fails without a receipt.
+
+Safety boundaries:
+
+- **No overwrite or destructive cleanup (explicit completion protocol):**
+  Existing directories and files are refused; no files or directories are
+  renamed, unlinked, hard-linked or recursively deleted. A backup is complete
+  only when `backup` exits successfully and returns a receipt with `sha256`
+  (recorded separately by the operator). Failures before the final manifest
+  write/sync phase retain incomplete output in the new directory without
+  `manifest.json`. Because failed outputs are never unlinked or renamed, an
+  I/O, sync or final directory-check failure during manifest writing/syncing
+  may leave a partial or unsynced `manifest.json` on disk without a success
+  receipt; treat any failed backup command as incomplete and never accept a
+  directory solely because `manifest.json` exists without a returned receipt
+  and `verify --sha256`.
+- **Private, pinned input and live-path guards:** Source and backup files must
+  reside in a user-owned private directory (`0700`/`0500`, no group/other
+  permissions) with private file permissions (`0600`/`0400`, no group/other
+  permissions). Inputs are resolved once with `realpathSync.native`, pinned
+  with `O_NOFOLLOW` file and parent-directory descriptors, and re-verified for stable inode, parent
+  directory, permissions, absence of sidecars and content hash through capture
+  and verification. Paths and inodes are checked against
+  `~/.config/agent-manager/registry.db`, the exact `AM_REGISTRY` path
+  (including trailing whitespace), case-variant aliases, hard links
+  (`nlink > 1`), symlinks and `-wal`/`-shm`/`-journal` sidecar names.
+- **Fail-closed journal and integrity checks:** Only clean rollback-journal
+  single-file databases (SQLite header format 1 with zero `-wal`, `-shm` or
+  `-journal` sidecars) are accepted; all WAL-mode sources and all sidecar files
+  are refused before opening SQLite. Only single-machine registries are
+  supported; persistent or machine-scoped registries (including case-variant
+  `agents.machine` columns, `hub_*` tables and `relay_peer_delivery`) are refused. Verification checks
+  the caller-supplied SHA-256, `PRAGMA integrity_check`,
+  `PRAGMA foreign_key_check`, required durable `Registry` tables and columns
+  (including primary keys, rowid `INTEGER PRIMARY KEY` semantics on
+  generated-ID tables, unique constraints with `BINARY` ascending keys, and
+  foreign keys), non-empty `agents`/`workstreams` IDs, and exact definitions,
+  predicates, `BINARY` key collations and ascending sort order (via
+  `PRAGMA index_xinfo`) for five validated indexes: `agents_external`,
+  `agents_product_session`, `agents_pane`, `peer_exchanges_idempotency` and
+  `notification_deliveries_active_key`. Other non-unique indexes, general
+  column types/nullability and application-level business-rule relationships
+  are not checked; passing verification confirms structural backup integrity
+  only and does not establish operational readiness.
+
 ## Share a result with the phone
 
 Start the reporter with `--share-results` only on a machine from which
