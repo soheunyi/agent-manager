@@ -1,0 +1,160 @@
+// Optional accounting for a local coordinator and the relay authority sharing one ledger.
+// No reporter, phone or device is allowed to create or release a local reservation.
+import type { DatabaseSync } from "node:sqlite";
+import { paneName, uniqueId } from "../../shared/hubProtocol.ts";
+import { DEFAULT_DISPATCH_CAP } from "./decide.ts";
+import type { DispatchedWorkerRow } from "./slots.ts";
+import type { SlotReservation } from "./placement.ts";
+import { createRelayAuthority } from "./relayAuthority.ts";
+import { heldDispatchStates, type ApprovalContext } from "./remoteAuthority.ts";
+import type { CurrentApproval } from "./remotePolicy.ts";
+
+type LocalSnapshot = {
+  workstream: string;
+  received: number;
+  workers: readonly Pick<DispatchedWorkerRow, "workstream_id" | "agent_id" | "closed_at">[];
+  reservations: readonly Pick<SlotReservation, "workstreamId" | "pane" | "agentId" | "status">[];
+};
+type Approval = Omit<CurrentApproval, "owner" | "occupiedByOthers">;
+const uuid = (value: unknown): value is string => typeof value === "string" && uniqueId.test(value);
+
+function localSlots(workstream: string, snapshot: LocalSnapshot | undefined) {
+  if (
+    !snapshot ||
+    snapshot.workstream !== workstream ||
+    !Number.isSafeInteger(snapshot.received) ||
+    !Array.isArray(snapshot.workers) ||
+    !Array.isArray(snapshot.reservations)
+  )
+    return;
+  const age = Date.now() - snapshot.received;
+  if (age < 0 || age >= 45000) return;
+  const agents = new Set<string>(),
+    panes = new Set<string>(),
+    assigned = new Set<string>();
+  for (const row of snapshot.workers) {
+    if (row.workstream_id !== workstream || row.closed_at !== null || !uuid(row.agent_id) || agents.has(row.agent_id))
+      return;
+    agents.add(row.agent_id);
+  }
+  let extra = 0;
+  for (const slot of snapshot.reservations) {
+    if (
+      slot.workstreamId !== workstream ||
+      typeof slot.pane !== "string" ||
+      !paneName.test(slot.pane) ||
+      panes.has(slot.pane) ||
+      !["busy", "failed_occupied"].includes(slot.status)
+    )
+      return;
+    panes.add(slot.pane);
+    if (slot.agentId === null) {
+      extra++;
+      continue;
+    }
+    if (!uuid(slot.agentId) || assigned.has(slot.agentId)) return;
+    assigned.add(slot.agentId);
+    if (!agents.has(slot.agentId)) extra++;
+  }
+  return { agents, assigned, extra };
+}
+
+export function createSharedDispatchPool(
+  db: DatabaseSync,
+  approval: (context: ApprovalContext, digest: string) => Approval | undefined,
+  observe: (workstream: string) => LocalSnapshot | undefined,
+) {
+  db.exec(`CREATE TABLE IF NOT EXISTS dispatch_local_slots (
+    id TEXT PRIMARY KEY, workstream TEXT NOT NULL, agent TEXT, released INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS dispatch_local_agent ON dispatch_local_slots(agent)
+    WHERE agent IS NOT NULL AND released=0;
+  CREATE INDEX IF NOT EXISTS dispatch_local_active ON dispatch_local_slots(workstream) WHERE released=0;`);
+
+  // Called under the same SQLite writer lock as the reservation or transition.
+  // Exclude only the remote operation being rechecked at claim and begin.
+  function occupied(workstream: string, rechecking: string | null) {
+    const slots = localSlots(workstream, observe(workstream));
+    if (!slots) return;
+    const holds = db
+      .prepare("SELECT agent FROM dispatch_local_slots WHERE workstream=? AND released=0")
+      .all(workstream);
+    let local = slots.agents.size + slots.extra;
+    for (const { agent } of holds) {
+      if (typeof agent !== "string" || (!slots.agents.has(agent) && !slots.assigned.has(agent))) local++;
+    }
+    const remote = db
+      .prepare(
+        `SELECT count(*) AS n FROM dispatch_operations
+      WHERE workstream=? AND state IN ${heldDispatchStates} AND id IS NOT ?`,
+      )
+      .get(workstream, rechecking);
+    return local + Number(remote!.n);
+  }
+
+  const authority = createRelayAuthority(db, (context, digest) => {
+    const approved = approval(context, digest);
+    if (!approved) return;
+    const count = occupied(context.workstream, context.task.id);
+    if (count !== undefined) return { ...approved, occupiedByOthers: count };
+  });
+
+  function write<T>(workstream: string, id: string, fn: () => T): T {
+    if (!uuid(workstream) || !uuid(id)) throw new Error("Expected workstream and reservation UUIDs");
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = fn();
+      db.exec("COMMIT");
+      return result;
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  // Only a newly committed hold permits a new local split. A retry or lost
+  // reply never authorizes a second effect, even after release.
+  function reserveLocal(workstream: string, id: string) {
+    return write(workstream, id, () => {
+      if (db.prepare("SELECT 1 FROM dispatch_local_slots WHERE id=?").get(id)) return false;
+      const used = occupied(workstream, null);
+      if (used === undefined || used >= DEFAULT_DISPATCH_CAP) return false;
+      db.prepare("INSERT INTO dispatch_local_slots(id,workstream) VALUES(?,?)").run(id, workstream);
+      return true;
+    });
+  }
+
+  // The trusted coordinator supplies the exact agent from its successful assignment.
+  // Until bound, count both the hold and any observed worker conservatively.
+  function bindLocal(workstream: string, id: string, agent: string) {
+    return write(workstream, id, () => {
+      if (!uuid(agent) || !localSlots(workstream, observe(workstream))?.agents.has(agent)) return false;
+      return (
+        db
+          .prepare(
+            `UPDATE dispatch_local_slots SET agent=?
+        WHERE id=? AND workstream=? AND released=0 AND (agent IS NULL OR agent=?)`,
+          )
+          .run(agent, id, workstream, agent).changes === 1
+      );
+    });
+  }
+
+  function releaseLocal(workstream: string, id: string, proof: "confirmed-stopped" | "confirmed-no-effect") {
+    return write(workstream, id, () => {
+      if (proof !== "confirmed-stopped" && proof !== "confirmed-no-effect") return false;
+      const hold = db
+        .prepare("SELECT agent FROM dispatch_local_slots WHERE id=? AND workstream=? AND released=0")
+        .get(id, workstream);
+      if (!hold) return false;
+      if (typeof hold.agent === "string") {
+        const slots = localSlots(workstream, observe(workstream));
+        if (proof !== "confirmed-stopped" || !slots || slots.agents.has(hold.agent) || slots.assigned.has(hold.agent))
+          return false;
+      }
+      db.prepare("UPDATE dispatch_local_slots SET released=1 WHERE id=?").run(id);
+      return true;
+    });
+  }
+  return { authority, reserveLocal, bindLocal, releaseLocal };
+}

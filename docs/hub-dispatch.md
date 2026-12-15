@@ -81,4 +81,14 @@ Each operation uses HTTPS on port 8443 and verifies the certificate for that nam
 
 Run `npm test -- test/hub-dispatch-transport.test.ts` with OpenSSL on the laptop. The test creates a temporary certificate for a loopback server and uses only synthetic grants and a fake executor. No phone or reporter token can replace the dispatch credential.
 
-A live rollout still needs reviewed approval storage, enrollment, current local and remote slot accounting, verification on the private network and an authorized local executor.
+## Shared worker limit rehearsal
+
+The optional `createSharedDispatchPool` adapter coordinates new local slots with the remote authority on a single disposable ownership database. It adds a local reservation table and indexes there. Existing startup paths never open this adapter. Do not point the rehearsal at a live registry or ownership database.
+
+Supply trusted local observations of the open `dispatchedWorkers(workstream)` rows and the coordinator's `reservations(workstream)` with the original hub receipt time. A partial or unavailable reader must return `undefined`. Observations at least 45 seconds old, future timestamps and mismatched workstreams block admission. A registered worker and a reservation with the same stable agent ID consume one slot. An unassigned or failed occupied pane also counts. A missed heartbeat cannot free a durable reservation.
+
+Use the returned authority for every remote operation. Before a new local pane is allocated, call `reserveLocal` with the workstream UUID and a fresh local operation UUID. Only a true result grants a new slot. A replay cannot authorize another start. A capacity reservation alone grants no task permission or checkout ownership. After the local assignment is visible, bind the reservation to its verified agent ID with `bindLocal`. Until binding, a visible worker and its pending reservation can temporarily consume two slots. Keep a reservation through any ambiguous failure. Call `releaseLocal` only after confirming the worker stopped or a start had no effect. A bound worker must also disappear from the current open rows and coordinator reservations before release.
+
+Both sides count under the same writer lock. Pending, started and uncertain remote operations count even when the runner is offline. Claims and starts recheck the total without counting their own reservation twice. Run `npm test -- test/hub-dispatch-capacity.test.ts` on the laptop for the two-connection rehearsal.
+
+A live rollout still needs reviewed approval storage, enrollment, wiring every new local allocation into this admission path, reliable local inventory and reconciliation, verification on the private network and an authorized local executor.
