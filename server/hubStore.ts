@@ -151,14 +151,25 @@ export class HubStore {
         this.db.prepare("PRAGMA database_list").all().some(row => row.file !== "")) {
       throw new Error("Expected a disposable device store and valid machine");
     }
-    return this.write(() => {
-      const device = this.db.prepare("SELECT machine,digest,received,agents FROM devices WHERE machine=?")
-        .get(machine) as (Device & { digest: string }) | undefined;
-      if (!device) throw new Error("Machine is not enrolled");
-      return applyMachineReport(registry, {
-        machine: device.machine, enrollment: hash("registry:" + device.digest),
-        received: device.received, agents: this.agents(device.agents),
-      });
+    return this.write(() => this.copyReceipt(registry, machine));
+  }
+
+  // Explicit offline export only. A single SELECT sees one committed device
+  // row. No BEGIN IMMEDIATE, writes, attached grants or ownership state.
+  syncOfflineSnapshot(registry: DatabaseSync, machine: string) {
+    if (this.db.isTransaction || typeof machine !== "string" || !machineName.test(machine)) {
+      throw new Error("Expected committed device store and valid machine");
+    }
+    return this.copyReceipt(registry, machine);
+  }
+
+  private copyReceipt(registry: DatabaseSync, machine: string) {
+    const device = this.db.prepare("SELECT machine,digest,received,agents FROM devices WHERE machine=?")
+      .get(machine) as (Device & { digest: string }) | undefined;
+    if (!device) throw new Error("Machine is not enrolled");
+    return applyMachineReport(registry, {
+      machine: device.machine, enrollment: hash("registry:" + device.digest),
+      received: device.received, agents: this.agents(device.agents),
     });
   }
 

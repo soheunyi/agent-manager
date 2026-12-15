@@ -90,6 +90,39 @@ export function migrateMemory(db: DatabaseSync, machine: string) {
   }
 }
 
+// Shared by the rollback-only rehearsal and the offline generation writer.
+// Both use a private memory database. Never install indexes on a live handle.
+export function installMachineIndexesMemory(db: DatabaseSync) {
+  assertDisposable(db);
+  if (!db.isTransaction) throw new Error("Missing machine transaction");
+  const local = verifiedOrigin(db);
+  db.exec(`
+    ALTER TABLE agents ADD COLUMN machine TEXT;
+    UPDATE agents SET machine = (SELECT machine FROM hub_agent_keys WHERE agent_id = agents.id);
+  `);
+  if (db.prepare("SELECT 1 FROM agents WHERE machine IS NOT ?").get(local)) {
+    throw new Error("Incomplete machine mapping");
+  }
+  db.exec(`
+    DROP INDEX agents_external;
+    DROP INDEX agents_product_session;
+    DROP INDEX agents_pane;
+    CREATE INDEX agents_pane ON agents(machine, source, pane_id) WHERE ended_at IS NULL;
+    CREATE UNIQUE INDEX agents_external ON agents(machine, source, external_id)
+      WHERE external_id IS NOT NULL;
+    CREATE UNIQUE INDEX agents_product_session ON agents(machine, product, agent_session)
+      WHERE product IS NOT NULL AND agent_session IS NOT NULL;
+    CREATE TRIGGER require_machine_insert BEFORE INSERT ON agents
+      WHEN NEW.machine IS NULL OR NEW.machine = '' BEGIN SELECT RAISE(ABORT, 'Missing machine'); END;
+    CREATE TRIGGER require_machine_update BEFORE UPDATE OF machine ON agents
+      WHEN NEW.machine IS NULL OR NEW.machine = '' BEGIN SELECT RAISE(ABORT, 'Missing machine'); END;
+  `);
+  db.exec(`CREATE TABLE hub_report_cursors (
+    machine TEXT PRIMARY KEY, enrollment TEXT NOT NULL, received INTEGER NOT NULL, fingerprint TEXT NOT NULL
+  )`);
+  return local;
+}
+
 // A key map by itself cannot prove that the registry can store identical
 // native IDs on separate hosts. Exercise the actual indexes, then roll back
 // all schema and fixture writes before the caller can use the registry again.
@@ -97,32 +130,7 @@ export function withMachineRegistry<T>(db: DatabaseSync, run: (local: string) =>
   assertDisposable(db);
   db.exec("SAVEPOINT scoped_indexes");
   try {
-    const local = verifiedOrigin(db);
-    db.exec(`
-      ALTER TABLE agents ADD COLUMN machine TEXT;
-      UPDATE agents SET machine = (SELECT machine FROM hub_agent_keys WHERE agent_id = agents.id);
-    `);
-    if (db.prepare("SELECT 1 FROM agents WHERE machine IS NOT ?").get(local)) {
-      throw new Error("Incomplete machine mapping");
-    }
-    db.exec(`
-      DROP INDEX agents_external;
-      DROP INDEX agents_product_session;
-      DROP INDEX agents_pane;
-      CREATE INDEX agents_pane ON agents(machine, source, pane_id) WHERE ended_at IS NULL;
-      CREATE UNIQUE INDEX agents_external ON agents(machine, source, external_id)
-        WHERE external_id IS NOT NULL;
-      CREATE UNIQUE INDEX agents_product_session ON agents(machine, product, agent_session)
-        WHERE product IS NOT NULL AND agent_session IS NOT NULL;
-      CREATE TRIGGER require_machine_insert BEFORE INSERT ON agents
-        WHEN NEW.machine IS NULL OR NEW.machine = '' BEGIN SELECT RAISE(ABORT, 'Missing machine'); END;
-      CREATE TRIGGER require_machine_update BEFORE UPDATE OF machine ON agents
-        WHEN NEW.machine IS NULL OR NEW.machine = '' BEGIN SELECT RAISE(ABORT, 'Missing machine'); END;
-    `);
-
-    db.exec(`CREATE TABLE hub_report_cursors (
-      machine TEXT PRIMARY KEY, enrollment TEXT NOT NULL, received INTEGER NOT NULL, fingerprint TEXT NOT NULL
-    )`);
+    const local = installMachineIndexesMemory(db);
     return withReportScope(db, () => run(local));
   } finally {
     db.exec("ROLLBACK TO scoped_indexes; RELEASE scoped_indexes");
