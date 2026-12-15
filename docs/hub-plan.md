@@ -105,7 +105,7 @@ node scripts/hub-relay-snapshot.ts /path/to/worktree
 
 The JSON report gives the base commit, local snapshot commit, proposed relay ref, changed paths, and paths skipped by the snapshot helper. The helper takes file contents from disk and keeps the original staging area, branch, and worktree intact. It omits Git-ignored untracked files, common private paths, and new files larger than 50 MB. The shared sender and receiver filter covers known transcript and session directories, Agent Manager’s private state, and credential files including `.git-credentials` and `.npmrc`. Both sides also exclude `.envrc`, `.pgpass`, Docker and Kubernetes credentials, `.gnupg`, `credentials.json` and common key stores. The build directories `dist` and `dist-fixture` are excluded at the root. Project files such as `.claude/launch.json` and `src/dist/parser.ts` remain eligible. Review the changed files and the skipped list before transfer, especially when project-specific filenames can contain sensitive data.
 
-For an agent handoff, the sender can add a short checkpoint to that same report. Save a private JSON file outside the worktree with the task, completed work and next step.
+For an agent handoff, the sender can add a short checkpoint to that same report. Save a private JSON file outside the worktree with the task, completed work and next step. Include relevant findings, evidence, unresolved decisions and constraints in optional string fields named `findings`, `evidence`, `decisions` and `constraints`.
 
 ```json
 {
@@ -122,6 +122,8 @@ node scripts/hub-relay-snapshot.ts --handoff "$source_worktree" < "$checkpoint" 
 ```
 
 Send that report over the private connection and use it for the ownership and checkout commands below. After acceptance, give the receiving agent the report's `handoff`, `changed` and `skipped` fields. The note comes from the sender and does not grant editing ownership.
+
+A new handoff includes a SHA-256 digest binding its note, Git revision, base, ref and file lists. Use matching reviewed helpers throughout a transfer. The hub records the digest at begin and checks the checkout receipt against it on acceptance. For a bound Codex transfer, [confirm the receiving chat](../plugin/skills/relay/references/transfer.md#confirm-the-receiving-codex-thread) through the native channel after acceptance, before editing. The operator ledger stores checksums, a challenge and confirmation time. It does not store the note, private checkout path or proof of ongoing liveness. A failed confirmation leaves ownership unchanged. Older receipts have no recorded confirmation.
 
 Before pushing, check the reported base on the receiving machine. A push to a repository missing the base can transfer earlier commits outside the reviewed snapshot.
 

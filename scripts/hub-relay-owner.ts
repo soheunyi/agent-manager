@@ -1,5 +1,7 @@
 // Run by the local hub operator. Device tokens and phone clients cannot perform these transitions.
-import { lstatSync, mkdirSync, readFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { checksum, privateJson, verifyCheckpoint } from "../server/relayCheckpoint.ts";
+import { lstatSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -14,7 +16,8 @@ type Transfer = {
 };
 
 function receipt(file: string, transferId?: string) {
-  const { revision, relayRef, checkout, transferId: receivedId } = JSON.parse(readFileSync(file, "utf8"));
+  const raw = privateJson(file) as Record<string, unknown>;
+  const { revision, relayRef, checkout, transferId: receivedId } = raw;
   if (typeof revision !== "string" || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(revision) ||
       typeof relayRef !== "string" || !relayRef.startsWith("refs/relay/") || relayRef.length <= 11) {
     throw new Error("Expected a relay snapshot or checkout receipt.");
@@ -22,7 +25,10 @@ function receipt(file: string, transferId?: string) {
   if (transferId !== undefined && (receivedId !== transferId || typeof checkout !== "string" || !checkout.startsWith("/"))) {
     throw new Error("Expected the receiving checkout receipt.");
   }
-  return { revision, relayRef };
+  const digest = transferId === undefined ? verifyCheckpoint(raw) : raw.checkpointSha256;
+  if (digest !== undefined && (typeof digest !== "string" || !/^[a-f0-9]{64}$/.test(digest)))
+    throw new Error("Expected a checkpoint checksum");
+  return { revision, relayRef, digest, location: typeof checkout === "string" ? checksum(checkout) : undefined };
 }
 
 // Low-level ledger operations for isolated callers. The CLI supplies the report
@@ -39,6 +45,11 @@ function runCommand(db: DatabaseSync, args: string[], checkChat: ((machine: stri
     PRAGMA foreign_keys=ON;
   `);
   setupRelayChats(db, "main");
+  db.exec(`CREATE TABLE IF NOT EXISTS relay_checkpoints(
+    transfer_id TEXT PRIMARY KEY REFERENCES transfers(id), digest TEXT NOT NULL,
+    location TEXT, challenge TEXT UNIQUE, confirmed_at INTEGER
+  )`);
+  const checkpoint = (id: string) => db.prepare("SELECT * FROM relay_checkpoints WHERE transfer_id=?").get(id);
   const activeChat = (idea: string) => db.prepare("SELECT * FROM active_relay_chats WHERE idea=?").get(idea) as RelayChat | undefined;
   const getOwner = () => db.prepare("SELECT * FROM owners WHERE worktree=?").get(worktree) as Owner | undefined;
   const pending = () => db.prepare("SELECT * FROM transfers WHERE worktree=? AND state='pending'").get(worktree) as Transfer | undefined;
@@ -71,17 +82,19 @@ function runCommand(db: DatabaseSync, args: string[], checkChat: ((machine: stri
           !source || !machineName.test(source) || !destination || !machineName.test(destination) || source === destination || !report) {
         throw new Error("Expected begin WORKTREE TRANSFER GENERATION SOURCE DESTINATION REPORT.");
       }
-      const { revision, relayRef } = receipt(report);
+      const { revision, relayRef, digest } = receipt(report);
       transfer = db.prepare("SELECT * FROM transfers WHERE id=?").get(id) as Transfer | undefined;
       if (transfer) {
         if (transfer.worktree !== worktree || transfer.source !== source || transfer.destination !== destination ||
-            String(transfer.generation) !== generation || transfer.revision !== revision || transfer.relayRef !== relayRef) {
+            String(transfer.generation) !== generation || transfer.revision !== revision || transfer.relayRef !== relayRef ||
+            checkpoint(id)?.digest !== digest) {
           throw new Error("Transfer ID already used for another handoff.");
         }
       } else {
         if (owner.owner !== source || String(owner.generation) !== generation || pending()) throw new Error("Stale or pending handoff.");
         db.prepare("INSERT INTO transfers VALUES(?,?,?,?,?,?,?,'pending')")
           .run(id, worktree, owner.generation, source, destination, revision, relayRef);
+        if (digest) db.prepare("INSERT INTO relay_checkpoints(transfer_id,digest) VALUES(?,?)").run(id, digest);
       }
       transfer = db.prepare("SELECT * FROM transfers WHERE id=?").get(id) as Transfer;
     } else if (op === "accept" || op === "cancel") {
@@ -94,8 +107,14 @@ function runCommand(db: DatabaseSync, args: string[], checkChat: ((machine: stri
       if (machine !== (op === "accept" ? transfer.destination : transfer.source)) throw new Error("Wrong machine for this handoff.");
       if (op === "accept") {
         if (!file) throw new Error("Expected the receiving checkout receipt.");
-        const { revision, relayRef } = receipt(file, id);
-        if (revision !== transfer.revision || relayRef !== transfer.relayRef) throw new Error("Different checkout receipt.");
+        const { revision, relayRef, digest, location } = receipt(file, id);
+        const saved = checkpoint(id);
+        if (revision !== transfer.revision || relayRef !== transfer.relayRef || digest !== saved?.digest ||
+            (saved && transfer.state === "accepted" && saved.location !== location))
+          throw new Error("Different checkout receipt.");
+        if (saved && transfer.state === "pending")
+          db.prepare("UPDATE relay_checkpoints SET location=?,challenge=? WHERE transfer_id=?")
+            .run(location!, pane?.startsWith("codex-app:") ? randomUUID() : null, id);
       }
       if (op === "accept") {
         const current = activeChat(owner.idea);
@@ -115,15 +134,42 @@ function runCommand(db: DatabaseSync, args: string[], checkChat: ((machine: stri
         db.prepare("UPDATE transfers SET state=? WHERE id=?").run(state, id);
         transfer = { ...transfer, state };
       } else if (transfer.state !== state) throw new Error("Handoff already " + transfer.state + ".");
+    } else if (op === "confirm") {
+      const [id, machine, file] = rest;
+      if (rest.length !== 3 || !id || !uniqueId.test(id) || !machine || !file || pending() || owner.owner !== machine)
+        throw new Error("Expected confirm WORKTREE TRANSFER CURRENT_MACHINE ACK on a stable owner");
+      const chat = activeChat(owner.idea);
+      const saved = checkpoint(id);
+      const accepted = db.prepare(`SELECT revision FROM transfers WHERE id=? AND worktree=? AND destination=?
+        AND state='accepted' AND generation=?`).get(id, worktree, machine, owner.generation - 1);
+      const ack = privateJson(file) as Record<string, unknown>;
+      if (!accepted || !saved?.challenge || !chat || chat.binding !== id || chat.worktree !== worktree ||
+          chat.machine !== machine || ack?.chat !== chat.pane || ack.transferId !== id ||
+          ack.challenge !== saved.challenge || ack.revision !== accepted.revision ||
+          ack.checkpointSha256 !== saved.digest || ack.checkoutSha256 !== saved.location)
+        throw new Error("Acknowledgment does not match the current receiving chat and checkout");
+      if (saved.confirmed_at === null) {
+        if (!checkChat) throw new Error("Acknowledgment requires the operator CLI");
+        checkChat(machine, chat.pane);
+        db.prepare("UPDATE relay_checkpoints SET confirmed_at=? WHERE transfer_id=?").run(Date.now(), id);
+      }
     } else if (op !== "status" || rest.length) {
-      throw new Error("Expected register, bind, status, begin, accept or cancel.");
+      throw new Error("Expected register, bind, status, begin, accept, confirm or cancel.");
     }
     owner = getOwner()!;
     const inFlight = pending();
     const chat = activeChat(owner.idea);
     const chatHistory = db.prepare("SELECT machine,pane,MAX(seq) AS last_link FROM relay_chat_links WHERE idea=? GROUP BY machine,pane ORDER BY last_link DESC")
       .all(owner.idea).map(({ machine, pane }) => ({ machine, pane }));
-    const result = { ...owner, activeChat: chat ?? null, chatHistory, writableMachine: inFlight ? null : owner.owner, pending: inFlight ?? null, ...(transfer && { transfer }) };
+    // A cancellation also advances the generation. Never present an earlier
+    // acknowledgment as evidence for a later generation or another worktree.
+    const confirmation = !inFlight && chat?.worktree === worktree && chat.machine === owner.owner
+      ? db.prepare(`SELECT c.transfer_id AS transferId,c.digest AS checkpointSha256,c.challenge,
+          c.confirmed_at AS confirmedAt FROM relay_checkpoints c JOIN transfers t ON t.id=c.transfer_id
+          WHERE t.state='accepted' AND t.id=? AND t.worktree=? AND t.destination=? AND t.generation=?
+            AND c.challenge IS NOT NULL`).get(chat.binding, worktree, owner.owner, owner.generation - 1)
+      : undefined;
+    const result = { ...owner, ...(confirmation && { confirmation }), activeChat: chat ?? null, chatHistory, writableMachine: inFlight ? null : owner.owner, pending: inFlight ?? null, ...(transfer && { transfer }) };
     db.exec("COMMIT");
     return result;
   } catch (error) {
@@ -151,9 +197,9 @@ if (import.meta.main) {
           blockers = receivingChatBlockers(reports, machine, pane);
         } catch {
           // JSON errors can contain private portions of a device report.
-          throw new Error("Relay stays pending. Cannot verify the destination report.");
+          throw new Error("Cannot verify the destination report.");
         }
-        if (blockers.length) throw new Error("Relay stays pending. " + blockers.join(", "));
+        if (blockers.length) throw new Error((process.argv[2] === "confirm" ? "Acknowledgment unverified. " : "Relay stays pending. ") + blockers.join(", "));
       });
       console.log(JSON.stringify(result, null, 2));
     } finally {

@@ -4,6 +4,7 @@ import { existsSync, linkSync, lstatSync, mkdtempSync, readFileSync, realpathSyn
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
+import { checkpointDigest, checksum, handoffFields, privateJson, verifyCheckpoint } from "../server/relayCheckpoint.ts";
 import { uniqueId } from "../shared/hubProtocol.ts";
 
 const maxNewFile = 50_000_000;
@@ -200,6 +201,7 @@ export function receiveRelaySnapshot(cwd: string, manifest: unknown, destination
   if (transferId !== undefined && !uniqueId.test(transferId)) throw new Error("Expected a transfer UUID.");
   const git = gitAt(cwd);
   verifyRelayReport(git, manifest);
+  const checkpointSha256 = verifyCheckpoint(manifest);
   const { revision, relayRef } = manifest;
   const checkout = resolve(destination);
   const local = gitAt(checkout);
@@ -227,7 +229,7 @@ export function receiveRelaySnapshot(cwd: string, manifest: unknown, destination
   const marker = join(worktree.real, "am-relay-receipt");
   const binding = JSON.stringify({
     transferId: transferId ?? null, revision, relayRef, base: manifest.base,
-    checkout: identity(checkout), common: identity(dir(local, "--git-common-dir")), worktree,
+    checkpointSha256, checkout: identity(checkout), common: identity(dir(local, "--git-common-dir")), worktree,
   });
   // Save a private, provisional binding before cleanliness checks. A retry
   // can finish validation, but only a verified checkout gets a final receipt.
@@ -259,31 +261,39 @@ export function receiveRelaySnapshot(cwd: string, manifest: unknown, destination
     linkSync(pending, marker); // Publish atomically without overwriting a concurrent recovery.
     unlinkSync(pending);
   }
-  return { checkout, revision, relayRef, ...(transferId && { transferId }) };
+  return { checkout: checkpointSha256 ? realpathSync(checkout) : checkout, revision, relayRef, ...(transferId && { transferId }), ...(checkpointSha256 && { checkpointSha256 }) };
 }
 
-function readHandoff() {
-  const value = JSON.parse(readFileSync(0, "utf8"));
-  function field(name: "task" | "done" | "next"): string {
-    const text: unknown = value?.[name];
-    if (typeof text !== "string" || !text.trim()) throw new Error("Expected nonempty handoff field: " + name);
-    return text;
-  }
-  return { task: field("task"), done: field("done"), next: field("next") };
+// Run from the new Codex thread after acceptance and before its first edit.
+// Reuse the recovery checks for the original marker, directory and clean tree.
+function acknowledge(file: string, transferId: string, challenge: string) {
+  const thread = process.env.CODEX_THREAD_ID;
+  if (!thread || !uniqueId.test(thread) || !uniqueId.test(transferId) || !uniqueId.test(challenge))
+    throw new Error("Expected the receiving Codex thread, transfer and challenge");
+  const report = privateJson(file);
+  if (!verifyCheckpoint(report)) throw new Error("A verified checkpoint is required");
+  const cwd = process.cwd();
+  const receipt = receiveRelaySnapshot(cwd, report, cwd, transferId, true);
+  return { transferId, challenge, chat: "codex-app:" + thread, revision: receipt.revision,
+    checkpointSha256: receipt.checkpointSha256, checkoutSha256: checksum(receipt.checkout) };
 }
 
 if (import.meta.main) {
   try {
     const [command, a, b, extra, transferId] = process.argv.slice(2);
-    const usage = "Usage: node scripts/hub-relay-snapshot.ts [--handoff] [worktree] or {receive|recover} REPORT DESTINATION [repository [transfer-uuid]]";
+    const usage = "Usage: node scripts/hub-relay-snapshot.ts [--handoff] [worktree] or {receive|recover} REPORT DESTINATION [repository [transfer-uuid]] or acknowledge REPORT TRANSFER CHALLENGE";
     let result;
-    if (command === "receive" || command === "recover") {
+    if (command === "acknowledge") {
+      if (!a || !b || !extra || process.argv.length !== 6) throw new Error("Expected acknowledge REPORT TRANSFER CHALLENGE");
+      result = acknowledge(a, b, extra);
+    } else if (command === "receive" || command === "recover") {
       if (!a || !b || process.argv.length > 7) throw new Error(usage);
-      result = receiveRelaySnapshot(extra ?? process.cwd(), JSON.parse(readFileSync(a, "utf8")), b, transferId, command === "recover");
+      result = receiveRelaySnapshot(extra ?? process.cwd(), privateJson(a), b, transferId, command === "recover");
     } else if (command === "--handoff") {
       if (b !== undefined) throw new Error(usage);
-      const handoff = readHandoff();
-      result = { ...createRelaySnapshot(a ?? process.cwd()), handoff };
+      const handoff = handoffFields(privateJson(0));
+      const report = { ...createRelaySnapshot(a ?? process.cwd()), handoff };
+      result = { ...report, checkpointSha256: checkpointDigest(report) };
     } else {
       if (a !== undefined) throw new Error(usage);
       result = createRelaySnapshot(command ?? process.cwd());

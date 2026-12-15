@@ -40,10 +40,20 @@ Check the owner, generation, active chat and any pending transfer before proceed
 node scripts/hub-relay-owner.ts status "$worktree_id"
 ```
 
-The checkpoint is JSON with three nonempty strings. A concrete example follows.
+The checkpoint requires three nonempty JSON strings, `task`, `done` and `next`.
+Use separate nonempty strings for relevant `findings`, `evidence`, `decisions`
+and `constraints`. Omit unused fields. Other input keys are discarded.
 
 ```json
-{"task":"Fix the import retry","done":"The duplicate row reproduces. The failing fixture is in test/retry.ts.","next":"Make the insert idempotent and rerun the fixture. Do not publish."}
+{
+  "task": "Fix the import retry",
+  "done": "Reproduced a duplicate row",
+  "next": "Make the insert idempotent and rerun the fixture",
+  "findings": "Only retries duplicate rows",
+  "evidence": "test/retry.ts",
+  "decisions": "The unique key is undecided",
+  "constraints": "Do not publish"
+}
 ```
 
 Once the sender has stopped, capture the checkpoint and working files together.
@@ -52,7 +62,9 @@ Once the sender has stopped, capture the checkpoint and working files together.
 node scripts/hub-relay-snapshot.ts --handoff "$source_checkout" < "$checkpoint" > "$report"
 ```
 
-Check the exact base, revision, relay ref, changed paths and skipped list. Review eligibility and sensitive content before transmitting anything. Ignore rules and path filters cannot recognize every secret. If a skipped file is essential, resolve the gap first. Do not copy credentials, transcripts, dependencies or the original staging area. A detached checkout gets a fresh relay ref. Keep the same report on retries.
+Retain the original `checkpointSha256` separately. Check it against the
+receiving receipt and the hub confirmation. It covers the checkpoint, base,
+revision, relay ref and both path lists. Check the exact base, revision, relay ref, changed paths and skipped list. Review eligibility and sensitive content before transmitting anything. Ignore rules and path filters cannot recognize every secret. If a skipped file is essential, resolve the gap first. Do not copy credentials, transcripts, dependencies or the original staging area. A detached checkout gets a fresh relay ref. Keep the same report on retries.
 
 ## Transfer and verify
 
@@ -97,7 +109,46 @@ fi
 node scripts/hub-relay-owner.ts status "$worktree_id"
 ```
 
-8. Require no pending move, the intended writable machine, the expected advanced generation and the right chat binding. Only then resume the destination with the verified checkout and checkpoint. Read back its host, revision and first result or next action. A message to the old chat, an idle pane or an earlier acceptance is insufficient.
+8. Require no pending move, the intended writable machine, the expected advanced generation and the right chat binding. For a new bound Codex transfer, [confirm the receiving thread](#confirm-the-receiving-codex-thread) before edits. Only then resume the destination with the verified checkout and checkpoint. Read back its host, revision and first result or next action. A message to the old chat, an idle pane or an earlier acceptance is insufficient.
+
+## Confirm the receiving Codex thread
+
+For a new bound Codex handoff, use matching reviewed helpers on both machines.
+After acceptance, check the returned `confirmation` for this transfer against
+the original `checkpointSha256`. The hub supplies a fresh `challenge`.
+Send it and the verified report location to the exact receiving conversation
+over the authorized native channel. Ask that chat to name its machine, current
+revision and first concrete next action, and to run the command below **before
+editing**. Use the absolute path to trusted Agent Manager code outside the
+received repository. This command runs from the root of the received checkout.
+
+```sh
+node "$manager/scripts/hub-relay-snapshot.ts" acknowledge "$report" "$transfer_id" "$challenge"
+```
+
+Check the actual reply came from that Codex thread on the destination and
+matches the checkpoint. Never set or forward `CODEX_THREAD_ID` yourself.
+The command reads it locally, checks the Git receipt and returns a compact
+JSON acknowledgment. The challenge correlates a reply with this acceptance.
+It is not a signature or a substitute for authenticating the conversation.
+Check the next action against the user's constraints. Save only the returned
+JSON in a new private file on the hub, outside the checkout.
+
+```sh
+node scripts/hub-relay-owner.ts confirm "$worktree_id" "$transfer_id" "$destination" "$ack"
+node scripts/hub-relay-owner.ts status "$worktree_id"
+```
+
+Require a recorded `confirmedAt`, the same transfer ID, current generation,
+writable destination and active chat, and no pending handoff. Then let the
+receiver continue and check its first progress. Historical confirmation never
+establishes current liveness. If confirmation fails after acceptance, ownership
+is already on the destination. Keep the sender paused. Read status before
+retrying with the same acknowledgment. Do not cancel an accepted transfer or
+reset a dirty checkout to reproduce the receipt. A new transfer, even one
+later cancelled, invalidates the old confirmation. For a legacy or non-Codex
+handoff without this protocol, independently verify actual receiver progress
+and the current ownership record. Never infer acknowledgment from a poll.
 
 ## Select a receiving thread
 
