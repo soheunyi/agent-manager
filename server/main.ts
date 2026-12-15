@@ -51,8 +51,6 @@ import {
   splitTargetPane,
   paneLayout,
   resizePane,
-  sendPaneKeys,
-  sendPaneText,
   waitForAgentReady,
   startAgent,
 } from "./herdr.ts";
@@ -252,8 +250,6 @@ const dispatchRuntime = createDispatchRuntime({
     readWorkerScreen: (paneId, sock) => readWorkerScreen(paneId, sock ?? HERDR_SOCKET),
     readWorkerScreenAnsi: (paneId, sock) => readWorkerScreenAnsi(paneId, sock ?? HERDR_SOCKET),
     readAgent: (paneId, lines, sock) => readAgent(paneId, lines, sock ?? HERDR_SOCKET),
-    sendPaneText: (paneId, text, sock) => sendPaneText(paneId, text, sock ?? HERDR_SOCKET),
-    sendPaneKeys: (paneId, keys, sock) => sendPaneKeys(paneId, keys, sock ?? HERDR_SOCKET),
   },
   getSnapshot: () => snapshot,
   getTerminalTitles: () => herdrTerminalTitles,

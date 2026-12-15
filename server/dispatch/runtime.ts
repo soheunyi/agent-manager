@@ -28,7 +28,7 @@ import {
   type ResetPaneOptions,
 } from "../herdr.ts";
 import { mainWorkspace } from "../open.ts";
-import { effortArgs, workerContextArgs } from "../roleDefaults.ts";
+import { workerContextArgs } from "../roleDefaults.ts";
 import { assessIdleWorker, composerInputLines, composerState, type PaneRejection } from "../workerReadiness.ts";
 import { RegistryError, type Registry } from "../registry.ts";
 import { herdrProduct, livePaneOf } from "../snapshot.ts";
@@ -38,7 +38,6 @@ import {
   PaneRejectedError,
   SESSION_ROTATE_SKEW_MS,
   WORKERS_TAB_LABEL,
-  buildHandoff,
   findFollowUpSlot,
   isSlotAvailable,
   normalizeFollowUp,
@@ -47,7 +46,6 @@ import {
   stoppedRestoreTarget,
   tokenizeLaunchArgs,
   waitingMessagesReason,
-  workerLaunchArgs,
   type DispatchDecision,
   type DispatchRequest,
   type DispatchSlot,
@@ -59,7 +57,6 @@ import { DispatchQueue } from "./queue.ts";
 import {
   splitWorkerPaneInTab,
   startWorkerWithRetries,
-  workerNameForLabel,
   type DispatchExecutor,
   type DispatchRunResult,
   type DrainResult,
@@ -88,8 +85,6 @@ export interface DispatchRuntimeHerdr extends HerdrTabOps {
   /** Visible screen with ANSI styling, to tell a dim suggestion from a typed draft. */
   readWorkerScreenAnsi?: (paneId: string, socketPath?: string) => Promise<string>;
   readAgent: (paneId: string, lines: number, socketPath?: string) => Promise<string>;
-  sendPaneText?: (paneId: string, text: string, socketPath?: string) => Promise<void>;
-  sendPaneKeys?: (paneId: string, keys: string[], socketPath?: string) => Promise<void>;
 }
 
 // Legacy snapshot projects are local. A machine-scoped view needs a
@@ -532,193 +527,6 @@ export class DispatchRuntime {
       },
       verifyRestore: (restore, idea) => this.verifyRestore(restore, idea),
       verifyOccupant: (input) => this.verifyLiveOccupant(input),
-
-      clearSession: async (input) => {
-        if (!this.deps.herdr.sendPaneText || !this.deps.herdr.sendPaneKeys) return { cleared: false };
-        const dr = this.getDispatchReg();
-        const previousIds = new Set<string>();
-        if (input.agentId) previousIds.add(input.agentId);
-        const liveRowId = this.deps.registry.liveByPane(input.paneId)?.id;
-        if (liveRowId) previousIds.add(liveRowId);
-        for (const a of this.deps.getSnapshot().agents) {
-          if (!a.stopped && livePaneOf(a) === input.paneId && a.id) previousIds.add(a.id);
-        }
-
-        // Preserve summary/diffStat from caller, cached turn-end, or live pane BEFORE clearing/restarting.
-        const follow = normalizeFollowUp(input.followUp);
-        const cached = input.agentId ? this.summariesByAgent.get(input.agentId) : undefined;
-        const preAgent = input.agentId ? this.deps.getSnapshot().agents.find((a) => a.id === input.agentId) : undefined;
-        let summary = follow?.summary ?? input.previousSummary ?? cached?.summary ?? null;
-        if (!summary && input.paneId) {
-          summary = (await this.readWorkerSummary(input.paneId).catch(() => "")) || null;
-        }
-        let diffStat = follow?.diffStat ?? input.previousDiffStat ?? cached?.diffStat ?? null;
-        if (!diffStat && preAgent) {
-          diffStat = (await this.workerDiff(preAgent).catch(() => "")) || null;
-        }
-        const handoff = input.followUp
-          ? buildHandoff({
-              summary,
-              diffStat,
-              fromPane: input.paneId,
-              fromLabel: input.previousLabel ?? follow?.label ?? input.label,
-              fromSession: input.sessionId ?? null,
-              reason: "session cleared between briefs",
-            })
-          : undefined;
-
-        const waitForBoundWorker = async (opts: { expectedOldSessionId?: string | null }) => {
-          const attempts = this.deps.bindAttempts ?? 10;
-          const delayMs = this.deps.bindDelayMs ?? 250;
-          const newAttempts = previousIds.size > 0 ? attempts * 4 : attempts;
-          const liveInPane = (a: AgentView) => !a.stopped && livePaneOf(a) === input.paneId && Boolean(a.id) && a.kind === input.kind;
-          for (let i = 0; i < newAttempts; i++) {
-            await this.deps.refresh();
-            const bound = this.deps.getSnapshot().agents.find((a) => {
-              if (!liveInPane(a) || previousIds.has(a.id)) return false;
-              const sess = a.session?.id ?? a.herdr?.agentSession ?? null;
-              if (opts.expectedOldSessionId && sess && sess === opts.expectedOldSessionId) return false;
-              return true;
-            });
-            if (bound) return bound;
-            if (i + 1 < newAttempts) await sleep(delayMs);
-          }
-          throw new DispatchError(
-            502,
-            "dispatch_bind_failed",
-            `could not verify rotated worker session in ${input.paneId}; no brief was sent`,
-          );
-        };
-
-        const finalizeReplacement = (bound: AgentView) => {
-          const now = this.now();
-          const prevLabel = input.previousLabel ?? follow?.label ?? input.label;
-          const prevRow = dr.dispatchedWorkers(input.workstreamId).find((r) => previousIds.has(r.agent_id));
-          if (summary || diffStat) {
-            this.summariesByAgent.set(bound.id, { summary, diffStat });
-          }
-          for (const oldId of previousIds) {
-            if (oldId !== bound.id) {
-              dr.closeDispatched(oldId, now);
-              dr.closeWorkerRun?.(oldId, "finished", now);
-            }
-          }
-          // Preserve prior worker's dispatch ownership/label until pre-prompt safety checks pass and assign() commits the new brief.
-          dr.markDispatched(bound.id, input.workstreamId, prevRow?.label ?? prevLabel, prevRow?.task ?? prevLabel, now);
-          this.deps.registry.setAgentIdea(bound.id, input.ideaId, "coordinator", now, prevRow?.label ?? prevLabel);
-          return {
-            cleared: true,
-            agentId: bound.id,
-            sessionId: bound.session?.id ?? bound.herdr?.agentSession ?? null,
-            ...(handoff ? { handoff } : {}),
-          };
-        };
-
-        if (input.kind === "claude" || input.kind === "codex") {
-          await this.deps.herdr.sendPaneText(input.paneId, "/clear", this.deps.socketPath);
-          await this.deps.herdr.sendPaneKeys(input.paneId, ["enter"], this.deps.socketPath);
-          const clearDelayMs = this.deps.bindDelayMs ?? 150;
-          const clearAttempts = clearDelayMs > 0 ? 15 : Math.max(this.deps.bindAttempts ?? 4, 4);
-          let confirmedReset = false;
-          let lastReadErr: unknown = null;
-          for (let i = 0; i < clearAttempts; i++) {
-            try {
-              const ag = await this.deps.herdr.getAgent(input.paneId, this.deps.socketPath);
-              lastReadErr = null;
-              const ready = Boolean(ag && ag.interactive_ready !== false && (ag.agent_status === "idle" || ag.agent_status === "done"));
-              const nextSess = ag?.agent_session?.value ?? null;
-              const rotated = Boolean(input.sessionId ? nextSess && nextSess !== input.sessionId : nextSess);
-              if (ready && rotated) {
-                confirmedReset = true;
-                break;
-              }
-            } catch (err) {
-              lastReadErr = err;
-            }
-            if (i + 1 < clearAttempts) await sleep(clearDelayMs);
-          }
-          if (!confirmedReset) {
-            const detail = lastReadErr instanceof Error ? `: ${lastReadErr.message}` : "";
-            throw new DispatchError(
-              502,
-              "clear_session_failed",
-              `${input.kind} in ${input.paneId} did not confirm session reset after /clear${detail}; no brief was sent`,
-            );
-          }
-          const bound = await waitForBoundWorker({ expectedOldSessionId: input.sessionId ?? null });
-          return finalizeReplacement(bound);
-        }
-
-        // agy lacks an in-place /clear command: restart in the same pane cleanly without --conversation/--resume/executable argv.
-        const prevId = input.agentId ?? null;
-        const savedProfile = prevId ? this.deps.registry.workerProfile?.(prevId) : undefined;
-        const profileSource = savedProfile && savedProfile.length > 0 ? savedProfile : input.launchArgs;
-        const parsedProfile = parseLaunchArgs(profileSource);
-        const rawTokens = Array.isArray(profileSource) ? [...profileSource] : [];
-        let modeArg: string | null = null;
-        let effortVal: string | null = null;
-        for (let i = 0; i < rawTokens.length; i++) {
-          const tok = rawTokens[i]!;
-          if (tok === "--mode" && i + 1 < rawTokens.length) modeArg = rawTokens[i + 1]!;
-          else if (tok.startsWith("--mode=")) modeArg = tok.slice("--mode=".length);
-          else if (tok === "--effort" && i + 1 < rawTokens.length) effortVal = rawTokens[i + 1]!;
-          else if (tok.startsWith("--effort=")) effortVal = tok.slice("--effort=".length);
-        }
-        const restartBase = workerLaunchArgs(input.kind, parsedProfile.model ?? input.model ?? null).filter(
-          (a, i, arr) => a !== "--mode" && arr[i - 1] !== "--mode",
-        );
-        const restartProfile = [
-          ...restartBase,
-          "--mode", modeArg || "accept-edits",
-          ...effortArgs(input.kind, effortVal),
-        ];
-        const fallbackProfile = restartProfile.length > 0 ? restartProfile : (input.profileArgs ?? []);
-        const args = [
-          ...fallbackProfile,
-          ...workerContextArgs(input.kind, Boolean(this.deps.trimWorkerContext), this.deps.codexConfigPath),
-        ];
-        const resetOpts: ResetPaneOptions = {
-          onExitAttempt: async () => {
-            await this.verifyWorkerInput(input.paneId);
-          },
-          socketPath: this.deps.socketPath,
-          expectedKind: input.kind,
-          expectedSessionId: input.sessionId ?? null,
-          getPane: this.deps.herdr.getPane ? (p, sock, timeout) => this.deps.herdr.getPane!(p, sock, timeout) : undefined,
-          getAgent: (p, sock, timeout) => this.deps.herdr.getAgent(p, sock, timeout),
-          getPaneProcessInfo: this.deps.herdr.getPaneProcessInfo
-            ? (p, sock, timeout) => this.deps.herdr.getPaneProcessInfo!(p, sock, timeout)
-            : undefined,
-        };
-        if (this.deps.herdr.resetPaneToShell) {
-          await this.deps.herdr.resetPaneToShell(input.paneId, resetOpts);
-        } else {
-          await resetPaneToShell(input.paneId, resetOpts);
-        }
-        for (const oldId of previousIds) {
-          this.deps.registry.recordPaneExit(oldId, input.paneId, this.now());
-        }
-        const name = await startWorkerWithRetries(
-          (n) => this.deps.herdr.startAgent(input.paneId, n, input.kind, args, this.deps.socketPath),
-          workerNameForLabel(input.label, input.paneId),
-          input.paneId,
-        );
-        this.launchArgsByPane.set(input.paneId, args);
-        if (this.deps.herdr.waitForAgentReady) {
-          await this.deps.herdr.waitForAgentReady(input.paneId, input.kind, name);
-        } else {
-          await waitForAgentReady(input.paneId, {
-            expectedKind: input.kind,
-            expectedName: name,
-            socketPath: this.deps.socketPath,
-            timeoutMs: READY_TIMEOUT_MS,
-            pollMs: READY_POLL_MS,
-            getAgent: (target, sock, timeout) => this.deps.herdr.getAgent(target, sock, timeout),
-          });
-        }
-        const bound = await waitForBoundWorker({});
-        return finalizeReplacement(bound);
-      },
 
       startInPane: async (input) => {
         const args = [
