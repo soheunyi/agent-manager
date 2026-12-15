@@ -644,6 +644,21 @@ export class Registry {
 
     const conflicts: string[] = [];
 
+    // Preserve legacy advisory-board seat references without rewriting retired board tables:
+    // never move links off or delete a source agent row that `seats.agent_id` still points to.
+    const seatsTable = db.prepare("select 1 from sqlite_master where type = 'table' and name = 'seats'").get();
+    if (seatsTable) {
+      const seatCols = db.prepare("pragma table_info(seats)").all() as { name: string }[];
+      if (seatCols.some((c) => c.name === "agent_id")) {
+        const seatRef = db.prepare("select count(*) as cnt from seats where agent_id = ?").get(fromId) as { cnt: number };
+        if (seatRef.cnt > 0) {
+          conflicts.push(
+            `legacy seats table still references source agent ${fromId} (${seatRef.cnt} row${seatRef.cnt === 1 ? "" : "s"})`,
+          );
+        }
+      }
+    }
+
     const fromIdea = db
       .prepare(`select idea_id, ${hasIdeaLabel ? "label" : "null as label"} from agent_ideas where agent_id = ?`)
       .get(fromId) as { idea_id: string; label: string | null } | undefined;

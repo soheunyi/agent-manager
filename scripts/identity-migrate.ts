@@ -95,6 +95,7 @@ export interface RowReferences {
   messagesOut: MessageInfo[];
   tasks: TaskInfo[];
   statusEventCount: number;
+  legacySeatCount: number;
   children: ChildInfo[];
   parentId: string | null;
   mainOfWorkstreams: WorkstreamRoleInfo[];
@@ -164,6 +165,7 @@ interface SchemaCaps extends AgentLinkSchemaCaps {
   agentCols: Set<string>;
   hasParentChanges: boolean;
   hasDispatchWorkers: boolean;
+  hasLegacySeats: boolean;
   coordinatorColumn: "coordinator_id" | "orchestrator_id" | null;
   hasIdeaLabel: boolean;
   hasThreadTitle: boolean;
@@ -319,10 +321,12 @@ function inspectSchema(db: DatabaseSync): SchemaCaps {
   }
   const ideaCols = colsOf("agent_ideas");
   const threadCols = colsOf("workstream_threads");
+  const seatCols = colsOf("seats");
   return {
     agentCols,
     hasParentChanges: tableSet.has("parent_changes"),
     hasDispatchWorkers: tableSet.has("dispatch_workers"),
+    hasLegacySeats: seatCols.has("agent_id"),
     coordinatorColumn: wsCols.has("coordinator_id") ? "coordinator_id" : wsCols.has("orchestrator_id") ? "orchestrator_id" : null,
     hasIdeaLabel: ideaCols.has("label"),
     hasThreadTitle: threadCols.has("title"),
@@ -358,6 +362,10 @@ function loadReferences(db: DatabaseSync, row: AgentDbRow, caps: SchemaCaps): Ro
 
   const statusRow = db.prepare("select count(*) as cnt from status_events where agent_id = ?").get(row.id) as { cnt: number };
 
+  const legacySeatRow = caps.hasLegacySeats
+    ? (db.prepare("select count(*) as cnt from seats where agent_id = ?").get(row.id) as { cnt: number })
+    : { cnt: 0 };
+
   const children = db
     .prepare("select id, source, pane_id, kind, created_at from agents where parent_id = ? order by created_at, id")
     .all(row.id) as unknown as ChildInfo[];
@@ -387,6 +395,7 @@ function loadReferences(db: DatabaseSync, row: AgentDbRow, caps: SchemaCaps): Ro
     messagesOut,
     tasks,
     statusEventCount: statusRow.cnt,
+    legacySeatCount: legacySeatRow.cnt,
     children,
     parentId: row.parent_id,
     mainOfWorkstreams,
@@ -450,6 +459,7 @@ function hasAnyNonStatusReference(refs: RowReferences): boolean {
     refs.messagesIn.length > 0 ||
     refs.messagesOut.length > 0 ||
     refs.tasks.length > 0 ||
+    refs.legacySeatCount > 0 ||
     refs.children.length > 0 ||
     refs.mainOfWorkstreams.length > 0 ||
     refs.coordinatorOfWorkstreams.length > 0
@@ -718,6 +728,7 @@ function formatRefs(refs: RowReferences): string[] {
   if (refs.messagesOut.length > 0) parts.push(`messages_out=${refs.messagesOut.length}`);
   if (refs.tasks.length > 0) parts.push(`tasks=${refs.tasks.length}`);
   if (refs.statusEventCount > 0) parts.push(`status_events=${refs.statusEventCount}`);
+  if (refs.legacySeatCount > 0) parts.push(`legacy_seats=${refs.legacySeatCount}`);
   if (refs.children.length > 0) parts.push(`children=${refs.children.map((c) => c.id).join(",")}`);
   if (refs.parentId) parts.push(`parent=${refs.parentId}`);
   if (refs.mainOfWorkstreams.length > 0) {
