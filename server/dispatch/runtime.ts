@@ -512,12 +512,16 @@ export class DispatchRuntime {
       verifyRestore: (restore, idea) => this.verifyRestore(restore, idea),
       verifyOccupant: (input) => this.verifyLiveOccupant(input),
 
+      replacementFailed: id => {
+        this.notices.failed(id);
+        this.deps.scheduleRefresh();
+      },
       startInPane: async (input) => {
         const args = [...input.args, ...roleContextArgs(input.kind, "worker")];
         this.inFlightPanes.add(input.paneId);
         const dr = this.getDispatchReg();
         const replacedAgentIds: string[] = [];
-        let replaced: ((next: AgentView) => void) | undefined;
+        let replaced: ReturnType<ReplacementNotices["begin"]>;
         // Every agent that lived in the pane before this start; the new worker must not bind to one.
         const previousIds = new Set<string>();
 
@@ -544,6 +548,12 @@ export class DispatchRuntime {
               } catch (err) {
                 this.releasePane(input.paneId); // No exit input has been sent.
                 throw err;
+              }
+              const { agentId, sessionId } = input.expectedOccupant ?? {};
+              const last = agentId && activeDispatchIds.get(agentId);
+              if (!exitSent && agentId && sessionId && last && prevSnapIds.length === 1 &&
+                  prevSnapIds[0] === agentId && liveRowId === agentId) {
+                replaced = this.notices.begin(agentId, input.paneId, sessionId, input.workstreamId, last.last_task_at, this.now());
               }
               exitSent = true;
             },
@@ -580,11 +590,19 @@ export class DispatchRuntime {
           // keep its dispatch assignment until the replacement actually binds.
           if (input.expectedOccupant?.agentId) {
             const { agentId, sessionId } = input.expectedOccupant;
-            const last = activeDispatchIds.get(agentId);
             const exit = this.now();
-            if (this.deps.registry.recordPaneExit(agentId, input.paneId, exit) && exitSent && last && sessionId &&
-                prevSnapIds.length === 1 && prevSnapIds[0] === agentId && liveRowId === agentId) {
-              replaced = this.notices.exited(agentId, input.paneId, sessionId, input.workstreamId, last.last_task_at, exit);
+            const recorded = this.deps.registry.recordPaneExit(agentId, input.paneId, exit);
+            if (replaced) {
+              let ended: number | null = recorded ? exit : null;
+              if (!recorded) {
+                try {
+                  const row = this.deps.registry.get(agentId);
+                  if (row?.pane_id === input.paneId && row.agent_session === sessionId) ended = row.ended_at;
+                } catch {
+                  // Missing optional evidence keeps the stop alert without changing placement.
+                }
+              }
+              replaced.exited(ended, exit);
             }
           }
           this.launchArgsByPane.delete(input.paneId);
@@ -648,7 +666,7 @@ export class DispatchRuntime {
           agentId: bound.id,
           sessionId: bound.session?.id ?? bound.herdr?.agentSession ?? null,
           replacedAgentIds,
-          onPrompted: replaced?.bind(undefined, bound),
+          onPrompted: () => replaced?.prompted(bound, this.now()),
         };
       },
 

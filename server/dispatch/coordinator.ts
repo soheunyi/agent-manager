@@ -463,6 +463,7 @@ export class DispatchCoordinator {
       await this.executor.prompt(paneId, promptText);
       started?.onPrompted?.();
     } catch (err) {
+      if (expectedOccupant?.agentId) this.executor.replacementFailed?.(expectedOccupant.agentId);
       if (err instanceof PaneRejectedError) throw err; // No input reached the pane.
       if (err instanceof DispatchError && (err.code === "worker_input_pending" || (restore && err.code === "restore_conflict"))) throw err;
       // Split already created a pane or startInPane already disrupted the existing pane:

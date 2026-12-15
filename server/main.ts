@@ -476,7 +476,7 @@ function notifyCoordinators(s: Snapshot, now: number): void {
   const w = workerChanges(workerMemo, s.agents, wsList, s.ideas ?? [], now);
   workerMemo = w.memo;
   const skip = dispatchRuntime.notices.observe(s, w.events, now,
-    (ws, event) => Boolean(workerAuth.forWorker(s, ws, event.ref, event.agentId)));
+    (ws, event) => Boolean(workerAuth.forWorker(s, ws, event.ref, event.agentId)), workerBatch);
   const b = idleNoticeEvents(workerBatch, w.events, s.agents, wsList, now, threadRefs, skip);
   workerBatch = b.held;
   for (const [wsId, events] of b.ready) {

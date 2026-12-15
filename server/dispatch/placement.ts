@@ -250,6 +250,7 @@ export interface DispatchExecutor {
   verifyRestore?(restore: NonNullable<DispatchRequest["restore"]>, idea: string): void;
   splitWorkerPane(input: SplitWorkerPaneInput): Promise<{ paneId: string } | string>;
   verifyOccupant?(input: VerifyOccupantInput): Promise<void>;
+  replacementFailed?(agentId: string): void;
   startInPane(input: StartInPaneInput): Promise<StartInPaneResult | void>;
   prompt(paneId: string, text: string): Promise<void>;
   assign(input: AssignWorkerInput): Promise<void>;

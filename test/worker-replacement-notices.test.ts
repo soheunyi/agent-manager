@@ -19,7 +19,7 @@ describe("planned replacement notices", () => {
     expect(finished.map(e => e.kind)).toEqual(["finished"]);
     const auth = (_ws: string, e: WorkerEvent) => condition === "auth-" + e.kind;
     const observe = (events: Map<string, WorkerEvent[]>, time: number) =>
-      runtime.notices.observe(s, events, time, auth);
+      runtime.notices.observe(s, events, time, auth, new Map());
     observe(finish.events, now);
     const tails = new Map([["p1", condition === "missing result" ? "" : codeReply]]);
     const errors = new Map(finished.filter(e => auth(ws.id, e)).map(e => [e, true]));
@@ -76,7 +76,7 @@ describe("planned replacement notices", () => {
     expect(result.dispatchOnly.get(ws.id)).toEqual(stop);
     await runtime.onWorkerTurnEvents(s, ws.id, stop, time);
     expect(runtime.isDispatchedWorker(next.id)).toBe(true);
-    expect(runtime.notices.observe(s, changes.events, time, () => false).size).toBe(0);
+    expect(runtime.notices.observe(s, changes.events, time, () => false, new Map()).size).toBe(0);
     const blocked: WorkerEvent = { ...stop[0]!, kind: "blocked", status: "blocked", ref: "p2" };
     stop.push(blocked);
     expect(schedule(skip).ready.get(ws.id)).toEqual([blocked]);
@@ -85,5 +85,77 @@ describe("planned replacement notices", () => {
   it.each(["held", "missing result", "another turn", "failed", "old mismatch", "stale", "blocked", "rotation",
     "auth-finished", "auth-stopped", "reassigned", "different replacement", "ambiguous pane", "expired"])("keeps the ordinary stop wake for %s", async reason => {
     expect((await replace(reason)).skip.size).toBe(0);
+  });
+});
+
+describe("real four-second stop settling", () => {
+  it.each(["slow launch", "idle lag", "stale poll", "reconciled exit", "failed prompt", "timeout",
+    "late auth", "blocked", "session drift"])("interleaves refreshes during %s", async scenario => {
+    const w = fixture();
+    const { runtime, ws, snapshot: s } = w;
+    await w.idleWorkers(1);
+    const old = s.agents[0]!;
+    const initial = s.generatedAt;
+    const views = () => [w.actor, ...s.agents.map(a => ({ ...a, ideaId: ws.id }))];
+    let memo = workerChanges(new Map(), [w.actor, { ...old, status: "working", ideaId: ws.id }],
+      s.workstreams!, [], initial - 1).memo;
+    const sent: WorkerEvent[] = [];
+    const counted: WorkerEvent[] = [];
+    let auth = false;
+    const observe = () => {
+      const now = s.generatedAt;
+      const changes = workerChanges(memo, views(), s.workstreams!, [], now);
+      memo = changes.memo;
+      const held = new Map();
+      const skip = runtime.notices.observe(s, changes.events, now, () => auth, held);
+      const batch = idleNoticeEvents(held, changes.events, views(), s.workstreams!, now, undefined, skip);
+      const notices = batch.ready.get(ws.id) ?? [];
+      sent.push(...notices);
+      counted.push(...(changes.events.get(ws.id) ?? []));
+      runtime.notices.delivered(notices, new Map([["p1", codeReply]]), new Map());
+    };
+    const poll = async (ms: number) => { w.advance(ms); await w.refresh(); observe(); };
+    observe();
+    await poll(4100);
+    expect(sent.map(e => e.kind)).toEqual(["finished"]);
+    w.occupants.get("p1")!.agent_status = "idle";
+    await poll(250);
+    const earlier = { ...s, agents: [...s.agents] };
+    const reset = w.resetPaneToShell.getMockImplementation()!;
+    if (scenario === "reconciled exit") w.resetPaneToShell.mockImplementation(async (pane, opts) => {
+      await reset(pane, opts);
+      await poll(200);
+    });
+    const start = w.startAgent.getMockImplementation()!;
+    w.startAgent.mockImplementation(async (...args) => {
+      await poll(250);
+      if (scenario !== "idle lag" && scenario !== "stale poll") {
+        await poll(4200);
+        expect(counted.map(e => e.kind)).toEqual(["finished", "stopped"]);
+        expect(sent.map(e => e.kind)).toEqual(["finished"]);
+      }
+      return start(...args);
+    });
+    if (scenario === "failed prompt") {
+      w.promptAgent.mockRejectedValueOnce(Error("fail"));
+      await expect(w.run("next")).rejects.toThrow("fail");
+    } else await w.run("next");
+    if (scenario === "stale poll") runtime.notices.observe(earlier, new Map(), earlier.generatedAt, () => false, new Map());
+    if (scenario === "late auth") auth = true;
+    const occupant = w.occupants.get("p1")!;
+    if (scenario === "idle lag" || scenario === "timeout") occupant.agent_status = "idle";
+    if (scenario === "blocked") occupant.agent_status = "blocked";
+    if (scenario === "session drift") occupant.agent_session = { value: "different" };
+    await poll(250);
+    if (scenario === "idle lag") occupant.agent_status = "working";
+    await poll(4200);
+    if (scenario === "timeout") expect(sent.map(e => e.kind)).toEqual(["finished"]);
+    await poll(31_000);
+    await poll(5_000);
+    const stopped = sent.filter(e => e.kind === "stopped" && e.agentId === old.id);
+    const shouldAlert = ["failed prompt", "timeout", "late auth", "blocked", "session drift"].includes(scenario);
+    expect(stopped).toHaveLength(shouldAlert ? 1 : 0);
+    if (shouldAlert) expect(stopped[0]!.ref).not.toBe("p1");
+    expect(counted.filter(e => e.kind === "stopped" && e.agentId === old.id)).toHaveLength(1);
   });
 });

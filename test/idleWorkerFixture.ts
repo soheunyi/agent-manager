@@ -1,5 +1,5 @@
 import { afterEach, vi } from "vitest";
-import { ideaAction, type ActionContext } from "../server/actions.ts";
+import type { ActionContext } from "../server/actions.ts";
 import { createDispatchRuntime, type DispatchRequest } from "../server/dispatch.ts";
 import { type HerdrAgent, type ResetPaneOptions } from "../server/herdr.ts";
 import { applyRegistry, Registry } from "../server/registry.ts";
@@ -98,6 +98,6 @@ export function fixture(cap = 6) {
     dispatchQueue: wsId => runtime.queuedDispatches(wsId),
     cancelQueuedDispatch: (wsId, id) => runtime.cancelQueuedDispatch(wsId, id),
   });
-  return { run, idleWorkers, registry, runtime, refresh, occupants, screens, ansi, history, promptAgent,
+  return { advance: (ms: number) => { now += ms; }, run, idleWorkers, registry, runtime, refresh, occupants, screens, ansi, history, promptAgent,
     resetPaneToShell, startAgent, newPanes, getAgent, ws, idea, snapshot, actor, actionCtx };
 }
