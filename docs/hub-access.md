@@ -341,6 +341,27 @@ Safety boundaries:
   are not checked; passing verification confirms structural backup integrity
   only and does not establish operational readiness.
 
+## Restore a verified offline copy
+
+Use the digest saved separately when the backup succeeded. Choose a new
+directory outside the backup with an existing parent. Run this from the
+Agent Manager project with the normal live-registry path settings.
+
+```sh
+node scripts/hub-registry-backup.ts restore BACKUP_DIR NEW_COPY_DIR --sha256 SHA256
+```
+
+The command verifies the package before extraction and again after the copy
+is synced. It writes only `NEW_COPY_DIR/registry.restored.db`. A successful
+receipt gives its absolute path, byte size, SHA-256 and logical state digest.
+The file matches the verified single-machine image byte for byte.
+
+Existing destinations are refused. On failure, treat any partial output as
+unusable and choose a new directory for the next attempt. The command leaves
+the backup and any existing registry in place. It does not switch services,
+migrate identities, or authorize a live rollback. A live recovery must account
+for later revocations, undelivered mail and current worktree ownership.
+
 ## Share a result with the phone
 
 Start the reporter with `--share-results` only on a machine from which

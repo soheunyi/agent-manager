@@ -1670,3 +1670,79 @@ export function verifyBackup(backupDir: string, options: VerifyBackupOptions): B
     }
   }
 }
+
+export interface RestoreReceipt {
+  restoredFile: string;
+  sha256: string;
+  size: number;
+  stateDigest: string;
+}
+
+/** Extract one verified single-machine image, without installing it or opening it for live use. */
+export function restoreRegistryCopy(
+  backupDir: string,
+  newDirectory: string,
+  options: VerifyBackupOptions & { afterCopy?: () => void },
+): RestoreReceipt {
+  const verified = verifyBackup(backupDir, options);
+  const destination = resolveAndGuardNewBackupDir(newDirectory, verified.backupFile);
+  const restoredFile = path.join(destination, "registry.restored.db");
+  assertNotLiveAlias(restoredFile, "restored image", liveRegistryGuards(), true);
+  const parent = path.dirname(destination);
+  const source = pinAndGuardInputFile(verified.backupFile, "backup image", { checkSidecars: true });
+  const descriptors: number[] = [];
+  function pin(file: string, flags: number): number {
+    const fd = openSync(file, flags | constants.O_NOFOLLOW, 0o600);
+    descriptors.push(fd);
+    return fd;
+  }
+  function checkIdentity(name: string, fd: number): Stats {
+    const current = lstatSync(name);
+    const pinned = fstatSync(fd);
+    if (current.isSymbolicLink() || current.dev !== pinned.dev || current.ino !== pinned.ino) {
+      throw new Error("Restore path changed during extraction");
+    }
+    return pinned;
+  }
+  try {
+    assertPinnedInputStable(source, verified.sha256, "backup image", true);
+    const parentFd = pin(parent, constants.O_RDONLY | constants.O_DIRECTORY);
+    const parentStat = checkIdentity(parent, parentFd);
+    if (parentStat.dev === source.dirStat.dev && parentStat.ino === source.dirStat.ino) {
+      throw new Error("Choose a destination outside the backup directory");
+    }
+    mkdirSync(destination, { mode: 0o700 });
+    const dirFd = pin(destination, constants.O_RDONLY | constants.O_DIRECTORY);
+    assertPrivateOwnerAndMode(checkIdentity(destination, dirFd), "restore directory", "0700");
+    const fd = pin(restoredFile, constants.O_RDWR | constants.O_CREAT | constants.O_EXCL);
+    fchmodSync(fd, 0o600);
+    copyImage(source.fileFd, fd, verified.size);
+    options.afterCopy?.();
+    fsyncSync(fd);
+    fsyncSync(dirFd);
+    fsyncSync(parentFd);
+
+    // Recheck the package, including its manifest, before returning a path.
+    // Byte equality with the verified image also preserves its SQLite schema.
+    verifyBackup(verified.backupDir, { expectedSha256: verified.sha256, expectedStateDigest: verified.stateDigest });
+    assertPinnedInputStable(source, verified.sha256, "backup image", true);
+    if (sha256Fd(fd) !== verified.sha256) throw new Error("Restored image checksum mismatch");
+    checkIdentity(parent, parentFd);
+    assertPrivateOwnerAndMode(checkIdentity(destination, dirFd), "restore directory", "0700");
+    const entries = readdirSync(destination);
+    if (entries.length !== 1 || entries[0] !== path.basename(restoredFile)) {
+      throw new Error("Unexpected files in restore directory");
+    }
+    const fileStat = checkIdentity(restoredFile, fd);
+    if (fileStat.nlink !== 1 || fileStat.size !== verified.size || (fileStat.mode & 0o777) !== 0o600) {
+      throw new Error("Restored file identity or permissions changed");
+    }
+    assertNotLiveAlias(restoredFile, "restored image", liveRegistryGuards(), true);
+    return { restoredFile, sha256: verified.sha256, size: verified.size, stateDigest: verified.stateDigest };
+  } finally {
+    for (const fd of descriptors.reverse()) {
+      try { closeSync(fd); } catch { /* Close the rest without masking an earlier failure. */ }
+    }
+    closePinnedInput(source);
+  }
+}
