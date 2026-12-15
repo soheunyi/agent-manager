@@ -1,17 +1,15 @@
-import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { readGitDiffStat } from "../server/dispatch/slots.ts";
+import { handoffGitFixture } from "./handoffGitFixture.ts";
 
 it("honors the operator's Git discovery ceiling and configuration during a handoff", async () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "am-handoff-ceiling-")));
   const ceiling = join(root, "projects"), cwd = join(ceiling, "non-repository");
-  const git = (...args: string[]) => execFileSync("git", args, {
-    cwd: root, stdio: "pipe", encoding: "utf8",
-  }).trim();
   try {
+    const git = handoffGitFixture(root);
     mkdirSync(cwd, { recursive: true });
     git("init", "-b", "main");
     writeFileSync(join(root, "parent.txt"), "base\n");
@@ -30,7 +28,7 @@ it("honors the operator's Git discovery ceiling and configuration during a hando
     vi.stubEnv("GIT_CONFIG_COUNT", "1");
     vi.stubEnv("GIT_CONFIG_KEY_0", "diff.statGraphWidth");
     vi.stubEnv("GIT_CONFIG_VALUE_0", "2");
-    const configured = git("diff", "--stat");
+    const configured = git("-c", "diff.statGraphWidth=2", "diff", "--stat");
     expect(configured).not.toBe(plain);
     expect(await readGitDiffStat(root)).toBe(configured);
   } finally {

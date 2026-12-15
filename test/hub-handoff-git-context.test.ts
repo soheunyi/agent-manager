@@ -1,16 +1,16 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { readGitDiffStat } from "../server/dispatch/slots.ts";
+import { handoffGitFixture } from "./handoffGitFixture.ts";
 
 it.each(["ordinary", "linked"])("reads only the intended %s checkout when the manager inherited another Git context", async kind => {
   const root = mkdtempSync(join(tmpdir(), "am-handoff-git-"));
   const repo = join(root, "project");
   const checkout = join(root, "task");
-  const git = (...args: string[]) => execFileSync("git", args, { cwd: root, stdio: "pipe", encoding: "utf8" }).trim();
   try {
+    const git = handoffGitFixture(root);
     git("init", "-b", "main", repo);
     for (const name of ["project.txt", "task.txt"]) writeFileSync(join(repo, name), "base\n");
     git("-C", repo, "add", ".");
