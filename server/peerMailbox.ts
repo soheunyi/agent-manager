@@ -347,6 +347,12 @@ export interface ReleaseHeldExchangeResult {
 
 export class PeerMailboxStore {
   relay?: HubPeerRelay;
+  requireRelay = false;
+
+  private checkSender(idea: string, agent: string) {
+    if (this.requireRelay && !this.relay) throw new RegistryError(409, "Hub peer routing unavailable");
+    this.relay?.checkSender(idea, agent);
+  }
   private readonly db: DatabaseSync;
   private readonly supportsPanePromptCheck: boolean;
 
@@ -432,6 +438,7 @@ export class PeerMailboxStore {
         }
       }
 
+      this.checkSender(input.fromIdeaId, input.fromAgentId);
       let message: MessageRow | null = null;
       if (input.deliveryMode === "inbox_queued") {
         const res = this.db
@@ -538,6 +545,7 @@ export class PeerMailboxStore {
         };
       }
 
+      this.checkSender(input.fromIdeaId, input.fromAgentId);
       // 2. Resolve or server-issue causal exchange_id (inherited across edges!).
       let chain: PeerWakeChainRow | undefined;
       if (input.requestedExchangeId) {
@@ -842,6 +850,7 @@ export class PeerMailboxStore {
         heldRow = heldRows[0]!;
       }
 
+      this.checkSender(heldRow.from_idea_id, heldRow.from_agent_id);
       const { deliveryMode } = input.validateLive(heldRow, chain);
 
       const updChain = this.db

@@ -145,6 +145,37 @@ A peer-enabled reporter adds `X-AM-Peer-Status: 1` to the normal device poll. Th
 
 A passive peer message waits for normal hook pickup. A wake-enabled message can trigger a local notice only after the hub reserves its wake budget or a user releases a held exchange. A held exchange whose chat changed requires inspection. The peer inbox keeps its own private file, separate from phone instructions. An interrupted delivery uses the device’s receipt log to suppress duplicate insertion and wake attempts. A buffered acknowledgment confirms local storage. Actual pickup happens when the receiving chat’s hook runs.
 
+### Sending from a bound idea on the hub
+
+A user link to a desktop chat can survive a transfer as history. For a new
+peer send or a held wake release, the hub checks the active chat under the
+same lock as the exchange. While a transfer is pending neither side can
+initiate a peer exchange as that idea. Replays of committed requests cannot
+create new mail. If hub control was requested but could not start, new peer
+writes stop until the control store is available.
+
+The hub's desktop registry observes local sessions. To enable sending **from**
+a relay-bound idea, the operator must identify the reporter on the hub itself.
+On the hub use its own existing reporter arguments with the following flag.
+
+```sh
+node scripts/hub-node.ts "$hub_dns" "$local_machine" "$local_token_file" --enrollment-id
+```
+
+This prints a fingerprint of the enrollment and exits without connecting.
+Independently verify the file belongs to the reporter running on this Mac.
+Set `AM_HUB_LOCAL_ENROLLMENT` to that fingerprint in the hub service environment
+during an approved restart. Never use a remote machine's file or the credential
+itself. Missing or mismatched pins block bound senders. Other local ideas and
+delivery to bound ideas do not require this setting.
+
+The sender needs a unique user link, current ownership and a matching desktop
+report less than 45 seconds old. A Codex checkpoint also requires confirmation
+and a subsequent report. A transfer does not grant workstream membership to
+the receiving chat. A remote machine cannot initiate a send through this local
+registry. The existing desktop bearer is shared, so these workflow checks
+do not authenticate individual callers.
+
 ## Desktop reports and local delivery
 
 Add `--desktop` on the laptop to read recent Codex, Claude and Antigravity

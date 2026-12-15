@@ -199,6 +199,7 @@ const hubControl = startHubControl(phoneConfig, registry.phoneCredentials);
 const relayDirectory = path.join(homedir(), ".config", "agent-manager", "hub");
 const peerRelay = connectPeerRelay(registry.getDatabase(), relayDirectory, hubControl?.store);
 registry.peerMailbox.relay = peerRelay;
+registry.peerMailbox.requireRelay = process.env.AM_HUB_MODE === "1" && process.env.AM_HUB_CONTROL === "1";
 // Revocation and expiry must also take effect when no reporter reconnects.
 const relayMaintenance = hubControl && setInterval(() => {
   try { hubControl.store.expire(Date.now()); }
