@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import {
   existsSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -216,6 +217,52 @@ it("refuses tampered, truncated, metadata-missing, wrong-checksum and symlink ba
   expect(() => restoreRegistryBackup(noMeta, copyFile)).toThrow(/Missing backup metadata/i);
   expect(sha256(copyFile)).toBe(targetShaBefore);
   expect(receipt.sha256).toHaveLength(64);
+});
+
+it("refuses restoring over arbitrary regular files, non-registry SQLite databases, or live-registry aliases", () => {
+  const { root, sourceFile, copyFile, initBackup, snapBackup, devicesFile, dir } = workspace();
+  seedSource(sourceFile);
+  preparePersistentMachineRegistry({
+    sourceFile,
+    targetFile: copyFile,
+    backupFile: initBackup,
+    localMachine: "laptop",
+    now: START,
+  });
+  const receipt = backupRegistry(copyFile, snapBackup, { expectedKind: "persistent-machine", now: START });
+
+  // Arbitrary regular file (notes.txt) is refused and preserved intact.
+  const notesFile = path.join(dir, "notes.txt");
+  writeFileSync(notesFile, "important operator notes\n", { mode: 0o600 });
+  expect(() => restoreRegistryBackup(snapBackup, notesFile, { expectedSha256: receipt.sha256 })).toThrow(
+    /non-registry file/i,
+  );
+  expect(readFileSync(notesFile, "utf8")).toBe("important operator notes\n");
+
+  // Non-registry SQLite database (HubStore devices.db) is refused and preserved intact.
+  const hub = new HubStore(devicesFile);
+  hub.enroll("laptop");
+  hub.close();
+  const devicesSha = sha256(devicesFile);
+  expect(() => restoreRegistryBackup(snapBackup, devicesFile, { expectedSha256: receipt.sha256 })).toThrow(
+    /non-registry database/i,
+  );
+  expect(sha256(devicesFile)).toBe(devicesSha);
+
+  // Live registry aliases (case-variant, hard link, and -wal/-shm sidecars) are refused without touching liveFile.
+  const liveFile = path.join(root, "home", ".config", "agent-manager", "registry.db");
+  seedSource(liveFile);
+  const liveSha = sha256(liveFile);
+  const caseVariant = path.join(path.dirname(liveFile), "REGISTRY.DB");
+  const hardLink = path.join(dir, "live-hardlink.db");
+  linkSync(liveFile, hardLink);
+  for (const alias of [caseVariant, hardLink, liveFile + "-wal", liveFile + "-shm"]) {
+    expect(() => restoreRegistryBackup(snapBackup, alias, { expectedSha256: receipt.sha256 })).toThrow(
+      /live registry/i,
+    );
+  }
+  expect(sha256(liveFile)).toBe(liveSha);
+  expect(tempArtifacts(dir)).toEqual([]);
 });
 
 it("rolls back cleanly on mid-restore failure and preserves the previous target and its WAL frames", () => {

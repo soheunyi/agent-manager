@@ -13,6 +13,7 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  readSync,
   realpathSync,
   renameSync,
   statSync,
@@ -154,13 +155,16 @@ function quoteIdent(name: string): string {
   return '"' + name.replaceAll('"', '""') + '"';
 }
 
+const SQLITE_SIDECARS = ["", "-wal", "-shm", "-journal"] as const;
+const SQLITE_HEADER = Buffer.from("SQLite format 3\0", "utf8");
+
 function canonicalPath(filePath: string): string {
   const resolved = path.resolve(filePath);
   const tail: string[] = [];
   let cursor = resolved;
   while (true) {
     try {
-      const real = realpathSync(cursor);
+      const real = realpathSync.native(cursor);
       return tail.length ? path.join(real, ...tail.reverse()) : real;
     } catch {
       const parent = path.dirname(cursor);
@@ -171,13 +175,38 @@ function canonicalPath(filePath: string): string {
   }
 }
 
-function liveRegistryPaths(): Set<string> {
-  const out = new Set<string>();
+function pathIdentityKey(filePath: string): string | null {
+  try {
+    const st = lstatSync(filePath);
+    return `${st.dev}:${st.ino}`;
+  } catch {
+    return null;
+  }
+}
+
+function normalizePathForCompare(filePath: string): string {
+  return filePath.toLowerCase();
+}
+
+function liveRegistryGuards(): { paths: Set<string>; inodes: Set<string> } {
+  const bases: string[] = [];
   const home = process.env.HOME || os.homedir();
-  if (home) out.add(canonicalPath(path.join(home, ".config", "agent-manager", "registry.db")));
+  if (home) bases.push(path.join(home, ".config", "agent-manager", "registry.db"));
   const envPath = process.env.AM_REGISTRY?.trim();
-  if (envPath && envPath !== ":memory:") out.add(canonicalPath(envPath));
-  return out;
+  if (envPath && envPath !== ":memory:") bases.push(envPath);
+
+  const paths = new Set<string>();
+  const inodes = new Set<string>();
+  for (const base of bases) {
+    const canonicalBase = canonicalPath(base);
+    for (const suffix of SQLITE_SIDECARS) {
+      const candidate = canonicalBase + suffix;
+      paths.add(normalizePathForCompare(candidate));
+      const idKey = pathIdentityKey(base + suffix) ?? pathIdentityKey(candidate);
+      if (idKey) inodes.add(idKey);
+    }
+  }
+  return { paths, inodes };
 }
 
 function rejectUnsafePathString(filePath: string, label: string): void {
@@ -225,15 +254,33 @@ function assertSafeOfflineTarget(
   rejectUnsafePathString(filePath, label);
   const resolved = path.resolve(filePath);
   assertNotSymlinkOrDirectory(resolved, label);
-  const canonical = canonicalPath(resolved);
-  if (liveRegistryPaths().has(canonical)) {
-    throw new Error(`Refusing live registry path for ${label}; use a separate offline copy`);
-  }
+
+  const live = liveRegistryGuards();
+  const blockedPaths = new Set<string>();
+  const blockedInodes = new Set<string>();
   for (const blocked of options.disallow ?? []) {
-    if (blocked && canonicalPath(blocked) === canonical) {
+    if (!blocked) continue;
+    const cBlocked = canonicalPath(blocked);
+    for (const suffix of SQLITE_SIDECARS) {
+      blockedPaths.add(normalizePathForCompare(cBlocked + suffix));
+      const idKey = pathIdentityKey(blocked + suffix) ?? pathIdentityKey(cBlocked + suffix);
+      if (idKey) blockedInodes.add(idKey);
+    }
+  }
+
+  for (const suffix of SQLITE_SIDECARS) {
+    const candidate = resolved + suffix;
+    const canonical = canonicalPath(candidate);
+    const norm = normalizePathForCompare(canonical);
+    const idKey = pathIdentityKey(candidate);
+    if (live.paths.has(norm) || (idKey !== null && live.inodes.has(idKey))) {
+      throw new Error(`Refusing live registry path for ${label}; use a separate offline copy`);
+    }
+    if (blockedPaths.has(norm) || (idKey !== null && blockedInodes.has(idKey))) {
       throw new Error(`Refusing overlapping path for ${label}`);
     }
   }
+
   const exists = existsSync(resolved);
   if (options.mustExist && !exists) throw new Error(`Missing ${label}`);
   if (options.mustNotExist && exists) throw new Error(`${label} already exists`);
@@ -488,11 +535,9 @@ export function verifyRegistryIntegrity(
   for (const [coordId] of coordinatorWsByAgent) {
     if (mainWsByAgent.has(coordId)) throw new Error("Coordinator conflicts with main agent");
   }
-  for (const row of agentRows) {
-    if (row.role === "coordinator" && row.ended_at === null && !coordinatorWsByAgent.has(row.id)) {
-      throw new Error("Unbound live coordinator agent");
-    }
-  }
+  // Coordinator authority is determined solely by workstreams.coordinator_id (shared/places.ts).
+  // Registry.setCoordinator replaces workstreams.coordinator_id without demoting legacy agents.role,
+  // so historical rows with role='coordinator' that are not bound in workstreams are allowed.
 
   // Verify dispatch_workers links and active role exclusivity.
   const activeWorkerWs = new Map<string, string>();
@@ -900,6 +945,34 @@ export function verifyRegistryBackup(backupFile: string, options: VerifyBackupOp
   };
 }
 
+function assertExistingRestoreTargetIsRegistry(targetFile: string): void {
+  if (!existsSync(targetFile)) return;
+  const fd = openSync(targetFile, "r");
+  const header = Buffer.alloc(SQLITE_HEADER.length);
+  let bytesRead = 0;
+  try {
+    bytesRead = readSync(fd, header, 0, header.length, 0);
+  } finally {
+    closeSync(fd);
+  }
+  if (bytesRead < SQLITE_HEADER.length || !header.equals(SQLITE_HEADER)) {
+    throw new Error("Refusing to overwrite non-registry file");
+  }
+  let db: DatabaseSync | undefined;
+  try {
+    db = new DatabaseSync(targetFile, { readOnly: true });
+    db.exec("PRAGMA busy_timeout = 5000;");
+    if (!tableExists(db, "agents") || !tableExists(db, "workstreams")) {
+      throw new Error("Refusing to overwrite non-registry database");
+    }
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith("Refusing to overwrite")) throw error;
+    throw new Error("Refusing to overwrite unreadable or non-registry target");
+  } finally {
+    db?.close();
+  }
+}
+
 /**
  * Atomically verifies and restores a backup to a separate offline target path.
  * Moves any pre-existing target and WAL/SHM sidecars into a rescue prefix first so
@@ -914,6 +987,7 @@ export function restoreRegistryBackup(
   const resolvedTarget = assertSafeOfflineTarget(targetFile, "restore target", {
     disallow: [verified.backupFile, verified.metaFile],
   });
+  assertExistingRestoreTargetIsRegistry(resolvedTarget);
   const dir = path.dirname(resolvedTarget);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
 

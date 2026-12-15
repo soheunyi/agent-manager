@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -129,6 +129,39 @@ it("enforces opt-in default-off and refuses live registry.db, AM_REGISTRY, symli
     now: START,
   });
   expect(prepared.migratedAgents).toBe(4);
+  expect(sha256(liveFile)).toBe(liveSha);
+
+  // Refuses live registry path aliases (case-variant, hard link, and -wal/-shm sidecars)
+  // across backup, prepare, restore and open without modifying liveFile.
+  const caseVariantLive = path.join(path.dirname(liveFile), "REGISTRY.DB");
+  const isCaseInsensitiveFs =
+    existsSync(caseVariantLive) &&
+    statSync(caseVariantLive).dev === statSync(liveFile).dev &&
+    statSync(caseVariantLive).ino === statSync(liveFile).ino;
+  const hardLinkLive = path.join(offlineDir, "hardlink-to-live.db");
+  linkSync(liveFile, hardLinkLive);
+  const sidecarWal = liveFile + "-wal";
+  const sidecarShm = liveFile + "-shm";
+  const caseVariantWal = caseVariantLive + "-WAL";
+
+  const liveAliases = [caseVariantLive, hardLinkLive, sidecarWal, sidecarShm, caseVariantWal];
+  for (const [index, alias] of liveAliases.entries()) {
+    const tmpBackup = path.join(offlineDir, `alias-bak-${index}.db`);
+    const tmpCopy = path.join(offlineDir, `alias-copy-${index}.db`);
+    expect(() => backupRegistry(sourceFile, alias)).toThrow(/live registry/i);
+    expect(() =>
+      preparePersistentMachineRegistry({ sourceFile, targetFile: alias, backupFile: tmpBackup, localMachine: "laptop" }),
+    ).toThrow(/live registry/i);
+    expect(() =>
+      preparePersistentMachineRegistry({ sourceFile, targetFile: tmpCopy, backupFile: alias, localMachine: "laptop" }),
+    ).toThrow(/live registry/i);
+    expect(() => restoreRegistryBackup(backupFile, alias)).toThrow(/live registry/i);
+    expect(() => PersistentMachineRegistry.open(alias, { optIn: true })).toThrow(/live registry/i);
+  }
+  if (isCaseInsensitiveFs) {
+    // Explicitly confirm the case-variant alias resolved to the exact same file on this filesystem.
+    expect(statSync(caseVariantLive).ino).toBe(statSync(liveFile).ino);
+  }
   expect(sha256(liveFile)).toBe(liveSha);
 
   // Default off: PersistentMachineRegistry.open refuses without optIn: true.
@@ -402,14 +435,6 @@ it.each([
     /Coordinator conflicts with workstream thread/,
   ],
   [
-    "unbound live coordinator role",
-    (db: DatabaseSync) => {
-      db.exec(`INSERT INTO agents(id,source,kind,product,agent_session,pane_id,role,created_at,last_seen_at)
-        VALUES('rogue','herdr','codex','codex','rogue-s','w2:p9','coordinator',1,2)`);
-    },
-    /Unbound live coordinator/,
-  ],
-  [
     "agent parent cycle",
     (db: DatabaseSync) => {
       db.exec(`UPDATE agents SET parent_id='worker' WHERE id='coord'`);
@@ -437,6 +462,36 @@ it.each([
     preparePersistentMachineRegistry({ sourceFile, targetFile: copyFile, backupFile, localMachine: "laptop" }),
   ).toThrow(pattern);
   expect(existsSync(copyFile)).toBe(false);
+});
+
+it("allows preparing a source whose replaced coordinator kept legacy role='coordinator' while enforcing single coordinator_id", () => {
+  const { sourceFile, copyFile, backupFile } = isolatedEnv();
+  const { wsId } = seedSingleMachineRegistry(sourceFile);
+  const reg = new Registry(sourceFile, { cacheFile: ":memory:" });
+  try {
+    reg.getDatabase().exec(`
+      INSERT INTO agents(id,source,kind,product,agent_session,pane_id,role,created_at,last_seen_at)
+        VALUES('old-coord','herdr','codex','codex','old-coord-s','w2:p1','coordinator',1,2);
+    `);
+    // Simulate Registry.setCoordinator replacing old-coord with coord without demoting old-coord.role.
+    reg.setCoordinator(wsId, "old-coord");
+    reg.setCoordinator(wsId, "coord");
+  } finally {
+    reg.close();
+  }
+
+  const prepared = preparePersistentMachineRegistry({
+    sourceFile,
+    targetFile: copyFile,
+    backupFile,
+    localMachine: "laptop",
+    now: START,
+  });
+  expect(prepared.migratedAgents).toBe(5);
+  const persistent = PersistentMachineRegistry.open(copyFile, { optIn: true });
+  cleanups.push(() => persistent.close());
+  expect(persistent.verify()).toMatchObject({ coordinators: 1, workstreams: 1, agents: 5 });
+  expect(persistent.getWorkstream(wsId)?.coordinator_id).toBe("coord");
 });
 
 it("enforces schema-level single coordinator, immutable machine, and mapping verification on disk", () => {

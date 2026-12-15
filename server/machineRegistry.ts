@@ -19,6 +19,7 @@ export type MachineReportResult = {
 // sweeps for the entire lifetime of its temporary multi-machine indexes, and
 // for any persistent machine-scoped registry opened after restart.
 const scoped = new WeakSet<DatabaseSync>();
+const machineScopedCache = new WeakMap<DatabaseSync, boolean>();
 
 export function isMachineScopedSchema(db: DatabaseSync): boolean {
   if (
@@ -47,7 +48,13 @@ export function withReportScope<T>(db: DatabaseSync, run: () => T): T {
 }
 
 export function requireLocalRegistry(db: DatabaseSync) {
-  if (scoped.has(db) || isMachineScopedSchema(db)) throw new Error("Use a machine-scoped identity");
+  if (scoped.has(db)) throw new Error("Use a machine-scoped identity");
+  let machineScoped = machineScopedCache.get(db);
+  if (machineScoped === undefined) {
+    machineScoped = isMachineScopedSchema(db);
+    machineScopedCache.set(db, machineScoped);
+  }
+  if (machineScoped) throw new Error("Use a machine-scoped identity");
 }
 
 function identity(report: HubAgent) {

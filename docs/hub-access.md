@@ -256,23 +256,28 @@ node scripts/hub-machine-registry.ts verify COPY_DB
 ```
 
 All write paths refuse `~/.config/agent-manager/registry.db`, `AM_REGISTRY`,
-symlinks and overlapping source/backup paths. Backups write a companion
-`.meta.json` manifest with the SHA-256 checksum and logical state digest and
-fail closed on tamper or integrity errors. Restore stages and verifies the
-backup, moves any existing target and WAL/SHM sidecars into a rescue prefix
-before swapping, and restores the original files if swap or post-restore
-verification fails.
+case-variant or hard-link aliases of the live registry, its `-wal`/`-shm`
+sidecar names, symlinks and overlapping source/backup paths. Backups write a
+companion `.meta.json` manifest with the SHA-256 checksum and logical state
+digest and fail closed on tamper or integrity errors. Restore requires the
+target to be absent or an existing registry database (refusing arbitrary files
+or non-registry databases), stages and verifies the backup, moves any existing
+target and WAL/SHM sidecars into a rescue prefix before swapping, and restores
+the original files if swap or post-restore verification fails.
 
 Across restarts, `PersistentMachineRegistry.open(file, { optIn: true })` and
 `HubStore.syncPersistentRegistry(target, machine)` persist machine-scoped
 indexes, `hub_agent_keys`, `hub_report_cursors`, single-coordinator uniqueness
 and relational link checks. Stale (`>= 45s`), out-of-order, conflicting,
 revoked and replaced-enrollment reports are refused without mutating agent
-rows. Opening a persistent machine-scoped copy with local-only `Registry`
-methods (`liveByPane`, `liveRowsInPane`, `recordPaneExit`, `reconcile`,
-`recordStatuses`, `recentlyStoppedHerdr`, `retainedStoppedHerdr`,
-`threadExternalIds`, `moveAgentLinks`) fails closed with
-`Use a machine-scoped identity`.
+rows. Because `sync --opt-in` enforces the 45-second freshness window against
+the hub clock, run it while the machine's reporter is actively polling (every
+5 seconds); offline machines keep their previously reconciled rows untouched
+until a fresh poll arrives after reconnect. Opening a persistent machine-scoped
+copy with local-only `Registry` methods (`liveByPane`, `liveRowsInPane`,
+`recordPaneExit`, `reconcile`, `recordStatuses`, `recentlyStoppedHerdr`,
+`retainedStoppedHerdr`, `threadExternalIds`, `moveAgentLinks`) fails closed
+with `Use a machine-scoped identity`.
 
 ## Share a result with the phone
 
