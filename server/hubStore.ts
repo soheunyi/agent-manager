@@ -40,6 +40,7 @@ export class HubStore {
   peerRelay?: Pick<HubPeerRelay, "poll">;
   private readonly db: DatabaseSync;
   private readonly actions: HubActions;
+  private readonly lastLookup = new Map<string, string>();
   // A string always means the existing action catalog. Only an explicitly
   // named ownership database may be opened for writing as SQLite.
   constructor(file: string, actionConfig?: string | { relayFile: string; actionConfig?: string }) {
@@ -108,6 +109,7 @@ export class HubStore {
         this.db.prepare("DELETE FROM devices WHERE machine=?").run(machine);
       }
     });
+    if (phone === undefined) this.lastLookup.delete(machine);
   }
 
   private device(token: string) {
@@ -253,7 +255,7 @@ export class HubStore {
 
   // The bearer chooses the machine. Never accept an asserted machine ID from a reporter.
   poll(token: string, agents: HubAgent[], receipts: HubReceipt[], phoneActive: (id: string) => boolean, now = Date.now(), expectedMachine?: string) {
-    return this.write(() => {
+    const result = this.write(() => {
       const machine = this.device(token);
       if (!machine || (expectedMachine !== undefined && expectedMachine !== machine) || !Array.isArray(agents) || agents.length > 256 || !Array.isArray(receipts) || receipts.length > 256) {
         throw new Error("Invalid device poll");
@@ -286,7 +288,7 @@ export class HubStore {
         if (active && previous === "waiting" && !current) {
           // An offline chat may have aged out of the default reader window.
           // Ask for a fresh report only. Keep the command unclaimed and private.
-          if (lookup.size < 256 && action === "send" &&
+          if (action === "send" &&
               (pane === "codex-app:" + session || pane === "claude-app:" + session)) lookup.add(pane);
           continue;
         }
@@ -302,7 +304,21 @@ export class HubStore {
         this.db.prepare("UPDATE commands SET state=?,text=NULL,updated=? WHERE id=?").run(state, now, id);
         if (state === "claimed") commands.push({ id, pane, session, revision: current!.revision, action, ...(text ? { text } : {}) });
       }
-      return { machine, commands, ...(lookup.size ? { lookup: [...lookup] } : {}) };
+      return { machine, commands, lookup: [...lookup] };
     });
+    // Rotate only the discovery hints, never the delivery queue. A missing
+    // recipient can stay queued for days. Resume even if the last pane left.
+    const { machine, commands, lookup } = result;
+    if (lookup.length <= 256) {
+      this.lastLookup.delete(machine);
+      return { machine, commands, ...(lookup.length ? { lookup } : {}) };
+    }
+    lookup.sort();
+    const last = this.lastLookup.get(machine) ?? "";
+    const start = Math.max(0, lookup.findIndex(pane => pane > last));
+    const page = lookup.slice(start, start + 256);
+    if (page.length < 256) page.push(...lookup.slice(0, 256 - page.length));
+    this.lastLookup.set(machine, page.at(-1)!);
+    return { machine, commands, lookup: page };
   }
 }
