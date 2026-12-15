@@ -201,6 +201,15 @@ identities and key assignments before testing and again before removing the
 mapping. A mismatch stops the rehearsal. Disk databases and attached databases
 are refused. Activating a migrated registry is a separate decision.
 
+The rehearsal resolves desktop and Herdr reports against both machines after
+they have identical native IDs. The lookup takes the machine from the trusted
+enrollment. It checks the current occupant and its machine key together.
+A missing, ambiguous, ended or conflicting identity gives no match. Never
+fall back to the newest local pane, even when the pane and session IDs match.
+A match establishes identity only. Report freshness and command authorization
+still need separate checks. The running server continues to use a single-machine
+registry. Do not import foreign rows into it.
+
 ## Share a result with the phone
 
 Start the reporter with `--share-results` only on a machine from which

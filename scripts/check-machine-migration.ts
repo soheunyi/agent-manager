@@ -2,6 +2,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { machineKey } from "../shared/machineIdentity.ts";
+import { matchReportIdentity } from "../server/machineLookup.ts";
 import { herdrProduct } from "../server/snapshot.ts";
 
 interface Identity {
@@ -122,13 +123,11 @@ export function rehearseMachineIndexes(db: DatabaseSync) {
     `);
 
     const insert = db.prepare(`INSERT INTO agents
-      (id, machine, source, external_id, product, agent_session, pane_id, created_at, last_seen_at)
-      VALUES (?,?,?,?,?,?,?,1,1)`);
+      (id, machine, source, external_id, product, agent_session, pane_id, kind, created_at, last_seen_at)
+      VALUES (?,?,?,?,?,?,?,'codex',1,1)`);
     const key = db.prepare("INSERT INTO hub_agent_keys VALUES(?,?,?,?)");
     const lookup = db.prepare(`SELECT a.id, a.machine FROM agents a JOIN hub_agent_keys k ON k.agent_id = a.id
       WHERE k.global_key = ? AND k.machine = a.machine`);
-    const lookupPane = db.prepare(`SELECT id FROM agents
-      WHERE machine=? AND source='herdr' AND pane_id=? AND ended_at IS NULL`);
     const checks: { machine: string; source: string; global: string; id: string }[] = [];
     for (const machine of [local, other]) {
       for (const desktop of [false, true]) {
@@ -153,11 +152,14 @@ export function rehearseMachineIndexes(db: DatabaseSync) {
         checks.push({ machine, source, global, id });
       }
     }
-    // Query after both machines have the same pane ID.
+    // Resolve real report shapes after both machines have the same native IDs.
     for (const check of checks) {
-      if (check.source !== "herdr") continue;
-      const matches = lookupPane.all(check.machine, pane);
-      if (matches.length !== 1 || matches[0]?.id !== check.id) throw new Error("Ambiguous machine pane");
+      const desktop = check.source === "codex-app";
+      const match = matchReportIdentity(db, check.machine, {
+        provider: desktop ? "codex-app" : "codex", pane: desktop ? "codex-app:" + session : pane,
+        session, revision: "fixture", status: desktop ? "recent" : "idle",
+      });
+      if (match !== check.id) throw new Error("Ambiguous machine identity");
     }
     if (db.prepare("PRAGMA foreign_key_check").get()) throw new Error("Broken registry link");
     return checks;
