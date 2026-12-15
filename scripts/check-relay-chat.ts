@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { relayChatPane } from "../server/hubRelayChats.ts";
 import { machineName, parseAgent, uniqueId } from "../shared/hubProtocol.ts";
 
-const usage = "Usage: check-relay-chat.ts IDEA SOURCE DESTINATION [WORKTREE TRANSFER CHAT] [--phone PHONE_ID]";
+const usage = "Usage: check-relay-chat.ts IDEA SOURCE DESTINATION [WORKTREE TRANSFER CHAT] [--phone PHONE_ID] [--peer-workstream WORKSTREAM]";
 
 function read<T>(file: string, inspect: (db: DatabaseSync) => T): T {
   const db = new DatabaseSync(file, { readOnly: true });
@@ -18,10 +18,17 @@ function read<T>(file: string, inspect: (db: DatabaseSync) => T): T {
 }
 
 function check(args: string[]) {
-  const phone = args.at(-2) === "--phone" ? args.splice(-2)[1] : undefined;
+  let phone: string | undefined, workstream: string | undefined;
+  while (args.length >= 2) {
+    const flag = args.at(-2);
+    if (flag === "--phone" && phone === undefined) phone = args.splice(-2)[1];
+    else if (flag === "--peer-workstream" && workstream === undefined) workstream = args.splice(-2)[1];
+    else break;
+  }
   const [idea, source, destination, tree, transfer, pane] = args;
   if (![3, 6].includes(args.length) || !idea || !uniqueId.test(idea) ||
       !source || !machineName.test(source) || !destination || !machineName.test(destination) || source === destination ||
+      (workstream !== undefined && !uniqueId.test(workstream)) ||
       (phone !== undefined && !uniqueId.test(phone)) ||
       (args.length === 6 && (!tree || !uniqueId.test(tree) || !transfer || !uniqueId.test(transfer) ||
         !pane || !relayChatPane.test(pane)))) {
@@ -71,15 +78,30 @@ function check(args: string[]) {
       blockers.push("phone-not-granted");
     }
   });
-  if (phone) {
+  if (phone || workstream) {
     read(process.env.AM_REGISTRY ?? join(root, "registry.db"), db => {
-      if (!db.prepare("SELECT 1 FROM phone_credentials WHERE id=? AND revoked_at IS NULL").get(phone)) {
+      if (workstream) {
+        // Peer sends resolve the idea in the hub registry before consulting the chat binding.
+        const row = db.prepare("SELECT workstream_id, pending FROM ideas WHERE id=?").get(idea);
+        if (!row) blockers.push("peer-idea-missing");
+        else if (row.workstream_id !== workstream) blockers.push("peer-workstream-mismatch");
+        else if (!db.prepare("SELECT 1 FROM workstreams WHERE id=?").get(workstream)) blockers.push("peer-workstream-missing");
+        else if (row.pending === "new") blockers.push("peer-idea-unapproved");
+
+        // A regular registry can exist without the optional delivery table. Never install it here.
+        if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='relay_peer_delivery'").get()) {
+          blockers.push("peer-storage-missing");
+        } else {
+          db.prepare("SELECT id,machine,pane,device_digest,state FROM relay_peer_delivery LIMIT 0").all();
+        }
+      }
+      if (phone && !db.prepare("SELECT 1 FROM phone_credentials WHERE id=? AND revoked_at IS NULL").get(phone)) {
         blockers.push("phone-inactive");
       }
     });
   }
   console.log(JSON.stringify({ checkOnly: true, stage: pane ? "before-acceptance" : "preview",
-    destination, phoneRequested: Boolean(phone), ...routing, blockers }));
+    destination, phoneRequested: Boolean(phone), ...(workstream ? { peerRequested: true } : {}), ...routing, blockers }));
   if (blockers.length) process.exitCode = 1;
 }
 

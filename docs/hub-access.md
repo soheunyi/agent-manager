@@ -124,6 +124,15 @@ Run the desktop reporter on each participating machine, including the hub when i
 
 Peer relay runs only with the separate hub control listener. A read-only hub keeps local routing even if an ownership file exists. Before enabling control on this release, confirm approval for the additive registry table `relay_peer_delivery` and its queue index. They keep routing and enrollment state in the same transaction as the peer exchange. Existing agent identities and registry rows are unchanged by setup.
 
+Before pausing a task that needs peer mail, check the target idea against the hub service’s registry. Use the source workstream UUID even if a similarly named project exists on the hub. Run the first command during preview and the second with the pending transfer immediately before acceptance. Append `--phone "$phone_id"` to each if phone control is also needed.
+
+```sh
+node scripts/check-relay-chat.ts "$idea_id" "$source" "$destination" --peer-workstream "$workstream_id"
+node scripts/check-relay-chat.ts "$idea_id" "$source" "$destination" "$worktree_id" "$transfer_id" "$receiving_chat" --peer-workstream "$workstream_id"
+```
+
+Require exit 0 and `peerRequested: true`. The read-only check verifies that the idea exists, is past initial approval and belongs to the specified workstream. It also checks for the peer delivery table and its expected columns. Exit 1 lists blockers. Exit 2 means the arguments or records could not be verified. The check leaves missing records untouched. Verify sender permissions, active relay service, reporter flags and hook pickup separately. Without this option, the chat check makes no claim about peer mail.
+
 Use the hub’s normal peer-send operation to address an idea in its workstream. On participating receivers, add `--peer-mail` to the desktop reporter command and install the matching Codex or Claude hook from the full checkout. The reporter polls a separate device endpoint using its own enrollment. The hub pins each exchange to the receiving chat and the enrollment that existed when the message was accepted. An older reporter continues to handle its ordinary phone commands. On a new poll or the next minute’s maintenance pass, a revoked or replaced enrollment marks queued mail as failed and previously offered mail as uncertain. Inspect the original chat before resending an uncertain message. A replacement device never receives the earlier enrollment’s queue.
 
 A passive peer message waits for normal hook pickup. A wake-enabled message can trigger a local notice only after the hub reserves its wake budget or a user releases a held exchange. A held exchange whose chat changed requires inspection. The peer inbox keeps its own private file, separate from phone instructions. An interrupted delivery uses the device’s receipt log to suppress duplicate insertion and wake attempts. A buffered acknowledgment confirms local storage. Actual pickup happens when the receiving chat’s hook runs.
