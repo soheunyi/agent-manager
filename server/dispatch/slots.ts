@@ -146,7 +146,14 @@ export function buildSlotsFromDispatched(input: BuildSlotsInput): DispatchSlot[]
 
 function gitStdout(cwd: string, args: string[], timeoutMs: number): Promise<string | null> {
   return new Promise((resolve) => {
-    execFile("git", args, { cwd, timeout: timeoutMs, maxBuffer: 1024 * 1024 }, (err, stdout) => {
+    // A manager launched by Git can inherit a different repository or
+    // index. Resolve each handoff from the worker's checkout alone.
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
+    const options = {
+      cwd, timeout: timeoutMs, maxBuffer: 1024 * 1024,
+      env: { ...env, GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1", GIT_TERMINAL_PROMPT: "0" },
+    };
+    execFile("git", args, options, (err, stdout) => {
       if (err) return resolve(null);
       resolve(stdout.trim());
     });
