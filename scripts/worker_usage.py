@@ -11,13 +11,17 @@ from contextlib import closing
 from pathlib import Path
 
 
-def interval(events):
+def interval(events, assigned, until, closed):
     """Measure only the first observed working spell. Never bridge an unknown state."""
     start = previous = None
     for at, status in events:
         if type(at) is not int or (previous is not None and at <= previous):
             return "ambiguous", None
         previous = at
+        # Validate order before clipping. Even after the upper bound, a later
+        # row may jump back into the window and make the interval ambiguous.
+        if at < assigned or at >= until or (closed is not None and at > closed):
+            continue
         if status in ("stopped", "blocked"):
             return status, None
         if status == "working":
@@ -46,7 +50,7 @@ def report(db, since, until):
     if len(streams) != 1:
         raise ValueError("A unique Agent Manager workstream is required")
     assignments = db.execute("""
-        SELECT d.agent_id, a.product, d.last_task_at, d.closed_at
+        SELECT d.agent_id, a.product, a.kind, d.last_task_at, d.closed_at
         FROM dispatch_workers d JOIN agents a ON a.id = d.agent_id
         JOIN workstreams w ON w.id = d.workstream_id
         WHERE w.id = ? AND a.source = 'herdr'
@@ -56,18 +60,17 @@ def report(db, since, until):
     coverage = dict.fromkeys(("observed", "unobserved", "ambiguous", "unfinished", "blocked", "stopped"), 0)
     providers = Counter()
     durations = []
-    for agent, product, assigned, closed in assignments:
+    for agent, product, kind, assigned, closed in assignments:
+        if product is None:
+            product = "agy-cli" if kind == "agy" else kind
         providers[product if product in ("codex", "claude", "agy-cli") else "unavailable"] += 1
         if type(assigned) is not int or (closed is not None and (type(closed) is not int or closed < assigned)):
             coverage["ambiguous"] += 1
             continue
-        # Row order preserves clock reversals. A later non-dispatched turn must not close this one.
         events = db.execute("""
-            SELECT at, status FROM status_events
-            WHERE agent_id = ? AND at >= ? AND at < ? AND (? IS NULL OR at <= ?)
-            ORDER BY rowid
-        """, (agent, assigned, until, closed, closed))
-        outcome, elapsed = interval(events)
+            SELECT at, status FROM status_events WHERE agent_id = ? ORDER BY rowid
+        """, (agent,))
+        outcome, elapsed = interval(events, assigned, until, closed)
         coverage[outcome] += 1
         if elapsed is not None:
             durations.append(elapsed)

@@ -13,11 +13,11 @@ function fixture(rows = "") {
   try {
     db.exec(`
       CREATE TABLE workstreams(id, name, main_agent_id, coordinator_id);
-      CREATE TABLE agents(id, product, source);
+      CREATE TABLE agents(id, product, source, kind);
       CREATE TABLE dispatch_workers(agent_id, workstream_id, last_task_at, closed_at);
       CREATE TABLE status_events(agent_id, at, status);
       INSERT INTO workstreams VALUES ('ws','Agent Manager','main','coord');
-      INSERT INTO agents VALUES ('secret-worker','codex','herdr'),('b','claude','herdr'),
+      INSERT INTO agents(id, product, source) VALUES ('secret-worker','codex','herdr'),('b','claude','herdr'),
         ('c','agy-cli','herdr'),('d','/private/provider','herdr'),('e',NULL,'herdr'),
         ('main','codex','herdr'),('coord','codex','herdr'),('chat','codex','desktop');
       ${rows}
@@ -96,4 +96,54 @@ it("distinguishes an empty sample from an unavailable snapshot without exposing 
     expect(result.stderr).not.toContain("private");
   }
   expect(readdirSync(dir).sort()).toEqual(["private #1.db", "private #1.db-wal"]);
+});
+
+it.each([
+  ["below assignment", "110", "90", "NULL"],
+  ["at exclusive cutoff", "110", "1000", "NULL"],
+  ["past cutoff", "110", "1200", "NULL"],
+  ["after closure", "110", "250", "200"],
+  ["missing timestamp", "110", "NULL", "NULL"],
+  ["text timestamp", "110", "'bad'", "NULL"],
+  ["fractional timestamp", "110", "120.5", "NULL"],
+  ["invalid preceding evidence", "NULL", "110", "NULL"],
+  ["reversal before working", "1200", "110", "NULL"],
+  ["reversal before assignment", "95", "90", "NULL"],
+])("does not bridge %s in insertion order", (_, first, middle, closed) => {
+  const { path } = fixture(`
+    INSERT INTO dispatch_workers VALUES ('b','ws',100,${closed});
+    INSERT INTO status_events VALUES ('b',${first},'working'),('b',${middle},'working'),
+      ('b',140,'working'),('b',150,'done');
+  `);
+  expect(JSON.parse(run(path).stdout)).toMatchObject({
+    coverage: { observed: 0, ambiguous: 1 }, observedWorkingMs: { n: 0, total: null },
+  });
+});
+
+it("keeps the closing instant inclusive and censors a monotone exit at the window end", () => {
+  const { path } = fixture(`
+    INSERT INTO dispatch_workers VALUES ('b','ws',100,200),('c','ws',100,NULL);
+    INSERT INTO status_events VALUES ('b',100,'working'),('b',200,'done'),
+      ('c',120,'working'),('c',1000,'idle'),('c',1200,'done');
+  `);
+  expect(JSON.parse(run(path).stdout)).toMatchObject({
+    coverage: { observed: 1, unfinished: 1 }, observedWorkingMs: { n: 1, total: 100 },
+  });
+});
+
+it("uses known Herdr kinds only for null products and never echoes unknown values", () => {
+  const { path } = fixture(`
+    INSERT INTO agents(id,product,source,kind) VALUES
+      ('f',NULL,'herdr','codex'),('g',NULL,'herdr','claude'),('h',NULL,'herdr','agy'),
+      ('i',NULL,'herdr','agy-cli'),('j',NULL,'herdr','unknown'),('k',NULL,'herdr',NULL),
+      ('l',NULL,'herdr','/private/kind'),('m','/private/product','herdr','codex'),
+      ('n','claude','herdr','codex');
+    INSERT INTO dispatch_workers SELECT id,'ws',100,NULL FROM agents WHERE length(id)=1 AND id >= 'f';
+  `);
+  const result = run(path);
+  expect(result.status).toBe(0);
+  expect(result.stdout).not.toContain("/private");
+  expect(JSON.parse(result.stdout).assignmentsByProvider).toEqual({
+    codex: 1, claude: 2, "agy-cli": 2, unavailable: 4,
+  });
 });
