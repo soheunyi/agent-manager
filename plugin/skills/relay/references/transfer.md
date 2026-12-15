@@ -1,0 +1,64 @@
+# Transfer procedure
+
+Resolve the Agent Manager installation separately from the project being moved. The repository's [hub plan](../../../../docs/hub-plan.md) sections 5.2–5.4 describe the full operator workflow. Use an installed release with the same helpers on the hub. Commands below run from the respective Agent Manager root. Use an owner-only scratch directory outside the project and set `umask 077`. Keep private reports out of Git.
+
+## Prepare on the sender
+
+These commands are for authorized transfers, after the preview. Read the hub ownership record using the operator's trusted channel. If a transfer exists, reconcile it before any new work. An absent binding is not permission to relocate agents or create a new registry. Follow the existing setup procedure for a first registration.
+
+```sh
+node scripts/hub-relay-owner.ts status "$worktree_id"
+```
+
+The checkpoint is JSON with three nonempty strings. A concrete example follows.
+
+```json
+{"task":"Fix the import retry","done":"The duplicate row reproduces. The failing fixture is in test/retry.ts.","next":"Make the insert idempotent and rerun the fixture. Do not publish."}
+```
+
+Once the sender has stopped, capture the checkpoint and working files together.
+
+```sh
+node scripts/hub-relay-snapshot.ts --handoff "$source_checkout" < "$checkpoint" > "$report"
+```
+
+Check the exact base, revision, relay ref, changed paths and skipped list. Review eligibility and sensitive content before transmitting anything. Ignore rules and path filters cannot recognize every secret. If a skipped file is essential, resolve the gap first. Do not copy credentials, transcripts, dependencies or the original staging area. A detached checkout gets a fresh relay ref. Keep the same report on retries.
+
+## Transfer and verify
+
+1. Verify the destination already contains the exact base commit. Stop if pushing would also transfer unreviewed history. Check that the private Git remote has exactly one push URL on the intended Mac. Never push a private relay ref to a public forge.
+2. Copy the reviewed report to the hub privately. With the current generation and a new transfer UUID, record the pending state on the hub. Keep both editors paused. Check that the current owner has not changed.
+
+```sh
+node scripts/hub-relay-owner.ts begin "$worktree_id" "$transfer_id" "$generation" "$source" "$destination" "$hub_report"
+```
+
+3. On the sender use the ref and revision from the report and the previously observed ref value. An empty previous value requires an absent ref. After a lost response, read the destination ref before attempting anything again.
+
+```sh
+git -C "$source_checkout" push --no-follow-tags --recurse-submodules=no --force-with-lease="$relay_ref:$previous" "$private_remote" "$revision:$relay_ref"
+```
+
+4. Transfer the same report privately to the receiving machine. Receive into a fresh path. If a receipt was lost, use `recover` with the same arguments. Preserve any existing dirty or unbound checkout.
+
+```sh
+node scripts/hub-relay-snapshot.ts receive "$report" "$new_checkout" "$receiving_repo" "$transfer_id" > "$receipt"
+```
+
+5. Check the receipt came from the intended machine and matches the transfer ID, path, revision and ref. Return it to the hub privately. If the source has a bound chat, obtain the exact receiving Codex or Claude chat ID before acceptance. A newly authorized receiving thread may wait read-only for ownership. Use no placeholder IDs. If unavailable, leave the move pending or cancel it safely.
+6. On the hub, append the receiving chat ID only for a bound chat. Acceptance changes the owner and active chat together.
+
+```sh
+if [ -n "${receiving_chat:-}" ]; then
+  node scripts/hub-relay-owner.ts accept "$worktree_id" "$transfer_id" "$destination" "$hub_receipt" "$receiving_chat"
+else
+  node scripts/hub-relay-owner.ts accept "$worktree_id" "$transfer_id" "$destination" "$hub_receipt"
+fi
+node scripts/hub-relay-owner.ts status "$worktree_id"
+```
+
+7. Require no pending move, the intended writable machine, the expected advanced generation and the right chat binding. Only then resume the destination with the verified checkout and checkpoint. Read back its host, revision and first result or next action. A message to the old chat, an idle pane or an earlier acceptance is insufficient.
+
+## Interruptions
+
+While pending, keep both writers paused. The source operator may cancel only before acceptance after proving the receiver cannot write. Re-read the current generation and writable machine before resuming. Once accepted, return by making a new reverse transfer. Never restart the source solely because the receiver went offline.

@@ -1,4 +1,4 @@
-// Installs the agent-manager skill for every agent app found on this Mac.
+// Installs the Agent Manager and relay skills for every agent app found on this Mac.
 //   node scripts/skill.ts install    (npm run skill:install)
 //   node scripts/skill.ts uninstall  (npm run skill:uninstall)
 //   node scripts/skill.ts status     (npm run skill:status)
@@ -271,9 +271,15 @@ function main(cmd: string | undefined): void {
       lines.push(`${t.app}: not found (${t.appDir}), skipped`);
       continue;
     }
-    if (cmd === "install") lines.push(`${t.app}: ${ensureLink(t.link, SKILL_DIR)} ${t.link}`);
-    else if (cmd === "uninstall") lines.push(`${t.app}: ${removeLink(t.link)} ${t.link}`);
-    else lines.push(`${t.app}: ${isOurLink(t.link, REPO) && fs.existsSync(t.link) ? "installed" : "not installed"} ${t.link}`);
+    const skills = [
+      { label: t.app, link: t.link, source: SKILL_DIR },
+      { label: t.app + " relay", link: path.join(path.dirname(t.link), "relay"), source: path.join(PLUGIN_DIR, "skills", "relay") },
+    ];
+    for (const { label, link, source } of skills) {
+      if (cmd === "install") lines.push(`${label}: ${ensureLink(link, source)} ${link}`);
+      else if (cmd === "uninstall") lines.push(`${label}: ${removeLink(link)} ${link}`);
+      else lines.push(`${label}: ${isOurLink(link, REPO) && fs.existsSync(link) ? "installed" : "not installed"} ${link}`);
+    }
   }
   for (const t of hookTargets()) {
     try {

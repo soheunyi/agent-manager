@@ -1,0 +1,4 @@
+interface:
+  display_name: "Relay"
+  short_description: "Hand off an Agent Manager task between Macs"
+  default_prompt: "Use $relay to check whether my current task can continue on my home Mac before I close the laptop."

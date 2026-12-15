@@ -97,7 +97,7 @@ Relay back uses the same steps in the other direction.
 
 Expected time: 10 to 30 seconds after the one-time setup, mostly the agents stopping. A relayed agent knows only what the handoff note says.
 
-Use the snapshot helper on the sending machine after the agent reaches a safe point.
+Use the [relay skill](../plugin/skills/relay/SKILL.md) for a guided handoff, or use the snapshot helper on the sending machine after the agent reaches a safe point. On a detached checkout the helper proposes a fresh `refs/relay/detached-<uuid>` without creating a branch. Keep the original report for retries. The receiving checkout contains the working versions of files. Staging choices remain on the sender.
 
 ```sh
 node scripts/hub-relay-snapshot.ts /path/to/worktree
