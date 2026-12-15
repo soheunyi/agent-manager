@@ -202,7 +202,8 @@ const {readFileSync} = require("node:fs");
     expect(briefs[2]!.text).toContain(sha("c"));
     expect(registry.inbox(owner.id)).toHaveLength(1); // durable even after lost HTTP response
     registry.markRead(registry.inbox(owner.id).map(m => m.id), Date.now());
-    expect(prompt.mock.calls.filter(([pane]) => pane === "w1:p3")).toHaveLength(1);
+    // The first head moved before publication. Notify the owner, but never send that fix.
+    expect(prompt.mock.calls.filter(([pane]) => pane === "w1:p3")).toHaveLength(0);
     await cli("begin", ticket(2));
     await Promise.all([finish(2), finish(2), wake()]);
     await wake();
@@ -237,6 +238,8 @@ const {readFileSync} = require("node:fs");
     await wake();
     expect(briefs).toHaveLength(5);
     expect(comments.filter(c => c.pr === 3)).toHaveLength(2);
+    expect(prompt.mock.calls.filter(([pane]) => pane === "w1:p3")).toHaveLength(1);
+    expect(prompt.mock.calls.find(([pane]) => pane === "w1:p3")![1]).toContain(`fix-pr-1-${sha("c")}`);
     expect(registry.messagesTo(owner.id).filter(m => m.text.startsWith("[notice-pr-1-"))).toHaveLength(2);
     expect(registry.messagesTo(owner.id)[0]!.text).toContain(sha("c"));
     expect(registry.messagesTo(owner.id)[0]!.text).toContain("Blocking finding");
@@ -260,6 +263,11 @@ const {readFileSync} = require("node:fs");
     expect(briefs[5]!.author).toBe("agy");
     writeFileSync(body, "No findings.\n\nTypecheck passed.");
     await cli("begin", ticket(5));
+    await expect(finish(5)).rejects.toThrow(/prior finding/);
+    const history = JSON.parse((await cli("recheck", ticket(5))).stdout);
+    expect(Object.keys(history.checks).length).toBeGreaterThan(0);
+    writeFileSync(body, ["No findings.", "Typecheck passed.", ...Object.keys(history.checks).map(key =>
+      `Rechecked ${key}: parser.ts:8 now validates the input in the regression test.`)].join("\n"));
     await finish(5);
     await wake();
     expect(registry.messagesTo(owner.id)[0]!.text).toContain("No findings");

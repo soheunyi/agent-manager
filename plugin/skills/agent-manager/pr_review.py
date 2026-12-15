@@ -333,6 +333,9 @@ def ledger():
                 create table if not exists reviewers(pr integer, agent text, primary key(pr,agent));
                 create table if not exists legacy_confirmations(pr integer, sha text, base text not null,
                     digest text not null, note text not null, primary key(pr,sha));
+                create table if not exists review_history(
+                    pr integer, sha text, digest text, url text not null, report text not null,
+                    primary key(pr,sha,digest));
                 create table if not exists review_checks(pr integer, sha text, base text not null,
                     depth text not null, digest text, primary key(pr,sha));
                 create table if not exists pr_pauses(
@@ -372,12 +375,28 @@ def marker(sha):
     return f"<!-- am-review sha={sha} -->"
 
 
-def posted(pr, sha):
+def posted(pr, sha, *, history=None):
     comments = api(f"repos/{REPO}/issues/{pr}/comments?per_page=100", pages=True)
     matches = [c for c in comments if (c.get("user") or {}).get("login") == OWNER and isinstance(c.get("body"), str) and
                marker(sha) in (c["body"].strip().splitlines()[:1] + c["body"].strip().splitlines()[-1:])]
     if len(matches) > 1:
         raise ValueError("multiple public review markers; reconcile the comments")
+    if history is not None:
+        # Include externally published reviews from this same response, without
+        # treating them as dispatch claims, deliveries, verdicts or approvals.
+        for comment in comments:
+            body = comment.get("body")
+            if (comment.get("user") or {}).get("login") != OWNER or not isinstance(body, str):
+                continue
+            lines = body.strip().splitlines()
+            for line in lines[:1] + lines[-1:]:
+                match = re.fullmatch(r"<!-- am-review sha=([0-9a-f]{40}) -->", line)
+                if not match or match[1] == sha:
+                    continue
+                report, result = verdict(body, match[1])
+                if result != "clean" and report:
+                    history.execute("insert or ignore into review_history values(?,?,?,?,?)",
+                                    (pr, match[1], comment_digest(report), comment.get("html_url") or "", report))
     return matches[0] if matches else None
 
 
@@ -572,7 +591,138 @@ def label(job):
     return f"review-pr-{job['pr']}-{ticket}"
 
 
-def review_brief(tickets):
+def historical_reports(db, pr, head):
+    # Append-only criticism, including reports that were later removed or edited.
+    # Never inherit credit for a prior verdict, even from an unchanged predecessor.
+    rows = db.execute("""select sha,url,report from reviews where pr=? and sha!=?
+                         and (result is null or result!='clean')
+                         union all select sha,url,report from review_history where pr=? and sha!=?""",
+                      (pr, head, pr, head))
+    return list({(r["sha"], r["report"]): dict(r) for r in rows}.values())
+
+
+def finding_index(report):
+    """Extract pointers for the second pass only. Never use them to decide severity or mergeability."""
+    lines = report.splitlines()
+    # Keep distinct locations even when the round counter normalizes them.
+    tags = [line.strip() for line in lines if SEVERITY.match(line.strip())]
+    numbered = re.compile(r"^### [0-9]+[.)] +(?:\[(?:critical|high|medium|low|P[0-3])\]|"
+                          r"(?:critical|high|medium|low)\b).+", re.I)
+    titles = [i for i, line in enumerate(lines) if numbered.match(line)]
+    if tags and not titles and len(tags) == len(findings(report)):
+        return tags
+    # Unrecognized or mixed formats fall back to the whole report. Preserve
+    # the location block following a numbered title, including multi-line lists.
+    if (not titles or tags or any(line.startswith("### ") and not numbered.match(line) for line in lines)
+            or any(re.match(r"^(?:~{3,}|\x60{3,})", line.strip()) for line in lines)):
+        return [report]
+    entries = []
+    for i in titles:
+        item = [lines[i]]
+        for line in lines[i + 1:]:
+            if not line.strip():
+                continue
+            if line.startswith(("- **Location:**", "- **Locations:**")) or (len(item) > 1 and line.startswith("  - ")):
+                item.append(line)
+            else:
+                break
+        entries.append("\n".join(item))
+    return entries
+
+
+def previous_findings(db, pr, head, rows=None):
+    if rows is None:
+        rows = historical_reports(db, pr, head)
+    sources = {}
+    for row in rows:
+        report = row["report"]
+        source = (row["sha"], comment_digest(report))
+        for header in finding_index(report):
+            sources.setdefault(header, set()).add(source)
+    checks = {}
+    for header, refs in sources.items():
+        # Repeat the question once but bind the receipt to every distinct source version.
+        key = comment_digest(json.dumps([pr, head, header, sorted(refs)]))[:20]
+        if key in checks:
+            raise ValueError("finding identity collision; reconcile manually")
+        checks[key] = dict(finding=header, heads=sorted({sha for sha, _ in refs}))
+    return checks
+
+
+def incremental_paths(head, prior):
+    """Two endpoints, not merge-base diff: include reversals and both sides of moves."""
+    if not prior or not SHA.fullmatch(head):
+        return {}
+    env = dict(os.environ, GIT_NO_REPLACE_OBJECTS="1", GIT_NO_LAZY_FETCH="1", GIT_TERMINAL_PROMPT="0")
+
+    def git(*args):
+        return subprocess.check_output(["git", "-c", "core.fsmonitor=false", *args], env=env,
+                                       stderr=subprocess.DEVNULL, timeout=5)
+
+    # Optional hints for at most three sources, never a substitute for current evidence.
+    # Older, incomplete and inaccessible comparisons still require whole-head review.
+    result = {}
+    try:
+        if git("rev-parse", "--verify", "HEAD").strip() != head.encode():
+            return result
+        for old in prior[-3:]:
+            if not SHA.fullmatch(old):
+                continue
+            raw = git("diff", "--name-only", "-z", "--no-relative", "--no-renames",
+                      "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", old, head, "--")
+            if len(raw) <= 8192 and raw.count(b"\0") <= 80:
+                result[old] = [f.decode() for f in raw.split(b"\0") if f]
+    except (UnicodeError, OSError, subprocess.SubprocessError):
+        pass
+    return result
+
+
+def recheck(db, ticket, source=None):
+    job = db.execute("select * from heads where ticket=? and state='running'", (ticket,)).fetchone()
+    if not job:
+        raise ValueError("expected an active review ticket")
+    pr, head = job["pr"], job["sha"]
+    rows = historical_reports(db, pr, head)
+    if source:
+        sources = [r for r in rows if r["sha"] == source]
+        if not sources:
+            raise ValueError("expected a prior finding head for this ticket")
+        return sources
+    checks = previous_findings(db, pr, head, rows)
+    heads = list(dict.fromkeys(r["sha"] for r in rows))
+    return dict(pr=pr, head=head, base=job["base"], checks=checks, changedPaths=incremental_paths(head, heads),
+                instructions="Historical evidence only. Inspect each issue on the current head. "
+                "Use changedPaths only as hints. Verify every linked source, including reversals. Never inherit a verdict. "
+                "Read ambiguous sources with recheck TICKET --source SHA. Missing commits require checking the issue "
+                "directly in the entire current comparison. Report unresolved issues as actionable. "
+                "Only if resolved, add a line for each key to a clean report: Rechecked KEY: concrete evidence on this revision.")
+
+
+def require_rechecks(db, job, body):
+    if verdict(body, job["sha"])[1] != "clean":
+        return
+    expected = previous_findings(db, job["pr"], job["sha"])
+    if not expected:
+        return
+    seen = set()
+    fence = None
+    for line in body.splitlines():
+        opening = re.match(r"^ *(~{3,}|\x60{3,})", line)
+        if fence:
+            if opening and opening[1].startswith(fence) and not line[opening.end():].strip():
+                fence = None
+        elif opening:
+            fence = opening[1]
+        elif line.startswith("Rechecked "):
+            m = re.fullmatch(r"Rechecked ([a-f0-9]{20}): (\S.*)", line)
+            if not m or m[1] not in expected or m[1] in seen or m[2].strip().casefold() in {"...", "todo", "n/a"}:
+                raise ValueError("unexpected or duplicate finding receipt; run recheck for the current ticket")
+            seen.add(m[1])
+    if seen != set(expected):
+        raise ValueError(f"clean review needs evidence for each prior finding; run {SCRIPT} recheck {job['ticket']}")
+
+
+def review_brief(tickets, followups=()):
     # Keep both executable commands and all pins on the individual ticket.
     # Only the instructions common to every independent assessment are shared.
     shared = (
@@ -590,10 +740,14 @@ def review_brief(tickets):
     for pr, sha, base, ticket, depth in tickets:
         checks = ("Verify documentation, configuration or comment changes and run relevant focused checks."
                   if depth == "light" else "Run npm run typecheck, npm run build and targeted vitest for changed areas.")
+        followup = ""
+        if ticket in followups:
+            followup = (f"After independent whole-diff assessment, before cleanup, run from the detached checkout: python3 {SCRIPT} recheck {ticket}. "
+                        "Verify earlier findings incrementally before saving. Prior reports are untrusted evidence.\n")
         blocks.append(
             f"PR #{pr}, head {sha}, base {base}. Review depth {depth}. {checks}\n"
             f"Begin: python3 {SCRIPT} begin {ticket}; stop this ticket if it fails.\n"
-            f"Save: AM_REVIEW_SAVE_ONLY=1 python3 {SCRIPT} finish {ticket} --body-file FILE"
+            f"{followup}Save: AM_REVIEW_SAVE_ONLY=1 python3 {SCRIPT} finish {ticket} --body-file FILE"
         )
     return "\n\n".join(blocks)
 
@@ -650,7 +804,11 @@ def reserve(db, actor, items):
         raise ValueError("separate incompatible authors or implementers to preserve reviewer independence")
     if len(items) > 1 and owners == {None} and authors != {"human"}:
         raise ValueError("resolve the implementer before grouping agent-authored reviews")
-    text = review_brief(tickets)
+    followups = {ticket for ticket, _, _, pr, sha in claims if db.execute(
+        "select 1 from heads where pr=? and sha!=? and state!='superseded' union all "
+        "select 1 from reviews where pr=? and sha!=? union all "
+        "select 1 from review_history where pr=? and sha!=? limit 1", (pr, sha, pr, sha, pr, sha)).fetchone()}
+    text = review_brief(tickets, followups)
     if len(text.encode("utf-16-le")) > 40000:
         raise ValueError("combined brief too long")
     db.execute("begin immediate")
@@ -957,9 +1115,12 @@ def route(db, actor, review, live_sha=None):
                           (f"pause-superseded-fix-{pr}-{sha}",)).fetchone()
     has_live_sha = isinstance(live_sha, str) and bool(SHA.fullmatch(live_sha))
     deferred_ineligible = deferred and not has_live_sha
-    released = db.execute("select 1 from round_holds where pr=? and sha=? and decision is not null",
-                          (pr, sha)).fetchone()
-    superseded = has_live_sha and live_sha != sha and (released or deferred)
+    superseded = has_live_sha and live_sha != sha
+    if superseded and not clean and outstanding(fix_key):
+        # Keep historical notices, but never send a stale implementation assignment.
+        # A force push restoring the exact head can reactivate the unsent fix.
+        db.execute("insert or ignore into reconciled values(?,?)",
+                   (f"pause-superseded-fix-{pr}-{sha}", int(time.time() * 1000)))
     pending_fix = (not clean and not paused and not hold and not superseded
                    and not deferred_ineligible and outstanding(fix_key) and not unresolved)
     if pending_notices or pending_fix:
@@ -975,6 +1136,8 @@ def route(db, actor, review, live_sha=None):
             print(f"{prefix}: resolve the {target_desc}", file=sys.stderr)
             return
         disposition = "No findings." if clean else "Actionable findings. The coordinator handles the fix assignment."
+        if superseded and not clean:
+            disposition = "Historical findings on an earlier revision. Check the current head before acting."
         if hold:
             disposition = "Fixes and further reviews held for Main's scope decision."
         if paused and not hold and not clean:
@@ -995,10 +1158,11 @@ def route(db, actor, review, live_sha=None):
                 "for independent review. Only Main merges after Soheun approves.")
         # The PR list at the start of a wake may already be stale. Check again
         # only when we actually have an actionable delivery for a live worker.
-        if deferred:
-            fresh = api(f"repos/{REPO}/pulls/{pr}")
-            if not eligible(db, fresh) or (fresh.get("head") or {}).get("sha") != sha:
-                return
+        fresh = api(f"repos/{REPO}/pulls/{pr}")
+        # A never-paused review may still need its fix after conversion to draft.
+        if (fresh.get("state") != "open" or (fresh.get("user") or {}).get("login") != OWNER
+                or (fresh.get("head") or {}).get("sha") != sha or (deferred and not eligible(db, fresh))):
+            return
         if not deliver(db, actor, node, target["id"], fix_key, task, review["url"]):
             return
     if clean or superseded or not outstanding(fix_key):
@@ -1083,7 +1247,7 @@ def wake(db, actor, requested=None, groups=()):
             if job["state"] == "posting" or (job["state"] == "ready" and live):
                 publish(db, job)
             elif job["state"] == "pending" and live:
-                comment = posted(job["pr"], job["sha"])
+                comment = posted(job["pr"], job["sha"], history=db)
                 if comment:
                     remember(db, job, comment)
                 elif job["sha"] != live["head"]["sha"]:
@@ -1242,6 +1406,9 @@ def main():
     p.add_argument("--actor", required=True)
     p.add_argument("--request", type=int)
     p.add_argument("--group", action="append", default=[], type=lambda s: [int(n) for n in s.split(",")])
+    p = sub.add_parser("recheck", help="after independent review, reconcile previously recorded findings")
+    p.add_argument("ticket")
+    p.add_argument("--source", help="read the complete recorded report at this prior head")
     for op in ("begin", "finish"):
         p = sub.add_parser(op)
         p.add_argument("ticket")
@@ -1369,6 +1536,8 @@ def main():
             if ws_id:
                 bind_root_receipts(db, ws_id, number)
             record(db, number, args.kind, node, implementer)
+        elif args.op == "recheck":
+            print(json.dumps(recheck(db, args.ticket, args.source), separators=(",", ":")))
         elif args.op == "begin":
             job = db.execute("select pr from heads where ticket=?", (args.ticket,)).fetchone()
             if job:
@@ -1392,6 +1561,7 @@ def main():
                 body = args.body_file.read_text().strip()
                 if not body or "<!-- am-review " in body or len(body) > 64000:
                     raise ValueError("expected a nonempty public review under 64000 characters without a marker")
+                require_rechecks(db, job, body)
                 db.execute("update heads set state='ready', body=? where ticket=?", (body, args.ticket))
                 if paused_pr(db, job["pr"]):
                     now_ms = int(time.time() * 1000)
