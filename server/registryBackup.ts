@@ -810,6 +810,22 @@ function resolveAndGuardNewBackupDir(destinationDir: string, resolvedSource: str
   return resolvedDir;
 }
 
+// Only fixed filenames chosen by the operator implementation are accepted.
+export function hubRecoveryDestination(target: string, input: string) {
+  const source = realpathSync.native(input);
+  const dir = resolveAndGuardNewBackupDir(target, source);
+  const live = liveRegistryGuards();
+  const normalize = (s: string) => normalizePathForCompare(s.normalize("NFD"));
+  const config = canonicalExistingOrAncestor(path.join(process.env.HOME!, ".config", "agent-manager"));
+  for (const root of [source, config]) {
+    if (normalize(dir) === normalize(root) || normalize(dir).startsWith(normalize(root) + path.sep))
+      throw new Error("Choose a separate recovery directory outside the active profile");
+  }
+  for (const file of ["registry.db", "devices.db", "relay-owners.db", "hub-checkpoint.json"])
+    assertNotLiveAlias(path.join(dir,file), "hub recovery file", live, true);
+  return dir;
+}
+
 function readSqliteHeaderFromFd(fd: number, label: string): Buffer {
   const header = Buffer.alloc(100);
   const bytes = readSync(fd, header, 0, 100, 0);
@@ -1148,22 +1164,9 @@ export function logicalStateDigest(db: DatabaseSync): string {
   return hash.digest("hex");
 }
 
-export function verifyRegistryIntegrity(db: DatabaseSync): IntegritySummary {
-  const attached = db.prepare("PRAGMA database_list").all();
-  if (attached.some((row) => !["main", "temp"].includes(String(row.name)))) {
-    throw new Error("Unexpected attached database");
-  }
-  const integrity = db.prepare("PRAGMA integrity_check").all() as { integrity_check: string }[];
-  if (integrity.length !== 1 || integrity[0]?.integrity_check !== "ok") {
-    throw new Error("SQLite integrity check failed");
-  }
-  if (db.prepare("PRAGMA foreign_key_check").get()) {
-    throw new Error("Broken registry foreign key");
-  }
-  if (hasMachineScopedSchema(db)) {
-    throw new Error("Refusing persistent or machine-scoped registry; only single-machine registries are supported");
-  }
-
+// Shared structural checks only. Callers must also enforce their own
+// registry kind, SQLite integrity and foreign keys.
+export function verifyRegistryCore(db: DatabaseSync) {
   for (const [table, spec] of Object.entries(REQUIRED_REGISTRY_TABLES)) {
     assertTableSchema(db, table, spec);
   }
@@ -1193,6 +1196,25 @@ export function verifyRegistryIntegrity(db: DatabaseSync): IntegritySummary {
   if ([...tableColumns(db, "workstreams")].some((c) => c.toLowerCase() === "orchestrator_id")) {
     throw new Error("Unmigrated legacy orchestrator_id column");
   }
+}
+
+export function verifyRegistryIntegrity(db: DatabaseSync): IntegritySummary {
+  const attached = db.prepare("PRAGMA database_list").all();
+  if (attached.some((row) => !["main", "temp"].includes(String(row.name)))) {
+    throw new Error("Unexpected attached database");
+  }
+  const integrity = db.prepare("PRAGMA integrity_check").all() as { integrity_check: string }[];
+  if (integrity.length !== 1 || integrity[0]?.integrity_check !== "ok") {
+    throw new Error("SQLite integrity check failed");
+  }
+  if (db.prepare("PRAGMA foreign_key_check").get()) {
+    throw new Error("Broken registry foreign key");
+  }
+  if (hasMachineScopedSchema(db)) {
+    throw new Error("Refusing persistent or machine-scoped registry; only single-machine registries are supported");
+  }
+
+  verifyRegistryCore(db);
 
   // Verify required non-empty primary IDs and summarize counts without enforcing
   // hand-written application business-rule cross-checks that Registry APIs can violate.
