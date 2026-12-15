@@ -1,6 +1,17 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -11,6 +22,7 @@ import {
   backupRegistry,
   preparePersistentMachineRegistry,
   restoreRegistryBackup,
+  syncPersistentRegistryFromDevicesFile,
 } from "../server/persistentMachineRegistry.ts";
 import { Registry } from "../server/registry.ts";
 import type { HubAgent } from "../shared/hubProtocol.ts";
@@ -33,7 +45,7 @@ afterEach(() => {
 });
 
 function isolatedEnv() {
-  const root = mkdtempSync(path.join(tmpdir(), "am-phase5-persistent-"));
+  const root = mkdtempSync(path.join(tmpdir(), "am5-"));
   const home = path.join(root, "home");
   const liveDir = path.join(home, ".config", "agent-manager");
   const offlineDir = path.join(root, "offline");
@@ -568,4 +580,140 @@ it("exercises the operator CLI end-to-end with isolated HOME and synthetic temp 
   const restored = runCli(["restore", snapFile, restoredTarget, "--sha256", backed.sha256]);
   expect(restored.sha256).toBe(backed.sha256);
   expect(runCli(["verify", restoredTarget])).toEqual(verified);
+});
+
+it("leaves wrong DEVICES_DB and COPY_DB files untouched (hash, schema, mode, sidecars) on sync and open failures", () => {
+  const { home, liveFile, sourceFile, copyFile, backupFile, devicesFile, offlineDir } = isolatedEnv();
+  seedSingleMachineRegistry(liveFile);
+  chmodSync(liveFile, 0o644);
+  seedSingleMachineRegistry(sourceFile);
+  preparePersistentMachineRegistry({
+    sourceFile,
+    targetFile: copyFile,
+    backupFile,
+    localMachine: "laptop",
+    now: START,
+  });
+
+  // Create a valid synthetic HubStore devices.db (mode 0644) with a fresh poll.
+  const hub = new HubStore(devicesFile);
+  const token = hub.enroll("laptop");
+  hub.poll(token, [PANE], [], () => false, Date.now(), "laptop");
+  hub.close();
+  chmodSync(devicesFile, 0o644);
+
+  const snapshotFile = (file: string) => {
+    const schema = (() => {
+      try {
+        const db = new DatabaseSync(file, { readOnly: true });
+        try {
+          return db.prepare("SELECT type, name, sql FROM sqlite_master ORDER BY type, name").all();
+        } finally {
+          db.close();
+        }
+      } catch {
+        return null;
+      }
+    })();
+    return {
+      sha: sha256(file),
+      mode: statSync(file).mode & 0o777,
+      wal: existsSync(file + "-wal"),
+      shm: existsSync(file + "-shm"),
+      schema,
+    };
+  };
+
+  const cli = path.resolve(import.meta.dirname, "..", "scripts", "hub-machine-registry.ts");
+  const env = { ...process.env, HOME: home };
+  const expectCliFail = (args: string[]) => {
+    expect(() => execFileSync(process.execPath, [cli, ...args], { env, stdio: "pipe" })).toThrow();
+  };
+
+  // 1. Wrong DEVICES_DB = live registry.db (exact, case-variant REGISTRY.DB, hard link) with missing and valid COPY_DB.
+  const liveBefore = snapshotFile(liveFile);
+  const missingCopy = path.join(offlineDir, "missing-copy.db");
+  const caseVariantLive = path.join(path.dirname(liveFile), "REGISTRY.DB");
+  const hardLinkLive = path.join(offlineDir, "live-hl.db");
+  linkSync(liveFile, hardLinkLive);
+
+  expectCliFail(["sync", "--opt-in", liveFile, missingCopy, "laptop"]);
+  expectCliFail(["sync", "--opt-in", caseVariantLive, missingCopy, "laptop"]);
+  expectCliFail(["sync", "--opt-in", hardLinkLive, copyFile, "laptop"]);
+  expect(() => syncPersistentRegistryFromDevicesFile(liveFile, copyFile, "laptop", { optIn: true })).toThrow(
+    /live registry/i,
+  );
+  expect(() => syncPersistentRegistryFromDevicesFile(caseVariantLive, copyFile, "laptop", { optIn: true })).toThrow(
+    /live registry/i,
+  );
+  expect(() => syncPersistentRegistryFromDevicesFile(hardLinkLive, copyFile, "laptop", { optIn: true })).toThrow(
+    /live registry/i,
+  );
+  expect(snapshotFile(liveFile)).toEqual(liveBefore);
+  expect(existsSync(missingCopy)).toBe(false);
+
+  // 2. Wrong DEVICES_DB = non-live single-machine Registry (mode 0644) and unrelated SQLite DB (mode 0644).
+  const nonLiveReg = path.join(offlineDir, "non-live-reg.db");
+  seedSingleMachineRegistry(nonLiveReg);
+  chmodSync(nonLiveReg, 0o644);
+  const nonLiveRegBefore = snapshotFile(nonLiveReg);
+  const copyBefore = snapshotFile(copyFile);
+
+  expectCliFail(["sync", "--opt-in", nonLiveReg, copyFile, "laptop"]);
+  expect(() => syncPersistentRegistryFromDevicesFile(nonLiveReg, copyFile, "laptop", { optIn: true })).toThrow(
+    /Refusing registry database as devices database/,
+  );
+  expect(snapshotFile(nonLiveReg)).toEqual(nonLiveRegBefore);
+  expect(snapshotFile(copyFile)).toEqual(copyBefore);
+
+  // Overlapping DEVICES_DB and COPY_DB (exact and hard-link) refused without mutation.
+  const copyHardLink = path.join(offlineDir, "copy-hl.db");
+  linkSync(copyFile, copyHardLink);
+  expect(() => syncPersistentRegistryFromDevicesFile(copyFile, copyFile, "laptop", { optIn: true })).toThrow(
+    /overlapping/i,
+  );
+  expect(() => syncPersistentRegistryFromDevicesFile(copyHardLink, copyFile, "laptop", { optIn: true })).toThrow(
+    /overlapping/i,
+  );
+  expect(snapshotFile(copyFile)).toEqual(copyBefore);
+
+  // 3. Wrong COPY_DB = unrelated SQLite DB (mode 0644) with valid DEVICES_DB.
+  const unrelatedDb = path.join(offlineDir, "unrelated.db");
+  const u = new DatabaseSync(unrelatedDb);
+  u.exec("CREATE TABLE items(id INTEGER PRIMARY KEY, note TEXT); INSERT INTO items VALUES (1, 'keep');");
+  u.close();
+  chmodSync(unrelatedDb, 0o644);
+  const unrelatedBefore = snapshotFile(unrelatedDb);
+  const devicesBefore = snapshotFile(devicesFile);
+  expect(unrelatedBefore.mode).toBe(0o644);
+  expect(unrelatedBefore.wal).toBe(false);
+  expect(unrelatedBefore.shm).toBe(false);
+
+  expectCliFail(["sync", "--opt-in", devicesFile, unrelatedDb, "laptop"]);
+  expect(() => syncPersistentRegistryFromDevicesFile(devicesFile, unrelatedDb, "laptop", { optIn: true })).toThrow(
+    /Missing registry table agents/,
+  );
+  expect(() => PersistentMachineRegistry.open(unrelatedDb, { optIn: true })).toThrow(/Missing registry table agents/);
+  expect(snapshotFile(unrelatedDb)).toEqual(unrelatedBefore);
+  expect(snapshotFile(devicesFile)).toEqual(devicesBefore);
+
+  // Also test unrelated SQLite DB as DEVICES_DB -> leaves it untouched.
+  expect(() => syncPersistentRegistryFromDevicesFile(unrelatedDb, copyFile, "laptop", { optIn: true })).toThrow(
+    /HubStore devices database/,
+  );
+  expect(snapshotFile(unrelatedDb)).toEqual(unrelatedBefore);
+
+  // 4. Wrong COPY_DB = non-live single-machine Registry (mode 0644) and plain text file (mode 0644).
+  expect(() => PersistentMachineRegistry.open(nonLiveReg, { optIn: true })).toThrow(/Not a persistent machine-scoped/);
+  expect(snapshotFile(nonLiveReg)).toEqual(nonLiveRegBefore);
+
+  const plainFile = path.join(offlineDir, "plain.txt");
+  writeFileSync(plainFile, "not a sqlite db\n", { mode: 0o644 });
+  chmodSync(plainFile, 0o644);
+  const plainBefore = snapshotFile(plainFile);
+  expect(() => PersistentMachineRegistry.open(plainFile, { optIn: true })).toThrow(/Expected a SQLite database/);
+  expect(() => syncPersistentRegistryFromDevicesFile(plainFile, copyFile, "laptop", { optIn: true })).toThrow(
+    /Expected a SQLite database/,
+  );
+  expect(snapshotFile(plainFile)).toEqual(plainBefore);
 });

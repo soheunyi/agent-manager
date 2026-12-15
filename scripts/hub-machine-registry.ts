@@ -1,12 +1,10 @@
 // Local operator CLI for an opt-in persistent machine-scoped offline registry copy.
 // Default off: never touches ~/.config/agent-manager/registry.db or AM_REGISTRY.
-import { lstatSync } from "node:fs";
-import { HubStore } from "../server/hubStore.ts";
 import {
-  PersistentMachineRegistry,
   backupRegistry,
   preparePersistentMachineRegistry,
   restoreRegistryBackup,
+  syncPersistentRegistryFromDevicesFile,
   verifyPersistentMachineRegistryFile,
   verifyRegistryBackup,
 } from "../server/persistentMachineRegistry.ts";
@@ -39,21 +37,7 @@ export function runMachineRegistryCli(args: readonly string[]): unknown {
     if (!devicesFile || !copyFile || !machine || extra.length) {
       throw new Error(USAGE);
     }
-    const devStat = lstatSync(devicesFile);
-    if (devStat.isSymbolicLink() || !devStat.isFile()) {
-      throw new Error("Expected an existing regular devices database file");
-    }
-    const store = new HubStore(devicesFile);
-    try {
-      const target = PersistentMachineRegistry.open(copyFile, { optIn: true });
-      try {
-        return store.syncPersistentRegistry(target, machine);
-      } finally {
-        target.close();
-      }
-    } finally {
-      store.close();
-    }
+    return syncPersistentRegistryFromDevicesFile(devicesFile, copyFile, machine, { optIn: true });
   }
   if (op === "backup") {
     const [sourceFile, backupFile, ...extra] = rest;

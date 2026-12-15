@@ -23,7 +23,7 @@ import {
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { machineName, type HubAgent } from "../shared/hubProtocol.ts";
+import { machineName, parseAgent, type HubAgent } from "../shared/hubProtocol.ts";
 import { machineKey } from "../shared/machineIdentity.ts";
 import { matchReportIdentity } from "./machineLookup.ts";
 import {
@@ -945,9 +945,8 @@ export function verifyRegistryBackup(backupFile: string, options: VerifyBackupOp
   };
 }
 
-function assertExistingRestoreTargetIsRegistry(targetFile: string): void {
-  if (!existsSync(targetFile)) return;
-  const fd = openSync(targetFile, "r");
+function assertSqliteFileHeader(filePath: string, label: string): void {
+  const fd = openSync(filePath, "r");
   const header = Buffer.alloc(SQLITE_HEADER.length);
   let bytesRead = 0;
   try {
@@ -956,6 +955,15 @@ function assertExistingRestoreTargetIsRegistry(targetFile: string): void {
     closeSync(fd);
   }
   if (bytesRead < SQLITE_HEADER.length || !header.equals(SQLITE_HEADER)) {
+    throw new Error(`Expected a SQLite database for ${label}`);
+  }
+}
+
+function assertExistingRestoreTargetIsRegistry(targetFile: string): void {
+  if (!existsSync(targetFile)) return;
+  try {
+    assertSqliteFileHeader(targetFile, "restore target");
+  } catch {
     throw new Error("Refusing to overwrite non-registry file");
   }
   let db: DatabaseSync | undefined;
@@ -1302,12 +1310,106 @@ export function preparePersistentMachineRegistry(
 
 export function verifyPersistentMachineRegistryFile(file: string): IntegritySummary {
   const resolved = assertSafeOfflineTarget(file, "persistent machine registry", { mustExist: true });
+  assertSqliteFileHeader(resolved, "persistent machine registry");
   const db = new DatabaseSync(resolved, { readOnly: true });
   try {
     db.exec("PRAGMA busy_timeout = 5000;");
     return verifyRegistryIntegrity(db, { persistent: true });
   } finally {
     db.close();
+  }
+}
+
+function readCommittedDeviceReportReadOnly(devicesFile: string, machine: string): MachineReport {
+  assertSqliteFileHeader(devicesFile, "devices database");
+  const db = new DatabaseSync(devicesFile, { readOnly: true });
+  try {
+    db.exec("PRAGMA busy_timeout = 5000;");
+    const attached = db.prepare("PRAGMA database_list").all();
+    if (attached.some((row) => !["main", "temp"].includes(String(row.name)))) {
+      throw new Error("Unexpected attached database in devices store");
+    }
+    const integrity = db.prepare("PRAGMA integrity_check").all() as { integrity_check: string }[];
+    if (integrity.length !== 1 || integrity[0]?.integrity_check !== "ok") {
+      throw new Error("Devices database integrity check failed");
+    }
+    if (
+      tableExists(db, "agents") ||
+      tableExists(db, "workstreams") ||
+      tableExists(db, "hub_machine_registry")
+    ) {
+      throw new Error("Refusing registry database as devices database");
+    }
+    for (const required of ["devices", "grants", "commands"]) {
+      if (!tableExists(db, required)) {
+        throw new Error(`Expected a HubStore devices database (missing table ${required})`);
+      }
+    }
+    const cols = tableColumns(db, "devices");
+    for (const col of ["machine", "digest", "received", "agents"]) {
+      if (!cols.has(col)) {
+        throw new Error(`Invalid HubStore devices schema (missing column ${col})`);
+      }
+    }
+    const row = db
+      .prepare("SELECT machine, digest, received, agents FROM devices WHERE machine = ?")
+      .get(machine) as
+      | { machine: string; digest: string; received: number | null; agents: string }
+      | undefined;
+    if (!row) throw new Error("Machine is not enrolled");
+    if (typeof row.digest !== "string" || !HEX64.test(row.digest) || typeof row.agents !== "string") {
+      throw new Error("Invalid saved device record");
+    }
+    const parsed: unknown = JSON.parse(row.agents);
+    if (!Array.isArray(parsed) || parsed.length > 256) throw new Error("Invalid saved report");
+    const agents = parsed.map(parseAgent);
+    const enrollment = createHash("sha256")
+      .update("registry:" + row.digest)
+      .digest("hex");
+    return {
+      machine: row.machine,
+      enrollment,
+      received: row.received,
+      agents,
+    };
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * Reconciles one machine's committed report from a HubStore devices database opened
+ * strictly read-only into an opt-in persistent machine-scoped registry copy.
+ * Validates both files read-only and rejects live-registry or overlapping aliases
+ * before any write, WAL switch, chmod, or sidecar creation occurs.
+ */
+export function syncPersistentRegistryFromDevicesFile(
+  devicesFile: string,
+  copyFile: string,
+  machine: string,
+  options: OpenPersistentRegistryOptions & { now?: number },
+): MachineReportResult {
+  if (!options || options.optIn !== true) {
+    throw new Error("Persistent machine registry is opt-in and disabled by default");
+  }
+  if (typeof machine !== "string" || !machineName.test(machine)) {
+    throw new Error("Invalid machine");
+  }
+  const resolvedDevices = assertSafeOfflineTarget(devicesFile, "devices database", {
+    disallow: [copyFile],
+    mustExist: true,
+  });
+  const resolvedCopy = assertSafeOfflineTarget(copyFile, "persistent machine registry", {
+    disallow: [resolvedDevices],
+    mustExist: true,
+  });
+  // Validate COPY_DB and DEVICES_DB strictly read-only before any target mutation.
+  const report = readCommittedDeviceReportReadOnly(resolvedDevices, machine);
+  const target = PersistentMachineRegistry.open(resolvedCopy, { optIn: true });
+  try {
+    return target[RECONCILE_PERSISTENT_REPORT](report, options.now ?? Date.now());
+  } finally {
+    target.close();
   }
 }
 
@@ -1329,6 +1431,18 @@ export class PersistentMachineRegistry {
       throw new Error("Persistent machine registry is opt-in and disabled by default");
     }
     const resolved = assertSafeOfflineTarget(file, "persistent machine registry", { mustExist: true });
+    // Validate as a scoped persistent registry read-only before any read-write open,
+    // WAL mode change, chmod, or sidecar creation can touch the target file.
+    assertSqliteFileHeader(resolved, "persistent machine registry");
+    const probe = new DatabaseSync(resolved, { readOnly: true });
+    try {
+      probe.exec("PRAGMA busy_timeout = 5000;");
+      const preSummary = verifyRegistryIntegrity(probe, { persistent: true });
+      if (!preSummary.localMachine) throw new Error("Missing local machine identity");
+    } finally {
+      probe.close();
+    }
+
     const db = new DatabaseSync(resolved);
     try {
       db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;");

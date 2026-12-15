@@ -45,7 +45,7 @@ afterEach(() => {
 });
 
 function workspace() {
-  const root = mkdtempSync(path.join(tmpdir(), "am-phase5-backup-"));
+  const root = mkdtempSync(path.join(tmpdir(), "am5b-"));
   const home = path.join(root, "home");
   const dir = path.join(root, "work");
   mkdirSync(path.join(home, ".config", "agent-manager"), { recursive: true, mode: 0o700 });
