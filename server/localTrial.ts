@@ -1,5 +1,6 @@
 // The operator must prepare the existing store and registry while stopped.
 import { freshCodexQuota, resumeSecondary } from "./codexWorkerAccounts/fresh.ts";
+import { claudeHost } from "./claudeIdea.ts";
 import { desktopInbox, activeDesktopTurn } from "./desktopTrial.ts";
 import { readOwnerTurn, replyToIdeaCommand, withIdeaResultOwner } from "./codexDirect.ts";
 import { lstatSync } from "node:fs";
@@ -79,6 +80,7 @@ export function localTrial(reservation: ReturnType<typeof reserveModeAwareServic
     read:(id,full)=>withIdeaResultOwner(rpc=>readOwnerTurn(rpc,id,full,activeDesktopTurn)),
     reply:(intent,result,current)=>{
       const {op,key}=JSON.parse(intent.raw);
+      if(claudeHost(intent.binding.threadId)) return inbox(intent.binding,{op,key,result},current,false);
       return withIdeaResultOwner(rpc=>replyToIdeaCommand(rpc,intent.binding.threadId,intent.turnId,
         {op,key},result,current,()=>inbox(intent.binding,{op,key,result},current,false)));
     },

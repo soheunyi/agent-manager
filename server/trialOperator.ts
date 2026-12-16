@@ -1,5 +1,6 @@
 // Stopped-profile operator only. No environment toggle and no remote action.
 // Reconcile under the profile reservation before each transition.
+import { claudeSession } from "./claudeIdea.ts";
 import { lstatSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { homedir } from "node:os";
@@ -87,7 +88,7 @@ export function trialOperator(reconciled:Reconcile) {
               receipt.project===project && receipt.store===trialStoreIdentity(file));
             requireSettled(mode);
           }
-          const policy = { instance:mode.instance,enabledLocal:(ws:string)=>ws===mode.workstream,primary:primaryIdeaThread };
+          const policy = { instance:mode.instance,enabledLocal:(ws:string)=>ws===mode.workstream,primary:primaryIdeaThread,claude:(id:string)=>!!claudeSession(id) };
           const lookup = ideaOwners(db,policy);
           const seen = new Set<string>();
           for (const o of owners) {

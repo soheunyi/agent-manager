@@ -1,3 +1,4 @@
+import { claudeHost } from "./claudeIdea.ts";
 import { withIdeaResultOwner } from "./codexDirect.ts";
 import type { DeliveryTarget } from "./executionStore.ts";
 import type { IdeaBinding } from "./ideaCaller.ts";
@@ -78,6 +79,11 @@ export function ideaDelivery(directory: IdeaDirectory, connect = withIdeaResultO
       return frame(ids.slice(0, sample.length), { ...summary, results: sample, omittedResults: results.length - sample.length });
     };
     const items = bounded();
+    if(claudeHost(threadId)){
+      const b=binding(workstream,scope);
+      if(!directory.inbox || !b || !valid()) return false;
+      return directory.inbox(b,JSON.parse(items[1]!.output!),valid,true);
+    }
 
     return connect(async rpc => {
       const initial=await state(rpc,threadId);
