@@ -29,6 +29,7 @@ import type {
 import type { TimelineResponse } from "../shared/timeline.ts";
 import {
   createTab,
+  herdrRequest,
   createWorkspace,
   createWorkspacePane,
   DEFAULT_SOCKET,
@@ -265,6 +266,7 @@ const dispatchRuntime = createDispatchRuntime({
     splitTargetPane: (paneId, cwd, dir, focus, sock, env) => splitTargetPane(paneId, cwd, dir, focus, sock ?? HERDR_SOCKET, env),
     paneLayout: (paneId, sock) => paneLayout(paneId, sock ?? HERDR_SOCKET),
     resizePane: (paneId, dir, amount, sock) => resizePane(paneId, dir, amount, sock ?? HERDR_SOCKET),
+    closeRetiredShell: (pane, sock) => herdrRequest<void>("pane.close", { pane_id: pane }, sock ?? HERDR_SOCKET),
     getPane: (paneId, sock, timeout) => getPane(paneId, sock ?? HERDR_SOCKET, timeout),
     getAgent: (target, sock, timeout) => getAgent(target, sock ?? HERDR_SOCKET, timeout),
     getPaneProcessInfo: (paneId, sock, timeout) => getPaneProcessInfo(paneId, sock ?? HERDR_SOCKET, timeout),

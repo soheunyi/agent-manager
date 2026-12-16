@@ -27,7 +27,7 @@ export interface HerdrTabOps {
     focus: boolean,
     socketPath?: string,
     env?: Record<string, string>,
-  ) => Promise<{ tab: { tab_id: string }; root_pane: { pane_id: string } }>;
+  ) => Promise<{ tab: { tab_id: string }; root_pane: { pane_id: string; terminal_id?: string } }>;
   listPanes: (
     workspaceId: string | null,
     socketPath?: string,
@@ -39,7 +39,7 @@ export interface HerdrTabOps {
     focus: boolean,
     socketPath?: string,
     env?: Record<string, string>,
-  ) => Promise<{ pane_id: string }>;
+  ) => Promise<{ pane_id: string; terminal_id?: string }>;
   /** Optional: without it (and resizePane) a full workers tab grows by splitting its last pane to the right. */
   paneLayout?: (paneId: string, socketPath?: string) => Promise<HerdrPaneLayout>;
   resizePane?: (
@@ -100,7 +100,7 @@ async function splitWorkersTabGrid(
   cwd: string | null,
   socketPath: string | undefined,
   env: [] | [Record<string,string>],
-): Promise<{ pane_id: string }> {
+): Promise<{ pane_id: string; terminal_id?: string }> {
   const anchor = tabPanes[tabPanes.length - 1]!;
   if (!herdr.paneLayout || !herdr.resizePane) {
     return herdr.splitTargetPane(anchor.pane_id, cwd, "right", false, socketPath, ...env);
@@ -143,7 +143,7 @@ export interface SplitWorkersTabInput {
 export async function splitWorkerPaneInTab(
   herdr: HerdrTabOps,
   input: SplitWorkersTabInput,
-): Promise<{ paneId: string; tabId: string; workspaceId: string; createdTab: boolean }> {
+): Promise<{ paneId: string; tabId: string; workspaceId: string; createdTab: boolean; createdShell?: { pane_id: string; terminal_id?: string } }> {
   const env: [] | [Record<string,string>] = input.launch ? [{ CODEX_HOME: input.launch.home }] : [];
   const tabLabel = input.tabLabel ?? WORKERS_TAB_LABEL;
   const cwd = input.cwd ?? null;
@@ -167,7 +167,7 @@ export async function splitWorkerPaneInTab(
   if (!workersTab) {
     const created = await herdr.createTab(workspaceId, tabLabel, cwd, false, input.socketPath, ...env);
     claimed?.add(created.root_pane.pane_id);
-    return { paneId: created.root_pane.pane_id, tabId: created.tab.tab_id, workspaceId, createdTab: true };
+    return { ...(input.launch && { createdShell: created.root_pane }), paneId: created.root_pane.pane_id, tabId: created.tab.tab_id, workspaceId, createdTab: true };
   }
 
   const panes = await herdr.listPanes(workspaceId, input.socketPath);
@@ -181,15 +181,16 @@ export async function splitWorkerPaneInTab(
   if (tabPanes.length > 0) {
     const split = await splitWorkersTabGrid(herdr, tabPanes, cwd, input.socketPath, env);
     claimed?.add(split.pane_id);
-    return { paneId: split.pane_id, tabId: workersTab.tab_id, workspaceId, createdTab: false };
+    return { ...(input.launch && { createdShell: split }), paneId: split.pane_id, tabId: workersTab.tab_id, workspaceId, createdTab: false };
   }
 
   const created = await herdr.createTab(workspaceId, tabLabel, cwd, false, input.socketPath, ...env);
   claimed?.add(created.root_pane.pane_id);
-  return { paneId: created.root_pane.pane_id, tabId: created.tab.tab_id, workspaceId, createdTab: true };
+  return { ...(input.launch && { createdShell: created.root_pane }), paneId: created.root_pane.pane_id, tabId: created.tab.tab_id, workspaceId, createdTab: true };
 }
 
 export interface SplitWorkerPaneInput {
+  attemptId?: string;
   launch?: WorkerLaunch;
   excluded?: ReadonlySet<string>;
   workstreamId: string;

@@ -405,7 +405,7 @@ export class DispatchCoordinator {
     let onUnusedShell: (() => void) | undefined;
     if (decision.action === "new-slot") {
       const created = await this.executor.splitWorkerPane({
-        ...(launch && { launch }),
+        ...(launch && { launch, attemptId: ctx.local?.attemptId }),
         workstreamId: ctx.workstreamId,
         workspaceId: ctx.workspaceId ?? null,
         workspaceName: ctx.workspaceName ?? null,

@@ -81,6 +81,7 @@ import {
 } from "./slots.ts";
 
 export interface DispatchRuntimeHerdr extends HerdrTabOps {
+  closeRetiredShell?: (paneId: string, socketPath?: string) => Promise<void>;
   getPane?: (paneId: string, socketPath?: string, timeoutMs?: number) => Promise<HerdrPane | null>;
   getAgent: (target: string, socketPath?: string, timeoutMs?: number) => Promise<HerdrAgent | null>;
   getPaneProcessInfo?: (paneId: string, socketPath?: string, timeoutMs?: number) => Promise<HerdrProcessInfo | null>;
@@ -174,6 +175,11 @@ export class DispatchRuntime {
   private readonly summariesByAgent = new Map<string, { summary?: string | null; diffStat?: string | null; withheld?: boolean }>();
   private readonly launchTerminals = new Map<string,string>();
   private readonly secondaryShells = new Set<string>();
+  // Only this runtime's fresh splits and tab creations confer close authority.
+  // Registry history excludes reuse after restart but never authorizes closing.
+  private readonly createdSecondary = new Map<string, {
+    ws: string; terminal: string; session: string; attempt: string; exiting: boolean;
+  }>();
   private readonly claimedPanes = new Set<string>();
   private readonly inFlightPanes = new Set<string>();
 
@@ -561,6 +567,13 @@ export class DispatchRuntime {
             if (!pane?.terminal_id || pane.agent || pane.pane_id !== res.paneId)
               throw Error("Codex launch requires a new shell");
             this.launchTerminals.set(res.paneId, pane.terminal_id);
+            if (input.launch.key === "second" && input.attemptId && res.createdShell?.pane_id === pane.pane_id &&
+                (!res.createdShell.terminal_id || res.createdShell.terminal_id === pane.terminal_id)) {
+              this.createdSecondary.set(res.paneId, {
+                ws: input.workstreamId, terminal: pane.terminal_id, session: input.launch.session,
+                attempt: input.attemptId, exiting: false,
+              });
+            }
           } catch (error) {
             this.releasePane(res.paneId);
             throw error;
@@ -1008,7 +1021,15 @@ export class DispatchRuntime {
         const { herdr, socketPath } = this.deps;
         if (!herdr.getPane) { occupied.add(res.pane); continue; }
         const pane = await herdr.getPane(res.pane, socketPath);
-        if (!pane) continue;
+        const created = this.createdSecondary.get(res.pane);
+        if (!pane) {
+          if (created?.session === res.sessionId) this.createdSecondary.delete(res.pane);
+          continue;
+        }
+        if (pane.pane_id !== res.pane || (created && (created.exiting || created.terminal !== pane.terminal_id))) {
+          occupied.add(res.pane);
+          continue;
+        }
         const info = await herdr.getPaneProcessInfo?.(res.pane, socketPath);
         if (pane.agent || info?.pane_id !== res.pane || !isKnownBareShell(foregroundProgramNames(info))) occupied.add(res.pane);
       }
@@ -1100,12 +1121,18 @@ export class DispatchRuntime {
     };
     this.secondaryShells.add(pane);
     check();
+    const created = this.createdSecondary.get(pane);
+    if (created) {
+      if (created.session !== session || created.exiting) throw Error("Secondary retirement changed");
+      created.exiting = true; // A failed reset cannot release a still-present pane.
+    }
     const reset = herdr.resetPaneToShell ?? resetPaneToShell;
     await reset(pane, {
       socketPath, expectedKind: "codex", expectedSessionId: session,
       getPane: herdr.getPane, getAgent: herdr.getAgent, getPaneProcessInfo: herdr.getPaneProcessInfo,
-      verifyOccupant: async (_pane, row) => {
-        if (!row || verifiedHerdrCodexSession(herdrAgentToView(row)) !== session)
+      verifyOccupant: async (observed, row) => {
+        if (observed.pane_id !== pane || (created && observed.terminal_id !== created.terminal) ||
+            !row || verifiedHerdrCodexSession(herdrAgentToView(row)) !== session)
           throw Error("Unverified secondary occupant");
         check();
       },
@@ -1117,7 +1144,22 @@ export class DispatchRuntime {
         check();
       },
     });
-    this.deps.scheduleRefresh();
+    try {
+      if (!created || !herdr.closeRetiredShell || !herdr.getPane || !herdr.getPaneProcessInfo) return;
+      const shell = await herdr.getPane(pane, socketPath);
+      if (!shell || shell.pane_id !== pane || shell.terminal_id !== created.terminal || shell.agent || shell.focused !== false) return;
+      const info = await herdr.getPaneProcessInfo(pane, socketPath);
+      if (info?.pane_id !== pane || !isKnownBareShell(foregroundProgramNames(info))) return;
+      const last = await herdr.getPane(pane, socketPath);
+      if (!last || last.pane_id !== pane || last.terminal_id !== created.terminal || last.agent || last.focused !== false ||
+          this.createdSecondary.get(pane) !== created || registry.codexWorkerAccount(agent, session) !== "second" ||
+          !this.coordinator.reservations(created.ws).some(r => r.pane === pane && r.isNewSlot && r.attemptId === created.attempt &&
+            r.agentId === agent && r.sessionId === session && r.accountKey === "second")) return;
+      await herdr.closeRetiredShell(pane, socketPath);
+    } finally {
+      if (created && this.createdSecondary.get(pane) === created) this.createdSecondary.delete(pane);
+      this.deps.scheduleRefresh();
+    }
   }
 
   async verifyLocalInput(pane: string, observed: HerdrAgent) {
