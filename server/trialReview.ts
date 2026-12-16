@@ -1,11 +1,26 @@
 // Internal only. For changes the trusted operator calls this synchronously
 // inside changeLocalMode's final reconciliation, after all other checks.
 // The previously committed stage/drain blocks incompatible service startup.
+import { DatabaseSync } from "node:sqlite";
+import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import type { LocalMode } from "./registryWriter.ts";
 import type { ReviewBinding } from "./reviewRuntime.ts";
+
+export function finishedReview(agent: string, label: string) {
+  const match = /^review-pr-(\d+)-([0-9a-f]{16})$/.exec(label);
+  if (!match) return false;
+  try {
+    const db = new DatabaseSync(join(homedir(),".config","agent-manager","reviews","pr-review.db"),{readOnly:true});
+    try {
+      return !!db.prepare(`SELECT 1 FROM heads h JOIN reviews r USING(pr,sha) JOIN reviewers w USING(pr)
+        WHERE h.pr=? AND h.ticket=? AND w.agent=? AND h.state='done' AND r.result IN ('clean','actionable')`)
+        .get(Number(match[1]),match[2]!,agent);
+    } finally { db.close(); }
+  } catch { return false; }
+}
 
 const path = fileURLToPath(new URL("../plugin/skills/agent-manager", import.meta.url));
 const bridge = `

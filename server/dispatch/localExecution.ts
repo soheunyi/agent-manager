@@ -2,7 +2,7 @@ import type { AccountKey } from "../codexWorkerAccounts/accounts.ts";
 import type { FreshQuota } from "../codexWorkerAccounts/fresh.ts";
 import type { Attempt, ExecutionStore, WorkerRef } from "../executionStore.ts";
 import type { DispatchCoordinator } from "./coordinator.ts";
-import { DispatchError, slotIdentity, type DispatchRequest, type DispatchSlot } from "./decide.ts";
+import { DEFAULT_DISPATCH_CAP, DispatchError, slotIdentity, type DispatchRequest, type DispatchSlot } from "./decide.ts";
 import type { DispatchRunInput } from "./placement.ts";
 import { LocalAdmission, type LocalAuthority } from "./localAdmission.ts";
 import { readAgyReport } from "./agyReport.ts";
@@ -77,6 +77,16 @@ export class LocalExecution extends LocalAdmission {
         const pin = this.queued(ws,id)?.previous?.assignment;
         if (pin && pin.accountKey !== "second") reserved.add(pin.pane);
       }
+      // A fresh request at the cap cannot take the slot protected by a
+      // queued continuation. Let that continuation use its own slot first.
+      if (input.slots.filter(s => s.state !== "stopped" && s.dispatchStarted !== false).length >=
+          (input.cap ?? DEFAULT_DISPATCH_CAP)) {
+        const warm = new Set(active.filter(a => {
+          const prior = a.state === "queued" && this.queued(ws,a.attemptId)?.previous;
+          return prior && !prior.secondary;
+        }));
+        active.sort((a,b) => Number(warm.has(b)) - Number(warm.has(a)));
+      }
       for (const head of active) {
         if (head.state !== "queued") continue;
         const id = head.attemptId;
@@ -106,8 +116,8 @@ export class LocalExecution extends LocalAdmission {
             hold("original " + (assignment.provider === "codex" ? "Codex " : "") + "worker binding unavailable");
           request.followUp = { pane: slot.pane, summary: result };
         }
-        const reservations = this.quota ? this.coordinator.reservations(ws) : [];
-        if (reservations.some(r => r.accountKey && r.status === "failed_occupied" && r.attemptId === id))
+        const reservations = this.coordinator.reservations(ws);
+        if (reservations.some(r => r.status === "failed_occupied" && r.attemptId === id))
           continue; // Only this attempt is held. Its reservation still consumes capacity.
         const counts = live.flatMap<AccountKey>(s => s.accountKey === "primary" || s.accountKey === "second" ? [s.accountKey] : []);
         for (const r of reservations) {

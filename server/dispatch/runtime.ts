@@ -1,4 +1,5 @@
-import { verifiedHerdrCodexSession } from "../codexThreads.ts";
+import { prepareAgySession, trackAgyLaunch } from "./agySession.ts";
+import { localCodexSession, trackCodexLaunch } from "./codexLaunch.ts";
 // DispatchRuntime: production wiring of the coordinator to herdr, registry and snapshot.
 
 import { randomUUID } from "node:crypto";
@@ -232,7 +233,7 @@ export class DispatchRuntime {
     return dr;
   }
 
-  private workstreamCwd(s: Snapshot, wsId: string): string | null {
+  workstreamCwd(s: Snapshot, wsId: string): string | null {
     const ws = (s.workstreams ?? []).find((w) => w.id === wsId);
     const main = ws?.mainId ? s.agents.find((a) => a.id === ws.mainId) : undefined;
     const places = placeIndex(s.agents, s.workstreams ?? [], s.ideas ?? []);
@@ -753,6 +754,10 @@ export class DispatchRuntime {
           });
         }
 
+        // Herdr initially publishes an unknown occupant before the named
+        // CLI is ready. Do not let that placeholder consume the launch pin.
+        if (input.launch) trackCodexLaunch(input.paneId,name,input.launch);
+        if (input.agySession) trackAgyLaunch(input.paneId,name,input.agySession);
         const attempts = this.deps.bindAttempts ?? 10;
         const delayMs = this.deps.bindDelayMs ?? 250;
         const liveInPane = (a: AgentView) => !a.stopped && livePaneOf(a) === input.paneId && Boolean(a.id) && a.kind === input.kind;
@@ -765,8 +770,10 @@ export class DispatchRuntime {
           await this.deps.refresh();
           bound = this.deps.getSnapshot().agents.find(a => {
             if (!liveInPane(a) || previousIds.has(a.id)) return false;
+            if (input.agySession) return !a.sessionUnknown && a.kind === "agy" &&
+              a.session?.id === input.agySession && a.herdr?.agentSession === input.agySession;
             if (input.launch) return !a.sessionUnknown && a.session?.id === input.launch.session &&
-              verifiedHerdrCodexSession(a) === input.launch.session;
+              localCodexSession(a) === input.launch.session;
             if (!input.restore) return true;
             const session = a.session === undefined && a.kind !== "codex" ? a.herdr?.agentSession : a.session?.id;
             return !a.sessionUnknown && session === input.restore.sessionId;
@@ -1114,7 +1121,7 @@ export class DispatchRuntime {
       if (slot.state === "stopped" || !this.localIdentity(slot.pane, slot.agentId, slot.sessionId, slotIdentity(slot).kind))
         slot.sessionId = null;
     }
-    return { workstreamId, slots, usage: snapshot.usage ?? [],
+    return { workstreamId, slots, prepareAgy: prepareAgySession, usage: snapshot.usage ?? [],
         ...this.workstreamWorkspace(snapshot, workstreamId), cwd: this.workstreamCwd(snapshot, workstreamId),
         now: this.now(), cap: this.deps.cap, warmWindowMs: this.deps.warmWindowMs };
   }
@@ -1129,6 +1136,27 @@ export class DispatchRuntime {
     const shell = this.createdSecondary.get(pane);
     return !!shell && !shell.exiting && shell.ws === ws && shell.attempt === attempt &&
       shell.session === session && shell.terminal === this.launchTerminals.get(pane);
+  }
+
+  async retireIdle(slot: DispatchSlot, check: () => void) {
+    const { herdr, socketPath } = this.deps;
+    const { pane, agentId, sessionId } = slot;
+    const kind = slotIdentity(slot).kind;
+    if (!kind || !agentId || !sessionId || this.sharedPool) return;
+    const row = await herdr.getAgent(pane, socketPath);
+    if (!row || !["idle","done"].includes(row.agent_status) || row.agent_session?.value !== sessionId ||
+        row.agent !== kind || !row.name) return;
+    const reset = herdr.resetPaneToShell ?? resetPaneToShell;
+    await reset(pane, {
+      socketPath, expectedKind: kind, expectedName: row.name, expectedSessionId: sessionId, gracefulOnly: true,
+      getPane: herdr.getPane, getAgent: herdr.getAgent, getPaneProcessInfo: herdr.getPaneProcessInfo,
+      onExitAttempt: async () => {
+        await this.verifyLocalInput(pane, row);
+        if (!this.localIdentity(pane,agentId,sessionId,kind)) throw Error("Idle worker changed");
+        check();
+      },
+    });
+    this.deps.scheduleRefresh();
   }
 
   async retireSecond(pane: string, agent: string, session: string, current: () => boolean) {
@@ -1146,18 +1174,18 @@ export class DispatchRuntime {
     }
     const reset = herdr.resetPaneToShell ?? resetPaneToShell;
     await reset(pane, {
-      socketPath, expectedKind: "codex", expectedSessionId: session,
+      socketPath, gracefulOnly: true, expectedKind: "codex", expectedSessionId: session,
       getPane: herdr.getPane, getAgent: herdr.getAgent, getPaneProcessInfo: herdr.getPaneProcessInfo,
       verifyOccupant: async (observed, row) => {
         if (observed.pane_id !== pane || (created && observed.terminal_id !== created.terminal) ||
-            !row || verifiedHerdrCodexSession(herdrAgentToView(row)) !== session)
+            !row || localCodexSession(herdrAgentToView(row)) !== session)
           throw Error("Unverified secondary occupant");
         check();
       },
       onExitAttempt: async () => {
         const row = await herdr.getAgent(pane, socketPath);
         if (!row || row.agent !== "codex" || !["idle","done"].includes(row.agent_status) ||
-            verifiedHerdrCodexSession(herdrAgentToView(row)) !== session) throw Error("Changed worker");
+            localCodexSession(herdrAgentToView(row)) !== session) throw Error("Changed worker");
         await this.verifyLocalInput(pane, row);
         check();
       },

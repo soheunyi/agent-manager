@@ -74,6 +74,7 @@ it("starts available ordinary jobs concurrently up to the cap, then drains on ve
   expect(h.w.promptAgent).toHaveBeenCalledTimes(2);
   expect(h.get(third.attemptId).state).toBe("queued");
   await h.poll();
+  h.w.screens.set("p1","──────\n❯ unsent draft\n──────");
   h.finish(first.attemptId);
   await h.poll();
   await h.poll();
@@ -81,6 +82,35 @@ it("starts available ordinary jobs concurrently up to the cap, then drains on ve
   expect(h.get(third.attemptId).state).toBe("queued");
   expect(h.w.resetPaneToShell).not.toHaveBeenCalled();
   h.w.occupants.delete("p1");
+  await h.poll();
+  await h.poll();
+  await vi.waitFor(() => expect(h.get(third.attemptId).state).toBe("running"));
+  expect(h.get(first.attemptId).result?.result).toBe("report");
+  expect(h.send).not.toHaveBeenCalled();
+  expect(h.errors).not.toHaveBeenCalled();
+  expect(h.w.promptAgent).toHaveBeenCalledTimes(3);
+});
+
+it("returns only the completed slot when full and drains after refresh", async () => {
+  const h = setup(2);
+  const first = h.queue("first", true);
+  h.queue("two");
+  const third = h.queue("three");
+  const run = h.drain();
+  expect(h.drain()).toBe(run);
+  expect(await run).toBe(2);
+  expect(h.w.promptAgent).toHaveBeenCalledTimes(2);
+  expect(h.get(third.attemptId).state).toBe("queued");
+  await h.poll();
+  h.finish(first.attemptId);
+  await h.poll();
+  await h.poll();
+  await vi.waitFor(() => expect(h.get(first.attemptId).state).toBe("succeeded"));
+  expect(h.get(third.attemptId).state).toBe("queued");
+  expect(h.w.resetPaneToShell).toHaveBeenCalledExactlyOnceWith("p1",expect.objectContaining({
+    gracefulOnly:true, expectedSessionId:h.get(first.attemptId).worker!.session,
+  }));
+  expect(h.w.occupants.has("p1")).toBe(false);
   await h.poll();
   await h.poll();
   await vi.waitFor(() => expect(h.get(third.attemptId).state).toBe("running"));
@@ -464,4 +494,44 @@ it.each(["idle","draft","last-check"])("after 16 minutes a pinned continuation n
   expect(h.get(next.attemptId).state).toBe("running");
   expect(h.w.promptAgent.mock.calls.at(-1)?.[0]).toBe("p2");
   expect(h.w.resetPaneToShell).not.toHaveBeenCalled();
+});
+
+it.each(["draft","follow","reassigned","changed"])("protects a finished slot under pressure (%s)", async scenario => {
+  const h=setup();
+  const a=h.queue("one");
+  await h.drain();
+  await h.poll();
+  h.finish(a.attemptId);
+  await h.poll();
+  await h.poll();
+  await vi.waitFor(()=>expect(h.get(a.attemptId).state).toBe("succeeded"));
+  expect(h.w.resetPaneToShell).not.toHaveBeenCalled();
+  const b=h.queue("fresh");
+  if (scenario==="draft") h.w.screens.set("p1","──────\n❯ unsent text\n──────");
+  if (scenario==="changed") h.w.occupants.get("p1")!.agent_session={value:"other"};
+  if (scenario==="reassigned") h.w.registry.markDispatched(h.get(a.attemptId).worker!.worker,h.ws,"one","new",1234);
+  if (scenario==="follow") h.pool.local.submit(h.owner,"again",{idea:h.w.idea.id,label:"one",brief:"Continue",kind:"claude",followUp:a.attemptId});
+  expect(await h.drain()).toBe(scenario==="follow"?1:0);
+  expect(h.get(b.attemptId).state).toBe("queued");
+  expect(h.w.resetPaneToShell).not.toHaveBeenCalled();
+  expect(h.w.promptAgent).toHaveBeenCalledTimes(scenario==="follow"?2:1);
+});
+
+it.each(["match","wrong","missing"])("binds AGY to the prepared session before input (%s)",async mode=>{
+  const h=setup();
+  const prepareAgy=vi.fn(async()=>{
+    if (mode==="missing") throw Error("offline");
+    return mode==="match"?"session-101":"other";
+  });
+  const load=h.w.runtime.localPool.bind(h.w.runtime);
+  vi.spyOn(h.w.runtime,"localPool").mockImplementation(async ws=>({...await load(ws),prepareAgy}));
+  const task=h.pool.local.submit(h.owner,"check",{idea:h.w.idea.id,label:"check",brief:"Test",kind:"agy"});
+  if(mode==="wrong") await expect(h.drain()).rejects.toThrow("could not verify");
+  else expect(await h.drain()).toBe(mode==="match"?1:0);
+  expect(prepareAgy).toHaveBeenCalledOnce();
+  expect(h.w.startAgent).toHaveBeenCalledTimes(mode==="missing"?0:1);
+  if(mode==="match") expect(h.w.startAgent).toHaveBeenCalledWith("p1",expect.anything(),"agy",
+    expect.arrayContaining(["--conversation","session-101"]),undefined);
+  expect(h.w.promptAgent).toHaveBeenCalledTimes(mode==="match"?1:0);
+  expect(h.get(task.attemptId).state).toBe(mode==="match"?"running":"queued");
 });

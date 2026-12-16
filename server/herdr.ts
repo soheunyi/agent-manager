@@ -2,6 +2,8 @@
 // Protocol (herdr 0.9.5, protocol 22): newline-delimited JSON over a Unix socket.
 // Request: {"id","method","params"}. Response: {"id","result"} or {"id","error"}.
 
+import { withCodexLaunch } from "./dispatch/codexLaunch.ts";
+import { withAgyLaunch } from "./dispatch/agySession.ts";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -138,9 +140,14 @@ export function herdrRequest<T>(
   });
 }
 
+function launchIdentity(row: HerdrAgent, socketPath: string) {
+  const inspect=()=>getPaneProcessInfo(row.pane_id,socketPath);
+  return row.agent==="codex" ? withCodexLaunch(row,inspect) : withAgyLaunch(row,inspect);
+}
+
 export async function listAgents(socketPath = DEFAULT_SOCKET): Promise<HerdrAgent[]> {
   const result = await herdrRequest<{ agents: HerdrAgent[] }>("agent.list", {}, socketPath);
-  return result.agents;
+  return Promise.all(result.agents.map(row=>launchIdentity(row,socketPath)));
 }
 
 /**
@@ -154,7 +161,7 @@ export async function getAgent(
 ): Promise<HerdrAgent | null> {
   try {
     const result = await herdrRequest<{ agent?: HerdrAgent }>("agent.get", { target }, socketPath, timeoutMs);
-    return result.agent ?? null;
+    return result.agent ? launchIdentity(result.agent,socketPath) : null;
   } catch (err) {
     if (err instanceof HerdrError && (err.code === "agent_not_found" || err.code === "pane_not_found" || err.code === "not_found")) {
       return null;
@@ -504,6 +511,7 @@ export function foregroundProgramNames(info: HerdrProcessInfo | null): string[] 
 }
 
 export interface ResetPaneOptions {
+  gracefulOnly?: boolean;
   /** Verify provider-specific identity immediately before sending input. */
   verifyOccupant?: (pane: HerdrPane, agent: HerdrAgent | null) => Promise<void>;
   onExitAttempt?: () => void | Promise<void>;
@@ -660,6 +668,8 @@ export async function resetPaneToShell(paneId: string, opts: ResetPaneOptions = 
 
   await opts.onExitAttempt?.();
   await sendText(paneId, "/exit", socket);
+  // Codex coalesces an immediate Enter with the pasted text.
+  if (opts.gracefulOnly && lockedKind==="codex") await wait(600);
   const deadline = now() + timeoutMs;
   let enteredAt: number | null = null;
   let sentCtrlC = false;
@@ -682,10 +692,10 @@ export async function resetPaneToShell(paneId: string, opts: ResetPaneOptions = 
     }
 
     const elapsed = enteredAt === null ? 0 : now() - enteredAt;
-    if (check === "agent" && !sentCtrlC && elapsed >= Math.min(3000, timeoutMs / 3)) {
+    if (!opts.gracefulOnly && check === "agent" && !sentCtrlC && elapsed >= Math.min(3000, timeoutMs / 3)) {
       sentCtrlC = true;
       await sendKeys(paneId, ["ctrl+c", "ctrl+c"], socket).catch(() => undefined);
-    } else if (check === "agent" && !sentCtrlD && elapsed >= Math.min(6000, (timeoutMs * 2) / 3)) {
+    } else if (!opts.gracefulOnly && check === "agent" && !sentCtrlD && elapsed >= Math.min(6000, (timeoutMs * 2) / 3)) {
       sentCtrlD = true;
       await sendKeys(paneId, ["ctrl+d"], socket).catch(() => undefined);
     }

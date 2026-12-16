@@ -3,7 +3,7 @@
 import { resumeArgs } from "../open.ts";
 import { effortArgs } from "../roleDefaults.ts";
 import {
-  DispatchError,
+  DEFAULT_DISPATCH_CAP, DispatchError,
   PaneRejectedError,
   WORKERS_TAB_LABEL,
   buildDispatchPrompt,
@@ -277,6 +277,7 @@ export class DispatchCoordinator {
       workspaceId?: string | null;
       workspaceName?: string | null;
       cwd?: string | null;
+      prepareAgy?: DispatchRunInput["prepareAgy"];
       local?: DispatchRunInput["local"];
       rawSlots: readonly DispatchSlot[];
       request: DispatchRequest;
@@ -395,6 +396,16 @@ export class DispatchCoordinator {
     }
     args.push(...profileArgs);
 
+    let agySession: string | undefined;
+    if (ctx.local && ctx.prepareAgy && decision.kind === "agy" && !restore && decision.action === "new-slot") {
+      try {
+        agySession = await ctx.prepareAgy(ctx.cwd ?? "");
+        args.unshift("--conversation", agySession);
+      } catch {
+        throw new DispatchError(409, "local_deferred", "Antigravity session preparation unavailable");
+      }
+      ctx.local.check();
+    }
     const launch = ctx.local?.resume
       ? await ctx.local.resume(ctx.cwd ?? null)
       : decision.kind === "codex" && decision.action === "new-slot" && !restore && !ctx.request.followUp
@@ -459,6 +470,7 @@ export class DispatchCoordinator {
       ctx.local?.check();
       starting = true;
       started = await this.executor.startInPane({
+        ...(agySession && { agySession }),
         ...(launch && { launch }),
         paneId,
         name: workerNameForLabel(ctx.request.label, paneId),
@@ -519,7 +531,8 @@ export class DispatchCoordinator {
       // Split already created a pane or startInPane already disrupted the existing pane:
       // hold a conservative reservation so concurrent/subsequent calls neither reuse it nor exceed cap.
       this.recordReservation({
-        ...(launch && { accountKey: launch.key, attemptId: ctx.local?.attemptId }),
+        ...(launch && { accountKey: launch.key }),
+        ...(ctx.local?.attemptId && { attemptId: ctx.local.attemptId }),
         pane: paneId,
         workstreamId: ctx.workstreamId,
         status: "failed_occupied",
@@ -767,6 +780,14 @@ export class DispatchCoordinator {
       if (input.local && decision.action === "fresh-session")
         throw new DispatchError(409, "local_deferred", "waiting for an empty pane");
       if (input.local && decision.action === "queue") {
+        // Only a fresh request under real pressure can release a completed
+        // slot. Wait for a new inventory before allocating the returned shell.
+        if (!input.request.followUp && effectiveSlots.filter(s => s.state !== "stopped" &&
+            s.dispatchStarted !== false).length >= (input.cap ?? DEFAULT_DISPATCH_CAP))
+          await input.retireIdle?.(effectiveSlots, input.local.excluded, input.local.check).catch(() => {
+            // Retirement never launches a worker. Re-read inventory before any new assignment.
+            throw new DispatchError(409, "local_deferred", "Idle worker exit not confirmed");
+          });
         throw new DispatchError(409, "local_deferred", decision.reason);
       }
       // The review ledger retries on wake. Keep one queue entry per head and respect older work.
@@ -797,6 +818,7 @@ export class DispatchCoordinator {
 
       try {
         const assignment = await this.executeDecision(decision, {
+          prepareAgy: input.prepareAgy,
           local: input.local,
           workstreamId: input.workstreamId,
           workspaceId: input.workspaceId,

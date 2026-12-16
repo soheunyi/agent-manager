@@ -16,7 +16,7 @@ import { localIdeaProfile, primaryIdeaThread } from "./localIdeaProfile.ts";
 import { localIdeaService } from "./localIdeaService.ts";
 import { localReviewService } from "./localReviewService.ts";
 import { mainException } from "./mainExceptions.ts";
-import { trialReview } from "./trialReview.ts";
+import { finishedReview, trialReview } from "./trialReview.ts";
 import { PR_REVIEW_WORKSTREAM } from "./health.ts";
 
 export function trialStore(instance: string) {
@@ -95,6 +95,7 @@ export function localTrial(reservation: ReturnType<typeof reserveModeAwareServic
     },
     ...io,registry,runtime,path,profile:{...base,enabledLocal},workstream:ws,
     phase:m.phase,machine:m.instance,
+    reviewed: writer ? finishedReview : undefined,
     quota, resume: quota ? resumeSecondary : undefined,
     alert: async item => {
       const r=await mainException(io.context(),{workstream:ws,permits:main},item);

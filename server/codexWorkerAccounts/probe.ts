@@ -132,3 +132,36 @@ export async function verifyWorkerThread(home: string, cwd: string, session: str
       throw Error("Session unavailable");
   });
 }
+
+// A narrow TUI may wrap the attempt ID. Only the last completed turn of
+// the assigned account and session can supply the missing final frame.
+export function codexFrame(thread:unknown,id:string,attempt:string) {
+  if (!thread || typeof thread!=="object" || !("id" in thread) || thread.id!==id ||
+      !("turns" in thread) || !Array.isArray(thread.turns)) return null;
+  const turn=thread.turns.at(-1);
+  if (turn?.status!=="completed" || !Array.isArray(turn.items)) return null;
+  const last=turn.items.at(-1);
+  const users=turn.items.filter((i:{type:string})=>i?.type==="userMessage");
+  if (users.length!==1 || !Array.isArray(users[0].content) ||
+      !users[0].content.some((c:{type:string;text:string})=>c.type==="text" && typeof c.text==="string" &&
+        c.text.includes("First line AM-RESULT "+attempt+" followed by")) ||
+      last?.type!=="agentMessage" || typeof last.text!=="string" || last.phase==="commentary") return null;
+  const lines=last.text.trim().split(/\r?\n/);
+  const header=lines.shift();
+  if (lines.pop()!=="AM-END") return null;
+  const result=lines.join("\n").trim();
+  if (!result || /AM-RESULT|AM-END/.test(result) || Buffer.byteLength(result)>32000) return null;
+  if (header==="AM-RESULT "+attempt+" OK") return {status:"succeeded",result} as const;
+  if (header==="AM-RESULT "+attempt+" FAILED") return {status:"failed",result} as const;
+  return null;
+}
+
+export async function loadCodexReport(home:string,cwd:string,id:string,attempt:string) {
+  if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id)) return null;
+  return withServer(home,cwd,async query=>{
+    const {thread}=await query("thread/read",{threadId:id,includeTurns:true});
+    if (!thread || typeof thread!=="object" || !("path" in thread) || typeof thread.path!=="string" ||
+        !realpathSync(thread.path).startsWith(join(realpathSync(home),"sessions")+sep)) return null;
+    return codexFrame(thread,id,attempt);
+  });
+}
