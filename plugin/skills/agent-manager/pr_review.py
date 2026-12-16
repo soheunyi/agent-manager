@@ -474,24 +474,30 @@ def _review_writer(db):
 
 def _transfer_review_writer(instance, workstream, expected_generation, target):
     """Trusted stopped-profile migration only, after upgrading every helper."""
-    binding = _binding(instance, workstream, expected_generation)
     with ledger() as db:
-        mode, previous, scope, generation = _review_writer(db)
-        if (expected_generation != generation or target not in ("server", "coordinator")
-                or mode == target or generation and binding != (previous, scope, generation)):
-            raise ValueError("stale or conflicting review writer transfer")
         db.execute("begin immediate")
         try:
-            db.execute("""create table if not exists review_writer(
-                repo text primary key, mode text not null, instance text not null,
-                workstream text not null, generation integer not null)""")
-            db.execute("insert or replace into review_writer values(?,?,?,?,?)",
-                       (REPO, target, instance, workstream, generation + 1))
+            generation = _transfer_locked(db, instance, workstream, expected_generation, target)
             db.commit()
         except Exception:
             db.rollback()
             raise
-        return generation + 1
+        return generation
+
+
+def _transfer_locked(db, instance, workstream, expected_generation, target):
+    """Only inside a ledger lock and transaction owned by the caller."""
+    binding = _binding(instance, workstream, expected_generation)
+    mode, previous, scope, generation = _review_writer(db)
+    if (not db.in_transaction or expected_generation != generation or target not in ("server", "coordinator")
+            or mode == target or generation and binding != (previous, scope, generation)):
+        raise ValueError("stale or conflicting review writer transfer")
+    db.execute("""create table if not exists review_writer(
+        repo text primary key, mode text not null, instance text not null,
+        workstream text not null, generation integer not null)""")
+    db.execute("insert or replace into review_writer values(?,?,?,?,?)",
+               (REPO, target, instance, workstream, generation + 1))
+    return generation + 1
 
 
 def _require_writer(db, actor):
