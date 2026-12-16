@@ -64,7 +64,7 @@ export class LocalExecution extends LocalAdmission {
         const request: DispatchRequest = { ...fields, actorId: owner.agent };
         const live = input.slots.filter(s => s.state !== "stopped");
         const excluded = exclusions(this.ledger, live, active);
-        const pinned = previous?.assignment.provider === "codex" ? previous.assignment : null;
+        const pinned = previous?.assignment;
         if (previous) {
           const { worker, result, assignment } = previous;
           const slot = this.ledger.latestAssignment(worker.worker)?.attemptId === followUp &&
@@ -72,24 +72,21 @@ export class LocalExecution extends LocalAdmission {
               s.dispatchStarted !== false && !excluded.has(s.pane) && s.pane === assignment.pane &&
               slotIdentity(s).kind === assignment.provider && typeof s.lastTask === "object" &&
               s.lastTask?.idea === request.idea);
-          if (pinned && (!slot || slot.accountKey !== pinned.accountKey))
-            hold("original Codex worker binding unavailable");
-          if (slot) request.followUp = { pane: slot.pane, summary: result };
-          else {
-            // Preserve non-fresh intent without targeting a stale pane or label.
-            request.followUp = { summary: result };
-            request.brief += "\n\nPrior worker report:\n" + result;
-          }
+          if (!slot || (assignment.provider === "codex" && slot.accountKey !== assignment.accountKey))
+            hold("original " + (assignment.provider === "codex" ? "Codex " : "") + "worker binding unavailable");
+          request.followUp = { pane: slot.pane, summary: result };
         }
         return { ...input, request, local: {
           excluded,
           check: () => { this.check(ws, id); },
           decision: decision => {
-            if (pinned && (decision.action !== "reuse-chat" || decision.pane !== pinned.pane || decision.kind !== "codex"))
-              hold("pinned Codex worker not reusable");
+            if (pinned && (decision.action !== "reuse-chat" || decision.pane !== pinned.pane || decision.kind !== pinned.provider))
+              hold("pinned worker not reusable");
           },
           prompt: async (agent, session, pane, provider, text, assign, send) => {
             if (!agent || !session) hold("unverified worker");
+            if (previous && (agent !== previous.worker.worker || session !== previous.worker.session ||
+                this.ledger.latestAssignment(agent)?.attemptId !== followUp)) hold("worker binding changed");
             await this.start(ws, id, { agent, session, pane, provider, text, assign, send });
           },
         } };

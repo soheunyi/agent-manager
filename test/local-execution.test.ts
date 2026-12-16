@@ -178,6 +178,10 @@ it("connects the execution store to the actual dispatch runtime, registry and wo
   await w.runtime.onWorkerTurnEvents(w.snapshot, workstream, [
     { kind: "finished", agentId: worker.worker, ref: "p1", status: "done", label: input.label, idea: input.idea },
   ], w.snapshot.generatedAt, new Map([["p1", first]]));
+  await expect(run()).rejects.toMatchObject({code:"local_deferred"});
+  expect(w.resetPaneToShell).not.toHaveBeenCalled();
+  w.occupants.delete("p1");
+  await w.refresh();
   await expect(run()).resolves.toMatchObject({ status: "dispatched" });
   expect(w.promptAgent).toHaveBeenCalledTimes(2);
   expect(w.promptAgent.mock.calls[1]![1]).toContain(b.attemptId);
@@ -310,7 +314,7 @@ it("does not assign or poison an untouched warm pane on cancellation during veri
   expect(h.coordinator.reservations("W")).toEqual([]);
 });
 
-it.each(["split","restart"])("restores unused capacity after a cancellation before %s startup", async fault => {
+it("restores unused capacity after a cancellation before split startup", async () => {
   const h = harness();
   const unused = vi.fn();
   const a = h.submit("first");
@@ -320,9 +324,9 @@ it.each(["split","restart"])("restores unused capacity after a cancellation befo
     verifyOccupant: async () => cancel(), startInPane: h.startInPane, assign: h.assign, prompt: h.prompt,
   });
   const local = new LocalExecution(h.db, coordinator, { permits: h.permits, verify: h.verify });
-  await expect(nextJob(local, { workstreamId: "W", slots: fault === "split" ? [] : [idle],
+  await expect(nextJob(local, { workstreamId: "W", slots: [],
     now: 20, cap: 1, usage })).rejects.toThrow("left queue");
-  expect(unused).toHaveBeenCalledTimes(fault === "split" ? 1 : 0);
+  expect(unused).toHaveBeenCalledTimes(1);
   expect(h.assign).not.toHaveBeenCalled();
   expect(h.startInPane).not.toHaveBeenCalled();
   expect(coordinator.reservations("W")).toEqual([]);
@@ -401,15 +405,13 @@ it("counts an unverified Codex launch identified solely by launch arguments", as
   expect(h.startInPane).not.toHaveBeenCalled();
 });
 
-it("preserves continuation intent with only the prior result when the old session is gone", async () => {
-  const h = harness();
-  const first = h.submit("first");
+it("waits when the previous task no longer owns the pane",async()=>{
+  const h=harness();
+  const first=h.submit("first");
   await h.dispatch();
   h.local.finish(first.attemptId,h.db.getAttempt(first.attemptId)!.worker!,report(first.attemptId));
-  h.local.submit(owner,"follow",{...request,followUp:first.attemptId});
-  await h.dispatch([{...idle,sessionId:"other",lastTask:{idea:"other"},lastSummary:"private"}]);
-  expect(h.startInPane).toHaveBeenCalledTimes(2);
-  const sent = h.prompt.mock.calls.at(-1)![1];
-  expect(sent).toContain("tested");
-  expect(sent).not.toContain("private");
+  const follow=h.local.submit(owner,"follow",{...request,followUp:first.attemptId});
+  await expect(h.dispatch([{...idle,sessionId:"other",lastTask:{idea:"other"}}])).rejects.toThrow("binding");
+  expect(h.prompt).toHaveBeenCalledOnce();
+  expect(h.db.getAttempt(follow.attemptId)?.state).toBe("queued");
 });

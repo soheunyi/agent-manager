@@ -77,6 +77,12 @@ it("starts available ordinary jobs concurrently up to the cap, then drains on ve
   h.finish(first.attemptId);
   await h.poll();
   await h.poll();
+  await vi.waitFor(() => expect(h.get(first.attemptId).state).toBe("succeeded"));
+  expect(h.get(third.attemptId).state).toBe("queued");
+  expect(h.w.resetPaneToShell).not.toHaveBeenCalled();
+  h.w.occupants.delete("p1");
+  await h.poll();
+  await h.poll();
   await vi.waitFor(() => expect(h.get(third.attemptId).state).toBe("running"));
   expect(h.get(first.attemptId).result?.result).toBe("report");
   expect(h.send).not.toHaveBeenCalled();
@@ -231,11 +237,8 @@ it("rechecks the live worker after inspecting the composer", async () => {
   expect(h.get(a.attemptId).state).toBe("queued");
 });
 
-it.each(["new", "replacement"])("holds the live %s CLI after pre-assignment rejection until inventory proves exit",async kind=>{
+it("holds the new CLI after pre-assignment rejection until inventory proves exit",async()=>{
   const h=setup();
-  if(kind==="replacement") await h.w.idleWorkers(1);
-  // The first live read of an existing slot precedes the replacement.
-  if(kind==="replacement") for(let i=0;i<2;i++) h.live.mockImplementationOnce(async()=>[...h.w.occupants.values()]);
   h.queue("one");
   h.live.mockImplementationOnce(async()=>{
     h.w.screens.set("p1","──────\n❯ private draft\n──────");
@@ -279,7 +282,7 @@ it("refuses mounted pools and a snapshot changed while building slots",async()=>
   await expect(h.w.runtime.localPool(h.ws)).rejects.toThrow("unmounted");
 });
 
-it.each(["primary","second","alias","revoked"])("checks Codex assignment and capture with %s evidence",async fault=>{
+it.each(["primary","second","alias","revoked","raw-restart","raw-before","raw-after"])("checks Codex assignment and capture with %s evidence",async fault=>{
   const h=setup();
   h.w.snapshot.usage![0]!.provider="codex";
   h.access.account.mockReturnValue(fault==="second"?"second":"primary");
@@ -303,6 +306,10 @@ it.each(["primary","second","alias","revoked"])("checks Codex assignment and cap
   expect(await h.drain()).toBe(1);
   await h.poll();
   if(fault==="revoked") h.access.account.mockReturnValue(null);
+  const raw = () => { const row=h.w.occupants.get("p1")!; row.agent_session={value:row.agent_session!.value}; };
+  if(fault==="raw-restart") { raw(); await h.restart(); expect(h.get(a.attemptId).state).toBe("unknown"); return; }
+  if(fault==="raw-before") raw();
+  if(fault==="raw-after") h.reads.mockImplementationOnce(async pane=>{raw();return h.w.history.get(pane)!;});
   h.finish(a.attemptId);
   h.w.history.set("p1","• AM-RESULT "+a.attemptId+" OK\n  report\n  AM-END\n›");
   await h.poll();
@@ -343,23 +350,53 @@ it("holds a running worker with a stale echoed session even below capacity",asyn
   expect(h.w.promptAgent).toHaveBeenCalledOnce();
 });
 
-it("leaves an unverified slot alone while dispatching to a verified neighbor",async()=>{
-  const h=setup(2);
-  await h.w.idleWorkers(2);
-  h.w.snapshot.agents.find(a=>a.herdr?.paneId==="p1")!.sessionUnknown=true;
-  h.queue("next");
-  expect(await h.drain()).toBe(1);
-  expect(h.w.resetPaneToShell.mock.calls.map(c=>c[0])).toEqual(["p2"]);
-});
-
-it("never exits a worker whose verified session changes immediately before replacement",async()=>{
+it("waits at capacity without resetting an idle worker from another task",async()=>{
   const h=setup();
   await h.w.idleWorkers(1);
   const job=h.queue("wait");
-  const original=h.w.occupants.get("p1")!;
-  h.live.mockResolvedValueOnce([original]).mockResolvedValueOnce([{...original,agent_session:{value:"other"}}]);
-  await expect(h.drain()).rejects.toThrow("replacement identity changed");
-  expect(h.w.occupants.get("p1")).toBe(original);
-  expect(h.w.startAgent).not.toHaveBeenCalled();
+  expect(await h.drain()).toBe(0);
+  expect(h.w.resetPaneToShell).not.toHaveBeenCalled();
+  expect(h.w.promptAgent).not.toHaveBeenCalled();
   expect(h.get(job.attemptId).state).toBe("queued");
+});
+
+it("cannot lose a submission between loop completion and promise cleanup",async()=>{
+  const h=setup();
+  const idle=h.drain();
+  const wake=Promise.resolve().then(()=>{ h.queue("late"); return h.drain(); });
+  expect(await idle).toBe(0);
+  expect(await wake).toBe(1);
+  expect(h.w.promptAgent).toHaveBeenCalledOnce();
+});
+
+it("rejects duplicate pane IDs elsewhere in the live inventory",async()=>{
+  const h=setup();
+  h.queue("first");
+  h.live.mockImplementationOnce(async()=>{
+    const row=h.w.occupants.get("p1")!;
+    const other={...row,pane_id:"other",agent_session:{value:"another"}};
+    return [row,other,other];
+  });
+  await expect(h.drain()).rejects.toThrow();
+  expect(h.w.promptAgent).not.toHaveBeenCalled();
+});
+
+it.each(["idle","changed","draft"])("only continues the verified same task in an empty composer (%s)",async scenario=>{
+  const h=setup();
+  const a=h.queue("one");
+  await h.drain();
+  await h.poll();
+  h.finish(a.attemptId);
+  await h.poll();
+  await h.poll();
+  await vi.waitFor(()=>expect(h.get(a.attemptId).state).toBe("succeeded"));
+  const b=h.pool.local.submit(h.owner,"follow",{idea:h.w.idea.id,label:"follow",brief:"Continue",kind:"claude",followUp:a.attemptId});
+  if(scenario==="changed") h.w.occupants.get("p1")!.agent_session={value:"other"};
+  if(scenario==="draft") h.w.screens.set("p1","──────\n❯ unsent text\n──────");
+  if(scenario==="idle") expect(await h.drain()).toBe(1);
+  else await expect(h.drain()).rejects.toThrow();
+  expect(h.w.startAgent).toHaveBeenCalledOnce();
+  expect(h.w.resetPaneToShell).not.toHaveBeenCalled();
+  expect(h.w.promptAgent).toHaveBeenCalledTimes(scenario==="idle"?2:1);
+  expect(h.get(b.attemptId).state).toBe(scenario==="idle"?"running":"queued");
 });

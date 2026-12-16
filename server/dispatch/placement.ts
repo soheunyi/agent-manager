@@ -191,7 +191,6 @@ export interface SplitWorkerPaneInput {
 }
 
 export interface StartInPaneInput {
-  localReplacement?: () => Promise<void>;
   onUnusedShell?: () => void;
   paneId: string;
   name: string;
@@ -351,7 +350,6 @@ export interface LocalStart {
 }
 
 export interface DispatchRunInput {
-  verifyReplacement?(pane: string): Promise<void>;
   local?: LocalStart;
   workstreamId: string;
   workspaceId?: string | null;

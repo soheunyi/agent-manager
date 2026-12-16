@@ -115,6 +115,7 @@ export interface DispatchRequest {
 
 export interface DecideDispatchInput {
   /** Internal holds count against capacity without changing observed worker state. */
+  noReplacement?: boolean;
   excludedPanes?: ReadonlySet<string>;
   /** Handoff captured when this follow-up first waited for capacity. */
   queuedHandoff?: string;
@@ -781,7 +782,7 @@ function decideDispatchCore(input: DecideDispatchInput, tierOut: { value?: Requi
 
   const needsFreePane = Boolean(followUp && (!followUpSlot || followUpSlot.state === "stopped"));
   const chosen = chooseAvailableSlot(
-    needsFreePane ? [] : availableSlots,
+    needsFreePane || input.noReplacement ? [] : availableSlots,
     targetKind,
     targetModel,
     followUpSlot?.pane ?? null,

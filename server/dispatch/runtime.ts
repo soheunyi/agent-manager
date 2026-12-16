@@ -594,11 +594,6 @@ export class DispatchRuntime {
 
           let exitSent = false;
           const reserveReplacement = () => {
-            if (input.localReplacement) {
-              const old = input.expectedOccupant;
-              if (!this.localIdentity(input.paneId, old?.agentId, old?.sessionId, old?.kind))
-                throw new DispatchError(409, "local_held", "unverified replacement session");
-            }
             if (!this.sharedPool) return;
             const id = input.expectedOccupant?.agentId;
             if (!id || !activeDispatchIds.has(id) || prevSnapIds.length !== 1 || prevSnapIds[0] !== id ||
@@ -611,7 +606,6 @@ export class DispatchRuntime {
               if (exitSent && this.sharedPool) throw new Error("Unconfirmed previous worker exit");
               try {
                 await this.verifyWorkerInput(input.paneId);
-                await input.localReplacement?.();
                 reserveReplacement();
               } catch (err) {
                 this.releasePane(input.paneId); // No exit input has been sent.
@@ -656,7 +650,7 @@ export class DispatchRuntime {
           }
           if (!exitSent) {
             // Already a shell: reset sent no input and skipped onExitAttempt.
-            try { await input.localReplacement?.(); reserveReplacement(); } catch (error) { this.releasePane(input.paneId); throw error; }
+            try { reserveReplacement(); } catch (error) { this.releasePane(input.paneId); throw error; }
           }
           // A poll can miss the bare shell entirely. Retire only the verified old occupant;
           // keep its dispatch assignment until the replacement actually binds.
