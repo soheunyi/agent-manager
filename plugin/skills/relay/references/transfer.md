@@ -2,6 +2,20 @@
 
 Resolve the Agent Manager installation separately from the project being moved. In the full repository, see `docs/hub-plan.md` sections 5.2–5.4 for background. A copied plugin contains the instructions here. It requires a separate Agent Manager checkout for the commands. Use an installed release with the same helpers on the hub. Commands below run from the respective Agent Manager root. Use an owner-only scratch directory outside the project and set `umask 077`. Keep private reports out of Git.
 
+## Preview the sending checkout
+
+From the Agent Manager installation on the sender, use the exact Git checkout root of the task. Run this for a travel preview and before a transfer in either direction. It creates a temporary index outside the checkout and removes it after inspection.
+
+```sh
+node scripts/hub-relay-snapshot.ts --preview "$source_checkout"
+```
+
+Keep the output local. Compare the base and branch with the intended worktree. A null branch means detached HEAD. The `included` list describes proposed working file changes against that base. Staged versions stay behind. Ignored untracked files are absent. An explicitly staged addition is eligible even when ignored. Check `skipped` for private paths, large new files and unsupported types. Unchanged files already in the base remain there. Names alone cannot identify every secret.
+
+If unrelated edits would travel, stop before registration or snapshotting. Preserve all local work. Use a task-specific checkout if one exists. If the preview fails, report why. Do not substitute the snapshot command or discard changes to get a clean status. A filtered checkout or a submodule may need separate inspection.
+
+Retain `previewId` as `preview_id` for this checkout. It binds the observed paths and file metadata to the local checkout, branch and base. It does not prove content, permission to transfer or destination readiness. Recheck the actual snapshot before transport. If a guarded handoff reports a change, repeat the preview and review the differences. Do not automatically accept the new file list.
+
 ## Check the chat route
 
 For an idea conversation, run this on the hub before pausing the source or changing ownership. Use the existing hub account, its normal configuration and a trusted checkout containing the helper. The command reads existing records only. Keep the output private.
@@ -61,7 +75,7 @@ and `constraints`. Omit unused fields. Other input keys are discarded.
 Once the sender has stopped, capture the checkpoint and working files together.
 
 ```sh
-node scripts/hub-relay-snapshot.ts --handoff "$source_checkout" < "$checkpoint" > "$report"
+node scripts/hub-relay-snapshot.ts --handoff "$source_checkout" --expect-preview "$preview_id" < "$checkpoint" > "$report"
 ```
 
 Retain the original `checkpointSha256` separately. Check it against the

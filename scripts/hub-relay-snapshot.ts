@@ -22,13 +22,19 @@ const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 type Git = (args: readonly string[], input?: Buffer) => Buffer;
 
-function gitAt(cwd: string, index?: string): Git {
+function gitAt(cwd: string, index?: string, guarded = false): Git {
   // The caller's Git directory and index overrides must never affect this snapshot.
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
   env.GIT_OPTIONAL_LOCKS = "0";
+  if (guarded) {
+    env.GIT_NO_LAZY_FETCH = "1";
+    env.GIT_ALLOW_PROTOCOL = "";
+  }
+  const flags = guarded ? ["-c", "core.hooksPath=/dev/null", "-c", "core.splitIndex=false",
+    "-c", "core.untrackedCache=false"] : [];
   if (index) env.GIT_INDEX_FILE = index;
   return (args, input) => {
-    const result = spawnSync("git", ["--no-replace-objects", "--literal-pathspecs", "-c", "core.fsmonitor=false", ...args], {
+    const result = spawnSync("git", ["--no-replace-objects", "--literal-pathspecs", "-c", "core.fsmonitor=false", ...flags, ...args], {
       cwd, env, input, maxBuffer: 16 * 1024 * 1024, timeout: 60_000, stdio: ["pipe", "pipe", "pipe"],
     });
     if (result.error || result.status !== 0) {
@@ -127,20 +133,78 @@ function checkWorktree(git: Git) {
   }
 }
 
-export function createRelaySnapshot(cwd: string) {
-  const root = realpathSync(line(gitAt(cwd), "rev-parse", "--show-toplevel"));
-  const worktree = gitAt(root);
+// The preview and guarded handoff share the HEAD-based index and path
+// policy. Avoid running repository hooks, filters or submodule commands as
+// a side effect of a request to list files.
+function checkPreviewPaths(git: Git, paths: string[]) {
+  if (!paths.length) return;
+  const attrs = list(git(["check-attr", "--all", "-z", "--stdin"], pathsInput(paths)));
+  for (let i = 0; i < attrs.length; i += 3) {
+    if (attrs[i + 1] === "filter")
+      throw new Error("A Git filter may run. Review the checkout separately before transfer.");
+  }
+}
+
+function inspectSource<T>(cwd: string, guarded: boolean, finish: (plan: {
+  base: string; branch: string; candidates: Candidate[]; previewId: string; git: Git; verify: () => void;
+}) => T) {
+  const root = realpathSync(line(gitAt(cwd, undefined, guarded), "rev-parse", "--show-toplevel"));
+  if (guarded && realpathSync(cwd) !== root) throw new Error("Select the exact checkout root for a relay preview.");
+  const worktree = gitAt(root, undefined, guarded);
   checkWorktree(worktree);
-  // Codex worktrees may be detached. Give each such snapshot a private
-  // transfer ref without switching the checkout or changing a local ref.
   const branch = line(worktree, "branch", "--show-current");
-  const relayRef = "refs/relay/" + (branch || "detached-" + randomUUID());
   const base = line(worktree, "rev-parse", "--verify", "HEAD^{commit}");
-  const temp = mkdtempSync(join(tmpdir(), "am-relay-index-"));
+  const scratch = realpathSync(tmpdir());
+  if (inside(root, scratch)) throw new Error("Choose a temporary directory outside the worktree.");
+  const temp = mkdtempSync(join(scratch, "am-relay-index-"));
   try {
-    const git = gitAt(root, join(temp, "index"));
+    const git = gitAt(root, join(temp, "index"), guarded);
     git(["read-tree", base]);
-    const candidates = inspect(git, root, worktree, base);
+    function scan() {
+      if (guarded) {
+        const tracked = list(git(["ls-files", "--stage", "-z"]));
+        if (tracked.some(entry => entry.startsWith("160000 ")))
+          throw new Error("Review submodules separately before transfer.");
+        checkPreviewPaths(git, tracked.map(entry => entry.slice(entry.indexOf("\t") + 1)));
+      }
+      const found = inspect(git, root, worktree, base);
+      if (guarded) checkPreviewPaths(git, found.filter(c => !c.skipped && c.change === "add").map(c => c.path));
+      return found;
+    }
+    const candidates = scan();
+    // This binds a local observation to a checkout, never an approval or
+    // a content digest. The receiver still verifies the actual Git revision.
+    const previewId = checksum(JSON.stringify(["source-v1", root, branch, base, candidates]));
+    function verify() {
+      checkWorktree(worktree);
+      if (line(worktree, "rev-parse", "--verify", "HEAD^{commit}") !== base ||
+          line(worktree, "branch", "--show-current") !== branch ||
+          JSON.stringify(scan()) !== JSON.stringify(candidates)) {
+        throw new Error("The worktree changed during the snapshot. Retry from a safe point.");
+      }
+    }
+    return finish({ base, branch, candidates, previewId, git, verify });
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+}
+
+export function previewRelaySnapshot(cwd: string) {
+  return inspectSource(cwd, true, ({ base, branch, candidates, previewId, verify }) => {
+    verify();
+    return {
+      checkOnly: true, base, branch: branch || null, previewId,
+      included: candidates.filter(c => !c.skipped).map(({ path, change }) => ({ path, change })),
+      skipped: candidates.filter(c => c.skipped).map(({ path, skipped }) => ({ path, reason: skipped })),
+    };
+  });
+}
+
+export function createRelaySnapshot(cwd: string, expectedPreview?: string) {
+  return inspectSource(cwd, expectedPreview !== undefined, ({ base, branch, candidates, previewId, git, verify }) => {
+    if (expectedPreview !== undefined && expectedPreview !== previewId)
+      throw new Error("The relay preview changed. Inspect the current worktree again.");
+    const relayRef = "refs/relay/" + (branch || "detached-" + randomUUID());
     const accepted = candidates.filter(candidate => !candidate.skipped);
     const deletions = accepted.filter(candidate => candidate.change === "delete").map(candidate => candidate.path);
     const content = accepted.filter(candidate => candidate.change !== "delete").map(candidate => candidate.path);
@@ -152,21 +216,13 @@ export function createRelaySnapshot(cwd: string) {
     if (changed.some(path => !allowed.has(path))) throw new Error("Unexpected staged paths in the relay snapshot.");
     const tree = line(git, "write-tree");
     git(["read-tree", "--reset", base]);
-    checkWorktree(worktree);
-    if (line(worktree, "rev-parse", "--verify", "HEAD^{commit}") !== base ||
-        line(worktree, "branch", "--show-current") !== branch ||
-        JSON.stringify(inspect(git, root, worktree, base)) !== JSON.stringify(candidates)) {
-      throw new Error("The worktree changed during the snapshot. Retry from a safe point.");
-    }
-
+    verify();
     const revision = changed.length === 0 ? base : line(git, "-c", "commit.gpgSign=false",
       "-c", "user.name=Agent Manager Relay", "-c", "user.email=relay@local.invalid",
       "commit-tree", tree, "-p", base, "-m", "Agent Manager relay snapshot");
     const skipped = candidates.filter(candidate => candidate.skipped).map(({ path, skipped }) => ({ path, reason: skipped }));
     return { base, revision, relayRef, changed, skipped };
-  } finally {
-    rmSync(temp, { recursive: true, force: true });
-  }
+  });
 }
 
 const objectId = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
@@ -281,7 +337,7 @@ function acknowledge(file: string, transferId: string, challenge: string) {
 if (import.meta.main) {
   try {
     const [command, a, b, extra, transferId] = process.argv.slice(2);
-    const usage = "Usage: node scripts/hub-relay-snapshot.ts [--handoff] [worktree] or {receive|recover} REPORT DESTINATION [repository [transfer-uuid]] or acknowledge REPORT TRANSFER CHALLENGE";
+    const usage = "Usage: node scripts/hub-relay-snapshot.ts [--preview] [worktree] or --handoff WORKTREE [--expect-preview DIGEST] or {receive|recover} REPORT DESTINATION [repository [transfer-uuid]] or acknowledge REPORT TRANSFER CHALLENGE";
     let result;
     if (command === "acknowledge") {
       if (!a || !b || !extra || process.argv.length !== 6) throw new Error("Expected acknowledge REPORT TRANSFER CHALLENGE");
@@ -289,10 +345,14 @@ if (import.meta.main) {
     } else if (command === "receive" || command === "recover") {
       if (!a || !b || process.argv.length > 7) throw new Error(usage);
       result = receiveRelaySnapshot(extra ?? process.cwd(), privateJson(a), b, transferId, command === "recover");
-    } else if (command === "--handoff") {
+    } else if (command === "--preview") {
       if (b !== undefined) throw new Error(usage);
+      result = previewRelaySnapshot(a ?? process.cwd());
+    } else if (command === "--handoff") {
+      if (b !== undefined && (b !== "--expect-preview" || !extra || !/^[a-f0-9]{64}$/.test(extra) ||
+          process.argv.length !== 6)) throw new Error(usage);
       const handoff = handoffFields(privateJson(0));
-      const report = { ...createRelaySnapshot(a ?? process.cwd()), handoff };
+      const report = { ...createRelaySnapshot(a ?? process.cwd(), extra), handoff };
       result = { ...report, checkpointSha256: checkpointDigest(report) };
     } else {
       if (a !== undefined) throw new Error(usage);

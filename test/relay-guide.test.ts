@@ -99,12 +99,13 @@ it("runs the documented argument lists against the real helpers in a disposable 
   // Expand only known placeholder arguments. Never run Markdown as a shell script.
   const lines = text.split("\n").map(line => line.trim()).filter(line => line.startsWith("node scripts/"));
   const run = (op: string, withChat = false) => {
-    const helper = ["--handoff", "receive", "recover"].includes(op) ? "snapshot" : "owner";
+    const helper = ["--preview", "--handoff", "receive", "recover"].includes(op) ? "snapshot" : "owner";
     const script = "scripts/hub-relay-" + helper + ".ts";
     const prefix = "node " + script + " " + op + " ";
     const matches = [...new Set(lines.filter(line => line.startsWith(prefix) && line.includes('"$receiving_chat"') === withChat))];
     expect(matches, op).toHaveLength(1);
     const args = matches[0]!.slice(prefix.length).split(/ [<>] /)[0]!.split(/\s+/).map(arg => {
+      if (arg === "--expect-preview" && op === "--handoff") return arg;
       const key = arg.match(/^"\$([a-z_]+)"$/)?.[1];
       if (!key || !Object.hasOwn(vars, key)) throw new Error("Unknown placeholder " + arg);
       return vars[key]!;
@@ -116,8 +117,12 @@ it("runs the documented argument lists against the real helpers in a disposable 
   };
   git("clone", "--no-hardlinks", source, vars.receiving_repo!);
   writeFileSync(join(source, "example"), "edited\n");
+  const preview = run("--preview");
+  expect(preview.included).toEqual([{ path: "example", change: "update" }]);
+  vars.preview_id = preview.previewId;
   const report = run("--handoff");
   expect(report.handoff).toEqual(checkpoint);
+  expect(report.changed).toEqual(["example"]);
   writeFileSync(vars.report!, JSON.stringify(report));
   git("-C", source, "push", vars.receiving_repo!, report.revision + ":" + report.relayRef);
   run("register");
