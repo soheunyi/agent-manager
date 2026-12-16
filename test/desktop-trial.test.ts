@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, appendFileSync } from "node:fs";
+import { realpathSync, mkdtempSync, mkdirSync, rmSync, writeFileSync, appendFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -14,7 +14,7 @@ const owner={threadId:"chat",agent:"a",generation:1,workstream:"w",idea:"x"};
 let home:string, file:string;
 const event=(type:string)=>JSON.stringify({type:"event_msg",payload:{type,turn_id:"t"}})+"\n";
 beforeEach(()=>{
-  home=mkdtempSync(join(tmpdir(),"desktop-"));
+  home=realpathSync(mkdtempSync(join(tmpdir(),"desktop-")));
   vi.stubEnv("HOME",home);
   vi.stubEnv("CODEX_HOME",undefined);
   const base=join(home,".codex");
