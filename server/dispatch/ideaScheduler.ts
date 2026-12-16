@@ -1,10 +1,14 @@
+import { homedir } from "node:os";
+import { accountHome } from "../codexWorkerAccounts/accounts.ts";
+import { loadCodexReport } from "../codexWorkerAccounts/probe.ts";
+import { readCodexReport } from "./codexReport.ts";
 import { loadAgyReport } from "./agySession.ts";
 import { readAgyReport } from "./agyReport.ts";
 import type { FreshQuota, ResumeSecondary } from "../codexWorkerAccounts/fresh.ts";
 import type { Snapshot, AgentView } from "../../shared/types.ts";
 import type { WorkerEvent } from "../health.ts";
 import type { HerdrAgent } from "../herdr.ts";
-import { verifiedHerdrCodexSession } from "../codexThreads.ts";
+import { localCodexSession } from "./codexLaunch.ts";
 import { herdrAgentToView } from "../snapshot.ts";
 import type { Registry } from "../registry.ts";
 import { livePaneOf } from "../snapshot.ts";
@@ -126,7 +130,7 @@ export class IdeaScheduler {
     const rows = views.filter(a => livePaneOf(a));
     if (!session || new Set(rows.map(livePaneOf)).size !== rows.length) return false;
     const matches = rows.filter(a => normalizeWorkerKind(a.kind) === provider &&
-      (provider === "codex" ? verifiedHerdrCodexSession(a) : a.herdr?.agentSession) === session);
+      (provider === "codex" ? localCodexSession(a) : a.herdr?.agentSession) === session);
     return matches.length === 1 && livePaneOf(matches[0]!) === pane && !matches[0]!.sessionUnknown;
   }
 
@@ -284,6 +288,11 @@ export class IdeaScheduler {
     let native: ReturnType<typeof readAgyReport> = null;
     return {
       inspect: async (tail: string) => {
+        if (verified && pin.provider==="codex" && pin.accountKey && !readCodexReport("codex",a.attemptId,tail)) {
+          const cwd=this.runtime.workstreamCwd(s,ws);
+          if (cwd) native=await loadCodexReport(accountHome(homedir(),pin.accountKey),cwd,worker.session,a.attemptId).catch(()=>null);
+          return;
+        }
         if (!verified || pin.provider !== "agy" || readAgyReport("agy",a.attemptId,tail)) return;
         const cwd = this.runtime.workstreamCwd(s,ws);
         if (cwd) native = await loadAgyReport(cwd,worker.session,a.attemptId).catch(()=>null);
