@@ -454,7 +454,7 @@ describe("store file and initialization", () => {
   });
 
   it("leaves a rejected database unchanged, without WAL or sidecars", () => {
-    for (const version of [2, -1]) {
+    for (const version of [2, 3, -1]) {
       for (const suffix of ["", "-journal", "-wal", "-shm"]) fs.rmSync(file + suffix, { force: true });
       const db = raw();
       try { db.exec(`CREATE TABLE foreign_data(x); INSERT INTO foreign_data VALUES (1); PRAGMA user_version=${version};`); } finally { db.close(); }
@@ -469,7 +469,7 @@ describe("store file and initialization", () => {
   });
 
   it("refuses a schema version that is too high or negative and closes the database", () => {
-    for (const version of [99, 2, -1]) {
+    for (const version of [99, 3, -1]) {
       fs.rmSync(file, { force: true });
       open().close();
       const db = raw();

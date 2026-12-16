@@ -64,7 +64,7 @@ export interface ExecutionStoreOptions {
   hooks?: { beforeCommit?: (operation: string) => void };
 }
 
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 const MAX_BYTES = 256 * 1024;
 const OPEN_STATES: readonly AttemptState[] = ["queued", "starting", "running", "unknown"];
 
@@ -143,14 +143,21 @@ export class ExecutionStore {
       // Check the version before WAL is enabled, so a rejected file is not changed.
       const version = Number(q(this.db.prepare("PRAGMA user_version").get())?.user_version ?? 0);
       if (!Number.isInteger(version) || version < 0 || version > SCHEMA_VERSION) throw new Error("Unsupported execution store version");
-      // Do not install a delivery extension into an unrelated v1 database.
-      if (version === 1) this.db.prepare(`SELECT t.task_id, a.attempt_id, r.digest, o.receipt_id
+      // Version 1 has no sender and sees every immutable outbox row as
+      // pending. Version 2 makes older binaries reject a store with claims.
+      const ddl = this.db.prepare("SELECT sql FROM sqlite_master WHERE name=? COLLATE NOCASE");
+      const table = ddl.get("delivery_claims");
+      const index = ddl.get("delivery_active");
+      if (version === 2 ? table?.sql !== CLAIM_TABLE || index?.sql !== CLAIM_INDEX : table || index)
+        throw new Error("Unsupported execution store version or delivery schema");
+      if (version > 0) this.db.prepare(`SELECT t.task_id, a.attempt_id, r.digest, o.receipt_id
         FROM tasks t JOIN attempts a USING(task_id) JOIN results r USING(attempt_id)
         JOIN outbox o USING(attempt_id) LIMIT 0`).all();
       this.db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;");
-      if (version === 0) this.tx("createSchema", () => this.db.exec(SCHEMA));
-      // Additive v1 extension. The original reader never sends receipts.
-      this.tx("deliverySchema", () => this.db.exec(DELIVERY_SCHEMA));
+      if (version < 2) this.tx(version === 0 ? "createSchema" : "deliverySchema", () => {
+        if (version === 0) this.db.exec(SCHEMA);
+        this.db.exec(`${CLAIM_TABLE}; ${CLAIM_INDEX}; PRAGMA user_version=2;`);
+      });
       this.recovered = this.recover();
     } catch (error) {
       try { this.db.close(); } catch { /* keep the original error */ }
@@ -285,7 +292,8 @@ export class ExecutionStore {
 
   // Crash recovery. A "starting" attempt has its intent written but no
   // acknowledgement, so it becomes unknown. Running attempts stay running:
-  // the worker may still report.
+  // the worker may still report. This also fences all outstanding delivery
+  // claims. Never open a second writer or invoke recover during a live send.
   recover(): string[] {
     return this.tx("recover", () => {
       const ids = this.db.prepare("SELECT attempt_id FROM attempts WHERE state='starting' ORDER BY attempt_id").all().map(r => String(q(r)!.attempt_id));
@@ -519,19 +527,16 @@ CREATE TABLE outbox(
   kind TEXT NOT NULL CHECK(kind='attempt-result'), state TEXT NOT NULL CHECK(state='pending'),
   payload TEXT NOT NULL, created_at INTEGER NOT NULL
 );
-PRAGMA user_version=${SCHEMA_VERSION};
 `;
 
 
 // Keep settled claims as evidence. A verified absence is the only state
 // that permits a new claim for this same immutable outbox receipt.
-const DELIVERY_SCHEMA = `
-CREATE TABLE IF NOT EXISTS delivery_claims(
+const CLAIM_TABLE = `CREATE TABLE delivery_claims(
   claim_id INTEGER PRIMARY KEY AUTOINCREMENT,
   receipt_id TEXT NOT NULL REFERENCES outbox(receipt_id),
   agent TEXT NOT NULL, generation INTEGER NOT NULL CHECK(generation>0),
   state TEXT NOT NULL CHECK(state IN ('claimed','unknown','delivered','absent')),
   claimed_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, evidence TEXT, resolution_evidence TEXT
-);
-CREATE UNIQUE INDEX IF NOT EXISTS delivery_active ON delivery_claims(receipt_id) WHERE state!='absent';
-`;
+)`;
+const CLAIM_INDEX = `CREATE UNIQUE INDEX delivery_active ON delivery_claims(receipt_id) WHERE state!='absent'`;
