@@ -84,23 +84,25 @@ export function initializeIdeaPins(db: DatabaseSync) {
   });
 }
 
-const matches = `FROM agents a
+const matches = (closure?: "done" | "dropped") => `FROM agents a
   JOIN agent_ideas l ON l.agent_id=a.id AND l.by='user'
   JOIN ideas i ON i.id=l.idea_id
   JOIN workstream_threads t ON t.agent_id=a.id AND t.workstream_id=i.workstream_id
   JOIN workstreams w ON w.id=t.workstream_id
   WHERE a.source='codex-app' AND a.kind='codex' AND a.ended_at IS NULL AND a.parent_id IS NULL
-    AND a.role IN ('user-interface','unassigned') AND i.pending IS NULL AND i.status IN ('open','active')
+    AND a.role IN ('user-interface','unassigned') AND i.status IN ('open','active')
+    AND ${closure ? "(i.pending=? AND i.proposed_by=a.id)" : "i.pending IS NULL"}
     AND NOT EXISTS (SELECT 1 FROM workstreams x WHERE x.main_agent_id=a.id OR x.coordinator_id=a.id)
     AND NOT EXISTS (SELECT 1 FROM dispatch_workers d WHERE d.agent_id=a.id)
     AND NOT EXISTS (SELECT 1 FROM agent_ideas other WHERE other.idea_id=i.id AND other.by='user' AND other.agent_id!=a.id)`;
 
-function eligible(db: DatabaseSync, policy: LocalPolicy, owner: IdeaOwner) {
+function eligible(db: DatabaseSync, policy: LocalPolicy, owner: IdeaOwner, closure?: "done" | "dropped") {
   const { workstream, idea, threadId, agent } = owner;
   return [workstream, idea, threadId, agent, policy.instance].every(s => typeof s === "string" && !!s.trim() && !s.includes("\0")) &&
     policy.enabledLocal(workstream) === true && policy.primary(threadId, agent) === true &&
-    !!db.prepare("SELECT 1 " + matches + " AND a.id=? AND a.external_id=? AND i.id=? AND w.id=?")
-      .get(agent, threadId, idea, workstream);
+    !!db.prepare("SELECT 1 " + matches(closure) +
+      " AND a.id=? AND a.external_id=? AND i.id=? AND w.id=?")
+      .get(...(closure ? [closure] : []), agent, threadId, idea, workstream);
 }
 
 // Administrative only, never expose as an actor-selected server action.
@@ -130,12 +132,12 @@ export function ideaOwners(db: DatabaseSync, policy: LocalPolicy) {
   const instance = policy.instance;
   const version = () => db.prepare("PRAGMA schema_version").get()?.schema_version;
   const original = version();
-  function lookup(column: "thread" | "idea", value: string) {
+  function lookup(column: "thread" | "idea", value: string, closure?: "done" | "dropped") {
     if (policy.instance !== instance || version() !== original) return null;
     const row = db.prepare(`SELECT workstream,idea,agent,thread AS threadId,generation
       FROM idea_owner_pins WHERE instance=? AND ${column}=?`).get(instance, value) as
       (IdeaOwner & { generation: number }) | undefined;
-    if (!row || !Number.isSafeInteger(row.generation) || row.generation < 1 || !eligible(db, policy, row)) return null;
+    if (!row || !Number.isSafeInteger(row.generation) || row.generation < 1 || !eligible(db, policy, row, closure)) return null;
     return row;
   }
   function target(workstream: string, scope: string): DeliveryTarget | null {
@@ -144,6 +146,12 @@ export function ideaOwners(db: DatabaseSync, policy: LocalPolicy) {
       ? { workstream, scope, agent: row.agent, generation: row.generation } : null;
   }
   return {
+    pendingClosure(b: IdeaOwner & { generation: number }, status: "done" | "dropped") {
+      if (status !== "done" && status !== "dropped") return false;
+      const row = lookup("thread", b.threadId, status);
+      return !!row && row.agent === b.agent && row.generation === b.generation &&
+        row.idea === b.idea && row.workstream === b.workstream;
+    },
     byThread: (threadId: string) => lookup("thread", threadId),
     target,
     permits(owner: DeliveryTarget) {

@@ -32,6 +32,12 @@ In enrolled local mode, check `status` with the original job key. A structured `
 
 Use the same helper with compact JSON containing exactly `op` set to `answer`, the original `key`, the returned `fingerprint` and the listed positive integer `choice`. Never answer from a pane status or screen text. If a blocked worker has no structured decision, retain the user alert. Stop and reconcile a missing or unknown acknowledgment. A changed request or user response supersedes the choice. Never send terminal keys.
 
+### Local map proposals
+
+Only an explicitly enrolled primary Idea with map requests enabled can use these operations through the same verified helper. Use a new map key and one compact JSON command. Use `record-finding` with `key` and `text` for your own Idea. Use `propose-child` with `key`, `name`, `description` and `why` to request a child below your Idea. Use `propose-status` with `key`, `status` set to `done` or `dropped`, and `why` after reconciling open work.
+
+Proposals wait for the user's decision on the map. A pending closure suspends this Idea's worker commands. A replayed receipt records the original request only. Verify the current map before acting. A child proposal gives no authority over the child, its chat or its workers. Never retry an uncertain proposal under a different key.
+
 ## Desktop thread commands
 
 These commands are for desktop apps only (Claude, Codex, or Antigravity app, not a herdr pane; `herdr`'s own skill does not apply outside a pane).
