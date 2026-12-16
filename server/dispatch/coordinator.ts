@@ -581,12 +581,13 @@ export class DispatchCoordinator {
       let route: ReturnType<LocalCodexWorkers["route"]> | undefined;
       try {
         if (head.request.restore) this.executor.verifyRestore?.(head.request.restore, head.request.idea);
-        route = this.executor.codexWorkers?.route(head.request, effectiveSlots, input.usage, this.executor.now?.() ?? input.now);
+        route = this.executor.codexWorkers?.route(head.request, effectiveSlots, input.usage, this.executor.now?.() ?? input.now, head.codexOrigin);
         decision = decideDispatch({
           slots: effectiveSlots,
           request: head.request,
           queuedHandoff: head.handoff,
           usage: route?.usage ?? input.usage,
+          pinnedCodex: Boolean(route?.origin),
           cap: input.cap,
           warmWindowMs: input.warmWindowMs,
           now: input.now,
@@ -595,6 +596,12 @@ export class DispatchCoordinator {
       } catch (err) {
         if (!(err instanceof DispatchError)) throw err;
         failed ??= { item: head, error: err.message };
+        if (head.codexOrigin && (err.code === "worker_account_unverified" || err.code === "restore_auth")) {
+          head.reason = err.message;
+          head.waitingForWorkerInput = true;
+          deferred.add(head.id);
+          break;
+        }
         if (err.code === "restore_auth" && head.request.restore) {
           head.waitingForSignIn = head.request.restore.kind;
           deferred.add(head.id);
@@ -714,6 +721,7 @@ export class DispatchCoordinator {
         slots: effectiveSlots,
         request: input.request,
         usage: route?.usage ?? input.usage,
+        pinnedCodex: Boolean(route?.origin),
         cap: input.cap,
         warmWindowMs: input.warmWindowMs,
         now: input.now,
@@ -739,6 +747,7 @@ export class DispatchCoordinator {
                 ...("handoff" in decision && decision.handoff !== undefined ? { handoff: decision.handoff } : {}),
               };
         const queued = this.queue.enqueue(input.workstreamId, input.request, input.now, queuedDecision.handoff);
+        if (route?.origin) queued.codexOrigin = route.origin;
         queued.reason = queuedDecision.reason;
         if (!queuedDecision.needsFreePane && effectiveSlots.some(slot => slot.pendingUserInput || idleUnavailableReason(slot) !== null)) {
           queued.waitingForWorkerInput = true;
@@ -762,6 +771,7 @@ export class DispatchCoordinator {
           if (input.request.reviewAuthor)
             throw new DispatchError(409, "review_deferred", "review deferred: " + err.message);
           const queued = this.queue.enqueue(input.workstreamId, input.request, input.now, "handoff" in decision ? decision.handoff : undefined);
+          if (route?.origin) queued.codexOrigin = route.origin;
           queued.waitingForSharedCapacity = true;
           queued.reason = err.message;
           return { status: "queued", decision: { action: "queue", reason: err.message }, queued };

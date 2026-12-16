@@ -8,6 +8,8 @@ export interface QueuedDispatch {
   id: string;
   workstreamId: string;
   request: DispatchRequest;
+  /** A queued follow-up must still identify the same worker when a pane is recycled. */
+  codexOrigin?: import("../codexWorkerAccounts/routing.ts").CodexOrigin;
   actorId?: string | null;
   handoff?: string;
   enqueuedAt: number;

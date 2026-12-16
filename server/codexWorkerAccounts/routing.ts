@@ -7,6 +7,12 @@ import { WorkerAccounts, accountHome, type AccountKey, type Candidate, type Sele
 import { probeQuota } from "./probe.ts";
 import { USAGE_STALE_MS } from "../usage.ts";
 
+export interface CodexOrigin {
+  accountKey: AccountKey;
+  sessionId: string;
+  agentId: string;
+}
+
 export function unverified(): never {
   throw new DispatchError(409, "worker_account_unverified", "Cannot verify the original Codex worker account. No brief was sent.");
 }
@@ -81,32 +87,38 @@ export class LocalCodexWorkers {
     return !!key && this.readings.has(key) && !this.readings.get(key)?.authError;
   }
 
-  route(request: DispatchRequest, slots: readonly DispatchSlot[], usage: readonly ProviderUsage[], now: number) {
+  route(request: DispatchRequest, slots: readonly DispatchSlot[], usage: readonly ProviderUsage[], now: number,
+        expected?: CodexOrigin) {
     const follow = normalizeFollowUp(request.followUp);
     const slot = follow && findFollowUpSlot(slots, follow);
     const candidates = this.candidates(now);
     const fresh = !request.restore && !request.followUp;
     const selection: Selection = { candidates, enabled: this.allowSecond,
       scope: fresh ? "fresh-local-background" : "other", now, model: request.model };
-    let key: AccountKey | undefined;
-    if (request.restore?.kind === "codex") {
-      key = this.account(request.restore.sessionId) ?? unverified();
-    } else if (slot && slotIdentity(slot).kind === "codex") {
-      key = slot.accountKey ?? unverified();
-      if (this.account(slot.sessionId) !== key) unverified();
-    } else if (!fresh) {
-      // A follow-up without evidence may continue on other providers only.
-      if (!slot && !request.restore) return { usage: usage.map(u => u.provider === "codex" ? { ...u, authError: "Unknown original worker" } : u), key: undefined };
-      key = "primary";
+    const source = request.restore ?? slot;
+    const sourceKind = request.restore?.kind ?? (slot && slotIdentity(slot).kind);
+    let origin: CodexOrigin | undefined;
+    if (sourceKind === "codex") {
+      if (!source?.agentId || !source.sessionId) unverified();
+      const key = this.account(source.sessionId);
+      if (!key || (!request.restore && slot?.accountKey !== key)) unverified();
+      origin = { accountKey: key, sessionId: source.sessionId, agentId: source.agentId };
     }
+    if (expected && (!origin || origin.agentId !== expected.agentId || origin.sessionId !== expected.sessionId ||
+        origin.accountKey !== expected.accountKey)) unverified();
+    // A non-Codex handoff can only start on primary. Missing evidence
+    // cannot authorize either account for a continuation.
+    const key = origin?.accountKey ?? (source ? "primary" : undefined);
     if (fresh && !this.allowSecond) return { usage, key: "primary" as const };
     const candidate = fresh ? this.pool.preview(selection) : candidates.find(c => c.accountKey === key);
-    const original = usage.find(u => u.provider === "codex");
-    if (!original) return { usage, key: undefined };
-    const replacement = candidate?.usage ?? { ...original, authError: "No eligible Codex worker quota" };
+    if (!origin && !usage.some(u => u.provider === "codex")) return { usage, key: undefined };
+    if (origin && (!candidate || candidate.usage.authError || candidate.usage.binaryMissing)) {
+      throw new DispatchError(409, "restore_auth", "The original Codex account is unavailable for this follow-up.");
+    }
     return {
-      usage: usage.map(u => u.provider === "codex" ? replacement : u),
+      usage: usage.map(u => u.provider === "codex" ? (candidate?.usage ?? { ...u, authError: "No eligible Codex worker quota" }) : u),
       key: candidate?.accountKey,
+      origin,
       reserve: fresh ? () => this.pool.reserve(selection) : undefined,
     };
   }

@@ -190,7 +190,7 @@ it("drains secondary workers while keeping new assignments on primary", () => {
   const draining = new LocalCodexWorkers(home, async () => null, false);
   draining.refresh(quota(55), quota(5), [], now);
   expect(draining.route(request, [], input.usage, now).key).toBe("primary");
-  expect(draining.route({ ...request, followUp: "worker" }, [{ pane: "worker", kind: "codex", state: "idle",
+  expect(draining.route({ ...request, followUp: "worker" }, [{ pane: "worker", agentId: "agent", kind: "codex", state: "idle",
     sessionId: secondId, accountKey: "second", idleSince: now }], input.usage, now).key).toBe("second");
 });
 
@@ -243,4 +243,45 @@ it("retains an immutable account through a disposable registry restart without m
       { agent_id: id, session_id: secondId, account_key: "second" },
     ]);
   } finally { registry.close(); }
+});
+
+it("holds a queued follow-up when its pane is recycled until the original session returns", async () => {
+  const { coordinator, executor, input, accounts } = fixture();
+  const source = { pane: "warm", sessionId: secondId, agentId: "original", kind: "codex", accountKey: "second" as const,
+    state: "working", idleSince: null };
+  const waiting = { ...input, cap: 1, slots: [source], request: { ...request, followUp: "warm" } };
+  expect(await coordinator.dispatch(waiting)).toMatchObject({ status: "queued" });
+  const original = { ...source, state: "idle", idleSince: now - 10 };
+  const replacement = { ...original, sessionId: sid, agentId: "different", accountKey: "primary" as const };
+  expect((await coordinator.drain({ ...waiting, slots: [replacement] })).remaining).toBe(1);
+  expect(executor.assign).not.toHaveBeenCalled();
+  accounts.refresh(quota(5), { ...quota(5), authError: "signed out" }, [], now);
+  expect((await coordinator.drain({ ...waiting, slots: [original] })).remaining).toBe(1);
+  expect(executor.prompt).not.toHaveBeenCalled();
+  accounts.refresh(quota(5), quota(40), [], now);
+  expect((await coordinator.drain({ ...waiting, slots: [original] })).remaining).toBe(0);
+  expect(executor.assign).toHaveBeenCalledWith(expect.objectContaining({ agentId: "original", accountKey: "second" }));
+  expect(executor.prompt).toHaveBeenCalledOnce();
+});
+
+it("never redirects an under-floor warm session to a better-funded provider", async () => {
+  const { input, accounts, coordinator, executor } = fixture();
+  accounts.refresh(quota(5), quota(98), [], now);
+  const usage = [quota(5), { ...quota(1), provider: "claude" as const }];
+  const slot = { pane: "warm", sessionId: secondId, agentId: "original", kind: "codex", accountKey: "second" as const,
+    state: "idle", idleSince: now - 1 };
+  expect(await coordinator.dispatch({ ...input, usage, slots: [slot], request: { ...request, followUp: "warm" } }))
+    .toMatchObject({ decision: { action: "reuse-chat", kind: "codex" } });
+  expect(executor.assign).toHaveBeenCalledWith(expect.objectContaining({ accountKey: "second" }));
+});
+
+it("excludes a second worker claiming the implementer's session even with a different account label", async () => {
+  const { input, coordinator, executor } = fixture();
+  const author = { pane: "old", sessionId: sid, agentId: "author", kind: "codex", accountKey: "primary" as const,
+    state: "stopped", idleSince: null };
+  const alias = { ...author, pane: "new", agentId: "alias", accountKey: "second" as const, state: "idle", idleSince: now - 5 };
+  await expect(coordinator.dispatch({ ...input, cap: 1, slots: [author, alias],
+    request: { ...request, kind: null, reviewAuthor: "human", reviewImplementer: "author" } }))
+    .rejects.toMatchObject({ code: "review_deferred" });
+  expect(executor.prompt).not.toHaveBeenCalled();
 });

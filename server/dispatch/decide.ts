@@ -115,6 +115,8 @@ export interface DispatchRequest {
 }
 
 export interface DecideDispatchInput {
+  /** Internal only. Verified against the original local Codex worker. */
+  pinnedCodex?: boolean;
   /** Handoff captured when this follow-up first waited for capacity. */
   queuedHandoff?: string;
   slots: readonly DispatchSlot[];
@@ -670,7 +672,12 @@ function decideDispatchCore(input: DecideDispatchInput, tierOut: { value?: Requi
 
   const dispatchSlots = input.slots.filter((s) => s.dispatchStarted !== false);
   const liveSlots = dispatchSlots.filter((s) => s.state !== "stopped");
-  const availableSlots = liveSlots.filter(s => isSlotAvailable(s) && !(input.request.reviewImplementer && s.agentId === input.request.reviewImplementer));
+  const implementer = input.request.reviewImplementer;
+  const authorSessions = new Set(dispatchSlots.filter(s => implementer && s.agentId === implementer && s.sessionId)
+    .map(s => s.sessionId));
+  const independent = (slot: DispatchSlot) => !implementer ||
+    (slot.agentId !== implementer && !authorSessions.has(slot.sessionId));
+  const availableSlots = liveSlots.filter(s => isSlotAvailable(s) && independent(s));
 
   if (input.request.reviewAuthor && (input.request.followUp || askedKind || askedModel)) {
     throw new DispatchError(400, "invalid_review", "independent reviews require a new task with automatic provider selection");
@@ -709,7 +716,10 @@ function decideDispatchCore(input: DecideDispatchInput, tierOut: { value?: Requi
     ...availableKinds,
   ];
 
-  const targetKind = input.request.reviewAuthor
+  // Fresh quota must never redirect an existing conversation. An explicit
+  // request to hand work to a different provider still uses the normal policy.
+  const pinned = input.pinnedCodex && followUpIdentity?.kind === "codex" && (!askedKind || askedKind === "codex");
+  const targetKind = pinned ? "codex" : input.request.reviewAuthor
     ? reviewProvider(input, askedTier)
     : selectProvider(askedKind, input.usage, preferredTieKinds, input.now, askedModel, input.defaults, askedTier);
   // Do not carry an asked model across a provider override (e.g. Claude model name onto Codex).
@@ -801,7 +811,7 @@ function decideDispatchCore(input: DecideDispatchInput, tierOut: { value?: Requi
   // Never open a new pane while an idle worker exists. When the idle panes cannot be reused safely,
   // defer and name each pane's reason. (The reviewed implementer's own pane does not count.)
   const rejected = liveSlots
-    .filter(s => !(input.request.reviewImplementer && s.agentId === input.request.reviewImplementer))
+    .filter(independent)
     .map(idleUnavailableReason)
     .filter((why): why is string => why !== null);
   if (rejected.length > 0 && !needsFreePane) {
