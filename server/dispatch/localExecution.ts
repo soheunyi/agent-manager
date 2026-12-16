@@ -111,8 +111,18 @@ export class LocalExecution extends LocalAdmission {
           if (!usage.length) continue;
         }
         const quota = fresh && input.cwd ? await fresh(usage, counts) : undefined;
+        if (quota?.preparationHeld && (request.kind === "codex" || !quota.usage.some(u => !u.authError))) continue;
         return { ...input, usage: quota?.usage ?? usage, request, ...(pinned && { warmWindowMs: Infinity }), local: {
-          excluded, quota, attemptId: id,
+          excluded, attemptId: id,
+          quota: quota && {
+            ...quota,
+            // Only session preparation precedes all pane allocation and input.
+            // Yield this queued attempt through the existing per-drain skip set.
+            launch: async (cwd, model) => {
+              try { return await quota.launch(cwd, model); }
+              catch (error) { candidate = id; throw error; }
+            },
+          },
           bind: agent => {
             const a = this.ledger.latestAssignment(agent);
             if (a?.attemptId !== id || a.state !== "starting" || !a.worker?.assignment) hold("stale assignment");

@@ -22,22 +22,40 @@ export function selectAccount(reports: AccountReport[], active: AccountKey[], no
 
 // Only constructed by an opted-in local scheduler. No account selectors in job payloads.
 export function freshCodexQuota(home = homedir(), inventory = createAccountInventory(home, { renew: true }), prepare = prepareWorkerThread) {
+  // A snapshot shares the same Codex reading across drains. A usage refresh
+  // replaces it, even if the session file has not advanced yet.
+  const failed = new Map<AccountKey, { snapshot: ProviderUsage | undefined; updatedAt: number }>();
   const pending = new Set<{ key: AccountKey }>();
   return async (usage: readonly ProviderUsage[], active: AccountKey[]) => {
     const base = usage.find(u => u.provider === "codex");
     const reports = base && !base.binaryMissing ? await inventory({ second: true, probeMissing: true }) : [];
-    const choice = selectAccount(reports.filter(r => r.accountKey !== "primary" || !base?.authError),
-      [...active, ...Array.from(pending, p => p.key)], Date.now());
+    const eligible = reports.filter(report => {
+      if (report.accountKey === "primary" && base?.authError) return false;
+      const last = failed.get(report.accountKey);
+      if (!last) return true;
+      if (last.snapshot === base && !(report.status === "measured" && !report.usage.stale &&
+          (report.usage.updatedAt ?? 0) > last.updatedAt)) return false;
+      failed.delete(report.accountKey);
+      return true;
+    });
+    const choice = selectAccount(eligible, [...active, ...Array.from(pending, p => p.key)], Date.now());
     const adjusted = usage.map(u => u.provider !== "codex" ? u :
       choice?.usage ?? { ...u, authError: "No verified Codex quota" });
     return {
+      ...(!choice && failed.size > 0 && { preparationHeld: true }),
       usage: adjusted,
       async launch(cwd: string | null, model: string | null): Promise<WorkerLaunch> {
         if (!choice || !cwd) throw Error("No verified Codex account or worker directory");
         pending.add(choice);
         const dir = accountHome(home, choice.key);
-        const { id } = await prepare(dir, cwd, model);
-        return { key: choice.key, home: dir, session: id };
+        if (failed.has(choice.key)) throw Error("Codex preparation awaiting usage refresh");
+        try {
+          const { id } = await prepare(dir, cwd, model);
+          return { key: choice.key, home: dir, session: id };
+        } catch (error) {
+          failed.set(choice.key, { snapshot: base, updatedAt: choice.usage.updatedAt ?? 0 });
+          throw error;
+        }
       },
       release: () => { if (choice) pending.delete(choice); },
     };
