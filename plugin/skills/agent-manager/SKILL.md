@@ -7,7 +7,7 @@ description: Track tasks and messages in Agent Manager, find your idea and coord
 
 Use only commands in this skill and the guide for your role (§5). Keep the token out of output and files. Report command errors to the user and retry at most once, subject to the delivery rules below. Subagents report to their parent and must not use this skill.
 
-If the user or Main confirms an explicitly enabled workstream for the local server trial, leave its coordinator idle. Only enrolled Codex Ideas may use the verified direct worker procedure in `idea.md`. Other chats must report that direct dispatch is unavailable. Route other roles’ work through the coordinator only outside the trial. Tell the user where it belongs in one sentence and continue your role unless the user explicitly requests the work here.
+If the user or Main confirms an explicitly enabled workstream for the local server trial, leave its coordinator idle until Main or the user confirms the single writer has transferred back. Only enrolled Codex Ideas may use the verified direct worker procedure in `idea.md`. Other chats must report that direct dispatch is unavailable. Route other roles’ work through the coordinator only outside the trial. Tell the user where it belongs in one sentence and continue your role unless the user explicitly requests the work here.
 
 When the user mentions leaving with work in progress or closing the laptop, use the companion `relay` skill for a read-only preview. Transfer only the task they ask to continue. A status question, travel mention or disconnect alone authorizes no move.
 
