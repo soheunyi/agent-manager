@@ -1,17 +1,22 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync, readFileSync } from "node:fs";
+import { mkdtempSync, rmSync, mkdirSync, chmodSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
-import { gunzipSync } from "node:zlib";
+import { createServer } from "node:http";
+import { once } from "node:events";
+import { handlePeerMailboxRoute } from "../server/peerMailboxRoutes.ts";
+import { reserveServiceProfile } from "../server/registryWriter.ts";
+import { sourceHold, transferSource } from "../server/registryCutover.ts";
+import { exportDirectory, hubDecision } from "../server/registryTransfer.ts";
+import { installWorkstreams, openWorkstreams } from "../server/hubWorkstreams.ts";
+import * as codex from "../server/sources/codexApp.ts";
 import { it, describe, expect, vi, afterEach } from "vitest";
 import { view } from "./helpers.ts";
 import { Registry } from "../server/registry.ts";
 import { backupRegistry } from "../server/registryBackup.ts";
 import { pairGenerations, prepareGeneration, validateGeneration } from "../server/offlineMachineRegistry.ts";
 import { HubStore } from "../server/hubStore.ts";
-import { HubPeerRelay } from "../server/hubPeerRelay.ts";
-import { PeerMailboxStore } from "../server/peerMailbox.ts";
 import { acceptedSender } from "../server/pairedSender.ts";
 import { enrollmentKey } from "../server/machineRegistry.ts";
 import { sendPaired } from "../server/pairedSend.ts";
@@ -22,6 +27,7 @@ import type { PeerSendRequest } from "../shared/types.ts";
 const cleanup: (() => void)[] = [];
 afterEach(() => {
   for (const fn of cleanup.splice(0).reverse()) fn();
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
 });
 async function fixture(existing = false) {
@@ -30,10 +36,22 @@ async function fixture(existing = false) {
   vi.stubEnv("HOME", root);
   vi.stubEnv("AM_REGISTRY", undefined);
   const path = (name: string) => join(root, name);
+  const source = path("source");
+  mkdirSync(source, { mode: 0o700 });
+  for (const key of ["AM_HUB_WORKSTREAMS_SHA256", "AM_HUB_DIRECTORY_SHA256", "AM_HUB_LOCAL_ENROLLMENT"])
+    vi.stubEnv(key, undefined);
+  for (const home of [source, root]) {
+    vi.stubEnv("HOME", home);
+    reserveServiceProfile().close();
+  }
+  const config = join(root, ".config", "agent-manager");
+  const dir = join(config, "hub");
+  mkdirSync(dir, { mode: 0o700 });
+  let backup!: Awaited<ReturnType<typeof backupRegistry>>;
   let idea = "",
     target = "";
   async function seed(machine: string) {
-    const file = path(machine + ".db");
+    const file = machine === "laptop" ? join(source, ".config", "agent-manager", "registry.db") : path("hub.db");
     const reg = new Registry(file, { cacheFile: ":memory:" });
     const db = reg.getDatabase();
     db.exec("PRAGMA journal_mode=DELETE");
@@ -50,27 +68,41 @@ async function fixture(existing = false) {
       target = reg.addIdea(idea, "related", "", "user", false).id;
       reg.setAgentIdea("original", idea, "user");
     }
+    db.prepare("VACUUM INTO ?").run(file + ".copy");
     reg.close();
-    const b = await backupRegistry(file, path(machine + "-backup"));
+    chmodSync(file, 0o600);
+    chmodSync(file + ".copy", 0o600);
+    const b = await backupRegistry(file + ".copy", path(machine + "-backup"));
+    if (machine === "laptop") backup = b;
     return prepareGeneration(b.backupDir, b.sha256, machine, path(machine + "-seed"));
   }
   const pair = pairGenerations(await seed("laptop"), await seed("hub"), path("pair"));
-  const graph = new DatabaseSync(":memory:");
-  cleanup.push(() => graph.close());
-  graph.deserialize(gunzipSync(readFileSync(pair.image)));
-  graph.exec("PRAGMA foreign_keys=ON;CREATE TABLE workstream_binding(seed TEXT)");
-  const ownersFile = path("owners"),
-    devices = path("devices");
-  const store = new HubStore(devices, { relayFile: ownersFile });
-  const owners = new DatabaseSync(ownersFile);
-  cleanup.push(
-    () => store.close(),
-    () => owners.close(),
-  );
-  const laptop = store.enroll("laptop"),
-    hub = store.enroll("hub");
+  const index = exportDirectory(pair, path("directory"));
+  const ownersFile = join(dir, "relay-owners.db"),
+    devices = join(dir, "devices.db");
+  const local = join(config, "registry.db");
+  new Registry(local, { cacheFile: ":memory:" }).close();
+  const initial = new HubStore(devices, { relayFile: ownersFile });
+  const laptop = initial.enroll("laptop"),
+    hub = initial.enroll("hub");
   const pin = enrollmentKey(createHash("sha256").update(hub).digest("hex"));
-  store.configureDirectory(pair);
+  initial.close();
+  for (const file of [local, devices, ownersFile]) chmodSync(file, 0o600);
+  vi.stubEnv("HOME", source);
+  const { id: hold } = sourceHold(source, backup.backupDir, backup.sha256);
+  const offer = transferSource(source, backup.backupDir, backup.sha256, hold, { op: "offer", pair });
+  vi.stubEnv("HOME", root);
+  const receipt = hubDecision(root, "reserve", offer, index);
+  vi.stubEnv("HOME", source);
+  const seal = transferSource(source, backup.backupDir, backup.sha256, hold, { op: "seal", receipt });
+  vi.stubEnv("HOME", root);
+  hubDecision(root, "activate", seal, index);
+  installWorkstreams(root, index, pair);
+  const owners = new DatabaseSync(ownersFile);
+  cleanup.push(() => owners.close());
+  const store = new HubStore(devices, { relayFile: ownersFile });
+  cleanup.push(() => store.close());
+  store.configureDirectory(index);
   const tree = randomUUID(),
     transfer = randomUUID(),
     other = randomUUID();
@@ -102,10 +134,21 @@ async function fixture(existing = false) {
     () => false,
   );
   const id = store.currentAgent("hub", pane)!;
-  const mailbox = new PeerMailboxStore(graph);
-  const relay = (mailbox.relay = new HubPeerRelay(graph, ownersFile, devices, pin));
-  const registry = new Registry(":memory:");
+  for (const [key, value] of Object.entries({
+    AM_HUB_MODE: "1",
+    AM_HUB_CONTROL: "1",
+    AM_HUB_DIRECTORY_SHA256: index.sha256,
+    AM_HUB_WORKSTREAMS_SHA256: pair.sha256,
+    AM_HUB_LOCAL_ENROLLMENT: pin,
+  }))
+    vi.stubEnv(key, value);
+  const registry = new Registry(local, { cacheFile: ":memory:" });
   cleanup.push(() => registry.close());
+  const guard = reserveServiceProfile();
+  cleanup.push(() => guard.close());
+  const mounted = openWorkstreams(guard, registry.getDatabase(), store)!;
+  cleanup.push(() => mounted.close());
+  const { graph, mailbox, relay } = mounted;
   const actor = view({
     key: pane,
     id: "local",
@@ -133,12 +176,93 @@ async function fixture(existing = false) {
       },
       path("codex"),
     );
-  return { state, send, graph, idea, target, actor, id, laptop, dest, relay, tree, transfer, owners, pane, pin, ctx };
+  return {
+    mounted,
+    state,
+    send,
+    graph,
+    idea,
+    target,
+    actor,
+    id,
+    laptop,
+    dest,
+    relay,
+    tree,
+    transfer,
+    owners,
+    pane,
+    pin,
+    ctx,
+  };
 }
 
 describe.skipIf(!DatabaseSync.prototype.serialize || !DatabaseSync.prototype.deserialize)(
   "mounted Codex sender",
   () => {
+    it("routes desktop POST requests to the mounted graph and maps conflicts without replaying a wake", async () => {
+      const w = await fixture();
+      const verify = codex.isCodexRelayThread;
+      vi.spyOn(codex, "isCodexRelayThread").mockImplementation((id) => verify(id, w.state.location()!));
+      const actionContext = vi.fn(() => w.ctx),
+        refresh = vi.fn(async () => {});
+      const server = createServer((req, res) => {
+        void handlePeerMailboxRoute(
+          {
+            paired: w.mounted,
+            actionContext,
+            refresh,
+            readJson: async (req) => {
+              let data = "";
+              for await (const chunk of req) data += chunk;
+              return JSON.parse(data);
+            },
+            sendJson: (res, status, obj) => {
+              res.writeHead(status);
+              res.end(JSON.stringify(obj));
+            },
+          },
+          req,
+          res,
+          new URL(req.url!, "http://localhost"),
+          req.method!,
+        );
+      });
+      server.listen(0, "127.0.0.1");
+      await once(server, "listening");
+      try {
+        const addr = server.address();
+        if (!addr || typeof addr === "string") throw new Error("No port");
+        const post = (extra = {}) =>
+          fetch("http://127.0.0.1:" + addr.port + "/api/act/peer-send", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              actor: w.pane,
+              toIdea: w.target,
+              wake: true,
+              idempotencyKey: "once",
+              text: "test",
+              ...extra,
+            }),
+          });
+        const result = await post();
+        expect(result.status).toBe(202);
+        expect(await result.json()).toMatchObject({ message: { fromAgentId: w.id }, wakeCount: 1 });
+        expect(actionContext).toHaveBeenCalledTimes(1);
+        expect(await (await post()).json()).toMatchObject({ idempotentReplay: true, wakeCount: 1 });
+        expect((await post({ text: "" })).status).toBe(400);
+        expect((await post({ fromIdea: w.target })).status).toBe(403);
+        w.owners.exec("UPDATE relay_checkpoints SET confirmed_at=NULL");
+        expect((await post()).status).toBe(409);
+        expect(refresh).toHaveBeenCalledTimes(2);
+        expect(w.graph.prepare("SELECT 1 FROM messages").all()).toHaveLength(1);
+        expect(w.ctx.registry.getDatabase().prepare("SELECT 1 FROM messages").get()).toBeUndefined();
+      } finally {
+        server.close();
+        await once(server, "close");
+      }
+    });
     it("requires a top-level local Codex relay even when absent from the normal desktop list", async () => {
       const w = await fixture();
       w.ctx.agents.length = 0;
@@ -211,7 +335,7 @@ describe.skipIf(!DatabaseSync.prototype.serialize || !DatabaseSync.prototype.des
       ])
         expect(w.graph.prepare("SELECT 1 FROM " + table).get()).toBeUndefined();
     });
-    it("refuses a worker, missing pin, unconfirmed chat, mismatched report or original user link", async () => {
+    it("refuses a worker or missing pin", async () => {
       const w = await fixture();
       w.actor.role = "executor";
       expect(() => w.send()).toThrow(/standalone/);
@@ -223,23 +347,23 @@ describe.skipIf(!DatabaseSync.prototype.serialize || !DatabaseSync.prototype.des
       } finally {
         w.graph.exec("ROLLBACK");
       }
-      for (const sql of [
-        "UPDATE peer_owners.relay_checkpoints SET confirmed_at=NULL",
-        "UPDATE peer_owners.relay_checkpoints SET confirmed_at=9999999999999",
-        "UPDATE peer_owners.relay_confirmation_devices SET enrollment='other'",
-        "UPDATE peer_devices.directory_hub_report_cursors SET fingerprint='changed'",
-        "UPDATE peer_devices.directory_hub_agent_keys SET global_key='changed' WHERE machine='hub'",
-        "UPDATE peer_devices.devices SET received=1",
-        "UPDATE main.agent_ideas SET by='worker'",
-        "UPDATE main.agents SET role='coordinator' WHERE id='original'",
-        "DELETE FROM main.workstream_threads",
-        "UPDATE peer_owners.relay_chat_links SET pane='codex-app:wrong' WHERE binding LIKE 'initial-%'",
-        "UPDATE peer_owners.owners SET owner='laptop'",
-      ]) {
-        const fresh = await fixture();
-        fresh.graph.exec(sql);
-        expect(() => fresh.send(), sql).toThrow(/confirmed/);
-      }
+    });
+    it.each([
+      "UPDATE peer_owners.relay_checkpoints SET confirmed_at=NULL",
+      "UPDATE peer_owners.relay_checkpoints SET confirmed_at=9999999999999",
+      "UPDATE peer_owners.relay_confirmation_devices SET enrollment='other'",
+      "UPDATE peer_devices.directory_hub_report_cursors SET fingerprint='changed'",
+      "UPDATE peer_devices.directory_hub_agent_keys SET global_key='changed' WHERE machine='hub'",
+      "UPDATE peer_devices.devices SET received=1",
+      "UPDATE main.agent_ideas SET by='worker'",
+      "UPDATE main.agents SET role='coordinator' WHERE id='original'",
+      "DELETE FROM main.workstream_threads",
+      "UPDATE peer_owners.relay_chat_links SET pane='codex-app:wrong' WHERE binding LIKE 'initial-%'",
+      "UPDATE peer_owners.owners SET owner='laptop'",
+    ])("refuses an invalid sender after %s", async (sql) => {
+      const fresh = await fixture();
+      fresh.graph.exec(sql);
+      expect(() => fresh.send(), sql).toThrow(/confirmed/);
     });
   },
 );
