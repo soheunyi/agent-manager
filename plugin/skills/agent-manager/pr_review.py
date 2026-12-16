@@ -550,6 +550,13 @@ def reconcile_server_reviews(instance, workstream, generation, request, *, obser
                     valid[number] = pr
                 seen.add(number)
             if not malformed and signal["status"] == "ok" and signal["known"]:
+                # Revoke before scheduling any work, even if a force-push later
+                # restores the same SHA. Indeterminate writes stay fenced.
+                if db.execute("select 1 from sqlite_master where name='server_merges'").fetchone():
+                    for row in db.execute("select pr,head from server_merges where state not in ('sending','unknown','merged')").fetchall():
+                        current = valid.get(row["pr"])
+                        if not current or current["draft"] or current["head"]["sha"] != row["head"]:
+                            db.execute("delete from server_merges where pr=?", (row["pr"],))
                 # A later per-PR failure cannot invalidate an observed snapshot.
                 db.execute("insert or replace into review_inventory values(?,?)",
                            (REPO, json.dumps(signal, separators=(",", ":"))))
@@ -1465,7 +1472,8 @@ def route(db, actor, review, live_sha=None):
             return
         task = (f"{prefix}\nAddress the public actionable findings in the existing implementation worktree. "
                 "Reconcile any work already underway, push the fixes to the same PR, and report the full new head "
-                "for independent review. Only Main merges after Soheun approves.")
+                "for independent review. " + ("The server checks merge eligibility. Keep approval in the owning Idea."
+                if isinstance(actor,_ReviewRuntime) else "Only Main merges after Soheun approves."))
         # The PR list at the start of a wake may already be stale. Check again
         # only when we actually have an actionable delivery for a live worker.
         fresh = api(f"repos/{REPO}/pulls/{pr}")

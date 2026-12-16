@@ -16,7 +16,7 @@ With approval for activation and rollback, reconcile the queue, running workers,
 
 ## Initial workstream
 
-The normal service uses the registered coordinator. A trial keeps that coordinator registered and idle. No Hub mount, server merge, identity migration or permission change is part of this procedure. Obtain the user's approval for both activation and rollback before running on a real profile.
+The normal service uses the registered coordinator. A trial keeps that coordinator registered and idle. Initial activation does not mount a Hub or migrate identities. Read the automatic merge policy below before enabling the Agent Manager review writer. Obtain the user's approval for both activation and rollback before running on a real profile.
 
 ## Try it without changing your setup
 
@@ -67,4 +67,14 @@ Before disabling the option, finish or cancel queued Codex work. Restart without
 Use the same helper in the owning Idea with a unique key, numeric `pr`, full 40-character lowercase `head`, and one of these operations.
 
 - `dispute` requests one more independent reviewer on the reviewed head. Repeat the same command to check for the saved opinion or retry a capacity deferral. A clean second verdict sends the disagreement to Main. It never overrides the first verdict or releases a hold.
-- `merge-request` for an open ready PR and `deployment-request` for a merged PR notify Main once per item. Main verifies the current revision, approvals and integration before taking action. The server cannot perform either action.
+- `merge-request` checks a ready PR or schedules another integration check after a failure. It does not approve a PR or wake Main. `deployment-request` remains a separate project-level decision after merge.
+
+## Automatic merges
+
+The active Agent Manager review writer processes same-repository ready PRs against main with a recorded agent opener, an enrolled originating Idea and a routed clean independent review. A draft stays out of the queue. For a review without merge, keep it in draft and use the existing explicit review procedure. Manual and root-origin exceptions remain outside this queue. Do not run a competing merge agent. The server never deploys the result automatically.
+
+The existing classifier flags changes to existing tests, API surfaces, migrations and uncertain diffs. The server sends the owning Idea a `pr-merge` message with the PR, full head, classification and random code. Reply in that chat with the exact line `승인 #NUMBER CODE` to approve or `거절 #NUMBER CODE` to decline. A user message from the enrolled Codex, Claude or Antigravity Desktop conversation is required. A forwarded message, tool output, server receipt or Main approval cannot substitute. The local app and native records are trusted. A new chat generation or observed head change requires a fresh decision. Rechecks of the same protected head reuse its decision.
+
+The private runner serializes integrations outside the review ledger lock. It fetches the GitHub test merge, matches both parents and runs typecheck, build, Vitest, standalone Python suites and an authenticated startup check with a temporary home. The runner requires macOS, sandbox-exec, a matching dependency installation and read access to the repository over SSH. Main remains idle. Failed checks go back to the Idea. When a dependency update needs separate integration, keep the PR on hold until the runner has the corresponding approved dependencies.
+
+Before writing, the server rechecks the local writer, ownership, current head and base, publication, pause and round holds, review depth and public comment digest. It records the write intent before calling GitHub with the exact head. GitHub pins the head but cannot atomically pin the base in that request. Check the returned parents and tree against the tested merge. If another writer races, the reply is lost or the process exits during a write, do not blindly retry. Inspect `server_merges` in the review ledger and the remote merge commit. Reconcile project-level exceptions before further action. A currently held PR stays held until the existing authorized release.

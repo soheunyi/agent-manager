@@ -1,3 +1,4 @@
+import { mergeQueue } from "./mergeQueue.ts";
 import { agyId } from "./agyIdea.ts";
 // The operator must prepare the existing store and registry while stopped.
 import { freshCodexQuota, resumeSecondary } from "./codexWorkerAccounts/fresh.ts";
@@ -104,6 +105,7 @@ export function localTrial(reservation: ReturnType<typeof reserveModeAwareServic
       if (!review || b.workstream !== ws) throw Error("No review writer");
       const result=await review.command(b,job,current) as {state:string;opinion?:{verdict:string}};
       if (!current()) throw Error("Owner changed");
+      if (job.op==="merge-request") return result;
       if (job.op!=="dispute" || result.opinion?.verdict==="clean") {
         const item={kind:job.op==="dispute"?"review-dispute" as const:job.op,pr:job.pr,head:job.head};
         const notice=await mainException(io.context(),{workstream:ws,permits:main},item);
@@ -125,10 +127,17 @@ export function localTrial(reservation: ReturnType<typeof reserveModeAwareServic
     },
   });
   review = writer && localReviewService(writer,{...io,runtime,service,main});
+  const merge=writer && mergeQueue(writer,{
+    current:()=>service.admit(ws) && io.context().registry.getWorkstream(ws)?.name===PR_REVIEW_WORKSTREAM,
+    lookup:idea=>service.owners.byIdea(idea),inbox:desktopInbox(io.context),issue:io.issue,
+  });
   const next = new Map<string,number>();
   async function reconcile(reason:"poll"|"worker") {
     if (!next.has(ws) || !review || !service.admit()) return;
-    try { await review.runtime.reconcile(reason); }
+    try {
+      const inventory=await review.runtime.reconcile(reason);
+      if (!inventory.limited && inventory.open) merge?.();
+    }
     catch { io.issue("review-reconciliation"); }
   }
   return {

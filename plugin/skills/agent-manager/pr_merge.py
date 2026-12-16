@@ -1,0 +1,179 @@
+"""One private server merge pass. No public command or caller-selected SHA."""
+import fcntl
+import json
+import secrets
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import pr_review as policy
+from pr_integration import integrate
+from pr_runtime import request
+
+REPO = policy.REPO
+ENDPOINT = f"repos/{REPO}/pulls/"
+
+
+def require(condition, reason):
+    if not condition:
+        raise ValueError(reason)
+
+
+def schema(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS server_merges(
+        pr INTEGER PRIMARY KEY, head TEXT NOT NULL, owner TEXT NOT NULL,
+        nonce TEXT NOT NULL, issued INTEGER NOT NULL, protection TEXT NOT NULL,
+        decision TEXT, state TEXT NOT NULL, base TEXT, tree TEXT, detail TEXT)""")
+
+
+def gate(db, actor, n, sha):
+    policy._require_writer(db, actor)
+    require(not policy.paused_pr(db,n) and not policy.awaiting_publication(db,n)
+            and not policy.check_rounds(db,n), "paused or held")
+    row = db.execute("""SELECT h.idea FROM heads h JOIN openers o USING(pr)
+        JOIN reviews r USING(pr,sha) JOIN review_checks c USING(pr,sha)
+        WHERE h.pr=? AND h.sha=? AND h.state='done' AND h.idea=o.idea
+        AND o.kind IN ('codex','agy','claude') AND r.result='clean' AND r.routed=1""",(n,sha)).fetchone()
+    idea, _ = policy.origin_for(db,n)
+    require(row and idea and row[0]==idea and idea not in ("root",actor.workstream), "no reviewed Idea owner")
+    return idea
+
+
+def live_candidate(db, actor, n, sha):
+    node = gate(db,actor,n,sha)
+    live = policy.api(ENDPOINT+str(n))
+    if live["head"]["sha"] != sha or live.get("draft") or live.get("state") != "open":
+        db.execute("DELETE FROM server_merges WHERE pr=? AND state NOT IN ('sending','unknown','merged')",(n,))
+        raise ValueError("PR changed")
+    base = live["base"]["sha"]
+    require(live["base"]["ref"]=="main" and policy.SHA.fullmatch(base)
+            and all(live[side]["repo"]["full_name"]==REPO for side in ("base","head"))
+            and live["head"]["sha"]==sha and policy.merge_candidate(db,live,n), "PR not mergeable")
+    return node, base
+
+
+def evidence(db, actor, n, sha):
+    policy.check_account()
+    node, base = live_candidate(db,actor,n,sha)
+    files, _ = policy.comparison_files(base,sha)
+    info = policy.classify_files(files)
+    policy.verify_review(db,n,sha,base,info["depth"])
+    return node, base, ",".join(info["protected"])
+
+
+def owner(actor, node):
+    b = actor.request("owner",idea=node)
+    require(b.get("agent") and b.get("threadId") and b.get("idea")==node
+            and b.get("workstream")==actor.workstream and type(b.get("generation")) is int
+            and b["generation"]>0,"missing live owner")
+    return json.dumps([actor.instance,actor.generation,b],sort_keys=True)
+
+
+def tell(actor, pin, n, sha, text):
+    return actor.request("notice",owner=json.loads(pin)[2],pr=n,head=sha,text=text).get("ok") is True
+
+
+def record(db,n):
+    return db.execute("SELECT * FROM server_merges WHERE pr=?",(n,)).fetchone()
+
+
+def eligible(db,actor,n,sha):
+    row = record(db,n)
+    if row and row["state"] in ("sending","unknown","merged"):
+        return
+    node = gate(db,actor,n,sha)
+    pin = owner(actor,node)
+    if row and (row["head"],row["owner"])==(sha,pin):
+        if row["state"]=="denied":
+            return
+        if row["state"]=="waiting":
+            answer=actor.request("approval",owner=json.loads(pin)[2],pr=n,nonce=row["nonce"],issued=row["issued"])
+            if answer.get("decision") not in ("approved","denied"):
+                return
+            require(answer.get("id") and row["issued"]<=answer["at"]<=int(time.time()*1000),"bad receipt")
+            db.execute("UPDATE server_merges SET decision=?,state=? WHERE pr=?",
+                       (json.dumps(answer),answer["decision"],n))
+            if answer["decision"]=="denied":
+                return
+    node,base,protection=evidence(db,actor,n,sha)
+    if not row or (row["head"],row["owner"],row["protection"])!=(sha,pin,protection):
+        db.execute("INSERT OR REPLACE INTO server_merges(pr,head,owner,nonce,issued,protection,state) VALUES(?,?,?,?,?,?,?)",
+                   (n,sha,pin,secrets.token_hex(8),int(time.time()*1000),protection,"new"))
+    row=record(db,n)
+    if protection and not row["decision"]:
+        code=f"#{n} {row['nonce']}"
+        text=(f"보호 대상 변경({protection})의 병합 승인이 필요합니다. 이 Idea 채팅에서 한 줄로 "
+              f"‘승인 {code}’ 또는 ‘거절 {code}’라고 직접 답해 주세요. 에이전트는 대신 승인할 수 없습니다.")
+        if tell(actor,pin,n,sha,text):
+            db.execute("UPDATE server_merges SET state='waiting' WHERE pr=?",(n,))
+        return
+    if row["state"]=="failed" and row["base"]==base:
+        return
+    db.execute("UPDATE server_merges SET state='checking',base=?,detail=NULL WHERE pr=?",(base,n))
+    return node,base,pin,protection,row["nonce"]
+
+
+def send(db, actor, n, sha, ticket, tree):
+    node,base,pin,protection,nonce=ticket
+    row=record(db,n)
+    require(row and row["nonce"]==nonce and row["state"]=="checking" and row["base"]==base
+            and row["head"]==sha and row["owner"]==pin and (not protection or
+            json.loads(row["decision"])["decision"]=="approved"),"stale claim")
+    require(evidence(db,actor,n,sha)==(node,base,protection),"review or comparison changed")
+    require(live_candidate(db,actor,n,sha)==(node,base) and owner(actor,node)==pin,"candidate changed")
+    # Autocommit the intent while holding the same lock as pause and review.
+    # A lost reply or process death must never issue a second PUT.
+    db.execute("UPDATE server_merges SET state='sending',tree=? WHERE pr=?",(tree,n))
+    try:
+        result=json.loads(policy.gh("api","--hostname","github.com","--method","PUT",ENDPOINT+str(n)+"/merge",
+                         "--input","-",body=json.dumps(dict(sha=sha,merge_method="merge"))))
+        require(result.get("merged") is True and policy.SHA.fullmatch(result["sha"]),"no merge receipt")
+        commit=policy.api(f"repos/{REPO}/git/commits/{result['sha']}")
+        require([p["sha"] for p in commit["parents"]]==[base,sha] and commit["tree"]["sha"]==tree,
+                "unexpected merge parents or tree")
+    except Exception:
+        db.execute("UPDATE server_merges SET state='unknown' WHERE pr=?",(n,))
+        tell(actor,pin,n,sha,"병합 결과를 확인할 수 없습니다. 재시도 전에 GitHub의 상태와 병합 커밋을 확인하세요.")
+        raise
+    db.execute("UPDATE server_merges SET state='merged',detail=? WHERE pr=?",(result["sha"],n))
+    tell(actor,pin,n,sha,"main 병합 완료 "+result["sha"])
+
+
+def run(actor):
+    # Stay out of the ordinary review lock during all builds and tests.
+    with (policy.ROOT/"reviews"/"merge.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        with policy.ledger() as db:
+            policy._require_writer(db,actor)
+            schema(db)
+            inventory=json.loads(db.execute("SELECT snapshot FROM review_inventory WHERE repo=?",(REPO,)).fetchone()[0])
+            require(inventory["known"] and inventory["status"]=="ok","missing inventory")
+            ready=[(int(k),v["sha"]) for k,v in inventory["inventory"].items() if not v["draft"]]
+        for n,sha in sorted(ready):
+            try:
+                with policy.ledger() as db:
+                    ticket=eligible(db,actor,n,sha)
+                if not ticket:
+                    continue
+                try:
+                    tree=integrate(n,ticket[1],sha)
+                except Exception as err:
+                    with policy.ledger() as db:
+                        policy._require_writer(db,actor)
+                        if db.execute("UPDATE server_merges SET state='failed',detail=? WHERE pr=? AND nonce=?",
+                                      (type(err).__name__,n,ticket[-1])).rowcount:
+                            tell(actor,ticket[2],n,sha,"통합 검사가 실패했습니다. 변경 사항을 확인하고 수정하거나 같은 커밋에 merge-request로 재검사를 요청하세요.")
+                    continue
+                with policy.ledger() as db:
+                    send(db,actor,n,sha,ticket,tree)
+            except (ValueError,KeyError,TypeError,OSError,policy.subprocess.SubprocessError) as err:
+                print(f"Merge deferred #{n}: {type(err).__name__}",file=sys.stderr)
+
+
+if __name__=="__main__":
+    binding=json.loads(sys.stdin.readline())
+    run(policy._ReviewRuntime(binding["instance"],binding["workstream"],binding["generation"],request))

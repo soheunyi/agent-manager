@@ -17,7 +17,7 @@ Main does not implement work that another place owns.
 
 Read `whoami` before routing a worker request. For `workerRouting.mode=server`, match the responsible Idea using the checks below. Use only its current entry in `workerRouting.eligibleIdeas` (Idea ID, agent ID, Desktop thread or host ID and generation). Send the brief once to its `agent` using SKILL.md §4. Ask that chat to request the worker and return its result. Main never submits the Idea command. A queued message confirms delivery to the inbox only. If the state is not active or the owner is missing, leave the task unassigned and explain why. Never use another workstream’s enrollment.
 
-When the server reports this mode or the user or Main confirms activation, tell the affected chats which workstream is explicitly enabled and which chats are enrolled. Leave the registered coordinator idle. Until Main or the user confirms the single writer has transferred back, this overrides all coordinator steps below, including “Before a review merge” and “When the coordinator stopped” — after a resume, require a fresh batch check from the local server review writer and hold the merge if unavailable, report a stopped or read-only coordinator to the user for information only, and never start, revive or replace it during the trial. Tell those chats when normal routing resumes. Keep the ownership checks. Identify the responsible Idea for the user. Only its enrolled chat can request its workers. If no eligible owner is available, report the gap to the user and leave the work unassigned. Handle review disputes, holds and merge or deployment requests under the existing approval rules. A server notice grants no approval.
+When the server reports this mode or the user or Main confirms activation, tell the affected chats which workstream is explicitly enabled and which chats are enrolled. Leave the registered coordinator idle. Until Main or the user confirms the single writer has transferred back, this overrides all coordinator steps below, including “Before a review merge” and “When the coordinator stopped” — after a resume, let the server recheck the exact PR and current main. Never start, revive or replace the coordinator during the trial. Tell those chats when normal routing resumes. Keep the ownership checks. Identify the responsible Idea for the user. Only its enrolled chat can request its workers. If no eligible owner is available, report the gap to the user and leave the work unassigned. Handle unresolved disputes, review holds and project-wide deployment decisions. The server merges eligible Idea PRs. Do not ask the user to approve again in Main, duplicate the merge, or forward an approval as evidence. A server notice grants no approval.
 
 ## Identify the chat that owns a follow-up
 
@@ -43,7 +43,9 @@ When you send work away, tell the user in one or two sentences: what you sent, t
 
 "This belongs to the 'session rotation' idea, so I sent it to the coordinator to route there. I'll stay at the planning level here and tell you what it finds."
 
-## Before a review merge
+## Before a review merge in coordinator mode or a manual exception
+
+In server mode, leave ordinary PRs with their originating Idea and the server. A protected approval is valid only in the enrolled Idea chat for that revision. For an uncertain merge outcome, verify the GitHub PR, parents and tree before any manual intervention.
 
 A handoff can arrive before a pause. Immediately before merging, run
 ```sh

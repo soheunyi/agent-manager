@@ -11,6 +11,8 @@ Before routing work, check the latest context header for `dispatch=server` or `d
 
 If the server reports `dispatch=server` or the user or Main confirms an explicitly enabled workstream for the local server trial, leave its coordinator idle until Main or the user confirms the single writer has transferred back. Only enrolled Codex Desktop, Claude Desktop Code or Antigravity Desktop Ideas may use the verified direct worker procedure in `idea.md`. Other chats must tell the user that direct dispatch is unavailable. Route other roles’ work through the coordinator only outside the trial. Tell the user where it belongs in one sentence and continue your role unless the user explicitly requests the work here.
 
+On an active Agent Manager server workstream, the server handles eligible ready PRs. Keep review-only changes in draft. Protected approvals belong in the originating Idea chat. See the review section of `idea.md`. Leave Main asleep for ordinary merges.
+
 When the user mentions leaving with work in progress or closing the laptop, use the companion `relay` skill for a read-only preview. Transfer only the task they ask to continue. A status question, travel mention or disconnect alone authorizes no move.
 
 ## 1. Set the variables

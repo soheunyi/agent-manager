@@ -1,0 +1,82 @@
+import { spawn } from "node:child_process";
+import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
+import type { IdeaBinding } from "./ideaCaller.ts";
+import type { ReviewBinding } from "./reviewRuntime.ts";
+import type { Inbox } from "./desktopTrial.ts";
+import { approvalEvidence } from "./mergeApproval.ts";
+
+const helper=fileURLToPath(new URL("../plugin/skills/agent-manager/pr_merge.py",import.meta.url));
+interface MergeHost {
+  current():boolean;
+  lookup(idea:string):IdeaBinding|null;
+  inbox:Inbox;
+  issue(reason:string):void;
+}
+
+// This is a private child pipe. No HTTP body, worker or agent can supply
+// approval evidence, select the merge branch or call the GitHub write.
+export async function mergeFrame(binding:ReviewBinding,host:MergeHost,op:string,fields:Record<string,unknown>){
+  const expected=fields.owner as IdeaBinding|undefined;
+  const id=op==="owner"?fields.idea:expected?.idea;
+  if(!host.current()||typeof id!=="string"||!id||id===binding.workstream)return {};
+  const current=()=>{
+    if(!host.current())return null;
+    const b=host.lookup(id);
+    if(!b || b.workstream!==binding.workstream || b.idea!==id)return null;
+    if(expected && (b.agent!==expected.agent || b.generation!==expected.generation ||
+      b.threadId!==expected.threadId || b.workstream!==expected.workstream))return null;
+    return b;
+  };
+  const owner=current();
+  if(!owner)return {};
+  if(op==="owner")return owner;
+  const {pr,nonce,issued,head,text}=fields;
+  if(!expected || typeof pr!=="number" || !Number.isSafeInteger(pr) || pr<1)return {};
+  if(op==="approval" && typeof nonce==="string" && typeof issued==="number"){
+    const proof=approvalEvidence(owner.threadId,pr,nonce,issued);
+    return proof && current()?proof:{};
+  }
+  if(op==="notice" && typeof head==="string" && /^[0-9a-f]{40}$/.test(head) &&
+     typeof text==="string" && text.length<=1000){
+    return {ok:await host.inbox(owner,{event:"pr-merge",pr,head,text},()=>!!current(),true)};
+  }
+  return {};
+}
+
+async function run(binding:ReviewBinding,host:MergeHost){
+  if(!host.current())return;
+  const child=spawn("python3",["-I","-B",helper],{stdio:["pipe","pipe","inherit"]});
+  const exit=new Promise<number|null>(resolve=>{
+    child.once("error",()=>resolve(null));
+    child.once("close",code=>resolve(code));
+  });
+  child.stdin.on("error",()=>child.kill());
+  const lines=createInterface({input:child.stdout,crlfDelay:Infinity});
+  const timer=setTimeout(()=>child.kill(),30*60_000);
+  try{
+    child.stdin.write(JSON.stringify(binding)+"\n");
+    for await(const line of lines){
+      if(!host.current()||line.length>8192)throw Error("Inactive merge writer");
+      const {op,fields}=JSON.parse(line);
+      const reply=await mergeFrame(binding,host,op,fields);
+      if(!host.current())throw Error("Lost merge authority");
+      child.stdin.write(JSON.stringify(reply)+"\n");
+    }
+    if(await exit!==0)throw Error("Merge pass interrupted");
+  }finally{
+    clearTimeout(timer);
+    child.stdin.destroy();
+    if(child.exitCode===null)child.kill();
+    await exit;
+  }
+}
+
+export function mergeQueue(binding:ReviewBinding,host:MergeHost){
+  let running=false;
+  return ()=>{
+    if(running||!host.current())return;
+    running=true;
+    void run(binding,host).catch(()=>host.issue("merge-reconciliation")).finally(()=>{running=false;});
+  };
+}
