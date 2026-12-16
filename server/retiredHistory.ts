@@ -2,6 +2,7 @@
 // source and its authority are in the same transaction. The graph never
 // grants local agent identity, dispatch, inbox or coordinator privileges.
 import type { DatabaseSync } from "node:sqlite";
+import { restoreMapEdits } from "./hubMap.ts";
 import { readOfflineImage } from "./registryBackup.ts";
 
 export function restoreHistory(
@@ -23,9 +24,9 @@ export function restoreHistory(
       .get(id, challenge, seed, backup)
   )
     throw new Error("Wrong retirement image");
-  // The only changes supported on mounted graphs are attributed relay
-  // exchanges, wake accounting and edge cursors. Do not restore stale routes
-  // if a future writer starts editing the workstream graph.
+  // Replay only recorded desktop edits. Compare both directions afterward
+  // to reject unrecorded changes, including membership and coordinator drift.
+  restoreMapEdits(db);
   for (const table of ["workstreams", "ideas", "idea_links", "agent_ideas", "workstream_threads", "idea_findings"]) {
     for (const [a, b] of [
       ["source", "history"],

@@ -1,23 +1,101 @@
-import { useState } from "react";
+import { loadHubMap } from "./api.ts";
+import { useEffect, useState } from "react";
 import type { Snapshot } from "../../shared/types.ts";
+import { HubMap } from "./HubMap.tsx";
 import { EdgeActivity } from "./EdgeActivity.tsx";
 
 // The hub owns the graph. Don't present its agents as local workstream members.
 export function HubMail({
   snapshot,
+  selection,
   now,
   flash,
 }: {
   snapshot: Snapshot;
+  selection?: { id: string };
   now: number;
   flash: (text: string, bad?: boolean) => void;
 }) {
+  const [map, setMap] = useState(false);
   const [open, setOpen] = useState(false);
   const [selected, setSelected] = useState("");
   const [focus, setFocus] = useState("");
   const [edge, setEdge] = useState("");
-  const streams = snapshot.hubMailWorkstreams ?? [];
-  if (!streams.length) return null;
+  const [added, setAdded] = useState<{ id: string; name: string }>();
+  const catalog = snapshot.hubMailWorkstreams ?? [];
+  const streams =
+    added && selected === added.id && !catalog.some((w) => w.id === added.id) ? [...catalog, added] : catalog;
+  const [creating, setCreating] = useState<string>();
+  const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    if (selection) {
+      setMap(true);
+      setSelected(selection.id);
+      setFocus("");
+      setEdge("");
+    }
+  }, [selection]);
+  const create =
+    snapshot.hubCatalogRevision &&
+    (creating ? (
+      <form
+        className="hub-mail-head ws-new"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          const name = String(new FormData(e.currentTarget).get("name"));
+          if (saving) return;
+          setSaving(true);
+          try {
+            const result = await loadHubMap("new", {
+              revision: creating,
+              edit: { op: "create", name },
+            });
+            setAdded(result.ws);
+            setSelected(result.ws.id);
+            setMap(true);
+            setCreating(undefined);
+            setFocus("");
+            setEdge("");
+          } catch (err) {
+            flash(err instanceof Error ? err.message : String(err), true);
+          } finally {
+            setSaving(false);
+          }
+        }}
+      >
+        <input
+          name="name"
+          maxLength={80}
+          autoFocus
+          required
+          disabled={saving}
+          placeholder="Workstream name"
+          aria-label="Workstream name"
+        />
+        {creating !== snapshot.hubCatalogRevision && !saving && (
+          <span role="alert">The list changed. Check for an existing workstream before trying again.</span>
+        )}
+        <button disabled={saving || creating !== snapshot.hubCatalogRevision} className="primary">
+          Create on hub
+        </button>
+        <button type="button" disabled={saving} className="link" onClick={() => setCreating(undefined)}>
+          Cancel
+        </button>
+      </form>
+    ) : (
+      <button type="button" className="shell-toggle-btn" onClick={() => setCreating(snapshot.hubCatalogRevision)}>
+        New hub workstream
+      </button>
+    ));
+  if (!streams.length)
+    return (
+      <section className="hub-mail">
+        <div className="hub-mail-head">
+          <strong>Hub workstreams</strong>
+          {create}
+        </div>
+      </section>
+    );
   const holds = snapshot.peerHeldExchanges ?? [];
   const counts = snapshot.peerEdgeCounts ?? {};
   const ws =
@@ -46,8 +124,20 @@ export function HubMail({
             {holds.length ? "Review messages" : "View messages"}
           </button>
         )}
+        <button
+          type="button"
+          className="shell-toggle-btn"
+          aria-expanded={map}
+          onClick={() => {
+            setSelected(ws.id);
+            setMap(!map);
+          }}
+        >
+          {map ? "Close map" : "View idea map"}
+        </button>
+        {create}
       </div>
-      {open && (
+      {(open || map) && (
         <>
           <div className="hub-mail-filters">
             <label>
@@ -68,7 +158,7 @@ export function HubMail({
                 ))}
               </select>
             </label>
-            {pending.length > 0 && (
+            {open && pending.length > 0 && (
               <label>
                 Held message
                 <select
@@ -92,22 +182,25 @@ export function HubMail({
               </label>
             )}
           </div>
-          <EdgeActivity
-            key={ws.id + "-" + (held?.id ?? edge)}
-            ws={ws}
-            initialEdgeKey={held?.edgeKey ?? (edge || null)}
-            onEdgeChange={(key) => {
-              setEdge(key);
-              setFocus("");
-            }}
-            hub
-            heldId={held?.id}
-            allAgents={[]}
-            now={now}
-            flash={flash}
-            refreshKey={refreshKey}
-            onClose={() => setOpen(false)}
-          />
+          {map && <HubMap key={ws.id} ws={ws.id} now={now} flash={flash} />}
+          {open && (
+            <EdgeActivity
+              key={ws.id + "-" + (held?.id ?? edge)}
+              ws={ws}
+              initialEdgeKey={held?.edgeKey ?? (edge || null)}
+              onEdgeChange={(key) => {
+                setEdge(key);
+                setFocus("");
+              }}
+              hub
+              heldId={held?.id}
+              allAgents={[]}
+              now={now}
+              flash={flash}
+              refreshKey={refreshKey}
+              onClose={() => setOpen(false)}
+            />
+          )}
         </>
       )}
     </section>

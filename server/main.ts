@@ -123,6 +123,7 @@ import { remoteInventorySignature } from "../shared/remoteHosts.ts";
 import { loadRemoteHostsConfig } from "./remoteHostsConfig.ts";
 import { RemoteHostMonitor } from "./remoteInventory.ts";
 import { handleRemoteInventoryRoute } from "./remoteInventoryRoutes.ts";
+import { hubMap, hubCatalogRevision } from "./hubMap.ts";
 import { openWorkstreams } from "./hubWorkstreams.ts";
 import { connectPeerRelay } from "./hubPeerRelay.ts";
 import { startHubControl } from "./hubControl.ts";
@@ -320,6 +321,7 @@ async function refresh(): Promise<void> {
   let triage: AttentionTriageSnapshot | undefined;
   let peerEdgeCounts: Record<string, PeerEdgeCountSummary> = {};
   let peerHeldExchanges: PeerHeldSummaryView[] = [];
+  let catalogRevision: string | undefined;
   let hubMailWorkstreams: Snapshot["hubMailWorkstreams"];
   const health = [...raw.health];
   try {
@@ -406,6 +408,7 @@ async function refresh(): Promise<void> {
     peerEdgeCounts = mail.workstreamCounts();
     peerHeldExchanges = mail.listHeldExchanges();
     if (pairedWorkstreams) {
+      catalogRevision = hubCatalogRevision(pairedWorkstreams.graph);
       hubMailWorkstreams = pairedWorkstreams.graph.prepare(
         "SELECT id,name FROM main.workstreams ORDER BY name COLLATE NOCASE,id",
       ).all() as { id: string; name: string }[];
@@ -436,7 +439,7 @@ async function refresh(): Promise<void> {
     ...(remoteInventory ? { remoteInventory } : {}),
     todoCounts,
     ...(triage ? { triage } : {}),
-    ...(hubMailWorkstreams && { hubMailWorkstreams }),
+    ...(hubMailWorkstreams && { hubMailWorkstreams, hubCatalogRevision: catalogRevision }),
     peerEdgeCounts,
     ...(peerHeldExchanges.length > 0 ? { peerHeldExchanges } : {}),
   };
@@ -1036,6 +1039,13 @@ async function handleWrites(req: http.IncomingMessage, res: http.ServerResponse,
     }
     const body = parsed as Record<string, unknown>;
     const p = url.pathname;
+    const mountedMap = p.match(/^\/api\/workstreams\/(new|[0-9a-f-]{36})\/hub-map$/);
+    if (mountedMap && pairedWorkstreams) {
+      if (method !== "GET" && method !== "POST") throw new RegistryError(405, "method not allowed");
+      const map = hubMap(pairedWorkstreams.graph, mountedMap[1]!, method === "POST" ? body : undefined);
+      if (method === "POST") scheduleRefresh();
+      return sendJson(res, 200, map);
+    }
     // Inbox of a desktop-app thread: its queued messages, marked as picked up (peek=1 leaves them).
     // The prompt hooks call it with the app's own session ID; the skill calls it with agent=$ME.
     if (method === "GET" && p === "/api/act/inbox") {

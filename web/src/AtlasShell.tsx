@@ -38,6 +38,8 @@ export interface AtlasRailProps {
   tab: PrimaryTab;
   allMode: AllMode;
   shellMode: ShellMode;
+  mounted?: Pick<WorkstreamView, "id" | "name">[];
+  onSelectHub?: (id:string) => void;
   workstreams: WorkstreamView[];
   ideas: IdeaView[];
   agents: AgentView[];
@@ -203,7 +205,7 @@ export function AtlasLeftRail(props: AtlasRailProps) {
           onClick={() => onSelectTab("following")}
         >
           <span>Workstreams</span>
-          <span className="atlas-nav-count">{workstreams.length}</span>
+          <span className="atlas-nav-count">{props.mounted?.length ?? workstreams.length}</span>
         </button>
         <button
           type="button"
@@ -264,7 +266,15 @@ export function AtlasLeftRail(props: AtlasRailProps) {
 
       <div className="atlas-rail-section">
         <div className="atlas-rail-heading">Workstreams &amp; Ideas</div>
-        {workstreams.length === 0 ? (
+        {props.mounted ? (
+          <ul className="atlas-rail-ws-list">
+            {props.mounted.map(w => <li key={w.id}>
+              <button type="button" className="atlas-rail-idea-btn" onClick={() => props.onSelectHub?.(w.id)}>
+                <span className="atlas-rail-idea-name">{w.name}</span>
+              </button>
+            </li>)}
+          </ul>
+        ) : workstreams.length === 0 ? (
           <p className="atlas-rail-empty">No workstreams yet.</p>
         ) : (
           <ul className="atlas-rail-ws-list">

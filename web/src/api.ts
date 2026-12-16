@@ -1,3 +1,4 @@
+import type { HubMapView, MapEdit } from "../../shared/hubMap.ts";
 import type {
   AgentPatch,
   AttentionTriageSnapshot,
@@ -96,6 +97,10 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   const data = (await res.json().catch(() => ({}))) as T & { error?: string };
   if (!res.ok) throw new Error(data.error ?? `request failed (${res.status})`);
   return data;
+}
+
+export function loadHubMap(ws: string, change?: { revision: string; edit: MapEdit }): Promise<HubMapView> {
+  return request(change ? "POST" : "GET", `/api/workstreams/${encodeURIComponent(ws)}/hub-map`, change);
 }
 
 export function patchAgent(id: string, patch: AgentPatch): Promise<unknown> {
