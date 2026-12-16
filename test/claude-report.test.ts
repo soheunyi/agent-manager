@@ -4,6 +4,17 @@ const id = "att_" + "b".repeat(32);
 const frame = "⏺ AM-RESULT " + id + " OK\n  Working tree has 2 modified files.\n  AM-END";
 const read = (tail: string) => readClaudeReport("claude", id, tail);
 
+it("accepts prior turns and an echoed instruction only before the final Claude reply", () => {
+  const prior = frame.replace(id, "att_" + "a".repeat(32)).replace("Working", "Old");
+  const reply = frame + "\n❯";
+  expect(read(prior + "\n❯ Return AM-RESULT " + id + " OK\n" + reply))
+    .toEqual({ status: "succeeded", result: "Working tree has 2 modified files." });
+  expect(read(prior + "\n❯")).toBeNull();
+  expect(read(frame + "\n" + prior + "\n❯")).toBeNull();
+  expect(read(reply + "\n  ⏵⏵ auto mode on · 1 shell · esc to interrupt")).toBeNull();
+  expect(read(frame)).toBeNull();
+});
+
 // Preserve the collapsed and expanded Claude terminal captures from
 // handoff-summary.test.ts. Only the final reply uses synthetic framing.
 const collapsed = "❯ Post your second-round answer to the board via HTTP.\n  Include only your final answer text.\n\n  Ran 1 shell command\n\n" +
