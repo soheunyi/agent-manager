@@ -91,7 +91,8 @@ def area(name):
 
 def classify_files(files):
     paths, protected, uncertain, seen = set(), set(), set(), set()
-    size, non_test_size, comments = 0, 0, 0
+    size, comments = 0, 0
+    non_test_counts = {}
     light = True
     complete = isinstance(files, list) and 0 < len(files) < 300  # Compare caps the file list at 300.
     non_test_complete = complete
@@ -107,7 +108,9 @@ def classify_files(files):
         previous = f.get("previous_filename")
         names = (name, previous) if isinstance(previous, str) and previous else (name,)
         paths.update(names)
-        if name in seen:
+        duplicate = name in seen
+        if duplicate:
+            non_test_counts.pop(name, None)
             uncertain.add(name)
             complete = False
             non_test_complete = False
@@ -117,7 +120,8 @@ def classify_files(files):
         moved = previous is not None or status in ("renamed", "copied")
         if moved or status not in ("added", "modified", "removed"):
             uncertain.add(name)
-        if status not in ("added", "modified", "removed", "renamed", "copied"):
+        known_status = status in ("added", "modified", "removed", "renamed", "copied")
+        if not known_status:
             complete = False
             non_test_complete = False
         tests = [n for n in names if TEST.search(n)]
@@ -140,8 +144,8 @@ def classify_files(files):
             if not is_root_test:
                 non_test_complete = False
             continue
-        if not is_root_test:
-            non_test_size += sum(counts)
+        if not is_root_test and not duplicate and known_status:
+            non_test_counts[name] = sum(counts)
         lines = changed_lines(f)
         if lines is None or f.get("truncated") or f.get("patch_truncated"):
             uncertain.add(name)
@@ -174,9 +178,10 @@ def classify_files(files):
     if uncertain:
         protected.add("api-uncertain")
     heavy = next((n for n in sorted(paths) if is_heavy_path(n)), None)
+    non_test_size = sum(non_test_counts.values())
     return dict(depth="light" if light and not protected and not heavy and comments <= 40 else "full",
                 heavy=heavy, lines=size if complete else None,
-                nonTestLines=non_test_size if non_test_complete else None,
+                nonTestLines=non_test_size if non_test_complete else None, nonTestLinesLowerBound=non_test_size,
                 areas=sorted({area(n) for n in paths}), protected=sorted(protected), uncertain=sorted(uncertain))
 
 
@@ -217,13 +222,13 @@ SEVERITY = re.compile(r"^(?:#{1,6}\s+|\|\s*)?(?:(?:[-+*]|\d+[.)])\s+)?[*`_]*(?:\
                       r"(?:\]|\)|[:|–—-]|[*`_]+|\s+[:|–—-])\s*", re.I)
 
 
-def review_lines(report):
+def review_lines(report, *, leading_indented_code=False):
     """Yield original prose lines, blank placeholders for examples and None for fences."""
     fence = None
     dedented = None
     uncertain = None
     columns = [0]
-    can_indent = False  # Preserve a leading finding in a uniformly indented report.
+    can_indent = leading_indented_code  # Finding reports may be uniformly indented.
     for raw in report.splitlines():
         expanded = raw.expandtabs(4)
         line = expanded.lstrip(" ")
@@ -952,7 +957,7 @@ def stated_scope(body, limit=500):
     extracted = []
     in_scope = False
     scope_level = 0
-    for raw in review_lines(cleaned):
+    for raw in review_lines(cleaned, leading_indented_code=True):
         if not raw:
             continue
         stripped = raw.strip()
@@ -990,40 +995,7 @@ def stated_scope(body, limit=500):
 
 
 def _split_warning_text(pr, non_test_lines):
-    return f"Warning: PR #{pr} has {non_test_lines} non-test changed lines (>{LIMIT}); split-recommended before review."
-
-
-def _split_warning(pr, non_test_lines):
-    if non_test_lines is not None and non_test_lines > LIMIT:
-        print(_split_warning_text(pr, non_test_lines), file=sys.stderr)
-
-
-def _notify_split_warning(db, actor, node, pr, sha, non_test_lines):
-    # Surface first-dispatch split warnings even when stderr is discarded by the runtime,
-    # without blocking or failing review dispatch if delivery is unavailable.
-    if not SHA.fullmatch(sha):
-        return
-    key = f"notice-pr-{pr}-{sha}-1000002"
-    if db.execute("select 1 from deliveries where key=? and state='done'", (key,)).fetchone():
-        return
-    try:
-        board = idea(actor, "list")
-        ws = board.get("workstream") or {}
-        if ws.get("name") != "Agent Manager":
-            return
-        target_node, target_id = None, None
-        if node:
-            owners = notice_owners(board, node)
-            if len(owners) == 1 and (owners[0].get("reach") or {}).get("via") != "none":
-                target_node, target_id = node, owners[0]["id"]
-        if not target_id and ws.get("id"):
-            mains = [a for a in board.get("agents") or () if a.get("place") == "main"]
-            if len(mains) == 1 and (mains[0].get("reach") or {}).get("via") != "none":
-                target_node, target_id = ws["id"], mains[0]["id"]
-        if target_node and target_id:
-            deliver(db, actor, target_node, target_id, key, _split_warning_text(pr, non_test_lines))
-    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
-        return
+    return f"Warning: PR #{pr} has at least {non_test_lines} non-test changed lines (>{LIMIT}); split-recommended before review."
 
 
 def review_brief(tickets, followups=(), scopes=None, split_warnings=None):
@@ -1128,16 +1100,13 @@ def reserve(db, actor, items, *, pr_bodies=None):
         "select 1 from reviews where pr=? and sha!=? union all "
         "select 1 from review_history where pr=? and sha!=? limit 1", (pr, sha, pr, sha, pr, sha)).fetchone()}
     split_warnings = {
-        job["pr"]: info["nonTestLines"]
+        job["pr"]: info["nonTestLinesLowerBound"]
         for claim, (job, info) in zip(claims, items)
-        if claim[0] not in followups and info.get("nonTestLines") is not None and info["nonTestLines"] > LIMIT
+        if claim[0] not in followups and info["nonTestLinesLowerBound"] > LIMIT
     }
     text = review_brief(tickets, followups, scopes=pr_bodies, split_warnings=split_warnings)
     if len(text.encode("utf-16-le")) > 40000:
         raise ValueError("combined brief too long")
-    for claim, (job, info) in zip(claims, items):
-        if claim[0] not in followups:
-            _split_warning(job["pr"], info.get("nonTestLines"))
     db.execute("begin immediate")
     try:
         for claim, (job, info) in zip(claims, items):
@@ -1173,9 +1142,6 @@ def reserve(db, actor, items, *, pr_bodies=None):
             print(message)
             return
         raise RuntimeError(f"{task} dispatch unconfirmed: HTTP {exc.code}: {message}") from exc
-    for claim, (job, _) in zip(claims, items):
-        if job["pr"] in split_warnings:
-            _notify_split_warning(db, actor, claim[1], job["pr"], job["sha"], split_warnings[job["pr"]])
 
 
 def origin_for(db, pr):
@@ -1703,8 +1669,8 @@ def status(show_verdicts=False, plan=False):
             if plan:
                 info = inspect_diff((p.get("base") or {}).get("sha"), sha)
                 held = one("select sha from round_holds where pr=? and decision is null", (n,))
-                non_test = info.get("nonTestLines")
-                split_rec = non_test is not None and non_test > LIMIT
+                non_test = info["nonTestLinesLowerBound"]
+                split_rec = non_test > LIMIT
                 prior_dispatch = one(
                     "select 1 from heads where pr=? and state not in ('pending','superseded') "
                     "union all select 1 from reviews where pr=? "
@@ -1712,7 +1678,7 @@ def status(show_verdicts=False, plan=False):
                     (n, n, n),
                 )
                 if split_rec and not prior_dispatch:
-                    _split_warning(n, non_test)
+                    print(_split_warning_text(n, non_test), file=sys.stderr)
                 entries.append(dict(pr=n, sha=sha, held=bool(held), paused=bool(paused),
                                     **(dict(pauseReason=paused["reason"]) if paused else {}),
                                     verdict=rev and rev["result"], splitRecommended=split_rec, **info))

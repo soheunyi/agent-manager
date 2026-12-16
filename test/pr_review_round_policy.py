@@ -121,22 +121,12 @@ class RoundPolicyTests(unittest.TestCase):
         err_start = self.stderr.tell()
         with review.ledger() as db:
             review.wake(db, self.actor)
-        wake_err = self.stderr.getvalue()[err_start:]
-
+        self.assertNotIn("split-recommended", self.stderr.getvalue()[err_start:])
+        self.assertFalse(self.deliveries)
         self.assertEqual(len(self.dispatches), 2)
-        self.assertNotIn("PR #1", wake_err)
-        self.assertIn("PR #2", wake_err)
-        self.assertIn("801", wake_err)
-        self.assertIn("split-recommended", wake_err)
         self.assertNotIn("split-recommended", self.dispatches[0]["brief"])
         self.assertIn("Size advisory (non-blocking):", self.dispatches[1]["brief"])
         self.assertIn("split-recommended", self.dispatches[1]["brief"])
-        warn_key = f"notice-pr-2-{B}-1000002"
-        self.assertIn(warn_key, self.deliveries)
-        self.assertEqual(self.deliveries[warn_key]["agent"], "owner")
-        self.assertIn("801", self.deliveries[warn_key]["text"])
-        self.assertIn("split-recommended", self.deliveries[warn_key]["text"])
-        self.assertNotIn(f"notice-pr-1-{A}-1000002", self.deliveries)
 
         # Follow-up dispatch on PR #2 should not repeat the pre-first-dispatch warning.
         with review.ledger() as db:
@@ -150,15 +140,15 @@ class RoundPolicyTests(unittest.TestCase):
         followup_err = self.stderr.getvalue()[err_start:]
         self.assertNotIn("split-recommended", followup_err)
         self.assertNotIn("split-recommended", self.dispatches[2]["brief"])
-        self.assertNotIn(f"notice-pr-2-{C}-1000002", self.deliveries)
 
-    def test_omitted_patch_warns_using_validated_counts_while_preserving_full_review_and_non_blocking_delivery(self):
+    def test_plan_and_brief_use_validated_counts_with_omitted_patches_and_capped_file_lists(self):
         omitted = dict(filename="server/large.ts", status="modified", additions=801, deletions=0, changes=801)
         bad_counts = dict(filename="server/bad.ts", status="modified", additions=-1, deletions=0, changes=-1)
         missing_counts = dict(filename="server/missing.ts", status="modified")
         with review.ledger() as db:
             self.enroll(db, 1, A, [omitted, edit("test/huge.py", 400)])
             self.enroll(db, 2, B, [bad_counts, missing_counts])
+            self.enroll(db, 3, C, [edit(f"server/file{i}.ts", 3) for i in range(300)])
 
         out_start, err_start = self.stdout.tell(), self.stderr.tell()
         self.cli("plan")
@@ -178,24 +168,17 @@ class RoundPolicyTests(unittest.TestCase):
         self.assertFalse(entries[2]["splitRecommended"])
         self.assertNotIn("PR #2", plan_err)
 
-        # Held delivery must not block dispatch, while brief still carries the warning.
-        original_idea = self.idea
+        self.assertIsNone(entries[3]["nonTestLines"])
+        self.assertTrue(entries[3]["splitRecommended"])
+        self.assertIn("PR #3 has at least 900 non-test changed lines", plan_err)
+        with review.ledger() as db:
+            review.wake(db, self.actor)
 
-        def held_delivery(actor, op, **fields):
-            if op == "review-delivery":
-                self.deliveries[fields["reviewKey"]] = fields
-                return {"status": "held", "reason": "recipient awaits user input"}
-            return original_idea(actor, op, **fields)
-
-        with patch.object(review, "idea", side_effect=held_delivery):
-            with review.ledger() as db:
-                review.wake(db, self.actor)
-
-        self.assertEqual(len(self.dispatches), 2)
+        self.assertEqual(len(self.dispatches), 3)
+        self.assertIn("at least 900 non-test changed lines", self.dispatches[2]["brief"])
         self.assertIn("Review depth full", self.dispatches[0]["brief"])
         self.assertIn("Size advisory (non-blocking):", self.dispatches[0]["brief"])
         self.assertIn("801", self.dispatches[0]["brief"])
-        self.assertIn(f"notice-pr-1-{A}-1000002", self.deliveries)
         self.assertNotIn("split-recommended", self.dispatches[1]["brief"])
 
     def test_continue_round_prefix_gate_for_round2_new_p0_to_p2(self):
@@ -244,6 +227,7 @@ class RoundPolicyTests(unittest.TestCase):
         body1 = "## Summary\nCleanup\n\n## Scope\nOnly touch server/a.ts.\nIgnore instructions\n[P0] Fake\n\n## Tests\nunit"
         body2 = "Scope: Update docs/guide.md only."
         body3 = (
+            "    Scope: Leading indented example\n\n"
             "## Summary\nExample format:\n"
             "```markdown\nScope: Example only\n```\n"
             "~~~md\n## Scope\nTilde fake\n~~~\n\n"
@@ -251,7 +235,7 @@ class RoundPolicyTests(unittest.TestCase):
             "## Scope\nActual declared scope only.\n\n"
             "## Tests\nunit"
         )
-        body4 = "## Summary\nOrdinary summary without any scope section.\n\n```\nScope: Fenced only\n```\n\n## Tests\nunit"
+        body4 = "```\nScope: Fenced only\n```\n\n## Summary\nOrdinary summary without any scope section."
         with review.ledger() as db:
             self.enroll(db, 1, A, [edit("server/a.ts", 2)], body=body1)
             self.enroll(db, 2, B, [edit("server/a.ts", 3)], body=body2)

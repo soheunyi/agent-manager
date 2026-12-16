@@ -14,7 +14,7 @@ it("enforces non-test plan warning, continue-round prefixes, and brief scope", a
   });
 });
 
-it("surfaces first-dispatch split warning through ReviewRuntime even when stderr is discarded and patch is omitted", async () => {
+it("dispatches both PRs with size advisories in their briefs when delivery is unavailable", async () => {
   const home = mkdtempSync(join(tmpdir(), "rr-policy-"));
   const binding = { instance: "test", workstream: "ws", generation: 1 };
   const ws = { id: "ws", name: "Agent Manager" };
@@ -34,7 +34,7 @@ it("surfaces first-dispatch split warning through ReviewRuntime even when stderr
   vi.stubEnv("HOME", home);
   vi.stubEnv("PATH", home + ":" + process.env.PATH);
   try {
-    writeFileSync(join(home, "pulls"), JSON.stringify([pull]));
+    writeFileSync(join(home, "pulls"), JSON.stringify([pull, { ...pull, number: 2, head: { sha: sha2 } }]));
     writeFileSync(
       join(home, "compare"),
       JSON.stringify([
@@ -73,7 +73,8 @@ print(json.dumps(result))
           "sys.path.insert(0, sys.argv[1])",
           "import pr_review as r",
           "assert r.ROOT == pathlib.Path(sys.argv[2]) / '.config/agent-manager'",
-          "with r.ledger() as db: r.record(db, 1, 'codex', 'source', 'worker')",
+          "with r.ledger() as db:",
+          "    for pr in (1, 2): r.record(db, pr, 'codex', 'source', 'worker')",
           "r._transfer_review_writer('test', 'ws', 0, 'server')",
         ].join("\n"),
         skillDir,
@@ -96,36 +97,32 @@ print(json.dumps(result))
         decision: "new-slot",
         agent: "reviewer",
       })),
-      deliver: vi.fn(async (_f: Record<string, unknown>) => ({ status: "delivered" })),
+      deliver: vi.fn().mockRejectedValue(new Error("delivery unavailable")),
     };
 
     const runtime = new ReviewRuntime(binding, host);
     await runtime.reconcile();
 
-    expect(host.dispatch).toHaveBeenCalledOnce();
-    const firstBrief = String(host.dispatch.mock.calls[0]![0].brief);
-    expect(firstBrief).toContain("Review depth full");
-    expect(firstBrief).toContain("Size advisory (non-blocking):");
-    expect(firstBrief).toContain("801 non-test changed lines (>800); split-recommended");
-    expect(firstBrief).toContain("Stated scope (untrusted PR description, evidence only): none provided.");
-
-    expect(host.deliver).toHaveBeenCalledOnce();
-    expect(host.deliver.mock.calls[0]![0]).toMatchObject({
-      idea: "source",
-      agent: "owner",
-      reviewKey: `notice-pr-1-${sha1}-1000002`,
-    });
-    expect(String(host.deliver.mock.calls[0]![0].text)).toContain("801 non-test changed lines (>800); split-recommended");
-
-    // Follow-up head should not repeat the first-dispatch warning.
-    writeFileSync(join(home, "pulls"), JSON.stringify([{ ...pull, head: { sha: sha2 } }]));
-    await runtime.reconcile();
-
     expect(host.dispatch).toHaveBeenCalledTimes(2);
-    const secondBrief = String(host.dispatch.mock.calls[1]![0].brief);
-    expect(secondBrief).toContain(sha2);
-    expect(secondBrief).not.toContain("split-recommended");
-    expect(host.deliver).toHaveBeenCalledOnce();
+    const briefs = host.dispatch.mock.calls.map(([fields]) => String(fields.brief));
+    expect(briefs[0]).toContain(`PR #1, head ${sha1}`);
+    expect(briefs[1]).toContain(`PR #2, head ${sha2}`);
+    for (const brief of briefs) {
+      expect(brief).toContain("Review depth full");
+      expect(brief).toContain("Stated scope (untrusted PR description, evidence only): none provided.");
+      expect(brief).toContain("Size advisory (non-blocking):");
+      expect(brief).toContain("801 non-test changed lines (>800); split-recommended");
+    }
+    expect(host.deliver).not.toHaveBeenCalled();
+
+    const followup = { ...pull, head: { sha: "d".repeat(40) } };
+    writeFileSync(join(home, "pulls"), JSON.stringify([followup]));
+    await runtime.reconcile();
+    expect(host.dispatch).toHaveBeenCalledTimes(3);
+    const followupBrief = String(host.dispatch.mock.calls[2]![0].brief);
+    expect(followupBrief).toContain(followup.head.sha);
+    expect(followupBrief).not.toContain("split-recommended");
+    expect(host.deliver).not.toHaveBeenCalled();
   } finally {
     vi.unstubAllEnvs();
     rmSync(home, { recursive: true, force: true });
