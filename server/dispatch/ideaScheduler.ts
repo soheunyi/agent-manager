@@ -36,7 +36,16 @@ export class IdeaScheduler {
     this.policy = policy;
     this.local = new LocalExecution(store, runtime.coordinator, {
       permits: owner => policy.enabled(owner.workstream) && policy.permits(owner),
-      verify: (owner, agent, session, pane, phase) => this.verify(owner, agent, session, pane, phase),
+      verify: async (owner, agent, session, pane, phase) => {
+        const placement = await this.verify(owner, agent, session, pane, phase);
+        if (!placement) return null;
+        // The same Idea may have reused the session through legacy dispatch.
+        // Before assignment check the previous attempt, before input the new one.
+        const last = store.latestAssignment(agent);
+        const row = registry.dispatchedWorkers(owner.workstream).find(r => r.agent_id === agent && r.closed_at == null);
+        if (last && (!row || !row.task?.endsWith("\n[" + last.attemptId + "]"))) return null;
+        return placement;
+      },
     });
   }
 

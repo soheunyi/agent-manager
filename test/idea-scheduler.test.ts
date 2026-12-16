@@ -400,3 +400,20 @@ it.each(["idle","changed","draft"])("only continues the verified same task in an
   expect(h.w.promptAgent).toHaveBeenCalledTimes(scenario==="idle"?2:1);
   expect(h.get(b.attemptId).state).toBe(scenario==="idle"?"running":"queued");
 });
+
+it("waits if legacy dispatch gave the same worker another task in the same Idea",async()=>{
+  const h=setup();
+  const first=h.queue("one");
+  await h.drain();
+  await h.poll();
+  h.finish(first.attemptId);
+  await h.poll();
+  await h.poll();
+  await vi.waitFor(()=>expect(h.get(first.attemptId).state).toBe("succeeded"));
+  const follow=h.pool.local.submit(h.owner,"follow",{idea:h.w.idea.id,label:"follow",brief:"Continue",kind:"claude",followUp:first.attemptId});
+  const worker=h.get(first.attemptId).worker!.worker;
+  h.w.registry.markDispatched(worker,h.ws,"one","Unrelated legacy assignment",h.w.snapshot.generatedAt);
+  await expect(h.drain()).rejects.toThrow("worker not verified");
+  expect(h.get(follow.attemptId).state).toBe("queued");
+  expect(h.w.promptAgent).toHaveBeenCalledOnce();
+});

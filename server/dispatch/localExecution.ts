@@ -77,7 +77,7 @@ export class LocalExecution extends LocalAdmission {
           request.followUp = { pane: slot.pane, summary: result };
         }
         return { ...input, request, local: {
-          excluded,
+          excluded, attemptId: id,
           check: () => { this.check(ws, id); },
           decision: decision => {
             if (pinned && (decision.action !== "reuse-chat" || decision.pane !== pinned.pane || decision.kind !== pinned.provider))

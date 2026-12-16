@@ -342,6 +342,7 @@ export function workerNameForLabel(label: string, paneId: string): string {
 
 /** Server-only hooks. Never copied out of a request or into the volatile queue. */
 export interface LocalStart {
+  attemptId?: string;
   excluded: ReadonlySet<string>;
   check(): void;
   decision(decision: DispatchDecision): void;
