@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, rmSync, copyFileSync, renameSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, copyFileSync, renameSync, linkSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -56,6 +56,58 @@ function active() {
   pinIdeaOwner(db, profile, owner);
   return { owner, reservation, profile, owners: ideaOwners(db,profile) };
 }
+
+it("admits only active and draining modes and keeps existing owners during drain", () => {
+  const h = active();
+  const expected = h.reservation.mode!;
+  expect(() => localIdeaProfile({ db: h.reservation.db, mode: { ...expected, phase: "staged" } },registry))
+    .toThrow("Local Idea profile unavailable");
+  h.reservation.db.close();
+  changeLocalMode({ op: "drain", expected }, () => true);
+  const draining = reserveModeAwareService();
+  close.push(draining.db);
+  expect(draining.mode?.phase).toBe("draining");
+  const policy = localIdeaProfile(draining, registry);
+  expect(ideaOwners(registry.getDatabase(),policy).byThread("one")).toMatchObject(h.owner);
+});
+
+it.each(["ROLLBACK","COMMIT","replace","hub","digest","unseat","pane"])(
+  "revokes the existing owner on %s", fault => {
+    const h = active();
+    const db = registry.getDatabase();
+    if (fault === "ROLLBACK" || fault === "COMMIT") h.reservation.db.exec(fault);
+    if (fault === "replace") {
+      const lock = join(home,".config/agent-manager/writer/authority.db");
+      renameSync(lock, lock + ".prior");
+      copyFileSync(lock + ".prior",lock);
+    }
+    if (fault === "hub") vi.stubEnv("AM_HUB_MODE","1");
+    if (fault === "digest") vi.stubEnv("AM_HUB_WORKSTREAMS_SHA256","abc");
+    if (fault === "unseat") db.exec("UPDATE workstreams SET coordinator_id=NULL");
+    if (fault === "pane") db.exec("UPDATE agents SET pane_id='other' WHERE source='herdr'");
+    expect(h.profile.enabledLocal(h.owner.workstream)).toBe(false);
+    expect(h.owners.byThread("one")).toBeNull();
+  });
+
+it.each(["ended_at=123","external_id='different'"])("rejects desktop agent with %s", field => {
+  const h = active();
+  source.exec("UPDATE threads SET originator='codex_work_desktop'");
+  expect(h.profile.primary("one",h.owner.agent)).toBe(true);
+  expect(primaryIdeaThread("")).toBe(false);
+  expect(primaryIdeaThread("one\0")).toBe(false);
+  registry.getDatabase().prepare("UPDATE agents SET " + field + " WHERE id=?").run(h.owner.agent);
+  expect(h.profile.primary("one",h.owner.agent)).toBe(false);
+});
+
+it.each(["home","state","hardlink"])("rejects linked desktop storage %s", kind => {
+  const path = join(home,kind === "home" ? ".codex" : ".codex/state_5.sqlite");
+  if (kind === "hardlink") linkSync(path,path+".alias");
+  else {
+    renameSync(path,path+".prior");
+    symlinkSync(path+".prior",path);
+  }
+  expect(primaryIdeaThread("one")).toBe(false);
+});
 
 it("requires the original held profile even for an existing pin", () => {
   const h = active();
