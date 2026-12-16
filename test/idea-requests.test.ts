@@ -199,3 +199,39 @@ it("supports explicit related follow-up and avoids leaking results for a differe
   await request('{"op":"status","key":"a"}');
   expect(host.reply).toHaveBeenLastCalledWith(expect.anything(), { op: "status", key: "a", state: "not-found" }, expect.any(Function));
 });
+
+it("authenticates before revealing whether the endpoint is enabled", async () => {
+  expect((await ideaWorkerRequest(undefined, token, undefined, body)).status).toBe(401);
+  expect((await ideaWorkerRequest(undefined, token, "Bearer wrong", body)).status).toBe(401);
+});
+
+it("never passes a foreign or unavailable follow-up to the dispatch adapter", async () => {
+  vi.useFakeTimers();
+  const { host, live, request } = setup();
+  await request(raw);
+  const a = host.store.openAttempts("ws")[0]!;
+  const follow = (id: string) => request(JSON.stringify({ ...JSON.parse(raw), key: "follow", followUp: id }));
+  await follow("att_" + "0".repeat(32));
+  await follow(a.attemptId);
+  const start = host.store.beginStart({ attemptId: a.attemptId, worker: { worker: "w", session: "s" },
+    placement: { machine: "here", pane: "p", provider: "agy", accountKey: null } });
+  if (start.kind !== "started") throw Error();
+  host.store.recordResult({ attemptId: a.attemptId, worker: start.attempt.worker!, outcome: { status: "succeeded", result: "private" } });
+  for (const change of [{ idea: "other" }, { workstream: "foreign" }, { agent: "other" }, { generation: 2 }]) {
+    Object.assign(live, binding, change);
+    await follow(a.attemptId);
+  }
+  Object.assign(live, binding);
+  const { task } = host.store.submitTask({ workstream: "ws", scope: ideaScope(live.idea),
+    idempotencyKey: "legacy", payload: { agent: live.agent, generation: live.generation, protocol: "legacy" } });
+  const legacy = host.store.queueAttempt({ taskId: task.taskId, attemptKey: "initial" });
+  if (legacy.kind !== "queued") throw Error();
+  const worker = { worker: "old", session: "prior" };
+  const attemptId = legacy.attempt.attemptId;
+  host.store.beginStart({ attemptId, worker });
+  host.store.recordResult({ attemptId, worker, outcome: { status: "succeeded", result: "legacy" } });
+  await follow(attemptId);
+  expect(host.local.submit).toHaveBeenCalledTimes(1);
+  expect(host.schedule).toHaveBeenCalledTimes(1);
+  expect(JSON.stringify(host.reply.mock.calls)).not.toContain("private");
+});

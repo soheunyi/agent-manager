@@ -74,6 +74,15 @@ function execute(host: RequestHost, { binding: b, raw }: VerifiedIntent) {
   requireInput(current(host, b));
   let attempt: Attempt;
   if (r.op === "dispatch") {
+    if (r.job.followUp) {
+      const previous = host.store.getAttempt(r.job.followUp);
+      requireInput(previous?.worker?.assignment && typeof previous.result?.result === "string");
+      const task = host.store.getTask(previous.taskId);
+      requireInput(task && task.workstream === owner.workstream && task.scope === scope &&
+        task.payload && typeof task.payload === "object" && !Array.isArray(task.payload) &&
+        task.payload.protocol === LOCAL_PROTOCOL && task.payload.agent === owner.agent &&
+        task.payload.generation === owner.generation);
+    }
     attempt = host.local.submit(owner, key, r.job, r.mode);
   } else {
     const task = host.store.getTaskByKey(b.workstream, key);
@@ -153,6 +162,8 @@ export class IdeaRequests {
 // being verified. Keep its server-side promise out of the HTTP response.
 export async function ideaWorkerRequest(service: IdeaRequests | undefined, token: string,
     authorization: string | undefined, body: Record<string, unknown>) {
+  if (!token || !tokenMatches("Bearer " + token, authorization))
+    return { status: 401, body: { error: "unauthorized" } };
   if (!service) return { status: 409, body: { error: "direct workers unavailable" } };
   const answer = await service.receive(token, authorization, body);
   return { status: answer.status,
