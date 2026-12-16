@@ -503,15 +503,18 @@ export class DispatchCoordinator {
       }
       if (err instanceof SharedCapacityUnavailable) throw err;
       if (expectedOccupant?.agentId) this.executor.replacementFailed?.(expectedOccupant.agentId);
-      if (err instanceof PaneRejectedError) throw err; // No input reached the pane.
-      if (err instanceof DispatchError && (err.code === "worker_input_pending" || (restore && err.code === "restore_conflict"))) throw err;
+      if (!started && err instanceof PaneRejectedError) throw err; // No input reached the pane.
+      if (!started && err instanceof DispatchError && (err.code === "worker_input_pending" || (restore && err.code === "restore_conflict"))) throw err;
       // Split already created a pane or startInPane already disrupted the existing pane:
       // hold a conservative reservation so concurrent/subsequent calls neither reuse it nor exceed cap.
       this.recordReservation({
         pane: paneId,
         workstreamId: ctx.workstreamId,
         status: "failed_occupied",
-        restorePhase: restore ? (assigned ? "assigned" : "unassigned") : undefined,
+        // An unassigned replacement has no dispatch row. Only fresh pane
+        // inventory can prove it exited, even if the old row is stopped.
+        restorePhase: ctx.local && !assigned ? "unassigned" :
+          restore ? (assigned ? "assigned" : "unassigned") : undefined,
         kind: decision.kind,
         model: decision.model,
         launchArgs: args,

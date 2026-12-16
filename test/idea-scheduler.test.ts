@@ -21,7 +21,7 @@ function setup(cap = 1) {
   const owner = { workstream: ws, agent: "owner", generation: 1, scope: ideaScope(w.idea.id) };
   const live = vi.fn(async () => [...w.occupants.values()]);
   const enabled = vi.fn(() => true);
-  const access = { machine: "local", enabled, permits: () => true, account: () => null, live };
+  const access = { machine: "local", enabled, permits: () => true, account: vi.fn((): "primary" | "second" | null => null), live };
   const open = () => new ExecutionStore(join(dir, "jobs.db"), { deliveryTarget: () => owner, now: () => w.snapshot.generatedAt });
   let db = open();
   clean.push(() => { db.close(); rmSync(dir, { recursive: true, force: true }); });
@@ -59,7 +59,7 @@ function setup(cap = 1) {
     w.occupants.get(pane)!.agent_status = "done";
     w.history.set(pane, "⏺ AM-RESULT " + id + " OK\nreport\nAM-END\n❯");
   }
-  return { w, ws, queue, cancel: (id: string) => pool.local.cancel(owner,id), live, enabled, drain: () => pool.drain(ws), poll, restart, finish, send, blocked,
+  return { w, ws, access, owner, pool, queue, cancel: (id: string) => pool.local.cancel(owner,id), live, enabled, drain: () => pool.drain(ws), poll, restart, finish, send, blocked,
     errors, reads, dispatch, get: (id: string) => db.getAttempt(id)!, pending: () => db.pendingReceipts() };
 }
 
@@ -229,4 +229,81 @@ it("rechecks the live worker after inspecting the composer", async () => {
   await expect(h.drain()).rejects.toThrow();
   expect(h.w.promptAgent).not.toHaveBeenCalled();
   expect(h.get(a.attemptId).state).toBe("queued");
+});
+
+it.each(["new", "replacement"])("holds the live %s CLI after pre-assignment rejection until inventory proves exit",async kind=>{
+  const h=setup();
+  if(kind==="replacement") await h.w.idleWorkers(1);
+  h.queue("one");
+  h.live.mockImplementationOnce(async()=>{
+    h.w.screens.set("p1","──────\n❯ private draft\n──────");
+    return [...h.w.occupants.values()];
+  });
+  await expect(h.drain()).rejects.toThrow();
+  expect(h.w.startAgent).toHaveBeenCalledOnce();
+  expect(h.w.runtime.coordinator.reservations(h.ws)).toMatchObject([{status:"failed_occupied",restorePhase:"unassigned"}]);
+  await h.w.refresh();
+  expect(await h.drain()).toBe(0);
+  expect(h.w.startAgent).toHaveBeenCalledOnce();
+  expect(h.w.promptAgent).not.toHaveBeenCalled();
+  h.w.occupants.clear();
+  await h.w.refresh();
+  expect(await h.drain()).toBe(1);
+  expect(h.w.promptAgent).toHaveBeenCalledOnce();
+  expect(h.w.startAgent.mock.calls.at(-1)?.[0]).toBe("p1");
+});
+
+it("holds a stopped live assignment without reading a replacement",async()=>{
+  const h=setup();
+  const a=h.queue("one");
+  await h.drain();
+  await h.poll();
+  h.w.occupants.delete("p1");
+  await h.poll();
+  await h.poll();
+  await vi.waitFor(()=>expect(h.get(a.attemptId).state).toBe("unknown"));
+  expect(h.reads).not.toHaveBeenCalled();
+  expect(h.send).not.toHaveBeenCalled();
+});
+
+it("refuses mounted pools and a snapshot changed while building slots",async()=>{
+  const h=setup();
+  vi.spyOn(h.w.runtime,"buildWorkstreamSlots").mockImplementationOnce(async()=>{
+    h.w.snapshot.generatedAt++;
+    return [];
+  });
+  await expect(h.w.runtime.localPool(h.ws)).rejects.toThrow("changed");
+  Object.defineProperty(h.w.runtime,"sharedPool",{value:{}});
+  await expect(h.w.runtime.localPool(h.ws)).rejects.toThrow("unmounted");
+});
+
+it.each(["primary","second","alias","revoked"])("checks Codex assignment and capture with %s evidence",async fault=>{
+  const h=setup();
+  h.w.snapshot.usage![0]!.provider="codex";
+  h.access.account.mockReturnValue(fault==="second"?"second":"primary");
+  const start=h.w.startAgent.getMockImplementation()!;
+  h.w.startAgent.mockImplementation(async(pane,name,kind)=>{
+    await start(pane,name,kind);
+    const row=h.w.occupants.get(pane)!;
+    row.agent_session={...row.agent_session!,source:"herdr:codex"};
+    h.w.screens.set(pane,"› Ask Codex to do anything\n  gpt-5.4 high · ~/repo");
+  });
+  if(fault==="alias") h.live.mockImplementation(async()=>{
+    const row=h.w.occupants.get("p1")!;
+    return [row,{...row,pane_id:"alias"}];
+  });
+  const a=h.pool.local.submit(h.owner,"one",{idea:h.w.idea.id,label:"one",brief:"Check fixture",kind:"codex"});
+  if(fault==="alias" || fault==="second"){
+    await expect(h.drain()).rejects.toThrow();
+    expect(h.w.promptAgent).not.toHaveBeenCalled();
+    return;
+  }
+  expect(await h.drain()).toBe(1);
+  await h.poll();
+  if(fault==="revoked") h.access.account.mockReturnValue(null);
+  h.finish(a.attemptId);
+  h.w.history.set("p1","• AM-RESULT "+a.attemptId+" OK\n  report\n  AM-END\n›");
+  await h.poll();
+  await h.poll();
+  await vi.waitFor(()=>expect(h.get(a.attemptId).state).toBe(fault==="primary"?"succeeded":"unknown"));
 });
