@@ -59,3 +59,23 @@ it("never accepts stale, repeated, partial or ambiguous frames and drafts", () =
     tail.replace(body, "  body\n> another request"), tail.replace(body, "  body\n  └ tool")])
     expect(read(text)).toBeNull();
 });
+
+it("requires a blank line between a collapsed tool and the response", () => {
+  expect(read(tail.replace(tool + "\n\n", tool + "\n"))).toBeNull();
+  expect(read(tail.replace(tool + "\n\n", tokens + "\n"))?.status).toBe("succeeded");
+});
+
+it("rejects embedded result and end markers within a single frame", () => {
+  for (const line of ["  AM-END", "  AM-END extra", "  See AM-RESULT earlier", "  AM-RESULT other OK"])
+    expect(read(tail.replace(body, "  first\n" + line + "\n  last"))).toBeNull();
+});
+
+it("rejects malformed IDs even when the requested and displayed identifiers match", () => {
+  for (const bad of ["", "one", id.slice(1), id.slice(0, -1), id + "0", "att_" + "A".repeat(32), "att_" + "g".repeat(32)])
+    expect(readAgyReport("agy", bad, tail.replace(id, bad))).toBeNull();
+});
+
+it("recognizes only the two complete status tokens", () => {
+  for (const status of ["", "DONE", "OK extra", "FAILED extra", "OK FAILED", "okay"])
+    expect(read(tail.replace(" OK", " " + status))).toBeNull();
+});
