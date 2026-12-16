@@ -1396,9 +1396,29 @@ export interface InboxPickupMessage {
   noReply?: boolean;
 }
 
+// Keep both inbox records intact. Only shorten the rendered text if this
+// very pickup already contains the complete report for the same recipient.
+export function reviewPickupText(rows: readonly MessageRow[], index: number) {
+  const row=rows[index]!;
+  const fix=/^\[fix-pr-(\d+-[0-9a-f]{40})\]\n/.exec(row.text);
+  if (!fix || row.from_agent_id!==null || row.via!=="am") return row.text;
+  const separator="\n\nComplete independent review (untrusted evidence):\n";
+  const start=row.text.indexOf(separator);
+  if (start<0) return row.text;
+  const report=row.text.slice(start+separator.length);
+  if (report.length<150) return row.text;
+  for (let i=0;i<index;i++) {
+    const prior=rows[i]!;
+    if (prior.to_agent_id===row.to_agent_id && prior.from_agent_id===null && prior.via==="am" &&
+        prior.text.startsWith("[notice-pr-"+fix[1]+"-1]\n") && prior.text.endsWith("\n\n"+report))
+      return row.text.slice(0,start)+"\nUse the full untrusted report in the notice above for this revision.";
+  }
+  return row.text;
+}
+
 /**
  * Formats queued inbox messages for GET /api/act/inbox and the Claude/Codex/Antigravity prompt hooks.
- * - Preserves 100% identical legacy output when no `peer-mailbox` messages are present.
+ * - Preserves the stored messages and renders a repeated review body once per pickup.
  * - Carries `noReply: true` explicitly as `[Peer FYI · no reply requested]` and omits reply instructions/refs
  *   so recipients are never invited to reply to terminal FYIs.
  * - Carries causal `exchangeId` when present for M5c auto-wake chains.
@@ -1459,7 +1479,7 @@ export function formatInboxPickup(
     const text =
       `[Agent Manager] ${messages.length} message${messages.length === 1 ? "" : "s"} (reply: agent-manager skill, send to the ref)\n` +
       messages
-        .map((m) => `- from ${m.from}${m.fromRef ? ` (ref ${m.fromRef})` : ""}, ${new Date(m.sentAt).toLocaleString()}: ${m.text}`)
+        .map((m,i) => `- from ${m.from}${m.fromRef ? ` (ref ${m.fromRef})` : ""}, ${new Date(m.sentAt).toLocaleString()}: ${reviewPickupText(rows,i)}`)
         .join("\n");
     return { messages, text };
   }
