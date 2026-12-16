@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { rmSync, copyFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { RemoteAuthority } from "../server/dispatch/remoteAuthority.ts";
 import { heldHub } from "./fixtures/heldHub.ts";
 import { retireHub, retirementReceipt, verifyHubCheckpoint } from "../server/hubRecovery.ts";
 import { reserveServiceProfile, lockProfile } from "../server/registryWriter.ts";
@@ -19,9 +20,9 @@ afterEach(() => {
   root = undefined;
 });
 
-async function fixture() {
+async function fixture(legacy = false) {
   vi.stubEnv("AM_REGISTRY", undefined);
-  const w = await heldHub();
+  const w = await heldHub(legacy);
   root = w.root;
   const source = join(w.root, "source"),
     backup = join(w.root, "a"),
@@ -187,6 +188,121 @@ describe.skipIf(!DatabaseSync.prototype.deserialize)("operator rollback of a mou
     } finally {
       db.close();
     }
+  });
+  it("blocks outstanding dispatch, commands, actions and uncertain pickups independently", async () => {
+    const w = await fixture();
+    send(w);
+    w.handback();
+    const db = new DatabaseSync(w.owners);
+    try {
+      new RemoteAuthority(db, () => false);
+      db.prepare("ATTACH DATABASE ? AS devices").run(w.devices);
+      db.prepare("ATTACH DATABASE ? AS paired").run(w.graph);
+      db.prepare(
+        "INSERT INTO dispatch_operations VALUES('job','local',?,?,'codex','digest',NULL,'started',NULL,1)",
+      ).run(w.ws, w.tree);
+      await expect(w.retire()).rejects.toThrow(/dispatch first/);
+      db.exec(`UPDATE dispatch_operations SET state='released';
+        INSERT INTO devices.commands VALUES('cmd','phone','hub','chat','session','rev','send',NULL,1,'claimed',1)`);
+      await expect(w.retire()).rejects.toThrow(/in-flight/);
+      db.exec(`UPDATE devices.commands SET state='failed';
+        INSERT INTO devices.action_requests VALUES('req','hub','test','test','digest','running',1,NULL,1,NULL)`);
+      await expect(w.retire()).rejects.toThrow(/in-flight/);
+      db.exec("UPDATE devices.action_requests SET state='completed'");
+      for (const state of ["offered", "buffered", "uncertain"]) {
+        db.prepare("UPDATE paired.relay_peer_delivery SET state=? WHERE state<>'held'").run(state);
+        await expect(w.retire()).rejects.toThrow(/in-flight/);
+      }
+      db.exec("UPDATE paired.relay_peer_delivery SET state='picked-up' WHERE state<>'held'");
+      expect((await w.retire()).receipt.stage).toBe("retired");
+    } finally {
+      db.close();
+    }
+  });
+
+  it.each([
+    ["UPDATE ideas SET name='changed'", /changed workstream graph/],
+    ["UPDATE peer_wake_chains SET total_wakes=0", /Wake budget regressed/],
+  ] as const)("keeps the laptop sealed on a signed but incompatible graph, %s", async (sql, error) => {
+    const w = await fixture(true);
+    w.handback();
+    const db = new DatabaseSync(w.graph);
+    try {
+      db.exec(sql);
+    } finally {
+      db.close();
+    }
+    const { receipt } = await w.retire();
+    w.useLaptop();
+    expect(() => w.restore(receipt)).toThrow(error);
+    expect(() => reserveServiceProfile()).toThrow(/suspended/);
+    const source = new DatabaseSync(join(w.source, ".config/agent-manager/registry.db"));
+    try {
+      expect(() => source.exec("DELETE FROM peer_exchanges")).toThrow(/suspended/);
+      expect(source.prepare("SELECT total_wakes FROM peer_wake_chains").get()?.total_wakes).toBe(6);
+    } finally {
+      source.close();
+    }
+  });
+
+  it("retains legacy exchange IDs and local deliveries alongside queued relay history", async () => {
+    const w = await fixture(true);
+    const db = new DatabaseSync(w.graph);
+    const originals = db.prepare("SELECT id,message_id,status FROM peer_exchanges ORDER BY rowid").all();
+    expect(originals).toHaveLength(7);
+    try {
+      const mailbox = new PeerMailboxStore(db);
+      const relay = new HubPeerRelay(db, w.owners, w.devices, w.env.AM_HUB_LOCAL_ENROLLMENT);
+      mailbox.relay = relay;
+      mailbox.recordPassiveExchange(() => ({
+        workstreamId: w.ws,
+        relationship: "child",
+        linkId: null,
+        linkRevision: null,
+        fromIdeaId: w.idea,
+        toIdeaId: w.target,
+        fromAgentId: relay.localSender("codex-app:sender").id,
+        toAgentId: relay.target(w.target)!.id,
+        fromIdeaName: "Data checks",
+        toIdeaName: "Analysis",
+        text: "new",
+        noReply: true,
+        deliveryMode: "inbox_queued",
+        createdAt: 10,
+      }));
+    } finally {
+      db.close();
+    }
+    w.handback();
+    const { receipt } = await w.retire();
+    w.useLaptop();
+    expect(w.restore(receipt)).toMatchObject({ archived: 1, counts: [{ state: "queued", count: 1 }] });
+    const source = new DatabaseSync(join(w.source, ".config/agent-manager/registry.db"), { readOnly: true });
+    try {
+      expect(
+        source.prepare("SELECT id,message_id,status FROM peer_exchanges WHERE text='legacy' ORDER BY rowid").all(),
+      ).toEqual(originals);
+      expect(source.prepare("SELECT count(*) n FROM messages").get()?.n).toBe(6);
+      expect(source.prepare("SELECT message_id FROM peer_exchanges WHERE text='new'").get()?.message_id).toBeNull();
+    } finally {
+      source.close();
+    }
+  });
+
+  it("fails closed on a legacy one-way activation without a destination signing key", async () => {
+    const w = await fixture();
+    w.handback();
+    const db = new DatabaseSync(join(w.home, ".config/agent-manager/writer/decisions.db"));
+    try {
+      db.prepare("UPDATE incoming SET nonce=? WHERE id=?").run("b".repeat(64), w.id);
+      await expect(w.retire()).rejects.toThrow(/reversible activation/);
+      expect(db.prepare("SELECT state FROM incoming").get()?.state).toBe("activated");
+      expect(() => retirementReceipt(w.home, w.id)).toThrow();
+    } finally {
+      db.close();
+    }
+    w.useLaptop();
+    expect(() => reserveServiceProfile()).toThrow(/suspended/);
   });
   it("survives process loss either side of both commits", async () => {
     const w = await fixture();
