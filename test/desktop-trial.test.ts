@@ -79,3 +79,28 @@ it("uses the pinned inbox before any native write and refuses stale owners",asyn
   expect(send).toHaveBeenCalledOnce();
   expect(h.calls.every((m)=>m==="thread/read")).toBe(true);
 });
+
+it("never acknowledges a silent reply after the calling turn ends or changes",async()=>{
+  const h=source(), send=vi.fn(async()=>true);
+  const reply=(turn:string)=>replyToIdeaCommand(h.rpc,"chat",turn,{op:"status",key:"check"},{},()=>true,send);
+  expect(await reply("previous")).toBe(false);
+  appendFileSync(file,event("task_complete"));
+  expect(await reply("t")).toBe(false);
+  expect(send).not.toHaveBeenCalled();
+});
+it("checks wake capability before logging and rechecks the owner before a wake",async()=>{
+  const logMessage=vi.fn(m=>({...m,id:6}));
+  const ctx={agents:[{id:"a",source:"codex-app",app:{id:"chat"}}],
+    registry:{logMessage,message:()=>null},now:()=>1} as unknown as ActionContext;
+  const inbox=desktopInbox(()=>ctx);
+  expect(await inbox(owner,{},()=>true,true)).toBe(false);
+  expect(logMessage).not.toHaveBeenCalled();
+  appendFileSync(file,event("task_complete"));
+  const notice=vi.fn(async()=>{});
+  ctx.queueCodexNotice=notice;
+  let reads=0;
+  expect(await inbox(owner,{},()=>++reads<=2,true)).toBe(false);
+  expect(notice).not.toHaveBeenCalled();
+  expect(await inbox(owner,{},()=>true,true)).toBe(true);
+  expect(notice).toHaveBeenCalledWith("chat",6);
+});

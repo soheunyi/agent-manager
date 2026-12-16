@@ -138,7 +138,11 @@ export async function replyToIdeaCommand(rpc: Rpc, threadId: string, turnId: str
   offline?:()=>Promise<boolean>) {
   if (offline) {
     const {thread}=await rpc<{thread:{id:string;status:{type:string}}}>("thread/read",{threadId,includeTurns:false});
-    if(thread.id===threadId && thread.status.type==="notLoaded" && current()) return offline();
+    if(thread.id===threadId && thread.status.type==="notLoaded") {
+      const {activeDesktopTurn}=await import("./desktopTrial.ts");
+      if (!current() || activeDesktopTurn(threadId)!==turnId) return false;
+      return offline();
+    }
   }
   const turn = await readOwnerTurn(rpc, threadId, true) as { id?: string; status?: string } | null;
   if (!turn || turn.id !== turnId || !["inProgress", "completed"].includes(turn.status ?? "")) return false;
