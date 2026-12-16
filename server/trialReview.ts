@@ -9,6 +9,9 @@ import { fileURLToPath } from "node:url";
 import type { LocalMode } from "./registryWriter.ts";
 import type { ReviewBinding } from "./reviewRuntime.ts";
 
+// Only single-PR tickets prove completion. Group members can lose their ticket
+// on supersession, and the dispatch row keeps only 300 characters of the brief.
+// Never infer a complete group from the remaining ticket prefix matches.
 export function finishedReview(agent: string, label: string) {
   const match = /^review-pr-(\d+)-([0-9a-f]{16})$/.exec(label);
   if (!match) return false;

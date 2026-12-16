@@ -84,7 +84,7 @@ it("returns only the completed slot when full and drains after refresh", async (
   expect(h.w.promptAgent).toHaveBeenCalledTimes(3);
 });
 
-it.each(["draft","follow","reassigned","changed"])("protects a finished slot under pressure (%s)", async scenario => {
+it.each(["draft","follow","reassigned","changed","inbox","late"])("protects a finished slot under pressure (%s)", async scenario => {
   const h=setup();
   const a=h.queue("one");
   await h.drain();
@@ -95,6 +95,30 @@ it.each(["draft","follow","reassigned","changed"])("protects a finished slot und
   await vi.waitFor(()=>expect(h.get(a.attemptId).state).toBe("succeeded"));
   expect(h.w.resetPaneToShell).not.toHaveBeenCalled();
   const b=h.queue("fresh");
+  if (scenario==="inbox") {
+    const verify=h.w.runtime.verifyLocalInput.bind(h.w.runtime);
+    const id=h.get(a.attemptId).worker!.worker;
+    vi.spyOn(h.w.runtime,"verifyLocalInput").mockImplementationOnce(async (pane,row)=>{
+      await verify(pane,row);
+      h.w.registry.logMessage({from_agent_id:null,to_agent_id:id,text:"pending",sent_at:Date.now(),via:"am",outcome:"queued",error:null});
+    });
+    expect(await h.drain()).toBe(0);
+    expect(h.w.registry.inbox(id)).toHaveLength(1);
+    expect(h.w.occupants.has("p1")).toBe(true);
+    return;
+  }
+  if (scenario==="late") {
+    expect(await h.drain()).toBe(0);
+    expect(h.w.occupants.has("p1")).toBe(false);
+    await h.w.refresh();
+    h.cancel(b.attemptId);
+    const late=h.pool.local.submit(h.owner,"late",{idea:h.w.idea.id,label:"one",brief:"Continue",kind:"claude",followUp:a.attemptId});
+    await expect(h.drain()).rejects.toThrow("original worker binding unavailable");
+    expect(h.get(late.attemptId).state).toBe("queued");
+    expect(h.get(a.attemptId).result?.result).toBe("report");
+    expect(h.w.promptAgent).toHaveBeenCalledTimes(1);
+    return;
+  }
   if (scenario==="draft") h.w.screens.set("p1","──────\n❯ unsent text\n──────");
   if (scenario==="changed") h.w.occupants.get("p1")!.agent_session={value:"other"};
   if (scenario==="reassigned") h.w.registry.markDispatched(h.get(a.attemptId).worker!.worker,h.ws,"one","new",1234);
@@ -188,6 +212,8 @@ it("returns a reviewer only with the matching completed ticket and reviewer ID",
     expect(await h.drain()).toBe(0);
     expect(w.resetPaneToShell).not.toHaveBeenCalled();
     db.exec("update heads set state='done'");
+    db.exec("insert into heads values(17,'head','1234567890abcdef.17','done')");
+    expect(finishedReview(id,"review-pr-group-1234567890abcdef")).toBe(false);
     expect(finishedReview("other",label)).toBe(false);
     expect(finishedReview(id,label.replace("abcdef","bbbbbb"))).toBe(false);
     expect(finishedReview(id,label)).toBe(true);

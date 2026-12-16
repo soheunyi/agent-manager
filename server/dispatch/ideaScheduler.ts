@@ -215,6 +215,7 @@ export class IdeaScheduler {
     const eligible = (s: DispatchSlot) => {
       const id = s.agentId;
       if (!id || !s.sessionId || !isSlotAvailable(s) || excluded.has(s.pane) || s.accountKey === "second" ||
+          this.registry.inbox(id).length ||
           this.runtime.coordinator.reservations(ws).some(r => r.pane === s.pane || r.agentId === id)) return false;
       const row = rows.find(r => r.agent_id === id && r.closed_at == null);
       if (!row || !this.registry.dispatchedWorkers(ws).some(r => r.agent_id === id && r.closed_at == null &&
