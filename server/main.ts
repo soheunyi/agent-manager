@@ -461,6 +461,8 @@ async function refresh(): Promise<void> {
     peerEdgeCounts,
     ...(peerHeldExchanges.length > 0 ? { peerHeldExchanges } : {}),
   };
+  // A concurrent snapshot read must see the route even during pane inspection.
+  for (const ws of workstreams) ws.workerRouting = workerRouting(ws,next);
   snapshot = next;
   try {
     workerMetrics.refresh(next, poll);

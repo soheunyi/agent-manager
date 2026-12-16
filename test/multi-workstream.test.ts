@@ -234,3 +234,63 @@ it("executes one verified request in the added workstream and delivers only to i
     expect(issue).not.toHaveBeenCalled();
   } finally { await service.close(); }
 });
+
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { IdeaMap } from "../web/src/IdeaMap.tsx";
+import { PR_REVIEW_WORKSTREAM } from "../server/health.ts";
+
+it("admits an unregistered coordinator only when actually absent and excludes the review workstream",async()=>{
+  const {db,op,mode,b,member}=setup();
+  const empty={...member,coordinator:null,session:null,pane:null,ended:null};
+  expect(()=>op.extend(mode,empty,[b.owner])).toThrow();
+  db.prepare("UPDATE workstreams SET coordinator_id=NULL,name=? WHERE id=?").run(PR_REVIEW_WORKSTREAM,b.stream.id);
+  expect(()=>op.extend(mode,{...empty,project:PR_REVIEW_WORKSTREAM},[b.owner])).toThrow();
+  db.prepare("UPDATE workstreams SET name=? WHERE id=?").run(member.project,b.stream.id);
+  expect(op.extend(mode,empty,[b.owner]).members).toEqual([empty]);
+});
+
+it("renders the server header and per-Idea controls even with a parked coordinator",async()=>{
+  const h=setup();
+  const {b,snapshot,agents}=h;
+  h.op.extend(h.mode,h.member,[b.owner]);
+  const run=h.start();
+  run.poll();
+  const route=describeRouting(b.stream,snapshot,run.service);
+  const ws={...b.stream,workerRouting:route};
+  const card=(selectedNodeId:string)=>renderToStaticMarkup(createElement(IdeaMap,{
+    ws,members:agents,allAgents:agents,workstreams:[ws],ideas:snapshot.ideas!.filter(i=>i.workstreamId===ws.id),
+    selectedNodeId,onSelectNode:()=>{},rootFinding:null,now:100,flash:()=>{},renderOpen:()=>null,
+  }));
+  try {
+    const root=card(ws.id);
+    expect(root).toContain("Server dispatch · 1 eligible Idea");
+    expect(root).not.toMatch(/Start coordinator|Rotate coordinator|ask the coordinator/);
+    expect(card(b.owner.idea)).toContain("Request workers from this Idea chat.");
+    route.eligibleIdeas=[];
+    route.state="no-eligible-idea";
+    expect(card(b.owner.idea)).toContain("Direct worker requests are unavailable for this Idea.");
+  }finally{await run.close();}
+});
+
+it("alerts only the member Main when a queued attempt loses its owner",async()=>{
+  const h=setup();
+  const {a,b}=h;
+  h.op.extend(h.mode,h.member,[b.owner]);
+  h.source.exec("INSERT INTO threads VALUES('main2','Codex Desktop',0,'user')");
+  h.agents[3]!.app={id:"main2",model:null};
+  const run=h.start();
+  run.ctx.queueCodexNotice=undefined;
+  run.poll();
+  const {service}=run;
+  const target=service.owners.target(b.stream.id,"idea:"+b.owner.idea)!;
+  const job=service.scheduler.local.submit(target,"member",{idea:b.owner.idea,label:"member",brief:"Inspect fixture"});
+  h.registry.setAgentIdea(b.owner.agent,null,"user");
+  service.pump(b.stream.id);
+  await service.settle();
+  const notices=h.registry.inbox(b.stream.mainId);
+  expect(notices).toHaveLength(1);
+  expect(notices[0]!.text).toContain(job.attemptId);
+  expect(h.registry.inbox(a.stream.mainId)).toEqual([]);
+  await run.close();
+});
