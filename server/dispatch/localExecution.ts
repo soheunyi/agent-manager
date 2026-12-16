@@ -1,3 +1,5 @@
+import type { AccountKey } from "../codexWorkerAccounts/accounts.ts";
+import type { FreshQuota } from "../codexWorkerAccounts/fresh.ts";
 import type { Attempt, ExecutionStore, WorkerRef } from "../executionStore.ts";
 import type { DispatchCoordinator } from "./coordinator.ts";
 import { DispatchError, slotIdentity, type DispatchRequest, type DispatchSlot } from "./decide.ts";
@@ -42,10 +44,12 @@ function exclusions(db: ExecutionStore, live: DispatchSlot[], active: Attempt[])
 
 export class LocalExecution extends LocalAdmission {
   private readonly bind?: (agent:string, attempt:string, generation:number)=>void;
+  private readonly quota?: FreshQuota;
   private readonly ledger: ExecutionStore;
   private readonly coordinator: DispatchCoordinator;
-  constructor(store: ExecutionStore, coordinator: DispatchCoordinator, authority: LocalAuthority, bind?: LocalExecution["bind"]) {
+  constructor(store: ExecutionStore, coordinator: DispatchCoordinator, authority: LocalAuthority, bind?: LocalExecution["bind"], quota?: FreshQuota) {
     super(store, authority);
+    this.quota = quota;
     this.ledger = store;
     this.bind = bind;
     this.coordinator = coordinator;
@@ -87,8 +91,18 @@ export class LocalExecution extends LocalAdmission {
             hold("original " + (assignment.provider === "codex" ? "Codex " : "") + "worker binding unavailable");
           request.followUp = { pane: slot.pane, summary: result };
         }
-        return { ...input, request, ...(pinned && { warmWindowMs: Infinity }), local: {
-          excluded,
+        const reservations = this.quota ? this.coordinator.reservations(ws) : [];
+        if (reservations.some(r => r.accountKey && r.status === "failed_occupied" && r.attemptId === id))
+          throw new DispatchError(409, "local_deferred", "Unverified Codex launch still occupies its pane");
+        const counts = live.flatMap<AccountKey>(s => s.accountKey === "primary" || s.accountKey === "second" ? [s.accountKey] : []);
+        for (const r of reservations) {
+          if (r.accountKey && !live.some(s => s.pane === r.pane && s.accountKey)) counts.push(r.accountKey);
+        }
+        const quota = !previous && !followUp && this.quota
+          ? await this.quota(input.usage, counts)
+          : undefined;
+        return { ...input, usage: quota?.usage ?? input.usage, request, ...(pinned && { warmWindowMs: Infinity }), local: {
+          excluded, quota, attemptId: id,
           bind: agent => {
             const a = this.ledger.latestAssignment(agent);
             if (a?.attemptId !== id || a.state !== "starting" || !a.worker?.assignment) hold("stale assignment");
