@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { createDispatchRuntime } from "../server/dispatch.ts";
 import { expect, it, vi } from "vitest";
 import { WorkerLifecycle, type WorkerLifecycleIO } from "../server/workerLifecycle.ts";
@@ -309,4 +310,27 @@ it.each([false, true])("connects the runtime prompt acknowledgment to rapid comp
   await refresh();
   await vi.waitFor(() => expect(io.dispatch).toHaveBeenCalledOnce());
   expect(io.dispatch.mock.calls[0]![4].get("p1")).toContain("Result p1");
+});
+
+it.each(["gone", "stopped"])("retains warm worker identity if %s before prompt acknowledgment", async status => {
+  const { lifecycle, worker, observe, io } = setup(null);
+  const a = worker("a", "idle");
+  observe(0, a);
+  lifecycle.assigned(a.id);
+  const next = status === "gone" ? [] : [worker("a", "stopped")];
+  const seen = [observe(1, ...next), observe(1 + SETTLE_MS, ...next), observe(10000, ...next)];
+  expect(seen.flatMap(m => m.get("ws") ?? [])).toMatchObject([{ kind: "stopped", status, agentId: "a" }]);
+  await vi.waitFor(() => expect(io.dispatch).toHaveBeenCalledOnce());
+  expect(io.read).not.toHaveBeenCalled();
+});
+
+// Importing main starts the live service. Check the two composition points
+// statically alongside the runtime and delayed-recipient fixtures above.
+it("wires the raw refresh into observation and rechecks the recipient after waiting", () => {
+  const main = readFileSync(new URL("../server/main.ts", import.meta.url), "utf8");
+  expect(main).toContain("notifyCoordinators(next, now, rawHerdrAgents)");
+  expect(main).toContain("lifecycle.observe(s, now, raw)");
+  const send = main.slice(main.indexOf("async function sendWorkerNotice("), main.indexOf("async function alertMain("));
+  expect(send).toMatch(/await lifecycle\.repliesFor\(events\);\s*const current = lifecycle\.recipient\(wsId, orch\);\s*if \(!current\) return;/);
+  expect(send.indexOf("await promptAgent(")).toBeGreaterThan(send.indexOf("lifecycle.recipient("));
 });

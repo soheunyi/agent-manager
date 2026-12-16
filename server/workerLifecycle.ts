@@ -41,7 +41,10 @@ export class WorkerLifecycle {
 
   assigned(id: string): void {
     this.pending.delete(id);
-    this.memo.delete(id);
+    // Discard the old turn without losing the occupant. A pane can close
+    // during prompt delivery, before the next poll or acknowledgment.
+    const prior = this.memo.get(id);
+    if (prior) this.memo.set(id, { ...prior, status: "assigned", worked: false, told: true });
   }
 
   beforePrompt(a: AgentView, at: number) {
