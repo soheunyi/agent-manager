@@ -70,3 +70,8 @@ export async function claudePeer(socket:Socket,host:string) {
       claudeSession(host)?.id===identity.id;
   } catch {return false;}
 }
+
+export async function claudeRefusal(socket:Socket,thread:unknown,check=claudePeer) {
+  if (typeof thread==="string" && thread.startsWith("local_") && !await check(socket,thread))
+    return {status:403,body:{error:"Claude Desktop caller unavailable or unverified"}};
+}

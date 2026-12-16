@@ -4,6 +4,7 @@ import { constants, openSync, closeSync, fstatSync, readSync, realpathSync, read
 import { homedir } from "node:os";
 import { join } from "node:path";
 
+export const claudeConfig=()=>process.env.CLAUDE_CONFIG_DIR || join(homedir(),".claude");
 const uuid=/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 export const claudeHost=(id:string)=>id.startsWith("local_") && uuid.test(id.slice(6));
 
@@ -37,7 +38,7 @@ export function claudeSession(host:string,root=join(homedir(),"Library","Applica
         !uuid.test(record.cliSessionId) || typeof record.cwd!=="string" || !record.cwd.startsWith("/")) return null;
     const dir=record.cwd.replace(/[^a-zA-Z0-9]/g,"-");
     const id:string=record.cliSessionId;
-    return {id, path:join(homedir(),".claude","projects",dir,id+".jsonl")};
+    return {id, path:join(claudeConfig(),"projects",dir,id+".jsonl")};
   } catch { return null; }
 }
 
@@ -73,7 +74,7 @@ export function bashReceipt(path:string, session:string, command:string, marker:
 
 export function desktopProcess(pid:number,host:string,session:string) {
   try {
-    const path=join(homedir(),".claude","sessions",String(pid)+".json");
+    const path=join(claudeConfig(),"sessions",String(pid)+".json");
     const peer=JSON.parse(read(path,1024*1024));
     return peer.pid===pid && peer.hostSessionId===host && peer.sessionId===session &&
       peer.entrypoint==="claude-desktop" && peer.kind==="interactive";

@@ -18,6 +18,7 @@ let dir:string, meta:string, transcript:string;
 beforeEach(()=>{
   dir=realpathSync(mkdtempSync(join(tmpdir(),"claude-idea-")));
   vi.stubEnv("HOME",dir);
+  vi.stubEnv("CLAUDE_CONFIG_DIR",undefined);
   const d=join(dir,"Library/Application Support/Claude/claude-code-sessions/account/org");
   mkdirSync(d,{recursive:true});
   meta=join(d,threadId+".json");
@@ -114,4 +115,65 @@ it("blocks review and approval commands from Claude before issuing a challenge",
     const response=await requests.receive("token","Bearer token",{thread:threadId,raw:JSON.stringify(command)});
     expect(response.status).toBe(403);
   }
+});
+
+import { desktopProcess } from "../server/claudeIdea.ts";
+import { claudeRefusal } from "../server/claudePeer.ts";
+import { desktopCommands } from "../server/localTrial.ts";
+import { ideaDelivery } from "../server/ideaDelivery.ts";
+import { createServer } from "node:http";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { once } from "node:events";
+import { ideaScope } from "../server/executionStore.ts";
+
+it("reads both CLI proof and pid binding from the configured Claude directory",()=>{
+  const root=join(dir,"custom");
+  vi.stubEnv("CLAUDE_CONFIG_DIR",root);
+  mkdirSync(join(root,"sessions"),{recursive:true});
+  writeFileSync(join(root,"sessions/42.json"),JSON.stringify({pid:42,hostSessionId:threadId,
+    sessionId:sid,entrypoint:"claude-desktop",kind:"interactive"}));
+  expect(claudeSession(threadId)?.path).toBe(join(root,"projects/-project",sid+".jsonl"));
+  expect(desktopProcess(42,threadId,sid)).toBe(true);
+  expect(desktopProcess(42,threadId,"other")).toBe(false);
+});
+
+it("routes --claude with the Desktop host and refuses an unverified peer before admission",async()=>{
+  const requests:unknown[]=[];
+  const server=createServer(async(req,res)=>{
+    let data="";
+    for await(const chunk of req)data+=chunk;
+    const body=JSON.parse(data);
+    requests.push(body);
+    const refusal=await claudeRefusal(req.socket,body.thread,async()=>false);
+    res.writeHead(refusal?.status??500).end(JSON.stringify(refusal?.body));
+  });
+  server.listen(0,"127.0.0.1");
+  try {
+    await once(server,"listening");
+    const address=server.address();
+    if(!address || typeof address==="string")throw Error();
+    mkdirSync(join(dir,".config/agent-manager"),{recursive:true});
+    writeFileSync(join(dir,".config/agent-manager/token"),"fixture");
+    const invoke=(id:string)=>promisify(execFile)("python3",["-I","-B","plugin/skills/agent-manager/idea_request.py","--claude",raw],
+      {env:{HOME:dir,PATH:process.env.PATH,CLAUDE_CODE_HOST_SESSION_ID:id,AM_PORT:String(address.port)}});
+    await expect(invoke("other")).rejects.toThrow("Request not sent");
+    await expect(invoke(threadId)).rejects.toThrow("HTTP 403");
+    expect(requests).toEqual([{thread:threadId,raw}]);
+  }finally{server.close();}
+});
+
+it("keeps command replies silent and sends a single notice for completed work",async()=>{
+  const logMessage=vi.fn(m=>({...m,id:5})),sendClaudeNotice=vi.fn(async()=>sid);
+  const to={id:"a",key:"claude-app:"+threadId,kind:"claude",source:"claude-app",app:{id:threadId,cliSessionId:sid}};
+  const commands=desktopCommands(()=>({agents:[to],registry:{logMessage},sendClaudeNotice,now:()=>1} as unknown as ActionContext));
+  expect(await commands.reply({binding:owner,raw,turnId:"t",itemId:"i"},{state:"queued"},()=>true)).toBe(true);
+  expect(sendClaudeNotice).not.toHaveBeenCalled();
+  const delivery=ideaDelivery({current:()=>owner,inbox:commands.inbox});
+  const scope=ideaScope(owner.idea);
+  const report:Parameters<typeof delivery.send>[1]={batch:null,cancelled:[],abandonedAfterStart:[],results:[{workstream:"w",scope,
+    seq:1,taskId:"t",kind:"attempt-result",createdAt:1,state:"claimed",receiptId:"r",attemptId:"att",payload:{digest:"digest",status:"succeeded",result:"sample"}}]};
+  expect(await delivery.send({...owner,scope},report)).toBe(true);
+  expect(logMessage).toHaveBeenCalledTimes(2);
+  expect(sendClaudeNotice).toHaveBeenCalledOnce();
 });
