@@ -765,6 +765,7 @@ export class DispatchRuntime {
         this.notices.assigned(agent.id);
         if (!input.followUp || agent.ideaId !== input.ideaId) this.summariesByAgent.delete(agent.id);
         dr.markDispatched(agent.id, input.workstreamId, input.label, input.task ?? input.label, now);
+        input.bindLocal?.(agent.id);
         try {
           this.deps.onAssignment?.(agent, input.workstreamId, input.ideaId, now);
         } catch {

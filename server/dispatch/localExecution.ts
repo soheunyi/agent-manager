@@ -41,11 +41,13 @@ function exclusions(db: ExecutionStore, live: DispatchSlot[], active: Attempt[])
 }
 
 export class LocalExecution extends LocalAdmission {
+  private readonly bind?: (agent:string, attempt:string, generation:number)=>void;
   private readonly ledger: ExecutionStore;
   private readonly coordinator: DispatchCoordinator;
-  constructor(store: ExecutionStore, coordinator: DispatchCoordinator, authority: LocalAuthority) {
+  constructor(store: ExecutionStore, coordinator: DispatchCoordinator, authority: LocalAuthority, bind?: LocalExecution["bind"]) {
     super(store, authority);
     this.ledger = store;
+    this.bind = bind;
     this.coordinator = coordinator;
   }
 
@@ -77,7 +79,12 @@ export class LocalExecution extends LocalAdmission {
           request.followUp = { pane: slot.pane, summary: result };
         }
         return { ...input, request, local: {
-          excluded, attemptId: id,
+          excluded,
+          bind: agent => {
+            const a = this.ledger.latestAssignment(agent);
+            if (a?.attemptId !== id || a.state !== "starting" || !a.worker?.assignment) hold("stale assignment");
+            this.bind?.(agent,id,a.worker.assignment.generation);
+          },
           check: () => { this.check(ws, id); },
           decision: decision => {
             if (pinned && (decision.action !== "reuse-chat" || decision.pane !== pinned.pane || decision.kind !== pinned.provider))

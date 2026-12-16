@@ -19,6 +19,22 @@ export interface PoolAuthority {
   live(): Promise<HerdrAgent[]>;
 }
 
+// The execution ledger owns starts. This is only the identity of the
+// current dispatch row. Even an identical legacy reassignment unbinds it.
+export function initializeDispatchBindings(registry: Registry) {
+  registry.getDatabase().exec(`
+    CREATE TABLE IF NOT EXISTS local_dispatch_binding(
+      agent TEXT PRIMARY KEY, attempt TEXT NOT NULL, generation INTEGER NOT NULL
+    ) STRICT;
+    CREATE TRIGGER IF NOT EXISTS unbind_dispatch_update AFTER UPDATE ON dispatch_workers
+      BEGIN DELETE FROM local_dispatch_binding WHERE agent IN (OLD.agent_id,NEW.agent_id); END;
+    CREATE TRIGGER IF NOT EXISTS unbind_dispatch_delete AFTER DELETE ON dispatch_workers
+      BEGIN DELETE FROM local_dispatch_binding WHERE agent=OLD.agent_id; END;
+    CREATE TRIGGER IF NOT EXISTS unbind_dispatch_insert AFTER INSERT ON dispatch_workers
+      BEGIN DELETE FROM local_dispatch_binding WHERE agent=NEW.agent_id; END;
+  `);
+}
+
 export class IdeaScheduler {
   readonly local: LocalExecution;
   private readonly store: ExecutionStore;
@@ -30,6 +46,10 @@ export class IdeaScheduler {
 
   constructor(store: ExecutionStore, registry: Registry, runtime: DispatchRuntime, policy: PoolAuthority) {
     if (!policy.machine.trim() || runtime.sharedPool) throw new Error("Not an isolated local pool");
+    initializeDispatchBindings(registry);
+    const db = registry.getDatabase();
+    const bound = db.prepare("SELECT 1 FROM local_dispatch_binding WHERE agent=? AND attempt=? AND generation=?");
+    const bind = db.prepare("INSERT INTO local_dispatch_binding VALUES(?,?,?)");
     this.store = store;
     this.registry = registry;
     this.runtime = runtime;
@@ -42,11 +62,11 @@ export class IdeaScheduler {
         // The same Idea may have reused the session through legacy dispatch.
         // Before assignment check the previous attempt, before input the new one.
         const last = store.latestAssignment(agent);
-        const row = registry.dispatchedWorkers(owner.workstream).find(r => r.agent_id === agent && r.closed_at == null);
-        if (last && (!row || !row.task?.endsWith("\n[" + last.attemptId + "]"))) return null;
+        if (last && (!last.worker?.assignment || !bound.get(agent,last.attemptId,last.worker.assignment.generation)))
+          return null;
         return placement;
       },
-    });
+    }, (agent,attempt,generation) => { bind.run(agent,attempt,generation); });
   }
 
   // A Codex daemon can echo another pane's ID. Accept only positively

@@ -230,6 +230,7 @@ export interface VerifyOccupantInput {
 }
 
 export interface AssignWorkerInput {
+  bindLocal?(agent: string): void;
   paneId: string;
   agentId?: string | null;
   sessionId?: string | null;
@@ -342,7 +343,7 @@ export function workerNameForLabel(label: string, paneId: string): string {
 
 /** Server-only hooks. Never copied out of a request or into the volatile queue. */
 export interface LocalStart {
-  attemptId?: string;
+  bind?(agent: string): void;
   excluded: ReadonlySet<string>;
   check(): void;
   decision(decision: DispatchDecision): void;

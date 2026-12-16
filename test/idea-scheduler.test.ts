@@ -417,3 +417,21 @@ it("waits if legacy dispatch gave the same worker another task in the same Idea"
   expect(h.get(follow.attemptId).state).toBe("queued");
   expect(h.w.promptAgent).toHaveBeenCalledOnce();
 });
+
+it("refuses a legacy reassignment that copies the visible task suffix",async()=>{
+  const h=setup();
+  const first=h.queue("one");
+  await h.drain();
+  await h.poll();
+  h.finish(first.attemptId);
+  await h.poll();
+  await h.poll();
+  await vi.waitFor(()=>expect(h.get(first.attemptId).state).toBe("succeeded"));
+  const follow=h.pool.local.submit(h.owner,"follow",{idea:h.w.idea.id,label:"follow",brief:"Continue",kind:"claude",followUp:first.attemptId});
+  const worker=h.get(first.attemptId).worker!.worker;
+  const row=h.w.registry.dispatchedWorkers(h.ws).find(r=>r.agent_id===worker)!;
+  h.w.registry.markDispatched(worker,h.ws,row.label,"Intervening job\n["+first.attemptId+"]",row.last_task_at);
+  await expect(h.drain()).rejects.toThrow("worker not verified");
+  expect(h.get(follow.attemptId).state).toBe("queued");
+  expect(h.w.promptAgent).toHaveBeenCalledOnce();
+});
