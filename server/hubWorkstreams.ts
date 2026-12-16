@@ -240,6 +240,7 @@ export function openWorkstreams(profile: DatabaseSync, local: DatabaseSync, stor
     const mailbox = new PeerMailboxStore(graph);
     mailbox.relay = relay;
     return {
+      graph,
       mailbox,
       relay,
       close() {

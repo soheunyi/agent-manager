@@ -96,11 +96,12 @@ export function installDirectory(db: DatabaseSync, input: Generation,
 
 // Reading a historical ID never proves presence. Check the current receipt,
 // enrollment and every identity field under the caller's device-store lock.
-export function currentDirectoryAgent(db: DatabaseSync, machine: string, pane: string) {
+export function currentDirectoryAgent(db: DatabaseSync, machine: string, pane: string, schema: "main" | "peer_devices" = "main") {
   if (!db.isTransaction) throw new Error("Expected device transaction");
+  const source = schema === "main" ? "main" : "peer_devices";
   const row = db.prepare(`SELECT d.digest,d.agents,d.received,m.enrollment,c.fingerprint
-    FROM main.devices d JOIN main.directory_machines m USING(machine)
-    JOIN main.directory_hub_report_cursors c ON c.machine=d.machine
+    FROM ${source}.devices d JOIN ${source}.directory_machines m USING(machine)
+    JOIN ${source}.directory_hub_report_cursors c ON c.machine=d.machine
       AND c.enrollment=m.enrollment AND c.received=d.received WHERE d.machine=?`).get(machine);
   if (typeof row?.digest !== "string" || enrollmentKey(row.digest) !== row.enrollment ||
       typeof row.agents !== "string" || typeof row.received !== "number") return;
@@ -112,5 +113,5 @@ export function currentDirectoryAgent(db: DatabaseSync, machine: string, pane: s
   if (reportFingerprint(agents) !== row.fingerprint) return;
   const matches = agents.filter(agent => agent.pane === pane);
   if (matches.length !== 1) return;
-  return matchReportIdentity(db, machine, matches[0]!, true);
+  return matchReportIdentity(db, machine, matches[0]!, true, schema);
 }

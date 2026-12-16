@@ -119,8 +119,8 @@ const relayThread = "t.thread_source = 'agent_created_thread' AND t.source = 'vs
 const topLevel = "NOT EXISTS (SELECT 1 FROM thread_spawn_edges e WHERE e.child_thread_id = t.id)";
 const desktopOrigin = `t.originator IN (${CODEX_APP_ORIGINATORS.map(() => "?").join(",")})`;
 
-export function isCodexRelayThread(id: string) {
-  const db = new DatabaseSync(CODEX_STATE_DB, { readOnly: true });
+export function isCodexRelayThread(id: string, dbPath = CODEX_STATE_DB) {
+  const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
     return db.prepare(`SELECT 1 FROM threads t WHERE t.id = ? AND t.archived = 0
       AND ${desktopOrigin} AND ${relayThread} AND ${topLevel} LIMIT 2`).all(id, ...CODEX_APP_ORIGINATORS).length === 1;

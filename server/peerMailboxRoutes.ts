@@ -12,11 +12,13 @@ import type http from "node:http";
 import type { PeerEdgeMarkReadRequest, PeerExchangeContinueRequest, PeerSendRequest } from "../shared/types.ts";
 import type { ActionContext } from "./actions.ts";
 import { continuePeerExchangeAction, peerSendWithWakeAction } from "./peerMailboxActions.ts";
+import { sendPaired, type MountedMailbox } from "./pairedSend.ts";
 import { RegistryError } from "./registry.ts";
 
 const UUID = "[0-9a-f-]{36}";
 
 export interface PeerMailboxRouteContext {
+  paired?: MountedMailbox;
   actionContext: () => ActionContext;
   refresh: () => Promise<void>;
   sendJson: (res: http.ServerResponse, status: number, body: unknown) => void;
@@ -74,8 +76,6 @@ export async function handlePeerMailboxRoute(
   if (!isPeerSend && !edgeMatch && !wsEdgesMatch && !continueMatch) return false;
 
   try {
-    const act = ctx.actionContext();
-
     // --- Peer-send (M5b passive wake:false & M5c auto-wake wake:true with 6-wake breaker) ---
     if (isPeerSend) {
       if (method !== "POST") {
@@ -83,12 +83,14 @@ export async function handlePeerMailboxRoute(
         return true;
       }
       const body = (await readJsonBody(req, ctx, true)) as Partial<PeerSendRequest>;
-      const out = await peerSendWithWakeAction(act, body);
+      const act = ctx.actionContext();
+      const out = ctx.paired ? sendPaired(ctx.paired, act, body) : await peerSendWithWakeAction(act, body);
       await ctx.refresh();
       ctx.sendJson(res, 202, out);
       return true;
     }
 
+    const act = ctx.actionContext();
     // --- Authenticated human Continue for a held M5c auto-wake exchange ---
     if (continueMatch) {
       if (method !== "POST") {

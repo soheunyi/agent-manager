@@ -25,10 +25,26 @@ export function createPairedHistory(db: DatabaseSync, schema: "main" | "paired")
     sender TEXT NOT NULL REFERENCES agents(id), sender_key TEXT NOT NULL,
     idea TEXT NOT NULL, recipient TEXT NOT NULL, binding TEXT NOT NULL,
     enrollment TEXT NOT NULL
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS ${schema}.hub_relay_senders(
+    exchange TEXT PRIMARY KEY REFERENCES hub_relay_origins(exchange), binding TEXT NOT NULL,
+    sender TEXT NOT NULL REFERENCES agents(id), enrollment TEXT NOT NULL
   ) STRICT`);
 }
 
 export function checkPairedBindings(db: DatabaseSync) {
+  if (table(db,"hub_relay_senders") && db.prepare("SELECT 1 FROM main.hub_relay_senders").get() &&
+      db.prepare(`SELECT 1 FROM main.hub_relay_senders s
+        JOIN main.hub_relay_origins h ON h.exchange=s.exchange
+        JOIN main.peer_exchanges e ON e.id=s.exchange
+        LEFT JOIN peer_owners.relay_chat_links c ON c.binding=s.binding
+        LEFT JOIN peer_owners.transfers t ON t.id=s.binding
+        LEFT JOIN peer_owners.relay_confirmation_devices p ON p.transfer_id=s.binding
+        LEFT JOIN peer_owners.relay_checkpoints r ON r.transfer_id=s.binding
+        WHERE c.idea IS NOT e.from_idea_id OR c.machine IS NOT 'hub' OR h.sender_key IS NOT 'machine:hub:'||c.pane
+          OR t.state IS NOT 'accepted' OR t.worktree IS NOT c.worktree OR t.destination IS NOT c.machine
+          OR p.enrollment IS NOT s.enrollment OR r.confirmed_at IS NULL OR r.challenge IS NULL`).get())
+    throw new Error("Missing paired sender history");
   if (
     db
       .prepare(
@@ -59,6 +75,17 @@ export function rememberRoute(db: DatabaseSync, id: string, chat: RelayChat) {
       .run(chat.binding, id, chat.idea, recipient).changes !== 1
   )
     throw new Error("Cannot identify paired peer origin");
+  if (table(db,"workstream_binding")) {
+    const sender = db.prepare(`SELECT e.from_agent_id,c.binding FROM main.peer_exchanges e
+      JOIN peer_owners.active_relay_chats c ON c.idea=e.from_idea_id
+      WHERE e.id=? AND c.machine='hub' AND c.binding NOT GLOB 'initial-*'`).get(id);
+    if (sender && db.prepare(`INSERT INTO main.hub_relay_senders
+       SELECT ?,transfer_id,?,enrollment FROM peer_owners.relay_confirmation_devices WHERE transfer_id=?`)
+       .run(id,sender.from_agent_id!,sender.binding!).changes !== 1)
+      throw new Error("Missing paired sender binding");
+    if (!sender && db.prepare("SELECT 1 FROM main.hub_relay_origins WHERE exchange=? AND sender_key GLOB 'machine:hub:*'").get(id))
+      throw new Error("Missing paired sender binding");
+  }
 }
 
 export function releaseRoute(db: DatabaseSync, id: string) {
@@ -70,7 +97,11 @@ export function releaseRoute(db: DatabaseSync, id: string) {
       .prepare(
         `UPDATE main.hub_relay_origins AS h SET message=(
         SELECT message_id FROM main.peer_exchanges WHERE id=h.exchange)
-      WHERE h.exchange=? AND h.message IS NULL AND EXISTS (
+      WHERE h.exchange=? AND h.message IS NULL AND NOT EXISTS (
+        SELECT 1 FROM main.hub_relay_senders s JOIN main.peer_exchanges e ON s.exchange=e.id
+        LEFT JOIN peer_owners.active_relay_chats c ON c.idea=e.from_idea_id
+        WHERE s.exchange=h.exchange AND c.binding IS NOT s.binding
+      ) AND EXISTS (
         SELECT 1 FROM main.peer_exchanges e JOIN main.relay_peer_delivery q ON q.id=e.id
         JOIN peer_owners.active_relay_chats c ON c.idea=e.to_idea_id
         WHERE e.id=h.exchange AND e.status='released' AND e.message_id IS NOT NULL
@@ -83,6 +114,14 @@ export function releaseRoute(db: DatabaseSync, id: string) {
 
 export function checkPairedMessages(db: DatabaseSync) {
   const relay = table(db, "hub_relay_origins");
+  if (table(db, "hub_relay_senders") && db.prepare(`SELECT 1 FROM main.hub_relay_senders s
+    LEFT JOIN main.hub_relay_origins h ON h.exchange=s.exchange
+    WHERE h.sender IS NOT s.sender OR h.sender_key NOT GLOB 'machine:hub:codex-app:*'`).get())
+    throw new Error("Invalid paired sender history");
+  if (relay && table(db,"workstream_binding") && table(db,"hub_relay_senders") &&
+      db.prepare(`SELECT 1 FROM main.hub_relay_origins h LEFT JOIN main.hub_relay_senders s ON s.exchange=h.exchange
+        WHERE h.sender_key GLOB 'machine:hub:*' AND s.exchange IS NULL`).get())
+    throw new Error("Missing paired sender history");
   // The legacy side keeps its original same-host constraints. Require exactly
   // one explanation for each message, even when numeric IDs collide.
   const legacy = db

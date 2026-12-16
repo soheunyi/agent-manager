@@ -64,10 +64,11 @@ export function validateGeneration(db: DatabaseSync) {
         typeof extra.secondary_sha !== "string" || !/^[a-f0-9]{64}$/.test(extra.secondary_sha) ||
         extra.primary_sha === extra.secondary_sha) throw new Error("Invalid paired origin");
     supplement = { machine: extra.machine, primary: extra.primary_sha, secondary: extra.secondary_sha };
+    const hasSenders = db.prepare("SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name='hub_relay_senders'").get();
     if (db.prepare(`SELECT 1 FROM hub_origin_agents x JOIN agents a ON x.agent_id=a.id
         WHERE x.machine<>a.machine OR x.machine NOT IN (?,?)`).get(row.local,extra.machine) ||
         (row.generation === 0 && db.prepare(`SELECT 1 FROM agents a LEFT JOIN hub_origin_agents x ON x.agent_id=a.id
-        WHERE x.agent_id IS NULL`).get()))
+        WHERE x.agent_id IS NULL ${hasSenders ? "AND NOT EXISTS (SELECT 1 FROM hub_relay_senders WHERE sender=a.id)" : ""}`).get()))
       throw new Error("Paired identity or message mismatch");
     checkPairedMessages(db);
   }

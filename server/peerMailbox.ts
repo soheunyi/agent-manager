@@ -415,12 +415,14 @@ export class PeerMailboxStore {
    * writes both the `messages` row (`via = 'peer-mailbox'`, `outcome = 'queued'`) and the
    * `peer_exchanges` row in a single SQLite transaction. Never creates or resets a wake chain.
    */
-  recordPassiveExchange(input: RecordPeerExchangeInput): { exchange: PeerExchangeRow; message: MessageRow | null } {
-    const edgeKey = canonicalEdgeKey(input.fromIdeaId, input.toIdeaId);
-    const id = crypto.randomUUID();
-    const idem = input.idempotencyKey ?? null;
+  recordPassiveExchange(resolve: RecordPeerExchangeInput | (() => RecordPeerExchangeInput)): { exchange: PeerExchangeRow; message: MessageRow | null } {
     this.db.exec("begin immediate");
     try {
+      // A mounted graph resolves both identities under the same lock, including replays.
+      const input = typeof resolve === "function" ? resolve() : resolve;
+      const edgeKey = canonicalEdgeKey(input.fromIdeaId, input.toIdeaId);
+      const id = crypto.randomUUID();
+      const idem = input.idempotencyKey ?? null;
       if (idem) {
         const existing = this.db
           .prepare("select * from peer_exchanges where workstream_id = ? and idempotency_key = ?")
@@ -514,11 +516,13 @@ export class PeerMailboxStore {
    * - If `wake_count >= wake_limit` (7th+): increments `paused_revision`, writes ZERO rows to `messages`
    *   (invisible to normal inbox pickup while held), and records `status = 'held'`.
    */
-  reserveAutoWakeOrHold(input: ReserveAutoWakeInput): ReserveAutoWakeResult {
-    const edgeKey = canonicalEdgeKey(input.fromIdeaId, input.toIdeaId);
-    const id = crypto.randomUUID();
+  reserveAutoWakeOrHold(resolve: ReserveAutoWakeInput | (() => ReserveAutoWakeInput)): ReserveAutoWakeResult {
     this.db.exec("begin immediate");
     try {
+      // A mounted graph resolves both identities under the same lock, including replays.
+      const input = typeof resolve === "function" ? resolve() : resolve;
+      const edgeKey = canonicalEdgeKey(input.fromIdeaId, input.toIdeaId);
+      const id = crypto.randomUUID();
       // 1. Per-send idempotency check inside BEGIN IMMEDIATE.
       const existing = this.db
         .prepare("select * from peer_exchanges where workstream_id = ? and idempotency_key = ?")
