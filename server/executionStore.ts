@@ -1,4 +1,4 @@
-// Standalone, durable execution ledger. Nothing imports this file yet.
+// Durable execution ledger for local attempts.
 //
 // It models: task dedupe, attempts (queue, start, unknown, recovery), results
 // with outbox receipts written in one transaction, and a delivery claim before
@@ -326,6 +326,14 @@ export class ExecutionStore {
   getAttempt(attemptId: string): Attempt | null { return this.attemptRow(attemptId); }
   listAttempts(taskId: string): Attempt[] {
     return this.db.prepare("SELECT attempt_id FROM attempts WHERE task_id=? ORDER BY number").all(taskId).map(r => this.attemptRow(String(q(r)!.attempt_id))!);
+  }
+
+  // rowid is the insertion order even when multiple admissions share a timestamp.
+  // Never rebuild the queue from dispatch_workers (which only tracks pane occupancy).
+  openAttempts(workstream: string): Attempt[] {
+    return this.db.prepare(`SELECT a.attempt_id FROM attempts a JOIN tasks t ON t.task_id=a.task_id
+      WHERE t.workstream=? AND a.state IN ('queued','starting','running','unknown') ORDER BY a.rowid`)
+      .all(text(workstream, "workstream")).map(r => this.attemptRow(String(r.attempt_id))!);
   }
 
   // ----- recovery ---------------------------------------------------------
