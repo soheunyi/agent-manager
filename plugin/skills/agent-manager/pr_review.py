@@ -333,6 +333,14 @@ def manager(path, payload=None):
 
 
 def idea(actor, op, **fields):
+    if isinstance(actor, _ReviewRuntime):
+        if op not in ("health", "list", "dispatch", "review-delivery"):
+            raise ValueError("unsupported server review operation")
+        result = actor.request(op, **fields)
+        if op in ("health", "list") and (result["workstream"].get("id") != actor.workstream
+                                         or result["workstream"].get("name") != "Agent Manager"):
+            raise ValueError("review workstream changed")
+        return result
     return manager("idea", dict(actor=actor, op=op, **fields))
 
 
@@ -399,6 +407,80 @@ def ledger():
                     revision integer not null default 1, primary key(repo, pr));
             """)
             yield db
+
+
+# The ledger and its flock cover this entire repository. Each (pr, sha)
+# already has one row and each ticket is unique. Transfer the writer of all
+# those rows together, without copying, resetting or replaying any claim.
+# This is an internal scheduling fence, not caller authentication. No CLI,
+# environment flag or actor string selects a server writer.
+class _ReviewRuntime:
+    def __init__(self, instance, workstream, generation, request):
+        self.instance = instance
+        self.workstream = workstream
+        self.generation = generation
+        self.request = request
+
+
+def _binding(instance, workstream, generation):
+    if (not all(isinstance(x, str) and x.strip() and x == x.strip() and "\0" not in x
+                for x in (instance, workstream))
+            or type(generation) is not int or not 0 <= generation < 2**63):
+        raise ValueError("invalid review writer binding")
+    return instance, workstream, generation
+
+
+def _review_writer(db):
+    # Old profiles have no table. Once introduced, an empty or inconsistent
+    # table is an error, not permission to revert to coordinator dispatch.
+    if not db.execute("select 1 from sqlite_master where name='review_writer' collate nocase").fetchone():
+        return "coordinator", None, None, 0
+    rows = db.execute("select repo, mode, instance, workstream, generation from review_writer").fetchall()
+    if len(rows) != 1:
+        raise ValueError("missing or ambiguous review writer")
+    repo, mode, instance, workstream, generation = rows[0]
+    binding = _binding(instance, workstream, generation)
+    if repo != REPO or generation == 0 or mode not in ("coordinator", "server"):
+        raise ValueError("invalid review writer")
+    return (mode, *binding)
+
+
+def _transfer_review_writer(instance, workstream, expected_generation, target):
+    """Trusted stopped-profile migration only, after upgrading every helper."""
+    binding = _binding(instance, workstream, expected_generation)
+    with ledger() as db:
+        mode, previous, scope, generation = _review_writer(db)
+        if (expected_generation != generation or target not in ("server", "coordinator")
+                or mode == target or generation and binding != (previous, scope, generation)):
+            raise ValueError("stale or conflicting review writer transfer")
+        db.execute("begin immediate")
+        try:
+            db.execute("""create table if not exists review_writer(
+                repo text primary key, mode text not null, instance text not null,
+                workstream text not null, generation integer not null)""")
+            db.execute("insert or replace into review_writer values(?,?,?,?,?)",
+                       (REPO, target, instance, workstream, generation + 1))
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        return generation + 1
+
+
+def _require_writer(db, actor):
+    mode, instance, scope, generation = _review_writer(db)
+    if isinstance(actor, _ReviewRuntime):
+        if mode == "server" and _binding(actor.instance, actor.workstream, actor.generation) == (instance, scope, generation):
+            return
+    elif mode == "coordinator":
+        return
+    raise ValueError("inactive review writer")
+
+
+def reconcile_server_reviews(instance, workstream, generation, request):
+    """Internal adapter for the authenticated server. Reuse the exact wake policy."""
+    with ledger() as db:
+        wake(db, _ReviewRuntime(instance, workstream, generation, request))
 
 
 def bind_root_receipts(db, ws_id, pr=None):
@@ -593,7 +675,8 @@ def remember(db, job, comment):
     db.execute("update heads set state='done', body=null where pr=? and sha=?", (pr, sha))
 
 
-def publish(db, job, *, finishing=False):
+def publish(db, job, *, finishing=False, actor=None):
+    _require_writer(db, actor)
     pr, sha = job["pr"], job["sha"]
     comment = posted(pr, sha)
     if comment:
@@ -848,6 +931,7 @@ def group(db, actor, jobs):
 
 
 def reserve(db, actor, items):
+    _require_writer(db, actor)
     # Keep separate claims so a lost, rejected or late verdict affects only its own head.
     token = secrets.token_hex(8)
     claims = []
@@ -983,7 +1067,8 @@ def is_reviewer(db, pr, agent):
             db.execute("select 1 from reviewers where pr=? and agent=?", (pr, agent["id"])).fetchone())
 
 
-def deliver(db, actor, node, recipient, key, text, url=None):
+def deliver(db, actor, node, recipient, key, text, url=None, *, report=None):
+    _require_writer(db, actor)
     previous = db.execute("select * from deliveries where key=?", (key,)).fetchone()
     if previous and previous["state"] == "done":
         return True
@@ -992,7 +1077,10 @@ def deliver(db, actor, node, recipient, key, text, url=None):
         return False
     db.execute("insert or ignore into deliveries values(?,?,'sending')", (key, recipient))
     checked = db.execute("select through_ms from reconciled where key=?", (key,)).fetchone()
-    response = idea(actor, "review-delivery", idea=node, agent=recipient, reviewKey=key, reviewUrl=url,
+    # The server must make the whole report available to the implementer
+    # before acknowledging a fix, including workers without GitHub access.
+    extra = {"reviewReport": report} if isinstance(actor, _ReviewRuntime) and report is not None else {}
+    response = idea(actor, "review-delivery", idea=node, agent=recipient, reviewKey=key, reviewUrl=url, **extra,
                     text=text, probe=bool(previous), reconciledThrough=checked[0] if checked else 0)
     if response["status"] == "delivered":
         db.execute("update deliveries set state='done' where key=?", (key,))
@@ -1086,6 +1174,7 @@ def confirm_legacy(db, number, sha, note):
 
 
 def batch(db, actor, numbers, approvals, note, urgent=False):
+    _require_writer(db, actor)
     check_account()
     if not numbers or len(set(numbers)) != len(numbers) or (urgent and len(numbers) != 1):
         raise ValueError("select distinct PRs and only one for urgent handoff")
@@ -1157,6 +1246,7 @@ def escalate(db, actor, hold):
 
 
 def route(db, actor, review, live_sha=None):
+    _require_writer(db, actor)
     pr, sha = review["pr"], review["sha"]
     prefix = f"PR #{pr} reviewed at {sha}\n{review['url']}"
     if not review["result"]:
@@ -1208,6 +1298,8 @@ def route(db, actor, review, live_sha=None):
             print(f"{prefix}: resolve the {target_desc}", file=sys.stderr)
             return
         disposition = "No findings." if clean else "Actionable findings. The coordinator handles the fix assignment."
+        if not clean and isinstance(actor, _ReviewRuntime):
+            disposition = "Actionable findings. The server routes the fix to the implementation owner."
         if superseded and not clean:
             disposition = "Historical findings on an earlier revision. Check the current head before acting."
         if hold:
@@ -1235,7 +1327,7 @@ def route(db, actor, review, live_sha=None):
         if (fresh.get("state") != "open" or (fresh.get("user") or {}).get("login") != OWNER
                 or (fresh.get("head") or {}).get("sha") != sha or (deferred and not eligible(db, fresh))):
             return
-        if not deliver(db, actor, node, target["id"], fix_key, task, review["url"]):
+        if not deliver(db, actor, node, target["id"], fix_key, task, review["url"], report=report):
             return
     if clean or superseded or not outstanding(fix_key):
         db.execute("update reviews set routed=1 where pr=? and sha=?", (pr, sha))
@@ -1250,8 +1342,10 @@ def collect_pr_error(failures, pr, sha):
 
 
 def wake(db, actor, requested=None, groups=()):
+    _require_writer(db, actor)
     health = idea(actor, "health")
-    print(json.dumps(health, separators=(",", ":")))
+    if not isinstance(actor, _ReviewRuntime):
+        print(json.dumps(health, separators=(",", ":")))
     if health["workstream"]["name"] != "Agent Manager":
         if requested:
             raise ValueError("request this review in the Agent Manager workstream")
@@ -1327,7 +1421,7 @@ def wake(db, actor, requested=None, groups=()):
         with collect_pr_error(failures, job["pr"], job["sha"]):
             live = open_prs.get(job["pr"])
             if job["state"] == "posting" or (job["state"] == "ready" and live):
-                publish(db, job)
+                publish(db, job, actor=actor)
             elif job["state"] == "pending" and live:
                 comment = posted(job["pr"], job["sha"], history=db)
                 if comment:
@@ -1546,6 +1640,8 @@ def main():
                     (args.note, args.pr, args.sha)).rowcount:
                 raise ValueError("expected an open hold and Main's scope decision")
         elif args.op == "publish-ready":
+            if _review_writer(db)[0] == "server":
+                return
             ready = db.execute("select * from heads where ticket is not null and state='ready'").fetchall()
             jobs = [j for j in ready if label(j) == args.label]
             if jobs:
@@ -1651,7 +1747,7 @@ def main():
                                (f"pause-deferred-head-{job['pr']}-{job['sha']}", now_ms))
                     db.execute("insert or replace into reconciled values(?,?)",
                                (f"pause-superseded-fix-{job['pr']}-{job['sha']}", now_ms))
-            if os.environ.get("AM_REVIEW_SAVE_ONLY") == "1":
+            if os.environ.get("AM_REVIEW_SAVE_ONLY") == "1" or _review_writer(db)[0] == "server":
                 return
             check_account()
             publish(db, db.execute("select * from heads where ticket=?", (args.ticket,)).fetchone(), finishing=True)
