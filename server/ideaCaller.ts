@@ -1,3 +1,4 @@
+import { agyId, agyProof } from "./agyIdea.ts";
 import { claudeHost, claudeSession, claudeProofSource, bashReceipt } from "./claudeIdea.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { latestCodexTurn } from "./codexDirect.ts";
@@ -72,10 +73,11 @@ export async function prepareIdeaProof(threadId: string, raw: string, lookup: Lo
   if (!found || found.threadId !== threadId || ![found.agent, found.workstream, found.idea].every(nonempty) ||
       !stamp(found.generation) || !found.generation) throw new Error("Unverified Idea owner");
   const binding = Object.freeze({ ...found });
+  const agy=agyId(threadId);
   const claude=claudeHost(threadId);
   const source=claude ? claudeProofSource(threadId) : null;
   if(claude && !source) throw Error("Unavailable Claude owner");
-  const active = source ? {id:source.id,status:"inProgress"} : await read(threadId, false);
+  const active = agy ? {id:agy,status:"inProgress"} : source ? {id:source.id,status:"inProgress"} : await read(threadId, false);
   if (!record(active) || active.status !== "inProgress" || !nonempty(active.id) ||
       !same(binding, lookup(threadId))) throw new Error("No current Idea turn");
   const turnId = active.id;
@@ -83,6 +85,7 @@ export async function prepareIdeaProof(threadId: string, raw: string, lookup: Lo
   if (!stamp(issued)) throw new Error("Invalid receipt clock");
   const marker = "AM-IDEA-PROOF " + randomBytes(16).toString("hex") + " " +
     createHash("sha256").update(raw).digest("hex");
+  const hook=agy ? agyProof(threadId,raw,marker,issued) : null;
   let consumed = false;
   let last = issued;
   function valid() {
@@ -97,10 +100,17 @@ export async function prepareIdeaProof(threadId: string, raw: string, lookup: Lo
   }
   return {
     marker,
+    acceptHook:(input:unknown)=>!!hook && valid() && hook.accept(input),
     // Polling an unfinished command does not consume its receipt. Success is
     // one-shot even if two observers resume on the same event loop tick.
     async verify(): Promise<VerifiedIntent | null> {
       if (!valid()) return null;
+      if(hook){
+        const receipt=hook.verify(last);
+        if(!receipt || !valid()) return null;
+        consumed=true;
+        return Object.freeze({binding,...receipt,raw});
+      }
       if(source){
         const latest=claudeSession(threadId);
         if(latest?.id!==source.id) { consumed=true; return null; }

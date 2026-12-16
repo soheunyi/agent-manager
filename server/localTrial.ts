@@ -1,3 +1,4 @@
+import { agyId } from "./agyIdea.ts";
 // The operator must prepare the existing store and registry while stopped.
 import { freshCodexQuota, resumeSecondary } from "./codexWorkerAccounts/fresh.ts";
 import { claudeHost } from "./claudeIdea.ts";
@@ -35,7 +36,7 @@ export function desktopCommands(context:()=>ActionContext, connect=withIdeaResul
     }),
     reply:(intent:import("./ideaCaller.ts").VerifiedIntent,result:object,current:()=>boolean)=>{
       const {op,key}=JSON.parse(intent.raw);
-      if(claudeHost(intent.binding.threadId)) return inbox(intent.binding,{op,key,result},current,false,intent.claudeId);
+      if(agyId(intent.binding.threadId)||claudeHost(intent.binding.threadId)) return inbox(intent.binding,{op,key,result},current,false,intent.claudeId);
       return connect(rpc=>replyToIdeaCommand(rpc,intent.binding.threadId,intent.turnId,
         {op,key},result,current,()=>inbox(intent.binding,{op,key,result},current,true)));
     },

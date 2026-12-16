@@ -1,3 +1,4 @@
+import { agyId } from "./agyIdea.ts";
 import { claudeHost } from "./claudeIdea.ts";
 import { MAX_MESSAGE } from "./actions.ts";
 import { withIdeaResultOwner } from "./codexDirect.ts";
@@ -81,7 +82,7 @@ export function ideaDelivery(directory: IdeaDirectory, connect = withIdeaResultO
       const sample = results.slice(0, inbox ? 128 : 512).map(r => ({ attempt: r.attemptId, status: r.payload.status }));
       return frame(ids.slice(0, sample.length), { ...summary, results: sample, omittedResults: results.length - sample.length });
     };
-    if(claudeHost(threadId)){
+    if(agyId(threadId)||claudeHost(threadId)){
       const b=binding(workstream,scope);
       if(!directory.inbox || !b || !valid()) return false;
       return directory.inbox(b,JSON.parse(bounded(true)[1]!.output!),valid,true);

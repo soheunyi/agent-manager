@@ -1,3 +1,4 @@
+import { agySession } from "./agyIdea.ts";
 import { claudeSession } from "./claudeIdea.ts";
 import { lstatSync } from "node:fs";
 import { homedir } from "node:os";
@@ -71,7 +72,7 @@ export function localIdeaProfile(reservation: ReturnType<typeof reserveModeAware
     } catch { return false; }
   }
   if (!enabledLocal(workstream)) throw Error("Mismatched local Idea profile");
-  return Object.freeze({ instance, enabledLocal, claude: (id:string)=>enabledLocal(workstream) && !!claudeSession(id), primary: (thread: string, agent: string) => {
+  return Object.freeze({ instance, enabledLocal, agy:agySession,claude: (id:string)=>enabledLocal(workstream) && !!claudeSession(id), primary: (thread: string, agent: string) => {
     if (!enabledLocal(workstream)) return false;
     const row = registry.get(agent);
     return !!row && row.source === "codex-app" && row.external_id === thread &&

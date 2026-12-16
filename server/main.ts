@@ -1065,6 +1065,11 @@ async function handleWrites(req: http.IncomingMessage, res: http.ServerResponse,
     const body = parsed as Record<string, unknown>;
     const p = url.pathname;
     if (p === "/api/act/idea-worker" && method === "POST") {
+      if("receipt" in body){
+        const ok=Object.keys(body).length===2 && await ideaWorkers?.confirm(req.socket,body.thread,body.receipt);
+        sendJson(res,ok?200:403,{confirmed:!!ok});
+        return;
+      }
       const refusal=await claudeRefusal(req.socket,body.thread);
       if (refusal) {
         sendJson(res,refusal.status,refusal.body);

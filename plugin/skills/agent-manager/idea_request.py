@@ -23,8 +23,14 @@ def rejected(response, token):
 def main():
     try:
         claude = sys.argv[1:2] == ["--claude"]
-        raw, = sys.argv[2:] if claude else sys.argv[1:]
-        thread = os.environ["CLAUDE_CODE_HOST_SESSION_ID" if claude else "CODEX_THREAD_ID"].strip()
+        agy = sys.argv[1:2] == ["--agy"]
+        raw, = sys.argv[3:] if agy else sys.argv[2:] if claude else sys.argv[1:]
+        if agy:
+            if not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", sys.argv[2]):
+                raise ValueError()
+            thread = "agy:" + sys.argv[2]
+        else:
+            thread = os.environ["CLAUDE_CODE_HOST_SESSION_ID" if claude else "CODEX_THREAD_ID"].strip()
         if claude and not thread.startswith("local_"):
             raise ValueError()
         token = (Path.home() / ".config/agent-manager/token").read_text().strip()
@@ -32,7 +38,7 @@ def main():
         if not thread or not token or not 1 <= port <= 65535:
             raise ValueError()
     except (KeyError, OSError, ValueError, RuntimeError):
-        name = "CLAUDE_CODE_HOST_SESSION_ID" if claude else "CODEX_THREAD_ID"
+        name = "AGY conversation ID" if agy else "CLAUDE_CODE_HOST_SESSION_ID" if claude else "CODEX_THREAD_ID"
         sys.exit(f"Request not sent. Check the request, {name}, AM_PORT and local token file before retrying.")
 
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=8)
@@ -55,7 +61,7 @@ def main():
         marker = json.loads(response.read(512))["marker"]
         if not re.fullmatch(r"AM-IDEA-PROOF [0-9a-f]{32} [0-9a-f]{64}", marker):
             raise ValueError()
-        print(marker)
+        print(marker, end="" if agy else "\n")
     finally:
         conn.close()
 

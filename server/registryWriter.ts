@@ -288,7 +288,7 @@ export function inspectStoppedMode() {
 type Change = { op: "stage"; target: ModeTarget; expectedEpoch: number; confirmedExitAt?: number } |
   { op: "extend"; expected: LocalMode; member: LocalMember } |
   { op: "activate"; expected: LocalMode; confirmedExitAt?: number } |
-  { op: "drain" | "rollback"; expected: LocalMode };
+  { op: "drain" | "rollback" | "enroll"; expected: LocalMode };
 
 // Internal stopped-profile operation only. An operator must verify the actual
 // idle coordinator or confirmed exit, old queue, durable jobs, review writer and backup before
@@ -318,7 +318,10 @@ export function changeLocalMode(change: Change, reconciled: (next: Readonly<Loca
           Object.keys(current).some(k => k !== "members" && current[k as keyof LocalMode] !== change.expected[k as keyof LocalMode]))
         throw Error("Stale local mode operation");
       if (change.op === "activate") validateLocal(current, true, exit);
-      if (change.op === "extend") {
+      if (change.op === "enroll") {
+        if (current.phase !== "active") throw Error("Only an active profile can enroll Ideas");
+        next = current;
+      } else if (change.op === "extend") {
         if (current.phase !== "active") throw Error("Only an active local profile can expand");
         const {workstream,project,coordinator,session,pane,ended} = change.member;
         if (!current.members) db.exec(MEMBERS);

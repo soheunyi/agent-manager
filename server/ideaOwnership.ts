@@ -1,3 +1,4 @@
+import { agyId } from "./agyIdea.ts";
 // Optional local profile. Nothing here runs on ordinary Registry startup.
 // A user link is necessary but not sufficient. Only a trusted stopped-profile
 // operation may pin a chat. The runtime can inspect pins, never grant them.
@@ -18,6 +19,7 @@ export interface LocalPolicy {
   enabledLocal(workstream: string): boolean;
   // Current primary native source, excluding workers and spawned child threads.
   primary(threadId: string, agent: string): boolean;
+  agy?(threadId:string):boolean;
   claude?(threadId:string,agent:string):boolean;
 }
 
@@ -100,12 +102,13 @@ const matches = (closure?: "done" | "dropped") => `FROM agents a
 function eligible(db: DatabaseSync, policy: LocalPolicy, owner: IdeaOwner, closure?: "done" | "dropped") {
   const { workstream, idea, threadId, agent } = owner;
   const claude=threadId?.startsWith("local_")===true;
-  const verify=claude ? policy.claude : policy.primary;
+  const agy=typeof threadId==="string" && agyId(threadId);
+  const verify=agy ? policy.agy : claude ? policy.claude : policy.primary;
   return [workstream, idea, threadId, agent, policy.instance].every(s => typeof s === "string" && !!s.trim() && !s.includes("\0")) &&
     policy.enabledLocal(workstream) === true && verify?.(threadId, agent) === true &&
     !!db.prepare("SELECT 1 " + matches(closure) +
       " AND a.id=? AND a.external_id=? AND i.id=? AND w.id=?")
-      .get(claude?"claude-app":"codex-app",claude?"claude":"codex",...(closure ? [closure] : []), agent, threadId, idea, workstream);
+      .get(agy?"agy-app":claude?"claude-app":"codex-app",agy?"agy":claude?"claude":"codex",...(closure ? [closure] : []), agent, agy || threadId, idea, workstream);
 }
 
 // Administrative only, never expose as an actor-selected server action.

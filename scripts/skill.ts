@@ -296,6 +296,10 @@ function main(cmd: string | undefined): void {
   if (!hasAgy()) {
     lines.push("Antigravity: agy not found, skipped");
   } else if (cmd === "install") {
+    const handlers = JSON.parse(fs.readFileSync(path.join(PLUGIN_DIR,"hooks.json"),"utf8"))["agent-manager-inbox"];
+    if (!handlers?.PostToolUse?.some((h:{matcher:string;hooks:{command:string}[]})=>
+      h.matcher==="run_command" && h.hooks?.some(k=>k.command.includes("./hooks/agy-idea.mjs"))) ||
+      !fs.existsSync(path.join(PLUGIN_DIR,"hooks","agy-idea.mjs"))) throw Error("Missing Desktop Idea hook");
     agy(["plugin", "validate", PLUGIN_DIR, "--strict"]);
     agy(["plugin", "install", PLUGIN_DIR]);
     lines.push("Antigravity: plugin installed (a copy; run install again after editing the skill)");
