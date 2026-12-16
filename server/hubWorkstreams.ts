@@ -19,6 +19,7 @@ import { pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
 import { uniqueId } from "../shared/hubProtocol.ts";
 import { verifySeats, selectCoordinator, type Selection } from "./hubCoordinator.ts";
+import { mountDispatch, type MountedDispatch } from "./dispatch/mountedPool.ts";
 import { listAgents } from "./herdr.ts";
 import { directoryPin } from "./machineDirectory.ts";
 import { validateGeneration, type Generation } from "./offlineMachineRegistry.ts";
@@ -247,11 +248,46 @@ export function openWorkstreams(profile: DatabaseSync, local: DatabaseSync, stor
     mailbox.relay = relay;
     if (pin !== undefined) store.returnedPeer = returnedPeer({ graph, mailbox, relay }, pin);
     store.peerRelay = relay;
+    let dispatch: DatabaseSync | undefined;
+    const pinLocal = process.env.AM_HUB_LOCAL_ENROLLMENT;
+    function connectDispatch(options: MountedDispatch) {
+      const check = () => {
+        if (
+          !profile.isTransaction ||
+          !graph.isOpen ||
+          !local.isOpen ||
+          !pinLocal ||
+          local.location() !== realpathSync.native(join(base, "registry.db"))
+        )
+          throw new Error("Expected active hub profile");
+        checkInstance(profile, file);
+      };
+      if (dispatch || !store || store.dispatch || !pinLocal) throw new Error("Unavailable dispatch adapter");
+      check();
+      const ledger = new DatabaseSync(url(owners, "mode=rw"));
+      try {
+        ledger.exec("PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL");
+        check();
+        const pool = mountDispatch(profile, graph, local, ledger, pinLocal, check, options);
+        check();
+        dispatch = ledger;
+        store.dispatch = { exchange: pool.exchange };
+        return pool.operator;
+      } catch (err) {
+        ledger.close();
+        throw err;
+      }
+    }
     return {
       graph,
       mailbox,
       relay,
+      connectDispatch,
       close() {
+        if (dispatch) {
+          store.dispatch = undefined;
+          dispatch.close();
+        }
         store.peerRelay = undefined;
         store.returnedPeer = undefined;
         graph.close();

@@ -1,3 +1,7 @@
+import { reserveServiceProfile } from "../server/registryWriter.ts";
+import { relayOwnerCommand } from "../scripts/hub-relay-owner.ts";
+import { dispatchDigest, type Grant, type Task } from "../server/dispatch/remoteAuthority.ts";
+import { RemoteExecutor } from "../server/dispatch/remoteExecutor.ts";
 import { spawn, execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -29,7 +33,7 @@ async function fixture(prior = true) {
     tab_id: "t1",
     workspace_id: "w3",
     agent: "codex",
-    agent_status: "idle",
+    agent_status: "idle" as const,
     interactive_ready: true,
     agent_session: { value: session, source: "herdr:codex" },
     state_change_seq: 1,
@@ -364,4 +368,261 @@ describe.skipIf(!DatabaseSync.prototype.deserialize)("mounted coordinator", () =
     await expect(w.run("bind", other, w.instance, "0", w.pane, w.session)).rejects.toThrow(/UNIQUE/);
     expect(await w.status()).toEqual(seat);
   }, 30000);
+});
+
+async function dispatchFixture(role: "hub" | "cpu" = "cpu", initialPoll = true) {
+  const w = await fixture(true);
+  await w.poll("laptop", false);
+  await w.poll();
+  await w.release(0, "prior");
+  const seat = await w.bind(1);
+  await w.poll();
+  for (const [k, v] of Object.entries(w.env)) if (k.startsWith("AM_HUB_") || k === "CODEX_HOME") vi.stubEnv(k, v);
+  // Codex resolves its index path when the module loads. Use only this fixture.
+  vi.resetModules();
+  const { openWorkstreams } = await import("../server/hubWorkstreams.ts");
+  const ledger = new DatabaseSync(w.owners);
+  const local = new DatabaseSync(w.local);
+  clean.push(() => {
+    ledger.close();
+    local.close();
+  });
+  const idea = randomUUID(),
+    worktree = randomUUID(),
+    id = randomUUID();
+  const runner = { machine: role, enrollment: randomUUID(), executor: randomUUID(), herdr: randomUUID() };
+  const scope = { runner, role, workstream: w.ws };
+  const transferId = randomUUID();
+  relayOwnerCommand(ledger, ["register", worktree, idea, role === "cpu" ? "cpu" : "laptop"]);
+  if (role === "hub") {
+    ledger
+      .prepare("INSERT INTO transfers VALUES(?,?,0,'laptop','hub',?,'refs/relay/case','accepted')")
+      .run(transferId, worktree, "b".repeat(40));
+    ledger.prepare("UPDATE owners SET owner='hub',generation=1 WHERE worktree=?").run(worktree);
+  }
+  const grant: Grant = {
+    ...scope,
+    task: {
+      id,
+      idea,
+      worktree,
+      generation: role === "cpu" ? 0 : 1,
+      coordinator: seat.agent,
+      coordinatorGeneration: 2,
+      revision: "b".repeat(40),
+      provider: "codex",
+      brief: "fixture",
+      purpose: role === "cpu" ? "cpu-task" : "emergency-relay",
+      ...(role === "hub" ? { transferId } : {}),
+    },
+  };
+  const digest = dispatchDigest(grant);
+  const coordinator = { instance: w.instance, agent: seat.agent, actor: w.pane, session: w.session, generation: 2 };
+  const observation = { received: Date.now(), agents: [w.agent], allowed: ["codex"] as Task["provider"][] };
+  const insert = (a: typeof w.agent) =>
+    local
+      .prepare(
+        `INSERT INTO agents(id,source,kind,product,agent_session,pane_id,created_at,last_seen_at)
+    VALUES(?,'herdr','codex','codex',?,?,1,?)`,
+      )
+      .run(randomUUID(), a.agent_session.value, a.pane_id, observation.received);
+  insert(w.agent);
+  const open = () => {
+    const guard = reserveServiceProfile(),
+      store = openHubStore();
+    clean.push(() => {
+      store.close();
+      if (guard.isOpen) guard.close();
+    });
+    store.configureDirectory(w.index);
+    const mounted = openWorkstreams(guard, local, store)!;
+    let closed = false;
+    const close = () => {
+      if (!closed) {
+        mounted.close();
+        closed = true;
+        expect(store.dispatch).toBeUndefined();
+      }
+    };
+    clean.push(close);
+    expect(store.dispatch).toBeUndefined();
+    const config = { scope, coordinator, observe: () => observation };
+    const operator = mounted.connectDispatch(config);
+    expect(() => mounted.connectDispatch(config)).toThrow();
+    return {
+      operator,
+      store,
+      graph: mounted.graph,
+      close: () => {
+        close();
+        guard.close();
+      },
+    };
+  };
+  let service = open();
+  service.graph
+    .prepare("INSERT INTO ideas(id,workstream_id,name,created_at,updated_at) VALUES(?,?,'Task',1,1)")
+    .run(idea, w.ws);
+  const token = service.operator.enroll();
+  let seq = 0;
+  const send = (op: string, extra = {}, key = token) =>
+    service.store.dispatch!.exchange(key, {
+      runner,
+      op,
+      seq: ++seq,
+      ...(op === "poll" ? {} : { id, digest }),
+      ...extra,
+    });
+  const decision = { source: "user" as const, digest, approvedAt: Date.now() };
+  const approve = () => service.operator.approve(grant, decision);
+  const reserve = () => service.operator.reserve(grant);
+  const restart = () => {
+    service.close();
+    service = open();
+  };
+  if (initialPoll) send("poll");
+  return {
+    scope,
+    call: async (body: Record<string, unknown>) => {
+      const reply = service.store.dispatch!.exchange(token, body);
+      if ("offer" in reply) {
+        const offer = reply.offer;
+        if (!offer) return { seq: reply.seq, offer: null };
+        if (typeof offer.id !== "string" || typeof offer.digest !== "string") throw Error("Invalid offer");
+        return { seq: reply.seq, offer: { id: offer.id, digest: offer.digest } };
+      }
+      return reply;
+    },
+    w,
+    ledger,
+    local,
+    grant,
+    runner,
+    digest,
+    decision,
+    approve,
+    reserve,
+    send,
+    insert,
+    observation,
+    coordinator,
+    restart,
+    get service() {
+      return service;
+    },
+  };
+}
+
+describe.skipIf(!DatabaseSync.prototype.deserialize)("mounted dispatch", () => {
+  it.each(["hub", "cpu"] as const)("rechecks a verified seat and retains the %s hold through restart", async (role) => {
+    const t = await dispatchFixture(role);
+    const { id, idea, worktree } = t.grant.task;
+    expect(() => t.reserve()).toThrow();
+    t.approve();
+    expect(t.reserve()).toBe("reserved");
+    const old = t.service.operator;
+    t.restart();
+    expect(() => old.reserve(t.grant)).toThrow();
+    expect(t.send("poll")).toMatchObject({ offer: { id, digest: t.digest } });
+    expect(() => t.send("claim", {}, t.w.token)).toThrow();
+    expect(() => t.send("claim", {}, t.w.phone)).toThrow();
+    expect(t.send("claim")).toMatchObject({ grant: t.grant });
+    expect(t.send("begin")).toMatchObject({ begin: id });
+    expect(() => relayOwnerCommand(t.ledger, ["register", randomUUID(), idea, "laptop"])).toThrow(/Reconcile/);
+    expect(() =>
+      relayOwnerCommand(t.ledger, ["bind", worktree, String(t.grant.task.generation), role, "codex-app:fallback"]),
+    ).toThrow();
+    const outcome = { result: "uncertain" };
+    expect(t.send("report", { outcome })).toMatchObject({ ack: id });
+    t.restart();
+    expect(t.service.operator.status(id)?.state).toBe("uncertain");
+    t.service.operator.resolve(id, t.digest, "confirmed-stopped");
+    expect(t.service.operator.status(id)?.state).toBe("released");
+    expect(() => relayOwnerCommand(t.ledger, ["register", randomUUID(), idea, "laptop"])).not.toThrow();
+  });
+  it("refuses incomplete, outdated and full local observations and a provider loss at claim", async () => {
+    const t = await dispatchFixture();
+    t.approve();
+    const at = t.observation.received;
+    t.observation.received = at - 46000;
+    t.local.exec("UPDATE agents SET last_seen_at=last_seen_at-46000");
+    expect(t.reserve).toThrow();
+    t.local.exec("UPDATE agents SET last_seen_at=last_seen_at+46000");
+    t.observation.received = at;
+    for (let n = 0; n < 6; n++) {
+      const agent = {
+        ...t.w.agent,
+        pane_id: "w2:p" + n,
+        terminal_title_stripped: "Other " + n + " | test",
+        agent_session: { value: randomUUID(), source: "herdr:codex" },
+      };
+      t.insert(agent);
+      if (!n) expect(t.reserve).toThrow();
+      t.observation.agents.push(agent);
+    }
+    expect(t.reserve).toThrow();
+    const last = t.observation.agents.pop()!;
+    t.local.prepare("UPDATE agents SET ended_at=? WHERE pane_id=?").run(Date.now(), last.pane_id);
+    expect(t.reserve()).toBe("reserved");
+    t.observation.allowed = [];
+    expect(t.send("claim")).toMatchObject({ grant: null });
+  });
+  it("refuses unapproved ideas, other trees and a changed assignment", async () => {
+    const t = await dispatchFixture();
+    const { graph, operator } = t.service;
+    const idea = t.grant.task.idea;
+    expect(() => operator.approve({ ...t.grant, workstream: randomUUID() }, t.decision)).toThrow();
+    t.approve();
+    const edit = (pending: string | null, status: string, ws = t.w.ws) =>
+      graph.prepare("UPDATE ideas SET pending=?,status=?,workstream_id=? WHERE id=?").run(pending, status, ws, idea);
+    edit("new", "open");
+    expect(t.reserve).toThrow();
+    edit(null, "done");
+    expect(t.reserve).toThrow();
+    edit(null, "open", randomUUID());
+    expect(t.reserve).toThrow();
+    edit(null, "active");
+    t.coordinator.generation++;
+    t.restart();
+    expect(t.reserve).toThrow();
+    t.coordinator.generation--;
+    t.restart();
+    relayOwnerCommand(t.ledger, ["register", randomUUID(), idea, "laptop"]);
+    expect(t.reserve).toThrow();
+  });
+  it("recovers the lost receipt without a second start", async () => {
+    const t = await dispatchFixture("hub", false);
+    const journal = new DatabaseSync(":memory:");
+    clean.push(() => journal.close());
+    const runner = new RemoteExecutor(journal, t.scope);
+    const effects = {
+      prepare: vi.fn(async (grant: Grant) => dispatchDigest(grant) === t.digest),
+      start: vi.fn(async () => ({ ...t.runner, pane: "w8:p1", provider: "codex" as const, session: "demo" })),
+    };
+    expect(await runner.step(t.call, effects)).toBe("idle");
+    t.approve();
+    t.reserve();
+    await expect(
+      runner.step(async (body) => {
+        const result = await t.call(body);
+        if (body.op === "report") throw Error("lost");
+        return result;
+      }, effects),
+    ).rejects.toThrow("lost");
+    t.restart();
+    expect(await new RemoteExecutor(journal, t.scope).step(t.call, effects)).toBe("reported");
+    expect(effects.start).toHaveBeenCalledTimes(1);
+    expect(t.service.operator.status(t.grant.task.id)?.state).toBe("started");
+  });
+  it.each(["laptop", "hub", "pending"])("cancels after claim on %s conflict", async (reason) => {
+    const t = await dispatchFixture();
+    t.approve();
+    t.reserve();
+    expect(t.send("claim")).toMatchObject({ grant: t.grant });
+    if (reason === "laptop") await t.w.poll("laptop");
+    if (reason === "pending")
+      t.service.graph.prepare("UPDATE ideas SET pending='done' WHERE id=?").run(t.grant.task.idea);
+    if (reason === "hub") t.observation.agents[0]!.agent_session.value = randomUUID();
+    expect(t.send("begin")).toMatchObject({ begin: null });
+  });
 });
