@@ -1,6 +1,9 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createInterface } from "node:readline";
-import { isAbsolute } from "node:path";
+import { isAbsolute, join } from "node:path";
+import { homedir } from "node:os";
+import { promisify } from "node:util";
+import type { HerdrAgent, HerdrProcessInfo } from "../herdr.ts";
 
 // The interactive CLI does not expose a session ID before its first turn.
 // ACP creates an empty native conversation without sending a brief or granting tools.
@@ -37,4 +40,39 @@ export async function prepareAgySession(cwd: string, run = spawn): Promise<strin
     await closed;
     clearTimeout(timer);
   }
+}
+
+// Herdr reports the native ID after the first turn. Until then, only the
+// server's fresh ACP launch may use the CLI process and its open database.
+const pending = new Map<string,{name:string; id:string; until:number; pid?:number}>();
+export function trackAgyLaunch(pane:string,name:string,id:string) {
+  pending.set(pane,{name,id,until:Date.now()+60_000});
+}
+
+async function openConversation(pid:number,id:string) {
+  const file=join(homedir(),".gemini","antigravity-cli","conversations",id+".db");
+  const {stdout}=await promisify(execFile)("/usr/sbin/lsof",["-nP","-a","-p",String(pid),"-Fn",file],{timeout:1500});
+  return stdout.split("\n").includes("n"+file);
+}
+
+export async function withAgyLaunch(row:HerdrAgent, inspect:()=>Promise<HerdrProcessInfo|null>, opened=openConversation) {
+  const pane=row.pane_id;
+  const pin=pending.get(pane);
+  if (!pin) return row;
+  if (row.agent_session?.value || row.agent!=="agy" || row.name!==pin.name ||
+      row.completion_seq || Date.now()>=pin.until) {
+    pending.delete(pane);
+    return row;
+  }
+  try {
+    const info=await inspect();
+    const procs=info?.foreground_processes?.filter(p=>p.name==="antigravity");
+    const proc=procs?.[0];
+    if (info?.pane_id!==pane || procs?.length!==1 || !proc || proc.argv?.[1]!=="--conversation" ||
+        proc.argv[2]!==pin.id || !Number.isSafeInteger(proc.pid) || proc.pid<=0) return row;
+    if (!pin.pid && !await opened(proc.pid,pin.id)) return row;
+    if (pending.get(pane)!==pin || Date.now()>=pin.until || (pin.pid && pin.pid!==proc.pid)) return row;
+    pin.pid=proc.pid;
+    return {...row,agent_session:{value:pin.id,source:"local:agy-launch"}};
+  } catch { return row; }
 }

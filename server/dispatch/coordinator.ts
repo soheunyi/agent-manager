@@ -531,7 +531,8 @@ export class DispatchCoordinator {
       // Split already created a pane or startInPane already disrupted the existing pane:
       // hold a conservative reservation so concurrent/subsequent calls neither reuse it nor exceed cap.
       this.recordReservation({
-        ...(launch && { accountKey: launch.key, attemptId: ctx.local?.attemptId }),
+        ...(launch && { accountKey: launch.key }),
+        ...(ctx.local?.attemptId && { attemptId: ctx.local.attemptId }),
         pane: paneId,
         workstreamId: ctx.workstreamId,
         status: "failed_occupied",

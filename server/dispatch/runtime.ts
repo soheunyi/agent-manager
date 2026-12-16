@@ -1,4 +1,4 @@
-import { prepareAgySession } from "./agySession.ts";
+import { prepareAgySession, trackAgyLaunch } from "./agySession.ts";
 import { verifiedHerdrCodexSession } from "../codexThreads.ts";
 // DispatchRuntime: production wiring of the coordinator to herdr, registry and snapshot.
 
@@ -739,6 +739,7 @@ export class DispatchRuntime {
           input.name,
           input.paneId,
         );
+        if (input.agySession) trackAgyLaunch(input.paneId,name,input.agySession);
         this.launchArgsByPane.set(input.paneId, args);
 
         if (this.deps.herdr.waitForAgentReady) {
