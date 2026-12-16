@@ -36,7 +36,7 @@ export async function withCodexLaunch(row:HerdrAgent, inspect:()=>Promise<HerdrP
     if (info?.pane_id!==pane || procs?.length!==1 || !proc || proc.argv?.[1]!=="resume" ||
         proc.argv[2]!==pin.id || !Number.isSafeInteger(proc.pid) || proc.pid<=0) return row;
     // Renew only against the same process and open account file on long turns.
-    if (!pin.pid || Date.now()>=pin.until) {
+    if (!pin.pid || Date.now()+15000>=pin.until) {
       if ((pin.pid && pin.pid!==proc.pid) || !await owns(proc.pid,pin.home,pin.id)) return row;
       pin.until=Date.now()+60000;
     }

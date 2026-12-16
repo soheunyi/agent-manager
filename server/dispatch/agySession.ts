@@ -68,7 +68,7 @@ export async function withAgyLaunch(row:HerdrAgent, inspect:()=>Promise<HerdrPro
   const pin=pending.get(pane);
   if (!pin) return row;
   if (row.agent_session?.value || row.agent!=="agy" || row.name!==pin.name ||
-      row.completion_seq || Date.now()>=pin.until) {
+      row.completion_seq || (!pin.pid && Date.now()>=pin.until)) {
     pending.delete(pane);
     return row;
   }
@@ -78,7 +78,10 @@ export async function withAgyLaunch(row:HerdrAgent, inspect:()=>Promise<HerdrPro
     const proc=procs?.[0];
     if (info?.pane_id!==pane || procs?.length!==1 || !proc || proc.argv?.[1]!=="--conversation" ||
         proc.argv[2]!==pin.id || !Number.isSafeInteger(proc.pid) || proc.pid<=0) return row;
-    if (!pin.pid && !await opened(proc.pid,pin.id)) return row;
+    if (!pin.pid || Date.now()+15000>=pin.until) {
+      if ((pin.pid && pin.pid!==proc.pid) || !await opened(proc.pid,pin.id)) return row;
+      pin.until=Date.now()+60000;
+    }
     if (pending.get(pane)!==pin || Date.now()>=pin.until || (pin.pid && pin.pid!==proc.pid)) return row;
     pin.pid=proc.pid;
     return {...row,agent_session:{value:pin.id,source:"local:agy-launch"}};
