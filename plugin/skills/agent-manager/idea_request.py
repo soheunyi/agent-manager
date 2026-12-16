@@ -22,14 +22,18 @@ def rejected(response, token):
 
 def main():
     try:
-        raw, = sys.argv[1:]
-        thread = os.environ["CODEX_THREAD_ID"].strip()
+        claude = sys.argv[1:2] == ["--claude"]
+        raw, = sys.argv[2:] if claude else sys.argv[1:]
+        thread = os.environ["CLAUDE_CODE_HOST_SESSION_ID" if claude else "CODEX_THREAD_ID"].strip()
+        if claude and not thread.startswith("local_"):
+            raise ValueError()
         token = (Path.home() / ".config/agent-manager/token").read_text().strip()
         port = int(os.environ.get("AM_PORT") or 7777)
         if not thread or not token or not 1 <= port <= 65535:
             raise ValueError()
     except (KeyError, OSError, ValueError, RuntimeError):
-        sys.exit("Request not sent. Check the request, CODEX_THREAD_ID, AM_PORT and local token file before retrying.")
+        name = "CLAUDE_CODE_HOST_SESSION_ID" if claude else "CODEX_THREAD_ID"
+        sys.exit(f"Request not sent. Check the request, {name}, AM_PORT and local token file before retrying.")
 
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=8)
     try:
