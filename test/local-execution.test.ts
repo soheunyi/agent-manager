@@ -178,8 +178,10 @@ it("does not follow an arbitrary label, pane or another Idea's attempt", async (
   const other = { ...owner, scope: ideaScope("other") };
   expect(() => h.local.submit(other, "other", { ...request, idea: "other", followUp: a.attemptId })).toThrow();
   h.local.submit(owner, "b", { ...request, followUp: a.attemptId });
+  const submit = vi.spyOn(h.coordinator, "dispatch");
   await h.dispatch([{ ...idle, sessionId: "other", lastTask: { idea: "other", label: "job" }, lastSummary: "private" }]);
   expect(h.startInPane).toHaveBeenCalledTimes(2);
+  expect(submit.mock.calls[0]![0].request.followUp).toEqual({ summary: "tested" });
   const sent = h.prompt.mock.calls.at(-1)![1];
   expect(sent).toContain("tested");
   expect(sent).not.toContain("private");

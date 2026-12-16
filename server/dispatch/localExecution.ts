@@ -160,7 +160,9 @@ export class LocalExecution {
       } else {
         if (pinned) denied("ambiguous Codex assignment");
         // Never resolve a stale session via a reused label or an arbitrary pane.
-        request.followUp = null;
+        // Keep the continuation non-fresh for quota selection, without a
+        // target that could accidentally resolve to a different worker.
+        request.followUp = { summary: result };
         request.brief += "\n\nPrior worker report:\n" + result;
       }
     }
