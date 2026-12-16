@@ -36,7 +36,10 @@ function current(host: ReviewHost, binding: ReviewBinding) {
   if (!host.current(binding)) throw new Error("Review runtime no longer owns this workstream");
 }
 
-async function pass(binding: ReviewBinding, host: ReviewHost, timeoutMs: number): Promise<ReviewInventory> {
+type Command = { input:object; current():boolean; result?:object };
+function pass(binding: ReviewBinding, host: ReviewHost, timeoutMs: number): Promise<ReviewInventory>;
+function pass(binding: ReviewBinding, host: ReviewHost, timeoutMs: number, command: Command): Promise<void>;
+async function pass(binding: ReviewBinding, host: ReviewHost, timeoutMs: number, command?: Command): Promise<ReviewInventory|void> {
   current(host, binding);
   const child = spawn("python3", ["-I", "-B", helper], { stdio: ["pipe", "pipe", "ignore"] });
   const exit = new Promise<number | null>(resolve => {
@@ -53,11 +56,15 @@ async function pass(binding: ReviewBinding, host: ReviewHost, timeoutMs: number)
   let result: ReviewInventory | undefined;
   child.stdin.on("error", () => child.kill());
   try {
-    child.stdin.write(JSON.stringify(binding) + "\n");
+    child.stdin.write(JSON.stringify(command ? {...binding,command:command.input} : binding) + "\n");
     for await (const line of lines) {
       current(host, binding);
       if (result || line.length > 1_000_000) throw new Error("Unexpected review frame");
       const frame = JSON.parse(line);
+      if (command && frame.done === true) {
+        if (!command.result || await exit!==0 || !command.current()) throw Error("Incomplete command");
+        return;
+      }
       if (frame.done === true) {
         if (typeof frame.fingerprint !== "string" || !/^[a-f0-9]{64}$/.test(frame.fingerprint) || !Number.isSafeInteger(frame.open) ||
             frame.open < 0 || typeof frame.baseline !== "boolean" || typeof frame.limited !== "boolean" ||
@@ -74,7 +81,17 @@ async function pass(binding: ReviewBinding, host: ReviewHost, timeoutMs: number)
       // into a retryable refusal. Preserve the ticket and abort further work.
       if (signal.aborted || child.exitCode !== null) throw new Error("Review runtime interrupted");
       let request: Promise<object>;
+      if (command && (!command.current() || !["owner","receipt","dispatch"].includes(frame.op))) throw Error("Owner changed during request");
       switch (frame.op) {
+        case "owner":
+          if (!command) throw Error("Missing verified owner");
+          request=Promise.resolve({ok:true});
+          break;
+        case "receipt":
+          if (!command || command.result) throw Error("Unexpected review receipt");
+          command.result=fields;
+          request=Promise.resolve({});
+          break;
         case "health": request = host.health(signal); break;
         case "list": request = host.list(signal); break;
         case "dispatch": request = host.dispatch(fields, signal); break;
@@ -116,6 +133,14 @@ export class ReviewRuntime {
     this.timeoutMs = timeoutMs;
     this.binding = Object.freeze({ ...binding });
     this.host = host;
+  }
+
+  async command(input:object, current:()=>boolean, host:ReviewHost) {
+    const command:Command={input,current};
+    if (!current()) throw Error("Owner changed");
+    await pass(this.binding,host,this.timeoutMs,command);
+    if (!current() || !command.result) throw Error("Unconfirmed review command");
+    return command.result;
   }
 
   reconcile(reason: "poll" | "worker" = "poll"): Promise<ReviewInventory> {

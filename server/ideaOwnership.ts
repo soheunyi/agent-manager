@@ -153,6 +153,7 @@ export function ideaOwners(db: DatabaseSync, policy: LocalPolicy) {
         row.idea === b.idea && row.workstream === b.workstream;
     },
     byThread: (threadId: string) => lookup("thread", threadId),
+    byIdea: (idea: string) => lookup("idea", idea),
     target,
     permits(owner: DeliveryTarget) {
       const live = target(owner.workstream, owner.scope);

@@ -13,6 +13,7 @@ import { LocalExecution } from "./localExecution.ts";
 
 export interface PoolAuthority {
   machine: string;
+  noCodexWorkers?: boolean;
   enabled(ws: string): boolean;
   permits(owner: DeliveryTarget): boolean;
   account(agent: string, session: string): "primary" | "second" | null;
@@ -79,7 +80,7 @@ export class IdeaScheduler {
     return matches.length === 1 && livePaneOf(matches[0]!) === pane && !matches[0]!.sessionUnknown;
   }
 
-  private async verify(owner: DeliveryTarget, id: string, session: string, pane: string, phase: "before-assignment" | "before-prompt"): Promise<Placement | null> {
+  async verify(owner: Pick<DeliveryTarget, "workstream" | "scope">, id: string, session: string, pane: string, phase: "before-assignment" | "before-prompt"): Promise<Placement | null> {
     const reg = this.registry;
     const ws = owner.workstream;
     const worker = () => reg.dispatchedWorkers(ws).find(r => r.agent_id === id && r.closed_at == null);
@@ -116,6 +117,28 @@ export class IdeaScheduler {
     return { machine: this.policy.machine, provider, accountKey, pane };
   }
 
+  async verifiedPool(ws: string) {
+    const input = await this.runtime.localPool(ws);
+    if (this.policy.noCodexWorkers) {
+      const usage = input.usage.filter(u => u.provider !== "codex");
+      // An empty usage list makes the router consider every provider.
+      input.usage = usage.length ? usage : (["claude","agy"] as const).map(provider => ({
+        provider,plan:null,windows:[],updatedAt:null,stale:true,headroom:null,note:null,
+      }));
+    }
+    if (!input.slots.some(s => s.state !== "stopped")) return input;
+    const live = await this.policy.live();
+    if (new Set(live.map(row => row.pane_id)).size !== live.length)
+      throw Error("Ambiguous live inventory");
+    const slots = input.slots.map(s => {
+      const kind = slotIdentity(s).kind;
+      if (!s.sessionId || !s.agentId || !kind || !this.unique(s.pane,s.sessionId,kind,live.map(herdrAgentToView)))
+        return { ...s, sessionId: null };
+      return kind === "codex" ? { ...s, accountKey: this.policy.account(s.agentId,s.sessionId) } : s;
+    });
+    return { ...input, slots };
+  }
+
   drain(ws: string): Promise<number> {
     const running = this.draining.get(ws);
     if (running) {
@@ -129,20 +152,7 @@ export class IdeaScheduler {
           this.dirty.delete(ws);
           const skipped = new Set<string>();
           while (this.policy.enabled(ws) && this.store.openAttempts(ws).some(a => a.state === "queued")) {
-            const started = await this.local.dispatchNext(ws, async () => {
-              const input = await this.runtime.localPool(ws);
-              if (!input.slots.some(s => s.state !== "stopped")) return input;
-              const live = await this.policy.live();
-              if (new Set(live.map(row => row.pane_id)).size !== live.length)
-                throw Error("Ambiguous live inventory");
-              const slots = input.slots.map(s => {
-                const kind = slotIdentity(s).kind;
-                if (!s.sessionId || !s.agentId || !kind || !this.unique(s.pane,s.sessionId,kind,live.map(herdrAgentToView)))
-                  return { ...s, sessionId: null };
-                return kind === "codex" ? { ...s, accountKey: this.policy.account(s.agentId,s.sessionId) } : s;
-              });
-              return { ...input, slots };
-            }, skipped).finally(() => this.runtime.releaseLocalReservations(ws)).catch(err => {
+            const started = await this.local.dispatchNext(ws, () => this.verifiedPool(ws), skipped).finally(() => this.runtime.releaseLocalReservations(ws)).catch(err => {
               if (err instanceof DispatchError && err.code === "local_deferred") return null;
               throw err;
             });

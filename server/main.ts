@@ -79,7 +79,8 @@ import { readAgyAppConversations } from "./sources/agyApp.ts";
 import { createAgyCliReader, enrichAgyCliViews } from "./sources/agyCli.ts";
 import { readClaudeSubagents, subagentSessionIds } from "./sources/claudeSubagents.ts";
 import { loadOrCreateToken, tokenFromRequest, tokenMatches } from "./auth.ts";
-import { reserveServiceProfile } from "./registryWriter.ts";
+import { reserveModeAwareService } from "./registryWriter.ts";
+import { localTrial } from "./localTrial.ts";
 import { Registry, RegistryError, REGISTRY_FILE, applyRegistry, type MessageRow, type RegistryRow } from "./registry.ts";
 import { mirrorPlan, tokenAdoptions } from "./mirror.ts";
 import { mainWorkspace, openAgyChat, openOnMac, openTarget, raiseHerdrTerminal, coordinatorReviveArgs, resumeStopped, snapshotOpenTarget, type WorkstreamPlace } from "./open.ts";
@@ -150,7 +151,12 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const WEB_DIR = path.join(ROOT, "dist", "web");
 
 // Reserve before token creation, registry migrations, watchers or dispatch.
-const profile = reserveServiceProfile();
+const reservation = reserveModeAwareService();
+const profile = reservation.db;
+const trialId = reservation.mode?.workstream;
+function requireLegacy(ws: string) {
+  if (trialId && ws === trialId) throw new RegistryError(409,"Workstream reserved for direct Idea requests");
+}
 process.once("exit", () => profile.close());
 const token = loadOrCreateToken();
 const watcher = new HerdrWatcher(HERDR_SOCKET);
@@ -336,7 +342,7 @@ async function refresh(): Promise<void> {
     const rows = registry.reconcile(raw.agents, now, herdrOk, {
       verifyAgySession: (input) => agyCliReader.verify(input, now),
     });
-    dispatchRuntime.followRotatedSessions();
+    dispatchRuntime.followRotatedSessions(trialId);
     // Places (4.15): no herdr pane labels are read or written any more; the idea map and the
     // workstream's stored coordinator place every agent.
     // herdr agents that exited stay visible as "stopped" for AM_MAX_AGE_HOURS (workstream threads and
@@ -458,8 +464,9 @@ async function refresh(): Promise<void> {
   }
   await dispatchRuntime.syncLiveLaunchArgs(next, rawHerdrAgents).catch(() => undefined);
   notifyAuth(next);
+  trial?.poll(next,lifecycle,now);
   notifyCoordinators(next, now, rawHerdrAgents);
-  void checkReadOnlyCoordinators(herdrAgents, workstreams, now);
+  void checkReadOnlyCoordinators(herdrAgents, workstreams.filter(w => w.id !== trialId), now);
   notificationDispatcher.scheduleSync(next, refreshHubAlerts(next, hub, hubControl));
   if (raw.health.some((h) => h.source === "herdr" && h.ok)) {
     void dispatchRuntime.onRecoveryRefresh(next).catch(err => console.error("dispatch recovery refresh failed:", err));
@@ -483,8 +490,14 @@ const lifecycle = new WorkerLifecycle({
   current: () => snapshot,
   list: () => listAgents(HERDR_SOCKET),
   read: pane => readAgent(pane, TAIL_LINES, HERDR_SOCKET),
-  dispatch: (s, ws, events, now, tails) => dispatchRuntime.onWorkerTurnEvents(s, ws, events, now, tails),
-  publish: publishFinishedReview,
+  terminal: (s,ws,e) => trial?.service.terminal(s,ws,e),
+  dispatch: async (s,ws,events,now,tails) => {
+    await dispatchRuntime.onWorkerTurnEvents(s,ws,events,now,tails);
+    if (ws === trialId) trial?.service.pump();
+  },
+  publish: async (name,e) => {
+    if (!trial || !await trial.publish(name,e.label)) await publishFinishedReview(name,e);
+  },
   blocked: (s, ws, e) => alertMain(s, ws, userAlertText(ws.name, e.ref, `worker${e.label ? ` "${e.label}"` : ""}`)),
   error: (operation, err) => console.error(`${operation} failed:`, err),
 });
@@ -508,7 +521,7 @@ const agyCliReader = createAgyCliReader();
  * revived by the coordinator; a crashed coordinator is resumed once by the server.
  */
 function notifyCoordinators(s: Snapshot, now: number, raw: Awaited<ReturnType<typeof listAgents>>): void {
-  const wsList = s.workstreams ?? [];
+  const wsList = (s.workstreams ?? []).filter(w => w.id !== trialId);
   const places = placeIndex(s.agents, wsList, s.ideas ?? []);
   const refOf = (a: AgentView): string => livePaneOf(a) ?? a.stopped?.paneId ?? a.key;
   const threadRefs = new Set(
@@ -520,6 +533,10 @@ function notifyCoordinators(s: Snapshot, now: number, raw: Awaited<ReturnType<ty
       .map((a) => healthRefOf(a, s.agents)),
   );
   const fresh = lifecycle.observe(s, now, raw);
+  if (trialId) {
+    fresh.delete(trialId);
+    workerBatch.delete(trialId);
+  }
   const skip = dispatchRuntime.notices.observe(s, fresh, now,
     (ws, event) => Boolean(workerAuth.forWorker(s, ws, event.ref, event.agentId)), workerBatch);
   const b = idleNoticeEvents(workerBatch, fresh, s.agents, wsList, now, threadRefs, skip);
@@ -534,7 +551,7 @@ function notifyCoordinators(s: Snapshot, now: number, raw: Awaited<ReturnType<ty
     if (e.kind === "blocked") void alertMain(s, e.ws, userAlertText(e.ws.name, ref, "the coordinator"));
     else void reviveCoordinator(s, e.ws, e.coordinator, e.revive, ref);
   }
-  checkCoordinatorRotations(s, now);
+  checkCoordinatorRotations(trialId ? { ...s,workstreams:wsList } : s, now);
 }
 
 /** Auto-rotates idle coordinators that cross context-token, wake, age, or usage thresholds. */
@@ -770,9 +787,15 @@ function serveStatic(url: URL, res: http.ServerResponse): void {
 
 const ALLOWED_HOSTS = new Set([`${HOST}:${PORT}`, `localhost:${PORT}`]);
 
-// Direct requests stay disabled until an explicit local workstream host
-// supplies verified authority, a scheduler, result routing and recovery.
-const ideaWorkers: IdeaRequests | undefined = undefined;
+// The mode pin is installed only through the stopped-profile operation.
+const trial = localTrial(reservation,registry,dispatchRuntime,{
+  context:actionContext,
+  live:()=>listAgents(HERDR_SOCKET),
+  screen:pane=>readWorkerScreenAnsi(pane,HERDR_SOCKET),
+  account:()=>null, // No verified Codex inventory in this trial.
+  issue:reason=>console.error("Local trial requires reconciliation",reason),
+});
+const ideaWorkers: IdeaRequests | undefined = trial?.service.requests;
 
 async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, url: URL): Promise<void> {
   const method = req.method ?? "GET";
@@ -895,6 +918,7 @@ const WAKE_COALESCE_MS = 10 * 60_000;
 
 function actionContext(): ActionContext {
   return {
+    localTrial: reservation.mode ?? undefined,
     registry,
     agents: snapshot.agents,
     parentOf: parentMap(),
@@ -915,7 +939,7 @@ function actionContext(): ActionContext {
     usage: snapshot.usage,
     launchArgsByPane: dispatchRuntime.liveLaunchArgs(),
     tierDefaultsConfigured: Object.values(roleDefaults.executor).some((byKind) => Object.keys(byKind).length > 0),
-    dispatchWorker: (input) => dispatchRuntime.dispatchFromAction(input),
+    dispatchWorker: async input => { requireLegacy(input.workstream.id); return dispatchRuntime.dispatchFromAction(input); },
     queuedReviewWork: ws => dispatchRuntime.queue.list(ws).map(({ request, enqueuedAt }) => ({ label: request.label, brief: request.brief, at: enqueuedAt })),
     dispatchQueue: ws => dispatchRuntime.queuedDispatches(ws),
     cancelQueuedDispatch: (ws, id) => dispatchRuntime.cancelQueuedDispatch(ws, id),
@@ -1207,6 +1231,7 @@ async function handleWrites(req: http.IncomingMessage, res: http.ServerResponse,
       return;
     }
     const ws = p.match(/^\/api\/workstreams\/([0-9a-f-]{36})$/);
+    if (ws && (method === "PATCH" || method === "DELETE")) requireLegacy(ws[1]!);
     if (ws && method === "PATCH") {
       const patch: { name?: unknown; mainAgentId?: string | null } = {};
       if ("name" in body) patch.name = body.name;
@@ -1272,6 +1297,7 @@ type AgentAction = "output" | "messages" | "prompt" | "open";
 const startingCoordinators = new Set<string>();
 
 async function startCoordinator(wsId: string, product: unknown): Promise<string> {
+  requireLegacy(wsId);
   const kind = coordinatorHerdrKind(product);
   if (!kind) throw new RegistryError(400, "kind must be claude, codex or agy-cli");
   const ws = (snapshot.workstreams ?? []).find((w) => w.id === wsId);
@@ -1406,6 +1432,7 @@ function rotateCoordinator(
   wsId: string,
   opts: { reason?: string; automatic?: false } = {},
 ): Promise<{ rotated: string; pane: string; reason: string; handoffLines: number }> {
+  requireLegacy(wsId);
   return coordinatorRotationRuntime().rotate(wsId, opts);
 }
 
