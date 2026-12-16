@@ -35,18 +35,20 @@ export interface Task {
 export interface Attempt {
   attemptId: string; taskId: string; attemptKey: string; number: number; state: AttemptState;
   reason: string | null; ownerGeneration: number; worker: WorkerFence | null;
-  outcome: { status: "succeeded" | "failed"; result: Json; digest: string; revision: number } | null;
+  outcome: { status: "succeeded" | "failed"; result: Json; digest: string } | null;
   createdAt: number; updatedAt: number;
 }
 export interface Receipt {
   seq: number; receiptId: string; workstream: string; scope: string; taskId: string; attemptId: string;
-  kind: "attempt-result" | "attempt-corrected"; state: ReceiptState; claims: number; reason: string | null;
-  payload: { revision: number; status: "succeeded" | "failed"; digest: string; result: Json };
+  kind: "attempt-result"; state: ReceiptState; claims: number; reason: string | null;
+  payload: { status: "succeeded" | "failed"; digest: string; result: Json };
   createdAt: number;
 }
+// Append-only evidence of a conflicting request or outcome, for manual inspection.
+// A conflict changes nothing about a task, an attempt or a receipt.
 export interface Conflict {
   conflictId: string; workstream: string; scope: string; taskId: string; attemptId: string | null;
-  kind: ConflictKind; incoming: Json; status: "open" | "resolved"; resolution: string | null; createdAt: number;
+  kind: ConflictKind; incoming: Json; createdAt: number;
 }
 
 export type StaleOwner = { kind: "stale-owner"; current: OwnerFence | null };
@@ -80,7 +82,15 @@ function canonical(value: unknown, depth = 0): string {
     if (!Number.isFinite(value)) throw new TypeError("JSON numbers must be finite");
     return JSON.stringify(value);
   }
-  if (Array.isArray(value)) return `[${value.map(v => canonical(v, depth + 1)).join(",")}]`;
+  if (Array.isArray(value)) {
+    const parts: string[] = [];
+    // map() would skip holes and emit invalid JSON.
+    for (let i = 0; i < value.length; i++) {
+      if (!(i in value)) throw new TypeError("JSON arrays must not be sparse");
+      parts.push(canonical(value[i], depth + 1));
+    }
+    return `[${parts.join(",")}]`;
+  }
   if (typeof value === "object") {
     const proto = Object.getPrototypeOf(value);
     if (proto !== Object.prototype && proto !== null) throw new TypeError("JSON objects must be plain");
@@ -99,7 +109,7 @@ const id = (prefix: string, ...parts: string[]) => `${prefix}_${sha(...parts).sl
 
 export const taskIdFor = (workstream: string, idempotencyKey: string) => id("tsk", workstream, idempotencyKey);
 export const attemptIdFor = (taskId: string, attemptKey: string) => id("att", taskId, attemptKey);
-export const receiptIdFor = (attemptId: string, kind: string, revision: number) => id("rcp", attemptId, kind, String(revision));
+export const receiptIdFor = (attemptId: string) => id("rcp", attemptId, "attempt-result");
 
 type Row = Record<string, string | number | null>;
 const q = (value: unknown) => value as Row | undefined;
@@ -128,20 +138,29 @@ export class ExecutionStore {
   // ----- fences -----------------------------------------------------------
 
   ownerEpoch(workstream: string, scope: string): OwnerFence | null {
-    const r = q(this.db.prepare("SELECT holder, generation FROM epochs WHERE kind='owner' AND workstream=? AND subject=?").get(text(workstream, "workstream"), scopeOf(scope)));
-    return r ? { workstream, scope, owner: String(r.holder), generation: Number(r.generation) } : null;
+    return this.lookupOwner(text(workstream, "workstream"), scopeOf(scope));
   }
   workerEpoch(workstream: string, worker: string): WorkerFence | null {
-    const r = q(this.db.prepare("SELECT holder, generation FROM epochs WHERE kind='worker' AND workstream=? AND subject=?").get(text(workstream, "workstream"), text(worker, "worker")));
+    return this.lookupWorker(text(workstream, "workstream"), text(worker, "worker"));
+  }
+  // Fence checks must answer "stale", never throw, for a malformed fence from a caller.
+  private lookupOwner(workstream: unknown, scope: unknown): OwnerFence | null {
+    if (typeof workstream !== "string" || typeof scope !== "string") return null;
+    const r = q(this.db.prepare("SELECT holder, generation FROM epochs WHERE kind='owner' AND workstream=? AND subject=?").get(workstream, scope));
+    return r ? { workstream, scope, owner: String(r.holder), generation: Number(r.generation) } : null;
+  }
+  private lookupWorker(workstream: unknown, worker: unknown): WorkerFence | null {
+    if (typeof workstream !== "string" || typeof worker !== "string") return null;
+    const r = q(this.db.prepare("SELECT holder, generation FROM epochs WHERE kind='worker' AND workstream=? AND subject=?").get(workstream, worker));
     return r ? { worker, session: String(r.holder), generation: Number(r.generation) } : null;
   }
 
   // Claim a vacant scope, or re-read your own claim. Never takes a scope from
   // another holder: that returns "held" and changes nothing.
   claimOwner(workstream: string, scope: string, owner: string): OwnerClaim {
-    text(owner, "owner");
+    text(owner, "owner"); text(workstream, "workstream"); scopeOf(scope);
     return this.tx("claimOwner", () => {
-      const cur = this.ownerEpoch(workstream, scope);
+      const cur = this.lookupOwner(workstream, scope);
       if (cur) return cur.owner === owner ? { kind: "claimed", fence: cur } : { kind: "held", current: cur };
       this.db.prepare("INSERT INTO epochs(kind,workstream,subject,holder,generation) VALUES('owner',?,?,?,1)").run(workstream, scope, owner);
       return { kind: "claimed", fence: { workstream, scope, owner, generation: 1 } };
@@ -154,7 +173,7 @@ export class ExecutionStore {
     text(args.owner, "owner");
     return this.tx("replaceOwner", () => {
       const { workstream, scope } = args.expected;
-      if (!this.ownerCurrent(args.expected)) return { kind: "stale-owner", current: this.ownerEpoch(workstream, scope) };
+      if (!this.ownerCurrent(args.expected)) return { kind: "stale-owner", current: this.lookupOwner(workstream, scope) };
       const generation = args.expected.generation + 1;
       this.db.prepare("UPDATE epochs SET holder=?, generation=? WHERE kind='owner' AND workstream=? AND subject=?").run(args.owner, generation, workstream, scope);
       this.db.prepare("UPDATE outbox SET state='unknown', reason='owner-replaced' WHERE state='claimed' AND workstream=? AND scope=?").run(workstream, scope);
@@ -162,9 +181,9 @@ export class ExecutionStore {
     });
   }
   claimWorker(workstream: string, worker: string, session: string): WorkerClaim {
-    text(session, "session");
+    text(session, "session"); text(workstream, "workstream"); text(worker, "worker");
     return this.tx("claimWorker", () => {
-      const cur = this.workerEpoch(workstream, worker);
+      const cur = this.lookupWorker(workstream, worker);
       if (cur) return cur.session === session ? { kind: "claimed", fence: cur } : { kind: "held", current: cur };
       this.db.prepare("INSERT INTO epochs(kind,workstream,subject,holder,generation) VALUES('worker',?,?,?,1)").run(workstream, worker, session);
       return { kind: "claimed", fence: { worker, session, generation: 1 } };
@@ -175,7 +194,7 @@ export class ExecutionStore {
   replaceWorkerSession(args: { workstream: string; expected: WorkerFence; session: string }): { kind: "replaced"; fence: WorkerFence } | StaleWorker {
     text(args.session, "session");
     return this.tx("replaceWorkerSession", () => {
-      const cur = this.workerEpoch(args.workstream, args.expected.worker);
+      const cur = this.lookupWorker(args.workstream, args.expected.worker);
       if (!cur || cur.session !== args.expected.session || cur.generation !== args.expected.generation) return { kind: "stale-worker", current: cur };
       const generation = cur.generation + 1;
       this.db.prepare("UPDATE epochs SET holder=?, generation=? WHERE kind='worker' AND workstream=? AND subject=?").run(args.session, generation, args.workstream, cur.worker);
@@ -194,7 +213,7 @@ export class ExecutionStore {
     text(workstream, "workstream"); text(idempotencyKey, "idempotencyKey");
     const body = encode(args.payload);
     return this.tx("submitTask", () => {
-      if (owner.workstream !== workstream || !this.ownerCurrent(owner)) return { kind: "stale-owner", current: this.ownerEpoch(owner.workstream, owner.scope) };
+      if (owner.workstream !== workstream || !this.ownerCurrent(owner)) return { kind: "stale-owner", current: this.lookupOwner(workstream, owner.scope) };
       const taskId = taskIdFor(workstream, idempotencyKey);
       const existing = this.taskRow(taskId);
       if (!existing) {
@@ -207,7 +226,7 @@ export class ExecutionStore {
       if (!conflict) return { kind: "duplicate", task: existing };
       // Keep the stored conflict small: a digest, not a second copy of a payload near the size limit.
       const incoming = conflict === "scope-mismatch" ? encode({ scope: owner.scope, payloadDigest: body.digest }) : body;
-      const conflictId = this.openConflict(conflict, existing, null, incoming);
+      const conflictId = this.recordConflict(conflict, existing, null, incoming);
       return { kind: "conflict", task: existing, conflictId, conflict };
     });
   }
@@ -224,7 +243,7 @@ export class ExecutionStore {
     return this.tx("queueAttempt", () => {
       const task = this.taskRow(args.taskId);
       if (!task) return { kind: "not-found" };
-      if (!this.ownerMatchesTask(args.owner, task)) return { kind: "stale-owner", current: this.ownerEpoch(task.workstream, task.scope) };
+      if (!this.ownerMatchesTask(args.owner, task)) return { kind: "stale-owner", current: this.lookupOwner(task.workstream, task.scope) };
       const attemptId = attemptIdFor(task.taskId, args.attemptKey);
       const same = this.attemptRow(attemptId);
       if (same) return { kind: "duplicate", attempt: same };
@@ -252,10 +271,10 @@ export class ExecutionStore {
       const found = this.attemptWithTask(args.attemptId);
       if (!found) return { kind: "not-found" };
       const { attempt, task } = found;
-      if (!this.ownerMatchesTask(args.owner, task)) return { kind: "stale-owner", current: this.ownerEpoch(task.workstream, task.scope) };
+      if (!this.ownerMatchesTask(args.owner, task)) return { kind: "stale-owner", current: this.lookupOwner(task.workstream, task.scope) };
       if (attempt.worker && sameWorker(attempt.worker, args.worker)) return { kind: "already-started", mayDispatch: false, attempt };
       if (attempt.state !== "queued") return { kind: "invalid-state", state: attempt.state };
-      const cur = this.workerEpoch(task.workstream, args.worker.worker);
+      const cur = this.lookupWorker(task.workstream, args.worker.worker);
       if (!cur || !sameWorker(cur, args.worker)) return { kind: "stale-worker", current: cur };
       this.db.prepare("UPDATE attempts SET state='starting', worker=?, worker_session=?, worker_generation=?, updated_at=? WHERE attempt_id=?")
         .run(args.worker.worker, args.worker.session, args.worker.generation, this.now(), args.attemptId);
@@ -281,7 +300,7 @@ export class ExecutionStore {
       const found = this.attemptWithTask(args.attemptId);
       if (!found) return { kind: "not-found" };
       const { attempt, task } = found;
-      if (!this.ownerMatchesTask(args.owner, task)) return { kind: "stale-owner", current: this.ownerEpoch(task.workstream, task.scope) };
+      if (!this.ownerMatchesTask(args.owner, task)) return { kind: "stale-owner", current: this.lookupOwner(task.workstream, task.scope) };
       if (attempt.state === "unknown") return { kind: "unknown", attempt };
       if (attempt.state !== "starting" && attempt.state !== "running") return { kind: "invalid-state", state: attempt.state };
       this.db.prepare("UPDATE attempts SET state='unknown', reason=?, updated_at=? WHERE attempt_id=?").run(args.reason, this.now(), attempt.attemptId);
@@ -297,7 +316,7 @@ export class ExecutionStore {
       const found = this.attemptWithTask(args.attemptId);
       if (!found) return { kind: "not-found" };
       const { attempt, task } = found;
-      if (!this.ownerMatchesTask(args.owner, task)) return { kind: "stale-owner", current: this.ownerEpoch(task.workstream, task.scope) };
+      if (!this.ownerMatchesTask(args.owner, task)) return { kind: "stale-owner", current: this.lookupOwner(task.workstream, task.scope) };
       if (attempt.state === "abandoned") return { kind: "abandoned", duplicate: true, attempt };
       if (attempt.state !== "unknown" && attempt.state !== "queued") return { kind: "invalid-state", state: attempt.state };
       this.db.prepare("UPDATE attempts SET state='abandoned', reason=?, updated_at=? WHERE attempt_id=?").run(args.reason, this.now(), attempt.attemptId);
@@ -355,11 +374,11 @@ export class ExecutionStore {
       if (!attempt.worker || !sameWorker(attempt.worker, args.worker)) return { kind: "fence-mismatch" };
       if (attempt.state === "queued") return { kind: "invalid-state", state: attempt.state };
       if (attempt.state === "abandoned") {
-        return { kind: "late", conflictId: this.openConflict("late-outcome", task, attempt.attemptId, body), conflict: "late-outcome" };
+        return { kind: "late", conflictId: this.recordConflict("late-outcome", task, attempt.attemptId, body), conflict: "late-outcome" };
       }
       if (attempt.outcome) {
         if (attempt.outcome.digest === body.digest) return { kind: "duplicate", attempt };
-        return { kind: "conflict", conflictId: this.openConflict("outcome-mismatch", task, attempt.attemptId, body), conflict: "outcome-mismatch" };
+        return { kind: "conflict", conflictId: this.recordConflict("outcome-mismatch", task, attempt.attemptId, body), conflict: "outcome-mismatch" };
       }
       const recoveredFromUnknown = attempt.state === "unknown";
       const receipt = this.writeOutcome(task, attempt, args.outcome, body.digest);
@@ -367,72 +386,33 @@ export class ExecutionStore {
     });
   }
 
+  // The first outcome is final. There is no update path for a result.
   private writeOutcome(task: Task, attempt: Attempt, outcome: Outcome, digest: string): Receipt {
-    const revision = (attempt.outcome?.revision ?? 0) + 1;
-    const kind = revision === 1 ? "attempt-result" : "attempt-corrected";
     const t = this.now();
-    const resultJson = canonical(outcome.result);
-    this.db.prepare("INSERT INTO results(attempt_id,status,digest,result,revision,recorded_at) VALUES(?,?,?,?,?,?) ON CONFLICT(attempt_id) DO UPDATE SET status=excluded.status, digest=excluded.digest, result=excluded.result, revision=excluded.revision, recorded_at=excluded.recorded_at")
-      .run(attempt.attemptId, outcome.status, digest, resultJson, revision, t);
+    this.db.prepare("INSERT INTO results(attempt_id,status,digest,result,recorded_at) VALUES(?,?,?,?,?)")
+      .run(attempt.attemptId, outcome.status, digest, canonical(outcome.result), t);
     this.db.prepare("UPDATE attempts SET state=?, reason=?, updated_at=? WHERE attempt_id=?")
-      .run(outcome.status, attempt.state === "unknown" || attempt.state === "abandoned" ? `outcome-after-${attempt.state}` : attempt.reason, t, attempt.attemptId);
-    const receiptId = receiptIdFor(attempt.attemptId, kind, revision);
-    const payload = canonical({ revision, status: outcome.status, digest, result: outcome.result });
-    this.db.prepare("INSERT INTO outbox(receipt_id,workstream,scope,task_id,attempt_id,kind,state,claims,payload,created_at) VALUES(?,?,?,?,?,?,'pending',0,?,?)")
-      .run(receiptId, task.workstream, task.scope, task.taskId, attempt.attemptId, kind, payload, t);
+      .run(outcome.status, attempt.state === "unknown" ? "outcome-after-unknown" : attempt.reason, t, attempt.attemptId);
+    const receiptId = receiptIdFor(attempt.attemptId);
+    const payload = canonical({ status: outcome.status, digest, result: outcome.result });
+    this.db.prepare("INSERT INTO outbox(receipt_id,workstream,scope,task_id,attempt_id,kind,state,claims,payload,created_at) VALUES(?,?,?,?,?,'attempt-result','pending',0,?,?)")
+      .run(receiptId, task.workstream, task.scope, task.taskId, attempt.attemptId, payload, t);
     return this.receiptRow(receiptId)!;
   }
 
-  // ----- conflicts --------------------------------------------------------
+  // ----- conflicts (evidence only) ---------------------------------------
 
-  openConflicts(workstream: string, scope?: string): Conflict[] {
+  // Deduplicated by kind, task, attempt and incoming digest. Nothing here can
+  // change a task, an attempt or a receipt. Reading them needs no fence.
+  listConflicts(workstream: string, scope?: string): Conflict[] {
     const rows = scope === undefined
-      ? this.db.prepare("SELECT * FROM conflicts WHERE workstream=? AND status='open' ORDER BY created_at, conflict_id").all(workstream)
-      : this.db.prepare("SELECT * FROM conflicts WHERE workstream=? AND scope=? AND status='open' ORDER BY created_at, conflict_id").all(workstream, scope);
+      ? this.db.prepare("SELECT * FROM conflicts WHERE workstream=? ORDER BY created_at, conflict_id").all(workstream)
+      : this.db.prepare("SELECT * FROM conflicts WHERE workstream=? AND scope=? ORDER BY created_at, conflict_id").all(workstream, scope);
     return rows.map(r => conflictOf(q(r)!));
   }
-  getConflict(conflictId: string): Conflict | null {
-    const r = q(this.db.prepare("SELECT * FROM conflicts WHERE conflict_id=?").get(conflictId));
-    return r ? conflictOf(r) : null;
-  }
-  // Manual decision by the current owner of the conflict's scope. Payload and
-  // scope conflicts can only keep the recorded task. Adopting an outcome writes
-  // a new result revision and a receipt in the same transaction.
-  resolveConflict(args: { conflictId: string; owner: OwnerFence; decision: "keep-current" | "adopt-incoming" }):
-    | { kind: "resolved"; receipt: Receipt | null } | { kind: "already-resolved"; resolution: string | null }
-    | { kind: "blocked"; reason: "attempt-open" | "task-succeeded"; attempt: Attempt }
-    | { kind: "invalid-decision" } | { kind: "not-found" } | StaleOwner {
-    return this.tx("resolveConflict", () => {
-      const c = this.getConflict(args.conflictId);
-      if (!c) return { kind: "not-found" };
-      if (args.owner.workstream !== c.workstream || args.owner.scope !== c.scope || !this.ownerCurrent(args.owner))
-        return { kind: "stale-owner", current: this.ownerEpoch(c.workstream, c.scope) };
-      if (c.status === "resolved") return { kind: "already-resolved", resolution: c.resolution };
-      let receipt: Receipt | null = null;
-      if (args.decision === "adopt-incoming") {
-        if (c.kind === "payload-mismatch" || c.kind === "scope-mismatch" || !c.attemptId) return { kind: "invalid-decision" };
-        const attempt = this.attemptRow(c.attemptId)!;
-        const task = this.taskRow(c.taskId)!;
-        const incoming = c.incoming as { status: "succeeded" | "failed"; result: Json };
-        // Adopting a success must not create a second succeeded attempt or a success beside
-        // an open attempt. The conflict stays open; the owner can keep the current state.
-        if (incoming.status === "succeeded") {
-          const others = this.listAttempts(task.taskId).filter(a => a.attemptId !== attempt.attemptId);
-          const done = others.find(a => a.state === "succeeded");
-          if (done) return { kind: "blocked", reason: "task-succeeded", attempt: done };
-          const open = others.find(a => OPEN.includes(a.state));
-          if (open) return { kind: "blocked", reason: "attempt-open", attempt: open };
-        }
-        const digest = sha(canonical({ status: incoming.status, result: incoming.result }));
-        if (attempt.outcome?.digest !== digest) receipt = this.writeOutcome(task, attempt, incoming, digest);
-      } else if (args.decision !== "keep-current") return { kind: "invalid-decision" };
-      this.db.prepare("UPDATE conflicts SET status='resolved', resolution=?, resolved_at=? WHERE conflict_id=?").run(args.decision, this.now(), c.conflictId);
-      return { kind: "resolved", receipt };
-    });
-  }
-  private openConflict(kind: ConflictKind, task: Task, attemptId: string | null, incoming: { json: string; digest: string }): string {
+  private recordConflict(kind: ConflictKind, task: Task, attemptId: string | null, incoming: { json: string; digest: string }): string {
     const conflictId = id("cfl", kind, task.taskId, attemptId ?? "", incoming.digest);
-    this.db.prepare("INSERT OR IGNORE INTO conflicts(conflict_id,workstream,scope,task_id,attempt_id,kind,incoming,incoming_digest,status,created_at) VALUES(?,?,?,?,?,?,?,?,'open',?)")
+    this.db.prepare("INSERT OR IGNORE INTO conflicts(conflict_id,workstream,scope,task_id,attempt_id,kind,incoming,incoming_digest,created_at) VALUES(?,?,?,?,?,?,?,?,?)")
       .run(conflictId, task.workstream, task.scope, task.taskId, attemptId, kind, incoming.json, incoming.digest, this.now());
     return conflictId;
   }
@@ -463,7 +443,7 @@ export class ExecutionStore {
     return this.tx("claimReceipt", () => {
       const r = this.receiptRow(args.receiptId);
       if (!r) return { kind: "not-found" };
-      if (!this.ownerMatchesReceipt(args.owner, r)) return { kind: "stale-owner", current: this.ownerEpoch(r.workstream, r.scope) };
+      if (!this.ownerMatchesReceipt(args.owner, r)) return { kind: "stale-owner", current: this.lookupOwner(r.workstream, r.scope) };
       if (r.state !== "pending") return { kind: "not-claimable", mayDeliver: false, state: r.state, receipt: r };
       this.db.prepare("UPDATE outbox SET state='claimed', claims=claims+1, claimed_at=? WHERE receipt_id=?").run(this.now(), r.receiptId);
       return { kind: "claimed", mayDeliver: true, receipt: this.receiptRow(r.receiptId)! };
@@ -476,7 +456,7 @@ export class ExecutionStore {
     return this.tx("markReceiptDelivered", () => {
       const r = this.receiptRow(args.receiptId);
       if (!r) return { kind: "not-found" };
-      if (!this.ownerMatchesReceipt(args.owner, r)) return { kind: "stale-owner", current: this.ownerEpoch(r.workstream, r.scope) };
+      if (!this.ownerMatchesReceipt(args.owner, r)) return { kind: "stale-owner", current: this.lookupOwner(r.workstream, r.scope) };
       if (r.state === "delivered") return { kind: "delivered", alreadyDelivered: true, receipt: r };
       if (r.state === "pending") return { kind: "invalid-state", state: r.state };
       this.db.prepare("UPDATE outbox SET state='delivered', reason=NULL, delivered_at=? WHERE receipt_id=?").run(this.now(), r.receiptId);
@@ -489,7 +469,7 @@ export class ExecutionStore {
     return this.tx("markReceiptUnknown", () => {
       const r = this.receiptRow(args.receiptId);
       if (!r) return { kind: "not-found" };
-      if (!this.ownerMatchesReceipt(args.owner, r)) return { kind: "stale-owner", current: this.ownerEpoch(r.workstream, r.scope) };
+      if (!this.ownerMatchesReceipt(args.owner, r)) return { kind: "stale-owner", current: this.lookupOwner(r.workstream, r.scope) };
       if (r.state === "unknown") return { kind: "unknown", receipt: r };
       if (r.state !== "claimed") return { kind: "invalid-state", state: r.state };
       this.db.prepare("UPDATE outbox SET state='unknown', reason=? WHERE receipt_id=?").run(args.reason, r.receiptId);
@@ -503,7 +483,7 @@ export class ExecutionStore {
     return this.tx("resolveReceipt", () => {
       const r = this.receiptRow(args.receiptId);
       if (!r) return { kind: "not-found" };
-      if (!this.ownerMatchesReceipt(args.owner, r)) return { kind: "stale-owner", current: this.ownerEpoch(r.workstream, r.scope) };
+      if (!this.ownerMatchesReceipt(args.owner, r)) return { kind: "stale-owner", current: this.lookupOwner(r.workstream, r.scope) };
       if (r.state !== "unknown") return { kind: "invalid-state", state: r.state };
       if (args.resolution === "delivered") this.db.prepare("UPDATE outbox SET state='delivered', reason='manual-delivered', delivered_at=? WHERE receipt_id=?").run(this.now(), r.receiptId);
       else this.db.prepare("UPDATE outbox SET state='pending', reason='manual-not-delivered' WHERE receipt_id=?").run(r.receiptId);
@@ -526,7 +506,7 @@ export class ExecutionStore {
     }
   }
   private ownerCurrent(f: OwnerFence): boolean {
-    const cur = this.ownerEpoch(f.workstream, f.scope);
+    const cur = this.lookupOwner(f.workstream, f.scope);
     return !!cur && cur.owner === f.owner && cur.generation === f.generation;
   }
   private ownerMatchesTask(f: OwnerFence, task: Task): boolean {
@@ -545,7 +525,7 @@ export class ExecutionStore {
     };
   }
   private attemptRow(attemptId: string): Attempt | null {
-    const r = q(this.db.prepare("SELECT a.*, r.status AS r_status, r.digest AS r_digest, r.result AS r_result, r.revision AS r_revision FROM attempts a LEFT JOIN results r ON r.attempt_id=a.attempt_id WHERE a.attempt_id=?").get(attemptId));
+    const r = q(this.db.prepare("SELECT a.*, r.status AS r_status, r.digest AS r_digest, r.result AS r_result FROM attempts a LEFT JOIN results r ON r.attempt_id=a.attempt_id WHERE a.attempt_id=?").get(attemptId));
     if (!r) return null;
     return {
       attemptId: String(r.attempt_id), taskId: String(r.task_id), attemptKey: String(r.attempt_key), number: Number(r.number),
@@ -553,7 +533,7 @@ export class ExecutionStore {
       worker: r.worker === null ? null : { worker: String(r.worker), session: String(r.worker_session), generation: Number(r.worker_generation) },
       outcome: r.r_status === null ? null : {
         status: String(r.r_status) as "succeeded" | "failed", result: JSON.parse(String(r.r_result)) as Json,
-        digest: String(r.r_digest), revision: Number(r.r_revision),
+        digest: String(r.r_digest),
       },
       createdAt: Number(r.created_at), updatedAt: Number(r.updated_at),
     };
@@ -580,8 +560,7 @@ function conflictOf(r: Row): Conflict {
   return {
     conflictId: String(r.conflict_id), workstream: String(r.workstream), scope: String(r.scope), taskId: String(r.task_id),
     attemptId: r.attempt_id === null ? null : String(r.attempt_id), kind: String(r.kind) as ConflictKind,
-    incoming: JSON.parse(String(r.incoming)) as Json, status: String(r.status) as "open" | "resolved",
-    resolution: r.resolution === null ? null : String(r.resolution), createdAt: Number(r.created_at),
+    incoming: JSON.parse(String(r.incoming)) as Json, createdAt: Number(r.created_at),
   };
 }
 
@@ -615,7 +594,7 @@ CREATE TABLE attempts(
 );
 CREATE TABLE results(
   attempt_id TEXT PRIMARY KEY REFERENCES attempts(attempt_id), status TEXT NOT NULL, digest TEXT NOT NULL,
-  result TEXT NOT NULL, revision INTEGER NOT NULL, recorded_at INTEGER NOT NULL
+  result TEXT NOT NULL, recorded_at INTEGER NOT NULL
 );
 CREATE TABLE outbox(
   seq INTEGER PRIMARY KEY AUTOINCREMENT, receipt_id TEXT NOT NULL UNIQUE, workstream TEXT NOT NULL, scope TEXT NOT NULL,
@@ -625,8 +604,7 @@ CREATE TABLE outbox(
 );
 CREATE TABLE conflicts(
   conflict_id TEXT PRIMARY KEY, workstream TEXT NOT NULL, scope TEXT NOT NULL, task_id TEXT NOT NULL REFERENCES tasks(task_id),
-  attempt_id TEXT, kind TEXT NOT NULL, incoming TEXT NOT NULL, incoming_digest TEXT NOT NULL,
-  status TEXT NOT NULL CHECK(status IN ('open','resolved')), resolution TEXT, created_at INTEGER NOT NULL, resolved_at INTEGER
+  attempt_id TEXT, kind TEXT NOT NULL, incoming TEXT NOT NULL, incoming_digest TEXT NOT NULL, created_at INTEGER NOT NULL
 );
 PRAGMA user_version=1;
 `;

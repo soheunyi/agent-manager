@@ -84,7 +84,7 @@ describe("identity and dedupe", () => {
     const again = open();
     expect(again.getTaskByKey(WS, "k1")?.taskId).toBe(task.taskId);
     expect(again.getAttempt(attempt.attemptId)?.attemptKey).toBe("a1");
-    expect(receiptIdFor(attempt.attemptId, "attempt-result", 1)).toBe(receiptIdFor(attempt.attemptId, "attempt-result", 1));
+    expect(receiptIdFor(attempt.attemptId)).toBe(receiptIdFor(attempt.attemptId));
   });
 
   it("dedupes by workstream and idempotency key, ignoring key order in the payload", () => {
@@ -114,11 +114,13 @@ describe("identity and dedupe", () => {
     expect(c2.conflictId).toBe(c1.conflictId);
     expect(c1.task.payload).toEqual({ v: 1 });
     expect(s.getTaskByKey(WS, "k")?.payload).toEqual({ v: 1 });
-    expect(s.openConflicts(WS)).toHaveLength(1);
-    expect(s.resolveConflict({ conflictId: c1.conflictId, owner: o, decision: "adopt-incoming" })).toEqual({ kind: "invalid-decision" });
-    expect(s.resolveConflict({ conflictId: c1.conflictId, owner: o, decision: "keep-current" })).toEqual({ kind: "resolved", receipt: null });
-    expect(s.openConflicts(WS)).toHaveLength(0);
-    expect(s.resolveConflict({ conflictId: c1.conflictId, owner: o, decision: "keep-current" })).toEqual({ kind: "already-resolved", resolution: "keep-current" });
+    expect(s.listConflicts(WS)).toHaveLength(1);
+    expect(s.listConflicts(WS)[0]).toMatchObject({ conflictId: c1.conflictId, kind: "payload-mismatch", incoming: { v: 2 }, taskId: c1.task.taskId });
+    // A different conflicting payload is a second, separate record; the task never changes.
+    const c3 = s.submitTask({ workstream: WS, idempotencyKey: "k", payload: { v: 3 }, owner: o });
+    expect(c3.kind).toBe("conflict");
+    expect(s.listConflicts(WS)).toHaveLength(2);
+    expect(s.getTaskByKey(WS, "k")?.payload).toEqual({ v: 1 });
   });
 
   it("treats the same key from another scope as a conflict, not a duplicate", () => {
@@ -358,8 +360,8 @@ describe("outcomes", () => {
     const out = { status: "succeeded" as const, result: { z: 1, a: [1, 2] } };
     const r = s.recordOutcome({ attemptId: attempt.attemptId, worker: w, outcome: out });
     if (r.kind !== "recorded") throw new Error("expected recorded");
-    expect(r.receipt).toMatchObject({ receiptId: receiptIdFor(attempt.attemptId, "attempt-result", 1), state: "pending", scope: ROOT_SCOPE });
-    expect(r.attempt.outcome).toMatchObject({ status: "succeeded", revision: 1 });
+    expect(r.receipt).toMatchObject({ receiptId: receiptIdFor(attempt.attemptId), kind: "attempt-result", state: "pending", scope: ROOT_SCOPE });
+    expect(r.attempt.outcome).toMatchObject({ status: "succeeded", result: out.result });
     const dup = s.recordOutcome({ attemptId: attempt.attemptId, worker: w, outcome: { status: "succeeded", result: { a: [1, 2], z: 1 } } });
     expect(dup).toMatchObject({ kind: "duplicate" });
     expect(s.receipts(task.taskId)).toHaveLength(1);
@@ -390,30 +392,18 @@ describe("outcomes", () => {
     const c2 = s.recordOutcome({ attemptId: attempt.attemptId, worker: w, outcome: { status: "failed", result: "B" } });
     if (c.kind !== "conflict" || c2.kind !== "conflict") throw new Error("expected conflict");
     expect(c2.conflictId).toBe(c.conflictId);
-    expect(s.getAttempt(attempt.attemptId)).toMatchObject({ state: "succeeded", outcome: { result: "A", revision: 1 } });
-    expect(s.openConflicts(WS)).toHaveLength(1);
+    expect(s.getAttempt(attempt.attemptId)).toMatchObject({ state: "succeeded", outcome: { result: "A" } });
+    expect(s.listConflicts(WS)).toHaveLength(1);
+    expect(s.listConflicts(WS)[0]).toMatchObject({ kind: "outcome-mismatch", attemptId: attempt.attemptId, incoming: { status: "failed", result: "B" } });
     expect(s.receipts(task.taskId)).toHaveLength(1);
-    // Keep: nothing changes.
-    expect(s.resolveConflict({ conflictId: c.conflictId, owner: o, decision: "keep-current" })).toEqual({ kind: "resolved", receipt: null });
-    expect(s.getAttempt(attempt.attemptId)?.state).toBe("succeeded");
+    // The first outcome is final: more conflicting evidence never changes it.
+    s.recordOutcome({ attemptId: attempt.attemptId, worker: w, outcome: { status: "failed", result: "C" } });
+    expect(s.listConflicts(WS)).toHaveLength(2);
+    expect(s.getAttempt(attempt.attemptId)).toMatchObject({ state: "succeeded", outcome: { result: "A" } });
+    expect(s.receipts(task.taskId)).toHaveLength(1);
   });
 
-  it("adopts a conflicting outcome as revision 2 with a corrected receipt", () => {
-    const s = open();
-    const o = owner(s, ROOT_SCOPE, "own");
-    const w = worker(s);
-    const { task, attempt } = started(s, o, w);
-    s.recordOutcome({ attemptId: attempt.attemptId, worker: w, outcome: { status: "succeeded", result: "A" } });
-    const c = s.recordOutcome({ attemptId: attempt.attemptId, worker: w, outcome: { status: "failed", result: "B" } });
-    if (c.kind !== "conflict") throw new Error("expected conflict");
-    const res = s.resolveConflict({ conflictId: c.conflictId, owner: o, decision: "adopt-incoming" });
-    if (res.kind !== "resolved" || !res.receipt) throw new Error("expected receipt");
-    expect(res.receipt).toMatchObject({ kind: "attempt-corrected", receiptId: receiptIdFor(attempt.attemptId, "attempt-corrected", 2), payload: { revision: 2, status: "failed" } });
-    expect(s.getAttempt(attempt.attemptId)).toMatchObject({ state: "failed", outcome: { result: "B", revision: 2 } });
-    expect(s.receipts(task.taskId).map(r => r.kind)).toEqual(["attempt-result", "attempt-corrected"]);
-  });
-
-  it("quarantines a late outcome after abandon and lets the owner adopt or keep it", () => {
+  it("records a late outcome after abandon as evidence only", () => {
     const s = open();
     const o = owner(s, ideaScope("A"), "chat-a");
     const w = worker(s);
@@ -426,15 +416,14 @@ describe("outcomes", () => {
     expect(late2.conflictId).toBe(late.conflictId);
     expect(s.getAttempt(attempt.attemptId)).toMatchObject({ state: "abandoned", outcome: null });
     expect(s.receipts(task.taskId)).toHaveLength(0);
-    expect(s.openConflicts(WS, ideaScope("A"))).toHaveLength(1);
-    expect(s.openConflicts(WS, ideaScope("B"))).toHaveLength(0);
-    // An owner of another scope cannot decide it.
-    const other = owner(s, ideaScope("B"), "chat-b");
-    expect(s.resolveConflict({ conflictId: late.conflictId, owner: other, decision: "adopt-incoming" })).toMatchObject({ kind: "stale-owner" });
-    const res = s.resolveConflict({ conflictId: late.conflictId, owner: o, decision: "adopt-incoming" });
-    if (res.kind !== "resolved" || !res.receipt) throw new Error("expected receipt");
-    expect(res.receipt.kind).toBe("attempt-result");
-    expect(s.getAttempt(attempt.attemptId)).toMatchObject({ state: "succeeded", outcome: { result: "late", revision: 1 } });
+    expect(s.listConflicts(WS, ideaScope("A"))).toHaveLength(1);
+    expect(s.listConflicts(WS, ideaScope("A"))[0]).toMatchObject({ conflictId: late.conflictId, kind: "late-outcome", incoming: { status: "succeeded", result: "late" } });
+    expect(s.listConflicts(WS, ideaScope("B"))).toHaveLength(0);
+    // No later step turns the evidence into a result: the attempt stays abandoned, no receipt exists,
+    // and the task can still run a new attempt.
+    expect(s.getAttempt(attempt.attemptId)).toMatchObject({ state: "abandoned", outcome: null });
+    expect(s.queueAttempt({ taskId: task.taskId, attemptKey: "a2", owner: o })).toMatchObject({ kind: "queued" });
+    expect(s.pendingReceipts()).toHaveLength(0);
   });
 
   it("replays duplicate and late outcomes after a reopen without duplicating receipts", () => {
@@ -483,7 +472,7 @@ describe("atomicity", () => {
     expect(s.receipts(task.taskId)).toHaveLength(1);
   });
 
-  it("rolls back a task creation, a start, and an adoption on commit failure", () => {
+  it("rolls back a task creation and a start on commit failure", () => {
     const failing = new Set<string>();
     const s = open({ hooks: { beforeCommit: op => { if (failing.has(op)) throw new Error("injected"); } } });
     const o = owner(s, ROOT_SCOPE, "own");
@@ -642,95 +631,47 @@ describe("the private file", () => {
   });
 });
 
-describe("review fixes", () => {
-  // Attempt 1 is abandoned, its late success is quarantined, and attempt 2 exists.
-  function lateWithSecondAttempt(s: ExecutionStore, o: OwnerFence, w: WorkerFence) {
-    const { task, attempt: a1 } = started(s, o, w);
-    s.markUnknown({ attemptId: a1.attemptId, owner: o, reason: "lost" });
-    s.abandonAttempt({ attemptId: a1.attemptId, owner: o, reason: "gave up" });
-    const late = s.recordOutcome({ attemptId: a1.attemptId, worker: w, outcome: { status: "succeeded", result: "late" } });
-    if (late.kind !== "late") throw new Error("expected late");
-    const q2 = s.queueAttempt({ taskId: task.taskId, attemptKey: "a2", owner: o });
-    if (q2.kind !== "queued") throw new Error("expected queued");
-    return { task, a1, a2: q2.attempt, conflictId: late.conflictId };
-  }
-
-  it("blocks adopting a late success while another attempt is open", () => {
-    const s = open();
-    const o = owner(s, ROOT_SCOPE, "own");
-    const w = worker(s);
-    const { task, a1, a2, conflictId } = lateWithSecondAttempt(s, o, w);
-    for (const step of ["queued", "starting", "running"] as const) {
-      if (step === "starting") s.beginStart({ attemptId: a2.attemptId, owner: o, worker: w });
-      if (step === "running") s.markRunning({ attemptId: a2.attemptId, worker: w });
-      expect(s.resolveConflict({ conflictId, owner: o, decision: "adopt-incoming" })).toMatchObject({ kind: "blocked", reason: "attempt-open", attempt: { attemptId: a2.attemptId } });
-    }
-    expect(s.getAttempt(a1.attemptId)).toMatchObject({ state: "abandoned", outcome: null });
-    expect(s.receipts(task.taskId)).toHaveLength(0);
-    expect(s.openConflicts(WS)).toHaveLength(1);
-    // The owner can still keep the current state.
-    expect(s.resolveConflict({ conflictId, owner: o, decision: "keep-current" })).toEqual({ kind: "resolved", receipt: null });
+describe("evidence-only conflicts and input boundaries", () => {
+  it("has no operation that resolves or adopts a conflict", () => {
+    const s = open() as unknown as Record<string, unknown>;
+    for (const name of ["resolveConflict", "openConflicts", "getConflict", "adoptOutcome"]) expect(s[name]).toBeUndefined();
   });
 
-  it("blocks adopting a late success after another attempt succeeded", () => {
+  it("keeps the first outcome immutable and never emits a corrected receipt", () => {
     const s = open();
-    const o = owner(s, ROOT_SCOPE, "own");
-    const w = worker(s);
-    const { task, a1, a2, conflictId } = lateWithSecondAttempt(s, o, w);
-    s.beginStart({ attemptId: a2.attemptId, owner: o, worker: w });
-    s.recordOutcome({ attemptId: a2.attemptId, worker: w, outcome: { status: "succeeded", result: "second" } });
-    expect(s.resolveConflict({ conflictId, owner: o, decision: "adopt-incoming" })).toMatchObject({ kind: "blocked", reason: "task-succeeded", attempt: { attemptId: a2.attemptId } });
-    expect(s.getAttempt(a1.attemptId)?.state).toBe("abandoned");
-    expect(s.receipts(task.taskId).map(r => r.attemptId)).toEqual([a2.attemptId]);
-    expect(s.listAttempts(task.taskId).filter(a => a.state === "succeeded")).toHaveLength(1);
-  });
-
-  it("blocks adopting a conflicting success over a failed attempt when a later attempt exists", () => {
-    const s = open();
-    const o = owner(s, ROOT_SCOPE, "own");
-    const w = worker(s);
-    const { task, attempt: a1 } = started(s, o, w);
-    s.recordOutcome({ attemptId: a1.attemptId, worker: w, outcome: { status: "failed", result: "boom" } });
-    const c = s.recordOutcome({ attemptId: a1.attemptId, worker: w, outcome: { status: "succeeded", result: "actually ok" } });
-    if (c.kind !== "conflict") throw new Error("expected conflict");
-    const q2 = s.queueAttempt({ taskId: task.taskId, attemptKey: "a2", owner: o });
-    if (q2.kind !== "queued") throw new Error("expected queued");
-    expect(s.resolveConflict({ conflictId: c.conflictId, owner: o, decision: "adopt-incoming" })).toMatchObject({ kind: "blocked", reason: "attempt-open" });
-    s.beginStart({ attemptId: q2.attempt.attemptId, owner: o, worker: w });
-    s.recordOutcome({ attemptId: q2.attempt.attemptId, worker: w, outcome: { status: "succeeded", result: "ok2" } });
-    expect(s.resolveConflict({ conflictId: c.conflictId, owner: o, decision: "adopt-incoming" })).toMatchObject({ kind: "blocked", reason: "task-succeeded" });
-    expect(s.getAttempt(a1.attemptId)).toMatchObject({ state: "failed", outcome: { revision: 1 } });
-    expect(s.receipts(task.taskId)).toHaveLength(2);
-  });
-
-  it("still adopts a failure correction while another attempt is open", () => {
-    const s = open();
-    const o = owner(s, ROOT_SCOPE, "own");
-    const w = worker(s);
-    const { task, attempt: a1 } = started(s, o, w);
-    s.recordOutcome({ attemptId: a1.attemptId, worker: w, outcome: { status: "failed", result: "A" } });
-    const c = s.recordOutcome({ attemptId: a1.attemptId, worker: w, outcome: { status: "failed", result: "B" } });
-    if (c.kind !== "conflict") throw new Error("expected conflict");
-    s.queueAttempt({ taskId: task.taskId, attemptKey: "a2", owner: o });
-    expect(s.resolveConflict({ conflictId: c.conflictId, owner: o, decision: "adopt-incoming" })).toMatchObject({ kind: "resolved", receipt: { kind: "attempt-corrected" } });
-  });
-
-  it("rolls back a conflict adoption when the commit fails", () => {
-    let fail = false;
-    const s = open({ hooks: { beforeCommit: op => { if (fail && op === "resolveConflict") throw new Error("injected"); } } });
     const o = owner(s, ROOT_SCOPE, "own");
     const w = worker(s);
     const { task, attempt } = started(s, o, w);
     s.recordOutcome({ attemptId: attempt.attemptId, worker: w, outcome: { status: "failed", result: "A" } });
-    const c = s.recordOutcome({ attemptId: attempt.attemptId, worker: w, outcome: { status: "succeeded", result: "B" } });
-    if (c.kind !== "conflict") throw new Error("expected conflict");
-    fail = true;
-    expect(() => s.resolveConflict({ conflictId: c.conflictId, owner: o, decision: "adopt-incoming" })).toThrow("injected");
-    expect(s.getAttempt(attempt.attemptId)).toMatchObject({ state: "failed", outcome: { result: "A", revision: 1 } });
-    expect(s.receipts(task.taskId)).toHaveLength(1);
-    expect(s.openConflicts(WS)).toHaveLength(1);
-    fail = false;
-    expect(s.resolveConflict({ conflictId: c.conflictId, owner: o, decision: "adopt-incoming" })).toMatchObject({ kind: "resolved", receipt: { payload: { revision: 2 } } });
+    for (const result of ["B", "A2", "B"]) s.recordOutcome({ attemptId: attempt.attemptId, worker: w, outcome: { status: "succeeded", result } });
+    expect(s.getAttempt(attempt.attemptId)).toMatchObject({ state: "failed", outcome: { status: "failed", result: "A" } });
+    expect(s.receipts(task.taskId).map(r => r.kind)).toEqual(["attempt-result"]);
+    // Two distinct conflicting results, the repeat deduplicated.
+    expect(s.listConflicts(WS)).toHaveLength(2);
+    // Evidence is append-only: it survives reopen unchanged and adds no receipt.
+    const before = s.listConflicts(WS);
+    s.close();
+    const re = open();
+    expect(re.listConflicts(WS)).toEqual(before);
+    expect(re.recordOutcome({ attemptId: attempt.attemptId, worker: w, outcome: { status: "succeeded", result: "B" } })).toMatchObject({ kind: "conflict" });
+    expect(re.listConflicts(WS)).toEqual(before);
+    expect(re.receipts(task.taskId)).toHaveLength(1);
+  });
+
+  it("does not let a second attempt's task state depend on conflict evidence", () => {
+    const s = open();
+    const o = owner(s, ROOT_SCOPE, "own");
+    const w = worker(s);
+    const { task, attempt: a1 } = started(s, o, w);
+    s.markUnknown({ attemptId: a1.attemptId, owner: o, reason: "lost" });
+    s.abandonAttempt({ attemptId: a1.attemptId, owner: o, reason: "gave up" });
+    s.recordOutcome({ attemptId: a1.attemptId, worker: w, outcome: { status: "succeeded", result: "late" } });
+    const q2 = s.queueAttempt({ taskId: task.taskId, attemptKey: "a2", owner: o });
+    if (q2.kind !== "queued") throw new Error("expected queued");
+    s.beginStart({ attemptId: q2.attempt.attemptId, owner: o, worker: w });
+    s.recordOutcome({ attemptId: q2.attempt.attemptId, worker: w, outcome: { status: "succeeded", result: "second" } });
+    expect(s.listAttempts(task.taskId).filter(a => a.state === "succeeded")).toHaveLength(1);
+    expect(s.receipts(task.taskId).map(r => r.attemptId)).toEqual([q2.attempt.attemptId]);
   });
 
   it("abandons a queued attempt that never started and allows a new attemptKey", () => {
@@ -739,7 +680,6 @@ describe("review fixes", () => {
     const w = worker(s);
     const { task, attempt } = queued(s, o);
     expect(s.abandonAttempt({ attemptId: attempt.attemptId, owner: o, reason: "cancelled before start" })).toMatchObject({ kind: "abandoned", duplicate: false, attempt: { state: "abandoned", worker: null } });
-    // An abandoned attempt that never started cannot report an outcome.
     expect(s.recordOutcome({ attemptId: attempt.attemptId, worker: w, outcome: { status: "succeeded", result: 1 } })).toEqual({ kind: "fence-mismatch" });
     expect(s.beginStart({ attemptId: attempt.attemptId, owner: o, worker: w })).toEqual({ kind: "invalid-state", state: "abandoned" });
     expect(s.queueAttempt({ taskId: task.taskId, attemptKey: "a2", owner: o })).toMatchObject({ kind: "queued", attempt: { number: 2 } });
@@ -756,7 +696,7 @@ describe("review fixes", () => {
     const again = s.submitTask({ workstream: WS, idempotencyKey: "k", payload: big, owner: b });
     if (r.kind !== "conflict" || again.kind !== "conflict") throw new Error("expected conflict");
     expect(again.conflictId).toBe(r.conflictId);
-    expect(s.openConflicts(WS, ideaScope("A"))).toHaveLength(1);
+    expect(s.listConflicts(WS, ideaScope("A"))).toHaveLength(1);
   });
 
   it("rejects NUL in identity parts so ids cannot collide", () => {
@@ -767,10 +707,90 @@ describe("review fixes", () => {
     expect(submit(WS, "b\0c")).toThrow(TypeError);
     expect(submit("a\0b", "c")).toThrow(TypeError);
     expect(() => s.claimOwner(WS, ROOT_SCOPE, "x\0y")).toThrow(TypeError);
+    expect(() => s.claimOwner("w\0s", ROOT_SCOPE, "x")).toThrow(TypeError);
     expect(() => s.claimWorker(WS, "w\0", "s")).toThrow(TypeError);
     expect(() => s.claimWorker(WS, "w", "s\0")).toThrow(TypeError);
     const { task } = queued(s, o);
     expect(() => s.queueAttempt({ taskId: task.taskId, attemptKey: "a\0", owner: o })).toThrow(TypeError);
     expect(s.getTaskByKey(WS, "b\0c")).toBeNull();
+  });
+
+  it("rejects sparse arrays instead of storing unreadable JSON", () => {
+    const s = open();
+    const o = owner(s, ROOT_SCOPE, "own");
+    const w = worker(s);
+    // eslint-disable-next-line no-sparse-arrays
+    const sparse = [1, , 3];
+    expect(() => s.submitTask({ workstream: WS, idempotencyKey: "sp", payload: sparse as never, owner: o })).toThrow(TypeError);
+    expect(() => s.submitTask({ workstream: WS, idempotencyKey: "sp", payload: { nested: [[], new Array(2)] } as never, owner: o })).toThrow(TypeError);
+    expect(s.getTaskByKey(WS, "sp")).toBeNull();
+    const { attempt } = started(s, o, w);
+    expect(() => s.recordOutcome({ attemptId: attempt.attemptId, worker: w, outcome: { status: "succeeded", result: sparse as never } })).toThrow(TypeError);
+    expect(s.getAttempt(attempt.attemptId)?.state).toBe("starting");
+    // Dense arrays, including empty and null items, still round-trip.
+    expect(s.submitTask({ workstream: WS, idempotencyKey: "dense", payload: [1, null, []], owner: o }).kind).toBe("created");
+    expect(s.getTaskByKey(WS, "dense")?.payload).toEqual([1, null, []]);
+  });
+
+  it("answers a malformed or mismatched fence with stale-owner, never a throw or a wrong epoch", () => {
+    const s = open();
+    const o = owner(s, ROOT_SCOPE, "own");
+    const other = owner(s, ROOT_SCOPE, "other-own", "ws-other");
+    // A fence for another workstream: current reports the target workstream's epoch, not the fence's.
+    expect(s.submitTask({ workstream: WS, idempotencyKey: "k", payload: 1, owner: other })).toEqual({ kind: "stale-owner", current: o });
+    for (const bad of ["", "a\0b"]) {
+      const fence = { ...o, workstream: bad };
+      expect(s.submitTask({ workstream: WS, idempotencyKey: "k", payload: 1, owner: fence })).toEqual({ kind: "stale-owner", current: o });
+    }
+    const junk = { workstream: WS, scope: 7, owner: null, generation: "x" } as unknown as OwnerFence;
+    expect(s.submitTask({ workstream: WS, idempotencyKey: "k", payload: 1, owner: junk })).toEqual({ kind: "stale-owner", current: null });
+    const { task, attempt } = queued(s, o);
+    const w = worker(s);
+    expect(s.queueAttempt({ taskId: task.taskId, attemptKey: "x", owner: junk })).toEqual({ kind: "stale-owner", current: o });
+    expect(s.beginStart({ attemptId: attempt.attemptId, owner: junk, worker: w })).toEqual({ kind: "stale-owner", current: o });
+    expect(s.replaceOwner({ expected: junk, owner: "x" })).toEqual({ kind: "stale-owner", current: null });
+    const junkWorker = { worker: "", session: 5, generation: 1 } as unknown as WorkerFence;
+    expect(s.beginStart({ attemptId: attempt.attemptId, owner: o, worker: junkWorker })).toMatchObject({ kind: "stale-worker", current: null });
+    expect(s.replaceWorkerSession({ workstream: WS, expected: junkWorker, session: "s" })).toEqual({ kind: "stale-worker", current: null });
+    expect(s.getAttempt(attempt.attemptId)?.state).toBe("queued");
+    expect(s.getTaskByKey(WS, "k")).toBeNull();
+  });
+});
+
+describe("retained edge paths", () => {
+  it("lets evidence of delivery move an unknown receipt straight to delivered", () => {
+    const s = open();
+    const o = owner(s, ROOT_SCOPE, "own");
+    const w = worker(s);
+    const { attempt } = started(s, o, w);
+    const r = s.recordOutcome({ attemptId: attempt.attemptId, worker: w, outcome: { status: "succeeded", result: 1 } });
+    if (r.kind !== "recorded") throw new Error("not recorded");
+    s.claimReceipt({ receiptId: r.receipt.receiptId, owner: o });
+    s.markReceiptUnknown({ receiptId: r.receipt.receiptId, owner: o, reason: "timeout" });
+    expect(s.markReceiptDelivered({ receiptId: r.receipt.receiptId, owner: o })).toMatchObject({ kind: "delivered", alreadyDelivered: false, receipt: { state: "delivered", reason: null } });
+    expect(s.pendingReceipts()).toHaveLength(0);
+    expect(s.unknownReceipts(WS)).toHaveLength(0);
+  });
+
+  it("moves a starting attempt to unknown when its worker session is replaced", () => {
+    const s = open();
+    const o = owner(s, ROOT_SCOPE, "own");
+    const w = worker(s);
+    const { task, attempt } = started(s, o, w);
+    expect(s.getAttempt(attempt.attemptId)?.state).toBe("starting");
+    expect(s.replaceWorkerSession({ workstream: WS, expected: w, session: "sess-2" })).toMatchObject({ kind: "replaced" });
+    expect(s.getAttempt(attempt.attemptId)).toMatchObject({ state: "unknown", reason: "worker-session-changed" });
+    expect(s.queueAttempt({ taskId: task.taskId, attemptKey: "a2", owner: o })).toMatchObject({ kind: "blocked", reason: "attempt-open", attempt: { state: "unknown" } });
+  });
+
+  it("keeps an unknown attempt blocking a new attempt until the owner abandons it", () => {
+    const s = open();
+    const o = owner(s, ROOT_SCOPE, "own");
+    const w = worker(s);
+    const { task, attempt } = started(s, o, w);
+    s.markUnknown({ attemptId: attempt.attemptId, owner: o, reason: "lost" });
+    expect(s.queueAttempt({ taskId: task.taskId, attemptKey: "a2", owner: o })).toMatchObject({ kind: "blocked", reason: "attempt-open" });
+    // Evidence from the bound session recovers it without a resubmission.
+    expect(s.recordOutcome({ attemptId: attempt.attemptId, worker: w, outcome: { status: "failed", result: "x" } })).toMatchObject({ kind: "recorded", recoveredFromUnknown: true });
   });
 });
