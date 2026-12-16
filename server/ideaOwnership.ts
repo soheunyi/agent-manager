@@ -40,10 +40,14 @@ const schema = [
     ["workstream_threads", "UPDATE OF agent_id,workstream_id", "agent=OLD.agent_id"],
     ["workstreams", "INSERT", "workstream=NEW.id OR agent=NEW.main_agent_id OR agent=NEW.coordinator_id"],
     ["workstreams", "DELETE", "workstream=OLD.id"],
-    ["workstreams", "UPDATE OF main_agent_id,coordinator_id", "agent=NEW.main_agent_id OR agent=NEW.coordinator_id"],
+    ["workstreams", "UPDATE OF id,main_agent_id,coordinator_id",
+      "(OLD.id IS NOT NEW.id AND workstream=OLD.id) OR agent=NEW.main_agent_id OR agent=NEW.coordinator_id"],
     ["ideas", "INSERT", "idea=NEW.id"],
     ["ideas", "DELETE", "idea=OLD.id"],
-    ["ideas", "UPDATE OF id,workstream_id", "idea=OLD.id"],
+    // A proposed closure temporarily blocks lookup. Rejection keeps the pin.
+    // Actual closure permanently revokes it, even on immediate reopen.
+    ["ideas", "UPDATE OF id,workstream_id,status,pending", "idea=OLD.id",
+      "OLD.id IS NOT NEW.id OR OLD.workstream_id IS NOT NEW.workstream_id OR NEW.status NOT IN ('open','active') OR NEW.pending='new'"],
     ["agents", "INSERT", "agent=NEW.id"],
     ["agents", "DELETE", "agent=OLD.id"],
     ["agents", "UPDATE OF id,source,external_id,kind,ended_at,role,parent_id", "agent=OLD.id",

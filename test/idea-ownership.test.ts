@@ -177,3 +177,108 @@ it("does not allow SQLite replacement to silently preserve the generation", () =
     .run(owner.agent);
   expect(live.byThread(owner.threadId)).toBeNull();
 });
+
+it("preserves open/active and rejected proposals, permanently revokes accepted closure", () => {
+  initializeIdeaPins(db());
+  const live = ideaOwners(db(), policy);
+  const generation = pin();
+  for (const status of ["active", "open"]) {
+    reg.updateIdea(owner.idea, { status });
+    expect(live.byThread(owner.threadId)?.generation).toBe(generation);
+  }
+  reg.proposeIdeaStatus(owner.idea, "done", owner.agent);
+  expect(live.byThread(owner.threadId)).toBeNull();
+  reg.resolveIdea(owner.idea, false);
+  expect(live.byThread(owner.threadId)?.generation).toBe(generation);
+  reg.proposeIdeaStatus(owner.idea, "done", owner.agent);
+  reg.resolveIdea(owner.idea, true);
+  reg.proposeIdeaStatus(owner.idea, "open", owner.agent);
+  expect(live.byThread(owner.threadId)).toBeNull();
+  expect(pin()).toBeGreaterThan(generation);
+});
+
+it.each(["done", "dropped"])("never revives a proof, queued attempt or delivery grant after %s", async status => {
+  initializeIdeaPins(db());
+  const live = ideaOwners(db(), policy);
+  const generation = pin();
+  const actor = live.target(owner.workstream, ideaScope(owner.idea))!;
+  const store = new ExecutionStore(":memory:", { deliveryTarget: live.target });
+  try {
+    const queue = (key: string) => {
+      const { task } = store.submitLocalTask(actor, key, { brief: "check" });
+      const a = store.queueAttempt({ taskId: task.taskId, attemptKey: "initial" });
+      if (a.kind !== "queued") throw Error();
+      return a.attempt.attemptId;
+    };
+    const input = { worker: { worker: "worker", session: "session" },
+      placement: { machine: "local", pane: "p", provider: "agy", accountKey: null } } as const;
+    const attemptId = queue("finished");
+    const started = store.beginStart({ ...input, attemptId });
+    if (started.kind !== "started") throw Error();
+    const result = store.recordResult({ attemptId, worker: started.attempt.worker!,
+      outcome: { status: "succeeded", result: "done" } });
+    if (result.kind !== "recorded") throw Error();
+    const id = result.receipt.receiptId;
+    const queued = queue("second");
+    let calls = 0;
+    const proof = await prepareIdeaProof(owner.threadId, '{"op":"status"}', live.byThread, async () => {
+      calls++;
+      return { id: "turn", status: "inProgress" };
+    });
+    reg.updateIdea(owner.idea, { status }, 10);
+    expect(store.claimReceipt(id, actor).kind).toBe("unavailable");
+    reg.updateIdea(owner.idea, { status: "open" }, 10);
+    expect(live.byThread(owner.threadId)).toBeNull();
+    expect(pin()).toBeGreaterThan(generation);
+    expect(await proof.verify()).toBeNull();
+    expect(calls).toBe(1);
+    expect(store.beginStart({ ...input, attemptId: queued }).kind).toBe("stale-owner");
+    expect(store.claimReceipt(id, actor).kind).toBe("unavailable");
+    const next = live.target(owner.workstream, actor.scope)!;
+    expect(store.claimReceipt(id, next).kind).toBe("claimed");
+  } finally { store.close(); }
+});
+
+it("rejects normal coordinator promotion and revokes a pin on a direct promotion", () => {
+  initializeIdeaPins(db());
+  const live = ideaOwners(db(), policy);
+  pin();
+  expect(() => reg.setCoordinator(owner.workstream, owner.agent)).toThrow();
+  expect(live.byThread(owner.threadId)).not.toBeNull();
+  db().prepare("UPDATE workstreams SET coordinator_id=? WHERE id=?").run(owner.agent, owner.workstream);
+  reg.setCoordinator(owner.workstream, null);
+  expect(live.byThread(owner.threadId)).toBeNull();
+});
+
+it("worker insertion immediately invalidates a pin", () => {
+  initializeIdeaPins(db());
+  const live = ideaOwners(db(), policy);
+  pin();
+  reg.markDispatched(owner.agent, owner.workstream, "worker", "job");
+  db().prepare("DELETE FROM dispatch_workers WHERE agent_id=?").run(owner.agent);
+  expect(live.byThread(owner.threadId)).toBeNull();
+});
+
+it.each(["ended_at", "role", "parent_id"])("revokes even after %s is restored", column => {
+  initializeIdeaPins(db());
+  const live = ideaOwners(db(), policy);
+  pin();
+  const change = db().prepare("UPDATE agents SET " + column + "=? WHERE id=?");
+  change.run(column === "ended_at" ? 10 : column === "role" ? "executor" : other.agent, owner.agent);
+  change.run(column === "role" ? "unassigned" : null, owner.agent);
+  expect(live.byThread(owner.threadId)).toBeNull();
+});
+
+it("rejects an identity restored after a workstream ID change or new Idea approval", () => {
+  initializeIdeaPins(db());
+  const live = ideaOwners(db(), policy);
+  pin();
+  const swap = db().prepare("UPDATE workstreams SET id=? WHERE id=?");
+  swap.run("temporary", owner.workstream);
+  swap.run(owner.workstream, "temporary");
+  expect(live.byThread(owner.threadId)).toBeNull();
+  pin();
+  db().prepare("UPDATE ideas SET pending='new' WHERE id=?").run(owner.idea);
+  reg.resolveIdea(owner.idea, true);
+  expect(live.byThread(owner.threadId)).toBeNull();
+});
