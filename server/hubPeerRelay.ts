@@ -35,7 +35,9 @@ export class HubPeerRelay {
   private readonly paired: boolean;
   private readonly localEnrollment?: string;
 
-  constructor(db: DatabaseSync, ownersFile: string, devicesFile: string, localEnrollment?: string) {
+  private readonly returnEnrollment?: string;
+  constructor(db: DatabaseSync, ownersFile: string, devicesFile: string, localEnrollment?: string, returnEnrollment?: string) {
+    this.returnEnrollment = returnEnrollment;
     this.localEnrollment = localEnrollment;
     this.db = db;
     db.prepare("ATTACH DATABASE ? AS peer_owners").run(ownersFile);
@@ -63,6 +65,15 @@ export class HubPeerRelay {
     return { idea: chat.idea, id: acceptedSender(this.db, chat, this.localEnrollment) };
   }
 
+  returningSender(pane: string, transfer: string) {
+    if (!this.paired || !this.db.isTransaction || !this.returnEnrollment) throw new Error("Return unavailable");
+    const rows = this.db.prepare("SELECT * FROM peer_owners.active_relay_chats WHERE machine='laptop' AND pane=?")
+      .all(pane) as RelayChat[];
+    const chat=rows[0];
+    if (rows.length!==1 || !chat || chat.binding!==transfer) throw new RegistryError(409,"Return chat changed");
+    return { idea: chat.idea, tree: chat.worktree, id: acceptedSender(this.db,chat,this.returnEnrollment,"laptop") };
+  }
+
   // The normal registry reads local desktop sessions. A user link can survive
   // handoff as history and the same native ID can occur on two machines.
   // Verify the local reporter and active binding together under the writer lock.
@@ -71,9 +82,10 @@ export class HubPeerRelay {
     const row = this.binding(idea);
     if (!row) return;
     const denied = new RegistryError(409, "Active relay sender not verified. Check ownership, enrollment and chat.");
-    if (this.paired && row.machine === "hub" && !row.binding.startsWith("initial-") &&
+    if (this.paired && (row.machine === "hub" || row.machine === "laptop") && !row.binding.startsWith("initial-") &&
         this.db.prepare("SELECT 1 FROM main.sqlite_schema WHERE name='workstream_binding'").get()) {
-      if (this.localSender(row.pane).id !== agent) throw denied;
+      const sender = row.machine==="hub" ? this.localSender(row.pane) : this.returningSender(row.pane,row.binding);
+      if (sender.id !== agent || sender.idea !== idea) throw denied;
       return;
     }
     const state = this.db.prepare(`SELECT d.digest,d.received,d.agents

@@ -1,5 +1,8 @@
 // Hub operator diagnostic only. Never call setup or the ownership writer from a preview.
 import { hasHeldDispatch } from "../server/dispatch/remoteAuthority.ts";
+import { lstatSync } from "node:fs";
+import { checkDeviceBinding, checkInstance, graphBinding, graphPath, matchBinding } from "../server/hubWorkstreams.ts";
+import { checkActiveDecision } from "../server/registryTransfer.ts";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -111,24 +114,40 @@ function check(args: string[]) {
       blockers.push("phone-not-granted");
     }
   });
-  if (phone || workstream) {
-    read(process.env.AM_REGISTRY ?? join(root, "registry.db"), db => {
-      if (workstream) {
-        // Peer sends resolve the idea in the hub registry before consulting the chat binding.
-        const row = db.prepare("SELECT workstream_id, pending FROM ideas WHERE id=?").get(idea);
-        if (!row) blockers.push("peer-idea-missing");
-        else if (row.workstream_id !== workstream) blockers.push("peer-workstream-mismatch");
-        else if (!db.prepare("SELECT 1 FROM workstreams WHERE id=?").get(workstream)) blockers.push("peer-workstream-missing");
-        else if (row.pending === "new") blockers.push("peer-idea-unapproved");
+  const local = process.env.AM_REGISTRY ?? join(root, "registry.db");
+  if (workstream) {
+    const binding = read(join(hub,"devices.db"),checkDeviceBinding);
+    const graph = graphPath(hub);
+    if (binding) {
+      if (process.env.AM_REGISTRY !== undefined) throw new Error("Expected default profile");
+      read(join(root,"writer","authority.db"), db => {
+        matchBinding(binding,graphBinding(db));
+        checkInstance(db,graph);
+      });
+      read(join(root,"writer","decisions.db"), db => checkActiveDecision(db,binding));
+    } else if (lstatSync(join(hub,"workstreams"),{throwIfNoEntry:false})) {
+      throw new Error("Unbound workstream store");
+    }
+    read(binding ? graph : local, db => {
+      matchBinding(binding,graphBinding(db));
+      // Peer sends resolve the idea in the hub registry before consulting the chat binding.
+      const row = db.prepare("SELECT workstream_id, pending FROM ideas WHERE id=?").get(idea);
+      if (!row) blockers.push("peer-idea-missing");
+      else if (row.workstream_id !== workstream) blockers.push("peer-workstream-mismatch");
+      else if (!db.prepare("SELECT 1 FROM workstreams WHERE id=?").get(workstream)) blockers.push("peer-workstream-missing");
+      else if (row.pending === "new") blockers.push("peer-idea-unapproved");
 
-        // A regular registry can exist without the optional delivery table. Never install it here.
-        if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='relay_peer_delivery'").get()) {
-          blockers.push("peer-storage-missing");
-        } else {
-          db.prepare("SELECT id,machine,pane,device_digest,state FROM relay_peer_delivery LIMIT 0").all();
-        }
+      // A regular registry can exist without the optional delivery table. Never install it here.
+      if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='relay_peer_delivery'").get()) {
+        blockers.push("peer-storage-missing");
+      } else {
+        db.prepare("SELECT id,machine,pane,device_digest,state FROM relay_peer_delivery LIMIT 0").all();
       }
-      if (phone && !db.prepare("SELECT 1 FROM phone_credentials WHERE id=? AND revoked_at IS NULL").get(phone)) {
+    });
+  }
+  if (phone) {
+    read(local, db => {
+      if (!db.prepare("SELECT 1 FROM phone_credentials WHERE id=? AND revoked_at IS NULL").get(phone)) {
         blockers.push("phone-inactive");
       }
     });

@@ -41,7 +41,7 @@ export function checkPairedBindings(db: DatabaseSync) {
         LEFT JOIN peer_owners.transfers t ON t.id=s.binding
         LEFT JOIN peer_owners.relay_confirmation_devices p ON p.transfer_id=s.binding
         LEFT JOIN peer_owners.relay_checkpoints r ON r.transfer_id=s.binding
-        WHERE c.idea IS NOT e.from_idea_id OR c.machine IS NOT 'hub' OR h.sender_key IS NOT 'machine:hub:'||c.pane
+        WHERE c.idea IS NOT e.from_idea_id OR c.machine NOT IN ('hub','laptop') OR h.sender_key IS NOT 'machine:'||c.machine||':'||c.pane
           OR t.state IS NOT 'accepted' OR t.worktree IS NOT c.worktree OR t.destination IS NOT c.machine
           OR p.enrollment IS NOT s.enrollment OR r.confirmed_at IS NULL OR r.challenge IS NULL`).get())
     throw new Error("Missing paired sender history");
@@ -78,7 +78,7 @@ export function rememberRoute(db: DatabaseSync, id: string, chat: RelayChat) {
   if (table(db,"workstream_binding")) {
     const sender = db.prepare(`SELECT e.from_agent_id,c.binding FROM main.peer_exchanges e
       JOIN peer_owners.active_relay_chats c ON c.idea=e.from_idea_id
-      WHERE e.id=? AND c.machine='hub' AND c.binding NOT GLOB 'initial-*'`).get(id);
+      WHERE e.id=? AND c.machine IN ('hub','laptop') AND c.binding NOT GLOB 'initial-*'`).get(id);
     if (sender && db.prepare(`INSERT INTO main.hub_relay_senders
        SELECT ?,transfer_id,?,enrollment FROM peer_owners.relay_confirmation_devices WHERE transfer_id=?`)
        .run(id,sender.from_agent_id!,sender.binding!).changes !== 1)
@@ -116,11 +116,12 @@ export function checkPairedMessages(db: DatabaseSync) {
   const relay = table(db, "hub_relay_origins");
   if (table(db, "hub_relay_senders") && db.prepare(`SELECT 1 FROM main.hub_relay_senders s
     LEFT JOIN main.hub_relay_origins h ON h.exchange=s.exchange
-    WHERE h.sender IS NOT s.sender OR h.sender_key NOT GLOB 'machine:hub:codex-app:*'`).get())
+    WHERE h.sender IS NOT s.sender OR (h.sender_key NOT GLOB 'machine:hub:codex-app:*' AND h.sender_key NOT GLOB 'machine:laptop:codex-app:*')`).get())
     throw new Error("Invalid paired sender history");
   if (relay && table(db,"workstream_binding") && table(db,"hub_relay_senders") &&
       db.prepare(`SELECT 1 FROM main.hub_relay_origins h LEFT JOIN main.hub_relay_senders s ON s.exchange=h.exchange
-        WHERE h.sender_key GLOB 'machine:hub:*' AND s.exchange IS NULL`).get())
+        WHERE s.exchange IS NULL AND (h.sender_key GLOB 'machine:hub:*'
+          OR NOT EXISTS (SELECT 1 FROM main.hub_origin_agents WHERE agent_id=h.sender))`).get())
     throw new Error("Missing paired sender history");
   // The legacy side keeps its original same-host constraints. Require exactly
   // one explanation for each message, even when numeric IDs collide.

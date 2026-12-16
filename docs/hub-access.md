@@ -214,6 +214,39 @@ and Continue UI still read the standalone registry, so keep automated chains
 off during rehearsals requiring human release. Keep the laptop source sealed
 and use disposable profiles for now.
 
+### Returning a task to a laptop with peer mail
+
+The hub retains the only active workstream registry. Keep the original
+source sealed. A normal Git handback does not reverse a registry migration.
+
+On a **disposable mounted profile** the operator can opt into
+`POST /device/relay-peer/v1` by setting `AM_HUB_RETURN_ENROLLMENT` to the
+fingerprint printed by the laptop reporter’s `--enrollment-id` command.
+Keep `AM_HUB_LOCAL_ENROLLMENT` pinned to the home reporter separately.
+Omit the return setting to disable the route. Use only trusted Tailscale HTTPS
+on port 8443. Never expose either credential or send a browser cookie.
+
+The grant is machine-wide. A holder of this laptop bearer who knows the
+binding identifiers can act for an eligible returning chat. The hub requires
+the original user link, accepted home and return checkpoints, the current
+laptop binding and a fresh post-confirmation report. The client also checks
+local selection and the native Codex identity. Before accepting the return,
+use a new top-level Desktop `agent_created_thread` selected with
+`hub-node.ts --include-relay` for this enrollment. The laptop CLI rejects
+a regular user-created chat even when the reporter lists it. The server cannot authenticate
+a particular process on the laptop. Revoke the grant by removing the pin
+during an approved restart.
+
+Follow [the return instructions](../plugin/skills/relay/references/transfer.md#resume-peer-messages-on-the-laptop).
+Each request names `idea`, `thread`, `transfer` and `op`. History is newest
+first, ten items per page with an optional `before` cursor. It excludes held
+requests, uncollected incoming messages, other worktrees and legacy local
+mail. The pickup timestamp records hook collection, not human attention.
+Send text is limited to 4,000 characters. The existing edge checks, wake
+budget and durable queue apply. A success records the exchange only.
+Removing the opt-in or changing ownership must block later requests,
+including retries. No local copy of the graph is created.
+
 ## Desktop reports and local delivery
 
 Add `--desktop` on the laptop to read recent Codex, Claude and Antigravity

@@ -39,6 +39,8 @@ export class HubStore {
   // Only a host explicitly wired to a dispatch authority can accept pulls.
   // Neither enrollment for reporting nor enabling phone control opts in.
   dispatch?: Pick<RemoteAuthority, "exchange">;
+  // Only a mounted graph with a separately pinned return enrollment.
+  returnedPeer?: (token: string, request: unknown) => unknown;
   // The registry owns this adapter. A standalone controller has no peer mail.
   peerRelay?: Pick<HubPeerRelay, "poll"> & Partial<Pick<HubPeerRelay, "idle" | "pickups">>;
   private readonly db: DatabaseSync;

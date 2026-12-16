@@ -42,6 +42,14 @@ export function createHubControl(config: PhoneProjectionConfig, phones: PhoneCre
         typeof login !== "string" || !config.trustedTailscaleUsers.includes(login.toLowerCase())) return reply(403);
     if (req.url?.includes("?")) return reply(400);
     try {
+      if (req.url === "/device/relay-peer/v1") {
+        if (!store.returnedPeer) return reply(404);
+        if (req.method !== "POST") return reply(405);
+        const token = req.headers.authorization?.match(/^Bearer (amd_[0-9a-f]{64})$/)?.[1];
+        if (!token || req.headers.cookie !== undefined || req.headers.origin !== undefined) return reply(401);
+        const request = await json(req);
+        return reply(200, store.returnedPeer(token, request));
+      }
       if (req.url === "/device/dispatch/v1") {
         if (!store.dispatch) return reply(404);
         if (req.method !== "POST") return reply(405);
