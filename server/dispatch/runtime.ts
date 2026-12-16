@@ -168,7 +168,7 @@ export class DispatchRuntime {
   private readonly launchArgsCache = new Map<string, { occupantKey: string; args: string[] }>();
   private liveLaunchArgsSnapshot: ReadonlyMap<string, string | readonly string[]> = new Map();
   private readonly agentIdByPane = new Map<string, string>();
-  private readonly summariesByAgent = new Map<string, { summary?: string | null; diffStat?: string | null }>();
+  private readonly summariesByAgent = new Map<string, { summary?: string | null; diffStat?: string | null; withheld?: boolean }>();
   private readonly claimedPanes = new Set<string>();
   private readonly inFlightPanes = new Set<string>();
 
@@ -252,7 +252,7 @@ export class DispatchRuntime {
 
   private async loadWorkerSummary(slot: DispatchSlot, agent?: AgentView): Promise<void> {
     const interactiveReady = agent?.herdr?.interactiveReady;
-    const withheld = agent && this.summariesByAgent.get(agent.id)?.summary === null;
+    const withheld = agent && this.summariesByAgent.get(agent.id)?.withheld;
     if (interactiveReady !== undefined && this.deps.herdr.readWorkerScreen) {
       // Herdr reports readiness: trust its status, protect only drafts and background work,
       // and keep the reply summary (used for handoffs) out of the eligibility decision.
@@ -1192,16 +1192,17 @@ export class DispatchRuntime {
       if (ev.kind === "finished" && agent) {
         sawDispatchedTurnEnd = true;
         // When capture was attempted, missing evidence must never trigger a second pane read.
-        const summary = tails && !tails.has(ev.ref) ? null : await this.readWorkerSummary(ev.ref, tails?.get(ev.ref));
+        const withheld = Boolean(tails && !tails.has(ev.ref));
+        const summary = withheld ? null : await this.readWorkerSummary(ev.ref, tails?.get(ev.ref));
         const diffStat = await this.workerDiff(agent);
         // A newer dispatch may have taken this warm session during the reads.
         const assignment = dispatchedRows.find(row => row.agent_id === mappedId);
         const latest = dr.dispatchedWorkers(wsId).find(row => row.agent_id === mappedId);
         if (assignment && latest?.last_task_at !== assignment.last_task_at) continue;
         if (ev.finishedAt !== undefined && assignment && assignment.last_task_at > ev.finishedAt) continue;
-        // A missing result invalidates the previous turn too. A null entry prevents
+        // A missing result invalidates the previous turn too. A missing capture prevents
         // slot hydration from substituting unverified history for this turn.
-        this.summariesByAgent.set(mappedId, { summary: summary || null, diffStat: diffStat || null });
+        this.summariesByAgent.set(mappedId, { summary: summary || null, diffStat: diffStat || null, withheld });
       } else if (ev.kind === "stopped") {
         sawDispatchedTurnEnd = true;
         // A late pane-addressed event can resolve to the live replacement after a restart in place.
