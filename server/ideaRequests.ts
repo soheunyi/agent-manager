@@ -17,7 +17,7 @@ type Operation = ReviewCommand | { op: "map"; key: string } | { op: "dispatch"; 
 export interface RequestHost {
   lookup(thread: string): IdeaBinding | null;
   store: ExecutionStore;
-  noCodexWorkers?: boolean;
+  codex?: "off" | "fresh";
   review?(b:IdeaBinding, command:ReviewCommand, current:()=>boolean):Promise<object>;
   map?: ReturnType<typeof ideaMapRequests>;
   // Only a provider with atomic, request-bound decisions opts in.
@@ -178,9 +178,11 @@ export class IdeaRequests {
       const b = this.host.lookup(thread);
       requireInput(b);
       const command = parse(raw, b.idea);
-      if (this.host.noCodexWorkers && command.op === "dispatch" && command.job.kind === "codex") {
+      if (command.op === "dispatch" && command.job.kind === "codex" && this.host.codex &&
+          (this.host.codex === "off" || command.job.followUp)) {
         this.pending.delete(thread);
-        return { status:409, error:"Codex workers require verified account bindings. This trial supports claude and agy." } as const;
+        if (this.host.codex === "fresh") return { status:409, error:"Codex workers accept fresh jobs only." } as const;
+        return { status:409, error:"Codex workers are disabled and require verified account bindings. This trial supports claude and agy." } as const;
       }
       const proof = await prepareIdeaProof(thread, raw, id => this.host.lookup(id), this.read);
       // The helper must return before its command is visible. Never await

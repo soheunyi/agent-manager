@@ -1,4 +1,5 @@
 // The operator must prepare the existing store and registry while stopped.
+import { freshCodexQuota } from "./codexWorkerAccounts/fresh.ts";
 import { lstatSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -26,6 +27,11 @@ export function trialStoreIdentity(path:string) {
   if (!file.isFile() || file.nlink !== 1n || file.size < 4096n ||
       file.uid !== BigInt(process.getuid!()) || (file.mode & 0o077n)) throw Error("Invalid local store");
   return file.dev+":"+file.ino;
+}
+
+export function trialQuota(phase: "active" | "draining") {
+  return phase === "active" && process.env.AM_CODEX_SECOND_WORKERS === "1"
+    ? freshCodexQuota() : undefined;
 }
 
 export function localTrial(reservation: ReturnType<typeof reserveModeAwareService>,
@@ -78,6 +84,7 @@ export function localTrial(reservation: ReturnType<typeof reserveModeAwareServic
     },
     ...io,registry,runtime,path,profile:{...base,enabledLocal},workstream:ws,
     phase:m.phase,machine:m.instance,
+    quota:trialQuota(m.phase),
     alert: async item => {
       const r=await mainException(io.context(),{workstream:ws,permits:main},item);
       if (r.status === "held") io.issue("missing-main");

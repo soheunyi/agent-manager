@@ -14,7 +14,7 @@ import { LocalExecution } from "./localExecution.ts";
 
 export interface PoolAuthority {
   machine: string;
-  noCodexWorkers?: boolean;
+  codex?: "fresh" | "off";
   enabled(ws: string): boolean;
   permits(owner: DeliveryTarget): boolean;
   account(agent: string, session: string): "primary" | "second" | null;
@@ -57,8 +57,11 @@ export class IdeaScheduler {
     this.registry = registry;
     this.runtime = runtime;
     this.policy = policy;
-    this.dual = !!quota;
+    // Disabling new launches must not discard a verified in-flight result.
+    this.dual = !!quota || policy.codex === "off";
+    if (policy.codex && (policy.codex === "fresh") !== !!quota) throw Error("Invalid Codex launch policy");
     this.local = new LocalExecution(store, runtime.coordinator, {
+      codex: policy.codex,
       permits: owner => policy.enabled(owner.workstream) && policy.permits(owner),
       verify: async (owner, agent, session, pane, phase) => {
         const placement = await this.verify(owner, agent, session, pane, phase);
@@ -126,9 +129,9 @@ export class IdeaScheduler {
     return { machine: this.policy.machine, provider, accountKey, pane };
   }
 
-  async verifiedPool(ws: string) {
+  async verifiedPool(ws: string, purpose: "worker" | "review" = "worker") {
     const input = await this.runtime.localPool(ws);
-    if (this.policy.noCodexWorkers) {
+    if (purpose === "review" || this.policy.codex === "off") {
       const usage = input.usage.filter(u => u.provider !== "codex");
       // An empty usage list makes the router consider every provider.
       input.usage = usage.length ? usage : (["claude","agy"] as const).map(provider => ({

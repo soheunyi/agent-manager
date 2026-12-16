@@ -794,7 +794,7 @@ const trial = localTrial(reservation,registry,dispatchRuntime,{
   context:actionContext,
   live:()=>listAgents(HERDR_SOCKET),
   screen:pane=>readWorkerScreenAnsi(pane,HERDR_SOCKET),
-  account:()=>null, // No verified Codex inventory in this trial.
+  account:(id,session)=>registry.codexWorkerAccount(id,session),
   issue:reason=>console.error("Local trial requires reconciliation",reason),
 });
 const ideaWorkers: IdeaRequests | undefined = trial?.service.requests;

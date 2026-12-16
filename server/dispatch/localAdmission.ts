@@ -6,6 +6,7 @@ import { DispatchError, WORKER_KINDS, type DispatchRequest } from "./decide.ts";
 
 export type { Completion } from "../resultRouting.ts";
 export interface LocalAuthority {
+  codex?: "fresh" | "off";
   // Derived from the current authenticated binding, including mode and mount state.
   permits(owner: OwnerFence): boolean;
   // Check fresh readiness and live identity against registry before input.
@@ -77,6 +78,8 @@ export class LocalAdmission {
     const attempt = this.store.getAttempt(id);
     if (!attempt?.worker?.assignment || !this.owned(owner, attempt) ||
         typeof attempt.result?.result !== "string") denied("unavailable follow-up");
+    if (this.authority.codex && attempt.worker.assignment.provider === "codex")
+      denied("Codex trial workers only accept fresh jobs");
     if (attempt.worker.assignment.accountKey === "second")
       denied("secondary sessions do not support reuse");
     return { worker: attempt.worker, result: attempt.result.result, assignment: attempt.worker.assignment };
@@ -91,6 +94,8 @@ export class LocalAdmission {
     // Whitelist fields. Do not persist caller-supplied actor IDs, restore args or hooks.
     const request = selection(input);
     const { followUp, kind } = request;
+    if (kind === "codex" && this.authority.codex && (followUp || this.authority.codex === "off"))
+      denied("fresh Codex launch unavailable");
     if (followUp !== null) {
       const previous = this.previous(owner, followUp);
       if (previous.worker.assignment?.provider === "codex" && kind && kind !== "codex")
@@ -129,6 +134,8 @@ export class LocalAdmission {
     try {
       const { owner, request } = this.unpack(task);
       if (!this.authority.permits(owner)) return null;
+      if (request.kind === "codex" && this.authority.codex && (request.followUp || this.authority.codex === "off"))
+        return null;
       const previous = request.followUp ? this.previous(owner, request.followUp) : null;
       return { owner, request, previous };
     } catch (error) {
