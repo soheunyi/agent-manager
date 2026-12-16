@@ -1,5 +1,6 @@
 // DispatchCoordinator: serialized dispatch, drain and slot reservation per workstream.
 
+import { unverified, type LocalCodexWorkers } from "../codexWorkerAccounts/routing.ts";
 import { resumeArgs } from "../open.ts";
 import { effortArgs } from "../roleDefaults.ts";
 import {
@@ -281,6 +282,31 @@ export class DispatchCoordinator {
       request: DispatchRequest;
       now: number;
     },
+    route?: ReturnType<LocalCodexWorkers["route"]>,
+  ) {
+    if (decision.kind !== "codex" || !route) return this.launch(decision, ctx);
+    const key = route.key ?? unverified();
+    const reservation = route.reserve?.();
+    try {
+      if (route.reserve && reservation?.accountKey !== key) unverified();
+      return await this.launch(decision, ctx, key);
+    } finally {
+      reservation?.release();
+    }
+  }
+
+  private async launch(
+    decision: Exclude<DispatchDecision, { action: "queue" }>,
+    ctx: {
+      workstreamId: string;
+      workspaceId?: string | null;
+      workspaceName?: string | null;
+      cwd?: string | null;
+      rawSlots: readonly DispatchSlot[];
+      request: DispatchRequest;
+      now: number;
+    },
+    accountKey?: DispatchSlot["accountKey"],
   ): Promise<{ paneId: string; agentId: string | null }> {
     if (decision.action === "reuse-chat") {
       const raw = slotForPane(ctx.rawSlots, decision.pane);
@@ -317,6 +343,7 @@ export class DispatchCoordinator {
       try {
         await this.executor.verifyOccupant?.({
           mode: "reuse",
+          ...(accountKey && { accountKey }),
           paneId: decision.pane,
           workstreamId: ctx.workstreamId,
           expectedAgentId: raw?.agentId ?? null,
@@ -330,6 +357,7 @@ export class DispatchCoordinator {
       }
 
       await this.executor.assign({
+        ...(accountKey && { accountKey }),
         paneId: decision.pane,
         agentId: raw?.agentId ?? null,
         sessionId: raw?.sessionId ?? null,
@@ -390,6 +418,7 @@ export class DispatchCoordinator {
     let onUnusedShell: (() => void) | undefined;
     if (decision.action === "new-slot") {
       const created = await this.executor.splitWorkerPane({
+        ...(accountKey && { accountKey }),
         workstreamId: ctx.workstreamId,
         workspaceId: ctx.workspaceId ?? null,
         workspaceName: ctx.workspaceName ?? null,
@@ -437,6 +466,10 @@ export class DispatchCoordinator {
       }
 
       started = await this.executor.startInPane({
+        ...(accountKey && { accountKey, relocate: {
+          workspaceId: ctx.workspaceId, workspaceName: ctx.workspaceName, cwd: ctx.cwd,
+          allocated: (pane: string) => { paneId = pane; isNewSlot = true; },
+        } }),
         paneId,
         name: workerNameForLabel(ctx.request.label, paneId),
         kind: decision.kind,
@@ -452,7 +485,9 @@ export class DispatchCoordinator {
         provenance: "dispatch",
       });
 
+      if (accountKey && (started?.accountKey !== accountKey || !started.sessionId || started.paneId !== paneId)) unverified();
       await this.executor.assign({
+        ...(accountKey && { accountKey }),
         paneId,
         agentId: started?.agentId ?? null,
         sessionId: started?.sessionId ?? null,
@@ -555,13 +590,15 @@ export class DispatchCoordinator {
       for (;;) {
       const effectiveSlots = this.withRejectedPanes(this.reconcile(input.workstreamId, input.slots), rejectedPanes);
       let decision: DispatchDecision;
+      let route: ReturnType<LocalCodexWorkers["route"]> | undefined;
       try {
         if (head.request.restore) this.executor.verifyRestore?.(head.request.restore, head.request.idea);
+        route = this.executor.codexWorkers?.route(head.request, effectiveSlots, input.usage, this.executor.now?.() ?? input.now);
         decision = decideDispatch({
           slots: effectiveSlots,
           request: head.request,
           queuedHandoff: head.handoff,
-          usage: input.usage,
+          usage: route?.usage ?? input.usage,
           cap: input.cap,
           warmWindowMs: input.warmWindowMs,
           now: input.now,
@@ -616,7 +653,7 @@ export class DispatchCoordinator {
           rawSlots: input.slots,
           request: head.request,
           now: input.now,
-        });
+        }, route);
         this.queue.remove(input.workstreamId, head.id);
         this.startedQueueItems.set(head.id, { workstreamId: input.workstreamId, pane: paneId });
         dispatched.push({ item: head, paneId, decision: effectiveDecision });
@@ -640,7 +677,7 @@ export class DispatchCoordinator {
           break;
         }
         // The launch may have succeeded even if verification or prompting failed. Never replay it.
-        if (head.request.restore || this.executor.sharedCapacity) {
+        if (head.request.restore || this.executor.sharedCapacity || (route && decision.kind === "codex")) {
           await this.dropQueued(head, error);
           break;
         }
@@ -684,10 +721,11 @@ export class DispatchCoordinator {
       // Retries on another idle pane when the chosen pane fails the point-of-action check.
       for (;;) {
       const effectiveSlots = this.withRejectedPanes(this.reconcile(input.workstreamId, input.slots), rejectedPanes);
+      const route = this.executor.codexWorkers?.route(input.request, effectiveSlots, input.usage, this.executor.now?.() ?? input.now);
       const decision = decideDispatch({
         slots: effectiveSlots,
         request: input.request,
-        usage: input.usage,
+        usage: route?.usage ?? input.usage,
         cap: input.cap,
         warmWindowMs: input.warmWindowMs,
         now: input.now,
@@ -729,7 +767,7 @@ export class DispatchCoordinator {
           rawSlots: input.slots,
           request: input.request,
           now: input.now,
-        });
+        }, route);
         return { status: "dispatched", ...assignment, decision };
       } catch (err) {
         if (err instanceof SharedCapacityUnavailable) {

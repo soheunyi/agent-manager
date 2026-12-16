@@ -55,6 +55,7 @@ export interface RegistryRow {
 export interface ReconcileOptions {
   verifyAgySession?: (input: AgySessionCheckInput) => AgySessionVerdict;
   codexNames?: ReadonlyMap<string, string>;
+  workerNamesForPane?: (pane: string) => ReadonlyMap<string, string> | undefined;
 }
 
 /** Optional schema capabilities for moving agent links across older registry.db schemas. */
@@ -1002,7 +1003,7 @@ export class Registry {
       const getCodexMatch = (idx: number, view: AgentView): CodexPaneSessionMatch => {
         let m = codexMatches.get(idx);
         if (!m) {
-          m = codexPaneSession(view, views, codexNames);
+          m = codexPaneSession(view, views, options.workerNamesForPane?.(view.herdr!.paneId) ?? codexNames);
           codexMatches.set(idx, m);
         }
         return m;
@@ -1201,7 +1202,7 @@ export class Registry {
           if (!h.terminalTitle && v.title === h.name) return false;
           const paneTitle = titleName(h.terminalTitle || v.title).trim();
           if (!paneTitle || paneTitle === h.paneId || paneTitle === `herdr:${h.paneId}`) return false;
-          const knownName = codexNames.get(livePaneRow.agent_session);
+          const knownName = (options.workerNamesForPane?.(h.paneId) ?? codexNames).get(livePaneRow.agent_session);
           return knownName !== undefined && knownName.trim() !== paneTitle;
         })();
         let row: RegistryRow;

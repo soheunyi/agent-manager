@@ -201,6 +201,8 @@ export interface SplitWorkerPaneInput {
 }
 
 export interface StartInPaneInput {
+  relocate?: { workspaceId?: string | null; workspaceName?: string | null; cwd?: string | null;
+    allocated: (pane: string) => void };
   accountKey?: AccountKey;
   onUnusedShell?: () => void;
   paneId: string;
@@ -259,6 +261,7 @@ export interface AssignWorkerInput {
 }
 
 export interface DispatchExecutor {
+  codexWorkers?: import("../codexWorkerAccounts/routing.ts").LocalCodexWorkers;
   sharedCapacity?: boolean;
   /** Same clock used to timestamp registry status events during startup. */
   now?: () => number;

@@ -68,6 +68,8 @@ import {
   type SlotReservation,
   type VerifyOccupantInput,
 } from "./placement.ts";
+import { accountHome, type AccountKey } from "../codexWorkerAccounts/accounts.ts";
+import { unverified, type LocalCodexWorkers } from "../codexWorkerAccounts/routing.ts";
 import { DispatchCoordinator, SharedCapacityUnavailable } from "./coordinator.ts";
 import {
   buildSlotsFromDispatched,
@@ -100,6 +102,7 @@ function processKindOfExecutable(exe: string): WorkerKind | null {
 }
 
 export interface DispatchRuntimeDeps {
+  codexWorkers?: LocalCodexWorkers;
   registry: Registry;
   /** Trusted operator opt-in. The normal local daemon has no remote authority. */
   sharedDispatch?: {
@@ -494,12 +497,49 @@ export class DispatchRuntime {
     await this.verifyWorkerInput(input.paneId, liveAgent);
   }
 
+  private readonly shellAccounts = new Map<string, { terminal: string; key: AccountKey }>();
+
+  private async allocateWorkerShell(input: import("./placement.ts").SplitWorkerPaneInput) {
+    const workers = this.deps.codexWorkers;
+    const key = input.accountKey;
+    const result = await splitWorkerPaneInTab(this.deps.herdr, {
+      ...input, claimedPanes: this.claimedPanes, socketPath: this.deps.socketPath,
+      ...(workers && key && {
+        codexHome: accountHome(workers.home, key),
+        matchesShell: (pane: string, terminal?: string) => {
+          const shell = this.shellAccounts.get(pane);
+          return shell?.key === key && shell.terminal === terminal;
+        },
+      }),
+    });
+    this.wsWorkspaceIds.set(input.workstreamId, result.workspaceId);
+    this.inFlightPanes.add(result.paneId);
+    if (workers && key) {
+      const pane = await this.deps.herdr.getPane?.(result.paneId, this.deps.socketPath);
+      if (!pane?.terminal_id || pane.agent) unverified();
+      this.shellAccounts.set(result.paneId, { terminal: pane.terminal_id, key });
+    }
+    return result.paneId;
+  }
+
+  workerNamesForPane(pane: string) {
+    const workers = this.deps.codexWorkers;
+    if (!workers) return;
+    const shell = this.shellAccounts.get(pane);
+    if (shell && this.inFlightPanes.has(pane)) return workers.names(shell.key);
+    const live = this.deps.registry.liveByPane(pane);
+    if (live?.kind === "codex" && this.agentIdByPane.get(pane) === live.id) return workers.workerNames();
+    if (live?.kind === "codex" && workers.account(live.agent_session) === "second" &&
+        this.getDispatchReg().dispatchedWorkers().some(row => row.agent_id === live.id)) return workers.names("second");
+  }
+
   private verifyRestore(restore: NonNullable<DispatchRequest["restore"]>, idea: string): void {
     const agents = this.deps.getSnapshot().agents;
     const original = agents.find(a => a.id === restore.agentId);
+    const names = this.deps.codexWorkers?.workerNames();
     const launchSources = [this.liveLaunchArgsSnapshot, this.launchArgsByPane];
-    if (!original?.stopped || original.ideaId !== idea || safeResumeSession(original) !== restore.sessionId ||
-        launchSources.some(args => matchLiveResumeSession(original, agents, undefined, args).kind !== "none")) {
+    if (!original?.stopped || original.ideaId !== idea || safeResumeSession(original, names) !== restore.sessionId ||
+        launchSources.some(args => matchLiveResumeSession(original, agents, names, args).kind !== "none")) {
       throw new DispatchError(409, "restore_conflict", "the worker assignment or session changed, or the session already has a live pane");
     }
   }
@@ -528,20 +568,11 @@ export class DispatchRuntime {
     const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
     return {
       now: this.now,
+      codexWorkers: this.deps.codexWorkers,
       sharedCapacity: Boolean(this.deps.sharedDispatch),
       splitWorkerPane: async (input) => {
         const hold = this.admit(input.workstreamId, null);
-        const res = await splitWorkerPaneInTab(this.deps.herdr, {
-          workspaceId: input.workspaceId,
-          workspaceName: input.workspaceName,
-          cwd: input.cwd,
-          claimedPanes: this.claimedPanes,
-          socketPath: this.deps.socketPath,
-          tabLabel: input.tabLabel,
-        });
-        this.wsWorkspaceIds.set(input.workstreamId, res.workspaceId);
-        this.inFlightPanes.add(res.paneId);
-        return { paneId: res.paneId, ...hold };
+        return { paneId: await this.allocateWorkerShell(input), ...hold };
       },
 
       notifyDropped: async (item, error) => {
@@ -680,6 +711,23 @@ export class DispatchRuntime {
             throw err;
           }
         }
+        if (input.accountKey && input.replaceExisting) {
+          // Herdr sets the environment only at shell creation. Never type an
+          // export into a reused terminal or inherit another account's shell.
+          const shell = this.shellAccounts.get(input.paneId);
+          const pane = await this.deps.herdr.getPane?.(input.paneId, this.deps.socketPath);
+          if (shell?.key !== input.accountKey || shell.terminal !== pane?.terminal_id) {
+            if (!input.relocate) unverified();
+            this.releasePane(input.paneId);
+            const newPane = await this.allocateWorkerShell({
+              workstreamId: input.workstreamId, workspaceId: input.relocate.workspaceId,
+              workspaceName: input.relocate.workspaceName, cwd: input.relocate.cwd,
+              accountKey: input.accountKey, tabLabel: WORKERS_TAB_LABEL,
+            });
+            input.relocate.allocated(newPane);
+            input = { ...input, paneId: newPane };
+          }
+        }
         const name = await startWorkerWithRetries(
           (n) => this.deps.herdr.startAgent(input.paneId, n, input.kind, args, this.deps.socketPath),
           input.name,
@@ -712,6 +760,8 @@ export class DispatchRuntime {
           await this.deps.refresh();
           bound = this.deps.getSnapshot().agents.find(a => {
             if (!liveInPane(a) || previousIds.has(a.id)) return false;
+            if (input.accountKey && (a.sessionUnknown || !a.session?.id ||
+                this.deps.codexWorkers?.account(a.session.id) !== input.accountKey)) return false;
             if (!input.restore) return true;
             const session = a.session === undefined && a.kind !== "codex" ? a.herdr?.agentSession : a.session?.id;
             return !a.sessionUnknown && session === input.restore.sessionId;
@@ -725,6 +775,7 @@ export class DispatchRuntime {
         }
         return {
           paneId: input.paneId,
+          ...(input.accountKey && { accountKey: input.accountKey }),
           agentId: bound.id,
           sessionId: bound.session?.id ?? bound.herdr?.agentSession ?? null,
           replacedAgentIds,
@@ -743,6 +794,8 @@ export class DispatchRuntime {
         }
 
         const now = this.now();
+        if (input.accountKey && (agent.sessionUnknown || agent.session?.id !== input.sessionId ||
+            livePaneOf(agent) !== input.paneId || this.deps.codexWorkers?.account(input.sessionId) !== input.accountKey)) unverified();
         const actorId = input.actorId || "coordinator";
         this.deps.registry.setAgentIdea(agent.id, input.ideaId, actorId, now, input.label);
 
@@ -934,6 +987,8 @@ export class DispatchRuntime {
       eventsByAgent.set(r.agent_id, this.deps.registry.statusHistory(r.agent_id, 0));
     }
     const slots = buildSlotsFromDispatched({
+      accountFor: agent => agent.sessionUnknown ? undefined :
+        this.deps.codexWorkers?.account(agent.session?.id ?? agent.stopped?.agentSession),
       rows,
       agents: s.agents,
       statusEventsByAgent: eventsByAgent,
@@ -1007,7 +1062,7 @@ export class DispatchRuntime {
     };
     if (requestWithActor.followUp) {
       const rows = this.getDispatchReg().dispatchedWorkers(wsId, true);
-      requestWithActor.restore = stoppedRestoreTarget(requestWithActor, snap.agents, rows, slots, wsId);
+      requestWithActor.restore = stoppedRestoreTarget(requestWithActor, snap.agents, rows, slots, wsId, this.deps.codexWorkers?.workerNames());
       if (requestWithActor.restore) {
         requestWithActor.restore.profileArgs = this.deps.registry.workerProfile?.(requestWithActor.restore.agentId);
       }
@@ -1285,6 +1340,10 @@ export class DispatchRuntime {
       if (candidates.length !== 1) continue;
 
       const target = candidates[0]!;
+      if (this.deps.codexWorkers && oldProduct === "codex") {
+        const key = this.deps.codexWorkers.account(oldRow.agent_session);
+        if (!key || key !== this.deps.codexWorkers.account(target.agent_session)) continue;
+      }
       const db = this.deps.registry.getDatabase();
       db.exec("savepoint follow_rotated_session");
       try {

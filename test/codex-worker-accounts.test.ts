@@ -87,11 +87,10 @@ describe("local Codex worker accounts", () => {
   it("allows only one verified first-use probe per account, never assumes success", async () => {
     const pool = new WorkerAccounts();
     const probe = vi.fn(async () => candidate("second").usage);
-    expect(await pool.firstReading("second", false, probe)).toBeNull();
-    const results = await Promise.all([pool.firstReading("second", true, probe), pool.firstReading("second", true, probe)]);
+    const results = await Promise.all([pool.firstReading("second", probe), pool.firstReading("second", probe)]);
     expect(results).toEqual([candidate("second").usage, null]);
     expect(probe).toHaveBeenCalledTimes(1);
-    expect(await pool.firstReading("primary", true, async () => { throw Error(); })).toBeNull();
-    expect(await pool.firstReading("primary", true, probe)).toBeNull();
+    expect(await pool.firstReading("primary", async () => { throw Error(); })).toBeNull();
+    expect(await pool.firstReading("primary", probe)).toBeNull();
   });
 });

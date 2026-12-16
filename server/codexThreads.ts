@@ -20,7 +20,7 @@ interface IndexLine {
   thread_name?: string;
 }
 
-let cache: { file: string; mtimeMs: number; names: Map<string, string> } | null = null;
+const indexes = new Map<string, { mtimeMs: number; names: Map<string, string> }>();
 
 /** Thread ID -> latest thread name, from Codex's session index (re-read only when the file changes). */
 export function codexThreadNames(file = INDEX_FILE): Map<string, string> {
@@ -30,7 +30,8 @@ export function codexThreadNames(file = INDEX_FILE): Map<string, string> {
   } catch {
     return new Map();
   }
-  if (cache && cache.file === file && cache.mtimeMs === mtimeMs) return cache.names;
+  const cache = indexes.get(file);
+  if (cache && cache.mtimeMs === mtimeMs) return cache.names;
   const names = new Map<string, string>();
   for (const line of fs.readFileSync(file, "utf8").split("\n")) {
     if (!line.trim()) continue;
@@ -41,7 +42,8 @@ export function codexThreadNames(file = INDEX_FILE): Map<string, string> {
       // A line being written right now; skip it.
     }
   }
-  cache = { file, mtimeMs, names };
+  if (indexes.size >= 4 && !cache) indexes.delete(indexes.keys().next().value!);
+  indexes.set(file, { mtimeMs, names });
   return names;
 }
 
@@ -64,6 +66,11 @@ export type CodexThreadMatch = { agent: AgentView } | { error: string };
 export function resolveCodexThread(threadId: string, agents: AgentView[], names = codexThreadNames()): CodexThreadMatch {
   const app = agents.find((a) => a.source === "codex-app" && a.app?.id === threadId);
   if (app) return { agent: app };
+  // A verified worker session can come from a worker-only Codex home.
+  const workers = agents.filter(a => a.dispatch && a.herdr && !a.stopped && a.kind === "codex" &&
+    !a.sessionUnknown && a.session?.id === threadId);
+  if (workers.length === 1) return { agent: workers[0]! };
+  if (workers.length > 1) return { error: "Conflicting Codex worker sessions" };
   const name = names.get(threadId);
   if (!name) return { error: `Codex thread ${threadId} has no name in ${INDEX_FILE} yet; use your herdr pane ID from your first prompt as ME` };
   const panes = agents.filter((a) => a.herdr && !a.stopped && a.kind === "codex" && paneThreadName(a) === name);

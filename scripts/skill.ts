@@ -123,9 +123,11 @@ export interface HookTarget {
   file: string;
 }
 
-export function hookTargets(home = os.homedir()): HookTarget[] {
+export function hookTargets(home = os.homedir(), second = process.env.AM_CODEX_SECOND_WORKERS === "1"): HookTarget[] {
   return [
     { app: "claude", label: "Claude Code", appDir: path.join(home, ".claude"), file: path.join(home, ".claude", "settings.json") },
+    ...(second ? [{ app: "codex" as const, label: "Codex workers", appDir: path.join(home, ".codex-second"),
+      file: path.join(home, ".codex-second", "hooks.json") }] : []),
     { app: "codex", label: "Codex", appDir: path.join(home, ".codex"), file: path.join(home, ".codex", "hooks.json") },
   ];
 }

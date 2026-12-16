@@ -78,8 +78,8 @@ export class WorkerAccounts {
   }
 
   // A cold home can request evidence once. Sign-in alone never grants capacity.
-  async firstReading(key: AccountKey, signedIn: boolean, probe: () => Promise<ProviderUsage | null>) {
-    if (!signedIn || this.checked.has(key)) return null;
+  async firstReading(key: AccountKey, probe: () => Promise<ProviderUsage | null>) {
+    if (this.checked.has(key)) return null;
     this.checked.add(key);
     return probe().catch(() => null);
   }

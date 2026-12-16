@@ -1,0 +1,161 @@
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, expect, it, vi } from "vitest";
+import { LocalCodexWorkers } from "../server/codexWorkerAccounts/routing.ts";
+import { quotaReading } from "../server/codexWorkerAccounts/probe.ts";
+import { DispatchCoordinator } from "../server/dispatch/coordinator.ts";
+import type { DispatchExecutor, DispatchRunInput } from "../server/dispatch/placement.ts";
+import { createDispatchRuntime, type DispatchRuntimeHerdr } from "../server/dispatch.ts";
+import { Registry } from "../server/registry.ts";
+import { TranscriptIndexer } from "../server/transcriptIndexer.ts";
+import { roleContextArgs } from "../server/roleDefaults.ts";
+import { hookTargets } from "../scripts/skill.ts";
+import type { AgentView, Snapshot } from "../shared/types.ts";
+
+const now = Date.now();
+const homes: string[] = [];
+const ws = { id: "ws", name: "Example", mainId: null, threadIds: [] };
+const request = { kind: "codex", idea: ws.id, label: "fixture", brief: "run" };
+const sid = "11111111-1111-4111-8111-111111111111";
+const secondId = "22222222-2222-4222-8222-222222222222";
+function quota(usedPercent: number) {
+  return quotaReading({ ordinaryUsageAllowed: true, rateLimits: {
+    primary: { usedPercent, resetsAt: now / 1000 + 18000, windowDurationMins: 300 },
+  } }, now)!;
+}
+function fixture() {
+  const home = mkdtempSync(join(tmpdir(), "codex-accounts-"));
+  homes.push(home);
+  for (const [folder, id] of [[".codex", sid], [".codex-second", secondId]] as const) {
+    mkdirSync(join(home, folder));
+    writeFileSync(join(home, folder, "session_index.jsonl"), JSON.stringify({ id, thread_name: "worker" }));
+  }
+  const accounts = new LocalCodexWorkers(home, async () => null);
+  accounts.refresh(quota(96), quota(20), [], now);
+  const input: DispatchRunInput = { workstreamId: ws.id, slots: [], request, usage: [quota(96)], now };
+  const executor: DispatchExecutor = {
+    codexWorkers: accounts, now: () => now, prompt: vi.fn(), assign: vi.fn(),
+    splitWorkerPane: vi.fn(async () => "new"),
+    startInPane: vi.fn(async input => ({ ...input, agentId: "agent", sessionId: input.accountKey === "second" ? secondId : sid })),
+  };
+  return { home, accounts, input, executor, coordinator: new DispatchCoordinator(executor) };
+}
+afterEach(() => {
+  for (const dir of homes.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+it("uses one shared cap and recomputes quota on drain", async () => {
+  const { coordinator, executor, input, accounts } = fixture();
+  const full = Array.from({ length: 6 }, (_, i) => ({ pane: String(i), state: "working", idleSince: null }));
+  expect(await coordinator.dispatch({ ...input, slots: full })).toMatchObject({ status: "queued" });
+  expect(executor.splitWorkerPane).not.toHaveBeenCalled();
+  accounts.refresh(quota(20), quota(99), [], now);
+  expect((await coordinator.drain(input)).remaining).toBe(0);
+  expect(executor.assign).toHaveBeenCalledWith(expect.objectContaining({ accountKey: "primary" }));
+});
+
+it("reserves before awaiting a concurrent split and keeps provider identity", async () => {
+  const { accounts, input, coordinator, executor } = fixture();
+  accounts.refresh(quota(20), quota(20), [], now);
+  executor.splitWorkerPane = async input => input.workstreamId;
+  const runs = await Promise.all(["a", "b"].map(workstreamId => coordinator.dispatch({ ...input, workstreamId })));
+  expect(runs.map(r => r.decision)).toEqual([expect.objectContaining({ kind: "codex" }), expect.objectContaining({ kind: "codex" })]);
+  expect(vi.mocked(executor.assign).mock.calls.map(([assignment]) => assignment.accountKey).sort()).toEqual(["primary", "second"]);
+});
+
+it("keeps warm sessions pinned and blocks ambiguous legacy sessions", async () => {
+  const { accounts, input, executor, coordinator } = fixture();
+  accounts.refresh(quota(2), quota(40), [], now);
+  const slot = { pane: "warm", sessionId: secondId, agentId: "a", kind: "codex", accountKey: "second" as const,
+    state: "idle", idleSince: now - 100 };
+  const follow = { ...input, slots: [slot], request: { ...request, followUp: "warm" } };
+  expect(await coordinator.dispatch(follow)).toMatchObject({ decision: { action: "reuse-chat" } });
+  expect(executor.assign).toHaveBeenCalledWith(expect.objectContaining({ accountKey: "second", sessionId: secondId }));
+  await expect(new DispatchCoordinator(executor).dispatch({ ...follow, slots: [{ ...slot, accountKey: undefined }] }))
+    .rejects.toMatchObject({ code: "worker_account_unverified" });
+  expect(executor.prompt).toHaveBeenCalledOnce();
+});
+
+it("holds an uncertain binding without prompting or replaying the queue", async () => {
+  const { input, executor, coordinator } = fixture();
+  executor.startInPane = async () => ({ paneId: "new", sessionId: sid, accountKey: "primary" });
+  await coordinator.dispatch({ ...input, cap: 1, slots: [{ pane: "busy", state: "working", idleSince: null }] });
+  await coordinator.drain(input);
+  expect((await coordinator.drain(input)).remaining).toBe(0);
+  expect(executor.prompt).not.toHaveBeenCalled();
+  expect(executor.splitWorkerPane).toHaveBeenCalledOnce();
+});
+
+it("does not turn a second account into an independent review provider", async () => {
+  const { coordinator, input } = fixture();
+  await expect(coordinator.dispatch({ ...input, request: { ...request, kind: null, reviewAuthor: "codex" } }))
+    .rejects.toMatchObject({ code: "review_deferred" });
+});
+
+it("rejects uncertain first-use limits and installs hooks for both homes only on opt-in", () => {
+  const { home } = fixture();
+  for (const ordinaryUsageAllowed of [false, null, undefined]) {
+    expect(quotaReading({ ordinaryUsageAllowed, rateLimits: { primary: { usedPercent: 0 } } }, now)).toBeNull();
+  }
+  expect(hookTargets(home, false).filter(t => t.app === "codex")).toHaveLength(1);
+  expect(hookTargets(home, true).filter(t => t.app === "codex")).toHaveLength(2);
+  expect(roleContextArgs("codex", "worker").join(" ")).toContain("Agent Manager worker");
+});
+
+it.each([false, true])("starts in an isolated worker shell, wrong account = %s", async wrong => {
+  const { home, accounts } = fixture();
+  const registry = new Registry(":memory:");
+  const workstream = registry.createWorkstream("Fixture", null, now);
+  const idea = registry.addIdea(workstream.id, "Job", "", "user", false, now);
+  const w = { id: workstream.id, name: workstream.name, mainId: null, threadIds: [] };
+  const snapshot: Snapshot = { generatedAt: now, agents: [], workstreams: [w], health: [], usage: [quota(96)] };
+  const split = vi.fn(async () => ({ pane_id: "clean" }));
+  const promptAgent = vi.fn();
+  const herdr = {
+    listWorkspaces: async () => [{ workspace_id: "w", label: w.name }],
+    listTabs: async () => [{ workspace_id: "w", tab_id: "t", label: "workers" }],
+    listPanes: async () => [{ pane_id: "foreign", tab_id: "t", agent: null }],
+    splitTargetPane: split, getPane: async () => ({ terminal_id: "terminal", agent: null }),
+    startAgent: vi.fn(), waitForAgentReady: vi.fn(), promptAgent,
+  } as unknown as DispatchRuntimeHerdr;
+  const runtime = createDispatchRuntime({ registry, codexWorkers: accounts, herdr, getSnapshot: () => snapshot,
+    bindAttempts: 1, now: () => now, scheduleRefresh: vi.fn(), alertMain: vi.fn(),
+    refresh: async () => {
+      const raw = { source: "herdr", kind: "codex", title: "worker", key: "herdr:clean", status: "idle", projects: [],
+        herdr: { paneId: "clean", agentSession: wrong ? sid : secondId, terminalTitle: "worker" } } as unknown as AgentView;
+      const rows = registry.reconcile([raw], now, true, { codexNames: accounts.names(wrong ? "primary" : "second") });
+      const id = rows.get(raw.key)!.id;
+      snapshot.agents = [{ ...raw, id, session: { product: "codex", id: wrong ? sid : secondId } }];
+    } });
+  try {
+    const result = runtime.dispatchFromAction({ actor: { id: "coordinator" } as AgentView, workstream: w, nodeId: idea.id,
+      request: { ...request, idea: idea.id } });
+    if (wrong) await expect(result).rejects.toMatchObject({ code: "dispatch_bind_failed" });
+    else await expect(result).resolves.toMatchObject({ pane: "clean" });
+    expect(split).toHaveBeenCalledWith("foreign", null, "right", false, undefined, { CODEX_HOME: join(home, ".codex-second") });
+    expect(promptAgent).toHaveBeenCalledTimes(wrong ? 0 : 1);
+  } finally { registry.close(); }
+});
+
+it("observes secondary records once without indexing their chat messages", async () => {
+  const { home } = fixture();
+  const registry = new Registry(":memory:");
+  const observe = vi.fn();
+  const dir = join(home, ".codex-second", "sessions");
+  const body = [{ type: "session_meta", payload: { id: secondId } },
+    { type: "event_msg", timestamp: new Date(now).toISOString(), payload: { type: "user_message", message: "private" } },
+    { type: "event_msg", payload: { type: "token_count" } }].map(r => JSON.stringify(r)).join("\n") + "\n";
+  for (const day of ["01", "02"]) {
+    const folder = join(dir, "2026/12", day);
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, "rollout-" + secondId + ".jsonl"), body);
+  }
+  try {
+    const indexer = new TranscriptIndexer(registry.transcripts, { codexDir: join(home, "empty"),
+      claudeDir: join(home, "empty"), secondary: { dir, observe } });
+    expect((await indexer.scanOnce()).messagesInserted).toBe(0);
+    await indexer.scanOnce();
+    expect(observe.mock.calls.filter(call => call[2].payload.type === "token_count")).toHaveLength(1);
+  } finally { registry.close(); }
+});

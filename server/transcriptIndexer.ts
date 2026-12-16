@@ -37,6 +37,8 @@ interface FileMeta {
 export interface IndexerOptions {
   onRuntimeRecord?: (provider: TranscriptProvider, sessionId: string, record: Record<string, unknown>, now: number) => void;
   codexDir?: string;
+  /** Observe worker events without adding secondary conversations to chat search. */
+  secondary?: { dir: string; observe: NonNullable<IndexerOptions["onRuntimeRecord"]> };
   claudeDir?: string;
   maxChunkBytes?: number;
   maxLineBytes?: number;
@@ -280,6 +282,7 @@ async function listJsonlFilesAsync(
 export class TranscriptIndexer {
   private readonly store: TranscriptStore;
   private readonly codexDir: string;
+  private readonly secondary?: IndexerOptions["secondary"];
   private readonly claudeDir: string;
   private readonly maxChunkBytes: number;
   private readonly maxLineBytes: number;
@@ -301,6 +304,7 @@ export class TranscriptIndexer {
 
   constructor(store: TranscriptStore, opts: IndexerOptions = {}) {
     this.store = store;
+    this.secondary = opts.secondary;
     this.codexDir = opts.codexDir ?? DEFAULT_CODEX_SESSIONS_DIR;
     this.claudeDir = opts.claudeDir ?? DEFAULT_CLAUDE_PROJECTS_DIR;
     this.maxChunkBytes = Math.max(4096, opts.maxChunkBytes ?? DEFAULT_MAX_CHUNK_BYTES);
@@ -464,21 +468,31 @@ export class TranscriptIndexer {
 
       const codexFiles = await listJsonlFilesAsync(this.codexDir, 4, this.yieldEveryDirs, this.yieldFn, shouldAbort);
       if (shouldAbort()) return emptyReport();
+      const secondary = this.secondary
+        ? await listJsonlFilesAsync(this.secondary.dir, 4, this.yieldEveryDirs, this.yieldFn, shouldAbort) : [];
+      if (shouldAbort()) return emptyReport();
       const claudeFiles = await listJsonlFilesAsync(this.claudeDir, 2, this.yieldEveryDirs, this.yieldFn, shouldAbort);
       if (shouldAbort()) return emptyReport();
-      const files: Array<{ filePath: string; provider: TranscriptProvider }> = [
+      const seen = new Set(codexFiles.map(file => path.basename(file)));
+      const files: Array<{ filePath: string; provider: TranscriptProvider; secondary?: boolean }> = [
+        ...secondary.filter(file => {
+          const name = path.basename(file);
+          if (seen.has(name)) return false;
+          seen.add(name);
+          return true;
+        }).map(filePath => ({ filePath, provider: "codex" as const, secondary: true })),
         ...codexFiles.map((filePath) => ({ filePath, provider: "codex" as const })),
         ...claudeFiles.map((filePath) => ({ filePath, provider: "claude" as const })),
       ];
       filesDiscovered = files.length;
 
       let filesSinceYield = 0;
-      for (const { filePath, provider } of files) {
+      for (const { filePath, provider, secondary } of files) {
         if (shouldAbort()) break;
         try {
           const st = fs.statSync(filePath);
           includedBytes += st.size;
-          const res = await this.scanFile(filePath, provider, mode, epoch, shouldAbort);
+          const res = await this.scanFile(filePath, provider, mode, epoch, shouldAbort, secondary);
           if (res.scanned) filesScanned++;
           messagesInserted += res.inserted;
           messagesSkippedOld += res.skippedOld;
@@ -513,6 +527,7 @@ export class TranscriptIndexer {
     quietSeedOrMode: boolean | IndexScanMode,
     expectedEpoch = this.store.getIndexEpoch(),
     shouldAbort: () => boolean = () => this.rebuildPending || this.store.getIndexEpoch() !== expectedEpoch,
+    secondary = false,
   ): Promise<{ scanned: boolean; inserted: number; skippedOld: number; chunks: number }> {
     if (shouldAbort()) return { scanned: false, inserted: 0, skippedOld: 0, chunks: 0 };
     const mode: IndexScanMode =
@@ -624,8 +639,9 @@ export class TranscriptIndexer {
                     lineStartOffset,
                     this.nowFn(),
                   );
-                  if (msg) batch.push(msg);
-                  if (meta.sessionId) this.onRuntimeRecord?.(provider, meta.sessionId, parsed as Record<string, unknown>, this.nowFn());
+                  if (msg && !secondary) batch.push(msg);
+                  const observe = secondary ? this.secondary?.observe : this.onRuntimeRecord;
+                  if (meta.sessionId) observe?.(provider, meta.sessionId, parsed as Record<string, unknown>, this.nowFn());
                 }
               } catch {
                 // Skip malformed JSON line without stalling the index.

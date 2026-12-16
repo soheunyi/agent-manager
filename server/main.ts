@@ -65,6 +65,8 @@ import {
   type CoordinatorPaneOps,
 } from "./coordinatorPlacement.ts";
 import { restorableSession } from "./coordinatorRestore.ts";
+import { LocalCodexWorkers } from "./codexWorkerAccounts/routing.ts";
+import { readAccountUsage, accountHome } from "./codexWorkerAccounts/accounts.ts";
 import { codexThreadNames } from "./codexThreads.ts";
 import { readClaudeAppSessions } from "./sources/claudeApp.ts";
 import { codexThreadLoaded, sendCodexDirect } from "./codexDirect.ts";
@@ -171,10 +173,21 @@ try {
     err instanceof Error ? err.message : err,
   );
 }
+const hub = hubRuntime(process.env);
+const codexWorkers = !hub && process.env.AM_CODEX_SECOND_WORKERS === "1" ? new LocalCodexWorkers(homedir()) : undefined;
+const secondAuth = new WorkerAuthEvidence();
 const workerMetrics = new WorkerMetrics();
 const workerAuth = new WorkerAuthEvidence();
 const readVerifiedUsage = createVerifiedUsageReader();
 const transcriptIndexer = new TranscriptIndexer(registry.transcripts, {
+  secondary: codexWorkers && {
+    dir: path.join(accountHome(codexWorkers.home, "second"), "sessions"),
+    observe: (provider, id, record, now) => {
+      if (codexWorkers.account(id) !== "second") return;
+      secondAuth.observe(provider, id, record, now);
+      workerMetrics.record(provider, id, record, now);
+    },
+  },
   onRuntimeRecord: (provider, id, record, now) => {
     workerAuth.observe(provider, id, record, now);
     workerMetrics.record(provider, id, record, now);
@@ -237,7 +250,7 @@ const experimentLogReader = new ExperimentLogReader({
 });
 
 /** Isolated M3 push notification dispatcher (disabled by default; runs off the 5 s refresh/inbox loop). */
-const hub = hubRuntime(process.env);
+
 const notificationDispatcher = new NotificationDispatcher({
   config: hub?.config,
   hubMode: Boolean(hub),
@@ -247,6 +260,7 @@ const notificationDispatcher = new NotificationDispatcher({
 });
 
 const dispatchRuntime = createDispatchRuntime({
+  codexWorkers,
   beforePrompt: a => lifecycle.beforePrompt(a, Date.now()),
   onAssignment: (a, ws, idea, now) => {
     lifecycle.assigned(a.id);
@@ -259,9 +273,9 @@ const dispatchRuntime = createDispatchRuntime({
     listWorkspaces: (sock) => listWorkspaces(sock ?? HERDR_SOCKET),
     createWorkspace: (cwd, label, focus, sock) => createWorkspace(cwd, label, focus, sock ?? HERDR_SOCKET),
     listTabs: (wsId, sock) => listTabs(wsId, sock ?? HERDR_SOCKET),
-    createTab: (wsId, label, cwd, focus, sock) => createTab(wsId, label, cwd, focus, sock ?? HERDR_SOCKET),
+    createTab: (wsId, label, cwd, focus, sock, env) => createTab(wsId, label, cwd, focus, sock ?? HERDR_SOCKET, env),
     listPanes: (wsId, sock) => listPanes(wsId, sock ?? HERDR_SOCKET),
-    splitTargetPane: (paneId, cwd, dir, focus, sock) => splitTargetPane(paneId, cwd, dir, focus, sock ?? HERDR_SOCKET),
+    splitTargetPane: (paneId, cwd, dir, focus, sock, env) => splitTargetPane(paneId, cwd, dir, focus, sock ?? HERDR_SOCKET, env),
     paneLayout: (paneId, sock) => paneLayout(paneId, sock ?? HERDR_SOCKET),
     resizePane: (paneId, dir, amount, sock) => resizePane(paneId, dir, amount, sock ?? HERDR_SOCKET),
     getPane: (paneId, sock, timeout) => getPane(paneId, sock ?? HERDR_SOCKET, timeout),
@@ -333,6 +347,7 @@ async function refresh(): Promise<void> {
   try {
     const herdrOk = raw.health.some((h) => h.source === "herdr" && h.ok);
     const rows = registry.reconcile(raw.agents, now, herdrOk, {
+      workerNamesForPane: codexWorkers && (pane => dispatchRuntime.workerNamesForPane(pane)),
       verifyAgySession: (input) => agyCliReader.verify(input, now),
     });
     dispatchRuntime.followRotatedSessions();
@@ -424,6 +439,12 @@ async function refresh(): Promise<void> {
     health.push({ source: "registry", ok: false, error: err instanceof Error ? err.message : String(err), count: 0 });
   }
   const usage = workerAuth.usage({ agents, workstreams, ideas }, readVerifiedUsage(now), now);
+  const primary = usage.find(u => u.provider === "codex");
+  if (codexWorkers && primary) {
+    const second = readAccountUsage(codexWorkers.home, "second", now);
+    const [verified] = secondAuth.usage({ agents, workstreams, ideas }, [second], now);
+    codexWorkers.refresh(primary, verified!, agents, now);
+  }
   const followedMissing = followedUnavailable.length;
   // Synchronous read of cached remote host state (probes run asynchronously off this 5 s loop).
   const remoteInventory = remoteMonitor.isConfigured ? remoteMonitor.getSnapshot(now) : undefined;
@@ -520,7 +541,7 @@ function notifyCoordinators(s: Snapshot, now: number, raw: Awaited<ReturnType<ty
   );
   const fresh = lifecycle.observe(s, now, raw);
   const skip = dispatchRuntime.notices.observe(s, fresh, now,
-    (ws, event) => Boolean(workerAuth.forWorker(s, ws, event.ref, event.agentId)), workerBatch);
+    (ws, event) => Boolean(workerAuth.forWorker(s, ws, event.ref, event.agentId) ?? secondAuth.forWorker(s, ws, event.ref, event.agentId)), workerBatch);
   const b = idleNoticeEvents(workerBatch, fresh, s.agents, wsList, now, threadRefs, skip);
   workerBatch = b.held;
   lifecycle.notify(b.ready, workerBatch, now, id => rotationTracker.isRotating(id),
@@ -567,7 +588,7 @@ async function sendWorkerNotice(s: Snapshot, wsId: string, events: WorkerEvent[]
   if (!current) return;
   const auth = new Map<WorkerEvent, { provider: string; reason: string }>();
   for (const e of events) {
-    const evidence = workerAuth.forWorker(s, wsId, e.ref, e.agentId);
+    const evidence = workerAuth.forWorker(s, wsId, e.ref, e.agentId) ?? secondAuth.forWorker(s, wsId, e.ref, e.agentId);
     if (evidence) auth.set(e, evidence);
   }
   const text = noticeText(events, tails, auth);
