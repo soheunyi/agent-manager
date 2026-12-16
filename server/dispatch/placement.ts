@@ -121,6 +121,7 @@ async function splitWorkersTabGrid(
 }
 
 export interface SplitWorkersTabInput {
+  excluded?: ReadonlySet<string>;
   workspaceId?: string | null;
   workspaceName?: string | null;
   cwd?: string | null;
@@ -165,7 +166,7 @@ export async function splitWorkerPaneInTab(
 
   const panes = await herdr.listPanes(workspaceId, input.socketPath);
   const tabPanes = panes.filter((p) => p.tab_id === workersTab.tab_id);
-  const freePane = tabPanes.find((p) => !p.agent && !claimed?.has(p.pane_id));
+  const freePane = tabPanes.find((p) => !p.agent && !claimed?.has(p.pane_id) && !input.excluded?.has(p.pane_id));
   if (freePane) {
     claimed?.add(freePane.pane_id);
     return { paneId: freePane.pane_id, tabId: workersTab.tab_id, workspaceId, createdTab: false };
@@ -183,6 +184,7 @@ export async function splitWorkerPaneInTab(
 }
 
 export interface SplitWorkerPaneInput {
+  excluded?: ReadonlySet<string>;
   workstreamId: string;
   workspaceId?: string | null;
   workspaceName?: string | null;
@@ -230,6 +232,7 @@ export interface VerifyOccupantInput {
 }
 
 export interface AssignWorkerInput {
+  bindLocal?(agent: string): void;
   paneId: string;
   agentId?: string | null;
   sessionId?: string | null;
@@ -340,7 +343,18 @@ export function workerNameForLabel(label: string, paneId: string): string {
   return `wrk-${slug}-${paneSlug}`.slice(0, 32);
 }
 
+/** Server-only hooks. Never copied out of a request or into the volatile queue. */
+export interface LocalStart {
+  bind?(agent: string): void;
+  excluded: ReadonlySet<string>;
+  check(): void;
+  decision(decision: DispatchDecision): void;
+  prompt(agent: string | null, session: string | null, pane: string, provider: WorkerKind, text: string,
+    assign: () => Promise<void>, send: (message: string) => Promise<void>): Promise<void>;
+}
+
 export interface DispatchRunInput {
+  local?: LocalStart;
   workstreamId: string;
   workspaceId?: string | null;
   workspaceName?: string | null;

@@ -165,15 +165,26 @@ export class LocalAdmission {
           agent !== previous.worker.worker || session !== previous.worker.session || placement.machine !== pin.machine ||
           this.store.latestAssignment(agent)?.attemptId !== request.followUp) denied("changed Codex assignment");
     }
+    const confirm = async () => {
+      const final = await verify("before-prompt");
+      if (!final || final.provider !== provider || final.accountKey !== placement.accountKey ||
+          final.machine !== placement.machine || final.pane !== pane) denied("worker changed during assignment");
+    };
+    // A continuation already has a binding to verify. Finish both live
+    // checks before advancing that binding so a refusal remains queued.
+    const pinned = previous && previous.worker.worker === agent && previous.worker.session === session &&
+      previous.assignment.pane === pane && previous.assignment.provider === provider;
+    if (pinned) {
+      await confirm();
+      if (this.store.latestAssignment(agent)?.attemptId !== request.followUp) denied("changed continuation");
+    }
     this.check(workstream, attemptId);
     const start = this.store.beginStart({ attemptId, worker: { worker: agent, session }, placement });
     if (start.kind !== "started") denied("attempt unavailable: " + start.kind);
     const worker = start.attempt.worker!;
     try {
       await assign();
-      const final = await verify("before-prompt");
-      if (!final || final.provider !== provider || final.accountKey !== placement.accountKey ||
-          final.machine !== placement.machine || final.pane !== pane) denied("worker changed during assignment");
+      if (!pinned) await confirm();
       this.authorize(owner);
       if (this.store.getAttempt(attemptId)?.state !== "starting") denied("attempt not starting");
       await send(forWorker(attemptId, text));

@@ -5,8 +5,11 @@ import { herdrProduct, livePaneOf } from "./snapshot.ts";
 import type { HerdrAgent } from "./herdr.ts";
 import { resolveLiveHerdrPaneSession } from "./routerActions.ts";
 
+type Capture = { accepts(rows: HerdrAgent[]): boolean; record(tail: string | null): void };
 export interface WorkerLifecycleIO {
   current(): Snapshot;
+  // Bind the attempt before any asynchronous capture can outlive its worker.
+  terminal?(s: Snapshot, ws: string, e: WorkerEvent): Capture | undefined;
   list(): Promise<HerdrAgent[]>;
   read(pane: string): Promise<string>;
   dispatch(s: Snapshot, ws: string, events: WorkerEvent[], now: number, replies: Map<string, string>): Promise<unknown>;
@@ -38,6 +41,14 @@ export class WorkerLifecycle {
   private readonly pending = new Map<string, {
     at: number; session: string | null; pane: string; status: string; seq?: number | null; sent: boolean;
   }>();
+
+  /** Trusted restart evidence only. An ordinary pre-existing idle pane is
+   * silent. A recovered assignment still requires settled, verified capture. */
+  restored(id: string, wsId: string, pane: string) {
+    if (this.memo.has(id)) return;
+    this.memo.set(id, { status: "assigned", worked: true, told: true, since: 0, wsId,
+      label: null, idea: null, ref: pane });
+  }
 
   assigned(id: string): void {
     this.pending.delete(id);
@@ -85,7 +96,7 @@ export class WorkerLifecycle {
     }
   }
 
-  private async capture(s: Snapshot, event: WorkerEvent, beforeList: () => Promise<HerdrAgent[]>): Promise<string | null> {
+  private async capture(s: Snapshot, event: WorkerEvent, beforeList: () => Promise<HerdrAgent[]>, bound?: Capture): Promise<string | null> {
     const pane = event.ref;
     const a = s.agents.find(agent => agent.id === event.agentId);
     const turn = a && this.memo.get(a.id);
@@ -102,10 +113,15 @@ export class WorkerLifecycle {
         latest.status === event.status && row.ideaId === a.ideaId && row.ideaLabel === a.ideaLabel &&
         !row.sessionUnknown && row.session?.id === a.session?.id && livePaneOf(row) === pane;
     };
-    const before = matches(a, pane, await beforeList());
+    const check = (rows: HerdrAgent[]) => {
+      if (!bound) return matches(a,pane,rows);
+      const row = rows.find(r => r.pane_id === pane);
+      return row && ["idle","done"].includes(row.agent_status) && bound.accepts(rows) ? row : undefined;
+    };
+    const before = check(await beforeList());
     if (!before || !current()) return null;
     const reply = await this.io.read(pane);
-    const after = matches(a, pane, await this.io.list());
+    const after = check(await this.io.list());
     if (!after || !current() || after.completion_seq !== before.completion_seq ||
         after.state_change_seq !== before.state_change_seq) return null;
     return reply;
@@ -161,10 +177,17 @@ export class WorkerLifecycle {
     for (const [id, events] of changes.events) {
       const ws = streams.find(w => w.id === id);
       if (!ws) continue;
+      const terminals = new Map<WorkerEvent, Capture>();
       for (const event of events) {
+        if (event.kind === "finished" && event.agentId) event.finishedAt = this.memo.get(event.agentId)?.since;
+        if (event.kind !== "blocked" && this.io.terminal) {
+          try {
+            const capture = this.io.terminal(s, id, event);
+            if (capture) terminals.set(event, capture);
+          } catch (err) { this.io.error("assignment lookup", err); }
+        }
         if (event.kind === "finished") {
-          if (event.agentId) event.finishedAt = this.memo.get(event.agentId)?.since;
-          this.replies.set(event, this.capture(s, event, beforeList).catch(() => null));
+          this.replies.set(event, this.capture(s, event, beforeList, terminals.get(event)).catch(() => null));
           void this.io.publish(ws.name, event).catch(err => this.io.error("review publication", err));
         }
         if (event.kind === "blocked") {
@@ -172,6 +195,10 @@ export class WorkerLifecycle {
         }
       }
       void this.repliesFor(events).then(tails => {
+        for (const [event, record] of terminals) {
+          try { record.record(tails.get(event) ?? null); }
+          catch (err) { this.io.error("result capture", err); }
+        }
         const byPane = new Map<string, string>();
         for (const [event, tail] of tails) byPane.set(event.ref, tail);
         return this.io.dispatch(s, id, events, now, byPane);

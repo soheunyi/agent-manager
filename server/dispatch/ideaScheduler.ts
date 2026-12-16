@@ -1,0 +1,210 @@
+import type { Snapshot, AgentView } from "../../shared/types.ts";
+import type { WorkerEvent } from "../health.ts";
+import type { HerdrAgent } from "../herdr.ts";
+import { verifiedHerdrCodexSession } from "../codexThreads.ts";
+import { herdrAgentToView } from "../snapshot.ts";
+import type { Registry } from "../registry.ts";
+import { livePaneOf } from "../snapshot.ts";
+import type { WorkerLifecycle } from "../workerLifecycle.ts";
+import type { ExecutionStore, DeliveryTarget, Placement, Attempt } from "../executionStore.ts";
+import { DispatchError, normalizeWorkerKind, slotIdentity } from "./decide.ts";
+import type { DispatchRuntime } from "./runtime.ts";
+import { LocalExecution } from "./localExecution.ts";
+
+export interface PoolAuthority {
+  machine: string;
+  enabled(ws: string): boolean;
+  permits(owner: DeliveryTarget): boolean;
+  account(agent: string, session: string): "primary" | "second" | null;
+  live(): Promise<HerdrAgent[]>;
+}
+
+// The execution ledger owns starts. This is only the identity of the
+// current dispatch row. Even an identical legacy reassignment unbinds it.
+export function initializeDispatchBindings(registry: Registry) {
+  registry.getDatabase().exec(`
+    CREATE TABLE IF NOT EXISTS local_dispatch_binding(
+      agent TEXT PRIMARY KEY, attempt TEXT NOT NULL, generation INTEGER NOT NULL
+    ) STRICT;
+    CREATE TRIGGER IF NOT EXISTS unbind_dispatch_update AFTER UPDATE ON dispatch_workers
+      BEGIN DELETE FROM local_dispatch_binding WHERE agent IN (OLD.agent_id,NEW.agent_id); END;
+    CREATE TRIGGER IF NOT EXISTS unbind_dispatch_delete AFTER DELETE ON dispatch_workers
+      BEGIN DELETE FROM local_dispatch_binding WHERE agent=OLD.agent_id; END;
+    CREATE TRIGGER IF NOT EXISTS unbind_dispatch_insert AFTER INSERT ON dispatch_workers
+      BEGIN DELETE FROM local_dispatch_binding WHERE agent=NEW.agent_id; END;
+  `);
+}
+
+export class IdeaScheduler {
+  readonly local: LocalExecution;
+  private readonly store: ExecutionStore;
+  private readonly registry: Registry;
+  private readonly runtime: DispatchRuntime;
+  private readonly policy: PoolAuthority;
+  private readonly draining = new Map<string, Promise<number>>();
+  private readonly dirty = new Set<string>();
+
+  constructor(store: ExecutionStore, registry: Registry, runtime: DispatchRuntime, policy: PoolAuthority) {
+    if (!policy.machine.trim() || runtime.sharedPool) throw new Error("Not an isolated local pool");
+    initializeDispatchBindings(registry);
+    const db = registry.getDatabase();
+    const bound = db.prepare("SELECT 1 FROM local_dispatch_binding WHERE agent=? AND attempt=? AND generation=?");
+    const bind = db.prepare("INSERT INTO local_dispatch_binding VALUES(?,?,?)");
+    this.store = store;
+    this.registry = registry;
+    this.runtime = runtime;
+    this.policy = policy;
+    this.local = new LocalExecution(store, runtime.coordinator, {
+      permits: owner => policy.enabled(owner.workstream) && policy.permits(owner),
+      verify: async (owner, agent, session, pane, phase) => {
+        const placement = await this.verify(owner, agent, session, pane, phase);
+        if (!placement) return null;
+        // The same Idea may have reused the session through legacy dispatch.
+        // Before assignment check the previous attempt, before input the new one.
+        const last = store.latestAssignment(agent);
+        if (last && (!last.worker?.assignment || !bound.get(agent,last.attemptId,last.worker.assignment.generation)))
+          return null;
+        return placement;
+      },
+    }, (agent,attempt,generation) => { bind.run(agent,attempt,generation); });
+  }
+
+  // A Codex daemon can echo another pane's ID. Accept only positively
+  // identified native sessions, including on both sides of a capture.
+  private unique(pane: string, session: string, provider: Placement["provider"], views: AgentView[]) {
+    const rows = views.filter(a => livePaneOf(a));
+    if (!session || new Set(rows.map(livePaneOf)).size !== rows.length) return false;
+    const matches = rows.filter(a => normalizeWorkerKind(a.kind) === provider &&
+      (provider === "codex" ? verifiedHerdrCodexSession(a) : a.herdr?.agentSession) === session);
+    return matches.length === 1 && livePaneOf(matches[0]!) === pane && !matches[0]!.sessionUnknown;
+  }
+
+  private async verify(owner: DeliveryTarget, id: string, session: string, pane: string, phase: "before-assignment" | "before-prompt"): Promise<Placement | null> {
+    const reg = this.registry;
+    const ws = owner.workstream;
+    const worker = () => reg.dispatchedWorkers(ws).find(r => r.agent_id === id && r.closed_at == null);
+    const assignment = worker();
+    const assigned = reg.agentIdeas().get(id);
+    // A newly launched CLI must not already belong to another task. Warm
+    // sessions require a live dispatch row for the exact same Idea.
+    if (!assignment && (phase === "before-prompt" || assigned ||
+        reg.dispatchedWorkers().some(r => r.agent_id === id && r.closed_at == null))) return null;
+    if (assignment && "idea:" + assigned !== owner.scope) return null;
+    const initial = await this.policy.live();
+    const before = initial.filter(a => a.pane_id === pane);
+    if (before.length !== 1 || !before[0]) return null;
+    const observed = { ...before[0] };
+    const priorId = observed.agent_session?.value;
+    await this.runtime.verifyLocalInput(pane, observed);
+    const live = await this.policy.live();
+    const rows = live.filter(a => a.pane_id === pane);
+    const row = rows[0];
+    if (!row || rows.length !== 1 || row.agent !== observed.agent || row.name !== observed.name ||
+        row.agent_session?.value !== priorId || row.state_change_seq !== observed.state_change_seq ||
+        row.completion_seq !== observed.completion_seq) return null;
+    const current = reg.liveByPane(pane);
+    const provider = normalizeWorkerKind(current?.kind);
+    if (!provider || !row.interactive_ready || row.launch_pending ||
+        !["idle","done"].includes(row.agent_status) || !current || current.id !== id ||
+        current.session_unknown || current.agent_session !== session || current.ended_at !== null ||
+        worker()?.last_task_at !== assignment?.last_task_at || reg.inbox(id).length ||
+        reg.agentIdeas().get(id) !== assigned || reg.workstreamOf(id) !== null) return null;
+    if (!this.unique(pane,session,provider,initial.map(herdrAgentToView)) ||
+        !this.unique(pane,session,provider,live.map(herdrAgentToView))) return null;
+    const accountKey = provider === "codex" ? this.policy.account(id, session) : null;
+    if (provider === "codex" && accountKey !== "primary") return null;
+    return { machine: this.policy.machine, provider, accountKey, pane };
+  }
+
+  drain(ws: string): Promise<number> {
+    const running = this.draining.get(ws);
+    if (running) {
+      this.dirty.add(ws);
+      return running;
+    }
+    const next = Promise.resolve().then(async () => {
+      try {
+        let count = 0;
+        do {
+          this.dirty.delete(ws);
+          const skipped = new Set<string>();
+          while (this.policy.enabled(ws) && this.store.openAttempts(ws).some(a => a.state === "queued")) {
+            const started = await this.local.dispatchNext(ws, async () => {
+              const input = await this.runtime.localPool(ws);
+              if (!input.slots.some(s => s.state !== "stopped")) return input;
+              const live = await this.policy.live();
+              if (new Set(live.map(row => row.pane_id)).size !== live.length)
+                throw Error("Ambiguous live inventory");
+              const slots = input.slots.map(s => {
+                const kind = slotIdentity(s).kind;
+                if (!s.sessionId || !s.agentId || !kind || !this.unique(s.pane,s.sessionId,kind,live.map(herdrAgentToView)))
+                  return { ...s, sessionId: null };
+                return kind === "codex" ? { ...s, accountKey: this.policy.account(s.agentId,s.sessionId) } : s;
+              });
+              return { ...input, slots };
+            }, skipped).finally(() => this.runtime.releaseLocalReservations(ws)).catch(err => {
+              if (err instanceof DispatchError && err.code === "local_deferred") return null;
+              throw err;
+            });
+            if (!started || started.status !== "dispatched") break;
+            count++;
+          }
+        } while (this.dirty.has(ws));
+        return count;
+      } finally {
+        this.draining.delete(ws);
+        this.dirty.delete(ws);
+      }
+    });
+    this.draining.set(ws, next);
+    return next;
+  }
+
+  private match(ws: string, attempt: Attempt, views: AgentView[]) {
+    const w = attempt.worker;
+    const placement = w?.assignment;
+    const agent = views.find(row => row.id === w?.worker);
+    if (!agent || !w || !placement || !this.policy.enabled(ws) || placement.machine !== this.policy.machine ||
+        !this.unique(placement.pane,w.session,placement.provider,views) ||
+        this.store.latestAssignment(w.worker)?.attemptId !== attempt.attemptId || agent.stopped || agent.sessionUnknown || agent.session?.id !== w.session ||
+        normalizeWorkerKind(agent.kind) !== placement.provider || livePaneOf(agent) !== placement.pane ||
+        (placement.provider === "codex" && (placement.accountKey !== "primary" ||
+          this.policy.account(w.worker, w.session) !== placement.accountKey))) return false;
+    const task = this.store.getTask(attempt.taskId);
+    return task?.workstream === ws && task.scope === "idea:" + agent.ideaId &&
+      this.registry.agentIdeas().get(w.worker) === agent.ideaId &&
+      this.registry.dispatchedWorkers(ws).some(row => row.agent_id === w.worker && row.closed_at == null);
+  }
+
+  // Called once at startup with a complete local snapshot, before admitting
+  // any new requests. Running and uncertain attempts never receive a new prompt.
+  restore(ws: string, s: Snapshot, lifecycle: WorkerLifecycle) {
+    if (!this.policy.enabled(ws) || !["herdr","registry"].every(source => s.health.some(h => h.source === source && h.ok)))
+      throw new Error("Recovery requires a healthy local snapshot");
+    for (const a of this.store.openAttempts(ws)) {
+      if (!a.worker?.assignment) continue;
+      if (this.match(ws, a, s.agents)) lifecycle.restored(a.worker.worker, ws, a.worker.assignment.pane);
+      else this.store.markUnknown({ attemptId: a.attemptId, reason: "worker missing or replaced on restart" });
+    }
+  }
+
+  terminal(s: Snapshot, ws: string, e: WorkerEvent) {
+    if (!e.agentId || e.kind === "blocked" || !this.policy.enabled(ws)) return;
+    const a = this.store.openAttempts(ws).find(row => row.worker?.worker === e.agentId);
+    // When a stopped pane has another occupant, health uses the old agent
+    // key as its display ref. Only the original worker ID can mark it unknown.
+    if (!a?.worker?.assignment || (e.kind === "finished" && a.worker.assignment.pane !== e.ref) ||
+        (e.finishedAt !== undefined && e.finishedAt < a.createdAt)) return;
+    const worker = a.worker;
+    const verified = e.kind === "finished" && this.match(ws, a, s.agents);
+    const pin = worker.assignment!;
+    return {
+      accepts: (rows: HerdrAgent[]) => verified &&
+        this.unique(pin.pane,worker.session,pin.provider,rows.map(herdrAgentToView)),
+      record: (tail: string | null) => {
+        if (this.store.latestAssignment(worker.worker)?.attemptId !== a.attemptId) return;
+        this.local.finish(a.attemptId,worker,verified && this.match(ws,a,s.agents) ? tail : null);
+      },
+    };
+  }
+}

@@ -277,11 +277,13 @@ export class DispatchCoordinator {
       workspaceId?: string | null;
       workspaceName?: string | null;
       cwd?: string | null;
+      local?: DispatchRunInput["local"];
       rawSlots: readonly DispatchSlot[];
       request: DispatchRequest;
       now: number;
     },
   ): Promise<{ paneId: string; agentId: string | null }> {
+    ctx.local?.check();
     if (decision.action === "reuse-chat") {
       const raw = slotForPane(ctx.rawSlots, decision.pane);
       const rawId = raw ? slotIdentity(raw) : null;
@@ -325,11 +327,12 @@ export class DispatchCoordinator {
           expectedSessionId: raw?.sessionId ?? null,
         });
       } catch (err) {
-        if (!(err instanceof PaneRejectedError) && !(err instanceof DispatchError && err.code === "worker_input_pending")) recordReuseFailure();
+        if (!ctx.local && !(err instanceof PaneRejectedError) && !(err instanceof DispatchError && err.code === "worker_input_pending")) recordReuseFailure();
         throw err;
       }
 
-      await this.executor.assign({
+      ctx.local?.check();
+      const assign = () => this.executor.assign({
         paneId: decision.pane,
         agentId: raw?.agentId ?? null,
         sessionId: raw?.sessionId ?? null,
@@ -337,16 +340,25 @@ export class DispatchCoordinator {
         ideaId: ctx.request.idea,
         label: ctx.request.label,
         task: ctx.request.brief.trim().slice(0, 300),
+        bindLocal: ctx.local?.bind,
         actorId: ctx.request.actorId ?? null,
         provenance: "dispatch",
         followUp: true,
       });
 
+      if (!ctx.local) await assign();
+      let sent = false;
       try {
-        await this.executor.prompt(decision.pane, ctx.request.brief.trim());
+        const text = ctx.request.brief.trim();
+        if (ctx.local) await ctx.local.prompt(raw?.agentId ?? null, raw?.sessionId ?? null,
+          decision.pane, decision.kind, text, assign, msg => {
+            sent = true;
+            return this.executor.prompt(decision.pane, msg);
+          });
+        else await this.executor.prompt(decision.pane, text);
       } catch (err) {
         // Prompt may have timed out after partial delivery; hold pane conservatively.
-        recordReuseFailure();
+        if (sent || !ctx.local) recordReuseFailure();
         throw err;
       }
 
@@ -395,6 +407,7 @@ export class DispatchCoordinator {
         workspaceName: ctx.workspaceName ?? null,
         cwd: ctx.cwd ?? null,
         tabLabel: WORKERS_TAB_LABEL,
+        ...(ctx.local && { excluded: ctx.local.excluded }),
       });
       paneId = typeof created === "string" ? created : created.paneId;
       if (typeof created !== "string") ({ confirm, onUnusedShell } = created);
@@ -421,6 +434,7 @@ export class DispatchCoordinator {
       : null;
     let started: StartInPaneResult | void = undefined;
     let assigned = false;
+    let starting = false;
     let reservedAt = ctx.now;
 
     try {
@@ -436,6 +450,8 @@ export class DispatchCoordinator {
         });
       }
 
+      ctx.local?.check();
+      starting = true;
       started = await this.executor.startInPane({
         paneId,
         name: workerNameForLabel(ctx.request.label, paneId),
@@ -452,7 +468,8 @@ export class DispatchCoordinator {
         provenance: "dispatch",
       });
 
-      await this.executor.assign({
+      ctx.local?.check();
+      const assign = () => this.executor.assign({
         paneId,
         agentId: started?.agentId ?? null,
         sessionId: started?.sessionId ?? null,
@@ -462,30 +479,45 @@ export class DispatchCoordinator {
         ideaId: ctx.request.idea,
         label: ctx.request.label,
         task: ctx.request.brief.trim().slice(0, 300),
+        bindLocal: ctx.local?.bind,
         actorId: ctx.request.actorId ?? null,
         provenance: "dispatch",
         followUp: Boolean(ctx.request.followUp),
       });
 
-      assigned = true;
+      const bind = async () => {
+        await assign();
+        assigned = true;
+        reservedAt = this.executor.now?.() ?? ctx.now;
+      };
       const promptText = buildDispatchPrompt(ctx.request.brief, decision.handoff);
-      // Binding observes the new CLI idle before it receives its first prompt.
-      reservedAt = this.executor.now?.() ?? ctx.now;
-      await this.executor.prompt(paneId, promptText);
+      if (ctx.local) await ctx.local.prompt(started?.agentId ?? null, started?.sessionId ?? null,
+        paneId, decision.kind, promptText, bind, msg => this.executor.prompt(paneId, msg));
+      else {
+        await bind();
+        await this.executor.prompt(paneId, promptText);
+      }
       if (started?.agentId) confirm?.(started.agentId);
       started?.onPrompted?.();
     } catch (err) {
+      if (ctx.local && !starting) {
+        onUnusedShell?.();
+        throw err;
+      }
       if (err instanceof SharedCapacityUnavailable) throw err;
       if (expectedOccupant?.agentId) this.executor.replacementFailed?.(expectedOccupant.agentId);
-      if (err instanceof PaneRejectedError) throw err; // No input reached the pane.
-      if (err instanceof DispatchError && (err.code === "worker_input_pending" || (restore && err.code === "restore_conflict"))) throw err;
+      if (!started && err instanceof PaneRejectedError) throw err; // No input reached the pane.
+      if (!started && err instanceof DispatchError && (err.code === "worker_input_pending" || (restore && err.code === "restore_conflict"))) throw err;
       // Split already created a pane or startInPane already disrupted the existing pane:
       // hold a conservative reservation so concurrent/subsequent calls neither reuse it nor exceed cap.
       this.recordReservation({
         pane: paneId,
         workstreamId: ctx.workstreamId,
         status: "failed_occupied",
-        restorePhase: restore ? (assigned ? "assigned" : "unassigned") : undefined,
+        // An unassigned replacement has no dispatch row. Only fresh pane
+        // inventory can prove it exited, even if the old row is stopped.
+        restorePhase: ctx.local && !assigned ? "unassigned" :
+          restore ? (assigned ? "assigned" : "unassigned") : undefined,
         kind: decision.kind,
         model: decision.model,
         launchArgs: args,
@@ -661,8 +693,32 @@ export class DispatchCoordinator {
   }
 
   async dispatch(input: DispatchRunInput): Promise<DispatchRunResult> {
-    return await this.withWorkstreamLock(input.workstreamId, async () => {
+    return this.withWorkstreamLock(input.workstreamId, () => this.dispatchUnlocked(input));
+  }
+
+  // Read both the worker pool and durable FIFO only after acquiring the
+  // same lock used by legacy dispatch and drains. Never retain the callback.
+  dispatchLocal(ws: string, load: () => Promise<DispatchRunInput | null>, skip?: (error:unknown)=>boolean) {
+    return this.withWorkstreamLock(ws, async () => {
+      for (;;) {
+        try {
+          const input = await load();
+          if (!input) return null;
+          if (!input.local || input.workstreamId !== ws) throw Error("Invalid local dispatch");
+          return await this.dispatchUnlocked(input);
+        } catch (error) {
+          if (!skip?.(error)) throw error;
+        }
+      }
+    });
+  }
+
+  private async dispatchUnlocked(input: DispatchRunInput): Promise<DispatchRunResult> {
       const deferred = new Set<string>();
+      input.local?.check();
+      if (input.local && this.queue.size(input.workstreamId)) {
+        throw new DispatchError(409, "legacy_queue", "reconcile the existing queue before local dispatch");
+      }
       // Drain waiting FIFO items first if capacity/slots became available before handling the new arrival.
       if (this.queue.size(input.workstreamId) > 0) {
         await this.drainUnlocked({
@@ -687,6 +743,8 @@ export class DispatchCoordinator {
       const decision = decideDispatch({
         slots: effectiveSlots,
         request: input.request,
+        excludedPanes: input.local?.excluded,
+        noReplacement: !!input.local,
         usage: input.usage,
         cap: input.cap,
         warmWindowMs: input.warmWindowMs,
@@ -694,6 +752,12 @@ export class DispatchCoordinator {
         defaults: this.defaults,
       });
 
+      input.local?.decision(decision);
+      if (input.local && decision.action === "fresh-session")
+        throw new DispatchError(409, "local_deferred", "waiting for an empty pane");
+      if (input.local && decision.action === "queue") {
+        throw new DispatchError(409, "local_deferred", decision.reason);
+      }
       // The review ledger retries on wake. Keep one queue entry per head and respect older work.
       if (input.request.reviewAuthor && (decision.action === "queue" || waitingAhead)) {
         const why = decision.action === "queue" && decision.reason.startsWith("no idle worker")
@@ -722,6 +786,7 @@ export class DispatchCoordinator {
 
       try {
         const assignment = await this.executeDecision(decision, {
+          local: input.local,
           workstreamId: input.workstreamId,
           workspaceId: input.workspaceId,
           workspaceName: input.workspaceName,
@@ -732,6 +797,7 @@ export class DispatchCoordinator {
         });
         return { status: "dispatched", ...assignment, decision };
       } catch (err) {
+        if (input.local) throw err;
         if (err instanceof SharedCapacityUnavailable) {
           if (input.request.reviewAuthor)
             throw new DispatchError(409, "review_deferred", "review deferred: " + err.message);
@@ -744,7 +810,6 @@ export class DispatchCoordinator {
         rejectedPanes.set(err.pane, err);
       }
       }
-    });
   }
 
   /**

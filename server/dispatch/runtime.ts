@@ -46,6 +46,7 @@ import {
   isSlotAvailable,
   normalizeFollowUp,
   normalizeWorkerKind,
+  slotIdentity,
   parseLaunchArgs,
   stoppedRestoreTarget,
   tokenizeLaunchArgs,
@@ -63,6 +64,7 @@ import {
   startWorkerWithRetries,
   type DispatchExecutor,
   type DispatchRunResult,
+  type DispatchRunInput,
   type DrainResult,
   type HerdrTabOps,
   type SlotReservation,
@@ -536,12 +538,16 @@ export class DispatchRuntime {
           workspaceName: input.workspaceName,
           cwd: input.cwd,
           claimedPanes: this.claimedPanes,
+          excluded: input.excluded,
           socketPath: this.deps.socketPath,
           tabLabel: input.tabLabel,
         });
         this.wsWorkspaceIds.set(input.workstreamId, res.workspaceId);
         this.inFlightPanes.add(res.paneId);
-        return { paneId: res.paneId, ...hold };
+        return { paneId: res.paneId, confirm: hold?.confirm, onUnusedShell: () => {
+          this.releasePane(res.paneId);
+          hold?.onUnusedShell();
+        } };
       },
 
       notifyDropped: async (item, error) => {
@@ -760,6 +766,7 @@ export class DispatchRuntime {
         this.notices.assigned(agent.id);
         if (!input.followUp || agent.ideaId !== input.ideaId) this.summariesByAgent.delete(agent.id);
         dr.markDispatched(agent.id, input.workstreamId, input.label, input.task ?? input.label, now);
+        input.bindLocal?.(agent.id);
         try {
           this.deps.onAssignment?.(agent, input.workstreamId, input.ideaId, now);
         } catch {
@@ -991,6 +998,59 @@ export class DispatchRuntime {
       const diffStat = await this.workerDiff(agent);
       if (diffStat) target.lastDiffStat = diffStat;
     }
+  }
+
+  // Raw Herdr sessions may belong to a shared daemon. Only a unique
+  // snapshot identity corroborated by the live registry can be replaced.
+  private localIdentity(pane: string, id?: string | null, session?: string | null, kind?: WorkerKind | null) {
+    const live = this.deps.getSnapshot().agents.filter(a => livePaneOf(a) === pane);
+    const a = live[0];
+    const row = this.deps.registry.liveByPane(pane);
+    if (!id || !session || !kind || live.length !== 1 || !a || a.id !== id || a.sessionUnknown ||
+        a.session?.id !== session || normalizeWorkerKind(a.kind) !== kind || !row || row.id !== id ||
+        row.ended_at !== null || row.session_unknown || row.agent_session !== session ||
+        normalizeWorkerKind(row.kind) !== kind)
+      return false;
+    return !this.deps.getSnapshot().agents.some(other => other !== a && livePaneOf(other) &&
+      normalizeWorkerKind(other.kind) === kind && other.session?.id === session);
+  }
+
+  /** Trusted local scheduler only. Do not route a mounted pool or borrow a
+   * separate registry. Share the normal pool, defaults, cwd and reservations. */
+  async localPool(workstreamId: string): Promise<Omit<DispatchRunInput, "request" | "local">> {
+    if (this.sharedPool || this.deps.dispatchRegistry) throw new Error("Local dispatch requires an unmounted pool");
+    const snapshot = this.deps.getSnapshot();
+    const generated = snapshot.generatedAt;
+    if (!snapshot.workstreams?.some(ws => ws.id === workstreamId) ||
+        !["herdr","registry"].every(source => snapshot.health.some(h => h.source === source && h.ok)))
+      throw new Error("Local pool is not available");
+    const slots = await this.buildWorkstreamSlots(snapshot, workstreamId);
+    if (this.deps.getSnapshot() !== snapshot || this.deps.getSnapshot().generatedAt !== generated)
+      throw new Error("Local pool changed during slot preparation");
+    const panes = snapshot.agents.map(livePaneOf).filter(Boolean);
+    if (new Set(panes).size !== panes.length) throw Error("Ambiguous live pane inventory");
+    for (const slot of slots) {
+      if (slot.state === "stopped" || !this.localIdentity(slot.pane, slot.agentId, slot.sessionId, slotIdentity(slot).kind))
+        slot.sessionId = null;
+    }
+    return { workstreamId, slots, usage: snapshot.usage ?? [],
+        ...this.workstreamWorkspace(snapshot, workstreamId), cwd: this.workstreamCwd(snapshot, workstreamId),
+        now: this.now(), cap: this.deps.cap, warmWindowMs: this.deps.warmWindowMs };
+  }
+
+  releaseLocalReservations(workstreamId: string) {
+    for (const r of this.coordinator.reservations(workstreamId)) this.releasePane(r.pane);
+  }
+
+  async verifyLocalInput(pane: string, observed: HerdrAgent) {
+    if (!this.deps.herdr.readWorkerScreen || !this.deps.herdr.readWorkerScreenAnsi)
+      throw new Error("Missing worker readiness evidence");
+    const agent = await this.readAgentOrReject(pane);
+    if (!agent?.interactive_ready || agent.launch_pending || agent.pane_id !== pane || agent.agent !== observed.agent ||
+        agent.agent_session?.value !== observed.agent_session?.value || agent.name !== observed.name ||
+        agent.state_change_seq !== observed.state_change_seq || agent.completion_seq !== observed.completion_seq)
+      throw new Error("Worker changed or not ready");
+    await this.verifyWorkerInput(pane, agent);
   }
 
   async dispatchFromAction(input: DispatchFromActionInput): Promise<DispatchActionOutput> {
