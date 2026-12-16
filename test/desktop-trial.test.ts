@@ -104,3 +104,47 @@ it("checks wake capability before logging and rechecks the owner before a wake",
   expect(await inbox(owner,{},()=>true,true)).toBe(true);
   expect(notice).toHaveBeenCalledWith("chat",6);
 });
+
+it.each(["symlink","hardlink","outside","nonprimary","partial","malformed","clipped"])("rejects unsafe rollout evidence (%s)",async kind=>{
+  const {renameSync,symlinkSync,linkSync}=await import("node:fs");
+  const other=join(home,"outside-chat.jsonl");
+  if(kind==="hardlink") linkSync(file,other);
+  if(kind==="symlink"){renameSync(file,other);symlinkSync(other,file);}
+  if(kind==="outside" || kind==="nonprimary"){
+    const db=new DatabaseSync(join(home,".codex","state_5.sqlite"));
+    if(kind==="outside"){
+      renameSync(file,other);
+      db.prepare("update threads set rollout_path=?").run(other);
+    }else db.exec("update threads set thread_source='worker'");
+    db.close();
+  }
+  if(kind==="partial") appendFileSync(file,event("task_complete").trimEnd());
+  if(kind==="malformed") appendFileSync(file,'{"task_started":\n');
+  if(kind==="clipped") appendFileSync(file,"x".repeat(16*1024*1024)+"\n");
+  expect(activeDesktopTurn("chat")).toBeNull();
+});
+
+it("widens for an older start but prefers a newer end",()=>{
+  appendFileSync(file,"x".repeat(300*1024)+"\n");
+  expect(activeDesktopTurn("chat")).toBe("t");
+  appendFileSync(file,event("turn_aborted"));
+  expect(activeDesktopTurn("chat")).toBeNull();
+});
+
+it("leaves uncertain inbox delivery and post-injection disconnects unconfirmed without replay",async()=>{
+  const scope="idea:x", report={batch:null,cancelled:[],abandonedAfterStart:[],results:[{workstream:"w",scope,
+    state:"claimed",receiptId:"r",attemptId:"a",payload:{status:"succeeded",result:"ok"}}]} as unknown as Report;
+  for(const initial of ["notLoaded","active"]){
+    const calls:string[]=[];
+    const inbox=vi.fn(async()=>false);
+    const host=ideaDelivery({current:()=>owner,inbox},run=>run(async<T>(method:string):Promise<T>=>{
+      calls.push(method);
+      if(method==="thread/inject_items")return {} as T;
+      if(method!=="thread/read")throw Error("unexpected wake");
+      return {thread:{id:"chat",status:{type:calls.length===1?initial:"notLoaded"}}} as T;
+    }));
+    expect(await host.send({...owner,scope},report)).toBe(false);
+    expect(inbox).toHaveBeenCalledTimes(initial==="active"?0:1);
+    expect(calls.filter(m=>m==="thread/inject_items")).toHaveLength(initial==="active"?1:0);
+  }
+});

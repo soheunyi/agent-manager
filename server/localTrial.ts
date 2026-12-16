@@ -80,7 +80,7 @@ export function localTrial(reservation: ReturnType<typeof reserveModeAwareServic
     reply:(intent,result,current)=>{
       const {op,key}=JSON.parse(intent.raw);
       return withIdeaResultOwner(rpc=>replyToIdeaCommand(rpc,intent.binding.threadId,intent.turnId,
-        {op,key},result,current,()=>inbox(intent.binding,{op,key,result},current,false)));
+        {op,key},result,current,()=>inbox(intent.binding,{op,key,result},current,true)));
     },
     async review(b,job,current) {
       if (!review) throw Error("No review writer");
