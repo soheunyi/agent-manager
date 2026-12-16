@@ -21,7 +21,7 @@ export function selectAccount(reports: AccountReport[], active: AccountKey[], no
 }
 
 // Only constructed by an opted-in local scheduler. No account selectors in job payloads.
-export function freshCodexQuota(home = homedir(), inventory = createAccountInventory(home), prepare = prepareWorkerThread) {
+export function freshCodexQuota(home = homedir(), inventory = createAccountInventory(home, { renew: true }), prepare = prepareWorkerThread) {
   const pending = new Set<{ key: AccountKey }>();
   return async (usage: readonly ProviderUsage[], active: AccountKey[]) => {
     const base = usage.find(u => u.provider === "codex");

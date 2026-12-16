@@ -93,15 +93,25 @@ export class LocalExecution extends LocalAdmission {
         }
         const reservations = this.quota ? this.coordinator.reservations(ws) : [];
         if (reservations.some(r => r.accountKey && r.status === "failed_occupied" && r.attemptId === id))
-          throw new DispatchError(409, "local_deferred", "Unverified Codex launch still occupies its pane");
+          continue; // Only this attempt is held. Its reservation still consumes capacity.
         const counts = live.flatMap<AccountKey>(s => s.accountKey === "primary" || s.accountKey === "second" ? [s.accountKey] : []);
         for (const r of reservations) {
           if (r.accountKey && !live.some(s => s.pane === r.pane && s.accountKey)) counts.push(r.accountKey);
         }
-        const quota = !previous && !followUp && this.quota
-          ? await this.quota(input.usage, counts)
-          : undefined;
-        return { ...input, usage: quota?.usage ?? input.usage, request, ...(pinned && { warmWindowMs: Infinity }), local: {
+        const fresh = !previous && !followUp && this.quota;
+        // Empty usage means every provider is eligible. Skip a Codex-only
+        // head without a project, and keep other providers available.
+        let usage = input.usage;
+        if (fresh && (!input.cwd || !usage.length)) {
+          if (request.kind === "codex") continue;
+          usage = usage.length ? usage.filter(u => u.provider !== "codex")
+            : (["claude", "agy"] as const).map(provider => ({
+                provider, plan: null, windows: [], updatedAt: null, stale: true, headroom: null, note: null,
+              }));
+          if (!usage.length) continue;
+        }
+        const quota = fresh && input.cwd ? await fresh(usage, counts) : undefined;
+        return { ...input, usage: quota?.usage ?? usage, request, ...(pinned && { warmWindowMs: Infinity }), local: {
           excluded, quota, attemptId: id,
           bind: agent => {
             const a = this.ledger.latestAssignment(agent);
