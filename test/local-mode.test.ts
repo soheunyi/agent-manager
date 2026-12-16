@@ -161,3 +161,50 @@ it("detects rollback session changes inside the final reconciliation callback", 
   sql(registry, "UPDATE agents SET pane_id='p'");
   expect(inspectStoppedMode().mode).toEqual(expected);
 });
+
+it.each(["staged", "active"])("recovers a %s trial when the registered coordinator exited", phase => {
+  sql(registry, "UPDATE agents SET ended_at=1");
+  expect(() => stage()).toThrow(/identity/);
+  sql(registry, "UPDATE agents SET ended_at=NULL");
+  const expected = phase === "staged" ? stage() : activate();
+  sql(registry, "UPDATE agents SET ended_at=2");
+  if (phase === "staged") expect(() => changeLocalMode({ op: "activate", expected }, ready)).toThrow(/identity/);
+  const pin = phase === "staged" ? expected : changeLocalMode({ op: "drain", expected }, ready)!;
+  const rollback = { op: "rollback", expected: pin } as const;
+  expect(() => changeLocalMode(rollback, () => false)).toThrow(/reconciliation/);
+  sql(registry, "UPDATE agents SET pane_id='replaced'");
+  expect(() => changeLocalMode(rollback, ready)).toThrow(/identity/);
+  sql(registry, "UPDATE agents SET pane_id='p'");
+  expect(changeLocalMode(rollback, ready)).toBeNull();
+  expect(inspectStoppedMode()).toEqual({ mode: null, epoch: 2 });
+  reserveServiceProfile().close();
+});
+
+it.each(["AM_HUB_MODE", "AM_HUB_WORKSTREAMS_SHA256"])("refuses %s before stage and at restart", key => {
+  vi.stubEnv(key, "1");
+  expect(() => stage()).toThrow();
+  vi.stubEnv(key, undefined);
+  activate();
+  vi.stubEnv(key, "1");
+  expect(() => reserveModeAwareService()).toThrow();
+});
+
+it("blocks retired incoming decisions", () => {
+  const path = join(base, "writer/decisions.db");
+  sql(path, "CREATE TABLE retired_incoming(state TEXT)");
+  chmodSync(path, 0o600);
+  expect(() => stage()).toThrow(/incoming/);
+});
+
+it.each(["hold", "backup", "state"])("rejects a concurrent writer %s", column => {
+  const expected = stage();
+  sql(writer, "UPDATE writer SET " + column + "='occupied'");
+  expect(() => changeLocalMode({ op: "activate", expected }, ready)).toThrow(/authority/);
+  expect(() => reserveModeAwareService()).toThrow(/authority/);
+});
+
+it("does not wrap an exhausted epoch", () => {
+  sql(writer, "PRAGMA user_version=2147483646");
+  expect(() => stage(2147483646)).toThrow(/epoch/);
+  expect(inspectStoppedMode()).toEqual({ mode: null, epoch: 2147483646 });
+});

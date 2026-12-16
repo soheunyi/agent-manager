@@ -276,7 +276,11 @@ export function changeLocalMode(change: Change, reconciled: (next: Readonly<Loca
         db.prepare("UPDATE local_dispatch_mode SET phase=? WHERE id=1").run(next.phase);
       }
     }
-    if (reconciled(next, change.op) !== true || next.registry !== validateLocal(next, change.op !== "drain"))
+    // An exited coordinator cannot enter a trial. Permit a reconciled
+    // return to legacy mode for the same registered identity even when
+    // its process ended. Rollback itself never starts or replaces a session.
+    const entering = change.op === "stage" || change.op === "activate";
+    if (reconciled(next, change.op) !== true || next.registry !== validateLocal(next, entering))
       throw Error("Local transition requires reconciliation");
     db.exec("COMMIT");
     return change.op === "rollback" ? null : next;
