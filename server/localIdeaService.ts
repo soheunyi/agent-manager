@@ -1,3 +1,4 @@
+import type { FreshQuota } from "./codexWorkerAccounts/fresh.ts";
 import type { Snapshot } from "../shared/types.ts";
 import type { Registry } from "./registry.ts";
 import type { WorkerLifecycle } from "./workerLifecycle.ts";
@@ -16,6 +17,7 @@ import type { RoleObservation } from "./roleUsage.ts";
 
 type Dependencies = Pick<PoolAuthority,"machine"|"live"|"account"> & {
   registry: Registry;
+  quota?: FreshQuota;
   runtime: DispatchRuntime;
   profile: LocalPolicy;
   workstream: string;
@@ -46,10 +48,10 @@ export function localIdeaService(io: Dependencies) {
   const valid = () => !closed && enabled(ws);
   const admit = () => valid() && recovered && phase === "active";
   const scheduler = new IdeaScheduler(store, registry, runtime, {
-    noCodexWorkers:true, machine: io.machine, live: io.live, account: io.account,
+    codex: io.quota ? "fresh" : "off", machine: io.machine, live: io.live, account: io.account,
     enabled: workstream => !closed && enabled(workstream),
     permits: owner => admit() && owner.workstream === ws && owners.permits(owner),
-  });
+  }, io.quota);
   const host = ideaDelivery({
     current(workstream, scope) {
       if (!valid() || workstream !== ws || !scope.startsWith("idea:")) return null;
@@ -102,7 +104,7 @@ export function localIdeaService(io: Dependencies) {
 
   const requests = new IdeaRequests({
     lookup: thread => admit() ? owners.byThread(thread) : null,
-    noCodexWorkers:true, store, local: scheduler.local, review:io.review, map: ideaMapRequests(registry, store, owners),
+    codex: io.quota ? "fresh" : "off", store, local: scheduler.local, review:io.review, map: ideaMapRequests(registry, store, owners),
     schedule: workstream => { if (workstream === ws) pump(); },
     reply: io.reply ?? replyToIdea, issue: io.issue,
   }, io.read);

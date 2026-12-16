@@ -18,7 +18,7 @@ The report omits identity, credentials, home paths and raw diagnostics. It does 
 
 ## Fresh local background workers
 
-An isolated local host can pass `freshCodexQuota()` as the fifth argument to `IdeaScheduler` and use `registry.codexWorkerAccount(agent, session)` for the pool authority's account lookup. Construct the quota reader once for that host. It renews expired probes and retries failed probes on the next decision. Without a local project directory, explicit Codex jobs wait and other jobs can use available providers without probing Codex. The ordinary four-argument scheduler retains its primary-only check. No host enables the new option here.
+An isolated local host can pass `freshCodexQuota()` as the fifth argument to `IdeaScheduler` and use `registry.codexWorkerAccount(agent, session)` for the pool authority's account lookup. Construct the quota reader once for that host. It renews expired probes and retries failed probes on the next decision. Without a local project directory, explicit Codex jobs wait and other jobs can use available providers without probing Codex. The ordinary four-argument scheduler retains its primary-only check. Only an active [local trial](local-idea-trial.md#optional-background-codex-workers) with `AM_CODEX_SECOND_WORKERS=1` enables fresh Codex background jobs. Reviews and continuations cannot select either Codex account.
 
 Only a fresh local job can select the second home. Dispatch compares the two readings independently with the existing usage score and floor, breaking ties by load and then preferring primary. A queued job gets a new decision when capacity becomes available. Both accounts consume the same pool slots. Neither the provider name nor the chat and coordinator launch paths change.
 

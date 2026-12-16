@@ -10,11 +10,11 @@ import type { WorkerLifecycle } from "../workerLifecycle.ts";
 import type { ExecutionStore, DeliveryTarget, Placement, Attempt } from "../executionStore.ts";
 import { DispatchError, normalizeWorkerKind, slotIdentity } from "./decide.ts";
 import type { DispatchRuntime } from "./runtime.ts";
-import { LocalExecution } from "./localExecution.ts";
+import { LocalExecution, withoutCodex } from "./localExecution.ts";
 
 export interface PoolAuthority {
   machine: string;
-  noCodexWorkers?: boolean;
+  codex?: "fresh" | "off";
   enabled(ws: string): boolean;
   permits(owner: DeliveryTarget): boolean;
   account(agent: string, session: string): "primary" | "second" | null;
@@ -57,8 +57,11 @@ export class IdeaScheduler {
     this.registry = registry;
     this.runtime = runtime;
     this.policy = policy;
-    this.dual = !!quota;
+    // Disabling new launches must not discard a verified in-flight result.
+    this.dual = !!quota || policy.codex === "off";
+    if (policy.codex && (policy.codex === "fresh") !== !!quota) throw Error("Invalid Codex launch policy");
     this.local = new LocalExecution(store, runtime.coordinator, {
+      codex: policy.codex,
       permits: owner => policy.enabled(owner.workstream) && policy.permits(owner),
       verify: async (owner, agent, session, pane, phase) => {
         const placement = await this.verify(owner, agent, session, pane, phase);
@@ -126,15 +129,9 @@ export class IdeaScheduler {
     return { machine: this.policy.machine, provider, accountKey, pane };
   }
 
-  async verifiedPool(ws: string) {
+  async verifiedPool(ws: string, purpose: "worker" | "review" = "worker") {
     const input = await this.runtime.localPool(ws);
-    if (this.policy.noCodexWorkers) {
-      const usage = input.usage.filter(u => u.provider !== "codex");
-      // An empty usage list makes the router consider every provider.
-      input.usage = usage.length ? usage : (["claude","agy"] as const).map(provider => ({
-        provider,plan:null,windows:[],updatedAt:null,stale:true,headroom:null,note:null,
-      }));
-    }
+    if (purpose === "review" || this.policy.codex === "off") input.usage = withoutCodex(input.usage);
     if (!input.slots.some(s => s.state !== "stopped")) return input;
     const live = await this.policy.live();
     if (new Set(live.map(row => row.pane_id)).size !== live.length)

@@ -11,6 +11,14 @@ import { readCodexReport } from "./codexReport.ts";
 
 const profiles = { agy: readAgyReport, claude: readClaudeReport, codex: readCodexReport };
 type Pool = Omit<DispatchRunInput, "request" | "local">;
+// An empty usage list makes the router consider every provider.
+export function withoutCodex(usage: Pool["usage"]): Pool["usage"] {
+  const rest = usage.filter(u => u.provider !== "codex");
+  return rest.length ? rest : (["claude", "agy"] as const).map(provider => ({
+    provider, plan: null, windows: [], updatedAt: null, stale: true, headroom: null, note: null,
+  }));
+}
+
 function hold(reason: string): never {
   throw new DispatchError(409, "local_held", reason);
 }
@@ -101,7 +109,9 @@ export class LocalExecution extends LocalAdmission {
         const fresh = !previous && !followUp && this.quota;
         // Empty usage means every provider is eligible. Skip a Codex-only
         // head without a project, and keep other providers available.
-        let usage = input.usage;
+        // Raw Codex readings cannot compete with a pinned non-Codex job.
+        let usage = this.quota && previous && previous.assignment.provider !== "codex"
+          ? withoutCodex(input.usage) : input.usage;
         if (fresh && (!input.cwd || !usage.length)) {
           if (request.kind === "codex") continue;
           usage = usage.length ? usage.filter(u => u.provider !== "codex")

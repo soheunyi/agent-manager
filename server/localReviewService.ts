@@ -46,7 +46,7 @@ export function localReviewService(binding: ReviewBinding, io: Host) {
     if (ws !== id || !admit() || coordinator.queue.size(ws) ||
         coordinator.reservations(ws).some(r => r.pane === pane || r.agentId === agent)) return false;
     const worker = io.context().registry.get(agent);
-    if (!worker || (worker.kind === "codex" && io.account(agent,session) !== "primary")) return false;
+    if (!worker || worker.kind === "codex") return false;
     return !store.openAttempts(ws).some(a => a.worker && (a.worker.worker === agent ||
       a.worker.session === session || a.worker.assignment?.pane === pane));
   };
@@ -58,7 +58,7 @@ export function localReviewService(binding: ReviewBinding, io: Host) {
       const result = await coordinator.dispatchLocal(ws, async () => {
         guard();
         if (stream.id !== ws || !request.reviewAuthor) throw Error("Unverified review");
-        const pool = await scheduler.verifiedPool(ws);
+        const pool = await scheduler.verifiedPool(ws,"review");
         guard();
         const active = store.openAttempts(ws);
         if (active.some(a => a.state === "queued" && scheduler.local.queued(ws,a.attemptId))) return null;
