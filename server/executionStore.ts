@@ -606,6 +606,51 @@ export class ExecutionStore {
     });
   }
 
+  // On-demand snapshot, never run on the polling path. Count local receipts,
+  // not sends (one batch send can acknowledge several results). Only the
+  // unique active claim sets the outcome. An absence is proof of no send
+  // for that claim, not a duplicate or a second result.
+  localDeliveryMetrics(workstream: string) {
+    const rows = this.db.prepare(`SELECT o.created_at, r.status, c.state, c.claimed_at, c.updated_at,
+        c.resolution_evidence IS NOT NULL AS reconciled,
+        json_extract(t.payload,'$.request.completion')='record-only' AS quiet
+      FROM outbox o JOIN tasks t USING(task_id) JOIN results r USING(attempt_id)
+      LEFT JOIN delivery_claims c ON c.receipt_id=o.receipt_id AND c.state!='absent'
+      WHERE o.workstream=? AND json_extract(t.payload,'$.protocol')=?`)
+      .all(text(workstream, "workstream"), LOCAL_PROTOCOL);
+    const counts = { receipts: rows.length, suppressed: 0, pending: 0, claimed: 0, unknown: 0, delivered: 0 };
+    const ms: number[] = [];
+    let reconciled = 0, invalidClock = 0;
+    for (const row of rows) {
+      switch (row.state) {
+        case null:
+          if (row.quiet && row.status === "succeeded") counts.suppressed++;
+          else counts.pending++;
+          break;
+        case "claimed": counts.claimed++; break;
+        case "unknown": counts.unknown++; break;
+        case "delivered": {
+          counts.delivered++;
+          // Resolution time is not transport acknowledgment time.
+          if (row.reconciled) { reconciled++; break; }
+          const start = Number(row.created_at), claim = Number(row.claimed_at), end = Number(row.updated_at);
+          if (![start, claim, end].every(Number.isSafeInteger) || start < 0 || claim < start || end < claim)
+            invalidClock++;
+          else ms.push(end - start);
+          break;
+        }
+        default: throw new Error("Unexpected delivery claim");
+      }
+    }
+    ms.sort((a,b) => a-b);
+    const n = ms.length;
+    return { ...counts, reconciled, invalidClock, acknowledgedLatencyMs: {
+      samples: n,
+      median: n ? (ms[Math.floor((n-1)/2)]! + ms[Math.floor(n/2)]!) / 2 : null,
+      p90: n ? ms[Math.ceil(.9*n)-1]! : null,
+    } };
+  }
+
   deliveryHistory(receiptId: string): DeliveryClaim[] {
     return this.db.prepare("SELECT claim_id FROM delivery_claims WHERE receipt_id=? ORDER BY claim_id")
       .all(text(receiptId, "receiptId")).map(r => this.claimRow(receiptId, Number(r.claim_id))!);
