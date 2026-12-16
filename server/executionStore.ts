@@ -18,7 +18,8 @@ import { DatabaseSync } from "node:sqlite";
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 
 export const ROOT_SCOPE = "root";
-export const ideaScope = (ideaId: string): string => `idea:${text(ideaId, "ideaId")}`;
+// The combined scope must pass the same check as any scope given to submitTask.
+export const ideaScope = (ideaId: string): string => scopeOf(`idea:${text(ideaId, "ideaId")}`);
 
 export type AttemptState = "queued" | "starting" | "running" | "unknown" | "succeeded" | "failed" | "abandoned";
 export type ResultStatus = "succeeded" | "failed";
@@ -124,9 +125,11 @@ export class ExecutionStore {
     this.db = new DatabaseSync(path);
     // Any failure after the open closes the handle before it reaches the caller.
     try {
-      this.db.exec("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;");
+      this.db.exec("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;");
+      // Check the version before WAL is enabled, so a rejected file is not changed.
       const version = Number(q(this.db.prepare("PRAGMA user_version").get())?.user_version ?? 0);
       if (!Number.isInteger(version) || version < 0 || version > SCHEMA_VERSION) throw new Error("Unsupported execution store version");
+      this.db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;");
       if (version === 0) this.tx("createSchema", () => this.db.exec(SCHEMA));
       this.recovered = this.recover();
     } catch (error) {

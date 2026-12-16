@@ -107,6 +107,16 @@ describe("task records", () => {
     expect(count("tasks")).toBe(1);
   });
 
+  it("bounds the combined idea scope at the scope length limit", () => {
+    const s = open();
+    const longest = ideaScope("x".repeat(507));
+    expect(longest).toHaveLength(512);
+    expect(s.submitTask({ workstream: WS, scope: longest, idempotencyKey: "k", payload: 1 })).toMatchObject({ kind: "created", task: { scope: longest } });
+    expect(() => ideaScope("x".repeat(508))).toThrow(TypeError);
+    expect(() => s.submitTask({ workstream: WS, scope: `idea:${"x".repeat(508)}`, idempotencyKey: "k2", payload: 1 })).toThrow(TypeError);
+    expect(count("tasks")).toBe(1);
+  });
+
   it("rejects malformed identity parts and payloads before writing", () => {
     const s = open();
     const bad: Array<() => unknown> = [
@@ -441,6 +451,21 @@ describe("store file and initialization", () => {
     // An owner-only sidecar is accepted.
     fs.writeFileSync(file + "-journal", "", { mode: 0o600 });
     expect(open().recovered).toEqual([]);
+  });
+
+  it("leaves a rejected database unchanged, without WAL or sidecars", () => {
+    for (const version of [2, -1]) {
+      for (const suffix of ["", "-journal", "-wal", "-shm"]) fs.rmSync(file + suffix, { force: true });
+      const db = raw();
+      try { db.exec(`CREATE TABLE foreign_data(x); INSERT INTO foreign_data VALUES (1); PRAGMA user_version=${version};`); } finally { db.close(); }
+      fs.chmodSync(file, 0o600);
+      const before = fs.readFileSync(file);
+      expect(() => new ExecutionStore(file)).toThrow(/Unsupported execution store version/);
+      expect(fs.readFileSync(file).equals(before)).toBe(true);
+      for (const suffix of ["-journal", "-wal", "-shm"]) expect(fs.existsSync(file + suffix)).toBe(false);
+      const check = raw();
+      try { expect((check.prepare("PRAGMA journal_mode").get() as { journal_mode: string }).journal_mode).toBe("delete"); } finally { check.close(); }
+    }
   });
 
   it("refuses a schema version that is too high or negative and closes the database", () => {
