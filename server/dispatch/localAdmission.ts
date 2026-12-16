@@ -22,6 +22,18 @@ type LocalRequest = Pick<DispatchRequest, "idea" | "label" | "brief" | "kind" | 
   followUp?: string | null;
 };
 
+const text = (v: unknown): v is string => typeof v === "string" && !!v.trim() && !v.includes("\0");
+function selection(input: LocalRequest) {
+  const { idea, label, brief, kind = null, model = null, tier = null, tierReason = null, followUp = null } = input;
+  if (!text(idea) || !text(label) || !text(brief) ||
+      (kind !== null && !WORKER_KINDS.some(k => k === kind)) ||
+      (tier !== null && tier !== "light" && tier !== "heavy") ||
+      ((tier === "heavy" || tierReason !== null) && !text(tierReason)) ||
+      (model !== null && (!kind || !text(model) || !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(model))) ||
+      (followUp !== null && (!text(followUp) || !/^att_[0-9a-f]{32}$/.test(followUp)))) denied("invalid worker selection");
+  return { idea, label, brief, kind, model, tier, tierReason, followUp };
+}
+
 function forWorker(attempt: string, text: string) {
   return text + "\n\nEnd with a short final report. First line AM-RESULT " + attempt +
     " followed by a space and either OK or FAILED. Then your report. Last line AM-END. No code fences.";
@@ -42,10 +54,16 @@ export class LocalAdmission {
   private unpack(task: Task) {
     const value = task.payload as { protocol: string; agent: string; generation: number;
       request: { request: LocalRequest; completion: Completion } };
-    if (value?.protocol !== LOCAL_PROTOCOL || task.scope !== ideaScope(value.request.request.idea))
-      denied("unexpected execution route or scope");
+    if (value?.protocol !== LOCAL_PROTOCOL || !text(value.agent) || !Number.isSafeInteger(value.generation) ||
+        value.generation < 1 || !value.request?.request || !text(value.request.request.idea) ||
+        task.scope !== "idea:" + value.request.request.idea) denied("unexpected execution route or scope");
+    const request = selection(value.request.request);
+    let completion: Completion | undefined;
+    try { completion = validateCompletion({ completion: value.request.completion }); }
+    catch { denied("invalid completion mode"); }
+    if (!completion) denied("invalid completion mode");
     return { owner: { workstream: task.workstream, scope: task.scope, agent: value.agent, generation: value.generation },
-      request: value.request.request, completion: value.request.completion };
+      request, completion };
   }
 
   private owned(owner: OwnerFence, attempt: Attempt) {
@@ -66,23 +84,18 @@ export class LocalAdmission {
 
   submit(owner: OwnerFence, key: string, input: LocalRequest, completion: Completion = "individual"): Attempt {
     this.authorize(owner);
-    if (owner.scope !== ideaScope(input.idea) || !input.label.trim() || !input.brief.trim())
+    if (!text(input.idea) || owner.scope !== ideaScope(input.idea))
       denied("invalid Idea assignment");
     const mode = validateCompletion({ completion });
     if (!mode) denied("invalid completion mode");
     // Whitelist fields. Do not persist caller-supplied actor IDs, restore args or hooks.
-    const { idea, label, brief, kind = null, model = null, tier = null, tierReason = null, followUp = null } = input;
-    if ((kind !== null && !WORKER_KINDS.some(k => k === kind)) ||
-        (tier !== null && tier !== "light" && tier !== "heavy") ||
-        (tier === "heavy" && !tierReason?.trim()) ||
-        (model !== null && (typeof model !== "string" || !model.trim()))) denied("invalid worker selection");
+    const request = selection(input);
+    const { followUp, kind } = request;
     if (followUp !== null) {
-      if (!followUp.trim()) denied("invalid follow-up");
       const previous = this.previous(owner, followUp);
       if (previous.worker.assignment?.provider === "codex" && kind && kind !== "codex")
         denied("pinned Codex continuation requires Codex");
     }
-    const request = { idea, label, brief, kind, model, tier, tierReason, followUp };
     const payload: Json = { request, completion: mode };
     const task = this.store.submitLocalTask(owner, key, payload);
     if (task.kind === "mismatch") denied("task key unavailable");
@@ -113,10 +126,16 @@ export class LocalAdmission {
     if (attempt?.state !== "queued") return null;
     const task = this.store.getTask(attempt.taskId)!;
     if (task.workstream !== workstream) return null;
-    const { owner, request } = this.unpack(task);
-    if (!this.authority.permits(owner)) return null;
-    const previous = request.followUp ? this.previous(owner, request.followUp) : null;
-    return { owner, request, previous };
+    try {
+      const { owner, request } = this.unpack(task);
+      if (!this.authority.permits(owner)) return null;
+      const previous = request.followUp ? this.previous(owner, request.followUp) : null;
+      return { owner, request, previous };
+    } catch (error) {
+      // Skip another protocol or malformed job, never an I/O failure.
+      if (error instanceof DispatchError && error.code === "local_execution_refused") return null;
+      throw error;
+    }
   }
 
   check(workstream: string, attemptId: string) {

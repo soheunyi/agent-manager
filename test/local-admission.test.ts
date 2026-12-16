@@ -158,3 +158,75 @@ it.each(["primary", "second"] as const)("survives restart without replay and enf
   await h.start(b);
   expect(h.store.getAttempt(b)?.worker?.assignment?.generation).toBe(2);
 });
+
+it("skips foreign and malformed jobs while preserving later entries", async () => {
+  const h = setup();
+  const p = { protocol: "agent-manager-local-v1", agent: owner.agent, generation: 1,
+    request: { request: job, completion: "individual" } };
+  const malformed = [null, { protocol: "other" }, { ...p, generation: "1" }, { ...p, agent: 42 },
+    { ...p, request: null }, { ...p, request: {} }, { ...p, request: { request: 15 } },
+    { ...p, request: { request: job, completion: false } }, { ...p, request: { request: { idea: "a" } } }];
+  for (const [i, payload] of malformed.entries()) {
+    const { task } = h.store.submitTask({ workstream: "ws", scope: owner.scope, idempotencyKey: "bad" + i,
+      payload: JSON.parse(JSON.stringify(payload)) });
+    const queued = h.store.queueAttempt({ taskId: task.taskId, attemptKey: "initial" });
+    if (queued.kind !== "queued") throw Error();
+    const id = queued.attempt.attemptId;
+    expect(h.local.queued("ws", id)).toBeNull();
+    expect(() => h.local.cancel(owner, id)).toThrowError(expect.objectContaining({ code: "local_execution_refused" }));
+    await expect(h.start(id)).rejects.toMatchObject({ code: "local_execution_refused" });
+  }
+  const good = h.submit();
+  expect(h.store.openAttempts("ws").filter(a => h.local.queued("ws", a.attemptId)).map(a => a.attemptId)).toEqual([good]);
+  expect(h.target.send).not.toHaveBeenCalled();
+});
+
+it("blocks cancellation of uncertain starts", async () => {
+  const h = setup();
+  const id = h.submit();
+  h.target.send.mockRejectedValueOnce(Error());
+  await expect(h.start(id)).rejects.toThrow();
+  expect(() => h.local.cancel(owner, id)).toThrow();
+  expect(h.store.getAttempt(id)?.state).toBe("unknown");
+});
+
+it("never continues Codex on another provider or after an intervening assignment", async () => {
+  const h = setup();
+  const finish = async (id: string) => {
+    await h.start(id);
+    h.store.recordResult({ attemptId: id, worker: h.store.getAttempt(id)!.worker!,
+      outcome: { status: "succeeded", result: "ok" } });
+  };
+  const id = h.submit();
+  await finish(id);
+  expect(() => h.local.submit(owner, "bad", { ...job, followUp: id, kind: "agy" })).toThrow();
+  const b = h.local.submit(owner, "b", { ...job, followUp: id });
+  await finish(h.submit("other"));
+  await expect(h.start(b.attemptId)).rejects.toThrow(/changed Codex/);
+  expect(h.target.send).toHaveBeenCalledTimes(2);
+});
+
+it("retains only permitted request fields and validates worker selection", () => {
+  const h = setup();
+  for (const bad of [{ kind: "other" }, { tier: "medium" }, { tier: "heavy" }, { model: "" },
+    { tierReason: "  " }, { kind: "codex", model: "--shell" }])
+    expect(() => h.local.submit(owner, "key", { ...job, ...bad })).toThrow();
+  const input = { ...job, restore: { agentId: "forged" }, actorId: "forged", accountKey: "second" };
+  const a = h.local.submit(owner, "ok", input);
+  expect(JSON.stringify(h.store.getTask(a.taskId)?.payload)).not.toMatch(/forged|accountKey/);
+});
+
+it.each(["claude","agy"] as const)("verifies %s assignment and supports report-only continuation", async provider => {
+  const h = setup();
+  const id = h.submit();
+  h.verify.mockResolvedValue({ ...binding, provider, accountKey: null });
+  await h.local.start("ws", id, { ...h.target, provider });
+  const worker = h.store.getAttempt(id)!.worker!;
+  expect(worker.assignment).toMatchObject({ provider, accountKey: null });
+  h.store.recordResult({ attemptId: id, worker, outcome: { status: "succeeded", result: "verified" } });
+  const b = h.local.submit(owner, "b", { ...job, followUp: id });
+  expect(h.local.queued("ws", b.attemptId)?.previous?.result).toBe("verified");
+  h.verify.mockResolvedValue(binding);
+  await h.start(b.attemptId);
+  expect(h.target.send).toHaveBeenCalledTimes(2);
+});
