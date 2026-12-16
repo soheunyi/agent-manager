@@ -215,6 +215,7 @@ describe("aggregateTransitionMetrics (offline synthetic fixtures)", () => {
 
   it("breaks down wake/turn/exposure per 100 across all 4 roles and providers (missing provider as unknown)", () => {
     const events: TransitionEvent[] = [
+      { kind: "observation_coverage", covered: true },
       { kind: "attempt", attemptId: "c1", attemptKind: "ordinary", role: "coordinator", provider: "claude" },
       { kind: "wake_request", wakeId: "cw1", attemptId: "c1", role: "coordinator", provider: "claude" },
       { kind: "turn_confirmed", turnId: "ct1", wakeId: "cw1", attemptId: "c1", role: "coordinator", provider: "claude" },
@@ -586,6 +587,7 @@ describe("aggregateTransitionMetrics (offline synthetic fixtures)", () => {
       });
     }
 
+    events.push({ kind: "observation_coverage", role: "worker", channels: ["wake_request"] });
     const report = aggregateTransitionMetrics(events);
 
     expect(report.totals.uniqueOrdinaryAttempts).toBe(100);
@@ -599,7 +601,7 @@ describe("aggregateTransitionMetrics (offline synthetic fixtures)", () => {
       count: 20,
       per100WorkstreamAttempts: 20,
     });
-    // Worker had observed events (100 attempts) and 0 wake requests -> zero_observed (0), not no_coverage.
+    // Explicit worker wake coverage establishes that zero requests were observed.
     expect(report.byRole.worker.observationCoverage).toBe("observed");
     expect(report.byRole.worker.workstreamRates.wakeRequests).toEqual({
       status: "zero_observed",
@@ -688,4 +690,25 @@ describe("aggregateTransitionMetrics (offline synthetic fixtures)", () => {
       uncached: { status: "known", totalTokens: 80, perConfirmedWake: 80, coveredConfirmedWakes: 1, unknownConfirmedWakes: 4 },
     });
   });
+});
+
+it("does not infer visibility or confirmed turns from observed worker attempts or wake requests", () => {
+  const report = aggregateTransitionMetrics([
+    { kind: "attempt", attemptId: "1", attemptKind: "ordinary", role: "worker", provider: "codex" },
+    { kind: "wake_request", wakeId: "1", role: "idea", provider: "codex" },
+  ]);
+  expect(report.totals.uiExposuresPer100Attempts).toBeNull();
+  expect(report.byRole.idea.uiExposuresPer100WorkstreamAttempts).toBeNull();
+  expect(report.byRole.idea.confirmedTurnsPer100WorkstreamAttempts).toBeNull();
+  expect(report.byRole.worker.wakeRequestsPer100WorkstreamAttempts).toBeNull();
+});
+
+it("refuses overlapping wake and request-level samples or conflicting provider identities", () => {
+  const report = aggregateTransitionMetrics([
+    { kind: "wake_confirmed", wakeId: "mixed", role: "idea", tokens: { attributedTokens: 8 } },
+    { kind: "wake_tokens", wakeId: "mixed", usageId: "one", tokens: { attributedTokens: 8 } },
+    { kind: "wake_confirmed", wakeId: "ambiguous", role: "idea", provider: "codex", tokens: { attributedTokens: 5 } },
+    { kind: "turn_confirmed", turnId: "t", wakeId: "ambiguous", role: "idea", provider: "claude" },
+  ]);
+  expect(report.totals.tokens.attributed.totalTokens).toBeNull();
 });

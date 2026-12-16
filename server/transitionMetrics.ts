@@ -13,7 +13,7 @@
  * - `*Per100WorkstreamAttempts` / `workstreamRates` use common `totals.uniqueOrdinaryAttempts`
  *   across all roles (including coordinator/main/idea when all assignments are worker-role).
  * - Observation coverage distinguishes `"observed"` (`count > 0`), `"zero_observed"` (`0`
- *   with slice activity or explicit `observation_coverage`), and `"no_coverage"` (`null` rate).
+ *   with explicit channel coverage), and `"no_coverage"` (`null` rate).
  * - Token `perConfirmedWake` divides by `coveredConfirmedWakes` (missing stays `"unknown"`/`null`).
  * - Conflicting token records on the same wake/usage key become `"unknown"` (`null`),
  *   never summed and never silently preferred.
@@ -221,7 +221,6 @@ interface SliceAcc {
   exposureIds: Set<string>;
   confirmedWakeIds: Set<string>;
   coveredChannels: Set<ObservationChannel>;
-  channelRestricted: boolean;
 }
 
 const ROLE_SET: ReadonlySet<string> = new Set(TRANSITION_ROLES);
@@ -233,7 +232,7 @@ const nonNeg = (v: unknown): number | null => (typeof v === "number" && Number.i
 const newSliceAcc = (): SliceAcc => ({
   ordinaryAttemptIds: new Set(), nonOrdinaryAttemptIds: new Set(), wakeIds: new Set(),
   turnIds: new Set(), exposureIds: new Set(), confirmedWakeIds: new Set(),
-  coveredChannels: new Set(), channelRestricted: false,
+  coveredChannels: new Set(),
 });
 const getSlice = (map: Map<string, SliceAcc>, key: string): SliceAcc => {
   let acc = map.get(key);
@@ -289,7 +288,9 @@ function mergeUsageSlot(wake: ConfirmedWakeRecord, key: string, incoming: UsageS
 }
 
 function summarizeWakeTokens(wake: ConfirmedWakeRecord): { a: number | null; c: number | null; u: number | null } {
-  if (wake.tokenConflict || wake.usages.size === 0) return { a: null, c: null, u: null };
+  // Aggregate samples and itemized usage can overlap. Refuse an ambiguous sum.
+  if (wake.tokenConflict || wake.usages.size === 0 ||
+      (wake.usages.size > 1 && wake.usages.has("default:" + wake.wakeId))) return { a: null, c: null, u: null };
   let aSum = 0, cSum = 0, uSum = 0, aOk = true, cOk = true, uOk = true;
   for (const s of wake.usages.values()) {
     if (s.conflicted) return { a: null, c: null, u: null };
@@ -313,8 +314,8 @@ function buildTokenMetric(confirmedWakes: number, vals: Array<number | null>): T
   };
 }
 
-function buildWorkstreamRate(count: number, ch: ObservationChannel, acc: SliceAcc, hasAny: boolean, denom: number): WorkstreamRateMetric {
-  const covered = count > 0 || acc.coveredChannels.has(ch) || (hasAny && !acc.channelRestricted);
+function buildWorkstreamRate(count: number, ch: ObservationChannel, acc: SliceAcc, denom: number): WorkstreamRateMetric {
+  const covered = count > 0 || acc.coveredChannels.has(ch);
   if (denom <= 0 || !covered) return { status: "no_coverage", count, per100WorkstreamAttempts: null };
   return { status: count > 0 ? "observed" : "zero_observed", count, per100WorkstreamAttempts: (count / denom) * 100 };
 }
@@ -327,16 +328,16 @@ function finalizeSlice(acc: SliceAcc, wakes: Map<string, ConfirmedWakeRecord>, w
   const wakeSummaries = [...acc.confirmedWakeIds].map((id) => summarizeWakeTokens(wakes.get(id)!));
   const confirmedCount = wakeSummaries.length;
   const fullBreakdown = wakeSummaries.filter((s) => s.c !== null && s.u !== null).length;
-  const wRate = buildWorkstreamRate(wakeRequests, "wake_request", acc, hasAny, workstreamDenom);
-  const tRate = buildWorkstreamRate(confirmedTurns, "turn_confirmed", acc, hasAny, workstreamDenom);
-  const uRate = buildWorkstreamRate(uiExposures, "ui_exposure", acc, hasAny, workstreamDenom);
+  const wRate = buildWorkstreamRate(wakeRequests, "wake_request", acc, workstreamDenom);
+  const tRate = buildWorkstreamRate(confirmedTurns, "turn_confirmed", acc, workstreamDenom);
+  const uRate = buildWorkstreamRate(uiExposures, "ui_exposure", acc, workstreamDenom);
 
   return {
     uniqueOrdinaryAttempts: attempts, denominatorAttempts: attempts, excludedNonOrdinaryAttempts: acc.nonOrdinaryAttemptIds.size,
-    wakeRequests, confirmedTurns, uiExposures, ratesStatus: attempts > 0 ? "known" : "unknown",
-    wakeRequestsPer100Attempts: attempts > 0 ? (wakeRequests / attempts) * 100 : null,
-    confirmedTurnsPer100Attempts: attempts > 0 ? (confirmedTurns / attempts) * 100 : null,
-    uiExposuresPer100Attempts: attempts > 0 ? (uiExposures / attempts) * 100 : null,
+    wakeRequests, confirmedTurns, uiExposures, ratesStatus: attempts > 0 && [wRate,tRate,uRate].every(r => r.status !== "no_coverage") ? "known" : "unknown",
+    wakeRequestsPer100Attempts: attempts > 0 && wRate.status !== "no_coverage" ? (wakeRequests / attempts) * 100 : null,
+    confirmedTurnsPer100Attempts: attempts > 0 && tRate.status !== "no_coverage" ? (confirmedTurns / attempts) * 100 : null,
+    uiExposuresPer100Attempts: attempts > 0 && uRate.status !== "no_coverage" ? (uiExposures / attempts) * 100 : null,
     workstreamDenominatorAttempts: workstreamDenom, observationCoverage,
     wakeRequestsPer100WorkstreamAttempts: wRate.per100WorkstreamAttempts,
     confirmedTurnsPer100WorkstreamAttempts: tRate.per100WorkstreamAttempts,
@@ -484,7 +485,10 @@ export function aggregateTransitionMetrics(events: readonly TransitionEvent[]): 
     if (!wakeId) continue;
     const provider = normProvider(event.provider), existing = confirmedWakes.get(wakeId);
     if (!existing) confirmedWakes.set(wakeId, { wakeId, role: event.role, provider, usages: new Map(), tokenConflict: false });
-    else if (existing.provider === "unknown" && provider !== "unknown") existing.provider = provider;
+    else if (existing.role !== event.role || (existing.provider !== "unknown" && provider !== "unknown" && existing.provider !== provider)) {
+      existing.tokenConflict = true;
+      diagnostics.conflictingTokenEvents++;
+    } else if (existing.provider === "unknown" && provider !== "unknown") existing.provider = provider;
   }
 
   // Pass 2: Fold funnel slices, observation coverage, token evidence, and result deliveries.
@@ -525,20 +529,17 @@ export function aggregateTransitionMetrics(events: readonly TransitionEvent[]): 
       if ((event.role != null && event.role !== wake.role) || (tokProv !== "unknown" && wake.provider !== "unknown" && tokProv !== wake.provider)) {
         wake.tokenConflict = true; diagnostics.conflictingTokenEvents += 1; continue;
       }
-      if (mergeUsageSlot(wake, normId(event.usageId) ?? `default:${wakeId}`, parseUsageSlot(event.tokens))) diagnostics.conflictingTokenEvents += 1;
+      if (mergeUsageSlot(wake, normId(event.usageId) ? `part:${normId(event.usageId)}` : `default:${wakeId}`, parseUsageSlot(event.tokens))) diagnostics.conflictingTokenEvents += 1;
     } else if (event.kind === "observation_coverage") {
       if (event.role != null && !isRole(event.role)) { diagnostics.unknownRoleEvents += 1; continue; }
       if (event.covered === false) continue;
       const channels = event.channels?.length ? event.channels : ALL_CHANNELS;
-      const mark = (acc: SliceAcc, allowRestrict: boolean) => {
-        if (allowRestrict && event.channels?.length) acc.channelRestricted = true;
-        for (const ch of channels) acc.coveredChannels.add(ch);
-      };
+      const mark = (acc: SliceAcc) => { for (const ch of channels) acc.coveredChannels.add(ch); };
       const hasProv = normId(event.provider) !== null, prov = normProvider(event.provider);
-      if (event.role && hasProv) applySlices(event.role, prov, (acc) => mark(acc, acc !== totalsAcc));
-      else if (event.role) { mark(totalsAcc, false); mark(roleAccs.get(event.role)!, true); }
-      else if (hasProv) { mark(totalsAcc, false); mark(getSlice(providerAccs, prov), true); }
-      else { mark(totalsAcc, true); for (const acc of roleAccs.values()) mark(acc, true); }
+      if (event.role && hasProv) mark(getSlice(roleProviderAccs, event.role + ":" + prov));
+      else if (event.role) mark(roleAccs.get(event.role)!);
+      else if (hasProv) mark(getSlice(providerAccs, prov));
+      else { mark(totalsAcc); for (const acc of roleAccs.values()) mark(acc); }
     } else if (event.kind === "result_delivery") {
       const resultId = normId(event.resultId);
       if (!resultId) continue;
@@ -552,7 +553,7 @@ export function aggregateTransitionMetrics(events: readonly TransitionEvent[]): 
   const workstreamDenom = totalsAcc.ordinaryAttemptIds.size;
   const byRole = {} as Record<TransitionRole, TransitionSliceMetrics>;
   for (const role of TRANSITION_ROLES) byRole[role] = finalizeSlice(roleAccs.get(role)!, confirmedWakes, workstreamDenom);
-  const byProvider: Record<string, TransitionSliceMetrics> = {};
+  const byProvider: Record<string, TransitionSliceMetrics> = Object.create(null);
   for (const provider of [...providerAccs.keys()].sort()) byProvider[provider] = finalizeSlice(providerAccs.get(provider)!, confirmedWakes, workstreamDenom);
   const byRoleProvider: Record<string, RoleProviderSliceMetrics> = {};
   for (const key of [...roleProviderAccs.keys()].sort()) {
