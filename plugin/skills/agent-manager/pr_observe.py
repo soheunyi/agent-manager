@@ -261,12 +261,17 @@ def key(entry):
 
 
 def ledger_items(db, live, found, observed):
-    """Items derived from the ledger, the live heads and the public markers. Mirrors what wake would do."""
+    """Items derived from the ledger, the live heads and the public markers. Mirrors what wake would do.
+
+    `live` holds the owner's open PRs. `active` holds only the eligible ones: wake's `open_prs`, the only
+    PRs on which it publishes, supersedes or routes against a live head.
+    """
     items = []
 
     def one(sql, *args):
         return db.execute(sql, args).fetchone()
 
+    active = {n: p for n, p in live.items() if observed[str(n)]["eligible"]}
     paused = {r["pr"]: r for r in db.execute("select * from pr_pauses where repo=? and paused=1", (policy.REPO,))}
     holds = {}
     for r in db.execute("select * from round_holds where decision is null order by rowid"):
@@ -276,8 +281,11 @@ def ledger_items(db, live, found, observed):
         items.append(item("paused", "wait", number, detail=f"revision {row['revision']}: {row['reason']}"))
     for number, row in sorted(holds.items()):
         escalated = f"notice-pr-{number}-{row['sha']}-1000000" in done
-        items.append(item("hold", "wait" if escalated else "wake", number, row["sha"],
-                          row["reason"] if not escalated else "escalated to Main"))
+        # wake escalates a hold only for an eligible open PR. A review that still needs routing escalates it too,
+        # and that review has its own item.
+        items.append(item("hold", "wake" if number in active and not escalated else "wait", number, row["sha"],
+                          "escalated to Main" if escalated else row["reason"] if number in active
+                          else "PR not open or not eligible"))
 
     def blocked(number):
         return "paused" if number in paused else "held" if number in holds else None
@@ -292,65 +300,89 @@ def ledger_items(db, live, found, observed):
                         "stale head" if live_sha and live_sha != sha else None)
         return None
 
-    seen = set()
     for row in db.execute("select pr, sha, state from heads order by pr, rowid"):
         number, sha, state = row["pr"], row["sha"], row["state"]
-        pull = live.get(number)
-        live_sha = head_sha(pull) if pull else None
+        live_sha = head_sha(live[number]) if number in live else None
+        act_sha = head_sha(active[number]) if number in active else None
         has_review = one("select 1 from reviews where pr=? and sha=?", number, sha)
         if state == "done" and not has_review:
-            seen.add((number, sha))
             items.append(marker_item(number, sha, live_sha) or item(
                 "missing-review", "attention" if number in found else "wait", number, sha,
                 "no public marker" if number in found else "comments not read"))
             continue
-        if state not in NONTERMINAL + ("superseded",) or has_review or (state == "superseded" and live_sha != sha):
+        if state not in NONTERMINAL + ("superseded",) or has_review:
             continue
-        seen.add((number, sha))
-        marked = marker_item(number, sha, live_sha)
-        if marked:
-            items.append(marked)
+        if state == "superseded":
+            # wake restores only the exact live head of an enrolled, eligible PR.
+            if act_sha != sha or not enrolled(db, number):
+                continue
+            items.append(marker_item(number, sha, sha) or item(
+                "pending-head", "wait" if blocked(number) else "wake", number, sha, blocked(number) or "restored"))
         elif state in ("reserved", "running"):
-            items.append(item("pending-claim" if live_sha == sha else "stale-claim", "wait", number, sha, state))
+            items.append(marker_item(number, sha, live_sha) or item(
+                "pending-claim" if live_sha == sha else "stale-claim", "wait", number, sha, state))
         elif state == "posting":
-            items.append(item("posting-head", "wake", number, sha, "delivery unconfirmed"))
+            items.append(marker_item(number, sha, live_sha) or item(
+                "posting-head", "wake", number, sha, "delivery unconfirmed"))
+        elif number not in active:
+            # wake publishes a ready head and supersedes or dispatches a pending head only on an eligible open PR.
+            items.append(item("orphan-head", "wait", number, sha, f"{state}; PR not open or not eligible"))
         elif state == "ready":
-            items.append(item("ready-head", "wake" if pull else "wait", number, sha,
-                              None if live_sha == sha else "stale head" if pull else "PR not open"))
-        elif state == "pending" and not pull:
-            items.append(item("orphan-head", "wait", number, sha, "PR not open"))
-        elif state == "pending" and live_sha != sha:
-            items.append(item("stale-head", "wake", number, sha, "head moved"))
-        elif state in ("pending", "superseded") and live_sha == sha:
-            if observed[str(number)]["eligible"] and enrolled(db, number):
-                items.append(item("pending-head", "wait" if blocked(number) else "wake", number, sha,
-                                  blocked(number) or ("restored" if state == "superseded" else None)))
+            items.append(marker_item(number, sha, act_sha) or item(
+                "ready-head", "wake", number, sha, None if act_sha == sha else "stale head"))
+        elif act_sha != sha:  # pending
+            items.append(marker_item(number, sha, act_sha) or item("stale-head", "wake", number, sha, "head moved"))
+        else:  # pending at the live head
+            items.append(marker_item(number, sha, sha) or item(
+                "pending-head", "wait" if blocked(number) else "wake", number, sha, blocked(number)))
 
-    for number, pull in live.items():
+    for number, pull in active.items():
         sha = head_sha(pull)
-        if not (observed[str(number)]["eligible"] and enrolled(db, number)) or (number, sha) in seen:
+        if not enrolled(db, number) or (sha and one("select 1 from heads where pr=? and sha=?", number, sha)):
             continue
         if not sha or not base_sha(pull):
             items.append(item("invalid-head", "attention", number, sha, "GitHub did not return full commit SHAs"))
-        elif one("select 1 from reviews where pr=? and sha=?", number, sha):
-            continue
-        else:
+        elif not one("select 1 from reviews where pr=? and sha=?", number, sha):
             items.append(marker_item(number, sha, sha) or item(
                 "new-head", "wait" if blocked(number) else "wake", number, sha, blocked(number)))
 
-    for row in db.execute("select pr, sha, result, report from reviews where routed=0 order by rowid"):
-        number, sha = row["pr"], row["sha"]
-        pull = live.get(number)
-        live_sha = head_sha(pull) if pull else None
-        flags = [name for name, on in (
-            ("deferred", one("select 1 from reconciled where key in (?,?,?)", f"pause-superseded-fix-{number}-{sha}",
-                             f"pause-deferred-head-{number}-{sha}", f"moved-fix-{number}-{sha}")),
-            ("superseded", live_sha and live_sha != sha), ("paused", number in paused), ("held", number in holds),
-        ) if on]
+    def exists(*keys):
+        return bool(db.execute(f"select 1 from reconciled where key in ({','.join('?' * len(keys))})", keys).fetchone())
+
+    for row in db.execute("select pr, sha, result, report, routed from reviews order by rowid").fetchall():
+        number, sha, clean = row["pr"], row["sha"], row["result"] == "clean"
+        route_sha = head_sha(active[number]) if number in active else None  # route() sees only eligible PRs
+        reactivated = False
+        if row["routed"]:
+            # wake clears `routed` for an actionable review whose exact head returns and whose fix was never sent.
+            if row["result"] != "actionable" or f"fix-pr-{number}-{sha}" in done:
+                continue
+            reactivated = (number in live and head_sha(live[number]) == sha and exists(f"moved-fix-{number}-{sha}")) or (
+                route_sha == sha and base_sha(active[number]) and enrolled(db, number)
+                and exists(f"pause-superseded-fix-{number}-{sha}"))
+            if not reactivated:
+                continue
         if not row["result"]:
             items.append(item("unrouted-review", "attention", number, sha, "classify the public review"))
-        else:
-            items.append(item("unrouted-review", "wake", number, sha, ",".join(flags) or None))
+            continue
+        # Decide as route() does: does it have any notice, hold escalation or fix left to deliver?
+        report = row["report"] or "Review text missing; reconcile the public comment."
+        notices = any(f"notice-pr-{number}-{sha}-{o // 8000 + 1}" not in done for o in range(0, len(report), 8000))
+        hold = holds.get(number)
+        escalation = bool(hold) and f"notice-pr-{number}-{hold['sha']}-1000000" not in done
+        unresolved = bool(policy.awaiting_publication(db, number))
+        deferred = exists(f"pause-superseded-fix-{number}-{sha}") or (unresolved and not clean)
+        superseded = route_sha is not None and route_sha != sha
+        fix = (not clean and number not in paused and not hold and not superseded and not unresolved
+               and not (deferred and route_sha is None) and f"fix-pr-{number}-{sha}" not in done)
+        flags = [name for name, on in (
+            ("reactivated", reactivated), ("deferred", deferred or exists(f"pause-deferred-head-{number}-{sha}",
+                                                                          f"moved-fix-{number}-{sha}")),
+            ("superseded", superseded), ("paused", number in paused), ("held", hold),
+            ("no delivery due", not (notices or escalation or fix)),
+        ) if on]
+        items.append(item("unrouted-review", "wake" if notices or escalation or fix else "wait", number, sha,
+                          ",".join(flags) or None))
     return [i for i in items if i]
 
 

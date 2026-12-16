@@ -248,6 +248,160 @@ class ReviewWorkTests(Fixture):
         self.assertNotEqual(self.run_observe([pull()])["fingerprint"], first)
 
 
+class WakeParityTests(Fixture):
+    """Items must match what `pr_review.wake` would actually do, not merely what the ledger holds."""
+
+    def notice(self, number=1, sha=OLD, chunk=1):
+        self.sql("insert or replace into deliveries values(?,?,?)", f"notice-pr-{number}-{sha}-{chunk}", "owner", "done")
+
+    def only(self, signal, kind="unrouted-review"):
+        return [(i["action"], i.get("detail")) for i in signal["items"] if i["kind"] == kind]
+
+    def test_returning_head_reactivates_an_unsent_fix(self):
+        self.enroll()
+        self.review_row("actionable", 1, OLD, routed=1)
+        self.notice()
+        self.assertEqual(self.run_observe([pull(sha=OLD)], {"1": []})["items"], [])
+        self.sql("insert into reconciled values(?,?)", f"moved-fix-1-{OLD}", 1)
+        signal = self.run_observe([pull(sha=OLD)], {"1": []})
+        self.assertEqual((self.only(signal), signal["wake"], signal["decision"]), ([("wake", "reactivated,deferred")], True, "wake"))
+        self.assertEqual(self.run_observe([pull(sha=NEW)], {"1": []})["items"][0]["kind"], "new-head")
+        self.sql("insert into deliveries values(?,?,?)", f"fix-pr-1-{OLD}", "implementer", "done")
+        self.assertEqual(self.only(self.run_observe([pull(sha=OLD)], {"1": []})), [])
+
+    def test_pause_deferred_fix_returns_only_for_an_enrolled_eligible_pr(self):
+        self.review_row("actionable", 1, OLD, routed=1)
+        self.notice()
+        self.sql("insert into reconciled values(?,?)", f"pause-superseded-fix-1-{OLD}", 1)
+        self.assertEqual(self.only(self.run_observe([pull()], {})), [])  # not enrolled
+        self.enroll()
+        self.assertEqual(self.only(self.run_observe([pull(draft=True)], {})), [])  # ineligible draft
+        self.assertEqual(self.only(self.run_observe([pull(base="bad")], {})), [])  # wake rejects the base first
+        self.assertEqual([a for a, _ in self.only(self.run_observe([pull()], {}))], ["wake"])
+        self.assertEqual(self.only(self.run_observe([pull(sha=NEW)], {})), [])  # a different head
+
+    def test_blocked_review_with_delivered_notices_does_not_wake(self):
+        self.enroll()
+        self.review_row("actionable", 1, OLD)
+        self.notice()
+        self.assertEqual([a for a, _ in self.only(self.run_observe([pull()], {}))], ["wake"])  # the fix is due
+        self.sql("insert into pr_pauses values(?,?,?,?,?,?,?)", review.REPO, 1, 1, "c", "wait", 1, 1)
+        paused = self.run_observe([pull()], {})
+        self.assertEqual((self.only(paused), paused["wake"], paused["decision"]),
+                         ([("wait", "paused,no delivery due")], False, "skip"))
+        self.assertEqual(self.run_observe([pull()], {}, previous=None)["decision"], "skip")
+        self.notice(chunk=2)  # an unrelated chunk key changes nothing: the report has one chunk
+        self.sql("update pr_pauses set paused=0")
+        self.sql("insert into reconciled values(?,?)", f"pause-superseded-fix-1-{OLD}", 1)
+        self.assertEqual([a for a, _ in self.only(self.run_observe([pull(draft=True)], {}))], ["wait"])  # deferred, ineligible
+
+    def test_unsent_notice_or_hold_escalation_still_wakes_a_blocked_review(self):
+        self.enroll()
+        self.sql("insert into pr_pauses values(?,?,?,?,?,?,?)", review.REPO, 1, 1, "c", "wait", 1, 1)
+        self.review_row("actionable", 1, OLD)
+        self.assertEqual([a for a, _ in self.only(self.run_observe([pull()], {}))], ["wake"])
+        self.notice()
+        self.assertEqual([a for a, _ in self.only(self.run_observe([pull()], {}))], ["wait"])
+        self.sql("insert into round_holds values(?,?,?,?)", 1, OLD, "scope", None)
+        held = self.run_observe([pull()], {})
+        self.assertEqual([a for a, _ in self.only(held)], ["wake"])  # escalation to Main is outstanding
+        self.sql("insert into deliveries values(?,?,?)", f"notice-pr-1-{OLD}-1000000", "main", "done")
+        self.assertEqual([a for a, _ in self.only(self.run_observe([pull()], {}))], ["wait"])
+
+    def test_unpublished_deferred_posting_blocks_the_fix(self):
+        self.enroll()
+        self.review_row("actionable", 1, OLD)
+        self.notice()
+        self.head("posting", sha=NEW)
+        self.sql("insert into reconciled values(?,?)", f"pause-superseded-posting-1-{NEW}", 1)
+        signal = self.run_observe([pull(sha=NEW)], {"1": []})
+        self.assertEqual([a for a, _ in self.only(signal)], ["wait"])
+
+    def test_ineligible_draft_heads_are_not_acted_on(self):
+        self.enroll(1)
+        self.enroll(2)
+        self.enroll(3)
+        self.head("ready", 1)
+        self.head("pending", 2, sha=OLD)
+        self.head("pending", 3, sha=NEW)
+        self.review_row("actionable", 3, OLD)
+        self.notice(3)
+        drafts = [pull(1, draft=True), pull(2, sha=NEW, draft=True), pull(3, sha=NEW, draft=True)]
+        signal = self.run_observe(drafts, {"1": [], "2": [], "3": []})
+        self.assertEqual(sorted((i["pr"], i["kind"], i["action"]) for i in signal["items"]),
+                         [(1, "orphan-head", "wait"), (2, "orphan-head", "wait"), (3, "orphan-head", "wait"),
+                          (3, "unrouted-review", "wake")])
+        # Prior-head review on an ineligible draft is not marked superseded by route(): its fix is still due.
+        self.assertEqual(self.only(signal), [("wake", None)])
+        self.sql("insert into manual values(1)")
+        manual = self.run_observe(drafts, {"1": [], "2": [], "3": []})
+        self.assertEqual([(i["pr"], i["kind"]) for i in manual["items"] if i["action"] == "wake"],
+                         [(1, "ready-head"), (3, "unrouted-review")])
+
+    def wake_ops(self, pulls):
+        """Run the real wake against fakes and return the manager operations it attempted."""
+        ops = []
+
+        def api(path, pages=False):
+            if path == "user":
+                return {"login": OWNER}
+            if "/pulls?" in path:
+                return pulls
+            if "/comments?" in path:
+                return []
+            return next(p for p in pulls if path.endswith(f"/pulls/{p['number']}"))
+
+        def idea(actor, op, **fields):
+            ops.append(op)
+            if op == "health":
+                return dict(workstream={"name": "Agent Manager"}, workers=[], prReviewWake=True)
+            if op == "list":
+                return dict(agents=[], ideas=[{"id": "idea"}], workstream={"name": "Agent Manager"})
+            return {"status": "delivered"}
+
+        with ExitStack() as stack, open(os.devnull, "w") as quiet:
+            stack.enter_context(patch.object(review, "api", side_effect=api))
+            stack.enter_context(patch.object(review, "idea", side_effect=idea))
+            stack.enter_context(patch.object(sys, "stdout", quiet))
+            stack.enter_context(patch.object(sys, "stderr", quiet))
+            with review.ledger() as db:
+                try:
+                    review.wake(db, "coordinator")
+                except RuntimeError:
+                    pass
+        return [op for op in ops if op != "health"]
+
+    def test_signal_agrees_with_the_real_wake_on_blocked_and_reactivated_fixes(self):
+        self.enroll()
+        self.head("done")
+        self.review_row("actionable", 1, OLD)
+        self.notice()
+        self.sql("insert into pr_pauses values(?,?,?,?,?,?,?)", review.REPO, 1, 1, "c", "wait", 1, 1)
+        self.assertEqual(self.run_observe([pull()], {"1": []})["wake"], False)
+        self.assertEqual(self.wake_ops([pull()]), [])  # nothing for wake to deliver
+        self.sql("update pr_pauses set paused=0")
+        self.assertEqual(self.run_observe([pull()], {"1": []})["wake"], True)
+        self.assertIn("list", self.wake_ops([pull()]))  # the fix path starts
+        self.sql("update reviews set routed=1")
+        self.sql("insert into reconciled values(?,?)", f"moved-fix-1-{OLD}", 1)
+        self.assertEqual(self.run_observe([pull()], {"1": []})["wake"], True)
+        self.assertIn("list", self.wake_ops([pull()]))  # wake clears `routed` and reaches the same path
+
+    def test_unescalated_hold_wakes_only_for_an_eligible_open_pr(self):
+        self.sql("insert into round_holds values(?,?,?,?)", 1, OLD, "scope", None)
+        for shapes, action in (([pull()], "wake"), ([], "wait"), ([pull(draft=True)], "wait")):
+            hold = [i for i in self.run_observe(shapes)["items"] if i["kind"] == "hold"]
+            self.assertEqual([i["action"] for i in hold], [action], shapes)
+
+    def test_pending_head_on_an_unenrolled_eligible_pr_is_dispatched_and_retired_head_is_ignored(self):
+        self.head("pending", 1)
+        self.head("retired", 2)
+        signal = self.run_observe([pull(1), pull(2)], {"1": [], "2": []})
+        self.assertEqual([(i["pr"], i["kind"]) for i in signal["items"]], [(1, "pending-head")])
+        self.enroll(2)
+        self.assertEqual([i["pr"] for i in self.run_observe([pull(1), pull(2)], {"1": [], "2": []})["items"]], [1])
+
+
 class TransitionTests(Fixture):
     def previous(self, **observed):
         return dict(version=1, fingerprint="0" * 64, observed=observed)
