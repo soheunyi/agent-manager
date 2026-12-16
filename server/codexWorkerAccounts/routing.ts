@@ -1,6 +1,6 @@
 import path from "node:path";
 import { codexThreadNames } from "../codexThreads.ts";
-import { DispatchError, findFollowUpSlot, normalizeFollowUp, slotIdentity,
+import { DispatchError, findFollowUpSlot, normalizeFollowUp, normalizeWorkerKind, slotIdentity,
   type DispatchRequest, type DispatchSlot } from "../dispatch/decide.ts";
 import type { AgentView, ProviderUsage } from "../../shared/types.ts";
 import { WorkerAccounts, accountHome, type AccountKey, type Candidate, type Selection } from "./accounts.ts";
@@ -90,9 +90,9 @@ export class LocalCodexWorkers {
     return candidates;
   }
 
-  signedIn(session: string) {
-    const key = this.account(session);
-    return !!key && this.readings.has(key) && !this.readings.get(key)?.authError;
+  signedIn(session: string, expected: AccountKey) {
+    const reading = this.readings.get(expected);
+    return this.account(session) === expected && !!reading && !reading.authError && !reading.binaryMissing;
   }
 
   route(request: DispatchRequest, slots: readonly DispatchSlot[], usage: readonly ProviderUsage[], now: number,
@@ -105,6 +105,12 @@ export class LocalCodexWorkers {
       scope: fresh ? "fresh-local-background" : "other", now, model: request.model };
     const source = request.restore ?? slot;
     const sourceKind = request.restore?.kind ?? (slot && slotIdentity(slot).kind);
+    const asked = normalizeWorkerKind(request.kind);
+    if (sourceKind === "codex" && !request.restore && asked && asked !== "codex" && !expected) {
+      // Hand off the task without resuming or borrowing any Codex session.
+      return { usage: usage.map(u => u.provider === "codex" ? { ...u, authError: "Explicit provider handoff" } : u),
+        key: undefined };
+    }
     let origin: CodexOrigin | undefined;
     if (sourceKind === "codex") {
       if (!source?.agentId || !source.sessionId) unverified();

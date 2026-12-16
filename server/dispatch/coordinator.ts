@@ -183,11 +183,18 @@ export class DispatchCoordinator {
     }
 
     const overlaid = new Map<string, DispatchSlot>();
+    const displaced = new Set<string>();
 
     for (const [pane, res] of [...map.entries()]) {
       const snap = res.restorePhase === "assigned"
         ? freshSlots.find(s => s.pane === pane && s.agentId === res.agentId)
         : slotForPane(freshSlots, pane);
+      if (res.relocatedFrom) displaced.add(res.relocatedFrom);
+      if (res.isNewSlot && !res.observedInSnapshot && snap?.state === "stopped" && snap.agentId !== res.agentId) {
+        // A shell can still have a stopped row from before this allocation.
+        overlaid.set(pane, this.reservationAsSlot(res, null));
+        continue;
+      }
       if (res.restorePhase === "unassigned" || (res.restorePhase === "assigned" && snap?.state === "stopped")) {
         // A restore can resurrect the same row in the same pane. Its pre-launch stopped
         // snapshot can recur during this drain. Only fresh inventory proves that it exited.
@@ -242,7 +249,7 @@ export class DispatchCoordinator {
     if (map.size === 0) this.workstreamReservations.delete(workstreamId);
 
     // Count the reservation once even if the pane also has rows from earlier workers.
-    return [...freshSlots.filter(s => !overlaid.has(s.pane)).map(s => ({ ...s })), ...overlaid.values()];
+    return [...freshSlots.filter(s => !overlaid.has(s.pane) && !(s.agentId && displaced.has(s.agentId))).map(s => ({ ...s })), ...overlaid.values()];
   }
 
   private reservationAsSlot(res: SlotReservation, snap: DispatchSlot | null): DispatchSlot {
@@ -258,6 +265,7 @@ export class DispatchCoordinator {
     return {
       ...(snap ?? {}),
       pane: res.pane,
+      ...(res.accountKey && { accountKey: res.accountKey }),
       state: effectiveState,
       idleSince: null,
       turnEnded: false,
@@ -310,6 +318,7 @@ export class DispatchCoordinator {
 
       const recordReuseFailure = () => {
         this.recordReservation({
+          ...(accountKey && { accountKey }),
           pane: decision.pane,
           workstreamId: ctx.workstreamId,
           status: "failed_occupied",
@@ -367,6 +376,7 @@ export class DispatchCoordinator {
       }
 
       this.recordReservation({
+        ...(accountKey && { accountKey }),
         pane: decision.pane,
         workstreamId: ctx.workstreamId,
         status: "busy",
@@ -433,6 +443,7 @@ export class DispatchCoordinator {
           sessionId: raw?.sessionId ?? null,
         }
       : null;
+    let relocatedFrom: string | undefined;
     const baseline = raw
       ? { state: raw.state, idleSince: raw.idleSince, sessionId: raw.sessionId ?? null }
       : null;
@@ -454,9 +465,14 @@ export class DispatchCoordinator {
       }
 
       started = await this.executor.startInPane({
-        ...(accountKey && { accountKey, relocate: {
+        ...(accountKey && { accountKey }),
+        ...(this.executor.codexWorkers && { relocate: {
           workspaceId: ctx.workspaceId, workspaceName: ctx.workspaceName, cwd: ctx.cwd,
-          allocated: (pane: string) => { paneId = pane; isNewSlot = true; },
+          allocated: (pane: string) => {
+            relocatedFrom = raw?.agentId ?? undefined;
+            paneId = pane;
+            isNewSlot = true;
+          },
         } }),
         paneId,
         name: workerNameForLabel(ctx.request.label, paneId),
@@ -506,6 +522,7 @@ export class DispatchCoordinator {
       // Split already created a pane or startInPane already disrupted the existing pane:
       // hold a conservative reservation so concurrent/subsequent calls neither reuse it nor exceed cap.
       this.recordReservation({
+        ...(accountKey && { accountKey }),
         pane: paneId,
         workstreamId: ctx.workstreamId,
         status: "failed_occupied",
@@ -519,14 +536,16 @@ export class DispatchCoordinator {
         sessionId: started?.sessionId ?? restore?.sessionId ?? null,
         reservedAt,
         isNewSlot,
-        observedInSnapshot: !restore && Boolean(raw),
+        observedInSnapshot: !isNewSlot && Boolean(raw),
         observedWorking: false,
-        baseline,
+        baseline: isNewSlot ? null : baseline,
+        relocatedFrom,
       });
       throw err;
     }
 
     this.recordReservation({
+      ...(accountKey && { accountKey }),
       pane: paneId,
       workstreamId: ctx.workstreamId,
       status: "busy",
@@ -540,9 +559,10 @@ export class DispatchCoordinator {
       sessionId: started?.sessionId ?? null,
       reservedAt,
       isNewSlot,
-      observedInSnapshot: !restore && Boolean(raw),
+      observedInSnapshot: !isNewSlot && Boolean(raw),
       observedWorking: false,
-      baseline,
+      baseline: isNewSlot ? null : baseline,
+      relocatedFrom,
     });
 
     return { paneId, agentId: started?.agentId ?? null };
@@ -597,14 +617,17 @@ export class DispatchCoordinator {
       } catch (err) {
         if (!(err instanceof DispatchError)) throw err;
         failed ??= { item: head, error: err.message };
-        if (head.codexOrigin && (err.code === "worker_account_unverified" || err.code === "restore_auth")) {
-          head.reason = err.message;
-          head.waitingForWorkerInput = true;
+        if (err.code === "restore_auth" && (head.request.restore || head.codexOrigin)) {
+          delete head.waitingForWorkerInput;
+          delete head.waitingForSharedCapacity;
+          head.waitingForSignIn = head.request.restore?.kind ?? "codex";
           deferred.add(head.id);
           break;
         }
-        if (err.code === "restore_auth" && head.request.restore) {
-          head.waitingForSignIn = head.request.restore.kind;
+        if (head.codexOrigin && err.code === "worker_account_unverified") {
+          delete head.waitingForSignIn;
+          head.reason = err.message;
+          head.waitingForWorkerInput = true;
           deferred.add(head.id);
           break;
         }

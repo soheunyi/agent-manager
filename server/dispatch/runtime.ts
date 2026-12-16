@@ -499,24 +499,24 @@ export class DispatchRuntime {
     await this.verifyWorkerInput(input.paneId, liveAgent);
   }
 
-  private readonly shellAccounts = new Map<string, { terminal: string; key: AccountKey }>();
+  private readonly shellAccounts = new Map<string, { terminal: string; key?: AccountKey }>();
 
   private async allocateWorkerShell(input: import("./placement.ts").SplitWorkerPaneInput) {
     const workers = this.deps.codexWorkers;
     const key = input.accountKey;
     const result = await splitWorkerPaneInTab(this.deps.herdr, {
       ...input, claimedPanes: this.claimedPanes, socketPath: this.deps.socketPath,
-      ...(workers && key && {
-        codexHome: accountHome(workers.home, key),
+      ...(workers && {
+        codexHome: key ? accountHome(workers.home, key) : undefined,
         matchesShell: (pane: string, terminal?: string) => {
           const shell = this.shellAccounts.get(pane);
-          return shell?.key === key && shell.terminal === terminal;
+          return !!shell && shell.key === key && shell.terminal === terminal;
         },
       }),
     });
     this.wsWorkspaceIds.set(input.workstreamId, result.workspaceId);
     this.inFlightPanes.add(result.paneId);
-    if (workers && key) {
+    if (workers) {
       const pane = await this.deps.herdr.getPane?.(result.paneId, this.deps.socketPath);
       if (!pane?.terminal_id || pane.agent) {
         this.releasePane(result.paneId);
@@ -531,7 +531,7 @@ export class DispatchRuntime {
     const workers = this.deps.codexWorkers;
     if (!workers) return;
     const shell = this.shellAccounts.get(pane);
-    if (shell && this.inFlightPanes.has(pane)) return workers.names(shell.key);
+    if (shell?.key && this.inFlightPanes.has(pane)) return workers.names(shell.key);
     const live = this.deps.registry.liveByPane(pane);
     if (live?.kind === "codex" && this.agentIdByPane.get(pane) === live.id) {
       const key = workers.account(live.agent_session);
@@ -730,12 +730,12 @@ export class DispatchRuntime {
             throw err;
           }
         }
-        if (input.accountKey && input.replaceExisting) {
+        if (this.deps.codexWorkers && input.replaceExisting) {
           // Herdr sets the environment only at shell creation. Never type an
           // export into a reused terminal or inherit another account's shell.
           const shell = this.shellAccounts.get(input.paneId);
           const pane = await this.deps.herdr.getPane?.(input.paneId, this.deps.socketPath);
-          if (shell?.key !== input.accountKey || shell.terminal !== pane?.terminal_id) {
+          if (!shell || shell.key !== input.accountKey || shell.terminal !== pane?.terminal_id) {
             if (!input.relocate) unverified();
             this.releasePane(input.paneId);
             const newPane = await this.allocateWorkerShell({
@@ -1204,8 +1204,8 @@ export class DispatchRuntime {
     // Clearing an unsent draft does not emit a turn-end event.
     const ready = new Set(this.queue.list().filter(job =>
       job.waitingForSharedCapacity || job.waitingForWorkerInput ||
-      (job.waitingForSignIn === "codex" && job.request.restore && this.deps.codexWorkers
-        ? this.deps.codexWorkers.signedIn(job.request.restore.sessionId)
+      (job.waitingForSignIn === "codex" && job.codexOrigin && this.deps.codexWorkers
+        ? this.deps.codexWorkers.signedIn(job.codexOrigin.sessionId, job.codexOrigin.accountKey)
         : job.waitingForSignIn && signedIn.has(job.waitingForSignIn))
     ).map(job => job.workstreamId));
     await Promise.all([...new Set([...affected, ...ready])].map(async wsId => {

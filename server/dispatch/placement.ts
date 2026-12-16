@@ -402,6 +402,9 @@ export interface DrainResult {
 }
 
 export interface SlotReservation {
+  accountKey?: AccountKey;
+  /** The old worker may still appear in a stale snapshot after relocation. */
+  relocatedFrom?: string;
   pane: string;
   workstreamId: string;
   /**
