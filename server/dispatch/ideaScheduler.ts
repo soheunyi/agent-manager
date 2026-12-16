@@ -1,3 +1,4 @@
+import { loadClaudeReport, readClaudeReport } from "./claudeReport.ts";
 import { homedir } from "node:os";
 import { accountHome } from "../codexWorkerAccounts/accounts.ts";
 import { loadCodexReport } from "../codexWorkerAccounts/probe.ts";
@@ -307,6 +308,11 @@ export class IdeaScheduler {
     let native: ReturnType<typeof readAgyReport> = null;
     return {
       inspect: async (tail: string) => {
+        if (verified && pin.provider==="claude" && !readClaudeReport("claude",a.attemptId,tail)) {
+          const cwd=this.runtime.workstreamCwd(s,ws);
+          if (cwd) native=await loadClaudeReport(cwd,worker.session,a.attemptId).catch(()=>null);
+          return;
+        }
         if (verified && pin.provider==="codex" && pin.accountKey && !readCodexReport("codex",a.attemptId,tail)) {
           const cwd=this.runtime.workstreamCwd(s,ws);
           if (cwd) native=await loadCodexReport(accountHome(homedir(),pin.accountKey),cwd,worker.session,a.attemptId).catch(()=>null);
