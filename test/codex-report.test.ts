@@ -49,3 +49,26 @@ it("rejects echo, tool, duplicate, truncated and malformed frames while allowing
     frame, frame + "\n›\nAM-END", simple.replace("Done", "● tool"), simple.replace("Done", "\x00"),
     simple.replace("Done", "a".repeat(32001)), simple.replace("Done, tests pass.", "")]) expect(read(tail)).toBeNull();
 });
+
+it("requires an adjacent wrapped title and refuses status and control lines in that slot", () => {
+  for (const gap of ["\n", "\n  \n"]) {
+    expect(read(wrapped.replace("  workstream", gap + "  workstream"))).toBeNull();
+  }
+  for (const status of ["1 background terminal running", "1 background process running", "2 background processes running",
+    "Worked for 7s", "AM-END", "7d 10%", "1 shell", "› filled", "5h", "AM-RESULT another OK"]) {
+    expect(read(wrapped.replace("  workstream", "  " + status))).toBeNull();
+    expect(read(wrapped.replace("  workstream", "\n  " + status))).toBeNull();
+  }
+  expect(read(wrapped.replace("  workstream", "  workstream\n"))).toBeNull();
+});
+
+it("rejects duplicate end delimiters regardless of footer location", () => {
+  for (const place of ["Worked for 14s", "↳ Recap:", "moderator otherwise.", "Advise Agent Manager", "workstream", "← for agents"])
+    expect(read(wrapped.replace(place, "AM-END"))).toBeNull();
+});
+
+it("rejects reversed ordering within each footer section", () => {
+  expect(read(frame + "\n  ↳ Recap: done\n  Worked for 7s\n›")).toBeNull();
+  expect(read(frame + "\n  ↳ Recap: done\n           Worked for 7s\n›")).toBeNull();
+  expect(read(frame + "\n›\n" + hints + "\n  GPT-6.2-Astra high · ~/repo")).toBeNull();
+});

@@ -33,6 +33,7 @@ export function parseFramedReport(profile: ResultProfile, provider: string, id: 
   const result = body.join("\n").trim();
   if (!result || Buffer.byteLength(result) > 32000) return null;
   const footer = rest.slice(end + 1);
+  if (footer.some(line => line.includes("AM-END"))) return null;
   const index = footer.findIndex(profile.composer);
   if (index < 0 || !profile.above(footer.slice(0, index)) || !profile.below(footer.slice(index + 1))) return null;
   return { status, result } as const;
