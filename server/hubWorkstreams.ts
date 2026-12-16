@@ -18,6 +18,8 @@ import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
 import { uniqueId } from "../shared/hubProtocol.ts";
+import { verifySeats, selectCoordinator, type Selection } from "./hubCoordinator.ts";
+import { listAgents } from "./herdr.ts";
 import { directoryPin } from "./machineDirectory.ts";
 import { validateGeneration, type Generation } from "./offlineMachineRegistry.ts";
 import { machineImageLimit, readOfflineImage } from "./registryBackup.ts";
@@ -188,9 +190,11 @@ function recoverJournal(file: string) {
   }
 }
 
-function read<T>(file: string, fn: (db: DatabaseSync) => T) {
+function read<T>(file: string, fn: (db: DatabaseSync) => T, reserved = false) {
   privateFile(file);
-  recoverJournal(file);
+  // SQLite may leave a cold journal even after successful recovery.
+  // Do not try to reserve a second writer for an already locked attachment.
+  if (!reserved) recoverJournal(file);
   const db = new DatabaseSync(url(file, "mode=ro"), { readOnly: true });
   try {
     db.exec("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON");
@@ -230,6 +234,7 @@ export function openWorkstreams(profile: DatabaseSync, local: DatabaseSync, stor
   try {
     graph.exec("PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL");
     matchBinding(expected, checkGraph(graph));
+    verifySeats(profile, graph);
 
     // Never create an independent local graph while its peer writer is mounted.
     local.exec(
@@ -240,7 +245,7 @@ export function openWorkstreams(profile: DatabaseSync, local: DatabaseSync, stor
     checkInstance(profile, file);
     const mailbox = new PeerMailboxStore(graph);
     mailbox.relay = relay;
-    if (pin !== undefined) store.returnedPeer = returnedPeer({graph, mailbox, relay}, pin);
+    if (pin !== undefined) store.returnedPeer = returnedPeer({ graph, mailbox, relay }, pin);
     store.peerRelay = relay;
     return {
       graph,
@@ -388,6 +393,54 @@ export function installWorkstreams(home: string, index: Generation, pair: Genera
       throw new Error("Changed workstream path");
     db.exec("COMMIT");
     return binding;
+  } finally {
+    db.close();
+  }
+}
+
+// The owner, directory, seat and profile cannot change under this
+// transaction. Only the graph and authority file receive durable writes.
+export async function operatorCoordinator(home: string, request: Selection) {
+  if (home !== homedir() || process.env.AM_REGISTRY !== undefined) throw new Error("Expected default hub profile");
+  const base = join(home, ".config", "agent-manager"),
+    hub = join(base, "hub"),
+    graph = graphPath(hub);
+  const { db, held } = lockProfile(false);
+  try {
+    const b = graphBinding(db);
+    if (held || !b) throw new Error("Expected stopped, mounted hub");
+    checkInstance(db, graph);
+    read(join(base, "writer", "decisions.db"), (d) => checkActiveDecision(d, b));
+    read(join(base, "registry.db"), standalone);
+    // Probe before reserving the other stores, so slow IPC cannot hold
+    // a report or owner lock. The service itself remains stopped.
+    const agents =
+      request.op === "status" || (request.op === "release" && request.generation === 0)
+        ? []
+        : await listAgents(process.env.AM_HERDR_SOCKET);
+    const files = [
+      [graph, "paired", "workstream_binding"],
+      [join(hub, "devices.db"), "peer_devices", "devices"],
+      [join(hub, "relay-owners.db"), "peer_owners", "owners"],
+    ] as const;
+    checkInstance(db, graph);
+    for (const [path, schema, table] of files) {
+      if (privateFile(path).dev !== checked(db.location()!).dev) throw new Error("Expected one local volume");
+      recoverJournal(path);
+      db.prepare("ATTACH DATABASE ? AS " + schema).run(url(path, "mode=rw"));
+      if (
+        db.prepare("PRAGMA " + schema + ".journal_mode").get()?.journal_mode !== "delete" ||
+        Number(db.prepare("PRAGMA " + schema + ".synchronous").get()?.synchronous) < 2
+      )
+        throw new Error("Expected durable rollback journals");
+      db.exec("DELETE FROM " + schema + "." + table + " WHERE 0");
+    }
+    matchBinding(b, read(files[1][0], checkDeviceBinding, true));
+    matchBinding(b, read(graph, checkGraph, true));
+    const result = selectCoordinator(db, request, agents, process.env.AM_HUB_LOCAL_ENROLLMENT);
+    checkInstance(db, graph);
+    db.exec("COMMIT");
+    return result;
   } finally {
     db.close();
   }

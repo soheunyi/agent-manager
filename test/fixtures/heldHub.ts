@@ -18,7 +18,7 @@ import { installWorkstreams, graphPath } from "../../server/hubWorkstreams.ts";
 import { checksum } from "../../server/relayCheckpoint.ts";
 import { enrollmentKey } from "../../server/machineRegistry.ts";
 
-export async function heldHub(legacy = false) {
+export async function heldHub(legacy = false, previousCoordinator = false) {
   const root = mkdtempSync(join(realpathSync.native(tmpdir()), "am-test-held-"));
   const source = join(root, "source"),
     home = join(root, "home");
@@ -37,6 +37,11 @@ export async function heldHub(legacy = false) {
       "PRAGMA journal_mode=DELETE; INSERT INTO agents(id,source,kind,product,external_id,created_at,last_seen_at) VALUES('main','codex-app','codex','codex-app','main',1,1),('original','codex-app','codex','codex-app','original',1,1)",
     );
     const ws = reg.createWorkstream("Travel rehearsal", "main", 1).id;
+    if (previousCoordinator) {
+      db.exec(`INSERT INTO agents(id,source,kind,product,agent_session,pane_id,created_at,last_seen_at)
+        VALUES('prior','herdr','codex','codex','laptop-original','w3:p3',1,1)`);
+      reg.setCoordinator(ws, "prior");
+    }
     const idea = reg.addIdea(ws, "Data checks", "", "user", false).id;
     const target = reg.addIdea(idea, "Analysis", "", "user", false).id;
     reg.setAgentIdea("original", idea, "user");

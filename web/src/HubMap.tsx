@@ -99,7 +99,7 @@ function Inspector({
   return (
     <fieldset disabled={busy}>
       <div className="idea-section">
-        {!idea && <span className="sub">Coordinator · {map.coordinator ?? "Unassigned"}</span>}
+        {!idea && <span className="sub">{map.coordinator && !map.coordinatorGeneration ? "Original coordinator (suspended)" : "Assigned hub coordinator"} · {map.coordinator ?? "Unassigned"}</span>}
         {route && (
           <span className="sub">
             Relay · {route.machine} · {route.pane}

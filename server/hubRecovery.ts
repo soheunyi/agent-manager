@@ -32,6 +32,7 @@ import {
   matchBinding,
   standalone,
 } from "./hubWorkstreams.ts";
+import { assertCoordinatorStopped, verifySeats } from "./hubCoordinator.ts";
 import { recordRetirement } from "./registryTransfer.ts";
 import { heldDispatchStates } from "./dispatch/remoteAuthority.ts";
 import { directoryPin } from "./machineDirectory.ts";
@@ -340,6 +341,8 @@ async function capture(home: string, destination: string, transfer?: string) {
     }
     if (transfer) {
       attachWriter(db, join(config, "writer", "decisions.db"), "decisions", "incoming");
+      verifySeats(db, db, "paired");
+      assertCoordinatorStopped(db);
       quiescent(db);
     }
     for (const [i, name] of names.entries()) {
@@ -349,6 +352,7 @@ async function capture(home: string, destination: string, transfer?: string) {
     if (expected) {
       checkInstance(db, graph);
     }
+    if (expected) verifySeats(db, locks[extended.indexOf(graphName)]!.db);
     const out = output(destination, config);
     const digests: string[] = [];
     for (const [i, name] of names.entries()) {

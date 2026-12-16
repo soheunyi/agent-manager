@@ -76,7 +76,8 @@ export function lockProfile(create = true) {
     // The extra table also makes pre-transfer builds fail closed on downgrade.
     const transfer = schema.some(s => s.type === "table" && s.name === "outgoing");
     const bound = schema.some(s => s.type === "table" && s.name === "workstream_binding");
-    if ((bound && transfer) || schema.length !== (transfer || bound ? 2 : 1) || !schema.some(s => s.type === "table" && s.name === "writer"))
+    const seatPin = bound && schema.some(s => s.type === "table" && s.name === "hub_seat_pin");
+    if ((bound && transfer) || schema.length !== (seatPin ? 3 : transfer || bound ? 2 : 1) || !schema.some(s => s.type === "table" && s.name === "writer"))
       throw new Error("Unexpected registry writer schema");
     const entries = db.prepare("SELECT * FROM writer").all();
     const record = entries[0];

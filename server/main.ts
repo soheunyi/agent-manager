@@ -123,6 +123,7 @@ import { remoteInventorySignature } from "../shared/remoteHosts.ts";
 import { loadRemoteHostsConfig } from "./remoteHostsConfig.ts";
 import { RemoteHostMonitor } from "./remoteInventory.ts";
 import { handleRemoteInventoryRoute } from "./remoteInventoryRoutes.ts";
+import { coordinatorActor } from "./hubCoordinator.ts";
 import { hubMap, hubCatalogRevision } from "./hubMap.ts";
 import { openWorkstreams } from "./hubWorkstreams.ts";
 import { connectPeerRelay } from "./hubPeerRelay.ts";
@@ -1039,6 +1040,18 @@ async function handleWrites(req: http.IncomingMessage, res: http.ServerResponse,
     }
     const body = parsed as Record<string, unknown>;
     const p = url.pathname;
+    if (p === "/api/act/hub-coordinator" && pairedWorkstreams && method === "POST") {
+      const { workstream, edit, revision } = body;
+      if (typeof workstream !== "string" || (body.op !== "list" && body.op !== "edit") ||
+          Object.keys(body).some(k => !["instance","workstream","generation","agent","actor","session","op","edit","revision"].includes(k)) ||
+          (body.op === "list" && (edit !== undefined || revision !== undefined)))
+        throw new RegistryError(400, "Expected one coordinator operation.");
+      const live = await listAgents(HERDR_SOCKET).catch(() => []);
+      const graph = pairedWorkstreams.graph;
+      const map = hubMap(graph, workstream, body.op === "list" ? undefined : { revision, edit },
+        () => coordinatorActor(profile, graph, registry.getDatabase(), workstream, body, live, process.env.AM_HUB_LOCAL_ENROLLMENT));
+      return sendJson(res, 200, map);
+    }
     const mountedMap = p.match(/^\/api\/workstreams\/(new|[0-9a-f-]{36})\/hub-map$/);
     if (mountedMap && pairedWorkstreams) {
       if (method !== "GET" && method !== "POST") throw new RegistryError(405, "method not allowed");

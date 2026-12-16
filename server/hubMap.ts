@@ -6,8 +6,17 @@ import { uniqueId } from "../shared/hubProtocol.ts";
 import type { HubMapView, MapEdit } from "../shared/hubMap.ts";
 import { IDEA_STATUSES } from "../shared/types.ts";
 import { IdeaLinkStore } from "./ideaLinks.ts";
+import { seatFor } from "./hubCoordinator.ts";
 import { pausedChats } from "./hubRelayChats.ts";
-import { RegistryError, MAX_FINDING, MAX_IDEA_NAME, MAX_WORKSTREAM_NAME, type IdeaRow } from "./registry.ts";
+import {
+  RegistryError,
+  MAX_FINDING,
+  MAX_IDEA_NAME,
+  MAX_WORKSTREAM_NAME,
+  MAX_PLAN,
+  MAX_RATIONALE,
+  type IdeaRow,
+} from "./registry.ts";
 
 function text(raw: unknown, max: number, empty = false) {
   if (typeof raw !== "string" || raw.includes("\0") || raw.length > max || (!empty && !raw.trim()))
@@ -19,11 +28,99 @@ function uuid(value: unknown) {
   return value;
 }
 const changed = () => new RegistryError(409, "The map changed. Reload and review the current version.");
-type Event = { ws: string; revision: string; id: string; at: number; edit: MapEdit };
+type CoordinatorEdit = {
+  op: "coordinator";
+  by: string;
+  generation: number;
+  change: { op: "propose" | "finding" | "status" | "explain"; node: string; [key: string]: unknown };
+};
+type Event = { ws: string; revision: string; id: string; at: number; edit: MapEdit | CoordinatorEdit };
+
+function applyCoordinator(
+  db: DatabaseSync,
+  s: "main" | "source",
+  ws: string,
+  id: string,
+  at: number,
+  edit: CoordinatorEdit,
+) {
+  const { by, generation, change: c } = edit;
+  const keys = {
+    propose: ["name", "description", "why", "plan"],
+    status: ["status", "why"],
+    finding: ["text"],
+    explain: ["why", "plan"],
+  };
+  if (
+    !uniqueId.test(by) ||
+    !Number.isSafeInteger(generation) ||
+    generation <= 0 ||
+    !c ||
+    typeof c.op !== "string" ||
+    !Object.hasOwn(keys, c.op) ||
+    Object.keys(c).some((k) => k !== "node" && k !== "op" && !keys[c.op].includes(k))
+  )
+    throw new RegistryError(400, "Unsupported coordinator action.");
+  const node = uuid(c.node);
+  const row = db.prepare(`SELECT * FROM ${s}.ideas WHERE workstream_id=? AND id=?`).get(ws, node) as
+    | IdeaRow
+    | undefined;
+  if (!row && node !== ws) throw new RegistryError(404, "Unknown idea in this workstream.");
+  const why = text(c.why === undefined ? "" : c.why, MAX_RATIONALE, true) || null;
+  const plan = text(c.plan === undefined ? "" : c.plan, MAX_PLAN, true) || null;
+  const author = "coordinator:hub:" + by + ":" + generation;
+  if (c.op === "explain" && row && (why || plan)) {
+    const field = row.pending === "done" || row.pending === "dropped" ? "pending_reason" : "rationale";
+    db.prepare(`UPDATE ${s}.ideas SET ${field}=coalesce(?,${field}),plan=coalesce(?,plan),updated_at=? WHERE id=?`).run(
+      why,
+      plan,
+      at,
+      node,
+    );
+  } else if (row?.pending === "new") throw new RegistryError(409, "Review the proposal first.");
+  else if (c.op === "propose") {
+    db.prepare(
+      `INSERT INTO ${s}.ideas(id,workstream_id,parent_id,name,description,pending,proposed_by,proposed_at,rationale,plan,created_at,updated_at)
+   VALUES(?,?,?,?,?,'new',?,?,?,?,?,?)`,
+    ).run(
+      id,
+      ws,
+      row?.id ?? null,
+      text(c.name, MAX_IDEA_NAME),
+      text(c.description === undefined ? "" : c.description, 4000, true),
+      author,
+      at,
+      why,
+      plan,
+      at,
+      at,
+    );
+  } else if (c.op === "finding") {
+    db.prepare(`INSERT INTO ${s}.idea_findings(idea_id,text,by,at) VALUES(?,?,?,?)`).run(
+      node,
+      text(c.text, MAX_FINDING),
+      author,
+      at,
+    );
+  } else if (c.op === "status" && row && !row.pending) {
+    if (c.status === "open" || c.status === "active")
+      db.prepare(`UPDATE ${s}.ideas SET status=?,updated_at=? WHERE id=?`).run(c.status, at, node);
+    else if (c.status === "done" || c.status === "dropped")
+      db.prepare(
+        `UPDATE ${s}.ideas SET pending=?,proposed_by=?,pending_reason=?,proposed_at=?,updated_at=? WHERE id=?`,
+      ).run(c.status, author, why, at, at, node);
+    else throw new RegistryError(400, "Invalid status.");
+  } else throw new RegistryError(409, "Review the current idea and its pending change.");
+}
 
 // Replay the same bounded operations in the sealed laptop transaction.
 // The caller never supplies SQL, a membership, a timestamp or a new ID.
 function apply(db: DatabaseSync, s: "main" | "source", { ws, id, at, edit: e }: Event) {
+  if (e.op === "coordinator") {
+    if (!Number.isSafeInteger(at) || at <= 0 || !db.prepare(`SELECT 1 FROM ${s}.workstreams WHERE id=?`).get(uuid(ws)))
+      throw changed();
+    return applyCoordinator(db, s, ws, uuid(id), at, e);
+  }
   const keys: Record<MapEdit["op"], string[]> = {
     create: ["name"],
     rename: ["name"],
@@ -174,6 +271,7 @@ function snapshot(db: DatabaseSync, ws: string): HubMapView {
     )
     .get(ws);
   if (!w) throw new RegistryError(404, "Unknown hub workstream.");
+  const seat = seatFor(db, ws);
   const findings = db
     .prepare(
       `SELECT node,text,at,by FROM (SELECT idea_id AS node,text,at,by,
@@ -202,13 +300,19 @@ function snapshot(db: DatabaseSync, ws: string): HubMapView {
       id: ws,
       name: String(w.name),
       mainId: w.mainId as string | null,
-      coordinatorId: w.coordinatorId as string | null,
+      coordinatorId: seat.agent,
       threadIds: db
         .prepare("SELECT agent_id FROM main.workstream_threads WHERE workstream_id=? ORDER BY added_at,agent_id")
         .all(ws)
         .map((t) => String(t.agent_id)),
     },
-    coordinator: w.coordinator as string | null,
+    coordinator:
+      seat.generation === 0
+        ? (w.coordinator as string | null)
+        : seat.agent
+          ? "machine:hub:" + seat.provider + ":" + seat.session
+          : null,
+    coordinatorGeneration: seat.generation,
     revision: revision(db, ws),
     links: new IdeaLinkStore(db).listLinks({ workstreamId: ws }),
     findings,
@@ -225,11 +329,17 @@ export function hubCatalogRevision(db: DatabaseSync) {
   return revision(db, "new");
 }
 
-export function hubMap(db: DatabaseSync, ws: string, body?: Record<string, unknown>) {
+export function hubMap(
+  db: DatabaseSync,
+  ws: string,
+  body?: Record<string, unknown>,
+  verify?: () => { id: string; generation: number },
+) {
   if (ws !== "new" || !body) uuid(ws);
   let resultId = ws;
-  db.exec(body ? "BEGIN IMMEDIATE" : "BEGIN");
+  db.exec(body || verify ? "BEGIN IMMEDIATE" : "BEGIN");
   try {
+    const actor = verify?.();
     if (body) {
       if (
         !body.edit ||
@@ -242,7 +352,15 @@ export function hubMap(db: DatabaseSync, ws: string, body?: Record<string, unkno
       if (body.revision !== rev) throw changed();
       const id = randomUUID(),
         at = Date.now(),
-        edit = body.edit as MapEdit;
+        edit: Event["edit"] = actor
+          ? {
+              op: "coordinator",
+              by: actor.id,
+              generation: actor.generation,
+              change: body.edit as CoordinatorEdit["change"],
+            }
+          : (body.edit as MapEdit);
+      if (!actor && edit.op === "coordinator") throw new RegistryError(403, "Expected verified hub coordinator.");
       if (
         db
           .prepare(
