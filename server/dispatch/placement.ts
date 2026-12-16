@@ -1,5 +1,6 @@
 // Executor interface, workers tab grid placement, restart naming.
 
+import type { AccountKey } from "../codexWorkerAccounts/accounts.ts";
 import type { ProviderUsage } from "../../shared/types.ts";
 import { HerdrError, startInFreshShell, type HerdrPaneLayout } from "../herdr.ts";
 import { WORKERS_TAB_LABEL, type DispatchDecision, type DispatchRequest, type DispatchSlot, type WorkerKind } from "./decide.ts";
@@ -14,7 +15,7 @@ export interface HerdrTabOps {
     label: string | null,
     focus: boolean,
     socketPath?: string,
-  ) => Promise<{ workspace: { workspace_id: string; label?: string | null }; tab: { tab_id: string }; root_pane: { pane_id: string } }>;
+  ) => Promise<{ workspace: { workspace_id: string; label?: string | null }; tab: { tab_id: string }; root_pane: { pane_id: string; terminal_id?: string } }>;
   listTabs: (
     workspaceId: string | null,
     socketPath?: string,
@@ -25,17 +26,19 @@ export interface HerdrTabOps {
     cwd: string | null,
     focus: boolean,
     socketPath?: string,
-  ) => Promise<{ tab: { tab_id: string }; root_pane: { pane_id: string } }>;
+    env?: Record<string, string>,
+  ) => Promise<{ tab: { tab_id: string }; root_pane: { pane_id: string; terminal_id?: string } }>;
   listPanes: (
     workspaceId: string | null,
     socketPath?: string,
-  ) => Promise<{ pane_id: string; tab_id: string; agent: string | null }[]>;
+  ) => Promise<{ pane_id: string; tab_id: string; terminal_id?: string; agent: string | null }[]>;
   splitTargetPane: (
     paneId: string,
     cwd: string | null,
     direction: "right" | "down",
     focus: boolean,
     socketPath?: string,
+    env?: Record<string, string>,
   ) => Promise<{ pane_id: string }>;
   /** Optional: without it (and resizePane) a full workers tab grows by splitting its last pane to the right. */
   paneLayout?: (paneId: string, socketPath?: string) => Promise<HerdrPaneLayout>;
@@ -96,14 +99,15 @@ async function splitWorkersTabGrid(
   tabPanes: { pane_id: string }[],
   cwd: string | null,
   socketPath: string | undefined,
+  env: [] | [Record<string, string>],
 ): Promise<{ pane_id: string }> {
   const anchor = tabPanes[tabPanes.length - 1]!;
   if (!herdr.paneLayout || !herdr.resizePane) {
-    return herdr.splitTargetPane(anchor.pane_id, cwd, "right", false, socketPath);
+    return herdr.splitTargetPane(anchor.pane_id, cwd, "right", false, socketPath, ...env);
   }
   const plan = planWorkerGridSplit(await herdr.paneLayout(anchor.pane_id, socketPath));
-  if (!plan) return herdr.splitTargetPane(anchor.pane_id, cwd, "right", false, socketPath);
-  const split = await herdr.splitTargetPane(plan.paneId, cwd, plan.direction, false, socketPath);
+  if (!plan) return herdr.splitTargetPane(anchor.pane_id, cwd, "right", false, socketPath, ...env);
+  const split = await herdr.splitTargetPane(plan.paneId, cwd, plan.direction, false, socketPath, ...env);
   if (plan.leftColumnToThird) {
     try {
       const after = await herdr.paneLayout(split.pane_id, socketPath);
@@ -121,6 +125,9 @@ async function splitWorkersTabGrid(
 }
 
 export interface SplitWorkersTabInput {
+  /** Account-scoped launches cannot inherit an arbitrary idle shell. */
+  codexHome?: string;
+  matchesShell?: (pane: string, terminal?: string) => boolean;
   workspaceId?: string | null;
   workspaceName?: string | null;
   cwd?: string | null;
@@ -141,6 +148,7 @@ export async function splitWorkerPaneInTab(
   const tabLabel = input.tabLabel ?? WORKERS_TAB_LABEL;
   const cwd = input.cwd ?? null;
   const claimed = input.claimedPanes;
+  const env: [] | [Record<string, string>] = input.codexHome ? [{ CODEX_HOME: input.codexHome }] : [];
   const spaces = await herdr.listWorkspaces(input.socketPath);
   const existingWs =
     spaces.find((w) => input.workspaceId && w.workspace_id === input.workspaceId) ??
@@ -158,31 +166,33 @@ export async function splitWorkerPaneInTab(
   const workersTab = tabs.find((t) => t.workspace_id === workspaceId && t.label === tabLabel);
 
   if (!workersTab) {
-    const created = await herdr.createTab(workspaceId, tabLabel, cwd, false, input.socketPath);
+    const created = await herdr.createTab(workspaceId, tabLabel, cwd, false, input.socketPath, ...env);
     claimed?.add(created.root_pane.pane_id);
     return { paneId: created.root_pane.pane_id, tabId: created.tab.tab_id, workspaceId, createdTab: true };
   }
 
   const panes = await herdr.listPanes(workspaceId, input.socketPath);
   const tabPanes = panes.filter((p) => p.tab_id === workersTab.tab_id);
-  const freePane = tabPanes.find((p) => !p.agent && !claimed?.has(p.pane_id));
+  const freePane = tabPanes.find((p) => !p.agent && !claimed?.has(p.pane_id) &&
+    (input.matchesShell?.(p.pane_id, p.terminal_id) ?? !input.codexHome));
   if (freePane) {
     claimed?.add(freePane.pane_id);
     return { paneId: freePane.pane_id, tabId: workersTab.tab_id, workspaceId, createdTab: false };
   }
 
   if (tabPanes.length > 0) {
-    const split = await splitWorkersTabGrid(herdr, tabPanes, cwd, input.socketPath);
+    const split = await splitWorkersTabGrid(herdr, tabPanes, cwd, input.socketPath, env);
     claimed?.add(split.pane_id);
     return { paneId: split.pane_id, tabId: workersTab.tab_id, workspaceId, createdTab: false };
   }
 
-  const created = await herdr.createTab(workspaceId, tabLabel, cwd, false, input.socketPath);
+  const created = await herdr.createTab(workspaceId, tabLabel, cwd, false, input.socketPath, ...env);
   claimed?.add(created.root_pane.pane_id);
   return { paneId: created.root_pane.pane_id, tabId: created.tab.tab_id, workspaceId, createdTab: true };
 }
 
 export interface SplitWorkerPaneInput {
+  accountKey?: AccountKey;
   workstreamId: string;
   workspaceId?: string | null;
   workspaceName?: string | null;
@@ -191,6 +201,7 @@ export interface SplitWorkerPaneInput {
 }
 
 export interface StartInPaneInput {
+  accountKey?: AccountKey;
   onUnusedShell?: () => void;
   paneId: string;
   name: string;
@@ -212,6 +223,7 @@ export interface StartInPaneInput {
 }
 
 export interface StartInPaneResult {
+  accountKey?: AccountKey;
   paneId: string;
   agentId?: string | null;
   sessionId?: string | null;
@@ -220,6 +232,7 @@ export interface StartInPaneResult {
 }
 
 export interface VerifyOccupantInput {
+  accountKey?: AccountKey;
   mode: "reuse" | "restart";
   paneId: string;
   workstreamId: string;
@@ -230,6 +243,7 @@ export interface VerifyOccupantInput {
 }
 
 export interface AssignWorkerInput {
+  accountKey?: AccountKey;
   paneId: string;
   agentId?: string | null;
   sessionId?: string | null;

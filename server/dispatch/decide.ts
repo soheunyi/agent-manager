@@ -2,6 +2,7 @@
 // slot-building from registry/status_events, herdr executor wiring, queue draining, and alerts.
 
 import type { AgentStatus, AgentView, ProviderUsage } from "../../shared/types.ts";
+import type { AccountKey } from "../codexWorkerAccounts/accounts.ts";
 import { evaluateUsage, shouldDowngradeHeavy, type UsageEvaluation } from "../../shared/usageScore.ts";
 import { finalReplyFromTail, safeResumeSession } from "../health.ts";
 import { resumeArgs } from "../open.ts";
@@ -54,6 +55,7 @@ export interface DispatchTaskRef {
 }
 
 export interface DispatchSlot {
+  accountKey?: AccountKey;
   pane: string;
   state: AgentStatus | string;
   /** Epoch ms when the slot's last turn ended; null when unknown or currently running. */
@@ -554,6 +556,7 @@ export function stoppedRestoreTarget(
   history: readonly DispatchedWorkerRow[],
   slots: readonly DispatchSlot[],
   workstreamId: string,
+  names?: ReadonlyMap<string, string>,
 ): DispatchRequest["restore"] {
   const follow = normalizeFollowUp(request.followUp);
   if (!follow) return;
@@ -563,14 +566,14 @@ export function stoppedRestoreTarget(
   if (live) return;
   const ids = new Set(history.filter(row => row.workstream_id === workstreamId).map(row => row.agent_id));
   const stopped = agents.filter(a => a.stopped && ids.has(a.id));
-  const exact = stopped.filter(a => a.id === target || a.key === target || matchesSession(target, a.kind, safeResumeSession(a)));
+  const exact = stopped.filter(a => a.id === target || a.key === target || matchesSession(target, a.kind, safeResumeSession(a, names)));
   const matches = exact.length ? exact : stopped.filter(a => a.ideaLabel === request.label &&
     (a.ideaId ?? workstreamId) === request.idea && (a.ideaLabel === target || a.stopped!.paneId === target));
   if (!matches.length) return;
   if (matches.length !== 1) throw new DispatchError(409, "ambiguous_restore", "use the specific stopped worker ID");
   const original = matches[0]!;
   const kind = normalizeWorkerKind(original.kind);
-  const sessionId = safeResumeSession(original);
+  const sessionId = safeResumeSession(original, names);
   if (!kind || !sessionId || !resumeArgs(kind, sessionId)) {
     if (follow.sessionId || (original.key === target && target !== original.id)) {
       throw new DispatchError(409, "unknown_session", `cannot verify that session; use followUp:${JSON.stringify(original.id)} to continue in a fresh worker with a handoff`);

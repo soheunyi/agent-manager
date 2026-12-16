@@ -69,6 +69,7 @@ export function lastTurnEndAt(events: readonly TurnEndEvent[]): number | null {
 }
 
 export interface BuildSlotsInput {
+  accountFor?: (agent: AgentView) => DispatchSlot["accountKey"];
   rows: readonly DispatchedWorkerRow[];
   agents: readonly AgentView[];
   statusEventsByAgent: ReadonlyMap<string, readonly TurnEndEvent[]>;
@@ -119,7 +120,9 @@ export function buildSlotsFromDispatched(input: BuildSlotsInput): DispatchSlot[]
     const launchArgs = rawArgs ?? (parsedTitle?.model ? agent.title : null);
     const sessionId = agent.session?.id ?? agent.herdr?.agentSession ?? agent.stopped?.agentSession ?? null;
 
+    const accountKey = agent.kind === "codex" ? input.accountFor?.(agent) : undefined;
     slots.push({
+      ...(accountKey && { accountKey }),
       pane,
       state,
       idleSince,
