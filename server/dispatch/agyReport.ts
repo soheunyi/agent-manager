@@ -15,9 +15,16 @@ export function readAgyReport(provider: string, id: string, tail: string) {
   while (lines.length && !lines.at(-1)) lines.pop();
   if (lines.pop() !== "  AM-END") return null;
 
+  // Reject concatenated screens. A prompt can echo the complete template,
+  // so only examine markers after the first verified response boundary
+  // following the last prompt. A later tool cannot hide a second reply.
+  if (lines.some(s => footer.test(s))) return null;
+  const prompt = lines.findLastIndex(s => /^>(?: |$)/.test(s));
+  const begin = lines.findIndex((s, i) => i > prompt && (tokens.test(s) || collapsedTool.test(s)));
+  if (begin < 0) return null;
   const prefix = "  AM-RESULT " + id + " ";
-  const header = lines.findLastIndex(s => s.startsWith("  AM-RESULT "));
-  if (header < 1 || lines.slice(0, header).some(s => s.startsWith(prefix))) return null;
+  const header = lines.findIndex((s, i) => i > begin && s.startsWith("  AM-RESULT "));
+  if (header < 0 || lines.slice(header + 1).some(s => s.startsWith("  AM-RESULT "))) return null;
   const status = lines[header] === prefix + "OK" ? "succeeded" :
     lines[header] === prefix + "FAILED" ? "failed" : null;
   if (!status) return null;

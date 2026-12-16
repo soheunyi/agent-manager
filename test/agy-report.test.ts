@@ -65,6 +65,19 @@ it("requires a blank line between a collapsed tool and the response", () => {
   expect(read(tail.replace(tool + "\n\n", tokens + "\n"))?.status).toBe("succeeded");
 });
 
+it("limits framing checks to replies after a verified boundary, never the echoed template", () => {
+  for (const example of [frame, frame.replace(" OK", " <OK|FAILED>")]) {
+    const echo = prompt + "\n\n" + example;
+    for (const boundary of [tool, tokens]) {
+      expect(read(echo + "\n\n" + boundary + "\n\n" + frame + footer)?.status).toBe("succeeded");
+      expect(read(echo + "\n\n" + boundary + "\n\n" + frame + "\n\n" + frame + footer)).toBeNull();
+      expect(read(echo + "\n\n" + boundary + "\n\n" + frame + "\n" + tokens + "\n" + frame + footer)).toBeNull();
+      expect(read(boundary + "\n" + echo + footer)).toBeNull();
+    }
+    expect(read(echo + footer)).toBeNull();
+  }
+});
+
 it("rejects embedded result and end markers within a single frame", () => {
   for (const line of ["  AM-END", "  AM-END extra", "  See AM-RESULT earlier", "  AM-RESULT other OK"])
     expect(read(tail.replace(body, "  first\n" + line + "\n  last"))).toBeNull();
