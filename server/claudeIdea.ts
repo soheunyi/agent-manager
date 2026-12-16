@@ -10,7 +10,7 @@ export const claudeHost=(id:string)=>id.startsWith("local_") && uuid.test(id.sli
 
 function read(file:string, limit:number, tail=false) {
   if(realpathSync(file)!==file) throw Error("Ambiguous Desktop path");
-  const fd=openSync(file,constants.O_RDONLY|constants.O_NOFOLLOW);
+  const fd=openSync(file,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
   try {
     const s=fstatSync(fd);
     if(!s.isFile() || s.uid!==process.getuid?.() || s.nlink!==1 || (!tail && s.size>limit))
@@ -36,14 +36,32 @@ export function claudeSession(host:string,root=join(homedir(),"Library","Applica
     const record=JSON.parse(read(files[0]!,1024*1024));
     if(record.sessionId!==host || record.isArchived || typeof record.cliSessionId!=="string" ||
         !uuid.test(record.cliSessionId) || typeof record.cwd!=="string" || !record.cwd.startsWith("/")) return null;
-    const dir=record.cwd.replace(/[^a-zA-Z0-9]/g,"-");
-    const id:string=record.cliSessionId;
-    return {id, path:join(claudeConfig(),"projects",dir,id+".jsonl")};
+    return {id:record.cliSessionId as string};
+  } catch { return null; }
+}
+
+// Desktop may have opened the session from a symlink or another worktree.
+// Resolve by the exact CLI id, never by a guessed cwd or most recent log.
+export function claudeProofSource(host:string) {
+  try {
+    const session=claudeSession(host);
+    if(!session) return null;
+    const projects=join(realpathSync(claudeConfig()),"projects");
+    const name=session.id+".jsonl";
+    const paths=children(projects).filter(d=>readdirSync(d).includes(name)).map(d=>join(d,name));
+    if(paths.length!==1) return null;
+    const path=paths[0]!;
+    read(path,1,true);
+    return {...session,path};
   } catch { return null; }
 }
 
 export function bashReceipt(path:string, session:string, command:string, marker:string, issued:number, now:number) {
-  const text=read(path,1024*1024,true);
+  try { return parseReceipt(read(path,1024*1024,true),session,command,marker,issued,now); }
+  catch { return null; } // No evidence yet. Only the original challenge can be retried.
+}
+
+function parseReceipt(text:string,session:string,command:string,marker:string,issued:number,now:number) {
   if(!text.endsWith("\n")) return null;
   const events=text.trimEnd().split("\n").filter(Boolean).map(line=>JSON.parse(line));
   const native=(e:typeof events[number])=>e.sessionId===session && e.isSidechain===false &&
@@ -57,7 +75,7 @@ export function bashReceipt(path:string, session:string, command:string, marker:
       result.toolUseResult.interrupted!==false || result.toolUseResult.stderr ||
       result.toolUseResult.stdout.trimEnd()!==marker) return null;
   const reply=result.message.content[0];
-  if(reply.type!=="tool_result" || reply.is_error!==false || reply.content?.trimEnd()!==marker) return null;
+  if(reply.type!=="tool_result" || reply.is_error!==false || typeof reply.content!=="string" || reply.content.trimEnd()!==marker) return null;
   const parents=events.filter(e=>e.uuid===result.parentUuid);
   const parent=parents[0];
   if(parents.length!==1 || !native(parent) || parent.type!=="assistant" ||
@@ -74,7 +92,7 @@ export function bashReceipt(path:string, session:string, command:string, marker:
 
 export function desktopProcess(pid:number,host:string,session:string) {
   try {
-    const path=join(claudeConfig(),"sessions",String(pid)+".json");
+    const path=join(realpathSync(claudeConfig()),"sessions",String(pid)+".json");
     const peer=JSON.parse(read(path,1024*1024));
     return peer.pid===pid && peer.hostSessionId===host && peer.sessionId===session &&
       peer.entrypoint==="claude-desktop" && peer.kind==="interactive";
