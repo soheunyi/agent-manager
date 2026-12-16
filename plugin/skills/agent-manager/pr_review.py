@@ -477,10 +477,38 @@ def _require_writer(db, actor):
     raise ValueError("inactive review writer")
 
 
-def reconcile_server_reviews(instance, workstream, generation, request):
+def reconcile_server_reviews(instance, workstream, generation, request, *, observe=None):
     """Internal adapter for the authenticated server. Reuse the exact wake policy."""
     with ledger() as db:
-        wake(db, _ReviewRuntime(instance, workstream, generation, request))
+        actor = _ReviewRuntime(instance, workstream, generation, request)
+        _require_writer(db, actor)
+        if observe is None:
+            return wake(db, actor)
+        db.execute("create table if not exists review_inventory(repo text primary key, snapshot text not null)")
+        row = db.execute("select snapshot from review_inventory where repo=?", (REPO,)).fetchone()
+        previous = json.loads(row[0]) if row else None
+        signal = None
+
+        def validate(pulls):
+            nonlocal signal
+            signal = observe(pulls, previous)
+            if signal["status"] != "ok" or not signal["known"]:
+                raise ValueError("incomplete pull inventory")
+            # Inventory needs only a head and draft flag. Reconciliation also
+            # relies on ownership and exact base pins for every open pull.
+            for pr in pulls:
+                base = (pr.get("base") or {}).get("sha")
+                owner = (pr.get("user") or {}).get("login")
+                if (pr.get("state") != "open" or not isinstance(owner, str) or not owner.strip()
+                        or not isinstance(base, str) or not SHA.fullmatch(base)):
+                    raise ValueError("incomplete pull metadata")
+
+        wake(db, actor, inspect_pulls=validate)
+        if signal is None:
+            raise RuntimeError("missing inventory")
+        db.execute("insert or replace into review_inventory values(?,?)",
+                   (REPO, json.dumps(signal, separators=(",", ":"))))
+        return signal
 
 
 def bind_root_receipts(db, ws_id, pr=None):
@@ -1341,7 +1369,7 @@ def collect_pr_error(failures, pr, sha):
         failures.append(f"PR #{pr} {sha}: {error}")
 
 
-def wake(db, actor, requested=None, groups=()):
+def wake(db, actor, requested=None, groups=(), *, inspect_pulls=None):
     _require_writer(db, actor)
     health = idea(actor, "health")
     if not isinstance(actor, _ReviewRuntime):
@@ -1356,6 +1384,8 @@ def wake(db, actor, requested=None, groups=()):
     if health["workstream"].get("id"):
         bind_root_receipts(db, health["workstream"]["id"])
     pulls = api(f"repos/{REPO}/pulls?state=open&per_page=100", pages=True)
+    if inspect_pulls is not None:
+        inspect_pulls(pulls)
     if requested:
         if not any(p["number"] == requested and p["state"] == "open" and (p.get("user") or {}).get("login") == OWNER for p in pulls):
             raise ValueError("requested PR must be open and owned by soheunyi")
