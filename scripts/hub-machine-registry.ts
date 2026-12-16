@@ -20,8 +20,24 @@ function receipt() {
   throw new Error("Expected a single small transfer receipt on stdin");
 }
 
-function run(args: string[]) {
+async function run(args: string[]) {
   const [op, file, flag, sha256, local, destination] = args;
+  if (op === "retire-hub" || op === "retirement-receipt" || op === "restore-source") {
+    const [home, dir, marker, digest, id, image] = args.slice(1);
+    if (home && dir) {
+      if (op === "retire-hub" && args.length === 4 && marker) {
+        const { retireHub } = await import("../server/hubRecovery.ts");
+        return retireHub(home, dir, marker);
+      }
+      if (op === "retirement-receipt" && args.length === 3) {
+        const { retirementReceipt } = await import("../server/hubRecovery.ts");
+        return retirementReceipt(home, dir);
+      }
+      if (op === "restore-source" && args.length === 7 && marker === "--sha256" && digest && id && image)
+        return transferSource(home, dir, digest, id, { op: "restore", image, receipt: receipt() });
+    }
+    throw new Error("Expected exact operator arguments for " + op);
+  }
   if (op==="install-workstreams" && args.length===8) {
     const [home,image,a,sha256,pair,b,digest]=args.slice(1);
     if(home && image && sha256 && pair && digest && a==="--sha256" && b==="--sha256")
@@ -71,6 +87,9 @@ function run(args: string[]) {
   throw new Error([
     "Expected one of",
     "source-status",
+    "retire-hub HOME NEW_PRIVATE_CHECKPOINT_DIR HOLD_ID",
+    "retirement-receipt HOME HOLD_ID",
+    "restore-source HOME BACKUP_DIR --sha256 HEX HOLD_ID WORKSTREAMS_DB < RECEIPT",
     "install-workstreams HOME INDEX --sha256 HEX PAIR --sha256 HEX",
     "directory-copy PAIR --sha256 HEX NEW_DIR",
     "offer-source HOME BACKUP_DIR --sha256 HEX HOLD_ID PAIR --sha256 HEX",
@@ -87,7 +106,7 @@ function run(args: string[]) {
 }
 
 try {
-  console.log(JSON.stringify(run(process.argv.slice(2))));
+  console.log(JSON.stringify(await run(process.argv.slice(2))));
 } catch (error) {
   console.error(error instanceof Error ? error.message : "Generation failed");
   process.exitCode = 2;

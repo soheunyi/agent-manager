@@ -857,6 +857,10 @@ export class PeerMailboxStore {
         heldRow = heldRows[0]!;
       }
 
+      if (heldRow.to_agent_id.startsWith("retired:") &&
+          this.db.prepare("SELECT 1 FROM main.sqlite_schema WHERE name='retired_peer_routes'").get() &&
+          this.db.prepare("SELECT 1 FROM main.retired_peer_routes WHERE exchange=?").get(heldRow.id))
+        throw new RegistryError(409, "This route was retired. Review the history before sending a new message.");
       // A pre-pairing hold named a local agent. A later binding cannot
       // establish which enrolled chat was approved at the original send.
       if (this.paired && !heldRow.to_agent_id.startsWith("machine:"))
