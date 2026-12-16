@@ -340,7 +340,15 @@ export function workerNameForLabel(label: string, paneId: string): string {
   return `wrk-${slug}-${paneSlug}`.slice(0, 32);
 }
 
+/** Server-only hooks. Never copied out of a request or into the volatile queue. */
+export interface LocalStart {
+  check(): void;
+  prompt(agent: string | null, session: string | null, pane: string, provider: WorkerKind, text: string,
+    send: (message: string) => Promise<void>): Promise<void>;
+}
+
 export interface DispatchRunInput {
+  local?: LocalStart;
   workstreamId: string;
   workspaceId?: string | null;
   workspaceName?: string | null;

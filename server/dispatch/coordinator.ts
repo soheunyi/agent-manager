@@ -277,11 +277,13 @@ export class DispatchCoordinator {
       workspaceId?: string | null;
       workspaceName?: string | null;
       cwd?: string | null;
+      local?: DispatchRunInput["local"];
       rawSlots: readonly DispatchSlot[];
       request: DispatchRequest;
       now: number;
     },
   ): Promise<{ paneId: string; agentId: string | null }> {
+    ctx.local?.check();
     if (decision.action === "reuse-chat") {
       const raw = slotForPane(ctx.rawSlots, decision.pane);
       const rawId = raw ? slotIdentity(raw) : null;
@@ -329,6 +331,7 @@ export class DispatchCoordinator {
         throw err;
       }
 
+      ctx.local?.check();
       await this.executor.assign({
         paneId: decision.pane,
         agentId: raw?.agentId ?? null,
@@ -343,7 +346,10 @@ export class DispatchCoordinator {
       });
 
       try {
-        await this.executor.prompt(decision.pane, ctx.request.brief.trim());
+        const text = ctx.request.brief.trim();
+        if (ctx.local) await ctx.local.prompt(raw?.agentId ?? null, raw?.sessionId ?? null,
+          decision.pane, decision.kind, text, msg => this.executor.prompt(decision.pane, msg));
+        else await this.executor.prompt(decision.pane, text);
       } catch (err) {
         // Prompt may have timed out after partial delivery; hold pane conservatively.
         recordReuseFailure();
@@ -436,6 +442,7 @@ export class DispatchCoordinator {
         });
       }
 
+      ctx.local?.check();
       started = await this.executor.startInPane({
         paneId,
         name: workerNameForLabel(ctx.request.label, paneId),
@@ -452,6 +459,7 @@ export class DispatchCoordinator {
         provenance: "dispatch",
       });
 
+      ctx.local?.check();
       await this.executor.assign({
         paneId,
         agentId: started?.agentId ?? null,
@@ -471,7 +479,9 @@ export class DispatchCoordinator {
       const promptText = buildDispatchPrompt(ctx.request.brief, decision.handoff);
       // Binding observes the new CLI idle before it receives its first prompt.
       reservedAt = this.executor.now?.() ?? ctx.now;
-      await this.executor.prompt(paneId, promptText);
+      if (ctx.local) await ctx.local.prompt(started?.agentId ?? null, started?.sessionId ?? null,
+        paneId, decision.kind, promptText, msg => this.executor.prompt(paneId, msg));
+      else await this.executor.prompt(paneId, promptText);
       if (started?.agentId) confirm?.(started.agentId);
       started?.onPrompted?.();
     } catch (err) {
@@ -663,6 +673,10 @@ export class DispatchCoordinator {
   async dispatch(input: DispatchRunInput): Promise<DispatchRunResult> {
     return await this.withWorkstreamLock(input.workstreamId, async () => {
       const deferred = new Set<string>();
+      input.local?.check();
+      if (input.local && this.queue.size(input.workstreamId)) {
+        throw new DispatchError(409, "legacy_queue", "reconcile the existing queue before local dispatch");
+      }
       // Drain waiting FIFO items first if capacity/slots became available before handling the new arrival.
       if (this.queue.size(input.workstreamId) > 0) {
         await this.drainUnlocked({
@@ -694,6 +708,9 @@ export class DispatchCoordinator {
         defaults: this.defaults,
       });
 
+      if (input.local && decision.action === "queue") {
+        throw new DispatchError(409, "local_deferred", decision.reason);
+      }
       // The review ledger retries on wake. Keep one queue entry per head and respect older work.
       if (input.request.reviewAuthor && (decision.action === "queue" || waitingAhead)) {
         const why = decision.action === "queue" && decision.reason.startsWith("no idle worker")
@@ -722,6 +739,7 @@ export class DispatchCoordinator {
 
       try {
         const assignment = await this.executeDecision(decision, {
+          local: input.local,
           workstreamId: input.workstreamId,
           workspaceId: input.workspaceId,
           workspaceName: input.workspaceName,
@@ -733,6 +751,7 @@ export class DispatchCoordinator {
         return { status: "dispatched", ...assignment, decision };
       } catch (err) {
         if (err instanceof SharedCapacityUnavailable) {
+          if (input.local) throw err;
           if (input.request.reviewAuthor)
             throw new DispatchError(409, "review_deferred", "review deferred: " + err.message);
           const queued = this.queue.enqueue(input.workstreamId, input.request, input.now, "handoff" in decision ? decision.handoff : undefined);
