@@ -71,7 +71,7 @@ export interface ExecutionStoreOptions {
   hooks?: { beforeCommit?: (operation: string) => void };
 }
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 const MAX_BYTES = 256 * 1024;
 const OPEN_STATES: readonly AttemptState[] = ["queued", "starting", "running", "unknown"];
 
@@ -173,17 +173,22 @@ export class ExecutionStore {
       const ddl = this.db.prepare("SELECT sql FROM sqlite_master WHERE name=? COLLATE NOCASE");
       const table = ddl.get("delivery_claims");
       const index = ddl.get("delivery_active");
-      if (version === 2 ? table?.sql !== CLAIM_TABLE || index?.sql !== CLAIM_INDEX : table || index)
+      if (version >= 2 ? table?.sql !== CLAIM_TABLE || index?.sql !== CLAIM_INDEX : table || index)
         throw new Error("Unsupported execution store version or delivery schema");
+      const assignments = ddl.get("assignments");
+      if (version === 3 ? assignments?.sql !== ASSIGNMENT_SCHEMA : assignments)
+        throw new Error("Unsupported execution store version or assignment schema");
       if (version > 0) this.db.prepare(`SELECT t.task_id, a.attempt_id, r.digest, o.receipt_id
         FROM tasks t JOIN attempts a USING(task_id) JOIN results r USING(attempt_id)
         JOIN outbox o USING(attempt_id) LIMIT 0`).all();
       this.db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;");
-      if (version < 2) this.tx(version === 0 ? "createSchema" : "deliverySchema", () => {
+      // Earlier readers cannot enforce account and assignment generations.
+      const migration = version === 0 ? "createSchema" : version === 1 ? "deliverySchema" : "assignmentSchema";
+      if (version < SCHEMA_VERSION) this.tx(migration, () => {
         if (version === 0) this.db.exec(SCHEMA);
-        this.db.exec(`${CLAIM_TABLE}; ${CLAIM_INDEX}; PRAGMA user_version=2;`);
+        if (version < 2) this.db.exec(`${CLAIM_TABLE}; ${CLAIM_INDEX};`);
+        this.db.exec(`${ASSIGNMENT_SCHEMA}; PRAGMA user_version=${SCHEMA_VERSION};`);
       });
-      this.tx("assignmentSchema", () => this.db.exec(ASSIGNMENT_SCHEMA));
       this.recovered = this.recover();
     } catch (error) {
       try { this.db.close(); } catch { /* keep the original error */ }
@@ -629,10 +634,8 @@ const CLAIM_INDEX = `CREATE UNIQUE INDEX delivery_active ON delivery_claims(rece
 
 // Only placement metadata. The state transition on attempts remains the
 // sole start record. Both writes commit together before a task prompt.
-const ASSIGNMENT_SCHEMA = `
-CREATE TABLE IF NOT EXISTS assignments(
+const ASSIGNMENT_SCHEMA = `CREATE TABLE assignments(
   generation INTEGER PRIMARY KEY AUTOINCREMENT,
   attempt_id TEXT NOT NULL UNIQUE REFERENCES attempts(attempt_id),
   machine TEXT NOT NULL, pane TEXT NOT NULL, provider TEXT NOT NULL, account_key TEXT
-);
-`;
+)`;

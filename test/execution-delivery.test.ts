@@ -151,7 +151,7 @@ it("preserves earlier pending receipts when opening a pre-delivery store", () =>
   const receipt = complete(db);
   close(db);
   const old = new DatabaseSync(file);
-  try { old.exec("DROP TABLE delivery_claims; PRAGMA user_version=1"); } finally { old.close(); }
+  try { old.exec("DROP TABLE assignments; DROP TABLE delivery_claims; PRAGMA user_version=1"); } finally { old.close(); }
   const next = open({ deliveryTarget: undefined });
   expect(next.pendingReceipts()).toEqual([receipt]);
   expect(next.claimReceipt(receipt.receiptId, target).kind).toBe("unavailable");
@@ -222,7 +222,7 @@ it("atomically upgrades v1 and refuses foreign claim tables or missing indexes",
     try { handle.exec(query); return handle.prepare("PRAGMA user_version").get()?.user_version; }
     finally { handle.close(); }
   };
-  sql("DROP TABLE delivery_claims; PRAGMA user_version=1");
+  sql("DROP TABLE assignments; DROP TABLE delivery_claims; PRAGMA user_version=1");
   expect(() => open({ hooks: { beforeCommit(op) { if (op === "deliverySchema") throw Error("interrupted"); } } }))
     .toThrow("interrupted");
   expect(sql("CREATE TABLE delivery_claims(x)")).toBe(1);
@@ -231,7 +231,7 @@ it("atomically upgrades v1 and refuses foreign claim tables or missing indexes",
   const restored = open();
   expect(restored.pendingReceipts()).toEqual([receipt]);
   close(restored);
-  expect(sql("DROP INDEX delivery_active")).toBe(2);
+  expect(sql("DROP INDEX delivery_active")).toBe(3);
   expect(() => open()).toThrow(/delivery schema/);
   sql("DROP TABLE delivery_claims; CREATE TABLE delivery_claims(x)");
   expect(() => open()).toThrow(/delivery schema/);

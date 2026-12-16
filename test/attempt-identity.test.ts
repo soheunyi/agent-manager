@@ -1,3 +1,4 @@
+import { DatabaseSync } from "node:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -115,4 +116,28 @@ it("never accepts a different generation, account, provider, machine or pane on 
   expect(db.recordResult({ attemptId, worker: second, outcome }).kind).toBe("recorded");
   expect(db.pendingReceipts()).toHaveLength(2);
   expect(db.latestAssignment(worker.worker)?.attemptId).toBe(attemptId);
+});
+
+it("upgrades v2-shaped rows without fabricating a placement or losing claim records", () => {
+  const t = db.submitTask({ workstream: owner.workstream, scope: owner.scope, idempotencyKey: "before", payload: "legacy" });
+  const a = db.queueAttempt({ taskId: t.task.taskId, attemptKey: "first" });
+  if (a.kind !== "queued") throw Error("not queued");
+  const id = a.attempt.attemptId;
+  db.beginStart({ attemptId: id, worker });
+  const r = db.recordResult({ attemptId: id, worker, outcome });
+  if (r.kind !== "recorded") throw Error("no result");
+  const claim = db.claimReceipt(r.receipt.receiptId, owner);
+  if (claim.kind !== "claimed") throw Error("no claim");
+  db.close();
+  const old = new DatabaseSync(join(dir, "profile.db"));
+  try { old.exec("DROP TABLE assignments; PRAGMA user_version=2"); } finally { old.close(); }
+  failure = "assignmentSchema";
+  expect(() => open()).toThrow("injected");
+  failure = "";
+  db = open();
+  expect(db.getAttempt(id)?.worker).toEqual(worker);
+  expect(db.latestAssignment(worker.worker)).toBeNull();
+  expect(db.unknownDeliveries()).toMatchObject([{ claimId: claim.claim.claimId }]);
+  expect(db.pendingReceipts()).toEqual([]);
+  expect(start(queue("new")).assignment?.generation).toBe(1);
 });
