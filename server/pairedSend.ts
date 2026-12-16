@@ -13,13 +13,14 @@ export type MountedMailbox = { graph: DatabaseSync; mailbox: PeerMailboxStore; r
 // Called only on the authenticated desktop route. The shared desktop
 // bearer does not cryptographically distinguish local callers.
 export function sendPaired(
-  { graph, mailbox, relay }: MountedMailbox,
+  mounted: MountedMailbox,
   ctx: ActionContext,
   body: Partial<PeerSendRequest>,
   codexState?: string,
 ): PeerSendResponse {
   if (body.wake !== undefined && typeof body.wake !== "boolean") throw new RegistryError(400, "wake must be a boolean");
-  const { senderRef, requestedFromIdea, toNodeId, text, noReply } = peerFields(body);
+  const fields = peerFields(body);
+  const { senderRef } = fields;
   // Fresh agent-created threads are intentionally absent from the desktop
   // list. Verify this one by native ID without adding it to the local graph.
   const native = /^codex-(?:thread|app):([a-zA-Z0-9_-]{1,120})$/.exec(senderRef)?.[1];
@@ -58,6 +59,17 @@ export function sendPaired(
     /* unavailable state cannot prove presence */
   }
   if (!verified) throw new RegistryError(409, "Could not verify the local Codex relay thread");
+  return writePaired(mounted, fields, body, () => mounted.relay.localSender(pane), ctx.now);
+}
+
+// Server-side resolvers run only under the exchange writer lock.
+export function writePaired(
+  { graph, mailbox, relay }: MountedMailbox,
+  { requestedFromIdea, toNodeId, text, noReply }: ReturnType<typeof peerFields>,
+  body: Partial<PeerSendRequest>,
+  sender: () => { idea: string; id: string },
+  now: () => number,
+): PeerSendResponse {
   const registry = {
     getIdea: (id: string) => graph.prepare("SELECT * FROM main.ideas WHERE id=?").get(id) as IdeaRow | undefined,
     getWorkstream: (id: string) =>
@@ -65,7 +77,7 @@ export function sendPaired(
     ideaLinks: new IdeaLinkStore(graph),
   };
   const resolve = () => {
-    const { idea, id } = relay.localSender(pane);
+    const { idea, id } = sender();
     const source = registry.getIdea(idea);
     if (!source || (requestedFromIdea && requestedFromIdea !== idea))
       throw new RegistryError(403, "Sender idea mismatch");
@@ -87,7 +99,7 @@ export function sendPaired(
       text,
       noReply,
       deliveryMode: "inbox_queued" as const,
-      createdAt: ctx.now(),
+      createdAt: now(),
     };
   };
   if (!body.wake) {

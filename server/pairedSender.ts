@@ -10,11 +10,11 @@ import { RegistryError } from "./registry.ts";
 
 const denied = () => new RegistryError(409, "Expected a confirmed, current hub Codex handoff on a user-linked idea");
 
-export function acceptedSender(db: DatabaseSync, chat: RelayChat, local?: string) {
+export function acceptedSender(db: DatabaseSync, chat: RelayChat, local?: string, machine: "hub" | "laptop" = "hub") {
   if (
     !db.isTransaction ||
     !local ||
-    chat.machine !== "hub" ||
+    chat.machine !== machine ||
     !chat.pane.startsWith("codex-app:") ||
     !relayChatPane.test(chat.pane) ||
     chat.binding.startsWith("initial-") ||
@@ -38,18 +38,18 @@ export function acceptedSender(db: DatabaseSync, chat: RelayChat, local?: string
     JOIN main.ideas i ON i.id=l.idea_id AND i.pending IS NOT 'new'
     JOIN main.workstream_threads w ON w.agent_id=a.id AND w.workstream_id=i.workstream_id
     JOIN main.workstreams ws ON ws.id=w.workstream_id
-    WHERE o.worktree=? AND o.idea=? AND d.machine='hub' AND t.id=? AND t.state='accepted'
-      AND t.source='laptop' AND t.generation<o.generation AND start.machine='laptop'
+    WHERE o.worktree=? AND o.idea=? AND d.machine=? AND t.id=? AND t.state='accepted'
+      AND t.source=? AND t.generation<o.generation AND start.machine='laptop'
       AND a.source='codex-app' AND a.ended_at IS NULL AND a.session_unknown=0
       AND a.role NOT IN ('coordinator','executor','reviewer') AND a.parent_id IS NULL
       AND NOT EXISTS (SELECT 1 FROM main.workstreams WHERE main_agent_id=a.id OR coordinator_id=a.id)
       AND NOT EXISTS (SELECT 1 FROM main.dispatch_workers WHERE agent_id=a.id AND closed_at IS NULL)
       AND NOT EXISTS (SELECT 1 FROM main.agent_ideas x WHERE x.idea_id=o.idea AND x.by='user' AND x.agent_id<>a.id)
-      AND NOT EXISTS (SELECT 1 FROM (${pausedChats(db, "peer_owners")}) WHERE machine='hub' AND pane=?)
+      AND NOT EXISTS (SELECT 1 FROM (${pausedChats(db, "peer_owners")}) WHERE machine=d.machine AND pane=?)
       AND NOT EXISTS (SELECT 1 FROM peer_owners.transfers later WHERE later.worktree=t.worktree
         AND later.generation>t.generation AND later.state<>'cancelled')`,
     )
-    .get(chat.pane, chat.worktree, chat.idea, chat.binding, chat.pane);
+    .get(chat.pane, chat.worktree, chat.idea, machine, chat.binding, machine === "hub" ? "laptop" : "hub", chat.pane);
   if (
     typeof row?.digest !== "string" ||
     typeof row.received !== "number" ||
@@ -58,7 +58,26 @@ export function acceptedSender(db: DatabaseSync, chat: RelayChat, local?: string
   )
     throw denied();
 
-  const id = currentDirectoryAgent(db, "hub", chat.pane, "peer_devices");
+  // Return only from the most recent accepted, confirmed hub handoff
+  // on this worktree. Cancellations may advance the counter in between.
+  if (
+    machine === "laptop" &&
+    !db
+      .prepare(
+        `SELECT 1 FROM peer_owners.transfers back
+    JOIN peer_owners.transfers prior ON prior.worktree=back.worktree AND prior.generation=(
+      SELECT max(generation) FROM peer_owners.transfers
+      WHERE worktree=back.worktree AND generation<back.generation AND state='accepted')
+    JOIN peer_owners.relay_chat_links link ON link.binding=prior.id AND link.worktree=prior.worktree
+    JOIN peer_owners.relay_checkpoints cp ON cp.transfer_id=prior.id AND cp.confirmed_at>0 AND cp.challenge IS NOT NULL
+    JOIN peer_owners.relay_confirmation_devices pin ON pin.transfer_id=prior.id
+    WHERE back.id=? AND prior.destination='hub' AND prior.source='laptop'
+      AND link.machine='hub' AND link.idea=? AND link.pane GLOB 'codex-app:*'`,
+      )
+      .get(chat.binding, chat.idea)
+  )
+    throw denied();
+  const id = currentDirectoryAgent(db, machine, chat.pane, "peer_devices");
   if (
     !id ||
     !JSON.parse(String(row.agents))
@@ -70,20 +89,22 @@ export function acceptedSender(db: DatabaseSync, chat: RelayChat, local?: string
   )
     throw denied();
 
-  const key = machineKey("hub", chat.pane);
+  if (machine === "laptop" && db.prepare("SELECT 1 FROM main.hub_origin_agents WHERE agent_id=?").get(id))
+    throw denied();
+  const key = machineKey(machine, chat.pane);
   if (!db.prepare("SELECT 1 FROM main.agents WHERE id=?").get(id)) {
     db.prepare(
       `INSERT INTO main.agents(id,machine,source,kind,product,external_id,created_at,last_seen_at)
       SELECT id,machine,source,kind,product,external_id,created_at,last_seen_at
       FROM peer_devices.directory_agents WHERE id=?`,
     ).run(id);
-    db.prepare("INSERT INTO main.hub_agent_keys VALUES(?,'hub',?,?)").run(id, chat.pane, key);
+    db.prepare("INSERT INTO main.hub_agent_keys VALUES(?,?,?,?)").run(id, machine, chat.pane, key);
   }
   if (
     !db
       .prepare(
         `SELECT 1 FROM main.agents a JOIN main.hub_agent_keys k ON k.agent_id=a.id
-      WHERE a.id=? AND a.machine='hub' AND k.machine=a.machine AND k.global_key=? AND k.local_key=?
+      WHERE a.id=? AND a.machine=? AND k.machine=a.machine AND k.global_key=? AND k.local_key=?
       AND a.source='codex-app' AND a.kind='codex' AND a.source||':'||a.external_id=k.local_key
       AND a.role='unassigned' AND a.parent_id IS NULL AND a.ended_at IS NULL AND a.session_unknown=0
       AND a.agent_session IS NULL AND a.pane_id IS NULL
@@ -92,7 +113,7 @@ export function acceptedSender(db: DatabaseSync, chat: RelayChat, local?: string
       AND NOT EXISTS (SELECT 1 FROM main.agent_ideas WHERE agent_id=a.id)
       AND NOT EXISTS (SELECT 1 FROM main.dispatch_workers WHERE agent_id=a.id AND closed_at IS NULL)`,
       )
-      .get(id, key, chat.pane)
+      .get(id, machine, key, chat.pane)
   )
     throw denied();
   return id;

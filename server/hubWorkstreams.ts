@@ -25,6 +25,7 @@ import { checkActiveDecision } from "./registryTransfer.ts";
 import { lockProfile } from "./registryWriter.ts";
 import { PeerMailboxStore, setupPeerRelayDelivery } from "./peerMailbox.ts";
 import { checkPairedBindings, createPairedHistory } from "./pairedPeerHistory.ts";
+import { returnedPeer } from "./returnedPeer.ts";
 import { HubPeerRelay } from "./hubPeerRelay.ts";
 import type { HubStore } from "./hubStore.ts";
 
@@ -234,17 +235,20 @@ export function openWorkstreams(profile: DatabaseSync, local: DatabaseSync, stor
     local.exec(
       "CREATE TEMP TRIGGER paired_only BEFORE INSERT ON main.workstreams BEGIN SELECT RAISE(ABORT,'Use the paired workstream registry'); END",
     );
-    const relay = new HubPeerRelay(graph, owners, devices, process.env.AM_HUB_LOCAL_ENROLLMENT);
+    const pin = process.env.AM_HUB_RETURN_ENROLLMENT;
+    const relay = new HubPeerRelay(graph, owners, devices, process.env.AM_HUB_LOCAL_ENROLLMENT, pin);
     checkInstance(profile, file);
-    store.peerRelay = relay;
     const mailbox = new PeerMailboxStore(graph);
     mailbox.relay = relay;
+    if (pin !== undefined) store.returnedPeer = returnedPeer({graph, mailbox, relay}, pin);
+    store.peerRelay = relay;
     return {
       graph,
       mailbox,
       relay,
       close() {
         store.peerRelay = undefined;
+        store.returnedPeer = undefined;
         graph.close();
         local.exec("DROP TRIGGER temp.paired_only");
       },
