@@ -565,4 +565,127 @@ describe("aggregateTransitionMetrics (offline synthetic fixtures)", () => {
     expect(report.byRole.coordinator.tokens.uncached.status).toBe("unknown");
     expect(report.diagnostics.unknownRoleEvents).toBe(1);
   });
+
+  it("uses common workstream unique ordinary attempts for Idea wakes per 100 (100 worker attempts + 20 Idea wakes = 20 per 100)", () => {
+    const events: TransitionEvent[] = [];
+    for (let i = 1; i <= 100; i += 1) {
+      events.push({
+        kind: "attempt",
+        attemptId: `worker-att-${i}`,
+        attemptKind: "ordinary",
+        role: "worker",
+        provider: "codex",
+      });
+    }
+    for (let i = 1; i <= 20; i += 1) {
+      events.push({
+        kind: "wake_request",
+        wakeId: `idea-wake-${i}`,
+        role: "idea",
+        provider: "codex",
+      });
+    }
+
+    const report = aggregateTransitionMetrics(events);
+
+    expect(report.totals.uniqueOrdinaryAttempts).toBe(100);
+    expect(report.byRole.worker.uniqueOrdinaryAttempts).toBe(100);
+    expect(report.byRole.idea.uniqueOrdinaryAttempts).toBe(0);
+    expect(report.byRole.idea.workstreamDenominatorAttempts).toBe(100);
+    expect(report.byRole.idea.wakeRequests).toBe(20);
+    expect(report.byRole.idea.wakeRequestsPer100WorkstreamAttempts).toBe(20);
+    expect(report.byRole.idea.workstreamRates.wakeRequests).toEqual({
+      status: "observed",
+      count: 20,
+      per100WorkstreamAttempts: 20,
+    });
+    // Worker had observed events (100 attempts) and 0 wake requests -> zero_observed (0), not no_coverage.
+    expect(report.byRole.worker.observationCoverage).toBe("observed");
+    expect(report.byRole.worker.workstreamRates.wakeRequests).toEqual({
+      status: "zero_observed",
+      count: 0,
+      per100WorkstreamAttempts: 0,
+    });
+    // Coordinator and main had no events and no observation_coverage -> no_coverage (null).
+    expect(report.byRole.coordinator.observationCoverage).toBe("no_coverage");
+    expect(report.byRole.coordinator.workstreamRates.wakeRequests).toEqual({
+      status: "no_coverage",
+      count: 0,
+      per100WorkstreamAttempts: null,
+    });
+    expect(report.byRole.main.observationCoverage).toBe("no_coverage");
+    expect(report.byRole.main.wakeRequestsPer100WorkstreamAttempts).toBeNull();
+  });
+
+  it("distinguishes explicit zero_observed coverage from no_coverage per role and channel", () => {
+    const events: TransitionEvent[] = [
+      { kind: "attempt", attemptId: "w-1", attemptKind: "ordinary", role: "worker", provider: "codex" },
+      { kind: "attempt", attemptId: "w-2", attemptKind: "ordinary", role: "worker", provider: "codex" },
+      { kind: "observation_coverage", role: "coordinator", covered: true },
+      { kind: "observation_coverage", role: "main", channels: ["wake_request"], covered: true },
+      { kind: "observation_coverage", role: "idea", covered: false },
+    ];
+
+    const report = aggregateTransitionMetrics(events);
+
+    expect(report.byRole.coordinator.observationCoverage).toBe("zero_observed");
+    expect(report.byRole.coordinator.workstreamRates.wakeRequests).toEqual({
+      status: "zero_observed",
+      count: 0,
+      per100WorkstreamAttempts: 0,
+    });
+    expect(report.byRole.main.observationCoverage).toBe("zero_observed");
+    expect(report.byRole.main.workstreamRates.wakeRequests).toEqual({
+      status: "zero_observed",
+      count: 0,
+      per100WorkstreamAttempts: 0,
+    });
+    expect(report.byRole.main.workstreamRates.uiExposures).toEqual({
+      status: "no_coverage",
+      count: 0,
+      per100WorkstreamAttempts: null,
+    });
+    expect(report.byRole.idea.observationCoverage).toBe("no_coverage");
+    expect(report.byRole.idea.wakeRequestsPer100WorkstreamAttempts).toBeNull();
+  });
+
+  it("marks conflicting token evidence unknown without summing or silently preferring", () => {
+    const conflictOnly: TransitionEvent[] = [
+      // Conflict 1: two wake_tokens records for same wakeId disagree.
+      { kind: "wake_confirmed", wakeId: "wc-1", role: "coordinator", provider: "claude" },
+      { kind: "wake_tokens", wakeId: "wc-1", tokens: { attributedTokens: 500, cachedTokens: 300, uncachedTokens: 200 } },
+      { kind: "wake_tokens", wakeId: "wc-1", tokens: { attributedTokens: 900, cachedTokens: 500, uncachedTokens: 400 } },
+      // Conflict 2: inline tokens on wake_confirmed disagree with turn_confirmed.
+      { kind: "wake_confirmed", wakeId: "wc-2", role: "coordinator", provider: "claude", tokens: { attributedTokens: 400 } },
+      { kind: "turn_confirmed", turnId: "tc-2", wakeId: "wc-2", role: "coordinator", provider: "claude", tokens: { attributedTokens: 600 } },
+      // Conflict 3: single record internally inconsistent (cached + uncached > attributed).
+      { kind: "wake_confirmed", wakeId: "wc-3", role: "coordinator", provider: "claude" },
+      { kind: "wake_tokens", wakeId: "wc-3", tokens: { attributedTokens: 100, cachedTokens: 80, uncachedTokens: 50 } },
+      // Conflict 4: wake_tokens metadata role disagrees with confirmed wake role.
+      { kind: "wake_confirmed", wakeId: "wc-4", role: "coordinator", provider: "claude" },
+      { kind: "wake_tokens", wakeId: "wc-4", role: "idea", provider: "claude", tokens: { attributedTokens: 250, cachedTokens: 100, uncachedTokens: 150 } },
+    ];
+
+    const onlyConflictsReport = aggregateTransitionMetrics(conflictOnly);
+    expect(onlyConflictsReport.diagnostics.conflictingTokenEvents).toBe(4);
+    expect(onlyConflictsReport.byRole.coordinator.tokens).toMatchObject({
+      confirmedWakes: 4,
+      attributed: { status: "unknown", totalTokens: null, perConfirmedWake: null, coveredConfirmedWakes: 0, unknownConfirmedWakes: 4 },
+      cached: { status: "unknown", totalTokens: null, perConfirmedWake: null, coveredConfirmedWakes: 0, unknownConfirmedWakes: 4 },
+      uncached: { status: "unknown", totalTokens: null, perConfirmedWake: null, coveredConfirmedWakes: 0, unknownConfirmedWakes: 4 },
+    });
+
+    // Adding one clean wake preserves only the non-conflicting wake in covered counts and totals.
+    const withClean = aggregateTransitionMetrics([
+      ...conflictOnly,
+      { kind: "wake_confirmed", wakeId: "w-clean", role: "coordinator", provider: "claude" },
+      { kind: "wake_tokens", wakeId: "w-clean", tokens: { attributedTokens: 200, cachedTokens: 120, uncachedTokens: 80 } },
+    ]);
+    expect(withClean.byRole.coordinator.tokens).toMatchObject({
+      confirmedWakes: 5,
+      attributed: { status: "known", totalTokens: 200, perConfirmedWake: 200, coveredConfirmedWakes: 1, unknownConfirmedWakes: 4 },
+      cached: { status: "known", totalTokens: 120, perConfirmedWake: 120, coveredConfirmedWakes: 1, unknownConfirmedWakes: 4 },
+      uncached: { status: "known", totalTokens: 80, perConfirmedWake: 80, coveredConfirmedWakes: 1, unknownConfirmedWakes: 4 },
+    });
+  });
 });
