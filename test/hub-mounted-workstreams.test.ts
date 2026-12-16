@@ -41,7 +41,7 @@ const hash = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex")
 const config = (home: string) => join(home, ".config", "agent-manager");
 const use = (home: string) => vi.stubEnv("HOME", home);
 
-async function fixture() {
+async function fixture(withRelay = true) {
   const root = mkdtempSync(join(tmpdir(), "am-mounted-"));
   const path = (s: string) => join(root, s);
   cleanup.push(() => rmSync(root, { recursive: true, force: true }));
@@ -96,7 +96,7 @@ async function fixture() {
   store.enroll("laptop");
   const token = store.enroll("hub");
   store.grant(phone.credential.id, "laptop");
-  new HubPeerRelay(local.getDatabase(), owners, devices);
+  if (withRelay) new HubPeerRelay(local.getDatabase(), owners, devices);
   store.close();
   local.close();
   const reservation = hubDecision(home, "reserve", offer, index);
@@ -167,6 +167,7 @@ async function fixture() {
   };
   return {
     source,
+    saved,
     home,
     graph,
     devices,
@@ -189,6 +190,94 @@ async function fixture() {
 describe.skipIf(!DatabaseSync.prototype.serialize || !DatabaseSync.prototype.deserialize)(
   "paired workstream profile",
   () => {
+    it("installs and recovers a standalone profile without a local delivery table", async () => {
+      const w = await fixture(false);
+      w.activate();
+      w.install();
+      const session = w.open();
+      try {
+        expect(
+          session.local.getDatabase().prepare("SELECT 1 FROM sqlite_schema WHERE name='relay_peer_delivery'").get(),
+        ).toBeUndefined();
+        session.post();
+      } finally {
+        session.close();
+      }
+      const receipt = await checkpointHub(w.home, w.path("fresh"));
+      const recovered = recoverHub(receipt.directory, receipt.sha256, w.path("copy"));
+      expect(recovered.files).toHaveLength(4);
+      const mounted = new DatabaseSync(join(recovered.directory, "workstreams.db"), { readOnly: true });
+      try {
+        expect(mounted.prepare("SELECT count(*) n FROM relay_peer_delivery").get()?.n).toBe(1);
+      } finally {
+        mounted.close();
+      }
+    });
+
+    it("refuses suspending a mounted destination as a source", async () => {
+      const w = await fixture();
+      w.activate();
+      const binding = w.install();
+      const args = [w.home, w.saved.backupDir, w.saved.sha256] as const;
+      expect(() => sourceHold(...args)).toThrow(/paired hub/);
+      expect(() => transferSource(...args, binding.transfer, { op: "offer", pair: w.pair })).toThrow(/paired hub/);
+      expect(w.install()).toEqual(binding);
+    });
+
+    it("refuses an unbound workstream folder and a fourth file added to a v1 checkpoint", async () => {
+      const w = await fixture();
+      const receipt = await checkpointHub(w.home, w.path("prior"));
+      expect(receipt.files).toHaveLength(3);
+      copyFileSync(w.original, join(receipt.directory, "workstreams.db"));
+      expect(() => recoverHub(receipt.directory, receipt.sha256, w.path("invalid"))).toThrow();
+      expect(existsSync(w.path("invalid"))).toBe(false);
+      mkdirSync(join(config(w.home), "hub", "workstreams"), { mode: 0o700 });
+      await expect(checkpointHub(w.home, w.path("blocked"))).rejects.toThrow(/Unbound/);
+      expect(existsSync(w.path("blocked"))).toBe(false);
+    });
+
+    it.each(["devices", "decisions", "graph", "startup"])("recovers spilled rollback pages for %s", async (which) => {
+      const w = await fixture();
+      w.activate();
+      const binding = w.install();
+      const file =
+        which === "devices" ? w.devices : which === "graph" ? w.graph : join(config(w.home), "writer", "decisions.db");
+      const child = spawnSync(
+        process.execPath,
+        [
+          "--input-type=module",
+          "-e",
+          `
+        import { DatabaseSync } from "node:sqlite";
+        const db = new DatabaseSync(process.argv[1]);
+        db.exec("PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA cache_size=2; PRAGMA cache_spill=ON; BEGIN IMMEDIATE; PRAGMA user_version=12345; CREATE TABLE lost_change AS SELECT randomblob(2097152) AS body");
+        process.kill(process.pid,"SIGKILL");
+      `,
+          file,
+        ],
+        { env: { HOME: w.home, PATH: w.home }, encoding: "utf8", timeout: 5000 },
+      );
+      expect(child.signal, child.stderr).toBe("SIGKILL");
+      expect(readFileSync(file + "-journal").length).toBeGreaterThan(512);
+      const before = new DatabaseSync(file, { readOnly: true });
+      try {
+        expect(() => before.prepare("SELECT count(*) FROM sqlite_schema").get()).toThrow(/readonly/i);
+      } finally {
+        before.close();
+      }
+      if (which === "startup") {
+        const s = w.open();
+        s.close();
+      } else expect(w.install()).toEqual(binding);
+      const after = new DatabaseSync(file, { readOnly: true });
+      try {
+        expect(after.prepare("SELECT 1 FROM sqlite_schema WHERE name='lost_change'").get()).toBeUndefined();
+        expect(after.prepare("PRAGMA user_version").get()?.user_version).not.toBe(12345);
+      } finally {
+        after.close();
+      }
+    });
+
     it("uses the activated graph for authenticated device mail and recovers all four stores without duplicate pickup", async () => {
       const w = await fixture();
       w.activate();

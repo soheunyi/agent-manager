@@ -90,7 +90,7 @@ function checkFiles(dir: string, names: Files) {
     throw new Error("Incomplete or unexpected hub checkpoint files");
 }
 
-function inspect(db: DatabaseSync, name: (typeof extended)[number]) {
+function inspect(db: DatabaseSync, name: (typeof extended)[number], paired: boolean) {
   if (
     db.prepare("PRAGMA integrity_check").get()?.integrity_check !== "ok" ||
     db.prepare("PRAGMA foreign_key_check").get()
@@ -99,6 +99,12 @@ function inspect(db: DatabaseSync, name: (typeof extended)[number]) {
   if (name === "registry.db") {
     checkLocalStartup(db);
     verifyRegistryCore(db);
+    // A mounted graph owns the only delivery queue. A new local registry
+    // may never have been a peer store. A missing queue on v1 still fails.
+    if (paired) {
+      standalone(db);
+      if (!db.prepare("SELECT 1 FROM main.sqlite_schema WHERE name='relay_peer_delivery'").get()) return;
+    }
     db.prepare("SELECT id,device_digest FROM relay_peer_delivery LIMIT 0").all();
     if (
       db
@@ -181,8 +187,7 @@ function inspectImage(file: string, name: (typeof extended)[number], paired: boo
     db.exec("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON");
     if (db.prepare("PRAGMA journal_mode").get()?.journal_mode !== "delete")
       throw new Error("Expected a standalone recovery image");
-    if (paired && name === "registry.db") standalone(db);
-    const binding = inspect(db, name);
+    const binding = inspect(db, name, paired);
     if (name === graphName) checkGraphLinks(db, join(dirname(file), "relay-owners.db"));
     return binding;
   } finally {
@@ -242,11 +247,10 @@ export async function checkpointHub(home: string, destination: string) {
     const paths = names.map((name) => (name === graphName ? graph : join(name === "registry.db" ? config : hub, name)));
     for (const file of paths) locks.push(reserve(file));
     for (const [i, name] of names.entries()) {
-      const actual = inspect(locks[i]!.db, name);
+      const actual = inspect(locks[i]!.db, name, !!expected);
       if (name === "devices.db" || name === graphName) matchBinding(expected, actual);
     }
     if (expected) {
-      standalone(locks[0]!.db);
       checkInstance(db, graph);
     }
     const out = output(destination, config);

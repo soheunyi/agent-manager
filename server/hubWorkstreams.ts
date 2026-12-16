@@ -119,7 +119,7 @@ export function checkGraphLinks(graph: DatabaseSync, owners: string) {
 export function standalone(db: DatabaseSync) {
   if (
     db.prepare("SELECT 1 FROM workstreams").get() ||
-    db.prepare("SELECT 1 FROM relay_peer_delivery").get() ||
+    (present(db, "relay_peer_delivery") && db.prepare("SELECT 1 FROM relay_peer_delivery").get()) ||
     db.prepare("SELECT 1 FROM peer_exchanges").get()
   )
     throw new Error("Hub has independent workstream state");
@@ -174,8 +174,22 @@ export function checkInstance(profile: DatabaseSync, file: string) {
     throw new Error("Replaced workstream database or ledger");
 }
 
+// A hot rollback journal must be processed by SQLite on a writable handle.
+// Run only under the profile reservation, after checking the file and its
+// sidecars. Leave cold journals alone and keep validation itself read-only.
+function recoverJournal(file: string) {
+  if (!lstatSync(file + "-journal", { throwIfNoEntry: false })) return;
+  const recovery = new DatabaseSync(url(file, "mode=rw"));
+  try {
+    recovery.exec("PRAGMA trusted_schema=OFF; BEGIN IMMEDIATE; ROLLBACK");
+  } finally {
+    recovery.close();
+  }
+}
+
 function read<T>(file: string, fn: (db: DatabaseSync) => T) {
   privateFile(file);
+  recoverJournal(file);
   const db = new DatabaseSync(url(file, "mode=ro"), { readOnly: true });
   try {
     db.exec("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON");
@@ -303,15 +317,7 @@ export function installWorkstreams(home: string, index: Generation, pair: Genera
     const original = privateFile(staged);
     if (lstatSync(staged + "-wal", { throwIfNoEntry: false }) || lstatSync(staged + "-shm", { throwIfNoEntry: false }))
       throw new Error("Unexpected workstream journal");
-    if (lstatSync(staged + "-journal", { throwIfNoEntry: false })) {
-      // Allow SQLite to resolve its own interrupted installation.
-      const recovery = new DatabaseSync(url(staged, "mode=rw"));
-      try {
-        recovery.exec("PRAGMA trusted_schema=OFF; BEGIN IMMEDIATE; ROLLBACK");
-      } finally {
-        recovery.close();
-      }
-    }
+    recoverJournal(staged);
     if (
       device.dev !== original.dev ||
       device.dev !== checked(writer, true).dev ||
