@@ -79,7 +79,7 @@ function resolvePlace(ctx: ActionContext, actor: AgentView): Place {
   return place;
 }
 
-function toMessageView(m: MessageRow): MessageView {
+export function toMessageView(m: MessageRow): MessageView {
   return {
     id: m.id,
     fromAgentId: m.from_agent_id,
@@ -196,8 +196,8 @@ function revalidateSender(ctx: ActionContext, actor: AgentView, requestedFromIde
  * Revalidates that `fromNodeId` and `toNodeId` are currently connected by a canonical parent-child edge
  * or a live user-approved same-workstream collab link.
  */
-function revalidateEdge(
-  ctx: ActionContext,
+export function revalidateEdge(
+  ctx: {registry: Pick<ActionContext["registry"], "getIdea" | "getWorkstream" | "ideaLinks">},
   wsId: string,
   fromNodeId: string,
   fromIdea: IdeaRow | null,
@@ -391,7 +391,7 @@ interface ParsedPeerSendCommon {
   allowPaneMailbox: boolean;
 }
 
-function parseAndValidatePeerSend(ctx: ActionContext, body: Partial<PeerSendRequest>): ParsedPeerSendCommon {
+export function peerFields(body: Partial<PeerSendRequest>) {
   if (body.noReply !== undefined && typeof body.noReply !== "boolean") {
     throw new RegistryError(400, "noReply must be a boolean");
   }
@@ -435,6 +435,11 @@ function parseAndValidatePeerSend(ctx: ActionContext, body: Partial<PeerSendRequ
     throw new RegistryError(400, `text must be 1 to ${MAX_MESSAGE} characters`);
   }
 
+  return { senderRef, requestedFromIdea, toNodeId, text, noReply, allowPaneMailbox };
+}
+
+function parseAndValidatePeerSend(ctx: ActionContext, body: Partial<PeerSendRequest>): ParsedPeerSendCommon {
+  const { senderRef, requestedFromIdea, toNodeId, text, noReply, allowPaneMailbox } = peerFields(body);
   const actor = needActor(ctx, senderRef);
   const sender = revalidateSender(ctx, actor, requestedFromIdea);
   if (toNodeId === sender.fromNodeId) {
@@ -460,6 +465,40 @@ function parseAndValidatePeerSend(ctx: ActionContext, body: Partial<PeerSendRequ
   };
 }
 
+export function passiveKey(body: Partial<PeerSendRequest>) {
+  let idempotencyKey: string | null = null;
+  if (body.idempotencyKey !== undefined && body.idempotencyKey !== null) {
+    if (typeof body.idempotencyKey !== "string" || !body.idempotencyKey.trim()) {
+      throw new RegistryError(400, "idempotencyKey must be a non-empty string when supplied");
+    }
+    if (body.idempotencyKey.trim().length > MAX_IDEMPOTENCY_KEY) {
+      throw new RegistryError(400, `idempotencyKey must be at most ${MAX_IDEMPOTENCY_KEY} characters`);
+    }
+    idempotencyKey = body.idempotencyKey.trim();
+  }
+  return idempotencyKey;
+}
+
+export function wakeKeys(body: Partial<PeerSendRequest>) {
+  // Per-send idempotencyKey is mandatory for wake: true (also satisfies M5b's 400 check when omitted).
+  if (typeof body.idempotencyKey !== "string" || !body.idempotencyKey.trim()) {
+    throw new RegistryError(400, "wake: true is not supported without a per-send idempotencyKey");
+  }
+  const idempotencyKey = body.idempotencyKey.trim();
+  if (idempotencyKey.length > MAX_IDEMPOTENCY_KEY) {
+    throw new RegistryError(400, `idempotencyKey must be at most ${MAX_IDEMPOTENCY_KEY} characters`);
+  }
+
+  let requestedExchangeId: string | null = null;
+  if (body.exchangeId !== undefined && body.exchangeId !== null) {
+    if (typeof body.exchangeId !== "string" || !body.exchangeId.trim()) {
+      throw new RegistryError(400, "exchangeId must be a non-empty string when supplied");
+    }
+    requestedExchangeId = body.exchangeId.trim();
+  }
+  return { idempotencyKey, requestedExchangeId };
+}
+
 /**
  * Passive peer-to-peer delivery (`POST /api/act/peer-send` with `wake: false` / omitted, M5b).
  * Strictly synchronous & passive: queues desktop-app recipients in AM's inbox with ZERO wake notices,
@@ -477,17 +516,7 @@ export function peerSendAction(ctx: ActionContext, body: Partial<PeerSendRequest
     );
   }
 
-  let idempotencyKey: string | null = null;
-  if (body.idempotencyKey !== undefined && body.idempotencyKey !== null) {
-    if (typeof body.idempotencyKey !== "string" || !body.idempotencyKey.trim()) {
-      throw new RegistryError(400, "idempotencyKey must be a non-empty string when supplied");
-    }
-    if (body.idempotencyKey.trim().length > MAX_IDEMPOTENCY_KEY) {
-      throw new RegistryError(400, `idempotencyKey must be at most ${MAX_IDEMPOTENCY_KEY} characters`);
-    }
-    idempotencyKey = body.idempotencyKey.trim();
-  }
-
+  const idempotencyKey = passiveKey(body);
   const parsed = parseAndValidatePeerSend(ctx, body);
 
   // Enforce hard passive `wake: false` transport semantics.
@@ -696,23 +725,7 @@ export async function peerSendWithWakeAction(
     return peerSendAction(ctx, body);
   }
 
-  // Per-send idempotencyKey is mandatory for wake: true (also satisfies M5b's 400 check when omitted).
-  if (typeof body.idempotencyKey !== "string" || !body.idempotencyKey.trim()) {
-    throw new RegistryError(400, "wake: true is not supported without a per-send idempotencyKey");
-  }
-  const idempotencyKey = body.idempotencyKey.trim();
-  if (idempotencyKey.length > MAX_IDEMPOTENCY_KEY) {
-    throw new RegistryError(400, `idempotencyKey must be at most ${MAX_IDEMPOTENCY_KEY} characters`);
-  }
-
-  let requestedExchangeId: string | null = null;
-  if (body.exchangeId !== undefined && body.exchangeId !== null) {
-    if (typeof body.exchangeId !== "string" || !body.exchangeId.trim()) {
-      throw new RegistryError(400, "exchangeId must be a non-empty string when supplied");
-    }
-    requestedExchangeId = body.exchangeId.trim();
-  }
-
+  const { idempotencyKey, requestedExchangeId } = wakeKeys(body);
   const parsed = parseAndValidatePeerSend(ctx, body);
   const loc = peerLocation(parsed.targetAgent);
   let deliveryMode: "inbox_queued" | "pane_prompt";

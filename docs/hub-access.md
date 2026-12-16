@@ -195,6 +195,25 @@ the receiving chat. A remote machine cannot initiate a send through this local
 registry. The existing desktop bearer is shared, so these workflow checks
 do not authenticate individual callers.
 
+### Sending from a confirmed handoff on a mounted hub
+
+On a separately activated and mounted workstream profile, the loopback desktop
+`POST /api/act/peer-send` route accepts the current home Codex relay thread as
+`codex-thread:<id>` or `codex-app:<id>`. Use the existing local desktop bearer.
+This grants no phone or device API access. The original laptop thread must be
+the sole user link for the source idea and match the initial binding. The hub
+verifies the local top-level Codex thread, ownership, acknowledgment, pinned
+enrollment and fresh report before writing or returning a retry. Each new
+exchange records the receiving thread identity and transfer. The original
+membership remains in place.
+
+Send only to a related idea with an explicit desktop binding. Use a unique
+`idempotencyKey` for each message and reuse it on retries. Passive delivery
+is the default. A seventh automatic wake is held. The local desktop activity
+and Continue UI still read the standalone registry, so keep automated chains
+off during rehearsals requiring human release. Keep the laptop source sealed
+and use disposable profiles for now.
+
 ## Desktop reports and local delivery
 
 Add `--desktop` on the laptop to read recent Codex, Claude and Antigravity

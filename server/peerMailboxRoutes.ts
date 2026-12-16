@@ -12,11 +12,13 @@ import type http from "node:http";
 import type { PeerEdgeMarkReadRequest, PeerExchangeContinueRequest, PeerSendRequest } from "../shared/types.ts";
 import type { ActionContext } from "./actions.ts";
 import { continuePeerExchangeAction, peerSendWithWakeAction } from "./peerMailboxActions.ts";
+import { sendPaired, type MountedMailbox } from "./pairedSend.ts";
 import { RegistryError } from "./registry.ts";
 
 const UUID = "[0-9a-f-]{36}";
 
 export interface PeerMailboxRouteContext {
+  paired?: MountedMailbox;
   actionContext: () => ActionContext;
   refresh: () => Promise<void>;
   sendJson: (res: http.ServerResponse, status: number, body: unknown) => void;
@@ -83,7 +85,7 @@ export async function handlePeerMailboxRoute(
         return true;
       }
       const body = (await readJsonBody(req, ctx, true)) as Partial<PeerSendRequest>;
-      const out = await peerSendWithWakeAction(act, body);
+      const out = ctx.paired ? sendPaired(ctx.paired, ctx.actionContext(), body) : await peerSendWithWakeAction(act, body);
       await ctx.refresh();
       ctx.sendJson(res, 202, out);
       return true;

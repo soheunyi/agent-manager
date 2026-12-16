@@ -990,6 +990,7 @@ function transcriptRouteContext(): TranscriptRouteContext {
 
 function peerMailboxRouteContext(): PeerMailboxRouteContext {
   return {
+    paired: pairedWorkstreams,
     actionContext,
     refresh,
     sendJson,

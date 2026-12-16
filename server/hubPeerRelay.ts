@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { machineName, parseAgent, uniqueId, type HubPeerMessage, type HubReceipt } from "../shared/hubProtocol.ts";
 import { enrollmentKey } from "./machineRegistry.ts";
+import { acceptedSender } from "./pairedSender.ts";
 import { machineKey } from "../shared/machineIdentity.ts";
 import { pausedChats, relayChatPane, relayEnrollmentFilter, setupRelayChats, type RelayChat } from "./hubRelayChats.ts";
 import { installPairedHistory, rememberRoute, releaseRoute } from "./pairedPeerHistory.ts";
@@ -53,6 +54,15 @@ export class HubPeerRelay {
     if (row) return { relay: true, id: machineKey(row.machine, row.pane) };
   }
 
+  localSender(pane: string) {
+    if (!this.paired || !this.db.isTransaction) throw new Error("Expected paired writer");
+    const rows = this.db.prepare("SELECT * FROM peer_owners.active_relay_chats WHERE machine='hub' AND pane=?")
+      .all(pane) as RelayChat[];
+    if (rows.length !== 1) throw new RegistryError(409,"Expected one active receiving idea");
+    const chat = rows[0]!;
+    return { idea: chat.idea, id: acceptedSender(this.db, chat, this.localEnrollment) };
+  }
+
   // The normal registry reads local desktop sessions. A user link can survive
   // handoff as history and the same native ID can occur on two machines.
   // Verify the local reporter and active binding together under the writer lock.
@@ -61,6 +71,11 @@ export class HubPeerRelay {
     const row = this.binding(idea);
     if (!row) return;
     const denied = new RegistryError(409, "Active relay sender not verified. Check ownership, enrollment and chat.");
+    if (this.paired && row.machine === "hub" && !row.binding.startsWith("initial-") &&
+        this.db.prepare("SELECT 1 FROM main.sqlite_schema WHERE name='workstream_binding'").get()) {
+      if (this.localSender(row.pane).id !== agent) throw denied;
+      return;
+    }
     const state = this.db.prepare(`SELECT d.digest,d.received,d.agents
       FROM peer_devices.devices d JOIN peer_owners.owners o ON o.owner=d.machine
       JOIN main.agents a ON a.id=? AND a.ended_at IS NULL

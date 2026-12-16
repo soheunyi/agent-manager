@@ -5,8 +5,8 @@ import { machineName, parseAgent, type HubAgent } from "../shared/hubProtocol.ts
 import { machineKey } from "../shared/machineIdentity.ts";
 import { herdrProduct } from "./snapshot.ts";
 
-export function matchReportIdentity(db: DatabaseSync, machine: string, report: HubAgent, directory = false): string | undefined {
-  const prefix = directory ? "main.directory_" : "";
+export function matchReportIdentity(db: DatabaseSync, machine: string, report: HubAgent, directory = false, schema: "main" | "peer_devices" = "main"): string | undefined {
+  const prefix = directory ? (schema === "main" ? "main.directory_" : "peer_devices.directory_") : "";
   if (typeof machine !== "string" || !machineName.test(machine)) throw new Error("Invalid machine");
   const { provider, session, pane, status } = parseAgent(report);
   if (status === "stopped" || status === "unknown") return;
