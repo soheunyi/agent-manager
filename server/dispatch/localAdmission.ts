@@ -1,5 +1,6 @@
 // Internal adapter, disabled until the server supplies verified local authority.
 // Only the prompt carries work. Binding an empty CLI is not an execution receipt.
+import type { WorkerLaunch } from "../codexWorkerAccounts/fresh.ts";
 import { ExecutionStore, ideaScope, type Attempt, type Json, LOCAL_PROTOCOL, type DeliveryTarget as OwnerFence, type Placement, type Task } from "../executionStore.ts";
 import { completion as validateCompletion, type Completion } from "../resultRouting.ts";
 import { DispatchError, WORKER_KINDS, type DispatchRequest } from "./decide.ts";
@@ -7,11 +8,12 @@ import { DispatchError, WORKER_KINDS, type DispatchRequest } from "./decide.ts";
 export type { Completion } from "../resultRouting.ts";
 export interface LocalAuthority {
   codex?: "fresh" | "off";
+  resume?(owner: OwnerFence, prior: string, cwd: string): Promise<WorkerLaunch>;
   // Derived from the current authenticated binding, including mode and mount state.
   permits(owner: OwnerFence): boolean;
   // Check fresh readiness and live identity against registry before input.
   // Codex requires a verified account for this exact agent and session.
-  verify(owner: OwnerFence, agent: string, session: string, pane: string, phase: "before-assignment" | "before-prompt"): Promise<Placement | null>;
+  verify(owner: OwnerFence, agent: string, session: string, pane: string, phase: "before-assignment" | "before-prompt", resume?: { prior: string; attempt: string }): Promise<Placement | null>;
 }
 
 function denied(reason: string): never {
@@ -42,7 +44,7 @@ function forWorker(attempt: string, text: string) {
 
 export class LocalAdmission {
   private readonly store: ExecutionStore;
-  private readonly authority: LocalAuthority;
+  protected readonly authority: LocalAuthority;
   constructor(store: ExecutionStore, authority: LocalAuthority) {
     this.store = store;
     this.authority = authority;
@@ -74,15 +76,21 @@ export class LocalAdmission {
       actual.agent === owner.agent && actual.generation === owner.generation;
   }
 
-  private previous(owner: OwnerFence, id: string) {
+  private previous(owner: OwnerFence, id: string, request: LocalRequest) {
     const attempt = this.store.getAttempt(id);
     if (!attempt?.worker?.assignment || !this.owned(owner, attempt) ||
         typeof attempt.result?.result !== "string") denied("unavailable follow-up");
-    if (this.authority.codex && attempt.worker.assignment.provider === "codex")
+    const pin = attempt.worker.assignment;
+    const secondary = pin.provider === "codex" && pin.accountKey === "second";
+    if (secondary) {
+      const prior = this.unpack(this.store.getTask(attempt.taskId)!).request;
+      if (!this.authority.resume || this.authority.codex !== "fresh" ||
+          request.label !== prior.label || (request.kind && request.kind !== "codex"))
+        denied("secondary sessions require an explicit same-task continuation");
+    } else if (this.authority.codex && (pin.provider === "codex" || request.kind === "codex")) {
       denied("Codex trial workers only accept fresh jobs");
-    if (attempt.worker.assignment.accountKey === "second")
-      denied("secondary sessions do not support reuse");
-    return { worker: attempt.worker, result: attempt.result.result, assignment: attempt.worker.assignment };
+    }
+    return { worker: attempt.worker, result: attempt.result.result, assignment: pin, secondary };
   }
 
   submit(owner: OwnerFence, key: string, input: LocalRequest, completion: Completion = "individual"): Attempt {
@@ -94,10 +102,10 @@ export class LocalAdmission {
     // Whitelist fields. Do not persist caller-supplied actor IDs, restore args or hooks.
     const request = selection(input);
     const { followUp, kind } = request;
-    if (kind === "codex" && this.authority.codex && (followUp || this.authority.codex === "off"))
+    if (kind === "codex" && this.authority.codex && ((followUp && !this.authority.resume) || this.authority.codex === "off"))
       denied("fresh Codex launch unavailable");
     if (followUp !== null) {
-      const previous = this.previous(owner, followUp);
+      const previous = this.previous(owner, followUp, request);
       if (previous.worker.assignment?.provider === "codex" && kind && kind !== "codex")
         denied("pinned Codex continuation requires Codex");
     }
@@ -134,9 +142,9 @@ export class LocalAdmission {
     try {
       const { owner, request } = this.unpack(task);
       if (!this.authority.permits(owner)) return null;
-      if (request.kind === "codex" && this.authority.codex && (request.followUp || this.authority.codex === "off"))
+      if (request.kind === "codex" && this.authority.codex && ((request.followUp && !this.authority.resume) || this.authority.codex === "off"))
         return null;
-      const previous = request.followUp ? this.previous(owner, request.followUp) : null;
+      const previous = request.followUp ? this.previous(owner, request.followUp, request) : null;
       return { owner, request, previous };
     } catch (error) {
       // Skip another protocol or malformed job, never an I/O failure.
@@ -161,14 +169,16 @@ export class LocalAdmission {
     const { agent, session, pane, provider, text, assign, send } = target;
     if (!agent || !session || !text.trim()) denied("unverified prompt target");
     const verify = (phase: "before-assignment" | "before-prompt") =>
-      this.authority.verify(owner, agent, session, pane, phase);
+      previous?.secondary && phase === "before-assignment"
+        ? this.authority.verify(owner, agent, session, pane, phase, { prior: request.followUp!, attempt: attemptId })
+        : this.authority.verify(owner, agent, session, pane, phase);
     const verified = await verify("before-assignment");
     if (!verified || verified.pane !== pane || verified.provider !== provider) denied("worker not verified");
     const placement = { ...verified };
-    if (previous && placement.accountKey === "second") denied("secondary quota is fresh-only");
+    if (previous && !previous.secondary && placement.accountKey === "second") denied("secondary quota is fresh-only");
     if (previous?.assignment.provider === "codex") {
       const pin = previous.assignment;
-      if (provider !== pin.provider || placement.accountKey !== pin.accountKey || pane !== pin.pane ||
+      if (provider !== pin.provider || placement.accountKey !== pin.accountKey || (!previous.secondary && pane !== pin.pane) ||
           agent !== previous.worker.worker || session !== previous.worker.session || placement.machine !== pin.machine ||
           this.store.latestAssignment(agent)?.attemptId !== request.followUp) denied("changed Codex assignment");
     }
@@ -177,9 +187,9 @@ export class LocalAdmission {
       if (!final || final.provider !== provider || final.accountKey !== placement.accountKey ||
           final.machine !== placement.machine || final.pane !== pane) denied("worker changed during assignment");
     };
-    // A continuation already has a binding to verify. Finish both live
+    // A warm continuation already has a binding to verify. Finish both live
     // checks before advancing that binding so a refusal remains queued.
-    const pinned = previous && previous.worker.worker === agent && previous.worker.session === session &&
+    const pinned = previous && !previous.secondary && previous.worker.worker === agent && previous.worker.session === session &&
       previous.assignment.pane === pane && previous.assignment.provider === provider;
     if (pinned) {
       await confirm();

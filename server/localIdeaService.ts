@@ -15,7 +15,7 @@ import { forwardResults } from "./resultRouting.ts";
 import { replyToIdea } from "./codexDirect.ts";
 import type { RoleObservation } from "./roleUsage.ts";
 
-type Dependencies = Pick<PoolAuthority,"machine"|"live"|"account"> & {
+type Dependencies = Pick<PoolAuthority,"machine"|"live"|"account"|"resume"> & {
   registry: Registry;
   quota?: FreshQuota;
   runtime: DispatchRuntime;
@@ -48,7 +48,7 @@ export function localIdeaService(io: Dependencies) {
   const valid = () => !closed && enabled(ws);
   const admit = () => valid() && recovered && phase === "active";
   const scheduler = new IdeaScheduler(store, registry, runtime, {
-    codex: io.quota ? "fresh" : "off", machine: io.machine, live: io.live, account: io.account,
+    resume: io.resume, codex: io.quota ? "fresh" : "off", machine: io.machine, live: io.live, account: io.account,
     enabled: workstream => !closed && enabled(workstream),
     permits: owner => admit() && owner.workstream === ws && owners.permits(owner),
   }, io.quota);
@@ -97,6 +97,10 @@ export function localIdeaService(io: Dependencies) {
         const head = store.openAttempts(ws).find(a => a.state === "queued" && scheduler.local.queued(ws, a.attemptId));
         if (head && valid()) await io.alert({ kind: "worker-unavailable", id: head.attemptId });
       }
+      // A refused continuation can produce a receipt inside this drain
+      // without a worker event to trigger the next delivery pass.
+      if (io.resume && valid() && store.localCandidates(ws).length)
+        await forwardResults(store, ws, host);
       await reconcile();
     }).catch(() => io.issue("reconciliation-error")).finally(() => pending.delete(task));
     pending.add(task);
@@ -104,7 +108,7 @@ export function localIdeaService(io: Dependencies) {
 
   const requests = new IdeaRequests({
     lookup: thread => admit() ? owners.byThread(thread) : null,
-    codex: io.quota ? "fresh" : "off", store, local: scheduler.local, review:io.review, map: ideaMapRequests(registry, store, owners),
+    codex: io.quota ? (io.resume ? "resume" : "fresh") : "off", store, local: scheduler.local, review:io.review, map: ideaMapRequests(registry, store, owners),
     schedule: workstream => { if (workstream === ws) pump(); },
     reply: io.reply ?? replyToIdea, issue: io.issue,
   }, io.read);

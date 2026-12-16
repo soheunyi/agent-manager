@@ -1,13 +1,15 @@
+import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { evaluateUsage } from "../../shared/usageScore.ts";
 import type { ProviderUsage } from "../../shared/types.ts";
 import { accountHome, createAccountInventory, type AccountKey, type AccountReport } from "./accounts.ts";
-import { prepareWorkerThread } from "./probe.ts";
+import { prepareWorkerThread, verifyWorkerThread } from "./probe.ts";
 
 export interface WorkerLaunch {
   key: AccountKey;
   home: string;
   session: string;
+  resumedWorker?: string;
 }
 
 export function selectAccount(reports: AccountReport[], active: AccountKey[], now: number) {
@@ -63,3 +65,13 @@ export function freshCodexQuota(home = homedir(), inventory = createAccountInven
 }
 
 export type FreshQuota = ReturnType<typeof freshCodexQuota>;
+
+export type ResumeSecondary = (session: string, cwd: string) => Promise<WorkerLaunch>;
+
+export const resumeSecondary: ResumeSecondary = async (session, cwd) => {
+  const home = accountHome(homedir(), "second");
+  if (realpathSync(home) === realpathSync(accountHome(homedir(), "primary")))
+    throw Error("Ambiguous Codex home");
+  await verifyWorkerThread(home, cwd, session);
+  return { key: "second", session, home };
+};

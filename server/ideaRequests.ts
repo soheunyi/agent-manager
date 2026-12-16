@@ -17,7 +17,7 @@ type Operation = ReviewCommand | { op: "map"; key: string } | { op: "dispatch"; 
 export interface RequestHost {
   lookup(thread: string): IdeaBinding | null;
   store: ExecutionStore;
-  codex?: "off" | "fresh";
+  codex?: "off" | "fresh" | "resume";
   review?(b:IdeaBinding, command:ReviewCommand, current:()=>boolean):Promise<object>;
   map?: ReturnType<typeof ideaMapRequests>;
   // Only a provider with atomic, request-bound decisions opts in.
@@ -179,7 +179,7 @@ export class IdeaRequests {
       requireInput(b);
       const command = parse(raw, b.idea);
       if (command.op === "dispatch" && command.job.kind === "codex" && this.host.codex &&
-          (this.host.codex === "off" || command.job.followUp)) {
+          (this.host.codex === "off" || (this.host.codex === "fresh" && command.job.followUp))) {
         this.pending.delete(thread);
         if (this.host.codex === "fresh") return { status:409, error:"Codex workers accept fresh jobs only." } as const;
         return { status:409, error:"Codex workers are disabled and require verified account bindings. This trial supports claude and agy." } as const;
@@ -211,7 +211,12 @@ export class IdeaRequests {
     const b = intent.binding;
     let output: object;
     try { output = await execute(host, intent); }
-    catch { output = { error: "Request not confirmed. Check status by the original key before retrying." }; }
+    catch {
+      const request = JSON.parse(intent.raw);
+      output = host.codex === "resume" && request.op === "dispatch" && request.followUp
+        ? { error: "Follow-up not confirmed. Check the original job status. Can you confirm the same task label and latest completed attempt before retrying?" }
+        : { error: "Request not confirmed. Check status by the original key before retrying." };
+    }
     try {
       const proof = intent;
       const recipient = () => current(host, b) ||

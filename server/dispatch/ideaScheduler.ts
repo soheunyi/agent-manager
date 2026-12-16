@@ -1,4 +1,4 @@
-import type { FreshQuota } from "../codexWorkerAccounts/fresh.ts";
+import type { FreshQuota, ResumeSecondary } from "../codexWorkerAccounts/fresh.ts";
 import type { Snapshot, AgentView } from "../../shared/types.ts";
 import type { WorkerEvent } from "../health.ts";
 import type { HerdrAgent } from "../herdr.ts";
@@ -15,6 +15,7 @@ import { LocalExecution, withoutCodex } from "./localExecution.ts";
 export interface PoolAuthority {
   machine: string;
   codex?: "fresh" | "off";
+  resume?: ResumeSecondary;
   enabled(ws: string): boolean;
   permits(owner: DeliveryTarget): boolean;
   account(agent: string, session: string): "primary" | "second" | null;
@@ -62,13 +63,20 @@ export class IdeaScheduler {
     if (policy.codex && (policy.codex === "fresh") !== !!quota) throw Error("Invalid Codex launch policy");
     this.local = new LocalExecution(store, runtime.coordinator, {
       codex: policy.codex,
+      resume: quota && policy.codex === "fresh" && policy.resume
+        ? (owner, prior, cwd) => this.resumeClosed(owner, prior, cwd) : undefined,
       permits: owner => policy.enabled(owner.workstream) && policy.permits(owner),
-      verify: async (owner, agent, session, pane, phase) => {
-        const placement = await this.verify(owner, agent, session, pane, phase);
+      verify: async (owner, agent, session, pane, phase, resume) => {
+        const placement = await this.verify(owner, agent, session, pane, phase, resume?.prior);
         if (!placement) return null;
         // The same Idea may have reused the session through legacy dispatch.
         // Before assignment check the previous attempt, before input the new one.
         const last = store.latestAssignment(agent);
+        // Closing a dispatch removes the active binding. Only a proven
+        // closed predecessor can grant a new generation on another pane.
+        if (resume) return placement.accountKey === "second" &&
+          this.runtime.ownsSecondaryLaunch(owner.workstream, pane, session, resume.attempt) &&
+          this.secondarySource(owner, resume.prior, agent, session, false) ? placement : null;
         if (last && (!last.worker?.assignment || !bound.get(agent,last.attemptId,last.worker.assignment.generation)))
           return null;
         return placement;
@@ -82,6 +90,33 @@ export class IdeaScheduler {
     return key && this.registry.codexWorkerAccount(id, session) === key ? key : null;
   }
 
+  private secondarySource(owner: DeliveryTarget, prior: string, id: string, session: string, stopped: boolean) {
+    const a = this.store.latestAssignment(id);
+    const pin = a?.worker?.assignment;
+    const row = this.registry.get(id);
+    const dispatch = this.registry.dispatchedWorkers(owner.workstream, true).find(r => r.agent_id === id);
+    return a?.attemptId === prior && a.worker?.session === session && pin?.provider === "codex" &&
+      pin.machine === this.policy.machine && pin.accountKey === "second" && this.account(id, session) === "second" &&
+      row?.source === "herdr" && row.kind === "codex" && row.agent_session === session && !row.session_unknown &&
+      (row.ended_at !== null) === stopped && dispatch?.closed_at != null &&
+      this.registry.agentIdeas().get(id) === owner.scope.slice(5) &&
+      this.registry.agentIdeaLabels().get(id) === dispatch.label &&
+      !this.runtime.coordinator.reservations().some(r => r.agentId === id || r.sessionId === session);
+  }
+
+  private async resumeClosed(owner: DeliveryTarget, prior: string, cwd: string) {
+    const w = this.store.getAttempt(prior)?.worker;
+    if (!w || !this.policy.resume || !this.secondarySource(owner, prior, w.worker, w.session, true))
+      throw Error("Secondary worker not verified closed");
+    const launch = await this.policy.resume(w.session, cwd);
+    const live = await this.policy.live();
+    if (launch.key !== "second" || launch.session !== w.session ||
+        live.some(row => row.agent_session?.value === w.session) ||
+        !this.secondarySource(owner, prior, w.worker, w.session, true))
+      throw Error("Secondary continuation changed");
+    return { ...launch, resumedWorker: w.worker };
+  }
+
   // A Codex daemon can echo another pane's ID. Accept only positively
   // identified native sessions, including on both sides of a capture.
   private unique(pane: string, session: string, provider: Placement["provider"], views: AgentView[]) {
@@ -92,7 +127,7 @@ export class IdeaScheduler {
     return matches.length === 1 && livePaneOf(matches[0]!) === pane && !matches[0]!.sessionUnknown;
   }
 
-  async verify(owner: Pick<DeliveryTarget, "workstream" | "scope">, id: string, session: string, pane: string, phase: "before-assignment" | "before-prompt"): Promise<Placement | null> {
+  async verify(owner: Pick<DeliveryTarget, "workstream" | "scope">, id: string, session: string, pane: string, phase: "before-assignment" | "before-prompt", resumeOf?: string): Promise<Placement | null> {
     const reg = this.registry;
     const ws = owner.workstream;
     const worker = () => reg.dispatchedWorkers(ws).find(r => r.agent_id === id && r.closed_at == null);
@@ -100,7 +135,8 @@ export class IdeaScheduler {
     const assigned = reg.agentIdeas().get(id);
     // A newly launched CLI must not already belong to another task. Warm
     // sessions require a live dispatch row for the exact same Idea.
-    if (!assignment && (phase === "before-prompt" || assigned ||
+    if (resumeOf && (assignment || phase !== "before-assignment" || "idea:" + assigned !== owner.scope)) return null;
+    if (!assignment && (phase === "before-prompt" || (assigned && !resumeOf) ||
         reg.dispatchedWorkers().some(r => r.agent_id === id && r.closed_at == null))) return null;
     if (assignment && "idea:" + assigned !== owner.scope) return null;
     const initial = await this.policy.live();

@@ -66,14 +66,16 @@ export class LocalExecution extends LocalAdmission {
   dispatchNext(ws: string, load: () => Promise<Pool>, skipped = new Set<string>()) {
     let candidate: string | undefined;
     let failure: unknown;
+    let restoring: string | undefined;
     return this.coordinator.dispatchLocal(ws, async () => {
       candidate = undefined;
+      restoring = undefined;
       const input = await load();
       const active = this.ledger.openAttempts(ws);
       const reserved = new Set<string>();
       for (const id of skipped) {
         const pin = this.queued(ws,id)?.previous?.assignment;
-        if (pin) reserved.add(pin.pane);
+        if (pin && pin.accountKey !== "second") reserved.add(pin.pane);
       }
       for (const head of active) {
         if (head.state !== "queued") continue;
@@ -88,7 +90,11 @@ export class LocalExecution extends LocalAdmission {
         for (const pane of reserved) excluded.add(pane);
         const pinned = previous?.assignment;
         if (pinned) candidate = id;
-        if (previous) {
+        if (previous?.secondary) {
+          // A new shell consumes one normal slot, but never participates in
+          // provider selection or fresh thread preparation.
+          request.kind = "codex";
+        } else if (previous) {
           const { worker, result, assignment } = previous;
           const slot = this.ledger.latestAssignment(worker.worker)?.attemptId === followUp &&
             live.find(s => s.agentId === worker.worker && s.sessionId === worker.session &&
@@ -122,8 +128,15 @@ export class LocalExecution extends LocalAdmission {
         }
         const quota = fresh && input.cwd ? await fresh(usage, counts) : undefined;
         if (quota?.preparationHeld && (request.kind === "codex" || !quota.usage.some(u => !u.authError))) continue;
+        // A continuation gets its quota directly from the original home
+        // after capacity is available. Never use the primary snapshot for it.
+        if (previous?.secondary) usage = [];
         return { ...input, usage: quota?.usage ?? usage, request, ...(pinned && { warmWindowMs: Infinity }), local: {
           excluded, attemptId: id,
+          resume: previous?.secondary ? async (cwd) => {
+            if (!cwd || !followUp || !this.authority.resume) hold("missing continuation authority");
+            return this.authority.resume(owner, followUp, cwd);
+          } : undefined,
           quota: quota && {
             ...quota,
             // Only session preparation precedes all pane allocation and input.
@@ -140,6 +153,12 @@ export class LocalExecution extends LocalAdmission {
           },
           check: () => { this.check(ws, id); },
           decision: decision => {
+            if (previous?.secondary) {
+              if (decision.action === "queue") return;
+              if (decision.action !== "new-slot" || decision.kind !== "codex") hold("invalid continuation decision");
+              restoring = id;
+              return;
+            }
             if (pinned && (decision.action !== "reuse-chat" || decision.pane !== pinned.pane || decision.kind !== pinned.provider))
               hold("pinned worker not reusable");
           },
@@ -157,6 +176,15 @@ export class LocalExecution extends LocalAdmission {
       // Yield only work that demonstrably never started. A changed or
       // uncertain start is not permission to run it again.
       if (!candidate || this.ledger.getAttempt(candidate)?.state !== "queued") return false;
+      if (restoring === candidate) {
+        const job = this.queued(ws, candidate);
+        if (job?.previous?.secondary && job.request.followUp &&
+            this.ledger.refuseContinuation(candidate, job.owner, job.request.followUp)) {
+          skipped.add(candidate);
+          return true;
+        }
+        return false;
+      }
       skipped.add(candidate);
       failure ??= error;
       return true;
