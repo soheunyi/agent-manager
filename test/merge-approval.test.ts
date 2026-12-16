@@ -72,3 +72,58 @@ it("sends the question only to the pinned Idea and refuses stale bindings and a 
   expect(await mergeFrame(binding,host,"owner",{idea:"ws"})).toEqual({});
   expect(inbox).toHaveBeenCalledTimes(1);
 });
+
+import {execFileSync} from "node:child_process";
+import {mergeQueue,needsMain} from "../server/mergeQueue.ts";
+
+it("reads the verified Claude and Antigravity Desktop records in a temporary home",()=>{
+  const id="11111111-1111-4111-8111-111111111111",host="local_"+id;
+  const sessions=join(home,"Library/Application Support/Claude/claude-code-sessions/account/org");
+  const projects=join(home,".claude/projects/work");
+  vi.stubEnv("CLAUDE_CONFIG_DIR",join(home,".claude"));
+  const agy=join(home,".gemini/antigravity");
+  const logs=join(agy,"brain",id,".system_generated/logs");
+  for(const dir of [sessions,projects,logs])mkdirSync(dir,{recursive:true});
+  writeFileSync(join(sessions,host+".json"),JSON.stringify({sessionId:host,cliSessionId:id,cwd:home}));
+  file=join(projects,id+".jsonl");
+  write({type:"user",message:{role:"user",content:approve},sessionId:id,entrypoint:"claude-desktop",
+    userType:"external",origin:{kind:"human"},isSidechain:false,timestamp:stamp,uuid:"msg"});
+  expect(approvalEvidence(host,17,nonce,now-1,now)?.decision).toBe("approved");
+  const db=new DatabaseSync(join(agy,"conversation_summaries.db"));
+  db.exec("create table conversation_summaries(conversation_id,source,killed,nesting_depth,parent_conversation_id)");
+  db.prepare("insert into conversation_summaries values(?,'',0,0,null)").run(id);
+  file=join(logs,"transcript_full.jsonl");
+  write({type:"USER_INPUT",status:"DONE",source:"USER_EXPLICIT",created_at:stamp,step_index:3,
+    content:"<USER_REQUEST>\n"+deny+"\n</USER_REQUEST>"});
+  expect(approvalEvidence("agy:"+id,17,nonce,now-1,now)?.decision).toBe("denied");
+  db.exec("update conversation_summaries set nesting_depth=1");db.close();
+  expect(approvalEvidence("agy:"+id,17,nonce,now-1,now)).toBeNull();
+});
+
+it("runs the private Python pass only for open complete inventories and stops at a missing owner",async()=>{
+  expect(needsMain("merge-request")).toBe(false);
+  expect(needsMain("deployment-request")).toBe(true);
+  expect(needsMain("dispute","clean")).toBe(true);
+  execFileSync("python3",["-I","-B","-c",`
+import json,sys
+sys.path.insert(0,'plugin/skills/agent-manager')
+import pr_review as r
+r._transfer_review_writer('test','ws',0,'server')
+with r.ledger() as db:
+    db.execute("create table review_inventory(repo,snapshot)")
+    db.execute("insert into review_inventory values(?,?)",(r.REPO,json.dumps(dict(known=True,status='ok',inventory={"17":dict(sha="a"*40,draft=False)}))))
+    db.execute("insert into openers values(17,'codex','idea')")
+    db.execute("insert into heads values(17,?,'base','codex','idea','done',null,null)",("a"*40,))
+    db.execute("insert into reviews values(17,?,'url','ok','clean',1)",("a"*40,))
+    db.execute("insert into review_checks values(17,?,'base','full','digest')",("a"*40,))
+`],{env:{HOME:home,PATH:process.env.PATH}});
+  const host={current:()=>true,lookup:vi.fn(()=>null),issue:vi.fn(),inbox:vi.fn()};
+  const tick=mergeQueue(binding,host);
+  await tick({limited:true,open:1});
+  await tick({limited:false,open:0});
+  expect(host.lookup).not.toHaveBeenCalled();
+  await tick({limited:false,open:1});
+  expect(host.lookup).toHaveBeenCalledWith("idea");
+  expect(host.issue).not.toHaveBeenCalled();
+  expect(host.inbox).not.toHaveBeenCalled();
+});

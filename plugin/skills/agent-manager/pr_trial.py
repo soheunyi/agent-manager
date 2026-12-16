@@ -28,6 +28,7 @@ def _exists(db, table):
 
 
 def _settled(db):
+    reviews.require_settled_merges(db)
     # Pending work and existing holds follow the writer. A potentially live
     # dispatch, publication or delivery must be reconciled before a transfer.
     _require(not db.execute("select 1 from heads where state in ('reserved','running','posting')").fetchone())

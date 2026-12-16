@@ -185,6 +185,35 @@ class Merges(unittest.TestCase):
         self.assertFalse(self.calls)
         self.assertEqual(len(self.checked),1)
 
+    def test_retry_is_explicit(self):
+        import pr_runtime
+        self.during=lambda:(_ for _ in ()).throw(RuntimeError("failed"))
+        merge.run(self.actor)
+        with patch.object(pr_runtime,"request",return_value={"ok":True}):
+            state=pr_runtime.command(dict(instance="local",workstream="ws",generation=self.actor.generation),
+                dict(op="merge-request",idea="source",pr=1,head=HEAD,agent="owner",generation=1))
+        self.assertEqual(state,{"state":"retry"})
+        self.during=lambda:None
+        merge.run(self.actor)
+        self.assertEqual(len(self.calls),1)
+
+    def test_drain_transfer_and_batch_require_a_settled_write(self):
+        import pr_trial
+        self.failure=True
+        merge.run(self.actor)
+        for state in ("unknown","sending"):
+            with r.ledger() as db:
+                db.execute("update server_merges set state=?",(state,))
+                with self.assertRaisesRegex(ValueError,"outstanding server merge"):
+                    pr_trial._settled(db)
+                with self.assertRaisesRegex(ValueError,"outstanding server merge"):
+                    r.batch(db,self.actor,[1],[],"")
+            with self.assertRaisesRegex(ValueError,"outstanding server merge"):
+                r._transfer_review_writer("local","ws",self.actor.generation,"coordinator")
+        with r.ledger() as db:
+            db.execute("update server_merges set state='merged'")
+            pr_trial._settled(db)
+
     def test_lost_write_ack_never_retries(self):
         self.failure=True
         merge.run(self.actor)

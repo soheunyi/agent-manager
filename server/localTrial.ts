@@ -1,4 +1,4 @@
-import { mergeQueue } from "./mergeQueue.ts";
+import { mergeQueue, needsMain } from "./mergeQueue.ts";
 import { agyId } from "./agyIdea.ts";
 // The operator must prepare the existing store and registry while stopped.
 import { freshCodexQuota, resumeSecondary } from "./codexWorkerAccounts/fresh.ts";
@@ -105,8 +105,7 @@ export function localTrial(reservation: ReturnType<typeof reserveModeAwareServic
       if (!review || b.workstream !== ws) throw Error("No review writer");
       const result=await review.command(b,job,current) as {state:string;opinion?:{verdict:string}};
       if (!current()) throw Error("Owner changed");
-      if (job.op==="merge-request") return result;
-      if (job.op!=="dispute" || result.opinion?.verdict==="clean") {
+      if (needsMain(job.op,result.opinion?.verdict)) {
         const item={kind:job.op==="dispute"?"review-dispute" as const:job.op,pr:job.pr,head:job.head};
         const notice=await mainException(io.context(),{workstream:ws,permits:main},item);
         return {...result,notice:notice.status};
@@ -136,7 +135,7 @@ export function localTrial(reservation: ReturnType<typeof reserveModeAwareServic
     if (!next.has(ws) || !review || !service.admit()) return;
     try {
       const inventory=await review.runtime.reconcile(reason);
-      if (!inventory.limited && inventory.open) merge?.();
+      void merge?.(inventory);
     }
     catch { io.issue("review-reconciliation"); }
   }

@@ -72,11 +72,15 @@ async function run(binding:ReviewBinding,host:MergeHost){
   }
 }
 
+export function needsMain(op:string,verdict?:string):op is "deployment-request"|"dispute"{
+  return op==="deployment-request" || (op==="dispute" && verdict==="clean");
+}
+
 export function mergeQueue(binding:ReviewBinding,host:MergeHost){
   let running=false;
-  return ()=>{
-    if(running||!host.current())return;
+  return (inventory:{limited:boolean;open:number})=>{
+    if(inventory.limited || !inventory.open || running||!host.current())return;
     running=true;
-    void run(binding,host).catch(()=>host.issue("merge-reconciliation")).finally(()=>{running=false;});
+    return run(binding,host).catch(()=>host.issue("merge-reconciliation")).finally(()=>{running=false;});
   };
 }

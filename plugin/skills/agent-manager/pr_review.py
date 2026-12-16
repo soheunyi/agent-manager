@@ -485,8 +485,17 @@ def _transfer_review_writer(instance, workstream, expected_generation, target):
         return generation
 
 
+def require_settled_merges(db, number=None):
+    if not db.execute("select 1 from sqlite_master where type='table' and name='server_merges'").fetchone():
+        return
+    if db.execute("""select 1 from server_merges where state in ('sending','unknown')
+                     and (? is null or pr=?) limit 1""",(number,number)).fetchone():
+        raise ValueError("reconcile the outstanding server merge before handover")
+
+
 def _transfer_locked(db, instance, workstream, expected_generation, target):
     """Only inside a ledger lock and transaction owned by the caller."""
+    require_settled_merges(db)
     binding = _binding(instance, workstream, expected_generation)
     mode, previous, scope, generation = _review_writer(db)
     if (not db.in_transaction or expected_generation != generation or target not in ("server", "coordinator")
@@ -1333,6 +1342,7 @@ def batch(db, actor, numbers, approvals, note, urgent=False):
         raise ValueError("select distinct PRs and only one for urgent handoff")
     live_heads = []
     for n in sorted(numbers):
+        require_settled_merges(db,n)
         live = api(f"repos/{REPO}/pulls/{n}")
         sha, base = (live.get("head") or {}).get("sha"), (live.get("base") or {}).get("sha")
         paused = paused_pr(db, n)
