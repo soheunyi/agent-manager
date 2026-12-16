@@ -427,19 +427,51 @@ export class ExecutionStore {
       }
       if (a.state === "abandoned") return { kind: "late", attempt: a };
       if (a.state !== "starting" && a.state !== "running" && a.state !== "unknown") return { kind: "invalid-state", state: a.state };
-      const task = this.taskRow(a.taskId)!;
-      const t = this.now();
-      this.db.prepare("INSERT INTO results(attempt_id,status,digest,result,recorded_at) VALUES(?,?,?,?,?)")
-        .run(a.attemptId, status, digest, result.json, t);
-      this.db.prepare("UPDATE attempts SET state=?, reason=?, updated_at=? WHERE attempt_id=?")
-        .run(status, a.state === "unknown" ? "result-after-unknown" : a.reason, t, a.attemptId);
-      const receiptId = receiptIdFor(a.attemptId);
-      // Keys in canonical order. result.json is already canonical, so wrapping it adds no depth check.
-      const payload = `{"digest":${JSON.stringify(digest)},"result":${result.json},"status":${JSON.stringify(status)}}`;
-      this.db.prepare("INSERT INTO outbox(receipt_id,workstream,scope,task_id,attempt_id,kind,state,payload,created_at) VALUES(?,?,?,?,?,'attempt-result','pending',?,?)")
-        .run(receiptId, task.workstream, task.scope, task.taskId, a.attemptId, payload, t);
-      return { kind: "recorded", attempt: this.attemptRow(a.attemptId)!, receipt: this.receiptRow(receiptId)!, afterUnknown: a.state === "unknown" };
+      return this.writeOutcome(a, status, result, digest);
     });
+  }
+
+  // A scheduler refusal is never a worker reply. It is possible only before
+  // beginStart, for the authenticated follow-up of a recorded secondary job.
+  refuseContinuation(id: string, owner: DeliveryTarget, prior: string): boolean {
+    return this.tx("refuseContinuation", () => {
+      const a = this.attemptRow(id);
+      if (!a || a.state !== "queued" || a.worker || a.result) return false;
+      const task = this.taskRow(a.taskId)!;
+      const current = this.deliveryTarget?.(task.workstream, task.scope);
+      const matches = (t: Task) => {
+        const body = t.payload;
+        return t.workstream === owner.workstream && t.scope === owner.scope && body &&
+          typeof body === "object" && !Array.isArray(body) && body.protocol === LOCAL_PROTOCOL &&
+          body.agent === owner.agent && body.generation === owner.generation;
+      };
+      const source = this.attemptRow(prior);
+      if (!current || current.workstream !== owner.workstream || current.scope !== owner.scope ||
+          current.generation !== owner.generation || current.agent !== owner.agent || !matches(task) ||
+          source?.worker?.assignment?.accountKey !== "second" || !source.result ||
+          !matches(this.taskRow(source.taskId)!)) return false;
+      const linked = this.db.prepare("SELECT json_extract(payload,'$.request.request.followUp') AS prior FROM tasks WHERE task_id=?")
+        .get(task.taskId);
+      if (linked?.prior !== prior) return false;
+      const result = encode("The original secondary Codex session, account or quota could not be verified. No brief was sent. Should this task wait or be handled separately? Do not start fresh automatically.");
+      this.writeOutcome(a, "failed", result, sha("failed", result.json));
+      return true;
+    });
+  }
+
+  private writeOutcome(a: Attempt, status: ResultStatus, result: ReturnType<typeof encode>, digest: string) {
+    const task = this.taskRow(a.taskId)!;
+    const t = this.now();
+    this.db.prepare("INSERT INTO results(attempt_id,status,digest,result,recorded_at) VALUES(?,?,?,?,?)")
+      .run(a.attemptId, status, digest, result.json, t);
+    this.db.prepare("UPDATE attempts SET state=?, reason=?, updated_at=? WHERE attempt_id=?")
+      .run(status, a.state === "unknown" ? "result-after-unknown" : a.reason, t, a.attemptId);
+    const receiptId = receiptIdFor(a.attemptId);
+    // Keys in canonical order. result.json is already canonical, so wrapping it adds no depth check.
+    const payload = `{"digest":${JSON.stringify(digest)},"result":${result.json},"status":${JSON.stringify(status)}}`;
+    this.db.prepare("INSERT INTO outbox(receipt_id,workstream,scope,task_id,attempt_id,kind,state,payload,created_at) VALUES(?,?,?,?,?,'attempt-result','pending',?,?)")
+      .run(receiptId, task.workstream, task.scope, task.taskId, a.attemptId, payload, t);
+    return { kind: "recorded" as const, attempt: this.attemptRow(a.attemptId)!, receipt: this.receiptRow(receiptId)!, afterUnknown: a.state === "unknown" };
   }
 
   // ----- delivery ---------------------------------------------------------
@@ -474,16 +506,17 @@ export class ExecutionStore {
         json_extract(t.payload,'$.request.completion') AS mode,
         json_extract(t.payload,'$.request.completion.batch') AS batch,
         json_extract(t.payload,'$.request.completion.size') AS size,
-        a.state, o.seq, c.claim_id
+        a.state, o.seq, c.claim_id,
+        CASE WHEN a.worker IS NULL AND a.state='failed' THEN 1 ELSE 0 END AS refused
       FROM tasks t LEFT JOIN attempts a USING(task_id) LEFT JOIN outbox o USING(attempt_id)
       LEFT JOIN delivery_claims c ON c.receipt_id=o.receipt_id AND c.state!='absent'
       WHERE t.workstream=? AND json_extract(t.payload,'$.protocol')=?
     ), candidates AS (
       SELECT seq FROM local WHERE claim_id IS NULL AND seq IS NOT NULL AND
-        (mode='individual' OR (mode='record-only' AND state='failed'))
+        (refused=1 OR mode='individual' OR (mode='record-only' AND state='failed'))
       UNION ALL
-      SELECT MIN(seq) FROM local WHERE batch IS NOT NULL GROUP BY scope,owner,generation,batch
-      HAVING COUNT(*)=MIN(size) AND COUNT(claim_id)=0
+      SELECT MIN(CASE WHEN refused=0 THEN seq END) FROM local WHERE batch IS NOT NULL GROUP BY scope,owner,generation,batch
+      HAVING COUNT(*)=MIN(size) AND COUNT(CASE WHEN refused=0 THEN claim_id END)=0
         AND COUNT(seq)+SUM(CASE WHEN state='abandoned' THEN 1 ELSE 0 END)=COUNT(*)
     )
     SELECT receipt_id,scope FROM outbox JOIN candidates USING(seq) ORDER BY seq`)
@@ -501,7 +534,10 @@ export class ExecutionStore {
       const source = this.localRoute(first);
       if (!source || (source.mode === "record-only" && first.payload.status !== "failed")) return null;
       const report: Report = { batch: null, cancelled: [], abandonedAfterStart: [], results: [] };
-      if (typeof source.mode === "object") {
+      // Refusals need an immediate owner decision even in an incomplete
+      // batch. The eventual group lists the unstarted member as cancelled.
+      const refusal = first.payload.status === "failed" && this.attemptRow(first.attemptId)?.worker === null;
+      if (!refusal && typeof source.mode === "object") {
         const { batch, size } = source.mode;
         const members = this.batchMembers({ workstream, scope, agent: source.agent, generation: source.generation }, batch);
         if (members.length !== size) return null;
@@ -512,7 +548,7 @@ export class ExecutionStore {
           const a = attempts[0];
           // Local v1 creates one initial attempt. Never choose between retries.
           if (attempts.length !== 1 || !a) return null;
-          if (a.state === "abandoned") {
+          if (a.state === "abandoned" || (!a.worker && a.state === "failed")) {
             (a.worker ? report.abandonedAfterStart : report.cancelled).push(a.attemptId);
             continue;
           }

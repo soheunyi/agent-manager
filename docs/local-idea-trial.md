@@ -22,7 +22,11 @@ After an interrupted transition, inspect the committed mode again. Use the same 
 
 Only for an approved active local trial, the operator can set `AM_CODEX_SECOND_WORKERS=1` at service startup. This setting alone cannot activate a trial. Other values keep Codex workers disabled and explicit Codex dispatch returns HTTP 409. Leave it unset during ordinary startup. Never change the server’s own `CODEX_HOME`.
 
-With the option enabled, fresh background jobs can use Codex through automatic selection or `"kind":"codex"` under the existing usage and capacity rules. The server checks the available quotas in the primary and second local homes, prepares an empty session and verifies the account before sending work. Requests cannot select accounts. The server may defer work or select a different eligible provider. Review jobs, desktop conversations, Hub routing and existing sessions are excluded. Neither Codex account accepts a follow-up in this trial.
+With the option enabled, fresh background jobs can use Codex through automatic selection or `"kind":"codex"` under the existing usage and capacity rules. The server checks the available quotas in the primary and second local homes, prepares an empty session and verifies the account before sending work. Requests cannot select accounts. The server may defer work or select a different eligible provider. Review jobs, desktop conversations and Hub routing are excluded.
+
+To continue a completed secondary task, the same verified Idea sends a new dispatch key, the original label and the latest completed attempt ID in `followUp`. Omit `kind` or use `"kind":"codex"`. Do not pass a session, pane or account selector. The prior worker must have closed. Primary Codex continuations remain unavailable.
+
+A continuation waits for a normal slot. The server checks the original machine, owner generation, secondary account, available quota and recorded session before opening a new shell with that session. It never starts a replacement conversation. A refusal asks the Idea how to proceed, including for quiet jobs and incomplete batches. Check status by the follow-up key before any retry. An uncertain prompt requires reconciliation.
 
 Before disabling the option, finish or cancel queued Codex work. Restart without the setting only after verifying other work is safe. Results from already assigned jobs can still be collected using the recorded account and session. Explicitly queued Codex jobs remain held until cancellation or re-enabling. An uncertain start requires reconciliation.
 

@@ -1,5 +1,5 @@
 // The operator must prepare the existing store and registry while stopped.
-import { freshCodexQuota } from "./codexWorkerAccounts/fresh.ts";
+import { freshCodexQuota, resumeSecondary } from "./codexWorkerAccounts/fresh.ts";
 import { lstatSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -70,6 +70,7 @@ export function localTrial(reservation: ReturnType<typeof reserveModeAwareServic
       (row.source === "codex-app" ? primaryIdeaThread(thread) : ["claude-app","agy-app"].includes(row.source));
   };
   let review:ReturnType<typeof localReviewService>|null=null;
+  const quota = trialQuota(m.phase);
   const service = localIdeaService({
     async review(b,job,current) {
       if (!review) throw Error("No review writer");
@@ -84,7 +85,7 @@ export function localTrial(reservation: ReturnType<typeof reserveModeAwareServic
     },
     ...io,registry,runtime,path,profile:{...base,enabledLocal},workstream:ws,
     phase:m.phase,machine:m.instance,
-    quota:trialQuota(m.phase),
+    quota, resume: quota ? resumeSecondary : undefined,
     alert: async item => {
       const r=await mainException(io.context(),{workstream:ws,permits:main},item);
       if (r.status === "held") io.issue("missing-main");

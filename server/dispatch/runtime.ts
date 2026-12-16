@@ -728,6 +728,9 @@ export class DispatchRuntime {
           if (!pane?.terminal_id || pane.agent || pane.terminal_id !== this.launchTerminals.get(input.paneId) ||
               input.kind !== "codex" || input.replaceExisting || input.restore || this.sharedPool ||
               this.deps.registry.liveByPane(input.paneId)) throw Error("Expected a fresh local Codex pane");
+          if (input.launch.resumedWorker && this.deps.registry.codexWorkerAccount(
+              input.launch.resumedWorker, input.launch.session) !== "second")
+            throw Error("Secondary profile changed");
           args.unshift("resume", input.launch.session);
         }
         const name = await startWorkerWithRetries(
@@ -779,7 +782,14 @@ export class DispatchRuntime {
           const pane = await this.deps.herdr.getPane?.(input.paneId, this.deps.socketPath);
           if (!pane?.terminal_id || pane.terminal_id !== this.launchTerminals.get(input.paneId))
             throw Error("Codex launch terminal changed");
-          this.deps.registry.bindCodexWorker(bound.id, input.launch.session, input.paneId, input.launch.key);
+          if (input.launch.resumedWorker) {
+            // Never recreate missing account evidence from a requested resume.
+            if (bound.id !== input.launch.resumedWorker ||
+                this.deps.registry.codexWorkerAccount(bound.id, input.launch.session) !== "second")
+              throw Error("Secondary worker identity changed");
+          } else {
+            this.deps.registry.bindCodexWorker(bound.id, input.launch.session, input.paneId, input.launch.key);
+          }
         }
         return {
           paneId: input.paneId,
@@ -1111,6 +1121,14 @@ export class DispatchRuntime {
 
   releaseLocalReservations(workstreamId: string) {
     for (const r of this.coordinator.reservations(workstreamId)) this.releasePane(r.pane);
+  }
+
+  // History alone cannot authorize a continuation. Only the shell we
+  // allocated for this exact queued attempt can receive its first prompt.
+  ownsSecondaryLaunch(ws: string, pane: string, session: string, attempt: string) {
+    const shell = this.createdSecondary.get(pane);
+    return !!shell && !shell.exiting && shell.ws === ws && shell.attempt === attempt &&
+      shell.session === session && shell.terminal === this.launchTerminals.get(pane);
   }
 
   async retireSecond(pane: string, agent: string, session: string, current: () => boolean) {

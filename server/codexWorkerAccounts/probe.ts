@@ -1,3 +1,6 @@
+import { realpathSync } from "node:fs";
+import { join, sep } from "node:path";
+import { evaluateUsage } from "../../shared/usageScore.ts";
 import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
@@ -30,7 +33,7 @@ export type ProbeResult =
   | { status: "measured"; usage: ProviderUsage }
   | { status: "signed-out" | "unknown" };
 
-type Query = (method: "account/read" | "account/rateLimits/read" | "thread/start" | "thread/name/set",
+type Query = (method: "account/read" | "account/rateLimits/read" | "thread/start" | "thread/name/set" | "thread/read",
   params?: object) => Promise<Record<string, unknown>>;
 
 // No model turn is submitted here. The CLI must release the empty session
@@ -106,5 +109,26 @@ export async function prepareWorkerThread(home: string, cwd: string, model: stri
     const name = "worker-" + randomUUID().slice(0, 12);
     await query("thread/name/set", { threadId: thread.id, name });
     return { id: thread.id, name };
+  });
+}
+
+// Read the exact stored thread through the same home that will run resume.
+// A title, index entry, cached usage or a different account is insufficient.
+export async function verifyWorkerThread(home: string, cwd: string, session: string) {
+  if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(session)) throw Error("Invalid session");
+  await withServer(home, cwd, async query => {
+    const { account } = await query("account/read", { refreshToken: false });
+    if (!account || typeof account !== "object" || !("type" in account) || account.type !== "chatgpt")
+      throw Error("Sign-in unavailable");
+    const limits = await query("account/rateLimits/read");
+    const now = Date.now();
+    const usage = quotaReading(limits, now);
+    const score = evaluateUsage(usage ?? undefined, now);
+    if (!usage || !score.known || score.underFloor) throw Error("Quota unavailable");
+    const { thread } = await query("thread/read", { threadId: session, includeTurns: false });
+    if (!thread || typeof thread !== "object" || !("id" in thread) || thread.id !== session ||
+        !("path" in thread) || typeof thread.path !== "string" ||
+        !realpathSync(thread.path).startsWith(join(realpathSync(home), "sessions") + sep))
+      throw Error("Session unavailable");
   });
 }

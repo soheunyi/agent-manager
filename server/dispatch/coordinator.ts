@@ -395,8 +395,10 @@ export class DispatchCoordinator {
     }
     args.push(...profileArgs);
 
-    const launch = decision.kind === "codex" && decision.action === "new-slot" && !restore && !ctx.request.followUp
-      ? await ctx.local?.quota?.launch(ctx.cwd ?? null, decision.model) : undefined;
+    const launch = ctx.local?.resume
+      ? await ctx.local.resume(ctx.cwd ?? null)
+      : decision.kind === "codex" && decision.action === "new-slot" && !restore && !ctx.request.followUp
+        ? await ctx.local?.quota?.launch(ctx.cwd ?? null, decision.model) : undefined;
     if (launch) ctx.local?.check();
     let paneId: string;
     let replaceExisting: boolean;
