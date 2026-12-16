@@ -18,6 +18,7 @@ export interface LocalPolicy {
   enabledLocal(workstream: string): boolean;
   // Current primary native source, excluding workers and spawned child threads.
   primary(threadId: string, agent: string): boolean;
+  claude?(threadId:string,agent:string):boolean;
 }
 
 // Invalidate inside the same transaction that changes the link. Even a switch
@@ -89,7 +90,7 @@ const matches = (closure?: "done" | "dropped") => `FROM agents a
   JOIN ideas i ON i.id=l.idea_id
   JOIN workstream_threads t ON t.agent_id=a.id AND t.workstream_id=i.workstream_id
   JOIN workstreams w ON w.id=t.workstream_id
-  WHERE a.source='codex-app' AND a.kind='codex' AND a.ended_at IS NULL AND a.parent_id IS NULL
+  WHERE a.source=? AND a.kind=? AND a.ended_at IS NULL AND a.parent_id IS NULL
     AND a.role IN ('user-interface','unassigned') AND i.status IN ('open','active')
     AND ${closure ? "(i.pending=? AND i.proposed_by=a.id)" : "i.pending IS NULL"}
     AND NOT EXISTS (SELECT 1 FROM workstreams x WHERE x.main_agent_id=a.id OR x.coordinator_id=a.id)
@@ -98,11 +99,13 @@ const matches = (closure?: "done" | "dropped") => `FROM agents a
 
 function eligible(db: DatabaseSync, policy: LocalPolicy, owner: IdeaOwner, closure?: "done" | "dropped") {
   const { workstream, idea, threadId, agent } = owner;
+  const claude=threadId?.startsWith("local_")===true;
+  const verify=claude ? policy.claude : policy.primary;
   return [workstream, idea, threadId, agent, policy.instance].every(s => typeof s === "string" && !!s.trim() && !s.includes("\0")) &&
-    policy.enabledLocal(workstream) === true && policy.primary(threadId, agent) === true &&
+    policy.enabledLocal(workstream) === true && verify?.(threadId, agent) === true &&
     !!db.prepare("SELECT 1 " + matches(closure) +
       " AND a.id=? AND a.external_id=? AND i.id=? AND w.id=?")
-      .get(...(closure ? [closure] : []), agent, threadId, idea, workstream);
+      .get(claude?"claude-app":"codex-app",claude?"claude":"codex",...(closure ? [closure] : []), agent, threadId, idea, workstream);
 }
 
 // Administrative only, never expose as an actor-selected server action.

@@ -2,7 +2,7 @@
 
 ## Read the current route
 
-The authenticated `GET /api/act/whoami` response and each workstream in `/api/snapshot` expose `workerRouting`. Main matches the responsible Idea to its agent ID in `eligibleIdeas` and sends that agent a single brief. Only its enrolled primary Codex chat can submit a verified command. The compact header shows the mode, state, eligible count and the current chat’s enrollment. A missing coordinator pane alone cannot distinguish a stopped legacy coordinator from server dispatch.
+The authenticated `GET /api/act/whoami` response and each workstream in `/api/snapshot` expose `workerRouting`. Main matches the responsible Idea to its agent ID in `eligibleIdeas` and sends that agent a single brief. Only its enrolled primary Codex Desktop or Claude Desktop Code chat can submit a verified command. The compact header shows the mode, state, eligible count and the current chat’s enrollment. A missing coordinator pane alone cannot distinguish a stopped legacy coordinator from server dispatch.
 
 ## Extend an active profile
 
@@ -11,7 +11,7 @@ One machine writer, one execution store and one rollback boundary cover the enro
 With approval for activation and rollback, reconcile the queue, running workers, pending input, review state and drafts before stopping the service. Read `inspectStoppedMode().mode` under the stopped profile. Call `trialOperator(reconcile).extend(active, member, owners)` once per additional workstream. Use the returned mode for the next operation. The callback must check the new member and existing workstreams under the writer lock. Never supply an unconditional success callback.
 
 - Supply the exact workstream UUID and project name in `workstream` and `project`. For a stopped coordinator, set `coordinator`, `session`, `pane` and `ended` to the recorded ID, session, pane and positive exit timestamp. Verify absence in fresh Herdr inventory. Only when the registration itself is absent may all four values be null.
-- Supply each selected user-linked primary chat as `{workstream, idea, agent, threadId}`. Enrollment is explicit. Dashboard links alone confer no worker authority. If interrupted, inspect the committed mode before retrying the same roster.
+- Supply each selected user-linked primary Codex Desktop or Claude Desktop Code chat as `{workstream, idea, agent, threadId}`. Enrollment is explicit. Dashboard links alone confer no worker authority. If interrupted, inspect the committed mode before retrying the same roster.
 - Restart with the same service settings. Verify each Main sees only its own eligible Ideas. During drain no workstream admits new requests. Account for all open attempts and delivery receipts across all members before rollback. An older server must never open an expanded profile. Complete rollback with this version first.
 
 ## Initial workstream
@@ -30,11 +30,17 @@ If the user already stopped the registered coordinator, verify its exact recorde
 
 1. Before stopping the service, finish or explicitly cancel legacy queued work. The legacy queue is in memory. Record the empty queue, the current worker roster and all open review tickets. Keep the coordinator idle. Stop the service only when safe.
 2. Read `inspectStoppedMode()`. With no active mode, call `operator.stage({workstream,coordinator,session,pane}, epoch)`. Keep the returned object. Staging blocks both startup paths.
-3. Call `operator.activate(staged, owners)`. Each owner contains workstream, idea, agent and threadId from an existing user link to a primary Codex Desktop chat. The operator backs up the profile, pins the selected links and transfers review responsibility only for Agent Manager. Restart the same service with its original configuration. By default workers use Claude or Antigravity. Reviewers always use those providers. The owning Idea chat still uses Codex Desktop.
+3. Call `operator.activate(staged, owners)`. Each owner contains workstream, idea, agent and threadId from an existing user link to a primary Codex Desktop chat or an explicitly selected Claude Desktop Code chat. The operator backs up the profile, pins the selected links and transfers review responsibility only for Agent Manager. Restart the same service with its original configuration. By default workers use Claude or Antigravity. Reviewers always use those providers. The owning Idea stays in its enrolled Desktop chat.
 4. From the linked Idea, use the installed helper with a fresh key. For example, run `python3 -I -B ~/.agents/skills/agent-manager/idea_request.py '{"op":"dispatch","key":"sample1","label":"sample","brief":"Read the project README and summarize it.","kind":"claude"}'`. A proof marker only starts verification. Check with `python3 -I -B ~/.agents/skills/agent-manager/idea_request.py '{"op":"status","key":"sample1"}'`. Use the same key for a queued cancellation. Never repeat an uncertain start with a different key.
 5. To return, finish or cancel queued work before stopping the service. Call `operator.drain(active)`. Outstanding review assignments, postings, deliveries or second opinions block this step. If refused, verify that the mode is still active and restart in that mode to reconcile them with the current writer. Retry drain only after settlement. Restart in draining mode if running results still need collection. Reconcile uncertain executions, outstanding delivery claims, incomplete batches and unresolved review activity. Stop again, call `operator.rollback(draining)`, verify the mode is absent and the coordinator is the sole review writer, then restart the original service. No new coordinator is needed.
 
 After an interrupted transition, inspect the committed mode again. Use the same instance and generation. A staged trial can be rolled back directly. An active trial must drain first. The operator retains execution history and backup images under the profile's writer directory. Routine rollback uses the recorded state and never overwrites the registry with an older copy.
+
+## Claude Desktop as the requesting Idea
+
+The operator may enroll an existing Claude Desktop Code host during stopped-profile activation. Use its exact user-linked host ID. A CLI session alone does not establish a link. On macOS the server first checks the loopback socket owner, its Claude Desktop process ancestry and the live CLI registration. A missing or ambiguous process match fails closed. The server checks the Desktop session mapping and the matching completed Bash invocation and result. Archived chats and ambiguous hosts are ineligible. A missing verification receipt is not permission to repeat a dispatch.
+
+Only dispatch, status and queued cancellation are supported for Claude. Replies use the existing inbox. The caller reads its inbox after running the helper. Worker results use the existing Desktop notice path. Keep the ordinary command and delivery paths for Codex. This does not enroll Antigravity Desktop.
 
 ## Optional background Codex workers
 

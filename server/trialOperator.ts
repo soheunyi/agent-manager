@@ -1,5 +1,6 @@
 // Stopped-profile operator only. No environment toggle and no remote action.
 // Reconcile under the profile reservation before each transition.
+import { claudeSession } from "./claudeIdea.ts";
 import { lstatSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { homedir } from "node:os";
@@ -89,7 +90,7 @@ export function trialOperator(reconciled:Reconcile) {
               receipt.project===project && receipt.store===trialStoreIdentity(file));
             requireSettled(mode);
           }
-          const policy = { instance:mode.instance,enabledLocal:(ws:string)=>ws===mode.workstream,primary:primaryIdeaThread };
+          const policy = { instance:mode.instance,enabledLocal:(ws:string)=>ws===mode.workstream,primary:primaryIdeaThread,claude:(id:string)=>!!claudeSession(id) };
           enrollWorkstream(db,policy,mode.workstream,owners);
           if (project===PR_REVIEW_WORKSTREAM) trialReview(mode,"activate");
           return true;
@@ -111,7 +112,7 @@ export function trialOperator(reconciled:Reconcile) {
             !db.prepare("SELECT 1 FROM agents WHERE source='herdr' AND ended_at IS NULL AND (pane_id=? OR agent_session=?)")
               .get(target.pane,target.session)));
           trialBackup(mode,project,"activate");
-          const policy={instance:mode.instance,enabledLocal:(ws:string)=>ws===target.workstream,primary:primaryIdeaThread};
+          const policy={instance:mode.instance,enabledLocal:(ws:string)=>ws===target.workstream,primary:primaryIdeaThread,claude:(id:string)=>!!claudeSession(id)};
           enrollWorkstream(db,policy,target.workstream,owners);
           return true;
         });
