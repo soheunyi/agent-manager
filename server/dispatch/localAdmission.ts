@@ -1,0 +1,170 @@
+// Internal adapter, disabled until the server supplies verified local authority.
+// Only the prompt carries work. Binding an empty CLI is not an execution receipt.
+import { ExecutionStore, ideaScope, type Attempt, type Json, LOCAL_PROTOCOL, type DeliveryTarget as OwnerFence, type Placement, type Task } from "../executionStore.ts";
+import { completion as validateCompletion, type Completion } from "../resultRouting.ts";
+import { DispatchError, WORKER_KINDS, type DispatchRequest } from "./decide.ts";
+
+export type { Completion } from "../resultRouting.ts";
+export interface LocalAuthority {
+  // Derived from the current authenticated binding, including mode and mount state.
+  permits(owner: OwnerFence): boolean;
+  // Check fresh readiness and live identity against registry before input.
+  // Codex requires a verified account for this exact agent and session.
+  verify(owner: OwnerFence, agent: string, session: string, pane: string, phase: "before-assignment" | "before-prompt"): Promise<Placement | null>;
+}
+
+function denied(reason: string): never {
+  throw new DispatchError(409, "local_execution_refused", reason);
+}
+
+type LocalRequest = Pick<DispatchRequest, "idea" | "label" | "brief" | "kind" | "model" | "tier" | "tierReason"> & {
+  /** Prior local attempt ID, never a caller-selected pane or label. */
+  followUp?: string | null;
+};
+
+function forWorker(attempt: string, text: string) {
+  return text + "\n\nEnd with a short final report. First line AM-RESULT " + attempt +
+    " followed by a space and either OK or FAILED. Then your report. Last line AM-END. No code fences.";
+}
+
+export class LocalAdmission {
+  private readonly store: ExecutionStore;
+  private readonly authority: LocalAuthority;
+  constructor(store: ExecutionStore, authority: LocalAuthority) {
+    this.store = store;
+    this.authority = authority;
+  }
+
+  private authorize(owner: OwnerFence) {
+    if (!this.authority.permits(owner)) denied("local ownership or mode changed");
+  }
+
+  private unpack(task: Task) {
+    const value = task.payload as { protocol: string; agent: string; generation: number;
+      request: { request: LocalRequest; completion: Completion } };
+    if (value?.protocol !== LOCAL_PROTOCOL || task.scope !== ideaScope(value.request.request.idea))
+      denied("unexpected execution route or scope");
+    return { owner: { workstream: task.workstream, scope: task.scope, agent: value.agent, generation: value.generation },
+      request: value.request.request, completion: value.request.completion };
+  }
+
+  private owned(owner: OwnerFence, attempt: Attempt) {
+    const task = this.store.getTask(attempt.taskId)!;
+    const actual = this.unpack(task).owner;
+    return actual.workstream === owner.workstream && actual.scope === owner.scope &&
+      actual.agent === owner.agent && actual.generation === owner.generation;
+  }
+
+  private previous(owner: OwnerFence, id: string) {
+    const attempt = this.store.getAttempt(id);
+    if (!attempt?.worker?.assignment || !this.owned(owner, attempt) ||
+        typeof attempt.result?.result !== "string") denied("unavailable follow-up");
+    if (attempt.worker.assignment.accountKey === "second")
+      denied("secondary sessions do not support reuse");
+    return { worker: attempt.worker, result: attempt.result.result, assignment: attempt.worker.assignment };
+  }
+
+  submit(owner: OwnerFence, key: string, input: LocalRequest, completion: Completion = "individual"): Attempt {
+    this.authorize(owner);
+    if (owner.scope !== ideaScope(input.idea) || !input.label.trim() || !input.brief.trim())
+      denied("invalid Idea assignment");
+    const mode = validateCompletion({ completion });
+    if (!mode) denied("invalid completion mode");
+    // Whitelist fields. Do not persist caller-supplied actor IDs, restore args or hooks.
+    const { idea, label, brief, kind = null, model = null, tier = null, tierReason = null, followUp = null } = input;
+    if ((kind !== null && !WORKER_KINDS.some(k => k === kind)) ||
+        (tier !== null && tier !== "light" && tier !== "heavy") ||
+        (tier === "heavy" && !tierReason?.trim()) ||
+        (model !== null && (typeof model !== "string" || !model.trim()))) denied("invalid worker selection");
+    if (followUp !== null) {
+      if (!followUp.trim()) denied("invalid follow-up");
+      const previous = this.previous(owner, followUp);
+      if (previous.worker.assignment?.provider === "codex" && kind && kind !== "codex")
+        denied("pinned Codex continuation requires Codex");
+    }
+    const request = { idea, label, brief, kind, model, tier, tierReason, followUp };
+    const payload: Json = { request, completion: mode };
+    const task = this.store.submitLocalTask(owner, key, payload);
+    if (task.kind === "mismatch") denied("task key unavailable");
+    const queued = this.store.queueAttempt({ taskId: task.task.taskId, attemptKey: "initial" });
+    if (queued.kind !== "queued" && queued.kind !== "duplicate") denied("cannot queue attempt");
+    return queued.attempt;
+  }
+
+  cancel(owner: OwnerFence, attemptId: string) {
+    this.authorize(owner);
+    const attempt = this.store.getAttempt(attemptId);
+    // A confirmed replacement may explicitly cancel inherited queued work
+    // in its own Idea. It never automatically executes the prior instruction.
+    if (!attempt || attempt.state !== "queued") denied("only queued attempts can be cancelled");
+    const source = this.unpack(this.store.getTask(attempt.taskId)!).owner;
+    if (source.workstream !== owner.workstream || source.scope !== owner.scope ||
+        (!this.owned(owner, attempt) && (owner.generation <= source.generation || this.authority.permits(source))))
+      denied("only queued attempts can be cancelled");
+    const result = this.store.abandonAttempt({ attemptId, reason: "cancelled while queued" });
+    if (result.kind !== "abandoned") denied("assignment changed");
+    return result.attempt;
+  }
+
+  // Scheduler only. Read the authoritative attempt by ID. A stale owner can
+  // hold its own job without preventing another Idea from running.
+  queued(workstream: string, attemptId: string) {
+    const attempt = this.store.getAttempt(attemptId);
+    if (attempt?.state !== "queued") return null;
+    const task = this.store.getTask(attempt.taskId)!;
+    if (task.workstream !== workstream) return null;
+    const { owner, request } = this.unpack(task);
+    if (!this.authority.permits(owner)) return null;
+    const previous = request.followUp ? this.previous(owner, request.followUp) : null;
+    return { owner, request, previous };
+  }
+
+  check(workstream: string, attemptId: string) {
+    const current = this.queued(workstream, attemptId);
+    if (!current) denied("attempt left queue or authority changed");
+    return current;
+  }
+
+  // No slot selection here. The caller holds the workstream lock and
+  // supplies an already selected worker, a registry update and a single send.
+  async start(workstream: string, attemptId: string, target: {
+    agent: string; session: string; pane: string; provider: Placement["provider"];
+    text: string; assign(): Promise<void>; send(text: string): Promise<void>;
+  }) {
+    const { owner, request, previous } = this.check(workstream, attemptId);
+    const { agent, session, pane, provider, text, assign, send } = target;
+    if (!agent || !session || !text.trim()) denied("unverified prompt target");
+    const verify = (phase: "before-assignment" | "before-prompt") =>
+      this.authority.verify(owner, agent, session, pane, phase);
+    const verified = await verify("before-assignment");
+    if (!verified || verified.pane !== pane || verified.provider !== provider) denied("worker not verified");
+    const placement = { ...verified };
+    if (previous && placement.accountKey === "second") denied("secondary quota is fresh-only");
+    if (previous?.assignment.provider === "codex") {
+      const pin = previous.assignment;
+      if (provider !== pin.provider || placement.accountKey !== pin.accountKey || pane !== pin.pane ||
+          agent !== previous.worker.worker || session !== previous.worker.session || placement.machine !== pin.machine ||
+          this.store.latestAssignment(agent)?.attemptId !== request.followUp) denied("changed Codex assignment");
+    }
+    this.check(workstream, attemptId);
+    const start = this.store.beginStart({ attemptId, worker: { worker: agent, session }, placement });
+    if (start.kind !== "started") denied("attempt unavailable: " + start.kind);
+    const worker = start.attempt.worker!;
+    try {
+      await assign();
+      const final = await verify("before-prompt");
+      if (!final || final.provider !== provider || final.accountKey !== placement.accountKey ||
+          final.machine !== placement.machine || final.pane !== pane) denied("worker changed during assignment");
+      this.authorize(owner);
+      if (this.store.getAttempt(attemptId)?.state !== "starting") denied("attempt not starting");
+      await send(forWorker(attemptId, text));
+      const ack = this.store.markRunning({ attemptId, worker });
+      // A verified report can arrive before the transport acknowledgment.
+      if (ack.kind !== "running" && !(ack.kind === "invalid-state" &&
+          (ack.state === "succeeded" || ack.state === "failed"))) denied("prompt not confirmed");
+    } catch (error) {
+      this.store.markUnknown({ attemptId, reason: "assignment or prompt acknowledgment uncertain" });
+      throw error;
+    }
+  }
+}
