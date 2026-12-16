@@ -294,3 +294,28 @@ it("asks only the owning Idea once without waiting for the rest of a batch",asyn
   expect(JSON.stringify(h.delivered)).toContain("Should this task wait");
   expect(h.w.promptAgent).toHaveBeenCalledOnce();
 });
+
+it("keeps a continuation queued across missing project snapshots and resumes it once the directory returns", async () => {
+  const h = setup();
+  const prior = await h.first();
+  const attempt = h.queue("waiting", prior);
+  const pool = vi.mocked(h.w.runtime.localPool);
+  const load = pool.getMockImplementation()!;
+  pool.mockImplementation(async ws => ({ ...await load(ws), cwd: null }));
+  for (let i = 0; i < 2; i++) {
+    expect(await h.drain()).toBe(0);
+    expect(h.store.getAttempt(attempt.attemptId)).toMatchObject({ state: "queued", worker: null, result: null });
+  }
+  expect(h.store.localCandidates(h.ws)).toEqual([]);
+  expect(h.resume).not.toHaveBeenCalled();
+  expect(h.split).toHaveBeenCalledOnce();
+  pool.mockImplementation(load);
+  expect(await h.drain()).toBe(1);
+  expect(await h.drain()).toBe(0);
+  expect(h.resume).toHaveBeenCalledExactlyOnceWith("verified", h.dir);
+  expect(h.store.getAttempt(attempt.attemptId)).toMatchObject({
+    state: "running", worker: { session: "verified", assignment: { accountKey: "second" } },
+  });
+  expect(h.prepare).toHaveBeenCalledOnce();
+  expect(h.w.promptAgent).toHaveBeenCalledTimes(2);
+});

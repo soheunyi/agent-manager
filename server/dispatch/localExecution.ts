@@ -84,6 +84,7 @@ export class LocalExecution extends LocalAdmission {
         const job = this.queued(ws, id);
         if (!job) continue;
         const { owner, previous, request: { followUp, ...fields } } = job;
+        if (previous?.secondary && !input.cwd) continue;
         const request: DispatchRequest = { ...fields, actorId: owner.agent };
         const live = input.slots.filter(s => s.state !== "stopped");
         const excluded = exclusions(this.ledger, live, active);
