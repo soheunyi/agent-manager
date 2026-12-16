@@ -51,6 +51,16 @@ it("accepts exactly one verified Desktop command receipt",async()=>{
   expect(await p.verify()).toMatchObject({binding:owner,raw,turnId:"parent",itemId:"reply"});
   expect(await p.verify()).toBeNull();
 });
+it("accepts the native Claude path but rejects a lookalike",async()=>{
+  const {p,call,reply,update}=await proof();
+  const input=call.message.content[0]!.input;
+  input.command=command.replace(".agents",".claude-copy");
+  update([call,reply]);
+  expect(await p.verify()).toBeNull();
+  input.command=command.replace(".agents",".claude");
+  update([call,reply]);
+  expect(await p.verify()).toMatchObject({binding:owner,raw});
+});
 it("refuses stale, ambiguous, pasted, subagent, CLI and unrelated command evidence",async()=>{
   const {p,call,reply,update}=await proof();
   for (const events of [[call,reply,reply],[call,call,reply],[reply,call],[reply],
@@ -99,9 +109,11 @@ it("checks the recipient session before logging and waking",async()=>{
   const logMessage=vi.fn(m=>({...m,id:5}));
   const sendClaudeNotice=vi.fn(async()=>sid);
   const to={id:"a",key:"claude-app:"+threadId,kind:"claude",source:"claude-app",app:{id:threadId,cliSessionId:sid}};
-  const inbox=desktopInbox(()=>({agents:[to],registry:{logMessage},sendClaudeNotice,now:()=>1} as unknown as ActionContext));
+  const registry={logMessage,inbox:()=>[{id:5}]};
+  const inbox=desktopInbox(()=>({agents:[to],registry,wakeCoalesceMs:600000,sendClaudeNotice,now:()=>1} as unknown as ActionContext));
   expect(await inbox(owner,{},()=>true,true)).toBe(true);
-  expect(sendClaudeNotice).toHaveBeenCalledOnce();
+  expect(await inbox(owner,{},()=>true,true)).toBe(true);
+  expect(sendClaudeNotice).toHaveBeenCalledTimes(2);
   vi.useFakeTimers();
   to.app.cliSessionId="old";
   const delivery=inbox(owner,{},()=>true,false,sid);
@@ -113,7 +125,7 @@ it("checks the recipient session before logging and waking",async()=>{
   await vi.advanceTimersByTimeAsync(5600);
   expect(await stale).toBe(false);
   vi.useRealTimers();
-  expect(logMessage).toHaveBeenCalledTimes(2);
+  expect(logMessage).toHaveBeenCalledTimes(3);
 });
 
 it("blocks review and approval commands from Claude before issuing a challenge",async()=>{

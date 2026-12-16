@@ -78,11 +78,11 @@ export function desktopInbox(context:()=>ActionContext): Inbox {
     if (!wake) return true; // Codex uses its tool hook. Claude reads the inbox explicitly.
     if(claude){
       if(!ctx.sendClaudeNotice) return false;
-      const status=await wakeAfterQueue({...ctx,sendClaudeNotice:async(id,cli,n)=>{
+      const status=await wakeAfterQueue({...ctx,wakeCoalesceMs:undefined,sendClaudeNotice:async(id,cli,n)=>{
         if(id!==owner.threadId || !cli || claudeSession(id)?.id!==cli || !current()) throw Error("Stale Claude recipient");
         return ctx.sendClaudeNotice!(id,cli,n);
       }},to,row);
-      return status.claudeNotice!=="unconfirmed";
+      return status.claudeNotice==="delivered" || status.claudeNotice==="written";
     }
     if(!ctx.queueCodexNotice) return false;
     const result=await wakeAfterQueue({...ctx,
