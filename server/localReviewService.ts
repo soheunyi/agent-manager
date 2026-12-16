@@ -98,6 +98,7 @@ export function localReviewService(binding: ReviewBinding, io: Host) {
         throw Error("Unconfirmed review dispatch");
       return { agent:result.agentId, decision:result.decision.action };
     } catch (err) {
+      if (err instanceof DispatchError && err.code === "review_agy_not_started") return { status:"deferred" };
       if (!chosen && err instanceof DispatchError &&
           ["review_deferred","local_deferred","local_held"].includes(err.code)) return { status:"deferred" };
       throw err;

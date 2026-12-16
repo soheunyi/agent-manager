@@ -88,6 +88,8 @@ export async function withAgyLaunch(row:HerdrAgent, inspect:()=>Promise<HerdrPro
     }
     if (pending.get(pane)!==pin || Date.now()>=pin.until || (pin.pid && pin.pid!==proc.pid)) return row;
     pin.pid=proc.pid;
+    // The registry still rejects inconsistent workspace or activity evidence.
+    // A prepared CLI process alone must never override that rejection.
     return {...row,agent_session:{value:pin.id,source:"local:agy-launch"}};
   } catch { return row; }
 }

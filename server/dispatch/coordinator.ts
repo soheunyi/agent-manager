@@ -402,7 +402,9 @@ export class DispatchCoordinator {
         agySession = await ctx.prepareAgy(ctx.cwd ?? "");
         args.unshift("--conversation", agySession);
       } catch {
-        throw new DispatchError(409, "local_deferred", "Antigravity session preparation unavailable");
+        // Only this refusal precedes any pane allocation or worker launch.
+        throw new DispatchError(409, ctx.request.reviewAuthor ? "review_agy_not_started" : "local_deferred",
+          "Antigravity session preparation unavailable");
       }
       ctx.local.check();
     }

@@ -68,3 +68,22 @@ it("handles split prompts and drops only an oversized answer during replay",()=>
   push("agent_message_chunk",answer);
   expect(r.result()).toBeNull();
 });
+
+import { Registry } from "../server/registry.ts";
+import { herdrAgentToView } from "../server/snapshot.ts";
+
+it("keeps a prepared AGY session unbound when registry evidence rejects it",async()=>{
+  const row={pane_id:"prepared-pane",agent:"agy",name:"review"} as HerdrAgent;
+  const proc={pid:101,name:"antigravity",argv:["agy","--conversation","candidate"]};
+  trackAgyLaunch(row.pane_id,"review","candidate");
+  const pinned=await withAgyLaunch(row,async()=>({pane_id:row.pane_id,foreground_processes:[proc]}),async()=>true);
+  expect(pinned.agent_session?.source).toBe("local:agy-launch");
+  const db=new Registry(":memory:");
+  try {
+    const view=herdrAgentToView(pinned);
+    const verifyAgySession=vi.fn(()=>"rejected" as const);
+    const result=db.reconcile([view],Date.now(),true,{verifyAgySession}).get(view.key);
+    expect(verifyAgySession).toHaveBeenCalledWith(expect.objectContaining({candidateSession:"candidate"}));
+    expect(result?.agent_session).toBeNull();
+  } finally {db.close();}
+});
