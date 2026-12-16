@@ -1,4 +1,4 @@
-// Same-host disaster recovery. These three files share references but have
+// Same-host disaster recovery. These files share references but have
 // independent SQLite journals. Reserve all writers before copying any file.
 import { createHash } from "node:crypto";
 import {
@@ -21,15 +21,28 @@ import { backup, DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { hubRecoveryDestination, machineImageLimit, readOfflineImage, verifyRegistryCore } from "./registryBackup.ts";
 import { checkLocalStartup, lockProfile } from "./registryWriter.ts";
+import {
+  checkDeviceBinding,
+  checkGraph,
+  checkGraphLinks,
+  checkInstance,
+  graphBinding,
+  graphName,
+  graphPath,
+  matchBinding,
+  standalone,
+} from "./hubWorkstreams.ts";
 import { directoryPin } from "./machineDirectory.ts";
 
-const names = ["registry.db", "devices.db", "relay-owners.db"] as const;
+const original = ["registry.db", "devices.db", "relay-owners.db"] as const;
+const extended = [...original, graphName] as const;
+type Files = typeof original | typeof extended;
 const manifest = "hub-checkpoint.json";
 const hash = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
-const encode = (digests: string[]) =>
+const encode = (names: Files, digests: string[]) =>
   Buffer.from(
     JSON.stringify({
-      version: 1,
+      version: names === original ? 1 : 2,
       files: names.map((name, i) => ({ name, sha256: digests[i] })),
     }) + "\n",
   );
@@ -71,13 +84,13 @@ function output(target: string, input: string) {
   };
 }
 
-function checkFiles(dir: string) {
+function checkFiles(dir: string, names: Files) {
   const files = readdirSync(dir);
-  if (files.length !== 4 || ![manifest, ...names].every((name) => files.includes(name)))
+  if (files.length !== names.length + 1 || ![manifest, ...names].every((name) => files.includes(name)))
     throw new Error("Incomplete or unexpected hub checkpoint files");
 }
 
-function inspect(db: DatabaseSync, name: (typeof names)[number]) {
+function inspect(db: DatabaseSync, name: (typeof extended)[number], paired: boolean) {
   if (
     db.prepare("PRAGMA integrity_check").get()?.integrity_check !== "ok" ||
     db.prepare("PRAGMA foreign_key_check").get()
@@ -86,6 +99,12 @@ function inspect(db: DatabaseSync, name: (typeof names)[number]) {
   if (name === "registry.db") {
     checkLocalStartup(db);
     verifyRegistryCore(db);
+    // A mounted graph owns the only delivery queue. A new local registry
+    // may never have been a peer store. A missing queue on v1 still fails.
+    if (paired) {
+      standalone(db);
+      if (!db.prepare("SELECT 1 FROM main.sqlite_schema WHERE name='relay_peer_delivery'").get()) return;
+    }
     db.prepare("SELECT id,device_digest FROM relay_peer_delivery LIMIT 0").all();
     if (
       db
@@ -117,6 +136,9 @@ function inspect(db: DatabaseSync, name: (typeof names)[number]) {
     db.prepare("SELECT phone,machine FROM grants LIMIT 0").all();
     db.prepare("SELECT id,state FROM commands LIMIT 0").all();
     db.prepare("SELECT id,state FROM action_requests LIMIT 0").all();
+    return checkDeviceBinding(db);
+  } else if (name === graphName) {
+    return checkGraph(db);
   } else {
     db.prepare("SELECT machine,pane FROM paused_relay_chats LIMIT 0").all();
     if (
@@ -159,13 +181,15 @@ function reserve(file: string) {
   }
 }
 
-function inspectImage(file: string, name: (typeof names)[number]) {
+function inspectImage(file: string, name: (typeof extended)[number], paired: boolean) {
   const db = new DatabaseSync(pathToFileURL(file).href + "?immutable=1", { readOnly: true });
   try {
     db.exec("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON");
     if (db.prepare("PRAGMA journal_mode").get()?.journal_mode !== "delete")
       throw new Error("Expected a standalone recovery image");
-    inspect(db, name);
+    const binding = inspect(db, name, paired);
+    if (name === graphName) checkGraphLinks(db, join(dirname(file), "relay-owners.db"));
+    return binding;
   } finally {
     db.close();
   }
@@ -202,7 +226,7 @@ async function captureFile(source: string, dest: string) {
   }
 }
 
-// All inputs come from one stopped hub. Never combine three caller-chosen
+// All inputs come from one stopped hub. Never combine caller-chosen
 // paths or grant write authority to a backup.
 export async function checkpointHub(home: string, destination: string) {
   if (home !== homedir() || process.env.AM_REGISTRY !== undefined)
@@ -215,9 +239,20 @@ export async function checkpointHub(home: string, destination: string) {
   const locks: ReturnType<typeof reserve>[] = [];
   try {
     if (held) throw new Error("Cannot capture a suspended source");
-    const paths = names.map((name) => join(name === "registry.db" ? config : hub, name));
+    const expected = graphBinding(db);
+    const names = expected ? extended : original;
+    const graph = graphPath(hub);
+    if (expected) checkInstance(db, graph);
+    else if (lstatSync(dirname(graph), { throwIfNoEntry: false })) throw new Error("Unbound workstream store");
+    const paths = names.map((name) => (name === graphName ? graph : join(name === "registry.db" ? config : hub, name)));
     for (const file of paths) locks.push(reserve(file));
-    for (const [i, name] of names.entries()) inspect(locks[i]!.db, name);
+    for (const [i, name] of names.entries()) {
+      const actual = inspect(locks[i]!.db, name, !!expected);
+      if (name === "devices.db" || name === graphName) matchBinding(expected, actual);
+    }
+    if (expected) {
+      checkInstance(db, graph);
+    }
     const out = output(destination, config);
     const digests: string[] = [];
     for (const [i, name] of names.entries()) {
@@ -226,10 +261,11 @@ export async function checkpointHub(home: string, destination: string) {
       digests.push(await captureFile(paths[i]!, join(out.dir, name)));
     }
     for (const lock of locks) lock.verify();
+    if (expected) checkInstance(db, graph);
     check(config, true, profile);
     check(hub, true, hubDir);
     out.verify();
-    const bytes = encode(digests);
+    const bytes = encode(names, digests);
     writeFileSync(join(out.dir, manifest), bytes, { flag: "wx", mode: 0o600, flush: true });
     sync(out.dir, true);
     sync(dirname(out.dir), true);
@@ -249,7 +285,8 @@ function checkedFiles(dir: string, sha256: string, copy?: (name: string, bytes: 
   const identity = check(leaf, true);
   dir = realpathSync.native(leaf);
   check(dir, true, identity);
-  checkFiles(dir);
+  const names = readdirSync(dir).includes(graphName) ? extended : original;
+  checkFiles(dir, names);
   const inputs = [manifest, ...names].map((name) => {
     const file = join(dir, name);
     return { file, before: check(file, false) };
@@ -259,27 +296,33 @@ function checkedFiles(dir: string, sha256: string, copy?: (name: string, bytes: 
   if (bytes.length > 1024) throw new Error("Invalid hub checkpoint manifest");
   const parsed = JSON.parse(bytes.toString());
   const pins = names.map((_, i) => parsed.files?.[i]?.sha256);
-  if (pins.some((pin) => typeof pin !== "string" || !/^[a-f0-9]{64}$/.test(pin)) || !encode(pins).equals(bytes))
+  if (pins.some((pin) => typeof pin !== "string" || !/^[a-f0-9]{64}$/.test(pin)) || !encode(names, pins).equals(bytes))
     throw new Error("Invalid hub checkpoint manifest");
+  let binding: ReturnType<typeof graphBinding>;
   for (const [i, name] of names.entries()) {
     const file = join(dir, name);
     const image = readOfflineImage(file, pins[i]);
     if (image[18] !== 1 || image[19] !== 1) throw new Error("Unsupported journal mode");
-    inspectImage(file, name);
+    const found = inspectImage(file, name, names === extended);
+    if (name === "devices.db") {
+      binding = found;
+      if (Boolean(binding) !== (names === extended)) throw new Error("Incomplete workstream recovery set");
+    }
+    if (name === graphName) matchBinding(binding, found);
     copy?.(name, image);
   }
   check(dir, true, identity);
-  checkFiles(dir);
+  checkFiles(dir, names);
   for (const { file, before } of inputs) {
     const after = check(file, false, before);
     if (after.ctimeMs !== before.ctimeMs || after.size !== before.size) throw new Error("Changed hub checkpoint file");
   }
   check(leaf, true, identity);
-  return dir;
+  return { directory: dir, sha256, files: names };
 }
 
 export function verifyHubCheckpoint(dir: string, sha256: string) {
-  return { directory: checkedFiles(dir, sha256), sha256, files: names };
+  return checkedFiles(dir, sha256);
 }
 
 export function recoverHub(dir: string, sha256: string, destination: string) {

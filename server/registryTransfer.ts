@@ -225,6 +225,17 @@ function decideHub(db: DatabaseSync, op: "reserve" | "activate" | "reject", inpu
   return { ...offer, challenge, stage: "activated" };
 }
 
+// The portable directory omits the rejection nonce. Check that the
+// original profile retained the matching, final activation decision.
+export function checkActiveDecision(db: DatabaseSync, b: { transfer:string; seed:string; backup:string; challenge:string }) {
+  const row=db.prepare("SELECT offer,nonce,state FROM incoming WHERE id=?").get(b.transfer);
+  if(row?.state!=="activated") throw new Error("Missing workstream activation");
+  const offer=offerOf(JSON.parse(String(row.offer)));
+  if(offer.id!==b.transfer || offer.seed!==b.seed || offer.backup!==b.backup ||
+      reservation(offer,hex(row.nonce))!==b.challenge)
+    throw new Error("Changed workstream activation");
+}
+
 function enrollments(db: DatabaseSync) {
   const rows = db.prepare("SELECT machine,digest FROM devices ORDER BY machine").all();
   if (!["laptop", "hub"].every((m) => rows.some((r) => r.machine === m))) throw new Error("Missing machine");

@@ -1,4 +1,5 @@
 import { sourceHold, transferSource } from "../server/registryCutover.ts";
+import { installWorkstreams } from "../server/hubWorkstreams.ts";
 import { lockProfile } from "../server/registryWriter.ts";
 import { inspectGeneration, pairGenerations, pairHub, prepareGeneration } from "../server/offlineMachineRegistry.ts";
 
@@ -21,6 +22,11 @@ function receipt() {
 
 function run(args: string[]) {
   const [op, file, flag, sha256, local, destination] = args;
+  if (op==="install-workstreams" && args.length===8) {
+    const [home,image,a,sha256,pair,b,digest]=args.slice(1);
+    if(home && image && sha256 && pair && digest && a==="--sha256" && b==="--sha256")
+      return installWorkstreams(home,{image,sha256},{image:pair,sha256:digest});
+  }
   if (op==="directory-copy" && args.length===5 && file && flag==="--sha256" && sha256 && local)
     return exportDirectory({image:file,sha256},local);
   if (op === "offer-source" || op === "seal-source" || op === "release-source") {
@@ -65,6 +71,7 @@ function run(args: string[]) {
   throw new Error([
     "Expected one of",
     "source-status",
+    "install-workstreams HOME INDEX --sha256 HEX PAIR --sha256 HEX",
     "directory-copy PAIR --sha256 HEX NEW_DIR",
     "offer-source HOME BACKUP_DIR --sha256 HEX HOLD_ID PAIR --sha256 HEX",
     "seal-source|release-source HOME BACKUP_DIR --sha256 HEX HOLD_ID < RECEIPT",

@@ -123,6 +123,7 @@ import { remoteInventorySignature } from "../shared/remoteHosts.ts";
 import { loadRemoteHostsConfig } from "./remoteHostsConfig.ts";
 import { RemoteHostMonitor } from "./remoteInventory.ts";
 import { handleRemoteInventoryRoute } from "./remoteInventoryRoutes.ts";
+import { openWorkstreams } from "./hubWorkstreams.ts";
 import { connectPeerRelay } from "./hubPeerRelay.ts";
 import { startHubControl } from "./hubControl.ts";
 import { createPhoneProjectionServer, loadPhoneProjectionConfig } from "./phoneServer.ts";
@@ -201,8 +202,11 @@ const remoteMonitor = new RemoteHostMonitor({
 const phoneConfig = loadPhoneProjectionConfig(process.env, PORT);
 const hubControl = startHubControl(phoneConfig, registry.phoneCredentials);
 const relayDirectory = path.join(homedir(), ".config", "agent-manager", "hub");
-const peerRelay = connectPeerRelay(registry.getDatabase(), relayDirectory, hubControl?.store);
-registry.peerMailbox.relay = peerRelay;
+// The local desktop database remains the phone and host authority. It
+// must never send into a different registry through a shared adapter.
+const pairedWorkstreams = openWorkstreams(profile, registry.getDatabase(), hubControl?.store);
+const peerRelay = pairedWorkstreams?.relay ?? connectPeerRelay(registry.getDatabase(), relayDirectory, hubControl?.store);
+if (!pairedWorkstreams) registry.peerMailbox.relay = peerRelay;
 registry.peerMailbox.requireRelay = process.env.AM_HUB_MODE === "1" && process.env.AM_HUB_CONTROL === "1";
 // Revocation and expiry must also take effect when no reporter reconnects.
 const relayMaintenance = hubControl && setInterval(() => {
@@ -1664,6 +1668,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
     remoteMonitor.stop();
     transcriptIndexer.stop();
     if (relayMaintenance) clearInterval(relayMaintenance);
+    pairedWorkstreams?.close();
     hubControl?.stop();
     void phoneServer?.close();
     hub?.watcher?.stop();

@@ -24,7 +24,7 @@ function inMemory<T>(run: (db: DatabaseSync) => T): T {
   } finally { db.close(); }
 }
 
-function validate(db: DatabaseSync) {
+export function validateGeneration(db: DatabaseSync) {
   const meta = db.prepare("SELECT * FROM hub_generation").all();
   const row = meta[0];
   const origins = db.prepare("SELECT machine FROM hub_identity_origin").all();
@@ -78,12 +78,12 @@ function validate(db: DatabaseSync) {
 function load(db: DatabaseSync, input: Generation) {
   const bytes = readOfflineImage(input.image, input.sha256);
   db.deserialize(gunzipSync(bytes, { maxOutputLength: machineImageLimit }));
-  return validate(db);
+  return validateGeneration(db);
 }
 
 function commit(db: DatabaseSync, input: Generation, destination: string) {
   db.exec("COMMIT");
-  const summary = validate(db);
+  const summary = validateGeneration(db);
   const bytes = db.serialize();
   if (bytes.length > machineImageLimit) throw new Error("Registry exceeds offline image limit");
   const receipt = writeMachineImage(input.image, input.sha256, destination, gzipSync(bytes));

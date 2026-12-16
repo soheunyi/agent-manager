@@ -12,14 +12,23 @@ export function installPairedHistory(db: DatabaseSync) {
   if (!table(db, "hub_pair")) return false;
   if (!table(db, "hub_relay_origins") && db.prepare("SELECT 1 FROM main.relay_peer_delivery").get())
     throw new Error("Cannot infer the original peer route from a later binding");
-  db.exec(`CREATE TABLE IF NOT EXISTS main.hub_relay_origins(
+  createPairedHistory(db,"main");
+  checkPairedMessages(db);
+  checkPairedBindings(db);
+  return true;
+}
+
+export function createPairedHistory(db: DatabaseSync, schema: "main" | "paired") {
+  db.exec(`CREATE TABLE IF NOT EXISTS ${schema}.hub_relay_origins(
     exchange TEXT PRIMARY KEY REFERENCES peer_exchanges(id),
     message INTEGER UNIQUE REFERENCES messages(id),
     sender TEXT NOT NULL REFERENCES agents(id), sender_key TEXT NOT NULL,
     idea TEXT NOT NULL, recipient TEXT NOT NULL, binding TEXT NOT NULL,
     enrollment TEXT NOT NULL
   ) STRICT`);
-  checkPairedMessages(db);
+}
+
+export function checkPairedBindings(db: DatabaseSync) {
   if (
     db
       .prepare(
@@ -30,7 +39,6 @@ export function installPairedHistory(db: DatabaseSync) {
       .get()
   )
     throw new Error("Missing paired chat history");
-  return true;
 }
 
 export function rememberRoute(db: DatabaseSync, id: string, chat: RelayChat) {
