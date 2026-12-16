@@ -223,7 +223,7 @@ it("returns a reviewer only with the matching completed ticket and reviewer ID",
   } finally { db.close();vi.unstubAllEnvs();rmSync(root,{recursive:true,force:true}); }
 });
 
-it("keeps a queued continuation on its pane below capacity despite earlier same-label work",async()=>{
+it.each([true,false])("protects a warm continuation ahead of same-label fresh work (hidden reservation %s)",async hidden=>{
   const h=setup(2);
   const first=h.queue("one");
   await h.drain();
@@ -235,8 +235,17 @@ it("keeps a queued continuation on its pane below capacity despite earlier same-
   const request={idea:h.w.idea.id,label:"one",brief:"Check",kind:"claude"} as const;
   const fresh=h.pool.local.submit(h.owner,"fresh",request);
   const next=h.pool.local.submit(h.owner,"next",{...request,followUp:first.attemptId});
-  expect(await h.drain()).toBe(2);
-  expect(h.get(fresh.attemptId).worker?.assignment?.pane).toBe("p2");
+  if (hidden) {
+    const c=h.w.runtime.coordinator;
+    const reconcile=c.reconcile.bind(c);
+    vi.spyOn(c,"reconcile").mockImplementation((ws,slots)=>[
+      ...reconcile(ws,slots),
+      {pane:"not-visible",kind:"claude",state:"unknown",dispatchStarted:true,idleSince:null,turnEnded:false},
+    ]);
+  }
+  expect(await h.drain()).toBe(hidden?1:2);
+  if (hidden) expect(h.get(fresh.attemptId).state).toBe("queued");
+  else expect(h.get(fresh.attemptId).worker?.assignment?.pane).toBe("p2");
   expect(h.get(next.attemptId).worker?.assignment?.pane).toBe("p1");
 });
 

@@ -1,6 +1,5 @@
 import { prepareAgySession, trackAgyLaunch } from "./agySession.ts";
-import { localCodexSession } from "../codexThreads.ts";
-import { trackCodexLaunch } from "./codexLaunch.ts";
+import { verifiedHerdrCodexSession } from "../codexThreads.ts";
 // DispatchRuntime: production wiring of the coordinator to herdr, registry and snapshot.
 
 import { randomUUID } from "node:crypto";
@@ -757,7 +756,6 @@ export class DispatchRuntime {
 
         // Herdr initially publishes an unknown occupant before the named
         // CLI is ready. Do not let that placeholder consume the launch pin.
-        if (input.launch) trackCodexLaunch(input.paneId,name,input.launch);
         if (input.agySession) trackAgyLaunch(input.paneId,name,input.agySession);
         const attempts = this.deps.bindAttempts ?? 10;
         const delayMs = this.deps.bindDelayMs ?? 250;
@@ -774,7 +772,7 @@ export class DispatchRuntime {
             if (input.agySession) return !a.sessionUnknown && a.kind === "agy" &&
               a.session?.id === input.agySession && a.herdr?.agentSession === input.agySession;
             if (input.launch) return !a.sessionUnknown && a.session?.id === input.launch.session &&
-              localCodexSession(a) === input.launch.session;
+              verifiedHerdrCodexSession(a) === input.launch.session;
             if (!input.restore) return true;
             const session = a.session === undefined && a.kind !== "codex" ? a.herdr?.agentSession : a.session?.id;
             return !a.sessionUnknown && session === input.restore.sessionId;
@@ -1179,14 +1177,14 @@ export class DispatchRuntime {
       getPane: herdr.getPane, getAgent: herdr.getAgent, getPaneProcessInfo: herdr.getPaneProcessInfo,
       verifyOccupant: async (observed, row) => {
         if (observed.pane_id !== pane || (created && observed.terminal_id !== created.terminal) ||
-            !row || localCodexSession(herdrAgentToView(row)) !== session)
+            !row || verifiedHerdrCodexSession(herdrAgentToView(row)) !== session)
           throw Error("Unverified secondary occupant");
         check();
       },
       onExitAttempt: async () => {
         const row = await herdr.getAgent(pane, socketPath);
         if (!row || row.agent !== "codex" || !["idle","done"].includes(row.agent_status) ||
-            localCodexSession(herdrAgentToView(row)) !== session) throw Error("Changed worker");
+            verifiedHerdrCodexSession(herdrAgentToView(row)) !== session) throw Error("Changed worker");
         await this.verifyLocalInput(pane, row);
         check();
       },

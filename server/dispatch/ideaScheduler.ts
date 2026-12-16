@@ -8,7 +8,7 @@ import type { FreshQuota, ResumeSecondary } from "../codexWorkerAccounts/fresh.t
 import type { Snapshot, AgentView } from "../../shared/types.ts";
 import type { WorkerEvent } from "../health.ts";
 import type { HerdrAgent } from "../herdr.ts";
-import { localCodexSession } from "../codexThreads.ts";
+import { verifiedHerdrCodexSession } from "../codexThreads.ts";
 import { herdrAgentToView } from "../snapshot.ts";
 import type { Registry } from "../registry.ts";
 import { livePaneOf } from "../snapshot.ts";
@@ -150,7 +150,7 @@ export class IdeaScheduler {
     const rows = views.filter(a => livePaneOf(a));
     if (!session || new Set(rows.map(livePaneOf)).size !== rows.length) return false;
     const matches = rows.filter(a => normalizeWorkerKind(a.kind) === provider &&
-      (provider === "codex" ? localCodexSession(a) : a.herdr?.agentSession) === session);
+      (provider === "codex" ? verifiedHerdrCodexSession(a) : a.herdr?.agentSession) === session);
     return matches.length === 1 && livePaneOf(matches[0]!) === pane && !matches[0]!.sessionUnknown;
   }
 

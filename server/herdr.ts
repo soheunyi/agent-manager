@@ -2,7 +2,6 @@
 // Protocol (herdr 0.9.5, protocol 22): newline-delimited JSON over a Unix socket.
 // Request: {"id","method","params"}. Response: {"id","result"} or {"id","error"}.
 
-import { withCodexLaunch } from "./dispatch/codexLaunch.ts";
 import { withAgyLaunch } from "./dispatch/agySession.ts";
 import net from "node:net";
 import os from "node:os";
@@ -142,7 +141,7 @@ export function herdrRequest<T>(
 
 function launchIdentity(row: HerdrAgent, socketPath: string) {
   const inspect=()=>getPaneProcessInfo(row.pane_id,socketPath);
-  return row.agent==="codex" ? withCodexLaunch(row,inspect) : withAgyLaunch(row,inspect);
+  return withAgyLaunch(row,inspect);
 }
 
 export async function listAgents(socketPath = DEFAULT_SOCKET): Promise<HerdrAgent[]> {
