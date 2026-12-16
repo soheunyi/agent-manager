@@ -14,7 +14,7 @@ import { forwardResults } from "./resultRouting.ts";
 import { replyToIdea } from "./codexDirect.ts";
 import type { RoleObservation } from "./roleUsage.ts";
 
-type Dependencies = Pick<PoolAuthority,"machine"|"live"|"account"|"codexNames"> & {
+type Dependencies = Pick<PoolAuthority,"machine"|"live"|"account"> & {
   registry: Registry;
   runtime: DispatchRuntime;
   profile: LocalPolicy;
@@ -45,7 +45,7 @@ export function localIdeaService(io: Dependencies) {
   const valid = () => !closed && enabled(ws);
   const admit = () => valid() && recovered && phase === "active";
   const scheduler = new IdeaScheduler(store, registry, runtime, {
-    machine: io.machine, live: io.live, account: io.account, codexNames: io.codexNames,
+    machine: io.machine, live: io.live, account: io.account,
     enabled: workstream => !closed && enabled(workstream),
     permits: owner => admit() && owner.workstream === ws && owners.permits(owner),
   });

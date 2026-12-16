@@ -1,7 +1,7 @@
 import type { RequestHost } from "./ideaRequests.ts";
 import type { ActionContext } from "./actions.ts";
 import { type ExecutionStore, LOCAL_PROTOCOL } from "./executionStore.ts";
-import { DispatchError, slotIdentity } from "./dispatch/decide.ts";
+import { DispatchError } from "./dispatch/decide.ts";
 import { exclusions } from "./dispatch/localExecution.ts";
 import type { DispatchRuntime } from "./dispatch/runtime.ts";
 import type { PoolAuthority } from "./dispatch/ideaScheduler.ts";
@@ -10,7 +10,7 @@ import type { localIdeaService } from "./localIdeaService.ts";
 import { serverReviewHost, type ReviewEffects } from "./serverReviewHost.ts";
 import { ReviewRuntime, type ReviewBinding } from "./reviewRuntime.ts";
 
-interface Host extends Pick<PoolAuthority,"account"|"live"|"codexNames"> {
+interface Host extends Pick<PoolAuthority,"account"|"live"> {
   runtime: DispatchRuntime;
   service: ReturnType<typeof localIdeaService>;
   context(): ActionContext;
@@ -58,12 +58,11 @@ export function localReviewService(binding: ReviewBinding, io: Host) {
       const result = await coordinator.dispatchLocal(ws, async () => {
         guard();
         if (stream.id !== ws || !request.reviewAuthor) throw Error("Unverified review");
-        const pool = await runtime.localPool(ws);
+        const pool = await scheduler.verifiedPool(ws);
         guard();
         const active = store.openAttempts(ws);
         if (active.some(a => a.state === "queued" && scheduler.local.queued(ws,a.attemptId))) return null;
-        const slots = pool.slots.map(s => slotIdentity(s).kind === "codex" && s.agentId && s.sessionId
-          ? { ...s, accountKey:io.account(s.agentId,s.sessionId) } : s);
+        const slots = pool.slots;
         const excluded = exclusions(store,slots.filter(s=>s.state!=="stopped"),active);
         for (const s of slots) if (s.agentId && blocked.has(s.agentId)) excluded.add(s.pane);
         return { ...pool,slots,request:{ ...request,actorId:"server-review" },local:{
@@ -107,7 +106,7 @@ export function localReviewService(binding: ReviewBinding, io: Host) {
       return (b?.agent === agent && b.workstream === ws) || io.main(ws,agent,thread);
     },
     exclusive:(id,run)=>coordinator.withWorkstreamLock(id,run),
-    list:io.live, screen:io.screen, codexNames:io.codexNames,
+    list:io.live, screen:io.screen,
   });
   const host = serverReviewHost(binding,{current:()=>admit()?binding:null,context,dispatch:makeDispatch(),send});
   const reviews=new ReviewRuntime(binding,host);
