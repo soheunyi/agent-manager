@@ -212,8 +212,10 @@ function startNormalSyntheticServer(dir) {
     const sseClients = new Set();
     // Each GET /api/messages/:id, and whether it carried the token (the inbox notice link's dialog).
     const messageRequests = [];
+    let hubRequest;
     const server = http.createServer((req, res) => {
       const reqUrl = new URL(req.url || "/", "http://127.0.0.1");
+      if (hubRequest?.(req, res, reqUrl)) return;
       const messageMatch = reqUrl.pathname.match(/^\/api\/messages\/(\d+)$/);
       if (messageMatch) {
         const authorized = req.headers.authorization === `Bearer ${syntheticToken}`;
@@ -272,6 +274,11 @@ function startNormalSyntheticServer(dir) {
         origin: `http://127.0.0.1:${addr.port}`,
         token: syntheticToken,
         messageRequests,
+        showHub(fields, handler) {
+          hubRequest = handler;
+          const next = { ...syntheticSnapshot, workstreams: [], agents: [], ...fields };
+          for (const client of sseClients) client.write(`data: ${JSON.stringify(next)}\n\n`);
+        },
       });
     });
   });
@@ -708,6 +715,8 @@ async function main() {
       normalSrv.messageRequests.length >= 1 && normalSrv.messageRequests.every((r) => r.authorized),
       `Inbox message dialog fetched without the token: ${JSON.stringify(normalSrv.messageRequests)}`,
     );
+    const { verifyHubMail } = await import("./verify-hub-mail-browser.mjs");
+    await verifyHubMail(normalSrv, cdp, waitFor, assert);
     const normalLeaks = normalRequests.filter((u) => {
       if (u.startsWith("data:") || u.startsWith("blob:")) return false;
       const parsed = new URL(u);

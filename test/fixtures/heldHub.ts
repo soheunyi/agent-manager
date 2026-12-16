@@ -18,7 +18,7 @@ import { installWorkstreams, graphPath } from "../../server/hubWorkstreams.ts";
 import { checksum } from "../../server/relayCheckpoint.ts";
 import { enrollmentKey } from "../../server/machineRegistry.ts";
 
-export async function heldHub() {
+export async function heldHub(legacy = false) {
   const root = mkdtempSync(join(realpathSync.native(tmpdir()), "am-test-held-"));
   const source = join(root, "source"),
     home = join(root, "home");
@@ -40,6 +40,27 @@ export async function heldHub() {
     const idea = reg.addIdea(ws, "Data checks", "", "user", false).id;
     const target = reg.addIdea(idea, "Analysis", "", "user", false).id;
     reg.setAgentIdea("original", idea, "user");
+    if (legacy) {
+      for (let i = 0; i < 7; i++)
+        reg.peerMailbox.reserveAutoWakeOrHold({
+          workstreamId: ws,
+          relationship: "child",
+          linkId: null,
+          linkRevision: null,
+          fromIdeaId: ws,
+          toIdeaId: idea,
+          fromAgentId: "main",
+          toAgentId: "original",
+          fromIdeaName: "main",
+          toIdeaName: "Data checks",
+          text: "legacy",
+          noReply: true,
+          deliveryMode: "inbox_queued",
+          idempotencyKey: randomUUID(),
+          requestedExchangeId: null,
+          createdAt: i + 1,
+        });
+    }
     db.prepare("VACUUM INTO ?").run(join(root, "copy"));
     reg.close();
     chmodSync(join(root, "copy"), 0o600);
@@ -144,6 +165,7 @@ export async function heldHub() {
       local: file(home),
       codex,
       graph: graphPath(hub),
+      index,
       laptop,
       phone: phone.token,
       token,
