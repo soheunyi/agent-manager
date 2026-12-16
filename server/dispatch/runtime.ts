@@ -1022,8 +1022,8 @@ export class DispatchRuntime {
         if (!herdr.getPane) { occupied.add(res.pane); continue; }
         const pane = await herdr.getPane(res.pane, socketPath);
         const created = this.createdSecondary.get(res.pane);
-        if (!pane) {
-          if (created?.session === res.sessionId) this.createdSecondary.delete(res.pane);
+        if (pane === null) {
+          if (panes.every(p => p.pane_id && p.pane_id !== res.pane)) this.forgetAbsentSecondary(res.pane);
           continue;
         }
         if (pane.pane_id !== res.pane || (created && (created.exiting || created.terminal !== pane.terminal_id))) {
@@ -1272,10 +1272,40 @@ export class DispatchRuntime {
     return { id: item.id, label: item.request.label, idea: item.request.idea };
   }
 
+  private forgetAbsentSecondary(pane: string) {
+    if (!this.secondaryShells.has(pane) || this.inFlightPanes.has(pane) || this.deps.registry.liveByPane(pane)) return;
+    this.deps.registry.forgetSecondaryPane(pane);
+    this.secondaryShells.delete(pane);
+    this.createdSecondary.delete(pane);
+  }
+
+  // A shell can outlive both its agent and its reservation. Only a successful
+  // all-workspace pane inventory plus a point lookup can prove it disappeared.
+  private async pruneSecondaryShells() {
+    const { herdr, socketPath } = this.deps;
+    if (!this.secondaryShells.size || !herdr.getPane) return;
+    const candidates = [...this.secondaryShells];
+    const panes = await herdr.listPanes(null, socketPath).catch(() => null);
+    if (!panes || panes.some(p => !p.pane_id)) return;
+    const live = new Set(panes.map(p => p.pane_id));
+    for (const pane of candidates) {
+      if (live.has(pane) || !this.secondaryShells.has(pane)) continue;
+      const observed = await herdr.getPane(pane, socketPath).catch(() => undefined);
+      if (observed === null) {
+        this.forgetAbsentSecondary(pane);
+        if (this.secondaryShells.has(pane)) continue;
+        for (const r of this.coordinator.reservations()) {
+          if (r.accountKey === "second" && r.pane === pane) this.coordinator.release(r.workstreamId, pane);
+        }
+      }
+    }
+  }
+
   private readonly refreshingRecovery = new Set<string>();
 
   /** Called on healthy Herdr refreshes, including when no worker turn ended. */
   async onRecoveryRefresh(snapshot: Snapshot): Promise<void> {
+    if (this.secondaryShells.size) await this.pruneSecondaryShells();
     const affected = new Set<string>();
     const reservations = this.coordinator.reservations();
     for (const r of reservations) {

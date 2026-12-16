@@ -10,7 +10,7 @@ it.each(["empty","used","signed-out"])("prepares only a signed-in empty Codex th
     vi.stubEnv("PATH",dir);
     writeFileSync(join(dir,"codex"),"#!"+process.execPath+"\n"+`
       const fs=require("node:fs");
-      if(process.env.CODEX_HOME!==process.cwd()) process.exit(1);
+      if(fs.realpathSync(process.env.CODEX_HOME)!==fs.realpathSync(process.cwd())) process.exit(1);
       require("node:readline").createInterface({input:process.stdin}).on("line",line=>{
         const {id,method,params}=JSON.parse(line);
         fs.appendFileSync("calls",method+"\\n");

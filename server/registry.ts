@@ -1888,6 +1888,17 @@ export class Registry {
     ).all().map(row => String(row.pane_id));
   }
 
+  // Retain the worker/session binding. A retired pane address is not a
+  // permanent identifier and must not exclude a different shell after restart.
+  forgetSecondaryPane(pane: string): void {
+    requireLocalRegistry(this.db);
+    this.db.prepare(
+      "update agents set pane_id = null where source = 'herdr' and ended_at is not null and pane_id = ? " +
+      "and exists (select 1 from codex_worker_accounts c where c.agent_id = agents.id " +
+      "and c.account_key = 'second')"
+    ).run(pane);
+  }
+
   bindCodexWorker(agentId: string, sessionId: string, pane: string, key: AccountKey): void {
     const result = this.db.prepare(
       "insert into codex_worker_accounts(agent_id, session_id, account_key) " +

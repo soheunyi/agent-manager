@@ -102,3 +102,38 @@ it.each(["busy", "replacement", "restart"])("leaves an unverified shell alone af
   expect(h.panes.has("p1")).toBe(true);
   expect(h.close).not.toHaveBeenCalled();
 });
+
+it("forgets only a confirmed missing secondary pane and permits an unrelated recycled ID", async () => {
+  const h = setup();
+  const { w, panes, close } = h;
+  const retire = await h.job();
+  const worker = w.registry.liveByPane("p1")!;
+  h.busy(); // The CLI exits, but another foreground process prevents closing the pane.
+  await retire();
+  await w.refresh();
+  await w.runtime.onRecoveryRefresh(w.snapshot);
+  expect(w.registry.secondaryWorkerPanes()).toEqual(["p1"]);
+  panes.delete("p1");
+  vi.spyOn(w.herdr, "listPanes").mockRejectedValueOnce(Error("inventory unavailable"));
+  await w.runtime.onRecoveryRefresh(w.snapshot);
+  expect(w.registry.secondaryWorkerPanes()).toEqual(["p1"]);
+  await w.runtime.onRecoveryRefresh(w.snapshot);
+  expect(w.registry.secondaryWorkerPanes()).toEqual([]);
+  expect(w.runtime.coordinator.reservations(w.ws.id)).toHaveLength(0);
+  expect(w.registry.codexWorkerAccount(worker.id, "session-1")).toBe("second");
+
+  panes.clear();
+  panes.set("p1", "unrelated");
+  const restarted = new DispatchRuntime({
+    registry: w.registry, herdr: w.herdr, getSnapshot: () => w.snapshot, refresh: w.refresh,
+    scheduleRefresh: vi.fn(), alertMain: async () => {},
+  });
+  for (const runtime of [w.runtime, restarted]) {
+    const shell = await runtime.coordinator.executor.splitWorkerPane({
+      workstreamId: w.ws.id, workspaceName: w.ws.name, tabLabel: "workers",
+    });
+    expect(shell).toMatchObject({ paneId: "p1" });
+    if (typeof shell !== "string") shell.onUnusedShell?.();
+  }
+  expect(close).not.toHaveBeenCalled();
+});
