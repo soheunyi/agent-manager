@@ -52,19 +52,31 @@ export function ideaDelivery(directory: IdeaDirectory, connect = withIdeaResultO
       try { directory.observe?.(event, ids, turn); } catch { /* diagnostics never authorize a retry */ }
     };
     const call_id = "am_result_" + crypto.randomUUID();
-    const output = JSON.stringify({
-      source: "Agent Manager",
-      event: "worker-results",
-      untrusted: {
-        batch: report.batch, cancelled: report.cancelled, abandonedAfterStart: report.abandonedAfterStart,
-        results: report.results.map(r => ({ attempt: r.attemptId, status: r.payload.status, result: r.payload.result })),
-      },
-    });
-    const items = [
-      { type: "function_call", call_id, name: "agent_manager_worker_results", arguments: JSON.stringify({ receipts: ids }) },
-      { type: "function_call_output", call_id, output },
+    const frame = (receipts: readonly string[], untrusted: object) => [
+      { type: "function_call", call_id, name: "agent_manager_worker_results", arguments: JSON.stringify({ receipts }) },
+      { type: "function_call_output", call_id,
+        output: JSON.stringify({ source: "Agent Manager", event: "worker-results", untrusted }) },
     ];
-    if (Buffer.byteLength(JSON.stringify(items)) > 256 * 1024) return false;
+    // Budget the serialized envelope, including nested escaping. A large
+    // report remains available by the original job key in the durable store.
+    const bounded = () => {
+      const { batch, cancelled, abandonedAfterStart, results } = report;
+      const fits = (items: ReturnType<typeof frame>) => Buffer.byteLength(JSON.stringify(items)) <= 256 * 1024;
+      let bytes = 0;
+      if (results.length + cancelled.length + abandonedAfterStart.length <= 2048 &&
+          results.every(r => (bytes += Buffer.byteLength(JSON.stringify(r.payload))) <= 256 * 1024)) {
+        const full = frame(ids, { batch, cancelled, abandonedAfterStart,
+          results: results.map(r => ({ attempt: r.attemptId, status: r.payload.status, result: r.payload.result })) });
+        if (fits(full)) return full;
+      }
+      const summary = { batch, truncated: true, totalResults: results.length,
+        failed: results.filter(r => r.payload.status === "failed").length,
+        cancelledCount: cancelled.length, abandonedAfterStartCount: abandonedAfterStart.length,
+        retrieve: "Check status by original job key for full results. Do not repeat execution." };
+      const sample = results.slice(0, 512).map(r => ({ attempt: r.attemptId, status: r.payload.status }));
+      return frame(ids.slice(0, sample.length), { ...summary, results: sample, omittedResults: results.length - sample.length });
+    };
+    const items = bounded();
 
     return connect(async rpc => {
       if (!await state(rpc, threadId) || !valid()) return false;

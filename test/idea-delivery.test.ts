@@ -8,10 +8,10 @@ const binding = { ...owner, threadId: "primary", idea: "a" };
 const stores: ExecutionStore[] = [];
 afterEach(() => { for (const db of stores.splice(0)) db.close(); });
 
-function fixture(initial = "idle") {
+function fixture(initial = "idle", useProxy = false) {
   const db = new ExecutionStore(":memory:", { deliveryTarget: () => owner });
   stores.push(db);
-  function finish(key: string, completion: Completion = "individual", failed = false) {
+  function finish(key: string, completion: Completion = "individual", failed = false, result = "private report " + key) {
     const { task } = db.submitLocalTask(owner, key, { request: { idea: "a" }, completion });
     const a = db.queueAttempt({ taskId: task.taskId, attemptKey: "initial" });
     if (a.kind !== "queued") throw Error();
@@ -20,10 +20,11 @@ function fixture(initial = "idle") {
       placement: { machine: "here", pane: "p", provider: "agy", accountKey: null } });
     if (start.kind !== "started") throw Error();
     db.recordResult({ attemptId, worker: start.attempt.worker!,
-      outcome: { status: failed ? "failed" : "succeeded", result: "private report " + key } });
+      outcome: { status: failed ? "failed" : "succeeded", result } });
   }
   const live = { ...binding };
-  const control = { state: initial, flags: [] as string[], before: (_method: string) => {} };
+  const control = { state: initial, flags: [] as string[], before: (_method: string) => {},
+    injection: {} as unknown, turn: { id: "new-turn", status: "inProgress" } as unknown };
   const observe = vi.fn();
   const current = vi.fn(() => live);
   const calls: { method: string; params: Record<string, unknown> }[] = [];
@@ -32,15 +33,15 @@ function fixture(initial = "idle") {
     control.before(method);
     if (method === "thread/read") return { thread: { id: "primary",
       status: { type: control.state, activeFlags: control.flags } } } as T;
-    if (method === "thread/inject_items") return {} as T;
+    if (method === "thread/inject_items") return control.injection as T;
     if (method === "turn/start") {
       control.state = "active";
-      return { turn: { id: "new-turn", status: "inProgress" } } as T;
+      return { turn: control.turn } as T;
     }
     throw Error("unexpected RPC");
   };
-  const host = ideaDelivery({ current, observe }, run => run(rpc));
-  return { finish, calls, control, observe, current, live, run: () => forwardResults(db, "ws", host),
+  const host = ideaDelivery({ current, observe }, useProxy ? undefined : run => run(rpc));
+  return { db, finish, calls, control, observe, current, live, run: () => forwardResults(db, "ws", host),
     writes: () => calls.filter(c => c.method !== "thread/read") };
 }
 
@@ -110,4 +111,87 @@ it.each(["lost-injection", "lost-turn", "replaced"])("holds uncertain delivery w
   expect(await h.run()).toEqual({ accepted: 0, unknown: 1 });
   expect(await h.run()).toEqual({ accepted: 0, unknown: 0 });
   expect(h.writes()).toHaveLength(fault === "lost-turn" ? 2 : 1);
+});
+
+it.each(["active", "idle", "blocked", "notLoaded"])("rechecks state after injection for %s", async state => {
+  const h = fixture(state === "active" ? "idle" : "active");
+  h.control.before = m => { if (m === "thread/inject_items") h.control.state = state; };
+  h.observe.mockImplementation(() => { throw Error("offline"); });
+  h.finish("one");
+  expect((await h.run()).accepted).toBe(Number(state === "active" || state === "idle"));
+  expect(h.writes()).toHaveLength(state === "idle" ? 2 : 1);
+});
+
+it("holds malformed context and wake acknowledgments without replay", async () => {
+  for (const injection of [null, [], "yes", { error: true }]) {
+    const h = fixture();
+    h.control.injection = injection;
+    h.finish("one");
+    expect((await h.run()).unknown).toBe(1);
+    await h.run();
+    expect(h.writes()).toHaveLength(1);
+  }
+  for (const turn of [null, { id: "" }, { id: "t", status: "failed" }]) {
+    const h = fixture();
+    h.control.turn = turn;
+    h.finish("one");
+    expect((await h.run()).unknown).toBe(1);
+    await h.run();
+    expect(h.writes()).toHaveLength(2);
+  }
+});
+
+it.each([1, 12])("sends a bounded reference and retains all %i large results", async size => {
+  const h = fixture();
+  const result = size === 1 ? '"'.repeat(110000) : "a".repeat(30000);
+  for (let i = 0; i < size; i++) h.finish(String(i), size === 1 ? "individual" : { batch: "large", size }, i === 0, result);
+  expect(await h.run()).toEqual({ accepted: 1, unknown: 0 });
+  const items = h.writes()[0]!.params.items as { output: string }[];
+  expect(Buffer.byteLength(JSON.stringify(items))).toBeLessThanOrEqual(256 * 1024);
+  const summary = JSON.parse(items[1]!.output).untrusted;
+  expect(summary).toMatchObject({ truncated: true, totalResults: size, failed: 1, omittedResults: 0 });
+  expect(summary.results).toHaveLength(size);
+  for (const r of summary.results) expect(h.db.getAttempt(r.attempt)?.result?.result).toBe(result);
+});
+
+it("uses only the configured disposable owner proxy and never resumes a thread", async () => {
+  const { once } = await import("node:events");
+  const { createServer } = await import("node:http");
+  const { WebSocketServer } = await import("ws");
+  const { mkdtemp, writeFile, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join, delimiter } = await import("node:path");
+  const dir = await mkdtemp(join(tmpdir(), "owner-"));
+  const socket = join(dir, "test.sock");
+  const server = createServer();
+  const proxy = new WebSocketServer({ server });
+  const methods: string[] = [];
+  try {
+    await writeFile(join(dir, "codex"), `#!/usr/bin/env node
+const socket = require("node:net").createConnection(process.argv[process.argv.indexOf("--sock") + 1]);
+process.stdin.pipe(socket).pipe(process.stdout);
+socket.on("close", () => process.exit(0));
+`, { mode: 0o700 });
+    vi.stubEnv("PATH", dir + delimiter + process.env.PATH);
+    vi.stubEnv("AM_CODEX_APP_SERVER_SOCKET", socket);
+    proxy.on("connection", peer => peer.on("message", data => {
+      const { id, method } = JSON.parse(data.toString());
+      methods.push(method);
+      if (method === "initialized") return;
+      const result = method === "thread/read" ? { thread: { id: "primary", status: { type: "active" } } } : {};
+      peer.send(JSON.stringify({ id, result }));
+    }));
+    server.listen(socket);
+    await once(server, "listening");
+    const h = fixture("active", true);
+    h.finish("one");
+    expect((await h.run()).accepted).toBe(1);
+    expect(methods).toEqual(["initialize", "initialized", "thread/read", "thread/inject_items", "thread/read"]);
+  } finally {
+    vi.unstubAllEnvs();
+    for (const peer of proxy.clients) peer.terminate();
+    proxy.close();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    await rm(dir, { recursive: true, force: true });
+  }
 });
