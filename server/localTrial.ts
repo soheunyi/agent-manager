@@ -1,6 +1,4 @@
-// Never installed by ordinary service startup. The operator must have
-// prepared the existing execution store and the private registry tables
-// while the profile was stopped. A missing store is not an empty queue.
+// The operator must prepare the existing store and registry while stopped.
 import { lstatSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -100,17 +98,19 @@ export function localTrial(reservation: ReturnType<typeof reserveModeAwareServic
   return {
     ws, service,
     poll(s:Snapshot,lifecycle:WorkerLifecycle,now:number) {
-      if (!enabledLocal(ws) || !s.workstreams?.some(w=>w.id===ws) ||
-          !["herdr","registry"].every(source=>s.health.some(h=>h.source===source && h.ok))) return;
-      if (!ready) {
-        service.recover(s,lifecycle);
-        ready = true;
-      }
-      if (now >= next) {
-        next = now + 60_000;
-        service.pump();
-        void reconcile("poll");
-      }
+      try {
+        if (!enabledLocal(ws) || !s.workstreams?.some(w=>w.id===ws) ||
+            !["herdr","registry"].every(source=>s.health.some(h=>h.source===source && h.ok))) return;
+        if (!ready) {
+          service.recover(s,lifecycle);
+          ready = true;
+        }
+        if (now >= next) {
+          next = now + 60_000;
+          service.pump();
+          void reconcile("poll");
+        }
+      } catch { io.issue("trial-poll"); }
     },
     async publish(name:string,label?:string|null) {
       if (!review || name !== PR_REVIEW_WORKSTREAM) return false;

@@ -1,6 +1,5 @@
 // Stopped-profile operator only. No environment toggle and no remote action.
-// The caller must check the coordinator, legacy queue and backup first. An
-// approved operator holds the profile throughout each of the callbacks.
+// Reconcile under the profile reservation before each transition.
 import { lstatSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { homedir } from "node:os";
@@ -112,8 +111,7 @@ export function trialOperator(reconciled:Reconcile) {
           const receipt=db.prepare("SELECT * FROM local_trial WHERE instance=?").get(mode.instance);
           requireState(receipt && receipt.project===project && receipt.workstream===mode.workstream &&
             receipt.generation===mode.generation && receipt.store===trialStoreIdentity(trialStore(mode.instance)));
-          // No automatic migration or cancellation of an outstanding FIFO.
-          // The owner can cancel or finish queued work before entering drain.
+          if (project===PR_REVIEW_WORKSTREAM) trialReview(mode,"drain");
           const store=new ExecutionStore(trialStore(mode.instance));
           try { return !store.openAttempts(mode.workstream).some(a=>a.state==="queued"); }
           finally { store.close(); }

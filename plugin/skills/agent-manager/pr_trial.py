@@ -48,7 +48,7 @@ def change(instance, workstream, epoch, operation):
     with closing(sqlite3.connect(ledger.as_uri() + "?mode=ro", uri=True, timeout=0)) as existing:
         _require(all(_exists(existing, table) for table in ("heads", "reviews", "deliveries", "round_holds")))
     _require((operation, phase) in (("activate", "staged"), ("rollback", "staged"),
-                                    ("rollback", "draining"), ("verify", "active"), ("verify", "draining")))
+                                    ("rollback", "draining"), ("drain", "active"), ("verify", "active"), ("verify", "draining")))
     with reviews.ledger() as db:
         db.execute("begin immediate")
         try:
@@ -63,8 +63,10 @@ def change(instance, workstream, epoch, operation):
                 prior = tuple(rows[0])
                 _require(prior[2:] == (current, generation))
             same = prior is not None and prior[:2] == (instance, epoch)
-            if operation == "verify":
+            if operation in ("verify", "drain"):
                 _require(same and current == "server")
+                if operation == "drain":
+                    _settled(db)
             else:
                 target = "server" if operation == "activate" else "coordinator"
                 if same and current == target:

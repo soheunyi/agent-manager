@@ -39,12 +39,12 @@ afterEach(() => {
   rmSync(home, { recursive: true, force: true });
 });
 
-function active() {
+function active(name="Work", issue=vi.fn()) {
   const pane = herdrView("p","claude","original");
   const chat = (id: string) => view({ key: "codex-app:" + id, source: "codex-app", kind: "codex" });
   const ids = registry.reconcile([pane,chat("main"),chat("one")], 1, true);
   const main = ids.get("codex-app:main")!.id, agent = ids.get("codex-app:one")!.id;
-  const workstream = registry.createWorkstream("Work",main).id;
+  const workstream = registry.createWorkstream(name,main).id;
   const coordinator = ids.get(pane.key)!.id;
   registry.setCoordinator(workstream,coordinator);
   const idea = registry.addIdea(workstream,"Idea","","user",false).id;
@@ -60,13 +60,46 @@ function active() {
   const path = trialStore(expected.instance);
   const profile = localIdeaProfile(reservation,registry);
   const f=fixture();
-  const stream={id:workstream,name:"Work",coordinatorId:coordinator,mainId:main,threadIds:[agent,main]};
+  const stream={id:workstream,name,coordinatorId:coordinator,mainId:main,threadIds:[agent,main]};
   const ctx={...f.actionCtx(),registry,prompt:vi.fn(async()=>{}),agents:[{...pane,id:coordinator}],workstreams:[stream],localTrial:expected};
   const start=()=>localTrial(reservation,registry,f.runtime,{
-    context:()=>ctx,live:async()=>[],screen:async()=>"",account:()=>null,issue:vi.fn(),
+    context:()=>ctx,live:async()=>[],screen:async()=>"",account:()=>null,issue,
   })!;
   return {operator,target,owner,reservation,profile,owners:ideaOwners(db,profile),ctx,start,path,coordinator};
 }
+
+it.each(["reserved","posting"])("refuses drain for %s, then rolls back after a confirmed public receipt",state=>{
+  const run=(script:string)=>execFileSync("python3",["-I","-B","-c",
+    "import sys;sys.path.insert(0,'plugin/skills/agent-manager');import pr_review as r\nwith r.ledger() as db:\n "+script],
+    {env:{HOME:home,PATH:process.env.PATH}});
+  run("pass");
+  const h=active("Agent Manager");
+  const m=h.reservation.mode!;
+  h.reservation.db.close();
+  run(`db.execute("INSERT INTO heads(pr,sha,base,author,state) VALUES(3,?,?,'human','${state}')",('a'*40,'b'*40))`);
+  expect(()=>h.operator.drain(m)).toThrow("Local review handover unconfirmed");
+  const retry=reserveModeAwareService();
+  try {
+    expect(retry.mode).toEqual(m);
+    run("r.remember(db,db.execute('select * from heads').fetchone(),dict(body='No findings',html_url='fixture'))");
+  } finally { retry.db.close(); }
+  expect(h.operator.rollback(h.operator.drain(m))).toBeNull();
+});
+
+it("contains a trial recovery failure and retries on a healthy refresh",async()=>{
+  const issue=vi.fn();
+  const h=active("Work",issue);
+  const live=h.start();
+  const recover=vi.spyOn(live.service,"recover").mockImplementationOnce(()=>{throw Error("fixture");}).mockImplementation(()=>{});
+  vi.spyOn(live.service,"pump").mockImplementation(()=>{});
+  const s={workstreams:h.ctx.workstreams,health:["herdr","registry"].map(source=>({source,ok:true}))} as Parameters<typeof live.poll>[0];
+  const refresh=()=>live.poll(s,{} as Parameters<typeof live.poll>[1],100);
+  expect(refresh).not.toThrow();
+  expect(issue).toHaveBeenCalledWith("trial-poll");
+  refresh();
+  expect(recover).toHaveBeenCalledTimes(2);
+  await live.service.close();
+});
 
 it("leaves a legacy startup disconnected",()=>{
   const f=fixture();
@@ -144,7 +177,7 @@ it("does not strand queued work during drain or roll back with uncertain outcome
   finally {recovering.db.close();}
 });
 
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { createServer } from "node:net";
 import { writeFileSync } from "node:fs";

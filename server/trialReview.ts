@@ -15,7 +15,7 @@ from pr_trial import change
 print(json.dumps(change(*json.load(sys.stdin))))
 `;
 
-export function trialReview(mode: Readonly<LocalMode>, operation: "activate" | "rollback" | "verify"): ReviewBinding | null {
+export function trialReview(mode: Readonly<LocalMode>, operation: "activate" | "rollback" | "verify" | "drain"): ReviewBinding | null {
   const child = spawnSync("python3", ["-I", "-B", "-c", bridge, path], {
     env: { HOME: homedir(), PATH: process.env.PATH },
     input: JSON.stringify([mode.instance, mode.workstream, mode.generation, operation]),
