@@ -35,16 +35,21 @@ export class IdeaScheduler {
     this.policy = policy;
     this.local = new LocalExecution(store, runtime.coordinator, {
       permits: owner => policy.enabled(owner.workstream) && policy.permits(owner),
-      verify: (owner, agent, session, pane) => this.verify(owner, agent, session, pane),
+      verify: (owner, agent, session, pane, phase) => this.verify(owner, agent, session, pane, phase),
     });
   }
 
-  private async verify(owner: DeliveryTarget, id: string, session: string, pane: string): Promise<Placement | null> {
+  private async verify(owner: DeliveryTarget, id: string, session: string, pane: string, phase: "before-assignment" | "before-prompt"): Promise<Placement | null> {
     const reg = this.registry;
     const ws = owner.workstream;
     const worker = () => reg.dispatchedWorkers(ws).find(r => r.agent_id === id && r.closed_at == null);
     const assignment = worker();
-    if (!assignment) return null;
+    const assigned = reg.agentIdeas().get(id);
+    // A newly launched CLI must not already belong to another task. Warm
+    // sessions require a live dispatch row for the exact same Idea.
+    if (!assignment && (phase === "before-prompt" || assigned ||
+        reg.dispatchedWorkers().some(r => r.agent_id === id && r.closed_at == null))) return null;
+    if (assignment && "idea:" + assigned !== owner.scope) return null;
     const live = await this.policy.live();
     const rows = live.filter(a => a.pane_id === pane);
     const row = rows[0];
@@ -55,8 +60,8 @@ export class IdeaScheduler {
     if (!provider || !row.interactive_ready || row.launch_pending ||
         !["idle","done"].includes(row.agent_status) || !current || current.id !== id ||
         current.session_unknown || current.agent_session !== session || current.ended_at !== null ||
-        worker()?.last_task_at !== assignment.last_task_at || reg.inbox(id).length ||
-        "idea:" + reg.agentIdeas().get(id) !== owner.scope) return null;
+        worker()?.last_task_at !== assignment?.last_task_at || reg.inbox(id).length ||
+        reg.agentIdeas().get(id) !== assigned || reg.workstreamOf(id) !== null) return null;
     const identity = resolveLiveHerdrPaneSession(pane, live);
     if (identity.kind !== row.agent || normalizeWorkerKind(identity.kind) !== provider ||
         identity.sessionId !== session || live.some(a => a.pane_id !== pane &&
