@@ -1,0 +1,81 @@
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, appendFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { activeDesktopTurn, desktopInbox } from "../server/desktopTrial.ts";
+import { readOwnerTurn, replyToIdeaCommand } from "../server/codexDirect.ts";
+import { prepareIdeaProof } from "../server/ideaCaller.ts";
+import { ideaDelivery } from "../server/ideaDelivery.ts";
+import type { ActionContext } from "../server/actions.ts";
+import type { Report } from "../server/resultRouting.ts";
+
+const owner={threadId:"chat",agent:"a",generation:1,workstream:"w",idea:"x"};
+let home:string, file:string;
+const event=(type:string)=>JSON.stringify({type:"event_msg",payload:{type,turn_id:"t"}})+"\n";
+beforeEach(()=>{
+  home=mkdtempSync(join(tmpdir(),"desktop-"));
+  vi.stubEnv("HOME",home);
+  vi.stubEnv("CODEX_HOME",undefined);
+  const base=join(home,".codex");
+  mkdirSync(join(base,"sessions"),{recursive:true});
+  file=join(base,"sessions","rollout-2026-chat.jsonl");
+  writeFileSync(file,event("task_started"));
+  const db=new DatabaseSync(join(base,"state_5.sqlite"));
+  db.exec("create table threads(id,archived,originator,thread_source,rollout_path);create table thread_spawn_edges(child_thread_id)");
+  db.prepare("insert into threads values('chat',0,'Codex Desktop','user',?)").run(file);
+  db.close();
+});
+afterEach(()=>{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});});
+
+function source(){
+  const turn={id:"t",status:"interrupted",items:[] as object[]};
+  const calls:string[]=[]; const rpc=async <T>(method:string):Promise<T>=>{ calls.push(method);
+    if(method==="thread/read") return {thread:{id:"chat",status:{type:"notLoaded"}}} as T;
+    if(method==="thread/turns/list") return {data:[turn]} as T;
+    throw Error("unexpected write");
+  };
+  return {rpc,calls,turn,read:(id:string,full:boolean)=>readOwnerTurn(rpc,id,full,activeDesktopTurn)};
+}
+it("requires the exact live turn and a fresh, completed native command even with a separate Desktop writer",async()=>{
+  const h=source();
+  const raw='{"op":"status","key":"one"}';
+  const proof=await prepareIdeaProof("chat",raw,()=>owner,h.read,()=>40000);
+  const command="/bin/zsh -lc "+JSON.stringify("python3 -I -B ~/.agents/skills/agent-manager/idea_request.py '"+raw+"'");
+  const item={id:"c",type:"commandExecution",command,source:"unifiedExecStartup",exitCode:0,
+    startedAtMs:39990,completedAtMs:40000,status:"completed",aggregatedOutput:proof.marker+"\n"};
+  for(const bad of [{type:"userMessage"},{source:"userShell"},{command:"echo"},{exitCode:1},{startedAtMs:1}]){
+    h.turn.items=[{...item,...bad}];
+    expect(await proof.verify()).toBeNull();
+  }
+  h.turn.items=[item];
+  expect(await proof.verify()).toMatchObject({turnId:"t",raw});
+  expect(await proof.verify()).toBeNull();
+});
+it.each(["turn_aborted","task_complete"])("fails closed on %s and mismatched identities",async end=>{
+  const h=source();
+  expect(await h.read("other",true)).toBeNull();
+  h.turn.id="other";
+  expect(await h.read("chat",true)).toBeNull();
+  h.turn.id="t";
+  appendFileSync(file,event(end));
+  expect(await h.read("chat",true)).toBeNull();
+});
+it("uses the pinned inbox before any native write and refuses stale owners",async()=>{
+  const h=source();
+  const logMessage=vi.fn(m=>({...m,id:5}));
+  const inbox=desktopInbox(()=>({agents:[{id:"a",source:"codex-app",app:{id:"chat"}}],
+    registry:{logMessage},now:()=>1} as unknown as ActionContext));
+  const reply=()=>inbox(owner,{status:"ok"},()=>true,false);
+  expect(await replyToIdeaCommand(h.rpc,"chat","t",{op:"status",key:"test"},{},()=>true,reply)).toBe(true);
+  expect(await inbox(owner,{},()=>false,false)).toBe(false);
+  expect(logMessage).toHaveBeenCalledOnce();
+  const send=vi.fn(async()=>true);
+  const host=ideaDelivery({current:()=>owner,inbox:send},run=>run(h.rpc));
+  const scope="idea:x";
+  const report={batch:null,cancelled:[],abandonedAfterStart:[],results:[{workstream:"w",scope,state:"claimed",
+    receiptId:"r",attemptId:"att",payload:{status:"succeeded",result:"ok"}}]} as unknown as Report;
+  expect(await host.send({...owner,scope},report)).toBe(true);
+  expect(send).toHaveBeenCalledOnce();
+  expect(h.calls.every((m)=>m==="thread/read")).toBe(true);
+});

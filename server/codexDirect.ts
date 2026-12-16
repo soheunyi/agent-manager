@@ -109,9 +109,20 @@ export async function latestCodexTurn(threadId: string, full: boolean): Promise<
   return withCodexOwner(process.env.AM_CODEX_APP_SERVER_SOCKET, ({ rpc }) => readOwnerTurn(rpc, threadId, full));
 }
 
-export async function readOwnerTurn(rpc: Rpc, threadId: string, full: boolean): Promise<unknown> {
+export async function readOwnerTurn(rpc: Rpc, threadId: string, full: boolean, desktop?: (id:string)=>string|null): Promise<unknown> {
   const { thread } = await rpc<{ thread: { id: string; status: { type: string } } }>(
     "thread/read", { threadId, includeTurns: false });
+  if (thread.id === threadId && thread.status.type==="notLoaded" && desktop) {
+    const id=desktop(threadId);
+    if(!id) return null;
+    const {data}=await rpc<{data:{id:string;status:string;items:unknown[]}[]}>("thread/turns/list",
+      {threadId,limit:1,itemsView:full?"full":"summary"});
+    const turn=data?.[0];
+    if(data?.length!==1 || turn?.id!==id || turn.status!=="interrupted" || desktop(threadId)!==id) return null;
+    // This only identifies an open turn. The existing proof still requires
+    // the completed native command and its exact fresh single-use marker.
+    return {id,status:"inProgress",items:turn.items};
+  }
   if (thread.id !== threadId || (thread.status.type !== "active" && !(full && thread.status.type === "idle")))
     return null;
   const { data } = await rpc<{ data: unknown[] }>("thread/turns/list", {
@@ -123,7 +134,12 @@ export async function readOwnerTurn(rpc: Rpc, threadId: string, full: boolean): 
 // Reflect the actual verified helper operation as tool data. Never synthesize
 // user instructions, replace the client's additionalContext, or start a turn.
 export async function replyToIdeaCommand(rpc: Rpc, threadId: string, turnId: string,
-    call: { op: string; key: string }, result: object, current: () => boolean) {
+    call: { op: string; key: string }, result: object, current: () => boolean,
+  offline?:()=>Promise<boolean>) {
+  if (offline) {
+    const {thread}=await rpc<{thread:{id:string;status:{type:string}}}>("thread/read",{threadId,includeTurns:false});
+    if(thread.id===threadId && thread.status.type==="notLoaded" && current()) return offline();
+  }
   const turn = await readOwnerTurn(rpc, threadId, true) as { id?: string; status?: string } | null;
   if (!turn || turn.id !== turnId || !["inProgress", "completed"].includes(turn.status ?? "")) return false;
   const call_id = "am_" + crypto.randomUUID();

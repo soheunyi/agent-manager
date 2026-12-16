@@ -7,6 +7,7 @@ type Rpc = <T>(method: string, params: Record<string, unknown>) => Promise<T>;
 type Owner = Readonly<DeliveryTarget>;
 type Observation = "context-accepted" | "wake-requested" | "turn-started";
 interface IdeaDirectory {
+  inbox?: import("./desktopTrial.ts").Inbox;
   // Resolve a pinned, primary, local Idea. Return null during transitions.
   current(workstream: string, scope: string): IdeaBinding | null;
   observe?(event: Observation, receipts: readonly string[], turn?: string): void;
@@ -20,7 +21,7 @@ async function state(rpc: Rpc, threadId: string) {
   const flags = thread.status?.activeFlags;
   if (flags !== undefined && (!Array.isArray(flags) || flags.length)) return null;
   const type = thread.status?.type;
-  return type === "active" || type === "idle" ? type : null;
+  return type === "active" || type === "idle" || type === "notLoaded" ? type : null;
 }
 
 // forwardResults has already excluded quiet successes, checked group
@@ -79,14 +80,20 @@ export function ideaDelivery(directory: IdeaDirectory, connect = withIdeaResultO
     const items = bounded();
 
     return connect(async rpc => {
-      if (!await state(rpc, threadId) || !valid()) return false;
+      const initial=await state(rpc,threadId);
+      if (!initial || !valid()) return false;
+      if(initial==="notLoaded"){
+        const b=binding(workstream,scope);
+        if (!directory.inbox || !b || !valid()) return false;
+        return directory.inbox(b,JSON.parse(items[1]!.output!),valid,true);
+      }
       const ack = await rpc("thread/inject_items", { threadId, items });
       if (!ack || typeof ack !== "object" || Array.isArray(ack) || Object.keys(ack).length) return false;
       observe("context-accepted");
       // A turn may have started or ended during injection. Never steer a
       // running user conversation or wake a blocked or replaced owner.
       const now = await state(rpc, threadId);
-      if (!now || !valid()) return false;
+      if (!now || now==="notLoaded" || !valid()) return false;
       if (now === "active") return true;
       // Empty input consumes the application tool data without attributing
       // words to the user. Even a blank text item creates a user message.

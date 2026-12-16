@@ -1,5 +1,7 @@
 // The operator must prepare the existing store and registry while stopped.
 import { freshCodexQuota, resumeSecondary } from "./codexWorkerAccounts/fresh.ts";
+import { desktopInbox, activeDesktopTurn } from "./desktopTrial.ts";
+import { readOwnerTurn, replyToIdeaCommand, withIdeaResultOwner } from "./codexDirect.ts";
 import { lstatSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -71,7 +73,15 @@ export function localTrial(reservation: ReturnType<typeof reserveModeAwareServic
   };
   let review:ReturnType<typeof localReviewService>|null=null;
   const quota = trialQuota(m.phase);
+  const inbox=desktopInbox(io.context);
   const service = localIdeaService({
+    inbox,
+    read:(id,full)=>withIdeaResultOwner(rpc=>readOwnerTurn(rpc,id,full,activeDesktopTurn)),
+    reply:(intent,result,current)=>{
+      const {op,key}=JSON.parse(intent.raw);
+      return withIdeaResultOwner(rpc=>replyToIdeaCommand(rpc,intent.binding.threadId,intent.turnId,
+        {op,key},result,current,()=>inbox(intent.binding,{op,key,result},current,false)));
+    },
     async review(b,job,current) {
       if (!review) throw Error("No review writer");
       const result=await review.command(b,job,current) as {state:string;opinion?:{verdict:string}};

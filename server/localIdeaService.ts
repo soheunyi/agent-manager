@@ -27,6 +27,7 @@ type Dependencies = Pick<PoolAuthority,"machine"|"live"|"account"|"resume"> & {
   issue(reason: string): void;
   observe?(row: RoleObservation): void;
   review?: RequestHost["review"];
+  inbox?: import("./desktopTrial.ts").Inbox;
   reply?: RequestHost["reply"];
   read?: ConstructorParameters<typeof IdeaRequests>[1];
   connect?: Parameters<typeof ideaDelivery>[1];
@@ -53,6 +54,7 @@ export function localIdeaService(io: Dependencies) {
     permits: owner => admit() && owner.workstream === ws && owners.permits(owner),
   }, io.quota);
   const host = ideaDelivery({
+    inbox:io.inbox,
     current(workstream, scope) {
       if (!valid() || workstream !== ws || !scope.startsWith("idea:")) return null;
       return owners.byIdea(scope.slice(5));
