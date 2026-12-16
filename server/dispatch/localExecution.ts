@@ -116,7 +116,7 @@ export class LocalExecution extends LocalAdmission {
             hold("original " + (assignment.provider === "codex" ? "Codex " : "") + "worker binding unavailable");
           request.followUp = { pane: slot.pane, summary: result };
         }
-        const reservations = this.quota ? this.coordinator.reservations(ws) : [];
+        const reservations = this.coordinator.reservations(ws);
         if (reservations.some(r => r.status === "failed_occupied" && r.attemptId === id))
           continue; // Only this attempt is held. Its reservation still consumes capacity.
         const counts = live.flatMap<AccountKey>(s => s.accountKey === "primary" || s.accountKey === "second" ? [s.accountKey] : []);

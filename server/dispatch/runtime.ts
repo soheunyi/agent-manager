@@ -739,7 +739,6 @@ export class DispatchRuntime {
           input.name,
           input.paneId,
         );
-        if (input.agySession) trackAgyLaunch(input.paneId,name,input.agySession);
         this.launchArgsByPane.set(input.paneId, args);
 
         if (this.deps.herdr.waitForAgentReady) {
@@ -755,6 +754,9 @@ export class DispatchRuntime {
           });
         }
 
+        // Herdr initially publishes an unknown occupant before the named
+        // CLI is ready. Do not let that placeholder consume the launch pin.
+        if (input.agySession) trackAgyLaunch(input.paneId,name,input.agySession);
         const attempts = this.deps.bindAttempts ?? 10;
         const delayMs = this.deps.bindDelayMs ?? 250;
         const liveInPane = (a: AgentView) => !a.stopped && livePaneOf(a) === input.paneId && Boolean(a.id) && a.kind === input.kind;
