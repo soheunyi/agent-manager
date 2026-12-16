@@ -29,10 +29,21 @@ async function processInfo(pid:number) {
   return {parent:Number(m[1]),path:m[2]!};
 }
 
+export function matchesSessionArg(args:string,session:string) {
+  const ids=Array.from(args.matchAll(/(?:^|\s)--(?:resume|session-id)(?:=|\s+)([^\s]+)/g));
+  return ids.length===1 && ids[0]?.[1]===session;
+}
+
+async function processSession(pid:number,host:string,session:string) {
+  if (!desktopProcess(pid,host,session)) return false;
+  const {stdout}=await run("/bin/ps",["-ww","-p",String(pid),"-o","args="],options);
+  return matchesSessionArg(stdout,session);
+}
+
 // A transcript and a host ID alone are not caller authentication. Require
 // the live helper socket to belong to a descendant of the same Desktop CLI.
 export async function desktopAncestor(pid:number, host:string, session:string,
-    info=processInfo, matches=desktopProcess) {
+    info=processInfo, matches:(pid:number,host:string,session:string)=>boolean|Promise<boolean>=processSession) {
   for(let n=0;n<8;n++) {
     const p=await info(pid);
     if (p.path.startsWith(binary) && p.path.endsWith("/claude.app/Contents/MacOS/claude")) {

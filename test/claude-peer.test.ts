@@ -1,6 +1,6 @@
 import { expect,it } from "vitest";
 import { homedir } from "node:os";
-import { clientPid, desktopAncestor } from "../server/claudePeer.ts";
+import { clientPid, desktopAncestor, matchesSessionArg } from "../server/claudePeer.ts";
 
 it("requires the unique client endpoint rather than the listener or a reused port",()=>{
   const client="n127.0.0.1:49999->127.0.0.1:7777";
@@ -28,4 +28,11 @@ it("refuses shell and worker callers even with the same session metadata",async(
   chain[3]=root+"MacOS/Claude";
   chain[5]="/usr/bin/claude";
   expect(await verify("bound")).toBe(false);
+});
+
+it("requires one matching OS session argument and refuses session rotation",()=>{
+  expect(matchesSessionArg("claude --resume=old --model x","old")).toBe(true);
+  expect(matchesSessionArg("claude --session-id new","new")).toBe(true);
+  for(const args of ["claude --resume=old","claude --model new","claude --resume=newer","claude --resume=old --session-id=new"])
+    expect(matchesSessionArg(args,"new")).toBe(false);
 });
