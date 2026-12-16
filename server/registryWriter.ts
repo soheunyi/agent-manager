@@ -170,7 +170,7 @@ export interface LocalMode extends ModeTarget {
 
 const exists = (file: string) => lstatSync(file, { throwIfNoEntry: false }) !== undefined;
 const validText = (v: unknown) => typeof v === "string" && v.trim().length > 0 && !v.includes("\0");
-function validateLocal(target: ModeTarget, requireIdleCandidate: boolean) {
+function validateLocal(target: ModeTarget, entering: boolean, confirmedExitAt?: number) {
   const base = join(homedir(), ".config", "agent-manager");
   const file = join(base, "registry.db");
   const decisions = join(base, "writer", "decisions.db");
@@ -200,8 +200,18 @@ function validateLocal(target: ModeTarget, requireIdleCandidate: boolean) {
     const row = registry.prepare(`SELECT a.id,a.agent_session,a.pane_id,a.ended_at
       FROM workstreams w JOIN agents a ON a.id=w.coordinator_id
       WHERE w.id=? AND a.source='herdr'`).get(target.workstream);
-    if (!row || row.id !== target.coordinator || row.agent_session !== target.session || row.pane_id !== target.pane ||
-        (requireIdleCandidate && row.ended_at !== null)) throw Error("Rollback coordinator identity changed");
+    if (!row || row.id !== target.coordinator || row.agent_session !== target.session || row.pane_id !== target.pane)
+      throw Error("Rollback coordinator identity changed");
+    if (entering) {
+      // The operator can attest an already stopped registration without reviving it.
+      // Default callers still need a live idle candidate. Never infer permission from absence.
+      if (confirmedExitAt === undefined) {
+        if (row.ended_at !== null) throw Error("Rollback coordinator identity changed");
+      } else if (!Number.isSafeInteger(confirmedExitAt) || confirmedExitAt <= 0 ||
+          row.ended_at !== confirmedExitAt ||
+          registry.prepare("SELECT 1 FROM agents WHERE source='herdr' AND ended_at IS NULL AND (pane_id=? OR agent_session=?)")
+            .get(target.pane, target.session)) throw Error("Stopped coordinator identity changed");
+    }
     return st.dev + ":" + st.ino;
   } finally { registry.close(); }
 }
@@ -239,11 +249,12 @@ export function inspectStoppedMode() {
   } finally { db.close(); }
 }
 
-type Change = { op: "stage"; target: ModeTarget; expectedEpoch: number } |
-  { op: "activate" | "drain" | "rollback"; expected: LocalMode };
+type Change = { op: "stage"; target: ModeTarget; expectedEpoch: number; confirmedExitAt?: number } |
+  { op: "activate"; expected: LocalMode; confirmedExitAt?: number } |
+  { op: "drain" | "rollback"; expected: LocalMode };
 
 // Internal stopped-profile operation only. An operator must verify the actual
-// idle coordinator, old queue, durable jobs, review writer and backup before
+// idle coordinator or confirmed exit, old queue, durable jobs, review writer and backup before
 // each boundary. There is no environment switch and no HTTP entry point.
 export function changeLocalMode(change: Change, reconciled: (next: Readonly<LocalMode>, op: Change["op"]) => boolean) {
   const { db, held } = reserve(false, true);
@@ -252,13 +263,15 @@ export function changeLocalMode(change: Change, reconciled: (next: Readonly<Loca
       throw Error("Profile already held or mounted");
     const epoch = modeEpoch(db);
     const current = pinned(db);
+    const entering = change.op === "stage" || change.op === "activate";
+    const exit = entering ? change.confirmedExitAt : undefined;
     let next: Readonly<LocalMode>;
     if (change.op === "stage") {
       if (current || change.expectedEpoch !== epoch || epoch >= 2147483646) throw Error("Unexpected local epoch");
       const { workstream, coordinator, session, pane } = change.target;
       const target = { workstream, coordinator, session, pane };
       next = Object.freeze({ ...target, instance: randomUUID(), generation: epoch + 1,
-        registry: validateLocal(target, true), phase: "staged" });
+        registry: validateLocal(target, true, exit), phase: "staged" });
       db.exec(MODE_TABLE);
       db.prepare("INSERT INTO local_dispatch_mode VALUES(1,?,?,?,?,?,?,?,?)").run(
         next.instance, workstream, next.generation, coordinator, session, pane, next.registry, next.phase);
@@ -266,6 +279,7 @@ export function changeLocalMode(change: Change, reconciled: (next: Readonly<Loca
     } else {
       if (!current || Object.keys(current).some(k => current[k as keyof LocalMode] !== change.expected[k as keyof LocalMode]))
         throw Error("Stale local mode operation");
+      if (change.op === "activate") validateLocal(current, true, exit);
       if (change.op === "rollback" && (current.phase === "staged" || current.phase === "draining")) {
         next = current;
         db.exec("DROP TABLE local_dispatch_mode; PRAGMA main.user_version=" + (epoch + 1));
@@ -276,11 +290,7 @@ export function changeLocalMode(change: Change, reconciled: (next: Readonly<Loca
         db.prepare("UPDATE local_dispatch_mode SET phase=? WHERE id=1").run(next.phase);
       }
     }
-    // An exited coordinator cannot enter a trial. Permit a reconciled
-    // return to legacy mode for the same registered identity even when
-    // its process ended. Rollback itself never starts or replaces a session.
-    const entering = change.op === "stage" || change.op === "activate";
-    if (reconciled(next, change.op) !== true || next.registry !== validateLocal(next, entering))
+    if (reconciled(next, change.op) !== true || next.registry !== validateLocal(next, entering, exit))
       throw Error("Local transition requires reconciliation");
     db.exec("COMMIT");
     return change.op === "rollback" ? null : next;
