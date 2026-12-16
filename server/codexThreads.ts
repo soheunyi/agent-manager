@@ -24,21 +24,24 @@ const indexes = new Map<string, { mtimeMs: number; size: number; names: Map<stri
 
 /** Thread ID -> latest thread name, from Codex's session index (re-read only when the file changes). */
 export function codexThreadNames(file = INDEX_FILE): Map<string, string> {
-  let mtimeMs: number, size: number;
+  let mtimeMs: number, size: number, data: string;
+  const cache = indexes.get(file);
   try {
     ({ mtimeMs, size } = fs.statSync(file));
+    if (cache && cache.mtimeMs === mtimeMs && cache.size === size) return cache.names;
+    data = fs.readFileSync(file, "utf8");
   } catch {
     indexes.delete(file);
     return new Map();
   }
-  const cache = indexes.get(file);
-  if (cache && cache.mtimeMs === mtimeMs && cache.size === size) return cache.names;
   const names = new Map<string, string>();
-  for (const line of fs.readFileSync(file, "utf8").split("\n")) {
+  for (const line of data.split("\n")) {
     if (!line.trim()) continue;
     try {
       const row = JSON.parse(line) as IndexLine;
-      if (row.id && row.thread_name) names.set(row.id, row.thread_name); // Later lines are renames.
+      if (typeof row.id === "string" && row.id.trim() && typeof row.thread_name === "string" && row.thread_name.trim()) {
+        names.set(row.id, row.thread_name); // Later lines are renames.
+      }
     } catch {
       // A line being written right now; skip it.
     }

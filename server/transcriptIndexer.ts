@@ -38,7 +38,12 @@ export interface IndexerOptions {
   onRuntimeRecord?: (provider: TranscriptProvider, sessionId: string, record: Record<string, unknown>, now: number) => void;
   codexDir?: string;
   /** Observe worker events without adding secondary conversations to chat search. */
-  secondary?: { dir: string; observe: NonNullable<IndexerOptions["onRuntimeRecord"]> };
+  secondary?: {
+    dir: string;
+    /** Exclude copies of secondary sessions from the primary chat and authentication indexes. */
+    excludesPrimary?: (sessionId: string) => boolean;
+    observe: NonNullable<IndexerOptions["onRuntimeRecord"]>;
+  };
   claudeDir?: string;
   maxChunkBytes?: number;
   maxLineBytes?: number;
@@ -285,15 +290,19 @@ export class TranscriptIndexer {
   private readonly secondary?: IndexerOptions["secondary"];
   private readonly workerEvents = new Set<string>();
 
-  private observeWorker(session: string, record: Record<string, unknown>, line: string) {
-    if (!this.secondary || record.type !== "event_msg") return;
-    const event = (record.payload as { type?: unknown } | null)?.type;
-    if (event !== "token_count" && event !== "error" && event !== "agent_message" && event !== "item_completed") return;
+  private observeCodex(session: string, record: Record<string, unknown>, secondary: boolean) {
+    const observe = secondary ? this.secondary?.observe : this.onRuntimeRecord;
+    if (!observe) return;
+    const event = record.type === "event_msg" && (record.payload as { type?: unknown } | null)?.type;
+    if (event !== "token_count" && event !== "error" && event !== "agent_message" && event !== "item_completed") {
+      if (!secondary) observe("codex", session, record, this.nowFn());
+      return;
+    }
     // Overlapping tails from a rotated or copied rollout can have different
     // filenames. Keep bounded fingerprints, never a second copy of the text.
-    const id = crypto.createHash("sha256").update(session).update(line).digest("hex");
+    const id = crypto.createHash("sha256").update(JSON.stringify([secondary, session, record])).digest("hex");
     if (this.workerEvents.has(id)) return;
-    this.secondary.observe("codex", session, record, this.nowFn());
+    observe("codex", session, record, this.nowFn());
     this.workerEvents.add(id);
     if (this.workerEvents.size > 8192) this.workerEvents.delete(this.workerEvents.values().next().value!);
   }
@@ -488,14 +497,8 @@ export class TranscriptIndexer {
       if (shouldAbort()) return emptyReport();
       const claudeFiles = await listJsonlFilesAsync(this.claudeDir, 2, this.yieldEveryDirs, this.yieldFn, shouldAbort);
       if (shouldAbort()) return emptyReport();
-      const seen = new Set(codexFiles.map(file => path.basename(file)));
       const files: Array<{ filePath: string; provider: TranscriptProvider; secondary?: boolean }> = [
-        ...secondary.filter(file => {
-          const name = path.basename(file);
-          if (seen.has(name)) return false;
-          seen.add(name);
-          return true;
-        }).map(filePath => ({ filePath, provider: "codex" as const, secondary: true })),
+        ...secondary.map(filePath => ({ filePath, provider: "codex" as const, secondary: true })),
         ...codexFiles.map((filePath) => ({ filePath, provider: "codex" as const })),
         ...claudeFiles.map((filePath) => ({ filePath, provider: "claude" as const })),
       ];
@@ -589,6 +592,10 @@ export class TranscriptIndexer {
         }
       }
 
+      const dual = provider === "codex" && this.secondary;
+      let hidden = secondary;
+      // Resolve ownership once per changed file and again for each new session header.
+      let checkedSession: string | undefined;
       const prefixLen = Math.min(HEAD_HASH_BYTES, fileSize);
       if (prefixLen > 0) {
         meta.headLen = prefixLen;
@@ -646,17 +653,22 @@ export class TranscriptIndexer {
               try {
                 const parsed = JSON.parse(lineStr) as unknown;
                 if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-                  const msg = parseTranscriptRecord(
-                    parsed as Record<string, unknown>,
-                    provider,
-                    meta,
-                    filePath,
-                    lineStartOffset,
-                    this.nowFn(),
-                  );
-                  if (msg && !secondary) batch.push(msg);
-                  if (meta.sessionId && secondary) this.observeWorker(meta.sessionId, parsed as Record<string, unknown>, lineStr);
-                  else if (meta.sessionId) this.onRuntimeRecord?.(provider, meta.sessionId, parsed as Record<string, unknown>, this.nowFn());
+                  const record = parsed as Record<string, unknown>;
+                  const header = dual && record.type === "session_meta";
+                  if (header) {
+                    delete meta.sessionId;
+                    parseTranscriptRecord(record, provider, meta, filePath, lineStartOffset, this.nowFn());
+                  }
+                  if (dual && (header || checkedSession !== meta.sessionId)) {
+                    checkedSession = meta.sessionId;
+                    hidden = secondary || Boolean(checkedSession && dual.excludesPrimary?.(checkedSession));
+                  }
+                  if (!hidden && !header) {
+                    const msg = parseTranscriptRecord(record, provider, meta, filePath, lineStartOffset, this.nowFn());
+                    if (msg) batch.push(msg);
+                  }
+                  if (meta.sessionId && dual && (secondary || !hidden)) this.observeCodex(meta.sessionId, record, secondary);
+                  else if (meta.sessionId && !hidden) this.onRuntimeRecord?.(provider, meta.sessionId, record, this.nowFn());
                 }
               } catch {
                 // Skip malformed JSON line without stalling the index.
@@ -682,9 +694,9 @@ export class TranscriptIndexer {
               inode,
               byte_offset: committedOffset,
               file_size: fileSize,
-              source_session_id: meta.sessionId ?? null,
+              source_session_id: hidden ? null : meta.sessionId ?? null,
               meta_json: JSON.stringify(meta),
-              turnEndedAt: meta.turnEndedAt,
+              turnEndedAt: hidden ? undefined : meta.turnEndedAt,
               ignoredUserAt: meta.ignoredUserAt,
             },
             batch,

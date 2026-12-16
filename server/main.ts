@@ -184,6 +184,7 @@ const readVerifiedUsage = createVerifiedUsageReader();
 const transcriptIndexer = new TranscriptIndexer(registry.transcripts, {
   secondary: codexWorkers && {
     dir: path.join(accountHome(codexWorkers.home, "second"), "sessions"),
+    excludesPrimary: id => codexWorkers.names("second").has(id),
     observe: (provider, id, record, now) => {
       if (codexWorkers.account(id) !== "second") return;
       secondAuth.observe(provider, id, record, now);
