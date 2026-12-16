@@ -33,7 +33,7 @@ export const readClaudeReport = (provider: string, id: string, tail: string) =>
 export async function loadClaudeReport(cwd:string, session:string, id:string) {
   if (!isAbsolute(cwd) || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(session) ||
       !/^att_[a-f0-9]{32}$/.test(id)) return null;
-  const path=join(homedir(),".claude","projects",cwd.replace(/[^a-zA-Z0-9]/g,"-"),session+".jsonl");
+  const path=join(await realpath(homedir()),".claude","projects",cwd.replace(/[^a-zA-Z0-9]/g,"-"),session+".jsonl");
   if (await realpath(path)!==path) return null;
   const file=await open(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
   try {
@@ -54,9 +54,20 @@ export async function loadClaudeReport(cwd:string, session:string, id:string) {
       if (!line) continue;
       const event=JSON.parse(line);
       if (event.type!=="user" && event.type!=="assistant") continue;
-      if (event.sessionId!==session || event.cwd!==cwd || event.entrypoint!=="cli" ||
+      if (event.sessionId!==session || event.entrypoint!=="cli" ||
           event.isSidechain!==false || event.userType!=="external" || event.message?.role!==event.type) return null;
       const content=event.message.content;
+      // Only a verified subdirectory may differ within the task.
+      if (event.cwd!==cwd) {
+        const child=typeof event.cwd==="string" && event.cwd.startsWith(cwd+"/")
+          ? await realpath(event.cwd).catch(()=>null) : null;
+        const root=child && await realpath(cwd);
+        if (!child || !root || !child.startsWith(root+"/")) { requested=false; answer=null; continue; }
+      }
+      // Plain task notifications have no trusted authorship field. A text
+      // prefix cannot distinguish them from user input, so invalidate the request.
+      if (event.type==="user" && event.isMeta!==true && typeof content==="string" &&
+          content.trimStart().startsWith("<task-notification>")) { requested=false; answer=null; continue; }
       // Skill text, hook feedback and tool results do not start a new request.
       if (event.type==="user" && (event.isMeta===true ||
           (Array.isArray(content) && content.length && content.every(block=>block.type==="tool_result")))) continue;
