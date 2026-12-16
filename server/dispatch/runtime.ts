@@ -747,8 +747,24 @@ export class DispatchRuntime {
             input = { ...input, paneId: newPane, name: workerNameForLabel(input.label, newPane) };
           }
         }
-        const priorSessions = input.accountKey && !input.restore
-          ? this.deps.codexWorkers?.names(input.accountKey) : undefined;
+        let expectedSession = input.restore?.sessionId;
+        if (input.accountKey && !input.restore) {
+          const shell = this.shellAccounts.get(input.paneId);
+          const pane = await this.deps.herdr.getPane?.(input.paneId, this.deps.socketPath);
+          const cwd = input.relocate?.cwd ?? pane?.foreground_cwd ?? pane?.cwd;
+          if (!cwd || !shell || shell.key !== input.accountKey || shell.terminal !== pane?.terminal_id || pane.agent) unverified();
+          const workers = this.deps.codexWorkers ?? unverified();
+          expectedSession = await workers.prepare(input.accountKey, cwd, input.model).catch(() => undefined);
+          const current = await this.deps.herdr.getPane?.(input.paneId, this.deps.socketPath);
+          if (current?.terminal_id !== shell.terminal || current.agent) unverified();
+          if (!expectedSession) {
+            // No agent.start was attempted, and the same shell is still empty.
+            this.releasePane(input.paneId);
+            input.onUnusedShell?.();
+            throw new DispatchError(502, "worker_session_setup_failed", "Cannot prepare an empty Codex worker session. No brief was sent.");
+          }
+          args.unshift("resume", expectedSession);
+        }
         const name = await startWorkerWithRetries(
           (n) => this.deps.herdr.startAgent(input.paneId, n, input.kind, args, this.deps.socketPath),
           input.name,
@@ -781,7 +797,7 @@ export class DispatchRuntime {
           await this.deps.refresh();
           bound = this.deps.getSnapshot().agents.find(a => {
             if (!liveInPane(a) || previousIds.has(a.id)) return false;
-            if (input.accountKey && (a.sessionUnknown || !a.session?.id || priorSessions?.has(a.session.id) ||
+            if (input.accountKey && (a.sessionUnknown || !a.session?.id || a.session.id !== expectedSession ||
                 (a.herdr?.agentSession && a.herdr.agentSession !== a.session.id) ||
                 this.deps.codexWorkers?.account(a.session.id) !== input.accountKey)) return false;
             if (!input.restore) return true;

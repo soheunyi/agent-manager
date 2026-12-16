@@ -4,7 +4,7 @@ import { DispatchError, findFollowUpSlot, normalizeFollowUp, slotIdentity,
   type DispatchRequest, type DispatchSlot } from "../dispatch/decide.ts";
 import type { AgentView, ProviderUsage } from "../../shared/types.ts";
 import { WorkerAccounts, accountHome, type AccountKey, type Candidate, type Selection } from "./accounts.ts";
-import { probeQuota } from "./probe.ts";
+import { prepareWorkerThread, probeQuota } from "./probe.ts";
 import { USAGE_STALE_MS } from "../usage.ts";
 
 export interface CodexOrigin {
@@ -41,6 +41,14 @@ export class LocalCodexWorkers {
     const primary = this.names("primary").has(session);
     const second = this.names("second").has(session);
     if (primary !== second) return primary ? "primary" : "second";
+  }
+
+  async prepare(key: AccountKey, cwd: string, model: string | null) {
+    const previous = this.names(key);
+    const thread = await prepareWorkerThread(accountHome(this.home, key), cwd, model).catch(() => null);
+    if (!thread || previous.has(thread.id) || this.names(key).get(thread.id) !== thread.name ||
+        this.account(thread.id) !== key) unverified();
+    return thread.id;
   }
 
   workerNames() {

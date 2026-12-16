@@ -105,7 +105,9 @@ it("rejects uncertain first-use limits and installs hooks for both homes only on
   expect(roleContextArgs("codex", "worker").join(" ")).toContain("Agent Manager worker");
 });
 
-it.each([false, true])("starts in an isolated worker shell, wrong account = %s", async wrong => {
+it.each(["ok", "wrong-account", "wrong-session", "no-index", "shell-changed"])("verifies the worker before input: %s", async scenario => {
+  const wrong = scenario === "wrong-account";
+  const different = scenario === "wrong-session";
   const { home, accounts } = fixture();
   const registry = new Registry(":memory:");
   const workstream = registry.createWorkstream("Fixture", null, now);
@@ -114,6 +116,11 @@ it.each([false, true])("starts in an isolated worker shell, wrong account = %s",
   const snapshot: Snapshot = { generatedAt: now, agents: [], workstreams: [w], health: [], usage: [quota(96)] };
   const index = join(home, ".codex-second", "session_index.jsonl");
   rmSync(index);
+  const prepare = vi.spyOn(accounts, "prepare").mockImplementation(async () => {
+    if (scenario === "no-index") throw Error("unavailable");
+    writeFileSync(index, JSON.stringify({ id: secondId, thread_name: "worker" }));
+    return different ? "33333333-3333-4333-8333-333333333333" : secondId;
+  });
   const split = vi.fn(async () => ({ pane_id: "clean" }));
   const promptAgent = vi.fn(async () => {
     expect(registry.codexWorkerAccount(snapshot.agents[0]!.id, secondId)).toBe("second");
@@ -122,9 +129,12 @@ it.each([false, true])("starts in an isolated worker shell, wrong account = %s",
     listWorkspaces: async () => [{ workspace_id: "w", label: w.name }],
     listTabs: async () => [{ workspace_id: "w", tab_id: "t", label: "workers" }],
     listPanes: async () => [{ pane_id: "foreign", tab_id: "t", agent: null }],
-    splitTargetPane: split, getPane: async () => ({ terminal_id: "terminal", agent: null }),
-    startAgent: async () => {
-      if (!wrong) writeFileSync(index, JSON.stringify({ id: secondId, thread_name: "worker" }));
+    splitTargetPane: split, getPane: async () => ({
+      terminal_id: scenario === "shell-changed" && prepare.mock.calls.length ? "other" : "terminal", agent: null, cwd: home,
+    }),
+    startAgent: async (_pane: string, _name: string, kind: string, args: string[]) => {
+      expect(kind).toBe("codex");
+      expect(args.slice(0, 2)).toEqual(["resume", different ? "33333333-3333-4333-8333-333333333333" : secondId]);
     },
     waitForAgentReady: vi.fn(), promptAgent,
   } as unknown as DispatchRuntimeHerdr;
@@ -140,10 +150,17 @@ it.each([false, true])("starts in an isolated worker shell, wrong account = %s",
   try {
     const result = runtime.dispatchFromAction({ actor: { id: "coordinator" } as AgentView, workstream: w, nodeId: idea.id,
       request: { ...request, idea: idea.id } });
-    if (wrong) await expect(result).rejects.toMatchObject({ code: "dispatch_bind_failed" });
+    if (scenario === "no-index") {
+      await expect(result).rejects.toMatchObject({ code: "worker_session_setup_failed" });
+      expect(runtime.coordinator.reservations()).toHaveLength(0);
+    } else if (scenario === "shell-changed") {
+      await expect(result).rejects.toMatchObject({ code: "worker_account_unverified" });
+      expect(runtime.coordinator.reservations()).toHaveLength(1);
+    } else if (wrong || different) await expect(result).rejects.toMatchObject({ code: "dispatch_bind_failed" });
     else await expect(result).resolves.toMatchObject({ pane: "clean" });
+    expect(prepare).toHaveBeenCalledWith("second", home, null);
     expect(split).toHaveBeenCalledWith("foreign", null, "right", false, undefined, { CODEX_HOME: join(home, ".codex-second") });
-    expect(promptAgent).toHaveBeenCalledTimes(wrong ? 0 : 1);
+    expect(promptAgent).toHaveBeenCalledTimes(scenario === "ok" ? 1 : 0);
   } finally { registry.close(); }
 });
 

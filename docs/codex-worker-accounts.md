@@ -12,7 +12,7 @@ The option affects only fresh local background assignments. Main, Idea chats, de
 
 The dispatcher reads each home's sessions separately. For a missing or stale reading, it can ask a private CLI app-server for account status and then limits once per account per server process. A failed probe provides no capacity. A reading older than two hours is unknown. Worker quota is internal. The coordinator still sees primary quota.
 
-Herdr sets CODEX_HOME on new worker shells. The dispatcher skips unverified idle shells. A replacement may move to another shell when the current one belongs to a different account. A new session must be visible under the chosen home before the first brief. If identity is ambiguous or the session has not appeared, inspect the pane and reconcile its state before retrying. No automatic account switch is safe after an uncertain start.
+Herdr sets CODEX_HOME on new worker shells. The dispatcher skips unverified idle shells. A replacement may move to another shell when the current one belongs to a different account. For fresh Codex workers, the local CLI app-server creates and names an empty worker thread in the selected home. Naming makes the session index entry available before input. The dispatcher closes that connection and starts the interactive CLI in Herdr with the exact session ID. Only the verified interactive pane receives the first brief. Failed preparations can leave an empty thread in the selected home. If identity is ambiguous or the session has not appeared, inspect the pane and reconcile its state before retrying. No automatic account switch is safe after an uncertain start.
 
 ## Local binding
 
