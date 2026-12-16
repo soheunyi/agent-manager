@@ -407,6 +407,7 @@ export class DispatchCoordinator {
         workspaceName: ctx.workspaceName ?? null,
         cwd: ctx.cwd ?? null,
         tabLabel: WORKERS_TAB_LABEL,
+        ...(ctx.local && { excluded: ctx.local.excluded }),
       });
       paneId = typeof created === "string" ? created : created.paneId;
       if (typeof created !== "string") ({ confirm, onUnusedShell } = created);
@@ -697,12 +698,18 @@ export class DispatchCoordinator {
 
   // Read both the worker pool and durable FIFO only after acquiring the
   // same lock used by legacy dispatch and drains. Never retain the callback.
-  dispatchLocal(ws: string, load: () => Promise<DispatchRunInput | null>) {
+  dispatchLocal(ws: string, load: () => Promise<DispatchRunInput | null>, skip?: (error:unknown)=>boolean) {
     return this.withWorkstreamLock(ws, async () => {
-      const input = await load();
-      if (!input) return null;
-      if (!input.local || input.workstreamId !== ws) throw Error("Invalid local dispatch");
-      return this.dispatchUnlocked(input);
+      for (;;) {
+        try {
+          const input = await load();
+          if (!input) return null;
+          if (!input.local || input.workstreamId !== ws) throw Error("Invalid local dispatch");
+          return await this.dispatchUnlocked(input);
+        } catch (error) {
+          if (!skip?.(error)) throw error;
+        }
+      }
     });
   }
 

@@ -258,7 +258,7 @@ it("holds stale owner instructions while allowing eligible FIFO work and explici
   expect(h.prompt).toHaveBeenCalledOnce();
 });
 
-it.each(["cold", "signed-out", "under-floor", "changed-model"])("never disrupts the original Codex session for a %s continuation", async fault => {
+it.each(["signed-out", "under-floor", "changed-model"])("never disrupts the original Codex session for a %s continuation", async fault => {
   const h = harness();
   const primary = { ...h.verified, provider: "codex" as const, accountKey: "primary" as const };
   const local = new LocalExecution(h.db, h.coordinator, { permits: h.permits, verify: async () => primary });
@@ -273,17 +273,17 @@ it.each(["cold", "signed-out", "under-floor", "changed-model"])("never disrupts 
   const provider = fault === "signed-out" ? { ...codex, authError: "sign in" } :
     fault === "under-floor" ? { ...codex, headroom: 2 } : codex;
   await expect(nextJob(local, { workstreamId: "W", slots: [slot], cap: 1, now: 20,
-    warmWindowMs: fault === "cold" ? 1 : 100, usage: [provider, ...usage] })).rejects.toMatchObject({ code: "local_held" });
+    warmWindowMs: 100, usage: [provider, ...usage] })).rejects.toMatchObject({ code: "local_held" });
   expect(h.db.getAttempt(follow.attemptId)?.state).toBe("queued");
   expect(h.assign).toHaveBeenCalledOnce();
   expect(h.startInPane).toHaveBeenCalledOnce();
   expect(h.prompt).toHaveBeenCalledOnce();
 });
 
-it("holds a missing Codex target ahead of newer work", async () => {
+it("keeps a missing Codex target queued and starts later eligible work", async () => {
   const h = harness();
-  const local = new LocalExecution(h.db, h.coordinator, { permits: h.permits, verify: async () =>
-    ({ ...h.verified, provider: "codex", accountKey: "primary" }) });
+  const local = new LocalExecution(h.db, h.coordinator, { permits: h.permits, verify: async (_owner,_id,_session,pane) =>
+    ({ ...h.verified, pane, provider: "codex", accountKey: "primary" }) });
   const req = { ...request, kind: "codex" };
   const opts = { workstreamId: "W", now: 1, cap: 1, usage: [{ ...usage[0]!, provider: "codex" as const }], slots: [] };
   const first = local.submit(owner, "first", req);
@@ -292,10 +292,12 @@ it("holds a missing Codex target ahead of newer work", async () => {
   h.coordinator.reconcile("W", [idle]);
   const follow = local.submit(owner, "follow", { ...req, followUp: first.attemptId });
   const next = local.submit(owner, "other", req);
-  await expect(nextJob(local, opts)).rejects.toMatchObject({code:"local_held"});
+  h.splitWorkerPane.mockResolvedValueOnce("other");
+  h.startInPane.mockResolvedValueOnce({paneId:"other",agentId:"b",sessionId:"b"});
+  await nextJob(local, opts);
   expect(h.db.getAttempt(follow.attemptId)?.state).toBe("queued");
-  expect(h.db.getAttempt(next.attemptId)?.state).toBe("queued");
-  expect(h.prompt).toHaveBeenCalledOnce();
+  expect(h.db.getAttempt(next.attemptId)?.state).toBe("running");
+  expect(h.prompt).toHaveBeenCalledTimes(2);
 });
 
 it("does not assign or poison an untouched warm pane on cancellation during verification", async () => {

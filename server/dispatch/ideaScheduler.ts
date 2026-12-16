@@ -127,6 +127,7 @@ export class IdeaScheduler {
         let count = 0;
         do {
           this.dirty.delete(ws);
+          const skipped = new Set<string>();
           while (this.policy.enabled(ws) && this.store.openAttempts(ws).some(a => a.state === "queued")) {
             const started = await this.local.dispatchNext(ws, async () => {
               const input = await this.runtime.localPool(ws);
@@ -141,7 +142,7 @@ export class IdeaScheduler {
                 return kind === "codex" ? { ...s, accountKey: this.policy.account(s.agentId,s.sessionId) } : s;
               });
               return { ...input, slots };
-            }).finally(() => this.runtime.releaseLocalReservations(ws)).catch(err => {
+            }, skipped).finally(() => this.runtime.releaseLocalReservations(ws)).catch(err => {
               if (err instanceof DispatchError && err.code === "local_deferred") return null;
               throw err;
             });

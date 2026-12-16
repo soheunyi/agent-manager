@@ -51,22 +51,31 @@ export class LocalExecution extends LocalAdmission {
     this.coordinator = coordinator;
   }
 
-  dispatchNext(ws: string, load: () => Promise<Pool>) {
+  dispatchNext(ws: string, load: () => Promise<Pool>, skipped = new Set<string>()) {
+    let candidate: string | undefined;
+    let failure: unknown;
     return this.coordinator.dispatchLocal(ws, async () => {
+      candidate = undefined;
       const input = await load();
       const active = this.ledger.openAttempts(ws);
-      // Only revoked owners or invalid records may yield the queue head.
-      // A valid pinned continuation always waits for its original binding.
+      const reserved = new Set<string>();
+      for (const id of skipped) {
+        const pin = this.queued(ws,id)?.previous?.assignment;
+        if (pin) reserved.add(pin.pane);
+      }
       for (const head of active) {
         if (head.state !== "queued") continue;
         const id = head.attemptId;
+        if (skipped.has(id)) continue;
         const job = this.queued(ws, id);
         if (!job) continue;
         const { owner, previous, request: { followUp, ...fields } } = job;
         const request: DispatchRequest = { ...fields, actorId: owner.agent };
         const live = input.slots.filter(s => s.state !== "stopped");
         const excluded = exclusions(this.ledger, live, active);
+        for (const pane of reserved) excluded.add(pane);
         const pinned = previous?.assignment;
+        if (pinned) candidate = id;
         if (previous) {
           const { worker, result, assignment } = previous;
           const slot = this.ledger.latestAssignment(worker.worker)?.attemptId === followUp &&
@@ -78,7 +87,7 @@ export class LocalExecution extends LocalAdmission {
             hold("original " + (assignment.provider === "codex" ? "Codex " : "") + "worker binding unavailable");
           request.followUp = { pane: slot.pane, summary: result };
         }
-        return { ...input, request, local: {
+        return { ...input, request, ...(pinned && { warmWindowMs: Infinity }), local: {
           excluded,
           bind: agent => {
             const a = this.ledger.latestAssignment(agent);
@@ -98,7 +107,15 @@ export class LocalExecution extends LocalAdmission {
           },
         } };
       }
+      if (failure) throw failure;
       return null;
+    }, error => {
+      // Yield only work that demonstrably never started. A changed or
+      // uncertain start is not permission to run it again.
+      if (!candidate || this.ledger.getAttempt(candidate)?.state !== "queued") return false;
+      skipped.add(candidate);
+      failure ??= error;
+      return true;
     });
   }
 

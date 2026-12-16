@@ -538,6 +538,7 @@ export class DispatchRuntime {
           workspaceName: input.workspaceName,
           cwd: input.cwd,
           claimedPanes: this.claimedPanes,
+          excluded: input.excluded,
           socketPath: this.deps.socketPath,
           tabLabel: input.tabLabel,
         });

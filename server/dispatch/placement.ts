@@ -121,6 +121,7 @@ async function splitWorkersTabGrid(
 }
 
 export interface SplitWorkersTabInput {
+  excluded?: ReadonlySet<string>;
   workspaceId?: string | null;
   workspaceName?: string | null;
   cwd?: string | null;
@@ -165,7 +166,7 @@ export async function splitWorkerPaneInTab(
 
   const panes = await herdr.listPanes(workspaceId, input.socketPath);
   const tabPanes = panes.filter((p) => p.tab_id === workersTab.tab_id);
-  const freePane = tabPanes.find((p) => !p.agent && !claimed?.has(p.pane_id));
+  const freePane = tabPanes.find((p) => !p.agent && !claimed?.has(p.pane_id) && !input.excluded?.has(p.pane_id));
   if (freePane) {
     claimed?.add(freePane.pane_id);
     return { paneId: freePane.pane_id, tabId: workersTab.tab_id, workspaceId, createdTab: false };
@@ -183,6 +184,7 @@ export async function splitWorkerPaneInTab(
 }
 
 export interface SplitWorkerPaneInput {
+  excluded?: ReadonlySet<string>;
   workstreamId: string;
   workspaceId?: string | null;
   workspaceName?: string | null;

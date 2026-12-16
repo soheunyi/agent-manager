@@ -435,3 +435,33 @@ it("refuses a legacy reassignment that copies the visible task suffix",async()=>
   expect(h.get(follow.attemptId).state).toBe("queued");
   expect(h.w.promptAgent).toHaveBeenCalledOnce();
 });
+
+it.each(["idle","draft","last-check"])("after 16 minutes a pinned continuation never blocks an ordinary job (%s)",async fault=>{
+  const h=setup(2);
+  const first=h.queue("first");
+  await h.drain();
+  await h.poll();
+  h.finish(first.attemptId);
+  await h.poll();
+  await h.poll();
+  await vi.waitFor(()=>expect(h.get(first.attemptId).state).toBe("succeeded"));
+  h.w.advance(16*60_000);
+  await h.w.refresh();
+  const follow=h.pool.local.submit(h.owner,"follow",{idea:h.w.idea.id,label:"follow",brief:"Continue",kind:"claude",followUp:first.attemptId});
+  const next=h.queue("ordinary");
+  if(fault==="draft") h.w.screens.set("p1","──────\n❯ unsent\n──────");
+  if(fault==="last-check"){
+    let reads=0;
+    h.live.mockImplementation(async()=>{
+      const rows=[...h.w.occupants.values()];
+      // The pool and first verification pass. Change only the last live read.
+      if(++reads===5) return rows.map(row=>({...row,agent_status:"blocked" as const}));
+      return rows;
+    });
+  }
+  expect(await h.drain()).toBe(fault==="idle"?2:1);
+  expect(h.get(follow.attemptId).state).toBe(fault==="idle"?"running":"queued");
+  expect(h.get(next.attemptId).state).toBe("running");
+  expect(h.w.promptAgent.mock.calls.at(-1)?.[0]).toBe("p2");
+  expect(h.w.resetPaneToShell).not.toHaveBeenCalled();
+});
