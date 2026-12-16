@@ -7,7 +7,7 @@ Read this if you are a workstream member or Main (Main also reads `main.md`). Ru
 A linked idea thread owns one idea on the map. If you are linked, discuss that idea with the user and do its work in this chat. A workstream member with `idea: null` has no linked idea to own.
 
 - If you have a linked idea, stay on it. On the coordinator path, if the user asks for work that another idea owns, tell the user in one sentence where it belongs, send it to the coordinator, and continue on your idea. If the user explicitly says to do it here, do it.
-- For an explicitly enabled local Codex Idea, follow the direct procedure below for ordinary workers. Ask the coordinator only outside an explicitly enabled workstream for the local server trial.
+- For an explicitly enabled local Codex Idea, follow the direct procedure below for ordinary workers. During the local server trial, leave the coordinator idle in the explicitly enabled workstream. In other workstreams, ask the coordinator for agent work.
 - Do not write to the idea map yourself. On the coordinator path, ask the coordinator to propose a new idea or a status change. The user approves it on the map.
 
 ## Direct local workers
