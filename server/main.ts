@@ -563,10 +563,8 @@ async function sendWorkerNotice(s: Snapshot, wsId: string, events: WorkerEvent[]
   const orchPane = orch ? livePaneOf(orch) : null;
   if (!orch || !orchPane || orch.stopped || orch.status === "stopped") return; // coordinatorChanges handles a stopped coordinator.
   const tails = await lifecycle.repliesFor(events);
-  const owner = snapshot.workstreams?.find(w => w.id === wsId)?.coordinatorId;
-  const current = snapshot.agents.find(a => a.id === owner);
-  if (!current || current.id !== orch.id || livePaneOf(current) !== orchPane ||
-      current.session?.id !== orch.session?.id || current.stopped || current.status === "stopped") return;
+  const current = lifecycle.recipient(wsId, orch);
+  if (!current) return;
   const auth = new Map<WorkerEvent, { provider: string; reason: string }>();
   for (const e of events) {
     const evidence = workerAuth.forWorker(s, wsId, e.ref, e.agentId);

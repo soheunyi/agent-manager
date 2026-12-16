@@ -36,7 +36,7 @@ export class WorkerLifecycle {
   private lastPoll: HerdrAgent[] = [];
   private observedAt = -1;
   private readonly pending = new Map<string, {
-    at: number; session: string; pane: string; status: string; seq?: number | null; sent: boolean;
+    at: number; session: string | null; pane: string; status: string; seq?: number | null; sent: boolean;
   }>();
 
   assigned(id: string): void {
@@ -46,9 +46,15 @@ export class WorkerLifecycle {
 
   beforePrompt(a: AgentView, at: number) {
     const pane = livePaneOf(a);
-    const baseline = pane && matches(a, pane, this.lastPoll);
-    if (!pane || !a.session || a.sessionUnknown || !baseline) return () => {};
-    const assignment = { at, session: a.session.id, pane, status: baseline.agent_status,
+    if (!pane) return () => {};
+    // A fresh CLI can create its first session only after the first prompt.
+    // Allow a sessionless idle baseline, never a sessionless result read.
+    const rows = this.lastPoll.filter(row => row.pane_id === pane);
+    const baseline = a.session ? !a.sessionUnknown && matches(a, pane, this.lastPoll) :
+      rows.length === 1 && rows[0]?.agent === a.kind && !rows[0].agent_session?.value &&
+        rows[0].agent_status === "idle" && rows[0];
+    if (!baseline) return () => {};
+    const assignment = { at, session: a.session?.id ?? null, pane, status: baseline.agent_status,
       seq: baseline.completion_seq, sent: false };
     this.pending.set(a.id, assignment);
     return () => { assignment.sent = true; };
@@ -60,7 +66,7 @@ export class WorkerLifecycle {
     for (const [id, pending] of this.pending) {
       if (now <= pending.at) continue;
       const a = s.agents.find(row => row.id === id);
-      if (!a || a.session?.id !== pending.session || a.sessionUnknown ||
+      if (!a || (pending.session && (a.session?.id !== pending.session || a.sessionUnknown)) ||
           (!a.stopped && livePaneOf(a) !== pending.pane) || a.status === "working") {
         this.pending.delete(id);
         continue;
@@ -109,6 +115,15 @@ export class WorkerLifecycle {
       if (reply) tails.set(event, reply);
     }));
     return tails;
+  }
+
+  recipient(wsId: string, original: AgentView) {
+    const s = this.io.current();
+    const owner = s.workstreams?.find(w => w.id === wsId)?.coordinatorId;
+    const current = s.agents.find(a => a.id === owner);
+    if (!current || current.id !== original.id || !livePaneOf(current) || livePaneOf(current) !== livePaneOf(original) ||
+        current.session?.id !== original.session?.id || current.stopped || current.status === "stopped") return;
+    return current;
   }
 
   isDelivering(id: string) { return this.delivering.has(id); }

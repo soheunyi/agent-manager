@@ -975,7 +975,7 @@ export function idleNoticeEvents(
   const byId = new Map(agents.filter((a) => a.id).map((a) => [a.id, a]));
   const wsById = new Map(workstreams.map((w) => [w.id, w]));
   const wsIds = new Set([...held.keys(), ...fresh.keys()]);
-  // Fresh events outside a ready notice still need dispatch bookkeeping (handoffs and queue drain).
+  // Compatibility output for older callers only. WorkerLifecycle handles every fresh event before scheduling.
   const dispatchOnly = new Map(fresh);
   const nextHeld: Batch = new Map();
   const ready = new Map<string, WorkerEvent[]>();

@@ -1,3 +1,4 @@
+import { createDispatchRuntime } from "../server/dispatch.ts";
 import { expect, it, vi } from "vitest";
 import { WorkerLifecycle, type WorkerLifecycleIO } from "../server/workerLifecycle.ts";
 import { idleNoticeEvents, noticeText, SETTLE_MS } from "../server/health.ts";
@@ -220,4 +221,92 @@ it("drains the queue after a missed working poll even with a continuous registry
   await vi.waitFor(() => expect(drain).toHaveBeenCalledTimes(1));
   expect(await drain.mock.results[0]!.value).toMatchObject({ remaining: 0 });
   expect(w.promptAgent).toHaveBeenCalledTimes(2);
+});
+
+it.each(["agy", "codex"])("checks %s session identity on both sides of capture", async kind => {
+  const { worker, observe, lifecycle, io, live } = setup(null);
+  const product = kind === "agy" ? "agy-cli" : "codex";
+  const agent = (status: AgentStatus) => ({ ...worker("a", status), kind, session: { product, id: "a" } });
+  const raw = { ...live("a"), agent: kind };
+  io.list.mockResolvedValue([raw]);
+  observe(0, agent("working"));
+  observe(1, agent("done"));
+  const first = observe(5000, agent("done")).get("ws")!;
+  expect((await lifecycle.repliesFor(first)).get(first[0]!)).toContain("Result a");
+  observe(6000, agent("working"));
+  observe(7000, agent("done"));
+  io.list.mockResolvedValueOnce([raw]).mockResolvedValueOnce([{ ...raw, agent_session: { value: "other" } }]);
+  const second = observe(12000, agent("done")).get("ws")!;
+  expect((await lifecycle.repliesFor(second)).size).toBe(0);
+});
+
+it("checks coordinator ownership and session again after awaiting replies", () => {
+  const { lifecycle, worker, snap, ws } = setup();
+  const original = worker("coord", "idle");
+  snap.agents = [original];
+  expect(lifecycle.recipient(ws.id, original)).toBe(original);
+  snap.agents = [{ ...original, session: { product: "claude", id: "other" } }];
+  expect(lifecycle.recipient(ws.id, original)).toBeUndefined();
+  snap.agents = [original];
+  ws.coordinatorId = "new-owner";
+  expect(lifecycle.recipient(ws.id, original)).toBeUndefined();
+});
+
+it("drops an old handoff when a warm follow-up result is unavailable", async () => {
+  const w = fixture(1);
+  await w.idleWorkers(1);
+  const a = w.snapshot.agents[0]!;
+  const end = [{ kind: "finished" as const, status: "done", agentId: a.id, ref: "p1", idea: null, label: "task-1" }];
+  const slots = () => w.runtime.buildWorkstreamSlots(w.snapshot, w.ws.id);
+  const first = "⏺ First result\n──────\n❯\n──────";
+  await w.runtime.onWorkerTurnEvents(w.snapshot, w.ws.id, end, 150, new Map([["p1", first]]));
+  expect((await slots())[0]?.lastSummary).toContain("First result");
+  await w.run("second", { followUp: a.id });
+  await w.refresh();
+  w.occupants.get("p1")!.agent_status = "done";
+  await w.refresh();
+  w.history.set("p1", first);
+  w.herdr.readAgent.mockClear();
+  await w.runtime.onWorkerTurnEvents(w.snapshot, w.ws.id, end, 200, new Map());
+  expect((await slots())[0]?.lastSummary).toBeNull();
+  expect(w.herdr.readAgent).not.toHaveBeenCalled();
+  w.occupants.clear();
+  await w.refresh();
+  expect((await slots())[0]?.lastSummary).toBeNull();
+});
+
+it.each([false, true])("connects the runtime prompt acknowledgment to rapid completion (late session %s)", async late => {
+  const w = fixture(1);
+  const { lifecycle, io, snap } = setup(null);
+  snap.workstreams = w.snapshot.workstreams;
+  let now = 100;
+  const refresh = async () => {
+    await w.refresh();
+    snap.agents = w.snapshot.agents.map(a => ({ ...a, ideaId: w.ws.id }));
+    lifecycle.observe(snap, ++now, [...w.occupants.values()].map(row => ({ ...row })));
+  };
+  if (late) {
+    const start = w.herdr.startAgent.getMockImplementation()!;
+    w.herdr.startAgent.mockImplementation(async (pane, name, kind) => {
+      await start(pane, name, kind);
+      w.occupants.get(pane)!.agent_session = null;
+    });
+  }
+  const runtime = createDispatchRuntime({
+    registry: w.registry, herdr: w.herdr, cap: 1, getSnapshot: () => w.snapshot,
+    refresh, scheduleRefresh: vi.fn(), now: () => now, alertMain: vi.fn(),
+    onAssignment: a => lifecycle.assigned(a.id),
+    beforePrompt: a => lifecycle.beforePrompt(a, now),
+  });
+  await runtime.dispatchFromAction({ actor: w.actor, workstream: w.snapshot.workstreams![0]!, nodeId: w.idea.id,
+    request: { idea: w.idea.id, brief: "First prompt", label: "first" } });
+  const live = w.occupants.get("p1")!;
+  if (late) live.agent_session = { value: "new-session" };
+  live.agent_status = "done";
+  io.list.mockResolvedValue([live]);
+  await refresh();
+  now += SETTLE_MS;
+  await refresh();
+  await vi.waitFor(() => expect(io.dispatch).toHaveBeenCalledOnce());
+  expect(io.dispatch.mock.calls[0]![4].get("p1")).toContain("Result p1");
 });
