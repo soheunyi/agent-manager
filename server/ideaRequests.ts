@@ -1,0 +1,160 @@
+import { createHash } from "node:crypto";
+import { tokenMatches } from "./auth.ts";
+import { prepareIdeaProof, type IdeaBinding, type VerifiedIntent } from "./ideaCaller.ts";
+import { ideaScope, LOCAL_PROTOCOL, type Attempt, type DeliveryTarget, type ExecutionStore } from "./executionStore.ts";
+import { completion, type Completion } from "./resultRouting.ts";
+import { WORKER_KINDS, type WorkerKind } from "./dispatch/decide.ts";
+
+type Job = { idea: string; label: string; brief: string; followUp?: string; kind?: WorkerKind;
+  model?: string; tier?: "light" | "heavy"; tierReason?: string };
+type Operation = { op: "dispatch"; key: string; job: Job; mode: Completion } |
+  { op: "status" | "cancel"; key: string };
+
+export interface RequestHost {
+  lookup(thread: string): IdeaBinding | null;
+  store: ExecutionStore;
+  local: {
+    submit(owner: DeliveryTarget, key: string, input: Job, mode: Completion): Attempt;
+    cancel(owner: DeliveryTarget, attemptId: string): Attempt;
+  };
+  // Signal only. The workstream scheduler drains durable records.
+  schedule(ws: string): void;
+  // Only the native owner receives the reply. Never return it to the HTTP caller.
+  reply(intent: VerifiedIntent, output: object, current: () => boolean): Promise<boolean>;
+  issue(reason: "unconfirmed-proof" | "unconfirmed-reply" | "scheduler-error"): void;
+}
+
+function requireInput(ok: unknown): asserts ok {
+  if (!ok) throw new TypeError("Invalid Idea request");
+}
+function line(s: unknown, n: number): s is string {
+  return typeof s === "string" && !!s.trim() && s.length <= n && !/[\x00-\x1f\x7f]/.test(s);
+}
+function parse(raw: string, idea: string): Operation {
+  requireInput(Buffer.byteLength(raw) <= 16384);
+  const r = JSON.parse(raw);
+  // Require a single canonical interpretation, including duplicate object keys.
+  requireInput(r && typeof r === "object" && !Array.isArray(r) &&
+    JSON.stringify(r).replaceAll("'", "\\u0027") === raw);
+  const { op, key } = r;
+  requireInput(line(key, 96) && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(key));
+  if (op === "status" || op === "cancel") {
+    requireInput(Object.keys(r).length === 2);
+    return { op, key };
+  }
+  const permitted = ["op","key","brief","label","kind","model","tier","tierReason","completion","followUp"];
+  requireInput(op === "dispatch" && Object.keys(r).every(k => permitted.includes(k)));
+  const { brief, label, kind, model, tier, tierReason, followUp } = r;
+  requireInput(line(label, 40) && typeof brief === "string" && !!brief.trim() &&
+    !/[\x00-\x08\x0b-\x1f\x7f]/.test(brief) && !/(?:review|fix)-pr-/i.test(label + "\n" + brief));
+  requireInput(kind === undefined || WORKER_KINDS.includes(kind));
+  requireInput(model === undefined || (kind && line(model, 128) && /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(model)));
+  requireInput(tier === undefined || tier === "light" || tier === "heavy");
+  requireInput(tierReason === undefined && tier !== "heavy" || line(tierReason, 300));
+  requireInput(followUp === undefined || (line(followUp, 36) && /^att_[0-9a-f]{32}$/.test(followUp)));
+  const mode = completion(r) ?? "individual";
+  if (typeof mode === "object") requireInput(Object.keys(r.completion).length === 2 && line(mode.batch, 128));
+  return { op, key, job: { idea, label, brief, kind, model, tier, tierReason, followUp }, mode };
+}
+
+const scopedKey = (idea: string, key: string) =>
+  "idea-" + createHash("sha256").update(JSON.stringify([idea, key])).digest("hex");
+
+function current(host: RequestHost, b: IdeaBinding) {
+  const live = host.lookup(b.threadId);
+  return !!live && live.agent === b.agent && live.workstream === b.workstream && live.generation === b.generation &&
+    live.idea === b.idea && live.threadId === b.threadId;
+}
+
+function execute(host: RequestHost, { binding: b, raw }: VerifiedIntent) {
+  const r = parse(raw, b.idea);
+  const key = scopedKey(b.idea, r.key);
+  const scope = ideaScope(b.idea);
+  const owner = { workstream: b.workstream, agent: b.agent, generation: b.generation, scope };
+  requireInput(current(host, b));
+  let attempt: Attempt;
+  if (r.op === "dispatch") {
+    attempt = host.local.submit(owner, key, r.job, r.mode);
+  } else {
+    const task = host.store.getTaskByKey(b.workstream, key);
+    if (!task && r.op === "status") return { op: r.op, key: r.key, state: "not-found" };
+    requireInput(task && task.scope === scope && task.payload && typeof task.payload === "object" &&
+      !Array.isArray(task.payload) && task.payload.protocol === LOCAL_PROTOCOL);
+    const attempts = host.store.listAttempts(task.taskId);
+    if (r.op === "status" && attempts.length === 0)
+      return { op: r.op, key: r.key, state: "not-queued" };
+    const existing = attempts[0];
+    requireInput(existing && attempts.length === 1);
+    attempt = r.op === "cancel" ? host.local.cancel(owner, existing.attemptId) : existing;
+  }
+  if (r.op !== "status") {
+    try { host.schedule(b.workstream); } catch { host.issue("scheduler-error"); }
+  }
+  return { op: r.op, key: r.key, attempt: attempt.attemptId, state: attempt.state,
+    ...(r.op === "status" ? { result: attempt.result?.result ?? null, reason: attempt.reason } : {}) };
+}
+
+type ProofRead = Parameters<typeof prepareIdeaProof>[3];
+export class IdeaRequests {
+  private readonly pending = new Set<string>();
+  private readonly host: RequestHost;
+  private readonly read?: ProofRead;
+  constructor(host: RequestHost, read?: ProofRead) { this.host = host; this.read = read; }
+
+  // Only a trusted loopback HTTP server passes its configured token. A valid
+  // header can start verification. It can neither start a job nor read a result.
+  async receive(token: string, auth: string | undefined, body: Record<string, unknown>) {
+    if (!tokenMatches("Bearer " + token, auth) || !token) return { status: 401, error: "unauthorized" } as const;
+    const { thread, raw } = body;
+    if (Object.keys(body).length !== 2 || !line(thread, 128) || typeof raw !== "string")
+      return { status: 400, error: "invalid request" } as const;
+    if (this.pending.size >= 16 || this.pending.has(thread)) return { status: 409, error: "busy" } as const;
+    this.pending.add(thread);
+    try {
+      const b = this.host.lookup(thread);
+      requireInput(b);
+      parse(raw, b.idea);
+      const proof = await prepareIdeaProof(thread, raw, id => this.host.lookup(id), this.read);
+      // The helper must return before its command is visible. Never await
+      // confirmation from within the HTTP request that supplies the challenge.
+      const settled = this.consume(proof).finally(() => this.pending.delete(thread));
+      // Logging failures must not become unhandled asynchronous rejections.
+      void settled.catch(() => console.error("Idea request diagnostics unavailable"));
+      return { status: 202, marker: proof.marker, settled } as const;
+    } catch {
+      this.pending.delete(thread);
+      return { status: 403, error: "unverified or invalid request" } as const;
+    }
+  }
+
+  private async consume(proof: Awaited<ReturnType<typeof prepareIdeaProof>>) {
+    const host = this.host;
+    let intent: VerifiedIntent | null = null;
+    try {
+      for (const delay of [100, 250, 500, 1000, 2000, 4000, 5000]) {
+        await new Promise(resolve => setTimeout(resolve, delay));
+        intent = await proof.verify();
+        if (intent) break;
+      }
+    } catch { /* stop at the first uncertain read */ }
+    if (!intent) return host.issue("unconfirmed-proof");
+    const b = intent.binding;
+    let output: object;
+    try { output = execute(host, intent); }
+    catch { output = { error: "Request not confirmed. Check status by the original key before retrying." }; }
+    try {
+      if (current(host, b) && await host.reply(intent, output, () => current(host, b)) === true) return;
+    } catch { /* do not retry an uncertain append */ }
+    host.issue("unconfirmed-reply");
+  }
+}
+
+// The endpoint has no result-reading variant. A marker only binds the command
+// being verified. Keep its server-side promise out of the HTTP response.
+export async function ideaWorkerRequest(service: IdeaRequests | undefined, token: string,
+    authorization: string | undefined, body: Record<string, unknown>) {
+  if (!service) return { status: 409, body: { error: "direct workers unavailable" } };
+  const answer = await service.receive(token, authorization, body);
+  return { status: answer.status,
+    body: answer.status === 202 ? { marker: answer.marker } : { error: answer.error } };
+}
