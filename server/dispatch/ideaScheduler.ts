@@ -1,3 +1,5 @@
+import { loadAgyReport } from "./agySession.ts";
+import { readAgyReport } from "./agyReport.ts";
 import type { FreshQuota, ResumeSecondary } from "../codexWorkerAccounts/fresh.ts";
 import type { Snapshot, AgentView } from "../../shared/types.ts";
 import type { WorkerEvent } from "../health.ts";
@@ -279,13 +281,22 @@ export class IdeaScheduler {
     const worker = a.worker;
     const verified = e.kind === "finished" && this.match(ws, a, s.agents);
     const pin = worker.assignment!;
+    let native: ReturnType<typeof readAgyReport> = null;
     return {
+      inspect: async (tail: string) => {
+        if (!verified || pin.provider !== "agy" || readAgyReport("agy",a.attemptId,tail)) return;
+        const cwd = this.runtime.workstreamCwd(s,ws);
+        if (cwd) native = await loadAgyReport(cwd,worker.session,a.attemptId).catch(()=>null);
+      },
       accepts: (rows: HerdrAgent[]) => verified &&
         this.unique(pin.pane,worker.session,pin.provider,rows.map(herdrAgentToView)),
       record: (tail: string | null) => {
         if (this.store.latestAssignment(worker.worker)?.attemptId !== a.attemptId) return;
         const current = verified && this.match(ws,a,s.agents);
-        this.local.finish(a.attemptId,worker,current ? tail : null);
+        // A null tail means the post-read identity or completion sequence changed.
+        if (native && current && tail !== null)
+          this.store.recordResult({attemptId:a.attemptId,worker,outcome:native});
+        else this.local.finish(a.attemptId,worker,current ? tail : null);
         if (current && pin.accountKey === "second") {
           // No warm reuse, even if shutdown fails. The reservation outlives result capture.
           void this.runtime.retireSecond(pin.pane, worker.worker, worker.session, () =>

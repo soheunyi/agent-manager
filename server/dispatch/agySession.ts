@@ -7,7 +7,11 @@ import type { HerdrAgent, HerdrProcessInfo } from "../herdr.ts";
 
 // The interactive CLI does not expose a session ID before its first turn.
 // ACP creates an empty native conversation without sending a brief or granting tools.
-export async function prepareAgySession(cwd: string, run = spawn): Promise<string> {
+export function prepareAgySession(cwd: string, run = spawn) {
+  return session(cwd,run);
+}
+
+async function session(cwd: string, run: typeof spawn, load?: {id:string; update:ReturnType<typeof nativeAgyReport>["update"]}): Promise<string> {
   if (!isAbsolute(cwd)) throw Error("Missing Antigravity project");
   const child = run("agy", ["acp"], { cwd, stdio: ["pipe","pipe","ignore"] });
   const closed = new Promise<void>(resolve => child.once("close", () => resolve()));
@@ -22,11 +26,15 @@ export async function prepareAgySession(cwd: string, run = spawn): Promise<strin
     let initialized = false;
     for await (const line of lines) {
       const msg = JSON.parse(line);
-      if (msg.id === undefined) continue;
+      if (msg.id === undefined) {
+        if (load && msg.method==="session/update" && msg.params?.sessionId===load.id) load.update(msg.params.update);
+        continue;
+      }
       if (msg.jsonrpc !== "2.0" || msg.method || !msg.result || msg.error) break;
       if (!initialized && msg.id === 1 && msg.result.protocolVersion === 1) {
         initialized = true;
-        send(2,"session/new",{cwd,mcpServers:[]});
+        if (load) send(2,"session/load",{cwd,mcpServers:[],sessionId:load.id});
+        else send(2,"session/new",{cwd,mcpServers:[]});
       } else if (initialized && msg.id === 2) {
         const id = msg.result.sessionId;
         if (typeof id === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id)) return id;
@@ -75,4 +83,38 @@ export async function withAgyLaunch(row:HerdrAgent, inspect:()=>Promise<HerdrPro
     pin.pid=proc.pid;
     return {...row,agent_session:{value:pin.id,source:"local:agy-launch"}};
   } catch { return row; }
+}
+
+// Narrow panes wrap the result ID and may omit the token separator. Read
+// only the final assistant response to this attempt, never thoughts or tools.
+export function nativeAgyReport(attempt: string) {
+  let prompt="", answer="";
+  return {
+    update(event:{sessionUpdate:string;content?:{type:string;text?:string}}) {
+      const kind=event.sessionUpdate;
+      const chunk=event.content?.type==="text" && typeof event.content.text==="string" ? event.content.text : "";
+      if (kind==="user_message_chunk") { prompt=chunk; answer=""; }
+      if (kind==="tool_call" || kind==="agent_thought_chunk") answer="";
+      if (kind==="agent_message_chunk") answer+=chunk;
+      if (answer.length>32000) throw Error("AGY report too large");
+    },
+    result() {
+      if (!/^att_[0-9a-f]{32}$/.test(attempt) || !prompt.includes("First line AM-RESULT "+attempt+" followed by")) return null;
+      const lines=answer.trim().split(/\r?\n/);
+      const first=lines.shift();
+      if (lines.pop()!=="AM-END" || lines.some(line=>/AM-RESULT|AM-END/.test(line))) return null;
+      const result=lines.join("\n").trim();
+      if (!result || Buffer.byteLength(result)>32000) return null;
+      if (first==="AM-RESULT "+attempt+" OK") return {status:"succeeded",result} as const;
+      if (first==="AM-RESULT "+attempt+" FAILED") return {status:"failed",result} as const;
+      return null;
+    },
+  };
+}
+
+export async function loadAgyReport(cwd:string,id:string,attempt:string) {
+  if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id)) return null;
+  const reader=nativeAgyReport(attempt);
+  const loaded=await session(cwd,spawn,{id,update:reader.update});
+  return loaded===id ? reader.result() : null;
 }

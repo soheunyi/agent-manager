@@ -5,7 +5,7 @@ import { herdrProduct, livePaneOf } from "./snapshot.ts";
 import type { HerdrAgent } from "./herdr.ts";
 import { resolveLiveHerdrPaneSession } from "./routerActions.ts";
 
-type Capture = { accepts(rows: HerdrAgent[]): boolean; record(tail: string | null): void };
+type Capture = { inspect?(tail: string): Promise<void>; accepts(rows: HerdrAgent[]): boolean; record(tail: string | null): void };
 export interface WorkerLifecycleIO {
   current(): Snapshot;
   // Bind the attempt before any asynchronous capture can outlive its worker.
@@ -121,6 +121,7 @@ export class WorkerLifecycle {
     const before = check(await beforeList());
     if (!before || !current()) return null;
     const reply = await this.io.read(pane);
+    await bound?.inspect?.(reply);
     const after = check(await this.io.list());
     if (!after || !current() || after.completion_seq !== before.completion_seq ||
         after.state_change_seq !== before.state_change_seq) return null;

@@ -233,7 +233,7 @@ export class DispatchRuntime {
     return dr;
   }
 
-  private workstreamCwd(s: Snapshot, wsId: string): string | null {
+  workstreamCwd(s: Snapshot, wsId: string): string | null {
     const ws = (s.workstreams ?? []).find((w) => w.id === wsId);
     const main = ws?.mainId ? s.agents.find((a) => a.id === ws.mainId) : undefined;
     const places = placeIndex(s.agents, s.workstreams ?? [], s.ideas ?? []);
