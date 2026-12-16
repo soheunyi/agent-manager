@@ -176,3 +176,23 @@ it("uses localTrial Desktop wiring to reread a partial append once and notify on
   expect(await commands.read("chat",true)).toBeNull();
   expect(h.calls.filter(m=>m==="thread/read")).toHaveLength(5);
 });
+
+it("waits for pickup on a partial append and keeps large worker batches within one inbox row",async()=>{
+  const scope="idea:x";
+  const report={batch:"checks",cancelled:[],abandonedAfterStart:[],results:Array.from({length:600},(_,i)=>({
+    workstream:"w",scope,state:"claimed",receiptId:"r"+i,attemptId:"att_"+String(i).padStart(32,"0"),
+    payload:{status:i===599?"failed":"succeeded",result:"x".repeat(100)}
+  }))} as unknown as Report;
+  const notice=vi.fn(async()=>{});
+  const logMessage=vi.fn(m=>({...m,id:1}));
+  const message=vi.fn().mockReturnValueOnce({read_at:null}).mockReturnValue({read_at:2});
+  const inbox=desktopInbox(()=>({agents:[{id:"a",source:"codex-app",app:{id:"chat"}}],
+    registry:{logMessage,message},now:()=>1,queueCodexNotice:notice} as unknown as ActionContext));
+  appendFileSync(file,'{"type":');
+  const host=ideaDelivery({current:()=>owner,inbox},run=>run(source().rpc));
+  expect(await host.send({...owner,scope},report)).toBe(true);
+  const text=logMessage.mock.calls[0]![0].text;
+  expect(text.length).toBeLessThanOrEqual(20000);
+  expect(JSON.parse(text.split("\n")[1]).untrusted).toMatchObject({truncated:true,totalResults:600,failed:1,omittedResults:472});
+  expect(notice).not.toHaveBeenCalled();
+});

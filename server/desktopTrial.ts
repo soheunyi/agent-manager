@@ -63,7 +63,11 @@ export function desktopInbox(context:()=>ActionContext): Inbox {
       sent_at:ctx.now(),via:"am",outcome:"queued",error:null});
     if (!wake) return true; // The active command caller picks up its reply at the next tool hook.
     const result=await wakeAfterQueue({...ctx,
-      isCodexTurnInProgress:id=>!!activeDesktopTurn(id),
+      isCodexTurnInProgress:id=>{
+        // A partial append can delay a wake for one poll, never authorize a command.
+        let partial=false;
+        return !!activeDesktopTurn(id,()=>{partial=true;}) || partial;
+      },
       queueCodexNotice:async(id,n)=>{
         if(id!==owner.threadId || !current()) throw Error("Stale Idea recipient");
         await ctx.queueCodexNotice!(id,n);

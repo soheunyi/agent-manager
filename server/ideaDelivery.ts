@@ -1,3 +1,4 @@
+import { MAX_MESSAGE } from "./actions.ts";
 import { withIdeaResultOwner } from "./codexDirect.ts";
 import type { DeliveryTarget } from "./executionStore.ts";
 import type { IdeaBinding } from "./ideaCaller.ts";
@@ -60,9 +61,11 @@ export function ideaDelivery(directory: IdeaDirectory, connect = withIdeaResultO
     ];
     // Budget the serialized envelope, including nested escaping. A large
     // report remains available by the original job key in the durable store.
-    const bounded = () => {
+    const bounded = (inbox=false) => {
       const { batch, cancelled, abandonedAfterStart, results } = report;
-      const fits = (items: ReturnType<typeof frame>) => Buffer.byteLength(JSON.stringify(items)) <= 256 * 1024;
+      const fits = (items: ReturnType<typeof frame>) => inbox
+        ? items[1]!.output!.length <= MAX_MESSAGE-128
+        : Buffer.byteLength(JSON.stringify(items)) <= 256 * 1024;
       let bytes = 0;
       if (results.length + cancelled.length + abandonedAfterStart.length <= 2048 &&
           results.every(r => (bytes += Buffer.byteLength(JSON.stringify(r.payload))) <= 256 * 1024)) {
@@ -74,10 +77,10 @@ export function ideaDelivery(directory: IdeaDirectory, connect = withIdeaResultO
         failed: results.filter(r => r.payload.status === "failed").length,
         cancelledCount: cancelled.length, abandonedAfterStartCount: abandonedAfterStart.length,
         retrieve: "Check status by original job key for full results. Do not repeat execution." };
-      const sample = results.slice(0, 512).map(r => ({ attempt: r.attemptId, status: r.payload.status }));
+      const sample = results.slice(0, inbox ? 128 : 512).map(r => ({ attempt: r.attemptId, status: r.payload.status }));
       return frame(ids.slice(0, sample.length), { ...summary, results: sample, omittedResults: results.length - sample.length });
     };
-    const items = bounded();
+
 
     return connect(async rpc => {
       const initial=await state(rpc,threadId);
@@ -85,8 +88,9 @@ export function ideaDelivery(directory: IdeaDirectory, connect = withIdeaResultO
       if(initial==="notLoaded"){
         const b=binding(workstream,scope);
         if (!directory.inbox || !b || !valid()) return false;
-        return directory.inbox(b,JSON.parse(items[1]!.output!),valid,true);
+        return directory.inbox(b,JSON.parse(bounded(true)[1]!.output!),valid,true);
       }
+      const items=bounded();
       const ack = await rpc("thread/inject_items", { threadId, items });
       if (!ack || typeof ack !== "object" || Array.isArray(ack) || Object.keys(ack).length) return false;
       observe("context-accepted");
