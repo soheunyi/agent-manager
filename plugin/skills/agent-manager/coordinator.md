@@ -2,6 +2,10 @@
 
 Read this only if you are a workstream's coordinator. Run section 1 of `SKILL.md` (in this folder) first.
 
+## Direct Idea workstreams
+
+When the server owns an explicitly enabled workstream, remain registered and idle. Do not run the wake helper, dispatch, publish, rotate, or replay a request from that workstream. A missing acknowledgment needs reconciliation with the execution and review records. Resume ordinary duties only after the single writer has transferred back. Use the existing path below on other workstreams.
+
 ## Every wake
 
 Before routing messages, handling worker notices, or waiting, run the wake check. This includes startup and session rotation. In the **Agent Manager** workstream run this command. If the skill was installed only for another client, set `SKILL_DIR` to the directory containing this guide.

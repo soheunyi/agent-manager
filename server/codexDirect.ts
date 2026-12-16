@@ -119,3 +119,25 @@ export async function readOwnerTurn(rpc: Rpc, threadId: string, full: boolean): 
   });
   return Array.isArray(data) && data.length === 1 ? data[0] : null;
 }
+
+// Reflect the actual verified helper operation as tool data. Never synthesize
+// user instructions, replace the client's additionalContext, or start a turn.
+export async function replyToIdeaCommand(rpc: Rpc, threadId: string, turnId: string,
+    call: { op: string; key: string }, result: object, current: () => boolean) {
+  const turn = await readOwnerTurn(rpc, threadId, true) as { id?: string; status?: string } | null;
+  if (!turn || turn.id !== turnId || !["inProgress", "completed"].includes(turn.status ?? "")) return false;
+  const call_id = "am_" + crypto.randomUUID();
+  const items = [
+    { type: "function_call", name: "agent_manager_idea_request", call_id, arguments: JSON.stringify(call) },
+    { type: "function_call_output", call_id, output: JSON.stringify({ source: "Agent Manager", untrusted: result }) },
+  ];
+  if (!current()) return false;
+  const response = await rpc("thread/inject_items", { threadId, items });
+  return !!response && typeof response === "object" && !Array.isArray(response) && !Object.keys(response).length;
+}
+
+export async function replyToIdea(intent: import("./ideaCaller.ts").VerifiedIntent, result: object, current: () => boolean) {
+  const { op, key } = JSON.parse(intent.raw);
+  return withCodexOwner(process.env.AM_CODEX_APP_SERVER_SOCKET, ({ rpc }) =>
+    replyToIdeaCommand(rpc, intent.binding.threadId, intent.turnId, { op, key }, result, current));
+}

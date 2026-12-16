@@ -2,6 +2,7 @@
 // Binds to 127.0.0.1 only. All /api routes need the access token.
 
 import http from "node:http";
+import { ideaWorkerRequest, type IdeaRequests } from "./ideaRequests.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { homedir } from "node:os";
@@ -769,6 +770,10 @@ function serveStatic(url: URL, res: http.ServerResponse): void {
 
 const ALLOWED_HOSTS = new Set([`${HOST}:${PORT}`, `localhost:${PORT}`]);
 
+// Direct requests stay disabled until an explicit local workstream host
+// supplies verified authority, a scheduler, result routing and recovery.
+const ideaWorkers: IdeaRequests | undefined = undefined;
+
 async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, url: URL): Promise<void> {
   const method = req.method ?? "GET";
   // Changes need the token in the Authorization header. A cross-site page cannot set that header
@@ -1022,6 +1027,11 @@ async function handleWrites(req: http.IncomingMessage, res: http.ServerResponse,
     }
     const body = parsed as Record<string, unknown>;
     const p = url.pathname;
+    if (p === "/api/act/idea-worker" && method === "POST") {
+      const reply = await ideaWorkerRequest(ideaWorkers, token, req.headers.authorization, body);
+      sendJson(res, reply.status, reply.body);
+      return;
+    }
     if (p === "/api/act/hub-coordinator" && pairedWorkstreams && method === "POST") {
       const { workstream, edit, revision } = body;
       if (typeof workstream !== "string" || (body.op !== "list" && body.op !== "edit") ||
