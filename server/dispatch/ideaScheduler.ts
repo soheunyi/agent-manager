@@ -13,6 +13,7 @@ import { LocalExecution } from "./localExecution.ts";
 
 export interface PoolAuthority {
   machine: string;
+  noCodexWorkers?: boolean;
   enabled(ws: string): boolean;
   permits(owner: DeliveryTarget): boolean;
   account(agent: string, session: string): "primary" | "second" | null;
@@ -118,6 +119,13 @@ export class IdeaScheduler {
 
   async verifiedPool(ws: string) {
     const input = await this.runtime.localPool(ws);
+    if (this.policy.noCodexWorkers) {
+      const usage = input.usage.filter(u => u.provider !== "codex");
+      // An empty usage list makes the router consider every provider.
+      input.usage = usage.length ? usage : (["claude","agy"] as const).map(provider => ({
+        provider,plan:null,windows:[],updatedAt:null,stale:true,headroom:null,note:null,
+      }));
+    }
     if (!input.slots.some(s => s.state !== "stopped")) return input;
     const live = await this.policy.live();
     if (new Set(live.map(row => row.pane_id)).size !== live.length)

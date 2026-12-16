@@ -17,6 +17,7 @@ type Operation = ReviewCommand | { op: "map"; key: string } | { op: "dispatch"; 
 export interface RequestHost {
   lookup(thread: string): IdeaBinding | null;
   store: ExecutionStore;
+  noCodexWorkers?: boolean;
   review?(b:IdeaBinding, command:ReviewCommand, current:()=>boolean):Promise<object>;
   map?: ReturnType<typeof ideaMapRequests>;
   // Only a provider with atomic, request-bound decisions opts in.
@@ -176,7 +177,11 @@ export class IdeaRequests {
     try {
       const b = this.host.lookup(thread);
       requireInput(b);
-      parse(raw, b.idea);
+      const command = parse(raw, b.idea);
+      if (this.host.noCodexWorkers && command.op === "dispatch" && command.job.kind === "codex") {
+        this.pending.delete(thread);
+        return { status:409, error:"Codex workers require verified account bindings. This trial supports claude and agy." } as const;
+      }
       const proof = await prepareIdeaProof(thread, raw, id => this.host.lookup(id), this.read);
       // The helper must return before its command is visible. Never await
       // confirmation from within the HTTP request that supplies the challenge.

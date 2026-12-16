@@ -46,7 +46,7 @@ export function localIdeaService(io: Dependencies) {
   const valid = () => !closed && enabled(ws);
   const admit = () => valid() && recovered && phase === "active";
   const scheduler = new IdeaScheduler(store, registry, runtime, {
-    machine: io.machine, live: io.live, account: io.account,
+    noCodexWorkers:true, machine: io.machine, live: io.live, account: io.account,
     enabled: workstream => !closed && enabled(workstream),
     permits: owner => admit() && owner.workstream === ws && owners.permits(owner),
   });
@@ -102,7 +102,7 @@ export function localIdeaService(io: Dependencies) {
 
   const requests = new IdeaRequests({
     lookup: thread => admit() ? owners.byThread(thread) : null,
-    store, local: scheduler.local, review:io.review, map: ideaMapRequests(registry, store, owners),
+    noCodexWorkers:true, store, local: scheduler.local, review:io.review, map: ideaMapRequests(registry, store, owners),
     schedule: workstream => { if (workstream === ws) pump(); },
     reply: io.reply ?? replyToIdea, issue: io.issue,
   }, io.read);

@@ -227,6 +227,12 @@ it("starts the actual trial server and sends one authenticated Idea job to an is
   try {
     await vi.waitFor(()=>expect(output).toContain("agent-manager on "),{timeout:5000});
     const base=/agent-manager on (http:\/\/127\.0\.0\.1:\d+)/.exec(output)![1];
+    const unavailable=await fetch(base+"/api/act/idea-worker",{method:"POST",
+      headers:{Authorization:"Bearer "+"fixture".repeat(6),"content-type":"application/json"},
+      body:JSON.stringify({thread:"one",raw:JSON.stringify({...JSON.parse(raw),kind:"codex"})})});
+    expect(unavailable.status).toBe(409);
+    expect(await unavailable.text()).toContain("verified account bindings");
+    expect(prompts).toHaveLength(0);
     const response=await fetch(base+"/api/act/idea-worker",{method:"POST",
       headers:{Authorization:"Bearer "+"fixture".repeat(6),"content-type":"application/json"},body:JSON.stringify({thread:"one",raw})});
     expect(response.status).toBe(202);

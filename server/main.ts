@@ -792,12 +792,7 @@ const trial = localTrial(reservation,registry,dispatchRuntime,{
   context:actionContext,
   live:()=>listAgents(HERDR_SOCKET),
   screen:pane=>readWorkerScreenAnsi(pane,HERDR_SOCKET),
-  // Explicit registry evidence only. Never treat a bare Herdr ID or the
-  // absence of a second account as proof of primary account ownership.
-  account:(agent,session)=>{
-    const host: Registry & { codexWorkerAccount?(a:string,s:string):"primary"|"second"|null } = registry;
-    return host.codexWorkerAccount?.(agent,session) ?? null;
-  },
+  account:()=>null, // No verified Codex inventory in this trial.
   issue:reason=>console.error("Local trial requires reconciliation",reason),
 });
 const ideaWorkers: IdeaRequests | undefined = trial?.service.requests;

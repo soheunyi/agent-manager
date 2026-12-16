@@ -104,7 +104,7 @@ function harness() {
   const job={idea:w.idea.id,label:"review-pr-1-"+key,tier:"light",reviewAuthor:"agy",reviewImplementer:agent,
     brief:"PR #1, head "+"a".repeat(40)+", base "+"b".repeat(40)+". Review depth full.\n begin "+key+
       "; save finish "+key+" --body-file FILE"};
-  return {w, review, job, start:()=>service.recover(w.snapshot,events),restart,submit,poll,finish,issue,alert,rpc,observe,enabledLocal,
+  return {w, pool:()=>service.scheduler.verifiedPool(ws), review, job, start:()=>service.recover(w.snapshot,events),restart,submit,poll,finish,issue,alert,rpc,observe,enabledLocal,
     async pump(){service.pump();await service.settle();}, state:(id:string)=>service.store.getAttempt(id)?.state};
 }
 
@@ -154,6 +154,15 @@ it("records an uncertain prompt for reconciliation without replay",async()=>{
   await h.restart("active");
   await h.pump();
   expect(h.w.promptAgent).toHaveBeenCalledOnce();
+});
+
+it("keeps Codex out of automatic worker and review selection even with only Codex telemetry",async()=>{
+  const h=harness();
+  h.start();
+  h.w.snapshot.usage=[{provider:"codex",plan:null,windows:[],updatedAt:Date.now(),stale:false,headroom:100,note:null}];
+  expect((await h.pool()).usage.map(u=>u.provider)).toEqual(["claude","agy"]);
+  expect(await h.review().dispatch(h.job,new AbortController().signal)).toEqual({status:"deferred"});
+  expect(h.w.promptAgent).not.toHaveBeenCalled();
 });
 
 it("executes a fresh review without using a second start ledger or the legacy queue",async()=>{
