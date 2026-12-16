@@ -1,4 +1,4 @@
-import { claudeHost, claudeSession, bashReceipt } from "./claudeIdea.ts";
+import { claudeHost, claudeSession, claudeProofSource, bashReceipt } from "./claudeIdea.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { latestCodexTurn } from "./codexDirect.ts";
 
@@ -16,6 +16,7 @@ export interface VerifiedIntent {
   binding: Readonly<IdeaBinding>;
   turnId: string;
   itemId: string;
+  claudeId?: string;
   raw: string;
 }
 
@@ -72,7 +73,7 @@ export async function prepareIdeaProof(threadId: string, raw: string, lookup: Lo
       !stamp(found.generation) || !found.generation) throw new Error("Unverified Idea owner");
   const binding = Object.freeze({ ...found });
   const claude=claudeHost(threadId);
-  const source=claude ? claudeSession(threadId) : null;
+  const source=claude ? claudeProofSource(threadId) : null;
   if(claude && !source) throw Error("Unavailable Claude owner");
   const active = source ? {id:source.id,status:"inProgress"} : await read(threadId, false);
   if (!record(active) || active.status !== "inProgress" || !nonempty(active.id) ||
@@ -102,12 +103,13 @@ export async function prepareIdeaProof(threadId: string, raw: string, lookup: Lo
       if (!valid()) return null;
       if(source){
         const latest=claudeSession(threadId);
-        if(latest?.id!==source.id || latest.path!==source.path) { consumed=true; return null; }
+        if(latest?.id!==source.id) { consumed=true; return null; }
+        if(claudeProofSource(threadId)?.path!==source.path) return null;
         const cmd="python3 -I -B ~/.agents/skills/agent-manager/idea_request.py --claude '"+raw+"'";
         const receipt=bashReceipt(source.path,source.id,cmd,marker,issued,last);
         if(!receipt || !valid()) return null;
         consumed=true;
-        return Object.freeze({binding,...receipt,raw});
+        return Object.freeze({binding,...receipt,raw,claudeId:source.id});
       }
       const turn = await read(threadId, true);
       if (!valid()) return null;

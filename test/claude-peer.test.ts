@@ -36,3 +36,31 @@ it("requires one matching OS session argument and refuses session rotation",()=>
   for(const args of ["claude --resume=old","claude --model new","claude --resume=newer","claude --resume=old --session-id=new"])
     expect(matchesSessionArg(args,"new")).toBe(false);
 });
+
+import { vi } from "vitest";
+import { claudePeer } from "../server/claudePeer.ts";
+import type { Socket } from "node:net";
+
+const osRows=vi.hoisted(()=>({args:"--resume bound"}));
+vi.mock("node:child_process",()=>({
+  execFile:(file:string,args:string[],opts:object,done:(e:null,data:object)=>void)=>{
+    const chain=["","","","/Applications/Claude.app/Contents/MacOS/Claude",
+      "/Applications/Claude.app/Contents/Helpers/disclaimer",
+      homedir()+"/Library/Application Support/Claude/claude-code-fixed/v/claude.app/Contents/MacOS/claude",
+      "/bin/zsh","/usr/bin/python3"];
+    const id=Number(args[2]);
+    const stdout=file.endsWith("/lsof")?"p7\nn127.0.0.1:49000->127.0.0.1:7777\n":
+      args.at(-1)==="args="?osRows.args:"  "+(id-1)+" "+chain[id]+"\n";
+    done(null,{stdout});
+  }
+}));
+vi.mock("../server/claudeIdea.ts",()=>({
+  claudeSession:()=>({id:"bound"}),
+  desktopProcess:(pid:number,host:string,id:string)=>pid===5 && host==="local_host" && id==="bound",
+}));
+it.runIf(process.platform==="darwin")("checks the live socket, ps ancestry and session args as one peer",async()=>{
+  const socket={remotePort:49000,localPort:7777,remoteAddress:"127.0.0.1",localAddress:"127.0.0.1"} as Socket;
+  expect(await claudePeer(socket,"local_host")).toBe(true);
+  osRows.args="--resume changed";
+  expect(await claudePeer(socket,"local_host")).toBe(false);
+});
