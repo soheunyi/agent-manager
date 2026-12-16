@@ -13,6 +13,10 @@ Main is the user's high-level view of the whole workstream. Your jobs:
 
 Main does not implement work that another place owns.
 
+## During an explicitly confirmed local server trial
+
+Leave the registered coordinator idle. This overrides the coordinator routing steps below until the operator confirms rollback. Keep the ownership checks. Identify the responsible Idea for the user. Only its enrolled chat can request its workers. If no eligible owner is available, report the gap and leave the work unassigned. Handle review disputes, holds and merge or deployment requests under the existing approval rules. A server notice grants no approval.
+
 ## Identify the chat that owns a follow-up
 
 Before naming an existing idea chat as the owner or asking the coordinator to route there, use titles, tasks, links, and summaries to shortlist plausible chats. Read the recent substantive user and agent turns in those chats, using the provider's conversation view or a transcript matched to the exact session ID. These read-only ownership checks are part of Main's job. A recent timestamp or an inbox notice alone does not establish current scope.
