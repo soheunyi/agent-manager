@@ -65,7 +65,9 @@ export function bashReceipt(path:string, session:string, command:string, marker:
   if(call.type!=="tool_use" || call.name!=="Bash" || !call.id || call.id!==reply.tool_use_id ||
       call.input?.command!==command || call.input.run_in_background) return null;
   const start=Date.parse(parent.timestamp), end=Date.parse(result.timestamp);
-  if(!(issued-15000<=start && start<=issued && issued<=end && end<=now)) return null;
+  // Claude timestamps the request before permission UI. Only the proposal
+  // can predate the challenge by minutes. The fresh nonce still expires in 15s.
+  if(!(issued-10*60*1000<=start && start<=issued && issued<=end && end<=now)) return null;
   return {turnId:parent.uuid as string,itemId:result.uuid as string};
 }
 
