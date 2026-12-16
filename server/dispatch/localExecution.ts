@@ -2,7 +2,8 @@
 // Only the prompt carries work. Binding an empty CLI is not an execution receipt.
 import { ExecutionStore, ideaScope, type Attempt, type Json, LOCAL_PROTOCOL, type DeliveryTarget as OwnerFence, type WorkerRef, type Placement, type Task } from "../executionStore.ts";
 import { completion as validateCompletion, type Completion } from "../resultRouting.ts";
-import { DispatchError, type DispatchRequest, type DispatchSlot } from "./decide.ts";
+import { isComposerChromeLine } from "../health.ts";
+import { DispatchError, WORKER_KINDS, type DispatchRequest, type DispatchSlot } from "./decide.ts";
 import { DispatchCoordinator } from "./coordinator.ts";
 import type { DispatchRunInput } from "./placement.ts";
 
@@ -12,11 +13,17 @@ export interface LocalAuthority {
   permits(owner: OwnerFence): boolean;
   // Check fresh readiness and live identity against registry before input.
   // Codex requires a verified account for this exact agent and session.
-  verify(owner: OwnerFence, agent: string, session: string, pane: string): Promise<Placement | null>;
+  verify(owner: OwnerFence, agent: string, session: string, pane: string, phase: "before-assignment" | "before-prompt"): Promise<Placement | null>;
 }
 
 function denied(reason: string): never {
   throw new DispatchError(409, "local_execution_refused", reason);
+}
+
+// Only preflight failures may yield the queue to another eligible task.
+// Never continue a scan after attempting a launch or prompt.
+class Held extends DispatchError {
+  constructor(message: string) { super(409, "local_held", message); }
 }
 
 type LocalRequest = Pick<DispatchRequest, "idea" | "label" | "brief" | "kind" | "model" | "tier" | "tierReason"> & {
@@ -42,7 +49,15 @@ export function readLocalReport(id: string, tail: string) {
     header === "AM-RESULT " + id + " FAILED" ? "failed" : null;
   if (!status || lines.slice(start + 1).some(line => line.includes("AM-RESULT "))) return null;
   const end = lines.indexOf("AM-END", start + 1);
-  if (end <= start + 1 || lines.slice(end + 1).some(line => line && !/^(?:[─━═>›❯]+|(?:accept-edits|auto|plan|default)\s+·\s+Gemini\b.*|⏵⏵ .*\(shift\+tab to cycle\))$/.test(line))) return null;
+  if (end <= start + 1 || lines.slice(end + 1).some(line => {
+    // The general chrome matcher accepts shortcut hints embedded in text.
+    // Never let it hide a populated composer or arbitrary trailing prose.
+    if (/^[>›❯]/.test(line)) return !/^(?:[>›❯]|›\s+Ask Codex to do anything)$/.test(line);
+    if (/\?\s+for shortcuts|←\s+for agents/.test(line))
+      return !/^(?:\?\s+for shortcuts|←\s+for agents)$/.test(line);
+    return !isComposerChromeLine(line) &&
+      !/^(?:[✻✽✶✳✢*]\s+\p{L}+|[▸▹•]?\s*Worked)\s+for\s+\d+[smhd](?:\s+\d+[smhd])*$/iu.test(line);
+  })) return null;
   const body = lines.slice(start + 1, end);
   if (body.some(line => /^(?:[>›❯●•⏺]|AM-END)/.test(line) || /[\x00-\x08\x0b-\x1f]/.test(line))) return null;
   const result = body.join("\n").trim();
@@ -97,7 +112,15 @@ export class LocalExecution {
     if (!mode) denied("invalid completion mode");
     // Whitelist fields. Do not persist caller-supplied actor IDs, restore args or hooks.
     const { idea, label, brief, kind = null, model = null, tier = null, tierReason = null, followUp = null } = input;
-    if (followUp !== null) this.previous(owner, followUp);
+    if ((kind !== null && !WORKER_KINDS.some(k => k === kind)) ||
+        (tier !== null && tier !== "light" && tier !== "heavy") ||
+        (tier === "heavy" && !tierReason?.trim()) ||
+        (model !== null && (typeof model !== "string" || !model.trim()))) denied("invalid worker selection");
+    if (followUp !== null) {
+      const previous = this.previous(owner, followUp);
+      if (previous.worker.assignment?.provider === "codex" && kind && kind !== "codex")
+        denied("pinned Codex continuation requires Codex");
+    }
     const request = { idea, label, brief, kind, model, tier, tierReason, followUp };
     const payload: Json = { request, completion: mode };
     const task = this.store.submitLocalTask(owner, key, payload);
@@ -110,7 +133,12 @@ export class LocalExecution {
   cancel(owner: OwnerFence, attemptId: string) {
     this.authorize(owner);
     const attempt = this.store.getAttempt(attemptId);
-    if (!attempt || attempt.state !== "queued" || !this.owned(owner, attempt))
+    // A confirmed replacement may explicitly cancel inherited queued work
+    // in its own Idea. It never automatically executes the prior instruction.
+    if (!attempt || attempt.state !== "queued") denied("only queued attempts can be cancelled");
+    const source = this.unpack(this.store.getTask(attempt.taskId)!).owner;
+    if (source.workstream !== owner.workstream || source.scope !== owner.scope ||
+        (!this.owned(owner, attempt) && (owner.generation <= source.generation || this.authority.permits(source))))
       denied("only queued attempts can be cancelled");
     const result = this.store.abandonAttempt({ attemptId, reason: "cancelled while queued" });
     if (result.kind !== "abandoned") denied("assignment changed");
@@ -122,11 +150,24 @@ export class LocalExecution {
   async dispatchNext(input: Omit<DispatchRunInput, "request" | "local">) {
     const ws = input.workstreamId;
     const active = this.store.openAttempts(ws);
-    const head = active.find(a => a.state === "queued");
-    if (!head) return null;
+    let blocked: Held | undefined;
+    for (const head of active) {
+      if (head.state !== "queued") continue;
+      try { return await this.tryQueued(input, active, head); }
+      catch (error) {
+        if (!(error instanceof Held)) throw error;
+        blocked ??= error;
+      }
+    }
+    if (blocked) throw blocked;
+    return null;
+  }
+
+  private async tryQueued(input: Omit<DispatchRunInput, "request" | "local">, active: Attempt[], head: Attempt) {
     const task = this.store.getTask(head.taskId)!;
     const payload = this.unpack(task);
     const { owner } = payload;
+    if (!this.authority.permits(owner)) throw new Held("queued owner needs reconciliation");
     const check = () => {
       this.authorize(owner);
       if (this.store.getAttempt(head.attemptId)?.state !== "queued") denied("attempt left queue");
@@ -134,9 +175,13 @@ export class LocalExecution {
     check();
     // An independently enrolled secondary is fresh-only. These panes count
     // toward the same cap but must never be offered for restart or reuse.
-    const slots: DispatchSlot[] = input.slots.map(s =>
-      "accountKey" in s && s.accountKey === "second" && s.state !== "stopped"
-        ? { ...s, state: "working", turnEnded: false, idleSince: null } : { ...s });
+    const slots: DispatchSlot[] = input.slots.map(s => {
+      const prior = s.agentId ? this.store.latestAssignment(s.agentId)?.worker?.assignment : undefined;
+      const unverified = s.kind === "codex" && (!("accountKey" in s) || s.accountKey !== "primary");
+      const secondary = ("accountKey" in s && s.accountKey === "second") || prior?.accountKey === "second";
+      return (unverified || secondary) && s.state !== "stopped"
+        ? { ...s, state: "working", turnEnded: false, idleSince: null } : { ...s };
+    });
     for (const a of active) {
       if (!a.worker) continue;
       const slot = slots.find(s => s.agentId === a.worker!.worker && s.sessionId === a.worker!.session);
@@ -158,12 +203,12 @@ export class LocalExecution {
         pinned = worker.assignment;
         if (!slot || slot.pane !== pinned.pane || slot.kind !== "codex" ||
             !("accountKey" in slot) || slot.accountKey !== pinned.accountKey)
-          denied("original Codex worker binding unavailable");
+          throw new Held("original Codex worker binding unavailable");
       }
       if (slot && slots.filter(s => s.pane === slot.pane && s.state !== "stopped").length === 1) {
         request.followUp = { pane: slot.pane, summary: result };
       } else {
-        if (pinned) denied("ambiguous Codex assignment");
+        if (pinned) throw new Held("ambiguous Codex assignment");
         // Never resolve a stale session via a reused label or an arbitrary pane.
         // Keep the continuation non-fresh for quota selection, without a
         // target that could accidentally resolve to a different worker.
@@ -174,9 +219,15 @@ export class LocalExecution {
     return this.coordinator.dispatch({ ...input, slots, request,
       local: {
         check,
-        prompt: async (agent, session, pane, provider, text, send) => {
+        decision: decision => {
+          if (pinned && (decision.action !== "reuse-chat" || decision.pane !== pinned.pane || decision.kind !== "codex"))
+            throw new Held("pinned Codex worker not reusable");
+        },
+        prompt: async (agent, session, pane, provider, text, assign, send) => {
           if (!agent || !session) denied("worker not verified");
-          const placement = await this.authority.verify(owner, agent, session, pane);
+          // A refusal here happens after selection. Do not let a readiness
+          // exception trigger an automatic retry on a different pane.
+          const placement = await this.authority.verify(owner, agent, session, pane, "before-assignment").catch(() => null);
           if (!placement || placement.pane !== pane || placement.provider !== provider) denied("worker not verified");
           if (pinned && (placement.provider !== "codex" || placement.accountKey !== pinned.accountKey ||
               placement.machine !== pinned.machine)) denied("changed Codex assignment");
@@ -188,6 +239,12 @@ export class LocalExecution {
           if (start.kind !== "started") denied("attempt unavailable: " + start.kind);
           const worker = start.attempt.worker!;
           try {
+            await assign();
+            const final = await this.authority.verify(owner, agent, session, pane, "before-prompt").catch(() => null);
+            if (!final || final.provider !== placement.provider || final.accountKey !== placement.accountKey ||
+                final.machine !== placement.machine || final.pane !== placement.pane) denied("worker changed during assignment");
+            this.authorize(owner);
+            if (this.store.getAttempt(attemptId)?.state !== "starting") denied("attempt not starting");
             await send(forWorker(attemptId, text));
             const ack = this.store.markRunning({ attemptId, worker });
             // An unusually fast completion may have been committed during send.

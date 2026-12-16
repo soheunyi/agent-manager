@@ -327,12 +327,12 @@ export class DispatchCoordinator {
           expectedSessionId: raw?.sessionId ?? null,
         });
       } catch (err) {
-        if (!(err instanceof PaneRejectedError) && !(err instanceof DispatchError && err.code === "worker_input_pending")) recordReuseFailure();
+        if (!ctx.local && !(err instanceof PaneRejectedError) && !(err instanceof DispatchError && err.code === "worker_input_pending")) recordReuseFailure();
         throw err;
       }
 
       ctx.local?.check();
-      await this.executor.assign({
+      const assign = () => this.executor.assign({
         paneId: decision.pane,
         agentId: raw?.agentId ?? null,
         sessionId: raw?.sessionId ?? null,
@@ -345,14 +345,19 @@ export class DispatchCoordinator {
         followUp: true,
       });
 
+      if (!ctx.local) await assign();
+      let sent = false;
       try {
         const text = ctx.request.brief.trim();
         if (ctx.local) await ctx.local.prompt(raw?.agentId ?? null, raw?.sessionId ?? null,
-          decision.pane, decision.kind, text, msg => this.executor.prompt(decision.pane, msg));
+          decision.pane, decision.kind, text, assign, msg => {
+            sent = true;
+            return this.executor.prompt(decision.pane, msg);
+          });
         else await this.executor.prompt(decision.pane, text);
       } catch (err) {
         // Prompt may have timed out after partial delivery; hold pane conservatively.
-        recordReuseFailure();
+        if (sent || !ctx.local) recordReuseFailure();
         throw err;
       }
 
@@ -427,6 +432,7 @@ export class DispatchCoordinator {
       : null;
     let started: StartInPaneResult | void = undefined;
     let assigned = false;
+    let starting = false;
     let reservedAt = ctx.now;
 
     try {
@@ -443,6 +449,7 @@ export class DispatchCoordinator {
       }
 
       ctx.local?.check();
+      starting = true;
       started = await this.executor.startInPane({
         paneId,
         name: workerNameForLabel(ctx.request.label, paneId),
@@ -460,7 +467,7 @@ export class DispatchCoordinator {
       });
 
       ctx.local?.check();
-      await this.executor.assign({
+      const assign = () => this.executor.assign({
         paneId,
         agentId: started?.agentId ?? null,
         sessionId: started?.sessionId ?? null,
@@ -475,16 +482,25 @@ export class DispatchCoordinator {
         followUp: Boolean(ctx.request.followUp),
       });
 
-      assigned = true;
+      const bind = async () => {
+        await assign();
+        assigned = true;
+        reservedAt = this.executor.now?.() ?? ctx.now;
+      };
       const promptText = buildDispatchPrompt(ctx.request.brief, decision.handoff);
-      // Binding observes the new CLI idle before it receives its first prompt.
-      reservedAt = this.executor.now?.() ?? ctx.now;
       if (ctx.local) await ctx.local.prompt(started?.agentId ?? null, started?.sessionId ?? null,
-        paneId, decision.kind, promptText, msg => this.executor.prompt(paneId, msg));
-      else await this.executor.prompt(paneId, promptText);
+        paneId, decision.kind, promptText, bind, msg => this.executor.prompt(paneId, msg));
+      else {
+        await bind();
+        await this.executor.prompt(paneId, promptText);
+      }
       if (started?.agentId) confirm?.(started.agentId);
       started?.onPrompted?.();
     } catch (err) {
+      if (ctx.local && !starting) {
+        onUnusedShell?.();
+        throw err;
+      }
       if (err instanceof SharedCapacityUnavailable) throw err;
       if (expectedOccupant?.agentId) this.executor.replacementFailed?.(expectedOccupant.agentId);
       if (err instanceof PaneRejectedError) throw err; // No input reached the pane.
@@ -708,6 +724,7 @@ export class DispatchCoordinator {
         defaults: this.defaults,
       });
 
+      input.local?.decision(decision);
       if (input.local && decision.action === "queue") {
         throw new DispatchError(409, "local_deferred", decision.reason);
       }

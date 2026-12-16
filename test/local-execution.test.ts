@@ -286,3 +286,136 @@ it("never reports an uncertain execution as running after late prompt acknowledg
   expect(await h.dispatch()).toBeNull();
   expect(h.prompt).toHaveBeenCalledTimes(1);
 });
+
+it("holds stale owner instructions while allowing eligible FIFO work and explicit same-Idea cancellation", async () => {
+  const h = harness();
+  const old = h.submit("stale");
+  const next = { ...owner, generation: 2, agent: "new" };
+  h.binding.value = next;
+  const other = { ...next, scope: ideaScope("other") };
+  const local = new LocalExecution(h.db, h.coordinator, { verify: h.verify, permits: who => who.generation === 2 });
+  const eligible = local.submit(other, "current", { ...request, idea: "other" });
+  await local.dispatchNext({ workstreamId: "W", cap: 1, slots: [], usage, now: 10 });
+  expect(h.prompt.mock.calls[0]?.[1]).toContain(eligible.attemptId);
+  expect(h.db.getAttempt(old.attemptId)?.state).toBe("queued");
+  expect(() => local.cancel(owner, old.attemptId)).toThrow();
+  expect(() => local.cancel(other, old.attemptId)).toThrow();
+  expect(local.cancel(next, old.attemptId).state).toBe("abandoned");
+  expect(h.prompt).toHaveBeenCalledOnce();
+});
+
+it("refuses invalid worker selection before accepting a job", () => {
+  const h = harness();
+  for (const bad of [{ tier: "unsupported" }, { tier: "heavy" }, { kind: "unknown" }, { model: " " }])
+    expect(() => h.local.submit(owner, "job", { ...request, ...bad })).toThrow("selection");
+  expect(h.db.getTaskByKey("W", "job")).toBeNull();
+});
+
+it.each(["cold", "signed-out", "under-floor", "changed-model"])("never disrupts the original Codex session for a %s continuation", async fault => {
+  const h = harness();
+  const primary = { ...h.verified, provider: "codex" as const, accountKey: "primary" as const };
+  const local = new LocalExecution(h.db, h.coordinator, { permits: h.permits, verify: async () => primary });
+  const codex = { ...usage[0]!, provider: "codex" as const };
+  const first = local.submit(owner, "first", { ...request, kind: "codex" });
+  await local.dispatchNext({ workstreamId: "W", slots: [], now: 1, cap: 1, usage: [codex] });
+  local.finish(first.attemptId, h.db.getAttempt(first.attemptId)!.worker!, report(first.attemptId));
+  expect(() => local.submit(owner, "bad", { ...request, kind: "agy", followUp: first.attemptId })).toThrow();
+  const follow = local.submit(owner, "follow", { ...request, kind: undefined, followUp: first.attemptId,
+    ...(fault === "changed-model" ? { model: "different" } : {}) });
+  const slot = { ...idle, kind: "codex", model: "original", accountKey: "primary" };
+  const provider = fault === "signed-out" ? { ...codex, authError: "sign in" } :
+    fault === "under-floor" ? { ...codex, headroom: 2 } : codex;
+  await expect(local.dispatchNext({ workstreamId: "W", slots: [slot], cap: 1, now: 20,
+    warmWindowMs: fault === "cold" ? 1 : 100, usage: [provider, ...usage] })).rejects.toMatchObject({ code: "local_held" });
+  expect(h.db.getAttempt(follow.attemptId)?.state).toBe("queued");
+  expect(h.assign).toHaveBeenCalledOnce();
+  expect(h.startInPane).toHaveBeenCalledOnce();
+  expect(h.prompt).toHaveBeenCalledOnce();
+});
+
+it("yields a missing Codex target to eligible work without silently rebinding the follow-up", async () => {
+  const h = harness();
+  const local = new LocalExecution(h.db, h.coordinator, { permits: h.permits, verify: async () =>
+    ({ ...h.verified, provider: "codex", accountKey: "primary" }) });
+  const req = { ...request, kind: "codex" };
+  const opts = { workstreamId: "W", now: 1, cap: 1, usage: [{ ...usage[0]!, provider: "codex" as const }], slots: [] };
+  const first = local.submit(owner, "first", req);
+  await local.dispatchNext(opts);
+  local.finish(first.attemptId, h.db.getAttempt(first.attemptId)!.worker!, report(first.attemptId));
+  h.coordinator.reconcile("W", [idle]);
+  const follow = local.submit(owner, "follow", { ...req, followUp: first.attemptId });
+  const next = local.submit(owner, "other", req);
+  await local.dispatchNext(opts);
+  expect(h.db.getAttempt(follow.attemptId)?.state).toBe("queued");
+  expect(h.db.getAttempt(next.attemptId)?.state).toBe("running");
+});
+
+it("does not assign or poison an untouched warm pane on cancellation during verification", async () => {
+  const h = harness();
+  const first = h.submit("first");
+  await h.dispatch();
+  h.local.finish(first.attemptId, h.db.getAttempt(first.attemptId)!.worker!, report(first.attemptId));
+  const follow = h.local.submit(owner, "next", { ...request, followUp: first.attemptId });
+  h.verify.mockImplementationOnce(async () => {
+    h.local.cancel(owner, follow.attemptId);
+    return h.verified;
+  });
+  await expect(h.dispatch([idle])).rejects.toThrow();
+  expect(h.assign).toHaveBeenCalledOnce();
+  expect(h.prompt).toHaveBeenCalledOnce();
+  expect(h.coordinator.reservations("W")).toEqual([]);
+});
+
+it.each(["split","restart"])("restores unused capacity after a cancellation before %s startup", async fault => {
+  const h = harness();
+  const unused = vi.fn();
+  const a = h.submit("first");
+  const cancel = () => { h.local.cancel(owner, a.attemptId); };
+  const coordinator = new DispatchCoordinator({
+    splitWorkerPane: async () => { cancel(); return { paneId: "p", onUnusedShell: unused }; },
+    verifyOccupant: async () => cancel(), startInPane: h.startInPane, assign: h.assign, prompt: h.prompt,
+  });
+  const local = new LocalExecution(h.db, coordinator, { permits: h.permits, verify: h.verify });
+  await expect(local.dispatchNext({ workstreamId: "W", slots: fault === "split" ? [] : [idle],
+    now: 20, cap: 1, usage })).rejects.toThrow("left queue");
+  expect(unused).toHaveBeenCalledTimes(fault === "split" ? 1 : 0);
+  expect(h.assign).not.toHaveBeenCalled();
+  expect(h.startInPane).not.toHaveBeenCalled();
+  expect(coordinator.reservations("W")).toEqual([]);
+});
+
+it("never offers an unbound Codex slot or a known secondary missing the live account field", async () => {
+  const h = harness();
+  const local = new LocalExecution(h.db, h.coordinator, { permits: h.permits, verify: async () =>
+    ({ ...h.verified, provider: "codex", accountKey: "second" }) });
+  const first = local.submit(owner, "a", { ...request, kind: "codex" });
+  await local.dispatchNext({ workstreamId: "W", now: 1, cap: 1, slots: [],
+    usage: [{ ...usage[0]!, provider: "codex" as const }] });
+  local.finish(first.attemptId, h.db.getAttempt(first.attemptId)!.worker!, report(first.attemptId));
+  h.submit("b");
+  for (const agentId of ["a", "no-record"]) {
+    await expect(h.dispatch([{ ...idle, kind: "codex", agentId }])).rejects.toMatchObject({ code: "local_deferred" });
+  }
+  expect(h.startInPane).toHaveBeenCalledOnce();
+  expect(h.prompt).toHaveBeenCalledOnce();
+});
+
+it("recognizes standard Codex and Claude footers without swallowing unsent drafts", () => {
+  const codex = "• AM-RESULT id OK\ntested\nAM-END\nWorked for 1m 2s\n› Ask Codex to do anything\ngpt-5.4 high · ~/repo";
+  const claude = "⏺ AM-RESULT id OK\ntested\nAM-END\n✻ Sautéed for 2m 3s\n5h 80% · 7d 12%\n❯\n? for shortcuts";
+  for (const tail of [codex, claude]) {
+    expect(readLocalReport("id", tail)).toEqual({ status: "succeeded", result: "tested" });
+    expect(readLocalReport("id", tail + "\n› my draft ? for shortcuts")).toBeNull();
+  }
+});
+
+it("never prompts a replacement observed after registry assignment", async () => {
+  const h = harness();
+  const a = h.submit("a");
+  h.verify.mockResolvedValueOnce(h.verified).mockResolvedValueOnce(null);
+  await expect(h.dispatch()).rejects.toThrow("worker changed during assignment");
+  expect(h.assign).toHaveBeenCalledOnce();
+  expect(h.prompt).not.toHaveBeenCalled();
+  expect(h.db.getAttempt(a.attemptId)?.state).toBe("unknown");
+  expect(await h.dispatch()).toBeNull();
+});

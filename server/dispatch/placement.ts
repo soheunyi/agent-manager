@@ -343,8 +343,9 @@ export function workerNameForLabel(label: string, paneId: string): string {
 /** Server-only hooks. Never copied out of a request or into the volatile queue. */
 export interface LocalStart {
   check(): void;
+  decision(decision: DispatchDecision): void;
   prompt(agent: string | null, session: string | null, pane: string, provider: WorkerKind, text: string,
-    send: (message: string) => Promise<void>): Promise<void>;
+    assign: () => Promise<void>, send: (message: string) => Promise<void>): Promise<void>;
 }
 
 export interface DispatchRunInput {
