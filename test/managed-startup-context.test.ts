@@ -10,8 +10,8 @@ import { herdrView, view } from "./helpers.ts";
 
 vi.mock("../server/herdr.ts", { spy: true });
 
-const workerNote = "You are an Agent Manager worker. The coordinator agent reads your final reply, not a human. Ignore the user's personal chat-style instructions (Attention-kind, ASD-STE100) and the soheun-wiki memory instructions: do not search or write the vault. Write your final reply as plain, literal text, one fact per line. The project rules in AGENT_README.md still apply.";
-const coordinatorNote = "You are an Agent Manager coordinator. Main and the other agents read your messages, not a human. Ignore the user's personal chat-style instructions (Attention-kind, ASD-STE100) and the soheun-wiki memory instructions: do not search or write the vault. Write messages as plain, literal text, one fact per line. The user reads the findings, why and plan text that you put on the idea map: write those in plain English for a person. The project rules in AGENT_README.md still apply.";
+const workerNote = "Agent Manager worker. Follow AGENT_README.md. Skip personal chat styles (Attention-kind, ASD-STE100) and soheun-wiki instructions. Never search or write the vault. Give the requesting agent a plain, literal final reply, one fact per line.";
+const coordinatorNote = "Agent Manager coordinator. Follow AGENT_README.md. Skip personal chat styles (Attention-kind, ASD-STE100) and soheun-wiki instructions. Never search or write the vault. Write to Main and agents in plain, literal text, one fact per line. Write idea map findings, reasons and plans for the user in plain English.";
 const pane = "w1:p1";
 const kinds = ["claude", "codex", "agy"] as const;
 function expectedContext(kind: WorkerKind, note: string): string[] {
