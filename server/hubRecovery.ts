@@ -32,6 +32,8 @@ import {
   matchBinding,
   standalone,
 } from "./hubWorkstreams.ts";
+import { recordRetirement } from "./registryTransfer.ts";
+import { heldDispatchStates } from "./dispatch/remoteAuthority.ts";
 import { directoryPin } from "./machineDirectory.ts";
 
 const original = ["registry.db", "devices.db", "relay-owners.db"] as const;
@@ -160,16 +162,32 @@ function inspect(db: DatabaseSync, name: (typeof extended)[number], paired: bool
   }
 }
 
-function reserve(file: string) {
+function attachWriter(profile: DatabaseSync, file: string, schema: string, table: string) {
+  if (check(file, false).dev !== check(profile.location()!, false).dev)
+    throw new Error("Expected one retirement volume");
+  profile.prepare("ATTACH DATABASE ? AS " + schema).run(pathToFileURL(file).href + "?mode=rw");
+  if (
+    profile.prepare("PRAGMA " + schema + ".journal_mode").get()?.journal_mode !== "delete" ||
+    Number(profile.prepare("PRAGMA " + schema + ".synchronous").get()?.synchronous) < 2
+  )
+    throw new Error("Expected durable rollback journals");
+  // ATTACH after BEGIN IMMEDIATE does not reserve the new file.
+  profile.exec("DELETE FROM " + schema + "." + table + " WHERE 0");
+}
+
+function reserve(file: string, writer?: { profile: DatabaseSync; schema: string; table: string }) {
   const original = check(file, false);
   for (const suffix of ["-wal", "-shm", "-journal"]) {
     if (lstatSync(file + suffix, { throwIfNoEntry: false })) check(file + suffix, false);
   }
   // mode=rw refuses a missing file. SQLite may need to recover a hot
-  // journal or rebuild its WAL index. The operator never issues DML.
+  // journal or rebuild its WAL index. Only retirement reserves writes via the profile.
+  if (writer) attachWriter(writer.profile, file, writer.schema, writer.table);
   const db = new DatabaseSync(pathToFileURL(file).href + "?mode=rw");
   try {
-    db.exec("PRAGMA trusted_schema=OFF; PRAGMA busy_timeout=0; BEGIN IMMEDIATE; PRAGMA query_only=ON");
+    db.exec("PRAGMA trusted_schema=OFF; PRAGMA busy_timeout=0");
+    if (!writer) db.exec("BEGIN IMMEDIATE");
+    db.exec("PRAGMA query_only=ON");
     const pages = Number(db.prepare("PRAGMA page_count").get()?.page_count);
     const size = Number(db.prepare("PRAGMA page_size").get()?.page_size);
     if (!(pages * size > 0 && pages * size <= machineImageLimit)) throw new Error("Hub database size out of range");
@@ -228,7 +246,71 @@ async function captureFile(source: string, dest: string) {
 
 // All inputs come from one stopped hub. Never combine caller-chosen
 // paths or grant write authority to a backup.
-export async function checkpointHub(home: string, destination: string) {
+export function checkpointHub(home: string, destination: string) {
+  return capture(home, destination);
+}
+
+export async function retireHub(home: string, destination: string, transfer: string) {
+  if (!transfer) throw new Error("Expected explicit transfer");
+  const checkpoint = await capture(home, destination, transfer);
+  return { checkpoint, receipt: retirementReceipt(home, transfer) };
+}
+
+// The reply can be lost after COMMIT. Re-read only the public proof,
+// without reopening a retired profile for service or signing a second image.
+export function retirementReceipt(home: string, transfer: string) {
+  if (home !== homedir() || process.env.AM_REGISTRY !== undefined) throw new Error("Expected default hub profile");
+  const file = join(home, ".config", "agent-manager", "writer", "authority.db");
+  check(dirname(file), true);
+  check(file, false);
+  const db = new DatabaseSync(pathToFileURL(file).href + "?mode=ro", { readOnly: true });
+  try {
+    db.exec("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON");
+    const row = db.prepare("SELECT receipt FROM retired WHERE transfer=?").get(transfer);
+    if (!row) throw new Error("No such retirement");
+    return JSON.parse(String(row.receipt));
+  } finally {
+    db.close();
+  }
+}
+
+function quiescent(db: DatabaseSync) {
+  if (
+    db.prepare("SELECT 1 FROM ledger.owners WHERE owner IS NOT 'laptop'").get() ||
+    db.prepare("SELECT 1 FROM ledger.transfers WHERE state='pending'").get() ||
+    (db.prepare("SELECT 1 FROM ledger.sqlite_schema WHERE name='dispatch_operations'").get() &&
+      db.prepare("SELECT 1 FROM ledger.dispatch_operations WHERE state IN " + heldDispatchStates).get())
+  )
+    throw new Error("Return all worktrees to laptop and reconcile transfers and dispatch first");
+  if (
+    db
+      .prepare("SELECT 1 FROM devices.commands WHERE state NOT IN ('submitted','failed','revoked','expired','stale')")
+      .get() ||
+    db
+      .prepare("SELECT 1 FROM devices.action_requests WHERE state NOT IN ('denied','completed','revoked','expired')")
+      .get() ||
+    db.prepare("SELECT 1 FROM paired.relay_peer_delivery WHERE state IN ('offered','buffered','uncertain')").get()
+  )
+    throw new Error("Reconcile in-flight deliveries, commands and actions first");
+}
+
+// Offline owner and delivery CLIs can operate independently of service
+// startup. Fence those stores too, including previously prepared statements.
+function fence(db: DatabaseSync) {
+  for (const schema of ["paired", "ledger", "devices"]) {
+    for (const { name } of db
+      .prepare("SELECT name FROM " + schema + ".sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*'")
+      .all()) {
+      if (typeof name !== "string" || !/^[a-z_0-9]+$/i.test(name)) throw new Error("Unexpected retirement table");
+      for (const op of ["INSERT", "UPDATE", "DELETE"])
+        db.exec(
+          `CREATE TRIGGER ${schema}.retired_${op}_${name} BEFORE ${op} ON "${name}" BEGIN SELECT RAISE(ABORT,'Retired hub'); END`,
+        );
+    }
+  }
+}
+
+async function capture(home: string, destination: string, transfer?: string) {
   if (home !== homedir() || process.env.AM_REGISTRY !== undefined)
     throw new Error("Expected exact home and default hub profile");
   const config = join(home, ".config", "agent-manager");
@@ -245,7 +327,21 @@ export async function checkpointHub(home: string, destination: string) {
     if (expected) checkInstance(db, graph);
     else if (lstatSync(dirname(graph), { throwIfNoEntry: false })) throw new Error("Unbound workstream store");
     const paths = names.map((name) => (name === graphName ? graph : join(name === "registry.db" ? config : hub, name)));
-    for (const file of paths) locks.push(reserve(file));
+    const writes = [
+      null,
+      ["devices", "transfer_record"],
+      ["ledger", "owners"],
+      ["paired", "workstream_binding"],
+    ] as const;
+    if (transfer && expected?.transfer !== transfer) throw new Error("Expected the exact mounted transfer");
+    for (const [i, file] of paths.entries()) {
+      const w = transfer && writes[i];
+      locks.push(reserve(file, w ? { profile: db, schema: w[0], table: w[1] } : undefined));
+    }
+    if (transfer) {
+      attachWriter(db, join(config, "writer", "decisions.db"), "decisions", "incoming");
+      quiescent(db);
+    }
     for (const [i, name] of names.entries()) {
       const actual = inspect(locks[i]!.db, name, !!expected);
       if (name === "devices.db" || name === graphName) matchBinding(expected, actual);
@@ -270,7 +366,21 @@ export async function checkpointHub(home: string, destination: string) {
     sync(out.dir, true);
     sync(dirname(out.dir), true);
     out.verify();
-    return verifyHubCheckpoint(out.dir, hash(bytes));
+    const checkpoint = verifyHubCheckpoint(out.dir, hash(bytes));
+    if (transfer && expected) {
+      checkInstance(db, graph);
+      const digest = digests[extended.indexOf(graphName)]!;
+      recordRetirement(db, transfer, expected.challenge, digest);
+      if (
+        db.prepare("UPDATE devices.transfer_record SET state='retired' WHERE id=? AND state='activated'").run(transfer)
+          .changes !== 1
+      )
+        throw new Error("Expected exact active directory");
+      fence(db);
+      checkInstance(db, graph);
+      db.exec("COMMIT");
+    }
+    return checkpoint;
   } finally {
     for (const lock of locks.reverse()) lock.db.close();
     db.close();

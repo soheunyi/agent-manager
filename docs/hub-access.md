@@ -844,7 +844,7 @@ Use **two disposable profiles with synthetic records only**. This is one
 step of a registry cutover. It installs the hub's persistent report index
 and keeps the original registry suspended. It does not move the workstream
 graph, start a coordinator or authorize a live migration. A successful
-activation leaves the source suspended permanently for this transfer.
+activation leaves the source suspended until a verified operator rollback.
 Use the ordinary report directory rehearsal below if you only want to
 test identity lookup.
 
@@ -889,7 +889,7 @@ node scripts/hub-machine-registry.ts seal-source "$HOME" "$backup" --sha256 "$di
 4. On the hub choose **one** outcome. To install the identity directory,
    run the following and retain the result. Reopen with the two directory
    settings below using the index path and its digest. Wait for fresh
-   authenticated reports. Never resume the old source after activation.
+   authenticated reports. Only the retirement procedure below can restore an activated source.
 
 ```sh
 node scripts/hub-machine-registry.ts activate-hub "$HOME" "$index" --sha256 "$index_sha" < "$seal"
@@ -902,7 +902,7 @@ return the rejection to the source.
 node scripts/hub-machine-registry.ts reject-hub "$HOME" < "$reservation" > "$rejection"
 ```
 
-A sealed laptop can resume only after this command succeeds on the laptop.
+To resume after rejection, run this on the sealed laptop.
 
 ```sh
 node scripts/hub-machine-registry.ts release-source "$HOME" "$backup" --sha256 "$digest" "$hold_id" < "$rejection"
@@ -921,6 +921,55 @@ Keep both writer directories intact, including the source authority.
 Never copy or roll back the authority files or use a detached checkpoint
 as permission to run. Stop for reconciliation on missing or mismatched
 records. A rejected reservation cannot later accept a delayed seal.
+
+## Roll back a mounted registry on disposable profiles
+
+Ordinary task handback keeps the hub registry running. This separate operator
+procedure **permanently retires the disposable hub profile**, including its
+device and ownership stores. Use only on an isolated pair created with this
+version on both hosts. Earlier reservations support rejection before
+activation only. Never roll back an authority file or start a backup.
+
+1. Return every worktree to the laptop. Stop all participating agents,
+   reporters and services. Resolve pending transfers, remote dispatch,
+   active commands, approvals and in-flight deliveries. Keep both profiles
+   offline. Use the same trusted private directories, synthetic HOME,
+   authenticated transport and umask as above.
+2. Run on the hub with the exact original hold ID. Provide a **new**
+   directory under a private parent. Keep the full four-file checkpoint
+   and manifest on this machine. The operation verifies that checkpoint,
+   fences the active stores and commits the proof before returning it.
+
+```sh
+node scripts/hub-machine-registry.ts retire-hub "$HOME" "$new_dir" "$hold_id"
+node scripts/hub-machine-registry.ts retirement-receipt "$HOME" "$hold_id" > "$proof"
+```
+
+If the response was lost, use the second command alone to recover the
+committed proof. A checkpoint without a proof conveys no authority.
+After a failure confirm the original hub is still active or retired before
+retrying. Keep the laptop suspended on any uncertainty.
+
+3. Send only the proof and the checkpoint's `workstreams.db` to a new
+   private directory on the laptop. The graph contains private messages
+   and workstream data. Keep the hub ledger and all other stores on the hub.
+   Use Node with SQLite serialization on the laptop.
+
+```sh
+node scripts/hub-machine-registry.ts restore-source "$HOME" "$backup" --sha256 "$digest" "$hold_id" "$received_graph" < "$proof"
+node scripts/hub-machine-registry.ts source-status
+```
+
+4. Confirm the hold cleared and check the counts and Edge Activity before
+   resuming local work. If the reply was lost, check status and history
+   first. The original laptop links and coordinator remain in place.
+   Review the correct local chat before resuming each idea. Relay history,
+   human cursors and wake budgets survive. The original pickup times,
+   message numbers, bindings and final delivery states are in
+   `retired_peer_routes`. Queued and held messages remain historical.
+   Reconcile those manually. A retired route cannot deliver or wake again.
+   Unrelated graph edits require reconciliation before the laptop can open.
+   This procedure neither launches agents nor provisions a replacement hub.
 
 ## Opt-in report directory for a disposable hub
 

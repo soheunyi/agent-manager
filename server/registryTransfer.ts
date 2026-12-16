@@ -1,21 +1,14 @@
 // Operator-only handshake for one stopped pair. Transfer files must come over
 // an authenticated route. The one-use signing key only binds a decision to a
 // single reservation. No account, device or service credentials are exchanged.
-import {
-  createHash,
-  createPrivateKey,
-  createPublicKey,
-  generateKeyPairSync,
-  randomBytes,
-  sign,
-  verify,
-} from "node:crypto";
+import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign, verify } from "node:crypto";
 import { closeSync, fsyncSync, lstatSync, openSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { uniqueId } from "../shared/hubProtocol.ts";
+import { restoreHistory } from "./retiredHistory.ts";
 import { lockProfile, type WriterHold } from "./registryWriter.ts";
 import { readDirectorySeed, type Generation } from "./offlineMachineRegistry.ts";
 import { directoryPin, installDirectory } from "./machineDirectory.ts";
@@ -49,7 +42,10 @@ function install(db: DatabaseSync, image: Generation, offer: Offer) {
   installDirectory(db, image, projection.rows);
 }
 
-export type SourceDecision = { op: "offer"; pair: Generation } | { op: "seal" | "release"; receipt: unknown };
+export type SourceDecision =
+  | { op: "offer"; pair: Generation }
+  | { op: "seal" | "release"; receipt: unknown }
+  | { op: "restore"; receipt: unknown; image: string };
 
 function hex(value: unknown, length = 64) {
   if (typeof value !== "string" || value.length !== length || /[^a-f0-9]/.test(value))
@@ -65,7 +61,54 @@ function offerOf(input: unknown) {
 }
 type Offer = ReturnType<typeof offerOf>;
 const hash = (input: unknown) => createHash("sha256").update(JSON.stringify(input)).digest("hex");
-const reservation = (offer: Offer, nonce: string) => hash(["abort-v1", offer, hex(nonce)]);
+// A rejection releases an unchanged source. After activation only a signed
+// final image may release it. Never disclose the secret on either v2 path.
+// Existing reservations keep their original rejection-only behavior.
+const legacy = (offer: Offer, nonce: string) => hash(["abort-v1", offer, hex(nonce)]);
+function destinationKey(secret: string) {
+  const key = createPrivateKey({ key: Buffer.from(hex(secret, 96), "hex"), type: "pkcs8", format: "der" });
+  if (key.asymmetricKeyType !== "ed25519") throw new Error("Invalid destination key");
+  return { key, pub: createPublicKey(key).export({ type: "spki", format: "der" }).toString("hex") };
+}
+const commitKey = (offer: Offer, pub: string) => hash(["destination-v2", offer, pub]);
+const reservation = (offer: Offer, secret: string) =>
+  secret.length === 64 ? legacy(offer, secret) : commitKey(offer, destinationKey(secret).pub);
+const decisionBytes = (offer: Offer, graph: string | null) =>
+  Buffer.from(JSON.stringify(["decision-v2", offer, graph]));
+function proof(offer: Offer, secret: string, graph: string | null) {
+  const { key, pub } = destinationKey(secret);
+  return {
+    ...offer,
+    challenge: commitKey(offer, pub),
+    stage: graph === null ? "rejected" : "retired",
+    graph,
+    pub,
+    signature: sign(null, decisionBytes(offer, graph), key).toString("hex"),
+  };
+}
+function verified(offer: Offer, challenge: string, r: Record<string, unknown>, graph: string | null) {
+  if (typeof r.pub !== "string")
+    return graph === null && typeof r.nonce === "string" && legacy(offer, r.nonce) === challenge;
+  if (r.graph !== graph || commitKey(offer, hex(r.pub, 88)) !== challenge) return false;
+  const key = createPublicKey({ key: Buffer.from(r.pub, "hex"), type: "spki", format: "der" });
+  return (
+    key.asymmetricKeyType === "ed25519" &&
+    verify(null, decisionBytes(offer, graph), key, Buffer.from(hex(r.signature, 128), "hex"))
+  );
+}
+
+// The caller owns the profile and ledger transaction. Store the proof
+// privately there. Only read it out after the retirement commit.
+export function recordRetirement(db: DatabaseSync, id: string, challenge: string, graph: string) {
+  const row = db.prepare("SELECT offer,nonce FROM decisions.incoming WHERE id=? AND state='activated'").get(id);
+  if (!row || typeof row.nonce !== "string" || row.nonce.length === 64)
+    throw new Error("Expected a reversible activation");
+  const receipt = proof(offerOf(JSON.parse(String(row.offer))), row.nonce, hex(graph));
+  if (receipt.id !== id || receipt.challenge !== challenge) throw new Error("Changed activation");
+  db.exec("ALTER TABLE decisions.incoming RENAME TO retired_incoming");
+  db.exec("CREATE TABLE main.retired(transfer TEXT NOT NULL,receipt TEXT NOT NULL) STRICT");
+  db.prepare("INSERT INTO main.retired VALUES(?,?)").run(id, JSON.stringify(receipt));
+}
 // Bind the trigger marker to the current authority state, including on a
 // replay. Restoring just an older authority file cannot undo a seal.
 export function sourceMarker(db: DatabaseSync, id: string) {
@@ -117,11 +160,19 @@ export function decideSource(db: DatabaseSync, held: WriterHold, outgoing: boole
     const signature = sign(null, payload(offer, challenge), key).toString("hex");
     return { ...offer, challenge, signature, stage: "sealed", suspended: true };
   }
+  if (request.op === "restore") {
+    const graph = hex(receipt.graph);
+    if (receipt.stage !== "retired" || row.challenge !== challenge || !verified(offer, challenge, receipt, graph))
+      throw new Error("Missing matching retirement proof");
+    const restored = restoreHistory(db, request.image, graph, offer.id, challenge, offer.seed, offer.backup);
+    db.exec("DROP TABLE main.outgoing");
+    return { ...restored, id: held.id, backup: held.backup, suspended: false };
+  }
   if (
     request.op !== "release" ||
     receipt.stage !== "rejected" ||
     row.challenge !== challenge ||
-    reservation(offer, hex(receipt.nonce)) !== challenge
+    !verified(offer, challenge, receipt, null)
   )
     throw new Error("Missing matching hub rejection");
   db.exec("DROP TABLE main.outgoing");
@@ -153,7 +204,7 @@ function decideHub(db: DatabaseSync, op: "reserve" | "activate" | "reject", inpu
     )
       throw new Error("Hub already reserved or activated");
     if (!image || offer.seed !== image.sha256) throw new Error("Wrong generation");
-    const nonce = randomBytes(32).toString("hex");
+    const nonce = generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "der" }).toString("hex");
     // Prove installability without leaving a partial directory.
     db.exec("SAVEPOINT trial");
     db.prepare("INSERT INTO main.transfer_record VALUES(?,?,?,'activated')").run(
@@ -177,7 +228,7 @@ function decideHub(db: DatabaseSync, op: "reserve" | "activate" | "reject", inpu
     row = db.prepare("SELECT * FROM decisions.incoming WHERE id=?").get(offer.id);
   }
   if (!row) throw new Error("No such destination reservation");
-  const nonce = hex(row.nonce);
+  const nonce = String(row.nonce);
   const challenge = reservation(offer, nonce);
   const saved = db.prepare("SELECT * FROM main.transfer_record WHERE id=?").get(offer.id);
   if (!saved || saved.seed !== offer.seed || saved.challenge !== challenge || saved.state !== row.state)
@@ -198,7 +249,7 @@ function decideHub(db: DatabaseSync, op: "reserve" | "activate" | "reject", inpu
       if (directoryPin(db)) throw new Error("Unexpected directory");
       change("rejected");
     }
-    return { ...offer, challenge, nonce, stage: "rejected" };
+    return nonce.length === 64 ? { ...offer, challenge, nonce, stage: "rejected" } : proof(offer, nonce, null);
   }
   if (row.state === "rejected") throw new Error("Already rejected");
   if (!image || offer.seed !== image.sha256 || row.enrollment !== enrollments(db))
@@ -227,12 +278,19 @@ function decideHub(db: DatabaseSync, op: "reserve" | "activate" | "reject", inpu
 
 // The portable directory omits the rejection nonce. Check that the
 // original profile retained the matching, final activation decision.
-export function checkActiveDecision(db: DatabaseSync, b: { transfer:string; seed:string; backup:string; challenge:string }) {
-  const row=db.prepare("SELECT offer,nonce,state FROM incoming WHERE id=?").get(b.transfer);
-  if(row?.state!=="activated") throw new Error("Missing workstream activation");
-  const offer=offerOf(JSON.parse(String(row.offer)));
-  if(offer.id!==b.transfer || offer.seed!==b.seed || offer.backup!==b.backup ||
-      reservation(offer,hex(row.nonce))!==b.challenge)
+export function checkActiveDecision(
+  db: DatabaseSync,
+  b: { transfer: string; seed: string; backup: string; challenge: string },
+) {
+  const row = db.prepare("SELECT offer,nonce,state FROM incoming WHERE id=?").get(b.transfer);
+  if (row?.state !== "activated") throw new Error("Missing workstream activation");
+  const offer = offerOf(JSON.parse(String(row.offer)));
+  if (
+    offer.id !== b.transfer ||
+    offer.seed !== b.seed ||
+    offer.backup !== b.backup ||
+    reservation(offer, String(row.nonce)) !== b.challenge
+  )
     throw new Error("Changed workstream activation");
 }
 
