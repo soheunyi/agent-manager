@@ -17,7 +17,10 @@ import { continueHeldPeerRow, getPeerEdgeActivity, listWorkstreamPeerEdges, mark
 import { ago } from "./format.ts";
 
 export interface EdgeActivityProps {
-  ws: WorkstreamView;
+  ws: Pick<WorkstreamView, "id" | "name">;
+  hub?: boolean;
+  heldId?: string;
+  onEdgeChange?: (key:string)=>void;
   initialEdgeKey?: string | null;
   allAgents: AgentView[];
   now: number;
@@ -47,6 +50,8 @@ const WAKE_OUTCOME_LABEL: Record<string, string> = {
 };
 
 function agentName(agentId: string, allAgents: readonly AgentView[]): string {
+  const target = /^machine:([^:]+):([a-z-]+):(.+)$/.exec(agentId);
+  if (target) return `${target[1]} · ${target[2]} · ${target[3]}`;
   return allAgents.find((a) => a.id === agentId)?.title ?? agentId.slice(0, 8);
 }
 
@@ -121,7 +126,7 @@ export function EdgeActivity(props: EdgeActivityProps) {
     let cancelled = false;
     setLoadingEdge(true);
     setError(null);
-    getPeerEdgeActivity(selectedEdgeKey, ws.id)
+    getPeerEdgeActivity(selectedEdgeKey, ws.id, undefined, props.heldId)
       .then((res) => {
         if (!cancelled) setActivity(res);
       })
@@ -137,7 +142,15 @@ export function EdgeActivity(props: EdgeActivityProps) {
     return () => {
       cancelled = true;
     };
-  }, [selectedEdgeKey, ws.id, refreshKey]);
+  }, [selectedEdgeKey, ws.id, refreshKey, props.heldId]);
+
+  const single = props.hub && summary?.edges.length === 1;
+  const displayed = useMemo(() => {
+    const rows = activity?.exchanges ?? [];
+    if (!props.hub) return rows;
+    const rank = (row: PeerExchangeView) => row.id === props.heldId ? 0 : row.status === "held" ? 1 : 2;
+    return [...rows].sort((a,b)=>rank(a)-rank(b));
+  },[activity,props.heldId,props.hub]);
 
   const latestExchange = useMemo(
     () => (activity && activity.exchanges.length > 0 ? activity.exchanges[activity.exchanges.length - 1]! : null),
@@ -147,7 +160,7 @@ export function EdgeActivity(props: EdgeActivityProps) {
   const reloadOpenViews = async () => {
     const [refreshedList, refreshedActivity] = await Promise.all([
       listWorkstreamPeerEdges(ws.id).catch(() => null),
-      selectedEdgeKey ? getPeerEdgeActivity(selectedEdgeKey, ws.id).catch(() => null) : Promise.resolve(null),
+      selectedEdgeKey ? getPeerEdgeActivity(selectedEdgeKey, ws.id, undefined, props.heldId).catch(() => null) : Promise.resolve(null),
     ]);
     if (refreshedList) setSummary(refreshedList);
     if (refreshedActivity) setActivity(refreshedActivity);
@@ -174,11 +187,12 @@ export function EdgeActivity(props: EdgeActivityProps) {
 
   const handleContinueHeld = async (ex: PeerExchangeView, destinationName: string) => {
     if (continuingId) return;
+    if (props.hub && !window.confirm(`Send message ${ex.id.slice(0,8)} once to ${destinationName} and request a wake?\n${ex.toAgentId}`)) return;
     setContinuingId(ex.id);
     try {
       await continueHeldPeerRow(ex);
       await reloadOpenViews();
-      flash(`Continued held exchange to "${destinationName}"`);
+      flash(props.hub ? `Queued one message for "${destinationName}"` : `Continued held exchange to "${destinationName}"`);
     } catch (err) {
       await reloadOpenViews();
       flash(err instanceof Error ? err.message : String(err), true);
@@ -203,9 +217,9 @@ export function EdgeActivity(props: EdgeActivityProps) {
     >
       <div className="edge-activity-head">
         <div className="edge-activity-title-wrap">
-          <strong className="edge-activity-title">Edge Activity</strong>
+          <strong className="edge-activity-title">{props.hub ? "Message history" : "Edge Activity"}</strong>
           <span className="edge-activity-digest">
-            {summary ? summary.digest : "Passive peer updates (0 wakes)"}
+            {props.hub ? (summary ? `${summary.totalExchanges} messages` : "") : summary ? summary.digest : "Passive peer updates (0 wakes)"}
           </span>
         </div>
         <button type="button" className="idea-close" onClick={onClose}>
@@ -222,8 +236,8 @@ export function EdgeActivity(props: EdgeActivityProps) {
       {loadingList && !summary ? (
         <p className="empty small">Loading peer edges…</p>
       ) : (
-        <div className="edge-activity-body">
-          <div className="edge-activity-list" role="list" aria-label="Peer edges">
+        <div className={single ? "edge-activity-body single-edge" : "edge-activity-body"}>
+          {!single && <div className="edge-activity-list" role="list" aria-label="Peer edges">
             {summary && summary.edges.length > 0 ? (
               summary.edges.map((edge) => {
                 const active = selectedEdgeKey === edge.edgeKey;
@@ -235,7 +249,12 @@ export function EdgeActivity(props: EdgeActivityProps) {
                     role="listitem"
                     className={`edge-activity-tab ${active ? "active" : ""} ${hasHeld ? "has-held" : edge.unreadCount > 0 ? "has-unread" : ""}`}
                     aria-pressed={active}
-                    onClick={() => setSelectedEdgeKey(edge.edgeKey)}
+                    onClick={() => {
+                      if (edge.edgeKey === selectedEdgeKey) return;
+                      if (props.onEdgeChange) return props.onEdgeChange(edge.edgeKey);
+                      setActivity(null);
+                      setSelectedEdgeKey(edge.edgeKey);
+                    }}
                   >
                     <span className="edge-activity-tab-names">
                       {edge.ideaAName} ↔ {edge.ideaBName}
@@ -261,13 +280,13 @@ export function EdgeActivity(props: EdgeActivityProps) {
                 No passive peer exchanges yet. Linked idea threads can share passive updates without waking the coordinator.
               </p>
             ) : null}
-          </div>
+          </div>}
 
           {selectedEdgeKey && (
             <div className="edge-activity-detail">
               {loadingEdge && !activity ? (
                 <p className="empty small">Loading edge history…</p>
-              ) : activity ? (
+              ) : activity && activity.edgeKey === selectedEdgeKey ? (
                 <>
                   <div className="edge-activity-detail-head">
                     <div className="edge-activity-endpoints">
@@ -303,14 +322,16 @@ export function EdgeActivity(props: EdgeActivityProps) {
                     </div>
                   </div>
                   <p className="edge-cursor-note">
-                    Human read cursor is separate from agent inbox pickup. Marking read here never consumes a thread&apos;s queued message.
+                    {props.hub ? "Mark read only updates your view. Held messages still need approval."
+                      : "Human read cursor is separate from agent inbox pickup. Marking read here never consumes a thread's queued message."}
                   </p>
                   {activity.exchanges.length === 0 ? (
                     <p className="empty small">No peer messages recorded on this edge yet.</p>
                   ) : (
                     <ul className="edge-exchange-list">
-                      {activity.exchanges.map((ex, idx) => {
-                        const unread = isExchangeUnread(ex, idx, activity.exchanges, activity.cursor);
+                      {displayed.map((ex, idx) => {
+                        const unread = isExchangeUnread(ex, props.hub ? activity.exchanges.indexOf(ex) : idx, activity.exchanges, activity.cursor);
+                        const imported = props.hub && !ex.toAgentId.startsWith("machine:");
                         const liveFrom = currentNameFor(ex.fromIdeaId);
                         const liveTo = currentNameFor(ex.toIdeaId);
                         const fromRenamed = liveFrom && liveFrom !== ex.fromIdeaName;
@@ -325,30 +346,36 @@ export function EdgeActivity(props: EdgeActivityProps) {
                             key={ex.id}
                             className={`edge-exchange-item ${isHeld ? "is-held" : unread ? "is-unread" : ""}`}
                           >
+                            {props.hub && isHeld && <>
+                              <div className="edge-exchange-route"><strong>{ex.fromIdeaName}</strong> → <strong>{ex.toIdeaName}</strong></div>
+                              <div className="edge-exchange-text">{ex.text}</div>
+                            </>}
                             {isHeld && ex.exchangeId && ex.pausedRevision !== null && ex.pausedRevision !== undefined && (
                               <div className="edge-held-banner" role="status">
                                 <div className="edge-held-info">
                                   <span className="edge-held-pill">
-                                    Paused · {wakeLimit}-wake limit reached
+                                    {props.hub ? `Held after ${wakeLimit} wakes · ${ex.id.slice(0,8)}` : `Paused · ${wakeLimit}-wake limit reached`}
                                   </span>
                                   <span className="edge-held-dest">
-                                    Destination: <strong>{targetLabel}</strong> · rev {ex.pausedRevision}
+                                    {props.hub ? <strong>{targetLabel}</strong> : <>Destination: <strong>{targetLabel}</strong> · rev {ex.pausedRevision}</>}
                                   </span>
                                   <span className="edge-held-note">
-                                    Held before activation (hidden from recipient inbox until you continue).
+                                    {imported ? "Held before migration. Verify the original recipient before sending again."
+                                      : props.hub ? "Send this message once and request a wake on the receiving Mac."
+                                      : "Held before activation (hidden from recipient inbox until you continue)."}
                                   </span>
                                 </div>
                                 <button
                                   type="button"
                                   className="edge-continue-btn primary"
-                                  disabled={Boolean(continuingId)}
+                                  disabled={Boolean(continuingId) || imported || loadingEdge}
                                   onClick={() => void handleContinueHeld(ex, liveTo ?? ex.toIdeaName)}
                                 >
-                                  {busy ? "Continuing…" : "Continue"}
+                                  {busy ? "Continuing…" : props.hub ? "Send once" : "Continue"}
                                 </button>
                               </div>
                             )}
-                            <div className="edge-exchange-meta">
+                            {(!props.hub || !isHeld) && <div className="edge-exchange-meta">
                               <span className="edge-exchange-route">
                                 <strong>{ex.fromIdeaName}</strong>
                                 {fromRenamed ? <span className="edge-renamed"> (now: {liveFrom})</span> : null}
@@ -358,7 +385,7 @@ export function EdgeActivity(props: EdgeActivityProps) {
                               </span>
                               <span className="edge-exchange-badges">
                                 {isHeld && <span className="edge-held-pill">Held</span>}
-                                {isReleased && <span className="edge-released-pill">Continued by you</span>}
+                                {isReleased && <span className="edge-released-pill">{props.hub ? "Released" : "Continued by you"}</span>}
                                 {unread && !isHeld && <span className="edge-unread-pill">Unread</span>}
                                 {ex.noReply && (
                                   <span className="edge-noreply-badge" title="Terminal FYI: recipient is not invited to reply">
@@ -376,14 +403,15 @@ export function EdgeActivity(props: EdgeActivityProps) {
                                     : `${ex.deliveryMode === "inbox_queued" ? "inbox queued" : "pane mailbox"} · passive`}
                                 </span>
                               </span>
-                            </div>
-                            <div className="edge-exchange-text">{ex.text}</div>
+                            </div>}
+                            {(!props.hub || !isHeld) && <div className="edge-exchange-text">{ex.text}</div>}
                             {ex.wakeError && (
                               <div className="edge-wake-error">Wake notice note: {ex.wakeError}</div>
                             )}
                             <div className="edge-exchange-foot">
                               <span>
-                                {agentName(ex.fromAgentId, allAgents)} → {agentName(ex.toAgentId, allAgents)}
+                                {props.hub && isHeld ? (ex.noReply ? "No reply requested" : "Reply allowed") :
+                                  <>{agentName(ex.fromAgentId, allAgents)} → {agentName(ex.toAgentId, allAgents)}</>}
                                 {ex.exchangeId ? ` · chain ${ex.exchangeId.slice(0, 8)}` : ""}
                               </span>
                               <span>{ago(ex.createdAt, now)}</span>

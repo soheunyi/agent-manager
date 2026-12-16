@@ -1103,7 +1103,7 @@ export class PeerMailboxStore {
    */
   listEdgeActivity(
     rawEdgeKey: string,
-    opts: { workstreamId?: string; limit?: number } = {},
+    opts: { workstreamId?: string; limit?: number; held?: string } = {},
   ): EdgeActivityResponse {
     const { edgeKey, aId, bId } = parseEdgeKey(rawEdgeKey);
     const limit = Math.min(200, Math.max(1, Math.trunc(opts.limit ?? 100)));
@@ -1122,7 +1122,11 @@ export class PeerMailboxStore {
 
     const cursor = this.getCursor(edgeKey) ?? null;
     const unreadCount = countUnreadExchanges(allAsc, cursor);
+    // A pending wake may be older than the latest page. Fetch only the
+    // explicitly requested hold from this edge, without moving the cursor.
+    const focus = opts.held && allAsc.find(e => e.id === opts.held && e.status === "held");
     const sliced = allAsc.length > limit ? allAsc.slice(allAsc.length - limit) : allAsc;
+    if (focus && !sliced.includes(focus)) sliced.unshift(focus);
     const chains = this.chainsMap(sliced.map((e) => e.exchange_id));
     const heldExchanges = this.listHeldExchanges(workstreamId ?? undefined, edgeKey);
 

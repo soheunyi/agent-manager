@@ -35,6 +35,7 @@ import { getRuntimeFixture } from "./fixtureMode.ts";
 import { AtlasActivityRail, AtlasLeftRail, type PrimaryTab } from "./AtlasShell.tsx";
 import { AllTodosView } from "./TodoMemo.tsx";
 import { SearchTriageView } from "./SearchTriage.tsx";
+import { HubMail } from "./HubMail.tsx";
 import { PhoneAccess } from "./PhoneAccess.tsx";
 import {
   isNarrowViewport,
@@ -868,6 +869,7 @@ export function App() {
 
   const centerContent = (
     <>
+      {snapshot?.hubMailWorkstreams && <HubMail snapshot={snapshot} now={now} flash={flash} />}
       {snapshot && <Usage usage={snapshot.usage} now={now} />}
 
       {snapshot && <Alerts agents={agents} workstreams={workstreams} places={places} flash={flash} usage={snapshot.usage} />}

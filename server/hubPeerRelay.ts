@@ -66,7 +66,7 @@ export class HubPeerRelay {
   }
 
   returningSender(pane: string, transfer: string) {
-    if (!this.paired || !this.db.isTransaction || !this.returnEnrollment) throw new Error("Return unavailable");
+    if (!this.paired || !this.db.isTransaction || !this.returnEnrollment) throw new RegistryError(409, "Return unavailable");
     const rows = this.db.prepare("SELECT * FROM peer_owners.active_relay_chats WHERE machine='laptop' AND pane=?")
       .all(pane) as RelayChat[];
     const chat=rows[0];

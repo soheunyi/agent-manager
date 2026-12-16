@@ -611,6 +611,8 @@ export interface Snapshot {
   todoCounts?: Record<string, TodoSummaryView>;
   /** M2a three-state attention triage summary & revision (no full message bodies). */
   triage?: AttentionTriageSnapshot;
+  /** Mounted hub mail only. These are never local dispatch or coordinator memberships. */
+  hubMailWorkstreams?: Pick<WorkstreamView, "id" | "name">[];
   /** Per-workstream M5b/M5c peer mailbox counters (never includes message bodies). */
   peerEdgeCounts?: Record<string, PeerEdgeCountSummary>;
   /** Currently held M5c auto-wake exchanges awaiting human Continue (metadata only, no message bodies). */
