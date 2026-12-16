@@ -55,3 +55,29 @@ it("requires a complete frame and a single visible composer", () => {
   for (const tail of ["", "\n", "\n> continue", "\n›\n❯", "\n›\nnew text", "\n›\nAM-RESULT id OK"])
     expect(readLocalReport("id", "● AM-RESULT id OK\ntext\nAM-END" + tail)).toBeNull();
 });
+
+it.each(["high", "xhigh"])("accepts the configured heavy Neon footer at %s effort", effort => {
+  const tail = report("id") + "\n? for shortcuts                  accept-edits · Gemini 4 Neon · " + effort;
+  expect(readLocalReport("id", tail)?.result).toBe("tested");
+});
+
+it.each(["> End with:", "⏺ Bash(test)", "• Ran an example"])("refuses indented frames inside %s", prefix => {
+  for (const bullet of ["●", "•", "⏺"])
+    expect(readLocalReport("id", prefix + "\n  " + report("id").replace("●", bullet))).toBeNull();
+});
+
+it("ignores wrapped echoed instructions but refuses repeated top-level headers", () => {
+  const current = report("id");
+  for (const prefix of ["> Example AM-RESULT id OK", "  AM-RESULT id FAILED", "❯ End with AM-RESULT id OK"])
+    expect(readLocalReport("id", prefix + "\n" + current)?.status).toBe("succeeded");
+  expect(readLocalReport("id", "● AM-RESULT id FAILED\n" + current)).toBeNull();
+});
+
+it("accepts padded multiword Codex titles with adjacent path recaps only", () => {
+  const tail = "• AM-RESULT id OK\ntested\nAM-END\n" + footers[1]!.replace("  workstream\n", "  Manager workstream   \n");
+  for (const line of ["~/project", "/tmp/dir", "(notes)", "＇path＇"]) {
+    expect(readLocalReport("id", tail.replace("moderator otherwise.", line))?.status).toBe("succeeded");
+  }
+  for (const separator of ["\n", "──────────────\n", "Worked for 12s\n"])
+    expect(readLocalReport("id", tail.replace("           moderator", separator + "           moderator"))).toBeNull();
+});

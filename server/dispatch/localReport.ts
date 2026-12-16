@@ -4,7 +4,7 @@ const prompt = /^(?:[>›❯]|›\s+Ask Codex to do anything)$/;
 const divider = /^(?:[─━═╌┄]{2,}|-{8,})$/;
 const duration = /^(?:[✻✽✶✳✢*]\s+\p{L}+|[▸▹•]?\s*Worked)\s+for\s+\d+[smhd](?:\s+\d+[smhd])*(?:\s+[•·]\s+(?:done\s+)?\d{1,2}:\d{2}(?:\s+[AP]M)?)?$/iu;
 const shortcuts = /^(?:←\s+for agents(?:\s+·\s+\?\s+for shortcuts)?|\?\s+for shortcuts)$/;
-const agy = /^(?:\?\s+for shortcuts\s+)?(?:accept-edits|auto|plan|default)\s+·\s+Gemini\s+\d[\d.]*(?:\s+(?:Hydrogen|Flash|Pro|Lite|Preview))*(?:\s+·\s+(?:low|medium|high|max))?$/i;
+const agy = /^(?:\?\s+for shortcuts\s+)?(?:accept-edits|auto|plan|default)\s+·\s+Gemini\s+\d[\d.]*(?:\s+(?:Hydrogen|Neon|Flash|Pro|Lite|Preview))*(?:\s+·\s+(?:low|medium|high|xhigh|max))?$/i;
 const usage = /^(?:5h|7d)\s+\d+%(?:\s*·\s*(?:5h|7d)\s+\d+%)*$/i;
 const claude = /^[⏵⏸▶]{1,2}\s+(?:auto mode on|bypass permissions on|accept edits on|plan mode on)(?:\s+\(shift\+tab to cycle\))?(?:\s+·\s+←\s+\d+\s+agents?)?$/i;
 const model = /^(?:gpt-[\w.-]+|o[1-9][\w.-]*|codex[\w.-]*)\s+(?:(?:low|medium|high|xhigh)\s+)?·\s+~?\/[^·>›❯●•⏺]+(?:·\s+[^·>›❯●•⏺]+)?$/i;
@@ -15,6 +15,8 @@ function footer(lines: string[]) {
   let recap = false;
   for (const [i, raw] of lines.entries()) {
     const line = raw.trim();
+    const continuation = recap;
+    recap = false;
     if (!line || divider.test(line)) continue;
     if (prompt.test(line)) {
       if (composer) return false;
@@ -23,12 +25,15 @@ function footer(lines: string[]) {
     }
     if (/^[>›❯]/.test(line)) return false;
     if (!composer && duration.test(line)) continue;
-    if (!composer && !recap && /^↳\s+Recap:\s+\S/.test(line)) { recap = true; continue; }
-    if (!composer && recap && /^\s{8,}[\p{L}\d]/u.test(raw)) continue;
+    if (!composer && !continuation && /^↳\s+Recap:\s+\S/.test(line)) { recap = true; continue; }
+    if (!composer && continuation && /^\s{8,}\S/.test(raw) && !/^(?:[●•⏺↳]|AM-END)/.test(line)) {
+      recap = true;
+      continue;
+    }
     if (composer && model.test(line)) continue;
     // Codex can wrap the workspace title just above the shortcut hint.
     const previous = lines[i - 1]?.trim() ?? "";
-    if (composer && /^\s{2,}[\w.-]{1,40}$/.test(raw) && model.test(previous) &&
+    if (composer && /^\s{2,}[\p{L}\p{N}_.() -]{1,80}$/u.test(raw.trimEnd()) && model.test(previous) &&
         previous.split("·").length === 3 && /^←\s+for agents\s+·\s+\?\s+for shortcuts$/.test(lines[i + 1]?.trim() ?? "")) continue;
     if (usage.test(line) || claude.test(line) || shortcuts.test(line) || agy.test(line)) continue;
     return false;
@@ -39,11 +44,11 @@ function footer(lines: string[]) {
 export function readLocalReport(id: string, tail: string) {
   if (!/^[\w-]+$/.test(id)) return null;
   const lines = tail.replace(/\r\n/g, "\n").trimEnd().split("\n");
-  const start = lines.findLastIndex(line => /^\s*[●•⏺]\s+AM-RESULT /.test(line));
+  const start = lines.findLastIndex(line => /^[●•⏺]\s+AM-RESULT /.test(line));
   if (start < 0) return null;
   const prefix = "AM-RESULT " + id + " ";
-  if (lines.slice(0, start).some(line => line.trimEnd().endsWith(prefix + "OK") ||
-      line.trimEnd().endsWith(prefix + "FAILED"))) return null;
+  if (lines.slice(0, start).some(line => /^[●•⏺]\s+AM-RESULT /.test(line) &&
+      line.replace(/^[●•⏺]\s+/, "").startsWith(prefix))) return null;
   const header = lines[start]!.trim().replace(/^[●•⏺]\s+/, "");
   const status = header === prefix + "OK" ? "succeeded" : header === prefix + "FAILED" ? "failed" : null;
   const rest = lines.slice(start + 1);
