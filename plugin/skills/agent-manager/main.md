@@ -15,7 +15,7 @@ Main does not implement work that another place owns.
 
 ## Explicitly enabled workstream for the local server trial
 
-After the operator confirms activation, tell the affected chats which workstream is explicitly enabled and which chats are enrolled. Leave the registered coordinator idle. This overrides the coordinator routing steps below until the operator confirms the single writer has transferred back. Tell those chats when normal routing resumes. Keep the ownership checks. Identify the responsible Idea for the user. Only its enrolled chat can request its workers. If no eligible owner is available, report the gap and leave the work unassigned. Handle review disputes, holds and merge or deployment requests under the existing approval rules. A server notice grants no approval.
+After the user or Main confirms activation, tell the affected chats which workstream is explicitly enabled and which chats are enrolled. Leave the registered coordinator idle. This overrides the coordinator routing steps below until Main or the user confirms the single writer has transferred back. Tell those chats when normal routing resumes. Keep the ownership checks. Identify the responsible Idea for the user. Only its enrolled chat can request its workers. If no eligible owner is available, report the gap to the user and leave the work unassigned. Handle review disputes, holds and merge or deployment requests under the existing approval rules. A server notice grants no approval.
 
 ## Identify the chat that owns a follow-up
 

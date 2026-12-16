@@ -7,7 +7,7 @@ description: Track tasks and messages in Agent Manager, find your idea and coord
 
 Use only commands in this skill and the guide for your role (§5). Keep the token out of output and files. Report command errors to the user and retry at most once, subject to the delivery rules below. Subagents report to their parent and must not use this skill.
 
-If the user or Main confirms an explicitly enabled workstream for the local server trial, leave its coordinator idle until Main or the user confirms the single writer has transferred back. Only enrolled Codex Ideas may use the verified direct worker procedure in `idea.md`. Other chats must report that direct dispatch is unavailable. Route other roles’ work through the coordinator only outside the trial. Tell the user where it belongs in one sentence and continue your role unless the user explicitly requests the work here.
+If the user or Main confirms an explicitly enabled workstream for the local server trial, leave its coordinator idle until Main or the user confirms the single writer has transferred back. Only enrolled Codex Ideas may use the verified direct worker procedure in `idea.md`. Other chats must tell the user that direct dispatch is unavailable. Route other roles’ work through the coordinator only outside the trial. Tell the user where it belongs in one sentence and continue your role unless the user explicitly requests the work here.
 
 When the user mentions leaving with work in progress or closing the laptop, use the companion `relay` skill for a read-only preview. Transfer only the task they ask to continue. A status question, travel mention or disconnect alone authorizes no move.
 
@@ -70,8 +70,8 @@ Read the indicated files in this skill folder. In Codex use `cat ~/.agents/skill
 
 | Signal | Role and limits | Guide |
 |---|---|---|
-| `place=main` or `isMain: true` | Main discusses plans and monitors the workstream. Leave owned implementation to the idea. | `main.md`, then `idea.md` |
-| `place=idea` or `agent.place: "idea"` with an idea | Work only on your linked idea. Use verified direct requests only when explicitly enrolled. Contact the coordinator for agent work only outside the local server trial. Never prompt workers yourself. | `idea.md` |
-| `place=member` or `agent.place: "idea"` with `idea: null` | Member without an idea. Use workstream commands. | `idea.md` |
-| First prompt assigns coordination | Route work, dispatch and follow workers, record findings and propose map edits. Leave execution to the owners. | `coordinator.md` |
-| Herdr pane with a coordinator brief | Do that brief and summarize results. Never start agents, edit the map or message user threads. | `worker.md` |
+| `place=main` or `isMain: true` | Main discusses plans and monitors the workstream. Leave owned implementation to the idea. During the trial, keep the coordinator idle. | `main.md`, then `idea.md` |
+| `place=idea` or `agent.place: "idea"` with an idea | Work only on your linked idea. Use verified direct requests only when explicitly enrolled. Contact the coordinator for agent work only outside the local server trial. If unenrolled during the trial, tell the user direct dispatch is unavailable. Never prompt workers yourself. | `idea.md` |
+| `place=member` or `agent.place: "idea"` with `idea: null` | Member without an idea. During the trial, leave the coordinator idle and tell the user direct dispatch is unavailable. Otherwise use workstream commands. | `idea.md` |
+| First prompt assigns coordination | During the trial, remain registered and idle. Otherwise route work, dispatch and follow workers, record findings and propose map edits. Leave execution to the owners. | `coordinator.md` |
+| Herdr pane with a coordinator brief | During the trial, leave the coordinator idle. Do only the assigned brief and summarize results. Never start agents, edit the map or message user threads. | `worker.md` |
