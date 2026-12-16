@@ -35,10 +35,10 @@ export class ReplacementNotices {
   private readonly submitted = new WeakSet<WorkerEvent>();
   private readonly replacements = new Map<string, Replacement>();
 
-  delivered(events: readonly WorkerEvent[], tails: ReadonlyMap<string, string>, auth: ReadonlyMap<WorkerEvent, unknown>): void {
+  delivered(events: readonly WorkerEvent[], tails: ReadonlyMap<string | WorkerEvent, string>, auth: ReadonlyMap<WorkerEvent, unknown>): void {
     // A fallback directing the coordinator to read the pane is insufficient once the pane is reused.
     for (const e of events) {
-      if (e.kind === "finished" && !auth.has(e) && noticeReply(tails.get(e.ref) ?? "").reply) this.submitted.add(e);
+      if (e.kind === "finished" && !auth.has(e) && noticeReply(tails.get(e) ?? tails.get(e.ref) ?? "").reply) this.submitted.add(e);
     }
   }
 
