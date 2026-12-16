@@ -326,8 +326,8 @@ export function paneHeldByLive(a: AgentView, agents: readonly AgentView[]): bool
 }
 
 /**
- * Compares the workers of every workstream that has a coordinator with what was seen before.
- * Returns the new memory and one notice per coordinator. The first sight of a worker sends nothing.
+ * Compares workers in every workstream. Events and updated memory are independent of delivery.
+ * Only a live coordinator gets a notice. A worker with no prior observation starts silently.
  * A worker that left the snapshot, or shows as stopped, is reported once as stopped.
  */
 export function workerChanges(
