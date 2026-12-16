@@ -65,7 +65,19 @@ export function localTrial(reservation: ReturnType<typeof reserveModeAwareServic
     return !!row && row.ended_at === null && row.external_id === thread && !row.parent_id &&
       (row.source === "codex-app" ? primaryIdeaThread(thread) : ["claude-app","agy-app"].includes(row.source));
   };
+  let review:ReturnType<typeof localReviewService>|null=null;
   const service = localIdeaService({
+    async review(b,job,current) {
+      if (!review) throw Error("No review writer");
+      const result=await review.command(b,job,current) as {state:string;opinion?:{verdict:string}};
+      if (!current()) throw Error("Owner changed");
+      if (job.op!=="dispute" || result.opinion?.verdict==="clean") {
+        const item={kind:job.op==="dispute"?"review-dispute" as const:job.op,pr:job.pr,head:job.head};
+        const notice=await mainException(io.context(),{workstream:ws,permits:main},item);
+        return {...result,notice:notice.status};
+      }
+      return result;
+    },
     ...io,registry,runtime,path,profile:{...base,enabledLocal},workstream:ws,
     phase:m.phase,machine:m.instance,
     alert: async item => {
@@ -77,7 +89,7 @@ export function localTrial(reservation: ReturnType<typeof reserveModeAwareServic
         .run(m.instance,row.channel,row.id,JSON.stringify(row),Date.now());
     },
   });
-  const review = writer && localReviewService(writer,{...io,runtime,service,main});
+  review = writer && localReviewService(writer,{...io,runtime,service,main});
   let ready = false;
   let next = 0;
   async function reconcile(reason:"poll"|"worker") {

@@ -1,3 +1,4 @@
+import type { RequestHost } from "./ideaRequests.ts";
 import type { ActionContext } from "./actions.ts";
 import { type ExecutionStore, LOCAL_PROTOCOL } from "./executionStore.ts";
 import { DispatchError, slotIdentity } from "./dispatch/decide.ts";
@@ -49,7 +50,7 @@ export function localReviewService(binding: ReviewBinding, io: Host) {
     return !store.openAttempts(ws).some(a => a.worker && (a.worker.worker === agent ||
       a.worker.session === session || a.worker.assignment?.pane === pane));
   };
-  const dispatch: ReviewEffects["dispatch"] = async (stream, request, guard) => {
+  const makeDispatch = (blocked = new Set<string>()): ReviewEffects["dispatch"] => async (stream, request, guard) => {
     let chosen = false;
     // pr_review has durably reserved this ticket before requesting a launch.
     // Do not insert a competing launch intent or a second queue entry.
@@ -64,6 +65,7 @@ export function localReviewService(binding: ReviewBinding, io: Host) {
         const slots = pool.slots.map(s => slotIdentity(s).kind === "codex" && s.agentId && s.sessionId
           ? { ...s, accountKey:io.account(s.agentId,s.sessionId) } : s);
         const excluded = exclusions(store,slots.filter(s=>s.state!=="stopped"),active);
+        for (const s of slots) if (s.agentId && blocked.has(s.agentId)) excluded.add(s.pane);
         return { ...pool,slots,request:{ ...request,actorId:"server-review" },local:{
           excluded,check:guard,
           decision(d) {
@@ -73,7 +75,7 @@ export function localReviewService(binding: ReviewBinding, io: Host) {
           },
           async prompt(agent,session,pane,provider,text,assign,send) {
             guard();
-            if (!agent || !session || agent === request.reviewImplementer || !available(ws,agent,session,pane))
+            if (!agent || !session || blocked.has(agent) || agent === request.reviewImplementer || !available(ws,agent,session,pane))
               throw Error("Unverified review worker");
             const expected = { workstream:ws,scope:"idea:"+request.idea };
             const before = await scheduler.verify(expected,agent,session,pane,"before-assignment");
@@ -107,6 +109,22 @@ export function localReviewService(binding: ReviewBinding, io: Host) {
     exclusive:(id,run)=>coordinator.withWorkstreamLock(id,run),
     list:io.live, screen:io.screen, codexNames:io.codexNames,
   });
-  const host = serverReviewHost(binding,{current:()=>admit()?binding:null,context,dispatch,send});
-  return { host, runtime:new ReviewRuntime(binding,host) };
+  const host = serverReviewHost(binding,{current:()=>admit()?binding:null,context,dispatch:makeDispatch(),send});
+  const reviews=new ReviewRuntime(binding,host);
+  const command: NonNullable<RequestHost["review"]> = async (b,job,current) => {
+    const guard=()=>b.workstream===ws && current() && admit();
+    const scoped={ ...host, current:guard,
+      async dispatch(fields:Record<string,unknown>,signal:AbortSignal) {
+        const {excluded,...request}=fields;
+        if (job.op!=="dispute" || !Array.isArray(excluded) || !excluded.includes(b.agent) ||
+            !excluded.every(id=>typeof id==="string" && id) || request.idea!==b.idea)
+          throw Error("Unverified reviewer exclusions");
+        const actor=serverReviewHost(binding,{current:()=>guard()?binding:null,context,
+          dispatch:makeDispatch(new Set(excluded)),send});
+        return actor.dispatch(request,signal);
+      }
+    };
+    return reviews.command({...job,idea:b.idea,agent:b.agent,generation:b.generation},guard,scoped);
+  };
+  return { host, runtime:reviews, command };
 }

@@ -24,6 +24,7 @@ type Dependencies = Pick<PoolAuthority,"machine"|"live"|"account"|"codexNames"> 
   alert(item: ExceptionItem): Promise<void>;
   issue(reason: string): void;
   observe?(row: RoleObservation): void;
+  review?: RequestHost["review"];
   reply?: RequestHost["reply"];
   read?: ConstructorParameters<typeof IdeaRequests>[1];
   connect?: Parameters<typeof ideaDelivery>[1];
@@ -100,7 +101,7 @@ export function localIdeaService(io: Dependencies) {
 
   const requests = new IdeaRequests({
     lookup: thread => admit() ? owners.byThread(thread) : null,
-    store, local: scheduler.local, map: ideaMapRequests(registry, store, owners),
+    store, local: scheduler.local, review:io.review, map: ideaMapRequests(registry, store, owners),
     schedule: workstream => { if (workstream === ws) pump(); },
     reply: io.reply ?? replyToIdea, issue: io.issue,
   }, io.read);

@@ -17,3 +17,10 @@ Use the internal functions in `server/trialOperator.ts` on the machine holding t
 5. To return, finish or cancel queued work before stopping the service. Call `operator.drain(active)`. Restart in draining mode if running results still need collection. Reconcile uncertain executions, outstanding delivery claims, incomplete batches and unresolved review activity. Stop again, call `operator.rollback(draining)`, verify the mode is absent and the coordinator is the sole review writer, then restart the original service. No new coordinator is needed.
 
 After an interrupted transition, inspect the committed mode again. Use the same instance and generation. A staged trial can be rolled back directly. An active trial must drain first. The operator retains execution history and backup images under the profile's writer directory. Routine rollback uses the recorded state and never overwrites the registry with an older copy.
+
+## Review requests in the Agent Manager workstream
+
+Use the same helper in the owning Idea with a unique key, numeric `pr`, full 40-character lowercase `head`, and one of these operations.
+
+- `dispute` requests one more independent reviewer on the reviewed head. Repeat the same command to check for the saved opinion or retry a capacity deferral. A clean second verdict sends the disagreement to Main. It never overrides the first verdict or releases a hold.
+- `merge-request` for an open ready PR and `deployment-request` for a merged PR notify Main once per item. Main verifies the current revision, approvals and integration before taking action. The server cannot perform either action.

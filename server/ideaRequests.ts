@@ -9,13 +9,15 @@ import { WORKER_KINDS, type WorkerKind } from "./dispatch/decide.ts";
 
 type Job = { idea: string; label: string; brief: string; followUp?: string; kind?: WorkerKind;
   model?: string; tier?: "light" | "heavy"; tierReason?: string };
-type Operation = { op: "map"; key: string } | { op: "dispatch"; key: string; job: Job; mode: Completion } |
+export type ReviewCommand = { op: "dispute" | "merge-request" | "deployment-request"; pr: number; head: string; key: string };
+type Operation = ReviewCommand | { op: "map"; key: string } | { op: "dispatch"; key: string; job: Job; mode: Completion } |
   { op: "answer"; key: string; fingerprint: string; choice: number } |
   { op: "status"; key: string } | { op: "cancel"; key: string };
 
 export interface RequestHost {
   lookup(thread: string): IdeaBinding | null;
   store: ExecutionStore;
+  review?(b:IdeaBinding, command:ReviewCommand, current:()=>boolean):Promise<object>;
   map?: ReturnType<typeof ideaMapRequests>;
   // Only a provider with atomic, request-bound decisions opts in.
   decisions?: ReturnType<typeof workerDecisions>;
@@ -46,6 +48,11 @@ function parse(raw: string, idea: string): Operation {
   if (["propose-child","record-finding","propose-status"].includes(op))
     return { op: "map", key: mapCommand(raw).key };
   requireInput(line(key, 96) && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(key));
+  if (op === "dispute" || op === "merge-request" || op === "deployment-request") {
+    requireInput(Object.keys(r).length===4 && Number.isSafeInteger(r.pr) && r.pr > 0 &&
+      typeof r.head==="string" && /^[a-f0-9]{40}$/.test(r.head));
+    return {op,key,pr:r.pr,head:r.head};
+  }
   if (op === "status" || op === "cancel") {
     requireInput(Object.keys(r).length === 2);
     return { op, key };
@@ -87,6 +94,10 @@ async function execute(host: RequestHost, intent: VerifiedIntent) {
   const scope = ideaScope(b.idea);
   const owner = { workstream: b.workstream, agent: b.agent, generation: b.generation, scope };
   requireInput(current(host, b));
+  if ("pr" in r) {
+    requireInput(host.review);
+    return host.review(b,r,()=>current(host,b));
+  }
   if (r.op === "map") {
     requireInput(host.map);
     return host.map.record(intent);
