@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { workerDecisions } from "./workerDecisions.ts";
 import { tokenMatches } from "./auth.ts";
 import { prepareIdeaProof, type IdeaBinding, type VerifiedIntent } from "./ideaCaller.ts";
 import { ideaScope, LOCAL_PROTOCOL, type Attempt, type DeliveryTarget, type ExecutionStore } from "./executionStore.ts";
@@ -8,11 +9,14 @@ import { WORKER_KINDS, type WorkerKind } from "./dispatch/decide.ts";
 type Job = { idea: string; label: string; brief: string; followUp?: string; kind?: WorkerKind;
   model?: string; tier?: "light" | "heavy"; tierReason?: string };
 type Operation = { op: "dispatch"; key: string; job: Job; mode: Completion } |
-  { op: "status" | "cancel"; key: string };
+  { op: "answer"; key: string; fingerprint: string; choice: number } |
+  { op: "status"; key: string } | { op: "cancel"; key: string };
 
 export interface RequestHost {
   lookup(thread: string): IdeaBinding | null;
   store: ExecutionStore;
+  // Only a provider with atomic, request-bound decisions opts in.
+  decisions?: ReturnType<typeof workerDecisions>;
   local: {
     submit(owner: DeliveryTarget, key: string, input: Job, mode: Completion): Attempt;
     cancel(owner: DeliveryTarget, attemptId: string): Attempt;
@@ -42,6 +46,12 @@ function parse(raw: string, idea: string): Operation {
     requireInput(Object.keys(r).length === 2);
     return { op, key };
   }
+  if (op === "answer") {
+    const { fingerprint, choice } = r;
+    requireInput(Object.keys(r).length === 4 && typeof fingerprint === "string" &&
+      /^[a-f0-9]{64}$/.test(fingerprint) && Number.isSafeInteger(choice) && choice >= 1);
+    return { op, key, fingerprint, choice };
+  }
   const permitted = ["op","key","brief","label","kind","model","tier","tierReason","completion","followUp"];
   requireInput(op === "dispatch" && Object.keys(r).every(k => permitted.includes(k)));
   const { brief, label, kind, model, tier, tierReason, followUp } = r;
@@ -66,7 +76,7 @@ function current(host: RequestHost, b: IdeaBinding) {
     live.idea === b.idea && live.threadId === b.threadId;
 }
 
-function execute(host: RequestHost, { binding: b, raw }: VerifiedIntent) {
+async function execute(host: RequestHost, { binding: b, raw }: VerifiedIntent) {
   const r = parse(raw, b.idea);
   const key = scopedKey(b.idea, r.key);
   const scope = ideaScope(b.idea);
@@ -94,6 +104,30 @@ function execute(host: RequestHost, { binding: b, raw }: VerifiedIntent) {
       return { op: r.op, key: r.key, state: "not-queued" };
     const existing = attempts[0];
     requireInput(existing && attempts.length === 1);
+    if (r.op !== "cancel" && host.decisions && existing.state === "running" &&
+        task.payload.agent === b.agent && task.payload.generation === b.generation) {
+      const route = host.decisions.route(existing.attemptId);
+      if (route.to === "idea") {
+        const { request, fingerprint, owner: expected } = route;
+        requireInput(expected.agent === owner.agent && expected.generation === owner.generation &&
+          expected.scope === owner.scope && expected.workstream === owner.workstream &&
+          request.attemptId === existing.attemptId && current(host, b));
+        // The fingerprint covers the exact ordered options, owner, assignment
+        // and user directive. No provider IDs or terminal text in commands.
+        if (r.op === "status") return { op: r.op, key: r.key, attempt: existing.attemptId,
+          state: existing.state, result: null, reason: existing.reason,
+          decision: { kind: request.kind, fingerprint, prompt: request.prompt,
+            options: request.options.map((option, i) => ({ choice: i + 1, label: option.label })) } };
+        const option = request.options[r.choice - 1];
+        requireInput(option && fingerprint === r.fingerprint);
+        const outcome = await host.decisions.answer(owner, existing.attemptId, fingerprint, option.id);
+        return { op: r.op, key: r.key, attempt: existing.attemptId, outcome };
+      }
+      if (route.to === "reconcile" && r.op === "status")
+        return { op: r.op, key: r.key, attempt: existing.attemptId, state: existing.state,
+          result: null, reason: existing.reason, decisionState: route.state };
+    }
+    requireInput(r.op !== "answer");
     attempt = r.op === "cancel" ? host.local.cancel(owner, existing.attemptId) : existing;
   }
   if (r.op !== "status") {
@@ -149,7 +183,7 @@ export class IdeaRequests {
     if (!intent) return host.issue("unconfirmed-proof");
     const b = intent.binding;
     let output: object;
-    try { output = execute(host, intent); }
+    try { output = await execute(host, intent); }
     catch { output = { error: "Request not confirmed. Check status by the original key before retrying." }; }
     try {
       if (current(host, b) && await host.reply(intent, output, () => current(host, b)) === true) return;
