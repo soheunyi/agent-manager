@@ -239,3 +239,35 @@ it("keeps a queued continuation on its pane below capacity despite earlier same-
   expect(h.get(fresh.attemptId).worker?.assignment?.pane).toBe("p2");
   expect(h.get(next.attemptId).worker?.assignment?.pane).toBe("p1");
 });
+
+it("never exits a completed primary Codex slot under pressure, including title-only identity",async()=>{
+    const h=setup(), w=h.w;
+    vi.spyOn(w.runtime,"workstreamCwd").mockReturnValue("/fixture");
+    w.snapshot.usage![0]!.provider="codex";
+
+    h.access.account.mockReturnValue("primary");
+    const start=w.startAgent.getMockImplementation()!;
+    w.startAgent.mockImplementation(async(pane,name,kind)=>{
+      await start(pane,name,kind);
+      const row=w.occupants.get(pane)!;
+      row.agent_session={...row.agent_session!,source:"herdr:codex"};
+      w.screens.set(pane,"› Ask Codex to do anything\n  gpt-5.4 high · ~/repo");
+    });
+
+    const job=h.pool.local.submit(h.owner,"one",{idea:w.idea.id,label:"one",brief:"Check",kind:"codex"});
+    expect(await h.drain()).toBe(1);
+    await h.poll();
+    h.finish(job.attemptId); w.history.set("p1","• AM-RESULT "+job.attemptId+" OK\n  done\n  AM-END\n›");
+    await h.poll();
+    await h.poll();
+    await vi.waitFor(()=>expect(h.get(job.attemptId).state).toBe("succeeded"));
+    w.snapshot.usage![0]!.provider="claude";
+    const queued=h.queue("fresh");
+    expect(await h.drain()).toBe(0);
+    const row=w.occupants.get("p1")!;
+    row.terminal_title_stripped="worker-one";
+    row.agent_session=null;
+    expect(await h.drain()).toBe(0);
+    expect(h.get(queued.attemptId).state).toBe("queued");
+    expect(w.resetPaneToShell).not.toHaveBeenCalled();
+});

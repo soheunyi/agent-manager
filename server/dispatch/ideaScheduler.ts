@@ -214,6 +214,8 @@ export class IdeaScheduler {
     const rows = this.registry.dispatchedWorkers(ws);
     const eligible = (s: DispatchSlot) => {
       const id = s.agentId;
+      // A Codex title or daemon session alone cannot authorize /exit.
+      if (s.kind === "codex" || slotIdentity(s).kind === "codex") return false;
       if (!id || !s.sessionId || !isSlotAvailable(s) || excluded.has(s.pane) || s.accountKey === "second" ||
           this.registry.inbox(id).length ||
           this.runtime.coordinator.reservations(ws).some(r => r.pane === s.pane || r.agentId === id)) return false;

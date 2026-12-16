@@ -1143,7 +1143,7 @@ export class DispatchRuntime {
     const { herdr, socketPath } = this.deps;
     const { pane, agentId, sessionId } = slot;
     const kind = slotIdentity(slot).kind;
-    if (!kind || !agentId || !sessionId || this.sharedPool) return;
+    if (!kind || kind === "codex" || slot.kind === "codex" || !agentId || !sessionId || this.sharedPool) return;
     const row = await herdr.getAgent(pane, socketPath);
     if (!row || !["idle","done"].includes(row.agent_status) || row.agent_session?.value !== sessionId ||
         row.agent !== kind || !row.name) return;
