@@ -121,7 +121,7 @@ def classify_files(files):
             complete = False
             non_test_complete = False
         tests = [n for n in names if TEST.search(n)]
-        is_test_target = bool(TEST.search(name))
+        is_root_test = name.startswith("test/")
         if tests:
             light = False
             if status != "added" or moved:
@@ -135,7 +135,7 @@ def classify_files(files):
         if any(type(n) is not int or n < 0 for n in counts) or f.get("changes", sum(counts)) != sum(counts):
             uncertain.add(name)
             complete = False
-            if not is_test_target:
+            if not is_root_test:
                 non_test_complete = False
             continue
         lines = changed_lines(f)
@@ -145,11 +145,11 @@ def classify_files(files):
             if (status != "renamed" or len(names) != 2 or sum(counts) or f.get("patch") is not None
                     or f.get("truncated") or f.get("patch_truncated")):
                 complete = False
-                if not is_test_target:
+                if not is_root_test:
                     non_test_complete = False
             continue
         size += len(lines)
-        if not is_test_target:
+        if not is_root_test:
             non_test_size += len(lines)
         suffix = Path(name).suffix.lower()
         docs = (name in {"LICENSE", ".gitignore"} or suffix in {".md", ".rst", ".txt"} and
@@ -279,61 +279,17 @@ def review_lines(report):
         yield from uncertain
 
 
-SUGGESTION_HEADING = re.compile(r"^(#{1,6})\s+(?=.*(?:\bsuggestions?\b|\bout-of-scope\b)).+$", re.I)
-SUGGESTION_PREFIX = re.compile(
-    r"^(?:#{1,6}\s+|\|\s*)?(?:(?:[-+*]|\d+[.)])\s+)?[*`_]*(?:(?:issue\s+)?suggestions?\b|(?:\[|\()out-of-scope(?:\]|\))|out-of-scope\s*:)",
-    re.I,
-)
-SUGGESTION_TAG = re.compile(r"^(?:(?:\[|\()out-of-scope(?:\]|\))|out-of-scope\s*:|(?:issue\s+)?suggestions?\s*:)", re.I)
-
-
-def _non_suggestion_lines(report):
-    section_level = None
-    for raw in review_lines(report):
-        if not raw:
-            yield raw
-            continue
-        stripped = raw.strip()
-        heading = re.match(r"^(#{1,6})\s+(.+)$", stripped)
-        if heading:
-            level = len(heading[1])
-            if SUGGESTION_HEADING.match(stripped) and not SEVERITY.match(stripped):
-                section_level = level
-                yield ""
-                continue
-            if section_level is not None and level <= section_level:
-                section_level = None
-        if section_level is not None or SUGGESTION_PREFIX.match(stripped):
-            yield ""
-            continue
-        yield raw
-
-
-def _is_tagged_suggestion(line):
-    match = SEVERITY.match(line)
-    if match:
-        return bool(SUGGESTION_TAG.match(line[match.end():].lstrip(" #*_`|:–—-")))
-    blocker = re.match(r"^(?:[-*+]\s+)?(?:blocking (?:finding|issue|bug)\b|blocker\s*:)\s*", line, re.I)
-    if blocker:
-        return bool(SUGGESTION_TAG.match(line[blocker.end():].lstrip(" #*_`|:–—-")))
-    return False
-
-
 def findings(report):
     result = {}
-    for raw in _non_suggestion_lines(report):
+    for raw in review_lines(report):
         if not raw:
             continue
         line = raw.strip()
         match = SEVERITY.match(line)
         if match:
-            if _is_tagged_suggestion(line):
-                continue
             severity = int(match[1])
             text = line[match.end():].strip(" #*_`|:–—-")
         elif re.match(r"^(?:[-*+]\s+)?(?:blocking (?:finding|issue|bug)\b|blocker\s*:)", line, re.I):
-            if _is_tagged_suggestion(line):
-                continue
             severity, text = 2, line
         else:
             continue
@@ -861,16 +817,16 @@ def historical_reports(db, pr, head):
 
 def finding_index(report):
     """Extract pointers for the second pass only. Never use them to decide severity or mergeability."""
-    lines = list(_non_suggestion_lines(report))
+    lines = list(review_lines(report))
     # A code example can balance a missing real blocker in a count-only
     # comparison. Treat fences and noncanonical mixes conservatively.
     if None in lines:
         return [report]
     numbered = re.compile(r"^### [0-9]+[.)] +(?:\[(?:critical|high|medium|low|P[0-3])\]|"
                           r"(?:critical|high|medium|low)\b).+", re.I)
-    titles = [i for i, line in enumerate(lines) if numbered.match(line) and not _is_tagged_suggestion(line.strip())]
+    titles = [i for i, line in enumerate(lines) if numbered.match(line)]
     known = {line for _, line in findings(report).values()}
-    tags = [line.strip() for line in lines if SEVERITY.match(line.strip()) and not _is_tagged_suggestion(line.strip())]
+    tags = [line.strip() for line in lines if SEVERITY.match(line.strip())]
     if not titles:
         return tags if tags and known == set(tags) else [report]
     numbered_lines = {lines[i].strip() for i in titles}
@@ -1046,8 +1002,8 @@ def review_brief(tickets, followups=(), scopes=None):
         "Use a distinct FILE and matching save command per head. Start each public report with "
         "a standalone line 'Actionable findings' or 'No findings'. For correctness, rule or test coverage "
         "issues give [P0], [P1], [P2] or [P3] first, file/line and impact. "
-        "File findings outside the PR's stated scope as an issue suggestion labeled 'out-of-scope' "
-        "(without [P0]-[P3] or blocker tags, not blocking P-findings) unless P0/P1 or introduced by this PR. "
+        "File findings outside the PR's stated scope as an ungraded issue suggestion labeled 'out-of-scope' "
+        "without [P0]-[P3] or blocker/blocking severity tags (not blocking P-findings), unless P0/P1 or introduced by this PR. "
         "List passed and skipped checks. Exclude private local data. "
         "Do not edit PRs, push, approve, merge or post directly. Summarize blockers and checks per PR at the end."
     )

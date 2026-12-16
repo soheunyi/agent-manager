@@ -99,7 +99,7 @@ class RoundPolicyTests(unittest.TestCase):
     def test_plan_and_first_dispatch_warn_at_801_excluding_tests_without_blocking(self):
         with review.ledger() as db:
             self.enroll(db, 1, A, [edit("server/ok.ts", 800), edit("test/ok.test.ts", 120)])
-            self.enroll(db, 2, B, [edit("server/big.ts", 801), edit("test/big.py", 50)])
+            self.enroll(db, 2, B, [edit("server/big.ts", 800), edit("web/src/unit.test.ts", 1), edit("test/big.py", 50)])
 
         out_start, err_start = self.stdout.tell(), self.stderr.tell()
         self.cli("plan")
@@ -181,6 +181,8 @@ class RoundPolicyTests(unittest.TestCase):
 
         brief = self.dispatches[0]["brief"]
         self.assertIn("out-of-scope", brief)
+        self.assertIn("ungraded issue suggestion", brief)
+        self.assertIn("without [P0]-[P3] or blocker/blocking severity tags", brief)
         self.assertIn("unless P0/P1 or introduced by this PR", brief)
         self.assertIn("inspect the entire three-dot diff from its base", brief)
 
@@ -193,17 +195,14 @@ class RoundPolicyTests(unittest.TestCase):
 
         report = (
             "Actionable findings\n\n"
-            "[P1] Reject out-of-scope tokens in auth.ts\n"
-            "- Issue suggestion (out-of-scope): [P2] Pre-existing helper cleanup\n"
-            "- [out-of-scope] [P2] Pre-existing dead branch\n"
-            "- [P2] (out-of-scope) Unrelated style nit\n\n"
-            "## Issue suggestions (out-of-scope)\n"
-            "- [P2] Pre-existing error format\n"
-            "- Blocker: pre-existing typo\n"
+            "## Suggestions\n"
+            "- Issue suggestion (out-of-scope): Pre-existing helper cleanup\n"
+            "- [out-of-scope] Pre-existing dead branch\n\n"
+            "[P1] Real blocker after Suggestions heading\n"
         )
         parsed = review.findings(report)
-        self.assertEqual(list(parsed.values()), [(1, "[P1] Reject out-of-scope tokens in auth.ts")])
-        self.assertEqual(review.finding_index(report), ["[P1] Reject out-of-scope tokens in auth.ts"])
+        self.assertEqual(list(parsed.values()), [(1, "[P1] Real blocker after Suggestions heading")])
+        self.assertEqual(review.finding_index(report), ["[P1] Real blocker after Suggestions heading"])
 
 
 if __name__ == "__main__":

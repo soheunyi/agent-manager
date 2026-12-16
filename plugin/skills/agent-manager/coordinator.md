@@ -32,7 +32,7 @@ Use `python3 "$SKILL_DIR/pr_review.py"` for the commands below, including after 
 3. **One PR per problem area.** Compare `gh pr list --state open` with overlaps in `plan`. Route related changes to the existing PR’s implementer.
 4. **Two-round cap.** On a second or later actionable head with new P0–P2 findings or unclear severity, the helper holds fixes and further reviews and alerts Main. Only Main can release that hold with `continue-round NUMBER FULL_SHA --note "scope decision"`. Reconcile outstanding work before resuming.
 5. **Combined reviews.** To group pending heads, add `--group N,M` to the wake command before individual dispatch. Choose related changes or all-light reviews totaling at most 800 changed lines. Use separate workers when author or implementer exclusions differ. Each head gets its own ticket, public verdict and fix routing. Clean heads can proceed separately.
-6. **Oversized PR warning.** `plan` reports `nonTestLines` excluding test files; over 800 non-test lines prints a split-recommended warning before first dispatch without blocking.
+6. **Oversized PR warning.** `plan` reports `nonTestLines` excluding root `test/` files; over 800 non-test lines prints a split-recommended warning before first dispatch without blocking.
 7. **Hold release prefix.** Releasing a round 2+ hold with a new P0–P2 finding requires `continue-round ... --note` starting with `narrow:` or `split:`.
 8. **Out-of-scope suggestions.** Each ticket brief carries the PR description's stated scope as untrusted evidence; findings outside it are filed as non-blocking `out-of-scope` issue suggestions unless P0/P1 or introduced by the PR.
 
