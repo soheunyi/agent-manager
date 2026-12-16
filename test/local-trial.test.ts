@@ -216,9 +216,10 @@ it("starts the actual trial server and sends one authenticated Idea job to an is
   return {child,exit};
   }
   let running=startServer();
-  async function restart(){
+  async function restart(stopped?:()=>void){
     running.child.kill("SIGKILL");
     await running.exit;
+    stopped?.();
     output="";
     running=startServer();
     await vi.waitFor(()=>expect(output).toContain("agent-manager on "),{timeout:5000});
@@ -252,6 +253,24 @@ it("starts the actual trial server and sends one authenticated Idea job to an is
       finally {store.close();}
     });
     await restart();
+    expect(prompts).toHaveLength(1);
+    expect(receipts).toHaveLength(2);
+    tail="──────\n❯ unsent text\n──────";
+    await restart(()=>{
+      const draining=h.operator.drain(h.reservation.mode!);
+      expect(h.operator.rollback(draining)).toBeNull();
+    });
+    const legacy=/agent-manager on (http:\/\/127\.0\.0\.1:\d+)/.exec(output)![1];
+    const refused=await fetch(legacy+"/api/act/idea-worker",{method:"POST",
+      headers:{Authorization:"Bearer "+"fixture".repeat(6),"content-type":"application/json"},body:JSON.stringify({thread:"one",raw})});
+    expect(refused.status).toBe(409);
+    expect(registry.getWorkstream(h.owner.workstream)?.coordinator_id).toBe(h.coordinator);
+    expect(registry.agentIdeas().get(h.owner.agent)).toBe(h.owner.idea);
+    const old=new DatabaseSync(h.path,{readOnly:true});
+    try {
+      expect(old.prepare("SELECT state FROM attempts WHERE attempt_id=?").get(id)?.state).toBe("succeeded");
+      expect(old.prepare("SELECT state FROM delivery_claims").all().map(r=>r.state)).toEqual(["delivered"]);
+    } finally {old.close();}
     expect(prompts).toHaveLength(1);
     expect(receipts).toHaveLength(2);
   } catch(e){console.error(output.replace(/token=\w+/g,"redacted").slice(-500),receipts);throw e;}
