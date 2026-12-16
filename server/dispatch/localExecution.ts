@@ -1,11 +1,12 @@
 // Internal adapter, disabled until the server supplies verified local authority.
 // Only the prompt carries work. Binding an empty CLI is not an execution receipt.
 import { ExecutionStore, ideaScope, type Attempt, type Json, LOCAL_PROTOCOL, type DeliveryTarget as OwnerFence, type WorkerRef, type Placement, type Task } from "../executionStore.ts";
+import { completion as validateCompletion, type Completion } from "../resultRouting.ts";
 import { DispatchError, type DispatchRequest, type DispatchSlot } from "./decide.ts";
 import { DispatchCoordinator } from "./coordinator.ts";
 import type { DispatchRunInput } from "./placement.ts";
 
-export type Completion = "individual" | "record-only" | { batch: string; size: number };
+export type { Completion } from "../resultRouting.ts";
 export interface LocalAuthority {
   // Derived from the current authenticated binding, including mode and mount state.
   permits(owner: OwnerFence): boolean;
@@ -83,6 +84,8 @@ export class LocalExecution {
     const attempt = this.store.getAttempt(id);
     if (!attempt?.worker?.assignment || !this.owned(owner, attempt) ||
         typeof attempt.result?.result !== "string") denied("unavailable follow-up");
+    if (attempt.worker.assignment.accountKey === "second")
+      denied("secondary sessions do not support reuse");
     return { worker: attempt.worker, result: attempt.result.result };
   }
 
@@ -90,15 +93,13 @@ export class LocalExecution {
     this.authorize(owner);
     if (owner.scope !== ideaScope(input.idea) || !input.label.trim() || !input.brief.trim())
       denied("invalid Idea assignment");
-    if (completion !== "individual" && completion !== "record-only" &&
-        (!completion || typeof completion !== "object")) denied("invalid completion mode");
-    if (typeof completion === "object" && (!completion.batch.trim() ||
-        !Number.isSafeInteger(completion.size) || completion.size < 1)) denied("invalid batch");
+    const mode = validateCompletion({ completion });
+    if (!mode) denied("invalid completion mode");
     // Whitelist fields. Do not persist caller-supplied actor IDs, restore args or hooks.
     const { idea, label, brief, kind = null, model = null, tier = null, tierReason = null, followUp = null } = input;
     if (followUp !== null) this.previous(owner, followUp);
     const request = { idea, label, brief, kind, model, tier, tierReason, followUp };
-    const payload: Json = { request, completion };
+    const payload: Json = { request, completion: mode };
     const task = this.store.submitLocalTask(owner, key, payload);
     if (task.kind === "mismatch") denied("task key unavailable");
     const queued = this.store.queueAttempt({ taskId: task.task.taskId, attemptKey: "initial" });
@@ -131,7 +132,11 @@ export class LocalExecution {
       if (this.store.getAttempt(head.attemptId)?.state !== "queued") denied("attempt left queue");
     };
     check();
-    const slots: DispatchSlot[] = input.slots.map(s => ({ ...s }));
+    // An independently enrolled secondary is fresh-only. These panes count
+    // toward the same cap but must never be offered for restart or reuse.
+    const slots: DispatchSlot[] = input.slots.map(s =>
+      "accountKey" in s && s.accountKey === "second" && s.state !== "stopped"
+        ? { ...s, state: "working", turnEnded: false, idleSince: null } : { ...s });
     for (const a of active) {
       if (!a.worker) continue;
       const slot = slots.find(s => s.agentId === a.worker!.worker && s.sessionId === a.worker!.session);
@@ -184,7 +189,10 @@ export class LocalExecution {
           const worker = start.attempt.worker!;
           try {
             await send(forWorker(attemptId, text));
-            this.store.markRunning({ attemptId, worker });
+            const ack = this.store.markRunning({ attemptId, worker });
+            // An unusually fast completion may have been committed during send.
+            if (ack.kind !== "running" && !(ack.kind === "invalid-state" &&
+                (ack.state === "succeeded" || ack.state === "failed"))) denied("prompt not confirmed");
           } catch (error) {
             this.store.markUnknown({ attemptId, reason: "prompt or acknowledgment uncertain" });
             throw error;

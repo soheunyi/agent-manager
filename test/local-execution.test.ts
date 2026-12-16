@@ -236,8 +236,8 @@ it("accepts only the current report in a warm pane with an older assignment in h
 
 it("pins the account from the first Codex start even after queueing", async () => {
   const h = harness();
-  const codex = { ...h.verified, provider: "codex" as const, accountKey: "second" as const };
-  let placement = { ...codex, accountKey: "second" as "primary" | "second" };
+  const codex = { ...h.verified, provider: "codex" as const, accountKey: "primary" as const };
+  let placement = { ...codex, accountKey: "primary" as "primary" | "second" };
   const local = new LocalExecution(h.db, h.coordinator, { permits: h.permits, verify: async () => placement });
   const input = { workstreamId: "W", now: 11, usage: [{ ...usage[0]!, provider: "codex" as const }], cap: 1 };
   const req = { ...request, kind: "codex" };
@@ -247,10 +247,42 @@ it("pins the account from the first Codex start even after queueing", async () =
   expect(worker.assignment).toMatchObject(codex);
   local.finish(a.attemptId, worker, report(a.attemptId));
   const next = local.submit(owner, "next", { ...req, followUp: a.attemptId });
-  const slot = { ...idle, kind: "codex", accountKey: "second" as const };
+  const slot = { ...idle, kind: "codex", accountKey: "primary" as const };
   await expect(local.dispatchNext({ ...input, slots: [] })).rejects.toThrow("original Codex");
-  placement = { ...codex, accountKey: "primary" };
+  placement = { ...codex, accountKey: "second" };
   await expect(local.dispatchNext({ ...input, slots: [slot] })).rejects.toThrow("changed Codex");
   expect(h.db.getAttempt(next.attemptId)?.state).toBe("queued");
+  expect(h.prompt).toHaveBeenCalledTimes(1);
+});
+
+it("never reuses a secondary session and counts it until confirmed stopped", async () => {
+  const h = harness();
+  const verified = { ...h.verified, provider: "codex" as const, accountKey: "second" as const };
+  const local = new LocalExecution(h.db, h.coordinator, { permits: h.permits, verify: async () => verified });
+  const req = { ...request, kind: "codex" };
+  const a = local.submit(owner, "a", req);
+  await local.dispatchNext({ workstreamId: "W", now: 1, cap: 1, slots: [],
+    usage: [{ ...usage[0]!, provider: "codex" as const }] });
+  const worker = h.db.getAttempt(a.attemptId)!.worker!;
+  expect(worker.assignment).toMatchObject(verified);
+  local.finish(a.attemptId, worker, report(a.attemptId));
+  expect(() => local.submit(owner, "b", { ...req, followUp: a.attemptId })).toThrow("secondary sessions");
+  expect(h.db.openAttempts("W")).toHaveLength(0);
+  h.submit("c");
+  const secondary = { ...idle, kind: "codex", accountKey: "second" };
+  await expect(h.dispatch([secondary])).rejects.toMatchObject({ code: "local_deferred" });
+  expect(h.prompt).toHaveBeenCalledTimes(1);
+  expect(h.startInPane).toHaveBeenCalledTimes(1);
+});
+
+it("never reports an uncertain execution as running after late prompt acknowledgment", async () => {
+  const h = harness();
+  const { attemptId } = h.submit("a");
+  h.prompt.mockImplementationOnce(async () => {
+    h.db.markUnknown({ attemptId, reason: "identity lost" });
+  });
+  await expect(h.dispatch()).rejects.toThrow("prompt not confirmed");
+  expect(h.db.getAttempt(attemptId)?.state).toBe("unknown");
+  expect(await h.dispatch()).toBeNull();
   expect(h.prompt).toHaveBeenCalledTimes(1);
 });
