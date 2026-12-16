@@ -79,3 +79,16 @@ it.each([["p","other"],["q","original"]])("refuses a live alias %s %s",(pane,ses
   registry.reconcile([herdrView(pane,"codex",session)],55,true);
   expect(()=>op.stage(target,0,42)).toThrow(/identity/);
 });
+
+it.each([["p","other"],["q","original"]])("blocks a live alias appearing after stage %s %s",(pane,session)=>{
+  const {target,owner,op}=setup();
+  const staged=op.stage(target,0,42);
+  registry.reconcile([herdrView(pane,"codex",session)],55,true);
+  expect(()=>op.activate(staged,[owner],42)).toThrow(/identity/);
+  expect(inspectStoppedMode().mode).toEqual(staged);
+});
+it.each([0,-1,1.5])("rejects an invalid exit timestamp %s even if recorded",at=>{
+  const {ended,target,op}=setup();
+  ended(at);
+  expect(()=>op.stage(target,0,at)).toThrow(/identity/);
+});
