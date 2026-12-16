@@ -32,8 +32,10 @@ function fresh(usage: ProviderUsage, now: number): boolean {
 
 // One inventory per local consumer. Concurrent cold reads share a single
 // sign-in check per account. A later session reading can recover independently.
-export function createAccountInventory(home = homedir()) {
-  const checks = new Map<AccountKey, Promise<ProbeResult>>();
+export function createAccountInventory(home = homedir(), { renew = false } = {}) {
+  // One-shot reports retain their original probe. A long-running scheduler
+  // shares in-flight reads, then renews expired readings or failed checks.
+  const checks = new Map<AccountKey, { result: Promise<ProbeResult>; expires: number }>();
   async function read(accountKey: AccountKey, probeMissing: boolean): Promise<AccountReport> {
     const dir = accountHome(home, accountKey);
     const id = directoryId(dir);
@@ -49,11 +51,14 @@ export function createAccountInventory(home = homedir()) {
     }
     if (!probeMissing) return { accountKey, status: local.stale ? "stale" : "unknown" };
     let check = checks.get(accountKey);
-    if (!check) {
-      check = probeQuota(dir).catch(() => ({ status: "unknown" as const }));
+    if (!check || (renew && now > check.expires)) {
+      const result = probeQuota(dir).catch(() => ({ status: "unknown" as const }));
+      check = { result, expires: Infinity };
       checks.set(accountKey, check);
     }
-    const result = await check;
+    const result = await check.result;
+    check.expires = result.status === "measured" && result.usage.updatedAt !== null
+      ? result.usage.updatedAt + USAGE_STALE_MS : -Infinity;
     if (result.status !== "measured") return { accountKey, status: result.status };
     const at = Date.now();
     if (!fresh(result.usage, at)) return { accountKey, status: "stale" };

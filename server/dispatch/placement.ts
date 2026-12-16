@@ -1,3 +1,4 @@
+import type { WorkerLaunch, FreshQuota } from "../codexWorkerAccounts/fresh.ts";
 // Executor interface, workers tab grid placement, restart naming.
 
 import type { ProviderUsage } from "../../shared/types.ts";
@@ -25,7 +26,8 @@ export interface HerdrTabOps {
     cwd: string | null,
     focus: boolean,
     socketPath?: string,
-  ) => Promise<{ tab: { tab_id: string }; root_pane: { pane_id: string } }>;
+    env?: Record<string, string>,
+  ) => Promise<{ tab: { tab_id: string }; root_pane: { pane_id: string; terminal_id?: string } }>;
   listPanes: (
     workspaceId: string | null,
     socketPath?: string,
@@ -36,7 +38,8 @@ export interface HerdrTabOps {
     direction: "right" | "down",
     focus: boolean,
     socketPath?: string,
-  ) => Promise<{ pane_id: string }>;
+    env?: Record<string, string>,
+  ) => Promise<{ pane_id: string; terminal_id?: string }>;
   /** Optional: without it (and resizePane) a full workers tab grows by splitting its last pane to the right. */
   paneLayout?: (paneId: string, socketPath?: string) => Promise<HerdrPaneLayout>;
   resizePane?: (
@@ -96,14 +99,15 @@ async function splitWorkersTabGrid(
   tabPanes: { pane_id: string }[],
   cwd: string | null,
   socketPath: string | undefined,
-): Promise<{ pane_id: string }> {
+  env: [] | [Record<string,string>],
+): Promise<{ pane_id: string; terminal_id?: string }> {
   const anchor = tabPanes[tabPanes.length - 1]!;
   if (!herdr.paneLayout || !herdr.resizePane) {
-    return herdr.splitTargetPane(anchor.pane_id, cwd, "right", false, socketPath);
+    return herdr.splitTargetPane(anchor.pane_id, cwd, "right", false, socketPath, ...env);
   }
   const plan = planWorkerGridSplit(await herdr.paneLayout(anchor.pane_id, socketPath));
-  if (!plan) return herdr.splitTargetPane(anchor.pane_id, cwd, "right", false, socketPath);
-  const split = await herdr.splitTargetPane(plan.paneId, cwd, plan.direction, false, socketPath);
+  if (!plan) return herdr.splitTargetPane(anchor.pane_id, cwd, "right", false, socketPath, ...env);
+  const split = await herdr.splitTargetPane(plan.paneId, cwd, plan.direction, false, socketPath, ...env);
   if (plan.leftColumnToThird) {
     try {
       const after = await herdr.paneLayout(split.pane_id, socketPath);
@@ -121,6 +125,7 @@ async function splitWorkersTabGrid(
 }
 
 export interface SplitWorkersTabInput {
+  launch?: WorkerLaunch;
   excluded?: ReadonlySet<string>;
   workspaceId?: string | null;
   workspaceName?: string | null;
@@ -138,7 +143,8 @@ export interface SplitWorkersTabInput {
 export async function splitWorkerPaneInTab(
   herdr: HerdrTabOps,
   input: SplitWorkersTabInput,
-): Promise<{ paneId: string; tabId: string; workspaceId: string; createdTab: boolean }> {
+): Promise<{ paneId: string; tabId: string; workspaceId: string; createdTab: boolean; createdShell?: { pane_id: string; terminal_id?: string } }> {
+  const env: [] | [Record<string,string>] = input.launch ? [{ CODEX_HOME: input.launch.home }] : [];
   const tabLabel = input.tabLabel ?? WORKERS_TAB_LABEL;
   const cwd = input.cwd ?? null;
   const claimed = input.claimedPanes;
@@ -159,31 +165,33 @@ export async function splitWorkerPaneInTab(
   const workersTab = tabs.find((t) => t.workspace_id === workspaceId && t.label === tabLabel);
 
   if (!workersTab) {
-    const created = await herdr.createTab(workspaceId, tabLabel, cwd, false, input.socketPath);
+    const created = await herdr.createTab(workspaceId, tabLabel, cwd, false, input.socketPath, ...env);
     claimed?.add(created.root_pane.pane_id);
-    return { paneId: created.root_pane.pane_id, tabId: created.tab.tab_id, workspaceId, createdTab: true };
+    return { ...(input.launch && { createdShell: created.root_pane }), paneId: created.root_pane.pane_id, tabId: created.tab.tab_id, workspaceId, createdTab: true };
   }
 
   const panes = await herdr.listPanes(workspaceId, input.socketPath);
   const tabPanes = panes.filter((p) => p.tab_id === workersTab.tab_id);
-  const freePane = tabPanes.find((p) => !p.agent && !claimed?.has(p.pane_id) && !input.excluded?.has(p.pane_id));
+  const freePane = !input.launch && tabPanes.find((p) => !p.agent && !claimed?.has(p.pane_id) && !input.excluded?.has(p.pane_id));
   if (freePane) {
     claimed?.add(freePane.pane_id);
     return { paneId: freePane.pane_id, tabId: workersTab.tab_id, workspaceId, createdTab: false };
   }
 
   if (tabPanes.length > 0) {
-    const split = await splitWorkersTabGrid(herdr, tabPanes, cwd, input.socketPath);
+    const split = await splitWorkersTabGrid(herdr, tabPanes, cwd, input.socketPath, env);
     claimed?.add(split.pane_id);
-    return { paneId: split.pane_id, tabId: workersTab.tab_id, workspaceId, createdTab: false };
+    return { ...(input.launch && { createdShell: split }), paneId: split.pane_id, tabId: workersTab.tab_id, workspaceId, createdTab: false };
   }
 
-  const created = await herdr.createTab(workspaceId, tabLabel, cwd, false, input.socketPath);
+  const created = await herdr.createTab(workspaceId, tabLabel, cwd, false, input.socketPath, ...env);
   claimed?.add(created.root_pane.pane_id);
-  return { paneId: created.root_pane.pane_id, tabId: created.tab.tab_id, workspaceId, createdTab: true };
+  return { ...(input.launch && { createdShell: created.root_pane }), paneId: created.root_pane.pane_id, tabId: created.tab.tab_id, workspaceId, createdTab: true };
 }
 
 export interface SplitWorkerPaneInput {
+  attemptId?: string;
+  launch?: WorkerLaunch;
   excluded?: ReadonlySet<string>;
   workstreamId: string;
   workspaceId?: string | null;
@@ -193,6 +201,7 @@ export interface SplitWorkerPaneInput {
 }
 
 export interface StartInPaneInput {
+  launch?: WorkerLaunch;
   onUnusedShell?: () => void;
   paneId: string;
   name: string;
@@ -345,6 +354,8 @@ export function workerNameForLabel(label: string, paneId: string): string {
 
 /** Server-only hooks. Never copied out of a request or into the volatile queue. */
 export interface LocalStart {
+  attemptId?: string;
+  quota?: Awaited<ReturnType<FreshQuota>>;
   bind?(agent: string): void;
   excluded: ReadonlySet<string>;
   check(): void;
@@ -399,6 +410,8 @@ export interface DrainResult {
 }
 
 export interface SlotReservation {
+  attemptId?: string;
+  accountKey?: WorkerLaunch["key"];
   pane: string;
   workstreamId: string;
   /**

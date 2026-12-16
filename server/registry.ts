@@ -1,6 +1,7 @@
 // Registry: the manager's own record of agents, roles and declared parents (SQLite).
 // herdr and the apps do not store roles, and herdr stores no parent links, so this is the source of truth.
 
+import type { AccountKey } from "./codexWorkerAccounts/accounts.ts";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -331,6 +332,11 @@ export class Registry {
       create table if not exists dispatch_profiles (
         agent_id text primary key,
         args text not null
+      );
+      create table if not exists codex_worker_accounts (
+        agent_id text primary key,
+        session_id text not null unique,
+        account_key text not null check(account_key in ('primary', 'second'))
       );
       create index if not exists dispatch_workers_ws on dispatch_workers(workstream_id, closed_at);
     `);
@@ -1864,6 +1870,44 @@ export class Registry {
       )
       .run(agentId, workstreamId, cleanTask, cleanLabel, now, now);
     return this.db.prepare("select * from dispatch_workers where agent_id = ?").get(agentId) as unknown as DispatchWorkerRow;
+  }
+
+  // A local session belongs to exactly one Codex home. Keep old bindings
+  // through exits so a restart cannot silently transfer a conversation.
+  codexWorkerAccount(agentId: string, sessionId: string): AccountKey | null {
+    const row = this.db.prepare(
+      "select account_key from codex_worker_accounts where agent_id = ? and session_id = ?"
+    ).get(agentId, sessionId);
+    return row?.account_key === "primary" || row?.account_key === "second" ? row.account_key : null;
+  }
+
+  secondaryWorkerPanes(): string[] {
+    return this.db.prepare(
+      "select distinct a.pane_id from agents a join codex_worker_accounts c on a.id = c.agent_id " +
+      "where c.account_key = 'second' and a.pane_id is not null"
+    ).all().map(row => String(row.pane_id));
+  }
+
+  // Retain the worker/session binding. A retired pane address is not a
+  // permanent identifier and must not exclude a different shell after restart.
+  forgetSecondaryPane(pane: string): void {
+    requireLocalRegistry(this.db);
+    this.db.prepare(
+      "update agents set pane_id = null where source = 'herdr' and ended_at is not null and pane_id = ? " +
+      "and exists (select 1 from codex_worker_accounts c where c.agent_id = agents.id " +
+      "and c.account_key = 'second')"
+    ).run(pane);
+  }
+
+  bindCodexWorker(agentId: string, sessionId: string, pane: string, key: AccountKey): void {
+    const result = this.db.prepare(
+      "insert into codex_worker_accounts(agent_id, session_id, account_key) " +
+      "select id, agent_session, ? from agents where id = ? and pane_id = ? and agent_session = ? " +
+      "and source = 'herdr' and product = 'codex' and session_unknown = 0 and ended_at is null " +
+      "on conflict(agent_id) do update set account_key = excluded.account_key " +
+      "where session_id = excluded.session_id and account_key = excluded.account_key"
+    ).run(key, agentId, pane, sessionId);
+    if (!result.changes) throw new RegistryError(409, "Codex worker account or session changed");
   }
 
   /** Only server-generated model, effort, and mode arguments belong here, never a resume selector. */

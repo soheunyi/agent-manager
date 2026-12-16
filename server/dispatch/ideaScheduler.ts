@@ -1,3 +1,4 @@
+import type { FreshQuota } from "../codexWorkerAccounts/fresh.ts";
 import type { Snapshot, AgentView } from "../../shared/types.ts";
 import type { WorkerEvent } from "../health.ts";
 import type { HerdrAgent } from "../herdr.ts";
@@ -41,11 +42,12 @@ export class IdeaScheduler {
   private readonly store: ExecutionStore;
   private readonly registry: Registry;
   private readonly runtime: DispatchRuntime;
+  private readonly dual: boolean;
   private readonly policy: PoolAuthority;
   private readonly draining = new Map<string, Promise<number>>();
   private readonly dirty = new Set<string>();
 
-  constructor(store: ExecutionStore, registry: Registry, runtime: DispatchRuntime, policy: PoolAuthority) {
+  constructor(store: ExecutionStore, registry: Registry, runtime: DispatchRuntime, policy: PoolAuthority, quota?: FreshQuota) {
     if (!policy.machine.trim() || runtime.sharedPool) throw new Error("Not an isolated local pool");
     initializeDispatchBindings(registry);
     const db = registry.getDatabase();
@@ -55,6 +57,7 @@ export class IdeaScheduler {
     this.registry = registry;
     this.runtime = runtime;
     this.policy = policy;
+    this.dual = !!quota;
     this.local = new LocalExecution(store, runtime.coordinator, {
       permits: owner => policy.enabled(owner.workstream) && policy.permits(owner),
       verify: async (owner, agent, session, pane, phase) => {
@@ -67,7 +70,13 @@ export class IdeaScheduler {
           return null;
         return placement;
       },
-    }, (agent,attempt,generation) => { bind.run(agent,attempt,generation); });
+    }, (agent,attempt,generation) => { bind.run(agent,attempt,generation); }, quota);
+  }
+
+  private account(id: string, session: string) {
+    const key = this.policy.account(id, session);
+    if (!this.dual) return key === "primary" ? key : null;
+    return key && this.registry.codexWorkerAccount(id, session) === key ? key : null;
   }
 
   // A Codex daemon can echo another pane's ID. Accept only positively
@@ -112,8 +121,8 @@ export class IdeaScheduler {
         reg.agentIdeas().get(id) !== assigned || reg.workstreamOf(id) !== null) return null;
     if (!this.unique(pane,session,provider,initial.map(herdrAgentToView)) ||
         !this.unique(pane,session,provider,live.map(herdrAgentToView))) return null;
-    const accountKey = provider === "codex" ? this.policy.account(id, session) : null;
-    if (provider === "codex" && accountKey !== "primary") return null;
+    const accountKey = provider === "codex" ? this.account(id, session) : null;
+    if (provider === "codex" && !accountKey) return null;
     return { machine: this.policy.machine, provider, accountKey, pane };
   }
 
@@ -178,8 +187,8 @@ export class IdeaScheduler {
         !this.unique(placement.pane,w.session,placement.provider,views) ||
         this.store.latestAssignment(w.worker)?.attemptId !== attempt.attemptId || agent.stopped || agent.sessionUnknown || agent.session?.id !== w.session ||
         normalizeWorkerKind(agent.kind) !== placement.provider || livePaneOf(agent) !== placement.pane ||
-        (placement.provider === "codex" && (placement.accountKey !== "primary" ||
-          this.policy.account(w.worker, w.session) !== placement.accountKey))) return false;
+        (placement.provider === "codex" && (!placement.accountKey ||
+          this.account(w.worker, w.session) !== placement.accountKey))) return false;
     const task = this.store.getTask(attempt.taskId);
     return task?.workstream === ws && task.scope === "idea:" + agent.ideaId &&
       this.registry.agentIdeas().get(w.worker) === agent.ideaId &&
@@ -213,7 +222,14 @@ export class IdeaScheduler {
         this.unique(pin.pane,worker.session,pin.provider,rows.map(herdrAgentToView)),
       record: (tail: string | null) => {
         if (this.store.latestAssignment(worker.worker)?.attemptId !== a.attemptId) return;
-        this.local.finish(a.attemptId,worker,verified && this.match(ws,a,s.agents) ? tail : null);
+        const current = verified && this.match(ws,a,s.agents);
+        this.local.finish(a.attemptId,worker,current ? tail : null);
+        if (current && pin.accountKey === "second") {
+          // No warm reuse, even if shutdown fails. The reservation outlives result capture.
+          void this.runtime.retireSecond(pin.pane, worker.worker, worker.session, () =>
+            this.store.latestAssignment(worker.worker)?.attemptId === a.attemptId && this.match(ws,a,s.agents))
+            .catch(() => console.error("Secondary Codex worker exit unconfirmed. Keeping its slot occupied."));
+        }
       },
     };
   }

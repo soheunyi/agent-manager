@@ -29,6 +29,7 @@ import type {
 import type { TimelineResponse } from "../shared/timeline.ts";
 import {
   createTab,
+  herdrRequest,
   createWorkspace,
   createWorkspacePane,
   DEFAULT_SOCKET,
@@ -266,11 +267,12 @@ const dispatchRuntime = createDispatchRuntime({
     listWorkspaces: (sock) => listWorkspaces(sock ?? HERDR_SOCKET),
     createWorkspace: (cwd, label, focus, sock) => createWorkspace(cwd, label, focus, sock ?? HERDR_SOCKET),
     listTabs: (wsId, sock) => listTabs(wsId, sock ?? HERDR_SOCKET),
-    createTab: (wsId, label, cwd, focus, sock) => createTab(wsId, label, cwd, focus, sock ?? HERDR_SOCKET),
+    createTab: (wsId, label, cwd, focus, sock, env) => createTab(wsId, label, cwd, focus, sock ?? HERDR_SOCKET, env),
     listPanes: (wsId, sock) => listPanes(wsId, sock ?? HERDR_SOCKET),
-    splitTargetPane: (paneId, cwd, dir, focus, sock) => splitTargetPane(paneId, cwd, dir, focus, sock ?? HERDR_SOCKET),
+    splitTargetPane: (paneId, cwd, dir, focus, sock, env) => splitTargetPane(paneId, cwd, dir, focus, sock ?? HERDR_SOCKET, env),
     paneLayout: (paneId, sock) => paneLayout(paneId, sock ?? HERDR_SOCKET),
     resizePane: (paneId, dir, amount, sock) => resizePane(paneId, dir, amount, sock ?? HERDR_SOCKET),
+    closeRetiredShell: (pane, sock) => herdrRequest<void>("pane.close", { pane_id: pane }, sock ?? HERDR_SOCKET),
     getPane: (paneId, sock, timeout) => getPane(paneId, sock ?? HERDR_SOCKET, timeout),
     getAgent: (target, sock, timeout) => getAgent(target, sock ?? HERDR_SOCKET, timeout),
     getPaneProcessInfo: (paneId, sock, timeout) => getPaneProcessInfo(paneId, sock ?? HERDR_SOCKET, timeout),

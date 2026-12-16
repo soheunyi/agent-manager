@@ -139,7 +139,7 @@ export class DispatchCoordinator {
   ): Promise<void> {
     const uncertain: SlotReservation[] = [];
     for (const res of this.workstreamReservations.get(wsId)?.values() ?? []) {
-      if (res.restorePhase === "unassigned") {
+      if (res.accountKey === "second" || res.restorePhase === "unassigned") {
         uncertain.push(res);
       } else if (res.restorePhase === "assigned") {
         if (!rows.some(row => row.agent_id === res.agentId)) this.release(wsId, res.pane);
@@ -183,7 +183,7 @@ export class DispatchCoordinator {
       const snap = res.restorePhase === "assigned"
         ? freshSlots.find(s => s.pane === pane && s.agentId === res.agentId)
         : slotForPane(freshSlots, pane);
-      if (res.restorePhase === "unassigned" || (res.restorePhase === "assigned" && snap?.state === "stopped")) {
+      if (res.accountKey === "second" || res.restorePhase === "unassigned" || (res.restorePhase === "assigned" && snap?.state === "stopped")) {
         // A restore can resurrect the same row in the same pane. Its pre-launch stopped
         // snapshot can recur during this drain. Only fresh inventory proves that it exited.
         overlaid.set(pane, this.reservationAsSlot(res, snap ?? null));
@@ -395,6 +395,9 @@ export class DispatchCoordinator {
     }
     args.push(...profileArgs);
 
+    const launch = decision.kind === "codex" && decision.action === "new-slot" && !restore && !ctx.request.followUp
+      ? await ctx.local?.quota?.launch(ctx.cwd ?? null, decision.model) : undefined;
+    if (launch) ctx.local?.check();
     let paneId: string;
     let replaceExisting: boolean;
     let isNewSlot: boolean;
@@ -402,6 +405,7 @@ export class DispatchCoordinator {
     let onUnusedShell: (() => void) | undefined;
     if (decision.action === "new-slot") {
       const created = await this.executor.splitWorkerPane({
+        ...(launch && { launch, attemptId: ctx.local?.attemptId }),
         workstreamId: ctx.workstreamId,
         workspaceId: ctx.workspaceId ?? null,
         workspaceName: ctx.workspaceName ?? null,
@@ -453,6 +457,7 @@ export class DispatchCoordinator {
       ctx.local?.check();
       starting = true;
       started = await this.executor.startInPane({
+        ...(launch && { launch }),
         paneId,
         name: workerNameForLabel(ctx.request.label, paneId),
         kind: decision.kind,
@@ -468,6 +473,7 @@ export class DispatchCoordinator {
         provenance: "dispatch",
       });
 
+      if (launch && started?.sessionId !== launch.session) throw Error("Codex launch binding changed");
       ctx.local?.check();
       const assign = () => this.executor.assign({
         paneId,
@@ -511,6 +517,7 @@ export class DispatchCoordinator {
       // Split already created a pane or startInPane already disrupted the existing pane:
       // hold a conservative reservation so concurrent/subsequent calls neither reuse it nor exceed cap.
       this.recordReservation({
+        ...(launch && { accountKey: launch.key, attemptId: ctx.local?.attemptId }),
         pane: paneId,
         workstreamId: ctx.workstreamId,
         status: "failed_occupied",
@@ -524,7 +531,7 @@ export class DispatchCoordinator {
         label: ctx.request.label,
         idea: ctx.request.idea,
         agentId: started?.agentId ?? null,
-        sessionId: started?.sessionId ?? restore?.sessionId ?? null,
+        sessionId: started?.sessionId ?? launch?.session ?? restore?.sessionId ?? null,
         reservedAt,
         isNewSlot,
         observedInSnapshot: !restore && Boolean(raw),
@@ -535,6 +542,7 @@ export class DispatchCoordinator {
     }
 
     this.recordReservation({
+      ...(launch && { accountKey: launch.key, attemptId: ctx.local?.attemptId }),
       pane: paneId,
       workstreamId: ctx.workstreamId,
       status: "busy",
@@ -705,7 +713,8 @@ export class DispatchCoordinator {
           const input = await load();
           if (!input) return null;
           if (!input.local || input.workstreamId !== ws) throw Error("Invalid local dispatch");
-          return await this.dispatchUnlocked(input);
+          try { return await this.dispatchUnlocked(input); }
+          finally { input.local.quota?.release(); }
         } catch (error) {
           if (!skip?.(error)) throw error;
         }

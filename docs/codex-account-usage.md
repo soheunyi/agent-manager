@@ -15,3 +15,13 @@ A measured result includes the source, timestamp, windows and percentage remaini
 Only `--probe-missing` allows a private CLI app-server to check an existing home that lacks a fresh valid reading. It requests limits only after confirming a ChatGPT login. A signed-out account returns `signed-out`. An unavailable or inconclusive check returns `unknown`. Concurrent checks share one attempt per account per inventory instance. A later local session can provide fresh evidence. Running the command again creates a new inventory.
 
 The report omits identity, credentials, home paths and raw diagnostics. It does not start a model turn, route workers, change the desktop quota display or enable a second account in the running service.
+
+## Fresh local background workers
+
+An isolated local host can pass `freshCodexQuota()` as the fifth argument to `IdeaScheduler` and use `registry.codexWorkerAccount(agent, session)` for the pool authority's account lookup. Construct the quota reader once for that host. It renews expired probes and retries failed probes on the next decision. Without a local project directory, explicit Codex jobs wait and other jobs can use available providers without probing Codex. The ordinary four-argument scheduler retains its primary-only check. No host enables the new option here.
+
+Only a fresh local job can select the second home. Dispatch compares the two readings independently with the existing usage score and floor, breaking ties by load and then preferring primary. A queued job gets a new decision when capacity becomes available. Both accounts consume the same pool slots. Neither the provider name nor the chat and coordinator launch paths change.
+
+Before sending a brief, the host creates an empty named thread under the selected home and opens that exact ID in a new shell with the same `CODEX_HOME`. The registry stores only the verified worker ID, session ID and account key. Local admission records the assignment and rechecks it before input. A missing or conflicting identity cannot authorize a prompt. Existing registry rows receive no default account.
+
+After capture, a secondary worker exits to its shell. Its slot stays occupied until Herdr confirms the pane is gone or shows an idle shell without an agent. The server closes only its own unfocused bare shell for that job after confirming exit and rechecking pane and terminal identity. Any remaining shell is excluded from ordinary worker reuse. An unsuccessful exit requires reconciliation. Secondary continuations remain unavailable.
