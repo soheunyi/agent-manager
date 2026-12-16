@@ -72,7 +72,7 @@ export async function loadClaudeReport(cwd:string, session:string, id:string) {
           (Array.isArray(content) && content.length && content.every(block=>block.type==="tool_result")))) continue;
       answer=null;
       if (event.type==="user") {
-        requested=(!event.origin || event.origin.kind==="human") && typeof content==="string" &&
+        requested=event.origin?.kind==="human" && typeof content==="string" &&
           !content.trimStart().startsWith("<task-notification>") && content.includes("First line AM-RESULT "+id+" followed by");
       } else if (requested && event.message.stop_reason==="end_turn" && Array.isArray(content) &&
           content.length===1 && content[0].type==="text" && typeof content[0].text==="string") {

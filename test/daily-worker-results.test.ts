@@ -23,7 +23,7 @@ it("recovers only the final completed text of this Claude CLI session and attemp
   const path=join(dir,session+".jsonl");
   const event=(role:string,content:unknown,stop_reason?:string)=>({type:role,sessionId:session,cwd,entrypoint:"cli",
     isSidechain:false,userType:"external",message:{role,content,stop_reason}});
-  const ask=event("user","First line AM-RESULT "+id+" followed by a space");
+  const ask={...event("user","First line AM-RESULT "+id+" followed by a space"),origin:{kind:"human"}};
   const answer=event("assistant",[{type:"text",text:"AM-RESULT "+id+" OK\ncomplete response\nAM-END"}],"end_turn");
   const check=(...rows:unknown[])=>{
     writeFileSync(path,rows.map(row=>JSON.stringify(row)).join("\n")+"\n");
@@ -51,6 +51,7 @@ it("recovers only the final completed text of this Claude CLI session and attemp
   const bg={kind:"task-notification"};
   expect(await check({...ask,origin:{kind:"human"}},{...notice,origin:bg},answer)).toMatchObject({status:"succeeded"});
   expect(await check({...ask,origin:bg},answer)).toBeNull();
+  expect(await check({...ask,origin:undefined},answer)).toBeNull();
   vi.stubEnv("CLAUDE_CONFIG_DIR",join(home,"other"));
   await expect(check(ask,answer)).rejects.toThrow();
   vi.stubEnv("CLAUDE_CONFIG_DIR",undefined);
