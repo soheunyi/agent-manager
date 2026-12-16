@@ -1,9 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { readdirSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
-import { createRelaySnapshot, receiveRelaySnapshot } from "../scripts/hub-relay-snapshot.ts";
+import { previewRelaySnapshot, createRelaySnapshot, receiveRelaySnapshot } from "../scripts/hub-relay-snapshot.ts";
 
 function fixture(use: (root: string, git: (...args: string[]) => string) => void) {
   const root = mkdtempSync(join(tmpdir(), "am-relay-fixture-"));
@@ -129,5 +129,106 @@ it("receives the reported revision into a new detached checkout after a private 
     } finally {
       rmSync(receiverRoot, { recursive: true, force: true });
     }
+  });
+});
+
+it("previews the working files in a temporary index without changing refs, objects or the staged version", () => {
+  fixture((root, git) => {
+    const file = join(root, "existing.txt");
+    writeFileSync(file, "staged\n");
+    git("add", "existing.txt");
+    writeFileSync(file, "working version\n");
+    rmSync(join(root, "delete.txt"));
+    writeFileSync(join(root, ".env"), "excluded\n");
+    writeFileSync(join(root, "ignored.txt"), "ignored\n");
+    git("add", "-f", "ignored.txt");
+    writeFileSync(join(root, "ignored.txt"), "working only\n");
+    writeFileSync(join(root, "new\nfile"), "new\n");
+    writeFileSync(join(root, "large"), "");
+    truncateSync(join(root, "large"), 50_000_001);
+    git("config", "core.splitIndex", "true");
+    const inventory = () => ({
+      refs: git("show-ref"),
+      objects: git("cat-file", "--batch-all-objects", "--batch-check=%(objectname)"),
+      index: readFileSync(join(root, ".git/index")),
+      entries: readdirSync(join(root, ".git")).sort(),
+    });
+    const before = inventory();
+    const preview = previewRelaySnapshot(root);
+    expect(preview).toEqual({
+      checkOnly: true, base: git("rev-parse", "HEAD"), branch: "codex/fixture", previewId: expect.stringMatching(/^[a-f0-9]{64}$/),
+      included: [
+        { path: "delete.txt", change: "delete" },
+        { path: "existing.txt", change: "update" },
+        { path: "ignored.txt", change: "add" },
+        { path: "new\nfile", change: "add" },
+      ],
+      skipped: [{ path: ".env", reason: "private path" }, { path: "large", reason: "new file exceeds 50 MB" }],
+    });
+    expect(previewRelaySnapshot(root)).toEqual(preview);
+    expect(inventory()).toEqual(before);
+    const result = createRelaySnapshot(root, preview.previewId);
+    expect(result.changed).toEqual(preview.included.map(c => c.path));
+    expect(result.skipped).toEqual(preview.skipped);
+    expect(git("show", result.revision + ":existing.txt")).toBe("working version");
+    expect(git("show", ":existing.txt")).toBe("staged");
+  });
+});
+
+it("refuses stale handoffs before writing blobs, including a new file, same path edit or detached branch", () => {
+  fixture((root, git) => {
+    const run = (...args: string[]) => JSON.parse(execFileSync(process.execPath, [
+      join(process.cwd(), "scripts/hub-relay-snapshot.ts"), ...args,
+    ], { encoding: "utf8", stdio: "pipe", input: JSON.stringify({ task: "t", done: "d", next: "n" }) }));
+    const read = () => run("--preview", root);
+    const handoff = (id: string) => run("--handoff", root, "--expect-preview", id);
+    const before = git("count-objects");
+    const clean = read();
+    writeFileSync(join(root, "other-work"), "first\n");
+    expect(() => handoff(clean.previewId)).toThrow(/preview changed/);
+    const first = read();
+    writeFileSync(join(root, "other-work"), "replacement\n");
+    expect(() => handoff(first.previewId)).toThrow(/preview changed/);
+    expect(git("count-objects")).toBe(before);
+    const current = read();
+    git("switch", "--detach");
+    expect(() => handoff(current.previewId)).toThrow(/preview changed/);
+    const detached = read();
+    expect(detached.branch).toBeNull();
+    const confirmed = handoff(detached.previewId);
+    expect(confirmed.changed).toEqual(["other-work"]);
+    expect(confirmed).not.toHaveProperty("previewId");
+    expect(confirmed.checkpointSha256).toMatch(/^[0-9a-f]{64}$/);
+  });
+}, 20000);
+
+it("does not invoke post-index-change or configured clean drivers during preview", () => {
+  fixture((root, git) => {
+    const marker = join(root, "side-effect");
+    const hook = join(root, ".git/hooks/post-index-change");
+    writeFileSync(hook, "#!/bin/sh\ntouch side-effect\n", { mode: 0o700 });
+    expect(previewRelaySnapshot(root).included).toHaveLength(0);
+    expect(existsSync(marker)).toBe(false);
+    git("config", "filter.demo.clean", "touch side-effect && cat");
+    writeFileSync(join(root, ".gitattributes"), "existing.txt filter=demo\n");
+    writeFileSync(join(root, "existing.txt"), "changed\n");
+    expect(() => previewRelaySnapshot(root)).toThrow(/Git filter/);
+    expect(existsSync(marker)).toBe(false);
+  });
+});
+
+it("refuses a nested directory, a Git link and a temporary index under the project", () => {
+  fixture((root, git) => {
+    const nested = join(root, "nested");
+    mkdirSync(nested);
+    expect(() => previewRelaySnapshot(nested)).toThrow(/exact checkout root/);
+    const cmd = join(process.cwd(), "scripts/hub-relay-snapshot.ts");
+    expect(() => execFileSync(process.execPath, [cmd, "--preview", root], {
+      env: { ...process.env, TMPDIR: nested, TMP: nested, TEMP: nested }, stdio: "pipe",
+    })).toThrow(/temporary directory outside/);
+    expect(readdirSync(nested)).toEqual([]);
+    git("update-index", "--add", "--cacheinfo", "160000", git("rev-parse", "HEAD"), "sub");
+    git("commit", "-m", "Submodule");
+    expect(() => previewRelaySnapshot(root)).toThrow(/submodules/);
   });
 });

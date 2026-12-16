@@ -9,6 +9,8 @@ Use only commands in this skill and the guide for your role (§5). Keep the toke
 
 Route other roles’ work through the coordinator. Tell the user where it belongs in one sentence and continue your role unless the user explicitly requests the work here.
 
+When the user mentions leaving with work in progress or closing the laptop, use the companion `relay` skill for a read-only preview. Transfer only the task they ask to continue. A status question, travel mention or disconnect alone authorizes no move.
+
 ## 1. Set the variables
 
 Run once per shell.
