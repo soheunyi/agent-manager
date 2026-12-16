@@ -57,9 +57,11 @@ export async function loadClaudeReport(cwd:string, session:string, id:string) {
       if (event.sessionId!==session || event.cwd!==cwd || event.entrypoint!=="cli" ||
           event.isSidechain!==false || event.userType!=="external" || event.message?.role!==event.type) return null;
       const content=event.message.content;
+      // Skill text, hook feedback and tool results do not start a new request.
+      if (event.type==="user" && (event.isMeta===true ||
+          (Array.isArray(content) && content.length && content.every(block=>block.type==="tool_result")))) continue;
       answer=null;
       if (event.type==="user") {
-        if (Array.isArray(content) && content.length && content.every(block=>block.type==="tool_result")) continue;
         requested=typeof content==="string" && content.includes("First line AM-RESULT "+id+" followed by");
       } else if (requested && event.message.stop_reason==="end_turn" && Array.isArray(content) &&
           content.length===1 && content[0].type==="text" && typeof content[0].text==="string") {

@@ -26,6 +26,12 @@ it("recovers only the final completed text of this Claude CLI session and attemp
   };
   expect(await check(ask,event("assistant",[],"tool_use"),event("user",[{type:"tool_result"}]),answer))
     .toEqual({status:"succeeded",result:"complete response"});
+  const meta={...event("user",[{type:"text",text:"Base directory for this skill: /fixture"}]),isMeta:true};
+  expect(await check(ask,event("assistant",[],"tool_use"),event("user",[{type:"tool_result"}]),
+    meta,answer,{...event("user","notice"),isMeta:true}))
+    .toEqual({status:"succeeded",result:"complete response"});
+  expect(await check({...ask,isMeta:true},answer)).toBeNull();
+  expect(await check(ask,{...meta,cwd:"/other"},answer)).toBeNull();
   expect(await check(answer)).toBeNull();
   expect(await check(ask,answer,event("user","unrelated"),answer)).toBeNull();
   expect(await check(ask,answer,event("assistant",[],"tool_use"))).toBeNull();
