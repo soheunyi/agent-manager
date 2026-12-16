@@ -93,12 +93,12 @@ function addColumnIfMissing(db: DatabaseSync, table: string, column: string, def
 
 // Opt-in only. Keep the delivery row and its peer exchange in the same
 // registry transaction. An ordinary registry open never installs this table.
-export function setupPeerRelayDelivery(db: DatabaseSync) {
-  db.exec(`CREATE TABLE IF NOT EXISTS relay_peer_delivery (
+export function setupPeerRelayDelivery(db: DatabaseSync, schema: "main" | "paired" = "main") {
+  db.exec(`CREATE TABLE IF NOT EXISTS ${schema}.relay_peer_delivery (
       id TEXT PRIMARY KEY REFERENCES peer_exchanges(id) ON DELETE CASCADE, machine TEXT NOT NULL,
       pane TEXT NOT NULL, device_digest TEXT NOT NULL, state TEXT NOT NULL
     );
-    CREATE INDEX IF NOT EXISTS relay_peer_queue ON relay_peer_delivery(machine,device_digest,state);`);
+    CREATE INDEX IF NOT EXISTS ${schema}.relay_peer_queue ON relay_peer_delivery(machine,device_digest,state);`);
 }
 
 /** Creates the additive M5b/M5c peer mailbox & wake-breaker tables, columns, and indexes if missing. */

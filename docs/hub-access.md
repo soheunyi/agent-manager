@@ -318,15 +318,15 @@ node scripts/hub-registry-backup.ts recover-hub "$parent/saved" --sha256 SHA256 
 ```
 
 Capture refuses an active or suspended profile. It holds the writer lock
-and all three SQLite write reservations before reading the first snapshot.
+and every participating SQLite write reservation before reading the first snapshot.
 SQLite may recover a hot journal or checkpoint the source WAL. Only the
 copies switch to rollback journals. Use owner-only directories and files.
 Each database must fit within 256 MiB. Each output needs a new directory
 outside the profile and input. Treat any failure as incomplete. Leave
 partial output alone and retry with a new name.
 
-The manifest binds registry.db, devices.db and relay-owners.db to one
-receipt. Check the **latest independently retained digest**. A valid old
+The manifest binds registry.db, devices.db, relay-owners.db and any
+mounted workstreams.db to one receipt. Check the **latest independently retained digest**. A valid old
 receipt cannot detect newer writes, handbacks or access revocations.
 Keep copies private on the hub. They include sensitive messages, access
 hashes, grants, command receipts, paused transfers and chat history.
@@ -688,6 +688,57 @@ Schema checks tolerate SQL formatting differences and the narrower delivery
 constraint retained when an empty M5b peer mailbox is upgraded to M5c.
 The source stays read-only. Write a fresh output for each attempt and keep
 the pins separately. Never use this command to replace a running registry.
+
+## Mount and recover the paired workstream store
+
+This is an opt-in rehearsal for **disposable profiles and synthetic data**.
+Do not run it on production or move a real workspace without separate
+authorization. The machine directory step alone keeps the complete graph
+on the laptop. Mounting a graph requires an additional private transfer.
+The full paired archive can contain sensitive message bodies, findings,
+project paths and workstream membership. Never send a production archive
+for a directory-only setup.
+
+1. Complete the paired directory transfer below. Confirm the exact transfer,
+   both independently retained SHA-256 values, the verified source hold and
+   the hub's recorded activation. The source stays suspended. Stop the
+   destination service. The local hub registry must be standalone, with
+   no workstreams or peer exchanges. Reconcile outstanding side effects.
+2. With the same released code on both hosts, bring only the authorized
+   synthetic paired archive to a private folder on the hub. Use a trusted
+   local filesystem and the matching directory projection. Set HOME to
+   the disposable profile, unset AM_REGISTRY and run from the full checkout.
+
+```sh
+node scripts/hub-machine-registry.ts install-workstreams "$HOME" \
+  "$index" --sha256 "$index_sha" "$pair" --sha256 "$pair_sha"
+```
+
+3. Keep the original directory settings, private control and hub mode
+   enabled. Set `AM_HUB_WORKSTREAMS_SHA256` to the approved **pair**
+   digest. The installer never sets this option. The service takes its
+   profile reservation, checks the installation against the local writer
+   and device stores and opens the existing graph. An absent or incorrect
+   pin, changed file identity or incomplete installation blocks startup.
+   After an interruption repeat the same installation command. It can
+   finish an untouched original or verify an existing installation. It
+   never overwrites a working graph or grants a second writer.
+4. The device peer queue, pickup acknowledgments and enrollment sweep use
+   the paired mailbox. The local registry retains phone authentication.
+   Local workstream creation is disabled in this mode. The general desktop
+   UI, coordinator and action routes do not switch to the paired graph.
+   Do not start a coordinator, dispatch workers or resume the old source
+   based on this step.
+
+Use the stopped hub checkpoint commands above after new writes. A mounted
+profile requires version 2 with all four databases, including the graph at
+`hub/workstreams/workstreams.db`. The detached output lists that file as
+`workstreams.db`. Checkpoint verification checks the recorded activation,
+paired origins and historical chat bindings. Three-store version 1 remains
+available for unmounted profiles. A partial set or mismatched graph is an
+error. Retain the private writer directory on its original host. A detached
+copy has no authority to start services, resume a coordinator or reverse a
+registry transfer. Returning worktree ownership remains a separate operation.
 
 ## Peer history after pairing
 

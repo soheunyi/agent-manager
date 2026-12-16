@@ -75,12 +75,16 @@ export function lockProfile(create = true) {
     const schema = db.prepare("SELECT type,name FROM sqlite_schema").all();
     // The extra table also makes pre-transfer builds fail closed on downgrade.
     const transfer = schema.some(s => s.type === "table" && s.name === "outgoing");
-    if (schema.length !== (transfer ? 2 : 1) || !schema.some(s => s.type === "table" && s.name === "writer"))
+    const bound = schema.some(s => s.type === "table" && s.name === "workstream_binding");
+    if ((bound && transfer) || schema.length !== (transfer || bound ? 2 : 1) || !schema.some(s => s.type === "table" && s.name === "writer"))
       throw new Error("Unexpected registry writer schema");
     const entries = db.prepare("SELECT * FROM writer").all();
     const record = entries[0];
     if (entries.length !== 1 || record?.id !== 1) throw new Error("Missing registry writer state");
     const { hold, backup, state } = record;
+    if (bound && (hold !== null || backup !== null || state !== null ||
+        db.prepare("SELECT 1 FROM workstream_binding").all().length !== 1))
+      throw new Error("Invalid workstream writer state");
     if (!transfer && hold === null && backup === null && state === null) return { db, held: null };
     if (typeof hold !== "string" || !uniqueId.test(hold) ||
         typeof backup !== "string" || !/^[a-f0-9]{64}$/.test(backup) ||
@@ -100,7 +104,17 @@ export function reserveServiceProfile() {
     db.close();
     throw new Error("Registry writer suspended for cutover");
   }
-  return db;
+  try {
+    const bound = db.prepare("SELECT 1 FROM sqlite_schema WHERE name='workstream_binding'").get();
+    const mounted = lstatSync(join(homedir(),".config","agent-manager","hub","workstreams"), {throwIfNoEntry:false});
+    if (bound || mounted || process.env.AM_HUB_WORKSTREAMS_SHA256 !== undefined) {
+      if (!bound || !mounted || process.env.AM_HUB_MODE!=="1" || process.env.AM_HUB_CONTROL!=="1" ||
+          process.env.AM_REGISTRY!==undefined || !process.env.AM_HUB_WORKSTREAMS_SHA256 ||
+          db.prepare("SELECT pair FROM workstream_binding").get()?.pair!==process.env.AM_HUB_WORKSTREAMS_SHA256)
+        throw new Error("Hub workstream profile requires its original configuration");
+    }
+    return db;
+  } catch (error) {db.close(); throw error;}
 }
 
 // A copy or an alternate profile must not open a suspended source as a

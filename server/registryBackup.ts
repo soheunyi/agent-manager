@@ -821,7 +821,7 @@ export function hubRecoveryDestination(target: string, input: string) {
     if (normalize(dir) === normalize(root) || normalize(dir).startsWith(normalize(root) + path.sep))
       throw new Error("Choose a separate recovery directory outside the active profile");
   }
-  for (const file of ["registry.db", "devices.db", "relay-owners.db", "hub-checkpoint.json"])
+  for (const file of ["registry.db", "devices.db", "relay-owners.db", "workstreams.db", "hub-checkpoint.json"])
     assertNotLiveAlias(path.join(dir,file), "hub recovery file", live, true);
   return dir;
 }

@@ -124,6 +124,8 @@ function changeSource(home: string, backupDir: string, sha256: string, cancelId?
   const backup = verifyBackup(backupDir, { expectedSha256: sha256 });
   const { db, held } = lockProfile(cancelId === undefined);
   try {
+    if (db.prepare("SELECT 1 FROM main.sqlite_schema WHERE name='workstream_binding'").get())
+      throw new Error("Cannot suspend the local registry of a paired hub");
     if (cancelId === undefined ? held !== null :
         !held || held.id !== cancelId || held.backup !== sha256 || held.state !== backup.stateDigest)
       throw new Error("Missing, stale or conflicting registry hold");
