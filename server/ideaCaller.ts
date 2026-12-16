@@ -1,3 +1,4 @@
+import { claudeHost, claudeSession, claudeProofSource, bashReceipt } from "./claudeIdea.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { latestCodexTurn } from "./codexDirect.ts";
 
@@ -15,6 +16,7 @@ export interface VerifiedIntent {
   binding: Readonly<IdeaBinding>;
   turnId: string;
   itemId: string;
+  claudeId?: string;
   raw: string;
 }
 
@@ -70,7 +72,10 @@ export async function prepareIdeaProof(threadId: string, raw: string, lookup: Lo
   if (!found || found.threadId !== threadId || ![found.agent, found.workstream, found.idea].every(nonempty) ||
       !stamp(found.generation) || !found.generation) throw new Error("Unverified Idea owner");
   const binding = Object.freeze({ ...found });
-  const active = await read(threadId, false);
+  const claude=claudeHost(threadId);
+  const source=claude ? claudeProofSource(threadId) : null;
+  if(claude && !source) throw Error("Unavailable Claude owner");
+  const active = source ? {id:source.id,status:"inProgress"} : await read(threadId, false);
   if (!record(active) || active.status !== "inProgress" || !nonempty(active.id) ||
       !same(binding, lookup(threadId))) throw new Error("No current Idea turn");
   const turnId = active.id;
@@ -96,6 +101,16 @@ export async function prepareIdeaProof(threadId: string, raw: string, lookup: Lo
     // one-shot even if two observers resume on the same event loop tick.
     async verify(): Promise<VerifiedIntent | null> {
       if (!valid()) return null;
+      if(source){
+        const latest=claudeSession(threadId);
+        if(latest?.id!==source.id) { consumed=true; return null; }
+        if(claudeProofSource(threadId)?.path!==source.path) return null;
+        const cmds=[".claude",".agents"].map(dir=>"python3 -I -B ~/"+dir+"/skills/agent-manager/idea_request.py --claude '"+raw+"'");
+        const receipt=bashReceipt(source.path,source.id,cmds,marker,issued,last);
+        if(!receipt || !valid()) return null;
+        consumed=true;
+        return Object.freeze({binding,...receipt,raw,claudeId:source.id});
+      }
       const turn = await read(threadId, true);
       if (!valid()) return null;
       if (!record(turn) || turn.id !== turnId ||

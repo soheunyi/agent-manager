@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import net from "node:net";
-import os from "node:os";
+import { claudeConfig } from "./claudeIdea.ts";
 import path from "node:path";
 import { promisify } from "node:util";
 
@@ -46,7 +46,7 @@ export async function sendClaudeNotice(
   hostId: string,
   cliId: string | null,
   messageId: number,
-  directory = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude"), "sessions"),
+  directory = path.join(claudeConfig(), "sessions"),
 ): Promise<string> {
   return writeClaudeFrame(hostId, cliId, inboxNotice(messageId), directory);
 }
@@ -63,7 +63,7 @@ async function wakeBufferedMail(app: "claude" | "codex", hostId: string, hookSes
   if (app === "codex") {
     await run("codex", ["queue", "--thread", hostId, "--message", notice], { timeout: 8000 });
   } else {
-    await writeClaudeFrame(hostId, hookSession, notice, path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude"), "sessions"));
+    await writeClaudeFrame(hostId, hookSession, notice, path.join(claudeConfig(), "sessions"));
   }
 }
 
@@ -107,7 +107,7 @@ export async function confirmClaudeNotice(
   cliSessionId: string,
   messageId: number,
   timeoutMs = 5000,
-  projects = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude"), "projects"),
+  projects = path.join(claudeConfig(), "projects"),
 ): Promise<boolean> {
   let file: string | null = null;
   for (const dir of await fs.readdir(projects).catch(() => [] as string[])) {

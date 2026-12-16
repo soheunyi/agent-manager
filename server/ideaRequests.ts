@@ -1,3 +1,4 @@
+import { claudeHost } from "./claudeIdea.ts";
 import { createHash } from "node:crypto";
 import { mapCommand, type ideaMapRequests } from "./ideaMapRequests.ts";
 import type { workerDecisions } from "./workerDecisions.ts";
@@ -178,6 +179,7 @@ export class IdeaRequests {
       const b = this.host.lookup(thread);
       requireInput(b);
       const command = parse(raw, b.idea);
+      if(claudeHost(thread)) requireInput(["dispatch","status","cancel"].includes(command.op));
       if (command.op === "dispatch" && command.job.kind === "codex" && this.host.codex &&
           (this.host.codex === "off" || (this.host.codex === "fresh" && command.job.followUp))) {
         this.pending.delete(thread);
