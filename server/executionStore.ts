@@ -25,7 +25,14 @@ export type AttemptState = "queued" | "starting" | "running" | "unknown" | "succ
 export type ResultStatus = "succeeded" | "failed";
 export interface Outcome { status: ResultStatus; result: Json }
 // The worker session that an attempt was started on.
-export interface WorkerRef { worker: string; session: string }
+export interface Placement {
+  machine: string; pane: string; provider: "claude" | "codex" | "agy";
+  accountKey: "primary" | "second" | null;
+}
+export interface Assignment extends Placement { generation: number }
+export interface WorkerRef { worker: string; session: string; assignment?: Assignment }
+export const LOCAL_PROTOCOL = "agent-manager-local-v1";
+
 
 export interface Task {
   taskId: string; workstream: string; scope: string; idempotencyKey: string;
@@ -64,7 +71,7 @@ export interface ExecutionStoreOptions {
   hooks?: { beforeCommit?: (operation: string) => void };
 }
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 const MAX_BYTES = 256 * 1024;
 const OPEN_STATES: readonly AttemptState[] = ["queued", "starting", "running", "unknown"];
 
@@ -78,10 +85,25 @@ function scopeOf(value: unknown): string {
   if (scope !== ROOT_SCOPE && !(scope.startsWith("idea:") && scope.length > 5)) throw new TypeError("scope must be root or idea:<id>");
   return scope;
 }
+function placementOf(value: Placement): Placement {
+  const { machine, pane, provider, accountKey } = value;
+  if (!text(machine, "machine").trim() || !text(pane, "pane").trim() ||
+      !["claude", "codex", "agy"].includes(provider) ||
+      (provider === "codex" ? accountKey !== "primary" && accountKey !== "second" : accountKey !== null))
+    throw new TypeError("invalid local placement");
+  return { machine, pane, provider, accountKey };
+}
 function workerOf(value: unknown): WorkerRef {
   if (typeof value !== "object" || value === null) throw new TypeError("worker must be { worker, session }");
   const w = value as Record<string, unknown>;
-  return { worker: text(w.worker, "worker"), session: text(w.session, "session") };
+  const ref: WorkerRef = { worker: text(w.worker, "worker"), session: text(w.session, "session") };
+  if (w.assignment !== undefined) {
+    const a = w.assignment as Assignment;
+    const generation = a.generation;
+    if (!Number.isSafeInteger(generation) || generation < 1) throw new TypeError("invalid assignment generation");
+    ref.assignment = { ...placementOf(a), generation };
+  }
+  return ref;
 }
 function canonical(value: unknown, depth = 0): string {
   if (depth > 32) throw new TypeError("JSON too deep");
@@ -121,7 +143,10 @@ export const receiptIdFor = (attemptId: string) => id("rcp", attemptId, "attempt
 
 type Row = Record<string, string | number | null>;
 const q = (value: unknown) => value as Row | undefined;
-const sameWorker = (a: WorkerRef, b: WorkerRef) => a.worker === b.worker && a.session === b.session;
+const sameWorker = (a: WorkerRef, b: WorkerRef) => a.worker === b.worker && a.session === b.session &&
+  a.assignment?.generation === b.assignment?.generation && a.assignment?.accountKey === b.assignment?.accountKey &&
+  a.assignment?.machine === b.assignment?.machine && a.assignment?.pane === b.assignment?.pane &&
+  a.assignment?.provider === b.assignment?.provider;
 
 export class ExecutionStore {
   private readonly db: DatabaseSync;
@@ -148,15 +173,21 @@ export class ExecutionStore {
       const ddl = this.db.prepare("SELECT sql FROM sqlite_master WHERE name=? COLLATE NOCASE");
       const table = ddl.get("delivery_claims");
       const index = ddl.get("delivery_active");
-      if (version === 2 ? table?.sql !== CLAIM_TABLE || index?.sql !== CLAIM_INDEX : table || index)
+      if (version >= 2 ? table?.sql !== CLAIM_TABLE || index?.sql !== CLAIM_INDEX : table || index)
         throw new Error("Unsupported execution store version or delivery schema");
+      const assignments = ddl.get("assignments");
+      if (version === 3 ? assignments?.sql !== ASSIGNMENT_SCHEMA : assignments)
+        throw new Error("Unsupported execution store version or assignment schema");
       if (version > 0) this.db.prepare(`SELECT t.task_id, a.attempt_id, r.digest, o.receipt_id
         FROM tasks t JOIN attempts a USING(task_id) JOIN results r USING(attempt_id)
         JOIN outbox o USING(attempt_id) LIMIT 0`).all();
       this.db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;");
-      if (version < 2) this.tx(version === 0 ? "createSchema" : "deliverySchema", () => {
+      // Earlier readers cannot enforce account and assignment generations.
+      const migration = version === 0 ? "createSchema" : version === 1 ? "deliverySchema" : "assignmentSchema";
+      if (version < SCHEMA_VERSION) this.tx(migration, () => {
         if (version === 0) this.db.exec(SCHEMA);
-        this.db.exec(`${CLAIM_TABLE}; ${CLAIM_INDEX}; PRAGMA user_version=2;`);
+        if (version < 2) this.db.exec(`${CLAIM_TABLE}; ${CLAIM_INDEX};`);
+        this.db.exec(`${ASSIGNMENT_SCHEMA}; PRAGMA user_version=${SCHEMA_VERSION};`);
       });
       this.recovered = this.recover();
     } catch (error) {
@@ -197,6 +228,34 @@ export class ExecutionStore {
     return this.taskRow(taskIdFor(text(workstream, "workstream"), text(idempotencyKey, "idempotencyKey")));
   }
 
+  /** The caller authenticates the request. The configured registry lookup
+   * verifies that the linked owner is still current on submission and start. */
+  submitLocalTask(owner: DeliveryTarget, key: string, request: Json) {
+    const { workstream, scope, agent, generation } = owner;
+    text(workstream, "workstream");
+    scopeOf(scope);
+    if (!text(agent, "agent").trim() || !Number.isSafeInteger(generation) || generation < 1)
+      throw new TypeError("invalid assignment owner");
+    const cur = this.deliveryTarget?.(workstream, scope);
+    if (!cur || cur.workstream !== workstream || cur.scope !== scope || cur.agent !== agent || cur.generation !== generation)
+      throw new Error("stale assignment owner");
+    return this.submitTask({ workstream, scope, idempotencyKey: key,
+      payload: { protocol: LOCAL_PROTOCOL, agent, generation, request } });
+  }
+
+  // Queue order does not depend on timestamps, which can repeat or move backwards.
+  openAttempts(workstream: string): Attempt[] {
+    return this.db.prepare(`SELECT a.attempt_id FROM attempts a JOIN tasks t USING(task_id)
+      WHERE t.workstream=? AND a.state IN ('queued','starting','running','unknown') ORDER BY a.rowid`)
+      .all(text(workstream, "workstream")).map(row => this.attemptRow(String(row.attempt_id))!);
+  }
+
+  latestAssignment(worker: string): Attempt | null {
+    const row = this.db.prepare(`SELECT a.attempt_id FROM attempts a JOIN assignments s USING(attempt_id)
+      WHERE a.worker=? ORDER BY s.generation DESC LIMIT 1`).get(text(worker, "worker"));
+    return row ? this.attemptRow(String(row.attempt_id)) : null;
+  }
+
   // ----- attempts ---------------------------------------------------------
 
   // At most one open attempt per task, and none after a success. An unknown
@@ -227,16 +286,44 @@ export class ExecutionStore {
   // Durable intent, written before the caller sends anything. mayDispatch is
   // true exactly once per attempt. After a crash the attempt becomes unknown,
   // never queued again.
-  beginStart(args: { attemptId: string; worker: WorkerRef }):
+  beginStart(args: { attemptId: string; worker: WorkerRef; placement?: Placement }):
+    | { kind: "stale-owner" | "worker-busy" }
     | { kind: "started"; mayDispatch: true; attempt: Attempt }
     | { kind: "already-started"; mayDispatch: false; attempt: Attempt }
     | { kind: "invalid-state"; state: AttemptState } | { kind: "not-found" } {
     const worker = workerOf(args.worker);
+    const placement = args.placement === undefined ? undefined : placementOf(args.placement);
     return this.tx("beginStart", () => {
       const a = this.attemptRow(args.attemptId);
       if (!a) return { kind: "not-found" };
       if (a.worker && sameWorker(a.worker, worker)) return { kind: "already-started", mayDispatch: false, attempt: a };
       if (a.state !== "queued") return { kind: "invalid-state", state: a.state };
+      if (worker.assignment) throw new TypeError("the store assigns the generation");
+      const task = this.taskRow(a.taskId)!;
+      const payload = task.payload;
+      const local = payload && typeof payload === "object" && !Array.isArray(payload) &&
+        payload.protocol === LOCAL_PROTOCOL ? payload : null;
+      if (Boolean(local) !== Boolean(placement)) throw new TypeError("local assignment requires a verified placement");
+      if (local && placement) {
+        const current = this.deliveryTarget?.(task.workstream, task.scope);
+        if (!current || current.workstream !== task.workstream || current.scope !== task.scope ||
+            current.agent !== local.agent || current.generation !== local.generation) return { kind: "stale-owner" };
+      }
+      // A missing pane in the current snapshot cannot release an uncertain start.
+      // Include old unbound rows when checking a local start, and vice versa.
+      const busy = this.db.prepare(`SELECT 1 FROM attempts a LEFT JOIN assignments s USING(attempt_id)
+        WHERE a.state IN ('starting','running','unknown') AND (? OR s.generation IS NOT NULL) AND
+        (a.worker=? OR (s.machine=? AND s.pane=?) OR
+         (a.worker_session=? AND (s.generation IS NULL OR ? IS NULL OR
+          (s.machine=? AND s.provider=? AND s.account_key IS ?)))) LIMIT 1`)
+        .get(placement ? 1 : 0, worker.worker, placement?.machine ?? null, placement?.pane ?? null,
+          worker.session, placement?.machine ?? null, placement?.machine ?? null, placement?.provider ?? null,
+          placement?.accountKey ?? null);
+      if (busy) return { kind: "worker-busy" };
+      if (placement) {
+        this.db.prepare("INSERT INTO assignments(attempt_id,machine,pane,provider,account_key) VALUES(?,?,?,?,?)")
+          .run(a.attemptId, placement.machine, placement.pane, placement.provider, placement.accountKey);
+      }
       this.db.prepare("UPDATE attempts SET state='starting', worker=?, worker_session=?, updated_at=? WHERE attempt_id=?")
         .run(worker.worker, worker.session, this.now(), a.attemptId);
       return { kind: "started", mayDispatch: true, attempt: this.attemptRow(a.attemptId)! };
@@ -459,13 +546,17 @@ export class ExecutionStore {
     };
   }
   private attemptRow(attemptId: string): Attempt | null {
-    const r = q(this.db.prepare(`SELECT a.*, r.status AS r_status, r.digest AS r_digest, r.result AS r_result, r.recorded_at AS r_at
-      FROM attempts a LEFT JOIN results r ON r.attempt_id=a.attempt_id WHERE a.attempt_id=?`).get(attemptId));
+    const r = q(this.db.prepare(`SELECT a.*, r.status AS r_status, r.digest AS r_digest, r.result AS r_result, r.recorded_at AS r_at,
+      s.generation, s.machine, s.pane, s.provider, s.account_key
+      FROM attempts a LEFT JOIN results r USING(attempt_id) LEFT JOIN assignments s USING(attempt_id)
+      WHERE a.attempt_id=?`).get(attemptId));
     if (!r) return null;
     return {
       attemptId: String(r.attempt_id), taskId: String(r.task_id), attemptKey: String(r.attempt_key), number: Number(r.number),
       state: String(r.state) as AttemptState, reason: r.reason === null ? null : String(r.reason),
-      worker: r.worker === null ? null : { worker: String(r.worker), session: String(r.worker_session) },
+      worker: r.worker === null ? null : workerOf({ worker: r.worker, session: r.worker_session,
+        assignment: r.generation === null ? undefined : { generation: r.generation, machine: r.machine, pane: r.pane,
+          provider: r.provider, accountKey: r.account_key } }),
       result: r.r_status === null ? null : {
         status: String(r.r_status) as ResultStatus, result: JSON.parse(String(r.r_result)) as Json,
         digest: String(r.r_digest), recordedAt: Number(r.r_at),
@@ -540,3 +631,11 @@ const CLAIM_TABLE = `CREATE TABLE delivery_claims(
   claimed_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, evidence TEXT, resolution_evidence TEXT
 )`;
 const CLAIM_INDEX = `CREATE UNIQUE INDEX delivery_active ON delivery_claims(receipt_id) WHERE state!='absent'`;
+
+// Only placement metadata. The state transition on attempts remains the
+// sole start record. Both writes commit together before a task prompt.
+const ASSIGNMENT_SCHEMA = `CREATE TABLE assignments(
+  generation INTEGER PRIMARY KEY AUTOINCREMENT,
+  attempt_id TEXT NOT NULL UNIQUE REFERENCES attempts(attempt_id),
+  machine TEXT NOT NULL, pane TEXT NOT NULL, provider TEXT NOT NULL, account_key TEXT
+)`;
