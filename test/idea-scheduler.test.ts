@@ -234,6 +234,8 @@ it("rechecks the live worker after inspecting the composer", async () => {
 it.each(["new", "replacement"])("holds the live %s CLI after pre-assignment rejection until inventory proves exit",async kind=>{
   const h=setup();
   if(kind==="replacement") await h.w.idleWorkers(1);
+  // The first live read of an existing slot precedes the replacement.
+  if(kind==="replacement") for(let i=0;i<2;i++) h.live.mockImplementationOnce(async()=>[...h.w.occupants.values()]);
   h.queue("one");
   h.live.mockImplementationOnce(async()=>{
     h.w.screens.set("p1","──────\n❯ private draft\n──────");
@@ -306,4 +308,58 @@ it.each(["primary","second","alias","revoked"])("checks Codex assignment and cap
   await h.poll();
   await h.poll();
   await vi.waitFor(()=>expect(h.get(a.attemptId).state).toBe(fault==="primary"?"succeeded":"unknown"));
+});
+
+it.each(["snapshot","registry","missing"])("never uses a raw Codex session after %s identity loss",async fault=>{
+  const h=setup();
+  await h.w.idleWorkers(1);
+  const a=h.w.snapshot.agents[0]!;
+  const session=a.session!.id;
+  a.kind="codex";
+  a.session={id:session,product:"codex"};
+  a.herdr!.agentSession=session;
+  h.w.registry.getDatabase().prepare("UPDATE agents SET kind='codex', session_unknown=? WHERE id=?")
+    .run(fault==="registry"?1:0,a.id);
+  if (fault==="snapshot") a.sessionUnknown=true;
+  if (fault==="missing") delete a.session;
+  h.access.account.mockReturnValue("primary");
+  const job=h.queue("wait");
+  expect(await h.drain()).toBe(0);
+  expect(h.access.account).not.toHaveBeenCalled();
+  expect(h.w.resetPaneToShell).not.toHaveBeenCalled();
+  expect(h.w.startAgent).not.toHaveBeenCalled();
+  expect(h.get(job.attemptId).state).toBe("queued");
+});
+
+it("holds a running worker with a stale echoed session even below capacity",async()=>{
+  const h=setup(2);
+  h.queue("first");
+  await h.drain();
+  await h.poll();
+  h.w.snapshot.agents[0]!.sessionUnknown=true;
+  h.queue("next");
+  await expect(h.drain()).rejects.toThrow("missing worker");
+  expect(h.w.startAgent).toHaveBeenCalledOnce();
+  expect(h.w.promptAgent).toHaveBeenCalledOnce();
+});
+
+it("leaves an unverified slot alone while dispatching to a verified neighbor",async()=>{
+  const h=setup(2);
+  await h.w.idleWorkers(2);
+  h.w.snapshot.agents.find(a=>a.herdr?.paneId==="p1")!.sessionUnknown=true;
+  h.queue("next");
+  expect(await h.drain()).toBe(1);
+  expect(h.w.resetPaneToShell.mock.calls.map(c=>c[0])).toEqual(["p2"]);
+});
+
+it("never exits a worker whose verified session changes immediately before replacement",async()=>{
+  const h=setup();
+  await h.w.idleWorkers(1);
+  const job=h.queue("wait");
+  const original=h.w.occupants.get("p1")!;
+  h.live.mockResolvedValueOnce([original]).mockResolvedValueOnce([{...original,agent_session:{value:"other"}}]);
+  await expect(h.drain()).rejects.toThrow("replacement identity changed");
+  expect(h.w.occupants.get("p1")).toBe(original);
+  expect(h.w.startAgent).not.toHaveBeenCalled();
+  expect(h.get(job.attemptId).state).toBe("queued");
 });

@@ -278,6 +278,7 @@ export class DispatchCoordinator {
       workspaceName?: string | null;
       cwd?: string | null;
       local?: DispatchRunInput["local"];
+      verifyReplacement?: DispatchRunInput["verifyReplacement"];
       rawSlots: readonly DispatchSlot[];
       request: DispatchRequest;
       now: number;
@@ -460,6 +461,10 @@ export class DispatchCoordinator {
         ideaId: ctx.request.idea,
         label: ctx.request.label,
         replaceExisting,
+        ...(ctx.local && replaceExisting && { localReplacement: async () => {
+          await ctx.verifyReplacement?.(paneId);
+          ctx.local!.check();
+        } }),
         expectedOccupant,
         ...(onUnusedShell && { onUnusedShell }),
         restore,
@@ -775,6 +780,7 @@ export class DispatchCoordinator {
       try {
         const assignment = await this.executeDecision(decision, {
           local: input.local,
+          verifyReplacement: input.verifyReplacement,
           workstreamId: input.workstreamId,
           workspaceId: input.workspaceId,
           workspaceName: input.workspaceName,

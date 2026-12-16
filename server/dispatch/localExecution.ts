@@ -20,7 +20,7 @@ function exclusions(db: ExecutionStore, live: DispatchSlot[], active: Attempt[])
   for (const slot of live) {
     const prior = slot.agentId ? db.latestAssignment(slot.agentId)?.worker?.assignment : null;
     const codex = slotIdentity(slot).kind === "codex" || slot.kind === "codex";
-    if ((codex && slot.accountKey !== "primary") || slot.accountKey === "second" ||
+    if (!slot.sessionId || (codex && slot.accountKey !== "primary") || slot.accountKey === "second" ||
         prior?.accountKey === "second" || live.some(other => other !== slot && (
           other.pane === slot.pane || (slot.agentId && other.agentId === slot.agentId) ||
           (slot.sessionId && other.sessionId === slot.sessionId)))) excluded.add(slot.pane);

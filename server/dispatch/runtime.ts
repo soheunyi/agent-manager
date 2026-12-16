@@ -46,6 +46,7 @@ import {
   isSlotAvailable,
   normalizeFollowUp,
   normalizeWorkerKind,
+  slotIdentity,
   parseLaunchArgs,
   stoppedRestoreTarget,
   tokenizeLaunchArgs,
@@ -593,6 +594,11 @@ export class DispatchRuntime {
 
           let exitSent = false;
           const reserveReplacement = () => {
+            if (input.localReplacement) {
+              const old = input.expectedOccupant;
+              if (!this.localIdentity(input.paneId, old?.agentId, old?.sessionId, old?.kind))
+                throw new DispatchError(409, "local_held", "unverified replacement session");
+            }
             if (!this.sharedPool) return;
             const id = input.expectedOccupant?.agentId;
             if (!id || !activeDispatchIds.has(id) || prevSnapIds.length !== 1 || prevSnapIds[0] !== id ||
@@ -605,6 +611,7 @@ export class DispatchRuntime {
               if (exitSent && this.sharedPool) throw new Error("Unconfirmed previous worker exit");
               try {
                 await this.verifyWorkerInput(input.paneId);
+                await input.localReplacement?.();
                 reserveReplacement();
               } catch (err) {
                 this.releasePane(input.paneId); // No exit input has been sent.
@@ -649,7 +656,7 @@ export class DispatchRuntime {
           }
           if (!exitSent) {
             // Already a shell: reset sent no input and skipped onExitAttempt.
-            try { reserveReplacement(); } catch (error) { this.releasePane(input.paneId); throw error; }
+            try { await input.localReplacement?.(); reserveReplacement(); } catch (error) { this.releasePane(input.paneId); throw error; }
           }
           // A poll can miss the bare shell entirely. Retire only the verified old occupant;
           // keep its dispatch assignment until the replacement actually binds.
@@ -997,6 +1004,21 @@ export class DispatchRuntime {
     }
   }
 
+  // Raw Herdr sessions may belong to a shared daemon. Only a unique
+  // snapshot identity corroborated by the live registry can be replaced.
+  private localIdentity(pane: string, id?: string | null, session?: string | null, kind?: WorkerKind | null) {
+    const live = this.deps.getSnapshot().agents.filter(a => livePaneOf(a) === pane);
+    const a = live[0];
+    const row = this.deps.registry.liveByPane(pane);
+    if (!id || !session || !kind || live.length !== 1 || !a || a.id !== id || a.sessionUnknown ||
+        a.session?.id !== session || normalizeWorkerKind(a.kind) !== kind || !row || row.id !== id ||
+        row.ended_at !== null || row.session_unknown || row.agent_session !== session ||
+        normalizeWorkerKind(row.kind) !== kind)
+      return false;
+    return !this.deps.getSnapshot().agents.some(other => other !== a && livePaneOf(other) &&
+      normalizeWorkerKind(other.kind) === kind && other.session?.id === session);
+  }
+
   /** Trusted local scheduler only. Do not route a mounted pool or borrow a
    * separate registry. Share the normal pool, defaults, cwd and reservations. */
   async localPool(workstreamId: string): Promise<Omit<DispatchRunInput, "request" | "local">> {
@@ -1009,6 +1031,12 @@ export class DispatchRuntime {
     const slots = await this.buildWorkstreamSlots(snapshot, workstreamId);
     if (this.deps.getSnapshot() !== snapshot || this.deps.getSnapshot().generatedAt !== generated)
       throw new Error("Local pool changed during slot preparation");
+    const panes = snapshot.agents.map(livePaneOf).filter(Boolean);
+    if (new Set(panes).size !== panes.length) throw Error("Ambiguous live pane inventory");
+    for (const slot of slots) {
+      if (slot.state === "stopped" || !this.localIdentity(slot.pane, slot.agentId, slot.sessionId, slotIdentity(slot).kind))
+        slot.sessionId = null;
+    }
     return { workstreamId, slots, usage: snapshot.usage ?? [],
         ...this.workstreamWorkspace(snapshot, workstreamId), cwd: this.workstreamCwd(snapshot, workstreamId),
         now: this.now(), cap: this.deps.cap, warmWindowMs: this.deps.warmWindowMs };

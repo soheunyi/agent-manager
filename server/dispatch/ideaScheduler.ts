@@ -42,6 +42,22 @@ export class IdeaScheduler {
     });
   }
 
+  private verifiedSession(pane: string, session: string, provider: Placement["provider"], list: HerdrAgent[]) {
+    const names = this.policy.codexNames?.();
+    const identity = resolveLiveHerdrPaneSession(pane, list, names);
+    if (normalizeWorkerKind(identity.kind) !== provider || identity.sessionId !== session) return false;
+    if (provider !== "codex") return !list.some(a => a.pane_id !== pane &&
+      normalizeWorkerKind(a.agent) === provider && a.agent_session?.value === session);
+    const views = list.map(herdrAgentToView);
+    return views.filter(v => v.kind === "codex").every(v => {
+      const native = verifiedHerdrCodexSession(v);
+      const alias = codexPaneSession(v, views, names);
+      if (v.herdr?.paneId === pane) return (!native || native === session) &&
+        (alias.status === "matched" ? alias.sessionId === session : alias.status === "none" && native === session);
+      return native !== session && !(alias.status === "matched" && alias.sessionId === session);
+    });
+  }
+
   private async verify(owner: DeliveryTarget, id: string, session: string, pane: string, phase: "before-assignment" | "before-prompt"): Promise<Placement | null> {
     const reg = this.registry;
     const ws = owner.workstream;
@@ -72,22 +88,8 @@ export class IdeaScheduler {
         current.session_unknown || current.agent_session !== session || current.ended_at !== null ||
         worker()?.last_task_at !== assignment?.last_task_at || reg.inbox(id).length ||
         reg.agentIdeas().get(id) !== assigned || reg.workstreamOf(id) !== null) return null;
-    const unique = (list: HerdrAgent[]) => {
-      const names = this.policy.codexNames?.();
-      const identity = resolveLiveHerdrPaneSession(pane, list, names);
-      if (normalizeWorkerKind(identity.kind) !== provider || identity.sessionId !== session) return false;
-      if (provider !== "codex") return !list.some(a => a.pane_id !== pane &&
-        normalizeWorkerKind(a.agent) === provider && a.agent_session?.value === session);
-      const views = list.map(herdrAgentToView);
-      return views.filter(v => v.kind === "codex").every(v => {
-        const native = verifiedHerdrCodexSession(v);
-        const alias = codexPaneSession(v, views, names);
-        if (v.herdr?.paneId === pane) return (!native || native === session) &&
-          (alias.status === "matched" ? alias.sessionId === session : alias.status === "none" && native === session);
-        return native !== session && !(alias.status === "matched" && alias.sessionId === session);
-      });
-    };
-    if (!unique(initial) || !unique(live)) return null;
+    if (!this.verifiedSession(pane,session,provider,initial) ||
+        !this.verifiedSession(pane,session,provider,live)) return null;
     const accountKey = provider === "codex" ? this.policy.account(id, session) : null;
     if (provider === "codex" && accountKey !== "primary") return null;
     return { machine: this.policy.machine, provider, accountKey, pane };
@@ -106,9 +108,27 @@ export class IdeaScheduler {
         while (this.policy.enabled(ws) && this.store.openAttempts(ws).some(a => a.state === "queued")) {
           const started = await this.local.dispatchNext(ws, async () => {
             const input = await this.runtime.localPool(ws);
-            const slots = input.slots.map(s => slotIdentity(s).kind === "codex" && s.agentId && s.sessionId
-              ? { ...s, accountKey: this.policy.account(s.agentId, s.sessionId) } : s);
-            return { ...input, slots };
+            if (!input.slots.some(s => s.state !== "stopped")) return input;
+            const live = await this.policy.live();
+            if (new Set(live.map(row => row.pane_id)).size !== live.length)
+              throw Error("Ambiguous live inventory");
+            const slots = input.slots.map(s => {
+              const kind = slotIdentity(s).kind;
+              if (!s.sessionId || !s.agentId || !kind || !this.verifiedSession(s.pane,s.sessionId,kind,live))
+                return { ...s, sessionId: null };
+              return kind === "codex" ? { ...s, accountKey: this.policy.account(s.agentId,s.sessionId) } : s;
+            });
+            const verifyReplacement = async (pane: string) => {
+              const slot = slots.find(s => s.pane === pane && s.state !== "stopped");
+              const kind = slot && slotIdentity(slot).kind;
+              const now = await this.policy.live();
+              if (!kind || !slot?.agentId || !slot.sessionId ||
+                  new Set(now.map(row => row.pane_id)).size !== now.length ||
+                  !this.verifiedSession(pane,slot.sessionId,kind,now) ||
+                  (kind === "codex" && this.policy.account(slot.agentId,slot.sessionId) !== "primary"))
+                throw new DispatchError(409,"local_held","replacement identity changed");
+            };
+            return { ...input, slots, verifyReplacement };
           }).finally(() => this.runtime.releaseLocalReservations(ws)).catch(err => {
             if (err instanceof DispatchError && err.code === "local_deferred") return null;
             throw err;
