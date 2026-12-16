@@ -64,7 +64,8 @@ const MAX_BYTES = 256 * 1024;
 const OPEN: AttemptState[] = ["queued", "starting", "running", "unknown"];
 
 function text(value: unknown, name: string): string {
-  if (typeof value !== "string" || value === "" || value.length > 512) throw new TypeError(`${name} must be a non-empty string`);
+  // NUL is the id separator, so it may not appear in any identity part.
+  if (typeof value !== "string" || value === "" || value.length > 512 || value.includes("\0")) throw new TypeError(`${name} must be a non-empty string without NUL`);
   return value;
 }
 function scopeOf(value: unknown): string {
@@ -204,7 +205,8 @@ export class ExecutionStore {
       // Dedupe is by workstream + key alone. A different scope or payload is reuse with a conflict.
       const conflict = existing.scope !== owner.scope ? "scope-mismatch" : existing.payloadDigest !== body.digest ? "payload-mismatch" : null;
       if (!conflict) return { kind: "duplicate", task: existing };
-      const incoming = conflict === "scope-mismatch" ? encode({ scope: owner.scope, payload: args.payload }) : body;
+      // Keep the stored conflict small: a digest, not a second copy of a payload near the size limit.
+      const incoming = conflict === "scope-mismatch" ? encode({ scope: owner.scope, payloadDigest: body.digest }) : body;
       const conflictId = this.openConflict(conflict, existing, null, incoming);
       return { kind: "conflict", task: existing, conflictId, conflict };
     });
@@ -398,6 +400,7 @@ export class ExecutionStore {
   // a new result revision and a receipt in the same transaction.
   resolveConflict(args: { conflictId: string; owner: OwnerFence; decision: "keep-current" | "adopt-incoming" }):
     | { kind: "resolved"; receipt: Receipt | null } | { kind: "already-resolved"; resolution: string | null }
+    | { kind: "blocked"; reason: "attempt-open" | "task-succeeded"; attempt: Attempt }
     | { kind: "invalid-decision" } | { kind: "not-found" } | StaleOwner {
     return this.tx("resolveConflict", () => {
       const c = this.getConflict(args.conflictId);
@@ -411,6 +414,15 @@ export class ExecutionStore {
         const attempt = this.attemptRow(c.attemptId)!;
         const task = this.taskRow(c.taskId)!;
         const incoming = c.incoming as { status: "succeeded" | "failed"; result: Json };
+        // Adopting a success must not create a second succeeded attempt or a success beside
+        // an open attempt. The conflict stays open; the owner can keep the current state.
+        if (incoming.status === "succeeded") {
+          const others = this.listAttempts(task.taskId).filter(a => a.attemptId !== attempt.attemptId);
+          const done = others.find(a => a.state === "succeeded");
+          if (done) return { kind: "blocked", reason: "task-succeeded", attempt: done };
+          const open = others.find(a => OPEN.includes(a.state));
+          if (open) return { kind: "blocked", reason: "attempt-open", attempt: open };
+        }
         const digest = sha(canonical({ status: incoming.status, result: incoming.result }));
         if (attempt.outcome?.digest !== digest) receipt = this.writeOutcome(task, attempt, incoming, digest);
       } else if (args.decision !== "keep-current") return { kind: "invalid-decision" };
