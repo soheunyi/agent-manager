@@ -14,6 +14,7 @@ it("recovers only the final completed text of this Claude CLI session and attemp
   const home=mkdtempSync(join(realpathSync(tmpdir()),"claude-report-"));
   folders.push(home);
   vi.stubEnv("HOME",home);
+  vi.stubEnv("CLAUDE_CONFIG_DIR",undefined);
   cwd=join(home,"project");
   mkdirSync(join(cwd,"sub"),{recursive:true});
   symlinkSync(home,join(cwd,"escape"));
@@ -44,6 +45,15 @@ it("recovers only the final completed text of this Claude CLI session and attemp
   expect(await check({...answer,cwd:"/sub"},ask,answer)).toEqual({status:"succeeded",result:"complete response"});
   expect(await check({...ask,cwd:"/other"},answer)).toBeNull();
   expect(await check(ask,notice,answer)).toBeNull();
+  expect(await check(ask,{...notice,origin:{kind:"human"}},answer)).toBeNull();
+  symlinkSync(join(home,".claude"),join(home,"config"));
+  vi.stubEnv("CLAUDE_CONFIG_DIR",join(home,"config"));
+  const bg={kind:"task-notification"};
+  expect(await check({...ask,origin:{kind:"human"}},{...notice,origin:bg},answer)).toMatchObject({status:"succeeded"});
+  expect(await check({...ask,origin:bg},answer)).toBeNull();
+  vi.stubEnv("CLAUDE_CONFIG_DIR",join(home,"other"));
+  await expect(check(ask,answer)).rejects.toThrow();
+  vi.stubEnv("CLAUDE_CONFIG_DIR",undefined);
   expect(await check(notice,answer)).toBeNull();
   expect(await check(answer)).toBeNull();
   expect(await check(ask,answer,event("user","unrelated"),answer)).toBeNull();

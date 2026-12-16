@@ -1418,7 +1418,7 @@ export function reviewPickupText(rows: readonly MessageRow[], index: number) {
 
 /**
  * Formats queued inbox messages for GET /api/act/inbox and the Claude/Codex/Antigravity prompt hooks.
- * - Preserves the stored messages and renders a repeated review body once per pickup.
+ * - Preserves the stored messages and shortens exact review duplicates in pickups without peer mail.
  * - Carries `noReply: true` explicitly as `[Peer FYI · no reply requested]` and omits reply instructions/refs
  *   so recipients are never invited to reply to terminal FYIs.
  * - Carries causal `exchangeId` when present for M5c auto-wake chains.

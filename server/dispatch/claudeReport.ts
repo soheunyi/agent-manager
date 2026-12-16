@@ -33,7 +33,8 @@ export const readClaudeReport = (provider: string, id: string, tail: string) =>
 export async function loadClaudeReport(cwd:string, session:string, id:string) {
   if (!isAbsolute(cwd) || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(session) ||
       !/^att_[a-f0-9]{32}$/.test(id)) return null;
-  const path=join(await realpath(homedir()),".claude","projects",cwd.replace(/[^a-zA-Z0-9]/g,"-"),session+".jsonl");
+  const config=process.env.CLAUDE_CONFIG_DIR || join(homedir(),".claude");
+  const path=join(await realpath(config),"projects",cwd.replace(/[^a-zA-Z0-9]/g,"-"),session+".jsonl");
   if (await realpath(path)!==path) return null;
   const file=await open(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
   try {
@@ -64,16 +65,15 @@ export async function loadClaudeReport(cwd:string, session:string, id:string) {
         const root=child && await realpath(cwd);
         if (!child || !root || !child.startsWith(root+"/")) { requested=false; answer=null; continue; }
       }
-      // Plain task notifications have no trusted authorship field. A text
-      // prefix cannot distinguish them from user input, so invalidate the request.
-      if (event.type==="user" && event.isMeta!==true && typeof content==="string" &&
-          content.trimStart().startsWith("<task-notification>")) { requested=false; answer=null; continue; }
+      // Only the CLI's structured origin authenticates a background notification.
+      if (event.type==="user" && event.origin?.kind==="task-notification") continue;
       // Skill text, hook feedback and tool results do not start a new request.
       if (event.type==="user" && (event.isMeta===true ||
           (Array.isArray(content) && content.length && content.every(block=>block.type==="tool_result")))) continue;
       answer=null;
       if (event.type==="user") {
-        requested=typeof content==="string" && content.includes("First line AM-RESULT "+id+" followed by");
+        requested=(!event.origin || event.origin.kind==="human") && typeof content==="string" &&
+          !content.trimStart().startsWith("<task-notification>") && content.includes("First line AM-RESULT "+id+" followed by");
       } else if (requested && event.message.stop_reason==="end_turn" && Array.isArray(content) &&
           content.length===1 && content[0].type==="text" && typeof content[0].text==="string") {
         answer=content[0].text;
