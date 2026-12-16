@@ -174,7 +174,9 @@ try {
   );
 }
 const hub = hubRuntime(process.env);
-const codexWorkers = !hub && process.env.AM_CODEX_SECOND_WORKERS === "1" ? new LocalCodexWorkers(homedir()) : undefined;
+const workerMode = process.env.AM_CODEX_SECOND_WORKERS;
+const codexWorkers = !hub && (workerMode === "1" || workerMode === "drain")
+  ? new LocalCodexWorkers(homedir(), undefined, workerMode === "1") : undefined;
 const secondAuth = new WorkerAuthEvidence();
 const workerMetrics = new WorkerMetrics();
 const workerAuth = new WorkerAuthEvidence();
@@ -250,7 +252,6 @@ const experimentLogReader = new ExperimentLogReader({
 });
 
 /** Isolated M3 push notification dispatcher (disabled by default; runs off the 5 s refresh/inbox loop). */
-
 const notificationDispatcher = new NotificationDispatcher({
   config: hub?.config,
   hubMode: Boolean(hub),
@@ -1511,7 +1512,16 @@ async function handleOpen(res: http.ServerResponse, agent: AgentView): Promise<v
   try {
     let opened: string;
     if (target.kind === "resume") {
-      const msg = await resumeStopped(target, workstreamPlace(agent), HERDR_SOCKET);
+      const primaryOnly = codexWorkers && target.agentKind === "codex";
+      if (primaryOnly && target.session && codexWorkers.names("second").has(target.session)) {
+        sendJson(res, 409, { error: "Continue this worker through its original background assignment." });
+        return;
+      }
+      // Old worker shells can retain their account after the worker exits.
+      const msg = primaryOnly
+        ? await resumeStopped({ ...target, paneId: null }, workstreamPlace(agent), HERDR_SOCKET, true,
+            { CODEX_HOME: accountHome(codexWorkers.home, "primary") })
+        : await resumeStopped(target, workstreamPlace(agent), HERDR_SOCKET);
       const app = await raiseHerdrTerminal().catch(() => null);
       opened = app ? msg : `${msg}; no herdr window is open, run herdr in a terminal to see it`;
     } else if (target.kind === "herdr") {

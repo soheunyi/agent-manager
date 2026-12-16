@@ -10,6 +10,8 @@ import { createDispatchRuntime, type DispatchRuntimeHerdr } from "../server/disp
 import { Registry } from "../server/registry.ts";
 import { TranscriptIndexer } from "../server/transcriptIndexer.ts";
 import { roleContextArgs } from "../server/roleDefaults.ts";
+import { openTarget, coordinatorReviveArgs } from "../server/open.ts";
+import { codexThreadNames } from "../server/codexThreads.ts";
 import { hookTargets } from "../scripts/skill.ts";
 import type { AgentView, Snapshot } from "../shared/types.ts";
 
@@ -110,6 +112,8 @@ it.each([false, true])("starts in an isolated worker shell, wrong account = %s",
   const idea = registry.addIdea(workstream.id, "Job", "", "user", false, now);
   const w = { id: workstream.id, name: workstream.name, mainId: null, threadIds: [] };
   const snapshot: Snapshot = { generatedAt: now, agents: [], workstreams: [w], health: [], usage: [quota(96)] };
+  const index = join(home, ".codex-second", "session_index.jsonl");
+  rmSync(index);
   const split = vi.fn(async () => ({ pane_id: "clean" }));
   const promptAgent = vi.fn();
   const herdr = {
@@ -117,7 +121,10 @@ it.each([false, true])("starts in an isolated worker shell, wrong account = %s",
     listTabs: async () => [{ workspace_id: "w", tab_id: "t", label: "workers" }],
     listPanes: async () => [{ pane_id: "foreign", tab_id: "t", agent: null }],
     splitTargetPane: split, getPane: async () => ({ terminal_id: "terminal", agent: null }),
-    startAgent: vi.fn(), waitForAgentReady: vi.fn(), promptAgent,
+    startAgent: async () => {
+      if (!wrong) writeFileSync(index, JSON.stringify({ id: secondId, thread_name: "worker" }));
+    },
+    waitForAgentReady: vi.fn(), promptAgent,
   } as unknown as DispatchRuntimeHerdr;
   const runtime = createDispatchRuntime({ registry, codexWorkers: accounts, herdr, getSnapshot: () => snapshot,
     bindAttempts: 1, now: () => now, scheduleRefresh: vi.fn(), alertMain: vi.fn(),
@@ -158,4 +165,50 @@ it("observes secondary records once without indexing their chat messages", async
     await indexer.scanOnce();
     expect(observe.mock.calls.filter(call => call[2].payload.type === "token_count")).toHaveLength(1);
   } finally { registry.close(); }
+});
+
+it("pins a restored worker after restart and refuses a session present in both accounts", async () => {
+  const { home, input } = fixture();
+  const restarted = new LocalCodexWorkers(home, async () => null);
+  restarted.refresh(quota(5), quota(88), [], now);
+  const restore = { ...request, followUp: secondId,
+    restore: { agentId: "old", sessionId: secondId, kind: "codex" as const } };
+  expect(restarted.route(restore, [], input.usage, now).key).toBe("second");
+  writeFileSync(join(home, ".codex", "session_index.jsonl"),
+    JSON.stringify({ id: secondId, thread_name: "duplicate" }));
+  const next = new LocalCodexWorkers(home, async () => null);
+  next.refresh(quota(5), quota(88), [], now);
+  expect(next.workerNames().has(secondId)).toBe(false);
+  expect(() => next.route(restore, [], input.usage, now)).toThrow(/verify/);
+});
+
+it("drains secondary workers while keeping new assignments on primary", () => {
+  const { home, input } = fixture();
+  const draining = new LocalCodexWorkers(home, async () => null, false);
+  draining.refresh(quota(55), quota(5), [], now);
+  expect(draining.route(request, [], input.usage, now).key).toBe("primary");
+  expect(draining.route({ ...request, followUp: "worker" }, [{ pane: "worker", kind: "codex", state: "idle",
+    sessionId: secondId, accountKey: "second", idleSince: now }], input.usage, now).key).toBe("second");
+});
+
+it("ignores unknown quota until a verified probe returns, even across simultaneous refreshes", async () => {
+  const { home, input } = fixture();
+  const probe = vi.fn(async () => quota(7));
+  const pool = new LocalCodexWorkers(home, probe);
+  for (let i = 0; i < 2; i++) pool.refresh(quota(95), { ...quota(0), updatedAt: null, windows: [], headroom: null }, [], now);
+  expect(pool.route(request, [], input.usage, now).key).toBeUndefined();
+  await vi.waitFor(() => expect(pool.route(request, [], input.usage, now).key).toBe("second"));
+  expect(probe).toHaveBeenCalledExactlyOnceWith(join(home, ".codex-second"));
+  pool.refresh(quota(20), { ...quota(0), authError: "expired" }, [], now);
+  expect(pool.route(request, [], input.usage, now).key).toBe("primary");
+});
+
+it.each(["Main", "Idea", "visible sub-chat"])("keeps %s outside worker quota and discovery", title => {
+  const { home, input, accounts } = fixture();
+  expect(accounts.route(request, [], input.usage, now).key).toBe("second");
+  const desktop = { source: "codex-app", title, key: "codex-app:" + sid, app: { id: sid } } as AgentView;
+  expect(openTarget(desktop, new Map())).toEqual({ kind: "url", url: "codex://threads/" + sid });
+  expect(codexThreadNames(join(home, ".codex", "session_index.jsonl")).has(secondId)).toBe(false);
+  expect(coordinatorReviveArgs("codex", sid)?.slice(0, 2)).toEqual(["resume", sid]);
+  expect(process.env.CODEX_HOME).not.toBe(join(home, ".codex-second"));
 });

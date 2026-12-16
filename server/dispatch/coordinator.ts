@@ -40,6 +40,10 @@ export class SharedCapacityUnavailable extends DispatchError {
   }
 }
 
+type LaunchContext = Pick<DispatchRunInput, "workstreamId" | "workspaceId" | "workspaceName" | "cwd" | "request" | "now"> & {
+  rawSlots: readonly DispatchSlot[];
+};
+
 function queueItemKey(workstreamId: string, id: string): string {
   return `${workstreamId}\u0000${id}`;
 }
@@ -273,15 +277,7 @@ export class DispatchCoordinator {
 
   private async executeDecision(
     decision: Exclude<DispatchDecision, { action: "queue" }>,
-    ctx: {
-      workstreamId: string;
-      workspaceId?: string | null;
-      workspaceName?: string | null;
-      cwd?: string | null;
-      rawSlots: readonly DispatchSlot[];
-      request: DispatchRequest;
-      now: number;
-    },
+    ctx: LaunchContext,
     route?: ReturnType<LocalCodexWorkers["route"]>,
   ) {
     if (decision.kind !== "codex" || !route) return this.launch(decision, ctx);
@@ -297,15 +293,7 @@ export class DispatchCoordinator {
 
   private async launch(
     decision: Exclude<DispatchDecision, { action: "queue" }>,
-    ctx: {
-      workstreamId: string;
-      workspaceId?: string | null;
-      workspaceName?: string | null;
-      cwd?: string | null;
-      rawSlots: readonly DispatchSlot[];
-      request: DispatchRequest;
-      now: number;
-    },
+    ctx: LaunchContext,
     accountKey?: DispatchSlot["accountKey"],
   ): Promise<{ paneId: string; agentId: string | null }> {
     if (decision.action === "reuse-chat") {

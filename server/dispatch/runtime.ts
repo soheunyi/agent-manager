@@ -61,6 +61,7 @@ import { DispatchQueue } from "./queue.ts";
 import {
   splitWorkerPaneInTab,
   startWorkerWithRetries,
+  workerNameForLabel,
   type DispatchExecutor,
   type DispatchRunResult,
   type DrainResult,
@@ -435,6 +436,7 @@ export class DispatchRuntime {
     }
 
     const liveSession = liveAgent?.agent_session?.value ?? pane?.agent_session?.value ?? null;
+    if (input.accountKey && (!liveSession || this.deps.codexWorkers?.account(liveSession) !== input.accountKey)) unverified();
     let sessionCorroborated = false;
     if (input.expectedSessionId && liveSession) {
       if (liveSession !== input.expectedSessionId) {
@@ -516,7 +518,10 @@ export class DispatchRuntime {
     this.inFlightPanes.add(result.paneId);
     if (workers && key) {
       const pane = await this.deps.herdr.getPane?.(result.paneId, this.deps.socketPath);
-      if (!pane?.terminal_id || pane.agent) unverified();
+      if (!pane?.terminal_id || pane.agent) {
+        this.releasePane(result.paneId);
+        unverified();
+      }
       this.shellAccounts.set(result.paneId, { terminal: pane.terminal_id, key });
     }
     return result.paneId;
@@ -528,7 +533,10 @@ export class DispatchRuntime {
     const shell = this.shellAccounts.get(pane);
     if (shell && this.inFlightPanes.has(pane)) return workers.names(shell.key);
     const live = this.deps.registry.liveByPane(pane);
-    if (live?.kind === "codex" && this.agentIdByPane.get(pane) === live.id) return workers.workerNames();
+    if (live?.kind === "codex" && this.agentIdByPane.get(pane) === live.id) {
+      const key = workers.account(live.agent_session);
+      return key && workers.names(key);
+    }
     if (live?.kind === "codex" && workers.account(live.agent_session) === "second" &&
         this.getDispatchReg().dispatchedWorkers().some(row => row.agent_id === live.id)) return workers.names("second");
   }
@@ -725,9 +733,11 @@ export class DispatchRuntime {
               accountKey: input.accountKey, tabLabel: WORKERS_TAB_LABEL,
             });
             input.relocate.allocated(newPane);
-            input = { ...input, paneId: newPane };
+            input = { ...input, paneId: newPane, name: workerNameForLabel(input.label, newPane) };
           }
         }
+        const priorSessions = input.accountKey && !input.restore
+          ? this.deps.codexWorkers?.names(input.accountKey) : undefined;
         const name = await startWorkerWithRetries(
           (n) => this.deps.herdr.startAgent(input.paneId, n, input.kind, args, this.deps.socketPath),
           input.name,
@@ -760,7 +770,8 @@ export class DispatchRuntime {
           await this.deps.refresh();
           bound = this.deps.getSnapshot().agents.find(a => {
             if (!liveInPane(a) || previousIds.has(a.id)) return false;
-            if (input.accountKey && (a.sessionUnknown || !a.session?.id ||
+            if (input.accountKey && (a.sessionUnknown || !a.session?.id || priorSessions?.has(a.session.id) ||
+                (a.herdr?.agentSession && a.herdr.agentSession !== a.session.id) ||
                 this.deps.codexWorkers?.account(a.session.id) !== input.accountKey)) return false;
             if (!input.restore) return true;
             const session = a.session === undefined && a.kind !== "codex" ? a.herdr?.agentSession : a.session?.id;
@@ -1163,7 +1174,9 @@ export class DispatchRuntime {
     // Clearing an unsent draft does not emit a turn-end event.
     const ready = new Set(this.queue.list().filter(job =>
       job.waitingForSharedCapacity || job.waitingForWorkerInput ||
-      (job.waitingForSignIn && signedIn.has(job.waitingForSignIn))
+      (job.waitingForSignIn === "codex" && job.request.restore && this.deps.codexWorkers
+        ? this.deps.codexWorkers.signedIn(job.request.restore.sessionId)
+        : job.waitingForSignIn && signedIn.has(job.waitingForSignIn))
     ).map(job => job.workstreamId));
     await Promise.all([...new Set([...affected, ...ready])].map(async wsId => {
       if (this.refreshingRecovery.has(wsId)) return;

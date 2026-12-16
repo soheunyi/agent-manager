@@ -81,6 +81,6 @@ export class WorkerAccounts {
   async firstReading(key: AccountKey, probe: () => Promise<ProviderUsage | null>) {
     if (this.checked.has(key)) return null;
     this.checked.add(key);
-    return probe().catch(() => null);
+    try { return await probe(); } catch { return null; }
   }
 }

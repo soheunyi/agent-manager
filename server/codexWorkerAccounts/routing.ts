@@ -18,8 +18,10 @@ export class LocalCodexWorkers {
   private first = new Map<AccountKey, ProviderUsage>();
   private active = { primary: 0, second: 0 };
   private probe: typeof probeQuota;
+  private readonly allowSecond: boolean;
 
-  constructor(home: string, probe = probeQuota) {
+  constructor(home: string, probe = probeQuota, allowSecond = true) {
+    this.allowSecond = allowSecond;
     this.home = home;
     this.probe = probe;
   }
@@ -54,6 +56,7 @@ export class LocalCodexWorkers {
     for (const key of ["primary", "second"] as const) {
       const usage = key === "primary" ? primary : second;
       this.readings.set(key, usage);
+      if (key === "second" && !this.allowSecond) continue;
       if (!usage.authError && !usage.binaryMissing && (usage.updatedAt === null || usage.stale || !usage.windows.length)) {
         void this.pool.firstReading(key, async () => this.probe(accountHome(this.home, key))).then(value => {
           if (value) this.first.set(key, value);
@@ -73,12 +76,18 @@ export class LocalCodexWorkers {
     return candidates;
   }
 
+  signedIn(session: string) {
+    const key = this.account(session);
+    return !!key && this.readings.has(key) && !this.readings.get(key)?.authError;
+  }
+
   route(request: DispatchRequest, slots: readonly DispatchSlot[], usage: readonly ProviderUsage[], now: number) {
     const follow = normalizeFollowUp(request.followUp);
     const slot = follow && findFollowUpSlot(slots, follow);
     const candidates = this.candidates(now);
-    const selection: Selection = { candidates, enabled: true, scope: "fresh-local-background", now, model: request.model };
     const fresh = !request.restore && !request.followUp;
+    const selection: Selection = { candidates, enabled: this.allowSecond,
+      scope: fresh ? "fresh-local-background" : "other", now, model: request.model };
     let key: AccountKey | undefined;
     if (request.restore?.kind === "codex") {
       key = this.account(request.restore.sessionId) ?? unverified();
@@ -86,9 +95,11 @@ export class LocalCodexWorkers {
       key = slot.accountKey ?? unverified();
       if (this.account(slot.sessionId) !== key) unverified();
     } else if (!fresh) {
-      if (!slot && !request.restore) unverified();
+      // A follow-up without evidence may continue on other providers only.
+      if (!slot && !request.restore) return { usage: usage.map(u => u.provider === "codex" ? { ...u, authError: "Unknown original worker" } : u), key: undefined };
       key = "primary";
     }
+    if (fresh && !this.allowSecond) return { usage, key: "primary" as const };
     const candidate = fresh ? this.pool.preview(selection) : candidates.find(c => c.accountKey === key);
     const original = usage.find(u => u.provider === "codex");
     if (!original) return { usage, key: undefined };

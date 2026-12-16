@@ -20,18 +20,19 @@ interface IndexLine {
   thread_name?: string;
 }
 
-const indexes = new Map<string, { mtimeMs: number; names: Map<string, string> }>();
+const indexes = new Map<string, { mtimeMs: number; size: number; names: Map<string, string> }>();
 
 /** Thread ID -> latest thread name, from Codex's session index (re-read only when the file changes). */
 export function codexThreadNames(file = INDEX_FILE): Map<string, string> {
-  let mtimeMs: number;
+  let mtimeMs: number, size: number;
   try {
-    mtimeMs = fs.statSync(file).mtimeMs;
+    ({ mtimeMs, size } = fs.statSync(file));
   } catch {
+    indexes.delete(file);
     return new Map();
   }
   const cache = indexes.get(file);
-  if (cache && cache.mtimeMs === mtimeMs) return cache.names;
+  if (cache && cache.mtimeMs === mtimeMs && cache.size === size) return cache.names;
   const names = new Map<string, string>();
   for (const line of fs.readFileSync(file, "utf8").split("\n")) {
     if (!line.trim()) continue;
@@ -43,7 +44,7 @@ export function codexThreadNames(file = INDEX_FILE): Map<string, string> {
     }
   }
   if (indexes.size >= 4 && !cache) indexes.delete(indexes.keys().next().value!);
-  indexes.set(file, { mtimeMs, names });
+  indexes.set(file, { mtimeMs, size, names });
   return names;
 }
 
