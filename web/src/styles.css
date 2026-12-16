@@ -4703,3 +4703,53 @@ ul {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+.hub-mail {
+  margin: 10px 0;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--panel);
+  min-width: 0;
+}
+.hub-mail-head, .hub-mail-filters {
+  display: flex;
+  align-items: center;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  font-size: 13px;
+}
+.hub-mail-head > span:not(.edge-held-pill), .hub-mail-filters label { color: var(--muted); }
+.hub-mail-head button { margin-left: auto; }
+.hub-mail-filters { padding-top: 0; }
+.hub-mail-filters label { min-width: 0; flex: 1 1 200px; font-size: 12px; }
+.hub-mail-filters select {
+  display: block;
+  margin-top: 4px;
+  width: 100%;
+  padding: 6px;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.hub-mail .edge-exchange-foot, .hub-mail .edge-exchange-text { overflow-wrap: anywhere; }
+.hub-mail .edge-exchange-foot span { min-width: 0; }
+.hub-mail { container-type: inline-size; }
+@container (width < 680px) {
+  .hub-mail .edge-activity-body { grid-template-columns: minmax(0,1fr); }
+  .hub-mail .edge-activity-list { max-height: 145px; overflow: auto; }
+}
+.hub-mail .single-edge { grid-template-columns: minmax(0, 1fr); }
+.hub-mail .edge-exchange-list { max-height: min(58vh, 520px); }
+.hub-mail .edge-held-info { align-items: flex-start; gap: 5px; }
+.hub-mail .edge-held-pill { white-space: normal; }
+.hub-mail .edge-continue-btn.primary {
+  background: #245bc2;
+  color: white;
+  font-weight: 650;
+  border: 1px solid #194aaf;
+  min-height: 32px;
+}
+.hub-mail .edge-continue-btn.primary:disabled { opacity: .6; }
+.hub-mail .edge-continue-btn.primary:hover:not(:disabled) { background: #194aaf; }

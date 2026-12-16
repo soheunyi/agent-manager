@@ -21,6 +21,11 @@ export function sendPaired(
   if (body.wake !== undefined && typeof body.wake !== "boolean") throw new RegistryError(400, "wake must be a boolean");
   const fields = peerFields(body);
   const { senderRef } = fields;
+  const pane = verifyDesktopSender(ctx, senderRef, codexState);
+  return writePaired(mounted, fields, body, () => mounted.relay.localSender(pane), ctx.now);
+}
+
+export function verifyDesktopSender(ctx: ActionContext, senderRef: string, codexState?: string) {
   // Fresh agent-created threads are intentionally absent from the desktop
   // list. Verify this one by native ID without adding it to the local graph.
   const native = /^codex-(?:thread|app):([a-zA-Z0-9_-]{1,120})$/.exec(senderRef)?.[1];
@@ -59,7 +64,16 @@ export function sendPaired(
     /* unavailable state cannot prove presence */
   }
   if (!verified) throw new RegistryError(409, "Could not verify the local Codex relay thread");
-  return writePaired(mounted, fields, body, () => mounted.relay.localSender(pane), ctx.now);
+  return pane;
+}
+
+export function pairedIdeas(graph: DatabaseSync) {
+  return {
+    getIdea: (id: string) => graph.prepare("SELECT * FROM main.ideas WHERE id=?").get(id) as IdeaRow | undefined,
+    getWorkstream: (id: string) =>
+      graph.prepare("SELECT * FROM main.workstreams WHERE id=?").get(id) as WorkstreamRow | undefined,
+    ideaLinks: new IdeaLinkStore(graph),
+  };
 }
 
 // Server-side resolvers run only under the exchange writer lock.
@@ -70,12 +84,7 @@ export function writePaired(
   sender: () => { idea: string; id: string },
   now: () => number,
 ): PeerSendResponse {
-  const registry = {
-    getIdea: (id: string) => graph.prepare("SELECT * FROM main.ideas WHERE id=?").get(id) as IdeaRow | undefined,
-    getWorkstream: (id: string) =>
-      graph.prepare("SELECT * FROM main.workstreams WHERE id=?").get(id) as WorkstreamRow | undefined,
-    ideaLinks: new IdeaLinkStore(graph),
-  };
+  const registry = pairedIdeas(graph);
   const resolve = () => {
     const { idea, id } = sender();
     const source = registry.getIdea(idea);

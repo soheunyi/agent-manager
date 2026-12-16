@@ -320,6 +320,7 @@ async function refresh(): Promise<void> {
   let triage: AttentionTriageSnapshot | undefined;
   let peerEdgeCounts: Record<string, PeerEdgeCountSummary> = {};
   let peerHeldExchanges: PeerHeldSummaryView[] = [];
+  let hubMailWorkstreams: Snapshot["hubMailWorkstreams"];
   const health = [...raw.health];
   try {
     const herdrOk = raw.health.some((h) => h.source === "herdr" && h.ok);
@@ -401,8 +402,14 @@ async function refresh(): Promise<void> {
         err instanceof Error ? err.message : err,
       );
     }
-    peerEdgeCounts = registry.peerMailbox.workstreamCounts();
-    peerHeldExchanges = registry.peerMailbox.listHeldExchanges();
+    const mail = pairedWorkstreams?.mailbox ?? registry.peerMailbox;
+    peerEdgeCounts = mail.workstreamCounts();
+    peerHeldExchanges = mail.listHeldExchanges();
+    if (pairedWorkstreams) {
+      hubMailWorkstreams = pairedWorkstreams.graph.prepare(
+        "SELECT id,name FROM main.workstreams ORDER BY name COLLATE NOCASE,id",
+      ).all() as { id: string; name: string }[];
+    }
     health.push({ source: "registry", ok: true, error: null, count: agents.length });
   } catch (err) {
     health.push({ source: "registry", ok: false, error: err instanceof Error ? err.message : String(err), count: 0 });
@@ -429,6 +436,7 @@ async function refresh(): Promise<void> {
     ...(remoteInventory ? { remoteInventory } : {}),
     todoCounts,
     ...(triage ? { triage } : {}),
+    ...(hubMailWorkstreams && { hubMailWorkstreams }),
     peerEdgeCounts,
     ...(peerHeldExchanges.length > 0 ? { peerHeldExchanges } : {}),
   };

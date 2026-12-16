@@ -12,6 +12,7 @@ import type http from "node:http";
 import type { PeerEdgeMarkReadRequest, PeerExchangeContinueRequest, PeerSendRequest } from "../shared/types.ts";
 import type { ActionContext } from "./actions.ts";
 import { continuePeerExchangeAction, peerSendWithWakeAction } from "./peerMailboxActions.ts";
+import { continuePaired } from "./pairedContinue.ts";
 import { sendPaired, type MountedMailbox } from "./pairedSend.ts";
 import { RegistryError } from "./registry.ts";
 
@@ -90,7 +91,6 @@ export async function handlePeerMailboxRoute(
       return true;
     }
 
-    const act = ctx.actionContext();
     // --- Authenticated human Continue for a held M5c auto-wake exchange ---
     if (continueMatch) {
       if (method !== "POST") {
@@ -99,12 +99,16 @@ export async function handlePeerMailboxRoute(
       }
       const exchangeId = decodeParam(continueMatch[1]!, "exchangeId");
       const body = (await readJsonBody(req, ctx, true)) as Partial<PeerExchangeContinueRequest>;
-      const out = await continuePeerExchangeAction(act, exchangeId, body);
+      const act = ctx.actionContext();
+      const out = ctx.paired
+        ? continuePaired(ctx.paired, act, exchangeId, body)
+        : await continuePeerExchangeAction(act, exchangeId, body);
       await ctx.refresh();
       ctx.sendJson(res, 200, out);
       return true;
     }
 
+    const mailbox = ctx.paired?.mailbox ?? ctx.actionContext().registry.peerMailbox;
     // --- Workstream peer edge summaries & unread/held counts ---
     if (wsEdgesMatch) {
       if (method !== "GET") {
@@ -112,7 +116,7 @@ export async function handlePeerMailboxRoute(
         return true;
       }
       const wsId = wsEdgesMatch[1]!;
-      const out = act.registry.peerMailbox.listWorkstreamPeerEdges(wsId);
+      const out = mailbox.listWorkstreamPeerEdges(wsId);
       ctx.sendJson(res, 200, out);
       return true;
     }
@@ -132,7 +136,8 @@ export async function handlePeerMailboxRoute(
         if (limit !== undefined && (!Number.isFinite(limit) || limit < 1)) {
           throw new RegistryError(400, "limit must be a positive integer");
         }
-        const out = act.registry.peerMailbox.listEdgeActivity(edgeKey, { workstreamId: wsId, limit });
+        const held = ctx.paired ? url.searchParams.get("held") ?? undefined : undefined;
+        const out = mailbox.listEdgeActivity(edgeKey, { workstreamId: wsId, limit, held });
         ctx.sendJson(res, 200, out);
         return true;
       }
@@ -142,10 +147,10 @@ export async function handlePeerMailboxRoute(
           return true;
         }
         const body = (await readJsonBody(req, ctx, false)) as PeerEdgeMarkReadRequest;
-        const out = act.registry.peerMailbox.markEdgeRead(edgeKey, {
+        const out = mailbox.markEdgeRead(edgeKey, {
           upToExchangeId: body.upToExchangeId,
           upToTimestamp: body.upToTimestamp,
-          now: act.now(),
+          now: ctx.actionContext().now(),
         });
         await ctx.refresh();
         ctx.sendJson(res, 200, out);

@@ -52,6 +52,7 @@ export function snapshotBroadcastSignature(snapshot: Snapshot, remoteInventorySi
     remoteInventory: remoteInventorySig,
     todoCounts: snapshot.todoCounts,
     triage: snapshot.triage ? wireTriageContent(slimTriageForWire(snapshot.triage)) : null,
+    hubMailWorkstreams: snapshot.hubMailWorkstreams,
     peerEdgeCounts: snapshot.peerEdgeCounts,
     peerHeldExchanges: snapshot.peerHeldExchanges ?? [],
   });

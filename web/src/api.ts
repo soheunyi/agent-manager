@@ -252,9 +252,11 @@ export function getPeerEdgeActivity(
   edgeKey: string,
   workstreamId?: string,
   limit?: number,
+  held?: string,
 ): Promise<EdgeActivityResponse> {
   const params = new URLSearchParams();
   if (workstreamId) params.set("workstreamId", workstreamId);
+  if (held) params.set("held", held);
   if (limit !== undefined) params.set("limit", String(limit));
   const qs = params.toString();
   return request("GET", `/api/peer-edges/${encodeURIComponent(edgeKey)}/activity${qs ? `?${qs}` : ""}`);

@@ -209,10 +209,31 @@ membership remains in place.
 
 Send only to a related idea with an explicit desktop binding. Use a unique
 `idempotencyKey` for each message and reuse it on retries. Passive delivery
-is the default. A seventh automatic wake is held. The local desktop activity
-and Continue UI still read the standalone registry, so keep automated chains
-off during rehearsals requiring human release. Keep the laptop source sealed
-and use disposable profiles for now.
+is the default. A seventh automatic wake is held. Keep the laptop source
+sealed and use disposable profiles for now.
+
+### Review a held wake on the hub desktop
+
+On a mounted hub, open **Workstreams → Hub messages → Review messages**.
+Choose the workstream and held message. Inspect its text, destination Mac
+and chat ID. **Mark read** only changes your viewing position. It leaves
+the recipient inbox and wake budget alone. The activity page shows recent
+exchanges plus the selected hold if it is older.
+
+**Send once** asks for confirmation, then queues that one message and
+requests a wake. A successful response means queued. Verify pickup and the
+actual reply separately. If a request times out, refresh the activity view
+and check for **Released** before retrying. Another held message needs
+its own approval. A hold from before pairing has no verified machine
+route and cannot be continued here.
+
+The local desktop API requires a specific held row in the path, the
+matching chain ID and its latest paused revision. It rechecks both
+bindings, the sender, the relationship and the receiving enrollment in
+the writer transaction. A changed route needs reconciliation. Never
+transfer an approval to a replacement session. The desktop bearer is shared
+by local callers and cannot prove human identity. Keep it private. Neither
+the device API nor the phone interface grants approval access.
 
 ### Returning a task to a laptop with peer mail
 
@@ -776,9 +797,10 @@ node scripts/hub-machine-registry.ts install-workstreams "$HOME" \
    finish an untouched original or verify an existing installation. It
    never overwrites a working graph or grants a second writer.
 4. The device peer queue, pickup acknowledgments and enrollment sweep use
-   the paired mailbox. The local registry retains phone authentication.
-   Local workstream creation is disabled in this mode. The general desktop
-   UI, coordinator and action routes do not switch to the paired graph.
+   the paired mailbox. The desktop Hub messages panel reads that same
+   mailbox. The local registry retains phone authentication. Local workstream
+   creation is disabled. General workstream editing, the coordinator and
+   worker dispatch remain separate from the paired graph.
    Do not start a coordinator, dispatch workers or resume the old source
    based on this step.
 
