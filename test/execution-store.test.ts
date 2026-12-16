@@ -338,6 +338,23 @@ describe("first result and pending receipt", () => {
     expect(s.getAttempt(other.attempt.attemptId)).toMatchObject({ state: "queued", worker: null });
   });
 
+  it("records a result at the depth limit with its receipt, and rejects one level deeper", () => {
+    const nest = (levels: number): Json => { let v: Json = "leaf"; for (let i = 0; i < levels; i++) v = [v]; return v; };
+    const s = open();
+    // The leaf of nest(32) is at depth 32, the deepest value a task payload accepts.
+    expect(s.submitTask({ workstream: WS, scope: ROOT_SCOPE, idempotencyKey: "deep", payload: nest(32) }).kind).toBe("created");
+    const { task, attempt } = started(s);
+    const r = s.recordResult({ attemptId: attempt.attemptId, worker: W1, outcome: { status: "succeeded", result: nest(32) } });
+    if (r.kind !== "recorded") throw new Error(`expected recorded, got ${r.kind}`);
+    expect(r.attempt.result?.result).toEqual(nest(32));
+    expect(r.receipt.payload).toEqual({ status: "succeeded", digest: r.attempt.result!.digest, result: nest(32) });
+    expect(s.receipts(task.taskId)).toEqual([r.receipt]);
+    const other = started(s, "k2");
+    expect(() => s.recordResult({ attemptId: other.attempt.attemptId, worker: W1, outcome: { status: "succeeded", result: nest(33) } })).toThrow(/too deep/);
+    expect(s.getAttempt(other.attempt.attemptId)).toMatchObject({ state: "starting", result: null });
+    expect([count("results"), count("outbox")]).toEqual([1, 1]);
+  });
+
   it("lists pending receipts in write order, with a limit", () => {
     const s = open();
     const ids: string[] = [];
@@ -399,13 +416,52 @@ describe("store file and initialization", () => {
     expect(() => new ExecutionStore(hard)).toThrow(/Unsafe/);
   });
 
-  it("closes the database when the schema version is unsupported", () => {
+  it("refuses an unsafe pre-existing sidecar before opening the database", () => {
     open().close();
+    const outside = path.join(dir, "outside");
+    fs.writeFileSync(outside, "", { mode: 0o600 });
+    for (const suffix of ["-journal", "-wal", "-shm"]) {
+      const sidecar = file + suffix;
+      const cases: Array<() => void> = [
+        () => fs.symlinkSync(outside, sidecar),
+        () => fs.linkSync(outside, sidecar),
+        () => { fs.writeFileSync(sidecar, ""); fs.chmodSync(sidecar, 0o644); },
+        () => fs.mkdirSync(sidecar),
+      ];
+      for (const make of cases) {
+        make();
+        const close = vi.spyOn(DatabaseSync.prototype, "close");
+        expect(() => new ExecutionStore(file)).toThrow(/Unsafe/);
+        // The check runs before the database opens, so there is nothing to close.
+        expect(close).not.toHaveBeenCalled();
+        close.mockRestore();
+        fs.rmSync(sidecar, { recursive: true, force: true });
+      }
+    }
+    // An owner-only sidecar is accepted.
+    fs.writeFileSync(file + "-journal", "", { mode: 0o600 });
+    expect(open().recovered).toEqual([]);
+  });
+
+  it("refuses a schema version that is too high or negative and closes the database", () => {
+    for (const version of [99, 2, -1]) {
+      fs.rmSync(file, { force: true });
+      open().close();
+      const db = raw();
+      try { db.exec(`PRAGMA user_version=${version}`); } finally { db.close(); }
+      const close = vi.spyOn(DatabaseSync.prototype, "close");
+      expect(() => new ExecutionStore(file)).toThrow(/Unsupported execution store version/);
+      expect(close).toHaveBeenCalledTimes(1);
+      close.mockRestore();
+    }
+    // A negative version on a file without tables is refused too, and no schema is created.
+    fs.rmSync(file, { force: true });
     const db = raw();
-    try { db.exec("PRAGMA user_version=99"); } finally { db.close(); }
-    const close = vi.spyOn(DatabaseSync.prototype, "close");
+    try { db.exec("PRAGMA user_version=-1"); } finally { db.close(); }
+    fs.chmodSync(file, 0o600);
     expect(() => new ExecutionStore(file)).toThrow(/Unsupported execution store version/);
-    expect(close).toHaveBeenCalledTimes(1);
+    const check = raw();
+    try { expect(check.prepare("SELECT name FROM sqlite_master").all()).toEqual([]); } finally { check.close(); }
   });
 
   it("closes the database and leaves no partial schema when schema creation fails", () => {

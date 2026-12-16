@@ -126,7 +126,7 @@ export class ExecutionStore {
     try {
       this.db.exec("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;");
       const version = Number(q(this.db.prepare("PRAGMA user_version").get())?.user_version ?? 0);
-      if (version > SCHEMA_VERSION) throw new Error("Unsupported execution store version");
+      if (!Number.isInteger(version) || version < 0 || version > SCHEMA_VERSION) throw new Error("Unsupported execution store version");
       if (version === 0) this.tx("createSchema", () => this.db.exec(SCHEMA));
       this.recovered = this.recover();
     } catch (error) {
@@ -305,7 +305,8 @@ export class ExecutionStore {
       this.db.prepare("UPDATE attempts SET state=?, reason=?, updated_at=? WHERE attempt_id=?")
         .run(status, a.state === "unknown" ? "result-after-unknown" : a.reason, t, a.attemptId);
       const receiptId = receiptIdFor(a.attemptId);
-      const payload = canonical({ status, digest, result: JSON.parse(result.json) as Json });
+      // Keys in canonical order. result.json is already canonical, so wrapping it adds no depth check.
+      const payload = `{"digest":${JSON.stringify(digest)},"result":${result.json},"status":${JSON.stringify(status)}}`;
       this.db.prepare("INSERT INTO outbox(receipt_id,workstream,scope,task_id,attempt_id,kind,state,payload,created_at) VALUES(?,?,?,?,?,'attempt-result','pending',?,?)")
         .run(receiptId, task.workstream, task.scope, task.taskId, a.attemptId, payload, t);
       return { kind: "recorded", attempt: this.attemptRow(a.attemptId)!, receipt: this.receiptRow(receiptId)!, afterUnknown: a.state === "unknown" };
@@ -372,15 +373,19 @@ export class ExecutionStore {
   }
 }
 
-// The file is private to this store: owner-only, a regular file, no links.
+// The file and any SQLite sidecar that already exists are private to this
+// store: owner-only, a regular file, no links. SQLite creates missing sidecars
+// with the main file's mode.
 function privateFile(path: string): void {
-  let st;
-  try { st = lstatSync(path); } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    closeSync(openSync(path, "wx", 0o600));
-    return;
-  }
+  for (const suffix of ["-journal", "-wal", "-shm"]) checkPrivate(path + suffix);
+  if (!checkPrivate(path)) closeSync(openSync(path, "wx", 0o600));
+}
+// False when the path does not exist; throws when it exists and is unsafe.
+function checkPrivate(path: string): boolean {
+  const st = lstatSync(path, { throwIfNoEntry: false });
+  if (!st) return false;
   if (!st.isFile() || st.nlink !== 1 || st.mode & 0o077 || st.uid !== process.getuid?.()) throw new Error("Unsafe execution store file");
+  return true;
 }
 
 // results: one row per attempt, never updated or deleted.
