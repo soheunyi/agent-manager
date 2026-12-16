@@ -1,4 +1,4 @@
-// Standalone, durable execution records. Nothing imports this file yet.
+// Durable execution records. The host owns dispatch and delivery transports.
 //
 // It models tasks (deduplicated by workstream and idempotency key), attempts
 // (queue, start, running, unknown, abandon, crash recovery) and the first
@@ -13,6 +13,7 @@
 // recover(), which treats every "starting" attempt as left over from a crash.
 import { createHash } from "node:crypto";
 import { closeSync, lstatSync, openSync } from "node:fs";
+import { completion, route, type Report } from "./resultRouting.ts";
 import { DatabaseSync } from "node:sqlite";
 
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
@@ -239,6 +240,14 @@ export class ExecutionStore {
     const cur = this.deliveryTarget?.(workstream, scope);
     if (!cur || cur.workstream !== workstream || cur.scope !== scope || cur.agent !== agent || cur.generation !== generation)
       throw new Error("stale assignment owner");
+    // One process owns this store. Admission and insertion are synchronous.
+    // Keep a completed batch closed, but allow exact retries of prior keys.
+    const mode = completion(request);
+    if (typeof mode === "object" && !this.getTaskByKey(workstream, key)) {
+      const members = this.batchMembers(owner, mode.batch);
+      if (members.length >= mode.size || members.some(m => m.size !== mode.size))
+        throw new Error("Closed or inconsistent result batch");
+    }
     return this.submitTask({ workstream, scope, idempotencyKey: key,
       payload: { protocol: LOCAL_PROTOCOL, agent, generation, request } });
   }
@@ -435,6 +444,113 @@ export class ExecutionStore {
 
   // ----- delivery ---------------------------------------------------------
 
+  private localRoute(receipt: Receipt) {
+    const task = this.taskRow(receipt.taskId)!;
+    const body = task.payload;
+    return body && typeof body === "object" && !Array.isArray(body) && body.protocol === LOCAL_PROTOCOL
+      ? route(task) : undefined;
+  }
+
+  // Match the original owner generation for membership, including cancelled
+  // members and inserts interrupted before queueAttempt. Delivery itself uses
+  // the currently confirmed owner, who may have replaced the original.
+  private batchMembers(owner: DeliveryTarget, batch: string) {
+    return this.db.prepare(`SELECT t.task_id, json_extract(t.payload,'$.request.completion.size') AS size
+      FROM tasks t WHERE t.workstream=? AND t.scope=? AND json_extract(t.payload,'$.protocol')=?
+      AND json_extract(t.payload,'$.agent')=? AND json_extract(t.payload,'$.generation')=?
+      AND json_extract(t.payload,'$.request.completion.batch')=? ORDER BY t.rowid`)
+      .all(owner.workstream, owner.scope, LOCAL_PROTOCOL, owner.agent, owner.generation, batch)
+      .map(r => ({ taskId: String(r.task_id), size: r.size }));
+  }
+
+  // Query by workstream, skipping quiet successes before loading any results.
+  // The unfiltered pendingReceipts() remains available for auditing the outbox.
+  localCandidates(workstream: string) {
+    // Only one candidate per complete batch. An operator may be reconciling
+    // individual claims, so repeat the membership check inside claimReport.
+    return this.db.prepare(`WITH local AS (
+      SELECT t.scope, json_extract(t.payload,'$.agent') AS owner,
+        json_extract(t.payload,'$.generation') AS generation,
+        json_extract(t.payload,'$.request.completion') AS mode,
+        json_extract(t.payload,'$.request.completion.batch') AS batch,
+        json_extract(t.payload,'$.request.completion.size') AS size,
+        a.state, o.seq, c.claim_id
+      FROM tasks t LEFT JOIN attempts a USING(task_id) LEFT JOIN outbox o USING(attempt_id)
+      LEFT JOIN delivery_claims c ON c.receipt_id=o.receipt_id AND c.state!='absent'
+      WHERE t.workstream=? AND json_extract(t.payload,'$.protocol')=?
+    ), candidates AS (
+      SELECT seq FROM local WHERE claim_id IS NULL AND seq IS NOT NULL AND
+        (mode='individual' OR (mode='record-only' AND state='failed'))
+      UNION ALL
+      SELECT MIN(seq) FROM local WHERE batch IS NOT NULL GROUP BY scope,owner,generation,batch
+      HAVING COUNT(*)=MIN(size) AND COUNT(claim_id)=0
+        AND COUNT(seq)+SUM(CASE WHEN state='abandoned' THEN 1 ELSE 0 END)=COUNT(*)
+    )
+    SELECT receipt_id,scope FROM outbox JOIN candidates USING(seq) ORDER BY seq`)
+      .all(text(workstream, "workstream"), LOCAL_PROTOCOL)
+      .map(r => ({ receiptId: String(r.receipt_id), scope: String(r.scope) }));
+  }
+
+  claimReport(receiptId: string, target: DeliveryTarget): { report: Report; claims: DeliveryClaim[] } | null {
+    const { workstream, scope, agent, generation } = target;
+    if (!text(agent, "agent").trim() || !Number.isSafeInteger(generation) || generation < 1)
+      throw new TypeError("invalid delivery target");
+    return this.tx("claimReport", () => {
+      const first = this.receiptRow(text(receiptId, "receiptId"));
+      if (!first || first.state !== "pending" || first.workstream !== workstream || first.scope !== scope) return null;
+      const source = this.localRoute(first);
+      if (!source || (source.mode === "record-only" && first.payload.status !== "failed")) return null;
+      const report: Report = { batch: null, cancelled: [], abandonedAfterStart: [], results: [] };
+      if (typeof source.mode === "object") {
+        const { batch, size } = source.mode;
+        const members = this.batchMembers({ workstream, scope, agent: source.agent, generation: source.generation }, batch);
+        if (members.length !== size) return null;
+        report.batch = batch;
+        for (const member of members) {
+          if (member.size !== size) return null;
+          const attempts = this.listAttempts(member.taskId);
+          const a = attempts[0];
+          // Local v1 creates one initial attempt. Never choose between retries.
+          if (attempts.length !== 1 || !a) return null;
+          if (a.state === "abandoned") {
+            (a.worker ? report.abandonedAfterStart : report.cancelled).push(a.attemptId);
+            continue;
+          }
+          const receipt = this.receiptRow(receiptIdFor(a.attemptId));
+          if (!receipt || receipt.state !== "pending" || receipt.workstream !== workstream || receipt.scope !== scope)
+            return null;
+          report.results.push(receipt);
+        }
+        if (!report.results.some(r => r.receiptId === first.receiptId)) return null;
+      } else report.results.push(first);
+      const current = this.deliveryTarget?.(workstream, scope);
+      if (!current || current.agent !== agent || current.generation !== generation ||
+          current.workstream !== workstream || current.scope !== scope) return null;
+      const at = this.now();
+      const insert = this.db.prepare(`INSERT INTO delivery_claims
+        (receipt_id,agent,generation,state,claimed_at,updated_at) VALUES(?,?,?,'claimed',?,?)`);
+      const claims = report.results.map(r => {
+        const row = insert.run(r.receiptId, agent, generation, at, at);
+        r.state = "claimed";
+        return this.claimRow(r.receiptId, Number(row.lastInsertRowid))!;
+      });
+      return { report, claims };
+    });
+  }
+
+  finishReport(claims: DeliveryClaim[], accepted: boolean) {
+    const state = accepted === true ? "delivered" : "unknown";
+    return this.tx("finishReport", () => {
+      const update = this.db.prepare(`UPDATE delivery_claims SET state=?, evidence=?, updated_at=?
+        WHERE receipt_id=? AND claim_id=? AND state='claimed'`);
+      for (const claim of claims) {
+        const row = update.run(state, state === "delivered" ? "transport-accepted" : "unconfirmed",
+          this.now(), claim.receiptId, claim.claimId);
+        if (!row.changes) throw new Error("stale report claim");
+      }
+    });
+  }
+
   // The transaction returns before the caller can send anything. Receipt IDs
   // are stable across retries. A claim ID is unique to one send opportunity.
   claimReceipt(receiptId: string, target: DeliveryTarget):
@@ -450,6 +566,7 @@ export class ExecutionStore {
       const receipt = this.receiptRow(id);
       if (!receipt || receipt.state !== "pending" || receipt.workstream !== workstream || receipt.scope !== scope)
         return { kind: "unavailable" };
+      if (this.localRoute(receipt)) return { kind: "unavailable" };
       const current = this.deliveryTarget?.(workstream, scope);
       if (!current || current.agent !== agent || current.generation !== generation ||
           current.workstream !== workstream || current.scope !== scope) return { kind: "unavailable" };
