@@ -56,6 +56,7 @@ function setup(primary=false) {
   const start=w.startAgent.getMockImplementation()!;
   w.startAgent.mockImplementation(async(pane,name,kind)=>{
     await start(pane,name,kind);
+    if(kind!=="codex") return;
     w.occupants.get(pane)!.agent_session={value:"verified",source:"herdr:codex"};
     w.screens.set(pane,"› Ask Codex to do anything\n  gpt-5.4 high · ~/repo");
   });
@@ -83,7 +84,7 @@ function setup(primary=false) {
   }
   const review=()=>localReviewService({workstream:ws,generation:1,instance:"fixture"},{
     runtime:w.runtime,service:svc,live,screen:w.herdr.readWorkerScreenAnsi,main:()=>false,account,context:w.actionCtx
-  }).host;
+  });
   return {w,ws,agent,dir,prepare,reports,split,submit,review,get service(){return svc;},
     async disable(){await svc.close();await w.refresh();svc=make(false);recover();}};
 }
@@ -122,7 +123,16 @@ it("does not expose the quota to reviewers or accept client account selectors",a
   const job={idea:h.w.idea.id,label:"review-pr-1-"+key,tier:"light",reviewAuthor:"agy",reviewImplementer:h.agent,
     brief:"PR #1, head "+"a".repeat(40)+", base "+"b".repeat(40)+". Review depth full.\n begin "+key+
     "; save finish "+key+" --body-file FILE"};
-  expect(await h.review().dispatch(job,new AbortController().signal)).toEqual({status:"deferred"});
+  const review=h.review();
+  expect(await review.host.dispatch(job,new AbortController().signal)).toEqual({status:"deferred"});
+  // Simulate the Python writer returning its second-reviewer exclusions.
+  vi.spyOn(review.runtime,"command").mockImplementation(async(_input,current,host)=>{
+    expect(current()).toBe(true);
+    return await host.dispatch({...job,excluded:[h.agent,"first-reviewer"]},new AbortController().signal);
+  });
+  const binding=h.service.owners.byThread("first")!;
+  expect(await review.command(binding,{op:"dispute",key:"second",pr:1,head:"a".repeat(40)},()=>true))
+    .toEqual({status:"deferred"});
   expect(h.reports).not.toHaveBeenCalled();
   expect(h.w.startAgent).not.toHaveBeenCalled();
 });
@@ -143,4 +153,46 @@ it.each([true,false])("rejects implicit reuse of completed Codex work, primary=%
   expect(h.w.promptAgent).toHaveBeenCalledOnce();
   expect(h.prepare).toHaveBeenCalledOnce();
   if(!primary) await vi.waitFor(()=>expect(h.w.occupants.size).toBe(0));
+});
+
+it("lets a Claude job start behind a held Codex job after opt-out",async()=>{
+  const h=setup();
+  const owner=h.service.owners.byThread("first")!;
+  const held=h.service.scheduler.local.submit({...owner,scope:"idea:"+h.w.idea.id},"held",
+    {idea:h.w.idea.id,label:"held",brief:"test",kind:"codex"});
+  await h.disable();
+  expect(await h.submit("eligible",{kind:"claude"})).toBe(202);
+  expect(h.service.store.getAttempt(held.attemptId)?.state).toBe("queued");
+  expect(h.w.promptAgent).toHaveBeenCalledOnce();
+  expect(h.w.occupants.get("p1")?.agent).toBe("claude");
+  expect(h.reports).not.toHaveBeenCalled();
+});
+
+it("ignores unverified Codex telemetry on a pinned low-quota Claude continuation",async()=>{
+  const h=setup();
+  const codex=h.w.snapshot.usage![0]!;
+  h.w.snapshot.usage=[{...codex,provider:"claude"},codex];
+  expect(await h.submit("initial",{kind:"claude"})).toBe(202);
+  const a=h.service.store.openAttempts(h.ws)[0]!;
+  expect(a.worker?.assignment?.provider).toBe("claude");
+  const refresh=async()=>{
+    h.w.advance(5000);
+    await h.w.refresh();
+    const input=await h.w.runtime.localPool(h.ws);
+    h.w.runtime.coordinator.reconcile(h.ws,input.slots);
+  };
+  await refresh();
+  h.w.occupants.get("p1")!.agent_status="done";
+  await refresh();
+  const capture=h.service.terminal(h.w.snapshot,h.ws,{kind:"finished",ref:"p1",agentId:a.worker!.worker,
+    idea:h.w.idea.id,label:"initial",status:"done"});
+  capture!.record("⏺ AM-RESULT "+a.attemptId+" OK\n  report\n  AM-END\n❯");
+  expect(h.service.store.getAttempt(a.attemptId)?.state).toBe("succeeded");
+  h.w.snapshot.usage=[{...codex,provider:"claude",headroom:3,windows:[{...codex.windows[0]!,usedPercent:97}]},codex];
+  h.reports.mockClear();
+  await refresh();
+  expect(await h.submit("next",{kind:"claude",followUp:a.attemptId})).toBe(202);
+  expect(h.w.promptAgent).toHaveBeenCalledTimes(2);
+  expect(h.w.startAgent).toHaveBeenCalledOnce();
+  expect(h.reports).not.toHaveBeenCalled();
 });

@@ -10,7 +10,7 @@ import type { WorkerLifecycle } from "../workerLifecycle.ts";
 import type { ExecutionStore, DeliveryTarget, Placement, Attempt } from "../executionStore.ts";
 import { DispatchError, normalizeWorkerKind, slotIdentity } from "./decide.ts";
 import type { DispatchRuntime } from "./runtime.ts";
-import { LocalExecution } from "./localExecution.ts";
+import { LocalExecution, withoutCodex } from "./localExecution.ts";
 
 export interface PoolAuthority {
   machine: string;
@@ -131,13 +131,7 @@ export class IdeaScheduler {
 
   async verifiedPool(ws: string, purpose: "worker" | "review" = "worker") {
     const input = await this.runtime.localPool(ws);
-    if (purpose === "review" || this.policy.codex === "off") {
-      const usage = input.usage.filter(u => u.provider !== "codex");
-      // An empty usage list makes the router consider every provider.
-      input.usage = usage.length ? usage : (["claude","agy"] as const).map(provider => ({
-        provider,plan:null,windows:[],updatedAt:null,stale:true,headroom:null,note:null,
-      }));
-    }
+    if (purpose === "review" || this.policy.codex === "off") input.usage = withoutCodex(input.usage);
     if (!input.slots.some(s => s.state !== "stopped")) return input;
     const live = await this.policy.live();
     if (new Set(live.map(row => row.pane_id)).size !== live.length)
