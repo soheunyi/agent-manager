@@ -3,6 +3,7 @@
 // Keep the SQLite reservation alive until process exit. A process crash
 // releases it, but never clears a committed cutover hold.
 import { closeSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, renameSync, rmSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -45,6 +46,10 @@ function initialize(parent: string, root: string) {
 }
 
 export function lockProfile(create = true) {
+  return reserve(create, false);
+}
+
+function reserve(create: boolean, understandMode: boolean) {
   const parent = join(homedir(), ".config", "agent-manager");
   for (const dir of [join(homedir(), ".config"),parent]) {
     if (create) {
@@ -77,12 +82,17 @@ export function lockProfile(create = true) {
     const transfer = schema.some(s => s.type === "table" && s.name === "outgoing");
     const bound = schema.some(s => s.type === "table" && s.name === "workstream_binding");
     const seatPin = bound && schema.some(s => s.type === "table" && s.name === "hub_seat_pin");
-    if ((bound && transfer) || schema.length !== (seatPin ? 3 : transfer || bound ? 2 : 1) || !schema.some(s => s.type === "table" && s.name === "writer"))
+    const local = schema.some(s => s.type === "table" && s.name === "local_dispatch_mode");
+    const version = modeEpoch(db);
+    if (local !== (version % 2 === 1) || (local && (!understandMode || bound || transfer)))
+      throw new Error("Local dispatch pin requires its own writer");
+    if ((bound && transfer) || schema.length !== (seatPin ? 3 : transfer || bound || local ? 2 : 1) || !schema.some(s => s.type === "table" && s.name === "writer"))
       throw new Error("Unexpected registry writer schema");
     const entries = db.prepare("SELECT * FROM writer").all();
     const record = entries[0];
     if (entries.length !== 1 || record?.id !== 1) throw new Error("Missing registry writer state");
     const { hold, backup, state } = record;
+    if (local && (hold !== null || backup !== null || state !== null)) throw new Error("Conflicting authority");
     if (bound && (hold !== null || backup !== null || state !== null ||
         db.prepare("SELECT 1 FROM workstream_binding").all().length !== 1))
       throw new Error("Invalid workstream writer state");
@@ -100,7 +110,11 @@ export function lockProfile(create = true) {
 }
 
 export function reserveServiceProfile() {
-  const { db, held } = lockProfile();
+  return startup(false);
+}
+
+function startup(understandMode: boolean) {
+  const { db, held } = reserve(true, understandMode);
   if (held) {
     db.close();
     throw new Error("Registry writer suspended for cutover");
@@ -124,4 +138,151 @@ export function checkLocalStartup(db: DatabaseSync) {
   if (db.prepare("SELECT 1 FROM sqlite_schema WHERE lower(name) GLOB 'hub_*'").get() ||
       db.prepare("SELECT 1 FROM pragma_table_info('agents') WHERE lower(name)='machine'").get())
     throw new Error("Registry suspended or machine-scoped, refusing local startup");
+}
+
+// The writer lock is machine-local. This pin never moves into an identity
+// backup. Odd epochs require the pin, even epochs require legacy authority.
+// Dropping it on rollback leaves the high-water mark intact.
+function modeEpoch(db: DatabaseSync) {
+  const value = db.prepare("PRAGMA main.user_version").get()?.user_version;
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) throw Error("Invalid mode epoch");
+  return value;
+}
+
+const MODE_TABLE = `CREATE TABLE local_dispatch_mode(
+  id INTEGER PRIMARY KEY CHECK(id=1), instance TEXT NOT NULL, workstream TEXT NOT NULL,
+  generation INTEGER NOT NULL, coordinator TEXT NOT NULL, session TEXT NOT NULL, pane TEXT NOT NULL,
+  registry TEXT NOT NULL, phase TEXT NOT NULL CHECK(phase IN ('staged','active','draining'))
+) STRICT`;
+
+export interface ModeTarget {
+  workstream: string;
+  coordinator: string;
+  session: string;
+  pane: string;
+}
+export interface LocalMode extends ModeTarget {
+  instance: string;
+  generation: number;
+  registry: string;
+  phase: "staged" | "active" | "draining";
+}
+
+const exists = (file: string) => lstatSync(file, { throwIfNoEntry: false }) !== undefined;
+const validText = (v: unknown) => typeof v === "string" && v.trim().length > 0 && !v.includes("\0");
+function validateLocal(target: ModeTarget, requireIdleCandidate: boolean) {
+  const base = join(homedir(), ".config", "agent-manager");
+  const file = join(base, "registry.db");
+  const decisions = join(base, "writer", "decisions.db");
+  if (process.env.AM_REGISTRY !== undefined || process.env.AM_HUB_MODE === "1" ||
+      process.env.AM_HUB_WORKSTREAMS_SHA256 !== undefined || exists(join(base, "hub", "workstreams")) ||
+      !uniqueId.test(target.workstream) || !uniqueId.test(target.coordinator) ||
+      !validText(target.session) || !validText(target.pane)) throw Error("Local mode requires an unmounted original profile");
+  // An incoming reservation can predate graph installation. A malformed,
+  // retired or interrupted decision store requires operator reconciliation.
+  if (["-journal","-wal","-shm"].some(s => exists(decisions + s))) throw Error("Pending incoming decision");
+  if (exists(decisions)) {
+    check(decisions);
+    const incoming = new DatabaseSync(decisions, { readOnly: true });
+    try {
+      incoming.exec("PRAGMA trusted_schema=OFF");
+      if (!incoming.prepare("SELECT 1 FROM sqlite_schema WHERE name='incoming' AND type='table'").get() ||
+          incoming.prepare("SELECT 1 FROM incoming WHERE state IS NOT 'rejected'").get())
+        throw Error("Pending incoming decision");
+    } finally { incoming.close(); }
+  }
+  const st = lstatSync(file, { bigint: true });
+  if (!st.isFile() || st.nlink !== 1n || st.uid !== BigInt(process.getuid!())) throw Error("Invalid registry identity");
+  const registry = new DatabaseSync(file, { readOnly: true });
+  try {
+    registry.exec("PRAGMA trusted_schema=OFF");
+    checkLocalStartup(registry);
+    const row = registry.prepare(`SELECT a.id,a.agent_session,a.pane_id,a.ended_at
+      FROM workstreams w JOIN agents a ON a.id=w.coordinator_id
+      WHERE w.id=? AND a.source='herdr'`).get(target.workstream);
+    if (!row || row.id !== target.coordinator || row.agent_session !== target.session || row.pane_id !== target.pane ||
+        (requireIdleCandidate && row.ended_at !== null)) throw Error("Rollback coordinator identity changed");
+    return st.dev + ":" + st.ino;
+  } finally { registry.close(); }
+}
+
+function pinned(db: DatabaseSync): Readonly<LocalMode> | null {
+  const ddl = db.prepare("SELECT sql FROM main.sqlite_schema WHERE name='local_dispatch_mode'").get();
+  if (!ddl) return null;
+  if (ddl.sql !== MODE_TABLE || !db.isTransaction) throw Error("Invalid local mode fence");
+  const rows = db.prepare("SELECT instance,workstream,generation,coordinator,session,pane,registry,phase FROM local_dispatch_mode").all();
+  const row = rows[0] as unknown as LocalMode;
+  if (rows.length !== 1 || !uniqueId.test(row.instance) || !["active","staged","draining"].includes(row.phase) ||
+      row.generation !== modeEpoch(db) || row.registry !== validateLocal(row, false)) throw Error("Invalid local mode pin");
+  return Object.freeze(row);
+}
+
+// Separate full-service entry point. Legacy callers, transfers and seat
+// operators retain lockProfile's strict rejection of an installed pin.
+export function reserveModeAwareService() {
+  const db = startup(true);
+  try {
+    const mode = pinned(db);
+    if (mode?.phase === "staged") throw Error("Local mode transition incomplete");
+    return { db, mode };
+  } catch (error) { db.close(); throw error; }
+}
+
+// Recover the exact staged identity if the operator lost its commit response.
+// Inspection cannot acquire runtime authority or change the phase.
+export function inspectStoppedMode() {
+  const { db, held } = reserve(false, true);
+  try {
+    if (held || db.prepare("SELECT 1 FROM sqlite_schema WHERE name='workstream_binding'").get())
+      throw Error("Profile already held or mounted");
+    return { mode: pinned(db), epoch: modeEpoch(db) };
+  } finally { db.close(); }
+}
+
+type Change = { op: "stage"; target: ModeTarget; expectedEpoch: number } |
+  { op: "activate" | "drain" | "rollback"; expected: LocalMode };
+
+// Internal stopped-profile operation only. An operator must verify the actual
+// idle coordinator, old queue, durable jobs, review writer and backup before
+// each boundary. There is no environment switch and no HTTP entry point.
+export function changeLocalMode(change: Change, reconciled: (next: Readonly<LocalMode>, op: Change["op"]) => boolean) {
+  const { db, held } = reserve(false, true);
+  try {
+    if (held || db.prepare("SELECT 1 FROM sqlite_schema WHERE name IN ('workstream_binding','hub_seat_pin','outgoing')").get())
+      throw Error("Profile already held or mounted");
+    const epoch = modeEpoch(db);
+    const current = pinned(db);
+    let next: Readonly<LocalMode>;
+    if (change.op === "stage") {
+      if (current || change.expectedEpoch !== epoch || epoch >= 2147483646) throw Error("Unexpected local epoch");
+      const { workstream, coordinator, session, pane } = change.target;
+      const target = { workstream, coordinator, session, pane };
+      next = Object.freeze({ ...target, instance: randomUUID(), generation: epoch + 1,
+        registry: validateLocal(target, true), phase: "staged" });
+      db.exec(MODE_TABLE);
+      db.prepare("INSERT INTO local_dispatch_mode VALUES(1,?,?,?,?,?,?,?,?)").run(
+        next.instance, workstream, next.generation, coordinator, session, pane, next.registry, next.phase);
+      db.exec("PRAGMA main.user_version=" + next.generation);
+    } else {
+      if (!current || Object.keys(current).some(k => current[k as keyof LocalMode] !== change.expected[k as keyof LocalMode]))
+        throw Error("Stale local mode operation");
+      if (change.op === "rollback" && (current.phase === "staged" || current.phase === "draining")) {
+        next = current;
+        db.exec("DROP TABLE local_dispatch_mode; PRAGMA main.user_version=" + (epoch + 1));
+      } else {
+        if (!(change.op === "activate" && current.phase === "staged") &&
+            !(change.op === "drain" && current.phase === "active")) throw Error("Invalid local transition");
+        next = Object.freeze({ ...current, phase: change.op === "activate" ? "active" : "draining" });
+        db.prepare("UPDATE local_dispatch_mode SET phase=? WHERE id=1").run(next.phase);
+      }
+    }
+    // An exited coordinator cannot enter a trial. Permit a reconciled
+    // return to legacy mode for the same registered identity even when
+    // its process ended. Rollback itself never starts or replaces a session.
+    const entering = change.op === "stage" || change.op === "activate";
+    if (reconciled(next, change.op) !== true || next.registry !== validateLocal(next, entering))
+      throw Error("Local transition requires reconciliation");
+    db.exec("COMMIT");
+    return change.op === "rollback" ? null : next;
+  } finally { db.close(); }
 }
