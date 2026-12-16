@@ -541,9 +541,20 @@ export class DispatchRuntime {
         this.getDispatchReg().dispatchedWorkers().some(row => row.agent_id === live.id)) return workers.names("second");
   }
 
+  private verifiedAccount(agentId: string, session?: string | null): AccountKey | undefined {
+    const workers = this.deps.codexWorkers;
+    if (!workers || !session) return;
+    const observed = workers.account(session);
+    const saved = this.deps.registry.codexWorkerBinding(agentId, session);
+    if (saved && (saved.agent_id !== agentId || saved.session_id !== session || saved.account_key !== observed)) return;
+    return observed;
+  }
+
   private verifyRestore(restore: NonNullable<DispatchRequest["restore"]>, idea: string): void {
     const agents = this.deps.getSnapshot().agents;
     const original = agents.find(a => a.id === restore.agentId);
+    if (this.deps.codexWorkers && restore.kind === "codex" &&
+        !this.verifiedAccount(restore.agentId, restore.sessionId)) unverified();
     const names = this.deps.codexWorkers?.workerNames();
     const launchSources = [this.liveLaunchArgsSnapshot, this.launchArgsByPane];
     if (!original?.stopped || original.ideaId !== idea || safeResumeSession(original, names) !== restore.sessionId ||
@@ -805,8 +816,11 @@ export class DispatchRuntime {
         }
 
         const now = this.now();
-        if (input.accountKey && (agent.sessionUnknown || agent.session?.id !== input.sessionId ||
-            livePaneOf(agent) !== input.paneId || this.deps.codexWorkers?.account(input.sessionId) !== input.accountKey)) unverified();
+        if (input.accountKey) {
+          if (!input.sessionId || agent.sessionUnknown || agent.session?.id !== input.sessionId ||
+              livePaneOf(agent) !== input.paneId || this.verifiedAccount(agent.id, input.sessionId) !== input.accountKey) unverified();
+          this.deps.registry.bindCodexWorker(agent.id, input.sessionId, input.paneId, input.accountKey);
+        }
         const actorId = input.actorId || "coordinator";
         this.deps.registry.setAgentIdea(agent.id, input.ideaId, actorId, now, input.label);
 
@@ -999,7 +1013,7 @@ export class DispatchRuntime {
     }
     const slots = buildSlotsFromDispatched({
       accountFor: agent => agent.sessionUnknown ? undefined :
-        this.deps.codexWorkers?.account(agent.session?.id ?? agent.stopped?.agentSession),
+        this.verifiedAccount(agent.id, agent.session?.id ?? agent.stopped?.agentSession),
       rows,
       agents: s.agents,
       statusEventsByAgent: eventsByAgent,
@@ -1354,12 +1368,17 @@ export class DispatchRuntime {
 
       const target = candidates[0]!;
       if (this.deps.codexWorkers && oldProduct === "codex") {
-        const key = this.deps.codexWorkers.account(oldRow.agent_session);
-        if (!key || key !== this.deps.codexWorkers.account(target.agent_session)) continue;
+        const key = this.verifiedAccount(oldRow.id, oldRow.agent_session);
+        if (!key || key !== this.verifiedAccount(target.id, target.agent_session)) continue;
       }
       const db = this.deps.registry.getDatabase();
       db.exec("savepoint follow_rotated_session");
       try {
+        if (this.deps.codexWorkers && oldProduct === "codex") {
+          const key = this.verifiedAccount(target.id, target.agent_session);
+          if (!key || !target.agent_session) unverified();
+          this.deps.registry.bindCodexWorker(target.id, target.agent_session, paneId, key);
+        }
         this.deps.registry.moveAgentLinks(oldRow.id, target.id);
         db.exec("release savepoint follow_rotated_session");
       } catch (err) {

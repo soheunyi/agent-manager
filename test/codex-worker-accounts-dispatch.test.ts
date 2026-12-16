@@ -115,7 +115,9 @@ it.each([false, true])("starts in an isolated worker shell, wrong account = %s",
   const index = join(home, ".codex-second", "session_index.jsonl");
   rmSync(index);
   const split = vi.fn(async () => ({ pane_id: "clean" }));
-  const promptAgent = vi.fn();
+  const promptAgent = vi.fn(async () => {
+    expect(registry.codexWorkerAccount(snapshot.agents[0]!.id, secondId)).toBe("second");
+  });
   const herdr = {
     listWorkspaces: async () => [{ workspace_id: "w", label: w.name }],
     listTabs: async () => [{ workspace_id: "w", tab_id: "t", label: "workers" }],
@@ -156,14 +158,15 @@ it("observes secondary records once without indexing their chat messages", async
   for (const day of ["01", "02"]) {
     const folder = join(dir, "2026/12", day);
     mkdirSync(folder, { recursive: true });
-    writeFileSync(join(folder, "rollout-" + secondId + ".jsonl"), body);
+    writeFileSync(join(folder, "rollout-" + day + secondId + ".jsonl"), body);
   }
   try {
     const indexer = new TranscriptIndexer(registry.transcripts, { codexDir: join(home, "empty"),
       claudeDir: join(home, "empty"), secondary: { dir, observe } });
     expect((await indexer.scanOnce()).messagesInserted).toBe(0);
     await indexer.scanOnce();
-    expect(observe.mock.calls.filter(call => call[2].payload.type === "token_count")).toHaveLength(1);
+    expect(observe).toHaveBeenCalledOnce();
+    expect(observe.mock.calls[0]![2].payload.type).toBe("token_count");
   } finally { registry.close(); }
 });
 
@@ -211,4 +214,33 @@ it.each(["Main", "Idea", "visible sub-chat"])("keeps %s outside worker quota and
   expect(codexThreadNames(join(home, ".codex", "session_index.jsonl")).has(secondId)).toBe(false);
   expect(coordinatorReviveArgs("codex", sid)?.slice(0, 2)).toEqual(["resume", sid]);
   expect(process.env.CODEX_HOME).not.toBe(join(home, ".codex-second"));
+});
+
+it("retains an immutable account through a disposable registry restart without modifying existing profiles", () => {
+  const { home, accounts } = fixture();
+  const db = join(home, "registry.db");
+  let registry = new Registry(db);
+  try {
+    const raw = { source: "herdr", kind: "codex", title: "worker", key: "herdr:p1", status: "idle", projects: [],
+      herdr: { paneId: "p1", agentSession: secondId, terminalTitle: "worker" } } as unknown as AgentView;
+    const id = registry.reconcile([raw], now, true, { codexNames: accounts.names("second") }).get(raw.key)!.id;
+    registry.saveWorkerProfile(id, ["--model", "test"]);
+    registry.getDatabase().exec("drop table codex_worker_accounts");
+    registry.close();
+    registry = new Registry(db);
+    expect(registry.codexWorkerAccount(id, secondId)).toBeNull();
+    expect(registry.workerProfile(id)).toEqual(["--model", "test"]);
+    expect(() => registry.bindCodexWorker(id, secondId, "different-pane", "second")).toThrow();
+    registry.bindCodexWorker(id, secondId, "p1", "second");
+    registry.close();
+    registry = new Registry(db);
+    expect(registry.codexWorkerAccount(id, secondId)).toBe("second");
+    expect(registry.codexWorkerAccount(id, sid)).toBeNull();
+    expect(registry.codexWorkerAccount("different", secondId)).toBeNull();
+    registry.bindCodexWorker(id, secondId, "p1", "second");
+    expect(() => registry.bindCodexWorker(id, secondId, "p1", "primary")).toThrow();
+    expect(registry.getDatabase().prepare("select * from codex_worker_accounts").all()).toEqual([
+      { agent_id: id, session_id: secondId, account_key: "second" },
+    ]);
+  } finally { registry.close(); }
 });

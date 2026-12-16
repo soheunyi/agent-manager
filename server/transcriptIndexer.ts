@@ -283,6 +283,21 @@ export class TranscriptIndexer {
   private readonly store: TranscriptStore;
   private readonly codexDir: string;
   private readonly secondary?: IndexerOptions["secondary"];
+  private readonly workerEvents = new Set<string>();
+
+  private observeWorker(session: string, record: Record<string, unknown>, line: string) {
+    if (!this.secondary || record.type !== "event_msg") return;
+    const event = (record.payload as { type?: unknown } | null)?.type;
+    if (event !== "token_count" && event !== "error" && event !== "agent_message" && event !== "item_completed") return;
+    // Overlapping tails from a rotated or copied rollout can have different
+    // filenames. Keep bounded fingerprints, never a second copy of the text.
+    const id = crypto.createHash("sha256").update(session).update(line).digest("hex");
+    if (this.workerEvents.has(id)) return;
+    this.secondary.observe("codex", session, record, this.nowFn());
+    this.workerEvents.add(id);
+    if (this.workerEvents.size > 8192) this.workerEvents.delete(this.workerEvents.values().next().value!);
+  }
+
   private readonly claudeDir: string;
   private readonly maxChunkBytes: number;
   private readonly maxLineBytes: number;
@@ -640,8 +655,8 @@ export class TranscriptIndexer {
                     this.nowFn(),
                   );
                   if (msg && !secondary) batch.push(msg);
-                  const observe = secondary ? this.secondary?.observe : this.onRuntimeRecord;
-                  if (meta.sessionId) observe?.(provider, meta.sessionId, parsed as Record<string, unknown>, this.nowFn());
+                  if (meta.sessionId && secondary) this.observeWorker(meta.sessionId, parsed as Record<string, unknown>, lineStr);
+                  else if (meta.sessionId) this.onRuntimeRecord?.(provider, meta.sessionId, parsed as Record<string, unknown>, this.nowFn());
                 }
               } catch {
                 // Skip malformed JSON line without stalling the index.

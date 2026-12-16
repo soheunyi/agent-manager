@@ -14,6 +14,10 @@ The dispatcher reads each home's sessions separately. For a missing or stale rea
 
 Herdr sets CODEX_HOME on new worker shells. The dispatcher skips unverified idle shells. A replacement may move to another shell when the current one belongs to a different account. A new session must be visible under the chosen home before the first brief. If identity is ambiguous or the session has not appeared, inspect the pane and reconcile its state before retrying. No automatic account switch is safe after an uncertain start.
 
+## Local binding
+
+The local registry stores the worker ID, verified session ID and account key in `codex_worker_accounts` before the brief. Existing workers keep their profiles. A legacy session needs a unique home and corroborating session evidence. The execution adapter owns the separate per-attempt record.
+
 ## Drain and rollback
 
 Use `AM_CODEX_SECOND_WORKERS=drain` to stop new secondary assignments while preserving the original account for follow-ups and recovery. Let active jobs finish. Before reverting to the original single-account configuration, retire secondary worker shells and resolve outstanding follow-ups. A bare terminal can retain CODEX_HOME after its worker exits. Leave both homes and session histories intact.
