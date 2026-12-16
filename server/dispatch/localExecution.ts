@@ -1,0 +1,113 @@
+import type { Attempt, ExecutionStore, WorkerRef } from "../executionStore.ts";
+import type { DispatchCoordinator } from "./coordinator.ts";
+import { DispatchError, slotIdentity, type DispatchRequest, type DispatchSlot } from "./decide.ts";
+import type { DispatchRunInput } from "./placement.ts";
+import { LocalAdmission, type LocalAuthority } from "./localAdmission.ts";
+import { readAgyReport } from "./agyReport.ts";
+import { readClaudeReport } from "./claudeReport.ts";
+import { readCodexReport } from "./codexReport.ts";
+
+const profiles = { agy: readAgyReport, claude: readClaudeReport, codex: readCodexReport };
+type Pool = Omit<DispatchRunInput, "request" | "local">;
+function hold(reason: string): never {
+  throw new DispatchError(409, "local_held", reason);
+}
+
+// Reconcile reservations against genuine observations. An exclusion only
+// constrains selection, never the observed working edge of a reservation.
+function exclusions(db: ExecutionStore, live: DispatchSlot[], active: Attempt[]) {
+  const excluded = new Set<string>();
+  for (const slot of live) {
+    const prior = slot.agentId ? db.latestAssignment(slot.agentId)?.worker?.assignment : null;
+    const codex = slotIdentity(slot).kind === "codex" || slot.kind === "codex";
+    if ((codex && slot.accountKey !== "primary") || slot.accountKey === "second" ||
+        prior?.accountKey === "second" || live.some(other => other !== slot && (
+          other.pane === slot.pane || (slot.agentId && other.agentId === slot.agentId) ||
+          (slot.sessionId && other.sessionId === slot.sessionId)))) excluded.add(slot.pane);
+  }
+  for (const a of active) {
+    const w = a.worker;
+    if (!w) {
+      if (a.state !== "queued") hold("missing worker identity");
+      continue;
+    }
+    const pin = w.assignment;
+    if (!pin || !live.some(s => s.dispatchStarted !== false && s.pane === pin.pane &&
+        s.agentId === w.worker && s.sessionId === w.session && slotIdentity(s).kind === pin.provider))
+      hold("reconcile missing worker before dispatch");
+    excluded.add(pin.pane);
+  }
+  return excluded;
+}
+
+export class LocalExecution extends LocalAdmission {
+  private readonly ledger: ExecutionStore;
+  private readonly coordinator: DispatchCoordinator;
+  constructor(store: ExecutionStore, coordinator: DispatchCoordinator, authority: LocalAuthority) {
+    super(store, authority);
+    this.ledger = store;
+    this.coordinator = coordinator;
+  }
+
+  dispatchNext(ws: string, load: () => Promise<Pool>) {
+    return this.coordinator.dispatchLocal(ws, async () => {
+      const input = await load();
+      const active = this.ledger.openAttempts(ws);
+      // Only revoked owners or invalid records may yield the queue head.
+      // A valid pinned continuation always waits for its original binding.
+      for (const head of active) {
+        if (head.state !== "queued") continue;
+        const id = head.attemptId;
+        const job = this.queued(ws, id);
+        if (!job) continue;
+        const { owner, previous, request: { followUp, ...fields } } = job;
+        const request: DispatchRequest = { ...fields, actorId: owner.agent };
+        const live = input.slots.filter(s => s.state !== "stopped");
+        const excluded = exclusions(this.ledger, live, active);
+        const pinned = previous?.assignment.provider === "codex" ? previous.assignment : null;
+        if (previous) {
+          const { worker, result, assignment } = previous;
+          const slot = this.ledger.latestAssignment(worker.worker)?.attemptId === followUp &&
+            live.find(s => s.agentId === worker.worker && s.sessionId === worker.session &&
+              s.dispatchStarted !== false && !excluded.has(s.pane) && s.pane === assignment.pane &&
+              slotIdentity(s).kind === assignment.provider && typeof s.lastTask === "object" &&
+              s.lastTask?.idea === request.idea);
+          if (pinned && (!slot || slot.accountKey !== pinned.accountKey))
+            hold("original Codex worker binding unavailable");
+          if (slot) request.followUp = { pane: slot.pane, summary: result };
+          else {
+            // Preserve non-fresh intent without targeting a stale pane or label.
+            request.followUp = { summary: result };
+            request.brief += "\n\nPrior worker report:\n" + result;
+          }
+        }
+        return { ...input, request, local: {
+          excluded,
+          check: () => { this.check(ws, id); },
+          decision: decision => {
+            if (pinned && (decision.action !== "reuse-chat" || decision.pane !== pinned.pane || decision.kind !== "codex"))
+              hold("pinned Codex worker not reusable");
+          },
+          prompt: async (agent, session, pane, provider, text, assign, send) => {
+            if (!agent || !session) hold("unverified worker");
+            await this.start(ws, id, { agent, session, pane, provider, text, assign, send });
+          },
+        } };
+      }
+      return null;
+    });
+  }
+
+  finish(attemptId: string, worker: WorkerRef, verifiedTail: string | null) {
+    const current = this.ledger.getAttempt(attemptId)?.worker;
+    const pin = current?.assignment;
+    const observed = worker.assignment;
+    if (!current || current.worker !== worker.worker || current.session !== worker.session ||
+        !pin || !observed || pin.generation !== observed.generation || pin.machine !== observed.machine ||
+        pin.accountKey !== observed.accountKey || pin.pane !== observed.pane || pin.provider !== observed.provider)
+      hold("unmatched worker report");
+    const outcome = verifiedTail && profiles[pin.provider](pin.provider, attemptId, verifiedTail);
+    return outcome ? this.ledger.recordResult({ attemptId, worker, outcome })
+      : this.ledger.markUnknown({ attemptId, reason: "verified result not available" });
+  }
+}

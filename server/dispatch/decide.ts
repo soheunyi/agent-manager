@@ -54,6 +54,7 @@ export interface DispatchTaskRef {
 }
 
 export interface DispatchSlot {
+  accountKey?: string | null;
   pane: string;
   state: AgentStatus | string;
   /** Epoch ms when the slot's last turn ended; null when unknown or currently running. */
@@ -113,6 +114,8 @@ export interface DispatchRequest {
 }
 
 export interface DecideDispatchInput {
+  /** Internal holds count against capacity without changing observed worker state. */
+  excludedPanes?: ReadonlySet<string>;
   /** Handoff captured when this follow-up first waited for capacity. */
   queuedHandoff?: string;
   slots: readonly DispatchSlot[];
@@ -667,13 +670,14 @@ function decideDispatchCore(input: DecideDispatchInput, tierOut: { value?: Requi
 
   const dispatchSlots = input.slots.filter((s) => s.dispatchStarted !== false);
   const liveSlots = dispatchSlots.filter((s) => s.state !== "stopped");
-  const availableSlots = liveSlots.filter(s => isSlotAvailable(s) && !(input.request.reviewImplementer && s.agentId === input.request.reviewImplementer));
+  const eligible = (s: DispatchSlot) => !input.excludedPanes?.has(s.pane);
+  const availableSlots = liveSlots.filter(s => eligible(s) && isSlotAvailable(s) && !(input.request.reviewImplementer && s.agentId === input.request.reviewImplementer));
 
   if (input.request.reviewAuthor && (input.request.followUp || askedKind || askedModel)) {
     throw new DispatchError(400, "invalid_review", "independent reviews require a new task with automatic provider selection");
   }
   const followUp = normalizeFollowUp(input.request.followUp);
-  const followUpSlot = followUp ? findFollowUpSlot(dispatchSlots, followUp) : null;
+  const followUpSlot = followUp ? findFollowUpSlot(dispatchSlots.filter(eligible), followUp) : null;
   const followUpIdentity = followUpSlot ? slotIdentity(followUpSlot) : null;
 
   if (input.request.restore) {
@@ -797,7 +801,7 @@ function decideDispatchCore(input: DecideDispatchInput, tierOut: { value?: Requi
 
   // Never open a new pane while an idle worker exists. When the idle panes cannot be reused safely,
   // defer and name each pane's reason. (The reviewed implementer's own pane does not count.)
-  const rejected = liveSlots
+  const rejected = liveSlots.filter(eligible)
     .filter(s => !(input.request.reviewImplementer && s.agentId === input.request.reviewImplementer))
     .map(idleUnavailableReason)
     .filter((why): why is string => why !== null);
