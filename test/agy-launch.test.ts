@@ -48,3 +48,23 @@ it("requires the last assistant frame for the current request, never a prompt or
   push("agent_message_chunk",answer+"\n"+answer);
   expect(r.result()).toBeNull();
 });
+
+it("handles split prompts and drops only an oversized answer during replay",()=>{
+  const id="att_"+"b".repeat(32), r=nativeAgyReport(id);
+  const push=(sessionUpdate:string,text:string)=>r.update({sessionUpdate,content:{type:"text",text}});
+  const answer="AM-RESULT "+id+" OK\n78\nAM-END";
+  push("user_message_chunk","old");
+  push("agent_message_chunk","x".repeat(32001));
+  push("user_message_chunk","First line AM-RES");
+  push("user_message_chunk","ULT "+id+" followed by");
+  push("user_message_chunk"," rest");
+  push("agent_message_chunk","x".repeat(32001));
+  push("agent_message_chunk",answer);
+  expect(r.result()).toBeNull();
+  push("tool_call","reset");
+  push("agent_message_chunk",answer);
+  expect(r.result()?.result).toBe("78");
+  push("user_message_chunk","new");
+  push("agent_message_chunk",answer);
+  expect(r.result()).toBeNull();
+});

@@ -1,5 +1,6 @@
+import { localCodexSession } from "../server/codexThreads.ts";
 import { expect, it, vi } from "vitest";
-import { trackCodexLaunch, withCodexLaunch, localCodexSession } from "../server/dispatch/codexLaunch.ts";
+import { trackCodexLaunch, withCodexLaunch } from "../server/dispatch/codexLaunch.ts";
 import { trackAgyLaunch, withAgyLaunch } from "../server/dispatch/agySession.ts";
 import { herdrAgentToView } from "../server/snapshot.ts";
 import type { HerdrAgent } from "../server/herdr.ts";

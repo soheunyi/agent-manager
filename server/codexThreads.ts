@@ -7,10 +7,15 @@
 // `$CODEX_THREAD_ID` is correct per thread. Codex writes each thread's name to session_index.jsonl and
 // shows it as the pane's terminal title ("<thread name> | <folder>"), so the name links the two.
 
+import { pinnedCodexSession } from "./dispatch/codexLaunch.ts";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { AgentView } from "../shared/types.ts";
+
+export function localCodexSession(agent: AgentView) {
+  return pinnedCodexSession(agent) ?? verifiedHerdrCodexSession(agent);
+}
 
 export const CODEX_THREAD_PREFIX = "codex-thread:";
 const INDEX_FILE = path.join(os.homedir(), ".codex", "session_index.jsonl");
@@ -128,6 +133,15 @@ export function codexPaneSession(
 ): CodexPaneSessionMatch {
   if (agent.source !== "herdr" || agent.stopped || agent.kind !== "codex" || !agent.herdr) {
     return { status: "none" };
+  }
+  // A prepared resume owns its rollout before Codex sets the terminal title.
+  // Require the live process pin even when the primary index names this ID.
+  if (agent.herdr.agentSessionSource === "local:codex-launch") {
+    const sessionId = pinnedCodexSession(agent);
+    if (!sessionId || agents.some(a => !a.stopped && a.kind === "codex" &&
+        a.herdr && a.herdr.paneId !== agent.herdr!.paneId && a.herdr.agentSession === sessionId))
+      return { status: "ambiguous", reason: "Unverified or duplicate local Codex launch" };
+    return { status: "matched", sessionId, title: names.get(sessionId) ?? agent.title };
   }
   const paneId = agent.herdr.paneId;
   const reported = agent.herdr.agentSession?.trim() || null;

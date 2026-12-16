@@ -91,18 +91,30 @@ export async function withAgyLaunch(row:HerdrAgent, inspect:()=>Promise<HerdrPro
 // Narrow panes wrap the result ID and may omit the token separator. Read
 // only the final assistant response to this attempt, never thoughts or tools.
 export function nativeAgyReport(attempt: string) {
-  let prompt="", answer="";
+  const marker="First line AM-RESULT "+attempt+" followed by";
+  let suffix="", matched=false, inPrompt=false;
+  let answer:string|null="";
   return {
     update(event:{sessionUpdate:string;content?:{type:string;text?:string}}) {
       const kind=event.sessionUpdate;
       const chunk=event.content?.type==="text" && typeof event.content.text==="string" ? event.content.text : "";
-      if (kind==="user_message_chunk") { prompt=chunk; answer=""; }
-      if (kind==="tool_call" || kind==="agent_thought_chunk") answer="";
-      if (kind==="agent_message_chunk") answer+=chunk;
-      if (answer.length>32000) throw Error("AGY report too large");
+      if (kind==="user_message_chunk") {
+        if (!inPrompt) { matched=false; suffix=""; }
+        inPrompt=true;
+        answer="";
+        const text=suffix+chunk;
+        matched ||= text.includes(marker);
+        suffix=text.slice(1-marker.length);
+      } else if (kind==="tool_call" || kind==="agent_thought_chunk") {
+        inPrompt=false;
+        answer="";
+      } else if (kind==="agent_message_chunk") {
+        inPrompt=false;
+        if (answer!==null) answer=answer.length+chunk.length>32000 ? null : answer+chunk;
+      }
     },
     result() {
-      if (!/^att_[0-9a-f]{32}$/.test(attempt) || !prompt.includes("First line AM-RESULT "+attempt+" followed by")) return null;
+      if (!/^att_[0-9a-f]{32}$/.test(attempt) || !matched || answer===null) return null;
       const lines=answer.trim().split(/\r?\n/);
       const first=lines.shift();
       if (lines.pop()!=="AM-END" || lines.some(line=>/AM-RESULT|AM-END/.test(line))) return null;

@@ -8,7 +8,7 @@ import type { FreshQuota, ResumeSecondary } from "../codexWorkerAccounts/fresh.t
 import type { Snapshot, AgentView } from "../../shared/types.ts";
 import type { WorkerEvent } from "../health.ts";
 import type { HerdrAgent } from "../herdr.ts";
-import { localCodexSession } from "./codexLaunch.ts";
+import { localCodexSession } from "../codexThreads.ts";
 import { herdrAgentToView } from "../snapshot.ts";
 import type { Registry } from "../registry.ts";
 import { livePaneOf } from "../snapshot.ts";

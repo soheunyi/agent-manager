@@ -1,7 +1,8 @@
+import { localCodexSession } from "../server/codexThreads.ts";
 import { expect, it, vi } from "vitest";
 import type { HerdrAgent } from "../server/herdr.ts";
 import { herdrAgentToView } from "../server/snapshot.ts";
-import { trackCodexLaunch, withCodexLaunch, localCodexSession } from "../server/dispatch/codexLaunch.ts";
+import { trackCodexLaunch, withCodexLaunch } from "../server/dispatch/codexLaunch.ts";
 import { codexFrame } from "../server/codexWorkerAccounts/probe.ts";
 
 it("requires the named resume, account rollout and the same PID without inventing a Herdr session",async()=>{
@@ -42,4 +43,28 @@ it("accepts only the final completed response for this attempt and thread",()=>{
   expect(codexFrame({id:"other",turns:[turn]},"test","x")).toBeNull();
   user.content[0]!.text="unrelated";
   expect(read()).toBeNull();
+});
+
+import { Registry } from "../server/registry.ts";
+import { resolveLiveHerdrPaneSession } from "../server/routerActions.ts";
+
+it("keeps the verified primary launch through registry and live resolution before title update",async()=>{
+  const pane="primary-pane", name="trial-primary", session="primary-id";
+  const row={pane_id:pane,agent:"codex",name} as HerdrAgent;
+  const proc={pid:20,name:"codex",argv:["codex","resume",session]};
+  const names=new Map([[session,"worker-prepared"],["other",name]]);
+  trackCodexLaunch(pane,name,{key:"primary",home:"/primary",session});
+  const pinned=await withCodexLaunch(row,async()=>({pane_id:pane,foreground_processes:[proc]}),async()=>true);
+  const db=new Registry(":memory:");
+  try {
+    for (const title of [undefined,name]) {
+      const raw={...pinned,terminal_title_stripped:title};
+      const v=herdrAgentToView(raw);
+      const rows=db.reconcile([v],Date.now(),true,{codexNames:names});
+      expect(rows.get(v.key)?.agent_session).toBe(session);
+      expect(resolveLiveHerdrPaneSession(pane,[raw],names).sessionId).toBe(session);
+      expect(resolveLiveHerdrPaneSession(pane,[raw,{...raw,pane_id:"twin"}],names).sessionId).toBeNull();
+    }
+    expect(resolveLiveHerdrPaneSession(pane,[{...pinned,name:"changed"}],names).sessionId).toBeNull();
+  } finally { db.close(); }
 });

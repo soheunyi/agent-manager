@@ -132,7 +132,7 @@ export class WorkerLifecycle {
     const tails = new Map<WorkerEvent, string>();
     await Promise.all(events.map(async event => {
       const reply = await this.replies.get(event);
-      if (reply) tails.set(event, reply);
+      if (reply != null) tails.set(event, reply);
     }));
     return tails;
   }

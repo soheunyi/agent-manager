@@ -4,7 +4,6 @@ import { realpathSync } from "node:fs";
 import { join, sep } from "node:path";
 import type { HerdrAgent, HerdrProcessInfo } from "../herdr.ts";
 import type { AgentView } from "../../shared/types.ts";
-import { verifiedHerdrCodexSession } from "../codexThreads.ts";
 import type { WorkerLaunch } from "../codexWorkerAccounts/fresh.ts";
 
 // Only a server-prepared local resume qualifies. Some Codex builds do not
@@ -46,9 +45,9 @@ export async function withCodexLaunch(row:HerdrAgent, inspect:()=>Promise<HerdrP
   } catch { return row; }
 }
 
-export function localCodexSession(a:AgentView) {
+export function pinnedCodexSession(a:AgentView) {
   const h=a.herdr;
   const pin=h && pins.get(h.paneId);
   return h?.agentSessionSource==="local:codex-launch" && pin?.pid &&
-    h.agentSession===pin.id && h.name===pin.name && Date.now()<pin.until ? pin.id : verifiedHerdrCodexSession(a);
+    h.agentSession===pin.id && h.name===pin.name && Date.now()<pin.until ? pin.id : null;
 }

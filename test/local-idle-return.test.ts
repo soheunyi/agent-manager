@@ -155,7 +155,8 @@ import { mkdirSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 
 it.each(["agy","codex"] as const)("captures a wrapped %s report only across stable completion reads",async provider=>{
-  for(const changed of [false,true]){
+  for(const mode of ["wrapped","empty","changed"]){
+    const changed=mode==="changed";
     const h=setup(), w=h.w;
     vi.spyOn(w.runtime,"workstreamCwd").mockReturnValue("/fixture");
     w.snapshot.usage![0]!.provider=provider;
@@ -183,7 +184,7 @@ it.each(["agy","codex"] as const)("captures a wrapped %s report only across stab
       vi.spyOn(codexReports,"loadCodexReport").mockImplementation(load);
     try {
       h.finish(job.attemptId);
-      w.history.set("p1","AM-RESULT\n  "+job.attemptId+" OK\n  wrapped\n  AM-END");
+      w.history.set("p1",mode==="empty"?"":"AM-RESULT\n  "+job.attemptId+" OK\n  wrapped\n  AM-END");
       await h.poll();
       await h.poll();
       await vi.waitFor(()=>expect(h.get(job.attemptId).state).toBe(changed?"unknown":"succeeded"));
