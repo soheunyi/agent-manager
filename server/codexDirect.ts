@@ -141,3 +141,9 @@ export async function replyToIdea(intent: import("./ideaCaller.ts").VerifiedInte
   return withCodexOwner(process.env.AM_CODEX_APP_SERVER_SOCKET, ({ rpc }) =>
     replyToIdeaCommand(rpc, intent.binding.threadId, intent.turnId, { op, key }, result, current));
 }
+
+// The same primary owner proxy used for command receipts. No thread resume,
+// fallback to a visible message, or competing CLI when Desktop is offline.
+export async function withIdeaResultOwner<T>(run: (rpc: Rpc) => Promise<T>): Promise<T> {
+  return withCodexOwner(process.env.AM_CODEX_APP_SERVER_SOCKET, ({ rpc }) => run(rpc));
+}
