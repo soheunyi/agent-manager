@@ -267,7 +267,7 @@ export async function managerMessage(ctx: ActionContext, to: AgentView, text: st
 }
 
 /** After a message is queued for a desktop-app thread, sends the app's wake notice (pointer only). */
-async function wakeAfterQueue(ctx: ActionContext, to: AgentView, message: MessageRow): Promise<SendResult> {
+export async function wakeAfterQueue(ctx: ActionContext, to: AgentView, message: MessageRow): Promise<SendResult> {
   const loc = locationOf(to);
   if (message.outcome !== "queued" || loc.kind !== "app" || !to.app) return message;
   const claude = loc.source === "claude-app" && ctx.sendClaudeNotice;
