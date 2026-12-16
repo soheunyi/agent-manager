@@ -208,25 +208,46 @@ SEVERITY = re.compile(r"^(?:#{1,6}\s+|\|\s*)?(?:(?:[-+*]|\d+[.)])\s+)?[*`_]*(?:\
 def review_lines(report):
     """Yield original prose lines, blank placeholders for examples and None for fences."""
     fence = None
-    can_indent = True
+    columns = [0]
+    can_indent = False  # Preserve a leading finding in a uniformly indented report.
     for raw in report.splitlines():
-        line = raw.strip()
-        indented = raw.expandtabs(4).startswith("    ")
+        expanded = raw.expandtabs(4)
+        line = expanded.lstrip(" ")
+        indent = len(expanded) - len(line)
         if fence:
-            if not indented and line.startswith(fence) and not line.strip(fence[0]):
-                fence = None
-                can_indent = True
-            yield None
-        elif indented and can_indent:
-            # An indented example can itself contain Markdown fence markers.
+            marker, floor = fence
+            if not line or indent >= floor:
+                if indent < floor + 4 and line.rstrip().startswith(marker) and not line.rstrip().strip(marker[0]):
+                    fence = None
+                    can_indent = True
+                yield None
+                continue
+            # A dedent ends a list-local example even if its closer was missing.
+            fence = None
+            can_indent = True
+        if not line:
+            can_indent = True
             yield ""
-        elif not indented and (opening := re.match(r"^(`{3,}|~{3,})", line)):
-            fence = opening[0]
+            continue
+
+        # Keep list content columns across blank lines. Four spaces relative
+        # to the item body start code, not four spaces from the left margin.
+        while indent < columns[-1]:
+            columns.pop()
+        relative = indent - columns[-1]
+        if relative >= 4 and can_indent:
+            yield ""
+            continue
+        opening = re.match(r"^(`{3,}|~{3,})", line)
+        if opening:
+            fence = (opening[0], columns[-1] if relative < 4 else indent)
             yield None
-        else:
-            # Indentation alone cannot start a code block mid-paragraph.
-            can_indent = not line
-            yield raw
+            continue
+        item = re.match(r"(?:[-+*]|[0-9]{1,9}[.)]) +", line)
+        if item:
+            columns.append(indent + item.end())
+        can_indent = bool(re.match(r"^#{1,6}(?: |$)", line))
+        yield raw
 
 
 def findings(report):

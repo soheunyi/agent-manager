@@ -48,6 +48,41 @@ class IndentedReviewTests(unittest.TestCase):
         self.assertEqual(levels(fenced), [2, 3])
         self.assertEqual(review.finding_index(fenced), [fenced])
 
+    def test_list_continuations_keep_real_blockers_and_holds(self):
+        cases = [
+            ("- [P3] Tidy the docs", "    - [P1] Actual nested loss of data", 1),
+            ("1. [P3] Label", "    [P2] Real new finding", 2),
+            ("- [P3] Tidy", "\t[P1] Data loss", 1),
+            ("1. [P3] Tidy", "  \t[P2] Unsafe", 2),
+            ("- [P3] Tidy\n\n1. Summary", "    - [P1] Real blocker nested", 1),
+            ("- [P3] Tidy\n  - Nested", "      [P1] Nested blocker", 1),
+        ]
+        with review.ledger() as db:
+            for pr, (first, last, level) in enumerate(cases, 1):
+                report = first + "\n\n" + last
+                with self.subTest(report=report):
+                    self.assertEqual(levels(report), [level, 3])
+                    self.assertIn(last.strip(), review.finding_index(report))
+                    for sha, body in [(A, REAL), (B, report)]:
+                        db.execute("insert into reviews(pr,sha,url,report,result) values(?,?,?,?,'actionable')",
+                                   (pr, sha, "fixture", body))
+                    self.assertIn(last.strip(), review.check_rounds(db, pr)["reason"])
+                    items = review.previous_findings(db, pr, C).values()
+                    self.assertIn(last.strip(), [item["finding"] for item in items])
+
+    def test_example_boundaries(self):
+        for first in (REAL + "\nExample:", "- " + REAL, "1. " + REAL + "\n"):
+            report = first + "\n    ```\n    [P2] example\n    ```\n[P1] Actual"
+            with self.subTest(first=first):
+                self.assertEqual(levels(report), [1, 3])
+                self.assertEqual(review.finding_index(report), [report])
+        for first, indent in [(REAL + "\n### Example", "    "), ("- " + REAL + "\n", "      "),
+                              ("1. " + REAL + "\n", "\t\t")]:
+            report = first + "\n" + indent + "[P1] example"
+            self.assertEqual(levels(report), [3])
+            self.assertEqual(review.finding_index(report), [first.splitlines()[0]])
+        self.assertEqual(levels("    [P1] Leading blocker\n" + REAL), [1, 3])
+
     def test_shared_evidence_and_existing_holds_in_both_orders(self):
         with review.ledger() as db:
             for pr, (report, held) in enumerate([
