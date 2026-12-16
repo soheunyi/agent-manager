@@ -99,6 +99,15 @@ export class LocalExecution extends LocalAdmission {
         const live = input.slots.filter(s => s.state !== "stopped");
         const excluded = exclusions(this.ledger, live, active);
         for (const pane of reserved) excluded.add(pane);
+        // Below capacity preserve FIFO but never reuse a pane promised to
+        // another queued continuation, even for a matching label.
+        if (!previous || previous.secondary) {
+          for (const a of active) {
+            if (a.state !== "queued") continue;
+            const prior = this.queued(ws,a.attemptId)?.previous;
+            if (prior && !prior.secondary) excluded.add(prior.assignment.pane);
+          }
+        }
         const pinned = previous?.assignment;
         if (pinned) candidate = id;
         if (previous?.secondary) {

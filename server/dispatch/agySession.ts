@@ -36,6 +36,10 @@ async function session(cwd: string, run: typeof spawn, load?: {id:string; update
         if (load) send(2,"session/load",{cwd,mcpServers:[],sessionId:load.id});
         else send(2,"session/new",{cwd,mcpServers:[]});
       } else if (initialized && msg.id === 2) {
+        // ACP load can acknowledge with {}. Replay events are already
+        // filtered by the requested session. Reject conflicting IDs.
+        if (typeof msg.result!=="object" || Array.isArray(msg.result)) break;
+        if (load && !("sessionId" in msg.result)) return load.id;
         const id = msg.result.sessionId;
         if (typeof id === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id)) return id;
         break;

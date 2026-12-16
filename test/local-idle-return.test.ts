@@ -222,3 +222,20 @@ it("returns a reviewer only with the matching completed ticket and reviewer ID",
     expect(w.resetPaneToShell).toHaveBeenCalledOnce();
   } finally { db.close();vi.unstubAllEnvs();rmSync(root,{recursive:true,force:true}); }
 });
+
+it("keeps a queued continuation on its pane below capacity despite earlier same-label work",async()=>{
+  const h=setup(2);
+  const first=h.queue("one");
+  await h.drain();
+  await h.poll();
+  h.finish(first.attemptId);
+  await h.poll();
+  await h.poll();
+  await vi.waitFor(()=>expect(h.get(first.attemptId).state).toBe("succeeded"));
+  const request={idea:h.w.idea.id,label:"one",brief:"Check",kind:"claude"} as const;
+  const fresh=h.pool.local.submit(h.owner,"fresh",request);
+  const next=h.pool.local.submit(h.owner,"next",{...request,followUp:first.attemptId});
+  expect(await h.drain()).toBe(2);
+  expect(h.get(fresh.attemptId).worker?.assignment?.pane).toBe("p2");
+  expect(h.get(next.attemptId).worker?.assignment?.pane).toBe("p1");
+});
