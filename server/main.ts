@@ -70,8 +70,9 @@ import { readClaudeAppSessions } from "./sources/claudeApp.ts";
 import { codexThreadLoaded, sendCodexDirect } from "./codexDirect.ts";
 import { codexWakes, confirmClaudeNotice, queueCodexNotice, sendClaudeNotice, setMessageViewOrigin } from "./desktopNotice.ts";
 import { handleMessageRoute, toMessageView } from "./messageRoutes.ts";
+import { WorkerLifecycle } from "./workerLifecycle.ts";
 import { publishFinishedReview } from "./prReview.ts";
-import { healthRefOf, idleNoticeEvents, noticeText, coordinatorChanges, safeResumeSession, TAIL_LINES, userAlertText, workerChanges, type Batch, type CoordMemo, type WorkerEvent, type WorkerMemo } from "./health.ts";
+import { healthRefOf, idleNoticeEvents, noticeText, coordinatorChanges, safeResumeSession, TAIL_LINES, userAlertText, type Batch, type CoordMemo, type WorkerEvent } from "./health.ts";
 import { readCodexAppThreads } from "./sources/codexApp.ts";
 import { readAgyAppConversations } from "./sources/agyApp.ts";
 import { createAgyCliReader, enrichAgyCliViews } from "./sources/agyCli.ts";
@@ -246,7 +247,11 @@ const notificationDispatcher = new NotificationDispatcher({
 });
 
 const dispatchRuntime = createDispatchRuntime({
-  onAssignment: (a, ws, idea, now) => workerMetrics.assigned(a, ws, idea, now),
+  beforePrompt: a => lifecycle.beforePrompt(a, Date.now()),
+  onAssignment: (a, ws, idea, now) => {
+    lifecycle.assigned(a.id);
+    workerMetrics.assigned(a, ws, idea, now);
+  },
   registry,
   executorDefaults: { ...roleDefaults.executor, heavyMinHeadroom: roleDefaults.heavyMinHeadroom },
   socketPath: HERDR_SOCKET,
@@ -452,7 +457,7 @@ async function refresh(): Promise<void> {
   }
   await dispatchRuntime.syncLiveLaunchArgs(next, rawHerdrAgents).catch(() => undefined);
   notifyAuth(next);
-  notifyCoordinators(next, now);
+  notifyCoordinators(next, now, rawHerdrAgents);
   void checkReadOnlyCoordinators(herdrAgents, workstreams, now);
   notificationDispatcher.scheduleSync(next, refreshHubAlerts(next, hub, hubControl));
   if (raw.health.some((h) => h.source === "herdr" && h.ok)) {
@@ -473,11 +478,18 @@ async function refresh(): Promise<void> {
 }
 
 /** Push side of the health check (server/health.ts). State carried between refreshes. */
-let workerMemo = new Map<string, WorkerMemo>();
+const lifecycle = new WorkerLifecycle({
+  current: () => snapshot,
+  list: () => listAgents(HERDR_SOCKET),
+  read: pane => readAgent(pane, TAIL_LINES, HERDR_SOCKET),
+  dispatch: (s, ws, events, now, tails) => dispatchRuntime.onWorkerTurnEvents(s, ws, events, now, tails),
+  publish: publishFinishedReview,
+  blocked: (s, ws, e) => alertMain(s, ws, userAlertText(ws.name, e.ref, `worker${e.label ? ` "${e.label}"` : ""}`)),
+  error: (operation, err) => console.error(`${operation} failed:`, err),
+});
 let coordMemo = new Map<string, CoordMemo>();
 let workerBatch: Batch = new Map();
 const rotationPanes = new RotationPanes();
-const deliveringNotices = new Set<string>();
 function submitPanePrompt(pane: string, text: string, socket = HERDR_SOCKET): Promise<void> {
   return rotationPanes.send(pane, () => promptAgent(pane, text, socket));
 }
@@ -494,7 +506,7 @@ const agyCliReader = createAgyCliReader();
  * blocked worker or coordinator also alerts the workstream's Main thread directly. A crashed worker is
  * revived by the coordinator; a crashed coordinator is resumed once by the server.
  */
-function notifyCoordinators(s: Snapshot, now: number): void {
+function notifyCoordinators(s: Snapshot, now: number, raw: Awaited<ReturnType<typeof listAgents>>): void {
   const wsList = s.workstreams ?? [];
   const places = placeIndex(s.agents, wsList, s.ideas ?? []);
   const refOf = (a: AgentView): string => livePaneOf(a) ?? a.stopped?.paneId ?? a.key;
@@ -506,36 +518,13 @@ function notifyCoordinators(s: Snapshot, now: number): void {
       })
       .map((a) => healthRefOf(a, s.agents)),
   );
-  const w = workerChanges(workerMemo, s.agents, wsList, s.ideas ?? [], now);
-  workerMemo = w.memo;
-  const skip = dispatchRuntime.notices.observe(s, w.events, now,
+  const fresh = lifecycle.observe(s, now, raw);
+  const skip = dispatchRuntime.notices.observe(s, fresh, now,
     (ws, event) => Boolean(workerAuth.forWorker(s, ws, event.ref, event.agentId)), workerBatch);
-  const b = idleNoticeEvents(workerBatch, w.events, s.agents, wsList, now, threadRefs, skip);
+  const b = idleNoticeEvents(workerBatch, fresh, s.agents, wsList, now, threadRefs, skip);
   workerBatch = b.held;
-  for (const [wsId, events] of b.ready) {
-    const fresh = w.events.get(wsId) ?? [];
-    if (rotationTracker.isRotating(wsId) || deliveringNotices.has(wsId)) {
-      workerBatch.set(wsId, { since: now, events });
-      if (fresh.length) b.dispatchOnly.set(wsId, fresh);
-      continue;
-    }
-    deliveringNotices.add(wsId);
-    void sendWorkerNotice(s, wsId, events, now, fresh)
-      .catch((err) => console.error("worker notice failed:", err))
-      .finally(() => deliveringNotices.delete(wsId));
-  }
-  for (const [wsId, events] of b.dispatchOnly) {
-    void dispatchRuntime.onWorkerTurnEvents(s, wsId, events, now)
-      .catch((err) => console.error("dispatch drain failed:", err));
-  }
-  for (const [wsId, evs] of w.events) {
-    const ws = wsList.find((x) => x.id === wsId);
-    if (!ws) continue;
-    for (const e of evs) {
-      void publishFinishedReview(ws.name, e).catch((err) => console.error(`review publication failed for ${e.label}:`, err));
-      if (e.kind === "blocked") void alertMain(s, ws, userAlertText(ws.name, e.ref, `worker${e.label ? ` "${e.label}"` : ""}`));
-    }
-  }
+  lifecycle.notify(b.ready, workerBatch, now, id => rotationTracker.isRotating(id),
+    (id, events) => sendWorkerNotice(s, id, events, now));
   const o = coordinatorChanges(coordMemo, s.agents, wsList, now);
   coordMemo = o.memo;
   for (const e of o.events) {
@@ -568,30 +557,23 @@ function notifyAuth(s: Snapshot): void {
   }
 }
 
-async function sendWorkerNotice(s: Snapshot, wsId: string, events: WorkerEvent[], now: number, fresh: WorkerEvent[]): Promise<void> {
+async function sendWorkerNotice(s: Snapshot, wsId: string, events: WorkerEvent[], now: number): Promise<void> {
   const ws = (s.workstreams ?? []).find((x) => x.id === wsId);
   const orch = ws?.coordinatorId ? s.agents.find((a) => a.id === ws.coordinatorId) : undefined;
   const orchPane = orch ? livePaneOf(orch) : null;
   if (!orch || !orchPane || orch.stopped || orch.status === "stopped") return; // coordinatorChanges handles a stopped coordinator.
-  const tails = new Map<string, string>();
+  const tails = await lifecycle.repliesFor(events);
+  const current = lifecycle.recipient(wsId, orch);
+  if (!current) return;
   const auth = new Map<WorkerEvent, { provider: string; reason: string }>();
   for (const e of events) {
     const evidence = workerAuth.forWorker(s, wsId, e.ref, e.agentId);
     if (evidence) auth.set(e, evidence);
-    if (e.kind === "finished") {
-      const tail = await readAgent(e.ref, TAIL_LINES, HERDR_SOCKET).catch(() => null);
-      if (tail) tails.set(e.ref, tail);
-    }
-  }
-  // Held notices can arrive after their worker's slot has already been reused.
-  if (fresh.length) {
-    void dispatchRuntime.onWorkerTurnEvents(s, wsId, fresh, now, tails)
-      .catch((err) => console.error("dispatch drain failed:", err));
   }
   const text = noticeText(events, tails, auth);
   const log = (outcome: "submitted" | "error", error: string | null) =>
     registry.logMessage({ from_agent_id: null, to_agent_id: orch.id, text, sent_at: now, via: "am", outcome, error });
-  if (orch.status === "blocked") return void log("error", "the coordinator is blocked at an approval or a question; worker notice not typed");
+  if (current.status === "blocked") return void log("error", "the coordinator is blocked at an approval or a question; worker notice not typed");
   await promptAgent(orchPane, text, HERDR_SOCKET)
     .then(() => {
       dispatchRuntime.notices.delivered(events, tails, auth);
@@ -1380,7 +1362,7 @@ function coordinatorRotationRuntime() {
       codexThreadNames,
       codexThreadLoaded,
       hasPendingNotice: (wsId) => workerBatch.has(wsId),
-      isNoticeDelivering: (wsId) => deliveringNotices.has(wsId),
+      isNoticeDelivering: (wsId) => lifecycle.isDelivering(wsId),
       isCoordinatorStarting: (wsId) => startingCoordinators.has(wsId),
       refresh,
       alertMain,

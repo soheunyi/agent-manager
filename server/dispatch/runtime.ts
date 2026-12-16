@@ -113,6 +113,7 @@ export interface DispatchRuntimeDeps {
   getTerminalTitles?: () => ReadonlyMap<string, string>;
   refresh: () => Promise<void>;
   scheduleRefresh: () => void;
+  beforePrompt?: (agent: AgentView) => () => void;
   onAssignment?: (agent: AgentView, workstream: string, idea: string, at: number) => void;
   sendQueueNotice?: (coordinator: AgentView, text: string) => Promise<boolean>;
   alertMain: (s: Snapshot, ws: WorkstreamView, text: string) => Promise<void>;
@@ -167,7 +168,7 @@ export class DispatchRuntime {
   private readonly launchArgsCache = new Map<string, { occupantKey: string; args: string[] }>();
   private liveLaunchArgsSnapshot: ReadonlyMap<string, string | readonly string[]> = new Map();
   private readonly agentIdByPane = new Map<string, string>();
-  private readonly summariesByAgent = new Map<string, { summary?: string | null; diffStat?: string | null }>();
+  private readonly summariesByAgent = new Map<string, { summary?: string | null; diffStat?: string | null; withheld?: boolean }>();
   private readonly claimedPanes = new Set<string>();
   private readonly inFlightPanes = new Set<string>();
 
@@ -251,6 +252,7 @@ export class DispatchRuntime {
 
   private async loadWorkerSummary(slot: DispatchSlot, agent?: AgentView): Promise<void> {
     const interactiveReady = agent?.herdr?.interactiveReady;
+    const withheld = agent && this.summariesByAgent.get(agent.id)?.withheld;
     if (interactiveReady !== undefined && this.deps.herdr.readWorkerScreen) {
       // Herdr reports readiness: trust its status, protect only drafts and background work,
       // and keep the reply summary (used for handoffs) out of the eligibility decision.
@@ -264,12 +266,14 @@ export class DispatchRuntime {
         slot.composerUnsafe = true;
         return;
       }
-      slot.lastSummary ??= await this.readReplySummary(slot.pane, composer === "suggestion" ? assessed.input : null);
+      if (!withheld) slot.lastSummary ??= await this.readReplySummary(slot.pane, composer === "suggestion" ? assessed.input : null);
       return;
     }
+    // Older Herdr versions still need the legacy readiness check. Never use
+    // the readiness probe as a replacement handoff after a withheld capture.
     const summary = await this.readWorkerSummary(slot.pane);
     slot.pendingUserInput = Boolean(this.deps.herdr.readWorkerScreen) && summary === null;
-    slot.lastSummary ??= summary;
+    if (!withheld) slot.lastSummary ??= summary;
   }
 
   /**
@@ -754,6 +758,7 @@ export class DispatchRuntime {
 
         const dr = this.getDispatchReg();
         this.notices.assigned(agent.id);
+        if (!input.followUp || agent.ideaId !== input.ideaId) this.summariesByAgent.delete(agent.id);
         dr.markDispatched(agent.id, input.workstreamId, input.label, input.task ?? input.label, now);
         try {
           this.deps.onAssignment?.(agent, input.workstreamId, input.ideaId, now);
@@ -772,7 +777,11 @@ export class DispatchRuntime {
       },
 
       prompt: async (paneId, text) => {
+        const id = this.agentIdByPane.get(paneId);
+        const agent = id && this.deps.getSnapshot().agents.find(a => a.id === id);
+        const prompted = agent ? this.deps.beforePrompt?.(agent) : undefined;
         await this.deps.herdr.promptAgent(paneId, text, this.deps.socketPath);
+        prompted?.();
         this.deps.scheduleRefresh();
       },
     };
@@ -1171,27 +1180,36 @@ export class DispatchRuntime {
     if (!dr) return null;
     const dispatchedRows = dr.dispatchedWorkers(wsId);
     const dispatchedIds = new Set(dispatchedRows.map((r) => r.agent_id));
+    const closed = new Set<string>();
     let sawDispatchedTurnEnd = false;
 
     for (const ev of events) {
-      const agent = s.agents.find((a) => healthRefOf(a, s.agents) === ev.ref);
-      const mappedId = agent?.id || this.agentIdByPane.get(ev.ref) || null;
+      const agent = s.agents.find((a) => ev.agentId ? a.id === ev.agentId : healthRefOf(a, s.agents) === ev.ref);
+      const mappedId = ev.agentId || agent?.id || this.agentIdByPane.get(ev.ref) || null;
       const isDispatched = Boolean((agent && agent.dispatch) || (mappedId && dispatchedIds.has(mappedId)));
-      if (!isDispatched || !mappedId) continue;
+      if (!isDispatched || !mappedId || closed.has(mappedId)) continue;
 
       if (ev.kind === "finished" && agent) {
         sawDispatchedTurnEnd = true;
-        const summary = await this.readWorkerSummary(ev.ref, tails?.get(ev.ref));
+        // When capture was attempted, missing evidence must never trigger a second pane read.
+        const withheld = Boolean(tails && !tails.has(ev.ref));
+        const summary = withheld ? null : await this.readWorkerSummary(ev.ref, tails?.get(ev.ref));
         const diffStat = await this.workerDiff(agent);
-        if (summary || diffStat) {
-          this.summariesByAgent.set(mappedId, { summary: summary || null, diffStat: diffStat || null });
-        }
+        // A newer dispatch may have taken this warm session during the reads.
+        const assignment = dispatchedRows.find(row => row.agent_id === mappedId);
+        const latest = dr.dispatchedWorkers(wsId).find(row => row.agent_id === mappedId);
+        if (assignment && latest?.last_task_at !== assignment.last_task_at) continue;
+        if (ev.finishedAt !== undefined && assignment && assignment.last_task_at > ev.finishedAt) continue;
+        // A missing result invalidates the previous turn too. A missing capture prevents
+        // slot hydration from substituting unverified history for this turn.
+        this.summariesByAgent.set(mappedId, { summary: summary || null, diffStat: diffStat || null, withheld });
       } else if (ev.kind === "stopped") {
         sawDispatchedTurnEnd = true;
         // A late pane-addressed event can resolve to the live replacement after a restart in place.
         const row = this.deps.registry.get(mappedId);
         if (row && row.ended_at === null) continue;
         dr.closeDispatched(mappedId, now);
+        closed.add(mappedId);
         const pane = agent?.stopped?.paneId ?? ev.ref;
         if (this.agentIdByPane.get(pane) === mappedId) {
           this.agentIdByPane.delete(pane);
@@ -1199,12 +1217,20 @@ export class DispatchRuntime {
       }
     }
 
-    // Reconcile any active reservations on this workstream with the latest snapshot.
-    const slots = await this.buildWorkstreamSlots(s, wsId);
+    // A fast turn can end between polls without advancing the registry idle run.
+    const current = this.deps.getSnapshot();
+    const slots = await this.buildWorkstreamSlots(current, wsId);
+    for (const event of events) {
+      if (event.finishedAt === undefined || !event.agentId) continue;
+      const slot = slots.find(row => row.agentId === event.agentId && row.pane === event.ref);
+      if (slot && (slot.state === "idle" || slot.state === "done")) {
+        slot.idleSince = Math.max(slot.idleSince ?? 0, event.finishedAt);
+      }
+    }
     this.coordinator.reconcile(wsId, slots);
 
     if (!sawDispatchedTurnEnd || this.queue.size(wsId) === 0) return null;
-    return await this.drainWorkstream(s, wsId, now);
+    return await this.drainWorkstream(current, wsId, now);
   }
 
   /** Returns true when `agentId` is an active dispatched worker. */

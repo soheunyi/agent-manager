@@ -284,6 +284,7 @@ export interface WorkerMemo {
 }
 
 export interface WorkerEvent {
+  finishedAt?: number;
   agentId?: string;
   ref: string;
   label: string | null;
@@ -325,8 +326,8 @@ export function paneHeldByLive(a: AgentView, agents: readonly AgentView[]): bool
 }
 
 /**
- * Compares the workers of every workstream that has a coordinator with what was seen before.
- * Returns the new memory and one notice per coordinator. The first sight of a worker sends nothing.
+ * Compares workers in every workstream. Events and updated memory are independent of delivery.
+ * Only a live coordinator gets a notice. A worker with no prior observation starts silently.
  * A worker that left the snapshot, or shows as stopped, is reported once as stopped.
  */
 export function workerChanges(
@@ -346,10 +347,10 @@ export function workerChanges(
   for (const a of agents) {
     if (!a.id || !(livePaneOf(a) || a.stopped)) continue;
     const place = places.of(a);
-    if (place.kind !== "worker" || !place.ws.coordinatorId) continue;
+    if (place.kind !== "worker") continue;
     const status = a.stopped ? "stopped" : a.status;
     const old = prev.get(a.id);
-    const base = { ref: healthRefOf(a, agents), label: place.label, idea: place.idea, wsId: place.ws.id };
+    const base = { agentId: a.id, ref: healthRefOf(a, agents), label: place.label, idea: place.idea, wsId: place.ws.id };
     if (!old) {
       memo.set(a.id, { ...base, status, since: now, worked: status === "working", told: true });
       continue;
@@ -761,7 +762,7 @@ export function noticeReply(rawTail: string): { text: string; reply: boolean } {
  */
 export function noticeText(
   events: WorkerEvent[],
-  tails: Map<string, string> = new Map(),
+  tails: ReadonlyMap<string | WorkerEvent, string> = new Map(),
   auth: ReadonlyMap<WorkerEvent | string, { provider: string; reason: string }> = new Map(),
 ): string {
   const blocks = events.flatMap((e) => {
@@ -776,7 +777,7 @@ export function noticeText(
       return `- ${who(e)} is blocked at an approval or a question in its pane. Only the user answers approvals; the Agent Manager has alerted the user. Do not answer it.`;
     if (e.kind === "stopped")
       return `- ${who(e)} stopped (${e.status === "gone" ? "its pane closed" : "herdr no longer lists it"}). To continue its task, call op:"dispatch" with the same idea and label and followUp:${JSON.stringify(e.agentId ?? e.label ?? e.ref)}, or op:"unassign" it. Do not start or split panes yourself.`;
-    const raw = tails.get(e.ref);
+    const raw = tails.get(e) ?? tails.get(e.ref);
     const tail = raw ? noticeReply(raw) : { text: "", reply: false };
     if (!tail.text) return `- ${who(e)} finished a turn (now ${e.status}). Read its result: herdr agent read ${e.ref} --lines 60`;
     const what = tail.reply ? "cut to its final reply" : "screen chrome removed";
@@ -974,7 +975,7 @@ export function idleNoticeEvents(
   const byId = new Map(agents.filter((a) => a.id).map((a) => [a.id, a]));
   const wsById = new Map(workstreams.map((w) => [w.id, w]));
   const wsIds = new Set([...held.keys(), ...fresh.keys()]);
-  // Fresh events outside a ready notice still need dispatch bookkeeping (handoffs and queue drain).
+  // Compatibility output for older callers only. WorkerLifecycle handles every fresh event before scheduling.
   const dispatchOnly = new Map(fresh);
   const nextHeld: Batch = new Map();
   const ready = new Map<string, WorkerEvent[]>();
@@ -988,7 +989,7 @@ export function idleNoticeEvents(
     for (const src of [held.get(wsId)?.events ?? [], fresh.get(wsId) ?? []]) {
       for (const e of src) {
         if (excludeRefs?.has(e.ref) || skipWake?.has(e)) continue;
-        const key = `${e.ref}\0${e.kind}\0${e.status}`;
+        const key = JSON.stringify([e.ref, e.kind, e.status, e.agentId, e.label, e.idea, e.finishedAt]);
         if (seen.has(key)) continue;
         seen.add(key);
         events.push(e);
