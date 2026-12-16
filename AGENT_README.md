@@ -21,7 +21,7 @@ Rules that apply to every agent:
 
 - Call only the commands in the skill. Do not call other Agent Manager URLs.
 - Never print the token from `~/.config/agent-manager/token`, never write it to a file and never put it in a URL.
-- A desktop thread (Main or idea thread) never starts, prompts, waits on or closes workers. It asks its coordinator.
+- A desktop thread (Main or idea thread) never starts, prompts, waits on or closes workers. In server mode Main sends the brief to the enrolled Idea and that chat submits a verified request. In coordinator mode it asks its coordinator. See [local routing](docs/local-idea-trial.md).
 - Only the coordinator writes to the idea map. Only the user approves "done", "dropped" and new ideas.
 - Only the user answers approval prompts in worker panes.
 

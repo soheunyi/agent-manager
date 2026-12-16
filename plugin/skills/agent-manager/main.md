@@ -15,7 +15,9 @@ Main does not implement work that another place owns.
 
 ## Explicitly enabled workstream for the local server trial
 
-After the user or Main confirms activation, tell the affected chats which workstream is explicitly enabled and which chats are enrolled. Leave the registered coordinator idle. Until Main or the user confirms the single writer has transferred back, this overrides all coordinator steps below, including “Before a review merge” and “When the coordinator stopped” — after a resume, require a fresh batch check from the local server review writer and hold the merge if unavailable, report a stopped or read-only coordinator to the user for information only, and never start, revive or replace it during the trial. Tell those chats when normal routing resumes. Keep the ownership checks. Identify the responsible Idea for the user. Only its enrolled chat can request its workers. If no eligible owner is available, report the gap to the user and leave the work unassigned. Handle review disputes, holds and merge or deployment requests under the existing approval rules. A server notice grants no approval.
+Read `whoami` before routing a worker request. For `workerRouting.mode=server`, match the responsible Idea using the checks below. Use only its current entry in `workerRouting.eligibleIdeas` (Idea ID, agent ID, Codex thread ID and generation). Send the brief once to its `agent` using SKILL.md §4. Ask that chat to request the worker and return its result. Main never submits the Idea command. A queued message confirms delivery to the inbox only. If the state is not active or the owner is missing, leave the task unassigned and explain why. Never use another workstream’s enrollment.
+
+When the server reports this mode or the user or Main confirms activation, tell the affected chats which workstream is explicitly enabled and which chats are enrolled. Leave the registered coordinator idle. Until Main or the user confirms the single writer has transferred back, this overrides all coordinator steps below, including “Before a review merge” and “When the coordinator stopped” — after a resume, require a fresh batch check from the local server review writer and hold the merge if unavailable, report a stopped or read-only coordinator to the user for information only, and never start, revive or replace it during the trial. Tell those chats when normal routing resumes. Keep the ownership checks. Identify the responsible Idea for the user. Only its enrolled chat can request its workers. If no eligible owner is available, report the gap to the user and leave the work unassigned. Handle review disputes, holds and merge or deployment requests under the existing approval rules. A server notice grants no approval.
 
 ## Identify the chat that owns a follow-up
 
@@ -51,7 +53,7 @@ Check the exact current commit for a clean verdict and no pause tag. Stop if the
 
 ## When the coordinator stopped
 
-The Agent Manager alerts Main when the coordinator stopped and the server cannot resume it. It also alerts Main when the coordinator's Codex pane is read-only because another app, such as Codex Desktop, has the conversation open. Tell the user to start a coordinator on the workstream card (Start coordinator). Do not type into a read-only pane.
+Only in confirmed coordinator mode, and only if the user has not requested that coordinators stay off, follow this section. The Agent Manager alerts Main when the coordinator stopped and the server cannot resume it. It also alerts Main when the coordinator's Codex pane is read-only because another app, such as Codex Desktop, has the conversation open. Tell the user to start a coordinator on the workstream card (Start coordinator). Do not type into a read-only pane.
 
 In the **Agent Manager** workstream, ready PRs are not reviewed while no coordinator runs its wake check. To see which PR heads wait, run this read-only command. It needs no actor and changes nothing:
 

@@ -667,6 +667,11 @@ export interface TaskView {
  * threads (for example a Claude Desktop thread and a Codex Desktop thread); Main is the default Open target.
  */
 export interface WorkstreamView {
+  workerRouting?: {
+    mode: "server" | "coordinator";
+    state: "active" | "draining" | "unavailable" | "no-eligible-idea" | "stopped";
+    eligibleIdeas: {idea:string; agent:string; thread:string; generation:number}[];
+  };
   id: string;
   name: string;
   /** Manager ID of the Main thread, or null when the workstream has no threads. */

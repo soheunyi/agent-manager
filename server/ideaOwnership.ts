@@ -108,12 +108,33 @@ function eligible(db: DatabaseSync, policy: LocalPolicy, owner: IdeaOwner, closu
 // Administrative only, never expose as an actor-selected server action.
 // Unlinking invalidates the old pin. Replacement requires a new exact pin.
 export function pinIdeaOwner(db: DatabaseSync, policy: LocalPolicy, owner: IdeaOwner) {
-  return atomic(db, () => {
-    checked(db);
-    if (!eligible(db, policy, owner)) throw Error("Unverified local Idea owner");
-    const row = db.prepare("INSERT INTO idea_owner_pins(instance,workstream,idea,agent,thread) VALUES(?,?,?,?,?)")
-      .run(policy.instance, owner.workstream, owner.idea, owner.agent, owner.threadId);
-    return Number(row.lastInsertRowid);
+  return atomic(db, () => insertPin(db,policy,owner));
+}
+
+function insertPin(db:DatabaseSync, policy:LocalPolicy, owner:IdeaOwner) {
+  checked(db);
+  if (!eligible(db, policy, owner)) throw Error("Unverified local Idea owner");
+  const row = db.prepare("INSERT INTO idea_owner_pins(instance,workstream,idea,agent,thread) VALUES(?,?,?,?,?)")
+    .run(policy.instance, owner.workstream, owner.idea, owner.agent, owner.threadId);
+  return Number(row.lastInsertRowid);
+}
+
+// A retry after a lost authority commit may encounter a complete set of
+// inert pins. Accept only the same recipients. Never leave a partial set.
+export function enrollWorkstream(db:DatabaseSync, policy:LocalPolicy, ws:string, owners:readonly IdeaOwner[]) {
+  atomic(db,()=>{
+    const lookup=ideaOwners(db,policy);
+    const seen=new Set<string>();
+    for (const o of owners) {
+      if (o.workstream!==ws || seen.has(o.idea)) throw Error("Invalid workstream roster");
+      seen.add(o.idea);
+      const prior=lookup.byThread(o.threadId);
+      if (!prior) insertPin(db,policy,o);
+      else if (prior.agent!==o.agent || prior.idea!==o.idea || prior.workstream!==ws)
+        throw Error("Changed enrollment");
+    }
+    if (!seen.size || db.prepare("SELECT COUNT(*) AS n FROM idea_owner_pins WHERE workstream=?").get(ws)?.n!==seen.size)
+      throw Error("Incomplete workstream roster");
   });
 }
 

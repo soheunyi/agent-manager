@@ -83,10 +83,11 @@ function reserve(create: boolean, understandMode: boolean) {
     const bound = schema.some(s => s.type === "table" && s.name === "workstream_binding");
     const seatPin = bound && schema.some(s => s.type === "table" && s.name === "hub_seat_pin");
     const local = schema.some(s => s.type === "table" && s.name === "local_dispatch_mode");
+    const expanded = local && schema.some(s => s.type === "table" && s.name === "local_dispatch_members");
     const version = modeEpoch(db);
     if (local !== (version % 2 === 1) || (local && (!understandMode || bound || transfer)))
       throw new Error("Local dispatch pin requires its own writer");
-    if ((bound && transfer) || schema.length !== (seatPin ? 3 : transfer || bound || local ? 2 : 1) || !schema.some(s => s.type === "table" && s.name === "writer"))
+    if ((bound && transfer) || schema.length !== (seatPin || expanded ? 3 : transfer || bound || local ? 2 : 1) || !schema.some(s => s.type === "table" && s.name === "writer"))
       throw new Error("Unexpected registry writer schema");
     const entries = db.prepare("SELECT * FROM writer").all();
     const record = entries[0];
@@ -161,7 +162,23 @@ export interface ModeTarget {
   session: string;
   pane: string;
 }
+// Additional local workstreams share one machine writer and one execution
+// store. Older binaries reject the extra authority table on downgrade.
+const MEMBERS = `CREATE TABLE local_dispatch_members(
+  workstream TEXT NOT NULL, project TEXT NOT NULL, coordinator TEXT,
+  session TEXT, pane TEXT, ended INTEGER
+) STRICT`;
+export interface LocalMember {
+  workstream:string;
+  project:string;
+  coordinator:string|null;
+  session:string|null;
+  pane:string|null;
+  ended:number|null;
+}
+
 export interface LocalMode extends ModeTarget {
+  members?: readonly Readonly<LocalMember>[];
   instance: string;
   generation: number;
   registry: string;
@@ -216,6 +233,17 @@ function validateLocal(target: ModeTarget, entering: boolean, confirmedExitAt?: 
   } finally { registry.close(); }
 }
 
+export function matchesMember(db: DatabaseSync, member: LocalMember) {
+  const {workstream, project, coordinator, session, pane, ended} = member;
+  if (!uniqueId.test(workstream) || !validText(project)) return false;
+  if (coordinator === null) return session === null && pane === null && ended === null &&
+    !!db.prepare("SELECT 1 FROM workstreams WHERE id=? AND name=? AND coordinator_id IS NULL").get(workstream,project);
+  return uniqueId.test(coordinator) && validText(session) && validText(pane) && Number.isSafeInteger(ended) && ended! > 0 &&
+    !!db.prepare(`SELECT 1 FROM workstreams w JOIN agents a ON w.coordinator_id=a.id
+      WHERE w.id=? AND w.name=? AND a.id=? AND a.source='herdr' AND a.agent_session=? AND a.pane_id=? AND a.ended_at=?`)
+      .get(workstream, project, coordinator, session, pane, ended);
+}
+
 function pinned(db: DatabaseSync): Readonly<LocalMode> | null {
   const ddl = db.prepare("SELECT sql FROM main.sqlite_schema WHERE name='local_dispatch_mode'").get();
   if (!ddl) return null;
@@ -224,6 +252,14 @@ function pinned(db: DatabaseSync): Readonly<LocalMode> | null {
   const row = rows[0] as unknown as LocalMode;
   if (rows.length !== 1 || !uniqueId.test(row.instance) || !["active","staged","draining"].includes(row.phase) ||
       row.generation !== modeEpoch(db) || row.registry !== validateLocal(row, false)) throw Error("Invalid local mode pin");
+  const extra = db.prepare("SELECT sql FROM sqlite_schema WHERE name='local_dispatch_members'").get();
+  if (extra) {
+    if (extra.sql !== MEMBERS || row.phase === "staged") throw Error("Invalid member fence");
+    const members = db.prepare("SELECT * FROM local_dispatch_members ORDER BY rowid").all() as unknown as LocalMember[];
+    if (!members.length || new Set([row.workstream,...members.map(m=>m.workstream)]).size !== members.length+1)
+      throw Error("Invalid local workstream set");
+    row.members = Object.freeze(members.map(m=>Object.freeze(m)));
+  }
   return Object.freeze(row);
 }
 
@@ -250,6 +286,7 @@ export function inspectStoppedMode() {
 }
 
 type Change = { op: "stage"; target: ModeTarget; expectedEpoch: number; confirmedExitAt?: number } |
+  { op: "extend"; expected: LocalMode; member: LocalMember } |
   { op: "activate"; expected: LocalMode; confirmedExitAt?: number } |
   { op: "drain" | "rollback"; expected: LocalMode };
 
@@ -277,11 +314,19 @@ export function changeLocalMode(change: Change, reconciled: (next: Readonly<Loca
         next.instance, workstream, next.generation, coordinator, session, pane, next.registry, next.phase);
       db.exec("PRAGMA main.user_version=" + next.generation);
     } else {
-      if (!current || Object.keys(current).some(k => current[k as keyof LocalMode] !== change.expected[k as keyof LocalMode]))
+      if (!current || JSON.stringify(current.members) !== JSON.stringify(change.expected.members) ||
+          Object.keys(current).some(k => k !== "members" && current[k as keyof LocalMode] !== change.expected[k as keyof LocalMode]))
         throw Error("Stale local mode operation");
       if (change.op === "activate") validateLocal(current, true, exit);
-      if (change.op === "rollback" && (current.phase === "staged" || current.phase === "draining")) {
+      if (change.op === "extend") {
+        if (current.phase !== "active") throw Error("Only an active local profile can expand");
+        const {workstream,project,coordinator,session,pane,ended} = change.member;
+        if (!current.members) db.exec(MEMBERS);
+        db.prepare("INSERT INTO local_dispatch_members VALUES(?,?,?,?,?,?)").run(workstream,project,coordinator,session,pane,ended);
+        next = pinned(db)!;
+      } else if (change.op === "rollback" && (current.phase === "staged" || current.phase === "draining")) {
         next = current;
+        if (current.members) db.exec("DROP TABLE local_dispatch_members");
         db.exec("DROP TABLE local_dispatch_mode; PRAGMA main.user_version=" + (epoch + 1));
       } else {
         if (!(change.op === "activate" && current.phase === "staged") &&

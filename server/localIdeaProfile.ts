@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { CODEX_APP_ORIGINATORS } from "./sources/codexApp.ts";
-import type { reserveModeAwareService } from "./registryWriter.ts";
+import { matchesMember, type reserveModeAwareService } from "./registryWriter.ts";
 import type { Registry } from "./registry.ts";
 import type { LocalPolicy } from "./ideaOwnership.ts";
 
@@ -55,7 +55,8 @@ export function localIdeaProfile(reservation: ReturnType<typeof reserveModeAware
   const { instance, generation, workstream, phase, coordinator, session, pane } = mode;
   function enabledLocal(ws: string) {
     try {
-      if (workstream !== ws || !writer.isOpen || !writer.isTransaction || !db.isOpen ||
+      const member = mode!.members?.find(m=>m.workstream === ws);
+      if ((workstream !== ws && !member) || !writer.isOpen || !writer.isTransaction || !db.isOpen ||
           identity(original) !== mode!.registry || identity(authority) !== lock ||
           !same(writer, authority) || !same(db, original) || process.env.AM_REGISTRY !== undefined ||
           process.env.AM_HUB_MODE === "1" || process.env.AM_HUB_WORKSTREAMS_SHA256 !== undefined ||
@@ -65,7 +66,7 @@ export function localIdeaProfile(reservation: ReturnType<typeof reserveModeAware
         .get(instance, workstream, generation, phase, mode!.registry, coordinator, session, pane) &&
         !!db.prepare(`SELECT 1 FROM workstreams w JOIN agents a ON w.coordinator_id=a.id
           WHERE w.id=? AND a.id=? AND a.source='herdr' AND a.agent_session=? AND a.pane_id=?`)
-          .get(ws, coordinator, session, pane);
+          .get(workstream, coordinator, session, pane) && (!member || matchesMember(db,member));
     } catch { return false; }
   }
   if (!enabledLocal(workstream)) throw Error("Mismatched local Idea profile");
