@@ -13,6 +13,18 @@
         "command": "PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\" node ./hooks/inbox-hook.mjs || printf '{}'",
         "timeout": 5
       }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\"; exec \"$(command -v node)\" ./hooks/agy-idea.mjs",
+            "timeout": 5
+          }
+        ]
+      }
     ]
   }
 }

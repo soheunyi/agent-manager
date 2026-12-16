@@ -1,3 +1,4 @@
+import { agySession } from "./agyIdea.ts";
 // Stopped-profile operator only. No environment toggle and no remote action.
 // Reconcile under the profile reservation before each transition.
 import { claudeSession } from "./claudeIdea.ts";
@@ -18,7 +19,7 @@ import { primaryIdeaThread } from "./localIdeaProfile.ts";
 import { PR_REVIEW_WORKSTREAM } from "./health.ts";
 
 type Mode = Readonly<LocalMode>;
-type Reconcile = (mode: Mode, operation: "stage" | "activate" | "extend" | "drain" | "rollback") => boolean;
+type Reconcile = (mode: Mode, operation: "stage" | "activate" | "enroll" | "extend" | "drain" | "rollback") => boolean;
 
 function requireState(ok:unknown): asserts ok {
   if (!ok) throw Error("Incomplete local trial reconciliation");
@@ -90,9 +91,30 @@ export function trialOperator(reconciled:Reconcile) {
               receipt.project===project && receipt.store===trialStoreIdentity(file));
             requireSettled(mode);
           }
-          const policy = { instance:mode.instance,enabledLocal:(ws:string)=>ws===mode.workstream,primary:primaryIdeaThread,claude:(id:string)=>!!claudeSession(id) };
+          const policy = { instance:mode.instance,enabledLocal:(ws:string)=>ws===mode.workstream,primary:primaryIdeaThread,agy:agySession,claude:(id:string)=>!!claudeSession(id) };
           enrollWorkstream(db,policy,mode.workstream,owners);
           if (project===PR_REVIEW_WORKSTREAM) trialReview(mode,"activate");
+          return true;
+        });
+      })!;
+    },
+    // Add to a current roster without replacing a pin or changing the writer.
+    enroll(expected:Mode, workstream:string, owners:readonly IdeaOwner[]) {
+      return changeLocalMode({op:"enroll",expected},mode=>{
+        requireState([mode,...(mode.members??[])].some(m=>m.workstream===workstream) &&
+          owners.length && reconciled(mode,"enroll")===true);
+        return withRegistry(mode,(db,project)=>{
+          const receipt=db.prepare("SELECT * FROM local_trial WHERE instance=?").get(mode.instance);
+          requireState(receipt && receipt.workstream===mode.workstream && receipt.generation===mode.generation &&
+            receipt.project===project && receipt.store===trialStoreIdentity(trialStore(mode.instance)));
+          const target=mode.members?.find(member=>member.workstream===workstream);
+          requireState(!target || (matchesMember(db,target) && (!target.coordinator ||
+            !db.prepare("SELECT 1 FROM agents WHERE source='herdr' AND ended_at IS NULL AND (pane_id=? OR agent_session=?)")
+              .get(target.pane,target.session))));
+          trialBackup(mode,project,"activate");
+          const policy={instance:mode.instance,enabledLocal:(ws:string)=>ws===workstream,
+            primary:primaryIdeaThread,agy:agySession,claude:(id:string)=>!!claudeSession(id)};
+          enrollWorkstream(db,policy,workstream,owners);
           return true;
         });
       })!;
@@ -112,7 +134,7 @@ export function trialOperator(reconciled:Reconcile) {
             !db.prepare("SELECT 1 FROM agents WHERE source='herdr' AND ended_at IS NULL AND (pane_id=? OR agent_session=?)")
               .get(target.pane,target.session)));
           trialBackup(mode,project,"activate");
-          const policy={instance:mode.instance,enabledLocal:(ws:string)=>ws===target.workstream,primary:primaryIdeaThread,claude:(id:string)=>!!claudeSession(id)};
+          const policy={instance:mode.instance,enabledLocal:(ws:string)=>ws===target.workstream,primary:primaryIdeaThread,agy:agySession,claude:(id:string)=>!!claudeSession(id)};
           enrollWorkstream(db,policy,target.workstream,owners);
           return true;
         });

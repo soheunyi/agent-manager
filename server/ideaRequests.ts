@@ -1,3 +1,4 @@
+import { agyId, agyPeer } from "./agyIdea.ts";
 import { claudeHost } from "./claudeIdea.ts";
 import { createHash } from "node:crypto";
 import { mapCommand, type ideaMapRequests } from "./ideaMapRequests.ts";
@@ -161,6 +162,12 @@ async function execute(host: RequestHost, intent: VerifiedIntent) {
 
 type ProofRead = Parameters<typeof prepareIdeaProof>[3];
 export class IdeaRequests {
+  private readonly hooks = new Map<string,(input:unknown)=>boolean>();
+  async confirm(socket:import("node:net").Socket,thread:unknown,input:unknown) {
+    if(typeof thread!=="string" || !agyId(thread))return false;
+    const accept=this.hooks.get(thread);
+    return !!accept && await agyPeer(socket) && this.hooks.get(thread)===accept && accept(input);
+  }
   private readonly pending = new Set<string>();
   private readonly host: RequestHost;
   private readonly read?: ProofRead;
@@ -179,7 +186,7 @@ export class IdeaRequests {
       const b = this.host.lookup(thread);
       requireInput(b);
       const command = parse(raw, b.idea);
-      if(claudeHost(thread)) requireInput(["dispatch","status","cancel"].includes(command.op));
+      if(claudeHost(thread)||agyId(thread)) requireInput(["dispatch","status","cancel"].includes(command.op));
       if (command.op === "dispatch" && command.job.kind === "codex" && this.host.codex &&
           (this.host.codex === "off" || (this.host.codex === "fresh" && command.job.followUp))) {
         this.pending.delete(thread);
@@ -189,7 +196,11 @@ export class IdeaRequests {
       const proof = await prepareIdeaProof(thread, raw, id => this.host.lookup(id), this.read);
       // The helper must return before its command is visible. Never await
       // confirmation from within the HTTP request that supplies the challenge.
-      const settled = this.consume(proof).finally(() => this.pending.delete(thread));
+      if(agyId(thread))this.hooks.set(thread,proof.acceptHook);
+      const settled = this.consume(proof).finally(() => {
+        this.hooks.delete(thread);
+        this.pending.delete(thread);
+      });
       // Logging failures must not become unhandled asynchronous rejections.
       void settled.catch(() => console.error("Idea request diagnostics unavailable"));
       return { status: 202, marker: proof.marker, settled } as const;
