@@ -64,11 +64,11 @@ function requireSettled(m:Mode) {
 
 export function trialOperator(reconciled:Reconcile) {
   return {
-    stage(target:ModeTarget, expectedEpoch:number) {
-      return changeLocalMode({op:"stage",target,expectedEpoch},reconciled)!;
+    stage(target:ModeTarget, expectedEpoch:number, confirmedExitAt?:number) {
+      return changeLocalMode({op:"stage",target,expectedEpoch,confirmedExitAt},reconciled)!;
     },
-    activate(expected:Mode, owners:readonly IdeaOwner[]) {
-      return changeLocalMode({op:"activate",expected},mode=>{
+    activate(expected:Mode, owners:readonly IdeaOwner[], confirmedExitAt?:number) {
+      return changeLocalMode({op:"activate",expected,confirmedExitAt},mode=>{
         requireState(owners.length && reconciled(mode,"activate")===true);
         return withRegistry(mode,(db,project)=>{
           trialBackup(mode,project,"activate");
