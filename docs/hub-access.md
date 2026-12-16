@@ -799,10 +799,36 @@ node scripts/hub-machine-registry.ts install-workstreams "$HOME" \
 4. The device peer queue, pickup acknowledgments and enrollment sweep use
    the paired mailbox. The desktop Hub messages panel reads that same
    mailbox. The local registry retains phone authentication. Local workstream
-   creation is disabled. General workstream editing, the coordinator and
-   worker dispatch remain separate from the paired graph.
+   creation is disabled. Use **View idea map** for an existing mounted
+   workstream. Click a node to rename it or add a child, record a finding,
+   change its description or status, or review proposals and collaboration
+   links. The root shows the recorded coordinator. Membership, coordinator
+   control and worker dispatch remain separate.
    Do not start a coordinator, dispatch workers or resume the old source
    based on this step.
+
+The desktop fetches one map on demand through
+`GET /api/workstreams/:id/hub-map`. It shows the last loaded chat bindings,
+plans and up to 50 recent findings per node. Reload for current information.
+The desktop token grants map access to all holders, including local tools.
+Phone and device credentials grant no access to this route.
+
+Use **New hub workstream** for a root without an assigned Main or coordinator.
+This posts a `create` edit to `/api/workstreams/new/hub-map` with the
+`hubCatalogRevision` from the snapshot as its revision. An outdated form
+requires reviewing the current workstream list before trying again.
+
+A POST to an existing map takes the returned `revision` with a single
+`edit` from `shared/hubMap.ts`. The server serializes changes and blocks
+edits during a pending workstream handoff. After a lost reply or conflict,
+reload and inspect the map before retrying. The browser retains the current
+form on a failed save. Changing nodes or reloading discards unsaved input.
+
+The graph records committed edits in order. Operator recovery replays these
+edits in the sealed source transaction and checks all graph tables before
+releasing the laptop. Keep both machines on the same revision. An old
+restore tool will refuse changed workstreams. Preserve the graph and its
+journal together, including previously edited descriptions and findings.
 
 Use the stopped hub checkpoint commands above after new writes. A mounted
 profile requires version 2 with all four databases, including the graph at

@@ -70,6 +70,8 @@ function confirmReject(idea: IdeaView): boolean {
   );
 }
 export interface IdeaMapProps {
+  /** Mounted nodes use the hub inspector, never local role, pane or dispatch controls. */
+  hubInspector?: (id: string) => ReactNode;
   ws: WorkstreamView;
   ideas: IdeaView[];
   /** Canonical undirected collab links for this workstream (rendered as overlays outside Dagre's parent tree). */
@@ -191,7 +193,7 @@ function IdeaBox({ data: { node, depth, branchIndex } }: NodeProps<FlowNode<Idea
   ].filter(Boolean).join(" ");
   const label = [
     node.name, idea?.status, idea?.pending && `Pending: ${PENDING_LABEL[idea.pending]}`,
-    agent ? `${agent.title}, ${agent.status}` : "no thread yet",
+    agent ? `${agent.title}, ${agent.status}` : props.hubInspector ? "hub map" : "no thread yet",
     agent?.queued ? `${agent.queued} queued` : null,
   ].filter(Boolean).join(", ");
   const baseRight = basePaddingRight(depth);
@@ -756,7 +758,9 @@ export function IdeaMap(props: IdeaMapProps) {
               {showDone ? "Hide done" : `Show done (${hiddenDone})`}
             </button>
           )}
-          {adding ? (
+          {props.hubInspector ? (
+            <button type="button" className="link" onClick={() => setOpen(ws.id)}>Edit root or add idea</button>
+          ) : adding ? (
             <form
               className="ws-new"
               onSubmit={(e) => {
@@ -783,7 +787,7 @@ export function IdeaMap(props: IdeaMapProps) {
               + Add idea
             </button>
           )}
-          <button
+          {!props.hubInspector && <button
             type="button"
             className={`link edge-activity-trigger ${edgeDrawer.open ? "open" : ""}`}
             aria-expanded={edgeDrawer.open}
@@ -799,9 +803,9 @@ export function IdeaMap(props: IdeaMapProps) {
             ) : peerCount && peerCount.total > 0 ? (
               <span className="edge-trigger-count"> ({peerCount.total})</span>
             ) : null}
-          </button>
+          </button>}
         </span>
-        <span className="links">
+        {!props.hubInspector && <span className="links">
           {orch && orch.herdr && !orch.stopped && orch.status !== "stopped" ? (
             <>
               <button
@@ -869,7 +873,7 @@ export function IdeaMap(props: IdeaMapProps) {
               </button>
             </span>
           )}
-        </span>
+        </span>}
       </div>
       <Ctx.Provider
         value={{
@@ -963,7 +967,16 @@ export function IdeaMap(props: IdeaMapProps) {
           {openNode && inspectorMode === "overlay" && (
             <div className="idea-overlay-scrim" aria-hidden="true" onClick={() => setOpen(null)} />
           )}
-          {openNode && (
+          {openNode && (props.hubInspector ? (
+            <div ref={panelRef} className={`panel idea-panel mode-${inspectorMode}`} role="region"
+                 aria-label={`Hub inspector for ${openNode.name}`}>
+              <div className="idea-section idea-panel-head">
+                <strong className="idea-panel-title">{openNode.name}</strong>
+                <button type="button" className="idea-close" onClick={() => setOpen(null)}>Close</button>
+              </div>
+              {props.hubInspector(openNode.id)}
+            </div>
+          ) : (
             <IdeaPanel
               key={openNode.id}
               panelRef={panelRef}
@@ -971,7 +984,7 @@ export function IdeaMap(props: IdeaMapProps) {
               inspectorMode={inspectorMode}
               onClose={() => setOpen(null)}
             />
-          )}
+          ))}
         </div>
       </Ctx.Provider>
     </div>

@@ -612,6 +612,7 @@ export interface Snapshot {
   /** M2a three-state attention triage summary & revision (no full message bodies). */
   triage?: AttentionTriageSnapshot;
   /** Mounted hub mail only. These are never local dispatch or coordinator memberships. */
+  hubCatalogRevision?: string;
   hubMailWorkstreams?: Pick<WorkstreamView, "id" | "name">[];
   /** Per-workstream M5b/M5c peer mailbox counters (never includes message bodies). */
   peerEdgeCounts?: Record<string, PeerEdgeCountSummary>;

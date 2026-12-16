@@ -543,6 +543,7 @@ export function App() {
   const [narrowSurface, setNarrowSurface] = useState<NarrowSurface>("none");
   const [selectedIdeaByWs, setSelectedIdeaByWs] = useState<Record<string, string | null>>({});
   const [expandedRailWs, setExpandedRailWs] = useState<Record<string, boolean>>({});
+  const [hubSelection, setHubSelection] = useState<{id:string}>();
   const [activeWorkstreamId, setActiveWorkstreamId] = useState<string | null>(null);
   const [expandWsRequest, setExpandWsRequest] = useState<{ id: string; seq: number } | null>(null);
   const [routerDraft, setRouterDraft] = useState("");
@@ -733,6 +734,12 @@ export function App() {
     setExpandedRailWs((prev) => ({ ...prev, [wsId]: nextOpen }));
   };
 
+  const handleSelectHub = (id: string) => {
+    handleSelectTab("following");
+    setHubSelection({id});
+    requestAnimationFrame(() => document.querySelector(".hub-mail")?.scrollIntoView({ block: "start" }));
+  };
+
   const handleSelectWorkstream = (wsId: string) => {
     cancelIdeaScroll();
     setAtlasSection("main");
@@ -869,7 +876,7 @@ export function App() {
 
   const centerContent = (
     <>
-      {snapshot?.hubMailWorkstreams && <HubMail snapshot={snapshot} now={now} flash={flash} />}
+      {snapshot?.hubMailWorkstreams && <HubMail selection={hubSelection} snapshot={snapshot} now={now} flash={flash} />}
       {snapshot && <Usage usage={snapshot.usage} now={now} />}
 
       {snapshot && <Alerts agents={agents} workstreams={workstreams} places={places} flash={flash} usage={snapshot.usage} />}
@@ -939,7 +946,7 @@ export function App() {
         </main>
       )}
 
-      {snapshot && !showPhoneAccess && tab === "following" && (
+      {snapshot && !showPhoneAccess && tab === "following" && !snapshot.hubMailWorkstreams && (
         <main>
           <Following
             agents={agents}
@@ -1101,6 +1108,8 @@ export function App() {
           connClass={connClass}
           fixtureActive={conn === "fixture"}
           fixtureName={fixtureName}
+          mounted={snapshot?.hubMailWorkstreams}
+          onSelectHub={handleSelectHub}
           tab={atlasSection === "main" ? tab : atlasSection}
           allMode={mode}
           shellMode={shellMode}
@@ -1241,6 +1250,8 @@ export function App() {
                 connClass={connClass}
                 fixtureActive={conn === "fixture"}
                 fixtureName={fixtureName}
+                mounted={snapshot?.hubMailWorkstreams}
+                onSelectHub={handleSelectHub}
                 tab={atlasSection === "main" ? tab : atlasSection}
                 allMode={mode}
                 shellMode={shellMode}

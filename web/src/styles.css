@@ -4753,3 +4753,31 @@ ul {
 }
 .hub-mail .edge-continue-btn.primary:disabled { opacity: .6; }
 .hub-mail .edge-continue-btn.primary:hover:not(:disabled) { background: #194aaf; }
+
+.hub-map fieldset { border: 0; margin: 0; padding: 0; min-width: 0; overflow-wrap: anywhere; }
+.hub-map .idea-section { font-size: 13px; white-space: pre-wrap; }
+.hub-map form, .hub-map label { display: grid; gap: 6px; min-width: 0; }
+.hub-map input, .hub-map select, .hub-map textarea {
+  width: 100%;
+  min-width: 0;
+  padding: 7px;
+  font: inherit;
+  color: var(--map-text);
+  background: var(--map-bg);
+  border-radius: 6px;
+  border: 1px solid var(--map-border);
+}
+.hub-map fieldset button {
+  cursor: pointer;
+  align-self: start;
+  padding: 7px 12px;
+  font: inherit;
+  border-radius: 7px;
+  border: 1px solid var(--map-border);
+  background: var(--map-card-bg);
+  color: var(--map-text);
+}
+.hub-map fieldset button.primary { color: var(--map-card-bg); background: var(--map-text); }
+.hub-map fieldset button:disabled { cursor: default; opacity: .6; }
+.hub-map fieldset button:hover:enabled { border-color: var(--map-selected); }
+.hub-map .idea-section > div button { display: block; margin-top: 6px; }

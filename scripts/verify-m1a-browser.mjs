@@ -715,8 +715,12 @@ async function main() {
       normalSrv.messageRequests.length >= 1 && normalSrv.messageRequests.every((r) => r.authorized),
       `Inbox message dialog fetched without the token: ${JSON.stringify(normalSrv.messageRequests)}`,
     );
+    await cdp.evalJs("document.querySelector('.inbox-message-head button').click()");
+    await waitFor(() => cdp.evalJs("!document.querySelector('.inbox-message')"), "Closed the inbox dialog");
     const { verifyHubMail } = await import("./verify-hub-mail-browser.mjs");
     await verifyHubMail(normalSrv, cdp, waitFor, assert);
+    const { verifyHubMap } = await import("./verify-hub-map-browser.mjs");
+    await verifyHubMap(normalSrv, cdp, waitFor, assert, setViewport, saveShot);
     const normalLeaks = normalRequests.filter((u) => {
       if (u.startsWith("data:") || u.startsWith("blob:")) return false;
       const parsed = new URL(u);
