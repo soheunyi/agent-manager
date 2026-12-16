@@ -297,7 +297,7 @@ class WorkflowTests(unittest.TestCase):
                 self.cli("continue-round", "1", B, "--note", "Revise scope")
         with patch.object(review, "current_identity", return_value={
                 "isMain": True, "workstream": {"name": "Agent Manager"}}):
-            self.cli("continue-round", "1", B, "--note", "Main confirmed the revised scope")
+            self.cli("continue-round", "1", B, "--note", "narrow: Main confirmed the revised scope")
         self.cli("begin", "early")
         self.assertEqual(len([d for d in self.deliveries.values() if d["agent"] == "main"]), 1)
 
