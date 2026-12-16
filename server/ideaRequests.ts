@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { mapCommand, type ideaMapRequests } from "./ideaMapRequests.ts";
 import type { workerDecisions } from "./workerDecisions.ts";
 import { tokenMatches } from "./auth.ts";
 import { prepareIdeaProof, type IdeaBinding, type VerifiedIntent } from "./ideaCaller.ts";
@@ -8,13 +9,14 @@ import { WORKER_KINDS, type WorkerKind } from "./dispatch/decide.ts";
 
 type Job = { idea: string; label: string; brief: string; followUp?: string; kind?: WorkerKind;
   model?: string; tier?: "light" | "heavy"; tierReason?: string };
-type Operation = { op: "dispatch"; key: string; job: Job; mode: Completion } |
+type Operation = { op: "map"; key: string } | { op: "dispatch"; key: string; job: Job; mode: Completion } |
   { op: "answer"; key: string; fingerprint: string; choice: number } |
   { op: "status"; key: string } | { op: "cancel"; key: string };
 
 export interface RequestHost {
   lookup(thread: string): IdeaBinding | null;
   store: ExecutionStore;
+  map?: ReturnType<typeof ideaMapRequests>;
   // Only a provider with atomic, request-bound decisions opts in.
   decisions?: ReturnType<typeof workerDecisions>;
   local: {
@@ -41,6 +43,8 @@ function parse(raw: string, idea: string): Operation {
   requireInput(r && typeof r === "object" && !Array.isArray(r) &&
     JSON.stringify(r).replaceAll("'", "\\u0027") === raw);
   const { op, key } = r;
+  if (["propose-child","record-finding","propose-status"].includes(op))
+    return { op: "map", key: mapCommand(raw).key };
   requireInput(line(key, 96) && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(key));
   if (op === "status" || op === "cancel") {
     requireInput(Object.keys(r).length === 2);
@@ -76,12 +80,17 @@ function current(host: RequestHost, b: IdeaBinding) {
     live.idea === b.idea && live.threadId === b.threadId;
 }
 
-async function execute(host: RequestHost, { binding: b, raw }: VerifiedIntent) {
+async function execute(host: RequestHost, intent: VerifiedIntent) {
+  const { binding: b, raw } = intent;
   const r = parse(raw, b.idea);
   const key = scopedKey(b.idea, r.key);
   const scope = ideaScope(b.idea);
   const owner = { workstream: b.workstream, agent: b.agent, generation: b.generation, scope };
   requireInput(current(host, b));
+  if (r.op === "map") {
+    requireInput(host.map);
+    return host.map.record(intent);
+  }
   let attempt: Attempt;
   if (r.op === "dispatch") {
     if (r.job.followUp) {
@@ -186,7 +195,10 @@ export class IdeaRequests {
     try { output = await execute(host, intent); }
     catch { output = { error: "Request not confirmed. Check status by the original key before retrying." }; }
     try {
-      if (current(host, b) && await host.reply(intent, output, () => current(host, b)) === true) return;
+      const proof = intent;
+      const recipient = () => current(host, b) ||
+        ("recorded" in output && output.recorded === "proposal" && host.map?.pendingReceipt(proof) === true);
+      if (recipient() && await host.reply(intent, output, recipient) === true) return;
     } catch { /* do not retry an uncertain append */ }
     host.issue("unconfirmed-reply");
   }
