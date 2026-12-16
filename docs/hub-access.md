@@ -802,8 +802,8 @@ node scripts/hub-machine-registry.ts install-workstreams "$HOME" \
    creation is disabled. Use **View idea map** for an existing mounted
    workstream. Click a node to rename it or add a child, record a finding,
    change its description or status, or review proposals and collaboration
-   links. The root shows the recorded coordinator. Membership, coordinator
-   control and worker dispatch remain separate.
+   links. The root shows the recorded coordinator and whether it is the
+   original suspended assignment. Membership and worker dispatch remain separate.
    Do not start a coordinator, dispatch workers or resume the old source
    based on this step.
 
@@ -839,6 +839,70 @@ available for unmounted profiles. A partial set or mismatched graph is an
 error. Retain the private writer directory on its original host. A detached
 copy has no authority to start services, resume a coordinator or reverse a
 registry transfer. Returning worktree ownership remains a separate operation.
+
+## Rehearse a single mounted coordinator
+
+Use only the paired **disposable profiles** above. Keep the real coordinator
+in place. These commands change the record for an already running Herdr
+session. They never stop, start, prompt or dispatch an agent. The laptop
+registry stays sealed. The imported laptop coordinator is recovery history.
+The opt-in assignment in the mounted graph supersedes that history while
+the graph is mounted.
+
+1. Verify that all work for this move has stopped, including previous
+   coordinator processes on either host. Reconcile transfers, workers
+   and reservations. A timeout, offline laptop or missing report cannot
+   establish that a process has stopped. The operator must confirm that
+   independently. Do not resume a released session. A positive last
+   report, even a stale one, blocks release. Obtain an updated report.
+2. Set the same private HOME, Herdr socket and verified hub
+   `AM_HUB_LOCAL_ENROLLMENT` as the rehearsal service. Unset AM_REGISTRY.
+   Use one idle, interactive Herdr agent in a dedicated pane. Verify its
+   provider and native session. Codex also requires its matching thread
+   name and local index. Let the enrolled hub reporter report it first.
+   Stop the disposable service. From the hub project, inspect the current
+   assignment. If occupied, release only the verified stopped predecessor.
+
+```sh
+node scripts/hub-coordinator.ts status "$ws"
+node scripts/hub-coordinator.ts release "$ws" "$instance" "$generation" --confirmed-stopped "$previous_agent"
+```
+
+3. Use the returned generation and instance. With the service still
+   stopped and the report less than 45 seconds old, bind the exact pane
+   and session. Each transition advances the generation. After a lost
+   response use status before retrying. Keep the private receipt.
+
+```sh
+node scripts/hub-coordinator.ts bind "$ws" "$instance" "$generation" "$pane" "$session"
+```
+
+4. Restart the same disposable service with its original pins. Wait for
+   a newer hub report and desktop reconciliation. A request to the local
+   desktop route `POST /api/act/hub-coordinator` uses the desktop bearer
+   and JSON. Send `instance`, `workstream` (the receipt's `ws`), `agent`,
+   `actor` (the receipt's `pane`), `session`, `generation`, and `op`
+   set to `list`. For a write use `op` set to `edit`, the returned map
+   `revision`, and one `edit` object. Always include `node`, the idea ID
+   or root workstream ID.
+
+   - `propose` takes `name` and optional `description`, `why` and `plan`.
+   - `finding` takes `text`.
+   - `status` takes `status` and optional `why`. Done and dropped require
+     desktop review, as do new proposals.
+   - `explain` takes `why`, `plan` or both.
+
+   This route cannot grant seats, approve proposals or dispatch workers.
+   The existing desktop bearer is shared by trusted local tools. The
+   checks verify the named assignment and its running session. They do
+   not authenticate the calling OS process as that agent. Phone and
+   device tokens grant no access.
+
+5. A local profile pin covers the assignments. A change to just the
+   portable database cannot grant authority. Keep both hosts on this
+   version. Release all hub coordinators before retiring the profile.
+   Restoring the laptop retains the original coordinator assignment and
+   replays recorded findings and proposals. No process starts on restore.
 
 ## Peer history after pairing
 

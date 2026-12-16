@@ -16,5 +16,6 @@ export interface HubMapView {
   links: IdeaLinkView[];
   routes: { node: string; machine: string; pane: string; paused: number }[];
   coordinator: string | null;
+  coordinatorGeneration: number;
   findings: (FindingView & { node: string })[];
 }
