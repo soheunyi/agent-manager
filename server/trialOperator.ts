@@ -5,7 +5,7 @@ import { lstatSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { changeLocalMode, type ModeTarget, type LocalMode } from "./registryWriter.ts";
+import { matchesMember, type LocalMember, changeLocalMode, type ModeTarget, type LocalMode } from "./registryWriter.ts";
 import { trialStore, trialStoreIdentity } from "./localTrial.ts";
 import { trialBackup } from "./trialBackup.ts";
 import { trialReview } from "./trialReview.ts";
@@ -13,12 +13,12 @@ import { ExecutionStore } from "./executionStore.ts";
 import { initializeMainExceptions } from "./mainExceptions.ts";
 import { initializeMapReceipts } from "./ideaMapRequests.ts";
 import { initializeDecisions } from "./workerDecisions.ts";
-import { ideaOwners, initializeIdeaPins, pinIdeaOwner, type IdeaOwner } from "./ideaOwnership.ts";
+import { enrollWorkstream, initializeIdeaPins, type IdeaOwner } from "./ideaOwnership.ts";
 import { primaryIdeaThread } from "./localIdeaProfile.ts";
 import { PR_REVIEW_WORKSTREAM } from "./health.ts";
 
 type Mode = Readonly<LocalMode>;
-type Reconcile = (mode: Mode, operation: "stage" | "activate" | "drain" | "rollback") => boolean;
+type Reconcile = (mode: Mode, operation: "stage" | "activate" | "extend" | "drain" | "rollback") => boolean;
 
 function requireState(ok:unknown): asserts ok {
   if (!ok) throw Error("Incomplete local trial reconciliation");
@@ -58,8 +58,10 @@ function tables(db:DatabaseSync) {
 function requireSettled(m:Mode) {
   const store = new ExecutionStore(trialStore(m.instance));
   try {
-    const metrics = store.localDeliveryMetrics(m.workstream);
-    requireState(!store.openAttempts(m.workstream).length && !metrics.pending && !metrics.claimed && !metrics.unknown);
+    for (const {workstream} of [m,...(m.members??[])]) {
+      const metrics = store.localDeliveryMetrics(workstream);
+      requireState(!store.openAttempts(workstream).length && !metrics.pending && !metrics.claimed && !metrics.unknown);
+    }
   } finally { store.close(); }
 }
 
@@ -89,18 +91,29 @@ export function trialOperator(reconciled:Reconcile) {
             requireSettled(mode);
           }
           const policy = { instance:mode.instance,enabledLocal:(ws:string)=>ws===mode.workstream,primary:primaryIdeaThread,claude:(id:string)=>!!claudeSession(id) };
-          const lookup = ideaOwners(db,policy);
-          const seen = new Set<string>();
-          for (const o of owners) {
-            requireState(o.workstream===mode.workstream && !seen.has(o.idea));
-            seen.add(o.idea);
-            if (!lookup.byThread(o.threadId)) pinIdeaOwner(db,policy,o);
-            const current = lookup.byThread(o.threadId);
-            requireState(current && current.agent===o.agent && current.idea===o.idea);
-          }
-          requireState(db.prepare("SELECT COUNT(*) AS n FROM idea_owner_pins WHERE workstream=?")
-            .get(mode.workstream)?.n===seen.size);
+          enrollWorkstream(db,policy,mode.workstream,owners);
           if (project===PR_REVIEW_WORKSTREAM) trialReview(mode,"activate");
+          return true;
+        });
+      })!;
+    },
+    // The stopped operator supplies exact links after checking the legacy
+    // queue, live inventory and drafts. A failed authority commit leaves
+    // inert pins. A retry must account for every one before admission.
+    extend(expected:Mode, member:LocalMember, owners:readonly IdeaOwner[]) {
+      return changeLocalMode({op:"extend",expected,member},mode=>{
+        const target=mode.members!.at(-1)!;
+        requireState(target.project!==PR_REVIEW_WORKSTREAM && owners.length && reconciled(mode,"extend")===true);
+        return withRegistry(mode,(db,project)=>{
+          const receipt=db.prepare("SELECT * FROM local_trial WHERE instance=?").get(mode.instance);
+          requireState(receipt && receipt.workstream===mode.workstream && receipt.generation===mode.generation &&
+            receipt.project===project && receipt.store===trialStoreIdentity(trialStore(mode.instance)));
+          requireState(matchesMember(db,target) && (!target.coordinator ||
+            !db.prepare("SELECT 1 FROM agents WHERE source='herdr' AND ended_at IS NULL AND (pane_id=? OR agent_session=?)")
+              .get(target.pane,target.session)));
+          trialBackup(mode,project,"activate");
+          const policy={instance:mode.instance,enabledLocal:(ws:string)=>ws===target.workstream,primary:primaryIdeaThread,claude:(id:string)=>!!claudeSession(id)};
+          enrollWorkstream(db,policy,target.workstream,owners);
           return true;
         });
       })!;
@@ -112,10 +125,12 @@ export function trialOperator(reconciled:Reconcile) {
           const receipt=db.prepare("SELECT * FROM local_trial WHERE instance=?").get(mode.instance);
           requireState(receipt && receipt.project===project && receipt.workstream===mode.workstream &&
             receipt.generation===mode.generation && receipt.store===trialStoreIdentity(trialStore(mode.instance)));
-          if (project===PR_REVIEW_WORKSTREAM) trialReview(mode,"drain");
           const store=new ExecutionStore(trialStore(mode.instance));
-          try { return !store.openAttempts(mode.workstream).some(a=>a.state==="queued"); }
-          finally { store.close(); }
+          try {
+            if ([mode,...(mode.members??[])].some(m=>store.openAttempts(m.workstream).some(a=>a.state==="queued"))) return false;
+          } finally { store.close(); }
+          if (project===PR_REVIEW_WORKSTREAM) trialReview(mode,"drain");
+          return true;
         });
       })!;
     },
@@ -135,7 +150,7 @@ export function trialOperator(reconciled:Reconcile) {
           if (receipt) {
             db.exec("BEGIN IMMEDIATE");
             try {
-              db.prepare("DELETE FROM idea_owner_pins WHERE instance=? AND workstream=?").run(mode.instance,mode.workstream);
+              db.prepare("DELETE FROM idea_owner_pins WHERE instance=?").run(mode.instance);
               db.exec("COMMIT");
             } finally { if (db.isTransaction) db.exec("ROLLBACK"); }
           }

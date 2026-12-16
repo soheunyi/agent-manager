@@ -23,7 +23,8 @@ import { livePaneOf, locationOf, STOPPED_KEY } from "./snapshot.ts";
 export const MAX_MESSAGE = 20_000;
 
 export interface ActionContext {
-  localTrial?: { workstream:string; coordinator:string };
+  localTrial?: { workstream:string; coordinator:string; members?:readonly {workstream:string;coordinator:string|null}[] };
+  workerRouting?(ws: WorkstreamView): WorkstreamView["workerRouting"];
   registry: Registry;
   /** Agents in the current snapshot (with registry IDs). */
   agents: AgentView[];
@@ -144,9 +145,17 @@ export function setTask(ctx: ActionContext, body: Partial<TaskRequest>): TaskRow
   return ctx.registry.setTask(agent.id, body.task, agent.id, ctx.now());
 }
 
+function serverManaged(ctx:ActionContext, ws:string|undefined) {
+  return !!ws && (ctx.localTrial?.workstream===ws || ctx.localTrial?.members?.some(m=>m.workstream===ws));
+}
+
+function parked(ctx:ActionContext, agent:string|undefined) {
+  return !!agent && (ctx.localTrial?.coordinator===agent || ctx.localTrial?.members?.some(m=>m.coordinator===agent));
+}
+
 /** One delivery attempt routed by location, logged with sender, recipient, time, text and outcome. */
 async function deliver(ctx: ActionContext, from: AgentView | null, to: AgentView, text: string): Promise<MessageRow> {
-  if (ctx.localTrial && to.id === ctx.localTrial.coordinator)
+  if (parked(ctx,to.id))
     throw new RegistryError(409,"The rollback coordinator is parked for a local trial.");
   const base = { from_agent_id: from?.id ?? null, to_agent_id: to.id, text, via: "am" as const };
   const loc = locationOf(to);
@@ -430,12 +439,12 @@ export interface IdeaRequest {
 function coordinatorWorkstream(ctx: ActionContext, actor: AgentView): WorkstreamView {
   const all = ctx.workstreams ?? [];
   const stored = all.find((w) => w.coordinatorId && w.coordinatorId === actor.id);
-  if (ctx.localTrial && (actor.id === ctx.localTrial.coordinator || stored?.id === ctx.localTrial.workstream))
+  if (parked(ctx,actor.id) || serverManaged(ctx,stored?.id))
     throw new RegistryError(409,"This workstream uses direct Idea requests");
   if (stored) return stored;
   if (actor.role === "coordinator") {
     const ws = nearestWorkstream(actor, ctx.agents, all);
-    if (ws && !ws.coordinatorId && ctx.localTrial?.workstream !== ws.id) return ws;
+    if (ws && !ws.coordinatorId && !serverManaged(ctx,ws.id)) return ws;
     throw new RegistryError(403, "this coordinator is in no workstream; the user sets it on a workstream (root idea's panel)");
   }
   throw new RegistryError(403, "only a workstream's coordinator writes to its idea map");
@@ -443,7 +452,7 @@ function coordinatorWorkstream(ctx: ActionContext, actor: AgentView): Workstream
 
 /** A workstream's coordinator: the stored one, else (no stored one) the legacy role rule. */
 function coordinatorFor(ctx: ActionContext, ws: WorkstreamView): AgentView | null {
-  if (ctx.localTrial?.workstream === ws.id) return null;
+  if (serverManaged(ctx,ws.id)) return null;
   if (ws.coordinatorId) return ctx.agents.find((a) => a.id === ws.coordinatorId) ?? null;
   return coordinatorOf(workstreamMembers(ctx.agents, ctx.workstreams ?? [], ws.id));
 }
@@ -793,6 +802,8 @@ export function ideaAction(ctx: ActionContext, body: Partial<IdeaRequest>): unkn
 export async function sendIdeaToCoordinator(ctx: ActionContext, nodeId: string): Promise<MessageRow> {
   const wsId = ctx.registry.nodeWorkstream(nodeId);
   const ws = (ctx.workstreams ?? []).find((w) => w.id === wsId);
+  if (serverManaged(ctx,wsId ?? undefined))
+    throw new RegistryError(409,"Server dispatch is enabled. Request work from an enrolled Idea chat.");
   const orch = ws ? coordinatorFor(ctx, ws) : null;
   if (!ws || !orch) throw new RegistryError(409, "this workstream has no coordinator; start one on the workstream card");
   const idea = ctx.registry.getIdea(nodeId);
@@ -833,6 +844,7 @@ export function whoAmI(ctx: ActionContext, ref: unknown): unknown {
         ? { id: ws.id, name: `${ws.name} (root: the whole workstream)`, status: "root", description: "" }
         : null,
     isMain,
+    ...(ws && ctx.workerRouting && {workerRouting:ctx.workerRouting(ws)}),
     coordinator,
     orchestrator: coordinator,
   };

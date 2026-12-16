@@ -806,7 +806,11 @@ export function IdeaMap(props: IdeaMapProps) {
           </button>}
         </span>
         {!props.hubInspector && <span className="links">
-          {orch && orch.herdr && !orch.stopped && orch.status !== "stopped" ? (
+          {ws.workerRouting?.mode==="server" ? (
+            <span className="no-coord">Server dispatch · {ws.workerRouting.state==="active"
+              ? ws.workerRouting.eligibleIdeas.length===1 ? "1 eligible Idea" : ws.workerRouting.eligibleIdeas.length+" eligible Ideas"
+              : ws.workerRouting.state==="no-eligible-idea" ? "No eligible Ideas" : ws.workerRouting.state}</span>
+          ) : orch && orch.herdr && !orch.stopped && orch.status !== "stopped" ? (
             <>
               <button
                 type="button"
@@ -1147,14 +1151,19 @@ function IdeaPanel({
             Add
           </button>
         </form>
-        <button
+        {ws.workerRouting?.mode==="server" ? (
+          <p className="empty small">{!idea ? "Open an eligible Idea chat to request a worker."
+            : ws.workerRouting.eligibleIdeas.some(o=>o.idea===idea.id && o.agent===agent?.id)
+              ? "Request workers from this Idea chat."
+              : "Direct worker requests are unavailable for this Idea."}</p>
+        ) : <button
           type="button"
           className="idea-btn wide"
           title="Sends this idea to the workstream's coordinator through herdr; it decides who works on it"
           onClick={() => run(sendIdea(node.id), "Sent to the coordinator")}
         >
           Start work on this (ask the coordinator)
-        </button>
+        </button>}
       </div>
       <div className="idea-section">
         <span className="idea-section-label">{idea ? "Idea agent" : "Main (the root's agent)"}</span>
@@ -1246,7 +1255,7 @@ function IdeaPanel({
           </select>
         )}
       </div>
-      {!idea && <CoordinatorSection />}
+      {!idea && ws.workerRouting?.mode!=="server" && <CoordinatorSection />}
       {idea && <CollabLinksSection idea={idea} />}
       <div className="idea-section">
         <TodoMemo
@@ -1263,7 +1272,7 @@ function IdeaPanel({
         {findings === null ? (
           <p className="empty small">Loading.</p>
         ) : findings.length === 0 ? (
-          <p className="empty small">No findings yet. The coordinator posts them through the skill.</p>
+          <p className="empty small">No findings yet.</p>
         ) : (
           <div className="findings-scroll" tabIndex={0} aria-label="Findings list">
             <ul className="findings">

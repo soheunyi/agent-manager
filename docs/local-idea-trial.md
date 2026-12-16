@@ -1,4 +1,20 @@
-# Direct Idea workers on one local workstream
+# Direct Idea workers on local workstreams
+
+## Read the current route
+
+The authenticated `GET /api/act/whoami` response and each workstream in `/api/snapshot` expose `workerRouting`. Main matches the responsible Idea to its agent ID in `eligibleIdeas` and sends that agent a single brief. Only its enrolled primary Codex Desktop or Claude Desktop Code chat can submit a verified command. The compact header shows the mode, state, eligible count and the current chat’s enrollment. A missing coordinator pane alone cannot distinguish a stopped legacy coordinator from server dispatch.
+
+## Extend an active profile
+
+One machine writer, one execution store and one rollback boundary cover the enrolled workstreams. Only the original Agent Manager workstream owns PR review. Other local workstreams keep their own queues, Main notices and Idea recipients. Mounted workstreams cannot join.
+
+With approval for activation and rollback, reconcile the queue, running workers, pending input, review state and drafts before stopping the service. Read `inspectStoppedMode().mode` under the stopped profile. Call `trialOperator(reconcile).extend(active, member, owners)` once per additional workstream. Use the returned mode for the next operation. The callback must check the new member and existing workstreams under the writer lock. Never supply an unconditional success callback.
+
+- Supply the exact workstream UUID and project name in `workstream` and `project`. For a stopped coordinator, set `coordinator`, `session`, `pane` and `ended` to the recorded ID, session, pane and positive exit timestamp. Verify absence in fresh Herdr inventory. Only when the registration itself is absent may all four values be null.
+- Supply each selected user-linked primary Codex Desktop or Claude Desktop Code chat as `{workstream, idea, agent, threadId}`. Enrollment is explicit. Dashboard links alone confer no worker authority. If interrupted, inspect the committed mode before retrying the same roster.
+- Restart with the same service settings. Verify each Main sees only its own eligible Ideas. During drain no workstream admits new requests. Account for all open attempts and delivery receipts across all members before rollback. An older server must never open an expanded profile. Complete rollback with this version first.
+
+## Initial workstream
 
 The normal service uses the registered coordinator. A trial keeps that coordinator registered and idle. No Hub mount, server merge, identity migration or permission change is part of this procedure. Obtain the user's approval for both activation and rollback before running on a real profile.
 

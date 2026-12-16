@@ -3,6 +3,7 @@
 // unlinked chats and unchanged turns completely free of repeated header noise.
 
 export interface WhoAmISummary {
+  workerRouting?: import("../shared/types.ts").WorkstreamView["workerRouting"];
   agent?: { id?: string; title?: string; place?: string } | null;
   workstream?: { id?: string; name?: string } | null;
   idea?: { id?: string; name?: string; status?: string; description?: string } | null;
@@ -36,7 +37,14 @@ export function formatHookContextHeader(info: WhoAmISummary | null | undefined):
   if (place !== "main" && place !== "idea") return "";
 
   const ws = cleanInline(info.workstream.name, 80);
-  const coord = info.coordinator?.pane?.trim() || "none";
+  const route = info.workerRouting;
+  const direct = route?.eligibleIdeas.some(o=>o.idea===info.idea?.id && o.agent===info.agent?.id);
+  const coord = (info.coordinator?.pane?.trim() || "none") + (route
+    ? ` dispatch=${route.mode} state=${route.state} eligibleIdeas=${route.eligibleIdeas.length} enrolled=${direct ? "yes" : "no"}`
+    : "");
+  if (route && place==="main") {
+    return `[Agent Manager] Context: workstream="${ws}" place=main coord=${coord} (whoami for routing details)`;
+  }
   if (place === "main") {
     return `[Agent Manager] Context: workstream="${ws}" place=main coord=${coord} (already known; skip whoami)`;
   }
@@ -60,7 +68,7 @@ export class HookContextTracker {
     if (!header) {
       return this.lastSent.delete(agentId) ? BINDING_CLEARED : "";
     }
-    const contextKey = JSON.stringify([info?.workstream?.id, header]);
+    const contextKey = JSON.stringify([info?.workstream?.id, header, info?.workerRouting]);
     if (this.lastSent.get(agentId) === contextKey) return "";
     this.lastSent.delete(agentId);
     this.lastSent.set(agentId, contextKey);

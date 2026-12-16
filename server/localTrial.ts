@@ -72,6 +72,7 @@ export function localTrial(reservation: ReturnType<typeof reserveModeAwareServic
   if (m.phase === "staged") throw Error("Local trial is not active");
   const base = localIdeaProfile(reservation,registry);
   const ws = m.workstream;
+  const streams = [m,...(m.members??[])];
   const db = registry.getDatabase();
   const path = trialStore(m.instance);
   const pin = db.prepare("SELECT store,project FROM local_trial WHERE workstream=? AND instance=? AND generation=?");
@@ -83,13 +84,13 @@ export function localTrial(reservation: ReturnType<typeof reserveModeAwareServic
   const enabledLocal = (id:string) => {
     try {
       const current = pin.get(ws,m.instance,m.generation);
-      return id === ws && base.enabledLocal(ws) && current?.store === receipt.store &&
+      return base.enabledLocal(id) && current?.store === receipt.store &&
         current?.project === receipt.project && receipt.project === registry.getWorkstream(ws)?.name &&
         trialStoreIdentity(path) === receipt.store;
     } catch { return false; }
   };
   const main = (id:string,agent:string,thread:string) => {
-    if (!enabledLocal(id) || registry.getWorkstream(ws)?.main_agent_id !== agent) return false;
+    if (!enabledLocal(id) || registry.getWorkstream(id)?.main_agent_id !== agent) return false;
     const row = registry.get(agent);
     return !!row && row.ended_at === null && row.external_id === thread && !row.parent_id &&
       (row.source === "codex-app" ? primaryIdeaThread(thread) : ["claude-app","agy-app"].includes(row.source));
@@ -99,7 +100,7 @@ export function localTrial(reservation: ReturnType<typeof reserveModeAwareServic
   const service = localIdeaService({
     ...desktopCommands(io.context),
     async review(b,job,current) {
-      if (!review) throw Error("No review writer");
+      if (!review || b.workstream !== ws) throw Error("No review writer");
       const result=await review.command(b,job,current) as {state:string;opinion?:{verdict:string}};
       if (!current()) throw Error("Owner changed");
       if (job.op!=="dispute" || result.opinion?.verdict==="clean") {
@@ -110,11 +111,11 @@ export function localTrial(reservation: ReturnType<typeof reserveModeAwareServic
       return result;
     },
     ...io,registry,runtime,path,profile:{...base,enabledLocal},workstream:ws,
-    phase:m.phase,machine:m.instance,
+    members:m.members?.map(v=>v.workstream), phase:m.phase,machine:m.instance,
     reviewed: writer ? finishedReview : undefined,
     quota, resume: quota ? resumeSecondary : undefined,
-    alert: async item => {
-      const r=await mainException(io.context(),{workstream:ws,permits:main},item);
+    alert: async (item,workstream=ws) => {
+      const r=await mainException(io.context(),{workstream,permits:main},item);
       if (r.status === "held") io.issue("missing-main");
     },
     observe: row => {
@@ -123,29 +124,30 @@ export function localTrial(reservation: ReturnType<typeof reserveModeAwareServic
     },
   });
   review = writer && localReviewService(writer,{...io,runtime,service,main});
-  let ready = false;
-  let next = 0;
+  const next = new Map<string,number>();
   async function reconcile(reason:"poll"|"worker") {
-    if (!ready || !review || !service.admit()) return;
+    if (!next.has(ws) || !review || !service.admit()) return;
     try { await review.runtime.reconcile(reason); }
     catch { io.issue("review-reconciliation"); }
   }
   return {
     ws, service,
     poll(s:Snapshot,lifecycle:WorkerLifecycle,now:number) {
-      try {
-        if (!enabledLocal(ws) || !s.workstreams?.some(w=>w.id===ws) ||
-            !["herdr","registry"].every(source=>s.health.some(h=>h.source===source && h.ok))) return;
-        if (!ready) {
-          service.recover(s,lifecycle);
-          ready = true;
-        }
-        if (now >= next) {
-          next = now + 60_000;
-          service.pump();
-          void reconcile("poll");
-        }
-      } catch { io.issue("trial-poll"); }
+      if (!["herdr","registry"].every(source=>s.health.some(h=>h.source===source && h.ok))) return;
+      for (const {workstream:id} of streams) {
+        try {
+          if (!enabledLocal(id) || !s.workstreams?.some(w=>w.id===id)) continue;
+          if (!next.has(id)) {
+            service.recover(s,lifecycle,id);
+            next.set(id,0);
+          }
+          if (now >= next.get(id)!) {
+            next.set(id,now+60_000);
+            service.pump(id);
+            if (id===ws) void reconcile("poll");
+          }
+        } catch { io.issue("trial-poll"); }
+      }
     },
     async publish(name:string,label?:string|null) {
       if (!review || name !== PR_REVIEW_WORKSTREAM) return false;
