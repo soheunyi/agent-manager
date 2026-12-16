@@ -1,4 +1,4 @@
-// Only the registered Claude Desktop host can supply the tool event. Neither
+// The HTTP handler verifies the Desktop process before requesting evidence. Neither
 // an environment variable, a title, a worker session nor a pasted marker suffices.
 import { constants, openSync, closeSync, fstatSync, readSync, realpathSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
@@ -67,4 +67,13 @@ export function bashReceipt(path:string, session:string, command:string, marker:
   const start=Date.parse(parent.timestamp), end=Date.parse(result.timestamp);
   if(!(issued-15000<=start && start<=issued && issued<=end && end<=now)) return null;
   return {turnId:parent.uuid as string,itemId:result.uuid as string};
+}
+
+export function desktopProcess(pid:number,host:string,session:string) {
+  try {
+    const path=join(homedir(),".claude","sessions",String(pid)+".json");
+    const peer=JSON.parse(read(path,1024*1024));
+    return peer.pid===pid && peer.hostSessionId===host && peer.sessionId===session &&
+      peer.entrypoint==="claude-desktop" && peer.kind==="interactive";
+  } catch {return false;}
 }

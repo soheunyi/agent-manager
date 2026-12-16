@@ -22,7 +22,7 @@ After an interrupted transition, inspect the committed mode again. Use the same 
 
 ## Claude Desktop as the requesting Idea
 
-The operator may enroll an existing Claude Desktop Code host during stopped-profile activation. Use its exact user-linked host ID. A CLI session alone does not establish a link. The server checks the Desktop session mapping and the matching completed Bash invocation and result. Archived chats and ambiguous hosts are ineligible. A missing verification receipt is not permission to repeat a dispatch.
+The operator may enroll an existing Claude Desktop Code host during stopped-profile activation. Use its exact user-linked host ID. A CLI session alone does not establish a link. On macOS the server first checks the loopback socket owner, its Claude Desktop process ancestry and the live CLI registration. A missing or ambiguous process match fails closed. The server checks the Desktop session mapping and the matching completed Bash invocation and result. Archived chats and ambiguous hosts are ineligible. A missing verification receipt is not permission to repeat a dispatch.
 
 Only dispatch, status and queued cancellation are supported for Claude. Replies use the existing inbox. The caller reads its inbox after running the helper. Worker results use the existing Desktop notice path. Keep the ordinary command and delivery paths for Codex. This does not enroll Antigravity Desktop.
 

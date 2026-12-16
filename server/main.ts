@@ -81,6 +81,7 @@ import { createAgyCliReader, enrichAgyCliViews } from "./sources/agyCli.ts";
 import { readClaudeSubagents, subagentSessionIds } from "./sources/claudeSubagents.ts";
 import { loadOrCreateToken, tokenFromRequest, tokenMatches } from "./auth.ts";
 import { reserveModeAwareService } from "./registryWriter.ts";
+import { claudePeer } from "./claudePeer.ts";
 import { localTrial } from "./localTrial.ts";
 import { Registry, RegistryError, REGISTRY_FILE, applyRegistry, type MessageRow, type RegistryRow } from "./registry.ts";
 import { mirrorPlan, tokenAdoptions } from "./mirror.ts";
@@ -1054,6 +1055,11 @@ async function handleWrites(req: http.IncomingMessage, res: http.ServerResponse,
     const body = parsed as Record<string, unknown>;
     const p = url.pathname;
     if (p === "/api/act/idea-worker" && method === "POST") {
+      if (typeof body.thread==="string" && body.thread.startsWith("local_") &&
+          !await claudePeer(req.socket,body.thread)) {
+        sendJson(res,403,{error:"Claude Desktop caller unavailable or unverified"});
+        return;
+      }
       const reply = await ideaWorkerRequest(ideaWorkers, token, req.headers.authorization, body);
       sendJson(res, reply.status, reply.body);
       return;
