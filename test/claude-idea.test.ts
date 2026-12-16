@@ -54,12 +54,20 @@ it("refuses stale, ambiguous, pasted, subagent, CLI and unrelated command eviden
   const {p,call,reply,update}=await proof();
   for (const events of [[call,reply,reply],[call,call,reply],[reply,call],[reply],
     [{...call,isSidechain:true},reply],[call,{...reply,entrypoint:"cli"}],[call,{...reply,sessionId:"different"}],
-    [{...call,timestamp:new Date(0).toISOString()},reply],[call,{...reply,sourceToolAssistantUUID:"other"}],
+    [{...call,timestamp:new Date(-600000).toISOString()},reply],[call,{...reply,sourceToolAssistantUUID:"other"}],
     [{...call,message:{content:[{...call.message.content[0],input:{command:command+" | cat"}}]}},reply],
     [call,{...reply,toolUseResult:{...reply.toolUseResult,interrupted:true}}]]){
     update(events);
     expect(await p.verify()).toBeNull();
   }
+});
+it("allows a slow permission dialog but requires a fresh result",async()=>{
+  const {p,call,reply,update}=await proof();
+  const proposal={...call,timestamp:new Date(20000-120000).toISOString()};
+  update([proposal,{...reply,timestamp:new Date(19999).toISOString()}]);
+  expect(await p.verify()).toBeNull();
+  update([proposal,reply]);
+  expect(await p.verify()).toMatchObject({binding:owner,raw});
 });
 it("invalidates a pending command on host rotation",async()=>{
   const {p}=await proof();

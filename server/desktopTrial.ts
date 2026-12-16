@@ -64,7 +64,7 @@ export function desktopInbox(context:()=>ActionContext): Inbox {
     if(!current()) return false;
     const row=ctx.registry.logMessage({from_agent_id:null,to_agent_id:owner.agent,text,
       sent_at:ctx.now(),via:"am",outcome:"queued",error:null});
-    if (!wake) return true; // The active command caller picks up its reply at the next tool hook.
+    if (!wake) return true; // Codex uses its tool hook. Claude reads the inbox explicitly.
     if(claude){
       if(!ctx.sendClaudeNotice) return false;
       const status=await wakeAfterQueue({...ctx,sendClaudeNotice:async(id,cli,n)=>{
