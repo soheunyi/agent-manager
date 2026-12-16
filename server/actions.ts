@@ -550,17 +550,53 @@ async function dispatchIdeaOp(ctx: ActionContext, body: Partial<IdeaRequest>): P
   }
 }
 
+/** The existing scoped review board, without needing a synthetic agent. */
+export function workstreamBoard(ctx: ActionContext, ws: WorkstreamView) {
+  const ideas = ctx.registry.listIdeas().filter((i) => i.workstream_id === ws.id);
+  const idx = contextPlaces(ctx);
+  // Hide stopped rows that a newer agent replaced (same pane), as the page does.
+  const shown = new Set(dropSuperseded(ctx.agents, new Set(ws.threadIds)).map((a) => a.key));
+  return {
+    workstream: { id: ws.id, name: ws.name },
+    ideas: ideas.map((i) => ({ id: i.id, parent: i.parent_id ?? "root", name: i.name, status: i.status, pending: i.pending })),
+    // Every agent of the workstream with its place (4.15); workers show the idea and label you gave them.
+    agents: idx
+      .members(ws.id)
+      .filter((a) => shown.has(a.key))
+      .map((a) => {
+        const p = idx.of(a);
+        return {
+          pane: livePaneOf(a) ?? a.stopped?.paneId ?? null,
+          id: a.id,
+          kind: a.kind,
+          key: a.key,
+          title: a.title,
+          status: a.status,
+          place: p.kind,
+          idea: a.ideaId && a.ideaId !== ws.id ? a.ideaId : null,
+          label: a.ideaLabel ?? null,
+          reach: reachOf(a),
+        };
+      }),
+  };
+}
+
+type ReviewSender = (target: AgentView, text: string) => Promise<"delivered" | "held" | "unknown">;
+
 /** A coordinator wake holds the local ledger lock. A lost response is probed against the
  * message log (including picked-up inbox entries) before another prompt can be sent. */
-async function reviewDelivery(ctx: ActionContext, ws: WorkstreamView, actor: AgentView, req: Partial<IdeaRequest>) {
+export async function reviewDelivery(ctx: ActionContext, ws: WorkstreamView, actor: AgentView | ReviewSender,
+    req: Partial<IdeaRequest>) {
   const key = req.reviewKey ?? "";
   const match = /^(notice|fix)-pr-([1-9]\d*)-([0-9a-f]{40})(?:-(\d+))?$/.exec(key);
   if (ws.name !== "Agent Manager" || !match || !req.idea)
     throw new RegistryError(400, "review delivery needs a valid key and originating idea");
   const prefix = `[${key}]\n`;
   const prior = ctx.registry.getDatabase().prepare(
-    "select to_agent_id, outcome from messages where via='am' and substr(text,1,?)=? and outcome in ('submitted','queued') order by id limit 1",
+    "select to_agent_id, outcome, from_agent_id, text from messages where via='am' and substr(text,1,?)=? and outcome in ('submitted','queued') order by id limit 1",
   ).get(prefix.length, prefix);
+  if (prior && typeof actor === "function" && (prior.from_agent_id !== null || prior.text !== prefix + req.text))
+    return { status: "pending", reason: "reconcile earlier delivery before changing writers" };
   if (prior) return prior.to_agent_id === req.agent ? { status: "delivered" } : { status: "held", reason: "prior recipient differs" };
 
   const idx = contextPlaces(ctx);
@@ -596,6 +632,8 @@ async function reviewDelivery(ctx: ActionContext, ws: WorkstreamView, actor: Age
     const owners = workers.filter(w => tagged(w.label, w.task));
     if (workers.some(w => !tagged(w.label, w.task) && mentions(w.task, w.last_task_at)))
       return { status: "pending", reason: "an existing worker brief references this review; reconcile its work" };
+    if (owners.length && typeof actor === "function")
+      return { status: "pending", reason: "reconcile existing assignment and complete report receipt" };
     if (owners.length) return owners.length === 1 && owners[0]?.agent_id === target.id
       ? { status: "delivered" } : { status: "pending", reason: "existing fix assignment differs" };
     if (url) {
@@ -619,6 +657,7 @@ async function reviewDelivery(ctx: ActionContext, ws: WorkstreamView, actor: Age
     if (!session || await ctx.liveAgentSession?.(pane).catch(() => null) !== session)
       return { status: "held", reason: "worker session changed or cannot be verified" };
   }
+  if (typeof actor === "function") return { status: await actor(target, prefix + req.text) };
   const message = await sendMessage(ctx, { from: actor.id, to: target.id, text: prefix + (req.text ?? "") });
   return message.outcome === "error" ? { status: "unknown", reason: message.error } : { status: "delivered" };
 }
@@ -661,35 +700,7 @@ export function ideaAction(ctx: ActionContext, body: Partial<IdeaRequest>): unkn
         throw err;
       }
     }
-    case "list": {
-      const ideas = ctx.registry.listIdeas().filter((i) => i.workstream_id === ws.id);
-      const idx = contextPlaces(ctx);
-      // Hide stopped rows that a newer agent replaced (same pane), as the page does.
-      const shown = new Set(dropSuperseded(ctx.agents, new Set(ws.threadIds)).map((a) => a.key));
-      return {
-        workstream: { id: ws.id, name: ws.name },
-        ideas: ideas.map((i) => ({ id: i.id, parent: i.parent_id ?? "root", name: i.name, status: i.status, pending: i.pending })),
-        // Every agent of the workstream with its place (4.15); workers show the idea and label you gave them.
-        agents: idx
-          .members(ws.id)
-          .filter((a) => shown.has(a.key))
-          .map((a) => {
-            const p = idx.of(a);
-            return {
-              pane: livePaneOf(a) ?? a.stopped?.paneId ?? null,
-              id: a.id,
-              kind: a.kind,
-              key: a.key,
-              title: a.title,
-              status: a.status,
-              place: p.kind,
-              idea: a.ideaId && a.ideaId !== ws.id ? a.ideaId : null,
-              label: a.ideaLabel ?? null,
-              reach: reachOf(a),
-            };
-          }),
-      };
-    }
+    case "list": return workstreamBoard(ctx, ws);
     case "propose": {
       const idea = ctx.registry.addIdea(node, body.name, body.description, actor.id, true, now, { rationale: body.why, plan: body.plan });
       return { id: idea.id, pending: idea.pending, note: "waits for the user's approval on the map" };

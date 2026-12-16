@@ -241,3 +241,59 @@ it("terminates a helper that stalls before sending any requests", async () => {
   await expect(new ReviewRuntime(binding, host, 100).reconcile()).rejects.toThrow("incomplete");
   expect(host.health).not.toHaveBeenCalled();
 });
+
+it("keeps an unconfirmed stopped reviewer reserved in server mode", async () => {
+  const { host, runtime } = fixture();
+  await runtime.reconcile();
+  const label = host.dispatch.mock.calls[0]![0].label;
+  const stale = { ...host, health: async () => ({ workstream: ws, prReviewWake: true,
+    workers: [{ id: "reviewer", label, status: "stopped" }] }) };
+  await new ReviewRuntime(binding, stale).reconcile();
+  expect(host.dispatch).toHaveBeenCalledOnce();
+  expect(python("with r.ledger() as db: print(db.execute('select state from heads').fetchone()[0])")).toBe("reserved");
+});
+
+it("runs the Python writer against the registry board without a coordinator and delivers all findings", async () => {
+  const { serverReviewHost } = await import("../server/serverReviewHost.ts");
+  const { Registry } = await import("../server/registry.ts");
+  const { herdrView, view } = await import("./helpers.ts");
+  const registry = new Registry(":memory:");
+  try {
+    const db = registry.getDatabase();
+    db.exec("INSERT INTO workstreams(id,name,created_at) VALUES('ws','Agent Manager',1);" +
+      "INSERT INTO ideas(id,workstream_id,name,created_at,updated_at) VALUES('source','ws','Idea',1,1)");
+    const app = view({ key: "codex-app:owner", source: "codex-app", kind: "codex",
+      id: "owner", app: { id: "owner", model: null }, ideaId: "source" });
+    const worker = { ...herdrView("p", "agy", "session"), id: "worker", ideaId: "source" };
+    const ctx = { registry, agents: [app, worker], parentOf: new Map(), now: Date.now, prompt: vi.fn(),
+      queuedReviewWork: () => [], liveAgentSession: async () => "session", workstreams: [{ ...ws, mainId: null, threadIds: [app.id] }] };
+    const sent: { id: string; text: string }[] = [];
+    let launches = 0;
+    const host = serverReviewHost(binding, {
+      context: () => ctx, current: () => binding,
+      dispatch: async (_, job, guard) => {
+        expect(job).toMatchObject({ idea: "source", reviewAuthor: "codex", reviewImplementer: "worker" });
+        guard();
+        launches++;
+        return { decision: "new-slot", agent: "reviewer" };
+      },
+      send: async (_, target, text, guard) => {
+        guard();
+        sent.push({ id: target.id, text });
+        registry.logMessage({ from_agent_id: null, to_agent_id: target.id, text, via: "am", sent_at: 1,
+          outcome: "submitted", error: null });
+        return "delivered";
+      },
+    });
+    const runtime = new ReviewRuntime(binding, host);
+    await runtime.reconcile();
+    expect(launches).toBe(1);
+    python("with r.ledger() as db: db.execute(\"update heads set state='ready',body=?\",('Actionable findings\\n[P2] ' + 'x'*21000 + ' last finding',))");
+    await runtime.reconcile("worker");
+    await runtime.reconcile();
+    expect(launches).toBe(1);
+    expect(sent.filter(m => m.id === "owner")).toHaveLength(3);
+    expect(sent.filter(m => m.id === "worker")).toEqual([{ id: "worker", text: expect.stringContaining("x".repeat(21000) + " last finding") }]);
+    expect(calls().filter(c => c.includes("POST"))).toHaveLength(1);
+  } finally { registry.close(); }
+}, 20_000);

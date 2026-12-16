@@ -1463,9 +1463,11 @@ def wake(db, actor, requested=None, groups=(), *, inspect_pulls=None):
                 remember(db, job, comment)
             elif any(w["status"] not in ("idle", "done", "stopped") for w in matches):
                 continue
-            elif matches and all(w["status"] == "stopped" for w in matches):
+            # Server reservations survive lost worker receipts. A stopped
+            # pane alone is not proof that a review never executed.
+            elif not isinstance(actor, _ReviewRuntime) and matches and all(w["status"] == "stopped" for w in matches):
                 db.execute("update heads set state='pending', ticket=null where ticket=?", (job["ticket"],))
-            elif not matches or all(w["status"] in ("idle", "done") for w in matches):
+            elif not matches or all(w["status"] in ("idle", "done", "stopped") for w in matches):
                 print(f"PR #{job['pr']} {job['sha']}: check {label(job)} before recovering its claim", file=sys.stderr)
 
     pending = {}
