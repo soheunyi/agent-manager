@@ -206,10 +206,18 @@ interface UsageSlot {
   attributedImplicit: boolean;
   conflicted: boolean;
 }
-interface ConfirmedWakeRecord {
+interface Attribution {
+  role: TransitionRole | null;
+  provider: string | null;
+}
+// Retain uncontested dimensions only. Null is a sticky conflict, unlike missing evidence.
+function reconcileIdentity(a: Attribution, role: TransitionRole, provider: string) {
+  if (a.role !== role) a.role = null;
+  if (a.provider === "unknown") a.provider = provider;
+  else if (provider !== "unknown" && a.provider !== provider) a.provider = null;
+}
+interface ConfirmedWakeRecord extends Attribution {
   wakeId: string;
-  role: TransitionRole;
-  provider: string;
   usages: Map<string, UsageSlot>;
   tokenConflict: boolean;
 }
@@ -289,8 +297,7 @@ function mergeUsageSlot(wake: ConfirmedWakeRecord, key: string, incoming: UsageS
 
 function summarizeWakeTokens(wake: ConfirmedWakeRecord): { a: number | null; c: number | null; u: number | null } {
   // Aggregate samples and itemized usage can overlap. Refuse an ambiguous sum.
-  if (wake.tokenConflict || wake.usages.size === 0 ||
-      (wake.usages.size > 1 && wake.usages.has("default:" + wake.wakeId))) return { a: null, c: null, u: null };
+  if (wake.tokenConflict || wake.usages.size === 0) return { a: null, c: null, u: null };
   let aSum = 0, cSum = 0, uSum = 0, aOk = true, cOk = true, uOk = true;
   for (const s of wake.usages.values()) {
     if (s.conflicted) return { a: null, c: null, u: null };
@@ -355,7 +362,7 @@ function finalizeSlice(acc: SliceAcc, wakes: Map<string, ConfirmedWakeRecord>, w
 }
 
 function summarizeDeliveries(
-  deliveriesByResult: Map<string, Array<{ event: ResultDeliveryTransitionEvent; index: number }>>,
+  deliveriesByResult: Map<string, ResultDeliveryTransitionEvent[]>,
   emittedAt: Map<string, number>,
   expectedTargetByResult: Map<string, string>,
   uniqueResults: number,
@@ -366,20 +373,19 @@ function summarizeDeliveries(
 
   for (const resultId of [...deliveriesByResult.keys()].sort()) {
     const list = deliveriesByResult.get(resultId)!;
-    if (list.every(({ event }) => nonNeg(event.atMs) !== null)) {
-      list.sort((a, b) => {
-        const d = nonNeg(a.event.atMs)! - nonNeg(b.event.atMs)!;
-        if (d !== 0) return d;
-        const idA = normId(a.event.deliveryId) ?? normId(a.event.eventId) ?? "";
-        const idB = normId(b.event.deliveryId) ?? normId(b.event.eventId) ?? "";
-        return idA !== idB ? (idA < idB ? -1 : 1) : a.index - b.index;
-      });
-    } else {
-      list.sort((a, b) => a.index - b.index);
-    }
-
+    // Prefer chronological evidence. For mixed clocks use the shortest
+    // measured latency, then stable evidence order, never arrival order.
+    const timed = list.every(e => nonNeg(e.atMs) !== null);
+    const latency = (e: ResultDeliveryTransitionEvent) => {
+      if (e.deliveryLatencyMs != null) return nonNeg(e.deliveryLatencyMs);
+      const start = nonNeg(e.emittedAtMs) ?? emittedAt.get(resultId);
+      const end = nonNeg(e.atMs);
+      return start == null || end == null ? null : nonNeg(end - start);
+    };
+    const rank = (e: ResultDeliveryTransitionEvent) => timed ? e.atMs! : latency(e) ?? Infinity;
+    list.sort((a, b) => rank(a) - rank(b));
     let seenDelivered = false;
-    for (const { event: ev } of list) {
+    for (const ev of list) {
       const exp = normId(ev.expectedTarget) ?? expectedTargetByResult.get(resultId) ?? null;
       const act = normId(ev.actualTarget);
       const mismatch = exp !== null && act !== null && exp !== act;
@@ -398,17 +404,10 @@ function summarizeDeliveries(
       else {
         seenDelivered = true;
         deliveredCount += 1;
-        let lat: number | null = null;
-        if (ev.deliveryLatencyMs !== undefined && ev.deliveryLatencyMs !== null) {
-          lat = nonNeg(ev.deliveryLatencyMs);
-          if (lat === null) diagnostics.invalidLatencyEvents += 1;
-        } else {
-          const dAt = nonNeg(ev.atMs), eAt = nonNeg(ev.emittedAtMs) ?? emittedAt.get(resultId) ?? null;
-          if (dAt !== null && eAt !== null) {
-            if (dAt >= eAt) lat = dAt - eAt;
-            else diagnostics.invalidLatencyEvents += 1;
-          }
-        }
+        const lat = latency(ev);
+        if (lat === null && (ev.deliveryLatencyMs != null ||
+            (nonNeg(ev.atMs) !== null && (nonNeg(ev.emittedAtMs) ?? emittedAt.get(resultId)) != null)))
+          diagnostics.invalidLatencyEvents += 1;
         if (lat !== null) latencies.push(lat);
         else missingLatencyCount += 1;
       }
@@ -436,34 +435,40 @@ export function aggregateTransitionMetrics(events: readonly TransitionEvent[]): 
     unconfirmedWakeTokenEvents: 0, conflictingTokenEvents: 0, invalidLatencyEvents: 0, unknownRoleEvents: 0,
   };
 
-  // Pass 0: Deduplicate exact replayed events by eventId.
-  const seenEventIds = new Set<string>();
-  const uniqueEvents: Array<{ event: TransitionEvent; index: number }> = [];
-  for (let i = 0; i < events.length; i += 1) {
-    const event = events[i]!, eid = normId(event.eventId);
-    if (eid !== null) {
-      if (seenEventIds.has(eid)) { diagnostics.deduplicatedEvents += 1; continue; }
-      seenEventIds.add(eid);
+  // Stable tie break for simultaneous deliveries and partial evidence.
+  // Only exact replays are redundant. A reused ID with different evidence
+  // must still pass through the conflict checks.
+  const seen = new Set<string>();
+  const uniqueEvents: TransitionEvent[] = [];
+  const ordered = events.map(event => ({ event, key: JSON.stringify(event) }));
+  ordered.sort((a,b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+  for (const { event, key } of ordered) {
+    if (normId(event.eventId) !== null) {
+      if (seen.has(key)) { diagnostics.deduplicatedEvents++; continue; }
+      seen.add(key);
     }
-    uniqueEvents.push({ event, index: i });
+    uniqueEvents.push(event);
   }
   diagnostics.processedEvents = uniqueEvents.length;
 
   // Pass 1: Collect attempts (order-independent non-ordinary exclusion), result emissions, and confirmed wakes.
-  const attempts = new Map<string, { id: string; kind: AttemptClassification; role: TransitionRole; provider: string }>();
+  const attempts = new Map<string, Attribution & { id: string; kind: AttemptClassification }>();
   const confirmedWakes = new Map<string, ConfirmedWakeRecord>();
   const emittedAt = new Map<string, number>();
   const expectedTargetByResult = new Map<string, string>();
   const uniqueResultIds = new Set<string>();
 
-  for (const { event } of uniqueEvents) {
+  for (const event of uniqueEvents) {
     if (event.kind === "attempt") {
       if (!isRole(event.role)) { diagnostics.unknownRoleEvents += 1; continue; }
       const id = normId(event.attemptId);
       if (!id) continue;
       const prev = attempts.get(id);
       if (!prev) attempts.set(id, { id, kind: event.attemptKind === "non_ordinary" ? "non_ordinary" : "ordinary", role: event.role, provider: normProvider(event.provider) });
-      else if (event.attemptKind === "non_ordinary") prev.kind = "non_ordinary";
+      else {
+        reconcileIdentity(prev, event.role, normProvider(event.provider));
+        if (event.attemptKind === "non_ordinary") prev.kind = "non_ordinary";
+      }
     } else if (event.kind === "result_emitted") {
       const id = normId(event.resultId);
       if (!id) continue;
@@ -478,31 +483,34 @@ export function aggregateTransitionMetrics(events: readonly TransitionEvent[]): 
   const isExcluded = (attemptId?: string | null, attemptKind?: AttemptClassification | null): boolean =>
     attemptKind === "non_ordinary" || (normId(attemptId) !== null && attempts.get(normId(attemptId)!)?.kind === "non_ordinary");
 
-  for (const { event } of uniqueEvents) {
+  for (const event of uniqueEvents) {
     if ((event.kind !== "wake_confirmed" && event.kind !== "turn_confirmed") || !isRole(event.role)) continue;
     if (isExcluded(event.attemptId, event.attemptKind)) continue;
     const wakeId = normId(event.wakeId);
     if (!wakeId) continue;
     const provider = normProvider(event.provider), existing = confirmedWakes.get(wakeId);
     if (!existing) confirmedWakes.set(wakeId, { wakeId, role: event.role, provider, usages: new Map(), tokenConflict: false });
-    else if (existing.role !== event.role || (existing.provider !== "unknown" && provider !== "unknown" && existing.provider !== provider)) {
-      existing.tokenConflict = true;
-      diagnostics.conflictingTokenEvents++;
-    } else if (existing.provider === "unknown" && provider !== "unknown") existing.provider = provider;
+    else reconcileIdentity(existing, event.role, provider);
   }
 
   // Pass 2: Fold funnel slices, observation coverage, token evidence, and result deliveries.
   const totalsAcc = newSliceAcc();
   const roleAccs = new Map<TransitionRole, SliceAcc>(TRANSITION_ROLES.map((r) => [r, newSliceAcc()]));
   const providerAccs = new Map<string, SliceAcc>(), roleProviderAccs = new Map<string, SliceAcc>();
-  const applySlices = (role: TransitionRole, provider: string, fn: (acc: SliceAcc) => void): void => {
-    fn(totalsAcc); fn(roleAccs.get(role)!); fn(getSlice(providerAccs, provider)); fn(getSlice(roleProviderAccs, `${role}:${provider}`));
+  const applySlices = (role: TransitionRole | null, provider: string | null, fn: (acc: SliceAcc) => void): void => {
+    fn(totalsAcc);
+    if (role) fn(roleAccs.get(role)!);
+    if (provider) fn(getSlice(providerAccs, provider));
+    if (role && provider) fn(getSlice(roleProviderAccs, role + ":" + provider));
   };
   for (const a of attempts.values()) applySlices(a.role, a.provider, (acc) => (a.kind === "ordinary" ? acc.ordinaryAttemptIds : acc.nonOrdinaryAttemptIds).add(a.id));
-  for (const w of confirmedWakes.values()) applySlices(w.role, w.provider, (acc) => acc.confirmedWakeIds.add(w.wakeId));
+  for (const w of confirmedWakes.values()) {
+    if (!w.role || !w.provider) { w.tokenConflict = true; diagnostics.conflictingTokenEvents++; }
+    applySlices(w.role, w.provider, (acc) => acc.confirmedWakeIds.add(w.wakeId));
+  }
 
-  const deliveriesByResult = new Map<string, Array<{ event: ResultDeliveryTransitionEvent; index: number }>>();
-  for (const { event, index } of uniqueEvents) {
+  const deliveriesByResult = new Map<string, ResultDeliveryTransitionEvent[]>();
+  for (const event of uniqueEvents) {
     if (event.kind === "wake_request" || event.kind === "turn_confirmed" || event.kind === "ui_exposure" || event.kind === "wake_confirmed") {
       if (!isRole(event.role)) { diagnostics.unknownRoleEvents += 1; continue; }
       if (isExcluded(event.attemptId, event.attemptKind)) { diagnostics.excludedNonOrdinaryEvents += 1; continue; }
@@ -533,20 +541,44 @@ export function aggregateTransitionMetrics(events: readonly TransitionEvent[]): 
     } else if (event.kind === "observation_coverage") {
       if (event.role != null && !isRole(event.role)) { diagnostics.unknownRoleEvents += 1; continue; }
       if (event.covered === false) continue;
-      const channels = event.channels?.length ? event.channels : ALL_CHANNELS;
-      const mark = (acc: SliceAcc) => { for (const ch of channels) acc.coveredChannels.add(ch); };
-      const hasProv = normId(event.provider) !== null, prov = normProvider(event.provider);
-      if (event.role && hasProv) mark(getSlice(roleProviderAccs, event.role + ":" + prov));
-      else if (event.role) mark(roleAccs.get(event.role)!);
-      else if (hasProv) mark(getSlice(providerAccs, prov));
-      else { mark(totalsAcc); for (const acc of roleAccs.values()) mark(acc); }
+      const channels = event.channels ?? ALL_CHANNELS;
+      if (!channels.length) continue;
+      const provider = normId(event.provider);
+      const scope = event.role && provider ? getSlice(roleProviderAccs, event.role + ":" + provider)
+        : event.role ? roleAccs.get(event.role)! : provider ? getSlice(providerAccs, provider) : totalsAcc;
+      for (const ch of channels) scope.coveredChannels.add(ch);
     } else if (event.kind === "result_delivery") {
       const resultId = normId(event.resultId);
       if (!resultId) continue;
       uniqueResultIds.add(resultId);
       let list = deliveriesByResult.get(resultId);
       if (!list) { list = []; deliveriesByResult.set(resultId, list); }
-      list.push({ event, index });
+      list.push(event);
+    }
+  }
+
+  for (const w of confirmedWakes.values()) {
+    if (w.usages.size > 1 && w.usages.has("default:" + w.wakeId)) {
+      w.tokenConflict = true;
+      diagnostics.conflictingTokenEvents++;
+    }
+  }
+  // Roles are exhaustive, providers are open-ended. Never infer global
+  // coverage from just the providers that happened to produce events.
+  for (const ch of ALL_CHANNELS) {
+    if (TRANSITION_ROLES.every(role => roleAccs.get(role)!.coveredChannels.has(ch))) totalsAcc.coveredChannels.add(ch);
+    if (totalsAcc.coveredChannels.has(ch)) {
+      for (const acc of roleAccs.values()) acc.coveredChannels.add(ch);
+      for (const acc of providerAccs.values()) acc.coveredChannels.add(ch);
+    }
+    for (const [key, acc] of roleProviderAccs) {
+      const i = key.indexOf(":");
+      if (roleAccs.get(key.slice(0, i) as TransitionRole)!.coveredChannels.has(ch) ||
+          providerAccs.get(key.slice(i+1))?.coveredChannels.has(ch)) acc.coveredChannels.add(ch);
+    }
+    for (const [provider, acc] of providerAccs) {
+      if (TRANSITION_ROLES.every(role => roleProviderAccs.get(role + ":" + provider)?.coveredChannels.has(ch)))
+        acc.coveredChannels.add(ch);
     }
   }
 

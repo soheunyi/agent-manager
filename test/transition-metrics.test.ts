@@ -712,3 +712,66 @@ it("refuses overlapping wake and request-level samples or conflicting provider i
   ]);
   expect(report.totals.tokens.attributed.totalTokens).toBeNull();
 });
+
+const ordinary = { kind: "attempt", attemptId: "a", role: "worker", provider: "codex", attemptKind: "ordinary" } as const;
+function permute(events: TransitionEvent[]) {
+  const report = aggregateTransitionMetrics(events);
+  expect(aggregateTransitionMetrics([...events].reverse())).toEqual(report);
+  return report;
+}
+
+it("propagates only covered channels to provider slices and rolls up all four roles", () => {
+  const global = permute([ordinary, { kind: "observation_coverage", covered: true }]);
+  for (const part of [global.byProvider.codex, global.byRoleProvider["worker:codex"]]) {
+    expect(part!.ratesStatus).toBe("known");
+    expect(part!.uiExposuresPer100Attempts).toBe(0);
+  }
+  const roles = TRANSITION_ROLES.map(role => ({ kind: "observation_coverage", role, channels: ["turn_confirmed"] } as const));
+  const all = permute([ordinary, ...roles, { kind: "observation_coverage", channels: [] }]);
+  expect(all.totals.confirmedTurnsPer100Attempts).toBe(0);
+  expect(all.totals.uiExposuresPer100Attempts).toBeNull();
+  const partial = permute([ordinary, ...roles.slice(1), { kind: "observation_coverage", provider: "codex", channels: ["ui_exposure"] }]);
+  expect(partial.totals.confirmedTurnsPer100Attempts).toBeNull();
+  expect(partial.byRoleProvider["worker:codex"]!.confirmedTurnsPer100Attempts).toBe(0);
+  expect(partial.byRoleProvider["worker:codex"]!.uiExposuresPer100Attempts).toBe(0);
+  expect(partial.totals.uiExposuresPer100Attempts).toBeNull();
+});
+
+it("retains only uncontested attribution for a conflicted wake or attempt", () => {
+  const report = permute([
+    { ...ordinary, provider: null }, ordinary,
+    { kind: "wake_confirmed", role: "worker", provider: "agy", wakeId: "w", tokens: { attributedTokens: 9 } },
+    { kind: "turn_confirmed", role: "idea", provider: "claude", wakeId: "w", turnId: "t" },
+    { kind: "wake_confirmed", role: "idea", provider: "claude", wakeId: "w" },
+  ]);
+  expect(report.totals.tokens.confirmedWakes).toBe(1);
+  expect(report.totals.tokens.attributed.totalTokens).toBeNull();
+  expect(report.byRole.idea.tokens.confirmedWakes).toBe(0);
+  expect(report.byRole.worker.tokens.confirmedWakes).toBe(0);
+  expect(report.byProvider.claude!.tokens.confirmedWakes).toBe(0);
+  expect(report.byProvider.codex!.uniqueOrdinaryAttempts).toBe(1);
+  expect(report.diagnostics.conflictingTokenEvents).toBe(1);
+  const conflict = permute([ordinary, { ...ordinary, provider: "agy" }]);
+  expect(conflict.byProvider).toEqual({});
+  expect(conflict.byRole.worker.uniqueOrdinaryAttempts).toBe(1);
+});
+
+it("counts a rejected overlap once per wake", () => {
+  const report = permute([
+    { kind: "wake_confirmed", role: "idea", wakeId: "w", tokens: { attributedTokens: 9 } },
+    ...["x","y"].map(usageId => ({ kind: "wake_tokens", wakeId: "w", usageId, tokens: { attributedTokens: 3 } } as const)),
+  ]);
+  expect(report.diagnostics.conflictingTokenEvents).toBe(1);
+  expect(report.totals.tokens.attributed.totalTokens).toBeNull();
+});
+
+it("handles mixed timestamp and latency evidence, invalid clocks and inline emission time", () => {
+  const d = { kind: "result_delivery", resultId: "m", outcome: "delivered" } as const;
+  const report = permute([
+    { ...d, atMs: 62, emittedAtMs: 50 }, { ...d, deliveryLatencyMs: 20 },
+    { ...d, resultId: "bad", emittedAtMs: 45, atMs: 44 },
+    { ...d, resultId: "ok", emittedAtMs: 30, atMs: 40 },
+  ]);
+  expect(report.diagnostics.invalidLatencyEvents).toBe(1);
+  expect(report.resultDelivery).toMatchObject({ medianLatencyMs: 11, deliveredCount: 3, duplicateCount: 1, missingLatencyCount: 1 });
+});
