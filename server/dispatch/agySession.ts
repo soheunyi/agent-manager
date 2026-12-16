@@ -68,7 +68,7 @@ export async function withAgyLaunch(row:HerdrAgent, inspect:()=>Promise<HerdrPro
   const pin=pending.get(pane);
   if (!pin) return row;
   if (row.agent_session?.value || row.agent!=="agy" || row.name!==pin.name ||
-      row.completion_seq || (!pin.pid && Date.now()>=pin.until)) {
+      (!pin.pid && Date.now()>=pin.until)) {
     pending.delete(pane);
     return row;
   }
