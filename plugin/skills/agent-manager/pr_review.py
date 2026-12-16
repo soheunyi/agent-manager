@@ -205,19 +205,36 @@ SEVERITY = re.compile(r"^(?:#{1,6}\s+|\|\s*)?(?:(?:[-+*]|\d+[.)])\s+)?[*`_]*(?:\
                       r"(?:\]|\)|[:|–—-]|[*`_]+|\s+[:|–—-])\s*", re.I)
 
 
-def findings(report):
-    result = {}
+def review_lines(report):
+    """Yield original prose lines, blank placeholders for examples and None for fences."""
     fence = None
+    can_indent = True
     for raw in report.splitlines():
         line = raw.strip()
-        opening = re.match(r"^(\x60{3,}|~{3,})", line)
-        if opening and not fence:
-            fence = opening[0]
-            continue
+        indented = raw.expandtabs(4).startswith("    ")
         if fence:
-            if line.strip(fence[0]) == "" and line.startswith(fence):
+            if not indented and line.startswith(fence) and not line.strip(fence[0]):
                 fence = None
+                can_indent = True
+            yield None
+        elif indented and can_indent:
+            # An indented example can itself contain Markdown fence markers.
+            yield ""
+        elif not indented and (opening := re.match(r"^(`{3,}|~{3,})", line)):
+            fence = opening[0]
+            yield None
+        else:
+            # Indentation alone cannot start a code block mid-paragraph.
+            can_indent = not line
+            yield raw
+
+
+def findings(report):
+    result = {}
+    for raw in review_lines(report):
+        if not raw:
             continue
+        line = raw.strip()
         match = SEVERITY.match(line)
         if match:
             severity = int(match[1])
@@ -611,10 +628,10 @@ def historical_reports(db, pr, head):
 
 def finding_index(report):
     """Extract pointers for the second pass only. Never use them to decide severity or mergeability."""
-    lines = report.splitlines()
+    lines = list(review_lines(report))
     # A code example can balance a missing real blocker in a count-only
     # comparison. Treat fences and noncanonical mixes conservatively.
-    if any(re.match(r"^(?:~{3,}|\x60{3,})", line.strip()) for line in lines):
+    if None in lines:
         return [report]
     numbered = re.compile(r"^### [0-9]+[.)] +(?:\[(?:critical|high|medium|low|P[0-3])\]|"
                           r"(?:critical|high|medium|low)\b).+", re.I)
