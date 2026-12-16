@@ -83,7 +83,7 @@ export class DispatchCoordinator {
     return [...workerLaunchArgs(kind, model), ...effortArgs(kind, this.defaults[tier ?? "light"]?.[kind]?.effort)];
   }
 
-  private async withWorkstreamLock<T>(workstreamId: string, fn: () => Promise<T>): Promise<T> {
+  async withWorkstreamLock<T>(workstreamId: string, fn: () => Promise<T>): Promise<T> {
     const prev = this.locks.get(workstreamId) ?? Promise.resolve();
     let release!: () => void;
     const gate = new Promise<void>((resolve) => {

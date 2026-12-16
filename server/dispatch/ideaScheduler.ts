@@ -79,7 +79,7 @@ export class IdeaScheduler {
     return matches.length === 1 && livePaneOf(matches[0]!) === pane && !matches[0]!.sessionUnknown;
   }
 
-  private async verify(owner: DeliveryTarget, id: string, session: string, pane: string, phase: "before-assignment" | "before-prompt"): Promise<Placement | null> {
+  async verify(owner: Pick<DeliveryTarget, "workstream" | "scope">, id: string, session: string, pane: string, phase: "before-assignment" | "before-prompt"): Promise<Placement | null> {
     const reg = this.registry;
     const ws = owner.workstream;
     const worker = () => reg.dispatchedWorkers(ws).find(r => r.agent_id === id && r.closed_at == null);

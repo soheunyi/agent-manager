@@ -1,0 +1,109 @@
+// Never installed by ordinary service startup. The operator must have
+// prepared the existing execution store and the private registry tables
+// while the profile was stopped. A missing store is not an empty queue.
+import { lstatSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import type { Snapshot } from "../shared/types.ts";
+import type { ActionContext } from "./actions.ts";
+import type { DispatchRuntime } from "./dispatch/runtime.ts";
+import type { HerdrAgent } from "./herdr.ts";
+import type { Registry } from "./registry.ts";
+import type { reserveModeAwareService } from "./registryWriter.ts";
+import type { WorkerLifecycle } from "./workerLifecycle.ts";
+import { localIdeaProfile, primaryIdeaThread } from "./localIdeaProfile.ts";
+import { localIdeaService } from "./localIdeaService.ts";
+import { localReviewService } from "./localReviewService.ts";
+import { mainException } from "./mainExceptions.ts";
+import { trialReview } from "./trialReview.ts";
+import { PR_REVIEW_WORKSTREAM } from "./health.ts";
+
+export function trialStore(instance: string) {
+  if (!/^[a-f0-9-]{36}$/.test(instance)) throw Error("Invalid trial ID");
+  return join(homedir(),".config","agent-manager","writer","local-"+instance+".db");
+}
+
+export function trialStoreIdentity(path:string) {
+  const file = lstatSync(path,{bigint:true});
+  if (!file.isFile() || file.nlink !== 1n || file.size < 4096n ||
+      file.uid !== BigInt(process.getuid!()) || (file.mode & 0o077n)) throw Error("Invalid local store");
+  return file.dev+":"+file.ino;
+}
+
+export function localTrial(reservation: ReturnType<typeof reserveModeAwareService>,
+    registry: Registry, runtime: DispatchRuntime, io: {
+      context(): ActionContext;
+      live(): Promise<HerdrAgent[]>;
+      screen(pane:string): Promise<string>;
+      account(agent:string,session:string): "primary" | "second" | null;
+      issue(reason:string): void;
+    }) {
+  const m = reservation.mode;
+  if (!m) return;
+  if (m.phase === "staged") throw Error("Local trial is not active");
+  const base = localIdeaProfile(reservation,registry);
+  const ws = m.workstream;
+  const db = registry.getDatabase();
+  const path = trialStore(m.instance);
+  const pin = db.prepare("SELECT store,project FROM local_trial WHERE workstream=? AND instance=? AND generation=?");
+  const receipt = pin.get(ws,m.instance,m.generation);
+  if (!receipt || receipt.store !== trialStoreIdentity(path) ||
+      receipt.project !== registry.getWorkstream(ws)?.name) throw Error("Invalid local trial receipt");
+  const writer = receipt.project === PR_REVIEW_WORKSTREAM ? trialReview(m,"verify") : null;
+  if (receipt.project === PR_REVIEW_WORKSTREAM && !writer) throw Error("Missing review binding");
+  const enabledLocal = (id:string) => {
+    try {
+      const current = pin.get(ws,m.instance,m.generation);
+      return id === ws && base.enabledLocal(ws) && current?.store === receipt.store &&
+        current?.project === receipt.project && receipt.project === registry.getWorkstream(ws)?.name &&
+        trialStoreIdentity(path) === receipt.store;
+    } catch { return false; }
+  };
+  const main = (id:string,agent:string,thread:string) => {
+    if (!enabledLocal(id) || registry.getWorkstream(ws)?.main_agent_id !== agent) return false;
+    const row = registry.get(agent);
+    return !!row && row.ended_at === null && row.external_id === thread && !row.parent_id &&
+      (row.source === "codex-app" ? primaryIdeaThread(thread) : ["claude-app","agy-app"].includes(row.source));
+  };
+  const service = localIdeaService({
+    ...io,registry,runtime,path,profile:{...base,enabledLocal},workstream:ws,
+    phase:m.phase,machine:m.instance,
+    alert: async item => {
+      const r=await mainException(io.context(),{workstream:ws,permits:main},item);
+      if (r.status === "held") io.issue("missing-main");
+    },
+    observe: row => {
+      db.prepare("INSERT OR IGNORE INTO local_observations(instance,channel,id,event,at) VALUES(?,?,?,?,?)")
+        .run(m.instance,row.channel,row.id,JSON.stringify(row),Date.now());
+    },
+  });
+  const review = writer && localReviewService(writer,{...io,runtime,service,main});
+  let ready = false;
+  let next = 0;
+  async function reconcile(reason:"poll"|"worker") {
+    if (!ready || !review || !service.admit()) return;
+    try { await review.runtime.reconcile(reason); }
+    catch { io.issue("review-reconciliation"); }
+  }
+  return {
+    ws, service,
+    poll(s:Snapshot,lifecycle:WorkerLifecycle,now:number) {
+      if (!enabledLocal(ws) || !s.workstreams?.some(w=>w.id===ws) ||
+          !["herdr","registry"].every(source=>s.health.some(h=>h.source===source && h.ok))) return;
+      if (!ready) {
+        service.recover(s,lifecycle);
+        ready = true;
+      }
+      if (now >= next) {
+        next = now + 60_000;
+        service.pump();
+        void reconcile("poll");
+      }
+    },
+    async publish(name:string,label?:string|null) {
+      if (!review || name !== PR_REVIEW_WORKSTREAM) return false;
+      if (label?.startsWith("review-pr-")) await reconcile("worker");
+      return true;
+    },
+  };
+}

@@ -23,6 +23,7 @@ import { livePaneOf, locationOf, STOPPED_KEY } from "./snapshot.ts";
 export const MAX_MESSAGE = 20_000;
 
 export interface ActionContext {
+  localTrial?: { workstream:string; coordinator:string };
   registry: Registry;
   /** Agents in the current snapshot (with registry IDs). */
   agents: AgentView[];
@@ -145,6 +146,8 @@ export function setTask(ctx: ActionContext, body: Partial<TaskRequest>): TaskRow
 
 /** One delivery attempt routed by location, logged with sender, recipient, time, text and outcome. */
 async function deliver(ctx: ActionContext, from: AgentView | null, to: AgentView, text: string): Promise<MessageRow> {
+  if (ctx.localTrial && to.id === ctx.localTrial.coordinator)
+    throw new RegistryError(409,"The rollback coordinator is parked for a local trial.");
   const base = { from_agent_id: from?.id ?? null, to_agent_id: to.id, text, via: "am" as const };
   const loc = locationOf(to);
   if (loc.kind === "app") {
@@ -427,10 +430,12 @@ export interface IdeaRequest {
 function coordinatorWorkstream(ctx: ActionContext, actor: AgentView): WorkstreamView {
   const all = ctx.workstreams ?? [];
   const stored = all.find((w) => w.coordinatorId && w.coordinatorId === actor.id);
+  if (ctx.localTrial && (actor.id === ctx.localTrial.coordinator || stored?.id === ctx.localTrial.workstream))
+    throw new RegistryError(409,"This workstream uses direct Idea requests");
   if (stored) return stored;
   if (actor.role === "coordinator") {
     const ws = nearestWorkstream(actor, ctx.agents, all);
-    if (ws && !ws.coordinatorId) return ws;
+    if (ws && !ws.coordinatorId && ctx.localTrial?.workstream !== ws.id) return ws;
     throw new RegistryError(403, "this coordinator is in no workstream; the user sets it on a workstream (root idea's panel)");
   }
   throw new RegistryError(403, "only a workstream's coordinator writes to its idea map");
@@ -438,6 +443,7 @@ function coordinatorWorkstream(ctx: ActionContext, actor: AgentView): Workstream
 
 /** A workstream's coordinator: the stored one, else (no stored one) the legacy role rule. */
 function coordinatorFor(ctx: ActionContext, ws: WorkstreamView): AgentView | null {
+  if (ctx.localTrial?.workstream === ws.id) return null;
   if (ws.coordinatorId) return ctx.agents.find((a) => a.id === ws.coordinatorId) ?? null;
   return coordinatorOf(workstreamMembers(ctx.agents, ctx.workstreams ?? [], ws.id));
 }

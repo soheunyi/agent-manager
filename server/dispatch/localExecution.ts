@@ -15,7 +15,7 @@ function hold(reason: string): never {
 
 // Reconcile reservations against genuine observations. An exclusion only
 // constrains selection, never the observed working edge of a reservation.
-function exclusions(db: ExecutionStore, live: DispatchSlot[], active: Attempt[]) {
+export function exclusions(db: ExecutionStore, live: DispatchSlot[], active: Attempt[]) {
   const excluded = new Set<string>();
   for (const slot of live) {
     const prior = slot.agentId ? db.latestAssignment(slot.agentId)?.worker?.assignment : null;

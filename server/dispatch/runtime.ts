@@ -1305,7 +1305,7 @@ export class DispatchRuntime {
    * when a dispatched worker's session rotates mid-run in the same pane and reconcile ends the
    * old row and inserts a replacement row of the same kind.
    */
-  followRotatedSessions(): { fromId: string; toId: string; paneId: string }[] {
+  followRotatedSessions(exceptWorkstream?: string): { fromId: string; toId: string; paneId: string }[] {
     const dr = this.findDispatchReg();
     if (!dr) return [];
     const openDispatches = dr.dispatchedWorkers().filter((r) => r.closed_at == null);
@@ -1321,6 +1321,7 @@ export class DispatchRuntime {
     const moved: { fromId: string; toId: string; paneId: string }[] = [];
 
     for (const rec of openDispatches) {
+      if (exceptWorkstream && rec.workstream_id === exceptWorkstream) continue;
       const oldRow = this.deps.registry.get(rec.agent_id);
       if (!oldRow || oldRow.ended_at === null || oldRow.source !== "herdr") continue;
       const paneId = oldRow.pane_id;
