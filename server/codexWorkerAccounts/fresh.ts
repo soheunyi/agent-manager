@@ -22,38 +22,38 @@ export function selectAccount(reports: AccountReport[], active: AccountKey[], no
 
 // Only constructed by an opted-in local scheduler. No account selectors in job payloads.
 export function freshCodexQuota(home = homedir(), inventory = createAccountInventory(home, { renew: true }), prepare = prepareWorkerThread) {
-  // A snapshot shares the same Codex reading across drains. A usage refresh
-  // replaces it, even if the session file has not advanced yet.
-  const failed = new Map<AccountKey, { snapshot: ProviderUsage | undefined; updatedAt: number }>();
+  // Polls rebuild the provider snapshot even when neither account has new evidence.
+  const failedAt = new Map<AccountKey, number>();
   const pending = new Set<{ key: AccountKey }>();
   return async (usage: readonly ProviderUsage[], active: AccountKey[]) => {
     const base = usage.find(u => u.provider === "codex");
     const reports = base && !base.binaryMissing ? await inventory({ second: true, probeMissing: true }) : [];
     const eligible = reports.filter(report => {
       if (report.accountKey === "primary" && base?.authError) return false;
-      const last = failed.get(report.accountKey);
-      if (!last) return true;
-      if (last.snapshot === base && !(report.status === "measured" && !report.usage.stale &&
-          (report.usage.updatedAt ?? 0) > last.updatedAt)) return false;
-      failed.delete(report.accountKey);
+      const failure = failedAt.get(report.accountKey);
+      if (failure === undefined) return true;
+      if (report.status !== "measured" || report.usage.stale || report.usage.authError ||
+          report.usage.binaryMissing || report.usage.updatedAt === null ||
+          !(report.usage.updatedAt > failure && report.usage.updatedAt <= Date.now())) return false;
+      failedAt.delete(report.accountKey);
       return true;
     });
     const choice = selectAccount(eligible, [...active, ...Array.from(pending, p => p.key)], Date.now());
     const adjusted = usage.map(u => u.provider !== "codex" ? u :
       choice?.usage ?? { ...u, authError: "No verified Codex quota" });
     return {
-      ...(!choice && failed.size > 0 && { preparationHeld: true }),
+      ...(!choice && failedAt.size > 0 && { preparationHeld: true }),
       usage: adjusted,
       async launch(cwd: string | null, model: string | null): Promise<WorkerLaunch> {
         if (!choice || !cwd) throw Error("No verified Codex account or worker directory");
         pending.add(choice);
         const dir = accountHome(home, choice.key);
-        if (failed.has(choice.key)) throw Error("Codex preparation awaiting usage refresh");
+        if (failedAt.has(choice.key)) throw Error("Codex preparation awaiting usage refresh");
         try {
           const { id } = await prepare(dir, cwd, model);
           return { key: choice.key, home: dir, session: id };
         } catch (error) {
-          failed.set(choice.key, { snapshot: base, updatedAt: choice.usage.updatedAt ?? 0 });
+          failedAt.set(choice.key, Date.now());
           throw error;
         }
       },

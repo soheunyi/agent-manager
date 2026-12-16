@@ -17,7 +17,7 @@ function measured(accountKey: AccountKey, updatedAt: number): AccountReport {
   return { accountKey, status: "measured", source: "sessions", usage: usage(updatedAt) };
 }
 const cleanup: (() => void)[] = [];
-afterEach(() => { for (const fn of cleanup.splice(0)) fn(); });
+afterEach(() => { vi.restoreAllMocks(); for (const fn of cleanup.splice(0)) fn(); });
 
 it("a persistent Codex preparation failure leaves the head queued and lets Claude start", async () => {
   const w = fixture(2);
@@ -45,8 +45,12 @@ it("a persistent Codex preparation failure leaves the head queued and lets Claud
   const first = queue("codex");
   const next = queue("claude");
   expect(await scheduler.drain(ws)).toBe(1);
-  expect(await scheduler.drain(ws)).toBe(0);
-  expect(await scheduler.drain(ws)).toBe(0);
+  const clock = vi.spyOn(Date, "now");
+  for (let poll = 1; poll <= 3; poll++) {
+    clock.mockReturnValue(now + poll * 5000);
+    w.snapshot.usage = w.snapshot.usage.map(u => ({ ...u }));
+    expect(await scheduler.drain(ws)).toBe(0);
+  }
   expect(prepare).toHaveBeenCalledOnce();
   expect(w.startAgent).toHaveBeenCalledOnce();
   expect(w.startAgent.mock.calls[0]?.[2]).toBe("claude");
@@ -55,21 +59,24 @@ it("a persistent Codex preparation failure leaves the head queued and lets Claud
   expect(db.getAttempt(next.attemptId)?.state).toBe("running");
 });
 
-it.each(["account reading", "usage refresh"])("excludes only the failed home until a new %s", async refresh => {
+it.each(["primary", "second"] as const)("only a strictly newer %s sample clears its failure", async key => {
   const now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  const other = key === "primary" ? "second" : "primary";
   let stamp = now - 100;
-  const reports = async () => [measured("primary", stamp), measured("second", stamp)];
+  const reports = async () => [measured(key, stamp), measured(other, Date.now())];
   const prepare = vi.fn(async () => ({id:"verified",name:"empty"})).mockRejectedValueOnce(Error("unavailable"));
   const read = freshCodexQuota("/synthetic", reports, prepare);
-  let snapshot = usage(now);
   async function start() {
-    const q = await read([snapshot], []);
+    const q = await read([usage(Date.now())], [other]);
     try { return await q.launch("/synthetic", null); }
     finally { q.release(); }
   }
   await expect(start()).rejects.toThrow("unavailable");
-  expect((await start()).key).toBe("second");
-  if (refresh === "account reading") stamp = now;
-  else snapshot = usage(now);
-  expect((await start()).key).toBe("primary");
+  clock.mockReturnValue(now + 5000);
+  for (stamp of [now - 100, now - 1, now]) {
+    expect((await start()).key).toBe(other);
+  }
+  stamp = now + 1;
+  expect((await start()).key).toBe(key);
 });

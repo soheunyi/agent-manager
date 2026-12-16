@@ -116,8 +116,9 @@ it("releases pending load after thread preparation fails before creating a shell
   await expect(h.drain()).rejects.toThrow("preparation failed");
   expect(h.split).not.toHaveBeenCalled();
   expect(h.w.runtime.coordinator.reservations(h.ws)).toHaveLength(0);
-  // Refresh the usage snapshot before the failed home can compete on equal load again.
-  h.w.snapshot.usage = [usage(95)];
+  // Renew the failed home's own reading before comparing equal loads again.
+  vi.spyOn(Date, "now").mockReturnValue(Date.now() + 5000);
+  h.reports.mockResolvedValue([reading("primary",20),reading("second",20)]);
   expect(await h.drain()).toBe(1);
   expect(h.split.mock.calls[0]?.at(-1)).toEqual({ CODEX_HOME: join(h.dir, ".codex") });
 });
