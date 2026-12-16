@@ -74,6 +74,34 @@ it("starts available ordinary jobs concurrently up to the cap, then drains on ve
   expect(h.w.promptAgent).toHaveBeenCalledTimes(2);
   expect(h.get(third.attemptId).state).toBe("queued");
   await h.poll();
+  h.w.screens.set("p1","──────\n❯ unsent draft\n──────");
+  h.finish(first.attemptId);
+  await h.poll();
+  await h.poll();
+  await vi.waitFor(() => expect(h.get(first.attemptId).state).toBe("succeeded"));
+  expect(h.get(third.attemptId).state).toBe("queued");
+  expect(h.w.resetPaneToShell).not.toHaveBeenCalled();
+  h.w.occupants.delete("p1");
+  await h.poll();
+  await h.poll();
+  await vi.waitFor(() => expect(h.get(third.attemptId).state).toBe("running"));
+  expect(h.get(first.attemptId).result?.result).toBe("report");
+  expect(h.send).not.toHaveBeenCalled();
+  expect(h.errors).not.toHaveBeenCalled();
+  expect(h.w.promptAgent).toHaveBeenCalledTimes(3);
+});
+
+it("returns only the completed slot when full and drains after refresh", async () => {
+  const h = setup(2);
+  const first = h.queue("first", true);
+  h.queue("two");
+  const third = h.queue("three");
+  const run = h.drain();
+  expect(h.drain()).toBe(run);
+  expect(await run).toBe(2);
+  expect(h.w.promptAgent).toHaveBeenCalledTimes(2);
+  expect(h.get(third.attemptId).state).toBe("queued");
+  await h.poll();
   h.finish(first.attemptId);
   await h.poll();
   await h.poll();
