@@ -123,3 +123,75 @@ it.each(["match","wrong","missing"])("binds AGY to the prepared session before i
   expect(h.w.promptAgent).toHaveBeenCalledTimes(mode==="match"?1:0);
   expect(h.get(task.attemptId).state).toBe(mode==="match"?"running":"queued");
 });
+
+import * as agyReports from "../server/dispatch/agySession.ts";
+import * as codexReports from "../server/codexWorkerAccounts/probe.ts";
+import { finishedReview } from "../server/trialReview.ts";
+import { mkdirSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+
+it.each(["agy","codex"] as const)("captures a wrapped %s report only across stable completion reads",async provider=>{
+  for(const changed of [false,true]){
+    const h=setup(), w=h.w;
+    vi.spyOn(w.runtime,"workstreamCwd").mockReturnValue("/fixture");
+    w.snapshot.usage![0]!.provider=provider;
+    if(provider==="codex"){
+      h.access.account.mockReturnValue("primary");
+      const start=w.startAgent.getMockImplementation()!;
+      w.startAgent.mockImplementation(async(pane,name,kind)=>{
+        await start(pane,name,kind);
+        const row=w.occupants.get(pane)!;
+        row.agent_session={...row.agent_session!,source:"herdr:codex"};
+        w.screens.set(pane,"› Ask Codex to do anything\n  gpt-5.4 high · ~/repo");
+      });
+    } else {
+      const load=w.runtime.localPool.bind(w.runtime);
+      vi.spyOn(w.runtime,"localPool").mockImplementation(async ws=>({...await load(ws),prepareAgy:async()=>"session-101"}));
+    }
+    const job=h.pool.local.submit(h.owner,"one",{idea:w.idea.id,label:"one",brief:"Check",kind:provider});
+    expect(await h.drain()).toBe(1);
+    await h.poll();
+    const load=async()=>{
+      if(changed) w.occupants.set("p1",{...w.occupants.get("p1")!,completion_seq:9876});
+      return {status:"succeeded",result:"native"} as const;
+    };
+    const native=provider==="agy"?vi.spyOn(agyReports,"loadAgyReport").mockImplementation(load):
+      vi.spyOn(codexReports,"loadCodexReport").mockImplementation(load);
+    try {
+      h.finish(job.attemptId);
+      w.history.set("p1","AM-RESULT\n  "+job.attemptId+" OK\n  wrapped\n  AM-END");
+      await h.poll();
+      await h.poll();
+      await vi.waitFor(()=>expect(h.get(job.attemptId).state).toBe(changed?"unknown":"succeeded"));
+      expect(native).toHaveBeenCalledOnce();
+      expect(h.get(job.attemptId).result?.result).toBe(changed?undefined:"native");
+    } finally { native.mockRestore(); }
+  }
+});
+
+it("returns a reviewer only with the matching completed ticket and reviewer ID",async()=>{
+  const h=setup(), w=h.w;
+  const root=mkdtempSync(join(tmpdir(),"review-receipt-"));
+  const dir=join(root,".config","agent-manager","reviews");
+  mkdirSync(dir,{recursive:true});
+  const db=new DatabaseSync(join(dir,"pr-review.db"));
+  vi.stubEnv("HOME",root);
+  try {
+    const label="review-pr-17-1234567890abcdef";
+    await w.idleWorkers(1);
+    const id=w.registry.dispatchedWorkers(h.ws)[0]!.agent_id;
+    w.registry.markDispatched(id,h.ws,label,"review",1234);
+    Object.assign(h.access,{reviewed:finishedReview});
+    db.exec("create table heads(pr,sha,ticket,state);create table reviewers(pr,agent);create table reviews(pr,sha,result);insert into heads values(17,'head','1234567890abcdef','running');insert into reviews values(17,'head','clean')");
+    db.prepare("insert into reviewers values(17,?)").run(id);
+    h.queue("waiting");
+    expect(await h.drain()).toBe(0);
+    expect(w.resetPaneToShell).not.toHaveBeenCalled();
+    db.exec("update heads set state='done'");
+    expect(finishedReview("other",label)).toBe(false);
+    expect(finishedReview(id,label.replace("abcdef","bbbbbb"))).toBe(false);
+    expect(finishedReview(id,label)).toBe(true);
+    expect(await h.drain()).toBe(0);
+    expect(w.resetPaneToShell).toHaveBeenCalledOnce();
+  } finally { db.close();vi.unstubAllEnvs();rmSync(root,{recursive:true,force:true}); }
+});
