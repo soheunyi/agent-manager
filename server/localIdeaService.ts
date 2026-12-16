@@ -4,7 +4,7 @@ import type { WorkerLifecycle } from "./workerLifecycle.ts";
 import type { WorkerEvent } from "./health.ts";
 import type { DispatchRuntime } from "./dispatch/runtime.ts";
 import type { ExceptionItem } from "./mainExceptions.ts";
-import { IdeaScheduler, type PoolAuthority } from "./dispatch/ideaScheduler.ts";
+import { IdeaScheduler, initializeDispatchBindings, type PoolAuthority } from "./dispatch/ideaScheduler.ts";
 import { ExecutionStore } from "./executionStore.ts";
 import { ideaOwners, type LocalPolicy } from "./ideaOwnership.ts";
 import { ideaMapRequests } from "./ideaMapRequests.ts";
@@ -35,10 +35,11 @@ type Dependencies = Pick<PoolAuthority,"machine"|"live"|"account"> & {
 // server constructs the host. The HTTP caller cannot choose any of its inputs.
 export function localIdeaService(io: Dependencies) {
   const { registry, runtime, profile, workstream: ws, phase } = io;
-  const owners = ideaOwners(registry.getDatabase(), profile);
   const enabled = (scope: string) => scope === ws && profile.enabledLocal(ws);
   if (!enabled(ws) || runtime.sharedPool || !io.machine.trim() ||
       (phase !== "active" && phase !== "draining")) throw Error("Invalid local service");
+  initializeDispatchBindings(registry);
+  const owners = ideaOwners(registry.getDatabase(), profile);
   const store = new ExecutionStore(io.path, { deliveryTarget: owners.target });
   let recovered = false;
   let closed = false;
