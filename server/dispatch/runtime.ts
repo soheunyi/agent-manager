@@ -63,6 +63,7 @@ import {
   startWorkerWithRetries,
   type DispatchExecutor,
   type DispatchRunResult,
+  type DispatchRunInput,
   type DrainResult,
   type HerdrTabOps,
   type SlotReservation,
@@ -991,6 +992,38 @@ export class DispatchRuntime {
       const diffStat = await this.workerDiff(agent);
       if (diffStat) target.lastDiffStat = diffStat;
     }
+  }
+
+  /** Trusted local scheduler only. Do not route a mounted pool or borrow a
+   * separate registry. Share the normal pool, defaults, cwd and reservations. */
+  async withLocalPool<T>(workstreamId: string, launch: (input: Omit<DispatchRunInput, "request" | "local">) => Promise<T>) {
+    if (this.sharedPool || this.deps.dispatchRegistry) throw new Error("Local dispatch requires an unmounted pool");
+    const snapshot = this.deps.getSnapshot();
+    const generated = snapshot.generatedAt;
+    if (!snapshot.workstreams?.some(ws => ws.id === workstreamId) ||
+        !["herdr","registry"].every(source => snapshot.health.some(h => h.source === source && h.ok)))
+      throw new Error("Local pool is not available");
+    const slots = await this.buildWorkstreamSlots(snapshot, workstreamId);
+    if (this.deps.getSnapshot() !== snapshot || this.deps.getSnapshot().generatedAt !== generated)
+      throw new Error("Local pool changed during slot preparation");
+    try {
+      return await launch({ workstreamId, slots, usage: snapshot.usage ?? [],
+        ...this.workstreamWorkspace(snapshot, workstreamId), cwd: this.workstreamCwd(snapshot, workstreamId),
+        now: this.now(), cap: this.deps.cap, warmWindowMs: this.deps.warmWindowMs });
+    } finally {
+      for (const r of this.coordinator.reservations(workstreamId)) this.releasePane(r.pane);
+    }
+  }
+
+  async verifyLocalInput(pane: string, observed: HerdrAgent) {
+    if (!this.deps.herdr.readWorkerScreen || !this.deps.herdr.readWorkerScreenAnsi)
+      throw new Error("Missing worker readiness evidence");
+    const agent = await this.readAgentOrReject(pane);
+    if (!agent?.interactive_ready || agent.launch_pending || agent.pane_id !== pane || agent.agent !== observed.agent ||
+        agent.agent_session?.value !== observed.agent_session?.value || agent.name !== observed.name ||
+        agent.state_change_seq !== observed.state_change_seq || agent.completion_seq !== observed.completion_seq)
+      throw new Error("Worker changed or not ready");
+    await this.verifyWorkerInput(pane, agent);
   }
 
   async dispatchFromAction(input: DispatchFromActionInput): Promise<DispatchActionOutput> {

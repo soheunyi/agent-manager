@@ -7,6 +7,8 @@ import { resolveLiveHerdrPaneSession } from "./routerActions.ts";
 
 export interface WorkerLifecycleIO {
   current(): Snapshot;
+  // Bind the attempt before any asynchronous capture can outlive its worker.
+  terminal?(s: Snapshot, ws: string, e: WorkerEvent): ((tail: string | null) => void) | undefined;
   list(): Promise<HerdrAgent[]>;
   read(pane: string): Promise<string>;
   dispatch(s: Snapshot, ws: string, events: WorkerEvent[], now: number, replies: Map<string, string>): Promise<unknown>;
@@ -38,6 +40,14 @@ export class WorkerLifecycle {
   private readonly pending = new Map<string, {
     at: number; session: string | null; pane: string; status: string; seq?: number | null; sent: boolean;
   }>();
+
+  /** Trusted restart evidence only. An ordinary pre-existing idle pane is
+   * silent. A recovered assignment still requires settled, verified capture. */
+  restored(id: string, wsId: string, pane: string) {
+    if (this.memo.has(id)) return;
+    this.memo.set(id, { status: "assigned", worked: true, told: true, since: 0, wsId,
+      label: null, idea: null, ref: pane });
+  }
 
   assigned(id: string): void {
     this.pending.delete(id);
@@ -161,17 +171,28 @@ export class WorkerLifecycle {
     for (const [id, events] of changes.events) {
       const ws = streams.find(w => w.id === id);
       if (!ws) continue;
+      const terminals = new Map<WorkerEvent, (tail: string | null) => void>();
       for (const event of events) {
         if (event.kind === "finished") {
           if (event.agentId) event.finishedAt = this.memo.get(event.agentId)?.since;
           this.replies.set(event, this.capture(s, event, beforeList).catch(() => null));
           void this.io.publish(ws.name, event).catch(err => this.io.error("review publication", err));
         }
+        if (event.kind !== "blocked" && this.io.terminal) {
+          try {
+            const capture = this.io.terminal(s, id, event);
+            if (capture) terminals.set(event, capture);
+          } catch (err) { this.io.error("assignment lookup", err); }
+        }
         if (event.kind === "blocked") {
           void this.io.blocked(s, ws, event).catch(err => this.io.error("approval alert", err));
         }
       }
       void this.repliesFor(events).then(tails => {
+        for (const [event, record] of terminals) {
+          try { record(tails.get(event) ?? null); }
+          catch (err) { this.io.error("result capture", err); }
+        }
         const byPane = new Map<string, string>();
         for (const [event, tail] of tails) byPane.set(event.ref, tail);
         return this.io.dispatch(s, id, events, now, byPane);

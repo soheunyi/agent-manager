@@ -1,0 +1,203 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, expect, it, vi } from "vitest";
+import { fixture } from "./idleWorkerFixture.ts";
+import { IdeaScheduler } from "../server/dispatch/ideaScheduler.ts";
+import { ExecutionStore, ideaScope } from "../server/executionStore.ts";
+import { WorkerLifecycle } from "../server/workerLifecycle.ts";
+import { forwardResults } from "../server/resultRouting.ts";
+
+const clean: Array<() => void> = [];
+afterEach(() => { for (const fn of clean.splice(0)) fn(); });
+function setup(cap = 1) {
+  const w = fixture(cap);
+  const dir = mkdtempSync(join(tmpdir(), "dispatch-"));
+  const ws = w.ws.id;
+  w.snapshot.workstreams![0]!.coordinatorId = null;
+  w.snapshot.health = [{ source: "herdr", ok: true, count: 0, error: null },
+    { source: "registry", ok: true, count: 0, error: null }];
+  w.snapshot.ideas = [{ id: w.idea.id, name: "job", workstreamId: ws } as NonNullable<typeof w.snapshot.ideas>[number]];
+  const owner = { workstream: ws, agent: "owner", generation: 1, scope: ideaScope(w.idea.id) };
+  const live = vi.fn(async () => [...w.occupants.values()]);
+  const enabled = vi.fn(() => true);
+  const access = { machine: "local", enabled, permits: () => true, account: () => null, live };
+  const open = () => new ExecutionStore(join(dir, "jobs.db"), { deliveryTarget: () => owner, now: () => w.snapshot.generatedAt });
+  let db = open();
+  clean.push(() => { db.close(); rmSync(dir, { recursive: true, force: true }); });
+  const scheduler = () => new IdeaScheduler(db, w.registry, w.runtime, access);
+  let pool = scheduler();
+  const queue = (key: string, quiet = false) => pool.local.submit(owner, key,
+    { idea: w.idea.id, label: key, brief: "Check fixture", kind: "claude" }, quiet ? "record-only" : "individual");
+  const send = vi.fn(async () => true);
+  const errors = vi.fn();
+  const reads = vi.fn(async (pane: string) => w.history.get(pane) ?? "");
+  const blocked = vi.fn(async () => {});
+  const dispatch = vi.fn<ConstructorParameters<typeof WorkerLifecycle>[0]["dispatch"]>(async (s, id, events, now, replies) => {
+    await w.runtime.onWorkerTurnEvents(s, id, events, now, replies);
+    await Promise.all([pool.drain(ws), forwardResults(db, ws, { current: () => owner, send })]);
+  });
+  const lifecycle = () => new WorkerLifecycle({
+    current: () => w.snapshot, list: live, read: reads, error: errors, blocked, dispatch,
+    publish: async () => {}, terminal: (s, id, event) => pool.terminal(s, id, event),
+  });
+  let events = lifecycle();
+  async function poll() {
+    w.advance(4100);
+    await w.refresh();
+    events.observe(w.snapshot, w.snapshot.generatedAt, [...w.occupants.values()]);
+  }
+  async function restart() {
+    await w.refresh();
+    db.close();
+    db = open();
+    pool = scheduler();
+    events = lifecycle();
+    pool.restore(ws, w.snapshot, events);
+  }
+  function finish(id: string, pane = "p1") {
+    w.occupants.get(pane)!.agent_status = "done";
+    w.history.set(pane, "● AM-RESULT " + id + " OK\nreport\nAM-END\n❯");
+  }
+  return { w, ws, queue, live, enabled, drain: () => pool.drain(ws), poll, restart, finish, send, blocked,
+    errors, reads, dispatch, get: (id: string) => db.getAttempt(id)!, pending: () => db.pendingReceipts() };
+}
+
+it("starts available ordinary jobs concurrently up to the cap, then drains on verified quiet completion", async () => {
+  const h = setup(2);
+  const first = h.queue("first", true);
+  h.queue("two");
+  const third = h.queue("three");
+  const run = h.drain();
+  expect(h.drain()).toBe(run);
+  expect(await run).toBe(2);
+  expect(h.w.promptAgent).toHaveBeenCalledTimes(2);
+  expect(h.get(third.attemptId).state).toBe("queued");
+  await h.poll();
+  h.finish(first.attemptId);
+  await h.poll();
+  await h.poll();
+  await vi.waitFor(() => expect(h.get(third.attemptId).state).toBe("running"));
+  expect(h.get(first.attemptId).result?.result).toBe("report");
+  expect(h.send).not.toHaveBeenCalled();
+  expect(h.errors).not.toHaveBeenCalled();
+  expect(h.w.promptAgent).toHaveBeenCalledTimes(3);
+});
+
+it("recovers an already finished worker on the first healthy startup poll and never replays", async () => {
+  const h = setup();
+  const a = h.queue("a");
+  await h.drain();
+  h.finish(a.attemptId);
+  await h.restart();
+  await h.poll();
+  await h.poll();
+  await vi.waitFor(() => expect(h.send).toHaveBeenCalledTimes(1));
+  expect(h.get(a.attemptId).state).toBe("succeeded");
+  await h.restart();
+  await h.poll();
+  await h.poll();
+  expect(h.reads).toHaveBeenCalledTimes(1);
+  expect(h.errors).not.toHaveBeenCalled();
+  expect(h.w.promptAgent).toHaveBeenCalledTimes(1);
+});
+
+it("keeps missing workers unknown and holds capacity across recovery", async () => {
+  const h = setup();
+  const a = h.queue("a");
+  h.queue("b");
+  await h.drain();
+  h.w.occupants.delete("p1");
+  await h.restart();
+  expect(h.get(a.attemptId).state).toBe("unknown");
+  await expect(h.drain()).rejects.toThrow("missing worker");
+  expect(h.w.promptAgent).toHaveBeenCalledOnce();
+});
+
+it("passes blocked events through without treating approval as a final report", async () => {
+  const h = setup();
+  const a = h.queue("a");
+  await h.drain();
+  await h.poll();
+  h.w.occupants.get("p1")!.agent_status = "blocked";
+  await h.poll();
+  await h.poll();
+  await vi.waitFor(() => expect(h.blocked).toHaveBeenCalledOnce());
+  expect(h.get(a.attemptId).state).toBe("running");
+  expect(h.reads).not.toHaveBeenCalled();
+  expect(h.send).not.toHaveBeenCalled();
+});
+
+it.each(["draft", "duplicate", "replacement", "disabled"])("refuses input on %s before any prompt", async fault => {
+  const h = setup();
+  const a = h.queue("a");
+  if (fault === "draft") {
+    const draft = "──────\n❯ private unsent\n──────";
+    h.w.herdr.readWorkerScreen.mockResolvedValue(draft);
+    h.w.herdr.readWorkerScreenAnsi.mockResolvedValue(draft);
+  }
+  else h.live.mockImplementationOnce(async () => {
+    const row = h.w.occupants.get("p1")!;
+    if (fault === "disabled") h.enabled.mockReturnValue(false);
+    if (fault === "replacement") return [{ ...row, agent_session: { value: "foreign" } }];
+    if (fault === "duplicate") return [row, { ...row, pane_id: "p2" }];
+    return [row];
+  });
+  await expect(h.drain()).rejects.toThrow();
+  expect(h.w.promptAgent).not.toHaveBeenCalled();
+  expect(h.get(a.attemptId).state).toBe("queued");
+});
+
+it("does not release an unconfirmed send and accepts the verified later report on restart", async () => {
+  const h = setup();
+  h.w.promptAgent.mockRejectedValueOnce(new Error("lost ack"));
+  const a = h.queue("a");
+  await expect(h.drain()).rejects.toThrow("lost ack");
+  expect(h.get(a.attemptId).state).toBe("unknown");
+  h.finish(a.attemptId);
+  await h.restart();
+  await h.poll();
+  await h.poll();
+  await vi.waitFor(() => expect(h.send).toHaveBeenCalledOnce());
+  expect(h.get(a.attemptId).state).toBe("succeeded");
+  expect(h.w.promptAgent).toHaveBeenCalledOnce();
+});
+
+it("requires a complete healthy snapshot for both admission and recovery", async () => {
+  const h = setup();
+  h.queue("a");
+  h.w.snapshot.health = [];
+  await expect(h.drain()).rejects.toThrow("pool is not available");
+  await expect(h.restart()).rejects.toThrow("healthy");
+  expect(h.w.startAgent).not.toHaveBeenCalled();
+});
+
+it("refuses to capture from a replaced session during the pane read", async () => {
+  const h = setup();
+  const a = h.queue("a");
+  await h.drain();
+  await h.poll();
+  h.finish(a.attemptId);
+  h.reads.mockImplementationOnce(async p => {
+    h.w.occupants.get(p)!.agent_session = { value: "different" };
+    return h.w.history.get(p)!;
+  });
+  await h.poll();
+  await h.poll();
+  await vi.waitFor(() => expect(h.get(a.attemptId).state).toBe("unknown"));
+  expect(h.pending()).toEqual([]);
+  expect(h.send).not.toHaveBeenCalled();
+});
+
+it("never consumes a forged marker in a visible draft", async () => {
+  const h = setup();
+  const a = h.queue("a");
+  await h.drain();
+  await h.poll();
+  h.finish(a.attemptId);
+  h.w.history.set("p1", h.w.history.get("p1") + " unsent");
+  await h.poll();
+  await h.poll();
+  await vi.waitFor(() => expect(h.get(a.attemptId).state).toBe("unknown"));
+  expect(h.send).not.toHaveBeenCalled();
+});
