@@ -5,9 +5,9 @@
 // result of an attempt. The first result is final. It is written in the same
 // transaction as one pending outbox receipt for that result.
 //
-// Not in this file: owner or worker claims, receipt delivery, delivery claims
-// and their recovery, conflict records or their resolution, and any wiring to
-// the server. The store never calls a service.
+// Delivery claims are separate from immutable outbox contents. Only a new,
+// committed claim permits an external send. The store never calls a service.
+// The caller authenticates operator decisions and supplies current bindings.
 //
 // Single-writer assumption: one process owns the file. The constructor runs
 // recover(), which treats every "starting" attempt as left over from a crash.
@@ -37,16 +37,28 @@ export interface Attempt {
   reason: string | null; worker: WorkerRef | null; result: AttemptResult | null;
   createdAt: number; updatedAt: number;
 }
-// Created only together with the first result. Delivery is out of scope, so
-// every receipt in this version stays pending.
+// Created only together with the first result. Public state is derived from
+// the active delivery claim. The v1 outbox row itself never changes.
 export interface Receipt {
   seq: number; receiptId: string; workstream: string; scope: string; taskId: string; attemptId: string;
-  kind: "attempt-result"; state: "pending";
+  kind: "attempt-result"; state: "pending" | "claimed" | "unknown" | "delivered";
   payload: { status: ResultStatus; digest: string; result: Json };
   createdAt: number;
 }
 
+export interface DeliveryTarget {
+  workstream: string; scope: string; agent: string; generation: number;
+}
+export interface DeliveryClaim {
+  claimId: number; receiptId: string; target: DeliveryTarget; claimedAt: number;
+  state: "claimed" | "unknown" | "delivered" | "absent";
+  updatedAt: number; evidence: string | null; resolutionEvidence: string | null;
+}
+
 export interface ExecutionStoreOptions {
+  // Trusted, synchronous lookup of the currently linked owner. Missing or
+  // ambiguous bindings must return null. No caller-provided actor strings.
+  deliveryTarget?: (workstream: string, scope: string) => DeliveryTarget | null;
   now?: () => number;
   // Fault injection for tests: runs inside a transaction just before COMMIT.
   hooks?: { beforeCommit?: (operation: string) => void };
@@ -114,6 +126,7 @@ const sameWorker = (a: WorkerRef, b: WorkerRef) => a.worker === b.worker && a.se
 export class ExecutionStore {
   private readonly db: DatabaseSync;
   private readonly now: () => number;
+  private readonly deliveryTarget: ExecutionStoreOptions["deliveryTarget"];
   private readonly hooks: NonNullable<ExecutionStoreOptions["hooks"]>;
   // Attempts that crash recovery moved to unknown when this store opened.
   readonly recovered: string[];
@@ -121,6 +134,7 @@ export class ExecutionStore {
   constructor(path: string, options: ExecutionStoreOptions = {}) {
     this.now = options.now ?? Date.now;
     this.hooks = options.hooks ?? {};
+    this.deliveryTarget = options.deliveryTarget;
     if (path !== ":memory:") privateFile(path);
     this.db = new DatabaseSync(path);
     // Any failure after the open closes the handle before it reaches the caller.
@@ -129,8 +143,14 @@ export class ExecutionStore {
       // Check the version before WAL is enabled, so a rejected file is not changed.
       const version = Number(q(this.db.prepare("PRAGMA user_version").get())?.user_version ?? 0);
       if (!Number.isInteger(version) || version < 0 || version > SCHEMA_VERSION) throw new Error("Unsupported execution store version");
+      // Do not install a delivery extension into an unrelated v1 database.
+      if (version === 1) this.db.prepare(`SELECT t.task_id, a.attempt_id, r.digest, o.receipt_id
+        FROM tasks t JOIN attempts a USING(task_id) JOIN results r USING(attempt_id)
+        JOIN outbox o USING(attempt_id) LIMIT 0`).all();
       this.db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;");
       if (version === 0) this.tx("createSchema", () => this.db.exec(SCHEMA));
+      // Additive v1 extension. The original reader never sends receipts.
+      this.tx("deliverySchema", () => this.db.exec(DELIVERY_SCHEMA));
       this.recovered = this.recover();
     } catch (error) {
       try { this.db.close(); } catch { /* keep the original error */ }
@@ -270,6 +290,8 @@ export class ExecutionStore {
     return this.tx("recover", () => {
       const ids = this.db.prepare("SELECT attempt_id FROM attempts WHERE state='starting' ORDER BY attempt_id").all().map(r => String(q(r)!.attempt_id));
       this.db.prepare("UPDATE attempts SET state='unknown', reason='crash-recovery', updated_at=? WHERE state='starting'").run(this.now());
+      this.db.prepare("UPDATE delivery_claims SET state='unknown', updated_at=?, evidence='crash-recovery' WHERE state='claimed'")
+        .run(this.now());
       return ids;
     });
   }
@@ -316,11 +338,89 @@ export class ExecutionStore {
     });
   }
 
-  // ----- receipts (read only) ---------------------------------------------
+  // ----- delivery ---------------------------------------------------------
+
+  // The transaction returns before the caller can send anything. Receipt IDs
+  // are stable across retries. A claim ID is unique to one send opportunity.
+  claimReceipt(receiptId: string, target: DeliveryTarget):
+    | { kind: "claimed"; claim: DeliveryClaim; receipt: Receipt }
+    | { kind: "unavailable" } {
+    const id = text(receiptId, "receiptId");
+    const { workstream, scope, agent, generation } = target;
+    text(workstream, "workstream");
+    scopeOf(scope);
+    if (!text(agent, "agent").trim() || !Number.isSafeInteger(generation) || generation < 1)
+      throw new TypeError("invalid delivery target");
+    return this.tx("claimReceipt", () => {
+      const receipt = this.receiptRow(id);
+      if (!receipt || receipt.state !== "pending" || receipt.workstream !== workstream || receipt.scope !== scope)
+        return { kind: "unavailable" };
+      const current = this.deliveryTarget?.(workstream, scope);
+      if (!current || current.agent !== agent || current.generation !== generation ||
+          current.workstream !== workstream || current.scope !== scope) return { kind: "unavailable" };
+      const at = this.now();
+      const insert = this.db.prepare(`INSERT INTO delivery_claims
+        (receipt_id,agent,generation,state,claimed_at,updated_at) VALUES(?,?,?,'claimed',?,?)`)
+        .run(id, agent, generation, at, at);
+      const claim = this.claimRow(id, Number(insert.lastInsertRowid))!;
+      return { kind: "claimed", claim, receipt: { ...receipt, state: "claimed" } };
+    });
+  }
+
+  // A lost acknowledgment and a known failure both require reconciliation.
+  // Never turn an exception, timeout or unrecognized reply into a retry.
+  finishDelivery(receiptId: string, claimId: number, outcome: "delivered" | "unknown", evidence: string) {
+    if (outcome !== "delivered" && outcome !== "unknown") throw new TypeError("invalid delivery outcome");
+    return this.transitionDelivery(receiptId, claimId, "claimed", outcome, evidence);
+  }
+
+  // Internal operator boundary. The caller has verified evidence of receipt
+  // or definitive absence, including that no send can still complete.
+  resolveDelivery(receiptId: string, claimId: number, resolution: "delivered" | "absent", evidence: string) {
+    if (resolution !== "delivered" && resolution !== "absent") throw new TypeError("invalid delivery resolution");
+    return this.transitionDelivery(receiptId, claimId, "unknown", resolution, evidence);
+  }
+
+  private transitionDelivery(receiptId: string, claimId: number, from: "claimed" | "unknown",
+                             to: "delivered" | "unknown" | "absent", evidence: string): DeliveryClaim | null {
+    text(receiptId, "receiptId");
+    if (!Number.isSafeInteger(claimId) || claimId < 1 || !text(evidence, "evidence").trim())
+      throw new TypeError("invalid delivery evidence");
+    return this.tx(from === "claimed" ? "finishDelivery" : "resolveDelivery", () => {
+      const column = from === "claimed" ? "evidence" : "resolution_evidence";
+      const updated = this.db.prepare(`UPDATE delivery_claims SET state=?, ${column}=?, updated_at=?
+        WHERE receipt_id=? AND claim_id=? AND state=?`).run(to, evidence, this.now(), receiptId, claimId, from);
+      return updated.changes ? this.claimRow(receiptId, claimId) : null;
+    });
+  }
+
+  deliveryHistory(receiptId: string): DeliveryClaim[] {
+    return this.db.prepare("SELECT claim_id FROM delivery_claims WHERE receipt_id=? ORDER BY claim_id")
+      .all(text(receiptId, "receiptId")).map(r => this.claimRow(receiptId, Number(r.claim_id))!);
+  }
+
+  unknownDeliveries(): DeliveryClaim[] {
+    return this.db.prepare("SELECT receipt_id,claim_id FROM delivery_claims WHERE state='unknown' ORDER BY claim_id")
+      .all().map(r => this.claimRow(String(r.receipt_id), Number(r.claim_id))!);
+  }
+
+  private claimRow(receiptId: string, claimId: number): DeliveryClaim | null {
+    const r = this.db.prepare(`SELECT c.*, o.workstream, o.scope FROM delivery_claims c
+      JOIN outbox o ON c.receipt_id=o.receipt_id WHERE c.receipt_id=? AND c.claim_id=?`).get(receiptId, claimId);
+    if (!r) return null;
+    return {
+      receiptId, claimId, state: r.state as DeliveryClaim["state"],
+      target: { workstream: String(r.workstream), scope: String(r.scope), agent: String(r.agent), generation: Number(r.generation) },
+      claimedAt: Number(r.claimed_at), updatedAt: Number(r.updated_at),
+      evidence: r.evidence === null ? null : String(r.evidence),
+      resolutionEvidence: r.resolution_evidence === null ? null : String(r.resolution_evidence),
+    };
+  }
 
   pendingReceipts(limit = 100): Receipt[] {
     if (!Number.isInteger(limit) || limit < 1) throw new RangeError("limit must be a positive integer");
-    return this.db.prepare("SELECT receipt_id FROM outbox WHERE state='pending' ORDER BY seq LIMIT ?").all(limit)
+    return this.db.prepare(`SELECT receipt_id FROM outbox o WHERE NOT EXISTS
+      (SELECT 1 FROM delivery_claims c WHERE c.receipt_id=o.receipt_id AND c.state!='absent') ORDER BY seq LIMIT ?`).all(limit)
       .map(r => this.receiptRow(String(q(r)!.receipt_id))!);
   }
   receipts(taskId: string): Receipt[] {
@@ -366,11 +466,12 @@ export class ExecutionStore {
     };
   }
   private receiptRow(receiptId: string): Receipt | null {
-    const r = q(this.db.prepare("SELECT * FROM outbox WHERE receipt_id=?").get(receiptId));
+    const r = q(this.db.prepare(`SELECT o.*, COALESCE(c.state, o.state) AS delivery_state FROM outbox o
+      LEFT JOIN delivery_claims c ON c.receipt_id=o.receipt_id AND c.state!='absent' WHERE o.receipt_id=?`).get(receiptId));
     if (!r) return null;
     return {
       seq: Number(r.seq), receiptId: String(r.receipt_id), workstream: String(r.workstream), scope: String(r.scope),
-      taskId: String(r.task_id), attemptId: String(r.attempt_id), kind: "attempt-result", state: "pending",
+      taskId: String(r.task_id), attemptId: String(r.attempt_id), kind: "attempt-result", state: r.delivery_state as Receipt["state"],
       payload: JSON.parse(String(r.payload)) as Receipt["payload"], createdAt: Number(r.created_at),
     };
   }
@@ -419,4 +520,18 @@ CREATE TABLE outbox(
   payload TEXT NOT NULL, created_at INTEGER NOT NULL
 );
 PRAGMA user_version=${SCHEMA_VERSION};
+`;
+
+
+// Keep settled claims as evidence. A verified absence is the only state
+// that permits a new claim for this same immutable outbox receipt.
+const DELIVERY_SCHEMA = `
+CREATE TABLE IF NOT EXISTS delivery_claims(
+  claim_id INTEGER PRIMARY KEY AUTOINCREMENT,
+  receipt_id TEXT NOT NULL REFERENCES outbox(receipt_id),
+  agent TEXT NOT NULL, generation INTEGER NOT NULL CHECK(generation>0),
+  state TEXT NOT NULL CHECK(state IN ('claimed','unknown','delivered','absent')),
+  claimed_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, evidence TEXT, resolution_evidence TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS delivery_active ON delivery_claims(receipt_id) WHERE state!='absent';
 `;
