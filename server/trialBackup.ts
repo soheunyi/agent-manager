@@ -1,0 +1,65 @@
+// Called only while the operator owns the stopped profile. Capture committed
+// SQLite pages, including WAL content. Never copy files over a live profile.
+import { createHash } from "node:crypto";
+import { closeSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import type { LocalMode } from "./registryWriter.ts";
+import { trialStore } from "./localTrial.ts";
+import { PR_REVIEW_WORKSTREAM } from "./health.ts";
+
+function durable(path:string, digest=false) {
+  const fd=openSync(path,"r");
+  try {
+    fsyncSync(fd);
+    if (!digest) return;
+    const hash=createHash("sha256");
+    const block=Buffer.alloc(65536);
+    let n;
+    while ((n=readSync(fd,block))>0) hash.update(block.subarray(0,n));
+    return hash.digest("hex");
+  } finally { closeSync(fd); }
+}
+
+function capture(source:string, dest:string) {
+  const st=lstatSync(source);
+  if (!st.isFile() || st.nlink!==1 || st.uid!==process.getuid?.() || !st.size)
+    throw Error("Unverified trial backup source");
+  const db=new DatabaseSync(source,{readOnly:true});
+  try {
+    db.exec("PRAGMA trusted_schema=OFF");
+    db.prepare("VACUUM INTO ?").run(dest);
+  } finally { db.close(); }
+  const image=new DatabaseSync(dest);
+  try {
+    image.exec("PRAGMA trusted_schema=OFF");
+    if (image.prepare("PRAGMA journal_mode=DELETE").get()?.journal_mode!=="delete" ||
+        image.prepare("PRAGMA quick_check").get()?.quick_check!=="ok") throw Error("Invalid backup");
+  } finally { image.close(); }
+  return durable(dest,true);
+}
+
+export function trialBackup(m:Readonly<LocalMode>, project:string, operation:"activate"|"rollback") {
+  const root=join(homedir(),".config","agent-manager");
+  const parent=join(root,"writer","backups");
+  if (!lstatSync(parent,{throwIfNoEntry:false})) mkdirSync(parent,{mode:0o700});
+  const st=lstatSync(parent);
+  if (!st.isDirectory() || st.uid!==process.getuid?.() || st.mode & 0o077) throw Error("Unsafe backup path");
+  const dir=mkdtempSync(join(parent,m.instance+"-"+operation+"-"));
+  const sources=[join(root,"registry.db"),join(root,"writer","authority.db")];
+  if (project===PR_REVIEW_WORKSTREAM) sources.push(join(root,"reviews","pr-review.db"));
+  const store=trialStore(m.instance);
+  if (lstatSync(store,{throwIfNoEntry:false})) sources.push(store);
+  const files=sources.map(path=>{
+    const name=path.slice(path.lastIndexOf("/")+1);
+    return {name,sha256:capture(path,join(dir,name))};
+  });
+  const manifest=join(dir,"manifest.json");
+  writeFileSync(manifest,JSON.stringify({instance:m.instance,workstream:m.workstream,generation:m.generation,
+    operation,files}),{flag:"wx",mode:0o600});
+  durable(manifest);
+  durable(dir);
+  durable(parent);
+  return dir;
+}

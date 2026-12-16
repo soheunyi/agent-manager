@@ -7,6 +7,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { changeLocalMode, type ModeTarget, type LocalMode } from "./registryWriter.ts";
 import { trialStore, trialStoreIdentity } from "./localTrial.ts";
+import { trialBackup } from "./trialBackup.ts";
 import { trialReview } from "./trialReview.ts";
 import { ExecutionStore } from "./executionStore.ts";
 import { initializeMainExceptions } from "./mainExceptions.ts";
@@ -71,6 +72,7 @@ export function trialOperator(reconciled:Reconcile) {
       return changeLocalMode({op:"activate",expected},mode=>{
         requireState(owners.length && reconciled(mode,"activate")===true);
         return withRegistry(mode,(db,project)=>{
+          trialBackup(mode,project,"activate");
           tables(db);
           const file = trialStore(mode.instance);
           const receipt = db.prepare("SELECT * FROM local_trial WHERE instance=?").get(mode.instance);
@@ -122,6 +124,7 @@ export function trialOperator(reconciled:Reconcile) {
       return changeLocalMode({op:"rollback",expected},mode=>{
         requireState(reconciled(mode,"rollback")===true);
         return withRegistry(mode,(db,project)=>{
+          trialBackup(mode,project,"rollback");
           const receipt=installed(db,"local_trial") && db.prepare("SELECT * FROM local_trial WHERE instance=?")
             .get(mode.instance);
           if (receipt) {

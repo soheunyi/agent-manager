@@ -3,7 +3,7 @@ import { fixture } from "./idleWorkerFixture.ts";
 import { localTrial, trialStore, trialStoreIdentity } from "../server/localTrial.ts";
 import { ExecutionStore } from "../server/executionStore.ts";
 import { ideaAction, sendIdeaToCoordinator, whoAmI } from "../server/actions.ts";
-import { mkdtempSync, mkdirSync, rmSync, copyFileSync, renameSync } from "node:fs";
+import { readdirSync, readFileSync, mkdtempSync, mkdirSync, rmSync, copyFileSync, renameSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -155,7 +155,7 @@ it("starts the actual trial server and sends one authenticated Idea job to an is
   const h=active();
   h.reservation.db.close();
   const socket=join(home,"test.sock");
-  const raw=JSON.stringify({op:"dispatch",key:"one",brief:"Check fixture",label:"demo",kind:"claude",completion:"record-only"});
+  const raw=JSON.stringify({op:"dispatch",key:"one",brief:"Check fixture",label:"demo",kind:"claude",completion:"individual"});
   let marker="";
   const proxy=new WebSocketServer({host:"127.0.0.1",port:0});
   await once(proxy,"listening");
@@ -179,6 +179,7 @@ it("starts the actual trial server and sends one authenticated Idea job to an is
   writeFileSync(join(home,".config/agent-manager/token"),"fixture".repeat(6),{mode:0o600});
   const panes=[{pane_id:"p",workspace_id:"w",tab_id:"c",agent:"claude",name:"coord",focused:false,
     agent_session:{value:"original"},interactive_ready:true,agent_status:"idle"}];
+  let tail=emptyBox;
   const prompts:string[]=[];
   const transport=createServer(conn=>{
     conn.on("error",()=>{});
@@ -195,7 +196,7 @@ it("starts the actual trial server and sends one authenticated Idea job to an is
         if(method==="pane.list")result={panes:[...panes,...(panes.length===1?[{pane_id:"worker",tab_id:"workers",agent:null}]:[])]};
         if(method==="agent.list")result={agents:panes};
         if(method==="agent.get")result={agent:panes.find(a=>a.pane_id===p.target)};
-        if(method==="agent.read")result={text:emptyBox};
+        if(method==="agent.read")result={text:tail};
         if(method==="agent.start")panes.push({...panes[0]!,pane_id:p.pane_id,tab_id:"workers",name:p.name,
           agent:p.kind,agent_session:{value:"worker-fixture"}});
         if(method==="agent.prompt")prompts.push(p.target+" "+p.text);
@@ -205,12 +206,23 @@ it("starts the actual trial server and sends one authenticated Idea job to an is
   });
   transport.listen(socket);
   await once(transport,"listening");
+  let output="";
+  function startServer(){
   const child=spawn(process.execPath,["server/main.ts"],{env:{HOME:home,PATH:home,AM_PORT:"0",AM_HERDR_SOCKET:socket},
     stdio:["ignore","pipe","pipe"]});
   const exit=once(child,"exit");
-  let output="";
   child.stdout.on("data",data=>{output+=data;});
   child.stderr.on("data",data=>{output+=data;});
+  return {child,exit};
+  }
+  let running=startServer();
+  async function restart(){
+    running.child.kill("SIGKILL");
+    await running.exit;
+    output="";
+    running=startServer();
+    await vi.waitFor(()=>expect(output).toContain("agent-manager on "),{timeout:5000});
+  }
   try {
     await vi.waitFor(()=>expect(output).toContain("agent-manager on "),{timeout:5000});
     const base=/agent-manager on (http:\/\/127\.0\.0\.1:\d+)/.exec(output)![1];
@@ -222,11 +234,52 @@ it("starts the actual trial server and sends one authenticated Idea job to an is
     expect(prompts[0]).toMatch(/^worker .*Check fixture/s);
     expect(prompts[0]).toContain("AM-RESULT att_");
     await vi.waitFor(()=>expect(receipts).toHaveLength(1));
+    const id=prompts[0]!.match(/att_[a-f0-9]{32}/)![0];
+    await vi.waitFor(()=>{
+      const store=new DatabaseSync(h.path,{readOnly:true});
+      try {expect(store.prepare("SELECT state FROM attempts WHERE attempt_id=?").get(id)?.state).toBe("running");}
+      finally {store.close();}
+    });
+    panes[1]!.agent_status="done";
+    tail="⏺ AM-RESULT "+id+" OK\n  fixture complete\n  AM-END\n❯";
+    await restart();
+    await vi.waitFor(()=>expect(receipts).toHaveLength(2),{timeout:12000});
+    expect(receipts[1]).toContain("fixture complete");
+    expect(receipts[1]).toContain(id);
+    await vi.waitFor(()=>{
+      const store=new DatabaseSync(h.path,{readOnly:true});
+      try {expect(store.prepare("SELECT state FROM delivery_claims").get()?.state).toBe("delivered");}
+      finally {store.close();}
+    });
+    await restart();
+    expect(prompts).toHaveLength(1);
+    expect(receipts).toHaveLength(2);
   } catch(e){console.error(output.replace(/token=\w+/g,"redacted").slice(-500),receipts);throw e;}
   finally {
-    child.kill();await exit;
+    running.child.kill();await running.exit;
     transport.close();
     for(const client of proxy.clients) client.terminate();
     proxy.close();
   }
-},16000);
+},30000);
+it("preserves both the pre-activation registry and the final execution database",()=>{
+  const h=active();
+  const m=h.reservation.mode!;
+  h.reservation.db.close();
+  h.operator.rollback(h.operator.drain(m));
+  const parent=join(home,".config/agent-manager/writer/backups");
+  const images=readdirSync(parent);
+  expect(images).toHaveLength(2);
+  for(const name of images){
+    const root=join(parent,name);
+    const {files,operation}=JSON.parse(readFileSync(join(root,"manifest.json"),"utf8"));
+    expect(files.map((f:{name:string})=>f.name)).toEqual(["registry.db","authority.db",
+      ...(operation==="rollback"?["local-"+m.instance+".db"]:[])]);
+    const db=new DatabaseSync(join(root,"registry.db"),{readOnly:true});
+    try {
+      expect(db.prepare("SELECT coordinator_id FROM workstreams WHERE id=?").get(h.owner.workstream)?.coordinator_id)
+        .toBe(h.coordinator);
+      expect(!!db.prepare("SELECT 1 FROM sqlite_master WHERE name='local_trial'").get()).toBe(operation==="rollback");
+    } finally {db.close();}
+  }
+});
