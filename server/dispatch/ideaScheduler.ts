@@ -1,3 +1,9 @@
+import { homedir } from "node:os";
+import { accountHome } from "../codexWorkerAccounts/accounts.ts";
+import { loadCodexReport } from "../codexWorkerAccounts/probe.ts";
+import { readCodexReport } from "./codexReport.ts";
+import { loadAgyReport } from "./agySession.ts";
+import { readAgyReport } from "./agyReport.ts";
 import type { FreshQuota, ResumeSecondary } from "../codexWorkerAccounts/fresh.ts";
 import type { Snapshot, AgentView } from "../../shared/types.ts";
 import type { WorkerEvent } from "../health.ts";
@@ -8,11 +14,13 @@ import type { Registry } from "../registry.ts";
 import { livePaneOf } from "../snapshot.ts";
 import type { WorkerLifecycle } from "../workerLifecycle.ts";
 import type { ExecutionStore, DeliveryTarget, Placement, Attempt } from "../executionStore.ts";
-import { DispatchError, normalizeWorkerKind, slotIdentity } from "./decide.ts";
+import { DispatchError, isSlotAvailable, normalizeWorkerKind, slotIdentity, type DispatchSlot } from "./decide.ts";
 import type { DispatchRuntime } from "./runtime.ts";
 import { LocalExecution, withoutCodex } from "./localExecution.ts";
 
 export interface PoolAuthority {
+  retireCompleted?: boolean;
+  reviewed?(agent: string, label: string): boolean;
   machine: string;
   codex?: "fresh" | "off";
   resume?: ResumeSecondary;
@@ -105,7 +113,26 @@ export class IdeaScheduler {
   }
 
   private async resumeClosed(owner: DeliveryTarget, prior: string, cwd: string) {
-    const w = this.store.getAttempt(prior)?.worker;
+    const attempt = this.store.getAttempt(prior);
+    const w = attempt?.worker;
+    // A completed worker can disappear between health polls without a
+    // stopped event. Reconcile only the exact finished generation, under
+    // the workstream lock, before the usual closed-session checks.
+    if (w?.assignment?.accountKey === "second" && attempt?.result && this.policy.resume) {
+      const live = await this.policy.live();
+      const pin = w.assignment;
+      const row = this.registry.get(w.worker);
+      const dispatch = this.registry.dispatchedWorkers(owner.workstream).find(d=>d.agent_id===w.worker);
+      if (dispatch && this.policy.permits(owner) && pin.machine===this.policy.machine &&
+          row?.ended_at && row.ended_at>=dispatch.last_task_at && row.pane_id===pin.pane &&
+          row.agent_session===w.session && !row.session_unknown && this.account(w.worker,w.session)==="second" &&
+          this.store.latestAssignment(w.worker)?.attemptId===prior &&
+          !live.some(r=>r.pane_id===pin.pane || r.agent_session?.value===w.session) &&
+          !this.runtime.coordinator.reservations().some(r=>r.agentId===w.worker || r.sessionId===w.session) &&
+          this.registry.getDatabase().prepare("SELECT 1 FROM local_dispatch_binding WHERE agent=? AND attempt=? AND generation=?")
+            .get(w.worker,prior,pin.generation))
+        this.registry.closeDispatched(w.worker,row.ended_at);
+    }
     if (!w || !this.policy.resume || !this.secondarySource(owner, prior, w.worker, w.session, true))
       throw Error("Secondary worker not verified closed");
     const launch = await this.policy.resume(w.session, cwd);
@@ -178,7 +205,39 @@ export class IdeaScheduler {
         return { ...s, sessionId: null };
       return kind === "codex" ? { ...s, accountKey: this.policy.account(s.agentId,s.sessionId) } : s;
     });
-    return { ...input, slots };
+    if (!this.policy.retireCompleted) return { ...input, slots };
+    return { ...input, slots, retireIdle: (rows: DispatchSlot[], excluded: ReadonlySet<string>, check: () => void) =>
+      this.retireIdle(ws, rows, excluded, check) };
+  }
+
+  private async retireIdle(ws: string, slots: DispatchSlot[], excluded: ReadonlySet<string>, check: () => void) {
+    const rows = this.registry.dispatchedWorkers(ws);
+    const eligible = (s: DispatchSlot) => {
+      const id = s.agentId;
+      // A Codex title or daemon session alone cannot authorize /exit.
+      if (s.kind === "codex" || slotIdentity(s).kind === "codex") return false;
+      if (!id || !s.sessionId || !isSlotAvailable(s) || excluded.has(s.pane) || s.accountKey === "second" ||
+          this.registry.inbox(id).length ||
+          this.runtime.coordinator.reservations(ws).some(r => r.pane === s.pane || r.agentId === id)) return false;
+      const row = rows.find(r => r.agent_id === id && r.closed_at == null);
+      if (!row || !this.registry.dispatchedWorkers(ws).some(r => r.agent_id === id && r.closed_at == null &&
+          r.last_task_at === row.last_task_at && r.label === row.label)) return false;
+      const last = this.store.latestAssignment(id);
+      if (!last) return row.label && this.policy.reviewed?.(id, row.label);
+      const pin = last.worker?.assignment;
+      if (!pin || pin.pane !== s.pane || last.worker?.session !== s.sessionId ||
+          !["succeeded","failed"].includes(last.state) || !last.result ||
+          !this.registry.getDatabase().prepare("SELECT 1 FROM local_dispatch_binding WHERE agent=? AND attempt=? AND generation=?")
+            .get(id,last.attemptId,pin.generation)) return false;
+      return !this.store.openAttempts(ws).some(a => a.state === "queued" &&
+        this.local.queued(ws,a.attemptId)?.previous?.worker.worker === id);
+    };
+    const pick = [...slots].sort((a,b) => (a.idleSince ?? Infinity) - (b.idleSince ?? Infinity)).find(eligible);
+    if (!pick) return;
+    await this.runtime.retireIdle(pick, () => {
+      check();
+      if (!this.policy.enabled(ws) || !eligible(pick)) throw new DispatchError(409,"local_deferred","Worker changed");
+    });
   }
 
   drain(ws: string): Promise<number> {
@@ -250,13 +309,27 @@ export class IdeaScheduler {
     const worker = a.worker;
     const verified = e.kind === "finished" && this.match(ws, a, s.agents);
     const pin = worker.assignment!;
+    let native: ReturnType<typeof readAgyReport> = null;
     return {
+      inspect: async (tail: string) => {
+        if (verified && pin.provider==="codex" && pin.accountKey && !readCodexReport("codex",a.attemptId,tail)) {
+          const cwd=this.runtime.workstreamCwd(s,ws);
+          if (cwd) native=await loadCodexReport(accountHome(homedir(),pin.accountKey),cwd,worker.session,a.attemptId).catch(()=>null);
+          return;
+        }
+        if (!verified || pin.provider !== "agy" || readAgyReport("agy",a.attemptId,tail)) return;
+        const cwd = this.runtime.workstreamCwd(s,ws);
+        if (cwd) native = await loadAgyReport(cwd,worker.session,a.attemptId).catch(()=>null);
+      },
       accepts: (rows: HerdrAgent[]) => verified &&
         this.unique(pin.pane,worker.session,pin.provider,rows.map(herdrAgentToView)),
       record: (tail: string | null) => {
         if (this.store.latestAssignment(worker.worker)?.attemptId !== a.attemptId) return;
         const current = verified && this.match(ws,a,s.agents);
-        this.local.finish(a.attemptId,worker,current ? tail : null);
+        // A null tail means the post-read identity or completion sequence changed.
+        if (native && current && tail !== null)
+          this.store.recordResult({attemptId:a.attemptId,worker,outcome:native});
+        else this.local.finish(a.attemptId,worker,current ? tail : null);
         if (current && pin.accountKey === "second") {
           // No warm reuse, even if shutdown fails. The reservation outlives result capture.
           void this.runtime.retireSecond(pin.pane, worker.worker, worker.session, () =>

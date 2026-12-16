@@ -1,6 +1,6 @@
 import type { RequestHost } from "./ideaRequests.ts";
 import type { ActionContext } from "./actions.ts";
-import { type ExecutionStore, LOCAL_PROTOCOL } from "./executionStore.ts";
+import { type Attempt, type ExecutionStore, LOCAL_PROTOCOL } from "./executionStore.ts";
 import { DispatchError } from "./dispatch/decide.ts";
 import { exclusions } from "./dispatch/localExecution.ts";
 import type { DispatchRuntime } from "./dispatch/runtime.ts";
@@ -58,10 +58,14 @@ export function localReviewService(binding: ReviewBinding, io: Host) {
       const result = await coordinator.dispatchLocal(ws, async () => {
         guard();
         if (stream.id !== ws || !request.reviewAuthor) throw Error("Unverified review");
-        const pool = await scheduler.verifiedPool(ws,"review");
+        const waiting = (rows: Attempt[]) => rows.some(a => a.state === "queued" && scheduler.local.queued(ws,a.attemptId));
+        if (waiting(store.openAttempts(ws))) return null;
+        // Inventory can change during live reads. No review launch has been
+        // requested yet, so this refusal can release the pending ticket.
+        const pool = await scheduler.verifiedPool(ws,"review").catch(() => null);
         guard();
         const active = store.openAttempts(ws);
-        if (active.some(a => a.state === "queued" && scheduler.local.queued(ws,a.attemptId))) return null;
+        if (!pool || waiting(active)) return null;
         const slots = pool.slots;
         const excluded = exclusions(store,slots.filter(s=>s.state!=="stopped"),active);
         for (const s of slots) if (s.agentId && blocked.has(s.agentId)) excluded.add(s.pane);
@@ -94,6 +98,7 @@ export function localReviewService(binding: ReviewBinding, io: Host) {
         throw Error("Unconfirmed review dispatch");
       return { agent:result.agentId, decision:result.decision.action };
     } catch (err) {
+      if (err instanceof DispatchError && err.code === "review_agy_not_started") return { status:"deferred" };
       if (!chosen && err instanceof DispatchError &&
           ["review_deferred","local_deferred","local_held"].includes(err.code)) return { status:"deferred" };
       throw err;

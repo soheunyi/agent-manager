@@ -138,7 +138,11 @@ export async function replyToIdeaCommand(rpc: Rpc, threadId: string, turnId: str
   offline?:()=>Promise<boolean>) {
   if (offline) {
     const {thread}=await rpc<{thread:{id:string;status:{type:string}}}>("thread/read",{threadId,includeTurns:false});
-    if(thread.id===threadId && thread.status.type==="notLoaded" && current()) return offline();
+    if(thread.id===threadId && thread.status.type==="notLoaded") {
+      const {activeDesktopTurn}=await import("./desktopTrial.ts");
+      if (!current() || activeDesktopTurn(threadId)!==turnId) return false;
+      return offline();
+    }
   }
   const turn = await readOwnerTurn(rpc, threadId, true) as { id?: string; status?: string } | null;
   if (!turn || turn.id !== turnId || !["inProgress", "completed"].includes(turn.status ?? "")) return false;
@@ -158,8 +162,8 @@ export async function replyToIdea(intent: import("./ideaCaller.ts").VerifiedInte
     replyToIdeaCommand(rpc, intent.binding.threadId, intent.turnId, { op, key }, result, current));
 }
 
-// The same primary owner proxy used for command receipts. No thread resume,
-// fallback to a visible message, or competing CLI when Desktop is offline.
+// This proxy does not resume threads. The local trial can separately
+// queue a pointer to a durable inbox row for an enrolled Desktop owner.
 export async function withIdeaResultOwner<T>(run: (rpc: Rpc) => Promise<T>): Promise<T> {
   return withCodexOwner(process.env.AM_CODEX_APP_SERVER_SOCKET, ({ rpc }) => run(rpc));
 }

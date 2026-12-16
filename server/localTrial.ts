@@ -17,8 +17,30 @@ import { localIdeaProfile, primaryIdeaThread } from "./localIdeaProfile.ts";
 import { localIdeaService } from "./localIdeaService.ts";
 import { localReviewService } from "./localReviewService.ts";
 import { mainException } from "./mainExceptions.ts";
-import { trialReview } from "./trialReview.ts";
+import { finishedReview, trialReview } from "./trialReview.ts";
 import { PR_REVIEW_WORKSTREAM } from "./health.ts";
+
+export function desktopCommands(context:()=>ActionContext, connect=withIdeaResultOwner) {
+  const inbox=desktopInbox(context);
+  return {
+    inbox,
+    read:(id:string,full:boolean)=>connect(async rpc=>{
+      let partial=false;
+      const result=await readOwnerTurn(rpc,id,full,thread=>activeDesktopTurn(thread,()=>{partial=true;}));
+      if (!partial) return result;
+      // Only a concurrent partial append gets one fresh read. The proof
+      // still checks the original turn, receipt clock and owner generation.
+      await new Promise(resolve=>setTimeout(resolve,30));
+      return readOwnerTurn(rpc,id,full,activeDesktopTurn);
+    }),
+    reply:(intent:import("./ideaCaller.ts").VerifiedIntent,result:object,current:()=>boolean)=>{
+      const {op,key}=JSON.parse(intent.raw);
+      if(claudeHost(intent.binding.threadId)) return inbox(intent.binding,{op,key,result},current,false);
+      return connect(rpc=>replyToIdeaCommand(rpc,intent.binding.threadId,intent.turnId,
+        {op,key},result,current,()=>inbox(intent.binding,{op,key,result},current,true)));
+    },
+  };
+}
 
 export function trialStore(instance: string) {
   if (!/^[a-f0-9-]{36}$/.test(instance)) throw Error("Invalid trial ID");
@@ -74,16 +96,8 @@ export function localTrial(reservation: ReturnType<typeof reserveModeAwareServic
   };
   let review:ReturnType<typeof localReviewService>|null=null;
   const quota = trialQuota(m.phase);
-  const inbox=desktopInbox(io.context);
   const service = localIdeaService({
-    inbox,
-    read:(id,full)=>withIdeaResultOwner(rpc=>readOwnerTurn(rpc,id,full,activeDesktopTurn)),
-    reply:(intent,result,current)=>{
-      const {op,key}=JSON.parse(intent.raw);
-      if(claudeHost(intent.binding.threadId)) return inbox(intent.binding,{op,key,result},current,false);
-      return withIdeaResultOwner(rpc=>replyToIdeaCommand(rpc,intent.binding.threadId,intent.turnId,
-        {op,key},result,current,()=>inbox(intent.binding,{op,key,result},current,false)));
-    },
+    ...desktopCommands(io.context),
     async review(b,job,current) {
       if (!review) throw Error("No review writer");
       const result=await review.command(b,job,current) as {state:string;opinion?:{verdict:string}};
@@ -97,6 +111,7 @@ export function localTrial(reservation: ReturnType<typeof reserveModeAwareServic
     },
     ...io,registry,runtime,path,profile:{...base,enabledLocal},workstream:ws,
     phase:m.phase,machine:m.instance,
+    reviewed: writer ? finishedReview : undefined,
     quota, resume: quota ? resumeSecondary : undefined,
     alert: async item => {
       const r=await mainException(io.context(),{workstream:ws,permits:main},item);

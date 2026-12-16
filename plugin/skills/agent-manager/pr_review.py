@@ -1511,6 +1511,7 @@ def wake(db, actor, requested=None, groups=(), *, inspect_pulls=None):
             raise ValueError("requested PR must be open and owned by soheunyi")
         db.execute("insert or ignore into manual values(?)", (requested,))
     open_prs = {}
+    owner_heads = {}
     failures = []
     for p in pulls:
         # Draft conversion alone does not invalidate a never-paused fix on a
@@ -1518,6 +1519,7 @@ def wake(db, actor, requested=None, groups=(), *, inspect_pulls=None):
         n, returned = p["number"], (p.get("head") or {}).get("sha")
         if (p.get("state") == "open" and (p.get("user") or {}).get("login") == OWNER
                 and isinstance(returned, str) and SHA.fullmatch(returned)):
+            owner_heads[n] = returned
             db.execute("""update reviews set routed=0
                           where pr=? and sha=? and routed=1 and result='actionable'
                           and exists (select 1 from reconciled where key=?)
@@ -1598,6 +1600,11 @@ def wake(db, actor, requested=None, groups=(), *, inspect_pulls=None):
                 print(f"Missing public review for PR #{job['pr']} {job['sha']}; check GitHub", file=sys.stderr)
     for review in db.execute("select * from reviews where routed=0 order by rowid").fetchall():
         if verified is not None and review["pr"] not in verified:
+            continue
+        # A change of writer must not wake chats for the entire backlog.
+        # Keep unconfirmed history intact for reopening or a restored SHA.
+        # Include current drafts even when not eligible for a new review.
+        if isinstance(actor, _ReviewRuntime) and owner_heads.get(review["pr"]) != review["sha"]:
             continue
         with collect_pr_error(failures, review["pr"], review["sha"]):
             live = open_prs.get(review["pr"]) or {}
