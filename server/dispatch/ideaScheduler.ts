@@ -112,7 +112,26 @@ export class IdeaScheduler {
   }
 
   private async resumeClosed(owner: DeliveryTarget, prior: string, cwd: string) {
-    const w = this.store.getAttempt(prior)?.worker;
+    const attempt = this.store.getAttempt(prior);
+    const w = attempt?.worker;
+    // A completed worker can disappear between health polls without a
+    // stopped event. Reconcile only the exact finished generation, under
+    // the workstream lock, before the usual closed-session checks.
+    if (w?.assignment?.accountKey === "second" && attempt?.result && this.policy.resume) {
+      const live = await this.policy.live();
+      const pin = w.assignment;
+      const row = this.registry.get(w.worker);
+      const dispatch = this.registry.dispatchedWorkers(owner.workstream).find(d=>d.agent_id===w.worker);
+      if (dispatch && this.policy.permits(owner) && pin.machine===this.policy.machine &&
+          row?.ended_at && row.ended_at>=dispatch.last_task_at && row.pane_id===pin.pane &&
+          row.agent_session===w.session && !row.session_unknown && this.account(w.worker,w.session)==="second" &&
+          this.store.latestAssignment(w.worker)?.attemptId===prior &&
+          !live.some(r=>r.pane_id===pin.pane || r.agent_session?.value===w.session) &&
+          !this.runtime.coordinator.reservations().some(r=>r.agentId===w.worker || r.sessionId===w.session) &&
+          this.registry.getDatabase().prepare("SELECT 1 FROM local_dispatch_binding WHERE agent=? AND attempt=? AND generation=?")
+            .get(w.worker,prior,pin.generation))
+        this.registry.closeDispatched(w.worker,row.ended_at);
+    }
     if (!w || !this.policy.resume || !this.secondarySource(owner, prior, w.worker, w.session, true))
       throw Error("Secondary worker not verified closed");
     const launch = await this.policy.resume(w.session, cwd);
