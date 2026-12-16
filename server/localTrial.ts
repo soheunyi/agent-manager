@@ -72,7 +72,6 @@ export function localTrial(reservation: ReturnType<typeof reserveModeAwareServic
   let review:ReturnType<typeof localReviewService>|null=null;
   const quota = trialQuota(m.phase);
   const service = localIdeaService({
-    reviewed: writer ? finishedReview : undefined,
     async review(b,job,current) {
       if (!review) throw Error("No review writer");
       const result=await review.command(b,job,current) as {state:string;opinion?:{verdict:string}};
@@ -86,6 +85,7 @@ export function localTrial(reservation: ReturnType<typeof reserveModeAwareServic
     },
     ...io,registry,runtime,path,profile:{...base,enabledLocal},workstream:ws,
     phase:m.phase,machine:m.instance,
+    reviewed: writer ? finishedReview : undefined,
     quota, resume: quota ? resumeSecondary : undefined,
     alert: async item => {
       const r=await mainException(io.context(),{workstream:ws,permits:main},item);
