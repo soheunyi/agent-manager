@@ -205,19 +205,74 @@ SEVERITY = re.compile(r"^(?:#{1,6}\s+|\|\s*)?(?:(?:[-+*]|\d+[.)])\s+)?[*`_]*(?:\
                       r"(?:\]|\)|[:|–—-]|[*`_]+|\s+[:|–—-])\s*", re.I)
 
 
+def review_lines(report):
+    """Yield original prose lines, blank placeholders for examples and None for fences."""
+    fence = None
+    dedented = None
+    uncertain = None
+    columns = [0]
+    can_indent = False  # Preserve a leading finding in a uniformly indented report.
+    for raw in report.splitlines():
+        expanded = raw.expandtabs(4)
+        line = expanded.lstrip(" ")
+        indent = len(expanded) - len(line)
+        if fence:
+            marker, floor = fence
+            if not line or indent >= floor:
+                if indent < floor + 4 and line.rstrip().startswith(marker) and not line.rstrip().strip(marker[0]):
+                    fence = None
+                    uncertain = None
+                    can_indent = True
+                elif uncertain is not None:
+                    uncertain.append(raw)
+                yield None
+                continue
+            # A dedent ends a list-local example. Its closer may follow
+            # dedented prose and must not open a new, unclosed example.
+            if uncertain is not None:
+                yield from uncertain
+                uncertain = None
+            dedented = marker
+            fence = None
+            can_indent = True
+        if not line:
+            can_indent = True
+            yield ""
+            continue
+
+        # Keep list content columns across blank lines. Four spaces relative
+        # to the item body start code, not four spaces from the left margin.
+        while indent < columns[-1]:
+            columns.pop()
+        relative = indent - columns[-1]
+        if relative >= 4 and can_indent:
+            yield ""
+            continue
+        opening = re.match(r"^(`{3,}|~{3,})", line)
+        if opening:
+            if dedented and line.rstrip() == opening[0] and opening[0].startswith(dedented):
+                # A paired, new example still wins. If no closer appears,
+                # retain the possible findings rather than swallowing them.
+                uncertain = []
+            dedented = None
+            fence = (opening[0], columns[-1] if relative < 4 else indent)
+            yield None
+            continue
+        item = re.match(r"(?:[-+*]|[0-9]{1,9}[.)]) +", line)
+        if item:
+            columns.append(indent + item.end())
+        can_indent = bool(re.match(r"^#{1,6}(?: |$)", line))
+        yield raw
+    if uncertain is not None:
+        yield from uncertain
+
+
 def findings(report):
     result = {}
-    fence = None
-    for raw in report.splitlines():
+    for raw in review_lines(report):
+        if not raw:
+            continue
         line = raw.strip()
-        opening = re.match(r"^(\x60{3,}|~{3,})", line)
-        if opening and not fence:
-            fence = opening[0]
-            continue
-        if fence:
-            if line.strip(fence[0]) == "" and line.startswith(fence):
-                fence = None
-            continue
         match = SEVERITY.match(line)
         if match:
             severity = int(match[1])
@@ -611,10 +666,10 @@ def historical_reports(db, pr, head):
 
 def finding_index(report):
     """Extract pointers for the second pass only. Never use them to decide severity or mergeability."""
-    lines = report.splitlines()
+    lines = list(review_lines(report))
     # A code example can balance a missing real blocker in a count-only
     # comparison. Treat fences and noncanonical mixes conservatively.
-    if any(re.match(r"^(?:~{3,}|\x60{3,})", line.strip()) for line in lines):
+    if None in lines:
         return [report]
     numbered = re.compile(r"^### [0-9]+[.)] +(?:\[(?:critical|high|medium|low|P[0-3])\]|"
                           r"(?:critical|high|medium|low)\b).+", re.I)
