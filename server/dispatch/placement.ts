@@ -201,6 +201,7 @@ export interface SplitWorkerPaneInput {
 }
 
 export interface StartInPaneInput {
+  agySession?: string;
   launch?: WorkerLaunch;
   onUnusedShell?: () => void;
   paneId: string;
@@ -366,6 +367,7 @@ export interface LocalStart {
 }
 
 export interface DispatchRunInput {
+  prepareAgy?(cwd: string): Promise<string>;
   retireIdle?(slots: DispatchSlot[], excluded: ReadonlySet<string>, check: () => void): Promise<void>;
   local?: LocalStart;
   workstreamId: string;

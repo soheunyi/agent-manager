@@ -488,3 +488,22 @@ it.each(["draft","follow","reassigned","changed"])("protects a finished slot und
   expect(h.w.resetPaneToShell).not.toHaveBeenCalled();
   expect(h.w.promptAgent).toHaveBeenCalledTimes(scenario==="follow"?2:1);
 });
+
+it.each(["match","wrong","missing"])("binds AGY to the prepared session before input (%s)",async mode=>{
+  const h=setup();
+  const prepareAgy=vi.fn(async()=>{
+    if (mode==="missing") throw Error("offline");
+    return mode==="match"?"session-101":"other";
+  });
+  const load=h.w.runtime.localPool.bind(h.w.runtime);
+  vi.spyOn(h.w.runtime,"localPool").mockImplementation(async ws=>({...await load(ws),prepareAgy}));
+  const task=h.pool.local.submit(h.owner,"check",{idea:h.w.idea.id,label:"check",brief:"Test",kind:"agy"});
+  if(mode==="wrong") await expect(h.drain()).rejects.toThrow("could not verify");
+  else expect(await h.drain()).toBe(mode==="match"?1:0);
+  expect(prepareAgy).toHaveBeenCalledOnce();
+  expect(h.w.startAgent).toHaveBeenCalledTimes(mode==="missing"?0:1);
+  if(mode==="match") expect(h.w.startAgent).toHaveBeenCalledWith("p1",expect.anything(),"agy",
+    expect.arrayContaining(["--conversation","session-101"]),undefined);
+  expect(h.w.promptAgent).toHaveBeenCalledTimes(mode==="match"?1:0);
+  expect(h.get(task.attemptId).state).toBe(mode==="match"?"running":"queued");
+});

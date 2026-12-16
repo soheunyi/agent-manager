@@ -1,3 +1,4 @@
+import { prepareAgySession } from "./agySession.ts";
 import { verifiedHerdrCodexSession } from "../codexThreads.ts";
 // DispatchRuntime: production wiring of the coordinator to herdr, registry and snapshot.
 
@@ -765,6 +766,8 @@ export class DispatchRuntime {
           await this.deps.refresh();
           bound = this.deps.getSnapshot().agents.find(a => {
             if (!liveInPane(a) || previousIds.has(a.id)) return false;
+            if (input.agySession) return !a.sessionUnknown && a.kind === "agy" &&
+              a.session?.id === input.agySession && a.herdr?.agentSession === input.agySession;
             if (input.launch) return !a.sessionUnknown && a.session?.id === input.launch.session &&
               verifiedHerdrCodexSession(a) === input.launch.session;
             if (!input.restore) return true;
@@ -1114,7 +1117,7 @@ export class DispatchRuntime {
       if (slot.state === "stopped" || !this.localIdentity(slot.pane, slot.agentId, slot.sessionId, slotIdentity(slot).kind))
         slot.sessionId = null;
     }
-    return { workstreamId, slots, usage: snapshot.usage ?? [],
+    return { workstreamId, slots, prepareAgy: prepareAgySession, usage: snapshot.usage ?? [],
         ...this.workstreamWorkspace(snapshot, workstreamId), cwd: this.workstreamCwd(snapshot, workstreamId),
         now: this.now(), cap: this.deps.cap, warmWindowMs: this.deps.warmWindowMs };
   }

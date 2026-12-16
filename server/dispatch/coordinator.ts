@@ -277,6 +277,7 @@ export class DispatchCoordinator {
       workspaceId?: string | null;
       workspaceName?: string | null;
       cwd?: string | null;
+      prepareAgy?: DispatchRunInput["prepareAgy"];
       local?: DispatchRunInput["local"];
       rawSlots: readonly DispatchSlot[];
       request: DispatchRequest;
@@ -395,6 +396,16 @@ export class DispatchCoordinator {
     }
     args.push(...profileArgs);
 
+    let agySession: string | undefined;
+    if (ctx.local && ctx.prepareAgy && decision.kind === "agy" && !restore && decision.action === "new-slot") {
+      try {
+        agySession = await ctx.prepareAgy(ctx.cwd ?? "");
+        args.unshift("--conversation", agySession);
+      } catch {
+        throw new DispatchError(409, "local_deferred", "Antigravity session preparation unavailable");
+      }
+      ctx.local.check();
+    }
     const launch = ctx.local?.resume
       ? await ctx.local.resume(ctx.cwd ?? null)
       : decision.kind === "codex" && decision.action === "new-slot" && !restore && !ctx.request.followUp
@@ -459,6 +470,7 @@ export class DispatchCoordinator {
       ctx.local?.check();
       starting = true;
       started = await this.executor.startInPane({
+        ...(agySession && { agySession }),
         ...(launch && { launch }),
         paneId,
         name: workerNameForLabel(ctx.request.label, paneId),
@@ -805,6 +817,7 @@ export class DispatchCoordinator {
 
       try {
         const assignment = await this.executeDecision(decision, {
+          prepareAgy: input.prepareAgy,
           local: input.local,
           workstreamId: input.workstreamId,
           workspaceId: input.workspaceId,
