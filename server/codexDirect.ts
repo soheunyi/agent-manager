@@ -102,3 +102,20 @@ export async function codexThreadLoaded(threadId: string, ownerSocket = process.
     return null;
   }
 }
+
+/** Server-only evidence from the native owner, never supplied in the HTTP request.
+ * Read the newest turn without starting, resuming or steering a conversation. */
+export async function latestCodexTurn(threadId: string, full: boolean): Promise<unknown> {
+  return withCodexOwner(process.env.AM_CODEX_APP_SERVER_SOCKET, ({ rpc }) => readOwnerTurn(rpc, threadId, full));
+}
+
+export async function readOwnerTurn(rpc: Rpc, threadId: string, full: boolean): Promise<unknown> {
+  const { thread } = await rpc<{ thread: { id: string; status: { type: string } } }>(
+    "thread/read", { threadId, includeTurns: false });
+  if (thread.id !== threadId || (thread.status.type !== "active" && !(full && thread.status.type === "idle")))
+    return null;
+  const { data } = await rpc<{ data: unknown[] }>("thread/turns/list", {
+    threadId, limit: 1, itemsView: full ? "full" : "summary",
+  });
+  return Array.isArray(data) && data.length === 1 ? data[0] : null;
+}
