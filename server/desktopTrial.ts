@@ -9,7 +9,7 @@ import { wakeAfterQueue, type ActionContext } from "./actions.ts";
 import { primaryIdeaThread } from "./localIdeaProfile.ts";
 import type { IdeaBinding } from "./ideaCaller.ts";
 
-export function activeDesktopTurn(thread: string): string | null {
+export function activeDesktopTurn(thread: string, partial?:()=>void): string | null {
   if (!primaryIdeaThread(thread)) return null;
   try {
     const home=join(homedir(),".codex");
@@ -30,7 +30,8 @@ export function activeDesktopTurn(thread: string): string | null {
       for (const limit of [256*1024,16*1024*1024]) {
         const len=Math.min(st.size,limit);
         const buf=Buffer.alloc(len);
-        if (readSync(fd,buf,0,len,st.size-len)!==len || buf[len-1]!==10) return null;
+        if (!len || readSync(fd,buf,0,len,st.size-len)!==len) return null;
+        if (buf[len-1]!==10) { partial?.(); return null; }
         const lines=buf.toString().split("\n");
         for(let i=lines.length-2;i>=(len===st.size?0:1);--i){
           const line=lines[i]!;

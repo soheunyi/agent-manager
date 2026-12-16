@@ -148,3 +148,31 @@ it("leaves uncertain inbox delivery and post-injection disconnects unconfirmed w
     expect(calls.filter(m=>m==="thread/inject_items")).toHaveLength(initial==="active"?1:0);
   }
 });
+
+it("rejects a rollout owned by a different uid",()=>{
+  const uid=process.getuid!();
+  const spy=vi.spyOn(process,"getuid").mockReturnValueOnce(uid).mockReturnValue(uid+1);
+  try { expect(activeDesktopTurn("chat")).toBeNull(); }
+  finally { spy.mockRestore(); }
+});
+
+it("uses localTrial Desktop wiring to reread a partial append once and notify on an unread reply", async()=>{
+  const {desktopCommands}=await import("../server/localTrial.ts");
+  const h=source();
+  const queueCodexNotice=vi.fn(async()=>{});
+  const logMessage=vi.fn(m=>{appendFileSync(file,event("task_complete"));return {...m,id:17};});
+  const commands=desktopCommands(()=>({agents:[{id:"a",source:"codex-app",app:{id:"chat"}}],
+    registry:{logMessage,message:()=>null},now:()=>1,queueCodexNotice} as unknown as ActionContext),run=>run(h.rpc));
+  appendFileSync(file,'{"type":"event_msg","payload":{"type":"progress"}}');
+  const reading=commands.read("chat",true);
+  setTimeout(()=>appendFileSync(file,"\n"),5);
+  expect(await reading).toMatchObject({id:"t",status:"inProgress"});
+  expect(h.calls.filter(m=>m==="thread/read")).toHaveLength(2);
+  const intent={binding:owner,turnId:"t",itemId:"cmd",raw:JSON.stringify({op:"status",key:"one"})};
+  expect(await commands.reply(intent,{state:"queued"},()=>true)).toBe(true);
+  expect(queueCodexNotice).toHaveBeenCalledWith("chat",17);
+  expect(logMessage.mock.calls[0]![0].text).toContain('"op":"status","key":"one","result":{"state":"queued"}');
+  appendFileSync(file,'{"type":');
+  expect(await commands.read("chat",true)).toBeNull();
+  expect(h.calls.filter(m=>m==="thread/read")).toHaveLength(5);
+});
