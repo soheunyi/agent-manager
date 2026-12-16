@@ -19,6 +19,7 @@ import type { DispatchRuntime } from "./runtime.ts";
 import { LocalExecution, withoutCodex } from "./localExecution.ts";
 
 export interface PoolAuthority {
+  retireCompleted?: boolean;
   reviewed?(agent: string, label: string): boolean;
   machine: string;
   codex?: "fresh" | "off";
@@ -204,6 +205,7 @@ export class IdeaScheduler {
         return { ...s, sessionId: null };
       return kind === "codex" ? { ...s, accountKey: this.policy.account(s.agentId,s.sessionId) } : s;
     });
+    if (!this.policy.retireCompleted) return { ...input, slots };
     return { ...input, slots, retireIdle: (rows: DispatchSlot[], excluded: ReadonlySet<string>, check: () => void) =>
       this.retireIdle(ws, rows, excluded, check) };
   }

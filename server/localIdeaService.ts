@@ -48,6 +48,7 @@ export function localIdeaService(io: Dependencies) {
   const valid = () => !closed && enabled(ws);
   const admit = () => valid() && recovered && phase === "active";
   const scheduler = new IdeaScheduler(store, registry, runtime, {
+    retireCompleted: phase === "active",
     reviewed: io.reviewed, resume: io.resume, codex: io.quota ? "fresh" : "off", machine: io.machine, live: io.live, account: io.account,
     enabled: workstream => !closed && enabled(workstream),
     permits: owner => admit() && owner.workstream === ws && owners.permits(owner),

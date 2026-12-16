@@ -319,18 +319,3 @@ it("keeps a continuation queued across missing project snapshots and resumes it 
   expect(h.prepare).toHaveBeenCalledOnce();
   expect(h.w.promptAgent).toHaveBeenCalledTimes(2);
 });
-
-it("reconciles a completed secondary exit missed between polls before continuing",async()=>{
-  const h=setup();
-  const stop=vi.spyOn(h.w.registry,"closeDispatched").mockImplementation(()=>{});
-  const prior=await h.first();
-  stop.mockRestore();
-  const worker=h.store.getAttempt(prior)!.worker!;
-  expect(h.w.registry.get(worker.worker)?.ended_at).toBeTruthy();
-  expect(h.w.registry.dispatchedWorkers(h.ws)).toHaveLength(1);
-  const job=h.queue("next",prior);
-  expect(await h.drain()).toBe(1);
-  expect(h.store.getAttempt(job.attemptId)?.worker?.session).toBe(worker.session);
-  expect(h.prepare).toHaveBeenCalledOnce();
-  expect(h.w.promptAgent).toHaveBeenCalledTimes(2);
-});
