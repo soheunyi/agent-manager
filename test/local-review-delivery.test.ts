@@ -7,12 +7,18 @@ import { herdrView, view } from "./helpers.ts";
 
 const registries: Registry[] = [];
 afterEach(() => { for (const registry of registries.splice(0)) registry.close(); });
-function fixture() {
+function fixture(codex = false) {
   const registry = new Registry(":memory:");
   registries.push(registry);
   const app = view({ key: "codex-app:main", source: "codex-app", kind: "codex", app: { id: "main", model: null } });
-  const worker = herdrView("p", "agy", "s");
-  const rows = registry.reconcile([app, worker], 1, true);
+  const names = new Map([["s", "Unique Worker"]]);
+  const worker = herdrView("p", codex ? "codex" : "agy", codex ? "/rollout/daemon" : "s");
+  if (codex) {
+    worker.title = "Unique Worker";
+    worker.herdr!.terminalTitle = "Unique Worker | repo";
+    worker.session = { product: "codex", id: "s" };
+  }
+  const rows = registry.reconcile([app, worker], 1, true, { codexNames: names });
   worker.id = rows.get(worker.key)!.id;
   app.id = rows.get(app.key)!.id;
   const ws = registry.createWorkstream("Agent Manager", app.id);
@@ -27,12 +33,14 @@ function fixture() {
     prompt: vi.fn(async (_pane: string, _text: string) => {}), queueCodexNotice: vi.fn(async () => {}), sendCodexDirect: vi.fn() };
   const row: HerdrAgent = { agent: "agy", pane_id: "p", workspace_id: "w1", tab_id: "w1:t1",
     agent_session: { value: "s" }, interactive_ready: true, agent_status: "idle", focused: false, completion_seq: 3 };
+  if (codex) Object.assign(row, { agent: "codex", terminal_title_stripped: "Unique Worker | repo",
+    agent_session: { value: "/rollout/daemon" } });
   const list = vi.fn(async () => [structuredClone(row)]);
   const screen = vi.fn(async () => "  Work finished\n───────────\n>\n───────────\n? for shortcuts  accept-edits · Gemini 4 Neon · high");
   const available = vi.fn(() => true);
   const permitted = vi.fn(() => true);
   let busy = false;
-  const transport: LocalReviewTransport = { context: () => ctx, list, screen, available, app: permitted,
+  const transport: LocalReviewTransport = { context: () => ctx, list, screen, available, app: permitted, codexNames: () => names,
     async exclusive(id, run) {
       expect(id).toBe(ws.id);
       if (busy) throw Error("overlapping delivery");
@@ -47,7 +55,7 @@ function fixture() {
     reviewUrl: "test-url", text: "Address findings", probe: false, reconciledThrough: 0 };
   const signal = new AbortController();
   const deliver = () => host.deliver(fix, signal.signal);
-  return { registry, ctx, list, row, worker, app, screen, available, permitted, signal, host, stream, fix, deliver };
+  return { registry, ctx, list, row, worker, names, app, screen, available, permitted, signal, host, stream, fix, deliver };
 }
 
 it("submits one complete AGY report, with exact receipt across a lost response", async () => {
@@ -59,6 +67,39 @@ it("submits one complete AGY report, with exact receipt across a lost response",
   h.fix.probe = true;
   expect(await h.deliver()).toMatchObject({ status: "delivered" });
   expect(h.ctx.prompt).toHaveBeenCalledOnce();
+});
+
+it("uses a verified Codex title instead of a shared daemon rollout path", async () => {
+  const h = fixture(true);
+  h.screen.mockResolvedValue("\x1b[0m›\x1b[0m");
+  expect(await h.deliver()).toMatchObject({ status: "delivered" });
+  expect(h.ctx.prompt).toHaveBeenCalledOnce();
+});
+
+it.each(["replaced","duplicate","ambiguous","raw-only"])("refuses a %s Codex identity", async kind => {
+  const h = fixture(true);
+  h.screen.mockImplementation(async () => {
+    if (kind === "replaced") h.row.terminal_title_stripped = "other";
+    if (kind === "duplicate") h.list.mockResolvedValueOnce([h.row, { ...h.row, pane_id: "alias" }]);
+    if (kind === "ambiguous") h.names.set("other", "Unique Worker");
+    if (kind === "raw-only") { h.names.clear(); h.row.agent_session = { value: "s" }; }
+    return "›";
+  });
+  expect(await h.deliver()).toMatchObject({ status: "held" });
+  expect(h.ctx.prompt).not.toHaveBeenCalled();
+});
+
+it("handles ANSI suggestions without overwriting typed drafts", async () => {
+  for (const [screen, status] of [
+    ["\x1b[0m> \x1b[2mSuggestion\x1b[0m", "delivered"],
+    ["\x1b[0m> \x1b[37mTyped\x1b[0m", "held"],
+    ["> Suggestion", "held"],
+  ]) {
+    const h = fixture();
+    h.screen.mockResolvedValue(screen!);
+    expect(await h.deliver()).toMatchObject({ status });
+    expect(h.ctx.prompt).toHaveBeenCalledTimes(status === "delivered" ? 1 : 0);
+  }
 });
 
 it.each(["draft","blocked","replacement","aliased","new-task","moved","pending","busy","unknown-session","background"])(

@@ -3,9 +3,10 @@
 // Only a definitive refusal before any send is retryable.
 import { managerMessage, type ActionContext } from "./actions.ts";
 import type { ReviewEffects } from "./serverReviewHost.ts";
-import { assessIdleWorker } from "./workerReadiness.ts";
+import { assessIdleWorker, stripAnsi } from "./workerReadiness.ts";
+import { codexPaneSession, verifiedHerdrCodexSession } from "./codexThreads.ts";
 import { resolveLiveHerdrPaneSession } from "./routerActions.ts";
-import { locationOf } from "./snapshot.ts";
+import { herdrAgentToView, locationOf } from "./snapshot.ts";
 import type { HerdrAgent } from "./herdr.ts";
 
 export interface LocalReviewTransport {
@@ -17,6 +18,8 @@ export interface LocalReviewTransport {
   exclusive<T>(workstream: string, run: () => Promise<T>): Promise<T>;
   available(workstream: string, agent: string, session: string, pane: string): boolean;
   list(): Promise<HerdrAgent[]>;
+  codexNames?(): ReadonlyMap<string, string>;
+  // Use readWorkerScreenAnsi when available. Plain input remains conservative.
   screen(pane: string): Promise<string>;
 }
 
@@ -52,9 +55,10 @@ export function localReviewDelivery(io: LocalReviewTransport): ReviewEffects["se
     }
     if (location.kind !== "herdr" || target.source !== "herdr" || !text.startsWith("[fix-pr-")) return "held";
     const pane = location.paneId;
-    const session = target.session?.id ?? target.herdr?.agentSession;
+    const codex = target.kind === "codex";
+    const session = target.session?.id ?? (codex ? null : target.herdr?.agentSession);
     if (!session || !pane || !target.ideaId ||
-        (target.herdr?.agentSession && target.herdr.agentSession !== session)) return "held";
+        (!codex && target.herdr?.agentSession && target.herdr.agentSession !== session)) return "held";
     const assigned = () => registry.dispatchedWorkers(ws.id).find(row => row.agent_id === agent);
     const original = assigned();
     if (!original || original.label?.startsWith("review-pr-")) return "held";
@@ -76,8 +80,27 @@ export function localReviewDelivery(io: LocalReviewTransport): ReviewEffects["se
         const row = matches[0];
         if (matches.length !== 1 || !row || row.agent !== target.kind || !row.interactive_ready ||
             row.launch_pending || !["idle","done"].includes(row.agent_status) ||
-            list.some(a => a.pane_id !== pane && a.agent === row.agent && a.agent_session?.value === session))
+            (!codex && list.some(a => a.pane_id !== pane && a.agent === row.agent && a.agent_session?.value === session)))
           return null;
+        if (codex) {
+          // Herdr can report a shared daemon's session in several panes.
+          // Only an unambiguous live title or verified native ID can bind it.
+          const views = list.map(herdrAgentToView);
+          const view = views.find(a => a.herdr?.paneId === pane)!;
+          const names = io.codexNames?.();
+          const match = codexPaneSession(view, views, names);
+          const nativeId = verifiedHerdrCodexSession(view);
+          if (nativeId && nativeId !== session) return null;
+          if (match.status === "matched" ? match.sessionId !== session :
+              match.status !== "none" || nativeId !== session) return null;
+          for (const other of views) {
+            if (other === view || other.kind !== "codex") continue;
+            const alias = codexPaneSession(other, views, names);
+            if ((alias.status === "matched" && alias.sessionId === session) ||
+                verifiedHerdrCodexSession(other) === session) return null;
+          }
+          return row;
+        }
         const live = resolveLiveHerdrPaneSession(pane, list);
         return live.kind === target.kind && live.sessionId === session ? row : null;
       }
@@ -88,7 +111,8 @@ export function localReviewDelivery(io: LocalReviewTransport): ReviewEffects["se
       const after = await occupant();
       if (!after || before.state_change_seq !== after.state_change_seq ||
           before.completion_seq !== after.completion_seq ||
-          assessIdleWorker({ pane, status: after.agent_status, interactiveReady: after.interactive_ready, screen }) ||
+          assessIdleWorker({ pane, status: after.agent_status, interactiveReady: after.interactive_ready,
+            screen: stripAnsi(screen), ansiScreen: screen.includes("\x1b") ? screen : null }) ||
           !current()) return "held";
       try {
         await ctx.prompt(pane, text);
