@@ -15,6 +15,8 @@ export interface ReviewBinding {
 
 export interface ReviewInventory {
   baseline: boolean;
+  /** True when a large list was reconciled without replacing the bounded snapshot. */
+  limited: boolean;
   fingerprint: string;
   open: number;
   counts: Record<string, number>;
@@ -57,11 +59,13 @@ async function pass(binding: ReviewBinding, host: ReviewHost, timeoutMs: number)
       if (result || line.length > 1_000_000) throw new Error("Unexpected review frame");
       const frame = JSON.parse(line);
       if (frame.done === true) {
-        if (!/^[a-f0-9]{64}$/.test(frame.fingerprint) || !Number.isSafeInteger(frame.open) ||
-            frame.open < 0 || typeof frame.baseline !== "boolean" || !frame.counts ||
+        if (typeof frame.fingerprint !== "string" || !/^[a-f0-9]{64}$/.test(frame.fingerprint) || !Number.isSafeInteger(frame.open) ||
+            frame.open < 0 || typeof frame.baseline !== "boolean" || typeof frame.limited !== "boolean" ||
+            !frame.counts || typeof frame.counts !== "object" || Array.isArray(frame.counts) ||
+            Object.keys(frame.counts).some(k => !["opened", "closed", "draft-to-ready", "ready-to-draft", "head-changed"].includes(k)) ||
             Object.values(frame.counts).some(n => !Number.isSafeInteger(n) || Number(n) < 0))
           throw new Error("Invalid review inventory");
-        result = { baseline: frame.baseline, open: frame.open, fingerprint: frame.fingerprint, counts: frame.counts };
+        result = { limited: frame.limited, baseline: frame.baseline, open: frame.open, fingerprint: frame.fingerprint, counts: frame.counts };
         continue;
       }
       const fields = frame.fields;
@@ -98,7 +102,8 @@ async function pass(binding: ReviewBinding, host: ReviewHost, timeoutMs: number)
 }
 
 /** Coalesce concurrent polls. A worker completion arriving during a pass
- * requests one trailing pass, even when the PR inventory has not changed. */
+ * requests one trailing pass after success, even if inventory is unchanged.
+ * On failure the next poll reconciles durable claims without an immediate retry. */
 export class ReviewRuntime {
   private readonly binding: ReviewBinding;
   private readonly host: ReviewHost;

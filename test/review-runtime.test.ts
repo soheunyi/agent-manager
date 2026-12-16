@@ -57,7 +57,7 @@ if args[-1]=="user":
 elif "/pulls?" in args[-1]:
     result=[json.loads((home/"pulls").read_text())]
 elif args[-1].endswith("/pulls/1"):
-    result=json.loads((home/"pulls").read_text())[0]
+    result=next(p for p in json.loads((home/"pulls").read_text()) if p["number"]==1)
 elif "/comments?" in args[-1]:
     result=[[]]
 elif "--method" in args and "POST" in args:
@@ -165,3 +165,79 @@ it("releases the lock and keeps the claim when a dispatch callback never answers
   expect(host.dispatch).not.toHaveBeenCalled();
   expect(python("with r.ledger() as db: print(db.execute('select state from heads').fetchone()[0])")).toBe("reserved");
 }, 10000);
+
+it("keeps valid PRs moving despite duplicates or bad metadata on an unrelated PR", async () => {
+  const { host, runtime } = fixture();
+  pulls([pull, { ...pull, number: 2, head: null }]);
+  await expect(runtime.reconcile()).rejects.toThrow("incomplete");
+  expect(host.dispatch).toHaveBeenCalledOnce();
+  python("with r.ledger() as db: db.execute(\"update heads set state='ready',body='No findings'\")");
+  const other = { ...pull, number: 3 };
+  pulls([pull, other, other]);
+  await expect(runtime.reconcile()).rejects.toThrow("incomplete");
+  expect(calls().filter(s => s.includes("POST"))).toHaveLength(1);
+  pulls([pull]);
+  expect(await runtime.reconcile()).toMatchObject({ baseline: true, limited: false });
+});
+
+it("reconciles all 101 pulls including a saved verdict beyond the inventory bound", async () => {
+  const { host, runtime } = fixture();
+  const initial = await runtime.reconcile();
+  python("with r.ledger() as db: db.execute(\"update heads set state='ready',body='No findings'\")");
+  pulls([...Array.from({ length: 100 }, (_, i) => ({ ...pull, number: i + 2 })), pull]);
+  const full = await runtime.reconcile();
+  expect(full).toMatchObject({ limited: true, open: 101, fingerprint: initial.fingerprint, counts: {} });
+  expect(calls().filter(s => s.includes("POST"))).toHaveLength(1);
+  expect(host.dispatch).toHaveBeenCalledOnce();
+  pulls([{ ...pull, draft: true }]);
+  expect(await runtime.reconcile()).toMatchObject({ counts: { "ready-to-draft": 1 } });
+});
+
+it("stores a complete snapshot before a failed dispatch and waits for a poll after failure", async () => {
+  const { host, runtime } = fixture();
+  host.dispatch.mockImplementationOnce(async () => {
+    void runtime.reconcile("worker");
+    throw Error("lost response");
+  });
+  await expect(runtime.reconcile()).rejects.toThrow("lost response");
+  expect(host.health).toHaveBeenCalledOnce();
+  pulls([{ ...pull, draft: true }]);
+  expect(await runtime.reconcile()).toMatchObject({ baseline: false, counts: { "ready-to-draft": 1 } });
+  expect(host.dispatch).toHaveBeenCalledOnce();
+});
+
+it("recovers from invalid JSON in the diagnostic snapshot without resetting a ticket", async () => {
+  const { host, runtime } = fixture();
+  await runtime.reconcile();
+  python("with r.ledger() as db: db.execute(\"update review_inventory set snapshot='{'\")");
+  expect(await runtime.reconcile()).toMatchObject({ baseline: true, counts: {} });
+  expect((await runtime.reconcile()).baseline).toBe(false);
+  expect(host.dispatch).toHaveBeenCalledOnce();
+});
+
+it("rejects a different workstream even when the ID matches", async () => {
+  const { host, runtime } = fixture();
+  host.health.mockResolvedValueOnce({ workstream: { ...ws, name: "other" }, workers: [], prReviewWake: true });
+  await expect(runtime.reconcile()).rejects.toThrow("incomplete");
+  expect(host.dispatch).not.toHaveBeenCalled();
+  expect(calls()).toEqual([""]);
+});
+
+it("rejects malformed and duplicate completion frames from a synthetic helper", async () => {
+  const { host, runtime } = fixture();
+  const done = { done: true, fingerprint: "a".repeat(64), baseline: true, limited: false, counts: {}, open: 1 };
+  for (const frames of [[done, done], [{ ...done, fingerprint: "bad" }], [{ ...done, counts: [] }],
+    [{ ...done, counts: { opened: -1 } }], [{ ...done, counts: { invalid: 1 } }]]) {
+    writeFileSync(join(home, "python3"), "#!/bin/sh\nread -r binding\ncat <<'EOF'\n" +
+      frames.map(f => JSON.stringify(f)).join("\n") + "\nEOF\n", { mode: 0o700 });
+    await expect(runtime.reconcile()).rejects.toThrow(/inventory|frame/);
+  }
+  expect(host.health).not.toHaveBeenCalled();
+});
+
+it("terminates a helper that stalls before sending any requests", async () => {
+  const { host } = fixture();
+  writeFileSync(join(home, "python3"), "#!/bin/sh\nexec sleep 30\n", { mode: 0o700 });
+  await expect(new ReviewRuntime(binding, host, 100).reconcile()).rejects.toThrow("incomplete");
+  expect(host.health).not.toHaveBeenCalled();
+});

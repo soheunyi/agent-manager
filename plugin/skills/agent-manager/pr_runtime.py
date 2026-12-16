@@ -35,7 +35,7 @@ def run():
             binding["instance"], binding["workstream"], binding["generation"], request,
             observe=pr_observe.observe)
     exchange(dict(done=True, baseline=signal["baseline"], fingerprint=signal["fingerprint"],
-                  counts=signal["counts"], open=len(signal["inventory"])))
+                  counts=signal["counts"], open=signal["open"], limited=signal["status"] != "ok"))
 
 
 if __name__ == "__main__":

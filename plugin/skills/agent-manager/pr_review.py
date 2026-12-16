@@ -486,28 +486,46 @@ def reconcile_server_reviews(instance, workstream, generation, request, *, obser
             return wake(db, actor)
         db.execute("create table if not exists review_inventory(repo text primary key, snapshot text not null)")
         row = db.execute("select snapshot from review_inventory where repo=?", (REPO,)).fetchone()
-        previous = json.loads(row[0]) if row else None
+        try:
+            previous = json.loads(row[0]) if row else None
+        except (TypeError, ValueError, RecursionError):
+            previous = None
         signal = None
+        malformed = False
 
         def validate(pulls):
-            nonlocal signal
+            nonlocal signal, malformed
+            if not isinstance(pulls, list):
+                raise ValueError("missing pull list")
             signal = observe(pulls, previous)
-            if signal["status"] != "ok" or not signal["known"]:
-                raise ValueError("incomplete pull inventory")
-            # Inventory needs only a head and draft flag. Reconciliation also
-            # relies on ownership and exact base pins for every open pull.
+            # The inventory bounds the diagnostic snapshot only. Reconcile
+            # every valid open pull, including those beyond the snapshot cap.
+            valid, seen = {}, set()
             for pr in pulls:
-                base = (pr.get("base") or {}).get("sha")
-                owner = (pr.get("user") or {}).get("login")
-                if (pr.get("state") != "open" or not isinstance(owner, str) or not owner.strip()
-                        or not isinstance(base, str) or not SHA.fullmatch(base)):
-                    raise ValueError("incomplete pull metadata")
+                number = pr.get("number") if isinstance(pr, dict) else None
+                if type(number) is not int or not 1 <= number < 10**9:
+                    malformed = True
+                    continue
+                head, base, user = pr.get("head"), pr.get("base"), pr.get("user")
+                if (number in seen or pr.get("state") != "open" or type(pr.get("draft")) is not bool
+                        or not isinstance(user, dict) or not isinstance(user.get("login"), str)
+                        or not user["login"].strip() or not all(isinstance(pin, dict)
+                            and isinstance(pin.get("sha"), str) and SHA.fullmatch(pin["sha"]) for pin in (head, base))):
+                    valid.pop(number, None)
+                    malformed = True
+                else:
+                    valid[number] = pr
+                seen.add(number)
+            if not malformed and signal["status"] == "ok" and signal["known"]:
+                # A later per-PR failure cannot invalidate an observed snapshot.
+                db.execute("insert or replace into review_inventory values(?,?)",
+                           (REPO, json.dumps(signal, separators=(",", ":"))))
+            signal["open"] = len(valid)
+            return list(valid.values()), set(valid) if malformed else None
 
         wake(db, actor, inspect_pulls=validate)
-        if signal is None:
-            raise RuntimeError("missing inventory")
-        db.execute("insert or replace into review_inventory values(?,?)",
-                   (REPO, json.dumps(signal, separators=(",", ":"))))
+        if signal is None or malformed:
+            raise RuntimeError("incomplete inventory after processing verified pulls")
         return signal
 
 
@@ -1384,8 +1402,10 @@ def wake(db, actor, requested=None, groups=(), *, inspect_pulls=None):
     if health["workstream"].get("id"):
         bind_root_receipts(db, health["workstream"]["id"])
     pulls = api(f"repos/{REPO}/pulls?state=open&per_page=100", pages=True)
+    # A partial list cannot prove that any absent head was closed or superseded.
+    verified = None
     if inspect_pulls is not None:
-        inspect_pulls(pulls)
+        pulls, verified = inspect_pulls(pulls)
     if requested:
         if not any(p["number"] == requested and p["state"] == "open" and (p.get("user") or {}).get("login") == OWNER for p in pulls):
             raise ValueError("requested PR must be open and owned by soheunyi")
@@ -1431,6 +1451,8 @@ def wake(db, actor, requested=None, groups=(), *, inspect_pulls=None):
 
     # The unique label distinguishes older, stopped occupants of a reused pane.
     for job in db.execute("select * from heads where state in ('reserved','running')").fetchall():
+        if verified is not None and job["pr"] not in verified:
+            continue
         with collect_pr_error(failures, job["pr"], job["sha"]):
             matches = [w for w in health["workers"] if w["label"] == label(job)]
             for worker in matches:
@@ -1448,6 +1470,8 @@ def wake(db, actor, requested=None, groups=(), *, inspect_pulls=None):
 
     pending = {}
     for job in db.execute("select * from heads where state in ('ready','posting','pending') order by rowid").fetchall():
+        if verified is not None and job["pr"] not in verified:
+            continue
         with collect_pr_error(failures, job["pr"], job["sha"]):
             live = open_prs.get(job["pr"])
             if job["state"] == "posting" or (job["state"] == "ready" and live):
@@ -1462,6 +1486,8 @@ def wake(db, actor, requested=None, groups=(), *, inspect_pulls=None):
                     pending[job["pr"]] = job
     # Old ledgers discarded the URL/body. Recover from the public SHA marker once.
     for job in db.execute("select h.* from heads h left join reviews r using(pr,sha) where h.state='done' and r.pr is null").fetchall():
+        if verified is not None and job["pr"] not in verified:
+            continue
         with collect_pr_error(failures, job["pr"], job["sha"]):
             comment = posted(job["pr"], job["sha"])
             if comment:
@@ -1469,6 +1495,8 @@ def wake(db, actor, requested=None, groups=(), *, inspect_pulls=None):
             else:
                 print(f"Missing public review for PR #{job['pr']} {job['sha']}; check GitHub", file=sys.stderr)
     for review in db.execute("select * from reviews where routed=0 order by rowid").fetchall():
+        if verified is not None and review["pr"] not in verified:
+            continue
         with collect_pr_error(failures, review["pr"], review["sha"]):
             live = open_prs.get(review["pr"]) or {}
             route(db, actor, review, (live.get("head") or {}).get("sha"))
@@ -1505,6 +1533,8 @@ def wake(db, actor, requested=None, groups=(), *, inspect_pulls=None):
         with collect_pr_error(failures, numbers[0], "group dispatch"):
             group(db, actor, jobs)
     for job in pending.values():
+        if verified is not None and job["pr"] not in verified:
+            continue
         with collect_pr_error(failures, job["pr"], job["sha"]):
             dispatch(db, job, actor)
     if failures:
