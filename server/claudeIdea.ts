@@ -56,12 +56,12 @@ export function claudeProofSource(host:string) {
   } catch { return null; }
 }
 
-export function bashReceipt(path:string, session:string, command:string, marker:string, issued:number, now:number) {
-  try { return parseReceipt(read(path,1024*1024,true),session,command,marker,issued,now); }
+export function bashReceipt(path:string, session:string, commands:readonly string[], marker:string, issued:number, now:number) {
+  try { return parseReceipt(read(path,1024*1024,true),session,commands,marker,issued,now); }
   catch { return null; } // No evidence yet. Only the original challenge can be retried.
 }
 
-function parseReceipt(text:string,session:string,command:string,marker:string,issued:number,now:number) {
+function parseReceipt(text:string,session:string,commands:readonly string[],marker:string,issued:number,now:number) {
   if(!text.endsWith("\n")) return null;
   const events=text.trimEnd().split("\n").filter(Boolean).map(line=>JSON.parse(line));
   const native=(e:typeof events[number])=>e.sessionId===session && e.isSidechain===false &&
@@ -82,7 +82,7 @@ function parseReceipt(text:string,session:string,command:string,marker:string,is
       events.indexOf(parent)>=events.indexOf(result)) return null;
   const call=parent.message.content[0];
   if(call.type!=="tool_use" || call.name!=="Bash" || !call.id || call.id!==reply.tool_use_id ||
-      call.input?.command!==command || call.input.run_in_background) return null;
+      !commands.includes(call.input?.command) || call.input.run_in_background) return null;
   const start=Date.parse(parent.timestamp), end=Date.parse(result.timestamp);
   // Claude timestamps the request before permission UI. Only the proposal
   // can predate the challenge by minutes. The fresh nonce still expires in 15s.

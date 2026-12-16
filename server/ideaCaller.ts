@@ -105,8 +105,8 @@ export async function prepareIdeaProof(threadId: string, raw: string, lookup: Lo
         const latest=claudeSession(threadId);
         if(latest?.id!==source.id) { consumed=true; return null; }
         if(claudeProofSource(threadId)?.path!==source.path) return null;
-        const cmd="python3 -I -B ~/.agents/skills/agent-manager/idea_request.py --claude '"+raw+"'";
-        const receipt=bashReceipt(source.path,source.id,cmd,marker,issued,last);
+        const cmds=[".claude",".agents"].map(dir=>"python3 -I -B ~/"+dir+"/skills/agent-manager/idea_request.py --claude '"+raw+"'");
+        const receipt=bashReceipt(source.path,source.id,cmds,marker,issued,last);
         if(!receipt || !valid()) return null;
         consumed=true;
         return Object.freeze({binding,...receipt,raw,claudeId:source.id});
