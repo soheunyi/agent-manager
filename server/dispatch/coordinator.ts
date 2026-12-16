@@ -3,7 +3,7 @@
 import { resumeArgs } from "../open.ts";
 import { effortArgs } from "../roleDefaults.ts";
 import {
-  DispatchError,
+  DEFAULT_DISPATCH_CAP, DispatchError,
   PaneRejectedError,
   WORKERS_TAB_LABEL,
   buildDispatchPrompt,
@@ -767,6 +767,14 @@ export class DispatchCoordinator {
       if (input.local && decision.action === "fresh-session")
         throw new DispatchError(409, "local_deferred", "waiting for an empty pane");
       if (input.local && decision.action === "queue") {
+        // Only a fresh request under real pressure can release a completed
+        // slot. Wait for a new inventory before allocating the returned shell.
+        if (!input.request.followUp && effectiveSlots.filter(s => s.state !== "stopped" &&
+            s.dispatchStarted !== false).length >= (input.cap ?? DEFAULT_DISPATCH_CAP))
+          await input.retireIdle?.(effectiveSlots, input.local.excluded, input.local.check).catch(() => {
+            // Retirement never launches a worker. Re-read inventory before any new assignment.
+            throw new DispatchError(409, "local_deferred", "Idle worker exit not confirmed");
+          });
         throw new DispatchError(409, "local_deferred", decision.reason);
       }
       // The review ledger retries on wake. Keep one queue entry per head and respect older work.

@@ -14,7 +14,7 @@ import { localIdeaProfile, primaryIdeaThread } from "./localIdeaProfile.ts";
 import { localIdeaService } from "./localIdeaService.ts";
 import { localReviewService } from "./localReviewService.ts";
 import { mainException } from "./mainExceptions.ts";
-import { trialReview } from "./trialReview.ts";
+import { finishedReview, trialReview } from "./trialReview.ts";
 import { PR_REVIEW_WORKSTREAM } from "./health.ts";
 
 export function trialStore(instance: string) {
@@ -72,6 +72,7 @@ export function localTrial(reservation: ReturnType<typeof reserveModeAwareServic
   let review:ReturnType<typeof localReviewService>|null=null;
   const quota = trialQuota(m.phase);
   const service = localIdeaService({
+    reviewed: writer ? finishedReview : undefined,
     async review(b,job,current) {
       if (!review) throw Error("No review writer");
       const result=await review.command(b,job,current) as {state:string;opinion?:{verdict:string}};

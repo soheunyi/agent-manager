@@ -504,6 +504,7 @@ export function foregroundProgramNames(info: HerdrProcessInfo | null): string[] 
 }
 
 export interface ResetPaneOptions {
+  gracefulOnly?: boolean;
   /** Verify provider-specific identity immediately before sending input. */
   verifyOccupant?: (pane: HerdrPane, agent: HerdrAgent | null) => Promise<void>;
   onExitAttempt?: () => void | Promise<void>;
@@ -682,10 +683,10 @@ export async function resetPaneToShell(paneId: string, opts: ResetPaneOptions = 
     }
 
     const elapsed = enteredAt === null ? 0 : now() - enteredAt;
-    if (check === "agent" && !sentCtrlC && elapsed >= Math.min(3000, timeoutMs / 3)) {
+    if (!opts.gracefulOnly && check === "agent" && !sentCtrlC && elapsed >= Math.min(3000, timeoutMs / 3)) {
       sentCtrlC = true;
       await sendKeys(paneId, ["ctrl+c", "ctrl+c"], socket).catch(() => undefined);
-    } else if (check === "agent" && !sentCtrlD && elapsed >= Math.min(6000, (timeoutMs * 2) / 3)) {
+    } else if (!opts.gracefulOnly && check === "agent" && !sentCtrlD && elapsed >= Math.min(6000, (timeoutMs * 2) / 3)) {
       sentCtrlD = true;
       await sendKeys(paneId, ["ctrl+d"], socket).catch(() => undefined);
     }

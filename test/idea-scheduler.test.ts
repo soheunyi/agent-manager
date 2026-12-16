@@ -79,8 +79,10 @@ it("starts available ordinary jobs concurrently up to the cap, then drains on ve
   await h.poll();
   await vi.waitFor(() => expect(h.get(first.attemptId).state).toBe("succeeded"));
   expect(h.get(third.attemptId).state).toBe("queued");
-  expect(h.w.resetPaneToShell).not.toHaveBeenCalled();
-  h.w.occupants.delete("p1");
+  expect(h.w.resetPaneToShell).toHaveBeenCalledExactlyOnceWith("p1",expect.objectContaining({
+    gracefulOnly:true, expectedSessionId:h.get(first.attemptId).worker!.session,
+  }));
+  expect(h.w.occupants.has("p1")).toBe(false);
   await h.poll();
   await h.poll();
   await vi.waitFor(() => expect(h.get(third.attemptId).state).toBe("running"));
@@ -464,4 +466,25 @@ it.each(["idle","draft","last-check"])("after 16 minutes a pinned continuation n
   expect(h.get(next.attemptId).state).toBe("running");
   expect(h.w.promptAgent.mock.calls.at(-1)?.[0]).toBe("p2");
   expect(h.w.resetPaneToShell).not.toHaveBeenCalled();
+});
+
+it.each(["draft","follow","reassigned","changed"])("protects a finished slot under pressure (%s)", async scenario => {
+  const h=setup();
+  const a=h.queue("one");
+  await h.drain();
+  await h.poll();
+  h.finish(a.attemptId);
+  await h.poll();
+  await h.poll();
+  await vi.waitFor(()=>expect(h.get(a.attemptId).state).toBe("succeeded"));
+  expect(h.w.resetPaneToShell).not.toHaveBeenCalled();
+  const b=h.queue("fresh");
+  if (scenario==="draft") h.w.screens.set("p1","──────\n❯ unsent text\n──────");
+  if (scenario==="changed") h.w.occupants.get("p1")!.agent_session={value:"other"};
+  if (scenario==="reassigned") h.w.registry.markDispatched(h.get(a.attemptId).worker!.worker,h.ws,"one","new",1234);
+  if (scenario==="follow") h.pool.local.submit(h.owner,"again",{idea:h.w.idea.id,label:"one",brief:"Continue",kind:"claude",followUp:a.attemptId});
+  expect(await h.drain()).toBe(scenario==="follow"?1:0);
+  expect(h.get(b.attemptId).state).toBe("queued");
+  expect(h.w.resetPaneToShell).not.toHaveBeenCalled();
+  expect(h.w.promptAgent).toHaveBeenCalledTimes(scenario==="follow"?2:1);
 });

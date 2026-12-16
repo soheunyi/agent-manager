@@ -8,11 +8,12 @@ import type { Registry } from "../registry.ts";
 import { livePaneOf } from "../snapshot.ts";
 import type { WorkerLifecycle } from "../workerLifecycle.ts";
 import type { ExecutionStore, DeliveryTarget, Placement, Attempt } from "../executionStore.ts";
-import { DispatchError, normalizeWorkerKind, slotIdentity } from "./decide.ts";
+import { DispatchError, isSlotAvailable, normalizeWorkerKind, slotIdentity, type DispatchSlot } from "./decide.ts";
 import type { DispatchRuntime } from "./runtime.ts";
 import { LocalExecution, withoutCodex } from "./localExecution.ts";
 
 export interface PoolAuthority {
+  reviewed?(agent: string, label: string): boolean;
   machine: string;
   codex?: "fresh" | "off";
   resume?: ResumeSecondary;
@@ -178,7 +179,35 @@ export class IdeaScheduler {
         return { ...s, sessionId: null };
       return kind === "codex" ? { ...s, accountKey: this.policy.account(s.agentId,s.sessionId) } : s;
     });
-    return { ...input, slots };
+    return { ...input, slots, retireIdle: (rows: DispatchSlot[], excluded: ReadonlySet<string>, check: () => void) =>
+      this.retireIdle(ws, rows, excluded, check) };
+  }
+
+  private async retireIdle(ws: string, slots: DispatchSlot[], excluded: ReadonlySet<string>, check: () => void) {
+    const rows = this.registry.dispatchedWorkers(ws);
+    const eligible = (s: DispatchSlot) => {
+      const id = s.agentId;
+      if (!id || !s.sessionId || !isSlotAvailable(s) || excluded.has(s.pane) || s.accountKey === "second" ||
+          this.runtime.coordinator.reservations(ws).some(r => r.pane === s.pane || r.agentId === id)) return false;
+      const row = rows.find(r => r.agent_id === id && r.closed_at == null);
+      if (!row || !this.registry.dispatchedWorkers(ws).some(r => r.agent_id === id && r.closed_at == null &&
+          r.last_task_at === row.last_task_at && r.label === row.label)) return false;
+      const last = this.store.latestAssignment(id);
+      if (!last) return row.label && this.policy.reviewed?.(id, row.label);
+      const pin = last.worker?.assignment;
+      if (!pin || pin.pane !== s.pane || last.worker?.session !== s.sessionId ||
+          !["succeeded","failed"].includes(last.state) || !last.result ||
+          !this.registry.getDatabase().prepare("SELECT 1 FROM local_dispatch_binding WHERE agent=? AND attempt=? AND generation=?")
+            .get(id,last.attemptId,pin.generation)) return false;
+      return !this.store.openAttempts(ws).some(a => a.state === "queued" &&
+        this.local.queued(ws,a.attemptId)?.previous?.worker.worker === id);
+    };
+    const pick = [...slots].sort((a,b) => (a.idleSince ?? Infinity) - (b.idleSince ?? Infinity)).find(eligible);
+    if (!pick) return;
+    await this.runtime.retireIdle(pick, () => {
+      check();
+      if (!this.policy.enabled(ws) || !eligible(pick)) throw new DispatchError(409,"local_deferred","Worker changed");
+    });
   }
 
   drain(ws: string): Promise<number> {

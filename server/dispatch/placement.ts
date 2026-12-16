@@ -366,6 +366,7 @@ export interface LocalStart {
 }
 
 export interface DispatchRunInput {
+  retireIdle?(slots: DispatchSlot[], excluded: ReadonlySet<string>, check: () => void): Promise<void>;
   local?: LocalStart;
   workstreamId: string;
   workspaceId?: string | null;

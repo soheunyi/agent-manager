@@ -1131,6 +1131,27 @@ export class DispatchRuntime {
       shell.session === session && shell.terminal === this.launchTerminals.get(pane);
   }
 
+  async retireIdle(slot: DispatchSlot, check: () => void) {
+    const { herdr, socketPath } = this.deps;
+    const { pane, agentId, sessionId } = slot;
+    const kind = slotIdentity(slot).kind;
+    if (!kind || !agentId || !sessionId || this.sharedPool) return;
+    const row = await herdr.getAgent(pane, socketPath);
+    if (!row || !["idle","done"].includes(row.agent_status) || row.agent_session?.value !== sessionId ||
+        row.agent !== kind || !row.name) return;
+    const reset = herdr.resetPaneToShell ?? resetPaneToShell;
+    await reset(pane, {
+      socketPath, expectedKind: kind, expectedName: row.name, expectedSessionId: sessionId, gracefulOnly: true,
+      getPane: herdr.getPane, getAgent: herdr.getAgent, getPaneProcessInfo: herdr.getPaneProcessInfo,
+      onExitAttempt: async () => {
+        await this.verifyLocalInput(pane, row);
+        if (!this.localIdentity(pane,agentId,sessionId,kind)) throw Error("Idle worker changed");
+        check();
+      },
+    });
+    this.deps.scheduleRefresh();
+  }
+
   async retireSecond(pane: string, agent: string, session: string, current: () => boolean) {
     const { herdr, socketPath, registry } = this.deps;
     const check = () => {
