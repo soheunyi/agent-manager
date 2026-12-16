@@ -203,7 +203,6 @@ interface UsageSlot {
   attributed: number | null;
   cached: number | null;
   uncached: number | null;
-  attributedImplicit: boolean;
   conflicted: boolean;
 }
 interface Attribution {
@@ -252,19 +251,14 @@ const isConsistentUsage = (a: number | null, c: number | null, u: number | null)
 
 function parseUsageSlot(usage: TokenUsageEvidence | null | undefined): UsageSlot | null {
   if (!usage || typeof usage !== "object") return null;
-  let attributed = nonNeg(usage.attributedTokens);
+  const attributed = nonNeg(usage.attributedTokens);
   const cached = nonNeg(usage.cachedTokens);
   const uncached = nonNeg(usage.uncachedTokens);
   if (attributed === null && cached === null && uncached === null) return null;
   if (!isConsistentUsage(attributed, cached, uncached)) {
-    return { attributed: null, cached: null, uncached: null, attributedImplicit: false, conflicted: true };
+    return { attributed: null, cached: null, uncached: null, conflicted: true };
   }
-  let attributedImplicit = false;
-  if (attributed === null && cached !== null && uncached !== null) {
-    attributed = cached + uncached;
-    attributedImplicit = true;
-  }
-  return { attributed, cached, uncached, attributedImplicit, conflicted: false };
+  return { attributed, cached, uncached, conflicted: false };
 }
 
 function mergeUsageSlot(wake: ConfirmedWakeRecord, key: string, incoming: UsageSlot | null): boolean {
@@ -276,22 +270,17 @@ function mergeUsageSlot(wake: ConfirmedWakeRecord, key: string, incoming: UsageS
 
   const disagrees = (a: number | null, b: number | null) => a !== null && b !== null && a !== b;
   if (disagrees(prev.attributed, incoming.attributed) || disagrees(prev.cached, incoming.cached) || disagrees(prev.uncached, incoming.uncached)) {
-    wake.usages.set(key, { attributed: null, cached: null, uncached: null, attributedImplicit: false, conflicted: true });
+    wake.usages.set(key, { attributed: null, cached: null, uncached: null, conflicted: true });
     return true;
   }
   const cached = prev.cached ?? incoming.cached;
   const uncached = prev.uncached ?? incoming.uncached;
-  let attributed = prev.attributed ?? incoming.attributed;
-  let attributedImplicit = prev.attributedImplicit && incoming.attributed === null;
-  if (attributed === null && cached !== null && uncached !== null) {
-    attributed = cached + uncached;
-    attributedImplicit = true;
-  }
+  const attributed = prev.attributed ?? incoming.attributed;
   if (!isConsistentUsage(attributed, cached, uncached)) {
-    wake.usages.set(key, { attributed: null, cached: null, uncached: null, attributedImplicit: false, conflicted: true });
+    wake.usages.set(key, { attributed: null, cached: null, uncached: null, conflicted: true });
     return true;
   }
-  wake.usages.set(key, { attributed, cached, uncached, attributedImplicit, conflicted: false });
+  wake.usages.set(key, { attributed, cached, uncached, conflicted: false });
   return false;
 }
 
@@ -301,7 +290,10 @@ function summarizeWakeTokens(wake: ConfirmedWakeRecord): { a: number | null; c: 
   let aSum = 0, cSum = 0, uSum = 0, aOk = true, cOk = true, uOk = true;
   for (const s of wake.usages.values()) {
     if (s.conflicted) return { a: null, c: null, u: null };
-    if (s.attributed !== null) aSum += s.attributed; else aOk = false;
+    // Infer from both components only after all partial records have merged.
+    if (s.attributed !== null) aSum += s.attributed;
+    else if (s.cached !== null && s.uncached !== null) aSum += s.cached + s.uncached;
+    else aOk = false;
     if (s.cached !== null) cSum += s.cached; else cOk = false;
     if (s.uncached !== null) uSum += s.uncached; else uOk = false;
   }
@@ -372,7 +364,26 @@ function summarizeDeliveries(
   let deliveredCount = 0, duplicateCount = 0, misroutedCount = 0, failedCount = 0, unknownOutcomeCount = 0, missingLatencyCount = 0;
 
   for (const resultId of [...deliveriesByResult.keys()].sort()) {
-    const list = deliveriesByResult.get(resultId)!;
+    // A delivery ID describes one transport operation, even when several
+    // observers report it. Conflicting receipts cannot establish success.
+    const named = new Map<string, ResultDeliveryTransitionEvent>();
+    const list: ResultDeliveryTransitionEvent[] = [];
+    for (const event of deliveriesByResult.get(resultId)!) {
+      const id = normId(event.deliveryId);
+      if (!id) { list.push(event); continue; }
+      const previous = named.get(id);
+      if (!previous) { named.set(id, event); continue; }
+      diagnostics.deduplicatedEvents++;
+      const fields = ["outcome","atMs","emittedAtMs","deliveryLatencyMs","expectedTarget","actualTarget"] as const;
+      if (fields.some(k => previous[k] != null && event[k] != null && previous[k] !== event[k])) {
+        named.set(id, { kind: "result_delivery", resultId, deliveryId: id, outcome: "unknown" });
+      } else {
+        const merged = { ...previous };
+        for (const k of fields) if (event[k] != null) Object.assign(merged, { [k]: event[k] });
+        named.set(id, merged);
+      }
+    }
+    list.push(...named.values());
     // Prefer chronological evidence. For mixed clocks use the shortest
     // measured latency, then stable evidence order, never arrival order.
     const timed = list.every(e => nonNeg(e.atMs) !== null);
@@ -510,6 +521,7 @@ export function aggregateTransitionMetrics(events: readonly TransitionEvent[]): 
   }
 
   const deliveriesByResult = new Map<string, ResultDeliveryTransitionEvent[]>();
+  const tokenProviders = new Map<string, string>();
   for (const event of uniqueEvents) {
     if (event.kind === "wake_request" || event.kind === "turn_confirmed" || event.kind === "ui_exposure" || event.kind === "wake_confirmed") {
       if (!isRole(event.role)) { diagnostics.unknownRoleEvents += 1; continue; }
@@ -534,7 +546,9 @@ export function aggregateTransitionMetrics(events: readonly TransitionEvent[]): 
       const wakeId = normId(event.wakeId), wake = wakeId ? confirmedWakes.get(wakeId) : undefined;
       if (!wake) { diagnostics.unconfirmedWakeTokenEvents += 1; continue; }
       const tokProv = normProvider(event.provider);
-      if ((event.role != null && event.role !== wake.role) || (tokProv !== "unknown" && wake.provider !== "unknown" && tokProv !== wake.provider)) {
+      const provider = wake.provider === "unknown" ? tokenProviders.get(wake.wakeId) : wake.provider;
+      if (tokProv !== "unknown" && !provider) tokenProviders.set(wake.wakeId, tokProv);
+      if ((event.role != null && event.role !== wake.role) || (tokProv !== "unknown" && provider && tokProv !== provider)) {
         wake.tokenConflict = true; diagnostics.conflictingTokenEvents += 1; continue;
       }
       if (mergeUsageSlot(wake, normId(event.usageId) ? `part:${normId(event.usageId)}` : `default:${wakeId}`, parseUsageSlot(event.tokens))) diagnostics.conflictingTokenEvents += 1;

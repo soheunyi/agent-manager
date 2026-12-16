@@ -775,3 +775,34 @@ it("handles mixed timestamp and latency evidence, invalid clocks and inline emis
   expect(report.diagnostics.invalidLatencyEvents).toBe(1);
   expect(report.resultDelivery).toMatchObject({ medianLatencyMs: 11, deliveredCount: 3, duplicateCount: 1, missingLatencyCount: 1 });
 });
+
+it("deduplicates delivery observations by result and delivery ID, preserving distinct sends", () => {
+  const e = { kind: "result_delivery", resultId: "a", deliveryId: "one", outcome: "delivered", deliveryLatencyMs: 8 } as const;
+  const r = permute([e, e, { ...e, eventId: "source2" }, { ...e, resultId: "b" }, { ...e, deliveryId: "two" }]);
+  expect(r.resultDelivery).toMatchObject({ totalOutcomes: 3, deliveredCount: 2, duplicateCount: 1 });
+  expect(r.diagnostics.deduplicatedEvents).toBe(2);
+  expect(permute([e, { ...e, outcome: "failed" }]).resultDelivery).toMatchObject({ totalOutcomes: 1, unknownOutcomeCount: 1 });
+});
+
+it("does not combine itemized tokens across providers on an unattributed wake", () => {
+  const r = permute([
+    { kind: "wake_confirmed", role: "worker", wakeId: "w" },
+    { kind: "wake_tokens", wakeId: "w", usageId: "x", provider: "codex", tokens: { attributedTokens: 4 } },
+    { kind: "wake_tokens", wakeId: "w", usageId: "y", provider: "claude", tokens: { attributedTokens: 3 } },
+  ]);
+  expect(r.diagnostics.conflictingTokenEvents).toBe(1);
+  expect(r.byRole.worker.tokens.attributed.totalTokens).toBeNull();
+  expect(r.totals.tokens.attributed.totalTokens).toBeNull();
+});
+
+it("defers implicit totals so partial observations can supply an explicit wider total", () => {
+  const r = permute([
+    { kind: "wake_confirmed", role: "worker", wakeId: "w" },
+    { kind: "wake_tokens", wakeId: "w", tokens: { attributedTokens: 150 } },
+    { kind: "wake_tokens", wakeId: "w", tokens: { cachedTokens: 60, uncachedTokens: 40 } },
+  ]);
+  expect(r.diagnostics.conflictingTokenEvents).toBe(0);
+  expect(r.totals.tokens.attributed.totalTokens).toBe(150);
+  expect(r.totals.tokens.cached.totalTokens).toBe(60);
+  expect(r.totals.tokens.uncached.totalTokens).toBe(40);
+});
