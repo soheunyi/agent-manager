@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { once } from "node:events";
 import { tmpdir } from "node:os";
@@ -30,7 +30,7 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 async function fixture(enabled = true) {
-  const root = mkdtempSync(join(tmpdir(), "am-handback-"));
+  const root = mkdtempSync(join(realpathSync.native(tmpdir()), "am-handback-"));
   clean.push(() => rmSync(root, { recursive: true, force: true }));
   const path = (name: string) => join(root, name),
     home = path("hub"),
@@ -237,6 +237,14 @@ describe.skipIf(!DatabaseSync.prototype.serialize || !DatabaseSync.prototype.des
       messages: [{ id: sent, text: "first", pickedUpAt: expect.any(Number) }],
     });
     expect(validateGeneration(w.graph).agents).toBe(3);
+    const passive = { ...w.send, id: randomUUID(), text: "FYI", wake: false, noReply: false };
+    const stored = w.call(passive);
+    expect(stored).toMatchObject({ held: false, wakeCount: null });
+    expect(w.call(passive)).toEqual(stored);
+    expect(w.graph.prepare("SELECT wake,no_reply FROM peer_exchanges WHERE text='FYI'").all()).toEqual([
+      { wake: 0, no_reply: 0 },
+    ]);
+    expect(w.graph.prepare("SELECT 1 FROM peer_wake_chains").get()).toBeUndefined();
     const a = w.call(w.send);
     expect(a).toMatchObject({ held: false, wakeCount: 1 });
     expect(w.call(w.send)).toEqual(a);
@@ -246,7 +254,7 @@ describe.skipIf(!DatabaseSync.prototype.serialize || !DatabaseSync.prototype.des
     expect(w.call({ ...w.send, text: "held", id: randomUUID() })).toMatchObject({ held: true, wakeCount: 6 });
     expect(JSON.stringify(w.call(w.history))).not.toContain('"held"');
     checkPairedBindings(w.graph);
-    expect(w.graph.prepare("SELECT COUNT(*) n FROM hub_relay_senders WHERE binding=?").get(w.transfer)?.n).toBe(7);
+    expect(w.graph.prepare("SELECT COUNT(*) n FROM hub_relay_senders WHERE binding=?").get(w.transfer)?.n).toBe(8);
     for (const delta of [
       { noReply: false },
       { text: "wrong" },
@@ -334,3 +342,78 @@ describe.skipIf(!DatabaseSync.prototype.serialize || !DatabaseSync.prototype.des
     expect(w.store.returnedPeer).toBeUndefined();
   }, 30000);
 });
+
+it("runs the selected Codex CLI, rejects unselected or ordinary threads and validates each response", () => {
+  const home = mkdtempSync(join(realpathSync.native(tmpdir()), "am-peer-cli-"));
+  clean.push(() => rmSync(home, { recursive: true, force: true }));
+  const token = "amd_" + "1".repeat(64),
+    file = join(home, "device"),
+    shim = join(home, "client.mjs");
+  const host = "mock.test.ts.net",
+    thread = randomUUID(),
+    idea = randomUUID(),
+    transfer = randomUUID();
+  mkdirSync(join(home, ".codex"), { mode: 0o700 });
+  writeFileSync(file, token, { mode: 0o600 });
+  const db = new DatabaseSync(join(home, ".codex", "state_5.sqlite"));
+  clean.push(() => db.close());
+  db.exec(
+    "CREATE TABLE threads(id,archived,originator,thread_source,source,agent_nickname); CREATE TABLE thread_spawn_edges(child_thread_id)",
+  );
+  db.prepare("INSERT INTO threads VALUES(?,0,'Codex Desktop','agent_created_thread','vscode',NULL)").run(thread);
+  writeFileSync(
+    shim,
+    `
+ import assert from "node:assert/strict";
+ globalThis.fetch=async (url,opts)=>{
+   console.error("fetch");
+   assert.equal(url,"https://mock.test.ts.net:8443/device/relay-peer/v1");
+   assert.equal(opts.redirect,"error");
+   assert.equal(opts.headers.authorization,"Bearer amd_"+"1".repeat(64));
+   const r=JSON.parse(opts.body);
+   assert.equal(r.thread,process.env.CODEX_THREAD_ID);
+   if(r.op==="send") {assert.equal(r.noReply,false);assert.equal(r.wake,false)}
+   return Response.json(JSON.parse(process.env.FIXTURE_REPLY));
+ };`,
+  );
+  const env = { HOME: home, CODEX_THREAD_ID: thread };
+  const page = { idea, transfer, messages: [], next: null };
+  const run = (args: string[], input = "", response: object = page, id: string = thread) => {
+    const proc = spawnSync(
+      process.execPath,
+      ["--import", shim, "scripts/relay-peer.ts", host, file, idea, transfer, ...args],
+      {
+        encoding: "utf8",
+        env: { ...env, CODEX_THREAD_ID: id, FIXTURE_REPLY: JSON.stringify(response) },
+        input,
+        timeout: 5000,
+      },
+    );
+    expect(proc.stdout + proc.stderr).not.toContain(token);
+    return proc;
+  };
+  const denied = (proc: ReturnType<typeof run>) => {
+    expect(proc.status).toBe(1);
+    expect(proc.stderr).not.toContain("fetch");
+  };
+  denied(run(["history"]));
+  expect(
+    spawnSync(process.execPath, ["scripts/hub-node.ts", host, "laptop", file, "--include-relay", thread], { env })
+      .status,
+  ).toBe(0);
+  expect(JSON.parse(run(["history"]).stdout)).toEqual(page);
+  const msg = { id: randomUUID(), toIdea: randomUUID(), text: "passive", wake: false, noReply: false };
+  const result = { idea, transfer, id: msg.id, exchange: randomUUID(), held: false, wakeCount: null };
+  expect(JSON.parse(run(["send"], JSON.stringify(msg), result).stdout)).toEqual(result);
+  expect(run(["send"], JSON.stringify(msg), { ...result, id: randomUUID() }).status).toBe(1);
+  expect(run(["history"], "", { ...page, transfer: randomUUID() }).status).toBe(1);
+  denied(run(["send"], "{invalid"));
+  denied(run(["send"], JSON.stringify({ ...msg, thread })));
+  denied(run(["history", "not-a-uuid"]));
+  denied(run(["history"], "", page, ""));
+  chmodSync(file, 0o644);
+  denied(run(["history"]));
+  chmodSync(file, 0o600);
+  db.exec("UPDATE threads SET thread_source='user'");
+  denied(run(["history"]));
+}, 30000);

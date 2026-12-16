@@ -170,7 +170,9 @@ On `awaiting-post-confirmation-report`, wait for the next report and recheck. Fo
 
 ### Resume peer messages on the laptop
 
-For a confirmed return with peer messaging on a mounted hub, leave the registry on the hub. Run the following in the **new laptop Codex conversation** after the final destination check. Use the existing reporter’s verified host and private credential file path. Require the original laptop enrollment to have the hub's explicit return grant. A preview cannot establish this grant. No new device enrollment or permission change is part of a handoff.
+If peer messaging is required on a mounted hub, check this **before accepting the return**. The laptop client requires a fresh top-level Codex Desktop `agent_created_thread` explicitly selected with `hub-node.ts --include-relay` for the same laptop reporter. Follow [Select a receiving thread](#select-a-receiving-thread) below. A regular user-created conversation can receive ordinary messages but cannot run this client. If that is the destination, stop before acceptance and resolve the missing capability with the operator. Do not silently drop peer messaging.
+
+After the final destination check, run the following inside the **selected returning laptop conversation**. Leave the registry on the hub. Use the existing reporter’s verified host and private credential file path. Require the original laptop enrollment to have the hub's explicit return grant. A preview cannot establish this grant. No new device enrollment or permission change is part of a handoff.
 
 ```sh
 node scripts/relay-peer.ts "$host" "$device_file" "$idea_id" "$transfer_id" history
@@ -182,7 +184,7 @@ For an authorized reply, use the same command with `send` in place of `history`.
 
 ## Select a receiving thread
 
-The operator on the receiving Mac can opt one top-level Codex Desktop `agent_created_thread` into its existing desktop reporter. First confirm the exact identity, host, checkout and explicit permission to expose the chat to existing machine grants. Use the existing reporter’s trusted host, machine and private credential **file path**. Never paste a token. For a regular user-created chat, skip this step.
+The operator on the receiving Mac can opt one top-level Codex Desktop `agent_created_thread` into its existing desktop reporter. First confirm the exact identity, host, checkout and explicit permission to expose the chat to existing machine grants. Use the existing reporter’s trusted host, machine and private credential **file path**. Never paste a token. For a regular user-created chat, skip this step only when the return does not require the laptop peer client.
 
 ```sh
 node scripts/hub-node.ts "$host" "$machine" "$device_file" --include-relay "$codex_uuid"

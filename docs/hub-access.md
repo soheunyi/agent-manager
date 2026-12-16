@@ -230,7 +230,10 @@ The grant is machine-wide. A holder of this laptop bearer who knows the
 binding identifiers can act for an eligible returning chat. The hub requires
 the original user link, accepted home and return checkpoints, the current
 laptop binding and a fresh post-confirmation report. The client also checks
-local selection and the native Codex identity. The server cannot authenticate
+local selection and the native Codex identity. Before accepting the return,
+use a new top-level Desktop `agent_created_thread` selected with
+`hub-node.ts --include-relay` for this enrollment. The laptop CLI rejects
+a regular user-created chat even when the reporter lists it. The server cannot authenticate
 a particular process on the laptop. Revoke the grant by removing the pin
 during an approved restart.
 

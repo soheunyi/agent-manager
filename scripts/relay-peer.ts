@@ -2,7 +2,7 @@
 import { lstatSync, readFileSync } from "node:fs";
 import { isCodexRelayThread } from "../server/sources/codexApp.ts";
 import { relayChats } from "../server/hubRelayVisibility.ts";
-import { uniqueId } from "../shared/hubProtocol.ts";
+import { uniqueId, validText } from "../shared/hubProtocol.ts";
 
 async function main() {
   const [host, file, idea, transfer, op, arg, ...extra] = process.argv.slice(2);
@@ -39,6 +39,13 @@ async function main() {
       !raw ||
       typeof raw !== "object" ||
       Array.isArray(raw) ||
+      typeof raw.id !== "string" ||
+      !uniqueId.test(raw.id) ||
+      typeof raw.toIdea !== "string" ||
+      !uniqueId.test(raw.toIdea) ||
+      !validText(raw.text) ||
+      typeof raw.wake !== "boolean" ||
+      typeof raw.noReply !== "boolean" ||
       Object.keys(raw).some((k) => !["id", "toIdea", "text", "wake", "noReply"].includes(k))
     )
       throw new Error("Invalid message");
@@ -56,7 +63,15 @@ async function main() {
   if (
     result.idea !== idea ||
     result.transfer !== transfer ||
-    (op === "send" ? result.id !== data.id : !Array.isArray(result.messages))
+    (op === "send"
+      ? result.id !== data.id ||
+        typeof result.exchange !== "string" ||
+        !uniqueId.test(result.exchange) ||
+        typeof result.held !== "boolean" ||
+        (data.wake ? !Number.isSafeInteger(result.wakeCount) : result.wakeCount !== null || result.held)
+      : !Array.isArray(result.messages) ||
+        result.messages.length > 10 ||
+        (result.next !== null && (typeof result.next !== "string" || !uniqueId.test(result.next))))
   )
     throw new Error("Wrong receipt");
   console.log(JSON.stringify(result));
