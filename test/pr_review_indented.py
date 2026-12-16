@@ -83,6 +83,25 @@ class IndentedReviewTests(unittest.TestCase):
             self.assertEqual(review.finding_index(report), [first.splitlines()[0]])
         self.assertEqual(levels("    [P1] Leading blocker\n" + REAL), [1, 3])
 
+    def test_dedented_closer_does_not_swallow_next_blocker(self):
+        with review.ledger() as db:
+            for pr, body in enumerate((
+                "- [P3] a\n  ```\n  code\n```\n[P1] real",
+                "- [P2] item\n  ```\n [P2] mid\n ```\n   1. [P1] num",
+                "- [P3] a\n  ~~~\n  sample\n~~~~\n[P1] real",
+            ), 1):
+                with self.subTest(pr=pr):
+                    self.assertIn(1, levels(body))
+                    self.assertEqual(review.finding_index(body), [body])
+                    for sha, report in [(A, REAL), (B, body)]:
+                        db.execute("insert into reviews(pr,sha,url,report,result) values(?,?,?,?,'actionable')",
+                                   (pr, sha, "fixture", report))
+                    self.assertIn("[P1]", review.check_rounds(db, pr)["reason"])
+
+    def test_balanced_example_after_dedented_prose(self):
+        report = "- [P3] a\n  ~~~\n  code\nOutside\n~~~\n[P2] example\n~~~\n[P1] real"
+        self.assertEqual(levels(report), [1, 3])
+
     def test_shared_evidence_and_existing_holds_in_both_orders(self):
         with review.ledger() as db:
             for pr, (report, held) in enumerate([

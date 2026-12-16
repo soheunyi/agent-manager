@@ -208,6 +208,8 @@ SEVERITY = re.compile(r"^(?:#{1,6}\s+|\|\s*)?(?:(?:[-+*]|\d+[.)])\s+)?[*`_]*(?:\
 def review_lines(report):
     """Yield original prose lines, blank placeholders for examples and None for fences."""
     fence = None
+    dedented = None
+    uncertain = None
     columns = [0]
     can_indent = False  # Preserve a leading finding in a uniformly indented report.
     for raw in report.splitlines():
@@ -219,10 +221,18 @@ def review_lines(report):
             if not line or indent >= floor:
                 if indent < floor + 4 and line.rstrip().startswith(marker) and not line.rstrip().strip(marker[0]):
                     fence = None
+                    uncertain = None
                     can_indent = True
+                elif uncertain is not None:
+                    uncertain.append(raw)
                 yield None
                 continue
-            # A dedent ends a list-local example even if its closer was missing.
+            # A dedent ends a list-local example. Its closer may follow
+            # dedented prose and must not open a new, unclosed example.
+            if uncertain is not None:
+                yield from uncertain
+                uncertain = None
+            dedented = marker
             fence = None
             can_indent = True
         if not line:
@@ -240,6 +250,11 @@ def review_lines(report):
             continue
         opening = re.match(r"^(`{3,}|~{3,})", line)
         if opening:
+            if dedented and line.rstrip() == opening[0] and opening[0].startswith(dedented):
+                # A paired, new example still wins. If no closer appears,
+                # retain the possible findings rather than swallowing them.
+                uncertain = []
+            dedented = None
             fence = (opening[0], columns[-1] if relative < 4 else indent)
             yield None
             continue
@@ -248,6 +263,8 @@ def review_lines(report):
             columns.append(indent + item.end())
         can_indent = bool(re.match(r"^#{1,6}(?: |$)", line))
         yield raw
+    if uncertain is not None:
+        yield from uncertain
 
 
 def findings(report):
