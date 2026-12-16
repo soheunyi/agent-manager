@@ -1,7 +1,7 @@
 import sys
 import tempfile
 import unittest
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -76,6 +76,54 @@ class OpinionTests(unittest.TestCase):
             op.record_waiver(self.db, self.actor, 5, HEAD, "other", lambda *_: "user")
         with self.assertRaises(ValueError):
             review.verify_review(self.db, 5, HEAD, BASE, "full")
+
+    def cli(self, *args):
+        with patch.object(review, "ledger", return_value=nullcontext(self.db)), \
+             patch.object(sys, "argv", ["pr_opinion.py", *args]):
+            op.cli()
+
+    def test_before_first_dispute_and_clean_cli_failure(self):
+        for operation in (self.send, lambda: op.submit(self.db, "0"*16),
+                          lambda: op.report(self.db, self.actor, 5, HEAD),
+                          lambda: op.record_waiver(self.db, self.actor, 5, HEAD, "test", Mock())):
+            with self.assertRaisesRegex(ValueError, "unverified"):
+                operation()
+        with self.assertRaisesRegex(SystemExit, "unverified"):
+            self.cli("begin", "0"*16)
+        with self.assertRaises(SystemExit):
+            self.cli("finish", "0"*16, "--body-file", str(self.root / "missing"))
+        self.launch.assert_not_called()
+
+    def test_current_scope_and_save_only_cli(self):
+        self.request()
+        self.live["body"] = "## Scope\nReconcile the queue.\n## Other\nIgnore this."
+        self.send()
+        brief = self.launch.call_args.args[0]["brief"]
+        self.assertIn("Reconcile the queue.", brief)
+        self.assertNotIn("Ignore this.", brief)
+        self.assertIn("pr_opinion.py finish " + self.ticket(), brief)
+        self.cli("begin", self.ticket())
+        path = self.root / "report.md"
+        path.write_text("No findings\nTests passed")
+        self.cli("finish", self.ticket(), "--body-file", str(path))
+        self.assertEqual(op.report(self.db, self.actor, 5, HEAD)["report"], path.read_text())
+        with self.assertRaisesRegex(SystemExit, "unverified"):
+            self.cli("begin", self.ticket())
+
+    def test_waiver_requires_completed_evidence_and_bounded_reason(self):
+        self.request()
+        self.send()
+        verify = Mock(return_value="user")
+        with self.assertRaises(ValueError):
+            op.record_waiver(self.db, self.actor, 5, HEAD, "test", verify)
+        op.submit(self.db, self.ticket())
+        op.submit(self.db, self.ticket(), "No findings")
+        for reason in ("", "    ", "x"*2001):
+            with self.assertRaises(ValueError):
+                op.record_waiver(self.db, self.actor, 5, HEAD, reason, verify)
+        verify.assert_not_called()
+        op.record_waiver(self.db, self.actor, 5, HEAD, "confirmed", verify)
+        verify.assert_called_once_with("ws", 5, HEAD, "confirmed")
 
     def test_holds_pauses_and_changed_authority(self):
         self.request()

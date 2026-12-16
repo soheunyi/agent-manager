@@ -9,6 +9,8 @@ import re
 from pathlib import Path
 import secrets
 import shlex
+import sqlite3
+import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -45,10 +47,15 @@ def _evidence(db, number, head):
     _require(live.get("number") == number and review.eligible(db, live) and live["head"]["sha"] == head
              and review.SHA.fullmatch(row["base"]) and review.SHA.fullmatch(live["base"]["sha"])
              and review.same_comparison(row["base"], live["base"]["sha"], head))
-    return row
+    return dict(row, description=live.get("body"))
+
+
+def _require_table(db):
+    _require(db.execute("select 1 from sqlite_master where type='table' and name='second_opinions'").fetchone())
 
 
 def _row(db, number, head):
+    _require_table(db)
     return db.execute("select * from second_opinions where pr=? and sha=?", (number, head)).fetchone()
 
 
@@ -109,8 +116,13 @@ def dispatch(db, actor, number, head, permits, launch):
     excluded = sorted(reviewers | {agent, implementer})
     ticket = secrets.token_hex(8)
     _require(not db.execute("select 1 from heads where ticket=?", (ticket,)).fetchone())
-    brief = review.review_brief([(number, head, row["base"], ticket, "full")])
-    brief = brief.replace(review.SCRIPT, shlex.quote(str(Path(__file__).resolve())))
+    brief = review.review_brief([(number, head, row["base"], ticket, "full")],
+                                scopes={number: evidence["description"]})
+    # Only rewrite the two executable command lines. Quoted scope evidence
+    # is untrusted and must stay identical to the original review format.
+    script = shlex.quote(str(Path(__file__).resolve()))
+    brief = "\n".join(line.replace(review.SCRIPT, script, 1) if line.startswith(("Begin: ", "Save: ")) else line
+                      for line in brief.split("\n"))
     _require(db.execute("""update second_opinions set state='reserved',ticket=?
         where pr=? and sha=? and state='pending'""", (ticket, number, head)).rowcount == 1)
     result = launch(dict(label=f"review-pr-{number}-{ticket}", idea=node,
@@ -135,6 +147,7 @@ def dispatch(db, actor, number, head, permits, launch):
 
 
 def submit(db, ticket, body=None):
+    _require_table(db)
     _require(isinstance(ticket, str) and re.fullmatch(r"[0-9a-f]{16}", ticket))
     job = db.execute("select * from second_opinions where ticket=?", (ticket,)).fetchone()
     _require(job and job["reviewer"] and review._review_writer(db) ==
@@ -162,8 +175,8 @@ def submit(db, ticket, body=None):
 def report(db, actor, number, head):
     _writer(db, actor)
     row = _row(db, number, head)
+    _require(row and row["state"] == "saved")
     _same(row, actor, _evidence(db, number, head))
-    _require(row["state"] == "saved")
     return dict(pr=number, head=head, verdict=row["verdict"], report=row["body"],
                 reviewer=row["reviewer"], waiver=row["waiver_actor"])
 
@@ -193,5 +206,12 @@ def main():
         submit(db, args.ticket, body)
 
 
+def cli():
+    try:
+        main()
+    except (ValueError, OSError, RuntimeError, subprocess.SubprocessError, sqlite3.Error) as error:
+        sys.exit(str(error))
+
+
 if __name__ == "__main__":
-    main()
+    cli()
