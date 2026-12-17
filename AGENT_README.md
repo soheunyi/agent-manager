@@ -20,7 +20,7 @@ Rules that apply to every agent:
 
 - Call only the commands in the skill. Do not call other Agent Manager URLs.
 - Never print the token from `~/.config/agent-manager/token`, never write it to a file and never put it in a URL.
-- A desktop thread (Main or idea thread) never starts, prompts, waits on or closes workers. In server mode Main sends the brief to the enrolled Idea and that chat submits a verified request. See [local routing](docs/local-idea-trial.md).
+- A desktop thread (Main or idea thread) never starts, prompts, waits on or closes workers. In server mode Main sends the brief to the linked Idea chat, which submits a verified request. The server derives worker access from the link automatically. See [local routing](docs/local-idea-trial.md).
 - Enrolled Ideas can submit proposals. Only the user approves "done", "dropped" and new ideas.
 - Only the user answers approval prompts in worker panes.
 
@@ -30,8 +30,8 @@ Each agent has one place. The server derives it from the registry (`shared/place
 
 | Place | Runs in | Set by | Talks to |
 |---|---|---|---|
-| Main (★) | Desktop app thread (Claude, Codex or Antigravity) | User attaches it to the workstream | User, enrolled Ideas |
-| Idea thread | Desktop app thread | User links it to an idea | User, enrolled Ideas |
+| Main (★) | Desktop app thread (Claude, Codex or Antigravity) | User attaches it to the workstream | User, linked Ideas |
+| Idea thread | Desktop app thread | User links it to an idea | User, linked Ideas |
 | Worker | herdr pane, tab `workers` | `op:"dispatch"` only | The server records results for the owning Idea |
 | Subagent | Inside its parent app | The app | Its parent |
 
@@ -57,7 +57,7 @@ For ordinary sends and the web message router, Codex chats loaded by the local C
 3. **Mid-turn pickup (Codex).** The Codex `PostToolUse` hook reads the current desktop chat’s inbox after supported tool calls and adds waiting messages to the running turn. For ordinary sends and the web message router, a chat with a turn in progress gets up to 15 s for this pickup. Agent Manager sends the wake when the turn ends or the grace period expires, and skips it if the message has already been picked up. Chats with no known running turn get the wake immediately if the message is unread. On pickup, Agent Manager asynchronously requests deletion of each pending Codex notice by its exact CLI submission ID through the experimental app-server method `thread/queue/delete`. Receipts are held in memory. A notice can still appear if its turn already started, the manager restarted, the receipt was unavailable or deletion failed.
 4. **Pickup.** The message is marked read only when a prompt hook or a `GET /api/act/inbox` call (without `peek=1`) fetches it.
 
-For a new Main message to an enrolled Codex Idea in active server mode, the server can ask macOS to open the exact Desktop chat in the background after queueing the notice. This requires a confirmed completed turn (including compressed history), an unchanged owner and no other pending inbox or Codex input. Opening may change the selected chat. It never submits a second prompt or resumes the thread on the CLI. Check inbox pickup separately. If the notice remains unread, confirm the destination before retrying. A withdrawal is another message and must be read with the earlier brief.
+For a new Main message to a linked Codex Idea in active server mode, the server can ask macOS to open the exact Desktop chat in the background after queueing the notice. This requires a confirmed completed turn (including compressed history), an unchanged owner and no other pending inbox or Codex input. Opening may change the selected chat. It never submits a second prompt or resumes the thread on the CLI. Check inbox pickup separately. If the notice remains unread, confirm the destination before retrying. A withdrawal is another message and must be read with the earlier brief.
 
 Prompt hooks:
 

@@ -1,6 +1,6 @@
 # Local dispatch upgrade
 
-A local service owns the writer lock. Each enrolled workstream is identified by ID and project name. The server verifies the registry file identity, execution store, generation and linked Idea chat. A missing enrollment leaves worker dispatch unavailable. See [enrollment and rollback](local-idea-trial.md).
+A local service owns the writer lock. Each enrolled workstream is identified by ID and project name. The server verifies the registry file identity, execution store, generation and linked Idea chat. Each verified user-linked Idea chat in an active workstream automatically receives worker access. See [workstream activation and rollback](local-idea-trial.md).
 
 ## Offline retirement
 

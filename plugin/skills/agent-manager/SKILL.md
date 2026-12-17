@@ -7,7 +7,7 @@ description: Track tasks and messages in Agent Manager, find your Idea, request 
 
 Use only commands in this skill and the guide for your role (§5). Keep the token out of output and files. Report command errors to the user and retry at most once, subject to the delivery rules below. Subagents report to their parent and must not use this skill.
 
-Before routing work, check the latest context header for server dispatch and enrollment. If uncertain, read whoami in idea.md. Only enrolled Codex Desktop, Claude Desktop Code or Antigravity Desktop Ideas may request workers in their own active workstream. If there is no eligible owner, tell the user and leave the work unassigned.
+Before routing work, check the latest context header for server dispatch and enrollment. If uncertain, read whoami in idea.md. Linking a primary Codex Desktop, Claude Desktop Code or Antigravity Desktop chat to an Idea automatically enables worker requests once verified in its active local workstream. No separate enrollment is needed. If there is no eligible owner, tell the user and leave the work unassigned.
 
 On an active Agent Manager server workstream, the server handles eligible ready PRs. Keep review-only changes in draft. Protected approvals belong in the originating Idea chat. See the review section of `idea.md`. Leave Main asleep for ordinary merges.
 
@@ -73,6 +73,6 @@ Read the indicated files in this skill folder. In Codex use `cat ~/.agents/skill
 | Signal | Role and limits | Guide |
 |---|---|---|
 | `place=main` or `isMain: true` | Main discusses plans and monitors the workstream. Leave owned implementation to the idea. | `main.md`, then `idea.md` |
-| `place=idea` or `agent.place: "idea"` with an idea | Work only on your linked idea. Use verified direct requests only when explicitly enrolled. If unenrolled, tell the user direct dispatch is unavailable. Never prompt workers yourself. | `idea.md` |
+| `place=idea` or `agent.place: "idea"` with an idea | Work only on your linked idea. Use direct requests from the verified linked chat. If the route is missing, check whoami and report the actual state. Never prompt workers yourself. | `idea.md` |
 | `place=member` or `agent.place: "idea"` with `idea: null` | Member without an idea. Direct dispatch is unavailable. | `idea.md` |
 | Herdr pane with a worker brief | Do only the assigned brief and report results. | `worker.md` |

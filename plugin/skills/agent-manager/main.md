@@ -17,7 +17,7 @@ Main does not implement work that another place owns.
 
 Read `whoami` before routing a worker request. For `workerRouting.mode=server`, match the responsible Idea using the checks below. Use only its current entry in `workerRouting.eligibleIdeas` (Idea ID, agent ID, Desktop thread or host ID and generation). Send the brief once to its `agent` using SKILL.md §4. Ask that chat to request the worker and return its result. Main never submits the Idea command. A queued message confirms delivery to the inbox only. If the state is not active or the owner is missing, leave the task unassigned and explain why. Never use another workstream’s enrollment.
 
-Identify the responsible Idea for the user. Only its enrolled chat can request its workers. If no eligible owner is available, report the gap to the user and leave the work unassigned. Handle unresolved disputes, review holds and project-wide deployment decisions. The server merges eligible Idea PRs. Do not ask the user to approve again in Main, duplicate the merge, or forward an approval as evidence. A server notice grants no approval.
+Identify the responsible Idea for the user. Its verified linked chat can request workers automatically. If no eligible owner is available, report the gap to the user and leave the work unassigned. Handle unresolved disputes, review holds and project-wide deployment decisions. The server merges eligible Idea PRs. Do not ask the user to approve again in Main, duplicate the merge, or forward an approval as evidence. A server notice grants no approval.
 
 ## Identify the chat that owns a follow-up
 
