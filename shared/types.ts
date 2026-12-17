@@ -98,7 +98,7 @@ export interface IdeaView {
   status: IdeaStatus;
   pending: IdeaPending | null;
   latestFinding: { text: string; at: number; by: string } | null;
-  /** Why the coordinator proposed this idea; why the pending done/dropped was proposed. */
+  /** Why this idea was proposed; why the pending done/dropped was proposed. */
   rationale: string | null;
   pendingReason: string | null;
   /** Manager ID of the proposer, and when. Null for the user's own ideas. */
@@ -518,7 +518,7 @@ export interface AgentView {
   parentSource: ParentSource | null;
   /** Idea (or workstream root, by workstream ID) this agent works on (4.14). */
   ideaId?: string;
-  /** A worker's short label from the coordinator (for example "reviewer"); 4.15. */
+  /** A worker's short label from dispatch (for example "reviewer"); 4.15. */
   ideaLabel?: string;
   /** Messages queued for this desktop-app thread that it has not picked up yet. */
   queued?: number;
@@ -646,11 +646,11 @@ export interface ProviderUsage {
   stale: boolean;
   /** 100 minus the highest usedPercent of a window that has not reset yet; null when unknown or stale. */
   headroom: number | null;
-  /** Why the data is missing or partial, for the page and the coordinator. */
+  /** Why the data is missing or partial, for the page. */
   note: string | null;
   /**
    * Set when the provider needs the user to sign in again (seen in its usage reading or in a worker's
-   * pane). Only the user can fix it, so the server alerts the user and the coordinator avoids the provider.
+   * pane). Only the user can fix it, so the server alerts the user and dispatch avoids the provider.
    */
   authError?: string | null;
 }
@@ -668,7 +668,7 @@ export interface TaskView {
  */
 export interface WorkstreamView {
   workerRouting?: {
-    mode: "server" | "coordinator";
+    mode: "server";
     state: "active" | "draining" | "unavailable" | "no-eligible-idea" | "stopped";
     eligibleIdeas: {idea:string; agent:string; thread:string; generation:number}[];
   };

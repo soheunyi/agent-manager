@@ -60,8 +60,8 @@ export interface ActionContext {
   /** Live-snapshot-scoped pane ID -> launch argv/command map for op:"health" resume matching. */
   launchArgsByPane?: ReadonlyMap<string, string | readonly string[]>;
   /**
-   * True when config/worker-defaults.json sets executor models. A coordinator's named `model` is then ignored
-   * and the tier's model is used, so a long-running coordinator cannot pin workers to an old model choice.
+   * True when config/worker-defaults.json sets executor models. A requested `model` is then ignored
+   * and the tier's model is used, keeping worker selection current.
    */
   tierDefaultsConfigured?: boolean;
   /** Server dispatch handler for `ideaAction(..., { op: "dispatch" })`. */
@@ -157,7 +157,7 @@ function parked(ctx:ActionContext, agent:string|undefined) {
 /** One delivery attempt routed by location, logged with sender, recipient, time, text and outcome. */
 async function deliver(ctx: ActionContext, from: AgentView | null, to: AgentView, text: string): Promise<MessageRow> {
   if (parked(ctx,to.id))
-    throw new RegistryError(409,"The rollback coordinator is parked for a local trial.");
+    throw new RegistryError(409,"This retired session is parked and cannot receive work.");
   const base = { from_agent_id: from?.id ?? null, to_agent_id: to.id, text, via: "am" as const };
   const loc = locationOf(to);
   if (loc.kind === "app") {
@@ -263,7 +263,7 @@ export async function sendMessage(ctx: ActionContext, body: Partial<SendRequest>
 
 /**
  * A message from the Agent Manager itself (from = null, via "am"), for alerts to a workstream's Main
- * thread: a worker or the coordinator needs the user. Queued and woken like any message to a thread.
+ * thread: a worker needs the user. Queued and woken like any message to a thread.
  */
 export async function managerMessage(ctx: ActionContext, to: AgentView, text: string): Promise<SendResult> {
   return wakeAfterQueue(ctx, to, await deliver(ctx, null, to, text));

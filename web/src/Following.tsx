@@ -304,7 +304,7 @@ export function WorkstreamCard(
   const todoSummary = props.todoCounts?.[ws.id];
   const [name, setName] = useState(ws.name);
   const { main, missing } = useMemo(() => workstreamBranches(ws, roots, agents), [ws, roots, agents]);
-  // Membership by place (4.15): Main, idea threads, coordinator, assigned workers and their subagents.
+  // Membership by place (4.15): Main, idea threads, assigned workers and their subagents.
   const places = useMemo(
     () => placeIndex(agents, props.workstreams, props.ideas),
     [agents, props.workstreams, props.ideas],
@@ -510,7 +510,7 @@ export function WorkstreamCard(
             peerHeldExchanges={(props.peerHeldExchanges ?? []).filter((h) => h.workstreamId === ws.id)}
           />
           {/* No thread list: the map shows every thread you talk to (Main on the root, one thread per idea)
-              with its Open button. The coordinator and its workers work behind the scenes (All sessions). */}
+              with its Open button. Workers run behind the scenes (All sessions). */}
           {memberForest.length > 0 && (
             <div className="ws-agents">
               <SubagentTree

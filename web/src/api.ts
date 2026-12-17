@@ -191,7 +191,7 @@ export function getMainHandoff(workstreamId: string): Promise<MainHandoffRespons
   return request("GET", `/api/workstreams/${workstreamId}/main-handoff`);
 }
 
-/** One idea's details, with the coordinator's reason and plan. */
+/** One idea's details, with the proposal's reason and plan. */
 export function getIdea(id: string): Promise<IdeaDetail> {
   return request("GET", `/api/ideas/${id}`);
 }

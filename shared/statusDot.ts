@@ -281,7 +281,6 @@ export function resolveIdeaRowDot(
 /**
  * Left rail Workstream row dot:
  * - Always shows the most urgent dot among Main and its idea-thread chats.
- * - Plus orange if its coordinator is blocked (expanded or collapsed).
  * - Plus orange if a workstream-wide worker (not assigned to a specific child idea) is blocked.
  */
 export function resolveWorkstreamRowDot(
@@ -298,21 +297,8 @@ export function resolveWorkstreamRowDot(
   const dots: ResolvedDot[] = [];
 
   for (const a of agents) {
-    if (a.id && coordId && a.id === coordId) {
-      if (!a.stopped && a.status === "blocked") {
-        const at = agentActivityTime(a, triage?.byAgentKey[a.key]);
-        const names = [a.title];
-        dots.push({
-          status: "blocked",
-          at,
-          waitingNames: names,
-          tooltip: formatDotTooltip("blocked", at, now, names),
-        });
-      }
-      continue;
-    }
-
-    if (a.id && chatIds.has(a.id) && a.role !== "coordinator" && a.role !== "reviewer") {
+    if (a.role === "coordinator" || (a.id && a.id === coordId)) continue;
+    if (a.id && chatIds.has(a.id) && a.role !== "reviewer") {
       dots.push(resolveAgentDot(a, triage, workstreams, now));
       continue;
     }
@@ -337,13 +323,11 @@ export function resolveWorkstreamRowDot(
 
 /**
  * Counts blocked agents in a workstream for the rail `⚠ N` badge:
- * counts ONLY Main, idea threads, and coordinator (never workers).
+ * counts ONLY Main and idea threads (never workers).
  */
 export function countWorkstreamRailBlocked(ws: WorkstreamView, agents: readonly AgentView[]): number {
   const eligible = new Set<string>(ws.threadIds ?? []);
   if (ws.mainId) eligible.add(ws.mainId);
-  const coordId = ws.coordinatorId ?? ws.orchestratorId ?? null;
-  if (coordId) eligible.add(coordId);
 
   let count = 0;
   for (const a of agents) {
@@ -354,14 +338,12 @@ export function countWorkstreamRailBlocked(ws: WorkstreamView, agents: readonly 
   return count;
 }
 
-/** Counts total blocked agents across all workstreams for the rail attention strip (Main, idea threads, coordinator only). */
+/** Counts total blocked agents across all workstreams for the rail attention strip (Main and idea threads only). */
 export function countTotalRailBlocked(workstreams: readonly WorkstreamView[], agents: readonly AgentView[]): number {
   const eligible = new Set<string>();
   for (const ws of workstreams) {
     if (ws.mainId) eligible.add(ws.mainId);
     for (const tid of ws.threadIds ?? []) eligible.add(tid);
-    const coordId = ws.coordinatorId ?? ws.orchestratorId ?? null;
-    if (coordId) eligible.add(coordId);
   }
   let count = 0;
   for (const a of agents) {

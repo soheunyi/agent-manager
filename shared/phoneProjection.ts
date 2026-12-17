@@ -79,10 +79,6 @@ export interface PhoneWorkstreamSummary {
   id: string;
   name: string;
   hasMain: boolean;
-  hasCoordinator: boolean;
-  hasOrchestrator: boolean;
-  orchestratorStatus: AgentStatus | null;
-  coordinatorStatus: AgentStatus | null;
   counts: PhoneWorkstreamCounts;
   ideas: PhoneIdeaSummary[];
   /** Included ONLY when allowSensitiveDetails === true. */
@@ -288,7 +284,6 @@ export function projectSnapshotForPhone(
   const projectedWorkstreams: PhoneWorkstreamSummary[] = workstreams.map((ws) => {
     const wsIdeas = ideas.filter((idea) => idea.workstreamId === ws.id);
     const wsMembers = places.members(ws.id);
-    const orch = ws.coordinatorId ? agents.find((a) => a.id === ws.coordinatorId) : undefined;
 
     const counts: PhoneWorkstreamCounts = {
       activeAgents: 0,
@@ -364,10 +359,6 @@ export function projectSnapshotForPhone(
       id: ws.id,
       name: ws.name,
       hasMain: Boolean(ws.mainId),
-      hasCoordinator: Boolean(ws.coordinatorId),
-      hasOrchestrator: Boolean(ws.coordinatorId),
-      orchestratorStatus: orch ? (orch.stopped ? "stopped" : orch.status) : null,
-      coordinatorStatus: orch ? (orch.stopped ? "stopped" : orch.status) : null,
       counts,
       ideas: projectedIdeas,
     };
@@ -491,7 +482,7 @@ export function buildPhoneHandoffGuide(): PhoneHandoffGuide {
         id: "herdr-mobile",
         toolName: "Herdr mobile app",
         officialName: "Herdr mobile app",
-        forAgents: "Live herdr terminal panes (coordinators and workers)",
+        forAgents: "Live herdr terminal panes",
         commandHint: null,
         howToSteer: [
           "Open the Herdr mobile app on your phone and connect to your workstation over your private tailnet.",

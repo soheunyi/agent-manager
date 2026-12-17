@@ -50,7 +50,6 @@ describe("formatHookContextHeader", () => {
         agent: { id: "a1", title: "Main", place: "main" },
         workstream: { id: "ws1", name: "Transport with Lineage Topics" },
         isMain: true,
-        coordinator: { pane: "w6:pE" },
       }),
     ).toBe('[Agent Manager] Context: workstream="Transport with Lineage Topics" place=main dispatch=unavailable (already known; skip whoami)');
 
@@ -60,18 +59,16 @@ describe("formatHookContextHeader", () => {
         workstream: { id: "ws2", name: "Agent Manager" },
         idea: { id: "f3c5271e", name: "Usage reduction" },
         isMain: false,
-        coordinator: { pane: "w8:p1" },
       }),
     ).toBe('[Agent Manager] Context: workstream="Agent Manager" idea="Usage reduction" (f3c5271e) place=idea dispatch=unavailable (already known; skip whoami)');
   });
 
-  it("shows dispatch=unavailable when no coordinator is running and returns empty for unlinked or worker agents", () => {
+  it("shows dispatch=unavailable when routing is unavailable and returns empty for unlinked or worker agents", () => {
     expect(
       formatHookContextHeader({
         agent: { id: "a1", place: "main" },
         workstream: { id: "ws1", name: "Solo" },
         isMain: true,
-        coordinator: null,
       }),
     ).toContain("dispatch=unavailable");
 
@@ -94,7 +91,6 @@ describe("HookContextTracker", () => {
       workstream: { id: "ws1", name: "Agent Manager" },
       idea: { id: "i1", name: "Usage reduction" },
       isMain: false,
-      coordinator: { pane: "w8:p1" },
     };
 
     const h1 = tracker.nextHeader("a1", initial);

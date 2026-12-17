@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { createDispatchRuntime, DispatchCoordinator, DispatchError, type DispatchRequest, type DispatchRuntimeDeps, type DispatchSlot } from "../server/dispatch.ts";
-import type { AgentView, ProviderUsage } from "../shared/types.ts";
+import type { ProviderUsage } from "../shared/types.ts";
 
 const ordinary: DispatchRequest = { idea: "ws", label: "build", brief: "Build" };
 const recover = { ...ordinary, label: "continue", followUp: "gone-worker" };
@@ -47,22 +47,19 @@ it("keeps a queued task across a transient provider failure and dispatches it on
   expect(retry.remaining).toBe(0);
 });
 
-it.each([true,false])("reports every dropped restore, with Main fallback if coordinator delivery fails (delivered=%s)", async delivered => {
-  const coord = {id:"coord", source:"herdr", herdr:{paneId:"coord-pane"}} as AgentView;
+it("reports each dropped restore to Main even with a legacy seat", async () => {
   const ws = {id:"ws", coordinatorId:"coord", name:"Project", threadIds:[], mainId:"main"};
-  const sendQueueNotice = vi.fn(async () => delivered);
   const alertMain = vi.fn();
-  const runtime = createDispatchRuntime({getSnapshot:() => ({agents:[coord], workstreams:[ws]}),
-    sendQueueNotice, alertMain} as unknown as DispatchRuntimeDeps);
+  const runtime = createDispatchRuntime({getSnapshot:() => ({agents:[{id:"coord", source:"herdr", herdr:{paneId:"coord-pane"}}], workstreams:[ws]}),
+    alertMain} as unknown as DispatchRuntimeDeps);
   const queue = runtime.coordinator.queue;
   const exec = runtime.coordinator.executor;
   vi.spyOn(exec,"verifyRestore").mockImplementation(() => { throw new DispatchError(409,"restore_conflict","session is already live"); });
   for (const label of ["one","two"]) queue.enqueue("ws",{...restore,label},1);
   // This is the implicit drain before a new request, whose caller does not see DrainResult.failed.
   await runtime.coordinator.dispatch({...input, slots:[{...idle,state:"working"}], request:ordinary});
-  expect(sendQueueNotice.mock.calls).toHaveLength(2);
-  expect(sendQueueNotice).toHaveBeenCalledWith(coord,expect.stringContaining('"one") was removed: session is already live'));
-  expect(sendQueueNotice).toHaveBeenCalledWith(coord,expect.stringContaining('"two") was removed: session is already live'));
-  expect(alertMain).toHaveBeenCalledTimes(delivered ? 0 : 2);
+  expect(alertMain).toHaveBeenCalledTimes(2);
+  for (const label of ["one", "two"])
+    expect(alertMain).toHaveBeenCalledWith(expect.anything(),ws,expect.stringContaining('"' + label + '") was removed: session is already live'));
   expect(queue.list("ws").map(j => j.request.label)).toEqual(["build"]);
 });

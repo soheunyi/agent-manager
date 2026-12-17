@@ -17,7 +17,6 @@
   --hover: #f8f8f5;
   --line-strong: #d3d3cc;
   --role-ui: #8a4fd0;
-  --role-orch: #2f6fdb;
   --role-review: #b5651d;
   --branch-0: #6b7fd7;
   --branch-1: #4f9d8a;
@@ -76,7 +75,6 @@ pre, code, kbd, samp {
     --hover: #252523;
     --line-strong: #3d3d39;
     --role-ui: #b58ae8;
-    --role-orch: #6b9cf0;
     --role-review: #e09a55;
     --branch-0: #8598e6;
     --branch-1: #63b5a1;
@@ -320,10 +318,6 @@ ul {
 .r-user-interface {
   border-color: var(--role-ui);
   color: var(--role-ui);
-}
-.r-coordinator {
-  border-color: var(--role-orch);
-  color: var(--role-orch);
 }
 .r-reviewer {
   border-color: var(--role-review);
@@ -1844,7 +1838,7 @@ ul {
   color: var(--map-selected);
 }
 
-/* Approval alerts: an agent waits for the user, or a coordinator stopped. Stays in view on scroll. */
+/* Approval alerts: an agent waits for the user. Stays in view on scroll. */
 .alerts {
   position: sticky;
   top: 0;

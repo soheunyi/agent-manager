@@ -70,7 +70,7 @@ function buildWide30Ideas(wsId: string): IdeaView[] {
       pending: null,
       latestFinding:
         b === 0
-          ? { text: "All six ingestion leaves verified under synthetic load.", at: BASE_TIME - 18 * MIN, by: "ag-w30-orch" }
+          ? { text: "All six ingestion leaves verified under synthetic load.", at: BASE_TIME - 18 * MIN, by: "ag-w30-main" }
           : null,
       rationale: null,
       pendingReason: null,
@@ -91,7 +91,7 @@ function buildWide30Ideas(wsId: string): IdeaView[] {
         latestFinding: null,
         rationale: b === 4 && l === 5 ? "Proposed to verify mobile inspector scrolling at the 30th leaf." : null,
         pendingReason: null,
-        proposedBy: b === 4 && l === 5 ? "ag-w30-orch" : null,
+        proposedBy: b === 4 && l === 5 ? "ag-w30-main" : null,
         proposedAt: b === 4 && l === 5 ? BASE_TIME - 12 * MIN : null,
         hasPlan: b === 4 && l === 5,
       });
@@ -106,32 +106,28 @@ export function buildDefaultM1aDataset(name = "default"): FixtureDataset {
     name: "Atlas Shell Workspace",
     mainId: "ag-ord-main",
     threadIds: ["ag-ord-main", "ag-ord-idea-ui"],
-    coordinatorId: "ag-ord-orch",
   };
   const wsPending: WorkstreamView = {
     id: "ws-pending",
     name: "Pending Approvals Queue",
     mainId: "ag-pend-main",
     threadIds: ["ag-pend-main"],
-    coordinatorId: "ag-pend-orch",
   };
   const wsDoneDesc: WorkstreamView = {
     id: "ws-done-desc",
     name: "Done Parent With Open Child",
     mainId: "ag-dd-main",
     threadIds: ["ag-dd-main"],
-    coordinatorId: "ag-dd-orch",
   };
   const wsWide30: WorkstreamView = {
     id: "ws-wide-30",
     name: "Wide 30-Leaf Stress Map",
     mainId: "ag-w30-main",
     threadIds: ["ag-w30-main"],
-    coordinatorId: "ag-w30-orch",
   };
 
   const agents: AgentView[] = [
-    // Workstream 1: Ordinary (Main, linked idea thread, coordinator, working worker, blocked worker)
+    // Workstream 1: Ordinary (Main, linked idea thread, working worker, blocked worker)
     baseAgent({
       id: "ag-ord-main",
       key: "agy-app:fixture-ord-main",
@@ -159,25 +155,6 @@ export function buildDefaultM1aDataset(name = "default"): FixtureDataset {
       lastActivityAt: BASE_TIME - 2 * MIN,
       task: { text: "Verify ResizeObserver docked/overlay/sheet states", at: BASE_TIME - 8 * MIN, by: "ag-ord-idea-ui" },
       app: { id: "local_fixture_ui", model: "claude-opus-5-5", cliSessionId: "cli-fixture-ui" },
-    }),
-    baseAgent({
-      id: "ag-ord-orch",
-      key: "codex:fixture-ord-orch",
-      session: { product: "codex", id: "fixture-ord-orch" },
-      location: { kind: "herdr", paneId: "w1:p1" },
-      source: "herdr",
-      kind: "codex",
-      title: "Atlas Shell Coordinator",
-      status: "idle",
-      role: "coordinator",
-      herdr: {
-        paneId: "w1:p1",
-        workspaceId: "w1",
-        tabId: "w1:t1",
-        name: "orch-atlas",
-        focused: false,
-        agentSession: "fixture-ord-orch",
-      },
     }),
     baseAgent({
       id: "ag-ord-worker-1",
@@ -239,25 +216,6 @@ export function buildDefaultM1aDataset(name = "default"): FixtureDataset {
       lastActivityAt: BASE_TIME - 6 * MIN,
       app: { id: "local_fixture_pend", model: "claude-sonnet-4-6" },
     }),
-    baseAgent({
-      id: "ag-pend-orch",
-      key: "codex:fixture-pend-orch",
-      session: { product: "codex", id: "fixture-pend-orch" },
-      location: { kind: "herdr", paneId: "w2:p1" },
-      source: "herdr",
-      kind: "codex",
-      title: "Approvals Coordinator",
-      status: "idle",
-      role: "coordinator",
-      herdr: {
-        paneId: "w2:p1",
-        workspaceId: "w2",
-        tabId: "w2:t1",
-        name: "orch-approvals",
-        focused: false,
-        agentSession: "fixture-pend-orch",
-      },
-    }),
 
     // Workstream 3: Done parent with open descendant
     baseAgent({
@@ -272,25 +230,6 @@ export function buildDefaultM1aDataset(name = "default"): FixtureDataset {
       lastActivityAt: BASE_TIME - 11 * MIN,
       app: { id: "fixture-dd-main", model: "gpt-6.2-astra" },
     }),
-    baseAgent({
-      id: "ag-dd-orch",
-      key: "codex:fixture-dd-orch",
-      session: { product: "codex", id: "fixture-dd-orch" },
-      location: { kind: "herdr", paneId: "w3:p1" },
-      source: "herdr",
-      kind: "codex",
-      title: "Lineage Coordinator",
-      status: "idle",
-      role: "coordinator",
-      herdr: {
-        paneId: "w3:p1",
-        workspaceId: "w3",
-        tabId: "w3:t1",
-        name: "orch-lineage",
-        focused: false,
-        agentSession: "fixture-dd-orch",
-      },
-    }),
 
     // Workstream 4: 30-leaf stress map
     baseAgent({
@@ -304,25 +243,6 @@ export function buildDefaultM1aDataset(name = "default"): FixtureDataset {
       status: "idle",
       lastActivityAt: BASE_TIME - 15 * MIN,
       app: { id: "fixture-w30-main", model: "gemini-4-neon-high" },
-    }),
-    baseAgent({
-      id: "ag-w30-orch",
-      key: "codex:fixture-w30-orch",
-      session: { product: "codex", id: "fixture-w30-orch" },
-      location: { kind: "herdr", paneId: "w4:p1" },
-      source: "herdr",
-      kind: "codex",
-      title: "Stress Map Coordinator",
-      status: "idle",
-      role: "coordinator",
-      herdr: {
-        paneId: "w4:p1",
-        workspaceId: "w4",
-        tabId: "w4:t1",
-        name: "orch-w30",
-        focused: false,
-        agentSession: "fixture-w30-orch",
-      },
     }),
 
     // Unlinked session for "Not linked" & thread picker
@@ -354,7 +274,7 @@ export function buildDefaultM1aDataset(name = "default"): FixtureDataset {
       latestFinding: {
         text: "ResizeObserver transitions cleanly between docked, overlay, and narrow sheet.",
         at: BASE_TIME - 9 * MIN,
-        by: "ag-ord-orch",
+        by: "ag-ord-main",
       },
       rationale: null,
       pendingReason: null,
@@ -385,7 +305,7 @@ export function buildDefaultM1aDataset(name = "default"): FixtureDataset {
       description: "Completed light/dark warm paper tokens.",
       status: "done",
       pending: null,
-      latestFinding: { text: "Contrast passes across light and dark modes.", at: BASE_TIME - 2 * HOUR, by: "ag-ord-orch" },
+      latestFinding: { text: "Contrast passes across light and dark modes.", at: BASE_TIME - 2 * HOUR, by: "ag-ord-main" },
       rationale: null,
       pendingReason: null,
       proposedBy: null,
@@ -405,7 +325,7 @@ export function buildDefaultM1aDataset(name = "default"): FixtureDataset {
       latestFinding: null,
       rationale: "Prevents narrow-screen overlays from losing keyboard focus back to hidden map nodes.",
       pendingReason: null,
-      proposedBy: "ag-pend-orch",
+      proposedBy: "ag-pend-main",
       proposedAt: BASE_TIME - 14 * MIN,
       hasPlan: true,
     },
@@ -417,10 +337,10 @@ export function buildDefaultM1aDataset(name = "default"): FixtureDataset {
       description: "Assert zero fetch/EventSource requests leave fixture mode.",
       status: "active",
       pending: "done",
-      latestFinding: { text: "Verified zero live API calls in automated run.", at: BASE_TIME - 22 * MIN, by: "ag-pend-orch" },
+      latestFinding: { text: "Verified zero live API calls in automated run.", at: BASE_TIME - 22 * MIN, by: "ag-pend-main" },
       rationale: null,
       pendingReason: "All synthetic isolation assertions passed; ready to mark done.",
-      proposedBy: "ag-pend-orch",
+      proposedBy: "ag-pend-main",
       proposedAt: BASE_TIME - 20 * MIN,
       hasPlan: false,
     },
@@ -435,7 +355,7 @@ export function buildDefaultM1aDataset(name = "default"): FixtureDataset {
       latestFinding: null,
       rationale: null,
       pendingReason: "Superseded by the native Node/TS + React single-store decision.",
-      proposedBy: "ag-pend-orch",
+      proposedBy: "ag-pend-main",
       proposedAt: BASE_TIME - 25 * MIN,
       hasPlan: false,
     },
@@ -449,7 +369,7 @@ export function buildDefaultM1aDataset(name = "default"): FixtureDataset {
       description: "Parent is marked done, but a child task remains open so the path stays visible.",
       status: "done",
       pending: null,
-      latestFinding: { text: "Core baseline shipped; follow-up remains open.", at: BASE_TIME - 90 * MIN, by: "ag-dd-orch" },
+      latestFinding: { text: "Core baseline shipped; follow-up remains open.", at: BASE_TIME - 90 * MIN, by: "ag-dd-main" },
       rationale: null,
       pendingReason: null,
       proposedBy: null,
@@ -547,7 +467,7 @@ export function buildDefaultM1aDataset(name = "default"): FixtureDataset {
       [wsOrdinary.id]: {
         text: "Fixture-only M1a shell preview ready for breakpoint audit.",
         at: BASE_TIME - 16 * MIN,
-        by: "ag-ord-orch",
+        by: "ag-ord-main",
       },
     },
     usage,
@@ -571,7 +491,7 @@ export function buildDefaultM1aDataset(name = "default"): FixtureDataset {
       rationale: "Prevents narrow-screen overlays from losing keyboard focus back to hidden map nodes.",
       plan: "## Proposal Plan\n- Bind Escape to close the active drawer or inspector.\n- Return focus to the invoking trigger button.\n- Verify keyboard-only approval flow at 360px.",
       pendingReason: null,
-      proposedBy: "ag-pend-orch",
+      proposedBy: "ag-pend-main",
       proposedAt: BASE_TIME - 14 * MIN,
     },
     "idea-w30-b5-l6": {
@@ -581,23 +501,23 @@ export function buildDefaultM1aDataset(name = "default"): FixtureDataset {
       rationale: "Proposed to verify mobile inspector scrolling at the 30th leaf.",
       plan: "Open Leaf 5.6 at 360px and confirm Accept/Reject remain reachable without horizontal overflow.",
       pendingReason: null,
-      proposedBy: "ag-w30-orch",
+      proposedBy: "ag-w30-main",
       proposedAt: BASE_TIME - 12 * MIN,
     },
   };
 
   const findings: Record<string, FindingView[]> = {
     [wsOrdinary.id]: [
-      { text: "Fixture-only M1a shell preview ready for breakpoint audit.", at: BASE_TIME - 16 * MIN, by: "ag-ord-orch" },
+      { text: "Fixture-only M1a shell preview ready for breakpoint audit.", at: BASE_TIME - 16 * MIN, by: "ag-ord-main" },
     ],
     "idea-ord-inspector": [
-      { text: "ResizeObserver transitions cleanly between docked, overlay, and narrow sheet.", at: BASE_TIME - 9 * MIN, by: "ag-ord-orch" },
+      { text: "ResizeObserver transitions cleanly between docked, overlay, and narrow sheet.", at: BASE_TIME - 9 * MIN, by: "ag-ord-main" },
     ],
     "idea-pend-done": [
-      { text: "Verified zero live API calls in automated run.", at: BASE_TIME - 22 * MIN, by: "ag-pend-orch" },
+      { text: "Verified zero live API calls in automated run.", at: BASE_TIME - 22 * MIN, by: "ag-pend-main" },
     ],
     "idea-dd-parent": [
-      { text: "Core baseline shipped; follow-up remains open.", at: BASE_TIME - 90 * MIN, by: "ag-dd-orch" },
+      { text: "Core baseline shipped; follow-up remains open.", at: BASE_TIME - 90 * MIN, by: "ag-dd-main" },
     ],
   };
 
@@ -605,7 +525,7 @@ export function buildDefaultM1aDataset(name = "default"): FixtureDataset {
     "ag-ord-idea-ui": [
       {
         id: 101,
-        fromAgentId: "ag-ord-orch",
+        fromAgentId: "ag-ord-main",
         text: "Fixture queued message #1: verify inspector overlay at 900px viewport.",
         sentAt: BASE_TIME - 8 * MIN,
         via: "am",
@@ -615,7 +535,7 @@ export function buildDefaultM1aDataset(name = "default"): FixtureDataset {
       },
       {
         id: 102,
-        fromAgentId: "ag-ord-orch",
+        fromAgentId: "ag-ord-main",
         text: "Fixture queued message #2: check that draft text survives SSE snapshot refresh.",
         sentAt: BASE_TIME - 3 * MIN,
         via: "am",
@@ -629,7 +549,6 @@ export function buildDefaultM1aDataset(name = "default"): FixtureDataset {
   const outputs: Record<string, string> = {
     "ag-ord-worker-1": "[fixture] Running synthetic layout sweep across 360px, 540px, 840px, 900px, 1120px, 1440px...\n[fixture] Zero horizontal overflow detected.",
     "ag-ord-worker-2": "[fixture] Waiting for approval: synthetic accessibility check.",
-    "ag-ord-orch": "[fixture] Coordinator idle in synthetic mode.",
   };
 
   const timeline: TimelineResponse = {
@@ -644,7 +563,7 @@ export function buildDefaultM1aDataset(name = "default"): FixtureDataset {
         { status: "working", at: BASE_TIME - 45 * MIN },
         { status: "blocked", at: BASE_TIME - 5 * MIN },
       ],
-      "ag-ord-orch": [
+      "ag-ord-main": [
         { status: "working", at: BASE_TIME - 60 * MIN },
         { status: "idle", at: BASE_TIME - 10 * MIN },
       ],
@@ -735,18 +654,18 @@ export function buildDefaultM1aDataset(name = "default"): FixtureDataset {
     },
     {
       seq: 3,
-      sessionId: "codex:fixture-ord-orch",
+      sessionId: "codex:fixture-ord-w1",
       provider: "codex",
-      sourceSessionId: "fixture-ord-orch",
+      sourceSessionId: "fixture-ord-w1",
       role: "user",
       body: "Summarize M2a single-store indexing readiness.",
       at: BASE_TIME - 10 * MIN,
     },
     {
       seq: 4,
-      sessionId: "codex:fixture-ord-orch",
+      sessionId: "codex:fixture-ord-w1",
       provider: "codex",
-      sourceSessionId: "fixture-ord-orch",
+      sourceSessionId: "fixture-ord-w1",
       role: "assistant",
       body: "Incremental FTS5 indexing runs off the 5 s loop without stalling snapshots.",
       at: BASE_TIME - 3 * MIN,
@@ -754,7 +673,7 @@ export function buildDefaultM1aDataset(name = "default"): FixtureDataset {
   ];
   const readCursors: Record<string, { humanSeenNew: boolean; humanSeenSeq: number }> = {
     "claude:cli-fixture-ui": { humanSeenNew: true, humanSeenSeq: 1 }, // seq 2 is unread (red)
-    "codex:fixture-ord-orch": { humanSeenNew: false, humanSeenSeq: 4 }, // newly discovered (blue)
+    "codex:fixture-ord-w1": { humanSeenNew: false, humanSeenSeq: 4 }, // newly discovered (blue)
   };
 
   const peerExchanges: PeerExchangeView[] = [
@@ -834,7 +753,6 @@ export function loadFixtureDataset(datasetName: string): FixtureDataset | null {
   const ws = workstreams[0]!;
   const keepAgentIds = new Set<string>([
     ...ws.threadIds,
-    ...(ws.coordinatorId ? [ws.coordinatorId] : []),
     "ag-unlinked-1",
   ]);
   const agents = full.snapshot.agents.filter(

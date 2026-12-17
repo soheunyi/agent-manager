@@ -2,7 +2,7 @@
 // under pre-upgrade inputs. Never imported by the service.
 import { type ActionContext, resolveAgentRef, MAX_MESSAGE, workstreamBoard, reviewDelivery, reachOf, managerMessage } from "../server/actions.ts";
 import type { AgentView, HandoffRequest, IdeaView, ProviderUsage, SendRequest, TaskRequest, WorkstreamView } from "../shared/types.ts";
-import { dropSuperseded, nearestWorkstream, coordinatorOf, workstreamMembers } from "../shared/following.ts";
+import { dropSuperseded, nearestWorkstream, workstreamMembers } from "../shared/following.ts";
 import { placeIndex } from "../shared/places.ts";
 import { CODEX_THREAD_PREFIX, resolveCodexThread } from "../server/codexThreads.ts";
 import {
@@ -117,6 +117,11 @@ function coordinatorWorkstream(ctx: ActionContext, actor: AgentView): Workstream
 }
 
 /** A workstream's coordinator: the stored one, else (no stored one) the legacy role rule. */
+function coordinatorOf(members: AgentView[]): AgentView | null {
+  const orchs = members.filter((a) => a.role === "coordinator");
+  return orchs.find((a) => a.herdr && !a.stopped) ?? orchs.find((a) => !a.stopped) ?? orchs[0] ?? null;
+}
+
 function coordinatorFor(ctx: ActionContext, ws: WorkstreamView): AgentView | null {
   if (serverManaged(ctx,ws.id)) return null;
   if (ws.coordinatorId) return ctx.agents.find((a) => a.id === ws.coordinatorId) ?? null;

@@ -212,7 +212,7 @@ export function matchLiveResumeSession(
 }
 
 /**
- * How to revive or reassign a stopped worker (live test 2026-12-03: the coordinator resumed a worker in a new pane,
+ * How to revive or reassign a stopped worker (live test 2026-12-03: a worker was resumed in a new pane,
  * which left the old pane empty and two records with the same label; 2026-12-04 pE/pF: opening a duplicate pane when
  * the session already runs live elsewhere).
  */
@@ -239,7 +239,7 @@ function reviveDetail(
     ? `revive it once with: ${cmd}${start ? ` (in its old pane: ${start})` : ""}`
     : "no verified session to resume, so start it fresh and resend the brief";
   const labelText = label ? ` ("${label}")` : "";
-  // Dispatch-only: the coordinator does not start or split panes. The manual revive stays as a user-requested fallback.
+  // The manual revive stays as a user-requested fallback.
   const dispatchFirst = `herdr no longer lists it. Do not run herdr pane split or herdr agent start yourself: to continue its task, call op:"dispatch" with the same idea and label${labelText} and followUp:${JSON.stringify(a.id)}; if no continuation is needed, op:"unassign" it.`;
   return `${dispatchFirst} Only if the user asks for a manual revive: ${what}. ${where} Then assign the revived agent with the same idea and label${labelText}; that takes this stopped record off the map.`;
 }
@@ -314,7 +314,7 @@ export function paneHeldByLive(a: AgentView, agents: readonly AgentView[]): bool
 
 /**
  * Compares workers in every workstream. Events and updated memory are independent of delivery.
- * Only a live coordinator gets a notice. A worker with no prior observation starts silently.
+ * A worker with no prior observation starts silently.
  * A worker that left the snapshot, or shows as stopped, is reported once as stopped.
  */
 export function workerChanges(
@@ -736,7 +736,7 @@ export function noticeReply(rawTail: string): { text: string; reply: boolean } {
 }
 
 /**
- * The coordinator's notice. `tails` maps a worker ref to the last lines of its pane, read by the caller
+ * Legacy notice format. `tails` maps a worker ref to the last lines of its pane, read by the caller
  * (a finished worker's brief ends with a short summary, so the tail usually holds its result).
  */
 export function noticeText(
@@ -764,7 +764,7 @@ export function noticeText(
   }
 }
 
-/** Line of the coordinator's notice for a worker that cannot sign in. */
+/** Legacy notice line for a worker that cannot sign in. */
 export function authNoticeLine(ref: string, provider: string, reason: string): string {
   return `- ${ref} cannot sign in to ${provider}: ${reason}. Only the user can sign in; the Agent Manager has alerted the user. Do not start new workers on ${provider}.`;
 }
@@ -780,48 +780,6 @@ export function authErrorIn(text: string): string | null {
     if (AUTH_PATTERN.test(line)) return line.slice(0, 120);
   }
   return null;
-}
-
-/**
- * Lines Codex's terminal shows when it opened a chat read-only. Taken from the strings of the Codex 0.175
- * binary; the on-screen layout is not confirmed. The first two belong to the writer-lock state (another
- * app, such as Codex Desktop, holds the thread's writer lock); the last is the model-provider mismatch.
- * Anchored at the line start so a model reply that quotes them mid-sentence does not match.
- */
-const CODEX_READ_ONLY_LINES = [
-  /^This conversation is open in another app\b/i,
-  /^Close it there and press R to continue here\b/i,
-  /^This chat uses .+, so this chat is read-only\.?$/i,
-];
-
-/**
- * The banner line when a Codex pane shows a read-only chat; otherwise null. Looks only at the last
- * `lines` non-empty lines, skips prompt lines like `authErrorIn`, and strips leading box borders.
- */
-export function codexReadOnlyIn(text: string, lines = 20): string | null {
-  const tail = text.split("\n").map((l) => l.trim()).filter(Boolean).slice(-lines).reverse();
-  for (const raw of tail) {
-    if (/^[>›]\s/.test(raw) || raw === ">" || raw === "›") continue;
-    const line = raw.replace(/^[│┃║▌▎▏]\s*/, "").replace(/\s*[│┃║]$/, "");
-    if (CODEX_READ_ONLY_LINES.some((re) => re.test(line))) return line.slice(0, 120);
-  }
-  return null;
-}
-
-/** A coordinator pane seen showing a read-only banner: agent id -> its pane and the banner line. */
-export type ReadOnlyCoordinators = ReadonlyMap<string, { pane: string; reason: string }>;
-
-/**
- * Shows a coordinator whose pane is read-only as stopped, so the stopped alert fires, worker notices are
- * not typed into it and Start coordinator may replace it. Only the snapshot changes; the registry keeps
- * the status herdr reported. The entry applies only while the agent is still in the same pane.
- */
-export function applyReadOnlyCoordinators(agents: AgentView[], readOnly: ReadOnlyCoordinators): AgentView[] {
-  if (readOnly.size === 0) return agents;
-  return agents.map((a) => {
-    const entry = a.id ? readOnly.get(a.id) : undefined;
-    return entry && !a.stopped && livePaneOf(a) === entry.pane ? { ...a, status: "stopped" } : a;
-  });
 }
 
 export const PR_REVIEW_WORKSTREAM = "Agent Manager";

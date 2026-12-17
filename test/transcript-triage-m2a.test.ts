@@ -599,7 +599,7 @@ describe("M2a TranscriptStore & TranscriptIndexer", () => {
     const marked = await markTriageRead({
       items: [
         { sessionId: "claude:cli-fixture-ui", displayedHighWaterSeq: hist.latestAssistantSeq, markSeenNew: true },
-        { sessionId: "codex:fixture-ord-orch", displayedHighWaterSeq: 4, markSeenNew: true },
+        { sessionId: "codex:fixture-ord-w1", displayedHighWaterSeq: 4, markSeenNew: true },
       ],
     });
     expect(marked.triage.totalUnread).toBe(0);

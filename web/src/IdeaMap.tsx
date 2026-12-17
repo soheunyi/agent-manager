@@ -1204,7 +1204,7 @@ const PENDING_TITLE: Record<string, string> = {
   dropped: "Why drop it",
 };
 
-/** The coordinator's reason and plan for a proposal, with Accept / Reject while it waits. */
+/** The submitted reason and plan for a proposal, with Accept / Reject while it waits. */
 function WhySection({ idea, detail, allAgents, now }: { idea: IdeaView; detail: IdeaDetail | null; allAgents: AgentView[]; now: number }) {
   const { run } = useContext(Ctx)!;
   const reason = idea.pending && idea.pending !== "new" ? idea.pendingReason : idea.rationale;
