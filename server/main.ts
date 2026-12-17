@@ -171,7 +171,10 @@ function track(run: (tracker: TokenUsage) => void) {
   }
 }
 if (process.env.AM_TOKEN_USAGE !== "0" && process.env.AM_REGISTRY !== ":memory:") {
-  try { tokenUsage = new TokenUsage((process.env.AM_REGISTRY ?? REGISTRY_FILE) + ".usage.db"); }
+  try { tokenUsage = new TokenUsage((process.env.AM_REGISTRY ?? REGISTRY_FILE) + ".usage.db", {
+    home: homedir(),
+    second: (agent,session) => registry.codexWorkerAccount(agent,session)==="second",
+  }); }
   catch { console.error("Token usage recording unavailable"); }
 }
 process.once("exit", () => tokenUsage?.close());
@@ -1339,6 +1342,9 @@ await refresh();
 watcher.start();
 remoteMonitor.start();
 transcriptIndexer.start(4000, scheduleRefresh);
+const usageTimer = tokenUsage && setInterval(() => {
+  void tokenUsage?.scanNative().catch(() => console.error("Native usage scan incomplete"));
+}, 4000);
 notificationDispatcher.start();
 hub?.watcher?.start();
 setInterval(scheduleRefresh, POLL_MS);
@@ -1391,6 +1397,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
     watcher.stop();
     remoteMonitor.stop();
     transcriptIndexer.stop();
+    if (usageTimer) clearInterval(usageTimer);
     if (relayMaintenance) clearInterval(relayMaintenance);
     pairedWorkstreams?.close();
     hubControl?.stop();
