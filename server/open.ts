@@ -35,6 +35,9 @@ export function openTarget(agent: AgentView, byKey: Map<string, AgentView>): Ope
 
 /** A stopped worker keeps its workstream placement after its dispatch record has closed. */
 export function snapshotOpenTarget(agent: AgentView, snapshot: Snapshot): OpenTarget | null {
+  // A stale web tab must not revive a parked seat through generic Open.
+  if (agent.id && snapshot.workstreams?.some(ws =>
+    ws.workerRouting?.mode === "server" && ws.coordinatorId === agent.id)) return null;
   const byKey = new Map(snapshot.agents.map(a => [a.key, a]));
   const places = placeIndex(snapshot.agents, snapshot.workstreams ?? [], snapshot.ideas ?? []);
   return resolveOpenTarget(agent, byKey, places);

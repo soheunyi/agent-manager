@@ -387,7 +387,7 @@ export function extractSnapshotAlertEvents(
         minimalRecoverySummary: "Worker approval cleared",
         titleContext: label,
       });
-    } else if (place.kind === "coordinator") {
+    } else if (place.kind === "coordinator" && place.ws.workerRouting?.mode !== "server") {
       const id = a.id || a.key;
       add({
         episodeKey: `coordinator_blocked:${place.ws.id}:${id}`,
@@ -402,7 +402,7 @@ export function extractSnapshotAlertEvents(
   // 2. Stopped coordinators.
   const byId = new Map(snapshot.agents.filter((a) => a.id).map((a) => [a.id, a]));
   for (const ws of workstreams) {
-    if (!ws.coordinatorId) continue;
+    if (ws.workerRouting?.mode === "server" || !ws.coordinatorId) continue;
     const orch = byId.get(ws.coordinatorId);
     if (!orch || !(orch.stopped || orch.status === "stopped")) continue;
     add({
@@ -636,6 +636,7 @@ export class NotificationDispatcher {
     const candidates = extractSnapshotAlertEvents(snapshot, extras).filter(({ kind }) =>
       !this.hubMode || kind === "worker_blocked" || kind === "coordinator_blocked" ||
       kind === "unread_reply" || kind === "host_event");
+    const parked = new Set(snapshot.workstreams?.filter(ws => ws.workerRouting?.mode === "server").map(ws => ws.id));
     const activeByKey = new Map(candidates.map((c) => [c.episodeKey, c]));
 
     const reconcileKinds = new Set<NotificationEventKind>(SNAPSHOT_EVENT_KINDS);
@@ -646,7 +647,7 @@ export class NotificationDispatcher {
 
     for (const channel of channels) {
       try {
-        await this.syncChannel(channel, candidates, activeByKey, reconcileKinds, now, extras);
+        await this.syncChannel(channel, candidates, activeByKey, reconcileKinds, parked, now, extras);
       } catch (err) {
         this.logger.error?.(`notification channel ${channel} sync error:`, this.safeError(err));
       }
@@ -658,6 +659,7 @@ export class NotificationDispatcher {
     candidates: readonly NotificationAlertCandidate[],
     activeByKey: ReadonlyMap<string, NotificationAlertCandidate>,
     reconcileKinds: ReadonlySet<NotificationEventKind>,
+    parked: ReadonlySet<string>,
     now: number,
     extras?: ExternalAlertInputs,
   ): Promise<void> {
@@ -672,6 +674,12 @@ export class NotificationDispatcher {
         if (!extras?.machineControlDisabled && (!extras?.machineEvents || extras.unavailableMachines?.has(machine))) continue;
       } else if (row.kind === "unread_reply" && !extras?.unreadReplies) continue;
       if (activeByKey.has(row.episode_key)) continue;
+      // Switching to server dispatch is not a coordinator recovery.
+      if ((row.kind === "coordinator_stopped" || row.kind === "coordinator_blocked") &&
+          parked.has(row.episode_key.split(":")[1] ?? "")) {
+        this.store.markInactiveCleared(row.id, now);
+        continue;
+      }
       await this.handleEpisodeCleared(row, now);
     }
 

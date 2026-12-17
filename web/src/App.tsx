@@ -21,6 +21,7 @@ import {
 import { AppNote, Conversation } from "./Conversation.tsx";
 import { Timeline, WINDOWS } from "./Timeline.tsx";
 import { Following } from "./Following.tsx";
+import { visibleSnapshot } from "./visibleSnapshot.ts";
 import { Alerts } from "./Alerts.tsx";
 import { Usage } from "./Usage.tsx";
 import { RemoteHosts } from "./RemoteHosts.tsx";
@@ -295,7 +296,7 @@ function placeChip(p: Place): ReactNode {
       return <span className="role r-coordinator" title="The workstream's coordinator: it handles all communication">coordinator</span>;
     case "worker":
       return (
-        <span className="idea-badge for" title="The coordinator put this worker on this idea">
+        <span className="idea-badge for" title="Worker assigned to this idea">
           {p.idea ? `for: ${p.idea}` : "for: the whole workstream"}
           {p.label ? ` · ${p.label}` : ""}
         </span>
@@ -529,7 +530,8 @@ function HealthChips({ health }: { health: SourceHealth[] }) {
 }
 
 export function App() {
-  const { snapshot, conn, streamEpoch, fixtureError, fixtureName } = useSnapshot();
+  const { snapshot: raw, conn, streamEpoch, fixtureError, fixtureName } = useSnapshot();
+  const snapshot = useMemo(() => visibleSnapshot(raw), [raw]);
   const [shellMode, setShellMode] = useStored<ShellMode>(SHELL_MODE_KEY, "atlas", isShellMode);
   const [rightRailOpen, setRightRailOpen] = useStored<boolean>(RIGHT_RAIL_KEY, true, (v): v is boolean => typeof v === "boolean");
   const [viewportWidth, setViewportWidth] = useState<number>(() => (typeof window !== "undefined" ? window.innerWidth : 1280));
@@ -1041,8 +1043,8 @@ export function App() {
               <h2
                 title={
                   ws
-                    ? "Workstream: Main, the idea threads, the coordinator, its workers and their subagents."
-                    : "Agents in no workstream. Link a thread to an idea on the map, or let a coordinator assign a worker."
+                    ? "Workstream: Main, Idea chats, workers and subagents."
+                    : "Agents in no workstream. Link a thread to an idea on the map."
                 }
               >
                 {ws ? ws.name : "Not linked"}

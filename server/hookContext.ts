@@ -39,20 +39,20 @@ export function formatHookContextHeader(info: WhoAmISummary | null | undefined):
   const ws = cleanInline(info.workstream.name, 80);
   const route = info.workerRouting;
   const direct = route?.eligibleIdeas.some(o=>o.idea===info.idea?.id && o.agent===info.agent?.id);
-  const coord = (info.coordinator?.pane?.trim() || "none") + (route
+  const routing = (route?.mode === "server" ? "" : " coord=" + (info.coordinator?.pane?.trim() || "none")) + (route
     ? ` dispatch=${route.mode} state=${route.state} eligibleIdeas=${route.eligibleIdeas.length} enrolled=${direct ? "yes" : "no"}`
     : "");
   if (route && place==="main") {
-    return `[Agent Manager] Context: workstream="${ws}" place=main coord=${coord} (whoami for routing details)`;
+    return `[Agent Manager] Context: workstream="${ws}" place=main${routing} (whoami for routing details)`;
   }
   if (place === "main") {
-    return `[Agent Manager] Context: workstream="${ws}" place=main coord=${coord} (already known; skip whoami)`;
+    return `[Agent Manager] Context: workstream="${ws}" place=main${routing} (already known; skip whoami)`;
   }
   if (!info.idea?.id || !info.idea.name) {
-    return `[Agent Manager] Context: workstream="${ws}" place=member idea=none coord=${coord} (no linked idea)`;
+    return `[Agent Manager] Context: workstream="${ws}" place=member idea=none${routing} (no linked idea)`;
   }
   const ideaName = cleanInline(info.idea.name, 80);
-  return `[Agent Manager] Context: workstream="${ws}" idea="${ideaName}" (${info.idea.id}) place=idea coord=${coord} (already known; skip whoami)`;
+  return `[Agent Manager] Context: workstream="${ws}" idea="${ideaName}" (${info.idea.id}) place=idea${routing} (already known; skip whoami)`;
 }
 
 /**
