@@ -21,6 +21,7 @@ export function alertLines(agents: AgentView[], workstreams: WorkstreamView[], p
     if (a.status !== "blocked" || !a.herdr) continue;
     const p = places.of(a);
     if (p.kind !== "worker" && p.kind !== "coordinator") continue;
+    if (p.kind === "coordinator" && p.ws.workerRouting?.mode === "server") continue;
     const label = p.kind === "worker" ? (p.label ?? a.title) : "coordinator";
     out.push({
       key: `blocked-${a.key}`,
@@ -30,6 +31,7 @@ export function alertLines(agents: AgentView[], workstreams: WorkstreamView[], p
   }
   const byId = new Map(agents.filter((a) => a.id).map((a) => [a.id, a]));
   for (const ws of workstreams) {
+    if (ws.workerRouting?.mode === "server") continue;
     const orch = ws.coordinatorId ? byId.get(ws.coordinatorId) : undefined;
     if (!orch || !(orch.stopped || orch.status === "stopped")) continue;
     out.push({

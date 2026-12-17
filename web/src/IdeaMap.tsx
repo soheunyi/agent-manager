@@ -67,7 +67,7 @@ const PENDING_LABEL: Record<string, string> = { new: "new idea", done: "mark don
 function confirmReject(idea: IdeaView): boolean {
   if (idea.pending !== "new") return true;
   return window.confirm(
-    `Reject the proposed idea "${idea.name}"?\n\nIt is deleted with the reason and plan the coordinator saved for it. This cannot be undone.`,
+    `Reject the proposed idea "${idea.name}"?\n\nIt is deleted with its saved reason and plan. This cannot be undone.`,
   );
 }
 export interface IdeaMapProps {
@@ -1304,7 +1304,7 @@ function WhySection({ idea, detail, allAgents, now }: { idea: IdeaView; detail: 
         )}
       </div>
       <p className={reason ? "why-text" : "why-text missing"}>
-        {reason ?? "No reason given. Ask the coordinator (through the workstream's Main thread) before you accept."}
+        {reason ?? "No reason given. Ask in the Main chat before you accept."}
       </p>
       {(idea.pending === "new" || !idea.pending) && (
         <details className="plan" open={idea.pending === "new"}>

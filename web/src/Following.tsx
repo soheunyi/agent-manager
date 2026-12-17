@@ -309,7 +309,9 @@ export function WorkstreamCard(
     () => placeIndex(agents, props.workstreams, props.ideas),
     [agents, props.workstreams, props.ideas],
   );
-  const members = useMemo(() => places.members(ws.id), [places, ws.id]);
+  const managed = ws.workerRouting?.mode === "server";
+  const members = useMemo(() => places.members(ws.id).filter(a => !managed || a.id !== ws.coordinatorId),
+    [places, ws.id, ws.coordinatorId, managed]);
   const visibleMembers = useMemo(
     () => filterVisibleHelpers(members, props.showAllSubagents),
     [members, props.showAllSubagents],
@@ -330,7 +332,7 @@ export function WorkstreamCard(
   const pendingIdeas = props.ideas.filter((i) => i.workstreamId === ws.id && i.pending).length;
   const behind = hidden.filter((a) => !a.stopped).length;
   const waiting = members.reduce((n, a) => n + (a.queued ?? 0), 0);
-  const orch = ws.coordinatorId ? (agents.find((a) => a.id === ws.coordinatorId) ?? null) : null;
+  const orch = !managed && ws.coordinatorId ? (agents.find((a) => a.id === ws.coordinatorId) ?? null) : null;
   const coordWarn = !orch
     ? null
     : orch.stopped || orch.status === "stopped"
@@ -380,7 +382,7 @@ export function WorkstreamCard(
             )}
             {threads.length > 1 && <span className="proj"> · {threads.length} threads</span>}
             {pendingIdeas > 0 && (
-              <span className="s-blocked" title="Idea-map changes from the coordinator that wait for your approval">
+              <span className="s-blocked" title="Idea-map changes awaiting your approval">
                 {" "}· {pendingIdeas} idea{pendingIdeas === 1 ? "" : "s"} to approve
               </span>
             )}
@@ -535,7 +537,7 @@ export function WorkstreamCard(
           )}
           {behind > 0 && (
             <p className="empty small">
-              {behind} agent{behind === 1 ? "" : "s"} working behind the scenes (coordinator and workers); see All sessions.
+              {behind} agent{behind === 1 ? "" : "s"} working behind the scenes. See All sessions.
             </p>
           )}
           {missing > 0 && <p className="empty small">{missing} thread{missing === 1 ? " is" : "s are"} not in the snapshot now.</p>}

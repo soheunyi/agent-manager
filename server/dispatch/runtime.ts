@@ -593,7 +593,7 @@ export class DispatchRuntime {
         const ws = snap.workstreams?.find(w => w.id === item.workstreamId);
         if (!ws) return console.error("queued dispatch lost its workstream:", item.id, error);
         const text = `[Agent Manager] Queued dispatch ${item.id} ("${item.request.label}") was removed: ${error}. Check worker health and assignment before retrying.`;
-        const coord = snap.agents.find(a => a.id === ws.coordinatorId);
+        const coord = ws.workerRouting?.mode === "server" ? undefined : snap.agents.find(a => a.id === ws.coordinatorId);
         if (coord && !coord.stopped && livePaneOf(coord) && this.deps.sendQueueNotice) {
           if (await this.deps.sendQueueNotice(coord, text).catch(() => false)) return;
         }

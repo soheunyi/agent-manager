@@ -100,7 +100,6 @@ import { handoff, handleIdeaRequest, managerMessage, resolveAgentRef, sendIdeaTo
 import { createDispatchRuntime, DispatchError } from "./dispatch.ts";
 import { loadRoleDefaults, coordinatorHerdrKind, coordinatorPaneEnv, type RoleKind } from "./roleDefaults.ts";
 import {
-  loadCoordinatorRotationConfig,
   CoordinatorRotationTracker,
 } from "./coordinatorRotation.ts";
 import {
@@ -475,7 +474,8 @@ async function refresh(): Promise<void> {
   trial?.poll(next,lifecycle,now);
   for (const ws of workstreams) ws.workerRouting = workerRouting(ws,next);
   notifyCoordinators(next, now, rawHerdrAgents);
-  void checkReadOnlyCoordinators(herdrAgents, workstreams.filter(w => !trialIds.has(w.id)), now);
+  const monitored = workstreams.filter(w => !trialIds.has(w.id) && w.coordinatorId);
+  if (monitored.length || readOnlyCoordinators.size) void checkReadOnlyCoordinators(herdrAgents, monitored, now);
   notificationDispatcher.scheduleSync(next, refreshHubAlerts(next, hub, hubControl));
   if (raw.health.some((h) => h.source === "herdr" && h.ok)) {
     void dispatchRuntime.onRecoveryRefresh(next).catch(err => console.error("dispatch recovery refresh failed:", err));
@@ -516,21 +516,27 @@ const rotationPanes = new RotationPanes();
 function submitPanePrompt(pane: string, text: string, socket = HERDR_SOCKET): Promise<void> {
   return rotationPanes.send(pane, () => promptAgent(pane, text, socket));
 }
-const rotationTracker = new CoordinatorRotationTracker(loadCoordinatorRotationConfig());
+let tracker: CoordinatorRotationTracker | undefined;
+function rotationTracker() {
+  return tracker ??= new CoordinatorRotationTracker();
+}
 const hookContextTracker = new HookContextTracker();
 const agyCliReader = createAgyCliReader();
 
-/**
- * Agreed with the user (2026-12-03, updated 2026-12-04): the server's notice is the coordinator's main
- * signal that a worker's turn ended (workers cannot always report: Antigravity's sandbox blocks all
- * outbound connections). After the 4s settle, ordinary turn ends are sent immediately when the
- * coordinator is idle/done, or held per workstream while it is working and flushed together as soon as
- * it leaves working; blocked and stopped workers go at once. Only the user answers approvals, so a
- * blocked worker or coordinator also alerts the workstream's Main thread directly. A crashed worker is
- * revived by the coordinator; a crashed coordinator is resumed once by the server.
- */
+// Observe all worker completions, including server-managed execution and PR
+// results. Only legacy workstreams need batching, recovery and rotation.
 function notifyCoordinators(s: Snapshot, now: number, raw: Awaited<ReturnType<typeof listAgents>>): void {
   const wsList = (s.workstreams ?? []).filter(w => !trialIds.has(w.id));
+  const fresh = lifecycle.observe(s, now, raw);
+  for (const trialId of trialIds) {
+    fresh.delete(trialId);
+    workerBatch.delete(trialId);
+  }
+  if (!wsList.length) {
+    workerBatch.clear();
+    coordMemo.clear();
+    return;
+  }
   const places = placeIndex(s.agents, wsList, s.ideas ?? []);
   const refOf = (a: AgentView): string => livePaneOf(a) ?? a.stopped?.paneId ?? a.key;
   const threadRefs = new Set(
@@ -541,26 +547,21 @@ function notifyCoordinators(s: Snapshot, now: number, raw: Awaited<ReturnType<ty
       })
       .map((a) => healthRefOf(a, s.agents)),
   );
-  const fresh = lifecycle.observe(s, now, raw);
-  for (const trialId of trialIds) {
-    fresh.delete(trialId);
-    workerBatch.delete(trialId);
-  }
   const skip = dispatchRuntime.notices.observe(s, fresh, now,
     (ws, event) => Boolean(workerAuth.forWorker(s, ws, event.ref, event.agentId)), workerBatch);
   const b = idleNoticeEvents(workerBatch, fresh, s.agents, wsList, now, threadRefs, skip);
   workerBatch = b.held;
-  lifecycle.notify(b.ready, workerBatch, now, id => rotationTracker.isRotating(id),
+  lifecycle.notify(b.ready, workerBatch, now, id => rotationTracker().isRotating(id),
     (id, events) => sendWorkerNotice(s, id, events, now));
   const o = coordinatorChanges(coordMemo, s.agents, wsList, now);
   coordMemo = o.memo;
   for (const e of o.events) {
-    if (rotationTracker.isRotating(e.ws.id)) continue;
+    if (rotationTracker().isRotating(e.ws.id)) continue;
     const ref = refOf(e.coordinator);
     if (e.kind === "blocked") void alertMain(s, e.ws, userAlertText(e.ws.name, ref, "the coordinator"));
     else void reviveCoordinator(s, e.ws, e.coordinator, e.revive, ref);
   }
-  checkCoordinatorRotations(trialIds.size ? { ...s,workstreams:wsList } : s, now);
+  if (wsList.some(ws => ws.coordinatorId)) checkCoordinatorRotations({ ...s, workstreams: wsList }, now);
 }
 
 /** Auto-rotates idle coordinators that cross context-token, wake, age, or usage thresholds. */
@@ -604,7 +605,7 @@ async function sendWorkerNotice(s: Snapshot, wsId: string, events: WorkerEvent[]
   await promptAgent(orchPane, text, HERDR_SOCKET)
     .then(() => {
       dispatchRuntime.notices.delivered(events, tails, auth);
-      rotationTracker.recordWake(wsId, orch.id, now);
+      rotationTracker().recordWake(wsId, orch.id, now);
       log("submitted", null);
     })
     .catch((err) => log("error", err instanceof Error ? err.message : String(err)));
@@ -1272,7 +1273,7 @@ async function handleWrites(req: http.IncomingMessage, res: http.ServerResponse,
           throw new RegistryError(400, "conflicting coordinator IDs");
         }
         const id = "coordinatorId" in body ? body.coordinatorId : body.orchestratorId;
-        assertSeatEditable(startingCoordinators, ws[1]!, rotationTracker.isRotating(ws[1]!));
+        assertSeatEditable(startingCoordinators, ws[1]!, rotationTracker().isRotating(ws[1]!));
         if (id !== null && typeof id !== "string") throw new RegistryError(400, "coordinatorId must be an agent ID or null");
         registry.setCoordinator(ws[1]!, id);
       }
@@ -1335,7 +1336,7 @@ async function startCoordinator(wsId: string, product: unknown): Promise<string>
   if (!ws) throw new RegistryError(404, "unknown workstream");
   const members = places().members(wsId);
   const main = snapshot.agents.find((a) => a.id === ws.mainId) ?? null;
-  assertSeatEditable(startingCoordinators, wsId, rotationTracker.isRotating(wsId));
+  assertSeatEditable(startingCoordinators, wsId, rotationTracker().isRotating(wsId));
   startingCoordinators.add(wsId);
   try {
     return await startCoordinatorIn(ws, kind, members, main);
@@ -1413,7 +1414,7 @@ async function startCoordinatorIn(
   await raiseHerdrTerminal().catch(() => null);
   await refresh();
   const startedOrch = verifiedLocalLaunch(snapshot.agents, pane, kind, name);
-  if (startedOrch) rotationTracker.observe(ws.id, startedOrch.id, Date.now());
+  if (startedOrch) rotationTracker().observe(ws.id, startedOrch.id, Date.now());
   return `started a ${kind === "agy" ? "agy-cli" : kind} coordinator in ${where} (${pane})`;
 }
 
@@ -1423,7 +1424,7 @@ function coordinatorRotationRuntime() {
     rotationRuntimeInstance = createCoordinatorRotationRuntime({
       getSnapshot: () => snapshot,
       registry,
-      rotationTracker,
+      rotationTracker: rotationTracker(),
       rotationPanes,
       roleDefaults,
       codexThreadNames,

@@ -162,6 +162,7 @@ export function createCoordinatorRotationRuntime(deps: CoordinatorRotationRuntim
     const snap = deps.getSnapshot();
     const ws = (snap.workstreams ?? []).find((w) => w.id === wsId);
     if (!ws) throw new RegistryError(404, "unknown workstream");
+    if (ws.workerRouting?.mode === "server") throw new RegistryError(409, "Server dispatch has no coordinator to rotate");
     const current = ws.coordinatorId ? snap.agents.find((a) => a.id === ws.coordinatorId) : undefined;
     const pane = current ? livePaneOf(current) : null;
     if (!current || !pane || current.stopped) {
@@ -433,7 +434,7 @@ export function createCoordinatorRotationRuntime(deps: CoordinatorRotationRuntim
     const wsList = s.workstreams ?? [];
     const pending: Promise<void>[] = [];
     for (const ws of wsList) {
-      if (!ws.coordinatorId || !deps.rotationTracker.getConfig().enabled || deps.isNoticeDelivering(ws.id)) continue;
+      if (ws.workerRouting?.mode === "server" || !ws.coordinatorId || !deps.rotationTracker.getConfig().enabled || deps.isNoticeDelivering(ws.id)) continue;
       if (deps.isCoordinatorStarting(ws.id) || deps.rotationTracker.isRotating(ws.id)) continue;
       const orch = s.agents.find((a) => a.id === ws.coordinatorId);
       if (!orch || !livePaneOf(orch) || orch.stopped || orch.status !== "idle") continue;

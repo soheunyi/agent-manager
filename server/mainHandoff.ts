@@ -20,7 +20,7 @@ export interface MainHandoffWorker {
 }
 
 export interface MainHandoffInput {
-  workstream: Pick<WorkstreamView, "id" | "name">;
+  workstream: Pick<WorkstreamView, "id" | "name" | "workerRouting">;
   main: Pick<AgentView, "title" | "source" | "task"> | null;
   coordinator: { title: string; paneId: string | null; status: string } | null;
   rootFinding: FindingView | null;
@@ -53,7 +53,10 @@ export function buildMainHandoff(input: MainHandoffInput): MainHandoffResult {
     headerLines.push(`- Previous Main: ${input.main.title} (${input.main.source})`);
     if (input.main.task?.text) headerLines.push(`- Current focus: ${clip(input.main.task.text, 220)}`);
   }
-  if (input.coordinator) {
+  const managed = input.workstream.workerRouting?.mode === "server";
+  if (managed) {
+    headerLines.push("- Server dispatch: ask the enrolled Idea chat to request workers.");
+  } else if (input.coordinator) {
     const pane = input.coordinator.paneId ? ` (${input.coordinator.paneId})` : "";
     headerLines.push(`- Coordinator: ${input.coordinator.title}${pane} [${input.coordinator.status}]`);
   }
@@ -108,7 +111,8 @@ export function buildMainHandoff(input: MainHandoffInput): MainHandoffResult {
   }
 
   sections.push(
-    "## Next Step\nYou are taking over as the **Main** thread for this workstream. Use the `agent-manager` skill (`whoami`) to verify your workstream and coordinator, then continue from the state above.",
+    "## Next Step\nYou are taking over as the **Main** thread for this workstream. Use the `agent-manager` skill (`whoami`) to verify your workstream and " +
+      (managed ? "eligible Ideas" : "coordinator") + ", then continue from the state above.",
   );
 
   return {
