@@ -53,13 +53,10 @@ import { getRuntimeFixture } from "./fixtureMode.ts";
 
 let token: string | null = null;
 
-let coordinatorRoute = "coordinator";
-
 /** A rebuilt UI can connect to the previous server until its next restart. */
 export function readWireSnapshot(data: string): Snapshot {
   const snapshot = JSON.parse(data) as Snapshot;
   const legacy = snapshot.workstreams?.some((ws) => "orchestratorId" in ws && !("coordinatorId" in ws));
-  coordinatorRoute = legacy ? "orchestrator" : "coordinator";
   if (legacy) {
     for (const ws of snapshot.workstreams ?? []) {
       if (!("coordinatorId" in ws)) ws.coordinatorId = ws.orchestratorId;
@@ -104,8 +101,7 @@ export function loadHubMap(ws: string, change?: { revision: string; edit: MapEdi
 }
 
 export function patchAgent(id: string, patch: AgentPatch): Promise<unknown> {
-  const body = coordinatorRoute === "orchestrator" && patch.role === "coordinator" ? { ...patch, role: "orchestrator" } : patch;
-  return request("PATCH", `/api/agents/${id}`, body);
+  return request("PATCH", `/api/agents/${id}`, patch);
 }
 
 export function readOutput(id: string, lines = 150): Promise<{ text: string }> {
@@ -142,11 +138,7 @@ export function createWorkstream(name: string, mainAgentId: string | null): Prom
 }
 
 /** Renames a workstream or sets its Main thread. */
-export function patchWorkstream(id: string, patch: { name?: string; mainAgentId?: string | null; coordinatorId?: string | null }): Promise<unknown> {
-  if (coordinatorRoute === "orchestrator" && "coordinatorId" in patch) {
-    const { coordinatorId, ...rest } = patch;
-    return request("PATCH", `/api/workstreams/${id}`, { ...rest, orchestratorId: coordinatorId });
-  }
+export function patchWorkstream(id: string, patch: { name?: string; mainAgentId?: string | null }): Promise<unknown> {
   return request("PATCH", `/api/workstreams/${id}`, patch);
 }
 
@@ -182,24 +174,8 @@ export function resolveIdea(id: string, accept: boolean, expect?: string): Promi
   return request("POST", `/api/ideas/${id}/resolve`, { accept, expect });
 }
 
-/** Sends the idea to the workstream's coordinator through herdr (one attempt, logged). */
-export function sendIdea(id: string): Promise<MessageView> {
-  return request("POST", `/api/ideas/${id}/send`, {});
-}
-
 export function ideaFindings(id: string): Promise<FindingView[]> {
   return request("GET", `/api/ideas/${id}/findings`);
-}
-
-export function startCoordinator(workstreamId: string, kind: string): Promise<{ opened: string }> {
-  return request("POST", `/api/workstreams/${workstreamId}/${coordinatorRoute}`, { kind });
-}
-
-export function rotateCoordinator(
-  workstreamId: string,
-  reason?: string,
-): Promise<{ rotated: string; pane: string; reason: string; handoffLines: number }> {
-  return request("POST", `/api/workstreams/${workstreamId}/${coordinatorRoute}/rotate`, reason ? { reason } : {});
 }
 
 export interface MainHandoffResponse {

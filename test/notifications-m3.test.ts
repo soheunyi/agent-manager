@@ -740,13 +740,14 @@ describe("M3 deduplication, restart persistence, bounded retry/backoff, cooldown
     expect(deliveries.some((x) => x.status === "suppressed")).toBe(true);
     expect(deliveries.some((x) => x.status === "delivered")).toBe(true);
 
-    // Episode 3 (stopped coordinator) arrives at t=75_000 (after 60s cooldown) -> delivered!
+    // Episode 3 (replacement worker) arrives at t=75_000 (after 60s cooldown) -> delivered!
     await d.syncNow(
-      makeSnapshot({ workerStatus: "blocked", worker2Blocked: true, orchStatus: "stopped" }),
+      makeSnapshot({ workerStatus: "blocked", worker2Blocked: true, workerId: "new-worker", orchStatus: "stopped" }),
       undefined,
       75_000,
     );
-    expect(fakeWh.requests).toHaveLength(2);
+    // The prior worker also receives a recovery notification.
+    expect(fakeWh.requests).toHaveLength(3);
     reg.close();
   });
 });

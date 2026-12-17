@@ -7,7 +7,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { ideaAction, managerMessage, type ActionContext } from "../server/actions.ts";
+import { ideaAction } from "./legacyActions.ts";
+import { managerMessage, type ActionContext } from "../server/actions.ts";
 import {
   createDispatchRuntime,
   WORKERS_TAB_LABEL,

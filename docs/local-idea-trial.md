@@ -2,7 +2,7 @@
 
 ## Read the current route
 
-The authenticated `GET /api/act/whoami` response and each workstream in `/api/snapshot` expose `workerRouting`. Main matches the responsible Idea to its agent ID in `eligibleIdeas` and sends that agent a single brief. Only its enrolled primary Codex Desktop, Claude Desktop Code or Antigravity Desktop chat can submit a verified command. The compact header shows the mode, state, eligible count and the current chat’s enrollment. A missing coordinator pane alone cannot distinguish a stopped legacy coordinator from server dispatch.
+The authenticated `GET /api/act/whoami` response and each workstream in `/api/snapshot` expose `workerRouting`. Main matches the responsible Idea to its agent ID in `eligibleIdeas` and sends that agent a single brief. Only its enrolled primary Codex Desktop, Claude Desktop Code or Antigravity Desktop chat can submit a verified command. The compact header shows the mode, state, eligible count and the current chat’s enrollment.
 
 ## Extend an active profile
 
@@ -10,13 +10,13 @@ One machine writer, one execution store and one rollback boundary cover the enro
 
 With approval for activation and rollback, reconcile the queue, running workers, pending input, review state and drafts before stopping the service. Read `inspectStoppedMode().mode` under the stopped profile. Call `trialOperator(reconcile).extend(active, member, owners)` once per additional workstream. Use the returned mode for the next operation. The callback must check the new member and existing workstreams under the writer lock. Never supply an unconditional success callback.
 
-- Supply the exact workstream UUID and project name in `workstream` and `project`. For a stopped coordinator, set `coordinator`, `session`, `pane` and `ended` to the recorded ID, session, pane and positive exit timestamp. Verify absence in fresh Herdr inventory. Only when the registration itself is absent may all four values be null.
+- Supply the exact workstream UUID and project name in `workstream` and `project`.
 - Supply each selected user-linked primary Codex Desktop, Claude Desktop Code or Antigravity Desktop chat as `{workstream, idea, agent, threadId}`. Enrollment is explicit. Dashboard links alone confer no worker authority. If interrupted, inspect the committed mode before retrying the same roster.
 - Restart with the same service settings. Verify each Main sees only its own eligible Ideas. During drain no workstream admits new requests. Account for all open attempts and delivery receipts across all members before rollback. An older server must never open an expanded profile. Complete rollback with this version first.
 
 ## Initial workstream
 
-The normal service uses the registered coordinator. A trial keeps that coordinator registered and idle. Initial activation does not mount a Hub or migrate identities. Read the automatic merge policy below before enabling the Agent Manager review writer. Obtain the user's approval for both activation and rollback before running on a real profile.
+Dispatch needs a verified workstream, local writer and enrolled Idea. See [upgrade instructions](server-dispatch.md) for existing installations.
 
 ## Try it without changing your setup
 
@@ -24,15 +24,13 @@ With Node 24 and dependencies installed, run `node_modules/.bin/vitest run test/
 
 ## Operator sequence
 
-Use the internal functions in `server/trialOperator.ts` on the machine holding the original profile. The operator supplies a reconciliation callback. The callback must verify the exact coordinator session and pane are idle, free of drafts and pending input, that prior dispatch and review activity is accounted for and that no unrelated work would be interrupted. Never use the test callback on a real profile.
+Use the internal functions in `server/trialOperator.ts` on the machine holding the original profile. The operator supplies a reconciliation callback. Reconcile pending tasks, drafts, deliveries and review activity before every transition.
 
-If the user already stopped the registered coordinator, verify its exact recorded exit time and the absence of its pane and session in fresh Herdr inventory before both steps. Supply that same positive `ended_at` value as the third argument to both `stage` and `activate`. Keep the original registration and reconcile the prior queue and all work as above. On a changed identity, a new exit or a live alias, stop and reconcile. Rollback returns the writer without starting a coordinator.
-
-1. Before stopping the service, finish or explicitly cancel legacy queued work. The legacy queue is in memory. Record the empty queue, the current worker roster and all open review tickets. Keep the coordinator idle. Stop the service only when safe.
-2. Read `inspectStoppedMode()`. With no active mode, call `operator.stage({workstream,coordinator,session,pane}, epoch)`. Keep the returned object. Staging blocks both startup paths.
+1. Before stopping the service, finish or explicitly cancel legacy queued work. The legacy queue is in memory. Record the empty queue, the current worker roster and all open review tickets. Stop the service only when safe.
+2. Read `inspectStoppedMode()`. With no active mode, call `operator.stage({workstream}, epoch)`. Keep the returned object. Staging blocks both startup paths.
 3. Call `operator.activate(staged, owners)`. Each owner contains workstream, idea, agent and threadId from an existing user link to a primary Codex Desktop chat or an explicitly selected Claude Desktop Code or Antigravity Desktop chat. The operator backs up the profile, pins the selected links and transfers review responsibility only for Agent Manager. Restart the same service with its original configuration. By default workers use Claude or Antigravity. Reviewers always use those providers. The owning Idea stays in its enrolled Desktop chat.
 4. From the linked Idea, use the installed helper with a fresh key. For example, run `python3 -I -B ~/.agents/skills/agent-manager/idea_request.py '{"op":"dispatch","key":"sample1","label":"sample","brief":"Read the project README and summarize it.","kind":"claude"}'`. A proof marker only starts verification. Check with `python3 -I -B ~/.agents/skills/agent-manager/idea_request.py '{"op":"status","key":"sample1"}'`. Use the same key for a queued cancellation. Never repeat an uncertain start with a different key.
-5. To return, finish or cancel queued work before stopping the service. Call `operator.drain(active)`. Outstanding review assignments, postings, deliveries or second opinions block this step. If refused, verify that the mode is still active and restart in that mode to reconcile them with the current writer. Retry drain only after settlement. Restart in draining mode if running results still need collection. Reconcile uncertain executions, outstanding delivery claims, incomplete batches and unresolved review activity. Stop again, call `operator.rollback(draining)`, verify the mode is absent and the coordinator is the sole review writer, then restart the original service. No new coordinator is needed.
+5. To return, finish or cancel queued work before stopping the service. Call `operator.drain(active)`. Outstanding review assignments, postings, deliveries or second opinions block this step. If refused, verify that the mode is still active and restart in that mode to reconcile them with the current writer. Retry drain only after settlement. Restart in draining mode if running results still need collection. Reconcile uncertain executions, outstanding delivery claims, incomplete batches and unresolved review activity. Stop again, call `operator.rollback(draining)`, verify the mode is absent. Dispatch remains unavailable until enrollment.
 
 After an interrupted transition, inspect the committed mode again. Use the same instance and generation. A staged trial can be rolled back directly. An active trial must drain first. The operator retains execution history and backup images under the profile's writer directory. Routine rollback uses the recorded state and never overwrites the registry with an older copy.
 
@@ -40,7 +38,7 @@ After an interrupted transition, inspect the committed mode again. Use the same 
 
 The operator may enroll an existing Claude Desktop Code host during stopped-profile activation. Use its exact user-linked host ID. A CLI session alone does not establish a link. On macOS the server first checks the loopback socket owner, its Claude Desktop process ancestry and the live CLI registration. A missing or ambiguous process match fails closed. The server checks the Desktop session mapping and the matching completed Bash invocation and result. Archived chats and ambiguous hosts are ineligible. A missing verification receipt is not permission to repeat a dispatch.
 
-Only dispatch, status and queued cancellation are supported for Claude. Use the native installed helper, for example `python3 -I -B ~/.claude/skills/agent-manager/idea_request.py --claude '{"op":"status","key":"sample1"}'`. The same literal command with `~/.agents/` in place of `~/.claude/` also works when installed. Replies use the existing inbox. The caller reads its inbox after running the helper. Worker results use the existing Desktop notice path. Keep the ordinary command and delivery paths for Codex.
+Only review planning, dispatch, status and queued cancellation are supported for Claude. Use the native installed helper, for example `python3 -I -B ~/.claude/skills/agent-manager/idea_request.py --claude '{"op":"status","key":"sample1"}'`. The same literal command with `~/.agents/` in place of `~/.claude/` also works when installed. Replies use the existing inbox. The caller reads its inbox after running the helper. Worker results use the existing Desktop notice path. Keep the ordinary command and delivery paths for Codex.
 
 ## Antigravity Desktop as the requesting Idea
 
@@ -66,6 +64,7 @@ Before disabling the option, finish or cancel queued Codex work. Restart without
 
 Use the same helper in the owning Idea with a unique key, numeric `pr`, full 40-character lowercase `head`, and one of these operations.
 
+- `review-plan` sets independent review depth and requested tier on the draft. See [policy and migration](server-dispatch.md).
 - `dispute` requests one more independent reviewer on the reviewed head. Repeat the same command to check for the saved opinion or retry a capacity deferral. A clean second verdict sends the disagreement to Main. It never overrides the first verdict or releases a hold.
 - `merge-request` checks a ready PR or schedules another integration check after a failure. It does not approve a PR or wake Main. `deployment-request` remains a separate project-level decision after merge.
 
@@ -77,4 +76,4 @@ The existing classifier flags changes to existing tests, API surfaces, migration
 
 The private runner serializes integrations outside the review ledger lock. It fetches the GitHub test merge, matches both parents and runs typecheck, build, Vitest, standalone Python suites and an authenticated startup check with a temporary home. The runner requires macOS, sandbox-exec, a matching dependency installation and read access to the repository over SSH. Main remains idle. Failed checks go back to the Idea. When a dependency update needs separate integration, keep the PR on hold until the runner has the corresponding approved dependencies.
 
-Before writing, the server rechecks the local writer, ownership, current head and base, publication, pause and round holds, review depth and public comment digest. It records the write intent before calling GitHub with the exact head. GitHub pins the head but cannot atomically pin the base in that request. Check the returned parents and tree against the tested merge. If another writer races, the reply is lost or the process exits during a write, do not blindly retry. Outstanding `sending` and `unknown` writes block drain, writer transfer and coordinator batch handoff for the affected PR. Inspect `server_merges` in the review ledger and the remote merge commit. Reconcile project-level exceptions before further action. A currently held PR stays held until the existing authorized release.
+Before writing, the server rechecks the local writer, ownership, current head and base, publication, pause and round holds, review depth and public comment digest. It records the write intent before calling GitHub with the exact head. GitHub pins the head but cannot atomically pin the base in that request. Check the returned parents and tree against the tested merge. If another writer races, the reply is lost or the process exits during a write, do not blindly retry. Outstanding `sending` and `unknown` writes block drain, writer transfer for the affected PR. Inspect `server_merges` in the review ledger and the remote merge commit. Reconcile project-level exceptions before further action. A currently held PR stays held until the existing authorized release.

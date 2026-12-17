@@ -1,9 +1,10 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
-import { reachOf, sendIdeaToCoordinator, sendMessage, whoAmI } from "../server/actions.ts";
+import { sendIdeaToCoordinator } from "./legacyActions.ts";
+import { reachOf, sendMessage, whoAmI } from "../server/actions.ts";
 import { createDispatchRuntime } from "../server/dispatch.ts";
-import { applyReadOnlyCoordinators, idleNoticeEvents, SETTLE_MS, workerChanges } from "../server/health.ts";
+import { applyReadOnlyCoordinators, SETTLE_MS, workerChanges } from "../server/health.ts";
 import { applyRegistry, Registry } from "../server/registry.ts";
 import { finalizeKeys } from "../server/snapshot.ts";
 import type { Snapshot, WorkstreamView } from "../shared/types.ts";
@@ -39,7 +40,7 @@ function world() {
   return { registry, main, ws, worker, agents: projected, coordinator: projected.find(a => a.id === coordinator.id)! };
 }
 
-it("offers Start coordinator on the card when a live pane has been projected as stopped", () => {
+it("hides Start coordinator on the card when a live pane has been projected as stopped", () => {
   const { ws, agents, coordinator } = world();
   expect(coordinator).toMatchObject({ status: "stopped", location: { kind: "herdr", paneId: coordinatorPane } });
   expect(coordinator.stopped).toBeUndefined();
@@ -47,8 +48,8 @@ it("offers Start coordinator on the card when a live pane has been projected as 
     ws, members: agents, allAgents: agents, workstreams: [ws], ideas: [], rootFinding: null,
     now, flash: () => {}, renderOpen: () => null,
   }));
-  expect(card).toMatch(/<button[^>]*>Start coordinator<\/button>/);
-  expect(card).toContain("is read-only");
+  expect(card).not.toMatch(/<button[^>]*>Start coordinator<\/button>/);
+  expect(card).not.toContain("is read-only");
   expect(card).not.toContain("Rotate coordinator");
 });
 
@@ -61,7 +62,7 @@ it("rejects ordinary messages and idea starts before pane transport and reports 
   expect(await sendIdeaToCoordinator(ctx, ws.id)).toMatchObject({ outcome: "error" });
   expect(prompt).not.toHaveBeenCalled();
   expect(reachOf(coordinator)).toMatchObject({ via: "none" });
-  expect(whoAmI(ctx, main.id)).toMatchObject({ coordinator: { pane: null, status: "stopped" } });
+  expect(whoAmI(ctx, main.id)).not.toHaveProperty("coordinator");
 });
 
 it("a finishing worker caches its handoff and runs the queued successor while the coordinator is read-only", async () => {
@@ -98,9 +99,7 @@ it("a finishing worker caches its handoff and runs the queued successor while th
   const idle = workerChanges(working.memo, agents, [ws], [], now + 1);
   s.generatedAt = now + 1 + SETTLE_MS;
   const finished = workerChanges(idle.memo, agents, [ws], [], s.generatedAt);
-  const batch = idleNoticeEvents(new Map(), finished.events, agents, [ws], s.generatedAt);
-  expect(batch.ready.size).toBe(0);
-  for (const [wsId, events] of batch.dispatchOnly) {
+  for (const [wsId, events] of finished.events) {
     await runtime.onWorkerTurnEvents(s, wsId, events, s.generatedAt);
   }
 

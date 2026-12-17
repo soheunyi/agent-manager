@@ -9,7 +9,8 @@ import { trialOperator } from "../server/trialOperator.ts";
 import { localTrial } from "../server/localTrial.ts";
 import { describeRouting } from "../server/workerRouting.ts";
 import { HookContextTracker } from "../server/hookContext.ts";
-import { sendIdeaToCoordinator, sendMessage, whoAmI, type ActionContext } from "../server/actions.ts";
+import { sendIdeaToCoordinator } from "./legacyActions.ts";
+import { sendMessage, whoAmI, type ActionContext } from "../server/actions.ts";
 import { WorkerLifecycle } from "../server/workerLifecycle.ts";
 import type { Snapshot } from "../shared/types.ts";
 import { fixture } from "./idleWorkerFixture.ts";
@@ -77,7 +78,7 @@ function setup() {
 it("extends only an exact stopped workstream and rolls back both without changing user links",async()=>{
   const h=setup();
   const {op,mode,b,member}=h;
-  expect(()=>op.extend(mode,{...member,ended:999},[b.owner])).toThrow();
+  expect(()=>op.extend(mode,{...member,project:"wrong project"},[b.owner])).toThrow();
   expect(()=>op.extend(mode,member,[b.owner,h.a.owner])).toThrow();
   expect(h.db.prepare("SELECT count(*) AS n FROM idea_owner_pins").get()?.n).toBe(1);
   const expanded=op.extend(mode,member,[b.owner]);
@@ -136,7 +137,7 @@ it("shows Main only its own eligible chats and never wakes a parked coordinator"
   const main=()=>whoAmI(ctx,b.stream.mainId) as Info;
   expect(main().workerRouting.state).toBe("unavailable");
   poll();
-  expect(main()).toMatchObject({coordinator:null,workerRouting:{mode:"server",state:"active",
+  expect(main()).toMatchObject({workerRouting:{mode:"server",state:"active",
     eligibleIdeas:[{idea:b.owner.idea,agent:b.owner.agent,thread:"two"}]}});
   const tracker=new HookContextTracker();
   expect(tracker.nextHeader("m",main())).toContain("dispatch=server state=active eligibleIdeas=1");
@@ -148,7 +149,7 @@ it("shows Main only its own eligible chats and never wakes a parked coordinator"
   h.source.exec("UPDATE threads SET archived=1 WHERE id='two'");
   expect(tracker.nextHeader("m",main())).toContain("state=no-eligible-idea");
   expect(describeRouting(a.stream,snapshot,service).state).toBe("active");
-  expect(describeRouting({...b.stream,coordinatorId:null},snapshot).state).toBe("stopped");
+  expect(describeRouting({...b.stream,coordinatorId:null},snapshot).state).toBe("unavailable");
   await close();
 });
 
@@ -243,11 +244,11 @@ import { PR_REVIEW_WORKSTREAM } from "../server/health.ts";
 it("admits an unregistered coordinator only when actually absent and excludes the review workstream",async()=>{
   const {db,op,mode,b,member}=setup();
   const empty={...member,coordinator:null,session:null,pane:null,ended:null};
-  expect(()=>op.extend(mode,empty,[b.owner])).toThrow();
+  expect(()=>op.extend(mode,{...empty,project:"mismatch"},[b.owner])).toThrow();
   db.prepare("UPDATE workstreams SET coordinator_id=NULL,name=? WHERE id=?").run(PR_REVIEW_WORKSTREAM,b.stream.id);
   expect(()=>op.extend(mode,{...empty,project:PR_REVIEW_WORKSTREAM},[b.owner])).toThrow();
   db.prepare("UPDATE workstreams SET name=? WHERE id=?").run(member.project,b.stream.id);
-  expect(op.extend(mode,empty,[b.owner]).members).toEqual([empty]);
+  expect(op.extend(mode,empty,[b.owner]).members).toEqual([{workstream:member.workstream,project:member.project}]);
 });
 
 it("renders the server header and per-Idea controls even with a parked coordinator",async()=>{
@@ -293,4 +294,39 @@ it("alerts only the member Main when a queued attempt loses its owner",async()=>
   expect(notices[0]!.text).toContain(job.attemptId);
   expect(h.registry.inbox(a.stream.mainId)).toEqual([]);
   await run.close();
+});
+
+import {retireLocalSeats} from "../server/registryWriter.ts";
+it("pre-upgrade two enrolled workstreams recover twice without either seat",async()=>{
+  const {op,mode,member,a,b,db,start}=setup();
+  const expanded=op.extend(mode,member,[b.owner]);
+  db.prepare("UPDATE agents SET ended_at=124 WHERE id=?").run(a.target.coordinator);
+  const pins=()=>db.prepare("SELECT * FROM idea_owner_pins ORDER BY generation").all();
+  const prior=pins();
+  const auth=new DatabaseSync(join(process.env.HOME!,".config/agent-manager/writer/authority.db"));
+  auth.exec(`DROP TABLE local_dispatch_members; DROP TABLE local_dispatch_mode;CREATE TABLE local_dispatch_mode(
+  id INTEGER PRIMARY KEY CHECK(id=1), instance TEXT NOT NULL, workstream TEXT NOT NULL,
+  generation INTEGER NOT NULL, coordinator TEXT NOT NULL, session TEXT NOT NULL, pane TEXT NOT NULL,
+  registry TEXT NOT NULL, phase TEXT NOT NULL CHECK(phase IN ('staged','active','draining'))
+) STRICT;CREATE TABLE local_dispatch_members(
+  workstream TEXT NOT NULL, project TEXT NOT NULL, coordinator TEXT,
+  session TEXT, pane TEXT, ended INTEGER
+) STRICT`);
+  auth.prepare("INSERT INTO local_dispatch_mode VALUES(1,?,?,?,?,?,?,?,?)").run(mode.instance,a.target.workstream,mode.generation,a.target.coordinator,a.target.session,a.target.pane,mode.registry,"active");
+  auth.prepare("INSERT INTO local_dispatch_members VALUES(?,?,?,?,?,?)").run(member.workstream,member.project,member.coordinator,member.session,member.pane,member.ended);
+  auth.close();
+  expect(await retireLocalSeats()).toContain("-retire-");
+  expect(pins()).toEqual(prior);
+  expect(inspectStoppedMode().mode).toEqual(expanded);
+  expect(db.prepare("select count(*) n from workstreams where coordinator_id is not null").get()?.n).toBe(0);
+  for(let i=0;i<2;i++){
+    const run=start();
+    try {
+      run.poll();
+      for(const w of [a,b]) {
+        expect(run.service.admit(w.stream.id)).toBe(true);
+        expect(run.service.owners.byThread(w.owner.threadId)).toMatchObject(w.owner);
+      }
+    } finally {await run.close();}
+  }
 });

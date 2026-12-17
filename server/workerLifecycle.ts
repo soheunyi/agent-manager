@@ -1,6 +1,6 @@
 // Each fresh transition owns its reply. A held notification is only a reader.
 import type { AgentView, Snapshot, WorkstreamView } from "../shared/types.ts";
-import { workerChanges, type Batch, type WorkerEvent, type WorkerMemo } from "./health.ts";
+import { workerChanges, type WorkerEvent, type WorkerMemo } from "./health.ts";
 import { herdrProduct, livePaneOf } from "./snapshot.ts";
 import type { HerdrAgent } from "./herdr.ts";
 import { resolveLiveHerdrPaneSession } from "./routerActions.ts";
@@ -30,7 +30,6 @@ function matches(a: AgentView, pane: string, live: HerdrAgent[]) {
 export class WorkerLifecycle {
   private memo = new Map<string, WorkerMemo>();
   private readonly replies = new WeakMap<WorkerEvent, Promise<string | null>>();
-  private readonly delivering = new Set<string>();
   private readonly io: WorkerLifecycleIO;
 
   constructor(io: WorkerLifecycleIO) { this.io = io; }
@@ -135,31 +134,6 @@ export class WorkerLifecycle {
       if (reply != null) tails.set(event, reply);
     }));
     return tails;
-  }
-
-  recipient(wsId: string, original: AgentView) {
-    const s = this.io.current();
-    const owner = s.workstreams?.find(w => w.id === wsId)?.coordinatorId;
-    const current = s.agents.find(a => a.id === owner);
-    if (!current || current.id !== original.id || !livePaneOf(current) || livePaneOf(current) !== livePaneOf(original) ||
-        current.session?.id !== original.session?.id || current.stopped || current.status === "stopped") return;
-    return current;
-  }
-
-  isDelivering(id: string) { return this.delivering.has(id); }
-
-  // Retries and rotation only affect notification. Never feed held events back to dispatch.
-  notify(ready: Map<string, WorkerEvent[]>, held: Batch, now: number,
-         rotating: (id: string) => boolean, send: (id: string, events: WorkerEvent[]) => Promise<void>) {
-    for (const [id, events] of ready) {
-      if (rotating(id) || this.delivering.has(id)) {
-        held.set(id, { since: now, events });
-        continue;
-      }
-      this.delivering.add(id);
-      void send(id, events).catch(err => this.io.error("worker notice", err))
-        .finally(() => this.delivering.delete(id));
-    }
   }
 
   observe(s: Snapshot, now: number, raw: HerdrAgent[] = []) {

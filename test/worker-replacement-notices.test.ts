@@ -1,5 +1,8 @@
+import type { AgentView, WorkstreamView } from "../shared/types.ts";
+import type { Batch } from "../server/health.ts";
+import { livePaneOf } from "../server/snapshot.ts";
 import { describe, expect, it } from "vitest";
-import { healthReport, idleNoticeEvents, workerChanges, type WorkerEvent } from "../server/health.ts";
+import { healthReport, workerChanges, type WorkerEvent } from "../server/health.ts";
 import { fixture } from "./idleWorkerFixture.ts";
 
 const codeReply = "⏺ Done. All tests passed.";
@@ -168,3 +171,49 @@ describe("real four-second stop settling", () => {
     expect(counted.filter(e => e.kind === "stopped" && e.agentId === old.id)).toHaveLength(1);
   });
 });
+
+// Legacy consumer fixture for the replacement notice contract.
+export function idleNoticeEvents(
+  held: Batch,
+  fresh: Map<string, WorkerEvent[]>,
+  agents: AgentView[],
+  workstreams: WorkstreamView[],
+  now: number,
+  excludeRefs?: ReadonlySet<string>,
+  skipWake?: ReadonlySet<WorkerEvent>,
+): { held: Batch; ready: Map<string, WorkerEvent[]>; dispatchOnly: Map<string, WorkerEvent[]> } {
+  const byId = new Map(agents.filter((a) => a.id).map((a) => [a.id, a]));
+  const wsById = new Map(workstreams.map((w) => [w.id, w]));
+  const wsIds = new Set([...held.keys(), ...fresh.keys()]);
+  // Compatibility output for older callers only. WorkerLifecycle handles every fresh event before scheduling.
+  const dispatchOnly = new Map(fresh);
+  const nextHeld: Batch = new Map();
+  const ready = new Map<string, WorkerEvent[]>();
+
+  for (const wsId of wsIds) {
+    const ws = wsById.get(wsId);
+    const orch = ws?.coordinatorId ? byId.get(ws.coordinatorId) : undefined;
+    if (!orch || orch.stopped || orch.status === "stopped" || !livePaneOf(orch)) continue;
+    const events: WorkerEvent[] = [];
+    const seen = new Set<string>();
+    for (const src of [held.get(wsId)?.events ?? [], fresh.get(wsId) ?? []]) {
+      for (const e of src) {
+        if (excludeRefs?.has(e.ref) || skipWake?.has(e)) continue;
+        const key = JSON.stringify([e.ref, e.kind, e.status, e.agentId, e.label, e.idea, e.finishedAt]);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        events.push(e);
+      }
+    }
+    if (events.length === 0) continue;
+
+    const hasUrgent = events.some((e) => e.kind !== "finished");
+    if (hasUrgent || orch.status !== "working") {
+      ready.set(wsId, events);
+      dispatchOnly.delete(wsId);
+    } else {
+      nextHeld.set(wsId, { since: held.get(wsId)?.since ?? now, events });
+    }
+  }
+  return { held: nextHeld, ready, dispatchOnly };
+}

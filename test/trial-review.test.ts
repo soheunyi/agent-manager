@@ -40,7 +40,7 @@ beforeEach(() => {
   const coordinator = registry.reconcile([worker], 10, true).get(worker.key)!.id;
   registry.setCoordinator(ws.id, coordinator);
   registry.close();
-  target = { workstream: ws.id, coordinator, session: "session", pane: "p" };
+  target = { workstream: ws.id };
   execFileSync("python3", ["-I","-B","-c",
     "import sys; sys.path.insert(0,sys.argv[1]); import pr_review as r\nwith r.ledger(): pass",
     resolve("plugin/skills/agent-manager")], { env: { HOME: home, PATH: process.env.PATH } });

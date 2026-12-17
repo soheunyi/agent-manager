@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { handoff, ideaAction, managerMessage, reachOf, resolveAgentRef, sendMessage, whoAmI, type ActionContext } from "../server/actions.ts";
+import { ideaAction } from "./legacyActions.ts";
+import { handoff, managerMessage, reachOf, resolveAgentRef, sendMessage, whoAmI, type ActionContext } from "../server/actions.ts";
 import { mainWorkspace, openTarget } from "../server/open.ts";
 import { applyRegistry, Registry } from "../server/registry.ts";
 import { finalizeKeys, herdrAgentToView, livePaneOf, locationOf, stoppedHerdrView } from "../server/snapshot.ts";
@@ -245,7 +246,7 @@ describe("identity Step 3: location field and routing", () => {
     // whoAmI & ideaAction & handoff emit relocated pane from location.
     expect(whoAmI(ctx, mainAgent.id)).toMatchObject({
       isMain: true,
-      coordinator: { pane: "w9:p2", key: "claude:orch-s1" },
+      agent: {place:"main"},
     });
     expect(ideaAction(ctx, { actor: "w9:p2", op: "list" })).toMatchObject({
       agents: expect.arrayContaining([expect.objectContaining({ key: "codex:work-s1", pane: "w9:p5" })]),

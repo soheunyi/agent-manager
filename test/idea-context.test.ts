@@ -348,12 +348,7 @@ describe("GET /api/act/idea-context eligibility & access rules", () => {
     expect(() => readIdeaContext(ctx, { actor: f.agents.main1.key, idea: f.ideas.ideaWs2.id })).toThrow(/cross-workstream/);
     expect(() => readIdeaContext(ctx, { actor: f.agents.main1.key, idea: f.ws2.id })).toThrow(/cross-workstream/);
     expect(() => readIdeaContext(ctx, { actor: f.agents.workerA.key, idea: f.ideas.ideaWs2.id })).toThrow(/cross-workstream/);
-    expect(() => readIdeaContext(ctx, { actor: f.agents.orch1.key, idea: f.ideas.ideaWs2.id })).toThrow(/cross-workstream/);
-
-    // Same-workstream coordinator allowed on approved idea, denied on pending-new idea
-    const orchRead = readIdeaContext(ctx, { actor: f.agents.orch1.key, idea: f.ideas.ideaB.id });
-    expect(orchRead.relationship).toBe("coordinator");
-    expect(() => readIdeaContext(ctx, { actor: f.agents.orch1.key, idea: f.ideas.ideaPendingNew.id })).toThrow(/waiting for the user's approval/);
+    expect(() => readIdeaContext(ctx, { actor: f.agents.orch1.key, idea: f.ideas.ideaB.id })).toThrow(/retired role/);
     expect(() => readIdeaContext(ctx, { actor: f.agents.main1.key, idea: f.ideas.ideaPendingNew.id })).toThrow(/waiting for the user's approval/);
 
     // Actor access rules: unlinked, subagent, detached thread denied
@@ -370,12 +365,12 @@ describe("GET /api/act/idea-context eligibility & access rules", () => {
     // Link proposal rules: worker, unlinked, cross-ws, and non-endpoint idea thread are denied
     expect(() =>
       proposeIdeaLinkAction(f.makeCtx(), { actor: f.agents.workerA.key, ideaA: f.ideas.ideaB.id, ideaB: f.ideas.ideaChild.id }),
-    ).toThrow(/only a workstream's coordinator or a linked idea thread/);
+    ).toThrow(/only a linked idea thread/);
     expect(() =>
       proposeIdeaLinkAction(f.makeCtx(), { actor: f.agents.threadA.key, ideaA: f.ideas.ideaB.id, ideaB: f.ideas.ideaChild.id }),
     ).toThrow(/involving its own idea/);
     expect(() =>
-      proposeIdeaLinkAction(f.makeCtx(), { actor: f.agents.orch1.key, ideaA: f.ideas.ideaA.id, ideaB: f.ideas.ideaWs2.id }),
+      proposeIdeaLinkAction(f.makeCtx(), { actor: f.agents.threadA.key, ideaA: f.ideas.ideaA.id, ideaB: f.ideas.ideaWs2.id }),
     ).toThrow(/own workstream/);
   });
 
@@ -534,7 +529,7 @@ describe("GET /api/act/idea-context eligibility & access rules", () => {
 
     // Agent proposes A <-> B
     const prop = await reqJson(base, "POST", "/api/act/idea-links", {
-      actor: f.agents.orch1.key,
+      actor: f.agents.threadA.key,
       ideaA: f.ideas.ideaB.id,
       ideaB: f.ideas.ideaA.id,
       why: "shared ablation",

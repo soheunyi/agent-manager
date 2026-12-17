@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, it, expect, vi } from "vitest";
 import { Registry } from "../server/registry.ts";
-import { changeLocalMode, inspectStoppedMode, reserveModeAwareService, reserveServiceProfile } from "../server/registryWriter.ts";
+import { retireLocalSeats, reserveModeAwareService, reserveServiceProfile } from "../server/registryWriter.ts";
 import { trialOperator } from "../server/trialOperator.ts";
 import { localIdeaProfile } from "../server/localIdeaProfile.ts";
 import { ideaOwners } from "../server/ideaOwnership.ts";
@@ -40,55 +40,90 @@ function setup(){
   ended(42);
   const target={workstream,coordinator,session:"original",pane:"p"};
   const owner={workstream,agent,idea,threadId:"owner"};
-  return {db,ended,target,owner,op:trialOperator(m=>m.coordinator===coordinator)};
+  return {db,ended,target,owner,op:trialOperator(m=>m.workstream===workstream)};
 }
 
-it("starts, restores and rolls back without reviving a confirmed stopped registration",()=>{
-  const {target,owner,op}=setup();
-  expect(()=>op.stage(target,0)).toThrow(/identity/);
-  expect(()=>op.stage(target,0,41)).toThrow(/identity/);
-  const staged=op.stage(target,0,42);
-  expect(()=>op.activate(staged,[owner])).toThrow(/identity/);
-  const active=op.activate(staged,[owner],42);
-  for(let i=0;i<2;i++){
-    const r=reserveModeAwareService();
-    try{
-      expect(r.mode).toEqual(active);
-      expect(ideaOwners(registry.getDatabase(),localIdeaProfile(r,registry)).byThread("owner")).toMatchObject(owner);
-    }finally{r.db.close();}
-  }
-  expect(op.rollback(op.drain(active))).toBeNull();
-  expect(registry.getWorkstream(target.workstream)?.coordinator_id).toBe(target.coordinator);
-  expect(registry.get(target.coordinator)?.ended_at).toBe(42);
-  reserveServiceProfile().close();
-});
-it("rejects revival, stale evidence, and changes during reconciliation",()=>{
-  const {ended,target,owner,op}=setup();
-  const expected=op.stage(target,0,42);
-  for(const at of [null,43]){
-    ended(at);
-    expect(()=>op.activate(expected,[owner],42)).toThrow(/identity/);
-  }
-  ended(42);
-  expect(()=>changeLocalMode({op:"activate",expected,confirmedExitAt:42},()=>{ended(44);return true;})).toThrow(/identity/);
-  expect(inspectStoppedMode().mode).toEqual(expected);
-  expect(op.rollback(expected)).toBeNull();
-});
-it.each([["p","other"],["q","original"]])("refuses a live alias %s %s",(pane,session)=>{
-  const {target,op}=setup();
-  registry.reconcile([herdrView(pane,"codex",session)],55,true);
-  expect(()=>op.stage(target,0,42)).toThrow(/identity/);
+it("stages and recovers with no coordinator registration or session",()=>{
+  const {db,target,owner,op}=setup();
+  db.exec("UPDATE workstreams SET coordinator_id=NULL");
+  const staged=op.stage({workstream:target.workstream},0);
+  const active=op.activate(staged,[owner]);
+  db.prepare("DELETE FROM agents WHERE id=?").run(target.coordinator);
+  const service=reserveModeAwareService();
+  try {
+    expect(service.mode).toEqual(active);
+    expect(ideaOwners(db,localIdeaProfile(service,registry)).byThread("owner")).toMatchObject(owner);
+    expect(service.mode).not.toHaveProperty("coordinator");
+  } finally {service.db.close();}
 });
 
-it.each([["p","other"],["q","original"]])("blocks a live alias appearing after stage %s %s",(pane,session)=>{
-  const {target,owner,op}=setup();
-  const staged=op.stage(target,0,42);
-  registry.reconcile([herdrView(pane,"codex",session)],55,true);
-  expect(()=>op.activate(staged,[owner],42)).toThrow(/identity/);
-  expect(inspectStoppedMode().mode).toEqual(staged);
+it("requires a stopped seat, backs up before retiring and recovers across both commits",async()=>{
+  const {db,target,owner,op,ended}=setup();
+  const active=op.activate(op.stage({workstream:target.workstream},0),[owner]);
+  const oldAuthority=()=>{
+    const auth=new DatabaseSync(join(home,".config/agent-manager/writer/authority.db"));
+    try {
+      auth.exec(`DROP TABLE local_dispatch_mode;
+CREATE TABLE local_dispatch_mode(
+  id INTEGER PRIMARY KEY CHECK(id=1), instance TEXT NOT NULL, workstream TEXT NOT NULL,
+  generation INTEGER NOT NULL, coordinator TEXT NOT NULL, session TEXT NOT NULL, pane TEXT NOT NULL,
+  registry TEXT NOT NULL, phase TEXT NOT NULL CHECK(phase IN ('staged','active','draining'))
+) STRICT`);
+      auth.prepare("INSERT INTO local_dispatch_mode VALUES(1,?,?,?,?,?,?,?,?)").run(active.instance,
+        active.workstream,active.generation,target.coordinator,target.session,target.pane,active.registry,"active");
+    } finally {auth.close();}
+  };
+  oldAuthority();
+  expect(()=>reserveModeAwareService()).toThrow();
+  ended(null);
+  await expect(retireLocalSeats()).rejects.toThrow(/stopped/);
+  expect(db.prepare("SELECT coordinator_id FROM workstreams").get()?.coordinator_id).toBe(target.coordinator);
+  ended(42);
+  const path=String(await retireLocalSeats());
+  const backup=new DatabaseSync(join(path,"registry.db"),{readOnly:true});
+  try {
+    expect(backup.prepare("SELECT coordinator_id FROM workstreams").get()?.coordinator_id).toBe(target.coordinator);
+  } finally {backup.close();}
+  expect(db.prepare("SELECT coordinator_id FROM workstreams").get()?.coordinator_id).toBeNull();
+  oldAuthority(); // crash after registry commit
+  expect(await retireLocalSeats()).toBe(path);
+  expect(await retireLocalSeats()).toBe("Already migrated");
+  const service=reserveModeAwareService();
+  try {
+    expect(service.mode).toEqual(active);
+    expect(ideaOwners(db,localIdeaProfile(service,registry)).byThread("owner")).toMatchObject(owner);
+    await expect(retireLocalSeats()).rejects.toThrow(/already active/);
+  } finally {service.db.close();}
 });
-it.each([0,-1,1.5])("rejects an invalid exit timestamp %s even if recorded",at=>{
-  const {ended,target,op}=setup();
-  ended(at);
-  expect(()=>op.stage(target,0,at)).toThrow(/identity/);
+
+it("retires stopped registrations on an unpinned local profile without enrolling it",async()=>{
+  const {db,target}=setup();
+  expect(await retireLocalSeats()).toContain("-retire-");
+  expect(db.prepare("SELECT coordinator_id FROM workstreams").get()?.coordinator_id).toBeNull();
+  expect(db.prepare("SELECT ended_at FROM agents WHERE id=?").get(target.coordinator)?.ended_at).toBe(42);
+  const service=reserveModeAwareService();
+  try {expect(service.mode).toBeNull();} finally {service.db.close();}
+});
+
+it.each([false,true])("backs up any pre-enrollment review ledger regardless of seat order (ledger %s)",async existing=>{
+  const {db}=setup();
+  const dir=join(home,".config/agent-manager/reviews");
+  if (existing) {
+    const pane=herdrView("second","claude","other");
+    const agent=registry.reconcile([pane],2,true).get(pane.key)!.id;
+    const second=registry.createWorkstream("Agent Manager",null);
+    registry.setCoordinator(second.id,agent);
+    db.prepare("UPDATE agents SET ended_at=74 WHERE id=?").run(agent);
+    mkdirSync(dir,{recursive:true});
+    const ledger=new DatabaseSync(join(dir,"pr-review.db"));
+    ledger.exec("CREATE TABLE reviews(pr); INSERT INTO reviews VALUES(99)");
+    ledger.close();
+  } else db.exec("UPDATE workstreams SET name='Agent Manager'");
+  const backup=String(await retireLocalSeats());
+  expect(db.prepare("SELECT 1 FROM workstreams WHERE coordinator_id IS NOT NULL").get()).toBeUndefined();
+  if (existing) {
+    const saved=new DatabaseSync(join(backup,"pr-review.db"),{readOnly:true});
+    try {expect(saved.prepare("SELECT pr FROM reviews").get()?.pr).toBe(99);}
+    finally {saved.close();}
+  } else expect(backup).toContain("-retire-");
 });

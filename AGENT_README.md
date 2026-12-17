@@ -4,7 +4,7 @@ This file is for AI agents. People should read [README.md](README.md).
 
 Read the part that matches your job:
 
-- You are an agent that **uses** the Agent Manager (a Main thread, an idea thread, a coordinator or a worker): read "Use the Agent Manager".
+- You are an agent that **uses** the Agent Manager (a Main thread, an idea thread or a worker): read "Use the Agent Manager".
 - You are an agent that **changes this repository**: read all of this file.
 
 ## Use the Agent Manager
@@ -13,16 +13,15 @@ Use only the installed `agent-manager` skill:
 
 - [plugin/skills/agent-manager/SKILL.md](plugin/skills/agent-manager/SKILL.md): every agent. Roles, report your task, send messages, and which role guide to read.
 - [plugin/skills/agent-manager/main.md](plugin/skills/agent-manager/main.md): Main only. Stay at the level of ideas and oversight, and re-route work that an idea owns.
-- [plugin/skills/agent-manager/idea.md](plugin/skills/agent-manager/idea.md): idea threads and Main. Find your workstream and coordinator, direct a coordinator from a desktop app, read the inbox.
-- [plugin/skills/agent-manager/coordinator.md](plugin/skills/agent-manager/coordinator.md): coordinators only. Dispatch workers, keep the idea map, write incident reports.
+- [plugin/skills/agent-manager/idea.md](plugin/skills/agent-manager/idea.md): idea threads and Main. Find your workstream, request workers and choose PR review effort.
 - [plugin/skills/agent-manager/worker.md](plugin/skills/agent-manager/worker.md): workers only. Do one brief and end with a summary.
 
 Rules that apply to every agent:
 
 - Call only the commands in the skill. Do not call other Agent Manager URLs.
 - Never print the token from `~/.config/agent-manager/token`, never write it to a file and never put it in a URL.
-- A desktop thread (Main or idea thread) never starts, prompts, waits on or closes workers. In server mode Main sends the brief to the enrolled Idea and that chat submits a verified request. In coordinator mode it asks its coordinator. See [local routing](docs/local-idea-trial.md).
-- Only the coordinator writes to the idea map. Only the user approves "done", "dropped" and new ideas.
+- A desktop thread (Main or idea thread) never starts, prompts, waits on or closes workers. In server mode Main sends the brief to the enrolled Idea and that chat submits a verified request. See [local routing](docs/local-idea-trial.md).
+- Enrolled Ideas can submit proposals. Only the user approves "done", "dropped" and new ideas.
 - Only the user answers approval prompts in worker panes.
 
 ## Places
@@ -31,10 +30,9 @@ Each agent has one place. The server derives it from the registry (`shared/place
 
 | Place | Runs in | Set by | Talks to |
 |---|---|---|---|
-| Main (★) | Desktop app thread (Claude, Codex or Antigravity) | User attaches it to the workstream | User, own coordinator |
-| Idea thread | Desktop app thread | User links it to an idea | User, own coordinator |
-| Coordinator | herdr pane, tab `coordinator` | Start coordinator, or "Set coordinator…" | Main, idea threads, workers |
-| Worker | herdr pane, tab `workers` | `op:"dispatch"` only | Nobody. The server reports its turn ends to the coordinator |
+| Main (★) | Desktop app thread (Claude, Codex or Antigravity) | User attaches it to the workstream | User, enrolled Ideas |
+| Idea thread | Desktop app thread | User links it to an idea | User, enrolled Ideas |
+| Worker | herdr pane, tab `workers` | `op:"dispatch"` only | The server records results for the owning Idea |
 | Subagent | Inside its parent app | The app | Its parent |
 
 A thread is in at most one workstream. An agent with no place is "not linked".
@@ -45,11 +43,10 @@ herdr is the transport for every agent that runs in a pane. The server reaches d
 
 | From → to | Path |
 |---|---|
-| Desktop thread → coordinator | `herdr agent prompt <pane> --wait`, then `herdr agent read`; or `POST /api/act/send` (the server types it into the pane) |
-| Coordinator → desktop thread | `POST /api/act/send`. The message is queued in the inbox. The prompt hook adds it to the thread's next prompt. A wake notice can start that prompt |
-| Coordinator → worker | `op:"dispatch"` (start, reuse or restart a worker with a brief) |
-| Worker → coordinator | None. When a worker's turn ends, the server types `[Agent Manager] worker status:` into the coordinator's pane, with the worker's final reply (cut from the last 40 lines of its pane; the cleaned tail when no reply can be isolated) |
-| Server → Main | Alerts (blocked worker, stopped coordinator, sign-in error, hand-started pane): queued like any message |
+| Main → Idea | Send one brief to the verified chat and confirm pickup. |
+| Idea → server | Use the installed verified Idea request helper. |
+| Worker → Idea | The server captures the result and applies the requested completion policy. |
+| Server → Main | Exceptions such as sign-in errors and unresolved disputes. |
 
 ### Inbox delivery to desktop threads
 
@@ -97,8 +94,7 @@ The registry tracks herdr agents by their own session ID, not by pane. When a pa
 ## Workers and dispatch
 
 - `op:"dispatch"` (`server/dispatch.ts`) decides `reuse-chat` (warm chat, idle under 15 min), `fresh-session` (restart in the same pane, with a handoff block for a follow-up), `new-slot` (new pane) or `queue`.
-- Cap: 6 workers per workstream. More dispatches queue and drain first in, first out. `op:"dispatch-cancel"` with `id` removes a queued item (an item that drain is starting, or has started, cannot be cancelled); `op:"health"` lists them in `dispatchQueue`.
-- Planned replacement notices. When a coordinator has already received a finished worker’s final reply and dispatch successfully replaces that worker in the same pane, the server can skip the extra stop wake. After a verified exit attempt, the stop wake can wait up to 30 seconds for a matching exit record and a working replacement with a new verified session. Failure or timeout releases the pending notice on the next refresh. Pending notices live in memory and do not survive a restart. The stopped record stays in health for follow-up or cleanup unless assignment retired it as a same-label twin. A quick turn that was observed working can finish before the stop settles. Uncertain identity, a missing reply, authentication failures and failed replacements keep the normal alert.
+- Use the original request key for status or queued cancellation.
 - Idle reuse (`server/workerReadiness.ts`): when Herdr reports `interactive_ready`, Herdr's status is the primary signal. Dispatch then protects only an unsent draft (ANSI styling separates a dim suggestion from typed text, including colon-form SGR colors), background work shown under the input box, unread messages waiting for the worker, and readiness. A failed Herdr agent read rejects the pane; it never falls back to the reply-based check. It never parses the final reply for eligibility. It rechecks immediately before input reaches a pane, tries another idle pane when one fails, and queues with a per-pane `reason` (reviews: `review deferred: ...`) instead of opening a new pane while an idle worker exists. Without `interactive_ready`, the older reply-based check applies.
 - Panes in the `workers` tab fill a grid: 1x1, then 1x2, 2x2, 2x3. Bare shells left by stopped workers are reused.
 - Tiers: `light` by default, `heavy` with a `tierReason`. The server picks the provider by usage headroom.
@@ -109,14 +105,12 @@ The registry tracks herdr agents by their own session ID, not by pane. When a pa
 When an agent opens a PR, run the following from its implementation checkout, with its own provider and optional linked idea. The helper captures the opener’s Agent Manager assignment before running `gh pr create` and records it with the returned PR number locally. The option `--idea ID` goes **before** the provider. Pass ordinary creation flags after `--`.
 
 ```sh
-python3 plugin/skills/agent-manager/pr_review.py open --idea "$IDEA_ID" codex -- --title "$TITLE" --body-file "$BODY_FILE"
+python3 plugin/skills/agent-manager/pr_review.py open --idea "$IDEA_ID" codex -- --draft --title "$TITLE" --body-file "$BODY_FILE"
 ```
 
 In direct Idea mode the server schedules independent review and integration. It merges eligible clean PRs without waking Main. Protected changes require a direct reply to the challenge in the owning Idea chat for the current commit. See [server merge policy](plugin/skills/agent-manager/idea.md). Agents cannot grant approval. Deployment remains separate.
 
-In coordinator mode the Agent Manager coordinator checks GitHub on each wake. It reviews agent-opened, non-draft PRs once per observed full head SHA and publishes a comment as Soheun. Explicitly requesting a manual PR enrolls its current and subsequent heads, including drafts. Each public review goes to the dedicated thread for the originating idea. The coordinator resolves missing ownership from implementation assignments and routes actionable fixes to the original implementer or one assigned replacement. If creation succeeded outside the helper or receipt recording was interrupted, the opener can backfill from its creation result with `pr_review.py attest --idea ID KIND NUMBER`. Use the installed skill copy for older checkouts. A login, branch name, or co-authored commit alone cannot establish who opened a PR.
-
-See the [coordinator review policy](plugin/skills/agent-manager/coordinator.md#pr-review-and-merge-policy) for `pr_review.py plan`, `status --verdicts`, `wake --group`, `continue-round` and Main-only `batch` handoff.
+Before marking ready, send a verified review-plan request as described in idea.md and wait for the planned receipt. Review effort applies across heads. Check pr_review.py status --verdicts for exact-head evidence. An interrupted opener receipt can be reconciled with pr_review.py attest using the original creation result.
 
 ### Follow-up reviews
 
@@ -148,8 +142,7 @@ Each snapshot and the `op:"health"` reply carry `usage`, one entry per provider:
 - Claude: `claude -p "/usage" --output-format json` in the background, at most every 5 min. It falls back to `~/.config/agent-manager/usage/claude.json`, which the status line script writes.
 - Antigravity: `agy -p "/usage" --output-format json`, at most every 5 min. Headroom uses the Gemini group only.
 - A reading older than 2 h is stale. `headroom` is 100 minus the highest used percent of a window that has not reset (null when unknown or stale). Dispatch routing (`shared/usageScore.ts`) uses time-aware sustainable pace (`remaining / (time_left / window_len)`) weighted by 5h availability, keeping `<10%` on any live window as the hard floor.
-- Coordinator rotation (`server/coordinatorRotation.ts`, `server/coordinatorRotationRuntime.ts`) reuses `evaluateUsage` against `roleDefaults.coordinator[kind].model` to classify providers into healthy (`!authError`, `!underFloor`, `f_5h = 1.0`), throttled-5h (`!authError`, `!underFloor`, `f_5h < 1.0`, i.e., `r_5h < 0.35` and `pace(5h) < 1.0`), under-floor (`!authError`, `<10%` on a live window), or `authError`. At an `idle` boundary (no pending notice, not rotating, 30 min cooldown elapsed), auto-rotation triggers on `150K` tokens / `50` wakes / `24h` + `10` wakes, or when the current provider leaves healthy and a strictly healthier tier exists. Automatic and manual restarts keep the current provider unless a provider with an available binary is in a strictly healthier tier. Pick the healthiest eligible tier. Within the under-floor tier, prefer the provider with the most quota left in its tightest window. Break remaining ties by highest pace score, then in Claude, Codex, Antigravity order. If launch fails, rotation attempts to resume the verified previous session.
-- A sign-in problem sets `authError`, the coordinator's notice says so, and Main gets one alert per episode.
+- A sign-in problem sets `authError`, and Main gets one alert per episode.
 
 ## Status values
 

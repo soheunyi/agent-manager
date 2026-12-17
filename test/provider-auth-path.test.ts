@@ -125,9 +125,8 @@ it("requires worker runtime evidence through the production snapshot, notices an
       message: { type: "message", model: "fixture", content: [{ type: "text", text: tail }] } };
     fs.writeFileSync(transcript, JSON.stringify(report) + "\n");
     worker.agent_status = "done";
-    await expect.poll(() => notices().length, poll).toBe(1);
-    expect(notices()[0]!.text).toContain("Quoted 401");
-    expect(notices()[0]!.text).not.toContain("cannot sign in");
+    await expect.poll(async () => (await snapshot()).agents.find(a => a.id === idForWorker)?.status, poll).toBe("done");
+    expect(notices()).toHaveLength(0);
     expect(alerts()).toHaveLength(0);
     const healthy = await snapshot();
     expect(healthy.usage!.find(u => u.provider === "claude")!.authError).toBeNull();
@@ -143,8 +142,7 @@ it("requires worker runtime evidence through the production snapshot, notices an
     expect(provider(failed)).not.toMatchObject({ kind: "claude" });
     expect(alerts().map(p => p.target).sort()).toEqual([main.pane_id, otherMain.pane_id].sort());
     for (const alert of alerts()) expect(alert.text).toContain("pane " + worker.pane_id + ", workstream Source fixture");
-    await expect.poll(() => notices().length, poll).toBe(2);
-    expect(notices()[1]!.text).toContain("cannot sign in");
+    expect(notices()).toHaveLength(0);
     expect(alerts()).toHaveLength(2);
     fs.appendFileSync(transcript, JSON.stringify({ ...report, timestamp: new Date().toISOString() }) + "\n");
     await expect.poll(async () => provider(await snapshot()), poll).toMatchObject({ kind: "claude" });
@@ -168,8 +166,8 @@ it("requires worker runtime evidence through the production snapshot, notices an
 
       panes.splice(panes.indexOf(newWorker), 1);
       const stopped = () => prompts.find(p => p.target === coordinator.pane_id && p.text.includes(newId) && p.text.includes("stopped"));
-      await expect.poll(() => stopped()?.text, poll).toContain("w1:p5 cannot sign in to claude");
-      expect(stopped()!.text).toContain("workstream Source fixture");
+      await expect.poll(async () => (await snapshot()).agents.find(a => a.id === newId)?.status, poll).toBe("stopped");
+      expect(stopped()).toBeUndefined();
 
       // A successful response fixture from a different verified session
       // restores eligibility without changing the usage-command reading.

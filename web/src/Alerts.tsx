@@ -1,6 +1,3 @@
-// Approval alerts: only the user answers approvals, so a blocked worker or coordinator in herdr, and a
-// stopped coordinator, show at the top of the page at once.
-
 import { useState } from "react";
 import type { AgentView, ProviderUsage, WorkstreamView } from "../../shared/types.ts";
 import type { PlaceIndex } from "../../shared/places.ts";
@@ -20,24 +17,12 @@ export function alertLines(agents: AgentView[], workstreams: WorkstreamView[], p
   for (const a of agents) {
     if (a.status !== "blocked" || !a.herdr) continue;
     const p = places.of(a);
-    if (p.kind !== "worker" && p.kind !== "coordinator") continue;
-    if (p.kind === "coordinator" && p.ws.workerRouting?.mode === "server") continue;
-    const label = p.kind === "worker" ? (p.label ?? a.title) : "coordinator";
+    if (p.kind !== "worker") continue;
+    const label = p.label ?? a.title;
     out.push({
       key: `blocked-${a.key}`,
       text: `${p.ws.name}: ${a.herdr.paneId} (${label}) waits for your approval. Answer it in its pane.`,
       agent: a,
-    });
-  }
-  const byId = new Map(agents.filter((a) => a.id).map((a) => [a.id, a]));
-  for (const ws of workstreams) {
-    if (ws.workerRouting?.mode === "server") continue;
-    const orch = ws.coordinatorId ? byId.get(ws.coordinatorId) : undefined;
-    if (!orch || !(orch.stopped || orch.status === "stopped")) continue;
-    out.push({
-      key: `stopped-${ws.id}`,
-      text: `${ws.name}: the coordinator stopped. The server tries to resume it once; if that fails, start it again on the workstream card.`,
-      agent: null,
     });
   }
   return out;

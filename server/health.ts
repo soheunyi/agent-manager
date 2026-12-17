@@ -1,10 +1,4 @@
-// Workstream health for coordinators (user request 2026-12-03).
-//
-// Why: a worker cannot always report back. Antigravity's terminal sandbox denies every outbound
-// connection (HTTP and the herdr socket), so a worker's own report (skill section 5) never arrived and
-// the coordinator was never woken. The server already sees each worker's herdr state, so it tells the
-// coordinator itself (push), and the coordinator can ask for the whole picture at any time (pull).
-
+// Worker health and transition detection for the server scheduler.
 import type { AgentView, IdeaView, ProviderUsage, WorkstreamView } from "../shared/types.ts";
 import { placeIndex } from "../shared/places.ts";
 import { AGY_AUTH_CHECK, isAgyAuthUnavailable } from "../shared/providerAuth.ts";
@@ -293,13 +287,6 @@ export interface WorkerEvent {
   status: string;
 }
 
-export interface CoordinatorNotice {
-  coordinator: AgentView;
-  wsId: string;
-  events: WorkerEvent[];
-  text: string;
-}
-
 const refOf = (a: AgentView): string => livePaneOf(a) ?? a.stopped?.paneId ?? a.key;
 
 /** Extra advice for a stopped record whose old pane now holds another agent; empty otherwise. */
@@ -337,7 +324,7 @@ export function workerChanges(
   ideas: IdeaView[],
   now: number,
   settleMs = SETTLE_MS,
-): { memo: Map<string, WorkerMemo>; notices: CoordinatorNotice[]; events: Map<string, WorkerEvent[]> } {
+): { memo: Map<string, WorkerMemo>; events: Map<string, WorkerEvent[]> } {
   const places = placeIndex(agents, workstreams, ideas);
   const byId = new Map(agents.filter((a) => a.id).map((a) => [a.id, a]));
   const memo = new Map<string, WorkerMemo>();
@@ -386,15 +373,7 @@ export function workerChanges(
     if (old.status !== "stopped") add(old.wsId, { agentId: id, ref: old.ref, label: old.label, idea: old.idea, kind: "stopped", status: "gone" });
   }
 
-  const notices: CoordinatorNotice[] = [];
-  for (const [wsId, evs] of events) {
-    if (!evs.length) continue;
-    const ws = workstreams.find((w) => w.id === wsId);
-    const orch = ws?.coordinatorId ? byId.get(ws.coordinatorId) : undefined;
-    if (!orch || !livePaneOf(orch) || orch.stopped) continue;
-    notices.push({ coordinator: orch, wsId, events: evs, text: noticeText(evs) });
-  }
-  return { memo, notices, events };
+  return { memo, events };
 }
 
 function who(e: WorkerEvent): string {
@@ -770,7 +749,7 @@ export function noticeText(
     const extra = a ? [authNoticeLine(e.ref, a.provider, a.reason)] : [];
     return [noticeBlock(e), ...extra];
   });
-  return `[Agent Manager] worker status:\n${blocks.join("\n")}\nRun the every-wake procedure in coordinator.md (includes op:"health").`;
+  return `[Agent Manager] worker status:\n${blocks.join("\n")}\n`;
 
   function noticeBlock(e: WorkerEvent): string {
     if (e.kind === "blocked")
@@ -845,30 +824,7 @@ export function applyReadOnlyCoordinators(agents: AgentView[], readOnly: ReadOnl
   });
 }
 
-/**
- * Why the server must not resume this stopped coordinator in a terminal, or null to try. `desktopLoaded`
- * is whether the local Codex app server has the coordinator's thread loaded (null when unknown): then it
- * holds the writer lock and a resume would open read-only again.
- */
-export function coordinatorReviveBlocker(kind: string, readOnly: string | null, desktopLoaded: boolean | null): string | null {
-  if (readOnly) return `shows Codex's read-only banner ("${readOnly}"), so it cannot take prompts`;
-  if (kind === "codex" && desktopLoaded === true)
-    return "was not resumed: another Codex app, such as Codex Desktop, has its conversation open, so a terminal resume would open it read-only";
-  return null;
-}
-
-/** The workstream whose coordinator runs the independent PR review wake (pr_review.py checks the same name). */
 export const PR_REVIEW_WORKSTREAM = "Agent Manager";
-
-/** The alert to Main when the server will not (or could not) bring a stopped coordinator back. */
-export function coordinatorStoppedAlert(wsName: string, ref: string, why: string): string {
-  const text = `[Agent Manager] ${wsName}: the coordinator ${ref} stopped and ${why}. Tell the user to start it again on the workstream card (Start coordinator).`;
-  if (wsName !== PR_REVIEW_WORKSTREAM) return text;
-  return (
-    text +
-    ` Ready PRs are not reviewed until a coordinator runs its wake check. To list the PR heads that wait for a review, run python3 "\${SKILL_DIR:-$HOME/.agents/skills/agent-manager}/pr_review.py" status (read-only) and tell the user.`
-  );
-}
 
 /** Agent kind (herdr kind) -> usage provider, or null for other kinds. */
 export function providerOfKind(kind: string): "claude" | "codex" | "agy" | null {
@@ -916,155 +872,12 @@ export function authAlertText(provider: string, reason: string): string {
   return `[Agent Manager] ${provider} needs you to sign in again (${reason}). Open a terminal and sign in (${SIGN_IN_HOW[provider] ?? provider}). Workers on ${provider} will fail until then.`;
 }
 
-/** Pending turn-end events per workstream, waiting for the batch window. */
 export type Batch = Map<string, { since: number; events: WorkerEvent[] }>;
 
-/** Turn ends wait up to this long so several workers make one notice; blocked and stopped go at once. */
-export const BATCH_MS = 30_000;
-
-/**
- * Adds new events to the per-workstream batch. Returns the events to send now: a workstream's whole
- * batch goes when it holds a blocked or stopped event, or when its oldest event is `windowMs` old.
- */
-export function batchEvents(
-  batch: Batch,
-  fresh: Map<string, WorkerEvent[]>,
-  now: number,
-  windowMs = BATCH_MS,
-  excludeRefs?: ReadonlySet<string>,
-): { batch: Batch; ready: Map<string, WorkerEvent[]> } {
-  const keep = (evs: WorkerEvent[]) => (excludeRefs?.size ? evs.filter((e) => !excludeRefs.has(e.ref)) : [...evs]);
-  const next: Batch = new Map();
-  for (const [k, v] of batch) {
-    const events = keep(v.events);
-    if (events.length > 0) next.set(k, { since: v.since, events });
-  }
-  for (const [wsId, evs] of fresh) {
-    const events = keep(evs);
-    if (events.length === 0) continue;
-    const cur = next.get(wsId) ?? { since: now, events: [] };
-    cur.events.push(...events);
-    next.set(wsId, cur);
-  }
-  const ready = new Map<string, WorkerEvent[]>();
-  for (const [wsId, cur] of next) {
-    if (cur.events.some((e) => e.kind !== "finished") || now - cur.since >= windowMs) {
-      ready.set(wsId, cur.events);
-      next.delete(wsId);
-    }
-  }
-  return { batch: next, ready };
-}
-
-/**
- * Send-when-idle worker notice scheduler:
- * - Urgent events (blocked/stopped) flush the workstream's held + fresh events at once.
- * - Ordinary ("finished") events flush at once when the coordinator is not working (e.g. idle, done, blocked).
- * - While the coordinator is working, ordinary events are held per workstream and flushed together
- *   as soon as the coordinator leaves working, even when there are no fresh worker events.
- */
-export function idleNoticeEvents(
-  held: Batch,
-  fresh: Map<string, WorkerEvent[]>,
-  agents: AgentView[],
-  workstreams: WorkstreamView[],
-  now: number,
-  excludeRefs?: ReadonlySet<string>,
-  skipWake?: ReadonlySet<WorkerEvent>,
-): { held: Batch; ready: Map<string, WorkerEvent[]>; dispatchOnly: Map<string, WorkerEvent[]> } {
-  const byId = new Map(agents.filter((a) => a.id).map((a) => [a.id, a]));
-  const wsById = new Map(workstreams.map((w) => [w.id, w]));
-  const wsIds = new Set([...held.keys(), ...fresh.keys()]);
-  // Compatibility output for older callers only. WorkerLifecycle handles every fresh event before scheduling.
-  const dispatchOnly = new Map(fresh);
-  const nextHeld: Batch = new Map();
-  const ready = new Map<string, WorkerEvent[]>();
-
-  for (const wsId of wsIds) {
-    const ws = wsById.get(wsId);
-    const orch = ws?.coordinatorId ? byId.get(ws.coordinatorId) : undefined;
-    if (!orch || orch.stopped || orch.status === "stopped" || !livePaneOf(orch)) continue;
-    const events: WorkerEvent[] = [];
-    const seen = new Set<string>();
-    for (const src of [held.get(wsId)?.events ?? [], fresh.get(wsId) ?? []]) {
-      for (const e of src) {
-        if (excludeRefs?.has(e.ref) || skipWake?.has(e)) continue;
-        const key = JSON.stringify([e.ref, e.kind, e.status, e.agentId, e.label, e.idea, e.finishedAt]);
-        if (seen.has(key)) continue;
-        seen.add(key);
-        events.push(e);
-      }
-    }
-    if (events.length === 0) continue;
-
-    const hasUrgent = events.some((e) => e.kind !== "finished");
-    if (hasUrgent || orch.status !== "working") {
-      ready.set(wsId, events);
-      dispatchOnly.delete(wsId);
-    } else {
-      nextHeld.set(wsId, { since: held.get(wsId)?.since ?? now, events });
-    }
-  }
-  return { held: nextHeld, ready, dispatchOnly };
-}
-
-/** The user-facing alert text for a blocked worker or coordinator (sent to the workstream's Main). */
 export function userAlertText(wsName: string, ref: string, what: string): string {
   return `[Agent Manager] ${wsName}: ${what} ${ref} waits at an approval or a question in its herdr pane. Only the user answers it. Tell the user to answer it in pane ${ref} (the page's "Go to pane" button focuses it).`;
 }
 
-/** Remembered coordinator state, for "blocked" and "stopped" alerts and the one server revive. */
-export interface CoordMemo {
-  status: string;
-  since: number;
-  told: boolean;
-  revived: boolean;
-}
-
-export interface OrchEvent {
-  ws: WorkstreamView;
-  coordinator: AgentView;
-  kind: "blocked" | "stopped";
-  /** For "stopped": true when this is the first stop since the server last revived it. */
-  revive: boolean;
-}
-
-/** Watches each workstream's coordinator. A state must hold `settleMs`; each episode is told once. */
-export function coordinatorChanges(
-  prev: Map<string, CoordMemo>,
-  agents: AgentView[],
-  workstreams: WorkstreamView[],
-  now: number,
-  settleMs = SETTLE_MS,
-): { memo: Map<string, CoordMemo>; events: OrchEvent[] } {
-  const memo = new Map<string, CoordMemo>();
-  const events: OrchEvent[] = [];
-  for (const ws of workstreams) {
-    if (!ws.coordinatorId) continue;
-    const o = agents.find((a) => a.id === ws.coordinatorId);
-    if (!o || !(livePaneOf(o) || o.stopped)) continue;
-    const status = o.stopped ? "stopped" : o.status;
-    const old = prev.get(o.id);
-    if (!old) {
-      memo.set(o.id, { status, since: now, told: true, revived: false });
-      continue;
-    }
-    const changed = old.status !== status;
-    // A revive counts until the coordinator has worked again for a while (then a new crash gets a new revive).
-    const since = changed ? now : old.since;
-    // Measured from when the current status began, so a long stop does not count as working time.
-    const m: CoordMemo = { status, since, told: changed ? false : old.told, revived: old.revived && !(status === "working" && now - since > 60_000) };
-    if (!m.told && now - m.since >= settleMs && (status === "blocked" || status === "stopped")) {
-      events.push({ ws, coordinator: o, kind: status, revive: status === "stopped" && !m.revived });
-      m.told = true;
-      if (status === "stopped") m.revived = true;
-    }
-    memo.set(o.id, m);
-  }
-  return { memo, events };
-}
-
-/** One problem the coordinator should look at. */
 export interface HealthProblem {
   kind: "worker-blocked" | "worker-stopped" | "worker-idle" | "thread-waiting" | "thread-stopped" | "send-error";
   agent: string;

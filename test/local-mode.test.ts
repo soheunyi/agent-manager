@@ -34,7 +34,7 @@ beforeEach(() => {
     const worker = herdrView("p", "claude", "session");
     const id = reg.reconcile([worker], 10, true).get(worker.key)!.id;
     reg.setCoordinator(ws.id, id);
-    target = { workstream: ws.id, coordinator: id, session: "session", pane: "p" };
+    target = { workstream: ws.id };
   } finally { reg.close(); }
 });
 afterEach(() => {
@@ -114,10 +114,10 @@ it("refuses startup after a mount appears, including a missing table at an activ
   expect(() => reserveServiceProfile()).toThrow();
 });
 
-it("checks the actual rollback session even if the expected pin is unchanged", () => {
+it("checks the project identity even if the expected pin is unchanged", () => {
   const active = activate();
   const draining = changeLocalMode({ op: "drain", expected: active }, ready)!;
-  sql(registry, "UPDATE agents SET agent_session='replacement'");
+  sql(registry, "UPDATE workstreams SET name='replacement'");
   expect(() => changeLocalMode({ op: "rollback", expected: draining }, ready)).toThrow(/identity/);
   expect(() => reserveServiceProfile()).toThrow();
 });
@@ -152,32 +152,20 @@ it("does not accept an orphan incoming transfer journal or a non-table decision 
   expect(() => stage()).toThrow("incoming");
 });
 
-it("detects rollback session changes inside the final reconciliation callback", () => {
+it("detects project changes inside the final reconciliation callback", () => {
   const expected = stage();
   expect(() => changeLocalMode({ op: "activate", expected }, () => {
-    sql(registry, "UPDATE agents SET pane_id='another-pane'");
+    sql(registry, "UPDATE workstreams SET name='replacement'");
     return true;
   })).toThrow("identity");
-  sql(registry, "UPDATE agents SET pane_id='p'");
+  sql(registry, "UPDATE workstreams SET name='Work'");
   expect(inspectStoppedMode().mode).toEqual(expected);
 });
 
-it.each(["staged", "active"])("recovers a %s trial when the registered coordinator exited", phase => {
-  sql(registry, "UPDATE agents SET ended_at=1");
-  expect(() => stage()).toThrow(/identity/);
-  sql(registry, "UPDATE agents SET ended_at=NULL");
-  const expected = phase === "staged" ? stage() : activate();
-  sql(registry, "UPDATE agents SET ended_at=2");
-  if (phase === "staged") expect(() => changeLocalMode({ op: "activate", expected }, ready)).toThrow(/identity/);
-  const pin = phase === "staged" ? expected : changeLocalMode({ op: "drain", expected }, ready)!;
-  const rollback = { op: "rollback", expected: pin } as const;
-  expect(() => changeLocalMode(rollback, () => false)).toThrow(/reconciliation/);
-  sql(registry, "UPDATE agents SET pane_id='replaced'");
-  expect(() => changeLocalMode(rollback, ready)).toThrow(/identity/);
-  sql(registry, "UPDATE agents SET pane_id='p'");
-  expect(changeLocalMode(rollback, ready)).toBeNull();
-  expect(inspectStoppedMode()).toEqual({ mode: null, epoch: 2 });
-  reserveServiceProfile().close();
+it("does not rely on pane identity across restarts",()=>{
+  const expected=activate();
+  sql(registry,"UPDATE agents SET ended_at=42,pane_id='reused'; UPDATE workstreams SET coordinator_id=NULL");
+  expect(inspectStoppedMode().mode).toEqual(expected);
 });
 
 it.each(["AM_HUB_MODE", "AM_HUB_WORKSTREAMS_SHA256"])("refuses %s before stage and at restart", key => {

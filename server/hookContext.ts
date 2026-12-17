@@ -39,9 +39,9 @@ export function formatHookContextHeader(info: WhoAmISummary | null | undefined):
   const ws = cleanInline(info.workstream.name, 80);
   const route = info.workerRouting;
   const direct = route?.eligibleIdeas.some(o=>o.idea===info.idea?.id && o.agent===info.agent?.id);
-  const routing = (route?.mode === "server" ? "" : " coord=" + (info.coordinator?.pane?.trim() || "none")) + (route
+  const routing = route
     ? ` dispatch=${route.mode} state=${route.state} eligibleIdeas=${route.eligibleIdeas.length} enrolled=${direct ? "yes" : "no"}`
-    : "");
+    : " dispatch=unavailable";
   if (route && place==="main") {
     return `[Agent Manager] Context: workstream="${ws}" place=main${routing} (whoami for routing details)`;
   }

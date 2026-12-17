@@ -2,7 +2,8 @@ import { trialOperator } from "../server/trialOperator.ts";
 import { fixture } from "./idleWorkerFixture.ts";
 import { localTrial, trialStore, trialStoreIdentity } from "../server/localTrial.ts";
 import { ExecutionStore } from "../server/executionStore.ts";
-import { ideaAction, sendIdeaToCoordinator, whoAmI } from "../server/actions.ts";
+import { ideaAction, sendIdeaToCoordinator } from "./legacyActions.ts";
+import { whoAmI } from "../server/actions.ts";
 import { readdirSync, readFileSync, mkdtempSync, mkdirSync, rmSync, copyFileSync, renameSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -121,7 +122,7 @@ it("rejects a replaced execution database on startup and during service",async()
 it("keeps the rollback coordinator registered but fences old map and launch calls",async()=>{
   const h=active();
   expect(()=>ideaAction(h.ctx,{actor:h.coordinator,op:"list"})).toThrow("direct Idea");
-  expect(whoAmI(h.ctx,h.coordinator)).toMatchObject({coordinator:null});
+  expect(whoAmI(h.ctx,h.coordinator)).not.toHaveProperty("coordinator");
   await expect(sendIdeaToCoordinator(h.ctx,h.owner.idea)).rejects.toThrow();
   expect(h.ctx.prompt).not.toHaveBeenCalled();
   expect(registry.getWorkstream(h.owner.workstream)?.coordinator_id).toBe(h.coordinator);

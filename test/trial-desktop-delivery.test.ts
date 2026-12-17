@@ -40,7 +40,7 @@ it("routes a notLoaded trial owner through the service to the real inbox and wak
   const idea=registry.addIdea(workstream,"Idea","","user",false).id;
   registry.setAgentIdea(agent,idea,"user");
   const op=trialOperator(()=>true);
-  op.activate(op.stage({workstream,coordinator,session:"original",pane:"p"},0),[{workstream,agent,idea,threadId:"one"}]);
+  op.activate(op.stage({workstream},0),[{workstream,agent,idea,threadId:"one"}]);
   const reservation=reserveModeAwareService();
   const w=fixture(), queueCodexNotice=vi.fn(async()=>{});
   const ctx={...w.actionCtx(),registry,agents:[{...app,id:agent,ideaId:idea,app:{...app.app!,id:"one"}}],queueCodexNotice};

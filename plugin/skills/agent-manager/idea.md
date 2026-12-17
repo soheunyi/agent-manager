@@ -6,17 +6,16 @@ Read this if you are a workstream member or Main (Main also reads `main.md`). Ru
 
 A linked idea thread owns one idea on the map. If you are linked, discuss that idea with the user and do its work in this chat. A workstream member with `idea: null` has no linked idea to own.
 
-- If you have a linked idea, stay on it. On the coordinator path, if the user asks for work that another idea owns, tell the user in one sentence where it belongs, send it to the coordinator, and continue on your idea. If the user explicitly says to do it here, do it.
-- For an explicitly enrolled local Codex Desktop, Claude Desktop Code or Antigravity Desktop Idea, follow the direct procedure below for ordinary workers. During the local server trial, leave the coordinator idle in the explicitly enabled workstream until Main or the user confirms the single writer has transferred back. In other workstreams, ask the coordinator for agent work.
-- Do not write to the idea map yourself. On the coordinator path, ask the coordinator to propose a new idea or a status change. The user approves it on the map.
+- Stay on your linked Idea. Check ownership before taking work from another Idea. Coordinate directly with its owner when needed.
+- Submit proposals through verified map requests. The user decides whether to accept them.
 
 ## Direct local workers
 
-Only use this path for a primary Codex Desktop, Claude Desktop Code or Antigravity Desktop chat explicitly enrolled in a local server-managed workstream. Never infer enrollment from a missing coordinator. Mounted and ordinary workstreams keep the existing procedure. Check `dispatch=server state=active enrolled=yes` or verify your own Idea ID, agent ID and thread in the current `whoami.workerRouting.eligibleIdeas` for this workstream. On older servers require explicit confirmation of mode and enrollment from Main or the user. If the state is draining, unavailable or no-eligible-idea, explain the state and leave new work unassigned. In that workstream, an unenrolled chat must tell the user that direct dispatch is unavailable and leave the coordinator idle until Main or the user confirms the single writer has transferred back. This takes precedence over the coordinator path below. An enrolled Idea requests workers from the server and leaves the registered coordinator idle. Do not dispatch twice through different paths. Review, approval and hold decisions remain separate from ordinary worker requests.
+Only use this path for a primary Codex Desktop, Claude Desktop Code or Antigravity Desktop chat explicitly enrolled in a local server-managed workstream. Check `dispatch=server state=active enrolled=yes` or verify your own Idea ID, agent ID and thread in the current `whoami.workerRouting.eligibleIdeas` for this workstream. If the state is draining, unavailable or no-eligible-idea, explain the state and leave new work unassigned. An unenrolled chat cannot request workers. Do not dispatch twice through different paths. Review, approval and hold decisions remain separate from ordinary worker requests.
 
-For an enrolled Antigravity Desktop chat, use only `dispatch`, `status` and queued `cancel`. Verify `whoami` and match your own agent and Idea to the current `agy:<UUID>` entry. Compare its UUID with your Desktop conversation ID. If they differ or you cannot verify it, stop. Use one foreground `run_command` per step. In each example below, replace the helper path with `~/.gemini/config/plugins/agent-manager/skills/agent-manager/idea_request.py --agy UUID`, substituting the literal UUID without the prefix. Keep the exact single-quoted JSON. The plugin confirms the completed tool. Read the inbox in the same chat after verification. Completion is queued until the next inbox check or model invocation. An idle chat does not wake automatically. A marker, a busy response or an empty inbox is inconclusive. Check the original key without redispatching. CLI and child conversations cannot request workers.
+For an enrolled Antigravity Desktop chat, use only `review-plan`, `dispatch`, `status` and queued `cancel`. Verify `whoami` and match your own agent and Idea to the current `agy:<UUID>` entry. Compare its UUID with your Desktop conversation ID. If they differ or you cannot verify it, stop. Use one foreground `run_command` per step. In each example below, replace the helper path with `~/.gemini/config/plugins/agent-manager/skills/agent-manager/idea_request.py --agy UUID`, substituting the literal UUID without the prefix. Keep the exact single-quoted JSON. The plugin confirms the completed tool. Read the inbox in the same chat after verification. Completion is queued until the next inbox check or model invocation. An idle chat does not wake automatically. A marker, a busy response or an empty inbox is inconclusive. Check the original key without redispatching. CLI and child conversations cannot request workers.
 
-For an enrolled Claude Desktop Code chat, only `dispatch`, `status` and `cancel` are available. Use the standalone commands below through Bash with the installed `~/.claude/skills/agent-manager/idea_request.py` path (or the installed `~/.agents/skills/agent-manager/idea_request.py`), adding `--claude` immediately after `idea_request.py`. Keep the command in the foreground. After the helper exits, allow a few seconds for verification before checking the Agent Manager inbox. If the reply is missing, check status with the same key and never resubmit on a timeout. Leave decisions, map proposals and review requests to their existing authorized roles. Keep the coordinator idle.
+For an enrolled Claude Desktop Code chat, only `review-plan`, `dispatch`, `status` and `cancel` are available. Use the standalone commands below through Bash with the installed `~/.claude/skills/agent-manager/idea_request.py` path (or the installed `~/.agents/skills/agent-manager/idea_request.py`), adding `--claude` immediately after `idea_request.py`. Keep the command in the foreground. After the helper exits, allow a few seconds for verification before checking the Agent Manager inbox. If the reply is missing, check status with the same key and never resubmit on a timeout. Leave decisions, map proposals and other review requests to their existing authorized roles.
 
 Use exactly one command per tool call. The server verifies the completed command in this native turn. Use compact single-line JSON in single quotes, escaping apostrophes inside values as `\u0027`. Keep each key unique within your Idea. Reuse that key for the identical request after an interrupted acknowledgment.
 
@@ -36,13 +35,21 @@ In enrolled local mode, check `status` with the original job key. A structured `
 
 Use the same helper with compact JSON containing exactly `op` set to `answer`, the original `key`, the returned `fingerprint` and the listed positive integer `choice`. Never answer from a pane status or screen text. If a blocked worker has no structured decision, retain the user alert. Stop and reconcile a missing or unknown acknowledgment. A changed request or user response supersedes the choice. Never send terminal keys.
 
-### Review requests in the Agent Manager trial
+### Agent Manager PR review
+
+Open the PR as a draft with pr_review.py open and your Idea ID. Choose light for a focused check or full for the entire change and its interactions. Choose light or heavy model effort separately. Send the following as a single verified Idea request, substituting the actual number, key and exact head. Use the provider-specific command prefix above.
+
+~~~sh
+python3 -I -B ~/.agents/skills/agent-manager/idea_request.py '{"op":"review-plan","key":"review-123","pr":123,"head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","depth":"full","tier":"heavy"}'
+~~~
+
+Wait for the planned receipt before marking ready. An identical request is safe to retry. The choice is fixed for that PR. New commits inherit the choice and require their own verdict. Without a plan the server uses the existing file-based depth and tier rules. Neither choice skips independent review, holds, protected approval or integration checks.
 
 The local server automatically checks ready Agent Manager PRs with a registered Idea origin. Keep unfinished or review-only work in draft. After a clean review, let the server check integration and merge. Do not wake Main for permission, trigger another merge, or restart after a merge.
 
 For a protected change, show the user the PR, exact head, reasons and the exact one-line approval and refusal options from the server's `pr-merge` notice. Ask the user to type the chosen line in this Idea chat. Only a direct user message counts. Never send the line yourself, interpret a relay as approval, or use a different thread. An observed head change cancels the approval. A failed integration goes to this Idea for repair. Keep the PR on hold after an uncertain write until the remote result is reconciled.
 
-Only enrolled primary Codex Ideas can send review commands. Use the same helper with exactly four fields. Supply `op`, a unique `key`, numeric `pr` and the full lowercase 40-character `head` of your own PR. Use `dispute` for a second independent opinion. Repeat that exact request to retrieve the opinion or retry a capacity deferral. A clean second opinion goes to Main and cannot waive the first review. Use `merge-request` only to inspect a ready PR or retry a failed integration on the same head. It never grants approval or wakes Main. Use `deployment-request` for a merged PR only when a separate deployment decision is needed. Never release your own hold.
+Only enrolled primary Codex Ideas can send the following additional review commands. Use the same helper with exactly four fields. Supply `op`, a unique `key`, numeric `pr` and the full lowercase 40-character `head` of your own PR. Use `dispute` for a second independent opinion. Repeat that exact request to retrieve the opinion or retry a capacity deferral. A clean second opinion goes to Main and cannot waive the first review. Use `merge-request` only to inspect a ready PR or retry a failed integration on the same head. It never grants approval or wakes Main. Use `deployment-request` for a merged PR only when a separate deployment decision is needed. Never release your own hold.
 
 ### Local map proposals
 
@@ -54,21 +61,10 @@ Proposals wait for the user's decision on the map. A pending closure suspends th
 
 These commands are for desktop apps only (Claude, Codex, or Antigravity app, not a herdr pane; `herdr`'s own skill does not apply outside a pane).
 
-Find your workstream, idea (`name`, `status`, `description`), `isMain`, and coordinator (with herdr `pane`), read only (skip this if the latest `[Agent Manager] Context:` header supplies what you need, including whether you have a linked idea):
+Find your workstream, idea (`name`, `status`, `description`), `isMain`, and worker routing, read only (skip this if the latest `[Agent Manager] Context:` header supplies what you need, including whether you have a linked idea):
 
 ```sh
 curl -sS "$AM/api/act/whoami?agent=$(jq -rn --arg m "$ME" '$m|@uri')" -H "$AM_AUTH" | jq .
-```
-
-Older servers return the coordinator in the `orchestrator` field of `whoami`.
-
-Only on the coordinator path, direct the coordinator in herdr (get `<pane ID>`, for example `w6:p1`, from `whoami`, the user, or `SKILL.md` section 2):
-
-```sh
-herdr agent prompt <pane ID> "<task>" --wait   # 1. send task and wait until done
-herdr agent read <pane ID> --lines 80           # 2. read reply
-herdr agent wait <pane ID> --timeout 600000     # 3. if still working, wait & read again
-herdr agent read <pane ID> --lines 80
 ```
 
 Inbox: queued messages auto-inject into prompts as `[Agent Manager]`. Do not check the inbox at the start of each turn. Run once only if `[Agent Manager] Inbox message #N is waiting.` arrives without the messages, or if the user asks (empty means already picked up; marks messages read), then reply to the sender's ref via `SKILL.md` section 4:
@@ -79,10 +75,9 @@ curl -sS "$AM/api/act/inbox?agent=$(jq -rn --arg m "$ME" '$m|@uri')" -H "$AM_AUT
 
 For Main, read `workerRouting.eligibleIdeas` from the response above before handing off. A server-managed workstream can have zero eligible Ideas. Only a verified direct request from the enrolled chat submits work.
 
-## Rules for the coordinator path
+## Worker provider selection
 
-- Talk only to your workstream's coordinator (via `herdr` above with its `pane`, or `SKILL.md` section 4; or a user-named agent if it is a coordinator). Do not message other idea agents or workers directly.
-- Each message wakes the coordinator and costs a full turn. Message it only to request agent work, answer its question, or give a decision it waits for; put several in one message. Do not send progress reports, summaries of your own work, thanks, or "done/merged/restarted" notes.
-- Do not start, split, prompt, wait on, or close worker agents yourself (`herdr agent start`, `herdr pane split`, `herdr agent prompt` or `herdr agent wait` to a worker, `herdr pane close`), even when the user asks you to "spawn", "start", or "use" workers: forward that request to your coordinator and report its result. Only suggest starting a coordinator in confirmed coordinator mode when the user has not requested it stay off. Never infer the mode from a null coordinator.
-- Nothing wakes you when `herdr` finishes: wait and read in the same turn before answering the user. If `herdr` reports the agent is blocked at an approval or question, tell the user; do not answer with `herdr agent send-keys`. If your command time limit stops a wait, tell the user and wait again when asked.
-- Report to the user in plain language (what you found and need); do not paste messages between agents.
+- **Safety floor:** exclude any provider with an `authError`, and rank feasible pools (`>=10%` left on every live window, or unknown/stale/undated usage) ahead of pools with `<10%` left on any live window (`5h` or `7d`). Ordinary dispatch overrides an explicit `kind` when its pool is under `<10%` and a feasible provider exists, but if every eligible provider is under `<10%`, it still dispatches to the one with the highest tightest remaining percentage (tie-broken by score). Independent reviews require known usage `>=10%` and defer instead.
+- **Window pace.** Compute `pace(w) = remaining_fraction / (time_left / window_len)`. Clamp time left to at least 15 minutes for short windows (under 1,440 minutes) or 30 minutes for long windows, and at most the full window length. Cap pace at 20×. If the reset time or window length is missing, use the raw remaining fraction. A pace above 1 means expiring surplus. A pace below 1 means the pool is behind budget.
+- **Pace score.** Use the lowest live long-window pace as `pace(long)`, or 1 if all reported long windows have reset. If no long window was reported, use the lowest short-window pace. Score = `pace(long) * f_5h + 0.05 * r_5h`, where `r_5h` is the lowest remaining short-window fraction. Apply the bonus when a short window exists and `longRemaining !== 0`. Unknown usage scores 0.5. For every live short window with `r_5h < 0.35` and `pace(5h) < 1.0`, throttle by `clamp(min(pace(5h), r_5h / 0.35), 0.1, 1)`, taking the minimum factor across live short windows as `f_5h` (else `1.0`). Example: `10%` weekly left resetting in `1h` (`16.8x`, with healthy `5h`) beats `50%` weekly left resetting in `6d` (`0.58x`), while `8%` left on `5h` puts that provider under the safety floor so any feasible provider is picked ahead of it.
+- **Heavy tier:** allowed when the target model's pool is unknown, or when every live short window has `>= heavyMinHeadroom` (default `30%`) left and every live long window has either `>= heavyMinHeadroom` left or `pace(long) >= 1.0`; otherwise downgraded to `light`.

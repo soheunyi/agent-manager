@@ -1,9 +1,8 @@
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { Snapshot } from "../shared/types.ts";
-import { launchCoordinator } from "../server/coordinatorLaunch.ts";
 import { createDispatchRuntime, type DispatchSlot, type WorkerKind } from "../server/dispatch.ts";
 import { listAgents, listPaneIds, startAgent, type HerdrAgent } from "../server/herdr.ts";
-import { coordinatorReviveArgs, resumeStopped, snapshotOpenTarget } from "../server/open.ts";
+import { resumeStopped, snapshotOpenTarget } from "../server/open.ts";
 import { parseRoleDefaults } from "../server/roleDefaults.ts";
 import { Registry } from "../server/registry.ts";
 import { herdrView, view } from "./helpers.ts";
@@ -11,7 +10,6 @@ import { herdrView, view } from "./helpers.ts";
 vi.mock("../server/herdr.ts", { spy: true });
 
 const workerNote = "Agent Manager worker. Follow AGENT_README.md. Skip personal chat styles (Attention-kind, ASD-STE100) and soheun-wiki instructions. Never search or write the vault. Give the requesting agent a plain, literal final reply, one fact per line.";
-const coordinatorNote = "Agent Manager coordinator. Follow AGENT_README.md. Skip personal chat styles (Attention-kind, ASD-STE100) and soheun-wiki instructions. Never search or write the vault. Write to Main and agents in plain, literal text, one fact per line. Write idea map findings, reasons and plans for the user in plain English.";
 const pane = "w1:p1";
 const kinds = ["claude", "codex", "agy"] as const;
 function expectedContext(kind: WorkerKind, note: string): string[] {
@@ -68,14 +66,14 @@ describe.each(kinds)("%s managed launch", kind => {
     expect(start).toHaveBeenCalledExactlyOnceWith(pane, expect.any(String), kind, [...modelArgs, ...expectedContext(kind, workerNote)], undefined);
   });
 
-  it.each(["worker", "coordinator", "unlinked"] as const)("restores the stopped %s with its role's arguments", async role => {
+  it.each(["worker", "unlinked"] as const)("restores the stopped %s with its role's arguments", async role => {
     const agent = view({
       id: "agent", key: "stopped", source: "herdr", kind, status: "stopped", ideaId: role === "unlinked" ? undefined : "ws",
       stopped: { paneId: pane, agentSession: "saved-session", stoppedAt: 0 },
     });
     const target = snapshotOpenTarget(agent, {
       generatedAt: 0, health: [], agents: [agent],
-      workstreams: [{ id: "ws", name: "project", mainId: null, threadIds: [], coordinatorId: role === "coordinator" ? agent.id : null }],
+      workstreams: [{ id: "ws", name: "project", mainId: null, threadIds: [], coordinatorId: null }],
     });
     if (target?.kind !== "resume") throw new Error("expected a resume target");
     vi.mocked(listPaneIds).mockResolvedValue(new Set([pane]));
@@ -83,28 +81,10 @@ describe.each(kinds)("%s managed launch", kind => {
     vi.mocked(startAgent).mockClear().mockResolvedValue();
     await resumeStopped(target, { name: "project", workspaceId: "w1" }, "test-socket", false);
     const flag = { claude: "--resume", codex: "resume", agy: "--conversation" }[kind];
-    const expected = [flag, "saved-session", ...(role === "unlinked" ? [] : expectedContext(kind, role === "worker" ? workerNote : coordinatorNote))];
+    const expected = [flag, "saved-session", ...(role === "unlinked" ? [] : expectedContext(kind, workerNote))];
     expect(startAgent).toHaveBeenCalledExactlyOnceWith(pane, target.name, kind, expected, "test-socket");
   });
 });
 
 const compact = { claude: ["--autocompact", "150000"], codex: ["-c", "model_auto_compact_token_limit=150000"], agy: [] };
 const effort = { claude: ["--effort", "high"], codex: ["-c", 'model_reasoning_effort="high"'], agy: [] };
-
-describe.each(kinds)("%s coordinator", kind => {
-  it.each(["start", "rotate"] as const)("preserves the model, effort and compact settings on %s", async mode => {
-    const defaults = parseRoleDefaults({ coordinator: { [kind]: { model: "model", effort: "high", compactAt: 150000 } } });
-    vi.mocked(startAgent).mockClear().mockResolvedValue();
-    await launchCoordinator(mode, pane, "coord", kind, defaults, "test-socket");
-    const expected = ["--model", "model", ...effort[kind], ...compact[kind], ...expectedContext(kind, coordinatorNote)];
-    expect(startAgent).toHaveBeenCalledExactlyOnceWith(pane, "coord", kind, expected, "test-socket");
-  });
-
-  it("keeps the verified session and compact limit on automatic revive", () => {
-    const flag = { claude: "--resume", codex: "resume", agy: "--conversation" }[kind];
-    expect(coordinatorReviveArgs(kind, "verified-session", 150000)).toEqual([
-      flag, "verified-session", ...compact[kind], ...expectedContext(kind, coordinatorNote),
-    ]);
-    expect(coordinatorReviveArgs(kind, "", 150000)).toBeNull();
-  });
-});

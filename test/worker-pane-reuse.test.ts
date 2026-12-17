@@ -4,7 +4,8 @@
 // Harness copied from dispatch-wiring.test.ts (it is local to that file).
 
 import { describe, expect, it } from "vitest";
-import { ideaAction, type ActionContext } from "../server/actions.ts";
+import { ideaAction } from "./legacyActions.ts";
+import { type ActionContext } from "../server/actions.ts";
 import {
   buildSlotsFromDispatched,
   createDispatchRuntime,

@@ -40,7 +40,7 @@ function capture(source:string, dest:string) {
   return durable(dest,true);
 }
 
-export function trialBackup(m:Readonly<LocalMode>, project:string, operation:"activate"|"rollback") {
+export function trialBackup(m:Readonly<LocalMode>, project:string, operation:"activate"|"rollback"|"retire") {
   const root=join(homedir(),".config","agent-manager");
   const parent=join(root,"writer","backups");
   if (!lstatSync(parent,{throwIfNoEntry:false})) mkdirSync(parent,{mode:0o700});
@@ -48,7 +48,12 @@ export function trialBackup(m:Readonly<LocalMode>, project:string, operation:"ac
   if (!st.isDirectory() || st.uid!==process.getuid?.() || st.mode & 0o077) throw Error("Unsafe backup path");
   const dir=mkdtempSync(join(parent,m.instance+"-"+operation+"-"));
   const sources=[join(root,"registry.db"),join(root,"writer","authority.db")];
-  if (project===PR_REVIEW_WORKSTREAM) sources.push(join(root,"reviews","pr-review.db"));
+  const reviews=join(root,"reviews","pr-review.db");
+  // Before enrollment the ledger is optional and shared across workstreams.
+  // For an active review writer a missing ledger still blocks migration.
+  if (operation==="retire" && m.phase==="staged") {
+    if (lstatSync(reviews,{throwIfNoEntry:false})) sources.push(reviews);
+  } else if (project===PR_REVIEW_WORKSTREAM) sources.push(reviews);
   const store=trialStore(m.instance);
   if (lstatSync(store,{throwIfNoEntry:false})) sources.push(store);
   const files=sources.map(path=>{

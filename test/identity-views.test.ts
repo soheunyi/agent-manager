@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { ideaAction, reachOf, resolveAgentRef, whoAmI, type ActionContext } from "../server/actions.ts";
+import { ideaAction } from "./legacyActions.ts";
+import { reachOf, resolveAgentRef, whoAmI, type ActionContext } from "../server/actions.ts";
 import { healthReport } from "../server/health.ts";
 import { mirrorPlan, tokenAdoptions } from "../server/mirror.ts";
 import { openTarget } from "../server/open.ts";
@@ -140,7 +141,7 @@ describe("identity Step 2: finalized key consumers & helpers", () => {
     };
     expect(whoAmI(ctx, "claude-app:local_m")).toMatchObject({
       isMain: true,
-      coordinator: { pane: "w8:p1", key: "claude:orch-s1" },
+      agent: {place:"main"},
     });
     expect(ideaAction(ctx, { actor: "w8:p1", op: "list" })).toMatchObject({
       agents: expect.arrayContaining([expect.objectContaining({ key: "agy-cli:work-s1", pane: "w8:p4" })]),

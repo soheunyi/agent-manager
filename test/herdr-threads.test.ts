@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { ideaAction, managerMessage, type ActionContext } from "../server/actions.ts";
-import { BATCH_MS, batchEvents, healthReport, workerChanges, type Batch, type WorkerMemo } from "../server/health.ts";
+import { ideaAction } from "./legacyActions.ts";
+import { managerMessage, type ActionContext } from "../server/actions.ts";
+import { healthReport, workerChanges, type WorkerMemo } from "../server/health.ts";
 import { openTarget } from "../server/open.ts";
 import { Registry } from "../server/registry.ts";
 import { placeIndex } from "../shared/places.ts";
@@ -156,14 +157,12 @@ describe("user-linked herdr threads", () => {
     let memo = new Map<string, WorkerMemo>();
     let r = workerChanges(memo, [orch, worker], [wsBefore], [idea], 0, 0);
     memo = r.memo;
-    let b: Batch = batchEvents(new Map(), r.events, 0, BATCH_MS).batch;
+
 
     const workerIdle: AgentView = { ...worker, status: "idle" };
     r = workerChanges(memo, [orch, workerIdle], [wsBefore], [idea], 1000, 0);
     memo = r.memo;
-    const batched = batchEvents(b, r.events, 1000, BATCH_MS);
-    b = batched.batch;
-    expect(b.get("W")?.events.map((e) => e.ref)).toEqual(["w1:p5"]);
+    expect(r.events.get("W")?.map(e=>e.ref)).toEqual(["w1:p5"]);
 
     // Promote W1 to an idea thread, and simulate its pane closing/stopping.
     const wsPromoted: WorkstreamView = { id: "W", name: "am", mainId: null, threadIds: ["W1"], coordinatorId: "O" };
@@ -179,11 +178,6 @@ describe("user-linked herdr threads", () => {
     expect(rAfterStop.events.size).toBe(0);
     const rAfterGone = workerChanges(memo, [orch], [wsPromoted], [idea], 2000, 0);
     expect(rAfterGone.events.size).toBe(0);
-
-    // batchEvents prunes the pre-promotion pending notice when threadRefs includes w1:p5.
-    const flushed = batchEvents(b, rAfterStop.events, 1000 + BATCH_MS, BATCH_MS, new Set(["w1:p5"]));
-    expect(flushed.ready.size).toBe(0);
-    expect(flushed.batch.size).toBe(0);
 
     // healthReport emits thread-stopped, and excludes W1 from workers / worker revive.
     const report = healthReport({

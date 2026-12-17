@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { placeIndex, type PlaceIndex } from "../shared/places.ts";
 import type { AgentView, Snapshot } from "../shared/types.ts";
-import { compactArgs, roleContextArgs } from "./roleDefaults.ts";
+import { roleContextArgs } from "./roleDefaults.ts";
 import { createWorkspacePane, focusAgent, focusPane, listAgents, listPaneIds, listWorkspaces, splitPaneIn, startAgent } from "./herdr.ts";
 import { locationOf } from "./snapshot.ts";
 
@@ -63,7 +63,7 @@ function resolveOpenTarget(agent: AgentView, byKey: Map<string, AgentView>, plac
         const session = a.stopped.agentSession;
         const args = session ? resumeArgs(a.kind, session) : null;
         const role = places?.of(a).kind;
-        if (args && (role === "worker" || role === "coordinator")) args.push(...roleContextArgs(a.kind, role));
+        if (args && role === "worker") args.push(...roleContextArgs(a.kind, role));
         return {
           kind: "resume",
           agentKind: a.kind,
@@ -108,12 +108,6 @@ export function resumeArgs(kind: string, session: string): string[] | null {
     default:
       return null;
   }
-}
-
-/** Automatic revive keeps the session's model and effort and reapplies the configured compact limit. */
-export function coordinatorReviveArgs(kind: string, session: string, compactAt?: number): string[] | null {
-  const args = resumeArgs(kind, session);
-  return args && [...args, ...compactArgs(kind, compactAt), ...roleContextArgs(kind, "coordinator")];
 }
 
 /** Opens a link or an app with macOS `open`. Arguments go to execFile, never through a shell. */

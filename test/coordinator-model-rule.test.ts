@@ -2,7 +2,7 @@
 // tier defaults in config/worker-defaults.json. With defaults configured, a named model is ignored.
 
 import { describe, expect, it } from "vitest";
-import { ignoredCoordinatorModel } from "../server/actions.ts";
+import { ignoredCoordinatorModel } from "./legacyActions.ts";
 import { DEFAULT_AGY_MODEL, workerLaunchArgs } from "../server/dispatch.ts";
 
 describe("coordinator-named models", () => {

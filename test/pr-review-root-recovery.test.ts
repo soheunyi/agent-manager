@@ -6,7 +6,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { expect, it } from "vitest";
-import { ideaAction, whoAmI, type ActionContext } from "../server/actions.ts";
+import { ideaAction } from "./legacyActions.ts";
+import { whoAmI, type ActionContext } from "../server/actions.ts";
 import { Registry } from "../server/registry.ts";
 import { herdrView, view } from "./helpers.ts";
 

@@ -72,10 +72,6 @@ function resolvePlace(ctx: ActionContext, actor: AgentView): Place {
     (i) => ({ id: i.id, workstreamId: i.workstream_id, name: i.name }) as IdeaView,
   );
   const place = placeIndex(ctx.agents, workstreams, ideaViews).of(actor);
-  if (place.kind === "unlinked" && actor.role === "coordinator") {
-    const ws = nearestWorkstream(actor, ctx.agents, workstreams);
-    if (ws && !ws.coordinatorId) return { kind: "coordinator", ws };
-  }
   return place;
 }
 

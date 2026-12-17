@@ -2,7 +2,8 @@
 // panes that leave idle before any input, a queue item cancelled while drain starts an earlier one,
 // unread messages that arrive after selection, and semicolon-form SGR colors in the input box.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ideaAction, type ActionContext } from "../server/actions.ts";
+import { ideaAction } from "./legacyActions.ts";
+import { type ActionContext } from "../server/actions.ts";
 import { createDispatchRuntime, type DispatchRequest, type QueuedDispatch } from "../server/dispatch.ts";
 import { HerdrError, type HerdrAgent, type ResetPaneOptions } from "../server/herdr.ts";
 import { applyRegistry, Registry } from "../server/registry.ts";

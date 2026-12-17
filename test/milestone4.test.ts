@@ -138,3 +138,22 @@ describe("herdrTerminalApp", () => {
     expect(herdrTerminalApp("600 1 /Users/me/.local/bin/herdr server")).toBeNull();
   });
 });
+
+import { verifyActorWorkstreamMembership, type ExperimentLogRouteContext } from "../server/experimentLogRoutes.ts";
+
+it("rejects retired pane roles and experiment log access even for an old registration",()=>{
+  const registry=new Registry(":memory:");
+  try {
+    const agent=withTokens(herdrView("w1:p2","codex"),{am_role:"coordinator"});
+    const rows=registry.reconcile([agent],T0,true);
+    expect(tokenAdoptions([agent],rows,new Map())).toEqual([]);
+    agent.id=rows.get(agent.key)!.id;
+    agent.role="coordinator";
+    for(const coordinatorId of [null,agent.id]) {
+      const ctx={registry,getActorsContext:()=>({agents:[agent],ideas:[],workstreams:[
+        {id:"ws",name:"test",mainId:null,threadIds:[],coordinatorId},
+      ]})} as unknown as ExperimentLogRouteContext;
+      expect(()=>verifyActorWorkstreamMembership(ctx,agent.key,"ws")).toThrow(/retired|not in any workstream/);
+    }
+  } finally {registry.close();}
+});

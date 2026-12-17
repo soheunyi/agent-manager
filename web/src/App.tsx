@@ -293,7 +293,7 @@ function placeChip(p: Place): ReactNode {
         <span className="idea-badge for" title="A thread of this workstream that is not linked to an idea yet">thread, no idea yet</span>
       );
     case "coordinator":
-      return <span className="role r-coordinator" title="The workstream's coordinator: it handles all communication">coordinator</span>;
+      return null;
     case "worker":
       return (
         <span className="idea-badge for" title="Worker assigned to this idea">

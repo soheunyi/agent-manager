@@ -3,7 +3,8 @@
 import { describe, expect, it } from "vitest";
 import { healthReport, noticeText, workerChanges, type WorkerMemo } from "../server/health.ts";
 import { Registry } from "../server/registry.ts";
-import { ideaAction, type ActionContext } from "../server/actions.ts";
+import { ideaAction } from "./legacyActions.ts";
+import { type ActionContext } from "../server/actions.ts";
 import type { AgentStatus, AgentView, WorkstreamView } from "../shared/types.ts";
 import { herdrView, view } from "./helpers.ts";
 
@@ -25,17 +26,17 @@ function run(steps: [number, AgentView[]][]) {
   return steps.map(([t, ws_]) => {
     const r = workerChanges(memo, [orch, main, ...ws_], [ws], [], t, 4000);
     memo = r.memo;
-    return r.notices.flatMap((n) => n.events.map((e) => `${n.coordinator.herdr!.paneId}:${e.kind}`));
+    return r.events.get(ws.id)?.map(e => e.kind) ?? [];
   });
 }
 
 describe("worker notices", () => {
-  it("tells the coordinator once when a worker settles after working", () => {
+  it("emits one event when a worker settles after working", () => {
     expect(run([[0, [worker("idle")]], [5, [worker("working")]], [10, [worker("idle")]], [5000, [worker("idle")]], [9000, [worker("idle")]]])).toEqual([
       [],
       [],
       [],
-      ["w8:p1:finished"],
+      ["finished"],
       [],
     ]);
   });
@@ -45,15 +46,15 @@ describe("worker notices", () => {
   });
 
   it("reports blocked and stopped workers, and a closed pane", () => {
-    expect(run([[0, [worker("working")]], [10, [worker("blocked")]], [5000, [worker("blocked")]]])[2]).toEqual(["w8:p1:blocked"]);
+    expect(run([[0, [worker("working")]], [10, [worker("blocked")]], [5000, [worker("blocked")]]])[2]).toEqual(["blocked"]);
     const gone = run([[0, [worker("working")]], [10, []]]);
-    expect(gone[1]).toEqual(["w8:p1:stopped"]);
+    expect(gone[1]).toEqual(["stopped"]);
   });
 
   it("sends nothing on the first sight, or without a coordinator", () => {
     expect(run([[0, [worker("blocked")]], [9000, [worker("blocked")]]]).flat()).toEqual([]);
     const r = workerChanges(new Map(), [main, worker("idle")], [{ ...ws, coordinatorId: null }], [], 0);
-    expect(r.notices).toEqual([]);
+    expect(r.events.size).toBe(0);
   });
 
   it("names the worker, its label and how to read its result", () => {

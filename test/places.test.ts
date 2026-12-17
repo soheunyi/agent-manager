@@ -2,7 +2,8 @@
 
 import { describe, expect, it } from "vitest";
 import { Registry } from "../server/registry.ts";
-import { ideaAction, sendIdeaToCoordinator, whoAmI, type ActionContext } from "../server/actions.ts";
+import { ideaAction, sendIdeaToCoordinator } from "./legacyActions.ts";
+import { whoAmI, type ActionContext } from "../server/actions.ts";
 import { placeIndex, workstreamOrder } from "../shared/places.ts";
 import type { AgentView, IdeaView, WorkstreamView } from "../shared/types.ts";
 import { herdrView, view } from "./helpers.ts";
@@ -78,7 +79,7 @@ describe("the stored coordinator", () => {
     const i = reg.addIdea(ws.id, "OT cost", "", "user", false);
     await sendIdeaToCoordinator(ctx, i.id);
     expect(sent[0]).toMatch(/^w1:p1: /);
-    expect(whoAmI(ctx, "codex-app:main")).toMatchObject({ isMain: true, coordinator: { pane: "w1:p1" } });
+    expect(whoAmI(ctx, "codex-app:main")).toMatchObject({ isMain: true });
   });
 
   it("is one per workstream, and never Main or an idea's thread", () => {

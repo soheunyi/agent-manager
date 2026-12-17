@@ -3,7 +3,8 @@
 // while a queued start is in flight, idle workers with unread messages, legacy readiness,
 // reset errors before and after the exit command, and failed Herdr agent reads.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ideaAction, type ActionContext } from "../server/actions.ts";
+import { ideaAction } from "./legacyActions.ts";
+import { type ActionContext } from "../server/actions.ts";
 import { createDispatchRuntime, type DispatchRequest } from "../server/dispatch.ts";
 import { HerdrError, type HerdrAgent, type ResetPaneOptions } from "../server/herdr.ts";
 import { applyRegistry, Registry } from "../server/registry.ts";

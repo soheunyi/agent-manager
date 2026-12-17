@@ -91,18 +91,13 @@ function resolvePlace(ctx: ActionContext, actor: AgentView): Place {
     (i) => ({ id: i.id, workstreamId: i.workstream_id, name: i.name }) as IdeaView,
   );
   const place = placeIndex(ctx.agents, workstreams, ideaViews).of(actor);
-  if (place.kind === "unlinked" && actor.role === "coordinator") {
-    // Preserve legacy coordinator fallback used when a workstream has no stored coordinatorId.
-    const ws = nearestWorkstream(actor, ctx.agents, workstreams);
-    if (ws && !ws.coordinatorId) return { kind: "coordinator", ws };
-  }
   return place;
 }
 
 interface ResolvedActorScope {
-  place: "main" | "idea" | "worker" | "coordinator";
+  place: "main" | "idea" | "worker";
   ws: WorkstreamView;
-  /** Canonical node ID for main (ws.id), idea thread (idea.id), or worker (idea.id or ws.id). Null for coordinator. */
+  /** Canonical node ID for main (ws.id), idea thread (idea.id), or worker (idea.id or ws.id). */
   nodeId: string | null;
   /** Non-null when nodeId is a non-root idea row. */
   idea: IdeaRow | null;
@@ -117,7 +112,7 @@ function resolveActorScope(ctx: ActionContext, actor: AgentView): ResolvedActorS
     throw new RegistryError(403, "subagents cannot access idea context directly");
   }
   if (place.kind === "coordinator") {
-    return { place: "coordinator", ws: place.ws, nodeId: null, idea: null };
+    throw new RegistryError(403, "retired role");
   }
   if (place.kind === "main") {
     return { place: "main", ws: place.ws, nodeId: place.ws.id, idea: null };
@@ -184,9 +179,7 @@ export function readIdeaContext(ctx: ActionContext, input: IdeaContextInput): Id
   let relationship: IdeaContextRelationship;
   let linkInfo: IdeaContextResponse["link"] = null;
 
-  if (scope.place === "coordinator") {
-    relationship = "coordinator";
-  } else if (scope.nodeId === targetId) {
+  if (scope.nodeId === targetId) {
     relationship = "self";
   } else if (scope.nodeId === scope.ws.id) {
     // Actor is on the workstream root: only direct stored top-level children (`parent_id === null`) qualify.
@@ -341,8 +334,8 @@ export function proposeIdeaLinkAction(
 ): { link: IdeaLinkView; created: boolean } {
   const actor = needActor(ctx, body.actor);
   const scope = resolveActorScope(ctx, actor);
-  if (scope.place !== "coordinator" && scope.place !== "idea") {
-    throw new RegistryError(403, "only a workstream's coordinator or a linked idea thread can propose a collab link");
+  if (scope.place !== "idea") {
+    throw new RegistryError(403, "only a linked idea thread can propose a collab link");
   }
 
   const ideaA = body.ideaA ?? body.fromIdea;

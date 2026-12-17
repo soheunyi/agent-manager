@@ -154,8 +154,8 @@ it("adds a Desktop owner to an active member while stopped and preserves both Co
     }
     const a=owner(ws,chat("a").key,"a"),b=owner(member,chat("b").key,"b"),c=owner(member,root.key,threadId);
     const op=trialOperator(()=>true);
-    const mode=op.activate(op.stage({workstream:ws,coordinator,pane:"p",session:"existing"},0),[a]);
-    const active=op.extend(mode,{workstream:member,project:"Transport",coordinator:null,pane:null,session:null,ended:null},[b]);
+    const mode=op.activate(op.stage({workstream:ws},0),[a]);
+    const active=op.extend(mode,{workstream:member,project:"Transport"},[b]);
     expect(()=>op.enroll(active,ws,[a,c])).toThrow();
     expect(()=>op.enroll(active,member,[c])).toThrow();
     expect(()=>trialOperator(()=>false).enroll(active,member,[b,c])).toThrow();
@@ -182,4 +182,29 @@ it("the installed hook filters child conversations, unrelated calls and errors",
   expect(hook.receipt({...event,result:event.result+"\r\n"})).toEqual({thread:threadId,receipt:evidence});
   for(const patch of [{error:"failure"},{rootConversationId:"other"},{hookEventName:"Stop"},{result:"unrelated"},
     {toolCall:{name:"run_command",args:{CommandLine:"printf ok"}}}])expect(hook.receipt({...event,...patch})).toBeNull();
+});
+
+it("accepts a review plan only with verified AGY hook and native tool output",async()=>{
+  vi.useFakeTimers();
+  vi.setSystemTime(20500);
+  const spy=vi.spyOn(await import("../server/agyIdea.ts"),"agyPeer").mockResolvedValue(true);
+  try {
+    const plan={op:"review-plan",key:"light",pr:2,head:"b".repeat(40),depth:"light",tier:"light"};
+    const input=JSON.stringify(plan);
+    const review=vi.fn(async()=>({state:"planned"}));
+    const service=new IdeaRequests({lookup:()=>binding,review,reply:async()=>true,issue:vi.fn()} as unknown as RequestHost);
+    const proof=await service.receive("test","Bearer test",{thread:threadId,raw:input});
+    if(proof.status!==202)throw Error("plan denied");
+    const {start,end,hook,put}=await fixture();
+    const cmd=command.replace(raw,input);
+    const result="Command exited with code 0.\n\nCommand output:\n"+proof.marker;
+    start.tool_calls[0]!.args.CommandLine=cmd;
+    end.content=end.content.replace(hook.result,result);
+    put(start,end);
+    expect(review).not.toHaveBeenCalled();
+    expect(await service.confirm({} as import("node:net").Socket,threadId,{...hook,command:cmd,result})).toBe(true);
+    await vi.advanceTimersByTimeAsync(16000);
+    await proof.settled;
+    expect(review).toHaveBeenCalledWith(binding,plan,expect.any(Function));
+  } finally {spy.mockRestore();vi.useRealTimers();}
 });

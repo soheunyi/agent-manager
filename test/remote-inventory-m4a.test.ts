@@ -62,7 +62,7 @@ import { handleRemoteInventoryRoute } from "../server/remoteInventoryRoutes.ts";
 import { Registry } from "../server/registry.ts";
 import { finalizeKeys, herdrAgentToView } from "../server/snapshot.ts";
 import { resolveAgentRef } from "../server/actions.ts";
-import { coordinatorChanges, workerChanges } from "../server/health.ts";
+import { workerChanges } from "../server/health.ts";
 import { openTarget } from "../server/open.ts";
 import { RemoteHosts, REACHABILITY_LABEL, formatInventoryAge } from "../web/src/RemoteHosts.tsx";
 
@@ -397,8 +397,6 @@ describe("M4a collisions & isolation from local reconciliation, actions, health,
 
       // Local health/revive & openTarget only operate on local Snapshot.agents (status idle, NOT remote blocked!).
       const ws = { id: "ws-1", name: "Alpha", mainId: null, threadIds: [], coordinatorId: localAgent.id };
-      const orchEvents = coordinatorChanges(new Map(), [localAgent], [ws], clock);
-      expect(orchEvents.events).toHaveLength(0);
       const workerEvents = workerChanges(new Map(), [localAgent], [ws], [], clock);
       expect(workerEvents.events.size).toBe(0);
       expect(openTarget(localAgent, new Map([[localAgent.key, localAgent]]))).toEqual({ kind: "herdr", paneId: "w1:p1" });

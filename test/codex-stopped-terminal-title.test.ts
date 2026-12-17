@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
-import { coordinatorChanges, resumeCommand, safeResumeSession, SETTLE_MS } from "../server/health.ts";
+import { resumeCommand, safeResumeSession, SETTLE_MS } from "../server/health.ts";
 import type { HerdrAgent } from "../server/herdr.ts";
 import { openTarget } from "../server/open.ts";
 import { applyRegistry, Registry } from "../server/registry.ts";
@@ -78,10 +78,6 @@ describe("stored last terminal title for stopped Codex agents", () => {
         coordinatorId: coordRow.id,
       };
 
-      const liveFinal = finalizeKeys([liveRaw], rows);
-      const liveViews = applyRegistry(liveFinal.views, liveFinal.rows);
-      let memo = coordinatorChanges(new Map(), liveViews, [ws], T0).memo;
-
       // Unexpected exit: herdr no longer lists the pane.
       reg.reconcile([], T0 + 1_000, true, { codexNames });
       const stoppedViews = stoppedSnapshotView(reg, T0);
@@ -90,12 +86,6 @@ describe("stored last terminal title for stopped Codex agents", () => {
       expect(stopped.id).toBe(coordRow.id);
       expect(stopped.title).toBe("coord-am");
       expect(stopped.stopped?.terminalTitle).toBe("Coordinate Agent Manager | agent_manager");
-
-      // Coordinator stop settles and requests a server revive.
-      memo = coordinatorChanges(memo, stoppedViews, [ws], T0 + 2_000).memo;
-      const settled = coordinatorChanges(memo, stoppedViews, [ws], T0 + 2_000 + SETTLE_MS + 1);
-      expect(settled.events).toHaveLength(1);
-      expect(settled.events[0]).toMatchObject({ kind: "stopped", revive: true });
 
       const target = openTarget(stopped, new Map([[stopped.key, stopped]]));
       expect(target).toMatchObject({ kind: "resume", agentKind: "codex", paneId: "w1:p2", session: "019a-coord-sid" });

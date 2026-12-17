@@ -49,11 +49,11 @@ it("binds the review operator to the unique live role via whoAmI and the snapsho
     const pause = (caller: Record<string, string>, pr: string) => promisify(execFile)("python3", [
       "-I", "-B", resolve("plugin/skills/agent-manager/pr_review.py"), "pause", pr, "--reason", "fixture",
     ], { env: { PATH: process.env.PATH, HOME: home, AM_PORT: String((server.address() as AddressInfo).port), ...caller } });
-    await expect(pause({ HERDR_PANE_ID: "w1:p1" }, "1")).resolves.toMatchObject({ stdout: expect.stringContaining("Paused PR #1") });
+    await expect(pause({ HERDR_PANE_ID: "w1:p1" }, "1")).rejects.toThrow(/Agent Manager Main/);
     await expect(pause({ ANTIGRAVITY_CONVERSATION_ID: "fixture" }, "2")).resolves.toMatchObject({ stdout: expect.stringContaining("Paused PR #2") });
     const second = registry.createWorkstream("Agent Manager");
     registry.setCoordinator(second.id, other.id);
-    await expect(pause({ HERDR_PANE_ID: "w1:p2" }, "3")).rejects.toThrow(/coordinator or Main/);
+    await expect(pause({ HERDR_PANE_ID: "w1:p2" }, "3")).rejects.toThrow(/Agent Manager Main/);
   } finally {
     server.close();
     registry.close();

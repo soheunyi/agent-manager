@@ -94,7 +94,7 @@ export function tokenAdoptions(
     const last = JSON.parse(written.get(v.herdr.paneId) ?? "{}") as PaneTokens;
     const patch: AgentPatch = {};
     const role = tokens.am_role;
-    if (role && role !== last.am_role && role !== row.role && (ROLES as readonly string[]).includes(role)) {
+    if (role && role !== "coordinator" && role !== last.am_role && role !== row.role && (ROLES as readonly string[]).includes(role)) {
       patch.role = role as Role;
     }
     const parent = tokens.am_parent;

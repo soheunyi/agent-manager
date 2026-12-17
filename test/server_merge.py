@@ -103,6 +103,16 @@ class Merges(unittest.TestCase):
         self.assertEqual(self.checked,[(1,BASE,HEAD)])
         self.assertEqual(len(self.notices),1)
 
+    def test_light_plan_keeps_protected_approval(self):
+        self.h.diffs[HEAD]=[fixture.edit("server/main.ts")]
+        with r.ledger() as db:
+            db.execute("insert into review_plans values(1,'source','owner',1,'plan',?,'light','light')",(HEAD,))
+            self.assertEqual(db.execute("select depth from review_checks").fetchone()[0],"light")
+        merge.run(self.actor)
+        self.assertEqual(self.row()["state"],"waiting")
+        self.assertEqual(self.calls,[])
+        self.assertEqual(self.checked,[])
+
     def test_protected_once(self):
         self.protect()
         merge.run(self.actor)

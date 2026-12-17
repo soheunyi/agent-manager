@@ -1,6 +1,6 @@
 # Agent Manager
 
-Agent Manager is a local web page for running a team of coding agents on your Mac. You talk with one or two chats in your usual apps (Claude, Codex, Antigravity). A coordinator agent starts and directs worker agents for you, and the page shows every agent, its task and its state, grouped by line of work.
+Agent Manager is a local web page for running a team of coding agents on your Mac. You talk with one or two chats in your usual apps (Claude, Codex, Antigravity). Enrolled Idea chats request workers from the local server, and the page shows every agent, its task and its state, grouped by line of work.
 
 ![Agent Manager walkthrough showing a user linking two workshop ideas to chats and a coordinator routing work to three workers](docs/demo/agent-manager-loop.gif)
 
@@ -12,7 +12,7 @@ Requirements:
 
 - macOS.
 - Node 24 or later (`node --version`).
-- herdr installed, with its server running. The coordinator and the workers run in herdr panes.
+- herdr installed, with its server running. Workers run in herdr panes.
 - `curl` and `jq` on your PATH. The agent skill uses them.
 - One or more agent apps: Claude Code or the Claude desktop app, Codex (CLI or ChatGPT desktop app), Antigravity (app or `agy` CLI).
 
@@ -58,7 +58,7 @@ Try it:
 
 1. In an agent app, open a new chat and ask: "Report your current task to the Agent Manager." The task shows on that chat's row in **All sessions**.
 2. On the **Workstreams** tab, click **New workstream**, give it a name, and attach that chat as Main.
-3. On the workstream's idea map, click **Start coordinator**. Then ask your Main chat for work that needs workers.
+3. Link a desktop chat to an Idea. Follow [local enrollment](docs/local-idea-trial.md) to enable worker requests. If upgrading, read [offline migration](docs/server-dispatch.md) before restarting.
 
 To remove everything that the installer added, run `npm run skill:uninstall`.
 
@@ -76,46 +76,23 @@ Each agent has one **place** in a workstream:
 |---|---|---|
 | **Main** (★) | A chat in your desktop app | Your main conversation for the workstream. It is the agent of the root idea. You attach it. |
 | **Idea thread** | A chat in your desktop app | Your conversation about one idea. You link it in the idea's panel. Optional. |
-| **Coordinator** | A herdr pane (tab `coordinator`) | Plans and coordinates. It starts workers, reads their results, posts findings and proposes ideas. One per workstream. It does not do the work itself. |
 | **Worker** | A herdr pane (tab `workers`) | Does one task from a brief: code, a run, a review. Up to 6 per workstream. |
 
-You talk only to Main and the idea threads. They pass work to the coordinator, and the coordinator handles everything between agents. Chat threads never start or prompt workers themselves.
-
-### How they communicate
-
-herdr is the backbone. It is a terminal workspace for agents with an API: the Agent Manager and the agents use it to start agents in panes, type prompts into them and read their output.
-
-```mermaid
-flowchart LR
-  You((You)) --- Main["Main / idea thread<br/>(desktop app)"]
-  Main -- "herdr agent prompt" --> Orch["Coordinator<br/>(herdr pane)"]
-  Orch -- "message via inbox" --> Main
-  Orch -- "op:dispatch" --> Workers["Workers<br/>(herdr panes)"]
-  Server[["Agent Manager server"]] -- "watches herdr" --> Workers
-  Server -- "worker status notice" --> Orch
-  Server -- "alerts" --> Main
-```
-
-1. **Chat → coordinator.** Your Main or idea thread sends the request into the coordinator's pane with herdr and waits for the reply.
-2. **Coordinator → workers.** The coordinator asks the server to dispatch a worker with a brief. The server starts it in the `workers` tab (or reuses an idle one) and types the brief.
-3. **Workers → coordinator.** Workers do not message anyone. The server watches their panes through herdr. When a worker's turn ends, the server types a short status notice with the end of the worker's output into the coordinator's pane.
-4. **Coordinator → you.** Desktop apps cannot be typed into from outside, so messages to your chats wait in a local inbox. The prompt hook adds them to your next prompt in that chat, and Codex and Claude also get a short notice that can wake the chat.
-
-Without herdr, the page still shows your desktop chats, but there is no coordinator and no workers.
+Main routes work to an eligible Idea chat. That chat sends a verified request to the server, which schedules a Herdr worker and delivers results to its owner. Without Herdr you can still browse desktop chats. A queued inbox message confirms storage only. Verify pickup before expecting a result.
 
 ### What needs you
 
 - **Approvals in a worker pane.** If a worker stops at a permission prompt, nobody answers it for you. You get an alert in Main and a banner with **Go to pane**.
-- **Idea changes.** New ideas, "done" and "dropped" proposed by the coordinator wait for your Accept or Reject on the map (dashed outline, question mark). Findings show at once.
+- **Idea changes.** New ideas, "done" and "dropped" proposed by Idea chats wait for your Accept or Reject on the map (dashed outline, question mark). Findings show at once.
 - **Sign-in problems.** When a provider needs a new sign-in, Main gets an alert and no new workers start on that provider until you sign in.
 
 ## The page
 
 - **Workstreams**: one card per workstream with Main's activity, a summary of its workers and **Open**. Expand a card to manage its threads, rename it or see its timeline.
-- **Idea map**: the workstream in the center, ideas around it. Click an idea for its panel: description, findings, agents, **Open**, "Add a sub-idea" and **Start work on this** (sends the idea to the coordinator). Done and dropped ideas are hidden; **Show done** brings them back.
+- **Idea map**: the workstream in the center, ideas around it. Click an idea for its panel: description, findings, agents, **Open**, "Add a sub-idea". Done and dropped ideas are hidden; **Show done** brings them back.
 - **All sessions**: every agent, grouped by workstream, with its place, task and status. "Not linked" lists agents in no workstream. Click a herdr agent to see its live output and send it a prompt.
 - **Timeline**: when each agent worked, needed input or was idle, over the last 1 h to 7 days.
-- **Usage**: how much each provider's plan has left. The coordinator prefers providers with more left.
+- **Usage**: how much each provider's plan has left. The server prefers providers with more left.
 - **Open** on any row brings that agent to the front: herdr focuses its pane, and desktop chats open in their app. On a stopped herdr agent, Open resumes its session.
 
 Desktop chats from Claude and Codex report no run state, so the page shows when they were last active. herdr agents and Antigravity report a real state ("working", "needs input", "idle").

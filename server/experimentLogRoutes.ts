@@ -15,7 +15,6 @@ import type {
   WorkstreamExperimentLogsResponse,
   WorkstreamView,
 } from "../shared/types.ts";
-import { nearestWorkstream } from "../shared/following.ts";
 import { placeIndex, type Place } from "../shared/places.ts";
 import { resolveAgentRef } from "./actions.ts";
 import { CODEX_THREAD_PREFIX, resolveCodexThread } from "./codexThreads.ts";
@@ -85,14 +84,14 @@ function parseOptionalPositiveInt(raw: string | null, name: string): number | nu
 
 /**
  * Verifies that an optional acting agent ref belongs to `workstreamId` (main, idea thread,
- * coordinator, or worker of that exact workstream). Rejects unlinked, subagent,
+ * or worker of that exact workstream). Rejects unlinked, subagent,
  * and cross-workstream actors with 403.
  */
 export function verifyActorWorkstreamMembership(
   ctx: ExperimentLogRouteContext,
   actorRef: string,
   workstreamId: string,
-): { agentId: string; place: "main" | "idea" | "coordinator" | "worker" } {
+): { agentId: string; place: "main" | "idea" | "worker" } {
   const clean = actorRef.trim();
   if (!clean) throw new RegistryError(400, "actor must be a non-empty string");
 
@@ -111,12 +110,8 @@ export function verifyActorWorkstreamMembership(
     ctx.registry.listIdeas().map(
       (i) => ({ id: i.id, workstreamId: i.workstream_id, name: i.name }) as IdeaView,
     );
-  let place: Place = placeIndex(snap.agents, snap.workstreams, ideas).of(agent);
-  if (place.kind === "unlinked" && agent.role === "coordinator") {
-    const ws = nearestWorkstream(agent, snap.agents, snap.workstreams);
-    if (ws && !ws.coordinatorId) place = { kind: "coordinator", ws };
-  }
-
+  const place: Place = placeIndex(snap.agents, snap.workstreams, ideas).of(agent);
+  if (place.kind === "coordinator") throw new RegistryError(403, "retired actor role");
   if (place.kind === "unlinked") {
     throw new RegistryError(403, "actor is not in any workstream");
   }
