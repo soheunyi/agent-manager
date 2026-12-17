@@ -2,7 +2,7 @@
 
 The interactive version of this overview is [docs/architecture.html](architecture.html). On GitHub Pages it is at <https://soheunyi.github.io/agent-manager/architecture.html>. It has a system diagram with one button per data flow, the roles, a code map, the stores, the identity rules, the hub boundary and the known weak spots.
 
-The page describes `main` after the coordinator was retired (PR #274). Update it in the same pull request as a change to the architecture.
+The page describes `main` at `0d6110c`, after the coordinator was retired (PRs #274 and #277) and local token history was added (PRs #278 and #279). Update it in the same pull request as a change to the architecture.
 
 ## Summary
 
@@ -14,7 +14,8 @@ The page describes `main` after the coordinator was retired (PR #274). Update it
 - **Execution ledger.** Each request becomes a task, deduplicated by key. Starts are attempts. The first result of an attempt and its outbox receipt commit together, and delivery claims prevent a second send.
 - **Scheduler.** `server/dispatch/` picks the provider by usage pace (Claude or Antigravity by default), with at most 6 workers per workstream. `server/workerReadiness.ts` checks an idle pane before reuse.
 - **Results go to the owner.** `server/ideaDelivery.ts` delivers each worker's final reply to the owning Idea through the inbox and a wake notice: one at a time, quietly (`record-only`) or as one batch summary. Failures always arrive.
-- **Review and merge.** The Idea opens a draft PR with `pr_review.py open` and chooses review depth and tier with `review-plan`. The review writer (a Python ledger) runs an independent reviewer, the merge queue tests the merge commit, and the server merges the exact head. Protected changes need your typed approval in the Idea chat. Main stays idle.
+- **Review and merge.** The Idea opens a draft PR with `pr_review.py open` and chooses review depth and tier with `review-plan`. The review writer (a Python ledger) runs an independent reviewer, the merge queue tests the merge commit, and the server merges the exact head. Protected changes need the exact line `approve #N CODE` or `decline #N CODE`, typed by you in the Idea chat. Main stays idle.
+- **Token history.** `server/tokenUsage.ts` records observed token counts by workstream, provider and role in `registry.db.usage.db` (90 days, no prompts or replies). `node scripts/token-usage.ts` compares time windows. Set `AM_TOKEN_USAGE=0` to stop recording. See [token-usage.md](token-usage.md).
 - **Hub is separate.** The home hub is its own install on an always-on Mac, for the phone, alerts and relaying one task. It is not the dispatcher, and it shares no token or registry with the laptop.
 
 ## Where to look
@@ -29,6 +30,7 @@ The page describes `main` after the coordinator was retired (PR #274). Update it
 | Profile and enrollment | `server/registryWriter.ts`, `server/trialOperator.ts`, `docs/local-idea-trial.md`, `docs/server-dispatch.md` |
 | Hub and relay | `server/hub*.ts`, `plugin/skills/relay/`, `docs/hub-plan.md` |
 | App readers | `server/sources/` |
+| Token history | `server/tokenUsage.ts`, `server/usageFiles.ts`, `scripts/token-usage.ts` |
 | Page | `web/src/` (React 19, Vite) |
 
 For commands and rules, see [AGENT_README.md](../AGENT_README.md). For the design history and milestones, see [PLAN.md](../PLAN.md).
