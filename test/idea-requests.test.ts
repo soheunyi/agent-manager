@@ -235,3 +235,19 @@ it("never passes a foreign or unavailable follow-up to the dispatch adapter", as
   expect(host.schedule).toHaveBeenCalledTimes(1);
   expect(JSON.stringify(host.reply.mock.calls)).not.toContain("private");
 });
+
+it("requires a verified native Idea turn for a closed set of review options",async()=>{
+  vi.useFakeTimers();
+  const {host,service,request}=setup();
+  const review=vi.fn(async()=>({state:"planned"}));
+  Object.assign(host,{review});
+  const plan={op:"review-plan",key:"first",pr:5,head:"a".repeat(40),depth:"light",tier:"heavy"};
+  for (const patch of [{pr:0},{head:"short"},{depth:"skip"},{tier:"custom"},{agent:"forged"},{idea:"other"}]) {
+    const res=await service.receive(token,auth,{...body,raw:JSON.stringify({...plan,...patch})});
+    expect(res.status).toBe(403);
+  }
+  expect(review).not.toHaveBeenCalled();
+  await request(JSON.stringify(plan));
+  expect(review).toHaveBeenCalledWith(binding,plan,expect.any(Function));
+  expect(host.local.submit).not.toHaveBeenCalled();
+});

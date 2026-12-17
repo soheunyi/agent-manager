@@ -137,7 +137,7 @@ it("shows Main only its own eligible chats and never wakes a parked coordinator"
   const main=()=>whoAmI(ctx,b.stream.mainId) as Info;
   expect(main().workerRouting.state).toBe("unavailable");
   poll();
-  expect(main()).toMatchObject({coordinator:null,workerRouting:{mode:"server",state:"active",
+  expect(main()).toMatchObject({workerRouting:{mode:"server",state:"active",
     eligibleIdeas:[{idea:b.owner.idea,agent:b.owner.agent,thread:"two"}]}});
   const tracker=new HookContextTracker();
   expect(tracker.nextHeader("m",main())).toContain("dispatch=server state=active eligibleIdeas=1");

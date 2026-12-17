@@ -1,6 +1,5 @@
 // Default model and reasoning effort per agent role and provider, read from config/worker-defaults.json.
-// Executors have two tiers: "light" (the default, cheaper) and "heavy" (for hard tasks; the coordinator asks
-// for it with a reason). The server applies these when it starts a worker (dispatch) or a coordinator.
+// The owning Idea can request the heavy tier with a reason.
 // A request's own kind or model still wins. agy has no effort flag: its effort is part of the model name.
 
 import fs from "node:fs";
@@ -16,14 +15,12 @@ export const DEFAULT_HEAVY_MIN_HEADROOM = 30;
 export interface KindDefaults {
   model?: string;
   effort?: string;
-  /** Context size (tokens) at which the CLI compacts its history. Only coordinators use it today. */
-  compactAt?: number;
+
 }
 
 export type KindDefaultsMap = Partial<Record<RoleKind, KindDefaults>>;
 
 export interface RoleDefaults {
-  coordinator: KindDefaultsMap;
   executor: Record<ExecutorTier, KindDefaultsMap>;
   heavyMinHeadroom: number;
 }
@@ -36,12 +33,8 @@ function text(v: unknown): string | undefined {
   return typeof v === "string" && v.trim() !== "" ? v.trim() : undefined;
 }
 
-function tokenCount(v: unknown): number | undefined {
-  return typeof v === "number" && Number.isInteger(v) && v > 0 ? v : undefined;
-}
-
 export function emptyRoleDefaults(): RoleDefaults {
-  return { coordinator: {}, executor: { light: {}, heavy: {} }, heavyMinHeadroom: DEFAULT_HEAVY_MIN_HEADROOM };
+  return { executor: { light: {}, heavy: {} }, heavyMinHeadroom: DEFAULT_HEAVY_MIN_HEADROOM };
 }
 
 function parseKindMap(byKind: unknown): KindDefaultsMap {
@@ -52,10 +45,7 @@ function parseKindMap(byKind: unknown): KindDefaultsMap {
     if (!entry || typeof entry !== "object") continue;
     const model = text((entry as Record<string, unknown>).model);
     const effort = text((entry as Record<string, unknown>).effort);
-    const compactAt = tokenCount((entry as Record<string, unknown>).compactAt);
-    if (model || effort || compactAt) {
-      out[kind] = { ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(compactAt ? { compactAt } : {}) };
-    }
+    if (model || effort) out[kind] = { ...(model ? { model } : {}), ...(effort ? { effort } : {}) };
   }
   return out;
 }
@@ -100,30 +90,4 @@ export function effortArgs(kind: string, effort: string | null | undefined): str
   if (kind === "codex") return ["-c", `model_reasoning_effort="${e}"`];
   if (kind === "claude") return ["--effort", e];
   return [];
-}
-
-/** Claude Code refuses an --autocompact window below this many tokens. */
-export const CLAUDE_MIN_COMPACT_AT = 100_000;
-
-/**
- * CLI arguments that make a long-lived agent compact its history early. Codex and Claude have a flag.
- * A Claude value below CLAUDE_MIN_COMPACT_AT gives no flag, so the CLI default applies. agy has no flag:
- * see compactEnv.
- */
-export function compactArgs(kind: string, compactAt: number | null | undefined): string[] {
-  const n = tokenCount(compactAt);
-  if (!n) return [];
-  if (kind === "codex") return ["-c", `model_auto_compact_token_limit=${n}`];
-  if (kind === "claude" && n >= CLAUDE_MIN_COMPACT_AT) return ["--autocompact", String(n)];
-  return [];
-}
-
-/**
- * Environment that makes a long-lived agent compact its history early. agy reads its compact point only
- * from AGY_CLI_AUTO_COMPACT_OVERRIDE, and herdr agent.start takes no environment, so this goes on the
- * pane's shell when the pane is made. A pane that is reused (rotation) keeps the environment it was made with.
- */
-export function compactEnv(kind: string, compactAt: number | null | undefined): Record<string, string> {
-  const n = tokenCount(compactAt);
-  return kind === "agy" && n ? { AGY_CLI_AUTO_COMPACT_OVERRIDE: String(n) } : {};
 }

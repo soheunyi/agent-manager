@@ -116,7 +116,7 @@ describe("idea agents (one app thread per idea)", () => {
     expect(() => reg.setAgentIdea(id2, ws.id, "user")).toThrow(/Main/);
   });
 
-  it("tells an idea agent its idea and its coordinator's pane", async () => {
+  it("tells an idea agent its idea without a retired pane", async () => {
     const { reg, ws, ctx } = setup();
     const { whoAmI } = await import("../server/actions.ts");
     const t1 = view({ key: "codex-app:t1", source: "codex-app", app: { id: "t1", model: null } });
@@ -127,9 +127,9 @@ describe("idea agents (one app thread per idea)", () => {
     const out = whoAmI(
       { ...ctx, agents: [...ctx.agents, me], workstreams: [{ ...ctx.workstreams![0]!, threadIds: [...ctx.workstreams![0]!.threadIds, id1] }] },
       "codex-app:t1",
-    ) as { idea: { name: string }; coordinator: { pane: string }; isMain: boolean };
+    ) as { idea: { name: string }; isMain: boolean };
     expect(out.idea.name).toBe("OT cost");
-    expect(out.coordinator.pane).toBe("w1:p1");
+    expect(out).not.toHaveProperty("coordinator");
     expect(out.isMain).toBe(false);
   });
 });

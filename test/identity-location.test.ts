@@ -246,7 +246,7 @@ describe("identity Step 3: location field and routing", () => {
     // whoAmI & ideaAction & handoff emit relocated pane from location.
     expect(whoAmI(ctx, mainAgent.id)).toMatchObject({
       isMain: true,
-      coordinator: { pane: "w9:p2", key: "claude:orch-s1" },
+      agent: {place:"main"},
     });
     expect(ideaAction(ctx, { actor: "w9:p2", op: "list" })).toMatchObject({
       agents: expect.arrayContaining([expect.objectContaining({ key: "codex:work-s1", pane: "w9:p5" })]),

@@ -1,5 +1,5 @@
 // Role defaults (config/worker-defaults.json): default model and effort per role and provider.
-// Executors get them through dispatch; coordinators get them when the server starts one.
+// Executors get them through dispatch.
 
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -60,14 +60,13 @@ describe("role defaults file", () => {
         reviewer: { claude: { model: "opus" } },
         heavyMinHeadroom: 250,
       }),
-    ).toEqual({ coordinator: {}, executor: { light: { codex: { model: "m" } }, heavy: {} }, heavyMinHeadroom: 100 });
-    expect(parseRoleDefaults(null)).toEqual({ coordinator: {}, executor: { light: {}, heavy: {} }, heavyMinHeadroom: 30 });
+    ).toEqual({ executor: { light: { codex: { model: "m" } }, heavy: {} }, heavyMinHeadroom: 100 });
+    expect(parseRoleDefaults(null)).toEqual({ executor: { light: {}, heavy: {} }, heavyMinHeadroom: 30 });
   });
 
   it("a missing file gives empty defaults and logs once", () => {
     const logs: string[] = [];
     expect(loadRoleDefaults("/nonexistent/worker-defaults.json", (m) => logs.push(m))).toEqual({
-      coordinator: {},
       executor: { light: {}, heavy: {} },
       heavyMinHeadroom: 30,
     });
@@ -75,7 +74,7 @@ describe("role defaults file", () => {
   });
 });
 
-describe("effort and coordinator launch args", () => {
+describe("worker effort", () => {
   it("makes legal launch names from display names including 705 TA", () => {
     expect(roleAgentName("coord", "705 TA")).toBe("coord-705-ta");
     for (const label of ["???", "한글", "CAPS & spaces!".repeat(8)]) {
