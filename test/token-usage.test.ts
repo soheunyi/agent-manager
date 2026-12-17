@@ -214,3 +214,16 @@ it.each(["working","done"] as const)("marks a verified stop after %s even withou
       .toMatchObject([{interrupted:status==="working"?1:0}]);
   } finally { db.close(); }
 });
+
+it.each(["idle","done","working","blocked"] as const)("uses the first resolved worker state %s for interruption tracking",status=>{
+  setup();
+  const fresh={...herdrView("p2","claude"),id:"pending",ideaId:"ws",sessionUnknown:true};
+  tracker.assigned(fresh,"ws",now+1,[fresh],"ws");
+  const live={...herdrView("p2","claude","resolved"),id:fresh.id,ideaId:"ws",status};
+  tracker.refresh({...snapshot(now+2),agents:[live]});
+  const stopped={...live,status:"stopped" as const,herdr:undefined,
+    stopped:{paneId:"p2",agentSession:"resolved",stoppedAt:now+3}};
+  tracker.refresh({...snapshot(now+4),agents:[stopped]});
+  expect(report().find(r=>r.provider==="claude")?.interrupted_runs).toBe(
+    status==="idle" || status==="done" ? 0 : 1);
+});

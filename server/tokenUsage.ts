@@ -51,6 +51,10 @@ type Pending = { ws: string; idea?: string; pane: string; provider: string; sinc
 type Sample = NonNullable<ReturnType<typeof measurement>>;
 const GAP = 30_000;
 
+function activeWorker(a: AgentView) {
+  return a.status==="working" || a.status==="blocked";
+}
+
 function consistent(a: AgentView, id: string) {
   return !a.sessionUnknown && (!a.session || (a.session.product === a.kind && id === a.kind + ":" + a.session.id));
 }
@@ -170,7 +174,7 @@ export class TokenUsage {
           s.agents.some(v=>v!==a && (v.stopped?.agentSession===raw && !!raw ||
             (!a.stopped && v.herdr?.paneId===p.pane)))) continue;
       const b = {ws:p.ws,role:"worker",since:p.since,agent,pane:p.pane,runStart:p.since,
-        active:a.status!=="done"};
+        active:until!==undefined || activeWorker(a)};
       if (until!==undefined) this.stop(id,b,until);
       else this.bindings.set(id,b);
     }
@@ -208,7 +212,7 @@ export class TokenUsage {
       const same = old?.ws === ws && old.role === role && old.until === undefined && now-this.lastPoll <= GAP;
       const pane = a.herdr?.paneId;
       const continuous = same && old.agent===a.id && old.pane===pane;
-      const active = a.status==="working" || a.status==="blocked";
+      const active = activeWorker(a);
       this.bindings.set(id,{ws,role,since:continuous ? old.since : now,agent:a.id,pane,active,
         runStart:continuous ? old.runStart : now});
     }
