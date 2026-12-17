@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Agent Manager architecture</title>
-<meta name="claude:search" content="An interactive architecture explainer for a local agent manager: a system diagram of desktop chats, a Node server and terminal panes, where buttons light up each data flow with numbered steps. Below it, bars show where the code lives, followed by the storage tables, agent identity rules, design rules and weak spots. Reads like an engineering design doc or a system map.">
+<meta name="claude:search" content="An interactive architecture explainer for a local agent manager: a system diagram of desktop chats, a Node server, terminal panes, GitHub and a separate home hub, where buttons light up each data flow with numbered steps. Below it come the roles, a code map, the stores, identity rules, the hub boundary, design rules and weak spots. Reads like an engineering design doc or a system map.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Libre+Franklin:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -112,207 +112,255 @@ footer{font-size:14px;color:var(--muted)}
 
 <header class="band" id="top" style="padding-bottom:14px">
 <div class="w">
-<p class="meta">agent_manager repository · main at 35a09af, advisory board removed · updated 14 Dec 2026</p>
+<p class="meta">agent_manager repository · main at e43d823, coordinator retired · updated 17 Dec 2026</p>
 <h1>Agent Manager architecture</h1>
-<p class="lead">One local Node process sits between your desktop chats and herdr. Every 5 seconds it reads every agent it can find, reconciles them into a SQLite registry that is the only record of workstreams, ideas and places, and streams a snapshot to the web page. Work flows one way: your chat asks the coordinator, the coordinator dispatches up to 6 workers per workstream, and the server reports back by typing notices into panes and queueing messages for your chats.</p>
-<nav class="scroll" aria-label="Sections"><a href="#flows-sec">Flows</a><a href="#code">Code</a><a href="#storage">Storage</a><a href="#identity">Identity</a><a href="#page">Page and skill</a><a href="#rules">Rules</a><a href="#weak">Weak spots</a></nav>
+<p class="lead">One local Node process on your laptop sits between your desktop chats and herdr. It watches every agent it can find and keeps a SQLite registry that is the only record of workstreams, ideas and places. There is no coordinator agent any more. Main routes work to the Idea chat that owns it, the Idea chat sends a verified request, and the server schedules a herdr worker, records the attempt and delivers the result back to that Idea. The same server reviews and merges the Idea's pull requests. A separate home hub is a relay for your phone and for moving one task, not part of this path.</p>
+<nav class="scroll" aria-label="Sections"><a href="#flows-sec">Flows</a><a href="#roles">Roles</a><a href="#code">Code</a><a href="#storage">Storage</a><a href="#identity">Identity</a><a href="#hub">Hub</a><a href="#rules">Rules</a><a href="#weak">Weak spots</a></nav>
 </div>
 </header>
 
 <section class="band" id="flows-sec" style="padding-top:0">
 <div class="w">
 <div id="flows" role="group" aria-label="Pick a flow">
-<button type="button" id="f-watch" data-f="watch" aria-pressed="true">Watch<span>page stays current</span></button>
-<button type="button" id="f-ask" data-f="ask" aria-pressed="false">Ask<span>chat → coordinator</span></button>
-<button type="button" id="f-dispatch" data-f="dispatch" aria-pressed="false">Dispatch<span>coordinator → worker</span></button>
-<button type="button" id="f-report" data-f="report" aria-pressed="false">Report<span>worker → coordinator</span></button>
-<button type="button" id="f-reply" data-f="reply" aria-pressed="false">Reply<span>coordinator → chat</span></button>
-<button type="button" id="f-alert" data-f="alert" aria-pressed="false">Alert<span>needs you</span></button>
-<button type="button" id="f-all" data-f="all" aria-pressed="false">All paths<span>every arrow</span></button>
+<button type="button" data-f="watch" aria-pressed="true">Watch<span>page stays current</span></button>
+<button type="button" data-f="route" aria-pressed="false">Route<span>Main → Idea</span></button>
+<button type="button" data-f="request" aria-pressed="false">Request<span>Idea → server</span></button>
+<button type="button" data-f="run" aria-pressed="false">Run<span>server → worker</span></button>
+<button type="button" data-f="result" aria-pressed="false">Result<span>worker → Idea</span></button>
+<button type="button" data-f="review" aria-pressed="false">Review<span>PR → merge</span></button>
+<button type="button" data-f="approve" aria-pressed="false">Approve<span>needs you</span></button>
+<button type="button" data-f="hub" aria-pressed="false">Hub<span>separate relay</span></button>
+<button type="button" data-f="all" aria-pressed="false">All paths<span>every arrow</span></button>
 </div>
 
 <figure>
 <div class="scroll">
-<svg id="dia" viewBox="0 0 1180 640" role="img" aria-label="System diagram. Left: desktop apps with Main and idea chats and their prompt hooks, plus the apps' data files and you. Center: the Agent Manager server with readers, refresh loop, registry, health watch, agent API, inbox, dispatch, usage and the page stream. Right: herdr panes for the coordinator, up to 6 workers. Arrows show watching, asking, dispatching, reporting, replying and alerting.">
+<svg id="dia" viewBox="0 0 1180 690" role="img" aria-label="System diagram. Left: desktop apps with the Main chat, enrolled Idea chats and prompt hooks, the apps' data files, and you. Center: the Agent Manager server on the laptop with readers, refresh loop, registry, request check, execution ledger, scheduler, result delivery, review writer, merge queue and the page stream. Right: herdr panes for workers and independent reviewers, GitHub, and a separate home hub for the phone. Arrows show watching, routing, requesting, running, results, review, approvals and the hub.">
 <defs>
 <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--line)"/></marker>
 <marker id="ahon" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--acc)"/></marker>
 </defs>
 
 <g class="ctr"><rect x="20" y="184" width="220" height="256" rx="14"/><text class="h" x="36" y="207">Desktop apps</text><text class="hs" x="36" y="224">Claude · Codex · Antigravity</text></g>
-<g class="ctr"><rect x="330" y="52" width="510" height="492" rx="16"/><text class="h" x="350" y="79">Agent Manager server</text><text class="hs" x="350" y="97">one Node 24 process · 127.0.0.1:7777</text></g>
-<g class="ctr"><rect x="930" y="52" width="230" height="492" rx="16"/><text class="h" x="950" y="79">herdr</text><text class="hs" x="950" y="97">panes · Unix socket</text></g>
+<g class="ctr"><rect x="330" y="52" width="510" height="492" rx="16"/><text class="h" x="350" y="79">Agent Manager server</text><text class="hs" x="350" y="97">laptop · one Node 24 process · 127.0.0.1:7777</text></g>
+<g class="ctr"><rect x="930" y="52" width="230" height="378" rx="16"/><text class="h" x="950" y="79">herdr</text><text class="hs" x="950" y="97">panes · Unix socket</text></g>
 
 <g class="node" data-f="watch"><rect class="b" x="20" y="110" width="220" height="54" rx="8"/><text class="t" x="130" y="133">App data files</text><text class="s" x="130" y="152">private formats, read-only</text></g>
-<g class="node" data-f="ask reply alert"><rect class="b" x="36" y="234" width="188" height="50" rx="8"/><text class="t" x="130" y="255">Main chat ★</text><text class="s" x="130" y="273">one per workstream</text></g>
-<g class="node" data-f="ask reply"><rect class="b" x="36" y="294" width="188" height="50" rx="8"/><text class="t" x="130" y="315">Idea threads</text><text class="s" x="130" y="333">one per idea</text></g>
-<g class="node" data-f="reply alert"><rect class="b" x="36" y="372" width="188" height="50" rx="8"/><text class="t" x="130" y="393">Prompt hooks</text><text class="s" x="130" y="411">inbox pickup</text></g>
-<g class="node" data-f="watch ask alert"><rect class="b" x="50" y="578" width="160" height="44" rx="22"/><text class="t" x="130" y="605">You</text></g>
+<g class="node" data-f="route approve"><rect class="b" x="36" y="234" width="188" height="50" rx="8"/><text class="t" x="130" y="255">Main chat ★</text><text class="s" x="130" y="273">routes, decides exceptions</text></g>
+<g class="node" data-f="route request result review approve"><rect class="b" x="36" y="294" width="188" height="50" rx="8"/><text class="t" x="130" y="315">Idea chats</text><text class="s" x="130" y="333">enrolled owners of work</text></g>
+<g class="node" data-f="route result"><rect class="b" x="36" y="372" width="188" height="50" rx="8"/><text class="t" x="130" y="393">Prompt hooks</text><text class="s" x="130" y="411">inbox pickup</text></g>
+<g class="node" data-f="watch route approve hub"><rect class="b" x="50" y="578" width="160" height="44" rx="22"/><text class="t" x="130" y="605">You</text></g>
 
 <g class="node" data-f="watch"><rect class="b" x="350" y="110" width="160" height="54" rx="8"/><text class="t" x="430" y="133">Readers</text><text class="s" x="430" y="152">server/sources/</text></g>
-<g class="node" data-f="watch"><rect class="b" x="350" y="200" width="160" height="54" rx="8"/><text class="t" x="430" y="223">Transcript index</text><text class="s" x="430" y="242">tails JSONL</text></g>
-<g class="node" data-f="reply alert"><rect class="b" x="350" y="290" width="160" height="54" rx="8"/><text class="t" x="430" y="313">Inbox + wake</text><text class="s" x="430" y="332">actions.ts</text></g>
+<g class="node" data-f="request review"><rect class="b" x="350" y="200" width="160" height="54" rx="8"/><text class="t" x="430" y="223">Request check</text><text class="s" x="430" y="242">proof of the native turn</text></g>
+<g class="node" data-f="result approve"><rect class="b" x="350" y="290" width="160" height="54" rx="8"/><text class="t" x="430" y="313">Result delivery</text><text class="s" x="430" y="332">owner only · batches</text></g>
 <g class="node dash" data-f=""><rect class="b" x="350" y="380" width="160" height="54" rx="8"/><text class="t" x="430" y="403">Feature modules</text><text class="s" x="430" y="422">search, peer mail, to-dos</text></g>
-<g class="node" data-f="watch alert"><rect class="b" x="350" y="470" width="160" height="54" rx="8"/><text class="t" x="430" y="493">SSE + page API</text><text class="s" x="430" y="512">/api/events</text></g>
-<g class="node" data-f="watch report"><rect class="b" x="660" y="110" width="160" height="54" rx="8"/><text class="t" x="740" y="133">Refresh loop</text><text class="s" x="740" y="152">main.ts · every 5 s</text></g>
-<g class="node" data-f="report alert"><rect class="b" x="660" y="200" width="160" height="54" rx="8"/><text class="t" x="740" y="223">Health watch</text><text class="s" x="740" y="242">health.ts</text></g>
-<g class="node" data-f="dispatch reply"><rect class="b" x="660" y="290" width="160" height="54" rx="8"/><text class="t" x="740" y="313">Agent API</text><text class="s" x="740" y="332">/api/act/*</text></g>
-<g class="node" data-f="dispatch"><rect class="b" x="660" y="380" width="160" height="54" rx="8"/><text class="t" x="740" y="403">Dispatch</text><text class="s" x="740" y="422">dispatch/ · cap 6</text></g>
-<g class="node" data-f="dispatch"><rect class="b" x="660" y="470" width="160" height="54" rx="8"/><text class="t" x="740" y="493">Usage + auth</text><text class="s" x="740" y="512">usage.ts</text></g>
-<g class="node db" data-f="watch reply alert"><path class="b" d="M530,210 a55,12 0 0 1 110,0 v214 a55,12 0 0 1 -110,0 z"/><path class="rim" d="M530,210 a55,12 0 0 0 110,0"/><text class="t" x="585" y="300">Registry</text><text class="s" x="585" y="320">SQLite</text><text class="s" x="585" y="338">23 tables</text></g>
-<g class="node" data-f="watch alert"><rect class="b" x="350" y="572" width="160" height="56" rx="8"/><text class="t" x="430" y="595">Web page</text><text class="s" x="430" y="614">React · React Flow</text></g>
+<g class="node" data-f="watch"><rect class="b" x="350" y="470" width="160" height="54" rx="8"/><text class="t" x="430" y="493">SSE + page API</text><text class="s" x="430" y="512">/api/events</text></g>
+<g class="node" data-f="watch approve"><rect class="b" x="660" y="110" width="160" height="54" rx="8"/><text class="t" x="740" y="133">Refresh loop</text><text class="s" x="740" y="152">main.ts · every 5 s</text></g>
+<g class="node db" data-f="request run result"><rect class="b" x="660" y="200" width="160" height="54" rx="8"/><text class="t" x="740" y="223">Execution ledger</text><text class="s" x="740" y="242">tasks · attempts · outbox</text></g>
+<g class="node" data-f="run"><rect class="b" x="660" y="290" width="160" height="54" rx="8"/><text class="t" x="740" y="313">Scheduler</text><text class="s" x="740" y="332">dispatch/ · usage · cap 6</text></g>
+<g class="node" data-f="review"><rect class="b" x="660" y="380" width="160" height="54" rx="8"/><text class="t" x="740" y="403">Review writer</text><text class="s" x="740" y="422">pr_review.py ledger</text></g>
+<g class="node" data-f="review approve"><rect class="b" x="660" y="470" width="160" height="54" rx="8"/><text class="t" x="740" y="493">Merge queue</text><text class="s" x="740" y="512">integration checks</text></g>
+<g class="node db" data-f="watch"><path class="b" d="M530,300 a55,12 0 0 1 110,0 v214 a55,12 0 0 1 -110,0 z"/><path class="rim" d="M530,300 a55,12 0 0 0 110,0"/><text class="t" x="585" y="390">Registry</text><text class="s" x="585" y="410">SQLite</text><text class="s" x="585" y="428">24 tables</text></g>
+<g class="node" data-f="watch"><rect class="b" x="350" y="572" width="160" height="56" rx="8"/><text class="t" x="430" y="595">Web page</text><text class="s" x="430" y="614">React · React Flow</text></g>
 
-<g class="node" data-f="ask dispatch report reply"><rect class="b" x="946" y="200" width="198" height="64" rx="8"/><text class="t" x="1045" y="227">Coordinator</text><text class="s" x="1045" y="247">1 per workstream</text></g>
-<g class="node" data-f="dispatch report"><rect class="b" x="946" y="340" width="198" height="110" rx="8"/><text class="t" x="1045" y="364">Workers</text><text class="s" x="1045" y="383">up to 6 per workstream</text><rect class="cell" x="965" y="396" width="48" height="18" rx="3"/><rect class="cell" x="1021" y="396" width="48" height="18" rx="3"/><rect class="cell" x="1077" y="396" width="48" height="18" rx="3"/><rect class="cell" x="965" y="420" width="48" height="18" rx="3"/><rect class="cell" x="1021" y="420" width="48" height="18" rx="3"/><rect class="cell" x="1077" y="420" width="48" height="18" rx="3"/></g>
+<g class="node" data-f="run result approve"><rect class="b" x="946" y="140" width="198" height="150" rx="8"/><text class="t" x="1045" y="166">Workers</text><text class="s" x="1045" y="185">up to 6 per workstream</text><text class="s" x="1045" y="203">Claude or Antigravity</text><rect class="cell" x="965" y="220" width="48" height="18" rx="3"/><rect class="cell" x="1021" y="220" width="48" height="18" rx="3"/><rect class="cell" x="1077" y="220" width="48" height="18" rx="3"/><rect class="cell" x="965" y="246" width="48" height="18" rx="3"/><rect class="cell" x="1021" y="246" width="48" height="18" rx="3"/><rect class="cell" x="1077" y="246" width="48" height="18" rx="3"/></g>
+<g class="node" data-f="review"><rect class="b" x="946" y="330" width="198" height="70" rx="8"/><text class="t" x="1045" y="358">Reviewers</text><text class="s" x="1045" y="378">independent, same pool</text></g>
+<g class="node" data-f="review"><rect class="b" x="946" y="466" width="198" height="62" rx="8"/><text class="t" x="1045" y="492">GitHub</text><text class="s" x="1045" y="512">PRs · comments · merge</text></g>
+<g class="node dash" data-f="hub"><rect class="b" x="930" y="560" width="230" height="66" rx="8"/><text class="t" x="1045" y="585">Home hub</text><text class="s" x="1045" y="605">separate install · phone · relay</text></g>
 
-<g class="edge" data-f="watch"><path id="p1" d="M240,137 H349"/><text class="el" x="295" y="129">reads files</text></g>
-<g class="edge" data-f="watch"><path id="p2" d="M240,152 H300 V227 H349"/></g>
-<g class="edge" data-f="watch report"><path id="p3" d="M930,137 H821"/><text class="el" x="875" y="113">agent.list</text><text class="el" x="875" y="128">+ events</text></g>
-<g class="edge" data-f="watch"><path id="p4" d="M510,137 H659"/><text class="el" x="585" y="129">views</text></g>
-<g class="edge" data-f="watch"><path id="p5" d="M680,164 V182 H600 V199"/><text class="el" x="640" y="177">reconcile</text></g>
-<g class="edge" data-f="report"><path id="p6" d="M760,164 V199"/><text class="el st" x="768" y="186">compare</text></g>
-<g class="edge" data-f="report"><path id="p7" d="M820,227 H945"/><text class="el" x="883" y="219">status notice</text></g>
-<g class="edge" data-f="dispatch reply"><path id="p8" d="M1000,264 V317 H821"/><text class="el" x="875" y="309">skill calls</text></g>
-<g class="edge" data-f="dispatch"><path id="p9" d="M740,344 V379"/><text class="el st" x="748" y="366">op: dispatch</text></g>
-<g class="edge" data-f="dispatch"><path id="p10" d="M820,407 H945"/><text class="el" x="883" y="399">types brief</text></g>
-<g class="edge" data-f="reply"><path id="p11" d="M660,317 H641"/></g>
-<g class="edge" data-f="reply alert"><path id="p12" d="M530,317 H511"/></g>
-<g class="edge" data-f="reply alert"><path id="p13" d="M350,312 H225"/><text class="el" x="287" y="304">wake notice</text></g>
-<g class="edge" data-f="reply alert"><path id="p14" d="M350,332 H290 V397 H225"/><text class="el" x="257" y="389">pickup</text></g>
-<g class="edge" data-f="alert"><path id="p15" d="M660,227 H641"/></g>
-<g class="edge" data-f="watch alert"><path id="p16" d="M560,435 V497 H511"/><text class="el st" x="568" y="470">snapshot</text></g>
-<g class="edge" data-f="watch alert"><path id="p17" d="M430,524 V571"/><text class="el st" x="438" y="560">live updates</text></g>
-<g class="edge" data-f="dispatch"><path id="p18" d="M740,470 V435"/><text class="el st" x="748" y="456">headroom</text></g>
-<g class="edge" data-f="watch alert"><path id="p19" d="M210,600 H349"/><text class="el" x="280" y="592">watch · act</text></g>
-<g class="edge" data-f="ask"><path id="p20" d="M130,578 V441"/><text class="el st" x="138" y="512">chat</text></g>
-<g class="edge" data-f="ask"><path id="p21" d="M36,259 H10 V30 H1120 V199"/><text class="el" x="590" y="22">herdr agent prompt &lt;pane&gt; --wait · straight to the pane, not through the server</text></g>
-<g class="edge" data-f="ask"><path id="p22" class="nm" d="M36,319 H10 V259"/></g>
+<g class="edge" data-f="watch"><path id="e1" d="M240,137 H349"/><text class="el" x="295" y="129">reads files</text></g>
+<g class="edge" data-f="watch approve"><path id="e2" d="M930,137 H821"/><text class="el" x="875" y="113">agent.list</text><text class="el" x="875" y="128">+ events</text></g>
+<g class="edge" data-f="watch"><path id="e3" d="M510,137 H659"/><text class="el" x="585" y="129">views</text></g>
+<g class="edge" data-f="watch"><path id="e4" d="M670,164 V180 H585 V287"/><text class="el" x="627" y="176">reconcile</text></g>
+<g class="edge" data-f="watch"><path id="e5" d="M530,497 H511"/></g>
+<g class="edge" data-f="watch"><path id="e6" d="M430,524 V571"/><text class="el st" x="438" y="560">snapshot</text></g>
+<g class="edge" data-f="watch"><path id="e7" d="M210,600 H349"/><text class="el" x="280" y="592">watch · act</text></g>
+<g class="edge" data-f="route approve"><path id="e8" d="M130,578 V441"/><text class="el st" x="138" y="512">chat</text></g>
+<g class="edge" data-f="route"><path id="e9" d="M36,259 H18 V319 H35"/><text class="el" x="16" y="250">brief</text></g>
+<g class="edge" data-f="request review"><path id="e10" d="M224,306 H290 V227 H349"/><text class="el" x="290" y="196">idea_request.py</text></g>
+<g class="edge" data-f="request"><path id="e11" d="M510,227 H659"/><text class="el" x="585" y="219">verified task</text></g>
+<g class="edge" data-f="run"><path id="e12" d="M740,254 V289"/><text class="el st" x="748" y="276">attempt</text></g>
+<g class="edge" data-f="run"><path id="e13" d="M820,317 H880 V265 H945"/><text class="el" x="880" y="336">types brief</text></g>
+<g class="edge" data-f="result"><path id="e14" d="M945,240 H900 V227 H821"/><text class="el" x="870" y="219">final reply</text></g>
+<g class="edge" data-f="result"><path id="e15" d="M660,245 H520 V317 H511"/><text class="el" x="560" y="272">outbox</text></g>
+<g class="edge" data-f="result"><path id="e16" d="M350,326 H225"/><text class="el" x="287" y="344">result · wake</text></g>
+<g class="edge" data-f="result"><path id="e17" d="M350,338 H300 V397 H225"/><text class="el" x="262" y="389">pickup</text></g>
+<g class="edge" data-f="approve"><path id="e18" d="M350,300 H262 V259 H225"/><text class="el" x="300" y="290">alert</text></g>
+<g class="edge" data-f="review"><path id="e19" d="M36,336 H8 V668 H1045 V529"/><text class="el" x="640" y="682">draft PR · pr_review.py open · review-plan picks depth and tier</text></g>
+<g class="edge" data-f="review"><path id="e20" d="M946,480 H885 V410 H821"/><text class="el" x="885" y="462">ready head</text></g>
+<g class="edge" data-f="review"><path id="e21" d="M820,392 H945"/><text class="el" x="883" y="384">reviewer</text></g>
+<g class="edge" data-f="review"><path id="e22" d="M740,434 V469"/><text class="el st" x="748" y="456">clean</text></g>
+<g class="edge" data-f="review"><path id="e23" d="M820,512 H945"/><text class="el" x="883" y="530">merge head</text></g>
+<g class="edge" data-f="hub"><path id="e24" d="M130,622 V648 H1045 V627"/><text class="el" x="640" y="642">phone over Tailscale · relay one task</text></g>
 </svg>
 </div>
-<figcaption>Pick a flow to light its path. Arrows point the way data moves. <span class="hint">Scroll sideways to see the herdr side.</span></figcaption>
+<figcaption>Pick a flow to light its path. Arrows point the way data moves. Names are roles, not real machines or accounts. <span class="hint">Scroll sideways to see the herdr side.</span></figcaption>
 </figure>
 
 <div class="steps">
 <section class="flow" id="s-watch">
 <div><h3>Watch: how the page stays current</h3><p class="sum">Readers poll, the registry reconciles, and the page gets a new snapshot when anything changes.</p></div>
 <ol>
-<li><b>Trigger.</b> <code>refresh()</code> in server/main.ts runs every 5 s, and 250 ms after any herdr change event.</li>
-<li><b>Read.</b> <code>collect()</code> in server/snapshot.ts runs one reader per source: herdr <code>agent.list</code>, Claude app session files, Codex <code>state_5.sqlite</code>, Antigravity summary databases and Claude subagent folders. A reader that throws becomes a failed health chip; the others still show.</li>
+<li><b>Trigger.</b> <code>refresh()</code> in server/main.ts runs every 5 s, and 250 ms after a herdr change event.</li>
+<li><b>Read.</b> <code>collect()</code> in server/snapshot.ts runs one reader per source: herdr <code>agent.list</code>, Claude app sessions, Codex threads, Antigravity summary databases and Claude subagent folders. A reader that throws becomes a failed health chip; the others still show.</li>
 <li><b>Reconcile.</b> <code>registry.reconcile()</code> gives each agent a stable manager ID, matched by session ID first, else by live pane and kind. Unseen herdr agents are marked ended only when herdr was read successfully.</li>
-<li><b>Assemble.</b> Tasks, ideas, findings, inbox counts, to-dos and triage are joined into one <code>Snapshot</code>. Separately, the transcript indexer tails Claude and Codex JSONL every 4 s into transcripts.db for search and triage.</li>
-<li><b>Push.</b> If anything except the timestamp changed, the snapshot goes to every open <code>/api/events</code> stream and the page re-renders. server/snapshotWire.ts sends a slimmer copy: read sessions that no agent links to are left out of triage, and the "All sessions" list fetches them with <code>GET /api/triage</code> only while it is open. The page opts in with <code>triageDelta=1</code>, so triage is skipped when its revision did not change. The server keeps the full snapshot in memory.</li>
+<li><b>Push.</b> Tasks, ideas, findings, worker routing and inbox counts join one snapshot. server/snapshotWire.ts sends a slimmer copy to every open <code>/api/events</code> stream, and only when its content changed.</li>
 </ol>
 </section>
-<section class="flow" id="s-ask" hidden>
-<div><h3>Ask: your chat hands work to the coordinator</h3><p class="sum">Chats talk to the coordinator straight through herdr. The server is not in this path.</p></div>
+<section class="flow" id="s-route" hidden>
+<div><h3>Route: Main hands work to the Idea that owns it</h3><p class="sum">Main never starts workers. It finds the responsible Idea and sends that chat one brief.</p></div>
 <ol>
-<li><b>You ask.</b> You give Main or an idea thread work that needs agents.</li>
-<li><b>Prompt the pane.</b> The chat runs <code>herdr agent prompt &lt;pane&gt; --wait</code> into the coordinator's pane, then <code>herdr agent read</code> for the reply. herdr keeps no message history, so this hop is not logged.</li>
-<li><b>Logged route.</b> <code>POST /api/act/send</code> from the chat, or "Start work on this" on the idea map, goes through the server instead. The server checks that herdr still lists the same agent kind in that pane, types the text once and logs it.</li>
-<li><b>Rule.</b> Desktop threads never start, prompt, wait on or close workers. Only the coordinator does.</li>
+<li><b>You ask.</b> You give Main work for the workstream.</li>
+<li><b>Find the owner.</b> Main reads <code>workerRouting.eligibleIdeas</code> from <code>whoami</code>: each enrolled Idea with its agent, Desktop thread and generation. It checks recent turns of plausible chats before it names an owner.</li>
+<li><b>Send once.</b> Main sends the brief to that Idea chat through <code>POST /api/act/send</code>. The message waits in the inbox, and a prompt hook adds it to the Idea's next turn. A queued message proves storage only, not pickup.</li>
+<li><b>No owner.</b> If no eligible Idea exists, Main tells you and leaves the work unassigned. It never uses another workstream's enrollment.</li>
 </ol>
 </section>
-<section class="flow" id="s-dispatch" hidden>
-<div><h3>Dispatch: the coordinator starts a worker</h3><p class="sum">One call decides reuse, restart, new pane or queue, and picks the provider with the most plan headroom.</p></div>
+<section class="flow" id="s-request" hidden>
+<div><h3>Request: the Idea chat asks the server for a worker</h3><p class="sum">Only an explicitly enrolled Desktop chat can request workers, and the server checks that the request came from its own completed turn.</p></div>
 <ol>
-<li><b>Request.</b> The coordinator calls <code>op:"dispatch"</code> with a brief, an idea and a label. The tier is <code>light</code> unless it asks for <code>heavy</code> with a reason.</li>
-<li><b>Decide.</b> <code>decideDispatch()</code> in server/dispatch/decide.ts returns one of: <i>reuse-chat</i> (same worker, idle under 15 min), <i>fresh-session</i> (restart in the same pane with a handoff block), <i>new-slot</i> (a new pane) or <i>queue</i>.</li>
-<li><b>Pick a provider.</b> Claude, Codex or Antigravity, by plan headroom from usage.ts, scored in shared/usageScore.ts. Under 10% left on any live window is a hard floor. A heavy request runs on the light tier when headroom is under 30%.</li>
-<li><b>Place.</b> At most 6 workers per workstream; more requests queue first in, first out. Panes in the <code>workers</code> tab fill a grid 1×1 → 1×2 → 2×2 → 2×3, and bare shells left by stopped workers are reused.</li>
-<li><b>Check before reuse.</b> server/workerReadiness.ts accepts an idle pane only when herdr reports it idle and ready, its input box has no unsent draft, and no background work would stop on exit. If no idle worker passes, dispatch defers and says why instead of opening a pane. The coordinator can cancel a queued request with <code>op:"dispatch-cancel"</code>.</li>
-<li><b>Start.</b> The server starts or reuses the pane through herdr with the model for that tier from config/worker-defaults.json, then types the brief.</li>
+<li><b>Enrollment.</b> An operator pins selected user-linked Desktop chats (Codex, Claude Code or Antigravity) as owners of their Ideas. A dashboard link alone gives no worker rights. CLI sessions, child chats, workers and Main cannot enroll.</li>
+<li><b>Command.</b> The Idea runs <code>idea_request.py</code> with one compact JSON operation: <code>dispatch</code>, <code>status</code>, <code>cancel</code> (queued only) or <code>review-plan</code>. Each request carries a key that is unique within the Idea.</li>
+<li><b>Proof.</b> The helper prints a marker, and the server confirms it from the provider's own records of that completed command: the exact argv for Codex, the Desktop process and Bash result for Claude, a challenge confirmed by the <code>run_command</code> hook for Antigravity. Anything ambiguous fails closed.</li>
+<li><b>Record.</b> The verified request becomes a task in the execution ledger, deduplicated by workstream and key. The same key returns the same receipt, so a retry never starts a second worker.</li>
 </ol>
 </section>
-<section class="flow" id="s-report" hidden>
-<div><h3>Report: a worker finishes and the coordinator hears</h3><p class="sum">Workers never report. The server watches their panes and tells the coordinator.</p></div>
-<div>
+<section class="flow" id="s-run" hidden>
+<div><h3>Run: the server starts a worker</h3><p class="sum">The ledger owns every start. The scheduler picks a provider and a pane, and never opens a pane while a safe idle worker exists.</p></div>
 <ol>
-<li><b>Watch.</b> Every refresh carries each pane's herdr state: idle, working, blocked, done or unknown.</li>
-<li><b>Detect.</b> <code>workerChanges()</code> in server/health.ts compares each placed worker with the last refresh. A turn has ended when a worker settles for 4 s after working, gets blocked, stops or its pane closes.</li>
-<li><b>Batch.</b> Turn ends are batched per workstream for 30 s. Blocked and stopped workers go at once and flush the batch.</li>
-<li><b>Notify.</b> The server types <code>[Agent Manager] worker status:</code> into the coordinator's pane, with the worker's final reply cut from the last 40 lines of its pane.</li>
-<li><b>Pull.</b> At any time the coordinator can call <code>op:"health"</code> for workers, threads, problems and a resume command for each stopped worker.</li>
-</ol>
-<p class="why">Why push: Antigravity's terminal sandbox once denied every outbound connection, so workers' own reports never arrived (server/health.ts header).</p>
-</div>
-</section>
-<section class="flow" id="s-reply" hidden>
-<div><h3>Reply: the coordinator answers your desktop chat</h3><p class="sum">Desktop apps cannot be typed into from outside, so messages wait in an inbox and a hook delivers them.</p></div>
-<ol>
-<li><b>Queue.</b> The coordinator calls <code>POST /api/act/send</code>. The message is stored in the registry with outcome <code>queued</code> (HTTP 202).</li>
-<li><b>Wake.</b> A notice that carries only the message number goes out: <code>codex queue</code> for Codex, the live session socket for Claude Code. If an earlier wake to that chat is under 10 min old and still unread, no new wake is sent. Antigravity gets no wake; it reads the inbox at its next model call.</li>
-<li><b>Direct (Codex).</b> A Codex chat loaded by the local app-server can get the full text at once (<code>turn/start</code> when idle, <code>turn/steer</code> when working). If that server cannot accept it, the inbox route is used.</li>
-<li><b>Pick up.</b> The prompt hook fetches the inbox and adds the messages to the turn: <code>UserPromptSubmit</code> for Claude Code and Codex, <code>PostToolUse</code> mid-turn for Codex, <code>PreInvocation</code> for Antigravity. Fetching marks them read.</li>
-<li><b>Fail open.</b> Hooks time out after 2 s. On any error they add nothing and the prompt goes on.</li>
+<li><b>Attempt.</b> Each start is an attempt in the ledger: queued, started, running, unknown or abandoned. An uncertain start is reconciled, never blindly repeated.</li>
+<li><b>Provider.</b> Workers default to Claude or Antigravity. The choice follows usage pace: providers under 10% left on any live window rank last, and expiring surplus ranks first. A heavy tier needs a reason and runs light when headroom is low. Background Codex workers are an opt-in setting.</li>
+<li><b>Place.</b> At most 6 workers per workstream; more requests queue. server/workerReadiness.ts accepts an idle pane only when herdr reports it ready, with no unsent draft or background work.</li>
+<li><b>Start.</b> The server starts or reuses the pane through herdr with the model for that tier from config/worker-defaults.json, then types the brief. Follow-ups name the previous attempt in <code>followUp</code>.</li>
 </ol>
 </section>
-<section class="flow" id="s-alert" hidden>
-<div><h3>Alert: something needs you</h3><p class="sum">Anything only you can do goes to your Main chat and to the top of the page.</p></div>
+<section class="flow" id="s-result" hidden>
+<div><h3>Result: the worker's answer goes to its owner</h3><p class="sum">Workers do not send messages. The server reads each final reply and delivers it to the Idea that asked, once.</p></div>
 <ol>
-<li><b>Approvals.</b> When a worker or the coordinator is blocked at a permission prompt, the server queues an alert to the workstream's Main chat and wakes it. The coordinator is told not to answer it.</li>
-<li><b>Banner.</b> The page shows the alert at the top with <b>Go to pane</b> (web/src/Alerts.tsx).</li>
-<li><b>Stopped coordinator.</b> The server resumes it once in its pane. If that fails or it stops again, Main gets an alert.</li>
-<li><b>Sign-in.</b> A provider sign-in failure alerts Main once per provider and episode. No new workers start on that provider until you sign in.</li>
-<li><b>Map changes.</b> New ideas, "done" and "dropped" proposed by the coordinator wait on the idea map for your Accept or Reject.</li>
+<li><b>Finish.</b> A worker ends its turn with a short final reply: changes, checks, unfinished work and questions last.</li>
+<li><b>Capture.</b> server/health.ts sees the turn end (settled for 4 s, blocked, stopped or closed). A parser per provider cuts the final reply from the pane.</li>
+<li><b>Record.</b> The first result of an attempt is final. It is written in the same transaction as one outbox receipt, so a crash cannot lose or duplicate it.</li>
+<li><b>Deliver.</b> server/ideaDelivery.ts sends it only to the pinned owning Idea, through the inbox and a wake notice. The request chose how: each result alone (the default), <code>record-only</code> for quiet success, or one summary for a batch. Failures always reach the Idea. An uncertain send is reconciled, never retried blindly.</li>
+<li><b>Decisions.</b> If a worker waits on a structured choice, the Idea can answer one listed option with <code>answer</code> and the returned fingerprint. Permission prompts are never answered this way; they stay with you.</li>
+</ol>
+</section>
+<section class="flow" id="s-review" hidden>
+<div><h3>Review: an Idea's pull request is reviewed and merged</h3><p class="sum">The Idea chooses how much review a PR gets. The server runs an independent reviewer, checks the merge and writes it. Main stays idle.</p></div>
+<ol>
+<li><b>Open.</b> The Idea opens a draft PR with <code>pr_review.py open --idea ID</code>, which records the agent opener and the originating Idea.</li>
+<li><b>Choose effort.</b> The Idea sends <code>review-plan</code> with the exact head: depth <code>light</code> or <code>full</code>, and tier <code>light</code> or <code>heavy</code>. The first accepted choice is fixed for that PR. Low provider headroom can still reduce model effort. Without a plan, file-based defaults apply, including full review for protected changes.</li>
+<li><b>Review.</b> When the PR is marked ready, the review writer (a Python ledger under one lock) claims that head and starts a fresh independent reviewer from the same worker pool, on Claude or Antigravity. The verdict is published as a PR comment. Each new head needs its own verdict.</li>
+<li><b>Fix.</b> Actionable findings go back to the originating Idea. The Idea can ask for one more opinion with <code>dispute</code>; a clean second opinion goes to Main and never cancels the first.</li>
+<li><b>Integrate.</b> After a clean review, the merge queue tests GitHub's merge commit in a sandbox: typecheck, build, Vitest, the Python suites and a startup check. A failure goes back to the Idea.</li>
+<li><b>Merge.</b> The server rechecks head, base, holds and pauses, records its intent, then merges the exact head. It never deploys. Main can pause or resume reviews.</li>
+</ol>
+</section>
+<section class="flow" id="s-approve" hidden>
+<div><h3>Approve: what only you can decide</h3><p class="sum">The server never turns a message, a worker's text or a relay into your approval.</p></div>
+<ol>
+<li><b>Permission prompts.</b> When a worker is blocked at a permission prompt, the server alerts Main and the page shows a banner with <b>Go to pane</b>. Only you answer it.</li>
+<li><b>Protected merges.</b> A PR that changes existing tests, API surfaces or migrations, or has an uncertain diff, gets a <code>pr-merge</code> message in its Idea chat with a random code. You type the exact approve or decline line in that chat. A forwarded message, tool output or Main approval does not count, and a new head needs a new decision.</li>
+<li><b>Map changes.</b> Findings show at once. New ideas, "done" and "dropped" proposed by Idea chats wait on the map for your Accept or Reject.</li>
+<li><b>Exceptions.</b> Disputes, holds, sign-in failures and project-wide deployment decisions go to Main as notices. A notice asks for judgment; it grants nothing.</li>
+</ol>
+</section>
+<section class="flow" id="s-hub" hidden>
+<div><h3>Hub: a separate relay, not the dispatcher</h3><p class="sum">The hub is a second, small install on an always-on home Mac. The laptop server stays the default place where workers run.</p></div>
+<ol>
+<li><b>Separate install.</b> The hub runs from a packaged release under its own macOS account, with its own token and registry. The laptop's token, registry and chat folders are never copied.</li>
+<li><b>Phone.</b> Private listeners on the tailnet serve a phone page with its own revocable sign-in. Devices send only action names and request IDs; the hub decides targets and arguments.</li>
+<li><b>Relay one task.</b> The <code>relay</code> skill moves one task you ask to continue to a fresh Codex thread on the hub, with a checkpoint, a private snapshot and an ownership generation. Closing the lid alone moves nothing.</li>
+<li><b>Not in this diagram's loop.</b> Worker requests, the execution ledger, review and merge all run on the laptop server. Hub dispatch is opt-in and machine-scoped. See docs/hub-plan.md for its phases.</li>
 </ol>
 </section>
 <section class="flow" id="s-all" hidden>
 <div><h3>All paths</h3><p class="sum">Every arrow at once.</p></div>
-<p>Pick a flow above to follow one path step by step. The dashed box stands for the modules that sit beside these paths: transcript search and triage, peer mail between ideas, to-dos and the opt-in features. The code map below sizes each of them.</p>
+<p>Pick a flow above to follow one path step by step. The dashed box in the server stands for modules beside these paths: transcript search and triage, peer mail between ideas, to-dos and the opt-in features. The code map below sizes each of them.</p>
 </section>
 </div>
 </div>
 </section>
 
-<section class="band alt" id="code">
+<section class="band alt" id="roles">
 <div class="w">
-<h2>Most of the server is feature work around a small core</h2>
-<p>The five subsystems on the diagram hold 16,664 of 30,051 server lines. Transcripts, peer mail, to-dos and opt-in features hold the rest. The advisory board (5,388 lines) was removed on 14 Dec. Tests are larger than the server itself.</p>
+<h2>Main routes, Ideas own the work, the server does the plumbing</h2>
+<p>The coordinator agent was retired in PR #274. Its jobs moved to code that cannot misread an instruction, and to the two chats you already talk to.</p>
+<div class="cols">
+<div><h3>Main ★</h3><ul class="dot">
+<li>Your view of the whole workstream: plans, questions and results.</li>
+<li>Finds the Idea that owns a request and sends it one brief.</li>
+<li>Handles exceptions: disputes, holds, sign-in problems and deployment decisions.</li>
+<li>Never submits worker requests and stays asleep for ordinary merges.</li>
+</ul></div>
+<div><h3>Idea chat</h3><ul class="dot">
+<li>Owns one idea: discusses it with you and does its work.</li>
+<li>When enrolled, requests its own workers and receives their results.</li>
+<li>Chooses review depth and tier for its own PRs, and fixes findings.</li>
+<li>Proposes findings and map changes; you accept or reject them.</li>
+</ul></div>
+<div><h3>Server</h3><ul class="dot">
+<li>Verifies each request against the chat's own completed turn.</li>
+<li>Owns starts, attempts and results in a durable ledger.</li>
+<li>Picks providers, panes and models; delivers each result once.</li>
+<li>Runs independent review, integration checks and the merge write.</li>
+</ul></div>
+<div><h3>Worker</h3><ul class="dot">
+<li>A herdr pane with one brief.</li>
+<li>Ends its turn with a short final reply; the server forwards it.</li>
+<li>Never starts agents, edits the map or messages chats.</li>
+</ul></div>
+</div>
+</div>
+</section>
+
+<section class="band" id="code">
+<div class="w">
+<h2>The core grew around dispatch, delivery and review</h2>
+<p>The seven core subsystems hold 26,788 of 47,328 lines, counting the server and the Python review helpers. The hub and relay work is the largest feature group. Tests are still larger than the code they test.</p>
 <div class="figs">
-<div><span class="big">45%</span><p>of server lines are feature modules beside the core paths</p></div>
-<div><span class="big">1.5×</span><p>test lines per server line (45,926 to 30,051)</p></div>
-<div><span class="big">418</span><p>commits between 28 Nov and 14 Dec 2026</p></div>
+<div><span class="big">57%</span><p>of server and review lines are on the core paths</p></div>
+<div><span class="big">1.6×</span><p>test lines per server line (71,912 to 44,407)</p></div>
+<div><span class="big">865</span><p>commits between 28 Nov and 17 Dec 2026</p></div>
 </div>
 <div class="cols split">
 <div>
 <p class="kick">Repository, lines of code</p>
 <div class="bars">
-<div class="row"><span>Tests<small>189 files</small></span><div class="tr"><i style="width:100%"></i></div><span class="n">45,926</span></div>
-<div class="row"><span>Server<small>71 files</small></span><div class="tr"><i style="width:65.4%"></i></div><span class="n">30,051</span></div>
-<div class="row"><span>Web page<small>33 files</small></span><div class="tr"><i style="width:28.5%"></i></div><span class="n">13,107</span></div>
-<div class="row"><span>Shared<small>17 files</small></span><div class="tr"><i style="width:11.7%"></i></div><span class="n">5,365</span></div>
-<div class="row"><span>Scripts<small>8 files</small></span><div class="tr"><i style="width:6%"></i></div><span class="n">2,762</span></div>
-<div class="row"><span>Plugin code<small>2 files</small></span><div class="tr"><i style="width:1.8%"></i></div><span class="n">810</span></div>
+<div class="row"><span>Tests<small>381 files</small></span><div class="tr"><i style="width:100%"></i></div><span class="n">71,912</span></div>
+<div class="row"><span>Server<small>154 files</small></span><div class="tr"><i style="width:61.8%"></i></div><span class="n">44,407</span></div>
+<div class="row"><span>Web page<small>36 files</small></span><div class="tr"><i style="width:18.2%"></i></div><span class="n">13,083</span></div>
+<div class="row"><span>Shared<small>21 files</small></span><div class="tr"><i style="width:7.3%"></i></div><span class="n">5,244</span></div>
+<div class="row"><span>Scripts<small>28 files</small></span><div class="tr"><i style="width:6.7%"></i></div><span class="n">4,808</span></div>
+<div class="row"><span>Plugin code<small>10 files</small></span><div class="tr"><i style="width:4.4%"></i></div><span class="n">3,173</span></div>
 </div>
-<p class="note" style="margin-top:14px">Markdown is not counted. 30% of the web page (3,960 lines) is fixture mode: an in-memory backend so browser tests make no live requests.</p>
+<p class="note" style="margin-top:14px">Markdown and JSON are not counted. Plugin code is mostly the Python review ledger and request helper.</p>
 </div>
 <div>
-<p class="kick">Server by subsystem: core paths in teal, feature modules in red</p>
+<p class="kick">Server and review helpers by subsystem: core in teal, features in red</p>
 <div id="groups"></div>
 </div>
 </div>
 </div>
 </section>
 
-<section class="band" id="storage">
+<section class="band alt" id="storage">
 <div class="w">
-<h2>The registry is the only record of places, ideas and messages</h2>
-<p>herdr and the apps store no roles, workstreams, ideas or messages, so <code>~/.config/agent-manager/registry.db</code> holds them, in 23 active tables (existing databases keep legacy advisory board tables untouched). Each feature store adds its own tables with additive migrations. transcripts.db is a disposable cache: if it is missing or corrupt, the server recreates it without touching registry.db.</p>
+<h2>Four stores, one writer per profile</h2>
+<p>A single desktop service owns a local profile: its token, registry, execution ledger and review writer. Another process on another port cannot take it over. The registry remains the only record of places, ideas and messages.</p>
 <div class="cols">
-<div><h3>Agents</h3><p class="tb"><code>agents</code><code>status_events</code><code>parent_changes</code></p><p class="note">Status history is kept 30 days. parent_changes is legacy and no longer written.</p></div>
-<div><h3>Workstreams and ideas</h3><p class="tb"><code>workstreams</code><code>workstream_threads</code><code>ideas</code><code>idea_findings</code><code>agent_ideas</code><code>agent_tasks</code><code>idea_links</code></p><p class="note">The idea tree lives in <code>ideas.parent_id</code>; collab links never change it.</p></div>
-<div><h3>Messages</h3><p class="tb"><code>messages</code><code>router_sends</code><code>peer_exchanges</code><code>peer_edge_cursors</code><code>peer_wake_chains</code></p><p class="note">Every send has an outcome: submitted, queued or error. Peer wakes stop after 6 in a chain until you continue.</p></div>
-<div><h3>Workers</h3><p class="tb"><code>dispatch_workers</code><code>dispatch_profiles</code></p></div>
-<div><h3>Other stores</h3><p class="tb"><code>todos</code><code>workspace_undo</code><code>human_read_cursors</code><code>notification_deliveries</code><code>phone_credentials</code><code>experiment_log_sources</code></p><p class="note">Phone tokens are stored only as SHA-256 hashes.</p></div>
-<div><h3>transcripts.db (cache)</h3><p class="tb"><code>transcript_files</code><code>transcript_sessions</code><code>transcript_assistant_events</code><code>transcript_messages</code><code>transcript_messages_fts</code></p><p class="note">Mode 0600. Past 200 MiB (the default) the oldest text is evicted. The last table is an FTS5 search index.</p></div>
+<div><h3>registry.db</h3><p class="tb"><code>agents</code><code>workstreams</code><code>ideas</code><code>idea_findings</code><code>agent_ideas</code><code>messages</code><code>dispatch_workers</code></p><p class="note">24 tables, including status history, peer mail, to-dos, notification deliveries and phone sign-ins (stored as SHA-256 hashes). Existing files keep legacy advisory board and seat tables untouched.</p></div>
+<div><h3>Execution ledger</h3><p class="tb"><code>tasks</code><code>attempts</code><code>results</code><code>outbox</code><code>delivery_claims</code><code>assignments</code></p><p class="note">writer/local-&lt;instance&gt;.db. A result and its outbox receipt commit together. Only a new committed claim permits a send.</p></div>
+<div><h3>Review ledger</h3><p class="tb"><code>openers</code><code>review_plans</code><code>reviews</code><code>round_holds</code><code>pr_pauses</code><code>server_merges</code></p><p class="note">reviews/pr-review.db under a file lock. Intent is committed before any GitHub write, so a restart never repeats an uncertain call.</p></div>
+<div><h3>transcripts.db (cache)</h3><p class="tb"><code>transcript_files</code><code>transcript_sessions</code><code>transcript_messages</code><code>transcript_messages_fts</code></p><p class="note">Disposable. If it is missing or corrupt, the server recreates it without touching the other stores.</p></div>
 </div>
 </div>
 </section>
 
-<section class="band alt" id="identity">
+<section class="band" id="identity">
 <div class="w">
-<h2>An agent is its registry row, not its pane</h2>
-<p>Each agent names itself from one environment variable. The server turns that into a stable manager ID, tracks herdr agents by their own session ID, and derives each agent's place from the idea map.</p>
+<h2>An agent is its registry row; an owner is a pinned chat</h2>
+<p>Each agent names itself from one environment variable, and the server turns that into a stable manager ID. Worker rights need more: an enrollment pin on an exact Desktop chat and generation.</p>
 <div class="cols split">
 <div>
 <table class="stack">
@@ -324,87 +372,81 @@ footer{font-size:14px;color:var(--muted)}
 <tr><td>Antigravity app</td><td><code>agy-app:$ANTIGRAVITY_CONVERSATION_ID</code></td></tr>
 </tbody>
 </table>
-<p class="why">Codex never uses <code>$HERDR_PANE_ID</code>: Codex agents in herdr share one daemon that keeps the first pane's environment. server/codexThreads.ts maps a thread to its pane by title and refuses when none or several match.</p>
+<p class="why">A name is not authority. A request is accepted only when the server matches it to the pinned owner's own completed command, and a new chat generation needs a new pin.</p>
 </div>
 <div>
 <p class="kick">Places, from shared/places.ts</p>
 <ul class="pl">
 <li><b>Main ★</b> the workstream's root chat; you attach it</li>
-<li><b>Idea thread</b> a desktop chat you link to one idea</li>
-<li><b>Coordinator</b> one herdr agent stored on the workstream</li>
-<li><b>Worker</b> a herdr agent the coordinator dispatched or assigned to an idea</li>
+<li><b>Idea</b> a desktop chat you link to one idea; enrollment makes it an owner</li>
+<li><b>Worker</b> a herdr agent started for an Idea</li>
 <li><b>Subagent</b> a native child (Claude Task, Codex spawn), placed with its parent</li>
 <li><b>Not linked</b> none of the above</li>
 </ul>
-<p class="note" style="margin-top:12px">Places replaced roles and the "reports to" tree on 3 Dec 2026. The old role and parent API fields still work for compatibility; the page no longer uses them.</p>
+<p class="note" style="margin-top:12px">The coordinator place remains only so older registries still read correctly. <code>scripts/retire-coordinator.ts</code> retires its seats offline with a verified backup.</p>
 </div>
 </div>
 </div>
 </section>
 
-<section class="band" id="page">
+<section class="band alt" id="hub">
 <div class="w">
-<h2>The page reads one stream; agents use one skill</h2>
+<h2>The hub is a relay; the laptop server is the dispatcher</h2>
 <div class="cols">
-<div><h3>Web page</h3><ul class="dot">
-<li>React 19 built by Vite into <code>dist/web</code>; the server serves it as static files.</li>
-<li>One EventSource on <code>/api/events</code> receives the snapshot (triage slimmed and skipped when unchanged); actions call the JSON API with the token in the Authorization header.</li>
-<li>Two shells: Atlas (three columns, the default) and Classic tabs. The idea map is React Flow with Dagre layout.</li>
-<li>The token is kept per browser tab and handed to new tabs of the same origin over a BroadcastChannel.</li>
-<li><code>shared/types.ts</code> (1,435 lines) is the contract between server and page.</li>
+<div><h3>Laptop server</h3><ul class="dot">
+<li>Runs the workers, the execution ledger, review and merge.</li>
+<li>Listens on 127.0.0.1 only, with the token on every API call.</li>
+<li>Pauses with the lid. Cluster jobs and queued messages keep waiting.</li>
 </ul></div>
-<div><h3>Skill and hooks</h3><ul class="dot">
-<li><code>plugin/skills/agent-manager/</code>: SKILL.md for every agent, plus main.md, idea.md, coordinator.md and worker.md. Commands are <code>curl</code> and <code>jq</code> against localhost:7777.</li>
-<li><code>npm run skill:install</code> links the skill for Claude Code and Codex, and copies it for Antigravity (re-run after edits; 24,000-byte file limit).</li>
-<li>Hooks: <code>scripts/inbox-hook.ts</code> for Claude Code and Codex, <code>plugin/hooks/inbox-hook.mjs</code> for Antigravity. They also add the one-line <code>[Agent Manager] Context</code> header for Claude Code and Codex.</li>
-<li><code>pr_review.py</code> records who opened a PR so the coordinator can review it.</li>
+<div><h3>Home hub</h3><ul class="dot">
+<li>A separate install on an always-on Mac, with its own account, token and registry.</li>
+<li>Phone page over the tailnet, alerts and named actions.</li>
+<li>Receives one task through the <code>relay</code> skill when you ask to continue away from the laptop.</li>
 </ul></div>
-<div><h3>How it runs</h3><ul class="dot">
-<li>No server build: <code>node server/main.ts</code> runs TypeScript directly (Node 24 type stripping, built-in <code>node:sqlite</code>).</li>
-<li>The live server runs from <code>~/agent_manager-live</code>, detached at origin/main, and restarts only through <code>scripts/restart-server.sh</code>.</li>
-<li>Changes go through branches or worktrees and pull requests.</li>
-<li>Three runtime dependencies besides React: React Flow, Dagre and ws.</li>
+<div><h3>Not shared</h3><ul class="dot">
+<li>Tokens, registries and chat folders are never copied between them.</li>
+<li>Code moves as a private snapshot with an ownership generation; one writer at a time.</li>
+<li>Hub dispatch is opt-in and machine-scoped. See <a href="https://github.com/soheunyi/agent-manager/blob/main/docs/hub-plan.md">docs/hub-plan.md</a>.</li>
 </ul></div>
 </div>
 </div>
 </section>
 
-<section class="band alt" id="rules">
+<section class="band" id="rules">
 <div class="w">
 <h2>Rules the design keeps</h2>
 <div class="cols">
 <ul class="dot">
-<li><b>Reuse first.</b> herdr is the transport between agents. The manager adds no CLI and no MCP server.</li>
-<li><b>One attempt, logged.</b> A send is tried once and its outcome recorded; there is no silent retry by another route. The one designed fallback: a Codex direct send that the app-server cannot accept goes to the inbox.</li>
-<li><b>Never type into a shell.</b> Before typing into a pane, the server checks that herdr still lists the same agent kind there.</li>
-<li><b>Fail open.</b> Readers, usage readers and hooks turn errors into notes or empty results, never a blocked prompt.</li>
+<li><b>Reuse first.</b> herdr runs the panes; the desktop apps keep their own chats. The manager adds no MCP server.</li>
+<li><b>Verified, not trusted.</b> A request counts only when it matches the owner's own completed command. Worker output is untrusted data.</li>
+<li><b>Exactly once, or reconciled.</b> Starts, results, deliveries and merges record intent first. An uncertain step is reconciled, never retried by another route.</li>
+<li><b>Never type into a shell.</b> Before typing into a pane, the server checks that herdr still lists the expected agent there.</li>
 </ul>
 <ul class="dot">
-<li><b>Humans decide.</b> Only the coordinator writes the idea map. Only you accept new, done and dropped ideas, and only you answer approval prompts.</li>
-<li><b>Off the Mac is opt-in.</b> Push notices need <code>AM_PUSH_ENABLED=1</code> plus a channel flag; the phone view needs <code>AM_PHONE_PROJECTION_ENABLED=1</code> with host, port and allowed hosts; remote log reads need <code>AM_REMOTE_LOGS_ENABLED=1</code>.</li>
-<li><b>Local only.</b> The server binds 127.0.0.1, rejects other Host headers to block DNS rebinding, and needs the token on every <code>/api</code> call. Writes accept it only in the Authorization header.</li>
+<li><b>Humans decide.</b> Only you answer permission prompts, approve protected merges and accept map changes.</li>
+<li><b>Fail closed on authority, open on reading.</b> An unverifiable request is refused. A failed reader or hook becomes a note, never a blocked prompt.</li>
+<li><b>Local only.</b> The laptop server binds 127.0.0.1, rejects other Host headers and needs the token on every <code>/api</code> call. Phone access goes through the hub.</li>
 </ul>
 </div>
 </div>
 </section>
 
-<section class="band" id="weak">
+<section class="band alt" id="weak">
 <div class="w">
 <h2>Where it can break</h2>
 <ul class="dot risk" style="max-width:80ch">
-<li><b>Shared token.</b> Agents use the page's token, so any agent can call the whole API, including accepting its own proposals. PLAN.md lists this as a design limit; peer-mail checks are workflow guards, not authentication.</li>
-<li><b>Private app formats.</b> Claude's session JSON, Codex's <code>state_5.sqlite</code> and Antigravity's summary databases are undocumented. An app update can break a reader. Each reader is one file and fails alone, shown as a health chip.</li>
-<li><b>One hub file.</b> main.ts (1,740 lines, module-level state such as the snapshot, notice memos, batches and wake claims) still carries most cross-feature wiring. dispatch.ts was split into six files under server/dispatch/ on 14 Dec; a main.ts split is planned after the board removal.</li>
-<li><b>Snapshot per refresh.</b> A focused herdr pane sets its "seen" time to now on every refresh, so triage, and with it the snapshot, changes almost every refresh. One page received 2.74 MB in 30 s (7 frames) on 14 Dec. A fix that keeps that time stable is in progress.</li>
-<li><b>Guessed status.</b> Claude and Codex desktop apps report no run state. "Active" means activity in the last 10 min, not a real lifecycle state.</li>
-<li><b>Unlogged hop (by design).</b> Chat-to-coordinator prompts through herdr are not in the message log, so agent-to-agent traffic stays out of your chats.</li>
+<li><b>Shared token.</b> Any local process that reads the token can call the whole API. Request proofs and approval codes guard worker requests and merges, but other routes rely on the token alone.</li>
+<li><b>Private app formats.</b> Request proofs and readers depend on undocumented records in each app: Codex command logs, Claude session files and process tree, Antigravity hooks and summaries. An app update can break enrollment checks, which then fail closed.</li>
+<li><b>Wake costs.</b> Every delivered result is a turn in the Idea chat on its own model. Batches and <code>record-only</code> keep that small; many quick workers can still flood a chat.</li>
+<li><b>Operator steps.</b> Enrollment, drain, rollback and retirement run offline with a stopped profile. They are safe by design but manual, and a mistake there blocks dispatch for the workstream.</li>
+<li><b>Guessed status.</b> Claude and Codex desktop apps report no run state. "Active" means activity in the last 10 min.</li>
 </ul>
 </div>
 </section>
 
-<footer class="band alt">
+<footer class="band">
 <div class="w">
-<p style="margin:0">Updated 14 Dec 2026 after removing the advisory board (preserving legacy board tables in existing registry.db files). First read at 92c9de4 on 13 Dec. Sources: README.md, AGENT_README.md, PLAN.md and the header comments of each module. Line counts include blank lines and comments and exclude Markdown.</p>
+<p style="margin:0">Updated 17 Dec 2026 at e43d823, after the coordinator was retired (PR #274). First read at 92c9de4 on 13 Dec. Sources: README.md, AGENT_README.md, docs/local-idea-trial.md, docs/server-dispatch.md, docs/hub-plan.md, the agent skill and the header comments of each module. Line counts include blank lines and comments and exclude Markdown.</p>
 </div>
 </footer>
 
@@ -431,7 +473,7 @@ const show=f=>{
   if(f==='all'||still.matches)return;
   svg.querySelectorAll('.edge.on path:not(.nm)').forEach((p,i)=>{
     const c=document.createElementNS(NS,'circle');
-    c.setAttribute('r','4.5');
+    c.setAttribute('r','4.5');c.setAttribute('cx','-50');c.setAttribute('cy','-50');
     const a=document.createElementNS(NS,'animateMotion');
     a.setAttribute('dur','2.4s');
     a.setAttribute('repeatCount','indefinite');
@@ -445,17 +487,7 @@ const show=f=>{
 for(const b of btns)b.addEventListener('click',()=>show(b.dataset.f));
 show('watch');
 
-const groups=[
- [1,'Core loop and storage','refresh loop, routes, registry, herdr client, Open action',[['registry.ts',1974],['main.ts',1740],['herdr.ts',823],['snapshot.ts',260],['open.ts',252],['snapshotWire.ts',168],['mirror.ts',108],['auth.ts',36],['followed.ts',36]]],
- [1,'Workers and health','dispatch decisions, worker grid, safe reuse, turn-end notices, usage',[['dispatch/runtime.ts',1276],['health.ts',1149],['dispatch/decide.ts',827],['dispatch/coordinator.ts',743],['usage.ts',679],['dispatch/placement.ts',410],['providerAuth.ts',217],['workerReadiness.ts',215],['dispatch/slots.ts',174],['roleDefaults.ts',156],['dispatch.ts',94],['dispatch/queue.ts',84],['prReview.ts',12]]],
- [1,'Messaging','send, inbox, wake notices, Codex identity, router',[['actions.ts',825],['routerActions.ts',666],['codexThreads.ts',189],['desktopNotice.ts',121],['codexDirect.ts',104],['routerRoutes.ts',79],['hookContext.ts',78],['codexWake.ts',76],['messageRoutes.ts',55]]],
- [1,'Coordinator lifecycle','placement, launch, restore, rotation, handoff',[['coordinatorRotation.ts',584],['coordinatorRotationRuntime.ts',469],['coordinatorPlacement.ts',375],['coordinatorRestore.ts',354],['coordinatorHandoff.ts',142],['mainHandoff.ts',122],['rotationHandoff.ts',52],['coordinatorShell.ts',47],['coordinatorLaunch.ts',18]]],
- [1,'Readers','one file per app; private formats',[['sources/agyCli.ts',260],['sources/codexApp.ts',200],['sources/agyApp.ts',154],['sources/claudeSubagents.ts',146],['sources/claudeApp.ts',102],['sources/status.ts',13]]],
- [0,'Opt-in features','push notices, phone view, remote hosts, experiment logs',[['remoteHerdrRunner.ts',1174],['remoteInventory.ts',1064],['notificationDispatcher.ts',1004],['phoneServer.ts',703],['experimentLogReader.ts',662],['notificationStore.ts',464],['experimentLogRoutes.ts',336],['experimentRootsConfig.ts',304],['remoteHostsConfig.ts',247],['experimentLogs.ts',233],['phoneCredentials.ts',177],['phoneAdminRoutes.ts',136],['notificationRoutes.ts',76],['remoteInventoryRoutes.ts',32]]],
- [0,'Peer mail and idea links','idea-to-idea messages with a 6-wake breaker',[['peerMailbox.ts',1444],['peerMailboxActions.ts',910],['ideaLinkActions.ts',382],['ideaLinks.ts',349],['ideaLinkRoutes.ts',195],['peerMailboxRoutes.ts',165]]],
- [0,'Transcripts and triage','JSONL tailer, full-text search, read and unread',[['transcriptStore.ts',1827],['transcriptIndexer.ts',684],['transcriptRoutes.ts',138]]],
- [0,'To-dos','sticky notes with 10-step undo',[['todoStore.ts',561],['todoRoutes.ts',120]]]
-];
+const groups=[[1, "Core loop and storage", "refresh loop, routes, registry, herdr client, Open action", [["registry.ts", 2030], ["main.ts", 1389], ["herdr.ts", 832], ["snapshot.ts", 276], ["open.ts", 255], ["snapshotWire.ts", 167], ["mirror.ts", 108], ["auth.ts", 36], ["followed.ts", 36]]], [1, "Idea requests and ownership", "verify the native turn, enrollment, Main routing", [["ideaRequests.ts", 259], ["ideaOwnership.ts", 190], ["localIdeaService.ts", 145], ["mainHandoff.ts", 145], ["ideaCaller.ts", 137], ["agyIdea.ts", 123], ["desktopTrial.ts", 122], ["mainExceptions.ts", 108], ["claudeIdea.ts", 100], ["ideaMapRequests.ts", 95], ["ideaWake.ts", 91], ["localIdeaProfile.ts", 81], ["claudePeer.ts", 77], ["changeMain.ts", 38], ["workerRouting.ts", 25]]], [1, "Execution and workers", "ledger, scheduler, slots, readiness, result parsers, usage", [["dispatch/runtime.ts", 1658], ["health.ts", 964], ["dispatch/coordinator.ts", 873], ["executionStore.ts", 839], ["dispatch/decide.ts", 832], ["usage.ts", 680], ["dispatch/placement.ts", 445], ["dispatch/ideaScheduler.ts", 348], ["dispatch/localExecution.ts", 223], ["workerMetrics.ts", 219], ["dispatch/localAdmission.ts", 217], ["providerAuth.ts", 217], ["workerReadiness.ts", 215], ["dispatch/slots.ts", 186], ["workerLifecycle.ts", 184], ["slurmWatcher.ts", 181], ["codexWorkerAccounts/probe.ts", 167], ["dispatch/replacementNotices.ts", 161], ["dispatch/agySession.ts", 141], ["dispatch/localCapacityObserver.ts", 136], ["workerDecisions.ts", 121], ["roleUsage.ts", 115], ["dispatch.ts", 94], ["roleDefaults.ts", 93], ["dispatch/claudeReport.ts", 92], ["dispatch/queue.ts", 89], ["codexWorkerAccounts/accounts.ts", 78], ["codexWorkerAccounts/fresh.ts", 77], ["dispatch/codexReport.ts", 54], ["dispatch/agyReport.ts", 43], ["dispatch/resultProfile.ts", 40]]], [1, "Result delivery and messages", "route results to the owning Idea, inbox, wake notices", [["routerActions.ts", 665], ["actions.ts", 556], ["codexThreads.ts", 189], ["codexDirect.ts", 169], ["desktopNotice.ts", 146], ["ideaDelivery.ts", 132], ["hookContext.ts", 86], ["routerRoutes.ts", 79], ["codexWake.ts", 76], ["resultRouting.ts", 72], ["messageRoutes.ts", 55]]], [1, "Review and merge", "review ledger (Python), reviewer launch, integration, merge", [["pr_review.py", 2010], ["pr_opinion.py", 217], ["pr_observe.py", 187], ["pr_merge.py", 179], ["reviewRuntime.ts", 167], ["serverReviewHost.ts", 142], ["localReviewService.ts", 134], ["localReviewDelivery.ts", 125], ["pr_integration.py", 116], ["pr_runtime.py", 114], ["pr_trial.py", 98], ["mergeQueue.ts", 86], ["mergeApproval.ts", 67], ["trialReview.ts", 49]]], [1, "Profile writer and recovery", "one writer per profile, backup, enrollment operator", [["registryBackup.ts", 1835], ["registryWriter.ts", 432], ["registryTransfer.ts", 371], ["trialOperator.ts", 180], ["localTrial.ts", 167], ["registryCutover.ts", 166], ["retiredHistory.ts", 91], ["trialBackup.ts", 70]]], [1, "Readers", "one file per app; private formats", [["sources/agyCli.ts", 260], ["sources/codexApp.ts", 238], ["sources/agyApp.ts", 154], ["sources/claudeSubagents.ts", 146], ["sources/claudeApp.ts", 102], ["sources/status.ts", 13]]], [0, "Hub and relay", "home Mac install, devices, phone control, task relay", [["hubWorkstreams.ts", 483], ["hubRecovery.ts", 459], ["hubStore.ts", 405], ["hubMap.ts", 392], ["dispatch/remoteAuthority.ts", 355], ["hubCoordinator.ts", 280], ["hubPeerRelay.ts", 275], ["machineRegistry.ts", 259], ["dispatch/remoteCheckout.ts", 230], ["dispatch/sharedCapacity.ts", 217], ["hubActions.ts", 199], ["pairedPeerHistory.ts", 194], ["dispatch/mountedPool.ts", 190], ["hubControl.ts", 187], ["offlineMachineRegistry.ts", 181], ["dispatch/remoteTransport.ts", 156], ["hubSync.ts", 154], ["dispatch/remoteExecutor.ts", 149], ["pairedRegistry.ts", 146], ["pairedSend.ts", 137], ["hubControlPage.ts", 135], ["pairedSender.ts", 120], ["machineDirectory.ts", 117], ["returnedPeer.ts", 113], ["hubAlerts.ts", 107], ["offlineHubIdentity.ts", 106], ["hubMail.ts", 104], ["dispatch/approvedPool.ts", 103], ["hubRelayChats.ts", 99], ["hubDesktop.ts", 98], ["pairedContinue.ts", 98], ["dispatch/remotePolicy.ts", 85], ["hubNode.ts", 83], ["machineLookup.ts", 73], ["dispatch/relayAuthority.ts", 65], ["hubResults.ts", 63], ["peerBranch.ts", 63], ["hubRelayVisibility.ts", 60], ["relayCheckpoint.ts", 51], ["hubReceipts.ts", 49], ["localProject.ts", 20]]], [0, "Opt-in features", "push notices, phone view, remote inventory, experiment logs", [["remoteHerdrRunner.ts", 1248], ["remoteInventory.ts", 1064], ["notificationDispatcher.ts", 1023], ["phoneServer.ts", 731], ["experimentLogReader.ts", 662], ["notificationStore.ts", 464], ["experimentLogRoutes.ts", 325], ["experimentRootsConfig.ts", 304], ["remoteHostsConfig.ts", 247], ["experimentLogs.ts", 233], ["phoneCredentials.ts", 177], ["phoneAdminRoutes.ts", 136], ["phoneSignIn.ts", 85], ["notificationRoutes.ts", 76], ["remoteInventoryRoutes.ts", 32]]], [0, "Peer mail and idea links", "idea-to-idea messages with a 6-wake breaker", [["peerMailbox.ts", 1508], ["peerMailboxActions.ts", 924], ["ideaLinkActions.ts", 371], ["ideaLinks.ts", 349], ["ideaLinkRoutes.ts", 195], ["peerMailboxRoutes.ts", 172]]], [0, "Transcripts and triage", "JSONL tailer, full-text search, read and unread", [["transcriptStore.ts", 1851], ["transcriptIndexer.ts", 684], ["transcriptRoutes.ts", 138]]], [0, "To-dos", "sticky notes with 10-step undo", [["todoStore.ts", 561], ["todoRoutes.ts", 120]]]];
 const fmt=n=>n.toLocaleString('en-US');
 const sum=g=>g[3].reduce((s,f)=>s+f[1],0);
 const max=Math.max(...groups.map(sum));

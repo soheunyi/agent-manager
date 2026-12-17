@@ -1,24 +1,33 @@
 # Architecture
 
-The interactive version of this overview is [docs/architecture.html](architecture.html). On GitHub Pages it is at <https://soheunyi.github.io/agent-manager/architecture.html>. It has a system diagram with one button per data flow, a code map, the storage tables, the identity rules and the known weak spots.
+The interactive version of this overview is [docs/architecture.html](architecture.html). On GitHub Pages it is at <https://soheunyi.github.io/agent-manager/architecture.html>. It has a system diagram with one button per data flow, the roles, a code map, the stores, the identity rules, the hub boundary and the known weak spots.
 
-The page describes `main` with the advisory board removed (existing `registry.db` files preserve legacy board tables untouched). Update it in the same pull request as a change to the architecture.
+The page describes `main` after the coordinator was retired (PR #274). Update it in the same pull request as a change to the architecture.
 
 ## Summary
 
-- **One process.** `node server/main.ts` binds to `127.0.0.1:7777`. It serves the page, the JSON API and one server-sent event stream (`/api/events`).
-- **One record.** herdr and the desktop apps (Claude, Codex, Antigravity) store no workstreams, ideas, places or messages. The registry (`~/.config/agent-manager/registry.db`, 23 tables) is the only record. `transcripts.db` is a disposable search cache.
-- **Refresh loop.** `refresh()` runs every 5 s and 250 ms after a herdr change event. `collect()` in `server/snapshot.ts` runs one reader per source. A failed reader becomes a health chip. `registry.reconcile()` gives each agent a stable manager ID. The page gets a new snapshot only when its content changes (`server/snapshotWire.ts`).
-- **Work flows one way.** A chat prompts its coordinator directly through herdr. The coordinator starts workers with `op:"dispatch"` (`server/dispatch/`): reuse an idle worker, restart its session, open a pane or queue. The limit is 6 workers per workstream. `server/workerReadiness.ts` checks an idle pane before reuse.
-- **The server closes the loops.** `server/health.ts` types worker status notices into the coordinator pane. Replies to desktop chats wait in an inbox and arrive through prompt hooks and wake notices.
+- **One process per laptop.** `node server/main.ts` binds to `127.0.0.1:7777`. It serves the page, the JSON API and one server-sent event stream (`/api/events`).
+- **One record.** herdr and the desktop apps (Claude, Codex, Antigravity) store no workstreams, ideas, places or messages. The registry (`~/.config/agent-manager/registry.db`) is the only record. One desktop service owns a profile and its writer lock.
+- **Refresh loop.** `refresh()` runs every 5 s and 250 ms after a herdr change event. `collect()` in `server/snapshot.ts` runs one reader per source. A failed reader becomes a health chip. `registry.reconcile()` gives each agent a stable manager ID.
+- **Main routes, Ideas own the work.** There is no coordinator agent. Main finds the enrolled Idea chat that owns a request (`workerRouting.eligibleIdeas`) and sends it one brief. Main never submits worker requests.
+- **Verified requests.** An enrolled Idea chat runs `idea_request.py` (`dispatch`, `status`, `cancel`, `review-plan`). The server accepts a request only after it matches the request to that chat's own completed command in the provider's records. Unverifiable requests fail closed.
+- **Execution ledger.** Each request becomes a task, deduplicated by key. Starts are attempts. The first result of an attempt and its outbox receipt commit together, and delivery claims prevent a second send.
+- **Scheduler.** `server/dispatch/` picks the provider by usage pace (Claude or Antigravity by default), with at most 6 workers per workstream. `server/workerReadiness.ts` checks an idle pane before reuse.
+- **Results go to the owner.** `server/ideaDelivery.ts` delivers each worker's final reply to the owning Idea through the inbox and a wake notice: one at a time, quietly (`record-only`) or as one batch summary. Failures always arrive.
+- **Review and merge.** The Idea opens a draft PR with `pr_review.py open` and chooses review depth and tier with `review-plan`. The review writer (a Python ledger) runs an independent reviewer, the merge queue tests the merge commit, and the server merges the exact head. Protected changes need your typed approval in the Idea chat. Main stays idle.
+- **Hub is separate.** The home hub is its own install on an always-on Mac, for the phone, alerts and relaying one task. It is not the dispatcher, and it shares no token or registry with the laptop.
 
 ## Where to look
 
 | Area | Files |
 | --- | --- |
 | Refresh, routes, registry | `server/main.ts`, `server/registry.ts`, `server/snapshot.ts`, `server/snapshotWire.ts`, `server/herdr.ts` |
-| Workers and health | `server/dispatch/`, `server/workerReadiness.ts`, `server/health.ts`, `server/usage.ts` |
-| Messaging | `server/actions.ts`, `server/routerActions.ts`, `server/codexThreads.ts`, `scripts/inbox-hook.ts` |
+| Idea requests | `server/ideaCaller.ts`, `server/ideaRequests.ts`, `server/claudeIdea.ts`, `server/agyIdea.ts`, `server/workerRouting.ts` |
+| Execution and workers | `server/executionStore.ts`, `server/dispatch/`, `server/workerReadiness.ts`, `server/workerLifecycle.ts`, `server/usage.ts` |
+| Result delivery | `server/resultRouting.ts`, `server/ideaDelivery.ts`, `server/actions.ts`, `scripts/inbox-hook.ts` |
+| Review and merge | `plugin/skills/agent-manager/pr_review.py`, `server/reviewRuntime.ts`, `server/serverReviewHost.ts`, `server/mergeQueue.ts`, `server/mergeApproval.ts` |
+| Profile and enrollment | `server/registryWriter.ts`, `server/trialOperator.ts`, `docs/local-idea-trial.md`, `docs/server-dispatch.md` |
+| Hub and relay | `server/hub*.ts`, `plugin/skills/relay/`, `docs/hub-plan.md` |
 | App readers | `server/sources/` |
 | Page | `web/src/` (React 19, Vite) |
 
