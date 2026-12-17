@@ -9,6 +9,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { AgentView } from "../../shared/types.ts";
 import type { RegistryRow } from "../registry.ts";
 import { parseWorkspaceUris } from "./agyApp.ts";
+import { sqliteFingerprint } from "./sqliteFreshness.ts";
 
 export const AGY_CLI_SUMMARIES_DB = path.join(os.homedir(), ".gemini", "antigravity-cli", "conversation_summaries.db");
 export const AGY_CLI_CACHE_TTL_MS = 5000;
@@ -146,6 +147,7 @@ export function createAgyCliReader(
   annotationsDir = path.join(path.dirname(dbPath), "annotations"),
 ): AgyCliSummaryReader {
   let lastAttemptAt: number | null = null;
+  let lastFingerprint: string | null = null;
   let cached = new Map<string, AgyCliSummary>();
   let lastReadOk = false;
   let lastLoggedError: string | null = null;
@@ -153,13 +155,18 @@ export function createAgyCliReader(
   function refreshCache(now: number): void {
     if (lastAttemptAt !== null && now - lastAttemptAt < ttlMs) return;
     lastAttemptAt = now;
+    const fpBefore = sqliteFingerprint(dbPath);
+    if (lastReadOk && fpBefore !== null && fpBefore === lastFingerprint) return;
     try {
       cached = readAgyCliSummariesFromDb(dbPath);
       lastReadOk = true;
       lastLoggedError = null;
+      const fpAfter = fpBefore !== null ? sqliteFingerprint(dbPath) : null;
+      lastFingerprint = fpBefore !== null && fpBefore === fpAfter ? fpAfter : null;
     } catch (err) {
       cached = new Map();
       lastReadOk = false;
+      lastFingerprint = null;
       const msg = `agy-cli summaries unavailable (${dbPath}): ${err instanceof Error ? err.message : String(err)}`;
       if (lastLoggedError !== msg) {
         lastLoggedError = msg;

@@ -72,6 +72,30 @@ async function listJsonFiles(dir: string, depth: number): Promise<string[]> {
   return out;
 }
 
+interface CachedClaudeSessionFile {
+  sig: string;
+  rec: ClaudeSessionRecord;
+}
+
+const MAX_DIR_CACHES = 16;
+const claudeFileCachesByDir = new Map<string, Map<string, CachedClaudeSessionFile>>();
+
+function fileStatSig(st: import("node:fs").Stats): string {
+  return `${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`;
+}
+
+function getDirCache(dir: string): Map<string, CachedClaudeSessionFile> {
+  let cache = claudeFileCachesByDir.get(dir);
+  if (cache) return cache;
+  cache = new Map();
+  claudeFileCachesByDir.set(dir, cache);
+  if (claudeFileCachesByDir.size > MAX_DIR_CACHES) {
+    const oldest = claudeFileCachesByDir.keys().next().value;
+    if (oldest !== undefined) claudeFileCachesByDir.delete(oldest);
+  }
+  return cache;
+}
+
 export async function readClaudeAppSessions(
   now: number,
   maxAgeMs: number,
@@ -85,10 +109,30 @@ export async function readClaudeAppSessions(
   keepCliSessions: ReadonlySet<string> = new Set(),
 ): Promise<AgentView[]> {
   const files = await listJsonFiles(dir, 2);
+  const fileCache = getDirCache(dir);
+  const present = new Set(files);
+  for (const cachedFile of fileCache.keys()) {
+    if (!present.has(cachedFile)) fileCache.delete(cachedFile);
+  }
+
   const views: AgentView[] = [];
   for (const file of files) {
     try {
-      const rec = JSON.parse(await fs.readFile(file, "utf8")) as ClaudeSessionRecord;
+      const stBefore = await fs.stat(file);
+      const sigBefore = fileStatSig(stBefore);
+      const cached = fileCache.get(file);
+      let rec: ClaudeSessionRecord;
+      if (cached && cached.sig === sigBefore) {
+        rec = cached.rec;
+      } else {
+        rec = JSON.parse(await fs.readFile(file, "utf8")) as ClaudeSessionRecord;
+        const stAfter = await fs.stat(file).catch(() => null);
+        if (stAfter && fileStatSig(stAfter) === sigBefore) {
+          fileCache.set(file, { sig: sigBefore, rec });
+        } else {
+          fileCache.delete(file);
+        }
+      }
       const view = claudeRecordToView(rec, now);
       if (!view) continue;
       const fresh = view.lastActivityAt !== null && now - view.lastActivityAt <= maxAgeMs;
