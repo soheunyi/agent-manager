@@ -38,7 +38,7 @@ After an interrupted transition, inspect the committed mode again. Use the same 
 
 The operator may enroll an existing Claude Desktop Code host during stopped-profile activation. Use its exact user-linked host ID. A CLI session alone does not establish a link. On macOS the server first checks the loopback socket owner, its Claude Desktop process ancestry and the live CLI registration. A missing or ambiguous process match fails closed. The server checks the Desktop session mapping and the matching completed Bash invocation and result. Archived chats and ambiguous hosts are ineligible. A missing verification receipt is not permission to repeat a dispatch.
 
-Only review planning, dispatch, status and queued cancellation are supported for Claude. Use the native installed helper, for example `python3 -I -B ~/.claude/skills/agent-manager/idea_request.py --claude '{"op":"status","key":"sample1"}'`. The same literal command with `~/.agents/` in place of `~/.claude/` also works when installed. Replies use the existing inbox. The caller reads its inbox after running the helper. Worker results use the existing Desktop notice path. Keep the ordinary command and delivery paths for Codex.
+Claude supports review planning, dispatch, worker status, queued cancellation and the map operations below. Use the native installed helper, for example `python3 -I -B ~/.claude/skills/agent-manager/idea_request.py --claude '{"op":"status","key":"sample1"}'`. The same literal command with `~/.agents/` in place of `~/.claude/` also works when installed. Replies use the existing inbox. The caller reads its inbox after running the helper. Worker results use the existing Desktop notice path. Keep the ordinary command and delivery paths for Codex.
 
 ## Antigravity Desktop as the requesting Idea
 
@@ -46,7 +46,11 @@ Run `npm run skill:install` after updating the server and plugin together. This 
 
 Use `agy:<conversation UUID>` as the owner thread ID. Initial activation and extension accept these entries. To add an approved owner to an existing local workstream, stop the service, reconcile and back up as for extension. Pass the complete approved roster for that one workstream to `operator.enroll(active, workstream, owners)`. Preserve every previous owner and generation. Verify both the returned mode and the actual pins before restart. Retry only after reconciling any interrupted write. Never enroll a CLI session, child, worker or Main. An existing link alone grants no rights.
 
-The installed helper uses `--agy UUID` before the single JSON argument. The authenticated loopback endpoint issues a short-lived challenge. Only the matching Desktop hook can confirm it, with the same conversation, exact command, result and native transcript. The command must be the only tool in its step. The chat can dispatch, inspect status or cancel queued work. The original inbox receives replies and results, with a notice on the next model invocation. This is queue delivery, not a guarantee the user saw it. If a request is unconfirmed, inspect its original key.
+The installed helper uses `--agy UUID` before the single JSON argument. The authenticated loopback endpoint issues a short-lived challenge. Only the matching Desktop hook can confirm it, with the same conversation, exact command, result and native transcript. The command must be the only tool in its step. The chat can plan reviews, dispatch workers, inspect worker status, cancel queued work and use the map operations below. The original inbox receives replies and results, with a notice on the next model invocation. This is queue delivery, not a guarantee the user saw it. If a request is unconfirmed, inspect its original key.
+
+## Map operations for verified Desktop Ideas
+
+When map requests are enabled, enrolled Codex, Claude and Antigravity Desktop Ideas can use their own verified helper to record a finding (`record-finding`), propose a child (`propose-child`) or propose closing their Idea as done or dropped (`propose-status`). The server derives the author and parent Idea from the verified chat. Findings are recorded immediately. Both types of proposal wait for user approval on the map. Check the map and inbox for a missing receipt. Worker status only tracks worker requests.
 
 ## Optional background Codex workers
 
