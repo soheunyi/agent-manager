@@ -92,7 +92,9 @@ const matches = (closure?: "done" | "dropped") => `FROM agents a
   JOIN ideas i ON i.id=l.idea_id
   JOIN workstream_threads t ON t.agent_id=a.id AND t.workstream_id=i.workstream_id
   JOIN workstreams w ON w.id=t.workstream_id
-  WHERE a.source=? AND a.kind=? AND a.ended_at IS NULL AND a.parent_id IS NULL
+  WHERE a.ended_at IS NULL AND a.parent_id IS NULL
+    AND ((a.source='codex-app' AND a.kind='codex') OR (a.source='claude-app' AND a.kind='claude')
+      OR (a.source='agy-app' AND a.kind='agy'))
     AND a.role IN ('user-interface','unassigned') AND i.status IN ('open','active')
     AND ${closure ? "(i.pending=? AND i.proposed_by=a.id)" : "i.pending IS NULL"}
     AND NOT EXISTS (SELECT 1 FROM workstreams x WHERE x.main_agent_id=a.id OR x.coordinator_id=a.id)
@@ -105,10 +107,12 @@ function eligible(db: DatabaseSync, policy: LocalPolicy, owner: IdeaOwner, closu
   const agy=typeof threadId==="string" && agyId(threadId);
   const verify=agy ? policy.agy : claude ? policy.claude : policy.primary;
   return [workstream, idea, threadId, agent, policy.instance].every(s => typeof s === "string" && !!s.trim() && !s.includes("\0")) &&
-    policy.enabledLocal(workstream) === true && verify?.(threadId, agent) === true &&
+    policy.enabledLocal(workstream) === true &&
     !!db.prepare("SELECT 1 " + matches(closure) +
-      " AND a.id=? AND a.external_id=? AND i.id=? AND w.id=?")
-      .get(agy?"agy-app":claude?"claude-app":"codex-app",agy?"agy":claude?"claude":"codex",...(closure ? [closure] : []), agent, agy || threadId, idea, workstream);
+      " AND a.source=? AND a.id=? AND a.external_id=? AND i.id=? AND w.id=?")
+      .get(...(closure ? [closure] : []), agy ? "agy-app" : claude ? "claude-app" : "codex-app",
+        agent, agy || threadId, idea, workstream) &&
+    verify?.(threadId, agent) === true;
 }
 
 // Only trusted service/operator code may supply bindings. Never accept one from a request.
@@ -137,11 +141,8 @@ export function syncLinkedIdeas(db: DatabaseSync, policy: LocalPolicy, workstrea
     WITH links AS (
       SELECT i.id AS idea, a.id AS agent, i.workstream_id AS workstream,
              CASE WHEN a.source='agy-app' THEN 'agy:' || a.external_id ELSE a.external_id END AS threadId
-      FROM ideas i
-      JOIN agent_ideas l ON l.idea_id=i.id AND l.by='user'
-      JOIN agents a ON a.id=l.agent_id
-      WHERE i.workstream_id=? AND i.status IN ('open','active') AND i.pending IS NULL
-        AND a.source IN ('codex-app','claude-app','agy-app') AND a.external_id IS NOT NULL
+      ${matches()}
+        AND i.workstream_id=? AND a.external_id IS NOT NULL
     )
     SELECT * FROM links l WHERE (? IS NULL OR l.threadId=?) AND NOT EXISTS (
       SELECT 1 FROM idea_owner_pins p WHERE p.idea=l.idea OR p.agent=l.agent OR p.thread=l.threadId
