@@ -10,7 +10,11 @@
 #
 # Environment: AM_SERVER_DIR (default $HOME/agent_manager-live), AM_PORT (default 7777),
 #              AM_ITERM_VAR (default user.amServer), AM_TAB_NAME (default "agent-manager server"),
-#              AM_START_CMD (default: cd <dir> && AM_PORT=<port> npm start).
+#              AM_START_CMD (default: cd <dir> && AM_PORT=<port> npm start),
+#              AM_CODEX_SECOND_WORKERS (0 or 1; overrides server.env for this restart).
+# Persistent setting: ~/.config/agent-manager/server.env may hold one line,
+# AM_CODEX_SECOND_WORKERS=1, to keep Codex background workers on across restarts.
+# Lines starting with # and blank lines are ignored; any other line is an error.
 # The script never reads, prints or passes the access token.
 set -euo pipefail
 
@@ -64,7 +68,29 @@ die() {
 
 [[ "$AM_PORT" =~ ^[0-9]+$ ]] || die "AM_PORT must be numeric: $AM_PORT"
 
-printf -v DEFAULT_START_CMD 'cd %q && AM_PORT=%q npm start' "$AM_SERVER_DIR" "$AM_PORT"
+# The start command is typed into iTerm, so the caller's environment does not
+# reach the server. Carry the one supported setting into the command itself.
+SERVER_ENV_FILE="$CONFIG_DIR/server.env"
+CODEX_WORKERS="${AM_CODEX_SECOND_WORKERS-}"
+CODEX_SOURCE="environment"
+if [[ -z "$CODEX_WORKERS" && -f "$SERVER_ENV_FILE" ]]; then
+  CODEX_SOURCE="$SERVER_ENV_FILE"
+  line_no=0
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line_no=$((line_no + 1))
+    [[ -z "$line" || "$line" == \#* ]] && continue
+    [[ "$line" =~ ^AM_CODEX_SECOND_WORKERS=([01])$ ]] ||
+      die "$SERVER_ENV_FILE line $line_no: only AM_CODEX_SECOND_WORKERS=0 or AM_CODEX_SECOND_WORKERS=1 is supported"
+    CODEX_WORKERS="${BASH_REMATCH[1]}"
+  done <"$SERVER_ENV_FILE"
+fi
+[[ -z "$CODEX_WORKERS" || "$CODEX_WORKERS" =~ ^[01]$ ]] || die "AM_CODEX_SECOND_WORKERS must be 0 or 1"
+
+if [[ "$CODEX_WORKERS" == 1 ]]; then
+  printf -v DEFAULT_START_CMD 'cd %q && AM_PORT=%q AM_CODEX_SECOND_WORKERS=1 npm start' "$AM_SERVER_DIR" "$AM_PORT"
+else
+  printf -v DEFAULT_START_CMD 'cd %q && AM_PORT=%q npm start' "$AM_SERVER_DIR" "$AM_PORT"
+fi
 START_CMD="${AM_START_CMD:-$DEFAULT_START_CMD}"
 
 ensure_iterm_profile() {
@@ -303,3 +329,10 @@ fi
 echo "PID:    $NEW_PID"
 echo "cwd:    $NEW_CWD"
 echo "commit: $(git -C "$AM_SERVER_DIR" rev-parse --short HEAD)"
+if [[ -n "${AM_START_CMD:-}" ]]; then
+  echo "codex workers: set by AM_START_CMD"
+elif [[ "$CODEX_WORKERS" == 1 ]]; then
+  echo "codex workers: on ($CODEX_SOURCE)"
+else
+  echo "codex workers: off"
+fi
