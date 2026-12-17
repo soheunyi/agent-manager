@@ -67,6 +67,13 @@ def command(binding, data):
                 raise ValueError("not merged")
         elif live["state"] != "open" or live.get("draft") is not False:
             raise ValueError("not ready")
+        elif db.execute("select 1 from sqlite_master where name='server_merges'").fetchone():
+            row = db.execute("select state from server_merges where pr=? and head=?", (pr,head)).fetchone()
+            if row:
+                if row["state"] == "failed":
+                    db.execute("update server_merges set state='retry' where pr=? and head=?", (pr,head))
+                    return dict(state="retry")
+                return dict(state=row["state"])
         return dict(state="request-only")
 
 

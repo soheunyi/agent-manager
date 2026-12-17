@@ -107,7 +107,7 @@ export function localReviewService(binding: ReviewBinding, io: Host) {
   const send = localReviewDelivery({
     context, available, app:(id,agent,thread) => {
       if (ws !== id || !admit()) return false;
-      const b = owners.byThread(thread);
+      const b = owners.byThread(thread) ?? owners.byThread("agy:"+thread);
       return (b?.agent === agent && b.workstream === ws) || io.main(ws,agent,thread);
     },
     exclusive:(id,run)=>coordinator.withWorkstreamLock(id,run),

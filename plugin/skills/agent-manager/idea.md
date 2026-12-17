@@ -38,7 +38,11 @@ Use the same helper with compact JSON containing exactly `op` set to `answer`, t
 
 ### Review requests in the Agent Manager trial
 
-Use the same helper with exactly four fields. Supply `op`, a unique `key`, numeric `pr` and the full lowercase 40-character `head` of your own PR. Use `dispute` for a second independent opinion. Repeat that exact request to retrieve the opinion or retry a capacity deferral. A clean second opinion goes to Main and cannot waive the first review. Use `merge-request` for a ready open PR or `deployment-request` for a merged PR. Both ask Main for a decision. Never release your own hold.
+The local server automatically checks ready Agent Manager PRs with a registered Idea origin. Keep unfinished or review-only work in draft. After a clean review, let the server check integration and merge. Do not wake Main for permission, trigger another merge, or restart after a merge.
+
+For a protected change, show the user the PR, exact head, reasons and the exact one-line approval and refusal options from the server's `pr-merge` notice. Ask the user to type the chosen line in this Idea chat. Only a direct user message counts. Never send the line yourself, interpret a relay as approval, or use a different thread. An observed head change cancels the approval. A failed integration goes to this Idea for repair. Keep the PR on hold after an uncertain write until the remote result is reconciled.
+
+Only enrolled primary Codex Ideas can send review commands. Use the same helper with exactly four fields. Supply `op`, a unique `key`, numeric `pr` and the full lowercase 40-character `head` of your own PR. Use `dispute` for a second independent opinion. Repeat that exact request to retrieve the opinion or retry a capacity deferral. A clean second opinion goes to Main and cannot waive the first review. Use `merge-request` only to inspect a ready PR or retry a failed integration on the same head. It never grants approval or wakes Main. Use `deployment-request` for a merged PR only when a separate deployment decision is needed. Never release your own hold.
 
 ### Local map proposals
 

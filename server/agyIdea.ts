@@ -64,13 +64,13 @@ export async function agyPeer(socket:Socket) {
 
 // Never open a path supplied by a hook. A native transcript contains the
 // command and its adjacent completion but omits the hook's tool call ID.
-function tail(file:string){
+export function nativeTail(file:string,limit=1024*1024){
   if(realpathSync(file)!==file) return null;
   const fd=openSync(file,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
   try{
     const s=fstatSync(fd);
     if(!s.isFile()||s.uid!==process.getuid?.()||s.nlink!==1)return null;
-    const n=Math.min(s.size,1024*1024);
+    const n=Math.min(s.size,limit);
     const data=Buffer.alloc(n);
     if(readSync(fd,data,0,n,s.size-n)!==n)return null;
     const after=fstatSync(fd);
@@ -103,7 +103,7 @@ export function agyProof(thread:string,raw:string,marker:string,issued:number){
     verify(now:number){
       if(!observed || !agySession(thread))return null;
       try {
-        const rows=tail(transcript(id));
+        const rows=nativeTail(transcript(id));
         if(!rows)return null;
         const results=rows.filter(r=>r.type==="GENERIC" && typeof r.content==="string" && r.content.replace(/\r?\n$/,"").endsWith("\n"+output));
         const end=results[0], start=rows[rows.indexOf(end)-1];
