@@ -156,9 +156,12 @@ def classify_files(files):
             continue
         size += len(lines)
         suffix = Path(name).suffix.lower()
+        # Static pages under docs/ are published documentation, never served by the
+        # server, so their example API paths are not an API change.
         docs = (name in {"LICENSE", ".gitignore"} or suffix in {".md", ".rst", ".txt"} and
                 ("/" not in name or name.startswith("docs/") or
-                 (name.startswith("plugin/") and suffix == ".md")))
+                 (name.startswith("plugin/") and suffix == ".md")) or
+                (name.startswith("docs/") and suffix == ".html"))
         if not docs and not tests:
             content = "\n".join(lines)
             if API_TEXT.search(content):
