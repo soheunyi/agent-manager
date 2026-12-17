@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
 import { changeServerMain } from "../server/changeMain.ts";
+import { mainException, initializeMainExceptions } from "../server/mainExceptions.ts";
 import { Registry } from "../server/registry.ts";
 import { reserveServiceProfile } from "../server/registryWriter.ts";
 import { trialOperator } from "../server/trialOperator.ts";
@@ -35,6 +36,15 @@ it("offers only available Desktop chats and rolls back a failed join", () => {
     expect(()=>change(next.id,false)).toThrow();
     expect(registry.workstreamOf(other.id)).toBe(foreign.id);
     const db=registry.getDatabase();
+    for(const field of ["ended_at=1","role='executor'","parent_id='"+old.id+"'"]){
+
+      db.prepare("UPDATE agents SET "+field+" WHERE id=?").run(next.id);
+      expect(()=>change(next.id)).toThrow();
+      db.prepare("UPDATE agents SET ended_at=null,role='unassigned',parent_id=null WHERE id=?").run(next.id);
+    }
+    registry.markDispatched(next.id,ws.id,"worker","test");
+    expect(()=>change(next.id)).toThrow();
+    db.prepare("DELETE FROM dispatch_workers WHERE agent_id=?").run(next.id);
     db.exec("CREATE TRIGGER fail_main BEFORE UPDATE OF main_agent_id ON workstreams BEGIN SELECT RAISE(ABORT,'fail main'); END");
     expect(()=>change(next.id)).toThrow("fail main");
     expect(registry.workstreamOf(next.id)).toBeNull();
@@ -73,6 +83,15 @@ it("switches Main over HTTP with a stopped coordinator, preserving the Idea and 
     return view({key:"codex-app:"+id,source:"codex-app",kind:"codex"});
   });
   db.close();
+  const claude=join(home,"Library/Application Support/Claude/claude-code-sessions");
+  mkdirSync(claude,{recursive:true});
+  writeFileSync(join(claude,"local_fixture.json"),JSON.stringify({sessionId:"local_fixture",lastActivityAt:Date.now()}));
+  const agy=join(home,".gemini/antigravity");
+  mkdirSync(agy,{recursive:true});
+  const summaries=new DatabaseSync(join(agy,"conversation_summaries.db"));
+  summaries.exec("CREATE TABLE conversation_summaries(conversation_id,title,status,source,workspace_uris,last_modified_time,killed,parent_conversation_id,agent_name)");
+  summaries.prepare("INSERT INTO conversation_summaries VALUES('agy','fixture','IDLE','','[]',?,0,NULL,NULL)").run(new Date().toISOString());
+  summaries.close();
   reserveServiceProfile().close();
   const registry=new Registry(join(config,"registry.db"));
   try {
@@ -119,6 +138,35 @@ it("switches Main over HTTP with a stopped coordinator, preserving the Idea and 
       expect(pins()).toEqual(before);
       const snapshot=await (await fetch(base+"/api/snapshot",{headers})).json();
       expect(snapshot.workstreams).toContainEqual(expect.objectContaining({id:workstream,mainId:next}));
+      for(const source of ["claude-app","agy-app"]){
+        const id=snapshot.agents.find((a:{source:string})=>a.source===source)?.id;
+        expect(id).toBeTruthy();
+        expect(await (await change({mainAgentId:id})).json()).toMatchObject({mainId:id});
+        expect(pins()).toEqual(before);
+      }
     } finally {child.kill();await exit;}
   } finally {transport.close();registry.close();vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});}
 },15000);
+
+it("keeps old Main notices in place and delivers only new items to its successor",async()=>{
+  const registry=new Registry(":memory:");
+  try{
+    initializeMainExceptions(registry.getDatabase());
+    const agents=["one","two"].map(id=>view({key:"claude-app:"+id,app:{id,model:null}}));
+    const rows=registry.reconcile(agents,1,true);
+    for(const a of agents)a.id=rows.get(a.key)!.id;
+    const first=agents[0]!.id, second=agents[1]!.id;
+    const workstream=registry.createWorkstream("Work",first).id;
+    const ctx={registry,agents,parentOf:new Map(),now:Date.now,prompt:vi.fn()};
+    const permits=(ws:string,id:string)=>registry.getWorkstream(ws)?.main_agent_id===id;
+    const alert=(id:string)=>mainException(ctx,{workstream,permits},{kind:"blocked",id});
+    const initial=await alert("first");
+    expect(initial.status).toBe("recorded");
+    changeServerMain(registry,workstream,{mainAgentId:second},agents,true);
+    expect(await alert("first")).toEqual({status:"recorded",id:initial.id});
+    expect(registry.inbox(first)).toHaveLength(1);
+    expect(registry.inbox(second)).toHaveLength(0);
+    expect((await alert("second")).status).toBe("recorded");
+    expect(registry.inbox(second)).toHaveLength(1);
+  } finally {registry.close();}
+});
