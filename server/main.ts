@@ -322,11 +322,7 @@ async function refresh(): Promise<void> {
       verifyAgySession: (input) => agyCliReader.verify(input, now),
     });
     dispatchRuntime.followRotatedSessions(trialIds);
-    // Places (4.15): no herdr pane labels are read or written any more; the idea map and the
-    // workstream's stored coordinator place every agent.
-    // herdr agents that exited stay visible as "stopped" for AM_MAX_AGE_HOURS (workstream threads and
-    // bound coordinators always), so their workers and provider defaults stay intact. They are not
-    // reconciled: herdr no longer lists them.
+    // Keep recent exits and pinned threads visible without reconciling them as live panes.
     const liveIds = new Set([...rows.values()].map((r) => r.id));
     const stopped = registry.retainedStoppedHerdr(now - MAX_AGE_MS, liveIds).map((r) => {
       const v = stoppedHerdrView(r);
@@ -484,7 +480,7 @@ const agyCliReader = createAgyCliReader();
 
 let authAlerted = new Set<string>();
 
-/** Alerts the user once per provider and episode: Main of every workstream whose coordinator has a worker on it. */
+/** Alerts the user once per provider and episode: Main of every workstream with a worker on it. */
 function notifyAuth(s: Snapshot): void {
   const r = authAlerts(authAlerted, s.usage ?? []);
   authAlerted = r.alerted;
@@ -1126,7 +1122,6 @@ function mainHandoffForWorkstream(wsId: string): MainHandoffResult {
   return buildMainHandoff({
     workstream: ws,
     main,
-    coordinator: null,
     rootFinding: snapshot.rootFindings?.[ws.id] ?? null,
     ideas: wsIdeas,
     todos,

@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { AgentSource, AgentStatus, AgentView, AttentionTriageSnapshot, ParentSource, Role, Snapshot, SourceHealth, WorkstreamView } from "../../shared/types.ts";
-import { ROLES } from "../../shared/types.ts";
+import type { AgentSource, AgentStatus, AgentView, AttentionTriageSnapshot, ParentSource, Snapshot, SourceHealth, WorkstreamView } from "../../shared/types.ts";
 import { resolveAgentDot } from "../../shared/statusDot.ts";
 import { StatusDot } from "./StatusDot.tsx";
 import { mostUrgentDescendant, subtreeAgents, type TreeNode } from "../../shared/tree.ts";
@@ -68,14 +67,6 @@ const STATUS_LABEL: Record<AgentStatus, string> = {
   active: "active <10 min",
   recent: "recent",
   stopped: "stopped",
-};
-
-const ROLE_LABEL: Record<Role, string> = {
-  "user-interface": "UI",
-  coordinator: "coordinator",
-  executor: "executor",
-  reviewer: "reviewer",
-  unassigned: "unassigned",
 };
 
 const PARENT_SOURCE_LABEL: Record<ParentSource, string> = {
@@ -370,7 +361,7 @@ interface RowProps {
   triage?: AttentionTriageSnapshot;
   workstreams?: WorkstreamView[];
   flash: Flash;
-  /** The agent's place (4.15): Main, idea thread, coordinator, worker, subagent or not linked. */
+  /** The agent's place (4.15): Main, idea thread, worker, subagent or not linked. */
   place: (a: AgentView) => Place;
   /** Makes `parent` the current parent of `worker` (drag and drop). */
   reassign: (worker: AgentView, parent: AgentView) => void;

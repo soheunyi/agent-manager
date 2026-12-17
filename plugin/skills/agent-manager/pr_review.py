@@ -23,7 +23,7 @@ KINDS = ("claude", "codex", "agy")
 ROOT = Path.home() / ".config/agent-manager"
 # These repository modules own scheduling, persistent state, credentials or migration.
 HEAVY_PATHS = {"server/dispatch.ts", "server/registry.ts", "server/auth.ts", "server/phoneCredentials.ts",
-               "server/coordinatorRotation.ts", "scripts/identity-migrate.ts"}
+               "scripts/identity-migrate.ts"}
 HEAVY_PREFIXES = ("server/dispatch/",)
 
 

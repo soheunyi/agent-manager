@@ -452,7 +452,7 @@ describe("Status Dots & Seen Signals (PR 1)", () => {
     expect(resolveAgentDot(agyBlocked, triage, [ws], NOW).status).toBe("blocked");
   });
 
-  it("rail rollups: idea uses own chat (no child rollup, no chat -> no dot), workstream urgency incl. blocked coordinator, worker orange only on assigned row, ⚠ count excludes workers", () => {
+  it("rail rollups: idea uses own chat (no child rollup, no chat -> no dot), workstream urgency ignores retired seats, worker orange only on assigned row, ⚠ count excludes workers", () => {
     const ws: WorkstreamView = { id: "ws-1", name: "WS", mainId: "main-1", threadIds: ["chat-parent", "chat-child"], coordinatorId: "coord-1" };
     const ideaNoChat = makeIdea({ id: "idea-no-chat", workstreamId: "ws-1", name: "No Chat Idea" });
     const ideaParent = makeIdea({ id: "idea-parent", workstreamId: "ws-1", name: "Parent Idea" });
@@ -491,14 +491,13 @@ describe("Status Dots & Seen Signals (PR 1)", () => {
     const noChatClearDot = resolveIdeaRowDot(ideaNoChat, ws, [main, parentChat, childChat], triage, [ws], NOW);
     expect(noChatClearDot).toBeNull();
 
-    // Workstream dot includes blocked coordinator -> orange with coordinator name
-    const wsDot = resolveWorkstreamRowDot(ws, agents, triage, [ws], NOW);
-    expect(wsDot?.status).toBe("blocked");
-    expect(wsDot?.tooltip).toContain("coord-ws");
-
-    // ⚠ count excludes workers (counts only Main, idea threads, coordinator): here only coord-1 is blocked -> 1 (not 2!)
-    expect(countWorkstreamRailBlocked(ws, agents)).toBe(1);
-    expect(countTotalRailBlocked([ws], agents)).toBe(1);
+    // Legacy seats cannot hide a chat result or create a false approval badge.
+    expect(resolveWorkstreamRowDot(ws, agents, triage, [ws], NOW, new Set([coord.key]))?.status).toBe("done");
+    expect(countWorkstreamRailBlocked(ws, agents)).toBe(0);
+    expect(countTotalRailBlocked([ws], agents)).toBe(0);
+    const blocked = agents.map(a => a === main ? { ...a, status: "blocked" as const } : a);
+    expect(countWorkstreamRailBlocked(ws, blocked)).toBe(1);
+    expect(countTotalRailBlocked([ws], blocked)).toBe(1);
 
     // Workstream-wide working worker does NOT turn workstream row blue if Main & idea chats are idle (only orange passes up from workers)
     const wsIdleAgents = [main, parentChat, { ...coord, status: "idle" as const }, wsWorker];

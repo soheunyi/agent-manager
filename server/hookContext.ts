@@ -8,11 +8,10 @@ export interface WhoAmISummary {
   workstream?: { id?: string; name?: string } | null;
   idea?: { id?: string; name?: string; status?: string; description?: string } | null;
   isMain?: boolean;
-  coordinator?: { pane?: string | null; key?: string; title?: string; status?: string } | null;
 }
 
 const MAX_TRACKED_AGENTS = 512;
-const BINDING_CLEARED = "[Agent Manager] Context: binding=cleared (discard earlier workstream, idea, and coordinator context)";
+const BINDING_CLEARED = "[Agent Manager] Context: binding=cleared (discard earlier workstream and idea context)";
 
 /**
  * Antigravity uses a fixed inbox notice. Keep workstream and agent names out
@@ -29,7 +28,7 @@ function cleanInline(text: string, max: number): string {
 
 /**
  * Formats a compact 1-line identity header for Main and workstream threads.
- * Returns "" for unlinked chats, workers, coordinators, or subagents so they get zero clutter.
+ * Returns "" for unlinked chats, workers or subagents so they get zero clutter.
  */
 export function formatHookContextHeader(info: WhoAmISummary | null | undefined): string {
   if (!info || !info.workstream?.name) return "";
@@ -57,7 +56,7 @@ export function formatHookContextHeader(info: WhoAmISummary | null | undefined):
 
 /**
  * Remembers the last injected header per agent ID in memory.
- * Emits on the first turn of a linked session or whenever workstream/idea/coordinator pane changes;
+ * Emits on the first turn of a linked session or whenever workstream, Idea or routing changes;
  * emits once on loss of a binding, then returns "" until a binding appears again.
  */
 export class HookContextTracker {

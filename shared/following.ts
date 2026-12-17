@@ -257,12 +257,6 @@ export function nearestWorkstream(agent: AgentView, agents: AgentView[], workstr
   return null;
 }
 
-/** The workstream's coordinator: an agent with the coordinator role in it, a running one first. */
-export function coordinatorOf(members: AgentView[]): AgentView | null {
-  const orchs = members.filter((a) => a.role === "coordinator");
-  return orchs.find((a) => a.herdr && !a.stopped) ?? orchs.find((a) => !a.stopped) ?? orchs[0] ?? null;
-}
-
 export interface WorkstreamWorkerStatus {
   workers: AgentView[];
   working: number;

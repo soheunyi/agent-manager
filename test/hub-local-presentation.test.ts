@@ -3,7 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
 import { localCapacityObserver } from "../server/dispatch/localCapacityObserver.ts";
 import { createSharedDispatchPool } from "../server/dispatch/sharedCapacity.ts";
-import { applyReadOnlyCoordinators } from "../server/health.ts";
+import { applyReadOnlyCoordinators } from "./legacyProjection.ts";
 import { Registry, applyRegistry } from "../server/registry.ts";
 import { collect, finalizeKeys, herdrAgentToView, livePaneOf, stoppedHerdrView } from "../server/snapshot.ts";
 import type { Snapshot } from "../shared/types.ts";

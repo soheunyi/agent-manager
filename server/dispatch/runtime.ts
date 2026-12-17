@@ -5,7 +5,6 @@ import { verifiedHerdrCodexSession } from "../codexThreads.ts";
 import { randomUUID } from "node:crypto";
 import { createApprovedDispatchPool } from "./approvedPool.ts";
 import { localCapacityObserver } from "./localCapacityObserver.ts";
-import { ReplacementNotices } from "./replacementNotices.ts";
 import { localProject, localWorkstreamProject } from "../localProject.ts";
 import type { AgentView, Snapshot, WorkstreamView } from "../../shared/types.ts";
 import { placeIndex } from "../../shared/places.ts";
@@ -120,7 +119,6 @@ export interface DispatchRuntimeDeps {
   scheduleRefresh: () => void;
   beforePrompt?: (agent: AgentView) => () => void;
   onAssignment?: (agent: AgentView, workstream: string, idea: string, at: number) => void;
-  sendQueueNotice?: (coordinator: AgentView, text: string) => Promise<boolean>;
   alertMain: (s: Snapshot, ws: WorkstreamView, text: string) => Promise<void>;
   readDiffStat?: (cwd: string | null) => Promise<string>;
   now?: () => number;
@@ -154,7 +152,7 @@ export type DispatchActionOutput =
       /** True when a heavy request ran on the light tier because the provider's usage was low. */
       tierDowngraded?: boolean;
       tierReason?: string;
-      /** The coordinator's named model, ignored because worker defaults set the tier's model. */
+      /** The requested model, ignored because worker defaults set the tier's model. */
       modelIgnored?: string;
     }
   | {
@@ -197,7 +195,6 @@ export class DispatchRuntime {
   private readonly wsWorkspaceIds = new Map<string, string>();
   private readonly handStartedTabAlerted = new Set<string>();
   private readonly handStartedAssignAlerted = new Set<string>();
-  readonly notices = new ReplacementNotices();
   readonly queue = new DispatchQueue();
   readonly coordinator: DispatchCoordinator;
   readonly sharedPool?: ReturnType<typeof createApprovedDispatchPool>;
@@ -593,17 +590,12 @@ export class DispatchRuntime {
         const ws = snap.workstreams?.find(w => w.id === item.workstreamId);
         if (!ws) return console.error("queued dispatch lost its workstream:", item.id, error);
         const text = `[Agent Manager] Queued dispatch ${item.id} ("${item.request.label}") was removed: ${error}. Check worker health and assignment before retrying.`;
-        const coord = ws.workerRouting?.mode === "server" ? undefined : snap.agents.find(a => a.id === ws.coordinatorId);
-        if (coord && !coord.stopped && livePaneOf(coord) && this.deps.sendQueueNotice) {
-          if (await this.deps.sendQueueNotice(coord, text).catch(() => false)) return;
-        }
         await this.deps.alertMain(snap, ws, text);
       },
       verifyRestore: (restore, idea) => this.verifyRestore(restore, idea),
       verifyOccupant: (input) => this.verifyLiveOccupant(input),
 
-      replacementFailed: id => {
-        this.notices.failed(id);
+      replacementFailed: () => {
         this.deps.scheduleRefresh();
       },
       startInPane: async (input) => {
@@ -611,7 +603,6 @@ export class DispatchRuntime {
         this.inFlightPanes.add(input.paneId);
         const dr = this.getDispatchReg();
         const replacedAgentIds: string[] = [];
-        let replaced: ReturnType<ReplacementNotices["begin"]>;
         let confirm: ((agent: string) => void) | undefined;
         // Every agent that lived in the pane before this start; the new worker must not bind to one.
         const previousIds = new Set<string>();
@@ -649,12 +640,6 @@ export class DispatchRuntime {
               } catch (err) {
                 this.releasePane(input.paneId); // No exit input has been sent.
                 throw err;
-              }
-              const { agentId, sessionId } = input.expectedOccupant ?? {};
-              const last = agentId && activeDispatchIds.get(agentId);
-              if (!exitSent && agentId && sessionId && last && prevSnapIds.length === 1 &&
-                  prevSnapIds[0] === agentId && liveRowId === agentId) {
-                replaced = this.notices.begin(agentId, input.paneId, sessionId, input.workstreamId, last.last_task_at, this.now());
               }
               exitSent = true;
             },
@@ -694,21 +679,7 @@ export class DispatchRuntime {
           // A poll can miss the bare shell entirely. Retire only the verified old occupant;
           // keep its dispatch assignment until the replacement actually binds.
           if (input.expectedOccupant?.agentId) {
-            const { agentId, sessionId } = input.expectedOccupant;
-            const exit = this.now();
-            const recorded = this.deps.registry.recordPaneExit(agentId, input.paneId, exit);
-            if (replaced) {
-              let ended: number | null = recorded ? exit : null;
-              if (!recorded) {
-                try {
-                  const row = this.deps.registry.get(agentId);
-                  if (row?.pane_id === input.paneId && row.agent_session === sessionId) ended = row.ended_at;
-                } catch {
-                  // Missing optional evidence keeps the stop alert without changing placement.
-                }
-              }
-              replaced.exited(ended, exit);
-            }
+            this.deps.registry.recordPaneExit(input.expectedOccupant.agentId, input.paneId, this.now());
           }
           this.launchArgsByPane.delete(input.paneId);
           this.launchArgsCache.delete(input.paneId);
@@ -804,7 +775,6 @@ export class DispatchRuntime {
           replacedAgentIds,
           onPrompted: () => {
             confirm?.(bound.id);
-            replaced?.prompted(bound, this.now());
           },
         };
       },
@@ -817,7 +787,7 @@ export class DispatchRuntime {
         }
 
         const now = this.now();
-        const actorId = input.actorId || "coordinator";
+        const actorId = input.actorId || "server";
         this.deps.registry.setAgentIdea(agent.id, input.ideaId, actorId, now, input.label);
 
         // Retire stopped twins with the same (workstream, idea, label).
@@ -827,11 +797,9 @@ export class DispatchRuntime {
           const p = places.of(a);
           if (p.kind !== "worker" || p.ws.id !== input.workstreamId || (a.ideaId ?? input.workstreamId) !== input.ideaId) continue;
           this.deps.registry.setAgentIdea(a.id, null, actorId, now);
-          if (input.replacedAgentIds?.includes(a.id)) this.notices.retired(a, agent.id, input.workstreamId, input.paneId);
         }
 
         const dr = this.getDispatchReg();
-        this.notices.assigned(agent.id);
         if (!input.followUp || agent.ideaId !== input.ideaId) this.summariesByAgent.delete(agent.id);
         dr.markDispatched(agent.id, input.workstreamId, input.label, input.task ?? input.label, now);
         input.bindLocal?.(agent.id);

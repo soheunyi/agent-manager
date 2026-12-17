@@ -144,12 +144,12 @@ export interface IdeaRow {
   name: string;
   description: string;
   status: IdeaStatus;
-  /** A change the coordinator proposed that waits for the user: "new", "done" or "dropped". */
+  /** A proposed change that waits for the user: "new", "done" or "dropped". */
   pending: IdeaPending | null;
   proposed_by: string | null;
   created_at: number;
   updated_at: number;
-  /** Why the coordinator proposed it (a new idea), and its detailed plan (markdown). Null for the user's ideas. */
+  /** Why it was proposed (a new idea), and its detailed plan (markdown). Null for the user's ideas. */
   rationale?: string | null;
   plan?: string | null;
   /** Why the pending "done" or "dropped" was proposed. */
@@ -1283,7 +1283,7 @@ export class Registry {
   /**
    * Stopped herdr rows to retain in the snapshot: recent exits (within `since` and the 100-row cap)
    * plus every stopped herdr row still pinned as a workstream thread or bound workstream coordinator,
-   * so aged-out bound coordinators keep their provider and last pane in the UI and Start coordinator.
+   * so legacy references remain available for offline migration.
    */
   retainedStoppedHerdr(since: number, liveIds?: ReadonlySet<string>): RegistryRow[] {
     const stoppedRows = new Map<string, RegistryRow>();
@@ -1801,7 +1801,7 @@ export class Registry {
     if (ws && this.getWorkstream(ws)?.main_agent_id !== agentId) this.removeThread(ws, agentId);
   }
 
-  /** Workers' labels from the coordinator, by agent ID. */
+  /** Worker labels from dispatch, by agent ID. */
   agentIdeaLabels(): Map<string, string> {
     const rows = this.db.prepare("select agent_id, label from agent_ideas where label is not null").all() as { agent_id: string; label: string }[];
     return new Map(rows.map((r) => [r.agent_id, r.label]));

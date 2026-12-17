@@ -69,10 +69,10 @@ it("retires old alerts silently and keeps worker approvals",async()=>{
 });
 
 it("uses server dispatch guidance in hooks and Main handoffs",()=>{
-  const header=formatHookContextHeader({workstream:ws,workerRouting:ws.workerRouting,isMain:true,coordinator:{pane:"stale"}});
+  const header=formatHookContextHeader({workstream:ws,workerRouting:ws.workerRouting,isMain:true,...{coordinator:{pane:"stale"}}});
   expect(header).toContain("dispatch=server");
   expect(header).not.toContain("coord=");
-  const {handoff}=buildMainHandoff({workstream:ws,coordinator:{title:"old",status:"stopped",paneId:"p"},
+  const {handoff}=buildMainHandoff({workstream:ws,...{coordinator:{title:"old",status:"stopped",paneId:"p"}},
     main:null,rootFinding:null,ideas:[],todos:[],workers:[],recentTurns:[],now:10});
   expect(handoff).toContain("Server dispatch");
   expect(handoff).not.toMatch(/coordinator/i);

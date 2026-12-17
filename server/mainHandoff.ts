@@ -25,7 +25,6 @@ export interface MainHandoffWorker {
 export interface MainHandoffInput {
   workstream: Pick<WorkstreamView, "id" | "name" | "workerRouting">;
   main: Pick<AgentView, "title" | "source" | "task"> | null;
-  coordinator: { title: string; paneId: string | null; status: string } | null;
   rootFinding: FindingView | null;
   ideas: readonly IdeaView[];
   todos: readonly TodoView[];

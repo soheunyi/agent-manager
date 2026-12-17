@@ -68,7 +68,6 @@ describe("buildMainHandoff", () => {
     const res = buildMainHandoff({
       workstream: { id: "ws-1", name: "Agent Manager" },
       main: { title: "Main chat", source: "claude-app", task: { text: "Reduce token burn", at: 100, by: "agent" } },
-      coordinator: { title: "orch-agent-manager", paneId: "w8:p1", status: "idle" },
       rootFinding: { text: "PR #52 merged.", at: 200, by: "orch" },
       ideas,
       todos,
@@ -98,7 +97,6 @@ describe("buildMainHandoff", () => {
     const res = buildMainHandoff({
       workstream: { id: "ws-2", name: "Research" },
       main: { title: "Agy Main", source: "agy-app" },
-      coordinator: null,
       rootFinding: null,
       ideas: [],
       todos: [],
