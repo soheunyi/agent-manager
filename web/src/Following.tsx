@@ -3,7 +3,7 @@ import type { AgentView, AttentionTriageSnapshot, FollowedUnavailable, IdeaLinkV
 import { IdeaMap } from "./IdeaMap.tsx";
 import { TodoMemo } from "./TodoMemo.tsx";
 import { ExperimentLogs } from "./ExperimentLogs.tsx";
-import { eligibleThreadCandidates, formatThreadOption } from "./threadCandidates.ts";
+import { MainPicker } from "./MainPicker.tsx";
 import { buildForest } from "../../shared/tree.ts";
 import type { TreeNode } from "../../shared/tree.ts";
 import {
@@ -314,11 +314,6 @@ export function WorkstreamCard(
     () => filterVisibleHelpers(members, props.showAllSubagents),
     [members, props.showAllSubagents],
   );
-  const mainCandidates = useMemo(() => {
-    if (ws.mainId) return [];
-    const linked = new Set(props.workstreams.flatMap(w => w.threadIds));
-    return eligibleThreadCandidates(null, null, ws, agents.filter(a => !linked.has(a.id)), props.workstreams);
-  }, [ws, agents, props.workstreams]);
   const memberForest = useMemo(() => buildForest(visibleMembers, {
     compare: workstreamOrder(places),
     // Native subagents retain their folds. Named workstream rows sort independently of legacy parent links.
@@ -380,16 +375,7 @@ export function WorkstreamCard(
               </>
             ) : (
               ws.mainId ? "Main thread currently unavailable" : (
-                <select className="ws-pick attach-main" value="" aria-label={`Attach Main chat to ${ws.name}`}
-                  onClick={event => event.stopPropagation()}
-                  onChange={event => {
-                    const thread = mainCandidates.find(a => a.id === event.target.value);
-                    if (thread) (ws.workerRouting?.mode === "server" ? actions.setMain : actions.addThread)(ws.id, thread);
-                  }}>
-                  <option value="">Attach Main chat…</option>
-                  {mainCandidates.map(a => <option key={a.id} value={a.id}>{formatThreadOption(a)}</option>)}
-                  {!mainCandidates.length && <option disabled>Open a new chat to attach it here</option>}
-                </select>
+                <MainPicker ws={ws} agents={agents} workstreams={props.workstreams} actions={actions} />
               )
             )}
             {threads.length > 1 && <span className="proj"> · {threads.length} threads</span>}
