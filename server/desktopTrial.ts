@@ -31,6 +31,21 @@ export function desktopTurnPath(thread:string) {
   } catch { return null; }
 }
 
+// Undefined means widen the search. An aborted turn is a definitive stop.
+export function lastTurnBoundary(buf:Buffer,whole:boolean){
+  const lines=buf.toString().split("\n");
+  for(let i=lines.length-2;i>=(whole?0:1);--i){
+    const line=lines[i]!;
+    if (!line.includes("task_started") && !line.includes("turn_aborted") && !line.includes("task_complete")) continue;
+    const event=JSON.parse(line);
+    if(event.type!=="event_msg") continue;
+    const {type,turn_id}=event.payload;
+    if(type==="turn_aborted") return null;
+    if(type==="task_complete") return "complete" as const;
+    if(type==="task_started") return typeof turn_id==="string" && turn_id ? {id:turn_id as string} : null;
+  }
+}
+
 export function recentDesktopTurn(thread:string, partial?:()=>void) {
   const path=desktopTurnPath(thread);
   try {
@@ -46,17 +61,8 @@ export function recentDesktopTurn(thread:string, partial?:()=>void) {
         const buf=Buffer.alloc(len);
         if (!len || readSync(fd,buf,0,len,st.size-len)!==len) return null;
         if (buf[len-1]!==10) { partial?.(); return null; }
-        const lines=buf.toString().split("\n");
-        for(let i=lines.length-2;i>=(len===st.size?0:1);--i){
-          const line=lines[i]!;
-          if (!line.includes("task_started") && !line.includes("turn_aborted") && !line.includes("task_complete")) continue;
-          const event=JSON.parse(line);
-          if(event.type!=="event_msg") continue;
-          const {type,turn_id}=event.payload;
-          if(type==="turn_aborted") return null;
-          if(type==="task_complete") return "complete" as const;
-          if(type==="task_started") return typeof turn_id==="string" && turn_id ? {id:turn_id as string} : null;
-        }
+        const result=lastTurnBoundary(buf,len===st.size);
+        if(result!==undefined)return result;
         if (len===st.size) break;
       }
     } finally { closeSync(fd); }

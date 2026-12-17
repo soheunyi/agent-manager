@@ -26,7 +26,12 @@ export function onlyNotice(thread:string,id:string) {
 // Older Desktop threads may have a compressed rollout at the indexed
 // path plus .zst. Only inspect it when no current plaintext file exists.
 export async function completedTurn(thread:string){
-  const {desktopTurnPath,recentDesktopTurn}=await import("./desktopTrial.ts");
+  try { return await readCompletedTurn(thread); }
+  catch { return false; }
+}
+
+async function readCompletedTurn(thread:string){
+  const {desktopTurnPath,recentDesktopTurn,lastTurnBoundary}=await import("./desktopTrial.ts");
   const path=desktopTurnPath(thread);
   if(!path)return false;
   if(existsSync(path))return recentDesktopTurn(thread)==="complete";
@@ -38,8 +43,8 @@ export async function completedTurn(thread:string){
     if(!st.isFile() || st.uid!==process.getuid?.() || st.nlink!==1 || st.size>16*1024*1024)return false;
     const data=await promisify(zstdDecompress)(await fd.readFile(),{maxOutputLength:64*1024*1024});
     if(data.at(-1)!==10 || existsSync(path) || desktopTurnPath(thread)!==path)return false;
-    const last=JSON.parse(data.subarray(data.lastIndexOf(10,data.length-2)+1).toString());
-    return last.type==="event_msg" && last.payload?.type==="task_complete";
+    const limit=16*1024*1024;
+    return lastTurnBoundary(data.subarray(-limit),data.length<=limit)==="complete";
   } finally {await fd.close();}
 }
 

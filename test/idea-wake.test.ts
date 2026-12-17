@@ -7,6 +7,13 @@ import {zstdCompressSync} from "node:zlib";
 import {Registry} from "../server/registry.ts";
 import {completedTurn,ideaWake,onlyNotice} from "../server/ideaWake.ts";
 import {view} from "./helpers.ts";
+import {codexWakes,queueCodexNotice} from "../server/desktopNotice.ts";
+import {sendMessage} from "../server/actions.ts";
+const cli=vi.hoisted(()=>vi.fn());
+vi.mock("node:child_process",async importOriginal=>{
+  const original=await importOriginal<typeof import("node:child_process")>();
+  return {...original,execFile:cli};
+});
 import type {ActionContext} from "../server/actions.ts";
 
 const thread="11111111-1111-4111-8111-111111111111";
@@ -21,7 +28,7 @@ function setup(){
   const ws=r.createWorkstream("Test",from);
   r.addThread(ws.id,to);
   const pin={idea:"a",agent:to,thread,generation:1};
-  const ctx:ActionContext={registry:r,agents:[],parentOf:new Map(),prompt:async()=>{},now:Date.now,
+  const ctx:ActionContext={registry:r,agents:chats.map(c=>({...c,id:ids.get(c.key)!.id})),parentOf:new Map(),prompt:async()=>{},now:Date.now,
     queueCodexNotice:vi.fn(),workstreams:[{...ws,mainId:from,threadIds:[from,to]}],
     workerRouting:()=>({mode:"server",state:"active",eligibleIdeas:[pin]})};
   const log=()=>r.logMessage({from_agent_id:from,to_agent_id:to,text:"brief",via:"am",outcome:"queued",sent_at:1,error:null}).id;
@@ -75,8 +82,26 @@ it("recognizes compressed completed turns, prefers live data and refuses other q
     q.prepare("insert into queued_items values(?,'draft')").run(thread);
     expect(onlyNotice(thread,"notice")).toBe(false);
     const event=(type:string)=>JSON.stringify({type:"event_msg",payload:{type,turn_id:"turn"}})+"\n";
-    writeFileSync(path+".zst",zstdCompressSync(event("task_complete")));
+    expect(await completedTurn(thread)).toBe(false);
+    writeFileSync(path+".zst",zstdCompressSync(event("task_complete")+event("task_started")+event("token_count")));
+    expect(await completedTurn(thread)).toBe(false);
+    writeFileSync(path+".zst",zstdCompressSync(event("task_complete")+event("token_count")));
     expect(await completedTurn(thread)).toBe(true);
+    const {ctx,from,to}=setup();
+    ctx.queueCodexNotice=queueCodexNotice;
+    q.exec("delete from queued_items where id='draft';update queued_items set id='abc-123'");
+    cli.mockImplementation((bin,args,opts,callback)=>{
+      callback(null,{stdout:bin==="codex" ? "Queued message abc-123 for thread "+thread+"." : ""});
+    });
+    const sent=await sendMessage(ctx,{from,to,text:"fresh brief"});
+    expect(sent.codexNotice).toBe("queued");
+    expect(cli.mock.calls.map(c=>c.slice(0,2))).toEqual([
+      ["codex",["queue","--thread",thread,"--message",expect.stringContaining("#"+sent.id)]],
+      ["/usr/bin/open",["-g","codex://threads/"+thread]],
+    ]);
+    const cancel=vi.fn(async()=>{});
+    await codexWakes.pickedUp([sent.id],cancel);
+    expect(cancel).toHaveBeenCalledWith([{threadId:thread,queuedSubmissionId:"abc-123"}]);
     writeFileSync(path,event("task_started"));
     expect(await completedTurn(thread)).toBe(false);
     writeFileSync(path,event("task_complete")+"{");
