@@ -7,6 +7,7 @@ import { Registry } from "../server/registry.ts";
 import { computeSshKeySha256Fingerprint, pollSlurm } from "../server/remoteHerdrRunner.ts";
 import { parsePoll, SlurmWatcher } from "../server/slurmWatcher.ts";
 import { buildDefaultM1aDataset } from "../web/src/fixtures/m1aFixtures.ts";
+import { herdrView } from "./helpers.ts";
 import type { Snapshot } from "../shared/types.ts";
 
 const dirs: string[] = [];
@@ -128,7 +129,10 @@ it("sends only job outcomes, approval requests and human replies without recover
     const snap = buildDefaultM1aDataset().snapshot;
     const ws = snap.workstreams![0]!;
     const main = snap.agents.find(a => a.id === ws.mainId)!;
-    const coord = snap.agents.find(a => a.id === ws.coordinatorId)!;
+    const coord = herdrView("w1:p1", "codex", "hub-session");
+    coord.id = "hub-coord";
+    coord.role = "coordinator";
+    ws.coordinatorId = coord.id;
     main.title = "sensitive title";
     coord.status = "blocked";
     Object.assign(snap, {

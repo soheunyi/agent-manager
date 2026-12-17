@@ -607,7 +607,7 @@ async function main() {
     await cdp.send("Page.navigate", { url: `${origin}/?message=101` });
     await waitFor(() => cdp.evalJs(`Boolean(document.querySelector('.inbox-message .inbox-message-text'))`), "Inbox message dialog loaded");
     const dialog = await cdp.evalJs(`document.querySelector('.inbox-message').innerText`);
-    for (const part of ["Inbox message #101", "Atlas Shell Coordinator", "Responsive Inspector Design", "Waiting for the recipient", "Fixture queued message #1"]) {
+    for (const part of ["Inbox message #101", "Atlas Shell Main Chat", "Responsive Inspector Design", "Waiting for the recipient", "Fixture queued message #1"]) {
       assert(dialog.includes(part), `Inbox message dialog lacks "${part}": ${dialog}`);
     }
     await cdp.evalJs(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
