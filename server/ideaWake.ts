@@ -44,7 +44,7 @@ export async function completedTurn(thread:string){
 }
 
 const desktop={
-  queue:queueWithReceipt,
+  queue:(thread:string,message:number)=>queueWithReceipt(thread,message),
   idle:completedTurn,
   sole:onlyNotice,
   open:async(thread:string)=>{await run("/usr/bin/open",["-g","codex://threads/"+thread],{timeout:3000});},
@@ -53,8 +53,8 @@ const desktop={
 // Only the Main -> current enrolled Idea send path opts into this fallback.
 // The inbox remains authoritative. Opening a URL sends no additional input.
 export function ideaWake(ctx:ActionContext,from:string,to:string,thread:string,io=desktop){
-  if(io===desktop && ctx.queueCodexNotice!==queueCodexNotice)return;
   if(!uuid.test(thread) || !ctx.workerRouting || !ctx.queueCodexNotice)return;
+  if(io===desktop && ctx.queueCodexNotice!==queueCodexNotice)return;
   const streams=ctx.workstreams?.filter(w=>w.mainId===from && w.threadIds.includes(to));
   const ws=streams?.[0];
   if(!ws || streams?.length!==1 || to===from)return;
