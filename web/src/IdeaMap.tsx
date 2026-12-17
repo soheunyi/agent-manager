@@ -1243,7 +1243,10 @@ function IdeaPanel({
             onChange={(e) => {
               const t = threads.find((x) => x.id === e.target.value);
               // Main is the root's thread: it joins the workstream (if needed) and becomes Main. Workers keep their parent.
-              if (t) run(addWorkstreamThread(ws.id, t.id).then(() => patchWorkstream(ws.id, { mainAgentId: t.id })), `Main is now “${t.title}”`);
+              if (!t) return;
+              const change = () => patchWorkstream(ws.id, { mainAgentId: t.id });
+              run(ws.workerRouting?.mode === "server" ? change() : addWorkstreamThread(ws.id, t.id).then(change),
+                `Main is now “${t.title}”`);
             }}
           >
             <option value="">{agent ? "Change Main to another thread…" : "Set Main…"}</option>

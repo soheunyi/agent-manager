@@ -64,6 +64,13 @@ export function isHiddenHelper(a: Pick<AgentView, "dispatch" | "parentSource" | 
   return Boolean(a.dispatch) || isNativeSubagent(a);
 }
 
+/** Only top-level Desktop chats can receive server-managed Main exceptions. */
+export function canBeServerMain(a: AgentView): boolean {
+  return ["codex-app", "claude-app", "agy-app"].includes(a.source) && !!a.app?.id &&
+    !a.key.startsWith("machine:") && !a.parentKey && !a.ideaId && !a.stopped && a.status !== "stopped" &&
+    !isHiddenHelper(a) && (a.role === "unassigned" || a.role === "user-interface");
+}
+
 /** Filters out hidden helpers unless `showHelpers` is enabled. */
 export function filterVisibleHelpers(agents: readonly AgentView[], showHelpers: boolean): AgentView[] {
   return showHelpers ? [...agents] : agents.filter((a) => !isHiddenHelper(a));

@@ -1,5 +1,5 @@
 import type { AgentView, WorkstreamView } from "../../shared/types.ts";
-import { isHiddenHelper } from "../../shared/following.ts";
+import { canBeServerMain, isHiddenHelper } from "../../shared/following.ts";
 
 export const APP_SOURCES = new Set(["claude-app", "codex-app", "agy-app"]);
 export const THREAD_HERDR_KINDS = new Set(["claude", "codex", "agy"]);
@@ -17,9 +17,12 @@ export function eligibleThreadCandidates(
   workstreams: readonly WorkstreamView[] = [ws],
 ): AgentView[] {
   const coordinatorIds = new Set(workstreams.map((w) => w.coordinatorId).filter((x): x is string => Boolean(x)));
+  const managedMain = nodeIdeaId === null && ws.workerRouting?.mode === "server";
+  const elsewhere = new Set(workstreams.filter(w => w.id !== ws.id).flatMap(w => w.threadIds));
   const candidates = agents
     .filter((a) => {
       if (!a.id) return false;
+      if (managedMain && (!canBeServerMain(a) || elsewhere.has(a.id))) return false;
       if (isHiddenHelper(a)) return false;
       const isApp = APP_SOURCES.has(a.source);
       const isEligibleHerdr =

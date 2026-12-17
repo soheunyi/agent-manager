@@ -384,7 +384,7 @@ export function WorkstreamCard(
                   onClick={event => event.stopPropagation()}
                   onChange={event => {
                     const thread = mainCandidates.find(a => a.id === event.target.value);
-                    if (thread) actions.addThread(ws.id, thread);
+                    if (thread) (ws.workerRouting?.mode === "server" ? actions.setMain : actions.addThread)(ws.id, thread);
                   }}>
                   <option value="">Attach Main chat…</option>
                   {mainCandidates.map(a => <option key={a.id} value={a.id}>{formatThreadOption(a)}</option>)}

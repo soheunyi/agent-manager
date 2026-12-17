@@ -81,6 +81,7 @@ import { createAgyCliReader, enrichAgyCliViews } from "./sources/agyCli.ts";
 import { readClaudeSubagents, subagentSessionIds } from "./sources/claudeSubagents.ts";
 import { loadOrCreateToken, tokenFromRequest, tokenMatches } from "./auth.ts";
 import { reserveModeAwareService } from "./registryWriter.ts";
+import { changeServerMain } from "./changeMain.ts";
 import { describeRouting } from "./workerRouting.ts";
 import { claudeRefusal } from "./claudePeer.ts";
 import { localTrial } from "./localTrial.ts";
@@ -1254,7 +1255,14 @@ async function handleWrites(req: http.IncomingMessage, res: http.ServerResponse,
       return;
     }
     const ws = p.match(/^\/api\/workstreams\/([0-9a-f-]{36})$/);
-    if (ws && (method === "PATCH" || method === "DELETE")) requireLegacy(ws[1]!);
+    if (ws && method === "DELETE") requireLegacy(ws[1]!);
+    if (ws && method === "PATCH" && trialIds.has(ws[1]!)) {
+      const id = ws[1]!;
+      const w = changeServerMain(registry, id, body, snapshot.agents, trial?.service.admit(id) === true);
+      await refresh();
+      sendJson(res, 200, { id: w.id, name: w.name, mainId: w.main_agent_id });
+      return;
+    }
     if (ws && method === "PATCH") {
       const patch: { name?: unknown; mainAgentId?: string | null } = {};
       if ("name" in body) patch.name = body.name;
