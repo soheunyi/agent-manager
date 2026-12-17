@@ -47,15 +47,13 @@ import type {
   WorkstreamExperimentLogsResponse,
   WorkstreamTodosView,
 } from "../../shared/types.ts";
-import { resolveWireFrame, type WireFrame } from "../../shared/wireFrame.ts";
+import { isSnapshotDeltaPatch, resolveWireFrame, type StreamWireFrame, type WireFrame } from "../../shared/wireFrame.ts";
 import type { TimelineResponse } from "../../shared/timeline.ts";
 import { getRuntimeFixture } from "./fixtureMode.ts";
 
 let token: string | null = null;
 
-/** A rebuilt UI can connect to the previous server until its next restart. */
-export function readWireSnapshot(data: string): Snapshot {
-  const snapshot = JSON.parse(data) as Snapshot;
+function normalizeLegacySnapshotFields(snapshot: Snapshot): Snapshot {
   const legacy = snapshot.workstreams?.some((ws) => "orchestratorId" in ws && !("coordinatorId" in ws));
   if (legacy) {
     for (const ws of snapshot.workstreams ?? []) {
@@ -68,12 +66,32 @@ export function readWireSnapshot(data: string): Snapshot {
   return snapshot;
 }
 
+/** A rebuilt UI can connect to the previous server until its next restart. */
+export function readWireSnapshot(data: string): Snapshot {
+  return normalizeLegacySnapshotFields(JSON.parse(data) as Snapshot);
+}
+
 /**
- * Reads one SSE frame. A frame that leaves out an unchanged triage takes it from `previous`;
- * null means the page cannot resolve the frame and must reconnect.
+ * Reads one SSE frame (full snapshot, `triageOmitted` frame, or `SnapshotDeltaPatch` frame).
+ * Returns null when the page cannot resolve the frame (gap or mismatch) and must reconnect.
  */
 export function applyWireFrame(data: string, previous: Snapshot | null): Snapshot | null {
-  return resolveWireFrame(readWireSnapshot(data) as WireFrame, previous);
+  const parsed = JSON.parse(data) as StreamWireFrame;
+  if (isSnapshotDeltaPatch(parsed)) {
+    if (parsed.agentsUpsert) {
+      for (const agent of parsed.agentsUpsert) {
+        if ((agent.role as unknown) === "orchestrator") agent.role = "coordinator";
+      }
+    }
+    const wsList = parsed.set?.workstreams;
+    if (Array.isArray(wsList) && wsList.some((ws) => "orchestratorId" in ws && !("coordinatorId" in ws))) {
+      for (const ws of wsList) {
+        if (!("coordinatorId" in ws)) ws.coordinatorId = ws.orchestratorId;
+      }
+    }
+    return resolveWireFrame(parsed, previous);
+  }
+  return resolveWireFrame(normalizeLegacySnapshotFields(parsed) as WireFrame, previous);
 }
 
 export function setToken(t: string | null): void {

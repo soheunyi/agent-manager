@@ -620,6 +620,66 @@ export interface Snapshot {
   peerHeldExchanges?: PeerHeldSummaryView[];
 }
 
+/** Incremental patch for AttentionTriageSnapshot fields on opt-in snapshotDelta=1 SSE frames. */
+export interface TriageDeltaPatch {
+  revision?: string;
+  lastIndexedAt?: number | null;
+  indexing?: boolean;
+  totalUnread?: number;
+  totalNew?: number;
+  /** Changed or newly added entries in triage.byAgentKey. */
+  byAgentKeyUpsert?: Record<string, SessionAttentionView>;
+  /** Keys removed from triage.byAgentKey. */
+  byAgentKeyRemove?: string[];
+  /** Changed or newly added entries in slimmed triage.bySessionId. */
+  bySessionIdUpsert?: Record<string, SessionAttentionView>;
+  /** Keys removed from triage.bySessionId. */
+  bySessionIdRemove?: string[];
+}
+
+/** Top-level Snapshot fields outside generatedAt, agents, usage, and triage. */
+export type SnapshotExtraFields = Omit<Snapshot, "generatedAt" | "agents" | "usage" | "triage">;
+
+/**
+ * Revisioned incremental SSE patch frame sent to clients opted in via `snapshotDelta=1`.
+ * Applying a patch whose `baseRev` does not match the client's current revision fails closed (null)
+ * so the page reconnects and receives a fresh full snapshot.
+ */
+export interface SnapshotDeltaPatch {
+  /** Wire marker distinguishing a delta patch frame from a full snapshot frame. */
+  snapshotPatch: 1;
+  /** Exact revision this patch applies to. */
+  baseRev: number;
+  /** Monotonic revision after applying this patch. */
+  rev: number;
+  /** Frame-level snapshot timestamp. */
+  generatedAt: number;
+  /** Changed or newly added agents (keyed by AgentView.key). */
+  agentsUpsert?: AgentView[];
+  /** Keys of removed agents. */
+  agentsRemove?: string[];
+  /** Exact AgentView.key order when ordering changed relative to in-place update + append. */
+  agentsOrder?: string[];
+  /** Present when snapshot.usage transitioned from absent to present (even if empty). */
+  usagePresent?: boolean;
+  /** Changed or added provider usage entries (including updatedAt/stale changes with constant values). */
+  usageUpsert?: ProviderUsage[];
+  /** Removed provider usage entries. */
+  usageRemove?: ProviderUsage["provider"][];
+  /** Exact provider order when usage ordering changed. */
+  usageOrder?: ProviderUsage["provider"][];
+  /** True when snapshot.usage was removed (became undefined). */
+  usageRemoved?: boolean;
+  /** Incremental patch when both previous and next snapshots have triage. */
+  triagePatch?: TriageDeltaPatch;
+  /** Complete triage replacement (when previous lacked triage) or null (when triage was removed). */
+  triage?: AttentionTriageSnapshot | null;
+  /** Changed or newly set top-level fields outside generatedAt/agents/usage/triage. */
+  set?: Partial<SnapshotExtraFields> & Record<string, unknown>;
+  /** Top-level fields outside generatedAt/agents/usage/triage that became undefined. */
+  unset?: string[];
+}
+
 /** One rate-limit window of a subscription, as the provider reports it. */
 export interface UsageWindow {
   /** For example "five_hour" or "seven_day" (Claude), "primary" or "secondary" (Codex). */

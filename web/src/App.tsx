@@ -5,7 +5,7 @@ import { StatusDot } from "./StatusDot.tsx";
 import { mostUrgentDescendant, subtreeAgents, type TreeNode } from "../../shared/tree.ts";
 import { requestToken, shareToken, takeToken } from "./token.ts";
 import { placeIndex, type Place } from "../../shared/places.ts";
-import { TRIAGE_DELTA_PARAM } from "../../shared/wireFrame.ts";
+import { SNAPSHOT_DELTA_PARAM, TRIAGE_DELTA_PARAM } from "../../shared/wireFrame.ts";
 import {
   addWorkstreamThread,
   createWorkstream,
@@ -129,7 +129,9 @@ export function useSnapshot(): {
     };
     const connect = (token: string) => {
       // EventSource cannot set headers, so the token and delta opt-in go in the query string (local only).
-      const source = new EventSource(`/api/events?token=${encodeURIComponent(token)}&${TRIAGE_DELTA_PARAM}=1`);
+      const source = new EventSource(
+        `/api/events?token=${encodeURIComponent(token)}&${TRIAGE_DELTA_PARAM}=1&${SNAPSHOT_DELTA_PARAM}=1`,
+      );
       es = source;
       source.onopen = () => {
         if (!alive || es !== source) return;
