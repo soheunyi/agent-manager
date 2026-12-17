@@ -12,6 +12,11 @@ import { primaryIdeaThread } from "./localIdeaProfile.ts";
 import type { IdeaBinding } from "./ideaCaller.ts";
 
 export function activeDesktopTurn(thread: string, partial?:()=>void): string | null {
+  const result=recentDesktopTurn(thread,partial);
+  return typeof result==="object" && result ? result.id : null;
+}
+
+export function desktopTurnPath(thread:string) {
   if (!primaryIdeaThread(thread)) return null;
   try {
     const home=join(homedir(),".codex");
@@ -21,8 +26,30 @@ export function activeDesktopTurn(thread: string, partial?:()=>void): string | n
       db.exec("PRAGMA trusted_schema=OFF");
       path=db.prepare("SELECT rollout_path FROM threads WHERE id=?").get(thread)?.rollout_path;
     } finally { db.close(); }
-    if (typeof path!=="string" || !path.startsWith(join(home,"sessions")+sep) ||
-        realpathSync(path)!==path || !basename(path).endsWith("-"+thread+".jsonl")) return null;
+    return typeof path==="string" && path.startsWith(join(home,"sessions")+sep) &&
+        basename(path).endsWith("-"+thread+".jsonl") ? path : null;
+  } catch { return null; }
+}
+
+// Undefined means widen the search. An aborted turn is a definitive stop.
+export function lastTurnBoundary(buf:Buffer,whole:boolean){
+  const lines=buf.toString().split("\n");
+  for(let i=lines.length-2;i>=(whole?0:1);--i){
+    const line=lines[i]!;
+    if (!line.includes("task_started") && !line.includes("turn_aborted") && !line.includes("task_complete")) continue;
+    const event=JSON.parse(line);
+    if(event.type!=="event_msg") continue;
+    const {type,turn_id}=event.payload;
+    if(type==="turn_aborted") return null;
+    if(type==="task_complete") return "complete" as const;
+    if(type==="task_started") return typeof turn_id==="string" && turn_id ? {id:turn_id as string} : null;
+  }
+}
+
+export function recentDesktopTurn(thread:string, partial?:()=>void) {
+  const path=desktopTurnPath(thread);
+  try {
+    if (!path || realpathSync(path)!==path) return null;
     const fd=openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW);
     try {
       const st=fstatSync(fd);
@@ -34,16 +61,8 @@ export function activeDesktopTurn(thread: string, partial?:()=>void): string | n
         const buf=Buffer.alloc(len);
         if (!len || readSync(fd,buf,0,len,st.size-len)!==len) return null;
         if (buf[len-1]!==10) { partial?.(); return null; }
-        const lines=buf.toString().split("\n");
-        for(let i=lines.length-2;i>=(len===st.size?0:1);--i){
-          const line=lines[i]!;
-          if (!line.includes("task_started") && !line.includes("turn_aborted") && !line.includes("task_complete")) continue;
-          const event=JSON.parse(line);
-          if(event.type!=="event_msg") continue;
-          const {type,turn_id}=event.payload;
-          if(type==="turn_aborted" || type==="task_complete") return null;
-          if(type==="task_started") return typeof turn_id==="string" && turn_id ? turn_id : null;
-        }
+        const result=lastTurnBoundary(buf,len===st.size);
+        if(result!==undefined)return result;
         if (len===st.size) break;
       }
     } finally { closeSync(fd); }

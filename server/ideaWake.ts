@@ -1,0 +1,91 @@
+import {execFile} from "node:child_process";
+import {homedir} from "node:os";
+import {join} from "node:path";
+import {DatabaseSync} from "node:sqlite";
+import {promisify} from "node:util";
+import type {ActionContext} from "./actions.ts";
+import {existsSync,constants} from "node:fs";
+import {open,realpath} from "node:fs/promises";
+import {zstdDecompress} from "node:zlib";
+import {queueCodexNotice,queueWithReceipt} from "./desktopNotice.ts";
+
+const run=promisify(execFile);
+const uuid=/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+
+// Never open a chat with another pending submission. The CLI proxy may see
+// notLoaded even when Desktop owns a turn. Never resume on the proxy.
+export function onlyNotice(thread:string,id:string) {
+  const db=new DatabaseSync(join(homedir(),".codex","queue_1.sqlite"),{readOnly:true});
+  try {
+    db.exec("pragma trusted_schema=off");
+    const rows=db.prepare("select id from queued_items where thread_id=? limit 2").all(thread);
+    return rows.length===1 && rows[0]?.id===id;
+  } finally { db.close(); }
+}
+
+// Older Desktop threads may have a compressed rollout at the indexed
+// path plus .zst. Only inspect it when no current plaintext file exists.
+export async function completedTurn(thread:string){
+  try { return await readCompletedTurn(thread); }
+  catch { return false; }
+}
+
+async function readCompletedTurn(thread:string){
+  const {desktopTurnPath,recentDesktopTurn,lastTurnBoundary}=await import("./desktopTrial.ts");
+  const path=desktopTurnPath(thread);
+  if(!path)return false;
+  if(existsSync(path))return recentDesktopTurn(thread)==="complete";
+  const archive=path+".zst";
+  if(await realpath(archive)!==archive)return false;
+  const fd=await open(archive,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+  try {
+    const st=await fd.stat();
+    if(!st.isFile() || st.uid!==process.getuid?.() || st.nlink!==1 || st.size>16*1024*1024)return false;
+    const data=await promisify(zstdDecompress)(await fd.readFile(),{maxOutputLength:64*1024*1024});
+    if(data.at(-1)!==10 || existsSync(path) || desktopTurnPath(thread)!==path)return false;
+    const limit=16*1024*1024;
+    return lastTurnBoundary(data.subarray(-limit),data.length<=limit)==="complete";
+  } finally {await fd.close();}
+}
+
+const desktop={
+  queue:(thread:string,message:number)=>queueWithReceipt(thread,message),
+  idle:completedTurn,
+  sole:onlyNotice,
+  open:async(thread:string)=>{await run("/usr/bin/open",["-g","codex://threads/"+thread],{timeout:3000});},
+};
+
+// Only the Main -> current enrolled Idea send path opts into this fallback.
+// The inbox remains authoritative. Opening a URL sends no additional input.
+export function ideaWake(ctx:ActionContext,from:string,to:string,thread:string,io=desktop){
+  if(!uuid.test(thread) || !ctx.workerRouting || !ctx.queueCodexNotice)return;
+  if(io===desktop && ctx.queueCodexNotice!==queueCodexNotice)return;
+  const streams=ctx.workstreams?.filter(w=>w.mainId===from && w.threadIds.includes(to));
+  const ws=streams?.[0];
+  if(!ws || streams?.length!==1 || to===from)return;
+  const owner=()=>{
+    if(ctx.registry.getWorkstream(ws.id)?.main_agent_id!==from)return;
+    const route=ctx.workerRouting?.(ws);
+    if(route?.mode!=="server" || route.state!=="active")return;
+    return route.eligibleIdeas.find(b=>b.agent===to && b.thread===thread);
+  };
+  const initial=owner();
+  if(!initial)return;
+  const {idea,generation}=initial;
+  return async (id:string,message:number)=>{
+    const receipt=await io.queue(id,message);
+    if(!receipt || id!==thread || receipt.threadId!==thread)return;
+    try {
+      if(!await io.idle(thread))return;
+      const current=owner();
+      if(!current || current.idea!==idea || current.generation!==generation)return;
+      const inbox=ctx.registry.inbox(to);
+      if(inbox.length!==1 || inbox[0]?.id!==message || inbox[0].from_agent_id!==from)return;
+      if(ctx.isCodexTurnInProgress?.(thread) || !io.sole(thread,receipt.queuedSubmissionId))return;
+      await io.open(thread);
+    } catch {
+      // A durable wake already exists. Never requeue on an uncertain open.
+      console.warn("Could not confirm Codex Idea activation for inbox",message);
+    }
+  };
+}
