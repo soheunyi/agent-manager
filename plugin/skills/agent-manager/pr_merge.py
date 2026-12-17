@@ -103,8 +103,8 @@ def eligible(db,actor,n,sha):
     row=record(db,n)
     if protection and not row["decision"]:
         code=f"#{n} {row['nonce']}"
-        text=(f"보호 대상 변경({protection})의 병합 승인이 필요합니다. 이 Idea 채팅에서 한 줄로 "
-              f"‘승인 {code}’ 또는 ‘거절 {code}’라고 직접 답해 주세요. 에이전트는 대신 승인할 수 없습니다.")
+        text=(f"This protected change ({protection}) needs your merge approval. Reply in this Idea chat "
+              f"with exactly one line: ‘approve {code}’ or ‘decline {code}’. An agent cannot approve for you.")
         if tell(actor,pin,n,sha,text):
             db.execute("UPDATE server_merges SET state='waiting' WHERE pr=?",(n,))
         return

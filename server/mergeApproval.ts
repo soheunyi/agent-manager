@@ -44,6 +44,10 @@ export function approvalText(event:Record<string,any>,provider:"agy"|"claude"|"c
     return {text:p.content[0].text,at:Date.parse(event.timestamp),id:p.id};
 }
 
+// Exact words only, no case folding. The Korean pair stays valid for challenges
+// issued before the English notice.
+const APPROVE=new Set(["approve","승인"]), DENY=new Set(["decline","거절"]);
+
 export function approvalEvidence(thread:string,pr:number,nonce:string,issued:number,now=Date.now()){
   if(!Number.isSafeInteger(pr)||pr<1||!/^[a-f0-9]{16}$/.test(nonce)||!Number.isSafeInteger(issued)||issued<=0)return null;
   try{
@@ -59,8 +63,9 @@ export function approvalEvidence(thread:string,pr:number,nonce:string,issued:num
       const entry=approvalText(rows[i],id?"agy":claude?"claude":"codex",claude?.id??thread);
       if(!entry || !entry.id || !(issued<=entry.at && entry.at<=now))continue;
       const text=entry.text.trim();
-      if(text==="승인"+suffix || text==="거절"+suffix)
-        return {decision:text.startsWith("승인")?"approved":"denied",at:entry.at,id:entry.id};
+      const word=text.endsWith(suffix)?text.slice(0,-suffix.length):"";
+      if(APPROVE.has(word) || DENY.has(word))
+        return {decision:APPROVE.has(word)?"approved":"denied",at:entry.at,id:entry.id};
     }
   }catch{/* Evidence unavailable. Never infer an approval. */}
   return null;
