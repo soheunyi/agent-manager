@@ -115,17 +115,19 @@ def eligible(db,actor,n,sha):
         if tell(actor,pin,n,sha,text):
             db.execute("UPDATE server_merges SET state='waiting' WHERE pr=?",(n,))
         return
-    if row["state"]=="failed" and row["base"]==base:
-        return
-    db.execute("UPDATE server_merges SET state='checking',base=?,detail=NULL WHERE pr=?",(base,n))
     # Integration tests the merge onto this tip; send() merges only while main is still here.
-    return node,main_tip(),pin,protection,base,row["nonce"]
+    # A failure is remembered per tested tip, not per the PR's lagging base.sha.
+    tip=main_tip()
+    if row["state"]=="failed" and row["base"]==tip:
+        return
+    db.execute("UPDATE server_merges SET state='checking',base=?,detail=NULL WHERE pr=?",(tip,n))
+    return node,tip,pin,protection,base,row["nonce"]
 
 
 def send(db, actor, n, sha, ticket, tree):
     node,tip,pin,protection,base,nonce=ticket
     row=record(db,n)
-    require(row and row["nonce"]==nonce and row["state"]=="checking" and row["base"]==base
+    require(row and row["nonce"]==nonce and row["state"]=="checking" and row["base"]==tip
             and row["head"]==sha and row["owner"]==pin and (not protection or
             json.loads(row["decision"])["decision"]=="approved"),"stale claim")
     require(evidence(db,actor,n,sha)==(node,base,protection),"review or comparison changed")

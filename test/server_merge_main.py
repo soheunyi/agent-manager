@@ -55,6 +55,31 @@ class CurrentMain(Merges):
         merge.run(self.actor)
         self.assertEqual(self.row()["state"], "merged")
 
+    def fail_once(self):
+        self.during = lambda: (_ for _ in ()).throw(RuntimeError("test failed"))
+        merge.run(self.actor)
+        self.during = lambda: None
+        self.assertEqual(self.row()["state"], "failed")
+        self.assertEqual(len(self.notices), 1)
+
+    def test_failure_is_kept_when_the_pr_base_catches_up(self):
+        self.tip = MOVED
+        self.fail_once()
+        self.pull["base"]["sha"] = MOVED
+        merge.run(self.actor)
+        self.assertEqual(len(self.checked), 1)
+        self.assertEqual(len(self.notices), 1)
+        self.assertEqual(self.calls, [])
+
+    def test_failure_is_retested_once_main_moves(self):
+        self.fail_once()
+        merge.run(self.actor)
+        self.assertEqual(len(self.checked), 1)
+        self.tip = MOVED
+        merge.run(self.actor)
+        self.assertEqual(self.checked[-1], (1, MOVED, HEAD))
+        self.assertEqual(self.row()["state"], "merged")
+
     def test_merge_onto_an_untested_main_is_still_flagged(self):
         real = self.api
         def landed_elsewhere(path, pages=False):
