@@ -60,7 +60,7 @@ Try it:
 
 1. In an agent app, open a new chat and ask: "Report your current task to the Agent Manager." The task shows on that chat's row in **All sessions**.
 2. On the **Workstreams** tab, click **New workstream**, give it a name, and attach that chat as Main.
-3. Link a desktop chat to an Idea. Follow [local enrollment](docs/local-idea-trial.md) to enable worker requests. If upgrading, read [offline migration](docs/server-dispatch.md) before restarting.
+3. Link a Desktop chat to an Idea. In an [active local workstream](docs/local-idea-trial.md), the verified chat can request workers automatically. If upgrading, read [offline migration](docs/server-dispatch.md) before restarting.
 
 To remove everything that the installer added, run `npm run skill:uninstall`.
 

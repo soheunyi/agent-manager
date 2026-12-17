@@ -73,7 +73,7 @@ export function trialOperator(reconciled:Reconcile) {
     },
     activate(expected:Mode, owners:readonly IdeaOwner[]) {
       return changeLocalMode({op:"activate",expected},mode=>{
-        requireState(owners.length && reconciled(mode,"activate")===true);
+        requireState(reconciled(mode,"activate")===true);
         return withRegistry(mode,(db,project)=>{
           trialBackup(mode,project,"activate");
           tables(db);
@@ -123,7 +123,7 @@ export function trialOperator(reconciled:Reconcile) {
     extend(expected:Mode, member:LocalMember, owners:readonly IdeaOwner[]) {
       return changeLocalMode({op:"extend",expected,member},mode=>{
         const target=mode.members!.at(-1)!;
-        requireState(target.project!==PR_REVIEW_WORKSTREAM && owners.length && reconciled(mode,"extend")===true);
+        requireState(target.project!==PR_REVIEW_WORKSTREAM && reconciled(mode,"extend")===true);
         return withRegistry(mode,(db,project)=>{
           const receipt=db.prepare("SELECT * FROM local_trial WHERE instance=?").get(mode.instance);
           requireState(receipt && receipt.workstream===mode.workstream && receipt.generation===mode.generation &&

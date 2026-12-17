@@ -1078,10 +1078,16 @@ function IdeaPanel({
           </button>
         </form>
         {ws.workerRouting?.mode==="server" ? (
-          <p className="empty small">{!idea ? "Open an eligible Idea chat to request a worker."
-            : ws.workerRouting.eligibleIdeas.some(o=>o.idea===idea.id && o.agent===agent?.id)
+          <p className="empty small">{
+            ws.workerRouting.state === "draining" ? "Worker dispatch is draining. New requests are paused."
+            : ws.workerRouting.state === "unavailable" || ws.workerRouting.state === "stopped" ? "Worker dispatch is unavailable for this workstream."
+            : !idea ? "Link a Desktop chat to an Idea to request workers automatically."
+            : idea.pending || idea.status === "done" || idea.status === "dropped" ? "Worker requests require an open or active Idea with no pending decision."
+            : !agent || !ws.threadIds.includes(agent.id) ? "Link a Desktop chat to this Idea to enable worker requests."
+            : ws.workerRouting.eligibleIdeas.some(o => o.idea === idea.id && o.agent === agent.id)
               ? "Request workers from this Idea chat."
-              : "Direct worker requests are unavailable for this Idea."}</p>
+              : "Direct worker requests are unavailable for this Idea. The server checks the linked Desktop chat automatically."
+          }</p>
         ) : null}
       </div>
       <div className="idea-section">

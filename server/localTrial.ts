@@ -149,6 +149,8 @@ export function localTrial(reservation: ReturnType<typeof reserveModeAwareServic
           if (!next.has(id)) {
             service.recover(s,lifecycle,id);
             next.set(id,0);
+          } else {
+            service.syncLinks(id);
           }
           if (now >= next.get(id)!) {
             next.set(id,now+60_000);

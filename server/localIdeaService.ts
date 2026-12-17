@@ -7,7 +7,7 @@ import type { DispatchRuntime } from "./dispatch/runtime.ts";
 import type { ExceptionItem } from "./mainExceptions.ts";
 import { IdeaScheduler, initializeDispatchBindings, type PoolAuthority } from "./dispatch/ideaScheduler.ts";
 import { ExecutionStore } from "./executionStore.ts";
-import { ideaOwners, type LocalPolicy } from "./ideaOwnership.ts";
+import { ideaOwners, syncLinkedIdeas, type LocalPolicy } from "./ideaOwnership.ts";
 import { ideaMapRequests } from "./ideaMapRequests.ts";
 import { IdeaRequests, type RequestHost } from "./ideaRequests.ts";
 import { ideaDelivery } from "./ideaDelivery.ts";
@@ -50,6 +50,11 @@ export function localIdeaService(io: Dependencies) {
   let closed = false;
   const valid = (id:string) => !closed && recovered.has(id) && enabled(id);
   const admit = (id=ws) => valid(id) && phase === "active";
+  function syncLinks(id: string, thread?: string) {
+    if (!admit(id)) return;
+    try { syncLinkedIdeas(registry.getDatabase(), profile, id, thread); }
+    catch { io.issue("idea-link-sync"); }
+  }
   const scheduler = new IdeaScheduler(store, registry, runtime, {
     retireCompleted: phase === "active",
     reviewed: io.reviewed && ((agent,label) =>
@@ -117,7 +122,12 @@ export function localIdeaService(io: Dependencies) {
 
   const requests = new IdeaRequests({
     lookup: thread => {
-      const binding=owners.byThread(thread);
+      // A chat can request work between saving the link and the next poll.
+      let binding = owners.byThread(thread);
+      if (!binding) {
+        for (const id of recovered) syncLinks(id, thread);
+        binding = owners.byThread(thread);
+      }
       return binding && admit(binding.workstream) ? binding : null;
     },
     codex: io.quota ? (io.resume ? "resume" : "fresh") : "off", store, local: scheduler.local, review:io.review, map: ideaMapRequests(registry, store, owners),
@@ -125,12 +135,13 @@ export function localIdeaService(io: Dependencies) {
     reply: io.reply ?? replyToIdea, issue: io.issue,
   }, io.read);
   return {
-    requests, store, pump, scheduler, owners, admit,
+    requests, store, pump, scheduler, owners, admit, syncLinks,
     recover(s: Snapshot, lifecycle: WorkerLifecycle, ws=io.workstream) {
       if (recovered.has(ws) || closed || !enabled(ws) || !s.workstreams?.some(w => w.id === ws))
         throw Error("Invalid recovery");
       scheduler.restore(ws, s, lifecycle);
       recovered.add(ws);
+      syncLinks(ws);
     },
     terminal(s: Snapshot, id: string, e: WorkerEvent) {
       if (valid(id)) return scheduler.terminal(s, id, e);

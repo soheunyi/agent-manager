@@ -1,7 +1,7 @@
 import { agyId } from "./agyIdea.ts";
 // Optional local profile. Nothing here runs on ordinary Registry startup.
-// A user link is necessary but not sufficient. Only a trusted stopped-profile
-// operation may pin a chat. The runtime can inspect pins, never grant them.
+// In active local workstreams a verified user link is the grant. Pins record
+// its generation so old commands cannot follow a replacement chat.
 import type { DatabaseSync } from "node:sqlite";
 import { ideaScope, type DeliveryTarget } from "./executionStore.ts";
 
@@ -111,7 +111,7 @@ function eligible(db: DatabaseSync, policy: LocalPolicy, owner: IdeaOwner, closu
       .get(agy?"agy-app":claude?"claude-app":"codex-app",agy?"agy":claude?"claude":"codex",...(closure ? [closure] : []), agent, agy || threadId, idea, workstream);
 }
 
-// Administrative only, never expose as an actor-selected server action.
+// Only trusted service/operator code may supply bindings. Never accept one from a request.
 // Unlinking invalidates the old pin. Replacement requires a new exact pin.
 export function pinIdeaOwner(db: DatabaseSync, policy: LocalPolicy, owner: IdeaOwner) {
   return atomic(db, () => insertPin(db,policy,owner));
@@ -120,9 +120,42 @@ export function pinIdeaOwner(db: DatabaseSync, policy: LocalPolicy, owner: IdeaO
 function insertPin(db:DatabaseSync, policy:LocalPolicy, owner:IdeaOwner) {
   checked(db);
   if (!eligible(db, policy, owner)) throw Error("Unverified local Idea owner");
+  return saveGeneration(db, policy.instance, owner);
+}
+
+function saveGeneration(db: DatabaseSync, instance: string, owner: IdeaOwner) {
   const row = db.prepare("INSERT INTO idea_owner_pins(instance,workstream,idea,agent,thread) VALUES(?,?,?,?,?)")
-    .run(policy.instance, owner.workstream, owner.idea, owner.agent, owner.threadId);
+    .run(instance, owner.workstream, owner.idea, owner.agent, owner.threadId);
   return Number(row.lastInsertRowid);
+}
+
+// Discover bindings from the registry, never from caller-supplied agent or Idea IDs.
+// Existing pins (including suspended and foreign pins) are never overwritten.
+// A missing native record is retried on a later refresh, independently of other chats.
+export function syncLinkedIdeas(db: DatabaseSync, policy: LocalPolicy, workstream: string, thread?: string) {
+  const candidates = db.prepare(`
+    WITH links AS (
+      SELECT i.id AS idea, a.id AS agent, i.workstream_id AS workstream,
+             CASE WHEN a.source='agy-app' THEN 'agy:' || a.external_id ELSE a.external_id END AS threadId
+      FROM ideas i
+      JOIN agent_ideas l ON l.idea_id=i.id AND l.by='user'
+      JOIN agents a ON a.id=l.agent_id
+      WHERE i.workstream_id=? AND i.status IN ('open','active') AND i.pending IS NULL
+        AND a.source IN ('codex-app','claude-app','agy-app') AND a.external_id IS NOT NULL
+    )
+    SELECT * FROM links l WHERE (? IS NULL OR l.threadId=?) AND NOT EXISTS (
+      SELECT 1 FROM idea_owner_pins p WHERE p.idea=l.idea OR p.agent=l.agent OR p.thread=l.threadId
+    )
+  `).all(workstream, thread ?? null, thread ?? null) as unknown as IdeaOwner[];
+  if (!candidates.length) return;
+  atomic(db, () => {
+    checked(db);
+    for (const owner of candidates) {
+      // Recheck the exact current link and native identity inside the write transaction.
+      if (!eligible(db, policy, owner)) continue;
+      saveGeneration(db, policy.instance, owner);
+    }
+  });
 }
 
 // A retry after a lost authority commit may encounter a complete set of
@@ -139,7 +172,7 @@ export function enrollWorkstream(db:DatabaseSync, policy:LocalPolicy, ws:string,
       else if (prior.agent!==o.agent || prior.idea!==o.idea || prior.workstream!==ws)
         throw Error("Changed enrollment");
     }
-    if (!seen.size || db.prepare("SELECT COUNT(*) AS n FROM idea_owner_pins WHERE workstream=?").get(ws)?.n!==seen.size)
+    if (db.prepare("SELECT COUNT(*) AS n FROM idea_owner_pins WHERE workstream=?").get(ws)?.n!==seen.size)
       throw Error("Incomplete workstream roster");
   });
 }
