@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { placeIndex } from "../shared/places.ts";
 import { resolveExplicitTranscriptSession } from "../shared/triage.ts";
 import type { AgentView, Snapshot, TranscriptProvider } from "../shared/types.ts";
+import { UsageFiles, type Feed } from "./usageFiles.ts";
 import { requestSample } from "./workerMetrics.ts";
 
 const DAY = 86_400_000;
@@ -36,19 +37,36 @@ function measurement(provider: TranscriptProvider, id: string, record: Record<st
   return { at,key,provider,session:hash(provider+':'+id),cacheRead,write,input:inputIncludingCache-cacheRead-write,output };
 }
 
+function agyMeasurement(id:string, row:Record<string,unknown>) {
+  if (row.type!=="PLANNER_RESPONSE" || row.source!=="MODEL" || row.status!=="DONE" ||
+      !count(row.step_index) || typeof row.created_at!=="string" ||
+      !count(row.input_tokens) || !count(row.cache_read_tokens) || !count(row.output_tokens)) return;
+  const at=Date.parse(row.created_at);
+  if (!count(at)) return;
+  // AGY reports uncached input separately. Cache reads can exceed input.
+  return {at,key:hash("agy",id,row.step_index),provider:"agy" as const,session:hash("agy:"+id),
+    input:row.input_tokens,cacheRead:row.cache_read_tokens,write:0,output:row.output_tokens};
+}
+
 function identity(a: AgentView) {
   if (a.stopped || a.status === "stopped" || a.key.startsWith("machine:")) return null;
   if (a.source === "herdr" && a.kind === "codex" && !a.herdr?.agentSession &&
       a.session?.product === "codex" && a.session.id) return "codex:" + a.session.id;
+  if (a.source==="herdr" && a.kind==="agy" && !a.herdr?.agentSession &&
+      a.session?.product==="agy-cli" && a.session.id) return "agy:"+a.session.id;
   return resolveExplicitTranscriptSession(a).sessionId;
 }
 
 type Binding = {
   ws: string; role: string; since: number; until?: number;
-  agent: string; pane?: string; runStart: number; active: boolean;
+  feed?: Feed; agent: string; pane?: string; runStart: number; active: boolean;
 };
 type Pending = { ws: string; idea?: string; pane: string; provider: string; since: number };
-type Sample = NonNullable<ReturnType<typeof measurement>>;
+type Sample = NonNullable<ReturnType<typeof measurement> | ReturnType<typeof agyMeasurement>>;
+type NativeOptions = { home:string; second:(agent:string,session:string)=>boolean };
+function channel(provider:string, feed?:Feed) {
+  return feed==="second" ? "codex-second" : provider;
+}
 const GAP = 30_000;
 
 function activeWorker(a: AgentView) {
@@ -56,7 +74,7 @@ function activeWorker(a: AgentView) {
 }
 
 function consistent(a: AgentView, id: string) {
-  return !a.sessionUnknown && (!a.session || (a.session.product === a.kind && id === a.kind + ":" + a.session.id));
+  return !a.sessionUnknown && (!a.session || (a.session.product === (a.kind==="agy" ? "agy-cli" : a.kind) && id === a.kind + ":" + a.session.id));
 }
 
 export class TokenUsage {
@@ -72,7 +90,12 @@ export class TokenUsage {
   private seen = new Set<string>();
   private insert;
   private observe;
-  constructor(file: string) {
+  private files?: UsageFiles;
+  private native?: NativeOptions;
+  private reading=false;
+  constructor(file: string, native?: NativeOptions) {
+    this.native=native;
+    if (native) this.files=new UsageFiles(native.home);
     const db = this.db = new DatabaseSync(file);
     try {
       db.exec(`
@@ -97,11 +120,45 @@ export class TokenUsage {
     } catch (e) { db.close(); throw e; }
   }
 
+  private feed(a:AgentView, role:string, id:string):Feed|undefined {
+    if (a.kind==="agy") {
+      if (a.source==="agy-app" && a.app?.id) return "agy-app";
+      if (a.source==="herdr") return "agy-cli";
+    }
+    if (role==="worker" && a.kind==="codex" && a.source==="herdr" &&
+        this.native?.second(a.id,id.slice(6))) return "second";
+  }
+
+  async scanNative(clock=Date.now) {
+    const files=this.files;
+    if (!files || this.reading) return;
+    this.reading=true;
+    try {
+      const keep=new Set<string>();
+      for (const [key,b] of this.bindings) {
+        if (!b.feed) continue;
+        const id=key.slice(key.indexOf(":")+1);
+        keep.add(b.feed+":"+id);
+        const rows=await files.rows(b.feed,id,b.since);
+        const owner=this.bindings.get(key);
+        const now=clock();
+        if (!owner || owner.feed!==b.feed || owner.agent!==b.agent || owner.ws!==b.ws ||
+            owner.role!==b.role || owner.since!==b.since || now<this.lastPoll || now-this.lastPoll>GAP ||
+            (owner.until!==undefined && now-owner.until>GAP)) continue;
+        for (const row of rows) {
+          const m=b.feed==="second" ? measurement("codex",id,row) : agyMeasurement(id,row);
+          if (m && m.at<=now) this.save(owner,m);
+        }
+      }
+      files.retain(keep);
+    } finally { this.reading=false; }
+  }
+
   private stop(id: string, b: Binding, at: number) {
     // Store the boundary even if no request has been indexed yet. A warm
     // session can span several assignments, only the last one was stopped.
     this.db.prepare("INSERT OR IGNORE INTO worker_stops VALUES(?,?,?,?,?,?)")
-      .run(hash(id),b.runStart,at,b.ws,id.split(":")[0]!,Number(b.active));
+      .run(hash(id),b.runStart,at,b.ws,channel(id.split(":")[0]!,b.feed),Number(b.active));
     this.bindings.set(id,{...b,until:at});
   }
 
@@ -109,7 +166,7 @@ export class TokenUsage {
 
   assigned(agent: AgentView, ws: string, now: number, agents: AgentView[], idea?: string) {
     if (now < this.latest || agent.source !== "herdr" || !agent.herdr?.paneId || agent.stopped ||
-        !agent.id || !["codex","claude"].includes(agent.kind)) return;
+        !agent.id || !["codex","claude","agy"].includes(agent.kind)) return;
     this.applied = ++this.order;
     this.latest = now;
     this.pending.delete(agent.id);
@@ -120,10 +177,11 @@ export class TokenUsage {
     }
     if (!id || !consistent(agent,id) ||
         agents.some(other => other.key !== agent.key && identity(other) === id)) return;
+    const feed=this.feed(agent,"worker",id);
     const prior = this.bindings.get(id);
     const reuse = prior?.ws===ws && prior.role==="worker" && prior.until===undefined &&
-      prior.agent===agent.id && prior.pane===agent.herdr.paneId && now-this.lastPoll<=GAP;
-    this.bindings.set(id,{ws,role:"worker",since:reuse ? prior.since : now,
+      prior.feed===feed && prior.agent===agent.id && prior.pane===agent.herdr.paneId && now-this.lastPoll<=GAP;
+    this.bindings.set(id,{ws,role:"worker",feed,since:reuse ? prior.since : now,
       agent:agent.id,pane:agent.herdr.paneId,runStart:now,active:true});
   }
 
@@ -173,7 +231,7 @@ export class TokenUsage {
           (until!==undefined && (until<p.since || until>now)) ||
           s.agents.some(v=>v!==a && (v.stopped?.agentSession===raw && !!raw ||
             (!a.stopped && v.herdr?.paneId===p.pane)))) continue;
-      const b = {ws:p.ws,role:"worker",since:p.since,agent,pane:p.pane,runStart:p.since,
+      const b = {ws:p.ws,role:"worker",feed:this.feed(a,"worker",id),since:p.since,agent,pane:p.pane,runStart:p.since,
         active:until!==undefined || activeWorker(a)};
       if (until!==undefined) this.stop(id,b,until);
       else this.bindings.set(id,b);
@@ -199,26 +257,28 @@ export class TokenUsage {
       const role = place.kind === "idea" && !a.ideaId ? "thread" : place.kind;
       const provider = a.kind;
       if (!["codex","claude","agy"].includes(provider)) continue;
-      const group = JSON.stringify([ws,provider,role]);
+      const id = identity(a);
+      const feed=id ? this.feed(a,role,id) : undefined;
+      const source=channel(provider,feed);
+      const group = JSON.stringify([ws,source,role]);
       if (!this.seen.has(group)) {
-        this.observe.run(bucket,ws,provider,role,now);
+        this.observe.run(bucket,ws,source,role,now);
         this.seen.add(group);
       }
-      const id = identity(a);
       if (!id || claims.get(id) !== 1 || a.sessionUnknown || !id.startsWith(provider + ":")) continue;
       if (a.source === "herdr" && !consistent(a,id)) continue;
       if (this.bindings.has(id)) continue;
       const old = previous.get(id);
       const same = old?.ws === ws && old.role === role && old.until === undefined && now-this.lastPoll <= GAP;
       const pane = a.herdr?.paneId;
-      const continuous = same && old.agent===a.id && old.pane===pane;
+      const continuous = same && old.feed===feed && old.agent===a.id && old.pane===pane;
       const active = activeWorker(a);
-      this.bindings.set(id,{ws,role,since:continuous ? old.since : now,agent:a.id,pane,active,
+      this.bindings.set(id,{ws,role,feed,since:continuous ? old.since : now,agent:a.id,pane,active,
         runStart:continuous ? old.runStart : now});
     }
     this.early = this.early.filter(({id,sample})=>{
       const owner = this.bindings.get(id);
-      if (owner) this.save(owner,sample);
+      if (owner && !owner.feed) this.save(owner,sample);
       return !owner && this.pending.size>0 && now-sample.at<=GAP;
     });
     this.lastPoll = now;
@@ -234,7 +294,7 @@ export class TokenUsage {
     if (now < this.lastPoll || now-this.lastPoll > GAP) return;
     const key = provider + ":" + id;
     const owner = this.bindings.get(key);
-    if (!owner && !this.pending.size) return;
+    if (owner?.feed || (!owner && !this.pending.size)) return;
     const m = measurement(provider,id,record);
     if (!m || m.at > now) return;
     if (owner && (owner.until===undefined || now-owner.until<=GAP)) this.save(owner,m);
@@ -243,10 +303,10 @@ export class TokenUsage {
 
   private save(owner: Binding, m: Sample) {
     if (m.at < owner.since || (owner.until!==undefined && m.at>owner.until)) return;
-    this.insert.run(m.key,m.at,owner.ws,m.provider,owner.role,m.input,m.cacheRead,m.write,m.output,m.session);
+    this.insert.run(m.key,m.at,owner.ws,channel(m.provider,owner.feed),owner.role,m.input,m.cacheRead,m.write,m.output,m.session);
   }
 
-  close() { this.db.close(); }
+  close() { this.bindings.clear(); this.db.close(); }
 }
 
 // A row without a sample is unknown, even if the session was visible throughout.
@@ -261,10 +321,12 @@ export function usageReport(db: DatabaseSync, from: number, until: number) {
       UNION ALL
       SELECT ws,provider,'worker',0,0,interrupted,NULL,NULL,NULL,NULL FROM worker_stops WHERE at>=? AND at<?
     )
-    SELECT ws,provider,role,sum(interrupted) AS interrupted_runs,sum(polls) AS observed_minutes, nullif(sum(samples),0) AS requests,
+    SELECT ws,CASE WHEN provider='codex-second' THEN 'codex' ELSE provider END AS provider,
+           CASE provider WHEN 'codex-second' THEN 'second' WHEN 'codex' THEN 'primary' END AS account,
+           role,sum(interrupted) AS interrupted_runs,sum(polls) AS observed_minutes, nullif(sum(samples),0) AS requests,
            sum(input) AS input, sum(cache_read) AS cache_read,
            CASE WHEN provider='claude' THEN sum(cache_write) END AS cache_write,
            sum(output) AS output, sum(input+cache_write+output) AS excluding_cache_reads
-    FROM source GROUP BY ws,provider,role ORDER BY ws,provider,role
+    FROM source GROUP BY ws,source.provider,role ORDER BY ws,source.provider,role
   `).all(from,until,from,until,from,until);
 }
