@@ -3,7 +3,7 @@
 // 2. Undated usage readings (updatedAt: null) stay unknown and defer independent reviews.
 // 3. Short-window throttling is independent of provider bucket order (most restrictive factor wins).
 // 4. formatPaceNote distinguishes unmeasured fallback headroom from measured pace.
-// 5. coordinator.md matches dispatch safety-floor fallback, short-window bonus, and heavyMinHeadroom.
+// 5. idea.md matches dispatch safety-floor fallback, short-window bonus, and heavyMinHeadroom.
 
 import fs from "node:fs";
 import os from "node:os";
@@ -357,9 +357,9 @@ describe("Finding 4: formatPaceNote distinguishes unmeasured fallback headroom f
   });
 });
 
-describe("Finding 5: coordinator.md matches dispatch behavior", () => {
+describe("Finding 5: idea.md matches dispatch behavior", () => {
   it("documents all-under-floor fallback, short-window score bonus, configurable heavyMinHeadroom, and stays under 24KB", () => {
-    const guidePath = path.resolve("plugin/skills/agent-manager/coordinator.md");
+    const guidePath = path.resolve("plugin/skills/agent-manager/idea.md");
     const text = fs.readFileSync(guidePath, "utf8");
     const bytes = Buffer.byteLength(text, "utf8");
 

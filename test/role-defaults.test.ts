@@ -10,7 +10,7 @@ import {
   type StartInPaneInput,
 } from "../server/dispatch.ts";
 import { HerdrError, roleAgentName, startInFreshShell } from "../server/herdr.ts";
-import { coordinatorHerdrKind, effortArgs, loadRoleDefaults, coordinatorLaunchArgs, parseRoleDefaults } from "../server/roleDefaults.ts";
+import { effortArgs, loadRoleDefaults, parseRoleDefaults } from "../server/roleDefaults.ts";
 import type { ProviderUsage } from "../shared/types.ts";
 
 const NOW = 1_800_000_000_000;
@@ -47,7 +47,7 @@ describe("role defaults file", () => {
     const d = loadRoleDefaults(undefined, () => {
       throw new Error("the defaults file must load");
     });
-    for (const map of [d.coordinator, d.executor.light, d.executor.heavy]) {
+    for (const map of [d.executor.light, d.executor.heavy]) {
       for (const kind of ["claude", "codex", "agy"] as const) expect(map[kind]?.model, kind).toBeTruthy();
     }
     expect(d.heavyMinHeadroom).toBeGreaterThanOrEqual(0);
@@ -83,12 +83,6 @@ describe("effort and coordinator launch args", () => {
     }
   });
 
-  it("launches the CLI provider for agy-cli and accepts the previous client spelling", () => {
-    expect(coordinatorHerdrKind("agy-cli")).toBe("agy");
-    expect(coordinatorHerdrKind("agy")).toBe("agy");
-    expect(coordinatorHerdrKind("agy-app")).toBeNull();
-  });
-
   it("retries an explicit shell-readiness refusal and never retries an ambiguous launch timeout", async () => {
     const launch = vi.fn().mockRejectedValueOnce(new HerdrError("agent_pane_busy", "starting shell")).mockResolvedValueOnce(undefined);
     await startInFreshShell(launch);
@@ -105,12 +99,6 @@ describe("effort and coordinator launch args", () => {
     expect(effortArgs("codex", undefined)).toEqual([]);
   });
 
-  it("builds coordinator args from the coordinator defaults", () => {
-    const d = parseRoleDefaults({ coordinator: { codex: { model: "gpt-6.2-astra", effort: "high" }, agy: { model: "gemini-4-neon-xhigh" } } });
-    expect(coordinatorLaunchArgs(d, "codex")).toEqual(["--model", "gpt-6.2-astra", "-c", 'model_reasoning_effort="high"']);
-    expect(coordinatorLaunchArgs(d, "agy")).toEqual(["--model", "gemini-4-neon-xhigh"]);
-    expect(coordinatorLaunchArgs(d, "claude")).toEqual([]);
-  });
 });
 
 describe("dispatch with executor defaults", () => {

@@ -154,8 +154,8 @@ it("adds a Desktop owner to an active member while stopped and preserves both Co
     }
     const a=owner(ws,chat("a").key,"a"),b=owner(member,chat("b").key,"b"),c=owner(member,root.key,threadId);
     const op=trialOperator(()=>true);
-    const mode=op.activate(op.stage({workstream:ws,coordinator,pane:"p",session:"existing"},0),[a]);
-    const active=op.extend(mode,{workstream:member,project:"Transport",coordinator:null,pane:null,session:null,ended:null},[b]);
+    const mode=op.activate(op.stage({workstream:ws},0),[a]);
+    const active=op.extend(mode,{workstream:member,project:"Transport"},[b]);
     expect(()=>op.enroll(active,ws,[a,c])).toThrow();
     expect(()=>op.enroll(active,member,[c])).toThrow();
     expect(()=>trialOperator(()=>false).enroll(active,member,[b,c])).toThrow();

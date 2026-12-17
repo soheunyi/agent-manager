@@ -11,7 +11,9 @@ import { WORKER_KINDS, type WorkerKind } from "./dispatch/decide.ts";
 
 type Job = { idea: string; label: string; brief: string; followUp?: string; kind?: WorkerKind;
   model?: string; tier?: "light" | "heavy"; tierReason?: string };
-export type ReviewCommand = { op: "dispute" | "merge-request" | "deployment-request"; pr: number; head: string; key: string };
+export type ReviewCommand = { pr: number; head: string; key: string } & (
+  | { op: "review-plan"; depth: "light" | "full"; tier: "light" | "heavy" }
+  | { op: "dispute" | "merge-request" | "deployment-request" });
 type Operation = ReviewCommand | { op: "map"; key: string } | { op: "dispatch"; key: string; job: Job; mode: Completion } |
   { op: "answer"; key: string; fingerprint: string; choice: number } |
   { op: "status"; key: string } | { op: "cancel"; key: string };
@@ -51,9 +53,13 @@ function parse(raw: string, idea: string): Operation {
   if (["propose-child","record-finding","propose-status"].includes(op))
     return { op: "map", key: mapCommand(raw).key };
   requireInput(line(key, 96) && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(key));
-  if (op === "dispute" || op === "merge-request" || op === "deployment-request") {
-    requireInput(Object.keys(r).length===4 && Number.isSafeInteger(r.pr) && r.pr > 0 &&
+  if (op === "review-plan" || op === "dispute" || op === "merge-request" || op === "deployment-request") {
+    requireInput(Object.keys(r).length===(op==="review-plan"?6:4) && Number.isSafeInteger(r.pr) && r.pr > 0 &&
       typeof r.head==="string" && /^[a-f0-9]{40}$/.test(r.head));
+    if (op === "review-plan") {
+      requireInput(["light","full"].includes(r.depth) && ["light","heavy"].includes(r.tier));
+      return {op,key,pr:r.pr,head:r.head,depth:r.depth,tier:r.tier};
+    }
     return {op,key,pr:r.pr,head:r.head};
   }
   if (op === "status" || op === "cancel") {
@@ -186,7 +192,7 @@ export class IdeaRequests {
       const b = this.host.lookup(thread);
       requireInput(b);
       const command = parse(raw, b.idea);
-      if(claudeHost(thread)||agyId(thread)) requireInput(["dispatch","status","cancel"].includes(command.op));
+      if(claudeHost(thread)||agyId(thread)) requireInput(["dispatch","status","cancel","review-plan"].includes(command.op));
       if (command.op === "dispatch" && command.job.kind === "codex" && this.host.codex &&
           (this.host.codex === "off" || (this.host.codex === "fresh" && command.job.followUp))) {
         this.pending.delete(thread);

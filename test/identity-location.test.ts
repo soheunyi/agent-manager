@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { handoff, ideaAction, managerMessage, reachOf, resolveAgentRef, sendMessage, whoAmI, type ActionContext } from "../server/actions.ts";
+import { ideaAction } from "./legacyActions.ts";
+import { handoff, managerMessage, reachOf, resolveAgentRef, sendMessage, whoAmI, type ActionContext } from "../server/actions.ts";
 import { mainWorkspace, openTarget } from "../server/open.ts";
 import { applyRegistry, Registry } from "../server/registry.ts";
 import { finalizeKeys, herdrAgentToView, livePaneOf, locationOf, stoppedHerdrView } from "../server/snapshot.ts";

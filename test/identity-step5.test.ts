@@ -7,10 +7,8 @@ import {
   hasSessionToken,
   healthReport,
   matchLiveResumeSession,
-  coordinatorChanges,
   safeResumeSession,
   workerChanges,
-  type CoordMemo,
   type WorkerMemo,
 } from "../server/health.ts";
 import { applyRegistry, Registry } from "../server/registry.ts";
@@ -37,7 +35,7 @@ describe("identity Step 5: explicit location in health.ts", () => {
     location: { kind: "app", source: "claude-app" },
   });
 
-  it("uses locationOf / livePaneOf for refOf, workerChanges, coordinatorChanges, and healthReport", () => {
+  it("uses locationOf / livePaneOf for refOf, workerChanges, and healthReport", () => {
     // Relocated pane: location says w9:p2 even though raw herdr says w1:p1.
     const orch: AgentView = {
       ...herdrView("w1:p1", "claude", "so"),
@@ -71,24 +69,7 @@ describe("identity Step 5: explicit location in health.ts", () => {
     step = workerChanges(memo, [orch, main, wMovedIdle], [ws], [], 10, 4000);
     memo = step.memo;
     step = workerChanges(memo, [orch, main, wMovedIdle], [ws], [], 5000, 4000);
-    expect(step.notices).toHaveLength(1);
-    expect(step.notices[0]!.events[0]!.ref).toBe("w9:p4");
-
-    // Suppressing coordinator's herdr location omits worker notices and stops coordinator tracking.
-    const orchNoLoc: AgentView = { ...orch, location: { kind: "none" } };
-    const noNotice = workerChanges(memo, [orchNoLoc, main, { ...wMoved, status: "blocked" }], [ws], [], 10_000, 4000);
-    expect(noNotice.notices).toEqual([]);
-
-    let coordMemo = new Map<string, CoordMemo>();
-    const o1 = coordinatorChanges(coordMemo, [orch], [ws], 0, 4000);
-    coordMemo = o1.memo;
-    expect(coordMemo.has("O")).toBe(true);
-    const oBlocked = coordinatorChanges(coordMemo, [{ ...orch, status: "blocked" }], [ws], 10, 4000);
-    coordMemo = oBlocked.memo;
-    const oEmit = coordinatorChanges(coordMemo, [{ ...orch, status: "blocked" }], [ws], 5000, 4000);
-    expect(oEmit.events).toHaveLength(1);
-    const oCleared = coordinatorChanges(oEmit.memo, [orchNoLoc], [ws], 6000, 4000);
-    expect(oCleared.memo.size).toBe(0);
+    expect(step.events.get(ws.id)?.[0]?.ref).toBe("w9:p4");
 
     const report = healthReport({
       ws,

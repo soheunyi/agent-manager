@@ -57,7 +57,7 @@ def evidence(db, actor, n, sha):
     policy.check_account()
     node, base = live_candidate(db,actor,n,sha)
     files, _ = policy.comparison_files(base,sha)
-    info = policy.classify_files(files)
+    info = policy.review_policy(db, n, policy.classify_files(files))
     policy.verify_review(db,n,sha,base,info["depth"])
     return node, base, ",".join(info["protected"])
 

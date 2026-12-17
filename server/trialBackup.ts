@@ -40,7 +40,7 @@ function capture(source:string, dest:string) {
   return durable(dest,true);
 }
 
-export function trialBackup(m:Readonly<LocalMode>, project:string, operation:"activate"|"rollback") {
+export function trialBackup(m:Readonly<LocalMode>, project:string, operation:"activate"|"rollback"|"retire") {
   const root=join(homedir(),".config","agent-manager");
   const parent=join(root,"writer","backups");
   if (!lstatSync(parent,{throwIfNoEntry:false})) mkdirSync(parent,{mode:0o700});

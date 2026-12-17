@@ -2,7 +2,8 @@
 // an idle worker with unread messages while its turn reservation is still held, transient Herdr
 // read failures in the occupant check with getPane wired, "1 background process", and black text.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ideaAction, type ActionContext } from "../server/actions.ts";
+import { ideaAction } from "./legacyActions.ts";
+import { type ActionContext } from "../server/actions.ts";
 import { createDispatchRuntime, type DispatchRequest } from "../server/dispatch.ts";
 import { HerdrError, type HerdrAgent, type ResetPaneOptions } from "../server/herdr.ts";
 import { applyRegistry, Registry } from "../server/registry.ts";

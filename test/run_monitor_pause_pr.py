@@ -56,7 +56,7 @@ class RunMonitorPausePrTests(unittest.TestCase):
         stack.enter_context(patch.object(review, "gh", side_effect=self.gh))
         stack.enter_context(patch.object(review, "idea", side_effect=self.idea))
         stack.enter_context(patch.object(review, "manager", side_effect=self.manager))
-        stack.enter_context(patch.object(review, "current_identity", return_value=self.coord_identity))
+        stack.enter_context(patch.object(review, "current_identity", return_value=self.main_identity))
         stack.enter_context(contextlib.redirect_stdout(self.output))
         stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
 
@@ -161,7 +161,7 @@ class RunMonitorPausePrTests(unittest.TestCase):
         self.cli("wake", "--actor", "coord")
         self.assertEqual(len(self.dispatches_for(1)), 2)
 
-    def test_authorizes_only_coordinator_or_main_for_pause_and_resume(self):
+    def test_authorizes_only_main_for_pause_and_resume(self):
         self.init_pr(1, A)
         unauthorized_pause_cases = [
             ({}, ()),
@@ -174,6 +174,7 @@ class RunMonitorPausePrTests(unittest.TestCase):
             (self.main_identity, ("--actor", "")),
             (self.main_identity, ("--actor", "coord")),
             (self.coord_identity, ("--actor", "main")),
+            (self.coord_identity, ("--actor", "coord")),
             (self.coord_identity, ("--actor", "")),
             (self.coord_identity, ("--actor", "not-present")),
             ({"agent": {"place": "coordinator"}, "workstream": {"name": "Agent Manager"}}, ()),
@@ -189,28 +190,28 @@ class RunMonitorPausePrTests(unittest.TestCase):
         ]
         for identity, extra in unauthorized_pause_cases:
             with patch.object(review, "current_identity", return_value=identity):
-                with self.assertRaisesRegex(ValueError, "coordinator or Main|unknown agent"):
+                with self.assertRaisesRegex(ValueError, "Agent Manager Main|unknown agent"):
                     self.cli("pause", "1", *extra, "--reason", "unauthorized")
             with review.ledger() as db:
                 self.assertIsNone(review.paused_pr(db, 1))
 
-        # Matching coordinator identity + explicit --actor succeeds cleanly.
-        with patch.object(review, "current_identity", return_value=self.coord_identity):
-            self.cli("pause", "1", "--actor", "coord", "--reason", "superseded by split")
+        # Matching Main identity + explicit --actor succeeds cleanly.
+        with patch.object(review, "current_identity", return_value=self.main_identity):
+            self.cli("pause", "1", "--actor", "main", "--reason", "superseded by split")
         with review.ledger() as db:
             row = review.paused_pr(db, 1)
             self.assertIsNotNone(row)
-            self.assertEqual((row["actor"], row["reason"], row["revision"]), ("coord", "superseded by split", 1))
+            self.assertEqual((row["actor"], row["reason"], row["revision"]), ("main", "superseded by split", 1))
 
         # Unverified, absent, or mismatched identities also fail closed on resume without altering the pause row.
         for identity, extra in unauthorized_pause_cases:
             with patch.object(review, "current_identity", return_value=identity):
-                with self.assertRaisesRegex(ValueError, "coordinator or Main|unknown agent"):
+                with self.assertRaisesRegex(ValueError, "Agent Manager Main|unknown agent"):
                     self.cli("resume", "1", *extra, "--reason", "unauthorized")
             with review.ledger() as db:
                 row = review.paused_pr(db, 1)
                 self.assertIsNotNone(row)
-                self.assertEqual((row["actor"], row["reason"], row["revision"]), ("coord", "superseded by split", 1))
+                self.assertEqual((row["actor"], row["reason"], row["revision"]), ("main", "superseded by split", 1))
 
         # Production role contract: idea(actor="main", "list") rejects Main, while verified Main
         # caller + matching explicit --actor main works via whoami.
@@ -235,20 +236,22 @@ class RunMonitorPausePrTests(unittest.TestCase):
         # End-to-end binding via real current_identity() env resolution (mocked manager whoami).
         with patch.object(review, "current_identity", side_effect=self._real_current_identity):
             with patch.dict(os.environ, {}, clear=True):
-                with self.assertRaisesRegex(ValueError, "coordinator or Main"):
+                with self.assertRaisesRegex(ValueError, "Agent Manager Main"):
                     self.cli("pause", "1", "--actor", "coord", "--reason", "no caller env")
-                with self.assertRaisesRegex(ValueError, "coordinator or Main"):
+                with self.assertRaisesRegex(ValueError, "Agent Manager Main"):
                     self.cli("pause", "1", "--actor", "main", "--reason", "no caller env")
             with patch.dict(os.environ, {"HERDR_PANE_ID": "w1:p2"}, clear=True):
-                with self.assertRaisesRegex(ValueError, "coordinator or Main"):
+                with self.assertRaisesRegex(ValueError, "Agent Manager Main"):
                     self.cli("pause", "1", "--actor", "coord", "--reason", "worker spoofing coord")
             with patch.dict(os.environ, {"HERDR_PANE_ID": "w1:p1"}, clear=True):
-                with self.assertRaisesRegex(ValueError, "coordinator or Main"):
+                with self.assertRaisesRegex(ValueError, "Agent Manager Main"):
                     self.cli("pause", "1", "--actor", "main", "--reason", "coord spoofing main")
-                self.cli("pause", "1", "--actor", "w1:p1", "--reason", "verified coord pane")
+                with self.assertRaisesRegex(ValueError, "Agent Manager Main"):
+                    self.cli("pause", "1", "--actor", "w1:p1", "--reason", "retired pane")
             with patch.dict(os.environ, {"CODEX_THREAD_ID": "main"}, clear=True):
-                with self.assertRaisesRegex(ValueError, "coordinator or Main"):
+                with self.assertRaisesRegex(ValueError, "Agent Manager Main"):
                     self.cli("resume", "1", "--actor", "coord", "--reason", "main spoofing coord")
+                self.cli("pause", "1", "--actor", "main", "--reason", "verified Main")
                 self.cli("resume", "1", "--actor", "codex-app:main", "--reason", "verified main thread")
         with review.ledger() as db:
             self.assertIsNone(review.paused_pr(db, 1))
@@ -264,7 +267,7 @@ class RunMonitorPausePrTests(unittest.TestCase):
         label_1 = next(d["label"] for d in self.dispatches if d["label"].startswith("review-pr-1-"))
 
         # Explicit pause stops PR #1; stopped worker + pane reuse must NOT redispatch #1.
-        self.cli("pause", "1", "--actor", "coord", "--reason", "superseded by split PRs")
+        self.cli("pause", "1", "--actor", "main", "--reason", "superseded by split PRs")
         self.workers = [{"id": "reviewer-1", "label": label_1, "status": "stopped"}]
         self.cli("wake", "--actor", "coord")
         self.assertEqual(len(self.dispatches_for(1)), 1)
@@ -303,7 +306,7 @@ class RunMonitorPausePrTests(unittest.TestCase):
         self.assertFalse(plan[3]["paused"])
 
         # Explicit resume reconciles and allows exactly one dispatch for current head B.
-        self.cli("resume", "1", "--actor", "coord", "--reason", "ready to review B")
+        self.cli("resume", "1", "--actor", "main", "--reason", "ready to review B")
         self.cli("wake", "--actor", "coord")
         self.assertEqual(len(self.dispatches_for(1)), 2)
 
@@ -323,21 +326,21 @@ class RunMonitorPausePrTests(unittest.TestCase):
             t5 = db.execute("select ticket from heads where pr=5 and sha=?", (A,)).fetchone()["ticket"]
 
         # 1. Pause between reserve and begin releases rejected reservation and lets resume dispatch cleanly after idle return.
-        self.cli("pause", "1", "--actor", "coord", "--reason", "stop before begin")
+        self.cli("pause", "1", "--actor", "main", "--reason", "stop before begin")
         with self.assertRaisesRegex(ValueError, "paused: stop before begin"):
             self.cli("begin", t1)
         label_1 = next(d["label"] for d in self.dispatches if d["label"].startswith("review-pr-1-"))
         self.workers = [{"id": "reviewer-1", "label": label_1, "status": "idle"}]
         self.cli("wake", "--actor", "coord")
         self.assertEqual(len(self.dispatches_for(1)), 1)
-        self.cli("resume", "1", "--actor", "coord")
+        self.cli("resume", "1", "--actor", "main")
         self.cli("wake", "--actor", "coord")
         self.assertEqual(len(self.dispatches_for(1)), 2)
 
         # 2. Pause while running: (a) finish before resume saves locally (`ready`) without posting remotely,
         #    and publish-ready does not publish while paused; when PR #2 moves to B, resume supersedes A cleanly.
         self.cli("begin", t2)
-        self.cli("pause", "2", "--actor", "coord", "--reason", "hold before publication")
+        self.cli("pause", "2", "--actor", "main", "--reason", "hold before publication")
         body_file = self.root / "rev2.txt"
         body_file.write_text("No findings\n\nLocal checks passed.")
         self.cli("finish", t2, "--body-file", str(body_file))
@@ -349,7 +352,7 @@ class RunMonitorPausePrTests(unittest.TestCase):
 
         self.pulls[2]["head"]["sha"] = B
         self.diffs[B] = [edit("docs/notes.md", "b1", "b2")]
-        self.cli("resume", "2", "--actor", "coord")
+        self.cli("resume", "2", "--actor", "main")
         self.assertEqual(len(self.comments.get(2, [])), 0)
         with review.ledger() as db:
             self.assertEqual(db.execute("select state from heads where pr=2 and sha=?", (A,)).fetchone()["state"], "superseded")
@@ -359,10 +362,10 @@ class RunMonitorPausePrTests(unittest.TestCase):
 
         # (b) resume before finish: stale running PR #4 moved to B supersedes on resume so later finish/publish-ready cannot post A.
         self.cli("begin", t4)
-        self.cli("pause", "4", "--actor", "coord", "--reason", "hold stale running")
+        self.cli("pause", "4", "--actor", "main", "--reason", "hold stale running")
         self.pulls[4]["head"]["sha"] = B
         self.diffs[B] = [edit("docs/notes.md", "b4-old", "b4-new")]
-        self.cli("resume", "4", "--actor", "coord")
+        self.cli("resume", "4", "--actor", "main")
         label_4 = next(d["label"] for d in self.dispatches if d["label"].startswith("review-pr-4-"))
         with review.ledger() as db:
             self.assertEqual(db.execute("select state from heads where pr=4 and sha=?", (A,)).fetchone()["state"], "superseded")
@@ -379,11 +382,11 @@ class RunMonitorPausePrTests(unittest.TestCase):
 
         # (c) Stale running PR #5 with an already-posted public marker on A still reconciles cleanly on resume.
         self.cli("begin", t5)
-        self.cli("pause", "5", "--actor", "coord", "--reason", "reconcile running marker")
+        self.cli("pause", "5", "--actor", "main", "--reason", "reconcile running marker")
         self.comments[5] = [{"user": {"login": review.OWNER}, "body": f"No findings\n\n{review.marker(A)}", "html_url": "https://example.test/5/0"}]
         self.pulls[5]["head"]["sha"] = B
         self.diffs[B] = [edit("docs/notes.md", "b5-old", "b5-new")]
-        self.cli("resume", "5", "--actor", "coord")
+        self.cli("resume", "5", "--actor", "main")
         with review.ledger() as db:
             self.assertEqual(db.execute("select state from heads where pr=5 and sha=?", (A,)).fetchone()["state"], "done")
             self.assertEqual(db.execute("select result from reviews where pr=5 and sha=?", (A,)).fetchone()["result"], "clean")
@@ -393,7 +396,7 @@ class RunMonitorPausePrTests(unittest.TestCase):
         self.comments[3] = [{"user": {"login": review.OWNER}, "body": f"No findings\n\n{review.marker(A)}", "html_url": "https://example.test/3/0"}]
         with review.ledger() as db:
             db.execute("update heads set state='posting' where pr=3 and sha=?", (A,))
-        self.cli("pause", "3", "--actor", "coord", "--reason", "paused during post confirmation")
+        self.cli("pause", "3", "--actor", "main", "--reason", "paused during post confirmation")
         post_count_before = len(self.post_calls)
         self.cli("wake", "--actor", "coord")
         self.assertEqual(len(self.post_calls), post_count_before)
@@ -410,7 +413,7 @@ class RunMonitorPausePrTests(unittest.TestCase):
         body = self.root / "rev1.txt"
         body.write_text("Actionable findings\n\n[P1] Real issue.")
         self.cli("finish", t1, "--body-file", str(body))
-        self.cli("pause", "1", "--actor", "coord", "--reason", "stop fix loop")
+        self.cli("pause", "1", "--actor", "main", "--reason", "stop fix loop")
         self.cli("wake", "--actor", "coord")
         self.assertFalse(any(d["reviewKey"].startswith(f"fix-pr-1-{A}") for d in self.deliveries))
 
@@ -423,7 +426,7 @@ class RunMonitorPausePrTests(unittest.TestCase):
             "html_url": "https://example.test/1/preposted",
         })
         dispatches_before = len(self.dispatches_for(1))
-        self.cli("resume", "1", "--actor", "coord")
+        self.cli("resume", "1", "--actor", "main")
         self.cli("wake", "--actor", "coord")
         self.assertEqual(len(self.dispatches_for(1)), dispatches_before)
         self.assertFalse(any(d["reviewKey"].startswith(f"fix-pr-1-{A}") for d in self.deliveries))
@@ -444,8 +447,8 @@ class RunMonitorPausePrTests(unittest.TestCase):
         for ticket in (t1, t2):
             self.cli("begin", ticket)
             self.cli("finish", ticket, "--body-file", str(body))
-        self.cli("pause", "1", "--actor", "coord", "--reason", "hold fix while moving head")
-        self.cli("pause", "2", "--actor", "coord", "--reason", "hold fix on same head")
+        self.cli("pause", "1", "--actor", "main", "--reason", "hold fix while moving head")
+        self.cli("pause", "2", "--actor", "main", "--reason", "hold fix on same head")
         self.cli("wake", "--actor", "coord")
         self.assertFalse(any(d["reviewKey"].startswith(f"fix-pr-1-{A}") for d in self.deliveries))
         self.assertFalse(any(d["reviewKey"].startswith(f"fix-pr-2-{A}") for d in self.deliveries))
@@ -453,7 +456,7 @@ class RunMonitorPausePrTests(unittest.TestCase):
         # PR #1 advances to unreviewed B: resume + wake dispatches B and never delivers stale fix for A.
         self.pulls[1]["head"]["sha"] = B
         self.diffs[B] = [edit("docs/notes.md", "b1", "b2")]
-        self.cli("resume", "1", "--actor", "coord")
+        self.cli("resume", "1", "--actor", "main")
         self.cli("wake", "--actor", "coord")
         self.assertFalse(any(d["reviewKey"].startswith(f"fix-pr-1-{A}") for d in self.deliveries))
         self.assertEqual(len(self.dispatches_for(1)), 2)
@@ -461,7 +464,7 @@ class RunMonitorPausePrTests(unittest.TestCase):
             self.assertEqual(db.execute("select routed from reviews where pr=1 and sha=?", (A,)).fetchone()["routed"], 1)
 
         # PR #2 remains on live head A: resume + wake still delivers its deferred fix for A.
-        self.cli("resume", "2", "--actor", "coord")
+        self.cli("resume", "2", "--actor", "main")
         self.cli("wake", "--actor", "coord")
         self.assertTrue(any(d["reviewKey"].startswith(f"fix-pr-2-{A}") for d in self.deliveries))
 
@@ -480,11 +483,11 @@ class RunMonitorPausePrTests(unittest.TestCase):
         body.write_text("Actionable findings\n\n[P1] Issue on A.")
         for pr in (1, 2, 3, 4):
             self.cli("begin", tickets[pr])
-            self.cli("pause", str(pr), "--actor", "coord", "--reason", f"pause during review {pr}")
+            self.cli("pause", str(pr), "--actor", "main", "--reason", f"pause during review {pr}")
             with patch.dict(os.environ, {"AM_REVIEW_SAVE_ONLY": "1"}):
                 self.cli("finish", tickets[pr], "--body-file", str(body))
             # Resume while A is still the live head on every PR.
-            self.cli("resume", str(pr), "--actor", "coord")
+            self.cli("resume", str(pr), "--actor", "main")
 
         # PR #1: head moves A -> B between resume and wake -> wake supersedes A without posting or routing fix, dispatches B.
         self.pulls[1]["head"]["sha"] = B
@@ -532,8 +535,8 @@ class RunMonitorPausePrTests(unittest.TestCase):
         for ticket in (t1, t2):
             self.cli("begin", ticket)
             self.cli("finish", ticket, "--body-file", str(body))
-        self.cli("pause", "1", "--actor", "coord", "--reason", "hold before draft move")
-        self.cli("pause", "2", "--actor", "coord", "--reason", "hold before same-head draft")
+        self.cli("pause", "1", "--actor", "main", "--reason", "hold before draft move")
+        self.cli("pause", "2", "--actor", "main", "--reason", "hold before same-head draft")
         self.cli("wake", "--actor", "coord")
         self.assertFalse(any(d["reviewKey"].startswith(f"fix-pr-1-{A}") for d in self.deliveries))
         self.assertFalse(any(d["reviewKey"].startswith(f"fix-pr-2-{A}") for d in self.deliveries))
@@ -543,8 +546,8 @@ class RunMonitorPausePrTests(unittest.TestCase):
         self.pulls[1]["draft"] = True
         self.diffs[B] = [edit("docs/notes.md", "d1", "d2")]
         self.pulls[2]["draft"] = True
-        self.cli("resume", "1", "--actor", "coord")
-        self.cli("resume", "2", "--actor", "coord")
+        self.cli("resume", "1", "--actor", "main")
+        self.cli("resume", "2", "--actor", "main")
         self.cli("wake", "--actor", "coord")
         self.assertFalse(any(d["reviewKey"].startswith(f"fix-pr-1-{A}") for d in self.deliveries))
         self.assertFalse(any(d["reviewKey"].startswith(f"fix-pr-2-{A}") for d in self.deliveries))
@@ -591,10 +594,10 @@ class RunMonitorPausePrTests(unittest.TestCase):
         # reconciliation (body/ticket cleared), wake dispatches B without re-POSTing A, and when A's
         # late marker appears later it counts toward the round cap without sending a stale fix for A
         # or a round-2 fix for B without Main's decision.
-        self.cli("pause", "1", "--actor", "coord", "--reason", "interrupted post moved head")
+        self.cli("pause", "1", "--actor", "main", "--reason", "interrupted post moved head")
         self.pulls[1]["head"]["sha"] = B
         self.diffs[B] = [edit("docs/notes.md", "p1-a", "p1-b")]
-        self.cli("resume", "1", "--actor", "coord")
+        self.cli("resume", "1", "--actor", "main")
         with review.ledger() as db:
             row1 = db.execute("select state, body, ticket from heads where pr=1 and sha=?", (A,)).fetchone()
             self.assertEqual((row1["state"], row1["body"], row1["ticket"]), ("posting", None, None))
@@ -635,21 +638,21 @@ class RunMonitorPausePrTests(unittest.TestCase):
             self.assertIsNone(hold["decision"])
 
         # PR #2: explicit recover run on moved PR after verifying POST ended still supersedes A cleanly.
-        self.cli("pause", "2", "--actor", "coord", "--reason", "recover before resume on moved head")
+        self.cli("pause", "2", "--actor", "main", "--reason", "recover before resume on moved head")
         self.pulls[2]["head"]["sha"] = B
         self.diffs[B] = [edit("docs/notes.md", "p2-a", "p2-b")]
         self.cli("recover", "2", A)
         with review.ledger() as db:
             row2 = db.execute("select state, body, ticket from heads where pr=2 and sha=?", (A,)).fetchone()
             self.assertEqual((row2["state"], row2["body"], row2["ticket"]), ("superseded", None, None))
-        self.cli("resume", "2", "--actor", "coord")
+        self.cli("resume", "2", "--actor", "main")
         self.cli("wake", "--actor", "coord")
         self.assertEqual(len(self.comments.get(2, [])), 0)
         self.assertEqual(len(self.dispatches_for(2)), 2)
 
         # PR #3: interrupted posting on live current head A stays recoverable across pause/resume -> wake publishes A.
-        self.cli("pause", "3", "--actor", "coord", "--reason", "current head recovery preserved")
-        self.cli("resume", "3", "--actor", "coord")
+        self.cli("pause", "3", "--actor", "main", "--reason", "current head recovery preserved")
+        self.cli("resume", "3", "--actor", "main")
         with review.ledger() as db:
             self.assertEqual(db.execute("select state from heads where pr=3 and sha=?", (A,)).fetchone()["state"], "posting")
         self.cli("recover", "3", A)
@@ -686,10 +689,10 @@ class RunMonitorPausePrTests(unittest.TestCase):
     def test_rejects_ambiguous_workstream_even_with_matching_actor(self):
         self.init_pr(1, A)
         self.workstreams = [dict(id=w, name="Agent Manager", coordinatorId="coord") for w in ("ws-1", "ws-2")]
-        with self.assertRaisesRegex(ValueError, "coordinator or Main"):
-            self.cli("pause", "1", "--actor", "coord", "--reason", "duplicate")
+        with self.assertRaisesRegex(ValueError, "Agent Manager Main"):
+            self.cli("pause", "1", "--actor", "main", "--reason", "duplicate")
         self.workstreams.pop(0)
-        with self.assertRaisesRegex(ValueError, "coordinator or Main"):
+        with self.assertRaisesRegex(ValueError, "Agent Manager Main"):
             self.cli("pause", "1", "--reason", "different id")
 
     def _pause_after_review(self):
@@ -701,13 +704,13 @@ class RunMonitorPausePrTests(unittest.TestCase):
         body = self.root / "saved"
         body.write_text("Actionable findings\n\n[P2] Initial issue.")
         self.cli("finish", ticket, "--body-file", str(body))
-        self.cli("pause", "1", "--actor", "coord", "--reason", "wait")
+        self.cli("pause", "1", "--actor", "main", "--reason", "wait")
 
     def test_restored_head_gets_one_outstanding_fix(self):
         self._pause_after_review()
         self.pulls[1]["head"]["sha"] = B
         self.diffs[B] = [edit("docs/b.md")]
-        self.cli("resume", "1", "--actor", "coord")
+        self.cli("resume", "1", "--actor", "main")
         self.cli("wake", "--actor", "coord")
         self.assertFalse(any(d["reviewKey"].startswith("fix-pr-") for d in self.deliveries))
         self.pulls[1]["head"]["sha"] = A
@@ -717,7 +720,7 @@ class RunMonitorPausePrTests(unittest.TestCase):
 
     def test_eligibility_is_rechecked_at_delivery(self):
         self._pause_after_review()
-        self.cli("resume", "1", "--actor", "coord")
+        self.cli("resume", "1", "--actor", "main")
         for update in ({"draft": True}, {"head": {"sha": B}}):
             def changed(path, pages=False):
                 original = self.api(path, pages)
@@ -731,10 +734,10 @@ class RunMonitorPausePrTests(unittest.TestCase):
         self.cli("wake", "--actor", "coord")
         with review.ledger() as db:
             db.execute("update heads set state='posting',body='saved' where pr=1 and sha=?", (A,))
-        self.cli("pause", "1", "--actor", "coord", "--reason", "uncertain")
+        self.cli("pause", "1", "--actor", "main", "--reason", "uncertain")
         self.pulls[1]["head"]["sha"] = B
         self.diffs[B] = [edit("docs/b.md")]
-        self.cli("resume", "1", "--actor", "coord")
+        self.cli("resume", "1", "--actor", "main")
         self.cli("wake", "--actor", "coord")
         with review.ledger() as db:
             ticket = db.execute("select ticket from heads where pr=1 and sha=?", (B,)).fetchone()["ticket"]

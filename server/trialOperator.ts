@@ -32,8 +32,8 @@ function withRegistry<T>(mode: Mode, fn:(db:DatabaseSync, project:string)=>T) {
   const db = new DatabaseSync(file);
   try {
     db.exec("PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL");
-    const row = db.prepare("SELECT name FROM workstreams WHERE id=? AND coordinator_id=?")
-      .get(mode.workstream,mode.coordinator);
+    const row = db.prepare("SELECT name FROM workstreams WHERE id=? AND name=?")
+      .get(mode.workstream,mode.project);
     requireState(row && typeof row.name === "string" && row.name);
     return fn(db,row.name);
   } finally { db.close(); }
@@ -68,11 +68,11 @@ function requireSettled(m:Mode) {
 
 export function trialOperator(reconciled:Reconcile) {
   return {
-    stage(target:ModeTarget, expectedEpoch:number, confirmedExitAt?:number) {
-      return changeLocalMode({op:"stage",target,expectedEpoch,confirmedExitAt},reconciled)!;
+    stage(target:ModeTarget, expectedEpoch:number) {
+      return changeLocalMode({op:"stage",target,expectedEpoch},reconciled)!;
     },
-    activate(expected:Mode, owners:readonly IdeaOwner[], confirmedExitAt?:number) {
-      return changeLocalMode({op:"activate",expected,confirmedExitAt},mode=>{
+    activate(expected:Mode, owners:readonly IdeaOwner[]) {
+      return changeLocalMode({op:"activate",expected},mode=>{
         requireState(owners.length && reconciled(mode,"activate")===true);
         return withRegistry(mode,(db,project)=>{
           trialBackup(mode,project,"activate");
@@ -108,9 +108,7 @@ export function trialOperator(reconciled:Reconcile) {
           requireState(receipt && receipt.workstream===mode.workstream && receipt.generation===mode.generation &&
             receipt.project===project && receipt.store===trialStoreIdentity(trialStore(mode.instance)));
           const target=mode.members?.find(member=>member.workstream===workstream);
-          requireState(!target || (matchesMember(db,target) && (!target.coordinator ||
-            !db.prepare("SELECT 1 FROM agents WHERE source='herdr' AND ended_at IS NULL AND (pane_id=? OR agent_session=?)")
-              .get(target.pane,target.session))));
+          requireState(!target || matchesMember(db,target));
           trialBackup(mode,project,"activate");
           const policy={instance:mode.instance,enabledLocal:(ws:string)=>ws===workstream,
             primary:primaryIdeaThread,agy:agySession,claude:(id:string)=>!!claudeSession(id)};
@@ -130,9 +128,7 @@ export function trialOperator(reconciled:Reconcile) {
           const receipt=db.prepare("SELECT * FROM local_trial WHERE instance=?").get(mode.instance);
           requireState(receipt && receipt.workstream===mode.workstream && receipt.generation===mode.generation &&
             receipt.project===project && receipt.store===trialStoreIdentity(trialStore(mode.instance)));
-          requireState(matchesMember(db,target) && (!target.coordinator ||
-            !db.prepare("SELECT 1 FROM agents WHERE source='herdr' AND ended_at IS NULL AND (pane_id=? OR agent_session=?)")
-              .get(target.pane,target.session)));
+          requireState(matchesMember(db,target));
           trialBackup(mode,project,"activate");
           const policy={instance:mode.instance,enabledLocal:(ws:string)=>ws===target.workstream,primary:primaryIdeaThread,agy:agySession,claude:(id:string)=>!!claudeSession(id)};
           enrollWorkstream(db,policy,target.workstream,owners);

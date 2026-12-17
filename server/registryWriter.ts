@@ -1,5 +1,5 @@
 // A single desktop service owns a local profile (including its token,
-// dispatch queue and coordinator), even with another port or AM_REGISTRY.
+// dispatch queue and review writer), even with another port or AM_REGISTRY.
 // Keep the SQLite reservation alive until process exit. A process crash
 // releases it, but never clears a committed cutover hold.
 import { closeSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, renameSync, rmSync } from "node:fs";
@@ -152,32 +152,17 @@ function modeEpoch(db: DatabaseSync) {
 
 const MODE_TABLE = `CREATE TABLE local_dispatch_mode(
   id INTEGER PRIMARY KEY CHECK(id=1), instance TEXT NOT NULL, workstream TEXT NOT NULL,
-  generation INTEGER NOT NULL, coordinator TEXT NOT NULL, session TEXT NOT NULL, pane TEXT NOT NULL,
+  generation INTEGER NOT NULL, project TEXT NOT NULL,
   registry TEXT NOT NULL, phase TEXT NOT NULL CHECK(phase IN ('staged','active','draining'))
 ) STRICT`;
 
-export interface ModeTarget {
-  workstream: string;
-  coordinator: string;
-  session: string;
-  pane: string;
-}
-// Additional local workstreams share one machine writer and one execution
-// store. Older binaries reject the extra authority table on downgrade.
+export interface ModeTarget { workstream: string }
 const MEMBERS = `CREATE TABLE local_dispatch_members(
-  workstream TEXT NOT NULL, project TEXT NOT NULL, coordinator TEXT,
-  session TEXT, pane TEXT, ended INTEGER
+  workstream TEXT NOT NULL, project TEXT NOT NULL
 ) STRICT`;
-export interface LocalMember {
-  workstream:string;
-  project:string;
-  coordinator:string|null;
-  session:string|null;
-  pane:string|null;
-  ended:number|null;
-}
+export interface LocalMember { workstream:string; project:string }
 
-export interface LocalMode extends ModeTarget {
+export interface LocalMode extends LocalMember {
   members?: readonly Readonly<LocalMember>[];
   instance: string;
   generation: number;
@@ -187,14 +172,13 @@ export interface LocalMode extends ModeTarget {
 
 const exists = (file: string) => lstatSync(file, { throwIfNoEntry: false }) !== undefined;
 const validText = (v: unknown) => typeof v === "string" && v.trim().length > 0 && !v.includes("\0");
-function validateLocal(target: ModeTarget, entering: boolean, confirmedExitAt?: number) {
+function localIdentity(target: ModeTarget) {
   const base = join(homedir(), ".config", "agent-manager");
   const file = join(base, "registry.db");
   const decisions = join(base, "writer", "decisions.db");
   if (process.env.AM_REGISTRY !== undefined || process.env.AM_HUB_MODE === "1" ||
       process.env.AM_HUB_WORKSTREAMS_SHA256 !== undefined || exists(join(base, "hub", "workstreams")) ||
-      !uniqueId.test(target.workstream) || !uniqueId.test(target.coordinator) ||
-      !validText(target.session) || !validText(target.pane)) throw Error("Local mode requires an unmounted original profile");
+      !uniqueId.test(target.workstream)) throw Error("Local mode requires an unmounted original profile");
   // An incoming reservation can predate graph installation. A malformed,
   // retired or interrupted decision store requires operator reconciliation.
   if (["-journal","-wal","-shm"].some(s => exists(decisions + s))) throw Error("Pending incoming decision");
@@ -214,44 +198,32 @@ function validateLocal(target: ModeTarget, entering: boolean, confirmedExitAt?: 
   try {
     registry.exec("PRAGMA trusted_schema=OFF");
     checkLocalStartup(registry);
-    const row = registry.prepare(`SELECT a.id,a.agent_session,a.pane_id,a.ended_at
-      FROM workstreams w JOIN agents a ON a.id=w.coordinator_id
-      WHERE w.id=? AND a.source='herdr'`).get(target.workstream);
-    if (!row || row.id !== target.coordinator || row.agent_session !== target.session || row.pane_id !== target.pane)
-      throw Error("Rollback coordinator identity changed");
-    if (entering) {
-      // The operator can attest an already stopped registration without reviving it.
-      // Default callers still need a live idle candidate. Never infer permission from absence.
-      if (confirmedExitAt === undefined) {
-        if (row.ended_at !== null) throw Error("Rollback coordinator identity changed");
-      } else if (!Number.isSafeInteger(confirmedExitAt) || confirmedExitAt <= 0 ||
-          row.ended_at !== confirmedExitAt ||
-          registry.prepare("SELECT 1 FROM agents WHERE source='herdr' AND ended_at IS NULL AND (pane_id=? OR agent_session=?)")
-            .get(target.pane, target.session)) throw Error("Stopped coordinator identity changed");
-    }
-    return st.dev + ":" + st.ino;
+    const row = registry.prepare("SELECT name FROM workstreams WHERE id=?").get(target.workstream);
+    if (!row || typeof row.name !== "string" || !validText(row.name)) throw Error("Missing workstream identity");
+    return {registry:st.dev + ":" + st.ino, project:row.name};
   } finally { registry.close(); }
 }
 
+function validateLocal(mode: LocalMode) {
+  const identity = localIdentity(mode);
+  if (mode.project !== identity.project) throw Error("Workstream identity changed");
+  return identity.registry;
+}
+
 export function matchesMember(db: DatabaseSync, member: LocalMember) {
-  const {workstream, project, coordinator, session, pane, ended} = member;
-  if (!uniqueId.test(workstream) || !validText(project)) return false;
-  if (coordinator === null) return session === null && pane === null && ended === null &&
-    !!db.prepare("SELECT 1 FROM workstreams WHERE id=? AND name=? AND coordinator_id IS NULL").get(workstream,project);
-  return uniqueId.test(coordinator) && validText(session) && validText(pane) && Number.isSafeInteger(ended) && ended! > 0 &&
-    !!db.prepare(`SELECT 1 FROM workstreams w JOIN agents a ON w.coordinator_id=a.id
-      WHERE w.id=? AND w.name=? AND a.id=? AND a.source='herdr' AND a.agent_session=? AND a.pane_id=? AND a.ended_at=?`)
-      .get(workstream, project, coordinator, session, pane, ended);
+  return uniqueId.test(member.workstream) && validText(member.project) &&
+    !!db.prepare("SELECT 1 FROM workstreams WHERE id=? AND name=?").get(member.workstream,member.project);
 }
 
 function pinned(db: DatabaseSync): Readonly<LocalMode> | null {
   const ddl = db.prepare("SELECT sql FROM main.sqlite_schema WHERE name='local_dispatch_mode'").get();
   if (!ddl) return null;
+  if (ddl.sql === OLD_MODE) throw Error("Stop the server and run scripts/retire-coordinator.ts before startup");
   if (ddl.sql !== MODE_TABLE || !db.isTransaction) throw Error("Invalid local mode fence");
-  const rows = db.prepare("SELECT instance,workstream,generation,coordinator,session,pane,registry,phase FROM local_dispatch_mode").all();
+  const rows = db.prepare("SELECT instance,workstream,generation,project,registry,phase FROM local_dispatch_mode").all();
   const row = rows[0] as unknown as LocalMode;
   if (rows.length !== 1 || !uniqueId.test(row.instance) || !["active","staged","draining"].includes(row.phase) ||
-      row.generation !== modeEpoch(db) || row.registry !== validateLocal(row, false)) throw Error("Invalid local mode pin");
+      row.generation !== modeEpoch(db) || row.registry !== validateLocal(row)) throw Error("Invalid local mode pin");
   const extra = db.prepare("SELECT sql FROM sqlite_schema WHERE name='local_dispatch_members'").get();
   if (extra) {
     if (extra.sql !== MEMBERS || row.phase === "staged") throw Error("Invalid member fence");
@@ -285,13 +257,13 @@ export function inspectStoppedMode() {
   } finally { db.close(); }
 }
 
-type Change = { op: "stage"; target: ModeTarget; expectedEpoch: number; confirmedExitAt?: number } |
+type Change = { op: "stage"; target: ModeTarget; expectedEpoch: number } |
   { op: "extend"; expected: LocalMode; member: LocalMember } |
-  { op: "activate"; expected: LocalMode; confirmedExitAt?: number } |
+  { op: "activate"; expected: LocalMode } |
   { op: "drain" | "rollback" | "enroll"; expected: LocalMode };
 
 // Internal stopped-profile operation only. An operator must verify the actual
-// idle coordinator or confirmed exit, old queue, durable jobs, review writer and backup before
+// previous queue, durable jobs, review writer and backup before
 // each boundary. There is no environment switch and no HTTP entry point.
 export function changeLocalMode(change: Change, reconciled: (next: Readonly<LocalMode>, op: Change["op"]) => boolean) {
   const { db, held } = reserve(false, true);
@@ -300,32 +272,28 @@ export function changeLocalMode(change: Change, reconciled: (next: Readonly<Loca
       throw Error("Profile already held or mounted");
     const epoch = modeEpoch(db);
     const current = pinned(db);
-    const entering = change.op === "stage" || change.op === "activate";
-    const exit = entering ? change.confirmedExitAt : undefined;
     let next: Readonly<LocalMode>;
     if (change.op === "stage") {
       if (current || change.expectedEpoch !== epoch || epoch >= 2147483646) throw Error("Unexpected local epoch");
-      const { workstream, coordinator, session, pane } = change.target;
-      const target = { workstream, coordinator, session, pane };
-      next = Object.freeze({ ...target, instance: randomUUID(), generation: epoch + 1,
-        registry: validateLocal(target, true, exit), phase: "staged" });
+      const { workstream } = change.target;
+      next = Object.freeze({ workstream, instance: randomUUID(), generation: epoch + 1,
+        ...localIdentity(change.target), phase: "staged" });
       db.exec(MODE_TABLE);
-      db.prepare("INSERT INTO local_dispatch_mode VALUES(1,?,?,?,?,?,?,?,?)").run(
-        next.instance, workstream, next.generation, coordinator, session, pane, next.registry, next.phase);
+      db.prepare("INSERT INTO local_dispatch_mode VALUES(1,?,?,?,?,?,?)").run(
+        next.instance, workstream, next.generation, next.project, next.registry, next.phase);
       db.exec("PRAGMA main.user_version=" + next.generation);
     } else {
       if (!current || JSON.stringify(current.members) !== JSON.stringify(change.expected.members) ||
           Object.keys(current).some(k => k !== "members" && current[k as keyof LocalMode] !== change.expected[k as keyof LocalMode]))
         throw Error("Stale local mode operation");
-      if (change.op === "activate") validateLocal(current, true, exit);
       if (change.op === "enroll") {
         if (current.phase !== "active") throw Error("Only an active profile can enroll Ideas");
         next = current;
       } else if (change.op === "extend") {
         if (current.phase !== "active") throw Error("Only an active local profile can expand");
-        const {workstream,project,coordinator,session,pane,ended} = change.member;
+        const {workstream,project} = change.member;
         if (!current.members) db.exec(MEMBERS);
-        db.prepare("INSERT INTO local_dispatch_members VALUES(?,?,?,?,?,?)").run(workstream,project,coordinator,session,pane,ended);
+        db.prepare("INSERT INTO local_dispatch_members VALUES(?,?)").run(workstream,project);
         next = pinned(db)!;
       } else if (change.op === "rollback" && (current.phase === "staged" || current.phase === "draining")) {
         next = current;
@@ -338,9 +306,127 @@ export function changeLocalMode(change: Change, reconciled: (next: Readonly<Loca
         db.prepare("UPDATE local_dispatch_mode SET phase=? WHERE id=1").run(next.phase);
       }
     }
-    if (reconciled(next, change.op) !== true || next.registry !== validateLocal(next, entering, exit))
+    if (reconciled(next, change.op) !== true || next.registry !== validateLocal(next))
       throw Error("Local transition requires reconciliation");
     db.exec("COMMIT");
     return change.op === "rollback" ? null : next;
   } finally { db.close(); }
+}
+
+// Exact schemas accepted only by the offline migration.
+const OLD_MODE = `CREATE TABLE local_dispatch_mode(
+  id INTEGER PRIMARY KEY CHECK(id=1), instance TEXT NOT NULL, workstream TEXT NOT NULL,
+  generation INTEGER NOT NULL, coordinator TEXT NOT NULL, session TEXT NOT NULL, pane TEXT NOT NULL,
+  registry TEXT NOT NULL, phase TEXT NOT NULL CHECK(phase IN ('staged','active','draining'))
+) STRICT`;
+
+const OLD_MEMBERS = `CREATE TABLE local_dispatch_members(
+  workstream TEXT NOT NULL, project TEXT NOT NULL, coordinator TEXT,
+  session TEXT, pane TEXT, ended INTEGER
+) STRICT`;
+
+// Only the stopped-profile tool writes this transition. A registry receipt
+// makes a crash between the WAL commit and the authority commit resumable.
+// Old services reject the cleared seat; new services reject the old DDL.
+export async function retireLocalSeats() {
+  const { trialBackup } = await import("./trialBackup.ts");
+  const { trialStore, trialStoreIdentity } = await import("./localTrial.ts");
+  const { db, held } = reserve(false,true);
+  try {
+    if (held || db.prepare("SELECT 1 FROM sqlite_schema WHERE name IN ('workstream_binding','outgoing','hub_seat_pin')").get())
+      throw Error("Cannot change a held or mounted profile");
+    const schema = (name:string) => db.prepare("SELECT sql FROM sqlite_schema WHERE name=?").get(name)?.sql;
+    const ddl = schema("local_dispatch_mode");
+    if (!ddl) {
+      // A profile predating direct dispatch has no execution store or pinned owners.
+      // Clearing old local registrations never enrolls any chat or changes authority.
+      const path=join(homedir(),".config","agent-manager","registry.db");
+      check(path);
+      const registry=new DatabaseSync(path);
+      try {
+        registry.exec("PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL; BEGIN IMMEDIATE");
+        const seats=registry.prepare("SELECT id,coordinator_id FROM workstreams WHERE coordinator_id IS NOT NULL").all();
+        if (!seats.length) return "Already migrated";
+        const workstream=String(seats[0]!.id);
+        const identity=localIdentity({workstream});
+        for (const seat of seats) {
+          const row=registry.prepare("SELECT ended_at FROM agents WHERE id=? AND source='herdr'").get(seat.coordinator_id!);
+          if (!row?.ended_at) throw Error("Verify stopped registration before migration");
+        }
+        const mode:LocalMode={instance:randomUUID(),generation:modeEpoch(db),workstream,...identity,phase:"staged"};
+        const backup=trialBackup(mode,identity.project,"retire");
+        for (const seat of seats) {
+          registry.prepare("UPDATE workstreams SET coordinator_id=NULL WHERE id=?").run(seat.id!);
+          registry.prepare("UPDATE agents SET role='unassigned' WHERE id=? AND role='coordinator'").run(seat.coordinator_id!);
+        }
+        registry.exec("COMMIT");
+        return backup;
+      } finally {registry.close();}
+    }
+    if (ddl === MODE_TABLE) {
+      pinned(db);
+      return "Already migrated";
+    }
+    if (ddl !== OLD_MODE || (schema("local_dispatch_members") && schema("local_dispatch_members") !== OLD_MEMBERS))
+      throw Error("Expected the original local dispatch profile");
+    const old = db.prepare("SELECT * FROM local_dispatch_mode").get();
+    if (!old || typeof old.instance !== "string" || !uniqueId.test(old.instance) ||
+        typeof old.workstream !== "string" || old.phase !== "active" || old.generation !== modeEpoch(db))
+      throw Error("Expected active local authority");
+    const {workstream,instance}=old;
+    const identity=localIdentity({workstream});
+    if (identity.registry !== old.registry) throw Error("Registry identity mismatch");
+    const mode:LocalMode={workstream,instance,generation:modeEpoch(db),...identity,phase:"active"};
+    const extras=schema("local_dispatch_members") ? db.prepare("SELECT * FROM local_dispatch_members ORDER BY rowid").all():[];
+    if ((schema("local_dispatch_members") && !extras.length) ||
+        new Set([workstream,...extras.map(x=>x.workstream)]).size!==extras.length+1)
+      throw Error("Invalid local workstream set");
+    const registry=new DatabaseSync(join(homedir(),".config","agent-manager","registry.db"));
+    try {
+      registry.exec("PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL; BEGIN IMMEDIATE");
+      const receipt=registry.prepare("SELECT * FROM local_trial WHERE instance=?").get(instance);
+      if (!receipt || receipt.store!==trialStoreIdentity(trialStore(instance)) || receipt.generation!==mode.generation ||
+          receipt.project!==mode.project || receipt.workstream!==workstream) throw Error("Invalid execution binding");
+      const store=new DatabaseSync(trialStore(instance),{readOnly:true});
+      try {
+        if (store.prepare("SELECT 1 FROM attempts WHERE state IN ('starting','running','unknown') LIMIT 1").get())
+          throw Error("Reconcile worker execution before migration");
+      } finally {store.close();}
+      registry.exec("CREATE TABLE IF NOT EXISTS retired_seats(instance TEXT PRIMARY KEY, generation INTEGER, backup TEXT) STRICT");
+      const prior=registry.prepare("SELECT * FROM retired_seats WHERE instance=?").get(instance);
+      if (prior && prior.generation!==mode.generation) throw Error("Invalid migration receipt");
+      for (const seat of [old,...extras]) {
+        const w=registry.prepare("SELECT name,coordinator_id FROM workstreams WHERE id=?").get(seat.workstream!);
+        if (!w || (seat!==old && !matchesMember(registry,seat as unknown as LocalMember)) ||
+            w.coordinator_id!==(prior ? null:seat.coordinator)) throw Error("Workstream binding changed");
+        if (seat.coordinator===null && seat!==old && seat.session===null && seat.pane===null && seat.ended===null) continue;
+        const row=registry.prepare("SELECT * FROM agents WHERE id=? AND source='herdr'").get(seat.coordinator!);
+        if (!row || row.agent_session!==seat.session || row.pane_id!==seat.pane || !row.ended_at ||
+            (seat!==old && row.ended_at!==seat.ended)) throw Error("Verify stopped registration before migration");
+      }
+      const backup=prior?.backup ?? trialBackup(mode,mode.project,"retire");
+      if (!prior) {
+        const before=JSON.stringify(registry.prepare("SELECT * FROM idea_owner_pins ORDER BY generation").all());
+        for (const seat of [old,...extras]) {
+          if (!seat.coordinator) continue;
+          registry.prepare("UPDATE workstreams SET coordinator_id=NULL WHERE id=?").run(seat.workstream!);
+          registry.prepare("UPDATE agents SET role='unassigned' WHERE id=? AND role='coordinator'").run(seat.coordinator);
+        }
+        if (before!==JSON.stringify(registry.prepare("SELECT * FROM idea_owner_pins ORDER BY generation").all()))
+          throw Error("Migration would invalidate an Idea owner");
+        registry.prepare("INSERT INTO retired_seats VALUES(?,?,?)").run(instance,mode.generation,backup);
+      }
+      db.exec("DROP TABLE local_dispatch_mode;"+MODE_TABLE);
+      db.prepare("INSERT INTO local_dispatch_mode VALUES(1,?,?,?,?,?,?)").run(instance,workstream,mode.generation,mode.project,mode.registry,mode.phase);
+      if (extras.length) {
+        db.exec("DROP TABLE local_dispatch_members;"+MEMBERS);
+        for (const x of extras) db.prepare("INSERT INTO local_dispatch_members VALUES(?,?)").run(x.workstream!,x.project!);
+      }
+      if (!pinned(db) || registry.prepare("PRAGMA quick_check").get()?.quick_check!=="ok")
+        throw Error("Unverified migration");
+      registry.exec("COMMIT");
+      db.exec("COMMIT");
+      return backup;
+    } finally {registry.close();}
+  } finally {db.close();}
 }

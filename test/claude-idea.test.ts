@@ -278,7 +278,7 @@ it("activates and restores the same Claude pin via the stopped operator",()=>{
     const agent=rows.get(app(threadId).key)!.id;
     reg.setAgentIdea(agent,idea,"user");
     const operator=trialOperator(()=>true);
-    const staged=operator.stage({workstream,coordinator,pane:"p",session:"original"},0);
+    const staged=operator.stage({workstream},0);
     operator.activate(staged,[{agent,idea,threadId,workstream}]);
     const lock=reserveModeAwareService();
     try{

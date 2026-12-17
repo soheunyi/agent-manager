@@ -2,7 +2,8 @@
 
 import { describe, expect, it } from "vitest";
 import { Registry, applyRegistry } from "../server/registry.ts";
-import { ideaAction, sendIdeaToCoordinator, type ActionContext } from "../server/actions.ts";
+import { ideaAction, sendIdeaToCoordinator } from "./legacyActions.ts";
+import { type ActionContext } from "../server/actions.ts";
 import type { AgentView, WorkstreamView } from "../shared/types.ts";
 import { herdrView, view } from "./helpers.ts";
 

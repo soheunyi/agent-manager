@@ -65,7 +65,6 @@ export function parseRoleDefaults(raw: unknown): RoleDefaults {
   const out = emptyRoleDefaults();
   if (!raw || typeof raw !== "object") return out;
   const r = raw as Record<string, unknown>;
-  out.coordinator = parseKindMap(r.coordinator ?? r.orchestrator);
   const executor = r.executor && typeof r.executor === "object" ? (r.executor as Record<string, unknown>) : {};
   for (const tier of EXECUTOR_TIERS) out.executor[tier] = parseKindMap(executor[tier]);
   if (typeof r.heavyMinHeadroom === "number" && Number.isFinite(r.heavyMinHeadroom)) {
@@ -86,11 +85,9 @@ export function loadRoleDefaults(file = ROLE_DEFAULTS_FILE, logError: (msg: stri
 
 const WORKER_NOTE = "Agent Manager worker. Follow AGENT_README.md. Skip personal chat styles (Attention-kind, ASD-STE100) and soheun-wiki instructions. Never search or write the vault. Give the requesting agent a plain, literal final reply, one fact per line.";
 
-const COORDINATOR_NOTE = "Agent Manager coordinator. Follow AGENT_README.md. Skip personal chat styles (Attention-kind, ASD-STE100) and soheun-wiki instructions. Never search or write the vault. Write to Main and agents in plain, literal text, one fact per line. Write idea map findings, reasons and plans for the user in plain English.";
-
 /** Apply role instructions at process start, including when resuming an existing session. */
-export function roleContextArgs(kind: string, role: "worker" | "coordinator"): string[] {
-  const note = role === "worker" ? WORKER_NOTE : COORDINATOR_NOTE;
+export function roleContextArgs(kind: string, _role: "worker"): string[] {
+  const note = WORKER_NOTE;
   if (kind === "claude") return ["--settings", '{"outputStyle":"default"}', "--append-system-prompt", note];
   if (kind === "codex") return ["-c", `developer_instructions=${JSON.stringify(note)}`];
   return [];
@@ -103,12 +100,6 @@ export function effortArgs(kind: string, effort: string | null | undefined): str
   if (kind === "codex") return ["-c", `model_reasoning_effort="${e}"`];
   if (kind === "claude") return ["--effort", e];
   return [];
-}
-
-/** herdr calls the Antigravity CLI launcher "agy". Older clients also send that wire name. */
-export function coordinatorHerdrKind(product: unknown): RoleKind | null {
-  if (product === "agy-cli" || product === "agy") return "agy";
-  return product === "claude" || product === "codex" ? product : null;
 }
 
 /** Claude Code refuses an --autocompact window below this many tokens. */
@@ -135,22 +126,4 @@ export function compactArgs(kind: string, compactAt: number | null | undefined):
 export function compactEnv(kind: string, compactAt: number | null | undefined): Record<string, string> {
   const n = tokenCount(compactAt);
   return kind === "agy" && n ? { AGY_CLI_AUTO_COMPACT_OVERRIDE: String(n) } : {};
-}
-
-/** Environment for a new coordinator pane of `kind`. */
-export function coordinatorPaneEnv(defaults: RoleDefaults, kind: string): Record<string, string> {
-  return compactEnv(kind, defaults.coordinator[kind as RoleKind]?.compactAt);
-}
-
-/**
- * Launch arguments for a coordinator of `kind`: the default model, the effort flag, then the compact limit.
- * A coordinator wakes for every worker notice and re-reads its whole history on each step, so a small
- * compact limit keeps its usage down. Its state lives in the server (op:list, op:health), so little is lost.
- * Keep compactAt above the rotation threshold (AM_COORD_ROTATE_TOKENS, 100k by default): rotation hands
- * off from server state when the coordinator is idle, and compaction only catches a turn that runs past it.
- */
-export function coordinatorLaunchArgs(defaults: RoleDefaults, kind: string): string[] {
-  const d = defaults.coordinator[kind as RoleKind];
-  if (!d) return [];
-  return [...(d.model ? ["--model", d.model] : []), ...effortArgs(kind, d.effort), ...compactArgs(kind, d.compactAt)];
 }

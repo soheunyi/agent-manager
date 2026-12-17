@@ -1,3 +1,6 @@
+import { livePaneOf } from "./snapshot.ts";
+import type { PlaceIndex } from "../shared/places.ts";
+import type { Snapshot } from "../shared/types.ts";
 // 1-click Main thread handoff generator (Phase 2):
 // Builds a concise markdown handoff brief from registry state (ideas, findings, todos, live workers)
 // plus the last few retained turns from transcripts.db so rotating a desktop Main chat takes one click.
@@ -56,9 +59,6 @@ export function buildMainHandoff(input: MainHandoffInput): MainHandoffResult {
   const managed = input.workstream.workerRouting?.mode === "server";
   if (managed) {
     headerLines.push("- Server dispatch: ask the enrolled Idea chat to request workers.");
-  } else if (input.coordinator) {
-    const pane = input.coordinator.paneId ? ` (${input.coordinator.paneId})` : "";
-    headerLines.push(`- Coordinator: ${input.coordinator.title}${pane} [${input.coordinator.status}]`);
   }
   if (input.rootFinding?.text) {
     headerLines.push(`- Latest root finding: ${clip(input.rootFinding.text, 240)}`);
@@ -112,7 +112,7 @@ export function buildMainHandoff(input: MainHandoffInput): MainHandoffResult {
 
   sections.push(
     "## Next Step\nYou are taking over as the **Main** thread for this workstream. Use the `agent-manager` skill (`whoami`) to verify your workstream and " +
-      (managed ? "eligible Ideas" : "coordinator") + ", then continue from the state above.",
+      "eligible Ideas" + ", then continue from the state above.",
   );
 
   return {
@@ -123,4 +123,23 @@ export function buildMainHandoff(input: MainHandoffInput): MainHandoffResult {
     turnCount: turns.length,
     generatedAt: input.now,
   };
+}
+
+export function workstreamWorkersForHandoff(snap: Snapshot, wsId: string, placesIdx: PlaceIndex): MainHandoffWorker[] {
+  const ideasById = new Map((snap.ideas ?? []).map((i) => [i.id, i]));
+  const out: MainHandoffWorker[] = [];
+  for (const a of placesIdx.members(wsId)) {
+    if (a.stopped) continue;
+    const p = placesIdx.of(a);
+    if (p.kind !== "worker") continue;
+    const ideaName = p.idea ? (ideasById.get(p.idea)?.name ?? null) : null;
+    out.push({
+      ref: livePaneOf(a) ?? a.key,
+      label: p.label ?? a.title,
+      status: a.status,
+      ideaName,
+      task: a.task?.text ?? null,
+    });
+  }
+  return out;
 }

@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
 import type { Snapshot, WorkstreamView } from "../shared/types.ts";
 import { placeIndex } from "../shared/places.ts";
-import { createCoordinatorRotationRuntime, type CoordinatorRotationRuntimeDeps } from "../server/coordinatorRotationRuntime.ts";
+
 import { formatHookContextHeader } from "../server/hookContext.ts";
 import { buildMainHandoff } from "../server/mainHandoff.ts";
 import { extractSnapshotAlertEvents, NotificationDispatcher } from "../server/notificationDispatcher.ts";
@@ -22,7 +22,7 @@ const parked = {...herdrView("p","codex"),id:"coord",title:"reserved seat",statu
 const worker = {...herdrView("w","claude"),id:"worker",ideaId:ws.id,status:"blocked" as const};
 const snap: Snapshot = {generatedAt:1,agents:[parked],workstreams:[ws],health:[]};
 
-it("hides only parked seats without changing the wire snapshot or removing legacy alerts",()=>{
+it("hides only parked seats without changing the wire snapshot and suppresses retired alerts",()=>{
   const other={...legacy,id:"other",coordinatorId:"live"};
   const agents=[parked,worker,{...parked,id:"live",key:"other"}];
   const workstreams=[ws,other];
@@ -33,8 +33,8 @@ it("hides only parked seats without changing the wire snapshot or removing legac
   expect(snapshotOpenTarget(parked,snap)).toBeNull();
   expect(snapshotOpenTarget(parked,{...snap,workstreams:[legacy]})?.kind).toBe("resume");
   const places=placeIndex(agents,workstreams,[]);
-  expect(alertLines(agents,workstreams,places).map(a=>a.key)).toEqual(["blocked-"+worker.key,"stopped-other"]);
-  expect(extractSnapshotAlertEvents({...snap,agents,workstreams}).map(a=>a.kind)).toEqual(["worker_blocked","coordinator_stopped"]);
+  expect(alertLines(agents,workstreams,places).map(a=>a.key)).toEqual(["blocked-"+worker.key]);
+  expect(extractSnapshotAlertEvents({...snap,agents,workstreams}).map(a=>a.kind)).toEqual(["worker_blocked"]);
   expect(renderToStaticMarkup(createElement(Alerts,{agents:[parked],workstreams:[ws],places,flash:vi.fn()}))).toBe("");
 });
 
@@ -50,13 +50,6 @@ it.each(["active","no-eligible-idea","unavailable","draining"] as const)("remove
   expect(html).not.toMatch(/coordinator|reserved seat/i);
 });
 
-it("does not restart or auto-rotate a registered pane even if an idle session appears there",async()=>{
-  const live={...snap,agents:[{...herdrView("p","codex"),id:"coord",status:"idle" as const}]};
-  const runtime=createCoordinatorRotationRuntime({getSnapshot:()=>live} as CoordinatorRotationRuntimeDeps);
-  expect(runtime.checkRotations(live,100)).toEqual([]);
-  await expect(runtime.rotate(ws.id)).rejects.toMatchObject({status:409});
-});
-
 it("retires old alerts silently and keeps worker approvals",async()=>{
   const reg=new Registry(":memory:");
   try {
@@ -64,13 +57,13 @@ it("retires old alerts silently and keeps worker approvals",async()=>{
     const dispatcher=new NotificationDispatcher({store:reg.notifications,platform:"darwin",execFileImpl:send,
       env:{AM_MACOS_NOTIFICATIONS:"1",AM_PUSH_COOLDOWN_MS:"0"},uiBaseUrl:"http://127.0.0.1:7777"});
     await dispatcher.syncNow({...snap,workstreams:[legacy]},undefined,1);
-    expect(send).toHaveBeenCalledOnce();
+    expect(send).not.toHaveBeenCalled();
     await dispatcher.syncNow(snap,undefined,2);
     expect(reg.notifications.activeEpisodeCount()).toBe(0);
-    expect(send).toHaveBeenCalledOnce();
+    expect(send).not.toHaveBeenCalled();
     const blocked={...herdrView("p","codex"),id:"coord",status:"blocked" as const};
     await dispatcher.syncNow({...snap,agents:[blocked,worker]},undefined,3);
-    expect(send).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenCalledOnce();
     expect(reg.notifications.listActive("macos").map(row=>row.kind)).toEqual(["worker_blocked"]);
   } finally {reg.close();}
 });

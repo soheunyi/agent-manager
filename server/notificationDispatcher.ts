@@ -363,6 +363,7 @@ export function buildHostEventAlert(input: HostEventAlertInput): NotificationAle
 export function extractSnapshotAlertEvents(
   snapshot: Snapshot,
   extras?: ExternalAlertInputs,
+  hubMode = false,
 ): NotificationAlertCandidate[] {
   const byKey = new Map<string, NotificationAlertCandidate>();
   const add = (c: NotificationAlertCandidate) => {
@@ -373,7 +374,7 @@ export function extractSnapshotAlertEvents(
   const ideas = snapshot.ideas ?? [];
   const places = placeIndex(snapshot.agents, workstreams, ideas);
 
-  // 1. Blocked workers & blocked coordinators (live herdr panes awaiting user approval).
+  // 1. Blocked workers (live herdr panes awaiting user approval).
   for (const a of snapshot.agents) {
     if (a.stopped || a.status !== "blocked" || !livePaneOf(a)) continue;
     const place = places.of(a);
@@ -387,7 +388,7 @@ export function extractSnapshotAlertEvents(
         minimalRecoverySummary: "Worker approval cleared",
         titleContext: label,
       });
-    } else if (place.kind === "coordinator" && place.ws.workerRouting?.mode !== "server") {
+    } else if (hubMode && place.kind === "coordinator" && place.ws.workerRouting?.mode !== "server") {
       const id = a.id || a.key;
       add({
         episodeKey: `coordinator_blocked:${place.ws.id}:${id}`,
@@ -397,21 +398,6 @@ export function extractSnapshotAlertEvents(
         titleContext: place.ws.name,
       });
     }
-  }
-
-  // 2. Stopped coordinators.
-  const byId = new Map(snapshot.agents.filter((a) => a.id).map((a) => [a.id, a]));
-  for (const ws of workstreams) {
-    if (ws.workerRouting?.mode === "server" || !ws.coordinatorId) continue;
-    const orch = byId.get(ws.coordinatorId);
-    if (!orch || !(orch.stopped || orch.status === "stopped")) continue;
-    add({
-      episodeKey: `coordinator_stopped:${ws.id}:${orch.id || orch.key}`,
-      kind: "coordinator_stopped",
-      minimalSummary: "Coordinator stopped",
-      minimalRecoverySummary: "Coordinator running again",
-      titleContext: ws.name,
-    });
   }
 
   // 3. Provider authentication / sign-in errors.
@@ -633,10 +619,10 @@ export class NotificationDispatcher {
     const channels = this.activeChannels();
     if (channels.length === 0) return;
 
-    const candidates = extractSnapshotAlertEvents(snapshot, extras).filter(({ kind }) =>
+    const candidates = extractSnapshotAlertEvents(snapshot, extras, this.hubMode).filter(({ kind }) =>
       !this.hubMode || kind === "worker_blocked" || kind === "coordinator_blocked" ||
       kind === "unread_reply" || kind === "host_event");
-    const parked = new Set(snapshot.workstreams?.filter(ws => ws.workerRouting?.mode === "server").map(ws => ws.id));
+
     const activeByKey = new Map(candidates.map((c) => [c.episodeKey, c]));
 
     const reconcileKinds = new Set<NotificationEventKind>(SNAPSHOT_EVENT_KINDS);
@@ -647,7 +633,7 @@ export class NotificationDispatcher {
 
     for (const channel of channels) {
       try {
-        await this.syncChannel(channel, candidates, activeByKey, reconcileKinds, parked, now, extras);
+        await this.syncChannel(channel, candidates, activeByKey, reconcileKinds, now, extras);
       } catch (err) {
         this.logger.error?.(`notification channel ${channel} sync error:`, this.safeError(err));
       }
@@ -659,7 +645,6 @@ export class NotificationDispatcher {
     candidates: readonly NotificationAlertCandidate[],
     activeByKey: ReadonlyMap<string, NotificationAlertCandidate>,
     reconcileKinds: ReadonlySet<NotificationEventKind>,
-    parked: ReadonlySet<string>,
     now: number,
     extras?: ExternalAlertInputs,
   ): Promise<void> {
@@ -674,9 +659,8 @@ export class NotificationDispatcher {
         if (!extras?.machineControlDisabled && (!extras?.machineEvents || extras.unavailableMachines?.has(machine))) continue;
       } else if (row.kind === "unread_reply" && !extras?.unreadReplies) continue;
       if (activeByKey.has(row.episode_key)) continue;
-      // Switching to server dispatch is not a coordinator recovery.
-      if ((row.kind === "coordinator_stopped" || row.kind === "coordinator_blocked") &&
-          parked.has(row.episode_key.split(":")[1] ?? "")) {
+      // Retired local episodes must not generate a recovery notification.
+      if (row.kind === "coordinator_stopped" || row.kind === "coordinator_blocked") {
         this.store.markInactiveCleared(row.id, now);
         continue;
       }

@@ -1,15 +1,13 @@
 ---
 name: agent-manager
-description: Track tasks and messages in Agent Manager, find your idea and coordinator, direct Herdr agents, or manage a workstream. Use on startup, task switches, inbox notices and worker coordination in Codex, Claude or Antigravity. Excludes Claude Task subagents.
+description: Track tasks and messages in Agent Manager, find your Idea, request workers, or manage a workstream. Use on startup, task switches, inbox notices and worker coordination in Codex, Claude or Antigravity. Excludes Claude Task subagents.
 ---
 
 # Agent Manager
 
 Use only commands in this skill and the guide for your role (§5). Keep the token out of output and files. Report command errors to the user and retry at most once, subject to the delivery rules below. Subagents report to their parent and must not use this skill.
 
-Before routing work, check the latest context header for `dispatch=server` or `dispatch=coordinator`. If absent or uncertain, read `whoami` in idea.md. Its `workerRouting` is specific to this workstream. A missing pane (`coord=none`) or stopped coordinator alone says nothing about the mode. If older servers omit routing and the mode is unknown, report the gap and leave the coordinator alone.
-
-If the server reports `dispatch=server` or the user or Main confirms an explicitly enabled workstream for the local server trial, leave its coordinator idle until Main or the user confirms the single writer has transferred back. Only enrolled Codex Desktop, Claude Desktop Code or Antigravity Desktop Ideas may use the verified direct worker procedure in `idea.md`. Other chats must tell the user that direct dispatch is unavailable. Route other roles’ work through the coordinator only outside the trial. Tell the user where it belongs in one sentence and continue your role unless the user explicitly requests the work here.
+Before routing work, check the latest context header for server dispatch and enrollment. If uncertain, read whoami in idea.md. Only enrolled Codex Desktop, Claude Desktop Code or Antigravity Desktop Ideas may request workers in their own active workstream. If there is no eligible owner, tell the user and leave the work unassigned.
 
 On an active Agent Manager server workstream, the server handles eligible ready PRs. Keep review-only changes in draft. Protected approvals belong in the originating Idea chat. See the review section of `idea.md`. Leave Main asleep for ordinary merges.
 
@@ -31,7 +29,7 @@ echo "me: ${ME:-unknown}"
 ```
 
 - Codex always uses `codex-thread:<thread id>`. `HERDR_PANE_ID` can point to another agent. If a reply requests a pane ID, use the one from your first prompt as `ME`.
-- Empty `ME` means skip §§3–4 and the `whoami` and `inbox` calls. Tell the user Agent Manager cannot identify you and they can set the task on the page. Herdr coordinator commands in `idea.md` still work.
+- Empty `ME` means skip §§3–4 and the `whoami` and `inbox` calls. Tell the user Agent Manager cannot identify you and they can set the task on the page.
 - Use `localhost`. Antigravity app and CLI must add `--noproxy localhost` to Agent Manager curl calls. If another app blocks localhost or Herdr, request approval to retry only the blocked command outside the sandbox. For that approved retry you may also use `--noproxy localhost`. Never bypass other hosts or change proxy variables. If curl still fails, tell the user and leave the server alone.
 
 For PRs in `soheunyi/agent-manager`, record the opener and assignment with `python3 <this skill directory>/pr_review.py open [--idea ID] KIND -- <gh pr create flags>`. KIND is your provider (`claude`, `codex`, `agy`). See `AGENT_README.md` for recovery.
@@ -64,18 +62,17 @@ curl -sS -X POST "$AM/api/act/send" -H "$AM_AUTH" -H "Content-Type: application/
 - `queued` means the desktop inbox holds it, even if a notice is unconfirmed. Never resend.
 - `error` means delivery failed. Report the error to the user. Do not retry by another route.
 
-Only the current coordinator or Main of the unique Agent Manager workstream can [pause or resume PR reviews](review-pause.md) from its own session. A pause persists across heads and worker changes. Resume never releases a separate round hold.
+Only the current Main of the unique Agent Manager workstream can [pause or resume PR reviews](review-pause.md) from its own session. A pause persists across heads and worker changes. Resume never releases a separate round hold.
 
 ## 5. Read your role guide
 
-Use the latest `[Agent Manager] Context:` header for workstream, place, idea and coordinator pane. After `binding=cleared`, discard the old context. With no valid header, use `whoami` in `idea.md` when you need your role.
+Use the latest `[Agent Manager] Context:` header for workstream, place, idea and enrollment. After `binding=cleared`, discard the old context. With no valid header, use `whoami` in `idea.md` when you need your role.
 
 Read the indicated files in this skill folder. In Codex use `cat ~/.agents/skills/agent-manager/<file>`.
 
 | Signal | Role and limits | Guide |
 |---|---|---|
-| `place=main` or `isMain: true` | Main discusses plans and monitors the workstream. Leave owned implementation to the idea. During the trial, keep the coordinator idle. | `main.md`, then `idea.md` |
-| `place=idea` or `agent.place: "idea"` with an idea | Work only on your linked idea. Use verified direct requests only when explicitly enrolled. Contact the coordinator for agent work only outside the local server trial. If unenrolled during the trial, tell the user direct dispatch is unavailable. Never prompt workers yourself. | `idea.md` |
-| `place=member` or `agent.place: "idea"` with `idea: null` | Member without an idea. During the trial, leave the coordinator idle and tell the user direct dispatch is unavailable. Otherwise use workstream commands. | `idea.md` |
-| First prompt assigns coordination | During the trial, remain registered and idle. Otherwise route work, dispatch and follow workers, record findings and propose map edits. Leave execution to the owners. | `coordinator.md` |
-| Herdr pane with a coordinator brief | During the trial, leave the coordinator idle. Do only the assigned brief and summarize results. Never start agents, edit the map or message user threads. | `worker.md` |
+| `place=main` or `isMain: true` | Main discusses plans and monitors the workstream. Leave owned implementation to the idea. | `main.md`, then `idea.md` |
+| `place=idea` or `agent.place: "idea"` with an idea | Work only on your linked idea. Use verified direct requests only when explicitly enrolled. If unenrolled, tell the user direct dispatch is unavailable. Never prompt workers yourself. | `idea.md` |
+| `place=member` or `agent.place: "idea"` with `idea: null` | Member without an idea. Direct dispatch is unavailable. | `idea.md` |
+| Herdr pane with a worker brief | Do only the assigned brief and report results. | `worker.md` |

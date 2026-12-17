@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
-import { CoordinatorRotationTracker, selectCoordinatorProvider } from "../server/coordinatorRotation.ts";
+
 import { decideDispatch } from "../server/dispatch.ts";
 import { authAlerts } from "../server/health.ts";
 
@@ -129,7 +129,7 @@ const cases = [
   { name: "unrelated metadata on nonzero exit", stdout: { is_error: true, result: "offline", trace: "Not logged in" }, exit: 1, blocked: false },
 ];
 
-it.each(cases)("carries $name through usage, alerts, dispatch and coordinator selection", async input => {
+it.each(cases)("carries $name through usage, alerts, worker dispatch", async input => {
   // Substitute only the executables. The actual runners, caches, snapshot
   // evidence and selection functions run without sending notifications.
   fs.writeFileSync(path.join(home, "claude"), [
@@ -154,8 +154,6 @@ it.each(cases)("carries $name through usage, alerts, dispatch and coordinator se
   expect(alerts).toEqual(input.blocked ? ["claude"] : []);
   const decision = decideDispatch({ slots: [], usage, now, request: { kind: "claude", idea: "test", label: "test", brief: "test" } });
   expect("kind" in decision && decision.kind === "claude").toBe(!input.blocked);
-  const selection = selectCoordinatorProvider({ currentKind: "claude", usage, now });
-  expect(selection?.targetKind).toBe(input.blocked ? "agy" : "claude");
 });
 
 it.each([
@@ -171,7 +169,7 @@ it.each([
   else expect(reason).toBeNull();
 });
 
-it("ranks failover candidates using the verified reader when server-side Codex availability changes", async () => {
+it("checks binary availability using the verified reader when server-side Codex availability changes", async () => {
   const now = Date.now();
   const day = new Date(now).toISOString().slice(0, 10).split("-");
   const sessions = path.join(home, ".codex", "sessions", ...day);
@@ -191,14 +189,9 @@ it("ranks failover candidates using the verified reader when server-side Codex a
   function destination() {
     const usage = evidence.usage({ agents: [] }, read(now), now);
     expect(usage.find(u => u.provider === "codex")).toMatchObject({ headroom: 95, stale: false, authError: null });
-    const check = new CoordinatorRotationTracker().evaluate({
-      wsId: "fixture", orch: { id: "coord", kind: "claude", status: "idle", herdr: { paneId: "fixture-pane" } },
-      now, hasPendingNotice: false, contextTokens: 0, usage,
-    });
-    expect(check.rotate).toBe(true);
-    return check.usageSelection?.targetKind;
+    return !!usage.find(u=>u.provider==="codex")!.binaryMissing;
   }
   const missing = destination();
   fs.writeFileSync(path.join(home, "codex"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
-  expect({ missing, installed: destination() }).toEqual({ missing: "agy", installed: "codex" });
+  expect({ missing, installed: destination() }).toEqual({ missing: true, installed: false });
 });

@@ -71,7 +71,7 @@ it("admits only active and draining modes and keeps existing owners during drain
   expect(ideaOwners(registry.getDatabase(),policy).byThread("one")).toMatchObject(h.owner);
 });
 
-it.each(["ROLLBACK","COMMIT","replace","hub","digest","unseat","pane"])(
+it.each(["ROLLBACK","COMMIT","replace","hub","digest","project"])(
   "revokes the existing owner on %s", fault => {
     const h = active();
     const db = registry.getDatabase();
@@ -83,8 +83,8 @@ it.each(["ROLLBACK","COMMIT","replace","hub","digest","unseat","pane"])(
     }
     if (fault === "hub") vi.stubEnv("AM_HUB_MODE","1");
     if (fault === "digest") vi.stubEnv("AM_HUB_WORKSTREAMS_SHA256","abc");
-    if (fault === "unseat") db.exec("UPDATE workstreams SET coordinator_id=NULL");
-    if (fault === "pane") db.exec("UPDATE agents SET pane_id='other' WHERE source='herdr'");
+    if (fault === "project") db.exec("UPDATE workstreams SET name='changed'");
+
     expect(h.profile.enabledLocal(h.owner.workstream)).toBe(false);
     expect(h.owners.byThread("one")).toBeNull();
   });
@@ -151,7 +151,7 @@ it("never accepts child or ambiguous records or an alternate Codex home", () => 
 it.each(["mount","replacement","moved","override"])("revokes trial authority on %s", fault => {
   const h = active();
   if (fault === "mount") mkdirSync(join(home,".config/agent-manager/hub/workstreams"), { recursive:true });
-  if (fault === "replacement") registry.getDatabase().exec("UPDATE agents SET agent_session='other' WHERE source='herdr'");
+  if (fault === "replacement") registry.getDatabase().exec("UPDATE workstreams SET name='replacement'");
   if (fault === "override") vi.stubEnv("AM_REGISTRY",file);
   if (fault === "moved") { renameSync(file,file+".prior"); copyFileSync(file+".prior",file); }
   expect(h.profile.enabledLocal(h.owner.workstream)).toBe(false);

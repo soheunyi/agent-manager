@@ -54,7 +54,7 @@ export function localIdeaProfile(reservation: ReturnType<typeof reserveModeAware
     const path = db.location();
     return !!path && identity(path) === identity(file);
   };
-  const { instance, generation, workstream, phase, coordinator, session, pane } = mode;
+  const { instance, generation, workstream, phase, project } = mode;
   function enabledLocal(ws: string) {
     try {
       const member = mode!.members?.find(m=>m.workstream === ws);
@@ -64,11 +64,11 @@ export function localIdeaProfile(reservation: ReturnType<typeof reserveModeAware
           process.env.AM_HUB_MODE === "1" || process.env.AM_HUB_WORKSTREAMS_SHA256 !== undefined ||
           lstatSync(join(base, "hub", "workstreams"), { throwIfNoEntry: false })) return false;
       return !!writer.prepare(`SELECT 1 FROM local_dispatch_mode WHERE instance=? AND workstream=?
-        AND generation=? AND phase=? AND registry=? AND coordinator=? AND session=? AND pane=?`)
-        .get(instance, workstream, generation, phase, mode!.registry, coordinator, session, pane) &&
-        !!db.prepare(`SELECT 1 FROM workstreams w JOIN agents a ON w.coordinator_id=a.id
-          WHERE w.id=? AND a.id=? AND a.source='herdr' AND a.agent_session=? AND a.pane_id=?`)
-          .get(workstream, coordinator, session, pane) && (!member || matchesMember(db,member));
+        AND generation=? AND phase=? AND registry=? AND project=?`)
+        .get(instance, workstream, generation, phase, mode!.registry, project) &&
+        matchesMember(db, mode!) && (!member || (matchesMember(db,member) &&
+          !!writer.prepare("SELECT 1 FROM local_dispatch_members WHERE workstream=? AND project=?")
+            .get(member.workstream,member.project)));
     } catch { return false; }
   }
   if (!enabledLocal(workstream)) throw Error("Mismatched local Idea profile");

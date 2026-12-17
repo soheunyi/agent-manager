@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { ideaAction, reachOf, resolveAgentRef, whoAmI, type ActionContext } from "../server/actions.ts";
+import { ideaAction } from "./legacyActions.ts";
+import { reachOf, resolveAgentRef, whoAmI, type ActionContext } from "../server/actions.ts";
 import { healthReport } from "../server/health.ts";
 import { mirrorPlan, tokenAdoptions } from "../server/mirror.ts";
 import { openTarget } from "../server/open.ts";

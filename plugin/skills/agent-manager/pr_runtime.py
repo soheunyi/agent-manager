@@ -40,6 +40,24 @@ def command(binding, data):
         pr_review._require_writer(db, actor)
         if not permits(node, owner, generation) or pr_review.origin_for(db, pr)[0] != node:
             raise ValueError("wrong PR origin")
+        if data["op"] == "review-plan":
+            live = pr_review.api(f"repos/{pr_review.REPO}/pulls/{pr}")
+            if (live["number"] != pr or live["head"]["sha"] != head or live["state"] != "open"
+                    or not permits(node, owner, generation)
+                    or not db.execute("select 1 from openers where pr=? and idea=?", (pr, node)).fetchone()):
+                raise ValueError("stale or unowned review plan")
+            values = (pr, node, owner, generation, data["key"], head, data["depth"], data["tier"])
+            old = db.execute("select * from review_plans where pr=?", (pr,)).fetchone()
+            if old:
+                if tuple(old) != values:
+                    raise ValueError("PR already has a different review plan")
+            elif (live.get("draft") is not True or db.execute(
+                    "select 1 from review_checks where pr=? union all select 1 from reviews where pr=? "
+                    "union all select 1 from heads where pr=? and ticket is not null", (pr, pr, pr)).fetchone()):
+                raise ValueError("choose review effort on a draft before the first reservation")
+            else:
+                db.execute("insert into review_plans values(?,?,?,?,?,?,?,?)", values)
+            return dict(state="planned", depth=data["depth"], tier=data["tier"])
         if data["op"] == "dispute":
             state = opinion.request(db, actor, pr, head, node, owner, generation, permits)
 

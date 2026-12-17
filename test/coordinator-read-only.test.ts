@@ -7,11 +7,7 @@ import { describe, expect, it } from "vitest";
 import {
   applyReadOnlyCoordinators,
   codexReadOnlyIn,
-  coordinatorChanges,
-  coordinatorReviveBlocker,
-  coordinatorStoppedAlert,
   PR_REVIEW_WORKSTREAM,
-  type CoordMemo,
 } from "../server/health.ts";
 import type { AgentView, WorkstreamView } from "../shared/types.ts";
 import { herdrView } from "./helpers.ts";
@@ -39,52 +35,6 @@ describe("codexReadOnlyIn", () => {
     expect(codexReadOnlyIn(`• The pane said "${WRITER_BANNER}" earlier.`)).toBeNull();
     const old = [WRITER_BANNER, ...Array.from({ length: 25 }, (_, i) => `line ${i}`)].join("\n");
     expect(codexReadOnlyIn(old)).toBeNull();
-  });
-});
-
-describe("applyReadOnlyCoordinators", () => {
-  it("shows the coordinator as stopped only while it stays in the recorded pane", () => {
-    const orch = coordinator();
-    const other = { ...herdrView("w8:p2", "claude"), id: "worker" };
-    const marked = applyReadOnlyCoordinators([orch, other], new Map([["coord", { pane: "w8:p1", reason: WRITER_BANNER }]]));
-    expect(marked.map((a) => a.status)).toEqual(["stopped", "idle"]);
-    const moved = applyReadOnlyCoordinators([orch], new Map([["coord", { pane: "w8:p9", reason: WRITER_BANNER }]]));
-    expect(moved[0]).toBe(orch);
-  });
-
-  it("makes coordinatorChanges send the stopped event after the settle time", () => {
-    const readOnly = new Map([["coord", { pane: "w8:p1", reason: WRITER_BANNER }]]);
-    let memo = coordinatorChanges(new Map<string, CoordMemo>(), [coordinator()], [ws], T0).memo;
-    memo = coordinatorChanges(memo, applyReadOnlyCoordinators([coordinator()], readOnly), [ws], T0 + 1000).memo;
-    const later = coordinatorChanges(memo, applyReadOnlyCoordinators([coordinator()], readOnly), [ws], T0 + 6000);
-    expect(later.events).toMatchObject([{ kind: "stopped", revive: true }]);
-  });
-});
-
-describe("coordinatorReviveBlocker", () => {
-  it("blocks a read-only pane and a Codex thread that another app has loaded", () => {
-    expect(coordinatorReviveBlocker("codex", WRITER_BANNER, null)).toContain(WRITER_BANNER);
-    expect(coordinatorReviveBlocker("codex", null, true)).toMatch(/Codex Desktop/);
-  });
-
-  it("keeps the revive when the thread is not loaded, the answer is unknown or the kind is not Codex", () => {
-    expect(coordinatorReviveBlocker("codex", null, false)).toBeNull();
-    expect(coordinatorReviveBlocker("codex", null, null)).toBeNull();
-    expect(coordinatorReviveBlocker("claude", null, true)).toBeNull();
-  });
-});
-
-describe("coordinatorStoppedAlert", () => {
-  it("tells Main of the review workstream to run the read-only status command", () => {
-    const text = coordinatorStoppedAlert(PR_REVIEW_WORKSTREAM, "w8:p1", "cannot be resumed");
-    expect(text).toContain("(Start coordinator)");
-    expect(text).toContain('/pr_review.py" status');
-  });
-
-  it("suggests Start coordinator for other workstreams without the review command", () => {
-    expect(coordinatorStoppedAlert("Other", "w1:p1", "cannot be resumed")).toBe(
-      "[Agent Manager] Other: the coordinator w1:p1 stopped and cannot be resumed. Tell the user to start it again on the workstream card (Start coordinator).",
-    );
   });
 });
 

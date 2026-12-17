@@ -3,7 +3,8 @@
 
 import { describe, expect, it, vi } from "vitest";
 import { Registry } from "../server/registry.ts";
-import { ideaAction, resolveAgentRef, setTask, type ActionContext } from "../server/actions.ts";
+import { ideaAction } from "./legacyActions.ts";
+import { resolveAgentRef, setTask, type ActionContext } from "../server/actions.ts";
 import { createDispatchRuntime } from "../server/dispatch.ts";
 import { healthReport, healthRefOf, workerChanges, type WorkerEvent, type WorkerMemo } from "../server/health.ts";
 import type { AgentView, Snapshot, WorkstreamView } from "../shared/types.ts";

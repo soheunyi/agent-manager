@@ -1,7 +1,7 @@
 // Regression tests for PR #86 round-4 review findings:
 // 1. Warm follow-up never reuses a model whose own quota pool is exhausted (or mismatches the scored fallback default).
 // 2. Short-only readings (five_hour without a long window) still apply the short-window throttle.
-// 3. Short-window throttle matches issue #85's exact equation clamp(min(pace(5h), r_5h / 0.35), 0.1, 1) and coordinator.md.
+// 3. Short-window throttle matches issue #85's exact equation clamp(min(pace(5h), r_5h / 0.35), 0.1, 1) and idea.md.
 
 import fs from "node:fs";
 import os from "node:os";
@@ -239,7 +239,7 @@ describe("Round 4 Finding 2: short-only readings still apply the short-window th
   });
 });
 
-describe("Round 4 Finding 3: short-window throttle matches issue #85 formula and coordinator.md", () => {
+describe("Round 4 Finding 3: short-window throttle matches issue #85 formula and idea.md", () => {
   it("scores weekly pace 1 with 34% left over 5h at 0.357 and selects a provider scoring 0.70", () => {
     const claudeThrottled = usage("claude", [
       win("seven_day", 50, 3.5 * DAY, 10080), // pace = 0.5 / 0.5 = 1.0
@@ -282,8 +282,8 @@ describe("Round 4 Finding 3: short-window throttle matches issue #85 formula and
     expect(evaluateUsage(clampedMin, NOW).shortFactor).toBeCloseTo(0.1, 6);
   });
 
-  it("documents the exact #85 throttle equation in coordinator.md", () => {
-    const guide = fs.readFileSync(path.resolve("plugin/skills/agent-manager/coordinator.md"), "utf8");
+  it("documents the exact #85 throttle equation in idea.md", () => {
+    const guide = fs.readFileSync(path.resolve("plugin/skills/agent-manager/idea.md"), "utf8");
     expect(guide).toContain("clamp(min(pace(5h), r_5h / 0.35), 0.1, 1)");
     expect(guide).not.toContain("smooth throttle");
   });

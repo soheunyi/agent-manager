@@ -6,12 +6,8 @@ import type { localIdeaService } from "./localIdeaService.ts";
 export function describeRouting(ws:WorkstreamView, s:Snapshot,
     service?:Pick<ReturnType<typeof localIdeaService>,"admit"|"owners">,
     draining=false): NonNullable<WorkstreamView["workerRouting"]> {
-  if (!service) {
-    const coord=s.agents.find(a=>a.id===ws.coordinatorId);
-    return {mode:"coordinator",state:coord?.herdr?.paneId && !coord.stopped && coord.status!=="stopped"
-      ? "active" : "stopped",eligibleIdeas:[]};
-  }
   const unavailable:NonNullable<WorkstreamView["workerRouting"]> = {mode:"server",state:"unavailable",eligibleIdeas:[]};
+  if (!service) return unavailable;
   if (draining) return {mode:"server",state:"draining",eligibleIdeas:[]};
   try {
     if (!service.admit(ws.id) || !["registry","herdr"].every(source=>s.health.some(h=>h.source===source && h.ok)))

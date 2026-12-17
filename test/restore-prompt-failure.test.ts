@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
-import { handleIdeaRequest, type ActionContext } from "../server/actions.ts";
+import { handleIdeaRequest } from "./legacyActions.ts";
+import { type ActionContext } from "../server/actions.ts";
 import { createDispatchRuntime, DispatchCoordinator, type DispatchRuntimeDeps, type DispatchSlot } from "../server/dispatch.ts";
 import { Registry } from "../server/registry.ts";
 import type { Snapshot } from "../shared/types.ts";

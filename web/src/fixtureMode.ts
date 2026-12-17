@@ -933,7 +933,7 @@ export class FixtureStore {
       this.emit();
       return { id, name: trimmed } as T;
     }
-    const wsMatch = pathname.match(/^\/api\/workstreams\/([^/]+)(?:\/(threads|coordinator|main-handoff)(?:\/([^/]+))?)?$/);
+    const wsMatch = pathname.match(/^\/api\/workstreams\/([^/]+)(?:\/(threads|main-handoff)(?:\/([^/]+))?)?$/);
     if (wsMatch) {
       const wsId = decodeURIComponent(wsMatch[1]!);
       const sub = wsMatch[2];
@@ -942,13 +942,13 @@ export class FixtureStore {
       if (!ws) throw new Error(`Fixture workstream not found: ${wsId}`);
 
       if (!sub && method === "PATCH") {
-        const patch = (body ?? {}) as { name?: string; mainAgentId?: string | null; coordinatorId?: string | null };
+        const patch = (body ?? {}) as { name?: string; mainAgentId?: string | null };
         if (patch.name !== undefined) ws.name = patch.name;
         if (patch.mainAgentId !== undefined) {
           ws.mainId = patch.mainAgentId;
           if (patch.mainAgentId && !ws.threadIds.includes(patch.mainAgentId)) ws.threadIds.push(patch.mainAgentId);
         }
-        if (patch.coordinatorId !== undefined) ws.coordinatorId = patch.coordinatorId;
+
         this.snapshot.generatedAt = Date.now();
         this.emit();
         return { ok: true } as T;
@@ -990,19 +990,6 @@ export class FixtureStore {
         this.snapshot.generatedAt = Date.now();
         this.emit();
         return { ok: true } as T;
-      }
-      if (sub === "coordinator" && sub2 === "rotate" && method === "POST") {
-        const reason = String((body as { reason?: unknown } | undefined)?.reason ?? "manual rotation");
-        return {
-          rotated: `[fixture] simulated coordinator rotation for ${ws.name} (${reason})`,
-          pane: "w1:p1",
-          reason,
-          handoffLines: 6,
-        } as T;
-      }
-      if (sub === "coordinator" && method === "POST") {
-        const kind = String((body as { kind?: unknown } | undefined)?.kind ?? "claude");
-        return { opened: `[fixture] simulated ${kind} coordinator for ${ws.name}` } as T;
       }
       if (sub === "main-handoff" && method === "GET") {
         const main = ws.mainId ? this.snapshot.agents.find((a) => a.id === ws.mainId) : null;
@@ -1059,19 +1046,6 @@ export class FixtureStore {
 
       if (sub === "findings" && method === "GET") {
         return structuredClone(this.findings[id] ?? []) as T;
-      }
-      if (sub === "send" && method === "POST") {
-        const msg: MessageView = {
-          id: 2000 + this.nextId++,
-          fromAgentId: null,
-          text: `[fixture] Sent idea ${id} to coordinator`,
-          sentAt: Date.now(),
-          via: "web",
-          outcome: "submitted",
-          error: null,
-          readAt: null,
-        };
-        return msg as T;
       }
       if (!idea) throw new Error(`Fixture idea not found: ${id}`);
 

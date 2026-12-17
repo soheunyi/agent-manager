@@ -2,7 +2,8 @@
 // Seen live on w8:pK, 2026-12-05. Harness copied from fresh-session-bind.test.ts.
 
 import { describe, expect, it } from "vitest";
-import { ideaAction, type ActionContext } from "../server/actions.ts";
+import { ideaAction } from "./legacyActions.ts";
+import { type ActionContext } from "../server/actions.ts";
 import {
   buildSlotsFromDispatched,
   createDispatchRuntime,

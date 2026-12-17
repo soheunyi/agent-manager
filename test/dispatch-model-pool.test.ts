@@ -1,7 +1,8 @@
 // Model-aware usage pool selection for Antigravity and kind+model honor in op:"dispatch".
 
 import { describe, expect, it } from "vitest";
-import { ideaAction, type ActionContext } from "../server/actions.ts";
+import { ideaAction } from "./legacyActions.ts";
+import { type ActionContext } from "../server/actions.ts";
 import {
   decideDispatch,
   type DispatchRequest,

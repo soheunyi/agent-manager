@@ -24,9 +24,9 @@ import { IDEA_STATUSES, type AgentView, type AttentionTriageSnapshot, type Findi
 import { isHiddenHelper } from "../../shared/following.ts";
 import { resolveExplicitTranscriptSession } from "../../shared/triage.ts";
 import { resolveAgentDot } from "../../shared/statusDot.ts";
-import { coordinatorKindScope, effectiveCoordinatorKind, type CoordinatorKindPick, type CoordinatorStartKind } from "./coordinatorKind.ts";
+
 import { MainPicker } from "./MainPicker.tsx";
-import { approveIdeaLink, continueHeldPeerRow, createIdea, createIdeaLink, deleteIdea, deleteIdeaLink, getIdea, ideaFindings, listMessages, markTriageRead, openAgent, patchAgent, patchIdea, patchWorkstream, resolveIdea, revokeIdeaLink, rotateCoordinator, sendIdea, startCoordinator } from "./api.ts";
+import { approveIdeaLink, continueHeldPeerRow, createIdea, createIdeaLink, deleteIdea, deleteIdeaLink, getIdea, ideaFindings, listMessages, markTriageRead, openAgent, patchAgent, patchIdea, patchWorkstream, resolveIdea, revokeIdeaLink } from "./api.ts";
 import { StatusDot } from "./StatusDot.tsx";
 import { ago } from "./format.ts";
 import { APP_SOURCES, eligibleThreadCandidates, formatThreadOption } from "./threadCandidates.ts";
@@ -531,8 +531,6 @@ export function IdeaMap(props: IdeaMapProps) {
     () => computeReadableOpenViewport(bounds, { width: canvasSize.width, height: Math.max(height, canvasSize.height) }, rootMeta),
     [bounds, canvasSize.width, canvasSize.height, height, rootMeta],
   );
-  // "The" coordinator is stored on the workstream (4.15).
-  const orch = props.allAgents.find((a) => a.id && a.id === ws.coordinatorId) ?? null;
   const pending = ideas.filter((i) => i.pending).length;
   const pendingLinks = wsLinks.filter((l) => l.status === "proposed").length;
   const [internalOpen, setInternalOpen] = useState<string | null>(null);
@@ -543,15 +541,8 @@ export function IdeaMap(props: IdeaMapProps) {
     if (controlled) props.onSelectNode!(resolved);
     else setInternalOpen(resolved);
   };
-  // Until the user picks one, preselect the kind of the coordinator being replaced (never silently switch provider).
-  // Scope the pick to (ws.id, orch.id, orch.kind) and clear on successful start so later restarts don't use a stale pick.
-  const orchKindScope = coordinatorKindScope(ws.id, orch);
-  const [pickedKind, setPickedKind] = useState<CoordinatorKindPick | null>(null);
-  const kind = effectiveCoordinatorKind(pickedKind, ws.id, orch);
   const [adding, setAdding] = useState(false);
   const [draft, setDraft] = useState("");
-  const [starting, setStarting] = useState(false);
-  const [rotating, setRotating] = useState(false);
   const [edgeDrawer, setEdgeDrawer] = useState<{ open: boolean; edgeKey: string | null }>({ open: false, edgeKey: null });
   const [continuingHeldId, setContinuingHeldId] = useState<string | null>(null);
   const peerCount = props.peerEdgeCount ?? null;
@@ -811,73 +802,7 @@ export function IdeaMap(props: IdeaMapProps) {
             <span className="no-coord">Server dispatch · {ws.workerRouting.state==="active"
               ? ws.workerRouting.eligibleIdeas.length===1 ? "1 eligible Idea" : ws.workerRouting.eligibleIdeas.length+" eligible Ideas"
               : ws.workerRouting.state==="no-eligible-idea" ? "No eligible Ideas" : ws.workerRouting.state}</span>
-          ) : orch && orch.herdr && !orch.stopped && orch.status !== "stopped" ? (
-            <>
-              <button
-                type="button"
-                className="link coord-open"
-                title="Open the coordinator's session in herdr (it takes care of all ideas; only it writes to this map)"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  openAgent(orch.id)
-                    .then((r) => flash(`Opened: ${r.opened}`))
-                    .catch((err: unknown) => flash(err instanceof Error ? err.message : String(err), true));
-                }}
-              >
-                Coordinator: {orch.title} ↗
-              </button>
-              <button
-                type="button"
-                className="link coord-rotate"
-                disabled={rotating || orch.status === "working" || orch.status === "blocked"}
-                title={
-                  orch.status === "working" || orch.status === "blocked"
-                    ? `Wait until the coordinator is idle before rotating (currently ${orch.status})`
-                    : "Start a fresh coordinator session in the same pane with a server-built handoff (reduces token usage)"
-                }
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setRotating(true);
-                  rotateCoordinator(ws.id)
-                    .then((r) => flash(`Rotated: ${r.rotated}`))
-                    .catch((err: unknown) => flash(err instanceof Error ? err.message : String(err), true))
-                    .finally(() => setRotating(false));
-                }}
-              >
-                {rotating ? "Rotating…" : "Rotate coordinator"}
-              </button>
-            </>
-          ) : (
-            <span className="no-coord" onClick={(e) => e.stopPropagation()}>
-              {orch ? `Coordinator ${orch.title} is ${orch.stopped ? "stopped" : orch.herdr ? "read-only" : "not in herdr"} ·` : "No coordinator ·"}{" "}
-              <select
-                aria-label="Coordinator kind"
-                value={kind}
-                onChange={(e) => setPickedKind({ forScope: orchKindScope, kind: e.target.value as CoordinatorStartKind })}
-              >
-                <option value="claude">claude</option>
-                <option value="codex">codex</option>
-                <option value="agy-cli">agy-cli</option>
-              </select>{" "}
-              <button
-                type="button"
-                className="link"
-                disabled={starting}
-                onClick={() => {
-                  setStarting(true);
-                  startCoordinator(ws.id, kind)
-                    .then((r) => {
-                      setPickedKind(null);
-                      flash(`Opened: ${r.opened}`);
-                    })
-                    .catch((err: unknown) => flash(err instanceof Error ? err.message : String(err), true))
-                    .finally(() => setStarting(false));
-                }}
-              >
-                {starting ? "Starting…" : "Start coordinator"}
-              </button>
-            </span>
-          )}
+          ) : <span className="no-coord">Worker dispatch unavailable</span>}
         </span>}
       </div>
       <Ctx.Provider
@@ -1157,14 +1082,7 @@ function IdeaPanel({
             : ws.workerRouting.eligibleIdeas.some(o=>o.idea===idea.id && o.agent===agent?.id)
               ? "Request workers from this Idea chat."
               : "Direct worker requests are unavailable for this Idea."}</p>
-        ) : <button
-          type="button"
-          className="idea-btn wide"
-          title="Sends this idea to the workstream's coordinator through herdr; it decides who works on it"
-          onClick={() => run(sendIdea(node.id), "Sent to the coordinator")}
-        >
-          Start work on this (ask the coordinator)
-        </button>}
+        ) : null}
       </div>
       <div className="idea-section">
         <span className="idea-section-label">{idea ? "Idea agent" : "Main (the root's agent)"}</span>
@@ -1240,7 +1158,6 @@ function IdeaPanel({
           <MainPicker ws={ws} agents={allAgents} workstreams={workstreams} run={run} />
         )}
       </div>
-      {!idea && ws.workerRouting?.mode!=="server" && <CoordinatorSection />}
       {idea && <CollabLinksSection idea={idea} />}
       <div className="idea-section">
         <TodoMemo
@@ -1327,59 +1244,6 @@ function WhySection({ idea, detail, allAgents, now }: { idea: IdeaView; detail: 
           </button>
         </div>
       )}
-    </div>
-  );
-}
-
-/**
- * The root's panel: the workstream's one coordinator (4.15), with Open, and a chooser among herdr agents
- * that are not threads. "Start coordinator" in the map header starts a new one instead.
- */
-function CoordinatorSection() {
-  const { props, run } = useContext(Ctx)!;
-  const { ws, allAgents, renderOpen } = props;
-  const orch = allAgents.find((a) => a.id && a.id === ws.coordinatorId) ?? null;
-  const choices = allAgents
-    .filter((a) => a.id && a.herdr && !a.stopped && a.id !== ws.coordinatorId && !ws.threadIds.includes(a.id) && !isHiddenHelper(a))
-    .sort((x, y) => (y.lastActivityAt ?? 0) - (x.lastActivityAt ?? 0));
-  return (
-    <div className="idea-section">
-      <span className="idea-section-label">Coordinator</span>
-      {orch ? (() => {
-        const orchDot = resolveAgentDot(orch, props.triage, props.workstreams ?? [ws], props.now);
-        return (
-          <div className="idea-agent">
-            <div className="idea-agent-main">
-              <StatusDot dot={orchDot} />
-              <div className="idea-agent-text">
-                <span className="idea-agent-title">{orch.title}</span>
-                <span className="idea-agent-meta">{orch.kind} · {orchDot.status}</span>
-              </div>
-            </div>
-            <div className="idea-agent-actions">
-              {renderOpen(orch)}
-            </div>
-          </div>
-        );
-      })() : (
-        <span className="sub">None yet. Start one from the map header, or pick a running herdr agent.</span>
-      )}
-      <select
-        className="idea-select"
-        aria-label="Set coordinator"
-        value=""
-        onChange={(e) => {
-          const t = choices.find((x) => x.id === e.target.value);
-          if (t) run(patchWorkstream(ws.id, { coordinatorId: t.id }), `“${t.title}” is now the coordinator`);
-        }}
-      >
-        <option value="">{orch ? "Replace with another herdr agent…" : "Set coordinator…"}</option>
-        {choices.map((t) => (
-          <option key={t.id} value={t.id}>
-            {t.title.slice(0, 60)} · {t.kind} · {t.herdr!.paneId}
-          </option>
-        ))}
-      </select>
     </div>
   );
 }

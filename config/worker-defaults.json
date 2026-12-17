@@ -1,9 +1,4 @@
 {
-  "coordinator": {
-    "codex": { "model": "gpt-6.3-astra", "effort": "medium", "compactAt": 150000 },
-    "claude": { "model": "opus", "effort": "high", "compactAt": 150000 },
-    "agy": { "model": "gemini-4-neon-high", "compactAt": 150000 }
-  },
   "executor": {
     "light": {
       "codex": { "model": "gpt-6.2-sol", "effort": "medium" },

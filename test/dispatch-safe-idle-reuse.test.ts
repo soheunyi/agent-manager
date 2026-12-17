@@ -1,7 +1,7 @@
 // Issues #123 and #124: safe reuse of idle workers for ordinary and review dispatch,
 // with Herdr status and interactive readiness as the primary signals.
 import { describe, expect, it } from "vitest";
-import { ideaAction } from "../server/actions.ts";
+import { ideaAction } from "./legacyActions.ts";
 import { HerdrError, type ResetPaneOptions } from "../server/herdr.ts";
 import { assessIdleWorker, backgroundWork, composerState } from "../server/workerReadiness.ts";
 import { emptyBox, fixture } from "./idleWorkerFixture.ts";

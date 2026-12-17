@@ -52,7 +52,7 @@ describe("formatHookContextHeader", () => {
         isMain: true,
         coordinator: { pane: "w6:pE" },
       }),
-    ).toBe('[Agent Manager] Context: workstream="Transport with Lineage Topics" place=main coord=w6:pE (already known; skip whoami)');
+    ).toBe('[Agent Manager] Context: workstream="Transport with Lineage Topics" place=main dispatch=unavailable (already known; skip whoami)');
 
     expect(
       formatHookContextHeader({
@@ -62,10 +62,10 @@ describe("formatHookContextHeader", () => {
         isMain: false,
         coordinator: { pane: "w8:p1" },
       }),
-    ).toBe('[Agent Manager] Context: workstream="Agent Manager" idea="Usage reduction" (f3c5271e) place=idea coord=w8:p1 (already known; skip whoami)');
+    ).toBe('[Agent Manager] Context: workstream="Agent Manager" idea="Usage reduction" (f3c5271e) place=idea dispatch=unavailable (already known; skip whoami)');
   });
 
-  it("shows coord=none when no coordinator is running and returns empty for unlinked or worker agents", () => {
+  it("shows dispatch=unavailable when no coordinator is running and returns empty for unlinked or worker agents", () => {
     expect(
       formatHookContextHeader({
         agent: { id: "a1", place: "main" },
@@ -73,7 +73,7 @@ describe("formatHookContextHeader", () => {
         isMain: true,
         coordinator: null,
       }),
-    ).toContain("coord=none");
+    ).toContain("dispatch=unavailable");
 
     expect(formatHookContextHeader({ agent: { id: "a3", place: "unlinked" }, workstream: null, isMain: false })).toBe("");
     expect(
@@ -98,13 +98,13 @@ describe("HookContextTracker", () => {
     };
 
     const h1 = tracker.nextHeader("a1", initial);
-    expect(h1).toContain("coord=w8:p1");
+    expect(h1).toContain("dispatch=unavailable");
     expect(tracker.nextHeader("a1", initial)).toBe("");
 
-    // Coordinator moved to a new pane -> re-emits once, then quiet again.
-    const moved = { ...initial, coordinator: { pane: "w8:p9" } };
+    // Idea name changed -> re-emits once, then quiet again.
+    const moved = { ...initial, idea: {id:"i1",name:"Renamed"} };
     const h2 = tracker.nextHeader("a1", moved);
-    expect(h2).toContain("coord=w8:p9");
+    expect(h2).toContain("Renamed");
     expect(tracker.nextHeader("a1", moved)).toBe("");
 
     // Losing a binding invalidates earlier context once. Re-linking emits the current context again.

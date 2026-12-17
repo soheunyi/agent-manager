@@ -105,9 +105,9 @@ it("switches Main over HTTP with a stopped coordinator, preserving the Idea and 
     registry.setAgentIdea(agent,idea,"user");
     const sql=registry.getDatabase();
     sql.prepare("UPDATE agents SET ended_at=42 WHERE id=?").run(coordinator);
-    const op=trialOperator(m=>m.coordinator===coordinator);
-    const staged=op.stage({workstream,coordinator,session:"original",pane:"p"},0,42);
-    op.activate(staged,[{workstream,agent,idea,threadId:"owner"}],42);
+    const op=trialOperator(m=>m.workstream===workstream);
+    const staged=op.stage({workstream},0);
+    op.activate(staged,[{workstream,agent,idea,threadId:"owner"}]);
     const pins=()=>sql.prepare("SELECT * FROM idea_owner_pins").all();
     const before=pins();
     expect(before).toHaveLength(1);

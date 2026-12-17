@@ -84,7 +84,7 @@ describe("buildMainHandoff", () => {
     expect(res.turnCount).toBe(2);
     expect(res.handoff).toContain("# Main Handoff: Agent Manager");
     expect(res.handoff).toContain("Previous Main: Main chat (claude-app)");
-    expect(res.handoff).toContain("Coordinator: orch-agent-manager (w8:p1) [idle]");
+    expect(res.handoff).not.toContain("Coordinator: orch-agent-manager (w8:p1) [idle]");
     expect(res.handoff).toContain("Auto rotate coordinator");
     expect(res.handoff).not.toContain("Old dropped idea");
     expect(res.handoff).toContain("- [ ] Open PR for session rotation");
