@@ -295,3 +295,38 @@ it("alerts only the member Main when a queued attempt loses its owner",async()=>
   expect(h.registry.inbox(a.stream.mainId)).toEqual([]);
   await run.close();
 });
+
+import {retireLocalSeats} from "../server/registryWriter.ts";
+it("pre-upgrade two enrolled workstreams recover twice without either seat",async()=>{
+  const {op,mode,member,a,b,db,start}=setup();
+  const expanded=op.extend(mode,member,[b.owner]);
+  db.prepare("UPDATE agents SET ended_at=124 WHERE id=?").run(a.target.coordinator);
+  const pins=()=>db.prepare("SELECT * FROM idea_owner_pins ORDER BY generation").all();
+  const prior=pins();
+  const auth=new DatabaseSync(join(process.env.HOME!,".config/agent-manager/writer/authority.db"));
+  auth.exec(`DROP TABLE local_dispatch_members; DROP TABLE local_dispatch_mode;CREATE TABLE local_dispatch_mode(
+  id INTEGER PRIMARY KEY CHECK(id=1), instance TEXT NOT NULL, workstream TEXT NOT NULL,
+  generation INTEGER NOT NULL, coordinator TEXT NOT NULL, session TEXT NOT NULL, pane TEXT NOT NULL,
+  registry TEXT NOT NULL, phase TEXT NOT NULL CHECK(phase IN ('staged','active','draining'))
+) STRICT;CREATE TABLE local_dispatch_members(
+  workstream TEXT NOT NULL, project TEXT NOT NULL, coordinator TEXT,
+  session TEXT, pane TEXT, ended INTEGER
+) STRICT`);
+  auth.prepare("INSERT INTO local_dispatch_mode VALUES(1,?,?,?,?,?,?,?,?)").run(mode.instance,a.target.workstream,mode.generation,a.target.coordinator,a.target.session,a.target.pane,mode.registry,"active");
+  auth.prepare("INSERT INTO local_dispatch_members VALUES(?,?,?,?,?,?)").run(member.workstream,member.project,member.coordinator,member.session,member.pane,member.ended);
+  auth.close();
+  expect(await retireLocalSeats()).toContain("-retire-");
+  expect(pins()).toEqual(prior);
+  expect(inspectStoppedMode().mode).toEqual(expanded);
+  expect(db.prepare("select count(*) n from workstreams where coordinator_id is not null").get()?.n).toBe(0);
+  for(let i=0;i<2;i++){
+    const run=start();
+    try {
+      run.poll();
+      for(const w of [a,b]) {
+        expect(run.service.admit(w.stream.id)).toBe(true);
+        expect(run.service.owners.byThread(w.owner.threadId)).toMatchObject(w.owner);
+      }
+    } finally {await run.close();}
+  }
+});

@@ -1045,7 +1045,7 @@ def review_brief(tickets, followups=(), scopes=None, split_warnings=None):
     )
     blocks = [shared]
     for pr, sha, base, ticket, depth in tickets:
-        checks = ("Verify documentation, configuration or comment changes and run relevant focused checks."
+        checks = ("Check changed behavior and likely regressions. Run focused checks appropriate to the diff."
                   if depth == "light" else "Run npm run typecheck, npm run build and targeted vitest for changed areas.")
         scope = stated_scope(scopes.get(pr))
         scope_line = (

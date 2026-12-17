@@ -232,10 +232,11 @@ it("retries incomplete Claude evidence within the original challenge and consume
   try{
     const local=new LocalAdmission(store,{permits:()=>true,verify:async()=>null});
     const issue=vi.fn(),reply=vi.fn(async()=>true);
-    const service=new IdeaRequests({lookup:()=>owner,store,local,schedule:()=>{},issue,reply});
+    const review=vi.fn(async()=>({state:"planned"}));
+    const service=new IdeaRequests({lookup:()=>owner,store,local,schedule:()=>{},issue,reply,review});
     const {call,reply:result}=await proof();
-    for(const op of ["dispatch","status","cancel"]){
-      const input=JSON.stringify({op,key:"task",...op==="dispatch"?{label:"one",brief:"test"}:{}});
+    for(const op of ["dispatch","status","cancel","review-plan"]){
+      const input=JSON.stringify({op,key:"task",...op==="dispatch"?{label:"one",brief:"test"}:op==="review-plan"?{pr:1,head:"a".repeat(40),depth:"light",tier:"heavy"}:{}});
       const req=await service.receive("test","Bearer test",{thread:threadId,raw:input});
       if(req.status!==202) throw Error("challenge denied");
       const start=Date.now();
@@ -256,9 +257,10 @@ it("retries incomplete Claude evidence within the original challenge and consume
       await vi.advanceTimersByTimeAsync(1000);
       await req.settled;
       expect(reply).toHaveBeenLastCalledWith(expect.objectContaining({claudeId:sid}),expect.objectContaining({
-        state:op==="cancel"?"abandoned":"queued"}),expect.any(Function));
+        state:op==="review-plan"?"planned":op==="cancel"?"abandoned":"queued"}),expect.any(Function));
     }
-    expect(reply).toHaveBeenCalledTimes(3);
+    expect(reply).toHaveBeenCalledTimes(4);
+    expect(review).toHaveBeenCalledOnce();
     expect(issue).not.toHaveBeenCalled();
   }finally{store.close();}
 });

@@ -63,7 +63,7 @@ elif "/comments?" in args[-1]:
 elif "--method" in args and "POST" in args:
     result=dict(user={"login":"soheunyi"},html_url="fixture",**json.load(sys.stdin))
 elif any("/compare/" in a for a in args):
-    result=[]
+    result=[dict(filename="server/main.ts",status="modified",additions=1,deletions=1,patch="-a\\n+b")] if (home/"code").exists() else []
 else:
     raise ValueError(args)
 print(json.dumps(result))
@@ -125,4 +125,35 @@ it("pins the owning Idea's review effort across commits without reusing a ticket
   }
   expect(host.dispatch).toHaveBeenCalledTimes(2);
   expect(host.dispatch.mock.calls[0]![0].label).not.toEqual(host.dispatch.mock.calls[1]![0].label);
+});
+
+it.each([true,false])("checks light code review and rejects a late plan after reservation (planned %s)",async planned=>{
+  const {host,runtime}=fixture();
+  writeFileSync(join(home,"clean"),"");
+  writeFileSync(join(home,"code"),"");
+  const plan={...command,op:"review-plan",key:"light",depth:"light",tier:"light"};
+  const send=()=>runtime.command(plan,()=>true,host);
+  if(planned){
+    pulls([{...pull,draft:true}]);
+    expect(await send()).toMatchObject({state:"planned"});
+  }
+  pulls([pull]);
+  await runtime.reconcile();
+  const job=host.dispatch.mock.calls[0]![0];
+  if(planned){
+    expect(job.tier).toBe("light");
+    expect(job.brief).toContain("Review depth light. Check changed behavior");
+  }
+  pulls([{...pull,draft:true}]);
+  if(!planned){
+    expect(job.brief).toContain("Review depth full");
+    await expect(send()).rejects.toThrow();
+    python("with r.ledger() as db: db.execute(\"update heads set state='ready',body='No findings'\")");
+    pulls([pull]);
+    await runtime.reconcile("worker");
+    expect(python("with r.ledger() as db: print(db.execute('select count(*) from reviews').fetchone()[0])")).toBe("1");
+    pulls([{...pull,draft:true}]);
+    await expect(send()).rejects.toThrow();
+  }
+  expect(host.dispatch).toHaveBeenCalledOnce();
 });
