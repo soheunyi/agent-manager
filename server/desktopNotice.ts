@@ -27,9 +27,14 @@ function inboxNotice(messageId: number): string {
 }
 
 export async function queueCodexNotice(threadId: string, messageId: number): Promise<void> {
+  await queueWithReceipt(threadId,messageId);
+}
+
+export async function queueWithReceipt(threadId:string,messageId:number) {
   const receipt = run("codex", ["queue", "--thread", threadId, "--message", inboxNotice(messageId)], { timeout: 8000 })
     .then(({ stdout }) => wakeReceipt(threadId, stdout));
   await codexWakes.track(messageId, receipt);
+  return receipt;
 }
 
 interface ClaudePeer {

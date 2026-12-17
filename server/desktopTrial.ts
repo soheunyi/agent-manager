@@ -12,6 +12,11 @@ import { primaryIdeaThread } from "./localIdeaProfile.ts";
 import type { IdeaBinding } from "./ideaCaller.ts";
 
 export function activeDesktopTurn(thread: string, partial?:()=>void): string | null {
+  const result=recentDesktopTurn(thread,partial);
+  return typeof result==="object" && result ? result.id : null;
+}
+
+export function desktopTurnPath(thread:string) {
   if (!primaryIdeaThread(thread)) return null;
   try {
     const home=join(homedir(),".codex");
@@ -21,8 +26,15 @@ export function activeDesktopTurn(thread: string, partial?:()=>void): string | n
       db.exec("PRAGMA trusted_schema=OFF");
       path=db.prepare("SELECT rollout_path FROM threads WHERE id=?").get(thread)?.rollout_path;
     } finally { db.close(); }
-    if (typeof path!=="string" || !path.startsWith(join(home,"sessions")+sep) ||
-        realpathSync(path)!==path || !basename(path).endsWith("-"+thread+".jsonl")) return null;
+    return typeof path==="string" && path.startsWith(join(home,"sessions")+sep) &&
+        basename(path).endsWith("-"+thread+".jsonl") ? path : null;
+  } catch { return null; }
+}
+
+export function recentDesktopTurn(thread:string, partial?:()=>void) {
+  const path=desktopTurnPath(thread);
+  try {
+    if (!path || realpathSync(path)!==path) return null;
     const fd=openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW);
     try {
       const st=fstatSync(fd);
@@ -41,8 +53,9 @@ export function activeDesktopTurn(thread: string, partial?:()=>void): string | n
           const event=JSON.parse(line);
           if(event.type!=="event_msg") continue;
           const {type,turn_id}=event.payload;
-          if(type==="turn_aborted" || type==="task_complete") return null;
-          if(type==="task_started") return typeof turn_id==="string" && turn_id ? turn_id : null;
+          if(type==="turn_aborted") return null;
+          if(type==="task_complete") return "complete" as const;
+          if(type==="task_started") return typeof turn_id==="string" && turn_id ? {id:turn_id as string} : null;
         }
         if (len===st.size) break;
       }

@@ -2,6 +2,7 @@
 // Delivery reuses herdr (agent.prompt), one attempt, no other route. The tree changes only on an
 // explicit, delivered handoff; a failed delivery is logged and the old parent stays.
 
+import { ideaWake } from "./ideaWake.ts";
 import type { AgentView, HandoffRequest, IdeaView, ProviderUsage, SendRequest, TaskRequest, WorkstreamView } from "../shared/types.ts";
 import { dropSuperseded, nearestWorkstream, coordinatorOf, workstreamMembers } from "../shared/following.ts";
 import { placeIndex } from "../shared/places.ts";
@@ -253,6 +254,10 @@ export async function sendMessage(ctx: ActionContext, body: Partial<SendRequest>
   const text = typeof body.text === "string" ? body.text.trim() : "";
   if (!text || text.length > MAX_MESSAGE) throw new RegistryError(400, `text must be 1 to ${MAX_MESSAGE} characters`);
   const message = await deliver(ctx, from, to, text);
+  if(message.outcome==="queued" && to.source==="codex-app" && to.app){
+    const queue=ideaWake(ctx,from.id,to.id,to.app.id);
+    if(queue)return wakeAfterQueue({...ctx,queueCodexNotice:queue},to,message);
+  }
   return wakeAfterQueue(ctx, to, message);
 }
 
