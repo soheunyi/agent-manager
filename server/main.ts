@@ -93,6 +93,7 @@ import { handleIdeaLinkRoute, type IdeaLinkRouteContext } from "./ideaLinkRoutes
 import { formatInboxPickup } from "./peerMailbox.ts";
 import { handlePeerMailboxRoute, type PeerMailboxRouteContext } from "./peerMailboxRoutes.ts";
 import { handleTodoRoute, type TodoRouteContext } from "./todoRoutes.ts";
+import { TokenUsage } from "./tokenUsage.ts";
 import { WorkerMetrics, workerMetricsRoute } from "./workerMetrics.ts";
 import { TranscriptIndexer } from "./transcriptIndexer.ts";
 import { handleTranscriptRoute, type TranscriptRouteContext } from "./transcriptRoutes.ts";
@@ -159,12 +160,28 @@ try {
   );
 }
 const workerMetrics = new WorkerMetrics();
+// An unavailable metrics file must never block dispatch or transcript indexing.
+let tokenUsage: TokenUsage | undefined;
+function track(run: (tracker: TokenUsage) => void) {
+  try { if (tokenUsage) run(tokenUsage); }
+  catch {
+    console.error("Token usage recording stopped until restart");
+    try { tokenUsage?.close(); } catch { /* best effort */ }
+    tokenUsage = undefined;
+  }
+}
+if (process.env.AM_TOKEN_USAGE !== "0" && process.env.AM_REGISTRY !== ":memory:") {
+  try { tokenUsage = new TokenUsage((process.env.AM_REGISTRY ?? REGISTRY_FILE) + ".usage.db"); }
+  catch { console.error("Token usage recording unavailable"); }
+}
+process.once("exit", () => tokenUsage?.close());
 const workerAuth = new WorkerAuthEvidence();
 const readVerifiedUsage = createVerifiedUsageReader();
 const transcriptIndexer = new TranscriptIndexer(registry.transcripts, {
   onRuntimeRecord: (provider, id, record, now) => {
     workerAuth.observe(provider, id, record, now);
     workerMetrics.record(provider, id, record, now);
+    track(t => t.record(provider, id, record, now));
   },
   codexDir: process.env.AM_CODEX_SESSIONS_DIR || undefined,
   claudeDir: process.env.AM_CLAUDE_PROJECTS_DIR || undefined,
@@ -238,6 +255,7 @@ const dispatchRuntime = createDispatchRuntime({
   onAssignment: (a, ws, idea, now) => {
     lifecycle.assigned(a.id);
     workerMetrics.assigned(a, ws, idea, now);
+    track(t => t.assigned(a, ws, now, snapshot.agents, idea));
   },
   registry,
   executorDefaults: { ...roleDefaults.executor, heavyMinHeadroom: roleDefaults.heavyMinHeadroom },
@@ -271,6 +289,7 @@ const dispatchRuntime = createDispatchRuntime({
 
 async function refresh(): Promise<void> {
   const poll = workerMetrics.beginPoll();
+  const usagePoll = tokenUsage?.beginPoll();
   const now = Date.now();
   // Workstream threads are read even past the age limit; this is a short list of IDs per source.
   let keep = new Map<string, Set<string>>();
@@ -431,6 +450,7 @@ async function refresh(): Promise<void> {
   // A concurrent snapshot read must see the route even during pane inspection.
   for (const ws of workstreams) ws.workerRouting = workerRouting(ws,next);
   snapshot = next;
+  track(t => t.refresh(next, usagePoll));
   try {
     workerMetrics.refresh(next, poll);
   } catch {

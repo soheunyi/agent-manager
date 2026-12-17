@@ -17,7 +17,7 @@ interface Sample {
 }
 
 /** The latest request sample in the observed session. Never sum cumulative or replayed events. */
-function sample(provider: TranscriptProvider, id: string, record: Record<string, unknown>): Sample | null {
+export function requestSample(provider: TranscriptProvider, id: string, record: Record<string, unknown>): Sample | null {
   if (typeof record.timestamp !== "string" || record.isSidechain || record.isMeta || record.isApiErrorMessage) return null;
   const at = Date.parse(record.timestamp);
   if (!count(at)) return null;
@@ -196,7 +196,7 @@ export class WorkerMetrics {
     if (!this.sessions.size) return;
     const r = this.sessions.get(provider + ":" + id)?.observation;
     if (!r || r.firstWorkingAt === null || now < r.lastSeen) return;
-    const usage = sample(provider, id, record);
+    const usage = requestSample(provider, id, record);
     if (!usage || usage.at < r.firstWorkingAt || usage.at > now || now - r.lastSeen > MAX_GAP_MS) return;
     if (!r.sessionSample || usage.at > r.sessionSample.at) r.sessionSample = usage;
   }

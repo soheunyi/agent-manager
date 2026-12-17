@@ -94,6 +94,7 @@ Main routes work to an eligible Idea chat. That chat sends a verified request to
 - **Idea map**: the workstream in the center, ideas around it. Click an idea for its panel: description, findings, agents, **Open**, "Add a sub-idea". Done and dropped ideas are hidden; **Show done** brings them back.
 - **All sessions**: every agent, grouped by workstream, with its place, task and status. "Not linked" lists agents in no workstream. Click a herdr agent to see its live output and send it a prompt.
 - **Timeline**: when each agent worked, needed input or was idle, over the last 1 h to 7 days.
+- **Token history** — [Compare two periods](docs/token-usage.md) by workstream, provider and role with `node scripts/token-usage.ts`.
 - **Usage**: how much each provider's plan has left. The server prefers providers with more left.
 - **Open** on any row brings that agent to the front: herdr focuses its pane, and desktop chats open in their app. On a stopped herdr agent, Open resumes its session.
 
