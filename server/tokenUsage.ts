@@ -33,7 +33,7 @@ function measurement(provider: TranscriptProvider, id: string, record: Record<st
     // Claude may put each content block of one response on a separate line.
     key = hash(provider,m.id);
   }
-  return { at,key,cacheRead,write,input:inputIncludingCache-cacheRead-write,output };
+  return { at,key,provider,cacheRead,write,input:inputIncludingCache-cacheRead-write,output };
 }
 
 function identity(a: AgentView) {
@@ -43,11 +43,23 @@ function identity(a: AgentView) {
   return resolveExplicitTranscriptSession(a).sessionId;
 }
 
-type Binding = { ws: string; role: string; since: number };
+type Binding = { ws: string; role: string; since: number; until?: number };
+type Pending = { ws: string; idea?: string; pane: string; provider: string; since: number };
+type Sample = NonNullable<ReturnType<typeof measurement>>;
+const GAP = 30_000;
+
+function consistent(a: AgentView, id: string) {
+  return !a.sessionUnknown && (!a.session || (a.session.product === a.kind && id === a.kind + ":" + a.session.id));
+}
 
 export class TokenUsage {
   private db: DatabaseSync;
   private bindings = new Map<string, Binding>();
+  private pending = new Map<string,Pending>();
+  private early: { id: string; sample: Sample }[] = [];
+  private order = 0;
+  private applied = 0;
+  private latest = 0;
   private lastPoll = 0;
   private lastCleanup = 0;
   private seen = new Set<string>();
@@ -74,26 +86,69 @@ export class TokenUsage {
     } catch (e) { db.close(); throw e; }
   }
 
-  // A short worker can finish before the first post-dispatch snapshot.
-  assigned(agent: AgentView, ws: string, now: number, agents: AgentView[]) {
+  beginPoll() { return ++this.order; }
+
+  assigned(agent: AgentView, ws: string, now: number, agents: AgentView[], idea?: string) {
+    if (now < this.latest || agent.source !== "herdr" || !agent.herdr?.paneId || agent.stopped ||
+        !agent.id || !["codex","claude"].includes(agent.kind)) return;
+    this.applied = ++this.order;
+    this.latest = now;
+    this.pending.delete(agent.id);
     const id = identity(agent);
-    if (!id || agent.source !== "herdr" || agent.sessionUnknown || !agent.id ||
+    if (!id && !agent.session && !agent.herdr.agentSession) {
+      this.pending.set(agent.id,{ws,idea,pane:agent.herdr.paneId,provider:agent.kind,since:now});
+      return;
+    }
+    if (!id || !consistent(agent,id) ||
         agents.some(other => other.key !== agent.key && identity(other) === id)) return;
     this.bindings.set(id,{ws,role:"worker",since:now});
   }
 
-  refresh(s: Snapshot) {
+  refresh(s: Snapshot, order = this.beginPoll()) {
     const now = s.generatedAt;
+    if (order <= this.applied || now < this.latest) return;
+    this.applied = order;
+    this.latest = now;
     const bucket = Math.floor(now/60_000);
     if (bucket !== Math.floor(this.lastPoll/60_000)) this.seen.clear();
     const previous = this.bindings;
     this.bindings = new Map();
-    if (!s.health.some(h=>h.source==="registry" && h.ok)) return;
+    if (!s.health.some(h=>h.source==="registry" && h.ok)) {
+      this.pending.clear();
+      this.early = [];
+      return;
+    }
     const places = placeIndex(s.agents,s.workstreams ?? [],s.ideas ?? []);
     const claims = new Map<string,number>();
     for (const a of s.agents) {
       const id = identity(a);
       if (id) claims.set(id,(claims.get(id) ?? 0)+1);
+    }
+    // A first request can precede session discovery. Only join it after
+    // corroborating the same assignment, including an exit between polls.
+    for (const [agent,p] of [...this.pending]) {
+      const a = s.agents.find(v=>v.id===agent);
+      this.pending.delete(agent);
+      if (!a || a.source!=="herdr" || a.kind!==p.provider || now-p.since>GAP ||
+          (a.stopped?.paneId ?? a.herdr?.paneId)!==p.pane ||
+          (p.idea && a.ideaId!==p.idea) || s.health.some(h=>h.source==="herdr" && !h.ok)) continue;
+      const place = places.of(a);
+      if (place.kind!=="worker" || place.ws.id!==p.ws) continue;
+      const raw = a.stopped?.agentSession ?? a.herdr?.agentSession;
+      const id = a.stopped && raw ? a.kind+":"+raw : identity(a);
+      if (!id && !a.stopped && !a.session && !raw) {
+        this.pending.set(agent,p);
+        continue;
+      }
+      const until = a.stopped?.stoppedAt;
+      if (!id || !consistent(a,id) || (claims.get(id) ?? 0)!==(a.stopped ? 0 : 1) ||
+          (until!==undefined && (until<p.since || until>now)) ||
+          s.agents.some(v=>v!==a && (v.stopped?.agentSession===raw && !!raw ||
+            (!a.stopped && v.herdr?.paneId===p.pane)))) continue;
+      this.bindings.set(id,{ws:p.ws,role:"worker",since:p.since,until});
+    }
+    for (const [id,b] of previous) {
+      if (b.until!==undefined && now-b.until<=GAP && !claims.has(id)) this.bindings.set(id,b);
     }
     for (const a of s.agents) {
       if (a.stopped || a.status === "stopped" || a.key.startsWith("machine:")) continue;
@@ -110,11 +165,17 @@ export class TokenUsage {
       }
       const id = identity(a);
       if (!id || claims.get(id) !== 1 || a.sessionUnknown || !id.startsWith(provider + ":")) continue;
-      if (a.source === "herdr" && a.session && id !== provider + ":" + a.session.id) continue;
+      if (a.source === "herdr" && !consistent(a,id)) continue;
+      if (this.bindings.has(id)) continue;
       const old = previous.get(id);
-      const same = old?.ws === ws && old.role === role && now-this.lastPoll <= 30_000;
+      const same = old?.ws === ws && old.role === role && old.until === undefined && now-this.lastPoll <= GAP;
       this.bindings.set(id,{ws,role,since:same ? old.since : now});
     }
+    this.early = this.early.filter(({id,sample})=>{
+      const owner = this.bindings.get(id);
+      if (owner) this.save(owner,sample);
+      return !owner && this.pending.size>0 && now-sample.at<=GAP;
+    });
     this.lastPoll = now;
     if (now - this.lastCleanup >= DAY) {
       this.db.prepare("DELETE FROM requests WHERE at < ?").run(now-90*DAY);
@@ -124,11 +185,19 @@ export class TokenUsage {
   }
 
   record(provider: TranscriptProvider,id: string,record: Record<string,unknown>,now: number) {
-    const owner = this.bindings.get(provider + ":" + id);
-    if (!owner || now-this.lastPoll > 30_000) return;
+    if (now < this.lastPoll || now-this.lastPoll > GAP) return;
+    const key = provider + ":" + id;
+    const owner = this.bindings.get(key);
+    if (!owner && !this.pending.size) return;
     const m = measurement(provider,id,record);
-    if (!m || m.at < owner.since || m.at > now) return;
-    this.insert.run(m.key,m.at,owner.ws,provider,owner.role,m.input,m.cacheRead,m.write,m.output);
+    if (!m || m.at > now) return;
+    if (owner) this.save(owner,m);
+    else if (now-m.at<=GAP && this.early.length<256) this.early.push({id:key,sample:m});
+  }
+
+  private save(owner: Binding, m: Sample) {
+    if (m.at < owner.since || (owner.until!==undefined && m.at>owner.until)) return;
+    this.insert.run(m.key,m.at,owner.ws,m.provider,owner.role,m.input,m.cacheRead,m.write,m.output);
   }
 
   close() { this.db.close(); }

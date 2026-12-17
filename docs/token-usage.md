@@ -11,7 +11,7 @@ Add `--until 2026-12-17T15:15:00Z` to fix the end of the second window. The star
 
 ## Reading the report
 
-Each row groups one workstream, provider and role. Main, linked Idea chats, other workstream threads and workers are separate. A worker includes review work. The role comes from the local assignment or most recent snapshot. Changing a role does not relabel previous requests.
+Each row groups one workstream, provider and role. Main, linked Idea chats, other workstream threads and workers are separate. Workers include reviewers. For a new worker awaiting a session ID, the recorder holds up to 256 early samples in memory for up to 30 seconds of polling. It counts them only after matching the assigned worker, pane and session. Samples beyond that limit can be missed. The role comes from the local assignment or most recent snapshot. Changing a role does not relabel previous requests.
 
 - `requests` counts distinct recorded usage samples. Codex uses the last request and deduplicates by session and cumulative counters. Claude uses the first valid usage block per assistant message ID.
 - `input` excludes cache reads and Claude cache writes. `cache_read`, `cache_write` and `output` are separate. Codex does not break out cache writes here. `excluding_cache_reads` includes ordinary input, Claude cache writes and output.

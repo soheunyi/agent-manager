@@ -255,7 +255,7 @@ const dispatchRuntime = createDispatchRuntime({
   onAssignment: (a, ws, idea, now) => {
     lifecycle.assigned(a.id);
     workerMetrics.assigned(a, ws, idea, now);
-    track(t => t.assigned(a, ws, now, snapshot.agents));
+    track(t => t.assigned(a, ws, now, snapshot.agents, idea));
   },
   registry,
   executorDefaults: { ...roleDefaults.executor, heavyMinHeadroom: roleDefaults.heavyMinHeadroom },
@@ -289,6 +289,7 @@ const dispatchRuntime = createDispatchRuntime({
 
 async function refresh(): Promise<void> {
   const poll = workerMetrics.beginPoll();
+  const usagePoll = tokenUsage?.beginPoll();
   const now = Date.now();
   // Workstream threads are read even past the age limit; this is a short list of IDs per source.
   let keep = new Map<string, Set<string>>();
@@ -453,7 +454,7 @@ async function refresh(): Promise<void> {
   // A concurrent snapshot read must see the route even during pane inspection.
   for (const ws of workstreams) ws.workerRouting = workerRouting(ws,next);
   snapshot = next;
-  track(t => t.refresh(next));
+  track(t => t.refresh(next, usagePoll));
   try {
     workerMetrics.refresh(next, poll);
   } catch {

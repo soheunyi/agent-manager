@@ -109,3 +109,51 @@ it("captures a short worker before the next poll, including a resolved Codex ide
   tracker.record("codex","resolved",codex(now+2),now+2);
   expect(report().find(r=>r.provider==="codex" && r.role==="worker")).toMatchObject({requests:1,output:3});
 });
+
+it.each([false,true])("buffers only early usage proven by the assigned agent and pane, stopped=%s",stopped=>{
+  setup();
+  const a={...herdrView("new","claude"),id:"fresh",sessionUnknown:true};
+  tracker.assigned(a,"ws",now+1,[a],"ws");
+  const emit=(at:number,id:string)=>{
+    const r=response(at);
+    r.sessionId="fresh-session";
+    r.message.id=id;
+    tracker.record("claude",r.sessionId,r,now+10);
+  };
+  emit(now,"old");
+  emit(now+2,"first");
+  tracker.refresh({...snapshot(now+10),agents:[{...a,ideaId:"ws"}]});
+  const s=snapshot(now+11);
+  s.agents.push({...herdrView("new","claude","fresh-session"),id:a.id,ideaId:"ws",
+    session:{product:"claude",id:"fresh-session"},
+    ...(stopped ? {herdr:undefined,stopped:{paneId:"new",agentSession:"fresh-session",stoppedAt:now+6}}:{})});
+  tracker.refresh(s);
+  const late=response(now+4);
+  late.sessionId="fresh-session";
+  tracker.record("claude",late.sessionId,late,now+12);
+  late.message.id="after";
+  late.timestamp=new Date(now+9).toISOString();
+  tracker.record("claude",late.sessionId,late,now+12);
+  expect(report().find(r=>r.provider==="claude")?.requests).toBe(stopped?2:3);
+});
+it("fences old polls across assignment, equal timestamps and reversed clocks",()=>{
+  setup();
+  const early=tracker.beginPoll();
+  const stale={...snapshot(now+2),agents:[]};
+  tracker.assigned({...herdrView("fresh","codex","new"),id:"fresh"},"ws",now+2,[]);
+  tracker.refresh(stale,early);
+  tracker.record("codex","new",codex(now+3),now+3);
+  expect(report().find(r=>r.provider==="codex" && r.role==="worker")?.requests).toBe(1);
+  const older=tracker.beginPoll();
+  tracker.refresh(snapshot(now+5));
+  tracker.refresh({...stale,generatedAt:now+5},older);
+  tracker.refresh(stale);
+  tracker.record("codex","secret-id",codex(now+6),now+6);
+  expect(report().find(r=>r.role==="main")?.requests).toBe(1);
+});
+it("refuses conflicting native identities at assignment",()=>{
+  setup();
+  tracker.assigned({...herdrView("fresh","codex","raw"),id:"fresh",session:{product:"codex",id:"other"}},"ws",now,[]);
+  tracker.record("codex","raw",codex(),now+2);
+  expect(report().every(r=>r.requests===null)).toBe(true);
+});
