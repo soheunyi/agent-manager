@@ -325,7 +325,7 @@ describe("opt-in snapshotDelta=1 SSE stream and freshness exactness", () => {
   it("cuts steady-state bytes by >80% vs triageDelta=1 and legacy streams while keeping page state identical and legacy clients untouched", async () => {
     const legacy = await connect("/api/events");
     const triageOnly = await connect(`/api/events?${TRIAGE_DELTA_PARAM}=1`);
-    const patchClient = await connect(`/api/events?${SNAPSHOT_DELTA_PARAM}=1`);
+    const patchClient = await connect(`/api/events?${TRIAGE_DELTA_PARAM}=1&${SNAPSHOT_DELTA_PARAM}=1`);
     await waitForClients(3);
 
     const legacyInit = await legacy.next();

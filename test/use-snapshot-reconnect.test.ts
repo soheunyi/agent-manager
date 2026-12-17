@@ -331,7 +331,7 @@ describe("useSnapshot EventSource reconnect on null wire frame", () => {
 
     expect(FakeEventSource.instances).toHaveLength(1);
     const es1 = FakeEventSource.instances[0]!;
-    expect(es1.url).toBe("/api/events?token=tok-1&triageDelta=1");
+    expect(es1.url).toBe("/api/events?token=tok-1&triageDelta=1&snapshotDelta=1");
     expect(mounted.current.conn).toBe("connecting");
 
     // First full frame establishes baseline revision "r1".
@@ -356,7 +356,7 @@ describe("useSnapshot EventSource reconnect on null wire frame", () => {
     expect(FakeEventSource.instances).toHaveLength(2);
 
     const es2 = FakeEventSource.instances[1]!;
-    expect(es2.url).toBe("/api/events?token=tok-1&triageDelta=1");
+    expect(es2.url).toBe("/api/events?token=tok-1&triageDelta=1&snapshotDelta=1");
     expect(es2.closed).toBe(false);
     // Previous valid snapshot stays displayed until the replacement full frame arrives.
     expect(mounted.current.snapshot?.triage?.revision).toBe("r1");
