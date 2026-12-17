@@ -1,8 +1,10 @@
 # Agent Manager
 
-Agent Manager is a local web page for running a team of coding agents on your Mac. You talk with one or two chats in your usual apps (Claude, Codex, Antigravity). Enrolled Idea chats request workers from the local server, and the page shows every agent, its task and its state, grouped by line of work.
+Agent Manager is a local server and web page for running a team of coding agents on your Mac. You talk with chats in your usual apps (Claude, Codex, Antigravity): one Main chat per line of work, and one chat per idea. Main sends each request to the Idea chat that owns it. That chat asks the server for workers, and the server runs them in herdr panes, delivers their results back to it, and reviews and merges its pull requests. The page shows every agent, its task and its state, grouped by line of work.
 
-![Agent Manager walkthrough showing a user linking two workshop ideas to chats and a coordinator routing work to three workers](docs/demo/agent-manager-loop.gif)
+**See how it fits together:** [interactive architecture page](https://soheunyi.github.io/agent-manager/architecture.html) (diagram with one button per data flow) and its [text summary](docs/ARCHITECTURE.md).
+
+![Agent Manager walkthrough, recorded before the coordinator was retired, showing a user linking two workshop ideas to chats and a coordinator routing work to three workers](docs/demo/agent-manager-loop.gif)
 
 > AI agents: read [AGENT_README.md](AGENT_README.md) instead of this file.
 
