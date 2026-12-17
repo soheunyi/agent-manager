@@ -33,7 +33,7 @@ function measurement(provider: TranscriptProvider, id: string, record: Record<st
     // Claude may put each content block of one response on a separate line.
     key = hash(provider,m.id);
   }
-  return { at,key,provider,cacheRead,write,input:inputIncludingCache-cacheRead-write,output };
+  return { at,key,provider,session:hash(provider+':'+id),cacheRead,write,input:inputIncludingCache-cacheRead-write,output };
 }
 
 function identity(a: AgentView) {
@@ -43,7 +43,10 @@ function identity(a: AgentView) {
   return resolveExplicitTranscriptSession(a).sessionId;
 }
 
-type Binding = { ws: string; role: string; since: number; until?: number };
+type Binding = {
+  ws: string; role: string; since: number; until?: number;
+  agent: string; pane?: string; runStart: number; active: boolean;
+};
 type Pending = { ws: string; idea?: string; pane: string; provider: string; since: number };
 type Sample = NonNullable<ReturnType<typeof measurement>>;
 const GAP = 30_000;
@@ -73,7 +76,11 @@ export class TokenUsage {
         PRAGMA synchronous=NORMAL;
         CREATE TABLE IF NOT EXISTS requests(
           key TEXT PRIMARY KEY, at INTEGER, ws TEXT, provider TEXT, role TEXT,
-          input INTEGER, cache_read INTEGER, cache_write INTEGER, output INTEGER
+          input INTEGER, cache_read INTEGER, cache_write INTEGER, output INTEGER, session TEXT
+        ) STRICT;
+        CREATE TABLE IF NOT EXISTS worker_stops(
+          session TEXT, started INTEGER, at INTEGER, ws TEXT, provider TEXT, interrupted INTEGER,
+          PRIMARY KEY(session,started)
         ) STRICT;
         CREATE INDEX IF NOT EXISTS request_time ON requests(at);
         CREATE TABLE IF NOT EXISTS observations(
@@ -81,9 +88,17 @@ export class TokenUsage {
           PRIMARY KEY(bucket,ws,provider,role)
         ) STRICT;
       `);
-      this.insert = db.prepare("INSERT OR IGNORE INTO requests VALUES(?,?,?,?,?,?,?,?,?)");
+      this.insert = db.prepare("INSERT OR IGNORE INTO requests VALUES(?,?,?,?,?,?,?,?,?,?)");
       this.observe = db.prepare("INSERT OR IGNORE INTO observations VALUES(?,?,?,?,?)");
     } catch (e) { db.close(); throw e; }
+  }
+
+  private stop(id: string, b: Binding, at: number) {
+    // Store the boundary even if no request has been indexed yet. A warm
+    // session can span several assignments, only the last one was stopped.
+    this.db.prepare("INSERT OR IGNORE INTO worker_stops VALUES(?,?,?,?,?,?)")
+      .run(hash(id),b.runStart,at,b.ws,id.split(":")[0]!,Number(b.active));
+    this.bindings.set(id,{...b,until:at});
   }
 
   beginPoll() { return ++this.order; }
@@ -101,7 +116,11 @@ export class TokenUsage {
     }
     if (!id || !consistent(agent,id) ||
         agents.some(other => other.key !== agent.key && identity(other) === id)) return;
-    this.bindings.set(id,{ws,role:"worker",since:now});
+    const prior = this.bindings.get(id);
+    const reuse = prior?.ws===ws && prior.role==="worker" && prior.until===undefined &&
+      prior.agent===agent.id && prior.pane===agent.herdr.paneId && now-this.lastPoll<=GAP;
+    this.bindings.set(id,{ws,role:"worker",since:reuse ? prior.since : now,
+      agent:agent.id,pane:agent.herdr.paneId,runStart:now,active:true});
   }
 
   refresh(s: Snapshot, order = this.beginPoll()) {
@@ -120,7 +139,12 @@ export class TokenUsage {
     }
     const places = placeIndex(s.agents,s.workstreams ?? [],s.ideas ?? []);
     const claims = new Map<string,number>();
+    const exits = new Map<string,AgentView|null>();
     for (const a of s.agents) {
+      if (a.source==="herdr" && a.stopped?.agentSession && !a.key.startsWith("machine:")) {
+        const key = a.kind+":"+a.stopped.agentSession;
+        exits.set(key,exits.has(key) ? null : a);
+      }
       const id = identity(a);
       if (id) claims.set(id,(claims.get(id) ?? 0)+1);
     }
@@ -145,10 +169,23 @@ export class TokenUsage {
           (until!==undefined && (until<p.since || until>now)) ||
           s.agents.some(v=>v!==a && (v.stopped?.agentSession===raw && !!raw ||
             (!a.stopped && v.herdr?.paneId===p.pane)))) continue;
-      this.bindings.set(id,{ws:p.ws,role:"worker",since:p.since,until});
+      const b = {ws:p.ws,role:"worker",since:p.since,agent,pane:p.pane,runStart:p.since,
+        active:a.status!=="done"};
+      if (until!==undefined) this.stop(id,b,until);
+      else this.bindings.set(id,b);
     }
     for (const [id,b] of previous) {
-      if (b.until!==undefined && now-b.until<=GAP && !claims.has(id)) this.bindings.set(id,b);
+      if (claims.has(id) || this.bindings.has(id)) continue;
+      if (b.until!==undefined) {
+        if (now-b.until<=GAP) this.bindings.set(id,b);
+        continue;
+      }
+      const a = exits.get(id);
+      if (b.role!=="worker" || !b.pane || !a?.stopped || a.id!==b.agent ||
+          a.stopped.paneId!==b.pane || !consistent(a,id) || now-this.lastPoll>GAP ||
+          s.health.some(h=>h.source==="herdr" && !h.ok)) continue;
+      const at = a.stopped.stoppedAt;
+      if (count(at) && at>=b.runStart && at<=now && now-at<=GAP) this.stop(id,b,at);
     }
     for (const a of s.agents) {
       if (a.stopped || a.status === "stopped" || a.key.startsWith("machine:")) continue;
@@ -169,7 +206,11 @@ export class TokenUsage {
       if (this.bindings.has(id)) continue;
       const old = previous.get(id);
       const same = old?.ws === ws && old.role === role && old.until === undefined && now-this.lastPoll <= GAP;
-      this.bindings.set(id,{ws,role,since:same ? old.since : now});
+      const pane = a.herdr?.paneId;
+      const continuous = same && old.agent===a.id && old.pane===pane;
+      const active = a.status==="working" || a.status==="blocked";
+      this.bindings.set(id,{ws,role,since:continuous ? old.since : now,agent:a.id,pane,active,
+        runStart:continuous ? old.runStart : now});
     }
     this.early = this.early.filter(({id,sample})=>{
       const owner = this.bindings.get(id);
@@ -178,6 +219,7 @@ export class TokenUsage {
     });
     this.lastPoll = now;
     if (now - this.lastCleanup >= DAY) {
+      this.db.prepare("DELETE FROM worker_stops WHERE at < ?").run(now-90*DAY);
       this.db.prepare("DELETE FROM requests WHERE at < ?").run(now-90*DAY);
       this.db.prepare("DELETE FROM observations WHERE bucket < ?").run(bucket-90*1440);
       this.lastCleanup = now;
@@ -191,13 +233,13 @@ export class TokenUsage {
     if (!owner && !this.pending.size) return;
     const m = measurement(provider,id,record);
     if (!m || m.at > now) return;
-    if (owner) this.save(owner,m);
-    else if (now-m.at<=GAP && this.early.length<256) this.early.push({id:key,sample:m});
+    if (owner && (owner.until===undefined || now-owner.until<=GAP)) this.save(owner,m);
+    else if (!owner && now-m.at<=GAP && this.early.length<256) this.early.push({id:key,sample:m});
   }
 
   private save(owner: Binding, m: Sample) {
     if (m.at < owner.since || (owner.until!==undefined && m.at>owner.until)) return;
-    this.insert.run(m.key,m.at,owner.ws,m.provider,owner.role,m.input,m.cacheRead,m.write,m.output);
+    this.insert.run(m.key,m.at,owner.ws,m.provider,owner.role,m.input,m.cacheRead,m.write,m.output,m.session);
   }
 
   close() { this.db.close(); }
@@ -208,15 +250,17 @@ export function usageReport(db: DatabaseSync, from: number, until: number) {
   if (!count(from) || !count(until) || until<=from) throw Error("Invalid usage interval");
   return db.prepare(`
     WITH source AS (
-      SELECT ws,provider,role,1 AS samples,0 AS polls,input,cache_read,cache_write,output
+      SELECT ws,provider,role,1 AS samples,0 AS polls,0 AS interrupted,input,cache_read,cache_write,output
         FROM requests WHERE at>=? AND at<?
       UNION ALL
-      SELECT ws,provider,role,0,1,NULL,NULL,NULL,NULL FROM observations WHERE at>=? AND at<?
+      SELECT ws,provider,role,0,1,0,NULL,NULL,NULL,NULL FROM observations WHERE at>=? AND at<?
+      UNION ALL
+      SELECT ws,provider,'worker',0,0,interrupted,NULL,NULL,NULL,NULL FROM worker_stops WHERE at>=? AND at<?
     )
-    SELECT ws,provider,role,sum(polls) AS observed_minutes, nullif(sum(samples),0) AS requests,
+    SELECT ws,provider,role,sum(interrupted) AS interrupted_runs,sum(polls) AS observed_minutes, nullif(sum(samples),0) AS requests,
            sum(input) AS input, sum(cache_read) AS cache_read,
            CASE WHEN provider='claude' THEN sum(cache_write) END AS cache_write,
            sum(output) AS output, sum(input+cache_write+output) AS excluding_cache_reads
     FROM source GROUP BY ws,provider,role ORDER BY ws,provider,role
-  `).all(from,until,from,until);
+  `).all(from,until,from,until,from,until);
 }

@@ -157,3 +157,60 @@ it("refuses conflicting native identities at assignment",()=>{
   tracker.record("codex","raw",codex(),now+2);
   expect(report().every(r=>r.requests===null)).toBe(true);
 });
+
+it.each(["assigned","poll","pending"])("keeps delayed samples through a verified exit (%s)",source=>{
+  setup();
+  const live={...herdrView("p2","codex","fast"),id:"fast-worker",ideaId:"ws"};
+  if (source==="assigned") tracker.assigned(live,"ws",now+1,[live],"ws");
+  else {
+    if (source==="pending") tracker.assigned({...live,herdr:{...live.herdr!,agentSession:null},sessionUnknown:true},"ws",now+1,[],"ws");
+    tracker.refresh({...snapshot(now+3),agents:[live]});
+  }
+  const stopped={...live,herdr:undefined,stopped:{paneId:"p2",agentSession:"fast",stoppedAt:now+6}};
+  tracker.refresh({...snapshot(now+10),agents:[stopped]});
+  tracker.refresh({...snapshot(now+20),agents:[]});
+  const emit=(at:number,read:number)=>tracker.record("codex","fast",codex(now+at,100+at),now+read);
+  emit(0,4000);
+  emit(4,4000);
+  emit(6,4000);
+  emit(7,4000);
+  emit(5,30_007);
+  expect(report().find(r=>r.provider==="codex" && r.role==="worker")?.requests).toBe(2);
+});
+
+it("preserves earlier usage on warm reuse but starts a new interval across workstreams",()=>{
+  setup();
+  tracker.assigned(claude,"ws",now+10,[claude]);
+  tracker.record("claude","cli-session",response(now+2),now+15);
+  tracker.assigned(claude,"other",now+20,[claude]);
+  const stale=response(now+17);
+  stale.message.id="stale";
+  tracker.record("claude","cli-session",stale,now+25);
+  expect(report().filter(r=>r.provider==="claude")).toMatchObject([{ws:"ws",requests:1}]);
+});
+
+it.each(["agent","pane","timestamp","collision"])("rejects unverified exits (%s)",reason=>{
+  setup();
+  const stopped={...claude,herdr:undefined,id:reason==="agent"?"different":claude.id,
+    stopped:{paneId:reason==="pane"?"other":"p",agentSession:"cli-session",stoppedAt:now+(reason==="timestamp"?11:5)}};
+  tracker.refresh({...snapshot(now+10),agents:reason==="collision"?[stopped,{...stopped,id:"second"}]:[stopped]});
+  tracker.record("claude","cli-session",response(),now+12);
+  expect(report().find(r=>r.provider==="claude")?.requests).toBeNull();
+});
+
+it.each(["working","done"] as const)("marks a verified stop after %s even without a sample",status=>{
+  setup();
+  tracker.refresh({...snapshot(now+1),agents:[{...claude,status}]});
+  const stopped={...claude,herdr:undefined,stopped:{paneId:"p",agentSession:"cli-session",stoppedAt:now+5}};
+  tracker.refresh({...snapshot(now+6),agents:[stopped]});
+  tracker.refresh({...snapshot(now+7),agents:[stopped]});
+  expect(report().find(r=>r.provider==="claude")).toMatchObject({
+    interrupted_runs:status==="working"?1:0, requests:null,
+  });
+  tracker.record("claude","cli-session",response(now+3),now+8);
+  const db=new DatabaseSync(file,{readOnly:true});
+  try {
+    expect(db.prepare("SELECT interrupted FROM worker_stops s JOIN requests r ON s.session=r.session AND r.at BETWEEN s.started AND s.at").all())
+      .toMatchObject([{interrupted:status==="working"?1:0}]);
+  } finally { db.close(); }
+});
