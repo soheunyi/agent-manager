@@ -8,7 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pr_review as policy
-from pr_integration import integrate
+from pr_integration import MainMoved, integrate
 from pr_runtime import request
 
 REPO = policy.REPO
@@ -51,6 +51,13 @@ def live_candidate(db, actor, n, sha):
             and all(live[side]["repo"]["full_name"]==REPO for side in ("base","head"))
             and live["head"]["sha"]==sha and policy.merge_candidate(db,live,n), "PR not mergeable")
     return node, base
+
+
+def main_tip():
+    # The merge API merges onto the current main, never onto the PR's base.sha.
+    sha = policy.api(f"repos/{REPO}/git/ref/heads/main")["object"]["sha"]
+    require(policy.SHA.fullmatch(sha), "invalid main tip")
+    return sha
 
 
 def evidence(db, actor, n, sha):
@@ -108,20 +115,25 @@ def eligible(db,actor,n,sha):
         if tell(actor,pin,n,sha,text):
             db.execute("UPDATE server_merges SET state='waiting' WHERE pr=?",(n,))
         return
-    if row["state"]=="failed" and row["base"]==base:
+    # Integration tests the merge onto this tip; send() merges only while main is still here.
+    # A failure is remembered per tested tip, not per the PR's lagging base.sha.
+    tip=main_tip()
+    if row["state"]=="failed" and row["base"]==tip:
         return
-    db.execute("UPDATE server_merges SET state='checking',base=?,detail=NULL WHERE pr=?",(base,n))
-    return node,base,pin,protection,row["nonce"]
+    db.execute("UPDATE server_merges SET state='checking',base=?,detail=NULL WHERE pr=?",(tip,n))
+    return node,tip,pin,protection,base,row["nonce"]
 
 
 def send(db, actor, n, sha, ticket, tree):
-    node,base,pin,protection,nonce=ticket
+    node,tip,pin,protection,base,nonce=ticket
     row=record(db,n)
-    require(row and row["nonce"]==nonce and row["state"]=="checking" and row["base"]==base
+    require(row and row["nonce"]==nonce and row["state"]=="checking" and row["base"]==tip
             and row["head"]==sha and row["owner"]==pin and (not protection or
             json.loads(row["decision"])["decision"]=="approved"),"stale claim")
     require(evidence(db,actor,n,sha)==(node,base,protection),"review or comparison changed")
     require(live_candidate(db,actor,n,sha)==(node,base) and owner(actor,node)==pin,"candidate changed")
+    if main_tip()!=tip:
+        raise MainMoved("main moved after integration")
     # Autocommit the intent while holding the same lock as pause and review.
     # A lost reply or process death must never issue a second PUT.
     db.execute("UPDATE server_merges SET state='sending',tree=? WHERE pr=?",(tree,n))
@@ -130,7 +142,7 @@ def send(db, actor, n, sha, ticket, tree):
                          "--input","-",body=json.dumps(dict(sha=sha,merge_method="merge"))))
         require(result.get("merged") is True and policy.SHA.fullmatch(result["sha"]),"no merge receipt")
         commit=policy.api(f"repos/{REPO}/git/commits/{result['sha']}")
-        require([p["sha"] for p in commit["parents"]]==[base,sha] and commit["tree"]["sha"]==tree,
+        require([p["sha"] for p in commit["parents"]]==[tip,sha] and commit["tree"]["sha"]==tree,
                 "unexpected merge parents or tree")
     except Exception:
         db.execute("UPDATE server_merges SET state='unknown' WHERE pr=?",(n,))
@@ -161,6 +173,10 @@ def run(actor):
                     continue
                 try:
                     tree=integrate(n,ticket[1],sha)
+                except MainMoved:
+                    # Another merge landed first. Test again on the new main next pass.
+                    print(f"Merge deferred #{n}: main moved",file=sys.stderr)
+                    continue
                 except Exception as err:
                     with policy.ledger() as db:
                         policy._require_writer(db,actor)

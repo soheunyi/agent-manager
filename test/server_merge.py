@@ -64,6 +64,8 @@ class Merges(unittest.TestCase):
         self.fail(op)
 
     def api(self,path,pages=False):
+        if path.endswith("/git/ref/heads/main"):
+            return {"object":{"sha":BASE}}
         if "/git/commits/" in path:
             return {"parents":[{"sha":BASE},{"sha":HEAD}],"tree":{"sha":TREE}}
         return self.h.api(path,pages)

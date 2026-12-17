@@ -94,23 +94,44 @@ def checks(root, repo):
     isolated(root,repo,smoke,["node","server/main.ts"],root/"start.log",smoke=True)
 
 
+class MainMoved(ValueError):
+    """main is no longer the tip that was read. Retry on a later pass; not a failure."""
+
+
+def candidate(repo, remote, number, base, head):
+    # Build the merge locally on the current tip of main. GitHub's prepared
+    # refs/pull/N/merge and the PR's base.sha can lag main by several merges,
+    # and the merge API always merges onto the current main.
+    def git(*args):
+        return subprocess.check_output(["git","-c","core.hooksPath=/dev/null","-c","user.name=agent-manager",
+                                        "-c","user.email=agent-manager@localhost","-c","commit.gpgsign=false",*args],
+                                       cwd=repo, text=True, timeout=120, stdin=subprocess.DEVNULL).strip()
+
+    git("init","-q")
+    git("fetch","-q","--no-tags",remote,"+refs/heads/main:refs/remotes/c/main",
+        f"+refs/pull/{number}/head:refs/remotes/c/head")
+    if git("rev-parse","refs/remotes/c/main") != base:
+        raise MainMoved("main moved")
+    if git("rev-parse","refs/remotes/c/head") != head:
+        raise ValueError("head changed")
+    git("checkout","-q","--detach",base)
+    try:
+        git("merge","-q","--no-ff","--no-edit",head)
+    except subprocess.CalledProcessError:
+        raise ValueError("merge conflict") from None
+    if git("show","-s","--format=%P","HEAD").split() != [base,head]:
+        raise ValueError("integration parents changed")
+    tree = git("rev-parse","HEAD^{tree}")
+    if not review.SHA.fullmatch(tree):
+        raise ValueError("invalid integration tree")
+    return tree
+
+
 def integrate(number, base, head):
     with tempfile.TemporaryDirectory(prefix="m",dir="/private/tmp") as name:
         root = Path(name)
         repo = root/"repo"
         repo.mkdir()
-
-        def git(*args):
-            return subprocess.check_output(["git","-c","core.hooksPath=/dev/null",*args],
-                                           cwd=repo, text=True, timeout=120, stdin=subprocess.DEVNULL).strip()
-
-        git("init","-q")
-        git("fetch","--no-tags","--depth=2",f"git@github.com:{review.REPO}.git",f"refs/pull/{number}/merge")
-        if git("show","-s","--format=%P","FETCH_HEAD").split() != [base,head]:
-            raise ValueError("integration parents changed")
-        tree = git("rev-parse","FETCH_HEAD^{tree}")
-        if not review.SHA.fullmatch(tree):
-            raise ValueError("invalid integration tree")
-        git("checkout","-q","--detach","FETCH_HEAD")
+        tree = candidate(repo,f"git@github.com:{review.REPO}.git",number,base,head)
         checks(root,repo)
         return tree
