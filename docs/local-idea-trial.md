@@ -54,7 +54,9 @@ When map requests are enabled, enrolled Codex, Claude and Antigravity Desktop Id
 
 ## Optional background Codex workers
 
-Only for an approved active local trial, the operator can set `AM_CODEX_SECOND_WORKERS=1` at service startup. This setting alone cannot activate a trial. Other values keep Codex workers disabled and explicit Codex dispatch returns HTTP 409. Leave it unset during ordinary startup. Never change the server’s own `CODEX_HOME`.
+Only for an approved active local trial, the operator can set `AM_CODEX_SECOND_WORKERS=1` at service startup. This setting alone cannot activate a trial. Other values keep Codex workers disabled and explicit Codex dispatch returns HTTP 409. Never change the server’s own `CODEX_HOME`.
+
+`scripts/restart-server.sh` types its start command into an iTerm tab, so the caller's environment does not reach the server. To keep the setting across restarts, put the single line `AM_CODEX_SECOND_WORKERS=1` in `~/.config/agent-manager/server.env`. The script adds it to the start command and prints `codex workers: on`. `AM_CODEX_SECOND_WORKERS=0` or `=1` in the caller's environment overrides the file for one restart. Remove the line, or set it to `0`, to turn Codex workers off. The file accepts no other settings.
 
 With the option enabled, fresh background jobs can use Codex through automatic selection or `"kind":"codex"` under the existing usage and capacity rules. The server checks the available quotas in the primary and second local homes, prepares an empty session and verifies the account before sending work. Requests cannot select accounts. The server may defer work or select a different eligible provider. Review jobs, desktop conversations and Hub routing are excluded.
 
