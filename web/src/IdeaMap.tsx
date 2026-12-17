@@ -25,7 +25,8 @@ import { isHiddenHelper } from "../../shared/following.ts";
 import { resolveExplicitTranscriptSession } from "../../shared/triage.ts";
 import { resolveAgentDot } from "../../shared/statusDot.ts";
 import { coordinatorKindScope, effectiveCoordinatorKind, type CoordinatorKindPick, type CoordinatorStartKind } from "./coordinatorKind.ts";
-import { addWorkstreamThread, approveIdeaLink, continueHeldPeerRow, createIdea, createIdeaLink, deleteIdea, deleteIdeaLink, getIdea, ideaFindings, listMessages, markTriageRead, openAgent, patchAgent, patchIdea, patchWorkstream, resolveIdea, revokeIdeaLink, rotateCoordinator, sendIdea, startCoordinator } from "./api.ts";
+import { MainPicker } from "./MainPicker.tsx";
+import { approveIdeaLink, continueHeldPeerRow, createIdea, createIdeaLink, deleteIdea, deleteIdeaLink, getIdea, ideaFindings, listMessages, markTriageRead, openAgent, patchAgent, patchIdea, patchWorkstream, resolveIdea, revokeIdeaLink, rotateCoordinator, sendIdea, startCoordinator } from "./api.ts";
 import { StatusDot } from "./StatusDot.tsx";
 import { ago } from "./format.ts";
 import { APP_SOURCES, eligibleThreadCandidates, formatThreadOption } from "./threadCandidates.ts";
@@ -1010,7 +1011,7 @@ function IdeaPanel({
   const { allAgents, now, renderOpen, workstreams, ws } = props;
   const idea = node.idea;
   const agent = ideaAgent(node, ws, allAgents);
-  const threads = eligibleThreadCandidates(idea?.id ?? null, agent?.id ?? null, ws, allAgents, workstreams);
+  const threads = idea ? eligibleThreadCandidates(idea.id, agent?.id ?? null, ws, allAgents, workstreams) : [];
   const [findings, setFindings] = useState<FindingView[] | null>(null);
   const [detail, setDetail] = useState<IdeaDetail | null>(null);
   useEffect(() => {
@@ -1236,23 +1237,7 @@ function IdeaPanel({
             ))}
           </select>
         ) : (
-          <select
-            className="idea-select"
-            aria-label="Change Main"
-            value=""
-            onChange={(e) => {
-              const t = threads.find((x) => x.id === e.target.value);
-              // Main is the root's thread: it joins the workstream (if needed) and becomes Main. Workers keep their parent.
-              if (t) run(addWorkstreamThread(ws.id, t.id).then(() => patchWorkstream(ws.id, { mainAgentId: t.id })), `Main is now “${t.title}”`);
-            }}
-          >
-            <option value="">{agent ? "Change Main to another thread…" : "Set Main…"}</option>
-            {threads.map((t) => (
-              <option key={t.id} value={t.id}>
-                {formatThreadOption(t)}
-              </option>
-            ))}
-          </select>
+          <MainPicker ws={ws} agents={allAgents} workstreams={workstreams} run={run} />
         )}
       </div>
       {!idea && ws.workerRouting?.mode!=="server" && <CoordinatorSection />}

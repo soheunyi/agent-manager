@@ -78,7 +78,9 @@ export async function mainException(ctx: ActionContext, scope: Scope, item: Exce
       if (prior) {
         const row = registry.message(Number(prior.message));
         db.exec("COMMIT");
-        return prior.recipient === recipient && row?.to_agent_id === recipient
+        // Recorded means persisted once, not read. A Main switch affects
+        // future items only. Never replay or transfer the prior inbox.
+        return row && row.to_agent_id === prior.recipient
           ? { status: "recorded", id: row.id } as const : { status: "held" } as const;
       }
       const row = registry.logMessage({ from_agent_id: null, to_agent_id: recipient, via: "am",
