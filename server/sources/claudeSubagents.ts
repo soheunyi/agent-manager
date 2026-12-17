@@ -96,6 +96,12 @@ async function findSessionDir(sessionId: string, cwd: string | undefined, projec
 }
 
 const dirCache = new Map<string, string | null>();
+const MAX_META_CACHE_ENTRIES = 2000;
+const metaCache = new Map<string, { sig: string; meta: SubagentMeta }>();
+
+function statSig(st: import("node:fs").Stats): string {
+  return `${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`;
+}
 
 export async function readClaudeSubagents(
   parents: AgentView[],
@@ -129,10 +135,28 @@ export async function readClaudeSubagents(
       const m = name.match(/^agent-(.+)\.meta\.json$/);
       if (!m) continue;
       const agentId = m[1]!;
+      const metaPath = path.join(subDir, name);
       try {
-        const meta = JSON.parse(await fs.readFile(path.join(subDir, name), "utf8")) as SubagentMeta;
+        const metaStat = await fs.stat(metaPath);
+        const metaSig = statSig(metaStat);
+        const cached = metaCache.get(metaPath);
+        let meta: SubagentMeta;
+        if (cached && cached.sig === metaSig) {
+          meta = cached.meta;
+        } else {
+          meta = JSON.parse(await fs.readFile(metaPath, "utf8")) as SubagentMeta;
+          const metaStatAfter = await fs.stat(metaPath).catch(() => null);
+          if (metaStatAfter && statSig(metaStatAfter) === metaSig) {
+            if (metaCache.has(metaPath)) metaCache.delete(metaPath);
+            metaCache.set(metaPath, { sig: metaSig, meta });
+            if (metaCache.size > MAX_META_CACHE_ENTRIES) {
+              const oldest = metaCache.keys().next().value;
+              if (oldest !== undefined) metaCache.delete(oldest);
+            }
+          }
+        }
         const transcript = path.join(subDir, `agent-${agentId}.jsonl`);
-        const mtimeMs = (await fs.stat(transcript).catch(() => fs.stat(path.join(subDir, name)))).mtimeMs;
+        const mtimeMs = (await fs.stat(transcript).catch(() => metaStat)).mtimeMs;
         // Older Claude Code versions do not write "finished", so a quiet transcript older than
         // the age window counts as stale whether or not it is marked finished.
         if (now - mtimeMs > maxAgeMs && !keep.has(`${sessionId}:${agentId}`)) continue;

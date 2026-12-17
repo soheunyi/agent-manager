@@ -12,6 +12,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { AgentStatus, AgentView } from "../../shared/types.ts";
 import { ACTIVE_WINDOW_MS } from "./status.ts";
 import { VIEW_DEFAULTS } from "../snapshot.ts";
+import { sqliteFingerprint } from "./sqliteFreshness.ts";
 
 export const AGY_SUMMARIES_DB = path.join(os.homedir(), ".gemini", "antigravity", "conversation_summaries.db");
 
@@ -87,6 +88,40 @@ export function openSummariesReadOnly(dbPath: string): DatabaseSync {
   }
 }
 
+const MAX_AGY_CACHE_ENTRIES = 16;
+
+interface CachedAgyRows {
+  fp: string;
+  keepKey: string;
+  rows: AgyRow[];
+}
+
+const agyRowsCache = new Map<string, CachedAgyRows>();
+
+function filterAgyRows(rows: readonly AgyRow[], now: number, maxAgeMs: number, keep: ReadonlySet<string>): AgentView[] {
+  const views = rows.map((row) => agyRowToView(row, now));
+  const byKey = new Map(views.map((v) => [v.key, v]));
+  // Top-level conversations: inside the age window. Children: shown when their top-level
+  // ancestor is shown and they are running or inside the age window.
+  const followed = (v: AgentView) => keep.has(v.app!.id);
+  const fresh = (v: AgentView) => followed(v) || (v.lastActivityAt !== null && now - v.lastActivityAt <= maxAgeMs);
+  const rootOf = (v: AgentView): AgentView => {
+    const seen = new Set<string>();
+    let cur = v;
+    while (cur.parentKey && byKey.has(cur.parentKey) && !seen.has(cur.key)) {
+      seen.add(cur.key);
+      cur = byKey.get(cur.parentKey)!;
+    }
+    return cur;
+  };
+  return views.filter((v) => {
+    if (followed(v)) return true;
+    if (!v.parentKey) return fresh(v);
+    const root = rootOf(v);
+    return fresh(root) && (fresh(v) || v.status === "working" || v.status === "blocked");
+  });
+}
+
 export function readAgyAppConversations(
   now: number,
   maxAgeMs: number,
@@ -94,12 +129,22 @@ export function readAgyAppConversations(
   /** Native IDs of workstream threads. They are read even when older than maxAgeMs. Killed conversations stay hidden. */
   keep: ReadonlySet<string> = new Set(),
 ): AgentView[] {
+  const keepKey = keep.size > 0 ? [...keep].sort().join("\0") : "";
+  const fpBefore = sqliteFingerprint(dbPath);
+  if (fpBefore !== null) {
+    const hit = agyRowsCache.get(dbPath);
+    if (hit && hit.fp === fpBefore && hit.keepKey === keepKey) {
+      return filterAgyRows(hit.rows, now, maxAgeMs, keep);
+    }
+  }
+
+  let rows: AgyRow[];
   const db = openSummariesReadOnly(dbPath);
   try {
     // project_id is missing in older Antigravity versions; select it only when the column exists.
     const cols = db.prepare("pragma table_info(conversation_summaries)").all() as { name: string }[];
     const projectCol = cols.some((c) => c.name === "project_id") ? ", project_id" : "";
-    const rows = db
+    rows = db
       .prepare(
         `select conversation_id, title, status, source, workspace_uris, last_modified_time, killed,
                 parent_conversation_id, agent_name${projectCol}
@@ -127,28 +172,18 @@ export function readAgyAppConversations(
           .all(...extra) as unknown as AgyRow[]),
       );
     }
-    const views = rows.map((row) => agyRowToView(row, now));
-    const byKey = new Map(views.map((v) => [v.key, v]));
-    // Top-level conversations: inside the age window. Children: shown when their top-level
-    // ancestor is shown and they are running or inside the age window.
-    const followed = (v: AgentView) => keep.has(v.app!.id);
-    const fresh = (v: AgentView) => followed(v) || (v.lastActivityAt !== null && now - v.lastActivityAt <= maxAgeMs);
-    const rootOf = (v: AgentView): AgentView => {
-      const seen = new Set<string>();
-      let cur = v;
-      while (cur.parentKey && byKey.has(cur.parentKey) && !seen.has(cur.key)) {
-        seen.add(cur.key);
-        cur = byKey.get(cur.parentKey)!;
-      }
-      return cur;
-    };
-    return views.filter((v) => {
-      if (followed(v)) return true;
-      if (!v.parentKey) return fresh(v);
-      const root = rootOf(v);
-      return fresh(root) && (fresh(v) || v.status === "working" || v.status === "blocked");
-    });
   } finally {
     db.close();
   }
+
+  const fpAfter = fpBefore !== null ? sqliteFingerprint(dbPath) : null;
+  if (fpBefore !== null && fpBefore === fpAfter) {
+    if (agyRowsCache.has(dbPath)) agyRowsCache.delete(dbPath);
+    agyRowsCache.set(dbPath, { fp: fpAfter, keepKey, rows });
+    if (agyRowsCache.size > MAX_AGY_CACHE_ENTRIES) {
+      const oldest = agyRowsCache.keys().next().value;
+      if (oldest !== undefined) agyRowsCache.delete(oldest);
+    }
+  }
+  return filterAgyRows(rows, now, maxAgeMs, keep);
 }

@@ -138,15 +138,30 @@ interface CodexReading {
   at: number | null;
 }
 const codexCache = new Map<string, CodexReading | null>();
+const MAX_DIR_LIST_CACHE = 512;
+const dirListCache = new Map<string, { sig: string; names: string[] }>();
 
 function sortedNames(dir: string, pattern: RegExp): string[] {
+  const cacheKey = `${dir}\0${pattern.source}`;
   try {
-    return fs
+    const st = fs.statSync(dir);
+    const sig = `${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`;
+    const hit = dirListCache.get(cacheKey);
+    if (hit && hit.sig === sig) return hit.names;
+    const names = fs
       .readdirSync(dir)
       .filter((n) => pattern.test(n))
       .sort()
       .reverse();
+    if (dirListCache.has(cacheKey)) dirListCache.delete(cacheKey);
+    dirListCache.set(cacheKey, { sig, names });
+    if (dirListCache.size > MAX_DIR_LIST_CACHE) {
+      const oldest = dirListCache.keys().next().value;
+      if (oldest !== undefined) dirListCache.delete(oldest);
+    }
+    return names;
   } catch {
+    dirListCache.delete(cacheKey);
     return [];
   }
 }
@@ -257,11 +272,42 @@ export function readCodexUsage(dir: string = CODEX_SESSIONS_DIR, now: number = D
 
 // ---------- Claude ----------
 
+interface CachedClaudeUsage {
+  sig: string;
+  windows: UsageWindow[];
+  updatedAt: number | null;
+}
+
+const MAX_CLAUDE_USAGE_CACHE = 16;
+const claudeUsageFileCache = new Map<string, CachedClaudeUsage>();
+
 export function readClaudeUsage(file: string = CLAUDE_USAGE_FILE, now: number = Date.now()): ProviderUsage {
+  let stBefore: fs.Stats;
+  try {
+    stBefore = fs.statSync(file);
+  } catch (err) {
+    claudeUsageFileCache.delete(file);
+    const missing = (err as NodeJS.ErrnoException).code === "ENOENT";
+    return build("claude", null, [], null, now, missing ? CLAUDE_MISSING_NOTE : `Claude usage unreadable: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  const sigBefore = `${stBefore.dev}:${stBefore.ino}:${stBefore.size}:${stBefore.mtimeMs}:${stBefore.ctimeMs}`;
+  const hit = claudeUsageFileCache.get(file);
+  if (hit && hit.sig === sigBefore) {
+    return build(
+      "claude",
+      null,
+      hit.windows.map((w) => ({ ...w })),
+      hit.updatedAt,
+      now,
+      hit.windows.length === 0 ? "the status line reported no rate-limit window (plan without limits, or no response yet)" : null,
+    );
+  }
+
   let text: string;
   try {
     text = fs.readFileSync(file, "utf8");
   } catch (err) {
+    claudeUsageFileCache.delete(file);
     const missing = (err as NodeJS.ErrnoException).code === "ENOENT";
     return build("claude", null, [], null, now, missing ? CLAUDE_MISSING_NOTE : `Claude usage unreadable: ${err instanceof Error ? err.message : String(err)}`);
   }
@@ -279,8 +325,23 @@ export function readClaudeUsage(file: string = CLAUDE_USAGE_FILE, now: number = 
       windows.push({ name, usedPercent: used, resetsAt: reset === null ? null : reset * 1000, windowMinutes: minutes });
     }
     const at = num(data.updatedAt);
+    try {
+      const stAfter = fs.statSync(file);
+      const sigAfter = `${stAfter.dev}:${stAfter.ino}:${stAfter.size}:${stAfter.mtimeMs}:${stAfter.ctimeMs}`;
+      if (sigAfter === sigBefore) {
+        if (claudeUsageFileCache.has(file)) claudeUsageFileCache.delete(file);
+        claudeUsageFileCache.set(file, { sig: sigBefore, windows, updatedAt: at });
+        if (claudeUsageFileCache.size > MAX_CLAUDE_USAGE_CACHE) {
+          const oldest = claudeUsageFileCache.keys().next().value;
+          if (oldest !== undefined) claudeUsageFileCache.delete(oldest);
+        }
+      }
+    } catch {
+      // Best-effort cache population only.
+    }
     return build("claude", null, windows, at, now, windows.length === 0 ? "the status line reported no rate-limit window (plan without limits, or no response yet)" : null);
   } catch (err) {
+    claudeUsageFileCache.delete(file);
     return build("claude", null, [], null, now, `Claude usage unreadable: ${err instanceof Error ? err.message : String(err)}`);
   }
 }

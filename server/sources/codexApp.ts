@@ -10,6 +10,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { AgentView } from "../../shared/types.ts";
 import { appStatus } from "./status.ts";
 import { VIEW_DEFAULTS } from "../snapshot.ts";
+import { sqliteFingerprint } from "./sqliteFreshness.ts";
 
 export const CODEX_STATE_DB = path.join(os.homedir(), ".codex", "state_5.sqlite");
 
@@ -106,13 +107,113 @@ export function readCodexReadReceiptsFromDb(db: DatabaseSync): Map<string, boole
   return out;
 }
 
+const MAX_CACHE_ENTRIES = 16;
+
+interface CachedReceipts {
+  fp: string;
+  receipts: Map<string, boolean>;
+}
+
+interface CachedCodexThreads {
+  fp: string;
+  keepKey: string;
+  fetchedMinUpdated: number;
+  rootRows: CodexThreadRow[];
+  extraRows: (CodexThreadRow & Partial<CodexChildRow>)[];
+  childrenByParent: Map<string, CodexChildRow[]>;
+  receipts: Map<string, boolean>;
+}
+
+const receiptsCache = new Map<string, CachedReceipts>();
+const threadsCache = new Map<string, CachedCodexThreads>();
+
+function setBoundedCache<T>(map: Map<string, T>, key: string, value: T): void {
+  if (map.has(key)) map.delete(key);
+  map.set(key, value);
+  if (map.size > MAX_CACHE_ENTRIES) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+}
+
+function buildCodexViewsFromCache(
+  cached: CachedCodexThreads,
+  now: number,
+  maxAgeMs: number,
+  keep: ReadonlySet<string>,
+): AgentView[] | null {
+  const minUpdated = now - maxAgeMs;
+  if (minUpdated < cached.fetchedMinUpdated) return null;
+
+  const activeRoots: CodexThreadRow[] = [];
+  for (const row of cached.rootRows) {
+    if (lastActivity(row) >= minUpdated) {
+      activeRoots.push(row);
+    } else if (keep.has(row.id)) {
+      // A kept root aged past maxAgeMs: a fresh query reads it via the extra left-join query
+      // (which includes parent_thread_id / edge_status), so fall back to SQLite once.
+      return null;
+    }
+  }
+
+  const views = activeRoots.map((row) => codexRowToView(row, now));
+  const shown = new Set(activeRoots.map((r) => r.id));
+  const roots: CodexThreadRow[] = [...activeRoots];
+
+  for (const row of cached.extraRows) {
+    if (shown.has(row.id)) continue;
+    shown.add(row.id);
+    views.push(row.parent_thread_id ? codexChildToView(row as CodexChildRow, now) : codexRowToView(row, now));
+    roots.push(row);
+  }
+
+  let frontier = roots.map((r) => r.id);
+  const seen = new Set(frontier);
+  for (let depth = 0; depth < MAX_DEPTH && frontier.length > 0; depth++) {
+    const next: string[] = [];
+    for (const parentId of frontier) {
+      const children = cached.childrenByParent.get(parentId);
+      if (!children) continue;
+      for (const row of children) {
+        if (row.edge_status !== "open" && lastActivity(row) < minUpdated) continue;
+        if (seen.has(row.id)) continue;
+        seen.add(row.id);
+        views.push(codexChildToView(row, now));
+        next.push(row.id);
+      }
+    }
+    frontier = next;
+  }
+
+  for (const v of views) {
+    if (v.app) {
+      const receiptSeen = cached.receipts.get(v.app.id);
+      if (receiptSeen !== undefined) {
+        v.app.codexReadReceiptSeen = receiptSeen;
+      }
+    }
+  }
+  return views;
+}
+
 export function readCodexReadReceipts(dbPath = CODEX_STATE_DB): Map<string, boolean> {
+  const fpBefore = sqliteFingerprint(dbPath);
+  if (fpBefore !== null) {
+    const hit = receiptsCache.get(dbPath);
+    if (hit && hit.fp === fpBefore) return new Map(hit.receipts);
+  }
   const db = new DatabaseSync(dbPath, { readOnly: true });
+  let receipts: Map<string, boolean>;
   try {
-    return readCodexReadReceiptsFromDb(db);
+    receipts = readCodexReadReceiptsFromDb(db);
   } finally {
     db.close();
   }
+  const fpAfter = fpBefore !== null ? sqliteFingerprint(dbPath) : null;
+  if (fpBefore !== null && fpBefore === fpAfter) {
+    setBoundedCache(receiptsCache, dbPath, { fp: fpAfter, receipts });
+  }
+  return new Map(receipts);
 }
 
 const relayThread = "t.thread_source = 'agent_created_thread' AND t.source = 'vscode' AND t.agent_nickname IS NULL";
@@ -160,9 +261,26 @@ export function readCodexAppThreads(
   /** Native IDs of workstream threads. They are read even when older than maxAgeMs. Archived threads stay hidden. */
   keep: ReadonlySet<string> = new Set(),
 ): AgentView[] {
+  const keepKey = keep.size > 0 ? [...keep].sort().join("\0") : "";
+  const fpBefore = sqliteFingerprint(dbPath);
+  if (fpBefore !== null) {
+    const hit = threadsCache.get(dbPath);
+    if (hit && hit.fp === fpBefore && hit.keepKey === keepKey) {
+      const views = buildCodexViewsFromCache(hit, now, maxAgeMs, keep);
+      if (views !== null) return views;
+    }
+  }
+
+  const minUpdated = now - maxAgeMs;
+  let rootRows: CodexThreadRow[] = [];
+  let extraRows: (CodexThreadRow & Partial<CodexChildRow>)[] = [];
+  const childrenByParent = new Map<string, CodexChildRow[]>();
+  let receipts = new Map<string, boolean>();
+  let views: AgentView[] = [];
+
   const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
-    const receipts = readCodexReadReceiptsFromDb(db);
+    receipts = readCodexReadReceiptsFromDb(db);
     const placeholders = CODEX_APP_ORIGINATORS.map(() => "?").join(",");
     const roots = db
       .prepare(
@@ -174,8 +292,9 @@ export function readCodexAppThreads(
             and coalesce(t.updated_at_ms, t.updated_at * 1000) >= ?
           order by coalesce(t.updated_at_ms, t.updated_at * 1000) desc`,
       )
-      .all(...CODEX_APP_ORIGINATORS, now - maxAgeMs) as unknown as CodexThreadRow[];
-    const views = roots.map((row) => codexRowToView(row, now));
+      .all(...CODEX_APP_ORIGINATORS, minUpdated) as unknown as CodexThreadRow[];
+    rootRows = [...roots];
+    views = roots.map((row) => codexRowToView(row, now));
     const shown = new Set(roots.map((r) => r.id));
 
     // Workstream threads outside the age window: looked up by ID (a short list, so the scan stays cheap).
@@ -191,6 +310,7 @@ export function readCodexAppThreads(
               and t.id in (${extra.map(() => "?").join(",")})`,
         )
         .all(...extra) as unknown as (CodexThreadRow & Partial<CodexChildRow>)[];
+      extraRows = rows;
       for (const row of rows) {
         if (shown.has(row.id)) continue;
         shown.add(row.id);
@@ -210,11 +330,12 @@ export function readCodexAppThreads(
     );
     let frontier = roots.map((r) => r.id);
     const seen = new Set(frontier);
-    const minUpdated = now - maxAgeMs;
     for (let depth = 0; depth < MAX_DEPTH && frontier.length > 0; depth++) {
       const next: string[] = [];
       for (const parentId of frontier) {
-        for (const row of childQuery.all(parentId, minUpdated) as unknown as CodexChildRow[]) {
+        const fetched = childQuery.all(parentId, minUpdated) as unknown as CodexChildRow[];
+        if (fetched.length > 0) childrenByParent.set(parentId, fetched);
+        for (const row of fetched) {
           if (seen.has(row.id)) continue;
           seen.add(row.id);
           views.push(codexChildToView(row, now));
@@ -231,8 +352,21 @@ export function readCodexAppThreads(
         }
       }
     }
-    return views;
   } finally {
     db.close();
   }
+
+  const fpAfter = fpBefore !== null ? sqliteFingerprint(dbPath) : null;
+  if (fpBefore !== null && fpBefore === fpAfter) {
+    setBoundedCache(threadsCache, dbPath, {
+      fp: fpAfter,
+      keepKey,
+      fetchedMinUpdated: minUpdated,
+      rootRows,
+      extraRows,
+      childrenByParent,
+      receipts,
+    });
+  }
+  return views;
 }
