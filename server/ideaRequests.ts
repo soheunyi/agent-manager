@@ -192,7 +192,9 @@ export class IdeaRequests {
       const b = this.host.lookup(thread);
       requireInput(b);
       const command = parse(raw, b.idea);
-      if(claudeHost(thread)||agyId(thread)) requireInput(["dispatch","status","cancel","review-plan"].includes(command.op));
+      if (claudeHost(thread) || agyId(thread)) {
+        requireInput(["dispatch", "status", "cancel", "review-plan", "map"].includes(command.op));
+      }
       if (command.op === "dispatch" && command.job.kind === "codex" && this.host.codex &&
           (this.host.codex === "off" || (this.host.codex === "fresh" && command.job.followUp))) {
         this.pending.delete(thread);
