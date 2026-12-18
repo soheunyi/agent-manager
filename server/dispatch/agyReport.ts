@@ -4,7 +4,7 @@
 const tokens = /^\d+(?:\.\d+)?k? in \| \d+(?:\.\d+)?k? out(?: \| \d+(?:\.\d+)?k? thinking)?$/i;
 const collapsedTool = /^● [A-Za-z_][\w.:-]*\(.*\) \(ctrl\+o to expand\)$/;
 const divider = /^─{8,}$/;
-const footer = /^\? for shortcuts\s+(?:accept-edits|auto|plan|default) · Gemini 4 (?:Hydrogen|Neon) · (?:low|medium|high|xhigh|max)$/i;
+const footer = /^\? for shortcuts\s+(?:accept-edits|auto|plan|default) · Gemini (?:(?:4 )?(?:Hydrogen|Neon)|Helium) · (?:low|medium|high|xhigh|max)$/i;
 
 export function readAgyReport(provider: string, id: string, tail: string) {
   if (provider !== "agy" || !/^att_[a-f0-9]{32}$/.test(id)) return null;

@@ -15,7 +15,7 @@ export const DEFAULT_DISPATCH_CAP = 6;
 export const DEFAULT_WARM_WINDOW_MS = 15 * 60_000;
 export const WORKERS_TAB_LABEL = "workers";
 // Used only when no model is asked for and config/worker-defaults.json gives none; matches the light tier there.
-export const DEFAULT_AGY_MODEL = "gemini-4-hydrogen-high";
+export const DEFAULT_AGY_MODEL = "gemini-helium-high";
 export const SESSION_ROTATE_SKEW_MS = 5_000;
 export const HAND_STARTED_ALERT_DEDUPE_MS = 24 * 60 * 60 * 1000;
 
