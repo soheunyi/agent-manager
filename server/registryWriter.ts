@@ -2,6 +2,7 @@
 // dispatch queue and review writer), even with another port or AM_REGISTRY.
 // Keep the SQLite reservation alive until process exit. A process crash
 // releases it, but never clears a committed cutover hold.
+import { localFileIdentity, volumeIdentity } from "./localFileIdentity.ts";
 import { closeSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, renameSync, rmSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
@@ -172,7 +173,7 @@ export interface LocalMode extends LocalMember {
 
 const exists = (file: string) => lstatSync(file, { throwIfNoEntry: false }) !== undefined;
 const validText = (v: unknown) => typeof v === "string" && v.trim().length > 0 && !v.includes("\0");
-function localIdentity(target: ModeTarget) {
+function localIdentity(target: ModeTarget, expected?: string) {
   const base = join(homedir(), ".config", "agent-manager");
   const file = join(base, "registry.db");
   const decisions = join(base, "writer", "decisions.db");
@@ -200,12 +201,12 @@ function localIdentity(target: ModeTarget) {
     checkLocalStartup(registry);
     const row = registry.prepare("SELECT name FROM workstreams WHERE id=?").get(target.workstream);
     if (!row || typeof row.name !== "string" || !validText(row.name)) throw Error("Missing workstream identity");
-    return {registry:st.dev + ":" + st.ino, project:row.name};
+    return {registry:localFileIdentity(st, expected), project:row.name};
   } finally { registry.close(); }
 }
 
 function validateLocal(mode: LocalMode) {
-  const identity = localIdentity(mode);
+  const identity = localIdentity(mode, mode.registry);
   if (mode.project !== identity.project) throw Error("Workstream identity changed");
   return identity.registry;
 }
@@ -429,4 +430,44 @@ export async function retireLocalSeats() {
       return backup;
     } finally {registry.close();}
   } finally {db.close();}
+}
+
+// Convert only a valid, stopped local profile. Each pin is independently
+// readable in either format, so a crash between commits can be retried.
+export async function pinLocalDataVolume() {
+  const { trialBackup } = await import("./trialBackup.ts");
+  const { trialStore, trialStoreIdentity } = await import("./localTrial.ts");
+  const { db, held } = reserve(false, true);
+  try {
+    if (held) throw Error("Cannot change a held profile");
+    const m = pinned(db);
+    if (m?.phase !== "active") throw Error("Expected active local mode");
+    const file = join(homedir(), ".config", "agent-manager", "registry.db");
+    const store = trialStore(m.instance);
+    check(file);
+    check(store);
+    const registry = new DatabaseSync(file);
+    try {
+      registry.exec("PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL; BEGIN IMMEDIATE");
+      const receipt = registry.prepare("SELECT store FROM local_trial WHERE instance=? AND generation=? AND workstream=? AND project=?")
+        .get(m.instance, m.generation, m.workstream, m.project);
+      if (!receipt || receipt.store !== trialStoreIdentity(store, receipt.store) ||
+          ![m,...(m.members ?? [])].every(member => matchesMember(registry, member)))
+        throw Error("Mismatched local profile");
+      const regKey = volumeIdentity(lstatSync(file, { bigint: true }));
+      const storeKey = volumeIdentity(lstatSync(store, { bigint: true }));
+      if (m.registry === regKey && receipt.store === storeKey) return { changed: false };
+      const backup = trialBackup(m, m.project, "volume");
+      if (validateLocal(m) !== m.registry || trialStoreIdentity(store, receipt.store) !== receipt.store ||
+          trialStoreIdentity(store, storeKey) !== storeKey || localIdentity(m, regKey).registry !== regKey)
+        throw Error("Profile changed during backup");
+      if (registry.prepare("UPDATE local_trial SET store=? WHERE instance=? AND store=?")
+          .run(storeKey,m.instance,receipt.store).changes !== 1 ||
+          db.prepare("UPDATE local_dispatch_mode SET registry=? WHERE instance=? AND registry=?")
+          .run(regKey,m.instance,m.registry).changes !== 1) throw Error("Changed local pin");
+      registry.exec("COMMIT");
+      db.exec("COMMIT");
+      return { changed: true, backup };
+    } finally { registry.close(); }
+  } finally { db.close(); }
 }

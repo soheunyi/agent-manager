@@ -1,3 +1,4 @@
+import { localFileIdentity } from "./localFileIdentity.ts";
 import { agySession } from "./agyIdea.ts";
 // Stopped-profile operator only. No environment toggle and no remote action.
 // Reconcile under the profile reservation before each transition.
@@ -28,7 +29,7 @@ function requireState(ok:unknown): asserts ok {
 function withRegistry<T>(mode: Mode, fn:(db:DatabaseSync, project:string)=>T) {
   const file = join(homedir(),".config","agent-manager","registry.db");
   const stat = lstatSync(file,{bigint:true});
-  requireState(stat.isFile() && stat.nlink===1n && stat.dev+":"+stat.ino===mode.registry);
+  requireState(stat.isFile() && stat.nlink===1n && localFileIdentity(stat,mode.registry)===mode.registry);
   const db = new DatabaseSync(file);
   try {
     db.exec("PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL");
@@ -88,7 +89,7 @@ export function trialOperator(reconciled:Reconcile) {
               mode.workstream,mode.instance,mode.generation,project,trialStoreIdentity(file));
           } else {
             requireState(receipt.workstream===mode.workstream && receipt.instance===mode.instance && receipt.generation===mode.generation &&
-              receipt.project===project && receipt.store===trialStoreIdentity(file));
+              receipt.project===project && receipt.store===trialStoreIdentity(file,receipt.store));
             requireSettled(mode);
           }
           const policy = { instance:mode.instance,enabledLocal:(ws:string)=>ws===mode.workstream,primary:primaryIdeaThread,agy:agySession,claude:(id:string)=>!!claudeSession(id) };
@@ -106,7 +107,7 @@ export function trialOperator(reconciled:Reconcile) {
         return withRegistry(mode,(db,project)=>{
           const receipt=db.prepare("SELECT * FROM local_trial WHERE instance=?").get(mode.instance);
           requireState(receipt && receipt.workstream===mode.workstream && receipt.generation===mode.generation &&
-            receipt.project===project && receipt.store===trialStoreIdentity(trialStore(mode.instance)));
+            receipt.project===project && receipt.store===trialStoreIdentity(trialStore(mode.instance),receipt.store));
           const target=mode.members?.find(member=>member.workstream===workstream);
           requireState(!target || matchesMember(db,target));
           trialBackup(mode,project,"activate");
@@ -127,7 +128,7 @@ export function trialOperator(reconciled:Reconcile) {
         return withRegistry(mode,(db,project)=>{
           const receipt=db.prepare("SELECT * FROM local_trial WHERE instance=?").get(mode.instance);
           requireState(receipt && receipt.workstream===mode.workstream && receipt.generation===mode.generation &&
-            receipt.project===project && receipt.store===trialStoreIdentity(trialStore(mode.instance)));
+            receipt.project===project && receipt.store===trialStoreIdentity(trialStore(mode.instance),receipt.store));
           requireState(matchesMember(db,target));
           trialBackup(mode,project,"activate");
           const policy={instance:mode.instance,enabledLocal:(ws:string)=>ws===target.workstream,primary:primaryIdeaThread,agy:agySession,claude:(id:string)=>!!claudeSession(id)};
@@ -142,7 +143,7 @@ export function trialOperator(reconciled:Reconcile) {
         return withRegistry(mode,(db,project)=>{
           const receipt=db.prepare("SELECT * FROM local_trial WHERE instance=?").get(mode.instance);
           requireState(receipt && receipt.project===project && receipt.workstream===mode.workstream &&
-            receipt.generation===mode.generation && receipt.store===trialStoreIdentity(trialStore(mode.instance)));
+            receipt.generation===mode.generation && receipt.store===trialStoreIdentity(trialStore(mode.instance),receipt.store));
           const store=new ExecutionStore(trialStore(mode.instance));
           try {
             if ([mode,...(mode.members??[])].some(m=>store.openAttempts(m.workstream).some(a=>a.state==="queued"))) return false;
@@ -161,7 +162,7 @@ export function trialOperator(reconciled:Reconcile) {
             .get(mode.instance);
           if (receipt) {
             requireState(receipt.workstream===mode.workstream && receipt.instance===mode.instance && receipt.generation===mode.generation &&
-              receipt.project===project && receipt.store===trialStoreIdentity(trialStore(mode.instance)));
+              receipt.project===project && receipt.store===trialStoreIdentity(trialStore(mode.instance),receipt.store));
             requireSettled(mode);
           } else requireState(mode.phase==="staged");
           if (project===PR_REVIEW_WORKSTREAM) trialReview(mode,"rollback");

@@ -1,3 +1,4 @@
+import { localFileIdentity } from "./localFileIdentity.ts";
 import { mergeQueue, needsMain } from "./mergeQueue.ts";
 import { agyId } from "./agyIdea.ts";
 // The operator must prepare the existing store and registry while stopped.
@@ -49,11 +50,11 @@ export function trialStore(instance: string) {
   return join(homedir(),".config","agent-manager","writer","local-"+instance+".db");
 }
 
-export function trialStoreIdentity(path:string) {
+export function trialStoreIdentity(path:string, expected?:unknown) {
   const file = lstatSync(path,{bigint:true});
   if (!file.isFile() || file.nlink !== 1n || file.size < 4096n ||
       file.uid !== BigInt(process.getuid!()) || (file.mode & 0o077n)) throw Error("Invalid local store");
-  return file.dev+":"+file.ino;
+  return localFileIdentity(file, expected);
 }
 
 export function trialQuota(phase: "active" | "draining") {
@@ -79,7 +80,7 @@ export function localTrial(reservation: ReturnType<typeof reserveModeAwareServic
   const path = trialStore(m.instance);
   const pin = db.prepare("SELECT store,project FROM local_trial WHERE workstream=? AND instance=? AND generation=?");
   const receipt = pin.get(ws,m.instance,m.generation);
-  if (!receipt || receipt.store !== trialStoreIdentity(path) ||
+  if (!receipt || receipt.store !== trialStoreIdentity(path, receipt.store) ||
       receipt.project !== registry.getWorkstream(ws)?.name) throw Error("Invalid local trial receipt");
   const writer = receipt.project === PR_REVIEW_WORKSTREAM ? trialReview(m,"verify") : null;
   if (receipt.project === PR_REVIEW_WORKSTREAM && !writer) throw Error("Missing review binding");
@@ -88,7 +89,7 @@ export function localTrial(reservation: ReturnType<typeof reserveModeAwareServic
       const current = pin.get(ws,m.instance,m.generation);
       return base.enabledLocal(id) && current?.store === receipt.store &&
         current?.project === receipt.project && receipt.project === registry.getWorkstream(ws)?.name &&
-        trialStoreIdentity(path) === receipt.store;
+        trialStoreIdentity(path, receipt.store) === receipt.store;
     } catch { return false; }
   };
   const main = (id:string,agent:string,thread:string) => {

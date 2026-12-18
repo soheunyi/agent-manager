@@ -1,3 +1,4 @@
+import { localFileIdentity } from "./localFileIdentity.ts";
 import { agySession } from "./agyIdea.ts";
 import { claudeSession } from "./claudeIdea.ts";
 import { lstatSync } from "node:fs";
@@ -44,10 +45,10 @@ export function localIdeaProfile(reservation: ReturnType<typeof reserveModeAware
   const base = join(homedir(), ".config", "agent-manager");
   const original = join(base, "registry.db");
   const authority = join(base, "writer", "authority.db");
-  const identity = (path: string) => {
+  const identity = (path: string, expected?: string) => {
     const s = lstatSync(path, { bigint: true });
     if (!s.isFile() || s.nlink !== 1n || s.uid !== BigInt(process.getuid!())) throw Error("Invalid local database");
-    return s.dev + ":" + s.ino;
+    return localFileIdentity(s, expected);
   };
   const lock = identity(authority);
   const same = (db: DatabaseSync, file: string) => {
@@ -59,7 +60,7 @@ export function localIdeaProfile(reservation: ReturnType<typeof reserveModeAware
     try {
       const member = mode!.members?.find(m=>m.workstream === ws);
       if ((workstream !== ws && !member) || !writer.isOpen || !writer.isTransaction || !db.isOpen ||
-          identity(original) !== mode!.registry || identity(authority) !== lock ||
+          identity(original, mode!.registry) !== mode!.registry || identity(authority) !== lock ||
           !same(writer, authority) || !same(db, original) || process.env.AM_REGISTRY !== undefined ||
           process.env.AM_HUB_MODE === "1" || process.env.AM_HUB_WORKSTREAMS_SHA256 !== undefined ||
           lstatSync(join(base, "hub", "workstreams"), { throwIfNoEntry: false })) return false;
