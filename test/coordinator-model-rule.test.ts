@@ -21,8 +21,8 @@ describe("coordinator-named models", () => {
     expect(ignoredCoordinatorModel("   ", true)).toBeNull();
   });
 
-  it("falls back to hydrogen high for agy, the light tier's model", () => {
-    expect(DEFAULT_AGY_MODEL).toBe("gemini-4-hydrogen-high");
-    expect(workerLaunchArgs("agy", null)).toEqual(["--model", "gemini-4-hydrogen-high", "--mode", "accept-edits"]);
+  it("falls back to Helium High for agy, the light tier's model", () => {
+    expect(DEFAULT_AGY_MODEL).toBe("gemini-helium-high");
+    expect(workerLaunchArgs("agy", null)).toEqual(["--model", "gemini-helium-high", "--mode", "accept-edits"]);
   });
 });

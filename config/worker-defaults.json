@@ -3,7 +3,7 @@
     "light": {
       "codex": { "model": "gpt-6.2-sol", "effort": "medium" },
       "claude": { "model": "sonnet", "effort": "high" },
-      "agy": { "model": "gemini-4-hydrogen-high" }
+      "agy": { "model": "gemini-helium-high" }
     },
     "heavy": {
       "codex": { "model": "gpt-6.2-astra", "effort": "high" },
