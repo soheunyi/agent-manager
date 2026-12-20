@@ -64,7 +64,10 @@ async function withCodexOwner<T>(ownerSocket: string | undefined, run: (session:
   try {
     await once(ws, "open");
     await rpc("initialize", { clientInfo: { name: "agent_manager", version: "1" }, capabilities: {} });
-    ws.send(JSON.stringify({ method: "initialized" }));
+    // Flush the handshake before a failing callback can tear down the proxy.
+    await new Promise<void>((resolve, reject) => {
+      ws.send(JSON.stringify({ method: "initialized" }), err => err ? reject(err) : resolve());
+    });
     return await run({ rpc, wrote: () => wrote });
   } finally {
     clearTimeout(timer);
