@@ -39,8 +39,14 @@ function expectedCommands(raw: string) {
   if (!raw || Buffer.byteLength(raw) > 16_384 || /['\x00-\x1f\x7f]/.test(raw) || !record(JSON.parse(raw)))
     throw new TypeError("Expected a single-line Idea request object");
   const cmd = "python3 -I -B ~/.agents/skills/agent-manager/idea_request.py '" + raw + "'";
+  const forms = [JSON.stringify(cmd)];
+  // Codex can switch from double to single quotes at a caret, then
+  // double-quote the final apostrophe. Match only that exact rendering.
+  const caret = cmd.indexOf("^");
+  if (caret >= 0) forms.push(JSON.stringify(cmd.slice(0, caret)) +
+    "'" + cmd.slice(caret, -1) + "'" + JSON.stringify("'"));
   return ["/bin/zsh", "/bin/bash"].flatMap(shell =>
-    ["-lc", "-c"].map(flags => [shell, flags, JSON.stringify(cmd)].join(" ")));
+    ["-lc", "-c"].flatMap(flags => forms.map(form => [shell, flags, form].join(" "))));
 }
 
 function completedItem(items: unknown[], commands: string[], marker: string, issued: number, now: number) {

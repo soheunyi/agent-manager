@@ -1,3 +1,4 @@
+import { missingDefaultSocket, withIdeaReader } from "./codexIdeaReader.ts";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { Duplex, Readable, Writable } from "node:stream";
@@ -63,7 +64,10 @@ async function withCodexOwner<T>(ownerSocket: string | undefined, run: (session:
   try {
     await once(ws, "open");
     await rpc("initialize", { clientInfo: { name: "agent_manager", version: "1" }, capabilities: {} });
-    ws.send(JSON.stringify({ method: "initialized" }));
+    // Flush the handshake before a failing callback can tear down the proxy.
+    await new Promise<void>((resolve, reject) => {
+      ws.send(JSON.stringify({ method: "initialized" }), err => err ? reject(err) : resolve());
+    });
     return await run({ rpc, wrote: () => wrote });
   } finally {
     clearTimeout(timer);
@@ -165,5 +169,15 @@ export async function replyToIdea(intent: import("./ideaCaller.ts").VerifiedInte
 // This proxy does not resume threads. The local trial can separately
 // queue a pointer to a durable inbox row for an enrolled Desktop owner.
 export async function withIdeaResultOwner<T>(run: (rpc: Rpc) => Promise<T>): Promise<T> {
-  return withCodexOwner(process.env.AM_CODEX_APP_SERVER_SOCKET, ({ rpc }) => run(rpc));
+  let connected = false;
+  try {
+    return await withCodexOwner(process.env.AM_CODEX_APP_SERVER_SOCKET, ({ rpc }) => {
+      connected = true;
+      return run(rpc);
+    });
+  } catch (error) {
+    // Never replay an operation, even if the socket vanished during it.
+    if (connected || !missingDefaultSocket()) throw error;
+    return withIdeaReader(run);
+  }
 }
