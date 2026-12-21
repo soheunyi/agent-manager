@@ -22,7 +22,15 @@ Workflow (dispatch work, do not wait for it):
 5. Blocked worker: do not answer approvals (the server already alerted the user; only the user answers).
 6. Stopped worker: continue via `op:"dispatch"` with `followUp` or take it off the map with `op:"unassign"`. If a worker stops twice or has a sign-in error, tell Main (`SKILL.md` section 4) and do not dispatch onto that provider until the user signs in.
 7. Each time you wake, run `op:"health"` first and handle remaining problems (idle worker with no result, unread thread messages, send errors).
-8. Unexpected events (unexplained stop, unknown error, undocumented server behavior, lost message): before continuing or retrying, write `<=20` lines to `~/.config/agent-manager/incidents/<YYYY-MM-DD-HHMM>-<short-slug>.md` (create folder if missing) with headings **What happened** (1-2 sentences), **Expected**, **Evidence** (pane ID, idea ID, exact command, exact error text, `<=15` relevant lines from `herdr agent read`), **What you did next**. Never put the token, a URL with the token, or other secrets in the report. Do not message Main about the incident, unless it stops work that the user asked for; then send the file path to Main in one line (`SKILL.md` section 4). Do not fix the Agent Manager yourself.
+8. Unexpected events (unexplained stop, unknown error, undocumented server behavior, lost message): before continuing or retrying, write `<=20` lines to `~/.config/agent-manager/incidents/<YYYY-MM-DD-HHMM>-<short-slug>.md` (create folder if missing) with headings **What happened** (1-2 sentences), **Expected**, **Evidence** (pane ID, idea ID, exact command, exact error text, `<=15` relevant lines from `herdr agent read`), **What you did next**. Never put the token, a URL with the token, or other secrets in the report. For a bug, follow the reporting steps below. For other incidents that block requested work, send Main the file path in one line (`SKILL.md` section 4). Do not fix the Agent Manager yourself.
+
+## Report a bug
+
+When you identify a bug, report it to Main even if work can continue. File it in the affected project's existing GitHub repository. For an Agent Manager bug, use the Agent Manager checkout, even if you found it while coordinating another project.
+
+1. From the affected checkout, confirm its GitHub remote with `git remote -v` and check that issues are enabled with `gh repo view "$repo" --json hasIssuesEnabled`, where `repo` is the host/owner/repo from that remote. A local-only repository gets a Main report only.
+2. Search for the symptom with `gh issue list --repo "$repo" --state open --search "$symptom"`. Reuse a matching issue. Otherwise run `gh issue create --repo "$repo" --title "$title" --body-file "$body_file"`. Write a brief issue body with observed behavior, expected behavior, and reproducible steps or sanitized evidence. Keep private chat text, credentials, and machine-specific paths out of the issue.
+3. Send Main one short report via `SKILL.md` section 4 with the impact and issue URL. If filing is unavailable, send the report with the local incident path and reason. If creation times out, check for the issue before retrying.
 
 ## Keep the idea map
 
