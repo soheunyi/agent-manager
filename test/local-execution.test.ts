@@ -1,3 +1,4 @@
+import { fixture } from "./idleWorkerFixture.ts";
 import { afterEach, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -142,7 +143,7 @@ it("requires a fresh assignment generation for warm reuse", async () => {
   await h.dispatch();
   const worker = h.db.getAttempt(a.attemptId)!.worker!;
   h.local.finish(a.attemptId, worker, report(a.attemptId));
-  const b = h.local.submit(owner, "b", { ...request, followUp: "a" });
+  const b = h.local.submit(owner, "b", { ...request, followUp: a.attemptId });
   await expect(h.local.dispatchNext({ slots: [idle], workstreamId: "W", usage, cap: 1, now: 11 }))
     .resolves.toMatchObject({ decision: { action: "reuse-chat" } });
   const current = h.db.getAttempt(b.attemptId)!.worker!;
@@ -163,4 +164,66 @@ it("rejects unconfirmed, stale, truncated, echoed, ambiguous or draft-bearing AG
   for (const glyph of ["●", "•", "⏺"]) {
     expect(readLocalReport("id", r.replace("●", glyph))).toEqual({ status: "succeeded", result: "tested" });
   }
+});
+
+it("does not follow an arbitrary label, pane or another Idea's attempt", async () => {
+  const h = harness();
+  const a = h.submit("a");
+  await h.dispatch();
+  const worker = h.db.getAttempt(a.attemptId)!.worker!;
+  h.local.finish(a.attemptId, worker, report(a.attemptId));
+  for (const followUp of ["p", "job", "a"]) {
+    expect(() => h.local.submit(owner, "b", { ...request, followUp })).toThrow("unavailable follow-up");
+  }
+  const other = { ...owner, scope: ideaScope("other") };
+  h.db.claimOwner("W", other.scope, other.owner);
+  expect(() => h.local.submit(other, "other", { ...request, idea: "other", followUp: a.attemptId })).toThrow();
+  h.local.submit(owner, "b", { ...request, followUp: a.attemptId });
+  await h.dispatch([{ ...idle, sessionId: "other", lastTask: { idea: "other", label: "job" }, lastSummary: "private" }]);
+  expect(h.startInPane).toHaveBeenCalledTimes(2);
+  const sent = h.prompt.mock.calls.at(-1)![1];
+  expect(sent).toContain("tested");
+  expect(sent).not.toContain("private");
+});
+
+it("recognizes an AGY reply above its footer even when the instruction remains in history", () => {
+  const tail = "> End with AM-RESULT id followed by a status\n" + report("id") + "\naccept-edits · Gemini 4";
+  expect(readLocalReport("id", tail)).toEqual({ status: "succeeded", result: "tested" });
+});
+
+it("connects the execution store to the actual dispatch runtime, registry and worker pool", async () => {
+  const w = fixture(1);
+  const { db } = harness();
+  const workstream = w.ws.id;
+  const actor = { ...owner, workstream, scope: ideaScope(w.idea.id) };
+  db.claimOwner(workstream, actor.scope, actor.owner);
+  const local = new LocalExecution(db, w.runtime.coordinator, {
+    permits: fence => fence.workstream === workstream && fence.owner === actor.owner,
+    verify: async (_, agent, session, pane) => w.registry.liveByPane(pane)?.id === agent &&
+      w.occupants.get(pane)?.agent_session?.value === session,
+  });
+  const run = async () => local.dispatchNext({ workstreamId: workstream, workspaceName: w.ws.name,
+    slots: await w.runtime.buildWorkstreamSlots(w.snapshot, workstream), now: w.snapshot.generatedAt,
+    usage: w.snapshot.usage!, cap: 1 });
+  const input = { ...request, idea: w.idea.id };
+  const a = local.submit(actor, "a", input);
+  const b = local.submit(actor, "b", input, "record-only");
+  await expect(run()).resolves.toMatchObject({ status: "dispatched" });
+  await w.refresh();
+  const worker = db.getAttempt(a.attemptId)!.worker!;
+  expect(w.promptAgent.mock.calls[0]![1]).toContain(a.attemptId);
+  expect(worker.worker).toBe(w.snapshot.agents[0]!.id);
+  await expect(run()).rejects.toMatchObject({ code: "local_deferred" });
+  expect(w.runtime.queue.size()).toBe(0);
+  w.occupants.get("p1")!.agent_status = "done";
+  await w.refresh();
+  const first = report(a.attemptId);
+  local.finish(a.attemptId, worker, first);
+  await w.runtime.onWorkerTurnEvents(w.snapshot, workstream, [
+    { kind: "finished", agentId: worker.worker, ref: "p1", status: "done", label: input.label, idea: input.idea },
+  ], w.snapshot.generatedAt, new Map([["p1", first]]));
+  await expect(run()).resolves.toMatchObject({ status: "dispatched" });
+  expect(w.promptAgent).toHaveBeenCalledTimes(2);
+  expect(w.promptAgent.mock.calls[1]![1]).toContain(b.attemptId);
+  expect(db.getAttempt(b.attemptId)?.state).toBe("running");
 });

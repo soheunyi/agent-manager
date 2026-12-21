@@ -18,6 +18,7 @@ function denied(reason: string): never {
 }
 
 type LocalRequest = Pick<DispatchRequest, "idea" | "label" | "brief" | "kind" | "model" | "tier" | "tierReason"> & {
+  /** Prior local attempt ID, never a caller-selected pane or label. */
   followUp?: string;
 };
 
@@ -35,9 +36,9 @@ export function readLocalReport(id: string, tail: string) {
   const header = lines[start]!.replace(/^(?:●|•|⏺)\s+/, "");
   const status = header === "AM-RESULT " + id + " OK" ? "succeeded" :
     header === "AM-RESULT " + id + " FAILED" ? "failed" : null;
-  if (!status || lines.filter(line => line.includes("AM-RESULT ")).length !== 1) return null;
+  if (!status || lines.slice(start + 1).some(line => line.includes("AM-RESULT "))) return null;
   const end = lines.indexOf("AM-END", start + 1);
-  if (end <= start + 1 || lines.slice(end + 1).some(line => line && !/^[─━═>›❯]+$/.test(line))) return null;
+  if (end <= start + 1 || lines.slice(end + 1).some(line => line && !/^(?:[─━═>›❯]+|(?:accept-edits|auto|plan|default)\s+·\s+Gemini\b.*|⏵⏵ .*\(shift\+tab to cycle\))$/.test(line))) return null;
   const body = lines.slice(start + 1, end);
   if (body.some(line => /^(?:[>›❯●•⏺]|AM-END)/.test(line) || /[\x00-\x08\x0b-\x1f]/.test(line))) return null;
   const result = body.join("\n").trim();
@@ -61,6 +62,15 @@ export class LocalExecution {
         !this.authority.permits(owner)) denied("local ownership or mode changed");
   }
 
+  private previous(owner: OwnerFence, id: string) {
+    const attempt = this.store.getAttempt(id);
+    const task = attempt && this.store.getTask(attempt.taskId);
+    if (!task || !attempt?.worker || !attempt.outcome || task.workstream !== owner.workstream ||
+        task.scope !== owner.scope || task.owner !== owner.owner || attempt.ownerGeneration !== owner.generation ||
+        typeof attempt.outcome.result !== "string") denied("unavailable follow-up");
+    return { worker: attempt.worker, result: attempt.outcome.result };
+  }
+
   submit(owner: OwnerFence, key: string, input: LocalRequest, completion: Completion = "individual"): Attempt {
     this.authorize(owner);
     if (owner.scope !== ideaScope(input.idea) || !input.label.trim() || !input.brief.trim())
@@ -69,6 +79,7 @@ export class LocalExecution {
         !Number.isSafeInteger(completion.size) || completion.size < 1)) denied("invalid batch");
     // Whitelist fields. Do not persist caller-supplied actor IDs, restore args or hooks.
     const { idea, label, brief, kind = null, model = null, tier = null, tierReason = null, followUp = null } = input;
+    if (followUp !== null) this.previous(owner, followUp);
     const request = { idea, label, brief, kind, model, tier, tierReason, followUp };
     const payload: Json = { route: "local", request, completion };
     const task = this.store.submitTask({ workstream: owner.workstream, owner, idempotencyKey: key, payload });
@@ -115,7 +126,23 @@ export class LocalExecution {
       slot.turnEnded = false;
       slot.idleSince = null;
     }
-    return this.coordinator.dispatch({ ...input, slots, request: { ...payload.request, actorId: owner.owner },
+    const request: DispatchRequest = { ...payload.request, actorId: owner.owner };
+    if (payload.request.followUp) {
+      const { worker, result } = this.previous(owner, payload.request.followUp);
+      const epoch = this.store.workerEpoch(ws, worker.worker);
+      const candidates = slots.filter(s => s.agentId === worker.worker && s.sessionId === worker.session &&
+        s.state !== "stopped" && s.dispatchStarted !== false && typeof s.lastTask === "object" &&
+        s.lastTask?.idea === request.idea);
+      const slot = candidates.length === 1 && epoch?.generation === worker.generation ? candidates[0] : undefined;
+      if (slot && slots.filter(s => s.pane === slot.pane && s.state !== "stopped").length === 1) {
+        request.followUp = { pane: slot.pane, summary: result };
+      } else {
+        // Never resolve a stale session via a reused label or an arbitrary pane.
+        request.followUp = null;
+        request.brief += "\n\nPrior worker report:\n" + result;
+      }
+    }
+    return this.coordinator.dispatch({ ...input, slots, request,
       local: {
         check,
         prompt: async (agent, session, pane, text, send) => {
