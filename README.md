@@ -99,7 +99,7 @@ Main routes work to an eligible Idea chat. That chat sends a verified request to
 ## The page
 
 - **Workstreams**: one card per workstream with Main's activity, a summary of its workers and **Open**. Expand a card to manage its threads, rename it or see its timeline.
-- **Idea map**: the workstream in the center, ideas around it. Click an idea for its panel: description, findings, agents, **Open**, "Add a sub-idea". Done and dropped ideas are hidden; **Show done** brings them back.
+- **Idea map**: the workstream in the center, ideas around it. Click an idea for its panel: description, findings, agents, **Open**, "Add a sub-idea". Done and dropped ideas are hidden; **Show done/dropped** brings them back.
 - **All sessions**: every agent, grouped by workstream, with its place, task and status. "Not linked" lists agents in no workstream. Click a herdr agent to see its live output and send it a prompt.
 - **Timeline**: when each agent worked, needed input or was idle, over the last 1 h to 7 days.
 - **Token history** — [Compare two periods](docs/token-usage.md) by workstream, provider and role with `node scripts/token-usage.ts`.
