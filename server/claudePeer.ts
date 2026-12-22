@@ -34,10 +34,35 @@ export function matchesSessionArg(args:string,session:string) {
   return ids.length===1 && ids[0]?.[1]===session;
 }
 
+// Newer Desktop versions pass Claude's arguments in its launch environment, so the
+// command line names no session. macOS keeps that environment as it was at launch.
+export const argsFromEnv=(args:string)=>/\/claude --args-from-env\s*$/.test(args);
+
+// The environment also holds sign-in tokens. grep passes on only the host IDs, so
+// nothing else reaches this process, its errors or its logs.
+const hostIds=`"$1" -E -ww -p "$2" -o command= | /usr/bin/grep -oE '(^| )CLAUDE_CODE_HOST_SESSION_ID=[^ ]*'`;
+export async function launchedFor(pid:number,host:string,ps="/bin/ps") {
+  try {
+    const {stdout}=await run("/bin/sh",["-c",hostIds,"sh",ps,String(pid)],options);
+    // ps joins values with spaces, so another value could contain a lookalike.
+    // Two entries are ambiguous. Refuse them even if one matches.
+    return stdout.trim()==="CLAUDE_CODE_HOST_SESSION_ID="+host;
+  } catch {return false;}
+}
+
+async function startTime(pid:number) {
+  const {stdout}=await run("/bin/ps",["-p",String(pid),"-o","lstart="],
+    {...options,env:{PATH:"/usr/bin:/bin",LC_ALL:"C",TZ:"UTC"}});
+  return stdout.trim();
+}
+
 async function processSession(pid:number,host:string,session:string) {
   if (!desktopProcess(pid,host,session)) return false;
   const {stdout}=await run("/bin/ps",["-ww","-p",String(pid),"-o","args="],options);
-  return matchesSessionArg(stdout,session);
+  if (!argsFromEnv(stdout)) return matchesSessionArg(stdout,session);
+  // The start time ties Claude's record to this process, not to an earlier one
+  // that had the same process ID.
+  return await launchedFor(pid,host) && desktopProcess(pid,host,session,await startTime(pid));
 }
 
 // A transcript and a host ID alone are not caller authentication. Require
