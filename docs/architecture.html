@@ -150,8 +150,8 @@ dl.words dd{margin:0}
 <div>
 <h2>One task, start to finish</h2>
 <ol class="ex">
-<li><b>You ask.</b> In the Main chat you write, "Search takes two seconds. Find out why."</li>
-<li><b>The right chat gets it.</b> Main finds the chat linked to "Faster search" and passes the task on. If no chat is linked, Main tells you. You can also ask that chat directly.</li>
+<li><b>You ask.</b> You talk it over in the Main chat, then write, "Ask the Faster search chat to find out why search takes two seconds."</li>
+<li><b>The right chat gets it.</b> Main passes the task to the chat linked to that Idea. If no chat is linked, Main tells you. You can also skip Main and ask that chat directly.</li>
 <li><b>A worker does it.</b> The Idea chat asks the server for a worker. The server picks a provider with usage left and starts the worker in the background.</li>
 <li><b>The answer comes back.</b> The server delivers the worker's report to the "Faster search" chat, not to every chat.</li>
 <li><b>You decide.</b> The chat may propose a next step, such as "Search by ingredient". It stays a proposal until you accept it on the map.</li>
@@ -269,7 +269,7 @@ dl.words dd{margin:0}
 <section class="flow" id="s-task">
 <div><h3>One task, from your chat to a worker and back</h3><p class="sum">Four paths joined together: Route, Request, Run and Result. Each has its own button with the details.</p></div>
 <ol>
-<li><b>Route.</b> Main sends the task to the Idea chat that owns it.</li>
+<li><b>Route.</b> When you ask, Main sends the task to the Idea chat that owns it.</li>
 <li><b>Request.</b> The Idea chat asks the server for a worker. The server checks that the request really came from that chat.</li>
 <li><b>Run.</b> The server records the task, picks a provider and starts a worker in a herdr pane, or reuses an idle one.</li>
 <li><b>Result.</b> The server reads the worker's final reply, saves it and delivers it to the same Idea chat.</li>
@@ -287,7 +287,7 @@ dl.words dd{margin:0}
 <section class="flow" id="s-route" hidden>
 <div><h3>Route: Main hands work to the Idea that owns it</h3><p class="sum">Main never starts workers. It finds the responsible Idea and sends that chat one brief.</p></div>
 <ol>
-<li><b>You ask.</b> You give Main work for the workstream.</li>
+<li><b>You ask.</b> You ask Main to pass a task on. Main is mainly for discussing the workstream with you.</li>
 <li><b>Find the owner.</b> Main reads <code>workerRouting.eligibleIdeas</code> from <code>whoami</code>: each verified Idea with its agent, Desktop thread and generation. It checks recent turns of plausible chats before it names an owner.</li>
 <li><b>Send once.</b> Main sends the brief to that Idea chat through <code>POST /api/act/send</code>. The message waits in the inbox, and a prompt hook adds it to the Idea's next turn. A queued message proves storage only, not pickup.</li>
 <li><b>No owner.</b> If no eligible Idea exists, Main tells you and leaves the work unassigned. It never uses an Idea from another workstream.</li>
@@ -365,7 +365,7 @@ dl.words dd{margin:0}
 <div class="cols">
 <div><h3>Main ★</h3><ul class="dot">
 <li>Your view of the whole workstream: plans, questions and results.</li>
-<li>Finds the Idea that owns a request and sends it one brief.</li>
+<li>When you ask, finds the Idea that owns a task and sends it one brief.</li>
 <li>Handles exceptions: disputes, holds, sign-in problems and deployment decisions.</li>
 <li>Never submits worker requests and stays asleep for ordinary merges.</li>
 </ul></div>

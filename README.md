@@ -2,7 +2,7 @@
 
 **Run a team of coding agents from the chats you already use.** Agent Manager is a local web page and server for your Mac. It shows what your Claude, Codex and Antigravity agents are doing, hands tasks to background workers, and brings the results back to the right chat.
 
-You keep one Main chat per line of work and, if you like, one chat per idea. Main passes each request to the Idea chat that owns it. That chat asks the server for a worker, the server runs it in a [herdr](https://herdr.dev) pane, and the result returns to that chat. Automatic pull request review and merge works only for this repository.
+You keep one Main chat per line of work and, if you like, one chat per idea. Main is where you discuss the work. When you ask, it passes a task to the Idea chat that owns it. That chat asks the server for a worker, the server runs it in a [herdr](https://herdr.dev) pane, and the result returns to that chat. Automatic pull request review and merge works only for this repository.
 
 **New here?** Start with the [introduction and interactive diagram](https://soheunyi.github.io/agent-manager/architecture.html), which follows one task from start to finish. There is also a [text summary](docs/ARCHITECTURE.md).
 
