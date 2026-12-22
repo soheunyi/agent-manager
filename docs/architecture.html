@@ -3,8 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Agent Manager architecture</title>
-<meta name="claude:search" content="An interactive architecture explainer for a local agent manager: a system diagram of desktop chats, a Node server, terminal panes, GitHub and a separate home hub, where buttons light up each data flow with numbered steps. Below it come the roles, a code map, the stores, identity rules, the hub boundary, design rules and weak spots. Reads like an engineering design doc or a system map.">
+<title>Agent Manager: what it does and how it works</title>
+<meta name="description" content="Agent Manager is a local web page and server for running a team of Claude, Codex and Antigravity coding agents on your Mac.">
+<meta name="claude:search" content="An introduction and interactive architecture explainer for a local agent manager: what it is for, one task followed from start to finish, and a system diagram of desktop chats, a Node server, terminal panes, GitHub and a separate home hub, where buttons light up each data flow with numbered steps. Below it come the roles, a code map, the stores, identity rules, the hub boundary, design rules and weak spots. Reads like an engineering design doc or a system map.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Libre+Franklin:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -105,6 +106,16 @@ ul.dot li::marker{color:var(--teal)}
 footer{font-size:14px;color:var(--muted)}
 @media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid color-mix(in srgb,var(--ink) 16%,transparent)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;font-weight:700}.stack td:empty{display:none}.row{grid-template-columns:minmax(0,6.5em) minmax(0,1fr) minmax(0,4.5em)}.grp .row{grid-template-columns:minmax(0,1fr) minmax(0,4.5em)}.grp .row .tr{grid-column:1/-1;grid-row:2}}
 @media(prefers-reduced-motion:reduce){.node,.edge{transition:none}}
+.acts{display:flex;flex-wrap:wrap;gap:10px 22px;align-items:center;margin:20px 0 0}
+.acts a{font-weight:700}
+.acts .go{background:var(--acc);color:var(--bg);text-decoration:none;border-radius:10px;padding:11px 18px}
+.acts a:focus-visible{outline:3px solid var(--teal);outline-offset:2px}
+.shot{display:block;width:100%;height:auto;border:1px solid var(--line);border-radius:12px}
+.ex{margin:0;padding-left:1.4em;display:grid;gap:10px}
+.ex li::marker{font-weight:800;color:var(--acc)}
+dl.words{margin:0;display:grid;gap:12px}
+dl.words dt{font-weight:800}
+dl.words dd{margin:0}
 </style>
 <script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
 </head>
@@ -112,17 +123,73 @@ footer{font-size:14px;color:var(--muted)}
 
 <header class="band" id="top" style="padding-bottom:14px">
 <div class="w">
-<p class="meta">agent_manager repository · main at 0d6110c, coordinator retired · updated 17 Dec 2026</p>
-<h1>Agent Manager architecture</h1>
-<p class="lead">One local Node process on your laptop sits between your desktop chats and herdr. It watches every agent it can find and keeps a SQLite registry that is the only record of workstreams, ideas and places. There is no coordinator agent any more. Main routes work to the Idea chat that owns it, the Idea chat sends a verified request, and the server schedules a herdr worker, records the attempt and delivers the result back to that Idea. The same server reviews and merges the Idea's pull requests. A separate home hub is a relay for your phone and for moving one task, not part of this path.</p>
-<nav class="scroll" aria-label="Sections"><a href="#flows-sec">Flows</a><a href="#roles">Roles</a><a href="#code">Code</a><a href="#storage">Storage</a><a href="#identity">Identity</a><a href="#hub">Hub</a><a href="#rules">Rules</a><a href="#weak">Weak spots</a></nav>
+<p class="meta">Open source · runs on your own Mac</p>
+<h1>Agent Manager</h1>
+<p class="lead"><b>Run a team of coding agents from the chats you already use.</b> Agent Manager is a local web page and server for your Mac. It shows what your Claude, Codex and Antigravity agents are doing, hands tasks to background workers, and brings the results back to the right chat.</p>
+<p class="acts"><a class="go" href="https://github.com/soheunyi/agent-manager#getting-started">Set it up</a><a href="https://github.com/soheunyi/agent-manager">View on GitHub</a><a href="#flows-sec">See how it works</a></p>
+<nav class="scroll" aria-label="Sections"><a href="#example">Example</a><a href="#need">What you need</a><a href="#flows-sec">How it works</a><a href="#roles">Roles</a><a href="#code">Code</a><a href="#storage">Storage</a><a href="#identity">Identity</a><a href="#hub">Hub</a><a href="#rules">Rules</a><a href="#weak">Weak spots</a></nav>
 </div>
 </header>
 
-<section class="band" id="flows-sec" style="padding-top:0">
+<section class="band" id="example" style="padding-top:14px">
 <div class="w">
+<figure>
+<img class="shot" src="demo/workstream-example.png" width="1380" height="869" alt="The Agent Manager page for a project called Recipe site. A map links the project to three ideas: Print view, Mobile layout and Faster search. A fourth, Search by ingredient, has a dashed outline and a question mark because it waits for approval. Below the map are the Main chat and two idea chats, each with its current task.">
+<figcaption>One project on the page, with sample data. The dashed idea was proposed by an agent and waits for your decision.</figcaption>
+</figure>
+<div class="cols split" style="margin-top:34px">
+<div>
+<h2>Four words to know</h2>
+<dl class="words">
+<div><dt>Workstream</dt><dd>One project or line of work, such as "Recipe site". Its main chat is called <b>Main</b>.</dd></div>
+<div><dt>Idea</dt><dd>One direction inside a workstream, such as "Faster search". Each Idea can have its own chat.</dd></div>
+<div><dt>Worker</dt><dd>A background agent that does one task and reports back.</dd></div>
+<div><dt>herdr</dt><dd>A separate <a href="https://herdr.dev">terminal app for coding agents</a>. Workers run in its panes.</dd></div>
+</dl>
+</div>
+<div>
+<h2>One task, start to finish</h2>
+<ol class="ex">
+<li><b>You ask.</b> You talk it over in the Main chat, then write, "Ask the Faster search chat to find out why search takes two seconds."</li>
+<li><b>The right chat gets it.</b> Main passes the task to the chat linked to that Idea. If no chat is linked, Main tells you. You can also skip Main and ask that chat directly.</li>
+<li><b>A worker does it.</b> The Idea chat asks the server for a worker. The server picks a provider with usage left and starts the worker in the background.</li>
+<li><b>The answer comes back.</b> The server delivers the worker's report to the "Faster search" chat, not to every chat.</li>
+<li><b>You decide.</b> The chat may propose a next step, such as "Search by ingredient". It stays a proposal until you accept it on the map.</li>
+</ol>
+</div>
+</div>
+</div>
+</section>
+
+<section class="band alt" id="need">
+<div class="w">
+<h2>What you need</h2>
+<div class="cols">
+<div><h3>To see your agents</h3><ul class="dot">
+<li>A Mac with Node 24 or later.</li>
+<li>At least one of Claude, Codex or Antigravity.</li>
+<li>The <a href="https://github.com/soheunyi/agent-manager#getting-started">setup steps</a>. They give you the page, the idea map and messages between chats.</li>
+</ul></div>
+<div><h3>To run workers</h3><ul class="dot">
+<li>herdr, installed and running.</li>
+<li>Server dispatch turned on for your workstream. <b>This is still a manual operator step</b>, not a button. See <a href="https://github.com/soheunyi/agent-manager/blob/main/docs/local-idea-trial.md">the operator guide</a>.</li>
+<li>A desktop chat linked to an Idea in that workstream.</li>
+</ul></div>
+<div><h3>Good to know</h3><ul class="dot">
+<li>The server listens only on your Mac. The agents still use their own providers and your existing plans.</li>
+<li>Automatic pull request review and merge works only for Agent Manager's own repository. Workers can work on any project.</li>
+</ul></div>
+</div>
+</div>
+</section>
+
+<section class="band" id="flows-sec">
+<div class="w">
+<h2>How it works</h2>
+<p>The diagram starts with the example above: one task going out to a worker and coming back. Pick another button to follow a different path.</p>
 <div id="flows" role="group" aria-label="Pick a flow">
-<button type="button" data-f="watch" aria-pressed="true">Watch<span>page stays current</span></button>
+<button type="button" data-f="task" aria-pressed="true">One task<span>start to finish</span></button>
+<button type="button" data-f="watch" aria-pressed="false">Watch<span>page stays current</span></button>
 <button type="button" data-f="route" aria-pressed="false">Route<span>Main → Idea</span></button>
 <button type="button" data-f="request" aria-pressed="false">Request<span>Idea → server</span></button>
 <button type="button" data-f="run" aria-pressed="false">Run<span>server → worker</span></button>
@@ -135,7 +202,7 @@ footer{font-size:14px;color:var(--muted)}
 
 <figure>
 <div class="scroll">
-<svg id="dia" viewBox="0 0 1180 690" role="img" aria-label="System diagram. Left: desktop apps with the Main chat, enrolled Idea chats and prompt hooks, the apps' data files, and you. Center: the Agent Manager server on the laptop with readers, refresh loop, registry, request check, execution ledger, scheduler, result delivery, review writer, merge queue and the page stream. Right: herdr panes for workers and independent reviewers, GitHub, and a separate home hub for the phone. Arrows show watching, routing, requesting, running, results, review, approvals and the hub.">
+<svg id="dia" viewBox="0 0 1180 690" role="img" aria-label="System diagram. Left: desktop apps with the Main chat, linked Idea chats and prompt hooks, the apps' data files, and you. Center: the Agent Manager server on the laptop with readers, refresh loop, registry, request check, execution ledger, scheduler, result delivery, review writer, merge queue and the page stream. Right: herdr panes for workers and independent reviewers, GitHub, and a separate home hub for the phone. Arrows show watching, routing, requesting, running, results, review, approvals and the hub.">
 <defs>
 <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--line)"/></marker>
 <marker id="ahon" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--acc)"/></marker>
@@ -147,7 +214,7 @@ footer{font-size:14px;color:var(--muted)}
 
 <g class="node" data-f="watch"><rect class="b" x="20" y="110" width="220" height="54" rx="8"/><text class="t" x="130" y="133">App data files</text><text class="s" x="130" y="152">private formats, read-only</text></g>
 <g class="node" data-f="route approve"><rect class="b" x="36" y="234" width="188" height="50" rx="8"/><text class="t" x="130" y="255">Main chat ★</text><text class="s" x="130" y="273">routes, decides exceptions</text></g>
-<g class="node" data-f="route request result review approve"><rect class="b" x="36" y="294" width="188" height="50" rx="8"/><text class="t" x="130" y="315">Idea chats</text><text class="s" x="130" y="333">enrolled owners of work</text></g>
+<g class="node" data-f="route request result review approve"><rect class="b" x="36" y="294" width="188" height="50" rx="8"/><text class="t" x="130" y="315">Idea chats</text><text class="s" x="130" y="333">linked owners of work</text></g>
 <g class="node" data-f="route result"><rect class="b" x="36" y="372" width="188" height="50" rx="8"/><text class="t" x="130" y="393">Prompt hooks</text><text class="s" x="130" y="411">inbox pickup</text></g>
 <g class="node" data-f="watch route approve hub"><rect class="b" x="50" y="578" width="160" height="44" rx="22"/><text class="t" x="130" y="605">You</text></g>
 
@@ -199,30 +266,39 @@ footer{font-size:14px;color:var(--muted)}
 </figure>
 
 <div class="steps">
-<section class="flow" id="s-watch">
+<section class="flow" id="s-task">
+<div><h3>One task, from your chat to a worker and back</h3><p class="sum">Four paths joined together: Route, Request, Run and Result. Each has its own button with the details.</p></div>
+<ol>
+<li><b>Route.</b> When you ask, Main sends the task to the Idea chat that owns it.</li>
+<li><b>Request.</b> The Idea chat asks the server for a worker. The server checks that the request really came from that chat.</li>
+<li><b>Run.</b> The server records the task, picks a provider and starts a worker in a herdr pane, or reuses an idle one.</li>
+<li><b>Result.</b> The server reads the worker's final reply, saves it and delivers it to the same Idea chat.</li>
+</ol>
+</section>
+<section class="flow" id="s-watch" hidden>
 <div><h3>Watch: how the page stays current</h3><p class="sum">Readers poll, the registry reconciles, and the page gets a new snapshot when anything changes.</p></div>
 <ol>
 <li><b>Trigger.</b> <code>refresh()</code> in server/main.ts runs every 5 s, and 250 ms after a herdr change event.</li>
-<li><b>Read.</b> <code>collect()</code> in server/snapshot.ts runs one reader per source: herdr <code>agent.list</code>, Claude app sessions, Codex threads, Antigravity summary databases and Claude subagent folders. A reader that throws becomes a failed health chip; the others still show.</li>
+<li><b>Read.</b> <code>collect()</code> in server/snapshot.ts runs one reader per source: herdr <code>agent.list</code>, Claude app sessions, Codex threads, Antigravity summary databases and Claude subagent folders. A reader skips a source whose files have not changed since its last read. A reader that throws becomes a failed health chip; the others still show.</li>
 <li><b>Reconcile.</b> <code>registry.reconcile()</code> gives each agent a stable manager ID, matched by session ID first, else by live pane and kind. Unseen herdr agents are marked ended only when herdr was read successfully.</li>
-<li><b>Push.</b> Tasks, ideas, findings, worker routing and inbox counts join one snapshot. server/snapshotWire.ts sends a slimmer copy to every open <code>/api/events</code> stream, and only when its content changed.</li>
+<li><b>Push.</b> Tasks, ideas, findings, worker routing and inbox counts join one snapshot. server/snapshotWire.ts sends a slimmer copy over <code>/api/events</code>, only when its content changed. The page gets one full snapshot and then patches. If a patch does not fit, it reconnects for a full copy.</li>
 </ol>
 </section>
 <section class="flow" id="s-route" hidden>
 <div><h3>Route: Main hands work to the Idea that owns it</h3><p class="sum">Main never starts workers. It finds the responsible Idea and sends that chat one brief.</p></div>
 <ol>
-<li><b>You ask.</b> You give Main work for the workstream.</li>
-<li><b>Find the owner.</b> Main reads <code>workerRouting.eligibleIdeas</code> from <code>whoami</code>: each enrolled Idea with its agent, Desktop thread and generation. It checks recent turns of plausible chats before it names an owner.</li>
+<li><b>You ask.</b> You ask Main to pass a task on. Main is mainly for discussing the workstream with you.</li>
+<li><b>Find the owner.</b> Main reads <code>workerRouting.eligibleIdeas</code> from <code>whoami</code>: each verified Idea with its agent, Desktop thread and generation. It checks recent turns of plausible chats before it names an owner.</li>
 <li><b>Send once.</b> Main sends the brief to that Idea chat through <code>POST /api/act/send</code>. The message waits in the inbox, and a prompt hook adds it to the Idea's next turn. A queued message proves storage only, not pickup.</li>
-<li><b>No owner.</b> If no eligible Idea exists, Main tells you and leaves the work unassigned. It never uses another workstream's enrollment.</li>
+<li><b>No owner.</b> If no eligible Idea exists, Main tells you and leaves the work unassigned. It never uses an Idea from another workstream.</li>
 </ol>
 </section>
 <section class="flow" id="s-request" hidden>
-<div><h3>Request: the Idea chat asks the server for a worker</h3><p class="sum">Only an explicitly enrolled Desktop chat can request workers, and the server checks that the request came from its own completed turn.</p></div>
+<div><h3>Request: the Idea chat asks the server for a worker</h3><p class="sum">Only a verified Desktop chat linked to an Idea can request workers, and the server checks that the request came from its own completed turn.</p></div>
 <ol>
-<li><b>Enrollment.</b> An operator pins selected user-linked Desktop chats (Codex, Claude Code or Antigravity) as owners of their Ideas. A dashboard link alone gives no worker rights. CLI sessions, child chats, workers and Main cannot enroll.</li>
-<li><b>Command.</b> The Idea runs <code>idea_request.py</code> with one compact JSON operation: <code>dispatch</code>, <code>status</code>, <code>cancel</code> (queued only) or <code>review-plan</code>. Each request carries a key that is unique within the Idea.</li>
-<li><b>Proof.</b> The helper prints a marker, and the server confirms it from the provider's own records of that completed command: the exact argv for Codex, the Desktop process and Bash result for Claude, a challenge confirmed by the <code>run_command</code> hook for Antigravity. Anything ambiguous fails closed.</li>
+<li><b>Link.</b> You link a Desktop chat (Codex, Claude Code or Antigravity) to an open or active Idea. If server dispatch is active for that workstream, the server verifies the chat and gives it worker access. Changing or removing the link ends that access. CLI sessions, child chats, workers and Main cannot own an Idea this way.</li>
+<li><b>Command.</b> The Idea runs <code>idea_request.py</code> with one compact JSON operation: <code>dispatch</code>, <code>status</code>, <code>cancel</code> (queued only) or <code>review-plan</code>. When map requests are on, it can also record a finding, propose a child Idea or propose closing its own. Each request carries a key that is unique within the Idea.</li>
+<li><b>Proof.</b> The helper prints a marker, and the server confirms it from the provider's own records of that completed command: the exact command for Codex, the Desktop process and Bash result for Claude, a challenge confirmed by the <code>run_command</code> hook for Antigravity. Anything ambiguous fails closed.</li>
 <li><b>Record.</b> The verified request becomes a task in the execution ledger, deduplicated by workstream and key. The same key returns the same receipt, so a retry never starts a second worker.</li>
 </ol>
 </section>
@@ -246,13 +322,13 @@ footer{font-size:14px;color:var(--muted)}
 </ol>
 </section>
 <section class="flow" id="s-review" hidden>
-<div><h3>Review: an Idea's pull request is reviewed and merged</h3><p class="sum">The Idea chooses how much review a PR gets. The server runs an independent reviewer, checks the merge and writes it. Main stays idle.</p></div>
+<div><h3>Review: an Idea's pull request is reviewed and merged</h3><p class="sum">The Idea chooses how much review a PR gets. The server runs an independent reviewer, checks the merge and writes it. Main stays idle. This works only for the <code>soheunyi/agent-manager</code> repository.</p></div>
 <ol>
 <li><b>Open.</b> The Idea opens a draft PR with <code>pr_review.py open --idea ID</code>, which records the agent opener and the originating Idea.</li>
 <li><b>Choose effort.</b> The Idea sends <code>review-plan</code> with the exact head: depth <code>light</code> or <code>full</code>, and tier <code>light</code> or <code>heavy</code>. The first accepted choice is fixed for that PR. Low provider headroom can still reduce model effort. Without a plan, file-based defaults apply, including full review for protected changes.</li>
 <li><b>Review.</b> When the PR is marked ready, the review writer (a Python ledger under one lock) claims that head and starts a fresh independent reviewer from the same worker pool, on Claude or Antigravity. The verdict is published as a PR comment. Each new head needs its own verdict.</li>
 <li><b>Fix.</b> Actionable findings go back to the originating Idea. The Idea can ask for one more opinion with <code>dispute</code>; a clean second opinion goes to Main and never cancels the first.</li>
-<li><b>Integrate.</b> After a clean review, the merge queue tests GitHub's merge commit in a sandbox: typecheck, build, Vitest, the Python suites and a startup check. A failure goes back to the Idea.</li>
+<li><b>Integrate.</b> After a clean review, the merge queue merges the PR head onto the current tip of <code>main</code> and tests the result in a sandbox: typecheck, build, Vitest, the Python suites and a startup check. A failure goes back to the Idea. If <code>main</code> moves meanwhile, the server tests again later.</li>
 <li><b>Merge.</b> The server rechecks head, base, holds and pauses, records its intent, then merges the exact head. It never deploys. Main can pause or resume reviews.</li>
 </ol>
 </section>
@@ -285,17 +361,17 @@ footer{font-size:14px;color:var(--muted)}
 <section class="band alt" id="roles">
 <div class="w">
 <h2>Main routes, Ideas own the work, the server does the plumbing</h2>
-<p>The coordinator agent was retired in PR #274. Its jobs moved to code that cannot misread an instruction, and to the two chats you already talk to.</p>
+<p>You talk with two kinds of chat. The server handles the steps between them and the workers.</p>
 <div class="cols">
 <div><h3>Main ★</h3><ul class="dot">
 <li>Your view of the whole workstream: plans, questions and results.</li>
-<li>Finds the Idea that owns a request and sends it one brief.</li>
+<li>When you ask, finds the Idea that owns a task and sends it one brief.</li>
 <li>Handles exceptions: disputes, holds, sign-in problems and deployment decisions.</li>
 <li>Never submits worker requests and stays asleep for ordinary merges.</li>
 </ul></div>
 <div><h3>Idea chat</h3><ul class="dot">
 <li>Owns one idea: discusses it with you and does its work.</li>
-<li>When enrolled, requests its own workers and receives their results.</li>
+<li>Once verified, requests its own workers and receives their results.</li>
 <li>Chooses review depth and tier for its own PRs, and fixes findings.</li>
 <li>Proposes findings and map changes; you accept or reject them.</li>
 </ul></div>
@@ -303,7 +379,7 @@ footer{font-size:14px;color:var(--muted)}
 <li>Verifies each request against the chat's own completed turn.</li>
 <li>Owns starts, attempts and results in a durable ledger.</li>
 <li>Picks providers, panes and models; delivers each result once.</li>
-<li>Runs independent review, integration checks and the merge write.</li>
+<li>Runs review, integration checks and merges for Agent Manager's own repository.</li>
 </ul></div>
 <div><h3>Worker</h3><ul class="dot">
 <li>A herdr pane with one brief.</li>
@@ -316,25 +392,26 @@ footer{font-size:14px;color:var(--muted)}
 
 <section class="band" id="code">
 <div class="w">
+<p class="kick">For contributors: the rest of this page covers the code, storage and design rules</p>
 <h2>The core grew around dispatch, delivery and review</h2>
-<p>The seven core subsystems hold 26,581 of 47,556 lines, counting the server and the Python review helpers. The hub and relay work is the largest feature group. Tests are still larger than the code they test.</p>
+<p>The seven core subsystems hold 27,473 of 48,448 lines, counting the server and the Python review helpers. The hub and relay work is the largest feature group. Tests are still larger than the code they test.</p>
 <div class="figs">
-<div><span class="big">56%</span><p>of server and review lines are on the core paths</p></div>
-<div><span class="big">1.6×</span><p>test lines per server line (72,143 to 44,632)</p></div>
-<div><span class="big">879</span><p>commits between 28 Nov and 17 Dec 2026</p></div>
+<div><span class="big">57%</span><p>of server and review lines are on the core paths</p></div>
+<div><span class="big">1.6×</span><p>test lines per server line (74,051 to 45,487)</p></div>
+<div><span class="big">906</span><p>commits between 28 Nov and 20 Dec 2026</p></div>
 </div>
 <div class="cols split">
 <div>
 <p class="kick">Repository, lines of code</p>
 <div class="bars">
-<div class="row"><span>Tests<small>386 files</small></span><div class="tr"><i style="width:100.0%"></i></div><span class="n">72,143</span></div>
-<div class="row"><span>Server<small>155 files</small></span><div class="tr"><i style="width:61.9%"></i></div><span class="n">44,632</span></div>
-<div class="row"><span>Web page<small>36 files</small></span><div class="tr"><i style="width:18.0%"></i></div><span class="n">12,992</span></div>
-<div class="row"><span>Shared<small>21 files</small></span><div class="tr"><i style="width:7.2%"></i></div><span class="n">5,211</span></div>
-<div class="row"><span>Scripts<small>29 files</small></span><div class="tr"><i style="width:6.7%"></i></div><span class="n">4,857</span></div>
-<div class="row"><span>Plugin code<small>10 files</small></span><div class="tr"><i style="width:4.4%"></i></div><span class="n">3,176</span></div>
+<div class="row"><span>Tests<small>398 files</small></span><div class="tr"><i style="width:100.0%"></i></div><span class="n">74,051</span></div>
+<div class="row"><span>Server<small>158 files</small></span><div class="tr"><i style="width:61.4%"></i></div><span class="n">45,487</span></div>
+<div class="row"><span>Web page<small>36 files</small></span><div class="tr"><i style="width:17.6%"></i></div><span class="n">13,018</span></div>
+<div class="row"><span>Shared<small>21 files</small></span><div class="tr"><i style="width:7.7%"></i></div><span class="n">5,707</span></div>
+<div class="row"><span>Scripts<small>31 files</small></span><div class="tr"><i style="width:7.4%"></i></div><span class="n">5,481</span></div>
+<div class="row"><span>Plugin code<small>10 files</small></span><div class="tr"><i style="width:4.3%"></i></div><span class="n">3,213</span></div>
 </div>
-<p class="note" style="margin-top:14px">Markdown and JSON are not counted. Plugin code is mostly the Python review ledger and request helper.</p>
+<p class="note" style="margin-top:14px">Only TypeScript, JavaScript, Python and shell files are counted. Plugin code is mostly the Python review ledger and request helper.</p>
 </div>
 <div>
 <p class="kick">Server and review helpers by subsystem: core in teal, features in red</p>
@@ -347,7 +424,7 @@ footer{font-size:14px;color:var(--muted)}
 <section class="band alt" id="storage">
 <div class="w">
 <h2>Five stores, one writer per profile</h2>
-<p>A single desktop service owns a local profile: its token, registry, execution ledger and review writer. Another process on another port cannot take it over. The registry remains the only record of places, ideas and messages.</p>
+<p>A single desktop service owns a local profile: its token, registry, execution ledger and review writer. Another process on another port cannot take it over. The profile is tied to its exact database files. Because a macOS restart can renumber the disk, <code>scripts/pin-local-volume.ts</code> can tie it to the volume's permanent ID instead. The registry remains the only record of places, ideas and messages.</p>
 <div class="cols">
 <div><h3>registry.db</h3><p class="tb"><code>agents</code><code>workstreams</code><code>ideas</code><code>idea_findings</code><code>agent_ideas</code><code>messages</code><code>dispatch_workers</code></p><p class="note">24 tables, including status history, peer mail, to-dos, notification deliveries and phone sign-ins (stored as SHA-256 hashes). Existing files keep legacy advisory board and seat tables untouched.</p></div>
 <div><h3>Execution ledger</h3><p class="tb"><code>tasks</code><code>attempts</code><code>results</code><code>outbox</code><code>delivery_claims</code><code>assignments</code></p><p class="note">writer/local-&lt;instance&gt;.db. A result and its outbox receipt commit together. Only a new committed claim permits a send.</p></div>
@@ -361,7 +438,7 @@ footer{font-size:14px;color:var(--muted)}
 <section class="band" id="identity">
 <div class="w">
 <h2>An agent is its registry row; an owner is a pinned chat</h2>
-<p>Each agent names itself from one environment variable, and the server turns that into a stable manager ID. Worker rights need more: an enrollment pin on an exact Desktop chat and generation.</p>
+<p>Each agent names itself from one environment variable, and the server turns that into a stable manager ID. Worker rights need more: a pin on the exact Desktop chat you linked. The server creates the pin after it verifies the chat.</p>
 <div class="cols split">
 <div>
 <table class="stack">
@@ -373,13 +450,13 @@ footer{font-size:14px;color:var(--muted)}
 <tr><td>Antigravity app</td><td><code>agy-app:$ANTIGRAVITY_CONVERSATION_ID</code></td></tr>
 </tbody>
 </table>
-<p class="why">A name is not authority. A request is accepted only when the server matches it to the pinned owner's own completed command, and a new chat generation needs a new pin.</p>
+<p class="why">A name is not authority. A request is accepted only when the server matches it to the pinned owner's own completed command, and a changed link gets a new pin.</p>
 </div>
 <div>
 <p class="kick">Places, from shared/places.ts</p>
 <ul class="pl">
 <li><b>Main ★</b> the workstream's root chat; you attach it</li>
-<li><b>Idea</b> a desktop chat you link to one idea; enrollment makes it an owner</li>
+<li><b>Idea</b> a desktop chat you link to one idea; the server verifies it as the owner</li>
 <li><b>Worker</b> a herdr agent started for an Idea</li>
 <li><b>Subagent</b> a native child (Claude Task, Codex spawn), placed with its parent</li>
 <li><b>Not linked</b> none of the above</li>
@@ -436,10 +513,10 @@ footer{font-size:14px;color:var(--muted)}
 <div class="w">
 <h2>Where it can break</h2>
 <ul class="dot risk" style="max-width:80ch">
-<li><b>Shared token.</b> Any local process that reads the token can call the whole API. Request proofs and approval codes guard worker requests and merges, but other routes rely on the token alone.</li>
-<li><b>Private app formats.</b> Request proofs and readers depend on undocumented records in each app: Codex command logs, Claude session files and process tree, Antigravity hooks and summaries. An app update can break enrollment checks, which then fail closed.</li>
+<li><b>Shared token.</b> Any local process that reads the token can call the whole API. Request proofs and approval codes guard worker requests and merges, but other routes rely on the token alone, including the one that links a chat to an Idea.</li>
+<li><b>Private app formats.</b> Request proofs and readers depend on undocumented records in each app: Codex command logs, Claude session files and process tree, Antigravity hooks and summaries. An app update can break these checks, which then fail closed.</li>
 <li><b>Wake costs.</b> Every delivered result is a turn in the Idea chat on its own model. Batches and <code>record-only</code> keep that small; many quick workers can still flood a chat.</li>
-<li><b>Operator steps.</b> Enrollment, drain, rollback and retirement run offline with a stopped profile. They are safe by design but manual, and a mistake there blocks dispatch for the workstream.</li>
+<li><b>Operator steps.</b> Turning on dispatch for a workstream, drain, rollback and retirement run offline with a stopped profile. They are safe by design but manual, and a mistake there blocks dispatch for the workstream.</li>
 <li><b>Guessed status.</b> Claude and Codex desktop apps report no run state. "Active" means activity in the last 10 min.</li>
 </ul>
 </div>
@@ -447,7 +524,7 @@ footer{font-size:14px;color:var(--muted)}
 
 <footer class="band">
 <div class="w">
-<p style="margin:0">Updated 17 Dec 2026 at 0d6110c: the coordinator was retired (PR #274), its last notices removed (PR #277), and local token history added (PRs #278 and #279). First read at 92c9de4 on 13 Dec. Sources: README.md, AGENT_README.md, docs/local-idea-trial.md, docs/server-dispatch.md, docs/hub-plan.md, docs/token-usage.md, the agent skill and the header comments of each module. Line counts include blank lines and comments and exclude Markdown.</p>
+<p style="margin:0">Describes <code>main</code> at f066219, 20 Dec 2026. An earlier version used a coordinator agent to route work; PR #274 moved that job into the server. Sources: README.md, AGENT_README.md, docs/local-idea-trial.md, docs/server-dispatch.md, docs/hub-plan.md, docs/token-usage.md, the agent skill and the header comments of each module. Line counts include blank lines and comments.</p>
 </div>
 </footer>
 
@@ -462,11 +539,14 @@ const still=matchMedia('(prefers-reduced-motion: reduce)');
 const dots=document.createElementNS(NS,'g');
 dots.setAttribute('class','dots');
 svg.appendChild(dots);
+// The opening flow joins four paths, so it needs no tags of its own in the SVG.
+const parts={task:['route','request','run','result']};
 const show=f=>{
+  const want=parts[f]||[f];
   for(const b of btns)b.setAttribute('aria-pressed',String(b.dataset.f===f));
   for(const s of steps)s.hidden=s.id!=='s-'+f;
   for(const el of items){
-    const hit=f!=='all'&&(el.dataset.f||'').split(' ').includes(f);
+    const hit=f!=='all'&&(el.dataset.f||'').split(' ').some(x=>want.includes(x));
     el.classList.toggle('on',hit);
     el.classList.toggle('dim',f!=='all'&&!hit);
   }
@@ -497,9 +577,9 @@ const show=f=>{
   });
 };
 for(const b of btns)b.addEventListener('click',()=>show(b.dataset.f));
-show('watch');
+show('task');
 
-const groups=[[1, "Core loop and storage", "refresh loop, routes, registry, herdr client, Open action", [["registry.ts", 2030], ["main.ts", 1411], ["herdr.ts", 832], ["snapshot.ts", 276], ["open.ts", 255], ["snapshotWire.ts", 167], ["mirror.ts", 108], ["auth.ts", 36], ["followed.ts", 36]]], [1, "Idea requests and ownership", "verify the native turn, enrollment, Main routing", [["ideaRequests.ts", 259], ["ideaOwnership.ts", 190], ["localIdeaService.ts", 145], ["mainHandoff.ts", 144], ["ideaCaller.ts", 137], ["agyIdea.ts", 123], ["desktopTrial.ts", 122], ["mainExceptions.ts", 108], ["claudeIdea.ts", 100], ["ideaMapRequests.ts", 95], ["ideaWake.ts", 91], ["localIdeaProfile.ts", 81], ["claudePeer.ts", 77], ["changeMain.ts", 38], ["workerRouting.ts", 25]]], [1, "Execution and workers", "ledger, scheduler, slots, readiness, result parsers, usage", [["dispatch/runtime.ts", 1626], ["health.ts", 922], ["dispatch/coordinator.ts", 873], ["executionStore.ts", 839], ["dispatch/decide.ts", 832], ["usage.ts", 680], ["dispatch/placement.ts", 445], ["dispatch/ideaScheduler.ts", 348], ["dispatch/localExecution.ts", 223], ["workerMetrics.ts", 219], ["dispatch/localAdmission.ts", 217], ["providerAuth.ts", 217], ["workerReadiness.ts", 215], ["dispatch/slots.ts", 186], ["workerLifecycle.ts", 184], ["slurmWatcher.ts", 181], ["codexWorkerAccounts/probe.ts", 167], ["dispatch/agySession.ts", 141], ["dispatch/localCapacityObserver.ts", 136], ["workerDecisions.ts", 121], ["roleUsage.ts", 115], ["dispatch.ts", 94], ["roleDefaults.ts", 93], ["dispatch/claudeReport.ts", 92], ["dispatch/queue.ts", 89], ["codexWorkerAccounts/accounts.ts", 78], ["codexWorkerAccounts/fresh.ts", 77], ["dispatch/codexReport.ts", 54], ["dispatch/agyReport.ts", 43], ["dispatch/resultProfile.ts", 40]]], [1, "Result delivery and messages", "route results to the owning Idea, inbox, wake notices", [["routerActions.ts", 665], ["actions.ts", 556], ["codexThreads.ts", 189], ["codexDirect.ts", 169], ["desktopNotice.ts", 146], ["ideaDelivery.ts", 132], ["hookContext.ts", 85], ["routerRoutes.ts", 79], ["codexWake.ts", 76], ["resultRouting.ts", 72], ["messageRoutes.ts", 55]]], [1, "Review and merge", "review ledger (Python), reviewer launch, integration, merge", [["pr_review.py", 2013], ["pr_opinion.py", 217], ["pr_observe.py", 187], ["pr_merge.py", 179], ["reviewRuntime.ts", 167], ["serverReviewHost.ts", 142], ["localReviewService.ts", 134], ["localReviewDelivery.ts", 125], ["pr_integration.py", 116], ["pr_runtime.py", 114], ["pr_trial.py", 98], ["mergeQueue.ts", 86], ["mergeApproval.ts", 72], ["trialReview.ts", 49]]], [1, "Profile writer and recovery", "one writer per profile, backup, enrollment operator", [["registryBackup.ts", 1835], ["registryWriter.ts", 432], ["registryTransfer.ts", 371], ["trialOperator.ts", 180], ["localTrial.ts", 167], ["registryCutover.ts", 166], ["retiredHistory.ts", 91], ["trialBackup.ts", 70]]], [1, "Readers", "one file per app; private formats", [["sources/agyCli.ts", 260], ["sources/codexApp.ts", 238], ["sources/agyApp.ts", 154], ["sources/claudeSubagents.ts", 146], ["sources/claudeApp.ts", 102], ["sources/status.ts", 13]]], [0, "Hub and relay", "home Mac install, devices, phone control, task relay", [["hubWorkstreams.ts", 483], ["hubRecovery.ts", 459], ["hubStore.ts", 405], ["hubMap.ts", 392], ["dispatch/remoteAuthority.ts", 355], ["hubCoordinator.ts", 280], ["hubPeerRelay.ts", 275], ["machineRegistry.ts", 259], ["dispatch/remoteCheckout.ts", 230], ["dispatch/sharedCapacity.ts", 217], ["hubActions.ts", 199], ["pairedPeerHistory.ts", 194], ["dispatch/mountedPool.ts", 190], ["hubControl.ts", 187], ["offlineMachineRegistry.ts", 181], ["dispatch/remoteTransport.ts", 156], ["hubSync.ts", 154], ["dispatch/remoteExecutor.ts", 149], ["pairedRegistry.ts", 146], ["pairedSend.ts", 137], ["hubControlPage.ts", 135], ["pairedSender.ts", 120], ["machineDirectory.ts", 117], ["returnedPeer.ts", 113], ["hubAlerts.ts", 107], ["offlineHubIdentity.ts", 106], ["hubMail.ts", 104], ["dispatch/approvedPool.ts", 103], ["hubRelayChats.ts", 99], ["hubDesktop.ts", 98], ["pairedContinue.ts", 98], ["dispatch/remotePolicy.ts", 85], ["hubNode.ts", 83], ["machineLookup.ts", 73], ["dispatch/relayAuthority.ts", 65], ["hubResults.ts", 63], ["peerBranch.ts", 63], ["hubRelayVisibility.ts", 60], ["relayCheckpoint.ts", 51], ["hubReceipts.ts", 49], ["localProject.ts", 20]]], [0, "Opt-in features", "push notices, phone view, remote inventory, experiment logs", [["remoteHerdrRunner.ts", 1248], ["remoteInventory.ts", 1064], ["notificationDispatcher.ts", 1023], ["phoneServer.ts", 731], ["experimentLogReader.ts", 662], ["notificationStore.ts", 464], ["experimentLogRoutes.ts", 325], ["experimentRootsConfig.ts", 304], ["remoteHostsConfig.ts", 247], ["experimentLogs.ts", 233], ["phoneCredentials.ts", 177], ["phoneAdminRoutes.ts", 136], ["phoneSignIn.ts", 85], ["notificationRoutes.ts", 76], ["remoteInventoryRoutes.ts", 32]]], [0, "Peer mail and idea links", "idea-to-idea messages with a 6-wake breaker", [["peerMailbox.ts", 1508], ["peerMailboxActions.ts", 924], ["ideaLinkActions.ts", 371], ["ideaLinks.ts", 349], ["ideaLinkRoutes.ts", 195], ["peerMailboxRoutes.ts", 172]]], [0, "Transcripts and token history", "JSONL tailer, full-text search, read and unread, token counts", [["transcriptStore.ts", 1851], ["transcriptIndexer.ts", 684], ["tokenUsage.ts", 332], ["transcriptRoutes.ts", 138], ["usageFiles.ts", 103]]], [0, "To-dos", "sticky notes with 10-step undo", [["todoStore.ts", 561], ["todoRoutes.ts", 120]]]];
+const groups=[[1, "Core loop and storage", "refresh loop, routes, registry, herdr client, Open action", [["registry.ts", 2030], ["main.ts", 1411], ["herdr.ts", 832], ["snapshot.ts", 276], ["open.ts", 255], ["snapshotWire.ts", 246], ["mirror.ts", 108], ["auth.ts", 36], ["followed.ts", 36]]], [1, "Idea requests and ownership", "verify the native turn, linked owners, Main routing", [["ideaRequests.ts", 261], ["ideaOwnership.ts", 224], ["localIdeaService.ts", 156], ["mainHandoff.ts", 144], ["ideaCaller.ts", 143], ["agyIdea.ts", 123], ["desktopTrial.ts", 122], ["mainExceptions.ts", 108], ["claudeIdea.ts", 100], ["ideaMapRequests.ts", 95], ["ideaWake.ts", 91], ["localIdeaProfile.ts", 82], ["claudePeer.ts", 77], ["codexIdeaReader.ts", 77], ["changeMain.ts", 38], ["workerRouting.ts", 25]]], [1, "Execution and workers", "ledger, scheduler, slots, readiness, result parsers, usage", [["dispatch/runtime.ts", 1626], ["health.ts", 922], ["dispatch/coordinator.ts", 873], ["executionStore.ts", 839], ["dispatch/decide.ts", 832], ["usage.ts", 741], ["dispatch/placement.ts", 445], ["dispatch/ideaScheduler.ts", 348], ["dispatch/localExecution.ts", 223], ["workerMetrics.ts", 219], ["dispatch/localAdmission.ts", 217], ["providerAuth.ts", 217], ["workerReadiness.ts", 215], ["dispatch/slots.ts", 186], ["workerLifecycle.ts", 184], ["slurmWatcher.ts", 181], ["codexWorkerAccounts/probe.ts", 167], ["dispatch/agySession.ts", 141], ["dispatch/localCapacityObserver.ts", 136], ["workerDecisions.ts", 121], ["roleUsage.ts", 115], ["dispatch.ts", 94], ["roleDefaults.ts", 93], ["dispatch/claudeReport.ts", 92], ["dispatch/queue.ts", 89], ["codexWorkerAccounts/accounts.ts", 78], ["codexWorkerAccounts/fresh.ts", 77], ["dispatch/codexReport.ts", 54], ["dispatch/agyReport.ts", 43], ["dispatch/resultProfile.ts", 40]]], [1, "Result delivery and messages", "route results to the owning Idea, inbox, wake notices", [["routerActions.ts", 665], ["actions.ts", 556], ["codexThreads.ts", 189], ["codexDirect.ts", 183], ["desktopNotice.ts", 146], ["ideaDelivery.ts", 132], ["hookContext.ts", 85], ["routerRoutes.ts", 79], ["codexWake.ts", 76], ["resultRouting.ts", 72], ["messageRoutes.ts", 55]]], [1, "Review and merge", "review ledger (Python), reviewer launch, integration, merge", [["pr_review.py", 2013], ["pr_opinion.py", 217], ["pr_merge.py", 195], ["pr_observe.py", 187], ["reviewRuntime.ts", 167], ["serverReviewHost.ts", 142], ["pr_integration.py", 137], ["localReviewService.ts", 134], ["localReviewDelivery.ts", 125], ["pr_runtime.py", 114], ["pr_trial.py", 98], ["mergeQueue.ts", 86], ["mergeApproval.ts", 72], ["trialReview.ts", 49]]], [1, "Profile writer and recovery", "one writer per profile, backup, dispatch activation", [["registryBackup.ts", 1835], ["registryWriter.ts", 473], ["registryTransfer.ts", 371], ["trialOperator.ts", 181], ["localTrial.ts", 170], ["registryCutover.ts", 166], ["retiredHistory.ts", 91], ["trialBackup.ts", 70], ["localFileIdentity.ts", 34]]], [1, "Readers", "one file per app; private formats", [["sources/codexApp.ts", 372], ["sources/agyCli.ts", 267], ["sources/sqliteFreshness.ts", 247], ["sources/agyApp.ts", 189], ["sources/claudeSubagents.ts", 170], ["sources/claudeApp.ts", 146], ["sources/status.ts", 13]]], [0, "Hub and relay", "home Mac install, devices, phone control, task relay", [["hubWorkstreams.ts", 483], ["hubRecovery.ts", 459], ["hubStore.ts", 405], ["hubMap.ts", 392], ["dispatch/remoteAuthority.ts", 355], ["hubCoordinator.ts", 280], ["hubPeerRelay.ts", 275], ["machineRegistry.ts", 259], ["dispatch/remoteCheckout.ts", 230], ["dispatch/sharedCapacity.ts", 217], ["hubActions.ts", 199], ["pairedPeerHistory.ts", 194], ["dispatch/mountedPool.ts", 190], ["hubControl.ts", 187], ["offlineMachineRegistry.ts", 181], ["dispatch/remoteTransport.ts", 156], ["hubSync.ts", 154], ["dispatch/remoteExecutor.ts", 149], ["pairedRegistry.ts", 146], ["pairedSend.ts", 137], ["hubControlPage.ts", 135], ["pairedSender.ts", 120], ["machineDirectory.ts", 117], ["returnedPeer.ts", 113], ["hubAlerts.ts", 107], ["offlineHubIdentity.ts", 106], ["hubMail.ts", 104], ["dispatch/approvedPool.ts", 103], ["hubRelayChats.ts", 99], ["hubDesktop.ts", 98], ["pairedContinue.ts", 98], ["dispatch/remotePolicy.ts", 85], ["hubNode.ts", 83], ["machineLookup.ts", 73], ["dispatch/relayAuthority.ts", 65], ["hubResults.ts", 63], ["peerBranch.ts", 63], ["hubRelayVisibility.ts", 60], ["relayCheckpoint.ts", 51], ["hubReceipts.ts", 49], ["localProject.ts", 20]]], [0, "Opt-in features", "push notices, phone view, remote inventory, experiment logs", [["remoteHerdrRunner.ts", 1248], ["remoteInventory.ts", 1064], ["notificationDispatcher.ts", 1023], ["phoneServer.ts", 731], ["experimentLogReader.ts", 662], ["notificationStore.ts", 464], ["experimentLogRoutes.ts", 325], ["experimentRootsConfig.ts", 304], ["remoteHostsConfig.ts", 247], ["experimentLogs.ts", 233], ["phoneCredentials.ts", 177], ["phoneAdminRoutes.ts", 136], ["phoneSignIn.ts", 85], ["notificationRoutes.ts", 76], ["remoteInventoryRoutes.ts", 32]]], [0, "Peer mail and idea links", "idea-to-idea messages with a 6-wake breaker", [["peerMailbox.ts", 1508], ["peerMailboxActions.ts", 924], ["ideaLinkActions.ts", 371], ["ideaLinks.ts", 349], ["ideaLinkRoutes.ts", 195], ["peerMailboxRoutes.ts", 172]]], [0, "Transcripts and token history", "JSONL tailer, full-text search, read and unread, token counts", [["transcriptStore.ts", 1851], ["transcriptIndexer.ts", 684], ["tokenUsage.ts", 332], ["transcriptRoutes.ts", 138], ["usageFiles.ts", 103]]], [0, "To-dos", "sticky notes with 10-step undo", [["todoStore.ts", 561], ["todoRoutes.ts", 120]]]];
 const fmt=n=>n.toLocaleString('en-US');
 const sum=g=>g[3].reduce((s,f)=>s+f[1],0);
 const max=Math.max(...groups.map(sum));
