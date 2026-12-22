@@ -47,16 +47,18 @@ afterAll(()=>{
 });
 
 it("recognizes only the exact environment launch",()=>{
-  expect(argsFromEnv(claude+" --args-from-env\n")).toBe(true);
+  expect(argsFromEnv(claude+" --args-from-env\n",claude)).toBe(true);
   for(const args of [claude,claude+" --resume=x --args-from-env",claude+" --args-from-env --resume=x",
-    claude+" --args-from-env-file","/bin/zsh --args-from-env"]) expect(argsFromEnv(args)).toBe(false);
+    claude+" --args-from-env-file","/bin/zsh --args-from-env","/other"+claude+" --args-from-env",
+    claude+" --resume=old /fake/claude --args-from-env",claude+" --resume=old --model x/claude --args-from-env"])
+    expect(argsFromEnv(args,claude)).toBe(false);
 });
 
 describe.runIf(process.platform==="darwin")("host ID in the launch environment",()=>{
   // Stands in for ps, so the real shell filter runs without reading any process.
-  const fake=(output:string)=>{
+  const fake=(output:string,exit=0)=>{
     const file=join(dir,"ps");
-    writeFileSync(file,`#!/bin/sh\ncat <<'END'\n${output}\nEND\n`);
+    writeFileSync(file,Buffer.from(`#!/bin/sh\ncat <<'END'\n${output}\nEND\nexit ${exit}\n`,"latin1"));
     chmodSync(file,0o700);
     return file;
   };
@@ -74,7 +76,16 @@ describe.runIf(process.platform==="darwin")("host ID in the launch environment",
   ])("refuses %s",async(_,output)=>{
     expect(await launchedFor(5,host,fake(output))).toBe(false);
   });
-  it("refuses when ps fails",async()=>{
+  it("ignores the server's own locale and grep options",async()=>{
+    vi.stubEnv("LC_ALL","en_US.UTF-8");
+    vi.stubEnv("GREP_OPTIONS","-v");
+    try {
+      expect(await launchedFor(5,host,fake(`claude --args-from-env NOTE=\xff\xa0 ${id(host)} HOME=/x`))).toBe(true);
+      expect(await launchedFor(5,host,fake("claude --args-from-env HOME=/x"))).toBe(false);
+    } finally {vi.unstubAllEnvs();}
+  });
+  it("refuses when ps fails, even after printing a match",async()=>{
+    expect(await launchedFor(5,host,fake(id(host),1))).toBe(false);
     expect(await launchedFor(5,host,join(dir,"absent"))).toBe(false);
   });
 });
