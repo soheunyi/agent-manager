@@ -90,11 +90,12 @@ function parseReceipt(text:string,session:string,commands:readonly string[],mark
   return {turnId:parent.uuid as string,itemId:result.uuid as string};
 }
 
-export function desktopProcess(pid:number,host:string,session:string) {
+export function desktopProcess(pid:number,host:string,session:string,start?:string) {
   try {
     const path=join(realpathSync(claudeConfig()),"sessions",String(pid)+".json");
     const peer=JSON.parse(read(path,1024*1024));
     return peer.pid===pid && peer.hostSessionId===host && peer.sessionId===session &&
-      peer.entrypoint==="claude-desktop" && peer.kind==="interactive";
+      peer.entrypoint==="claude-desktop" && peer.kind==="interactive" &&
+      (start===undefined || (start!=="" && peer.procStart===start));
   } catch {return false;}
 }
