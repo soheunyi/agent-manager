@@ -567,10 +567,10 @@ export function IdeaMap(props: IdeaMapProps) {
     const previous = prevSelectionRef.current;
     prevSelectionRef.current = open;
     if (open === null || openNode) return;
-    // A new selection of a done or dropped idea (from the rail or the activity feed) that "Show done"
-    // hides: reveal done ideas. Any other way the open node disappears (the user clicks Hide done, or
+    // A new selection of a done or dropped idea (from the rail or the activity feed) that "Show done/dropped"
+    // hides: reveal done and dropped ideas. Any other way the open node disappears (the user clicks Hide done/dropped, or
     // the selected idea becomes done while done ideas are hidden) clears the selection instead, so
-    // Hide done never turns itself back on.
+    // Hide done/dropped never turns itself back on.
     if (open !== previous && !showDone && ideas.some((idea) => idea.id === open)) {
       setShowDone(true);
       return;
@@ -747,7 +747,7 @@ export function IdeaMap(props: IdeaMapProps) {
           )}
           {(hiddenDone > 0 || showDone) && (
             <button type="button" className="link" aria-pressed={showDone} onClick={() => setShowDone(!showDone)}>
-              {showDone ? "Hide done" : `Show done (${hiddenDone})`}
+              {showDone ? "Hide done/dropped" : `Show done/dropped (${hiddenDone})`}
             </button>
           )}
           {props.hubInspector ? (
