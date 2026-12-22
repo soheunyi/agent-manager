@@ -4,8 +4,8 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { PR_REVIEW_WORKSTREAM } from "./health.ts";
-import { inspectStoppedMode, type LocalMode } from "./registryWriter.ts";
-import { requireSettled, trialOperator } from "./trialOperator.ts";
+import { inspectStoppedMode } from "./registryWriter.ts";
+import { trialOperator, UNSETTLED } from "./trialOperator.ts";
 
 export interface WorkersOn { workstream: string; changed: boolean }
 
@@ -52,11 +52,9 @@ export function workersOn(name?: string): WorkersOn {
     throw Error(`An earlier change to "${mode.project}" is unfinished. ${GUIDE}`);
 
   // Runs under the writer lock, before each change commits.
-  const operator = trialOperator((next: Readonly<LocalMode>, operation) => {
-    const extending = operation === "extend";
-    if (extending) requireSettled(next);
+  const operator = trialOperator((_next, operation) => {
     // Idle workers of a workstream that is already on may stay open.
-    const open = read(db => extending
+    const open = read(db => operation === "extend"
       ? db.prepare("SELECT 1 FROM dispatch_workers WHERE closed_at IS NULL AND workstream_id=?").get(workstream)
       : db.prepare("SELECT 1 FROM dispatch_workers WHERE closed_at IS NULL").get());
     if (open) throw Error(`Workers from an earlier setup are still open. ${GUIDE}`);
@@ -65,8 +63,8 @@ export function workersOn(name?: string): WorkersOn {
   if (mode?.phase === "active") {
     try { operator.extend(mode, { workstream, project }, []); }
     catch (err) {
-      if (/Incomplete local trial reconciliation/.test(String(err)))
-        throw Error("Workers are still busy or have results to deliver. Run npm start, let them finish, then try again.");
+      if (err instanceof Error && err.message === UNSETTLED)
+        throw Error("Workers are still busy or have results to deliver. Run npm start, let them finish, then try again. If this repeats, follow docs/local-idea-trial.md.");
       throw err;
     }
   } else operator.activate(mode ?? operator.stage({ workstream }, epoch), []);

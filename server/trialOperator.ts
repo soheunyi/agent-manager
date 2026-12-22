@@ -57,12 +57,15 @@ function tables(db:DatabaseSync) {
   } finally { if (db.isTransaction) db.exec("ROLLBACK"); }
 }
 
-export function requireSettled(m:Mode) {
+// Separate wording, so a caller can tell unfinished work from a damaged or changed profile.
+export const UNSETTLED = "Incomplete local trial reconciliation: unfinished work or undelivered results";
+
+function requireSettled(m:Mode) {
   const store = new ExecutionStore(trialStore(m.instance));
   try {
     for (const {workstream} of [m,...(m.members??[])]) {
       const metrics = store.localDeliveryMetrics(workstream);
-      requireState(!store.openAttempts(workstream).length && !metrics.pending && !metrics.claimed && !metrics.unknown);
+      if (store.openAttempts(workstream).length || metrics.pending || metrics.claimed || metrics.unknown) throw Error(UNSETTLED);
     }
   } finally { store.close(); }
 }
@@ -131,6 +134,8 @@ export function trialOperator(reconciled:Reconcile) {
             receipt.project===project && receipt.store===trialStoreIdentity(trialStore(mode.instance),receipt.store));
           requireState(matchesMember(db,target));
           trialBackup(mode,project,"activate");
+          // Opening the store can record crash recovery, so check only after the backup.
+          requireSettled(mode);
           const policy={instance:mode.instance,enabledLocal:(ws:string)=>ws===target.workstream,primary:primaryIdeaThread,agy:agySession,claude:(id:string)=>!!claudeSession(id)};
           enrollWorkstream(db,policy,target.workstream,owners);
           return true;
