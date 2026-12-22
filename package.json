@@ -10,7 +10,6 @@
   },
   "scripts": {
     "start": "node server/main.ts",
-    "workers:on": "node scripts/workers-on.ts",
     "build": "vite build",
     "dev:web": "vite",
     "dev:fixture": "vite --config vite.fixture.config.ts",

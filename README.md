@@ -65,7 +65,7 @@ Try it:
 3. Turn on workers for the workstream. Stop the server with Ctrl-C, run this command with your workstream's name, then run `npm start` again. The command makes a private backup first.
 
    ```bash
-   npm run workers:on -- "Workstream name"
+   node scripts/workers-on.ts "Workstream name"
    ```
 
 4. Link a Desktop chat to an Idea. Once the server verifies it, that chat can request workers. If upgrading, read [offline migration](docs/server-dispatch.md) before restarting.

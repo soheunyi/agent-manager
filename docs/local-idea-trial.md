@@ -8,7 +8,7 @@ The authenticated `GET /api/act/whoami` response and each workstream in `/api/sn
 
 ## Turn on workers with one command
 
-With the server stopped, run `npm run workers:on -- "Workstream name"`, then `npm start`. With only one workstream you can omit the name. The command turns on the first workstream or adds another one. It uses the operator functions below, holds the writer lock and makes the same private backup before it opens the record of past jobs. Running it again changes nothing. It also finishes its own interrupted run.
+With the server stopped, run `node scripts/workers-on.ts "Workstream name"`, then `npm start`. With only one workstream you can omit the name. The command turns on the first workstream or adds another one. It uses the operator functions below, holds the writer lock and makes the same private backup before it opens the record of past jobs. Running it again changes nothing. It also finishes its own interrupted run.
 
 It refuses a running server, workers left open by an earlier setup, busy workers or undelivered results in the active profile, and any change to a setup that includes the Agent Manager workstream, which also owns PR review. Use the sections below for those cases. Turning workers off also remains an operator step.
 
