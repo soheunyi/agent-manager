@@ -57,7 +57,7 @@ function tables(db:DatabaseSync) {
   } finally { if (db.isTransaction) db.exec("ROLLBACK"); }
 }
 
-function requireSettled(m:Mode) {
+export function requireSettled(m:Mode) {
   const store = new ExecutionStore(trialStore(m.instance));
   try {
     for (const {workstream} of [m,...(m.members??[])]) {
