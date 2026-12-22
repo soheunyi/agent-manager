@@ -1,10 +1,12 @@
 # Agent Manager
 
-Agent Manager is a local server and web page for running a team of coding agents on your Mac. You talk with chats in your usual apps (Claude, Codex, Antigravity): one Main chat per line of work, and one chat per idea. Main sends each request to the Idea chat that owns it. That chat asks the server for workers, and the server runs them in herdr panes, delivers their results back to it, and reviews and merges its pull requests. The page shows every agent, its task and its state, grouped by line of work.
+**Run a team of coding agents from the chats you already use.** Agent Manager is a local web page and server for your Mac. It shows what your Claude, Codex and Antigravity agents are doing, hands tasks to background workers, and brings the results back to the right chat.
 
-**See how it fits together:** [interactive architecture page](https://soheunyi.github.io/agent-manager/architecture.html) (diagram with one button per data flow) and its [text summary](docs/ARCHITECTURE.md).
+You keep one Main chat per line of work and, if you like, one chat per idea. Main passes each request to the Idea chat that owns it. That chat asks the server for a worker, the server runs it in a [herdr](https://herdr.dev) pane, and the result returns to that chat. Automatic pull request review and merge works only for this repository.
 
-![Agent Manager walkthrough, recorded before the coordinator was retired, showing a user linking two workshop ideas to chats and a coordinator routing work to three workers](docs/demo/agent-manager-loop.gif)
+**New here?** Start with the [introduction and interactive diagram](https://soheunyi.github.io/agent-manager/architecture.html), which follows one task from start to finish. There is also a [text summary](docs/ARCHITECTURE.md).
+
+![The Agent Manager page for a sample project, with a map of its ideas, one of them waiting for approval, and the chats working on them](docs/demo/workstream-example.png)
 
 > AI agents: read [AGENT_README.md](AGENT_README.md) instead of this file.
 
@@ -14,7 +16,7 @@ Requirements:
 
 - macOS.
 - Node 24 or later (`node --version`).
-- herdr installed, with its server running. Workers run in herdr panes.
+- [herdr](https://herdr.dev) installed, with its server running. Workers run in herdr panes.
 - `curl` and `jq` on your PATH. The agent skill uses them.
 - One or more agent apps: Claude Code or the Claude desktop app, Codex (CLI or ChatGPT desktop app), Antigravity (app or `agy` CLI).
 
@@ -60,7 +62,7 @@ Try it:
 
 1. In an agent app, open a new chat and ask: "Report your current task to the Agent Manager." The task shows on that chat's row in **All sessions**.
 2. On the **Workstreams** tab, click **New workstream**, give it a name, and attach that chat as Main.
-3. Link a Desktop chat to an Idea. In an [active local workstream](docs/local-idea-trial.md), the verified chat can request workers automatically. If upgrading, read [offline migration](docs/server-dispatch.md) before restarting.
+3. Link a Desktop chat to an Idea. A new workstream cannot start workers yet: turning on server dispatch is a [manual operator step](docs/local-idea-trial.md#operator-sequence). After that, a verified linked chat can request workers automatically. If upgrading, read [offline migration](docs/server-dispatch.md) before restarting.
 
 To remove everything that the installer added, run `npm run skill:uninstall`.
 
