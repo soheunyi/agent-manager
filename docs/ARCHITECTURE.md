@@ -2,14 +2,14 @@
 
 The interactive version of this overview is [docs/architecture.html](architecture.html). On GitHub Pages it is at <https://soheunyi.github.io/agent-manager/architecture.html>. It opens with an introduction for new readers and one task followed from start to finish. Below that it has a system diagram with one button per data flow, the roles, a code map, the stores, the identity rules, the hub boundary and the known weak spots.
 
-The page describes `main` at `f066219` (2026-12-21). Update it in the same pull request as a change to the architecture.
+The page describes `main` at `f066219` (2026-12-20). Update it in the same pull request as a change to the architecture.
 
 ## Summary
 
 - **One process per laptop.** `node server/main.ts` binds to `127.0.0.1:7777`. It serves the page, the JSON API and one server-sent event stream (`/api/events`).
 - **One record.** herdr and the desktop apps (Claude, Codex, Antigravity) store no workstreams, ideas, places or messages. The registry (`~/.config/agent-manager/registry.db`) is the only record. One desktop service owns a profile and its writer lock.
 - **Refresh loop.** `refresh()` runs every 5 s and 250 ms after a herdr change event. `collect()` in `server/snapshot.ts` runs one reader per source, and a reader skips files that have not changed. A failed reader becomes a health chip. `registry.reconcile()` gives each agent a stable manager ID. The page gets one full snapshot, then patches.
-- **Main routes, Ideas own the work.** There is no coordinator agent. Main finds the enrolled Idea chat that owns a request (`workerRouting.eligibleIdeas`) and sends it one brief. Main never submits worker requests.
+- **Main routes, Ideas own the work.** There is no coordinator agent. Main finds the verified Idea chat that owns a request (`workerRouting.eligibleIdeas`) and sends it one brief. Main never submits worker requests.
 - **Verified requests.** In a workstream with active server dispatch, linking a Desktop chat to an open or active Idea gives it worker access once the server verifies the chat. Turning on dispatch for a workstream is a manual operator step. The linked chat runs `idea_request.py` (`dispatch`, `status`, `cancel`, `review-plan`). The server accepts a request only after it matches the request to that chat's own completed command in the provider's records. Unverifiable requests fail closed.
 - **Execution ledger.** Each request becomes a task, deduplicated by key. Starts are attempts. The first result of an attempt and its outbox receipt commit together, and delivery claims prevent a second send.
 - **Scheduler.** `server/dispatch/` picks the provider by usage pace (Claude or Antigravity; both Codex accounts too when `AM_CODEX_SECOND_WORKERS=1`, kept in `~/.config/agent-manager/server.env`), with at most 6 workers per workstream. `server/workerReadiness.ts` checks an idle pane before reuse.
@@ -27,7 +27,7 @@ The page describes `main` at `f066219` (2026-12-21). Update it in the same pull 
 | Execution and workers | `server/executionStore.ts`, `server/dispatch/`, `server/workerReadiness.ts`, `server/workerLifecycle.ts`, `server/usage.ts` |
 | Result delivery | `server/resultRouting.ts`, `server/ideaDelivery.ts`, `server/actions.ts`, `scripts/inbox-hook.ts` |
 | Review and merge | `plugin/skills/agent-manager/pr_review.py`, `server/reviewRuntime.ts`, `server/serverReviewHost.ts`, `server/mergeQueue.ts`, `server/mergeApproval.ts` |
-| Profile and enrollment | `server/registryWriter.ts`, `server/trialOperator.ts`, `docs/local-idea-trial.md`, `docs/server-dispatch.md` |
+| Profile and dispatch activation | `server/registryWriter.ts`, `server/trialOperator.ts`, `docs/local-idea-trial.md`, `docs/server-dispatch.md` |
 | Hub and relay | `server/hub*.ts`, `plugin/skills/relay/`, `docs/hub-plan.md` |
 | App readers | `server/sources/` |
 | Token history | `server/tokenUsage.ts`, `server/usageFiles.ts`, `scripts/token-usage.ts` |
