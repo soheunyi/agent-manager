@@ -33,6 +33,14 @@ export function approvalText(event:Record<string,any>,provider:"agy"|"claude"|"c
        event.entrypoint==="claude-desktop" && event.isSidechain===false && event.userType==="external" &&
        event.origin?.kind==="human" && !event.isMeta && !event.toolUseResult && typeof event.message.content==="string")
       return {text:event.message.content,at:Date.parse(event.timestamp),id:event.uuid};
+    // A message typed while Claude is working is stored only as this attachment. Messages from other
+    // sessions and task notices use the same shape with another origin and without humanTurn.
+    const typed=event.attachment;
+    if(event.type==="attachment" && typed?.type==="queued_command" && event.sessionId===session &&
+       event.entrypoint==="claude-desktop" && event.isSidechain===false && event.userType==="external" &&
+       typed.origin?.kind==="human" && typed.humanTurn===true && typed.commandMode==="prompt" &&
+       !typed.isMeta && typeof typed.prompt==="string")
+      return {text:typed.prompt,at:Date.parse(event.timestamp),id:event.uuid};
     return;
   }
   const p=event.payload;
