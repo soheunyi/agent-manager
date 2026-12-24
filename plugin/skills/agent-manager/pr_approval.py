@@ -1,0 +1,58 @@
+"""Which merges wait for the user. The default is to merge after a clean independent review.
+
+The user does not follow implementation details, so a question about tests, API names or file types gets a
+blind yes. Ask only where the user would lose something: existing stored data, or control over merges.
+Everything else is the reviewer's job. pr_review.py still picks the review depth from its own, wider rules.
+"""
+import re
+from pathlib import Path
+
+from pr_review import COMMENT_PREFIX, TEST, changed_lines
+
+# A change here could let later changes merge without the user.
+GATE_PATHS = {"plugin/skills/agent-manager/pr_approval.py", "plugin/skills/agent-manager/pr_merge.py",
+              "server/mergeApproval.ts", "server/mergeQueue.ts"}
+REASONS = {
+    "approval-rules": "it changes when merges need the user's approval",
+    "existing-data": "it can change or delete data that is already stored",
+    "unreadable-diff": "GitHub does not show all of its code, so it could not be checked for the two cases above",
+}
+CODE = set(COMMENT_PREFIX) | {".mts", ".cts", ".cjs", ".sql"}
+MIGRATION_PATH = re.compile(r"migrat", re.I)
+# A new table leaves stored data alone. Altering, dropping, renaming or stepping the schema version does not.
+DATA_LINE = re.compile(r"\b(?:(?:alter|drop)\s+table|rename\s+to|user_version\s*=(?!=)|migrat\w*\s*\()", re.I)
+
+
+def approval_reasons(files):
+    """Sorted REASONS keys for one GitHub comparison. Empty means a clean review is enough."""
+    if not isinstance(files, list) or not 0 < len(files) < 300:  # Compare caps the file list at 300.
+        return ["unreadable-diff"]
+    reasons = set()
+    for file in files:
+        names = [n for n in (file["filename"], file.get("previous_filename")) if n]
+        suffix = Path(names[0]).suffix.lower()
+        if GATE_PATHS & set(names):
+            reasons.add("approval-rules")
+        if suffix not in CODE or any(TEST.search(n) for n in names):
+            continue
+        if any(MIGRATION_PATH.search(n) for n in names):
+            reasons.add("existing-data")
+        lines = changed_lines(file)
+        if lines is None or file.get("truncated") or file.get("patch_truncated"):
+            # A pure rename or an empty file has no patch and hides nothing.
+            if file.get("changes") != 0:
+                reasons.add("unreadable-diff")
+            continue
+        comment = COMMENT_PREFIX.get(suffix, "//")
+        if any(DATA_LINE.search(line) for line in lines if not line.startswith((comment, "* ", "/*"))):
+            reasons.add("existing-data")
+    return sorted(reasons)
+
+
+def approval_question(number, nonce, reasons):
+    why = "; ".join(REASONS[r] for r in reasons)
+    code = f"#{number} {nonce}"
+    return (f"PR #{number} waits for the user's merge approval because {why}. Tell the user in one or two plain "
+            "sentences what they would notice or could lose, without implementation details, and what you recommend. "
+            f"Then ask for exactly one line in this Idea chat: ‘approve {code}’ or ‘decline {code}’. "
+            "An agent cannot approve for the user.")

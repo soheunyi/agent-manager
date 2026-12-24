@@ -336,7 +336,7 @@ dl.words dd{margin:0}
 <div><h3>Approve: what only you can decide</h3><p class="sum">The server never turns a message, a worker's text or a relay into your approval.</p></div>
 <ol>
 <li><b>Permission prompts.</b> When a worker is blocked at a permission prompt, the server alerts Main and the page shows a banner with <b>Go to pane</b>. Only you answer it.</li>
-<li><b>Protected merges.</b> A PR that changes existing tests, API surfaces or migrations, or has an uncertain diff, gets a <code>pr-merge</code> message in its Idea chat with a random code. You type the exact line <code>approve #N CODE</code> or <code>decline #N CODE</code> in that chat (the older Korean words still work). A forwarded message, tool output or Main approval does not count, and a new head needs a new decision.</li>
+<li><b>Protected merges.</b> Most clean PRs merge without a question. A PR that can change stored data, changes the approval rules, or has a diff that cannot be read in full gets a <code>pr-merge</code> message in its Idea chat with a random code. You type the exact line <code>approve #N CODE</code> or <code>decline #N CODE</code> in that chat (the older Korean words still work). A forwarded message, tool output or Main approval does not count, and a new head needs a new decision.</li>
 <li><b>Map changes.</b> Findings show at once. New ideas, "done" and "dropped" proposed by Idea chats wait on the map for your Accept or Reject.</li>
 <li><b>Exceptions.</b> Disputes, holds, sign-in failures and project-wide deployment decisions go to Main as notices. A notice asks for judgment; it grants nothing.</li>
 </ol>
