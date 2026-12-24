@@ -52,16 +52,18 @@ const desktop={
   queue:(thread:string,message:number)=>queueWithReceipt(thread,message),
   idle:completedTurn,
   sole:onlyNotice,
-  // The link would launch a closed app. Without a running one the notice stays queued.
+  // The wake link makes Desktop resume the chat and run its queued notice without showing a window. The
+  // plain codex://threads/<id> link shows the chat, which must never happen while the user works elsewhere.
+  // Any link would launch a closed app, so without a running one the notice stays queued.
   open:async(thread:string)=>{
     const {stdout}=await run("/usr/bin/lsappinfo",["find","bundleid=com.openai.codex"],{timeout:3000});
     if(!stdout.includes("ASN:"))return;
-    await run("/usr/bin/open",["-g","codex://threads/"+thread],{timeout:3000});
+    await run("/usr/bin/open",["-g","codex://threads/wake/"+thread],{timeout:3000});
   },
 };
 
 // Only sends between Main and a current enrolled Idea, in either direction, opt into this fallback.
-// The inbox remains authoritative. Opening a URL sends no additional input.
+// The inbox remains authoritative. The wake link sends no additional input.
 export function ideaWake(ctx:ActionContext,from:string,to:string,thread:string,io=desktop){
   if(!uuid.test(thread) || !ctx.workerRouting || !ctx.queueCodexNotice)return;
   if(io===desktop && ctx.queueCodexNotice!==queueCodexNotice)return;

@@ -124,7 +124,7 @@ it("recognizes compressed completed turns, prefers live data and refuses other q
     expect(cli.mock.calls.map(c=>c.slice(0,2))).toEqual([
       ["codex",["queue","--thread",thread,"--message",expect.stringContaining("#"+sent.id)]],
       ["/usr/bin/lsappinfo",["find","bundleid=com.openai.codex"]],
-      ["/usr/bin/open",["-g","codex://threads/"+thread]],
+      ["/usr/bin/open",["-g","codex://threads/wake/"+thread]],
     ]);
     // A closed app is never launched. The notice stays queued.
     running="";
