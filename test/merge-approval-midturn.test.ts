@@ -19,6 +19,7 @@ it("rejects the same text from another session, a notice, a hook or a subagent",
     {origin:undefined},{humanTurn:undefined},{isMeta:true},{commandMode:"bash"},
     {type:"hook_additional_context"},{prompt:[{type:"text",text:approve}]},
   ])expect(approvalText({...row,attachment:{...typed,...patch}},"claude","x")).toBeUndefined();
-  for(const patch of [{sessionId:"y"},{entrypoint:"cli"},{isSidechain:true},{userType:"internal"},{type:"queue-operation"},{attachment:undefined}])
+  for(const patch of [{sessionId:"y"},{entrypoint:"cli"},{isSidechain:true},{userType:"internal"},{type:"queue-operation"},{attachment:undefined},
+    {isMeta:true},{toolUseResult:{}},{origin:{kind:"peer"}}])
     expect(approvalText({...row,...patch},"claude","x")).toBeUndefined();
 });

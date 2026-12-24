@@ -39,7 +39,8 @@ export function approvalText(event:Record<string,any>,provider:"agy"|"claude"|"c
     if(event.type==="attachment" && typed?.type==="queued_command" && event.sessionId===session &&
        event.entrypoint==="claude-desktop" && event.isSidechain===false && event.userType==="external" &&
        typed.origin?.kind==="human" && typed.humanTurn===true && typed.commandMode==="prompt" &&
-       !typed.isMeta && typeof typed.prompt==="string")
+       !typed.isMeta && !event.isMeta && !event.toolUseResult && (!event.origin || event.origin.kind==="human") &&
+       typeof typed.prompt==="string")
       return {text:typed.prompt,at:Date.parse(event.timestamp),id:event.uuid};
     return;
   }
