@@ -55,19 +55,22 @@ const desktop={
   open:async(thread:string)=>{await run("/usr/bin/open",["-g","codex://threads/"+thread],{timeout:3000});},
 };
 
-// Only the Main -> current enrolled Idea send path opts into this fallback.
+// Only sends between Main and a current enrolled Idea, in either direction, opt into this fallback.
 // The inbox remains authoritative. Opening a URL sends no additional input.
 export function ideaWake(ctx:ActionContext,from:string,to:string,thread:string,io=desktop){
   if(!uuid.test(thread) || !ctx.workerRouting || !ctx.queueCodexNotice)return;
   if(io===desktop && ctx.queueCodexNotice!==queueCodexNotice)return;
-  const streams=ctx.workstreams?.filter(w=>w.mainId===from && w.threadIds.includes(to));
+  const streams=ctx.workstreams?.filter(w=>(w.mainId===from && w.threadIds.includes(to)) ||
+    (w.mainId===to && w.threadIds.includes(from)));
   const ws=streams?.[0];
   if(!ws || streams?.length!==1 || to===from)return;
+  const toMain=ws.mainId===to;
   const owner=()=>{
-    if(ctx.registry.getWorkstream(ws.id)?.main_agent_id!==from)return;
+    if(ctx.registry.getWorkstream(ws.id)?.main_agent_id!==(toMain?to:from))return;
     const route=ctx.workerRouting?.(ws);
     if(route?.mode!=="server" || route.state!=="active")return;
-    return route.eligibleIdeas.find(b=>b.agent===to && b.thread===thread);
+    // The enrolled binding names the Idea's thread. Main is identified by the workstream itself.
+    return route.eligibleIdeas.find(b=>toMain ? b.agent===from : b.agent===to && b.thread===thread);
   };
   const initial=owner();
   if(!initial)return;
@@ -85,7 +88,7 @@ export function ideaWake(ctx:ActionContext,from:string,to:string,thread:string,i
       await io.open(thread);
     } catch {
       // A durable wake already exists. Never requeue on an uncertain open.
-      console.warn("Could not confirm Codex Idea activation for inbox",message);
+      console.warn("Could not confirm Codex chat activation for inbox",message);
     }
   };
 }

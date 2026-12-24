@@ -39,14 +39,39 @@ function setup(){
 }
 
 it("opens only the current enrolled recipient once, without sending another prompt",async()=>{
-  const {ctx,io,from,to,log,wake}=setup();
-  expect(ideaWake(ctx,to,from,thread,io)).toBeUndefined();
+  const {ctx,io,to,log,wake}=setup();
   await wake()!(thread,log());
   expect(io.queue).toHaveBeenCalledTimes(1);
   expect(io.open).toHaveBeenCalledExactlyOnceWith(thread);
   expect(ctx.registry.inbox(to)).toHaveLength(1);
   ctx.workerRouting=()=>({mode:"server",state:"draining",eligibleIdeas:[]});
   expect(wake()).toBeUndefined();
+});
+
+it("opens Main for an enrolled Idea, and for nobody else",async()=>{
+  const {ctx,io,pin,from:main,to:idea}=setup();
+  const wake=()=>ideaWake(ctx,idea,main,thread,io);
+  const log=()=>ctx.registry.logMessage({from_agent_id:idea,to_agent_id:main,text:"report",via:"am",outcome:"queued",sent_at:1,error:null}).id;
+  // The binding holds the Idea's own thread, which never matches Main's.
+  pin.thread="22222222-2222-4222-8222-222222222222";
+  await wake()!(thread,log());
+  expect(io.queue).toHaveBeenCalledTimes(1);
+  expect(io.open).toHaveBeenCalledExactlyOnceWith(thread);
+  // A second unread message leaves the chat alone.
+  await wake()!(thread,log());
+  expect(io.open).toHaveBeenCalledTimes(1);
+  pin.agent="another-agent";
+  expect(wake()).toBeUndefined();
+});
+
+it("does not open a former Main",async()=>{
+  const {ctx,io,from:main,to:idea}=setup();
+  const queue=ideaWake(ctx,idea,main,thread,io)!;
+  const id=ctx.registry.logMessage({from_agent_id:idea,to_agent_id:main,text:"report",via:"am",outcome:"queued",sent_at:1,error:null}).id;
+  vi.spyOn(ctx.registry,"getWorkstream").mockReturnValue({...ctx.registry.getWorkstream(ctx.workstreams![0]!.id)!,main_agent_id:idea});
+  await queue(thread,id);
+  expect(io.queue).toHaveBeenCalledTimes(1);
+  expect(io.open).not.toHaveBeenCalled();
 });
 
 it.each(["prior mail","withdrawal","changed owner","pending input","active","unverified","open failed"])("does not replay on %s",async reason=>{
