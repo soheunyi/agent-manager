@@ -3,6 +3,7 @@
 // explicit, delivered handoff; a failed delivery is logged and the old parent stays.
 
 import { ideaWake } from "./ideaWake.ts";
+import type { AgyNoticeStatus } from "./agyWake.ts";
 import type { AgentView, HandoffRequest, IdeaView, ProviderUsage, SendRequest, TaskRequest, WorkstreamView } from "../shared/types.ts";
 import { dropSuperseded, nearestWorkstream } from "../shared/following.ts";
 import { placeIndex } from "../shared/places.ts";
@@ -41,6 +42,8 @@ export interface ActionContext {
   sendClaudeNotice?: (hostId: string, cliId: string | null, messageId: number) => Promise<string | void>;
   /** True when the notice shows up in the receiver's transcript (see desktopNotice.ts). */
   confirmClaudeNotice?: (cliSessionId: string, messageId: number) => Promise<boolean>;
+  /** Offers a pointer wake to the opt-in Antigravity Desktop sidecar when one is connected. */
+  sendAgyNotice?: (conversationId: string, messageId: number) => Promise<AgyNoticeStatus>;
   now: () => number;
   /** Subscription usage per provider (server/usage.ts); passed through by op:"health". */
   usage?: ProviderUsage[];
@@ -223,6 +226,8 @@ type SendResult = MessageRow & {
   codexNotice?: "queued" | "unconfirmed";
   /** "delivered": seen in the receiver's transcript; "written": sent, no check made; "unconfirmed": not seen. */
   claudeNotice?: "written" | "delivered" | "unconfirmed";
+  /** "sent": sidecar reported exit code 0; "unconfirmed": failed or lost result; "unavailable": no open sidecar or ineligible. */
+  agyNotice?: AgyNoticeStatus;
   noticeError?: string;
   /** No wake notice was sent: the wake for this earlier message ID is still pending and also delivers this one. */
   wakeCoalescedWith?: number;
@@ -275,7 +280,8 @@ export async function wakeAfterQueue(ctx: ActionContext, to: AgentView, message:
   if (message.outcome !== "queued" || loc.kind !== "app" || !to.app) return message;
   const claude = loc.source === "claude-app" && ctx.sendClaudeNotice;
   const codex = loc.source === "codex-app" && ctx.queueCodexNotice;
-  if (!claude && !codex) return message;
+  const agy = loc.source === "agy-app" && ctx.sendAgyNotice;
+  if (!claude && !codex && !agy) return message;
   const now = ctx.now();
   const pending = pendingWakeFor(ctx, message.to_agent_id, now);
   if (pending !== null) return { ...message, wakeCoalescedWith: pending };
@@ -283,8 +289,12 @@ export async function wakeAfterQueue(ctx: ActionContext, to: AgentView, message:
   const wakes = wakesOf(ctx.registry);
   const claim = { messageId: message.id, at: now };
   if (ctx.wakeCoalesceMs) wakes.set(message.to_agent_id, claim);
-  const result = await sendWake(ctx, to.app, claude ? "claude" : "codex", message);
-  const failed = result.claudeNotice === "unconfirmed" || result.codexNotice === "unconfirmed";
+  const result = await sendWake(ctx, to.app, claude ? "claude" : codex ? "codex" : "agy", message);
+  const failed =
+    result.claudeNotice === "unconfirmed" ||
+    result.codexNotice === "unconfirmed" ||
+    result.agyNotice === "unconfirmed" ||
+    result.agyNotice === "unavailable";
   if (failed && wakes.get(message.to_agent_id) === claim) wakes.delete(message.to_agent_id);
   return result;
 }
@@ -307,7 +317,22 @@ export async function wakeCodexInbox(ctx: ActionContext, threadId: string, messa
   return true;
 }
 
-async function sendWake(ctx: ActionContext, app: NonNullable<AgentView["app"]>, kind: "claude" | "codex", message: MessageRow): Promise<SendResult> {
+async function sendWake(ctx: ActionContext, app: NonNullable<AgentView["app"]>, kind: "claude" | "codex" | "agy", message: MessageRow): Promise<SendResult> {
+  if (kind === "agy") {
+    if (ctx.registry.message(message.id)?.read_at != null) {
+      return ctx.registry.message(message.id) ?? message;
+    }
+    try {
+      const status = await ctx.sendAgyNotice!(app.id, message.id);
+      if (status === "sent") return { ...message, agyNotice: "sent" };
+      if (status === "unconfirmed") {
+        return { ...message, agyNotice: "unconfirmed", noticeError: "the Antigravity wake sidecar did not confirm delivery; the message waits in its inbox" };
+      }
+      return { ...message, agyNotice: "unavailable" };
+    } catch (err) {
+      return { ...message, agyNotice: "unconfirmed", noticeError: deliveryError(err) };
+    }
+  }
   if (kind === "claude") {
     try {
       const sid = await ctx.sendClaudeNotice!(app.id, app.cliSessionId ?? null, message.id);

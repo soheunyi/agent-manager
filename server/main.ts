@@ -60,6 +60,7 @@ import { collect, finalizeKeys, herdrAgentToView, livePaneOf, stoppedHerdrView }
 import { readClaudeAppSessions } from "./sources/claudeApp.ts";
 import { sendCodexDirect } from "./codexDirect.ts";
 import { codexWakes, confirmClaudeNotice, queueCodexNotice, sendClaudeNotice, setMessageViewOrigin } from "./desktopNotice.ts";
+import { AgyWakeBroker, createAgyWakeSender, handleAgyWakeRoute } from "./agyWake.ts";
 import { handleMessageRoute, toMessageView } from "./messageRoutes.ts";
 import { WorkerLifecycle } from "./workerLifecycle.ts";
 import { TAIL_LINES, userAlertText } from "./health.ts";
@@ -643,12 +644,16 @@ function workerRouting(ws: import("../shared/types.ts").WorkstreamView, s:Snapsh
 }
 const ideaWorkers: IdeaRequests | undefined = trial?.service.requests;
 
+const agyWakeBroker = new AgyWakeBroker();
+const sendAgyNotice = createAgyWakeSender({ broker: agyWakeBroker, registry });
+
 async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, url: URL): Promise<void> {
   const method = req.method ?? "GET";
   // Changes need the token in the Authorization header. A cross-site page cannot set that header
   // without a CORS preflight, which this server never approves.
   const metrics = workerMetricsRoute(workerMetrics, url, method, req.headers.authorization, token);
   if (metrics) return sendJson(res, metrics.status, metrics.body);
+  if (await handleAgyWakeRoute({ broker: agyWakeBroker, token, readJson, sendJson }, req, res, url, method)) return;
   const given = method === "GET" ? tokenFromRequest(req.headers.authorization, url) : tokenFromRequest(req.headers.authorization, new URL("http://x/"));
   if (!tokenMatches(token, given)) {
     sendJson(res, 401, { error: "unauthorized" });
@@ -776,6 +781,7 @@ function actionContext(): ActionContext {
     sendCodexDirect,
     sendClaudeNotice,
     confirmClaudeNotice,
+    sendAgyNotice,
     liveAgentKind: async (paneId) => (await listAgents(HERDR_SOCKET)).find((a) => a.pane_id === paneId)?.agent ?? null,
     liveAgentSession: async (paneId) => {
       const live = await listAgents(HERDR_SOCKET);
@@ -1038,6 +1044,7 @@ async function handleWrites(req: http.IncomingMessage, res: http.ServerResponse,
         ...toMessageView(m),
         codexNotice: m.codexNotice,
         claudeNotice: m.claudeNotice,
+        agyNotice: m.agyNotice,
         noticeError: m.noticeError,
       });
       return;
@@ -1404,6 +1411,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
     void phoneServer?.close();
     hub?.watcher?.stop();
     notificationDispatcher.stop();
+    agyWakeBroker.close();
     server.close();
     registry.close();
     process.exit(0);

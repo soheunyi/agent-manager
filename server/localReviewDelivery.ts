@@ -49,6 +49,7 @@ export function localReviewDelivery(io: LocalReviewTransport): ReviewEffects["se
       const receipt = await managerMessage({ ...ctx, sendCodexDirect: undefined,
         queueCodexNotice: ctx.queueCodexNotice && ((id, n) => { check(id); return ctx.queueCodexNotice!(id, n); }),
         sendClaudeNotice: ctx.sendClaudeNotice && ((id, cli, n) => { check(id); return ctx.sendClaudeNotice!(id, cli, n); }),
+        sendAgyNotice: ctx.sendAgyNotice && ((id, n) => { check(id); return ctx.sendAgyNotice!(id, n); }),
       }, target, text);
       return receipt.outcome === "queued" && receipt.to_agent_id === agent &&
         receipt.from_agent_id === null && receipt.text === text ? "delivered" : "unknown";

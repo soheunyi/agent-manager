@@ -102,7 +102,8 @@ export async function mainException(ctx: ActionContext, scope: Scope, item: Exce
   const wake = await wakeAfterQueue({ ...ctx,
     queueCodexNotice: ctx.queueCodexNotice && ((id, n) => { guard(id); return ctx.queueCodexNotice!(id, n); }),
     sendClaudeNotice: ctx.sendClaudeNotice && ((id, cli, n) => { guard(id); return ctx.sendClaudeNotice!(id, cli, n); }),
+    sendAgyNotice: ctx.sendAgyNotice && ((id, n) => { guard(id); return ctx.sendAgyNotice!(id, n); }),
   }, to, message);
-  return { status: "recorded", id: message.id, wake: wake.claudeNotice ?? wake.codexNotice ??
+  return { status: "recorded", id: message.id, wake: wake.claudeNotice ?? wake.codexNotice ?? wake.agyNotice ??
     (wake.wakeCoalescedWith ? "coalesced" : "inbox") } as const;
 }
