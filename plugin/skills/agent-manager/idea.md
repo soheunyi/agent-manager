@@ -37,6 +37,8 @@ Use the same helper with compact JSON containing exactly `op` set to `answer`, t
 
 ### Agent Manager PR review
 
+Keep one PR per problem area. Put issues that touch the same code in one PR. Before opening a PR, check the open PRs, including drafts. If one already covers that area, add the follow-up there instead of opening another. If a different Idea owns it, ask the user where the follow-up belongs.
+
 Open the PR as a draft with pr_review.py open and your Idea ID. Choose light for a focused check or full for the entire change and its interactions. Choose light or heavy model effort separately. Send the following as a single verified Idea request, substituting the actual number, key and exact head. Use the provider-specific command prefix above.
 
 ~~~sh
