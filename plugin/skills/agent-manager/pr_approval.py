@@ -2,7 +2,8 @@
 
 The user does not follow implementation details, so a question about tests, API names or file types gets a
 blind yes. Ask only where the user would lose something: existing stored data, or control over merges.
-Everything else is the reviewer's job. pr_review.py still picks the review depth from its own, wider rules.
+Everything else is the reviewer's job. That includes a hidden diff in a test or another file type, and the server
+modules that start reviews (serverReviewHost.ts, localReviewService.ts, reviewRuntime.ts). pr_review.py still picks the review depth from its own, wider rules.
 """
 import re
 from pathlib import Path
@@ -34,12 +35,13 @@ def approval_reasons(files):
     reasons = set()
     for file in files:
         names = [n for n in (file["filename"], file.get("previous_filename")) if n]
-        suffix = Path(names[0]).suffix.lower()
         if GATE_PATHS & set(names):
             reasons.add("approval-rules")
-        if suffix not in CODE or TEST.search(names[0]):
+        # Both paths count: code moved into the tests or docs stops running.
+        code = [n for n in names if Path(n).suffix.lower() in CODE and not TEST.search(n)]
+        if not code:
             continue
-        if any(MIGRATION_PATH.search(n) for n in names):
+        if any(MIGRATION_PATH.search(n) for n in code):
             reasons.add("existing-data")
         lines = changed_lines(file)
         if lines is None or file.get("truncated") or file.get("patch_truncated"):
@@ -48,7 +50,7 @@ def approval_reasons(files):
             if hidden or [file.get(key) for key in ("additions", "deletions", "changes")] != [0, 0, 0]:
                 reasons.add("unreadable-diff")
             continue
-        comment = COMMENT_PREFIX.get(suffix, "//")
+        comment = COMMENT_PREFIX.get(Path(code[0]).suffix.lower(), "//")
         if any(DATA_LINE.search(line) for line in lines if not line.startswith((comment, "* "))):
             reasons.add("existing-data")
     return sorted(reasons)

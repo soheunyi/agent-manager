@@ -41,6 +41,11 @@ class Scope(unittest.TestCase):
         self.assertEqual(approval_reasons([edit("scripts/identity-migrate.ts")]), ["existing-data"])
         self.assertEqual(approval_reasons([edit("server/a.ts", "x", "DROP TABLE a", previous_filename="test/a.ts",
                                                 status="renamed")]), ["existing-data"])
+        for path in ("test/a.test.ts", "docs/old.md"):
+            self.assertEqual(approval_reasons([edit(path, "DROP TABLE a", "x", previous_filename="server/a.ts",
+                                                    status="renamed")]), ["existing-data"])
+        self.assertEqual(approval_reasons([edit("test/migrate.test.ts", previous_filename="server/migrate.ts",
+                                                status="renamed")]), ["existing-data"])
         self.assertEqual(approval_reasons([edit("server/a.ts", "x", "rmSync(temp,{recursive:true})")]), [])
 
     def test_asks_about_the_gate_itself(self):

@@ -95,16 +95,19 @@ def eligible(db,actor,n,sha):
     if row and (row["head"],row["owner"])==(sha,pin):
         if row["state"]=="denied":
             return
-        # A question asked under reasons that no longer exist is dropped and the PR is judged again.
-        if row["state"]=="waiting" and set(row["protection"].split(","))<=REASONS.keys():
+        if row["state"]=="waiting":
+            # A question asked under reasons that no longer exist is judged again, unless the user declined it.
+            retired=not set(row["protection"].split(","))<=REASONS.keys()
             answer=actor.request("approval",owner=json.loads(pin)[2],pr=n,nonce=row["nonce"],issued=row["issued"])
             if answer.get("decision") not in ("approved","denied"):
-                return
-            require(answer.get("id") and row["issued"]<=answer["at"]<=int(time.time()*1000),"bad receipt")
-            db.execute("UPDATE server_merges SET decision=?,state=? WHERE pr=?",
-                       (json.dumps(answer),answer["decision"],n))
-            if answer["decision"]=="denied":
-                return
+                if not retired:
+                    return
+            else:
+                require(answer.get("id") and row["issued"]<=answer["at"]<=int(time.time()*1000),"bad receipt")
+                db.execute("UPDATE server_merges SET decision=?,state=? WHERE pr=?",
+                           (json.dumps(answer),answer["decision"],n))
+                if answer["decision"]=="denied":
+                    return
     node,base,protection=evidence(db,actor,n,sha)
     if not row or (row["head"],row["owner"],row["protection"])!=(sha,pin,protection):
         db.execute("INSERT OR REPLACE INTO server_merges(pr,head,owner,nonce,issued,protection,state) VALUES(?,?,?,?,?,?,?)",
