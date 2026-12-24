@@ -3,6 +3,7 @@
 //
 // When the user sends a prompt in a thread, this asks the Agent Manager for messages queued for that
 // thread and adds them to the prompt as extra context. The thread is found by the hook's session_id.
+// It also names project-history notes that appeared since the thread's last prompt.
 // It never blocks the prompt: on any error (server down, timeout, no token) it prints nothing and exits 0.
 
 import fs from "node:fs";
@@ -11,6 +12,7 @@ import path from "node:path";
 
 interface HookInput {
   session_id?: string;
+  cwd?: string;
   hook_event_name?: string;
 }
 
@@ -45,7 +47,14 @@ async function main(): Promise<void> {
       local.push(pickupMail(app, input.session_id, file));
     } catch { /* Continue other inbox deliveries. */ }
   }
-  const combined = [afterTool ? "" : reply.contextHeader, reply.text, ...local]
+  let history = "";
+  if (!afterTool) {
+    try {
+      const { formatNews, takeNews } = await import("../plugin/hooks/project-history.mjs");
+      history = formatNews(takeNews(os.homedir(), `${app}:${input.session_id}`, [input.cwd]));
+    } catch { /* Continue inbox delivery. */ }
+  }
+  const combined = [afterTool ? "" : reply.contextHeader, reply.text, ...local, history]
     .map((s) => (typeof s === "string" ? s.trim() : ""))
     .filter(Boolean)
     .join("\n\n");
