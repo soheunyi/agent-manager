@@ -313,11 +313,126 @@ function main(cmd: string | undefined): void {
   console.log(lines.join("\n"));
 }
 
+export const AGY_WAKE_ID = "agent-manager-wake";
+export const AGY_WAKE_DISPLAY_NAME = "Agent Manager Wake";
+const AGY_WAKE_FILES = ["sidecar.json", "sidecar.mjs"] as const;
+
+export function agyWakeDir(home = os.homedir()): string {
+  return path.join(home, ".gemini", "config", "sidecars", AGY_WAKE_ID);
+}
+
+function agyWakeSourceDir(repo = REPO): string {
+  return path.join(repo, "sidecars", "agy-wake");
+}
+
+function isOurAgyWakeDir(dir: string): boolean {
+  let stat: fs.Stats;
+  try {
+    stat = fs.lstatSync(dir);
+  } catch {
+    return false;
+  }
+  if (!stat.isDirectory() || stat.isSymbolicLink()) return false;
+  const manifestPath = path.join(dir, "sidecar.json");
+  try {
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8")) as { display_name?: unknown; args?: unknown };
+    return (
+      manifest?.display_name === AGY_WAKE_DISPLAY_NAME &&
+      Array.isArray(manifest.args) &&
+      manifest.args.length === 1 &&
+      manifest.args[0] === "sidecar.mjs"
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Installs only the opt-in Antigravity wake sidecar folder. Never modifies ~/.gemini/config/config.json
+ * and never enables the sidecar; the user enables it in the Antigravity app.
+ */
+export function installAgyWakeSidecar(
+  home = os.homedir(),
+  repo = REPO,
+  node = nodeOnPath(),
+): "installed" | "updated" | "unchanged" | "skipped: not our sidecar" {
+  const srcDir = agyWakeSourceDir(repo);
+  const rawManifest = JSON.parse(fs.readFileSync(path.join(srcDir, "sidecar.json"), "utf8")) as Record<string, unknown>;
+  const manifestContent = JSON.stringify({ ...rawManifest, command: node }, null, 2) + "\n";
+  const scriptContent = fs.readFileSync(path.join(srcDir, "sidecar.mjs"), "utf8");
+  const destDir = agyWakeDir(home);
+
+  let existed = false;
+  try {
+    fs.lstatSync(destDir);
+    existed = true;
+  } catch {
+    // Not installed yet.
+  }
+  if (existed) {
+    if (!isOurAgyWakeDir(destDir)) return "skipped: not our sidecar";
+    const sameManifest =
+      fs.existsSync(path.join(destDir, "sidecar.json")) &&
+      fs.readFileSync(path.join(destDir, "sidecar.json"), "utf8") === manifestContent;
+    const sameScript =
+      fs.existsSync(path.join(destDir, "sidecar.mjs")) &&
+      fs.readFileSync(path.join(destDir, "sidecar.mjs"), "utf8") === scriptContent;
+    if (sameManifest && sameScript) return "unchanged";
+  } else {
+    fs.mkdirSync(destDir, { recursive: true });
+  }
+  fs.writeFileSync(path.join(destDir, "sidecar.json"), manifestContent, "utf8");
+  fs.writeFileSync(path.join(destDir, "sidecar.mjs"), scriptContent, "utf8");
+  return existed ? "updated" : "installed";
+}
+
+/** Removes only our two sidecar files, and removes the folder if empty. */
+export function uninstallAgyWakeSidecar(home = os.homedir()): "removed" | "absent" | "skipped: not our sidecar" {
+  const destDir = agyWakeDir(home);
+  try {
+    fs.lstatSync(destDir);
+  } catch {
+    return "absent";
+  }
+  if (!isOurAgyWakeDir(destDir)) return "skipped: not our sidecar";
+  for (const name of AGY_WAKE_FILES) {
+    const file = path.join(destDir, name);
+    try {
+      if (fs.lstatSync(file).isFile()) fs.unlinkSync(file);
+    } catch {
+      // Already absent.
+    }
+  }
+  if (fs.readdirSync(destDir).length === 0) fs.rmdirSync(destDir);
+  return "removed";
+}
+
+export function statusAgyWakeSidecar(home = os.homedir()): "installed" | "not installed" | "not ours" {
+  const destDir = agyWakeDir(home);
+  try {
+    fs.lstatSync(destDir);
+  } catch {
+    return "not installed";
+  }
+  return isOurAgyWakeDir(destDir) && fs.existsSync(path.join(destDir, "sidecar.mjs")) ? "installed" : "not ours";
+}
+
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const cmd = process.argv[2];
-  if (cmd !== "install" && cmd !== "uninstall" && cmd !== "status") {
-    console.error("usage: node scripts/skill.ts install|uninstall|status");
+  if (cmd === "install-agy-wake") {
+    const result = installAgyWakeSidecar();
+    console.log(
+      `Antigravity wake sidecar: ${result} ${agyWakeDir()}` +
+        (result === "installed" || result === "updated" ? " (not enabled; enable it in Antigravity Automations)" : ""),
+    );
+  } else if (cmd === "uninstall-agy-wake") {
+    console.log(`Antigravity wake sidecar: ${uninstallAgyWakeSidecar()} ${agyWakeDir()}`);
+  } else if (cmd === "status-agy-wake") {
+    console.log(`Antigravity wake sidecar: ${statusAgyWakeSidecar()} ${agyWakeDir()}`);
+  } else if (cmd !== "install" && cmd !== "uninstall" && cmd !== "status") {
+    console.error("usage: node scripts/skill.ts install|uninstall|status|install-agy-wake|uninstall-agy-wake|status-agy-wake");
     process.exit(2);
+  } else {
+    main(cmd);
   }
-  main(cmd);
 }

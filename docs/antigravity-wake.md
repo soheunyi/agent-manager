@@ -165,3 +165,23 @@ agy --conversation 5a024edc-bdf8-48cf-84bd-5a831be0b26d \
 - **Adopted path**:
   - Keep Antigravity desktop-app (`agy-app`) inbox pickup hook/inbox-based (picked up on the user's next prompt).
   - Run work that requires reliable automatic wake in `agy` `herdr` panes.
+
+---
+
+## Opt-In Sidecar Wake (2026-12-24)
+
+The 2026-12-04 decision above remains accurate for CLI resumption and background macOS AX input. On 2026-12-24, Antigravity Desktop sidecars (`~/.gemini/config/sidecars/<id>/sidecar.json`) were confirmed to have `agentapi` on `PATH` and to start a turn in an idle Desktop chat outside the sidecar's project via:
+
+```sh
+agentapi send-message --title=<title> <conversation_id> <content>
+```
+
+Without `--as-user`, exit code `0` means the notice was queued in the chat, not that the message was read.
+
+### Design
+
+- **Server broker (`server/agyWake.ts`)**: Exposes `GET /api/agy-wake/poll` (long poll returning at most one `{id, conversation, message}` offer, or `204` on timeout) and `POST /api/agy-wake/result` (`{id, ok}`), both requiring `Authorization: Bearer <token>` (no query-string token). Offers live in memory only, are handed out at most once, and are never retried automatically. A lost or late result resolves to `unconfirmed`.
+- **Fresh pre-offer checks (`server/sources/agyApp.ts`)**: Immediately before offering, `checkAgyConversationIdle` checks the summaries DB read only with a plain open that includes the -wal file, never the immutable fallback (`conversation_id`, `source === ''`, `app_data_dir === 'antigravity'`, `killed === 0`, `nesting_depth === 0`, empty/null `parent_conversation_id`, raw status `CASCADE_RUN_STATUS_IDLE`, `not_fully_idle === 0`) and the server checks that the message is still `queued` and unread. If no sidecar long poll is open or checks fail, `sendAgyNotice` returns `"unavailable"` immediately without saving the offer.
+- **Delivery paths**: `wakeAfterQueue` (`server/actions.ts`), the web message router (`server/routerActions.ts`), `mainException` (`server/mainExceptions.ts`), `localReviewDelivery` (`server/localReviewDelivery.ts`), and wake-requested `agy-app` Idea deliveries (`server/desktopTrial.ts`) all report/use `agyNotice: "sent" | "unconfirmed" | "unavailable"` while keeping coalescing and releasing the claim on failure or unavailability. Quiet or record-only deliveries stay quiet.
+- **Sidecar (`sidecars/agy-wake/sidecar.mjs`, `sidecars/agy-wake/sidecar.json`)**: Dependency-free Node script. Validates UUID conversation IDs, positive safe integer message numbers, and offer IDs, then invokes `agentapi` by argument array (`shell: false`). Sends one fixed sentence naming inbox message `#N` and pointing to `inbox-hook.mjs --read <conversationId>` or the `agent-manager` skill, never message text, sender, or titles. Reconnects with bounded backoff (500 ms to 30 s), logs no token, and never launches, opens, or focuses the app.
+- **Opt-in install (`scripts/skill.ts`)**: Explicit commands `install-agy-wake`, `uninstall-agy-wake`, and `status-agy-wake` manage only `~/.gemini/config/sidecars/agent-manager-wake/`. Plain `npm run skill:install` does not install it, and installing does not enable it. Enable it manually in Antigravity Automations.

@@ -1,0 +1,7 @@
+{
+  "display_name": "Agent Manager Wake",
+  "description": "Sends a fixed inbox pointer notice to an idle Antigravity Desktop chat when an Agent Manager message is queued.",
+  "command": "node",
+  "args": ["sidecar.mjs"],
+  "restart_policy": "on-failure"
+}

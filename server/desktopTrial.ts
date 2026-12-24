@@ -96,7 +96,17 @@ export function desktopInbox(context:()=>ActionContext): Inbox {
     if(!current()) return false;
     const row=ctx.registry.logMessage({from_agent_id:null,to_agent_id:owner.agent,text,
       sent_at:ctx.now(),via:"am",outcome:"queued",error:null});
-    if (agy) return true; // Durable inbox, picked up on the next Desktop invocation.
+    if (agy) {
+      if (!wake || !ctx.sendAgyNotice || !row) return true; // Durable inbox, picked up on the next Desktop invocation.
+      await wakeAfterQueue({
+        ...ctx,
+        sendAgyNotice: async (id, n) => {
+          if (id !== agy || !current()) return "unavailable";
+          return ctx.sendAgyNotice!(id, n);
+        },
+      }, to, row);
+      return true;
+    }
     if (!wake) return true; // Codex uses its tool hook. Claude reads the inbox explicitly.
     if(claude){
       if(!ctx.sendClaudeNotice) return false;

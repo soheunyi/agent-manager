@@ -5,6 +5,7 @@
 // (agy CLI agents that run in herdr already appear through herdr).
 // Child conversations have parent_conversation_id and nesting_depth > 0.
 
+import { realpathSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -186,4 +187,65 @@ export function readAgyAppConversations(
     }
   }
   return filterAgyRows(rows, now, maxAgeMs, keep);
+}
+
+export type AgyWakeEligibility =
+  | { eligible: true }
+  | { eligible: false; reason: string };
+
+/**
+ * Checks fresh DB state for whether `conversationId` is an idle, primary, non-killed Desktop chat.
+ * Uses a plain read-only open. The immutable fallback of openSummariesReadOnly ignores the -wal file, so a
+ * chat that just started a turn could still look idle.
+ */
+export function checkAgyConversationIdle(conversationId: string, dbPath = AGY_SUMMARIES_DB): AgyWakeEligibility {
+  if (!conversationId) return { eligible: false, reason: "missing conversation ID" };
+  let db: DatabaseSync;
+  try {
+    if (realpathSync(dbPath) !== dbPath) return { eligible: false, reason: "conversation database path is not canonical" };
+    db = new DatabaseSync(dbPath, { readOnly: true });
+  } catch {
+    return { eligible: false, reason: "conversation database unavailable" };
+  }
+  try {
+    db.exec("PRAGMA trusted_schema=OFF");
+    const rows = db
+      .prepare(
+        `select conversation_id, status, source, app_data_dir, not_fully_idle, killed, nesting_depth, parent_conversation_id
+           from conversation_summaries
+          where conversation_id = ?
+          limit 2`,
+      )
+      .all(conversationId) as unknown as Array<{
+        conversation_id: string;
+        status: string;
+        source: string;
+        app_data_dir: string;
+        not_fully_idle: number;
+        killed: number;
+        nesting_depth: number;
+        parent_conversation_id: string | null;
+      }>;
+    const row = rows[0];
+    if (rows.length !== 1 || !row || row.conversation_id !== conversationId) {
+      return { eligible: false, reason: "conversation not found or ambiguous" };
+    }
+    if (row.source !== "" || row.app_data_dir !== "antigravity") {
+      return { eligible: false, reason: "not a Desktop conversation" };
+    }
+    if (row.killed !== 0) {
+      return { eligible: false, reason: "conversation is killed" };
+    }
+    if (row.nesting_depth !== 0 || (row.parent_conversation_id !== "" && row.parent_conversation_id !== null)) {
+      return { eligible: false, reason: "not a primary conversation" };
+    }
+    if (row.status !== "CASCADE_RUN_STATUS_IDLE" || row.not_fully_idle !== 0) {
+      return { eligible: false, reason: "conversation is not idle" };
+    }
+    return { eligible: true };
+  } catch {
+    return { eligible: false, reason: "cannot read conversation state" };
+  } finally {
+    db.close();
+  }
 }

@@ -582,6 +582,28 @@ export async function sendRouterMessage(
       deliveryState = "uncertain";
       deliveryNote = `Queued in inbox, but Claude wake notice failed: ${deliveryErrorText(err).text}`;
     }
+  } else if (loc.source === "agy-app" && ctx.sendAgyNotice) {
+    if (ctx.registry.message(msg.id)?.read_at != null) {
+      deliveryState = "picked_up";
+      deliveryNote = "Picked up by agent (awaiting reply).";
+    } else {
+      try {
+        const notice = await ctx.sendAgyNotice(appTarget.id, msg.id);
+        if (notice === "sent") {
+          deliveryState = "notice_attempted";
+          deliveryNote = "Queued in inbox and Antigravity wake notice sent (awaiting pickup).";
+        } else if (notice === "unconfirmed") {
+          deliveryState = "uncertain";
+          deliveryNote = "Queued in inbox, but Antigravity wake notice was unconfirmed.";
+        } else {
+          deliveryState = "queued";
+          deliveryNote = "Queued in Agent Manager inbox for Antigravity hook pickup.";
+        }
+      } catch (err) {
+        deliveryState = "uncertain";
+        deliveryNote = `Queued in inbox, but Antigravity wake notice failed: ${deliveryErrorText(err).text}`;
+      }
+    }
   } else if (loc.source === "agy-app") {
     deliveryState = "queued";
     deliveryNote = "Queued in Agent Manager inbox for Antigravity hook pickup.";
