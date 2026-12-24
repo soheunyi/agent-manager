@@ -52,7 +52,9 @@ class Scope(unittest.TestCase):
 
     def test_asks_when_the_diff_is_not_visible(self):
         for files in [None, [], [edit("docs/a.md")] * 300, [edit("server/a.ts", patch=None)],
-                      [edit("server/a.ts", truncated=True)], [edit("server/a.ts", additions=9)]]:
+                      [edit("server/a.ts", truncated=True)], [edit("server/a.ts", additions=9)],
+                      *([edit("server/a.ts", **{**dict(additions=0, deletions=0, changes=0, patch=None), **odd})] for odd in
+                        [dict(truncated=True), dict(patch_truncated=True), dict(additions=10, deletions=5), dict(patch="x")])]:
             self.assertEqual(approval_reasons(files), ["unreadable-diff"])
 
     def test_question_fits_the_notice_and_keeps_the_exact_lines(self):

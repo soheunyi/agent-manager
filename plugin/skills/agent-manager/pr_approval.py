@@ -9,13 +9,14 @@ from pathlib import Path
 
 from pr_review import COMMENT_PREFIX, TEST, changed_lines
 
-# A change here could let later changes merge without the user. pr_review.py is left out: it changes often, mostly
-# for review scheduling, and tests cover the helpers used here.
+# A change here could let later changes merge unreviewed or without the user. The code that finds the user's chat
+# log (server/*Idea*.ts, server/localTrial.ts) is left to the reviewer because it changes often for other reasons.
 GATE_PATHS = {"plugin/skills/agent-manager/pr_approval.py", "plugin/skills/agent-manager/pr_merge.py",
               "plugin/skills/agent-manager/pr_integration.py", "plugin/skills/agent-manager/pr_runtime.py",
+              "plugin/skills/agent-manager/pr_review.py",
               "server/mergeApproval.ts", "server/mergeQueue.ts"}
 REASONS = {
-    "approval-rules": "it changes when merges need the user's approval",
+    "approval-rules": "it changes how merges are reviewed or when they need the user's approval",
     "existing-data": "it can change or delete data that is already stored",
     "unreadable-diff": "GitHub does not show all of its code, so it could not be checked for the two cases above",
 }
@@ -42,8 +43,9 @@ def approval_reasons(files):
             reasons.add("existing-data")
         lines = changed_lines(file)
         if lines is None or file.get("truncated") or file.get("patch_truncated"):
-            # A pure rename or an empty file has no patch and hides nothing.
-            if file.get("changes") != 0:
+            # Only a pure rename or an empty file has no patch and hides nothing.
+            hidden = any(file.get(key) for key in ("patch", "truncated", "patch_truncated"))
+            if hidden or [file.get(key) for key in ("additions", "deletions", "changes")] != [0, 0, 0]:
                 reasons.add("unreadable-diff")
             continue
         comment = COMMENT_PREFIX.get(suffix, "//")

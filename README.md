@@ -104,7 +104,7 @@ You do not need to read diffs or follow the details. **Merging is the default:**
 The server stops and asks you in the Idea chat only when a pull request:
 
 - can change or delete data that is already stored,
-- changes the rules for when you are asked, or
+- changes how pull requests are reviewed or when you are asked, or
 - has code that GitHub does not show in full.
 
 The question says what you would notice or could lose. You answer with one line, `approve #N CODE` or `decline #N CODE`. The server does not accept an agent's answer.
