@@ -9,8 +9,10 @@ from pathlib import Path
 
 from pr_review import COMMENT_PREFIX, TEST, changed_lines
 
-# A change here could let later changes merge without the user.
+# A change here could let later changes merge without the user. pr_review.py is left out: it changes often, mostly
+# for review scheduling, and tests cover the helpers used here.
 GATE_PATHS = {"plugin/skills/agent-manager/pr_approval.py", "plugin/skills/agent-manager/pr_merge.py",
+              "plugin/skills/agent-manager/pr_integration.py", "plugin/skills/agent-manager/pr_runtime.py",
               "server/mergeApproval.ts", "server/mergeQueue.ts"}
 REASONS = {
     "approval-rules": "it changes when merges need the user's approval",
@@ -19,8 +21,9 @@ REASONS = {
 }
 CODE = set(COMMENT_PREFIX) | {".mts", ".cts", ".cjs", ".sql"}
 MIGRATION_PATH = re.compile(r"migrat", re.I)
-# A new table leaves stored data alone. Altering, dropping, renaming or stepping the schema version does not.
-DATA_LINE = re.compile(r"\b(?:(?:alter|drop)\s+table|rename\s+to|user_version\s*=(?!=)|migrat\w*\s*\()", re.I)
+# A new table leaves stored data alone. This is a text check: a shorter retention time or a broad UPDATE passes it.
+DATA_LINE = re.compile(r"\b(?:(?:alter|drop)\s+table|delete\s+from|rename\s+to|user_version\s*=(?!=)|migrat\w*\s*\(|"
+                       r"(?:rmSync|unlinkSync|rmtree|rm\s+-rf?)\b.*(?:\.db\b|\.config/agent-manager))", re.I)
 
 
 def approval_reasons(files):
@@ -33,7 +36,7 @@ def approval_reasons(files):
         suffix = Path(names[0]).suffix.lower()
         if GATE_PATHS & set(names):
             reasons.add("approval-rules")
-        if suffix not in CODE or any(TEST.search(n) for n in names):
+        if suffix not in CODE or TEST.search(names[0]):
             continue
         if any(MIGRATION_PATH.search(n) for n in names):
             reasons.add("existing-data")
@@ -44,7 +47,7 @@ def approval_reasons(files):
                 reasons.add("unreadable-diff")
             continue
         comment = COMMENT_PREFIX.get(suffix, "//")
-        if any(DATA_LINE.search(line) for line in lines if not line.startswith((comment, "* ", "/*"))):
+        if any(DATA_LINE.search(line) for line in lines if not line.startswith((comment, "* "))):
             reasons.add("existing-data")
     return sorted(reasons)
 

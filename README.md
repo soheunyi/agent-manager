@@ -2,7 +2,9 @@
 
 **Run a team of coding agents from the chats you already use.** Agent Manager is a local web page and server for your Mac. It shows what your Claude, Codex and Antigravity agents are doing, hands tasks to background workers, and brings the results back to the right chat.
 
-You keep one Main chat per line of work and, if you like, one chat per idea. Main is where you discuss the work. When you ask, it passes a task to the Idea chat that owns it. That chat asks the server for a worker, the server runs it in a [herdr](https://herdr.dev) pane, and the result returns to that chat. Automatic pull request review and merge works only for this repository.
+You keep one Main chat per line of work and, if you like, one chat per idea. Main is where you discuss the work. When you ask, it passes a task to the Idea chat that owns it. That chat asks the server for a worker, the server runs it in a [herdr](https://herdr.dev) pane, and the result returns to that chat.
+
+**Finished work merges itself.** When an agent marks a pull request ready, a separate agent reviews it, the server tests it together with the current `main`, and then merges it. You are asked only when something is really yours to decide. See [Automatic pull requests](#automatic-pull-requests). For now this works only for this repository.
 
 **New here?** Start with the [introduction and interactive diagram](https://soheunyi.github.io/agent-manager/architecture.html), which follows one task from start to finish. There is also a [text summary](docs/ARCHITECTURE.md).
 
@@ -90,8 +92,28 @@ Each agent has one **place** in a workstream:
 
 Main routes work to an eligible Idea chat. That chat sends a verified request to the server, which schedules a Herdr worker and delivers results to its owner. Without Herdr you can still browse desktop chats. A queued inbox message confirms storage only. Verify pickup before expecting a result.
 
+### Automatic pull requests
+
+You do not need to read diffs or follow the details. **Merging is the default:**
+
+1. An Idea chat opens a draft pull request and marks it ready when the work is done.
+2. A separate agent reviews that exact commit. If it finds a problem, the fix goes back to the Idea chat and the new commit gets its own review.
+3. The server merges the commit onto the current `main` in a test copy and runs the type check, build and tests.
+4. If everything passes, the server merges it.
+
+The server stops and asks you in the Idea chat only when a pull request:
+
+- can change or delete data that is already stored,
+- changes the rules for when you are asked, or
+- has code that GitHub does not show in full.
+
+The question says what you would notice or could lose. You answer with one line, `approve #N CODE` or `decline #N CODE`. The server does not accept an agent's answer.
+
+Agents are also told to ask first when a change would do something you did not request, such as opening a window. That relies on the agent noticing it, and the data check reads only the text of the change. A merge does not restart the running server.
+
 ### What needs you
 
+- **A few merges.** Most pull requests merge without you. See the three cases above.
 - **Approvals in a worker pane.** If a worker stops at a permission prompt, nobody answers it for you. You get an alert in Main and a banner with **Go to pane**.
 - **Idea changes.** New ideas, "done" and "dropped" proposed by Idea chats wait for your Accept or Reject on the map (dashed outline, question mark). Findings show at once.
 - **Sign-in problems.** When a provider needs a new sign-in, Main gets an alert and no new workers start on that provider until you sign in.

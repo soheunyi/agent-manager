@@ -8,7 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pr_review as policy
-from pr_approval import approval_question, approval_reasons
+from pr_approval import REASONS, approval_question, approval_reasons
 from pr_integration import MainMoved, integrate
 from pr_runtime import request
 
@@ -95,7 +95,8 @@ def eligible(db,actor,n,sha):
     if row and (row["head"],row["owner"])==(sha,pin):
         if row["state"]=="denied":
             return
-        if row["state"]=="waiting":
+        # A question asked under reasons that no longer exist is dropped and the PR is judged again.
+        if row["state"]=="waiting" and set(row["protection"].split(","))<=REASONS.keys():
             answer=actor.request("approval",owner=json.loads(pin)[2],pr=n,nonce=row["nonce"],issued=row["issued"])
             if answer.get("decision") not in ("approved","denied"):
                 return

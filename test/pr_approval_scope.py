@@ -34,10 +34,14 @@ class Scope(unittest.TestCase):
 
     def test_asks_about_stored_data(self):
         for line in ['db.exec("DROP TABLE a")', "ALTER TABLE a ADD b", "alter table a rename to b",
-                     "PRAGMA user_version=3;", "migrateRegistry(db);"]:
+                     "PRAGMA user_version=3;", "migrateRegistry(db);", 'db.exec("delete from messages")',
+                     'fs.rmSync(path.join(root,"registry.db"))', "/* old */ DROP TABLE a"]:
             self.assertEqual(approval_reasons([edit("server/a.ts", "x", line)]), ["existing-data"], line)
             self.assertEqual(approval_reasons([edit("server/a.ts", line, "x")]), ["existing-data"], line)
         self.assertEqual(approval_reasons([edit("scripts/identity-migrate.ts")]), ["existing-data"])
+        self.assertEqual(approval_reasons([edit("server/a.ts", "x", "DROP TABLE a", previous_filename="test/a.ts",
+                                                status="renamed")]), ["existing-data"])
+        self.assertEqual(approval_reasons([edit("server/a.ts", "x", "rmSync(temp,{recursive:true})")]), [])
 
     def test_asks_about_the_gate_itself(self):
         root = Path(__file__).resolve().parents[1]
