@@ -8,6 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pr_review as policy
+from pr_approval import REASONS, approval_question, approval_reasons
 from pr_integration import MainMoved, integrate
 from pr_runtime import request
 
@@ -66,7 +67,7 @@ def evidence(db, actor, n, sha):
     files, _ = policy.comparison_files(base,sha)
     info = policy.review_policy(db, n, policy.classify_files(files))
     policy.verify_review(db,n,sha,base,info["depth"])
-    return node, base, ",".join(info["protected"])
+    return node, base, ",".join(approval_reasons(files))
 
 
 def owner(actor, node):
@@ -95,24 +96,25 @@ def eligible(db,actor,n,sha):
         if row["state"]=="denied":
             return
         if row["state"]=="waiting":
+            # A question asked under reasons that no longer exist is judged again, unless the user declined it.
+            retired=not set(row["protection"].split(","))<=REASONS.keys()
             answer=actor.request("approval",owner=json.loads(pin)[2],pr=n,nonce=row["nonce"],issued=row["issued"])
             if answer.get("decision") not in ("approved","denied"):
-                return
-            require(answer.get("id") and row["issued"]<=answer["at"]<=int(time.time()*1000),"bad receipt")
-            db.execute("UPDATE server_merges SET decision=?,state=? WHERE pr=?",
-                       (json.dumps(answer),answer["decision"],n))
-            if answer["decision"]=="denied":
-                return
+                if not retired:
+                    return
+            else:
+                require(answer.get("id") and row["issued"]<=answer["at"]<=int(time.time()*1000),"bad receipt")
+                db.execute("UPDATE server_merges SET decision=?,state=? WHERE pr=?",
+                           (json.dumps(answer),answer["decision"],n))
+                if answer["decision"]=="denied":
+                    return
     node,base,protection=evidence(db,actor,n,sha)
     if not row or (row["head"],row["owner"],row["protection"])!=(sha,pin,protection):
         db.execute("INSERT OR REPLACE INTO server_merges(pr,head,owner,nonce,issued,protection,state) VALUES(?,?,?,?,?,?,?)",
                    (n,sha,pin,secrets.token_hex(8),int(time.time()*1000),protection,"new"))
     row=record(db,n)
     if protection and not row["decision"]:
-        code=f"#{n} {row['nonce']}"
-        text=(f"This protected change ({protection}) needs your merge approval. Reply in this Idea chat "
-              f"with exactly one line: ‘approve {code}’ or ‘decline {code}’. An agent cannot approve for you.")
-        if tell(actor,pin,n,sha,text):
+        if tell(actor,pin,n,sha,approval_question(n,row["nonce"],protection.split(","))):
             db.execute("UPDATE server_merges SET state='waiting' WHERE pr=?",(n,))
         return
     # Integration tests the merge onto this tip; send() merges only while main is still here.

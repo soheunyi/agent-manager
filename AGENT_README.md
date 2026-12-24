@@ -110,7 +110,7 @@ When an agent opens a PR, run the following from its implementation checkout, wi
 python3 plugin/skills/agent-manager/pr_review.py open --idea "$IDEA_ID" codex -- --draft --title "$TITLE" --body-file "$BODY_FILE"
 ```
 
-In direct Idea mode the server schedules independent review and integration. It merges eligible clean PRs without waking Main. Protected changes require a direct reply to the challenge in the owning Idea chat for the current commit. See [server merge policy](plugin/skills/agent-manager/idea.md). Agents cannot grant approval. Deployment remains separate.
+In direct Idea mode the server schedules independent review and integration. It merges eligible clean PRs without waking Main and without asking the user. Three cases need a direct reply to the challenge in the owning Idea chat for the current commit: a change to stored data, a change to the review or approval rules, or a diff GitHub does not show in full (`plugin/skills/agent-manager/pr_approval.py`). See [server merge policy](plugin/skills/agent-manager/idea.md). Agents cannot grant approval. Deployment remains separate.
 
 Before marking ready, send a verified review-plan request as described in idea.md and wait for the planned receipt. Review effort applies across heads. Check pr_review.py status --verdicts for exact-head evidence. An interrupted opener receipt can be reconciled with pr_review.py attest using the original creation result.
 

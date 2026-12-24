@@ -89,7 +89,7 @@ class Merges(unittest.TestCase):
             return merge.record(db,1)
 
     def protect(self):
-        self.h.diffs[HEAD]=[fixture.edit("server/main.ts")]
+        self.h.diffs[HEAD]=[fixture.edit("server/mergeQueue.ts")]
         with r.ledger() as db:
             db.execute("update review_checks set depth='full'")
         merge.run(self.actor)
@@ -106,7 +106,7 @@ class Merges(unittest.TestCase):
         self.assertEqual(len(self.notices),1)
 
     def test_light_plan_keeps_protected_approval(self):
-        self.h.diffs[HEAD]=[fixture.edit("server/main.ts")]
+        self.h.diffs[HEAD]=[fixture.edit("server/mergeQueue.ts")]
         with r.ledger() as db:
             db.execute("insert into review_plans values(1,'source','owner',1,'plan',?,'light','light')",(HEAD,))
             self.assertEqual(db.execute("select depth from review_checks").fetchone()[0],"light")
