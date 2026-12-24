@@ -56,6 +56,22 @@ describe("agy wake sidecar installer", () => {
     expect(fs.existsSync(path.join(dir, "sidecar.json"))).toBe(true);
   });
 
+  it("reports and repairs a missing script, and never writes through a link", () => {
+    const script = path.join(agyWakeDir(home), "sidecar.mjs");
+    installAgyWakeSidecar(home, REPO, "/opt/homebrew/bin/node");
+    fs.rmSync(script);
+    expect(statusAgyWakeSidecar(home)).toBe("incomplete");
+    expect(installAgyWakeSidecar(home, REPO, "/opt/homebrew/bin/node")).toBe("updated");
+    expect(statusAgyWakeSidecar(home)).toBe("installed");
+
+    const outside = path.join(home, "outside.mjs");
+    fs.writeFileSync(outside, "keep");
+    fs.rmSync(script);
+    fs.symlinkSync(outside, script);
+    expect(installAgyWakeSidecar(home, REPO, "/usr/local/bin/node")).toBe("skipped: not our sidecar");
+    expect(fs.readFileSync(outside, "utf8")).toBe("keep");
+  });
+
   it("plain skill:install does not install the sidecar", () => {
     execFileSync(process.execPath, [path.join(REPO, "scripts", "skill.ts"), "install"], {
       env: { ...process.env, HOME: home, PATH: "/usr/bin:/bin" },

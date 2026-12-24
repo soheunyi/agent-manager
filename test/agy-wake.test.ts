@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { sendMessage, type ActionContext } from "../server/actions.ts";
 import { AgyWakeBroker, createAgyWakeSender, handleAgyWakeRoute } from "../server/agyWake.ts";
 import { desktopInbox } from "../server/desktopTrial.ts";
+import { localReviewDelivery } from "../server/localReviewDelivery.ts";
 import { initializeMainExceptions, mainException } from "../server/mainExceptions.ts";
 import { Registry } from "../server/registry.ts";
 import { sendRouterMessage } from "../server/routerActions.ts";
@@ -421,6 +422,106 @@ describe("sidecar validation, fixed text, and HTTP loop", () => {
   });
 });
 
+describe("agy wake failure paths", () => {
+  const readJson = async (req: http.IncomingMessage) => {
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(c as Buffer);
+    return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
+  };
+  const sendJson = (r: http.ServerResponse, status: number, body: unknown) => {
+    r.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
+  };
+  async function serve(handler: http.RequestListener): Promise<{ port: number; stop: () => Promise<void> }> {
+    const server = http.createServer(handler);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    return {
+      port: (server.address() as { port: number }).port,
+      stop: () => new Promise<void>((resolve) => { server.closeAllConnections(); server.close(() => resolve()); }),
+    };
+  }
+
+  it("rejects bad result calls and forgets a poll whose client left", async () => {
+    const broker = new AgyWakeBroker({ pollTimeoutMs: 5_000, resultTimeoutMs: 2_000 });
+    const { port, stop } = await serve((req, res) => {
+      void handleAgyWakeRoute({ broker, token: TOKEN, readJson, sendJson }, req, res, new URL(req.url!, "http://x"), req.method!);
+    });
+    const auth = { authorization: `Bearer ${TOKEN}` };
+    const json = { ...auth, "content-type": "application/json" };
+    const result = (init: RequestInit) => fetch(`http://127.0.0.1:${port}/api/agy-wake/result`, init).then((r) => r.status);
+    try {
+      const body = JSON.stringify({ id: "gone", ok: true });
+      expect(await result({ method: "POST", headers: { "content-type": "application/json" }, body })).toBe(401);
+      expect(await result({ headers: auth })).toBe(405);
+      expect(await result({ method: "POST", headers: { ...auth, "content-type": "text/plain" }, body })).toBe(415);
+      expect(await result({ method: "POST", headers: json, body: "{" })).toBe(400);
+      expect(await result({ method: "POST", headers: json, body: JSON.stringify({ id: "gone" }) })).toBe(400);
+      expect(await result({ method: "POST", headers: json, body })).toBe(404);
+
+      const ac = new AbortController();
+      const poll = fetch(`http://127.0.0.1:${port}/api/agy-wake/poll`, { headers: auth, signal: ac.signal }).catch(() => null);
+      await vi.waitFor(() => expect(broker.hasWaiter()).toBe(true));
+      ac.abort();
+      await poll;
+      await vi.waitFor(() => expect(broker.hasWaiter()).toBe(false));
+
+      // A response that closed before the route ran never becomes a waiter.
+      const closed = { destroyed: true, writableEnded: false } as http.ServerResponse;
+      const req = { headers: auth } as unknown as http.IncomingMessage;
+      expect(await handleAgyWakeRoute({ broker, token: TOKEN, readJson, sendJson }, req, closed, new URL("http://x/api/agy-wake/poll"), "GET")).toBe(true);
+      expect(broker.hasWaiter()).toBe(false);
+    } finally {
+      broker.close();
+      await stop();
+    }
+  });
+
+  it("settles open polls and offers when the broker closes", async () => {
+    const broker = new AgyWakeBroker();
+    const first = broker.poll();
+    const offered = broker.offer(CONV_ID, 1);
+    expect(await first).toMatchObject({ conversation: CONV_ID, message: 1 });
+    const second = broker.poll();
+    broker.close();
+    expect(await offered).toBe("unconfirmed");
+    expect(await second).toBeNull();
+    expect(await broker.offer(CONV_ID, 2)).toBe("unavailable");
+  });
+
+  it("reports a failed agentapi call, logs a refused report and keeps polling after errors", async () => {
+    const offer = { id: "o1", conversation: CONV_ID, message: 3 };
+    expect(await handleOffer(offer, async () => false)).toMatchObject({ id: "o1", ok: false });
+    expect(await handleOffer(offer, async () => { throw Error("no agentapi"); })).toMatchObject({ id: "o1", ok: false });
+
+    const ac = new AbortController();
+    const logs: string[] = [];
+    const reports: unknown[] = [];
+    let polls = 0;
+    const { port, stop } = await serve(async (req, res) => {
+      if (req.url === "/api/agy-wake/result") {
+        reports.push(await readJson(req));
+        sendJson(res, 404, {});
+      } else if (++polls === 1) sendJson(res, 500, {});
+      else if (polls === 2) sendJson(res, 200, offer);
+      else { ac.abort(); res.end(); }
+    });
+    try {
+      await runSidecarLoop({
+        port, signal: ac.signal, readToken: () => TOKEN, minBackoffMs: 5, maxBackoffMs: 10,
+        log: (line: string) => logs.push(line), runAgentApi: async () => false,
+      });
+    } finally {
+      await stop();
+    }
+    expect(polls).toBe(3);
+    expect(reports).toEqual([{ id: "o1", ok: false }]);
+    expect(logs).toEqual([
+      expect.stringContaining("poll returned HTTP 500"),
+      expect.stringContaining("agentapi failed"),
+      expect.stringContaining("wake result returned HTTP 404"),
+    ]);
+  });
+});
+
 describe("desktopTrial, mainExceptions, and routerActions integration", () => {
   let dir = "";
   let reg: Registry;
@@ -454,6 +555,48 @@ describe("desktopTrial, mainExceptions, and routerActions integration", () => {
     expect(await inbox(owner, { kind: "wake" }, () => true, true)).toBe(true);
     expect(sendAgyNotice).toHaveBeenCalledTimes(1);
     expect(sendAgyNotice).toHaveBeenCalledWith(CONV_ID, expect.any(Number));
+  });
+
+  it("reports an uncertain Idea wake, accepts an unavailable one and drops a stale owner", async () => {
+    const { target, agents } = setupAgents(reg);
+    const sendAgyNotice = vi.fn<(id: string, n: number) => Promise<"sent" | "unconfirmed" | "unavailable">>();
+    const inbox = desktopInbox(() => ({
+      agents, registry: reg, parentOf: new Map(), prompt: async () => {}, sendAgyNotice, now: () => 1_000,
+    }));
+    const owner = { workstream: "ws", agent: target.id, idea: "idea", threadId: `agy:${CONV_ID}`, generation: 1 };
+
+    sendAgyNotice.mockResolvedValueOnce("unconfirmed");
+    expect(await inbox(owner, { n: 1 }, () => true, true)).toBe(false);
+    sendAgyNotice.mockRejectedValueOnce(Error("lost"));
+    expect(await inbox(owner, { n: 2 }, () => true, true)).toBe(false);
+    sendAgyNotice.mockResolvedValueOnce("unavailable");
+    expect(await inbox(owner, { n: 3 }, () => true, true)).toBe(true);
+    expect(sendAgyNotice).toHaveBeenCalledTimes(3);
+
+    // The owner changes once the row is stored: no wake, and the row stays.
+    const before = reg.inbox(target.id).length;
+    expect(await inbox(owner, { n: 4 }, () => reg.inbox(target.id).length === before, true)).toBe(true);
+    expect(sendAgyNotice).toHaveBeenCalledTimes(3);
+    expect(reg.inbox(target.id)).toHaveLength(before + 1);
+  });
+
+  it("wakes agy-app for a review report only while the destination is unchanged", async () => {
+    const { target, agents } = setupAgents(reg);
+    const ws = reg.createWorkstream("AM", target.id);
+    const stream = { id: ws.id, name: ws.name, mainId: target.id, threadIds: [target.id] };
+    const sendAgyNotice = vi.fn(async () => "sent" as const);
+    let allowed = true;
+    const send = localReviewDelivery({
+      context: () => ({ registry: reg, agents, parentOf: new Map(), prompt: async () => {}, sendAgyNotice, workstreams: [stream], now: () => 3_000 }),
+      app: () => allowed,
+    } as unknown as Parameters<typeof localReviewDelivery>[0]);
+    const deliver = (text: string, guard = () => {}) =>
+      (send as unknown as (ws: unknown, target: unknown, text: string, guard: () => void) => Promise<string>)(stream, target, text, guard);
+    expect(await deliver("[notice-pr-1] report")).toBe("delivered");
+    expect(sendAgyNotice).toHaveBeenCalledTimes(1);
+    allowed = false;
+    expect(await deliver("[notice-pr-2] report")).toBe("held");
+    expect(sendAgyNotice).toHaveBeenCalledTimes(1);
   });
 
   it("wakes agy-app Main on mainException and maps router delivery states", async () => {

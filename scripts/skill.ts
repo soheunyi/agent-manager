@@ -371,6 +371,9 @@ export function installAgyWakeSidecar(
   }
   if (existed) {
     if (!isOurAgyWakeDir(destDir)) return "skipped: not our sidecar";
+    // Writing through a link would change a file outside the folder.
+    if (AGY_WAKE_FILES.some((name) => fs.lstatSync(path.join(destDir, name), { throwIfNoEntry: false })?.isSymbolicLink()))
+      return "skipped: not our sidecar";
     const sameManifest =
       fs.existsSync(path.join(destDir, "sidecar.json")) &&
       fs.readFileSync(path.join(destDir, "sidecar.json"), "utf8") === manifestContent;
@@ -407,14 +410,15 @@ export function uninstallAgyWakeSidecar(home = os.homedir()): "removed" | "absen
   return "removed";
 }
 
-export function statusAgyWakeSidecar(home = os.homedir()): "installed" | "not installed" | "not ours" {
+export function statusAgyWakeSidecar(home = os.homedir()): "installed" | "incomplete" | "not installed" | "not ours" {
   const destDir = agyWakeDir(home);
   try {
     fs.lstatSync(destDir);
   } catch {
     return "not installed";
   }
-  return isOurAgyWakeDir(destDir) && fs.existsSync(path.join(destDir, "sidecar.mjs")) ? "installed" : "not ours";
+  if (!isOurAgyWakeDir(destDir)) return "not ours";
+  return fs.existsSync(path.join(destDir, "sidecar.mjs")) ? "installed" : "incomplete";
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

@@ -98,14 +98,15 @@ export function desktopInbox(context:()=>ActionContext): Inbox {
       sent_at:ctx.now(),via:"am",outcome:"queued",error:null});
     if (agy) {
       if (!wake || !ctx.sendAgyNotice || !row) return true; // Durable inbox, picked up on the next Desktop invocation.
-      await wakeAfterQueue({
+      const result = await wakeAfterQueue({
         ...ctx,
         sendAgyNotice: async (id, n) => {
           if (id !== agy || !current()) return "unavailable";
           return ctx.sendAgyNotice!(id, n);
         },
       }, to, row);
-      return true;
+      // "unavailable" is certain: nothing was sent and the inbox holds the row.
+      return result.agyNotice !== "unconfirmed";
     }
     if (!wake) return true; // Codex uses its tool hook. Claude reads the inbox explicitly.
     if(claude){

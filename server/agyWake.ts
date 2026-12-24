@@ -198,6 +198,8 @@ export async function handleAgyWakeRoute(
       ctx.sendJson(res, 405, { error: "method not allowed" });
       return true;
     }
+    // A client that already left would hold a waiter that swallows the next offer.
+    if (res.destroyed || res.writableEnded) return true;
     const controller = new AbortController();
     const onClose = () => {
       if (!res.writableEnded) controller.abort();

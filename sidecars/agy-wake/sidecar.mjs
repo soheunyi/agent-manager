@@ -189,7 +189,7 @@ export async function runSidecarLoop(opts = {}) {
     if (!outcome.ok) log(`wake rejected or failed (${outcome.reason})`);
     if (outcome.id) {
       try {
-        await requestJson({
+        const report = await requestJson({
           method: "POST",
           port,
           route: "/api/agy-wake/result",
@@ -198,6 +198,7 @@ export async function runSidecarLoop(opts = {}) {
           timeoutMs: resultTimeoutMs,
           signal,
         });
+        if (report.status !== 200) log(`wake result returned HTTP ${report.status}`);
       } catch {
         if (signal?.aborted) break;
         log("failed to report wake result");
