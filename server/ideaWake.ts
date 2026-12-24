@@ -52,7 +52,12 @@ const desktop={
   queue:(thread:string,message:number)=>queueWithReceipt(thread,message),
   idle:completedTurn,
   sole:onlyNotice,
-  open:async(thread:string)=>{await run("/usr/bin/open",["-g","codex://threads/"+thread],{timeout:3000});},
+  // The link would launch a closed app. Without a running one the notice stays queued.
+  open:async(thread:string)=>{
+    const {stdout}=await run("/usr/bin/lsappinfo",["find","bundleid=com.openai.codex"],{timeout:3000});
+    if(!stdout.includes("ASN:"))return;
+    await run("/usr/bin/open",["-g","codex://threads/"+thread],{timeout:3000});
+  },
 };
 
 // Only sends between Main and a current enrolled Idea, in either direction, opt into this fallback.

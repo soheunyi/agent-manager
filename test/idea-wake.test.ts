@@ -115,15 +115,23 @@ it("recognizes compressed completed turns, prefers live data and refuses other q
     const {ctx,from,to}=setup();
     ctx.queueCodexNotice=queueCodexNotice;
     q.exec("delete from queued_items where id='draft';update queued_items set id='abc-123'");
+    let running='ASN:0x0-0x1-"ChatGPT":\n';
     cli.mockImplementation((bin,args,opts,callback)=>{
-      callback(null,{stdout:bin==="codex" ? "Queued message abc-123 for thread "+thread+"." : ""});
+      callback(null,{stdout:bin==="codex" ? "Queued message abc-123 for thread "+thread+"." : bin.endsWith("lsappinfo") ? running : ""});
     });
     const sent=await sendMessage(ctx,{from,to,text:"fresh brief"});
     expect(sent.codexNotice).toBe("queued");
     expect(cli.mock.calls.map(c=>c.slice(0,2))).toEqual([
       ["codex",["queue","--thread",thread,"--message",expect.stringContaining("#"+sent.id)]],
+      ["/usr/bin/lsappinfo",["find","bundleid=com.openai.codex"]],
       ["/usr/bin/open",["-g","codex://threads/"+thread]],
     ]);
+    // A closed app is never launched. The notice stays queued.
+    running="";
+    cli.mockClear();
+    ctx.registry.markRead([sent.id]);
+    expect((await sendMessage(ctx,{from,to,text:"while closed"})).codexNotice).toBe("queued");
+    expect(cli.mock.calls.map(c=>c[0])).toEqual(["codex","/usr/bin/lsappinfo"]);
     const cancel=vi.fn(async()=>{});
     await codexWakes.pickedUp([sent.id],cancel);
     expect(cancel).toHaveBeenCalledWith([{threadId:thread,queuedSubmissionId:"abc-123"}]);
