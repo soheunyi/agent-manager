@@ -333,6 +333,8 @@ function isOurAgyWakeDir(dir: string): boolean {
     return false;
   }
   if (!stat.isDirectory() || stat.isSymbolicLink()) return false;
+  // We only ever write regular files. A link here could lead outside the folder.
+  if (AGY_WAKE_FILES.some((name) => fs.lstatSync(path.join(dir, name), { throwIfNoEntry: false })?.isFile() === false)) return false;
   const manifestPath = path.join(dir, "sidecar.json");
   try {
     const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8")) as { display_name?: unknown; args?: unknown };
@@ -371,9 +373,6 @@ export function installAgyWakeSidecar(
   }
   if (existed) {
     if (!isOurAgyWakeDir(destDir)) return "skipped: not our sidecar";
-    // Writing through a link would change a file outside the folder.
-    if (AGY_WAKE_FILES.some((name) => fs.lstatSync(path.join(destDir, name), { throwIfNoEntry: false })?.isSymbolicLink()))
-      return "skipped: not our sidecar";
     const sameManifest =
       fs.existsSync(path.join(destDir, "sidecar.json")) &&
       fs.readFileSync(path.join(destDir, "sidecar.json"), "utf8") === manifestContent;

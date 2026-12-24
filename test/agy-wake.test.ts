@@ -522,6 +522,33 @@ describe("agy wake failure paths", () => {
   });
 });
 
+describe("agy wake malformed offers", () => {
+  it("backs off when the server returns an unusable offer", async () => {
+    const ac = new AbortController();
+    const times: number[] = [];
+    const server = http.createServer((_req, res) => {
+      times.push(performance.now());
+      if (times.length === 4) ac.abort();
+      res.writeHead(200, { "content-type": "application/json" }).end("{}");
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const runAgentApi = vi.fn(async () => true);
+    try {
+      await runSidecarLoop({
+        port: (server.address() as { port: number }).port,
+        signal: ac.signal, readToken: () => TOKEN, minBackoffMs: 20, maxBackoffMs: 40, log: () => {}, runAgentApi,
+      });
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+    expect(times).toHaveLength(4);
+    // Pauses of 20, 40 and 40 ms, less timer rounding.
+    expect(times[3]! - times[0]!).toBeGreaterThan(90);
+    expect(runAgentApi).not.toHaveBeenCalled();
+  });
+});
+
 describe("desktopTrial, mainExceptions, and routerActions integration", () => {
   let dir = "";
   let reg: Registry;

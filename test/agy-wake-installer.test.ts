@@ -69,7 +69,17 @@ describe("agy wake sidecar installer", () => {
     fs.rmSync(script);
     fs.symlinkSync(outside, script);
     expect(installAgyWakeSidecar(home, REPO, "/usr/local/bin/node")).toBe("skipped: not our sidecar");
+    expect(statusAgyWakeSidecar(home)).toBe("not ours");
+    expect(uninstallAgyWakeSidecar(home)).toBe("skipped: not our sidecar");
     expect(fs.readFileSync(outside, "utf8")).toBe("keep");
+
+    // The same holds for a linked manifest, even one with our content.
+    fs.rmSync(script);
+    const manifest = path.join(agyWakeDir(home), "sidecar.json");
+    fs.renameSync(manifest, path.join(home, "manifest.json"));
+    fs.symlinkSync(path.join(home, "manifest.json"), manifest);
+    expect(statusAgyWakeSidecar(home)).toBe("not ours");
+    expect(uninstallAgyWakeSidecar(home)).toBe("skipped: not our sidecar");
   });
 
   it("plain skill:install does not install the sidecar", () => {

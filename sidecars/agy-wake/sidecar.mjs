@@ -184,10 +184,14 @@ export async function runSidecarLoop(opts = {}) {
       backoff = Math.min(maxBackoffMs, backoff * 2);
       continue;
     }
-    backoff = minBackoffMs;
     const outcome = await handleOffer(reply.data, runAgentApi);
     if (!outcome.ok) log(`wake rejected or failed (${outcome.reason})`);
-    if (outcome.id) {
+    if (!outcome.id) {
+      // Nothing to report back. Without a pause a broken reply would repeat at full speed.
+      await sleep(backoff, signal);
+      backoff = Math.min(maxBackoffMs, backoff * 2);
+    } else {
+      backoff = minBackoffMs;
       try {
         const report = await requestJson({
           method: "POST",
