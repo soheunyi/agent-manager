@@ -59,11 +59,12 @@ For ordinary sends and the web message router, Codex chats loaded by the local C
 
 For a new Main message to a linked Codex Idea in active server mode, the server can ask macOS to open the exact Desktop chat in the background after queueing the notice. This requires a confirmed completed turn (including compressed history), an unchanged owner and no other pending inbox or Codex input. Opening may change the selected chat. It never submits a second prompt or resumes the thread on the CLI. Check inbox pickup separately. If the notice remains unread, confirm the destination before retrying. A withdrawal is another message and must be read with the earlier brief.
 
+New project-history notes: when the chat's folder (or the main checkout of its worktree) has a `project-history/`, the prompt hooks below name the notes created since the chat's last prompt, up to 5 and a count of the rest. Claude and Codex get the filenames in the prompt context. Antigravity gets a count and a `--history <conversationId>` command on the first model call of a turn. The first look at a history only records the position. No chat is woken. Positions are in `~/.config/agent-manager/history-seen/`. See `plugin/hooks/project-history.mjs`.
+
 Prompt hooks:
 
 - Claude Code and Codex: `UserPromptSubmit` runs `scripts/inbox-hook.ts`. It looks up the session by `session_id` (`GET /api/act/inbox?session=...`) and returns the messages as `hookSpecificOutput.additionalContext`.
 - Antigravity: `PreInvocation` peeks at the current desktop conversation’s inbox before each model call. A fixed `systemMessage` asks the agent to run the installed hook with `--read <conversationId>`. Only that tool call consumes messages, keeping sender text in tool output. An unchanged batch is suppressed for up to a minute within a turn. The Stop hook clears that conversation’s suppression record without reading messages or continuing the turn. An idle conversation still needs a new invocation.
-- New project-history notes: when the chat's folder (or the main checkout of its worktree) has a `project-history/`, both hooks name the notes created since the chat's last prompt, up to 5 and a count of the rest. Claude and Codex get the filenames in the prompt context. Antigravity gets a count and a `--history <conversationId>` command on the first model call of a turn. The first look at a history only records the position. No chat is woken. Positions are in `~/.config/agent-manager/history-seen/`. See `plugin/hooks/project-history.mjs`.
 - Both hooks time out after 2 s and fail open: on any error they print nothing (or `{}`) and exit 0. They read the token only for the local `Authorization` header.
 
 ### Agent identity

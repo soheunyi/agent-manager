@@ -2,6 +2,8 @@
 
 import { execFile, execFileSync } from "node:child_process";
 import fs from "node:fs";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
@@ -102,4 +104,65 @@ it("gives Antigravity a command on the first call of a turn and keeps names out 
   await expect(run([...hook, "--history", "conv"], {}, { ANTIGRAVITY_CONVERSATION_ID: "other" })).rejects.toThrow();
   await run(hook, stop);
   expect(await run(hook, input)).toBe("{}"); // already told
+}, TIMEOUT);
+
+it("reports the first note of a history that started empty", async () => {
+  expect(takeNews(home, "a", [repo])).toEqual([]);
+  await wait();
+  note("2026-12-02_first.md");
+  expect(takeNews(home, "a", [repo]).map((h) => h.notes.map((n) => n.name))).toEqual([["2026-12-02_first.md"]]);
+});
+
+it("prints only the announced Antigravity notes and leaves a later one for the next turn", async () => {
+  const hook = ["plugin/hooks/inbox-hook.mjs"];
+  const input = { conversationId: "conv", workspacePaths: [repo], hookEventName: "PreInvocation", invocationNum: 0 };
+  const read = () => run([...hook, "--history", "conv"], {});
+  await run(hook, input);
+  await wait();
+  note("2026-12-02_announced.md");
+  // Call 0 starts a turn even when no Stop was seen.
+  expect(await run(hook, input)).toContain("1 new project-history note");
+  await wait();
+  note("2026-12-03_later.md");
+  expect(await read()).toContain("2026-12-02_announced.md");
+  expect(await read()).not.toContain("2026-12-03_later.md");
+  expect(await run(hook, input)).toContain("1 new project-history note");
+  expect(await read()).toContain("2026-12-03_later.md");
+  expect(await read()).not.toContain("2026-12-02_announced.md");
+  // A turn without news clears the list.
+  expect(await run(hook, input)).toBe("{}");
+  expect(await read()).toBe("");
+}, TIMEOUT);
+
+it("still prints the other histories when one folder is gone", async () => {
+  const hook = ["plugin/hooks/inbox-hook.mjs"];
+  const other = path.join(root, "other");
+  fs.mkdirSync(path.join(other, "project-history"), { recursive: true });
+  const input = { conversationId: "conv", workspacePaths: [other, repo], hookEventName: "PreInvocation", invocationNum: 0 };
+  await run(hook, input);
+  await wait();
+  note("2026-12-02_kept.md");
+  fs.writeFileSync(path.join(other, "project-history", "2026-12-02_gone.md"), "");
+  expect(await run(hook, input)).toContain("2 new project-history note");
+  fs.rmSync(other, { recursive: true });
+  expect(await run([...hook, "--history", "conv"], {})).toContain("2026-12-02_kept.md");
+}, TIMEOUT);
+
+it("gives Antigravity an inbox notice and a history notice in one call", async () => {
+  fs.mkdirSync(path.join(home, ".config", "agent-manager"), { recursive: true });
+  fs.writeFileSync(path.join(home, ".config", "agent-manager", "token"), "t");
+  const server = http.createServer((_req, res) => res.end(JSON.stringify({ messages: [{ id: 1 }], text: "hi" })));
+  await new Promise<void>((resolve) => server.listen(0, resolve));
+  try {
+    const env = { AM_PORT: String((server.address() as AddressInfo).port) };
+    const input = { conversationId: "conv", workspacePaths: [repo], hookEventName: "PreInvocation", invocationNum: 0 };
+    const hook = ["plugin/hooks/inbox-hook.mjs"];
+    await run(hook, input, env);
+    await wait();
+    note("2026-12-02_new.md");
+    const out = JSON.parse(await run(hook, input, env)) as { injectSteps: { systemMessage: { systemMessage: string } }[] };
+    expect(out.injectSteps.map((s) => /--(read|history) conv$/.exec(s.systemMessage.systemMessage)?.[1])).toEqual(["read", "history"]);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
 }, TIMEOUT);

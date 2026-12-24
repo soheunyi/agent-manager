@@ -1,6 +1,6 @@
 export interface HistoryNote { name: string; at: number }
 export interface HistoryNews { dir: string; since: number; notes: HistoryNote[] }
-export interface HistoryState { seen: Record<string, number>; turnEnded?: boolean; pending?: Array<Pick<HistoryNews, "dir" | "since">> }
+export interface HistoryState { seen: Record<string, number>; turnEnded?: boolean; pending?: Array<Pick<HistoryNews, "dir" | "since"> & { until: number }> }
 export const MAX_NAMES: number;
 export function historyDir(cwd: unknown): string | null;
 export function notesSince(dir: string, since: number): HistoryNote[];

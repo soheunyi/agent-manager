@@ -39,13 +39,17 @@ export function historyDir(cwd) {
   }
 }
 
-/** Notes created after `since`, newest first. Creation time ignores later edits and renames. */
+/**
+ * Notes created after `since`, newest first. Creation time ignores later edits and renames. A filesystem
+ * that does not record it reports 0; the edit time is the closest substitute there.
+ */
 export function notesSince(dir, since) {
   const notes = [];
   for (const name of fs.readdirSync(dir)) {
     if (!NOTE.test(name) || name.includes("[superseded]")) continue;
-    const at = fs.statSync(path.join(dir, name), { throwIfNoEntry: false })?.birthtimeMs;
-    if (at !== undefined && at > since) notes.push({ name, at });
+    const stat = fs.statSync(path.join(dir, name), { throwIfNoEntry: false });
+    const at = stat ? stat.birthtimeMs || stat.mtimeMs : -1;
+    if (at > since) notes.push({ name, at });
   }
   return notes.sort((a, b) => b.at - a.at);
 }
