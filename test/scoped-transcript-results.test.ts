@@ -131,3 +131,11 @@ describe("open the selected turn", () => {
     expect(await open(1)).toBeNull();
   });
 });
+
+it.each(["NFC", "NFD"])("shows the actual separated Korean terms in a long %s substring match", (form) => {
+  const phrase = "서버오류 then some words 실험실패".normalize(form);
+  seed("local", ["prefix ".repeat(60) + phrase + " more".repeat(60)]);
+  const query = "오류 실패".normalize(form === "NFC" ? "NFD" : "NFC");
+  const result = registry.transcripts.searchMessages(query, agents, scope);
+  expect(result.hits[0]?.snippet).toContain(phrase);
+});

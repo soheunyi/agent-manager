@@ -284,7 +284,8 @@ export function SearchTriageView({ workstreams, agents, triage: liveTriage, stre
       if (!cancelled) setLoaded({ selection, ...(result ?? { history: null }) });
     }).catch((err) => {
       if (cancelled) return;
-      setLoaded({ selection, history: null });
+      // A temporary cache error during a live refresh should not dismiss the open transcript.
+      setLoaded(previous => previous?.selection === selection ? previous : { selection, history: null });
       flashRef.current(err instanceof Error ? err.message : String(err), true);
     });
     return () => { cancelled = true; };
@@ -378,7 +379,7 @@ export function SearchTriageView({ workstreams, agents, triage: liveTriage, stre
           value={wsFilter}
           onChange={(e) => {
             setWsFilter(e.target.value);
-            startSearch(request?.query ?? "", scope, e.target.value);
+            if (request) startSearch(request.query, scope, e.target.value);
           }}
           aria-label="Filter by workstream"
         >

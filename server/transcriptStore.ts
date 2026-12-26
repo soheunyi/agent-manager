@@ -357,10 +357,13 @@ function escapeLike(term: string): string {
   return term.replace(/[\\%_]/g, "\\$&");
 }
 
-function makePlainSnippet(body: string, query: string): string {
+function makePlainSnippet(body: string, term: string): string {
   const compact = body.replace(/\s+/g, " ").trim();
   if (compact.length <= 180) return compact;
-  const idx = compact.toLowerCase().indexOf(query.trim().toLowerCase());
+  const lower = compact.toLowerCase();
+  const needle = term.toLowerCase();
+  let idx = lower.indexOf(needle.normalize("NFC"));
+  if (idx < 0) idx = lower.indexOf(needle.normalize("NFD"));
   if (idx < 0) return `${compact.slice(0, 177)}...`;
   const start = Math.max(0, idx - 60);
   const end = Math.min(compact.length, start + 180);
@@ -1785,7 +1788,7 @@ export class TranscriptStore {
           contextEndSeq: end.last,
           provider: r.provider,
           role: r.role,
-          snippet: r.snippet ?? makePlainSnippet(r.body, query),
+          snippet: r.snippet ?? makePlainSnippet(r.body, tokens[0] ?? query),
           body: r.body,
           at: Number(r.at),
           agentKey: agent?.key ?? null,
