@@ -11,22 +11,25 @@ import {
   computeSelectionViewport,
   fitMinZoom,
   measureNodeBox,
-  treeLayout,
   visibleIdeas,
   type NodeBox,
   type Viewport,
   type ViewportRect,
 } from "./ideaLayout.ts";
 import { collabArcPath, eligibleCollabTargets, visibleCollabLinks } from "./ideaLinksLayout.ts";
-import { BaseEdge, Controls, EdgeLabelRenderer, Handle, Position, ReactFlow, type Edge, type EdgeProps, type Node as FlowNode, type NodeProps, type ReactFlowInstance } from "@xyflow/react";
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
+import { Background, BaseEdge, ConnectionMode, Controls, EdgeLabelRenderer, Handle, Panel, Position, ReactFlow, type Edge, type EdgeProps, type Node as FlowNode, type NodeChange, type NodeProps, type ReactFlowInstance } from "@xyflow/react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from "react";
+import type { CanvasNote, CanvasPoint, IdeaCanvas } from "../../shared/ideaCanvas.ts";
+import { CanvasCtx, ConnectDots, ConnectionEdge, DRAFT_ID, NOTE_MIN_HEIGHT, NOTE_WIDTH, NoteCard, type CanvasActions, type NoteNodeData } from "./CanvasCards.tsx";
+import { branchLine, branchSide, facingLine, freeSpot, placeIdeas, rectOf, tidyPositions, turnBranch, withDescendants, type Line, type Rect } from "./canvasLayout.ts";
+import { CanvasSync } from "./canvasSync.ts";
 import { IDEA_STATUSES, type AgentView, type AttentionTriageSnapshot, type FindingView, type IdeaDetail, type IdeaLinkStatus, type IdeaLinkView, type IdeaView, type MessageView, type PeerEdgeCountSummary, type PeerHeldSummaryView, type WorkstreamView } from "../../shared/types.ts";
 import { isHiddenHelper } from "../../shared/following.ts";
 import { resolveExplicitTranscriptSession } from "../../shared/triage.ts";
 import { resolveAgentDot } from "../../shared/statusDot.ts";
 
 import { MainPicker } from "./MainPicker.tsx";
-import { approveIdeaLink, continueHeldPeerRow, createIdea, createIdeaLink, deleteIdea, deleteIdeaLink, getIdea, ideaFindings, listMessages, markTriageRead, openAgent, patchAgent, patchIdea, patchWorkstream, resolveIdea, revokeIdeaLink } from "./api.ts";
+import { approveIdeaLink, continueHeldPeerRow, createIdea, createIdeaLink, deleteIdea, deleteIdeaLink, getIdea, ideaFindings, listMessages, loadIdeaCanvas, markTriageRead, openAgent, patchAgent, patchIdea, patchWorkstream, resolveIdea, revokeIdeaLink, saveIdeaCanvas } from "./api.ts";
 import { StatusDot } from "./StatusDot.tsx";
 import { ago } from "./format.ts";
 import { APP_SOURCES, eligibleThreadCandidates, formatThreadOption } from "./threadCandidates.ts";
@@ -185,11 +188,12 @@ function basePaddingRight(depth: number): number {
 
 function IdeaBox({ data: { node, depth, branchIndex } }: NodeProps<FlowNode<IdeaNodeData>>) {
   const { props, open, toggleNode } = useContext(Ctx)!;
+  const movable = useContext(CanvasCtx)?.editable ?? false;
   const idea = node.idea;
   const agent = ideaAgent(node, props.ws, props.allAgents);
   const selected = open === node.id;
   const classes = [
-    "idea-node nodrag nopan", `depth-${Math.min(depth, 2)}`, `i-${idea?.status ?? "root"}`,
+    "idea-node", !movable && "nodrag nopan", `depth-${Math.min(depth, 2)}`, `i-${idea?.status ?? "root"}`,
     idea?.pending && "pending", selected && "selected",
   ].filter(Boolean).join(" ");
   const label = [
@@ -235,6 +239,7 @@ function IdeaBox({ data: { node, depth, branchIndex } }: NodeProps<FlowNode<Idea
         )}
       </button>
       <Handle type="source" position={Position.Right} isConnectable={false} />
+      <ConnectDots />
     </>
   );
 }
@@ -292,6 +297,8 @@ function EdgeHeldControl({ x, y, held }: { x: number; y: number; held: readonly 
 
 type TreeEdgeData = {
   offsetY?: number;
+  /** Set once cards are placed freely, when a child can sit on any side of its parent. */
+  line?: Line;
   held?: PeerHeldSummaryView[];
 };
 
@@ -302,7 +309,7 @@ function TreeEdge({ id, sourceX, sourceY, targetX, targetY, data, style }: EdgeP
   const start = Math.max(sourceX, targetX - TREE_COLUMN_GAP) + 6;
   const end = targetX - 18;
   const mid = (start + end) / 2;
-  const path = `M ${sourceX} ${y} H ${start} C ${mid} ${y}, ${mid} ${targetY}, ${end} ${targetY} H ${targetX}`;
+  const path = data?.line?.path ?? `M ${sourceX} ${y} H ${start} C ${mid} ${y}, ${mid} ${targetY}, ${end} ${targetY} H ${targetX}`;
   const held = data?.held ?? [];
   const edgeStyle = held.length > 0
     ? { ...style, stroke: "var(--blocked, #c47a1a)", strokeWidth: 2.25, strokeDasharray: "5 3" }
@@ -310,7 +317,7 @@ function TreeEdge({ id, sourceX, sourceY, targetX, targetY, data, style }: EdgeP
   return (
     <>
       <BaseEdge id={id} path={path} style={edgeStyle} />
-      {held.length > 0 && <EdgeHeldControl x={mid} y={(y + targetY) / 2} held={held} />}
+      {held.length > 0 && <EdgeHeldControl x={data?.line?.x ?? mid} y={data?.line?.y ?? (y + targetY) / 2} held={held} />}
     </>
   );
 }
@@ -345,8 +352,48 @@ function CollabEdge({ id, data, style }: EdgeProps<Edge<CollabEdgeData>>) {
   );
 }
 
-const EDGE_TYPES = { tree: TreeEdge, collab: CollabEdge };
-const NODE_TYPES = { idea: IdeaBox };
+const EDGE_TYPES = { tree: TreeEdge, collab: CollabEdge, connection: ConnectionEdge };
+const NODE_TYPES = { idea: IdeaBox, note: NoteCard };
+
+type MapFlowNode = FlowNode<IdeaNodeData | NoteNodeData>;
+
+/** A map with anything on it needs room to spread out. */
+const FREE_MAP_MIN_HEIGHT = 520;
+/** Screen pixels a pointer may travel and still count as a click. */
+const CLICK_SLACK = 4;
+const NUDGE: Record<string, CanvasPoint> = {
+  ArrowLeft: { x: -10, y: 0 },
+  ArrowRight: { x: 10, y: 0 },
+  ArrowUp: { x: 0, y: -10 },
+  ArrowDown: { x: 0, y: 10 },
+};
+
+const roundAll = (points: ReadonlyMap<string, CanvasPoint>): Record<string, CanvasPoint> =>
+  Object.fromEntries([...points].map(([id, { x, y }]) => [id, { x: Math.round(x), y: Math.round(y) }]));
+
+const isTyping = (target: EventTarget) => target instanceof Element && target.closest("input, textarea, select") !== null;
+
+/** One canvas per workstream. The hub's map has no local canvas and keeps the automatic tree. */
+function useCanvas(wsId: string, enabled: boolean, flash: Flash) {
+  const flashRef = useRef(flash);
+  flashRef.current = flash;
+  const sync = useMemo(
+    () => new CanvasSync({
+      load: () => (enabled ? loadIdeaCanvas(wsId) : Promise.reject(new Error("no canvas"))),
+      save: (body) => saveIdeaCanvas(wsId, body),
+      onError: (message) => flashRef.current(message, true),
+    }),
+    [wsId, enabled],
+  );
+  useEffect(() => {
+    const refresh = () => void sync.refresh();
+    refresh();
+    if (!enabled) return;
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
+  }, [sync, enabled]);
+  return { sync, ...useSyncExternalStore(sync.subscribe, sync.getState, sync.getState) };
+}
 
 export function IdeaMap(props: IdeaMapProps) {
   const { ws, ideas, flash } = props;
@@ -379,7 +426,15 @@ export function IdeaMap(props: IdeaMapProps) {
       return [n.id, n.parentId, n.name, Math.max(0, rightPad - baseRight)] as const;
     }),
   ]);
-  const { boxes, positions, bounds } = useMemo(() => {
+  const { sync, canvas, status: canvasStatus, canUndo } = useCanvas(ws.id, !props.hubInspector, flash);
+  const editable = canvasStatus === "ready";
+  /** Once anything is placed or written, ideas stop rearranging themselves around it. */
+  const free = Object.keys(canvas.positions).length + canvas.notes.length + canvas.connections.length > 0;
+  const [measured, setMeasured] = useState<ReadonlyMap<string, NodeBox>>(new Map());
+  const noteBox = (id: string): NodeBox => ({ width: NOTE_WIDTH, height: measured.get(id)?.height ?? NOTE_MIN_HEIGHT });
+  /** Live corners of the cards being dragged. */
+  const [drag, setDrag] = useState<ReadonlyMap<string, CanvasPoint> | null>(null);
+  const boxes = useMemo(() => {
     const boxes = new Map<string, NodeBox>();
     for (const node of nodes) {
       const depth = depths.get(node.id) ?? 0;
@@ -391,11 +446,51 @@ export function IdeaMap(props: IdeaMapProps) {
       );
       boxes.set(node.id, measureNodeBox(node.name, depth, Math.max(0, rightPad - baseRight)));
     }
-    const positions = treeLayout(nodes.map((node) => ({ id: node.id, parentId: node.parentId, ...boxes.get(node.id)! })));
-    const bounds = computeMapBounds(positions, boxes);
-    return { boxes, positions, bounds };
+    return boxes;
   }, [layoutKey]);
-  const flowNodes: FlowNode<IdeaNodeData>[] = useMemo(() => nodes.map((node) => {
+  const treeNodes = useMemo(() => nodes.map((n) => ({ id: n.id, parentId: n.parentId, ...boxes.get(n.id)! })), [boxes]);
+  const placed = useMemo(
+    () => placeIdeas(treeNodes, canvas.positions, canvas.notes.map((n) => rectOf(n, noteBox(n.id)))),
+    [treeNodes, canvas, measured],
+  );
+  const positions = useMemo(() => {
+    const center = (id: string, at: CanvasPoint) => {
+      const box = boxes.get(id)!;
+      return { x: at.x + box.width / 2, y: at.y + box.height / 2 };
+    };
+    return new Map([...placed].map(([id, at]) => [id, center(id, drag?.get(id) ?? at)]));
+  }, [placed, drag, boxes]);
+  // Measured without the drag, so the map keeps its height and zoom limits until the card is dropped.
+  const bounds = useMemo(() => {
+    const cards = new Map<string, NodeBox>(boxes);
+    const centers = new Map<string, CanvasPoint>();
+    const add = (id: string, at: CanvasPoint) => {
+      const box = cards.get(id)!;
+      centers.set(id, { x: at.x + box.width / 2, y: at.y + box.height / 2 });
+    };
+    for (const [id, at] of placed) add(id, at);
+    for (const note of canvas.notes) {
+      cards.set(note.id, noteBox(note.id));
+      add(note.id, note);
+    }
+    return computeMapBounds(centers, cards);
+  }, [placed, boxes, canvas, measured]);
+  const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [draftNote, setDraftNote] = useState<{ at: CanvasPoint; from: string | null } | null>(null);
+  const shownNotes: CanvasNote[] = useMemo(() => {
+    const notes = canvas.notes.map((n) => ({ ...n, ...drag?.get(n.id) }));
+    return draftNote ? [...notes, { id: DRAFT_ID, ...draftNote.at, text: "", color: "" }] : notes;
+  }, [canvas.notes, drag, draftNote]);
+  /** The live rectangle of any card on the map. */
+  const cardRect = (id: string): Rect | null => {
+    const center = positions.get(id);
+    const box = boxes.get(id);
+    if (center && box) return { x: center.x - box.width / 2, y: center.y - box.height / 2, ...box };
+    const note = shownNotes.find((n) => n.id === id);
+    return note ? rectOf(note, noteBox(id)) : null;
+  };
+  const ideaNodes: FlowNode<IdeaNodeData>[] = useMemo(() => nodes.map((node) => {
     const { x, y } = positions.get(node.id)!;
     const depth = depths.get(node.id) ?? 0;
     const { width, height } = boxes.get(node.id)!;
@@ -404,6 +499,14 @@ export function IdeaMap(props: IdeaMapProps) {
       width, height, data: { node, depth, branchIndex: branches.get(node.id) ?? null },
     };
   }), [nodes, positions, boxes, branches, depths]);
+  const flowNodes: MapFlowNode[] = useMemo(() => {
+    const noteNodes: FlowNode<NoteNodeData>[] = shownNotes.map((note) => ({
+      id: note.id, type: "note", position: { x: note.x, y: note.y }, data: { note },
+      initialWidth: NOTE_WIDTH, initialHeight: NOTE_MIN_HEIGHT, draggable: note.id !== editingId && note.id !== DRAFT_ID,
+    }));
+    // React Flow drops a card's lines for a moment when a new node object arrives without its measured size.
+    return [...ideaNodes, ...noteNodes].map((n) => ({ ...n, measured: measured.get(n.id), selected: picked.has(n.id) }));
+  }, [ideaNodes, shownNotes, measured, picked, editingId]);
   const wsHeld = useMemo(
     () => (props.peerHeldExchanges ?? []).filter((h) => h.workstreamId === ws.id),
     [props.peerHeldExchanges, ws.id],
@@ -417,7 +520,12 @@ export function IdeaMap(props: IdeaMapProps) {
     }
     return map;
   }, [wsHeld]);
-  const offsets = useMemo(() => branchOffsets(nodes, positions, boxes), [nodes, positions, boxes]);
+  const offsets = useMemo(() => {
+    if (!free && !drag) return branchOffsets(nodes, positions, boxes);
+    // Children on the left, on the right, and above or below use different edges of the card, so each side fans out alone.
+    const side = (n: MapNode) => (n.parentId === null ? null : branchSide(cardRect(n.parentId)!, cardRect(n.id)!));
+    return new Map([-1, 1].flatMap((dir) => [...branchOffsets(nodes.filter((n) => side(n) === dir), positions, boxes)]));
+  }, [nodes, positions, boxes, free, drag]);
   const treeEdges: Edge[] = useMemo(() => nodes.flatMap((node) => {
     if (node.parentId === null) return [];
     const color = `var(--branch-${branches.get(node.id) ?? 0})`;
@@ -426,10 +534,16 @@ export function IdeaMap(props: IdeaMapProps) {
     const held = heldByEdge.get(edgeKey);
     return [{
       id: `${node.parentId}->${node.id}`, source: node.parentId, target: node.id,
-      type: "tree", data: { offsetY: offsets.get(node.id), ...(held ? { held } : {}) }, className: node.idea?.pending ? "pending" : "",
+      type: "tree",
+      data: {
+        offsetY: offsets.get(node.id),
+        ...(free || drag ? { line: branchLine(cardRect(node.parentId)!, cardRect(node.id)!, offsets.get(node.id)) } : {}),
+        ...(held ? { held } : {}),
+      },
+      className: node.idea?.pending ? "pending" : "",
       style: { stroke: done ? `color-mix(in srgb, ${color} 48%, var(--map-bg))` : color, strokeWidth: 1.75 },
     }];
-  }), [nodes, branches, offsets, heldByEdge]);
+  }), [nodes, branches, offsets, heldByEdge, positions, free, drag]);
   const wsLinks = useMemo(() => (props.ideaLinks ?? []).filter((l) => l.workstreamId === ws.id), [props.ideaLinks, ws.id]);
   const collabEdges: Edge[] = useMemo(() => {
     const visibleIds = new Set(nodes.map((n) => n.id));
@@ -457,8 +571,21 @@ export function IdeaMap(props: IdeaMapProps) {
       }];
     });
   }, [nodes, wsLinks, ws.id, positions, boxes, heldByEdge]);
-  const edges: Edge[] = useMemo(() => [...treeEdges, ...collabEdges], [treeEdges, collabEdges]);
-  const height = useMemo(() => Math.min(760, Math.max(IDEA_MAP_MIN_HEIGHT, bounds.height * 0.8 + 48)), [bounds]);
+  const connectionEdges: Edge[] = useMemo(() => {
+    const drawn = draftNote?.from ? [...canvas.connections, { from: draftNote.from, to: DRAFT_ID }] : canvas.connections;
+    return drawn.flatMap(({ from, to }) => {
+      // A connection to a hidden idea waits until that idea is shown again.
+      const [a, b] = [cardRect(from), cardRect(to)];
+      if (!a || !b) return [];
+      return [{ id: `connection:${from}:${to}`, source: from, target: to, type: "connection", className: "connection", data: { ...facingLine(a, b, 8), from, to } }];
+    });
+  }, [canvas.connections, draftNote, positions, shownNotes, measured]);
+  const edges: Edge[] = useMemo(() => [...treeEdges, ...collabEdges, ...connectionEdges], [treeEdges, collabEdges, connectionEdges]);
+  const roomy = free || draftNote !== null;
+  const height = useMemo(
+    () => Math.min(760, Math.max(roomy ? FREE_MAP_MIN_HEIGHT : IDEA_MAP_MIN_HEIGHT, bounds.height * 0.8 + 48)),
+    [bounds, roomy],
+  );
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
   const [canvasSize, setCanvasSize] = useState<{ width: number; height: number }>({ width: 900, height });
@@ -605,7 +732,7 @@ export function IdeaMap(props: IdeaMapProps) {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [openNode]);
-  const flow = useRef<ReactFlowInstance<FlowNode<IdeaNodeData>, Edge> | null>(null);
+  const flow = useRef<ReactFlowInstance<MapFlowNode, Edge> | null>(null);
   const userMovedRef = useRef(false);
   const overviewFitRef = useRef(false);
   const moveStartViewportRef = useRef<Viewport | null>(null);
@@ -735,8 +862,210 @@ export function IdeaMap(props: IdeaMapProps) {
     applyViewport,
   ]);
 
+  // Free-form editing.
+
+  /** Every edit fixes the places of all shown ideas, so what the user sees is what stays. */
+  const pinned = (c: IdeaCanvas): IdeaCanvas => ({ ...c, positions: { ...roundAll(placed), ...c.positions } });
+  const connected = (c: IdeaCanvas, from: string, to: string): IdeaCanvas =>
+    c.connections.some((l) => (l.from === from && l.to === to) || (l.from === to && l.to === from))
+      ? c
+      : { ...c, connections: [...c.connections, { from, to }] };
+  const moveCards = (targets: ReadonlyMap<string, CanvasPoint>) => {
+    const to = roundAll(targets);
+    sync.edit((c) => {
+      const base = pinned(c);
+      const ideaMoves = Object.fromEntries(Object.entries(to).filter(([id]) => boxes.has(id)));
+      return { ...base, positions: { ...base.positions, ...ideaMoves }, notes: base.notes.map((n) => ({ ...n, ...to[n.id] })) };
+    });
+  };
+  /** The cards that move together. An idea takes its sub-ideas along, except the root or with `alone`. */
+  const movingWith = (ids: readonly string[], alone: boolean): Set<string> =>
+    new Set([...ids, ...(alone ? [] : withDescendants(ids.filter((id) => id !== ws.id && boxes.has(id)), nodes))]);
+  const dragStart = useRef<Map<string, CanvasPoint>>(new Map());
+  /** Null while the pointer has barely moved, so an unsteady click still opens the card. */
+  const dragTargets = (grabbed: MapFlowNode): Map<string, CanvasPoint> | null => {
+    const origin = dragStart.current.get(grabbed.id);
+    if (!origin) return null;
+    const dx = grabbed.position.x - origin.x;
+    const dy = grabbed.position.y - origin.y;
+    if (!drag && Math.hypot(dx, dy) * (flow.current?.getZoom() ?? 1) <= CLICK_SLACK) return null;
+    const moved = new Map([...dragStart.current].map(([id, at]) => [id, { x: at.x + dx, y: at.y + dy }]));
+    const parentId = nodes.find((n) => n.id === grabbed.id)?.parentId;
+    const branch = withDescendants([grabbed.id], nodes);
+    // Only a branch dragged as a whole turns around. A hand-picked group keeps its shape.
+    if (!parentId || moved.size !== branch.size || [...moved.keys()].some((id) => !branch.has(id))) return moved;
+    return turnBranch(new Map([...moved].map(([id, at]) => [id, rectOf(at, boxes.get(id)!)])), grabbed.id, origin.x, cardRect(parentId)!);
+  };
+  /** Keeps the camera still while the user arranges cards. */
+  const holdCamera = () => {
+    userMovedRef.current = true;
+    overviewFitRef.current = false;
+  };
+  const writeNoteAt = (at: CanvasPoint, from: string | null = null) => {
+    holdCamera();
+    setPicked(new Set());
+    setDraftNote({ at, from });
+    setEditingId(DRAFT_ID);
+  };
+  const addNote = () => {
+    const rect = canvasRef.current?.getBoundingClientRect();
+    if (!flow.current || !rect) return;
+    const middle = flow.current.screenToFlowPosition({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 3 });
+    const cards = [...placed.keys(), ...canvas.notes.map((n) => n.id)].map((id) => cardRect(id)!);
+    writeNoteAt(freeSpot({ x: middle.x - NOTE_WIDTH / 2, y: middle.y, width: NOTE_WIDTH, height: NOTE_MIN_HEIGHT }, cards));
+  };
+  const tidyUp = () => {
+    const tidy = tidyPositions(treeNodes);
+    const [from, to] = [tidy.get(ws.id)!, placed.get(ws.id)!];
+    refit();
+    sync.edit((c) => {
+      if (c.notes.length + c.connections.length === 0) return { ...c, positions: {} };
+      // The root stays put, so notes keep their place beside the tree. A note the tree now covers moves below it.
+      const next = new Map([...tidy].map(([id, at]) => [id, { x: at.x - from.x + to.x, y: at.y - from.y + to.y }]));
+      const taken = [...next].map(([id, at]) => rectOf(at, boxes.get(id)!));
+      const notes = c.notes.map((n) => {
+        const at = freeSpot(rectOf(n, noteBox(n.id)), taken);
+        taken.push(rectOf(at, noteBox(n.id)));
+        return { ...n, x: Math.round(at.x), y: Math.round(at.y) };
+      });
+      return { ...c, positions: roundAll(next), notes };
+    });
+  };
+  const removeNotes = (ids: ReadonlySet<string>) => {
+    sync.edit((c) => ({
+      ...c,
+      notes: c.notes.filter((n) => !ids.has(n.id)),
+      connections: c.connections.filter((l) => !ids.has(l.from) && !ids.has(l.to)),
+    }));
+    canvasRef.current?.focus({ preventScroll: true });
+  };
+  /** A note joined to exactly one idea becomes its sub-idea. Any other note goes under the workstream. */
+  const ideaParent = (noteId: string): MapNode => {
+    const neighbors = canvas.connections.flatMap((l) => (l.from === noteId ? [l.to] : l.to === noteId ? [l.from] : []));
+    const joined = nodes.filter((n) => n.idea && n.idea.pending !== "new" && neighbors.includes(n.id));
+    return joined.length === 1 ? joined[0]! : nodes[0]!;
+  };
+  const makeIdea = (noteId: string) => {
+    const note = canvas.notes.find((n) => n.id === noteId);
+    if (!note) return;
+    const parent = ideaParent(noteId);
+    const text = note.text.trim();
+    const [firstLine = "", ...rest] = text.split("\n");
+    const fits = firstLine.length <= 120;
+    const name = fits ? firstLine : `${firstLine.slice(0, 119)}…`;
+    void createIdea(parent.id, name, fits ? rest.join("\n").trim() : text).then(
+      ({ id }) => {
+        const swap = (cardId: string) => (cardId === noteId ? id : cardId);
+        sync.edit((c) => ({
+          positions: { ...pinned(c).positions, [id]: { x: note.x, y: note.y } },
+          notes: c.notes.filter((n) => n.id !== noteId),
+          // The parent line replaces the arrow between the two.
+          connections: c.connections
+            .map((l) => ({ from: swap(l.from), to: swap(l.to) }))
+            .filter((l) => !(l.from === id && l.to === parent.id) && !(l.to === id && l.from === parent.id)),
+        }));
+        // Undo would bring the note back beside its idea.
+        sync.forgetHistory();
+        flash(`Added: ${name}`);
+      },
+      (err: unknown) => flash(err instanceof Error ? err.message : String(err), true),
+    );
+  };
+  const [hoveredConnection, setHoveredConnection] = useState<string | null>(null);
+  const canvasActions: CanvasActions = {
+    editable,
+    editingId,
+    activeNoteId: picked.size === 1 && !drag ? [...picked][0]! : null,
+    hoveredConnection,
+    startEdit: (id) => {
+      holdCamera();
+      setEditingId(id);
+    },
+    finishEdit: (id, raw) => {
+      const text = raw.trimEnd();
+      setEditingId((current) => (current === id ? null : current));
+      if (id === DRAFT_ID) {
+        setDraftNote(null);
+        if (!text.trim() || !draftNote) return;
+        const note: CanvasNote = { id: crypto.randomUUID(), text, color: "", x: Math.round(draftNote.at.x), y: Math.round(draftNote.at.y) };
+        sync.edit((c) => {
+          const next = { ...pinned(c), notes: [...c.notes, note] };
+          return draftNote.from ? connected(next, draftNote.from, note.id) : next;
+        });
+      } else if (!text.trim()) {
+        removeNotes(new Set([id]));
+      } else if (canvas.notes.find((n) => n.id === id)?.text !== text) {
+        sync.edit((c) => ({ ...c, notes: c.notes.map((n) => (n.id === id ? { ...n, text } : n)) }));
+      }
+    },
+    setColor: (id, color) => sync.edit((c) => ({ ...c, notes: c.notes.map((n) => (n.id === id ? { ...n, color } : n)) })),
+    removeNote: (id) => removeNotes(new Set([id])),
+    ideaParentName: (id) => ideaParent(id).name,
+    makeIdea,
+    removeConnection: (from, to) =>
+      sync.edit((c) => ({ ...c, connections: c.connections.filter((l) => l.from !== from || l.to !== to) })),
+  };
+  const onNodesChange = (changes: NodeChange<MapFlowNode>[]) => {
+    const sizes = changes.flatMap((c) => (c.type === "dimensions" && c.dimensions ? [[c.id, c.dimensions] as const] : []));
+    if (sizes.length > 0) setMeasured((prev) => new Map([...prev, ...sizes]));
+    const picks = changes.flatMap((c) => (c.type === "select" ? [c] : []));
+    if (picks.length > 0) {
+      setPicked((prev) => {
+        const next = new Set(prev);
+        for (const { id, selected } of picks) selected ? next.add(id) : next.delete(id);
+        return next;
+      });
+    }
+  };
+  const onCanvasKeyDown = (e: ReactKeyboardEvent) => {
+    if (!editable || isTyping(e.target)) return;
+    if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === "z") {
+      e.preventDefault();
+      sync.undo();
+    } else if (e.key === "Delete" || e.key === "Backspace") {
+      // Ideas are records with findings and chats, so a key press never deletes one.
+      const notes = new Set(canvas.notes.filter((n) => picked.has(n.id)).map((n) => n.id));
+      if (notes.size > 0) removeNotes(notes);
+    } else if (e.shiftKey && NUDGE[e.key]) {
+      const id = (e.target as Element).closest<HTMLElement>(".react-flow__node")?.dataset.id;
+      if (!id && picked.size === 0) return;
+      e.preventDefault();
+      holdCamera();
+      const by = NUDGE[e.key]!;
+      const cards = [...movingWith(!id || picked.has(id) ? [...picked] : [id], e.altKey)];
+      moveCards(new Map(cards.flatMap((card) => {
+        const at = cardRect(card);
+        return at ? [[card, { x: at.x + by.x, y: at.y + by.y }] as const] : [];
+      })));
+    }
+  };
+  const [expanded, setExpanded] = useState(false);
+  const refit = () => {
+    userMovedRef.current = false;
+    overviewFitRef.current = true;
+  };
+  const showExpanded = (next: boolean) => {
+    refit();
+    setExpanded(next);
+  };
+  useEffect(() => {
+    if (!expanded || openNode) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") showExpanded(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [expanded, openNode]);
+  // Show the map only at its saved places, never the automatic tree sliding into them.
+  const [settledFor, setSettledFor] = useState<string | null>(null);
+  useEffect(() => {
+    if (canvasStatus === "loading") return;
+    const frame = requestAnimationFrame(() => setSettledFor(ws.id));
+    return () => cancelAnimationFrame(frame);
+  }, [canvasStatus, ws.id]);
+
   return (
-    <div className="ideas">
+    <div className={`ideas ${expanded ? "is-expanded" : ""}`}>
       <div className="workers-head">
         <span className="ideas-title" onClick={(e) => e.stopPropagation()}>
           Ideas ({ideas.length}){pending > 0 && <span className="pill p-blocked"> {pending} to approve</span>}
@@ -833,9 +1162,55 @@ export function IdeaMap(props: IdeaMapProps) {
           className={`idea-layout ${openNode ? "with-panel" : ""} inspector-${inspectorMode}`}
           data-inspector-mode={inspectorMode}
         >
-          <div ref={canvasRef} className="idea-canvas" style={{ minHeight: height }}>
+          <CanvasCtx.Provider value={canvasActions}>
+          <div
+            ref={canvasRef}
+            className={["idea-canvas", editable && "is-free", settledFor !== ws.id && "is-loading", drag && "is-moving"].filter(Boolean).join(" ")}
+            style={{ minHeight: expanded ? 0 : height }}
+            tabIndex={-1}
+            onKeyDown={onCanvasKeyDown}
+            onDoubleClick={(e) => {
+              if (!editable || !flow.current || !(e.target as Element).classList.contains("react-flow__pane")) return;
+              const at = flow.current.screenToFlowPosition({ x: e.clientX, y: e.clientY });
+              writeNoteAt({ x: at.x - 12, y: at.y - 18 });
+            }}
+          >
             <ReactFlow
               nodes={flowNodes}
+              onNodesChange={onNodesChange}
+              onNodeDragStart={(e, node, grabbed) => {
+                const cards = movingWith(grabbed.map((n) => n.id), e.altKey);
+                dragStart.current = new Map([...cards].flatMap((id) => {
+                  const at = cardRect(id);
+                  return at ? [[id, { x: at.x, y: at.y }] as const] : [];
+                }));
+              }}
+              onNodeDrag={(_, node) => {
+                const targets = dragTargets(node);
+                if (!targets) return;
+                holdCamera();
+                setDrag(targets);
+              }}
+              onNodeDragStop={(_, node) => {
+                const targets = dragTargets(node);
+                if (targets) moveCards(targets);
+                setDrag(null);
+              }}
+              onConnectEnd={(e, connection) => {
+                const from = connection.fromNode?.id;
+                if (!from || !flow.current) return;
+                const { clientX: x, clientY: y } = "changedTouches" in e ? e.changedTouches[0]! : e;
+                // Any part of a card is a target, not only its dots.
+                const under = document.elementsFromPoint(x, y);
+                const to = under.map((el) => el.closest<HTMLElement>(".react-flow__node")?.dataset.id).find(Boolean);
+                if (to && to !== from) sync.edit((c) => connected(pinned(c), from, to));
+                else if (!to && under.some((el) => el.classList.contains("react-flow__pane") && canvasRef.current?.contains(el))) {
+                  const at = flow.current.screenToFlowPosition({ x, y });
+                  writeNoteAt({ x: at.x - 12, y: at.y - 18 }, from);
+                }
+              }}
+              onEdgeMouseEnter={(_, edge) => setHoveredConnection(edge.id)}
+              onEdgeMouseLeave={() => setHoveredConnection(null)}
               edges={edges}
               nodeTypes={NODE_TYPES}
               edgeTypes={EDGE_TYPES}
@@ -869,13 +1244,32 @@ export function IdeaMap(props: IdeaMapProps) {
               }}
               nodesFocusable={false}
               edgesFocusable={false}
-              elementsSelectable={false}
-              nodesDraggable={false}
-              nodesConnectable={false}
+              elementsSelectable={editable}
+              nodesDraggable={editable}
+              nodesConnectable={editable}
+              connectionMode={ConnectionMode.Loose}
+              connectOnClick={false}
+              deleteKeyCode={null}
+              multiSelectionKeyCode={["Shift", "Meta", "Control"]}
+              // React Flow's own threshold drops the distance covered before it, so a fast drag would land short.
+              nodeDragThreshold={0}
+              nodeClickDistance={CLICK_SLACK}
+              zoomOnDoubleClick={!editable}
               zoomOnScroll={false}
-              preventScrolling={false}
+              panOnScroll={expanded}
+              preventScrolling={expanded}
               minZoom={minZoom}
             >
+              {editable && <Background gap={24} size={1.5} color="var(--map-border)" />}
+              {editable && (
+                <Panel position="top-left" className="canvas-tools">
+                  <button type="button" onClick={addNote} title="Or double-click empty space">+ Note</button>
+                  <button type="button" aria-pressed={expanded} onClick={() => showExpanded(!expanded)}>{expanded ? "Close full view" : "Full view"}</button>
+                  {/* These two come and go, so they sit last and never shift another button under the pointer. */}
+                  {free && <button type="button" onClick={tidyUp} title="Put the ideas back in a tree. Notes and connections stay.">Tidy up</button>}
+                  {canUndo && <button type="button" onClick={() => sync.undo()} title="Undo the last map change (⌘Z)">Undo</button>}
+                </Panel>
+              )}
               <Controls
                 showInteractive={false}
                 fitViewOptions={fitOptions}
@@ -894,6 +1288,7 @@ export function IdeaMap(props: IdeaMapProps) {
               />
             </ReactFlow>
           </div>
+          </CanvasCtx.Provider>
           {openNode && inspectorMode === "overlay" && (
             <div className="idea-overlay-scrim" aria-hidden="true" onClick={() => setOpen(null)} />
           )}

@@ -71,6 +71,7 @@ import type {
   WorkstreamExperimentLogsResponse,
   WorkstreamTodosView,
 } from "../../shared/types.ts";
+import { EMPTY_CANVAS, readCanvas, type IdeaCanvasSaveRequest, type IdeaCanvasView } from "../../shared/ideaCanvas.ts";
 import { buildPhoneHandoffGuide, buildPhoneSetupInstructions } from "../../shared/phoneProjection.ts";
 import {
   EXPERIMENT_LOG_BOUNDS,
@@ -223,6 +224,7 @@ export class FixtureStore {
   private outputs: Record<string, string>;
   private timeline: TimelineResponse;
   private todos: TodoView[];
+  private canvases = new Map<string, IdeaCanvasView>();
   private transcripts: TranscriptMessageView[];
   private readCursors: Map<string, { humanSeenNew: boolean; humanSeenSeq: number }>;
   private peerExchanges: PeerExchangeView[];
@@ -1972,6 +1974,22 @@ export class FixtureStore {
         };
         return structuredClone(out) as T;
       }
+    }
+
+    const canvasMatch = pathname.match(/^\/api\/workstreams\/([^/]+)\/canvas$/);
+    if (canvasMatch) {
+      const wsId = decodeURIComponent(canvasMatch[1]!);
+      const ideaIds = (this.snapshot.ideas ?? []).filter((i) => i.workstreamId === wsId).map((i) => i.id);
+      let saved = this.canvases.get(wsId) ?? { revision: 0, canvas: EMPTY_CANVAS };
+      if (method === "PUT") {
+        const req = body as IdeaCanvasSaveRequest;
+        if (req.expectedRevision !== saved.revision) {
+          throw Object.assign(new Error("the map changed in another window"), { status: 409 });
+        }
+        saved = { revision: saved.revision + 1, canvas: readCanvas(req.canvas, new Set([wsId, ...ideaIds])) };
+        this.canvases.set(wsId, saved);
+      }
+      return structuredClone(saved) as T;
     }
 
     // M1b To-dos & scoped 10-step undo

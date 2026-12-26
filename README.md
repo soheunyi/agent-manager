@@ -122,6 +122,7 @@ Agents are also told to ask first when a change would do something you did not r
 
 - **Workstreams**: one card per workstream with Main's activity, a summary of its workers and **Open**. Expand a card to manage its threads, rename it or see its timeline.
 - **Idea map**: the workstream in the center, ideas around it. Click an idea for its panel: description, findings, agents, **Open**, "Add a sub-idea". Done and dropped ideas are hidden; **Show done/dropped** brings them back.
+- **Free-form map**: drag ideas where you want them; sub-ideas come along (hold Alt to move one alone), and turn around when a branch crosses to the other side of its parent. Double-click empty space, or press **+ Note**, to write a loose note. Drag a dot on a card's edge to another card to connect them, or to empty space to write a connected note. **Make idea** turns a note into a real idea. **Full view** fills the window, **Tidy up** restores the tree and **Undo** reverses your last change. Shift-drag selects several cards. Notes and drawn connections are only for you: they are not sent to agents and change no parent, status or permission.
 - **All sessions**: every agent, grouped by workstream, with its place, task and status. "Not linked" lists agents in no workstream. Click a herdr agent to see its live output and send it a prompt.
 - **Timeline**: when each agent worked, needed input or was idle, over the last 1 h to 7 days.
 - **Token history** — [Compare two periods](docs/token-usage.md) by workstream, provider and role with `node scripts/token-usage.ts`.
