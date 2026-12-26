@@ -221,7 +221,11 @@ function IdeaBox({ data: { node, depth, branchIndex } }: NodeProps<FlowNode<Idea
         aria-label={label}
         aria-expanded={selected}
         title={idea?.description ? `${node.name}\n${idea.description}` : node.name}
-        onClick={() => toggleNode(node.id)}
+        onClick={(e) => {
+          // With a modifier the click only adds the card to the selection, or takes it out.
+          if (movable && (e.shiftKey || e.metaKey || e.ctrlKey)) return;
+          toggleNode(node.id);
+        }}
       >
         {branchIndex !== null && <span className="idea-branch-dot" aria-hidden="true" />}
         <span className="idea-name">{node.name}</span>
@@ -727,7 +731,7 @@ export function IdeaMap(props: IdeaMapProps) {
   useEffect(() => {
     if (!openNode) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(null);
+      if (e.key === "Escape" && !e.isComposing) setOpen(null);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
@@ -945,9 +949,12 @@ export function IdeaMap(props: IdeaMapProps) {
     const joined = nodes.filter((n) => n.idea && n.idea.pending !== "new" && neighbors.includes(n.id));
     return joined.length === 1 ? joined[0]! : nodes[0]!;
   };
+  const promoting = useRef(new Set<string>());
   const makeIdea = (noteId: string) => {
     const note = canvas.notes.find((n) => n.id === noteId);
-    if (!note) return;
+    // A second click before the server answers must not make a second idea.
+    if (!note || promoting.current.has(noteId)) return;
+    promoting.current.add(noteId);
     const parent = ideaParent(noteId);
     const text = note.text.trim();
     const [firstLine = "", ...rest] = text.split("\n");
@@ -968,7 +975,10 @@ export function IdeaMap(props: IdeaMapProps) {
         sync.forgetHistory();
         flash(`Added: ${name}`);
       },
-      (err: unknown) => flash(err instanceof Error ? err.message : String(err), true),
+      (err: unknown) => {
+        promoting.current.delete(noteId);
+        flash(err instanceof Error ? err.message : String(err), true);
+      },
     );
   };
   const [hoveredConnection, setHoveredConnection] = useState<string | null>(null);
@@ -1051,7 +1061,7 @@ export function IdeaMap(props: IdeaMapProps) {
   useEffect(() => {
     if (!expanded || openNode) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") showExpanded(false);
+      if (e.key === "Escape" && !e.isComposing) showExpanded(false);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);

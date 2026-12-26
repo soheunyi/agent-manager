@@ -60,8 +60,7 @@ export class CanvasSync {
       // An edit may have been saved while this load was on its way.
       if (this.saving || view.revision < this.saved.revision) return;
       if (view.revision !== this.saved.revision) {
-        this.past = [];
-        this.saved = view;
+        this.adopt(view);
       }
       this.publish("ready");
       void this.flush();
@@ -87,6 +86,15 @@ export class CanvasSync {
   forgetHistory(): void {
     this.past = [];
     this.publish();
+  }
+
+  /** Takes another window's version. Waiting edits still apply to it, but a waiting undo would erase its changes. */
+  private adopt(view: IdeaCanvasView): void {
+    this.saved = view;
+    this.past = [];
+    if (!this.queue.some((edit) => edit.isUndo)) return;
+    this.queue = this.queue.filter((edit) => !edit.isUndo);
+    this.transport.onError("Not undone: the map changed in another window");
   }
 
   private enqueue(edit: QueuedEdit): void {
@@ -115,12 +123,7 @@ export class CanvasSync {
         } catch (err) {
           const status = statusOf(err);
           if (status === 409 && ++conflicts <= MAX_CONFLICTS) {
-            this.saved = await this.transport.load();
-            this.past = [];
-            if (this.queue.some((edit) => edit.isUndo)) {
-              this.queue = this.queue.filter((edit) => !edit.isUndo);
-              this.transport.onError("Not undone: the map changed in another window");
-            }
+            this.adopt(await this.transport.load());
           } else if (status !== undefined && status >= 400 && status < 500 && status !== 401) {
             // The server refused these edits for good. Keeping them would block every later save.
             this.queue.splice(0, count);

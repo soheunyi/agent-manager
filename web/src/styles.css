@@ -670,6 +670,8 @@ ul {
 
 .toast {
   position: fixed;
+  /* Above the full-view map and dialogs, which would otherwise hide errors. */
+  z-index: 70;
   bottom: 18px;
   left: 50%;
   transform: translateX(-50%);
