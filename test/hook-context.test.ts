@@ -110,6 +110,66 @@ describe("HookContextTracker", () => {
     expect(tracker.nextHeader("a1", unlinked)).toBe("");
     expect(tracker.nextHeader("a1", moved)).toBe(h2);
   });
+
+  it("ignores sibling routing churn for Idea and member chats while keeping Main and self updates", () => {
+    const tracker = new HookContextTracker();
+    const ws = { id: "ws1", name: "Agent Manager" };
+    const ideaA = (sibling: { agent: string; thread: string; generation: number }, selfGen = 1, state: "active" | "draining" = "active", extra?: { idea: string; agent: string; thread: string; generation: number }) => ({
+      agent: { id: "a1", place: "idea" },
+      workstream: ws,
+      idea: { id: "i1", name: "Summary" },
+      isMain: false,
+      workerRouting: {
+        mode: "server" as const,
+        state,
+        eligibleIdeas: [
+          { idea: "i1", agent: "a1", thread: "t1", generation: selfGen },
+          { idea: "i2", ...sibling },
+          ...(extra ? [extra] : []),
+        ],
+      },
+    });
+    const member = (sibling: { agent: string; thread: string; generation: number }) => ({
+      agent: { id: "m1", place: "idea" },
+      workstream: ws,
+      idea: null,
+      isMain: false,
+      workerRouting: {
+        mode: "server" as const,
+        state: "active" as const,
+        eligibleIdeas: [{ idea: "i2", ...sibling }],
+      },
+    });
+    const main = (sibling: { agent: string; thread: string; generation: number }) => ({
+      agent: { id: "main1", place: "main" },
+      workstream: ws,
+      isMain: true,
+      workerRouting: {
+        mode: "server" as const,
+        state: "active" as const,
+        eligibleIdeas: [
+          { idea: "i1", agent: "a1", thread: "t1", generation: 1 },
+          { idea: "i2", ...sibling },
+        ],
+      },
+    });
+
+    const s1 = { agent: "a2", thread: "t2", generation: 1 };
+    const s2 = { agent: "a2-new", thread: "t2-new", generation: 2 };
+
+    expect(tracker.nextHeader("a1", ideaA(s1))).toContain("eligibleIdeas=2 enrolled=yes");
+    expect(tracker.nextHeader("a1", ideaA(s2))).toBe("");
+    expect(tracker.nextHeader("a1", ideaA(s2, 2))).toContain("eligibleIdeas=2 enrolled=yes");
+    expect(tracker.nextHeader("a1", ideaA(s2, 2, "active", { idea: "i3", agent: "a3", thread: "t3", generation: 1 }))).toContain("eligibleIdeas=3");
+    expect(tracker.nextHeader("a1", ideaA(s2, 2, "draining"))).toContain("state=draining");
+
+    expect(tracker.nextHeader("m1", member(s1))).toContain("place=member idea=none");
+    expect(tracker.nextHeader("m1", member(s2))).toBe("");
+
+    expect(tracker.nextHeader("main1", main(s1))).toContain("place=main");
+    expect(tracker.nextHeader("main1", main(s2))).toContain("whoami for routing details");
+    expect(tracker.nextHeader("main1", main(s2))).toBe("");
+  });
 });
 
 it("tracks a move between same-named workstreams even when the header text is identical", () => {

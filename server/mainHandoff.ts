@@ -94,6 +94,7 @@ export function buildMainHandoff(input: MainHandoffInput): MainHandoffResult {
       const task = w.task ? `: ${clip(w.task, 140)}` : "";
       lines.push(`- \`${w.ref}\` ${clip(w.label, 50)} (${w.status})${idea}${task}`);
     }
+    if (input.workers.length > 8) lines.push(`- (+${input.workers.length - 8} more live workers)`);
     sections.push(lines.join("\n"));
   }
 

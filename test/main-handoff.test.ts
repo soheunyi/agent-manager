@@ -109,4 +109,27 @@ describe("buildMainHandoff", () => {
     expect(res.handoff).toContain("Antigravity chats are metadata-only.");
     expect(res.handoff).toContain("## Next Step");
   });
+
+  it("reports truncated live workers when more than 8 are active", () => {
+    const workers = Array.from({ length: 10 }, (_, idx) => ({
+      ref: `w8:p${idx + 1}`,
+      label: `worker-${idx + 1}`,
+      status: "working",
+      ideaName: null,
+      task: null,
+    }));
+    const res = buildMainHandoff({
+      workstream: { id: "ws-3", name: "Busy" },
+      main: null,
+      rootFinding: null,
+      ideas: [],
+      todos: [],
+      workers,
+      recentTurns: [],
+      now: 1000,
+    });
+    expect(res.handoff).toContain("`w8:p8` worker-8 (working)");
+    expect(res.handoff).not.toContain("`w8:p9` worker-9 (working)");
+    expect(res.handoff).toContain("- (+2 more live workers)");
+  });
 });
