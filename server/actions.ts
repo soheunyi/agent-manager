@@ -4,6 +4,7 @@
 
 import { ideaWake } from "./ideaWake.ts";
 import type { AgyNoticeStatus } from "./agyWake.ts";
+import { trackUnwritten, unwrittenNotices } from "./claudeReconnect.ts";
 import type { AgentView, HandoffRequest, IdeaView, ProviderUsage, SendRequest, TaskRequest, WorkstreamView } from "../shared/types.ts";
 import { dropSuperseded, nearestWorkstream } from "../shared/following.ts";
 import { placeIndex } from "../shared/places.ts";
@@ -263,7 +264,38 @@ export async function sendMessage(ctx: ActionContext, body: Partial<SendRequest>
     const queue=ideaWake(ctx,from.id,to.id,to.app.id);
     if(queue)return wakeAfterQueue({...ctx,queueCodexNotice:queue},to,message);
   }
-  return wakeAfterQueue(ctx, to, message);
+  return wakeAfterQueue(rememberUnwritten(ctx, to), to, message);
+}
+
+function rememberUnwritten(ctx: ActionContext, to: AgentView): ActionContext {
+  return ctx.sendClaudeNotice
+    ? { ...ctx, sendClaudeNotice: trackUnwritten(ctx.registry, to.id, ctx.sendClaudeNotice) }
+    : ctx;
+}
+
+/**
+ * Sends one notice to each Claude chat that is reachable again and still has unread chat messages whose
+ * notice was never written. The notice names the newest one; the chat then reads its whole inbox.
+ */
+export async function noticeReturnedClaudeChats(
+  ctx: ActionContext,
+  idle: (hostId: string, cliId: string) => Promise<boolean>,
+): Promise<void> {
+  const waiting = unwrittenNotices(ctx.registry);
+  const newestUnread = (agentId: string) =>
+    ctx.registry.inbox(agentId).filter((m) => waiting.get(agentId)?.has(m.id)).at(-1);
+  for (const agentId of [...waiting.keys()]) {
+    if (!newestUnread(agentId)) {
+      waiting.delete(agentId);
+      continue;
+    }
+    const to = ctx.agents.find((a) => a.id === agentId);
+    if (!to?.app?.cliSessionId || to.stopped || to.source !== "claude-app") continue;
+    if (!(await idle(to.app.id, to.app.cliSessionId))) continue;
+    // Read again after the await: the user may have prompted the chat, which delivers the inbox.
+    const message = newestUnread(agentId);
+    if (message) await wakeAfterQueue(rememberUnwritten(ctx, to), to, message);
+  }
 }
 
 /**

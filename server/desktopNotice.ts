@@ -5,6 +5,7 @@ import { claudeConfig } from "./claudeIdea.ts";
 import path from "node:path";
 import { promisify } from "node:util";
 
+import { ClaudeInboxAbsent } from "./claudeReconnect.ts";
 import { PendingWakes, wakeReceipt } from "./codexWake.ts";
 
 export const codexWakes = new PendingWakes();
@@ -41,7 +42,12 @@ interface ClaudePeer {
   sessionId?: string;
   hostSessionId?: string;
   messagingSocketPath?: string;
+  status?: string;
+  updatedAt?: number;
 }
+
+/** A chat that has just become idle may still be about to run the prompt that opened it. */
+const CLAUDE_SETTLED_MS = 3000;
 
 /** Claude publishes one JSON record per process. Resolve the address on every send because it changes
  * on restart. A resumed session can share a title with another running process.
@@ -72,7 +78,19 @@ async function wakeBufferedMail(app: "claude" | "codex", hostId: string, hookSes
   }
 }
 
-async function writeClaudeFrame(hostId: string, cliId: string | null, content: string, directory: string) {
+/** True when exactly this chat has one reachable inbox and has been idle for a few seconds. */
+export async function claudeInboxIdle(
+  hostId: string,
+  cliId: string,
+  now = Date.now(),
+  directory = path.join(claudeConfig(), "sessions"),
+): Promise<boolean> {
+  const peers = await claudePeers(hostId, cliId, directory).catch(() => []);
+  const peer = peers[0];
+  return peers.length === 1 && peer?.status === "idle" && typeof peer.updatedAt === "number" && now - peer.updatedAt >= CLAUDE_SETTLED_MS;
+}
+
+async function claudePeers(hostId: string, cliId: string | null, directory: string): Promise<ClaudePeer[]> {
   const peers: ClaudePeer[] = [];
   for (const name of await fs.readdir(directory)) {
     if (!/^\d+\.json$/.test(name)) continue;
@@ -88,15 +106,23 @@ async function writeClaudeFrame(hostId: string, cliId: string | null, content: s
     const stat = await fs.lstat(peer.messagingSocketPath).catch(() => null);
     if (stat?.isSocket() && stat.uid === process.getuid?.()) peers.push(peer);
   }
-  if (peers.length !== 1) throw new Error(peers.length ? "multiple Claude sessions match this chat" : "no live Claude inbox for this chat");
+  return peers;
+}
+
+async function writeClaudeFrame(hostId: string, cliId: string | null, content: string, directory: string) {
+  const peers = await claudePeers(hostId, cliId, directory);
+  if (!peers.length) throw new ClaudeInboxAbsent("no live Claude inbox for this chat");
+  if (peers.length > 1) throw new Error("multiple Claude sessions match this chat");
   const peer = peers[0]!;
   // Include the receiver's session ID so Claude can reject a notice if the socket path is reused.
   const frame = { type: "user", session_id: peer.sessionId, from: "Agent Manager", message: { role: "user", content } };
   await new Promise<void>((resolve, reject) => {
     const socket = net.createConnection(peer.messagingSocketPath!);
+    let connected = false;
     socket.setTimeout(2000, () => socket.destroy(new Error("Claude inbox write timed out")));
-    socket.once("error", reject);
-    socket.once("connect", () => socket.end(JSON.stringify(frame) + "\n"));
+    // The frame is written only after the connection opens. A process that crashed can leave its record behind.
+    socket.once("error", err => reject(connected ? err : new ClaudeInboxAbsent(`no live Claude inbox for this chat (${err.message})`)));
+    socket.once("connect", () => { connected = true; socket.end(JSON.stringify(frame) + "\n"); });
     socket.once("finish", () => { socket.destroy(); resolve(); });
   });
   return peer.sessionId!;
