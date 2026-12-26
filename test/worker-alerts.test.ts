@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -66,4 +66,32 @@ it("selects by attempt creation, includes later evidence, and distinguishes empt
   expect(window(160,161)).toMatchObject({attempts:1,alerts_per_100_attempts:0});
   expect(window(161,170)).toMatchObject({attempts:0,alerts_per_100_attempts:null});
   expect(run("--since-ms","100","--until-ms","100").status).not.toBe(0);
+});
+
+it("finds the single profile ledger and counts same-time and late placements",()=>{
+  const {registry,execution}=fixture();
+  const id="550e8400-e29b-41d4-a716-446655440000";
+  const writer=join(registry,"..","writer");
+  mkdirSync(writer);
+  renameSync(execution,join(writer,"local-"+id+".db"));
+  const db=new DatabaseSync(registry);
+  try {
+    db.exec(`
+      CREATE TABLE local_trial(instance);
+      INSERT INTO local_trial VALUES ('${id}');
+      UPDATE dispatch_workers SET last_task_at=120 WHERE agent_id='private-worker';
+      UPDATE local_dispatch_binding SET generation=2 WHERE agent='x';
+      UPDATE dispatch_workers SET last_task_at=60142 WHERE agent_id='x';
+    `);
+    const auto=()=>spawnSync("python3",["-I","-B","scripts/worker_alerts.py","--registry",registry],{encoding:"utf8"});
+    const result=auto();
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout).alerted_attempts).toMatchObject({
+      assigned_at_or_before_alert:1,assigned_within_60s_after_alert:0,assigned_later_than_60s:1,
+    });
+    db.exec("INSERT INTO local_trial VALUES ('another-instance')");
+    const ambiguous=auto();
+    expect(ambiguous.status).not.toBe(0);
+    expect(ambiguous.stderr).toContain("--execution PATH");
+  } finally { db.close(); }
 });

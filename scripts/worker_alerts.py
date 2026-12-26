@@ -17,8 +17,8 @@ def report(registry, execution, since, until, workstream=None):
         db.execute("BEGIN")
         if execution is None:
             instances = db.execute("SELECT instance FROM local_trial").fetchall()
-            if len(instances) != 1:
-                raise ValueError("provide the matching --execution database")
+            if len(instances) != 1 or not isinstance(instances[0][0], str):
+                raise ValueError("cannot identify one local instance; specify --execution PATH for the matching ledger")
             execution = registry.parent / "writer" / ("local-" + str(UUID(instances[0][0])) + ".db")
         db.execute("ATTACH DATABASE ? AS ledger", (execution.resolve().as_uri()+"?mode=ro",))
         rows = db.execute("""
@@ -80,5 +80,7 @@ if __name__ == "__main__":
     try:
         print(json.dumps(report(args.registry, args.execution, args.since_ms, args.until_ms, args.workstream),
                          indent=2, sort_keys=True))
-    except (ValueError, sqlite3.Error, OSError):
-        cli.error("check time bounds and the matching readable registry and execution databases")
+    except ValueError as exc:
+        cli.error(str(exc))
+    except (sqlite3.Error, OSError):
+        cli.error("check time bounds and the matching readable --registry and --execution databases")
