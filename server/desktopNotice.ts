@@ -5,7 +5,7 @@ import { claudeConfig } from "./claudeIdea.ts";
 import path from "node:path";
 import { promisify } from "node:util";
 
-import { ClaudeInboxAbsent } from "./claudeReconnect.ts";
+import { ClaudeWriteUncertain } from "./claudeReconnect.ts";
 import { PendingWakes, wakeReceipt } from "./codexWake.ts";
 
 export const codexWakes = new PendingWakes();
@@ -111,8 +111,7 @@ async function claudePeers(hostId: string, cliId: string | null, directory: stri
 
 async function writeClaudeFrame(hostId: string, cliId: string | null, content: string, directory: string) {
   const peers = await claudePeers(hostId, cliId, directory);
-  if (!peers.length) throw new ClaudeInboxAbsent("no live Claude inbox for this chat");
-  if (peers.length > 1) throw new Error("multiple Claude sessions match this chat");
+  if (peers.length !== 1) throw new Error(peers.length ? "multiple Claude sessions match this chat" : "no live Claude inbox for this chat");
   const peer = peers[0]!;
   // Include the receiver's session ID so Claude can reject a notice if the socket path is reused.
   const frame = { type: "user", session_id: peer.sessionId, from: "Agent Manager", message: { role: "user", content } };
@@ -120,8 +119,8 @@ async function writeClaudeFrame(hostId: string, cliId: string | null, content: s
     const socket = net.createConnection(peer.messagingSocketPath!);
     let connected = false;
     socket.setTimeout(2000, () => socket.destroy(new Error("Claude inbox write timed out")));
-    // The frame is written only after the connection opens. A process that crashed can leave its record behind.
-    socket.once("error", err => reject(connected ? err : new ClaudeInboxAbsent(`no live Claude inbox for this chat (${err.message})`)));
+    // The frame is written only after the connection opens, so an earlier error proves nothing was sent.
+    socket.once("error", err => reject(connected ? new ClaudeWriteUncertain(err.message) : err));
     socket.once("connect", () => { connected = true; socket.end(JSON.stringify(frame) + "\n"); });
     socket.once("finish", () => { socket.destroy(); resolve(); });
   });

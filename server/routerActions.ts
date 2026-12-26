@@ -565,7 +565,7 @@ export async function sendRouterMessage(
     }
   } else if (loc.source === "claude-app" && ctx.sendClaudeNotice) {
     try {
-      const send = trackUnwritten(ctx.registry, to.id, ctx.sendClaudeNotice);
+      const send = trackUnwritten(ctx.registry, to.id, ctx.sendClaudeNotice, true);
       const sid = await send(appTarget.id, appTarget.cliSessionId ?? null, msg.id);
       if (!ctx.confirmClaudeNotice || !sid) {
         deliveryState = "notice_attempted";

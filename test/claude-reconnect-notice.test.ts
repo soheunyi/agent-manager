@@ -4,6 +4,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { managerMessage, noticeReturnedClaudeChats, sendMessage, type ActionContext } from "../server/actions.ts";
+import { ClaudeWriteUncertain } from "../server/claudeReconnect.ts";
 import { claudeInboxIdle, sendClaudeNotice } from "../server/desktopNotice.ts";
 import { Registry } from "../server/registry.ts";
 import { sendRouterMessage } from "../server/routerActions.ts";
@@ -166,7 +167,7 @@ it("never repeats a notice that was written, even when it is unconfirmed", async
 
 it("does not repeat an uncertain write failure", async () => {
   const { ctx, send, refresh } = setup();
-  ctx.sendClaudeNotice = vi.fn(async () => { throw new Error("Claude inbox write timed out"); });
+  ctx.sendClaudeNotice = vi.fn(async () => { throw new ClaudeWriteUncertain("Claude inbox write timed out"); });
   await send("hello");
   await listen();
   await record(1);
@@ -180,6 +181,61 @@ it("keeps waiting when the chat disappears again before the write", async () => 
   await noticeReturnedClaudeChats(ctx, async () => true);
   await listen();
   await record(1);
+  await refresh();
+  await settle();
+  expect(frames).toEqual([expect.stringContaining(`#${message.id} is waiting`)]);
+});
+
+it("keeps earlier mail when a send meets two matching processes", async () => {
+  const { send, refresh } = setup();
+  await send("first");
+  await listen();
+  await record(1);
+  await record(2);
+  const second = await send("second");
+  expect(second.noticeError).toContain("multiple");
+  await fs.rm(path.join(dir, "2.json"));
+  await refresh();
+  await settle();
+  expect(frames).toEqual([expect.stringContaining(`#${second.id} is waiting`)]);
+});
+
+it("keeps earlier mail when the sessions directory is missing", async () => {
+  const { ctx, send, refresh } = setup();
+  await send("first");
+  const present = ctx.sendClaudeNotice!;
+  ctx.sendClaudeNotice = (host, cli, id) => sendClaudeNotice(host, cli, id, path.join(dir, "missing"));
+  const second = await send("second");
+  expect(second.noticeError).toContain("ENOENT");
+  ctx.sendClaudeNotice = present;
+  await listen();
+  await record(1);
+  await refresh();
+  await settle();
+  expect(frames).toEqual([expect.stringContaining(`#${second.id} is waiting`)]);
+});
+
+it.each([["confirmed", true], ["unconfirmed", false]])("lets a %s notice from another sender replace the waiting one", async (_name, confirmed) => {
+  const { ctx, to, send, refresh } = setup();
+  await send("hello");
+  await listen();
+  await record(1);
+  ctx.confirmClaudeNotice = async () => confirmed;
+  const alert = await managerMessage(ctx, to, "a worker is blocked");
+  await refresh();
+  // The unread wake no longer blocks a new one after the coalescing window.
+  ctx.wakeCoalesceMs = undefined;
+  await refresh();
+  await settle();
+  expect(frames).toEqual([expect.stringContaining(`#${alert.id} is waiting`)]);
+});
+
+it("keeps earlier mail when another sender's notice is refused before the write", async () => {
+  const { ctx, to, send, refresh } = setup();
+  const message = await send("hello");
+  await listen();
+  await record(1);
+  await managerMessage({ ...ctx, sendClaudeNotice: async () => { throw new Error("Main changed"); } }, to, "alert");
   await refresh();
   await settle();
   expect(frames).toEqual([expect.stringContaining(`#${message.id} is waiting`)]);
