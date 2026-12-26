@@ -168,10 +168,13 @@ def landed(db, row):
     if parents[0]==row["base"] and commit["tree"]["sha"]==row["tree"]:
         return sha
     # It landed on a main that was not tested with it. A later merge tested its own base in full,
-    # so that is enough once this commit is part of that base.
-    later=db.execute("SELECT base FROM server_merges WHERE state='merged' AND base IS NOT NULL ORDER BY issued DESC LIMIT 1").fetchone()
-    if later and policy.api(f"repos/{REPO}/compare/{sha}...{later['base']}")["status"] in ("ahead","identical"):
-        return sha
+    # so that is enough once this commit is part of that base. "issued" is when a row was created, not when
+    # it merged, so look at several rows. A row that waited longer still settles after newer merges.
+    bases=db.execute("""SELECT base FROM server_merges WHERE state='merged' AND base IS NOT NULL
+        GROUP BY base ORDER BY max(issued) DESC LIMIT 10""").fetchall()
+    for tested in bases:
+        if policy.api(f"repos/{REPO}/compare/{sha}...{tested['base']}")["status"] in ("ahead","identical"):
+            return sha
     return None
 
 

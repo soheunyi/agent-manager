@@ -5,6 +5,7 @@ from server_merge import BASE, COMMIT, HEAD, TREE, Merges, fixture, merge, r
 
 MOVED = fixture.C
 LATER = "9" * 40
+OLDER = "7" * 40
 
 
 class Settle(Merges):
@@ -20,6 +21,8 @@ class Settle(Merges):
         if path.endswith("/git/commits/" + COMMIT):
             return {"parents": [{"sha": p} for p in self.parents], "tree": {"sha": self.tree}}
         if "/compare/" + COMMIT in path:
+            if path.endswith("..." + OLDER):
+                return {"status": "behind"}
             self.assertTrue(path.endswith("..." + LATER))
             return {"status": self.compare}
         return super().api(path, pages)
@@ -27,11 +30,11 @@ class Settle(Merges):
     def land(self, **changes):
         self.pull.update(dict(merged=True, merge_commit_sha=COMMIT, state="closed"), **changes)
 
-    def later_merge(self):
-        issued = self.row()["issued"] + 1
+    def later_merge(self, pr=2, base=LATER, after=1):
+        issued = self.row()["issued"] + after
         with r.ledger() as db:
-            db.execute("insert into server_merges(pr,head,owner,nonce,issued,protection,state,base) values(2,?,'[]','n',?,'','merged',?)",
-                       (MOVED, issued, LATER))
+            db.execute("insert into server_merges(pr,head,owner,nonce,issued,protection,state,base) values(?,?,'[]','n',?,'','merged',?)",
+                       (pr, MOVED, issued, base))
 
     def settled(self, state):
         merge.run(self.actor)
@@ -84,6 +87,24 @@ class Settle(Merges):
         for status in ("diverged", "behind"):
             self.compare = status
             self.settled("unknown")
+        self.compare = "ahead"
+        self.settled("merged")
+
+    def test_the_tested_base_itself_counts(self):
+        self.land()
+        self.parents = [MOVED, HEAD]
+        self.later_merge()
+        self.compare = "identical"
+        self.settled("merged")
+
+    def test_a_newer_record_with_an_older_base_does_not_hide_the_evidence(self):
+        # PR 2 waited for approval and merged last, although its record is the oldest.
+        self.land()
+        self.parents = [MOVED, HEAD]
+        self.later_merge(pr=3, base=OLDER, after=5)
+        self.later_merge(pr=4, base=OLDER, after=4)
+        self.settled("unknown")
+        self.later_merge(after=-5)
         self.compare = "ahead"
         self.settled("merged")
 
