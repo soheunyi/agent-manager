@@ -95,3 +95,24 @@ it("finds the single profile ledger and counts same-time and late placements",()
     expect(ambiguous.stderr).toContain("--execution PATH");
   } finally { db.close(); }
 });
+
+it.each([
+  ["notice before creation","UPDATE messages SET sent_at=99 WHERE id=1","",1,0,1,0],
+  ["pickup before notice","UPDATE messages SET read_at=119 WHERE id=1","",0,0,0,1],
+  ["assignment before creation","UPDATE dispatch_workers SET last_task_at=99","",0,1,1,1],
+  ["result before notice","","UPDATE results SET recorded_at=119",0,1,0,0],
+  ["result at notice","","UPDATE results SET recorded_at=120",0,1,0,0],
+  ["attempt not successful","","UPDATE attempts SET state='unknown'",0,1,0,0],
+  ["result not successful","","UPDATE results SET status='failed'",0,1,0,0],
+] as const)("rejects inconsistent evidence: %s",(_,registrySql,executionSql,invalid,pickups,missing,success)=>{
+  const {registry,execution,run}=fixture();
+  const db=new DatabaseSync(registrySql?registry:execution);
+  try { db.exec(registrySql || executionSql); } finally { db.close(); }
+  const result=run("--since-ms","100","--until-ms","130");
+  expect(result.status).toBe(0);
+  expect(JSON.parse(result.stdout)).toMatchObject({attempts:1,alerts:1,alerted_attempts:{
+    missing_or_invalid_message:invalid,inbox_pickups:pickups,
+    missing_comparable_assignment_time:missing,success_recorded_after_alert:success,
+    assigned_at_or_before_alert:0,assigned_within_60s_after_alert:1-missing,
+  }});
+});
