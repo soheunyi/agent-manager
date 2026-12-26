@@ -1591,7 +1591,7 @@ export class TranscriptStore {
         beforeSeq !== null
           ? db
               .prepare(
-                `select seq, session_id, provider, source_session_id, role, body, at
+                `select seq, message_uid, session_id, provider, source_session_id, role, body, at
                    from transcript_messages
                   where session_id = ? and seq < ?
                   order by seq desc
@@ -1600,7 +1600,7 @@ export class TranscriptStore {
               .all(sid, beforeSeq, limit + 1)
           : db
               .prepare(
-                `select seq, session_id, provider, source_session_id, role, body, at
+                `select seq, message_uid, session_id, provider, source_session_id, role, body, at
                    from transcript_messages
                   where session_id = ?
                   order by seq desc
@@ -1609,6 +1609,7 @@ export class TranscriptStore {
               .all(sid, limit + 1)
       ) as Array<{
         seq: number;
+        message_uid: string;
         session_id: string;
         provider: TranscriptProvider;
         source_session_id: string;
@@ -1636,6 +1637,7 @@ export class TranscriptStore {
     const page = rows.slice(0, limit).reverse();
     const messages: TranscriptMessageView[] = page.map((r) => ({
       seq: Number(r.seq),
+      messageUid: r.message_uid,
       sessionId: r.session_id,
       provider: r.provider,
       sourceSessionId: r.source_session_id,
@@ -1741,111 +1743,93 @@ export class TranscriptStore {
           )
         : null;
 
-    if (allowedSessions && allowedSessions.size === 0) {
+    if (allowedSessions && (!allowedSessions.size || (opts.sessionId && !allowedSessions.has(opts.sessionId)))) {
       return { query, hits: [], total: 0 };
     }
 
-    const tokens = tokenizeForFts(query);
+    // Both search paths must rank only eligible rows. Bind the scope as one value even
+    // for a workstream with more sessions than SQLite's host parameter limit.
+    const filter = opts.sessionId
+      ? "and m.session_id = ?"
+      : allowedSessions ? "and m.session_id in (select value from json_each(?))" : "";
+    const params = opts.sessionId ? [opts.sessionId] : allowedSessions ? [JSON.stringify([...allowedSessions])] : [];
+    const tokens = tokenizeForFts(query.normalize("NFC"));
     const hitBySeq = new Map<number, TranscriptSearchHit>();
-
-    const pushRow = (r: {
+    type Match = {
       seq: number;
       session_id: string;
+      message_uid: string;
       provider: TranscriptProvider;
       role: "user" | "assistant";
-      snippet: string;
+      snippet?: string;
       body: string;
       at: number;
-    }) => {
-      if (opts.sessionId && r.session_id !== opts.sessionId) return;
-      if (allowedSessions && !allowedSessions.has(r.session_id)) return;
-      const seq = Number(r.seq);
-      if (hitBySeq.has(seq)) return;
-      const agent = agentBySession.get(r.session_id);
-      hitBySeq.set(seq, {
-        seq,
-        sessionId: r.session_id,
-        provider: r.provider,
-        role: r.role,
-        snippet: r.snippet,
-        body: r.body,
-        at: Number(r.at),
-        agentKey: agent?.key ?? null,
-        agentTitle: agent?.title ?? null,
-        workstreamId: resolveAgentWs(agent),
-        ideaId: agent?.ideaId ?? null,
-      });
     };
 
     this.withCache((db) => {
-      if (tokens.length > 0) {
-        const ftsQuery = buildFtsQuery(tokens);
-        const whereSession = opts.sessionId ? "and m.session_id = ?" : "";
-        const params: (string | number)[] = [ftsQuery];
-        if (opts.sessionId) params.push(opts.sessionId);
-        params.push(limit * 2);
+      // Actual neighbors in this session, since other sessions interleave sequences.
+      // Only look up the bound for hits on this page. No neighboring bodies in search.
+      const context = db.prepare(`
+        select max(seq) as last from (
+          select seq from transcript_messages where session_id = ? and seq >= ? order by seq limit 6
+        )`);
+      const add = (r: Match) => {
+        const seq = Number(r.seq);
+        if (hitBySeq.has(seq) || hitBySeq.size >= limit) return;
+        const agent = agentBySession.get(r.session_id);
+        const end = context.get(r.session_id, seq) as { last: number };
+        hitBySeq.set(seq, {
+          seq,
+          sessionId: r.session_id,
+          messageUid: r.message_uid,
+          contextEndSeq: end.last,
+          provider: r.provider,
+          role: r.role,
+          snippet: r.snippet ?? makePlainSnippet(r.body, query),
+          body: r.body,
+          at: Number(r.at),
+          agentKey: agent?.key ?? null,
+          agentTitle: agent?.title ?? null,
+          workstreamId: resolveAgentWs(agent),
+          ideaId: agent?.ideaId ?? null,
+        });
+      };
 
-        const ftsRows = db
-          .prepare(
-            `select
-               m.seq,
-               m.session_id,
-               m.provider,
-               m.role,
-               snippet(transcript_messages_fts, 0, '[', ']', '...', 18) as snippet,
-               m.body,
-               m.at
-             from transcript_messages_fts
-             join transcript_messages m on m.seq = transcript_messages_fts.rowid
-             where transcript_messages_fts match ?
-             ${whereSession}
-             order by bm25(transcript_messages_fts), m.at desc
-             limit ?`,
-          )
-          .all(...params) as Array<{
-          seq: number;
-          session_id: string;
-          provider: TranscriptProvider;
-          role: "user" | "assistant";
-          snippet: string;
-          body: string;
-          at: number;
-        }>;
-        for (const r of ftsRows) pushRow(r);
+      if (tokens.length > 0) {
+        const rows = db.prepare(`
+          select m.seq, m.session_id, m.message_uid, m.provider, m.role, m.body, m.at,
+                 snippet(transcript_messages_fts, 0, '[', ']', '...', 18) as snippet
+            from transcript_messages_fts
+            join transcript_messages m on m.seq = transcript_messages_fts.rowid
+           where transcript_messages_fts match ? ${filter}
+           order by bm25(transcript_messages_fts), m.at desc, m.seq desc
+           limit ?`).all(buildFtsQuery(tokens), ...params, limit) as Match[];
+        rows.forEach(add);
       }
 
       if (hasHangul(query) && hitBySeq.size < limit) {
-        const likeTerms = tokens.length > 0 ? tokens : [query];
-        const likeClauses = likeTerms.map(() => "m.body like ? escape '\\'").join(" and ");
-        const whereSession = opts.sessionId ? "and m.session_id = ?" : "";
-        const params: (string | number)[] = likeTerms.map((t) => `%${escapeLike(t)}%`);
-        if (opts.sessionId) params.push(opts.sessionId);
-        params.push(limit * 2);
-
-        const likeRows = db
-          .prepare(
-            `select m.seq, m.session_id, m.provider, m.role, m.body, m.at
-               from transcript_messages m
-              where ${likeClauses}
-              ${whereSession}
-              order by m.at desc
-              limit ?`,
-          )
-          .all(...params) as Array<{
-          seq: number;
-          session_id: string;
-          provider: TranscriptProvider;
-          role: "user" | "assistant";
-          body: string;
-          at: number;
-        }>;
-        for (const r of likeRows) {
-          pushRow({ ...r, snippet: makePlainSnippet(r.body, likeTerms[0]!) });
-        }
+        // Include compound words and both common Unicode forms without rewriting evidence.
+        // Read a full page because some rows may already be present from FTS.
+        const patterns: string[] = [];
+        const clauses = (tokens.length ? tokens : [query]).map((term) => {
+          const forms = new Set([term.normalize("NFC"), term.normalize("NFD")]);
+          const tests = [...forms].map((form) => {
+            patterns.push(`%${escapeLike(form)}%`);
+            return "m.body like ? escape '\\'";
+          });
+          return "(" + tests.join(" or ") + ")";
+        });
+        const rows = db.prepare(`
+          select m.seq, m.session_id, m.message_uid, m.provider, m.role, m.body, m.at
+            from transcript_messages m
+           where ${clauses.join(" and ")} ${filter}
+           order by m.at desc, m.seq desc
+           limit ?`).all(...patterns, ...params, limit) as Match[];
+        rows.forEach(add);
       }
     });
 
-    const hits = [...hitBySeq.values()].slice(0, limit);
+    const hits = [...hitBySeq.values()];
     return { query, hits, total: hits.length };
   }
 }

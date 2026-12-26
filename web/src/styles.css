@@ -3502,6 +3502,10 @@ ul {
   border: 1px solid var(--line);
   background: var(--bg);
 }
+.history-msg[aria-current="true"] {
+  outline: 2px solid var(--accent);
+  scroll-margin-block: 12px;
+}
 .history-msg.is-unread {
   border-left: 3px solid var(--bad);
 }
