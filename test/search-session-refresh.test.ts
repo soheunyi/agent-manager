@@ -38,6 +38,7 @@ vi.mock("react", async (load) => ({ ...await load<typeof import("react")>(), ...
 afterEach(() => {
   hooks.reset();
   vi.restoreAllMocks();
+  vi.useRealTimers();
 });
 
 function control(node: ReactNode, name: string): Record<string, unknown> | undefined {
@@ -47,7 +48,7 @@ function control(node: ReactNode, name: string): Record<string, unknown> | undef
       if (match) return match;
     }
   } else if (isValidElement<Record<string, unknown>>(node)) {
-    if (String(node.props.className).split(" ").includes(name)) return node.props;
+    if (node.props.type === name || String(node.props.className).split(" ").includes(name)) return node.props;
     return control(node.props.children as ReactNode, name);
   }
 }
@@ -90,5 +91,16 @@ it("keeps a non-search session open when the search workstream changes", async (
   const change = control(render(), "search-ws-select")!.onChange as (event: { target: { value: string } }) => void;
   change({ target: { value: "ws" } });
   expect(renderToStaticMarkup(render())).toContain("Existing transcript");
+  expect(read).toHaveBeenCalledTimes(1);
+});
+
+it("keeps the visible session when widening and restoring the list with no active search", async () => {
+  const { render, read } = await openSession();
+  vi.useFakeTimers();
+  for (const checked of [true, false]) {
+    const change = control(render(), "checkbox")!.onChange as (event: { target: { checked: boolean } }) => void;
+    change({ target: { checked } });
+    expect(renderToStaticMarkup(render())).toContain("Existing transcript");
+  }
   expect(read).toHaveBeenCalledTimes(1);
 });

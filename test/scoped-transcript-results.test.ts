@@ -111,6 +111,16 @@ describe("open the selected turn", () => {
     expect(result?.history.messages[5]?.messageUid).toBe(hits[1]!.messageUid);
   });
 
+  it("refreshes a stale window after a rebuild even if the anchor sequence was reused", async () => {
+    const { hits } = prepare();
+    // A fresh cache can give the anchor its old sequence with a different set of interleaved turns.
+    const stale = { ...hits[1]!, contextEndSeq: hits[1]!.seq + 80 };
+    const result = await openTranscriptMatch(
+      { query: "baseline", hit: stale, workstreamId: "local", scope: "ideas" }, () => false,
+    );
+    expect(result?.history.messages[5]?.messageUid).toBe(stale.messageUid);
+  });
+
   it("does not load context for a cancelled, re-assigned or expired hit", async () => {
     const { store, search, history, open } = prepare();
     expect(await open(0, () => true)).toBeNull();

@@ -3469,7 +3469,7 @@ ul {
 }
 .search-hit-btn.active,
 .triage-session-btn.active {
-  border-color: var(--accent);
+  border-color: var(--active);
 }
 .search-hit-meta,
 .triage-session-badges,
@@ -3503,7 +3503,7 @@ ul {
   background: var(--bg);
 }
 .history-msg[aria-current="true"] {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--active);
   scroll-margin-block: 12px;
 }
 .history-msg.is-unread {

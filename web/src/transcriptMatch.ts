@@ -45,8 +45,10 @@ export async function openTranscriptMatch(
   const result = await readWindow(hit);
   if (result || cancelled() || !hit.messageUid) return result;
   // The disposable cache may have been rebuilt. Retry once only for the same
-  // source UID and unchanged body at a different sequence. Never substitute a neighbor.
+  // source UID and unchanged body if the anchor or its neighbors were renumbered.
   const fresh = await searchTranscripts(query, { ...filters, limit: 100 });
-  const moved = fresh.hits.find(m => m.seq !== hit.seq && sameSession(hit, m) && sameTurn(hit, m));
+  const moved = fresh.hits.find(m =>
+    (m.seq !== hit.seq || m.contextEndSeq !== hit.contextEndSeq) && sameSession(hit, m) && sameTurn(hit, m)
+  );
   return moved && !cancelled() ? readWindow(moved) : null;
 }

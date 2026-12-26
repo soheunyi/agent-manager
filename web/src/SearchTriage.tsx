@@ -397,7 +397,7 @@ export function SearchTriageView({ workstreams, agents, triage: liveTriage, stre
             onChange={(e) => {
               const next = e.target.checked ? "all" : "ideas";
               setScope(next);
-              startSearch(request?.query ?? "", next, wsFilter);
+              if (request) startSearch(request.query, next, wsFilter);
             }}
           />
           All sessions
