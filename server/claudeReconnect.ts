@@ -6,14 +6,25 @@ import type { Registry } from "./registry.ts";
  */
 export class ClaudeWriteUncertain extends Error {}
 
-/** Recipient agent ID -> chat messages whose notice was never written, per registry. Kept in memory: after a
- * server restart nothing proves that no write happened, so those messages wait for the next prompt. */
-const unwritten = new WeakMap<Registry, Map<string, Set<number>>>();
+interface ReconnectState {
+  /** Recipient agent ID -> chat messages whose notice was never written. */
+  waiting: Map<string, Set<number>>;
+  /** Recipient agent ID -> number of notices that were or may have been written. */
+  writes: Map<string, number>;
+}
+
+/** Kept in memory: after a server restart nothing proves that no write happened, so waiting messages
+ * stay in the inbox until the next prompt. */
+const states = new WeakMap<Registry, ReconnectState>();
+
+function stateOf(registry: Registry): ReconnectState {
+  let s = states.get(registry);
+  if (!s) states.set(registry, (s = { waiting: new Map(), writes: new Map() }));
+  return s;
+}
 
 export function unwrittenNotices(registry: Registry): Map<string, Set<number>> {
-  let m = unwritten.get(registry);
-  if (!m) unwritten.set(registry, (m = new Map()));
-  return m;
+  return stateOf(registry).waiting;
 }
 
 type SendClaudeNotice = (hostId: string, cliId: string | null, messageId: number) => Promise<string | void>;
@@ -26,14 +37,24 @@ type SendClaudeNotice = (hostId: string, cliId: string | null, messageId: number
  */
 export function trackUnwritten(registry: Registry, agentId: string, send: SendClaudeNotice, remember: boolean): SendClaudeNotice {
   return async (hostId, cliId, messageId) => {
-    const waiting = unwrittenNotices(registry);
+    const { waiting, writes } = stateOf(registry);
     const earlier = waiting.get(agentId) ?? [];
+    const writesBefore = writes.get(agentId) ?? 0;
+    // Sends to one chat can overlap, so clear the list again when this write ends.
+    const written = () => {
+      waiting.delete(agentId);
+      writes.set(agentId, (writes.get(agentId) ?? 0) + 1);
+    };
     // Clear before the await, so an overlapping refresh cannot send a second notice.
     waiting.delete(agentId);
     try {
-      return await send(hostId, cliId, messageId);
+      const result = await send(hostId, cliId, messageId);
+      written();
+      return result;
     } catch (err) {
-      if (!(err instanceof ClaudeWriteUncertain)) {
+      if (err instanceof ClaudeWriteUncertain) {
+        written();
+      } else if ((writes.get(agentId) ?? 0) === writesBefore) {
         const kept = new Set([...(waiting.get(agentId) ?? []), ...earlier, ...(remember ? [messageId] : [])]);
         if (kept.size) waiting.set(agentId, kept);
       }

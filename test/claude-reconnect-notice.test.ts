@@ -4,8 +4,9 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { managerMessage, noticeReturnedClaudeChats, sendMessage, type ActionContext } from "../server/actions.ts";
-import { ClaudeWriteUncertain } from "../server/claudeReconnect.ts";
+import { ClaudeWriteUncertain, trackUnwritten, unwrittenNotices } from "../server/claudeReconnect.ts";
 import { claudeInboxIdle, sendClaudeNotice } from "../server/desktopNotice.ts";
+import { peerSendWithWakeAction } from "../server/peerMailboxActions.ts";
 import { Registry } from "../server/registry.ts";
 import { sendRouterMessage } from "../server/routerActions.ts";
 import { view } from "./helpers.ts";
@@ -262,4 +263,73 @@ it("leaves server alerts to their own senders", async () => {
   await refresh();
   await settle();
   expect(frames).toEqual([]);
+});
+
+/** Starts two overlapping sends to one chat that already has message 1 waiting. Returns each send's outcome control. */
+function overlap() {
+  const waiting = unwrittenNotices(registry);
+  waiting.set("chat", new Set([1]));
+  const start = (messageId: number) => {
+    let resolve!: (cli: string) => void;
+    let reject!: (err: Error) => void;
+    const promise = new Promise<string>((res, rej) => { resolve = res; reject = rej; });
+    const done = trackUnwritten(registry, "chat", () => promise, true)(HOST, CLI, messageId).catch(() => {});
+    return { write: () => { resolve(CLI); return done; }, fail: (err: Error) => { reject(err); return done; } };
+  };
+  return { waiting, first: start(2), second: start(3) };
+}
+const refused = () => new Error("connect ECONNREFUSED");
+const uncertain = () => new ClaudeWriteUncertain("reset");
+
+it.each([
+  ["confirmed write, then the failure", (o: ReturnType<typeof overlap>) => [() => o.second.write(), () => o.first.fail(refused())]],
+  ["failure, then the confirmed write", (o: ReturnType<typeof overlap>) => [() => o.first.fail(refused()), () => o.second.write()]],
+  ["uncertain write, then the failure", (o: ReturnType<typeof overlap>) => [() => o.second.fail(uncertain()), () => o.first.fail(refused())]],
+  ["failure, then the uncertain write", (o: ReturnType<typeof overlap>) => [() => o.first.fail(refused()), () => o.second.fail(uncertain())]],
+])("leaves nothing waiting when overlapping sends end as: %s", async (_name, steps) => {
+  const o = overlap();
+  for (const step of steps(o)) await step();
+  expect(o.waiting.get("chat")).toBeUndefined();
+});
+
+it("keeps all mail when both overlapping sends fail before the write", async () => {
+  const o = overlap();
+  await o.second.fail(refused());
+  await o.first.fail(refused());
+  expect([...o.waiting.get("chat")!].sort()).toEqual([1, 2, 3]);
+});
+
+it("keeps mail from a failure that starts after an earlier write", async () => {
+  const o = overlap();
+  await o.first.write();
+  await o.second.write();
+  await trackUnwritten(registry, "chat", async () => { throw refused(); }, true)(HOST, CLI, 4).catch(() => {});
+  expect([...o.waiting.get("chat")!]).toEqual([4]);
+});
+
+it.each([
+  ["clears", "a written peer notice", async () => CLI, false],
+  ["clears", "an uncertain peer notice", async () => { throw uncertain(); }, false],
+  ["keeps", "a peer notice that failed before the write", async () => { throw refused(); }, true],
+])("%s waiting mail after %s", async (_verb, _name, sendPeerNotice, kept) => {
+  const { ctx, to, send } = setup();
+  const from = ctx.agents[0]!;
+  const ws = registry.createWorkstream("example", from.id, 1);
+  const ideaA = registry.addIdea(ws.id, "A", "", "user", false, 2);
+  const ideaB = registry.addIdea(ws.id, "B", "", "user", false, 2);
+  registry.setAgentIdea(from.id, ideaA.id, "user", 3);
+  registry.setAgentIdea(to.id, ideaB.id, "user", 3);
+  registry.ideaLinks.createApprovedLink(ideaA.id, ideaB.id, { by: "user", now: 4 });
+  const message = await send("hello");
+  const notice = vi.fn(sendPeerNotice);
+  const result = await peerSendWithWakeAction({
+    ...ctx,
+    agents: [{ ...from, ideaId: ideaA.id }, { ...to, ideaId: ideaB.id }],
+    workstreams: registry.listWorkstreams().map(w => ({ id: w.id, name: w.name, mainId: w.main_agent_id, threadIds: w.thread_ids, coordinatorId: null })),
+    sendClaudeNotice: notice,
+  }, { actor: from.key, toIdea: ideaB.id, text: "peer mail", wake: true, idempotencyKey: "k1" });
+  expect(result.held).toBe(false);
+  expect(notice).toHaveBeenCalledOnce();
+  // Peer mail has its own delivery record, so only the chat message can wait here.
+  expect([...(unwrittenNotices(registry).get(to.id) ?? [])]).toEqual(kept ? [message.id] : []);
 });
