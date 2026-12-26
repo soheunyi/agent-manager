@@ -154,6 +154,45 @@ def send(db, actor, n, sha, ticket, tree):
     tell(actor,pin,n,sha,"main 병합 완료 "+result["sha"])
 
 
+def landed(db, row):
+    """The merge commit of an interrupted write, or None unless GitHub shows it merged and its result was tested."""
+    live=policy.api(ENDPOINT+str(row["pr"]))
+    sha=live.get("merge_commit_sha")
+    if live.get("merged") is not True or live["base"]["ref"]!="main" or live["head"]["sha"]!=row["head"] \
+            or not policy.SHA.fullmatch(sha or ""):
+        return None
+    commit=policy.api(f"repos/{REPO}/git/commits/{sha}")
+    parents=[p["sha"] for p in commit["parents"]]
+    if len(parents)!=2 or parents[1]!=row["head"]:
+        return None
+    if parents[0]==row["base"] and commit["tree"]["sha"]==row["tree"]:
+        return sha
+    # It landed on a main that was not tested with it. A later merge tested its own base in full,
+    # so that is enough once this commit is part of that base.
+    later=db.execute("SELECT base FROM server_merges WHERE state='merged' AND base IS NOT NULL ORDER BY issued DESC LIMIT 1").fetchone()
+    if later and policy.api(f"repos/{REPO}/compare/{sha}...{later['base']}")["status"] in ("ahead","identical"):
+        return sha
+    return None
+
+
+def settle(actor):
+    """Only reads GitHub. Never merges, and leaves the row alone unless the evidence is complete."""
+    with policy.ledger() as db:
+        pending=db.execute("SELECT * FROM server_merges WHERE state IN ('sending','unknown') ORDER BY pr").fetchall()
+    for row in pending:
+        n=row["pr"]
+        try:
+            with policy.ledger() as db:
+                policy._require_writer(db,actor)
+                sha=landed(db,row)
+                # merge.lock keeps other passes out, so a "sending" row here belongs to a process that died.
+                if sha and db.execute("UPDATE server_merges SET state='merged',detail=? WHERE pr=? AND nonce=? AND state=?",
+                                      (sha,n,row["nonce"],row["state"])).rowcount:
+                    tell(actor,row["owner"],n,row["head"],"main 병합 완료 "+sha)
+        except (ValueError,KeyError,TypeError,OSError,policy.subprocess.SubprocessError) as err:
+            print(f"Merge still unconfirmed #{n}: {type(err).__name__}",file=sys.stderr)
+
+
 def run(actor):
     # Stay out of the ordinary review lock during all builds and tests.
     with (policy.ROOT/"reviews"/"merge.lock").open("a") as lock:
@@ -167,6 +206,7 @@ def run(actor):
             inventory=json.loads(db.execute("SELECT snapshot FROM review_inventory WHERE repo=?",(REPO,)).fetchone()[0])
             require(inventory["known"] and inventory["status"]=="ok","missing inventory")
             ready=[(int(k),v["sha"]) for k,v in inventory["inventory"].items() if not v["draft"]]
+        settle(actor)
         for n,sha in sorted(ready):
             try:
                 with policy.ledger() as db:
