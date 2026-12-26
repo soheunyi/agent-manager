@@ -154,7 +154,24 @@ def send(db, actor, n, sha, ticket, tree):
     tell(actor,pin,n,sha,"main 병합 완료 "+result["sha"])
 
 
-def landed(db, row):
+def descends(commits, sha, start):
+    """Whether main reached start from sha. Follows first parents, and a commit missing from the list proves nothing."""
+    seen=set()
+    while start!=sha:
+        if start in seen or start not in commits:
+            return False
+        seen.add(start)
+        start=commits[start]["parents"][0]["sha"]
+    return True
+
+
+def tested(commit, row):
+    """The two-parent commit matches what the server tested for this row."""
+    return ([p["sha"] for p in commit["parents"]]==[row["base"],row["head"]]
+            and commit["tree"]["sha"]==row["tree"])
+
+
+def landed(row, merges):
     """The merge commit of an interrupted write, or None unless GitHub shows it merged and its result was tested."""
     live=policy.api(ENDPOINT+str(row["pr"]))
     sha=live.get("merge_commit_sha")
@@ -162,37 +179,43 @@ def landed(db, row):
             or not policy.SHA.fullmatch(sha or ""):
         return None
     commit=policy.api(f"repos/{REPO}/git/commits/{sha}")
-    parents=[p["sha"] for p in commit["parents"]]
-    if len(parents)!=2 or parents[1]!=row["head"]:
+    if [p["sha"] for p in commit["parents"]][1:]!=[row["head"]]:
         return None
-    if parents[0]==row["base"] and commit["tree"]["sha"]==row["tree"]:
+    if tested(commit,row):
         return sha
-    # It landed on a main that was not tested with it. A later merge tested its own base in full,
-    # so that is enough once this commit is part of that base. "issued" is when a row was created, not when
-    # it merged, so look at several rows. A row that waited longer still settles after newer merges.
-    bases=db.execute("""SELECT base FROM server_merges WHERE state='merged' AND base IS NOT NULL
-        GROUP BY base ORDER BY max(issued) DESC LIMIT 10""").fetchall()
-    for tested in bases:
-        if policy.api(f"repos/{REPO}/compare/{sha}...{tested['base']}")["status"] in ("ahead","identical"):
+    # It landed on a main that was not tested with it. A later server merge tested its own base in full,
+    # so that is enough once this commit is part of that base.
+    later=policy.api(f"repos/{REPO}/compare/{sha}...main")
+    if later["status"]!="ahead":
+        return None
+    commits={c["sha"]:dict(parents=c["parents"],tree=c["commit"]["tree"]) for c in later["commits"]}
+    for merge in merges:
+        found=commits.get(merge["detail"])
+        if found and tested(found,merge) and descends(commits,sha,merge["base"]):
             return sha
     return None
 
 
 def settle(actor):
-    """Only reads GitHub. Never merges, and leaves the row alone unless the evidence is complete."""
+    """Only reads GitHub, without the review lock. Leaves a row alone unless the evidence is complete."""
     with policy.ledger() as db:
+        policy._require_writer(db,actor)
         pending=db.execute("SELECT * FROM server_merges WHERE state IN ('sending','unknown') ORDER BY pr").fetchall()
+        merges=db.execute("SELECT * FROM server_merges WHERE state='merged'").fetchall()
     for row in pending:
         n=row["pr"]
         try:
+            sha=landed(row,merges)
+            if not sha:
+                continue
+            # merge.lock keeps other passes out, so a "sending" row here belongs to a process that died.
             with policy.ledger() as db:
                 policy._require_writer(db,actor)
-                sha=landed(db,row)
-                # merge.lock keeps other passes out, so a "sending" row here belongs to a process that died.
-                if sha and db.execute("UPDATE server_merges SET state='merged',detail=? WHERE pr=? AND nonce=? AND state=?",
-                                      (sha,n,row["nonce"],row["state"])).rowcount:
+                now=record(db,n)
+                if now and tuple(now)==tuple(row):
+                    db.execute("UPDATE server_merges SET state='merged',detail=? WHERE pr=?",(sha,n))
                     tell(actor,row["owner"],n,row["head"],"main 병합 완료 "+sha)
-        except (ValueError,KeyError,TypeError,OSError,policy.subprocess.SubprocessError) as err:
+        except (ValueError,KeyError,TypeError,IndexError,OSError,policy.subprocess.SubprocessError) as err:
             print(f"Merge still unconfirmed #{n}: {type(err).__name__}",file=sys.stderr)
 
 
