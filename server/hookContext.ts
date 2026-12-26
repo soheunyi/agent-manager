@@ -26,6 +26,13 @@ function cleanInline(text: string, max: number): string {
   return s.length <= max ? s : `${s.slice(0, max - 1)}…`;
 }
 
+function selfRoutingEntry(info: WhoAmISummary) {
+  const ideaId = info.idea?.id;
+  const agentId = info.agent?.id;
+  if (!ideaId || !agentId || !info.workerRouting) return null;
+  return info.workerRouting.eligibleIdeas.find((o) => o.idea === ideaId && o.agent === agentId) ?? null;
+}
+
 /**
  * Formats a compact 1-line identity header for Main and workstream threads.
  * Returns "" for unlinked chats, workers or subagents so they get zero clutter.
@@ -37,7 +44,7 @@ export function formatHookContextHeader(info: WhoAmISummary | null | undefined):
 
   const ws = cleanInline(info.workstream.name, 80);
   const route = info.workerRouting;
-  const direct = route?.eligibleIdeas.some(o=>o.idea===info.idea?.id && o.agent===info.agent?.id);
+  const direct = selfRoutingEntry(info) !== null;
   const routing = route
     ? ` dispatch=${route.mode} state=${route.state} eligibleIdeas=${route.eligibleIdeas.length} enrolled=${direct ? "yes" : "no"}`
     : " dispatch=unavailable";
@@ -67,7 +74,10 @@ export class HookContextTracker {
     if (!header) {
       return this.lastSent.delete(agentId) ? BINDING_CLEARED : "";
     }
-    const contextKey = JSON.stringify([info?.workstream?.id, header, info?.workerRouting]);
+    const place = info?.isMain ? "main" : info?.agent?.place;
+    // Main inspects the full routing roster; Idea and member chats only need changes to their own entry (or header fields).
+    const routingKey = place === "main" ? info?.workerRouting : (info ? selfRoutingEntry(info) : null);
+    const contextKey = JSON.stringify([info?.workstream?.id, header, routingKey]);
     if (this.lastSent.get(agentId) === contextKey) return "";
     this.lastSent.delete(agentId);
     this.lastSent.set(agentId, contextKey);
