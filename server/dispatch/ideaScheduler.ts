@@ -55,6 +55,7 @@ export class IdeaScheduler {
   private readonly dual: boolean;
   private readonly policy: PoolAuthority;
   private readonly draining = new Map<string, Promise<number>>();
+  private readonly skippedByDrain = new WeakMap<Promise<number>, ReadonlySet<string>>();
   private readonly dirty = new Set<string>();
 
   constructor(store: ExecutionStore, registry: Registry, runtime: DispatchRuntime, policy: PoolAuthority, quota?: FreshQuota) {
@@ -241,18 +242,25 @@ export class IdeaScheduler {
     });
   }
 
+  // A failed candidate can yield to another job without rejecting the drain.
+  // Keep the final pass tied to its own promise, even if a new drain starts.
+  skippedAttempts(drain: Promise<number>): ReadonlySet<string> {
+    return this.skippedByDrain.get(drain) ?? new Set<string>();
+  }
+
   drain(ws: string): Promise<number> {
     const running = this.draining.get(ws);
     if (running) {
       this.dirty.add(ws);
       return running;
     }
-    const next = Promise.resolve().then(async () => {
+    const next: Promise<number> = Promise.resolve().then(async () => {
       try {
         let count = 0;
         do {
           this.dirty.delete(ws);
           const skipped = new Set<string>();
+          this.skippedByDrain.set(next, skipped);
           while (this.policy.enabled(ws) && this.store.openAttempts(ws).some(a => a.state === "queued")) {
             const started = await this.local.dispatchNext(ws, () => this.verifiedPool(ws), skipped).finally(() => this.runtime.releaseLocalReservations(ws)).catch(err => {
               if (err instanceof DispatchError && err.code === "local_deferred") return null;

@@ -113,7 +113,7 @@ export function localIdeaService(io: Dependencies) {
   // independently of slow result deliveries, and never schedule an extra launch.
   const observed = new WeakSet<Promise<number>>();
   const stalled = new Map<string, Map<string, number>>();
-  async function checkQueue(ws: string, rejected: boolean) {
+  async function checkQueue(ws: string, drain: Promise<number>, rejected: boolean) {
     if (rejected) io.issue("scheduler-error");
     if (!admit(ws)) return;
     const previous = stalled.get(ws);
@@ -122,7 +122,9 @@ export function localIdeaService(io: Dependencies) {
     const failed = new Set(runtime.coordinator.reservations(ws)
       .filter(r => r.status === "failed_occupied").map(r => r.attemptId));
     const due: string[] = [];
-    let checkHead = rejected;
+    const skipped = scheduler.skippedAttempts(drain);
+    // Only use the head as a fallback when the scheduler has no identified failure.
+    let checkHead = rejected && skipped.size === 0;
     for (const a of store.openAttempts(ws)) {
       if (a.state !== "queued") continue;
       const id = a.attemptId;
@@ -134,7 +136,7 @@ export function localIdeaService(io: Dependencies) {
       }
       if (scheduler.local.queued(ws, id)) {
         // A healthy capacity wait alone is never evidence of a stall.
-        if (!checkHead) continue;
+        if (!skipped.has(id) && !checkHead) continue;
         checkHead = false;
       } else if (!originalPinPresent(ws, a.taskId)) {
         due.push(id);
@@ -161,7 +163,7 @@ export function localIdeaService(io: Dependencies) {
     const drain = admit(ws) ? scheduler.drain(ws) : undefined;
     if (drain && !observed.has(drain)) {
       observed.add(drain);
-      const check = drain.then(() => checkQueue(ws, false), () => checkQueue(ws, true))
+      const check = drain.then(() => checkQueue(ws, drain, false), () => checkQueue(ws, drain, true))
         .catch(() => io.issue("reconciliation-error")).finally(() => pending.delete(check));
       pending.add(check);
     }
