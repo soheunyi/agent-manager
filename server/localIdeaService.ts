@@ -124,7 +124,7 @@ export function localIdeaService(io: Dependencies) {
     const due: string[] = [];
     const skipped = scheduler.skippedAttempts(drain);
     // Only use the head as a fallback when the scheduler has no identified failure.
-    let checkHead = rejected && skipped.size === 0;
+    let checkHead = rejected && skipped.failures.size === 0;
     for (const a of store.openAttempts(ws)) {
       if (a.state !== "queued") continue;
       const id = a.attemptId;
@@ -136,7 +136,8 @@ export function localIdeaService(io: Dependencies) {
       }
       if (scheduler.local.queued(ws, id)) {
         // A healthy capacity wait alone is never evidence of a stall.
-        if (!skipped.has(id) && !checkHead) continue;
+        const fallbackHead = checkHead && !skipped.has(id);
+        if (!fallbackHead && !skipped.failures.has(id)) continue;
         checkHead = false;
       } else if (!originalPinPresent(ws, a.taskId)) {
         due.push(id);

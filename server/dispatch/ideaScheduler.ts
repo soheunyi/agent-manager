@@ -17,7 +17,7 @@ import type { WorkerLifecycle } from "../workerLifecycle.ts";
 import type { ExecutionStore, DeliveryTarget, Placement, Attempt } from "../executionStore.ts";
 import { DispatchError, isSlotAvailable, normalizeWorkerKind, slotIdentity, type DispatchSlot } from "./decide.ts";
 import type { DispatchRuntime } from "./runtime.ts";
-import { LocalExecution, withoutCodex } from "./localExecution.ts";
+import { DispatchSkips, LocalExecution, withoutCodex } from "./localExecution.ts";
 
 export interface PoolAuthority {
   retireCompleted?: boolean;
@@ -55,7 +55,7 @@ export class IdeaScheduler {
   private readonly dual: boolean;
   private readonly policy: PoolAuthority;
   private readonly draining = new Map<string, Promise<number>>();
-  private readonly skippedByDrain = new WeakMap<Promise<number>, ReadonlySet<string>>();
+  private readonly skippedByDrain = new WeakMap<Promise<number>, DispatchSkips>();
   private readonly dirty = new Set<string>();
 
   constructor(store: ExecutionStore, registry: Registry, runtime: DispatchRuntime, policy: PoolAuthority, quota?: FreshQuota) {
@@ -244,8 +244,8 @@ export class IdeaScheduler {
 
   // A failed candidate can yield to another job without rejecting the drain.
   // Keep the final pass tied to its own promise, even if a new drain starts.
-  skippedAttempts(drain: Promise<number>): ReadonlySet<string> {
-    return this.skippedByDrain.get(drain) ?? new Set<string>();
+  skippedAttempts(drain: Promise<number>) {
+    return this.skippedByDrain.get(drain) ?? new DispatchSkips();
   }
 
   drain(ws: string): Promise<number> {
@@ -259,7 +259,7 @@ export class IdeaScheduler {
         let count = 0;
         do {
           this.dirty.delete(ws);
-          const skipped = new Set<string>();
+          const skipped = new DispatchSkips();
           this.skippedByDrain.set(next, skipped);
           while (this.policy.enabled(ws) && this.store.openAttempts(ws).some(a => a.state === "queued")) {
             const started = await this.local.dispatchNext(ws, () => this.verifiedPool(ws), skipped).finally(() => this.runtime.releaseLocalReservations(ws)).catch(err => {
