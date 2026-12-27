@@ -4,6 +4,7 @@
 
 import { ideaWake } from "./ideaWake.ts";
 import type { AgyNoticeStatus } from "./agyWake.ts";
+import { noticeInProgress, trackUnwritten, unwrittenNotices } from "./claudeReconnect.ts";
 import type { AgentView, HandoffRequest, IdeaView, ProviderUsage, SendRequest, TaskRequest, WorkstreamView } from "../shared/types.ts";
 import { dropSuperseded, nearestWorkstream } from "../shared/following.ts";
 import { placeIndex } from "../shared/places.ts";
@@ -263,7 +264,34 @@ export async function sendMessage(ctx: ActionContext, body: Partial<SendRequest>
     const queue=ideaWake(ctx,from.id,to.id,to.app.id);
     if(queue)return wakeAfterQueue({...ctx,queueCodexNotice:queue},to,message);
   }
-  return wakeAfterQueue(ctx, to, message);
+  return wakeAfterQueue(ctx, to, message, true);
+}
+
+/**
+ * Sends one notice to each Claude chat that is reachable again and still has unread chat messages whose
+ * notice was never written. The notice names the newest one; the chat then reads its whole inbox.
+ */
+export async function noticeReturnedClaudeChats(
+  ctx: ActionContext,
+  idle: (hostId: string, cliId: string) => Promise<boolean>,
+): Promise<void> {
+  const waiting = unwrittenNotices(ctx.registry);
+  const newestUnread = (agentId: string) =>
+    ctx.registry.inbox(agentId).filter((m) => waiting.get(agentId)?.has(m.id)).at(-1);
+  for (const agentId of [...waiting.keys()]) {
+    if (!newestUnread(agentId)) {
+      waiting.delete(agentId);
+      continue;
+    }
+    const to = ctx.agents.find((a) => a.id === agentId);
+    if (!to?.app?.cliSessionId || to.stopped || to.source !== "claude-app") continue;
+    if (!(await idle(to.app.id, to.app.cliSessionId))) continue;
+    // Check again after the await: another notice may be in progress, or the user may have prompted the
+    // chat, which delivers the inbox.
+    if (noticeInProgress(ctx.registry, agentId)) continue;
+    const message = newestUnread(agentId);
+    if (message) await wakeAfterQueue(ctx, to, message, true);
+  }
 }
 
 /**
@@ -274,8 +302,9 @@ export async function managerMessage(ctx: ActionContext, to: AgentView, text: st
   return wakeAfterQueue(ctx, to, await deliver(ctx, null, to, text));
 }
 
-/** After a message is queued for a desktop-app thread, sends the app's wake notice (pointer only). */
-export async function wakeAfterQueue(ctx: ActionContext, to: AgentView, message: MessageRow): Promise<SendResult> {
+/** After a message is queued for a desktop-app thread, sends the app's wake notice (pointer only).
+ * `rememberUnwritten` lets noticeReturnedClaudeChats try again if this notice is never written. */
+export async function wakeAfterQueue(ctx: ActionContext, to: AgentView, message: MessageRow, rememberUnwritten = false): Promise<SendResult> {
   const loc = locationOf(to);
   if (message.outcome !== "queued" || loc.kind !== "app" || !to.app) return message;
   const claude = loc.source === "claude-app" && ctx.sendClaudeNotice;
@@ -289,7 +318,7 @@ export async function wakeAfterQueue(ctx: ActionContext, to: AgentView, message:
   const wakes = wakesOf(ctx.registry);
   const claim = { messageId: message.id, at: now };
   if (ctx.wakeCoalesceMs) wakes.set(message.to_agent_id, claim);
-  const result = await sendWake(ctx, to.app, claude ? "claude" : codex ? "codex" : "agy", message);
+  const result = await sendWake(ctx, to.app, claude ? "claude" : codex ? "codex" : "agy", message, rememberUnwritten);
   const failed =
     result.claudeNotice === "unconfirmed" ||
     result.codexNotice === "unconfirmed" ||
@@ -317,7 +346,7 @@ export async function wakeCodexInbox(ctx: ActionContext, threadId: string, messa
   return true;
 }
 
-async function sendWake(ctx: ActionContext, app: NonNullable<AgentView["app"]>, kind: "claude" | "codex" | "agy", message: MessageRow): Promise<SendResult> {
+async function sendWake(ctx: ActionContext, app: NonNullable<AgentView["app"]>, kind: "claude" | "codex" | "agy", message: MessageRow, rememberUnwritten: boolean): Promise<SendResult> {
   if (kind === "agy") {
     if (ctx.registry.message(message.id)?.read_at != null) {
       return ctx.registry.message(message.id) ?? message;
@@ -335,7 +364,8 @@ async function sendWake(ctx: ActionContext, app: NonNullable<AgentView["app"]>, 
   }
   if (kind === "claude") {
     try {
-      const sid = await ctx.sendClaudeNotice!(app.id, app.cliSessionId ?? null, message.id);
+      const send = trackUnwritten(ctx.registry, message.to_agent_id, ctx.sendClaudeNotice!, rememberUnwritten);
+      const sid = await send(app.id, app.cliSessionId ?? null, message.id);
       if (!ctx.confirmClaudeNotice || !sid) return { ...message, claudeNotice: "written" };
       return (await ctx.confirmClaudeNotice(sid, message.id))
         ? { ...message, claudeNotice: "delivered" }

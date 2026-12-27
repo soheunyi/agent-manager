@@ -35,6 +35,7 @@ import type {
 import { nearestWorkstream } from "../shared/following.ts";
 import { placeIndex, type Place } from "../shared/places.ts";
 import { MAX_MESSAGE, resolveAgentRef, type ActionContext } from "./actions.ts";
+import { trackUnwritten } from "./claudeReconnect.ts";
 import { CODEX_THREAD_PREFIX, resolveCodexThread } from "./codexThreads.ts";
 import { HerdrError } from "./herdr.ts";
 import { toPeerExchangeView, type PeerExchangeRow, type PeerWakeChainRow } from "./peerMailbox.ts";
@@ -593,7 +594,8 @@ async function deliverPeerWake(
     if (message && loc.kind === "app" && targetAgent.app) {
       if (loc.source === "claude-app" && ctx.sendClaudeNotice) {
         try {
-          const sid = await ctx.sendClaudeNotice(targetAgent.app.id, targetAgent.app.cliSessionId ?? null, message.id);
+          const send = trackUnwritten(ctx.registry, message.to_agent_id, ctx.sendClaudeNotice, false);
+          const sid = await send(targetAgent.app.id, targetAgent.app.cliSessionId ?? null, message.id);
           if (!ctx.confirmClaudeNotice || !sid) {
             wakeOutcome = "claude_written";
           } else {

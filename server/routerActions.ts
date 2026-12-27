@@ -7,6 +7,7 @@
 //   delivery states: queued | notice_attempted | picked_up | submitted | uncertain.
 
 import type { DatabaseSync } from "node:sqlite";
+import { trackUnwritten } from "./claudeReconnect.ts";
 import { listEligibleRouterDestinations, scoreRouterCandidates } from "../shared/router.ts";
 import type {
   IdeaView,
@@ -564,7 +565,8 @@ export async function sendRouterMessage(
     }
   } else if (loc.source === "claude-app" && ctx.sendClaudeNotice) {
     try {
-      const sid = await ctx.sendClaudeNotice(appTarget.id, appTarget.cliSessionId ?? null, msg.id);
+      const send = trackUnwritten(ctx.registry, to.id, ctx.sendClaudeNotice, true);
+      const sid = await send(appTarget.id, appTarget.cliSessionId ?? null, msg.id);
       if (!ctx.confirmClaudeNotice || !sid) {
         deliveryState = "notice_attempted";
         deliveryNote = "Queued in inbox and Claude wake notice written (awaiting pickup).";

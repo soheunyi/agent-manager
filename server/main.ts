@@ -59,7 +59,7 @@ import {
 import { collect, finalizeKeys, herdrAgentToView, livePaneOf, stoppedHerdrView } from "./snapshot.ts";
 import { readClaudeAppSessions } from "./sources/claudeApp.ts";
 import { sendCodexDirect } from "./codexDirect.ts";
-import { codexWakes, confirmClaudeNotice, queueCodexNotice, sendClaudeNotice, setMessageViewOrigin } from "./desktopNotice.ts";
+import { claudeInboxIdle, codexWakes, confirmClaudeNotice, queueCodexNotice, sendClaudeNotice, setMessageViewOrigin } from "./desktopNotice.ts";
 import { AgyWakeBroker, createAgyWakeSender, handleAgyWakeRoute } from "./agyWake.ts";
 import { handleMessageRoute, toMessageView } from "./messageRoutes.ts";
 import { WorkerLifecycle } from "./workerLifecycle.ts";
@@ -84,7 +84,7 @@ import { subtreeAgents } from "../shared/tree.ts";
 import { unavailableFollowed } from "./followed.ts";
 import { createVerifiedUsageReader, WorkerAuthEvidence } from "./providerAuth.ts";
 import { authAlertText, authAlerts, providerOfKind } from "./health.ts";
-import { handoff, managerMessage, resolveAgentRef, sendMessage, setTask, whoAmI, type ActionContext } from "./actions.ts";
+import { handoff, managerMessage, noticeReturnedClaudeChats, resolveAgentRef, sendMessage, setTask, whoAmI, type ActionContext } from "./actions.ts";
 import { createDispatchRuntime, DispatchError } from "./dispatch.ts";
 import { loadRoleDefaults } from "./roleDefaults.ts";
 import { workstreamWorkersForHandoff } from "./mainHandoff.ts";
@@ -462,6 +462,7 @@ async function refresh(): Promise<void> {
   }
   await dispatchRuntime.syncLiveLaunchArgs(next, rawHerdrAgents).catch(() => undefined);
   notifyAuth(next);
+  void noticeReturnedClaudeChats(actionContext(), claudeInboxIdle).catch(err => console.error("Claude reconnect notice failed:", err));
   trial?.poll(next,lifecycle,now);
   for (const ws of workstreams) ws.workerRouting = workerRouting(ws,next);
   lifecycle.observe(next, now, rawHerdrAgents);
