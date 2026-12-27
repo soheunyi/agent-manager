@@ -137,6 +137,21 @@ function stateText(a: AgentView, glyph: Glyph, now: number): string {
   return a.lastActivityAt ? `Seen ${since(now - a.lastActivityAt)}` : "";
 }
 
+/** What a chat is doing, for the line beside its name. */
+export function chatState(a: AgentView, world: World): string {
+  const glyph = agentGlyph(a, world);
+  const what = glyph === "need" ? "waiting for permission"
+    : glyph === "work" ? "working"
+    : a.lastActivityAt ? `seen ${since(world.now - a.lastActivityAt)}` : "";
+  return what ? `${kindName(a)}, ${what}` : kindName(a);
+}
+
+/** When anyone in a workstream was last active. Null when the apps do not say. */
+export function lastActive(ws: WorkstreamView, world: World): number | null {
+  const times = crew(ws, world).flatMap((a) => (a.lastActivityAt === null ? [] : [a.lastActivityAt]));
+  return times.length > 0 ? Math.max(...times) : null;
+}
+
 /** An Idea's mark: what needs the user wins over what is running. */
 export function ideaGlyph(idea: IdeaView, world: World): Glyph | null {
   if (idea.pending || world.held.some((h) => h.toIdeaId === idea.id)) return "need";
@@ -181,17 +196,19 @@ export function latestFindings(ideas: readonly IdeaView[], root: FindingView | n
 
 export interface Changes {
   heading: string;
+  /** The rows came in since the last look. Otherwise they are only the latest there are. */
+  fresh: boolean;
   rows: Change[];
 }
 
 /** Without anything new the last finding stays, because it is where the work stands. */
 export function changesSince(findings: readonly Change[], since: number | null, now: number): Changes {
-  if (since === null) return { heading: findings.length > 0 ? "Latest findings" : "", rows: findings.slice(0, 3) };
+  if (since === null) return { heading: findings.length > 0 ? "Latest findings" : "", fresh: false, rows: findings.slice(0, 3) };
   const time = clock(since, now).replace(/^Yesterday/, "yesterday");
   const fresh = findings.filter((f) => f.at > since);
   return fresh.length > 0
-    ? { heading: `Since ${time}`, rows: fresh }
-    : { heading: `Nothing new since ${time}`, rows: findings.slice(0, 1) };
+    ? { heading: `Since ${time}`, fresh: true, rows: fresh }
+    : { heading: `Nothing new since ${time}`, fresh: false, rows: findings.slice(0, 1) };
 }
 
 export interface Note {

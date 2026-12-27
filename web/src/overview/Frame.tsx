@@ -7,11 +7,15 @@ import { IconButton, ToolGroup } from "./controls.tsx";
 
 /** From this width the panel has its own column. Below it the panel lies over the page. */
 export const PANEL_COLUMN_MIN = 1200;
+/** From this width the map stands beside the conversation. Below it one of them takes the page. */
+export const SPLIT_MIN = 1160;
 
 const isBool = (v: unknown): v is boolean => typeof v === "boolean";
 
 export interface Frame {
   narrow: boolean;
+  /** Wide enough for the map and the conversation side by side. */
+  split: boolean;
   sideOpen: boolean;
   toggleSide: () => void;
   closeDrawer: () => void;
@@ -36,6 +40,7 @@ export function useFrame(): Frame {
   const panelFloats = width < PANEL_COLUMN_MIN;
   return {
     narrow,
+    split: width >= SPLIT_MIN,
     sideOpen: narrow ? drawer : side,
     toggleSide: () => (narrow ? setDrawer(!drawer) : setSide(!side)),
     closeDrawer: () => setDrawer(false),

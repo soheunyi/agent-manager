@@ -9,6 +9,7 @@ const PATHS = {
   timeline: "M2 4h6M5 8h7M8 12h6",
   phone: "M5 1.5h6a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-11a1 1 0 0 1 1-1ZM7 12h2",
   chevron: "M6 4l4 4-4 4",
+  back: "M10 4 6 8l4 4",
   swap: "M5.5 6 8 3.5 10.5 6M5.5 10 8 12.5 10.5 10",
   plus: "M8 3.5v9M3.5 8h9",
   more: "M3.5 8h.01M8 8h.01M12.5 8h.01",

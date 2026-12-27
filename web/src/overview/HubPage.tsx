@@ -143,14 +143,17 @@ export function HubPage({ stream, snapshot, ...page }: PageProps & {
           ideas={map && ideas}
           ideaMark={(idea) => cards.get(idea.id)?.glyph ?? null}
           selectedIdeaId={selectedIdeaId}
-          mapOpen={mapOpen}
+          pages={[false, true].map((map) => ({
+            label: map ? "Idea map" : "Overview",
+            current: selectedIdeaId === null && mapOpen === map,
+            onSelect: () => {
+              setPicked(null);
+              setMapOpen(map);
+              frame.closeDrawer();
+            },
+          }))}
           streams={page.streams}
           onHub
-          onNav={(to) => {
-            setPicked(null);
-            setMapOpen(to === "map");
-            frame.closeDrawer();
-          }}
           onSelectIdea={select}
           onAddIdea={map && (async (idea) => {
             if (!(await save({ op: "add", node: stream.id, name: idea }))) throw new Error("Not added.");

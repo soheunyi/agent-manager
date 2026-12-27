@@ -7,12 +7,16 @@ import type { MessageView } from "../shared/types.ts";
 import { buildOverviewDataset } from "../web/src/fixtures/overviewFixtures.ts";
 import { validateFixtureDataset } from "../web/src/fixtureMode.ts";
 import { loadFixtureDataset } from "../web/src/fixtures/m1aFixtures.ts";
-import { measureOverviewBox, overviewFit, overviewViewport, stackLayout } from "../web/src/ideaLayout.ts";
+import { COMPACT_GAPS, measureOverviewBox, overviewFit, overviewViewport, stackLayout } from "../web/src/ideaLayout.ts";
 import { LAST_LOOK_KEY, LOOK_GAP_MS, nextLook, readLooks, recordLook } from "../web/src/overview/lastLook.ts";
 import {
   activeRows, changesSince, clock, duration, ideaGlyph, ideaLine, ideaRows, latestFindings, mergeMessages, needsOf, since, strayNeeds, type World,
 } from "../web/src/overview/model.ts";
 import { OverviewShell } from "../web/src/overview/OverviewShell.tsx";
+import { mergeConversation, withEarlier, withLatest } from "../web/src/overview/conversation.ts";
+import { parseBlocks, parseInline } from "../web/src/overview/prose.ts";
+import { Prose } from "../web/src/overview/Prose.tsx";
+import type { TranscriptHistoryResponse, TranscriptMessageView } from "../shared/types.ts";
 import { view } from "./helpers.ts";
 
 const MIN = 60_000;
@@ -72,7 +76,7 @@ describe("what changed", () => {
 
   it("does not call anything new on the first look", () => {
     expect(changesSince(findings, null, NOW).heading).toBe("Latest findings");
-    expect(changesSince([], null, NOW)).toEqual({ heading: "", rows: [] });
+    expect(changesSince([], null, NOW)).toEqual({ heading: "", fresh: false, rows: [] });
   });
 
   it("leaves out the user's own notes, and includes findings on the workstream itself", () => {
@@ -176,6 +180,86 @@ describe("map layout", () => {
   });
 });
 
+const said = (seq: number, role: "user" | "assistant", body: string, at: number): TranscriptMessageView => ({
+  seq, messageUid: `uuid:${seq}`, sessionId: "claude:s", provider: "claude", sourceSessionId: "s", role, body, at,
+});
+const sent = (id: number, text: string, at: number, more: Partial<MessageView> = {}): MessageView => ({
+  id, fromAgentId: null, text, sentAt: at, via: "web", outcome: "submitted", error: null, readAt: at, ...more,
+});
+
+describe("conversation", () => {
+  const options = { chat: "Main", nameOf: (id: string) => `name of ${id}`, hasMore: false };
+
+  it("puts messages the transcript never holds where they were sent", () => {
+    const rows = mergeConversation(
+      [said(1, "assistant", "First", 100), said(2, "assistant", "Second", 300)],
+      [sent(9, "Waiting", 400, { outcome: "queued", readAt: null }), sent(8, "Between", 200)],
+      options,
+    );
+    expect(rows.map((r) => [r.from, r.text, r.state])).toEqual([
+      ["chat", "First", null], ["you", "Between", null], ["chat", "Second", null], ["you", "Waiting", "Not read yet"],
+    ]);
+  });
+
+  it("shows a message once when the transcript holds it too, under its sender", () => {
+    const rows = mergeConversation(
+      [said(1, "user", "Run it\nagain ", 1_200), said(2, "user", "Run it again", 9_000)],
+      [sent(7, "Run it again", 1_000, { fromAgentId: "a1", via: "am" })],
+      options,
+    );
+    expect(rows.map((r) => [r.from, r.who])).toEqual([["agent", "name of a1"], ["you", "You"]]);
+  });
+
+  it("does not match a message with one that was said before it was sent", () => {
+    expect(mergeConversation([said(1, "user", "ok", 1_000)], [sent(7, "ok", 60_000)], options)).toHaveLength(2);
+  });
+
+  it("leaves out the server's notices, and sent messages older than the loaded part", () => {
+    const rows = mergeConversation([said(5, "assistant", "Here", 500)], [sent(1, "Old", 100), sent(2, "Notice", 600, { via: "am" })], { ...options, hasMore: true });
+    expect(rows.map((r) => r.text)).toEqual(["Here"]);
+  });
+
+  it("joins pages, and starts over when the index was rebuilt", () => {
+    const page = (messages: TranscriptMessageView[], hasMore = false): TranscriptHistoryResponse => ({
+      sessionId: "claude:s", coverage: "indexed", messages, hasMore, latestAssistantSeq: 0, humanSeenSeq: 0,
+    });
+    const [a, b, c, d] = [1, 2, 3, 4].map((n) => said(n, "assistant", `m${n}`, n)) as [TranscriptMessageView, TranscriptMessageView, TranscriptMessageView, TranscriptMessageView];
+    const known = withEarlier(page([b, c], true), page([a]));
+    expect(known).toMatchObject({ messages: [a, b, c], hasMore: false });
+    expect(withLatest(known, page([b, c, d], true))).toMatchObject({ messages: [a, b, c, d], hasMore: false });
+    const renumbered = page([{ ...c, seq: 2 }, { ...d, seq: 3 }]);
+    expect(withLatest(known, renumbered)).toBe(renumbered);
+  });
+});
+
+describe("message text", () => {
+  it("reads the Markdown agents write", () => {
+    const blocks = parseBlocks("## Result\n> Can we stop?\n\nYes, *mostly*:\n1. one\n   more\n   - deep\n2. two\n\n| a | b |\n|---|:-:|\n| 1 | x \\| y |\n\n```py\n# not a heading\n```\n---");
+    expect(blocks).toEqual([
+      { kind: "heading", level: 2, text: "Result" },
+      { kind: "quote", text: "Can we stop?" },
+      { kind: "p", text: "Yes, *mostly*:" },
+      { kind: "list", items: [{ text: "one\nmore", depth: 0, mark: "1." }, { text: "deep", depth: 1, mark: "•" }, { text: "two", depth: 0, mark: "2." }] },
+      { kind: "table", head: ["a", "b"], rows: [["1", "x | y"]] },
+      { kind: "code", text: "# not a heading" },
+      { kind: "rule" },
+    ]);
+  });
+
+  it("leaves arithmetic, names and unfinished marks alone", () => {
+    for (const plain of ["2 * 3 * 4", "a*b*c", "snake_case_name", "**open", "`open", "18% | 11%"]) {
+      expect(parseInline(plain)).toEqual([{ kind: "text", text: plain }]);
+      expect(parseBlocks(plain)).toEqual([{ kind: "p", text: plain }]);
+    }
+  });
+
+  it("never turns a message into markup or a script link", () => {
+    const html = renderToStaticMarkup(createElement(Prose, { source: "<img src=x onerror=alert(1)> [a](javascript:alert(1)) [b](https://example.org/x)." }));
+    expect(html).not.toContain("<img");
+    expect(html.match(/href="[^"]*"/g)).toEqual(['href="https://example.org/x"']);
+  });
+});
+
 describe("page", () => {
   const render = (change: object = {}) => {
     const { snapshot } = buildOverviewDataset(NOW);
@@ -186,9 +270,9 @@ describe("page", () => {
     }));
   };
 
-  it("shows the workstream, the lead finding, what waits and who works", () => {
+  it("shows the workstream beside Main, what waits and who works", () => {
     const html = render();
-    for (const text of ["Bird-call detection in noisy field recordings", "Co-occurrence priors cut false positives", "Worker stopped for permission", "Sweep gate thresholds across 14 sites", "Coastal flood nowcasting"]) {
+    for (const text of ["Bird-call detection in noisy field recordings", "Conversation with Main", "Claude, seen 4 min ago", "Worker stopped for permission", "Sweep gate thresholds across 14 sites", "Coastal flood nowcasting"]) {
       expect(html).toContain(text);
     }
     expect(html).not.toMatch(/Router|To-dos/);
@@ -208,6 +292,14 @@ describe("page", () => {
 
 it("has a valid sample dataset", () => {
   expect(validateFixtureDataset(loadFixtureDataset("overview"))).toBe(true);
+});
+
+it("fits three levels of names in the map's column", () => {
+  const nodes = [{ id: "r", parentId: null, d: 0 }, { id: "a", parentId: "r", d: 1 }, { id: "b", parentId: "a", d: 2 }]
+    .map(({ d, ...n }) => ({ ...n, ...measureOverviewBox("Learned denoiser pretrained on rain and wind recordings", d === 0 ? "root" : "name", d, true) }));
+  const at = stackLayout(nodes, COMPACT_GAPS);
+  const width = at.get("b")!.x + nodes[2]!.width / 2;
+  expect(overviewFit({ width, height: 100 }, { width: 560, height: 600 }, 24)).toBe(1);
 });
 
 describe("palette", () => {

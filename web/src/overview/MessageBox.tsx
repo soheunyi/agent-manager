@@ -10,10 +10,12 @@ import { kindName } from "./model.ts";
 export const targetName = (t: EligibleDestination): string =>
   t.placeKind === "main" ? "Main" : t.ideaName ?? t.agent.title;
 
-export function MessageBox({ targets, selectedIdeaId, draft, onDraft, onSent }: {
+export function MessageBox({ targets, selectedIdeaId, chatId = null, draft, onDraft, onSent }: {
   targets: EligibleDestination[];
   /** An Idea, or null when Main or nothing is selected. */
   selectedIdeaId: string | null;
+  /** The chat shown above the box, when an Idea has more than one. */
+  chatId?: string | null;
   draft: string;
   onDraft: (text: string) => void;
   onSent: () => void;
@@ -37,7 +39,8 @@ export function MessageBox({ targets, selectedIdeaId, draft, onDraft, onSent }: 
     el.style.height = `${el.scrollHeight}px`;
   }, [draft]);
 
-  const ofIdea = targets.find((t) => t.ideaId !== null && t.ideaId === selectedIdeaId);
+  const inIdea = targets.filter((t) => t.ideaId !== null && t.ideaId === selectedIdeaId);
+  const ofIdea = inIdea.find((t) => t.agent.id === chatId) ?? inIdea[0];
   const target = targets.find((t) => t.agent.id === picked) ?? ofIdea ?? targets.find((t) => t.placeKind === "main") ?? null;
   const hint = !target
     ? targets.length > 0 ? "This workstream has no Main chat. Choose who gets the message." : "No chat here can get messages yet."
@@ -128,7 +131,7 @@ export function MessageBox({ targets, selectedIdeaId, draft, onDraft, onSent }: 
             onClick={() => setOpen(!open)}
           >
             <span className="ov-to-label">To:</span>
-            <span className="ov-to-name">{target ? targetName(target) : "Choose"}</span>
+            <span className="ov-to-name">{!target ? "Choose" : target === ofIdea ? "This Idea" : targetName(target)}</span>
             <Icon name="swap" />
           </button>
           <button type="submit" className="ov-send" aria-label="Send" title="Send (⌘Enter)" disabled={!text || !target || busy}>

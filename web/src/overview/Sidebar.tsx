@@ -41,6 +41,38 @@ export interface StreamRow {
   name: string;
   glyph: Glyph | null;
   count: number;
+  /** The same in words, where there is room for them. */
+  note: string;
+}
+
+export function StreamList({ streams, title, notes, onStream, onCreate }: {
+  streams: StreamRow[];
+  title: string;
+  /** Shows the state in words instead of a number. */
+  notes?: boolean;
+  onStream: (id: string) => void;
+  onCreate: ((name: string) => Promise<unknown>) | null;
+}) {
+  const [creating, setCreating] = useState(false);
+  if (streams.length === 0 && !onCreate) return null;
+  return (
+    <div className="ov-side-foot">
+      <div className="ov-side-title">
+        <h2>{title}</h2>
+        {onCreate && <IconButton icon="plus" label="New workstream" onClick={() => setCreating(true)} />}
+      </div>
+      {creating && onCreate && <NameForm label="Workstream name" action="Create" onSave={onCreate} onClose={() => setCreating(false)} />}
+      <div className="ov-side-streams">
+        {streams.map((s) => (
+          <button key={s.id} type="button" className="ov-row is-stream" title={s.name} onClick={() => onStream(s.id)}>
+            <span>{s.name}</span>
+            {notes ? s.note && <span className="ov-row-count">{s.note}</span> : s.count > 0 && <span className="ov-row-count">{s.count}</span>}
+            <GlyphMark glyph={s.glyph} />
+          </button>
+        ))}
+      </div>
+    </div>
+  );
 }
 
 /** A name field with its own error, so a failed save keeps what was typed. */
@@ -81,7 +113,7 @@ export function NameForm({ label, initial = "", action, onSave, onClose }: {
   );
 }
 
-export function Sidebar({ name, note, menu, onRename, ideas, ideaMark, selectedIdeaId, mapOpen, streams, onHub, onNav, onSelectIdea, onAddIdea, onStream, onCreate }: {
+export function Sidebar({ name, note, menu, onRename, ideas, ideaMark, selectedIdeaId, pages, streams, onHub, onSelectIdea, onAddIdea, onStream, onCreate }: {
   name: string;
   note: string | null;
   /** Actions on this workstream, under the list of the others. */
@@ -91,11 +123,11 @@ export function Sidebar({ name, note, menu, onRename, ideas, ideaMark, selectedI
   ideas: readonly IdeaView[] | null;
   ideaMark: (idea: IdeaView) => Glyph | null;
   selectedIdeaId: string | null;
-  mapOpen: boolean;
+  /** The rows above the Ideas. */
+  pages: { label: string; current: boolean; onSelect: () => void }[];
   /** The other workstreams. */
   streams: StreamRow[];
   onHub: boolean;
-  onNav: (page: "overview" | "map") => void;
   onSelectIdea: (id: string) => void;
   onAddIdea: ((name: string) => Promise<unknown>) | null;
   onStream: (id: string) => void;
@@ -103,9 +135,7 @@ export function Sidebar({ name, note, menu, onRename, ideas, ideaMark, selectedI
 }) {
   const [renaming, setRenaming] = useState(false);
   const [adding, setAdding] = useState(false);
-  const [creating, setCreating] = useState(false);
   const rows = ideaRows((ideas ?? []).filter((i) => (i.status !== "done" && i.status !== "dropped") || i.pending || i.id === selectedIdeaId));
-  const page = selectedIdeaId ? null : mapOpen ? "map" : "overview";
   return (
     <aside className="ov-side" aria-label="Workstream">
       {renaming && onRename ? (
@@ -123,8 +153,9 @@ export function Sidebar({ name, note, menu, onRename, ideas, ideaMark, selectedI
         </div>
       )}
       <nav aria-label="Workstream pages">
-        <button type="button" className="ov-row" aria-current={page === "overview" ? "page" : undefined} onClick={() => onNav("overview")}><span>Overview</span></button>
-        <button type="button" className="ov-row" aria-current={page === "map" ? "page" : undefined} onClick={() => onNav("map")}><span>Idea map</span></button>
+        {pages.map((p) => (
+          <button key={p.label} type="button" className="ov-row" aria-current={p.current ? "page" : undefined} onClick={p.onSelect}><span>{p.label}</span></button>
+        ))}
       </nav>
       <div className="ov-side-ideas">
         <div className="ov-side-title">
@@ -141,24 +172,7 @@ export function Sidebar({ name, note, menu, onRename, ideas, ideaMark, selectedI
         ))}
         {ideas && rows.length === 0 && !adding && <p className="ov-quiet">No open Ideas.</p>}
       </div>
-      {(streams.length > 0 || onCreate) && (
-        <div className="ov-side-foot">
-          <div className="ov-side-title">
-            <h2>{onHub ? "On the home hub" : "Other workstreams"}</h2>
-            {onCreate && <IconButton icon="plus" label="New workstream" onClick={() => setCreating(true)} />}
-          </div>
-          {creating && onCreate && <NameForm label="Workstream name" action="Create" onSave={onCreate} onClose={() => setCreating(false)} />}
-          <div className="ov-side-streams">
-            {streams.map((s) => (
-              <button key={s.id} type="button" className="ov-row is-stream" title={s.name} onClick={() => onStream(s.id)}>
-                <span>{s.name}</span>
-                {s.count > 0 && <span className="ov-row-count">{s.count}</span>}
-                <GlyphMark glyph={s.glyph} />
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
+      <StreamList streams={streams} title={onHub ? "On the home hub" : "Other workstreams"} onStream={onStream} onCreate={onCreate} />
     </aside>
   );
 }

@@ -15,8 +15,10 @@ export interface NeedActions {
 }
 
 const PROPOSAL: Record<string, string> = { new: "New Idea", done: "Mark as done", dropped: "Drop" };
+const OWN_PROPOSAL: Record<string, string> = { new: "Add this Idea", done: "Mark this Idea as done", dropped: "Drop this Idea" };
 
-function NeedItem({ need, now, act }: { need: Need; now: number; act: NeedActions }) {
+/** `row` is one line above a message box; `inIdea` leaves out the name of the Idea it stands in. */
+function NeedItem({ need, now, act, row, inIdea }: { need: Need; now: number; act: NeedActions; row?: boolean; inIdea?: boolean }) {
   const [busy, setBusy] = useState(false);
   const run = (work: Promise<boolean>) => {
     setBusy(true);
@@ -55,6 +57,18 @@ function NeedItem({ need, now, act }: { need: Need; now: number; act: NeedAction
       </>
     );
   }
+  if (row) {
+    const own = inIdea && need.kind === "idea";
+    return (
+      <li className="ov-need-row">
+        <div>
+          <h3>{own ? OWN_PROPOSAL[need.idea.pending ?? "new"] ?? kind : title}</h3>
+          <p title={detail ?? undefined}>{own ? detail : `${kind}. ${detail ?? ""}`}</p>
+        </div>
+        <div className="ov-need-actions">{buttons}</div>
+      </li>
+    );
+  }
   return (
     <li className="ov-need">
       <div className="ov-need-kind">
@@ -80,6 +94,35 @@ export function NeedList({ needs, notices, now, act }: { needs: Need[]; notices:
       ))}
       {needs.map((need) => <NeedItem key={need.id} need={need} now={now} act={act} />)}
     </ul>
+  );
+}
+
+/** What waits for the user, above the message box, so that a decision cannot scroll away. */
+export function NeedDock({ needs, notices, now, act, inIdea, room }: {
+  needs: Need[];
+  notices: string[];
+  now: number;
+  act: NeedActions;
+  inIdea: boolean;
+  /** How many rows show before the rest are asked for. */
+  room: number;
+}) {
+  const [all, setAll] = useState(false);
+  const count = needs.length + notices.length;
+  if (count === 0) return null;
+  const shown = all ? needs : needs.slice(0, Math.max(0, room - notices.length));
+  const more = needs.length - shown.length;
+  return (
+    <section className="ov-dock" aria-label="Needs you">
+      <header>
+        <h2>Needs you<span className="ov-count">{count}</span></h2>
+        {(more > 0 || (all && count > room)) && <button type="button" className="ov-link" onClick={() => setAll(!all)}>{all ? "Show fewer" : `Show ${more} more`}</button>}
+      </header>
+      <ul>
+        {notices.map((text) => <li key={text} className="ov-need-row"><div><h3>Sign-in</h3><p title={text}>{text}</p></div></li>)}
+        {shown.map((need) => <NeedItem key={need.id} need={need} now={now} act={act} row inIdea={inIdea} />)}
+      </ul>
+    </section>
   );
 }
 

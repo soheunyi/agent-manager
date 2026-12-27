@@ -1,7 +1,7 @@
 // Synthetic data for the workstream overview: an invented bird-call project, never real research.
 // Times count back from now, because the page is about what is recent.
 
-import type { AgentView, FindingView, IdeaView, MessageView, WorkstreamView } from "../../../shared/types.ts";
+import type { AgentView, FindingView, IdeaView, MessageView, TranscriptMessageView, WorkstreamView } from "../../../shared/types.ts";
 import type { FixtureDataset } from "./m1aFixtures.ts";
 
 const MIN = 60_000;
@@ -57,7 +57,7 @@ export function buildOverviewDataset(now = Date.now()): FixtureDataset {
     key: `${kind}-app:${id}`, source: `${kind}-app` as AgentView["source"],
     projects: ["/workspace/bird-calls"], lastActivityAt: null, firstSeenAt: now - 48 * HOUR,
     role: "unassigned", roleNote: "", parentKey: null, parentSource: null,
-    ...(more.herdr ? {} : { app: { id: `app-${id}`, model: null } }),
+    ...(more.herdr ? {} : { app: { id: `app-${id}`, model: null, ...(kind === "claude" ? { cliSessionId: id } : {}) } }),
     ...more,
   });
   const pane = (id: string, paneId: string, task: string, since: number): Partial<AgentView> => ({
@@ -86,6 +86,23 @@ export function buildOverviewDataset(now = Date.now()): FixtureDataset {
   });
   const findings: Record<string, FindingView[]> = Object.fromEntries(ideas.flatMap((i) => (i.latestFinding ? [[i.id, [i.latestFinding]]] : [])));
 
+  let seq = 0;
+  const said = (id: string, role: "user" | "assistant", at: number, body: string): TranscriptMessageView => ({
+    seq: ++seq, messageUid: `uuid:${id}-${seq}`, sessionId: `claude:${id}`, provider: "claude", sourceSessionId: id, role, body, at,
+  });
+  const transcripts: TranscriptMessageView[] = [
+    said("ag-main", "user", lastNight - 4 * HOUR, "Start the threshold sweep, and tell me in the morning where gating is worth it."),
+    said("ag-main", "assistant", lastNight - 4 * HOUR + 2 * MIN, "The sweep over 14 sites is running in **Spectral gating**. I will compare windy and quiet sites separately."),
+    said("ag-main", "assistant", now - 118 * MIN, "**The species priors beat the target.** False positives fell from 18% to 11%, and recall stayed at 0.83, so I think the multi-label head is finished.\n\nThe errors left are mostly dawn chorus, and I have proposed an Idea for them."),
+    said("ag-main", "assistant", now - 94 * MIN, "Held. Spectral gating is checking the noise samples now. I will bring you the answer."),
+    said("ag-main", "user", now - 30 * MIN, "Why does dawn chorus need its own Idea?"),
+    said("ag-main", "assistant", now - 29 * MIN, "The priors help when two species overlap. At dawn four or more call at once, so each clip has to be separated before it can be classified."),
+    said("ag-main", "assistant", now - 27 * MIN, "> Can we stop picking noise samples by hand?\n\nYes. The quietest 10 seconds match the hand-picked sample at 11 of 14 sites. I now use that everywhere except these:\n\n- Sites 3 and 9: a generator runs all night\n- Site 12: a generator runs until 02:00"),
+    said("ag-priors", "assistant", now - 150 * MIN, "False positives are down to 11%, and recall is unchanged at 0.83.\n\n| Sites | Before | After |\n|---|---|---|\n| 9 mixed | 21% | 12% |\n| 3 single-species | 9% | 9% |\n\nIt took eight runs with `lambda = 0.3`; the last two changed little."),
+    said("ag-priors", "user", now - 14 * MIN, "Does it hurt sites where only one species calls?"),
+    said("ag-priors", "assistant", now - 12 * MIN, "No. At the three single-species sites the priors change nothing, because there is no pair to rule out."),
+  ];
+
   return {
     name: "overview",
     snapshot: {
@@ -108,14 +125,18 @@ export function buildOverviewDataset(now = Date.now()): FixtureDataset {
     }])),
     findings,
     messages: {
-      "ag-main": [message(9001, null, "Hold the 8-bit model until the student is trained, then compare the two at the same size.", 170 * MIN)],
-      "ag-priors": [message(9002, "ag-main", "Report false positives per site, not only the average.", 95 * MIN)],
+      // Claude chats read messages from an inbox, so their transcripts do not hold these.
+      "ag-main": [
+        message(9001, null, "Good. Hold the 8-bit model until the student is trained. And can we stop picking noise samples by hand?", 96 * MIN),
+        message(9004, "ag-w-sweep", "Noise samples: the quietest 10 seconds match the hand-picked sample at 11 of 14 sites. Sites 3, 9 and 12 have a generator that runs all night.", 32 * MIN),
+      ],
+      "ag-priors": [message(9002, "ag-main", "Test the priors on the held-out sites. The target is 12% false positives. Stop if recall drops below 0.80.", 200 * MIN)],
       "ag-denoiser": [message(9003, "ag-w-export", "Which checkpoint should I distil from?", 72 * MIN)],
     },
     outputs: {},
     timeline: { since: now - 24 * HOUR, until: now, events: { "ag-w-sweep": [{ status: "working", at: now - 38 * MIN }], "ag-w-pretrain": [{ status: "working", at: now - 130 * MIN }] } },
     todos: [],
-    transcripts: [],
+    transcripts,
     readCursors: {},
     peerExchanges: [],
     peerEdgeCursors: [],

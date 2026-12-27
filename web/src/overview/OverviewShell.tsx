@@ -9,7 +9,7 @@ import { headroomClass } from "../Usage.tsx";
 import { useStored } from "../useStored.ts";
 import { FrameView, SideToggle, useFrame } from "./Frame.tsx";
 import { HubPage } from "./HubPage.tsx";
-import { activeRows, needsOf, type World } from "./model.ts";
+import { activeRows, lastActive, needsOf, since, type World } from "./model.ts";
 import { NameForm, Rail, type Section, type StreamRow } from "./Sidebar.tsx";
 import { WorkstreamPage, type Flash } from "./WorkstreamPage.tsx";
 
@@ -62,12 +62,13 @@ export function OverviewShell({ snapshot, places, now, lost, section, onSection,
     const ws = hub ? undefined : world.workstreams.find((w) => w.id === id);
     if (!ws) {
       const held = snapshot?.peerEdgeCounts?.[id]?.held ?? 0;
-      return { id, name, count: held, glyph: held > 0 ? "need" : null };
+      return { id, name, count: held, glyph: held > 0 ? "need" : null, note: held > 0 ? `${held} paused` : "" };
     }
     const needs = needsOf(ws, world).length;
-    if (needs > 0) return { id, name, count: needs, glyph: "need" };
+    if (needs > 0) return { id, name, count: needs, glyph: "need", note: needs === 1 ? "1 needs you" : `${needs} need you` };
     const working = activeRows(ws, world).filter((r) => r.glyph === "work").length;
-    return { id, name, count: working, glyph: working > 0 ? "work" : null };
+    const active = lastActive(ws, world);
+    return { id, name, count: working, glyph: working > 0 ? "work" : null, note: working > 0 ? `${working} working` : active ? `Active ${since(world.now - active)}` : "" };
   }, [hub, world, snapshot]);
 
   const go = (id: string) => {
@@ -132,8 +133,8 @@ export function OverviewShell({ snapshot, places, now, lost, section, onSection,
       {...page}
       ws={ws}
       snapshot={snapshot}
-      draft={drafts[ws.id] ?? ""}
-      onDraft={(text) => setDrafts((prev) => ({ ...prev, [ws.id]: text }))}
+      drafts={drafts}
+      onDraft={(place, text) => setDrafts((prev) => ({ ...prev, [place]: text }))}
       renderOpen={renderOpen}
     />
   ) : (

@@ -9,8 +9,8 @@ export interface MessageLog {
   messages: MessageView[];
 }
 
-/** The latest messages to these agents. The snapshot does not carry them, so they are read again now and then. */
-export function useMessages(agentIds: readonly string[]): { logs: MessageLog[] | null; failed: boolean; reload: () => void } {
+/** The latest messages to these agents. The snapshot does not carry them, so they are read again now and then, and when `version` changes. */
+export function useMessages(agentIds: readonly string[], version = ""): { logs: MessageLog[] | null; failed: boolean; reload: () => void } {
   const [state, setState] = useState<{ logs: MessageLog[] | null; failed: boolean }>({ logs: null, failed: false });
   const [turn, setTurn] = useState(0);
   const key = agentIds.join(" ");
@@ -32,6 +32,6 @@ export function useMessages(agentIds: readonly string[]): { logs: MessageLog[] |
       current = false;
       clearInterval(timer);
     };
-  }, [key, turn]);
+  }, [key, turn, version]);
   return { ...state, reload: useCallback(() => setTurn((n) => n + 1), []) };
 }
