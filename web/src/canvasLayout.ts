@@ -128,18 +128,25 @@ export interface Line {
   y: number;
 }
 
-/** A curve between the sides of two cards that face each other. `gap` is left free at the far end. */
-export function facingLine(a: Rect, b: Rect, gap = 0): Line & { arrow: string } {
+/** The edge of `a` that faces `b`, as the direction pointing out of it. */
+function facing(a: Rect, b: Rect) {
   const dx = b.x + b.width / 2 - (a.x + a.width / 2);
   const dy = b.y + b.height / 2 - (a.y + a.height / 2);
   // Leave through the wider gap, so the curve has room to turn and never loops back.
   const gapX = Math.abs(dx) - (a.width + b.width) / 2;
   const gapY = Math.abs(dy) - (a.height + b.height) / 2;
   const sideways = gapX >= gapY;
-  const nx = sideways ? Math.sign(dx) || 1 : 0;
-  const ny = sideways ? 0 : Math.sign(dy) || 1;
-  const x1 = a.x + a.width / 2 + (nx * a.width) / 2;
-  const y1 = a.y + a.height / 2 + (ny * a.height) / 2;
+  return { dx, gapX, gapY, nx: sideways ? Math.sign(dx) || 1 : 0, ny: sideways ? 0 : Math.sign(dy) || 1 };
+}
+
+/**
+ * A curve between the sides of two cards that face each other. `gap` is left free at the far end, and
+ * `offset` moves the start along its edge.
+ */
+export function facingLine(a: Rect, b: Rect, gap = 0, offset = 0): Line & { arrow: string } {
+  const { gapX, gapY, nx, ny } = facing(a, b);
+  const x1 = a.x + a.width / 2 + (nx * a.width) / 2 + Math.abs(ny) * offset;
+  const y1 = a.y + a.height / 2 + (ny * a.height) / 2 + Math.abs(nx) * offset;
   const tipX = b.x + b.width / 2 - nx * (b.width / 2 + Math.min(gap, 3));
   const tipY = b.y + b.height / 2 - ny * (b.height / 2 + Math.min(gap, 3));
   const x2 = tipX - nx * gap;
@@ -162,16 +169,52 @@ export function branchSide(parent: Rect, child: Rect): -1 | 0 | 1 {
   return toRight >= toLeft ? 1 : -1;
 }
 
+/** Room between two lines leaving the top or bottom of a card, and the part of that edge kept free at each end. */
+const EXIT_STEP = 24;
+const EXIT_MARGIN = 16;
+
+/**
+ * How far each line starts from the middle of the parent's edge. Every edge fans out alone: the sides from
+ * top to bottom as in the automatic tree, the top and bottom from left to right.
+ */
+export function branchExits(
+  nodes: readonly { id: string; parentId: string | null }[],
+  rects: ReadonlyMap<string, Rect>,
+): Map<string, number> {
+  const edges = new Map<string, { id: string; parent: Rect; along: number; upright: boolean }[]>();
+  for (const { id, parentId } of nodes) {
+    if (parentId === null) continue;
+    const [parent, child] = [rects.get(parentId)!, rects.get(id)!];
+    const side = branchSide(parent, child);
+    const { dx, gapY, nx, ny } = side === 0 ? facing(parent, child) : { dx: 0, gapY: 0, nx: side, ny: 0 };
+    const key = `${parentId}:${nx}:${ny}`;
+    // Sorted by direction, not by x: a near card must start outside a farther one that lies beyond it, or their lines cross.
+    const along = ny === 0 ? child.y + child.height / 2 : dx / Math.max(1, gapY);
+    edges.set(key, [...(edges.get(key) ?? []), { id, parent, along, upright: ny !== 0 }]);
+  }
+  const exits = new Map<string, number>();
+  for (const lines of edges.values()) {
+    const { parent, upright } = lines[0]!;
+    const [step, room] = upright ? [EXIT_STEP, parent.width - 2 * EXIT_MARGIN] : [12, parent.height - 16];
+    const gaps = lines.length - 1;
+    const spread = Math.min(step * gaps, Math.max(0, room));
+    lines.sort((a, b) => a.along - b.along);
+    lines.forEach(({ id }, index) => exits.set(id, gaps === 0 ? 0 : spread * (index / gaps - 0.5)));
+  }
+  return exits;
+}
+
 /**
  * A parent-child line on a free-form map. Beside the parent it has the automatic tree's shape, so the first
- * drag changes no other line. Above or below the parent it runs between the facing edges.
+ * drag changes no other line. Above or below the parent it runs between the facing edges. `offset` moves the
+ * start along the parent's edge.
  */
-export function branchLine(parent: Rect, child: Rect, offsetY = 0): Line {
+export function branchLine(parent: Rect, child: Rect, offset = 0): Line {
   const dir = branchSide(parent, child);
-  if (dir === 0) return facingLine(parent, child);
+  if (dir === 0) return facingLine(parent, child, 0, offset);
   const x1 = dir === 1 ? parent.x + parent.width : parent.x;
   const x2 = dir === 1 ? child.x : child.x + child.width;
-  const y1 = parent.y + parent.height / 2 + offsetY;
+  const y1 = parent.y + parent.height / 2 + offset;
   const y2 = child.y + child.height / 2;
   const start = dir * Math.max(dir * x1, dir * x2 - TREE_COLUMN_GAP) + dir * 6;
   const end = x2 - dir * 18;

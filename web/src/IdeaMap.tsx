@@ -21,7 +21,7 @@ import { Background, BaseEdge, ConnectionMode, Controls, EdgeLabelRenderer, Hand
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from "react";
 import type { CanvasNote, CanvasPoint, IdeaCanvas } from "../../shared/ideaCanvas.ts";
 import { CanvasCtx, ConnectDots, ConnectionEdge, DRAFT_ID, NOTE_MIN_HEIGHT, NOTE_WIDTH, NoteCard, type CanvasActions, type NoteNodeData } from "./CanvasCards.tsx";
-import { branchLine, branchSide, facingLine, freeSpot, placeIdeas, rectOf, tidyPositions, turnBranch, withDescendants, type Line, type Rect } from "./canvasLayout.ts";
+import { branchExits, branchLine, facingLine, freeSpot, placeIdeas, rectOf, tidyPositions, turnBranch, withDescendants, type Line, type Rect } from "./canvasLayout.ts";
 import { CanvasSync } from "./canvasSync.ts";
 import { IDEA_STATUSES, type AgentView, type AttentionTriageSnapshot, type FindingView, type IdeaDetail, type IdeaLinkStatus, type IdeaLinkView, type IdeaView, type MessageView, type PeerEdgeCountSummary, type PeerHeldSummaryView, type WorkstreamView } from "../../shared/types.ts";
 import { isHiddenHelper } from "../../shared/following.ts";
@@ -531,9 +531,7 @@ export function IdeaMap(props: IdeaMapProps) {
   }, [wsHeld]);
   const offsets = useMemo(() => {
     if (!free && !drag) return branchOffsets(nodes, positions, boxes);
-    // Children on the left, on the right, and above or below use different edges of the card, so each side fans out alone.
-    const side = (n: MapNode) => (n.parentId === null ? null : branchSide(cardRect(n.parentId)!, cardRect(n.id)!));
-    return new Map([-1, 1].flatMap((dir) => [...branchOffsets(nodes.filter((n) => side(n) === dir), positions, boxes)]));
+    return branchExits(nodes, new Map(nodes.map((n) => [n.id, cardRect(n.id)!])));
   }, [nodes, positions, boxes, free, drag]);
   const treeEdges: Edge[] = useMemo(() => nodes.flatMap((node) => {
     if (node.parentId === null) return [];
