@@ -22,7 +22,11 @@ function checkShape(source: DatabaseSync, template: DatabaseSync) {
   const schema = (db: DatabaseSync) => db.prepare("SELECT type,name,tbl_name,sql FROM sqlite_schema").all();
   const required = new Map(schema(template).map(row => [row.name, row]));
   const empty: string[] = [];
-  for (const row of schema(source)) {
+  const present = schema(source);
+  // A hub last opened before the free-form map has no canvas objects at all. Any that exist are checked below.
+  if (!present.some(row => row.name === "idea_canvas" || row.tbl_name === "idea_canvas"))
+    for (const name of ["idea_canvas", "sqlite_autoindex_idea_canvas_1"]) required.delete(name);
+  for (const row of present) {
     const table = row.tbl_name;
     if (typeof table !== "string" || !/^[a-z_]+$/.test(table) ||
         (row.type !== "table" && row.type !== "index")) throw new Error("Unexpected hub object");

@@ -479,7 +479,12 @@ export function IdeaMap(props: IdeaMapProps) {
     }
     return computeMapBounds(centers, cards);
   }, [placed, boxes, canvas, measured]);
-  const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
+  const [pickedIds, setPicked] = useState<ReadonlySet<string>>(new Set());
+  /** React Flow does not report a removed card as deselected, so only cards still on the map count. */
+  const picked: ReadonlySet<string> = useMemo(() => {
+    const noteIds = new Set(canvas.notes.map((n) => n.id));
+    return new Set([...pickedIds].filter((id) => noteIds.has(id) || boxes.has(id)));
+  }, [pickedIds, canvas, boxes]);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftNote, setDraftNote] = useState<{ at: CanvasPoint; from: string | null } | null>(null);
   const shownNotes: CanvasNote[] = useMemo(() => {
@@ -870,10 +875,11 @@ export function IdeaMap(props: IdeaMapProps) {
 
   /** Every edit fixes the places of all shown ideas, so what the user sees is what stays. */
   const pinned = (c: IdeaCanvas): IdeaCanvas => ({ ...c, positions: { ...roundAll(placed), ...c.positions } });
+  /** An existing connection returns the same canvas, so nothing is saved and no undo step is added. */
   const connected = (c: IdeaCanvas, from: string, to: string): IdeaCanvas =>
     c.connections.some((l) => (l.from === from && l.to === to) || (l.from === to && l.to === from))
       ? c
-      : { ...c, connections: [...c.connections, { from, to }] };
+      : { ...pinned(c), connections: [...c.connections, { from, to }] };
   const moveCards = (targets: ReadonlyMap<string, CanvasPoint>) => {
     const to = roundAll(targets);
     sync.edit((c) => {
@@ -1021,7 +1027,8 @@ export function IdeaMap(props: IdeaMapProps) {
     const picks = changes.flatMap((c) => (c.type === "select" ? [c] : []));
     if (picks.length > 0) {
       setPicked((prev) => {
-        const next = new Set(prev);
+        // Drops removed cards, so a card that undo brings back does not join a newer selection.
+        const next = new Set([...prev].filter((id) => picked.has(id)));
         for (const { id, selected } of picks) selected ? next.add(id) : next.delete(id);
         return next;
       });
@@ -1034,8 +1041,13 @@ export function IdeaMap(props: IdeaMapProps) {
       sync.undo();
     } else if (e.key === "Delete" || e.key === "Backspace") {
       // Ideas are records with findings and chats, so a key press never deletes one.
-      const notes = new Set(canvas.notes.filter((n) => picked.has(n.id)).map((n) => n.id));
-      if (notes.size > 0) removeNotes(notes);
+      // A focused card outside the selection stands for itself.
+      const id = (e.target as Element).closest<HTMLElement>(".react-flow__node")?.dataset.id;
+      const targets = !id || picked.has(id) ? picked : new Set([id]);
+      const notes = new Set(canvas.notes.filter((n) => targets.has(n.id)).map((n) => n.id));
+      if (notes.size === 0) return;
+      e.preventDefault();
+      removeNotes(notes);
     } else if (e.shiftKey && NUDGE[e.key]) {
       const id = (e.target as Element).closest<HTMLElement>(".react-flow__node")?.dataset.id;
       if (!id && picked.size === 0) return;
@@ -1211,10 +1223,10 @@ export function IdeaMap(props: IdeaMapProps) {
                 if (!from || !flow.current) return;
                 const { clientX: x, clientY: y } = "changedTouches" in e ? e.changedTouches[0]! : e;
                 // Any part of a card is a target, not only its dots.
-                const under = document.elementsFromPoint(x, y);
+                const under = document.elementsFromPoint(x, y).filter((el) => canvasRef.current?.contains(el));
                 const to = under.map((el) => el.closest<HTMLElement>(".react-flow__node")?.dataset.id).find(Boolean);
-                if (to && to !== from) sync.edit((c) => connected(pinned(c), from, to));
-                else if (!to && under.some((el) => el.classList.contains("react-flow__pane") && canvasRef.current?.contains(el))) {
+                if (to && to !== from) sync.edit((c) => connected(c, from, to));
+                else if (!to && under.some((el) => el.classList.contains("react-flow__pane"))) {
                   const at = flow.current.screenToFlowPosition({ x, y });
                   writeNoteAt({ x: at.x - 12, y: at.y - 18 }, from);
                 }

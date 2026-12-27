@@ -63,10 +63,6 @@ export function NoteCard({ data: { note }, selected }: NodeProps<FlowNode<NoteNo
             if (e.key === "Enter") {
               e.preventDefault();
               canvas.startEdit(note.id);
-            } else if (e.key === "Delete" || e.key === "Backspace") {
-              e.preventDefault();
-              e.stopPropagation();
-              canvas.removeNote(note.id);
             }
           }}
         >
