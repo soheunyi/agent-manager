@@ -143,7 +143,10 @@ export function Usage({ usage, now }: { usage: ProviderUsage[] | undefined; now:
               return (
                 <span key={w.name} className="usage-window" tabIndex={0}>
                   <Ring used={w.usedPercent} level={cls === "unknown" ? "unknown" : usedClass(w.usedPercent)} />
-                  {windowLabel(w)} {100 - Math.round(w.usedPercent)}% left{reset && ` · resets ${reset}`}
+                  <span>
+                    {windowLabel(w)} {100 - Math.round(w.usedPercent)}% left
+                    {reset && <span className="usage-reset"> · resets {reset}</span>}
+                  </span>
                   <Tip
                     main={`${windowName(w)} · ${scopeOf(u, w)}: ${100 - Math.round(w.usedPercent)}% left (${Math.round(w.usedPercent)}% used)`}
                     lines={reset ? [`Resets ${reset} (in ${left})`] : []}

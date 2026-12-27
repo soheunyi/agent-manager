@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import type { AgentView, AttentionTriageSnapshot, FollowedUnavailable, IdeaLinkView, IdeaView, PeerEdgeCountSummary, PeerHeldSummaryView, TodoSummaryView, WorkstreamView } from "../../shared/types.ts";
 import { IdeaMap } from "./IdeaMap.tsx";
+import { Icon } from "./icons.tsx";
 import { TodoMemo } from "./TodoMemo.tsx";
 import { ExperimentLogs } from "./ExperimentLogs.tsx";
 import { MainPicker } from "./MainPicker.tsx";
@@ -339,7 +340,7 @@ export function WorkstreamCard(
     >
       <div className="thread-head" onClick={onToggle}>
         <button type="button" className="chev" aria-expanded={expanded} aria-label={expanded ? "Collapse" : "Expand"}>
-          {expanded ? "⌄" : "›"}
+          <Icon name="chevron" />
         </button>
         <div className="thread-title">
           {renaming ? (

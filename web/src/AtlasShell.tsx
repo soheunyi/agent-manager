@@ -2,7 +2,7 @@
 // Authoritative hierarchy comes solely from Agent Manager's workstreams and canonical idea parent links.
 // Right rail: live Activity feed (approvals, needs-input, running agents with an Open button) and the M2b router.
 
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
 import type {
   AgentView,
   AttentionTriageSnapshot,
@@ -23,6 +23,7 @@ import {
   resolveWorkstreamRowDot,
 } from "../../shared/statusDot.ts";
 import { StatusDot } from "./StatusDot.tsx";
+import { Icon } from "./icons.tsx";
 import { findRouterTargets, sendRouterMessage } from "./api.ts";
 import { ago, activityMetadata } from "./format.ts";
 import type { ShellMode } from "./shellLayout.ts";
@@ -78,6 +79,10 @@ function buildCanonicalIdeaTree(ideas: IdeaView[]): CanonicalIdeaNode[] {
   return roots;
 }
 
+/** Ideas start under their workstream's name; each level then steps in by the same amount. */
+const IDEA_INSET = 34;
+const IDEA_STEP = 14;
+
 function RailIdeaBranch({
   node,
   ws,
@@ -108,7 +113,7 @@ function RailIdeaBranch({
       <button
         type="button"
         className={`atlas-rail-idea-btn ${selected ? "selected" : ""} ${idea.pending ? "has-pending" : ""} ${isDone ? "is-done" : ""} ${dot?.status === "blocked" ? "triage-unread" : ""}`}
-        style={{ paddingLeft: 10 + Math.min(depth, 3) * 12 }}
+        style={{ paddingLeft: IDEA_INSET + Math.min(depth, 3) * IDEA_STEP }}
         aria-current={selected ? "true" : undefined}
         onClick={() => onSelectIdea(ws.id, idea.id)}
         title={`${idea.name} (${idea.pending ? `pending ${idea.pending}` : idea.status})`}
@@ -122,7 +127,7 @@ function RailIdeaBranch({
         )}
       </button>
       {children.length > 0 && (
-        <ul className="atlas-rail-idea-list">
+        <ul className="atlas-rail-idea-list" style={{ "--guide": `${IDEA_INSET + Math.min(depth, 3) * IDEA_STEP + 3}px` } as CSSProperties}>
           {children.map((child) => (
             <RailIdeaBranch
               key={child.idea.id}
@@ -204,7 +209,8 @@ export function AtlasLeftRail(props: AtlasRailProps) {
           aria-current={tab === "following" ? "page" : undefined}
           onClick={() => onSelectTab("following")}
         >
-          <span>Workstreams</span>
+          <Icon name="workstreams" />
+          <span className="atlas-nav-label">Workstreams</span>
           <span className="atlas-nav-count">{props.mounted?.length ?? workstreams.length}</span>
         </button>
         <button
@@ -213,7 +219,8 @@ export function AtlasLeftRail(props: AtlasRailProps) {
           aria-current={tab === "todos" ? "page" : undefined}
           onClick={() => onSelectTab("todos")}
         >
-          <span>To-dos</span>
+          <Icon name="todos" />
+          <span className="atlas-nav-label">To-dos</span>
           <span className="atlas-badge badge-todo">{openTodosTotal}</span>
         </button>
         <button
@@ -222,7 +229,8 @@ export function AtlasLeftRail(props: AtlasRailProps) {
           aria-current={tab === "search" ? "page" : undefined}
           onClick={() => onSelectTab("search")}
         >
-          <span>Search &amp; Triage</span>
+          <Icon name="search" />
+          <span className="atlas-nav-label">Search &amp; Triage</span>
         </button>
         <button
           type="button"
@@ -230,7 +238,8 @@ export function AtlasLeftRail(props: AtlasRailProps) {
           aria-current={tab === "all" && allMode === "tree" ? "page" : undefined}
           onClick={() => onSelectTab("all", "tree")}
         >
-          <span>All sessions</span>
+          <Icon name="sessions" />
+          <span className="atlas-nav-label">All sessions</span>
           <span className="atlas-nav-count">{agents.filter((a) => !a.stopped).length}</span>
         </button>
         <button
@@ -239,7 +248,8 @@ export function AtlasLeftRail(props: AtlasRailProps) {
           aria-current={tab === "all" && allMode === "timeline" ? "page" : undefined}
           onClick={() => onSelectTab("all", "timeline")}
         >
-          <span>Timeline</span>
+          <Icon name="timeline" />
+          <span className="atlas-nav-label">Timeline</span>
           {workingTotal > 0 && <span className="atlas-badge badge-info">{workingTotal} active</span>}
         </button>
         <button
@@ -248,7 +258,8 @@ export function AtlasLeftRail(props: AtlasRailProps) {
           aria-current={tab === "phone" ? "page" : undefined}
           onClick={() => onSelectTab("phone")}
         >
-          <span>Phone access</span>
+          <Icon name="phone" />
+          <span className="atlas-nav-label">Phone access</span>
           <span className="atlas-badge badge-muted">read-only</span>
         </button>
       </nav>
@@ -299,7 +310,7 @@ export function AtlasLeftRail(props: AtlasRailProps) {
                       aria-label={`${isOpen ? "Collapse" : "Expand"} ${ws.name} ideas`}
                       onClick={() => onToggleRailWs(ws.id, !isOpen)}
                     >
-                      {isOpen ? "▾" : "▸"}
+                      <Icon name="chevron" />
                     </button>
                     <button
                       type="button"

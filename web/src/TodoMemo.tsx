@@ -424,6 +424,7 @@ export function AllTodosView({
     <div className="all-todos-grid">
       {workstreams.map((ws) => (
         <div key={ws.id} className="all-todos-card">
+          <h2 className="all-todos-name">{ws.name}</h2>
           <TodoMemo
             ws={ws}
             ideas={ideas.filter((i) => i.workstreamId === ws.id)}
