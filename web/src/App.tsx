@@ -833,9 +833,9 @@ export function App() {
     conn === "live"
       ? "live"
       : conn === "fixture"
-        ? "fixture"
+        ? "preview"
         : conn === "fixture-error"
-          ? "fixture error"
+          ? "preview error"
           : conn === "lost"
             ? "reconnecting"
             : conn === "no-token"
@@ -1066,7 +1066,7 @@ export function App() {
           <div className="header-left">
             <h1>Agent Manager</h1>
             <span className={`conn ${connClass}`}>{connLabel}</span>
-            {fixtureActive && <span className="atlas-badge badge-muted">Fixture · {fixtureName}</span>}
+            {fixtureActive && <span className="atlas-badge badge-muted">Sample data · {fixtureName}</span>}
           </div>
           {conn !== "no-token" && (
             <button

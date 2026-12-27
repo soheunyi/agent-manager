@@ -374,11 +374,6 @@ export function WorkstreamCard(
               )
             )}
             {threads.length > 1 && <span className="proj"> · {threads.length} threads</span>}
-            {pendingIdeas > 0 && (
-              <span className="s-blocked" title="Idea-map changes awaiting your approval">
-                {" "}· {pendingIdeas} idea{pendingIdeas === 1 ? "" : "s"} to approve
-              </span>
-            )}
             {waiting > 0 && (
               <span className="proj" title="Messages queued for this workstream's desktop-app threads. Each thread gets them with the next prompt you send there.">
                 {" "}· {waiting} message{waiting === 1 ? "" : "s"} waiting
@@ -386,35 +381,40 @@ export function WorkstreamCard(
             )}
           </div>
         </div>
-        <button
-          type="button"
-          className={`worker-status-line ${showWorkers ? "open" : ""} ${workerStatus.blocked > 0 ? "has-blocked" : workerStatus.working > 0 ? "has-working" : ""}`}
-          aria-expanded={showWorkers}
-          aria-label={`Workers for ${ws.name}: ${workerStatus.text}`}
-          title="Click to show or hide the read-only worker list"
-          onClick={(e) => {
-            e.stopPropagation();
-            setShowWorkers((v) => !v);
-          }}
-        >
-          {workerStatus.text}
-        </button>
-
-        <button
-          type="button"
-          className={`todo-trigger ${showTodos ? "open" : ""}`}
-          aria-expanded={showTodos}
-          aria-label={`To-dos for ${ws.name}${todoSummary ? ` (${todoSummary.open} open)` : ""}`}
-          title="Open sticky-note to-do memo for this workstream"
-          onClick={(e) => {
-            e.stopPropagation();
-            setShowTodos((v) => !v);
-          }}
-        >
-          ☑ {todoSummary ? todoSummary.open : 0}
-        </button>
-
-        <span onClick={(e) => e.stopPropagation()}>{main && renderOpen(main)}</span>
+        <div className="thread-actions">
+          {pendingIdeas > 0 && (
+            <span className="pill p-blocked" title="Idea-map changes awaiting your approval">
+              {pendingIdeas} idea{pendingIdeas === 1 ? "" : "s"} to approve
+            </span>
+          )}
+          <button
+            type="button"
+            className={`worker-status-line ${showWorkers ? "open" : ""} ${workerStatus.blocked > 0 ? "has-blocked" : workerStatus.working > 0 ? "has-working" : ""}`}
+            aria-expanded={showWorkers}
+            aria-label={`Workers for ${ws.name}: ${workerStatus.text}`}
+            title="Click to show or hide the read-only worker list"
+            onClick={(e) => {
+              e.stopPropagation();
+              setShowWorkers((v) => !v);
+            }}
+          >
+            {workerStatus.text}
+          </button>
+          <button
+            type="button"
+            className={`todo-trigger ${showTodos ? "open" : ""}`}
+            aria-expanded={showTodos}
+            aria-label={`To-dos for ${ws.name}${todoSummary ? ` (${todoSummary.open} open)` : ""}`}
+            title="Open sticky-note to-do memo for this workstream"
+            onClick={(e) => {
+              e.stopPropagation();
+              setShowTodos((v) => !v);
+            }}
+          >
+            ☑ {todoSummary ? todoSummary.open : 0}
+          </button>
+          <span onClick={(e) => e.stopPropagation()}>{main && renderOpen(main)}</span>
+        </div>
       </div>
       {showTodos && (
         <div className="ws-todo-wrap">

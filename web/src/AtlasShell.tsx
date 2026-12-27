@@ -189,12 +189,10 @@ export function AtlasLeftRail(props: AtlasRailProps) {
     <aside className="atlas-rail" aria-label="Workspace navigation">
       <div className="atlas-brand-row">
         <div className="atlas-brand">
-          <span className="atlas-mark" aria-hidden="true">AM</span>
-          <div className="atlas-brand-text">
-            <span className="atlas-brand-title">Agent Manager</span>
-            <span className={`conn ${connClass}`}>{connLabel}</span>
-          </div>
+          <Icon name="brand" />
+          <span className="atlas-brand-title">Agent Manager</span>
         </div>
+        <span className={`conn ${connClass}`}>{connLabel}</span>
         {onCloseDrawer && (
           <button type="button" className="atlas-icon-btn" onClick={onCloseDrawer} aria-label="Close navigation">
             Close
@@ -363,7 +361,7 @@ export function AtlasLeftRail(props: AtlasRailProps) {
         </button>
         {fixtureActive && (
           <div className="atlas-fixture-pill" role="status">
-            Fixture preview · {fixtureName ?? "isolated"}
+            Sample data · {fixtureName ?? "isolated"}
           </div>
         )}
       </div>
