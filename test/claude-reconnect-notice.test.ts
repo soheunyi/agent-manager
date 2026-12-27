@@ -372,3 +372,73 @@ it.each([
   await settle();
   expect(frames).toEqual(connects ? [] : [expect.stringContaining(`#${message.id} is waiting`)]);
 });
+
+/** A chat with waiting mail and two overlapping sends from the web page, which set no coalescing claim. */
+async function overlappingPageSends() {
+  const { ctx, to, send } = setup();
+  await send("hello");
+  const ends: { write: () => void; fail: () => void }[] = [];
+  const notice = vi.fn((_host: string, _cli: string | null, _id: number) => new Promise<string>((resolve, reject) => {
+    ends.push({ write: () => resolve(CLI), fail: () => reject(refused()) });
+  }));
+  ctx.sendClaudeNotice = notice;
+  const workstream = { id: "ws", name: "Example project", mainId: to.id, threadIds: [to.id], coordinatorId: null };
+  const page = (draftId: string) => sendRouterMessage({ ...ctx, workstreams: [workstream], ideas: [] }, {
+    draftId, targetAgentId: to.id, expectedWorkstreamId: "ws", expectedIdeaId: null, text: draftId,
+  });
+  return { ctx, to, notice, ends, page };
+}
+
+it("does not refresh a chat while another send may be writing, and has nothing left once it wrote", async () => {
+  const { ctx, to, notice, ends, page } = await overlappingPageSends();
+  const first = page("d1");
+  const second = page("d2");
+  await vi.waitFor(() => expect(ends).toHaveLength(2));
+  ends[0]!.fail();
+  await first;
+  // The list is back, and the second send has not ended.
+  expect(unwrittenNotices(registry).has(to.id)).toBe(true);
+  const idle = vi.fn(async () => true);
+  await noticeReturnedClaudeChats(ctx, idle);
+  expect(notice).toHaveBeenCalledTimes(2);
+
+  ends[1]!.write();
+  await second;
+  await noticeReturnedClaudeChats(ctx, idle);
+  expect(notice).toHaveBeenCalledTimes(2);
+});
+
+it("notices the chat once after every overlapping send failed before its write", async () => {
+  const { ctx, notice, ends, page } = await overlappingPageSends();
+  const sends = [page("d1"), page("d2")];
+  await vi.waitFor(() => expect(ends).toHaveLength(2));
+  ends[1]!.fail();
+  ends[0]!.fail();
+  await Promise.all(sends);
+
+  const refresh = noticeReturnedClaudeChats(ctx, async () => true);
+  await vi.waitFor(() => expect(ends).toHaveLength(3));
+  ends[2]!.write();
+  await refresh;
+  await noticeReturnedClaudeChats(ctx, async () => true);
+  expect(notice).toHaveBeenCalledTimes(3);
+  expect(notice.mock.calls[2]![2]).toBe(Math.max(...notice.mock.calls.slice(0, 2).map(call => call[2])));
+});
+
+it("checks again for a send that starts during the reachability check", async () => {
+  const { ctx, to, notice, ends, page } = await overlappingPageSends();
+  let first!: Promise<unknown>;
+  let second!: Promise<unknown>;
+  await noticeReturnedClaudeChats(ctx, async () => {
+    first = page("d1");
+    second = page("d2");
+    await vi.waitFor(() => expect(ends).toHaveLength(2));
+    ends[0]!.fail();
+    await first;
+    expect(unwrittenNotices(registry).has(to.id)).toBe(true);
+    return true;
+  });
+  expect(notice).toHaveBeenCalledTimes(2);
+  ends[1]!.write();
+  await second;
+});

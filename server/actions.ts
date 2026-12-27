@@ -4,7 +4,7 @@
 
 import { ideaWake } from "./ideaWake.ts";
 import type { AgyNoticeStatus } from "./agyWake.ts";
-import { trackUnwritten, unwrittenNotices } from "./claudeReconnect.ts";
+import { noticeInProgress, trackUnwritten, unwrittenNotices } from "./claudeReconnect.ts";
 import type { AgentView, HandoffRequest, IdeaView, ProviderUsage, SendRequest, TaskRequest, WorkstreamView } from "../shared/types.ts";
 import { dropSuperseded, nearestWorkstream } from "../shared/following.ts";
 import { placeIndex } from "../shared/places.ts";
@@ -286,7 +286,9 @@ export async function noticeReturnedClaudeChats(
     const to = ctx.agents.find((a) => a.id === agentId);
     if (!to?.app?.cliSessionId || to.stopped || to.source !== "claude-app") continue;
     if (!(await idle(to.app.id, to.app.cliSessionId))) continue;
-    // Read again after the await: the user may have prompted the chat, which delivers the inbox.
+    // Check again after the await: another notice may be in progress, or the user may have prompted the
+    // chat, which delivers the inbox.
+    if (noticeInProgress(ctx.registry, agentId)) continue;
     const message = newestUnread(agentId);
     if (message) await wakeAfterQueue(ctx, to, message, true);
   }

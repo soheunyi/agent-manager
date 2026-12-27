@@ -11,6 +11,8 @@ interface ReconnectState {
   waiting: Map<string, Set<number>>;
   /** Recipient agent ID -> number of notices that were or may have been written. */
   writes: Map<string, number>;
+  /** Recipient agent ID -> number of sends that have not ended. One of them may already be writing. */
+  active: Map<string, number>;
 }
 
 /** Kept in memory: after a server restart nothing proves that no write happened, so waiting messages
@@ -19,12 +21,17 @@ const states = new WeakMap<Registry, ReconnectState>();
 
 function stateOf(registry: Registry): ReconnectState {
   let s = states.get(registry);
-  if (!s) states.set(registry, (s = { waiting: new Map(), writes: new Map() }));
+  if (!s) states.set(registry, (s = { waiting: new Map(), writes: new Map(), active: new Map() }));
   return s;
 }
 
 export function unwrittenNotices(registry: Registry): Map<string, Set<number>> {
   return stateOf(registry).waiting;
+}
+
+/** True while any notice to this chat is being sent. Its result decides whether waiting mail still needs one. */
+export function noticeInProgress(registry: Registry, agentId: string): boolean {
+  return (stateOf(registry).active.get(agentId) ?? 0) > 0;
 }
 
 type SendClaudeNotice = (hostId: string, cliId: string | null, messageId: number) => Promise<string | void>;
@@ -37,7 +44,7 @@ type SendClaudeNotice = (hostId: string, cliId: string | null, messageId: number
  */
 export function trackUnwritten(registry: Registry, agentId: string, send: SendClaudeNotice, remember: boolean): SendClaudeNotice {
   return async (hostId, cliId, messageId) => {
-    const { waiting, writes } = stateOf(registry);
+    const { waiting, writes, active } = stateOf(registry);
     const earlier = waiting.get(agentId) ?? [];
     const writesBefore = writes.get(agentId) ?? 0;
     // Sends to one chat can overlap, so clear the list again when this write ends.
@@ -47,6 +54,7 @@ export function trackUnwritten(registry: Registry, agentId: string, send: SendCl
     };
     // Clear before the await, so an overlapping refresh cannot send a second notice.
     waiting.delete(agentId);
+    active.set(agentId, (active.get(agentId) ?? 0) + 1);
     try {
       const result = await send(hostId, cliId, messageId);
       written();
@@ -59,6 +67,8 @@ export function trackUnwritten(registry: Registry, agentId: string, send: SendCl
         if (kept.size) waiting.set(agentId, kept);
       }
       throw err;
+    } finally {
+      active.set(agentId, active.get(agentId)! - 1);
     }
   };
 }
