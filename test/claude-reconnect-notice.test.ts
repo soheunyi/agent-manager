@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { EventEmitter } from "node:events";
 import fs from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
@@ -27,6 +28,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   await stop();
   registry.close();
   await fs.rm(dir, { recursive: true, force: true });
@@ -332,4 +334,41 @@ it.each([
   expect(notice).toHaveBeenCalledOnce();
   // Peer mail has its own delivery record, so only the chat message can wait here.
   expect([...(unwrittenNotices(registry).get(to.id) ?? [])]).toEqual(kept ? [message.id] : []);
+});
+
+/** Stands in for the socket of the real sender, so a test decides when it connects and how it fails. */
+class StubSocket extends EventEmitter {
+  written = "";
+  timeOut = () => {};
+  setTimeout(_ms: number, onTimeout: () => void) { this.timeOut = onTimeout; return this; }
+  end(data: string) { this.written += data; return this; }
+  destroy(err?: Error) { if (err) this.emit("error", err); return this; }
+}
+
+it.each([
+  ["a reset after the connection opens", true, (s: StubSocket) => s.destroy(new Error("ECONNRESET")), "ECONNRESET"],
+  ["a timeout after the connection opens", true, (s: StubSocket) => s.timeOut(), "timed out"],
+  ["an error before the connection opens", false, (s: StubSocket) => s.destroy(new Error("ECONNREFUSED")), "ECONNREFUSED"],
+  ["a timeout before the connection opens", false, (s: StubSocket) => s.timeOut(), "timed out"],
+])("the real sender classifies %s", async (_name, connects, fail, reason) => {
+  const { to, send, refresh } = setup();
+  await listen();
+  await record(1);
+  const stub = new StubSocket();
+  const connect = vi.spyOn(net, "createConnection").mockImplementation((() => {
+    setImmediate(() => { if (connects) stub.emit("connect"); fail(stub); });
+    return stub;
+  }) as unknown as typeof net.createConnection);
+  const direct = await sendClaudeNotice(HOST, CLI, 1, dir).catch(err => err);
+  expect(direct instanceof ClaudeWriteUncertain).toBe(connects);
+  expect(direct.message).toContain(reason);
+  expect(stub.written !== "").toBe(connects);
+
+  const message = await send("hello");
+  expect(message.noticeError).toContain(reason);
+  expect(unwrittenNotices(registry).has(to.id)).toBe(!connects);
+  connect.mockRestore();
+  await refresh();
+  await settle();
+  expect(frames).toEqual(connects ? [] : [expect.stringContaining(`#${message.id} is waiting`)]);
 });
