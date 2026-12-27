@@ -283,10 +283,11 @@ ul {
 
 .agent {
   position: relative;
-  display: grid;
-  grid-template-columns: 14px 10px minmax(0, 1fr) auto;
+  display: flex;
+  /* The details move to a second line when they would squeeze the title. */
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 4px 8px;
   padding: 8px 14px;
   border-top: 1px solid var(--line);
   cursor: pointer;
@@ -545,8 +546,12 @@ ul {
 
 .meta {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  justify-content: flex-end;
+  max-width: 100%;
+  margin-left: auto;
+  gap: 4px 8px;
   font-size: 12px;
   color: var(--muted);
   white-space: nowrap;
@@ -564,7 +569,7 @@ ul {
 }
 
 .status {
-  min-width: 78px;
+  min-width: 68px;
 }
 
 .ago {
@@ -642,13 +647,6 @@ ul {
 }
 
 @media (max-width: 640px) {
-  .agent {
-    grid-template-columns: 14px 10px minmax(0, 1fr);
-  }
-  .meta {
-    grid-column: 3;
-    flex-wrap: wrap;
-  }
   .editor {
     grid-template-columns: minmax(0, 1fr);
     padding-left: 14px;
@@ -657,9 +655,27 @@ ul {
   .appnote {
     padding-left: 14px;
   }
-  .where,
-  .status,
-  .ago {
+}
+
+/* A narrow list, on any screen: title and Open share the first line, the details follow under the title. */
+.tree {
+  container-type: inline-size;
+}
+@container (max-width: 640px) {
+  .agent .title-cell {
+    padding-right: 60px;
+  }
+  .agent .meta {
+    flex: 1 1 100%;
+    justify-content: flex-start;
+    padding-left: 40px;
+  }
+  .agent .meta > .open {
+    position: absolute;
+    top: 8px;
+    right: 14px;
+  }
+  .agent :is(.kind, .where, .status, .ago) {
     min-width: 0;
   }
 }
@@ -730,11 +746,13 @@ ul {
 
 /* View toggle. */
 .controls {
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   gap: 14px;
 }
 .segmented {
+  flex: none;
   display: inline-flex;
   border: 1px solid var(--line-strong);
   border-radius: 7px;
@@ -954,9 +972,7 @@ ul {
 .thread-title .name {
   font-size: 15px;
   font-weight: 650;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 .thread-title .sub,
 .suggest .sub {
@@ -1024,12 +1040,20 @@ ul {
   background: none;
   padding: 0;
   color: var(--muted);
+  text-decoration: underline;
+  text-decoration-color: var(--line-strong);
   text-underline-offset: 3px;
   cursor: pointer;
+}
+/* A row of actions reads as a toolbar, so its links stay plain until hover. */
+.links .link,
+.ideas-title .link {
+  text-decoration: none;
 }
 .link:hover:not(:disabled) {
   color: var(--text);
   text-decoration: underline;
+  text-decoration-color: currentColor;
 }
 .link .pill {
   margin-left: 6px;
@@ -1140,6 +1164,7 @@ ul {
 
 /* Title plus latest task (task is separate from the workstream name). */
 .title-cell {
+  flex: 1 1 190px;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -3067,19 +3092,11 @@ ul {
   .thread-head > span:last-child {
     justify-self: end;
   }
-  .thread-title .name {
-    white-space: normal;
-  }
 }
 @media (max-width: 840px) {
   .agent {
-    flex-wrap: wrap;
     padding-left: 10px !important;
     gap: 6px;
-  }
-  .agent .meta {
-    flex-wrap: wrap;
-    max-width: 100%;
   }
   .usage-bar {
     flex-wrap: wrap;
