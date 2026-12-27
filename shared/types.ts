@@ -969,6 +969,7 @@ export interface AttentionTriageSnapshot {
 
 export interface TranscriptMessageView {
   seq: number;
+  messageUid?: string;
   sessionId: string;
   provider: TranscriptProvider;
   sourceSessionId: string;
@@ -979,6 +980,10 @@ export interface TranscriptMessageView {
 
 export interface TranscriptSearchHit {
   seq: number;
+  /** Stable within the source session. A cache sequence can change during rebuild. */
+  messageUid?: string;
+  /** Inclusive end of the local context window in this cache. */
+  contextEndSeq?: number;
   sessionId: string;
   provider: TranscriptProvider;
   role: "user" | "assistant";
