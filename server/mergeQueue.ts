@@ -4,12 +4,14 @@ import { fileURLToPath } from "node:url";
 import type { IdeaBinding } from "./ideaCaller.ts";
 import type { ReviewBinding } from "./reviewRuntime.ts";
 import type { Inbox } from "./desktopTrial.ts";
-import { approvalEvidence } from "./mergeApproval.ts";
+import { approvalEvidence, type MainChat } from "./mergeApproval.ts";
 
 const helper=fileURLToPath(new URL("../plugin/skills/agent-manager/pr_merge.py",import.meta.url));
 interface MergeHost {
   current():boolean;
   lookup(idea:string):IdeaBinding|null;
+  // The verified current Main of the bound workstream. The server alone selects it.
+  main?():MainChat|null;
   inbox:Inbox;
   issue(reason:string):void;
 }
@@ -34,8 +36,21 @@ export async function mergeFrame(binding:ReviewBinding,host:MergeHost,op:string,
   const {pr,nonce,issued,head,text}=fields;
   if(!expected || typeof pr!=="number" || !Number.isSafeInteger(pr) || pr<1)return {};
   if(op==="approval" && typeof nonce==="string" && typeof issued==="number"){
-    const proof=approvalEvidence(owner.threadId,pr,nonce,issued);
-    return proof && current()?proof:{};
+    // An unusable Main never blocks the Idea chat, and it cannot answer a challenge older than its binding.
+    const main=()=>{
+      try{
+        const m=host.main?.();
+        return m && m.workstream===binding.workstream && m.since<issued?m:null;
+      }catch{return null;}
+    };
+    const lead=main();
+    const own=approvalEvidence(owner.threadId,pr,nonce,issued);
+    const said=lead && approvalEvidence(lead.threadId,pr,nonce,issued);
+    if(!current())return {};
+    const after=main();
+    const same=lead && after && after.agent===lead.agent && after.threadId===lead.threadId && after.since===lead.since;
+    const answers=[own,same?said:null];
+    return answers.find(a=>a?.decision==="denied")??answers.find(a=>a)??{};
   }
   if(op==="notice" && typeof head==="string" && /^[0-9a-f]{40}$/.test(head) &&
      typeof text==="string" && text.length<=1000){

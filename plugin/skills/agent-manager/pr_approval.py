@@ -61,5 +61,7 @@ def approval_question(number, nonce, reasons):
     code = f"#{number} {nonce}"
     return (f"PR #{number} waits for the user's merge approval because {why}. Tell the user in one or two plain "
             "sentences what they would notice or could lose, without implementation details, and what you recommend. "
-            f"Then ask for exactly one line in this Idea chat: ‘approve {code}’ or ‘decline {code}’. "
+            f"Then ask for exactly one line, in this Idea chat or in the current Main chat: ‘approve {code}’ or "
+            f"‘decline {code}’. A decline in either chat wins. After a server restart or a change of Main, "
+            "only this Idea chat counts for this code. "
             "An agent cannot approve for the user.")

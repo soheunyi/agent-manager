@@ -1,6 +1,7 @@
 import { localFileIdentity } from "./localFileIdentity.ts";
 import { mergeQueue, needsMain } from "./mergeQueue.ts";
 import { agyId } from "./agyIdea.ts";
+import { watchMain } from "./mergeApproval.ts";
 // The operator must prepare the existing store and registry while stopped.
 import { freshCodexQuota, resumeSecondary } from "./codexWorkerAccounts/fresh.ts";
 import { claudeHost } from "./claudeIdea.ts";
@@ -129,7 +130,7 @@ export function localTrial(reservation: ReturnType<typeof reserveModeAwareServic
   review = writer && localReviewService(writer,{...io,runtime,service,main});
   const merge=writer && mergeQueue(writer,{
     current:()=>service.admit(ws) && io.context().registry.getWorkstream(ws)?.name===PR_REVIEW_WORKSTREAM,
-    lookup:idea=>service.owners.byIdea(idea),inbox:desktopInbox(io.context),issue:io.issue,
+    lookup:idea=>service.owners.byIdea(idea),main:watchMain(db,ws,main),inbox:desktopInbox(io.context),issue:io.issue,
   });
   const next = new Map<string,number>();
   async function reconcile(reason:"poll"|"worker") {

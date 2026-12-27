@@ -86,7 +86,25 @@ Use the same helper in the owning Idea with a unique key, numeric `pr`, full 40-
 
 The active Agent Manager review writer processes same-repository ready PRs against main with a recorded agent opener, an enrolled originating Idea and a routed clean independent review. A draft stays out of the queue. For a review without merge, keep it in draft and use the existing explicit review procedure. Manual and root-origin exceptions remain outside this queue. Do not run a competing merge agent. The server never deploys the result automatically.
 
-A clean PR merges without a question. The server asks only when a PR can change or delete stored data, changes the review or approval rules, or has code that GitHub does not show in full (`plugin/skills/agent-manager/pr_approval.py`). It then sends the owning Idea a `pr-merge` message with the PR, full head, reason and random code. Reply in that chat with the exact line `approve #NUMBER CODE` to approve or `decline #NUMBER CODE` to decline. The older Korean words `승인` and `거절` are still accepted. A user message from the enrolled Codex, Claude or Antigravity Desktop conversation is required. A forwarded message, tool output, server receipt or Main approval cannot substitute. The local app and native records are trusted. A new chat generation or observed head change requires a fresh decision. Rechecks of the same protected head reuse its decision.
+A clean PR merges without a question. The server asks only when a PR can change or delete stored data, changes the review or approval rules, or has code that GitHub does not show in full (`plugin/skills/agent-manager/pr_approval.py`). It then sends the owning Idea a `pr-merge` message with the PR, full head, reason and random code. Reply in that chat, or in the current Main chat of the same workstream, with exactly one line.
+
+To approve:
+
+```text
+approve #NUMBER CODE
+```
+
+To decline:
+
+```text
+decline #NUMBER CODE
+```
+
+The older Korean words `승인` and `거절` are still accepted. A user message typed in one of these two Codex, Claude or Antigravity Desktop conversations is required. A forwarded message, tool output, server receipt or an approval written by an agent cannot substitute. Agent Manager does not type an answer line into a Codex chat, because Codex would log it as the user's own text. The local app and native records are trusted. A new chat generation or observed head change requires a fresh decision. Rechecks of the same protected head reuse its decision.
+
+- **Conflicting answers:** within one chat, the last answer counts. Between the two chats, a decline wins in either order. The server reads both chats again just before it sends the merge, so a decline typed during the integration check still stops it. A recorded decline is final for that head.
+- **Which Main counts:** the server takes the current Main from its registry and checks it before and after it reads the answer. A missing or unverified Main never blocks an answer in the Idea chat.
+- **Earlier codes:** the registry does not store when a chat became Main. The running server therefore watches for changes in memory. Main can answer only a code issued after the server started and after the current Main binding began. Any other code works only in the Idea chat. A decline typed in Main but not yet read is also lost at that point, so repeat it in the Idea chat.
 
 The private runner serializes integrations outside the review ledger lock. It fetches the GitHub test merge, matches both parents and runs typecheck, build, Vitest, standalone Python suites and an authenticated startup check with a temporary home. The runner requires macOS, sandbox-exec, a matching dependency installation and read access to the repository over SSH. Main remains idle. Failed checks go back to the Idea. When a dependency update needs separate integration, keep the PR on hold until the runner has the corresponding approved dependencies.
 

@@ -9,7 +9,7 @@ Use only commands in this skill and the guide for your role (§5). Keep the toke
 
 Before routing work, check the latest context header for server dispatch and enrollment. If uncertain, read whoami in idea.md. Linking a primary Codex Desktop, Claude Desktop Code or Antigravity Desktop chat to an Idea automatically enables worker requests once verified in its active local workstream. No separate enrollment is needed. If there is no eligible owner, tell the user and leave the work unassigned.
 
-On an active Agent Manager server workstream, the server handles eligible ready PRs. Keep review-only changes in draft. Protected approvals belong in the originating Idea chat. See the review section of `idea.md`. Leave Main asleep for ordinary merges.
+On an active Agent Manager server workstream, the server handles eligible ready PRs. Keep review-only changes in draft. Only the user can answer a protected approval, in the originating Idea chat or in the current Main chat. See the review section of `idea.md`. Leave Main asleep for ordinary merges.
 
 When the user mentions leaving with work in progress or closing the laptop, use the companion `relay` skill for a read-only preview. Transfer only the task they ask to continue. A status question, travel mention or disconnect alone authorizes no move.
 
