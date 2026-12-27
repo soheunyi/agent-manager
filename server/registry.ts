@@ -17,6 +17,7 @@ import {
 import { IdeaLinkStore, deleteIdeaLinksForIdea, deleteWorkstreamIdeaLinks, migrateIdeaLinkTables } from "./ideaLinks.ts";
 import { PeerMailboxStore, deleteWorkstreamPeerMailbox, migratePeerMailboxTables } from "./peerMailbox.ts";
 import { NotificationStore, migrateNotificationTables } from "./notificationStore.ts";
+import { IdeaCanvasStore, deleteWorkstreamCanvas, migrateIdeaCanvasTable } from "./ideaCanvasStore.ts";
 import { TodoStore, deleteIdeaTodos, deleteWorkstreamTodos, migrateTodoTables } from "./todoStore.ts";
 import {
   TranscriptStore,
@@ -210,6 +211,7 @@ export class Registry {
   readonly ideaLinks: IdeaLinkStore;
   readonly peerMailbox: PeerMailboxStore;
   readonly todos: TodoStore;
+  readonly ideaCanvas: IdeaCanvasStore;
   readonly transcripts: TranscriptStore;
   readonly phoneCredentials: PhoneCredentialStore;
   readonly experimentLogs: ExperimentLogStore;
@@ -360,6 +362,8 @@ export class Registry {
     this.peerMailbox = new PeerMailboxStore(this.db);
     migrateTodoTables(this.db);
     this.todos = new TodoStore(this.db);
+    migrateIdeaCanvasTable(this.db);
+    this.ideaCanvas = new IdeaCanvasStore(this.db);
     // TranscriptStore stores durable human_read_cursors in registry.db and disposable search cache
     // in a separate mode-0600 transcripts.db next to registry.db.
     this.transcripts = new TranscriptStore(this.db, {
@@ -1508,6 +1512,7 @@ export class Registry {
       deleteWorkstreamIdeaLinks(this.db, id);
       deleteWorkstreamPeerMailbox(this.db, id);
       deleteWorkstreamTodos(this.db, id);
+      deleteWorkstreamCanvas(this.db, id);
       deleteWorkstreamExperimentLogs(this.db, id);
       this.db.prepare("delete from workstream_threads where workstream_id = ?").run(id);
       this.db.prepare("delete from workstreams where id = ?").run(id);

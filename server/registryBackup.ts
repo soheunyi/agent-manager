@@ -301,6 +301,11 @@ const REQUIRED_REGISTRY_TABLES: Readonly<Record<string, TableSchemaSpec>> = {
 
 // Durable, lazily created tables. The router adds status to legacy tables on first use.
 const OPTIONAL_DURABLE_TABLES: Readonly<Record<string, TableSchemaSpec>> = {
+  // Optional, so a registry last opened before the free-form map can still be backed up.
+  idea_canvas: {
+    columns: ["workstream_id", "revision", "canvas", "updated_at"],
+    primaryKey: ["workstream_id"],
+  },
   router_sends: {
     columns: [
       "draft_id", "target_agent_id", "target_title", "workstream_id", "workstream_name",
