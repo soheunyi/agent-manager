@@ -10,12 +10,14 @@ import { kindName } from "./model.ts";
 export const targetName = (t: EligibleDestination): string =>
   t.placeKind === "main" ? "Main" : t.ideaName ?? t.agent.title;
 
-export function MessageBox({ targets, selectedIdeaId, chatId = null, draft, onDraft, onSent }: {
+export function MessageBox({ targets, selectedIdeaId, chatId = null, only = null, draft, onDraft, onSent }: {
   targets: EligibleDestination[];
   /** An Idea, or null when Main or nothing is selected. */
   selectedIdeaId: string | null;
   /** The chat shown above the box, when an Idea has more than one. */
   chatId?: string | null;
+  /** The one chat this box writes to, where no other can be chosen. */
+  only?: EligibleDestination | null;
   draft: string;
   onDraft: (text: string) => void;
   onSent: () => void;
@@ -41,7 +43,7 @@ export function MessageBox({ targets, selectedIdeaId, chatId = null, draft, onDr
 
   const inIdea = targets.filter((t) => t.ideaId !== null && t.ideaId === selectedIdeaId);
   const ofIdea = inIdea.find((t) => t.agent.id === chatId) ?? inIdea[0];
-  const target = targets.find((t) => t.agent.id === picked) ?? ofIdea ?? targets.find((t) => t.placeKind === "main") ?? null;
+  const target = only ?? targets.find((t) => t.agent.id === picked) ?? ofIdea ?? targets.find((t) => t.placeKind === "main") ?? null;
   const hint = !target
     ? targets.length > 0 ? "This workstream has no Main chat. Choose who gets the message." : "No chat here can get messages yet."
     : selectedIdeaId && !ofIdea && !picked ? `This Idea has no chat, so the message goes to ${targetName(target)}.` : null;
@@ -127,12 +129,12 @@ export function MessageBox({ targets, selectedIdeaId, chatId = null, draft, onDr
             className="ov-to"
             aria-haspopup="listbox"
             aria-expanded={open}
-            disabled={targets.length === 0}
+            disabled={targets.length === 0 || only !== null}
             onClick={() => setOpen(!open)}
           >
             <span className="ov-to-label">To:</span>
-            <span className="ov-to-name">{!target ? "Choose" : target === ofIdea ? "This Idea" : targetName(target)}</span>
-            <Icon name="swap" />
+            <span className="ov-to-name">{!target ? "Choose" : target === ofIdea && !only ? "This Idea" : targetName(target)}</span>
+            {!only && <Icon name="swap" />}
           </button>
           <button type="submit" className="ov-send" aria-label="Send" title="Send (⌘Enter)" disabled={!text || !target || busy}>
             <Icon name="send" />

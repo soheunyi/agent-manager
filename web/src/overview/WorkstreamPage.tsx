@@ -8,18 +8,19 @@ import { EdgeActivity } from "../EdgeActivity.tsx";
 import { ExperimentLogs } from "../ExperimentLogs.tsx";
 import { chatOf, confirmReject, IdeaInspector, IdeaMap, type IdeaMapProps, type OverviewCard } from "../IdeaMap.tsx";
 import { Timeline } from "../Timeline.tsx";
-import { useStored } from "../useStored.ts";
-import { Activity } from "./Activity.tsx";
+import type { LogKind } from "./activityLog.ts";
+import { Activity, ActivityFilter } from "./Activity.tsx";
 import { ChatPane } from "./ChatPane.tsx";
-import { columnOf, RAIL_WIDTH, TALK_ROOMY_MIN, type View } from "./columns.ts";
 import { GlyphMark, IconButton, MenuButton, ToolButton, ToolGroup, type MenuItem } from "./controls.tsx";
 import { Divider } from "./Divider.tsx";
 import { Findings, useFindings } from "./Findings.tsx";
 import { FrameView, Sheet, SideToggle, type Frame } from "./Frame.tsx";
 import { MessageBox } from "./MessageBox.tsx";
 import { activeRows, changesSince, chatState, ideaGlyph, ideaLine, kindName, latestFindings, needsOf, strayNeeds, type ActiveRow, type Need, type World } from "./model.ts";
+import { Proposal } from "./Proposal.tsx";
 import { NameForm, Sidebar, StreamList, type StreamRow } from "./Sidebar.tsx";
-import { NeedDock, type NeedActions } from "./SidePanel.tsx";
+import { NeedDock, type NeedActions } from "./NeedDock.tsx";
+import { useColumns } from "./useColumns.ts";
 import { useLook } from "./useLook.ts";
 import { useMessages } from "./useMessages.ts";
 
@@ -40,24 +41,22 @@ export interface PageProps {
   flash: Flash;
 }
 
-const isView = (v: unknown): v is View => v === "split" || v === "list" || v === "map";
-/** 0 stands for the first width. */
-const isWidth = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0;
-
 type Tab = "chat" | "findings" | "logs" | "details";
 interface Place {
   id: string;
   tab?: Tab;
 }
-type SheetName = "activity" | "logs" | "timeline" | "details";
+type SheetName = "logs" | "timeline" | "details";
 
 const RUNNING_SHOWN = 2;
 
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
-export function WorkstreamPage({ ws, snapshot, drafts, onDraft, renderOpen, ...page }: PageProps & {
+export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderOpen, ...page }: PageProps & {
   ws: WorkstreamView;
   snapshot: Snapshot;
+  /** The Idea to open first, when another page led here. */
+  startAt: string | null;
   /** Unsent text by place: a workstream's Main or an Idea. */
   drafts: Readonly<Record<string, string>>;
   onDraft: (place: string, text: string) => void;
@@ -66,19 +65,10 @@ export function WorkstreamPage({ ws, snapshot, drafts, onDraft, renderOpen, ...p
   const { frame, world, flash } = page;
   const { now, agents, places } = world;
   const look = useLook(ws.id);
-  const [stored, setView] = useStored<View>("am-overview-view", "split", isView);
-  const view: View = stored === "split" && !frame.split ? "list" : stored;
-  const widths = {
-    split: useStored<number>("am-overview-map-width", 0, isWidth),
-    list: useStored<number>("am-overview-list-width", 0, isWidth),
-    map: useStored<number>("am-overview-talk-width", 0, isWidth),
-  };
-  const [wish, setWish] = widths[view];
-  // On a narrow page one column takes it all, and there is nothing to size.
-  const column = frame.narrow || (view === "map" && !frame.split) ? null : columnOf(view, frame.width, wish || null);
-  const talkWidth = !column ? frame.width : view === "map" ? column.width : frame.width - RAIL_WIDTH - column.width;
-  const tight = !frame.narrow && talkWidth < TALK_ROOMY_MIN;
-  const [place, setPlace] = useState<Place | null>(null);
+  const { view, setView, column, tight, setWidth } = useColumns(frame);
+  const [place, setPlace] = useState<Place | null>(startAt ? { id: startAt } : null);
+  const [activity, setActivity] = useState(false);
+  const [filter, setFilter] = useState<LogKind | null>(null);
   const [sheet, setSheet] = useState<SheetName | null>(null);
   const [exchange, setExchange] = useState<{ edge: string | null } | null>(null);
   const [renaming, setRenaming] = useState(false);
@@ -112,8 +102,15 @@ export function WorkstreamPage({ ws, snapshot, drafts, onDraft, renderOpen, ...p
   const go = (id: string | null, tab?: Tab) => {
     setPlace(id === null || id === ws.id ? null : { id, tab });
     setSheet(null);
+    setActivity(false);
     frame.closeDrawer();
     // Without room for both, choosing a place on the map means going there.
+    if (view === "map" && !frame.split) setView("list");
+  };
+  const showActivity = () => {
+    setPlace(null);
+    setActivity(true);
+    frame.closeDrawer();
     if (view === "map" && !frame.split) setView("list");
   };
   const open = (id: string) => {
@@ -215,15 +212,12 @@ export function WorkstreamPage({ ws, snapshot, drafts, onDraft, renderOpen, ...p
       ideaMark={(i: IdeaView) => cards.get(i.id)?.glyph ?? null}
       selectedIdeaId={idea?.id ?? null}
       pages={[
-        { label: "Main", current: idea === null && (view !== "map" || frame.split), onSelect: () => go(null) },
+        { label: "Main", current: idea === null && !activity && (view !== "map" || frame.split), onSelect: () => go(null) },
         ...(frame.narrow ? [{ label: "Idea map", current: view === "map", onSelect: () => {
           setView("map");
           frame.closeDrawer();
         } }] : []),
-        { label: "Activity", current: false, onSelect: () => {
-          setSheet("activity");
-          frame.closeDrawer();
-        } },
+        { label: "Activity", current: activity && (view !== "map" || frame.split), onSelect: showActivity },
       ]}
       streams={page.streams}
       onHub={false}
@@ -234,6 +228,8 @@ export function WorkstreamPage({ ws, snapshot, drafts, onDraft, renderOpen, ...p
     />
   );
 
+  /** A proposed Idea has no chat yet, so its reasons stand where the conversation will be. */
+  const proposed = idea?.pending === "new" && !chat && !place?.tab;
   const here = idea?.id ?? ws.id;
   const conversation = chat && (
     <ChatPane
@@ -254,8 +250,8 @@ export function WorkstreamPage({ ws, snapshot, drafts, onDraft, renderOpen, ...p
   const ofIdea = (n: Need) => (n.kind === "held" ? [n.held.fromIdeaId, n.held.toIdeaId].includes(here) : n.idea?.id === here);
   const foot = (
     <div className="ov-foot">
-      <NeedDock key={here} needs={idea ? needs.filter(ofIdea) : needs} notices={idea ? [] : page.notices} now={now} act={act} inIdea={idea !== null} room={frame.narrow ? 1 : 3} />
-      <Running rows={idea ? running.filter((r) => r.idea?.id === idea.id) : running} onIdea={idea ? null : go} onAll={() => setSheet("activity")} />
+      <NeedDock key={here} needs={idea ? needs.filter(ofIdea) : needs} notices={idea ? [] : page.notices} act={act} inIdea={idea !== null} room={frame.narrow ? 1 : 3} />
+      <Running rows={idea ? running.filter((r) => r.idea?.id === idea.id) : running} onIdea={idea ? null : go} onAll={showActivity} />
       <MessageBox
         targets={targets}
         selectedIdeaId={idea?.id ?? null}
@@ -275,7 +271,7 @@ export function WorkstreamPage({ ws, snapshot, drafts, onDraft, renderOpen, ...p
       [
         ...(chat ? [{ label: openLabel!, onSelect: () => open(chat.id) }] : []),
         ...(idea ? [] : [{ label: main ? "Change the Main chat" : "Choose the Main chat", onSelect: () => setSheet("details") }]),
-        ...(frame.narrow || idea ? [{ label: "Activity", onSelect: () => setSheet("activity") }] : []),
+        ...(frame.narrow || idea ? [{ label: "Activity", onSelect: showActivity }] : []),
       ],
       [
         { label: "Experiment logs", onSelect: () => setSheet("logs") },
@@ -291,10 +287,12 @@ export function WorkstreamPage({ ws, snapshot, drafts, onDraft, renderOpen, ...p
       {page.banner}
       <header className="ov-bar">
         {frame.narrow && <SideToggle frame={frame} />}
-        {idea ? (
+        {idea || activity ? (
           <>
             <ToolGroup><ToolButton icon="back" onClick={() => go(null)}>Main</ToolButton></ToolGroup>
-            <div className="ov-bar-title"><span>{ideas.find((i) => i.id === idea.parentId)?.name}</span></div>
+            {idea
+              ? <div className="ov-bar-title"><span>{ideas.find((i) => i.id === idea.parentId)?.name}</span></div>
+              : <div className="ov-bar-title is-line"><h1>Activity</h1></div>}
           </>
         ) : (
           <div className="ov-bar-title is-line">
@@ -303,14 +301,22 @@ export function WorkstreamPage({ ws, snapshot, drafts, onDraft, renderOpen, ...p
           </div>
         )}
         {showMap}
-        <ToolGroup>
+        {activity && <ActivityFilter value={filter} onChange={setFilter} />}
+        {!activity && <ToolGroup>
           {!frame.narrow && (idea
             ? chat && view !== "map" && <ToolButton onClick={() => open(chat.id)}>{openLabel}</ToolButton>
-            : <ToolButton onClick={() => setSheet("activity")}>Activity</ToolButton>)}
+            : <ToolButton onClick={showActivity}>Activity</ToolButton>)}
           {menu}
-        </ToolGroup>
+        </ToolGroup>}
       </header>
-      {idea ? (
+      {activity ? (
+        <Activity ws={ws} ideas={ideas} rootFinding={snapshot.rootFindings?.[ws.id] ?? null} needs={needs} rows={rows} filter={filter} lookedAt={look.since}
+          lost={(snapshot.followedUnavailable ?? []).filter((a) => ws.threadIds.includes(a.id))} targets={targets}
+          nameOf={nameOf} now={now} onOpen={open} onSelectIdea={go}
+          onRemove={(a) => void attempt(removeWorkstreamThread(ws.id, a.id), `Removed: ${a.title || "Untitled chat"}`)} />
+      ) : idea && proposed ? (
+        <Proposal key={idea.id} idea={idea} by={idea.proposedBy ? nameOf(idea.proposedBy) : null} now={now} onEdit={() => go(idea.id, "details")} />
+      ) : idea ? (
         <IdeaPlace key={idea.id} idea={idea} ws={ws} ideas={ideas} chat={chat} state={chat ? chatState(chat, world) : null} request={place}
           nameOf={nameOf} now={now} flash={flash} conversation={conversation} details={<IdeaInspector {...mapProps} nodeId={idea.id} />} />
       ) : conversation ?? (
@@ -324,37 +330,21 @@ export function WorkstreamPage({ ws, snapshot, drafts, onDraft, renderOpen, ...p
           </div>
         </div>
       )}
-      {foot}
+      {!activity && foot}
     </main>
   );
 
   return (
     <FrameView
-      // The map is a column here, never something to fold away; on a phone the list lives in the drawer.
-      frame={frame.narrow ? frame : { ...frame, sideOpen: true }}
+      frame={frame}
       rail={page.rail}
       side={frame.narrow ? list : map || list}
-      panel={null}
-      onClosePanel={() => {}}
     >
       {frame.narrow && map}
       {column && (
-        <Divider
-          key={view}
-          label={view === "map" ? "Width of the conversation" : view === "split" ? "Width of the map" : "Width of the list"}
-          column={column}
-          side={view === "map" ? "right" : "left"}
-          onWidth={(width) => setWish(width ?? 0)}
-        />
+        <Divider key={view} view={view} column={column} onWidth={setWidth} />
       )}
       {talk}
-      {sheet === "activity" && (
-        <Sheet title="Activity" onClose={() => setSheet(null)}>
-          <Activity ws={ws} rows={rows} lost={(snapshot.followedUnavailable ?? []).filter((a) => ws.threadIds.includes(a.id))} targets={targets}
-            nameOf={nameOf} now={now} onOpen={open} onSelectIdea={go}
-            onRemove={(a) => void attempt(removeWorkstreamThread(ws.id, a.id), `Removed: ${a.title || "Untitled chat"}`)} />
-        </Sheet>
-      )}
       {sheet === "details" && (
         <Sheet title="Main and findings of this workstream" onClose={() => setSheet(null)}>
           <div className="ov-inspector"><IdeaInspector {...mapProps} nodeId={ws.id} /></div>

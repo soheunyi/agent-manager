@@ -122,3 +122,22 @@ export function MenuButton({ icon, label, groups }: { icon: IconName; label: str
     </div>
   );
 }
+
+/** A small menu that shows its current choice, for one filter with a few options. */
+export function PickMenu<T extends string | number | null>({ label, value, options, onPick }: {
+  label: string;
+  value: T;
+  options: readonly { id: T; label: string }[];
+  onPick: (id: T) => void;
+}) {
+  const at = Math.max(0, options.findIndex((o) => o.id === value));
+  return (
+    <label className="ov-pick">
+      <span>{options[at]?.label}</span>
+      <Icon name="swap" />
+      <select aria-label={label} value={at} onChange={(e) => onPick(options[Number(e.target.value)]!.id)}>
+        {options.map((o, i) => <option key={String(o.id)} value={i}>{o.label}</option>)}
+      </select>
+    </label>
+  );
+}

@@ -3,7 +3,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { placeIndex } from "../shared/places.ts";
-import type { MessageView } from "../shared/types.ts";
+import type { MessageView, ProviderUsage } from "../shared/types.ts";
 import { buildOverviewDataset } from "../web/src/fixtures/overviewFixtures.ts";
 import { validateFixtureDataset } from "../web/src/fixtureMode.ts";
 import { loadFixtureDataset } from "../web/src/fixtures/m1aFixtures.ts";
@@ -13,6 +13,9 @@ import {
   activeRows, changesSince, clock, duration, ideaGlyph, ideaLine, ideaRows, latestFindings, mergeMessages, needsOf, since, strayNeeds, type World,
 } from "../web/src/overview/model.ts";
 import { OverviewShell } from "../web/src/overview/OverviewShell.tsx";
+import { decisionRows, logDays, lookRow, type LogRow } from "../web/src/overview/activityLog.ts";
+import { marked } from "../web/src/overview/SearchPage.tsx";
+import { joinBars, sessionGroups, ticksOf, timelineGroups, usageOf } from "../web/src/overview/sessions.ts";
 import { columnOf } from "../web/src/overview/columns.ts";
 import { mergeConversation, withEarlier, withLatest } from "../web/src/overview/conversation.ts";
 import { parseBlocks, parseInline } from "../web/src/overview/prose.ts";
@@ -342,4 +345,69 @@ describe("palette", () => {
     ];
     expect(low).toEqual([]);
   });
+});
+
+describe("the record of a workstream", () => {
+  const w = world();
+  const ws = birds(w);
+
+  it("lists what was sent, found and proposed by day, newest first, with the last look in its place", () => {
+    const found: LogRow = { key: "f", kind: "finding", who: "8-bit quantisation", text: "Finding: smaller", at: NOW - 20 * HOUR, ideaId: "i-quant", state: null };
+    const rows = [found, ...decisionRows(needsOf(ws, w), (id) => (id === ws.mainId ? "Main" : id)), ...lookRow(NOW - 15 * HOUR)];
+    const days = logDays(rows, null, NOW);
+    expect(days.map((d) => d.label)).toEqual(["Today", "Yesterday"]);
+    expect(days[0]!.rows[0]!.text).toBe("Stopped for permission: Export calibration set for distillation");
+    expect(days[1]!.rows.map((r) => r.kind)).toEqual(["look", "finding"]);
+    expect(logDays(rows, "finding", NOW).flatMap((d) => d.rows)).toEqual([found]);
+  });
+});
+
+describe("all sessions", () => {
+  it("lists workers and chats by workstream, those that wait first", () => {
+    const { snapshot } = buildOverviewDataset(NOW);
+    const groups = sessionGroups(snapshot, world());
+    expect(groups.map((g) => g.ws?.id)).toEqual(["ws-birds", "ws-floods"]);
+    expect(groups[0]!.rows.map((r) => r.state)).toEqual(["need", "work", "work", "seen", "seen", "quiet"]);
+    expect(groups[0]!.rows[0]).toMatchObject({ title: "Export calibration set for distillation", active: "Waiting 6 min", host: "studio-mac", older: false });
+  });
+
+  it("says when a subscription runs out at this pace", () => {
+    const usage = (usedPercent: number, more: Partial<ProviderUsage> = {}): ProviderUsage => ({
+      provider: "claude", plan: null, updatedAt: NOW - MIN, stale: false, headroom: 100 - usedPercent, note: null,
+      windows: [{ name: "five_hour", usedPercent, resetsAt: NOW + 2 * HOUR, windowMinutes: 300 }], ...more,
+    });
+    // 75% used in 3 hours: the last quarter goes in one more.
+    expect(usageOf(usage(75), NOW)).toMatchObject({ line: "At this pace the 5 hours run out at 15:00.", bars: [{ name: "5 hours", used: 75, passed: 60, resets: "resets 16:00" }] });
+    expect(usageOf(usage(30), NOW).line).toBe("Inside its limits at this pace.");
+    expect(usageOf(usage(30, { stale: true, updatedAt: NOW - 3 * HOUR }), NOW).line).toBe("Read 3 h ago, so this can be out of date.");
+    expect(usageOf(usage(0, { windows: [] }), NOW).line).toBe("No usage has been reported.");
+  });
+});
+
+describe("timeline", () => {
+  it("joins the agents of one Idea into one bar, where waiting for the user wins", () => {
+    expect(joinBars([
+      [{ status: "working", from: 0, to: 10 }, { status: "idle", from: 10, to: 20 }],
+      [{ status: "working", from: 5, to: 12 }, { status: "blocked", from: 12, to: 15 }],
+    ])).toEqual([{ status: "working", from: 0, to: 12 }, { status: "blocked", from: 12, to: 15 }]);
+  });
+
+  it("has a row for Main and each Idea with something to show, and counts only working time", () => {
+    const { timeline } = buildOverviewDataset(NOW);
+    const data = { ...timeline, since: NOW - 6 * HOUR + MIN, until: NOW };
+    const [first] = timelineGroups(data, world(), {}, "ws-birds");
+    expect(first!.tracks.map((t) => t.key)).toEqual(["ws-birds", "i-gating", "i-denoiser", "i-priors", "i-student"]);
+    expect(first!.tracks[4]).toMatchObject({ worked: 24 * MIN, kinds: "Codex" });
+    expect(first!.tracks[3]!.findings).toHaveLength(1);
+  });
+
+  it("puts the axis on whole hours", () => {
+    expect(ticksOf(NOW - 2.5 * HOUR, NOW, 6).map((t) => t.label)).toEqual(["12:00", "13:00"]);
+  });
+});
+
+it("marks the searched words, the whole phrase as one", () => {
+  const html = renderToStaticMarkup(createElement("p", null, ...marked("The noise  samples (a+b) have noise", "noise samples")));
+  expect(html).toBe("<p>The <mark>noise  samples</mark> (a+b) have <mark>noise</mark></p>");
+  expect(marked("a+b", "(")).toEqual(["a+b"]);
 });

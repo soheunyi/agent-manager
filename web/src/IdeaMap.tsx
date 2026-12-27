@@ -101,6 +101,8 @@ export interface OverviewMap {
   lead?: ReactNode;
   /** The map fills a column beside a conversation. Until it is expanded it shows names only, and nothing can be moved. */
   column?: { title: ReactNode; tools: ReactNode };
+  /** Adds an Idea where the map itself cannot, as on the hub. */
+  onAdd?: () => void;
 }
 
 export interface IdeaMapProps {
@@ -1289,7 +1291,7 @@ export function IdeaMap(props: IdeaMapProps) {
             </ToolGroup>
           )}
           <ToolGroup>
-            <IconButton icon="plus" label={props.hubInspector ? "Edit Main or add an Idea" : "New Idea"} onClick={() => (props.hubInspector ? setOpen(ws.id) : setAdding(true))} />
+            <IconButton icon="plus" label={props.hubInspector ? "Edit Main or add an Idea" : "New Idea"} onClick={() => (overview.onAdd ? overview.onAdd() : props.hubInspector ? setOpen(ws.id) : setAdding(true))} />
             {column?.tools}
             <IconButton icon={expanded ? "shrink" : "expand"} label={expanded ? "Close full view" : "Full view"} onClick={() => showExpanded(!expanded)} />
           </ToolGroup>

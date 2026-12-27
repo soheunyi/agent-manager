@@ -49,7 +49,7 @@ function rowsOf(node: TreeNode, depth: number, segsOf: (a: AgentView) => Segment
   return [...own, ...node.children.flatMap((c) => rowsOf(c, depth + 1, segsOf))];
 }
 
-function useTimeline(hours: number): { data: TimelineResponse | null; error: string | null } {
+export function useTimeline(hours: number): { data: TimelineResponse | null; error: string | null } {
   const [data, setData] = useState<TimelineResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {

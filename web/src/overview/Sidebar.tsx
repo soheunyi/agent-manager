@@ -16,14 +16,18 @@ const SECTIONS: { id: Section; icon: IconName; label: string }[] = [
   { id: "phone", icon: "phone", label: "Phone access" },
 ];
 
-/** `alert` explains why All sessions is marked: the providers' limits and sign-ins are shown there. */
-export function Rail({ section, onSection, alert }: { section: Section; onSection: (s: Section) => void; alert: string | null }) {
+/**
+ * `alert` explains why All sessions is marked: the providers' limits and sign-ins are shown there.
+ * `waiting` counts what needs the user in all workstreams, for the pages that do not show it themselves.
+ */
+export function Rail({ section, onSection, alert, waiting }: { section: Section; onSection: (s: Section) => void; alert: string | null; waiting: number }) {
   return (
     <nav className="ov-rail" aria-label="Global">
       <span className="ov-brand" title="Agent Manager"><Icon name="brand" /></span>
       {SECTIONS.map(({ id, icon, label }) => {
-        const marked = id === "sessions" && alert !== null;
-        const name = marked ? `${label}. ${alert}` : label;
+        const why = id === "sessions" ? alert : id === "workstreams" && section !== id && waiting > 0 ? `${waiting} waiting for you.` : null;
+        const marked = why !== null;
+        const name = marked ? `${label}. ${why}` : label;
         return (
           <button key={id} type="button" className={`ov-rail-btn is-${id}`} aria-label={name} title={name}
             aria-current={section === id ? "page" : undefined} onClick={() => onSection(id)}>

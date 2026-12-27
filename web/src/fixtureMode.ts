@@ -2302,6 +2302,7 @@ export class FixtureStore {
         if (ideaIds && !(agent?.id && ideaIds.has(agent.id))) continue;
         hits.push({
           seq: m.seq,
+          ...(m.messageUid ? { messageUid: m.messageUid } : {}),
           sessionId: m.sessionId,
           provider: m.provider,
           role: m.role,

@@ -10,7 +10,10 @@ import { useStored } from "../useStored.ts";
 import { FrameView, SideToggle, useFrame } from "./Frame.tsx";
 import { HubPage } from "./HubPage.tsx";
 import { activeRows, lastActive, needsOf, since, type World } from "./model.ts";
+import { SearchPage } from "./SearchPage.tsx";
+import { SessionsPage } from "./SessionsPage.tsx";
 import { NameForm, Rail, type Section, type StreamRow } from "./Sidebar.tsx";
+import { TimelinePage } from "./TimelinePage.tsx";
 import { WorkstreamPage, type Flash } from "./WorkstreamPage.tsx";
 
 const NONE: never[] = [];
@@ -24,7 +27,7 @@ function providerAlert(snapshot: Snapshot | null): string | null {
   return null;
 }
 
-export function OverviewShell({ snapshot, places, now, lost, section, onSection, onPrevious, flash, renderOpen, children }: {
+export function OverviewShell({ snapshot, places, now, lost, section, onSection, onPrevious, flash, renderOpen, streamEpoch = 0, notices = null, children }: {
   /** Null until the first snapshot arrives. */
   snapshot: Snapshot | null;
   places: PlaceIndex;
@@ -36,12 +39,18 @@ export function OverviewShell({ snapshot, places, now, lost, section, onSection,
   onPrevious: () => void;
   flash: Flash;
   renderOpen: (agent: AgentView) => ReactNode;
-  /** The section to show when it is not Workstreams. */
+  /** Goes up when the live connection starts again. */
+  streamEpoch?: number;
+  /** The delivery log, when a notice led to All sessions. */
+  notices?: ReactNode;
+  /** Phone access, the one section that keeps its earlier page. */
   children: ReactNode;
 }) {
   const frame = useFrame();
   const [currentId, setCurrentId] = useStored("am-workstream", "", isString);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
+  /** Where to open a workstream when another page led there. A new number opens it again. */
+  const [entry, setEntry] = useState<{ ideaId: string | null; turn: number }>({ ideaId: null, turn: 0 });
   const [created, setCreated] = useState<{ id: string; name: string } | null>(null);
 
   const world: World = useMemo(() => ({
@@ -73,6 +82,7 @@ export function OverviewShell({ snapshot, places, now, lost, section, onSection,
 
   const go = (id: string) => {
     setCurrentId(id);
+    setEntry((prev) => ({ ideaId: null, turn: prev.turn }));
     frame.closeDrawer();
   };
   const revision = snapshot?.hubCatalogRevision;
@@ -90,6 +100,7 @@ export function OverviewShell({ snapshot, places, now, lost, section, onSection,
     <Rail
       section={section}
       alert={providerAlert(snapshot)}
+      waiting={streams.reduce((n, w) => n + (hub ? snapshot?.peerEdgeCounts?.[w.id]?.held ?? 0 : rowOf(w.id, w.name).glyph === "need" ? rowOf(w.id, w.name).count : 0), 0)}
       onSection={(s) => {
         onSection(s);
         frame.closeDrawer();
@@ -98,7 +109,7 @@ export function OverviewShell({ snapshot, places, now, lost, section, onSection,
   );
   const banner = lost ? <p className="ov-banner" role="status">Reconnecting. What you see can be out of date.</p> : null;
   const plain = (content: ReactNode) => (
-    <FrameView frame={frame} rail={rail} side={null} panel={null} onClosePanel={() => {}}>
+    <FrameView frame={frame} rail={rail} side={null}>
       <main className="ov-main is-plain">
         {banner}
         {frame.narrow && <header className="ov-bar"><SideToggle frame={frame} /></header>}
@@ -108,6 +119,18 @@ export function OverviewShell({ snapshot, places, now, lost, section, onSection,
   );
 
   if (!snapshot) return plain(<p className="ov-quiet ov-loading">{lost ? "Waiting for the server." : "Connecting…"}</p>);
+  const onDraft = (place: string, text: string) => setDrafts((prev) => ({ ...prev, [place]: text }));
+  const common = {
+    frame, rail, banner, snapshot, world, flash,
+    onPlace: (wsId: string, ideaId: string | null) => {
+      setCurrentId(wsId);
+      setEntry((prev) => ({ ideaId, turn: prev.turn + 1 }));
+      onSection("workstreams");
+    },
+  };
+  if (section === "search") return <SearchPage {...common} streamEpoch={streamEpoch} drafts={drafts} onDraft={onDraft} />;
+  if (section === "sessions") return <SessionsPage {...common} notices={notices} onTimeline={() => onSection("timeline")} />;
+  if (section === "timeline") return <TimelinePage {...common} />;
   if (section !== "workstreams") return plain(<div className="ov-section">{children}</div>);
   const current = streams.find((w) => w.id === currentId) ?? streams[0];
   if (!current) {
@@ -129,12 +152,13 @@ export function OverviewShell({ snapshot, places, now, lost, section, onSection,
   const ws = hub ? undefined : world.workstreams.find((w) => w.id === current.id);
   return ws ? (
     <WorkstreamPage
-      key={ws.id}
+      key={`${ws.id}:${entry.turn}`}
+      startAt={entry.ideaId}
       {...page}
       ws={ws}
       snapshot={snapshot}
       drafts={drafts}
-      onDraft={(place, text) => setDrafts((prev) => ({ ...prev, [place]: text }))}
+      onDraft={onDraft}
       renderOpen={renderOpen}
     />
   ) : (
