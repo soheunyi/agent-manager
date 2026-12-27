@@ -113,7 +113,8 @@ export function NameForm({ label, initial = "", action, onSave, onClose }: {
   );
 }
 
-export function Sidebar({ name, note, menu, onRename, ideas, ideaMark, selectedIdeaId, pages, streams, onHub, onSelectIdea, onAddIdea, onStream, onCreate }: {
+export function Sidebar({ width, name, note, menu, onRename, ideas, ideaMark, selectedIdeaId, pages, streams, onHub, onSelectIdea, onAddIdea, onStream, onCreate }: {
+  width?: number;
   name: string;
   note: string | null;
   /** Actions on this workstream, under the list of the others. */
@@ -137,7 +138,7 @@ export function Sidebar({ name, note, menu, onRename, ideas, ideaMark, selectedI
   const [adding, setAdding] = useState(false);
   const rows = ideaRows((ideas ?? []).filter((i) => (i.status !== "done" && i.status !== "dropped") || i.pending || i.id === selectedIdeaId));
   return (
-    <aside className="ov-side" aria-label="Workstream">
+    <aside className="ov-side" style={{ width }} aria-label="Workstream">
       {renaming && onRename ? (
         <NameForm label="Workstream name" initial={name} action="Rename" onSave={onRename} onClose={() => setRenaming(false)} />
       ) : (

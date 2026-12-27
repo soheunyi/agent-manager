@@ -13,6 +13,8 @@ export const SPLIT_MIN = 1160;
 const isBool = (v: unknown): v is boolean => typeof v === "boolean";
 
 export interface Frame {
+  /** The width of the window. */
+  width: number;
   narrow: boolean;
   /** Wide enough for the map and the conversation side by side. */
   split: boolean;
@@ -39,6 +41,7 @@ export function useFrame(): Frame {
   const narrow = width <= NARROW_VIEWPORT_MAX;
   const panelFloats = width < PANEL_COLUMN_MIN;
   return {
+    width,
     narrow,
     split: width >= SPLIT_MIN,
     sideOpen: narrow ? drawer : side,

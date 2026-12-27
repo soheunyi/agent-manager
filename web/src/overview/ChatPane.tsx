@@ -50,6 +50,8 @@ export function ChatPane({ agent, chat, isMain, triage, logs, nameOf, news, sinc
   const mark = useRef<HTMLDivElement | null>(null);
   const placed = useRef(false);
   const atEnd = useRef(true);
+  /** The size the last scroll position was read at. A resize moves the text by itself, which is not the user leaving the end. */
+  const size = useRef("");
   /** The height before older messages were put on top, so the ones being read stay in place. */
   const before = useRef<number | null>(null);
   const [away, setAway] = useState(false);
@@ -60,6 +62,9 @@ export function ChatPane({ agent, chat, isMain, triage, logs, nameOf, news, sinc
   const settle = () => {
     const el = box.current;
     if (!el) return;
+    const next = `${el.clientWidth}x${el.clientHeight}`;
+    if (placed.current && atEnd.current && size.current !== next) el.scrollTop = el.scrollHeight;
+    size.current = next;
     atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_END;
     setAway(!atEnd.current);
     if (atEnd.current && document.visibilityState === "visible") transcript.markSeen();
@@ -81,6 +86,7 @@ export function ChatPane({ agent, chat, isMain, triage, logs, nameOf, news, sinc
       opened.add(visit);
       // A return visit starts where the last one ended. Everything else starts at the newest message.
       el.scrollTop = marked && first && mark.current ? mark.current.offsetTop - 12 : el.scrollHeight;
+      size.current = `${el.clientWidth}x${el.clientHeight}`;
     } else if (before.current !== null) {
       el.scrollTop += el.scrollHeight - before.current;
       before.current = null;
@@ -91,7 +97,7 @@ export function ChatPane({ agent, chat, isMain, triage, logs, nameOf, news, sinc
     const el = box.current;
     if (!el) return;
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => {
-      if (placed.current && atEnd.current) el.scrollTop = el.scrollHeight;
+      if (placed.current) latest.current();
     });
     observer?.observe(el);
     const onVisible = () => latest.current();

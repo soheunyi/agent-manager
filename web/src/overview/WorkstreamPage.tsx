@@ -11,7 +11,9 @@ import { Timeline } from "../Timeline.tsx";
 import { useStored } from "../useStored.ts";
 import { Activity } from "./Activity.tsx";
 import { ChatPane } from "./ChatPane.tsx";
+import { columnOf, RAIL_WIDTH, TALK_ROOMY_MIN, type View } from "./columns.ts";
 import { GlyphMark, IconButton, MenuButton, ToolButton, ToolGroup, type MenuItem } from "./controls.tsx";
+import { Divider } from "./Divider.tsx";
 import { Findings, useFindings } from "./Findings.tsx";
 import { FrameView, Sheet, SideToggle, type Frame } from "./Frame.tsx";
 import { MessageBox } from "./MessageBox.tsx";
@@ -38,9 +40,9 @@ export interface PageProps {
   flash: Flash;
 }
 
-/** "split" is the map beside the conversation. "list" gives the conversation the room, "map" the map. */
-type View = "split" | "list" | "map";
 const isView = (v: unknown): v is View => v === "split" || v === "list" || v === "map";
+/** 0 stands for the first width. */
+const isWidth = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0;
 
 type Tab = "chat" | "findings" | "logs" | "details";
 interface Place {
@@ -66,6 +68,16 @@ export function WorkstreamPage({ ws, snapshot, drafts, onDraft, renderOpen, ...p
   const look = useLook(ws.id);
   const [stored, setView] = useStored<View>("am-overview-view", "split", isView);
   const view: View = stored === "split" && !frame.split ? "list" : stored;
+  const widths = {
+    split: useStored<number>("am-overview-map-width", 0, isWidth),
+    list: useStored<number>("am-overview-list-width", 0, isWidth),
+    map: useStored<number>("am-overview-talk-width", 0, isWidth),
+  };
+  const [wish, setWish] = widths[view];
+  // On a narrow page one column takes it all, and there is nothing to size.
+  const column = frame.narrow || (view === "map" && !frame.split) ? null : columnOf(view, frame.width, wish || null);
+  const talkWidth = !column ? frame.width : view === "map" ? column.width : frame.width - RAIL_WIDTH - column.width;
+  const tight = !frame.narrow && talkWidth < TALK_ROOMY_MIN;
   const [place, setPlace] = useState<Place | null>(null);
   const [sheet, setSheet] = useState<SheetName | null>(null);
   const [exchange, setExchange] = useState<{ edge: string | null } | null>(null);
@@ -161,7 +173,7 @@ export function WorkstreamPage({ ws, snapshot, drafts, onDraft, renderOpen, ...p
   };
 
   const map = view !== "list" && (
-    <section className={`ov-map-pane is-${view}`} aria-label="Idea map">
+    <section className={`ov-map-pane is-${view}`} style={view === "split" ? { width: column?.width } : undefined} aria-label="Idea map">
       <IdeaMap
         {...mapProps}
         selectedNodeId={idea?.id ?? ws.id}
@@ -194,6 +206,7 @@ export function WorkstreamPage({ ws, snapshot, drafts, onDraft, renderOpen, ...p
   );
   const list = (
     <Sidebar
+      width={column?.width}
       name={ws.name}
       note={null}
       menu={streamMenu}
@@ -274,7 +287,7 @@ export function WorkstreamPage({ ws, snapshot, drafts, onDraft, renderOpen, ...p
     ]} />
   );
   const talk = (view !== "map" || frame.split) && (
-    <main className={`ov-talk ${view === "map" ? "is-aside" : ""}`}>
+    <main className={`ov-talk ${view === "map" && column ? "is-sized" : ""} ${tight ? "is-tight" : ""}`} style={view === "map" ? { width: column?.width } : undefined}>
       {page.banner}
       <header className="ov-bar">
         {frame.narrow && <SideToggle frame={frame} />}
@@ -325,6 +338,15 @@ export function WorkstreamPage({ ws, snapshot, drafts, onDraft, renderOpen, ...p
       onClosePanel={() => {}}
     >
       {frame.narrow && map}
+      {column && (
+        <Divider
+          key={view}
+          label={view === "map" ? "Width of the conversation" : view === "split" ? "Width of the map" : "Width of the list"}
+          column={column}
+          side={view === "map" ? "right" : "left"}
+          onWidth={(width) => setWish(width ?? 0)}
+        />
+      )}
       {talk}
       {sheet === "activity" && (
         <Sheet title="Activity" onClose={() => setSheet(null)}>

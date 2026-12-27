@@ -13,6 +13,7 @@ import {
   activeRows, changesSince, clock, duration, ideaGlyph, ideaLine, ideaRows, latestFindings, mergeMessages, needsOf, since, strayNeeds, type World,
 } from "../web/src/overview/model.ts";
 import { OverviewShell } from "../web/src/overview/OverviewShell.tsx";
+import { columnOf } from "../web/src/overview/columns.ts";
 import { mergeConversation, withEarlier, withLatest } from "../web/src/overview/conversation.ts";
 import { parseBlocks, parseInline } from "../web/src/overview/prose.ts";
 import { Prose } from "../web/src/overview/Prose.tsx";
@@ -185,6 +186,19 @@ const said = (seq: number, role: "user" | "assistant", body: string, at: number)
 });
 const sent = (id: number, text: string, at: number, more: Partial<MessageView> = {}): MessageView => ({
   id, fromAgentId: null, text, sentAt: at, via: "web", outcome: "submitted", error: null, readAt: at, ...more,
+});
+
+describe("column widths", () => {
+  it("starts at the designed widths", () => {
+    expect([columnOf("split", 1440, null).width, columnOf("list", 1440, null).width, columnOf("map", 1440, null).width]).toEqual([562, 264, 400]);
+  });
+
+  it("keeps both sides usable, and gives the wish back when there is room", () => {
+    expect(columnOf("split", 1440, 10).width).toBe(360);
+    expect(columnOf("split", 1160, 900).width).toBe(1160 - 56 - 400);
+    expect(columnOf("split", 1920, 900).width).toBe(900);
+    expect(columnOf("map", 1160, 2000).width).toBe(1160 - 56 - 440);
+  });
 });
 
 describe("conversation", () => {
