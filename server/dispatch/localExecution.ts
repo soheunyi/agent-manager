@@ -50,6 +50,12 @@ export function exclusions(db: ExecutionStore, live: DispatchSlot[], active: Att
   return excluded;
 }
 
+// A scheduler pass skips both capacity waits and failed attempts. Only the
+// latter are evidence for a stall alert. Scheduling reads the full set.
+export class DispatchSkips extends Set<string> {
+  readonly failures = new Set<string>();
+}
+
 export class LocalExecution extends LocalAdmission {
   private readonly bind?: (agent:string, attempt:string, generation:number)=>void;
   private readonly quota?: FreshQuota;
@@ -203,6 +209,8 @@ export class LocalExecution extends LocalAdmission {
         return false;
       }
       skipped.add(candidate);
+      if (skipped instanceof DispatchSkips && !(error instanceof DispatchError && error.code === "local_deferred"))
+        skipped.failures.add(candidate);
       failure ??= error;
       return true;
     });

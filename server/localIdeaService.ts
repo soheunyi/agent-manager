@@ -6,7 +6,7 @@ import type { WorkerEvent } from "./health.ts";
 import type { DispatchRuntime } from "./dispatch/runtime.ts";
 import type { ExceptionItem } from "./mainExceptions.ts";
 import { IdeaScheduler, initializeDispatchBindings, type PoolAuthority } from "./dispatch/ideaScheduler.ts";
-import { ExecutionStore } from "./executionStore.ts";
+import { ExecutionStore, LOCAL_PROTOCOL } from "./executionStore.ts";
 import { ideaOwners, syncLinkedIdeas, type LocalPolicy } from "./ideaOwnership.ts";
 import { ideaMapRequests } from "./ideaMapRequests.ts";
 import { IdeaRequests, type RequestHost } from "./ideaRequests.ts";
@@ -87,8 +87,6 @@ export function localIdeaService(io: Dependencies) {
     const notices: ExceptionItem[] = [];
     for (const a of store.openAttempts(ws)) {
       if (a.state === "unknown") notices.push({ kind: "uncertain-execution", id: a.attemptId });
-      if (a.state === "queued" && admit(ws) && !scheduler.local.queued(ws, a.attemptId))
-        notices.push({ kind: "worker-unavailable", id: a.attemptId });
     }
     for (const c of store.unknownDeliveries()) if (c.target.workstream === ws)
       notices.push({ kind: "uncertain-delivery", id: c.receiptId });
@@ -97,20 +95,81 @@ export function localIdeaService(io: Dependencies) {
     for (const item of notices) if (valid(ws)) await alert(ws,item);
   }
 
+  // A revoked or replaced pin cannot recover for this attempt. Separate
+  // that durable fact from a temporarily unverifiable desktop session.
+  // This check only classifies alerts. It never grants dispatch authority.
+  function originalPinPresent(ws: string, taskId: string) {
+    const task = store.getTask(taskId);
+    const body = task?.payload;
+    if (!task || !task.scope.startsWith("idea:") || !body || typeof body !== "object" ||
+        Array.isArray(body) || body.protocol !== LOCAL_PROTOCOL || typeof body.agent !== "string" ||
+        typeof body.generation !== "number") return false;
+    return !!registry.getDatabase().prepare(`SELECT 1 FROM idea_owner_pins
+      WHERE instance=? AND workstream=? AND idea=? AND agent=? AND generation=?`)
+      .get(profile.instance, ws, task.scope.slice(5), body.agent, body.generation);
+  }
+
+  // A drain can be shared by several pumps. Count its outcome only once,
+  // independently of slow result deliveries, and never schedule an extra launch.
+  const observed = new WeakSet<Promise<number>>();
+  const stalled = new Map<string, Map<string, number>>();
+  async function checkQueue(ws: string, drain: Promise<number>, rejected: boolean) {
+    if (rejected) io.issue("scheduler-error");
+    if (!admit(ws)) return;
+    const previous = stalled.get(ws);
+    const next = new Map<string, number>();
+    const now = performance.now();
+    const failed = new Set(runtime.coordinator.reservations(ws)
+      .filter(r => r.status === "failed_occupied").map(r => r.attemptId));
+    const due: string[] = [];
+    const skipped = scheduler.skippedAttempts(drain);
+    // Only use the head as a fallback when the scheduler has no identified failure.
+    let checkHead = rejected && skipped.failures.size === 0;
+    for (const a of store.openAttempts(ws)) {
+      if (a.state !== "queued") continue;
+      const id = a.attemptId;
+      if (failed.has(id)) {
+        // A partial launch is concrete evidence, even on the first pass.
+        due.push(id);
+        checkHead = false;
+        continue;
+      }
+      if (scheduler.local.queued(ws, id)) {
+        // A healthy capacity wait alone is never evidence of a stall.
+        const fallbackHead = checkHead && !skipped.has(id);
+        if (!fallbackHead && !skipped.failures.has(id)) continue;
+        checkHead = false;
+      } else if (!originalPinPresent(ws, a.taskId)) {
+        due.push(id);
+        continue;
+      }
+      const since = previous?.get(id) ?? now;
+      next.set(id, since);
+      // Allow startup churn to settle before the next regular one-minute poll.
+      if (now - since >= 45_000) due.push(id);
+    }
+    stalled.set(ws, next);
+    for (const id of due) {
+      if (!admit(ws) || stalled.get(ws) !== next) break;
+      if (store.getAttempt(id)?.state === "queued")
+        await alert(ws, { kind: "worker-unavailable", id });
+    }
+  }
+
   const pending = new Set<Promise<void>>();
   function pump(ws=io.workstream) {
     if (!valid(ws)) return;
     // Do not serialize result delivery behind a launch or a slow recipient.
-    const task = Promise.allSettled([
-      forwardResults(store, ws, host),
-      admit(ws) ? scheduler.drain(ws) : Promise.resolve(0),
-    ]).then(async results => {
+    const delivery = forwardResults(store, ws, host);
+    const drain = admit(ws) ? scheduler.drain(ws) : undefined;
+    if (drain && !observed.has(drain)) {
+      observed.add(drain);
+      const check = drain.then(() => checkQueue(ws, drain, false), () => checkQueue(ws, drain, true))
+        .catch(() => io.issue("reconciliation-error")).finally(() => pending.delete(check));
+      pending.add(check);
+    }
+    const task = Promise.allSettled([delivery, drain]).then(async results => {
       if (results[0].status === "rejected") io.issue("delivery-error");
-      if (results[1].status === "rejected") {
-        io.issue("scheduler-error");
-        const head = store.openAttempts(ws).find(a => a.state === "queued" && scheduler.local.queued(ws, a.attemptId));
-        if (head && valid(ws)) await alert(ws,{ kind: "worker-unavailable", id: head.attemptId });
-      }
       // A refused continuation can produce a receipt inside this drain
       // without a worker event to trigger the next delivery pass.
       if (io.resume && valid(ws) && store.localCandidates(ws).length)

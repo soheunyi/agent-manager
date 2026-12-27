@@ -13,7 +13,7 @@ const labels = {
   blocked: "A worker is waiting for a user decision. Check the original request before continuing.",
   "uncertain-execution": "Worker execution is unconfirmed. Reconcile the attempt before dispatching again.",
   "uncertain-delivery": "Delivery is unconfirmed. Check the recipient before resending.",
-  "worker-unavailable": "The assigned worker is unavailable. Check the assignment and any unsent draft.",
+  "worker-unavailable": "Worker dispatch is blocked. Check the queue and any unsent draft before retrying.",
   "review-dispute": "Independent reviews disagree. Check the findings and current review holds.",
   "merge-request": "An Idea requested a merge. Verify the current head, review, approvals and integration checks.",
   "deployment-request": "An Idea requested deployment. Check approval, active work, backup and rollback.",
