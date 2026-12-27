@@ -25,6 +25,8 @@ const pairs: [string, string][] = [
     surfaces.map((s): [string, string] => [ink, s])),
   ["text", "select"], ["muted", "select"], ["accent-ink", "accent"], ["panel", "text"],
   ["urgent-ink", "urgent-bg"], ["warn-ink", "warn-bg"], ["info-ink", "info-bg"], ["good-ink", "good-bg"], ["map-pending-fg", "map-pending-bg"],
+  // Unread and paused exchanges: tinted cards with plain pills on them.
+  ["info-ink", "panel"], ["warn-ink", "panel"], ["muted", "info-bg"], ["muted", "warn-bg"], ["text", "info-bg"], ["text", "warn-bg"],
 ];
 
 describe.each([["light", light], ["dark", { ...light, ...dark }]] as const)("%s palette", (_name, palette) => {

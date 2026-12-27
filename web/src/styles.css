@@ -982,7 +982,8 @@ ul {
   cursor: default;
 }
 .thread-title {
-  flex: 1 1 260px;
+  /* Never wider than the room beside the arrow, so the name stays on its line. */
+  flex: 1 1 min(260px, calc(100% - 32px));
   min-width: 0;
 }
 /* The states and actions drop below the name when the card is too narrow for both. */
@@ -2562,6 +2563,7 @@ ul {
 }
 /* A state that needs reading goes on its own line, under the name. */
 .atlas-brand-row :is(.c-lost, .c-no-token, .c-fixture-error) {
+  order: 1;
   flex-basis: 100%;
   margin-left: 24px;
 }
@@ -2797,6 +2799,10 @@ ul {
   color: var(--muted);
   font-size: 12.5px;
 }
+/* Before hover, selected and pending: those states need full-strength text. */
+.atlas-rail-idea-btn.is-done {
+  color: var(--faint);
+}
 .atlas-rail-idea-btn:hover {
   background: color-mix(in srgb, var(--select) 55%, transparent);
   color: var(--text);
@@ -2808,9 +2814,6 @@ ul {
 }
 .atlas-rail-idea-btn.has-pending {
   color: var(--text);
-}
-.atlas-rail-idea-btn.is-done {
-  color: var(--faint);
 }
 .atlas-rail-idea-name {
   grid-column: 2;
@@ -3107,8 +3110,6 @@ ul {
     min-width: 0;
     overflow-wrap: anywhere;
   }
-}
-@media (max-width: 640px) {
 }
 @media (max-width: 840px) {
   .agent {
@@ -4567,13 +4568,13 @@ ul {
   border-color: color-mix(in srgb, var(--bad) 45%, var(--line));
 }
 .edge-unread-pill {
-  background: color-mix(in srgb, var(--working) 16%, transparent);
-  color: var(--working);
+  background: var(--panel);
+  color: var(--info-ink);
   border: 1px solid color-mix(in srgb, var(--working) 40%, transparent);
 }
 .edge-noreply-badge {
-  background: color-mix(in srgb, var(--blocked) 16%, transparent);
-  color: var(--blocked);
+  background: var(--panel);
+  color: var(--warn-ink);
   border: 1px solid color-mix(in srgb, var(--blocked) 45%, transparent);
 }
 .edge-version-chip,
@@ -4608,7 +4609,6 @@ ul {
 }
 .edge-exchange-item.is-unread {
   background: var(--info-bg);
-  background: color-mix(in srgb, var(--working) 4%, var(--bg));
 }
 .edge-exchange-meta {
   display: flex;
@@ -4665,8 +4665,8 @@ ul {
   font-weight: 600;
   line-height: 1.4;
   white-space: nowrap;
-  background: color-mix(in srgb, var(--blocked) 18%, transparent);
-  color: var(--blocked);
+  background: var(--panel);
+  color: var(--warn-ink);
   border: 1px solid color-mix(in srgb, var(--blocked) 50%, transparent);
 }
 .edge-released-pill {
@@ -4677,14 +4677,13 @@ ul {
   font-weight: 600;
   line-height: 1.4;
   white-space: nowrap;
-  background: color-mix(in srgb, var(--done) 14%, transparent);
-  color: var(--done);
+  background: var(--good-bg);
+  color: var(--good-ink);
   border: 1px solid color-mix(in srgb, var(--done) 40%, transparent);
 }
 .edge-exchange-item.is-held {
   border-color: color-mix(in srgb, var(--blocked) 55%, var(--line));
   background: var(--warn-bg);
-  background: color-mix(in srgb, var(--blocked) 6%, var(--bg));
 }
 .edge-held-banner {
   display: flex;

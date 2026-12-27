@@ -856,7 +856,7 @@ export function App() {
       <div className="page shell-classic">
         <header>
           <h1>Agent Manager</h1>
-          <span className="conn c-fixture-error">fixture error</span>
+          <span className={`conn ${connClass}`}>{connLabel}</span>
         </header>
         <div className="fixture-fail-closed" role="alert">
           <h2>Fixture Preview Failed Closed</h2>
