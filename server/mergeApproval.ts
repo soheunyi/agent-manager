@@ -19,6 +19,18 @@ function codexLog(thread:string) {
   } finally {db.close();}
 }
 
+// Claude Desktop can put its own notice before a typed message. It then stores exactly two text parts:
+// one or more complete notices, then the user's words. Every other list is refused, because its parts
+// do not show which words the user typed.
+const NOTICES=/^(?:<system-reminder>\n(?:(?!<\/?system-reminder)[\s\S])*\n<\/system-reminder>\n)+\n$/;
+function claudeTyped(content:unknown):string|undefined{
+  if(typeof content==="string")return content;
+  if(!Array.isArray(content) || content.length!==2 ||
+     !content.every(part=>part?.type==="text" && typeof part.text==="string"))return;
+  const [notice,typed]=content.map(part=>part.text as string);
+  if(NOTICES.test(notice!) && !/<\/?system-reminder/.test(typed!))return typed;
+}
+
 export function approvalText(event:Record<string,any>,provider:"agy"|"claude"|"codex",session:string){
   if(provider==="agy"){
     if(event.type!=="USER_INPUT" || event.source!=="USER_EXPLICIT" || event.status!=="DONE" ||
@@ -29,10 +41,11 @@ export function approvalText(event:Record<string,any>,provider:"agy"|"claude"|"c
     return;
   }
   if(provider==="claude"){
+    const said=claudeTyped(event.message?.content);
     if(event.type==="user" && event.message?.role==="user" && event.sessionId===session &&
        event.entrypoint==="claude-desktop" && event.isSidechain===false && event.userType==="external" &&
-       event.origin?.kind==="human" && !event.isMeta && !event.toolUseResult && typeof event.message.content==="string")
-      return {text:event.message.content,at:Date.parse(event.timestamp),id:event.uuid};
+       event.origin?.kind==="human" && !event.isMeta && !event.toolUseResult && said!==undefined)
+      return {text:said,at:Date.parse(event.timestamp),id:event.uuid};
     // A message typed while Claude is working is stored only as this attachment. Messages from other
     // sessions and task notices use the same shape with another origin and without humanTurn.
     const typed=event.attachment;
