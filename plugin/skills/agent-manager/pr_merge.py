@@ -82,8 +82,30 @@ def tell(actor, pin, n, sha, text):
     return actor.request("notice",owner=json.loads(pin)[2],pr=n,head=sha,text=text).get("ok") is True
 
 
+def answer(actor, pin, row):
+    """The user's current answer. The server reads the owning Idea chat and Main, and a decline in either wins."""
+    reply=actor.request("approval",owner=json.loads(pin)[2],pr=row["pr"],nonce=row["nonce"],issued=row["issued"])
+    if reply.get("decision") not in ("approved","denied"):
+        return None
+    require(reply.get("id") and row["issued"]<=reply["at"]<=int(time.time()*1000),"bad receipt")
+    return reply
+
+
+def decide(db, row, reply):
+    db.execute("UPDATE server_merges SET decision=?,state=? WHERE pr=?",(json.dumps(reply),reply["decision"],row["pr"]))
+
+
 def record(db,n):
     return db.execute("SELECT * FROM server_merges WHERE pr=?",(n,)).fetchone()
+
+
+def declined(db, actor, pin, row):
+    """A decline typed after a recorded approval still counts. A chat that can no longer be read changes nothing."""
+    reply=answer(actor,pin,row)
+    if not reply or reply["decision"]!="denied":
+        return False
+    decide(db,row,reply)
+    return True
 
 
 def eligible(db,actor,n,sha):
@@ -98,16 +120,15 @@ def eligible(db,actor,n,sha):
         if row["state"]=="waiting":
             # A question asked under reasons that no longer exist is judged again, unless the user declined it.
             retired=not set(row["protection"].split(","))<=REASONS.keys()
-            answer=actor.request("approval",owner=json.loads(pin)[2],pr=n,nonce=row["nonce"],issued=row["issued"])
-            if answer.get("decision") not in ("approved","denied"):
-                if not retired:
+            reply=answer(actor,pin,row)
+            if reply:
+                decide(db,row,reply)
+                if reply["decision"]=="denied":
                     return
-            else:
-                require(answer.get("id") and row["issued"]<=answer["at"]<=int(time.time()*1000),"bad receipt")
-                db.execute("UPDATE server_merges SET decision=?,state=? WHERE pr=?",
-                           (json.dumps(answer),answer["decision"],n))
-                if answer["decision"]=="denied":
-                    return
+            elif not retired:
+                return
+        elif row["decision"] and declined(db,actor,pin,row):
+            return
     node,base,protection=evidence(db,actor,n,sha)
     if not row or (row["head"],row["owner"],row["protection"])!=(sha,pin,protection):
         db.execute("INSERT OR REPLACE INTO server_merges(pr,head,owner,nonce,issued,protection,state) VALUES(?,?,?,?,?,?,?)",
@@ -136,6 +157,8 @@ def send(db, actor, n, sha, ticket, tree):
     require(live_candidate(db,actor,n,sha)==(node,base) and owner(actor,node)==pin,"candidate changed")
     if main_tip()!=tip:
         raise MainMoved("main moved after integration")
+    if row["decision"] and declined(db,actor,pin,row):
+        return
     # Autocommit the intent while holding the same lock as pause and review.
     # A lost reply or process death must never issue a second PUT.
     db.execute("UPDATE server_merges SET state='sending',tree=? WHERE pr=?",(tree,n))

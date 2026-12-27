@@ -101,13 +101,27 @@ You do not need to read diffs or follow the details. **Merging is the default:**
 3. The server merges the commit onto the current `main` in a test copy and runs the type check, build and tests.
 4. If everything passes, the server merges it.
 
-The server stops and asks you in the Idea chat only when a pull request:
+The server stops and asks you, with a message in the Idea chat, only when a pull request:
 
 - can change or delete data that is already stored,
 - changes how pull requests are reviewed or when you are asked, or
 - has code that GitHub does not show in full.
 
-The question says what you would notice or could lose. You answer with one line, `approve #N CODE` or `decline #N CODE`. The server does not accept an agent's answer.
+The question says what you would notice or could lose. You answer with one of these lines, alone in a message.
+
+To approve:
+
+```text
+approve #N CODE
+```
+
+To decline:
+
+```text
+decline #N CODE
+```
+
+Type the line in the Idea chat that owns the pull request or in the current Main chat, in the desktop app itself. If you decline in either chat, the pull request does not merge. After a server restart or a change of Main, a code from before that point works only in the Idea chat. The server does not accept an agent's answer or a line sent through the Agent Manager page.
 
 Agents are also told to ask first when a change would do something you did not request, such as opening a window. That relies on the agent noticing it, and the data check reads only the text of the change. A merge does not restart the running server.
 

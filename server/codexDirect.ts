@@ -1,3 +1,4 @@
+import { isAnswerLine } from "./mergeApproval.ts";
 import { missingDefaultSocket, withIdeaReader } from "./codexIdeaReader.ts";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -9,6 +10,7 @@ class Rejected extends Error {}
 
 /** False means no message was accepted and the caller can still deliver through the inbox. */
 export async function submitLoadedChat(rpc: Rpc, threadId: string, text: string): Promise<boolean> {
+  if (isAnswerLine(text)) return false; // Only the user may type a merge answer into a chat.
   // Reading a saved chat is allowed even when another server owns it. Never resume to acquire ownership.
   const { thread } = await rpc<{ thread: { id: string; status: { type: string; activeFlags?: string[] } } }>(
     "thread/read", { threadId, includeTurns: false },
