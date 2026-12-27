@@ -37,6 +37,8 @@ import { AllTodosView } from "./TodoMemo.tsx";
 import { SearchTriageView } from "./SearchTriage.tsx";
 import { HubMail } from "./HubMail.tsx";
 import { PhoneAccess } from "./PhoneAccess.tsx";
+import { OverviewShell } from "./overview/OverviewShell.tsx";
+import type { Section } from "./overview/Sidebar.tsx";
 import {
   isNarrowViewport,
   isShellMode,
@@ -84,6 +86,11 @@ const VIEW_KEY = "am-view";
 type ViewMode = "tree" | "timeline";
 type Tab = "following" | "all";
 const TAB_KEY = "am-tab";
+
+/** "previous" is the Atlas and Classic shell. It still holds what the overview has not taken over yet. */
+type Layout = "overview" | "previous";
+const LAYOUT_KEY = "am-layout";
+const isLayout = (v: unknown): v is Layout => v === "overview" || v === "previous";
 
 export function useSnapshot(): {
   snapshot: Snapshot | null;
@@ -526,6 +533,7 @@ export function App() {
   const { snapshot: raw, conn, streamEpoch, fixtureError, fixtureName } = useSnapshot();
   const snapshot = useMemo(() => visibleSnapshot(raw), [raw]);
   const [shellMode, setShellMode] = useStored<ShellMode>(SHELL_MODE_KEY, "atlas", isShellMode);
+  const [layout, setLayout] = useStored<Layout>(LAYOUT_KEY, "overview", isLayout);
   const [rightRailOpen, setRightRailOpen] = useStored<boolean>(RIGHT_RAIL_KEY, true, (v): v is boolean => typeof v === "boolean");
   const [viewportWidth, setViewportWidth] = useState<number>(() => (typeof window !== "undefined" ? window.innerWidth : 1280));
   useEffect(() => {
@@ -597,6 +605,12 @@ export function App() {
   const [hours, setHours] = useStored<number>(`${VIEW_KEY}-hours`, 24, (v): v is number =>
     (WINDOWS as readonly unknown[]).includes(v),
   );
+  // The overview has no delivery log, so the link in a notice (?focusEvent=) opens All sessions, which does.
+  useEffect(() => {
+    if (!focusEvent || layout !== "overview") return;
+    setTab("all");
+    setMode("tree");
+  }, []);
   const [editing, setEditing] = useState<string | null>(null);
   const [collapsed, toggle] = useCollapsed();
   const [toast, setToast] = useState<{ text: string; bad: boolean } | null>(null);
@@ -869,9 +883,10 @@ export function App() {
     );
   }
 
+  const overview = layout === "overview" && conn !== "no-token";
   const centerContent = (
     <>
-      {snapshot?.hubMailWorkstreams && <HubMail selection={hubSelection} snapshot={snapshot} now={now} flash={flash} />}
+      {!overview && snapshot?.hubMailWorkstreams && <HubMail selection={hubSelection} snapshot={snapshot} now={now} flash={flash} />}
       {snapshot && <Usage usage={snapshot.usage} now={now} />}
 
       {snapshot && <Alerts agents={agents} workstreams={workstreams} places={places} flash={flash} usage={snapshot.usage} />}
@@ -888,7 +903,7 @@ export function App() {
 
       {snapshot && (
         <nav className="tabs">
-          <div className="tablist" role="tablist">
+          {!overview && <div className="tablist" role="tablist">
             <button
               type="button"
               role="tab"
@@ -921,7 +936,7 @@ export function App() {
             >
               Phone access
             </button>
-          </div>
+          </div>}
           {!showPhoneAccess && (
             <input
               className="search"
@@ -1059,6 +1074,46 @@ export function App() {
     </>
   );
 
+  if (overview) {
+    const section: Section = atlasSection === "phone" || atlasSection === "search" ? atlasSection
+      : tab === "all" ? (mode === "timeline" ? "timeline" : "sessions")
+      : "workstreams";
+    return (
+      <>
+        <OverviewShell
+          snapshot={snapshot}
+          places={places}
+          now={now}
+          lost={conn === "lost"}
+          section={section}
+          onSection={(next) => {
+            if (next === "sessions") handleSelectTab("all", "tree");
+            else if (next === "timeline") handleSelectTab("all", "timeline");
+            else handleSelectTab(next === "workstreams" ? "following" : next);
+          }}
+          onPrevious={() => setLayout("previous")}
+          flash={flash}
+          renderOpen={(a) => <OpenButton agent={a} flash={flash} />}
+        >
+          <h1>{section === "phone" ? "Phone access" : section === "search" ? "Search & Triage" : section === "timeline" ? "Timeline" : "All sessions"}</h1>
+          {section === "phone" && snapshot ? <PhoneAccess snapshot={snapshot} now={now} flash={flash} />
+            : section === "search" && snapshot ? (
+              <SearchTriageView workstreams={workstreams} ideas={ideas} agents={agents} triage={snapshot.triage}
+                streamEpoch={streamEpoch} now={now} flash={flash} />
+            ) : centerContent}
+        </OverviewShell>
+        {messageDialog}
+        {toast && <div className={`toast ${toast.bad ? "bad" : ""}`} role="status">{toast.text}</div>}
+      </>
+    );
+  }
+
+  const newLayoutButton = (
+    <button type="button" className="atlas-icon-btn" onClick={() => setLayout("overview")} title="Go to the new workstream overview">
+      New layout
+    </button>
+  );
+
   if (effectiveShellMode === "classic") {
     return (
       <div className="page shell-classic" data-shell-mode="classic">
@@ -1078,6 +1133,7 @@ export function App() {
               Atlas 3-column
             </button>
           )}
+          {conn !== "no-token" && newLayoutButton}
         </header>
         {centerContent}
         {messageDialog}
@@ -1164,6 +1220,7 @@ export function App() {
             >
               Classic view
             </button>
+            {newLayoutButton}
             {narrow ? (
               <button
                 type="button"

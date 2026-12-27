@@ -9,6 +9,19 @@ const PATHS = {
   timeline: "M2 4h6M5 8h7M8 12h6",
   phone: "M5 1.5h6a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-11a1 1 0 0 1 1-1ZM7 12h2",
   chevron: "M6 4l4 4-4 4",
+  swap: "M5.5 6 8 3.5 10.5 6M5.5 10 8 12.5 10.5 10",
+  plus: "M8 3.5v9M3.5 8h9",
+  more: "M3.5 8h.01M8 8h.01M12.5 8h.01",
+  sidebar: "M3 3h10a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1ZM6 3v10",
+  panel: "M3 3h10a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1ZM10 3v10",
+  expand: "M9.5 2.5h4v4M13.5 2.5 9.5 6.5M6.5 13.5h-4v-4M2.5 13.5l4-4",
+  shrink: "M13 6.5H9.5V3M9.5 6.5l4-4M3 9.5h3.5V13M6.5 9.5l-4 4",
+  send: "M8 13V3M4 7l4-4 4 4",
+  close: "M4 4l8 8M12 4l-8 8",
+  check: "M3.5 8.5l3 3 6-7",
+  tidy: "M2.5 8h3M5.5 8V4h3M5.5 8v4h3M10.5 4h3M10.5 12h3",
+  note: "M3 3h10v7l-3 3H3ZM13 10h-3v3",
+  undo: "M5.5 3.5 3 6l2.5 2.5M3 6h6.5a3.5 3.5 0 0 1 0 7H7",
 } as const;
 
 export type IconName = keyof typeof PATHS;

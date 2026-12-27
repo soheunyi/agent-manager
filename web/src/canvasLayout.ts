@@ -30,8 +30,8 @@ export function freeSpot(card: Rect, taken: readonly Rect[]): CanvasPoint {
 }
 
 /** The automatic tree, as top-left corners. */
-export function tidyPositions(nodes: readonly TreeNodeBox[]): Map<string, CanvasPoint> {
-  const centers = treeLayout(nodes);
+export function tidyPositions(nodes: readonly TreeNodeBox[], layout = treeLayout): Map<string, CanvasPoint> {
+  const centers = layout(nodes);
   return new Map(
     nodes.map(({ id, width, height }) => {
       const { x, y } = centers.get(id)!;
@@ -49,8 +49,9 @@ export function placeIdeas(
   nodes: readonly TreeNodeBox[],
   saved: Readonly<Record<string, CanvasPoint>>,
   obstacles: readonly Rect[],
+  layout = treeLayout,
 ): Map<string, CanvasPoint> {
-  if (!nodes.some((n) => saved[n.id])) return tidyPositions(nodes);
+  if (!nodes.some((n) => saved[n.id])) return tidyPositions(nodes, layout);
   const placed = new Map<string, CanvasPoint>();
   const taken = [...obstacles];
   const place = (node: TreeNodeBox, at: CanvasPoint) => {
