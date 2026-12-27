@@ -154,6 +154,71 @@ def send(db, actor, n, sha, ticket, tree):
     tell(actor,pin,n,sha,"main 병합 완료 "+result["sha"])
 
 
+def descends(commits, sha, start):
+    """Whether main reached start from sha. Follows first parents, and a commit missing from the list proves nothing."""
+    seen=set()
+    while start!=sha:
+        if start in seen or start not in commits:
+            return False
+        seen.add(start)
+        start=commits[start]["parents"][0]["sha"]
+    return True
+
+
+def tested(commit, row):
+    """The two-parent commit matches what the server tested for this row."""
+    return ([p["sha"] for p in commit["parents"]]==[row["base"],row["head"]]
+            and commit["tree"]["sha"]==row["tree"])
+
+
+def landed(row, merges):
+    """The merge commit of an interrupted write, or None unless GitHub shows it merged and its result was tested."""
+    live=policy.api(ENDPOINT+str(row["pr"]))
+    sha=live.get("merge_commit_sha")
+    if live.get("merged") is not True or live["base"]["ref"]!="main" or live["head"]["sha"]!=row["head"] \
+            or not policy.SHA.fullmatch(sha or ""):
+        return None
+    commit=policy.api(f"repos/{REPO}/git/commits/{sha}")
+    if [p["sha"] for p in commit["parents"]][1:]!=[row["head"]]:
+        return None
+    if tested(commit,row):
+        return sha
+    # It landed on a main that was not tested with it. A later server merge tested its own base in full,
+    # so that is enough once this commit is part of that base.
+    later=policy.api(f"repos/{REPO}/compare/{sha}...main")
+    if later["status"]!="ahead":
+        return None
+    commits={c["sha"]:dict(parents=c["parents"],tree=c["commit"]["tree"]) for c in later["commits"]}
+    for merge in merges:
+        found=commits.get(merge["detail"])
+        if found and tested(found,merge) and descends(commits,sha,merge["base"]):
+            return sha
+    return None
+
+
+def settle(actor):
+    """Only reads GitHub, without the review lock. Leaves a row alone unless the evidence is complete."""
+    with policy.ledger() as db:
+        policy._require_writer(db,actor)
+        pending=db.execute("SELECT * FROM server_merges WHERE state IN ('sending','unknown') ORDER BY pr").fetchall()
+        merges=db.execute("SELECT * FROM server_merges WHERE state='merged'").fetchall()
+    for row in pending:
+        n=row["pr"]
+        try:
+            sha=landed(row,merges)
+            if not sha:
+                continue
+            # merge.lock keeps other passes out, so a "sending" row here belongs to a process that died.
+            with policy.ledger() as db:
+                policy._require_writer(db,actor)
+                now=record(db,n)
+                if now and tuple(now)==tuple(row):
+                    db.execute("UPDATE server_merges SET state='merged',detail=? WHERE pr=?",(sha,n))
+                    tell(actor,row["owner"],n,row["head"],"main 병합 완료 "+sha)
+        except (ValueError,KeyError,TypeError,IndexError,OSError,policy.subprocess.SubprocessError) as err:
+            print(f"Merge still unconfirmed #{n}: {type(err).__name__}",file=sys.stderr)
+
+
 def run(actor):
     # Stay out of the ordinary review lock during all builds and tests.
     with (policy.ROOT/"reviews"/"merge.lock").open("a") as lock:
@@ -167,6 +232,7 @@ def run(actor):
             inventory=json.loads(db.execute("SELECT snapshot FROM review_inventory WHERE repo=?",(REPO,)).fetchone()[0])
             require(inventory["known"] and inventory["status"]=="ok","missing inventory")
             ready=[(int(k),v["sha"]) for k,v in inventory["inventory"].items() if not v["draft"]]
+        settle(actor)
         for n,sha in sorted(ready):
             try:
                 with policy.ledger() as db:
