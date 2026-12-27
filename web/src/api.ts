@@ -1,4 +1,5 @@
 import type { HubMapView, MapEdit } from "../../shared/hubMap.ts";
+import type { IdeaCanvasSaveRequest, IdeaCanvasView } from "../../shared/ideaCanvas.ts";
 import type {
   AgentPatch,
   AttentionTriageSnapshot,
@@ -110,8 +111,16 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   if (body !== undefined) headers["content-type"] = "application/json";
   const res = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
   const data = (await res.json().catch(() => ({}))) as T & { error?: string };
-  if (!res.ok) throw new Error(data.error ?? `request failed (${res.status})`);
+  if (!res.ok) throw Object.assign(new Error(data.error ?? `request failed (${res.status})`), { status: res.status });
   return data;
+}
+
+export function loadIdeaCanvas(workstreamId: string): Promise<IdeaCanvasView> {
+  return request("GET", `/api/workstreams/${workstreamId}/canvas`);
+}
+
+export function saveIdeaCanvas(workstreamId: string, body: IdeaCanvasSaveRequest): Promise<IdeaCanvasView> {
+  return request("PUT", `/api/workstreams/${workstreamId}/canvas`, body);
 }
 
 export function loadHubMap(ws: string, change?: { revision: string; edit: MapEdit }): Promise<HubMapView> {

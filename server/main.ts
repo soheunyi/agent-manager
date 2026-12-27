@@ -93,6 +93,7 @@ import { HookContextTracker, shouldEmitHookContext, type WhoAmISummary } from ".
 import { handleIdeaLinkRoute, type IdeaLinkRouteContext } from "./ideaLinkRoutes.ts";
 import { formatInboxPickup } from "./peerMailbox.ts";
 import { handlePeerMailboxRoute, type PeerMailboxRouteContext } from "./peerMailboxRoutes.ts";
+import { handleIdeaCanvasRoute } from "./ideaCanvasStore.ts";
 import { handleTodoRoute, type TodoRouteContext } from "./todoRoutes.ts";
 import { TokenUsage } from "./tokenUsage.ts";
 import { WorkerMetrics, workerMetricsRoute } from "./workerMetrics.ts";
@@ -576,13 +577,13 @@ function parentMap(): Map<string, string | null> {
   return new Map(snapshot.agents.map((a) => [a.id, a.parentKey ? (idByKey.get(a.parentKey) ?? null) : null]));
 }
 
-function readJson(req: http.IncomingMessage): Promise<unknown> {
+function readJson(req: http.IncomingMessage, maxBytes = MAX_BODY_BYTES): Promise<unknown> {
   return new Promise((resolve, reject) => {
     let size = 0;
     const chunks: Buffer[] = [];
     req.on("data", (c: Buffer) => {
       size += c.length;
-      if (size > MAX_BODY_BYTES) {
+      if (size > maxBytes) {
         reject(new RegistryError(413, "body too large"));
         req.destroy();
       } else chunks.push(c);
@@ -693,6 +694,7 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
   }
   if (await handleIdeaLinkRoute(ideaLinkRouteContext(), req, res, url, method)) return;
   if (await handlePeerMailboxRoute(peerMailboxRouteContext(), req, res, url, method)) return;
+  if (await handleIdeaCanvasRoute({ store: registry.ideaCanvas, sendJson, readJson }, req, res, url, method)) return;
   if (await handleTodoRoute(todoRouteContext(), req, res, url, method)) return;
   if (await handleTranscriptRoute(transcriptRouteContext(), req, res, url, method)) return;
   if (await handlePhoneAdminRoute(phoneAdminRouteContext(), req, res, url, method)) return;

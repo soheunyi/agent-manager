@@ -60,7 +60,7 @@ export function pairOrigins(db: DatabaseSync, other: DatabaseSync, local: string
   // reconciliation. Never relabel its peer messages as ordinary mail.
   for (const name of ["workstreams","workstream_threads","ideas","agent_ideas","idea_links","idea_findings",
     "peer_exchanges","peer_edge_cursors","peer_wake_chains","dispatch_workers","dispatch_profiles",
-    "agent_tasks","parent_changes","todos","workspace_undo","experiment_log_sources","notification_deliveries","router_sends",
+    "agent_tasks","parent_changes","todos","workspace_undo","idea_canvas","experiment_log_sources","notification_deliveries","router_sends",
     "seats","boards","board_rounds","board_requests","board_messages","board_outbox_receipts","topics","thoughts"]) {
     if (other.prepare("SELECT 1 FROM sqlite_schema WHERE name=? COLLATE NOCASE").get(name) &&
         other.prepare("SELECT 1 FROM " + name).get()) throw new Error("Secondary registry has independent workflow state");

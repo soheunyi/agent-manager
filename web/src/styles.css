@@ -670,6 +670,8 @@ ul {
 
 .toast {
   position: fixed;
+  /* Above the full-view map and dialogs, which would otherwise hide errors. */
+  z-index: 70;
   bottom: 18px;
   left: 50%;
   transform: translateX(-50%);
@@ -1437,6 +1439,177 @@ ul {
   width: 8px;
   height: 8px;
   box-shadow: none;
+}
+/* Free-form layer: notes, drawn connections and the full view. */
+.idea-canvas:focus {
+  outline: none;
+}
+.idea-canvas.is-loading .react-flow__renderer {
+  visibility: hidden;
+}
+.idea-canvas:is(.is-loading, .is-moving) .react-flow__node {
+  transition: none;
+}
+.idea-canvas .react-flow__node.selected .idea-node {
+  border-color: var(--map-selected);
+}
+.canvas-note {
+  --note: var(--map-muted);
+  display: block;
+  width: 220px;
+  min-height: 40px;
+  padding: 10px 12px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--note) 8%, var(--map-card-bg));
+  color: var(--map-text);
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 18px;
+  text-align: left;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  cursor: grab;
+}
+.canvas-note[data-color="indigo"], .note-swatch[data-color="indigo"] { --note: var(--branch-0); }
+.canvas-note[data-color="sky"], .note-swatch[data-color="sky"] { --note: var(--branch-6); }
+.canvas-note[data-color="green"], .note-swatch[data-color="green"] { --note: var(--branch-5); }
+.canvas-note[data-color="amber"], .note-swatch[data-color="amber"] { --note: var(--yellow); }
+.canvas-note[data-color="rose"], .note-swatch[data-color="rose"] { --note: var(--branch-4); }
+.canvas-note:not([data-color=""]) {
+  background: color-mix(in srgb, var(--note) 18%, var(--map-card-bg));
+}
+.canvas-note:hover {
+  border-color: color-mix(in srgb, var(--note) 45%, transparent);
+}
+.canvas-note.selected,
+.canvas-note.editing,
+.canvas-note:focus-visible {
+  outline: none;
+  border-color: var(--map-selected);
+}
+.canvas-note.editing {
+  margin: 0;
+  resize: none;
+  overflow: hidden;
+  cursor: text;
+}
+.canvas-tools,
+.note-tools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--map-border);
+  border-radius: 8px;
+  background: var(--map-card-bg);
+}
+:is(.canvas-tools, .note-tools) button:not(.note-swatch) {
+  padding: 4px 8px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--map-text);
+  font-size: 12px;
+  line-height: 18px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+:is(.canvas-tools, .note-tools) button:not(.note-swatch):hover {
+  background: var(--hover);
+}
+:is(.canvas-tools, .note-tools) button:focus-visible,
+.connection-remove:focus-visible {
+  outline: 2px solid var(--map-selected);
+  outline-offset: 1px;
+}
+.note-swatch {
+  --note: var(--map-muted);
+  width: 18px;
+  height: 18px;
+  margin: 0 2px;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, var(--note) 55%, transparent);
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--note) 32%, var(--map-card-bg));
+  cursor: pointer;
+}
+.note-swatch[aria-pressed="true"] {
+  box-shadow: 0 0 0 2px var(--map-card-bg), 0 0 0 3.5px var(--map-selected);
+}
+.idea-canvas .react-flow__handle.connect-dot {
+  width: 10px;
+  height: 10px;
+  border: 1.5px solid var(--map-card-bg);
+  border-radius: 50%;
+  background: var(--map-selected);
+  transform: translate(-50%, -50%);
+  cursor: crosshair;
+}
+.idea-canvas .connect-dot.react-flow__handle-right { left: 100%; right: auto; top: 50%; }
+.idea-canvas .connect-dot.react-flow__handle-left { left: 0; top: 50%; }
+.idea-canvas .connect-dot.react-flow__handle-top { left: 50%; top: 0; }
+.idea-canvas .connect-dot.react-flow__handle-bottom { left: 50%; top: 100%; bottom: auto; }
+/* A larger grab area than the dot itself. */
+.connect-dot::after {
+  content: "";
+  position: absolute;
+  inset: -6px;
+}
+.idea-canvas .react-flow__node:hover .connect-dot,
+.idea-canvas .connect-dot.connectingfrom {
+  opacity: 1;
+  pointer-events: all;
+}
+.idea-canvas.is-moving .connect-dot {
+  opacity: 0 !important;
+}
+.idea-canvas .react-flow__connection-path {
+  stroke: var(--map-selected);
+  stroke-width: 1.5;
+}
+.idea-canvas .connection .react-flow__edge-path {
+  stroke: var(--map-muted);
+  stroke-width: 1.4;
+}
+.connection-arrow {
+  fill: var(--map-muted);
+}
+.connection-remove {
+  position: absolute;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid var(--map-border);
+  border-radius: 50%;
+  background: var(--map-card-bg);
+  color: var(--map-text);
+  font-size: 14px;
+  line-height: 16px;
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: all;
+}
+.connection-remove:is(.visible, :hover, :focus-visible) {
+  opacity: 1;
+}
+.ideas.is-expanded {
+  position: fixed;
+  inset: 0;
+  z-index: 45;
+  display: flex;
+  flex-direction: column;
+  border-top: none;
+  background: var(--map-bg);
+}
+.ideas.is-expanded .idea-layout {
+  flex: 1;
+  min-height: 0;
+  grid-template-rows: minmax(0, 1fr);
+}
+.ideas.is-expanded .idea-layout.with-panel .idea-panel {
+  max-height: none;
+  overflow-y: auto;
 }
 @media (prefers-reduced-motion: reduce) {
   .idea-canvas .react-flow__node,
