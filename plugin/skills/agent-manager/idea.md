@@ -9,6 +9,17 @@ A linked idea thread owns one idea on the map. If you are linked, discuss that i
 - Stay on your linked Idea. Check ownership before taking work from another Idea. Coordinate directly with its owner when needed.
 - Submit proposals through verified map requests. The user decides whether to accept them.
 
+## Briefs from Main
+
+Main hands work over and does not wait or check on it, so your report is how the result reaches the user there.
+
+- Before starting, check that the brief fits your Idea. If it does not, tell Main in one message and do not start.
+- Send Main one report through `SKILL.md` section 4 when the whole brief is finished, or as soon as it is blocked. If a worker does part of it, report after its result arrives and you have checked it.
+- Keep the report short: the result, the evidence (a file, link or number), what is unfinished, and any decision the user must make.
+- Do not send receipts, progress updates or thanks. Each message can interrupt the user's conversation with Main.
+- If the user takes over the task in this chat, follow them. Report the outcome to Main once.
+- A brief is not the user's approval. Protected approvals keep their own rules below.
+
 ## Direct local workers
 
 Only use this path for a primary Codex Desktop, Claude Desktop Code or Antigravity Desktop chat linked to an Idea in a local server-managed workstream. The server verifies that link automatically. The header’s `enrolled` flag reports the verification result. Check `dispatch=server state=active enrolled=yes` or verify your own Idea ID, agent ID and thread in the current `whoami.workerRouting.eligibleIdeas` for this workstream. If the state is draining, unavailable or no-eligible-idea, explain the state and leave new work unassigned. If the link just changed, check whoami again after the next refresh. There is no separate chat enrollment step. Do not dispatch twice through different paths. Review, approval and hold decisions remain separate from ordinary worker requests.
