@@ -191,7 +191,8 @@ export function readAgyAppConversations(
 
 export type AgyWakeEligibility =
   | { eligible: true }
-  | { eligible: false; reason: string };
+  /** `turnEnded`: only work in the background, such as a long command, keeps the chat from being fully idle. */
+  | { eligible: false; reason: string; turnEnded?: true };
 
 /**
  * Checks fresh DB state for whether `conversationId` is an idle, primary, non-killed Desktop chat.
@@ -239,9 +240,8 @@ export function checkAgyConversationIdle(conversationId: string, dbPath = AGY_SU
     if (row.nesting_depth !== 0 || (row.parent_conversation_id !== "" && row.parent_conversation_id !== null)) {
       return { eligible: false, reason: "not a primary conversation" };
     }
-    if (row.status !== "CASCADE_RUN_STATUS_IDLE" || row.not_fully_idle !== 0) {
-      return { eligible: false, reason: "conversation is not idle" };
-    }
+    if (row.status !== "CASCADE_RUN_STATUS_IDLE") return { eligible: false, reason: "conversation is not idle" };
+    if (row.not_fully_idle !== 0) return { eligible: false, reason: "background work still runs", turnEnded: true };
     return { eligible: true };
   } catch {
     return { eligible: false, reason: "cannot read conversation state" };
