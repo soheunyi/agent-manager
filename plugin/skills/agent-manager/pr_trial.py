@@ -33,6 +33,9 @@ def _settled(db):
     # dispatch, publication or delivery must be reconciled before a transfer.
     _require(not db.execute("select 1 from heads where state in ('reserved','running','posting')").fetchone())
     _require(not db.execute("select 1 from deliveries where state!='done'").fetchone())
+    if _exists(db, "paired_reviews"):
+        _require(not any(reviews.pair_waits(db, *row) for row in db.execute(
+            "select pr,sha from paired_reviews where state in ('reserved','running')").fetchall()))
     if _exists(db, "second_opinions"):
         _require(not db.execute("select 1 from second_opinions where state!='saved'").fetchone())
 
