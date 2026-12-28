@@ -15,7 +15,7 @@ An enrolled owner sends [review-plan](../plugin/skills/agent-manager/idea.md) on
 
 Existing PRs without a choice retain file-based defaults, including full review for protected changes. Each new head gets its own claim and verdict. Public evidence, holds, protected approval and integration checks are independent of the requested effort. The server rechecks the head and base before merging. Ordinary PRs do not require a Main wake.
 
-The first review covers the entire change and records critical interaction traces. Large or sensitive follow-ups retain full coverage. A verified previous endpoint helps reviewers start with the fix, fully trace critical paths and avoid repeating unrelated exploratory work only where earlier evidence confirms independence. A follow-up can concentrate detailed work on the delta and affected paths only after an evidenced prior review at the same depth and base, with no serious or sensitive history. The helper checks locally available Git objects, unchanged file scope and a small delta in presentation, documentation or test files. Its hint never replaces the original comparison, independent risk assessment, prior finding checks or a new verdict. Missing evidence and high risk require detailed whole review. See [review instructions](../AGENT_README.md#follow-up-reviews).
+Every review covers the entire change. A report with only P3s does not block the merge. A first review of more than 800 changed lines outside tests gets a second independent reviewer. If the third review still has a P2 or higher, the server stops fixes and reviews until the user decides. See [review instructions](../AGENT_README.md#follow-up-reviews).
 
 ## Keep a laptop profile valid across macOS reboots
 
