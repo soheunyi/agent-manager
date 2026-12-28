@@ -23,6 +23,12 @@ const PATHS = {
   check: "M3.5 8.5l3 3 6-7",
   tidy: "M2.5 8h3M5.5 8V4h3M5.5 8v4h3M10.5 4h3M10.5 12h3",
   note: "M3 3h10v7l-3 3H3ZM13 10h-3v3",
+  /** Edges brought into line. */
+  align: "M2.75 2.5v11M5.5 4h8v2.75h-8ZM5.5 9.25h5V12h-5Z",
+  /** The project's own history: a book, so that it cannot be taken for a file. */
+  record: "M3.25 12.5v-9A1.5 1.5 0 0 1 4.75 2h7a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1h-7a1.5 1.5 0 0 1 0-3h8M6.25 5h3.5",
+  /** A file that a note rests on. */
+  source: "M4.5 2h4.75l3.25 3.25V13a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1ZM9 2v3.5h3.5M6 8.5h4M6 11h4",
   undo: "M5.5 3.5 3 6l2.5 2.5M3 6h6.5a3.5 3.5 0 0 1 0 7H7",
 } as const;
 

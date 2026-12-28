@@ -1,7 +1,7 @@
 // The map of the research: notes placed by hand, lines between them, and ways into the records and sources behind them.
 
 import { applyNodeChanges, BaseEdge, ConnectionMode, EdgeLabelRenderer, Handle, Position, ReactFlow, type Edge, type EdgeProps, type InternalNode, type Node, type NodeProps, type ReactFlowInstance } from "@xyflow/react";
-import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import type { AtlasNote } from "../../../shared/projectAtlas.ts";
 import { Icon } from "../icons.tsx";
@@ -15,7 +15,11 @@ import { tidy } from "./tidy.ts";
 
 const SIDES = [Position.Right, Position.Bottom, Position.Left, Position.Top];
 /** Below this zoom the small text is no longer readable. */
-const READABLE = 0.7;
+const READABLE = 0.8;
+/** The zoom a map opens at when all of it would be too small, and the least one a chosen note is brought into view with. */
+const OPENING = 0.9;
+/** On a map seen from far away the lines get wider, so that they do not fade. It goes in steps, so most zooming draws nothing again. */
+const farOf = (zoom: number): number => Math.min(2.5, Math.max(1, Math.round(8 / zoom) / 10));
 /** The tools stand below the notes. In a narrow column there are two rows of them, as in research.css. */
 const toolsHeight = (width: number): number => (width <= 480 ? 104 : 64);
 const fit = (width: number) => ({ padding: { top: "8px", left: "24px", right: "24px", bottom: `${toolsHeight(width)}px` }, maxZoom: 1.15, minZoom: 0.2 }) as const;
@@ -134,12 +138,12 @@ function NoteCard({ id }: NodeProps) {
           <span className="rs-behind">
             {history.length > 0 && (
               <button type="button" className="nodrag" onClick={(e) => open(e, history.length === 1 ? { kind: "record", name: history[0]! } : { kind: "index", noteId: id })}>
-                <Icon name="check" />{several(history.length, "Record", "records")}
+                <Icon name="record" />{several(history.length, "Record", "records")}
               </button>
             )}
             {files.length > 0 && (
-              <button type="button" className="nodrag" onClick={(e) => open(e, files.length === 1 ? { kind: "source", path: files[0]! } : { kind: "index", noteId: id })}>
-                {several(files.length, "Source", "sources")}
+              <button type="button" className="nodrag is-source" onClick={(e) => open(e, files.length === 1 ? { kind: "source", path: files[0]! } : { kind: "index", noteId: id })}>
+                <Icon name="source" />{several(files.length, "Source", "sources")}
               </button>
             )}
           </span>
@@ -204,6 +208,7 @@ export function ResearchMap({ store, research, places, lead, expanded, onExpande
   const moved = useRef(store.kept.view !== null);
   /** Some notes are out of sight. */
   const [partly, setPartly] = useState(false);
+  const [far, setFar] = useState(() => farOf(store.kept.view?.zoom ?? 1));
   const shown = useMemo(() => (fresh ? [...map.notes, fresh] : map.notes), [map.notes, fresh]);
   const [nodes, setNodes] = useState(() => nodesOf(shown));
   useEffect(() => setNodes((prev) => nodesOf(shown).map((n) => ({ ...prev.find((p) => p.id === n.id), ...n }))), [shown]);
@@ -218,7 +223,7 @@ export function ResearchMap({ store, research, places, lead, expanded, onExpande
     const [right, low] = [Math.max(...notes.map((n) => n.x + (n.width ?? NOTE_WIDTH))), Math.max(...rf.getNodes().map((n) => n.position.y + (n.measured?.height ?? 0)))];
     const zoom = Math.min((area.clientWidth - 48) / (right - left), (area.clientHeight - 8 - toolsHeight(area.clientWidth)) / (low - top));
     // Where all of it would be too small to read, it opens at its beginning and the rest is a drag away.
-    if (zoom < READABLE) void rf.setViewport({ x: 16 - left * 0.85, y: 8 - top * 0.85, zoom: 0.85 });
+    if (zoom < READABLE) void rf.setViewport({ x: 16 - left * OPENING, y: 8 - top * OPENING, zoom: OPENING });
     else void rf.fitView(fit(area.clientWidth));
   };
   const look = () => {
@@ -267,7 +272,7 @@ export function ResearchMap({ store, research, places, lead, expanded, onExpande
       // A note taller than the map can never be seen whole.
       if (fits || (card.height > area.height - 52 && card.top < area.bottom - 52 && card.bottom > area.top)) return;
       moved.current = true;
-      const zoom = Math.max(flow.current.getZoom(), 0.85);
+      const zoom = Math.max(flow.current.getZoom(), OPENING);
       const at = box(node);
       void flow.current.setCenter(at.x + at.w / 2, at.y + Math.min(at.h, (area.height - 72) / zoom) / 2, { zoom, duration: 220 });
     }, 60);
@@ -308,8 +313,9 @@ export function ResearchMap({ store, research, places, lead, expanded, onExpande
   useLayoutEffect(() => {
     order.current = paths.order;
   }, [paths]);
+  const names = useMemo(() => new Map(map.notes.map((n) => [n.id, noteName(n)])), [map.notes]);
   const lines = (ready ? map.edges : []).map((e, i): Edge => ({
-    id: `${e.from}-${e.to}-${i}`, data: { drawn: paths.lines[i] }, source: e.from, target: e.to, type: "line", selected: research.line?.from === e.from && research.line.to === e.to,
+    id: `${e.from}-${e.to}-${i}`, ariaLabel: `Line from “${names.get(e.from) ?? "a note"}” to “${names.get(e.to) ?? "a note"}”`, data: { drawn: paths.lines[i] }, source: e.from, target: e.to, type: "line", selected: research.line?.from === e.from && research.line.to === e.to,
   }));
   // Tidy, an undo or another window can take notes out of sight.
   useEffect(() => {
@@ -348,19 +354,19 @@ export function ResearchMap({ store, research, places, lead, expanded, onExpande
               {research.canUndo && <ToolGroup><IconButton icon="undo" label="Undo the last map change (⌘Z)" onClick={() => store.undo()} /></ToolGroup>}
               <div className="rs-draw"><ToolGroup>
                 <ToolButton icon="plus" aria-label="New note" title="New note" onClick={() => add()}>Note</ToolButton>
-                <ToolButton icon="tidy" onClick={tidyUp} title={`Shorten and untangle the connections. ${chosen.length > 1 ? "Moves only the chosen notes." : "To move only some notes, choose them first with Shift."}`}>Tidy</ToolButton>
+                <ToolButton icon="align" onClick={tidyUp} title={`Shorten and untangle the connections. ${chosen.length > 1 ? "Moves only the chosen notes." : "To move only some notes, choose them first with Shift."}`}>Tidy</ToolButton>
               </ToolGroup></div>
-              <ToolGroup>
-                <IconButton icon="sessions" label="Records and sources" onClick={() => store.read({ kind: "index", noteId: null })} />
+              <div className="rs-word"><ToolGroup>
+                <ToolButton icon="record" aria-label="Records and sources" title="Records and sources" onClick={() => store.read({ kind: "index", noteId: null })}>Records</ToolButton>
                 {toTalk}
-              </ToolGroup>
+              </ToolGroup></div>
             </>
           )}
           {!ready && toTalk && <ToolGroup>{toTalk}</ToolGroup>}
         </div>
         <SaveLine store={store} research={research} flash={flash} />
         <div className="idea-layout">
-          <div ref={canvas} className="idea-canvas is-free" tabIndex={-1}
+          <div ref={canvas} className="idea-canvas is-free" tabIndex={-1} style={{ "--rs-far": far } as CSSProperties}
             onDoubleClick={(e) => ready && (e.target as Element).classList.contains("react-flow__pane") && add({ x: e.clientX - 12, y: e.clientY - 18 })}
             onKeyDown={(e) => {
               if (!(e.target instanceof HTMLTextAreaElement) && ready && e.key === "Escape") store.set({ selected: null, line: null });
@@ -406,6 +412,7 @@ export function ResearchMap({ store, research, places, lead, expanded, onExpande
                 setMenu(null);
                 if (e) moved.current = true;
               }}
+              onMove={(_, view) => setFar(farOf(view.zoom))}
               onMoveEnd={(_, view) => {
                 if (moved.current) store.keepView(view);
                 look();
@@ -457,7 +464,7 @@ export function ResearchMap({ store, research, places, lead, expanded, onExpande
             {ready && carried && editing !== carried.id && (
               <div className="rs-tools">
                 <ToolGroup>
-                  <ToolButton onClick={() => onCarry(carried)}>Add to message</ToolButton>
+                  <ToolButton icon="chat" onClick={() => onCarry(carried)}>Add to message</ToolButton>
                   <MenuButton icon="swap" label="Link this note to" text={linked.length > 0 ? `Linked to ${linked.length}` : "Link"} groups={[places.filter((p) => !p.dropped || linked.includes(p.id)).map((p) => ({
                     key: p.id, label: p.dropped ? `${p.name} (dropped)` : p.name, onSelect: () => toggle(p.id), lead: linked.includes(p.id) ? <Icon name="check" /> : null,
                   }))]} />

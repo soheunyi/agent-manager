@@ -35,7 +35,9 @@ export interface Course {
 
 const OPPOSITE: Record<Side, Side> = { left: "right", right: "left", top: "bottom", bottom: "top" };
 const OUT: Record<Side, Point> = { left: [-1, 0], right: [1, 0], top: [0, -1], bottom: [0, 1] };
-const HEAD = 9;
+const HEAD = 11;
+/** Half the width of the arrowhead for each pixel of its length. */
+const SLIM = 0.42;
 /** Leaves the edge of the card visible in front of the arrowhead. */
 const NEAR = 1.5;
 
@@ -110,7 +112,7 @@ export function courseOf(j: Join): Course {
   const ahead = gap - near - long;
   // Cards that cover each other leave no room for a curve.
   const bend = ahead > 0 ? Math.min(ahead, Math.max(ahead / 2, 0.4 * Math.hypot(back[0] - p[0], back[1] - p[1]))) : 0;
-  const half = long / 2;
+  const half = long * SLIM;
   return {
     curve: [p, [p[0] + nx * bend, p[1] + ny * bend], [back[0] - nx * bend, back[1] - ny * bend], back],
     head: [tip, [back[0] - ny * half, back[1] + nx * half], [back[0] + ny * half, back[1] - nx * half]],

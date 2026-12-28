@@ -9,37 +9,48 @@
 .ov-map-title:has(> .ov-group) { overflow: visible; }
 /* Where the switch between the maps stands once a project is connected. */
 .rs-connect { display: flex; flex: 1; }
+.rs-map { --rs-line: #74747c; --rs-source: #1d6a61; --rs-edge: 0 0 0 1px rgba(0, 0, 0, 0.15), 0 1px 3px rgba(0, 0, 0, 0.1); }
+@media (prefers-color-scheme: dark) {
+  .rs-map { --rs-line: #94949c; --rs-source: #82c9bd; --rs-edge: 0 0 0 1px rgba(255, 255, 255, 0.2), 0 1px 3px rgba(0, 0, 0, 0.4); }
+}
 .rs-map .react-flow__node { transition: none; }
-.rs-map .react-flow__edge-path { stroke: var(--ov-dash); stroke-width: 1.2; }
-.rs-map .rs-head { fill: var(--ov-ink-3); stroke: var(--ov-ink-3); stroke-width: 2; stroke-linejoin: round; }
-.rs-map .react-flow__edge:is(:hover, .selected) :is(.react-flow__edge-path, .rs-head) { stroke: var(--ov-select-ink); }
-.rs-map .react-flow__edge:is(:hover, .selected) .rs-head { fill: var(--ov-select-ink); }
+.rs-map .react-flow__edge-path { stroke: var(--rs-line); stroke-width: calc(1.6px * var(--rs-far, 1)); }
+.rs-map .rs-head { fill: var(--rs-line); stroke: var(--rs-line); stroke-width: calc(1.6px * var(--rs-far, 1)); stroke-linejoin: round; }
+.rs-map .react-flow__edge:focus-visible { outline: none; }
+.rs-map .react-flow__edge:is(:hover, .selected, :focus-visible) :is(.react-flow__edge-path, .rs-head) { stroke: var(--ov-select-ink); }
+.rs-map .react-flow__edge:is(:hover, .selected, :focus-visible) .react-flow__edge-path { stroke-width: calc(2.4px * var(--rs-far, 1)); }
+.rs-map .react-flow__edge:is(:hover, .selected, :focus-visible) .rs-head { fill: var(--ov-select-ink); }
 /* A line can run behind a note that it does not belong to. The button that removes it stays in reach. */
 .rs-map .react-flow__edgelabel-renderer { z-index: 1; }
 
-.rs-note { --note: transparent; display: flex; flex-direction: column; align-items: stretch; gap: 6px; box-sizing: border-box; height: auto; padding: 10px 13px; cursor: grab; }
+.rs-note { --note: transparent; display: flex; flex-direction: column; align-items: stretch; gap: 6px; box-sizing: border-box; height: auto; padding: 10px 13px; box-shadow: var(--rs-edge); font-size: 14px; line-height: 20px; cursor: grab; }
 .rs-note[data-color="indigo"] { --note: #5b63c9; }
 .rs-note[data-color="sky"] { --note: #3d8fc4; }
 .rs-note[data-color="green"] { --note: #3f9a5b; }
 .rs-note[data-color="amber"] { --note: #c7952b; }
 .rs-note[data-color="rose"] { --note: #c65a52; }
-.ov .rs-note[data-color] { background: color-mix(in srgb, var(--note) 12%, var(--ov-card)); }
+.ov .rs-note[data-color] { background: color-mix(in srgb, var(--note) 14%, var(--ov-card)); }
+.rs-note[data-color]:not(.selected) { box-shadow: 0 0 0 1px color-mix(in srgb, var(--note) 48%, transparent), 0 1px 3px rgba(0, 0, 0, 0.1); }
 .rs-note, .rs-reader article, .rs-tools .ov-menu-label { word-break: keep-all; overflow-wrap: anywhere; }
 .rs-note-text { min-width: 0; text-align: left; }
-.rs-note .ov-node-name { overflow: visible; white-space: normal; text-wrap: pretty; }
-.rs-note .ov-prose { padding-top: 2px; color: var(--ov-ink-3); font-size: 12px; line-height: 17px; }
+.rs-note .ov-node-name { overflow: visible; font-weight: 600; white-space: normal; text-wrap: pretty; }
+.rs-note .ov-prose { padding-top: 2px; color: var(--ov-ink-2); font-size: 14px; line-height: 20px; }
+.rs-note .ov-prose :is(strong, .is-heading, th) { color: var(--ov-ink); }
+.rs-note .ov-prose :is(blockquote, li > span) { color: inherit; }
 .rs-note .ov-prose :is(p, li, blockquote, td, th) { font-size: inherit; line-height: inherit; }
 .rs-note .ov-prose p { white-space: pre-line; }
 .rs-note.is-large { padding: 13px 16px; }
-.rs-note.is-large .ov-node-name { font-size: 17px; line-height: 23px; font-weight: 600; letter-spacing: -0.05px; }
+.rs-note.is-large .ov-node-name { font-size: 18px; line-height: 24px; letter-spacing: -0.05px; }
 .ov .rs-pick { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 0; border: 0; border-radius: inherit; background: none; cursor: grab; }
 .ov .rs-pick:focus-visible { outline: none; box-shadow: var(--ov-focus); }
 .rs-note > .rs-note-text, .rs-note > .rs-behind { position: relative; }
-.rs-behind { display: flex; flex-wrap: wrap; gap: 2px 4px; margin: 0 -6px -4px; }
-.rs-behind button { appearance: none; display: flex; align-items: center; gap: 4px; height: 24px; padding: 0 6px; border: 0; border-radius: 6px; background: none; color: var(--ov-select-ink); font: inherit; font-size: 12px; line-height: 16px; cursor: pointer; }
-.rs-behind button:hover { background: var(--ov-select-bg); }
-.rs-behind .icon { width: 12px; height: 12px; stroke-width: 1.8; }
-.ov .rs-edit { box-sizing: border-box; width: 100%; margin: 0; padding: 0; border: 0; background: none; color: var(--ov-ink); font: inherit; line-height: 18px; resize: none; overflow: hidden; }
+/* The drawing of an icon starts 2px inside its box. So the drawing, and not the box, stands on the edge of the text. */
+.rs-behind { display: flex; flex-wrap: wrap; gap: 2px 4px; margin: 0 -8px -4px; }
+.rs-behind button { appearance: none; display: flex; align-items: center; gap: 5px; height: 24px; padding: 0 6px; border: 0; border-radius: 6px; background: none; color: var(--ov-select-ink); font: inherit; font-size: 13px; font-weight: 500; line-height: 18px; cursor: pointer; }
+.rs-behind button.is-source { color: var(--rs-source); }
+.rs-behind button:hover { background: color-mix(in srgb, currentColor 12%, transparent); }
+.rs-behind .icon { width: 14px; height: 14px; stroke-width: 1.5; }
+.ov .rs-edit { box-sizing: border-box; width: 100%; margin: 0; padding: 0; border: 0; background: none; color: var(--ov-ink); font: inherit; resize: none; overflow: hidden; }
 .ov .rs-edit:focus-visible { box-shadow: none; }
 .rs-edit::placeholder { color: var(--ov-ink-3); opacity: 1; }
 
@@ -49,11 +60,18 @@
 .rs-tools .ov-menu { top: auto; right: auto; bottom: calc(100% + 8px); left: 50%; width: 280px; max-height: min(420px, 60vh); overflow-y: auto; transform: translateX(-50%); }
 .rs-count { padding: 0 10px; white-space: nowrap; }
 .rs-layer { container-type: inline-size; }
+/* The word goes before the tool does. The tool keeps its name for the pointer and for a screen reader. */
+@container (max-width: 540px) {
+  .rs-word:has(.icon-chat) .ov-tool { width: 28px; padding: 0 6px; }
+  .rs-word:has(.icon-chat) .ov-tool > span { display: none; }
+}
 @container (max-width: 480px) {
   /* A narrow head has no room for these, so they stand below the notes, in reach of the thumb. */
   .rs-draw, .rs-layer .ov-map-head > .ov-group:has(.icon-note) { position: absolute; z-index: 6; bottom: 16px; left: 16px; }
   .rs-draw > .ov-group, .rs-layer .ov-map-head > .ov-group:has(.icon-note) { box-shadow: var(--ov-lift); }
   .rs-layer .ov-map-head > .ov-group:has(.icon-note) { left: 56px; }
+  .rs-word .ov-tool { width: 28px; padding: 0 6px; }
+  .rs-word .ov-tool > span { display: none; }
   .rs-tools { justify-content: flex-end; }
   .rs-tools:has(> .ov-group > .ov-menu-wrap) { bottom: 60px; justify-content: center; }
 }
