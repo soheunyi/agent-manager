@@ -1,16 +1,24 @@
 // The app's frame: the rail, then a workstream page or one of the global sections.
 
-import { useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import type { PlaceIndex } from "../../../shared/places.ts";
-import type { AgentView, Snapshot } from "../../../shared/types.ts";
+import type { AgentView, IdeaView, Snapshot } from "../../../shared/types.ts";
 import { authLines } from "../Alerts.tsx";
 import { createWorkstream, loadHubMap } from "../api.ts";
 import { headroomClass } from "../Usage.tsx";
 import { useStored } from "../useStored.ts";
+import { RAIL_WIDTH } from "./columns.ts";
 import { FrameView, SideToggle, useFrame } from "./Frame.tsx";
 import { HubPage } from "./HubPage.tsx";
-import { activeRows, lastActive, needsOf, since, type World } from "./model.ts";
-import { NameForm, Rail, type Section, type StreamRow } from "./Sidebar.tsx";
+import { Jump, isJumpKey, type JumpGroup } from "./Jump.tsx";
+import { LAST_LOOK_KEY, readLooks, recordLook } from "./lastLook.ts";
+import { ideaGlyph, ideaRows, type World } from "./model.ts";
+import { SearchPage } from "./SearchPage.tsx";
+import { SessionsPage } from "./SessionsPage.tsx";
+import { NameForm, Rail, type Section } from "./Sidebar.tsx";
+import { hubRow, inOrder, readOrder, streamRow } from "./streams.ts";
+import { TimelinePage } from "./TimelinePage.tsx";
 import { WorkstreamPage, type Flash } from "./WorkstreamPage.tsx";
 
 const NONE: never[] = [];
@@ -24,7 +32,7 @@ function providerAlert(snapshot: Snapshot | null): string | null {
   return null;
 }
 
-export function OverviewShell({ snapshot, places, now, lost, section, onSection, onPrevious, flash, renderOpen, children }: {
+export function OverviewShell({ snapshot, places, now, lost, section, onSection, onPrevious, flash, renderOpen, streamEpoch = 0, notices = null, children }: {
   /** Null until the first snapshot arrives. */
   snapshot: Snapshot | null;
   places: PlaceIndex;
@@ -36,12 +44,18 @@ export function OverviewShell({ snapshot, places, now, lost, section, onSection,
   onPrevious: () => void;
   flash: Flash;
   renderOpen: (agent: AgentView) => ReactNode;
-  /** The section to show when it is not Workstreams. */
+  /** Goes up when the live connection starts again. */
+  streamEpoch?: number;
+  /** The delivery log, when a notice led to All sessions. */
+  notices?: ReactNode;
+  /** Phone access, the one section that keeps its earlier page. */
   children: ReactNode;
 }) {
   const frame = useFrame();
   const [currentId, setCurrentId] = useStored("am-workstream", "", isString);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
+  /** Goes up when another page or the jump list leads to a place, so that the page opens again there. */
+  const [turn, setTurn] = useState(0);
   const [created, setCreated] = useState<{ id: string; name: string } | null>(null);
 
   const world: World = useMemo(() => ({
@@ -58,20 +72,45 @@ export function OverviewShell({ snapshot, places, now, lost, section, onSection,
   const hub = snapshot?.hubMailWorkstreams;
   const catalog = hub ?? world.workstreams;
   const streams = hub && created && !catalog.some((w) => w.id === created.id) ? [...catalog, created] : catalog;
-  const rowOf = useMemo(() => (id: string, name: string): StreamRow => {
-    const ws = hub ? undefined : world.workstreams.find((w) => w.id === id);
-    if (!ws) {
-      const held = snapshot?.peerEdgeCounts?.[id]?.held ?? 0;
-      return { id, name, count: held, glyph: held > 0 ? "need" : null, note: held > 0 ? `${held} paused` : "" };
+  const [order, setOrder] = useStored("am-workstream-order", "[]", isString);
+  const ordered = inOrder(streams, readOrder(order));
+  const current = ordered.find((w) => w.id === currentId) ?? ordered[0];
+  /** The Idea left open in each workstream, so its tab leads back there. A page load starts at Main. */
+  const [leftAt, setLeftAt] = useState<Record<string, string | null>>({});
+  /** The hub sends the Ideas of a workstream only when it is opened. */
+  const [hubIdeas, setHubIdeas] = useState<Record<string, readonly IdeaView[]>>({});
+  const onHubIdeas = useCallback((id: string, ideas: readonly IdeaView[]) => setHubIdeas((prev) => ({ ...prev, [id]: ideas })), []);
+  const [jump, setJump] = useState(false);
+  const ready = snapshot !== null;
+  useEffect(() => {
+    if (!ready) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!isJumpKey(e) || e.isComposing) return;
+      e.preventDefault();
+      // At once, so that what is typed next already goes into the list.
+      flushSync(() => setJump((open) => !open));
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [ready]);
+  const rows = useMemo(() => {
+    let looks: ReturnType<typeof readLooks> = {};
+    try {
+      looks = readLooks(localStorage.getItem(LAST_LOOK_KEY));
+    } catch {
+      // Without storage nothing is marked as new.
     }
-    const needs = needsOf(ws, world).length;
-    if (needs > 0) return { id, name, count: needs, glyph: "need", note: needs === 1 ? "1 needs you" : `${needs} need you` };
-    const working = activeRows(ws, world).filter((r) => r.glyph === "work").length;
-    const active = lastActive(ws, world);
-    return { id, name, count: working, glyph: working > 0 ? "work" : null, note: working > 0 ? `${working} working` : active ? `Active ${since(world.now - active)}` : "" };
-  }, [hub, world, snapshot]);
+    return ordered.map(({ id, name }) => {
+      const ws = hub ? undefined : world.workstreams.find((w) => w.id === id);
+      return ws
+        ? streamRow(ws, world, snapshot?.rootFindings?.[id] ?? null, id === current?.id && section === "workstreams" ? null : looks[id]?.seen ?? null)
+        : hubRow(id, name, snapshot?.peerEdgeCounts?.[id]?.held ?? 0);
+    });
+  }, [snapshot, world, order, current?.id, created, section]);
 
   const go = (id: string) => {
+    // What came in until this moment has been seen.
+    if (current && section === "workstreams") recordLook(current.id, Date.now());
     setCurrentId(id);
     frame.closeDrawer();
   };
@@ -90,6 +129,7 @@ export function OverviewShell({ snapshot, places, now, lost, section, onSection,
     <Rail
       section={section}
       alert={providerAlert(snapshot)}
+      waiting={rows.reduce((n, r) => n + r.needs, 0)}
       onSection={(s) => {
         onSection(s);
         frame.closeDrawer();
@@ -98,7 +138,7 @@ export function OverviewShell({ snapshot, places, now, lost, section, onSection,
   );
   const banner = lost ? <p className="ov-banner" role="status">Reconnecting. What you see can be out of date.</p> : null;
   const plain = (content: ReactNode) => (
-    <FrameView frame={frame} rail={rail} side={null} panel={null} onClosePanel={() => {}}>
+    <FrameView frame={frame} rail={rail} side={null}>
       <main className="ov-main is-plain">
         {banner}
         {frame.narrow && <header className="ov-bar"><SideToggle frame={frame} /></header>}
@@ -108,36 +148,79 @@ export function OverviewShell({ snapshot, places, now, lost, section, onSection,
   );
 
   if (!snapshot) return plain(<p className="ov-quiet ov-loading">{lost ? "Waiting for the server." : "Connecting…"}</p>);
-  if (section !== "workstreams") return plain(<div className="ov-section">{children}</div>);
-  const current = streams.find((w) => w.id === currentId) ?? streams[0];
-  if (!current) {
-    return plain(
-      <div className="ov-first">
-        <h1>Start a workstream</h1>
-        <p>A workstream holds one research question: its Ideas, the agents on them and what they find.</p>
-        {create && <NameForm label="Workstream name" action="Create" onSave={create} onClose={() => {}} />}
-      </div>,
-    );
-  }
-  const page = {
-    frame, rail, world, banner, flash, onPrevious,
-    notices: authLines(snapshot.usage).map((l) => l.text),
-    streams: streams.filter((w) => w.id !== current.id).map((w) => rowOf(w.id, w.name)),
-    onStream: go,
-    onCreate: create,
+  const onDraft = (place: string, text: string) => setDrafts((prev) => ({ ...prev, [place]: text }));
+  const onPlace = (wsId: string, ideaId: string | null) => {
+    if (wsId !== current?.id) go(wsId);
+    setLeftAt((prev) => ({ ...prev, [wsId]: ideaId }));
+    setTurn(turn + 1);
+    onSection("workstreams");
+    frame.closeDrawer();
   };
-  const ws = hub ? undefined : world.workstreams.find((w) => w.id === current.id);
-  return ws ? (
-    <WorkstreamPage
-      key={ws.id}
-      {...page}
-      ws={ws}
-      snapshot={snapshot}
-      drafts={drafts}
-      onDraft={(place, text) => setDrafts((prev) => ({ ...prev, [place]: text }))}
-      renderOpen={renderOpen}
-    />
-  ) : (
-    <HubPage key={current.id} {...page} stream={current} snapshot={snapshot} />
+  const common = { frame, rail, banner, snapshot, world, flash, onPlace };
+  const page = () => {
+    if (section === "search") return <SearchPage {...common} streamEpoch={streamEpoch} drafts={drafts} onDraft={onDraft} />;
+    if (section === "sessions") return <SessionsPage {...common} notices={notices} onTimeline={() => onSection("timeline")} />;
+    if (section === "timeline") return <TimelinePage {...common} />;
+    if (section !== "workstreams") return plain(<div className="ov-section">{children}</div>);
+    if (!current) {
+      return plain(
+        <div className="ov-first">
+          <h1>Start a workstream</h1>
+          <p>A workstream holds one research question: its Ideas, the agents on them and what they find.</p>
+          {create && <NameForm label="Workstream name" action="Create" onSave={create} onClose={() => {}} />}
+        </div>,
+      );
+    }
+    const props = {
+      frame, rail, world, banner, flash, onPrevious,
+      notices: authLines(snapshot.usage).map((l) => l.text),
+      tabs: {
+        rows,
+        currentId: current.id,
+        width: frame.width - RAIL_WIDTH,
+        onStream: go,
+        onCreate: create,
+        onOrder: (ids: string[]) => setOrder(JSON.stringify(ids)),
+        onJump: () => setJump(true),
+      },
+      startAt: leftAt[current.id] ?? null,
+      onPlaceChange: (ideaId: string | null) => setLeftAt((prev) => ({ ...prev, [current.id]: ideaId })),
+    };
+    const ws = hub ? undefined : world.workstreams.find((w) => w.id === current.id);
+    return ws ? (
+      <WorkstreamPage
+        key={`${ws.id}:${turn}`}
+        {...props}
+        ws={ws}
+        snapshot={snapshot}
+        drafts={drafts}
+        onDraft={onDraft}
+        renderOpen={renderOpen}
+      />
+    ) : (
+      <HubPage key={`${current.id}:${turn}`} {...props} stream={current} snapshot={snapshot} onIdeas={onHubIdeas} />
+    );
+  };
+
+  const ideasOf = (id: string) => (hub ? hubIdeas[id] ?? NONE : world.ideas.filter((i) => i.workstreamId === id));
+  const jumpGroups = (): JumpGroup[] => {
+    const own = [...rows].sort((a, b) => Number(b.id === current?.id) - Number(a.id === current?.id));
+    return [
+      { title: "Workstreams", rows: rows.map((r) => ({ key: r.id, label: r.name, mark: r.mark, note: r.note, onPick: () => {
+        if (r.id !== current?.id) go(r.id);
+        onSection("workstreams");
+      } })) },
+      ...own.map((r) => ({ title: `Ideas in ${r.name}`, rows: ideaRows(ideasOf(r.id)).map(({ idea }) => {
+        const mark = ideaGlyph(idea, world);
+        const note = idea.pending === "new" ? "Proposed, needs you" : mark === "need" ? "Needs you" : mark === "work" ? "Working" : idea.status === "done" ? "Done" : idea.status === "dropped" ? "Dropped" : "";
+        return { key: idea.id, label: idea.name, mark, note, onPick: () => onPlace(r.id, idea.id) };
+      }) })),
+    ];
+  };
+  return (
+    <>
+      {page()}
+      {jump && <Jump label="Jump to a workstream or Idea" placeholder="Workstream or Idea" groups={jumpGroups()} idle={jumpGroups().slice(0, 1)} onClose={() => setJump(false)} />}
+    </>
   );
 }

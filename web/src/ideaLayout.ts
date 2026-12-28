@@ -232,12 +232,12 @@ export const COMPACT_GAPS = { column: 26, row: 10 };
 /** Room for the state mark at a card's right edge. */
 const OVERVIEW_MARK = 20;
 
-export function measureOverviewBox(name: string, shape: OverviewShape, depth: number, marked: boolean): NodeBox {
+export function measureOverviewBox(name: string, shape: OverviewShape, depth: number, marked: boolean, noted = false): NodeBox {
   if (shape === "root") return { width: 84, height: 52 };
   if (shape === "name") {
     const width = depth > 1 ? 204 : 172;
     const lines = wrapTight(name.trim() || "Untitled", depth > 1 ? "500 13px" : "600 13px", 7.6, width - 26 - (marked ? OVERVIEW_MARK : 0));
-    return { width, height: 16 + 18 * lines };
+    return { width, height: 16 + 18 * lines + (noted ? 16 : 0) };
   }
   // A card at the end of the tree has the room for one long line. One beside other branches wraps instead.
   if (shape === "card" && depth > 1) return { width: 357, height: 46 };

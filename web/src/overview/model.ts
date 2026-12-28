@@ -207,23 +207,6 @@ export function newFindingsLine(findings: readonly Change[], since: number | nul
   return places.length > 0 ? `New findings in ${places.join(" and ")}` : null;
 }
 
-export interface Changes {
-  heading: string;
-  /** The rows came in since the last look. Otherwise they are only the latest there are. */
-  fresh: boolean;
-  rows: Change[];
-}
-
-/** Without anything new the last finding stays, because it is where the work stands. */
-export function changesSince(findings: readonly Change[], since: number | null, now: number): Changes {
-  if (since === null) return { heading: findings.length > 0 ? "Latest findings" : "", fresh: false, rows: findings.slice(0, 3) };
-  const time = clock(since, now).replace(/^Yesterday/, "yesterday");
-  const fresh = findings.filter((f) => f.at > since);
-  return fresh.length > 0
-    ? { heading: `Since ${time}`, fresh: true, rows: fresh }
-    : { heading: `Nothing new since ${time}`, fresh: false, rows: findings.slice(0, 1) };
-}
-
 export interface Note {
   id: number;
   from: string;

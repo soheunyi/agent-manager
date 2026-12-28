@@ -44,7 +44,8 @@ export interface SearchTriageViewProps {
   flash: (msg: string, bad?: boolean) => void;
 }
 
-export function SearchTriageView({ workstreams, agents, triage: liveTriage, streamEpoch = 0, now, flash }: SearchTriageViewProps) {
+/** What the search page shows and does, shared by both layouts. */
+export function useSearchTriage({ workstreams, agents, triage: liveTriage, streamEpoch = 0, now, flash }: SearchTriageViewProps) {
   const [query, setQuery] = useState("");
   const [wsFilter, setWsFilter] = useState("all");
   // Idea chats (Main and idea threads) by default; the switch widens list, totals and search to every session.
@@ -57,10 +58,8 @@ export function SearchTriageView({ workstreams, agents, triage: liveTriage, stre
     history: TranscriptHistoryResponse | null;
     seq?: number;
   } | null>(null);
-  const activeSessionId = selection?.sessionId;
   const current = loaded?.selection === selection ? loaded : null;
   const history = current?.history;
-  const matchRef = useRef<HTMLLIElement>(null);
   const [marking, setMarking] = useState(false);
   // The live snapshot carries only the sessions that need attention. "All sessions" fetches the full list.
   const [fullTriage, setFullTriage] = useState<AttentionTriageSnapshot | null>(null);
@@ -245,8 +244,6 @@ export function SearchTriageView({ workstreams, agents, triage: liveTriage, stre
     );
   }, [agents, workstreams, triage, scope]);
 
-  const agentTitleByKey = useMemo(() => new Map(agents.map((a) => [a.key, a.title])), [agents]);
-
   function startSearch(text: string, nextScope: TriageScope, ws: string) {
     setSelection(null);
     setLoaded(null);
@@ -291,10 +288,6 @@ export function SearchTriageView({ workstreams, agents, triage: liveTriage, stre
     return () => { cancelled = true; };
   }, [selection, historyRevision]);
 
-  useEffect(() => {
-    if (current?.seq != null) matchRef.current?.scrollIntoView({ block: "nearest" });
-  }, [current]);
-
   const handleMarkAllRead = async () => {
     const items = greenMarkItems.length > 0 ? greenMarkItems : scoped.markReadItems;
     if (marking || items.length === 0) return;
@@ -335,6 +328,27 @@ export function SearchTriageView({ workstreams, agents, triage: liveTriage, stre
       setMarking(false);
     }
   };
+
+  return {
+    query, setQuery, wsFilter, setWsFilter, scope, setScope, request, hits, selection, setSelection, current, history,
+    marking, triage, agentByKey, dotBySessionId, attentionSessions, greenSessions, greenMarkItems, metadataOnlyAgents,
+    startSearch, handleMarkAllRead, handleMarkSessionRead,
+  };
+}
+
+export function SearchTriageView(props: SearchTriageViewProps) {
+  const { workstreams, now } = props;
+  const {
+    query, setQuery, wsFilter, setWsFilter, scope, setScope, request, hits, selection, setSelection, current, history,
+    marking, triage, agentByKey, dotBySessionId, attentionSessions, greenSessions, greenMarkItems, metadataOnlyAgents,
+    startSearch, handleMarkAllRead, handleMarkSessionRead,
+  } = useSearchTriage(props);
+  const activeSessionId = selection?.sessionId;
+  const matchRef = useRef<HTMLLIElement>(null);
+  const agentTitleByKey = useMemo(() => new Map(props.agents.map((a) => [a.key, a.title])), [props.agents]);
+  useEffect(() => {
+    if (current?.seq != null) matchRef.current?.scrollIntoView({ block: "nearest" });
+  }, [current]);
 
   const blockedCount = attentionSessions.filter((s) => dotBySessionId.get(s.sessionId)?.status === "blocked").length;
 

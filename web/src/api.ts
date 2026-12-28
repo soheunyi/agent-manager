@@ -144,12 +144,12 @@ export function getMessage(id: number): Promise<MessageDetailView> {
   return request("GET", `/api/messages/${id}`);
 }
 
-/** Opens the agent in herdr or in its app. Returns a short description of what was opened. */
 /** Shows a file of this computer in its app, or in Finder when opening it could run something. `agent` wrote the link. */
 export function openFile(path: string, agent: string | null): Promise<{ result: "opened" | "revealed" | "missing" }> {
   return request("POST", "/api/open-file", { path, ...(agent ? { agent } : {}) });
 }
 
+/** Opens the agent in herdr or in its app. Returns a short description of what was opened. */
 export function openAgent(id: string): Promise<{ opened: string }> {
   return request("POST", `/api/agents/${id}/open`);
 }

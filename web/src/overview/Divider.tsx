@@ -1,20 +1,21 @@
 // The line between two columns. Drag it, or focus it and use the arrow keys; a double click takes the first width again.
 
 import { useRef, type KeyboardEvent, type PointerEvent } from "react";
-import type { Column } from "./columns.ts";
+import type { Column, View } from "./columns.ts";
 
 const KEY_STEP = 16;
 
-export function Divider({ label, column, side, onWidth }: {
-  label: string;
+const LABEL: Record<View, string> = { split: "Width of the map", list: "Width of the list", map: "Width of the conversation" };
+
+export function Divider({ view, column, onWidth }: {
+  view: View;
   column: Column;
-  /** Where the sized column stands, seen from the line. */
-  side: "left" | "right";
   /** Null asks for the first width. */
   onWidth: (width: number | null) => void;
 }) {
   const { width, min, max } = column;
-  const sign = side === "left" ? 1 : -1;
+  // Beside the full map the sized column is on the right of the line.
+  const sign = view === "map" ? -1 : 1;
   const from = useRef<{ x: number; width: number } | null>(null);
   const to = (next: number) => {
     const fit = Math.round(Math.min(max, Math.max(min, next)));
@@ -39,7 +40,7 @@ export function Divider({ label, column, side, onWidth }: {
       className="ov-divider"
       role="separator"
       aria-orientation="vertical"
-      aria-label={label}
+      aria-label={LABEL[view]}
       aria-valuenow={width}
       aria-valuemin={min}
       aria-valuemax={max}

@@ -1,5 +1,7 @@
 // The Markdown agents write, as plain data. Anything unknown stays text, and nothing here ever becomes HTML.
 
+import { hideMath, MATH_WORD, readMath, showSource, type Tex } from "./tex.ts";
+
 export type Block =
   | { kind: "p" | "quote"; text: string }
   | { kind: "heading"; level: number; text: string }
@@ -14,7 +16,8 @@ export type Inline =
   | { kind: "strong" | "em"; children: Inline[] }
   | { kind: "link"; href: string; children: Inline[] }
   /** A file on the computer the agent runs on. A web page may not open one, so the server does. */
-  | { kind: "file"; path: string; line: string | null; children: Inline[] };
+  | { kind: "file"; path: string; line: string | null; children: Inline[] }
+  | Tex;
 
 const FENCE = /^\s*(`{3,}|~{3,})/;
 const ITEM = /^(\s*)([-*+]|\d{1,4}[.)])\s+(.*)$/;
@@ -26,7 +29,7 @@ const cells = (line: string): string[] =>
   line.trim().replace(/^\|/, "").replace(/(?<!\\)\|$/, "").split(/(?<!\\)\|/).map((c) => c.trim().replaceAll("\\|", "|"));
 
 export function parseBlocks(source: string): Block[] {
-  const lines = source.replace(/\r\n?/g, "\n").split("\n");
+  const lines = hideMath(source.replace(/\r\n?/g, "\n")).split("\n");
   const blocks: Block[] = [];
   let para: string[] = [];
   const flush = () => {
@@ -40,7 +43,7 @@ export function parseBlocks(source: string): Block[] {
       flush();
       const body: string[] = [];
       while (++i < lines.length && !lines[i]!.trimStart().startsWith(fence)) body.push(lines[i]!);
-      blocks.push({ kind: "code", text: body.join("\n") });
+      blocks.push({ kind: "code", text: showSource(body.join("\n")) });
       continue;
     }
     if (!line.trim()) {
@@ -113,7 +116,7 @@ const URL_TEXT = /https?:\/\/[^\s<>)\]]*[^\s<>)\].,;:!?'"]/;
 const FILE_URL_TEXT = /file:\/\/\/[^\s<>)\]]*[^\s<>)\].,;:!?'"]/;
 const INLINE = new RegExp(
   `(\`+)([^\`]|[^\`][\\s\\S]*?[^\`])\\1(?!\`)|${LINK.source}|(${URL_TEXT.source}|${FILE_URL_TEXT.source})` +
-  String.raw`|\*\*(?=\S)([\s\S]*?\S)\*\*|(?<![\w*])\*(?=[^\s*])([^*\n]*?[^\s*])\*(?![\w*])`, "g");
+  String.raw`|\*\*(?=\S)([\s\S]*?\S)\*\*|(?<![\w*])\*(?=[^\s*])([^*\n]*?[^\s*])\*(?![\w*])|:codex-annotation\{[^{}\n]*\}|${MATH_WORD}`, "g");
 
 const decoded = (path: string): string => {
   try {
@@ -164,25 +167,43 @@ function linkOf(label: string, inside: string): Inline | null {
 
 /** The words alone, for one line of text or inside a button. */
 export const plainText = (text: string): string =>
-  parseInline(text).map(function words(part: Inline): string {
-    return "children" in part ? part.children.map(words).join("") : part.text;
+  parseInline(hideMath(text)).map(function words(part: Inline): string {
+    return "children" in part ? part.children.map(words).join("") : part.kind === "math" ? part.tex : part.text;
   }).join("");
+
+const stands = (part: Inline | undefined): boolean => part?.kind === "math" && part.display;
 
 export function parseInline(text: string): Inline[] {
   const out: Inline[] = [];
   let end = 0;
   for (const m of text.matchAll(INLINE)) {
     let part: Inline | null;
-    if (m[2] !== undefined) part = { kind: "code", text: m[2].trim() };
-    else if (m[4] !== undefined) part = linkOf(m[3]!, m[4]);
-    else if (m[5] !== undefined) part = m[5].startsWith("file:") ? fileLink(m[5], "") : { kind: "link", href: m[5], children: [{ kind: "text", text: m[5] }] };
+    if (m[2] !== undefined) part = { kind: "code", text: showSource(m[2]).trim() };
+    else if (m[4] !== undefined) part = linkOf(m[3]!, showSource(m[4]));
+    else if (m[5] !== undefined) {
+      const url = showSource(m[5]);
+      part = url.startsWith("file:") ? fileLink(url, "") : { kind: "link", href: url, children: [{ kind: "text", text: url }] };
+    }
     else if (m[6] !== undefined) part = { kind: "strong", children: parseInline(m[6]) };
-    else part = { kind: "em", children: parseInline(m[7]!) };
+    else if (m[7] !== undefined) part = { kind: "em", children: parseInline(m[7]) };
+    else if (m[0].startsWith("\uE000")) part = readMath(m[0]);
+    else {
+      // Codex marks which comment of the user it answers.
+      const n = /\bindex="?(\d+)/.exec(m[0])?.[1];
+      part = n ? { kind: "strong", children: [{ kind: "text", text: `Comment ${n}` }] } : { kind: "text", text: "" };
+    }
     if (!part) continue; // it stays in the text before the next match
     if (m.index > end) out.push({ kind: "text", text: text.slice(end, m.index) });
     end = m.index + m[0].length;
     out.push(part);
   }
   if (end < text.length) out.push({ kind: "text", text: text.slice(end) });
-  return out;
+  // A formula on its own line brings its own space, so the line breaks beside it would leave gaps.
+  return out.flatMap((part, i): Inline[] => {
+    if (part.kind !== "text") return [part];
+    let words = part.text;
+    if (stands(out[i - 1])) words = words.trimStart();
+    if (stands(out[i + 1])) words = words.trimEnd();
+    return words || !part.text ? [{ kind: "text", text: words }] : [];
+  });
 }

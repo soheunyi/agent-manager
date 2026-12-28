@@ -4,13 +4,15 @@ import { useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type Key
 import { Icon, type IconName } from "../icons.tsx";
 import type { Glyph } from "./model.ts";
 
-const GLYPH_LABEL: Record<Glyph, string> = { need: "Needs you", work: "Working", done: "Finished", seen: "Idle" };
+/** "new" stands for a finding since the last look, on the tab of another workstream. */
+export type Mark = Glyph | "new";
+const GLYPH_LABEL: Record<Mark, string> = { need: "Needs you", new: "New finding", work: "Working", done: "Finished", seen: "Idle" };
 
-export function GlyphMark({ glyph }: { glyph: Glyph | null }) {
+export function GlyphMark({ glyph }: { glyph: Mark | null }) {
   if (!glyph) return null;
   return (
     <svg className={`ov-glyph is-${glyph}`} role="img" aria-label={GLYPH_LABEL[glyph]} width="12" height="12" viewBox="0 0 12 12" fill="none">
-      {glyph === "need" && <circle cx="6" cy="6" r="4" />}
+      {(glyph === "need" || glyph === "new") && <circle cx="6" cy="6" r="4" />}
       {glyph === "work" && <path d="M6 1.75a4.25 4.25 0 1 1-4.25 4.25" />}
       {glyph === "done" && <path d="M2.5 6.5l2.5 2.5 4.5-5.5" />}
       {glyph === "seen" && <circle cx="6" cy="6" r="3.75" />}
@@ -75,15 +77,19 @@ export function useDismiss(open: boolean, close: () => void, except?: string) {
 }
 
 export interface MenuItem {
+  /** Set when labels can repeat. */
+  key?: string;
   label: string;
+  lead?: ReactNode;
+  note?: string;
   onSelect: () => void;
   mark?: ReactNode;
   danger?: boolean;
   disabled?: boolean;
 }
 
-/** An icon button with a menu. `groups` are separated by a rule; empty groups are skipped. */
-export function MenuButton({ icon, label, groups }: { icon: IconName; label: string; groups: MenuItem[][] }) {
+/** A button with a menu: an icon, or `text` that says what is chosen. `groups` are separated by a rule; empty groups are skipped. */
+export function MenuButton({ icon, label, text, mark, groups }: { icon: IconName; label: string; text?: string; mark?: ReactNode; groups: MenuItem[][] }) {
   const [open, setOpen] = useState(false);
   const ref = useDismiss(open, () => setOpen(false));
   const id = useId();
@@ -100,18 +106,26 @@ export function MenuButton({ icon, label, groups }: { icon: IconName; label: str
   };
   return (
     <div className="ov-menu-wrap" ref={ref} onKeyDown={onKeyDown}>
-      <IconButton icon={icon} label={label} aria-haspopup="menu" aria-expanded={open} aria-controls={open ? id : undefined} onClick={() => setOpen(!open)} />
+      {text === undefined
+        ? <IconButton icon={icon} label={label} aria-haspopup="menu" aria-expanded={open} aria-controls={open ? id : undefined} onClick={() => setOpen(!open)} />
+        : (
+          <button type="button" className="ov-tool ov-menu-text" aria-label={`${label}: ${text}`} title={label} aria-haspopup="menu" aria-expanded={open} aria-controls={open ? id : undefined} onClick={() => setOpen(!open)}>
+            {mark}<span>{text}</span><Icon name={icon} />
+          </button>
+        )}
       {open && (
         <div className="ov-menu" role="menu" id={id} aria-label={label}>
           {groups.filter((g) => g.length > 0).map((group, i) => (
             <div key={i} role="group">
               {group.map((item) => (
-                <button key={item.label} type="button" role="menuitem" className={item.danger ? "is-danger" : ""} disabled={item.disabled}
+                <button key={item.key ?? item.label} type="button" role="menuitem" className={item.danger ? "is-danger" : ""} disabled={item.disabled}
                   onClick={() => {
                     setOpen(false);
                     item.onSelect();
                   }}>
-                  <span>{item.label}</span>
+                  {item.lead !== undefined && <span className="ov-stream-mark">{item.lead}</span>}
+                  <span className="ov-menu-label">{item.label}</span>
+                  {item.note && <small>{item.note}</small>}
                   {item.mark}
                 </button>
               ))}
@@ -120,5 +134,24 @@ export function MenuButton({ icon, label, groups }: { icon: IconName; label: str
         </div>
       )}
     </div>
+  );
+}
+
+/** A small menu that shows its current choice, for one filter with a few options. */
+export function PickMenu<T extends string | number | null>({ label, value, options, onPick }: {
+  label: string;
+  value: T;
+  options: readonly { id: T; label: string }[];
+  onPick: (id: T) => void;
+}) {
+  const at = Math.max(0, options.findIndex((o) => o.id === value));
+  return (
+    <label className="ov-pick">
+      <span>{options[at]?.label}</span>
+      <Icon name="swap" />
+      <select aria-label={label} value={at} onChange={(e) => onPick(options[Number(e.target.value)]!.id)}>
+        {options.map((o, i) => <option key={String(o.id)} value={i}>{o.label}</option>)}
+      </select>
+    </label>
   );
 }

@@ -3,20 +3,27 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { placeIndex } from "../shared/places.ts";
-import type { MessageView } from "../shared/types.ts";
+import type { MessageView, ProviderUsage } from "../shared/types.ts";
 import { buildOverviewDataset } from "../web/src/fixtures/overviewFixtures.ts";
 import { validateFixtureDataset } from "../web/src/fixtureMode.ts";
 import { loadFixtureDataset } from "../web/src/fixtures/m1aFixtures.ts";
 import { COMPACT_GAPS, measureOverviewBox, overviewFit, overviewViewport, stackLayout } from "../web/src/ideaLayout.ts";
 import { LAST_LOOK_KEY, LOOK_GAP_MS, nextLook, readLooks, recordLook } from "../web/src/overview/lastLook.ts";
 import {
-  activeRows, changesSince, clock, duration, ideaGlyph, ideaLine, ideaRows, latestFindings, mergeMessages, needsOf, newFindingsLine, since, strayNeeds, type World,
+  activeRows, clock, duration, ideaGlyph, ideaLine, ideaRows, latestFindings, mergeMessages, needsOf, newFindingsLine, since, strayNeeds, type World,
 } from "../web/src/overview/model.ts";
 import { OverviewShell } from "../web/src/overview/OverviewShell.tsx";
+import { decisionRows, logDays, lookRow, type LogRow } from "../web/src/overview/activityLog.ts";
+import { marked, snippetOf } from "../web/src/overview/SearchPage.tsx";
+import { joinBars, sessionGroups, ticksOf, timelineGroups, usageOf } from "../web/src/overview/sessions.ts";
+import { chatOptions, newChat, startNote } from "../web/src/overview/ideaChat.ts";
+import { matching } from "../web/src/overview/Jump.tsx";
+import { fitTabs, inOrder, moved, quietSince, readOrder, streamRow } from "../web/src/overview/streams.ts";
 import { columnOf } from "../web/src/overview/columns.ts";
 import { mergeConversation, sentState, withEarlier, withLatest } from "../web/src/overview/conversation.ts";
 import { fileOf, parseBlocks, parseInline, plainText } from "../web/src/overview/prose.ts";
-import { Prose } from "../web/src/overview/Prose.tsx";
+import { showSource, splitMath } from "../web/src/overview/tex.ts";
+import { PlainProse, Prose } from "../web/src/overview/Prose.tsx";
 import type { TranscriptHistoryResponse, TranscriptMessageView } from "../shared/types.ts";
 import { view } from "./helpers.ts";
 
@@ -62,23 +69,6 @@ describe("last look", () => {
 describe("what changed", () => {
   const w = world();
   const findings = latestFindings(w.ideas.filter((i) => i.workstreamId === "ws-birds"), null);
-
-  it("lists findings after the last look, newest first", () => {
-    const { heading, rows } = changesSince(findings, NOW - 20 * HOUR, NOW);
-    expect(heading).toBe("Since yesterday, 18:00");
-    expect(rows.map((r) => r.id)).toEqual(["i-priors", "i-gating", "i-quant"]);
-  });
-
-  it("keeps the last finding when nothing is new", () => {
-    const { heading, rows } = changesSince(findings, NOW - HOUR, NOW);
-    expect(heading).toBe("Nothing new since 13:00");
-    expect(rows.map((r) => r.id)).toEqual(["i-priors"]);
-  });
-
-  it("does not call anything new on the first look", () => {
-    expect(changesSince(findings, null, NOW).heading).toBe("Latest findings");
-    expect(changesSince([], null, NOW)).toEqual({ heading: "", fresh: false, rows: [] });
-  });
 
   it("says where findings came in, without repeating them", () => {
     expect(newFindingsLine(findings, NOW - 20 * HOUR)).toBe("New findings in 3 Ideas");
@@ -406,5 +396,214 @@ describe("palette", () => {
       ...["page", "ground", "card", "rail"].filter((on) => contrast(colors.need!, colors[on]!) < 3).map((on) => ["need", on]),
     ];
     expect(low).toEqual([]);
+  });
+});
+
+describe("the record of a workstream", () => {
+  const w = world();
+  const ws = birds(w);
+
+  it("lists what was sent, found and proposed by day, newest first, with the last look in its place", () => {
+    const found: LogRow = { key: "f", kind: "finding", who: "8-bit quantisation", text: "Finding: smaller", at: NOW - 20 * HOUR, ideaId: "i-quant", state: null };
+    const rows = [found, ...decisionRows(needsOf(ws, w), (id) => (id === ws.mainId ? "Main" : id)), ...lookRow(NOW - 15 * HOUR)];
+    const days = logDays(rows, null, NOW);
+    expect(days.map((d) => d.label)).toEqual(["Today", "Yesterday"]);
+    expect(days[0]!.rows[0]!.text).toBe("Stopped for permission: Export calibration set for distillation");
+    expect(days[1]!.rows.map((r) => r.kind)).toEqual(["look", "finding"]);
+    expect(logDays(rows, "finding", NOW).flatMap((d) => d.rows)).toEqual([found]);
+  });
+});
+
+describe("all sessions", () => {
+  it("lists workers and chats by workstream, those that wait first", () => {
+    const { snapshot } = buildOverviewDataset(NOW);
+    const groups = sessionGroups(snapshot, world());
+    expect(groups.map((g) => g.ws?.id)).toEqual(["ws-birds", "ws-floods"]);
+    expect(groups[0]!.rows.map((r) => r.state)).toEqual(["need", "work", "work", "seen", "seen", "quiet"]);
+    expect(groups[0]!.rows[0]).toMatchObject({ title: "Export calibration set for distillation", active: "Waiting 6 min", host: "studio-mac", older: false });
+  });
+
+  it("says when a subscription runs out at this pace", () => {
+    const usage = (usedPercent: number, more: Partial<ProviderUsage> = {}): ProviderUsage => ({
+      provider: "claude", plan: null, updatedAt: NOW - MIN, stale: false, headroom: 100 - usedPercent, note: null,
+      windows: [{ name: "five_hour", usedPercent, resetsAt: NOW + 2 * HOUR, windowMinutes: 300 }], ...more,
+    });
+    // 75% used in 3 hours: the last quarter goes in one more.
+    expect(usageOf(usage(75), NOW)).toMatchObject({ line: "At this pace the 5 hours run out at 15:00.", bars: [{ name: "5 hours", used: 75, passed: 60, resets: "resets 16:00" }] });
+    expect(usageOf(usage(30), NOW).line).toBe("Inside its limits at this pace.");
+    expect(usageOf(usage(30, { stale: true, updatedAt: NOW - 3 * HOUR }), NOW).line).toBe("Read 3 h ago, so this can be out of date.");
+    expect(usageOf(usage(0, { windows: [] }), NOW).line).toBe("No usage has been reported.");
+  });
+});
+
+describe("timeline", () => {
+  it("joins the agents of one Idea into one bar, where waiting for the user wins", () => {
+    expect(joinBars([
+      [{ status: "working", from: 0, to: 10 }, { status: "idle", from: 10, to: 20 }],
+      [{ status: "working", from: 5, to: 12 }, { status: "blocked", from: 12, to: 15 }],
+    ])).toEqual([{ status: "working", from: 0, to: 12 }, { status: "blocked", from: 12, to: 15 }]);
+  });
+
+  it("has a row for Main and each Idea with something to show, and counts only working time", () => {
+    const { timeline } = buildOverviewDataset(NOW);
+    const data = { ...timeline, since: NOW - 6 * HOUR + MIN, until: NOW };
+    const [first] = timelineGroups(data, world(), {}, "ws-birds");
+    expect(first!.tracks.map((t) => t.key)).toEqual(["ws-birds", "i-gating", "i-denoiser", "i-priors", "i-student"]);
+    expect(first!.tracks[4]).toMatchObject({ worked: 24 * MIN, kinds: "Codex" });
+    expect(first!.tracks[3]!.findings).toHaveLength(1);
+  });
+
+  it("puts the axis on whole hours", () => {
+    expect(ticksOf(NOW - 2.5 * HOUR, NOW, 6).map((t) => t.label)).toEqual(["12:00", "13:00"]);
+  });
+});
+
+it("marks the searched words, the whole phrase as one", () => {
+  const html = renderToStaticMarkup(createElement("p", null, ...marked("The noise  samples (a+b) have noise", "noise samples")));
+  expect(html).toBe("<p>The <mark>noise  samples</mark> (a+b) have <mark>noise</mark></p>");
+  expect(marked("a+b", "(")).toEqual(["a+b"]);
+});
+
+describe("workstream tabs", () => {
+  it("says what waits first, then what is new, then what runs", () => {
+    const w = world();
+    const floods = w.workstreams.find((x) => x.id === "ws-floods")!;
+    expect(streamRow(birds(w), w, null, 0)).toMatchObject({ mark: "need", needs: needsOf(birds(w), w).length });
+    expect(streamRow(floods, w, null, null)).toMatchObject({ mark: "work", needs: 0 });
+    expect(quietSince(NOW - 26 * HOUR, NOW)).toBe("Quiet since yesterday");
+    expect(quietSince(null, NOW)).toBe("Quiet");
+  });
+
+  it("keeps the user's order, puts unknown ones last, and moves one next to another", () => {
+    const rows = ["a", "b", "c", "d"].map((id) => ({ id }));
+    expect(inOrder(rows, ["c", "gone", "a"]).map((r) => r.id)).toEqual(["c", "a", "b", "d"]);
+    expect(moved(["a", "b", "c"], "a", "c", true)).toEqual(["b", "c", "a"]);
+    expect(moved(["a", "b", "c"], "c", "a", false)).toEqual(["c", "a", "b"]);
+    expect(moved(["a", "b"], "a", "gone", true)).toEqual(["a", "b"]);
+    expect(readOrder("not json")).toEqual([]);
+  });
+
+  it("always shows the open tab", () => {
+    const rows = ["a", "b", "c", "d", "e", "f"].map((id) => ({ id }));
+    expect(fitTabs(rows, "f", 3000).more).toEqual([]);
+    const { shown, more } = fitTabs(rows, "f", 760);
+    expect(shown.map((r) => r.id)).toContain("f");
+    expect(shown.length + more.length).toBe(6);
+    expect(more.length).toBeGreaterThan(0);
+  });
+
+  it("finds a place by any part of its name", () => {
+    const row = (label: string) => ({ key: label, label, mark: null, note: "", onPick: () => {} });
+    const groups = [{ title: "Workstreams", rows: [row("Tide gauges")] }, { title: "Ideas", rows: [row("Learned denoiser"), row("Gauge gaps")] }];
+    expect(matching(groups, "GAUGE").flatMap((g) => g.rows.map((r) => r.label)).sort()).toEqual(["Gauge gaps", "Tide gauges"]);
+    expect(matching(groups, "nothing").flatMap((g) => g.rows)).toEqual([]);
+  });
+});
+
+describe("the chat of an Idea", () => {
+  const free = view({ id: "ag-free", key: "free", source: "claude-app", kind: "claude", title: "Compare the labellers", lastActivityAt: NOW - 26 * HOUR });
+  const withFree = () => {
+    const w = world();
+    return world({ agents: [...w.agents, free] });
+  };
+
+  it("offers free chats before connected ones, and never a Main or a worker", () => {
+    const w = withFree();
+    const options = chatOptions("i-labels", null, birds(w), w);
+    expect(options[0]).toMatchObject({ agent: { id: "ag-free" }, seat: null });
+    expect(options.slice(1).every((o) => o.seat !== null)).toBe(true);
+    const ids = options.map((o) => o.agent.id);
+    for (const ws of w.workstreams) expect(ids).not.toContain(ws.mainId);
+    for (const id of ids) expect(w.places.of(w.agents.find((a) => a.id === id)!).kind).not.toBe("worker");
+  });
+
+  it("writes a note that starts with the Idea and keeps each finding on one line", () => {
+    const w = world();
+    const idea = { ...w.ideas.find((i) => i.id === "i-labels")!, description: "" };
+    const note = startNote(idea, null, birds(w), ["One\n  two"]);
+    expect(note.startsWith(idea.name)).toBe(true);
+    expect(note).toContain("- One two");
+    expect(note).not.toContain("What it should find out");
+  });
+
+  it("recognises only a chat that appeared after the note was copied, in the chosen app", () => {
+    const w = withFree();
+    const options = chatOptions("i-labels", null, birds(w), w);
+    expect(newChat(options, "claude", new Set(), "Audit")?.agent.id).toBe("ag-free");
+    expect(newChat(options, "claude", new Set(["free"]), "Audit")).toBeNull();
+    expect(newChat(options, "codex", new Set(), "Audit")).toBeNull();
+  });
+});
+
+it("cuts a search result from the user's own words, not from what the app put around them", () => {
+  const body = `# Response annotations:\nInstructions about noise.\n<response-annotations>\n[{"id":"x1","text":"Site 9 is noisy","annotation":"Leave it out"}]\n</response-annotations>\n\n## My request:\nThen rerun`;
+  const hit = { role: "user" as const, body, snippet: '...[{"id":"x1"...' };
+  expect(snippetOf(hit, "rerun")).toBe("“Site 9 is noisy” Leave it out Then rerun");
+  expect(snippetOf({ ...hit, role: "assistant" }, "rerun")).toBe(hit.snippet);
+});
+
+it("names the comment that a Codex answer is about", () => {
+  expect(plainText(':codex-annotation{index="2" id="x1"} Agreed.')).toBe("Comment 2 Agreed.");
+  expect(plainText('`:codex-annotation{index="2"}`')).toBe(':codex-annotation{index="2"}');
+});
+
+it("does not show the end of a background task as something the user said", () => {
+  const at = { sessionId: "s", at: NOW, role: "user" as const };
+  const rows = [{ ...at, seq: 1, body: "<task-notification>\n<status>completed</status>\n</task-notification>" }, { ...at, seq: 2, body: "Go on" }] as unknown as TranscriptMessageView[];
+  expect(mergeConversation(rows, [], { chat: "Main", nameOf: (id) => id, hasMore: false }).map((e) => e.text)).toEqual(["Go on"]);
+});
+
+describe("formulas", () => {
+  const found = (text: string) => splitMath(text).flatMap((p) => (typeof p === "string" ? [] : [[p.tex, p.display] as const]));
+  const html = (source: string) => renderToStaticMarkup(createElement(Prose, { source }));
+
+  it("finds each way to write one", () => {
+    expect(found("so \\(a_i\\) and $b^2$")).toEqual([["a_i", false], ["b^2", false]]);
+    expect(found("\\[\nx = 1\n\\]")).toEqual([["x = 1", true]]);
+    expect(found("$$\nx = 1 % why\n+ 2\n$$")).toEqual([["x = 1 + 2", true]]);
+    expect(found("\\begin{align}\na &= b \\\\[4pt]\nc &= d\n\\end{align}")).toEqual([["\\begin{align} a &= b \\\\[4pt] c &= d \\end{align}", true]]);
+    expect(found("> \\[\n> x\n> \\]")).toEqual([["x", true]]);
+    expect(found("the $n$-th of $KL(p, q)$, 값 $x$는, $\\$5$")).toEqual([["n", false], ["KL(p, q)", false], ["x", false], ["\\$5", false]]);
+  });
+
+  it("leaves money, shell variables, code and unfinished formulas alone", () => {
+    for (const text of [
+      "from $5 to $10, or $5-$10", "$20 (about 30 CA$)", "US$5 and US$6", "$HOME/$USER and $PATH", "\"$A:$B\"", "${HOME}/$", "echo $$; kill $$", "costs \\$5 and \\$6",
+      "`$x$` and ``\\(y\\)``", "```\n$x$\n\\[\ny\n\\]\n```", "~~~\n$x$", "```sh\n$x$",
+      "\\[\nx = 1", "a \\(x", "$$\nx = 1", "$$x", "$x", "\\(a\n\nb\\)", "\\[\n```\ncode\n```\n\\]", "\\\\[4pt] and \\\\]",
+    ]) expect(found(text), text).toEqual([]);
+  });
+
+  it("loses no text, and stays fast on a long one", () => {
+    const text = "a \\(x\\) $5 `$` \\[ y \\] $$ \\] ``` ";
+    expect(splitMath(text).map((p) => (typeof p === "string" ? p : p.source)).join("")).toBe(text);
+    const start = performance.now();
+    for (const piece of ["\\[ ", "$$ ", "$a ", "` `` ", "\\(\n\n"]) splitMath(piece.repeat(16_000));
+    expect(performance.now() - start).toBeLessThan(2_000);
+  });
+
+  it("keeps Markdown out of a formula, and a formula out of code", () => {
+    const table = html("| a | b |\n|---|---|\n| $p(x|y)$ | $a*b*c$ |");
+    expect(table.match(/<td>/g)).toHaveLength(2);
+    expect(table).not.toContain("<em>");
+    expect(html("1. First\n   \\[\n   - x\n   \\]\n2. Second").match(/<li>/g)).toHaveLength(2);
+    expect(html("```\n$x$\n```")).toContain("<pre tabindex=\"0\">$x$</pre>");
+    expect(showSource(html("Before\n\\[x\\]\nafter"))).toMatch(/<p>Before<span class="ov-tex is-display".*<\/span>after<\/p>/s);
+  });
+
+  it("typesets what is common in answers, and shows the source of what cannot be read", () => {
+    const good = html("\\[\n\\underbrace{\\{A_{1},\\ldots,A_{n}\\}}_{\\text{맑은 날}}\n\\quad\\xleftrightarrow{\\;\\text{same site}\\;}\\quad B.\n\\]");
+    expect(good).toContain("katex-display");
+    expect(good).not.toContain("ov-tex-source");
+    expect(html("\\(\\nosuch{x}\\)")).toContain("<code class=\"ov-tex-source\">\\(\\nosuch{x}\\)</code>");
+    expect(html("\\(\\text{<img src=x>}\\)")).not.toContain("<img");
+    expect(html("\\(\\href{javascript:alert(1)}{x}\\)")).not.toContain("href=");
+  });
+
+  it("keeps formulas in one-line summaries", () => {
+    const line = renderToStaticMarkup(createElement(PlainProse, { source: "**Error** is\n\\[e^2\\]" }));
+    expect(line).toContain("katex");
+    expect(line).not.toContain("katex-display");
+    expect(plainText("**Error** is $e^2$")).toBe("Error is e^2");
   });
 });

@@ -886,7 +886,7 @@ export function App() {
   const overview = layout === "overview" && conn !== "no-token";
   const centerContent = (
     <>
-      {!overview && snapshot?.hubMailWorkstreams && <HubMail selection={hubSelection} snapshot={snapshot} now={now} flash={flash} />}
+      {snapshot?.hubMailWorkstreams && <HubMail selection={hubSelection} snapshot={snapshot} now={now} flash={flash} />}
       {snapshot && <Usage usage={snapshot.usage} now={now} />}
 
       {snapshot && <Alerts agents={agents} workstreams={workstreams} places={places} flash={flash} usage={snapshot.usage} />}
@@ -903,7 +903,7 @@ export function App() {
 
       {snapshot && (
         <nav className="tabs">
-          {!overview && <div className="tablist" role="tablist">
+          <div className="tablist" role="tablist">
             <button
               type="button"
               role="tab"
@@ -936,7 +936,7 @@ export function App() {
             >
               Phone access
             </button>
-          </div>}
+          </div>
           {!showPhoneAccess && (
             <input
               className="search"
@@ -1094,13 +1094,11 @@ export function App() {
           onPrevious={() => setLayout("previous")}
           flash={flash}
           renderOpen={(a) => <OpenButton agent={a} flash={flash} />}
+          streamEpoch={streamEpoch}
+          notices={focusEvent && <NotificationStatus now={now} focusEvent={focusEvent} onDismissFocusEvent={dismissFocusEvent} />}
         >
-          <h1>{section === "phone" ? "Phone access" : section === "search" ? "Search & Triage" : section === "timeline" ? "Timeline" : "All sessions"}</h1>
-          {section === "phone" && snapshot ? <PhoneAccess snapshot={snapshot} now={now} flash={flash} />
-            : section === "search" && snapshot ? (
-              <SearchTriageView workstreams={workstreams} ideas={ideas} agents={agents} triage={snapshot.triage}
-                streamEpoch={streamEpoch} now={now} flash={flash} />
-            ) : centerContent}
+          <h1>Phone access</h1>
+          {snapshot && <PhoneAccess snapshot={snapshot} now={now} flash={flash} />}
         </OverviewShell>
         {messageDialog}
         {toast && <div className={`toast ${toast.bad ? "bad" : ""}`} role="status">{toast.text}</div>}

@@ -2,6 +2,8 @@
 
 import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import { openFile } from "../api.ts";
+import { Formula } from "./Formula.tsx";
+import { hideMath } from "./tex.ts";
 import { parseBlocks, parseInline, type Block, type Inline } from "./prose.ts";
 
 /** Room for the bubble above a link. With less, it goes below. */
@@ -10,7 +12,7 @@ const SHOW_AFTER_MS = 250;
 const HIDE_AFTER_MS = 180;
 
 /** Opens the file through the server, since a web page may not. What it really points to shows on hover, because a chat chose the words. */
-function FileLink({ path, line, by, children }: { path: string; line: string | null; by: string | null; children: ReactNode }) {
+export function FileLink({ path, line, by, children }: { path: string; line: string | null; by: string | null; children: ReactNode }) {
   const [shown, setShown] = useState<{ below: boolean; shift: number } | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
@@ -84,6 +86,7 @@ function inline(parts: Inline[], by: string | null): ReactNode[] {
   return parts.map((part, i) => {
     switch (part.kind) {
       case "text": return part.text;
+      case "math": return <Formula key={i} tex={part.tex} display={part.display} source={part.source} />;
       case "code": return <code key={i}>{part.text}</code>;
       case "strong": return <strong key={i}>{inline(part.children, by)}</strong>;
       case "em": return <em key={i}>{inline(part.children, by)}</em>;
@@ -127,4 +130,13 @@ function block(b: Block, key: number, by: string | null): ReactNode {
 /** `by` is the chat that wrote it. A file path without a folder is looked up where that chat works. */
 export const Prose = memo(function Prose({ source, by = null }: { source: string; by?: string | null }) {
   return <div className="ov-prose">{parseBlocks(source).map((b, i) => block(b, i, by))}</div>;
+});
+
+/** The words and formulas alone, for a line that sums a message up or stands inside a button. */
+export const PlainProse = memo(function PlainProse({ source }: { source: string }) {
+  const words = (part: Inline, key: string): ReactNode => {
+    if (part.kind === "math") return <Formula key={key} tex={part.tex} display={false} source={part.source} />;
+    return "children" in part ? part.children.map((child, i) => words(child, `${key}.${i}`)) : part.text;
+  };
+  return <>{parseInline(hideMath(source)).map((part, i) => words(part, String(i)))}</>;
 });
