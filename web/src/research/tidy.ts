@@ -30,6 +30,9 @@ interface Line extends Join {
   heading: Spot;
 }
 interface Unit {
+  /** Where the frame and the cards were at first. Places are worked out from here, so a try that is taken back leaves no trace. */
+  first: readonly Spot[];
+  moved: Spot;
   members: Card[];
   movable: boolean;
   /** Research Manager draws a frame around a group. */
@@ -181,7 +184,10 @@ export function tidy(notes: readonly Placed[], edges: readonly AtlasEdge[], only
   const inside = only !== null && !!chosen[0]?.group && chosen.every((n) => n.group === chosen[0]!.group);
   const members = new Map<string, Card[]>();
   notes.forEach((n, i) => {
-    const whole = n.group !== null && !inside && notes.every((m) => m.group !== n.group || !only || only.has(m.id));
+    const mates = notes.filter((m) => m.group === n.group);
+    const taken = only ? mates.filter((m) => only.has(m.id)).length : mates.length;
+    // A group that stays keeps its frame too, so nothing is put inside it.
+    const whole = n.group !== null && (taken === 0 || (taken === mates.length && !inside));
     const name = whole ? `group ${n.group}` : `note ${n.id}`;
     members.set(name, [...(members.get(name) ?? []), cards[i]!]);
   });
@@ -189,18 +195,20 @@ export function tidy(notes: readonly Placed[], edges: readonly AtlasEdge[], only
     const pad = own.length > 1 ? FRAME : 0;
     const links = [...new Set(own.flatMap((c) => linesAt.get(c)!))];
     const near = [...new Set([...own, ...links.flatMap((l) => [l.from, l.to])])];
-    return { members: own, movable: !only || only.has(own[0]!.id), pad, box: around(own, pad), links, near, lines: [...new Set(near.flatMap((c) => linesAt.get(c)!))] };
+    const box = around(own, pad);
+    return { first: [box, ...own].map(({ x, y }): Spot => [x, y]), moved: [0, 0], members: own, movable: !only || only.has(own[0]!.id), pad, box, links, near, lines: [...new Set(near.flatMap((c) => linesAt.get(c)!))] };
   });
   const unitOf = new Map(units.flatMap((u) => u.members.map((c) => [c, u] as const)));
 
   let work = 0;
   let home = new Map(units.map((u) => [u, { x: u.box.x, y: u.box.y }]));
 
-  const shift = (unit: Unit, dx: number, dy: number) => {
-    for (const box of [unit.box, ...unit.members]) {
-      box.x += dx;
-      box.y += dy;
-    }
+  const put = (unit: Unit, by: Spot) => {
+    unit.moved = by;
+    [unit.box, ...unit.members].forEach((box, i) => {
+      box.x = unit.first[i]![0] + by[0];
+      box.y = unit.first[i]![1] + by[1];
+    });
   };
   const redraw = (moved: readonly Unit[]) => {
     for (const u of moved) for (const l of u.links) l.side = facing(l.from, l.to);
@@ -285,12 +293,12 @@ export function tidy(notes: readonly Placed[], edges: readonly AtlasEdge[], only
     }
     return spots.map(([at, down]) => [Math.round(at), Math.round(down)]);
   };
-  const move = (u: Unit, [x, y]: Spot) => shift(u, x - u.box.x, y - u.box.y);
+  const move = (u: Unit, [x, y]: Spot) => put(u, [x - u.first[0]![0], y - u.first[0]![1]]);
 
   /** The best place for a unit and what the map gains, or null when it should stay. */
   const bestMove = (u: Unit): { u: Unit; target: Spot; gain: number } | null => {
     if (work > MAX_WORK) return null;
-    const start: Spot = [u.box.x, u.box.y];
+    const start = u.moved;
     const now = cost([u]);
     let best = now - WORTH_IT;
     let target: Spot | null = null;
@@ -299,17 +307,17 @@ export function tidy(notes: readonly Placed[], edges: readonly AtlasEdge[], only
       const value = cost([u], best);
       if (value < best) [best, target] = [value, spot];
     }
-    move(u, start);
+    put(u, start);
     redraw([u]);
     return target && { u, target, gain: now - best };
   };
 
   const tryMove = ({ u, target }: { u: Unit; target: Spot }): boolean => {
-    const start: Spot = [u.box.x, u.box.y];
+    const start = u.moved;
     const limit = cost([u]) - WORTH_IT;
     move(u, target);
     if (cost([u], limit) < limit) return true;
-    move(u, start);
+    put(u, start);
     redraw([u]);
     return false;
   };
@@ -319,11 +327,12 @@ export function tidy(notes: readonly Placed[], edges: readonly AtlasEdge[], only
     const limit = cost([u, v]) - WORTH_IT;
     const [a, b] = [u.box, v.box];
     const [dx, dy] = [Math.round(b.x + b.w / 2 - a.x - a.w / 2), Math.round(b.y + b.h / 2 - a.y - a.h / 2)];
-    shift(u, dx, dy);
-    shift(v, -dx, -dy);
+    const [mine, theirs] = [u.moved, v.moved];
+    put(u, [mine[0] + dx, mine[1] + dy]);
+    put(v, [theirs[0] - dx, theirs[1] - dy]);
     if (cost([u, v], limit) < limit) return true;
-    shift(u, -dx, -dy);
-    shift(v, dx, dy);
+    put(u, mine);
+    put(v, theirs);
     redraw([u, v]);
     return false;
   };

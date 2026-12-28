@@ -48,11 +48,12 @@
 .rs-tools .ov-menu-wrap { position: static; }
 .rs-tools .ov-menu { top: auto; right: auto; bottom: calc(100% + 8px); left: 50%; width: 280px; max-height: min(420px, 60vh); overflow-y: auto; transform: translateX(-50%); }
 .rs-count { padding: 0 10px; white-space: nowrap; }
-.rs-map { container-type: inline-size; }
+.rs-layer { container-type: inline-size; }
 @container (max-width: 480px) {
   /* A narrow head has no room for these, so they stand below the notes, in reach of the thumb. */
-  .rs-draw { position: absolute; z-index: 6; bottom: 16px; left: 16px; }
-  .rs-draw > .ov-group { box-shadow: var(--ov-lift); }
+  .rs-draw, .rs-layer .ov-map-head > .ov-group:has(.icon-note) { position: absolute; z-index: 6; bottom: 16px; left: 16px; }
+  .rs-draw > .ov-group, .rs-layer .ov-map-head > .ov-group:has(.icon-note) { box-shadow: var(--ov-lift); }
+  .rs-layer .ov-map-head > .ov-group:has(.icon-note) { left: 56px; }
   .rs-tools { justify-content: flex-end; }
   .rs-tools:has(> .ov-group > .ov-menu-wrap) { bottom: 60px; justify-content: center; }
 }
@@ -129,10 +130,6 @@
 @media (max-width: 840px) {
   .rs-layer .ideas.is-column .ov-map-head:has(> .ov-map-title > .ov-group), .rs-reader .ov-map-head { flex-wrap: nowrap; padding: 0 16px; }
   .rs-layer .ov-map-title:has(> .ov-group) { flex: 1 1 0; }
-  .rs-layer .ov-map-head:has(> .ov-map-title > .ov-group) .ov-tool:has(.icon-note, .icon-tidy):not(.rs-draw *) { width: 28px; padding: 6px; }
-  .rs-layer .ov-map-head:has(> .ov-map-title > .ov-group) .ov-tool:has(.icon-note, .icon-tidy):not(.rs-draw *) span { display: none; }
-  /* The switch between the maps needs the width, so this goes below the map as it does beside the conversation. */
-  .rs-layer .ov-map-head:has(> .ov-map-title > .ov-group) > .ov-group:has(> .ov-tool[aria-pressed]) { position: absolute; z-index: 5; right: 16px; bottom: 24px; }
   .ov-bar-title.is-line > .ov-menu-wrap > .ov-menu button:has(small) { flex-wrap: wrap; }
   .ov-bar-title.is-line > .ov-menu-wrap > .ov-menu small { flex-basis: 100%; box-sizing: border-box; max-width: 100%; padding-left: 20px; }
   .rs-reader article { padding-inline: 20px; }
