@@ -3,7 +3,7 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { PR_REVIEW_WORKSTREAM } from "./health.ts";
+import { isReviewProject } from "./reviewProject.ts";
 import { inspectStoppedMode } from "./registryWriter.ts";
 import { trialOperator, UNSETTLED } from "./trialOperator.ts";
 
@@ -46,8 +46,9 @@ export function workersOn(name?: string): WorkersOn {
   const members = mode ? [mode, ...(mode.members ?? [])] : [];
   if (mode?.phase === "active" && members.some(m => m.workstream === workstream)) return { workstream: project, changed: false };
   // That workstream also owns pull request review, whose open work this command cannot settle.
-  if ([project, ...members.map(m => m.project)].includes(PR_REVIEW_WORKSTREAM))
-    throw Error(`This setup includes the "${PR_REVIEW_WORKSTREAM}" workstream, which also reviews pull requests. ${GUIDE}`);
+  const reviewer = [project, ...members.map(m => m.project)].find(isReviewProject);
+  if (reviewer)
+    throw Error(`This setup includes the "${reviewer}" workstream, which also reviews pull requests. ${GUIDE}`);
   if (mode?.phase === "draining" || (mode?.phase === "staged" && mode.workstream !== workstream))
     throw Error(`An earlier change to "${mode.project}" is unfinished. ${GUIDE}`);
 

@@ -5,9 +5,11 @@
 // (agy CLI agents that run in herdr already appear through herdr).
 // Child conversations have parent_conversation_id and nesting_depth > 0.
 
+import { execFile } from "node:child_process";
 import { realpathSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import type { AgentStatus, AgentView } from "../../shared/types.ts";
@@ -248,4 +250,111 @@ export function checkAgyConversationIdle(conversationId: string, dbPath = AGY_SU
   } finally {
     db.close();
   }
+}
+
+const run = promisify(execFile);
+/** The process of the desktop app that holds its timers. The agy CLI has its own, outside this path. */
+const AGY_SERVER = "/Antigravity.app/Contents/Resources/bin/language_server";
+
+/** When the running desktop app started, from `ps -o lstart=,comm=`. Null when it does not run. */
+export function agyStartIn(ps: string): number | null {
+  const starts = ps.split("\n").flatMap((line) => {
+    const [, start, command] = /^\s*(\w{3} +\w{3} +\d+ [\d:]{8} \d{4}) +(.+?)\s*$/.exec(line) ?? [];
+    const at = command?.endsWith(AGY_SERVER) ? Date.parse(start!) : NaN;
+    return Number.isNaN(at) ? [] : [at];
+  });
+  // An older process that was left behind holds no timer of the app that runs now.
+  return starts.length > 0 ? Math.max(...starts) : null;
+}
+
+async function agyStart(): Promise<number | null> {
+  const { stdout } = await run("/bin/ps", ["-axww", "-o", "lstart=,comm="], { env: { LC_ALL: "C" }, timeout: 2000, maxBuffer: 4 * 1024 * 1024 });
+  return agyStartIn(stdout);
+}
+
+/** The value of a field in a protobuf message: bytes, or a number. Undefined when it is missing or the message cannot be read. */
+function protoField(message: Uint8Array | undefined, wanted: number): Uint8Array | number | undefined {
+  if (!message) return undefined;
+  let i = 0;
+  const varint = (): number => {
+    let value = 0;
+    for (let scale = 1; i < message.length; scale *= 128) {
+      const byte = message[i++]!;
+      value += (byte & 127) * scale;
+      if (byte < 128) return value;
+    }
+    return NaN;
+  };
+  while (i < message.length) {
+    const key = varint();
+    const [field, type] = [Math.floor(key / 8), key % 8];
+    let value: Uint8Array | number;
+    if (type === 0) value = varint();
+    else {
+      const size = type === 2 ? varint() : type === 1 ? 8 : type === 5 ? 4 : NaN;
+      // False for NaN too.
+      if (!(i + size <= message.length)) return undefined;
+      value = message.subarray(i, (i += size));
+    }
+    if (field === wanted) return value;
+  }
+  return undefined;
+}
+const bytes = (value: Uint8Array | number | undefined): Uint8Array | undefined => (typeof value === "number" ? undefined : value);
+
+/** Step state of a background task that has not ended. A timer that fired or was cancelled has another one. */
+const STEP_RUNNING = 2;
+
+/**
+ * Whether a timer or a repeating schedule that the app started since `appStart` is pending in a chat. Reads only the
+ * tool name and the start time of its open steps, never what they say.
+ */
+function timerPending(chatDb: string, appStart: number): boolean {
+  let db: DatabaseSync | undefined;
+  try {
+    // A plain open only. The immutable fallback of openSummariesReadOnly would miss that a timer has just ended.
+    db = new DatabaseSync(chatDb, { readOnly: true });
+    const steps = db.prepare("select metadata from steps where status = ? order by idx desc limit 100").all(STEP_RUNNING) as { metadata: Uint8Array | null }[];
+    return steps.some(({ metadata }) => {
+      const step = metadata ?? undefined;
+      const tool = bytes(protoField(bytes(protoField(step, 4)), 2));
+      const started = protoField(bytes(protoField(step, 1)), 1);
+      return tool !== undefined && Buffer.from(tool).toString() === "schedule" && typeof started === "number" && started * 1000 >= appStart;
+    });
+  } catch {
+    return false;
+  } finally {
+    db?.close();
+  }
+}
+
+/**
+ * Marks the idle chats that a timer will wake. `not_fully_idle` alone also covers commands that run in the background.
+ * A timer lives in the app's process, so one from before the app started, or while it does not run, wakes nobody.
+ * Anything that cannot be read leaves a chat as it was.
+ */
+export async function markAgyTimers(
+  views: AgentView[],
+  dbPath = AGY_SUMMARIES_DB,
+  appStart: () => Promise<number | null> = agyStart,
+): Promise<AgentView[]> {
+  const idle = new Set(views.filter((v) => v.app && (v.status === "idle" || v.status === "recent")).map((v) => v.app!.id));
+  if (idle.size === 0) return views;
+  const waiting = new Set<string>();
+  try {
+    let open: string[];
+    const db = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      open = (db.prepare("select conversation_id from conversation_summaries where status = 'CASCADE_RUN_STATUS_IDLE' and not_fully_idle != 0 and killed = 0")
+        .all() as { conversation_id: string }[]).map((r) => r.conversation_id).filter((id) => idle.has(id) && /^[\w-]+$/.test(id));
+    } finally {
+      db.close();
+    }
+    const start = open.length > 0 ? await appStart() : null;
+    if (start === null) return views;
+    for (const id of open) if (timerPending(path.join(path.dirname(dbPath), "conversations", `${id}.db`), start)) waiting.add(id);
+  } catch {
+    return views;
+  }
+  return waiting.size === 0 ? views : views.map((v) => (v.app && waiting.has(v.app.id) ? { ...v, app: { ...v.app, waitsForTimer: true } } : v));
 }

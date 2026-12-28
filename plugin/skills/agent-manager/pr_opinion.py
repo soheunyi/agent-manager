@@ -40,14 +40,14 @@ def _evidence(db, number, head):
     _require(row and row["result"] == "actionable" and row["digest"] and row["depth"] in ("full", "light")
              and row["author"] in (*review.KINDS, "human"))
     posted = review.posted(number, head)
-    _require(posted and posted["html_url"] == row["url"] and
+    _require(posted and review.same_link(posted["html_url"], row["url"]) and
              review.comment_digest(posted["body"]) == row["digest"] and
              review.verdict(posted["body"], head) == (row["report"], "actionable"))
     live = review.api(f"repos/{review.REPO}/pulls/{number}")
     _require(live.get("number") == number and review.eligible(db, live) and live["head"]["sha"] == head
              and review.SHA.fullmatch(row["base"]) and review.SHA.fullmatch(live["base"]["sha"])
              and review.same_comparison(row["base"], live["base"]["sha"], head))
-    return dict(row, description=live.get("body"))
+    return dict(row, description=live.get("body"), repository=review.pull_home(live))
 
 
 def _require_table(db):
@@ -117,7 +117,7 @@ def dispatch(db, actor, number, head, permits, launch):
     ticket = secrets.token_hex(8)
     _require(not db.execute("select 1 from heads where ticket=?", (ticket,)).fetchone())
     brief = review.review_brief([(number, head, row["base"], ticket, "full")],
-                                scopes={number: evidence["description"]})
+                                scopes={number: evidence["description"]}, name=evidence["repository"])
     # Only rewrite the two executable command lines. Quoted scope evidence
     # is untrusted and must stay identical to the original review format.
     script = shlex.quote(str(Path(__file__).resolve()))

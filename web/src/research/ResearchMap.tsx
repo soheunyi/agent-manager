@@ -5,7 +5,7 @@ import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef,
 import { flushSync } from "react-dom";
 import type { AtlasNote } from "../../../shared/projectAtlas.ts";
 import { Icon } from "../icons.tsx";
-import { IconButton, MenuButton, ToolButton, ToolGroup } from "../overview/controls.tsx";
+import { IconButton, MenuButton, PointMenu, ToolButton, ToolGroup } from "../overview/controls.tsx";
 import { FileReader, PlainProse, Prose } from "../overview/Prose.tsx";
 import { drawLines, type Drawn, type Order } from "./lines.ts";
 import { allText, newId, newNote, NOTE_WIDTH, noteName, noteParts } from "./notes.ts";
@@ -29,7 +29,7 @@ export function MapSwitch({ mode, onMode }: { mode: MapMode; onMode: (mode: MapM
   );
 }
 
-const Held = createContext<{ store: ResearchStore; research: Research } | null>(null);
+const Held = createContext<{ store: ResearchStore; research: Research; onMenu?: (id: string, at: { x: number; y: number }) => void } | null>(null);
 const useHeld = () => useContext(Held)!;
 
 function Editor({ note }: { note: AtlasNote }) {
@@ -78,7 +78,7 @@ const sentence = (text: string): string => `${text.charAt(0).toUpperCase()}${tex
 const several = (n: number, one: string, many: string) => (n === 1 ? one : `${n} ${many}`);
 
 function NoteCard({ id }: NodeProps) {
-  const { store, research } = useHeld();
+  const { store, research, onMenu } = useHeld();
   const pick = useRef<HTMLButtonElement | null>(null);
   const note = research.fresh?.id === id ? research.fresh : research.map.notes.find((n) => n.id === id);
   if (!note) return null;
@@ -100,6 +100,17 @@ function NoteCard({ id }: NodeProps) {
           else store.set({ selected: id });
           // A click on the words chooses the note as its button does, so the keyboard goes on from here.
           if (!(e.target as Element).closest("button, a, textarea")) pick.current?.focus({ preventScroll: true });
+        }}
+        onContextMenu={(e) => {
+          // Links, words being written and chosen words keep the menu of the browser.
+          const words = window.getSelection();
+          if (!onMenu || (e.target as Element).closest("a, textarea, .rs-behind, .ov-file") || (words && !words.isCollapsed && words.containsNode(e.currentTarget, true))) return;
+          const now = store.get();
+          if (now.editing === id || !now.map.notes.find((n) => n.id === id)?.text.trim()) return;
+          e.preventDefault();
+          // The note is not chosen: that could move the map. A key gives no place of its own in every browser.
+          const card = e.currentTarget.getBoundingClientRect();
+          onMenu(id, e.clientX || e.clientY ? { x: e.clientX, y: e.clientY } : { x: card.left + 16, y: card.top + 16 });
         }}
         onDoubleClick={(e) => {
           if (!(e.target as Element).closest(".rs-behind, .ov-file")) store.set({ selected: id, editing: id });
@@ -164,7 +175,7 @@ const NODE_TYPES = { note: NoteCard };
 const EDGE_TYPES = { line: Line };
 const nodesOf = (notes: readonly AtlasNote[]): Node[] => notes.map((n) => ({ id: n.id, type: "note", position: { x: n.x, y: n.y }, width: n.width ?? NOTE_WIDTH, data: {} }));
 
-export function ResearchMap({ store, research, places, lead, expanded, onExpanded, onCarry, onProject, hidden, flash }: {
+export function ResearchMap({ store, research, places, lead, expanded, onExpanded, onCarry, onMention, onProject, hidden, flash }: {
   store: ResearchStore;
   research: Research;
   /** Where a note can be linked to. A dropped Idea is only there to take a link away. */
@@ -177,6 +188,8 @@ export function ResearchMap({ store, research, places, lead, expanded, onExpande
   onExpanded: (next: boolean) => void;
   /** Puts a note in the message being written. */
   onCarry: (note: AtlasNote) => void;
+  /** Lets a note go along with the message being written. */
+  onMention?: (note: AtlasNote) => void;
   /** Shows which project this is, to change it. */
   onProject: () => void;
   hidden: boolean;
@@ -303,7 +316,16 @@ export function ResearchMap({ store, research, places, lead, expanded, onExpande
     if (!dragging) latest.current.look();
   }, [nodes, dragging]);
   const toTalk = expanded && <IconButton icon="chat" label="Show the conversation" onClick={() => onExpanded(false)} />;
-  const held = useMemo(() => ({ store, research }), [store, research]);
+  /** The note whose menu is open, and where. */
+  const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(null);
+  const held = useMemo(() => ({ store, research, onMenu: onMention && ((id: string, at: { x: number; y: number }) => setMenu({ id, ...at })) }), [store, research, !onMention]);
+  const asked = ready && !hidden && menu ? map.notes.find((n) => n.id === menu.id) : undefined;
+  const mention = (id: string) => {
+    // An open note is finished first, so that its words are the ones the user sees.
+    flushSync(() => store.finishOpen());
+    const note = store.get().map.notes.find((n) => n.id === id);
+    if (note) onMention?.(note);
+  };
   const readFile = useMemo(() => (written: string) => {
     const ref = refWithin(store.get(), "", written);
     return ref && (() => store.read(ref));
@@ -381,6 +403,7 @@ export function ResearchMap({ store, research, places, lead, expanded, onExpande
                 latest.current.look();
               }}
               onMoveStart={(e) => {
+                setMenu(null);
                 if (e) moved.current = true;
               }}
               onMoveEnd={(_, view) => {
@@ -429,6 +452,8 @@ export function ResearchMap({ store, research, places, lead, expanded, onExpande
                 void flow.current?.fitView({ ...fit(canvas.current?.clientWidth ?? 0), duration: 220 }).then(look);
               }}>Show all notes</ToolButton></ToolGroup></div>
             )}
+            {asked && <PointMenu key={`${menu!.id} ${menu!.x} ${menu!.y}`} at={menu!} label={`The note: ${noteName(asked)}`} onClose={() => setMenu(null)}
+              groups={[[{ label: "Mention in chat", onSelect: () => mention(asked.id) }]]} />}
             {ready && carried && editing !== carried.id && (
               <div className="rs-tools">
                 <ToolGroup>
@@ -437,7 +462,10 @@ export function ResearchMap({ store, research, places, lead, expanded, onExpande
                     key: p.id, label: p.dropped ? `${p.name} (dropped)` : p.name, onSelect: () => toggle(p.id), lead: linked.includes(p.id) ? <Icon name="check" /> : null,
                   }))]} />
                   <MenuButton icon="more" label="More for this note" groups={[
-                    [{ label: "Edit", onSelect: () => store.set({ editing: carried.id }) }],
+                    [
+                      { label: "Edit", onSelect: () => store.set({ editing: carried.id }) },
+                      ...(onMention ? [{ label: "Mention in chat", disabled: !carried.text.trim(), onSelect: () => mention(carried.id) }] : []),
+                    ],
                     [{ label: "Delete note", danger: true, onSelect: () => store.remove(carried.id) }],
                   ]} />
                 </ToolGroup>

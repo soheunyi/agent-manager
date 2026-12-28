@@ -17,7 +17,10 @@ import urllib.error
 import urllib.request
 from urllib.parse import urlencode
 
+# The key of every ledger row, so it stays the same when the repository is renamed. It is not an address: gh() sends
+# each API call to the permanent number, which no fork, copy or later repository at this name can have.
 REPO = "soheunyi/agent-manager"
+REPO_ID = 1483003923
 OWNER = "soheunyi"
 KINDS = ("claude", "codex", "agy")
 ROOT = Path.home() / ".config/agent-manager"
@@ -351,8 +354,40 @@ def check_rounds(db, pr):
 
 
 def gh(*args, body=None):
+    if args[0] == "api":
+        args = [re.sub(rf"^repos/{REPO}(?=/|$)", f"repositories/{REPO_ID}", arg) for arg in args]
     return subprocess.run(["gh", *args], input=body, text=True, stdout=subprocess.PIPE,
                           check=True, timeout=120).stdout.strip()
+
+
+def repo_name(repo):
+    """The current name in GitHub's answer. Raises for any other repository, such as a fork of a pull request."""
+    repo = repo if isinstance(repo, dict) else {}
+    name = repo.get("full_name")
+    # GitHub always sends the number. Without one, only the original name can count.
+    if not name or repo.get("id", REPO_ID if name == REPO else None) != REPO_ID:
+        raise ValueError(f"not this repository: {name} ({repo.get('id')})")
+    return name
+
+
+def current_name():
+    """The name for git and `gh pr create`, which cannot use the number."""
+    return repo_name(api(f"repos/{REPO}"))
+
+
+def pull_home(pull):
+    """The current name of the repository that a pull request goes to. None if the answer does not include it."""
+    repo = (pull.get("base") or {}).get("repo")
+    return repo_name(repo) if repo else None
+
+
+def same_link(a, b):
+    """Whether two links open the same comment of this repository, also when it was renamed between them."""
+    def comment(link):
+        # GitHub gives each comment its own number, so the repository name does not matter.
+        match = re.fullmatch(rf"https://github\.com/{OWNER}/[\w.-]+(/pull/\d+#issuecomment-\d+)", link or "")
+        return match[1] if match else link
+    return comment(a) == comment(b)
 
 
 def api(path, pages=False):
@@ -384,7 +419,7 @@ def idea(actor, op, **fields):
             raise ValueError("unsupported server review operation")
         result = actor.request(op, **fields)
         if op in ("health", "list") and (result["workstream"].get("id") != actor.workstream
-                                         or result["workstream"].get("name") != "Agent Manager"):
+                                         or not review_workstream(result["workstream"])):
             raise ValueError("review workstream changed")
         return result
     return manager("idea", dict(actor=actor, op=op, **fields))
@@ -403,9 +438,9 @@ def current_identity():
     return actor_identity(ref) if ref else {}
 
 
-def opener_identity(node, me):
+def opener_identity(node, me, db=None):
     ws = me.get("workstream") or {}
-    if ws.get("name") != "Agent Manager" or me["agent"]["place"] not in ("worker", "idea", "main"):
+    if not review_workstream(ws, db) or me["agent"]["place"] not in ("worker", "idea", "main"):
         return node, None
     linked = ws.get("id") if me["agent"]["place"] == "main" else (me.get("idea") or {}).get("id")
     if node and linked and node != linked:
@@ -476,6 +511,19 @@ class _ReviewRuntime:
         self.workstream = workstream
         self.generation = generation
         self.request = request
+
+
+# The project that reviews this repository, before and after its rename.
+WORKSTREAMS = ("Agent Manager", "Project Atlas")
+
+
+def review_workstream(ws, db=None, actor=None):
+    """Whether this is the workstream that reviews this repository. With a ledger, the id bound there decides, because
+    another workstream can have one of the names. For the server itself, idea() already compared the id."""
+    if (ws or {}).get("name") not in WORKSTREAMS:
+        return False
+    bound = _review_writer(db)[2] if db is not None and not isinstance(actor, _ReviewRuntime) else None
+    return bound is None or ws.get("id") == bound
 
 
 def _binding(instance, workstream, generation):
@@ -703,7 +751,7 @@ def paused_pr(db, pr):
     ).fetchone()
 
 
-def authorize_pause_actor(actor=None):
+def authorize_pause_actor(actor=None, db=None):
     # The token is shared locally. Never let a supplied reference replace the
     # current session, or resolve an ambiguous workstream by its display name.
     err = "only Agent Manager Main can pause or resume PR reviews"
@@ -712,7 +760,7 @@ def authorize_pause_actor(actor=None):
     ws = me.get("workstream") or {}
     ident = agent.get("id")
     role = agent.get("place")
-    if (not ident or not ws.get("id") or ws.get("name") != "Agent Manager"
+    if (not ident or not ws.get("id") or not review_workstream(ws, db)
             or role != "main" or not me.get("isMain")):
         raise ValueError(err)
     if actor is not None:
@@ -723,7 +771,7 @@ def authorize_pause_actor(actor=None):
         if (other.get("id") != ident or other.get("place") != role
                 or (target.get("workstream") or {}).get("id") != ws["id"]):
             raise ValueError(err)
-    owners = [w for w in manager("snapshot")["workstreams"] if w.get("name") == "Agent Manager"]
+    owners = [w for w in manager("snapshot")["workstreams"] if review_workstream(w)]
     key = "mainId"
     if len(owners) != 1 or owners[0].get("id") != ws["id"] or owners[0].get(key) != ident:
         raise ValueError(err)
@@ -742,7 +790,7 @@ def pause_pr(db, pr, actor, reason):
     clean_reason = reason.strip()
     if pr < 1 or not clean_reason:
         raise ValueError("pause requires a valid PR number and non-empty reason")
-    who = authorize_pause_actor(actor)
+    who = authorize_pause_actor(actor, db)
     now_ms = int(time.time() * 1000)
     db.execute(
         """insert into pr_pauses(repo, pr, paused, actor, reason, updated_at_ms, revision)
@@ -759,7 +807,7 @@ def pause_pr(db, pr, actor, reason):
 def resume_pr(db, pr, actor, reason):
     if pr < 1:
         raise ValueError("resume requires a valid PR number")
-    who = authorize_pause_actor(actor)
+    who = authorize_pause_actor(actor, db)
     if not paused_pr(db, pr):
         raise ValueError(f"PR #{pr} is not paused")
     live = api(f"repos/{REPO}/pulls/{pr}")
@@ -1077,15 +1125,18 @@ def _split_warning_text(pr, non_test_lines):
     return f"Warning: PR #{pr} has at least {non_test_lines} non-test changed lines (>{LIMIT}); split-recommended before review."
 
 
-def review_brief(tickets, followups=(), scopes=None, split_warnings=None):
+def review_brief(tickets, followups=(), scopes=None, split_warnings=None, name=None):
     # Keep both executable commands and all pins on the individual ticket.
     # Only the instructions common to every independent assessment are shared.
     scopes = scopes or {}
     split_warnings = split_warnings or {}
+    # Never fall back to REPO: after a rename that address can belong to another repository.
+    target = f"{name} (GitHub repository number {REPO_ID})" if name else f"GitHub repository number {REPO_ID}"
     shared = (
-        f"Independent review of {REPO}. For each ticket run begin exactly once before reviewing. Skip only that ticket on failure. "
-        "Fetch the pins from the target repo. Verify HEAD in a separate temporary detached worktree, "
-        "inspect the entire three-dot diff from its base, run the listed checks and clean up. "
+        f"Independent review of {target}. For each ticket run begin exactly once before reviewing. Skip only that ticket on failure. "
+        "Fetch the pins from the target repo under its current name. A checkout's origin can still have an old address. "
+        f"If the name fails or lacks the pins, run gh api repositories/{REPO_ID} --jq .full_name. "
+        "Verify HEAD in a separate temporary detached worktree, inspect the entire three-dot diff from its base, run the listed checks and clean up. "
         "Every round reviews the whole diff. In one pass trace each critical interaction across components. "
         "For edits, exercise typing during save, switching context or closing with dirty state, late or failed "
         "responses, retry and reload. Check the visible status against retained and persisted data. Report every supported issue together. "
@@ -1141,7 +1192,7 @@ def review_policy(db, pr, info):
     return dict(info, depth=plan["depth"], heavy="owner-selected scope" if plan["tier"] == "heavy" else None)
 
 
-def dispatch(db, job, actor, *, pr_bodies=None):
+def dispatch(db, job, actor, *, pr_bodies=None, name=None):
     # Fail before reserving a worker if we cannot determine its tier. Planning
     # and merge checks still fetch their own independent, current comparisons.
     files, paths = comparison_files(job["base"], job["sha"])
@@ -1150,20 +1201,20 @@ def dispatch(db, job, actor, *, pr_bodies=None):
     info = classify_files(files)
     if len(paths) >= 300 and not any(is_heavy_path(p) for p in paths):
         info = dict(info, depth="full", heavy="potentially truncated comparison")
-    reserve(db, actor, [(job, review_policy(db, job["pr"], info))], pr_bodies=pr_bodies)
+    reserve(db, actor, [(job, review_policy(db, job["pr"], info))], pr_bodies=pr_bodies, name=name)
 
 
-def group(db, actor, jobs, *, pr_bodies=None):
+def group(db, actor, jobs, *, pr_bodies=None, name=None):
     items = [(j, review_policy(db, j["pr"], inspect_diff(j["base"], j["sha"]))) for j in jobs]
     if len(items) < 2 or any(i["lines"] is None for _, i in items) or sum(i["lines"] for _, i in items) > LIMIT:
         raise ValueError("combined review requires at least two complete diffs totaling at most 800 lines")
     common = set.intersection(*(set(i["areas"]) for _, i in items))
     if not common and any(i["depth"] != "light" for _, i in items):
         raise ValueError("combined review requires related changes or all light reviews")
-    reserve(db, actor, items, pr_bodies=pr_bodies)
+    reserve(db, actor, items, pr_bodies=pr_bodies, name=name)
 
 
-def reserve(db, actor, items, *, pr_bodies=None):
+def reserve(db, actor, items, *, pr_bodies=None, name=None):
     _require_writer(db, actor)
     # Keep separate claims so a lost, rejected or late verdict affects only its own head.
     token = secrets.token_hex(8)
@@ -1202,7 +1253,7 @@ def reserve(db, actor, items, *, pr_bodies=None):
         for claim, (job, info) in zip(claims, items)
         if claim[0] not in followups and info["nonTestLinesLowerBound"] > LIMIT
     }
-    text = review_brief(tickets, followups, scopes=pr_bodies, split_warnings=split_warnings)
+    text = review_brief(tickets, followups, scopes=pr_bodies, split_warnings=split_warnings, name=name)
     if len(text.encode("utf-16-le")) > 40000:
         raise ValueError("combined brief too long")
     task = label(dict(ticket=claims[0][0], pr=claims[0][3]))
@@ -1215,7 +1266,7 @@ def reserve(db, actor, items, *, pr_bodies=None):
         pr, sha, base, _, depth = tickets[0]
         pair = (pr, sha, extra, json.dumps(dict(
             label=label(dict(ticket=extra, pr=pr)), idea=claims[0][1], reviewAuthor=author, reviewImplementer=implementer,
-            brief=review_brief([(pr, sha, base, extra, depth)], (), scopes=pr_bodies, split_warnings=split_warnings), **tier)),
+            brief=review_brief([(pr, sha, base, extra, depth)], (), scopes=pr_bodies, split_warnings=split_warnings, name=name), **tier)),
             int(time.time() * 1000))
     db.execute("begin immediate")
     try:
@@ -1348,7 +1399,7 @@ def resolve(db, actor, pr, node, implementer):
     if node == "root":
         node = ws_id
     valid_nodes = {i["id"] for i in board["ideas"]} | ({ws_id} if ws_id else set())
-    if board["workstream"]["name"] != "Agent Manager" or node not in valid_nodes:
+    if not review_workstream(board["workstream"], db, actor) or node not in valid_nodes:
         raise ValueError("origin must be an idea in the Agent Manager workstream")
     previous, worker = origin_for(db, pr)
     if previous == "root" and ws_id:
@@ -1410,7 +1461,7 @@ def send_main(db, actor, key, text):
     board = idea(actor, "list")
     ws = board["workstream"]
     mains = [a for a in board["agents"] if a["place"] == "main"]
-    if ws["name"] != "Agent Manager" or not ws.get("id") or len(mains) != 1:
+    if not review_workstream(ws, db, actor) or not ws.get("id") or len(mains) != 1:
         raise ValueError("resolve Agent Manager Main before handoff")
     # Reuse the server's durable root notice receipt; no separate send or inbox race.
     return deliver(db, actor, ws["id"], mains[0]["id"], key, text)
@@ -1433,7 +1484,7 @@ def same_comparison(old_base, base, sha):
 def verify_review(db, number, sha, base, depth, *, actor=None, confirmation=None):
     rev = db.execute("select url, report from reviews where pr=? and sha=? and result='clean'", (number, sha)).fetchone()
     comment = posted(number, sha)
-    if not rev or not comment or verdict(comment["body"], sha)[1] != "clean" or comment["html_url"] != rev["url"]:
+    if not rev or not comment or verdict(comment["body"], sha)[1] != "clean" or not same_link(comment["html_url"], rev["url"]):
         raise ValueError(f"PR #{number} needs a clean independent review on {sha}")
     check = db.execute("select * from review_checks where pr=? and sha=?", (number, sha)).fetchone()
     if confirmation is not None and (check or depth != "full"):
@@ -1475,7 +1526,7 @@ def verify_review(db, number, sha, base, depth, *, actor=None, confirmation=None
 
 def confirm_legacy(db, number, sha, note):
     me = current_identity()
-    if not me.get("isMain") or (me.get("workstream") or {}).get("name") != "Agent Manager":
+    if not me.get("isMain") or not review_workstream(me.get("workstream"), db):
         raise ValueError("only Agent Manager Main can confirm legacy checks")
     check_account()
     live = api(f"repos/{REPO}/pulls/{number}")
@@ -1672,7 +1723,7 @@ def wake(db, actor, requested=None, groups=(), *, inspect_pulls=None):
     health = idea(actor, "health")
     if not isinstance(actor, _ReviewRuntime):
         print(json.dumps(health, separators=(",", ":")))
-    if health["workstream"]["name"] != "Agent Manager":
+    if not review_workstream(health["workstream"], db, actor):
         if requested:
             raise ValueError("request this review in the Agent Manager workstream")
         return
@@ -1828,12 +1879,12 @@ def wake(db, actor, requested=None, groups=(), *, inspect_pulls=None):
             continue
         jobs = [pending.pop(n) for n in numbers]
         with collect_pr_error(failures, numbers[0], "group dispatch"):
-            group(db, actor, jobs, pr_bodies=pr_bodies)
+            group(db, actor, jobs, pr_bodies=pr_bodies, name=pull_home(open_prs[numbers[0]]))
     for job in pending.values():
         if verified is not None and job["pr"] not in verified:
             continue
         with collect_pr_error(failures, job["pr"], job["sha"]):
-            dispatch(db, job, actor, pr_bodies=pr_bodies)
+            dispatch(db, job, actor, pr_bodies=pr_bodies, name=pull_home(open_prs[job["pr"]]))
     if failures:
         raise RuntimeError("\n".join(failures))
 
@@ -2002,7 +2053,7 @@ def main():
             confirm_legacy(db, args.pr, args.sha, args.note)
         elif args.op == "continue-round":
             me = current_identity()
-            if not me.get("isMain") or (me.get("workstream") or {}).get("name") != "Agent Manager":
+            if not me.get("isMain") or not review_workstream(me.get("workstream"), db):
                 raise ValueError("only Agent Manager Main can record a scope decision")
             note = args.note.strip()
             words = (args.user_decision or "").strip()
@@ -2045,7 +2096,7 @@ def main():
                 raise ValueError("no unclassified public review at this head")
         elif args.op == "settle":
             board = idea(args.actor, "list")
-            if board["workstream"]["name"] != "Agent Manager":
+            if not review_workstream(board["workstream"], db):
                 raise ValueError("reconcile this review in the Agent Manager workstream")
             match = re.fullmatch(r"(fix|notice)-pr-([1-9]\d*)-([a-f0-9]{40})(?:-(\d+))?", args.key)
             if not match or not db.execute("select 1 from reviews where pr=? and sha=?", match.group(2,3)).fetchone():
@@ -2077,17 +2128,18 @@ def main():
             # A later attestation is evidence about creation, not the attester's current assignment.
             me = current_identity() if args.op == "open" or args.idea == "root" else {}
             ws = me.get("workstream") or {}
-            ws_id = ws.get("id") if ws.get("name") == "Agent Manager" and me["agent"]["place"] != "unlinked" else None
+            ws_id = ws.get("id") if review_workstream(ws, db) and me["agent"]["place"] != "unlinked" else None
             node = ws_id if args.idea == "root" and ws_id else args.idea
             implementer = None
             if args.op == "open":
-                node, implementer = opener_identity(node, me)
+                node, implementer = opener_identity(node, me, db)
                 flags = args.gh_args
                 if flags[:1] == ["--"]:
                     flags = flags[1:]
-                url = gh("pr", "create", "--repo", f"github.com/{REPO}", *flags)
+                name = current_name()
+                url = gh("pr", "create", "--repo", f"github.com/{name}", *flags)
                 print(url, flush=True)
-                match = re.fullmatch(rf"https://github\.com/{REPO}/pull/(\d+)", url)
+                match = re.fullmatch(rf"https://github\.com/{re.escape(name)}/pull/(\d+)", url)
                 if not match:
                     raise ValueError("could not identify PR from gh pr create output")
                 number = int(match[1])

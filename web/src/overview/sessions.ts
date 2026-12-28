@@ -63,12 +63,12 @@ export function sessionGroups(snapshot: Snapshot, world: World): SessionGroup[] 
   const rowOf = (agent: AgentView): SessionRow => {
     const glyph = agentGlyph(agent, world);
     const at = agent.lastActivityAt;
-    const state: SessionState = agent.stopped ? "quiet" : glyph === "need" || glyph === "work" || glyph === "reply" ? glyph : agent.herdr || (at !== null && now - at < DAY) ? "seen" : "quiet";
+    const state: SessionState = agent.stopped ? "quiet" : glyph === "wait" ? "seen" : glyph === "need" || glyph === "work" || glyph === "reply" ? glyph : agent.herdr || (at !== null && now - at < DAY) ? "seen" : "quiet";
     const place = places.of(agent);
     return {
       key: agent.key,
       state,
-      glyph: state !== "quiet" && glyph === "unsure" ? glyph : glyphOf(state),
+      glyph: state !== "quiet" && (glyph === "unsure" || glyph === "wait") ? glyph : glyphOf(state),
       title: place.kind === "main" ? "Main" : agent.dispatch?.task ?? agent.task?.text ?? agent.title,
       place: place.kind === "main" ? "Whole workstream" : ("idea" in place && place.idea) || "",
       ideaId: place.kind === "main" ? null : world.ideas.find((i) => i.id === agent.ideaId)?.id ?? null,

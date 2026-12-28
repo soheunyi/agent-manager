@@ -9,6 +9,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { uniqueId } from "../shared/hubProtocol.ts";
+import { sameProject } from "./reviewProject.ts";
 
 export type WriterHold = { id: string; backup: string; state: string };
 
@@ -207,13 +208,14 @@ function localIdentity(target: ModeTarget, expected?: string) {
 
 function validateLocal(mode: LocalMode) {
   const identity = localIdentity(mode, mode.registry);
-  if (mode.project !== identity.project) throw Error("Workstream identity changed");
+  if (!sameProject(mode.project, identity.project)) throw Error("Workstream identity changed");
   return identity.registry;
 }
 
 export function matchesMember(db: DatabaseSync, member: LocalMember) {
-  return uniqueId.test(member.workstream) && validText(member.project) &&
-    !!db.prepare("SELECT 1 FROM workstreams WHERE id=? AND name=?").get(member.workstream,member.project);
+  if (!uniqueId.test(member.workstream) || !validText(member.project)) return false;
+  const row = db.prepare("SELECT name FROM workstreams WHERE id=?").get(member.workstream);
+  return !!row && sameProject(member.project, row.name);
 }
 
 function pinned(db: DatabaseSync): Readonly<LocalMode> | null {
