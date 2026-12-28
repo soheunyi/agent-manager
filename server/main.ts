@@ -64,7 +64,7 @@ import { keepUnsentNotices } from "./claudeReconnect.ts";
 import { UnreadWatch } from "./unreadWake.ts";
 import { CodexWakeStore } from "./codexWake.ts";
 import { claudeInboxIdle, codexWakes, confirmClaudeNotice, queueCodexNotice, sendClaudeNotice, setMessageViewOrigin } from "./desktopNotice.ts";
-import { AgyWakeBroker, createAgyWakeSender, handleAgyWakeRoute } from "./agyWake.ts";
+import { AgyWakeBroker, canWakeAgy, createAgyWakeSender, handleAgyWakeRoute } from "./agyWake.ts";
 import { handleMessageRoute, toMessageView } from "./messageRoutes.ts";
 import { handleOpenFileRoute, openInApp } from "./openFile.ts";
 import { handleAtlasRoute, type AtlasRouteContext } from "./atlasRoutes.ts";
@@ -475,7 +475,7 @@ async function refresh(): Promise<void> {
   notifyAuth(next);
   void codexWakes.retryPickedUp().catch(err => console.warn("Could not cancel Codex wake", err));
   void noticeReturnedClaudeChats(actionContext(), claudeInboxIdle,
-    id => agyWakeBroker.hasWaiter() && checkAgyConversationIdle(id).eligible).catch(err => console.error("Reconnect notice failed:", err));
+    id => agyWakeBroker.hasWaiter() && canWakeAgy(checkAgyConversationIdle(id))).catch(err => console.error("Reconnect notice failed:", err));
   void unreadWatch.check(actionContext(), chat => next.triage?.byAgentKey[chat.key]?.turnInProgress === true)
     .catch(err => console.error("Unread message check failed:", err));
   trial?.poll(next,lifecycle,now);

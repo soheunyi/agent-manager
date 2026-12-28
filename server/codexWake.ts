@@ -27,7 +27,8 @@ export function isUneditedNotice(item: Queued, messageId: number): boolean {
 
 // A stdio server sees the same persistent queue as the local "codex queue"
 // command, including threads owned by Desktop. Never load or resume the thread.
-async function withQueue(work: (request: (method: string, params: object) => Promise<any>) => Promise<void>): Promise<void> {
+type QueueRequest = (method: string, params: object) => Promise<any>;
+async function withQueue(work: (request: QueueRequest) => Promise<void>): Promise<void> {
   const child = spawn("codex", ["app-server", "--stdio"], { stdio: ["pipe", "pipe", "ignore"] });
   const lines = createInterface({ input: child.stdout });
   const waiting = new Map<number, { resolve: (result: unknown) => void; reject: (error: Error) => void }>();
@@ -74,14 +75,15 @@ async function withQueue(work: (request: (method: string, params: object) => Pro
 }
 
 export async function deleteWakes(receipts: WakeReceipt[]): Promise<void> {
-  if (!receipts.length) return;
-  await withQueue(async request => {
-    await Promise.all(receipts.map(async receipt => {
-      // deleted:false is normal when the wake itself started the turn.
-      const { deleted } = await request("thread/queue/delete", receipt);
-      if (typeof deleted !== "boolean") throw new Error("Codex queue deletion failed");
-    }));
-  });
+  if (receipts.length) await withQueue(request => deleteFrom(request, receipts));
+}
+
+async function deleteFrom(request: QueueRequest, receipts: WakeReceipt[]): Promise<void> {
+  await Promise.all(receipts.map(async receipt => {
+    // deleted:false is normal when the wake itself started the turn.
+    const { deleted } = await request("thread/queue/delete", receipt);
+    if (typeof deleted !== "boolean") throw new Error("Codex queue deletion failed");
+  }));
 }
 
 const PAGE = 100;
@@ -92,8 +94,8 @@ const MAX_PAGES = 20;
  * edited one is the user's text. Rejects, and deletes nothing, when the queue cannot be read far enough to tell.
  */
 export async function cancelNotices(threadId: string, notices: Notice[]): Promise<void> {
-  const unchanged: WakeReceipt[] = [];
   await withQueue(async request => {
+    const unchanged: WakeReceipt[] = [];
     const missing = new Map(notices.map(n => [n.receipt.queuedSubmissionId, n]));
     let cursor: string | null = null;
     for (let page = 0; page < MAX_PAGES; page++) {
@@ -105,11 +107,11 @@ export async function cancelNotices(threadId: string, notices: Notice[]): Promis
         missing.delete(item.id);
       }
       cursor = reply.nextCursor ?? null;
-      if (!cursor || !missing.size) return;
+      // Delete in the same session: the user can edit a notice between the check and the deletion.
+      if (!cursor || !missing.size) return deleteFrom(request, unchanged);
     }
     throw new Error("Codex queue is too long to check");
   });
-  await deleteWakes(unchanged);
 }
 
 /** Keeps the submission ID of each queued notice until the notice is cancelled or known to be gone. */
@@ -210,7 +212,7 @@ export class PendingWakes {
   }
 
   async pickedUp(ids: number[], cancel?: CancelWakes): Promise<void> {
-    const pending = ids.map(async messageId => {
+    const pending = [...new Set(ids)].map(async messageId => {
       const receipt = this.receipts.get(messageId);
       this.receipts.delete(messageId);
       return { messageId, receipt: receipt ? await receipt : this.store?.get(messageId) };
@@ -231,9 +233,9 @@ export class PendingWakes {
 
   private async cancel(notices: Notice[], cancel?: CancelWakes, now = Date.now()): Promise<void> {
     const errors: unknown[] = [];
-    for (const threadId of new Set(notices.map(n => n.receipt.threadId))) {
+    await Promise.all([...new Set(notices.map(n => n.receipt.threadId))].map(async threadId => {
       const mine = notices.filter(n => n.receipt.threadId === threadId && !this.cancelling.has(n.messageId));
-      if (!mine.length) continue;
+      if (!mine.length) return;
       for (const n of mine) this.cancelling.add(n.messageId);
       try {
         await (cancel ? cancel(mine.map(n => n.receipt)) : cancelNotices(threadId, mine));
@@ -247,7 +249,7 @@ export class PendingWakes {
       } finally {
         for (const n of mine) this.cancelling.delete(n.messageId);
       }
-    }
+    }));
     if (errors.length) throw errors[0];
   }
 }

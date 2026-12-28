@@ -144,6 +144,12 @@ export class AgyWakeBroker {
   }
 }
 
+/**
+ * A chat can take a wake once its turn ended. Work it left in the background may run for hours. A message that
+ * arrives then starts a turn, and the work goes on.
+ */
+export const canWakeAgy = (e: AgyWakeEligibility): boolean => e.eligible || e.turnEnded === true;
+
 export interface AgyWakeSenderDeps {
   broker: AgyWakeBroker;
   registry: Pick<Registry, "message">;
@@ -158,8 +164,7 @@ export function createAgyWakeSender(deps: AgyWakeSenderDeps): (conversationId: s
     if (!isValidAgyConversationId(conversationId) || !isValidMessageId(messageId)) return "unavailable";
     const row = deps.registry.message(messageId);
     if (!row || row.outcome !== "queued" || row.read_at != null) return "unavailable";
-    const eligibility = checkIdle(conversationId);
-    if (!eligibility.eligible) return "unavailable";
+    if (!canWakeAgy(checkIdle(conversationId))) return "unavailable";
     return deps.broker.offer(conversationId, messageId);
   };
 }

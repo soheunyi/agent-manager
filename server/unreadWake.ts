@@ -42,7 +42,7 @@ function reason(ctx: ActionContext, { chat, unread }: Waiting): string {
   }
   if (chat.source === "agy-app") {
     return neverSent
-      ? "Antigravity could not be woken: the wake sidecar is not connected, or the conversation is not idle. The user can send any prompt there."
+      ? "Antigravity could not be woken: the wake sidecar is not connected, or a turn still runs or waits for the user. The user can send any prompt there."
       : "The wake was offered, but the chat did not read its inbox. The user can check that chat.";
   }
   return "The notice went to Codex, but the chat did not read its inbox. The Codex app may be closed, its last turn may have been stopped, or other input may wait there. The user can open that chat.";
