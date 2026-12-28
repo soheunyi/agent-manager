@@ -1,0 +1,42 @@
+import { useCallback, useEffect, useState } from "react";
+import type { MessageView } from "../../../shared/types.ts";
+import { listMessages } from "../api.ts";
+
+const REFRESH_MS = 45_000;
+/** While a message sent just now has not been picked up, the user is watching for it. */
+const WATCH_MS = 4_000;
+const WATCH_FOR_MS = 3 * 60_000;
+
+export interface MessageLog {
+  to: string;
+  messages: MessageView[];
+}
+
+/** The latest messages to these agents. The snapshot does not carry them, so they are read again now and then, and when `version` changes. */
+export function useMessages(agentIds: readonly string[], version = ""): { logs: MessageLog[] | null; failed: boolean; reload: () => void } {
+  const [state, setState] = useState<{ logs: MessageLog[] | null; failed: boolean }>({ logs: null, failed: false });
+  const [turn, setTurn] = useState(0);
+  const key = agentIds.join(" ");
+  const watch = (state.logs ?? []).some((l) => l.messages.some((m) =>
+    m.via === "web" && m.outcome === "queued" && m.readAt === null && Date.now() - m.sentAt < WATCH_FOR_MS));
+  useEffect(() => {
+    let current = true;
+    const ids = key ? key.split(" ") : [];
+    const load = async () => {
+      const results = await Promise.allSettled(ids.map((id) => listMessages(id)));
+      if (!current) return;
+      const logs = results.flatMap((r, i) => (r.status === "fulfilled" ? [{ to: ids[i]!, messages: r.value }] : []));
+      const failed = ids.length > 0 && logs.length === 0;
+      setState((prev) => ({ logs: failed ? prev.logs : logs, failed }));
+    };
+    void load();
+    const timer = setInterval(() => {
+      if (document.visibilityState === "visible") void load();
+    }, watch ? WATCH_MS : REFRESH_MS);
+    return () => {
+      current = false;
+      clearInterval(timer);
+    };
+  }, [key, turn, version, watch]);
+  return { ...state, reload: useCallback(() => setTurn((n) => n + 1), []) };
+}

@@ -25,6 +25,8 @@ export interface ExperimentLogsProps {
   ws: WorkstreamView;
   ideas: IdeaView[];
   flash: (text: string, bad?: boolean) => void;
+  /** Shows the logs of this Idea only, and offers it first for a new log. */
+  onlyIdeaId?: string;
 }
 
 const RUN_STATUS_LABEL: Record<ExperimentRunStatus, string> = {
@@ -45,7 +47,7 @@ function formatMetricValue(v: number): string {
   return Math.abs(v) >= 1000 || (Math.abs(v) > 0 && Math.abs(v) < 0.001) ? v.toExponential(3) : v.toFixed(4);
 }
 
-export function ExperimentLogs({ ws, ideas, flash }: ExperimentLogsProps) {
+export function ExperimentLogs({ ws, ideas, flash, onlyIdeaId }: ExperimentLogsProps) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [remoteLogsEnabled, setRemoteLogsEnabled] = useState(false);
@@ -65,7 +67,7 @@ export function ExperimentLogs({ ws, ideas, flash }: ExperimentLogsProps) {
   const [relPath, setRelPath] = useState("");
   const [kind, setKind] = useState<ExperimentLogKind>("text");
   const [label, setLabel] = useState("");
-  const [ideaId, setIdeaId] = useState("");
+  const [ideaId, setIdeaId] = useState(onlyIdeaId ?? "");
   const [submitting, setSubmitting] = useState(false);
 
   const loadList = useCallback(async () => {
@@ -75,21 +77,22 @@ export function ExperimentLogs({ ws, ideas, flash }: ExperimentLogsProps) {
       const res = await listExperimentLogs(ws.id);
       setRemoteLogsEnabled(res.remoteLogsEnabled);
       setRoots(res.roots);
-      setSources(res.sources);
+      const sources = onlyIdeaId ? res.sources.filter((s) => s.ideaId === onlyIdeaId) : res.sources;
+      setSources(sources);
       setRootId((prev) => {
         if (prev && res.roots.some((r) => r.rootId === prev && r.enabled)) return prev;
         return res.roots.find((r) => r.enabled)?.rootId ?? "";
       });
       setSelectedId((prev) => {
-        if (prev && res.sources.some((s) => s.sourceId === prev)) return prev;
-        return res.sources[0]?.sourceId ?? null;
+        if (prev && sources.some((s) => s.sourceId === prev)) return prev;
+        return sources[0]?.sourceId ?? null;
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setLoading(false);
     }
-  }, [ws.id]);
+  }, [ws.id, onlyIdeaId]);
 
   useEffect(() => {
     void loadList();

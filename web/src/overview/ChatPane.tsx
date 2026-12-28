@@ -1,0 +1,216 @@
+// A conversation: what was said in the chat, what was sent to it from here, and what changed since the last look.
+
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { AgentView, AttentionTriageSnapshot } from "../../../shared/types.ts";
+import { PushButton } from "./controls.tsx";
+import { mergeConversation, sentState, type Entry } from "./conversation.ts";
+import { clock, kindName } from "./model.ts";
+import { Prose } from "./Prose.tsx";
+import { plainText } from "./prose.ts";
+import type { MessageLog } from "./useMessages.ts";
+import { useTranscript, type Transcript } from "./useTranscript.ts";
+
+const LONG_MESSAGE = 900;
+const NEAR_END = 48;
+/** Conversations already opened at their first new message. Coming back to one in the same visit starts at its end. */
+const opened = new Set<string>();
+
+export function ChatPane({ agent, chat, isMain, working, triage, logs, nameOf, news, since, now, onFindings, onOpen }: {
+  agent: AgentView;
+  /** What the chat is called above its messages. */
+  chat: string;
+  isMain: boolean;
+  working: boolean;
+  triage: AttentionTriageSnapshot | undefined;
+  /** Null while they load. */
+  logs: MessageLog[] | null;
+  nameOf: (agentId: string) => string;
+  /** Findings to sum up where the last look ended. Null in an Idea's own conversation. */
+  news: string | null;
+  since: number | null;
+  now: number;
+  onFindings: () => void;
+  onOpen: () => void;
+}) {
+  const transcript = useTranscript(agent, triage);
+  const { history, state } = transcript;
+  const log = logs?.find((l) => l.to === agent.id)?.messages;
+  const names = useRef(nameOf);
+  names.current = nameOf;
+  const entries = useMemo(
+    () => mergeConversation(history?.messages ?? [], log ?? [], { chat, nameOf: (id) => names.current(id), hasMore: history?.hasMore ?? false }),
+    [history, log, chat],
+  );
+  const firstNew = since === null ? entries.length : entries.findIndex((e) => e.at > since);
+  const markAt = firstNew < 0 ? entries.length : firstNew;
+  // With nothing new to divide, a line would only point at itself.
+  const marked = since !== null && (markAt < entries.length || news !== null);
+
+  const box = useRef<HTMLDivElement | null>(null);
+  const mark = useRef<HTMLDivElement | null>(null);
+  const placed = useRef(false);
+  const atEnd = useRef(true);
+  /** The size the last scroll position was read at. A resize moves the text by itself, which is not the user leaving the end. */
+  const size = useRef("");
+  /** The height before older messages were put on top, so the ones being read stay in place. */
+  const before = useRef<number | null>(null);
+  const [away, setAway] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const ready = state !== "loading" && logs !== null;
+
+  const settle = () => {
+    const el = box.current;
+    if (!el) return;
+    const next = `${el.clientWidth}x${el.clientHeight}`;
+    if (placed.current && atEnd.current && size.current !== next) el.scrollTop = el.scrollHeight;
+    size.current = next;
+    atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_END;
+    setAway(!atEnd.current);
+    if (atEnd.current && document.visibilityState === "visible") transcript.markSeen();
+  };
+  const latest = useRef(settle);
+  latest.current = settle;
+  const toEnd = () => {
+    const el = box.current;
+    if (el) el.scrollTop = el.scrollHeight;
+    settle();
+  };
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el || !ready) return;
+    if (!placed.current) {
+      placed.current = true;
+      const visit = `${agent.key}:${since}`;
+      const first = !opened.has(visit);
+      opened.add(visit);
+      // A return visit starts where the last one ended. Everything else starts at the newest message.
+      el.scrollTop = marked && first && mark.current ? mark.current.offsetTop - 12 : el.scrollHeight;
+      size.current = `${el.clientWidth}x${el.clientHeight}`;
+    } else if (before.current !== null) {
+      el.scrollTop += el.scrollHeight - before.current;
+      before.current = null;
+    } else if (atEnd.current) el.scrollTop = el.scrollHeight;
+    settle();
+  }, [entries, ready]);
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => {
+      if (placed.current) latest.current();
+    });
+    observer?.observe(el);
+    const onVisible = () => latest.current();
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      observer?.disconnect();
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, []);
+
+  const earlier = () => {
+    setBusy(true);
+    setFailed(false);
+    transcript.loadEarlier().then(() => {
+      before.current = box.current?.scrollHeight ?? null;
+    }, () => setFailed(true)).finally(() => setBusy(false));
+  };
+
+  const app = kindName(agent);
+  // Without a transcript a reply cannot be seen, so its absence says nothing.
+  const said = state === "ready" || state === "missing";
+  const onOpenChat = { label: agent.herdr ? "Go to pane" : `Open in ${app}`, run: onOpen };
+  const message = (e: Entry) => (
+    <Message key={e.key} entry={e} by={e.by ?? agent.id} now={now} folded={isMain} onOpen={onOpenChat}
+      sent={e.from === "you" && (said || e.waits !== "reply") ? sentState(e, app, working, now) : null} />
+  );
+  const divider = marked && (
+    <div ref={mark} className="ov-since"><span>New since {clock(since!, now).replace(/^Yesterday/, "yesterday")}</span></div>
+  );
+  const summary = (
+    <Fragment key="news">
+      {divider}
+      {news && <p className="ov-news"><button type="button" className="ov-link" onClick={onFindings}>{news}</button></p>}
+    </Fragment>
+  );
+  return (
+    <div className="ov-chat-wrap">
+      <div className="ov-chat" ref={box} onScroll={settle} tabIndex={0} role="log" aria-label={`Conversation with ${chat}`}>
+        <div className="ov-chat-col">
+          {history?.hasMore && (
+            <div className="ov-chat-more">
+              <button type="button" className="ov-link" disabled={busy} onClick={earlier}>{busy ? "Loading…" : "Show earlier messages"}</button>
+              {failed && <p className="ov-quiet" role="alert">They could not be loaded. Try again.</p>}
+            </div>
+          )}
+          {ready && <Unreadable state={state} agent={agent} chat={chat} empty={entries.length === 0} onOpen={onOpen} />}
+          {!ready && <p className="ov-quiet">Loading the conversation…</p>}
+          {ready && entries.slice(0, markAt).map(message)}
+          {ready && summary}
+          {ready && entries.slice(markAt).map(message)}
+        </div>
+      </div>
+      {away && ready && <button type="button" className="ov-to-end" onClick={toEnd}>Newest message</button>}
+    </div>
+  );
+}
+
+/** Says why messages are missing, instead of showing a conversation with holes in it as if it were whole. */
+function Unreadable({ state, agent, chat, empty, onOpen }: { state: Transcript["state"]; agent: AgentView; chat: string; empty: boolean; onOpen: () => void }) {
+  if (state === "ready" || state === "loading") return null;
+  const app = kindName(agent);
+  const why = state === "failed" ? "This conversation could not be read. It is tried again when the chat changes."
+    : state === "missing" ? (empty ? `Nothing recent has been said here, or the app is still reading this chat.` : `${chat} has not answered yet.`)
+    : app === "Antigravity" ? `Antigravity does not let the app read its chats. You can write to ${chat} here, and you see only what you sent. Its answers are in Antigravity.`
+    : `This ${app} chat cannot be read here yet. You can write to it, and its answers are in ${app}.`;
+  return (
+    <div className="ov-unreadable">
+      <p>{why}</p>
+      {state === "none" && <PushButton onClick={onOpen}>{agent.herdr ? "Go to pane" : `Open in ${app}`}</PushButton>}
+    </div>
+  );
+}
+
+function Message({ entry, by, now, folded, sent, onOpen }: {
+  entry: Entry;
+  /** The chat that wrote it. */
+  by: string;
+  now: number;
+  folded: boolean;
+  /** Where a message of the user has got to. Null for the messages of others. */
+  sent: ReturnType<typeof sentState>;
+  /** Opens the chat in its own app. */
+  onOpen: { label: string; run: () => void };
+}) {
+  const [whole, setWhole] = useState(false);
+  const time = <time dateTime={new Date(entry.at).toISOString()}>{clock(entry.at, now)}</time>;
+  if (entry.from === "agent" && folded) {
+    // In Main, the reports of other chats are background: one line until they are opened.
+    return (
+      <details className="ov-report">
+        <summary><strong>{entry.who}</strong> <span>{plainText(entry.text)}</span>{time}</summary>
+        <Prose source={entry.text} by={by} />
+      </details>
+    );
+  }
+  if (entry.from === "you") {
+    const long = entry.text.length > LONG_MESSAGE && !whole;
+    return (
+      <article className="ov-said is-you" aria-label="You">
+        <div>{long ? `${entry.text.slice(0, LONG_MESSAGE).trimEnd()}…` : entry.text}</div>
+        {long && <button type="button" className="ov-link" onClick={() => setWhole(true)}>Show all</button>}
+        <footer>
+          {sent && <span role="status">{sent.text}</span>}
+          {sent?.open && <button type="button" className="ov-link" onClick={onOpen.run}>{onOpen.label}</button>}
+          {time}
+        </footer>
+      </article>
+    );
+  }
+  return (
+    <article className="ov-said" aria-label={entry.who}>
+      <header><strong>{entry.who}</strong>{time}{entry.state && <small>{entry.state}</small>}</header>
+      <Prose source={entry.text} by={by} />
+    </article>
+  );
+}

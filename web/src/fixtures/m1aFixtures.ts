@@ -16,6 +16,7 @@ import {
   type WorkstreamView,
 } from "../../../shared/types.ts";
 import type { TimelineResponse } from "../../../shared/timeline.ts";
+import { buildOverviewDataset } from "./overviewFixtures.ts";
 
 export interface FixtureDataset {
   name: string;
@@ -739,6 +740,7 @@ export function loadFixtureDataset(datasetName: string): FixtureDataset | null {
   const normalized = datasetName.trim().toLowerCase();
   if (!normalized) return null;
   if (normalized === "default") return buildDefaultM1aDataset("default");
+  if (normalized === "overview") return buildOverviewDataset();
   const full = buildDefaultM1aDataset(normalized);
   const subsetMap: Record<string, string> = {
     ordinary: "ws-ordinary",

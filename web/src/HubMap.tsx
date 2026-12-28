@@ -80,7 +80,7 @@ export function HubMap({ ws, now, flash }: Props) {
   );
 }
 
-function Inspector({
+export function Inspector({
   map,
   node,
   busy,

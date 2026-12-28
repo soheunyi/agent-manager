@@ -154,27 +154,13 @@ function measureTextWidth(text: string, font: string, avgChar: number): number {
   return width;
 }
 
-/** Measure a node's rounded-rectangle box for its label and depth (single line up to maxWidth, else wraps to at most 3 lines). */
-export function measureNodeBox(name: string, depth: number, extraRight = 0): NodeBox {
-  const spec = DEPTH_BOX_SPECS[Math.min(depth, DEPTH_BOX_SPECS.length - 1)]!;
-  const text = name.trim() || "Untitled";
-  const overheadX = spec.overheadX + extraRight;
-  const maxWidth = spec.maxWidth + extraRight;
-  const singleLineW = measureTextWidth(text, spec.font, spec.avgChar);
-
-  if (singleLineW + overheadX <= maxWidth) {
-    return {
-      width: Math.max(spec.minWidth + extraRight, Math.ceil(singleLineW + overheadX)),
-      height: Math.max(spec.minHeight, spec.lineHeight + 2 * spec.paddingY),
-    };
-  }
-
-  const innerMax = Math.max(40, maxWidth - overheadX);
-  const spaceW = measureTextWidth(" ", spec.font, spec.avgChar);
+/** How many lines a label takes in a given width, up to three. */
+function wrapLines(text: string, font: string, avgChar: number, innerMax: number): number {
+  const spaceW = measureTextWidth(" ", font, avgChar);
   let lines = 1;
   let lineW = 0;
   for (const word of text.split(/\s+/)) {
-    let wordW = measureTextWidth(word, spec.font, spec.avgChar);
+    let wordW = measureTextWidth(word, font, avgChar);
     if (lineW === 0) {
       while (wordW > innerMax && lines < 3) {
         lines++;
@@ -195,10 +181,129 @@ export function measureNodeBox(name: string, depth: number, extraRight = 0): Nod
     }
     lineW = Math.min(wordW, innerMax);
   }
+  return lines;
+}
+
+/** The same for small cards, where a line that is measured a few pixels too wide would show as an empty line. */
+function wrapTight(text: string, font: string, avgChar: number, innerMax: number): number {
+  let lines = 1;
+  let line = "";
+  for (const word of text.split(/\s+/)) {
+    const longer = line ? `${line} ${word}` : word;
+    if (measureTextWidth(longer, font, avgChar) - 1 <= innerMax) {
+      line = longer;
+      continue;
+    }
+    if (line) lines++;
+    lines += Math.max(0, Math.ceil(measureTextWidth(word, font, avgChar) / innerMax) - 1);
+    line = word;
+  }
+  return Math.min(3, lines);
+}
+
+/** Measure a node's rounded-rectangle box for its label and depth (single line up to maxWidth, else wraps to at most 3 lines). */
+export function measureNodeBox(name: string, depth: number, extraRight = 0): NodeBox {
+  const spec = DEPTH_BOX_SPECS[Math.min(depth, DEPTH_BOX_SPECS.length - 1)]!;
+  const text = name.trim() || "Untitled";
+  const overheadX = spec.overheadX + extraRight;
+  const maxWidth = spec.maxWidth + extraRight;
+  const singleLineW = measureTextWidth(text, spec.font, spec.avgChar);
+
+  if (singleLineW + overheadX <= maxWidth) {
+    return {
+      width: Math.max(spec.minWidth + extraRight, Math.ceil(singleLineW + overheadX)),
+      height: Math.max(spec.minHeight, spec.lineHeight + 2 * spec.paddingY),
+    };
+  }
+
+  const lines = wrapLines(text, spec.font, spec.avgChar, Math.max(40, maxWidth - overheadX));
 
   const width = maxWidth;
   const height = Math.max(spec.minHeight, lines * spec.lineHeight + 2 * spec.paddingY);
   return { width, height };
+}
+
+/** How an idea is drawn on the workstream overview: Main's pill, a branch name, or a name over its latest result. */
+export type OverviewShape = "root" | "label" | "card" | "name";
+
+export const OVERVIEW_GAPS = { column: 44, row: 10 };
+/** The map beside a conversation: names only, so three levels fit in its column. */
+export const COMPACT_GAPS = { column: 26, row: 10 };
+/** Room for the state mark at a card's right edge. */
+const OVERVIEW_MARK = 20;
+
+export function measureOverviewBox(name: string, shape: OverviewShape, depth: number, marked: boolean): NodeBox {
+  if (shape === "root") return { width: 84, height: 52 };
+  if (shape === "name") {
+    const width = depth > 1 ? 204 : 172;
+    const lines = wrapTight(name.trim() || "Untitled", depth > 1 ? "500 13px" : "600 13px", 7.6, width - 26 - (marked ? OVERVIEW_MARK : 0));
+    return { width, height: 16 + 18 * lines };
+  }
+  // A card at the end of the tree has the room for one long line. One beside other branches wraps instead.
+  if (shape === "card" && depth > 1) return { width: 357, height: 46 };
+  const width = shape === "card" ? 240 : 195;
+  const lines = wrapLines(name.trim() || "Untitled", "500 13px", 7.6, width - 26 - (marked ? OVERVIEW_MARK : 0));
+  return { width, height: (shape === "card" ? 28 : lines === 1 ? 18 : 14) + 18 * lines };
+}
+
+/**
+ * The overview's tree: Ideas from top to bottom in the same order as the sidebar lists them, which dagre
+ * does not promise. Each branch keeps its own band, with its parent in the middle.
+ */
+export function stackLayout(nodes: readonly TreeNodeBox[], gaps = OVERVIEW_GAPS): Map<string, Center> {
+  const ids = new Set(nodes.map((n) => n.id));
+  const under = new Map<string | null, TreeNodeBox[]>();
+  for (const n of nodes) {
+    const parent = n.parentId !== null && ids.has(n.parentId) ? n.parentId : null;
+    under.set(parent, [...(under.get(parent) ?? []), n]);
+  }
+  const widths: number[] = [];
+  const depths = new Map<string, number>();
+  const heights = new Map<string, number>();
+  const measure = (n: TreeNodeBox, depth: number): number => {
+    depths.set(n.id, depth);
+    widths[depth] = Math.max(widths[depth] ?? 0, n.width);
+    const below = (under.get(n.id) ?? []).map((c) => measure(c, depth + 1));
+    const height = Math.max(n.height, below.reduce((sum, h) => sum + h, 0) + gaps.row * Math.max(0, below.length - 1));
+    heights.set(n.id, height);
+    return height;
+  };
+  const roots = under.get(null) ?? [];
+  for (const n of roots) measure(n, 0);
+  const lefts = widths.map((_, d) => widths.slice(0, d).reduce((sum, w) => sum + w + gaps.column, 0));
+  const out = new Map<string, Center>();
+  const place = (siblings: readonly TreeNodeBox[], top: number) => {
+    for (const n of siblings) {
+      const height = heights.get(n.id)!;
+      out.set(n.id, { x: lefts[depths.get(n.id)!]! + n.width / 2, y: top + height / 2 });
+      const children = under.get(n.id) ?? [];
+      const used = children.reduce((sum, c) => sum + heights.get(c.id)! + gaps.row, -gaps.row);
+      place(children, top + (height - used) / 2);
+      top += height + gaps.row;
+    }
+  };
+  place(roots, 0);
+  return out;
+}
+
+/** Below this zoom the overview stops shrinking the map and shows the part around Main. */
+const OVERVIEW_MIN_ZOOM = 0.7;
+
+/** Null when the whole map is not readable at once. */
+export function overviewFit(bounds: Bounds, canvas: Bounds, margin = 32): number | null {
+  const zoom = Math.min(1, (canvas.width - 2 * margin) / Math.max(1, bounds.width), (canvas.height - 28) / Math.max(1, bounds.height));
+  return zoom >= OVERVIEW_MIN_ZOOM ? zoom : null;
+}
+
+/** Centers a map that fits. A larger one starts with Main at the page's text margin, at a readable size. */
+export function overviewViewport(bounds: MapBounds, canvas: Bounds, root: { center: Center; box: NodeBox } | null, margin = 32): Viewport {
+  const fit = overviewFit(bounds, canvas, margin);
+  if (fit === null && root) {
+    const zoom = READABLE_MIN_ZOOM;
+    return { x: margin - (root.center.x - root.box.width / 2) * zoom, y: canvas.height / 2 - root.center.y * zoom, zoom };
+  }
+  const zoom = fit ?? READABLE_MIN_ZOOM;
+  return { x: (canvas.width - bounds.width * zoom) / 2 - bounds.minX * zoom, y: (canvas.height - bounds.height * zoom) / 2 - bounds.minY * zoom, zoom };
 }
 
 /** Align card entrances within each Dagre rank to leave a clear routing channel between columns. */

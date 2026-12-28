@@ -184,6 +184,10 @@ async function main() {
     const cdp = await connectPage(wsUrl);
     await cdp.send("Page.enable");
     await cdp.send("Runtime.enable");
+    // These checks cover the previous layout; the app now opens on the overview.
+    await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+      source: 'try { localStorage.setItem("am-layout", JSON.stringify("previous")); } catch {}',
+    });
     await cdp.send("Network.enable");
 
     cdp.on("Network.requestWillBeSent", (p) => requests.push(p.request.url));
