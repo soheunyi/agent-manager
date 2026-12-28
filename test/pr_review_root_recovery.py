@@ -19,6 +19,8 @@ def github(path, pages=False):
     repo = f"repos/{review.REPO}"
     if path == "user":
         return {"login": review.OWNER}
+    if path == repo:
+        return {"full_name": review.REPO, "id": review.REPO_ID}
     if path == f"{repo}/pulls?state=open&per_page=100":
         return pulls
     for pr in pulls:

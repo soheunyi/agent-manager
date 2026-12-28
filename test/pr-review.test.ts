@@ -121,9 +121,10 @@ it("runs the skill wake through health, dispatch and public comment reconciliati
         return;
       }
       expect(args.slice(0, 3)).toEqual(["api", "--hostname", "github.com"]);
-      const apiPath = args.find(arg => arg.startsWith("repos/"))?.replace("repos/" + repo, "");
+      const apiPath = args.find(arg => arg.startsWith("repositories/"))?.replace("repositories/1483003923", "");
       const number = Number(apiPath?.match(/\/(\d+)/)?.[1]);
       if (args.at(-1) === "user") res.end(JSON.stringify({ login }));
+      else if (apiPath === "") res.end(JSON.stringify({ full_name: repo, id: 1483003923 }));
       else if (apiPath?.startsWith("/compare/")) {
         expect(apiPath).toMatch(/^\/compare\/[a-f0-9]{40}\.\.\.[a-f0-9]{40}$/);
         res.end(JSON.stringify([{ filename: "server/registry.ts", status: "modified" }]));

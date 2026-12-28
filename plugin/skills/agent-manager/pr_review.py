@@ -17,7 +17,10 @@ import urllib.error
 import urllib.request
 from urllib.parse import urlencode
 
+# The key of every ledger row, so it stays the same when the repository is renamed. It is not an address: gh() sends
+# each API call to the permanent number, which no fork, copy or later repository at this name can have.
 REPO = "soheunyi/agent-manager"
+REPO_ID = 1483003923
 OWNER = "soheunyi"
 KINDS = ("claude", "codex", "agy")
 ROOT = Path.home() / ".config/agent-manager"
@@ -351,8 +354,40 @@ def check_rounds(db, pr):
 
 
 def gh(*args, body=None):
+    if args[0] == "api":
+        args = [re.sub(rf"^repos/{REPO}(?=/|$)", f"repositories/{REPO_ID}", arg) for arg in args]
     return subprocess.run(["gh", *args], input=body, text=True, stdout=subprocess.PIPE,
                           check=True, timeout=120).stdout.strip()
+
+
+def repo_name(repo):
+    """The current name in GitHub's answer. Raises for any other repository, such as a fork of a pull request."""
+    repo = repo if isinstance(repo, dict) else {}
+    name = repo.get("full_name")
+    # GitHub always sends the number. Without one, only the original name can count.
+    if not name or repo.get("id", REPO_ID if name == REPO else None) != REPO_ID:
+        raise ValueError(f"not this repository: {name} ({repo.get('id')})")
+    return name
+
+
+def current_name():
+    """The name for git and `gh pr create`, which cannot use the number."""
+    return repo_name(api(f"repos/{REPO}"))
+
+
+def pull_home(pull):
+    """The current name of the repository that a pull request goes to. None if the answer does not include it."""
+    repo = (pull.get("base") or {}).get("repo")
+    return repo_name(repo) if repo else None
+
+
+def same_link(a, b):
+    """Whether two links open the same comment of this repository, also when it was renamed between them."""
+    def comment(link):
+        # GitHub gives each comment its own number, so the repository name does not matter.
+        match = re.fullmatch(rf"https://github\.com/{OWNER}/[\w.-]+(/pull/\d+#issuecomment-\d+)", link or "")
+        return match[1] if match else link
+    return comment(a) == comment(b)
 
 
 def api(path, pages=False):
@@ -1090,15 +1125,18 @@ def _split_warning_text(pr, non_test_lines):
     return f"Warning: PR #{pr} has at least {non_test_lines} non-test changed lines (>{LIMIT}); split-recommended before review."
 
 
-def review_brief(tickets, followups=(), scopes=None, split_warnings=None):
+def review_brief(tickets, followups=(), scopes=None, split_warnings=None, name=None):
     # Keep both executable commands and all pins on the individual ticket.
     # Only the instructions common to every independent assessment are shared.
     scopes = scopes or {}
     split_warnings = split_warnings or {}
+    # Never fall back to REPO: after a rename that address can belong to another repository.
+    target = f"{name} (GitHub repository number {REPO_ID})" if name else f"GitHub repository number {REPO_ID}"
     shared = (
-        f"Independent review of {REPO}. For each ticket run begin exactly once before reviewing. Skip only that ticket on failure. "
-        "Fetch the pins from the target repo. Verify HEAD in a separate temporary detached worktree, "
-        "inspect the entire three-dot diff from its base, run the listed checks and clean up. "
+        f"Independent review of {target}. For each ticket run begin exactly once before reviewing. Skip only that ticket on failure. "
+        "Fetch the pins from the target repo under its current name. A checkout's origin can still have an old address. "
+        f"If the name fails or lacks the pins, run gh api repositories/{REPO_ID} --jq .full_name. "
+        "Verify HEAD in a separate temporary detached worktree, inspect the entire three-dot diff from its base, run the listed checks and clean up. "
         "Every round reviews the whole diff. In one pass trace each critical interaction across components. "
         "For edits, exercise typing during save, switching context or closing with dirty state, late or failed "
         "responses, retry and reload. Check the visible status against retained and persisted data. Report every supported issue together. "
@@ -1154,7 +1192,7 @@ def review_policy(db, pr, info):
     return dict(info, depth=plan["depth"], heavy="owner-selected scope" if plan["tier"] == "heavy" else None)
 
 
-def dispatch(db, job, actor, *, pr_bodies=None):
+def dispatch(db, job, actor, *, pr_bodies=None, name=None):
     # Fail before reserving a worker if we cannot determine its tier. Planning
     # and merge checks still fetch their own independent, current comparisons.
     files, paths = comparison_files(job["base"], job["sha"])
@@ -1163,20 +1201,20 @@ def dispatch(db, job, actor, *, pr_bodies=None):
     info = classify_files(files)
     if len(paths) >= 300 and not any(is_heavy_path(p) for p in paths):
         info = dict(info, depth="full", heavy="potentially truncated comparison")
-    reserve(db, actor, [(job, review_policy(db, job["pr"], info))], pr_bodies=pr_bodies)
+    reserve(db, actor, [(job, review_policy(db, job["pr"], info))], pr_bodies=pr_bodies, name=name)
 
 
-def group(db, actor, jobs, *, pr_bodies=None):
+def group(db, actor, jobs, *, pr_bodies=None, name=None):
     items = [(j, review_policy(db, j["pr"], inspect_diff(j["base"], j["sha"]))) for j in jobs]
     if len(items) < 2 or any(i["lines"] is None for _, i in items) or sum(i["lines"] for _, i in items) > LIMIT:
         raise ValueError("combined review requires at least two complete diffs totaling at most 800 lines")
     common = set.intersection(*(set(i["areas"]) for _, i in items))
     if not common and any(i["depth"] != "light" for _, i in items):
         raise ValueError("combined review requires related changes or all light reviews")
-    reserve(db, actor, items, pr_bodies=pr_bodies)
+    reserve(db, actor, items, pr_bodies=pr_bodies, name=name)
 
 
-def reserve(db, actor, items, *, pr_bodies=None):
+def reserve(db, actor, items, *, pr_bodies=None, name=None):
     _require_writer(db, actor)
     # Keep separate claims so a lost, rejected or late verdict affects only its own head.
     token = secrets.token_hex(8)
@@ -1215,7 +1253,7 @@ def reserve(db, actor, items, *, pr_bodies=None):
         for claim, (job, info) in zip(claims, items)
         if claim[0] not in followups and info["nonTestLinesLowerBound"] > LIMIT
     }
-    text = review_brief(tickets, followups, scopes=pr_bodies, split_warnings=split_warnings)
+    text = review_brief(tickets, followups, scopes=pr_bodies, split_warnings=split_warnings, name=name)
     if len(text.encode("utf-16-le")) > 40000:
         raise ValueError("combined brief too long")
     task = label(dict(ticket=claims[0][0], pr=claims[0][3]))
@@ -1228,7 +1266,7 @@ def reserve(db, actor, items, *, pr_bodies=None):
         pr, sha, base, _, depth = tickets[0]
         pair = (pr, sha, extra, json.dumps(dict(
             label=label(dict(ticket=extra, pr=pr)), idea=claims[0][1], reviewAuthor=author, reviewImplementer=implementer,
-            brief=review_brief([(pr, sha, base, extra, depth)], (), scopes=pr_bodies, split_warnings=split_warnings), **tier)),
+            brief=review_brief([(pr, sha, base, extra, depth)], (), scopes=pr_bodies, split_warnings=split_warnings, name=name), **tier)),
             int(time.time() * 1000))
     db.execute("begin immediate")
     try:
@@ -1446,7 +1484,7 @@ def same_comparison(old_base, base, sha):
 def verify_review(db, number, sha, base, depth, *, actor=None, confirmation=None):
     rev = db.execute("select url, report from reviews where pr=? and sha=? and result='clean'", (number, sha)).fetchone()
     comment = posted(number, sha)
-    if not rev or not comment or verdict(comment["body"], sha)[1] != "clean" or comment["html_url"] != rev["url"]:
+    if not rev or not comment or verdict(comment["body"], sha)[1] != "clean" or not same_link(comment["html_url"], rev["url"]):
         raise ValueError(f"PR #{number} needs a clean independent review on {sha}")
     check = db.execute("select * from review_checks where pr=? and sha=?", (number, sha)).fetchone()
     if confirmation is not None and (check or depth != "full"):
@@ -1841,12 +1879,12 @@ def wake(db, actor, requested=None, groups=(), *, inspect_pulls=None):
             continue
         jobs = [pending.pop(n) for n in numbers]
         with collect_pr_error(failures, numbers[0], "group dispatch"):
-            group(db, actor, jobs, pr_bodies=pr_bodies)
+            group(db, actor, jobs, pr_bodies=pr_bodies, name=pull_home(open_prs[numbers[0]]))
     for job in pending.values():
         if verified is not None and job["pr"] not in verified:
             continue
         with collect_pr_error(failures, job["pr"], job["sha"]):
-            dispatch(db, job, actor, pr_bodies=pr_bodies)
+            dispatch(db, job, actor, pr_bodies=pr_bodies, name=pull_home(open_prs[job["pr"]]))
     if failures:
         raise RuntimeError("\n".join(failures))
 
@@ -2098,9 +2136,10 @@ def main():
                 flags = args.gh_args
                 if flags[:1] == ["--"]:
                     flags = flags[1:]
-                url = gh("pr", "create", "--repo", f"github.com/{REPO}", *flags)
+                name = current_name()
+                url = gh("pr", "create", "--repo", f"github.com/{name}", *flags)
                 print(url, flush=True)
-                match = re.fullmatch(rf"https://github\.com/{REPO}/pull/(\d+)", url)
+                match = re.fullmatch(rf"https://github\.com/{re.escape(name)}/pull/(\d+)", url)
                 if not match:
                     raise ValueError("could not identify PR from gh pr create output")
                 number = int(match[1])
