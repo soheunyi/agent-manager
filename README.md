@@ -4,9 +4,15 @@
 
 You keep one Main chat per line of work and, if you like, one chat per idea. Main is where you discuss the work. When you ask, it passes a task to the Idea chat that owns it. That chat asks the server for a worker, the server runs it in a [herdr](https://herdr.dev) pane, and the result returns to that chat.
 
-**Finished work merges itself.** When an agent marks a pull request ready, a separate agent reviews it, the server tests it together with the current `main`, and then merges it. You are asked only when something is really yours to decide. See [Automatic pull requests](#automatic-pull-requests). For now this works only for this repository.
+[![Map of Agent Manager. You talk with the Main chat. If you ask, Main passes a task to an Idea chat. The Idea chat asks the server for a worker, the server starts it, and the result returns to the same Idea chat. The Idea chat adds findings to the Idea map. Main and Idea chats can also suggest ideas there, shown with a dashed outline until you accept or reject them. A home hub is optional and separate.](docs/architecture-map.svg)](https://soheunyi.github.io/agent-manager/architecture.html)
 
-**New here?** Start with the [introduction and interactive diagram](https://soheunyi.github.io/agent-manager/architecture.html), which follows one task from start to finish. There is also a [text summary](docs/ARCHITECTURE.md).
+**[Open the interactive version](https://soheunyi.github.io/agent-manager/architecture.html)** to follow each path step by step. Three things to know:
+
+- **You decide what goes on the map.** Main and Idea chats can suggest an idea. It keeps a dashed outline until you accept or reject it.
+- **A message is not a running worker.** A message waits in a chat's inbox and can wake the chat. A worker starts only when the Idea chat asks and the server has checked the request.
+- **The home hub is optional.** It is a separate install for your phone. Everything else runs on one Mac.
+
+**Finished work merges itself.** When an agent marks a pull request ready, a separate agent reviews it, the server tests it together with the current `main`, and then merges it. You are asked only when something is really yours to decide. See [Automatic pull requests](#automatic-pull-requests). For now this works only for this repository.
 
 ![The Agent Manager page for a sample project, with a map of its ideas, one of them waiting for approval, and the chats working on them](docs/demo/workstream-example.png)
 
@@ -144,7 +150,7 @@ Agents are also told to ask first when a change would do something you did not r
 - **Open** on any row brings that agent to the front: herdr focuses its pane, and desktop chats open in their app. On a stopped herdr agent, Open resumes its session.
 - A file link in a conversation opens that file on this Mac. Documents and folders open in their app and code opens in your text editor. Apps, installers and unknown types are only shown in Finder, so a link never runs anything.
 
-Desktop chats from Claude and Codex report no run state, so the page shows when they were last active. herdr agents and Antigravity report a real state ("working", "needs input", "idle").
+Desktop chats from Claude and Codex do not report a run state. The page reads it from their own records, and says so when there has been no sign for 10 minutes. herdr agents and Antigravity report a real state ("working", "needs input", "idle").
 
 ## Settings
 

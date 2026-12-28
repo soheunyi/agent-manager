@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 676" width="640" height="676" role="img" aria-labelledby="t d">
+<title id="t">Agent Manager architecture map</title>
+<desc id="d">You talk with Main. When you ask, Main passes a task to an Idea chat. That chat asks the server for a worker, the server starts it, and the result returns to the same chat. The chat posts findings on the Idea map. Main and Idea chats can suggest ideas there, and you accept or reject them. A home hub is optional.</desc>
+<style>
+.bg{fill:#fff8f5}.box{fill:#fff;stroke:#8c7771;stroke-width:1.4}.srv{fill:#cde7e8;stroke:#0d7680;stroke-width:1.6}
+.you{fill:#990f3d}.t{font-weight:700;font-size:18px;fill:#1a1817}.t.on{fill:#fff}.s{font-size:14.5px;fill:#5e504b}.l{font-size:14.5px;font-weight:600;fill:#1a1817}
+.e{fill:none;stroke:#5e504b;stroke-width:1.8;marker-end:url(#a)}.w{fill:none;stroke:#990f3d;stroke-width:2;stroke-dasharray:6 4;marker-end:url(#b)}
+.wt{fill:#990f3d}.ha{fill:#5e504b}.hb{fill:#990f3d}.n{fill:#1a1817}.nt{font-size:12.5px;font-weight:700;fill:#fff;text-anchor:middle}
+.dash{fill:none;stroke:#8c7771;stroke-width:1.4;stroke-dasharray:5 4}.tree{fill:none;stroke:#8c7771;stroke-width:1.4}.cell{fill:#f2cfc5}.ask{fill:none;stroke:#990f3d;stroke-width:2;stroke-dasharray:5 3}
+text{font-family:system-ui,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif}.m{text-anchor:middle}
+@media(prefers-color-scheme:dark){.bg{fill:#1c1512}.box{fill:#2b211d;stroke:#8a756f}.srv{fill:#15393d;stroke:#5fbec6}.you{fill:#ff7096}.t,.l{fill:#f5e9e4}.t.on{fill:#1c1512}.s{fill:#c4b3ad}
+.e{stroke:#c4b3ad}.w,.ask{stroke:#ff7096}.wt,.hb{fill:#ff7096}.ha{fill:#c4b3ad}.n{fill:#f5e9e4}.nt{fill:#1c1512}.dash,.tree{stroke:#8a756f}.cell{fill:#5a463e}}
+</style>
+<defs>
+<marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path class="ha" d="M0,0L10,5L0,10z"/></marker>
+<marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path class="hb" d="M0,0L10,5L0,10z"/></marker>
+</defs>
+<rect class="bg" width="640" height="676" rx="14"/>
+
+<rect class="you" x="250" y="20" width="140" height="44" rx="22"/><text class="t on m" x="320" y="48">You</text>
+<path class="e" d="M250,42H80V121"/><circle class="n" cx="100" cy="92" r="10"/><text class="nt" x="100" y="96.5">1</text><text class="l" x="117" y="97">talk and plan</text>
+<path class="e" d="M390,42H590V121"/><circle class="n" cx="438" cy="92" r="10"/><text class="nt" x="438" y="96.5">7</text><text class="l" x="455" y="97">accept or reject</text>
+
+<rect class="box" x="24" y="122" width="250" height="70" rx="10"/><text class="t" x="42" y="151">Main chat ★</text><text class="s" x="42" y="174">your view of the whole project</text>
+<rect class="box" x="34" y="270" width="250" height="70" rx="10"/><rect class="box" x="29" y="265" width="250" height="70" rx="10"/><rect class="box" x="24" y="260" width="250" height="70" rx="10"/><text class="t" x="42" y="289">Idea chats</text><text class="s" x="42" y="312">one lasting chat per idea</text>
+
+<rect class="box" x="376" y="122" width="240" height="218" rx="10"/><text class="t" x="394" y="151">Idea map</text><text class="s" x="394" y="174">what was tried and learned</text>
+<path class="tree" d="M440,248H470M470,214V282M470,214H494M470,248H494M470,282H494"/>
+<rect class="cell" x="394" y="235" width="46" height="26" rx="6"/><rect class="cell" x="494" y="202" width="104" height="24" rx="6"/><rect class="cell" x="494" y="236" width="104" height="24" rx="6"/><rect class="ask" x="494" y="270" width="104" height="24" rx="6"/>
+<text class="s wt m" x="546" y="287">suggested ?</text><text class="s wt m" x="496" y="322">dashed = waits for you</text>
+
+<path class="e" d="M80,192V259"/><circle class="n" cx="100" cy="226" r="10"/><text class="nt" x="100" y="230.5">2</text><text class="l" x="117" y="231">passes a task on, if you ask</text>
+<path class="w" d="M274,157H375"/><text class="l wt m" x="323" y="148">suggests</text>
+<path class="e" d="M284,288H375"/><circle class="n" cx="297" cy="271" r="9.5"/><text class="nt" x="297" y="275.5">6</text><text class="l" x="310" y="276">findings</text>
+<path class="w" d="M284,320H375"/><text class="l wt m" x="329" y="312">suggests</text>
+
+<path class="e" d="M80,340V411"/><circle class="n" cx="100" cy="376" r="10"/><text class="nt" x="100" y="380.5">3</text><text class="l" x="117" y="381">asks for a worker</text>
+<path class="e" d="M262,412V341"/><circle class="n" cx="282" cy="376" r="10"/><text class="nt" x="282" y="380.5">5</text><text class="l" x="299" y="381">result returns to the chat that asked</text>
+
+<rect class="srv" x="24" y="412" width="592" height="76" rx="10"/><text class="t" x="42" y="442">Agent Manager server</text><text class="s" x="42" y="466">checks the request, picks a provider, delivers each result once</text>
+
+<path class="e" d="M80,488V553"/><circle class="n" cx="100" cy="521" r="10"/><text class="nt" x="100" y="525.5">4</text><text class="l" x="117" y="526">starts</text>
+<path class="e" d="M262,554V489"/><text class="l" x="274" y="526">final reply</text>
+
+<rect class="box" x="24" y="554" width="352" height="98" rx="10"/><text class="t" x="42" y="583">Workers</text><text class="s" x="42" y="606">one task each, in the background</text>
+<rect class="cell" x="42" y="620" width="46" height="16" rx="4"/><rect class="cell" x="96" y="620" width="46" height="16" rx="4"/><rect class="cell" x="150" y="620" width="46" height="16" rx="4"/><rect class="cell" x="204" y="620" width="46" height="16" rx="4"/><rect class="cell" x="258" y="620" width="46" height="16" rx="4"/><rect class="cell" x="312" y="620" width="46" height="16" rx="4"/>
+<rect class="dash" x="412" y="554" width="204" height="98" rx="10"/><text class="t" x="430" y="583">Home hub</text><text class="s" x="430" y="606">optional, separate install</text><text class="s" x="430" y="628">for your phone</text>
+</svg>

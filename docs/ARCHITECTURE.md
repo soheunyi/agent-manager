@@ -1,8 +1,12 @@
 # Architecture
 
-The interactive version of this overview is [docs/architecture.html](architecture.html). On GitHub Pages it is at <https://soheunyi.github.io/agent-manager/architecture.html>. It opens with an introduction for new readers and one task followed from start to finish. Below that it has a system diagram with one button per data flow, the roles, a code map, the stores, the identity rules, the hub boundary and the known weak spots.
+![Map of Agent Manager. You talk with the Main chat. If you ask, Main passes a task to an Idea chat. The Idea chat asks the server for a worker, the server starts it, and the result returns to the same Idea chat. The Idea chat adds findings to the Idea map. Main and Idea chats can also suggest ideas there, shown with a dashed outline until you accept or reject them. A home hub is optional and separate.](architecture-map.svg)
 
-The page describes `main` at `f066219` (2026-12-20). Update it in the same pull request as a change to the architecture.
+Solid arrows carry work and results. Dashed red arrows are suggestions, which wait for the user's decision.
+
+The interactive version of this overview is [docs/architecture.html](architecture.html). On GitHub Pages it is at <https://soheunyi.github.io/agent-manager/architecture.html>. It opens with the map above and one task followed from start to finish. Below that it has a detailed system diagram with one button per data flow, the roles, a code map, the stores, the identity rules, the hub boundary and the known weak spots.
+
+Both files describe `main` at `5a3e8e9` (2026-12-28). Update them in the same pull request as a change to the architecture. The README, this file and the page all show the same picture, `docs/architecture-map.svg`. `test/architecture-docs.test.ts` checks that the three stay in step and that the files they name exist.
 
 ## Summary
 
@@ -10,6 +14,8 @@ The page describes `main` at `f066219` (2026-12-20). Update it in the same pull 
 - **One record.** herdr and the desktop apps (Claude, Codex, Antigravity) store no workstreams, ideas, places or messages. The registry (`~/.config/agent-manager/registry.db`) is the only record. One desktop service owns a profile and its writer lock.
 - **Refresh loop.** `refresh()` runs every 5 s and 250 ms after a herdr change event. `collect()` in `server/snapshot.ts` runs one reader per source, and a reader skips files that have not changed. A failed reader becomes a health chip. `registry.reconcile()` gives each agent a stable manager ID. The page gets one full snapshot, then patches.
 - **Main routes, Ideas own the work.** There is no coordinator agent. Main is where you discuss the workstream. When you ask it to pass work on, it finds the verified Idea chat that owns the task (`workerRouting.eligibleIdeas`) and sends it one brief. Main never submits worker requests.
+- **A message is not a worker.** The inbox stores a message. A short notice can wake the chat (Codex and Claude, and Antigravity with an opt-in sidecar), and otherwise the message waits for the chat's next prompt. Neither step starts a worker. Only a verified request from the Idea chat does.
+- **Agents suggest, the user decides.** The current Main can suggest a top-level Idea in its own workstream (`propose-idea`), and an Idea chat can suggest one below its own (`propose-child`) or suggest closing its own. Each suggestion waits on the map until the user accepts or rejects it. Findings show at once.
 - **Verified requests.** In a workstream with active server dispatch, linking a Desktop chat to an open or active Idea gives it worker access once the server verifies the chat. `node scripts/workers-on.ts` turns on dispatch for a workstream while the server is stopped. The linked chat runs `idea_request.py` (`dispatch`, `status`, `cancel`, `review-plan`). The server accepts a request only after it matches the request to that chat's own completed command in the provider's records. Unverifiable requests fail closed.
 - **Execution ledger.** Each request becomes a task, deduplicated by key. Starts are attempts. The first result of an attempt and its outbox receipt commit together, and delivery claims prevent a second send.
 - **Scheduler.** `server/dispatch/` picks the provider by usage pace (Claude or Antigravity; both Codex accounts too when `AM_CODEX_SECOND_WORKERS=1`, kept in `~/.config/agent-manager/server.env`), with at most 6 workers per workstream. `server/workerReadiness.ts` checks an idle pane before reuse.
@@ -23,9 +29,9 @@ The page describes `main` at `f066219` (2026-12-20). Update it in the same pull 
 | Area | Files |
 | --- | --- |
 | Refresh, routes, registry | `server/main.ts`, `server/registry.ts`, `server/snapshot.ts`, `server/snapshotWire.ts`, `server/herdr.ts` |
-| Idea requests | `server/ideaCaller.ts`, `server/ideaRequests.ts`, `server/claudeIdea.ts`, `server/agyIdea.ts`, `server/workerRouting.ts` |
+| Idea requests | `server/ideaCaller.ts`, `server/ideaRequests.ts`, `server/claudeIdea.ts`, `server/agyIdea.ts`, `server/ideaMapRequests.ts`, `server/workerRouting.ts` |
 | Execution and workers | `server/executionStore.ts`, `server/dispatch/`, `server/workerReadiness.ts`, `server/workerLifecycle.ts`, `server/usage.ts` |
-| Result delivery | `server/resultRouting.ts`, `server/ideaDelivery.ts`, `server/actions.ts`, `scripts/inbox-hook.ts` |
+| Result delivery | `server/resultRouting.ts`, `server/ideaDelivery.ts`, `server/actions.ts`, `server/desktopNotice.ts`, `server/ideaWake.ts`, `scripts/inbox-hook.ts` |
 | Review and merge | `plugin/skills/agent-manager/pr_review.py`, `server/reviewRuntime.ts`, `server/serverReviewHost.ts`, `server/mergeQueue.ts`, `server/mergeApproval.ts` |
 | Profile and dispatch activation | `server/registryWriter.ts`, `server/trialOperator.ts`, `docs/local-idea-trial.md`, `docs/server-dispatch.md` |
 | Hub and relay | `server/hub*.ts`, `plugin/skills/relay/`, `docs/hub-plan.md` |
