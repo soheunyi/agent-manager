@@ -275,7 +275,7 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
     if (!root || (!/^[/~]/.test(path) && !agentsNow.current.find((a) => a.id === by)?.projects.includes(root))) return null;
     const ref = refFor(store.get(), "", path);
     return ref && (() => readLatest.current(ref));
-  }, [store, research.root, research.records]);
+  }, [store, research.state, research.root, research.records]);
   const mapLead = frame.narrow && (came
     ? <ToolGroup><IconButton icon="back" label="Back to the conversation" onClick={toTalk} /></ToolGroup>
     : <SideToggle frame={frame} />);

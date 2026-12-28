@@ -434,6 +434,70 @@ describe("the page's copy of a research project", () => {
     expect((at.view as Ready).map.notes[0]!.text).toBe("local");
   });
 
+  /** A page with a change that another window's change keeps from being saved. */
+  const inConflict = async () => {
+    const { at, api } = serverWith([note("a", "original")]);
+    const store = new ResearchStore("w", api);
+    await store.load();
+    at.view = { ...(at.view as Ready), revision: "r9", map: { notes: [note("a", "theirs")], edges: [] } };
+    store.move("a", 5, 5);
+    await settled(store);
+    expect(store.get().saving).toBe("changed");
+    return { at, api, store };
+  };
+
+  it("drops nothing for another version that cannot be read", async () => {
+    const { at, store } = await inConflict();
+    const theirs = at.view;
+    at.view = { state: "unavailable", root: "/work/a", reason: "the folder is gone" };
+    await expect(store.takeNewer()).rejects.toThrow("the folder is gone");
+    expect(store.get()).toMatchObject({ saving: "changed", map: { notes: [{ text: "original", x: 5 }] } });
+    expect(store.unsaved).toBe(true);
+    at.view = theirs;
+    await store.takeNewer();
+    expect(store.get()).toMatchObject({ saving: "saved", map: { notes: [{ text: "theirs" }] } });
+  });
+
+  it("drops nothing that the user began while the other version was on its way", async () => {
+    const { at, api, store } = await inConflict();
+    let answer = () => {};
+    const view = structuredClone(at.view);
+    vi.mocked(api.load).mockImplementationOnce(() => new Promise((resolve) => (answer = () => resolve(view))));
+    const taking = store.takeNewer();
+    store.addNote(note("new", ""));
+    answer();
+    await expect(taking).rejects.toThrow("while the other version was loading");
+    expect(store.get()).toMatchObject({ saving: "changed", editing: "new", fresh: { id: "new" } });
+  });
+
+  it("takes the other version once for two clicks", async () => {
+    const { store } = await inConflict();
+    await Promise.all([store.takeNewer(), store.takeNewer()]);
+    expect(store.get()).toMatchObject({ saving: "saved", map: { notes: [{ text: "theirs" }] } });
+  });
+
+  it("shows the notes again when the same project is connected again", async () => {
+    const { at, api } = serverWith([note("a", "kept")]);
+    const store = new ResearchStore("w", api);
+    await store.load();
+    const view = structuredClone(at.view);
+    store.take({ state: "off" });
+    expect(store.get().map.notes).toEqual([]);
+    store.take(view);
+    expect(store.get().map.notes).toMatchObject([{ text: "kept" }]);
+  });
+
+  it("keeps nothing of the project before when the next one cannot be read", async () => {
+    const { at, api } = serverWith([note("a", "first")]);
+    const store = new ResearchStore("w", api);
+    await store.load();
+    store.set({ selected: "a" });
+    store.take({ state: "unavailable", root: "/work/b", reason: "not a map" });
+    expect(store.get()).toMatchObject({ state: "unavailable", root: "/work/b", map: { notes: [] }, records: [], links: [], selected: null });
+    store.take({ ...(at.view as Ready), root: "/work/b", project: "b" });
+    expect(store.get().map.notes).toHaveLength(1);
+  });
+
   it("leaves the Agents map alone on a server without projects", async () => {
     const store = new ResearchStore("w", { ...serverWith([]).api, load: async () => Promise.reject(failed(404)) });
     await store.load();

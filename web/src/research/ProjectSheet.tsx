@@ -36,11 +36,11 @@ export function ProjectSheet({ ws, store, research, onDone }: {
       if (store.unsaved) throw new Error("your last change to this map is not saved yet");
       const view = await chooseAtlasProject(ws, root);
       store.take(view);
-      if (view.state === "unavailable") return setFailed(view.reason);
+      if (view.state === "unavailable") return setFailed(`Connected, but the research map cannot be read: ${view.reason}`);
       if (view.state === "ready") store.setMode("research");
       onDone(view.state === "ready" ? `Connected: ${view.project}` : "Disconnected. The project's files are as they were.");
     } catch (err) {
-      setFailed(err instanceof Error ? err.message : String(err));
+      setFailed(`${root === null ? "Not disconnected" : "Not connected"}: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setBusy(false);
     }
@@ -79,7 +79,7 @@ export function ProjectSheet({ ws, store, research, onDone }: {
           <PushButton disabled={busy || !written} onClick={() => written && void choose(written)}>Connect</PushButton>
         </div>
       </form>
-      {failed !== null && <p className="rs-failed" role="alert">Not connected: {failed}.</p>}
+      {failed !== null && <p className="rs-failed" role="alert">{failed}.</p>}
     </div>
   );
 }

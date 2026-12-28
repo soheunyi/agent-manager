@@ -279,7 +279,7 @@ export function ResearchMap({ store, research, places, lead, expanded, onExpande
   const readFile = useMemo(() => (written: string) => {
     const ref = refWithin(store.get(), "", written);
     return ref && (() => store.read(ref));
-  }, [store, research.root, research.records]);
+  }, [store, research.state, research.root, research.records]);
 
   return (
     <Held.Provider value={held}>

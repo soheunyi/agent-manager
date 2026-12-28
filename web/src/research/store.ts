@@ -79,7 +79,8 @@ export class ResearchStore {
   private readonly api: ResearchApi;
   private value: Research;
   private listeners = new Set<() => void>();
-  private revision = "";
+  /** Null when the page holds no map of the server, so that any answer is taken over. */
+  private revision: string | null = null;
   /** The map as the file has it. */
   private saved: AtlasMap = EMPTY;
   private past: AtlasMap[] = [];
@@ -158,13 +159,15 @@ export class ResearchStore {
     this.look++;
     if (view.state !== "ready") {
       this.keep({ known: view.state === "unavailable" });
-      if (view.state === "off") {
+      if (view.state === "off" || other) {
         this.saved = EMPTY;
+        // The same project can come back with the same revision, and its notes are not on the page any more.
+        this.revision = null;
         this.past = [];
         this.keep({ view: null });
-        this.set({ state: "off", reason: null, root: null, project: null, map: EMPTY, records: [], skipped: [], links: [], saving: "saved", selected: null, editing: null, fresh: null, reading: [], canUndo: false });
-      } else this.set({ state: "unavailable", reason: view.reason, root: view.root });
-      return;
+        this.set({ project: null, map: EMPTY, records: [], skipped: [], links: [], saving: "saved", selected: null, editing: null, fresh: null, reading: [], canUndo: false });
+      }
+      return this.set(view.state === "off" ? { state: "off", reason: null, root: null } : { state: "unavailable", reason: view.reason, root: view.root });
     }
     // Another map starts at its own notes.
     this.keep({ known: true, ...(other ? { view: null } : {}) });
@@ -226,7 +229,7 @@ export class ResearchStore {
       const { turn } = this;
       this.set({ saving: "saving" });
       try {
-        const { revision } = await this.api.save(this.ws, { root, revision: this.revision, map });
+        const { revision } = await this.api.save(this.ws, { root, revision: this.revision ?? "", map });
         if (turn !== this.turn) return;
         this.revision = revision;
         this.saved = map;
@@ -250,9 +253,16 @@ export class ResearchStore {
 
   /** Drops the unsaved edits for the map that another window saved. */
   async takeNewer(): Promise<void> {
+    const { map, editing, fresh } = this.value;
     const view = await this.api.load(this.ws);
-    this.saved = this.value.map;
-    this.revision = "";
+    // A second click, or a choice that is settled by now.
+    if (!this.held) return;
+    if (view.state === "unavailable") throw new Error(`Nothing was dropped. The other version cannot be read: ${view.reason}`);
+    if (this.value.map !== map || this.value.editing !== editing || this.value.fresh !== fresh) {
+      throw new Error("Nothing was dropped. You changed the map while the other version was loading");
+    }
+    this.saved = map;
+    this.revision = null;
     this.set({ saving: "saved", editing: null, fresh: null });
     this.take(view);
   }
