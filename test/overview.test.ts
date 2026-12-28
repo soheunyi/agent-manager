@@ -10,12 +10,12 @@ import { loadFixtureDataset } from "../web/src/fixtures/m1aFixtures.ts";
 import { COMPACT_GAPS, measureOverviewBox, overviewFit, overviewViewport, stackLayout } from "../web/src/ideaLayout.ts";
 import { LAST_LOOK_KEY, LOOK_GAP_MS, nextLook, readLooks, recordLook } from "../web/src/overview/lastLook.ts";
 import {
-  activeRows, changesSince, clock, duration, ideaGlyph, ideaLine, ideaRows, latestFindings, mergeMessages, needsOf, since, strayNeeds, type World,
+  activeRows, changesSince, clock, duration, ideaGlyph, ideaLine, ideaRows, latestFindings, mergeMessages, needsOf, newFindingsLine, since, strayNeeds, type World,
 } from "../web/src/overview/model.ts";
 import { OverviewShell } from "../web/src/overview/OverviewShell.tsx";
 import { columnOf } from "../web/src/overview/columns.ts";
 import { mergeConversation, withEarlier, withLatest } from "../web/src/overview/conversation.ts";
-import { parseBlocks, parseInline } from "../web/src/overview/prose.ts";
+import { fileOf, parseBlocks, parseInline, plainText } from "../web/src/overview/prose.ts";
 import { Prose } from "../web/src/overview/Prose.tsx";
 import type { TranscriptHistoryResponse, TranscriptMessageView } from "../shared/types.ts";
 import { view } from "./helpers.ts";
@@ -80,6 +80,16 @@ describe("what changed", () => {
     expect(changesSince([], null, NOW)).toEqual({ heading: "", fresh: false, rows: [] });
   });
 
+  it("says where findings came in, without repeating them", () => {
+    expect(newFindingsLine(findings, NOW - 20 * HOUR)).toBe("New findings in 3 Ideas");
+    expect(newFindingsLine(findings.slice(0, 1), NOW - 20 * HOUR)).toBe(`New findings in ${findings[0]!.idea!.name}`);
+    const root = { id: "root", idea: null, text: "root", at: NOW };
+    expect(newFindingsLine([root, ...findings], NOW - 20 * HOUR)).toBe("New findings in Main and 3 Ideas");
+    expect(newFindingsLine([root], NOW - 20 * HOUR)).toBe("New findings in Main");
+    expect(newFindingsLine(findings, NOW)).toBeNull();
+    expect(newFindingsLine(findings, null)).toBeNull();
+  });
+
   it("leaves out the user's own notes, and includes findings on the workstream itself", () => {
     const idea = { ...w.ideas[0]!, latestFinding: { text: "mine", at: NOW, by: "user" } };
     expect(latestFindings([idea], { text: "root", at: 1, by: "ag-main" })).toEqual([{ id: "root", idea: null, text: "root", at: 1 }]);
@@ -126,10 +136,11 @@ describe("agents and Ideas", () => {
 
   it("says why an Idea has no result", () => {
     const w = world();
-    const line = (id: string) => ideaLine(w.ideas.find((i) => i.id === id)!, w.agents, "ag-main");
+    const line = (id: string) => ideaLine(w.ideas.find((i) => i.id === id)!, w.agents, "ag-main", NOW);
     expect(line("i-separate")).toBe("Proposed by Main");
     expect(line("i-denoiser")).toBe("No result yet");
     expect(line("i-labels")).toBeNull();
+    expect(line("i-priors")).toMatch(/^Last finding \d+ h ago$/);
   });
 
   it("lists every Idea once, even when a parent is missing or two are each other's parent", () => {
@@ -265,6 +276,45 @@ describe("message text", () => {
       expect(parseInline(plain)).toEqual([{ kind: "text", text: plain }]);
       expect(parseBlocks(plain)).toEqual([{ kind: "p", text: plain }]);
     }
+  });
+
+  it("shows a link to a file on the computer by its name, and keeps its path to copy", () => {
+    const file = (source: string) => {
+      const parts = parseInline(source);
+      expect(parts).toHaveLength(1);
+      const part = parts[0]!;
+      if (part.kind !== "file") throw new Error(`${source} is ${part.kind}`);
+      const html = renderToStaticMarkup(createElement(Prose, { source }));
+      return [/<button[^>]*>(.*?)<\/button>/.exec(html)![1]!.replace(/<[^>]*>/g, ""), part.path, part.line];
+    };
+    expect(file("[main.pdf](/Users/sam/papers/tides/main.pdf)")).toEqual(["main.pdf", "/Users/sam/papers/tides/main.pdf", null]);
+    expect(file("[the draft](/Users/sam/My Papers/run (2)/main.pdf)")).toEqual(["the draft", "/Users/sam/My Papers/run (2)/main.pdf", null]);
+    expect(file("[main.pdf](</Users/sam/My Papers/main.pdf>)")).toEqual(["main.pdf", "/Users/sam/My Papers/main.pdf", null]);
+    expect(file("[main.pdf](/Users/sam/My%20Papers/main.pdf \"Draft\")")).toEqual(["main.pdf", "/Users/sam/My Papers/main.pdf", null]);
+    expect(file("[fit.py](/work/src/fit.py:42)")).toEqual(["fit.py:42", "/work/src/fit.py", "42"]);
+    expect(file("[fit.py:42](/work/src/fit.py:42:7)")).toEqual(["fit.py:42", "/work/src/fit.py", "42"]);
+    expect(file("[`fit.py`](src/fit.py#L42-L50)")).toEqual(["fit.py:42", "src/fit.py", "42"]);
+    expect(file("[notes](notes.md#results)")).toEqual(["notes", "notes.md", null]);
+    expect(file("[/work/out/plot.png](/work/out/plot.png)")).toEqual(["plot.png", "/work/out/plot.png", null]);
+    expect(file("![](~/figures/plot.png)")).toEqual(["plot.png", "~/figures/plot.png", null]);
+    expect(file("[app/[id].tsx](./app/[id].tsx)")).toEqual(["app/[id].tsx", "./app/[id].tsx", null]);
+    expect(file("[main.pdf](file:///Users/sam/My%20Papers/main.pdf)")).toEqual(["main.pdf", "/Users/sam/My Papers/main.pdf", null]);
+    expect(file("file:///work/out/plot.png")).toEqual(["plot.png", "/work/out/plot.png", null]);
+    expect(parseInline("See [a](/work/a.md), then [b](/work/b.md).").map((p) => p.kind)).toEqual(["text", "file", "text", "file", "text"]);
+  });
+
+  it("gives the words alone for one line", () => {
+    expect(plainText("**Done**: see [`fit.py`](/work/fit.py:3) and *more*")).toBe("Done: see fit.py:3 and more");
+  });
+
+  it("does not take other targets for files", () => {
+    for (const target of ["//evil.example/x", "file://server/share/a.txt", "javascript:alert(1)", "data:text/html,x", "#results", "mailto:a@example.org", "x", "/work/a%0Arm.sh", "/work/a\u202egnp.sh", "/"]) {
+      expect(fileOf(target), target).toBeNull();
+    }
+    for (const plain of ["f[0](x)", "[1](see above)", "[a](javascript:alert(1))", "[todo] (later)"]) {
+      expect(parseInline(plain)).toEqual([{ kind: "text", text: plain }]);
+    }
+    expect(parseInline("[wiki](https://example.org/Tide_(sea))")).toEqual([{ kind: "link", href: "https://example.org/Tide_(sea)", children: [{ kind: "text", text: "wiki" }] }]);
   });
 
   it("never turns a message into markup or a script link", () => {

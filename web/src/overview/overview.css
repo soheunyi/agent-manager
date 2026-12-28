@@ -400,6 +400,11 @@
 
 .ov-activity > section { padding-bottom: 24px; }
 .ov-activity h3, .ov-activity .ov-messages h2 { padding: 0 0 10px; font-size: 14px; line-height: 20px; font-weight: 500; }
+.ov-found li { display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; padding: 8px 0; border-top: 1px solid var(--ov-line); }
+.ov-found button { justify-self: start; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--ov-ink); font-size: 13px; font-weight: 500; line-height: 18px; text-align: left; cursor: pointer; }
+.ov-found button:hover { text-decoration: underline; text-underline-offset: 2px; }
+.ov-found time { color: var(--ov-ink-3); font-size: 12px; line-height: 18px; }
+.ov-found p { display: -webkit-box; grid-column: 1 / -1; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; color: var(--ov-ink-2); font-size: 13px; line-height: 18px; overflow-wrap: anywhere; }
 .ov-activity .ov-messages { padding: 0 0 24px; }
 .ov-activity .ov-messages h2 { padding: 0; }
 .ov-agent {
@@ -625,12 +630,8 @@
 .ov-to-end { appearance: none; position: absolute; right: 0; bottom: 12px; left: 0; width: max-content; height: 28px; margin: 0 auto; padding: 0 13px; border: 0; border-radius: 10px; background: var(--ov-card); box-shadow: var(--ov-lift); color: var(--ov-ink); font-size: 13px; font-weight: 500; cursor: pointer; }
 .ov-since { display: flex; align-items: center; gap: 12px; color: var(--ov-ink-3); font-size: 12px; line-height: 16px; }
 .ov-since::before, .ov-since::after { flex: 1; height: 1px; background: var(--ov-line); content: ""; }
-.ov-news h2, .ov-nochat h2 { font-size: 17px; line-height: 23px; font-weight: 600; letter-spacing: -0.05px; }
-.ov-news li { padding-top: 10px; font-size: 14px; line-height: 21px; }
-.ov-news li p { overflow-wrap: anywhere; }
-.ov-news li button { appearance: none; max-width: 100%; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--ov-select-ink); font-size: 14px; line-height: 21px; font-weight: 500; text-align: left; cursor: pointer; }
-.ov-news li button:hover { text-decoration: underline; text-underline-offset: 2px; }
-.ov-news .ov-link { margin-top: 6px; }
+.ov-news { text-align: center; }
+.ov-nochat h2 { font-size: 17px; line-height: 23px; font-weight: 600; letter-spacing: -0.05px; }
 .ov-said > header { display: flex; align-items: baseline; gap: 8px; padding-bottom: 4px; }
 .ov-said > header strong { font-weight: 500; }
 .ov-said time, .ov-said footer, .ov-report time { color: var(--ov-ink-3); font-size: 12px; line-height: 16px; }
@@ -652,6 +653,9 @@
 .ov-prose .is-heading:not(:first-child) { padding-top: 6px; }
 .ov-prose .is-heading.is-large { font-size: 17px; line-height: 24px; letter-spacing: -0.05px; }
 .ov-prose a { color: var(--ov-select-ink); text-underline-offset: 2px; }
+.ov-file { position: relative; }
+.ov-file button { display: inline; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--ov-select-ink); font: inherit; text-align: left; text-decoration: underline dotted; text-underline-offset: 3px; overflow-wrap: anywhere; cursor: copy; }
+.ov-file > [role="status"] > span { position: absolute; z-index: 5; bottom: calc(100% + 4px); left: 0; padding: 2px 8px; border-radius: 6px; background: var(--ov-ink); color: var(--ov-page); font-size: 12px; font-weight: 500; line-height: 18px; white-space: nowrap; }
 .ov-prose blockquote { margin: 0; padding-left: 10px; border-left: 2px solid var(--ov-line-strong); color: var(--ov-ink-3); font-size: 13px; line-height: 18px; white-space: pre-line; }
 .ov-prose ul { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; list-style: none; }
 .ov-prose li { display: flex; gap: 8px; }

@@ -1,7 +1,31 @@
 // Shows a message the way its writer formatted it.
 
-import { memo, type ReactNode } from "react";
+import { memo, useEffect, useState, type ReactNode } from "react";
 import { parseBlocks, parseInline, type Block, type Inline } from "./prose.ts";
+
+/** Copies the path, since a browser does not open files from a web page. */
+function FileLink({ path, line, children }: { path: string; line: string | null; children: ReactNode }) {
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(false), 1600);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(path);
+      setCopied(true);
+    } catch {
+      window.prompt("Copy the path:", path); // no clipboard outside a secure page
+    }
+  };
+  return (
+    <span className="ov-file">
+      <button type="button" title={`Copy path: ${path}${line ? `, line ${line}` : ""}`} onClick={() => void copy()}>{children}</button>
+      <span role="status">{copied && <span>Path copied</span>}</span>
+    </span>
+  );
+}
 
 function inline(parts: Inline[]): ReactNode[] {
   return parts.map((part, i) => {
@@ -11,6 +35,7 @@ function inline(parts: Inline[]): ReactNode[] {
       case "strong": return <strong key={i}>{inline(part.children)}</strong>;
       case "em": return <em key={i}>{inline(part.children)}</em>;
       case "link": return <a key={i} href={part.href} target="_blank" rel="noreferrer noopener">{inline(part.children)}</a>;
+      case "file": return <FileLink key={i} path={part.path} line={part.line}>{inline(part.children)}</FileLink>;
     }
   });
 }

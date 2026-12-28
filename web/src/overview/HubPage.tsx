@@ -94,7 +94,7 @@ export function HubPage({ stream, snapshot, ...page }: PageProps & {
   const root = (map?.findings ?? []).filter((f) => f.node === stream.id).sort((a, b) => b.at - a.at)[0] ?? null;
   const changes = changesSince(latestFindings(ideas, root), look.since, now);
   const cards = new Map<string, OverviewCard>(
-    ideas.map((i) => [i.id, { glyph: ideaGlyph(i, world), line: ideaLine(i, [], map?.ws.mainId ?? null) }]),
+    ideas.map((i) => [i.id, { glyph: ideaGlyph(i, world), line: ideaLine(i, [], map?.ws.mainId ?? null, now) }]),
   );
   const name = map?.ws.name ?? stream.name;
 

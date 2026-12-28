@@ -17,7 +17,7 @@ import { Divider } from "./Divider.tsx";
 import { Findings, useFindings } from "./Findings.tsx";
 import { FrameView, Sheet, SideToggle, type Frame } from "./Frame.tsx";
 import { MessageBox } from "./MessageBox.tsx";
-import { activeRows, changesSince, chatState, ideaGlyph, ideaLine, kindName, latestFindings, needsOf, strayNeeds, type ActiveRow, type Need, type World } from "./model.ts";
+import { activeRows, chatState, ideaGlyph, ideaLine, kindName, latestFindings, needsOf, newFindingsLine, strayNeeds, type ActiveRow, type Need, type World } from "./model.ts";
 import { NameForm, Sidebar, StreamList, type StreamRow } from "./Sidebar.tsx";
 import { NeedDock, type NeedActions } from "./SidePanel.tsx";
 import { useLook } from "./useLook.ts";
@@ -93,9 +93,9 @@ export function WorkstreamPage({ ws, snapshot, drafts, onDraft, renderOpen, ...p
   const rows = activeRows(ws, world);
   const running = rows.filter((r) => r.glyph === "work");
   const cards = new Map<string, OverviewCard>(
-    ideas.map((i) => [i.id, { glyph: ideaGlyph(i, world), line: ideaLine(i, agents, ws.mainId) }]),
+    ideas.map((i) => [i.id, { glyph: ideaGlyph(i, world), line: ideaLine(i, agents, ws.mainId, now) }]),
   );
-  const news = changesSince(latestFindings(ideas, snapshot.rootFindings?.[ws.id] ?? null), look.since, now);
+  const found = latestFindings(ideas, snapshot.rootFindings?.[ws.id] ?? null);
   const targets = useMemo(
     () => listEligibleRouterDestinations(agents, world.workstreams, world.ideas, ws.id),
     [agents, world.workstreams, world.ideas, ws.id],
@@ -244,10 +244,10 @@ export function WorkstreamPage({ ws, snapshot, drafts, onDraft, renderOpen, ...p
       triage={world.triage}
       logs={log.logs}
       nameOf={nameOf}
-      news={idea ? null : news}
+      news={idea ? null : newFindingsLine(found, look.since)}
       since={look.since}
       now={now}
-      onSelectIdea={go}
+      onFindings={() => setSheet("activity")}
       onOpen={() => open(chat.id)}
     />
   );
@@ -350,8 +350,8 @@ export function WorkstreamPage({ ws, snapshot, drafts, onDraft, renderOpen, ...p
       {talk}
       {sheet === "activity" && (
         <Sheet title="Activity" onClose={() => setSheet(null)}>
-          <Activity ws={ws} rows={rows} lost={(snapshot.followedUnavailable ?? []).filter((a) => ws.threadIds.includes(a.id))} targets={targets}
-            nameOf={nameOf} now={now} onOpen={open} onSelectIdea={go}
+          <Activity ws={ws} rows={rows} findings={found} lost={(snapshot.followedUnavailable ?? []).filter((a) => ws.threadIds.includes(a.id))} targets={targets}
+            nameOf={nameOf} now={now} onOpen={open} onSelectIdea={go} onFindings={(id) => (id ? go(id, "findings") : setSheet("details"))}
             onRemove={(a) => void attempt(removeWorkstreamThread(ws.id, a.id), `Removed: ${a.title || "Untitled chat"}`)} />
         </Sheet>
       )}

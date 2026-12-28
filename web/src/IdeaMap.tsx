@@ -88,7 +88,7 @@ export function confirmReject(idea: IdeaView): boolean {
 /** What the workstream overview writes on each idea's card. */
 export interface OverviewCard {
   glyph: Glyph | null;
-  /** The latest result, or why there is none. Null leaves the name alone on the card. */
+  /** When the last finding came in, or why there is none. Null leaves the name alone on the card. */
   line: string | null;
 }
 export interface OverviewMap {

@@ -12,7 +12,9 @@ export type Block =
 export type Inline =
   | { kind: "text" | "code"; text: string }
   | { kind: "strong" | "em"; children: Inline[] }
-  | { kind: "link"; href: string; children: Inline[] };
+  | { kind: "link"; href: string; children: Inline[] }
+  /** A file on the computer the agent runs on. A web page may not open one, so it is not a link. */
+  | { kind: "file"; path: string; line: string | null; children: Inline[] };
 
 const FENCE = /^\s*(`{3,}|~{3,})/;
 const ITEM = /^(\s*)([-*+]|\d{1,4}[.)])\s+(.*)$/;
@@ -105,19 +107,81 @@ export function parseBlocks(source: string): Block[] {
   return blocks;
 }
 
-const INLINE = /(`+)([^`]|[^`][\s\S]*?[^`])\1(?!`)|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>)\]]*[^\s<>)\].,;:!?'"])|\*\*(?=\S)([\s\S]*?\S)\*\*|(?<![\w*])\*(?=[^\s*])([^*\n]*?[^\s*])\*(?![\w*])/g;
+// A target may hold spaces and one level of brackets, as in "/work/run (2)/main.pdf".
+const LINK = /!?\[((?:[^[\]\n]|\[[^[\]\n]*\])*)\]\((<[^<>\n]+>|(?:[^()\n]|\([^()\n]*\))+)\)/;
+const URL_TEXT = /https?:\/\/[^\s<>)\]]*[^\s<>)\].,;:!?'"]/;
+const FILE_URL_TEXT = /file:\/\/\/[^\s<>)\]]*[^\s<>)\].,;:!?'"]/;
+const INLINE = new RegExp(
+  `(\`+)([^\`]|[^\`][\\s\\S]*?[^\`])\\1(?!\`)|${LINK.source}|(${URL_TEXT.source}|${FILE_URL_TEXT.source})` +
+  String.raw`|\*\*(?=\S)([\s\S]*?\S)\*\*|(?<![\w*])\*(?=[^\s*])([^*\n]*?[^\s*])\*(?![\w*])`, "g");
+
+const decoded = (path: string): string => {
+  try {
+    return decodeURIComponent(path);
+  } catch {
+    return path; // a plain % in a name
+  }
+};
+
+/** The file a link target names, or null when it names none. */
+export function fileOf(target: string): { path: string; line: string | null } | null {
+  let rest = target;
+  if (/^file:/i.test(rest)) {
+    const local = /^file:\/\/(?:localhost)?(\/[^/].*)$/i.exec(rest);
+    if (!local) return null;
+    rest = local[1]!;
+  } else if (!/^(?:~?\/(?!\/)|\.{1,2}\/)/.test(rest) && !/^[\w@.-][^\s:?#]*(?:\/[^\s:?#]+|\.[A-Za-z]\w{0,7})(?::\d|#|$)/.test(rest)) {
+    return null;
+  }
+  const at = /(?::(\d+)(?::\d+)?(?:-\d+)?|#L(\d+)(?:C\d+)?(?:-L?\d+(?:C\d+)?)?)$/.exec(rest);
+  if (at) rest = rest.slice(0, at.index);
+  else rest = rest.replace(/(\.\w{1,8})#[^/]*$/, "$1");
+  const path = decoded(rest);
+  // The path is copied, often into a terminal: nothing in it may break the line or hide.
+  if (/[\p{Cc}\p{Cf}\u2028\u2029]/u.test(path) || !/[^/.~]/.test(path)) return null;
+  return { path, line: at?.[1] ?? at?.[2] ?? null };
+}
+
+const nameOf = (path: string): string => path.replace(/\/+$/, "").split("/").at(-1)!;
+
+function fileLink(target: string, label: string): Inline | null {
+  const file = fileOf(target);
+  if (!file) return null;
+  const { path, line } = file;
+  const bare = label.replace(/^`+|`+$/g, "").trim();
+  // A label that only repeats the path reads better as the name.
+  const named = bare !== "" && bare !== target && fileOf(bare)?.path !== path;
+  const suffix = line !== null && !(named && new RegExp(`(?<!\\d)${line}(?!\\d)`).test(bare)) ? `:${line}` : "";
+  const children: Inline[] = named ? parseInline(label) : [{ kind: "text", text: nameOf(path) }];
+  return { kind: "file", path, line, children: suffix ? [...children, { kind: "text", text: suffix }] : children };
+}
+
+function linkOf(label: string, inside: string): Inline | null {
+  const target = inside.trim().replace(/\s+(?:"[^"]*"|'[^']*')$/, "").replace(/^<(.*)>$/, "$1").trim();
+  if (/^https?:\/\/[^\s]+$/i.test(target)) return { kind: "link", href: target, children: label ? parseInline(label) : [{ kind: "text", text: target }] };
+  return fileLink(target, label);
+}
+
+/** The words alone, for one line of text or inside a button. */
+export const plainText = (text: string): string =>
+  parseInline(text).map(function words(part: Inline): string {
+    return "children" in part ? part.children.map(words).join("") : part.text;
+  }).join("");
 
 export function parseInline(text: string): Inline[] {
   const out: Inline[] = [];
   let end = 0;
   for (const m of text.matchAll(INLINE)) {
+    let part: Inline | null;
+    if (m[2] !== undefined) part = { kind: "code", text: m[2].trim() };
+    else if (m[4] !== undefined) part = linkOf(m[3]!, m[4]);
+    else if (m[5] !== undefined) part = m[5].startsWith("file:") ? fileLink(m[5], "") : { kind: "link", href: m[5], children: [{ kind: "text", text: m[5] }] };
+    else if (m[6] !== undefined) part = { kind: "strong", children: parseInline(m[6]) };
+    else part = { kind: "em", children: parseInline(m[7]!) };
+    if (!part) continue; // it stays in the text before the next match
     if (m.index > end) out.push({ kind: "text", text: text.slice(end, m.index) });
     end = m.index + m[0].length;
-    if (m[2] !== undefined) out.push({ kind: "code", text: m[2].trim() });
-    else if (m[4] !== undefined) out.push({ kind: "link", href: m[4], children: parseInline(m[3]!) });
-    else if (m[5] !== undefined) out.push({ kind: "link", href: m[5], children: [{ kind: "text", text: m[5] }] });
-    else if (m[6] !== undefined) out.push({ kind: "strong", children: parseInline(m[6]) });
-    else out.push({ kind: "em", children: parseInline(m[7]!) });
+    out.push(part);
   }
   if (end < text.length) out.push({ kind: "text", text: text.slice(end) });
   return out;

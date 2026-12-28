@@ -3,16 +3,19 @@
 import type { EligibleDestination } from "../../../shared/router.ts";
 import type { FollowedUnavailable, WorkstreamView } from "../../../shared/types.ts";
 import { GlyphMark, PushButton } from "./controls.tsx";
-import { kindName, mergeMessages, type ActiveRow } from "./model.ts";
+import { kindName, mergeMessages, clock, type ActiveRow, type Change } from "./model.ts";
 import { MessageList } from "./SidePanel.tsx";
+import { plainText } from "./prose.ts";
 import { useMessages } from "./useMessages.ts";
 
 /** Messages of more chats than this would mean a request each, every refresh. */
 const MAX_LOGS = 12;
 
-export function Activity({ ws, rows, lost, targets, nameOf, now, onOpen, onSelectIdea, onRemove }: {
+export function Activity({ ws, rows, findings, lost, targets, nameOf, now, onOpen, onSelectIdea, onFindings, onRemove }: {
   ws: WorkstreamView;
   rows: ActiveRow[];
+  /** The latest finding of each Idea, newest first. */
+  findings: Change[];
   /** Linked chats that no app lists now. */
   lost: FollowedUnavailable[];
   targets: EligibleDestination[];
@@ -20,6 +23,8 @@ export function Activity({ ws, rows, lost, targets, nameOf, now, onOpen, onSelec
   now: number;
   onOpen: (agentId: string) => void;
   onSelectIdea: (ideaId: string) => void;
+  /** Opens the findings of an Idea, or of the workstream itself. */
+  onFindings: (ideaId: string | null) => void;
   onRemove: (chat: FollowedUnavailable) => void;
 }) {
   const log = useMessages(targets.slice(0, MAX_LOGS).map((t) => t.agent.id));
@@ -43,6 +48,20 @@ export function Activity({ ws, rows, lost, targets, nameOf, now, onOpen, onSelec
           ))}
         </ul>
       </section>
+      {findings.length > 0 && (
+        <section className="ov-found">
+          <h3>Latest finding of each Idea</h3>
+          <ul>
+            {findings.map((f) => (
+              <li key={f.id}>
+                <button type="button" onClick={() => onFindings(f.idea?.id ?? null)}>{f.idea?.name ?? "Main"}</button>
+                <time dateTime={new Date(f.at).toISOString()}>{clock(f.at, now)}</time>
+                <p>{plainText(f.text)}</p>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
       <MessageList notes={notes} failed={log.failed} now={now} />
       {lost.length > 0 && (
         <section className="ov-lost">
