@@ -28,10 +28,10 @@ export function buildResearchDataset(now = Date.now()): FixtureDataset {
   });
   const gating = record(18, "energy-threshold-dropped", "Drop the plain energy threshold",
     "The threshold missed 8 of the 14 calls that were really there on windy nights. With a noise profile per site it misses 3.\n\n> Eight misses is too many to use. Let us drop the plain threshold.\n\nWe also looked at tuning the threshold itself. It only helped at the quiet sites.\n\n- Table: [windy nights](../results/windy-nights.csv)\n- Notes: [how the clips were chosen](../notes/clip-choice.md)", { significance: "major" });
-  const profile = record(11, "noise-profile-per-site", "Use one noise profile per site", "The quietest ten seconds match the hand-picked sample at 11 of 14 sites.", { related: [gating.name] });
+  const profile = record(11, "noise-profile-per-site", "Use one noise profile per site", "The quietest ten seconds match the hand-picked sample at 11 of 14 sites.", { related: [gating.name], significance: "major" });
   const early = record(40, "threshold-looked-good", "The energy threshold looks good enough", "It found every call on the four quiet recordings we had then.", { superseded: true });
   const records = [record(2, "wetland-sites-first", "Start the label audit at the wetland sites", "Three sites hold half of the doubtful labels.", { significance: "minor" }), profile, gating, early,
-    ...["Record at 32 kHz", "Keep clips at two seconds", "Leave out the harbour site", "Score by species, then average", "Ask two listeners per clip", "Freeze the held-out sites"].map((t, i) => record(50 + i * 6, t.toLowerCase().replaceAll(" ", "-"), t, "Agreed before the first sweep."))];
+    ...["Record at 32 kHz", "Keep clips at two seconds", "Leave out the harbour site", "Score by species, then average", "Ask two listeners per clip", "Freeze the held-out sites"].map((t, i) => record(50 + i * 6, t.toLowerCase().replaceAll(" ", "-"), t, "Agreed before the first sweep.", { significance: i < 2 ? "standard" : "" }))];
 
   const note = (id: string, x: number, y: number, width: number, text: string, more: Partial<AtlasNote> = {}): AtlasNote =>
     ({ id, x, y, width, text, color: "", group: null, files: [], history: [], ...more });

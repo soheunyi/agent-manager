@@ -332,7 +332,12 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
           column: {
             // The tabs name the workstream, except on a phone.
             title: connected ? <div className="ov-map-title"><MapSwitch mode={research.mode} onMode={(mode) => store.setMode(mode)} /></div>
-              : frame.narrow && <div className="ov-map-title"><h1 title={ws.name}>{ws.name}</h1></div>,
+              : (
+                <>
+                  {frame.narrow && <div className="ov-map-title"><h1 title={ws.name}>{ws.name}</h1></div>}
+                  {research.state === "off" && <div className="rs-connect"><ToolGroup><ToolButton onClick={() => setSheet("project")}>Connect to a research project</ToolButton></ToolGroup></div>}
+                </>
+              ),
             tools: view === "split" && <IconButton icon="sessions" label="Show the map as a list" onClick={() => setView("list")} />,
           },
         }}
@@ -462,7 +467,7 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
         { label: "Messages between Ideas", onSelect: () => setExchange({ edge: null }) },
         { label: "Copy Main handoff", onSelect: () => void copyHandoff() },
       ],
-      research.state === "absent" || research.state === "loading" ? [] : [{ label: connected ? "Research project…" : "Connect a research project…", onSelect: () => setSheet("project") }],
+      research.state === "absent" || research.state === "loading" ? [] : [{ label: connected ? "Research project…" : "Connect to a research project…", onSelect: () => setSheet("project") }],
       [{ label: "Previous layout", onSelect: page.onPrevious }],
     ]} />
   );

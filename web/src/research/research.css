@@ -7,6 +7,8 @@
 .rs-layer[inert] { opacity: 0; pointer-events: none; }
 .rs-layer > .ideas.is-column { position: static; display: flex; flex: 1; flex-direction: column; min-height: 0; background: none; }
 .ov-map-title:has(> .ov-group) { overflow: visible; }
+/* Where the switch between the maps stands once a project is connected. */
+.rs-connect { display: flex; flex: 1; }
 .rs-map .react-flow__node { transition: none; }
 .rs-map .react-flow__edge-path { stroke: var(--ov-dash); stroke-width: 1.2; }
 .rs-map .react-flow__edge:is(:hover, .selected) .react-flow__edge-path { stroke: var(--ov-select-ink); }
@@ -69,6 +71,29 @@
 .rs-row > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .rs-row small { flex: none; max-width: 45%; color: var(--ov-ink-3); font-size: 12px; font-weight: 400; line-height: 16px; text-align: right; }
 .rs-row:hover { background: var(--ov-fill); }
+.rs-records { width: calc(100% + 24px); margin: 0 -12px; border-collapse: separate; border-spacing: 0; }
+.rs-records th { padding: 0 12px 4px; color: var(--ov-ink-3); font-size: 12px; line-height: 16px; font-weight: 400; text-align: left; }
+.rs-records td { padding: 8px 12px; line-height: 18px; vertical-align: top; cursor: pointer; }
+.rs-records :is(th, td):not(:first-child) { width: 1%; padding-left: 4px; white-space: nowrap; }
+.rs-records :is(th, td):last-child { text-align: right; }
+.rs-records td:last-child { color: var(--ov-ink-3); font-size: 12px; }
+.rs-records td:first-child { border-radius: 8px 0 0 8px; }
+.rs-records td:last-child { border-radius: 0 8px 8px 0; }
+.rs-records tbody tr:hover td { background: var(--ov-fill); }
+.ov .rs-records button { appearance: none; display: block; margin: 0; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--ov-ink); font: inherit; font-weight: 500; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+.rs-records .is-old s { color: var(--ov-ink-3); }
+.rs-records .is-old small { color: var(--ov-ink-2); font-size: 12px; font-weight: 500; }
+.rs-level { display: inline-flex; align-items: center; gap: 5px; color: var(--ov-ink-3); font-size: 12px; line-height: 18px; vertical-align: top; }
+.rs-level.is-major { color: var(--ov-ink); font-weight: 600; }
+.rs-level.is-standard { color: var(--ov-ink-2); }
+.rs-mark { flex: none; stroke-width: 1.4; }
+.rs-mark.is-major { fill: #b5481c; }
+.rs-mark.is-standard { fill: #4d9488; }
+.rs-mark.is-minor { fill: none; stroke: var(--ov-ink-3); }
+.rs-facts { display: flex; align-items: center; gap: 12px; }
+.ov .rs-levels { flex-wrap: wrap; width: fit-content; max-width: 100%; margin: 2px 0 16px; }
+.rs-levels .ov-tool span { display: flex; align-items: center; gap: 4px; }
+.rs-levels small { color: var(--ov-ink-3); font-size: 12px; font-variant-numeric: tabular-nums; }
 .ov .rs-search, .ov .rs-project input { box-sizing: border-box; width: 100%; height: 34px; margin: 0; padding: 0 12px; border: 0; border-radius: 10px; background: var(--ov-card); box-shadow: var(--ov-ring); color: var(--ov-ink); font: inherit; }
 .ov .rs-search:focus-visible, .ov .rs-project input:focus-visible { outline: none; box-shadow: var(--ov-focus); }
 .rs-image { display: block; max-width: 100%; border-radius: 8px; background: #fff; }
