@@ -1,25 +1,25 @@
 # Project Atlas
 
-**Keep your notes, project history and AI agents together on your Mac.** Project Atlas is a local web page and server. Your notes and past decisions sit beside the chat you are working in, so they stay with the project when you switch between Claude, Codex and Antigravity. When there is work to do, your Main chat helps you plan it and passes tasks on when you ask.
+**Keep your notes, project history and AI agents together on your Mac.** Project Atlas is a local web page and server. Your notes and past decisions sit beside the chat you are working in, so they stay with the project when you switch between Claude, Codex and Antigravity. When there is work to do, **Main** helps you plan it and passes tasks on when you ask.
 
-![The Project Atlas page for a sample project called Recipe site. On the left is a map of notes about how people find recipes. Lines join the notes, and some have a link to a source or a record. On the right, the person asks Main why search results are not saved in the browser. Main answers with a link to the record of that decision. Below, Needs you lists a suggested idea with Accept and Reject buttons.](docs/demo/project-notes.png)
+![The Project Atlas page for a sample project called Recipe site. On the left is a map of notes about how people find recipes. Lines join the notes, and some have a link to a source or a record. On the right, the person asks Main why search results are not saved in the browser. Main answers with a link to the record of that decision. Below, Needs you lists a suggested persistent agent (labelled New Idea on screen at fa70a0a) with Accept and Reject buttons.](docs/demo/project-notes.png)
 
 *A sample project: your notes on the left, the conversation with Main on the right.*
 
-You keep one Main chat per project and, if you like, one chat per idea. Main is where you discuss the work. When you ask, it passes a task to the Idea chat that owns it. That chat asks the server for a worker, the server runs it in a [herdr](https://herdr.dev) pane, and the result returns to that chat.
+Each project has **Main** (the orchestrator) and, when you want them, **persistent agents** on the Agents map for durable lines of work. Connecting a desktop chat to a persistent agent is optional. Main is where you discuss the project. When you ask, Main passes a task to the persistent agent that owns it through its connected chat. Once workers are enabled for the project and the server verifies that connected chat, it can ask the server for a **worker**; the server runs the worker in a [herdr](https://herdr.dev) pane and returns the result to that persistent agent's current connected chat.
 
-[![Map of Project Atlas. You talk with the Main chat. If you ask, Main passes a task to an Idea chat. The Idea chat asks the server for a worker, the server starts it, and the result returns to the same Idea chat. The Idea chat adds findings to the Idea map. Main and Idea chats can also suggest ideas there, shown with a dashed outline until you accept or reject them. A home hub is optional and separate.](docs/architecture-map.svg)](https://soheunyi.github.io/project-atlas/architecture.html)
+[![Map of Project Atlas. You talk with Main. If you ask, Main passes a task to a persistent agent's connected chat. That connected chat asks the server for a worker, the server starts it, and the result returns to that persistent agent's current connected chat. The persistent agent adds findings to the Agents map. Main and persistent agents can also suggest new persistent agents there, shown with a dashed outline until you accept or reject them. A home hub is optional and separate.](docs/architecture-map.svg)](https://soheunyi.github.io/project-atlas/architecture.html)
 
 **[Open the interactive version](https://soheunyi.github.io/project-atlas/architecture.html)** to follow each path step by step. Four things to know:
 
-- **Your notes are yours.** A note goes to a chat only inside a message that you send, after you choose **Add to message** or **Mention in chat**. **Link** ties a note to Main or an idea and sends nothing.
-- **You decide which ideas go on the map.** Main and Idea chats can suggest an idea. It keeps a dashed outline until you accept or reject it.
-- **A message is not a running worker.** A message waits in a chat's inbox and can wake the chat. A worker starts only when the Idea chat asks and the server has checked the request.
+- **Your notes are yours.** A note goes to a chat only inside a message that you send, after you choose **Add to message** or **Mention in chat**. **Link** ties a note to Main or a persistent agent and sends nothing.
+- **You decide which agents go on the map.** Main and persistent agents can suggest a new persistent agent, which keeps a dashed outline until you accept or reject it. Proposed `done` or `dropped` status changes also wait under **Needs you** (without a dashed outline).
+- **A message is not a running worker.** A persistent agent is not always running, and connecting a chat does not grant automatic worker access. A message waits in a connected chat's inbox and can wake the chat. A worker starts only when workers are enabled for the project, the server has verified the connected chat, and that chat submits a checked request.
 - **The home hub is optional.** It is a separate install for your phone. Everything else runs on one Mac.
 
 **Finished work merges itself.** When an agent marks a pull request ready, a separate agent reviews it, the server tests it together with the current `main`, and then merges it. You are asked only when something is really yours to decide. See [Automatic pull requests](#automatic-pull-requests). For now this works only for this repository.
 
-> Project Atlas was called Agent Manager. Commands, settings and file paths keep the old name, and in them a project is a `workstream`.
+> Project Atlas was called Agent Manager. Commands, settings and file paths keep the old name; in them, a project is a `workstream` and a persistent agent is an `idea`. On `main` at `fa70a0a`, the page still labels persistent agents **Idea** on screen (**New Idea** and **Make idea**); builds with the UI wording update (#351) use **New agent** and **Make agent**.
 
 > AI agents: read [AGENT_README.md](AGENT_README.md) instead of this file.
 
@@ -83,22 +83,24 @@ Try it:
    node scripts/workers-on.ts "Project name"
    ```
 
-4. Add an Idea with the **+** on the map, open it, and connect a Desktop chat to it. Once the server verifies it, that chat can request workers. If upgrading, read [offline migration](docs/server-dispatch.md) before restarting.
+4. Add a persistent agent with **+** on the Agents map (**New Idea** at `fa70a0a`; **New agent** in builds with #351). Connecting a Desktop chat to it is optional; when you connect one and workers are turned on for the project, the server verifies that connected chat before it can request workers. If upgrading, read [offline migration](docs/server-dispatch.md) before restarting.
 5. To see your notes and past decisions beside Main, press **Connect project folder** and choose the folder of your project. This step is optional.
 
 To remove everything that the installer added, run `npm run skill:uninstall`.
 
 ## How it works
 
-### Projects and ideas
+### Projects and persistent agents
 
-A **project** is one line of work, for example "paper revision". Each project has an **idea map**: a tree with the project at the root and ideas (directions to try) below it. Results are posted on the ideas as **findings**, so the map is the record of what was tried and what was learned.
+A **project** is one line of work, for example "paper revision". Each project has an **Agents map**: a tree with **Main** at the root and **persistent agents** (durable roles for directions or areas of work) below it. Results are posted on those agents as **findings**, so the map is the record of what was tried and what was learned.
+
+**Switching a connected chat.** A persistent agent is a durable project role, not a single chat session, and it is not always running. For example, suppose your **Faster search** persistent agent is connected to a Claude chat that gets too long, or you want to continue in Codex or Antigravity. You open **Faster search** on the Agents map and connect a new chat to it: its place on the map, its description, its findings and its linked notes stay with **Faster search**, while the previous chat loses worker access. A worker result that is still pending goes to the newly connected chat. The new chat does not inherit the earlier conversation (connecting an existing chat sends nothing; only the optional starter note for a new chat carries the description and recent findings). Connecting a chat does not grant automatic access; the new connected chat can request workers only when workers are enabled for the project and the server has verified that link.
 
 ### Notes and history
 
 A project can also have a **project folder**: a folder on your Mac that you connect to it. The page then shows two things beside your chats:
 
-- **Your notes**, on a map that you arrange freely. A note can link to a file in the folder or to a past decision.
+- **Your notes**, on a map that you arrange freely. Keep ordinary thoughts and ideas here; a note can link to a file in the folder or to a past decision.
 - **The project's history**, one short record per decision, from `project-history/` in that folder.
 
 They belong to the project, so they stay when you choose another chat as Main or another model. Notes are saved in one file on your Mac. To change the folder, choose **Project folder…** in the **⋯** menu.
@@ -107,32 +109,32 @@ Click a note to use it:
 
 - **Add to message** copies the words of the note into your draft.
 - **Mention in chat** puts an **@title** chip above the message box and leaves your draft as it is. Right-click the note, or open its **⋯** menu. Click the chip to see the exact words that go with your message.
-- **Link** ties the note to Main or an idea.
+- **Link** ties the note to Main or a persistent agent.
 
 The app sends nothing until you send the message. Only the words of a note go to the chat. Its files, records and links are never sent.
 
 ### The agents
 
-Each agent has one **place** in a project:
+Each role has one **place** in a project:
 
-| Agent | Where it runs | What it does |
+| Role | Where it runs | What it does |
 |---|---|---|
-| **Main** (★) | A chat in your desktop app | Your main conversation for the project. It is the agent of the root idea. You choose it. |
-| **Idea thread** | A chat in your desktop app | Your conversation about one idea. You connect it when you open the idea. Optional. |
-| **Worker** | A herdr pane (tab `workers`) | Does one task from a brief: code, a run, a review. Up to 6 per project. |
+| **Main** (★) | A connected chat in your desktop app | Orchestrator for the whole project (the root role). You discuss plans here, and Main passes tasks on when you ask. |
+| **Persistent agent** | On the Agents map | A role you can connect to a chat. Its description, findings and linked notes stay with the role when you switch chats. The new chat does not inherit the old conversation. |
+| **Worker** | A herdr pane (tab `workers`) | One-task helper that runs one brief: code, a run, a review. Up to 6 per project. |
 
-Main routes work to an eligible Idea chat. That chat sends a verified request to the server, which schedules a Herdr worker and delivers results to its owner. Without Herdr you can still browse desktop chats. A queued inbox message confirms storage only. Verify pickup before expecting a result.
+Main routes work to a persistent agent with a verified connected chat. That connected chat sends a verified request to the server, which schedules a herdr worker and delivers results back to it. Without herdr you can still browse desktop chats. A queued inbox message confirms storage only. Verify pickup before expecting a result.
 
 ### Automatic pull requests
 
 You do not need to read diffs or follow the details. **Merging is the default:**
 
-1. An Idea chat opens a draft pull request and marks it ready when the work is done.
-2. A separate agent reviews that exact commit. If it finds a problem, the fix goes back to the Idea chat and the new commit gets its own review.
+1. A persistent agent's connected chat opens a draft pull request and marks it ready when the work is done.
+2. A separate agent reviews that exact commit. If it finds a problem, the fix goes back to the owning persistent agent's connected chat and the new commit gets its own review.
 3. The server merges the commit onto the current `main` in a test copy and runs the type check, build and tests.
 4. If everything passes, the server merges it.
 
-The server stops and asks you, with a message in the Idea chat, only when a pull request:
+The server stops and asks you, with a message in the owning agent's connected chat, only when a pull request:
 
 - can change or delete data that is already stored,
 - changes how pull requests are reviewed or when you are asked, or
@@ -152,7 +154,7 @@ To decline:
 decline #N CODE
 ```
 
-Type the line in the Idea chat that owns the pull request or in the current Main chat, in the desktop app itself. If you decline in either chat, the pull request does not merge. A code keeps working after a server restart. When another chat becomes Main, both chats get a new code and the old one stops working. After a decline the server does not ask again for the same commit. The server does not accept an agent's answer or a line sent through the Project Atlas page.
+Type the line in the owning persistent agent's connected chat or in the current Main chat, in the desktop app itself. If you decline in either chat, the pull request does not merge. A code keeps working after a server restart. When another chat becomes Main, both chats get a new code and the old one stops working. After a decline the server does not ask again for the same commit. The server does not accept an agent's answer or a line sent through the Project Atlas page.
 
 Agents are also told to ask first when a change would do something you did not request, such as opening a window. That relies on the agent noticing it, and the data check reads only the text of the change. A merge does not restart the running server.
 
@@ -160,24 +162,24 @@ Agents are also told to ask first when a change would do something you did not r
 
 - **A few merges.** Most pull requests merge without you. See the three cases above.
 - **Approvals in a worker pane.** If a worker stops at a permission prompt, nobody answers it for you. You get an alert in Main, and the page lists it under **Needs you** with **Go to pane**.
-- **Idea changes.** New ideas suggested by Main or an Idea chat, and "done" and "dropped" proposed by Idea chats, wait for your Accept or Reject under **Needs you**. A suggested idea has a dashed outline on the map. Findings show at once.
+- **Agent changes.** New persistent agents suggested by Main or a persistent agent wait for your Accept or Reject under **Needs you** and appear with a dashed outline on the Agents map. Proposed `done` and `dropped` status changes also wait under **Needs you**, without a dashed outline. Findings show at once.
 - **Sign-in problems.** When a provider needs a new sign-in, Main gets an alert and no new workers start on that provider until you sign in.
 
 ## The page
 
-![The same project with the Agents map open. Main links to three ideas: Faster search, Mobile layout and Print view. A fourth, Search by ingredient, has a dashed outline because it waits for a decision. On the right, Main reports why search is slow. Below, Needs you lists Search by ingredient with Accept and Reject buttons, and one worker is running.](docs/demo/workstream-example.png)
+![The same project with the Agents map open. Main links to three persistent agents: Faster search, Mobile layout and Print view. A fourth, Search by ingredient, has a dashed outline because it waits for a decision. On the right, Main reports why search is slow. Below, Needs you lists Search by ingredient (labelled New Idea on screen at fa70a0a) with Accept and Reject buttons, and one worker is running.](docs/demo/workstream-example.png)
 
-*The same project with the Agents map open. One suggestion waits for an answer.*
+*The same project with the Agents map open. One suggested persistent agent waits for an answer.*
 
-- **Projects**: one tab per project along the top. The open one shows a map beside a conversation. Drag the line between them to give either one more room. **⌘K** jumps to any project or idea.
-- **Agents map**: the idea map, with Main at the root and the ideas around it. Click an idea to open it, or Main to go back. An orange dot means it needs you, a blue one means someone is working. Done and dropped ideas are hidden until you press the button that shows them, for example **Show 3 done**.
-- **Notes**: your own notes on a map, once you connect a project folder. **Notes | Agents** switches between the two maps, and the conversation stays where it was. Records and sources open over the map. **Add to message** puts a note in your draft. **Mention in chat** (right-click a note, or open its **⋯** menu) attaches it as an **@title** chip above the message box without changing your draft; click the chip to preview the exact words sent. **Link** ties a note to Main or an idea. None of these sends anything: a note goes out only with a message that you send, and its files, records and links are never sent. Without a folder you see only the Agents map.
-- **Conversation**: read the chat of Main or of the open idea, and write to it in the box below. Each idea also has its **Findings**, **Logs** and **Details**. The app cannot read Antigravity chats, so there you see only what you sent.
-- **Needs you**: what waits for your answer, above the message box: suggested ideas with **Accept** and **Reject**, chats with a question, and workers stopped for permission.
+- **Projects**: one tab per project along the top. The open one shows a map beside a conversation. Drag the line between them to give either one more room. **⌘K** jumps to any project or agent.
+- **Agents map**: the tree of persistent agents, with **Main** at the root and agents around it. Press **+** on the map (**New Idea** at `fa70a0a`; **New agent** in builds with #351) to add one. Click an agent to open it, or **Main** to go back. An orange dot means it needs you, a blue one means someone is working. Done and dropped agents are hidden until you press the button that shows them, for example **Show 3 done**.
+- **Notes**: your own notes on a map, once you connect a project folder. **Notes | Agents** switches between the two maps, and the conversation stays where it was. Records and sources open over the map. **Add to message** puts a note in your draft. **Mention in chat** (right-click a note, or open its **⋯** menu) attaches it as an **@title** chip above the message box without changing your draft; click the chip to preview the exact words sent. **Link** ties a note to Main or a persistent agent. None of these sends anything: a note goes out only with a message that you send, and its files, records and links are never sent. Without a folder you see only the Agents map.
+- **Conversation**: read the connected chat of Main or of the open agent, and write to it in the box below. Each agent also has its **Findings**, **Logs** and **Details**, and you can switch its connected chat while keeping its role. The app cannot read Antigravity chats, so there you see only what you sent.
+- **Needs you**: what waits for your answer, above the message box: suggested persistent agents and status changes with **Accept** and **Reject**, chats with a question, and workers stopped for permission.
 - **Activity**: who is working now, then the messages, findings and decisions of the project.
-- **Arrange the Agents map**: drag ideas where you want them; sub-ideas come along (hold Alt to move one alone), and turn around when a branch crosses to the other side of its parent. Double-click empty space, or press **Note**, to write a loose note. Drag a dot on a card's edge to another card to connect them, or to empty space to write a connected note. **Make idea** turns a note into a real idea. **Tidy up** restores the tree and **Undo** reverses your last change. Shift-drag selects several cards. Notes and drawn connections are only for you: they are not sent to agents and change no parent, status or permission.
+- **Arrange the Agents map**: drag agents where you want them; sub-agents come along (hold Alt to move one alone), and turn around when a branch crosses to the other side of its parent. Double-click empty space, or press **Note**, to write a loose note. Drag a dot on a card's edge to another card to connect them, or to empty space to write a connected note. **Make idea** (**Make agent** in builds with #351) turns a loose note on the Agents map into a persistent agent, **Tidy up** restores the tree, and **Undo** reverses your last change. Shift-drag selects several cards. Notes and drawn connections are only for you: they are not sent to agents and change no parent, status or permission.
 - **Search & Triage**: search what was said in every chat that can be read, and find chats that need input or finished unread.
-- **All sessions**: every agent, grouped by project, with its idea, app, computer and last activity. Click one to open it. How much each provider's plan has left is at the top; the server prefers providers with more left.
+- **All sessions**: every chat and worker, grouped by project, with its persistent agent role, app, computer and last activity. Click one to open it. How much each provider's plan has left is at the top; the server prefers providers with more left.
 - **Timeline**: when each agent worked or waited for you, over the last hour to 7 days.
 - **Phone access**: sign-in for the optional phone page.
 - **Token history** — [Compare two periods](docs/token-usage.md) by project, provider and role with `node scripts/token-usage.ts`.
@@ -194,7 +196,7 @@ Desktop chats from Claude and Codex do not report a run state. The page reads it
 | `AM_PORT` | `7777` | Port on 127.0.0.1 |
 | `AM_MAX_AGE_HOURS` | `24` | Hide app sessions with no activity for longer than this. Chats that belong to a project always show. |
 | `AM_HERDR_SOCKET` | `~/.config/herdr/herdr.sock` | herdr server socket |
-| `AM_REGISTRY` | `~/.config/agent-manager/registry.db` | Registry database (projects, ideas, messages) |
+| `AM_REGISTRY` | `~/.config/agent-manager/registry.db` | Registry database (projects, persistent agents / `ideas`, messages) |
 
 ## Security
 

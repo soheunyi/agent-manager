@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 676" width="640" height="676" role="img" aria-labelledby="t d">
 <title id="t">Project Atlas architecture map</title>
-<desc id="d">You talk with Main. When you ask, Main passes a task to an Idea chat. That chat asks the server for a worker, the server starts it, and the result returns to the same chat. The chat posts findings on the Idea map. Main and Idea chats can suggest ideas there, and you accept or reject them. A home hub is optional.</desc>
+<desc id="d">You talk with Main. When you ask, Main passes a task to a persistent agent's connected chat. That connected chat asks the server for a worker, the server starts it, and the result returns to that persistent agent's current connected chat. Findings go on the Agents map. Main and persistent agents can suggest new persistent agents there, shown with a dashed outline until you accept or reject them. A home hub is optional.</desc>
 <style>
 .bg{fill:#fff8f5}.box{fill:#fff;stroke:#8c7771;stroke-width:1.4}.srv{fill:#cde7e8;stroke:#0d7680;stroke-width:1.6}
 .you{fill:#990f3d}.t{font-weight:700;font-size:18px;fill:#1a1817}.t.on{fill:#fff}.s{font-size:14.5px;fill:#5e504b}.l{font-size:14.5px;font-weight:600;fill:#1a1817}
@@ -21,13 +21,13 @@ text{font-family:system-ui,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif}.
 <path class="e" d="M250,42H80V121"/><circle class="n" cx="100" cy="92" r="10"/><text class="nt" x="100" y="96.5">1</text><text class="l" x="117" y="97">talk and plan</text>
 <path class="e" d="M390,42H590V121"/><circle class="n" cx="438" cy="92" r="10"/><text class="nt" x="438" y="96.5">7</text><text class="l" x="455" y="97">accept or reject</text>
 
-<rect class="box" x="24" y="122" width="250" height="70" rx="10"/><text class="t" x="42" y="151">Main chat ★</text><text class="s" x="42" y="174">your view of the whole project</text>
-<rect class="box" x="34" y="270" width="250" height="70" rx="10"/><rect class="box" x="29" y="265" width="250" height="70" rx="10"/><rect class="box" x="24" y="260" width="250" height="70" rx="10"/><text class="t" x="42" y="289">Idea chats</text><text class="s" x="42" y="312">one lasting chat per idea</text>
+<rect class="box" x="24" y="122" width="250" height="70" rx="10"/><text class="t" x="42" y="151">Main ★</text><text class="s" x="42" y="174">your view of the whole project</text>
+<rect class="box" x="34" y="270" width="250" height="70" rx="10"/><rect class="box" x="29" y="265" width="250" height="70" rx="10"/><rect class="box" x="24" y="260" width="250" height="70" rx="10"/><text class="t" x="42" y="289">Persistent agents</text><text class="s" x="42" y="312">durable roles · chat optional</text>
 
-<rect class="box" x="376" y="122" width="240" height="218" rx="10"/><text class="t" x="394" y="151">Idea map</text><text class="s" x="394" y="174">what was tried and learned</text>
+<rect class="box" x="376" y="122" width="240" height="218" rx="10"/><text class="t" x="394" y="151">Agents map</text><text class="s" x="394" y="174">roles and what was learned</text>
 <path class="tree" d="M440,248H470M470,214V282M470,214H494M470,248H494M470,282H494"/>
 <rect class="cell" x="394" y="235" width="46" height="26" rx="6"/><rect class="cell" x="494" y="202" width="104" height="24" rx="6"/><rect class="cell" x="494" y="236" width="104" height="24" rx="6"/><rect class="ask" x="494" y="270" width="104" height="24" rx="6"/>
-<text class="s wt m" x="546" y="287">suggested</text><text class="s wt m" x="496" y="322">dashed = waits for you</text>
+<text class="s wt m" x="546" y="287">suggested</text><text class="s wt m" x="496" y="322">dashed = pending new agent</text>
 
 <path class="e" d="M80,192V259"/><circle class="n" cx="100" cy="226" r="10"/><text class="nt" x="100" y="230.5">2</text><text class="l" x="117" y="231">passes a task on, if you ask</text>
 <path class="w" d="M274,157H375"/><text class="l wt m" x="323" y="148">suggests</text>
@@ -35,7 +35,7 @@ text{font-family:system-ui,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif}.
 <path class="w" d="M284,320H375"/><text class="l wt m" x="329" y="312">suggests</text>
 
 <path class="e" d="M80,340V411"/><circle class="n" cx="100" cy="376" r="10"/><text class="nt" x="100" y="380.5">3</text><text class="l" x="117" y="381">asks for a worker</text>
-<path class="e" d="M262,412V341"/><circle class="n" cx="282" cy="376" r="10"/><text class="nt" x="282" y="380.5">5</text><text class="l" x="299" y="381">result returns to the chat that asked</text>
+<path class="e" d="M262,412V341"/><circle class="n" cx="282" cy="376" r="10"/><text class="nt" x="282" y="380.5">5</text><text class="l" x="299" y="381">result returns to its current chat</text>
 
 <rect class="srv" x="24" y="412" width="592" height="76" rx="10"/><text class="t" x="42" y="442">Project Atlas server</text><text class="s" x="42" y="466">checks the request, picks a provider, delivers each result once</text>
 
