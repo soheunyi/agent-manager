@@ -170,7 +170,9 @@ export function ResearchMap({ store, research, places, lead, expanded, onExpande
   places: { id: string; name: string; dropped?: boolean }[];
   /** Goes before the switch between the maps. */
   lead: ReactNode;
+  /** The map has the page to itself, because there is no room for the conversation beside it. */
   expanded: boolean;
+  /** Goes to the conversation, with false. */
   onExpanded: (next: boolean) => void;
   /** Puts a note in the message being written. */
   onCarry: (note: AtlasNote) => void;
@@ -299,6 +301,7 @@ export function ResearchMap({ store, research, places, lead, expanded, onExpande
   useEffect(() => {
     if (!dragging) latest.current.look();
   }, [nodes, dragging]);
+  const toTalk = expanded && <IconButton icon="chat" label="Show the conversation" onClick={() => onExpanded(false)} />;
   const held = useMemo(() => ({ store, research }), [store, research]);
   const readFile = useMemo(() => (written: string) => {
     const ref = refWithin(store.get(), "", written);
@@ -326,11 +329,11 @@ export function ResearchMap({ store, research, places, lead, expanded, onExpande
               </ToolGroup></div>
               <ToolGroup>
                 <IconButton icon="sessions" label="Records and sources" onClick={() => store.read({ kind: "index", noteId: null })} />
-                <IconButton icon={expanded ? "shrink" : "expand"} label={expanded ? "Close full view" : "Full view"} onClick={() => onExpanded(!expanded)} />
+                {toTalk}
               </ToolGroup>
             </>
           )}
-          {research.state !== "ready" && expanded && <ToolGroup><IconButton icon="shrink" label="Close full view" onClick={() => onExpanded(false)} /></ToolGroup>}
+          {!ready && toTalk && <ToolGroup>{toTalk}</ToolGroup>}
         </div>
         <SaveLine store={store} research={research} flash={flash} />
         <div className="idea-layout">

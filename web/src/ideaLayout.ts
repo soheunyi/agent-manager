@@ -288,16 +288,18 @@ export function stackLayout(nodes: readonly TreeNodeBox[], gaps = OVERVIEW_GAPS)
 
 /** Below this zoom the overview stops shrinking the map and shows the part around Main. */
 const OVERVIEW_MIN_ZOOM = 0.7;
+/** A map of two levels just fits beside the conversation at its first width, and its names can still be read. */
+export const COLUMN_MIN_ZOOM = 0.65;
 
 /** Null when the whole map is not readable at once. */
-export function overviewFit(bounds: Bounds, canvas: Bounds, margin = 32): number | null {
+export function overviewFit(bounds: Bounds, canvas: Bounds, margin = 32, smallest = OVERVIEW_MIN_ZOOM): number | null {
   const zoom = Math.min(1, (canvas.width - 2 * margin) / Math.max(1, bounds.width), (canvas.height - 28) / Math.max(1, bounds.height));
-  return zoom >= OVERVIEW_MIN_ZOOM ? zoom : null;
+  return zoom >= smallest ? zoom : null;
 }
 
 /** Centers a map that fits. A larger one starts with Main at the page's text margin, at a readable size. */
-export function overviewViewport(bounds: MapBounds, canvas: Bounds, root: { center: Center; box: NodeBox } | null, margin = 32): Viewport {
-  const fit = overviewFit(bounds, canvas, margin);
+export function overviewViewport(bounds: MapBounds, canvas: Bounds, root: { center: Center; box: NodeBox } | null, margin = 32, smallest = OVERVIEW_MIN_ZOOM): Viewport {
+  const fit = overviewFit(bounds, canvas, margin, smallest);
   if (fit === null && root) {
     const zoom = READABLE_MIN_ZOOM;
     return { x: margin - (root.center.x - root.box.width / 2) * zoom, y: canvas.height / 2 - root.center.y * zoom, zoom };
