@@ -564,6 +564,8 @@ export interface AgentView {
     model: string | null;
     /** Antigravity only: the conversation's project ID. */
     projectId?: string;
+    /** Antigravity only: the turn ended and a timer or a repeating schedule will start the next one. For display; `status` stays idle. */
+    waitsForTimer?: true;
     /** Claude app only: the Claude Code session ID behind the app session. */
     cliSessionId?: string | null;
     /** Claude app only: epoch ms when the chat was last focused in Claude Desktop. */
