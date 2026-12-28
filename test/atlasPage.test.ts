@@ -66,6 +66,10 @@ describe("notes of the research map", () => {
     expect(once).toBe("mine\n\n> One\n> Two\n\n");
     expect(withNote(once, note("a", "One\nTwo"))).toBe(once);
     expect(withNote("", note("a", "One"))).toBe("> One\n\n");
+    for (const longer of ["One two", "One\nTwo", "Zero\nOne"]) {
+      const draft = withNote("", note("b", longer));
+      expect(withNote(draft, note("a", "One"))).toBe(`${draft.trimEnd()}\n\n> One\n\n`);
+    }
   });
 
   it("moves a group together and takes the lines of a deleted note along", () => {
@@ -385,6 +389,44 @@ describe("the page's copy of a research project", () => {
     answer();
     await linking;
     expect(store.get().links).toEqual([{ noteId: "a", place: "new" }]);
+  });
+
+  it("sends one link at a time, so that no older answer comes last", async () => {
+    const { api } = serverWith([note("a")]);
+    const store = new ResearchStore("w", api);
+    await store.load();
+    const answers: (() => void)[] = [];
+    const places: string[] = [];
+    vi.mocked(api.link).mockImplementation((_ws, { noteId, place }) => {
+      places.push(place);
+      const links = places.map((p) => ({ noteId, place: p }));
+      return new Promise((resolve) => answers.push(() => resolve({ links })));
+    });
+    const both = [store.link("a", "one", true), store.link("a", "two", true)];
+    await settled(store);
+    expect(places).toEqual(["one"]);
+    answers[0]!();
+    await both[0];
+    await settled(store);
+    answers[1]!();
+    await both[1];
+    expect(store.get().links.map((l) => l.place)).toEqual(["one", "two"]);
+  });
+
+  it("links the next note also after a link that failed, and none in another project", async () => {
+    const { at, api } = serverWith([note("a")]);
+    const store = new ResearchStore("w", api);
+    await store.load();
+    vi.mocked(api.link).mockRejectedValueOnce(failed(500));
+    const first = store.link("a", "one", true);
+    const second = store.link("a", "two", true);
+    await expect(first).rejects.toThrow();
+    await second;
+    expect(store.get().links.map((l) => l.place)).toEqual(["two"]);
+    const late = store.link("a", "three", true);
+    store.take({ ...(at.view as Ready), root: "/work/b", links: [] });
+    await late;
+    expect(vi.mocked(api.link).mock.calls.map(([, body]) => body.place)).toEqual(["one", "two"]);
   });
 
   it("does not go back to the project before for a look that began there", async () => {

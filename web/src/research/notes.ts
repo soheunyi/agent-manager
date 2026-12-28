@@ -28,7 +28,8 @@ export function noteName(note: Pick<AtlasNote, "text">): string {
 /** The note as a passage in front of what is already being written. The user reads and changes it before sending. */
 export function withNote(draft: string, note: Pick<AtlasNote, "text">): string {
   const quote = note.text.trim().split("\n").map((l) => (l.trim() ? `> ${l}` : ">")).join("\n");
-  if (draft.includes(quote)) return draft;
+  // Whole passages only: a short note can also be the beginning of a longer one.
+  if (draft.match(/(?:^>.*\n?)+/gm)?.some((passage) => passage.trimEnd() === quote)) return draft;
   return draft.trim() ? `${draft.trimEnd()}\n\n${quote}\n\n` : `${quote}\n\n`;
 }
 

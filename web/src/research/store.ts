@@ -79,6 +79,7 @@ export class ResearchStore {
   private readonly api: ResearchApi;
   private value: Research;
   private listeners = new Set<() => void>();
+  private linking: Promise<void> = Promise.resolve();
   /** Null when the page holds no map of the server, so that any answer is taken over. */
   private revision: string | null = null;
   /** The map as the file has it. */
@@ -309,11 +310,17 @@ export class ResearchStore {
   }
 
   /** Ties a note to a place, or unties it. The chat there hears nothing of it. */
-  async link(noteId: string, place: string, on: boolean): Promise<void> {
+  link(noteId: string, place: string, on: boolean): Promise<void> {
+    const { root } = this.value;
+    // One at a time, because every answer holds all the links.
+    const linked = this.linking.then(() => this.putLink(root, noteId, place, on));
+    this.linking = linked.catch(() => {});
+    return linked;
+  }
+  private async putLink(root: string | null, noteId: string, place: string, on: boolean): Promise<void> {
     // The server knows a note only once the map with it is saved.
     await this.save();
-    const { root } = this.value;
-    if (root === null) return;
+    if (root === null || this.value.root !== root) return;
     if (this.unsaved || this.held) throw new Error("Not linked: the last change to this map is not saved yet");
     try {
       const { links } = await this.api.link(this.ws, { root, noteId, place, on });

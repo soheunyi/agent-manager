@@ -284,7 +284,7 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
     <section className={`ov-map-pane is-${view} ${connected && covered ? "is-away" : ""}`} inert={connected && covered} style={view === "split" ? { width: column?.width } : undefined} aria-label={connected ? "Map" : "Idea map"}>
       {connected && (
         <div className="rs-layer" inert={!onResearch || reading}>
-          <ResearchMap key={research.root ?? ""} store={store} research={research} places={[{ id: ws.id, name: "Main" }, ...ideas.filter((i) => i.pending !== "new" && i.status !== "dropped").map((i) => ({ id: i.id, name: i.name }))]}
+          <ResearchMap key={research.root ?? ""} store={store} research={research} places={[{ id: ws.id, name: "Main" }, ...ideas.filter((i) => i.pending !== "new").map((i) => ({ id: i.id, name: i.name, dropped: i.status === "dropped" }))]}
             lead={mapLead} expanded={view === "map"} onExpanded={(full) => setView(full ? "map" : "split")} hidden={away} flash={flash}
             onProject={() => setSheet("project")}
             onCarry={(note) => {

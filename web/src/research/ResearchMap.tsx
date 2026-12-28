@@ -178,7 +178,8 @@ export function ResearchMap({ store, research, places, lead, expanded, onExpande
   store: ResearchStore;
   research: Research;
   /** Where a note can belong: Main first, then the Ideas. */
-  places: { id: string; name: string }[];
+  /** Where a note can be linked to. A dropped Idea is only there to take a link away. */
+  places: { id: string; name: string; dropped?: boolean }[];
   /** Goes before the switch between the maps. */
   lead: ReactNode;
   expanded: boolean;
@@ -207,7 +208,8 @@ export function ResearchMap({ store, research, places, lead, expanded, onExpande
     const rf = flow.current;
     const area = canvas.current;
     const { notes } = store.get().map;
-    if (!rf || !area || notes.length === 0) return;
+    // A column that is closed or closing has no room to fit anything into.
+    if (!rf || !area || notes.length === 0 || area.clientWidth <= 48 || area.clientHeight <= 72) return;
     const [left, top] = [Math.min(...notes.map((n) => n.x)), Math.min(...notes.map((n) => n.y))];
     const [right, low] = [Math.max(...notes.map((n) => n.x + (n.width ?? NOTE_WIDTH))), Math.max(...rf.getNodes().map((n) => n.position.y + (n.measured?.height ?? 0)))];
     const zoom = Math.min((area.clientWidth - 48) / (right - left), (area.clientHeight - 72) / (low - top));
@@ -231,7 +233,8 @@ export function ResearchMap({ store, research, places, lead, expanded, onExpande
     const el = canvas.current;
     if (!el) return;
     const observer = new ResizeObserver(() => {
-      if (!moved.current) latest.current.settle();
+      // The keyboard of a phone changes the size too, and the words being typed stay where they are.
+      if (!moved.current && store.get().editing === null) latest.current.settle();
       latest.current.look();
     });
     observer.observe(el);
@@ -239,9 +242,12 @@ export function ResearchMap({ store, research, places, lead, expanded, onExpande
   }, []);
   // The first notes arrive after the map itself, and their heights a moment later.
   const drawn = nodes.length > 0 && nodes.every((n) => n.measured?.height);
+  const placed = useRef(false);
   useEffect(() => {
     if (!drawn) return;
-    if (!moved.current) latest.current.settle();
+    // Only once. A note that is added or deleted later leaves the map where it is.
+    if (!moved.current && !placed.current) latest.current.settle();
+    placed.current = true;
     latest.current.look();
   }, [drawn, nodes.length]);
 
@@ -387,8 +393,8 @@ export function ResearchMap({ store, research, places, lead, expanded, onExpande
               <div className="rs-tools">
                 <ToolGroup>
                   <ToolButton onClick={() => onCarry(carried)}>Add to message</ToolButton>
-                  <MenuButton icon="swap" label="Link this note to" text={linked.length > 0 ? `Linked to ${linked.length}` : "Link"} groups={[places.map((p) => ({
-                    key: p.id, label: p.name, onSelect: () => toggle(p.id), lead: linked.includes(p.id) ? <Icon name="check" /> : null,
+                  <MenuButton icon="swap" label="Link this note to" text={linked.length > 0 ? `Linked to ${linked.length}` : "Link"} groups={[places.filter((p) => !p.dropped || linked.includes(p.id)).map((p) => ({
+                    key: p.id, label: p.dropped ? `${p.name} (dropped)` : p.name, onSelect: () => toggle(p.id), lead: linked.includes(p.id) ? <Icon name="check" /> : null,
                   }))]} />
                   <MenuButton icon="more" label="More for this note" groups={[
                     [{ label: "Edit", onSelect: () => store.set({ editing: carried.id }) }],
