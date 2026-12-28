@@ -103,7 +103,7 @@ export function Reader({ ws, store, research, now, placeName, onLeave, leaveLabe
       <div className="ov-map-head">
         <ToolGroup><ToolButton icon="back" onClick={back}>{research.reading.length > 1 ? "Back" : leaveLabel}</ToolButton></ToolGroup>
         <span className="rs-kind">{at.kind === "record" ? "Record" : at.kind === "source" ? "Source" : of ? "Behind this note" : "Records and sources"}</span>
-        {at.kind === "source" && <OpenInApp ws={ws} root={research.root ?? ""} at={at} />}
+        {at.kind === "source" && <OpenInApp key={keyOf(at)} ws={ws} root={research.root ?? ""} at={at} />}
       </div>
       <div className="rs-reader-body" ref={body} tabIndex={0} onScroll={(e) => loaded && kept.current.set(keyOf(at), e.currentTarget.scrollTop)}>
         <article key={keyOf(at)}>
@@ -174,7 +174,6 @@ function useSource(ws: string, store: ResearchStore, root: string | null, at: Re
 
 function OpenInApp({ ws, root, at }: { ws: string; root: string; at: Extract<Ref, { kind: "source" }> }) {
   const [note, setNote] = useState<string | null>(null);
-  useEffect(() => setNote(null), [keyOf(at)]);
   // The project's own routes take only the kinds of file they know. The page can still open the others as it does for a chat.
   const place = insideProject(root, at.from === "record" ? HISTORY : "", at.path);
   const open = () => openAtlasSource(ws, { root, path: at.path, from: at.from }).catch((err: unknown) => {

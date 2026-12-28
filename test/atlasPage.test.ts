@@ -10,7 +10,7 @@ import { readSource, sourcePath } from "../server/researchMap.ts";
 import { validateFixtureDataset } from "../web/src/fixtureMode.ts";
 import { answerAtlas, buildResearchDataset } from "../web/src/fixtures/researchFixtures.ts";
 import { FileReader, Prose } from "../web/src/overview/Prose.tsx";
-import { insideProject, movedNote, newNote, noteName, noteParts, READABLE, recordAt, relatedTo, sameMap, tableOf, withNote, withoutNote } from "../web/src/research/notes.ts";
+import { insideProject, movedNote, newId, newNote, noteName, noteParts, READABLE, recordAt, relatedTo, sameMap, tableOf, withNote, withoutNote } from "../web/src/research/notes.ts";
 import { switchProject } from "../web/src/research/ProjectSheet.tsx";
 import { refFor, refWithin } from "../web/src/research/Reader.tsx";
 import { ResearchMap, SaveLine } from "../web/src/research/ResearchMap.tsx";
@@ -148,6 +148,13 @@ describe("links to the project", () => {
     const now = record("2026-12-01_new.md", { related: ["2026-11-01_gate.md", "2026-11-01_[superseded]_gate.md", "2026-12-01_new.md", "2026-01-01_gone.md"] });
     const citing = record("2026-12-05_next.md", { related: ["2026-12-01_new.md", "2026-12-01_new.md"] });
     expect(relatedTo([citing, now, old], now)).toEqual([old, citing]);
+  });
+
+  it("names a new note also where the browser gives no UUID", () => {
+    vi.stubGlobal("crypto", { getRandomValues: (bytes: Uint8Array) => bytes.fill(10) });
+    expect(newId()).toBe("0a".repeat(16));
+    vi.unstubAllGlobals();
+    expect(newId()).not.toBe(newId());
   });
 
   it("finds a record under the name it had before it was superseded", () => {
@@ -669,6 +676,29 @@ describe("leaving the page", () => {
     expect(asks()).toBe(true);
   });
 
+  it("keeps the map on the page when the server stops knowing it while something is not saved", async () => {
+    const { at, api } = serverWith([note("a", "one")]);
+    const store = new ResearchStore("w", api);
+    await store.load();
+    const gone = () => vi.mocked(api.load).mockRejectedValueOnce(failed(404));
+    store.set({ editing: "a" });
+    store.typed("a", "one two");
+    gone();
+    await store.load();
+    expect(store.get().state).toBe("ready");
+    at.fail = 404;
+    store.finish("a", "one two");
+    await settled(store);
+    gone();
+    await store.load();
+    expect(store.get()).toMatchObject({ state: "ready", saving: "failed", map: { notes: [{ text: "one two" }] } });
+    at.fail = null;
+    await store.save();
+    gone();
+    await store.load();
+    expect(store.get().state).toBe("absent");
+  });
+
   it("asks while an open note has words that are not in the map, and keeps them until the writing ends", async () => {
     const { at, api } = serverWith([note("a", "one")]);
     const store = new ResearchStore("w", api);
@@ -813,6 +843,12 @@ describe("the research map on the page", () => {
       find(line)!();
       await vi.waitFor(() => expect(prompt).toHaveBeenCalledWith("Copy your notes:", "one\n\n---\n\ntwo"));
     }
+    // The line is still the one that was drawn before these words.
+    store.finish("a", "one more");
+    store.addNote(note("new", ""));
+    store.typed("new", "three");
+    find(line)!();
+    await vi.waitFor(() => expect(prompt).toHaveBeenLastCalledWith("Copy your notes:", "one more\n\n---\n\ntwo\n\n---\n\nthree"));
   });
 });
 

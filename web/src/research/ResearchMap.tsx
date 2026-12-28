@@ -6,7 +6,7 @@ import type { AtlasNote } from "../../../shared/projectAtlas.ts";
 import { Icon } from "../icons.tsx";
 import { IconButton, MenuButton, ToolButton, ToolGroup } from "../overview/controls.tsx";
 import { FileReader, PlainProse, Prose } from "../overview/Prose.tsx";
-import { allText, newNote, NOTE_WIDTH, noteName, noteParts } from "./notes.ts";
+import { allText, newId, newNote, NOTE_WIDTH, noteName, noteParts } from "./notes.ts";
 import { refWithin } from "./Reader.tsx";
 import type { MapMode, Research, ResearchStore } from "./store.ts";
 
@@ -276,7 +276,7 @@ export function ResearchMap({ store, research, places, lead, expanded, onExpande
     const area = canvas.current?.getBoundingClientRect();
     if (!flow.current || !area) return;
     const p = flow.current.screenToFlowPosition(at ?? { x: area.left + area.width / 2 - 110, y: area.top + area.height / 2 - 24 });
-    store.addNote(newNote(crypto.randomUUID(), p.x, p.y));
+    store.addNote(newNote(newId(), p.x, p.y));
   };
   const carried = map.notes.find((n) => n.id === selected);
   const linked = carried ? research.links.filter((l) => l.noteId === carried.id).map((l) => l.place) : [];
@@ -428,7 +428,9 @@ export function SaveLine({ store, research, flash }: { store: ResearchStore; res
   if (research.saving === "saved" || research.saving === "saving") return null;
   const fail = (err: unknown) => flash(err instanceof Error ? err.message : String(err), true);
   const copy = async () => {
-    const text = allText(research.map);
+    // The words of an open note too. What this line was drawn with can be older than that.
+    store.finishOpen();
+    const text = allText(store.get().map);
     try {
       await navigator.clipboard.writeText(text);
       flash("Copied the text of every note");

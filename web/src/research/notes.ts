@@ -130,5 +130,9 @@ const shapeOf = ({ notes, edges }: AtlasMap): string =>
   JSON.stringify([notes.map((n) => [n.id, n.text, n.x, n.y, n.width, n.height, n.color, n.group, n.files, n.history]), edges.map((e) => [e.from, e.to])]);
 /** Every note as plain text, to keep before the notes on the page are dropped. */
 export const allText = (map: AtlasMap): string => map.notes.map((n) => n.text.trim()).join("\n\n---\n\n");
+/** The browser gives no UUID outside a secure page. */
+export const newId = (): string =>
+  typeof crypto.randomUUID === "function" ? crypto.randomUUID() : [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
+
 /** The same notes and lines, whatever order the fields are in. */
 export const sameMap = (a: AtlasMap, b: AtlasMap): boolean => shapeOf(a) === shapeOf(b);

@@ -161,7 +161,10 @@ export class ResearchStore {
       if (look === this.look && !this.busy) this.take(view);
     } catch (err) {
       if (look !== this.look) return;
-      if (statusOf(err) === 404) this.set({ state: "absent" });
+      if (statusOf(err) === 404) {
+        // Without the map there would be no way to see or copy what is not saved.
+        if (!this.atRisk) this.set({ state: "absent" });
+      }
       // What is already on the page stays. Before that, the Agents map is there until a later look succeeds.
       else if (this.value.state === "loading" && this.kept.known) this.set({ state: "unavailable", reason: err instanceof Error ? err.message : String(err) });
     }
