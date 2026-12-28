@@ -12,7 +12,7 @@ You keep one Main chat per project and, if you like, one chat per idea. Main is 
 
 **[Open the interactive version](https://soheunyi.github.io/project-atlas/architecture.html)** to follow each path step by step. Four things to know:
 
-- **Your notes are yours.** The app sends a note to a chat only when you add it to a message.
+- **Your notes are yours.** A note goes to a chat only inside a message that you send, after you choose **Add to message** or **Mention in chat**. **Link** ties a note to Main or an idea and sends nothing.
 - **You decide which ideas go on the map.** Main and Idea chats can suggest an idea. It keeps a dashed outline until you accept or reject it.
 - **A message is not a running worker.** A message waits in a chat's inbox and can wake the chat. A worker starts only when the Idea chat asks and the server has checked the request.
 - **The home hub is optional.** It is a separate install for your phone. Everything else runs on one Mac.
@@ -101,7 +101,15 @@ A project can also have a **project folder**: a folder on your Mac that you conn
 - **Your notes**, on a map that you arrange freely. A note can link to a file in the folder or to a past decision.
 - **The project's history**, one short record per decision, from `project-history/` in that folder.
 
-They belong to the project, so they stay when you choose another chat as Main or another model. Notes are saved in one file on your Mac. The app copies nothing into a chat unless you add it to a message.
+They belong to the project, so they stay when you choose another chat as Main or another model. Notes are saved in one file on your Mac. To change the folder, choose **Project folder…** in the **⋯** menu.
+
+Click a note to use it:
+
+- **Add to message** copies the words of the note into your draft.
+- **Mention in chat** puts an **@title** chip above the message box and leaves your draft as it is. Right-click the note, or open its **⋯** menu. Click the chip to see the exact words that go with your message.
+- **Link** ties the note to Main or an idea.
+
+The app sends nothing until you send the message. Only the words of a note go to the chat. Its files, records and links are never sent.
 
 ### The agents
 
@@ -163,7 +171,7 @@ Agents are also told to ask first when a change would do something you did not r
 
 - **Projects**: one tab per project along the top. The open one shows a map beside a conversation. Drag the line between them to give either one more room. **⌘K** jumps to any project or idea.
 - **Agents map**: the idea map, with Main at the root and the ideas around it. Click an idea to open it, or Main to go back. An orange dot means it needs you, a blue one means someone is working. Done and dropped ideas are hidden until you press the button that shows them, for example **Show 3 done**.
-- **Notes**: your own notes on a map, once you connect a project folder. **Notes | Agents** switches between the two maps, and the conversation stays where it was. Records and sources open over the map. **Add to message** puts a note in your draft and **Link** ties it to Main or an idea; neither sends anything. Without a folder you see only the Agents map.
+- **Notes**: your own notes on a map, once you connect a project folder. **Notes | Agents** switches between the two maps, and the conversation stays where it was. Records and sources open over the map. **Add to message** puts a note in your draft. **Mention in chat** (right-click a note, or open its **⋯** menu) attaches it as an **@title** chip above the message box without changing your draft; click the chip to preview the exact words sent. **Link** ties a note to Main or an idea. None of these sends anything: a note goes out only with a message that you send, and its files, records and links are never sent. Without a folder you see only the Agents map.
 - **Conversation**: read the chat of Main or of the open idea, and write to it in the box below. Each idea also has its **Findings**, **Logs** and **Details**. The app cannot read Antigravity chats, so there you see only what you sent.
 - **Needs you**: what waits for your answer, above the message box: suggested ideas with **Accept** and **Reject**, chats with a question, and workers stopped for permission.
 - **Activity**: who is working now, then the messages, findings and decisions of the project.
