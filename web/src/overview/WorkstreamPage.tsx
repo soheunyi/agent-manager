@@ -266,6 +266,10 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
     </div>
   );
   const openLabel = chat && (chat.herdr ? "Go to pane" : `Open in ${kindName(chat)}`);
+  /** Beside the state of the chat, in Main and in an Idea alike. */
+  const openLink = chat && (
+    <button type="button" className="ov-link" aria-label={openLabel!} onClick={() => open(chat.id)}>{frame.narrow && !idea ? "Open" : openLabel}</button>
+  );
   const showMap = view === "list" && (
     <ToolGroup><ToolButton onClick={() => setView(frame.split ? "split" : "map")}>Show map</ToolButton></ToolGroup>
   );
@@ -301,14 +305,13 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
           <div className="ov-bar-title is-line">
             <h1>Main</h1>
             <span>{main ? chatState(main, world) : "No chat yet"}</span>
+            {openLink}
           </div>
         )}
         {!(activity && frame.narrow) && showMap}
         {activity && <ActivityFilter value={filter} onChange={setFilter} />}
         {!activity && <ToolGroup>
-          {!frame.narrow && (idea
-            ? chat && view !== "map" && <ToolButton onClick={() => open(chat.id)}>{openLabel}</ToolButton>
-            : <ToolButton onClick={showActivity}>Activity</ToolButton>)}
+          {!frame.narrow && !idea && <ToolButton onClick={showActivity}>Activity</ToolButton>}
           {menu}
         </ToolGroup>}
       </header>
@@ -320,7 +323,7 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
       ) : idea && proposed ? (
         <Proposal key={idea.id} idea={idea} by={idea.proposedBy ? nameOf(idea.proposedBy) : null} now={now} onEdit={() => go(idea.id, "details")} />
       ) : idea ? (
-        <IdeaPlace key={idea.id} idea={idea} ws={ws} ideas={ideas} chat={chat} state={chat ? chatState(chat, world) : null} request={place}
+        <IdeaPlace key={idea.id} idea={idea} ws={ws} ideas={ideas} chat={chat} state={chat ? chatState(chat, world) : null} openLink={openLink} request={place}
           nameOf={nameOf} now={now} flash={flash} conversation={conversation} details={<IdeaInspector {...mapProps} nodeId={idea.id} />} />
       ) : conversation ?? (
         <div className="ov-chat-wrap">
@@ -395,12 +398,13 @@ function Running({ rows, onIdea, onAll }: { rows: ActiveRow[]; onIdea: ((ideaId:
 }
 
 /** Inside an Idea: its conversation, with its findings, logs and settings beside it. */
-function IdeaPlace({ idea, ws, ideas, chat, state, request, nameOf, now, flash, conversation, details }: {
+function IdeaPlace({ idea, ws, ideas, chat, state, openLink, request, nameOf, now, flash, conversation, details }: {
   idea: IdeaView;
   ws: WorkstreamView;
   ideas: IdeaView[];
   chat: AgentView | null;
   state: string | null;
+  openLink: ReactNode;
   /** How the user came here. A way in can ask for a tab, and asking again opens it again. */
   request: Place | null;
   nameOf: (id: string) => string;
@@ -431,7 +435,7 @@ function IdeaPlace({ idea, ws, ideas, chat, state, request, nameOf, now, flash, 
               </button>
             ))}
           </div>
-          {state && <span className="ov-quiet">{state}</span>}
+          {state && <span className="ov-idea-chat ov-quiet">{state}{openLink}</span>}
         </div>
       </div>
       {tab === "chat" && (conversation ?? (
