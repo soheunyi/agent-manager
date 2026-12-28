@@ -554,7 +554,9 @@ export async function sendRouterMessage(
     try {
       if (await wakeCodexInbox(ctx, appTarget.id, msg.id)) {
         deliveryState = "notice_attempted";
-        deliveryNote = "Queued in inbox and Codex wake notice submitted (awaiting pickup).";
+        deliveryNote = await ctx.wakeClosedCodexChat?.(appTarget.id, msg.id)
+          ? "Queued in inbox, and Codex was asked to resume the chat (awaiting pickup)."
+          : "Queued in inbox and Codex wake notice submitted (awaiting pickup).";
       } else {
         deliveryState = "picked_up";
         deliveryNote = "Picked up by agent (awaiting reply).";

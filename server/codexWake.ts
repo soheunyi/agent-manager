@@ -63,6 +63,12 @@ export class PendingWakes {
     this.receipts.delete(messageId);
   }
 
+  /** Submission IDs of the notices this server queued for a thread and that were not picked up since. */
+  async submissionsFor(threadId: string): Promise<Set<string>> {
+    const results = await Promise.allSettled(this.receipts.values());
+    return new Set(results.flatMap(r => r.status === "fulfilled" && r.value?.threadId === threadId ? [r.value.queuedSubmissionId] : []));
+  }
+
   async pickedUp(ids: number[], cancel = deleteWakes): Promise<void> {
     const pending = ids.map(id => {
       const receipt = this.receipts.get(id);

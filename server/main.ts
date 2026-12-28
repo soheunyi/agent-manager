@@ -59,6 +59,7 @@ import {
 import { collect, finalizeKeys, herdrAgentToView, livePaneOf, stoppedHerdrView } from "./snapshot.ts";
 import { readClaudeAppSessions } from "./sources/claudeApp.ts";
 import { sendCodexDirect } from "./codexDirect.ts";
+import { wakeForUser } from "./ideaWake.ts";
 import { claudeInboxIdle, codexWakes, confirmClaudeNotice, queueCodexNotice, sendClaudeNotice, setMessageViewOrigin } from "./desktopNotice.ts";
 import { AgyWakeBroker, createAgyWakeSender, handleAgyWakeRoute } from "./agyWake.ts";
 import { handleMessageRoute, toMessageView } from "./messageRoutes.ts";
@@ -772,7 +773,7 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
 const WAKE_COALESCE_MS = 10 * 60_000;
 
 function actionContext(): ActionContext {
-  return {
+  const context: ActionContext = {
     localTrial: reservation.mode ?? undefined,
     workerRouting: ws => workerRouting(ws,snapshot),
     registry,
@@ -803,6 +804,8 @@ function actionContext(): ActionContext {
     onHandStartedAssign: ({ ws, agent, label }) =>
       dispatchRuntime.alertHandStartedAssign({ snapshot, ws, agent, label }),
   };
+  context.wakeClosedCodexChat = (threadId, messageId) => wakeForUser(context, threadId, messageId);
+  return context;
 }
 
 function todoRouteContext(): TodoRouteContext {
