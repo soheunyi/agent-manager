@@ -67,6 +67,9 @@ import { claudeInboxIdle, codexWakes, confirmClaudeNotice, queueCodexNotice, sen
 import { AgyWakeBroker, canWakeAgy, createAgyWakeSender, handleAgyWakeRoute } from "./agyWake.ts";
 import { handleMessageRoute, toMessageView } from "./messageRoutes.ts";
 import { handleOpenFileRoute, openInApp } from "./openFile.ts";
+import { localChats } from "./hubChats.ts";
+import { HubChatReader } from "./hubChatReader.ts";
+import { handleHubChatRoute } from "./hubChatRoutes.ts";
 import { handleAtlasRoute, type AtlasRouteContext } from "./atlasRoutes.ts";
 import { historyFolder } from "./researchMap.ts";
 import { WorkerLifecycle } from "./workerLifecycle.ts";
@@ -230,6 +233,9 @@ const pairedWorkstreams = openWorkstreams(profile, registry.getDatabase(), hubCo
 const peerRelay = pairedWorkstreams?.relay ?? connectPeerRelay(registry.getDatabase(), relayDirectory, hubControl?.store);
 if (!pairedWorkstreams) registry.peerMailbox.relay = peerRelay;
 registry.peerMailbox.requireRelay = process.env.AM_HUB_MODE === "1" && process.env.AM_HUB_CONTROL === "1";
+if (hubControl) hubControl.store.localChats = () => localChats(snapshot.agents, places(), pairedWorkstreams?.graph);
+/** Chats of other machines, read from the home hub that this computer reports to. */
+const hubChatReader = new HubChatReader();
 // Revocation and expiry must also take effect when no reporter reconnects.
 const relayMaintenance = hubControl && setInterval(() => {
   try { hubControl.store.expire(Date.now()); }
@@ -388,6 +394,9 @@ async function refresh(): Promise<void> {
     // Idea map (4.14): every idea with its latest finding; root findings by workstream ID.
     const finds = registry.latestFindings();
     const findView = (f: { text: string; at: number; by: string } | undefined) => (f ? { text: f.text, at: f.at, by: f.by } : null);
+    const hubChats = registry.hubChats.list();
+    hubChatReader.poll(hubChats, scheduleRefresh);
+    const hubChatOf = new Map(hubChats.map((row) => [row.ideaId, hubChatReader.view(row)]));
     ideas = registry.listIdeas().map((i) => ({
       id: i.id,
       workstreamId: i.workstream_id,
@@ -402,6 +411,7 @@ async function refresh(): Promise<void> {
       proposedBy: i.proposed_by,
       proposedAt: i.proposed_at ?? null,
       hasPlan: !!i.plan,
+      ...(hubChatOf.has(i.id) && { hubChat: hubChatOf.get(i.id) }),
     }));
     workstreams = registry
       .listWorkstreams()
@@ -710,6 +720,7 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
   if (await handlePeerMailboxRoute(peerMailboxRouteContext(), req, res, url, method)) return;
   if (await handleIdeaCanvasRoute({ store: registry.ideaCanvas, sendJson, readJson }, req, res, url, method)) return;
   if (await handleAtlasRoute(atlasRouteContext(), req, res, url, method)) return;
+  if (await handleHubChatRoute({ store: registry.hubChats, reader: hubChatReader, refresh, sendJson, readJson }, req, res, url, method)) return;
   if (await handleTodoRoute(todoRouteContext(), req, res, url, method)) return;
   if (await handleTranscriptRoute(transcriptRouteContext(), req, res, url, method)) return;
   if (await handlePhoneAdminRoute(phoneAdminRouteContext(), req, res, url, method)) return;

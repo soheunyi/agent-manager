@@ -7,15 +7,19 @@ import { machineName, uniqueId } from "../shared/hubProtocol.ts";
 
 const [op, machine, arg, ...extra] = process.argv.slice(2);
 if (!machine || !machineName.test(machine) || extra.length ||
-    !(op === "remove" && !arg || op === "enroll" && arg ||
+    !((op === "share" || op === "unshare") && arg && machineName.test(arg) || op === "remove" && !arg || op === "enroll" && arg ||
       (op === "grant" || op === "revoke") && arg && uniqueId.test(arg))) {
-  console.error("Usage: hub-access.ts enroll MACHINE NEW_FILE | grant MACHINE PHONE_ID | revoke MACHINE PHONE_ID | remove MACHINE");
+  console.error("Usage: hub-access.ts enroll MACHINE NEW_FILE | grant MACHINE PHONE_ID | revoke MACHINE PHONE_ID | remove MACHINE | share MACHINE VIEWER_MACHINE | unshare MACHINE VIEWER_MACHINE");
   process.exit(2);
 }
 const store = openHubStore();
 try {
   if (op === "enroll") {
     store.enrollToFile(machine, arg!);
+  } else if (op === "share") {
+    store.shareChats(machine, arg!);
+  } else if (op === "unshare") {
+    store.unshareChats(machine, arg!);
   } else if (op === "grant") {
     const registry = new DatabaseSync(process.env.AM_REGISTRY ?? join(homedir(), ".config", "agent-manager", "registry.db"),
       { readOnly: true });

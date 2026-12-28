@@ -1,4 +1,5 @@
 import type { HubMapView, MapEdit } from "../../shared/hubMap.ts";
+import type { HubChatChoices, HubChatConnectRequest, HubChatLinkView } from "../../shared/hubChats.ts";
 import type { IdeaCanvasSaveRequest, IdeaCanvasView } from "../../shared/ideaCanvas.ts";
 import type { AtlasChoices, AtlasLinkRequest, AtlasLinks, AtlasMapSaved, AtlasMapSaveRequest, AtlasSource, AtlasSourceRequest, AtlasView } from "../../shared/projectAtlas.ts";
 import type {
@@ -158,6 +159,19 @@ export function openAtlasSource(ws: string, body: AtlasSourceRequest): Promise<{
 
 export function loadHubMap(ws: string, change?: { revision: string; edit: MapEdit }): Promise<HubMapView> {
   return request(change ? "POST" : "GET", `/api/workstreams/${encodeURIComponent(ws)}/hub-map`, change);
+}
+
+/** Asks the hub now, so it can take a few seconds. */
+export function loadHubChats(): Promise<HubChatChoices> {
+  return request("GET", "/api/hub-chats");
+}
+
+export function connectHubChat(ideaId: string, body: HubChatConnectRequest): Promise<HubChatLinkView> {
+  return request("PUT", `/api/ideas/${ideaId}/hub-chat`, body);
+}
+
+export function disconnectHubChat(ideaId: string, linkId: string): Promise<unknown> {
+  return request("DELETE", `/api/ideas/${ideaId}/hub-chat?link=${linkId}`);
 }
 
 export function patchAgent(id: string, patch: AgentPatch): Promise<unknown> {
