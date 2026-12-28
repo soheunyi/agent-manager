@@ -591,8 +591,11 @@ def reconcile_server_reviews(instance, workstream, generation, request, *, obser
                 # Revoke before scheduling any work, even if a force-push later
                 # restores the same SHA. Indeterminate writes stay fenced.
                 if db.execute("select 1 from sqlite_master where name='server_merges'").fetchone():
-                    for row in db.execute("select pr,head from server_merges where state not in ('sending','unknown','merged')").fetchall():
+                    for row in db.execute("select pr,head,state from server_merges where state not in ('sending','unknown','merged')").fetchall():
                         current = valid.get(row["pr"])
+                        # A draft or a closed PR does not undo the user's decline of the same commit.
+                        if row["state"] == "denied" and (not current or current["head"]["sha"] == row["head"]):
+                            continue
                         if not current or current["draft"] or current["head"]["sha"] != row["head"]:
                             db.execute("delete from server_merges where pr=?", (row["pr"],))
                 # A later per-PR failure cannot invalidate an observed snapshot.

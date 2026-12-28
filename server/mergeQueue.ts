@@ -12,6 +12,8 @@ interface MergeHost {
   lookup(idea:string):IdeaBinding|null;
   // The verified current Main of the bound workstream. The server alone selects it.
   main?():MainChat|null;
+  // Puts one question in Main's inbox while this binding holds, once for each code. True when it is stored.
+  ask?(binding:string,pr:number,nonce:string,text:string):Promise<boolean>;
   inbox:Inbox;
   issue(reason:string):void;
 }
@@ -32,28 +34,44 @@ export async function mergeFrame(binding:ReviewBinding,host:MergeHost,op:string,
   };
   const owner=current();
   if(!owner)return {};
-  if(op==="owner")return owner;
+  const linked=()=>{
+    try{
+      const m=host.main?.();
+      return m && m.workstream===binding.workstream?m:null;
+    }catch{return null;}
+  };
+  if(op==="owner")return fields.main===true?{...owner,main:linked()?.binding??""}:owner;
   const {pr,nonce,issued,head,text}=fields;
   if(!expected || typeof pr!=="number" || !Number.isSafeInteger(pr) || pr<1)return {};
   if(op==="approval" && typeof nonce==="string" && typeof issued==="number"){
-    // An unusable Main never blocks the Idea chat, and it cannot answer a challenge older than its binding.
+    // An unusable Main never blocks the Idea chat. The merge pass names the binding its question was issued for, and
+    // only that one can answer, also after a restart. A request without it relies on the time of the last change.
+    const asked=typeof fields.main==="string"?fields.main:null;
     const main=()=>{
-      try{
-        const m=host.main?.();
-        return m && m.workstream===binding.workstream && m.since<issued?m:null;
-      }catch{return null;}
+      const m=linked();
+      return m && (asked===null?m.since<issued:!!asked && m.binding===asked)?m:null;
     };
     const lead=main();
     const own=approvalEvidence(owner.threadId,pr,nonce,issued);
     const said=lead && approvalEvidence(lead.threadId,pr,nonce,issued);
     if(!current())return {};
     const after=main();
-    const same=lead && after && after.agent===lead.agent && after.threadId===lead.threadId && after.since===lead.since;
+    const same=lead && after && after.agent===lead.agent && after.threadId===lead.threadId &&
+      (asked!==null || after.since===lead.since);
     const answers=[own,same?said:null];
-    return answers.find(a=>a?.decision==="denied")??answers.find(a=>a)??{};
+    const answer=answers.find(a=>a?.decision==="denied")??answers.find(a=>a);
+    if(answer)return answer;
+    // Another verified Main leads now, so it needs a code of its own. Without one the old question stays.
+    const now=asked===null?null:linked()?.binding;
+    return now && now!==asked?{renew:true}:{};
   }
   if(op==="notice" && typeof head==="string" && /^[0-9a-f]{40}$/.test(head) &&
      typeof text==="string" && text.length<=1000){
+    if(fields.main!==undefined){
+      if(typeof fields.main!=="string" || !fields.main || typeof nonce!=="string" || !/^[a-f0-9]{16}$/.test(nonce) ||
+         linked()?.binding!==fields.main)return {};
+      return {ok:await host.ask?.(fields.main,pr,nonce,text)===true};
+    }
     return {ok:await host.inbox(owner,{event:"pr-merge",pr,head,text},()=>!!current(),true)};
   }
   return {};
