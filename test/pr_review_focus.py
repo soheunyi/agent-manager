@@ -67,6 +67,38 @@ class Focus(unittest.TestCase):
         self.assertEqual(mixed.count(" recheck "), 2)
         self.assertIn("npm run build", mixed)
 
+    def test_large_sensitive_review_prioritizes_delta_without_reducing_coverage(self):
+        h = f.WorkflowTests()
+        h.setUp()
+        self.addCleanup(h.doCleanups)
+        with review.ledger() as db:
+            h.enroll(db, 1, self.old, [f.edit("web/src/research/store.ts")])
+        h.pulls[1]["base"]["sha"] = self.base
+        h.wake()
+        first = h.dispatches[-1]["brief"]
+        self.assertIn("typing during save", first)
+        self.assertNotIn("prior endpoint", first)
+        h.save(1, self.old, "Actionable findings\n[P2] store.ts:1 lost edits\nCoverage: complete\n"
+                            "Trace: type -> delayed save -> draft lost at store.ts:1")
+        h.wake()
+        h.pulls[1]["head"]["sha"] = self.head
+        h.diffs[self.head] = h.diffs[self.old]
+        h.wake()
+        brief = h.dispatches[-1]["brief"]
+        self.assertIn("Full coverage with prior endpoint " + self.old, brief)
+        self.assertIn("--source " + self.old, brief)
+        self.assertNotIn("lost edits", brief)
+        self.assertIn("every sensitive path end to end", brief)
+        self.assertNotIn("Focus candidate", brief)
+        with review.ledger() as db:
+            job = dict(pr=1, sha=self.head, base=self.base)
+            info = dict(review.classify_files(h.diffs[self.head]), lines=2644, protected=["api-surface"])
+            prior = review.reviewed_pin(db, job, info)
+            self.assertEqual(prior, self.old)
+            self.assertIsNone(review.focus_pin(db, job, info, prior))
+            with patch.object(review, "review_lines", return_value=["Coverage: complete", "[P2] lost edits"]):
+                self.assertIsNone(review.reviewed_pin(db, job, info))
+
     def test_receipt_and_brief(self):
         h = f.WorkflowTests()
         h.setUp()
@@ -76,7 +108,7 @@ class Focus(unittest.TestCase):
         h.pulls[1]["base"]["sha"] = self.base
         h.wake()
         self.assertNotIn("Focus candidate", h.dispatches[-1]["brief"])
-        h.save(1, self.old, "Actionable findings\n[P3] title.css:1 wrapping\nCoverage: complete\nChecked layout")
+        h.save(1, self.old, "Actionable findings\n[P3] title.css:1 wrapping\nCoverage: complete\nTrace: resize -> wrapping -> clipped at title.css:1")
         h.wake()
         h.pulls[1]["head"]["sha"] = self.head
         h.diffs[self.head] = h.diffs[self.old]
@@ -89,14 +121,14 @@ class Focus(unittest.TestCase):
         with review.ledger() as db:
             info = review.classify_files(h.diffs[self.head])
             job = dict(pr=1,sha=self.head,base=self.base)
-            self.assertIsNone(review.focus_pin(db, dict(job,base=f.BASE), info))
-            self.assertIsNone(review.focus_pin(db, job, dict(info,protected=["existing-test"])))
-            self.assertIsNone(review.focus_pin(db, job, dict(info,lines=None)))
+            self.assertIsNone(review.reviewed_pin(db, dict(job,base=f.BASE), info))
+            self.assertIsNone(review.focus_pin(db, job, dict(info,protected=["existing-test"]), self.old))
+            self.assertIsNone(review.reviewed_pin(db, job, dict(info,lines=None)))
             for body in ("[P2] hidden in other tab", "[P3] approval button", "unclear impact"):
                 with patch.object(review, "historical_reports", return_value=review.historical_reports(db, 1, self.head) + [dict(sha=f.A, report=body)]):
-                    self.assertIsNone(review.focus_pin(db, job, info))
+                    self.assertIsNone(review.focus_pin(db, job, info, self.old))
             db.execute("update review_checks set digest=null")
-            self.assertIsNone(review.focus_pin(db, job, info))
+            self.assertIsNone(review.reviewed_pin(db, job, info))
         with self.assertRaisesRegex(ValueError, "graded findings"):
             h.save(1, self.head, "No findings\n[P2] lost changes")
 
