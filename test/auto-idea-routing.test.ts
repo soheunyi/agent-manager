@@ -124,9 +124,9 @@ it("explains workstream and link states in the Idea map", () => {
   expect(panel("draining","linked")).toContain("New requests are paused.");
   for (const state of ["unavailable","stopped"] as const)
     expect(panel(state,"linked")).toContain("Worker dispatch is unavailable for this project.");
-  expect(panel("active","root")).toContain("Link a Desktop chat to an Idea to request workers automatically.");
+  expect(panel("active","root")).toContain("Connect a Desktop chat to a persistent agent to request workers automatically.");
   for (const state of ["pending","done","dropped"] as const)
-    expect(panel("active",state)).toContain("Worker requests require an open or active Idea with no pending decision.");
+    expect(panel("active",state)).toContain("Worker requests require an open or active agent with no pending decision.");
   for (const state of ["missing","unlinked"] as const)
-    expect(panel("active",state)).toContain("Link a Desktop chat to this Idea to enable worker requests.");
+    expect(panel("active",state)).toContain("Connect a Desktop chat to this agent to enable worker requests.");
 });

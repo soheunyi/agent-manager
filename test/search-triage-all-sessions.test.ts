@@ -509,7 +509,7 @@ describe("SearchTriageView", () => {
     const html = renderToStaticMarkup(
       createElement(SearchTriageView, { workstreams, ideas: [], agents, triage: live, now: NOW, flash: () => {} }),
     );
-    expect(html).toContain("Idea chats (1)");
+    expect(html).toContain("Main and persistent agents (1)");
     expect(html).toContain("Idea chat A");
     expect(html).not.toContain("codex:orphan");
   });

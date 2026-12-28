@@ -379,7 +379,7 @@ describe("SearchTriageView runtime effects", () => {
     const mounted = hookRuntime.mount(SearchTriageView, makeProps(slimTriageForWire(fullR1), flash));
 
     expect(fetchUrls).toEqual([]);
-    expect(collectText(mounted.tree)).toContain("Idea chats (1)");
+    expect(collectText(mounted.tree)).toContain("Main and persistent agents (1)");
     expect(collectText(mounted.tree)).not.toContain("codex:orphan-clear");
 
     // Enter "All sessions": immediate fetch (delay 0).
@@ -401,7 +401,7 @@ describe("SearchTriageView runtime effects", () => {
     // Leave "All sessions" before the throttled timer expires.
     vi.advanceTimersByTime(500);
     setAllSessionsCheckbox(mounted.tree, false);
-    expect(collectText(mounted.tree)).toContain("Idea chats (1)");
+    expect(collectText(mounted.tree)).toContain("Main and persistent agents (1)");
     expect(collectText(mounted.tree)).not.toContain("codex:orphan-clear");
 
     // Advance well past the throttle window: stale timer must NOT fire.
@@ -410,7 +410,7 @@ describe("SearchTriageView runtime effects", () => {
 
     expect(fetchUrls).toEqual(["/api/triage"]);
     expect(flash).not.toHaveBeenCalled();
-    expect(collectText(mounted.tree)).toContain("Idea chats (1)");
+    expect(collectText(mounted.tree)).toContain("Main and persistent agents (1)");
     expect(collectText(mounted.tree)).not.toContain("codex:orphan-r2");
 
     mounted.unmount();
@@ -467,7 +467,7 @@ describe("SearchTriageView runtime effects", () => {
     // Late resolution must not apply full triage rows.
     pendingTriageCalls[0]!.resolve(jsonResponse(fullR1));
     await flushMicrotasks();
-    expect(collectText(mounted.tree)).toContain("Idea chats (1)");
+    expect(collectText(mounted.tree)).toContain("Main and persistent agents (1)");
     expect(collectText(mounted.tree)).not.toContain("codex:orphan-clear");
 
     // Start in-flight fetch #2, leave "All sessions", then reject late: flash must NOT be called.

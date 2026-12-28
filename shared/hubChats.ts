@@ -94,6 +94,6 @@ export interface HubChatConnectRequest extends HubChatRef {
 export function hubChatRefusal(chat: HubChat, ideaId: string): string | null {
   if (chat.role === "main") return "It is the Main chat of a project there";
   if (chat.role === "worker") return "It is a worker there";
-  if (chat.idea !== null && chat.idea !== ideaId) return "It already works on another Idea there";
+  if (chat.idea !== null && chat.idea !== ideaId) return "It is already connected to another agent there";
   return null;
 }

@@ -99,7 +99,7 @@ export async function handlePhoneAdminRoute(
         credential: issued.credential,
         token: issued.token,
         warning:
-          "Save this phone token now. Agent Manager stores only its SHA-256 hash and will never show it again. Send it only via Authorization: Bearer or an HttpOnly; Secure; SameSite=Strict cookie (never in a URL query string).",
+          "Save this phone token now. Project Atlas stores only its SHA-256 hash and will never show it again. Send it only via Authorization: Bearer or an HttpOnly; Secure; SameSite=Strict cookie (never in a URL query string).",
       };
       ctx.sendJson(res, 201, reply);
       return true;

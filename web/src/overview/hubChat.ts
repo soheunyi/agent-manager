@@ -23,7 +23,7 @@ export function hubChatStatus(link: HubChatLinkView): string {
   switch (link.state) {
     case "connected": return `${m} reports this chat.`;
     case "missing": return `${m} reports, but not this chat. It can be archived or deleted${link.provider === "agy-app" ? ", or quiet for more than a day" : ""}. The connection stays.`;
-    case "taken": return `This chat now has other work on ${machineLabel(link.machine)}, as a Main, a worker or the chat of another Idea. The connection stays, but you may want another chat.`;
+    case "taken": return `This chat now has other work on ${machineLabel(link.machine)}, as a Main, a worker or the connected chat of another agent. The connection stays, but you may want another chat.`;
     case "reenrolled": return `${m} was registered with the hub again, so this page cannot tell whether this is still the same chat. Choose it again to go on.`;
     case "offline": return `${m} has stopped reporting. The connection stays and comes back with it.`;
     case "unshared": return `The hub no longer shares the chats of ${machineLabel(link.machine)} with this computer. The connection stays.`;

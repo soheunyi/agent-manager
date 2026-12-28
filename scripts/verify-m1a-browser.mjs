@@ -510,7 +510,7 @@ async function main() {
       const routerDraft = document.querySelector('#atlas-router-draft');
       setNative(routerDraft, 'unsent router draft 456');
       const panel = document.querySelector('#ws-card-ws-ordinary .idea-panel');
-      const descInput = [...panel.querySelectorAll('input')].find(i => i.placeholder.includes('what this idea is about'));
+      const descInput = [...panel.querySelectorAll('input')].find(i => i.placeholder.includes('what this agent is for'));
       descInput.focus();
       setNative(descInput, 'unsent inspector draft 123');
     })()`);
@@ -524,7 +524,7 @@ async function main() {
 
     const preserved = await cdp.evalJs(`(() => {
       const panel = document.querySelector('#ws-card-ws-ordinary .idea-panel');
-      const descInput = panel ? [...panel.querySelectorAll('input')].find(i => i.placeholder.includes('what this idea is about')) : null;
+      const descInput = panel ? [...panel.querySelectorAll('input')].find(i => i.placeholder.includes('what this agent is for')) : null;
       const routerDraft = document.querySelector('#atlas-router-draft');
       return {
         panelOpen: Boolean(panel),

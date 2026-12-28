@@ -11,7 +11,7 @@ export function phoneSignInPage(mode: "status" | "control" | "access-needed" = "
     html: `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${control ? "Laptop Control" : "Phone status"} · Agent Manager</title>
+<title>${control ? "Laptop Control" : "Phone status"} · Project Atlas</title>
 <style nonce="${nonce}">
 * {box-sizing:border-box}
 body {font:1rem/1.5 system-ui;color:#19334a;background:#f4f7fa;margin:0;padding:clamp(1rem,9vh,5rem) 1rem}
@@ -35,7 +35,7 @@ details p {margin-bottom:0}
 footer {font-size:.88rem;text-align:center;color:#546b7a;margin:1rem auto}
 </style></head>
 <body><main>
-<header><svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="1.8" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="3"/><path d="M8 21h8M12 17v4M6 10h3l2-4 3 8 2-4h2"/></svg>Agent Manager</header>
+<header><svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="1.8" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="3"/><path d="M8 21h8M12 17v4M6 10h3l2-4 3 8 2-4h2"/></svg>Project Atlas</header>
 <section>
 <h1>${control ? "Laptop Control" : "Phone status"}</h1>
 <p>${mode === "access-needed" ? "Machine access is unavailable. Sign in with a credential that has access, or check your grant on the hub." :

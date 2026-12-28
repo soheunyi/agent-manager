@@ -277,7 +277,7 @@ export function EdgeActivity(props: EdgeActivityProps) {
               })
             ) : !selectedEdgeKey ? (
               <p className="empty small">
-                No passive peer exchanges yet. Linked Idea chats can share passive updates.
+                No passive peer exchanges yet. Linked persistent agents can share passive updates.
               </p>
             ) : null}
           </div>}

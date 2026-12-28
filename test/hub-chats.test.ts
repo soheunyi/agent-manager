@@ -219,7 +219,7 @@ it("refuses a Main, a worker, a chat of another Idea and one that is connected e
   titles.set("codex-app:c1", { ...titles.get("codex-app:c1")!, role: "worker" });
   expect((await connect(a, m, "codex-app", "c1")).body.error).toContain("worker");
   titles.set("codex-app:c1", { ...titles.get("codex-app:c1")!, role: null, idea: randomUUID() });
-  expect((await connect(a, m, "codex-app", "c1")).body.error).toContain("another Idea");
+  expect((await connect(a, m, "codex-app", "c1")).body.error).toContain("another agent");
 
   // A task handed to the hub belongs to its own Idea, and that one can show it.
   const ledger = new DatabaseSync(join(dir, "relay-owners.db"));

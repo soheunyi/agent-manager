@@ -274,7 +274,7 @@ export function AtlasLeftRail(props: AtlasRailProps) {
       )}
 
       <div className="atlas-rail-section">
-        <div className="atlas-rail-heading">Projects &amp; Ideas</div>
+        <div className="atlas-rail-heading">Projects &amp; Agents</div>
         {props.mounted ? (
           <ul className="atlas-rail-ws-list">
             {props.mounted.map(w => <li key={w.id}>
@@ -305,7 +305,7 @@ export function AtlasLeftRail(props: AtlasRailProps) {
                       type="button"
                       className="atlas-rail-twisty"
                       aria-expanded={isOpen}
-                      aria-label={`${isOpen ? "Collapse" : "Expand"} ${ws.name} ideas`}
+                      aria-label={`${isOpen ? "Collapse" : "Expand"} ${ws.name} agents`}
                       onClick={() => onToggleRailWs(ws.id, !isOpen)}
                     >
                       <Icon name="chevron" />

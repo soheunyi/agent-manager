@@ -243,7 +243,7 @@ export function ExperimentLogs({ ws, ideas, flash, onlyIdeaId }: ExperimentLogsP
           </label>
           {ideas.length > 0 && (
             <label>
-              Idea (optional)
+              Agent (optional)
               <select value={ideaId} onChange={(e) => setIdeaId(e.target.value)}>
                 <option value="">Project-wide</option>
                 {ideas.map((i) => (

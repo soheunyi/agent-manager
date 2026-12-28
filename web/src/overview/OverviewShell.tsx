@@ -170,7 +170,7 @@ export function OverviewShell({ snapshot, places, now, lost, section, onSection,
       return plain(
         <div className="ov-first">
           <h1>Start a project</h1>
-          <p>A project holds one research question: its Ideas, the agents on them and what they find.</p>
+          <p>A project holds one research question: its persistent agents, the workers that help them and what they find.</p>
           {create && <NameForm label="Project name" action="Create" onSave={create} onClose={() => {}} />}
         </div>,
       );
@@ -216,7 +216,7 @@ export function OverviewShell({ snapshot, places, now, lost, section, onSection,
         if (r.id !== current?.id) go(r.id);
         onSection("workstreams");
       } })) },
-      ...own.map((r) => ({ title: `Ideas in ${r.name}`, rows: ideaRows(ideasOf(r.id)).map(({ idea }) => {
+      ...own.map((r) => ({ title: `Agents in ${r.name}`, rows: ideaRows(ideasOf(r.id)).map(({ idea }) => {
         const mark = ideaGlyph(idea, world);
         const note = idea.pending === "new" ? "Proposed, needs you" : mark === "need" ? "Needs you" : mark === "work" ? "Working" : mark === "reply" ? "New reply" : idea.status === "done" ? "Done" : idea.status === "dropped" ? "Dropped" : "";
         return { key: idea.id, label: idea.name, mark, note, onPick: () => onPlace(r.id, idea.id) };
@@ -226,7 +226,7 @@ export function OverviewShell({ snapshot, places, now, lost, section, onSection,
   return (
     <>
       {page()}
-      {jump && <Jump label="Jump to a project or Idea" placeholder="Project or Idea" groups={jumpGroups()} idle={jumpGroups().slice(0, 1)} onClose={() => setJump(false)} />}
+      {jump && <Jump label="Jump to a project or agent" placeholder="Project or agent" groups={jumpGroups()} idle={jumpGroups().slice(0, 1)} onClose={() => setJump(false)} />}
     </>
   );
 }

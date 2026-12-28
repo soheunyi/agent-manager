@@ -71,11 +71,11 @@ describe("what changed", () => {
   const findings = latestFindings(w.ideas.filter((i) => i.workstreamId === "ws-birds"), null);
 
   it("says where findings came in, without repeating them", () => {
-    expect(newFindingsLine(findings, NOW - 20 * HOUR)).toBe("New findings in 3 Ideas");
-    expect(newFindingsLine(findings.slice(0, 1), NOW - 20 * HOUR)).toBe(`New findings in ${findings[0]!.idea!.name}`);
+    expect(newFindingsLine(findings, NOW - 20 * HOUR)).toBe("New findings from 3 agents");
+    expect(newFindingsLine(findings.slice(0, 1), NOW - 20 * HOUR)).toBe(`New findings from ${findings[0]!.idea!.name}`);
     const root = { id: "root", idea: null, text: "root", at: NOW };
-    expect(newFindingsLine([root, ...findings], NOW - 20 * HOUR)).toBe("New findings in Main and 3 Ideas");
-    expect(newFindingsLine([root], NOW - 20 * HOUR)).toBe("New findings in Main");
+    expect(newFindingsLine([root, ...findings], NOW - 20 * HOUR)).toBe("New findings from Main and 3 agents");
+    expect(newFindingsLine([root], NOW - 20 * HOUR)).toBe("New findings from Main");
     expect(newFindingsLine(findings, NOW)).toBeNull();
     expect(newFindingsLine(findings, null)).toBeNull();
   });

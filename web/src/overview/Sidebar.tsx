@@ -54,7 +54,7 @@ function StreamList({ streams, onStream, onCreate, onJump }: {
     <div className="ov-side-foot">
       <div className="ov-side-title">
         <h2>Other projects</h2>
-        <IconButton icon="search" label="Jump to a project or Idea" onClick={onJump} />
+        <IconButton icon="search" label="Jump to a project or agent" onClick={onJump} />
         {onCreate && <IconButton icon="plus" label="New project" onClick={() => setCreating(true)} />}
       </div>
       {creating && onCreate && <NameForm label="Project name" action="Create" onSave={onCreate} onClose={() => setCreating(false)} />}
@@ -145,10 +145,10 @@ export function Sidebar({ width, phone, ideas, ideaMark, ideaNote, selectedIdeaI
       </nav>
       <div className="ov-side-ideas">
         <div className="ov-side-title">
-          <h2>Ideas</h2>
-          {onAddIdea && <IconButton icon="plus" label="New Idea" onClick={() => setAdding(true)} />}
+          <h2>Agents</h2>
+          {onAddIdea && <IconButton icon="plus" label="New agent" onClick={() => setAdding(true)} />}
         </div>
-        {adding && onAddIdea && <NameForm label={addLabel ?? "Idea name"} action="Add" onSave={onAddIdea} onClose={() => setAdding(false)} />}
+        {adding && onAddIdea && <NameForm label={addLabel ?? "Agent name"} action="Add" onSave={onAddIdea} onClose={() => setAdding(false)} />}
         {rows.map(({ idea, depth }) => (
           <button key={idea.id} type="button" className={`ov-row ${depth > 0 ? "is-sub" : ""}`} style={depth > 1 ? { paddingLeft: 12 + 14 * depth } : undefined}
             aria-current={idea.id === selectedIdeaId ? "true" : undefined} onClick={() => onSelectIdea(idea.id)}>
@@ -157,7 +157,7 @@ export function Sidebar({ width, phone, ideas, ideaMark, ideaNote, selectedIdeaI
             <GlyphMark glyph={ideaMark(idea)} />
           </button>
         ))}
-        {ideas && rows.length === 0 && !adding && <p className="ov-quiet">No open Ideas.</p>}
+        {ideas && rows.length === 0 && !adding && <p className="ov-quiet">No open agents.</p>}
       </div>
       {phone && <StreamList streams={phone.tabs.rows.filter((r) => r.id !== phone.tabs.currentId)} onStream={phone.tabs.onStream} onCreate={phone.tabs.onCreate} onJump={phone.tabs.onJump} />}
     </aside>

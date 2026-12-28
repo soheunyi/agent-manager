@@ -150,7 +150,7 @@ export function HubPage({ stream, snapshot, onIdeas, ...page }: PageProps & {
     { label: "Edit Main and its findings", disabled: !map, onSelect: () => go(stream.id, "details") },
   ]];
   const mapPane = view !== "list" && map && (
-    <section className={`ov-map-pane is-${view}`} style={view === "split" ? { width: column?.width } : undefined} aria-label="Idea map">
+    <section className={`ov-map-pane is-${view}`} style={view === "split" ? { width: column?.width } : undefined} aria-label="Agents map">
       <IdeaMap
         ws={map.ws}
         now={now}
@@ -189,7 +189,7 @@ export function HubPage({ stream, snapshot, onIdeas, ...page }: PageProps & {
       selectedIdeaId={idea?.id ?? null}
       pages={[
         { label: "Main", current: place === null && (view !== "map" || frame.split), onSelect: () => go(null) },
-        ...(frame.narrow ? [{ label: "Idea map", current: view === "map", onSelect: () => {
+        ...(frame.narrow ? [{ label: "Agents map", current: view === "map", onSelect: () => {
           setView("map");
           frame.closeDrawer();
         } }] : []),
@@ -210,7 +210,7 @@ export function HubPage({ stream, snapshot, onIdeas, ...page }: PageProps & {
       <h1>{idea.name}</h1>
       {idea.description && <p>{idea.description}</p>}
       <div>
-        <div className="ov-tabs" role="tablist" aria-label="Parts of this Idea">
+        <div className="ov-tabs" role="tablist" aria-label="Parts of this agent">
           {(["findings", "details"] as const).map((t) => (
             <button key={t} type="button" role="tab" aria-selected={tab === t} onClick={() => go(idea.id, t)}>{t === "findings" ? "Findings" : "Details"}</button>
           ))}
@@ -239,7 +239,7 @@ export function HubPage({ stream, snapshot, onIdeas, ...page }: PageProps & {
         <ToolGroup>
           <MenuButton icon="more" label="More" groups={[
             [
-              { label: "Messages between Ideas", onSelect: () => setMessages(true) },
+              { label: "Messages between agents", onSelect: () => setMessages(true) },
               { label: "Read the hub again", onSelect: () => void load() },
             ],
             [{ label: "Previous layout", onSelect: page.onPrevious }],
@@ -297,7 +297,7 @@ export function HubPage({ stream, snapshot, onIdeas, ...page }: PageProps & {
       {column && (view !== "map" || map) && <Divider key={view} view={view} column={column} onWidth={setWidth} />}
       {talk}
       {(reviewed || messages) && (
-        <Sheet title="Messages between Ideas" onClose={() => {
+        <Sheet title="Messages between agents" onClose={() => {
           setHeldId(null);
           setMessages(false);
         }}>

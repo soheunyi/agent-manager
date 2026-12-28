@@ -56,7 +56,7 @@ export const APPS: { id: App; label: string }[] = [
 /** What a new chat needs to know. The app names a chat after its first message, so that starts with the Idea. */
 export function startNote(idea: IdeaView, parent: IdeaView | null, ws: WorkstreamView, findings: readonly string[]): string {
   return [
-    `${idea.name}\n\nThis chat is for one Idea in my project "${ws.name}"${parent ? `, under "${parent.name}"` : ""}.`,
+    `${idea.name}\n\nThis chat is for one persistent agent in my project "${ws.name}"${parent ? `, under "${parent.name}"` : ""}.`,
     idea.description.trim() && `What it should find out:\n${idea.description.trim()}`,
     findings.length > 0 && `What is known so far:\n${findings.slice(0, 5).map((f) => `- ${f.trim().replace(/\s*\n\s*/g, " ")}`).join("\n")}`,
     "Tell me in a few sentences how you understand it and what you would do first. Do not start any long work yet.",
