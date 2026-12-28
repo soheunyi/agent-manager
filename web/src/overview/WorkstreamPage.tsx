@@ -144,7 +144,9 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, mention
     // Only where nobody is at work: an Idea that holds others together, or has workers, says enough without it.
     const hub = i.hubChat && hubChatShort(i.hubChat);
     const alone = !hub && !glyph && !i.pending && i.status !== "dropped" && !ideas.some((x) => x.parentId === i.id) && !chatOf(i.id, ws, agents);
-    return [i.id, { glyph, line: ideaLine(i, agents, ws.mainId, now) ?? hub ?? (alone ? "No chat" : null), short: hub ?? (alone ? "No chat" : null) }];
+    // The state of a chat on the hub goes before the time of a worker here. An Idea with findings has been started, also without a chat.
+    const line = (i.pending === "new" ? null : hub) ?? ideaLine(i, agents, ws.mainId, now, places) ?? (alone || i.latestFinding ? "No chat" : null);
+    return [i.id, { glyph, line, short: hub ?? (alone ? "No chat" : null) }];
   }));
   if (main) cards.set(ws.id, { glyph: agentGlyph(main, world), line: null });
   const found = latestFindings(ideas, snapshot.rootFindings?.[ws.id] ?? null);
