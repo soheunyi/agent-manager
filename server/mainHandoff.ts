@@ -116,7 +116,7 @@ export function buildMainHandoff(input: MainHandoffInput): MainHandoffResult {
   }
 
   sections.push(
-    "## Next Step\nYou are taking over as the **Main** thread for this Project. Use the `project-atlas` skill (earlier name: `agent-manager`; `whoami`) to verify your Project and " +
+    "## Next Step\nYou are taking over as the **Main** thread for this Project. Use the `project-atlas` skill (`whoami`) to verify your Project and " +
       "eligible Ideas" + ", then continue from the state above.",
   );
 

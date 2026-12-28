@@ -1,6 +1,6 @@
 # Project Atlas: idea thread guide
 
-Read this if you are a Project member or Main (Main also reads `main.md`). Run section 1 of `SKILL.md` (in this folder) first.
+Read this if you are a Project member or Main (Main also reads `main.md`). Run section 1 of the `project-atlas` skill first. `SKILL.md` in these guides is the file of that skill.
 
 ## Your role
 

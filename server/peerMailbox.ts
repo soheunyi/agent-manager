@@ -1477,7 +1477,7 @@ export function formatInboxPickup(
 
   if (!hasAnyPeer) {
     const text =
-      `[Agent Manager] ${messages.length} message${messages.length === 1 ? "" : "s"} (reply: agent-manager skill, send to the ref)\n` +
+      `[Agent Manager] ${messages.length} message${messages.length === 1 ? "" : "s"} (reply: project-atlas skill, send to the ref)\n` +
       messages
         .map((m,i) => `- from ${m.from}${m.fromRef ? ` (ref ${m.fromRef})` : ""}, ${new Date(m.sentAt).toLocaleString()}: ${reviewPickupText(rows,i)}`)
         .join("\n");
@@ -1488,7 +1488,7 @@ export function formatInboxPickup(
     ? `[Agent Manager] ${messages.length} peer FYI message${messages.length === 1 ? "" : "s"} (no reply requested)`
     : hasAnyNoReply
       ? `[Agent Manager] ${messages.length} message${messages.length === 1 ? "" : "s"} (reply only to items with a ref; do not reply to Peer FYI items)`
-      : `[Agent Manager] ${messages.length} message${messages.length === 1 ? "" : "s"} (reply: agent-manager skill, send to the ref)`;
+      : `[Agent Manager] ${messages.length} message${messages.length === 1 ? "" : "s"} (reply: project-atlas skill, send to the ref)`;
 
   const lines = messages.map((m) => {
     const when = new Date(m.sentAt).toLocaleString();

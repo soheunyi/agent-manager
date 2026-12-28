@@ -19,9 +19,12 @@ type Queued = { id: string; input: { type: string; text?: string; text_elements?
 export function isUneditedNotice(item: Queued, messageId: number): boolean {
   const [part] = item.input;
   if (item.input.length !== 1 || part?.type !== "text" || part.text_elements?.length) return false;
-  const base = `[Agent Manager] Inbox message #${messageId} is waiting. See the agent-manager skill.`;
-  if (!part.text?.startsWith(base)) return false;
-  const rest = part.text.slice(base.length);
+  // A notice queued before the skill got its new name can still wait.
+  const base = ["project-atlas", "agent-manager"]
+    .map((skill) => `[Agent Manager] Inbox message #${messageId} is waiting. See the ${skill} skill.`)
+    .find((line) => part.text?.startsWith(line));
+  if (!base) return false;
+  const rest = part.text!.slice(base.length);
   return rest === "" || /^ View: https?:\/\/[^/\s?#]+\/\?message=(\d+)$/.exec(rest)?.[1] === String(messageId);
 }
 

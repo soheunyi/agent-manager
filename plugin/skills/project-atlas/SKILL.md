@@ -1,13 +1,13 @@
 ---
 name: project-atlas
-description: Track tasks and messages in Project Atlas (formerly Agent Manager), find your Idea, request workers, or manage a Project (workstream). Use on startup, task switches, inbox notices and worker coordination in Codex, Claude or Antigravity, also when a message names the agent-manager skill. Excludes Claude Task subagents.
+description: Track tasks and messages in Project Atlas (formerly Agent Manager), find your Idea, request workers, or manage a Project (workstream). Use on startup, task switches, inbox notices and worker coordination in Codex, Claude or Antigravity, also when a message names the agent-manager skill, its earlier name. Excludes Claude Task subagents.
 ---
 
 # Project Atlas
 
 Project Atlas is the new name of Agent Manager. The page calls a `workstream` a Project. Use the new words with the user. Keep the old ones exactly as they are in commands, paths, headers, API fields and `[Agent Manager]` messages. In these guides, a Project is that group of Ideas. A lowercase project is a code or research folder, and Project History is the record of decisions in that folder.
 
-The `project-atlas` and `agent-manager` skills have the same content, so read only one. The role guides and tools for both stay in the `agent-manager` skill folder: `~/.agents/skills/agent-manager` in Codex, `~/.claude/skills/agent-manager` in Claude and `~/.gemini/config/plugins/agent-manager/skills/agent-manager` in Antigravity. The server accepts worker and map requests only from those paths.
+This skill replaces the `agent-manager` skill. Older messages can still name that one. The `agent-manager` folder stays, without a skill of its own, because it holds the role guides and tools: `~/.agents/skills/agent-manager` in Codex, `~/.claude/skills/agent-manager` in Claude and `~/.gemini/config/plugins/agent-manager/skills/agent-manager` in Antigravity. The server accepts worker and map requests only from those paths.
 
 Use only commands in this skill and the guide for your role (§5). Keep the token out of output and files. Report command errors to the user and retry at most once, subject to the delivery rules below. Subagents report to their parent and must not use this skill.
 
@@ -36,7 +36,7 @@ echo "me: ${ME:-unknown}"
 - Empty `ME` means skip §§3–4 and the `whoami` and `inbox` calls. Tell the user Project Atlas cannot identify you and they can set the task on the page.
 - Use `localhost`. Antigravity app and CLI must add `--noproxy localhost` to Project Atlas curl calls. If another app blocks localhost or Herdr, request approval to retry only the blocked command outside the sandbox. For that approved retry you may also use `--noproxy localhost`. Never bypass other hosts or change proxy variables. If curl still fails, tell the user and leave the server alone.
 
-For PRs in this app's repository (`soheunyi/project-atlas`, earlier `soheunyi/agent-manager`), record the opener and assignment with `python3 <the agent-manager skill folder>/pr_review.py open [--idea ID] KIND -- <gh pr create flags>`. KIND is your provider (`claude`, `codex`, `agy`). See `AGENT_README.md` for recovery.
+For PRs in this app's repository (`soheunyi/project-atlas`, earlier `soheunyi/agent-manager`), record the opener and assignment with `python3 <the agent-manager folder>/pr_review.py open [--idea ID] KIND -- <gh pr create flags>`. KIND is your provider (`claude`, `codex`, `agy`). See `AGENT_README.md` for recovery.
 
 ## 2. See the agents of your Project (read only)
 
@@ -72,7 +72,7 @@ Only the current Main of the Project named `Agent Manager` can pause or resume P
 
 Use the latest `[Agent Manager] Context:` header for workstream, place, idea and enrollment. After `binding=cleared`, discard the old context. With no valid header, use `whoami` in `idea.md` when you need your role.
 
-Read the indicated files in the `agent-manager` skill folder. In Codex use `cat ~/.agents/skills/agent-manager/<file>`.
+Read the indicated files in the `agent-manager` folder. In Codex use `cat ~/.agents/skills/agent-manager/<file>`.
 
 | Signal | Role and limits | Guide |
 |---|---|---|

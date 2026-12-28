@@ -30,7 +30,7 @@ export function isValidOfferId(value) {
 }
 
 export function wakeMessageText(conversationId, messageId) {
-  return `[Agent Manager] Inbox message #${messageId} is waiting; read it once with node ~/.gemini/config/plugins/agent-manager/hooks/inbox-hook.mjs --read ${conversationId} or the agent-manager skill.`;
+  return `[Agent Manager] Inbox message #${messageId} is waiting; read it once with node ~/.gemini/config/plugins/agent-manager/hooks/inbox-hook.mjs --read ${conversationId} or the project-atlas skill.`;
 }
 
 function readToken(home) {
