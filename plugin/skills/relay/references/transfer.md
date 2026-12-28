@@ -1,10 +1,10 @@
 # Transfer procedure
 
-Resolve the Agent Manager installation separately from the project being moved. In the full repository, see `docs/hub-plan.md` sections 5.2–5.4 for background. A copied plugin contains the instructions here. It requires a separate Agent Manager checkout for the commands. Use an installed release with the same helpers on the hub. Commands below run from the respective Agent Manager root. Use an owner-only scratch directory outside the project and set `umask 077`. Keep private reports out of Git.
+Resolve the Project Atlas installation separately from the project being moved. In the full repository, see `docs/hub-plan.md` sections 5.2–5.4 for background. A copied plugin contains the instructions here. It requires a separate Project Atlas checkout for the commands. Use an installed release with the same helpers on the hub. Commands below run from the respective Project Atlas root. Use an owner-only scratch directory outside the project and set `umask 077`. Keep private reports out of Git.
 
 ## Preview the sending checkout
 
-From the Agent Manager installation on the sender, use the exact Git checkout root of the task. Run this for a travel preview and before a transfer in either direction. It creates a temporary index outside the checkout and removes it after inspection.
+From the Project Atlas installation on the sender, use the exact Git checkout root of the task. Run this for a travel preview and before a transfer in either direction. It creates a temporary index outside the checkout and removes it after inspection.
 
 ```sh
 node scripts/hub-relay-snapshot.ts --preview "$source_checkout"
@@ -26,13 +26,13 @@ node scripts/check-relay-chat.ts "$idea_id" "$source" "$destination"
 
 Read the current owner, generation, active chat and any pending transfer. Match the worktree and source chat to the task. An empty list means the hub has no registration for this idea. Resolve any existing transfer before starting another one. A preview checks the destination's enrollment and latest report. It cannot establish which chat will receive the work.
 
-If the task depends on Agent Manager peer messages, append `--peer-workstream "$workstream_id"` to both checks. Take the workstream UUID from the sending task. Use the same registry as the hub service. Require `peerRequested: true` in the JSON and exit 0. Peer sends fail if the hub registry lacks the idea, even when a chat is bound. Stop on a missing or unapproved idea, a missing or mismatched workstream, or unavailable peer storage. Do not create a replacement idea or transfer the registry during a preview.
+If the task depends on Project Atlas peer messages, append `--peer-workstream "$workstream_id"` to both checks. Take the workstream UUID from the sending task. Use the same registry as the hub service. Require `peerRequested: true` in the JSON and exit 0. Peer sends fail if the hub registry lacks the idea, even when a chat is bound. Stop on a missing or unapproved idea, a missing or mismatched workstream, or unavailable peer storage. Do not create a replacement idea or transfer the registry during a preview.
 
 For peer mail, verify the sender still has an authorized relationship to the idea, the hub is running peer relay, the receiving reporter uses `--desktop --peer-mail`, and the matching inbox hook is installed. The database check cannot establish any of these runtime conditions. A buffered receipt alone does not prove the chat picked up a message.
 
-For conversation from a phone, use native Codex on the receiving Mac. The separate Agent Manager phone grant controls a machine through the web page. It cannot verify the native chat. During preview identify the requested channel and report any unverified phone path without messaging a chat or changing grants.
+For conversation from a phone, use native Codex on the receiving Mac. The separate Project Atlas phone grant controls a machine through the web page. It cannot verify the native chat. During preview identify the requested channel and report any unverified phone path without messaging a chat or changing grants.
 
-If the user needs Agent Manager web controls on the receiving machine, append `--phone "$phone_id"` to both checks with the credential UUID from the hub. Never pass a token. Use the same registry as the hub service. A device grant and an active credential still need a separate phone test.
+If the user needs Project Atlas web controls on the receiving machine, append `--phone "$phone_id"` to both checks with the credential UUID from the hub. Never pass a token. Use the same registry as the hub service. A device grant and an active credential still need a separate phone test.
 
 Exit 1 lists blockers. Exit 2 means the arguments or records could not be verified. On an older release without this command, verify the same facts read-only from the existing hub records. Resolve any missing evidence before moving the conversation. Do not enroll a device, grant access or switch to a code-only transfer without authority. An explicitly code-only move uses the ownership and snapshot checks without a chat.
 
@@ -215,7 +215,7 @@ the original `checkpointSha256`. The hub supplies a fresh `challenge`.
 Send it and the verified report location to the exact receiving conversation
 over the authorized native channel. Ask that chat to name its machine, current
 revision and first concrete next action, and to run the command below **before
-editing**. Use the absolute path to trusted Agent Manager code outside the
+editing**. Use the absolute path to trusted Project Atlas code outside the
 received repository. This command runs from the root of the received checkout.
 
 ```sh
@@ -248,7 +248,7 @@ and the current ownership record. Never infer acknowledgment from a poll.
 
 ## Verify the destination before departure
 
-After checking progress, verify any requested phone path. For native Codex, give the user the exact destination host and thread link. Have them send a fresh, nonsecret phrase from the phone asking for an echo only. Verify the new turn and echo in that same thread on that host and have the user confirm seeing the answer. Avoid interrupting a busy turn. For Agent Manager web access, verify the requested control page and machine with the user. Repeat the same `--phone` checks for that route. Never substitute one channel for another or grant new access.
+After checking progress, verify any requested phone path. For native Codex, give the user the exact destination host and thread link. Have them send a fresh, nonsecret phrase from the phone asking for an echo only. Verify the new turn and echo in that same thread on that host and have the user confirm seeing the answer. Avoid interrupting a busy turn. For Project Atlas web access, verify the requested control page and machine with the user. Repeat the same `--phone` checks for that route. Never substitute one channel for another or grant new access.
 
 A CLI app server and the native app can disagree about whether a thread is loaded. A saved transcript, a matching title or directory, and a single server reporting an unloaded thread cannot establish a free writer. If ownership is uncertain, keep the sender paused and reconcile the exact session. Do not resume a second copy to test it.
 
