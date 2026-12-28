@@ -145,7 +145,10 @@ A share gives the laptop the titles, times, app names and session IDs of
 the chats that machine reports. It also says whether a chat is a Main, a
 worker or the chat of another Idea. It gives no conversation text. The hub
 reads titles from its own apps at the time of the request, and stores none.
-A third machine's chats show without a title. The laptop stores the title
+They go only with the reports of the hub itself: the machine enrolled as
+`hub`, or the one pinned with `AM_HUB_LOCAL_ENROLLMENT`. The chats of any
+other machine show without a title, and without the note that a chat is a
+Main or a worker. The laptop stores the title
 of a connected chat.
 
 The laptop stores the hub name, machine, enrollment, app and session ID.

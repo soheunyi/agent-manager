@@ -1,5 +1,6 @@
 // The chat of an Idea when it runs on another machine: how the connection stands, and what this page can do with it.
 
+import { useState } from "react";
 import type { HubChatLinkView } from "../../../shared/hubChats.ts";
 import { PushButton } from "./controls.tsx";
 import { appOf, hubChatStatus, machineLabel } from "./hubChat.ts";
@@ -8,8 +9,9 @@ export function HubChatPlace({ link, hasMain, onChoose, onDisconnect }: {
   link: HubChatLinkView;
   hasMain: boolean;
   onChoose: () => void;
-  onDisconnect: () => void;
+  onDisconnect: () => Promise<void>;
 }) {
+  const [busy, setBusy] = useState(false);
   const again = link.state === "reenrolled";
   const where = machineLabel(link.machine);
   return (
@@ -20,7 +22,10 @@ export function HubChatPlace({ link, hasMain, onChoose, onDisconnect }: {
         <p role="status">{hubChatStatus(link)}</p>
         <div className="ov-connect-acts">
           <PushButton primary={again} onClick={onChoose}>{again ? "Choose again" : "Use another chat"}</PushButton>
-          <PushButton onClick={onDisconnect}>Disconnect</PushButton>
+          <PushButton disabled={busy} onClick={() => {
+            setBusy(true);
+            void onDisconnect().finally(() => setBusy(false));
+          }}>Disconnect</PushButton>
         </div>
       </section>
       <section>

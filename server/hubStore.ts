@@ -171,7 +171,8 @@ export class HubStore {
   // with it, and changes only which quiet chats the next reports include.
   chats(token: string, machine: string, linked: unknown, now = Date.now(), home = process.env.AM_HUB_LOCAL_ENROLLMENT) {
     if (!machine || this.device(token) !== machine) throw new Error("Invalid device");
-    this.wanted.set(machine, checkLinked(linked), now);
+    // A question without the list, as from the command line, keeps what the viewer's server asked for.
+    if (linked !== undefined) this.wanted.set(machine, checkLinked(linked), now);
     return sharedChats(this.db, machine, this.localChats?.() ?? new Map(), now, home);
   }
 

@@ -16,7 +16,8 @@ const MAX_LINKED = 256;
 
 /** What the hub knows about a chat on its own disk. */
 export interface LocalChat {
-  title: string;
+  /** Null when only the mounted registry knows the chat. */
+  title: string | null;
   lastActivityAt: number | null;
   role: HubChat["role"];
   idea: string | null;
@@ -44,7 +45,7 @@ export function unshareChats(db: DatabaseSync, machine: string, viewer: string) 
 export class WantedChats {
   private readonly byViewer = new Map<string, { at: number; panes: Map<string, Set<string>> }>();
 
-  set(viewer: string, linked: HubChatsRequest["linked"], now: number) {
+  set(viewer: string, linked: NonNullable<HubChatsRequest["linked"]>, now: number) {
     const panes = new Map<string, Set<string>>();
     for (const { machine, pane } of linked) panes.set(machine, (panes.get(machine) ?? new Set()).add(pane));
     this.byViewer.set(viewer, { at: now, panes });
@@ -64,28 +65,29 @@ export class WantedChats {
   }
 }
 
-export function checkLinked(linked: unknown): HubChatsRequest["linked"] {
+export function checkLinked(linked: unknown): NonNullable<HubChatsRequest["linked"]> {
   if (!Array.isArray(linked) || linked.length > MAX_LINKED || linked.some((l) => typeof l?.machine !== "string" || !machineName.test(l.machine) ||
       typeof l.pane !== "string" || !/^[a-z]+-app:[a-zA-Z0-9_-]{1,120}$/.test(l.pane))) throw new Error("Invalid connected chats");
-  return linked as HubChatsRequest["linked"];
+  return linked as NonNullable<HubChatsRequest["linked"]>;
 }
 
-/** `home` is the enrollment of the hub's own reporter, when the operator pinned it. */
+/**
+ * `home` is the enrollment of the hub's own reporter, when the operator pinned it. Without it, only the machine that is
+ * enrolled as "hub" is the hub itself. What the hub knows from its own disk goes with no other machine.
+ */
 export function sharedChats(db: DatabaseSync, viewer: string, local: ReadonlyMap<string, LocalChat>, now: number, home?: string): HubChatsReply {
   if (!hasShares(db)) return { viewer, machines: [] };
   const rows = db.prepare(`SELECT d.machine,d.digest,d.received,d.agents FROM chat_viewers v JOIN devices d USING(machine)
     WHERE v.viewer=? ORDER BY d.machine`).all(viewer) as { machine: string; digest: string; received: number | null; agents: string }[];
   const reports = rows.map((row) => ({ ...row, enrollment: enrollmentKey(row.digest),
     agents: (JSON.parse(row.agents) as unknown[]).map((a) => parseAgent(a as Parameters<typeof parseAgent>[0])) }));
-  const seen = new Map<string, number>();
-  for (const { agents } of reports) for (const a of agents) seen.set(a.pane, (seen.get(a.pane) ?? 0) + 1);
   const handed = db.prepare("SELECT idea,pane FROM relay.active_relay_chats WHERE machine=?");
   const machines = reports.map(({ machine, enrollment, received, agents }): HubMachine => {
+    const itself = home === undefined ? machine === "hub" : home === enrollment;
     const ideas = new Map(handed.all(machine).map((r) => [String(r.pane), String(r.idea)]));
     const chats = agents.flatMap(({ provider, session, pane, status }): HubChat[] => {
       if (!isHubChatProvider(provider) || pane !== `${provider}:${session}`) return [];
-      // The same ID on two machines cannot be matched to the hub's own disk.
-      const own = seen.get(pane) === 1 && (home === undefined || home === enrollment) ? local.get(pane) : undefined;
+      const own = itself ? local.get(pane) : undefined;
       return [{ provider, session, status, title: own?.title ?? null, lastActivityAt: own?.lastActivityAt ?? null,
         role: own?.role ?? null, idea: ideas.get(pane) ?? own?.idea ?? null }];
     });
@@ -112,10 +114,12 @@ export function localChats(agents: readonly AgentView[], places: PlaceIndex, gra
     FROM main.agents a LEFT JOIN main.agent_ideas l ON l.agent_id=a.id
     WHERE a.machine='hub' AND a.ended_at IS NULL AND a.external_id IS NOT NULL`).all();
   for (const row of rows) {
-    const chat = chats.get(String(row.pane));
-    if (!chat) continue;
+    if (!row.main && typeof row.idea !== "string") continue;
+    // A quiet chat can be missing from the snapshot and still be reported. Its role must not get lost.
+    const chat = chats.get(String(row.pane)) ?? { title: null, lastActivityAt: null, role: null, idea: null };
     if (row.main) chat.role = "main";
     if (typeof row.idea === "string") chat.idea = row.idea;
+    chats.set(String(row.pane), chat);
   }
   return chats;
 }

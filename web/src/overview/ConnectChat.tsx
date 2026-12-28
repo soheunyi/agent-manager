@@ -1,6 +1,6 @@
 // How an Idea gets its chat: one that exists, a new one, or none, and then Main looks after it.
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { HubChatChoices, HubChatRef } from "../../../shared/hubChats.ts";
 import type { AgentView, IdeaView, WorkstreamView } from "../../../shared/types.ts";
 import { loadHubChats } from "../api.ts";
@@ -26,7 +26,8 @@ export function ConnectChat({ idea, ideas, ws, world, current, findings, onConne
   current: AgentView | null;
   findings: readonly string[];
   onConnect: (option: ChatOption) => Promise<unknown>;
-  onConnectHub: (chat: HubChatRef, title: string) => Promise<unknown>;
+  /** False when the server refused. */
+  onConnectHub: (chat: HubChatRef, title: string) => Promise<boolean>;
   /** Set when the Idea has a chat to go back to. */
   onCancel: (() => void) | null;
 }) {
@@ -39,11 +40,20 @@ export function ConnectChat({ idea, ideas, ws, world, current, findings, onConne
   const [place, setAt] = useState<string | null>(idea.hubChat?.machine ?? null);
   /** The machine whose chats show. Null is this computer. */
   const at = hub !== "loading" && hub.state === "off" ? null : place;
+  const looks = useRef(0);
   const look = useCallback(() => {
+    const turn = ++looks.current;
+    // Only the last question counts, and none after the list is closed.
+    const show = (found: HubChatChoices) => {
+      if (looks.current === turn) setHub(found);
+    };
     setHub("loading");
-    loadHubChats().then(setHub, (err: unknown) => setHub({ state: "unreachable", reason: err instanceof Error ? err.message : String(err), machines: [] }));
+    loadHubChats().then(show, (err: unknown) => show({ state: "unreachable", reason: err instanceof Error ? err.message : String(err), machines: [] }));
   }, []);
-  useEffect(look, [look]);
+  useEffect(() => {
+    look();
+    return () => void looks.current++;
+  }, [look]);
   const waiting = started.get(idea.id);
   const label = APPS.find((a) => a.id === (waiting?.app ?? app))!.label;
   const options = chatOptions(idea.id, current?.id ?? null, ws, world);
@@ -88,7 +98,7 @@ export function ConnectChat({ idea, ideas, ws, world, current, findings, onConne
           ? `“${current.title}” then leaves this workstream. It is not deleted, and the findings stay here.`
           : kept ? `“${kept}” is then no longer connected. It is not deleted, and the findings stay here.`
           : at === null ? "An Idea has one chat. It keeps the context, and you talk to it here." : "An Idea has one chat. It keeps the context."}</p>
-        {hub !== "loading" && hub.state !== "off" && (
+        {(hub === "loading" ? place !== null || idea.hubChat : hub.state !== "off") && (
           <div className="ov-connect-where">
             <ToolGroup>
               {[null, ...places].map((m) => (
@@ -124,7 +134,12 @@ export function ConnectChat({ idea, ideas, ws, world, current, findings, onConne
               </div>
             )}
             {machine && !machine.offline && remoteFound.length === 0 && (
-              <p>{remote.length > 0 ? `No chat matches “${query.trim()}”.` : "It reports no Codex, Claude or Antigravity chat from the last day. Use the chat there once, then look again."}</p>
+              remote.length > 0 ? <p>No chat matches “{query.trim()}”.</p> : (
+                <div className="ov-connect-row" role="status">
+                  <div><p>It reports no Codex, Claude or Antigravity chat from the last day. Use the chat there once, then look again.</p></div>
+                  <PushButton onClick={look}>Try again</PushButton>
+                </div>
+              )
             )}
             <ul>
               {machine && (all ? remoteFound : remoteFound.slice(0, FIRST)).map((o) => (
@@ -134,9 +149,9 @@ export function ConnectChat({ idea, ideas, ws, world, current, findings, onConne
                     <PushButton disabled={busy} aria-label={`Connect: ${o.title}`} onClick={() => {
                       setBusy(true);
                       const { provider, session } = o.chat;
-                      void onConnectHub({ machine: machine.machine, enrollment: machine.enrollment, provider, session }, o.title).finally(() => {
+                      void onConnectHub({ machine: machine.machine, enrollment: machine.enrollment, provider, session }, o.title).then((done) => {
                         setBusy(false);
-                        look();
+                        if (!done) look();
                       });
                     }}>Connect</PushButton>
                   )}

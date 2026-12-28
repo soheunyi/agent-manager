@@ -15,7 +15,8 @@ try {
     readDeviceToken(link.tokenFile);
     const file = hubLinkFile();
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-    writeFileSync(`${file}.new`, `${JSON.stringify(link)}\n`, { mode: 0o600 });
+    rmSync(`${file}.new`, { force: true });
+    writeFileSync(`${file}.new`, `${JSON.stringify(link)}\n`, { mode: 0o600, flag: "wx" });
     renameSync(`${file}.new`, file);
     console.log(`Chats of ${link.host} can be chosen on this computer's Agent Map.`);
   } else if (op === "off") {
@@ -25,7 +26,7 @@ try {
     const link = readHubLink();
     if (!link) console.log("Not set up.");
     else {
-      const { machines } = await new HubChatReader().read([]);
+      const { machines } = await new HubChatReader().read();
       console.log(`${link.host}, as ${link.machine}`);
       if (!machines.length) console.log("The hub shares no machine with this computer yet.");
       for (const m of machines) console.log(`  ${m.machine}: ${m.offline ? "not reporting" : `${m.chats.length} chats`}`);

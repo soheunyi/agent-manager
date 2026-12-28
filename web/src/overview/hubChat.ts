@@ -43,11 +43,11 @@ export interface HubChatOption {
 export function hubChatOptions(machine: HubMachine, ideaId: string, ideas: readonly IdeaView[], now: number): HubChatOption[] {
   return machine.chats
     .map((chat): HubChatOption => {
-      const holder = ideas.find((i) => i.hubChat?.machine === machine.machine && i.hubChat.provider === chat.provider && i.hubChat.session === chat.session);
+      const holder = ideas.find((i) => i.hubChat && i.hubChat.state !== "off" && i.hubChat.machine === machine.machine && i.hubChat.provider === chat.provider && i.hubChat.session === chat.session);
       // The same chat of a machine that was registered again can be chosen again on its own Idea.
       const here = holder?.id === ideaId;
-      const taken = here ? (holder.hubChat!.enrollment === machine.enrollment ? "Connected here" : null)
-        : holder ? `Connected to ${holder.name}` : hubChatRefusal(chat, ideaId);
+      const taken = holder && !here ? `Connected to ${holder.name}`
+        : here && holder.hubChat!.enrollment === machine.enrollment ? "Connected here" : hubChatRefusal(chat, ideaId);
       const when = chat.lastActivityAt ? since(now - chat.lastActivityAt) : null;
       const note = [[appOf(chat.provider), when].filter(Boolean).join(", "), chat.title ? null : `ID ends in ${chat.session.slice(-6)}`, taken].filter(Boolean).join(". ");
       return { chat, title: chat.title ?? "Untitled chat", note, free: !taken };

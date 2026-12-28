@@ -61,18 +61,19 @@ const timeOf = (v: unknown): number | null => (Number.isSafeInteger(v) && (v as 
 
 export function parseHubChats(raw: unknown, viewer: string): HubMachine[] {
   const bad = () => new RegistryError(502, "the hub sent a list that this version cannot read");
+  const text = (v: unknown, form: RegExp) => typeof v === "string" && form.test(v);
   const { viewer: named, machines } = (raw ?? {}) as Partial<HubChatsReply>;
   if (named !== viewer || !Array.isArray(machines) || machines.length > 64) throw bad();
   const names = new Set<string>();
   return machines.map((m) => {
-    if (!machineName.test(String(m?.machine)) || m.machine === viewer || names.has(m.machine) || !/^[a-f0-9]{64}$/.test(String(m.enrollment)) ||
+    if (!text(m?.machine, machineName) || m.machine === viewer || names.has(m.machine) || !text(m.enrollment, /^[a-f0-9]{64}$/) ||
         typeof m.offline !== "boolean" || !Array.isArray(m.chats) || m.chats.length > 256) throw bad();
     names.add(m.machine);
     const panes = new Set<string>();
     const chats = m.chats.map((c): HubChat => {
       const pane = `${c?.provider}:${c?.session}`;
-      if (!isHubChatProvider(c?.provider) || !/^[a-zA-Z0-9_-]{1,120}$/.test(String(c.session)) || panes.has(pane) ||
-          ![null, "main", "worker"].includes(c.role) || (c.idea !== null && !uniqueId.test(String(c.idea)))) throw bad();
+      if (!isHubChatProvider(c?.provider) || !text(c.session, /^[a-zA-Z0-9_-]{1,120}$/) || panes.has(pane) ||
+          ![null, "main", "worker"].includes(c.role) || (c.idea !== null && !text(c.idea, uniqueId))) throw bad();
       panes.add(pane);
       return { provider: c.provider, session: c.session, status: String(c.status).slice(0, 20), title: titleOf(c.title), lastActivityAt: timeOf(c.lastActivityAt), role: c.role, idea: c.idea };
     });
@@ -94,6 +95,9 @@ export class HubChatReader {
   private answer: Answer | null = null;
   private triedAt = -Infinity;
   private busy = false;
+  /** Questions are numbered, so that a slow early answer never replaces a later one. */
+  private asked = 0;
+  private kept = 0;
 
   constructor(opts: { link?: () => HubLink | null; send?: typeof fetch; now?: () => number } = {}) {
     this.link = opts.link ?? readHubLink;
@@ -105,8 +109,12 @@ export class HubChatReader {
     return this.link() !== null;
   }
 
-  /** Asks the hub now. Connecting a chat always goes through here, never through an earlier answer. */
-  async read(linked: readonly Linked[]): Promise<Answer> {
+  /**
+   * Asks the hub now. Connecting a chat always goes through here, never through an earlier answer.
+   * Without `linked` the hub keeps the connected chats that it already knows of.
+   */
+  async read(linked?: readonly Linked[]): Promise<Answer> {
+    const turn = ++this.asked;
     const link = this.link();
     if (!link) throw new RegistryError(409, "this computer is not set up to read chats of a home hub");
     this.triedAt = this.now();
@@ -116,7 +124,7 @@ export class HubChatReader {
     } catch {
       throw new RegistryError(502, "the hub credential of this computer cannot be read");
     }
-    const asked = linked.filter((l) => l.hub === link.host).slice(0, 256).map((l) => ({ machine: l.machine, pane: `${l.provider}:${l.session}` }));
+    const asked = linked?.filter((l) => l.hub === link.host).slice(0, 256).map((l) => ({ machine: l.machine, pane: `${l.provider}:${l.session}` }));
     let res: Response;
     try {
       res = await this.send(`https://${link.host}:8443/device/chats`, {
@@ -137,14 +145,18 @@ export class HubChatReader {
       raw = null;
     }
     const answer = { host: link.host, at: this.now(), machines: parseHubChats(raw, link.machine) };
-    // Two questions can overlap. The later answer is the newer one, whichever was asked first.
-    this.answer = answer;
+    if (turn > this.kept) {
+      this.kept = turn;
+      this.answer = answer;
+    }
     return answer;
   }
 
   /** Runs beside the 5 s refresh. It asks only while a chat is connected. */
   poll(linked: readonly Linked[], changed: () => void): void {
-    if (this.busy || !linked.length || this.now() - this.triedAt < EVERY_MS || !this.configured) return;
+    if (this.busy || !linked.length || this.now() - this.triedAt < EVERY_MS) return;
+    const host = this.link()?.host;
+    if (!linked.some((l) => l.hub === host)) return;
     this.busy = true;
     this.read(linked).catch(() => {}).finally(() => {
       this.busy = false;

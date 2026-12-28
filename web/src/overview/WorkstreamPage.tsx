@@ -671,28 +671,31 @@ function IdeaPlace({ idea, ws, ideas, world, onMoved, undo, onUndo, chat, state,
   });
   const here = { wsId: ws.id, ideaId: idea.id };
   const hub = chat ? null : idea.hubChat ?? null;
-  const joinHub = (ref: HubChatRef, replaces: { agentId: string | null; linkId: string | null }) =>
-    connectHubChat(idea.id, { machine: ref.machine, enrollment: ref.enrollment, provider: ref.provider, session: ref.session, replaces });
+  const joinHub = (ref: HubChatRef, replaces: { agentId: string | null; linkId: string | null }, ideaId = idea.id) =>
+    connectHubChat(ideaId, { machine: ref.machine, enrollment: ref.enrollment, provider: ref.provider, session: ref.session, replaces });
   /** A worker, or Main itself, stays where it is. */
   const own = chat !== null && chat.id !== ws.mainId && ws.threadIds.includes(chat.id);
   const connect = async ({ agent, seat }: ChatOption) => {
     if (!(await run(moveChat(agent.id, seat, here)))) return;
     setChoosing(false);
     onUndo({ ideaId: idea.id, text: `“${agent.title}” is connected.`, run: async () => {
-      await moveChat(agent.id, here, seat);
+      // The hub can refuse. Asking it first leaves the new chat in place then.
+      if (hub) await joinHub(hub, { agentId: agent.id, linkId: null });
+      await moveChat(agent.id, hub ? null : here, seat);
       if (chat) await moveChat(chat.id, null, here);
-      if (hub) await joinHub(hub, { agentId: null, linkId: null });
     } });
   };
-  const connectHub = async (ref: HubChatRef, title: string) => {
+  const connectHub = async (ref: HubChatRef, title: string): Promise<boolean> => {
     let linkId = "";
-    if (!(await run(joinHub(ref, { agentId: chat?.id ?? null, linkId: idea.hubChat?.linkId ?? null }).then((link) => (linkId = link.linkId))))) return;
+    if (!(await run(joinHub(ref, { agentId: chat?.id ?? null, linkId: idea.hubChat?.linkId ?? null }).then((link) => (linkId = link.linkId))))) return false;
     setChoosing(false);
     onUndo({ ideaId: idea.id, text: `“${title}” is connected.`, run: async () => {
-      await disconnectHubChat(idea.id, linkId);
+      // Each way back replaces the new chat in one step, so a refusal leaves it connected.
       if (chat) await moveChat(chat.id, null, here);
-      else if (hub) await joinHub(hub, { agentId: null, linkId: null });
+      else if (hub) await joinHub(hub, { agentId: null, linkId });
+      else await disconnectHubChat(idea.id, linkId);
     } });
+    return true;
   };
   const disconnectHub = async () => {
     if (!hub || !(await run(disconnectHubChat(idea.id, hub.linkId)))) return;
@@ -706,9 +709,11 @@ function IdeaPlace({ idea, ws, ideas, world, onMoved, undo, onUndo, chat, state,
     if (!chat) return;
     const there = { wsId: ws.id, ideaId: to.id };
     const replaced = chatOf(to.id, ws, world.agents);
+    const remote = replaced ? null : to.hubChat ?? null;
     if (!(await run(moveChat(chat.id, here, there)))) return;
     onUndo({ ideaId: to.id, text: `“${chat.title}” now works on this Idea.`, run: async () => {
-      await moveChat(chat.id, there, here);
+      if (remote) await joinHub(remote, { agentId: chat.id, linkId: null }, to.id);
+      await moveChat(chat.id, remote ? null : there, here);
       if (replaced) await moveChat(replaced.id, null, there);
       onMoved(idea.id);
     } });
@@ -763,7 +768,7 @@ function IdeaPlace({ idea, ws, ideas, world, onMoved, undo, onUndo, chat, state,
       </div>
       {tab === "chat" && hub && !choosing ? (
         <div className="ov-chat" tabIndex={0} role="tabpanel" aria-label="Conversation">
-          <HubChatPlace link={hub} hasMain={ws.mainId !== null} onChoose={() => setChoosing(true)} onDisconnect={() => void disconnectHub()} />
+          <HubChatPlace link={hub} hasMain={ws.mainId !== null} onChoose={() => setChoosing(true)} onDisconnect={disconnectHub} />
         </div>
       ) : tab === "chat" && (choosing || !conversation ? (
         <div className="ov-chat" tabIndex={0} role="tabpanel" aria-label="Conversation">
@@ -775,7 +780,7 @@ function IdeaPlace({ idea, ws, ideas, world, onMoved, undo, onUndo, chat, state,
         <Jump label="Move the chat to another Idea" placeholder={`Move “${chat.title}” to…`} onClose={() => setMoving(false)} groups={[{
           title: "Ideas in this workstream",
           rows: ideaRows(ideas).filter(({ idea: to }) => to.id !== idea.id && to.pending !== "new").map(({ idea: to }) => ({
-            key: to.id, label: to.name, mark: null, note: chatOf(to.id, ws, world.agents) ? "Replaces its chat" : "No chat", onPick: () => void move(to),
+            key: to.id, label: to.name, mark: null, note: to.hubChat || chatOf(to.id, ws, world.agents) ? "Replaces its chat" : "No chat", onPick: () => void move(to),
           })),
         }]} />
       )}

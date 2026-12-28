@@ -46,7 +46,8 @@ export interface HubMachine {
 /** Body and answer of POST /device/chats. `linked` keeps chats in the list that were quiet for more than a day. */
 export interface HubChatsRequest {
   machine: string;
-  linked: { machine: string; pane: string }[];
+  /** The connected chats, which the next reports should include. Left out by a question that only looks. */
+  linked?: { machine: string; pane: string }[];
 }
 export interface HubChatsReply {
   viewer: string;

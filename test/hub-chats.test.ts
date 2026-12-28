@@ -12,14 +12,17 @@ import { relayOwnerCommand } from "../scripts/hub-relay-owner.ts";
 import { hubEnvironment } from "../scripts/hub.ts";
 import { HubChatReader, parseHubChats, type HubLink } from "../server/hubChatReader.ts";
 import { handleHubChatRoute } from "../server/hubChatRoutes.ts";
-import type { LocalChat } from "../server/hubChats.ts";
+import { localChats, type LocalChat } from "../server/hubChats.ts";
 import { createHubControl } from "../server/hubControl.ts";
 import { HubStore } from "../server/hubStore.ts";
 import { loadPhoneProjectionConfig } from "../server/phoneServer.ts";
 import { Registry } from "../server/registry.ts";
+import { backupRegistry, verifyBackup } from "../server/registryBackup.ts";
 import type { HubChatChoices, HubChatConnectRequest, HubChatLinkView, HubMachine } from "../shared/hubChats.ts";
 import type { HubAgent } from "../shared/hubProtocol.ts";
-import type { AgentView } from "../shared/types.ts";
+import type { PlaceIndex } from "../shared/places.ts";
+import type { AgentView, IdeaView } from "../shared/types.ts";
+import { hubChatOptions } from "../web/src/overview/hubChat.ts";
 
 const HOST = "hub-mac.tail.ts.net";
 const USER = "trusted@example.org";
@@ -366,16 +369,104 @@ it("goes with its Idea or workstream", async () => {
   expect(registry.hubChats.list()).toEqual([]);
 });
 
-it("does not guess when two machines report the same chat", async () => {
+it("sends what the hub knows from its own disk with the hub's own reports only", async () => {
+  titles.set("codex-app:c1", { title: "Private title", lastActivityAt: 1000, role: "main", idea: null });
   const cpu = hubStore.enroll("cpu");
   hubStore.shareChats("cpu", "laptop");
   hubStore.poll(cpu, [report("codex-app", "c1")], [], () => true);
+  const read = (home?: string) => hubStore.chats(laptopToken, "laptop", [], Date.now(), home).machines
+    .map((m) => [m.machine, ...m.chats.filter((c) => c.session === "c1").flatMap((c) => [c.title, c.role])]);
+  expect(read()).toEqual([["cpu", null, null], ["hub", "Private title", "main"]]);
+  hubStore.unshareChats("hub", "laptop"); // not even when the hub itself is not shared
+  expect(read()).toEqual([["cpu", null, null]]);
+  hubStore.shareChats("hub", "laptop");
+  const pinned = (await choices()).machines.find((m) => m.machine === "cpu")!.enrollment;
+  expect(read(pinned)).toEqual([["cpu", "Private title", "main"], ["hub", null, null]]);
+
+  titles.clear();
   const { machines } = await choices();
-  expect(machines.map((m) => m.chats[0]!.title)).toEqual([null, null]);
   const [a, b] = [newIdea("A"), newIdea("B")];
   expect((await connect(a, machines[0]!, "codex-app", "c1")).status).toBe(200);
   expect((await connect(b, machines[1]!, "codex-app", "c1")).status).toBe(200);
   expect([linkOf(a)!.machine, linkOf(b)!.machine]).toEqual(["cpu", "hub"]);
+});
+
+it("knows the Mains and Ideas of a mounted registry, also of chats that have been quiet", () => {
+  const agent = (id: string, more: object = {}) => ({ id, key: `codex-app:${id}`, source: "codex-app", title: `Title ${id}`, lastActivityAt: 5, app: { id, model: null }, ...more }) as unknown as AgentView;
+  const kinds: Record<string, string> = { m: "main", w: "worker", s: "subagent" };
+  const places = { of: (a: AgentView) => ({ kind: kinds[a.id] ?? "other" }) } as unknown as PlaceIndex;
+  const agents = [agent("m"), agent("w"), agent("s"), agent("i", { ideaId: "own-idea" }), agent("g"), agent("pane", { app: undefined }), agent("far", { key: "machine:cpu:1" })];
+  const own = localChats(agents, places);
+  expect([...own].map(([pane, c]) => [pane, c.role, c.idea])).toEqual([["codex-app:m", "main", null], ["codex-app:w", "worker", null], ["codex-app:s", "worker", null], ["codex-app:i", null, "own-idea"], ["codex-app:g", null, null]]);
+
+  const graph = new DatabaseSync(":memory:");
+  graph.exec(`CREATE TABLE agents(id TEXT, machine TEXT, source TEXT, external_id TEXT, ended_at INTEGER);
+    CREATE TABLE workstreams(main_agent_id TEXT, coordinator_id TEXT); CREATE TABLE agent_ideas(agent_id TEXT, idea_id TEXT);
+    INSERT INTO agents VALUES ('1','hub','codex-app','g',NULL),('2','hub','claude-app','quiet-main',NULL),('3','hub','codex-app','quiet-idea',NULL),
+      ('4','hub','codex-app','free',NULL),('5','laptop','codex-app','elsewhere',NULL),('6','hub','codex-app','quiet-coordinator',NULL);
+    INSERT INTO workstreams VALUES ('2','6'),('5',NULL); INSERT INTO agent_ideas VALUES ('1','idea-g'),('3','idea-q'),('5','idea-l');`);
+  const all = localChats(agents, places, graph);
+  graph.close();
+  expect(all.get("codex-app:g")).toMatchObject({ title: "Title g", idea: "idea-g" });
+  expect(all.get("claude-app:quiet-main")).toEqual({ title: null, lastActivityAt: null, role: "main", idea: null });
+  expect(all.get("codex-app:quiet-coordinator")!.role).toBe("main");
+  expect(all.get("codex-app:quiet-idea")!.idea).toBe("idea-q");
+  expect([all.has("codex-app:free"), all.has("codex-app:elsewhere")]).toEqual([false, false]);
+});
+
+it("keeps the later of two overlapping answers, and asks only the hub it is set up for", async () => {
+  const idea = newIdea("Filters");
+  await connect(idea, await hubMac(), "codex-app", "c1");
+  const waiting: ((r: Response) => void)[] = [];
+  const slow = new HubChatReader({ link: () => link, now: () => clock, send: (() => new Promise((resolve) => waiting.push(resolve))) as unknown as typeof fetch });
+  const answer = (chats: unknown[]) => new Response(JSON.stringify({ viewer: "laptop", machines: [{ machine: "hub", enrollment: registry.hubChats.list()[0]!.enrollment, received: 1, offline: false, chats }] }));
+  const [first, second] = [slow.read([]), slow.read([])];
+  waiting[1]!(answer([{ provider: "codex-app", session: "c1", title: null, lastActivityAt: null, status: "recent", role: null, idea: null }]));
+  await second;
+  waiting[0]!(answer([]));
+  await first;
+  expect(slow.view(registry.hubChats.list()[0]!).state).toBe("connected");
+
+  link = { ...link!, host: "other.tail.ts.net" };
+  clock += 60_000;
+  slow.poll(registry.hubChats.list(), () => {});
+  expect(waiting).toHaveLength(2);
+  link = { ...link, host: HOST };
+  slow.poll(registry.hubChats.list(), () => {});
+  expect(waiting).toHaveLength(3);
+});
+
+it("only looks when the command line asks, and leaves the connected chats in the reports", async () => {
+  await connect(newIdea("Filters"), await hubMac(), "codex-app", "c1");
+  await choices();
+  await reader.read();
+  expect(hubReports(report("codex-app", "c1")).lookup).toEqual(["codex-app:c1"]);
+});
+
+it("offers a chat only where the server would accept it", () => {
+  const chat = { provider: "codex-app" as const, session: "c1", title: "Mel", lastActivityAt: null, status: "recent", role: null, idea: null };
+  const machine: HubMachine = { machine: "hub", enrollment: "b".repeat(64), received: 1, offline: false, chats: [chat] };
+  const held = (id: string, change: Partial<HubChatLinkView>) => [{ id, name: "Holder", hubChat: { linkId: "l", machine: "hub", enrollment: machine.enrollment, provider: "codex-app", session: "c1", title: "Mel", linkedAt: 1, state: "connected", ...change } }] as unknown as IdeaView[];
+  const free = (ideas: IdeaView[], change: object = {}) => hubChatOptions({ ...machine, chats: [{ ...chat, ...change }] }, "here", ideas, 1)[0]!;
+  expect(free([])).toMatchObject({ free: true, note: "Codex" });
+  expect(free(held("there", {}))).toMatchObject({ free: false, note: expect.stringContaining("Connected to Holder") });
+  expect(free(held("there", { state: "off" })).free).toBe(true); // the chat of another hub
+  expect(free(held("here", {}))).toMatchObject({ free: false, note: expect.stringContaining("Connected here") });
+  expect(free(held("here", { enrollment: "a".repeat(64) })).free).toBe(true);
+  expect(free(held("here", { enrollment: "a".repeat(64) }), { role: "main" }).free).toBe(false);
+});
+
+it("backs up and verifies a registry with a connected chat", async () => {
+  const idea = newIdea("Filters");
+  await connect(idea, await hubMac(), "codex-app", "c1");
+  const copy = join(dir, "offline.db");
+  registry.getDatabase().exec(`vacuum into '${copy}'`);
+  chmodSync(copy, 0o600);
+  const receipt = await backupRegistry(copy, join(dir, "backup"));
+  expect(verifyBackup(join(dir, "backup"), { expectedSha256: receipt.sha256 }).stateDigest).toBe(receipt.stateDigest);
+  const saved = new DatabaseSync(receipt.backupFile, { readOnly: true });
+  expect(saved.prepare("select idea_id, session from idea_remote_chats").all()).toEqual([{ idea_id: idea, session: "c1" }]);
+  saved.close();
 });
 
 it("reads only a well-formed answer", () => {
@@ -383,7 +474,10 @@ it("reads only a well-formed answer", () => {
   const machine = { machine: "hub", enrollment: "a".repeat(64), received: 1, offline: false, chats: [chat] };
   const read = (change: object, inChat: object = {}) => parseHubChats({ viewer: "laptop", machines: [{ ...machine, chats: [{ ...chat, ...inChat }], ...change }] }, "laptop");
   expect(read({})[0]!.chats[0]!.title).toBe("a b");
-  for (const change of [{ machine: "laptop" }, { machine: "HUB" }, { enrollment: "x" }, { offline: "no" }, { chats: null }, { chats: [chat, chat] }]) expect(() => read(change)).toThrow();
-  for (const change of [{ provider: "codex" }, { session: "../x" }, { role: "owner" }, { idea: "x" }]) expect(() => read({}, change)).toThrow();
+  for (const change of [{ machine: "laptop" }, { machine: "HUB" }, { enrollment: "x" }, { machine: undefined }, { machine: null }, { enrollment: undefined }, { offline: "no" }, { chats: null }, { chats: [chat, chat] }]) expect(() => read(change)).toThrow();
+  for (const change of [{ provider: "codex" }, { session: "../x" }, { session: undefined }, { session: null }, { session: 123 }, { role: "owner" }, { idea: "x" }]) expect(() => read({}, change)).toThrow();
   expect(() => parseHubChats({ viewer: "cpu", machines: [] }, "laptop")).toThrow();
+  for (const broken of [{ viewer: "laptop", machines: [null] }, { viewer: "laptop", machines: [{ ...machine, chats: [null] }] }, null]) {
+    expect(() => parseHubChats(broken, "laptop")).toThrow(/cannot read/); // the page then says that the hub is not reached
+  }
 });
