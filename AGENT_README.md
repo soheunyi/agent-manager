@@ -21,7 +21,7 @@ Rules that apply to every agent:
 - Call only the commands in the skill. Do not call other Agent Manager URLs.
 - Never print the token from `~/.config/agent-manager/token`, never write it to a file and never put it in a URL.
 - A desktop thread (Main or idea thread) never starts, prompts, waits on or closes workers. In server mode Main sends the brief to the linked Idea chat, which submits a verified request. The server derives worker access from the link automatically. See [local routing](docs/local-idea-trial.md).
-- Enrolled Ideas can submit proposals. Only the user approves "done", "dropped" and new ideas.
+- Enrolled Ideas can submit proposals. The verified current Main can suggest a new top-level Idea or move a waiting suggestion to the top level. Only the user approves "done", "dropped" and new ideas.
 - Only the user answers approval prompts in worker panes.
 
 ## Places

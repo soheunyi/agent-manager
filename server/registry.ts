@@ -1632,6 +1632,14 @@ export class Registry {
     return row;
   }
 
+  /** Moves a new idea that still waits for the user to the top level of its workstream. Only its place changes. */
+  moveProposalToRoot(id: string, now = Date.now()): void {
+    const moved = this.db
+      .prepare("update ideas set parent_id = null, updated_at = ? where id = ? and pending = 'new' and parent_id is not null")
+      .run(now, id);
+    if (!moved.changes) throw new RegistryError(409, "this idea is not a waiting sub-idea");
+  }
+
   /** The user's direct change: name, description or status. Clears a pending change it overrides. */
   updateIdea(id: string, patch: { name?: unknown; description?: unknown; status?: unknown }, now = Date.now()): IdeaRow {
     const row = this.getIdea(id);

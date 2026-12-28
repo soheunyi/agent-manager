@@ -9,6 +9,10 @@ import { IdeaScheduler, initializeDispatchBindings, type PoolAuthority } from ".
 import { ExecutionStore, LOCAL_PROTOCOL } from "./executionStore.ts";
 import { ideaOwners, syncLinkedIdeas, type LocalPolicy } from "./ideaOwnership.ts";
 import { ideaMapRequests } from "./ideaMapRequests.ts";
+import { agyId } from "./agyIdea.ts";
+import { claudeHost } from "./claudeIdea.ts";
+import type { IdeaBinding } from "./ideaCaller.ts";
+import type { MainChat } from "./mergeApproval.ts";
 import { IdeaRequests, type RequestHost } from "./ideaRequests.ts";
 import { ideaDelivery } from "./ideaDelivery.ts";
 import { forwardResults } from "./resultRouting.ts";
@@ -20,6 +24,8 @@ type Dependencies = Pick<PoolAuthority,"machine"|"live"|"account"|"resume"|"revi
   quota?: FreshQuota;
   runtime: DispatchRuntime;
   profile: LocalPolicy;
+  // The current Main and when its binding began. Any change of Main starts a new binding.
+  main?(workstream: string): MainChat | null;
   workstream: string;
   members?: readonly string[];
   phase: "active" | "draining";
@@ -179,6 +185,23 @@ export function localIdeaService(io: Dependencies) {
     pending.add(task);
   }
 
+  // Main is found from the registry, never from the request, and needs the same native chat as an Idea.
+  function mainChat(thread: string): IdeaBinding | null {
+    const agy = agyId(thread), claude = claudeHost(thread);
+    const source = agy ? "agy-app" : claude ? "claude-app" : "codex-app";
+    const verify = agy ? profile.agy : claude ? profile.claude : profile.primary;
+    for (const id of recovered) {
+      const main = admit(id) ? io.main?.(id) : null;
+      if (main?.threadId !== thread) continue;
+      const row = registry.get(main.agent);
+      if (row?.source !== source || (row.role !== "user-interface" && row.role !== "unassigned") ||
+          registry.dispatchedWorkers().some(w => w.agent_id === main.agent) ||
+          verify?.(thread, main.agent) !== true) return null;
+      return { threadId: thread, agent: main.agent, workstream: id, idea: id, generation: main.since };
+    }
+    return null;
+  }
+
   const requests = new IdeaRequests({
     lookup: thread => {
       // A chat can request work between saving the link and the next poll.
@@ -187,9 +210,10 @@ export function localIdeaService(io: Dependencies) {
         for (const id of recovered) syncLinks(id, thread);
         binding = owners.byThread(thread);
       }
-      return binding && admit(binding.workstream) ? binding : null;
+      if (!binding) return mainChat(thread);
+      return admit(binding.workstream) ? binding : null;
     },
-    codex: io.quota ? (io.resume ? "resume" : "fresh") : "off", store, local: scheduler.local, review:io.review, map: ideaMapRequests(registry, store, owners),
+    codex: io.quota ? (io.resume ? "resume" : "fresh") : "off", store, local: scheduler.local, review:io.review, map: ideaMapRequests(registry, store, owners, mainChat),
     schedule: workstream => pump(workstream),
     reply: io.reply ?? replyToIdea, issue: io.issue,
   }, io.read);

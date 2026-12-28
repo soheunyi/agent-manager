@@ -60,6 +60,8 @@ The installed helper uses `--agy UUID` before the single JSON argument. The auth
 
 When map requests are enabled, enrolled Codex, Claude and Antigravity Desktop Ideas can use their own verified helper to record a finding (`record-finding`), propose a child (`propose-child`) or propose closing their Idea as done or dropped (`propose-status`). The server derives the author and parent Idea from the verified chat. Findings are recorded immediately. Both types of proposal wait for user approval on the map. Check the map and inbox for a missing receipt. Worker status only tracks worker requests.
 
+The current Main of an active workstream uses the same helper for two operations of its own. `propose-idea` adds a suggestion at the top level, even when the workstream has no Idea. `move-proposal` moves a suggestion that still waits to the top level and changes only its place. The server finds the Main in the registry and requires the same native chat and command proof as for an Idea. It rechecks the Main before it writes, so a replaced Main is refused even if it was restored in between. Main cannot use Idea operations, and Idea chats cannot use these two. Receipts are kept per workstream, Main and key, so an identical retry adds nothing, also after a restart or a rejection. A suggestion that is no longer on the map is reported as missing and never recreated. `main.md` has the commands.
+
 ## Optional background Codex workers
 
 Only for an approved active local trial, the operator can set `AM_CODEX_SECOND_WORKERS=1` at service startup. This setting alone cannot activate a trial. Other values keep Codex workers disabled and explicit Codex dispatch returns HTTP 409. Never change the server’s own `CODEX_HOME`.

@@ -99,6 +99,8 @@ export function localTrial(reservation: ReturnType<typeof reserveModeAwareServic
     return !!row && row.ended_at === null && row.external_id === thread && !row.parent_id &&
       (row.source === "codex-app" ? primaryIdeaThread(thread) : ["claude-app","agy-app"].includes(row.source));
   };
+  // One watch per workstream. A second one could restart the time that merge answers in Main rely on.
+  const mains = new Map(streams.map(({workstream:id}) => [id,watchMain(db,id,main)]));
   let review:ReturnType<typeof localReviewService>|null=null;
   const quota = trialQuota(m.phase);
   const service = localIdeaService({
@@ -114,6 +116,7 @@ export function localTrial(reservation: ReturnType<typeof reserveModeAwareServic
       }
       return result;
     },
+    main: id => mains.get(id)?.() ?? null,
     ...io,registry,runtime,path,profile:{...base,enabledLocal},workstream:ws,
     members:m.members?.map(v=>v.workstream), phase:m.phase,machine:m.instance,
     reviewed: writer ? finishedReview : undefined,
@@ -130,7 +133,7 @@ export function localTrial(reservation: ReturnType<typeof reserveModeAwareServic
   review = writer && localReviewService(writer,{...io,runtime,service,main});
   const merge=writer && mergeQueue(writer,{
     current:()=>service.admit(ws) && io.context().registry.getWorkstream(ws)?.name===PR_REVIEW_WORKSTREAM,
-    lookup:idea=>service.owners.byIdea(idea),main:watchMain(db,ws,main),inbox:desktopInbox(io.context),issue:io.issue,
+    lookup:idea=>service.owners.byIdea(idea),main:mains.get(ws)!,inbox:desktopInbox(io.context),issue:io.issue,
   });
   const next = new Map<string,number>();
   async function reconcile(reason:"poll"|"worker") {

@@ -1,16 +1,26 @@
 // The verified binding determines both the node and the author. A child
 // proposal never creates a chat, grants authority or bypasses map approval.
+// The current Main has no Idea of its own. Its binding names the workstream root.
 import { createHash } from "node:crypto";
 import { MAX_FINDING, MAX_IDEA_NAME, MAX_RATIONALE, type Registry } from "./registry.ts";
 import type { DatabaseSync } from "node:sqlite";
-import type { VerifiedIntent } from "./ideaCaller.ts";
+import type { IdeaBinding, VerifiedIntent } from "./ideaCaller.ts";
 import { ideaScope, type ExecutionStore } from "./executionStore.ts";
 import type { ideaOwners } from "./ideaOwnership.ts";
 
 type Proposal = { op: "propose-child"; key: string; name: string; description: string; why: string };
 type Finding = { op: "record-finding"; key: string; text: string };
 type Closure = { op: "propose-status"; key: string; status: "done" | "dropped"; why: string };
-export type MapCommand = Proposal | Finding | Closure;
+type RootProposal = { op: "propose-idea"; key: string; name: string; description: string; why: string };
+type Move = { op: "move-proposal"; key: string; id: string };
+type MainCommand = RootProposal | Move;
+export type MapCommand = Proposal | Finding | Closure | MainCommand;
+
+const forMain = (r: MapCommand): r is MainCommand => r.op === "propose-idea" || r.op === "move-proposal";
+export const boundToRoot = (b: Pick<IdeaBinding, "idea" | "workstream">) => b.idea === b.workstream;
+/** Main and an Idea chat never share a map operation. */
+export const mapAllowed = (raw: string, b: Pick<IdeaBinding, "idea" | "workstream">) =>
+  forMain(mapCommand(raw)) === boundToRoot(b);
 
 function check(value: unknown): asserts value {
   if (!value) throw Error("Unconfirmed map request");
@@ -25,7 +35,11 @@ export function mapCommand(raw: string): MapCommand {
   const n = Object.keys(r).length;
   switch (r.op) {
     case "propose-child":
+    case "propose-idea":
       check(n === 5 && text(r.name, MAX_IDEA_NAME) && text(r.description, 4000) && text(r.why, MAX_RATIONALE));
+      break;
+    case "move-proposal":
+      check(n === 3 && typeof r.id === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(r.id));
       break;
     case "record-finding": check(n === 3 && text(r.text, MAX_FINDING)); break;
     case "propose-status":
@@ -44,11 +58,60 @@ export function initializeMapReceipts(db: DatabaseSync) {
 }
 
 const hash = (raw: string) => createHash("sha256").update(raw).digest("hex");
-export function ideaMapRequests(registry: Registry, store: ExecutionStore, owners: ReturnType<typeof ideaOwners>) {
+export function ideaMapRequests(registry: Registry, store: ExecutionStore, owners: ReturnType<typeof ideaOwners>,
+    main: (thread: string) => IdeaBinding | null = () => null) {
   const db = registry.getDatabase();
   const receipt = db.prepare("SELECT generation,digest,receipt FROM local_map_receipts WHERE workstream=? AND idea=? AND key=?");
-  function record({ binding: b, raw }: VerifiedIntent) {
+  function recordMain({ binding: b, raw }: VerifiedIntent, r: MainCommand) {
+    const { agent, generation, workstream } = b;
+    // Ask before the transaction. The watch can note a newer Main, and a rollback must not undo that.
+    const live = main(b.threadId);
+    check(live && live.agent === agent && live.workstream === workstream && live.generation === generation);
+    // The binding time restarts with the server, so a retry is matched by its author and exact command instead.
+    const digest = hash(agent + "\n" + raw);
+    const state = (id: string) => {
+      const row = registry.getIdea(id);
+      return !row || row.workstream_id !== workstream ? "not-on-map" : row.pending === "new" ? "waiting" : "decided";
+    };
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      check(registry.getWorkstream(workstream)?.main_agent_id === agent && registry.workstreamOf(agent) === workstream);
+      const prior = receipt.get(workstream, workstream, r.key);
+      if (prior) {
+        check(prior.digest === digest);
+        db.exec("COMMIT");
+        // Never add a proposal again, even if the user has rejected it since.
+        const reply = JSON.parse(String(prior.receipt));
+        return { ...reply, state: state(reply.id), replayed: true };
+      }
+      let id: string;
+      if (r.op === "propose-idea")
+        id = registry.addIdea(workstream, r.name, r.description, agent, true, Date.now(), { rationale: r.why }).id;
+      else {
+        id = r.id;
+        const now = state(id);
+        const reason = now !== "waiting" ? now : registry.getIdea(id)!.parent_id === null ? "already-top-level" : null;
+        if (reason) {
+          db.exec("COMMIT");
+          return { op: r.op, key: r.key, id, moved: false, reason };
+        }
+        registry.moveProposalToRoot(id);
+      }
+      const reply = { op: r.op, key: r.key, id, recorded: r.op === "propose-idea" ? "proposal" : "move" };
+      db.prepare("INSERT INTO local_map_receipts VALUES(?,?,?,?,?,?)")
+        .run(workstream, workstream, r.key, generation, digest, JSON.stringify(reply));
+      db.exec("COMMIT");
+      return { ...reply, state: "waiting" };
+    } catch (error) {
+      if (db.isTransaction) db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+  function record(intent: VerifiedIntent) {
+    const { binding: b, raw } = intent;
     const r = mapCommand(raw);
+    check(forMain(r) === boundToRoot(b));
+    if (forMain(r)) return recordMain(intent, r);
     const { idea, agent, generation, workstream } = b;
     const scope = ideaScope(idea);
     const digest = hash(raw);
