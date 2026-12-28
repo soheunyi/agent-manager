@@ -84,6 +84,8 @@ Use the same helper in the owning Idea with a unique key, numeric `pr`, full 40-
 - `dispute` requests one more independent reviewer on the reviewed head. Repeat the same command to check for the saved opinion or retry a capacity deferral. A clean second verdict sends the disagreement to Main. It never overrides the first verdict or releases a hold.
 - `merge-request` checks a ready PR or schedules another integration check after a failure. It does not approve a PR or wake Main. `deployment-request` remains a separate project-level decision after merge.
 
+**Project rename.** The project that reviews pull requests can be named `Agent Manager` or `Project Atlas` (`server/reviewProject.ts`, `WORKSTREAMS` in `pr_review.py`). The pinned workstream id decides which project it is, and a rename changes no stored record. Restart the server with this code before you rename the project. If another project has one of the two names, reviews stop until you rename or remove it. Any other name stops workers and reviews until the name is back.
+
 ## Automatic merges
 
 The active Agent Manager review writer processes same-repository ready PRs against main with a recorded agent opener, an enrolled originating Idea and a routed clean independent review. A draft stays out of the queue. For a review without merge, keep it in draft and use the existing explicit review procedure. Manual and root-origin exceptions remain outside this queue. Do not run a competing merge agent. The server never deploys the result automatically.
@@ -109,8 +111,6 @@ The older Korean words `승인` and `거절` are still accepted. A user message 
 - **Earlier codes:** `registry.db` stores a random ID for the current link to Main (`main_bindings`). Database triggers replace it whenever that link changes, also while the server is off. Each code records the ID it was issued for, and Main can answer only while the ID is the same. A restart therefore keeps the code valid.
 - **New codes:** when another verified Main leads, or the code comes from before this rule, the server first reads both chats. Without an answer it issues one new code, sends it to both chats and retires the old one. A decline typed in the previous Main but not yet read no longer counts, so repeat it with the new code. While no Main is verified, the old code stays valid in the Idea chat.
 - **After a decline:** the server does not ask again for the same commit, also after a change of owner or Main, or after the PR was a draft.
-
-**Project rename.** The project that reviews pull requests can be named `Agent Manager` or `Project Atlas` (`server/reviewProject.ts`, `WORKSTREAMS` in `pr_review.py`). The pinned workstream id decides which project it is, and a rename changes no stored record. Restart the server with this code before you rename the project. If another project has one of the two names, reviews stop until you rename or remove it. Any other name stops workers and reviews until the name is back.
 
 The private runner serializes integrations outside the review ledger lock. It fetches the GitHub test merge, matches both parents and runs typecheck, build, Vitest, standalone Python suites and an authenticated startup check with a temporary home. The runner requires macOS, sandbox-exec, a matching dependency installation and read access to the repository over SSH. Main remains idle. Failed checks go back to the Idea. When a dependency update needs separate integration, keep the PR on hold until the runner has the corresponding approved dependencies.
 
