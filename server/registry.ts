@@ -1480,6 +1480,8 @@ export class Registry {
   /** Creates a workstream. With mainAgentId, that thread joins it and becomes Main. */
   createWorkstream(name: unknown, mainAgentId: string | null = null, now = Date.now()): WorkstreamRow {
     const row: WorkstreamRow = { id: crypto.randomUUID(), name: this.workstreamName(name), main_agent_id: null, created_at: now };
+    // Refused here, before the insert, or an empty workstream stays behind.
+    if (mainAgentId) this.checkThread(mainAgentId);
     this.db.prepare("insert into workstreams (id, name, main_agent_id, created_at) values (?, ?, ?, ?)").run(row.id, row.name, null, now);
     if (mainAgentId) {
       this.addThread(row.id, mainAgentId, now);
@@ -1533,6 +1535,7 @@ export class Registry {
 
   /** Throws when this agent cannot join a workstream as Main or as the chat of an Idea. */
   private checkThread(agentId: string): void {
+    if (!this.get(agentId)) throw new RegistryError(404, "unknown agent");
     if (this.db.prepare("select id from workstreams where coordinator_id = ?").get(agentId)) {
       throw new RegistryError(409, "a coordinator cannot be Main or an idea's thread");
     }
@@ -1544,7 +1547,6 @@ export class Registry {
   /** Adds a top-level thread. A thread is in at most one workstream, so this moves it from another one. */
   addThread(workstreamId: string, agentId: string, now = Date.now()): void {
     if (!this.getWorkstream(workstreamId)) throw new RegistryError(404, "unknown workstream");
-    if (!this.get(agentId)) throw new RegistryError(404, "unknown agent");
     this.checkThread(agentId);
     const before = this.workstreamOf(agentId);
     if (before === workstreamId) return;
