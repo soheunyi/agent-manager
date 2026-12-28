@@ -475,7 +475,7 @@ export function WorkstreamCard(
                   const ok = window.confirm(
                     `Delete the project "${ws.name}"?\n\n` +
                       `Its Agents map (${ideas} persistent agent${ideas === 1 ? "" : "s"}, with their findings, reasons and plans) is deleted. ` +
-                      `Its ${ws.threadIds.length} thread${ws.threadIds.length === 1 ? "" : "s"} stay${ws.threadIds.length === 1 ? "s" : ""} and move${ws.threadIds.length === 1 ? "s" : ""} to "Not linked"; no agent is stopped. This cannot be undone.`,
+                      `Its ${ws.threadIds.length} thread${ws.threadIds.length === 1 ? "" : "s"} stay${ws.threadIds.length === 1 ? "s" : ""} and move${ws.threadIds.length === 1 ? "s" : ""} to "Not linked"; nothing that runs is stopped. This cannot be undone.`,
                   );
                   if (ok) actions.remove(ws.id);
                 }}

@@ -1052,7 +1052,7 @@ export function App() {
                 title={
                   ws
                     ? "Project: Main, persistent agents, workers and subagents."
-                    : "Chats in no project. Connect one to a persistent agent on the map."
+                    : "Chats, workers and subagents in no project. Connect a chat to a persistent agent on the map."
                 }
               >
                 {ws ? ws.name : "Not linked"}

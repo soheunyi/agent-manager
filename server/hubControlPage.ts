@@ -2,7 +2,7 @@
 export function controlPage(nonce: string) {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Laptop Control · Agent Manager</title>
+<title>Laptop Control · Project Atlas</title>
 <style nonce="${nonce}">
 body{font:16px/1.5 system-ui;color:#203349;background:#f2f5f7;max-width:42rem;margin:auto;padding:1rem}
 article{background:white;border-radius:1rem;padding:1rem;margin:.8rem 0}
@@ -29,13 +29,13 @@ function show(host) {
   for (const item of host.recent) add(main,"p",item.pane + " · " + item.action + " · " + item.state);
   for (const route of host.ideas ?? []) {
     const card = add(main,"article","");
-    add(card,"h3","Idea " + route.idea);
-    add(card,"small","Active chat · " + route.pane);
+    add(card,"h3","Persistent agent " + route.idea);
+    add(card,"small","Connected chat · " + route.pane);
     const input = add(card,"textarea","");
-    input.setAttribute("aria-label","Message to idea " + route.idea);
+    input.setAttribute("aria-label","Message to agent " + route.idea);
     input.maxLength = 4000;
-    add(card,"small","Idea messages wait up to 7 days. Limit of 32 waiting per phone credential.");
-    const send = add(card,"button","Message idea");
+    add(card,"small","Messages to an agent wait up to 7 days. Limit of 32 waiting per phone credential.");
+    const send = add(card,"button","Message agent");
     let attempt;
     send.onclick = async () => {
       const text = input.value.trim();
@@ -48,7 +48,7 @@ function show(host) {
         if (!response.ok) throw Error();
         input.value = "";
         attempt = undefined;
-        statusLine.textContent = "Queued for the idea’s active chat.";
+        statusLine.textContent = "Queued for the agent’s connected chat.";
       } catch { statusLine.textContent = "Delivery unconfirmed. Retry this message to check."; }
       finally { send.disabled = false; }
     };

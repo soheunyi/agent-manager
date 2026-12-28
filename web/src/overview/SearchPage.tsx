@@ -138,7 +138,7 @@ export function SearchPage({ frame, rail, banner, snapshot, world, flash, onPlac
             }} />}
           </label>
           <PushButton type="submit" primary disabled={!query.trim() || (request !== null && hits === null)}>Search</PushButton>
-          <button type="button" className="ov-toggle" aria-pressed={scope === "ideas"} title="Show only the chats of Main and the persistent agents" onClick={() => {
+          <button type="button" className="ov-toggle" aria-pressed={scope === "ideas"} title="Show only project chats: Main, persistent agents and chats not connected to one yet" onClick={() => {
             const next = scope === "ideas" ? "all" : "ideas";
             setScope(next);
             if (request) search.startSearch(request.query, next, wsFilter);
