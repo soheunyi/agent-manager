@@ -212,7 +212,7 @@ export function OverviewShell({ snapshot, places, now, lost, section, onSection,
       } })) },
       ...own.map((r) => ({ title: `Ideas in ${r.name}`, rows: ideaRows(ideasOf(r.id)).map(({ idea }) => {
         const mark = ideaGlyph(idea, world);
-        const note = idea.pending === "new" ? "Proposed, needs you" : mark === "need" ? "Needs you" : mark === "work" ? "Working" : idea.status === "done" ? "Done" : idea.status === "dropped" ? "Dropped" : "";
+        const note = idea.pending === "new" ? "Proposed, needs you" : mark === "need" ? "Needs you" : mark === "work" ? "Working" : mark === "reply" ? "New reply" : idea.status === "done" ? "Done" : idea.status === "dropped" ? "Dropped" : "";
         return { key: idea.id, label: idea.name, mark, note, onPick: () => onPlace(r.id, idea.id) };
       }) })),
     ];

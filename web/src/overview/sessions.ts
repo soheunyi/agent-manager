@@ -10,11 +10,11 @@ const MIN = 60_000;
 const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
 
-export type SessionState = "need" | "work" | "done" | "seen" | "quiet";
+export type SessionState = "need" | "work" | "reply" | "seen" | "quiet";
 export const STATES: { id: SessionState; label: string }[] = [
   { id: "need", label: "Needs you" },
   { id: "work", label: "Working" },
-  { id: "done", label: "New reply" },
+  { id: "reply", label: "New reply" },
   { id: "seen", label: "Seen recently" },
   { id: "quiet", label: "Quiet" },
 ];
@@ -23,6 +23,7 @@ export const glyphOf = (state: SessionState): Glyph | null => (state === "quiet"
 export interface SessionRow {
   key: string;
   state: SessionState;
+  glyph: Glyph | null;
   title: string;
   /** "Main", the Idea's name, or nothing for a chat in no workstream. */
   place: string;
@@ -43,7 +44,7 @@ export interface SessionGroup {
   rows: SessionRow[];
 }
 
-const ORDER: Record<SessionState, number> = { need: 0, work: 1, done: 2, seen: 3, quiet: 4 };
+const ORDER: Record<SessionState, number> = { need: 0, work: 1, reply: 2, seen: 3, quiet: 4 };
 
 function hostOf(a: AgentView, local: string): string {
   if (!a.key.startsWith("machine:")) return local;
@@ -62,11 +63,12 @@ export function sessionGroups(snapshot: Snapshot, world: World): SessionGroup[] 
   const rowOf = (agent: AgentView): SessionRow => {
     const glyph = agentGlyph(agent, world);
     const at = agent.lastActivityAt;
-    const state: SessionState = agent.stopped ? "quiet" : glyph !== "seen" ? glyph : agent.herdr || (at !== null && now - at < DAY) ? "seen" : "quiet";
+    const state: SessionState = agent.stopped ? "quiet" : glyph === "need" || glyph === "work" || glyph === "reply" ? glyph : agent.herdr || (at !== null && now - at < DAY) ? "seen" : "quiet";
     const place = places.of(agent);
     return {
       key: agent.key,
       state,
+      glyph: state !== "quiet" && glyph === "unsure" ? glyph : glyphOf(state),
       title: place.kind === "main" ? "Main" : agent.dispatch?.task ?? agent.task?.text ?? agent.title,
       place: place.kind === "main" ? "Whole workstream" : ("idea" in place && place.idea) || "",
       ideaId: place.kind === "main" ? null : world.ideas.find((i) => i.id === agent.ideaId)?.id ?? null,
@@ -90,7 +92,7 @@ export function sessionGroups(snapshot: Snapshot, world: World): SessionGroup[] 
   for (const a of snapshot.remoteInventory?.agents ?? []) {
     const state: SessionState = a.stale ? "quiet" : a.status === "blocked" ? "need" : a.status === "working" ? "work" : "seen";
     remote.set(a.machineLabel, [...(remote.get(a.machineLabel) ?? []), {
-      key: a.qualifiedId, state, title: a.title, place: "", ideaId: null, kind: kindName(a), host: a.machineLabel,
+      key: a.qualifiedId, state, glyph: glyphOf(state), title: a.title, place: "", ideaId: null, kind: kindName(a), host: a.machineLabel,
       active: a.stale ? `Read ${since(now - a.lastSeenAt)}` : state === "work" ? "Now" : state === "need" ? "Waiting" : since(now - a.lastSeenAt),
       agent: null, older: false,
     }]);

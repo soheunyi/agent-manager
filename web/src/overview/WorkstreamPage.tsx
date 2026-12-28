@@ -101,6 +101,7 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
     const alone = !glyph && !i.pending && i.status !== "dropped" && !ideas.some((x) => x.parentId === i.id) && !chatOf(i.id, ws, agents);
     return [i.id, { glyph, line: ideaLine(i, agents, ws.mainId, now) ?? (alone ? "No chat" : null), short: alone ? "No chat" : null }];
   }));
+  if (main) cards.set(ws.id, { glyph: agentGlyph(main, world), line: null });
   const found = latestFindings(ideas, snapshot.rootFindings?.[ws.id] ?? null);
   const targets = useMemo(
     () => listEligibleRouterDestinations(agents, world.workstreams, world.ideas, ws.id),
@@ -241,7 +242,7 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
       ideaMark={(i: IdeaView) => cards.get(i.id)?.glyph ?? null}
       selectedIdeaId={idea?.id ?? null}
       pages={[
-        { label: "Main", current: idea === null && !activity && (view !== "map" || frame.split), onSelect: () => go(null) },
+        { label: "Main", mark: main && agentGlyph(main, world), current: idea === null && !activity && (view !== "map" || frame.split), onSelect: () => go(null) },
         ...(frame.narrow ? [{ label: "Idea map", current: view === "map", onSelect: () => {
           setView("map");
           frame.closeDrawer();
@@ -330,6 +331,7 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
         ) : (
           <div className="ov-bar-title is-line">
             <h1>Main</h1>
+            {main && <GlyphMark glyph={agentGlyph(main, world)} />}
             <span>{main ? chatState(main, world) : "No chat yet"}</span>
             {openLink}
           </div>
@@ -349,7 +351,7 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
       ) : idea && proposed ? (
         <Proposal key={idea.id} idea={idea} by={idea.proposedBy ? nameOf(idea.proposedBy) : null} now={now} onEdit={() => go(idea.id, "details")} />
       ) : idea ? (
-        <IdeaPlace key={idea.id} idea={idea} ws={ws} ideas={ideas} world={world} onMoved={(id) => go(id)} undo={undo?.ideaId === idea.id ? undo : null} onUndo={setUndo} chat={chat} state={chat ? chatState(chat, world) : null} openLink={openLink} request={place}
+        <IdeaPlace key={idea.id} idea={idea} ws={ws} ideas={ideas} world={world} onMoved={(id) => go(id)} undo={undo?.ideaId === idea.id ? undo : null} onUndo={setUndo} chat={chat} state={chat ? chatState(chat, world) : null} mark={chat ? <GlyphMark glyph={agentGlyph(chat, world)} /> : null} openLink={openLink} request={place}
           nameOf={nameOf} now={now} flash={flash} conversation={conversation} details={<IdeaInspector {...mapProps} nodeId={idea.id} />} />
       ) : conversation ?? (
         <div className="ov-chat-wrap">
@@ -425,7 +427,7 @@ function Running({ rows, onIdea, onAll }: { rows: ActiveRow[]; onIdea: ((ideaId:
 }
 
 /** Inside an Idea: its conversation, with its findings, logs and settings beside it. */
-function IdeaPlace({ idea, ws, ideas, world, onMoved, undo, onUndo, chat, state, openLink, request, nameOf, now, flash, conversation, details }: {
+function IdeaPlace({ idea, ws, ideas, world, onMoved, undo, onUndo, chat, state, mark, openLink, request, nameOf, now, flash, conversation, details }: {
   idea: IdeaView;
   ws: WorkstreamView;
   ideas: IdeaView[];
@@ -436,6 +438,7 @@ function IdeaPlace({ idea, ws, ideas, world, onMoved, undo, onUndo, chat, state,
   onUndo: (undo: ChatUndo | null) => void;
   chat: AgentView | null;
   state: string | null;
+  mark: ReactNode;
   openLink: ReactNode;
   /** How the user came here. A way in can ask for a tab, and asking again opens it again. */
   request: Place | null;
@@ -503,7 +506,7 @@ function IdeaPlace({ idea, ws, ideas, world, onMoved, undo, onUndo, chat, state,
           {state && (
             <span className="ov-idea-chat ov-quiet">
               {own ? (
-                <MenuButton icon="swap" label="Change the chat of this Idea" text={state} groups={[[
+                <MenuButton icon="swap" label="Change the chat of this Idea" text={state} mark={mark} groups={[[
                   { label: "Use another chat…", onSelect: () => {
                     setPicked({ tab: "chat", from: request });
                     setChoosing(true);
@@ -511,7 +514,7 @@ function IdeaPlace({ idea, ws, ideas, world, onMoved, undo, onUndo, chat, state,
                   { label: "Move it to another Idea…", onSelect: () => setMoving(true) },
                   { label: "Disconnect", onSelect: () => void disconnect() },
                 ]]} />
-              ) : state}
+              ) : <>{mark}{state}</>}
               {openLink}
             </span>
           )}

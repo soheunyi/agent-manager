@@ -2,7 +2,7 @@
 
 import type { WorkstreamView } from "../../../shared/types.ts";
 import type { Mark } from "./controls.tsx";
-import { activeRows, lastActive, latestFindings, needsOf, type World } from "./model.ts";
+import { activeRows, agentGlyph, lastActive, latestFindings, needsOf, type World } from "./model.ts";
 import type { FindingView } from "../../../shared/types.ts";
 
 export interface StreamRow {
@@ -36,7 +36,9 @@ export function streamRow(ws: WorkstreamView, world: World, root: FindingView | 
   const { id, name } = ws;
   const needs = needsOf(ws, world).length;
   if (needs > 0) return { id, name, needs, mark: "need", note: needing(needs) };
-  const working = activeRows(ws, world).filter((r) => r.glyph === "work").length;
+  const main = world.agents.find((a) => a.id === ws.mainId && !a.stopped);
+  const marks = [...activeRows(ws, world).map((r) => r.glyph), ...(main ? [agentGlyph(main, world)] : [])];
+  const working = marks.filter((m) => m === "work").length;
   // Only the latest finding of each Idea is known here, so this counts Ideas and not findings.
   const fresh = seen === null ? 0 : latestFindings(world.ideas.filter((i) => i.workstreamId === id), root).filter((f) => f.at > seen).length;
   if (fresh > 0) {
@@ -44,6 +46,8 @@ export function streamRow(ws: WorkstreamView, world: World, root: FindingView | 
     return { id, name, needs, mark: "new", note: working > 0 ? `${news}, ${working} working` : news };
   }
   if (working > 0) return { id, name, needs, mark: "work", note: `${working} working` };
+  const replies = marks.filter((m) => m === "reply").length;
+  if (replies > 0) return { id, name, needs, mark: "reply", note: replies === 1 ? "New reply" : `${replies} new replies` };
   return { id, name, needs, mark: null, note: quietSince(lastActive(ws, world), world.now) };
 }
 

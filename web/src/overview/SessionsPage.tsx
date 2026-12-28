@@ -112,7 +112,7 @@ export function SessionsPage({ frame, rail, banner, snapshot, world, flash, onPl
                   {g.rows.map((r) => (
                     <tr key={r.key}>
                       <td>
-                        <GlyphMark glyph={glyphOf(r.state)} />
+                        <GlyphMark glyph={r.glyph} />
                         {r.agent?.id
                           ? <button type="button" className={r.state === "need" || r.state === "work" ? "is-strong" : ""} title={`Open: ${r.title}`} onClick={() => open(r.agent!.id)}>{r.title}</button>
                           : <span title={r.title}>{r.title}</span>}

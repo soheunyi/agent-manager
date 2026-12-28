@@ -17,7 +17,7 @@ import { SectionSide } from "./SectionSide.tsx";
 import type { SectionProps } from "./SessionsPage.tsx";
 
 type List = "results" | "need" | "done" | "all";
-const GLYPH: Record<string, Glyph | null> = { blocked: "need", working: "work", done: "done" };
+const GLYPH: Record<string, Glyph | null> = { blocked: "need", working: "work", done: "reply", idle: "seen", unknown: "unsure" };
 const PROVIDER: Record<string, string> = { claude: "Claude", codex: "Codex", agy: "Antigravity" };
 
 /** The words that were searched for, marked in the text around them. */
