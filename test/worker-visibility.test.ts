@@ -306,7 +306,7 @@ describe("worker visibility: defaults and Show subagents reveal", () => {
     };
 
     const emptyPage = renderToStaticMarkup(createElement(Following, { ...baseProps, agents: [], workstreams: [] }));
-    expect(emptyPage).toContain(">New workstream</button>");
+    expect(emptyPage).toContain(">New project</button>");
     const unassigned = view({ id: "available", key: "codex-app:new", source: "codex-app", title: "My new chat" });
     const created = { ...f.ws, id: "empty", name: "New project", mainId: null, coordinatorId: null, threadIds: [] };
     const pageWithNewChat = renderToStaticMarkup(createElement(Following, {

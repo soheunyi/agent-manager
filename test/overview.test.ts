@@ -399,7 +399,7 @@ describe("page", () => {
   });
 
   it("offers a first workstream when there is none", () => {
-    expect(render({ workstreams: [], ideas: [], agents: [] })).toContain("Start a workstream");
+    expect(render({ workstreams: [], ideas: [], agents: [] })).toContain("Start a project");
   });
 
   it("shows only the hub's workstreams when a hub is mounted", () => {
