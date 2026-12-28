@@ -104,7 +104,9 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
   const frame = connected ? { ...page.frame, split: page.frame.width >= RESEARCH_SPLIT_MIN } : page.frame;
   const { now, agents, places } = world;
   const look = useLook(ws.id);
-  const { view, setView, column, tight, setWidth } = useColumns(frame);
+  const { view, setView, column, tight, setWidth } = useColumns(frame, { full: false });
+  /** Without room for both, the map or the conversation has the page. */
+  const alone = view === "map";
   const [place, setPlace] = useState<Place | null>(startAt ? { id: startAt, tab: lastTab.get(startAt) } : null);
   const [activity, setActivity] = useState(false);
   const [filter, setFilter] = useState<LogKind | null>(null);
@@ -161,8 +163,8 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
     setSheet(null);
     setActivity(false);
     frame.closeDrawer();
-    // Without room for both, choosing a place on the map means going there.
-    if (view === "map" && !frame.split) setView("list");
+    // Choosing a place on a map that stands alone means going there.
+    if (alone) setView("list");
   };
   const showRecord = (kind: LogKind | null, back = false) => {
     setPlace(null);
@@ -174,7 +176,7 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
     setFilter(kind);
     setActivity(true);
     frame.closeDrawer();
-    if (view === "map" && !frame.split) setView("list");
+    if (alone) setView("list");
   };
   const showActivity = () => showRecord(null);
   const open = (id: string) => {
@@ -298,12 +300,12 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
       {connected && (
         <div className="rs-layer" inert={!onResearch || reading}>
           <ResearchMap key={research.root ?? ""} store={store} research={research} places={[{ id: ws.id, name: "Main" }, ...ideas.filter((i) => i.pending !== "new").map((i) => ({ id: i.id, name: i.name, dropped: i.status === "dropped" }))]}
-            lead={mapLead} expanded={view === "map"} onExpanded={(full) => setView(full ? "map" : "split")} hidden={away} flash={flash}
+            lead={mapLead} expanded={alone} onExpanded={toTalk} hidden={away} flash={flash}
             onProject={() => setSheet("project")}
             onCarry={(note) => {
               onDraft(here, withNote(drafts[here] ?? "", note));
               if (activity) go(here);
-              if (view === "map" && !frame.split) toTalk();
+              if (alone) toTalk();
               setFocus(true);
             }} />
         </div>
@@ -319,9 +321,9 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
         overview={{
           cards,
           inspectorHost: null,
-          expanded: view === "map",
+          expanded: alone,
           // Escape reaches this map even while something else covers it.
-          onExpandedChange: (full) => (onResearch || (connected && (reading || covered)) ? undefined : setView(full ? "map" : "split")),
+          onExpandedChange: (full) => (full || onResearch || (connected && (reading || covered)) ? undefined : toTalk()),
           onAdd: () => setNaming(under),
           naming: naming === null ? null : {
             id: NEW_IDEA,
@@ -338,7 +340,10 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
                   {research.state === "off" && <div className="rs-connect"><ToolGroup><ToolButton onClick={() => setSheet("project")}>Connect to a research project</ToolButton></ToolGroup></div>}
                 </>
               ),
-            tools: view === "split" && <IconButton icon="sessions" label="Show the map as a list" onClick={() => setView("list")} />,
+            tools: alone
+              ? <IconButton icon="chat" label="Show the conversation" onClick={toTalk} />
+              : view === "split" && <IconButton icon="sessions" label="Show the map as a list" onClick={() => setView("list")} />,
+            fixed: true,
           },
         }}
       />
@@ -361,12 +366,12 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
       ideaMark={(i: IdeaView) => cards.get(i.id)?.glyph ?? null}
       selectedIdeaId={idea?.id ?? null}
       pages={[
-        { label: "Main", mark: main && agentGlyph(main, world), current: idea === null && !activity && (view !== "map" || frame.split), onSelect: () => go(null) },
+        { label: "Main", mark: main && agentGlyph(main, world), current: idea === null && !activity && !alone, onSelect: () => go(null) },
         ...(frame.narrow ? [{ label: connected ? "Map" : "Idea map", current: view === "map", onSelect: () => {
           setView("map");
           frame.closeDrawer();
         } }] : []),
-        { label: "Activity", current: activity && (view !== "map" || frame.split), onSelect: showActivity },
+        { label: "Activity", current: activity && !alone, onSelect: showActivity },
       ]}
       onSelectIdea={(id) => go(id)}
       ideaNote={(i) => cards.get(i.id)?.short ?? null}
@@ -471,16 +476,15 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
       [{ label: "Previous layout", onSelect: page.onPrevious }],
     ]} />
   );
-  const talkAway = view === "map" && !frame.split;
   // Behind the map it keeps its width, so its lines and the reading place stay the same.
   const talkBox = useRef<HTMLElement | null>(null);
   const talkWidth = useRef<number | undefined>(undefined);
   useEffect(() => {
-    if (!talkAway) talkWidth.current = talkBox.current?.offsetWidth;
+    if (!alone) talkWidth.current = talkBox.current?.offsetWidth;
   });
-  const talk = (!talkAway || connected) && (
-    <main ref={talkBox} inert={talkAway} className={`ov-talk ${talkAway ? "is-away" : ""} ${view === "map" && column ? "is-sized" : ""} ${tight ? "is-tight" : ""}`}
-      style={talkAway ? { width: frame.narrow ? undefined : talkWidth.current } : view === "map" ? { width: column?.width } : undefined}>
+  const talk = (!alone || connected) && (
+    <main ref={talkBox} inert={alone} className={`ov-talk ${alone ? "is-away" : ""} ${tight ? "is-tight" : ""}`}
+      style={alone ? { width: frame.narrow ? undefined : talkWidth.current } : undefined}>
       {page.banner}
       <header className="ov-bar">
         {frame.narrow && <SideToggle frame={frame} />}

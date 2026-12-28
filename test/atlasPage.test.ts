@@ -759,7 +759,7 @@ describe("the research map on the page", () => {
     store.take({ state: "unavailable", root: "/work/a", reason: "the folder is gone" });
     const html = drawn(store);
     expect(html).toContain("The folder is gone.");
-    expect(html).toContain("Close full view");
+    expect(html).toContain("Show the conversation");
     for (const gone of ["Add to message", "Kept words", "New note", "Delete note"]) expect(html).not.toContain(gone);
   });
 

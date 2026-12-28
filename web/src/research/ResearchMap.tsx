@@ -1,19 +1,24 @@
 // The map of the research: notes placed by hand, lines between them, and ways into the records and sources behind them.
 
-import { applyNodeChanges, BaseEdge, ConnectionMode, EdgeLabelRenderer, Handle, Position, ReactFlow, useInternalNode, type Edge, type EdgeProps, type InternalNode, type Node, type NodeProps, type ReactFlowInstance } from "@xyflow/react";
+import { applyNodeChanges, BaseEdge, ConnectionMode, EdgeLabelRenderer, Handle, Position, ReactFlow, type Edge, type EdgeProps, type InternalNode, type Node, type NodeProps, type ReactFlowInstance } from "@xyflow/react";
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import type { AtlasNote } from "../../../shared/projectAtlas.ts";
 import { Icon } from "../icons.tsx";
 import { IconButton, MenuButton, ToolButton, ToolGroup } from "../overview/controls.tsx";
 import { FileReader, PlainProse, Prose } from "../overview/Prose.tsx";
+import { drawLines, type Drawn, type Order } from "./lines.ts";
 import { allText, newId, newNote, NOTE_WIDTH, noteName, noteParts } from "./notes.ts";
 import { refWithin } from "./Reader.tsx";
 import type { MapMode, Research, ResearchStore } from "./store.ts";
+import { tidy } from "./tidy.ts";
 
 const SIDES = [Position.Right, Position.Bottom, Position.Left, Position.Top];
 /** Below this zoom the small text is no longer readable. */
 const READABLE = 0.7;
-const FIT = { padding: { top: "8px", left: "24px", right: "24px", bottom: "64px" }, maxZoom: 1.15, minZoom: 0.2 } as const;
+/** The tools stand below the notes. In a narrow column there are two rows of them, as in research.css. */
+const toolsHeight = (width: number): number => (width <= 480 ? 104 : 64);
+const fit = (width: number) => ({ padding: { top: "8px", left: "24px", right: "24px", bottom: `${toolsHeight(width)}px` }, maxZoom: 1.15, minZoom: 0.2 }) as const;
 
 export function MapSwitch({ mode, onMode }: { mode: MapMode; onMode: (mode: MapMode) => void }) {
   return (
@@ -67,6 +72,8 @@ function Editor({ note }: { note: AtlasNote }) {
   );
 }
 
+/** Held while a note is chosen, these keys keep the notes that are chosen already. */
+const withOthers = (e: { shiftKey: boolean; metaKey: boolean; ctrlKey: boolean }): boolean => e.shiftKey || e.metaKey || e.ctrlKey;
 const sentence = (text: string): string => `${text.charAt(0).toUpperCase()}${text.slice(1).replace(/\.$/, "")}.`;
 const several = (n: number, one: string, many: string) => (n === 1 ? one : `${n} ${many}`);
 
@@ -78,7 +85,7 @@ function NoteCard({ id }: NodeProps) {
   const { title, large, rest } = noteParts(note.text);
   const [history, files] = [[...new Set(note.history)], [...new Set(note.files)]];
   const editing = research.editing === id;
-  const selected = research.selected === id;
+  const selected = research.selected === id || research.more.includes(id);
   const open = (e: { stopPropagation: () => void }, ref: Parameters<ResearchStore["read"]>[0]) => {
     e.stopPropagation();
     store.read(ref);
@@ -88,7 +95,9 @@ function NoteCard({ id }: NodeProps) {
       <div className={`ov-node rs-note ${large ? "is-large" : ""} ${selected ? "selected" : ""}`} data-color={note.color || undefined} role="group" aria-label={noteName(note)}
         style={note.height ? { minHeight: note.height } : undefined}
         onClick={(e) => {
-          store.set({ selected: id });
+          // In an open note and on a link these keys have their own use.
+          if (withOthers(e) && !(e.target as Element).closest("a, textarea, .ov-file")) store.choose(id);
+          else store.set({ selected: id });
           // A click on the words chooses the note as its button does, so the keyboard goes on from here.
           if (!(e.target as Element).closest("button, a, textarea")) pick.current?.focus({ preventScroll: true });
         }}
@@ -99,7 +108,7 @@ function NoteCard({ id }: NodeProps) {
         {!editing && (
           <button ref={pick} type="button" className="rs-pick" aria-pressed={selected} aria-label={`Choose the note: ${noteName(note)}`}
             onKeyDown={(e) => {
-              if (e.key !== "Enter" || !selected) return;
+              if (e.key !== "Enter" || research.selected !== id || research.more.length > 0 || withOthers(e)) return;
               e.preventDefault();
               store.set({ editing: id });
             }} />
@@ -132,40 +141,18 @@ function NoteCard({ id }: NodeProps) {
 
 const box = (n: InternalNode) => ({ x: n.internals.positionAbsolute.x, y: n.internals.positionAbsolute.y, w: n.measured.width ?? 0, h: n.measured.height ?? 0 });
 
-function Line({ id, source, target, selected }: EdgeProps) {
+function Line({ id, source, target, selected, data }: EdgeProps) {
   const { store } = useHeld();
-  const from = useInternalNode(source);
-  const to = useInternalNode(target);
-  if (!from || !to) return null;
-  const [a, b] = [box(from), box(to)];
-  // Between the sides that face each other, so a line never runs under its own cards.
-  const [left, right] = a.x < b.x ? [a, b] : [b, a];
-  const [top, low] = a.y < b.y ? [a, b] : [b, a];
-  const beside = right.x - (left.x + left.w);
-  const below = low.y - (top.y + top.h);
-  let path: string;
-  let mid: { x: number; y: number };
-  if (beside >= below) {
-    const [x1, y1, x2, y2] = [left.x + left.w, left.y + left.h / 2, right.x, right.y + right.h / 2];
-    const pull = Math.max(12, (x2 - x1) / 2);
-    path = `M${x1} ${y1}C${x1 + pull} ${y1} ${x2 - pull} ${y2} ${x2} ${y2}`;
-    mid = { x: (x1 + x2) / 2, y: (y1 + y2) / 2 };
-  } else {
-    // Straight down where the two cards share a column.
-    const share = [Math.max(top.x, low.x), Math.min(top.x + top.w, low.x + low.w)] as const;
-    const shared = share[1] - share[0] > 24 ? (share[0] + share[1]) / 2 : null;
-    const [x1, y1, x2, y2] = [shared ?? top.x + top.w / 2, top.y + top.h, shared ?? low.x + low.w / 2, low.y];
-    const pull = Math.max(8, (y2 - y1) / 2);
-    path = `M${x1} ${y1}C${x1} ${y1 + pull} ${x2} ${y2 - pull} ${x2} ${y2}`;
-    mid = { x: (x1 + x2) / 2, y: (y1 + y2) / 2 };
-  }
+  const drawn = data?.drawn as Drawn | null | undefined;
+  if (!drawn) return null;
   return (
     <>
-      <BaseEdge id={id} path={path} interactionWidth={18} />
+      <BaseEdge id={id} path={drawn.line} interactionWidth={18} />
+      <path className="rs-head" d={drawn.head} />
       {selected && (
         <EdgeLabelRenderer>
           <button type="button" className="connection-remove visible nodrag nopan" aria-label="Remove this line" title="Remove this line"
-            style={{ transform: `translate(-50%, -50%) translate(${mid.x}px, ${mid.y}px)` }}
+            style={{ transform: `translate(-50%, -50%) translate(${drawn.middle[0]}px, ${drawn.middle[1]}px)` }}
             onClick={() => store.disconnect(source, target)}>×</button>
         </EdgeLabelRenderer>
       )}
@@ -184,7 +171,9 @@ export function ResearchMap({ store, research, places, lead, expanded, onExpande
   places: { id: string; name: string; dropped?: boolean }[];
   /** Goes before the switch between the maps. */
   lead: ReactNode;
+  /** The map has the page to itself, because there is no room for the conversation beside it. */
   expanded: boolean;
+  /** Goes to the conversation, with false. */
   onExpanded: (next: boolean) => void;
   /** Puts a note in the message being written. */
   onCarry: (note: AtlasNote) => void;
@@ -211,13 +200,13 @@ export function ResearchMap({ store, research, places, lead, expanded, onExpande
     const area = canvas.current;
     const { notes } = store.get().map;
     // A column that is closed or closing has no room to fit anything into.
-    if (!rf || !area || notes.length === 0 || area.clientWidth <= 48 || area.clientHeight <= 72) return;
+    if (!rf || !area || notes.length === 0 || area.clientWidth <= 48 || area.clientHeight <= 8 + toolsHeight(area.clientWidth)) return;
     const [left, top] = [Math.min(...notes.map((n) => n.x)), Math.min(...notes.map((n) => n.y))];
     const [right, low] = [Math.max(...notes.map((n) => n.x + (n.width ?? NOTE_WIDTH))), Math.max(...rf.getNodes().map((n) => n.position.y + (n.measured?.height ?? 0)))];
-    const zoom = Math.min((area.clientWidth - 48) / (right - left), (area.clientHeight - 72) / (low - top));
+    const zoom = Math.min((area.clientWidth - 48) / (right - left), (area.clientHeight - 8 - toolsHeight(area.clientWidth)) / (low - top));
     // Where all of it would be too small to read, it opens at its beginning and the rest is a drag away.
     if (zoom < READABLE) void rf.setViewport({ x: 16 - left * 0.85, y: 8 - top * 0.85, zoom: 0.85 });
-    else void rf.fitView(FIT);
+    else void rf.fitView(fit(area.clientWidth));
   };
   const look = () => {
     const rf = flow.current;
@@ -278,14 +267,42 @@ export function ResearchMap({ store, research, places, lead, expanded, onExpande
     const p = flow.current.screenToFlowPosition(at ?? { x: area.left + area.width / 2 - 110, y: area.top + area.height / 2 - 24 });
     store.addNote(newNote(newId(), p.x, p.y));
   };
-  const carried = map.notes.find((n) => n.id === selected);
+  const chosen = store.chosen;
+  /** Moves only the chosen notes when there are several, and otherwise any. */
+  const tidyUp = () => {
+    flushSync(() => store.finishOpen());
+    const { map: now } = store.get();
+    const cards = new Map([...canvas.current?.querySelectorAll<HTMLElement>(".react-flow__node") ?? []].map((el) => [el.dataset.id, el]));
+    const notes = now.notes.map((n) => ({ id: n.id, x: n.x, y: n.y, w: cards.get(n.id)?.offsetWidth ?? 0, h: cards.get(n.id)?.offsetHeight ?? 0, group: n.group }));
+    // A note that was never drawn has no size to go by.
+    if (notes.some((n) => !n.h)) return;
+    const places = tidy(notes, now.edges, store.chosen.length > 1 ? new Set(store.chosen) : null);
+    store.place(places);
+    flash(places.size === 0 ? "Nothing to tidy" : `Moved ${several(places.size, "one note", "notes")}`);
+  };
+  const carried = chosen.length > 1 ? undefined : map.notes.find((n) => n.id === selected);
   const linked = carried ? research.links.filter((l) => l.noteId === carried.id).map((l) => l.place) : [];
   const toggle = (place: string) => {
     if (carried) store.link(carried.id, place, !linked.includes(place)).catch((err: unknown) => flash(err instanceof Error ? err.message : String(err), true));
   };
+  // While a note is dragged the lines keep their order on each side, and a side gets a new one only with other lines.
+  const dragging = nodes.some((n) => n.dragging);
+  const order = useRef<Order | undefined>(undefined);
+  const paths = useMemo(() => drawLines(
+    nodes.map((n) => ({ id: n.id, ...n.position, w: n.measured?.width ?? n.width ?? NOTE_WIDTH, h: n.measured?.height ?? 0 })),
+    map.edges, dragging ? order.current : undefined,
+  ), [nodes, map.edges, dragging]);
+  useLayoutEffect(() => {
+    order.current = paths.order;
+  }, [paths]);
   const lines = (ready ? map.edges : []).map((e, i): Edge => ({
-    id: `${e.from}-${e.to}-${i}`, source: e.from, target: e.to, type: "line", selected: research.line?.from === e.from && research.line.to === e.to,
+    id: `${e.from}-${e.to}-${i}`, data: { drawn: paths.lines[i] }, source: e.from, target: e.to, type: "line", selected: research.line?.from === e.from && research.line.to === e.to,
   }));
+  // Tidy, an undo or another window can take notes out of sight.
+  useEffect(() => {
+    if (!dragging) latest.current.look();
+  }, [nodes, dragging]);
+  const toTalk = expanded && <IconButton icon="chat" label="Show the conversation" onClick={() => onExpanded(false)} />;
   const held = useMemo(() => ({ store, research }), [store, research]);
   const readFile = useMemo(() => (written: string) => {
     const ref = refWithin(store.get(), "", written);
@@ -295,32 +312,36 @@ export function ResearchMap({ store, research, places, lead, expanded, onExpande
   return (
     <Held.Provider value={held}>
       <FileReader.Provider value={readFile}>
-      <div className="ideas is-overview is-column rs-map" aria-label="Research map" role="region">
+      <div className="ideas is-overview is-column rs-map" aria-label="Research map" role="region"
+        onKeyDown={(e) => {
+          if (e.target instanceof HTMLTextAreaElement || !ready || !(e.metaKey || e.ctrlKey) || e.shiftKey || e.key.toLowerCase() !== "z") return;
+          e.preventDefault();
+          store.undo();
+        }}>
         <div className="ov-map-head">
           {lead}
           <div className="ov-map-title"><MapSwitch mode={research.mode} onMode={(mode) => store.setMode(mode)} /></div>
           {ready && (
             <>
               {research.canUndo && <ToolGroup><IconButton icon="undo" label="Undo the last map change (⌘Z)" onClick={() => store.undo()} /></ToolGroup>}
+              <div className="rs-draw"><ToolGroup>
+                <ToolButton icon="plus" aria-label="New note" title="New note" onClick={() => add()}>Note</ToolButton>
+                <ToolButton icon="tidy" onClick={tidyUp} title={`Shorten and untangle the connections. ${chosen.length > 1 ? "Moves only the chosen notes." : "To move only some notes, choose them first with Shift."}`}>Tidy</ToolButton>
+              </ToolGroup></div>
               <ToolGroup>
-                <IconButton icon="plus" label="New note" onClick={() => add()} />
                 <IconButton icon="sessions" label="Records and sources" onClick={() => store.read({ kind: "index", noteId: null })} />
-                <IconButton icon={expanded ? "shrink" : "expand"} label={expanded ? "Close full view" : "Full view"} onClick={() => onExpanded(!expanded)} />
+                {toTalk}
               </ToolGroup>
             </>
           )}
-          {research.state !== "ready" && expanded && <ToolGroup><IconButton icon="shrink" label="Close full view" onClick={() => onExpanded(false)} /></ToolGroup>}
+          {!ready && toTalk && <ToolGroup>{toTalk}</ToolGroup>}
         </div>
         <SaveLine store={store} research={research} flash={flash} />
         <div className="idea-layout">
           <div ref={canvas} className="idea-canvas is-free" tabIndex={-1}
             onDoubleClick={(e) => ready && (e.target as Element).classList.contains("react-flow__pane") && add({ x: e.clientX - 12, y: e.clientY - 18 })}
             onKeyDown={(e) => {
-              if (e.target instanceof HTMLTextAreaElement || !ready) return;
-              if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === "z") {
-                e.preventDefault();
-                store.undo();
-              } else if (e.key === "Escape") store.set({ selected: null, line: null });
+              if (!(e.target instanceof HTMLTextAreaElement) && ready && e.key === "Escape") store.set({ selected: null, line: null });
             }}>
             <ReactFlow
               nodes={ready ? nodes : []}
@@ -347,7 +368,7 @@ export function ResearchMap({ store, research, places, lead, expanded, onExpande
                   return mate ? { ...n, position: { x: mate.x + dx, y: mate.y + dy } } : n;
                 });
               })}
-              onNodeDragStop={(_, node) => store.move(node.id, node.position.x, node.position.y)}
+              onNodeDragStop={(e, node) => store.move(node.id, node.position.x, node.position.y, !withOthers(e))}
               onConnectEnd={(e, connection) => {
                 // Any part of a card is a target, not only its dots.
                 const { clientX, clientY } = "changedTouches" in e ? e.changedTouches[0]! : e;
@@ -370,6 +391,7 @@ export function ResearchMap({ store, research, places, lead, expanded, onExpande
               connectionMode={ConnectionMode.Loose}
               connectOnClick={false}
               deleteKeyCode={null}
+              selectionKeyCode={null}
               nodesFocusable={false}
               elementsSelectable
               nodeDragThreshold={0}
@@ -395,10 +417,16 @@ export function ResearchMap({ store, research, places, lead, expanded, onExpande
             {ready && shown.length === 0 && (
               <div className="rs-blank"><h2>No notes yet</h2><p>Double-click anywhere to write one.</p></div>
             )}
-            {ready && !carried && !fresh && partly && (
+            {ready && chosen.length > 1 && (
+              <div className="rs-tools"><ToolGroup>
+                <span className="rs-count" role="status">{chosen.length} notes chosen</span>
+                <ToolButton onClick={() => store.set({ selected: null })}>Clear</ToolButton>
+              </ToolGroup></div>
+            )}
+            {ready && !carried && chosen.length < 2 && !fresh && partly && (
               <div className="rs-tools"><ToolGroup><ToolButton onClick={() => {
                 moved.current = true;
-                void flow.current?.fitView({ ...FIT, duration: 220 }).then(look);
+                void flow.current?.fitView({ ...fit(canvas.current?.clientWidth ?? 0), duration: 220 }).then(look);
               }}>Show all notes</ToolButton></ToolGroup></div>
             )}
             {ready && carried && editing !== carried.id && (
