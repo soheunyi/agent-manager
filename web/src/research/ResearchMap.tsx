@@ -5,8 +5,9 @@ import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef,
 import type { AtlasNote } from "../../../shared/projectAtlas.ts";
 import { Icon } from "../icons.tsx";
 import { IconButton, MenuButton, ToolButton, ToolGroup } from "../overview/controls.tsx";
-import { PlainProse, Prose } from "../overview/Prose.tsx";
+import { FileReader, PlainProse, Prose } from "../overview/Prose.tsx";
 import { allText, newNote, NOTE_WIDTH, noteName, noteParts } from "./notes.ts";
+import { refWithin } from "./Reader.tsx";
 import type { MapMode, Research, ResearchStore } from "./store.ts";
 
 const SIDES = [Position.Right, Position.Bottom, Position.Left, Position.Top];
@@ -68,10 +69,11 @@ const several = (n: number, one: string, many: string) => (n === 1 ? one : `${n}
 
 function NoteCard({ id }: NodeProps) {
   const { store, research } = useHeld();
+  const pick = useRef<HTMLButtonElement | null>(null);
   const note = research.fresh?.id === id ? research.fresh : research.map.notes.find((n) => n.id === id);
   if (!note) return null;
   const { title, large, rest } = noteParts(note.text);
-  const { history, files } = note;
+  const [history, files] = [[...new Set(note.history)], [...new Set(note.files)]];
   const editing = research.editing === id;
   const selected = research.selected === id;
   const open = (e: { stopPropagation: () => void }, ref: Parameters<ResearchStore["read"]>[0]) => {
@@ -80,16 +82,25 @@ function NoteCard({ id }: NodeProps) {
   };
   return (
     <>
-      <div className={`ov-node rs-note ${large ? "is-large" : ""} ${selected ? "selected" : ""}`} data-color={note.color || undefined} role="button" tabIndex={0}
+      <div className={`ov-node rs-note ${large ? "is-large" : ""} ${selected ? "selected" : ""}`} data-color={note.color || undefined} role="group" aria-label={noteName(note)}
         style={note.height ? { minHeight: note.height } : undefined}
-        aria-pressed={selected} aria-label={noteName(note)}
-        onClick={() => store.set({ selected: id })}
-        onDoubleClick={() => store.set({ selected: id, editing: id })}
-        onKeyDown={(e) => {
-          if (e.target !== e.currentTarget || (e.key !== "Enter" && e.key !== " ")) return;
-          e.preventDefault();
-          store.set(selected && e.key === "Enter" ? { editing: id } : { selected: id });
+        onClick={(e) => {
+          store.set({ selected: id });
+          // A click on the words chooses the note as its button does, so the keyboard goes on from here.
+          if (!(e.target as Element).closest("button, a, textarea")) pick.current?.focus({ preventScroll: true });
+        }}
+        onDoubleClick={(e) => {
+          if (!(e.target as Element).closest(".rs-behind, .ov-file")) store.set({ selected: id, editing: id });
         }}>
+        {/* It lies under the text and its links, so none of them is inside a button. */}
+        {!editing && (
+          <button ref={pick} type="button" className="rs-pick" aria-pressed={selected} aria-label={`Choose the note: ${noteName(note)}`}
+            onKeyDown={(e) => {
+              if (e.key !== "Enter" || !selected) return;
+              e.preventDefault();
+              store.set({ editing: id });
+            }} />
+        )}
         {editing ? <Editor note={note} /> : (
           <div className="rs-note-text">
             {title !== null && <div className="ov-node-name"><PlainProse source={title || "Empty note"} /></div>}
@@ -265,9 +276,14 @@ export function ResearchMap({ store, research, places, lead, expanded, onExpande
     if (carried) store.link(carried.id, place, !linked.includes(place)).catch((err: unknown) => flash(err instanceof Error ? err.message : String(err), true));
   };
   const held = useMemo(() => ({ store, research }), [store, research]);
+  const readFile = useMemo(() => (written: string) => {
+    const ref = refWithin(store.get(), "", written);
+    return ref && (() => store.read(ref));
+  }, [store, research.root, research.records]);
 
   return (
     <Held.Provider value={held}>
+      <FileReader.Provider value={readFile}>
       <div className="ideas is-overview is-column rs-map" aria-label="Research map" role="region">
         <div className="ov-map-head">
           {lead}
@@ -384,6 +400,7 @@ export function ResearchMap({ store, research, places, lead, expanded, onExpande
           </div>
         </div>
       </div>
+      </FileReader.Provider>
     </Held.Provider>
   );
 }

@@ -6,7 +6,7 @@ import { openAtlasSource, openFile, readAtlasSource } from "../api.ts";
 import { ToolButton, ToolGroup } from "../overview/controls.tsx";
 import { clock } from "../overview/model.ts";
 import { FileReader, Prose } from "../overview/Prose.tsx";
-import { canRead, dayOf, HISTORY, insideProject, noteName, recordAt, tableOf } from "./notes.ts";
+import { canRead, dayOf, HISTORY, insideProject, noteName, recordAt, relatedTo, tableOf } from "./notes.ts";
 import type { Ref, Research, ResearchStore } from "./store.ts";
 
 const keyOf = (r: Ref): string => JSON.stringify(r);
@@ -27,6 +27,19 @@ export function refFor(research: Research, folder: string, written: string): Ref
   const record = recordAt(research.records, path ?? written);
   if (record && (path === null ? !written.includes("/") : path === `${HISTORY}/${nameOf(path)}`)) return { kind: "record", name: record.name };
   return path !== null && canRead(path) ? { kind: "source", path } : null;
+}
+
+/**
+ * Where a link leads that is written in the project itself: in a note, a record or a source. A path without a root
+ * means something only here, so also a file that has to be opened in its own app goes through the reader.
+ */
+export function refWithin(research: Research, folder: string, written: string, inRecord = false): Ref | null {
+  const ref = refFor(research, folder, written);
+  if (ref?.kind === "record" || /^[/~]/.test(written) || !research.root) return ref;
+  // The server knows where the history really is.
+  if (inRecord) return { kind: "source", path: written, from: "record" };
+  const path = insideProject(research.root, folder, written);
+  return path === null ? null : { kind: "source", path };
 }
 
 export function Reader({ ws, store, research, now, placeName, onLeave, leaveLabel }: {
@@ -65,22 +78,19 @@ export function Reader({ ws, store, research, now, placeName, onLeave, leaveLabe
   const recordRow = (r: AtlasRecord) => row(r.name, r.title, [r.superseded ? "Superseded" : LEVEL[r.significance], dayOf(r.date, now)].filter(Boolean).join(", "), () => store.read({ kind: "record", name: r.name }));
   const sourceRow = (p: string) => row(p, nameOf(p), p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "", () => store.read({ kind: "source", path: p }));
   const onMap = notes.filter((n) => (record ? n.history.some((h) => recordAt(research.records, h)?.name === record.name) : path !== null && n.files.includes(path)));
-  const related = record ? record.related.flatMap((r) => recordAt(research.records, r) ?? []) : [];
-  const citing = record ? research.records.filter((r) => r.related.some((x) => recordAt(research.records, x)?.name === record.name) && !related.includes(r)) : [];
+  const related = record ? relatedTo(research.records, record) : [];
 
   // The links of a record start at the history folder, those of a file at its own.
   const folder = record ? HISTORY : path?.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
   const readFile = useMemo(() => (written: string) => {
-    const ref = refFor(research, folder, written);
-    if (ref?.kind === "record") return () => store.read(ref);
-    if (record && !/^[/~]/.test(written)) return () => store.read({ kind: "source", path: written, from: "record" });
-    return ref ? () => store.read(ref) : null;
+    const ref = refWithin(research, folder, written, record !== undefined);
+    return ref && (() => store.read(ref));
   }, [research.records, research.root, research.state, folder, record?.name, store]);
 
   const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const has = (...texts: string[]) => words.every((w) => texts.some((t) => t.toLowerCase().includes(w)));
   const own = of
-    ? { records: of.history.flatMap((h) => recordAt(research.records, h) ?? []), sources: of.files }
+    ? { records: [...new Set(of.history.flatMap((h) => recordAt(research.records, h) ?? []))], sources: [...new Set(of.files)] }
     : { records: research.records, sources: [...new Set(notes.flatMap((n) => n.files))].sort() };
   const records = own.records.filter((r) => has(r.title, r.name, r.body));
   const sources = own.sources.filter((p) => has(p));
@@ -115,7 +125,7 @@ export function Reader({ ws, store, research, now, placeName, onLeave, leaveLabe
               </>
             )}
           </FileReader.Provider>
-          {related.length + citing.length > 0 && <section><h3>Related records</h3><ul>{[...related, ...citing].map(recordRow)}</ul></section>}
+          {related.length > 0 && <section><h3>Related records</h3><ul>{related.map(recordRow)}</ul></section>}
           {at.kind !== "index" && onMap.length > 0 && (
             <section>
               <h3>On the map</h3>

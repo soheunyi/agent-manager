@@ -109,8 +109,8 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
   const [done, setDone] = useState<Done | null>(null);
   /** The map opened over the conversation from a link in it, so the way back leads there. */
   const [came, setCame] = useState(false);
-  /** Goes up when the message box should take the focus. */
-  const [focus, setFocus] = useState(0);
+  /** The message box should take the focus. */
+  const [focus, setFocus] = useState(false);
   const [exchange, setExchange] = useState<{ edge: string | null } | null>(null);
 
   const ideas = useMemo(() => world.ideas.filter((i) => i.workstreamId === ws.id), [world.ideas, ws.id]);
@@ -291,7 +291,7 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
               onDraft(here, withNote(drafts[here] ?? "", note));
               if (activity) go(here);
               if (view === "map" && !frame.split) toTalk();
-              setFocus((n) => n + 1);
+              setFocus(true);
             }} />
         </div>
       )}
@@ -399,6 +399,7 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
         onDraft={(text) => onDraft(here, text)}
         onSent={log.reload}
         focus={focus}
+        onFocused={() => setFocus(false)}
       />
     </div>
   );

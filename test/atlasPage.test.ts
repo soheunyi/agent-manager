@@ -9,8 +9,8 @@ import { readSource, sourcePath } from "../server/researchMap.ts";
 import { validateFixtureDataset } from "../web/src/fixtureMode.ts";
 import { answerAtlas, buildResearchDataset } from "../web/src/fixtures/researchFixtures.ts";
 import { FileReader, Prose } from "../web/src/overview/Prose.tsx";
-import { insideProject, movedNote, newNote, noteName, noteParts, READABLE, recordAt, sameMap, tableOf, withNote, withoutNote } from "../web/src/research/notes.ts";
-import { refFor } from "../web/src/research/Reader.tsx";
+import { insideProject, movedNote, newNote, noteName, noteParts, READABLE, recordAt, relatedTo, sameMap, tableOf, withNote, withoutNote } from "../web/src/research/notes.ts";
+import { refFor, refWithin } from "../web/src/research/Reader.tsx";
 import { ResearchMap, SaveLine } from "../web/src/research/ResearchMap.tsx";
 import { ResearchStore, type ResearchApi } from "../web/src/research/store.ts";
 
@@ -121,6 +121,27 @@ describe("links to the project", () => {
     store.set({ state: "ready", root: "/work/a" });
     expect(refFor(store.get(), "", "/work/a/figure.SVG")).toBeNull();
     expect(refFor(store.get(), "", "/work/a/figure.PNG")).toEqual({ kind: "source", path: "figure.PNG" });
+  });
+
+  it("follows a link that is written in the project from where it stands", () => {
+    const store = new ResearchStore("w", serverWith([]).api);
+    expect(refWithin(store.get(), "", "results/t.csv")).toBeNull();
+    store.set({ state: "ready", root: "/work/a", records: [record("2026-12-01_gate.md")] });
+    const at = store.get();
+    expect(refWithin(at, "", "project-history/2026-12-01_gate.md")).toEqual({ kind: "record", name: "2026-12-01_gate.md" });
+    expect(refWithin(at, "", "results/t.csv")).toEqual({ kind: "source", path: "results/t.csv" });
+    expect(refWithin(at, "", "paper/draft.pdf")).toEqual({ kind: "source", path: "paper/draft.pdf" });
+    expect(refWithin(at, "notes", "../results/t.csv")).toEqual({ kind: "source", path: "results/t.csv" });
+    expect(refWithin(at, "project-history", "../results/t.csv", true)).toEqual({ kind: "source", path: "../results/t.csv", from: "record" });
+    expect(refWithin(at, "", "/work/a/paper/draft.pdf")).toBeNull();
+    expect(refWithin(at, "", "../b/t.csv")).toBeNull();
+  });
+
+  it("names each related record once, and never the record itself", () => {
+    const old = record("2026-11-01_[superseded]_gate.md", { superseded: true, related: ["2026-12-01_new.md"] });
+    const now = record("2026-12-01_new.md", { related: ["2026-11-01_gate.md", "2026-11-01_[superseded]_gate.md", "2026-12-01_new.md", "2026-01-01_gone.md"] });
+    const citing = record("2026-12-05_next.md", { related: ["2026-12-01_new.md", "2026-12-01_new.md"] });
+    expect(relatedTo([citing, now, old], now)).toEqual([old, citing]);
   });
 
   it("finds a record under the name it had before it was superseded", () => {

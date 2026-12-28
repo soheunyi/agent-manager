@@ -80,6 +80,13 @@ export function recordAt(records: readonly AtlasRecord[], path: string): AtlasRe
   return records.find((r) => r.name === name) ?? records.find((r) => plain(r.name) === plain(name));
 }
 
+/** The records a record names and those that name it, each once. */
+export function relatedTo(records: readonly AtlasRecord[], record: AtlasRecord): AtlasRecord[] {
+  const named = record.related.flatMap((r) => recordAt(records, r) ?? []);
+  const naming = records.filter((r) => r.related.some((x) => recordAt(records, x) === record));
+  return [...new Set([...named, ...naming])].filter((r) => r !== record);
+}
+
 /** What the page can show itself. Anything else opens in its own app. */
 export const READABLE = "md txt tex bib csv tsv json yaml yml toml log png jpg jpeg gif webp".split(" ");
 export const canRead = (path: string): boolean => READABLE.includes((/\.([^./]+)$/.exec(path)?.[1] ?? "").toLowerCase());

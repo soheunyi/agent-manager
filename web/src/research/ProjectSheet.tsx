@@ -27,6 +27,8 @@ export function ProjectSheet({ ws, store, research, onDone }: {
     };
   }, [ws]);
   const choose = async (root: string | null) => {
+    // Enter in the field works also while its button is off.
+    if (busy) return;
     setBusy(true);
     setFailed(null);
     try {
