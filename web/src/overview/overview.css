@@ -703,6 +703,8 @@
 .ov-talk.is-tight .ov-idea-head h1 { font-size: 17px; line-height: 23px; letter-spacing: -0.05px; }
 .ov-idea-head > p { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; color: var(--ov-ink-2); overflow-wrap: anywhere; }
 .ov-idea-head > div { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; padding-top: 6px; }
+.ov-idea-chat { display: flex; align-items: center; gap: 10px; }
+.ov-idea-chat .ov-link, .ov-bar-title .ov-link { flex: none; padding: 0; white-space: nowrap; }
 .ov-tabs { display: flex; gap: 2px; padding: 2px; border-radius: 10px; background: var(--ov-fill); }
 .ov-tabs button { appearance: none; height: 26px; padding: 0 12px; border: 0; border-radius: 8px; background: none; color: var(--ov-ink); font-size: 13px; line-height: 18px; font-weight: 500; white-space: nowrap; cursor: pointer; }
 .ov-tabs button[aria-selected="true"] { background: var(--ov-card); box-shadow: var(--ov-ring); }
