@@ -5,9 +5,9 @@ import { parseTyped, type TypedMessage } from "../../../shared/typedMessage.ts";
 import type { AgentView, AttentionTriageSnapshot } from "../../../shared/types.ts";
 import { PushButton } from "./controls.tsx";
 import { mergeConversation, sentState, type Entry } from "./conversation.ts";
+import { WithMath } from "./Formula.tsx";
 import { clock, kindName } from "./model.ts";
-import { FileLink, Prose } from "./Prose.tsx";
-import { plainText } from "./prose.ts";
+import { FileLink, PlainProse, Prose } from "./Prose.tsx";
 import type { MessageLog } from "./useMessages.ts";
 import { useTranscript, type Transcript } from "./useTranscript.ts";
 
@@ -182,8 +182,8 @@ export function TypedContext({ typed, by, whole }: { typed: TypedMessage; by: st
     <>
       {typed.quotes.map((q, i) => (
         <div key={i} className="ov-remark">
-          <blockquote>{whole ? q.text : cut(q.text, LONG_QUOTE)}</blockquote>
-          {q.comment && <p>{q.comment}</p>}
+          <blockquote><WithMath text={whole ? q.text : cut(q.text, LONG_QUOTE)} /></blockquote>
+          {q.comment && <p><WithMath text={q.comment} /></p>}
         </div>
       ))}
       {typed.files.length > 0 && (
@@ -211,7 +211,7 @@ function Message({ entry, by, now, folded, sent, onOpen }: {
     // In Main, the reports of other chats are background: one line until they are opened.
     return (
       <details className="ov-report">
-        <summary><strong>{entry.who}</strong> <span>{plainText(entry.text)}</span>{time}</summary>
+        <summary><strong>{entry.who}</strong> <span><PlainProse source={entry.text} /></span>{time}</summary>
         <Prose source={entry.text} by={by} />
       </details>
     );
@@ -224,7 +224,7 @@ function Message({ entry, by, now, folded, sent, onOpen }: {
       <article className="ov-said is-you" aria-label="You">
         <div>
           {typed && <TypedContext typed={typed} by={by} whole={whole} />}
-          {text && <p>{whole ? text : cut(text, LONG_MESSAGE)}</p>}
+          {text && <p><WithMath text={whole ? text : cut(text, LONG_MESSAGE)} /></p>}
         </div>
         {long && <button type="button" className="ov-link" onClick={() => setWhole(true)}>Show all</button>}
         <footer>

@@ -22,7 +22,8 @@ import { fitTabs, inOrder, moved, quietSince, readOrder, streamRow } from "../we
 import { columnOf } from "../web/src/overview/columns.ts";
 import { mergeConversation, sentState, withEarlier, withLatest } from "../web/src/overview/conversation.ts";
 import { fileOf, parseBlocks, parseInline, plainText } from "../web/src/overview/prose.ts";
-import { Prose } from "../web/src/overview/Prose.tsx";
+import { showSource, splitMath } from "../web/src/overview/tex.ts";
+import { PlainProse, Prose } from "../web/src/overview/Prose.tsx";
 import type { TranscriptHistoryResponse, TranscriptMessageView } from "../shared/types.ts";
 import { view } from "./helpers.ts";
 
@@ -550,4 +551,59 @@ it("does not show the end of a background task as something the user said", () =
   const at = { sessionId: "s", at: NOW, role: "user" as const };
   const rows = [{ ...at, seq: 1, body: "<task-notification>\n<status>completed</status>\n</task-notification>" }, { ...at, seq: 2, body: "Go on" }] as unknown as TranscriptMessageView[];
   expect(mergeConversation(rows, [], { chat: "Main", nameOf: (id) => id, hasMore: false }).map((e) => e.text)).toEqual(["Go on"]);
+});
+
+describe("formulas", () => {
+  const found = (text: string) => splitMath(text).flatMap((p) => (typeof p === "string" ? [] : [[p.tex, p.display] as const]));
+  const html = (source: string) => renderToStaticMarkup(createElement(Prose, { source }));
+
+  it("finds each way to write one", () => {
+    expect(found("so \\(a_i\\) and $b^2$")).toEqual([["a_i", false], ["b^2", false]]);
+    expect(found("\\[\nx = 1\n\\]")).toEqual([["x = 1", true]]);
+    expect(found("$$\nx = 1 % why\n+ 2\n$$")).toEqual([["x = 1 + 2", true]]);
+    expect(found("\\begin{align}\na &= b \\\\[4pt]\nc &= d\n\\end{align}")).toEqual([["\\begin{align} a &= b \\\\[4pt] c &= d \\end{align}", true]]);
+    expect(found("> \\[\n> x\n> \\]")).toEqual([["x", true]]);
+    expect(found("the $n$-th of $KL(p, q)$, 값 $x$는, $\\$5$")).toEqual([["n", false], ["KL(p, q)", false], ["x", false], ["\\$5", false]]);
+  });
+
+  it("leaves money, shell variables, code and unfinished formulas alone", () => {
+    for (const text of [
+      "from $5 to $10, or $5-$10", "$20 (about 30 CA$)", "US$5 and US$6", "$HOME/$USER and $PATH", "\"$A:$B\"", "${HOME}/$", "echo $$; kill $$", "costs \\$5 and \\$6",
+      "`$x$` and ``\\(y\\)``", "```\n$x$\n\\[\ny\n\\]\n```", "~~~\n$x$", "```sh\n$x$",
+      "\\[\nx = 1", "a \\(x", "$$\nx = 1", "$$x", "$x", "\\(a\n\nb\\)", "\\[\n```\ncode\n```\n\\]", "\\\\[4pt] and \\\\]",
+    ]) expect(found(text), text).toEqual([]);
+  });
+
+  it("loses no text, and stays fast on a long one", () => {
+    const text = "a \\(x\\) $5 `$` \\[ y \\] $$ \\] ``` ";
+    expect(splitMath(text).map((p) => (typeof p === "string" ? p : p.source)).join("")).toBe(text);
+    const start = performance.now();
+    for (const piece of ["\\[ ", "$$ ", "$a ", "` `` ", "\\(\n\n"]) splitMath(piece.repeat(16_000));
+    expect(performance.now() - start).toBeLessThan(2_000);
+  });
+
+  it("keeps Markdown out of a formula, and a formula out of code", () => {
+    const table = html("| a | b |\n|---|---|\n| $p(x|y)$ | $a*b*c$ |");
+    expect(table.match(/<td>/g)).toHaveLength(2);
+    expect(table).not.toContain("<em>");
+    expect(html("1. First\n   \\[\n   - x\n   \\]\n2. Second").match(/<li>/g)).toHaveLength(2);
+    expect(html("```\n$x$\n```")).toContain("<pre tabindex=\"0\">$x$</pre>");
+    expect(showSource(html("Before\n\\[x\\]\nafter"))).toMatch(/<p>Before<span class="ov-tex is-display".*<\/span>after<\/p>/s);
+  });
+
+  it("typesets what is common in answers, and shows the source of what cannot be read", () => {
+    const good = html("\\[\n\\underbrace{\\{A_{1},\\ldots,A_{n}\\}}_{\\text{맑은 날}}\n\\quad\\xleftrightarrow{\\;\\text{same site}\\;}\\quad B.\n\\]");
+    expect(good).toContain("katex-display");
+    expect(good).not.toContain("ov-tex-source");
+    expect(html("\\(\\nosuch{x}\\)")).toContain("<code class=\"ov-tex-source\">\\(\\nosuch{x}\\)</code>");
+    expect(html("\\(\\text{<img src=x>}\\)")).not.toContain("<img");
+    expect(html("\\(\\href{javascript:alert(1)}{x}\\)")).not.toContain("href=");
+  });
+
+  it("keeps formulas in one-line summaries", () => {
+    const line = renderToStaticMarkup(createElement(PlainProse, { source: "**Error** is\n\\[e^2\\]" }));
+    expect(line).toContain("katex");
+    expect(line).not.toContain("katex-display");
+    expect(plainText("**Error** is $e^2$")).toBe("Error is e^2");
+  });
 });

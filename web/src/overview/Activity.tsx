@@ -7,7 +7,7 @@ import { ideaFindings } from "../api.ts";
 import { decisionRows, logDays, lookRow, messageRows, timeOf, type LogKind, type LogRow } from "./activityLog.ts";
 import { GlyphMark, PickMenu, PushButton } from "./controls.tsx";
 import { kindName, mergeMessages, type ActiveRow, type Need } from "./model.ts";
-import { plainText } from "./prose.ts";
+import { PlainProse } from "./Prose.tsx";
 import { useMessages } from "./useMessages.ts";
 
 /** Each chat and each Idea is a request of its own, so a very large workstream shows its first ones. */
@@ -134,7 +134,7 @@ export function LogItem({ row, onSelectIdea }: { row: LogRow; onSelectIdea: (ide
     <>
       <time dateTime={new Date(row.at).toISOString()}>{timeOf(row.at)}</time>
       <span className="ov-log-who">{row.who}</span>
-      <span className="ov-log-text">{plainText(row.text)}{row.state && <small>{row.state}</small>}</span>
+      <span className="ov-log-text"><PlainProse source={row.text} />{row.state && <small>{row.state}</small>}</span>
     </>
   );
   const act = row.ideaId !== null ? () => onSelectIdea(row.ideaId!, row.kind === "finding" ? "findings" : undefined)
