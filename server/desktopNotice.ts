@@ -21,7 +21,8 @@ export function setMessageViewOrigin(origin: string): void {
 
 function inboxNotice(messageId: number): string {
   // Kept to one short line because it shows in the user's chat. Section 5 of the skill says what to do.
-  // "Inbox message #N is waiting" must stay: confirmClaudeNotice looks for it in the transcript.
+  // "Inbox message #N is waiting" must stay: confirmClaudeNotice looks for it in the transcript, and
+  // isUneditedNotice (codexWake.ts) matches the whole line before a notice is cancelled.
   const base = `[Agent Manager] Inbox message #${messageId} is waiting. See the agent-manager skill.`;
   // The link lets the user read the message in the web UI; opening it does not mark it picked up.
   return messageViewOrigin ? `${base} View: ${messageViewOrigin}/?message=${messageId}` : base;
