@@ -148,7 +148,10 @@ def eligible(db,actor,n,sha):
     if row and row["head"]==sha and row["state"]=="denied":
         return
     pin = owner(actor,node)
-    renew=replaces=False
+    saved=asked_main(db,row) if row else None
+    # Whether a chat may still show an earlier code for this commit.
+    replaces=bool(row and row["head"]==sha and row["protection"] and (row["state"]=="waiting" or saved and saved["replaces"]))
+    renew=False
     if row and (row["head"],row["owner"])==(sha,pin):
         # A new question reached no chat yet. It needs a new code too when another Main leads now.
         if row["state"]=="waiting" or (row["state"]=="new" and row["protection"]):
@@ -163,9 +166,7 @@ def eligible(db,actor,n,sha):
                 ask(db,actor,pin,row)
                 return
             else:
-                saved=asked_main(db,row)
                 renew=renew or not saved
-                replaces=row["state"]=="waiting" or bool(saved and saved["replaces"])
         elif row["decision"] and declined(db,actor,pin,row):
             return
     node,base,protection=evidence(db,actor,n,sha)

@@ -212,6 +212,12 @@ class MainAnswers(unittest.TestCase):
         self.assertEqual(len(self.m.notices), 2)
         self.assertIn("replaces the earlier one", self.m.notices[1]["text"])
 
+    def test_another_owner_also_gets_a_code_that_says_it_replaces_the_earlier_one(self):
+        self.m.identity.update(generation=2)
+        self.assertEqual(self.run_pass(), "waiting")
+        self.assertEqual(len(self.to_main), 2)
+        self.assertIn("replaces the earlier one", self.to_main[1][1])
+
     def test_a_change_to_the_stored_link_needs_the_user(self):
         self.assertEqual(approval_reasons([fixture.edit("server/mainBinding.ts")]), ["approval-rules"])
 

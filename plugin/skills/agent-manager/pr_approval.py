@@ -59,7 +59,7 @@ def approval_reasons(files):
 def approval_question(number, nonce, reasons, replaces=False):
     why = "; ".join(REASONS[r] for r in reasons)
     code = f"#{number} {nonce}"
-    new = "This code replaces the earlier one, which cannot be used in the current Main chat. " if replaces else ""
+    new = "This code replaces the earlier one, which no longer counts. " if replaces else ""
     return (f"PR #{number} waits for the user's merge approval because {why}. {new}Tell the user in one or two plain "
             "sentences what they would notice or could lose, without implementation details, and what you recommend. "
             f"Then ask for exactly one line, in the Idea chat that owns the PR or in the current Main chat: ‘approve {code}’ "
