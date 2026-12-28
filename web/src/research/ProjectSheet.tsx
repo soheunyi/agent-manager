@@ -18,9 +18,9 @@ export async function switchProject(store: ResearchStore, root: string | null, c
     if (store.unsaved) throw new Error("your last change to this map is not saved yet");
     const view = await choose();
     const taken = store.take(view);
-    if (!taken) return { ok: false, text: `${root === null ? "Disconnected" : "Connected"}, but this page still shows the project before, because it has a change that is not saved` };
+    if (!taken) return { ok: false, text: `${root === null ? "Disconnected" : "Connected"}, but this page still shows the folder before, because it has a change that is not saved` };
     if (view.state === "unavailable") return { ok: false, text: `Connected, but the research map cannot be read: ${view.reason}` };
-    if (view.state === "off") return { ok: true, text: "Disconnected. The project's files are as they were." };
+    if (view.state === "off") return { ok: true, text: "Disconnected. The files in the folder are as they were." };
     store.setMode("research");
     return { ok: true, text: `Connected: ${view.project}` };
   } catch (err) {
@@ -59,7 +59,7 @@ export function ProjectSheet({ ws, store, research, onDone }: {
   const written = path.trim();
   return (
     <div className="rs-project">
-      <p>The page then shows the project’s research map and its history beside Main. Your files stay where they are, and no chat is told.</p>
+      <p>Choose the folder on this computer that holds the work of this project. The page then shows its research map and its history beside Main. Your files stay where they are, and no chat is told.</p>
       {research.root && (
         <section>
           <h3>Connected now</h3>

@@ -245,7 +245,7 @@ export function ExperimentLogs({ ws, ideas, flash, onlyIdeaId }: ExperimentLogsP
             <label>
               Idea (optional)
               <select value={ideaId} onChange={(e) => setIdeaId(e.target.value)}>
-                <option value="">Workstream-wide</option>
+                <option value="">Project-wide</option>
                 {ideas.map((i) => (
                   <option key={i.id} value={i.id}>
                     {i.name}
@@ -262,7 +262,7 @@ export function ExperimentLogs({ ws, ideas, flash, onlyIdeaId }: ExperimentLogsP
 
       {!loading && enabledRoots.length === 0 && sources.length === 0 && (
         <p className="exp-logs-empty">
-          No run roots configured for this workstream yet. Configure a per-workstream run root in{" "}
+          No run roots configured for this project yet. Configure a per-project run root in{" "}
           <code>~/.config/agent-manager/experiment-roots.json</code> to register experiment logs safely.
         </p>
       )}

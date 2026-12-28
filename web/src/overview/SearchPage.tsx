@@ -108,7 +108,7 @@ export function SearchPage({ frame, rail, banner, snapshot, world, flash, onPlac
               { key: "done", label: "Finished, unread", count: count("done"), current: showing === "done", onSelect: () => show("done") },
               { key: "all", label: scope === "ideas" ? "All Idea chats" : "All transcripts", count: count("all"), current: showing === "all", onSelect: () => show("all") },
             ] },
-            { title: "Workstreams", rows: [{ id: "all", name: "All workstreams" }, ...workstreams].map((w) => ({
+            { title: "Projects", rows: [{ id: "all", name: "All projects" }, ...workstreams].map((w) => ({
               key: w.id, label: w.name, current: wsFilter === w.id, onSelect: () => chooseWs(w.id),
               count: w.id === "all" || wsFilter !== "all" ? undefined
                 : showing === "results" ? hits?.filter((h) => h.workstreamId === w.id).length

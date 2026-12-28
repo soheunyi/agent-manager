@@ -410,7 +410,7 @@ export function ResearchMap({ store, research, places, lead, expanded, onExpande
                 <p>Nothing was changed. The Agents map works as before.</p>
                 <ToolGroup>
                   <ToolButton onClick={() => void store.load()}>Try again</ToolButton>
-                  <ToolButton onClick={onProject}>Choose the project…</ToolButton>
+                  <ToolButton onClick={onProject}>Choose the folder…</ToolButton>
                 </ToolGroup>
               </div>
             )}
@@ -470,12 +470,12 @@ export function SaveLine({ store, research, flash }: { store: ResearchStore; res
     <div className="rs-save" role="alert">
       <span>{research.saving === "failed" ? "Your last change is not saved yet."
         : research.saving === "changed" ? "This map was changed in another window. Your last change is not saved."
-        : "Another window changed the project of this workstream. Your last change is not saved."}</span>
+        : "Another window changed the folder of this project. Your last change is not saved."}</span>
       <button type="button" className="ov-link" onClick={() => void copy()}>Copy my notes</button>
       {research.saving === "failed" ? <button type="button" className="ov-link" onClick={() => void store.save()}>Try again</button> : (
         <button type="button" className="ov-link" onClick={() => {
           if (window.confirm(`${research.saving === "moved" ? "Show what the other window chose" : "Show the other version of the map"}?\n\nThe changes you made here since then are dropped. Copy your notes first if you need them.`)) store.takeNewer().catch(fail);
-        }}>{research.saving === "moved" ? "Show the other project" : "Show the other version"}</button>
+        }}>{research.saving === "moved" ? "Show the other folder" : "Show the other version"}</button>
       )}
     </div>
   );
