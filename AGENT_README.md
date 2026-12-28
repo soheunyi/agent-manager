@@ -2,11 +2,13 @@
 
 Project Atlas is the new name of Agent Manager. Internal paths, headers and settings keep the old name.
 
+A **persistent agent** is a lasting role on the Agents map. It can keep its context and findings when another chat replaces its connected chat. It does not run all the time, and the role alone gives no access. In code, commands, fields, logs and older documents it is an `idea` or Idea, and its connected chat is an Idea chat or idea thread. Do not rename those.
+
 This file is for AI agents. People should read [README.md](README.md).
 
 Read the part that matches your job:
 
-- You are an agent that **uses** Project Atlas (a Main thread, an idea thread or a worker): read "Use Project Atlas".
+- You are an agent that **uses** Project Atlas (Main, the connected chat of a persistent agent, or a worker): read "Use Project Atlas".
 - You are an agent that **changes this repository**: read all of this file.
 
 ## Use Project Atlas
@@ -14,16 +16,16 @@ Read the part that matches your job:
 Use only the installed `project-atlas` skill. It replaces the `agent-manager` skill. The role guides and tools stay in `plugin/skills/agent-manager`:
 
 - [plugin/skills/project-atlas/SKILL.md](plugin/skills/project-atlas/SKILL.md): every agent. Roles, report your task, send messages, and which role guide to read.
-- [plugin/skills/agent-manager/main.md](plugin/skills/agent-manager/main.md): Main only. Stay at the level of ideas and oversight, and re-route work that an idea owns.
-- [plugin/skills/agent-manager/idea.md](plugin/skills/agent-manager/idea.md): idea threads and Main. Find your Project, request workers and choose PR review effort.
+- [plugin/skills/agent-manager/main.md](plugin/skills/agent-manager/main.md): Main only. Stay at the level of plans and oversight, and re-route work that a persistent agent owns.
+- [plugin/skills/agent-manager/idea.md](plugin/skills/agent-manager/idea.md): persistent agents and Main. Find your Project, request workers and choose PR review effort.
 - [plugin/skills/agent-manager/worker.md](plugin/skills/agent-manager/worker.md): workers only. Do one brief and end with a summary.
 
 Rules that apply to every agent:
 
 - Call only the commands in the skill. Do not call other URLs of the server.
 - Never print the token from `~/.config/agent-manager/token`, never write it to a file and never put it in a URL.
-- A desktop thread (Main or idea thread) never starts, prompts, waits on or closes workers. In server mode Main sends the brief to the linked Idea chat, which submits a verified request. The server derives worker access from the link automatically. See [local routing](docs/local-idea-trial.md).
-- Enrolled Ideas can submit proposals. The verified current Main can suggest a new top-level Idea or move a waiting suggestion to the top level. Only the user approves "done", "dropped" and new ideas.
+- A desktop thread (Main or a connected chat) never starts, prompts, waits on or closes workers. In server mode Main sends the brief to the persistent agent's connected chat, which submits a verified request. The server derives worker access from the link automatically. See [local routing](docs/local-idea-trial.md).
+- Enrolled persistent agents can submit proposals. The verified current Main can suggest a new top-level persistent agent or move a waiting suggestion to the top level. Only the user approves "done", "dropped" and new persistent agents.
 - Only the user answers approval prompts in worker panes.
 
 ## Places
@@ -32,9 +34,9 @@ Each agent has one place. The server derives it from the registry (`shared/place
 
 | Place | Runs in | Set by | Talks to |
 |---|---|---|---|
-| Main (★) | Desktop app thread (Claude, Codex or Antigravity) | User attaches it to the workstream | User, linked Ideas |
-| Idea thread | Desktop app thread | User links it to an idea | User, linked Ideas |
-| Worker | herdr pane, tab `workers` | `op:"dispatch"` only | The server records results for the owning Idea |
+| Main (★) | Desktop app thread (Claude, Codex or Antigravity) | User attaches it to the workstream | User, connected persistent agents |
+| Persistent agent (`idea`) | Its connected chat, a desktop app thread | User connects the chat to the agent | User, connected persistent agents |
+| Worker | herdr pane, tab `workers` | `op:"dispatch"` only | The server records results for the persistent agent that owns the work |
 | Subagent | Inside its parent app | The app | Its parent |
 
 A thread is in at most one workstream. An agent with no place is "not linked".
@@ -45,9 +47,9 @@ herdr is the transport for every agent that runs in a pane. The server reaches d
 
 | From → to | Path |
 |---|---|
-| Main → Idea | Send one brief to the verified chat and confirm pickup. |
-| Idea → server | Use the installed verified Idea request helper. |
-| Worker → Idea | The server captures the result and applies the requested completion policy. |
+| Main → persistent agent | Send one brief to the verified chat and confirm pickup. |
+| Persistent agent → server | Use the installed verified request helper (`idea_request.py`). |
+| Worker → persistent agent | The server captures the result and applies the requested completion policy. |
 | Server → Main | Exceptions such as sign-in errors and unresolved disputes. |
 
 ### Inbox delivery to desktop threads
@@ -60,7 +62,7 @@ For ordinary sends and the web message router, Codex chats loaded by the local C
 4. **Pickup.** The message is marked read only when a prompt hook or a `GET /api/act/inbox` call (without `peek=1`) fetches it.
 5. **No pickup.** For a linked desktop chat that is not working, `server/unreadWake.ts` checks unread mail on each refresh. It asks Codex to resume a closed chat (see below) up to three times, two minutes apart. After 10 minutes without a pickup it sends Main one message with the chat, the reason and what the user can do. The next alert for that chat is possible only after it picked up its mail. Main gets no alert about its own mail. Mail older than 24 hours gives no alert. The messages stay unread in every case.
 
-For a new message between Main and an enrolled Idea, in either direction, when the recipient is a Codex Desktop chat and server mode is active, the server can send Codex Desktop a `codex://threads/wake/<id>` link after queueing the notice. Desktop then resumes that chat and runs the queued notice without showing a window or changing the selected chat. The link is undocumented (seen in app version 26.1218.51550). This requires a confirmed completed turn (including compressed history), an unchanged owner and no other pending inbox or Codex input. If the Codex app is not running, the server does not launch it and the notice stays queued. It never submits a second prompt or resumes the thread on the CLI. Check inbox pickup separately. If the notice remains unread, confirm the destination before retrying. A withdrawal is another message and must be read with the earlier brief.
+For a new message between Main and an enrolled persistent agent, in either direction, when the recipient is a Codex Desktop chat and server mode is active, the server can send Codex Desktop a `codex://threads/wake/<id>` link after queueing the notice. Desktop then resumes that chat and runs the queued notice without showing a window or changing the selected chat. The link is undocumented (seen in app version 26.1218.51550). This requires a confirmed completed turn (including compressed history), an unchanged owner and no other pending inbox or Codex input. If the Codex app is not running, the server does not launch it and the notice stays queued. It never submits a second prompt or resumes the thread on the CLI. Check inbox pickup separately. If the notice remains unread, confirm the destination before retrying. A withdrawal is another message and must be read with the earlier brief.
 
 A message the user sends from the web page to a Codex Desktop chat uses the same link, for any chat the page can write to and without enrollment. So does unread mail of a chat that is linked to a workstream, from any sender (step 5). The link is sent only after a confirmed completed turn, while the message is still unread, and only when every input waiting in Codex for that chat is a notice this server queued. Other unread inbox messages do not stop it. The notice IDs survive a server restart. A notice whose ID was never received keeps the chat closed until it is opened by hand.
 
@@ -113,13 +115,13 @@ The registry tracks herdr agents by their own session ID, not by pane. When a pa
 
 ## Opening PRs for this repository
 
-When an agent opens a PR, run the following from its implementation checkout, with its own provider and optional linked idea. The helper captures the opener’s Agent Manager assignment before running `gh pr create` and records it with the returned PR number locally. The option `--idea ID` goes **before** the provider. Pass ordinary creation flags after `--`.
+When an agent opens a PR, run the following from its implementation checkout, with its own provider and the idea ID of its persistent agent, if it has one. The helper captures the opener’s Agent Manager assignment before running `gh pr create` and records it with the returned PR number locally. The option `--idea ID` goes **before** the provider. Pass ordinary creation flags after `--`.
 
 ```sh
 python3 plugin/skills/agent-manager/pr_review.py open --idea "$IDEA_ID" codex -- --draft --title "$TITLE" --body-file "$BODY_FILE"
 ```
 
-In direct Idea mode the server schedules independent review and integration. It merges eligible clean PRs without waking Main and without asking the user. Three cases need a direct reply from the user to the challenge for the current commit, in the owning Idea chat or in the current Main chat: a change to stored data, a change to the review or approval rules, or a diff GitHub does not show in full (`plugin/skills/agent-manager/pr_approval.py`). See [server merge policy](plugin/skills/agent-manager/idea.md). The server sends the question to both chats. A code belongs to one stored link to Main (`server/mainBinding.ts`). It stays valid after a restart, and another Main gets a new code. Agents cannot grant approval. Deployment remains separate.
+When persistent agents request work directly, the server schedules independent review and integration. It merges eligible clean PRs without waking Main and without asking the user. Three cases need a direct reply from the user to the challenge for the current commit, in the connected chat of the persistent agent that owns the PR or in the current Main chat: a change to stored data, a change to the review or approval rules, or a diff GitHub does not show in full (`plugin/skills/agent-manager/pr_approval.py`). See [server merge policy](plugin/skills/agent-manager/idea.md). The server sends the question to both chats. A code belongs to one stored link to Main (`server/mainBinding.ts`). It stays valid after a restart, and another Main gets a new code. Agents cannot grant approval. Deployment remains separate.
 
 Before marking ready, send a verified review-plan request as described in idea.md and wait for the planned receipt. Review effort applies across heads. Check pr_review.py status --verdicts for exact-head evidence. An interrupted opener receipt can be reconciled with pr_review.py attest using the original creation result.
 
@@ -132,7 +134,7 @@ Every round reviews the entire pinned three-dot diff independently, with the sam
 Start the report with one line that says what happens next:
 
 - `Actionable findings`: a P0, P1 or P2 is open. The PR gets a fix and another review.
-- `Follow-ups only`: every open issue is a P3. The merge is not blocked, and the owning Idea keeps the P3s for later work. The helper refuses this line if a higher grade is present.
+- `Follow-ups only`: every open issue is a P3. The merge is not blocked, and the persistent agent that owns the PR keeps the P3s for later work. The helper refuses this line if a higher grade is present.
 - `No findings`: nothing graded is open.
 
 Losing something the user wrote, a security or permission fault and a feature that cannot be used are P2 or higher, never P3.
