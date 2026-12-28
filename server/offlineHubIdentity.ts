@@ -7,6 +7,8 @@ import { verifyRegistryIntegrity } from "./registryBackup.ts";
 
 const legacy = new Set(["boards", "board_rounds", "board_requests", "board_messages", "board_outbox_receipts",
   "topics", "thoughts", "seats"]);
+// The server adds these at startup, so a hub that never sent a notice has them empty. checkShape refuses any rows.
+const notices = new Set(["codex_wakes", "unsent_notices", "unread_alerts"]);
 const localOnly = new Set(["schema_migrations", "human_read_cursors", "phone_credentials", "sqlite_sequence"]);
 
 // SQLite retains the original spacing around columns added by ALTER TABLE.
@@ -40,7 +42,7 @@ function checkShape(source: DatabaseSync, template: DatabaseSync) {
       if (expected.tbl_name !== table || expected.type !== row.type || (sql !== current && !older))
         throw new Error("Hub schema mismatch");
       required.delete(row.name);
-    } else if ((!legacy.has(table) && table !== "schema_migrations" && table !== "human_read_cursors") ||
+    } else if ((!legacy.has(table) && !notices.has(table) && table !== "schema_migrations" && table !== "human_read_cursors") ||
         (row.type === "table" && (typeof row.sql !== "string" || !/^create table /i.test(row.sql)))) {
       throw new Error("Unexpected hub schema");
     }
