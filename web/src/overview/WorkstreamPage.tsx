@@ -28,7 +28,7 @@ import { RESEARCH_SPLIT_MIN } from "./columns.ts";
 import { Divider } from "./Divider.tsx";
 import { Findings, useFindings } from "./Findings.tsx";
 import { FrameView, Sheet, SideToggle, type Frame } from "./Frame.tsx";
-import { moveChat, type ChatOption } from "./ideaChat.ts";
+import { moveChat, undoConnect, type ChatOption } from "./ideaChat.ts";
 import { Jump } from "./Jump.tsx";
 import { MessageBox, type Change } from "./MessageBox.tsx";
 import { activeRows, agentGlyph, chatState, ideaGlyph, ideaLine, ideaRows, kindName, latestFindings, needsOf, newFindingsLine, strayNeeds, type ActiveRow, type Need, type World } from "./model.ts";
@@ -679,9 +679,7 @@ function IdeaPlace({ idea, ws, ideas, world, onMoved, undo, onUndo, chat, state,
     if (!(await run(moveChat(agent.id, seat, here)))) return;
     setChoosing(false);
     onUndo({ ideaId: idea.id, text: `“${agent.title}” is connected.`, run: async () => {
-      // The hub can refuse. Asking it first leaves the new chat in place then.
-      if (hub) await joinHub(hub, { agentId: agent.id, linkId: null });
-      await moveChat(agent.id, hub ? null : here, seat);
+      await undoConnect(agent.id, seat, here, hub && (() => joinHub(hub, { agentId: agent.id, linkId: null })));
       if (chat) await moveChat(chat.id, null, here);
     } });
   };

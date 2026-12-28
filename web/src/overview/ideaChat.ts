@@ -89,3 +89,15 @@ export async function moveChat(agentId: string, from: Seat | null, to: Seat | nu
     throw err;
   }
 }
+
+/** Takes back that a chat came from `seat` to `here`. `restoreHub` connects the Hub Mac chat that it replaced there. */
+export async function undoConnect(agentId: string, seat: Seat | null, here: Seat, restoreHub: (() => Promise<unknown>) | null): Promise<void> {
+  if (!restoreHub) return moveChat(agentId, here, seat);
+  // The hub can refuse. Asking it first leaves the new chat in place then.
+  await restoreHub();
+  if (!seat) return moveChat(agentId, null, null);
+  // The chat has lost its Idea now, but it is still in this workstream if it became its Main. So it always joins its own
+  // workstream again. A failure must not put it back on the Idea here: that would remove the hub chat.
+  await addWorkstreamThread(seat.wsId, agentId);
+  if (seat.ideaId) await patchAgent(agentId, { ideaId: seat.ideaId });
+}
