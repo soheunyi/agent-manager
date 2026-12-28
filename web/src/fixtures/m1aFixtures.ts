@@ -17,8 +17,11 @@ import {
 } from "../../../shared/types.ts";
 import type { TimelineResponse } from "../../../shared/timeline.ts";
 import { buildOverviewDataset } from "./overviewFixtures.ts";
+import { buildResearchDataset, type AtlasFixture } from "./researchFixtures.ts";
 
 export interface FixtureDataset {
+  /** Research projects by workstream. A workstream without one has none connected. */
+  atlas?: Record<string, AtlasFixture>;
   name: string;
   snapshot: Snapshot;
   details: Record<string, IdeaDetail>;
@@ -741,6 +744,7 @@ export function loadFixtureDataset(datasetName: string): FixtureDataset | null {
   if (!normalized) return null;
   if (normalized === "default") return buildDefaultM1aDataset("default");
   if (normalized === "overview") return buildOverviewDataset();
+  if (normalized === "research") return buildResearchDataset();
   const full = buildDefaultM1aDataset(normalized);
   const subsetMap: Record<string, string> = {
     ordinary: "ws-ordinary",

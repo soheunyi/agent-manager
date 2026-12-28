@@ -1,0 +1,288 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it, vi } from "vitest";
+import type { AtlasMap, AtlasNote, AtlasRecord, AtlasView } from "../shared/projectAtlas.ts";
+import { validateFixtureDataset } from "../web/src/fixtureMode.ts";
+import { answerAtlas, buildResearchDataset } from "../web/src/fixtures/researchFixtures.ts";
+import { FileReader, Prose } from "../web/src/overview/Prose.tsx";
+import { insideProject, movedNote, newNote, noteName, noteParts, recordAt, sameMap, tableOf, withNote, withoutNote } from "../web/src/research/notes.ts";
+import { refFor } from "../web/src/research/Reader.tsx";
+import { ResearchStore, type ResearchApi } from "../web/src/research/store.ts";
+
+const note = (id: string, text = id, more: Partial<AtlasNote> = {}): AtlasNote => ({ ...newNote(id, 0, 0), text, ...more });
+const record = (name: string, more: Partial<AtlasRecord> = {}): AtlasRecord => ({ name, title: name, date: "2026-12-01", significance: "standard", superseded: false, related: [], body: "", ...more });
+const failed = (status: number) => Object.assign(new Error(`answer ${status}`), { status });
+type Ready = Extract<AtlasView, { state: "ready" }>;
+
+/** A server with one map that can be changed from outside. */
+function serverWith(notes: AtlasNote[], root = "/work/a") {
+  const at: { view: AtlasView; next: number; fail: number | null; lose: boolean } = {
+    view: { state: "ready", root, project: "a", revision: "r1", map: { notes, edges: [] }, records: [], skipped: [], links: [] }, next: 2, fail: null, lose: false,
+  };
+  const api: ResearchApi = {
+    load: vi.fn(async () => structuredClone(at.view)),
+    save: vi.fn(async (_ws, body) => {
+      if (at.fail) throw failed(at.fail);
+      const view = at.view as Ready;
+      if (body.root !== view.root || body.revision !== view.revision) throw failed(409);
+      Object.assign(view, { map: structuredClone(body.map), revision: `r${at.next++}` });
+      if (at.lose) {
+        at.lose = false;
+        throw failed(409);
+      }
+      return { revision: view.revision };
+    }),
+    link: vi.fn(async (_ws, { root: shown, noteId, place, on }) => {
+      const view = at.view as Ready;
+      if (shown !== view.root) throw failed(409);
+      if (on) view.links.push({ noteId, place });
+      else view.links = view.links.filter((l) => l.noteId !== noteId || l.place !== place);
+      return { links: [...view.links] };
+    }),
+  };
+  return { at, api, map: () => (at.view as Ready).map };
+}
+const settled = async (store: ResearchStore) => {
+  for (let i = 0; i < 6; i++) await store.save();
+};
+
+describe("notes of the research map", () => {
+  it("takes the first line as the title, and a text that begins with a list as text", () => {
+    expect(noteParts("One\nTwo")).toMatchObject({ title: "One", large: false, rest: "Two" });
+    expect(noteParts("# Big\nTwo")).toMatchObject({ title: "Big", large: true });
+    expect(noteParts("- a\n- b").title).toBeNull();
+    expect(noteName(note("a", "# Big **one**\nmore"))).toBe("Big one");
+  });
+
+  it("quotes a note after the words that are already there, once", () => {
+    const once = withNote("mine", note("a", "One\nTwo"));
+    expect(once).toBe("mine\n\n> One\n> Two\n\n");
+    expect(withNote(once, note("a", "One\nTwo"))).toBe(once);
+    expect(withNote("", note("a", "One"))).toBe("> One\n\n");
+  });
+
+  it("moves a group together and takes the lines of a deleted note along", () => {
+    const map: AtlasMap = { notes: [note("a", "a", { group: "g" }), note("b", "b", { group: "g", x: 10 }), note("c")], edges: [{ from: "a", to: "c" }, { from: "b", to: "c" }] };
+    expect(movedNote(map, "a", 5, 7).notes.map((n) => [n.x, n.y])).toEqual([[5, 7], [15, 7], [0, 0]]);
+    expect(withoutNote(map, "a")).toMatchObject({ notes: [{ id: "b" }, { id: "c" }], edges: [{ from: "b", to: "c" }] });
+  });
+
+  it("compares maps by what they hold", () => {
+    const a = note("a");
+    const turned = Object.fromEntries(Object.entries(a).reverse()) as unknown as AtlasNote;
+    expect(sameMap({ notes: [a], edges: [] }, { edges: [], notes: [turned] })).toBe(true);
+    expect(sameMap({ notes: [a], edges: [] }, { notes: [{ ...a, x: 1 }], edges: [] })).toBe(false);
+  });
+
+  it("reads a table with quoted cells", () => {
+    expect(tableOf('a,b\n"x, y","say ""hi"""\n', ",")).toEqual([["a", "b"], ["x, y", 'say "hi"']]);
+  });
+});
+
+describe("links to the project", () => {
+  it("stays inside the project folder", () => {
+    expect(insideProject("/work/a", "", "/work/a/x/y.md")).toBe("x/y.md");
+    expect(insideProject("/work/a", "notes", "../x.md")).toBe("x.md");
+    expect(insideProject("/work/a", "", "../b/x.md")).toBeNull();
+    expect(insideProject("/work/a", "", "/work/ab/x.md")).toBeNull();
+  });
+
+  it("opens records and readable files here and leaves the rest to their own app", () => {
+    const store = new ResearchStore("w", serverWith([]).api);
+    store.set({ state: "ready", root: "/work/a", records: [record("2026-12-01_gate.md")] });
+    const at = store.get();
+    expect(refFor(at, "", "project-history/2026-12-01_gate.md")).toEqual({ kind: "record", name: "2026-12-01_gate.md" });
+    expect(refFor(at, "", "/work/a/results/t.csv")).toEqual({ kind: "source", path: "results/t.csv" });
+    expect(refFor(at, "", "/work/a/paper.pdf")).toBeNull();
+    expect(refFor(at, "", "/elsewhere/t.csv")).toBeNull();
+    store.set({ state: "unavailable" });
+    expect(refFor(store.get(), "", "/work/a/results/t.csv")).toBeNull();
+  });
+
+  it("finds a record under the name it had before it was superseded", () => {
+    const now = record("2026-12-01_[superseded]_gate.md", { superseded: true });
+    expect(recordAt([now], "2026-12-01_gate.md")).toBe(now);
+  });
+
+  it("asks the page about every file link, with the chat that wrote it", () => {
+    const asked = vi.fn(() => null);
+    renderToStaticMarkup(createElement(FileReader.Provider, { value: asked }, createElement(Prose, { source: "[t](/work/a/t.csv)", by: "chat-1" })));
+    expect(asked).toHaveBeenCalledWith("/work/a/t.csv", "chat-1");
+  });
+});
+
+describe("the page's copy of a research project", () => {
+  it("saves each change once, in order, with the folder it belongs to", async () => {
+    const { api, map } = serverWith([note("a")]);
+    const store = new ResearchStore("w", api);
+    await store.load();
+    store.move("a", 5, 6);
+    store.addNote(newNote("b", 1, 1));
+    store.finish("b", "  New  ");
+    await settled(store);
+    expect(map().notes.map((n) => [n.id, n.text, n.x])).toEqual([["a", "a", 5], ["b", "New", 1]]);
+    expect(store.get().saving).toBe("saved");
+    expect(vi.mocked(api.save).mock.calls.every(([, body]) => body.root === "/work/a")).toBe(true);
+  });
+
+  it("leaves nothing behind for a new note without words, and keeps the text of an emptied one", async () => {
+    const { api } = serverWith([note("a", "words")]);
+    const store = new ResearchStore("w", api);
+    await store.load();
+    store.addNote(newNote("b", 1, 1));
+    store.finish("b", "  ");
+    store.finish("a", "  ");
+    await settled(store);
+    expect(store.get()).toMatchObject({ fresh: null, selected: null, map: { notes: [{ text: "words" }] } });
+    expect(api.save).not.toHaveBeenCalled();
+  });
+
+  it.each([500, 503])("keeps an edit that got a %i and saves it on the next try", async (status) => {
+    const { at, api, map } = serverWith([note("a")]);
+    const store = new ResearchStore("w", api);
+    await store.load();
+    at.fail = status;
+    store.move("a", 9, 9);
+    await settled(store);
+    expect(store.get()).toMatchObject({ saving: "failed", map: { notes: [{ x: 9 }] } });
+    await store.load();
+    expect(store.get().map.notes[0]!.x).toBe(9);
+    at.fail = null;
+    await store.save();
+    expect(map().notes[0]!.x).toBe(9);
+    expect(store.unsaved).toBe(false);
+  });
+
+  it("writes nothing over a map that another window saved, until the user has chosen", async () => {
+    const { at, api, map } = serverWith([note("a")]);
+    const store = new ResearchStore("w", api);
+    await store.load();
+    Object.assign(at.view, { revision: "r9", map: { notes: [note("a", "theirs")], edges: [] } });
+    store.finish("a", "mine");
+    await settled(store);
+    store.move("a", 3, 3);
+    await settled(store);
+    expect(store.get()).toMatchObject({ saving: "changed", map: { notes: [{ text: "mine" }] } });
+    expect(map().notes[0]!.text).toBe("theirs");
+    await store.takeNewer();
+    expect(store.get()).toMatchObject({ saving: "saved", canUndo: false, map: { notes: [{ text: "theirs" }] } });
+  });
+
+  it("knows its own save again when only the answer was lost", async () => {
+    const { at, api } = serverWith([note("a")]);
+    const store = new ResearchStore("w", api);
+    await store.load();
+    at.lose = true;
+    store.move("a", 4, 4);
+    await settled(store);
+    expect(store.get().saving).toBe("saved");
+  });
+
+  it.each<[string, AtlasView]>([
+    ["another project", { state: "ready", root: "/work/b", project: "b", revision: "new", map: { notes: [], edges: [] }, records: [], skipped: [], links: [] }],
+    ["no project", { state: "off" }],
+  ])("never saves a note into a project chosen in another window: %s", async (_name, view) => {
+    const { at, api } = serverWith([]);
+    (at.view as Ready).revision = "new";
+    const store = new ResearchStore("w", api);
+    await store.load();
+    at.view = view;
+    store.addNote(newNote("n", 0, 0));
+    await store.load();
+    store.finish("n", "about a");
+    await settled(store);
+    expect(store.get()).toMatchObject({ saving: "moved", root: "/work/a", map: { notes: [{ text: "about a" }] } });
+    if (at.view.state === "ready") expect(at.view.map.notes).toEqual([]);
+    await store.takeNewer();
+    expect(store.get()).toMatchObject({ saving: "saved", state: view.state, map: { notes: [] } });
+  });
+
+  it("follows a project chosen in another window when nothing is unsaved", async () => {
+    const { at, api } = serverWith([note("a")]);
+    const store = new ResearchStore("w", api);
+    await store.load();
+    store.read({ kind: "index", noteId: null });
+    at.view = { ...(at.view as Ready), root: "/work/b", project: "b" };
+    await store.load();
+    expect(store.get()).toMatchObject({ project: "b", reading: [] });
+  });
+
+  it("keeps the map while the folder is away", async () => {
+    const { at, api } = serverWith([note("a")]);
+    const store = new ResearchStore("w", api);
+    await store.load();
+    const there = at.view;
+    at.view = { state: "unavailable", root: "/work/a", reason: "the folder is gone" };
+    await store.load();
+    expect(store.get()).toMatchObject({ state: "unavailable", reason: "the folder is gone" });
+    at.view = there;
+    await store.load();
+    expect(store.get()).toMatchObject({ state: "ready", map: { notes: [{ id: "a" }] } });
+  });
+
+  it("asks for the links again when a deleted note comes back", async () => {
+    const { at, api } = serverWith([note("a")]);
+    const store = new ResearchStore("w", api);
+    await store.load();
+    store.remove("a");
+    await settled(store);
+    (at.view as Ready).links = [{ noteId: "a", place: "idea" }];
+    store.undo();
+    await settled(store);
+    await vi.waitFor(() => expect(store.get().links).toEqual([{ noteId: "a", place: "idea" }]));
+  });
+
+  it("links a note to a place once the server has the note, and says when it could not", async () => {
+    const { at, api } = serverWith([]);
+    const store = new ResearchStore("w", api);
+    await store.load();
+    store.addNote(newNote("n", 0, 0));
+    store.finish("n", "text");
+    await store.link("n", "idea-1", true);
+    expect(store.get().links).toEqual([{ noteId: "n", place: "idea-1" }]);
+    expect(vi.mocked(api.save).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(api.link).mock.invocationCallOrder[0]!);
+    at.view = { ...(at.view as Ready), root: "/work/b", links: [] };
+    await expect(store.link("n", "idea-1", false)).rejects.toThrow("409");
+    expect(store.get().root).toBe("/work/b");
+  });
+
+  it("leaves the Agents map alone on a server without projects", async () => {
+    const store = new ResearchStore("w", { ...serverWith([]).api, load: async () => Promise.reject(failed(404)) });
+    await store.load();
+    expect(store.get().state).toBe("absent");
+  });
+
+  it("looks again after a first look that failed", async () => {
+    const { at, api } = serverWith([note("a")]);
+    vi.mocked(api.load).mockRejectedValueOnce(new Error("no answer"));
+    const store = new ResearchStore("w", api);
+    await store.load();
+    expect(store.get().state).toBe("loading");
+    await store.load();
+    expect(store.get()).toMatchObject({ state: "ready", root: (at.view as Ready).root });
+  });
+
+  it("forgets the place on the map with the project it belongs to", async () => {
+    const { at, api } = serverWith([note("a")]);
+    const store = new ResearchStore("w", api);
+    await store.load();
+    store.keepView({ x: 9, y: 9, zoom: 1 });
+    await store.load();
+    expect(store.kept.view).not.toBeNull();
+    at.view = { ...(at.view as Ready), root: "/work/b" };
+    await store.load();
+    expect(store.kept.view).toBeNull();
+  });
+});
+
+describe("the example project", () => {
+  it("is valid and answers like the server", () => {
+    const data = buildResearchDataset();
+    expect(validateFixtureDataset(data)).toBe(true);
+    const birds = data.atlas!["ws-birds"]!;
+    const none = new URLSearchParams();
+    expect(answerAtlas(birds, "GET", "", undefined, none)).toMatchObject({ state: "ready" });
+    expect(() => answerAtlas(birds, "PUT", "/map", { root: "/else", revision: "r1", map: { notes: [], edges: [] } }, none)).toThrow();
+    expect(answerAtlas(undefined, "GET", "", undefined, none)).toEqual({ state: "off" });
+  });
+});

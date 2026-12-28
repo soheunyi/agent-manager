@@ -1,0 +1,202 @@
+// A record or a source, read in the column of the map, so the conversation beside it stays as it was.
+
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { AtlasRecord, AtlasSource } from "../../../shared/projectAtlas.ts";
+import { openAtlasSource, readAtlasSource } from "../api.ts";
+import { ToolButton, ToolGroup } from "../overview/controls.tsx";
+import { clock } from "../overview/model.ts";
+import { FileReader, Prose } from "../overview/Prose.tsx";
+import { canRead, dayOf, HISTORY, insideProject, noteName, recordAt, tableOf } from "./notes.ts";
+import type { Ref, Research, ResearchStore } from "./store.ts";
+
+const keyOf = (r: Ref): string => JSON.stringify(r);
+/** With fewer entries than this the eye is faster than a search. */
+const SEARCH_FROM = 9;
+const ROWS_SHOWN = 200;
+const LEVEL: Record<string, string> = { major: "Major", minor: "Minor" };
+
+/** The title stands above the text already. */
+const bodyOf = (r: AtlasRecord): string => r.body.replace(/^\s*#\s+.+\n?/, "");
+const nameOf = (path: string): string => path.split("/").at(-1)!;
+
+/** Where a file link leads when the page can show it. `folder` is where the text with the link stands. */
+export function refFor(research: Research, folder: string, written: string): Ref | null {
+  if (research.state !== "ready" || !research.root) return null;
+  const path = insideProject(research.root, folder, written);
+  // A shared history can lie outside the project. The server knows its folder, so a record's links go there as written.
+  const record = recordAt(research.records, path ?? written);
+  if (record && (path === null ? !written.includes("/") : path === `${HISTORY}/${nameOf(path)}`)) return { kind: "record", name: record.name };
+  return path !== null && canRead(path) ? { kind: "source", path } : null;
+}
+
+export function Reader({ ws, store, research, now, placeName, onLeave, leaveLabel }: {
+  ws: string;
+  store: ResearchStore;
+  research: Research;
+  now: number;
+  /** The name of an Idea or Main, or null when it is gone. */
+  placeName: (id: string) => string | null;
+  /** Closes the last page. */
+  onLeave: () => void;
+  leaveLabel: string;
+}) {
+  const at = research.reading.at(-1)!;
+  const body = useRef<HTMLDivElement | null>(null);
+  const kept = useRef(new Map<string, number>());
+  const [query, setQuery] = useState("");
+  const { source, failed } = useSource(ws, store, research.root, at);
+  const loaded = at.kind !== "source" || source !== null || failed !== null;
+  useLayoutEffect(() => {
+    if (body.current && loaded) body.current.scrollTop = kept.current.get(keyOf(at)) ?? 0;
+  }, [keyOf(at), loaded]);
+  // The keyboard follows to the new page, unless the user is writing.
+  useEffect(() => {
+    if (!document.activeElement?.matches("textarea, input")) body.current?.focus({ preventScroll: true });
+  }, [keyOf(at)]);
+
+  const { notes } = research.map;
+  const back = () => (research.reading.length > 1 ? store.back() : onLeave());
+  const record = at.kind === "record" ? research.records.find((r) => r.name === at.name) ?? recordAt(research.records, at.name) : undefined;
+  const path = source?.path ?? (at.kind === "source" ? at.path : null);
+  const of = at.kind === "index" && at.noteId ? notes.find((n) => n.id === at.noteId) : undefined;
+  const row = (key: string, name: string, note: string, run: () => void) => (
+    <li key={key}><button type="button" className="rs-row" onClick={run}><span>{name}</span>{note && <small>{note}</small>}</button></li>
+  );
+  const recordRow = (r: AtlasRecord) => row(r.name, r.title, [r.superseded ? "Superseded" : LEVEL[r.significance], dayOf(r.date, now)].filter(Boolean).join(", "), () => store.read({ kind: "record", name: r.name }));
+  const sourceRow = (p: string) => row(p, nameOf(p), p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "", () => store.read({ kind: "source", path: p }));
+  const onMap = notes.filter((n) => (record ? n.history.some((h) => recordAt(research.records, h)?.name === record.name) : path !== null && n.files.includes(path)));
+  const related = record ? record.related.flatMap((r) => recordAt(research.records, r) ?? []) : [];
+  const citing = record ? research.records.filter((r) => r.related.some((x) => recordAt(research.records, x)?.name === record.name) && !related.includes(r)) : [];
+
+  // The links of a record start at the history folder, those of a file at its own.
+  const folder = record ? HISTORY : path?.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
+  const readFile = useMemo(() => (written: string) => {
+    const ref = refFor(research, folder, written);
+    if (ref?.kind === "record") return () => store.read(ref);
+    if (record && !/^[/~]/.test(written)) return () => store.read({ kind: "source", path: written, from: "record" });
+    return ref ? () => store.read(ref) : null;
+  }, [research.records, research.root, research.state, folder, record?.name, store]);
+
+  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const has = (...texts: string[]) => words.every((w) => texts.some((t) => t.toLowerCase().includes(w)));
+  const own = of
+    ? { records: of.history.flatMap((h) => recordAt(research.records, h) ?? []), sources: of.files }
+    : { records: research.records, sources: [...new Set(notes.flatMap((n) => n.files))].sort() };
+  const records = own.records.filter((r) => has(r.title, r.name, r.body));
+  const sources = own.sources.filter((p) => has(p));
+
+  return (
+    <div className="rs-reader" role="region" aria-label="Records and sources"
+      onKeyDown={(e) => {
+        if (e.key === "Escape" && !e.nativeEvent.isComposing) back();
+      }}>
+      <div className="ov-map-head">
+        <ToolGroup><ToolButton icon="back" onClick={back}>{research.reading.length > 1 ? "Back" : leaveLabel}</ToolButton></ToolGroup>
+        <span className="rs-kind">{at.kind === "record" ? "Record" : at.kind === "source" ? "Source" : of ? "Behind this note" : "Records and sources"}</span>
+        {at.kind === "source" && <OpenInApp ws={ws} root={research.root ?? ""} at={at} />}
+      </div>
+      <div className="rs-reader-body" ref={body} tabIndex={0} onScroll={(e) => loaded && kept.current.set(keyOf(at), e.currentTarget.scrollTop)}>
+        <article key={keyOf(at)}>
+          <FileReader.Provider value={readFile}>
+            {record && (
+              <>
+                <h2>{record.title}</h2>
+                <p className="rs-meta">{[`Recorded ${dayOf(record.date, now)}`, LEVEL[record.significance]?.toLowerCase()].filter(Boolean).join(", ")}</p>
+                {record.superseded && <p className="rs-old">A later record replaced this one.</p>}
+                <Prose source={bodyOf(record)} />
+              </>
+            )}
+            {at.kind === "record" && !record && <p className="ov-quiet">This record is not in the project history any more.</p>}
+            {at.kind === "source" && (
+              <>
+                <h2>{source?.title ?? nameOf(at.path)}</h2>
+                <p className="rs-meta">{[path, source?.modifiedAt && clock(source.modifiedAt, now)].filter(Boolean).join(", ")}</p>
+                {failed !== null ? <p className="ov-quiet">Not opened: {failed}.</p> : source ? <SourceBody source={source} /> : <p className="ov-quiet">Loading…</p>}
+              </>
+            )}
+          </FileReader.Provider>
+          {related.length + citing.length > 0 && <section><h3>Related records</h3><ul>{[...related, ...citing].map(recordRow)}</ul></section>}
+          {at.kind !== "index" && onMap.length > 0 && (
+            <section>
+              <h3>On the map</h3>
+              <ul>{onMap.map((n) => row(n.id, noteName(n), research.links.filter((l) => l.noteId === n.id).flatMap((l) => placeName(l.place) ?? []).join(", "), () => store.showNote(n.id)))}</ul>
+            </section>
+          )}
+          {at.kind === "index" && (
+            <>
+              {of && <h2>{noteName(of)}</h2>}
+              {!of && own.records.length + own.sources.length >= SEARCH_FROM && (
+                <input type="search" className="rs-search" placeholder="Search records and sources" aria-label="Search records and sources" value={query} onChange={(e) => setQuery(e.target.value)} />
+              )}
+              {records.length > 0 && <section><h3>Records</h3><ul>{records.map(recordRow)}</ul></section>}
+              {sources.length > 0 && <section><h3>Sources on the map</h3><ul>{sources.map(sourceRow)}</ul></section>}
+              {records.length + sources.length === 0 && <p className="ov-quiet">{words.length > 0 ? "Nothing matches." : "This project has no records yet, and no note names a file."}</p>}
+              {!of && research.skipped.length > 0 && <p className="ov-quiet">Could not be read: {research.skipped.join(", ")}.</p>}
+            </>
+          )}
+        </article>
+      </div>
+    </div>
+  );
+}
+
+function useSource(ws: string, store: ResearchStore, root: string | null, at: Ref): { source: AtlasSource | null; failed: string | null } {
+  const key = at.kind === "source" ? keyOf(at) : null;
+  const [state, setState] = useState<{ key: string | null; source: AtlasSource | null; failed: string | null }>({ key: null, source: null, failed: null });
+  useEffect(() => {
+    if (at.kind !== "source" || root === null) return;
+    let current = true;
+    readAtlasSource(ws, { root, path: at.path, from: at.from }).then(
+      (source) => current && setState({ key, source, failed: null }),
+      (err: unknown) => {
+        if (!current) return;
+        setState({ key, source: null, failed: err instanceof Error ? err.message : String(err) });
+        // Another window chose another project.
+        if ((err as { status?: number }).status === 409) void store.load();
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [ws, root, key]);
+  return state.key === key ? state : { source: null, failed: null };
+}
+
+function OpenInApp({ ws, root, at }: { ws: string; root: string; at: Extract<Ref, { kind: "source" }> }) {
+  const [note, setNote] = useState<string | null>(null);
+  useEffect(() => setNote(null), [keyOf(at)]);
+  const open = () => openAtlasSource(ws, { root, path: at.path, from: at.from }).then(
+    ({ result }) => setNote(result === "missing" ? "No file here now" : result === "revealed" ? "Shown in Finder" : null),
+    (err: unknown) => setNote(err instanceof Error ? err.message : String(err)),
+  );
+  return <><span className="rs-note-line" role="status">{note}</span><ToolGroup><ToolButton onClick={() => void open()}>Open in app</ToolButton></ToolGroup></>;
+}
+
+function SourceBody({ source }: { source: AtlasSource }) {
+  const separator = /\.csv$/i.test(source.path) ? "," : /\.tsv$/i.test(source.path) ? "\t" : null;
+  const text = source.text ?? "";
+  return (
+    <Fragment>
+      {source.kind === "image" && source.dataUrl ? <img className="rs-image" src={source.dataUrl} alt={source.title} />
+        : source.kind !== "text" ? <p className="ov-quiet">This kind of file cannot be shown here. Open it in its own app.</p>
+        : separator ? <Table rows={tableOf(text, separator)} />
+        : /\.(?:md|markdown)$/i.test(source.path) ? <Prose source={text} />
+        : <pre className="rs-plain" tabIndex={0}>{text}</pre>}
+      {source.truncated && <p className="ov-quiet">Only the beginning is shown. Open it in its app to see the rest.</p>}
+    </Fragment>
+  );
+}
+
+function Table({ rows: [head = [], ...rows] }: { rows: string[][] }) {
+  return (
+    <>
+      <div className="ov-prose"><div className="ov-prose-table" tabIndex={0}>
+        <table>
+          <thead><tr>{head.map((c, i) => <th key={i}>{c}</th>)}</tr></thead>
+          <tbody>{rows.slice(0, ROWS_SHOWN).map((row, r) => <tr key={r}>{head.map((_, i) => <td key={i}>{row[i] ?? ""}</td>)}</tr>)}</tbody>
+        </table>
+      </div></div>
+      {rows.length > ROWS_SHOWN && <p className="ov-quiet">The first {ROWS_SHOWN} of {rows.length} rows.</p>}
+    </>
+  );
+}
