@@ -4,7 +4,7 @@ import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 
 import { parseTyped, type TypedMessage } from "../../../shared/typedMessage.ts";
 import type { AgentView, AttentionTriageSnapshot } from "../../../shared/types.ts";
 import { PushButton } from "./controls.tsx";
-import { findPlace, mergeConversation, sentState, type Entry, type ReadingPlace } from "./conversation.ts";
+import { mergeConversation, openingTop, sentState, type Entry, type ReadingPlace } from "./conversation.ts";
 import { WithMath } from "./Formula.tsx";
 import { clock, kindName } from "./model.ts";
 import { FileLink, PlainProse, Prose } from "./Prose.tsx";
@@ -16,8 +16,6 @@ const LONG_MESSAGE = 900;
 /** A selected passage only has to be recognised. */
 const LONG_QUOTE = 280;
 const NEAR_END = 48;
-/** Conversations already opened at their first new message in this visit. */
-const opened = new Set<string>();
 /** The message at the top of each conversation that was left before its end, and how far it was scrolled past. */
 const left = new Map<string, ReadingPlace>();
 
@@ -56,7 +54,6 @@ export function ChatPane({ agent, chat, isMain, working, triage, logs, logsFaile
   const marked = since !== null && (markAt < entries.length || news !== null);
 
   const box = useRef<HTMLDivElement | null>(null);
-  const mark = useRef<HTMLDivElement | null>(null);
   const placed = useRef(false);
   /** Placed among the messages that did load, for as long as others are missing. */
   const partly = useRef(false);
@@ -101,9 +98,7 @@ export function ChatPane({ agent, chat, isMain, working, triage, logs, logsFaile
   const latest = useRef(settle);
   latest.current = settle;
   const takeOver = () => {
-    if (placed.current) return;
-    byHand.current = true;
-    opened.add(visit);
+    if (!placed.current) byHand.current = true;
   };
   const onScroll = () => {
     if (watch.current?.moved()) takeOver();
@@ -121,20 +116,13 @@ export function ChatPane({ agent, chat, isMain, working, triage, logs, logsFaile
     const el = box.current;
     if (!el || !ready) return;
     const place = !placed.current && (!partly.current || (whole && !byHand.current));
-    const first = !opened.has(visit);
     partly.current = !whole;
-    if (whole) {
-      placed.current = true;
-      opened.add(visit);
-    }
+    if (whole) placed.current = true;
     if (place) {
-      // A return visit starts where the last one ended, and a look at another place comes back to the message being read.
-      // Everything else starts at the newest message.
-      const kept = left.get(visit);
-      const found = kept && findPlace(entries, kept);
-      const message = found && messagesIn(el)[found.index];
-      el.scrollTop = message ? message.offsetTop + found.past
-        : marked && first && mark.current ? mark.current.offsetTop - 12 : el.scrollHeight;
+      // A look at another place comes back to the message being read. Everything else starts at the newest message, with
+      // the line for what is new further up.
+      const messages = messagesIn(el);
+      el.scrollTop = openingTop(entries, left.get(visit), (i) => messages[i]?.offsetTop, el.scrollHeight);
       size.current = `${el.clientWidth}x${el.clientHeight}`;
     } else if (before.current !== null) {
       el.scrollTop += el.scrollHeight - before.current;
@@ -178,7 +166,7 @@ export function ChatPane({ agent, chat, isMain, working, triage, logs, logsFaile
       sent={e.from === "you" && (said || e.waits !== "reply") ? sentState(e, app, working, now) : null} />
   );
   const divider = marked && (
-    <div ref={mark} className="ov-since"><span>New since {clock(since!, now).replace(/^Yesterday/, "yesterday")}</span></div>
+    <div className="ov-since"><span>New since {clock(since!, now).replace(/^Yesterday/, "yesterday")}</span></div>
   );
   const summary = (
     <Fragment key="news">
