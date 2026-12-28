@@ -872,6 +872,11 @@ export class FixtureStore {
     }
 
     // Agents
+    if (method === "POST" && pathname === "/api/open-file") {
+      // Nothing opens in a preview. The name decides which answer the page has to show.
+      const { path } = body as { path: string };
+      return { result: /missing/.test(path) ? "missing" : /\.(pdf|png|md|py)$/.test(path) ? "opened" : "revealed", path } as T;
+    }
     const agentMatch = pathname.match(/^\/api\/agents\/([^/]+)(?:\/(output|messages|open|prompt))?$/);
     if (agentMatch) {
       const agentId = decodeURIComponent(agentMatch[1]!);

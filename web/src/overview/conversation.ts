@@ -7,6 +7,8 @@ export interface Entry {
   /** "you", the chat itself, or another agent that wrote to it. */
   from: "you" | "chat" | "agent";
   who: string;
+  /** The other agent that wrote it, by ID. */
+  by?: string;
   text: string;
   at: number;
   /** Set while a message is not known to have arrived. */
@@ -48,6 +50,7 @@ export function mergeConversation(
         key: `sent:${m.id}`,
         from: m.fromAgentId ? "agent" : "you",
         who: m.fromAgentId ? options.nameOf(m.fromAgentId) : "You",
+        ...(m.fromAgentId ? { by: m.fromAgentId } : {}),
         text: m.text,
         at: m.sentAt,
         ...(!twin && m.outcome === "queued" && m.readAt === null ? { waits: "pickup" as const } : {}),

@@ -28,7 +28,7 @@ export function Findings({ rows, failed, nameOf, now }: { rows: FindingView[] | 
     <ul className="ov-findings">
       {rows.map((f) => (
         <li key={`${f.at}:${f.text.slice(0, 40)}`}>
-          <Prose source={f.text} />
+          <Prose source={f.text} by={f.by} />
           <p className="ov-quiet">{nameOf(f.by)}, {clock(f.at, now)}</p>
         </li>
       ))}
