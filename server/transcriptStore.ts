@@ -16,6 +16,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { isFreshTurnStart, isIgnoredTranscriptText } from "../shared/transcriptTurn.ts";
+import { typedTitle } from "../shared/typedMessage.ts";
 import { ideaChatAgentIds, resolveAgentSessionJoins, type TriageScope } from "../shared/triage.ts";
 import type {
   AgentView,
@@ -763,7 +764,7 @@ export class TranscriptStore {
 
         for (const m of messages) {
           touched.add(m.sessionId);
-          const titleCandidate = m.titleHint?.trim() || (m.role === "user" ? m.body.replace(/\s+/g, " ").trim().slice(0, 120) : "");
+          const titleCandidate = m.titleHint?.trim() || (m.role === "user" ? typedTitle(m.body).replace(/\s+/g, " ").trim().slice(0, 120) : "");
           const isAssistant = m.role === "assistant";
           const withinRetention = retentionCutoffMs === null || m.at >= retentionCutoffMs;
 

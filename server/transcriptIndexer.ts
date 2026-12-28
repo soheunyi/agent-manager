@@ -89,6 +89,15 @@ function extractPlainText(content: unknown): string {
   return parts.join("\n");
 }
 
+const NOTICES = /^\s*(?:<system-reminder>(?:(?!<\/?system-reminder)[\s\S])*<\/system-reminder>\s*)+$/;
+
+/** Claude Desktop can put its own notice before a typed message, as a separate part. Only the message is the user's. */
+function withoutNotices(content: unknown): unknown {
+  if (!Array.isArray(content)) return content;
+  const first = content.findIndex((part) => !(part?.type === "text" && typeof part.text === "string" && NOTICES.test(part.text)));
+  return first > 0 ? content.slice(first) : content;
+}
+
 function clipBody(body: string): string {
   const trimmed = body.trim();
   if (trimmed.length <= DEFAULT_MAX_BODY_CHARS) return trimmed;
@@ -208,7 +217,7 @@ export function parseTranscriptRecord(
     return null;
   }
 
-  const rawBody = extractPlainText(content);
+  const rawBody = extractPlainText(typ === "user" ? withoutNotices(content) : content);
   if (record.isApiErrorMessage === true) meta.turnEndedAt = Math.max(meta.turnEndedAt ?? 0, at);
   if (typ === "user" && /^\[Request interrupted by user(?: for tool use)?\]$/.test(rawBody.trim())) {
     meta.turnEndedAt = Math.max(meta.turnEndedAt ?? 0, at);
