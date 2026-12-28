@@ -7,6 +7,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { ActionContext } from "../server/actions.ts";
+import type { IdeaBinding } from "../server/ideaCaller.ts";
+import { ideaMapRequests } from "../server/ideaMapRequests.ts";
 import { ideaWorkerRequest } from "../server/ideaRequests.ts";
 import { desktopCommands, localTrial } from "../server/localTrial.ts";
 import { Registry } from "../server/registry.ts";
@@ -24,7 +26,7 @@ type Reply = Record<string, unknown>;
 const wait = setTimeout; // Kept real while the server's own polling delays are skipped.
 
 // Made-up profile in a temporary home. The registry, activation, Main watch, helper, HTTP handler and proof are real.
-let root: string, registry: Registry, codex: DatabaseSync, server: http.Server;
+let session: string, root: string, registry: Registry, codex: DatabaseSync, server: http.Server;
 let first: string, second: string, idea: string, ids: Record<string, string>, transcript: string;
 let run: Awaited<ReturnType<typeof start>>;
 let turn: { id: string; status: string; items: unknown[] };
@@ -79,7 +81,8 @@ beforeEach(async () => {
     vi.stubEnv(key, undefined);
   const desktop = join(root, "Library/Application Support/Claude/claude-code-sessions/a/b");
   for (const dir of [join(root, ".codex"), join(root, ".claude/projects/p"), desktop]) mkdirSync(dir, { recursive: true });
-  writeFileSync(join(desktop, host + ".json"), JSON.stringify({ sessionId: host, cliSessionId: cli, cwd: "/p" }));
+  session = join(desktop, host + ".json");
+  writeFileSync(session, JSON.stringify({ sessionId: host, cliSessionId: cli, cwd: "/p" }));
   transcript = join(root, ".claude/projects/p", cli + ".jsonl");
   writeFileSync(transcript, "{}\n");
   codex = new DatabaseSync(join(root, ".codex/state_5.sqlite"));
@@ -198,6 +201,8 @@ it("serves a Claude Main whose workstream has no Idea, and answers in its inbox"
   // The same key belongs to each Main separately.
   expect((await send("main", suggestion)).id).not.toBe(reply.id);
   expect(map().map(i => i.workstream_id).sort()).toEqual([first, second].sort());
+  writeFileSync(session, JSON.stringify({ sessionId: host, cliSessionId: cli, cwd: "/p", isArchived: true }));
+  expect(await send(host, { ...suggestion, key: "s2" })).toEqual({ refused: expect.stringContaining("HTTP 403") });
 });
 
 it("keeps the commands of Main and Idea chats apart", async () => {
@@ -286,4 +291,27 @@ it("keeps neither the suggestion nor the move when its receipt cannot be saved",
   expect(await send("main", suggestion)).toMatchObject({ error: expect.any(String) });
   expect(await send("main", { op: "move-proposal", key: "m1", id })).toMatchObject({ error: expect.any(String) });
   expect(map()).toMatchObject([{ id, parent_id: idea, pending: "new" }]);
+});
+
+it("checks the role and the current Main again when it writes", () => {
+  const { store, owners } = run.service;
+  const binding: IdeaBinding = { threadId: "main", agent: ids.main!, workstream: first, idea: first, generation: 5 };
+  let live: IdeaBinding | null = binding;
+  const requests = ideaMapRequests(registry, store, owners, () => live);
+  const write = (command: object, b = binding) =>
+    requests.record({ binding: b, raw: JSON.stringify(command), turnId: "t", itemId: "i" });
+  const owner = owners.byThread("one")!;
+  expect(() => write(suggestion, owner)).toThrow("Unconfirmed");
+  expect(() => write({ op: "record-finding", key: "f", text: "Tested" })).toThrow("Unconfirmed");
+  for (live of [null, { ...binding, generation: 6 }, { ...binding, agent: ids.next! }, { ...binding, workstream: second }])
+    expect(() => write(suggestion)).toThrow("Unconfirmed");
+  live = binding;
+  registry.updateWorkstream(first, { mainAgentId: ids.next! });
+  expect(() => write(suggestion)).toThrow("Unconfirmed");
+  registry.updateWorkstream(first, { mainAgentId: ids.main! });
+  expect(map()).toEqual([]);
+  expect(write(suggestion)).toMatchObject({ recorded: "proposal" });
+  const { id } = map()[0]!;
+  expect(() => registry.moveProposalToRoot(id)).toThrow("not a waiting sub-idea"); // Already at the top level.
+  expect(() => registry.moveProposalToRoot(registry.addIdea(idea, "Accepted", "", "user", false).id)).toThrow("not a waiting sub-idea");
 });
