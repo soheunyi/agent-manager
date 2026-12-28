@@ -11,7 +11,7 @@ Read the part that matches your job:
 
 ## Use Project Atlas
 
-Use only the installed `project-atlas` skill. Its earlier name, `agent-manager`, still works and has the same content. The role guides and tools stay in `plugin/skills/agent-manager`:
+Use only the installed `project-atlas` skill. It replaces the `agent-manager` skill. The role guides and tools stay in `plugin/skills/agent-manager`:
 
 - [plugin/skills/project-atlas/SKILL.md](plugin/skills/project-atlas/SKILL.md): every agent. Roles, report your task, send messages, and which role guide to read.
 - [plugin/skills/agent-manager/main.md](plugin/skills/agent-manager/main.md): Main only. Stay at the level of ideas and oversight, and re-route work that an idea owns.
@@ -88,10 +88,11 @@ The registry tracks herdr agents by their own session ID, not by pane. When a pa
 `npm run skill:install` (`scripts/skill.ts`):
 
 - Claude Code (`~/.claude/skills`) and Codex (`~/.agents/skills`): separate symlinks to `plugin/skills/project-atlas`, `plugin/skills/agent-manager` and `plugin/skills/relay`. The uninstall command removes the links when they belong to this installation and preserves unrelated skills.
-- `project-atlas` and `agent-manager` are one skill under two names. Keep both links. Running chats and notices still use the earlier name, and the server verifies worker requests by the tool paths in `agent-manager`. Claude Code shows only one of two links to the same file, so each name has its own `SKILL.md`. The text below the header must be identical, and `test/skill-names.test.ts` checks it.
+- `project-atlas` is the skill. `agent-manager` is only a folder: it has no `SKILL.md`, so no app lists it. Keep its link, because it holds the role guides and the tools, and the server verifies worker requests by those paths. `test/skill-names.test.ts` checks both.
+- Update in this order: run `npm run skill:install` right after you update the checkout that the links point to. Until then, a computer that never had the `project-atlas` link has no skill.
 - If the `agent-manager` target is not our link, install leaves it alone and also skips `project-atlas`, because the tools would be missing.
 - Going back to a release without `project-atlas` leaves a dead `project-atlas` link. Claude Code and Codex ignore it. Delete it by hand if you want. Do not run `skill:uninstall` only for this: it also removes the hooks, and Codex may then ask you to trust them again. Run `skill:install` from the older release so that the Antigravity copy goes back too.
-- Antigravity: `agy plugin install plugin/` (a copy). It contains both names. The plugin itself stays `agent-manager`, so a reinstall replaces the old copy and its hooks.
+- Antigravity: `agy plugin install plugin/` (a copy). The plugin itself stays `agent-manager`, so a reinstall replaces the old copy and its hooks.
 - Both apps install a `UserPromptSubmit` hook. Codex also installs `PostToolUse` in `~/.codex/hooks.json`. Claude configures the status line in `~/.claude/settings.json`. The previous file is kept as `*.bak-agent-manager`. Hook commands use the absolute path of the `node` on PATH, because apps can start hooks with a short PATH.
 - Running it again changes nothing. It replaces or removes only its own entries. `skill:status` and `skill:uninstall` exist.
 
