@@ -69,11 +69,11 @@ export function HubMail({
           autoFocus
           required
           disabled={saving}
-          placeholder="Workstream name"
-          aria-label="Workstream name"
+          placeholder="Project name"
+          aria-label="Project name"
         />
         {creating !== snapshot.hubCatalogRevision && !saving && (
-          <span role="alert">The list changed. Check for an existing workstream before trying again.</span>
+          <span role="alert">The list changed. Check for an existing project before trying again.</span>
         )}
         <button disabled={saving || creating !== snapshot.hubCatalogRevision} className="primary">
           Create on hub
@@ -84,14 +84,14 @@ export function HubMail({
       </form>
     ) : (
       <button type="button" className="shell-toggle-btn" onClick={() => setCreating(snapshot.hubCatalogRevision)}>
-        New hub workstream
+        New hub project
       </button>
     ));
   if (!streams.length)
     return (
       <section className="hub-mail">
         <div className="hub-mail-head">
-          <strong>Hub workstreams</strong>
+          <strong>Hub projects</strong>
           {create}
         </div>
       </section>
@@ -141,7 +141,7 @@ export function HubMail({
         <>
           <div className="hub-mail-filters">
             <label>
-              Workstream
+              Project
               <select
                 value={ws.id}
                 onChange={(e) => {

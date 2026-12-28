@@ -44,7 +44,7 @@ export function decisionRows(needs: readonly Need[], nameOf: (id: string) => str
 
 /** Where the last look ended, so that what is new stands above it. */
 export const lookRow = (at: number | null): LogRow[] =>
-  at === null ? [] : [{ key: "look", kind: "look", who: "You", text: "Last looked at this workstream", at, ideaId: null, state: null }];
+  at === null ? [] : [{ key: "look", kind: "look", who: "You", text: "Last looked at this project", at, ideaId: null, state: null }];
 
 export function messageRows(notes: readonly Note[]): LogRow[] {
   return notes.map((n) => ({ key: `message:${n.id}`, kind: "message", who: `${n.from} to ${n.to}`, text: n.text, at: n.at, ideaId: null, state: n.state }));

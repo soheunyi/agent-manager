@@ -92,7 +92,7 @@ export interface HubChatConnectRequest extends HubChatRef {
 
 /** Why a chat cannot be connected to this Idea, or null. The page and the server use the same rule. */
 export function hubChatRefusal(chat: HubChat, ideaId: string): string | null {
-  if (chat.role === "main") return "It is the Main chat of a workstream there";
+  if (chat.role === "main") return "It is the Main chat of a project there";
   if (chat.role === "worker") return "It is a worker there";
   if (chat.idea !== null && chat.idea !== ideaId) return "It already works on another Idea there";
   return null;

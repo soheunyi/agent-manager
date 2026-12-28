@@ -243,7 +243,7 @@ const OPEN_HINT: Record<AgentSource, string> = {
   herdr: "Focus this pane in herdr",
   "claude-app": "Open this session in the Claude app",
   "codex-app": "Open this thread in the ChatGPT app",
-  "agy-app": "Open this chat's project in Antigravity (it has no link to one chat); the page then names the chat to click",
+  "agy-app": "Open this chat's folder in Antigravity (it has no link to one chat); the page then names the chat to click",
   "claude-subagent": "Open the parent session",
 };
 
@@ -285,19 +285,19 @@ function OpenButton({ agent, flash }: { agent: AgentView; flash: Flash }) {
 function placeChip(p: Place): ReactNode {
   switch (p.kind) {
     case "main":
-      return <span className="main-badge" title={`Main of the workstream "${p.ws.name}" (the root idea's thread)`}>★ Main</span>;
+      return <span className="main-badge" title={`Main of the project "${p.ws.name}" (the root idea's thread)`}>★ Main</span>;
     case "idea":
       return p.idea ? (
         <span className="idea-badge" title="This thread is the agent for this idea">idea: {p.idea}</span>
       ) : (
-        <span className="idea-badge for" title="A thread of this workstream that is not linked to an idea yet">thread, no idea yet</span>
+        <span className="idea-badge for" title="A thread of this project that is not linked to an idea yet">thread, no idea yet</span>
       );
     case "coordinator":
       return null;
     case "worker":
       return (
         <span className="idea-badge for" title="Worker assigned to this idea">
-          {p.idea ? `for: ${p.idea}` : "for: the whole workstream"}
+          {p.idea ? `for: ${p.idea}` : "for: the whole project"}
           {p.label ? ` · ${p.label}` : ""}
         </span>
       );
@@ -676,7 +676,7 @@ export function App() {
       try {
         await createWorkstream(name, main?.id ?? null);
         setQuery("");
-        flash(`Workstream “${name}” created`);
+        flash(`Project “${name}” created`);
         return true;
       } catch (err) {
         flash(err instanceof Error ? err.message : String(err), true);
@@ -686,8 +686,8 @@ export function App() {
     rename: (id: string, name: string) => wsAction(patchWorkstream(id, { name }), `Renamed to “${name}”`),
     setMain: (id: string, a: AgentView) => wsAction(patchWorkstream(id, { mainAgentId: a.id }), `Main is now “${a.title}”`),
     addThread: (id: string, a: AgentView) => wsAction(addWorkstreamThread(id, a.id), `Added “${a.title}”`),
-    removeThread: (id: string, a: Pick<AgentView, "id" | "title">) => wsAction(removeWorkstreamThread(id, a.id), `Removed “${a.title}” from the workstream`),
-    remove: (id: string) => wsAction(deleteWorkstream(id), "Workstream deleted; its threads are in Not linked now"),
+    removeThread: (id: string, a: Pick<AgentView, "id" | "title">) => wsAction(removeWorkstreamThread(id, a.id), `Removed “${a.title}” from the project`),
+    remove: (id: string) => wsAction(deleteWorkstream(id), "Project deleted; its threads are in Not linked now"),
   };
   const ideas = useMemo(() => snapshot?.ideas ?? [], [snapshot]);
   const places = useMemo(() => placeIndex(agents, workstreams, ideas), [agents, workstreams, ideas]);
@@ -869,7 +869,7 @@ export function App() {
     return (
       <div className="page shell-classic">
         <header>
-          <h1>Agent Manager</h1>
+          <h1>Project Atlas</h1>
           <span className={`conn ${connClass}`}>{connLabel}</span>
         </header>
         <div className="fixture-fail-closed" role="alert">
@@ -913,7 +913,7 @@ export function App() {
                 setTab("following");
               }}
             >
-              Workstreams
+              Projects
             </button>
             <button
               type="button"
@@ -941,7 +941,7 @@ export function App() {
             <input
               className="search"
               type="search"
-              placeholder={tab === "following" ? "Search workstreams" : "Search all sessions"}
+              placeholder={tab === "following" ? "Search projects" : "Search all sessions"}
               aria-label="Search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
@@ -1002,7 +1002,7 @@ export function App() {
           <HealthChips health={snapshot.health} />
           <div className="controls">
             <div className="segmented" role="group" aria-label="View">
-              <button type="button" aria-pressed={mode === "tree"} onClick={() => setMode("tree")} title="Now: every agent, by workstream and place">
+              <button type="button" aria-pressed={mode === "tree"} onClick={() => setMode("tree")} title="Now: every agent, by project and place">
                 List
               </button>
               <button
@@ -1051,8 +1051,8 @@ export function App() {
               <h2
                 title={
                   ws
-                    ? "Workstream: Main, Idea chats, workers and subagents."
-                    : "Agents in no workstream. Link a thread to an idea on the map."
+                    ? "Project: Main, Idea chats, workers and subagents."
+                    : "Agents in no project. Link a thread to an idea on the map."
                 }
               >
                 {ws ? ws.name : "Not linked"}
@@ -1107,7 +1107,7 @@ export function App() {
   }
 
   const newLayoutButton = (
-    <button type="button" className="atlas-icon-btn" onClick={() => setLayout("overview")} title="Go to the new workstream overview">
+    <button type="button" className="atlas-icon-btn" onClick={() => setLayout("overview")} title="Go to the new project overview">
       New layout
     </button>
   );
@@ -1117,7 +1117,7 @@ export function App() {
       <div className="page shell-classic" data-shell-mode="classic">
         <header className="classic-header">
           <div className="header-left">
-            <h1>Agent Manager</h1>
+            <h1>Project Atlas</h1>
             <span className={`conn ${connClass}`}>{connLabel}</span>
             {fixtureActive && <span className="atlas-badge badge-muted">Sample data · {fixtureName}</span>}
           </div>
@@ -1202,7 +1202,7 @@ export function App() {
                   : atlasSection === "search"
                     ? "Search & Triage"
                   : tab === "following"
-                    ? "Workstreams"
+                    ? "Projects"
                     : mode === "timeline"
                       ? "Timeline"
                       : "All sessions"}
@@ -1214,7 +1214,7 @@ export function App() {
               type="button"
               className="shell-toggle-btn"
               onClick={toggleShellMode}
-              title="Switch to Agent Manager's classic full-width view"
+              title="Switch to Project Atlas's classic full-width view"
             >
               Classic view
             </button>

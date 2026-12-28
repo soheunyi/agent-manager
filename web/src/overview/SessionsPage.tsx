@@ -102,7 +102,7 @@ export function SessionsPage({ frame, rail, banner, snapshot, world, flash, onPl
           {shown.length === 0 && <p className="ov-quiet">No session matches this filter.</p>}
           {shown.map((g, i) => (
             <section key={g.ws?.id ?? g.host ?? "none"}>
-              <h2>{g.ws?.name ?? g.host ?? "In no workstream"}</h2>
+              <h2>{g.ws?.name ?? g.host ?? "In no project"}</h2>
               <table className="ov-table">
                 <colgroup><col /><col /><col /><col /><col /></colgroup>
                 <thead className={i > 0 ? "is-hidden" : ""}>

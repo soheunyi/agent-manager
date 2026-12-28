@@ -1,4 +1,4 @@
-// Installs the Agent Manager and relay skills for every agent app found on this Mac.
+// Installs the Project Atlas (formerly Agent Manager) and relay skills for every agent app found on this Mac.
 //   node scripts/skill.ts install    (npm run skill:install)
 //   node scripts/skill.ts uninstall  (npm run skill:uninstall)
 //   node scripts/skill.ts status     (npm run skill:status)
@@ -6,6 +6,8 @@
 // Claude Code and Codex: a symlink to the skill folder in this repo, so edits reach them at once.
 // Antigravity: `agy plugin install <repo>/plugin`, which copies the plugin. Run install again after
 // editing the skill. Running install twice changes nothing else.
+// The skill is project-atlas. The agent-manager link must stay beside it: that folder has no SKILL.md, so no app
+// lists it, but it holds the role guides and the tools, at paths the server verifies.
 // Only links that point into this repo are replaced or removed; a real folder at a target is left alone.
 //
 // Install also adds a UserPromptSubmit hook (scripts/inbox-hook.ts) to ~/.claude/settings.json and
@@ -25,7 +27,10 @@ import { fileURLToPath } from "node:url";
 export const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const PLUGIN_DIR = path.join(REPO, "plugin");
 export const SKILL_DIR = path.join(PLUGIN_DIR, "skills", "agent-manager");
+/** The internal name. Tool paths, the Antigravity plugin and its hooks depend on it. */
 const NAME = "agent-manager";
+/** The name of the skill, which users and chats see. */
+const PUBLIC_NAME = "project-atlas";
 
 export interface LinkTarget {
   app: string;
@@ -273,12 +278,20 @@ function main(cmd: string | undefined): void {
     }
     const skills = [
       { label: t.app, link: t.link, source: SKILL_DIR },
+      {
+        label: `${t.app} ${PUBLIC_NAME}`,
+        link: path.join(path.dirname(t.link), PUBLIC_NAME),
+        source: path.join(PLUGIN_DIR, "skills", PUBLIC_NAME),
+        needs: t.link,
+      },
       { label: t.app + " relay", link: path.join(path.dirname(t.link), "relay"), source: path.join(PLUGIN_DIR, "skills", "relay") },
     ];
-    for (const { label, link, source } of skills) {
-      if (cmd === "install") lines.push(`${label}: ${ensureLink(link, source)} ${link}`);
+    for (const { label, link, source, needs } of skills) {
+      // Without our tools at the earlier name, the new skill would point the chat at someone else's folder.
+      if (cmd === "install" && needs && !isOurLink(needs, REPO)) lines.push(`${label}: skipped: ${needs} is not our link`);
+      else if (cmd === "install") lines.push(`${label}: ${ensureLink(link, source)} ${link}`);
       else if (cmd === "uninstall") lines.push(`${label}: ${removeLink(link)} ${link}`);
-      else lines.push(`${label}: ${isOurLink(link, REPO) && fs.existsSync(link) ? "installed" : "not installed"} ${link}`);
+      else lines.push(`${label}: ${[link, needs ?? link].every((l) => isOurLink(l, REPO) && fs.existsSync(l)) ? "installed" : "not installed"} ${link}`);
     }
   }
   for (const t of hookTargets()) {

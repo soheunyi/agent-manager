@@ -132,6 +132,6 @@ def integrate(number, base, head):
         root = Path(name)
         repo = root/"repo"
         repo.mkdir()
-        tree = candidate(repo,f"git@github.com:{review.REPO}.git",number,base,head)
+        tree = candidate(repo,f"git@github.com:{review.current_name()}.git",number,base,head)
         checks(root,repo)
         return tree

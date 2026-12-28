@@ -95,7 +95,7 @@ export function ConnectChat({ idea, ideas, ws, world, current, findings, onConne
       <section>
         <h2>{kept ? "Use another chat" : "Connect a chat you already have"}</h2>
         <p>{current
-          ? `“${current.title}” then leaves this workstream. It is not deleted, and the findings stay here.`
+          ? `“${current.title}” then leaves this project. It is not deleted, and the findings stay here.`
           : kept ? `“${kept}” is then no longer connected. It is not deleted, and the findings stay here.`
           : at === null ? "An Idea has one chat. It keeps the context, and you talk to it here." : "An Idea has one chat. It keeps the context."}</p>
         {(hub === "loading" ? place !== null || idea.hubChat : hub.state !== "off") && (
@@ -208,10 +208,10 @@ export function ConnectChat({ idea, ideas, ws, world, current, findings, onConne
         <section><button type="button" className="ov-link" onClick={onCancel}>Keep the chat it has</button></section>
       ) : (
         <section>
-          <h2>{ws.mainId ? "Or leave it with Main" : "This workstream has no Main chat"}</h2>
+          <h2>{ws.mainId ? "Or leave it with Main" : "This project has no Main chat"}</h2>
           <p>{ws.mainId
             ? "Nothing to set up. Main looks after this Idea until it has a chat, and a message you write below goes to Main."
-            : "The first chat that joins a workstream becomes its Main. To avoid that, choose the Main chat first, under Main."}</p>
+            : "The first chat that joins a project becomes its Main. To avoid that, choose the Main chat first, under Main."}</p>
         </section>
       )}
     </div>
