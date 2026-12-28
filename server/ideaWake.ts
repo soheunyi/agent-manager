@@ -113,9 +113,9 @@ export function ideaWake(ctx:ActionContext,from:string,to:string,thread:string,i
 }
 
 /**
- * Asks Codex Desktop to run the notice just queued for a message the user sent from the web page. A closed chat does
- * not run its queue by itself. The user chose this chat, so no enrollment is needed, and older unread messages do not
- * stop it: one inbox read takes them all. Resuming the chat runs everything that waits in it, so it is left alone when
+ * Asks Codex Desktop to run a notice that waits in a closed chat, which does not run its queue by itself. Used for a
+ * message the user sent from the web page, where the user chose the chat, and for unread mail of a linked chat
+ * (unreadWake.ts). No enrollment is needed, and older unread messages do not stop it: one inbox read takes them all. Resuming the chat runs everything that waits in it, so it is left alone when
  * anything there is not a notice from this server. Returns true when the wake link was sent.
  */
 export async function wakeForUser(ctx:ActionContext,thread:string,message:number):Promise<boolean>{

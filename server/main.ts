@@ -60,6 +60,8 @@ import { collect, finalizeKeys, herdrAgentToView, livePaneOf, stoppedHerdrView }
 import { readClaudeAppSessions } from "./sources/claudeApp.ts";
 import { sendCodexDirect } from "./codexDirect.ts";
 import { wakeForUser } from "./ideaWake.ts";
+import { keepUnsentNotices } from "./claudeReconnect.ts";
+import { UnreadWatch } from "./unreadWake.ts";
 import { CodexWakeStore } from "./codexWake.ts";
 import { claudeInboxIdle, codexWakes, confirmClaudeNotice, queueCodexNotice, sendClaudeNotice, setMessageViewOrigin } from "./desktopNotice.ts";
 import { AgyWakeBroker, createAgyWakeSender, handleAgyWakeRoute } from "./agyWake.ts";
@@ -70,7 +72,7 @@ import { historyFolder } from "./researchMap.ts";
 import { WorkerLifecycle } from "./workerLifecycle.ts";
 import { TAIL_LINES, userAlertText } from "./health.ts";
 import { readCodexAppThreads } from "./sources/codexApp.ts";
-import { readAgyAppConversations } from "./sources/agyApp.ts";
+import { checkAgyConversationIdle, readAgyAppConversations } from "./sources/agyApp.ts";
 import { createAgyCliReader, enrichAgyCliViews } from "./sources/agyCli.ts";
 import { readClaudeSubagents, subagentSessionIds } from "./sources/claudeSubagents.ts";
 import { loadOrCreateToken, tokenFromRequest, tokenMatches } from "./auth.ts";
@@ -159,6 +161,8 @@ const registry = new Registry(process.env.AM_REGISTRY ?? REGISTRY_FILE, {
     : {}),
 });
 codexWakes.keepIn(new CodexWakeStore(registry.getDatabase()));
+keepUnsentNotices(registry);
+const unreadWatch = new UnreadWatch(registry.getDatabase());
 try {
   registry.transcripts.ensureMigrated();
 } catch (err) {
@@ -470,7 +474,10 @@ async function refresh(): Promise<void> {
   await dispatchRuntime.syncLiveLaunchArgs(next, rawHerdrAgents).catch(() => undefined);
   notifyAuth(next);
   void codexWakes.retryPickedUp().catch(err => console.warn("Could not cancel Codex wake", err));
-  void noticeReturnedClaudeChats(actionContext(), claudeInboxIdle).catch(err => console.error("Claude reconnect notice failed:", err));
+  void noticeReturnedClaudeChats(actionContext(), claudeInboxIdle,
+    id => agyWakeBroker.hasWaiter() && checkAgyConversationIdle(id).eligible).catch(err => console.error("Reconnect notice failed:", err));
+  void unreadWatch.check(actionContext(), chat => next.triage?.byAgentKey[chat.key]?.turnInProgress === true)
+    .catch(err => console.error("Unread message check failed:", err));
   trial?.poll(next,lifecycle,now);
   for (const ws of workstreams) ws.workerRouting = workerRouting(ws,next);
   lifecycle.observe(next, now, rawHerdrAgents);
