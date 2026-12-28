@@ -185,10 +185,11 @@ describe("map layout", () => {
     const bounds = { minX: 10, minY: 0, maxX: 610, maxY: 300, width: 600, height: 300 };
     const root = { center: { x: 37, y: 150 }, box: { width: 54, height: 28 } };
     expect(overviewFit(bounds, { width: 700, height: 400 })).toBe(1);
-    expect(overviewViewport(bounds, { width: 700, height: 400 }, root)).toEqual({ x: 22, y: 50, zoom: 1 });
+    expect(overviewViewport(bounds, { width: 700, height: 400 }, root)).toEqual({ x: 40, y: 50, zoom: 1 });
     expect(overviewFit(bounds, { width: 380, height: 400 })).toBeNull();
     const near = overviewViewport(bounds, { width: 380, height: 400 }, root);
     expect(near.y + 150 * near.zoom).toBeCloseTo(200);
+    expect(near.x + 10 * near.zoom).toBeCloseTo(32);
   });
 });
 
