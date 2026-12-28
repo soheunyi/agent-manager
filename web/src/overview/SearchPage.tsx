@@ -10,7 +10,7 @@ import { useSearchTriage } from "../SearchTriage.tsx";
 import { TypedContext } from "./ChatPane.tsx";
 import { GlyphMark, IconButton, PushButton, ToolButton, ToolGroup } from "./controls.tsx";
 import { FrameView, SideToggle } from "./Frame.tsx";
-import { MessageBox } from "./MessageBox.tsx";
+import { MessageBox, type Change } from "./MessageBox.tsx";
 import { chatState, clock, kindName, since, type Glyph } from "./model.ts";
 import { Prose } from "./Prose.tsx";
 import { SectionSide } from "./SectionSide.tsx";
@@ -31,7 +31,7 @@ export function marked(text: string, query: string): ReactNode[] {
 export function SearchPage({ frame, rail, banner, snapshot, world, flash, onPlace, streamEpoch, drafts, onDraft }: SectionProps & {
   streamEpoch: number;
   drafts: Readonly<Record<string, string>>;
-  onDraft: (place: string, text: string) => void;
+  onDraft: (place: string, text: Change<string>) => void;
 }) {
   const { agents, workstreams, ideas, places, now } = world;
   const search = useSearchTriage({ workstreams, ideas, agents, triage: snapshot.triage, streamEpoch, now, flash });

@@ -13,6 +13,8 @@ import { FrameView, SideToggle, useFrame } from "./Frame.tsx";
 import { HubPage } from "./HubPage.tsx";
 import { Jump, isJumpKey, type JumpGroup } from "./Jump.tsx";
 import { LAST_LOOK_KEY, readLooks, recordLook } from "./lastLook.ts";
+import type { Mention } from "../research/mention.ts";
+import type { Change } from "./MessageBox.tsx";
 import { ideaGlyph, ideaRows, type World } from "./model.ts";
 import { SearchPage } from "./SearchPage.tsx";
 import { SessionsPage } from "./SessionsPage.tsx";
@@ -54,6 +56,7 @@ export function OverviewShell({ snapshot, places, now, lost, section, onSection,
   const frame = useFrame();
   const [currentId, setCurrentId] = useStored("am-workstream", "", isString);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [mentions, setMentions] = useState<Record<string, readonly Mention[]>>({});
   /** Goes up when another page or the jump list leads to a place, so that the page opens again there. */
   const [turn, setTurn] = useState(0);
   const [created, setCreated] = useState<{ id: string; name: string } | null>(null);
@@ -148,7 +151,8 @@ export function OverviewShell({ snapshot, places, now, lost, section, onSection,
   );
 
   if (!snapshot) return plain(<p className="ov-quiet ov-loading">{lost ? "Waiting for the server." : "Connecting…"}</p>);
-  const onDraft = (place: string, text: string) => setDrafts((prev) => ({ ...prev, [place]: text }));
+  const onDraft = (place: string, text: Change<string>) => setDrafts((prev) => ({ ...prev, [place]: typeof text === "string" ? text : text(prev[place] ?? "") }));
+  const onMentions = (place: string, change: (now: readonly Mention[]) => readonly Mention[]) => setMentions((prev) => ({ ...prev, [place]: change(prev[place] ?? []) }));
   const onPlace = (wsId: string, ideaId: string | null) => {
     if (wsId !== current?.id) go(wsId);
     setLeftAt((prev) => ({ ...prev, [wsId]: ideaId }));
@@ -195,6 +199,8 @@ export function OverviewShell({ snapshot, places, now, lost, section, onSection,
         snapshot={snapshot}
         drafts={drafts}
         onDraft={onDraft}
+        mentions={mentions}
+        onMentions={onMentions}
         renderOpen={renderOpen}
       />
     ) : (

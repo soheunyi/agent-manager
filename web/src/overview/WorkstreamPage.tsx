@@ -8,6 +8,7 @@ import { EdgeActivity } from "../EdgeActivity.tsx";
 import { Icon } from "../icons.tsx";
 import { ExperimentLogs } from "../ExperimentLogs.tsx";
 import { chatOf, confirmReject, IdeaInspector, IdeaMap, type IdeaMapProps, type OverviewCard } from "../IdeaMap.tsx";
+import { mentionOf, stateOf, withMention, type Mention } from "../research/mention.ts";
 import { withNote } from "../research/notes.ts";
 import { ProjectSheet } from "../research/ProjectSheet.tsx";
 import { Reader, refFor } from "../research/Reader.tsx";
@@ -26,7 +27,7 @@ import { Findings, useFindings } from "./Findings.tsx";
 import { FrameView, Sheet, SideToggle, type Frame } from "./Frame.tsx";
 import { moveChat, type ChatOption } from "./ideaChat.ts";
 import { Jump } from "./Jump.tsx";
-import { MessageBox } from "./MessageBox.tsx";
+import { MessageBox, type Change } from "./MessageBox.tsx";
 import { activeRows, agentGlyph, chatState, ideaGlyph, ideaLine, ideaRows, kindName, latestFindings, needsOf, newFindingsLine, strayNeeds, type ActiveRow, type Need, type World } from "./model.ts";
 import { Proposal } from "./Proposal.tsx";
 import { FileReader } from "./Prose.tsx";
@@ -89,12 +90,15 @@ const NEW_IDEA = "new-idea";
 
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
-export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderOpen, ...page }: PageProps & {
+export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, mentions, onMentions, renderOpen, ...page }: PageProps & {
   ws: WorkstreamView;
   snapshot: Snapshot;
   /** Unsent text by place: a workstream's Main or an Idea. */
   drafts: Readonly<Record<string, string>>;
-  onDraft: (place: string, text: string) => void;
+  onDraft: (place: string, text: Change<string>) => void;
+  /** Notes that go along with the unsent text of a place. */
+  mentions: Readonly<Record<string, readonly Mention[]>>;
+  onMentions: (place: string, change: (now: readonly Mention[]) => readonly Mention[]) => void;
   renderOpen: (agent: AgentView) => ReactNode;
 }) {
   const { world, flash } = page;
@@ -118,8 +122,9 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
   const [done, setDone] = useState<Done | null>(null);
   /** The map opened over the conversation from a link in it, so the way back leads there. */
   const [came, setCame] = useState(false);
-  /** The message box should take the focus. */
-  const [focus, setFocus] = useState(false);
+  /** The message box should take the focus: with the cursor at the end, or where the user left it. */
+  const [focus, setFocus] = useState<"end" | "kept" | null>(null);
+  const cursors = useRef<Record<string, readonly [number, number]>>({});
   const [exchange, setExchange] = useState<{ edge: string | null } | null>(null);
 
   const ideas = useMemo(() => world.ideas.filter((i) => i.workstreamId === ws.id), [world.ideas, ws.id]);
@@ -306,7 +311,15 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
               onDraft(here, withNote(drafts[here] ?? "", note));
               if (activity) go(here);
               if (alone) toTalk();
-              setFocus(true);
+              setFocus("end");
+            }}
+            onMention={(note) => {
+              if (!research.root) return;
+              const added = mentionOf(note, research.root);
+              onMentions(here, (now) => withMention(now, added));
+              if (activity) go(here);
+              if (alone) toTalk();
+              setFocus("kept");
             }} />
         </div>
       )}
@@ -425,7 +438,14 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
         onDraft={(text) => onDraft(here, text)}
         onSent={log.reload}
         focus={focus}
-        onFocused={() => setFocus(false)}
+        onFocused={() => setFocus(null)}
+        cursor={cursors.current[here]}
+        onCursor={(at) => {
+          cursors.current[here] = at;
+        }}
+        mentions={mentions[here]}
+        onMentions={(change) => onMentions(here, change)}
+        noteNow={(m) => ({ state: research.state === "ready" ? stateOf(m, research.root, research.map.notes) : null, note: research.map.notes.find((n) => n.id === m.id) })}
       />
     </div>
   );
