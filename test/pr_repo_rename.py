@@ -3,6 +3,7 @@ and merges continue, and nothing is read from or written to the old address."""
 import copy
 import json
 import subprocess
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -187,9 +188,12 @@ class Renamed(GitHub):
             self.assertEqual(pr_opinion._evidence(db, 1, HEAD)["url"], LINK.format(r.REPO))
 
     def test_the_integration_check_fetches_from_the_current_name(self):
+        folder = tempfile.TemporaryDirectory
         for name in (r.REPO, NEW):
             self.rename(name)
-            with patch.object(pr_integration, "candidate", return_value="tree") as candidate, patch.object(pr_integration, "checks"):
+            # The isolated check of the server cannot write directly in /private/tmp.
+            with patch.object(tempfile, "TemporaryDirectory", side_effect=lambda **options: folder()), \
+                    patch.object(pr_integration, "candidate", return_value="tree") as candidate, patch.object(pr_integration, "checks"):
                 REAL_INTEGRATE(1, "base", "head")
             self.assertEqual(candidate.call_args.args[1:], (f"git@github.com:{name}.git", 1, "base", "head"))
 
