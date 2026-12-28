@@ -340,7 +340,7 @@ const CODEX_INBOX_GRACE_MS = 15_000;
 const CODEX_INBOX_RECHECK_MS = 500;
 
 /** True if a fallback wake was submitted. An active chat can take the inbox at its next tool hook. */
-export async function wakeCodexInbox(ctx: ActionContext, threadId: string, messageId: number): Promise<boolean> {
+export async function wakeCodexInbox(ctx: ActionContext, threadId: string, messageId: number, rememberUnwritten: boolean): Promise<boolean> {
   const pickedUp = () => ctx.registry.message(messageId)?.read_at != null;
   const wait = async () => {
     const deadline = performance.now() + CODEX_INBOX_GRACE_MS;
@@ -354,7 +354,7 @@ export async function wakeCodexInbox(ctx: ActionContext, threadId: string, messa
   };
   const send = async () => { await ctx.queueCodexNotice!(threadId, messageId); };
   const agentId = ctx.registry.message(messageId)?.to_agent_id;
-  if (agentId) return sendHeldCodexNotice(ctx.registry, agentId, messageId, wait, send);
+  if (agentId) return sendHeldCodexNotice(ctx.registry, agentId, messageId, wait, send, rememberUnwritten);
   if (!await wait()) return false;
   await send();
   return true;
@@ -389,7 +389,7 @@ async function sendWake(ctx: ActionContext, app: NonNullable<AgentView["app"]>, 
     }
   }
   try {
-    if (await wakeCodexInbox(ctx, app.id, message.id)) return { ...message, codexNotice: "queued" };
+    if (await wakeCodexInbox(ctx, app.id, message.id, rememberUnwritten)) return { ...message, codexNotice: "queued" };
     return ctx.registry.message(message.id) ?? message;
   } catch (err) {
     return { ...message, codexNotice: "unconfirmed", noticeError: deliveryError(err) };

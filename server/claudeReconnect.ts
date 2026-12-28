@@ -130,13 +130,14 @@ export async function offerAgyNotice(registry: Registry, agentId: string, messag
 }
 
 /**
- * Sends one Codex notice after `wait` says that the chat still needs it. The message stays on the waiting list during
- * the wait, so a restart in that time does not lose the notice. The notice covers the whole inbox, so its start
+ * Sends one Codex notice after `wait` says that the chat still needs it. With `remember` the message stays on the
+ * waiting list during the wait, so a restart in that time does not lose the notice. Senders with a guard or their own
+ * retry leave it off, because the later notice would skip their check. The notice covers the whole inbox, so its start
  * clears the list, and the chat counts as being notified until the send ends.
  */
-export async function sendHeldCodexNotice(registry: Registry, agentId: string, messageId: number, wait: () => Promise<boolean>, send: () => Promise<void>): Promise<boolean> {
+export async function sendHeldCodexNotice(registry: Registry, agentId: string, messageId: number, wait: () => Promise<boolean>, send: () => Promise<void>, remember: boolean): Promise<boolean> {
   const { waiting, writes, active } = stateOf(registry);
-  waiting.set(agentId, new Set([...(waiting.get(agentId) ?? []), messageId]));
+  if (remember) waiting.set(agentId, new Set([...(waiting.get(agentId) ?? []), messageId]));
   active.set(agentId, (active.get(agentId) ?? 0) + 1);
   try {
     if (await wait()) {

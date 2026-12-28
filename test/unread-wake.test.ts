@@ -130,6 +130,41 @@ describe("a restart", () => {
     expect(codexNotice).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    ["a guarded sender", () => managerMessage({ ...ctx, queueCodexNotice: async () => { throw new Error("Main changed"); } }, agent("codex"), "server notice")],
+    ["the server's own alert", () => managerMessage(ctx, agent("codex"), "server notice")],
+  ])("never sends a held Codex notice for %s, but keeps the mail", async (_name, notify) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    working.add("codex");
+    void notify();
+    await vi.advanceTimersByTimeAsync(5_000);
+    vi.clearAllTimers();
+    registry.close();
+    start();
+    working.clear();
+    expect(unwrittenNotices(registry).size).toBe(0);
+    await noticeReturnedClaudeChats(ctx, async () => true, () => true);
+    expect(codexNotice).not.toHaveBeenCalled();
+    expect(registry.inbox(id("codex"))).toHaveLength(1);
+  });
+
+  it("keeps an earlier held message waiting while a sender without retry waits too", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    ctx.wakeCoalesceMs = undefined;
+    working.add("codex");
+    void send("codex");
+    void managerMessage(ctx, agent("codex"), "server notice");
+    await vi.advanceTimersByTimeAsync(5_000);
+    vi.clearAllTimers();
+    const [allowed] = registry.inbox(id("codex"));
+    registry.close();
+    start();
+    working.clear();
+    await noticeReturnedClaudeChats(ctx, async () => false);
+    await noticeReturnedClaudeChats(ctx, async () => false);
+    expect(codexNotice).toHaveBeenCalledExactlyOnceWith("codex", allowed!.id);
+  });
+
   it("does not repeat a Codex notice that was already handed over", async () => {
     await send("codex");
     restart();
