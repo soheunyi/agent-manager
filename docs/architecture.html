@@ -123,7 +123,7 @@ dl.words dd{margin:0}
 <div class="w">
 <div class="cols maprow">
 <figure>
-<img class="map" src="architecture-map.svg" width="640" height="676" alt="Map of Project Atlas. You talk with Main. If you ask, Main passes a task to a persistent agent's connected chat. That connected chat asks the server for a worker, the server starts it, and the result returns to that connected chat. The persistent agent adds findings to the Agents map. Main and persistent agents can also suggest new persistent agents there, shown with a dashed outline until you accept or reject them. A home hub is optional and separate.">
+<img class="map" src="architecture-map.svg" width="640" height="676" alt="Map of Project Atlas. You talk with Main. If you ask, Main passes a task to a persistent agent's connected chat. That connected chat asks the server for a worker, the server starts it, and the result returns to that persistent agent's current connected chat. The persistent agent adds findings to the Agents map. Main and persistent agents can also suggest new persistent agents there, shown with a dashed outline until you accept or reject them. A home hub is optional and separate.">
 <figcaption>Solid arrows carry work and results. Dashed red arrows are suggestions of new persistent agents, which wait for your decision.</figcaption>
 </figure>
 <div>
@@ -134,7 +134,7 @@ dl.words dd{margin:0}
 <li><b>Main passes the task on.</b> It does this when you ask, not by itself. Main sends the brief to the connected chat of the <b>Faster search</b> persistent agent. If no chat is connected to that agent, Main tells you. You can also skip Main and ask that connected chat directly.</li>
 <li><b>The connected chat asks for a worker.</b> A persistent agent is not always running, and a message in its inbox starts no worker. The connected chat has to ask, and the server checks that the request really came from that verified chat.</li>
 <li><b>The server starts the worker.</b> It picks a provider with usage left and runs the one-task worker in the background.</li>
-<li><b>The result comes back.</b> It goes to the connected chat of "Faster search" that asked, not to every chat.</li>
+<li><b>The result comes back.</b> It goes to the current connected chat of "Faster search", not to every chat. If you switch connected chats while a worker is running, a result that is still pending goes to the newly connected chat.</li>
 <li><b>The map is updated.</b> The persistent agent adds what it learned as a finding, which shows at once. It can also suggest a new persistent agent, such as "Search by ingredient". Main can suggest one too.</li>
 <li><b>You decide.</b> A suggested new persistent agent keeps its dashed outline until you accept or reject it under <b>Needs you</b>. Agents are told to leave that to you.</li>
 </ol>
@@ -145,7 +145,7 @@ dl.words dd{margin:0}
 <h2>Words to know</h2>
 <dl class="words">
 <div><dt>Project</dt><dd>One line of work, such as "Recipe site". Its orchestrator is called <b>Main</b>. The code and commands call it a <code>workstream</code>.</dd></div>
-<div><dt>Persistent agent</dt><dd>A durable role on the Agents map, such as "Faster search", that keeps its description, findings and linked notes across chat replacements. Connecting a desktop chat is optional, does not keep it running or grant automatic worker access, and does not copy the earlier chat's conversation into the new chat. For example, if the Claude chat connected to "Faster search" grows too long or you want to switch to Codex or Antigravity, you connect a new chat to "Faster search": its place on the Agents map, description, findings and linked notes stay with the role, the old chat loses worker access, and the new connected chat can request workers only when workers are enabled for the project and the server verifies it. The code and commands still call this role an <code>idea</code>, and earlier builds and screenshots also label it <code>Idea</code> on screen (<code>New Idea</code>, <code>Make idea</code>).</dd></div>
+<div><dt>Persistent agent</dt><dd>A durable role on the Agents map, such as "Faster search", that keeps its description, findings and linked notes across chat replacements. Connecting a desktop chat is optional, does not keep it running or grant automatic worker access, and does not copy the earlier chat's conversation into the new chat. For example, if the Claude chat connected to "Faster search" grows too long or you want to switch to Codex or Antigravity, you connect a new chat to "Faster search": its place on the Agents map, description, findings and linked notes stay with the role, the old chat loses worker access, a worker result that is still pending goes to the newly connected chat, and the new connected chat can request workers only when workers are enabled for the project and the server verifies it. The code and commands still call this role an <code>idea</code>; at <code>fa70a0a</code> the page labels it <code>Idea</code> on screen (<code>New Idea</code>, <code>Make idea</code>), while builds with #351 use <code>New agent</code> and <code>Make agent</code>.</dd></div>
 <div><dt>Connected chat</dt><dd>The replaceable desktop chat (Claude, Codex or Antigravity) currently attached to <b>Main</b> or to a persistent agent.</dd></div>
 <div><dt>Notes</dt><dd>Your own thoughts and ideas on a project, on a map with lines between them. They appear when you connect a project folder, together with the records of past decisions. You can add a note to a message or mention it there.</dd></div>
 <div><dt>Worker</dt><dd>A background one-task helper that runs one brief and reports back.</dd></div>
@@ -154,11 +154,11 @@ dl.words dd{margin:0}
 </div>
 <div style="display:grid;gap:28px">
 <figure>
-<img class="shot" src="demo/project-notes.png" width="1160" height="660" alt="The Project Atlas page for a sample project called Recipe site. On the left is a map of notes about how people find recipes. Lines join the notes, and some have a link to a source or a record. On the right, the person asks Main why search results are not saved in the browser. Main answers with a link to the record of that decision. Below, Needs you lists a suggested persistent agent (labelled New Idea in this earlier screen capture) with Accept and Reject buttons.">
+<img class="shot" src="demo/project-notes.png" width="1160" height="660" alt="The Project Atlas page for a sample project called Recipe site. On the left is a map of notes about how people find recipes. Lines join the notes, and some have a link to a source or a record. On the right, the person asks Main why search results are not saved in the browser. Main answers with a link to the record of that decision. Below, Needs you lists a suggested persistent agent (labelled New Idea on screen at fa70a0a) with Accept and Reject buttons.">
 <figcaption>Your notes beside the conversation, with sample data. The answer links to the record of the decision. To use a note, add its words to your draft with <b>Add to message</b>, or attach it with <b>Mention in chat</b>. It goes to a chat only when you send the message.</figcaption>
 </figure>
 <figure>
-<img class="shot" src="demo/workstream-example.png" width="1160" height="660" alt="The same project with the Agents map open. Main links to three persistent agents: Faster search, Mobile layout and Print view. A fourth, Search by ingredient, has a dashed outline because it waits for a decision. On the right, Main reports why search is slow. Below, Needs you lists Search by ingredient (labelled New Idea in this earlier screen capture) with Accept and Reject buttons, and one worker is running.">
+<img class="shot" src="demo/workstream-example.png" width="1160" height="660" alt="The same project with the Agents map open. Main links to three persistent agents: Faster search, Mobile layout and Print view. A fourth, Search by ingredient, has a dashed outline because it waits for a decision. On the right, Main reports why search is slow. Below, Needs you lists Search by ingredient (labelled New Idea on screen at fa70a0a) with Accept and Reject buttons, and one worker is running.">
 <figcaption>The task from the steps above, on the Agents map. Your decision is under <b>Needs you</b>.</figcaption>
 </figure>
 </div>
@@ -178,7 +178,7 @@ dl.words dd{margin:0}
 <div><h3>To run workers</h3><ul class="dot">
 <li>herdr, installed and running.</li>
 <li>Workers turned on for your project. Stop the server, run <code>node scripts/workers-on.ts "Project name"</code>, then start it again.</li>
-<li>A desktop chat connected to a persistent agent (added with <b>+</b> on the Agents map: <b>New agent</b>, or <b>New Idea</b> in earlier builds) in that project, verified by the server.</li>
+<li>A desktop chat connected to a persistent agent (added with <b>+</b> on the Agents map: <b>New Idea</b> at <code>fa70a0a</code>; <b>New agent</b> in builds with #351) in that project, verified by the server.</li>
 </ul></div>
 <div><h3>Good to know</h3><ul class="dot">
 <li>The server listens only on your Mac. The agents still use their own providers and your existing plans.</li>
@@ -280,7 +280,7 @@ dl.words dd{margin:0}
 <li><b>Route.</b> When you ask, Main sends the task to the persistent agent that owns it, through its connected chat.</li>
 <li><b>Request.</b> That verified connected chat asks the server for a worker. The server checks that the request really came from that chat.</li>
 <li><b>Run.</b> The server records the task, picks a provider and starts a worker in a herdr pane, or reuses an idle one.</li>
-<li><b>Result.</b> The server reads the worker's final reply, saves it and delivers it back to that same connected chat.</li>
+<li><b>Result.</b> The server reads the worker's final reply, saves it and delivers it to that persistent agent's current connected chat.</li>
 </ol>
 </section>
 <section class="flow" id="s-watch" hidden>
@@ -321,12 +321,12 @@ dl.words dd{margin:0}
 </ol>
 </section>
 <section class="flow" id="s-result" hidden>
-<div><h3>Result: the worker's answer goes to its owner</h3><p class="sum">Workers do not send messages. The server reads each final reply and delivers it to the persistent agent's connected chat that asked, once.</p></div>
+<div><h3>Result: the worker's answer goes to its owner</h3><p class="sum">Workers do not send messages. The server reads each final reply and delivers it to the owning persistent agent's current connected chat, once.</p></div>
 <ol>
 <li><b>Finish.</b> A worker ends its turn with a short final reply: changes, checks, unfinished work and questions last.</li>
 <li><b>Capture.</b> server/health.ts sees the turn end (settled for 4 s, blocked, stopped or closed). A parser per provider cuts the final reply from the pane.</li>
 <li><b>Record.</b> The first result of an attempt is final. It is written in the same transaction as one outbox receipt, so a crash cannot lose or duplicate it.</li>
-<li><b>Deliver.</b> server/ideaDelivery.ts sends it only to the pinned owning connected chat, through the inbox and a wake notice. The request chose how: each result alone (the default), <code>record-only</code> for quiet success, or one summary for a batch. Failures always reach the owner. An uncertain send is reconciled, never retried blindly.</li>
+<li><b>Deliver.</b> server/ideaDelivery.ts sends it only to the owning persistent agent's current verified connected chat, through the inbox and a wake notice (if you switch connected chats while a worker runs, a pending result goes to the newly connected chat). The request chose how: each result alone (the default), <code>record-only</code> for quiet success, or one summary for a batch. Failures always reach the owner. An uncertain send is reconciled, never retried blindly.</li>
 <li><b>Decisions.</b> If a worker waits on a structured choice, the owning connected chat can answer one listed option with <code>answer</code> and the returned fingerprint. Permission prompts are never answered this way; they stay with you.</li>
 </ol>
 </section>
@@ -428,7 +428,7 @@ dl.words dd{margin:0}
 </div>
 <div>
 <p class="kick">Features beside them</p>
-<div class="grp"><h3>Hub and relay</h3><p class="note">home Mac install, devices, phone control, task relay</p><p class="files"><span>hubWorkstreams.ts</span><span>hubRecovery.ts</span><span>hubStore.ts</span><span>hubMap.ts</span><span>dispatch/remoteAuthority.ts</span><span>hubCoordinator.ts</span><span>hubPeerRelay.ts</span><span>machineRegistry.ts</span><span>dispatch/remoteCheckout.ts</span><span>dispatch/sharedCapacity.ts</span><span>hubActions.ts</span><span>pairedPeerHistory.ts</span><span>dispatch/mountedPool.ts</span><span>hubControl.ts</span><span>offlineMachineRegistry.ts</span><span>dispatch/remoteTransport.ts</span><span>hubSync.ts</span><span>dispatch/remoteExecutor.ts</span><span>pairedRegistry.ts</span><span>pairedSend.ts</span><span>hubControlPage.ts</span><span>pairedSender.ts</span><span>machineDirectory.ts</span><span>returnedPeer.ts</span><span>hubAlerts.ts</span><span>relayEvidence.ts</span><span>offlineHubIdentity.ts</span><span>hubMail.ts</span><span>dispatch/approvedPool.ts</span><span>hubRelayChats.ts</span><span>hubDesktop.ts</span><span>pairedContinue.ts</span><span>dispatch/remotePolicy.ts</span><span>hubNode.ts</span><span>machineLookup.ts</span><span>dispatch/relayAuthority.ts</span><span>hubResults.ts</span><span>peerBranch.ts</span><span>hubRelayVisibility.ts</span><span>relayCheckpoint.ts</span><span>hubReceipts.ts</span><span>localProject.ts</span></p></div>
+<div class="grp"><h3>Hub and relay</h3><p class="note">home Mac install, devices, phone control, task relay</p><p class="files"><span>hubWorkstreams.ts</span><span>hubRecovery.ts</span><span>hubStore.ts</span><span>hubMap.ts</span><span>dispatch/remoteAuthority.ts</span><span>hubCoordinator.ts</span><span>hubPeerRelay.ts</span><span>machineRegistry.ts</span><span>dispatch/remoteCheckout.ts</span><span>dispatch/sharedCapacity.ts</span><span>hubActions.ts</span><span>pairedPeerHistory.ts</span><span>dispatch/mountedPool.ts</span><span>hubControl.ts</span><span>offlineMachineRegistry.ts</span><span>dispatch/remoteTransport.ts</span><span>hubSync.ts</span><span>dispatch/remoteExecutor.ts</span><span>pairedRegistry.ts</span><span>pairedSend.ts</span><span>hubControlPage.ts</span><span>pairedSender.ts</span><span>machineDirectory.ts</span><span>returnedPeer.ts</span><span>hubAlerts.ts</span><span>relayEvidence.ts</span><span>offlineHubIdentity.ts</span><span>hubMail.ts</span><span>dispatch/approvedPool.ts</span><span>hubRelayChats.ts</span><span>hubDesktop.ts</span><span>pairedContinue.ts</span><span>dispatch/remotePolicy.ts</span><span>hubNode.ts</span><span>machineLookup.ts</span><span>dispatch/relayAuthority.ts</span><span>hubResults.ts</span><span>peerBranch.ts</span><span>hubRelayVisibility.ts</span><span>relayCheckpoint.ts</span><span>hubReceipts.ts</span><span>localProject.ts</span><span>hubChatReader.ts</span><span>hubChatRoutes.ts</span><span>hubChats.ts</span><span>ideaHubChats.ts</span></p></div>
 <div class="grp"><h3>Opt-in features</h3><p class="note">push notices, phone view, remote inventory, experiment logs</p><p class="files"><span>remoteHerdrRunner.ts</span><span>remoteInventory.ts</span><span>notificationDispatcher.ts</span><span>phoneServer.ts</span><span>experimentLogReader.ts</span><span>notificationStore.ts</span><span>experimentLogRoutes.ts</span><span>experimentRootsConfig.ts</span><span>remoteHostsConfig.ts</span><span>experimentLogs.ts</span><span>phoneCredentials.ts</span><span>phoneAdminRoutes.ts</span><span>phoneSignIn.ts</span><span>notificationRoutes.ts</span><span>remoteInventoryRoutes.ts</span></p></div>
 <div class="grp"><h3>Notes and history</h3><p class="note">notes, records and files of the connected project folder</p><p class="files"><span>researchMap.ts</span><span>atlasRoutes.ts</span><span>atlasStore.ts</span></p></div>
 <div class="grp"><h3>Peer mail and agent links</h3><p class="note">agent-to-agent messages with a 6-wake breaker</p><p class="files"><span>peerMailbox.ts</span><span>peerMailboxActions.ts</span><span>ideaLinkActions.ts</span><span>ideaLinks.ts</span><span>ideaLinkRoutes.ts</span><span>peerMailboxRoutes.ts</span></p></div>
@@ -542,7 +542,7 @@ dl.words dd{margin:0}
 
 <footer class="band">
 <div class="w">
-<p style="margin:0">Describes <code>main</code> at dc76fd1, 28 Dec 2026. The app was called Agent Manager until December 2026. An earlier version used a coordinator agent to route work; PR #274 moved that job into the server. Sources: README.md, AGENT_README.md, docs/local-idea-trial.md, docs/server-dispatch.md, docs/hub-plan.md, docs/token-usage.md, the project-atlas skill and the header comments of each module.</p>
+<p style="margin:0">Describes <code>main</code> at fa70a0a, 28 Dec 2026. The app was called Agent Manager until December 2026. An earlier version used a coordinator agent to route work; PR #274 moved that job into the server. Sources: README.md, AGENT_README.md, docs/local-idea-trial.md, docs/server-dispatch.md, docs/hub-plan.md, docs/token-usage.md, the project-atlas skill and the header comments of each module.</p>
 </div>
 </footer>
 
