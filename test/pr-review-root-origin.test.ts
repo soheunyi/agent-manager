@@ -146,9 +146,10 @@ it("routes root-origin clean and actionable reviews to verified Main and fix own
         res.end(`https://github.com/${repo}/pull/${pr}`);
         return;
       }
-      const apiPath = args.find(arg => arg.startsWith("repos/"))?.replace("repos/" + repo, "");
+      const apiPath = args.find(arg => arg.startsWith("repositories/"))?.replace("repositories/1483003923", "");
       const number = Number(apiPath?.match(/\/(\d+)/)?.[1]);
       if (args.at(-1) === "user") res.end(JSON.stringify({ login: "soheunyi" }));
+      else if (apiPath === "") res.end(JSON.stringify({ full_name: repo, id: 1483003923 }));
       else if (apiPath?.startsWith("/compare/")) res.end(JSON.stringify([{ filename: "plugin/skills/agent-manager/pr_review.py", status: "modified" }]));
       else if (apiPath === "/pulls?state=open&per_page=100") res.end(JSON.stringify([pulls]));
       else if (apiPath === `/pulls/${number}`) res.end(JSON.stringify(pulls.find(p => p.number === number)));
@@ -383,8 +384,9 @@ it("records Main as root opener and routes both notice and actionable fix to Mai
         res.end(`https://github.com/${repo}/pull/20`);
         return;
       }
-      const apiPath = args.find(arg => arg.startsWith("repos/"))?.replace("repos/" + repo, "");
+      const apiPath = args.find(arg => arg.startsWith("repositories/"))?.replace("repositories/1483003923", "");
       if (args.at(-1) === "user") res.end(JSON.stringify({ login: "soheunyi" }));
+      else if (apiPath === "") res.end(JSON.stringify({ full_name: repo, id: 1483003923 }));
       else if (apiPath?.startsWith("/compare/")) res.end(JSON.stringify([{ filename: "plugin/skills/agent-manager/pr_review.py", status: "modified" }]));
       else if (apiPath === "/pulls?state=open&per_page=100") res.end(JSON.stringify([[pr]]));
       else if (apiPath === "/pulls/20") res.end(JSON.stringify(pr));

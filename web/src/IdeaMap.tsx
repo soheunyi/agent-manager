@@ -1396,7 +1396,7 @@ export function IdeaMap(props: IdeaMapProps) {
           {props.hubInspector ? (
             <button type="button" className="link" onClick={() => setOpen(ws.id)}>Edit root or add idea</button>
           ) : adding ? addForm : (
-            <button type="button" className="link add-idea" onClick={() => setAdding(true)} title="Add an idea under the workstream. For a sub-idea, click its parent on the map.">
+            <button type="button" className="link add-idea" onClick={() => setAdding(true)} title="Add an idea under the project. For a sub-idea, click its parent on the map.">
               + Add idea
             </button>
           )}
@@ -1677,7 +1677,7 @@ function IdeaPanel({
       cancelled = true;
     };
   }, [agent?.id, agent?.queued]);
-  const statusChip = idea ? (idea.pending ? "Pending" : idea.status) : "Workstream";
+  const statusChip = idea ? (idea.pending ? "Pending" : idea.status) : "Project";
   const statusChipClass = idea ? (idea.pending ? "s-pending" : `s-${idea.status}`) : "s-root";
 
   return (
@@ -1781,7 +1781,7 @@ function IdeaPanel({
         {ws.workerRouting?.mode==="server" ? (
           <p className="empty small">{
             ws.workerRouting.state === "draining" ? "Worker dispatch is draining. New requests are paused."
-            : ws.workerRouting.state === "unavailable" || ws.workerRouting.state === "stopped" ? "Worker dispatch is unavailable for this workstream."
+            : ws.workerRouting.state === "unavailable" || ws.workerRouting.state === "stopped" ? "Worker dispatch is unavailable for this project."
             : !idea ? "Link a Desktop chat to an Idea to request workers automatically."
             : idea.pending || idea.status === "done" || idea.status === "dropped" ? "Worker requests require an open or active Idea with no pending decision."
             : !agent || !ws.threadIds.includes(agent.id) ? "Link a Desktop chat to this Idea to enable worker requests."

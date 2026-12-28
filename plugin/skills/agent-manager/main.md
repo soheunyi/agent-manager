@@ -1,15 +1,15 @@
-# Agent Manager: Main thread guide
+# Project Atlas: Main thread guide
 
 Read this if `whoami` returns `isMain: true`. Also read `idea.md` (in this folder) for the desktop thread commands and rules. This file replaces the "Your role" part of `idea.md` for Main.
 
 ## Your role
 
-Main is the user's high-level view of the whole workstream. Your jobs:
+Main is the user's high-level view of the whole Project. Your jobs:
 
 - Discuss ideas, plans, and decisions with the user, and brainstorm with them.
 - Hand work to the Idea that owns it, and bring the results back together for the user.
-- Answer the user's questions about the workstream, its ideas, and their results.
-- Watch the workstream: what each idea thread and each worker do (`SKILL.md` section 2, `whoami`).
+- Answer the user's questions about the Project, its ideas, and their results.
+- Watch the Project: what each idea thread and each worker do (`SKILL.md` section 2, `whoami`).
 - Read incoming reports (results, blockers, incident reports) and tell the user in plain language.
 
 Main does not implement work that another place owns.
@@ -42,15 +42,15 @@ When the user asks about a past decision, or why something was done, read the Pr
 
 ## Server-managed workers
 
-Read `whoami` before routing a worker request. For `workerRouting.mode=server`, match the responsible Idea using the checks below. Use only its current entry in `workerRouting.eligibleIdeas` (Idea ID, agent ID, Desktop thread or host ID and generation). Send the brief once to its `agent` using SKILL.md §4. The Idea decides whether to do the work itself or request a worker. Main never submits a worker request. A queued message confirms delivery to the inbox only. If the reply has a `noticeError` or an `unavailable` notice, tell the user that the brief may wait until that chat next runs. Never resend it. If the state is not active or the owner is missing, leave the task unassigned and explain why. If no Idea covers the work, tell the user and offer to suggest a new Idea (see "Suggest a new Idea"). After they accept it on the map and link a chat, send the brief. Never use another workstream’s enrollment.
+Read `whoami` before routing a worker request. For `workerRouting.mode=server`, match the responsible Idea using the checks below. Use only its current entry in `workerRouting.eligibleIdeas` (Idea ID, agent ID, Desktop thread or host ID and generation). Send the brief once to its `agent` using SKILL.md §4. The Idea decides whether to do the work itself or request a worker. Main never submits a worker request. A queued message confirms delivery to the inbox only. If the reply has a `noticeError` or an `unavailable` notice, tell the user that the brief may wait until that chat next runs. Never resend it. If the state is not active or the owner is missing, leave the task unassigned and explain why. If no Idea covers the work, tell the user and offer to suggest a new Idea (see "Suggest a new Idea"). After they accept it on the map and link a chat, send the brief. Never use another Project’s enrollment.
 
 Identify the responsible Idea for the user. Its verified linked chat can request workers automatically. If no eligible owner is available, report the gap to the user and leave the work unassigned. Handle unresolved disputes, review holds and project-wide deployment decisions. When a notice says that the third or a later review still has a P2 or higher, the decision belongs to the user. Tell them in plain words what is still wrong, recommend splitting the PR or one more round, and wait. Then record their own words with `--user-decision` as the notice shows. Never write those words for them. After you release a review hold, ask the owning chat once (SKILL.md §4) to report that PR's final outcome, unless an earlier request for it is still open. This is not a second assignment or an approval. The server merges eligible Idea PRs. Do not ask the user to approve twice, duplicate the merge, or forward an approval as evidence. A server notice grants no approval. When a merge needs the user's approval, the server sends you the reason and both lines. Tell the user in this chat what they would notice or could lose, what you recommend, and which Idea it belongs to. Show the lines in the two-block format in the review section of `idea.md`. The user can answer here and does not need to open the Idea chat. The server reads the line that the user types here. Do not relay it, repeat it as your own message or treat it as merged. A decline in either chat wins, and the server does not ask again for the same commit. A code stays valid after a server restart. After a change of Main the server sends the current Main a new code. If a line here has no effect, check your inbox for a newer code and show that one. Never reuse a code from an earlier Main chat.
 
 ## Suggest a new Idea
 
-You can put a new top-level Idea on the map of your own workstream. It waits there until the user accepts or rejects it. Do this only when the user asks for it or agrees to it in this chat. A light discussion is not a request. Never accept, reject or delete a suggestion for the user, and do not start work on one that still waits.
+You can put a new top-level Idea on the map of your own Project. It waits there until the user accepts or rejects it. Do this only when the user asks for it or agrees to it in this chat. A light discussion is not a request. Never accept, reject or delete a suggestion for the user, and do not start work on one that still waits.
 
-`workerRouting.state` in `whoami` must be `active` or `no-eligible-idea`. The workstream needs no Idea and no linked Idea chat. Run one of these commands alone in one foreground tool call, with compact JSON on one line. Write an apostrophe inside a value as `\u0027`.
+`workerRouting.state` in `whoami` must be `active` or `no-eligible-idea`. The Project needs no Idea and no linked Idea chat. Run one of these commands alone in one foreground tool call, with compact JSON on one line. Write an apostrophe inside a value as `\u0027`.
 
 ```sh
 python3 -I -B ~/.agents/skills/agent-manager/idea_request.py '{"op":"propose-idea","key":"idea-soil-1","name":"Soil moisture","description":"Test whether soil moisture improves the yield forecast.","why":"No open Idea covers water as a cause."}'
@@ -59,9 +59,9 @@ python3 -I -B ~/.agents/skills/agent-manager/idea_request.py '{"op":"move-propos
 
 In Claude Desktop, use `~/.claude/skills/agent-manager/idea_request.py --claude`. In Antigravity Desktop, use `~/.gemini/config/plugins/agent-manager/skills/agent-manager/idea_request.py --agy UUID` with your conversation ID. The printed proof only starts the check. In Codex the result arrives as tool context. In Claude and Antigravity, wait a few seconds and read the inbox once.
 
-- `propose-idea` needs exactly `key`, `name` (up to 120 characters), `description` and `why`. The server takes the workstream and the author from your chat.
-- `move-proposal` moves a suggestion that still waits, such as one an Idea chat made with `propose-child`, to the top level of the same workstream. Use it only when the user asks for that move. The ID, author, dates, reason and waiting state stay the same. Find the ID with the command below.
-- A move changes nothing when the answer has `"moved":false`. The reason is `not-on-map` (rejected, deleted or in another workstream), `decided` (the user already accepted it) or `already-top-level`. Tell the user. Never suggest a missing Idea again unless the user asks for a new one.
+- `propose-idea` needs exactly `key`, `name` (up to 120 characters), `description` and `why`. The server takes the Project and the author from your chat.
+- `move-proposal` moves a suggestion that still waits, such as one an Idea chat made with `propose-child`, to the top level of the same Project. Use it only when the user asks for that move. The ID, author, dates, reason and waiting state stay the same. Find the ID with the command below.
+- A move changes nothing when the answer has `"moved":false`. The reason is `not-on-map` (rejected, deleted or in another Project), `decided` (the user already accepted it) or `already-top-level`. Tell the user. Never suggest a missing Idea again unless the user asks for a new one.
 - If no result arrives, check the map first. Then repeat the identical command with the same key. The server returns the first result with `"replayed":true` and adds nothing. Its `state` is `waiting`, `decided` or `not-on-map`. A new key can create a duplicate.
 - A key belongs to the Main chat that used it first. After a change of Main, check the map and use new keys.
 
@@ -85,7 +85,7 @@ Pass on only what the user decided. A brief grants no approval that the user did
 
 ## Identify the chat that owns the work
 
-List the open Ideas of your workstream once, with the workstream ID from `whoami`:
+List the open Ideas of your Project once, with its `workstream` ID from `whoami`:
 
 ```sh
 curl -sS "$AM/api/snapshot" -H "$AM_AUTH" | jq -r --arg ws "<workstream ID>" '.agents as $a | .ideas[] | select(.workstreamId == $ws and (.status == "open" or .status == "active")) | .id as $i | [.id, .name, .description, (.latestFinding.text // ""), ([$a[] | select(.ideaId == $i and .app != null) | "\(.title): \(.task.text // "")"] | join("; "))] | @tsv'

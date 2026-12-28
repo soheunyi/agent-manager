@@ -123,7 +123,7 @@ function panel(state: State, selection: "root" | "linked" | "unlinked" | "missin
 it("explains workstream and link states in the Idea map", () => {
   expect(panel("draining","linked")).toContain("New requests are paused.");
   for (const state of ["unavailable","stopped"] as const)
-    expect(panel(state,"linked")).toContain("Worker dispatch is unavailable for this workstream.");
+    expect(panel(state,"linked")).toContain("Worker dispatch is unavailable for this project.");
   expect(panel("active","root")).toContain("Link a Desktop chat to an Idea to request workers automatically.");
   for (const state of ["pending","done","dropped"] as const)
     expect(panel("active",state)).toContain("Worker requests require an open or active Idea with no pending decision.");

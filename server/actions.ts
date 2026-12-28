@@ -22,6 +22,7 @@ import { healthReport } from "./health.ts";
 import { HerdrError } from "./herdr.ts";
 import { MAX_TASK, RegistryError, type MessageRow, type ParentChangeRow, type Registry, type TaskRow } from "./registry.ts";
 import { livePaneOf, locationOf, STOPPED_KEY } from "./snapshot.ts";
+import { isReviewProject } from "./reviewProject.ts";
 
 export const MAX_MESSAGE = 20_000;
 
@@ -526,7 +527,7 @@ export async function reviewDelivery(ctx: ActionContext, ws: WorkstreamView, act
     req: ReviewRequest) {
   const key = req.reviewKey ?? "";
   const match = /^(notice|fix)-pr-([1-9]\d*)-([0-9a-f]{40})(?:-(\d+))?$/.exec(key);
-  if (ws.name !== "Agent Manager" || !match || !req.idea)
+  if (!isReviewProject(ws.name) || !match || !req.idea)
     throw new RegistryError(400, "review delivery needs a valid key and originating idea");
   const prefix = `[${key}]\n`;
   const prior = ctx.registry.getDatabase().prepare(

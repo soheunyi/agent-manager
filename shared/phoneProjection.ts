@@ -475,7 +475,7 @@ export function buildPhoneHandoffGuide(): PhoneHandoffGuide {
   return {
     mode: "read-only",
     readOnlyNotice:
-      "This phone view is strictly read-only. It never approves ideas, prompts panes, consumes inboxes, or mutates workstreams. Use the native mobile remote-control tools below to steer or approve agents.",
+      "This phone view is strictly read-only. It never approves ideas, prompts panes, consumes inboxes, or changes projects. Use the native mobile remote-control tools below to steer or approve agents.",
     customDeepLinksClaimed: false,
     targets: [
       {
@@ -486,7 +486,7 @@ export function buildPhoneHandoffGuide(): PhoneHandoffGuide {
         commandHint: null,
         howToSteer: [
           "Open the Herdr mobile app on your phone and connect to your workstation over your private tailnet.",
-          "Select the workstream workspace and pane shown as blocked or active to inspect terminal output or answer approval prompts directly.",
+          "Select the project workspace and pane shown as blocked or active to inspect terminal output or answer approval prompts directly.",
         ],
         deepLink: null,
       },
@@ -536,7 +536,7 @@ export function buildPhoneSetupInstructions(portHint = 7778): PhoneSetupInstruct
     disabledByDefault: true,
     tailscaleServeAutoRun: false,
     summary:
-      "Read-only phone projection is disabled by default. Agent Manager keeps its desktop control API strictly on 127.0.0.1 and never runs `tailscale serve` automatically.",
+      "Read-only phone projection is disabled by default. Project Atlas keeps its desktop control API strictly on 127.0.0.1 and never runs `tailscale serve` automatically.",
     envVars: [
       "AM_PHONE_PROJECTION_ENABLED=1",
       "AM_PHONE_HOST=127.0.0.1",

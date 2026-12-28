@@ -52,8 +52,9 @@ def live_candidate(db, actor, n, sha):
         db.execute("DELETE FROM server_merges WHERE pr=? AND state NOT IN ('sending','unknown','merged')",(n,))
         raise ValueError("PR changed")
     base = live["base"]["sha"]
+    for side in ("base","head"):
+        policy.repo_name(live[side]["repo"])
     require(live["base"]["ref"]=="main" and policy.SHA.fullmatch(base)
-            and all(live[side]["repo"]["full_name"]==REPO for side in ("base","head"))
             and live["head"]["sha"]==sha and policy.merge_candidate(db,live,n), "PR not mergeable")
     return node, base
 

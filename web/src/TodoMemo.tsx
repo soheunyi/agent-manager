@@ -240,7 +240,7 @@ export function TodoMemo({
             className="todo-undo-btn"
             disabled={busy || !state || state.undoCount === 0}
             onClick={handleUndo}
-            title="Undo the last to-do edit in this workstream (up to 10 steps)"
+            title="Undo the last to-do edit in this project (up to 10 steps)"
           >
             ↶ Undo ({state?.undoCount ?? 0})
           </button>
@@ -418,7 +418,7 @@ export function AllTodosView({
   flash: Flash;
 }) {
   if (workstreams.length === 0) {
-    return <p className="notice">No workstreams yet. Create a workstream to keep sticky-note to-dos.</p>;
+    return <p className="notice">No projects yet. Create a project to keep sticky-note to-dos.</p>;
   }
   return (
     <div className="all-todos-grid">

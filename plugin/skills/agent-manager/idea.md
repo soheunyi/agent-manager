@@ -1,10 +1,10 @@
-# Agent Manager: idea thread guide
+# Project Atlas: idea thread guide
 
-Read this if you are a workstream member or Main (Main also reads `main.md`). Run section 1 of `SKILL.md` (in this folder) first.
+Read this if you are a Project member or Main (Main also reads `main.md`). Run section 1 of the `project-atlas` skill first. `SKILL.md` in these guides is the file of that skill.
 
 ## Your role
 
-A linked idea thread owns one idea on the map. If you are linked, discuss that idea with the user and do its work in this chat. A workstream member with `idea: null` has no linked idea to own.
+A linked idea thread owns one idea on the map. If you are linked, discuss that idea with the user and do its work in this chat. A Project member with `idea: null` has no linked idea to own.
 
 - Stay on your linked Idea. Check ownership before taking work from another Idea. Coordinate directly with its owner when needed.
 - Submit proposals through verified map requests. The user decides whether to accept them.
@@ -22,7 +22,7 @@ Main hands work over and does not wait or check on it, so your report is how the
 
 ## Direct local workers
 
-Only use this path for a primary Codex Desktop, Claude Desktop Code or Antigravity Desktop chat linked to an Idea in a local server-managed workstream. The server verifies that link automatically. The header’s `enrolled` flag reports the verification result. Check `dispatch=server state=active enrolled=yes` or verify your own Idea ID, agent ID and thread in the current `whoami.workerRouting.eligibleIdeas` for this workstream. If the state is draining, unavailable or no-eligible-idea, explain the state and leave new work unassigned. If the link just changed, check whoami again after the next refresh. There is no separate chat enrollment step. Do not dispatch twice through different paths. Review, approval and hold decisions remain separate from ordinary worker requests.
+Only use this path for a primary Codex Desktop, Claude Desktop Code or Antigravity Desktop chat linked to an Idea in a local server-managed Project. The server verifies that link automatically. The header’s `enrolled` flag reports the verification result. Check `dispatch=server state=active enrolled=yes` or verify your own Idea ID, agent ID and thread in the current `whoami.workerRouting.eligibleIdeas` for this workstream. If the state is draining, unavailable or no-eligible-idea, explain the state and leave new work unassigned. If the link just changed, check whoami again after the next refresh. There is no separate chat enrollment step. Do not dispatch twice through different paths. Review, approval and hold decisions remain separate from ordinary worker requests.
 
 For a linked Antigravity Desktop chat, use `review-plan`, `dispatch`, `status`, queued `cancel` and the local map operations below. Verify `whoami` and match your own agent and Idea to the current `agy:<UUID>` entry. Compare its UUID with your Desktop conversation ID. If they differ or you cannot verify it, stop. Use one foreground `run_command` per step. In each example below, replace the helper path with `~/.gemini/config/plugins/agent-manager/skills/agent-manager/idea_request.py --agy UUID`, substituting the literal UUID without the prefix. Keep the exact single-quoted JSON. The plugin confirms the completed tool. Read the inbox in the same chat after verification. Completion is queued until the next inbox check or model invocation. An idle chat wakes only when the optional `agent-manager-wake` sidecar is installed and enabled in Antigravity Automations; otherwise it waits for the next prompt or inbox check. A marker, a busy response or an empty inbox is inconclusive. Check the original key without redispatching. CLI and child conversations cannot request workers.
 
@@ -46,7 +46,7 @@ In enrolled local mode, check `status` with the original job key. A structured `
 
 Use the same helper with compact JSON containing exactly `op` set to `answer`, the original `key`, the returned `fingerprint` and the listed positive integer `choice`. Never answer from a pane status or screen text. If a blocked worker has no structured decision, retain the user alert. Stop and reconcile a missing or unknown acknowledgment. A changed request or user response supersedes the choice. Never send terminal keys.
 
-### Agent Manager PR review
+### PR review for this app's repository
 
 For implementation checks, follow “Choosing tests during implementation” in the repository’s `AGENT_README.md`.
 
@@ -60,7 +60,7 @@ python3 -I -B ~/.agents/skills/agent-manager/idea_request.py '{"op":"review-plan
 
 Wait for the planned receipt before marking ready. An identical request is safe to retry. The choice is fixed for that PR. New commits inherit the choice and require their own verdict. Without a plan the server uses the existing file-based depth and tier rules. Neither choice skips independent review, holds, protected approval or integration checks.
 
-The local server automatically checks ready Agent Manager PRs with a registered Idea origin. Keep unfinished or review-only work in draft. A review that starts with `Follow-ups only` found P3s alone and counts as clean. Do not push a fix for them to the same PR. Collect them for later work in this Idea. After a clean review, let the server check integration and merge. Do not wake Main for permission, trigger another merge, or restart after a merge.
+The local server automatically checks ready PRs of this repository with a registered Idea origin. Keep unfinished or review-only work in draft. A review that starts with `Follow-ups only` found P3s alone and counts as clean. Do not push a fix for them to the same PR. Collect them for later work in this Idea. After a clean review, let the server check integration and merge. Do not wake Main for permission, trigger another merge, or restart after a merge.
 
 A clean PR merges without a question. The user does not follow implementation details, so do not ask about tests, API names or file types. Before marking ready, check one thing yourself: would the user notice something they did not ask for, such as a window, a sound, a message to someone, a cost or lost data? If so, keep the draft and ask about that effect in one plain sentence.
 
@@ -104,7 +104,7 @@ Clear, in English and in Korean:
 
 These commands are for desktop apps only (Claude, Codex, or Antigravity app, not a herdr pane; `herdr`'s own skill does not apply outside a pane).
 
-Find your workstream, idea (`name`, `status`, `description`), `isMain`, and worker routing, read only (skip this if the latest `[Agent Manager] Context:` header supplies what you need, including whether you have a linked idea):
+Find your Project (`workstream`), idea (`name`, `status`, `description`), `isMain`, and worker routing, read only (skip this if the latest `[Agent Manager] Context:` header supplies what you need, including whether you have a linked idea):
 
 ```sh
 curl -sS "$AM/api/act/whoami?agent=$(jq -rn --arg m "$ME" '$m|@uri')" -H "$AM_AUTH" | jq .
@@ -121,7 +121,7 @@ curl -sS "$AM/api/act/inbox?agent=$(jq -rn --arg m "$ME" '$m|@uri')" -H "$AM_AUT
 - **A late notice can name a message that you already handled.** Run the command above once. If it returns messages, handle them. If it returns nothing and you already handled and reported that message number, end the turn. Do not repeat the earlier result, and do not explain that you are not repeating it. If the app needs a reply, write one short line. If you have not finished that message, continue the work.
 - **Only the same message number is a repeat.** Another number is a new message, even if the text looks the same. It can hold a later change, a blocker or an approval request.
 
-For Main, read `workerRouting.eligibleIdeas` from the response above before handing off. A server-managed workstream can have zero eligible Ideas. Only a verified direct request from the enrolled chat submits work.
+For Main, read `workerRouting.eligibleIdeas` from the response above before handing off. A server-managed Project can have zero eligible Ideas. Only a verified direct request from the enrolled chat submits work.
 
 ## Worker provider selection
 

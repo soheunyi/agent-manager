@@ -11,7 +11,7 @@ import type { StreamTabsProps } from "./StreamTabs.tsx";
 export type Section = "workstreams" | "search" | "sessions" | "timeline" | "phone";
 
 const SECTIONS: { id: Section; icon: IconName; label: string }[] = [
-  { id: "workstreams", icon: "workstreams", label: "Workstreams" },
+  { id: "workstreams", icon: "workstreams", label: "Projects" },
   { id: "search", icon: "search", label: "Search & Triage" },
   { id: "sessions", icon: "sessions", label: "All sessions" },
   { id: "timeline", icon: "timeline", label: "Timeline" },
@@ -25,7 +25,7 @@ const SECTIONS: { id: Section; icon: IconName; label: string }[] = [
 export function Rail({ section, onSection, alert, waiting }: { section: Section; onSection: (s: Section) => void; alert: string | null; waiting: number }) {
   return (
     <nav className="ov-rail" aria-label="Global">
-      <span className="ov-brand" title="Agent Manager"><Icon name="brand" /></span>
+      <span className="ov-brand" title="Project Atlas"><Icon name="brand" /></span>
       {SECTIONS.map(({ id, icon, label }) => {
         const why = id === "sessions" ? alert : id === "workstreams" && section !== id && waiting > 0 ? `${waiting} waiting for you.` : null;
         const marked = why !== null;
@@ -53,11 +53,11 @@ function StreamList({ streams, onStream, onCreate, onJump }: {
   return (
     <div className="ov-side-foot">
       <div className="ov-side-title">
-        <h2>Other workstreams</h2>
-        <IconButton icon="search" label="Jump to a workstream or Idea" onClick={onJump} />
-        {onCreate && <IconButton icon="plus" label="New workstream" onClick={() => setCreating(true)} />}
+        <h2>Other projects</h2>
+        <IconButton icon="search" label="Jump to a project or Idea" onClick={onJump} />
+        {onCreate && <IconButton icon="plus" label="New project" onClick={() => setCreating(true)} />}
       </div>
-      {creating && onCreate && <NameForm label="Workstream name" action="Create" onSave={onCreate} onClose={() => setCreating(false)} />}
+      {creating && onCreate && <NameForm label="Project name" action="Create" onSave={onCreate} onClose={() => setCreating(false)} />}
       <div className="ov-side-streams">
         {streams.map((s) => (
           <button key={s.id} type="button" className={`ov-row is-stream ${s.mark === "need" ? "is-need" : ""}`} title={s.name} onClick={() => onStream(s.id)}>
@@ -129,16 +129,16 @@ export function Sidebar({ width, phone, ideas, ideaMark, ideaNote, selectedIdeaI
   const rows = ideaRows((ideas ?? []).filter((i) => (i.status !== "done" && i.status !== "dropped") || i.pending || i.id === selectedIdeaId));
   const own = phone?.tabs.rows.find((r) => r.id === phone.tabs.currentId);
   return (
-    <aside className="ov-side" style={{ width }} aria-label="Workstream">
+    <aside className="ov-side" style={{ width }} aria-label="Project">
       {phone && own && (renaming ? (
-        <NameForm label="Workstream name" initial={own.name} action="Rename" onSave={phone.onRename} onClose={() => setRenaming(false)} />
+        <NameForm label="Project name" initial={own.name} action="Rename" onSave={phone.onRename} onClose={() => setRenaming(false)} />
       ) : (
         <div className="ov-side-head">
           <div><h1>{own.name}</h1></div>
-          <MenuButton icon="more" label="Edit workstream" groups={phone.menu(() => setRenaming(true))} />
+          <MenuButton icon="more" label="Edit project" groups={phone.menu(() => setRenaming(true))} />
         </div>
       ))}
-      <nav aria-label="Workstream pages">
+      <nav aria-label="Project pages">
         {pages.map((p) => (
           <button key={p.label} type="button" className="ov-row" aria-current={p.current ? "page" : undefined} onClick={p.onSelect}><span>{p.label}</span><GlyphMark glyph={p.mark ?? null} /></button>
         ))}

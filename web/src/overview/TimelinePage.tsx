@@ -30,8 +30,8 @@ export function TimelinePage({ frame, rail, banner, snapshot, world, onPlace }: 
         <header className="ov-bar">
           {frame.narrow && <SideToggle frame={frame} />}
           <h1>Timeline</h1>
-          <PickMenu label="Workstream" value={only} onPick={setOnly}
-            options={[{ id: null as string | null, label: "All workstreams" }, ...world.workstreams.map((w) => ({ id: w.id, label: w.name }))]} />
+          <PickMenu label="Project" value={only} onPick={setOnly}
+            options={[{ id: null as string | null, label: "All projects" }, ...world.workstreams.map((w) => ({ id: w.id, label: w.name }))]} />
           <div className="ov-segments" role="group" aria-label="How far back">
             {WINDOWS.map((h) => <button key={h} type="button" aria-pressed={hours === h} onClick={() => setHours(h)}>{LABEL[h]}</button>)}
           </div>
@@ -50,7 +50,7 @@ export function TimelinePage({ frame, rail, banner, snapshot, world, onPlace }: 
             {groups.map((g) => (
               <section key={g.ws?.id ?? "none"}>
                 <div className="ov-tl-lines" aria-hidden="true">{ticks.map((t) => <i key={t.at} style={{ left: `${at(t.at)}%` }} />)}</div>
-                <h2>{g.ws?.name ?? "In no workstream"}</h2>
+                <h2>{g.ws?.name ?? "In no project"}</h2>
                 {g.tracks.map((t) => <TrackRow key={t.key} track={t} at={at} now={now} onOpen={g.ws ? () => onPlace(g.ws!.id, t.ideaId) : null} />)}
               </section>
             ))}
@@ -61,7 +61,7 @@ export function TimelinePage({ frame, rail, banner, snapshot, world, onPlace }: 
               <li><i className="is-finding" />Latest finding</li>
               <li><i className="is-active" />Desktop chat in use, which does not always report when it is working</li>
             </ul>
-            <p className="ov-quiet">Times are recorded only while Agent Manager runs.</p>
+            <p className="ov-quiet">Times are recorded only while Project Atlas runs.</p>
           </div>
         )}
       </main>
