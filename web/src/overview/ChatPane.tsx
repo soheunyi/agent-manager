@@ -4,11 +4,11 @@ import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 
 import { parseTyped, type TypedMessage } from "../../../shared/typedMessage.ts";
 import type { AgentView, AttentionTriageSnapshot } from "../../../shared/types.ts";
 import { PushButton } from "./controls.tsx";
-import { BY_HAND } from "./ScrollPane.tsx";
 import { findPlace, mergeConversation, sentState, type Entry, type ReadingPlace } from "./conversation.ts";
 import { WithMath } from "./Formula.tsx";
 import { clock, kindName } from "./model.ts";
 import { FileLink, PlainProse, Prose } from "./Prose.tsx";
+import { watchScroll, type ScrollWatch } from "./scrolling.ts";
 import type { MessageLog } from "./useMessages.ts";
 import { useTranscript, type Transcript } from "./useTranscript.ts";
 
@@ -60,8 +60,9 @@ export function ChatPane({ agent, chat, isMain, working, triage, logs, logsFaile
   const placed = useRef(false);
   /** Placed among the messages that did load, for as long as others are missing. */
   const partly = useRef(false);
-  /** The user scrolled since, so nothing moves the text away from them. */
+  /** The user scrolled or went to the newest message before that, so nothing moves the text away from them. */
   const byHand = useRef(false);
+  const watch = useRef<ScrollWatch | null>(null);
   const atEnd = useRef(true);
   /** The size the last scroll position was read at. A resize moves the text by itself, which is not the user leaving the end. */
   const size = useRef("");
@@ -79,11 +80,16 @@ export function ChatPane({ agent, chat, isMain, working, triage, logs, logsFaile
     const el = box.current;
     if (!el) return;
     const next = `${el.clientWidth}x${el.clientHeight}`;
-    if (placed.current && atEnd.current && size.current !== next) el.scrollTop = el.scrollHeight;
+    // Where the user went is their place, also among the messages that did load.
+    const theirs = placed.current || byHand.current;
+    if (theirs && atEnd.current && size.current !== next) {
+      el.scrollTop = el.scrollHeight;
+      watch.current?.note();
+    }
     size.current = next;
     atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_END;
     setAway(!atEnd.current);
-    if (placed.current) {
+    if (theirs) {
       const messages = messagesIn(el);
       const top = atEnd.current ? -1 : messages.findIndex((m) => m.offsetTop + m.offsetHeight > el.scrollTop);
       const entry = entries[top];
@@ -94,9 +100,21 @@ export function ChatPane({ agent, chat, isMain, working, triage, logs, logsFaile
   };
   const latest = useRef(settle);
   latest.current = settle;
+  const takeOver = () => {
+    if (placed.current) return;
+    byHand.current = true;
+    opened.add(visit);
+  };
+  const onScroll = () => {
+    if (watch.current?.moved()) takeOver();
+    settle();
+  };
   const toEnd = () => {
     const el = box.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    if (!el) return;
+    takeOver();
+    el.scrollTop = el.scrollHeight;
+    watch.current?.note();
     settle();
   };
   useLayoutEffect(() => {
@@ -122,24 +140,23 @@ export function ChatPane({ agent, chat, isMain, working, triage, logs, logsFaile
       el.scrollTop += el.scrollHeight - before.current;
       before.current = null;
     } else if (atEnd.current) el.scrollTop = el.scrollHeight;
+    watch.current?.note();
     settle();
   }, [entries, ready, whole]);
   useEffect(() => {
     const el = box.current;
     if (!el) return;
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => {
-      if (placed.current) latest.current();
+      if (placed.current || byHand.current) latest.current();
     });
     observer?.observe(el);
-    const onHand = () => {
-      byHand.current = true;
-    };
-    for (const name of BY_HAND) el.addEventListener(name, onHand, { passive: true });
+    const scrolls = watchScroll(el, el.firstElementChild);
+    watch.current = scrolls;
     const onVisible = () => latest.current();
     document.addEventListener("visibilitychange", onVisible);
     return () => {
       observer?.disconnect();
-      for (const name of BY_HAND) el.removeEventListener(name, onHand);
+      scrolls.stop();
       document.removeEventListener("visibilitychange", onVisible);
     };
   }, []);
@@ -171,7 +188,7 @@ export function ChatPane({ agent, chat, isMain, working, triage, logs, logsFaile
   );
   return (
     <div className="ov-chat-wrap">
-      <div className="ov-chat" ref={box} onScroll={settle} tabIndex={0} role="log" aria-label={`Conversation with ${chat}`}>
+      <div className="ov-chat" ref={box} onScroll={onScroll} tabIndex={0} role="log" aria-label={`Conversation with ${chat}`}>
         <div className="ov-chat-col">
           {history?.hasMore && (
             <div className="ov-chat-more">

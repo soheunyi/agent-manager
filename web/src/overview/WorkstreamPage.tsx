@@ -382,7 +382,7 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
       triage={world.triage}
       // The messages of the chat that was open before would put this one at the wrong place.
       logs={log.of === chat.id ? log.logs ?? [] : null}
-      logsFailed={log.failed}
+      logsFailed={log.of === chat.id && log.failed}
       nameOf={nameOf}
       news={idea ? null : newFindingsLine(found, look.since)}
       since={look.since}

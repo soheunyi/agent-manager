@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { findPlace } from "../web/src/overview/conversation.ts";
+import { movedByHand } from "../web/src/overview/scrolling.ts";
 import { afterLoad, type MessageLog } from "../web/src/overview/useMessages.ts";
 
 describe("the message a conversation was left at", () => {
@@ -31,5 +32,25 @@ describe("whose messages are loaded", () => {
   it("takes what arrived", () => {
     const b: MessageLog[] = [{ to: "b", messages: [] }];
     expect(afterLoad(loaded, "b", b, false)).toEqual({ logs: b, of: "b", failed: false });
+  });
+});
+
+describe("whether the user scrolled", () => {
+  const at = { top: 300, content: 2000, height: 600, width: 700 };
+
+  it("counts another position at the same sizes, whatever moved it", () => {
+    expect(movedByHand(at, { ...at, top: 260 })).toBe(true);
+    expect(movedByHand(at, { ...at, top: 1400 })).toBe(true);
+  });
+
+  it("does not count a click or a shortcut, which leaves the position", () => {
+    expect(movedByHand(at, { ...at })).toBe(false);
+    expect(movedByHand(at, { ...at, top: 300.5 })).toBe(false);
+  });
+
+  it("does not count what the browser moves when the content or the box changes size", () => {
+    expect(movedByHand(at, { ...at, top: 100, content: 700 })).toBe(false);
+    expect(movedByHand(at, { ...at, top: 420, content: 2120 })).toBe(false);
+    expect(movedByHand(at, { ...at, top: 200, height: 1800 })).toBe(false);
   });
 });
