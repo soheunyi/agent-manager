@@ -75,7 +75,7 @@ import { historyFolder } from "./researchMap.ts";
 import { WorkerLifecycle } from "./workerLifecycle.ts";
 import { TAIL_LINES, userAlertText } from "./health.ts";
 import { readCodexAppThreads } from "./sources/codexApp.ts";
-import { checkAgyConversationIdle, readAgyAppConversations } from "./sources/agyApp.ts";
+import { checkAgyConversationIdle, markAgyTimers, readAgyAppConversations } from "./sources/agyApp.ts";
 import { createAgyCliReader, enrichAgyCliViews } from "./sources/agyCli.ts";
 import { readClaudeSubagents, subagentSessionIds } from "./sources/claudeSubagents.ts";
 import { loadOrCreateToken, tokenFromRequest, tokenMatches } from "./auth.ts";
@@ -336,7 +336,7 @@ async function refresh(): Promise<void> {
       "claude-app": () =>
         readClaudeAppSessions(now, MAX_AGE_MS, undefined, keepOf("claude-app"), subagentSessionIds(keepOf("claude-subagent"))),
       "codex-app": () => readCodexAppThreads(now, MAX_AGE_MS, undefined, keepOf("codex-app")),
-      "agy-app": () => readAgyAppConversations(now, MAX_AGE_MS, undefined, keepOf("agy-app")),
+      "agy-app": () => markAgyTimers(readAgyAppConversations(now, MAX_AGE_MS, undefined, keepOf("agy-app"))),
       // After herdr and claude-app: subagents attach to Claude sessions found there.
       "claude-subagent": (sofar) => readClaudeSubagents(sofar, now, MAX_AGE_MS, keepOf("claude-subagent")),
     },
