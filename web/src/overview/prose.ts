@@ -13,7 +13,7 @@ export type Inline =
   | { kind: "text" | "code"; text: string }
   | { kind: "strong" | "em"; children: Inline[] }
   | { kind: "link"; href: string; children: Inline[] }
-  /** A file on the computer the agent runs on. A web page may not open one, so it is not a link. */
+  /** A file on the computer the agent runs on. A web page may not open one, so the server does. */
   | { kind: "file"; path: string; line: string | null; children: Inline[] };
 
 const FENCE = /^\s*(`{3,}|~{3,})/;
@@ -137,7 +137,7 @@ export function fileOf(target: string): { path: string; line: string | null } | 
   if (at) rest = rest.slice(0, at.index);
   else rest = rest.replace(/(\.\w{1,8})#[^/]*$/, "$1");
   const path = decoded(rest);
-  // The path is copied, often into a terminal: nothing in it may break the line or hide.
+  // The path is shown and copied, often into a terminal: nothing in it may break the line or hide.
   if (/[\p{Cc}\p{Cf}\u2028\u2029]/u.test(path) || !/[^/.~]/.test(path)) return null;
   return { path, line: at?.[1] ?? at?.[2] ?? null };
 }

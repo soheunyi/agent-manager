@@ -594,8 +594,13 @@ button.ov-log:hover .ov-log-text { color: var(--ov-ink); }
 .ov-prose .is-heading.is-large { font-size: 17px; line-height: 24px; letter-spacing: -0.05px; }
 .ov-prose a { color: var(--ov-select-ink); text-underline-offset: 2px; }
 .ov-file { position: relative; }
-.ov-file button { display: inline; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--ov-select-ink); font: inherit; text-align: left; text-decoration: underline dotted; text-underline-offset: 3px; overflow-wrap: anywhere; cursor: copy; }
-.ov-file > [role="status"] > span { position: absolute; z-index: 5; bottom: calc(100% + 4px); left: 0; padding: 2px 8px; border-radius: 6px; background: var(--ov-ink); color: var(--ov-page); font-size: 12px; font-weight: 500; line-height: 18px; white-space: nowrap; }
+.ov-file > button { display: inline; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--ov-select-ink); font: inherit; text-align: left; text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 40%, transparent); text-underline-offset: 3px; overflow-wrap: anywhere; cursor: pointer; }
+.ov-file > button:hover { text-decoration-color: currentColor; }
+.ov-file-info { position: absolute; z-index: 20; bottom: 100%; padding-bottom: 6px; white-space: normal; }
+.ov-file-info.is-below { top: 100%; bottom: auto; padding: 6px 0 0; }
+.ov-file-info > span { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; box-sizing: border-box; width: max-content; max-width: min(360px, calc(100vw - 32px)); padding: 8px 12px; border-radius: 10px; background: var(--ov-card); box-shadow: var(--ov-float); color: var(--ov-ink); font-size: 13px; font-weight: 400; line-height: 18px; text-align: left; }
+.ov-file-info [role="status"]:empty { display: none; }
+.ov-file-path { color: var(--ov-ink-3); font-size: 12px; line-height: 16px; overflow-wrap: anywhere; }
 .ov-prose blockquote { margin: 0; padding-left: 10px; border-left: 2px solid var(--ov-line-strong); color: var(--ov-ink-3); font-size: 13px; line-height: 18px; white-space: pre-line; }
 .ov-prose ul { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; list-style: none; }
 .ov-prose li { display: flex; gap: 8px; }

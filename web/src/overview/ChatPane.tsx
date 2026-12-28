@@ -121,7 +121,7 @@ export function ChatPane({ agent, chat, isMain, working, triage, logs, nameOf, n
   const said = state === "ready" || state === "missing";
   const onOpenChat = { label: agent.herdr ? "Go to pane" : `Open in ${app}`, run: onOpen };
   const message = (e: Entry) => (
-    <Message key={e.key} entry={e} now={now} folded={isMain} onOpen={onOpenChat}
+    <Message key={e.key} entry={e} by={e.by ?? agent.id} now={now} folded={isMain} onOpen={onOpenChat}
       sent={e.from === "you" && (said || e.waits !== "reply") ? sentState(e, app, working, now) : null} />
   );
   const divider = marked && (
@@ -171,8 +171,10 @@ function Unreadable({ state, agent, chat, empty, onOpen }: { state: Transcript["
   );
 }
 
-function Message({ entry, now, folded, sent, onOpen }: {
+function Message({ entry, by, now, folded, sent, onOpen }: {
   entry: Entry;
+  /** The chat that wrote it. */
+  by: string;
   now: number;
   folded: boolean;
   /** Where a message of the user has got to. Null for the messages of others. */
@@ -187,7 +189,7 @@ function Message({ entry, now, folded, sent, onOpen }: {
     return (
       <details className="ov-report">
         <summary><strong>{entry.who}</strong> <span>{plainText(entry.text)}</span>{time}</summary>
-        <Prose source={entry.text} />
+        <Prose source={entry.text} by={by} />
       </details>
     );
   }
@@ -208,7 +210,7 @@ function Message({ entry, now, folded, sent, onOpen }: {
   return (
     <article className="ov-said" aria-label={entry.who}>
       <header><strong>{entry.who}</strong>{time}{entry.state && <small>{entry.state}</small>}</header>
-      <Prose source={entry.text} />
+      <Prose source={entry.text} by={by} />
     </article>
   );
 }
