@@ -116,6 +116,11 @@ Inbox: queued messages auto-inject into prompts as `[Agent Manager]`. Do not che
 curl -sS "$AM/api/act/inbox?agent=$(jq -rn --arg m "$ME" '$m|@uri')" -H "$AM_AUTH" | jq -r .text
 ```
 
+- **Pick up before you act.** You can learn about a waiting message in another way, such as the map, a database, a log or an inbox call with `peek=1`. That is not a pickup: the message stays unread, and Agent Manager wakes this chat for it again later. Before you act on such a message, answer it or brief someone about it, run the command above once for your own chat. Use other views only to diagnose a problem.
+- **Handle every message that the call returns.** One call takes all waiting messages. Check each one for a request, an approval or a review result.
+- **A late notice can name a message that you already handled.** Run the command above once. If it returns messages, handle them. If it returns nothing and you already handled and reported that message number, end the turn. Do not repeat the earlier result, and do not explain that you are not repeating it. If the app needs a reply, write one short line. If you have not finished that message, continue the work.
+- **Only the same message number is a repeat.** Another number is a new message, even if the text looks the same. It can hold a later change, a blocker or an approval request.
+
 For Main, read `workerRouting.eligibleIdeas` from the response above before handing off. A server-managed workstream can have zero eligible Ideas. Only a verified direct request from the enrolled chat submits work.
 
 ## Worker provider selection

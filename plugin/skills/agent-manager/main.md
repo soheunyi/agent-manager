@@ -108,6 +108,7 @@ The Idea confirms that the work is in its scope before it starts. If an Idea tha
 
 ## When a report arrives
 
+- Pick up the report with your own inbox before you tell the user about it. Reading it in another way leaves it unread, and it wakes this chat again later. The inbox rules in `idea.md` also apply to late notices: if nothing new waits, end the turn without a second summary.
 - If the user's message is waiting too, answer the user first. Then add the report.
 - Explain it in your own words, in the language the user is using: what was learned, what it means for the research question, and what is still uncertain. Do not paste the Idea's text. Explain abbreviations, and give commits, paths and run details only when the user asks or needs them to decide.
 - Keep it to a few sentences. Name the Idea, and ask for a decision only if the report needs one. Combine reports that belong together.

@@ -60,6 +60,7 @@ import { collect, finalizeKeys, herdrAgentToView, livePaneOf, stoppedHerdrView }
 import { readClaudeAppSessions } from "./sources/claudeApp.ts";
 import { sendCodexDirect } from "./codexDirect.ts";
 import { wakeForUser } from "./ideaWake.ts";
+import { CodexWakeStore } from "./codexWake.ts";
 import { claudeInboxIdle, codexWakes, confirmClaudeNotice, queueCodexNotice, sendClaudeNotice, setMessageViewOrigin } from "./desktopNotice.ts";
 import { AgyWakeBroker, createAgyWakeSender, handleAgyWakeRoute } from "./agyWake.ts";
 import { handleMessageRoute, toMessageView } from "./messageRoutes.ts";
@@ -157,6 +158,7 @@ const registry = new Registry(process.env.AM_REGISTRY ?? REGISTRY_FILE, {
     ? { maxCacheBytes: Number(maxCacheBytesEnv) }
     : {}),
 });
+codexWakes.keepIn(new CodexWakeStore(registry.getDatabase()));
 try {
   registry.transcripts.ensureMigrated();
 } catch (err) {
@@ -467,6 +469,7 @@ async function refresh(): Promise<void> {
   }
   await dispatchRuntime.syncLiveLaunchArgs(next, rawHerdrAgents).catch(() => undefined);
   notifyAuth(next);
+  void codexWakes.retryPickedUp().catch(err => console.warn("Could not cancel Codex wake", err));
   void noticeReturnedClaudeChats(actionContext(), claudeInboxIdle).catch(err => console.error("Claude reconnect notice failed:", err));
   trial?.poll(next,lifecycle,now);
   for (const ws of workstreams) ws.workerRouting = workerRouting(ws,next);
