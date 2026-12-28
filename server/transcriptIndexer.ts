@@ -10,7 +10,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { isIgnoredTranscriptText } from "../shared/transcriptTurn.ts";
+import { isIgnoredTranscriptText, nextTurn, type TurnMark } from "../shared/transcriptTurn.ts";
 import type { TranscriptProvider } from "../shared/types.ts";
 import type { CacheMaintenanceReport, IndexScanMode, InsertTranscriptMessage, TranscriptStore } from "./transcriptStore.ts";
 
@@ -28,6 +28,7 @@ interface FileMeta {
   sessionId?: string;
   modern?: boolean;
   turnEndedAt?: number;
+  turn?: TurnMark;
   ignoredUserAt?: number;
   title?: string;
   headHash?: string;
@@ -634,6 +635,8 @@ export class TranscriptIndexer {
                     this.nowFn(),
                   );
                   if (msg) batch.push(msg);
+                  const at = parseEpochMs((parsed as Record<string, unknown>).timestamp, 0);
+                  if (at > 0) meta.turn = nextTurn(meta.turn, provider, parsed as Record<string, unknown>, at);
                   if (meta.sessionId) this.onRuntimeRecord?.(provider, meta.sessionId, parsed as Record<string, unknown>, this.nowFn());
                 }
               } catch {
@@ -663,6 +666,7 @@ export class TranscriptIndexer {
               source_session_id: meta.sessionId ?? null,
               meta_json: JSON.stringify(meta),
               turnEndedAt: meta.turnEndedAt,
+              turn: meta.turn,
               ignoredUserAt: meta.ignoredUserAt,
             },
             batch,

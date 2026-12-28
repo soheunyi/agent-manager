@@ -29,7 +29,7 @@ function NeedItem({ need, act, inIdea }: { need: Need; act: NeedActions; inIdea:
   let buttons: ReactNode;
   if (need.kind === "agent") {
     const { agent, idea } = need;
-    kind = agent.dispatch ? "Worker stopped for permission" : "Chat stopped for permission";
+    kind = need.asks ? "Chat asks you something" : agent.dispatch ? "Worker stopped for permission" : "Chat stopped for permission";
     title = agent.dispatch?.task ?? agent.task?.text ?? agent.title;
     detail = idea?.name ?? null;
     buttons = <PushButton onClick={() => act.open(agent.id)}>{agent.herdr ? "Go to pane" : "Open chat"}</PushButton>;

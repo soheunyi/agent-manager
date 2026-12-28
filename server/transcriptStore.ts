@@ -15,7 +15,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { isFreshTurnStart, isIgnoredTranscriptText } from "../shared/transcriptTurn.ts";
+import { isFreshTurnStart, isIgnoredTranscriptText, type TurnMark } from "../shared/transcriptTurn.ts";
 import { typedTitle } from "../shared/typedMessage.ts";
 import { ideaChatAgentIds, resolveAgentSessionJoins, type TriageScope } from "../shared/triage.ts";
 import type {
@@ -96,6 +96,8 @@ interface SessionMetaRow {
   latest_assistant_offset: number;
   latest_assistant_uid: string | null;
   turn_ended_at: number;
+  turn_state: "" | TurnMark["state"];
+  turn_at: number;
   ignored_user_at: number;
   updated_at: number;
 }
@@ -248,6 +250,8 @@ export function migrateTranscriptCacheTables(cacheDb: DatabaseSync): void {
       latest_assistant_offset integer not null default -1,
       latest_assistant_uid    text,
       turn_ended_at           integer not null default 0,
+      turn_state              text not null default '',
+      turn_at                 integer not null default 0,
       ignored_user_at         integer not null default 0,
       updated_at              integer not null
     );
@@ -288,6 +292,12 @@ export function migrateTranscriptCacheTables(cacheDb: DatabaseSync): void {
   }
   if (!tsCols.includes("turn_ended_at")) {
     cacheDb.exec("alter table transcript_sessions add column turn_ended_at integer not null default 0");
+  }
+  if (!tsCols.includes("turn_state")) {
+    cacheDb.exec("alter table transcript_sessions add column turn_state text not null default ''");
+  }
+  if (!tsCols.includes("turn_at")) {
+    cacheDb.exec("alter table transcript_sessions add column turn_at integer not null default 0");
   }
 }
 
@@ -384,6 +394,14 @@ function makePlainSnippet(body: string, term: string): string {
 export function clampHerdrSeenAt(herdrFocusedAt: number, latestEventAt: number): number {
   if (!(herdrFocusedAt > 0)) return 0;
   return Math.min(herdrFocusedAt, Math.max(1, latestEventAt));
+}
+
+/** To the minute, so that a chat at work does not send every page a new snapshot for each record. */
+function turnView(s: SessionMetaRow, inProgress: boolean, agent: AgentView | undefined): Pick<SessionAttentionView, "turn"> {
+  if (!s.turn_state || agent?.source === "herdr") return {};
+  const at = Math.floor(Number(s.turn_at) / 60_000) * 60_000;
+  if (s.turn_state !== "prompt") return { turn: { state: s.turn_state, at } };
+  return inProgress ? { turn: { state: "open", at } } : {};
 }
 
 export class TranscriptStore {
@@ -680,7 +698,7 @@ export class TranscriptStore {
    * - Durable `human_read_cursors` in `registry.db` are NEVER weakened or erased on rebuild/trim.
    */
   commitFileBatch(
-    file: Omit<TranscriptFileRow, "updated_at"> & { turnEndedAt?: number; ignoredUserAt?: number },
+    file: Omit<TranscriptFileRow, "updated_at"> & { turnEndedAt?: number; ignoredUserAt?: number; turn?: TurnMark },
     messages: readonly InsertTranscriptMessage[],
     quietSeedOrMode: boolean | IndexScanMode,
     now = Date.now(),
@@ -818,6 +836,10 @@ export class TranscriptStore {
           touched.add(sid);
           upsertSession.run(sid, file.provider, file.source_session_id, "", 0, 0, 0, 0, 0, -1, null,
             file.turnEndedAt ?? 0, file.ignoredUserAt ?? 0, now);
+          if (file.turn) {
+            cacheDb.prepare("update transcript_sessions set turn_state = ?, turn_at = ? where session_id = ? and turn_at <= ?")
+              .run(file.turn.state, file.turn.at, sid, file.turn.at);
+          }
         }
 
         cacheDb
@@ -1452,6 +1474,8 @@ export class TranscriptStore {
         // prompt can start another desktop turn; completion or interruption ends it.
         const turnInProgress = linkedAgent?.source === "herdr"
           ? linkedAgent.status === "working"
+          // A message alone may be one that Agent Manager delivered. No state means nothing was written since the upgrade.
+          : s.turn_state && s.turn_state !== "prompt" ? s.turn_state !== "closed" && isFreshTurnStart(s.turn_at, now)
           : userIsLatest && userTypedAt > s.turn_ended_at && isFreshTurnStart(userTypedAt, now);
 
         bySessionId[s.session_id] = {
@@ -1471,6 +1495,7 @@ export class TranscriptStore {
           effectiveSeenAt,
           unseenAssistant,
           turnInProgress,
+          ...turnView(s, turnInProgress, linkedAgent),
         };
       }
     });
@@ -1557,7 +1582,7 @@ export class TranscriptStore {
       totalUnread += s.unreadCount;
       if (s.hasNew) totalNew += 1;
       revParts.push(
-        `${sid}:${s.latestAssistantSeq}:${s.latestAssistantUid ?? ""}:${s.humanSeenSeq}:${s.hasNew ? 1 : 0}:${s.unreadCount}:${s.unseenAssistant ? 1 : 0}:${s.turnInProgress ? 1 : 0}:${s.effectiveSeenAt ?? 0}:${s.freshnessAt ?? 0}:${s.latestAssistantAt ?? 0}:${s.latestTurnAt ?? 0}`,
+        `${sid}:${s.latestAssistantSeq}:${s.latestAssistantUid ?? ""}:${s.humanSeenSeq}:${s.hasNew ? 1 : 0}:${s.unreadCount}:${s.unseenAssistant ? 1 : 0}:${s.turnInProgress ? 1 : 0}:${s.turn?.state ?? ""}:${s.effectiveSeenAt ?? 0}:${s.freshnessAt ?? 0}:${s.latestAssistantAt ?? 0}:${s.latestTurnAt ?? 0}`,
       );
     }
     for (const key of Object.keys(byAgentKey).sort()) {

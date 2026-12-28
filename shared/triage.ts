@@ -308,6 +308,7 @@ function clearOmittedSession(att: SessionAttentionView): SessionAttentionView {
     unreadCount: 0,
     hasNew: false,
     turnInProgress: false,
+    turn: undefined,
     ...(att.unseenAssistant !== undefined ? { unseenAssistant: false } : {}),
   };
 }
@@ -330,7 +331,9 @@ function sameSessionAttention(a: SessionAttentionView, b: SessionAttentionView):
       a.latestTurnAt === b.latestTurnAt &&
       a.effectiveSeenAt === b.effectiveSeenAt &&
       a.unseenAssistant === b.unseenAssistant &&
-      a.turnInProgress === b.turnInProgress)
+      a.turnInProgress === b.turnInProgress &&
+      a.turn?.state === b.turn?.state &&
+      a.turn?.at === b.turn?.at)
   );
 }
 
