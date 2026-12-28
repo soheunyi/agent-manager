@@ -145,7 +145,7 @@ dl.words dd{margin:0}
 <h2>Words to know</h2>
 <dl class="words">
 <div><dt>Project</dt><dd>One line of work, such as "Recipe site". Its orchestrator is called <b>Main</b>. The code and commands call it a <code>workstream</code>.</dd></div>
-<div><dt>Persistent agent</dt><dd>A durable role on the Agents map, such as "Faster search", that retains its context, findings and linked notes across chat replacements. Connecting a desktop chat is optional and does not keep it running or grant automatic worker access. For example, if the Claude chat connected to "Faster search" grows too long or you want to switch to Codex or Antigravity, you connect a new chat to "Faster search": its place on the Agents map, findings and linked notes stay with the role, the old chat loses worker access, and the new connected chat can request workers only when workers are enabled for the project and the server verifies it. The code and commands still call this role an <code>idea</code>.</dd></div>
+<div><dt>Persistent agent</dt><dd>A durable role on the Agents map, such as "Faster search", that keeps its description, findings and linked notes across chat replacements. Connecting a desktop chat is optional, does not keep it running or grant automatic worker access, and does not copy the earlier chat's conversation into the new chat. For example, if the Claude chat connected to "Faster search" grows too long or you want to switch to Codex or Antigravity, you connect a new chat to "Faster search": its place on the Agents map, description, findings and linked notes stay with the role, the old chat loses worker access, and the new connected chat can request workers only when workers are enabled for the project and the server verifies it. The code and commands still call this role an <code>idea</code>, and earlier builds and screenshots also label it <code>Idea</code> on screen (<code>New Idea</code>, <code>Make idea</code>).</dd></div>
 <div><dt>Connected chat</dt><dd>The replaceable desktop chat (Claude, Codex or Antigravity) currently attached to <b>Main</b> or to a persistent agent.</dd></div>
 <div><dt>Notes</dt><dd>Your own thoughts and ideas on a project, on a map with lines between them. They appear when you connect a project folder, together with the records of past decisions. You can add a note to a message or mention it there.</dd></div>
 <div><dt>Worker</dt><dd>A background one-task helper that runs one brief and reports back.</dd></div>
@@ -154,11 +154,11 @@ dl.words dd{margin:0}
 </div>
 <div style="display:grid;gap:28px">
 <figure>
-<img class="shot" src="demo/project-notes.png" width="1160" height="660" alt="The Project Atlas page for a sample project called Recipe site. On the left is a map of notes about how people find recipes. Lines join the notes, and some have a link to a source or a record. On the right, the person asks Main why search results are not saved in the browser. Main answers with a link to the record of that decision. Below, Needs you lists a suggested idea with Accept and Reject buttons.">
+<img class="shot" src="demo/project-notes.png" width="1160" height="660" alt="The Project Atlas page for a sample project called Recipe site. On the left is a map of notes about how people find recipes. Lines join the notes, and some have a link to a source or a record. On the right, the person asks Main why search results are not saved in the browser. Main answers with a link to the record of that decision. Below, Needs you lists a suggested persistent agent (labelled New Idea in this earlier screen capture) with Accept and Reject buttons.">
 <figcaption>Your notes beside the conversation, with sample data. The answer links to the record of the decision. To use a note, add its words to your draft with <b>Add to message</b>, or attach it with <b>Mention in chat</b>. It goes to a chat only when you send the message.</figcaption>
 </figure>
 <figure>
-<img class="shot" src="demo/workstream-example.png" width="1160" height="660" alt="The same project with the Agents map open. Main links to three ideas: Faster search, Mobile layout and Print view. A fourth, Search by ingredient, has a dashed outline because it waits for a decision. On the right, Main reports why search is slow. Below, Needs you lists Search by ingredient with Accept and Reject buttons, and one worker is running.">
+<img class="shot" src="demo/workstream-example.png" width="1160" height="660" alt="The same project with the Agents map open. Main links to three persistent agents: Faster search, Mobile layout and Print view. A fourth, Search by ingredient, has a dashed outline because it waits for a decision. On the right, Main reports why search is slow. Below, Needs you lists Search by ingredient (labelled New Idea in this earlier screen capture) with Accept and Reject buttons, and one worker is running.">
 <figcaption>The task from the steps above, on the Agents map. Your decision is under <b>Needs you</b>.</figcaption>
 </figure>
 </div>
@@ -178,7 +178,7 @@ dl.words dd{margin:0}
 <div><h3>To run workers</h3><ul class="dot">
 <li>herdr, installed and running.</li>
 <li>Workers turned on for your project. Stop the server, run <code>node scripts/workers-on.ts "Project name"</code>, then start it again.</li>
-<li>A desktop chat connected to a persistent agent (added with <b>New Agent</b> on the Agents map) in that project, verified by the server.</li>
+<li>A desktop chat connected to a persistent agent (added with <b>+</b> on the Agents map: <b>New agent</b>, or <b>New Idea</b> in earlier builds) in that project, verified by the server.</li>
 </ul></div>
 <div><h3>Good to know</h3><ul class="dot">
 <li>The server listens only on your Mac. The agents still use their own providers and your existing plans.</li>
@@ -390,7 +390,7 @@ dl.words dd{margin:0}
 <li>Never submits worker requests and stays asleep for ordinary merges.</li>
 </ul></div>
 <div><h3>Persistent agent</h3><ul class="dot">
-<li>Durable role on the Agents map that keeps context, findings and linked notes across chat switches.</li>
+<li>Durable role on the Agents map that keeps its description, findings and linked notes across chat switches; a newly connected chat does not inherit the earlier conversation.</li>
 <li>Its connected desktop chat is optional, not always running, and gains worker access only when workers are enabled and the server verifies the link.</li>
 <li>Once verified, its connected chat requests workers, receives their results, chooses PR review depth and tier, and fixes findings.</li>
 <li>Adds findings to the map, and can suggest new sub-agents or propose <code>done</code>/<code>dropped</code> status changes for you to accept or reject.</li>
@@ -542,7 +542,7 @@ dl.words dd{margin:0}
 
 <footer class="band">
 <div class="w">
-<p style="margin:0">Describes <code>main</code> at b3445b8, 28 Dec 2026. The app was called Agent Manager until December 2026. An earlier version used a coordinator agent to route work; PR #274 moved that job into the server. Sources: README.md, AGENT_README.md, docs/local-idea-trial.md, docs/server-dispatch.md, docs/hub-plan.md, docs/token-usage.md, the project-atlas skill and the header comments of each module.</p>
+<p style="margin:0">Describes <code>main</code> at dc76fd1, 28 Dec 2026. The app was called Agent Manager until December 2026. An earlier version used a coordinator agent to route work; PR #274 moved that job into the server. Sources: README.md, AGENT_README.md, docs/local-idea-trial.md, docs/server-dispatch.md, docs/hub-plan.md, docs/token-usage.md, the project-atlas skill and the header comments of each module.</p>
 </div>
 </footer>
 
