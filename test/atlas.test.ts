@@ -11,7 +11,7 @@ import { buildMainHandoff } from "../server/mainHandoff.ts";
 import { projectHubIdentity } from "../server/offlineHubIdentity.ts";
 import { Registry } from "../server/registry.ts";
 import { verifyRegistryCore } from "../server/registryBackup.ts";
-import { decodeMap, encodeMap, loadMap, mapPath, readRecord, saveMap } from "../server/researchMap.ts";
+import { decodeMap, encodeMap, historyFolder, loadMap, loadRecords, mapPath, readRecord, saveMap } from "../server/researchMap.ts";
 
 // Invented projects in temporary folders only.
 const APP = path.join(os.homedir(), ".agents/skills/project-context/app/research_manager.py");
@@ -212,6 +212,14 @@ describe.runIf(onMac)("routes", () => {
     expect((await call("PUT", "/project", { root: path.join(dir, "gone") })).status).toBe(404);
   });
 
+  it("finds the main checkout of a worktree with a relative path", async () => {
+    const tree = path.join(dir, "tree");
+    fs.mkdirSync(tree);
+    fs.writeFileSync(path.join(tree, ".git"), "gitdir: ../home/drains/.git/worktrees/tree\n");
+    folders = [tree];
+    expect((await call("GET", "/choices")).body.choices).toEqual([{ root, map: false, history: true }]);
+  });
+
   it("links notes to places, hides the link of a deleted note and restores it with the note", async () => {
     await choose();
     const map = { notes: [note("n1"), note("n2")], edges: [] };
@@ -368,6 +376,24 @@ describe("the two tables", () => {
     db.prepare("VACUUM INTO ?").run(path.join(dir, "image.db"));
     expect(() => projectHubIdentity(fs.readFileSync(path.join(dir, "image.db")))).toThrow(/Unexpected hub/);
   }));
+});
+
+describe("history folder", () => {
+  const folder = () => path.join(root, "project-history");
+  it("is a real folder of the chosen project, and not the skill of that name", async () => {
+    fs.writeFileSync(path.join(folder(), "2026-01-02_first.md"), "# First\n");
+    expect(historyFolder(root)).toBe(folder());
+    fs.symlinkSync(root, path.join(home, "alias"));
+    expect(historyFolder(path.join(home, "alias"))).toBeNull();
+    fs.writeFileSync(path.join(folder(), "SKILL.md"), "");
+    expect(historyFolder(root)).toBeNull();
+    expect(await loadRecords(root)).toEqual({ records: [], skipped: [] });
+    fs.rmSync(folder(), { recursive: true });
+    expect(historyFolder(root)).toBeNull();
+    fs.writeFileSync(folder(), "a file");
+    expect(historyFolder(root)).toBeNull();
+    expect(await loadRecords(root)).toEqual({ records: [], skipped: [] });
+  });
 });
 
 describe("Main handoff", () => {

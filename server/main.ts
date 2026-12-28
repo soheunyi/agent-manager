@@ -65,6 +65,7 @@ import { AgyWakeBroker, createAgyWakeSender, handleAgyWakeRoute } from "./agyWak
 import { handleMessageRoute, toMessageView } from "./messageRoutes.ts";
 import { handleOpenFileRoute, openInApp } from "./openFile.ts";
 import { handleAtlasRoute, type AtlasRouteContext } from "./atlasRoutes.ts";
+import { historyFolder } from "./researchMap.ts";
 import { WorkerLifecycle } from "./workerLifecycle.ts";
 import { TAIL_LINES, userAlertText } from "./health.ts";
 import { readCodexAppThreads } from "./sources/codexApp.ts";
@@ -1175,8 +1176,7 @@ function mainHandoffForWorkstream(wsId: string): MainHandoffResult {
 
 function historyFolderOf(wsId: string): string | null {
   const root = registry.atlas.project(wsId);
-  const folder = root && path.join(root, "project-history");
-  return folder && fs.existsSync(folder) ? folder : null;
+  return root && historyFolder(root);
 }
 
 function atlasRouteContext(): AtlasRouteContext {

@@ -4,7 +4,7 @@
 // format, the same lock file and the same revision (a hash of the bytes). There is no second copy of a map.
 
 import { createHash, randomUUID } from "node:crypto";
-import { constants } from "node:fs";
+import { constants, existsSync, realpathSync, statSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -225,7 +225,19 @@ export async function projectRoot(written: unknown, home: string): Promise<strin
 /** For a git worktree, the main checkout: worktrees come and go, and the map belongs to the project. */
 async function mainCheckout(folder: string): Promise<string> {
   const pointer = await fs.readFile(path.join(folder, ".git"), "utf8").catch(() => "");
-  return /^gitdir: (.+)\/\.git\/worktrees\/[^/\n]+\n?$/.exec(pointer)?.[1] ?? folder;
+  const main = /^gitdir: (.+)\/\.git\/worktrees\/[^/\n]+\n?$/.exec(pointer)?.[1];
+  // Git can write this path from the worktree (worktree.useRelativePaths).
+  return main ? path.resolve(folder, main) : folder;
+}
+
+/** The Project History folder of a project, or null. A folder of this name with a SKILL.md is the skill itself. */
+export function historyFolder(root: string): string | null {
+  const folder = path.join(root, "project-history");
+  try {
+    return realpathSync.native(root) === root && statSync(folder).isDirectory() && !existsSync(path.join(folder, "SKILL.md")) ? folder : null;
+  } catch {
+    return null;
+  }
 }
 
 /** The folders among `folders` that could be chosen. Looks only at whether files exist. */
@@ -238,7 +250,7 @@ export async function projectChoices(folders: Iterable<string>, home: string): P
   const choices = await Promise.all([...roots].map(async (root) => ({
     root,
     map: await fs.stat(mapPath(root, home)).then((s) => s.isFile(), () => false),
-    history: await isDirectory(path.join(root, "project-history")),
+    history: historyFolder(root) !== null,
   })));
   return choices.sort((a, b) => Number(b.map) - Number(a.map) || Number(b.history) - Number(a.history) || a.root.localeCompare(b.root));
 }
@@ -269,18 +281,13 @@ export function readRecord(name: string, raw: string): AtlasRecord {
 }
 
 export async function loadRecords(root: string): Promise<{ records: AtlasRecord[]; skipped: string[] }> {
-  const folder = path.join(root, "project-history");
-  const names = await fs.readdir(folder).catch((err): string[] => {
-    if (isMissing(err)) return [];
-    throw err;
-  });
+  const folder = historyFolder(root);
+  const names = folder ? await fs.readdir(folder) : [];
   const records: AtlasRecord[] = [];
   const skipped: string[] = [];
-  // A folder of this name with a SKILL.md is the skill itself, not a history.
-  if (names.includes("SKILL.md")) return { records, skipped };
   await Promise.all(names.filter((name) => /^\d{4}-\d\d-\d\d_.*\.md$/.test(name)).map(async (name) => {
     try {
-      const file = path.join(folder, name);
+      const file = path.join(folder!, name);
       const stat = await fs.lstat(file);
       if (!stat.isFile() || stat.size > MAX_RECORD_BYTES) skipped.push(name);
       else records.push(readRecord(name, new TextDecoder("utf-8", { fatal: true }).decode(await fs.readFile(file))));
