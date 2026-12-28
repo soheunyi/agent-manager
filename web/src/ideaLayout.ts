@@ -233,9 +233,9 @@ export const COMPACT_GAPS = { column: 26, row: 10 };
 const OVERVIEW_MARK = 20;
 
 export function measureOverviewBox(name: string, shape: OverviewShape, depth: number, marked: boolean): NodeBox {
-  if (shape === "root") return { width: 54, height: 28 };
+  if (shape === "root") return { width: 84, height: 52 };
   if (shape === "name") {
-    const width = depth > 1 ? 214 : 180;
+    const width = depth > 1 ? 204 : 172;
     const lines = wrapTight(name.trim() || "Untitled", depth > 1 ? "500 13px" : "600 13px", 7.6, width - 26 - (marked ? OVERVIEW_MARK : 0));
     return { width, height: 16 + 18 * lines };
   }
