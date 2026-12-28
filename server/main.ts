@@ -63,7 +63,8 @@ import { wakeForUser } from "./ideaWake.ts";
 import { claudeInboxIdle, codexWakes, confirmClaudeNotice, queueCodexNotice, sendClaudeNotice, setMessageViewOrigin } from "./desktopNotice.ts";
 import { AgyWakeBroker, createAgyWakeSender, handleAgyWakeRoute } from "./agyWake.ts";
 import { handleMessageRoute, toMessageView } from "./messageRoutes.ts";
-import { handleOpenFileRoute } from "./openFile.ts";
+import { handleOpenFileRoute, openInApp } from "./openFile.ts";
+import { handleAtlasRoute, type AtlasRouteContext } from "./atlasRoutes.ts";
 import { WorkerLifecycle } from "./workerLifecycle.ts";
 import { TAIL_LINES, userAlertText } from "./health.ts";
 import { readCodexAppThreads } from "./sources/codexApp.ts";
@@ -697,6 +698,7 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
   if (await handleIdeaLinkRoute(ideaLinkRouteContext(), req, res, url, method)) return;
   if (await handlePeerMailboxRoute(peerMailboxRouteContext(), req, res, url, method)) return;
   if (await handleIdeaCanvasRoute({ store: registry.ideaCanvas, sendJson, readJson }, req, res, url, method)) return;
+  if (await handleAtlasRoute(atlasRouteContext(), req, res, url, method)) return;
   if (await handleTodoRoute(todoRouteContext(), req, res, url, method)) return;
   if (await handleTranscriptRoute(transcriptRouteContext(), req, res, url, method)) return;
   if (await handlePhoneAdminRoute(phoneAdminRouteContext(), req, res, url, method)) return;
@@ -1166,8 +1168,26 @@ function mainHandoffForWorkstream(wsId: string): MainHandoffResult {
     workers,
     recentTurns,
     transcriptNote,
+    historyFolder: historyFolderOf(ws.id),
     now: Date.now(),
   });
+}
+
+function historyFolderOf(wsId: string): string | null {
+  const root = registry.atlas.project(wsId);
+  const folder = root && path.join(root, "project-history");
+  return folder && fs.existsSync(folder) ? folder : null;
+}
+
+function atlasRouteContext(): AtlasRouteContext {
+  return {
+    store: registry.atlas,
+    folders: (wsId) => new Set(places().members(wsId).filter((a) => !a.key.startsWith("machine:")).flatMap((a) => a.projects)),
+    home: homedir(),
+    open: openInApp,
+    sendJson,
+    readJson,
+  };
 }
 
 /** Places of the current snapshot (4.15). */

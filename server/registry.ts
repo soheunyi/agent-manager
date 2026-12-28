@@ -17,6 +17,7 @@ import {
 import { IdeaLinkStore, deleteIdeaLinksForIdea, deleteWorkstreamIdeaLinks, migrateIdeaLinkTables } from "./ideaLinks.ts";
 import { PeerMailboxStore, deleteWorkstreamPeerMailbox, migratePeerMailboxTables } from "./peerMailbox.ts";
 import { NotificationStore, migrateNotificationTables } from "./notificationStore.ts";
+import { AtlasStore, deleteIdeaAtlasLinks, deleteWorkstreamAtlas } from "./atlasStore.ts";
 import { IdeaCanvasStore, deleteWorkstreamCanvas, migrateIdeaCanvasTable } from "./ideaCanvasStore.ts";
 import { TodoStore, deleteIdeaTodos, deleteWorkstreamTodos, migrateTodoTables } from "./todoStore.ts";
 import {
@@ -212,6 +213,7 @@ export class Registry {
   readonly peerMailbox: PeerMailboxStore;
   readonly todos: TodoStore;
   readonly ideaCanvas: IdeaCanvasStore;
+  readonly atlas: AtlasStore;
   readonly transcripts: TranscriptStore;
   readonly phoneCredentials: PhoneCredentialStore;
   readonly experimentLogs: ExperimentLogStore;
@@ -364,6 +366,7 @@ export class Registry {
     this.todos = new TodoStore(this.db);
     migrateIdeaCanvasTable(this.db);
     this.ideaCanvas = new IdeaCanvasStore(this.db);
+    this.atlas = new AtlasStore(this.db);
     // TranscriptStore stores durable human_read_cursors in registry.db and disposable search cache
     // in a separate mode-0600 transcripts.db next to registry.db.
     this.transcripts = new TranscriptStore(this.db, {
@@ -1513,6 +1516,7 @@ export class Registry {
       deleteWorkstreamPeerMailbox(this.db, id);
       deleteWorkstreamTodos(this.db, id);
       deleteWorkstreamCanvas(this.db, id);
+      deleteWorkstreamAtlas(this.db, id);
       deleteWorkstreamExperimentLogs(this.db, id);
       this.db.prepare("delete from workstream_threads where workstream_id = ?").run(id);
       this.db.prepare("delete from workstreams where id = ?").run(id);
@@ -1732,6 +1736,7 @@ export class Registry {
       this.db.prepare("delete from agent_ideas where idea_id = ?").run(id);
       deleteIdeaLinksForIdea(this.db, id);
       deleteIdeaTodos(this.db, id);
+      deleteIdeaAtlasLinks(this.db, id);
       detachIdeaExperimentLogs(this.db, id);
       this.db.prepare("delete from ideas where id = ?").run(id);
       this.db.exec("commit");
