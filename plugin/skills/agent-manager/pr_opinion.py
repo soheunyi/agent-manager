@@ -47,7 +47,7 @@ def _evidence(db, number, head):
     _require(live.get("number") == number and review.eligible(db, live) and live["head"]["sha"] == head
              and review.SHA.fullmatch(row["base"]) and review.SHA.fullmatch(live["base"]["sha"])
              and review.same_comparison(row["base"], live["base"]["sha"], head))
-    return dict(row, description=live.get("body"))
+    return dict(row, description=live.get("body"), repository=review.pull_home(live))
 
 
 def _require_table(db):
@@ -117,7 +117,7 @@ def dispatch(db, actor, number, head, permits, launch):
     ticket = secrets.token_hex(8)
     _require(not db.execute("select 1 from heads where ticket=?", (ticket,)).fetchone())
     brief = review.review_brief([(number, head, row["base"], ticket, "full")],
-                                scopes={number: evidence["description"]})
+                                scopes={number: evidence["description"]}, name=evidence["repository"])
     # Only rewrite the two executable command lines. Quoted scope evidence
     # is untrusted and must stay identical to the original review format.
     script = shlex.quote(str(Path(__file__).resolve()))

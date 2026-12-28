@@ -178,6 +178,89 @@ class Renamed(GitHub):
         self.m.observe()
         self.assertEqual(self.wrote("POST"), [f"{NUMBER}/issues/1/comments"])
 
+    def names_only(self, brief, name):
+        """The reviewer gets the current name and the number, and no other address."""
+        self.assertIn(f"Independent review of {name} (GitHub repository number {r.REPO_ID}).", brief)
+        self.assertIn(f"gh api {NUMBER} --jq .full_name", brief)
+        for other in {r.REPO, NEW} - {name}:
+            self.assertNotIn(other, brief)
+
+    def add(self, number, sha, files):
+        with r.ledger() as db:
+            self.m.h.enroll(db, number, sha, files)
+
+    def test_a_single_and_a_grouped_review_name_the_current_repository(self):
+        for name in (r.REPO, NEW):
+            with self.subTest(name=name):
+                self.setUp()
+                self.rename(name)
+                h = self.m.h
+                h.dispatches.clear()
+                self.add(2, fixture.B, [fixture.edit("docs/a.md")])
+                self.add(3, fixture.C, [fixture.edit("docs/b.md")])
+                self.add(4, fixture.D, [fixture.edit("docs/c.md")])
+                h.wake(groups=[(2, 3)])
+                group, single = (d["brief"] for d in h.dispatches)
+                self.assertIn(f"PR #2, head {fixture.B}", group)
+                self.assertIn(f"PR #3, head {fixture.C}", group)
+                self.assertIn(f"PR #4, head {fixture.D}", single)
+                self.names_only(group, name)
+                self.names_only(single, name)
+
+    def test_both_readers_of_a_large_first_review_get_the_current_name(self):
+        self.rename()
+        h = self.m.h
+        h.dispatches.clear()
+        lines = "\n".join(f"+line {i}" for i in range(801))
+        self.add(2, fixture.B, [dict(filename="web/src/big.ts", status="added", additions=801, deletions=0,
+                                     changes=801, patch=f"@@ -0,0 +1,801 @@\n{lines}")])
+        h.wake()
+        h.wake()
+        self.assertEqual(len(h.dispatches), 2)
+        for sent in h.dispatches:
+            self.names_only(sent["brief"], NEW)
+
+    def test_a_second_opinion_is_sent_with_the_current_name(self):
+        body = f"{r.marker(HEAD)}\nActionable findings\n\n[P2] parser.ts:8 breaks."
+        self.m.h.comments[1][0]["body"] = body
+        self.rename()
+        sent = []
+
+        def launch(job, excluded, guard):
+            sent.append(job["brief"])
+            return dict(decision="fresh-session", agent="fresh")
+
+        with r.ledger() as db:
+            db.execute("update reviews set result='actionable', report=?", (r.verdict(body, HEAD)[0],))
+            db.execute("update review_checks set digest=?", (r.comment_digest(body),))
+            pr_opinion.request(db, self.m.actor, 1, HEAD, "source", "owner", 1, lambda *_: True)
+            self.assertEqual(pr_opinion.dispatch(db, self.m.actor, 1, HEAD, lambda *_: True, launch), "reserved")
+        self.names_only(sent[0], NEW)
+
+    def test_a_review_is_not_sent_for_another_repository_at_the_old_address(self):
+        """Another repository has the original name. Its answer has the old name and its own number."""
+        self.rename()
+        h = self.m.h
+        h.dispatches.clear()
+        self.add(2, fixture.B, [fixture.edit("docs/a.md")])
+        real = self.answer
+
+        def replaced(value):
+            value = real(value)
+            for item in value if isinstance(value, list) else [value]:
+                if isinstance(item.get("base"), dict):
+                    item["base"]["repo"] = {"full_name": r.REPO, "id": 5}
+            return value
+
+        with patch.object(self, "answer", side_effect=replaced), self.assertRaisesRegex(RuntimeError, "not this repository"):
+            h.wake()
+        self.assertEqual(h.dispatches, [])
+
+    def test_without_a_name_the_review_gets_only_the_number(self):
+        brief = r.review_brief([(1, HEAD, base.BASE, "ticket", "light")])
+        self.assertIn(f"Independent review of GitHub repository number {r.REPO_ID}.", brief)
+        self.assertNotIn(r.REPO, brief)
+
     def test_a_second_opinion_finds_a_review_from_before_the_rename(self):
         body = f"{r.marker(HEAD)}\nActionable findings\n\n[P2] parser.ts:8 breaks."
         self.m.h.comments[1][0]["body"] = body
