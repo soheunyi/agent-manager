@@ -33,6 +33,8 @@ export interface Research {
   saving: "saved" | "saving" | "failed" | "changed" | "moved";
   mode: MapMode;
   selected: string | null;
+  /** Notes chosen together with `selected`. */
+  more: readonly string[];
   /** The chosen line. A note and a line are never chosen together. */
   line: AtlasMap["edges"][number] | null;
   editing: string | null;
@@ -99,7 +101,7 @@ export class ResearchStore {
     this.kept = readKept(ws);
     this.value = {
       state: "loading", reason: null, root: null, project: null, map: EMPTY, records: [], skipped: [], links: [], saving: "saved",
-      mode: this.kept.mode, selected: null, line: null, editing: null, fresh: null, reading: [], canUndo: false,
+      mode: this.kept.mode, selected: null, more: [], line: null, editing: null, fresh: null, reading: [], canUndo: false,
     };
   }
 
@@ -109,7 +111,8 @@ export class ResearchStore {
     return () => this.listeners.delete(run);
   };
   set(change: Partial<Research>): void {
-    this.value = { ...this.value, ...change, ...(change.selected ? { line: null } : {}) };
+    // Choosing one note lets the others go.
+    this.value = { ...this.value, ...("selected" in change ? { more: [] } : {}), ...(change.selected ? { line: null } : {}), ...change };
     // Written, given up or deleted with its note: whatever ended the writing also decided about its words.
     if (this.value.editing !== this.draft?.id) this.draft = null;
     for (const run of this.listeners) run();
@@ -220,7 +223,7 @@ export class ResearchStore {
     const fresh = other ? null : this.value.fresh;
     this.set({
       ...base, map: view.map, saving: "saved", canUndo: false, fresh,
-      selected: fresh?.id ?? has(this.value.selected), editing: fresh?.id ?? has(this.value.editing), ...(other ? { reading: [] } : {}),
+      ...(fresh ? { selected: fresh.id } : this.chosenIn(view.map)), editing: fresh?.id ?? has(this.value.editing), ...(other ? { reading: [] } : {}),
     });
     return true;
   }
@@ -235,8 +238,7 @@ export class ResearchStore {
   undo(): void {
     const map = this.past.pop();
     if (!map) return;
-    const has = (id: string | null) => (id !== null && map.notes.some((n) => n.id === id) ? id : null);
-    this.set({ map, canUndo: this.past.length > 0, selected: has(this.value.selected), line: null, editing: null, fresh: null });
+    this.set({ map, canUndo: this.past.length > 0, ...this.chosenIn(map), line: null, editing: null, fresh: null });
     this.settle();
     void this.save();
   }
@@ -306,6 +308,27 @@ export class ResearchStore {
     this.take(view);
   }
 
+  /** The notes that are chosen, the first one first. */
+  get chosen(): string[] {
+    const { selected, more } = this.value;
+    return selected === null ? [] : [selected, ...more];
+  }
+  private chosenIn(map: AtlasMap): Pick<Research, "selected" | "more"> {
+    const [selected = null, ...more] = this.chosen.filter((id) => map.notes.some((n) => n.id === id));
+    return { selected, more };
+  }
+  /** Adds a note to those that are chosen, or lets it go. */
+  choose(id: string): void {
+    const { chosen } = this;
+    const [selected = null, ...more] = chosen.includes(id) ? chosen.filter((c) => c !== id) : [...chosen, id];
+    this.set({ selected, more, line: null });
+  }
+  /** Moves several notes in one step. */
+  place(places: ReadonlyMap<string, { x: number; y: number }>): void {
+    const { map } = this.value;
+    if (places.size > 0) this.draw({ ...map, notes: map.notes.map((n) => ({ ...n, ...places.get(n.id) })) });
+  }
+
   addNote(note: AtlasNote): void {
     this.set({ fresh: note, selected: note.id, editing: note.id });
   }
@@ -334,10 +357,11 @@ export class ResearchStore {
     const { fresh, map, editing } = this.value;
     for (const note of [fresh, map.notes.find((n) => n.id === editing)]) if (note) this.finish(note.id, this.wordsOf(note));
   }
-  move(id: string, x: number, y: number): void {
+  /** Moves a note and chooses it, unless it is one of several being chosen. */
+  move(id: string, x: number, y: number, choose = true): void {
     const { fresh, map } = this.value;
     if (fresh?.id === id) this.set({ fresh: { ...fresh, x: Math.round(x), y: Math.round(y) } });
-    else this.draw(movedNote(map, id, x, y), { selected: id });
+    else this.draw(movedNote(map, id, x, y), choose ? { selected: id } : {});
   }
   connect(from: string, to: string): void {
     const { map } = this.value;
