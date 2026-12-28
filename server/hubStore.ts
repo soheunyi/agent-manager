@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { HubPeerRelay } from "./hubPeerRelay.ts";
+import { checkLinked, sharedChats, shareChats, unshareChats, WantedChats, type LocalChats } from "./hubChats.ts";
 import { pausedChats, setupRelayChats, relayChatPane, relayEnrollmentFilter, type RelayChat } from "./hubRelayChats.ts";
 import { HubActions } from "./hubActions.ts";
 import type { RemoteAuthority } from "./dispatch/remoteAuthority.ts";
@@ -43,6 +44,9 @@ export class HubStore {
   returnedPeer?: (token: string, request: unknown) => unknown;
   // The registry owns this adapter. A standalone controller has no peer mail.
   peerRelay?: Pick<HubPeerRelay, "poll"> & Partial<Pick<HubPeerRelay, "idle" | "pickups">>;
+  // Titles and places of the hub's own chats, read when a viewer asks.
+  localChats?: LocalChats;
+  private readonly wanted = new WantedChats();
   private readonly db: DatabaseSync;
   private readonly actions: HubActions;
   private directorySeed?: string;
@@ -153,6 +157,22 @@ export class HubStore {
       }
     });
     if (phone === undefined) this.lastLookup.delete(machine);
+  }
+
+  shareChats(machine: string, viewer: string) {
+    this.write(() => shareChats(this.db, machine, viewer));
+  }
+
+  unshareChats(machine: string, viewer: string) {
+    this.write(() => unshareChats(this.db, machine, viewer));
+  }
+
+  // The bearer names the viewer. It reads committed reports of machines shared
+  // with it, and changes only which quiet chats the next reports include.
+  chats(token: string, machine: string, linked: unknown, now = Date.now(), home = process.env.AM_HUB_LOCAL_ENROLLMENT) {
+    if (!machine || this.device(token) !== machine) throw new Error("Invalid device");
+    this.wanted.set(machine, checkLinked(linked), now);
+    return sharedChats(this.db, machine, this.localChats?.() ?? new Map(), now, home);
   }
 
   private device(token: string) {
@@ -360,7 +380,7 @@ export class HubStore {
           WHERE p.machine=c.machine AND p.pane=c.pane)) ORDER BY c.created,c.rowid`)
         .all(machine) as unknown as (HubCommand & { phone: string; state: string })[];
       const commands: HubCommand[] = [];
-      const lookup = new Set<string>();
+      const lookup = this.wanted.of(this.db, machine, now);
       for (const { id, phone, pane, session, revision, action, text, state: previous } of queue) {
         const current = byPane.get(pane);
         const active = this.db.prepare("SELECT 1 FROM grants WHERE machine=? AND phone=?").get(machine, phone) && phoneActive(phone);

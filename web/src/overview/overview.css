@@ -812,6 +812,8 @@ button.ov-log:hover .ov-log-text { color: var(--ov-ink); }
   .ov-connect li:hover .ov-btn:not(:disabled) { background: var(--ov-select); color: var(--ov-on-select); }
 }
 .ov-connect-row { display: flex; align-items: center; gap: 8px; }
+.ov-connect-where { display: flex; margin: 12px 0 4px; }
+.ov-connect-acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .ov-connect-row > div { flex: 1; min-width: 0; padding-right: 8px; }
 .ov-talk.is-tight .ov-connect-row { flex-wrap: wrap; }
 .ov-talk.is-tight .ov-connect-row > div { flex-basis: 100%; }

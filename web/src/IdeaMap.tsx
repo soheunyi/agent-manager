@@ -1842,7 +1842,9 @@ function IdeaPanel({
             </div>
           );
         })() : (
-          <span className="sub">No thread yet. Start one in Claude, Codex or Antigravity, then link it here.</span>
+          <span className="sub">{idea?.hubChat
+            ? `“${idea.hubChat.title}” on another machine of the hub. A thread that you link here takes its place.`
+            : "No thread yet. Start one in Claude, Codex or Antigravity, then link it here."}</span>
         )}
         {idea ? (
           <select

@@ -16,6 +16,8 @@ reported status and sending, interrupting or approving a turn on that
 machine. Do not grant this to a read-only device. A machine token may
 report only that machine's state and collect its own commands. It cannot
 see the phone page, change grants or select commands for other machines.
+It can list the chats of another machine only after a separate share. See
+[Connect a chat of the Hub Mac on the laptop](#connect-a-chat-of-the-hub-mac-on-the-laptop).
 
 For a fresh installation add `--control` to both the preflight and the
 approved install command. This also checks that 7779 is free and owned by
@@ -111,6 +113,73 @@ and prevents delivery of unclaimed commands. Already claimed commands can
 still run. To disable control, stop the reporters, remove the dedicated
 Serve mapping with `tailscale serve --https=8443 off`, remove the control
 flag and use the approved hub service restart procedure.
+
+## Connect a chat of the Hub Mac on the laptop
+
+The laptop's Agent Map can connect an existing chat of the Hub Mac to an
+Idea. The connection is a record on the laptop. It sends nothing, starts
+nothing and gives the chat no worker, approval, Main or folder rights.
+
+Before you start, update both machines to a release with this feature. Run
+the reporter of the Hub Mac with `--desktop`, or it reports no desktop chats.
+
+1. On the Hub Mac, let the laptop list the chats of the Hub Mac. The names
+   are the enrolled machine names, first the shared machine, then the viewer.
+
+   ```sh
+   node scripts/hub-access.ts share hub laptop
+   ```
+
+2. On the laptop, name the hub and the laptop's own device file. The script
+   saves the path of that file and never its content. No restart is needed.
+
+   ```sh
+   node scripts/hub-chats.ts use HOST.tail.ts.net laptop /private/path/device-file
+   node scripts/hub-chats.ts status
+   ```
+
+3. Open an Idea on the laptop, select **Hub Mac** under the chat list, and
+   connect a chat. **Disconnect** removes the connection only.
+
+A share gives the laptop the titles, times, app names and session IDs of
+the chats that machine reports. It also says whether a chat is a Main, a
+worker or the chat of another Idea. It gives no conversation text. The hub
+reads titles from its own apps at the time of the request, and stores none.
+A third machine's chats show without a title. The laptop stores the title
+of a connected chat.
+
+The laptop stores the hub name, machine, enrollment, app and session ID.
+It compares all of them, and never a title. One chat connects to one Idea,
+and one Idea has one chat. The list leaves out chats that another Idea of
+the laptop uses. It shows a Main, a worker or a chat of another Idea without
+a **Connect** button.
+
+| The Idea says | Meaning |
+|---|---|
+| connected | The machine reports this chat. |
+| not reported | The machine reports, but this chat is not among its chats. |
+| in other use | The chat became a Main, a worker or the chat of another Idea. |
+| choose it again | The machine was enrolled again. Choose the chat again. |
+| offline | The machine has not reported for 45 seconds. |
+| no access | The hub no longer shares that machine with the laptop. |
+| hub not reached | The laptop has had no answer from the hub for a minute. |
+| not set up | The laptop has no hub settings, or they name another hub. |
+
+The connection stays in every one of these states. It returns to connected
+by itself, except after a new enrollment.
+
+Limits:
+
+- The page cannot show the conversation or send to it. Use the chat on the
+  Hub Mac. The chat cannot ask the laptop for workers.
+- Codex and Claude chats stay visible while connected. An Antigravity chat
+  shows only if it was used in the last day.
+- Both machines must run. The laptop asks every 15 seconds while a chat is
+  connected, and otherwise only when the list opens.
+
+To stop, run `node scripts/hub-access.ts unshare hub laptop` on the Hub Mac
+or `node scripts/hub-chats.ts off` on the laptop. To remove or enroll either
+machine again also ends the share. An older release ignores the new records.
 
 ## Messages to a relayed idea
 

@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { listEligibleRouterDestinations } from "../../../shared/router.ts";
 import type { AgentView, IdeaView, Snapshot, WorkstreamView } from "../../../shared/types.ts";
-import { continueHeldPeerRow, createIdea, deleteWorkstream, getMainHandoff, openAgent, patchIdea, patchWorkstream, removeWorkstreamThread, resolveIdea } from "../api.ts";
+import { continueHeldPeerRow, connectHubChat, createIdea, deleteWorkstream, disconnectHubChat, getMainHandoff, openAgent, patchIdea, patchWorkstream, removeWorkstreamThread, resolveIdea } from "../api.ts";
 import { EdgeActivity } from "../EdgeActivity.tsx";
 import { Icon } from "../icons.tsx";
 import { ExperimentLogs } from "../ExperimentLogs.tsx";
@@ -18,7 +18,10 @@ import { Timeline } from "../Timeline.tsx";
 import type { LogKind } from "./activityLog.ts";
 import { Activity, ActivityFilter, activityPlace, ROWS_SHOWN } from "./Activity.tsx";
 import { ChatPane } from "./ChatPane.tsx";
+import type { HubChatRef } from "../../../shared/hubChats.ts";
 import { ConnectChat } from "./ConnectChat.tsx";
+import { HubChatPlace } from "./HubChat.tsx";
+import { appOf, hubChatShort } from "./hubChat.ts";
 import { GlyphMark, IconButton, MenuButton, ToolButton, ToolGroup, type MenuItem } from "./controls.tsx";
 import { RESEARCH_SPLIT_MIN } from "./columns.ts";
 import { Divider } from "./Divider.tsx";
@@ -134,8 +137,9 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
   const cards = new Map<string, OverviewCard>(ideas.map((i) => {
     const glyph = ideaGlyph(i, world);
     // Only where nobody is at work: an Idea that holds others together, or has workers, says enough without it.
-    const alone = !glyph && !i.pending && i.status !== "dropped" && !ideas.some((x) => x.parentId === i.id) && !chatOf(i.id, ws, agents);
-    return [i.id, { glyph, line: ideaLine(i, agents, ws.mainId, now) ?? (alone ? "No chat" : null), short: alone ? "No chat" : null }];
+    const hub = i.hubChat && hubChatShort(i.hubChat);
+    const alone = !hub && !glyph && !i.pending && i.status !== "dropped" && !ideas.some((x) => x.parentId === i.id) && !chatOf(i.id, ws, agents);
+    return [i.id, { glyph, line: ideaLine(i, agents, ws.mainId, now) ?? hub ?? (alone ? "No chat" : null), short: hub ?? (alone ? "No chat" : null) }];
   }));
   if (main) cards.set(ws.id, { glyph: agentGlyph(main, world), line: null });
   const found = latestFindings(ideas, snapshot.rootFindings?.[ws.id] ?? null);
@@ -646,6 +650,9 @@ function IdeaPlace({ idea, ws, ideas, world, onMoved, undo, onUndo, chat, state,
     return false;
   });
   const here = { wsId: ws.id, ideaId: idea.id };
+  const hub = chat ? null : idea.hubChat ?? null;
+  const joinHub = (ref: HubChatRef, replaces: { agentId: string | null; linkId: string | null }) =>
+    connectHubChat(idea.id, { machine: ref.machine, enrollment: ref.enrollment, provider: ref.provider, session: ref.session, replaces });
   /** A worker, or Main itself, stays where it is. */
   const own = chat !== null && chat.id !== ws.mainId && ws.threadIds.includes(chat.id);
   const connect = async ({ agent, seat }: ChatOption) => {
@@ -654,7 +661,22 @@ function IdeaPlace({ idea, ws, ideas, world, onMoved, undo, onUndo, chat, state,
     onUndo({ ideaId: idea.id, text: `“${agent.title}” is connected.`, run: async () => {
       await moveChat(agent.id, here, seat);
       if (chat) await moveChat(chat.id, null, here);
+      if (hub) await joinHub(hub, { agentId: null, linkId: null });
     } });
+  };
+  const connectHub = async (ref: HubChatRef, title: string) => {
+    let linkId = "";
+    if (!(await run(joinHub(ref, { agentId: chat?.id ?? null, linkId: idea.hubChat?.linkId ?? null }).then((link) => (linkId = link.linkId))))) return;
+    setChoosing(false);
+    onUndo({ ideaId: idea.id, text: `“${title}” is connected.`, run: async () => {
+      await disconnectHubChat(idea.id, linkId);
+      if (chat) await moveChat(chat.id, null, here);
+      else if (hub) await joinHub(hub, { agentId: null, linkId: null });
+    } });
+  };
+  const disconnectHub = async () => {
+    if (!hub || !(await run(disconnectHubChat(idea.id, hub.linkId)))) return;
+    onUndo({ ideaId: idea.id, text: `“${hub.title}” is disconnected. Nothing changed in the chat itself.`, run: () => joinHub(hub, { agentId: null, linkId: null }) });
   };
   const disconnect = async () => {
     if (!chat || !(await run(moveChat(chat.id, here, null)))) return;
@@ -691,6 +713,7 @@ function IdeaPlace({ idea, ws, ideas, world, onMoved, undo, onUndo, chat, state,
               </button>
             ))}
           </div>
+          {hub && <span className="ov-idea-chat ov-quiet">{appOf(hub.provider)} on {hubChatShort(hub)}</span>}
           {state && (
             <span className="ov-idea-chat ov-quiet">
               {own ? (
@@ -718,10 +741,14 @@ function IdeaPlace({ idea, ws, ideas, world, onMoved, undo, onUndo, chat, state,
           </div>
         )}
       </div>
-      {tab === "chat" && (choosing || !conversation ? (
+      {tab === "chat" && hub && !choosing ? (
+        <div className="ov-chat" tabIndex={0} role="tabpanel" aria-label="Conversation">
+          <HubChatPlace link={hub} hasMain={ws.mainId !== null} onChoose={() => setChoosing(true)} onDisconnect={() => void disconnectHub()} />
+        </div>
+      ) : tab === "chat" && (choosing || !conversation ? (
         <div className="ov-chat" tabIndex={0} role="tabpanel" aria-label="Conversation">
           <ConnectChat idea={idea} ideas={ideas} ws={ws} world={world} current={chat} findings={(found.rows ?? []).map((f) => f.text)}
-            onConnect={connect} onCancel={conversation ? () => setChoosing(false) : null} />
+            onConnect={connect} onConnectHub={connectHub} onCancel={conversation || hub ? () => setChoosing(false) : null} />
         </div>
       ) : conversation)}
       {moving && chat && (
