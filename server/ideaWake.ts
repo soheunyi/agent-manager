@@ -7,7 +7,7 @@ import type {ActionContext} from "./actions.ts";
 import {existsSync,constants} from "node:fs";
 import {open,realpath} from "node:fs/promises";
 import {zstdDecompress} from "node:zlib";
-import {queueCodexNotice,queueWithReceipt} from "./desktopNotice.ts";
+import {codexWakes,queueCodexNotice,queueWithReceipt} from "./desktopNotice.ts";
 
 const run=promisify(execFile);
 const uuid=/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -20,6 +20,15 @@ export function onlyNotice(thread:string,id:string) {
     db.exec("pragma trusted_schema=off");
     const rows=db.prepare("select id from queued_items where thread_id=? limit 2").all(thread);
     return rows.length===1 && rows[0]?.id===id;
+  } finally { db.close(); }
+}
+
+/** Every submission waiting in Codex for this thread. */
+export function waitingSubmissions(thread:string):string[] {
+  const db=new DatabaseSync(join(homedir(),".codex","queue_1.sqlite"),{readOnly:true});
+  try {
+    db.exec("pragma trusted_schema=off");
+    return db.prepare("select id from queued_items where thread_id=? limit 50").all(thread).map(r=>String(r.id));
   } finally { db.close(); }
 }
 
@@ -48,18 +57,21 @@ async function readCompletedTurn(thread:string){
   } finally {await fd.close();}
 }
 
+// The wake link makes Desktop resume the chat and run its queued notice without showing a window. The
+// plain codex://threads/<id> link shows the chat, which must never happen while the user works elsewhere.
+// Any link would launch a closed app, so without a running one the notice stays queued.
+async function wakeLink(thread:string):Promise<boolean>{
+  const {stdout}=await run("/usr/bin/lsappinfo",["find","bundleid=com.openai.codex"],{timeout:3000});
+  if(!stdout.includes("ASN:"))return false;
+  await run("/usr/bin/open",["-g","codex://threads/wake/"+thread],{timeout:3000});
+  return true;
+}
+
 const desktop={
   queue:(thread:string,message:number)=>queueWithReceipt(thread,message),
   idle:completedTurn,
   sole:onlyNotice,
-  // The wake link makes Desktop resume the chat and run its queued notice without showing a window. The
-  // plain codex://threads/<id> link shows the chat, which must never happen while the user works elsewhere.
-  // Any link would launch a closed app, so without a running one the notice stays queued.
-  open:async(thread:string)=>{
-    const {stdout}=await run("/usr/bin/lsappinfo",["find","bundleid=com.openai.codex"],{timeout:3000});
-    if(!stdout.includes("ASN:"))return;
-    await run("/usr/bin/open",["-g","codex://threads/wake/"+thread],{timeout:3000});
-  },
+  open:async(thread:string):Promise<unknown>=>wakeLink(thread),
 };
 
 // Only sends between Main and a current enrolled Idea, in either direction, opt into this fallback.
@@ -98,4 +110,26 @@ export function ideaWake(ctx:ActionContext,from:string,to:string,thread:string,i
       console.warn("Could not confirm Codex chat activation for inbox",message);
     }
   };
+}
+
+/**
+ * Asks Codex Desktop to run the notice just queued for a message the user sent from the web page. A closed chat does
+ * not run its queue by itself. The user chose this chat, so no enrollment is needed, and older unread messages do not
+ * stop it: one inbox read takes them all. Resuming the chat runs everything that waits in it, so it is left alone when
+ * anything there is not a notice from this server. Returns true when the wake link was sent.
+ */
+export async function wakeForUser(ctx:ActionContext,thread:string,message:number):Promise<boolean>{
+  if(!uuid.test(thread))return false;
+  try {
+    if(!await completedTurn(thread))return false;
+    const ours=await codexWakes.submissionsFor(thread);
+    const waiting=waitingSubmissions(thread);
+    if(waiting.length===0 || !waiting.every(id=>ours.has(id)))return false;
+    if(ctx.isCodexTurnInProgress?.(thread) || ctx.registry.message(message)?.read_at!=null)return false;
+    return await wakeLink(thread);
+  } catch {
+    // The notice stays queued. Never requeue on an uncertain open.
+    console.warn("Could not confirm Codex chat activation for inbox",message);
+    return false;
+  }
 }

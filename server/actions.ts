@@ -37,6 +37,8 @@ export interface ActionContext {
   prompt: (paneId: string, text: string) => Promise<void>;
   sendCodexDirect?: (threadId: string, text: string) => Promise<boolean>;
   queueCodexNotice?: (threadId: string, messageId: number) => Promise<void>;
+  /** Runs a queued notice in a closed Codex Desktop chat, for a message the user sent. True when Codex was asked to. */
+  wakeClosedCodexChat?: (threadId: string, messageId: number) => Promise<boolean>;
   /** Fresh transcript evidence for this Codex chat, read again while waiting for inbox pickup. */
   isCodexTurnInProgress?: (threadId: string) => boolean;
   /** Resolves with the receiving Claude CLI session ID when it knows it. */
