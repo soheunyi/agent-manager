@@ -67,7 +67,7 @@ export function ideaMapRequests(registry: Registry, store: ExecutionStore, owner
     // Ask before the transaction. The watch can note a newer Main, and a rollback must not undo that.
     const live = main(b.threadId);
     check(live && live.agent === agent && live.workstream === workstream && live.generation === generation);
-    // The binding time restarts with the server, so a retry is matched by its author and exact command instead.
+    // The generation restarts with the server, so a retry is matched by its author and exact command instead.
     const digest = hash(agent + "\n" + raw);
     const state = (id: string) => {
       const row = registry.getIdea(id);

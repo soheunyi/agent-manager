@@ -2,11 +2,12 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { execFile } from "node:child_process";
 import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
-import type { AddressInfo } from "node:net";
+import type { AddressInfo, Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { ActionContext } from "../server/actions.ts";
+import * as agyIdea from "../server/agyIdea.ts";
 import type { IdeaBinding } from "../server/ideaCaller.ts";
 import { ideaMapRequests } from "../server/ideaMapRequests.ts";
 import { ideaWorkerRequest } from "../server/ideaRequests.ts";
@@ -21,14 +22,16 @@ import { view } from "./helpers.ts";
 
 const TOKEN = "synthetic-token";
 const cli = "11111111-2222-3333-4444-555555555555", host = "local_66666666-7777-8888-9999-000000000000";
+const conversation = "12345678-aaaa-bbbb-cccc-123456789abc", agy = "agy:" + conversation;
 const suggestion = { op: "propose-idea", key: "s1", name: "New question", description: "Study it", why: "No Idea covers it" };
 type Reply = Record<string, unknown>;
 const wait = setTimeout; // Kept real while the server's own polling delays are skipped.
 
 // Made-up profile in a temporary home. The registry, activation, Main watch, helper, HTTP handler and proof are real.
 let session: string, root: string, registry: Registry, codex: DatabaseSync, server: http.Server;
-let first: string, second: string, idea: string, ids: Record<string, string>, transcript: string;
+let first: string, second: string, third: string, idea: string, ids: Record<string, string>, transcript: string;
 let run: Awaited<ReturnType<typeof start>>;
+let op: ReturnType<typeof trialOperator>, mode: ReturnType<typeof op.extend>, summaries: DatabaseSync, agyLog: string;
 let turn: { id: string; status: string; items: unknown[] };
 
 const python = (args: string[], env: Record<string, string>) => new Promise<{ code: number; out: string; err: string }>(resolve =>
@@ -42,8 +45,9 @@ async function start() {
   const replies: Reply[] = [];
   const issue = vi.fn();
   const settled: Promise<unknown>[] = [];
-  const agents = ["one", "main", "next", host].map(id => {
+  const agents = ["one", "main", "next", host, conversation].map(id => {
     const claude = id === host;
+    if (id === conversation) return view({ key: "agy-app:" + id, id: ids[id]!, source: "agy-app", kind: "agy", app: { id, model: null } });
     return view({ key: (claude ? "claude-app:" : "codex-app:") + id, id: ids[id]!, source: claude ? "claude-app" : "codex-app",
       kind: claude ? "claude" : "codex", app: { id, model: null, ...(claude && { cliSessionId: cli }) } });
   });
@@ -56,7 +60,7 @@ async function start() {
     reply: async (intent: Parameters<typeof native.reply>[0], output: Reply, current: () => boolean) => {
       if (!current()) return false;
       replies.push(output);
-      return intent.binding.threadId === host ? native.reply(intent, output, current) : true;
+      return [host, agy].includes(intent.binding.threadId) ? native.reply(intent, output, current) : true;
     },
   };
   const live = localTrial(reservation, registry, f.runtime, io)!;
@@ -85,6 +89,12 @@ beforeEach(async () => {
   writeFileSync(session, JSON.stringify({ sessionId: host, cliSessionId: cli, cwd: "/p" }));
   transcript = join(root, ".claude/projects/p", cli + ".jsonl");
   writeFileSync(transcript, "{}\n");
+  const antigravity = join(root, ".gemini/antigravity"), logs = join(antigravity, "brain", conversation, ".system_generated/logs");
+  mkdirSync(logs, { recursive: true });
+  agyLog = join(logs, "transcript_full.jsonl");
+  summaries = new DatabaseSync(join(antigravity, "conversation_summaries.db"));
+  summaries.exec("CREATE TABLE conversation_summaries(conversation_id,source,killed,nesting_depth,parent_conversation_id)");
+  summaries.prepare("INSERT INTO conversation_summaries VALUES(?,'',0,0,'')").run(conversation);
   codex = new DatabaseSync(join(root, ".codex/state_5.sqlite"));
   codex.exec(`CREATE TABLE threads(id TEXT, originator TEXT, archived INTEGER, thread_source TEXT);
     CREATE TABLE thread_spawn_edges(child_thread_id TEXT);
@@ -93,16 +103,20 @@ beforeEach(async () => {
   writeFileSync(join(root, ".config/agent-manager/token"), TOKEN);
   registry = new Registry(join(root, ".config/agent-manager/registry.db"));
   const chats = [...["one", "main", "next"].map(id => view({ key: "codex-app:" + id, kind: "codex", source: "codex-app" })),
-    view({ key: "claude-app:" + host, kind: "claude", source: "claude-app" })];
+    view({ key: "claude-app:" + host, kind: "claude", source: "claude-app" }),
+    view({ key: "agy-app:" + conversation, kind: "agy", source: "agy-app" })];
   const rows = registry.reconcile(chats, 1, true);
-  ids = Object.fromEntries(chats.map(c => [c.key.replace(/^(codex|claude)-app:/, ""), rows.get(c.key)!.id]));
+  ids = Object.fromEntries(chats.map(c => [c.key.replace(/^(codex|claude|agy)-app:/, ""), rows.get(c.key)!.id]));
   first = registry.createWorkstream("First", ids.main!).id;
   second = registry.createWorkstream("Second", ids[host]!).id; // Has no Idea at all.
+  third = registry.createWorkstream("Third", ids[conversation]!).id;
   registry.addThread(first, ids.next!);
   idea = registry.addIdea(first, "Theory", "", "user", false).id;
   registry.setAgentIdea(ids.one!, idea, "user");
-  const op = trialOperator(() => true);
-  op.extend(op.activate(op.stage({ workstream: first }, 0), []), { workstream: second, project: "Second" }, []);
+  op = trialOperator(() => true);
+  mode = op.activate(op.stage({ workstream: first }, 0), []);
+  mode = op.extend(mode, { workstream: second, project: "Second" }, []);
+  mode = op.extend(mode, { workstream: third, project: "Third" }, []);
   turn = { id: "turn", status: "inProgress", items: [] };
   run = await start();
   server = http.createServer((req, res) => {
@@ -118,6 +132,7 @@ afterEach(async () => {
   await run.close();
   registry.close();
   codex.close();
+  summaries.close();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   rmSync(root, { recursive: true, force: true });
@@ -140,8 +155,8 @@ async function settle() {
 /** One command in a chat, as its app records it. `during` runs after the server's challenge and before the proof. */
 async function send(chat: string, command: object, during?: () => void): Promise<Reply> {
   const raw = JSON.stringify(command), claude = chat === host, began = new Date().toISOString();
-  const { code, out, err } = await python(claude ? ["--claude", raw] : [raw],
-    claude ? { CLAUDE_CODE_HOST_SESSION_ID: chat } : { CODEX_THREAD_ID: chat });
+  const { code, out, err } = await python(claude ? ["--claude", raw] : chat === agy ? ["--agy", conversation, raw] : [raw],
+    chat === agy ? {} : claude ? { CLAUDE_CODE_HOST_SESSION_ID: chat } : { CODEX_THREAD_ID: chat });
   if (code) return { refused: err.trim() };
   during?.();
   const marker = out.trim(), before = run.replies.length;
@@ -155,6 +170,17 @@ async function send(chat: string, command: object, during?: () => void): Promise
         toolUseResult: { stdout: marker, stderr: "", interrupted: false },
         message: { content: [{ type: "tool_result", tool_use_id: call, is_error: false, content: marker }] } },
     ].map(e => JSON.stringify(e) + "\n").join(""));
+  } else if (chat === agy) {
+    // Only the process check on the hook's socket is replaced. The hook receipt and the transcript are checked for real.
+    vi.spyOn(agyIdea, "agyPeer").mockResolvedValue(true);
+    const command = `python3 -I -B ~/.gemini/config/plugins/agent-manager/skills/agent-manager/idea_request.py --agy ${conversation} '${raw}'`;
+    const result = "Command exited with code 0.\n\nCommand output:\n" + marker, at = new Date().toISOString().slice(0, 19) + "Z";
+    writeFileSync(agyLog, [
+      { status: "DONE", source: "MODEL", type: "PLANNER_RESPONSE", step_index: 1, tool_calls: [{ name: "run_command", args: { CommandLine: command } }] },
+      { status: "DONE", source: "MODEL", type: "GENERIC", step_index: 2, exit_code: 0, content: `Created At: ${at}\nCompleted At: ${at}\n${result}\r\n` },
+    ].map(e => JSON.stringify(e) + "\n").join(""));
+    await run.service.requests.confirm({} as Socket, agy, { conversationId: conversation, rootConversationId: conversation,
+      command, call: "call_1", result, transcriptPath: agyLog });
   } else {
     turn.items = [{ type: "commandExecution", id: "item", source: "unifiedExecStartup", status: "completed", exitCode: 0,
       command: "/bin/zsh -lc " + JSON.stringify(`python3 -I -B ~/.agents/skills/agent-manager/idea_request.py '${raw}'`),
@@ -203,6 +229,53 @@ it("serves a Claude Main whose workstream has no Idea, and answers in its inbox"
   expect(map().map(i => i.workstream_id).sort()).toEqual([first, second].sort());
   writeFileSync(session, JSON.stringify({ sessionId: host, cliSessionId: cli, cwd: "/p", isArchived: true }));
   expect(await send(host, { ...suggestion, key: "s2" })).toEqual({ refused: expect.stringContaining("HTTP 403") });
+});
+
+it("serves an Antigravity Main in the same way", async () => {
+  const reply = await send(agy, suggestion);
+  expect(reply).toMatchObject({ recorded: "proposal", state: "waiting" });
+  expect(map()).toMatchObject([{ id: reply.id, workstream_id: third, parent_id: null, pending: "new", proposed_by: ids[conversation] }]);
+  expect(registry.inbox(ids[conversation]!).map(m => m.text).join()).toContain(String(reply.id));
+  expect(await send(agy, suggestion)).toMatchObject({ id: reply.id, replayed: true });
+  expect(await send(agy, { op: "record-finding", key: "f", text: "Tested" })).toEqual({ refused: expect.stringContaining("HTTP 403") });
+  summaries.exec("UPDATE conversation_summaries SET killed=1");
+  expect(await send(agy, { ...suggestion, key: "s2" })).toEqual({ refused: expect.stringContaining("HTTP 403") });
+  expect(map()).toHaveLength(1);
+});
+
+it("refuses every Main while the workstreams are draining", async () => {
+  await run.close();
+  op.drain(mode);
+  run = await start();
+  for (const chat of ["main", host, agy])
+    expect(await send(chat, suggestion), chat).toEqual({ refused: expect.stringContaining("HTTP 403") });
+  expect(map()).toEqual([]);
+});
+
+it("ends a binding when Main is replaced and restored, even if the clock does not move", async () => {
+  const { lookup } = Reflect.get(run.service.requests, "host") as { lookup(thread: string): IdeaBinding | null };
+  const db = registry.getDatabase();
+  db.exec(`CREATE TEMP TRIGGER stopped_clock AFTER UPDATE ON temp.main_since WHEN NEW.at<>5
+    BEGIN UPDATE main_since SET at=5 WHERE workstream=NEW.workstream; END`);
+  const swap = () => ["next", "main"].forEach(chat => registry.updateWorkstream(first, { mainAgentId: ids[chat]! }));
+  swap();
+  const before = lookup("main")!.generation, other = lookup(host)!.generation;
+  swap();
+  expect(db.prepare("SELECT at FROM temp.main_since WHERE workstream=?").get(first)?.at).toBe(5);
+  const after = lookup("main")!.generation;
+  expect(after).toBeGreaterThan(before);
+  registry.addFinding(idea, "Tested", ids.one!); // Ordinary work and another workstream's Main leave a binding alone.
+  expect(lookup("main")!.generation).toBe(after);
+  expect(lookup(host)!.generation).toBe(other);
+  expect(await send("main", suggestion, swap)).toEqual({ silent: true });
+  expect(map()).toEqual([]);
+  expect((await send("main", suggestion)).recorded).toBe("proposal");
+});
+
+it("refuses a Main that has been a dispatched worker", async () => {
+  registry.markDispatched(ids.main!, first, "job", "task");
+  registry.closeDispatched(ids.main!);
+  expect(await send("main", suggestion)).toEqual({ refused: expect.stringContaining("HTTP 403") });
 });
 
 it("keeps the commands of Main and Idea chats apart", async () => {

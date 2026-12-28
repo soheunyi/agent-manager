@@ -12,7 +12,6 @@ import { ideaMapRequests } from "./ideaMapRequests.ts";
 import { agyId } from "./agyIdea.ts";
 import { claudeHost } from "./claudeIdea.ts";
 import type { IdeaBinding } from "./ideaCaller.ts";
-import type { MainChat } from "./mergeApproval.ts";
 import { IdeaRequests, type RequestHost } from "./ideaRequests.ts";
 import { ideaDelivery } from "./ideaDelivery.ts";
 import { forwardResults } from "./resultRouting.ts";
@@ -24,8 +23,8 @@ type Dependencies = Pick<PoolAuthority,"machine"|"live"|"account"|"resume"|"revi
   quota?: FreshQuota;
   runtime: DispatchRuntime;
   profile: LocalPolicy;
-  // The current Main and when its binding began. Any change of Main starts a new binding.
-  main?(workstream: string): MainChat | null;
+  // The current Main. Its generation never repeats, even if the same chat is replaced and restored.
+  main?(workstream: string): Pick<IdeaBinding, "agent" | "threadId" | "generation"> | null;
   workstream: string;
   members?: readonly string[];
   phase: "active" | "draining";
@@ -195,9 +194,9 @@ export function localIdeaService(io: Dependencies) {
       if (main?.threadId !== thread) continue;
       const row = registry.get(main.agent);
       if (row?.source !== source || (row.role !== "user-interface" && row.role !== "unassigned") ||
-          registry.dispatchedWorkers().some(w => w.agent_id === main.agent) ||
+          registry.dispatchedWorkers(undefined, true).some(w => w.agent_id === main.agent) ||
           verify?.(thread, main.agent) !== true) return null;
-      return { threadId: thread, agent: main.agent, workstream: id, idea: id, generation: main.since };
+      return { threadId: thread, agent: main.agent, workstream: id, idea: id, generation: main.generation };
     }
     return null;
   }
