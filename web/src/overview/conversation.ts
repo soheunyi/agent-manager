@@ -117,3 +117,24 @@ export function findPlace(entries: readonly Pick<Entry, "key" | "at">[], left: R
   const next = entries.findIndex((e) => e.at >= left.at);
   return next >= 0 ? { index: next, past: 0 } : null;
 }
+
+/**
+ * How far down a conversation opens: at the message that was being read when it was left, or else at the newest one,
+ * also when there is something new since the last look. `topOf` is where a message starts, `end` the full height.
+ */
+export function openingTop(entries: readonly Pick<Entry, "key" | "at">[], left: ReadingPlace | undefined, topOf: (index: number) => number | undefined, end: number): number {
+  const found = left && findPlace(entries, left);
+  const top = found ? topOf(found.index) : undefined;
+  return found && top !== undefined ? top + found.past : end;
+}
+
+/** Whether the newest message was really seen, so that a reply no longer counts as new. */
+export function sawNewest({ atEnd, shown, waiting }: {
+  atEnd: boolean;
+  /** The window and the conversation in it are on screen, and not behind the map. */
+  shown: boolean;
+  /** It stands at the end only until the messages that did not load bring back the place that was being read. */
+  waiting: boolean;
+}): boolean {
+  return atEnd && shown && !waiting;
+}

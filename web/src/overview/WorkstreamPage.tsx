@@ -411,6 +411,7 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, mention
       agent={chat}
       chat={idea ? kindName(chat) : "Main"}
       isMain={idea === null}
+      hidden={alone}
       working={agentGlyph(chat, world) === "work"}
       triage={world.triage}
       // The messages of the chat that was open before would put this one at the wrong place.
