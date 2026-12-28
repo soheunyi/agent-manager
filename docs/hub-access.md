@@ -153,9 +153,9 @@ of a connected chat.
 
 The laptop stores the hub name, machine, enrollment, app and session ID.
 It compares all of them, and never a title. One chat connects to one Idea,
-and one Idea has one chat. The list leaves out chats that another Idea of
-the laptop uses. It shows a Main, a worker or a chat of another Idea without
-a **Connect** button.
+and one Idea has one chat. The list shows a chat that another Idea uses, on
+the laptop or on that machine, without a **Connect** button. The same goes
+for a Main or a worker. The line below the title gives the reason.
 
 | The Idea says | Meaning |
 |---|---|

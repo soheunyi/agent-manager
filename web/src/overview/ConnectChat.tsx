@@ -41,6 +41,7 @@ export function ConnectChat({ idea, ideas, ws, world, current, findings, onConne
   /** The machine whose chats show. Null is this computer. */
   const at = hub !== "loading" && hub.state === "off" ? null : place;
   const looks = useRef(0);
+  const open = useRef(false);
   const look = useCallback(() => {
     const turn = ++looks.current;
     // Only the last question counts, and none after the list is closed.
@@ -51,8 +52,12 @@ export function ConnectChat({ idea, ideas, ws, world, current, findings, onConne
     loadHubChats().then(show, (err: unknown) => show({ state: "unreachable", reason: err instanceof Error ? err.message : String(err), machines: [] }));
   }, []);
   useEffect(() => {
+    open.current = true;
     look();
-    return () => void looks.current++;
+    return () => {
+      open.current = false;
+      looks.current++;
+    };
   }, [look]);
   const waiting = started.get(idea.id);
   const label = APPS.find((a) => a.id === (waiting?.app ?? app))!.label;
@@ -151,7 +156,7 @@ export function ConnectChat({ idea, ideas, ws, world, current, findings, onConne
                       const { provider, session } = o.chat;
                       void onConnectHub({ machine: machine.machine, enrollment: machine.enrollment, provider, session }, o.title).then((done) => {
                         setBusy(false);
-                        if (!done) look();
+                        if (!done && open.current) look();
                       });
                     }}>Connect</PushButton>
                   )}
