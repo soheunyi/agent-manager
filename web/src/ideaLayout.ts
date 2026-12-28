@@ -295,7 +295,7 @@ export function overviewFit(bounds: Bounds, canvas: Bounds, margin = 32): number
   return zoom >= OVERVIEW_MIN_ZOOM ? zoom : null;
 }
 
-/** The overview's map starts at the page's text margin, so Main lines up with the text above it. */
+/** Centers a map that fits. A larger one starts with Main at the page's text margin, at a readable size. */
 export function overviewViewport(bounds: MapBounds, canvas: Bounds, root: { center: Center; box: NodeBox } | null, margin = 32): Viewport {
   const fit = overviewFit(bounds, canvas, margin);
   if (fit === null && root) {
@@ -303,7 +303,7 @@ export function overviewViewport(bounds: MapBounds, canvas: Bounds, root: { cent
     return { x: margin - (root.center.x - root.box.width / 2) * zoom, y: canvas.height / 2 - root.center.y * zoom, zoom };
   }
   const zoom = fit ?? READABLE_MIN_ZOOM;
-  return { x: margin - bounds.minX * zoom, y: (canvas.height - bounds.height * zoom) / 2 - bounds.minY * zoom, zoom };
+  return { x: (canvas.width - bounds.width * zoom) / 2 - bounds.minX * zoom, y: (canvas.height - bounds.height * zoom) / 2 - bounds.minY * zoom, zoom };
 }
 
 /** Align card entrances within each Dagre rank to leave a clear routing channel between columns. */

@@ -14,6 +14,7 @@ import {
   measureOverviewBox,
   overviewFit,
   overviewViewport,
+  revealNode,
   stackLayout,
   visibleIdeas,
   type NodeBox,
@@ -963,6 +964,21 @@ export function IdeaMap(props: IdeaMapProps) {
     prevPositionsRef.current = positions;
     prevExpandedRef.current = expanded;
 
+    if (overview && userMovedRef.current) {
+      // The user placed this map. Another view or Idea only brings the chosen card into sight.
+      if (!expandedChanged && !openChanged) return;
+      const moved = requestAnimationFrame(() => {
+        const rf = flow.current;
+        const geom = readCanvasGeometry();
+        const card = open === null ? undefined : positions.get(open);
+        if (!rf || !geom || !card) return;
+        void rf.setViewport(
+          revealNode(card, boxes.get(open!)!, { width: geom.visibleWidth, height: geom.ch }, rf.getViewport()),
+          { duration: motionDuration() },
+        );
+      });
+      return () => cancelAnimationFrame(moved);
+    }
     if (expandedChanged) refit();
     if (openChanged && open === null && !expandedChanged) {
       // Closing the inspector (Escape, Close, a pane click) keeps the camera where it is: treat the
@@ -1208,7 +1224,7 @@ export function IdeaMap(props: IdeaMapProps) {
     overviewFitRef.current = true;
   };
   const showExpanded = (next: boolean) => {
-    refit();
+    if (!overview) refit();
     setExpanded(next);
   };
   useEffect(() => {
@@ -1437,6 +1453,8 @@ export function IdeaMap(props: IdeaMapProps) {
               }}
               onMoveStart={(event, viewport) => {
                 if (event) moveStartViewportRef.current = viewport;
+                // One step of a scroll reports a start and no move.
+                if (overview && event?.type === "wheel") holdCamera();
               }}
               onMove={(event, viewport) => {
                 if (!event || !moveStartViewportRef.current) return;
