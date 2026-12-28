@@ -4,6 +4,7 @@ import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 
 import { parseTyped, type TypedMessage } from "../../../shared/typedMessage.ts";
 import type { AgentView, AttentionTriageSnapshot } from "../../../shared/types.ts";
 import { PushButton } from "./controls.tsx";
+import { BY_HAND } from "./ScrollPane.tsx";
 import { findPlace, mergeConversation, sentState, type Entry, type ReadingPlace } from "./conversation.ts";
 import { WithMath } from "./Formula.tsx";
 import { clock, kindName } from "./model.ts";
@@ -22,7 +23,7 @@ const left = new Map<string, ReadingPlace>();
 
 const messagesIn = (el: HTMLElement) => [...el.querySelectorAll<HTMLElement>("[data-entry]")];
 
-export function ChatPane({ agent, chat, isMain, working, triage, logs, nameOf, news, since, now, onFindings, onOpen }: {
+export function ChatPane({ agent, chat, isMain, working, triage, logs, logsFailed, nameOf, news, since, now, onFindings, onOpen }: {
   agent: AgentView;
   /** What the chat is called above its messages. */
   chat: string;
@@ -31,6 +32,7 @@ export function ChatPane({ agent, chat, isMain, working, triage, logs, nameOf, n
   triage: AttentionTriageSnapshot | undefined;
   /** Null while they load. */
   logs: MessageLog[] | null;
+  logsFailed: boolean;
   nameOf: (agentId: string) => string;
   /** Findings to sum up where the last look ended. Null in an Idea's own conversation. */
   news: string | null;
@@ -56,6 +58,10 @@ export function ChatPane({ agent, chat, isMain, working, triage, logs, nameOf, n
   const box = useRef<HTMLDivElement | null>(null);
   const mark = useRef<HTMLDivElement | null>(null);
   const placed = useRef(false);
+  /** Placed among the messages that did load, for as long as others are missing. */
+  const partly = useRef(false);
+  /** The user scrolled since, so nothing moves the text away from them. */
+  const byHand = useRef(false);
   const atEnd = useRef(true);
   /** The size the last scroll position was read at. A resize moves the text by itself, which is not the user leaving the end. */
   const size = useRef("");
@@ -65,6 +71,8 @@ export function ChatPane({ agent, chat, isMain, working, triage, logs, nameOf, n
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const ready = state !== "loading" && logs !== null;
+  /** A part that could not be loaded can hold the message that was being read, so its place is kept until all is here. */
+  const whole = ready && state !== "failed" && !logsFailed;
   const visit = `${agent.key}:${since}`;
 
   const settle = () => {
@@ -94,10 +102,14 @@ export function ChatPane({ agent, chat, isMain, working, triage, logs, nameOf, n
   useLayoutEffect(() => {
     const el = box.current;
     if (!el || !ready) return;
-    if (!placed.current) {
+    const place = !placed.current && (!partly.current || (whole && !byHand.current));
+    const first = !opened.has(visit);
+    partly.current = !whole;
+    if (whole) {
       placed.current = true;
-      const first = !opened.has(visit);
       opened.add(visit);
+    }
+    if (place) {
       // A return visit starts where the last one ended, and a look at another place comes back to the message being read.
       // Everything else starts at the newest message.
       const kept = left.get(visit);
@@ -111,7 +123,7 @@ export function ChatPane({ agent, chat, isMain, working, triage, logs, nameOf, n
       before.current = null;
     } else if (atEnd.current) el.scrollTop = el.scrollHeight;
     settle();
-  }, [entries, ready]);
+  }, [entries, ready, whole]);
   useEffect(() => {
     const el = box.current;
     if (!el) return;
@@ -119,10 +131,15 @@ export function ChatPane({ agent, chat, isMain, working, triage, logs, nameOf, n
       if (placed.current) latest.current();
     });
     observer?.observe(el);
+    const onHand = () => {
+      byHand.current = true;
+    };
+    for (const name of BY_HAND) el.addEventListener(name, onHand, { passive: true });
     const onVisible = () => latest.current();
     document.addEventListener("visibilitychange", onVisible);
     return () => {
       observer?.disconnect();
+      for (const name of BY_HAND) el.removeEventListener(name, onHand);
       document.removeEventListener("visibilitychange", onVisible);
     };
   }, []);
@@ -163,6 +180,7 @@ export function ChatPane({ agent, chat, isMain, working, triage, logs, nameOf, n
             </div>
           )}
           {ready && <Unreadable state={state} agent={agent} chat={chat} empty={entries.length === 0} onOpen={onOpen} />}
+          {ready && logsFailed && <p className="ov-quiet">What you sent from here could not be loaded. Trying again soon.</p>}
           {!ready && <p className="ov-quiet">Loading the conversation…</p>}
           {ready && entries.slice(0, markAt).map(message)}
           {ready && summary}
