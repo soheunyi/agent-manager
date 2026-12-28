@@ -127,3 +127,14 @@ export function openingTop(entries: readonly Pick<Entry, "key" | "at">[], left: 
   const top = found ? topOf(found.index) : undefined;
   return found && top !== undefined ? top + found.past : end;
 }
+
+/** Whether the newest message was really seen, so that a reply no longer counts as new. */
+export function sawNewest({ atEnd, shown, waiting }: {
+  atEnd: boolean;
+  /** The window and the conversation in it are on screen, and not behind the map. */
+  shown: boolean;
+  /** It stands at the end only until the messages that did not load bring back the place that was being read. */
+  waiting: boolean;
+}): boolean {
+  return atEnd && shown && !waiting;
+}

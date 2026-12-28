@@ -4,7 +4,7 @@ import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 
 import { parseTyped, type TypedMessage } from "../../../shared/typedMessage.ts";
 import type { AgentView, AttentionTriageSnapshot } from "../../../shared/types.ts";
 import { PushButton } from "./controls.tsx";
-import { mergeConversation, openingTop, sentState, type Entry, type ReadingPlace } from "./conversation.ts";
+import { mergeConversation, openingTop, sawNewest, sentState, type Entry, type ReadingPlace } from "./conversation.ts";
 import { WithMath } from "./Formula.tsx";
 import { clock, kindName } from "./model.ts";
 import { FileLink, PlainProse, Prose } from "./Prose.tsx";
@@ -21,11 +21,13 @@ const left = new Map<string, ReadingPlace>();
 
 const messagesIn = (el: HTMLElement) => [...el.querySelectorAll<HTMLElement>("[data-entry]")];
 
-export function ChatPane({ agent, chat, isMain, working, triage, logs, logsFailed, nameOf, news, since, now, onFindings, onOpen }: {
+export function ChatPane({ agent, chat, isMain, hidden, working, triage, logs, logsFailed, nameOf, news, since, now, onFindings, onOpen }: {
   agent: AgentView;
   /** What the chat is called above its messages. */
   chat: string;
   isMain: boolean;
+  /** Behind the map, where it keeps its place but nobody sees it. */
+  hidden: boolean;
   working: boolean;
   triage: AttentionTriageSnapshot | undefined;
   /** Null while they load. */
@@ -93,7 +95,8 @@ export function ChatPane({ agent, chat, isMain, working, triage, logs, logsFaile
       if (entry) left.set(visit, { entry: entry.key, at: entry.at, past: el.scrollTop - messages[top]!.offsetTop });
       else left.delete(visit);
     }
-    if (atEnd.current && document.visibilityState === "visible") transcript.markSeen();
+    const shown = !hidden && document.visibilityState === "visible";
+    if (sawNewest({ atEnd: atEnd.current, shown, waiting: !theirs && left.has(visit) })) transcript.markSeen();
   };
   const latest = useRef(settle);
   latest.current = settle;
@@ -131,6 +134,9 @@ export function ChatPane({ agent, chat, isMain, working, triage, logs, logsFaile
     watch.current?.note();
     settle();
   }, [entries, ready, whole]);
+  useEffect(() => {
+    if (!hidden) latest.current();
+  }, [hidden]);
   useEffect(() => {
     const el = box.current;
     if (!el) return;
