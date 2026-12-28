@@ -4,11 +4,11 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentView } from "../shared/types.ts";
-import { noticeReturnedClaudeChats, sendMessage, type ActionContext } from "../server/actions.ts";
+import { managerMessage, noticeReturnedClaudeChats, sendMessage, type ActionContext } from "../server/actions.ts";
 import type { AgyNoticeStatus } from "../server/agyWake.ts";
 import { keepUnsentNotices, unwrittenNotices } from "../server/claudeReconnect.ts";
 import { Registry } from "../server/registry.ts";
-import { UnreadWatch, UNREAD_ALERT_MS } from "../server/unreadWake.ts";
+import { atWork, UnreadWatch, UNREAD_ALERT_MS } from "../server/unreadWake.ts";
 import { view } from "./helpers.ts";
 
 const MIN = 60_000;
@@ -46,7 +46,7 @@ function start() {
 }
 const restart = () => { registry.close(); start(); };
 const send = (to: string, text = "work") => sendMessage(ctx, { from: id("main"), to: id(to), text });
-const check = () => watch.check(ctx, chat => working.has(chat.title));
+const check = () => watch.check(ctx, chat => atWork(chat, working.has(chat.title)));
 const alerts = () => registry.inbox(id("main")).map(m => m.text);
 const read = (name: string) => registry.markRead(registry.inbox(id(name)).map(m => m.id));
 
@@ -151,6 +151,30 @@ describe("a restart", () => {
     expect(unwrittenNotices(registry).size).toBe(0);
   });
 
+  it("sends one Codex notice for all mail that the last server held back", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    working.add("codex");
+    void sendMessage({ ...ctx, wakeCoalesceMs: undefined }, { from: id("main"), to: id("codex"), text: "one" });
+    void sendMessage({ ...ctx, wakeCoalesceMs: undefined }, { from: id("main"), to: id("codex"), text: "two" });
+    await vi.advanceTimersByTimeAsync(5_000);
+    vi.clearAllTimers();
+    registry.close();
+    start();
+    working.clear();
+    ctx.wakeCoalesceMs = undefined;
+    expect(unwrittenNotices(registry).get(id("codex"))?.size).toBe(2);
+    let end!: () => void;
+    codexNotice.mockImplementationOnce(() => new Promise<void>(resolve => { end = resolve; }));
+    const first = noticeReturnedClaudeChats(ctx, async () => false);
+    await vi.advanceTimersByTimeAsync(0);
+    await noticeReturnedClaudeChats(ctx, async () => false); // Another refresh while the notice is still being sent.
+    end();
+    await first;
+    await noticeReturnedClaudeChats(ctx, async () => false);
+    expect(codexNotice).toHaveBeenCalledOnce();
+    expect(registry.inbox(id("codex"))).toHaveLength(2);
+  });
+
   it("forgets mail that was read meanwhile", async () => {
     await send("claude");
     read("claude");
@@ -169,6 +193,20 @@ describe("an Antigravity chat that was busy or had no sidecar", () => {
     await noticeReturnedClaudeChats(ctx, async () => true, () => true);
     await noticeReturnedClaudeChats(ctx, async () => true, () => true);
     expect(agyNotice).toHaveBeenCalledTimes(2);
+  });
+
+  it("is not woken later for a sender that did not ask for it", async () => {
+    await managerMessage(ctx, agent("agy"), "server notice");
+    expect(unwrittenNotices(registry).size).toBe(0);
+    await noticeReturnedClaudeChats(ctx, async () => true, () => true);
+    expect(agyNotice).toHaveBeenCalledOnce();
+  });
+
+  it("keeps earlier mail waiting when a guard refuses another notice before the offer", async () => {
+    const { id: waiting } = await send("agy");
+    const guard = () => { throw new Error("Main changed"); };
+    await managerMessage({ ...ctx, wakeCoalesceMs: undefined, sendAgyNotice: guard }, agent("agy"), "server notice");
+    expect([...unwrittenNotices(registry).get(id("agy"))!]).toEqual([waiting]);
   });
 
   it("is not offered again after an unconfirmed result or an error", async () => {
@@ -215,6 +253,34 @@ describe("mail that nobody picks up", () => {
     now += UNREAD_ALERT_MS;
     await check();
     expect(alerts()[0]).toContain("handed over");
+  });
+
+  it.each(["working", "blocked"] as const)("waits while an Antigravity chat is %s", async status => {
+    await send("agy");
+    agent("agy").status = status;
+    now += 2 * UNREAD_ALERT_MS;
+    await check();
+    expect(alerts()).toEqual([]);
+    agent("agy").status = "idle";
+    await check();
+    expect(alerts()[0]).toContain('"agy"');
+  });
+
+  it("still reports new mail behind a message from days ago, once", async () => {
+    await send("codex", "old");
+    now += 25 * 60 * MIN;
+    await check();
+    expect(resume).not.toHaveBeenCalled();
+    const fresh = await send("codex", "new");
+    now += UNREAD_ALERT_MS;
+    await check();
+    expect(alerts()).toHaveLength(1);
+    expect(alerts()[0]).toContain(`message #${fresh.id}:`);
+    now += 23 * 60 * MIN;
+    await send("codex", "newer");
+    now += 2 * 60 * MIN; // The reported message is old now, but the chat still did not read it.
+    await check();
+    expect(alerts()).toHaveLength(1);
   });
 
   it("never alerts Main about its own mail or about mail from days ago", async () => {

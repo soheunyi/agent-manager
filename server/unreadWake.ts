@@ -11,8 +11,8 @@ const FIRST_RESUME_MS = 20_000;
 const RESUME_EVERY_MS = 2 * 60_000;
 const MAX_RESUMES = 3;
 export const UNREAD_ALERT_MS = 10 * 60_000;
-/** Older mail was missed long ago, for example before this check existed. An alert would not help now. */
-const MAX_ALERT_AGE_MS = 24 * 60 * 60_000;
+/** Older mail was missed long ago, for example before this check existed. A wake or an alert would not help now. */
+const MAX_AGE_MS = 24 * 60 * 60_000;
 
 interface Waiting {
   chat: AgentView & { id: string; app: NonNullable<AgentView["app"]> };
@@ -20,14 +20,23 @@ interface Waiting {
   unread: MessageRow[];
 }
 
-/** Linked desktop chats with unread mail that are not at work. A running turn picks its mail up or gets the notice at its end. */
+/**
+ * True while a chat runs a turn or waits for the user. The transcript shows this for Codex and Claude. It is not
+ * read for Antigravity, whose own status says the same.
+ */
+export function atWork(chat: AgentView, turnInProgress: boolean | undefined): boolean {
+  return chat.source === "agy-app" ? chat.status === "working" || chat.status === "blocked" : turnInProgress === true;
+}
+
+/** Linked desktop chats with recent unread mail that are not at work. A running turn picks its mail up or gets the notice at its end. */
 function waitingChats(ctx: ActionContext, working: (chat: AgentView) => boolean): Waiting[] {
   const oldest = ctx.registry.oldestQueued();
   return ctx.agents.flatMap(chat => {
     if (!chat.id || !chat.app || chat.stopped || !oldest.has(chat.id) || working(chat)) return [];
     const ws = ctx.workstreams?.find(w => w.mainId === chat.id || w.threadIds.includes(chat.id!));
     if (!ws?.mainId) return [];
-    const unread = ctx.registry.inbox(chat.id).filter(m => m.via !== "peer-mailbox");
+    // An old message must not hide the newer ones behind it.
+    const unread = ctx.registry.inbox(chat.id).filter(m => m.via !== "peer-mailbox" && ctx.now() - m.sent_at < MAX_AGE_MS);
     return unread.length ? [{ chat: chat as Waiting["chat"], main: ws.mainId, unread }] : [];
   });
 }
@@ -45,6 +54,7 @@ function reason(ctx: ActionContext, { chat, unread }: Waiting): string {
       ? "Antigravity could not be woken: the wake sidecar is not connected, or a turn still runs or waits for the user. The user can send any prompt there."
       : "The wake was offered, but the chat did not read its inbox. The user can check that chat.";
   }
+  if (neverSent) return "The notice was not sent to Codex yet. The user can open that chat.";
   return "The notice went to Codex, but the chat did not read its inbox. The Codex app may be closed, its last turn may have been stopped, or other input may wait there. The user can open that chat.";
 }
 
@@ -86,15 +96,14 @@ export class UnreadWatch {
   private async alert(ctx: ActionContext, waiting: Waiting[]): Promise<void> {
     const now = ctx.now();
     const due = waiting.filter(({ chat, main, unread }) => {
-      const oldest = unread[0]!;
-      const age = now - oldest.sent_at;
       // Main cannot be told about its own unread mail, and an alert about an alert would never end.
-      return chat.id !== main && age >= UNREAD_ALERT_MS && age < MAX_ALERT_AGE_MS &&
-        this.db.prepare("select message_id from unread_alerts where agent_id = ?").get(chat.id)?.message_id !== oldest.id;
+      if (chat.id === main || now - unread[0]!.sent_at < UNREAD_ALERT_MS) return false;
+      const told = this.db.prepare("select message_id from unread_alerts where agent_id = ?").get(chat.id)?.message_id;
+      return told === undefined || ctx.registry.message(Number(told))?.read_at != null;
     });
     for (const main of new Set(due.map(w => w.main))) {
       const to = ctx.agents.find(a => a.id === main);
-      if (!to?.app || to.stopped) continue;
+      if (!to || to.stopped) continue;
       const mine = due.filter(w => w.main === main);
       // Record first: after a crash one missing alert is better than a second one.
       for (const { chat, unread } of mine) {

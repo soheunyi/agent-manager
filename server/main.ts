@@ -61,7 +61,7 @@ import { readClaudeAppSessions } from "./sources/claudeApp.ts";
 import { sendCodexDirect } from "./codexDirect.ts";
 import { wakeForUser } from "./ideaWake.ts";
 import { keepUnsentNotices } from "./claudeReconnect.ts";
-import { UnreadWatch } from "./unreadWake.ts";
+import { atWork, UnreadWatch } from "./unreadWake.ts";
 import { CodexWakeStore } from "./codexWake.ts";
 import { claudeInboxIdle, codexWakes, confirmClaudeNotice, queueCodexNotice, sendClaudeNotice, setMessageViewOrigin } from "./desktopNotice.ts";
 import { AgyWakeBroker, canWakeAgy, createAgyWakeSender, handleAgyWakeRoute } from "./agyWake.ts";
@@ -476,7 +476,7 @@ async function refresh(): Promise<void> {
   void codexWakes.retryPickedUp().catch(err => console.warn("Could not cancel Codex wake", err));
   void noticeReturnedClaudeChats(actionContext(), claudeInboxIdle,
     id => agyWakeBroker.hasWaiter() && canWakeAgy(checkAgyConversationIdle(id))).catch(err => console.error("Reconnect notice failed:", err));
-  void unreadWatch.check(actionContext(), chat => next.triage?.byAgentKey[chat.key]?.turnInProgress === true)
+  void unreadWatch.check(actionContext(), chat => atWork(chat, next.triage?.byAgentKey[chat.key]?.turnInProgress))
     .catch(err => console.error("Unread message check failed:", err));
   trial?.poll(next,lifecycle,now);
   for (const ws of workstreams) ws.workerRouting = workerRouting(ws,next);

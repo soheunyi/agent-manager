@@ -110,16 +110,17 @@ export function trackUnwritten(registry: Registry, agentId: string, send: SendCl
 }
 
 /**
- * Offers the wake to the Antigravity sidecar and keeps the message waiting when no offer was made, because the
- * sidecar is away or the conversation is not idle. An offer whose result is unknown is never repeated.
+ * Offers the wake to the Antigravity sidecar. No offer is made while the sidecar is away or the conversation is not
+ * idle. The message then waits for a later notice when `remember` is set, as in trackUnwritten. An offer whose
+ * result is unknown is never repeated. A guard that refuses before the offer must throw, not return a rejection.
  */
-export async function offerAgyNotice(registry: Registry, agentId: string, messageId: number, offer: () => Promise<AgyNoticeStatus>): Promise<AgyNoticeStatus> {
+export async function offerAgyNotice(registry: Registry, agentId: string, messageId: number, offer: () => Promise<AgyNoticeStatus>, remember: boolean): Promise<AgyNoticeStatus> {
   const refused = new Error("no offer was made");
   const send = trackUnwritten(registry, agentId, async () => {
     const status = await offer().catch((err: unknown) => { throw new ClaudeWriteUncertain(err instanceof Error ? err.message : String(err)); });
     if (status === "unavailable") throw refused;
     return status;
-  }, true);
+  }, remember);
   try {
     return await send("", null, messageId) as AgyNoticeStatus;
   } catch (err) {
@@ -129,17 +130,26 @@ export async function offerAgyNotice(registry: Registry, agentId: string, messag
 }
 
 /**
- * Keeps a message waiting while the server still holds its Codex notice back, so a restart in that time does not
- * lose the notice. Call the returned function before the notice is queued, or when none is needed.
+ * Sends one Codex notice after `wait` says that the chat still needs it. The message stays on the waiting list during
+ * the wait, so a restart in that time does not lose the notice. The notice covers the whole inbox, so its start
+ * clears the list, and the chat counts as being notified until the send ends.
  */
-export function holdCodexNotice(registry: Registry, agentId: string, messageId: number): () => void {
-  const { waiting, active } = stateOf(registry);
+export async function sendHeldCodexNotice(registry: Registry, agentId: string, messageId: number, wait: () => Promise<boolean>, send: () => Promise<void>): Promise<boolean> {
+  const { waiting, writes, active } = stateOf(registry);
   waiting.set(agentId, new Set([...(waiting.get(agentId) ?? []), messageId]));
   active.set(agentId, (active.get(agentId) ?? 0) + 1);
-  return () => {
+  try {
+    if (await wait()) {
+      waiting.delete(agentId);
+      writes.set(agentId, (writes.get(agentId) ?? 0) + 1);
+      await send();
+      return true;
+    }
     const rest = new Set(waiting.get(agentId) ?? []);
     rest.delete(messageId);
     if (rest.size) waiting.set(agentId, rest); else waiting.delete(agentId);
+    return false;
+  } finally {
     active.set(agentId, active.get(agentId)! - 1);
-  };
+  }
 }

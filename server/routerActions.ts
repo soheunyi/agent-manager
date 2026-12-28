@@ -592,7 +592,7 @@ export async function sendRouterMessage(
       deliveryNote = "Picked up by agent (awaiting reply).";
     } else {
       try {
-        const notice = await offerAgyNotice(ctx.registry, to.id, msg.id, () => ctx.sendAgyNotice!(appTarget.id, msg.id));
+        const notice = await offerAgyNotice(ctx.registry, to.id, msg.id, () => ctx.sendAgyNotice!(appTarget.id, msg.id), true);
         if (notice === "sent") {
           deliveryState = "notice_attempted";
           deliveryNote = "Queued in inbox and Antigravity wake notice sent (awaiting pickup).";

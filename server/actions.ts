@@ -4,7 +4,7 @@
 
 import { ideaWake } from "./ideaWake.ts";
 import type { AgyNoticeStatus } from "./agyWake.ts";
-import { holdCodexNotice, noticeInProgress, offerAgyNotice, trackUnwritten, unwrittenNotices } from "./claudeReconnect.ts";
+import { noticeInProgress, offerAgyNotice, sendHeldCodexNotice, trackUnwritten, unwrittenNotices } from "./claudeReconnect.ts";
 import type { AgentView, HandoffRequest, IdeaView, ProviderUsage, SendRequest, TaskRequest, WorkstreamView } from "../shared/types.ts";
 import { dropSuperseded, nearestWorkstream } from "../shared/following.ts";
 import { placeIndex } from "../shared/places.ts";
@@ -342,18 +342,21 @@ const CODEX_INBOX_RECHECK_MS = 500;
 /** True if a fallback wake was submitted. An active chat can take the inbox at its next tool hook. */
 export async function wakeCodexInbox(ctx: ActionContext, threadId: string, messageId: number): Promise<boolean> {
   const pickedUp = () => ctx.registry.message(messageId)?.read_at != null;
+  const wait = async () => {
+    const deadline = performance.now() + CODEX_INBOX_GRACE_MS;
+    let remaining = CODEX_INBOX_GRACE_MS;
+    while (remaining > 0 && ctx.isCodexTurnInProgress?.(threadId) && !pickedUp()) {
+      await new Promise<void>(resolve => setTimeout(resolve, Math.min(remaining, CODEX_INBOX_RECHECK_MS)));
+      remaining = deadline - performance.now();
+    }
+    // Once Codex accepts a queue prompt it may appear after the chat reads the inbox.
+    return !pickedUp();
+  };
+  const send = async () => { await ctx.queueCodexNotice!(threadId, messageId); };
   const agentId = ctx.registry.message(messageId)?.to_agent_id;
-  const release = agentId ? holdCodexNotice(ctx.registry, agentId, messageId) : () => {};
-  const deadline = performance.now() + CODEX_INBOX_GRACE_MS;
-  let remaining = CODEX_INBOX_GRACE_MS;
-  while (remaining > 0 && ctx.isCodexTurnInProgress?.(threadId) && !pickedUp()) {
-    await new Promise<void>(resolve => setTimeout(resolve, Math.min(remaining, CODEX_INBOX_RECHECK_MS)));
-    remaining = deadline - performance.now();
-  }
-  release();
-  // Once Codex accepts a queue prompt it may appear after the chat reads the inbox.
-  if (pickedUp()) return false;
-  await ctx.queueCodexNotice!(threadId, messageId);
+  if (agentId) return sendHeldCodexNotice(ctx.registry, agentId, messageId, wait, send);
+  if (!await wait()) return false;
+  await send();
   return true;
 }
 
@@ -363,7 +366,7 @@ async function sendWake(ctx: ActionContext, app: NonNullable<AgentView["app"]>, 
       return ctx.registry.message(message.id) ?? message;
     }
     try {
-      const status = await offerAgyNotice(ctx.registry, message.to_agent_id, message.id, () => ctx.sendAgyNotice!(app.id, message.id));
+      const status = await offerAgyNotice(ctx.registry, message.to_agent_id, message.id, () => ctx.sendAgyNotice!(app.id, message.id), rememberUnwritten);
       if (status === "sent") return { ...message, agyNotice: "sent" };
       if (status === "unconfirmed") {
         return { ...message, agyNotice: "unconfirmed", noticeError: "the Antigravity wake sidecar did not confirm delivery; the message waits in its inbox" };
