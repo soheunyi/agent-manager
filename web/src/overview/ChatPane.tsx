@@ -1,21 +1,21 @@
 // A conversation: what was said in the chat, what was sent to it from here, and what changed since the last look.
 
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { AgentView, AttentionTriageSnapshot } from "../../../shared/types.ts";
 import { PushButton } from "./controls.tsx";
 import { mergeConversation, type Entry } from "./conversation.ts";
-import { clock, kindName, type Change, type Changes } from "./model.ts";
+import { clock, kindName } from "./model.ts";
 import { Prose } from "./Prose.tsx";
+import { plainText } from "./prose.ts";
 import type { MessageLog } from "./useMessages.ts";
 import { useTranscript, type Transcript } from "./useTranscript.ts";
 
-const CHANGES_SHOWN = 4;
 const LONG_MESSAGE = 900;
 const NEAR_END = 48;
 /** Conversations already opened at their first new message. Coming back to one in the same visit starts at its end. */
 const opened = new Set<string>();
 
-export function ChatPane({ agent, chat, isMain, triage, logs, nameOf, news, since, now, onSelectIdea, onOpen }: {
+export function ChatPane({ agent, chat, isMain, triage, logs, nameOf, news, since, now, onFindings, onOpen }: {
   agent: AgentView;
   /** What the chat is called above its messages. */
   chat: string;
@@ -25,10 +25,10 @@ export function ChatPane({ agent, chat, isMain, triage, logs, nameOf, news, sinc
   logs: MessageLog[] | null;
   nameOf: (agentId: string) => string;
   /** Findings to sum up where the last look ended. Null in an Idea's own conversation. */
-  news: Changes | null;
+  news: string | null;
   since: number | null;
   now: number;
-  onSelectIdea: (ideaId: string | null) => void;
+  onFindings: () => void;
   onOpen: () => void;
 }) {
   const transcript = useTranscript(agent, triage);
@@ -42,9 +42,8 @@ export function ChatPane({ agent, chat, isMain, triage, logs, nameOf, news, sinc
   );
   const firstNew = since === null ? entries.length : entries.findIndex((e) => e.at > since);
   const markAt = firstNew < 0 ? entries.length : firstNew;
-  const hasNews = news !== null && news.rows.length > 0;
   // With nothing new to divide, a line would only point at itself.
-  const marked = since !== null && (markAt < entries.length || (hasNews && news.fresh));
+  const marked = since !== null && (markAt < entries.length || news !== null);
 
   const box = useRef<HTMLDivElement | null>(null);
   const mark = useRef<HTMLDivElement | null>(null);
@@ -122,7 +121,7 @@ export function ChatPane({ agent, chat, isMain, triage, logs, nameOf, news, sinc
   const summary = (
     <Fragment key="news">
       {divider}
-      {hasNews && (news.fresh || since === null || entries.length === 0) && <News news={news} onSelect={onSelectIdea} />}
+      {news && <p className="ov-news"><button type="button" className="ov-link" onClick={onFindings}>{news}</button></p>}
     </Fragment>
   );
   return (
@@ -163,24 +162,6 @@ function Unreadable({ state, agent, chat, empty, onOpen }: { state: Transcript["
   );
 }
 
-function News({ news, onSelect }: { news: Changes; onSelect: (ideaId: string | null) => void }) {
-  const [all, setAll] = useState(false);
-  const rows = all ? news.rows : news.rows.slice(0, CHANGES_SHOWN);
-  const row = (c: Change): ReactNode => (
-    <li key={c.id}>
-      <button type="button" onClick={() => onSelect(c.idea?.id ?? null)}>{c.idea?.name ?? "The workstream"}</button>
-      <p>{c.text}</p>
-    </li>
-  );
-  return (
-    <section className="ov-news" aria-label="Findings">
-      <h2>{news.fresh ? `${news.rows.length} new finding${news.rows.length === 1 ? "" : "s"}` : "Latest findings"}</h2>
-      <ul>{rows.map(row)}</ul>
-      {news.rows.length > rows.length && <button type="button" className="ov-link" onClick={() => setAll(true)}>Show {news.rows.length - rows.length} more</button>}
-    </section>
-  );
-}
-
 function Message({ entry, now, folded }: { entry: Entry; now: number; folded: boolean }) {
   const [whole, setWhole] = useState(false);
   const time = <time dateTime={new Date(entry.at).toISOString()}>{clock(entry.at, now)}</time>;
@@ -188,7 +169,7 @@ function Message({ entry, now, folded }: { entry: Entry; now: number; folded: bo
     // In Main, the reports of other chats are background: one line until they are opened.
     return (
       <details className="ov-report">
-        <summary><strong>{entry.who}</strong> <span>{entry.text}</span>{time}</summary>
+        <summary><strong>{entry.who}</strong> <span>{plainText(entry.text)}</span>{time}</summary>
         <Prose source={entry.text} />
       </details>
     );

@@ -7,6 +7,7 @@ import { ideaFindings } from "../api.ts";
 import { decisionRows, logDays, lookRow, messageRows, timeOf, type LogKind, type LogRow } from "./activityLog.ts";
 import { GlyphMark, PickMenu, PushButton } from "./controls.tsx";
 import { kindName, mergeMessages, type ActiveRow, type Need } from "./model.ts";
+import { plainText } from "./prose.ts";
 import { useMessages } from "./useMessages.ts";
 
 /** Each chat and each Idea is a request of its own, so a very large workstream shows its first ones. */
@@ -73,7 +74,7 @@ export function Activity({ ws, ideas, rootFinding, needs, rows, lost, targets, f
       ...lookRow(lookedAt),
     ].sort((a, b) => b.at - a.at);
   }, [log.logs, findings, rootFinding, needs, lookedAt]);
-  const matching = filter ? record.filter((r) => r.kind === filter) : record;
+  const matching = filter && record.some((r) => r.kind === filter) ? record.filter((r) => r.kind === filter || r.kind === "look") : filter ? [] : record;
   const days = logDays(matching.slice(0, limit), null, now);
   return (
     <div className="ov-chat" tabIndex={0} role="region" aria-label="Activity">
@@ -133,7 +134,7 @@ export function LogItem({ row, onSelectIdea }: { row: LogRow; onSelectIdea: (ide
     <>
       <time dateTime={new Date(row.at).toISOString()}>{timeOf(row.at)}</time>
       <span className="ov-log-who">{row.who}</span>
-      <span className="ov-log-text">{row.text}{row.state && <small>{row.state}</small>}</span>
+      <span className="ov-log-text">{plainText(row.text)}{row.state && <small>{row.state}</small>}</span>
     </>
   );
   const act = row.ideaId !== null ? () => onSelectIdea(row.ideaId!, row.kind === "finding" ? "findings" : undefined)

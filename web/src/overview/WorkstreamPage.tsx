@@ -16,7 +16,7 @@ import { Divider } from "./Divider.tsx";
 import { Findings, useFindings } from "./Findings.tsx";
 import { FrameView, Sheet, SideToggle, type Frame } from "./Frame.tsx";
 import { MessageBox } from "./MessageBox.tsx";
-import { activeRows, changesSince, chatState, ideaGlyph, ideaLine, kindName, latestFindings, needsOf, strayNeeds, type ActiveRow, type Need, type World } from "./model.ts";
+import { activeRows, chatState, ideaGlyph, ideaLine, kindName, latestFindings, needsOf, newFindingsLine, strayNeeds, type ActiveRow, type Need, type World } from "./model.ts";
 import { Proposal } from "./Proposal.tsx";
 import { NameForm, Sidebar, StreamList, type StreamRow } from "./Sidebar.tsx";
 import { NeedDock, type NeedActions } from "./NeedDock.tsx";
@@ -83,9 +83,9 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
   const rows = activeRows(ws, world);
   const running = rows.filter((r) => r.glyph === "work");
   const cards = new Map<string, OverviewCard>(
-    ideas.map((i) => [i.id, { glyph: ideaGlyph(i, world), line: ideaLine(i, agents, ws.mainId) }]),
+    ideas.map((i) => [i.id, { glyph: ideaGlyph(i, world), line: ideaLine(i, agents, ws.mainId, now) }]),
   );
-  const news = changesSince(latestFindings(ideas, snapshot.rootFindings?.[ws.id] ?? null), look.since, now);
+  const found = latestFindings(ideas, snapshot.rootFindings?.[ws.id] ?? null);
   const targets = useMemo(
     () => listEligibleRouterDestinations(agents, world.workstreams, world.ideas, ws.id),
     [agents, world.workstreams, world.ideas, ws.id],
@@ -107,12 +107,14 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
     // Without room for both, choosing a place on the map means going there.
     if (view === "map" && !frame.split) setView("list");
   };
-  const showActivity = () => {
+  const showRecord = (kind: LogKind | null) => {
     setPlace(null);
+    setFilter(kind);
     setActivity(true);
     frame.closeDrawer();
     if (view === "map" && !frame.split) setView("list");
   };
+  const showActivity = () => showRecord(null);
   const open = (id: string) => {
     openAgent(id).then((r) => flash(`Opened: ${r.opened}`), (err: unknown) => flash(errorText(err), true));
   };
@@ -240,10 +242,10 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
       triage={world.triage}
       logs={log.logs}
       nameOf={nameOf}
-      news={idea ? null : news}
+      news={idea ? null : newFindingsLine(found, look.since)}
       since={look.since}
       now={now}
-      onSelectIdea={go}
+      onFindings={() => showRecord("finding")}
       onOpen={() => open(chat.id)}
     />
   );
@@ -300,7 +302,7 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
             <span>{main ? chatState(main, world) : "No chat yet"}</span>
           </div>
         )}
-        {showMap}
+        {!(activity && frame.narrow) && showMap}
         {activity && <ActivityFilter value={filter} onChange={setFilter} />}
         {!activity && <ToolGroup>
           {!frame.narrow && (idea

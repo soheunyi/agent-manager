@@ -94,7 +94,7 @@ export function buildOverviewDataset(now = Date.now()): FixtureDataset {
     said("ag-main", "user", lastNight - 4 * HOUR, "Start the threshold sweep, and tell me in the morning where gating is worth it."),
     said("ag-main", "assistant", lastNight - 4 * HOUR + 2 * MIN, "The sweep over 14 sites is running in **Spectral gating**. I will compare windy and quiet sites separately."),
     said("ag-main", "assistant", now - 118 * MIN, "**The species priors beat the target.** False positives fell from 18% to 11%, and recall stayed at 0.83, so I think the multi-label head is finished.\n\nThe errors left are mostly dawn chorus, and I have proposed an Idea for them."),
-    said("ag-main", "assistant", now - 94 * MIN, "Held. Spectral gating is checking the noise samples now. I will bring you the answer."),
+    said("ag-main", "assistant", now - 94 * MIN, "Held. Spectral gating is checking the noise samples now. I will bring you the answer. The false positives by site are in [site-errors.pdf](/Users/sam/bird calls/out/site-errors.pdf), drawn by [plot.py](/Users/sam/bird calls/src/plot.py:42)."),
     said("ag-main", "user", now - 30 * MIN, "Why does dawn chorus need its own Idea?"),
     said("ag-main", "assistant", now - 29 * MIN, "The priors help when two species overlap. At dawn four or more call at once, so each clip has to be separated before it can be classified."),
     said("ag-main", "assistant", now - 27 * MIN, "> Can we stop picking noise samples by hand?\n\nYes. The quietest 10 seconds match the hand-picked sample at 11 of 14 sites. I now use that everywhere except these:\n\n- Sites 3 and 9: a generator runs all night\n- Site 12: a generator runs until 02:00"),

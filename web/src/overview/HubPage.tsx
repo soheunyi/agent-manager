@@ -99,7 +99,7 @@ export function HubPage({ stream, snapshot, ...page }: PageProps & {
   const needs = [...decisions(stream.id, ideas, held), ...strayNeeds(world)];
   const findings = map?.findings ?? [];
   const cards = new Map<string, OverviewCard>(
-    ideas.map((i) => [i.id, { glyph: ideaGlyph(i, world), line: ideaLine(i, [], map?.ws.mainId ?? null) }]),
+    ideas.map((i) => [i.id, { glyph: ideaGlyph(i, world), line: ideaLine(i, [], map?.ws.mainId ?? null, now) }]),
   );
   const name = map?.ws.name ?? stream.name;
   /** The hub names a finding's author by an ID that this computer cannot look up. */

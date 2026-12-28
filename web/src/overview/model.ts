@@ -163,14 +163,15 @@ export function ideaGlyph(idea: IdeaView, world: World): Glyph | null {
   return idea.status === "done" ? "done" : null;
 }
 
-/** The line under an Idea's name. Null when there is nothing to say yet. */
-export function ideaLine(idea: IdeaView, agents: readonly AgentView[], mainId: string | null): string | null {
+/** The line under an Idea's name. It says when the last finding came in, not what it says: findings are records for
+ *  the work, too dense to read at a glance. Null when there is nothing to say yet. */
+export function ideaLine(idea: IdeaView, agents: readonly AgentView[], mainId: string | null, now: number): string | null {
   if (idea.pending === "new") {
     if (!idea.proposedBy) return "Proposed";
     const by = agents.find((a) => a.id === idea.proposedBy);
     return idea.proposedBy === mainId ? "Proposed by Main" : `Proposed by ${by?.title ?? "an agent"}`;
   }
-  if (idea.latestFinding) return idea.latestFinding.text;
+  if (idea.latestFinding) return `Last finding ${since(now - idea.latestFinding.at)}`;
   return agents.some((a) => a.ideaId === idea.id && !a.stopped && !isHiddenHelper(a)) || agents.some((a) => a.ideaId === idea.id && a.dispatch)
     ? "No result yet"
     : null;
@@ -194,21 +195,16 @@ export function latestFindings(ideas: readonly IdeaView[], root: FindingView | n
   return rows.sort((a, b) => b.at - a.at);
 }
 
-export interface Changes {
-  heading: string;
-  /** The rows came in since the last look. Otherwise they are only the latest there are. */
-  fresh: boolean;
-  rows: Change[];
-}
-
-/** Without anything new the last finding stays, because it is where the work stands. */
-export function changesSince(findings: readonly Change[], since: number | null, now: number): Changes {
-  if (since === null) return { heading: findings.length > 0 ? "Latest findings" : "", fresh: false, rows: findings.slice(0, 3) };
-  const time = clock(since, now).replace(/^Yesterday/, "yesterday");
-  const fresh = findings.filter((f) => f.at > since);
-  return fresh.length > 0
-    ? { heading: `Since ${time}`, fresh: true, rows: fresh }
-    : { heading: `Nothing new since ${time}`, fresh: false, rows: findings.slice(0, 1) };
+/** Where findings came in since the last look, in a few words, or null. Only the latest of each Idea is known here, so it
+ *  counts places and not findings. */
+export function newFindingsLine(findings: readonly Change[], since: number | null): string | null {
+  const fresh = since === null ? [] : findings.filter((f) => f.at > since);
+  const ideas = fresh.filter((f) => f.idea);
+  const places = [
+    ...(fresh.length > ideas.length ? ["Main"] : []),
+    ...(ideas.length > 0 ? [ideas.length === 1 ? ideas[0]!.idea!.name : `${ideas.length} Ideas`] : []),
+  ];
+  return places.length > 0 ? `New findings in ${places.join(" and ")}` : null;
 }
 
 export interface Note {
