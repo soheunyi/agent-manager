@@ -157,3 +157,27 @@ it("rejects partial matches, malformed rows and path tricks without guessing", (
     expect(opened).toEqual([rationale]);
   }
 });
+
+it("holds altered measurements even when every row still names the expected run", () => {
+  const changed = table("R2").replace("x,3", "x,9");
+  const result = checkRelayEvidence(note("R2"), path => Buffer.from(path === rationale ? decision : changed));
+  expect(result).toEqual({ status: "hold", decisions: "matched", evidence: "changed" });
+});
+
+it("requires distinct sources even when the same file would satisfy both hashes", () => {
+  const shared = note("R2", table("R2"), rationale);
+  shared.decisions = "decision-v1 " + checksum(table("R2")) + " " + rationale;
+  const result = checkRelayEvidence(shared, () => Buffer.from(table("R2")));
+  expect(result).toEqual({ status: "hold", reason: "same-source" });
+});
+
+it("accepts a 1 MiB result and holds one extra byte with the correct run and hash", () => {
+  const { laptop, hub, transfer } = fixture();
+  const exact = "run,note\nR2,".padEnd(1024 * 1024, "a");
+  writeFileSync(join(laptop, "results/R2.csv"), exact);
+  const out = transfer(laptop, hub, note("R2", exact));
+  expect(out.check().status).toBe("matched");
+  writeFileSync(join(out.target, "results/R2.csv"), exact + "b");
+  const back = transfer(out.target, laptop, note("R2", exact + "b"));
+  expect(back.check(2)).toEqual({ status: "hold", decisions: "matched", evidence: "unavailable" });
+}, 20000);
