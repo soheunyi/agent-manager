@@ -95,7 +95,8 @@ function NoteCard({ id }: NodeProps) {
       <div className={`ov-node rs-note ${large ? "is-large" : ""} ${selected ? "selected" : ""}`} data-color={note.color || undefined} role="group" aria-label={noteName(note)}
         style={note.height ? { minHeight: note.height } : undefined}
         onClick={(e) => {
-          if (withOthers(e)) store.choose(id);
+          // In an open note and on a link these keys have their own use.
+          if (withOthers(e) && !(e.target as Element).closest("a, textarea, .ov-file")) store.choose(id);
           else store.set({ selected: id });
           // A click on the words chooses the note as its button does, so the keyboard goes on from here.
           if (!(e.target as Element).closest("button, a, textarea")) pick.current?.focus({ preventScroll: true });
