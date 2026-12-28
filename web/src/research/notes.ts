@@ -103,6 +103,16 @@ export function dayOf(date: string, now: number): string {
   return at.toLocaleDateString("en-GB", { day: "numeric", month: "long", ...(at.getFullYear() === new Date(now).getFullYear() ? {} : { year: "numeric" }) });
 }
 
+export const LEVELS = ["major", "standard", "minor"] as const;
+export type Level = (typeof LEVELS)[number];
+/** Where a record is found. One from before there were labels counts as standard, and still shows that it has none. */
+export const atLevel = (r: Pick<AtlasRecord, "significance">): Level => r.significance || "standard";
+export function countLevels(records: readonly Pick<AtlasRecord, "significance">[]): Record<Level, number> {
+  const counts = { major: 0, standard: 0, minor: 0 };
+  for (const r of records) counts[atLevel(r)]++;
+  return counts;
+}
+
 /** The cells of a CSV or TSV file, for a table on the page. */
 export function tableOf(text: string, separator: "," | "\t"): string[][] {
   const rows: string[][] = [[]];

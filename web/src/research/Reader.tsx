@@ -6,14 +6,14 @@ import { openAtlasSource, openFile, readAtlasSource } from "../api.ts";
 import { ToolButton, ToolGroup } from "../overview/controls.tsx";
 import { clock } from "../overview/model.ts";
 import { FileReader, Prose } from "../overview/Prose.tsx";
-import { canRead, dayOf, HISTORY, insideProject, noteName, recordAt, relatedTo, tableOf } from "./notes.ts";
+import { canRead, dayOf, HISTORY, insideProject, noteName, recordAt, relatedTo, tableOf, type Level } from "./notes.ts";
+import { RecordList, RecordTable, Significance } from "./Records.tsx";
 import type { Ref, Research, ResearchStore } from "./store.ts";
 
 const keyOf = (r: Ref): string => JSON.stringify(r);
 /** With fewer entries than this the eye is faster than a search. */
 const SEARCH_FROM = 9;
 const ROWS_SHOWN = 200;
-const LEVEL: Record<string, string> = { major: "Major", minor: "Minor" };
 
 /** The title stands above the text already. */
 const bodyOf = (r: AtlasRecord): string => r.body.replace(/^\s*#\s+.+\n?/, "");
@@ -56,7 +56,9 @@ export function Reader({ ws, store, research, now, placeName, onLeave, leaveLabe
   const at = research.reading.at(-1)!;
   const body = useRef<HTMLDivElement | null>(null);
   const kept = useRef(new Map<string, number>());
+  // Both stay while a record is read, so the way back leads to the same list.
   const [query, setQuery] = useState("");
+  const [level, setLevel] = useState<Level | null>(null);
   const { source, failed } = useSource(ws, store, research.root, at);
   const loaded = at.kind !== "source" || source !== null || failed !== null;
   useLayoutEffect(() => {
@@ -75,7 +77,7 @@ export function Reader({ ws, store, research, now, placeName, onLeave, leaveLabe
   const row = (key: string, name: string, note: string, run: () => void) => (
     <li key={key}><button type="button" className="rs-row" onClick={run}><span>{name}</span>{note && <small>{note}</small>}</button></li>
   );
-  const recordRow = (r: AtlasRecord) => row(r.name, r.title, [r.superseded ? "Superseded" : LEVEL[r.significance], dayOf(r.date, now)].filter(Boolean).join(", "), () => store.read({ kind: "record", name: r.name }));
+  const openRecord = (r: AtlasRecord) => store.read({ kind: "record", name: r.name });
   const sourceRow = (p: string) => row(p, nameOf(p), p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "", () => store.read({ kind: "source", path: p }));
   const onMap = notes.filter((n) => (record ? n.history.some((h) => recordAt(research.records, h)?.name === record.name) : path !== null && n.files.includes(path)));
   const related = record ? relatedTo(research.records, record) : [];
@@ -111,7 +113,7 @@ export function Reader({ ws, store, research, now, placeName, onLeave, leaveLabe
             {record && (
               <>
                 <h2>{record.title}</h2>
-                <p className="rs-meta">{[`Recorded ${dayOf(record.date, now)}`, LEVEL[record.significance]?.toLowerCase()].filter(Boolean).join(", ")}</p>
+                <p className="rs-meta rs-facts">Recorded {dayOf(record.date, now)}{record.significance && <Significance of={record} />}</p>
                 {record.superseded && <p className="rs-old">A later record replaced this one.</p>}
                 <Prose source={bodyOf(record)} />
               </>
@@ -125,7 +127,7 @@ export function Reader({ ws, store, research, now, placeName, onLeave, leaveLabe
               </>
             )}
           </FileReader.Provider>
-          {related.length > 0 && <section><h3>Related records</h3><ul>{related.map(recordRow)}</ul></section>}
+          {related.length > 0 && <section><h3>Related records</h3><RecordTable records={related} now={now} onOpen={openRecord} /></section>}
           {at.kind !== "index" && onMap.length > 0 && (
             <section>
               <h3>On the map</h3>
@@ -138,9 +140,9 @@ export function Reader({ ws, store, research, now, placeName, onLeave, leaveLabe
               {!of && own.records.length + own.sources.length >= SEARCH_FROM && (
                 <input type="search" className="rs-search" placeholder="Search records and sources" aria-label="Search records and sources" value={query} onChange={(e) => setQuery(e.target.value)} />
               )}
-              {records.length > 0 && <section><h3>Records</h3><ul>{records.map(recordRow)}</ul></section>}
+              {own.records.length > 0 && <RecordList all={own.records} found={records} level={level} onLevel={setLevel} now={now} onOpen={openRecord} />}
               {sources.length > 0 && <section><h3>Sources on the map</h3><ul>{sources.map(sourceRow)}</ul></section>}
-              {records.length + sources.length === 0 && <p className="ov-quiet">{words.length > 0 ? "Nothing matches." : "This project has no records yet, and no note names a file."}</p>}
+              {own.records.length + sources.length === 0 && <p className="ov-quiet">{words.length > 0 ? "Nothing matches." : "This project has no records yet, and no note names a file."}</p>}
               {!of && research.skipped.length > 0 && <p className="ov-quiet">Could not be read: {research.skipped.join(", ")}.</p>}
             </>
           )}
