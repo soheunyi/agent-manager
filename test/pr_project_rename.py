@@ -88,6 +88,14 @@ class Renamed(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "workstream changed"):
                         REAL_IDEA(actor, "health")
 
+    def test_a_command_line_actor_from_a_copy_cannot_link_or_hand_off(self):
+        board = dict(workstream=dict(id="copy", name=NEW), ideas=[dict(id="source")], agents=[dict(id="m", place="main", idea="copy")])
+        with patch.object(r, "idea", return_value=board), r.ledger() as db:
+            with self.assertRaisesRegex(ValueError, "origin must be an idea"):
+                r.resolve(db, "w1:p1", 1, "source", None)
+            with self.assertRaisesRegex(ValueError, "resolve Agent Manager Main"):
+                r.send_main(db, "w1:p1", "key", "text")
+
     def test_the_usage_report_needs_one_project(self):
         db = sqlite3.connect(":memory:")
         db.execute("create table workstreams(id text, name text)")

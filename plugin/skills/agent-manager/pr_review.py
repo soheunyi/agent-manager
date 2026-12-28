@@ -482,12 +482,12 @@ class _ReviewRuntime:
 WORKSTREAMS = ("Agent Manager", "Project Atlas")
 
 
-def review_workstream(ws, db=None):
+def review_workstream(ws, db=None, actor=None):
     """Whether this is the workstream that reviews this repository. With a ledger, the id bound there decides, because
-    another workstream can have one of the names."""
+    another workstream can have one of the names. For the server itself, idea() already compared the id."""
     if (ws or {}).get("name") not in WORKSTREAMS:
         return False
-    bound = _review_writer(db)[2] if db is not None else None
+    bound = _review_writer(db)[2] if db is not None and not isinstance(actor, _ReviewRuntime) else None
     return bound is None or ws.get("id") == bound
 
 
@@ -1361,7 +1361,7 @@ def resolve(db, actor, pr, node, implementer):
     if node == "root":
         node = ws_id
     valid_nodes = {i["id"] for i in board["ideas"]} | ({ws_id} if ws_id else set())
-    if not review_workstream(board["workstream"], db) or node not in valid_nodes:
+    if not review_workstream(board["workstream"], db, actor) or node not in valid_nodes:
         raise ValueError("origin must be an idea in the Agent Manager workstream")
     previous, worker = origin_for(db, pr)
     if previous == "root" and ws_id:
@@ -1423,7 +1423,7 @@ def send_main(db, actor, key, text):
     board = idea(actor, "list")
     ws = board["workstream"]
     mains = [a for a in board["agents"] if a["place"] == "main"]
-    if not review_workstream(ws, db) or not ws.get("id") or len(mains) != 1:
+    if not review_workstream(ws, db, actor) or not ws.get("id") or len(mains) != 1:
         raise ValueError("resolve Agent Manager Main before handoff")
     # Reuse the server's durable root notice receipt; no separate send or inbox race.
     return deliver(db, actor, ws["id"], mains[0]["id"], key, text)
@@ -1685,7 +1685,7 @@ def wake(db, actor, requested=None, groups=(), *, inspect_pulls=None):
     health = idea(actor, "health")
     if not isinstance(actor, _ReviewRuntime):
         print(json.dumps(health, separators=(",", ":")))
-    if not review_workstream(health["workstream"], db):
+    if not review_workstream(health["workstream"], db, actor):
         if requested:
             raise ValueError("request this review in the Agent Manager workstream")
         return
