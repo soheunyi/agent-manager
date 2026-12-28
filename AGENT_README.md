@@ -1,24 +1,26 @@
-# Agent Manager: README for agents
+# Project Atlas: README for agents
+
+Project Atlas is the new name of Agent Manager. Internal paths, headers and settings keep the old name.
 
 This file is for AI agents. People should read [README.md](README.md).
 
 Read the part that matches your job:
 
-- You are an agent that **uses** the Agent Manager (a Main thread, an idea thread or a worker): read "Use the Agent Manager".
+- You are an agent that **uses** Project Atlas (a Main thread, an idea thread or a worker): read "Use Project Atlas".
 - You are an agent that **changes this repository**: read all of this file.
 
-## Use the Agent Manager
+## Use Project Atlas
 
-Use only the installed `agent-manager` skill:
+Use only the installed `project-atlas` skill. Its earlier name, `agent-manager`, still works and has the same content. The role guides and tools stay in `plugin/skills/agent-manager`:
 
-- [plugin/skills/agent-manager/SKILL.md](plugin/skills/agent-manager/SKILL.md): every agent. Roles, report your task, send messages, and which role guide to read.
+- [plugin/skills/project-atlas/SKILL.md](plugin/skills/project-atlas/SKILL.md): every agent. Roles, report your task, send messages, and which role guide to read.
 - [plugin/skills/agent-manager/main.md](plugin/skills/agent-manager/main.md): Main only. Stay at the level of ideas and oversight, and re-route work that an idea owns.
-- [plugin/skills/agent-manager/idea.md](plugin/skills/agent-manager/idea.md): idea threads and Main. Find your workstream, request workers and choose PR review effort.
+- [plugin/skills/agent-manager/idea.md](plugin/skills/agent-manager/idea.md): idea threads and Main. Find your Project, request workers and choose PR review effort.
 - [plugin/skills/agent-manager/worker.md](plugin/skills/agent-manager/worker.md): workers only. Do one brief and end with a summary.
 
 Rules that apply to every agent:
 
-- Call only the commands in the skill. Do not call other Agent Manager URLs.
+- Call only the commands in the skill. Do not call other URLs of the server.
 - Never print the token from `~/.config/agent-manager/token`, never write it to a file and never put it in a URL.
 - A desktop thread (Main or idea thread) never starts, prompts, waits on or closes workers. In server mode Main sends the brief to the linked Idea chat, which submits a verified request. The server derives worker access from the link automatically. See [local routing](docs/local-idea-trial.md).
 - Enrolled Ideas can submit proposals. The verified current Main can suggest a new top-level Idea or move a waiting suggestion to the top level. Only the user approves "done", "dropped" and new ideas.
@@ -85,8 +87,11 @@ The registry tracks herdr agents by their own session ID, not by pane. When a pa
 
 `npm run skill:install` (`scripts/skill.ts`):
 
-- Claude Code (`~/.claude/skills`) and Codex (`~/.agents/skills`): separate symlinks to `plugin/skills/agent-manager` and `plugin/skills/relay`. The uninstall command removes both links when they belong to this installation and preserves unrelated skills.
-- Antigravity: `agy plugin install plugin/` (a copy).
+- Claude Code (`~/.claude/skills`) and Codex (`~/.agents/skills`): separate symlinks to `plugin/skills/project-atlas`, `plugin/skills/agent-manager` and `plugin/skills/relay`. The uninstall command removes the links when they belong to this installation and preserves unrelated skills.
+- `project-atlas` and `agent-manager` are one skill under two names. Keep both links. Running chats and notices still use the earlier name, and the server verifies worker requests by the tool paths in `agent-manager`. Claude Code shows only one of two links to the same file, so each name has its own `SKILL.md`. The text below the header must be identical, and `test/skill-names.test.ts` checks it.
+- If the `agent-manager` target is not our link, install leaves it alone and also skips `project-atlas`, because the tools would be missing.
+- Going back to a release without `project-atlas` leaves a dead `project-atlas` link. Claude Code and Codex ignore it. Delete it by hand if you want. Do not run `skill:uninstall` only for this: it also removes the hooks, and Codex may then ask you to trust them again. Run `skill:install` from the older release so that the Antigravity copy goes back too.
+- Antigravity: `agy plugin install plugin/` (a copy). It contains both names. The plugin itself stays `agent-manager`, so a reinstall replaces the old copy and its hooks.
 - Both apps install a `UserPromptSubmit` hook. Codex also installs `PostToolUse` in `~/.codex/hooks.json`. Claude configures the status line in `~/.claude/settings.json`. The previous file is kept as `*.bak-agent-manager`. Hook commands use the absolute path of the `node` on PATH, because apps can start hooks with a short PATH.
 - Running it again changes nothing. It replaces or removes only its own entries. `skill:status` and `skill:uninstall` exist.
 

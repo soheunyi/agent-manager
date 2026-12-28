@@ -1,6 +1,6 @@
-# Pause or resume an Agent Manager PR review
+# Pause or resume a PR review
 
-Only the current Main of the unique Agent Manager workstream may run these commands from its own session. Use the installed skill directory and the PR number. The optional --actor must resolve to the same caller. This is a local workflow check using shared credentials.
+Only the current Main of the Project named `Agent Manager` may run these commands from its own session. Use the installed skill directory and the PR number. The optional --actor must resolve to the same caller. This is a local workflow check using shared credentials.
 
 ```sh
 SKILL_DIR="${SKILL_DIR:-$HOME/.agents/skills/agent-manager}"

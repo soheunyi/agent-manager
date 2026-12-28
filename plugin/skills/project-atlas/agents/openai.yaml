@@ -1,0 +1,4 @@
+interface:
+  display_name: "Project Atlas"
+  short_description: "Track tasks, messages and Ideas in Project Atlas"
+  default_prompt: "Use $project-atlas to show what the agents in my Project are working on."
