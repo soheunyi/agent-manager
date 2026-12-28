@@ -1,6 +1,6 @@
 # Pause or resume a PR review
 
-Only the current Main of the Project named `Agent Manager` may run these commands from its own session. Use the installed skill directory and the PR number. The optional --actor must resolve to the same caller. This is a local workflow check using shared credentials.
+Only the current Main of the Project that reviews this app's repository may run these commands from its own session. That Project is named `Agent Manager` or `Project Atlas`. The tool also checks its ID when one is recorded, and it refuses if more than one Project has either name. Use the installed skill directory and the PR number. The optional --actor must resolve to the same caller. This is a local workflow check using shared credentials.
 
 ```sh
 SKILL_DIR="${SKILL_DIR:-$HOME/.agents/skills/agent-manager}"
