@@ -77,7 +77,7 @@ import { createAgyCliReader, enrichAgyCliViews } from "./sources/agyCli.ts";
 import { readClaudeSubagents, subagentSessionIds } from "./sources/claudeSubagents.ts";
 import { loadOrCreateToken, tokenFromRequest, tokenMatches } from "./auth.ts";
 import { reserveModeAwareService } from "./registryWriter.ts";
-import { changeServerMain } from "./changeMain.ts";
+import { changeServerMain, renameServerProject } from "./changeMain.ts";
 import { describeRouting } from "./workerRouting.ts";
 import { claudeRefusal } from "./claudePeer.ts";
 import { localTrial } from "./localTrial.ts";
@@ -1095,7 +1095,9 @@ async function handleWrites(req: http.IncomingMessage, res: http.ServerResponse,
     if (ws && method === "DELETE") requireLegacy(ws[1]!);
     if (ws && method === "PATCH" && trialIds.has(ws[1]!)) {
       const id = ws[1]!;
-      const w = changeServerMain(registry, id, body, snapshot.agents, trial?.service.admit(id) === true);
+      const active = trial?.service.admit(id) === true;
+      const w = Object.keys(body).join() === "name" ? renameServerProject(registry, id, body.name, active)
+        : changeServerMain(registry, id, body, snapshot.agents, active);
       await refresh();
       sendJson(res, 200, { id: w.id, name: w.name, mainId: w.main_agent_id });
       return;
