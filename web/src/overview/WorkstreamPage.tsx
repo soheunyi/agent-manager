@@ -234,7 +234,7 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, mention
     const threads = ws.threadIds.length;
     const ok = window.confirm(
       `Delete the project "${ws.name}"?\n\nIts Agents map (${ideas.length} persistent agent${ideas.length === 1 ? "" : "s"}, with their findings, reasons and plans) is deleted. ` +
-        `Its ${threads} chat${threads === 1 ? " stays and moves" : "s stay and move"} to "Not linked"; no agent is stopped. This cannot be undone.`,
+        `Its ${threads} chat${threads === 1 ? " stays and moves" : "s stay and move"} to "Not linked"; nothing that runs is stopped. This cannot be undone.`,
     );
     if (ok) void attempt(deleteWorkstream(ws.id), `Deleted: ${ws.name}`);
   };
