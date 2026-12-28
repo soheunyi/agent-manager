@@ -1,7 +1,7 @@
 import { agyId, agyPeer } from "./agyIdea.ts";
 import { claudeHost } from "./claudeIdea.ts";
 import { createHash } from "node:crypto";
-import { mapCommand, type ideaMapRequests } from "./ideaMapRequests.ts";
+import { boundToRoot, mapAllowed, mapCommand, type ideaMapRequests } from "./ideaMapRequests.ts";
 import type { workerDecisions } from "./workerDecisions.ts";
 import { tokenMatches } from "./auth.ts";
 import { prepareIdeaProof, type IdeaBinding, type VerifiedIntent } from "./ideaCaller.ts";
@@ -50,7 +50,7 @@ function parse(raw: string, idea: string): Operation {
   requireInput(r && typeof r === "object" && !Array.isArray(r) &&
     JSON.stringify(r).replaceAll("'", "\\u0027") === raw);
   const { op, key } = r;
-  if (["propose-child","record-finding","propose-status"].includes(op))
+  if (["propose-child","record-finding","propose-status","propose-idea","move-proposal"].includes(op))
     return { op: "map", key: mapCommand(raw).key };
   requireInput(line(key, 96) && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(key));
   if (op === "review-plan" || op === "dispute" || op === "merge-request" || op === "deployment-request") {
@@ -87,6 +87,10 @@ function parse(raw: string, idea: string): Operation {
   return { op, key, job: { idea, label, brief, kind, model, tier, tierReason, followUp }, mode };
 }
 
+// Main can only suggest an Idea or move a waiting one. Every other request belongs to an Idea chat.
+const allowedFor = (r: Operation, raw: string, b: IdeaBinding) =>
+  r.op === "map" ? mapAllowed(raw, b) : !boundToRoot(b);
+
 const scopedKey = (idea: string, key: string) =>
   "idea-" + createHash("sha256").update(JSON.stringify([idea, key])).digest("hex");
 
@@ -99,6 +103,7 @@ function current(host: RequestHost, b: IdeaBinding) {
 async function execute(host: RequestHost, intent: VerifiedIntent) {
   const { binding: b, raw } = intent;
   const r = parse(raw, b.idea);
+  requireInput(allowedFor(r, raw, b));
   const key = scopedKey(b.idea, r.key);
   const scope = ideaScope(b.idea);
   const owner = { workstream: b.workstream, agent: b.agent, generation: b.generation, scope };
@@ -192,6 +197,7 @@ export class IdeaRequests {
       const b = this.host.lookup(thread);
       requireInput(b);
       const command = parse(raw, b.idea);
+      requireInput(allowedFor(command, raw, b));
       if (claudeHost(thread) || agyId(thread)) {
         requireInput(["dispatch", "status", "cancel", "review-plan", "map"].includes(command.op));
       }
@@ -236,6 +242,8 @@ export class IdeaRequests {
       const request = JSON.parse(intent.raw);
       output = host.codex === "resume" && request.op === "dispatch" && request.followUp
         ? { error: "Follow-up not confirmed. Check the original job status. Can you confirm the same task label and latest completed attempt before retrying?" }
+        : boundToRoot(b)
+        ? { error: "Request not confirmed. Check the map before repeating the identical request with the same key. Never use a new key for it." }
         : { error: "Request not confirmed. Check status by the original key before retrying." };
     }
     try {

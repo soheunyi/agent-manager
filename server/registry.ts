@@ -17,6 +17,7 @@ import {
 import { IdeaLinkStore, deleteIdeaLinksForIdea, deleteWorkstreamIdeaLinks, migrateIdeaLinkTables } from "./ideaLinks.ts";
 import { PeerMailboxStore, deleteWorkstreamPeerMailbox, migratePeerMailboxTables } from "./peerMailbox.ts";
 import { NotificationStore, migrateNotificationTables } from "./notificationStore.ts";
+import { AtlasStore, deleteIdeaAtlasLinks, deleteWorkstreamAtlas } from "./atlasStore.ts";
 import { IdeaCanvasStore, deleteWorkstreamCanvas, migrateIdeaCanvasTable } from "./ideaCanvasStore.ts";
 import { TodoStore, deleteIdeaTodos, deleteWorkstreamTodos, migrateTodoTables } from "./todoStore.ts";
 import {
@@ -212,6 +213,7 @@ export class Registry {
   readonly peerMailbox: PeerMailboxStore;
   readonly todos: TodoStore;
   readonly ideaCanvas: IdeaCanvasStore;
+  readonly atlas: AtlasStore;
   readonly transcripts: TranscriptStore;
   readonly phoneCredentials: PhoneCredentialStore;
   readonly experimentLogs: ExperimentLogStore;
@@ -364,6 +366,7 @@ export class Registry {
     this.todos = new TodoStore(this.db);
     migrateIdeaCanvasTable(this.db);
     this.ideaCanvas = new IdeaCanvasStore(this.db);
+    this.atlas = new AtlasStore(this.db);
     // TranscriptStore stores durable human_read_cursors in registry.db and disposable search cache
     // in a separate mode-0600 transcripts.db next to registry.db.
     this.transcripts = new TranscriptStore(this.db, {
@@ -1513,6 +1516,7 @@ export class Registry {
       deleteWorkstreamPeerMailbox(this.db, id);
       deleteWorkstreamTodos(this.db, id);
       deleteWorkstreamCanvas(this.db, id);
+      deleteWorkstreamAtlas(this.db, id);
       deleteWorkstreamExperimentLogs(this.db, id);
       this.db.prepare("delete from workstream_threads where workstream_id = ?").run(id);
       this.db.prepare("delete from workstreams where id = ?").run(id);
@@ -1632,6 +1636,14 @@ export class Registry {
     return row;
   }
 
+  /** Moves a new idea that still waits for the user to the top level of its workstream. Only its place changes. */
+  moveProposalToRoot(id: string, now = Date.now()): void {
+    const moved = this.db
+      .prepare("update ideas set parent_id = null, updated_at = ? where id = ? and pending = 'new' and parent_id is not null")
+      .run(now, id);
+    if (!moved.changes) throw new RegistryError(409, "this idea is not a waiting sub-idea");
+  }
+
   /** The user's direct change: name, description or status. Clears a pending change it overrides. */
   updateIdea(id: string, patch: { name?: unknown; description?: unknown; status?: unknown }, now = Date.now()): IdeaRow {
     const row = this.getIdea(id);
@@ -1724,6 +1736,7 @@ export class Registry {
       this.db.prepare("delete from agent_ideas where idea_id = ?").run(id);
       deleteIdeaLinksForIdea(this.db, id);
       deleteIdeaTodos(this.db, id);
+      deleteIdeaAtlasLinks(this.db, id);
       detachIdeaExperimentLogs(this.db, id);
       this.db.prepare("delete from ideas where id = ?").run(id);
       this.db.exec("commit");

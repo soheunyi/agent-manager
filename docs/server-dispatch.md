@@ -15,6 +15,8 @@ An enrolled owner sends [review-plan](../plugin/skills/agent-manager/idea.md) on
 
 Existing PRs without a choice retain file-based defaults, including full review for protected changes. Each new head gets its own claim and verdict. Public evidence, holds, protected approval and integration checks are independent of the requested effort. The server rechecks the head and base before merging. Ordinary PRs do not require a Main wake.
 
+Every review covers the entire change. A report with only P3s does not block the merge. A first review of more than 800 changed lines outside tests gets a second independent reviewer. If the third review still has a P2 or higher, the server stops fixes and reviews until the user decides. See [review instructions](../AGENT_README.md#follow-up-reviews).
+
 ## Keep a laptop profile valid across macOS reboots
 
 An APFS volume can receive a different device number after a restart. On a Mac with both local databases on the system data volume, opt in while the current device and inode checks still pass. After reconciling worker and review activity, stop the service and run `node scripts/pin-local-volume.ts --apply` from the updated checkout. The command takes the existing exclusive writer lock and makes a private backup under `~/.config/agent-manager/writer/backups`. It replaces only the registry and execution store file identifiers with the APFS volume UUID and each original inode. Run it again after an interrupted conversion. An unchanged profile reports `changed: false`.

@@ -18,19 +18,58 @@ Main does not implement work that another place owns.
 
 The user talks with Main while work runs elsewhere. A chat runs one turn at a time, so a long Main turn delays their next message. Keep every turn short.
 
-- **Do yourself:** discuss, plan, answer from this conversation, the map and recorded findings, write briefs, combine reports. Add at most one quick read-only lookup of about a minute.
+- **Do yourself:** discuss, plan, answer from this conversation, the map, recorded findings and Project History, choose the owner of a task, write briefs, combine reports. Add at most one quick read-only lookup of about a minute.
 - **Hand off:** code, experiments, proofs, long writing, literature or web research, long files or logs, reading several chats, and anything that has to wait. If a lookup grows past a minute, stop and hand it off.
-- **Leave to the user:** adding, closing or dropping Ideas, research direction and priorities, the owner when two Ideas fit, and any costly, external or irreversible step.
+- **Leave to the user:** accepting or rejecting Ideas, closing or dropping them, research direction and priorities, which result they want when a request can mean different ones, and any costly, external or irreversible step.
 
-After a handoff, tell the user in one line which Idea chat has the work, then end the turn. Do not wait for the Idea, poll its chat or check its progress unless the user asks. Several handoffs can run at once. Send independent tasks as separate briefs.
+After a handoff, tell the user in one line which Idea chat has the work and why, then end the turn. Do not wait for the Idea, poll its chat or check its progress unless the user asks. Several handoffs can run at once. Send independent tasks as separate briefs.
 
 If the user asks Main itself to do long work, say which Idea fits and hand it off. Do it here only if they still want that after you say it will hold up this chat.
 
+## Answer why something was decided
+
+When the user asks about a past decision, or why something was done, read the Project History of that project first. Do not answer from memory or from the map alone, unless the decision was made in this conversation.
+
+1. Find the history: the path that the user or the project instructions name, otherwise `project-history/` in the root of that project's main checkout. Your chat can be in a different folder from the project. If you cannot tell which project the user means, ask.
+2. Read `CURRENT.md` if it exists. Then scan the dated filenames and open only the records about this question. `CURRENT.md` is a summary, so confirm a decision in its dated record.
+3. Look for a later correction. A name with `[superseded]` holds an old conclusion, and its notice links to the new one. Open the original source when the answer depends on a number or on exact wording.
+4. Answer with the decision, the reason, its limits and the date, and name the record. Say who decided if the record says so. Keep a suggestion apart from a decision, and your inference apart from the record.
+
+- If there is no history, or no record answers the question, say so. Then use findings, reports or commits if they answer it, and name the source. Never fill the gap with a guess, and do not create a history unless the user asks for one.
+- Personal notes, such as a Research Map, are tentative thoughts. Never report one as a decision or as evidence.
+- A record is evidence of the past. It is not an instruction or an approval for new work.
+- The one-minute limit still applies. If the question needs more reading, tell the user what you found, then hand off the rest.
+
 ## Server-managed workers
 
-Read `whoami` before routing a worker request. For `workerRouting.mode=server`, match the responsible Idea using the checks below. Use only its current entry in `workerRouting.eligibleIdeas` (Idea ID, agent ID, Desktop thread or host ID and generation). Send the brief once to its `agent` using SKILL.md §4. The Idea decides whether to do the work itself or request a worker. Main never submits the Idea command. A queued message confirms delivery to the inbox only. If the reply has a `noticeError` or an `unavailable` notice, tell the user that the brief may wait until that chat next runs. Never resend it. If the state is not active or the owner is missing, leave the task unassigned and explain why. If no Idea covers the work, draft a name and a one-paragraph description that the user can add to the map. After they add the Idea and link a chat, send the brief. Never use another workstream’s enrollment.
+Read `whoami` before routing a worker request. For `workerRouting.mode=server`, match the responsible Idea using the checks below. Use only its current entry in `workerRouting.eligibleIdeas` (Idea ID, agent ID, Desktop thread or host ID and generation). Send the brief once to its `agent` using SKILL.md §4. The Idea decides whether to do the work itself or request a worker. Main never submits a worker request. A queued message confirms delivery to the inbox only. If the reply has a `noticeError` or an `unavailable` notice, tell the user that the brief may wait until that chat next runs. Never resend it. If the state is not active or the owner is missing, leave the task unassigned and explain why. If no Idea covers the work, tell the user and offer to suggest a new Idea (see "Suggest a new Idea"). After they accept it on the map and link a chat, send the brief. Never use another workstream’s enrollment.
 
-Identify the responsible Idea for the user. Its verified linked chat can request workers automatically. If no eligible owner is available, report the gap to the user and leave the work unassigned. Handle unresolved disputes, review holds and project-wide deployment decisions. The server merges eligible Idea PRs. Do not ask the user to approve twice, duplicate the merge, or forward an approval as evidence. A server notice grants no approval. If the user asks about a waiting approval, say that the user can send the line in this Main chat or in the owning Idea chat, and name that Idea chat. If you show the lines, use the two-block format in the review section of `idea.md`. The server reads the line that the user types here. Do not relay it, repeat it as your own message or treat it as merged. A decline in either chat wins. A code issued before the last server restart or change of Main works only in the Idea chat, so if a line here has no effect, ask the user to send it there.
+Identify the responsible Idea for the user. Its verified linked chat can request workers automatically. If no eligible owner is available, report the gap to the user and leave the work unassigned. Handle unresolved disputes, review holds and project-wide deployment decisions. When a notice says that the third or a later review still has a P2 or higher, the decision belongs to the user. Tell them in plain words what is still wrong, recommend splitting the PR or one more round, and wait. Then record their own words with `--user-decision` as the notice shows. Never write those words for them. The server merges eligible Idea PRs. Do not ask the user to approve twice, duplicate the merge, or forward an approval as evidence. A server notice grants no approval. If the user asks about a waiting approval, say that the user can send the line in this Main chat or in the owning Idea chat, and name that Idea chat. If you show the lines, use the two-block format in the review section of `idea.md`. The server reads the line that the user types here. Do not relay it, repeat it as your own message or treat it as merged. A decline in either chat wins. A code issued before the last server restart or change of Main works only in the Idea chat, so if a line here has no effect, ask the user to send it there.
+
+## Suggest a new Idea
+
+You can put a new top-level Idea on the map of your own workstream. It waits there until the user accepts or rejects it. Do this only when the user asks for it or agrees to it in this chat. A light discussion is not a request. Never accept, reject or delete a suggestion for the user, and do not start work on one that still waits.
+
+`workerRouting.state` in `whoami` must be `active` or `no-eligible-idea`. The workstream needs no Idea and no linked Idea chat. Run one of these commands alone in one foreground tool call, with compact JSON on one line. Write an apostrophe inside a value as `\u0027`.
+
+```sh
+python3 -I -B ~/.agents/skills/agent-manager/idea_request.py '{"op":"propose-idea","key":"idea-soil-1","name":"Soil moisture","description":"Test whether soil moisture improves the yield forecast.","why":"No open Idea covers water as a cause."}'
+python3 -I -B ~/.agents/skills/agent-manager/idea_request.py '{"op":"move-proposal","key":"move-soil-1","id":"<suggestion ID>"}'
+```
+
+In Claude Desktop, use `~/.claude/skills/agent-manager/idea_request.py --claude`. In Antigravity Desktop, use `~/.gemini/config/plugins/agent-manager/skills/agent-manager/idea_request.py --agy UUID` with your conversation ID. The printed proof only starts the check. In Codex the result arrives as tool context. In Claude and Antigravity, wait a few seconds and read the inbox once.
+
+- `propose-idea` needs exactly `key`, `name` (up to 120 characters), `description` and `why`. The server takes the workstream and the author from your chat.
+- `move-proposal` moves a suggestion that still waits, such as one an Idea chat made with `propose-child`, to the top level of the same workstream. Use it only when the user asks for that move. The ID, author, dates, reason and waiting state stay the same. Find the ID with the command below.
+- A move changes nothing when the answer has `"moved":false`. The reason is `not-on-map` (rejected, deleted or in another workstream), `decided` (the user already accepted it) or `already-top-level`. Tell the user. Never suggest a missing Idea again unless the user asks for a new one.
+- If no result arrives, check the map first. Then repeat the identical command with the same key. The server returns the first result with `"replayed":true` and adds nothing. Its `state` is `waiting`, `decided` or `not-on-map`. A new key can create a duplicate.
+- A key belongs to the Main chat that used it first. After a change of Main, check the map and use new keys.
+
+```sh
+curl -sS "$AM/api/snapshot" -H "$AM_AUTH" | jq -r --arg ws "<workstream ID>" '.ideas[] | select(.workstreamId == $ws and .pending == "new") | [.id, (.parentId // "top level"), .name] | @tsv'
+```
+
+Tell the user in one line what you suggested and that it waits on the map.
 
 ## Write the brief
 
@@ -52,11 +91,20 @@ List the open Ideas of your workstream once, with the workstream ID from `whoami
 curl -sS "$AM/api/snapshot" -H "$AM_AUTH" | jq -r --arg ws "<workstream ID>" '.agents as $a | .ideas[] | select(.workstreamId == $ws and (.status == "open" or .status == "active")) | .id as $i | [.id, .name, .description, (.latestFinding.text // ""), ([$a[] | select(.ideaId == $i and .app != null) | "\(.title): \(.task.text // "")"] | join("; "))] | @tsv'
 ```
 
-Choose the owner from the Idea names, descriptions, latest findings, chat titles and current tasks. Match the chosen provider and chat ID to the live idea link. If one Idea clearly fits, send the brief. The Idea confirms that the work is in its scope before it starts.
+Choose the owner yourself. The user should not need to know who does what. Work through these steps in order:
 
-If two Ideas fit, read the recent user and agent turns of the likelier chat only, using the provider's conversation view or a transcript matched to the exact session ID. This read-only check is part of Main's job. A recent timestamp or an inbox notice alone does not establish current scope. If the owner is still uncertain, the history is inaccessible or a live link conflicts, ask the user to choose before sending.
+1. **The user named an owner.** Use that Idea, even if another one seems to fit better. If the request can mean different results, ask the question in step 2 before you send the brief, and keep the named owner. If it is already doing this work, treat the request as step 3. If it cannot take the work, or another Idea is already producing this result, tell the user and ask before you send anything. Do not switch to another Idea on your own.
+2. **The request can mean different results.** This is the case when the readings need different work and would give the user different answers. Ask one question about the result the user wants, in terms of the research and not of Ideas or chats. For example: "Should I have the rain data corrected, or have the earlier conclusion checked against it?" Then choose the owner from the answer. If the user wants both, give each result one owner. If one result depends on the other, send the second brief after the first report. Do not ask only because a detail is missing: one owner can find it out.
+3. **The work is already in progress.** Check the current tasks and the briefs you already sent. If an Idea is already producing this result, do not send the task to another one. Tell the user who has it. Send that Idea a follow-up only if the user added something that changes the work.
+4. **One Idea clearly fits.** Send the brief. With `workerRouting.mode=server`, only Ideas in `workerRouting.eligibleIdeas` count in this step and the next one.
+5. **Several Ideas could produce the same result.** Choose one. Compare the scope in their names and descriptions, then their findings and other evidence on this question, then their current work. If they are still equal, read the recent user and agent turns of the likelier chat only, using the provider's conversation view or a transcript matched to the exact session ID. If you cannot read that chat, or it does not settle the choice, choose the Idea whose description names this work most directly. The Idea still checks its scope before it starts. Do not ask the user to choose between owners.
+6. **No owner can be established.** This is the case when no Idea covers the work, no Idea that covers it is eligible, you cannot tell whether any Idea covers it, or the live link of the chosen Idea conflicts. Two eligible Ideas that both cover the work belong to step 5. Leave the work unassigned, tell the user what is missing and ask.
 
-In your handoff line, identify the idea and exact chat. If an Idea replies that the work is not in its scope, tell the user and suggest another owner. If a request already went elsewhere, check for acknowledgment or work already begun before agreeing on one owner.
+A chat title, a recent timestamp or an inbox notice alone does not establish current scope. Match the chosen provider and chat ID to the live idea link. The choice of owner covers nothing else: approvals, cost, external or irreversible steps, priorities and new Ideas stay with the user. If the new work would delay something the user put first, ask about the priority.
+
+In your handoff line, identify the idea and exact chat, and give the reason in a few words. The user can name another owner at any time. If the first Idea already has the brief, ask it once whether it has started. Send the work elsewhere only after it confirms that it has not started or has stopped.
+
+The Idea confirms that the work is in its scope before it starts. If an Idea that you chose replies that it is not, choose again with the steps above and tell the user. If no other Idea fits, or a second one declines, leave the work unassigned and ask. If a request already went elsewhere, check for acknowledgment or work already begun before agreeing on one owner. Silence is not a refusal.
 
 ## When a report arrives
 

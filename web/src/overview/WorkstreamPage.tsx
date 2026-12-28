@@ -1,18 +1,26 @@
 // One workstream that lives on this computer: the map to move around in, and the conversation of the place you are in.
 
-import { useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { listEligibleRouterDestinations } from "../../../shared/router.ts";
 import type { AgentView, IdeaView, Snapshot, WorkstreamView } from "../../../shared/types.ts";
 import { continueHeldPeerRow, createIdea, deleteWorkstream, getMainHandoff, openAgent, patchIdea, patchWorkstream, removeWorkstreamThread, resolveIdea } from "../api.ts";
 import { EdgeActivity } from "../EdgeActivity.tsx";
+import { Icon } from "../icons.tsx";
 import { ExperimentLogs } from "../ExperimentLogs.tsx";
 import { chatOf, confirmReject, IdeaInspector, IdeaMap, type IdeaMapProps, type OverviewCard } from "../IdeaMap.tsx";
+import { withNote } from "../research/notes.ts";
+import { ProjectSheet } from "../research/ProjectSheet.tsx";
+import { Reader, refFor } from "../research/Reader.tsx";
+import { MapSwitch, ResearchMap } from "../research/ResearchMap.tsx";
+import { useResearch, type Ref } from "../research/store.ts";
+import { eligibleThreadCandidates } from "../threadCandidates.ts";
 import { Timeline } from "../Timeline.tsx";
 import type { LogKind } from "./activityLog.ts";
 import { Activity, ActivityFilter, activityPlace, ROWS_SHOWN } from "./Activity.tsx";
 import { ChatPane } from "./ChatPane.tsx";
 import { ConnectChat } from "./ConnectChat.tsx";
 import { GlyphMark, IconButton, MenuButton, ToolButton, ToolGroup, type MenuItem } from "./controls.tsx";
+import { RESEARCH_SPLIT_MIN } from "./columns.ts";
 import { Divider } from "./Divider.tsx";
 import { Findings, useFindings } from "./Findings.tsx";
 import { FrameView, Sheet, SideToggle, type Frame } from "./Frame.tsx";
@@ -21,6 +29,7 @@ import { Jump } from "./Jump.tsx";
 import { MessageBox } from "./MessageBox.tsx";
 import { activeRows, agentGlyph, chatState, ideaGlyph, ideaLine, ideaRows, kindName, latestFindings, needsOf, newFindingsLine, strayNeeds, type ActiveRow, type Need, type World } from "./model.ts";
 import { Proposal } from "./Proposal.tsx";
+import { FileReader } from "./Prose.tsx";
 import { ScrollPane, startAtTop } from "./ScrollPane.tsx";
 import { Sidebar } from "./Sidebar.tsx";
 import { StreamTabs, type StreamTabsProps } from "./StreamTabs.tsx";
@@ -57,7 +66,7 @@ interface Place {
 /** The tab last chosen in each Idea, so that a look elsewhere comes back to it. */
 const lastTab = new Map<string, Tab>();
 const tabPlace = (ideaId: string, tab: Tab): string => `idea:${ideaId}:${tab}`;
-type SheetName = "logs" | "timeline" | "details";
+type SheetName = "logs" | "timeline" | "details" | "project";
 
 interface ChatUndo {
   ideaId: string;
@@ -65,7 +74,16 @@ interface ChatUndo {
   run: () => Promise<unknown>;
 }
 
+/** The last choice made here that can be taken back. */
+interface Done {
+  text: string;
+  /** Said once it is taken back. */
+  back: string;
+  run: () => Promise<unknown>;
+}
+
 const RUNNING_SHOWN = 2;
+const noReader = () => null;
 /** Stands for the Idea that is being named on the map. */
 const NEW_IDEA = "new-idea";
 
@@ -79,7 +97,11 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
   onDraft: (place: string, text: string) => void;
   renderOpen: (agent: AgentView) => ReactNode;
 }) {
-  const { frame, world, flash } = page;
+  const { world, flash } = page;
+  const { store, research } = useResearch(ws.id);
+  /** Until the server has answered, what was here last time tells which map comes. */
+  const connected = research.state === "ready" || research.state === "unavailable" || (research.state === "loading" && store.kept.known);
+  const frame = connected ? { ...page.frame, split: page.frame.width >= RESEARCH_SPLIT_MIN } : page.frame;
   const { now, agents, places } = world;
   const look = useLook(ws.id);
   const { view, setView, column, tight, setWidth } = useColumns(frame);
@@ -91,6 +113,11 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
   const [naming, setNaming] = useState<string | null>(null);
   /** The last change to an Idea's chat, shown on the Idea where the chat ended up. */
   const [undo, setUndo] = useState<ChatUndo | null>(null);
+  const [done, setDone] = useState<Done | null>(null);
+  /** The map opened over the conversation from a link in it, so the way back leads there. */
+  const [came, setCame] = useState(false);
+  /** The message box should take the focus. */
+  const [focus, setFocus] = useState(false);
   const [exchange, setExchange] = useState<{ edge: string | null } | null>(null);
 
   const ideas = useMemo(() => world.ideas.filter((i) => i.workstreamId === ws.id), [world.ideas, ws.id]);
@@ -123,6 +150,8 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
     return own?.name ?? agent?.title ?? "An agent that left";
   };
 
+  /** The place a message is written to, and its draft. */
+  const here = idea?.id ?? ws.id;
   const go = (id: string | null, tab?: Tab) => {
     const next = id === ws.id ? null : id;
     if (next !== null && tab) startAtTop(tabPlace(next, tab));
@@ -164,7 +193,17 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
     selectIdea: (id) => go(id, "details"),
     resolve: async ({ idea }, accept) => {
       if (!accept && !confirmReject(idea)) return false;
-      return attempt(resolveIdea(idea.id, accept, idea.pending ?? undefined), `${accept ? "Accepted" : "Rejected"}: ${idea.name}`);
+      const { pending, status, name } = idea;
+      // An accepted new Idea and a rejected one have no earlier state to go back to.
+      if (!accept || pending === null || pending === "new") return attempt(resolveIdea(idea.id, accept, pending ?? undefined), `${accept ? "Accepted" : "Rejected"}: ${name}`);
+      try {
+        await resolveIdea(idea.id, true, pending);
+      } catch (err) {
+        flash(errorText(err), true);
+        return false;
+      }
+      setDone({ text: `${pending === "done" ? "Marked as done" : "Dropped"}: ${name}`, back: `Open again: ${name}`, run: () => patchIdea(idea.id, { status }) });
+      return true;
     },
     proceed: ({ held }) => attempt(continueHeldPeerRow(held), "They can carry on"),
     review: ({ held }) => setExchange({ edge: held.edgeKey }),
@@ -218,8 +257,58 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
     triage: world.triage,
   };
 
-  const map = view !== "list" && (
-    <section className={`ov-map-pane is-${view}`} style={view === "split" ? { width: column?.width } : undefined} aria-label="Idea map">
+  /** The research project keeps both maps in place while something else has the page, so neither loses its view. */
+  const covered = view === "list";
+  const reading = research.reading.length > 0;
+  const onResearch = connected && research.mode === "research";
+  const away = covered || !onResearch || reading;
+  const openMap = () => setView(frame.split ? "split" : "map");
+  const toTalk = () => {
+    setCame(false);
+    setView(frame.split ? "split" : "list");
+  };
+  useEffect(() => {
+    if (covered) setCame(false);
+  }, [covered]);
+  const read = (ref: Ref) => {
+    if (covered) {
+      setCame(true);
+      openMap();
+    }
+    store.read(ref);
+  };
+  const readLatest = useRef(read);
+  readLatest.current = read;
+  const agentsNow = useRef(agents);
+  agentsNow.current = agents;
+  /** A file that a chat names opens beside the conversation when it belongs to the project. */
+  const readFile = useCallback((path: string, by: string | null) => {
+    const root = research.root;
+    // A path without a folder starts where the chat works, and that must be this project.
+    if (!root || (!/^[/~]/.test(path) && !agentsNow.current.find((a) => a.id === by)?.projects.includes(root))) return null;
+    const ref = refFor(store.get(), "", path);
+    return ref && (() => readLatest.current(ref));
+  }, [store, research.state, research.root, research.records]);
+  const mapLead = frame.narrow && (came
+    ? <ToolGroup><IconButton icon="back" label="Back to the conversation" onClick={toTalk} /></ToolGroup>
+    : <SideToggle frame={frame} />);
+
+  const map = (connected || !covered) && (
+    <section className={`ov-map-pane is-${view} ${connected && covered ? "is-away" : ""}`} inert={connected && covered} style={view === "split" ? { width: column?.width } : undefined} aria-label={connected ? "Map" : "Idea map"}>
+      {connected && (
+        <div className="rs-layer" inert={!onResearch || reading}>
+          <ResearchMap key={research.root ?? ""} store={store} research={research} places={[{ id: ws.id, name: "Main" }, ...ideas.filter((i) => i.pending !== "new").map((i) => ({ id: i.id, name: i.name, dropped: i.status === "dropped" }))]}
+            lead={mapLead} expanded={view === "map"} onExpanded={(full) => setView(full ? "map" : "split")} hidden={away} flash={flash}
+            onProject={() => setSheet("project")}
+            onCarry={(note) => {
+              onDraft(here, withNote(drafts[here] ?? "", note));
+              if (activity) go(here);
+              if (view === "map" && !frame.split) toTalk();
+              setFocus(true);
+            }} />
+        </div>
+      )}
+      <div className="rs-layer" inert={connected && (onResearch || reading)}>
       <IdeaMap
         {...mapProps}
         ideas={drawn}
@@ -231,21 +320,32 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
           cards,
           inspectorHost: null,
           expanded: view === "map",
-          onExpandedChange: (full) => setView(full ? "map" : "split"),
+          // Escape reaches this map even while something else covers it.
+          onExpandedChange: (full) => (onResearch || (connected && (reading || covered)) ? undefined : setView(full ? "map" : "split")),
           onAdd: () => setNaming(under),
           naming: naming === null ? null : {
             id: NEW_IDEA,
             onSave: (name, done) => addIdea(naming, name, done === "enter").catch((err: unknown) => flash(errorText(err), true)),
             onCancel: () => setNaming(null),
           },
-          lead: frame.narrow && <SideToggle frame={frame} />,
+          lead: mapLead,
           column: {
             // The tabs name the workstream, except on a phone.
-            title: frame.narrow && <div className="ov-map-title"><h1 title={ws.name}>{ws.name}</h1></div>,
+            title: connected ? <div className="ov-map-title"><MapSwitch mode={research.mode} onMode={(mode) => store.setMode(mode)} /></div>
+              : frame.narrow && <div className="ov-map-title"><h1 title={ws.name}>{ws.name}</h1></div>,
             tools: view === "split" && <IconButton icon="sessions" label="Show the map as a list" onClick={() => setView("list")} />,
           },
         }}
       />
+      </div>
+      {connected && reading && (
+        <Reader ws={ws.id} store={store} research={research} now={now} placeName={(id) => (id === ws.id ? "Main" : ideas.find((i) => i.id === id)?.name ?? null)}
+          leaveLabel={came && !frame.split ? (idea ? "Conversation" : "Main") : "Map"}
+          onLeave={() => {
+            store.set({ reading: [] });
+            if (came && !frame.split) toTalk();
+          }} />
+      )}
     </section>
   );
   const list = (
@@ -257,7 +357,7 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
       selectedIdeaId={idea?.id ?? null}
       pages={[
         { label: "Main", mark: main && agentGlyph(main, world), current: idea === null && !activity && (view !== "map" || frame.split), onSelect: () => go(null) },
-        ...(frame.narrow ? [{ label: "Idea map", current: view === "map", onSelect: () => {
+        ...(frame.narrow ? [{ label: connected ? "Map" : "Idea map", current: view === "map", onSelect: () => {
           setView("map");
           frame.closeDrawer();
         } }] : []),
@@ -272,7 +372,6 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
 
   /** A proposed Idea has no chat yet, so its reasons stand where the conversation will be. */
   const proposed = idea?.pending === "new" && !chat && !place?.tab;
-  const here = idea?.id ?? ws.id;
   const conversation = chat && (
     <ChatPane
       key={chat.key}
@@ -296,6 +395,16 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
   const foot = (
     <div className="ov-foot">
       <NeedDock key={here} needs={idea ? needs.filter(ofIdea) : needs} notices={idea ? [] : page.notices} act={act} inIdea={idea !== null} room={frame.narrow ? 1 : 3} />
+      {done && (
+        <div className="ov-undo" role="status">
+          <span>{done.text}</span>
+          <button type="button" className="ov-link" onClick={() => {
+            setDone(null);
+            void attempt(done.run(), done.back);
+          }}>Undo</button>
+          <IconButton icon="close" label="Hide this" onClick={() => setDone(null)} />
+        </div>
+      )}
       <Running rows={idea ? running.filter((r) => r.idea?.id === idea.id) : running} onIdea={idea ? null : go} onAll={showActivity} />
       <MessageBox
         targets={targets}
@@ -305,6 +414,8 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
         draft={drafts[here] ?? ""}
         onDraft={(text) => onDraft(here, text)}
         onSent={log.reload}
+        focus={focus}
+        onFocused={() => setFocus(false)}
       />
     </div>
   );
@@ -314,7 +425,29 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
     <button type="button" className="ov-link" aria-label={openLabel!} onClick={() => open(chat.id)}>{frame.narrow && !idea ? "Open" : openLabel}</button>
   );
   const showMap = view === "list" && (
-    <ToolGroup><ToolButton onClick={() => setView(frame.split ? "split" : "map")}>Show map</ToolButton></ToolGroup>
+    <ToolGroup><ToolButton onClick={openMap}>Show map</ToolButton></ToolGroup>
+  );
+  /** Another chat takes over as Main. The project, its maps and its records are not part of any chat. */
+  const takeOver = async (next: AgentView) => {
+    const before = main;
+    try {
+      await patchWorkstream(ws.id, { mainAgentId: next.id });
+    } catch (err) {
+      return flash(errorText(err), true);
+    }
+    setDone(before && { text: `Main is now “${next.title}”.${connected ? " The maps, records and sources stayed." : ""}`, back: `Main is “${before.title}” again`, run: () => patchWorkstream(ws.id, { mainAgentId: before.id }) });
+  };
+  const runsOn = (a: AgentView) => [kindName(a), a.app?.model].filter(Boolean).join(", ");
+  const mainMenu = connected && main && (
+    <MenuButton icon="swap" label="Who answers as Main" text={frame.narrow || tight ? kindName(main) : chatState(main, world)} mark={<GlyphMark glyph={agentGlyph(main, world)} />} groups={[
+      [
+        { key: main.id, label: main.title || "Untitled chat", note: runsOn(main), lead: <Icon name="check" />, onSelect: () => {} },
+        ...eligibleThreadCandidates(null, ws.mainId, ws, agents, world.workstreams)
+          .filter((a) => ws.threadIds.includes(a.id) && !a.ideaId)
+          .map((a) => ({ key: a.id, label: a.title || "Untitled chat", note: runsOn(a), lead: null, onSelect: () => void takeOver(a) })),
+      ],
+      [{ label: "Another chat…", onSelect: () => setSheet("details") }, { label: "Copy Main handoff", onSelect: () => void copyHandoff() }],
+    ]} />
   );
   const menu = (
     <MenuButton icon="more" label="More" groups={[
@@ -329,11 +462,20 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
         { label: "Messages between Ideas", onSelect: () => setExchange({ edge: null }) },
         { label: "Copy Main handoff", onSelect: () => void copyHandoff() },
       ],
+      research.state === "absent" || research.state === "loading" ? [] : [{ label: connected ? "Research project…" : "Connect a research project…", onSelect: () => setSheet("project") }],
       [{ label: "Previous layout", onSelect: page.onPrevious }],
     ]} />
   );
-  const talk = (view !== "map" || frame.split) && (
-    <main className={`ov-talk ${view === "map" && column ? "is-sized" : ""} ${tight ? "is-tight" : ""}`} style={view === "map" ? { width: column?.width } : undefined}>
+  const talkAway = view === "map" && !frame.split;
+  // Behind the map it keeps its width, so its lines and the reading place stay the same.
+  const talkBox = useRef<HTMLElement | null>(null);
+  const talkWidth = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    if (!talkAway) talkWidth.current = talkBox.current?.offsetWidth;
+  });
+  const talk = (!talkAway || connected) && (
+    <main ref={talkBox} inert={talkAway} className={`ov-talk ${talkAway ? "is-away" : ""} ${view === "map" && column ? "is-sized" : ""} ${tight ? "is-tight" : ""}`}
+      style={talkAway ? { width: frame.narrow ? undefined : talkWidth.current } : view === "map" ? { width: column?.width } : undefined}>
       {page.banner}
       <header className="ov-bar">
         {frame.narrow && <SideToggle frame={frame} />}
@@ -349,8 +491,12 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
         ) : (
           <div className="ov-bar-title is-line">
             <h1>Main</h1>
-            {main && <GlyphMark glyph={agentGlyph(main, world)} />}
-            <span>{main ? chatState(main, world) : "No chat yet"}</span>
+            {mainMenu || (
+              <>
+                {main && <GlyphMark glyph={agentGlyph(main, world)} />}
+                <span>{main ? chatState(main, world) : "No chat yet"}</span>
+              </>
+            )}
             {openLink}
           </div>
         )}
@@ -361,6 +507,7 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
           {menu}
         </ToolGroup>}
       </header>
+      <FileReader.Provider value={connected ? readFile : noReader}>
       {activity ? (
         <Activity ws={ws} ideas={ideas} rootFinding={snapshot.rootFindings?.[ws.id] ?? null} needs={needs} rows={rows} filter={filter} limit={limit} onLimit={setLimit} lookedAt={look.since}
           lost={(snapshot.followedUnavailable ?? []).filter((a) => ws.threadIds.includes(a.id))} targets={targets}
@@ -382,6 +529,7 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
           </div>
         </div>
       )}
+      </FileReader.Provider>
       {!activity && foot}
     </main>
   );
@@ -391,9 +539,9 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
       frame={frame}
       rail={page.rail}
       tabs={<StreamTabs key={ws.id} {...page.tabs} menu={streamMenu} onRename={rename} />}
-      side={frame.narrow ? list : map || list}
+      side={frame.narrow || covered ? list : null}
     >
-      {frame.narrow && map}
+      {map}
       {column && (
         <Divider key={view} view={view} column={column} onWidth={setWidth} />
       )}
@@ -401,6 +549,14 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
       {sheet === "details" && (
         <Sheet title="Main and findings of this workstream" onClose={() => setSheet(null)}>
           <div className="ov-inspector"><IdeaInspector {...mapProps} nodeId={ws.id} /></div>
+        </Sheet>
+      )}
+      {sheet === "project" && (
+        <Sheet title="Research project" onClose={() => setSheet(null)}>
+          <ProjectSheet ws={ws.id} store={store} research={research} onDone={(text) => {
+            setSheet(null);
+            flash(text);
+          }} />
         </Sheet>
       )}
       {sheet === "logs" && <Sheet title="Experiment logs" onClose={() => setSheet(null)}><ExperimentLogs ws={ws} ideas={ideas} flash={flash} /></Sheet>}

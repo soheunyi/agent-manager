@@ -10,7 +10,7 @@ import { kindName } from "./model.ts";
 export const targetName = (t: EligibleDestination): string =>
   t.placeKind === "main" ? "Main" : t.ideaName ?? t.agent.title;
 
-export function MessageBox({ targets, selectedIdeaId, chatId = null, only = null, about = null, draft, onDraft, onSent }: {
+export function MessageBox({ targets, selectedIdeaId, chatId = null, only = null, about = null, draft, onDraft, onSent, focus = false, onFocused }: {
   targets: EligibleDestination[];
   /** An Idea, or null when Main or nothing is selected. */
   selectedIdeaId: string | null;
@@ -23,6 +23,9 @@ export function MessageBox({ targets, selectedIdeaId, chatId = null, only = null
   draft: string;
   onDraft: (text: string) => void;
   onSent: () => void;
+  /** The field should take the focus, once, with the cursor at the end. */
+  focus?: boolean;
+  onFocused?: () => void;
 }) {
   const [picked, setPicked] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
@@ -42,6 +45,13 @@ export function MessageBox({ targets, selectedIdeaId, chatId = null, only = null
     el.style.height = "auto";
     el.style.height = `${el.scrollHeight}px`;
   }, [draft]);
+  useEffect(() => {
+    const el = field.current;
+    if (!focus || !el) return;
+    el.focus();
+    el.setSelectionRange(el.value.length, el.value.length);
+    onFocused?.();
+  }, [focus]);
 
   const inIdea = targets.filter((t) => t.ideaId !== null && t.ideaId === selectedIdeaId);
   const ofIdea = inIdea.find((t) => t.agent.id === chatId) ?? inIdea[0];

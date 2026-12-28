@@ -129,13 +129,14 @@ Agents are also told to ask first when a change would do something you did not r
 
 - **A few merges.** Most pull requests merge without you. See the three cases above.
 - **Approvals in a worker pane.** If a worker stops at a permission prompt, nobody answers it for you. You get an alert in Main and a banner with **Go to pane**.
-- **Idea changes.** New ideas, "done" and "dropped" proposed by Idea chats wait for your Accept or Reject on the map (dashed outline, question mark). Findings show at once.
+- **Idea changes.** New ideas suggested by Main or an Idea chat, and "done" and "dropped" proposed by Idea chats, wait for your Accept or Reject on the map (dashed outline, question mark). Findings show at once.
 - **Sign-in problems.** When a provider needs a new sign-in, Main gets an alert and no new workers start on that provider until you sign in.
 
 ## The page
 
 - **Workstreams**: one card per workstream with Main's activity, a summary of its workers and **Open**. Expand a card to manage its threads, rename it or see its timeline.
 - **Idea map**: the workstream in the center, ideas around it. Click an idea for its panel: description, findings, agents, **Open**, "Add a sub-idea". Done and dropped ideas are hidden; **Show done/dropped** brings them back.
+- **Research project**: choose the project folder of a workstream under **⋯ > Connect a research project…**. The page then opens with that project's Research Map beside Main, and **Research | Agents** switches between it and the idea map. Records and sources open over the map. **Add to message** puts a note in your draft and **Link** ties it to Main or an idea; neither sends anything. A workstream without a project looks as before.
 - **Free-form map**: drag ideas where you want them; sub-ideas come along (hold Alt to move one alone), and turn around when a branch crosses to the other side of its parent. Double-click empty space, or press **+ Note**, to write a loose note. Drag a dot on a card's edge to another card to connect them, or to empty space to write a connected note. **Make idea** turns a note into a real idea. **Full view** fills the window, **Tidy up** restores the tree and **Undo** reverses your last change. Shift-drag selects several cards. Notes and drawn connections are only for you: they are not sent to agents and change no parent, status or permission.
 - **All sessions**: every agent, grouped by workstream, with its place, task and status. "Not linked" lists agents in no workstream. Click a herdr agent to see its live output and send it a prompt.
 - **Timeline**: when each agent worked, needed input or was idle, over the last 1 h to 7 days.
