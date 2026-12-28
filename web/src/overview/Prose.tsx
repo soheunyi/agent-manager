@@ -1,10 +1,13 @@
 // Shows a message the way its writer formatted it.
 
-import { memo, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, memo, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { openFile } from "../api.ts";
 import { Formula } from "./Formula.tsx";
 import { hideMath } from "./tex.ts";
 import { parseBlocks, parseInline, type Block, type Inline } from "./prose.ts";
+
+/** Lets a page show a file itself. It gives null for a file that opens in its own app. */
+export const FileReader = createContext<(path: string, by: string | null) => (() => void) | null>(() => null);
 
 /** Room for the bubble above a link. With less, it goes below. */
 const BUBBLE_ROOM = 84;
@@ -16,13 +19,14 @@ export function FileLink({ path, line, by, children }: { path: string; line: str
   const [shown, setShown] = useState<{ below: boolean; shift: number } | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const read = useContext(FileReader)(path, by);
   const root = useRef<HTMLSpanElement | null>(null);
   const timer = useRef(0);
   useEffect(() => () => window.clearTimeout(timer.current), []);
   const show = () => {
     window.clearTimeout(timer.current);
     const at = root.current?.getClientRects()[0];
-    const box = root.current?.closest(".ov-chat, .ov-reader-body, main")?.getBoundingClientRect();
+    const box = root.current?.closest(".ov-chat, .ov-reader-body, .rs-reader-body, .rs-note, main")?.getBoundingClientRect();
     if (!at || !box) return;
     const width = Math.min(360, box.width - 32);
     setShown({ below: at.top - box.top < BUBBLE_ROOM, shift: Math.min(0, box.right - 16 - width - at.left) });
@@ -66,9 +70,13 @@ export function FileLink({ path, line, by, children }: { path: string; line: str
       onPointerLeave={(e) => e.pointerType === "mouse" && later(hide, HIDE_AFTER_MS)}
       onFocus={(e) => e.target.matches(":focus-visible") && show()}
       onBlur={(e) => !e.currentTarget.contains(e.relatedTarget) && hide()}
-      onKeyDown={(e) => e.key === "Escape" && shown && hide()}
+      onKeyDown={(e) => {
+        if (e.key !== "Escape" || !shown) return;
+        e.stopPropagation(); // the page around it stays open
+        hide();
+      }}
     >
-      <button type="button" onClick={() => void open()}>{children}</button>
+      <button type="button" onClick={() => (read ? read() : void open())}>{children}</button>
       {shown && (
         <span className={`ov-file-info ${shown.below ? "is-below" : ""}`} style={{ left: shown.shift }}>
           <span>
