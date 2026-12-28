@@ -149,37 +149,84 @@ describe("the request to Codex", () => {
     cli.mockImplementation((_bin: string, _args: string[], _opts: object, done: (err: null, out: { stdout: string }) => void) => done(null, { stdout: "" }));
     setMessageViewOrigin("http://127.0.0.1:7777");
     await queueCodexNotice(THREAD, 7);
-    expect(isUneditedNotice(text(cli.mock.calls[0]![1].at(-1)))).toBe(true);
-    expect(isUneditedNotice(text(notice(7) + " Also fix the title."))).toBe(false);
-    expect(isUneditedNotice(text("Inbox message #7 is waiting."))).toBe(false);
-    expect(isUneditedNotice({ id: "x", input: [...text(notice(7)).input, { type: "image" }] })).toBe(false);
+    expect(isUneditedNotice(text(cli.mock.calls[0]![1].at(-1)), 7)).toBe(true);
+    expect(isUneditedNotice({ id: "x", input: [{ type: "text", text: notice(7), text_elements: [] }] }, 7)).toBe(true);
+    expect(isUneditedNotice(text(notice(7).split(" View")[0]!), 7)).toBe(true);
   });
 
-  const codex = (items: object[], nextCursor: string | null = null) => {
+  it.each([
+    ["another message", notice(8)],
+    ["added words", notice(7) + " Also fix the title."],
+    ["text added to the link", notice(7) + "-keep"],
+    ["the link of another message", notice(7).replace("message=7", "message=8")],
+    ["a replaced link", notice(7).replace(/http.*/, "urgent")],
+    ["a part of the notice", "Inbox message #7 is waiting."],
+  ])("keeps an input with %s", (_name, value) => expect(isUneditedNotice(text(value), 7)).toBe(false));
+
+  it("keeps an input with an attachment or a mention", () => {
+    expect(isUneditedNotice({ id: "x", input: [...text(notice(7)).input, { type: "image" }] }, 7)).toBe(false);
+    expect(isUneditedNotice({ id: "x", input: [{ type: "text", text: notice(7), text_elements: [{ byteRange: { start: 0, end: 5 } }] }] }, 7)).toBe(false);
+  });
+
+  /** Pages of the waiting inputs by thread. A missing thread gets an error, and `null` an unreadable line. */
+  const codex = (threads: Record<string, object[][] | null>) => {
     fs.writeFileSync(path.join(dir, "codex"), `#!${process.execPath}
+const threads = ${JSON.stringify(threads)};
 require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
   const { id, method, params } = JSON.parse(line);
   require("node:fs").appendFileSync(${JSON.stringify(path.join(dir, "requests"))}, line + "\\n");
-  const result = method === "thread/queue/list" ? { data: ${JSON.stringify(items)}, nextCursor: ${JSON.stringify(nextCursor)} } : { deleted: true };
-  if (id) console.log(JSON.stringify({ id, result }));
+  if (!id) return;
+  if (method !== "thread/queue/list") return console.log(JSON.stringify({ id, result: { deleted: true } }));
+  const pages = threads[params.threadId];
+  if (pages === null) return console.log("null");
+  if (!pages) return console.log(JSON.stringify({ id, error: { message: "unknown thread" } }));
+  const page = Number(params.cursor ?? 0);
+  console.log(JSON.stringify({ id, result: { data: pages[page] ?? [], nextCursor: pages[page + 1] ? String(page + 1) : null } }));
 });
 `, { mode: 0o700 });
     vi.stubEnv("PATH", dir);
   };
   const deleted = () => fs.readFileSync(path.join(dir, "requests"), "utf8").trim().split("\n").map(l => JSON.parse(l))
     .filter(r => r.method === "thread/queue/delete").map(r => r.params.queuedSubmissionId);
-  const receipt = (queuedSubmissionId: string) => ({ threadId: THREAD, queuedSubmissionId });
+  const sent = (messageId: number, queuedSubmissionId: string) => ({ messageId, receipt: { threadId: THREAD, queuedSubmissionId } });
+  const waits = (n: number, id: string) => ({ ...text(notice(n)), id });
 
-  it("deletes only a notice that still waits unchanged", async () => {
-    codex([{ ...text(notice(1)), id: "notice" }, { ...text("Do this next"), id: "edited" }, { ...text(notice(2)), id: "newer" }]);
-    await cancelNotices([receipt("notice"), receipt("edited"), receipt("started")]);
-    expect(deleted()).toEqual(["notice"]);
+  it("deletes only a notice that still waits unchanged, on any page", async () => {
+    codex({ [THREAD]: [[waits(1, "notice"), { ...text("Do this next"), id: "edited" }, waits(2, "newer")], [waits(4, "second page")]] });
+    await cancelNotices(THREAD, [sent(1, "notice"), sent(3, "edited"), sent(4, "second page"), sent(5, "started")]);
+    expect(deleted()).toEqual(["notice", "second page"]);
   });
 
-  it("does nothing when it cannot see the whole queue", async () => {
-    codex([{ ...text(notice(1)), id: "notice" }], "more");
-    await expect(cancelNotices([receipt("notice"), receipt("beyond")])).rejects.toThrow("too long");
+  it("deletes nothing when the queue is too long to check", async () => {
+    codex({ [THREAD]: [[waits(1, "notice")], ...Array.from({ length: 20 }, () => [])] });
+    await expect(cancelNotices(THREAD, [sent(1, "notice"), sent(2, "beyond")])).rejects.toThrow("too long");
     expect(deleted()).toEqual([]);
+  });
+
+  it("rejects on an unreadable reply", async () => {
+    codex({ [THREAD]: null });
+    await expect(cancelNotices(THREAD, [sent(1, "notice")])).rejects.toThrow("unreadable");
+  });
+
+  it("cancels for one chat while another keeps failing, and keeps the pauses of each apart", async () => {
+    codex({ [OTHER]: [[waits(2, "healthy")]] });
+    const wakes = server();
+    const stuck = message(), healthy = message();
+    await wakes.track(stuck, Promise.resolve({ threadId: THREAD, queuedSubmissionId: "stuck" }));
+    await wakes.track(healthy, Promise.resolve({ threadId: OTHER, queuedSubmissionId: "healthy" }));
+    registry.markRead([stuck, healthy]);
+    await expect(wakes.retryPickedUp(NOW)).rejects.toThrow("request failed");
+    expect(deleted()).toEqual(["healthy"]);
+    const requests = () => fs.readFileSync(path.join(dir, "requests"), "utf8").length;
+    await expect(wakes.retryPickedUp(NOW + 6_000)).rejects.toThrow("request failed");
+    const next = message();
+    await wakes.track(next, Promise.resolve({ threadId: OTHER, queuedSubmissionId: "gone" }));
+    registry.markRead([next]);
+    await wakes.pickedUp([next]);
+    const before = requests();
+    await wakes.retryPickedUp(NOW + 12_000);
+    expect(requests()).toBe(before);
+    expect(new CodexWakeStore(registry.getDatabase()).obsolete().map(n => n.messageId)).toEqual([stuck]);
   });
 });
 

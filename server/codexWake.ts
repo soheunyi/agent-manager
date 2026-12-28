@@ -3,6 +3,7 @@ import { createInterface } from "node:readline";
 import type { DatabaseSync } from "node:sqlite";
 
 export type WakeReceipt = { threadId: string; queuedSubmissionId: string };
+type Notice = { messageId: number; receipt: WakeReceipt };
 type CancelWakes = (receipts: WakeReceipt[]) => Promise<void>;
 
 // The CLI prints this after committing the submission. Unknown formats must never
@@ -12,13 +13,16 @@ export function wakeReceipt(threadId: string, stdout: string): WakeReceipt | nul
   return match && match[2] === threadId ? { threadId, queuedSubmissionId: match[1]! } : null;
 }
 
-const NOTICE = /^\[Agent Manager\] Inbox message #\d+ is waiting\. See the agent-manager skill\.(?: View: \S+)?$/;
-
-type Queued = { id: string; input: { type: string; text?: string }[] };
+type Queued = { id: string; input: { type: string; text?: string; text_elements?: unknown[] }[] };
 
 /** True when the waiting submission is still the notice as sent. The user can edit a waiting message, and its ID stays the same. */
-export function isUneditedNotice(item: Queued): boolean {
-  return item.input.length === 1 && item.input[0]!.type === "text" && NOTICE.test(item.input[0]!.text ?? "");
+export function isUneditedNotice(item: Queued, messageId: number): boolean {
+  const [part] = item.input;
+  if (item.input.length !== 1 || part?.type !== "text" || part.text_elements?.length) return false;
+  const base = `[Agent Manager] Inbox message #${messageId} is waiting. See the agent-manager skill.`;
+  if (!part.text?.startsWith(base)) return false;
+  const rest = part.text.slice(base.length);
+  return rest === "" || /^ View: https?:\/\/[^/\s?#]+\/\?message=(\d+)$/.exec(rest)?.[1] === String(messageId);
 }
 
 // A stdio server sees the same persistent queue as the local "codex queue"
@@ -41,7 +45,8 @@ async function withQueue(work: (request: (method: string, params: object) => Pro
   lines.on("close", closed);
   lines.on("line", line => {
     let reply: any;
-    try { reply = JSON.parse(line); } catch { return stop(new Error("Codex queue sent an unreadable reply")); }
+    try { reply = JSON.parse(line); } catch { /* handled below */ }
+    if (!reply || typeof reply !== "object") return stop(new Error("Codex queue sent an unreadable reply"));
     const w = waiting.get(reply.id);
     if (!w) return;
     waiting.delete(reply.id);
@@ -70,29 +75,41 @@ async function withQueue(work: (request: (method: string, params: object) => Pro
 
 export async function deleteWakes(receipts: WakeReceipt[]): Promise<void> {
   if (!receipts.length) return;
-  await withQueue(request => remove(request, receipts));
-}
-
-async function remove(request: (method: string, params: object) => Promise<any>, receipts: WakeReceipt[]): Promise<void> {
-  await Promise.all(receipts.map(async receipt => {
-    // deleted:false is normal when the wake itself started the turn.
-    const { deleted } = await request("thread/queue/delete", receipt);
-    if (typeof deleted !== "boolean") throw new Error("Codex queue deletion failed");
-  }));
-}
-
-/** Removes the notices that still wait unchanged. One that started a turn is gone already, and an edited one is the user's text. */
-export async function cancelNotices(receipts: WakeReceipt[]): Promise<void> {
-  if (!receipts.length) return;
   await withQueue(async request => {
-    for (const threadId of new Set(receipts.map(r => r.threadId))) {
-      const { data, nextCursor } = await request("thread/queue/list", { threadId, limit: 100 }) as { data: Queued[]; nextCursor?: string | null };
-      const mine = receipts.filter(r => r.threadId === threadId);
-      const items = mine.map(r => data.find(item => item.id === r.queuedSubmissionId));
-      if (nextCursor && items.includes(undefined)) throw new Error("Codex queue is too long to check");
-      await remove(request, mine.filter((_, i) => items[i] && isUneditedNotice(items[i])));
-    }
+    await Promise.all(receipts.map(async receipt => {
+      // deleted:false is normal when the wake itself started the turn.
+      const { deleted } = await request("thread/queue/delete", receipt);
+      if (typeof deleted !== "boolean") throw new Error("Codex queue deletion failed");
+    }));
   });
+}
+
+const PAGE = 100;
+const MAX_PAGES = 20;
+
+/**
+ * Removes the notices of one thread that still wait unchanged. One that started a turn is gone already, and an
+ * edited one is the user's text. Rejects, and deletes nothing, when the queue cannot be read far enough to tell.
+ */
+export async function cancelNotices(threadId: string, notices: Notice[]): Promise<void> {
+  const unchanged: WakeReceipt[] = [];
+  await withQueue(async request => {
+    const missing = new Map(notices.map(n => [n.receipt.queuedSubmissionId, n]));
+    let cursor: string | null = null;
+    for (let page = 0; page < MAX_PAGES; page++) {
+      const reply: { data: Queued[]; nextCursor?: string | null } =
+        await request("thread/queue/list", { threadId, limit: PAGE, ...(cursor && { cursor }) });
+      for (const item of reply.data) {
+        const notice = missing.get(item.id);
+        if (notice && isUneditedNotice(item, notice.messageId)) unchanged.push(notice.receipt);
+        missing.delete(item.id);
+      }
+      cursor = reply.nextCursor ?? null;
+      if (!cursor || !missing.size) return;
+    }
+    throw new Error("Codex queue is too long to check");
+  });
+  await deleteWakes(unchanged);
 }
 
 /** Keeps the submission ID of each queued notice until the notice is cancelled or known to be gone. */
@@ -103,7 +120,7 @@ export interface WakeStore {
   /** Notices of one thread whose message still waits. */
   waiting(threadId: string): WakeReceipt[];
   /** Notices whose message was picked up. */
-  obsolete(): { messageId: number; receipt: WakeReceipt }[];
+  obsolete(): Notice[];
 }
 
 /** The store in registry.db, so a restart does not lose the IDs while Codex keeps the notices. */
@@ -140,9 +157,9 @@ export class CodexWakeStore implements WakeStore {
       .map(row => ({ threadId, queuedSubmissionId: String(row.submission_id) }));
   }
 
-  obsolete(): { messageId: number; receipt: WakeReceipt }[] {
+  obsolete(): Notice[] {
     return this.db.prepare(`select w.message_id, w.thread_id, w.submission_id from codex_wakes w
-        join messages m on m.id = w.message_id where m.read_at is not null order by w.message_id limit 100`).all()
+        join messages m on m.id = w.message_id where m.read_at is not null order by w.message_id`).all()
       .map(row => ({
         messageId: Number(row.message_id),
         receipt: { threadId: String(row.thread_id), queuedSubmissionId: String(row.submission_id) },
@@ -162,8 +179,8 @@ export class PendingWakes {
   private receipts = new Map<number, Promise<WakeReceipt | null>>();
   private cancelling = new Set<number>();
   private store: WakeStore | null = null;
-  private failures = 0;
-  private retryAt = 0;
+  /** Threads whose last cancellation failed. One thread never delays another. */
+  private failed = new Map<string, { failures: number; retryAt: number }>();
 
   keepIn(store: WakeStore): void {
     this.store = store;
@@ -192,7 +209,7 @@ export class PendingWakes {
     return new Set([...known, ...(this.store?.waiting(threadId) ?? [])].map(r => r.queuedSubmissionId));
   }
 
-  async pickedUp(ids: number[], cancel: CancelWakes = cancelNotices): Promise<void> {
+  async pickedUp(ids: number[], cancel?: CancelWakes): Promise<void> {
     const pending = ids.map(async messageId => {
       const receipt = this.receipts.get(messageId);
       this.receipts.delete(messageId);
@@ -207,26 +224,30 @@ export class PendingWakes {
    * Cancels the notices of picked-up messages that are still recorded: the server stopped between the pickup and the
    * cancellation, or Codex did not confirm it. Waits longer after each failure.
    */
-  async retryPickedUp(now = Date.now(), cancel: CancelWakes = cancelNotices): Promise<void> {
-    if (now < this.retryAt) return;
-    await this.cancel(this.store?.obsolete() ?? [], cancel, now);
+  async retryPickedUp(now = Date.now(), cancel?: CancelWakes): Promise<void> {
+    const due = (this.store?.obsolete() ?? []).filter(n => now >= (this.failed.get(n.receipt.threadId)?.retryAt ?? 0));
+    await this.cancel(due, cancel, now);
   }
 
-  private async cancel(wakes: { messageId: number; receipt: WakeReceipt }[], cancel: CancelWakes, now = Date.now()): Promise<void> {
-    const mine = wakes.filter(w => !this.cancelling.has(w.messageId));
-    if (!mine.length) return;
-    for (const w of mine) this.cancelling.add(w.messageId);
-    try {
-      await cancel(mine.map(w => w.receipt));
-      for (const w of mine) this.store?.remove(w.messageId);
-      this.failures = 0;
-      this.retryAt = 0;
-    } catch (error) {
-      // The IDs stay in the store for retryPickedUp.
-      this.retryAt = now + Math.min(RETRY_MS * 2 ** this.failures++, MAX_RETRY_MS);
-      throw error;
-    } finally {
-      for (const w of mine) this.cancelling.delete(w.messageId);
+  private async cancel(notices: Notice[], cancel?: CancelWakes, now = Date.now()): Promise<void> {
+    const errors: unknown[] = [];
+    for (const threadId of new Set(notices.map(n => n.receipt.threadId))) {
+      const mine = notices.filter(n => n.receipt.threadId === threadId && !this.cancelling.has(n.messageId));
+      if (!mine.length) continue;
+      for (const n of mine) this.cancelling.add(n.messageId);
+      try {
+        await (cancel ? cancel(mine.map(n => n.receipt)) : cancelNotices(threadId, mine));
+        for (const n of mine) this.store?.remove(n.messageId);
+        this.failed.delete(threadId);
+      } catch (error) {
+        // The IDs stay in the store for retryPickedUp.
+        const failures = this.failed.get(threadId)?.failures ?? 0;
+        this.failed.set(threadId, { failures: failures + 1, retryAt: now + Math.min(RETRY_MS * 2 ** failures, MAX_RETRY_MS) });
+        errors.push(error);
+      } finally {
+        for (const n of mine) this.cancelling.delete(n.messageId);
+      }
     }
+    if (errors.length) throw errors[0];
   }
 }
